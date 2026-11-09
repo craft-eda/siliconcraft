@@ -15,6 +15,7 @@ pub mod density;
 pub mod filler;
 pub mod init;
 pub mod nesterov;
+pub mod routability;
 pub mod schedule;
 pub mod spectral;
 pub mod wa;
@@ -26,7 +27,8 @@ use crate::model::PlaceModel;
 pub use density::Density;
 pub use filler::FillerPlan;
 pub use init::Init;
-pub use nesterov::{AfterMacros, GpResult, global, global_with};
+pub use nesterov::{AfterMacros, GpResult, global, global_routable, global_with};
+pub use routability::RouteMap;
 pub use wa::wa;
 
 /// The state of global placement: the lower-left corner of every object, as `f64`.

@@ -101,7 +101,7 @@
 use std::f64::consts::PI;
 
 use sc_api::diag::Diagnostic;
-use sc_kernel::{FixedAccum, FixedScale, for_chunks_mut};
+use sc_kernel::{FixedAccum, FixedScale, for_chunks_mut, tree_reduce};
 
 use crate::codes::{NON_FINITE_DENSITY_POS, OVER_CAPACITY, TOO_MANY_CHARGES};
 use crate::gp::GpState;
@@ -284,6 +284,17 @@ pub struct Density {
     /// a row, ePlace15 p. A:9), else 1.
     gain: Vec<f64>,
     movable_area: f64,
+    /// The area of the movable objects at their true sizes, `A_m`, and the whitespace `A_ws`
+    /// of the plan, which bound the inflation of [`Density::room`].
+    base_area: f64,
+    whitespace: f64,
+    /// The number of objects of the model (the fillers come after them) and the size of a
+    /// filler at the plan.
+    objects: usize,
+    filler_size: (f64, f64),
+    /// Half the growth of the width and height of each object under [`Density::inflate`]
+    /// (the grown box keeps its centre); `None` until the first inflation.
+    grow: Option<Vec<[f64; 2]>>,
     /// The density bins per overflow block in `x` and in `y` (see the module docs).
     group: (usize, usize),
     /// The fixed and dark charge, in shares of a bin ([`CHARGE_SCALE`]).
@@ -381,6 +392,11 @@ impl Density {
             h,
             gain,
             movable_area,
+            base_area: movable_area,
+            whitespace: plan.whitespace,
+            objects: n,
+            filler_size: (plan.w, plan.h),
+            grow: None,
             fixed: Vec::new(),
             mov: vec![0; cells],
             raw: vec![0; cells],
@@ -445,6 +461,117 @@ impl Density {
                 i64::try_from(free * t / one.max(1)).unwrap_or(0)
             })
             .collect()
+    }
+
+    /// The lower-left corner of the charge box of object `i`: its position, moved back by half
+    /// the growth of an inflated object so the grown box keeps the centre.
+    fn origin(&self, st: &GpState, i: usize) -> (f64, f64) {
+        match self.grow.as_ref().and_then(|g| g.get(i)) {
+            Some(g) => (st.x[i] - g[0], st.y[i] - g[1]),
+            None => (st.x[i], st.y[i]),
+        }
+    }
+
+    /// The current width and height of object or filler `i` (inflated sizes included).
+    #[must_use]
+    pub fn size(&self, i: usize) -> (f64, f64) {
+        (self.w[i], self.h[i])
+    }
+
+    /// The whitespace `A_ws` of the plan.
+    #[must_use]
+    pub fn whitespace(&self) -> f64 {
+        self.whitespace
+    }
+
+    /// The most area that [`Density::inflate`] may add in total: the least of `budget` times
+    /// the whitespace, `max_density` times the whitespace less the movable area, and the area
+    /// of the fillers (the total charge stays at most `rho_t` times the whitespace).
+    #[must_use]
+    pub fn room(&self, budget: f64, max_density: f64) -> f64 {
+        let fill = self.filler_size.0 * self.filler_size.1 * (self.w.len() - self.objects) as f64;
+        (budget * self.whitespace)
+            .min(max_density * self.whitespace - self.base_area)
+            .min(fill)
+            .max(0.0)
+    }
+
+    /// Sets the area of every movable object to its true area times `ratio[i]` (the sides by the
+    /// square root; `ratio` has one entry per object of the model, 1 for no change) and shrinks
+    /// the fillers by the added area, so the total charge does not change. A call replaces the
+    /// last one: the ratios are relative to the true sizes. Returns the added area.
+    ///
+    /// # Panics
+    ///
+    /// When `ratio` does not have one entry per object of the model.
+    pub fn inflate(&mut self, m: &PlaceModel, ratio: &[f64]) -> f64 {
+        let n = self.objects;
+        assert_eq!(ratio.len(), n, "one ratio per object");
+        let mut half = self.grow.take().unwrap_or_else(|| vec![[0.0; 2]; n]);
+        let mut add = vec![0.0; n];
+        let mut sizes: Vec<[f64; 5]> = vec![[0.0; 5]; n];
+        for_chunks_mut(&mut sizes, GRAIN, |start, chunk| {
+            for (k, o) in chunk.iter_mut().enumerate() {
+                let i = start + k;
+                if !m.objs.movable[i] {
+                    continue;
+                }
+                let (ow, oh) = m.objs.size(i, m.objs.orient[i]);
+                let (ow, oh) = (f64::from(ow), f64::from(oh));
+                let r = ratio[i].max(1.0);
+                let s = libm::sqrt(r);
+                *o = [
+                    ow * s,
+                    oh * s,
+                    (ow * s - ow) / 2.0,
+                    (oh * s - oh) / 2.0,
+                    ow * oh * (r - 1.0),
+                ];
+            }
+        });
+        // Fixed objects keep their size 0 and carry no charge.
+        for_chunks_mut(&mut self.w[..n], GRAIN, |start, chunk| {
+            for (k, o) in chunk.iter_mut().enumerate() {
+                if m.objs.movable[start + k] {
+                    *o = sizes[start + k][0];
+                }
+            }
+        });
+        for_chunks_mut(&mut self.h[..n], GRAIN, |start, chunk| {
+            for (k, o) in chunk.iter_mut().enumerate() {
+                if m.objs.movable[start + k] {
+                    *o = sizes[start + k][1];
+                }
+            }
+        });
+        for_chunks_mut(&mut half, GRAIN, |start, chunk| {
+            for (k, o) in chunk.iter_mut().enumerate() {
+                *o = [sizes[start + k][2], sizes[start + k][3]];
+            }
+        });
+        for_chunks_mut(&mut add, GRAIN, |start, chunk| {
+            for (k, o) in chunk.iter_mut().enumerate() {
+                *o = sizes[start + k][4];
+            }
+        });
+        drop(sizes);
+        let added =
+            tree_reduce(&add, GRAIN, |c| c.iter().sum::<f64>(), |a, b| a + b).unwrap_or(0.0);
+        self.grow = Some(half);
+        self.movable_area = self.base_area + added;
+        let (fw, fh) = self.filler_size;
+        let fill = fw * fh * (self.w.len() - n) as f64;
+        let keep = if fill > 0.0 {
+            ((fill - added) / fill).max(0.0)
+        } else {
+            0.0
+        };
+        let (sw, sh) = (fw * libm::sqrt(keep), fh * libm::sqrt(keep));
+        for f in n..self.w.len() {
+            self.w[f] = sw;
+            self.h[f] = sh;
+        }
+        added
     }
 
     /// The bin count per side.
@@ -514,7 +641,8 @@ impl Density {
             if !(w > 0.0 && h > 0.0) {
                 return;
             }
-            let (xs, ys, d) = self.grid.smoothed(st.x[i], st.y[i], w, h);
+            let (ox, oy) = self.origin(st, i);
+            let (xs, ys, d) = self.grid.smoothed(ox, oy, w, h);
             let unit = self.grid.bw * self.grid.bh;
             let acc = if i >= first_filler { &fill } else { &mov };
             let d = d * self.gain[i];
@@ -525,7 +653,7 @@ impl Density {
             });
             if i < first_filler {
                 // The true area, for the overflow; a macro is scaled by rho_t like its charge.
-                let (x, y) = (st.x[i], st.y[i]);
+                let (x, y) = (ox, oy);
                 self.grid.each((x, x + w), (y, y + h), |b, a| {
                     if let Some(v) = CHARGE_SCALE.to_fixed((a * self.gain[i] / unit).min(1.0)) {
                         raw.add(b, v);
@@ -626,7 +754,8 @@ impl Density {
                 if !(w > 0.0 && h > 0.0) {
                     continue;
                 }
-                let (xs, ys, d) = self.grid.smoothed(st.x[i], st.y[i], w, h);
+                let (ox, oy) = self.origin(st, i);
+                let (xs, ys, d) = self.grid.smoothed(ox, oy, w, h);
                 let d = d * self.gain[i];
                 let (mut gx, mut gy) = (0.0, 0.0);
                 self.grid.each(xs, ys, |b, a| {

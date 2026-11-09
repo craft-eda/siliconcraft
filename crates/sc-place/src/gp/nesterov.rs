@@ -75,10 +75,12 @@ use sc_core::geom::Rect;
 use sc_kernel::{Env, GRAIN, Job, TaskKey, for_chunks_mut, tree_reduce};
 
 use crate::codes::{
-    BAD_WEIGHTS, MAX_BACKTRACKS, MAX_ITERS, NO_DBU_PER_UM, NON_FINITE_STATE, WORK_BUDGET,
+    BAD_WEIGHTS, MAX_BACKTRACKS, MAX_ITERS, NO_DBU_PER_UM, NON_FINITE_STATE,
+    ROUTABILITY_UNSUPPORTED, WORK_BUDGET,
 };
 use crate::gp::density::Density;
 use crate::gp::init::{Init, bounds, start};
+use crate::gp::routability::RouteMap;
 use crate::gp::schedule::{buffered_mu, gamma, lambda0, scaled_change};
 use crate::gp::{GpState, filler, wa};
 use crate::hpwl::hpwl_f64;
@@ -178,6 +180,40 @@ pub fn global_with(
     after_macros: Option<AfterMacros<'_>>,
     env: &mut Env,
 ) -> Result<GpResult, Diagnostic> {
+    inner(m, init, knobs, weigher, after_macros, None, env)
+}
+
+/// [`global`] with inflation rounds by the congestion of `route` (see [`super::routability`]),
+/// when [`RoutabilityKnobs::rounds_for`](crate::knobs::RoutabilityKnobs::rounds_for); without it,
+/// [`global`].
+///
+/// # Errors
+/// As [`global`], the errors of the rounds, and `PLC0410` for a design with a movable macro or
+/// with a net weigher.
+pub fn global_routable(
+    m: &PlaceModel,
+    init: Init,
+    knobs: &GlobalKnobs,
+    weigher: Option<&mut dyn NetWeigher>,
+    route: &RouteMap,
+    env: &mut Env,
+) -> Result<GpResult, Diagnostic> {
+    let route = knobs
+        .routability
+        .rounds_for(knobs.overflow_stop)
+        .then_some(route);
+    inner(m, init, knobs, weigher, None, route, env)
+}
+
+fn inner(
+    m: &PlaceModel,
+    init: Init,
+    knobs: &GlobalKnobs,
+    weigher: Option<&mut dyn NetWeigher>,
+    after_macros: Option<AfterMacros<'_>>,
+    route: Option<&RouteMap>,
+    env: &mut Env,
+) -> Result<GpResult, Diagnostic> {
     knobs.check_solver()?;
     knobs.check_density()?;
     let n = m.objs.len();
@@ -186,6 +222,22 @@ pub fn global_with(
             NO_DBU_PER_UM,
             "the design has no database units per micron (no library), so `hpwl_ref_um` has no length in DBU",
         ));
+    }
+    if route.is_some() {
+        knobs.routability.check()?;
+        let why = if (0..n).any(|i| m.objs.movable[i] && m.objs.multi_row[i]) {
+            Some("the design has a movable macro (mixed-size placement)")
+        } else if weigher.is_some() {
+            Some("net weights by timing criticality are on")
+        } else {
+            None
+        };
+        if let Some(why) = why {
+            return Err(Diagnostic::new(
+                ROUTABILITY_UNSUPPORTED,
+                format!("place.routability.enabled is on and {why}"),
+            ));
+        }
     }
     if (0..n).any(|i| m.objs.movable[i] && m.objs.multi_row[i]) {
         return crate::mixed::run(m, init, knobs, weigher, after_macros, env);
@@ -216,9 +268,12 @@ pub fn global_with(
         buffer: 0,
         prefix: "place.global",
         per_iter,
+        iter_base: 0,
     };
     let mut weigher = weigher;
-    let d = {
+    let d = if let Some(route) = route {
+        super::routability::run(&mut s, m, route, &phase, &mut weigher, knobs, env)?.0
+    } else {
         let _p = env.live.phase("global");
         descend(&mut s, &phase, &mut weigher, knobs, env)?
     };
@@ -281,6 +336,9 @@ pub(crate) struct Phase<'p> {
     pub(crate) prefix: &'p str,
     /// The work units of one iteration.
     pub(crate) per_iter: u64,
+    /// The iterations of the run before this phase, added to the iteration number of its
+    /// metrics (routability rounds run several descents in one phase).
+    pub(crate) iter_base: usize,
 }
 
 /// What a [`Phase`] did.
@@ -342,48 +400,97 @@ pub(crate) fn descend(
     knobs: &GlobalKnobs,
     env: &mut Env,
 ) -> Result<Descent, Diagnostic> {
+    descend_with(s, phase, None, None, weigher, knobs, env).map(|(d, _)| d)
+}
+
+/// The loop state of a [`descend_with`] that paused, to go on from the same iteration.
+pub(crate) struct Resume {
+    u: Vec<[f64; 2]>,
+    v: Vec<[f64; 2]>,
+    v_prev: Vec<[f64; 2]>,
+    g_v: Vec<[f64; 2]>,
+    g_prev: Vec<[f64; 2]>,
+    a: f64,
+    tau: f64,
+    gam: f64,
+    lambda: f64,
+    hpwl_prev: f64,
+    iters: usize,
+}
+
+/// [`descend`] that stops early at the overflow `pause` (above `phase.stop`) and returns the
+/// state it stopped in, and that goes on from such a state: with `resume` it skips the start and
+/// continues the iteration count (`Descent::iters` of a resumed run is the total, and the
+/// iterations of `phase.max_iters` count from the first run). A run without a pause and a run
+/// paused and resumed give the same bits. A net weigher is not supported across a pause.
+#[allow(
+    clippy::too_many_lines,
+    clippy::many_single_char_names,
+    reason = "one loop that follows Algorithms 1 and 2 line by line, with their symbols"
+)]
+pub(crate) fn descend_with(
+    s: &mut Solver<'_>,
+    phase: &Phase<'_>,
+    pause: Option<f64>,
+    resume: Option<Resume>,
+    weigher: &mut Option<&mut dyn NetWeigher>,
+    knobs: &GlobalKnobs,
+    env: &mut Env,
+) -> Result<(Descent, Option<Resume>), Diagnostic> {
     let job = env.job.clone();
     let (bw, bh) = s.density.bin_size();
     let w_b = bw.max(bh);
     let names =
         ["hpwl", "overflow", "lambda", "backtracks"].map(|n| format!("{}.{n}", phase.prefix));
 
-    // Iteration 0: the start, its gradient, lambda_0 and the first reference point z.
-    let mut v = s.positions();
-    if let Some(w) = weigher.as_deref_mut() {
-        w.phase(phase.prefix);
-    }
-    let mut weights = s.weights(weigher, 0, &v, &job)?;
-    let mut tau = s.charge(&v)?;
-    let mut gam = gamma(tau, w_b);
-    s.wire(gam, weights.as_deref())?;
-    let mut lambda = phase.lambda.unwrap_or_else(|| lambda0(&s.gw, &s.gn));
-    finite(lambda, 0, "the penalty factor")?;
-    let mut g_v = s.precondition(lambda);
-    s.check_gradient(&g_v, 0)?;
-    let mut hpwl_prev = s.hpwl();
+    let mut weights: Option<Vec<f64>> = None;
     let mut out = Descent {
         iters: 0,
-        tau,
+        tau: 0.0,
         backtracks: Vec::new(),
-        lambda,
+        lambda: 0.0,
         hits: 0,
         first_hit: 0,
     };
-    if tau <= phase.stop || phase.max_iters == 0 {
+    let (mut v, mut v_prev, mut g_v, mut g_prev, mut u, mut a);
+    let (mut tau, mut gam, mut lambda, mut hpwl_prev, mut iters);
+    if let Some(r) = resume {
+        (v, v_prev, g_v, g_prev, u, a) = (r.v, r.v_prev, r.g_v, r.g_prev, r.u, r.a);
+        (tau, gam, lambda, hpwl_prev, iters) = (r.tau, r.gam, r.lambda, r.hpwl_prev, r.iters);
         s.put(&v);
-        return Ok(out);
-    }
-    let mut v_prev = s.step(&v, &g_v, knobs.z_step);
-    s.check_positions(&v_prev, 0)?;
-    s.charge(&v_prev)?;
-    s.wire(gam, weights.as_deref())?;
-    let mut g_prev = s.precondition(lambda);
-    s.check_gradient(&g_prev, 0)?;
+    } else {
+        // Iteration 0: the start, its gradient, lambda_0 and the first reference point z.
+        v = s.positions();
+        if let Some(w) = weigher.as_deref_mut() {
+            w.phase(phase.prefix);
+        }
+        weights = s.weights(weigher, 0, &v, &job)?;
+        tau = s.charge(&v)?;
+        gam = gamma(tau, w_b);
+        s.wire(gam, weights.as_deref())?;
+        lambda = phase.lambda.unwrap_or_else(|| lambda0(&s.gw, &s.gn));
+        finite(lambda, 0, "the penalty factor")?;
+        g_v = s.precondition(lambda);
+        s.check_gradient(&g_v, 0)?;
+        hpwl_prev = s.hpwl();
+        out.tau = tau;
+        out.lambda = lambda;
+        if tau <= phase.stop || phase.max_iters == 0 {
+            s.put(&v);
+            return Ok((out, None));
+        }
+        v_prev = s.step(&v, &g_v, knobs.z_step);
+        s.check_positions(&v_prev, 0)?;
+        s.charge(&v_prev)?;
+        s.wire(gam, weights.as_deref())?;
+        g_prev = s.precondition(lambda);
+        s.check_gradient(&g_prev, 0)?;
 
-    let mut u = v.clone();
-    let mut a = 1.0_f64;
-    let mut iters = 0;
+        u = v.clone();
+        a = 1.0_f64;
+        iters = 0;
+    }
+    let mut paused = None;
     while iters < phase.max_iters {
         let k = iters;
         iters += 1;
@@ -434,7 +541,7 @@ pub(crate) fn descend(
         lambda *= buffered_mu(p, k, phase.buffer, knobs);
         finite(lambda, iters, "the penalty factor")?;
         gam = gamma(tau, w_b);
-        let it = u32::try_from(iters).unwrap_or(u32::MAX);
+        let it = u32::try_from(phase.iter_base + iters).unwrap_or(u32::MAX);
         env.events.metric(Some(it), &names[0], hpwl);
         env.events.metric(Some(it), &names[1], tau);
         env.events.metric(Some(it), &names[2], lambda);
@@ -446,12 +553,28 @@ pub(crate) fn descend(
         if tau <= phase.stop {
             break;
         }
+        if pause.is_some_and(|p| tau <= p) {
+            paused = Some(Resume {
+                u: u.clone(),
+                v: v.clone(),
+                v_prev: v_prev.clone(),
+                g_v: g_v.clone(),
+                g_prev: g_prev.clone(),
+                a,
+                tau,
+                gam,
+                lambda,
+                hpwl_prev,
+                iters,
+            });
+            break;
+        }
     }
     s.put(&v);
     out.iters = iters;
     out.tau = tau;
     out.lambda = lambda;
-    Ok(out)
+    Ok((out, paused))
 }
 
 /// The warning `PLC0401`.
@@ -597,6 +720,38 @@ impl<'a> Solver<'a> {
             full_n: vec![[0.0; 2]; total],
             live,
             filler,
+        }
+    }
+
+    /// Takes the sizes of the density model after [`Density::inflate`]: the area of each
+    /// variable (the preconditioner) and the bounds of the fillers, which shrank. Objects keep
+    /// the bounds of their true size.
+    pub(crate) fn resize(&mut self) {
+        let (density, live) = (&self.density, &self.live);
+        let first = self.st.fillers.start;
+        for_chunks_mut(&mut self.q, GRAIN, |start, chunk| {
+            for (k, q) in chunk.iter_mut().enumerate() {
+                let (w, h) = density.size(live[start + k]);
+                *q = w * h;
+            }
+        });
+        let region = &self.m.region;
+        let mut b = vec![[[0.0; 2]; 2]; live.len()];
+        for_chunks_mut(&mut b, GRAIN, |start, chunk| {
+            for (k, o) in chunk.iter_mut().enumerate() {
+                let i = live[start + k];
+                if i >= first {
+                    let (w, h) = density.size(i);
+                    *o = bounds(region, w, h);
+                }
+            }
+        });
+        let (lo, hi) = (&mut self.lo, &mut self.hi);
+        for (k, &i) in live.iter().enumerate() {
+            if i >= first {
+                lo[k] = b[k][0];
+                hi[k] = b[k][1];
+            }
         }
     }
 

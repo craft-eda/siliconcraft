@@ -94,6 +94,14 @@ pub const BAD_SOLVER_KNOB: Code = Code::error("PLC0406");
 pub const NO_DBU_PER_UM: Code = Code::error("PLC0407");
 /// Global placement stopped at its work budget above the target overflow.
 pub const WORK_BUDGET: Code = Code::note("PLC0408");
+/// A knob of routability-driven placement is out of range.
+pub const BAD_ROUTABILITY_KNOB: Code = Code::error("PLC0409");
+/// Routability-driven placement was asked for and cannot run.
+pub const ROUTABILITY_UNSUPPORTED: Code = Code::error("PLC0410");
+/// Routability-driven placement uses the RUDY calibration `rudy_scale`.
+pub const RUDY_SCALE_NOTE: Code = Code::note("PLC0411");
+/// What the inflation rounds of routability-driven placement did.
+pub const ROUTABILITY_ROUNDS: Code = Code::note("PLC0412");
 
 /// A knob of mixed-size placement is out of range.
 pub const BAD_MIXED_KNOB: Code = Code::error("PLC0501");
@@ -365,6 +373,26 @@ pub const CODES: &[CodeInfo] = &[
         code: WORK_BUDGET,
         summary: "global placement stopped at its work budget",
         explanation: "Global placement used the work budget it was given (solver work units: per iteration the nets, the objects and fillers, and the squared bin count) and the density overflow is still above the stop. The positions of the last iteration are kept. The message gives the budget (with the units per cell when it was set per cell), the iteration count and the overflow reached against the target. With movable macros the filler iterations and macro legalisation run outside the budget. The trial placement behind the wire model `trial` takes the budget from `synth.wire.work_per_cell` times its cells; a note means the trial is coarser than `synth.wire.overflow_stop` asked. Severity: note.",
+    },
+    CodeInfo {
+        code: BAD_ROUTABILITY_KNOB,
+        summary: "routability knob out of range",
+        explanation: "A knob of `place.routability` is outside its range: `check_overflow` from 0 to 1, `target_rc`, `min_congestion`, `rudy_scale` and `coef` above 0, `max_ratio` at least 1, `budget` and `max_density` above 0 and at most 1, `stall_gain` from 0 to 1, none NaN. The message names the knob and its value. Severity: error.",
+    },
+    CodeInfo {
+        code: ROUTABILITY_UNSUPPORTED,
+        summary: "routability-driven placement cannot run here",
+        explanation: "`place.routability.enabled` is on and the run cannot inflate cells by congestion: the design has a movable macro (mixed-size placement), net weights by timing criticality are on (`place.timing.enabled`), or the step gave no routing grid (`tile_um`, `min_layer`, `max_layer`). The message names the cause. Nothing is placed. Turn the knob off or change the step. Severity: error.",
+    },
+    CodeInfo {
+        code: RUDY_SCALE_NOTE,
+        summary: "routability-driven placement calibration",
+        explanation: "Routability-driven placement reads the wire demand as RUDY over the free track length of all routing layers, which reads lower than the router's own map; `place.routability.rudy_scale` multiplies it before the published rule is applied. The scale is a calibration of ours, not a published value. Raised on every run that reaches the check overflow above the stop; the message gives the value. Severity: note.",
+    },
+    CodeInfo {
+        code: ROUTABILITY_ROUNDS,
+        summary: "routability-driven placement rounds",
+        explanation: "The summary of the inflation rounds of one global placement: the rounds run, the round kept, the congestion measure RC before and after, the area added as a share of the whitespace, the largest area ratio, and why the rounds ended (`target`, `max_rounds`, `stall`, `no room` or `nothing to inflate`). Severity: note.",
     },
     CodeInfo {
         code: NO_DBU_PER_UM,

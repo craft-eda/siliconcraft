@@ -40,6 +40,7 @@ fn new_ctx() -> Ctx {
         .chain(LibSyntheticKnobs::defs())
         .chain(PlaceGlobalKnobs::defs())
         .chain(PlaceMlgKnobs::defs())
+        .chain(sc_place::knobs::PlaceRoutabilityKnobs::defs())
         .chain(PlaceTimingKnobs::defs())
         .chain(TimingKnobs::defs())
         .chain(WireKnobs::defs())

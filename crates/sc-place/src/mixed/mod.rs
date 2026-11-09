@@ -178,6 +178,7 @@ pub fn run(
         descend(
             &mut s,
             &Phase {
+                iter_base: 0,
                 stop: f64::NEG_INFINITY,
                 max_iters: knobs.filler_iters,
                 lambda: Some(mgp.lambda),
@@ -217,6 +218,7 @@ pub fn run(
         descend(
             &mut s,
             &Phase {
+                iter_base: 0,
                 stop: knobs.cgp_overflow_stop,
                 max_iters: cgp_max,
                 lambda: Some(mgp.lambda),
@@ -323,6 +325,7 @@ fn mgp<'a>(
     let mgp = descend(
         &mut s,
         &Phase {
+            iter_base: 0,
             stop: knobs.overflow_stop,
             max_iters: mgp_max,
             lambda: None,

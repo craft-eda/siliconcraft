@@ -642,6 +642,7 @@ fn spef_session(reg: &Registry, dir: &std::path::Path, place: bool) -> Ctx {
     for d in sc_place::knobs::PlaceGlobalKnobs::defs()
         .into_iter()
         .chain(sc_place::knobs::PlaceMlgKnobs::defs())
+        .chain(sc_place::knobs::PlaceRoutabilityKnobs::defs())
         .chain(sc_place::knobs::PlaceTimingKnobs::defs())
         .chain([sc_kernel::backend_knob("place")])
     {

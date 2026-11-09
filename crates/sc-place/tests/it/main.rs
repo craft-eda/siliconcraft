@@ -12,5 +12,6 @@ mod lg;
 mod mixed;
 mod model;
 mod overlay;
+mod routability;
 mod rudy;
 mod wa;
