@@ -378,7 +378,21 @@ pub(crate) async fn route(state: Arc<State>, req: Request<Incoming>) -> Response
                 .headers()
                 .get(IF_NONE_MATCH)
                 .and_then(|v| v.to_str().ok());
+            // A batch has three address parts and `g`; a single blob has the group in front.
+            let batch = rest.len() == 3;
+            let raw = req.uri().query();
+            let list = raw.and_then(|q| q.strip_prefix("g="));
+            if raw.is_some() && (!batch || list.is_none() || list.is_some_and(|l| l.contains('&')))
+            {
+                return sc_tiles::serve::reply(
+                    StatusCode::BAD_REQUEST,
+                    "only a batch takes a query, and it is g=<groups>\n",
+                );
+            }
             match state.hub.view_for(cid) {
+                Some(view) if batch => {
+                    sc_tiles::serve::batch_reply(&view.archive, cid, rest, list, inm)
+                }
                 Some(view) => sc_tiles::serve::tile_reply(&view.archive, cid, rest, inm),
                 None => error_reply(&ApiError::not_found("unknown content id")),
             }

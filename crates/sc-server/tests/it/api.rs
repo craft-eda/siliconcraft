@@ -39,6 +39,74 @@ fn field<'a>(v: &'a Value, name: &str) -> &'a str {
 }
 
 #[test]
+fn a_batch_of_groups_is_the_frames_of_the_single_blobs_and_is_strict() {
+    let (_dir, server) = setup();
+    let cid = server.cid.clone();
+    let groups = json(&get(&server, "/v1/meta"))["groups"].clone();
+    assert_eq!(groups, serde_json::json!(["p"]));
+    // One group: the frame of the plain blob.
+    let single = get(&server, &format!("/v1/t/{cid}/p/0/0/0"));
+    let batch = get(&server, &format!("/v1/t/{cid}/0/0/0?g=p"));
+    assert_eq!(batch.status, 200);
+    let mut expect = Vec::new();
+    let archive_hash = batch.body[7..23].to_vec();
+    assert_ne!(archive_hash, vec![0; 16]);
+    expect.extend_from_slice(&sc_tiles::PLACEMENT.to_le_bytes());
+    expect.push(1);
+    expect.extend_from_slice(&(single.body.len() as u32).to_le_bytes());
+    expect.extend_from_slice(&archive_hash);
+    expect.extend_from_slice(&single.body);
+    assert_eq!(batch.body, expect);
+    let frames = sc_tiles::frames::decode_frames(&batch.body, &[sc_tiles::PLACEMENT]).unwrap();
+    assert_eq!(frames, vec![Some(&single.body[..])]);
+    // An empty blob is a frame marked empty in a 200 reply.
+    let meta = json(&get(&server, "/v1/meta"));
+    let zmax = meta["zmax"].as_u64().unwrap();
+    let side = 1u64 << zmax;
+    let empty = (0..side)
+        .find(|k| {
+            get(
+                &server,
+                &format!("/v1/t/{cid}/p/{zmax}/{k}/{}", side - 1 - k),
+            )
+            .status
+                == 204
+        })
+        .unwrap();
+    let r = get(
+        &server,
+        &format!("/v1/t/{cid}/{zmax}/{empty}/{}?g=p", side - 1 - empty),
+    );
+    assert_eq!(r.status, 200);
+    assert_eq!(
+        sc_tiles::frames::decode_frames(&r.body, &[sc_tiles::PLACEMENT]).unwrap(),
+        vec![None]
+    );
+    // Strict: not sorted, repeated, unknown, empty, without g, with another parameter, a query on
+    // the plain route, a bad address and another content id.
+    for bad in [
+        "g=", "g=p,p", "g=7", "g=0,p", "g=p,", "g=p&x=1", "x=p", "g=p%2C",
+    ] {
+        assert_eq!(
+            get(&server, &format!("/v1/t/{cid}/0/0/0?{bad}")).status,
+            400,
+            "{bad}"
+        );
+    }
+    assert_eq!(get(&server, &format!("/v1/t/{cid}/0/0/0")).status, 400);
+    assert_eq!(
+        get(&server, &format!("/v1/t/{cid}/p/0/0/0?g=p")).status,
+        400
+    );
+    assert_eq!(get(&server, &format!("/v1/t/{cid}/0/0/zz?g=p")).status, 404);
+    let other = "0".repeat(cid.len());
+    assert_eq!(
+        get(&server, &format!("/v1/t/{other}/0/0/0?g=p")).status,
+        404
+    );
+}
+
+#[test]
 fn meta_tiles_and_inspection_on_a_small_checkpoint() {
     let (_dir, server) = setup();
     let cid = server.cid.clone();
@@ -47,7 +115,7 @@ fn meta_tiles_and_inspection_on_a_small_checkpoint() {
     let meta = get(&server, "/v1/meta");
     assert_eq!(meta.status, 200);
     assert_eq!(json(&meta)["content_id"], cid);
-    let tile = get(&server, &format!("/v1/t/{cid}/0/0/0"));
+    let tile = get(&server, &format!("/v1/t/{cid}/p/0/0/0"));
     assert_eq!(tile.status, 200);
     let decoded = sc_tiles::decode(&tile.body, &sc_tiles::Limits::default()).unwrap();
     assert_eq!(decoded.id, sc_tiles::TileId { z: 0, x: 0, y: 0 });
@@ -57,13 +125,35 @@ fn meta_tiles_and_inspection_on_a_small_checkpoint() {
     let zmax = json(&meta)["zmax"].as_u64().unwrap();
     let side = 1u64 << zmax;
     let empty = (0..side)
-        .map(|k| get(&server, &format!("/v1/t/{cid}/{zmax}/{k}/{}", side - 1 - k)))
+        .map(|k| {
+            get(
+                &server,
+                &format!("/v1/t/{cid}/p/{zmax}/{k}/{}", side - 1 - k),
+            )
+        })
         .find(|r| r.status == 204)
         .expect("an empty tile at the finest level");
     assert!(empty.body.is_empty());
+    // A group is `p` or the index of a technology layer; the test checkpoint has no technology
+    // layers, so any index is an empty blob (204) and a bad group name a bad address (404).
+    assert_eq!(get(&server, &format!("/v1/t/{cid}/3/0/0/0")).status, 204);
+    for bad in ["x", "03", "-1", "65535", "p0"] {
+        assert_eq!(
+            get(&server, &format!("/v1/t/{cid}/{bad}/0/0/0")).status,
+            404,
+            "{bad}"
+        );
+    }
+    let meta_json = json(&meta);
+    assert!(
+        meta_json["groups"]
+            .as_array()
+            .unwrap()
+            .contains(&serde_json::json!("p"))
+    );
     let other = "0".repeat(cid.len());
-    assert_eq!(get(&server, &format!("/v1/t/{other}/0/0/0")).status, 404);
-    assert_eq!(get(&server, &format!("/v1/t/{cid}/0/0/zz")).status, 404);
+    assert_eq!(get(&server, &format!("/v1/t/{other}/p/0/0/0")).status, 404);
+    assert_eq!(get(&server, &format!("/v1/t/{cid}/p/0/0/zz")).status, 404);
 
     // Properties of a placed instance, with its geometry.
     let r = get(&server, &format!("/v1/{cid}/object/instance/0"));
@@ -286,7 +376,7 @@ fn slow_client_does_not_block_another() {
     let cid = server.cid.clone();
     // A pipelines many requests and reads nothing, so its replies fill the socket buffers.
     let sock = server.sock.clone();
-    let path = format!("/v1/t/{cid}/0/0/0");
+    let path = format!("/v1/t/{cid}/p/0/0/0");
     let hog = std::thread::spawn(move || {
         let mut s = UnixStream::connect(&sock).unwrap();
         s.set_write_timeout(Some(Duration::from_millis(1500)))
@@ -307,7 +397,7 @@ fn slow_client_does_not_block_another() {
     let start = Instant::now();
     let mut conn = Conn::connect(&Target::Unix(server.sock.clone())).unwrap();
     for _ in 0..20 {
-        let r = conn.get(&format!("/v1/t/{cid}/0/0/0")).unwrap();
+        let r = conn.get(&format!("/v1/t/{cid}/p/0/0/0")).unwrap();
         assert_eq!(r.status, 200);
     }
     let r = conn.get(&format!("/v1/{cid}/search?q=u")).unwrap();

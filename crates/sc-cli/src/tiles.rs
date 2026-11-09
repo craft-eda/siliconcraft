@@ -94,11 +94,15 @@ pub(super) fn build(args: &ArgMatches, io: &mut Io) -> i32 {
         "entries": report.entries,
         "tiles": report.tiles,
         "levels": levels,
-        "raster_blocks": report.raster_blocks.iter().map(|(l, n)| json!({format!("{l:?}"): n})).collect::<Vec<_>>(),
+        "raster_blocks": report.raster_blocks.iter().map(|(l, n)| json!({l.to_string(): n})).collect::<Vec<_>>(),
         "total_bytes": report.total_bytes,
         "max_tile_bytes": report.max_tile_bytes,
         "p99_tile_bytes": report.p99_tile_bytes,
-        "vector_from": report.vector_from.iter().map(|(l, z)| json!({format!("{l:?}"): z})).collect::<Vec<_>>(),
+        "vector_from": report.vector_from.iter().map(|(l, z)| json!({l.to_string(): z})).collect::<Vec<_>>(),
+        "rects": report.rects.iter().map(|(k, n)| json!({k.name(): n})).collect::<Vec<_>>(),
+        "layers": report.layers.len(),
+        "tech_layers": report.tech.len(),
+        "zmax_start": report.zmax_start,
         "notes": report.notes.iter().map(|(k, v)| json!({*k: v})).collect::<Vec<_>>(),
         "seconds": {
             "checkpoint_open": secs(open),
@@ -132,17 +136,21 @@ pub(super) fn stats(args: &ArgMatches, io: &mut Io) -> i32 {
         Ok(l) => l,
         Err(e) => return fail(io, sc_tiles::codes::TIL0003, "cannot decode a tile", e),
     };
-    let mut text = String::from("level layer       vector   raster  raster+overlay\n");
+    let mut text = String::from("level layer             vector   raster  raster+overlay\n");
+    let meta = a.meta();
+    let name = |l: &sc_tiles::Layer| match meta.tech.get(usize::from(l.tech)) {
+        Some(t) if l.tech != sc_tiles::Layer::NONE => format!("{} {}", l.kind.name(), t.name),
+        _ => l.kind.name().to_owned(),
+    };
     for (z, row) in levels.iter().enumerate() {
-        for layer in sc_tiles::Layer::ALL {
-            let c = row[layer as usize];
+        for (layer, c) in meta.layers.iter().zip(row) {
             if c.vector + c.raster + c.raster_overlay == 0 {
                 continue;
             }
             let _ = writeln!(
                 text,
-                "{z:>5} {:<11}{:>8} {:>8} {:>15}",
-                format!("{layer:?}"),
+                "{z:>5} {:<17}{:>8} {:>8} {:>15}",
+                name(layer),
                 c.vector,
                 c.raster,
                 c.raster_overlay

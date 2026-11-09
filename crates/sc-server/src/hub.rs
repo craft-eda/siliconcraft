@@ -103,27 +103,28 @@ pub(crate) struct Hub {
     pub(crate) config: Config,
 }
 
-/// The tiles whose bytes differ between two archives, or `None` when the grids differ or more than
-/// `cap` tiles differ.
+/// The tiles of which some group differs between two archives, or `None` when the grids differ or
+/// more than `cap` tiles differ.
 fn changed_tiles(old: &Archive, new: &Archive, cap: usize) -> Option<Vec<TileId>> {
     if old.meta().world != new.meta().world {
         return None;
     }
     let mut changed = Vec::new();
-    for id in new.ids() {
-        if old.hash(id) != new.hash(id) {
+    for (id, group) in new.ids() {
+        if old.hash(id, group) != new.hash(id, group) {
             changed.push(id);
         }
     }
-    for id in old.ids() {
-        if new.hash(id).is_none() {
+    for (id, group) in old.ids() {
+        if new.hash(id, group).is_none() {
             changed.push(id);
         }
     }
+    changed.sort();
+    changed.dedup();
     if changed.len() > cap {
         return None;
     }
-    changed.sort();
     Some(changed)
 }
 

@@ -246,7 +246,7 @@ fn command_accept_publishes_new_content_id() {
 fn get_tile(server: &Running, cid: &str) -> u16 {
     let mut conn =
         sc_tiles::http::Conn::connect(&sc_tiles::http::Target::Unix(server.sock.clone())).unwrap();
-    conn.get(&format!("/v1/t/{cid}/0/0/0")).unwrap().status
+    conn.get(&format!("/v1/t/{cid}/p/0/0/0")).unwrap().status
 }
 
 #[test]
