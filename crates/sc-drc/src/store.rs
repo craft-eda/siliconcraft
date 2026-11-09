@@ -15,22 +15,24 @@
 //! The check ([`check_tiled`]) cuts the layout into windows by shape count
 //! ([`Store::windows`]; the same k-d split as [`crate::partition`]). Per window it gathers the
 //! shapes of every polygon with a shape within [`Store::halo`] of the window, whole, builds a
-//! local [`Engine`] of them in their global order and keeps the violations whose owning point
-//! lies in the window. Whole polygons keep the area and shape rules exact (the maximal
-//! rectangles, slices and loops of a polygon are those of the whole polygon); the halo keeps
-//! the pair and edge rules exact (every query of a rule reads shapes within the halo of its
-//! window, and a shape in reach brings its polygon). Polygon numbers of the local engine keep
-//! the order of those of the engine of every shape, so the violations are the same. This is
-//! the two-level structure of Dr. CU applied to the checker: a store for the layout and a local
-//! structure per unit of work.
+//! local [`Engine`] of them and keeps the violations whose owning point lies in the window.
+//! Whole polygons keep the area and shape rules exact (the maximal rectangles, slices and
+//! loops of a polygon are those of the whole polygon). A query of a rule that reaches past the
+//! gathered region (a marker along a long parallel run) is recorded by the local engine; the
+//! polygons there are added and the window is checked again, until no query escapes, so the
+//! result does not depend on the halo (see [`Store::check_window`]). The polygons added come
+//! last in the numbering of the local engine; no rule reads that order. This is the two-level
+//! structure of Dr. CU applied to the checker: a store for the layout and a local structure
+//! per unit of work.
 //!
-//! Cost: a polygon near the edges of windows is built once per window that sees it, so the CPU
-//! of the check is above that of one engine (long polygons, such as the rails of a row, are
-//! built in every window along them). Memory: the store plus, at any moment, the local engines
-//! of the windows in flight, about the threads times the largest window (at most about 540
-//! bytes per shape of the window and of the polygons it brings). Serial parts: the window
-//! split (a grid of at most 256 by 256 cells) and the merge of the violations; both are small
-//! beside the shapes.
+//! Cost: a polygon near the edges of windows is built once per window that sees it. A polygon
+//! that spans the die (a supply ring or the stripes of one layer joined by a ring) is built
+//! whole in every window it touches, so the work grows faster than the design, and the memory
+//! of a window grows with such a polygon: the bound of about threads times a window holds only
+//! while the polygons are small beside a window. Memory: the store plus, at any moment, the
+//! local engines of the windows in flight (about 540 bytes per shape of the window and of the
+//! polygons it brings). Serial parts: the window split (a grid of at most 256 by 256 cells)
+//! and the merge of the violations; both are small beside the shapes.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -54,7 +56,8 @@ const GRAIN: usize = 1 << 16;
 const BIN_GRAIN: usize = 1 << 14;
 /// The most corners that place the grid lines of the windows.
 const SAMPLES: usize = 1 << 20;
-/// The shapes a window holds, about: the memory of a tile does not grow with the design.
+/// The shapes a window holds, counted at their lower left corners. The whole polygons that
+/// reach into a window come on top, so a window's memory is this plus the polygons it sees.
 const TILE_SHAPES: u64 = 1 << 17;
 /// The fewest windows, so that a small design still keeps the threads busy.
 const MIN_PARTS: u64 = 64;
@@ -90,7 +93,9 @@ pub struct WindowCheck {
     pub built: u64,
 }
 
-/// The order of the polygons of an engine: layer, owner, first rectangle, first shape.
+/// The order of the polygons of an engine: layer, owner, rectangle of the first shape and the
+/// polygon's number in the local engine (never decides: two polygons of one owner and layer
+/// have different first rectangles).
 pub type WarnKey = (u16, Owner, Rect, u32);
 
 /// The result of the windows of a check.
@@ -284,8 +289,9 @@ impl Store {
             + self.bins.bytes()
     }
 
-    /// How far around a window the shapes are read: two halos of the rules, because a rule
-    /// that starts at a violation of the window reads one halo around it.
+    /// How far around a window the shapes are gathered at first: two halos plus 2. The rules
+    /// read one halo plus 1 around the window, so this margin makes an extension rare; it is
+    /// a speed choice and does not change a result.
     #[must_use]
     pub fn halo(&self) -> i64 {
         2 * i64::from(self.tech.max_halo()) + 2
@@ -383,7 +389,16 @@ impl Store {
     /// # Errors
     /// The first error of a task (none today).
     pub fn check_window(&self, w: Rect) -> Result<WindowCheck, Diagnostic> {
-        let mut cover = vec![grow(w, self.halo())];
+        self.check_window_with(w, self.halo())
+    }
+
+    /// [`Store::check_window`] gathering `halo` around the window at first. A smaller halo
+    /// only costs more extensions; the result is the same.
+    ///
+    /// # Errors
+    /// The first error of a task (none today).
+    pub fn check_window_with(&self, w: Rect, halo: i64) -> Result<WindowCheck, Diagnostic> {
+        let mut cover = vec![grow(w, halo)];
         let mut have = self.gather(&cover);
         let local: Vec<Shape> = have.iter().map(|&i| self.shapes[i as usize]).collect();
         let (mut e, first) =

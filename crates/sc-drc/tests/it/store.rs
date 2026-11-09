@@ -149,6 +149,8 @@ fn the_polygons_of_the_store_are_those_of_the_engine() {
 
 #[test]
 fn a_violation_on_a_window_edge_counts_once() {
+    // The lists are compared after `sort`, the order of `Violation` (the canonical order), and
+    // the merge of `check_windows` is left out on purpose, so a repeat would show.
     let shapes = layout(6000);
     let want = whole(&shapes);
     let s = Store::build(rules(), shapes, Scope::Routed).unwrap();
@@ -189,4 +191,37 @@ fn a_polygon_across_windows_keeps_its_area_and_its_shape_rules() {
         .collect();
     shapes.extend(layout(8000));
     same(&tiled(&shapes, 256), &whole(&shapes), "a long polygon");
+}
+
+#[test]
+fn a_halo_shorter_than_the_reach_is_made_up_by_the_extension() {
+    // Long parallel wires of one net with other nets between and beside them: the markers
+    // are longer than any halo, and the polygons beside the run decide the result.
+    let mut shapes = layout(3000);
+    for k in 0..40 {
+        let y = 500 + k * 220;
+        shapes.push(wire(0, 100 + k as u32 % 3, 0, y, 9000, y + 100));
+        shapes.push(wire(
+            0,
+            100 + (k as u32 + 1) % 3,
+            4000 + k * 50,
+            y + 60,
+            4300 + k * 50,
+            y + 160,
+        ));
+    }
+    let want = whole(&shapes);
+    let s = Store::build(rules(), shapes, Scope::Routed).unwrap();
+    let windows = s.windows_of(64);
+    let mut got: Vec<Violation> = Vec::new();
+    let mut extended = 0;
+    for w in &windows {
+        let c = s.check_window_with(*w, 0).unwrap();
+        extended += u32::from(c.rounds > 1);
+        got.extend(c.violations);
+    }
+    got.sort();
+    got.dedup();
+    assert!(extended > 0, "no window was extended");
+    same(&got, &want, "halo 0");
 }
