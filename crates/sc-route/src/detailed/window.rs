@@ -314,11 +314,9 @@ impl NetView<'_> {
             }
             (CLS_UP | CLS_DOWN, Leave::Stop) => both(arriving),
             // Along the line from the low side: the open side of the pad is the high one.
-            (CLS_LO | CLS_HI, Leave::Via(up)) => self.end_hit(
-                node,
-                if up { END_UP } else { END_DOWN },
-                arrival == CLS_LO,
-            ),
+            (CLS_LO | CLS_HI, Leave::Via(up)) => {
+                self.end_hit(node, if up { END_UP } else { END_DOWN }, arrival == CLS_LO)
+            }
             _ => false,
         };
         if hit { self.prices.space } else { 0 }
@@ -652,7 +650,11 @@ impl SearchGraph for NetView<'_> {
                     }
                     // The step arrives from the low side when it goes up.
                     let at = Self::class_offset(g, if $up { CLS_LO } else { CLS_HI });
-                    f(row + to_c * g.k + at + tk, cost, h_line + dist(pc, clo, chi));
+                    f(
+                        row + to_c * g.k + at + tk,
+                        cost,
+                        h_line + dist(pc, clo, chi),
+                    );
                 }
             }};
         }
@@ -1811,13 +1813,13 @@ pub(super) fn fix_min_area(
             };
             let room =
                 |r: &Router<'_>, from: i32, to: i32| side_free(r, l, across, from, to, net.id);
-            let tip = |r: &Router<'_>, at: i32, up: bool| tip_free(r.kit, &r.graph, l, across, at, up, net.id);
-            let up_ok = hi + more <= win_hi
-                && room(router, hi, hi + more)
-                && tip(router, hi + more, true);
-            let dn_ok = lo - more >= win_lo
-                && room(router, lo - more, lo)
-                && tip(router, lo - more, false);
+            let tip = |r: &Router<'_>, at: i32, up: bool| {
+                tip_free(r.kit, &r.graph, l, across, at, up, net.id)
+            };
+            let up_ok =
+                hi + more <= win_hi && room(router, hi, hi + more) && tip(router, hi + more, true);
+            let dn_ok =
+                lo - more >= win_lo && room(router, lo - more, lo) && tip(router, lo - more, false);
             let (new_lo, new_hi) = if up_ok || !dn_ok && hi + more <= win_hi {
                 (lo, hi + more)
             } else if lo - more >= win_lo {
@@ -1878,7 +1880,9 @@ pub(super) fn tip_free(
     } else {
         g.coords.partition_point(|&v| v <= at).saturating_sub(1)
     };
-    let m = graph.marks.end_at(g.node(i as u32, c as u32) as usize, END_WIRE, up);
+    let m = graph
+        .marks
+        .end_at(g.node(i as u32, c as u32) as usize, END_WIRE, up);
     m == EMPTY || m == me
 }
 
@@ -2020,9 +2024,17 @@ mod tests {
             via_r_kohm: None,
         };
         let layers = vec![
-            l("m1", LayerKind::Routing, Some(sc_db::library::Direction::Horizontal)),
+            l(
+                "m1",
+                LayerKind::Routing,
+                Some(sc_db::library::Direction::Horizontal),
+            ),
             l("v1", LayerKind::Cut, None),
-            l("m2", LayerKind::Routing, Some(sc_db::library::Direction::Vertical)),
+            l(
+                "m2",
+                LayerKind::Routing,
+                Some(sc_db::library::Direction::Vertical),
+            ),
         ];
         let mut rules = vec![LayerRules::default(); 3];
         for k in [0, 2] {

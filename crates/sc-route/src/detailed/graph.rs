@@ -844,8 +844,14 @@ impl WindowGraph {
         // reach further across and are not marked.
         let (cap_lo, cap_hi) = (-hw, info.width - hw);
         let cap = Rect {
-            lo: Point { x: cap_lo, y: cap_lo },
-            hi: Point { x: cap_hi, y: cap_hi },
+            lo: Point {
+                x: cap_lo,
+                y: cap_lo,
+            },
+            hi: Point {
+                x: cap_hi,
+                y: cap_hi,
+            },
         };
         let pads: [Option<(Rect, usize, bool)>; 3] = [
             kit.pairs.get(l).map(|p| (p.bottom, END_UP, false)),
@@ -964,7 +970,9 @@ impl WindowGraph {
                 };
                 let m = match which {
                     Mark::Space | Mark::SpaceBelow => &mut self.marks.via_space[site],
-                    Mark::End(kind, hi) => &mut self.marks.end[site * 6 + kind * 2 + usize::from(hi)],
+                    Mark::End(kind, hi) => {
+                        &mut self.marks.end[site * 6 + kind * 2 + usize::from(hi)]
+                    }
                 };
                 add(m, owner);
             }
@@ -1090,7 +1098,11 @@ pub(super) fn end_regions_sided(
                 }
             }
         }
-        ends.push((i64::from(e.width), [(dirs[0].0, dirs[0].1), (dirs[1].0, dirs[1].1)], 0));
+        ends.push((
+            i64::from(e.width),
+            [(dirs[0].0, dirs[0].1), (dirs[1].0, dirs[1].1)],
+            0,
+        ));
     }
     for k in tech.eol_keepout(lib) {
         if bodies && k.corner_only {
@@ -1352,7 +1364,7 @@ mod tests {
     use sc_drc::Tech;
 
     use super::{
-        Div, EMPTY, Kit, LayerInfo, LayerUse, PairVia, Side, END_UP, WindowGraph, end_regions,
+        Div, EMPTY, END_UP, Kit, LayerInfo, LayerUse, PairVia, Side, WindowGraph, end_regions,
         end_regions_sided,
     };
 
@@ -1682,7 +1694,10 @@ mod tests {
             let i = gr.lines.binary_search(&500).unwrap() as u32;
             let c = gr.coords.binary_search(&700).unwrap() as u32;
             let n = gr.node(i, c) as usize;
-            (g.marks.end_at(n, END_UP, false), g.marks.end_at(n, END_UP, true))
+            (
+                g.marks.end_at(n, END_UP, false),
+                g.marks.end_at(n, END_UP, true),
+            )
         };
         // The wire starts 250 beyond the pad's right edge: inside the 300 between two ends.
         assert_eq!(sides(rect(1000, 450, 1600, 550)), (EMPTY, 5));
