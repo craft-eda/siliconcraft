@@ -467,3 +467,27 @@ fn a_ratio_map_has_one_value_per_tile() {
     let mut c = open_layers();
     c.derate(0, &[RATIO_ONE]);
 }
+
+#[test]
+fn from_layers_refuses_a_layer_of_the_wrong_size() {
+    use sc_grid::capacity::LayerMap;
+    let g = grid(30, 20, 10); // 3 x 2 tiles
+    let layer = |n: usize| LayerMap {
+        id: LayerId::new(0),
+        horizontal: true,
+        tracks: vec![0; n],
+        track_count: 0,
+        total_dbu: 0,
+        blocked_dbu: 0,
+    };
+    assert_eq!(
+        CapacityMap::from_layers(g.clone(), vec![layer(6), layer(6)])
+            .unwrap()
+            .layers()
+            .len(),
+        2
+    );
+    let e = CapacityMap::from_layers(g, vec![layer(6), layer(5)]).unwrap_err();
+    assert_eq!(e.code().as_str(), "GRD0007");
+    assert_eq!(e.message, "a layer has 5 values for a grid of 6 tiles");
+}

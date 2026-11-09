@@ -450,17 +450,23 @@ pub const IGR0003: Code = Code::error("IGR0003");
 pub const IGR0004: Code = Code::error("IGR0004");
 /// An ISPD 2008 problem file without the capacity adjustment count.
 pub const IGR0005: Code = Code::note("IGR0005");
+/// Nets of an ISPD 2008 problem file that are wider than the minimum width of a layer.
+pub const IGR0006: Code = Code::note("IGR0006");
 /// A line of an ISPD 2008 route file that fits no form of the format.
 pub const IGR0101: Code = Code::error("IGR0101");
 /// A segment of an ISPD 2008 route that is not a straight line.
 pub const IGR0102: Code = Code::error("IGR0102");
+/// A segment of an ISPD 2008 route on layer 0.
+pub const IGR0104: Code = Code::error("IGR0104");
+/// An ISPD 2008 route net whose segment count does not match its segments.
+pub const IGR0103: Code = Code::note("IGR0103");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: IGR0001,
         summary: "ISPD 2008 problem syntax error",
-        explanation: "A line of an ISPD 2008 global routing problem file fits no form of the format (`grid`, the five per-layer lines, the origin and tile size, `num net`, net headers, pins, the adjustment count and the adjustments), or the file ends before the lines that a count announces, or text follows the last adjustment. The location is the line. Severity: error.",
+        explanation: "A line of an ISPD 2008 global routing problem file fits no form of the format (`grid`, the five per-layer lines, the origin and tile size, `num net`, net headers, pins, the adjustment count and the adjustments), or the file ends before the lines that a count announces, or a line where a capacity adjustment count is due fits no count. The location is the line, or the end of the file. Severity: error.",
     },
     CodeInfo {
         code: IGR0002,
@@ -483,6 +489,11 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "An ISPD 2008 problem file ends after its nets with no capacity adjustment count. The evaluation script accepts such a file; the reader takes it as a problem with no adjustments. Severity: note.",
     },
     CodeInfo {
+        code: IGR0006,
+        summary: "ISPD 2008 nets wider than the layer minimum",
+        explanation: "Some nets of an ISPD 2008 problem file have a minimum width above the minimum width of a layer. The evaluation script charges each edge of such a net its own width plus the layer spacing, so a model that charges the layer width under-counts them. The message gives the count and the first net. Severity: note.",
+    },
+    CodeInfo {
         code: IGR0101,
         summary: "ISPD 2008 route syntax error",
         explanation: "A line of an ISPD 2008 route file fits no form of the format (`name id [segments]`, `(x,y,layer)-(x,y,layer)`, `!`), or the file ends inside a net. The location is the line. Severity: error.",
@@ -490,7 +501,17 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: IGR0102,
         summary: "ISPD 2008 route segment is not a straight line",
-        explanation: "A segment of an ISPD 2008 route is diagonal, has length zero or names layer 0. A segment runs along x, along y or between layers. The reader gives it with the line; the writer refuses it before writing it. Severity: error.",
+        explanation: "A segment of an ISPD 2008 route is diagonal or has length zero. A segment runs along x, along y or between layers. The reader gives it with the line; the writer refuses it before writing it. Severity: error.",
+    },
+    CodeInfo {
+        code: IGR0103,
+        summary: "ISPD 2008 route segment count differs from the segments",
+        explanation: "A net of an ISPD 2008 route file announces a number of segments that differs from the segment lines before its `!`. The count is optional in the format and the evaluation script ignores it unless verbose; the reader takes the segments that are there. The location is the net line. Severity: note.",
+    },
+    CodeInfo {
+        code: IGR0104,
+        summary: "ISPD 2008 route segment on layer 0",
+        explanation: "A segment of an ISPD 2008 route names layer 0; layers count from 1. The reader gives it with the line; the writer refuses it before writing it. Severity: error.",
     },
     CodeInfo {
         code: GDE0001,
@@ -1925,6 +1946,6 @@ mod tests {
             assert!(!c.summary.is_empty() && !c.explanation.is_empty());
             assert!(c.explanation.contains("Severity: "), "{s}");
         }
-        assert_eq!(CODES.len(), 211);
+        assert_eq!(CODES.len(), 214);
     }
 }

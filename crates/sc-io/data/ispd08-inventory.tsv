@@ -15,10 +15,10 @@ origin_and_tile	problem	ISPD2008	Input/Output Format: `lower_left_x lower_left_y
 num_net	problem	ISPD2008	Input/Output Format: `num net #`	number of nets
 net_header	problem	ISPD2008	Input/Output Format: `netname id_# number_of_pins` and `minimum_width`	the benchmark files and the evaluator have one line of four fields: name, id, pin count, minimum width
 pin	problem	ISPD2008	Input/Output Format: `x y layer`	position in database units, layer from 1
-adjustment_count	problem	ISPD2008	Input/Output Format: `# capacity adjustments`	the count line before the adjustments; a file without it has no adjustments, with a note
+adjustment_count	problem	ISPD2008	Input/Output Format: `# capacity adjustments`	the count line before a group of adjustments; a file has any number of groups (a later line sets its edge again), or none, with a note
 capacity_adjustment	problem	ISPD2008	Input/Output Format: `column row layer column row layer reduced_capacity_level`	absolute capacity of the edge between two adjacent tiles of one layer
 blank_line	problem	ISPD2008	eval2008.pl: blank lines are skipped before `num net` and after the nets	the reader skips blank lines everywhere
-net_header	route	ISPD2008	eval2008.pl: `name id [segments]`	the segment count is optional in the evaluator; the writer writes it
+net_header	route	ISPD2008	eval2008.pl: `name id [segments]`	the segment count is optional in the evaluator; the reader notes a count that differs from the segments; the writer writes it
 segment	route	ISPD2008	Small sample input/output files (output): `(x,y,layer)-(x,y,layer)`	position in database units, layer from 1; a segment runs along x, along y or between layers
 net_end	route	ISPD2008	Small sample input/output files (output): `!`	closes a net
 blank_line	route	ISPD2008	eval2008.pl: blank lines are skipped in the route file	skipped everywhere

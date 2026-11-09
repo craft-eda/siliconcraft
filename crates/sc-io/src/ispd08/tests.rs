@@ -1,8 +1,8 @@
 #![allow(clippy::unwrap_used, reason = "test code")]
 
 use super::{
-    IGR0001, IGR0002, IGR0003, IGR0004, IGR0005, IGR0101, IGR0102, Pin, RouteNet, Segment, WRITTEN,
-    read, read_route, write,
+    IGR0001, IGR0002, IGR0003, IGR0004, IGR0005, IGR0006, IGR0101, IGR0102, IGR0103, IGR0104, Pin,
+    RouteNet, Segment, WRITTEN, read, read_route, write,
 };
 
 /// The sample input of the contest page (`eval2008.zip`, file `3d.txt`).
@@ -142,8 +142,11 @@ fn crafted_adjustments_and_nets_are_rejected() {
         )
     );
     assert_eq!(
-        codes(&format!("{SAMPLE}7\n")),
-        one(&IGR0001, "text after the capacity adjustments: `7`")
+        codes(&format!("{SAMPLE}x\n")),
+        one(
+            &IGR0001,
+            "expected the number of capacity adjustments, found `x`"
+        )
     );
     assert_eq!(
         codes("grid 1 1 1\n"),
@@ -219,11 +222,17 @@ fn crafted_routes_are_rejected() {
         err("A 0 1\n(5,5,1)-(15,15,1)\n!\n"),
         (
             IGR0102.as_str().to_owned(),
-            "`(5,5,1)-(15,15,1)` is not a straight line on layers from 1".into()
+            "`(5,5,1)-(15,15,1)` is not a straight line".into()
         )
     );
     assert_eq!(err("A 0 1\n(5,5,1)-(5,5,1)\n!\n").0, IGR0102.as_str());
-    assert_eq!(err("A 0 1\n(5,5,0)-(5,5,2)\n!\n").0, IGR0102.as_str());
+    assert_eq!(
+        err("A 0 1\n(5,5,0)-(5,5,2)\n!\n"),
+        (
+            IGR0104.as_str().to_owned(),
+            "`(5,5,0)-(5,5,2)` is on layer 0; layers count from 1".into()
+        )
+    );
     assert_eq!(
         err("A 0 1\n(5,5,1)-(15,5\n!\n"),
         (
@@ -273,4 +282,122 @@ fn the_written_list_names_what_the_writer_emits() {
                 .any(|c| c.context == *ctx && c.name == *name)
         );
     }
+}
+
+#[test]
+fn an_adjustment_with_huge_differences_does_not_overflow() {
+    // The differences sum to 1 modulo 2^32 on each axis alone: 4294967295 + 2.
+    for line in [
+        "0 0 1   4294967295 2 1   0",
+        "0 0 1   2 4294967295 1   0",
+        "4294967295 0 1   0 2 1   0",
+        "0 4294967295 1   2 0 1   0",
+    ] {
+        let text = SAMPLE.replace("1 1 2   1 2 2   0", line);
+        assert_eq!(
+            codes(&text),
+            one(
+                &IGR0003,
+                &format!("`{line}` does not join two adjacent tiles of one layer inside the grid")
+            ),
+            "{line}"
+        );
+    }
+}
+
+#[test]
+fn adjustment_groups_repeat_and_a_later_line_sets_the_edge_again() {
+    let text = format!("{SAMPLE}\n2\n0 0 1 1 0 1 5\n1 0 1 2 0 1 6\n1\n0 0 1 1 0 1 7\n");
+    let (p, notes) = read(&text, "p").unwrap();
+    assert_eq!(notes.len(), 0);
+    assert_eq!(p.adjustments.len(), 7);
+    assert_eq!(p.adjustments[6].capacity, 7);
+    // a group that is cut short
+    assert_eq!(
+        codes(&format!("{SAMPLE}2\n0 0 1 1 0 1 5\n")),
+        one(
+            &IGR0001,
+            "the file ends before the capacity adjustments that the count announces"
+        )
+    );
+}
+
+#[test]
+fn end_of_file_diagnostics_point_at_the_end() {
+    let end = |text: &str| -> (u32, u32) {
+        let d = read(text, "p").unwrap_err().remove(0);
+        match &d.locations[0] {
+            sc_api::diag::Location::Span { start, end, .. } => (*start, *end),
+            l => panic!("{l:?}"),
+        }
+    };
+    let cut = SAMPLE.replace("4\n1 0 1", "9\n1 0 1");
+    let n = u32::try_from(cut.len()).unwrap();
+    assert_eq!(end(&cut), (n, n));
+    let (_, notes) = read(SAMPLE.split("4\n1 0 1").next().unwrap(), "p").unwrap();
+    let cut = SAMPLE.split("4\n1 0 1").next().unwrap();
+    let n = u32::try_from(cut.len()).unwrap();
+    assert!(matches!(
+        &notes[0].locations[0],
+        sc_api::diag::Location::Span { start, end, .. } if (*start, *end) == (n, n)
+    ));
+    let d = read_route("A 0 1\n(5,5,1)-(15,5,1)\n", "r")
+        .unwrap_err()
+        .remove(0);
+    let n = u32::try_from("A 0 1\n(5,5,1)-(15,5,1)\n".len()).unwrap();
+    assert!(matches!(
+        &d.locations[0],
+        sc_api::diag::Location::Span { start, end, .. } if (*start, *end) == (n, n)
+    ));
+}
+
+#[test]
+fn nets_wider_than_a_layer_have_a_note() {
+    let text = SAMPLE.replace("A 0 2 1", "A 0 2 3");
+    let (p, notes) = read(&text, "p").unwrap();
+    assert!(p.is_wide(0));
+    assert_eq!(notes.len(), 1);
+    assert_eq!(notes[0].code(), IGR0006);
+    assert_eq!(
+        notes[0].message,
+        "1 nets are wider than the minimum width of a layer; the first is `A` with width 3"
+    );
+    assert!(!read(SAMPLE, "p").unwrap().0.is_wide(0));
+}
+
+#[test]
+fn a_segment_count_that_differs_has_a_note() {
+    let (r, notes) = read_route(
+        "A 0 3\n(5,5,1)-(15,5,1)\n!\nB 1\n(5,5,1)-(15,5,1)\n!\n",
+        "r",
+    )
+    .unwrap();
+    assert_eq!(r.len(), 2);
+    assert_eq!(notes.len(), 1);
+    assert_eq!(notes[0].code(), IGR0103);
+    assert_eq!(notes[0].message, "net `A` announces 3 segments and has 1");
+    assert!(
+        read_route("A 0 1\n(5,5,1)-(15,5,1)\n!\n", "r")
+            .unwrap()
+            .1
+            .is_empty()
+    );
+}
+
+#[test]
+fn the_writer_refuses_layer_zero() {
+    let bad = [RouteNet {
+        name: "A",
+        id: 0,
+        segments: vec![Segment {
+            from: (5, 5, 0),
+            to: (5, 5, 2),
+        }],
+    }];
+    let e = write(&mut Vec::new(), &bad).unwrap_err();
+    assert_eq!(e.kind(), std::io::ErrorKind::InvalidInput);
+    assert_eq!(
+        e.to_string(),
+        "IGR0104: a segment of net `A` is on layer 0, layers count from 1: Segment { from: (5, 5, 0), to: (5, 5, 2) }"
+    );
 }

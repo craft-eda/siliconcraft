@@ -13,7 +13,9 @@ pub mod constructs;
 use std::io;
 use std::ops::Range;
 
-pub use crate::codes::{IGR0001, IGR0002, IGR0003, IGR0004, IGR0005, IGR0101, IGR0102};
+pub use crate::codes::{
+    IGR0001, IGR0002, IGR0003, IGR0004, IGR0005, IGR0006, IGR0101, IGR0102, IGR0103, IGR0104,
+};
 pub use constructs::CONSTRUCTS;
 
 use sc_api::diag::{Code, Diagnostic};
@@ -121,6 +123,16 @@ impl Problem<'_> {
         &self.pins[r.start as usize..r.end as usize]
     }
 
+    /// Whether net `k` is wider than the minimum width of some layer. The evaluation script
+    /// charges every edge of a net `max(net width, layer width) + layer spacing`, so a net that
+    /// is wider needs more than the capacity model of a layer gives it.
+    #[must_use]
+    pub fn is_wide(&self, k: usize) -> bool {
+        self.minimum_width
+            .iter()
+            .any(|&w| self.nets[k].minimum_width > w)
+    }
+
     /// The tile (column, row) that holds a point: `floor((p - lower_left) / tile)`, as the
     /// evaluation script computes it.
     #[must_use]
@@ -218,14 +230,9 @@ pub fn read<'a>(src: &'a str, file: &str) -> ReadResult<Problem<'a>> {
     check_len(src.as_bytes(), file).map_err(|d| vec![d])?;
     let mut lines = Lines::new(src);
     let mut notes = Vec::new();
+    let end = Span::from_range(src.len(), src.len());
     let eof = |what: &str| {
-        vec![
-            Diagnostic::new(IGR0001, format!("the file ends before {what}")).at(Span {
-                start: 0,
-                end: 0,
-            }
-            .loc(file)),
-        ]
+        vec![Diagnostic::new(IGR0001, format!("the file ends before {what}")).at(end.loc(file))]
     };
 
     let l = lines.next_content().ok_or_else(|| eof("`grid`"))?;
@@ -401,7 +408,15 @@ pub fn read<'a>(src: &'a str, file: &str) -> ReadResult<Problem<'a>> {
                 format!("the net `{}` appears twice", w[0]),
             ));
         }
-        let first = u32::try_from(p.pins.len()).map_err(|_| eof("fewer pins"))?;
+        let too_many = || {
+            fail(
+                file,
+                &l,
+                IGR0002,
+                format!("the pins up to net `{}` are more than 2^32 - 1", w[0]),
+            )
+        };
+        let first = u32::try_from(p.pins.len()).map_err(|_| too_many())?;
         for _ in 0..h[1] {
             let pl = lines
                 .next_content()
@@ -444,7 +459,7 @@ pub fn read<'a>(src: &'a str, file: &str) -> ReadResult<Problem<'a>> {
             }
             p.pins.push(pin);
         }
-        let last = u32::try_from(p.pins.len()).map_err(|_| eof("fewer pins"))?;
+        let last = u32::try_from(p.pins.len()).map_err(|_| too_many())?;
         p.nets.push(Net {
             name: w[0],
             id: h[0],
@@ -453,8 +468,12 @@ pub fn read<'a>(src: &'a str, file: &str) -> ReadResult<Problem<'a>> {
         });
     }
 
-    // The adjustments: a count line, then that many lines. A file may end before the count.
-    if let Some(l) = lines.next_content() {
+    // The adjustments: groups of a count line and that many lines, as many groups as the file
+    // has (the evaluation script reads them in a loop; a later line sets the edge again). A file
+    // may end after the nets.
+    let mut groups = 0_usize;
+    while let Some(l) = lines.next_content() {
+        groups += 1;
         let c = numbers(l.text, 0).filter(|v| v.len() == 1);
         let Some(c) = c else {
             return Err(fail(
@@ -483,7 +502,8 @@ pub fn read<'a>(src: &'a str, file: &str) -> ReadResult<Problem<'a>> {
                 ));
             };
             let (a, b) = ((v[0], v[1], v[2]), (v[3], v[4], v[5]));
-            let adjacent = a.2 == b.2 && (a.0.abs_diff(b.0) + a.1.abs_diff(b.1) == 1);
+            let steps = u64::from(a.0.abs_diff(b.0)) + u64::from(a.1.abs_diff(b.1));
+            let adjacent = a.2 == b.2 && steps == 1;
             let inside = |t: TileLayer| t.0 < tiles_x && t.1 < tiles_y && t.2 >= 1 && t.2 <= layers;
             if !adjacent || !inside(a) || !inside(b) {
                 return Err(fail(
@@ -502,22 +522,25 @@ pub fn read<'a>(src: &'a str, file: &str) -> ReadResult<Problem<'a>> {
                 capacity: v[6],
             });
         }
-        if let Some(extra) = lines.next_content() {
-            return Err(fail(
-                file,
-                &extra,
-                IGR0001,
-                format!("text after the capacity adjustments: `{}`", extra.text),
-            ));
-        }
-    } else {
+    }
+    if groups == 0 {
         notes.push(
             Diagnostic::new(
                 IGR0005,
                 "the file has no capacity adjustment count; it has no adjustments".to_owned(),
             )
-            .at(Span { start: 0, end: 0 }.loc(file)),
+            .at(end.loc(file)),
         );
+    }
+    let wide = (0..p.nets.len()).filter(|&k| p.is_wide(k)).count();
+    if let Some(k) = (0..p.nets.len()).find(|&k| p.is_wide(k)) {
+        notes.push(Diagnostic::new(
+            IGR0006,
+            format!(
+                "{wide} nets are wider than the minimum width of a layer; the first is `{}` with width {}",
+                p.nets[k].name, p.nets[k].minimum_width
+            ),
+        ));
     }
     Ok((p, notes))
 }
@@ -558,8 +581,8 @@ pub struct RouteNet<'a> {
 ///
 /// # Errors
 ///
-/// The error of `out`; a segment that is not a straight line gives `IGR0102` as an
-/// `io::ErrorKind::InvalidInput` error.
+/// The error of `out`; a segment that is not a straight line gives `IGR0102`, a segment on
+/// layer 0 gives `IGR0104`, both as an `io::ErrorKind::InvalidInput` error.
 pub fn write<'a, W: io::Write>(
     out: &mut W,
     nets: impl IntoIterator<Item = &'a RouteNet<'a>>,
@@ -567,6 +590,15 @@ pub fn write<'a, W: io::Write>(
     for n in nets {
         writeln!(out, "{} {} {}", n.name, n.id, n.segments.len())?;
         for s in &n.segments {
+            if s.from.2 == 0 || s.to.2 == 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!(
+                        "IGR0104: a segment of net `{}` is on layer 0, layers count from 1: {:?}",
+                        n.name, s
+                    ),
+                ));
+            }
             if !s.is_straight() {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
@@ -605,11 +637,14 @@ fn point(s: &str) -> Option<Point3> {
 ///
 /// `IO0001` for a file beyond the range of a span, `IGR0101` for a line that fits no form or a
 /// net that is not closed, `IGR0102` for a segment that is not a straight line (a diagonal or
-/// of length zero) or a layer 0.
+/// of length zero), `IGR0104` for a segment on layer 0. A segment count that does not match the
+/// segments is the note `IGR0103`.
 pub fn read_route<'a>(src: &'a str, file: &str) -> ReadResult<Vec<RouteNet<'a>>> {
     check_len(src.as_bytes(), file).map_err(|d| vec![d])?;
     let mut lines = Lines::new(src);
     let mut nets = Vec::new();
+    let mut notes = Vec::new();
+    let end = Span::from_range(src.len(), src.len());
     while let Some(h) = lines.next_content() {
         let w: Vec<&str> = h.text.split_ascii_whitespace().collect();
         let nums = (w.len() == 2 || w.len() == 3)
@@ -630,12 +665,13 @@ pub fn read_route<'a>(src: &'a str, file: &str) -> ReadResult<Vec<RouteNet<'a>>>
         };
         loop {
             let Some(l) = lines.next_content() else {
-                return Err(fail(
-                    file,
-                    &h,
-                    IGR0101,
-                    format!("the file ends inside the route of net `{}`", net.name),
-                ));
+                return Err(vec![
+                    Diagnostic::new(
+                        IGR0101,
+                        format!("the file ends inside the route of net `{}`", net.name),
+                    )
+                    .at(end.loc(file)),
+                ]);
             };
             if l.text == "!" {
                 break;
@@ -657,19 +693,40 @@ pub fn read_route<'a>(src: &'a str, file: &str) -> ReadResult<Vec<RouteNet<'a>>>
                     ),
                 ));
             };
-            if !seg.is_straight() || seg.from.2 == 0 || seg.to.2 == 0 {
+            if seg.from.2 == 0 || seg.to.2 == 0 {
+                return Err(fail(
+                    file,
+                    &l,
+                    IGR0104,
+                    format!("`{}` is on layer 0; layers count from 1", l.text),
+                ));
+            }
+            if !seg.is_straight() {
                 return Err(fail(
                     file,
                     &l,
                     IGR0102,
-                    format!("`{}` is not a straight line on layers from 1", l.text),
+                    format!("`{}` is not a straight line", l.text),
                 ));
             }
             net.segments.push(seg);
         }
+        if let Some(n) = nums.get(1).filter(|&&n| n as usize != net.segments.len()) {
+            notes.push(
+                Diagnostic::new(
+                    IGR0103,
+                    format!(
+                        "net `{}` announces {n} segments and has {}",
+                        net.name,
+                        net.segments.len()
+                    ),
+                )
+                .at(h.span.loc(file)),
+            );
+        }
         nets.push(net);
     }
-    Ok((nets, Vec::new()))
+    Ok((nets, notes))
 }
 
 #[cfg(test)]
