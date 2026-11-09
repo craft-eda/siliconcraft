@@ -406,8 +406,8 @@ fn our_stage(step: &str) -> Option<&'static str> {
         "flatten" | "floorplan" | "place_macros" | "taps" | "supply" | "pdn_plan" | "pdn"
         | "pdn_check" | "halos" | "legalize_halo" => "floorplan",
         "global_first" | "pins" | "global" | "pins_again" | "repair" | "legalize" | "detailed"
-        | "repair_legal" | "legalize_new" => "place",
-        "cts_check" | "cts" | "repair_last" | "legalize_last" | "repair_again"
+        | "repair_legal" | "legalize_new" | "timing_gp" | "timing_legal" => "place",
+        "cts_check" | "cts" | "timing_cts" | "repair_last" | "legalize_last" | "repair_again"
         | "legalize_again" | "repair_third" | "legalize_third" | "repair_fourth"
         | "legalize_fourth" | "cts_report" => "cts",
         "place_check" | "drc" | "def" => "checks",
@@ -1358,6 +1358,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
             period_ps: None,
             macro_def: None,
             macro_placer: None,
+            timing_steps: Vec::new(),
         },
     )?;
     let row: pnr::Row = serde_json::from_str(

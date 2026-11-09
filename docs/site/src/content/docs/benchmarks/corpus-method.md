@@ -58,6 +58,35 @@ The limit of a variant is CPU time: the sum over its steps of the user and syste
 
 With `--equiv` the sweep adds the step `equiv` (a formal check of each netlist against its RTL). Its engine is `induct` (`--equiv-engine`), so rIC3 runs in no corpus sign-off path. The searches stop on work units (`equiv.induct_work`, `equiv.bmc_work`, see [Equivalence check](/design/equivalence-check/#search-budgets)), so the proved set of a row does not depend on the load of the host. `--equiv-time` sets `equiv.time_s`, the guard against hangs; without it the sweep passes nothing and the default of the knob applies. The CPU and wall limits of the variant above apply to the step as well and can end it first.
 
+### Timing repair steps
+
+The place-and-route flow (`bench corpus pnr`) runs `opt.repair_timing` (resize rounds, `legalize_changed = true`) in three steps: `timing_gp` after the repair of the first placement and `timing_legal` after the repair of the legal placement, both with ideal clocks, and `timing_cts` after the clock tree, before the last repairs, with the step knob `timing.clocks = propagated` (a kit without clock tree data has the first two). Each reads the timer knobs of the repairs (Steiner wires, correlated delay calculation, the kit wire RC) and prints its output. `timing_gp` and `timing_legal` belong to the stage `synth_place`, `timing_cts` to the stage `cts`. `--timing-steps LIST` runs a subset (`timing_gp`, `timing_legal`, `timing_cts`, or `none`); the default is `none`, because the placement of the changed cells loses the rounds' gain (`OPT0051`) on every design measured below; a step is a measurement and `--record` refuses it. The row field `outputs` has per step the figures at the start and at the end (setup WNS, TNS and violating endpoints, hold WNS and TNS, in ps), the figures after the placement of the changed cells, the rounds kept and undone, the cells upsized and downsized, the area change, the stop reason and whether all commits were taken back.
+
+Measured on `ibex.minimal`, `cvfpu.fp32_fma` and `ibex.full` (sky130, `--jobs 1 --threads 16`, `nix develop .#synth`; every step alone, all three, and none; the combinational `cvfpu.fp32_fma` stands for the `cvfpu` family because `cvfpu.full` and `opope.default` fail synthesis at the measured commit with `CHK0001`). The columns after the placement are the same for every setting of a design: cells, area, WNS, TNS and violating endpoints from `bench place-eval --check-openroad` on the final placed DEF (ours with Steiner wires, OpenSTA through OpenROAD with its own estimate, ideal clocks, the clock period of the variant), and the half-perimeter wirelength after the clock tree from the row.
+
+| Design | Period (ns) | Cells | Area (um^2) | HPWL after CTS (dbu) | WNS / TNS (ns), violating: ours | the same, OpenSTA | Achieved period (ns): ours, OpenSTA |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `ibex.minimal` | 13 | 21736 | 141434.4 | 439100882.5 | -6.4055 / -5317.6, 1854 | -6.3521 / -5259.0, 1822 | 19.41, 19.35 |
+| `cvfpu.fp32_fma` | 28 | 7977 | 38152.8 | 109383467.5 | -1.6288 / -28.0, 32 | -1.3893 / -20.3, 32 | 29.63, 29.39 |
+
+These values are equal with no timing step and with all three steps, and for `ibex.minimal` also with each step alone (cells include the physical-only cells of the DEF, so they exceed the netlist cells of the row). The steps' own figures (ps; start, then end of the step; the end equals the start where every commit was taken back):
+
+| Design | Step | Setup WNS / TNS, violating, start | Setup WNS / TNS, violating, end | Hold WNS / TNS, start and end | Rounds kept / undone | Up / down sized | Area change (um^2) | Stop | All commits taken back | CPU / wall (s) |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `ibex.minimal` | `timing_gp` | -6389 / -5468947, 1848 | same | 256 / 0 | 39 / 1 | 1759 / 0 | 7233.2 | round limit | yes | 31.0 / 5.0 |
+| `ibex.minimal` | `timing_legal` | -6440 / -5532357, 1881 | same | 258 / 0 | 39 / 1 | 1909 / 0 | 7847.5 | round limit | yes | 32.8 / 5.2 |
+| `ibex.minimal` | `timing_cts` | -6485 / -5702814, 1920 | same | -1380 / -323455 | 0 / 2 | 0 / 0 | 0.0 | no gain | no | 3.6 / 0.7 |
+| `cvfpu.fp32_fma` | `timing_gp` | -1444 / -22377, 32 | same | 233 / 0 | 9 / 0 | 11 / 0 | 28.8 | clean | yes | 4.4 / 1.6 |
+| `cvfpu.fp32_fma` | `timing_legal` | -1629 / -27975, 32 | same | 233 / 0 | 9 / 0 | 12 / 0 | 31.3 | clean | yes | 3.7 / 3.7 |
+| `cvfpu.fp32_fma` | `timing_cts` | -1629 / -27975, 32 | same | 233 / 0 | 9 / 0 | 12 / 0 | 31.3 | clean | yes | 4.5 / 0.8 |
+| `ibex.full` | `timing_gp` | -18198 / -844610600, 58816 | same | 167 / 0 | 34 / 2 | 18203 / 0 | 45167.1 | no gain | yes | 555.8 / 116.0 |
+| `ibex.full` | `timing_legal` | -17356 / -822007568, 59033 | same | 165 / 0 | 40 / 0 | 616 / 0 | 2120.8 | round limit | yes | 465.6 / 47.0 |
+| `ibex.full` | `timing_cts` | -17377 / -818206600, 58962 | same | -3001 / -1552671 | 16 / 2 | 66 / 0 | 241.5 | no gain | yes | 241.8 / 25.0 |
+
+The rounds kept are the rounds before the placement of the changed cells; the step takes all of them back when the figures after that placement are worse than after the last kept round (`OPT0051`). `ibex.minimal` `timing_gp`: after the rounds the worst slack was -1346 ps and, after the 1507 changed cells moved to free sites (median 52.6 um, largest 173.7 um), -2337 ps, so the step ended at its start. On these three designs the final placement, its timing and its wirelength are those of the flow without the steps (for `ibex.full` the wirelengths after the clock tree are equal, 10826195335 dbu; it was not scored with `bench place-eval`): none of the three steps buys anything, and each costs CPU. `timing_cts` on `ibex.minimal` found no gain in its first rounds and kept nothing. The hold figures of `timing_cts` are the first with propagated clocks; no hold repair runs.
+
+Stage CPU (s, sum of the steps of the stage, kept run at 16 threads): `ibex.minimal` `synth_place` 48.3 without the steps, 81.3 with `timing_gp`, 80.8 with `timing_legal`, 110.8 with both; `cts` 12.6 without the steps, 15.5 with `timing_cts`. `ibex.full` `synth_place` 978.3 without, 2181.0 with all three; `cts` 195.7 without, 451.4 with. The stage budgets of `bench/corpus/pnr-budgets.toml` were measured without the steps, so a run with all three steps exceeds the `synth_place` budget on `ibex.full`.
+
 Run times, sizes and memory per design are on the result pages: [Elaboration](/benchmarks/corpus-elaborate/) and [Synthesis](/benchmarks/corpus-synth/), with a tab per kit.
 
 ## Results pages

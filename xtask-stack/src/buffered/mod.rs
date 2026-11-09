@@ -382,6 +382,7 @@ fn run_flow(root: &Path, o: &Opts, design: &str, stop: &str) -> Result<PathBuf> 
             keep_steps: keep,
             macro_def: None,
             macro_placer: None,
+            timing_steps: Vec::new(),
         },
     )
 }

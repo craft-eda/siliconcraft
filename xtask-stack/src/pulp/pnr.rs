@@ -162,9 +162,23 @@ const LAST_REPAIRS: [&str; 4] = [
 /// and buffering design page). The default of the knobs stays 0.
 const LAST_REPAIR_MARGIN: f64 = 5.0;
 
+/// The timing repair steps (`opt.repair_timing`, resize rounds): after the repair of the first
+/// placement (`timing_gp`, ideal clocks), after the repair of the legal placement
+/// (`timing_legal`, ideal clocks) and after the clock tree (`timing_cts`, propagated clocks, a
+/// kit with clock tree data only). Each moves the cells it resizes onto free sites
+/// (`legalize_changed`), so the clock tree record that `cts.report` needs stays. A run takes
+/// any subset (`--timing-steps`).
+pub(crate) const TIMING_STEPS: [&str; 3] = ["timing_gp", "timing_legal", "timing_cts"];
+
+/// The command of the timing repair steps.
+const TIMING_COMMAND: &str = "opt.repair_timing";
+
 /// The steps that take the timing knobs of `bench place-eval` as step knobs: the repairs and the
 /// check of their result see the same wires.
-const TIMED_STEPS: [&str; 7] = [
+const TIMED_STEPS: [&str; 10] = [
+    "timing_gp",
+    "timing_legal",
+    "timing_cts",
     "repair",
     "repair_legal",
     "repair_last",
@@ -344,8 +358,16 @@ fn place_steps(
     route: bool,
     macros: MacroFlow,
     grid: bool,
+    timing: &[&str],
 ) -> Vec<(&'static str, &'static str)> {
     let mut v = PLACE_STEPS.to_vec();
+    for (after, step) in [("repair", "timing_gp"), ("repair_legal", "timing_legal")] {
+        if timing.contains(&step)
+            && let Some(at) = v.iter().position(|(p, _)| *p == after)
+        {
+            v.insert(at + 1, (step, TIMING_COMMAND));
+        }
+    }
     if matches!(macros, MacroFlow::Manual | MacroFlow::Auto) {
         let at = v
             .iter()
@@ -375,6 +397,9 @@ fn place_steps(
     if cts {
         let (build, report) = CTS_STEPS.split_at(CTS_STEPS.len() - 1);
         v.extend(build);
+        if timing.contains(&"timing_cts") {
+            v.push(("timing_cts", TIMING_COMMAND));
+        }
         v.extend(LAST_REPAIR_STEPS);
         v.extend(report);
     } else {
@@ -399,7 +424,8 @@ pub(crate) fn steps(cts: bool, route: bool) -> Vec<&'static str> {
 }
 
 /// The steps of the flow in order, with the clock tree steps when `cts`, the routing steps when
-/// `route`, the macro steps of `macros` and the grid steps when `grid`.
+/// `route`, the macro steps of `macros` and the grid steps when `grid`; every timing step.
+#[cfg(test)]
 #[allow(
     clippy::fn_params_excessive_bools,
     reason = "one flag per optional group of steps"
@@ -410,12 +436,27 @@ pub(crate) fn steps_with(
     macros: MacroFlow,
     grid: bool,
 ) -> Vec<&'static str> {
+    steps_timed(cts, route, macros, grid, &TIMING_STEPS)
+}
+
+/// The steps of the flow with the timing repair steps of `timing` (a subset of [`TIMING_STEPS`]).
+#[allow(
+    clippy::fn_params_excessive_bools,
+    reason = "one flag per optional group of steps"
+)]
+pub(crate) fn steps_timed(
+    cts: bool,
+    route: bool,
+    macros: MacroFlow,
+    grid: bool,
+    timing: &[&str],
+) -> Vec<&'static str> {
     FRONT_STEPS
         .iter()
         .copied()
         .chain(SYNTH_STEPS.iter().map(|(p, _)| *p))
         .chain(
-            place_steps(cts, route, macros, grid)
+            place_steps(cts, route, macros, grid, timing)
                 .into_iter()
                 .map(|(p, _)| p),
         )
@@ -423,7 +464,10 @@ pub(crate) fn steps_with(
 }
 
 /// The steps that print their output (`sc run --print-output`), which the row reads.
-const OUTPUT_STEPS: [&str; 16] = [
+const OUTPUT_STEPS: [&str; 19] = [
+    "timing_gp",
+    "timing_legal",
+    "timing_cts",
     "drc_before",
     "buffer",
     "drc_after",
@@ -524,6 +568,23 @@ pub(crate) struct Options {
     /// after the floorplan) instead of the one of the macro data; [`MIXED`] selects the
     /// mixed-size placement. None: the placer of the macro data, or `macro_def`.
     pub macro_placer: Option<String>,
+    /// The timing repair steps of the run, a subset of [`TIMING_STEPS`] (`--timing-steps`).
+    pub timing_steps: Vec<String>,
+}
+
+/// The steps of [`TIMING_STEPS`] named in `chosen`, in flow order.
+fn selected_timing(chosen: &[String]) -> Vec<&'static str> {
+    TIMING_STEPS
+        .into_iter()
+        .filter(|s| chosen.iter().any(|t| t == s))
+        .collect()
+}
+
+impl Options {
+    /// The timing repair steps of the run as step names, in flow order.
+    pub(crate) fn timing(&self) -> Vec<&'static str> {
+        selected_timing(&self.timing_steps)
+    }
 }
 
 /// One step of one run of one variant.
@@ -1143,7 +1204,7 @@ fn back_steps(
     cts: Option<&CtsKit>,
     route: Option<&RouteGrid>,
 ) -> Result<String> {
-    back_steps_timed(sdc, fp, tap, cts, route, "")
+    back_steps_timed(sdc, fp, tap, cts, route, "", &TIMING_STEPS)
 }
 
 /// The `[[step]]` texts of `back_steps` with `knobs` (a `knobs = ...` line, or empty) on
@@ -1156,6 +1217,7 @@ fn back_steps_timed(
     cts: Option<&CtsKit>,
     route: Option<&RouteGrid>,
     knobs: &str,
+    timing: &[&str],
 ) -> Result<String> {
     let mut text = String::new();
     for (path, command) in SYNTH_STEPS {
@@ -1180,6 +1242,7 @@ fn back_steps_timed(
         route.is_some(),
         fp.macro_flow(),
         fp.pdn.is_some(),
+        timing,
     ) {
         let params = match command {
             "floorplan.init" => {
@@ -1237,6 +1300,7 @@ fn back_steps_timed(
             "floorplan.place_pins" => {
                 serde_json::json!({"method": "assign", "anchor": "net", "section_slots": 200})
             }
+            "opt.repair_timing" => serde_json::json!({"legalize_changed": true}),
             "opt.repair_design" if path != "repair" => {
                 serde_json::json!({"legalize_changed": true})
             }
@@ -1281,6 +1345,7 @@ fn back_steps_timed(
             // are the larger part of their cost.
             let extra = match path {
                 "repair_legal" => "\"opt.buffer.recover\" = false, ".to_owned(),
+                "timing_cts" => "\"timing.clocks\" = \"propagated\", ".to_owned(),
                 p if LAST_REPAIRS.contains(&p) => format!(
                     "\"opt.buffer.cap_margin\" = {LAST_REPAIR_MARGIN:?}, \
                      \"opt.buffer.recover\" = false, \
@@ -1586,7 +1651,15 @@ fn prepare(env: &Env, v: &Variant, sdc_period_ps: Option<u64>) -> Result<Prepare
         work.join(KEPT_FLOORPLAN),
         serde_json::to_string_pretty(&fp)? + "\n",
     )?;
-    let back = back_steps_timed(&sdc, &fp, env.tap, env.cts, env.route, env.timer_knobs)?;
+    let back = back_steps_timed(
+        &sdc,
+        &fp,
+        env.tap,
+        env.cts,
+        env.route,
+        env.timer_knobs,
+        &env.o.timing(),
+    )?;
     let flow_text = flow_text_with(&job, &sclibs, &back, black_boxes.as_ref())?;
     let flow = work.join("flow.toml");
     std::fs::write(&flow, flow_text)?;
@@ -1664,7 +1737,10 @@ fn step_summary(step: &str, status: Status, log: &str) -> Option<serde_json::Val
     if status != Status::Ok
         || !matches!(
             step,
-            "repair"
+            "timing_gp"
+                | "timing_legal"
+                | "timing_cts"
+                | "repair"
                 | "repair_legal"
                 | "repair_last"
                 | "repair_again"
@@ -1683,6 +1759,19 @@ fn step_summary(step: &str, status: Status, log: &str) -> Option<serde_json::Val
             .into()
     };
     Some(match step {
+        "timing_gp" | "timing_legal" | "timing_cts" => pick(&[
+            "start",
+            "end",
+            "after_placement",
+            "kept_rounds",
+            "undone_rounds",
+            "upsized",
+            "downsized",
+            "area_delta_um2",
+            "stop",
+            "undone",
+            "legalized",
+        ]),
         "repair" | "repair_legal" | "repair_last" | "repair_again" | "repair_third"
         | "repair_fourth" => pick(&[
             "nets_selected",
@@ -1721,11 +1810,12 @@ fn run_thread(
     for x in &env.o.extra_sets {
         sets.extend(["--set".to_owned(), x.clone()]);
     }
-    let all = steps_with(
+    let all = steps_timed(
         env.cts.is_some(),
         env.route.is_some(),
         p.macros,
         env.pdn.is_some(),
+        &env.o.timing(),
     );
     let cap_kib = env.mem_cap_mib * 1024;
     let stage_of = budget::stage_of(plan, &all);
@@ -2085,11 +2175,12 @@ fn run_variant(env: &Env, v: &Variant) -> Row {
     };
     let period = period.ok().flatten();
     let prepared = prepared.and_then(|p| {
-        let all = steps_with(
+        let all = steps_timed(
             env.cts.is_some(),
             env.route.is_some(),
             p.macros,
             env.pdn.is_some(),
+            &env.o.timing(),
         );
         let plan = match env.o.cpu_limit_s {
             Some(c) => budget::whole(all[0], c),
@@ -2141,11 +2232,12 @@ fn run_variant(env: &Env, v: &Variant) -> Row {
         Ok(p) => p,
     };
     let (prepared, plan) = prepared;
-    let all = steps_with(
+    let all = steps_timed(
         env.cts.is_some(),
         env.route.is_some(),
         prepared.macros,
         env.pdn.is_some(),
+        &env.o.timing(),
     );
     let dirs = run_dirs(&prepared.work, env.o.threads, env.o.compare);
     let two_runs = dirs.len() > 1;
@@ -2708,7 +2800,8 @@ mod tests {
         let at = |n: &str| with.iter().position(|s| *s == n).unwrap();
         assert_eq!(at("cts_check"), at("legalize_new") + 1);
         assert_eq!(at("cts"), at("cts_check") + 1);
-        assert_eq!(at("repair_last"), at("cts") + 1);
+        assert_eq!(at("timing_cts"), at("cts") + 1);
+        assert_eq!(at("repair_last"), at("timing_cts") + 1);
         assert_eq!(at("cts_report"), at("repair_fourth") + 1);
         assert_eq!(at("place_check"), at("cts_report") + 1);
         assert_eq!(at("drc"), at("place_check") + 1);
@@ -2721,7 +2814,7 @@ mod tests {
         );
         let without = steps(false, false);
         assert!(!without.iter().any(|s| s.starts_with("cts")), "{without:?}");
-        assert_eq!(without.len() + 3, steps(true, false).len());
+        assert_eq!(without.len() + 4, steps(true, false).len());
     }
 
     #[test]
@@ -3136,11 +3229,13 @@ mod tests {
         // The second repair sees the macros fixed, the halos blocked and the tap cells.
         assert_eq!(at("detailed"), at("legalize_halo") + 1);
         assert_eq!(at("repair_legal"), at("detailed") + 1);
-        assert_eq!(at("legalize_new"), at("repair_legal") + 1);
+        assert_eq!(at("timing_legal"), at("repair_legal") + 1);
+        assert_eq!(at("legalize_new"), at("timing_legal") + 1);
         assert_eq!(at("pins"), at("global_first") + 1);
         assert_eq!(at("global"), at("pins") + 1);
         assert_eq!(at("repair"), at("pins_again") + 1);
-        assert_eq!(at("legalize"), at("repair") + 1);
+        assert_eq!(at("timing_gp"), at("repair") + 1);
+        assert_eq!(at("legalize"), at("timing_gp") + 1);
         assert_eq!(at("groute"), at("def") + 1);
         // The flow text and the step list agree.
         let order: Vec<&str> = all
@@ -3225,6 +3320,7 @@ mod tests {
             period_ps: None,
             macro_def: None,
             macro_placer: None,
+            timing_steps: Vec::new(),
         };
         assert_eq!(macro_placer(&o, "hier").as_deref(), Some("hier"));
         o.macro_placer = Some("re2map".into());
@@ -3361,6 +3457,105 @@ mod tests {
     }
 
     #[test]
+    fn the_timing_steps_are_chosen_one_by_one_and_need_the_clock_tree_for_the_last() {
+        let pos = |v: &[&str], n: &str| v.iter().position(|s| *s == n);
+        for pick in TIMING_STEPS {
+            let v = steps_timed(true, false, MacroFlow::None, false, &[pick]);
+            for other in TIMING_STEPS {
+                assert_eq!(v.contains(&other), other == pick, "{pick}: {v:?}");
+            }
+        }
+        let none = steps_timed(true, true, MacroFlow::None, false, &[]);
+        assert!(!none.iter().any(|s| s.starts_with("timing_")), "{none:?}");
+        assert_eq!(none.len() + 3, steps(true, true).len());
+        // A kit without clock tree data has the two placement steps only.
+        let no_cts = steps_timed(false, false, MacroFlow::None, false, &TIMING_STEPS);
+        assert!(no_cts.contains(&"timing_gp") && no_cts.contains(&"timing_legal"));
+        assert!(!no_cts.contains(&"timing_cts"), "{no_cts:?}");
+        let all = steps(true, false);
+        assert_eq!(pos(&all, "timing_gp"), pos(&all, "repair").map(|p| p + 1));
+        assert_eq!(
+            pos(&all, "timing_legal"),
+            pos(&all, "repair_legal").map(|p| p + 1)
+        );
+        assert_eq!(pos(&all, "timing_cts"), pos(&all, "cts").map(|p| p + 1));
+        // The option names a subset, in flow order.
+        let chosen = vec!["timing_cts".to_owned(), "timing_gp".to_owned()];
+        assert_eq!(selected_timing(&chosen), ["timing_gp", "timing_cts"]);
+    }
+
+    #[test]
+    fn the_timing_steps_run_the_resize_rounds_with_the_timer_knobs() {
+        let fp = FloorplanRecord::new(
+            "unithd",
+            &crate::pulp::kit::IoLayers {
+                horizontal: vec!["met3".into()],
+                vertical: vec!["met2".into()],
+            },
+            &[],
+            &[],
+        );
+        let knobs =
+            "knobs = { \"timing.wire\" = \"steiner\", \"timing.delay_calc\" = \"correlate\" }\n";
+        let cts = cts_data();
+        let text = back_steps_timed(
+            Path::new("/x/s.sdc"),
+            &fp,
+            &tap(),
+            Some(&cts),
+            None,
+            knobs,
+            &TIMING_STEPS,
+        )
+        .unwrap();
+        let t: toml::Value = toml::from_str(&text).unwrap();
+        let steps = t["step"].as_array().unwrap();
+        for name in TIMING_STEPS {
+            let s = steps
+                .iter()
+                .find(|s| s["path"].as_str() == Some(name))
+                .unwrap_or_else(|| panic!("{name}: {text}"));
+            assert_eq!(s["command"].as_str(), Some("opt.repair_timing"));
+            assert_eq!(s["params"]["legalize_changed"].as_bool(), Some(true));
+            let k = &s["knobs"];
+            assert_eq!(k["timing.wire"].as_str(), Some("steiner"), "{name}");
+            assert_eq!(k["timing.delay_calc"].as_str(), Some("correlate"), "{name}");
+            assert_eq!(
+                k.get("timing.clocks").and_then(toml::Value::as_str),
+                (name == "timing_cts").then_some("propagated"),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_timing_step_row_holds_the_figures_and_the_counts() {
+        let log = r#"{
+"start": {"setup_wns_ps": -300.0, "setup_tns_ps": -9000.0, "violating": 40,
+            "hold_wns_ps": 12.0, "hold_tns_ps": 0.0},
+            "end": {"setup_wns_ps": -250.0, "setup_tns_ps": -7000.0, "violating": 30,
+            "hold_wns_ps": 11.0, "hold_tns_ps": 0.0},
+            "rounds": [], "kept_rounds": 3, "undone_rounds": 1, "upsized": 20, "downsized": 4,
+            "area_delta_um2": 12.5, "stop": "patience", "undone": false,
+            "legalized": {"cells": 5, "moved": 5}}"#;
+        let s = step_summary("timing_gp", Status::Ok, log).unwrap();
+        assert_eq!(s["start"]["setup_wns_ps"], -300.0);
+        assert_eq!(s["end"]["violating"], 30);
+        assert_eq!(s["end"]["hold_wns_ps"], 11.0);
+        assert_eq!(s["kept_rounds"], 3);
+        assert_eq!(s["undone_rounds"], 1);
+        assert_eq!(s["upsized"], 20);
+        assert_eq!(s["downsized"], 4);
+        assert_eq!(s["area_delta_um2"], 12.5);
+        assert_eq!(s["stop"], "patience");
+        assert_eq!(s["undone"], false);
+        assert_eq!(s["legalized"]["moved"], 5);
+        assert!(s.get("rounds").is_none());
+        assert!(OUTPUT_STEPS.contains(&"timing_cts"));
+        assert_eq!(step_summary("timing_gp", Status::Error, log), None);
+    }
+
+    #[test]
     fn the_step_list_is_the_synthesis_flow_then_floorplan_and_placement() {
         assert_eq!(
             steps(true, true),
@@ -3389,12 +3584,15 @@ mod tests {
                 "global",
                 "pins_again",
                 "repair",
+                "timing_gp",
                 "legalize",
                 "detailed",
                 "repair_legal",
+                "timing_legal",
                 "legalize_new",
                 "cts_check",
                 "cts",
+                "timing_cts",
                 "repair_last",
                 "repair_again",
                 "repair_third",
@@ -3667,7 +3865,16 @@ mod tests {
             &[],
         );
         let knobs = "knobs = { \"timing.wire\" = \"steiner\" }\n";
-        let text = back_steps_timed(Path::new("/x/s.sdc"), &fp, &tap(), None, None, knobs).unwrap();
+        let text = back_steps_timed(
+            Path::new("/x/s.sdc"),
+            &fp,
+            &tap(),
+            None,
+            None,
+            knobs,
+            &TIMING_STEPS,
+        )
+        .unwrap();
         let at = |c: &str| text.find(&format!("command = \"{c}\"")).unwrap();
         // The buffers of stage C stay through global placement.
         assert!(!text.contains("opt.remove_buffers"), "{text}");
@@ -3693,7 +3900,9 @@ mod tests {
                 ("drc_before", "none"),
                 ("drc_after", "none"),
                 ("repair", "steiner"),
+                ("timing_gp", "steiner"),
                 ("repair_legal", "steiner"),
+                ("timing_legal", "steiner"),
                 ("repair_last", "steiner"),
                 ("repair_again", "steiner"),
                 ("repair_third", "steiner"),
@@ -3896,6 +4105,7 @@ mod tests {
             period_ps: None,
             macro_def: None,
             macro_placer: None,
+            timing_steps: Vec::new(),
         };
         let mut o = base();
         o.extra_sets = vec!["run.threads=4".into()];
@@ -3951,6 +4161,7 @@ mod tests {
             period_ps: Some(9000),
             macro_def: None,
             macro_placer: None,
+            timing_steps: Vec::new(),
         };
         let e = run(Path::new("/nonexistent"), &o).unwrap_err();
         assert_eq!(
@@ -4009,6 +4220,7 @@ mod tests {
             period_ps: None,
             macro_def: None,
             macro_placer: None,
+            timing_steps: Vec::new(),
         };
         let env = Env {
             root: tmp.path(),
@@ -4576,6 +4788,7 @@ mod tests {
             period_ps: None,
             macro_def: None,
             macro_placer: None,
+            timing_steps: Vec::new(),
         };
         let e = run(Path::new("/nonexistent"), &o).unwrap_err();
         assert!(e.to_string().contains("--threads must be 2 or more"), "{e}");

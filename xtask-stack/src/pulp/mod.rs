@@ -221,6 +221,12 @@ pub enum Action {
         /// experiments: `--record` is refused, and so is `--macro-def` with it.
         #[arg(long, value_name = "NAME")]
         macro_placer: Option<String>,
+        /// The timing repair steps to run, a comma separated subset of `timing_gp`,
+        /// `timing_legal` and `timing_cts` (`opt.repair_timing` after the first repair, after
+        /// the repair of the legal placement and after the clock tree), or `none` (the default: the flow has no timing repair step). For
+        /// experiments: a step is refused with `--record`.
+        #[arg(long, value_name = "LIST", default_value = "none")]
+        timing_steps: String,
     },
     /// The thread-count check of `pnr`: runs each variant through the same flow at 1 thread and
     /// at `--threads N` and fails unless the cells, the HPWL, the SHA-256 of every step's
@@ -319,6 +325,30 @@ pub enum Action {
         #[arg(long)]
         no_slang_options: bool,
     },
+}
+
+/// The timing repair steps of `--timing-steps`: a comma separated subset of
+/// [`pnr::TIMING_STEPS`] or `none`. Any step is a measurement, refused with `--record`.
+fn parse_timing_steps(list: &str, record: bool) -> Result<Vec<String>> {
+    let mut out: Vec<String> = Vec::new();
+    for s in list.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        if s == "none" {
+            continue;
+        }
+        anyhow::ensure!(
+            pnr::TIMING_STEPS.contains(&s),
+            "--timing-steps: `{s}` is not one of {} or `none`",
+            pnr::TIMING_STEPS.join(", ")
+        );
+        if !out.iter().any(|o| o == s) {
+            out.push(s.to_owned());
+        }
+    }
+    anyhow::ensure!(
+        !record || out.is_empty(),
+        "--timing-steps with a step is a measurement: `--record` is refused"
+    );
+    Ok(out)
 }
 
 /// The package directory.
@@ -426,6 +456,7 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
             period_ps,
             macro_def,
             macro_placer,
+            timing_steps,
         } => pnr::run(
             root,
             &pnr::Options {
@@ -452,6 +483,7 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
                     })
                     .transpose()?,
                 macro_placer: macro_placer.clone(),
+                timing_steps: parse_timing_steps(timing_steps, *record)?,
             },
         )
         .map(|_| ()),
@@ -483,6 +515,7 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
                 period_ps: *period_ps,
                 macro_def: None,
                 macro_placer: None,
+                timing_steps: Vec::new(),
             },
         )
         .map(|_| ()),
