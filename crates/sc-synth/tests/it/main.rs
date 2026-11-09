@@ -8,7 +8,6 @@ mod cuts;
 mod delay;
 mod import;
 mod logic_opt;
-mod windows;
 mod lower;
 mod lower_arith;
 mod lower_measure;
@@ -27,6 +26,7 @@ mod seq;
 mod specialise;
 mod stored;
 mod sweep;
+mod windows;
 mod word;
 
 /// The folder of this crate, read at run time: `env!` keeps the path of the worktree whose build

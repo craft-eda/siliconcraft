@@ -363,11 +363,10 @@ fn run_round(
                 and_after = r.report.after.ands
             )
             .entered();
-            let (s, lits) =
-                splice_job_lits(&mut work, spec, aig, &FlatScopes).map_err(|d| {
-                    let msg = format!("job `{}`: {}", r.report.name, d.message);
-                    vec![d.with_message(msg)]
-                })?;
+            let (s, lits) = splice_job_lits(&mut work, spec, aig, &FlatScopes).map_err(|d| {
+                let msg = format!("job `{}`: {}", r.report.name, d.message);
+                vec![d.with_message(msg)]
+            })?;
             report.splice.added += s.added;
             report.splice.removed += s.removed;
             report.splice.redirected += s.redirected;

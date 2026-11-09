@@ -15,9 +15,7 @@ use sc_check::CheckKnobs;
 use sc_kernel::{Ctx, TaskKey};
 use sc_sat::SatKnobs;
 use sc_synth::codes::{SYN0001, SYN0206, SYN0207};
-use sc_synth::{
-    DontUse, LogicOptKnobs, LogicOptOpts, MatchLib, WindowSettings, logic_opt_planned,
-};
+use sc_synth::{DontUse, LogicOptKnobs, LogicOptOpts, MatchLib, WindowSettings, logic_opt_planned};
 use sc_worker::WorkerEnv;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};

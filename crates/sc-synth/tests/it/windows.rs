@@ -65,9 +65,7 @@ fn local(n: usize) -> (BitIr, BModuleId) {
     };
     let mut ir = BitIr::new();
     let m = ir.add_module("top");
-    let mut lits: Vec<Lit> = (0..16)
-        .map(|k| ir.add_input(m, "i", k).unwrap())
-        .collect();
+    let mut lits: Vec<Lit> = (0..16).map(|k| ir.add_input(m, "i", k).unwrap()).collect();
     let mut read: BTreeSet<u32> = BTreeSet::new();
     for _ in 0..n {
         let lo = lits.len().saturating_sub(40);
@@ -84,7 +82,12 @@ fn local(n: usize) -> (BitIr, BModuleId) {
         lits.push(g2);
     }
     // Every gate that nothing reads is an output, so no logic is dead.
-    let unread: Vec<Lit> = lits.iter().copied().skip(16).filter(|l| !read.contains(&l.node().raw())).collect();
+    let unread: Vec<Lit> = lits
+        .iter()
+        .copied()
+        .skip(16)
+        .filter(|l| !read.contains(&l.node().raw()))
+        .collect();
     for (k, l) in unread.into_iter().enumerate() {
         ir.add_output(m, "o", u32::try_from(k).unwrap(), l).unwrap();
     }
@@ -145,7 +148,10 @@ fn windows_cover_the_gates_once_fit_their_cost_and_come_consumers_first() {
     for (i, w) in p.iter().enumerate() {
         for l in &w.spec.inputs {
             if let Some(&j) = owner.get(&l.node()) {
-                assert!(j > i, "window {i} reads window {j}, which is spliced before it");
+                assert!(
+                    j > i,
+                    "window {i} reads window {j}, which is spliced before it"
+                );
             }
         }
         for s in &w.seams {
@@ -292,10 +298,21 @@ fn windows_run_splice_and_give_the_same_module_at_any_thread_count() {
     }
     let snap = determinism_check(|| {
         let mut ir = ir0.clone();
-        let r = logic_opt_planned(&mut ir, &rig.env(), match_lib(), &opts(), Some(&set), &|_, _| {})
-            .unwrap();
+        let r = logic_opt_planned(
+            &mut ir,
+            &rig.env(),
+            match_lib(),
+            &opts(),
+            Some(&set),
+            &|_, _| {},
+        )
+        .unwrap();
         let names = r.jobs.iter().map(|j| j.name.clone()).collect();
-        Snap(ir, names, format!("{:?} {:?} {:?}", r.splice, r.after, r.plan))
+        Snap(
+            ir,
+            names,
+            format!("{:?} {:?} {:?}", r.splice, r.after, r.plan),
+        )
     });
     let (ir, names) = (snap.0, snap.1);
     assert!(names.len() > 3, "{names:?}");
@@ -314,8 +331,15 @@ fn rounds_are_counted_and_end_on_the_gain() {
             round_gain,
             ..settings(cost(200), 0)
         };
-        let r = logic_opt_planned(&mut ir, &rig.env(), match_lib(), &opts(), Some(&set), &|_, _| {})
-            .unwrap();
+        let r = logic_opt_planned(
+            &mut ir,
+            &rig.env(),
+            match_lib(),
+            &opts(),
+            Some(&set),
+            &|_, _| {},
+        )
+        .unwrap();
         assert!(equal(&ir0, &ir, m));
         r
     };
@@ -331,8 +355,8 @@ fn the_pass_without_windows_is_the_one_before() {
     let rig = Rig::new("strash");
     let mut a = ir0.clone();
     let mut b = ir0.clone();
-    let ra = sc_synth::logic_opt_with(&mut a, &rig.env(), match_lib(), &opts(), &|_, _| {})
-        .unwrap();
+    let ra =
+        sc_synth::logic_opt_with(&mut a, &rig.env(), match_lib(), &opts(), &|_, _| {}).unwrap();
     let rb = logic_opt_planned(&mut b, &rig.env(), match_lib(), &opts(), None, &|_, _| {}).unwrap();
     assert!(a.content_eq(&b));
     assert_eq!(ra, rb);

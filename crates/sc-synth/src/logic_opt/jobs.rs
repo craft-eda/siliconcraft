@@ -176,12 +176,12 @@ pub fn job_parts_with(
             .collect();
         job_gates.sort_unstable();
         let pieces: Vec<(Vec<NodeId>, Vec<NodeId>, Vec<NodeId>, usize)> = match (cutter, &body) {
-            (Cutter::Windows(set, seams), Some(body)) => plan_job(
-                ir, body, &job_gates, &outs, set, seams, &mut stats,
-            )?
-            .into_iter()
-            .map(|p| (p.outs, p.inputs, p.seams, p.gates))
-            .collect(),
+            (Cutter::Windows(set, seams), Some(body)) => {
+                plan_job(ir, body, &job_gates, &outs, set, seams, &mut stats)?
+                    .into_iter()
+                    .map(|p| (p.outs, p.inputs, p.seams, p.gates))
+                    .collect()
+            }
             (Cutter::Packed(target), _) => split(ir, &job_gates, &outs, target)
                 .into_iter()
                 .map(|(o, g)| {

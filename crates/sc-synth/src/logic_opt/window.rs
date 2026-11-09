@@ -432,7 +432,10 @@ fn bisect(loc: &Local, set: &[u32], seed: u64) -> Option<(Vec<u32>, Vec<u32>)> {
     let mut pins: Vec<u32> = Vec::new();
     for (p, &a) in set.iter().enumerate() {
         for &d in &loc.atoms[a as usize] {
-            let (lo, hi) = (loc.roff[d as usize] as usize, loc.roff[d as usize + 1] as usize);
+            let (lo, hi) = (
+                loc.roff[d as usize] as usize,
+                loc.roff[d as usize + 1] as usize,
+            );
             pins.clear();
             pins.push(to32(p));
             let mut gate_pins = 1;
@@ -486,7 +489,9 @@ fn bisect(loc: &Local, set: &[u32], seed: u64) -> Option<(Vec<u32>, Vec<u32>)> {
     let mut part: Vec<metis::Idx> = vec![0; set.len()];
     let mut ok = false;
     if !adjncy.is_empty() {
-        let _lock = METIS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _lock = METIS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let seed = metis::Idx::try_from(seed & 0x7fff_ffff).unwrap_or(1);
         ok = metis::Graph::new(1, 2, &xadj, &adjncy)
             .map(|g| {
@@ -821,7 +826,15 @@ fn finish(
     let order = consumers_first(&merged_windows, &edges);
     let pieces = try_map(&order, |_, &w| {
         let w = w as usize;
-        Ok(piece(ir, job_gates, outs, &seam_nodes, &assign, w, &merged_windows[w]))
+        Ok(piece(
+            ir,
+            job_gates,
+            outs,
+            &seam_nodes,
+            &assign,
+            w,
+            &merged_windows[w],
+        ))
     })?;
     let pieces: Vec<Piece> = pieces.into_iter().flatten().collect();
     stats.windows += to32(pieces.len());
