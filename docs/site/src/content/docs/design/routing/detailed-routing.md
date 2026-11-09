@@ -228,6 +228,24 @@ Two measurements decided the cost of a check. A check of the region around the n
 
 **Decision: line-end and corner marks on by default.** Evidence, `ibex.minimal` ASAP7, first pass by `sc-drc`: 49976 violations without them (24075 end-of-line keep-out, 12636 corner spacing, 6478 `LEF58` end of line), 39979 with them (18831, 9695, 3417), at 5 % more wire and 15 % more vias. Revisit when: the first pass sees the keep-out exactly.
 
+**Measured: the price of line ends by side, exact in the state.** `ibex.minimal` ASAP7 from the placed DEF, 16 threads on a shared host (load average 20 to 220 while running), violations by the reference checker, against the commit before this change (main), back to back:
+
+| ASAP7 | main it 0 | this it 0 | main it 8 | this it 8 |
+| --- | --- | --- | --- | --- |
+| violations | 30029 | 22066 | 7232 | 6138 |
+| end-of-line keep-out | 14168 | 10356 | 2851 | 2794 |
+| corner spacing | 7422 | 4912 | 3005 | 2151 |
+| `LEF58` end of line | 2746 | 2555 | 882 | 878 |
+| metal spacing | 3025 | 2074 | 203 | 136 |
+| short | 402 | 373 | 46 | 47 |
+| wire (um) | 102825 | 102428 | 104570 | 103958 |
+| vias | 241310 | 229541 | 248582 | 231595 |
+| wall (s), CPU (s) | 34.5, 87.8 | 40.9, 223.3 | 768.6, 3141 | 635.8, 4060 |
+| peak RSS (MiB) | 1390 | 2042 | 5016 | 6077 |
+| opens | 0 | 0 | 0 | 0 |
+
+At iteration 0 on one thread: wall 78.3 s and CPU 68.9 s on main, 155.4 s and 132.8 s here (RSS 1076 and 1050 MiB). The DEF is identical at 1 and 16 threads at iteration 0 (digest `38330f2a47e0`). The cost is the states: a layer with end rules holds 5 times the states, which is the CPU and the memory above. sky130 has no end rules: the DEF digest is the same as main at iteration 0 (`983ce8a8be39`) and at iteration 8 (`5c5526faffff`), and its run time and memory are within the load noise of main (iteration 8: 1134 s and 4960 MiB on main, 1328 s and 5224 MiB here at a load average of 67 and 39).
+
 **Measured against the reference.** `cargo xtask bench route-detailed --reference-full` runs the reference (`detailed_route`, commit `6556255d`) from its own global route and ours from the same placed DEF, back to back, and checks both final DEFs with the reference checker (summed over 8 by 8 tiles). The reference needs 4 to 30 minutes per iteration on sky130 (56187, 51700, 49198, 39653, 35817, 34265 violations by its own count after iterations 0 to 5 from its own global route) and reaches 3130 after 8 iterations; on ASAP7 it counts 7709, 1352, 971, 79 and 0 after iterations 0 to 4, and its checker finds 116 on the final DEF. On our guides it takes sky130 `ibex.minimal` from 28733 to 11647 in 8 iterations. Our final DEFs after 8 iterations have 20991 violations by the reference checker on sky130 (18952 by `sc-drc`) and 7331 on ASAP7 (7147 by `sc-drc`). The reference counts its own vias and ours count the access vias.
 
 The target, zero violations by the reference checker with wire and vias within 2 % of the reference and no more time, is not met. What is missing on sky130: a first pass that leaves fewer violations (2.2 times the reference's first iteration measured before the reserve, 63618 against 28733), which the later iterations only narrow; on ASAP7 the line-end, corner and keep-out rules exactly in the search rather than as spacing marks.
