@@ -154,7 +154,7 @@ fn a_register_behind_a_register_that_drives_an_output_is_kept() {
 }
 
 #[test]
-fn a_register_that_drives_an_instance_input_is_kept() {
+fn a_register_that_drives_an_ignored_instance_input_is_removed_and_one_that_is_read_is_kept() {
     let mut f = fix();
     // The callee reads its input `x` and the other callee ignores its input: only the first
     // is a read, because the pass looks into the callee.

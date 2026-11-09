@@ -407,7 +407,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN0127,
         summary: "an equality of two output bits across module boundaries does not hold",
-        explanation: "After it propagates equalities across module boundaries (see `SYN0125`), the lowering reads each fact again from the result: the callee drives the two output port bits with the same literal (or with complements, when the replacement is complemented), and the literal is no constant. A fact that does not hold, or an equated node that is not the instance output its fact names, is this code, and so is a golden copy that does not show the fact when `synth.check` reads it again. The class of instances is refused; the Bit IR is left as it was. The message names the module, the instance and the bits. Severity: error.",
+        explanation: "After it propagates equalities across module boundaries (see `SYN0125`), the lowering reads each fact again from the result: the callee drives the two output port bits with the same literal (or with complements, when the replacement is complemented). A fact that does not hold, or an equated node that is not the instance output its fact names, is this code, and so is a golden copy that does not show the fact when `synth.check` reads it again. The class of instances is refused; the Bit IR is left as it was. The message names the module, the instance and the bits. Severity: error.",
     },
     CodeInfo {
         code: SYN0113,

@@ -597,3 +597,48 @@ fn one_net_on_both_inputs_of_a_single_instance_is_one_signal() {
     let got = propagate_port_constants(&mut ir, &[]).unwrap();
     assert_eq!(got.equal_ports(), 1);
 }
+
+#[test]
+fn an_output_equality_whose_driver_later_folds_to_a_constant_is_still_a_fact() {
+    // h(a, b): g = a ^ b, o1 = g, o2 = !g. The parent ties both inputs to p, so b = a,
+    // g = 0, o1 = 0 and o2 = 1 in the callee while the equality of o1 and o2 was found
+    // first: the chain of the facts ends in constants and the check accepts it.
+    let mut ir = BitIr::new();
+    let h = ir.add_module("h");
+    let a = ir.add_input(h, "a", 0).unwrap();
+    let b = ir.add_input(h, "b", 0).unwrap();
+    let g = ir.xor(h, a, b, None).unwrap();
+    ir.add_output(h, "o1", 0, g).unwrap();
+    ir.add_output(h, "o2", 0, g.not()).unwrap();
+    let t = ir.add_module("top");
+    let p = ir.add_input(t, "p", 0).unwrap();
+    let (_, outs) = ir.inst(t, h, "u", &[p, p]).unwrap();
+    let r = ir.xor(t, outs[0], outs[1], None).unwrap();
+    ir.add_output(t, "r", 0, r).unwrap();
+    let before = ir.clone();
+    let got = propagate_port_constants(&mut ir, &[]).unwrap();
+    got.verify_premises(&ir, &[]).unwrap();
+    check_propagation(
+        &got.reference(&before).unwrap(),
+        &ir,
+        &got,
+        &opts(),
+        &Job::default(),
+    )
+    .unwrap();
+    // 0 ^ 1 = 1.
+    assert_eq!(driver(&ir, t, "r"), Lit::TRUE);
+}
+
+#[test]
+fn an_equality_that_points_forward_is_refused() {
+    let mut ir = BitIr::new();
+    let (m, _, _) = and2(&mut ir, "g");
+    twins(&mut ir, m, &[false, false]);
+    let mut got = propagate_port_constants(&mut ir, &[]).unwrap();
+    if let sc_synth::EqPremise::Inputs { index, with } = &mut got.equated[0].premise {
+        std::mem::swap(index, with);
+    }
+    let e = got.verify_premises(&ir, &[]).unwrap_err();
+    assert_eq!(*e.code(), SYN0126, "{e:?}");
+}

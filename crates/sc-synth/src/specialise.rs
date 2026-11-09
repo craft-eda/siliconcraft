@@ -38,13 +38,20 @@
 //! start reads the instance pins and output ports of the design once. Memory is the replaced
 //! nodes, the indexes of the touched modules and one counter per instance pin that is constant.
 //!
+//! The equalities are looked for once per round of the worklist, in the callees whose instance
+//! pins changed and the modules whose output drivers changed (the first round: every module
+//! with an instance). A callee costs its instances times its input bits, a module its output
+//! bits; the number of rounds is bounded by the depth at which a fact reaches the next
+//! boundary. The worklist is serial: its order is decided by the data, and the work is small
+//! against the lowering and the checks, which run in parallel per module.
+//!
 //! # The check
 //!
 //! The pass has its own check, independent of the folding rules ([`Propagated::reference`],
 //! [`Propagated::verify_premises`], [`check_propagation`]): the premises (every instance of a
-//! module ties the bit to the constant; the callee drives the output with the constant) are read
-//! again from the result, the module before the pass with only those constants substituted is
-//! the reference, and every changed module of the result is compared with its reference by
+//! module ties the bit to the constant or connects two bits alike; the callee drives the output
+//! with the constant or two outputs alike) are read again from the result, the module before the pass with only those constants and
+//! equalities substituted is the reference, and every changed module of the result is compared with its reference by
 //! `sc_check::check_comb`.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -256,9 +263,13 @@ impl Propagated {
             .keys()
             .map(|&n| {
                 let mut l = Lit::new(n, false);
-                // The facts are acyclic: a target is a node with a smaller input or output
-                // position, or a constant.
-                while let Some(&t) = direct.get(&l.node()) {
+                // The facts are acyclic (a target is a constant or has a smaller input or
+                // output position, which `verify_equated` checks); the bound keeps a wrong
+                // list from looping.
+                for _ in 0..=direct.len() {
+                    let Some(&t) = direct.get(&l.node()) else {
+                        break;
+                    };
                     l = if l.is_compl() { t.not() } else { t };
                 }
                 (Lit::new(n, false), l)
@@ -423,7 +434,7 @@ impl Propagated {
                         && after.fanins(n).map(Lit::raw)
                             == [inst.raw(), u32::try_from(k).unwrap_or(u32::MAX)]
                 };
-                if pin == with || !is_out(e.node, pin) || !is_out(e.to.node(), with) {
+                if with >= pin || !is_out(e.node, pin) || !is_out(e.to.node(), with) {
                     return Err(Diagnostic::new(
                         SYN0127,
                         format!(
@@ -435,7 +446,7 @@ impl Propagated {
                 let outs = ports(after, callee, BitPortDir::Out);
                 let (a, b) = (outs.get(pin).copied(), outs.get(with).copied());
                 let want = b.map(|b| if flip { b.not() } else { b });
-                if a.is_none() || a != want || a.is_some_and(|l| l.node() == NodeId::new(0)) {
+                if a.is_none() || a != want {
                     return Err(Diagnostic::new(
                         SYN0127,
                         format!(
@@ -572,8 +583,9 @@ impl<'a> Engine<'a> {
     }
 
     /// Replaces node `n` of module `m` by `l`, once.
-    /// A replacement that would make `n` its own replacement is refused (a loop through an
-    /// instance), so the replacements stay acyclic. Gives whether `n` was replaced.
+    /// A replacement that would make `n` its own replacement is refused (defensive: the facts
+    /// point to earlier ports and folds to fanins), so the replacements stay acyclic. Gives
+    /// whether `n` was replaced.
     fn set(&mut self, m: BModuleId, n: NodeId, l: Lit) -> bool {
         if self.resolve(l).node() == n {
             return false;
