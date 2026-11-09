@@ -48,23 +48,23 @@ measured_cpu_s = 1477.6
 margin = 1.25
 note = "owner approved a total above 2,200 s, 2026-11-08"
 
-# cva6.default: its clock tree stage (274.8 s) is within the default.
+# cva6.default: its clock tree stage (220.0 s measured) is within the default.
 
 [kit.sky130.variant."cva6.default".synth_place]
-commit = "7a9c5a061"
-date = "2026-11-08"
-loadavg = "49.66/43.22"
+commit = "bf066deeb"
+date = "2026-11-09"
+loadavg = "25.37/14.64"
 design = "cva6.default"
-measured_cpu_s = 1589.5
+measured_cpu_s = 1517.5
 margin = 1.25
-note = "owner approved a total above 2,200 s, 2026-11-08"
+note = "owner approved a total above 2,200 s, 2026-11-08; includes the timing repair steps"
 
 [kit.sky130.variant."cva6.default".route]
-commit = "7a9c5a061"
-date = "2026-11-08"
-loadavg = "49.66/43.22"
+commit = "bf066deeb"
+date = "2026-11-09"
+loadavg = "25.37/14.64"
 design = "cva6.default"
-measured_cpu_s = 12456.9
+measured_cpu_s = 5016.1
 margin = 1.25
 note = "owner approved a total above 2,200 s, 2026-11-08"
 
@@ -72,19 +72,19 @@ note = "owner approved a total above 2,200 s, 2026-11-08"
 # measured separately, so it takes the cva6.default measurements.
 
 [kit.sky130.variant."cva6.narrow".synth_place]
-commit = "7a9c5a061"
-date = "2026-11-08"
-loadavg = "49.66/43.22"
+commit = "bf066deeb"
+date = "2026-11-09"
+loadavg = "25.37/14.64"
 design = "cva6.default"
-measured_cpu_s = 1589.5
+measured_cpu_s = 1517.5
 margin = 1.25
-note = "same as cva6.default, not measured separately; owner approved a total above 2,200 s, 2026-11-08"
+note = "same as cva6.default, not measured separately; owner approved a total above 2,200 s, 2026-11-08; includes the timing repair steps"
 
 [kit.sky130.variant."cva6.narrow".route]
-commit = "7a9c5a061"
-date = "2026-11-08"
-loadavg = "49.66/43.22"
+commit = "bf066deeb"
+date = "2026-11-09"
+loadavg = "25.37/14.64"
 design = "cva6.default"
-measured_cpu_s = 12456.9
+measured_cpu_s = 5016.1
 margin = 1.25
 note = "same as cva6.default, not measured separately; owner approved a total above 2,200 s, 2026-11-08"
