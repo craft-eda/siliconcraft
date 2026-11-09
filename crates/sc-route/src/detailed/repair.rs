@@ -86,8 +86,8 @@ use sc_kernel::Job;
 use super::graph::{Kit, LayerUse, Marks, WindowGraph};
 use super::prep::{NetGuide, Piece, Window as PrepWindow, cell_of, gap};
 use super::window::{
-    Context, Extra, PieceRoute, Prices, Router, Search, Term, WindowOut, fix_min_area, force_near,
-    grow_tree, grown, mark_engine, mark_route, moved, touches, use_cells,
+    Context, Extra, FixedTerm, PieceRoute, Prices, Router, Search, Term, WindowOut, fix_min_area,
+    force_near, grow_tree, grown, mark_engine, mark_route, moved, touches, use_cells,
 };
 use super::{DetailedInput, DetailedOptions, RoutedNet, RoutedVia, RoutedWire};
 use crate::access::Clock;
@@ -1219,7 +1219,7 @@ fn route_plans(
         &members,
         &live,
         (engine.tech.clone(), engine.scope, context),
-        base,
+        &base,
         markers,
         k,
         true,
@@ -1265,7 +1265,7 @@ pub(super) fn run_queue(
     members: &[Member<'_>],
     live: &[bool],
     context: (std::sync::Arc<sc_drc::Tech>, sc_drc::Scope, Vec<Shape>),
-    base: Marks,
+    base: &Marks,
     markers: &[Marker],
     k: u32,
     all: bool,
@@ -1387,7 +1387,7 @@ pub(super) fn run_queue(
         // The marks: the shapes around the window and the current metal of the other members
         // within reach of the box.
         let near = grown(bx, reach);
-        router.graph.reset_marks_in(&base, kit, near);
+        router.graph.reset_marks_in(base, kit, near);
         for (j, (wires, vias)) in current.iter().enumerate() {
             if j == i {
                 continue;
@@ -1521,12 +1521,12 @@ pub(super) fn first_pass_queue(
     o: &DetailedOptions,
     w: &PrepWindow,
     pieces: &[Piece],
-    fixed: &[Vec<(u8, Point, Option<u32>, Term)>],
+    fixed: &[Vec<FixedTerm>],
     failed: &[bool],
     cx: &Context<'_>,
     router: &mut Router<'_>,
     search: &mut Search,
-    base: Marks,
+    base: &Marks,
     out: &mut WindowOut,
 ) {
     let (kit, input) = (router.kit, router.input);
@@ -1601,7 +1601,7 @@ pub(super) fn first_pass_queue(
         colour: w.colour,
         viols: Vec::new(),
     };
-    let (routed, searches, kept_old, _, _) = run_queue(
+    let (news, searches, kept_old, _, _) = run_queue(
         kit,
         input,
         o,
@@ -1619,23 +1619,20 @@ pub(super) fn first_pass_queue(
     out.searches += searches;
     out.queue_searches += searches;
     if !kept_old {
-        out.queue_changed += routed.iter().flatten().count() as u64;
+        out.queue_changed += news.iter().flatten().count() as u64;
     }
-    if kept_old || routed.iter().all(Option::is_none) {
+    if kept_old || news.iter().all(Option::is_none) {
         return;
     }
     let (mut wires, mut vias) = (Vec::with_capacity(out.wires.len()), Vec::new());
     let mut ends = Vec::with_capacity(out.ends.len());
-    for (k, r) in routed.into_iter().enumerate() {
-        match r {
-            Some((w, v)) => {
-                wires.extend(w);
-                vias.extend(v);
-            }
-            None => {
-                wires.extend_from_slice(&members[k].wires);
-                vias.extend_from_slice(&members[k].vias);
-            }
+    for (k, r) in news.into_iter().enumerate() {
+        if let Some((w, v)) = r {
+            wires.extend(w);
+            vias.extend(v);
+        } else {
+            wires.extend_from_slice(&members[k].wires);
+            vias.extend_from_slice(&members[k].vias);
         }
         ends.push((wires.len() as u32, vias.len() as u32));
     }

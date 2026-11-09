@@ -631,6 +631,9 @@ pub(super) struct Router<'a> {
     pub rect: Rect,
 }
 
+/// A terminal with a fixed point: layer, point, the pin when it is one, and the search terminal.
+pub(super) type FixedTerm = (u8, Point, Option<u32>, Term);
+
 /// A terminal of a piece: the nodes where it is reached (one for a pin or a crossing the other
 /// window fixed, the tracks of a panel for a free crossing).
 #[derive(Clone, Debug, Default)]
@@ -810,7 +813,7 @@ pub(super) fn route_window(
     // The nodes of the terminals.
     let mut terms: Vec<Vec<Term>> = Vec::with_capacity(pieces.len());
     // The terminals with a fixed point, for the queue of the window.
-    let mut fixed_terms: Vec<Vec<(u8, Point, Option<u32>, Term)>> = Vec::new();
+    let mut fixed_terms: Vec<Vec<FixedTerm>> = Vec::new();
     for p in pieces {
         let net = &input.nets[p.net as usize];
         let mut v: Vec<Term> = Vec::with_capacity(p.pins.len() + p.crosses.len());
@@ -1019,7 +1022,7 @@ pub(super) fn route_window(
             cx,
             &mut router,
             &mut search,
-            base,
+            &base,
             &mut out,
         );
     }
