@@ -17,7 +17,7 @@ fn coarse_route_bytes_below_baseline() {
     let tiles = route_tiles(&meta, (2048, 1536));
     let bytes: usize = tiles
         .iter()
-        .filter_map(|t| a.get(*t))
+        .filter_map(|t| a.get(*t, sc_tiles::PLACEMENT))
         .map(<[u8]>::len)
         .sum();
     println!("route tiles {} bytes {bytes}", tiles.len());

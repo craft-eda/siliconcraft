@@ -33,6 +33,25 @@ pub const TIL0110: Code = Code::note("TIL0110");
 /// Tiles at the finest level hold more features of a layer than the cap.
 pub const TIL0111: Code = Code::warning("TIL0111");
 
+/// Virtual route segments have no metal.
+pub const TIL0112: Code = Code::note("TIL0112");
+/// Shapes lie on a layer the library does not list.
+pub const TIL0113: Code = Code::note("TIL0113");
+/// Vias have a definition without rectangles.
+pub const TIL0114: Code = Code::note("TIL0114");
+/// The finest level was deepened to keep tiles under the feature cap.
+pub const TIL0115: Code = Code::note("TIL0115");
+/// Vias refer to a definition that does not exist.
+pub const TIL0116: Code = Code::note("TIL0116");
+/// The technology table of an archive is shorter than its layer list.
+pub const TIL0118: Code = Code::note("TIL0118");
+/// A metal layer has no preferred direction.
+pub const TIL0119: Code = Code::note("TIL0119");
+/// A cut layer has no metal layer below it.
+pub const TIL0120: Code = Code::note("TIL0120");
+/// The finest level was not deepened further because the entries would pass the budget.
+pub const TIL0117: Code = Code::note("TIL0117");
+
 /// The codes of the tile pyramid.
 pub const CODES: &[CodeInfo] = &[
     CodeInfo {
@@ -127,5 +146,74 @@ pub const CODES: &[CodeInfo] = &[
                       The features stay vectors, none is dropped, and the layer is a raster at \
                       every coarser level. The message gives the number of tiles and the largest \
                       count. Severity: warning.",
+    },
+    CodeInfo {
+        code: TIL0112,
+        summary: "virtual route segments are not drawn",
+        explanation: "A virtual route segment joins two points with no metal, so it has no \
+                      rectangle and is left out. The message gives their number. Severity: note.",
+    },
+    CodeInfo {
+        code: TIL0113,
+        summary: "shapes on a layer the library does not list",
+        explanation: "These route segments, vias, pins, obstructions or I/O pins lie on a layer \
+                      index that the technology layers of the library do not have, or the design \
+                      has no library. The shapes are kept and the layer is named by its index \
+                      (`L<index>`), with no kind or direction. Severity: note.",
+    },
+    CodeInfo {
+        code: TIL0114,
+        summary: "vias have no rectangles",
+        explanation: "The via definition of these vias has no rectangles (a cut pattern or an odd \
+                      cut array without exact rectangles), so they are left out. The message \
+                      gives their number. Severity: note.",
+    },
+    CodeInfo {
+        code: TIL0115,
+        summary: "the finest level is deeper than the instances need",
+        explanation: "A tile of the finest level held more rectangles of a layer than the cap, so \
+                      the finest level was moved down to the level that the ratio of the largest \
+                      tile to the cap asks for, and further while a level lowered the largest \
+                      tile, until none held more (or the limit was reached, then TIL0111 says \
+                      so). No rectangle is dropped and no layer is a raster at the finest level. \
+                      The message gives the number of levels. Severity: note.",
+    },
+    CodeInfo {
+        code: TIL0116,
+        summary: "vias refer to a definition that does not exist",
+        explanation: "These vias name a via definition (of the library or of the design) that \
+                      does not exist, so they are left out. The message gives their number. \
+                      Severity: note.",
+    },
+    CodeInfo {
+        code: TIL0117,
+        summary: "the finest level was not deepened further",
+        explanation: "Tiles of the finest level held more rectangles of a layer than the cap, but \
+                      the next level would need more entries than the budget (four per rectangle, \
+                      at least a floor of 16,777,216), so the build stopped there; TIL0111 gives \
+                      the tiles that stay over the cap. No rectangle is dropped. The message \
+                      gives the entries the next level would need. Severity: note.",
+    },
+    CodeInfo {
+        code: TIL0118,
+        summary: "the technology table of the archive is incomplete",
+        explanation: "The metadata of the archive lists fewer metal flags, cut flags or \
+                      directions than technology layers. A layer without its flag is drawn as a \
+                      device layer, not as a cut, and without a direction. The message gives the \
+                      counts. Severity: note.",
+    },
+    CodeInfo {
+        code: TIL0119,
+        summary: "a metal layer has no preferred direction",
+        explanation: "The library gives this metal layer no horizontal or vertical preferred \
+                      direction (a diagonal or unset one), so a viewer draws it with dots, not \
+                      with a hatch of a direction. The message names the layer. Severity: note.",
+    },
+    CodeInfo {
+        code: TIL0120,
+        summary: "a cut layer has no metal layer below it",
+        explanation: "No metal layer comes before this cut layer in the library order, so a \
+                      viewer cannot give it the hue of the metal below and uses its neutral \
+                      colour. The message names the layer. Severity: note.",
     },
 ];

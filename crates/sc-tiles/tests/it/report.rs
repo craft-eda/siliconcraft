@@ -46,7 +46,7 @@ fn missing_die_and_unplaced_are_reported_not_fatal() {
     let report = build(&design, &mut out, &BuildOptions::default()).unwrap();
     let a = Archive::from_bytes(out).unwrap();
     assert_eq!(a.meta().die, None);
-    assert!(a.ids().count() > 0);
+    assert!(!crate::build::tile_ids(&a).is_empty());
     let diags = report.diagnostics();
     let find = |code: &str| {
         diags

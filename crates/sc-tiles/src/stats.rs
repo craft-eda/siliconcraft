@@ -14,20 +14,26 @@ pub struct LayerCount {
     pub raster_overlay: u64,
 }
 
-/// The census: `levels[z]` has one count per layer in `Layer::ALL` order.
+/// The census: `levels[z][i]` counts the layer `a.meta().layers[i]`.
 ///
 /// # Errors
 /// The first tile that does not decode.
 pub fn stats(a: &Archive) -> Result<Vec<Vec<LayerCount>>, DecodeError> {
+    let layers: Vec<Layer> = a.meta().layers.clone();
     let mut levels =
-        vec![vec![LayerCount::default(); Layer::ALL.len()]; usize::from(a.meta().world.zmax) + 1];
-    for id in a.ids() {
-        let Some(bytes) = a.get(id) else { continue };
+        vec![vec![LayerCount::default(); layers.len()]; usize::from(a.meta().world.zmax) + 1];
+    for (id, group) in a.ids() {
+        let Some(bytes) = a.get(id, group) else {
+            continue;
+        };
         let tile = decode(bytes, &Limits::default())?;
-        for layer in Layer::ALL {
-            let v = tile.vectors.iter().any(|x| x.0 == layer && !x.1.is_empty());
-            let r = tile.rasters.iter().any(|x| x.0 == layer);
-            let c = &mut levels[usize::from(id.z)][layer as usize];
+        for (i, layer) in layers.iter().enumerate() {
+            let v = tile
+                .vectors
+                .iter()
+                .any(|x| x.0 == *layer && !x.1.is_empty());
+            let r = tile.rasters.iter().any(|x| x.0 == *layer);
+            let c = &mut levels[usize::from(id.z)][i];
             match (v, r) {
                 (true, false) => c.vector += 1,
                 (false, true) => c.raster += 1,

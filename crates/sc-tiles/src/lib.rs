@@ -6,6 +6,7 @@ pub mod codes;
 mod container;
 mod decode;
 mod encode;
+pub mod frames;
 #[cfg(feature = "build")]
 mod geometry;
 mod grid;
@@ -17,7 +18,7 @@ mod stats;
 
 #[cfg(feature = "build")]
 pub use build::{BuildError, BuildOptions, BuildReport, LevelStats, build};
-pub use container::{Archive, ArchiveError, Meta};
+pub use container::{Archive, ArchiveError, Meta, group_name, parse_group};
 pub use decode::{DecodeError, Limits, decode, decode_raw};
 pub use encode::{encode, encode_raw};
 pub use grid::{TileId, World, cover};
@@ -25,7 +26,7 @@ pub use stats::{LayerCount, stats};
 
 /// The version of the builder: it changes whenever the same checkpoint would give other bytes, so a
 /// stored archive of another version is built again.
-pub const BUILDER_VERSION: u32 = 1;
+pub const BUILDER_VERSION: u32 = 2;
 
 /// Tile edge in screen pixels at every level.
 pub const TILE_PX: i64 = 512;
@@ -56,43 +57,216 @@ pub fn hex(bytes: &[u8]) -> String {
 /// A feature at least this many pixels across (min of width and height) is drawn as a vector.
 pub const MIN_VECTOR_PX: i64 = 4;
 
-/// What a feature belongs to.
+/// What kind of content a layer holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(u8)]
-pub enum Layer {
-    /// The die outline.
-    Die = 0,
+pub enum Kind {
     /// Placement rows.
     Rows = 1,
-    /// Instance boxes.
-    Instances = 2,
-    /// Cell pin shapes.
-    Pins = 3,
-    /// Top-level I/O pin shapes.
-    IoPins = 4,
     /// Blockages.
-    Blockages = 5,
+    Blockages = 2,
+    /// Instance boxes.
+    Instances = 3,
+    /// Top-level I/O pin shapes, on their technology layer.
+    IoPins = 4,
     /// Instance names (only in `Tile::labels`).
-    Labels = 6,
+    Labels = 5,
+    /// Cell pin shapes, on their technology layer.
+    Pins = 6,
+    /// Cell obstruction shapes, on their technology layer.
+    Obstructions = 7,
+    /// Route segments, on their technology layer.
+    Wires = 8,
+    /// Via rectangles (cuts and enclosures), on their technology layer.
+    Vias = 9,
 }
 
-impl Layer {
-    /// Every layer, in tag order.
-    pub const ALL: [Layer; 7] = [
-        Layer::Die,
-        Layer::Rows,
-        Layer::Instances,
-        Layer::Pins,
-        Layer::IoPins,
-        Layer::Blockages,
-        Layer::Labels,
+impl Kind {
+    /// Every kind, in tag order.
+    pub const ALL: [Kind; 9] = [
+        Kind::Rows,
+        Kind::Blockages,
+        Kind::Instances,
+        Kind::IoPins,
+        Kind::Labels,
+        Kind::Pins,
+        Kind::Obstructions,
+        Kind::Wires,
+        Kind::Vias,
     ];
 
-    /// The layer with tag `tag`.
+    /// The kind with tag `tag`.
     #[must_use]
-    pub fn from_tag(tag: u8) -> Option<Layer> {
-        Layer::ALL.get(usize::from(tag)).copied()
+    pub fn from_tag(tag: u8) -> Option<Kind> {
+        Kind::ALL.iter().copied().find(|k| *k as u8 == tag)
     }
+
+    /// True for the kinds that sit on a technology layer.
+    #[must_use]
+    pub fn has_tech(self) -> bool {
+        matches!(
+            self,
+            Kind::IoPins | Kind::Pins | Kind::Obstructions | Kind::Wires | Kind::Vias
+        )
+    }
+
+    /// The name of the kind, as the metadata and the reports write it.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Kind::Rows => "rows",
+            Kind::Blockages => "blockages",
+            Kind::Instances => "instances",
+            Kind::IoPins => "io_pins",
+            Kind::Labels => "labels",
+            Kind::Pins => "pins",
+            Kind::Obstructions => "obstructions",
+            Kind::Wires => "wires",
+            Kind::Vias => "vias",
+        }
+    }
+}
+
+/// A layer of a tile: a kind and, for the kinds on a technology layer, its index in the
+/// technology layer table of the archive.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Layer {
+    /// The kind.
+    pub kind: Kind,
+    /// The technology layer index, or [`Layer::NONE`].
+    pub tech: u16,
+}
+
+/// The group of tiles that holds the placement layers (rows, blockages, instances, I/O pins,
+/// labels). The other groups are technology layers, named by their index.
+pub const PLACEMENT: u16 = u16::MAX;
+
+impl Layer {
+    /// The technology index of a layer that has none.
+    pub const NONE: u16 = u16::MAX;
+
+    /// The group of tiles this layer is stored in: the technology layer for pins, obstructions,
+    /// wires and vias, [`PLACEMENT`] for the rest.
+    #[must_use]
+    pub const fn group(self) -> u16 {
+        match self.kind {
+            Kind::Pins | Kind::Obstructions | Kind::Wires | Kind::Vias => self.tech,
+            _ => PLACEMENT,
+        }
+    }
+    /// Placement rows.
+    pub const ROWS: Layer = Layer::placement(Kind::Rows);
+    /// Blockages.
+    pub const BLOCKAGES: Layer = Layer::placement(Kind::Blockages);
+    /// Instance boxes.
+    pub const INSTANCES: Layer = Layer::placement(Kind::Instances);
+    /// Instance names.
+    pub const LABELS: Layer = Layer::placement(Kind::Labels);
+
+    /// A layer of a kind that has no technology layer.
+    #[must_use]
+    pub const fn placement(kind: Kind) -> Layer {
+        Layer {
+            kind,
+            tech: Layer::NONE,
+        }
+    }
+
+    /// A layer of `kind` on technology layer `tech`.
+    #[must_use]
+    pub const fn on(kind: Kind, tech: u16) -> Layer {
+        Layer { kind, tech }
+    }
+}
+
+impl std::fmt::Display for Layer {
+    /// `wires@3` for a kind on technology layer 3, `instances` for a kind without one.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.tech == Layer::NONE {
+            write!(f, "{}", self.kind.name())
+        } else {
+            write!(f, "{}@{}", self.kind.name(), self.tech)
+        }
+    }
+}
+
+/// What a technology layer is used for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum TechKind {
+    /// A metal layer for wires.
+    Routing = 0,
+    /// A via cut layer.
+    Cut = 1,
+    /// Any other layer (masterslice, overlap, implant, or one the library does not list).
+    Other = 2,
+}
+
+impl TechKind {
+    /// The kind with tag `tag`.
+    #[must_use]
+    pub fn from_tag(tag: u8) -> Option<TechKind> {
+        [TechKind::Routing, TechKind::Cut, TechKind::Other]
+            .into_iter()
+            .find(|k| *k as u8 == tag)
+    }
+
+    /// The name in the metadata.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            TechKind::Routing => "routing",
+            TechKind::Cut => "cut",
+            TechKind::Other => "other",
+        }
+    }
+}
+
+/// The preferred direction of a technology layer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum TechDirection {
+    /// No preferred direction (or a diagonal one).
+    None = 0,
+    /// Wires run along x.
+    Horizontal = 1,
+    /// Wires run along y.
+    Vertical = 2,
+}
+
+impl TechDirection {
+    /// The direction with tag `tag`.
+    #[must_use]
+    pub fn from_tag(tag: u8) -> Option<TechDirection> {
+        [
+            TechDirection::None,
+            TechDirection::Horizontal,
+            TechDirection::Vertical,
+        ]
+        .into_iter()
+        .find(|k| *k as u8 == tag)
+    }
+
+    /// The name in the metadata.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            TechDirection::None => "none",
+            TechDirection::Horizontal => "horizontal",
+            TechDirection::Vertical => "vertical",
+        }
+    }
+}
+
+/// A technology layer of the library: the archive lists them in library order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TechLayer {
+    /// The name in the technology LEF (`L<index>` for an index the library does not have).
+    pub name: String,
+    /// What the layer is used for.
+    pub kind: TechKind,
+    /// The preferred direction.
+    pub direction: TechDirection,
 }
 
 /// A rectangle of one object, `[x0, y0, x1, y1]` in DBU, upper corner exclusive.
@@ -131,6 +305,16 @@ pub mod kind {
     pub const IO_PIN: u64 = 4;
     /// A blockage.
     pub const BLOCKAGE: u64 = 5;
+    /// A route segment of regular wiring; the row is the net.
+    pub const WIRE: u64 = 6;
+    /// A route segment of special wiring; the row is the net.
+    pub const SPECIAL_WIRE: u64 = 7;
+    /// A via of regular wiring; the row is the net.
+    pub const VIA: u64 = 8;
+    /// A via of special wiring; the row is the net.
+    pub const SPECIAL_VIA: u64 = 9;
+    /// A cell obstruction; it has no object, so the row is 0.
+    pub const OBSTRUCTION: u64 = 10;
 
     /// The object id of row `raw` of kind `kind`.
     #[must_use]

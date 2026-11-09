@@ -1,11 +1,15 @@
 //! The `.sctiles` archive.
 //!
-//! Header of 128 bytes (little endian): magic `SCTILES\0`, version u32, reserved u32, content id
-//! (32), origin x and y (i32), log2 side, zmax, layer count, die flag (u8 each), 4 zero bytes, die
-//! rect (4 x i32), tile count u64, directory offset u64, blob offset u64, file length u64, layer
-//! table (8 bytes), zero padding. Then the directory, 40 bytes per tile sorted by `(z, x, y)`:
-//! z u8, 3 zero bytes, x u32, y u32, length u32, offset u64 (absolute), blake3 prefix (16).
-//! Then the blobs. Empty tiles are absent.
+//! Header of 128 bytes (little endian): magic `SCTILES\0`, version u32, the length of the layer
+//! section u32, content id (32), origin x and y (i32), log2 side, zmax, 0, die flag (u8 each), 4
+//! zero bytes, die rect (4 x i32), tile count u64, directory offset u64, blob offset u64, file
+//! length u64, zero padding. Then the layer section: the layers present (count u16, then kind u8
+//! and technology index u16 each; `u16::MAX` for none) and the technology layers in library order
+//! (count u16, then name length u8, the name, kind u8 and direction u8 each). Then the
+//! directory, 40 bytes per blob sorted by `(z, x, y, group)`: z u8, group u16, 1 zero byte, x u32,
+//! y u32, length u32, offset u64 (absolute), blake3 prefix (16). A tile is one blob per group:
+//! the placement layers, or one technology layer (its pins, obstructions, wires and vias). Then
+//! the blobs. Empty tiles and groups are absent.
 
 #![allow(
     clippy::cast_possible_truncation,
@@ -21,10 +25,12 @@ use std::path::Path;
 
 use sc_mmap::Mapped;
 
-use crate::{Layer, TileId, World};
+use crate::{Kind, Layer, TechDirection, TechKind, TechLayer, TileId, World};
 
 pub(crate) const MAGIC: [u8; 8] = *b"SCTILES\0";
-pub(crate) const VERSION: u32 = 0;
+pub(crate) const VERSION: u32 = 1;
+/// Most layers and most technology layers an archive lists.
+const MAX_LAYERS: usize = 1 << 13;
 pub(crate) const HEADER: usize = 128;
 pub(crate) const ENTRY: usize = 40;
 
@@ -37,8 +43,12 @@ pub struct Meta {
     pub world: World,
     /// The die, if the design has one.
     pub die: Option<[i32; 4]>,
+    /// The groups with at least one blob: technology layer indices, and [`crate::PLACEMENT`].
+    pub groups: Vec<u16>,
     /// The layers present.
     pub layers: Vec<Layer>,
+    /// The technology layers, in library order; the layers refer to them by index.
+    pub tech: Vec<TechLayer>,
     /// Number of tiles.
     pub tile_count: u64,
 }
@@ -70,6 +80,7 @@ pub struct Archive {
 #[cfg(feature = "build")]
 pub(crate) struct Entry {
     pub id: TileId,
+    pub group: u16,
     pub len: u32,
     pub hash: [u8; 16],
 }
@@ -82,19 +93,20 @@ pub(crate) fn write(
     entries: &[Entry],
     blobs: &[Vec<u8>],
 ) -> std::io::Result<()> {
-    let dir = HEADER as u64;
+    let section = layer_section(meta);
+    let dir = (HEADER + section.len()) as u64;
     let blob = dir + (entries.len() * ENTRY) as u64;
     let total: u64 = blob + blobs.iter().map(|b| b.len() as u64).sum::<u64>();
     let mut h = Vec::with_capacity(HEADER);
     h.extend_from_slice(&MAGIC);
     h.extend_from_slice(&VERSION.to_le_bytes());
-    h.extend_from_slice(&0u32.to_le_bytes());
+    h.extend_from_slice(&(section.len() as u32).to_le_bytes());
     h.extend_from_slice(&meta.content_id);
     h.extend_from_slice(&meta.world.origin[0].to_le_bytes());
     h.extend_from_slice(&meta.world.origin[1].to_le_bytes());
     h.push(meta.world.log2_side);
     h.push(meta.world.zmax);
-    h.push(meta.layers.len().min(8) as u8);
+    h.push(0);
     h.push(u8::from(meta.die.is_some()));
     h.extend_from_slice(&[0; 4]);
     for v in meta.die.unwrap_or([0; 4]) {
@@ -104,18 +116,15 @@ pub(crate) fn write(
     h.extend_from_slice(&dir.to_le_bytes());
     h.extend_from_slice(&blob.to_le_bytes());
     h.extend_from_slice(&total.to_le_bytes());
-    let mut table = [0u8; 8];
-    for (i, l) in meta.layers.iter().take(8).enumerate() {
-        table[i] = *l as u8;
-    }
-    h.extend_from_slice(&table);
     h.resize(HEADER, 0);
     out.write_all(&h)?;
+    out.write_all(&section)?;
     let mut offset = blob;
     let mut d = Vec::with_capacity(entries.len() * ENTRY);
     for e in entries {
         d.push(e.id.z);
-        d.extend_from_slice(&[0; 3]);
+        d.extend_from_slice(&e.group.to_le_bytes());
+        d.push(0);
         d.extend_from_slice(&e.id.x.to_le_bytes());
         d.extend_from_slice(&e.id.y.to_le_bytes());
         d.extend_from_slice(&e.len.to_le_bytes());
@@ -128,6 +137,80 @@ pub(crate) fn write(
         out.write_all(b)?;
     }
     Ok(())
+}
+
+/// The layer section of `meta`: the layers present, then the technology layers.
+#[cfg(feature = "build")]
+fn layer_section(meta: &Meta) -> Vec<u8> {
+    let mut s = Vec::new();
+    s.extend_from_slice(&(meta.layers.len() as u16).to_le_bytes());
+    for l in &meta.layers {
+        s.push(l.kind as u8);
+        s.extend_from_slice(&l.tech.to_le_bytes());
+    }
+    s.extend_from_slice(&(meta.tech.len() as u16).to_le_bytes());
+    for t in &meta.tech {
+        let name = t.name.as_bytes();
+        let len = name.len().min(255);
+        s.push(len as u8);
+        s.extend_from_slice(&name[..len]);
+        s.push(t.kind as u8);
+        s.push(t.direction as u8);
+    }
+    s
+}
+
+/// A cursor over the layer section; every read is checked against the section.
+struct Section<'a> {
+    b: &'a [u8],
+    at: usize,
+}
+
+impl Section<'_> {
+    fn take(&mut self, n: usize) -> Option<&[u8]> {
+        let s = self.b.get(self.at..self.at.checked_add(n)?)?;
+        self.at += n;
+        Some(s)
+    }
+    fn u8(&mut self) -> Option<u8> {
+        self.take(1).map(|s| s[0])
+    }
+    fn u16(&mut self) -> Option<u16> {
+        self.take(2).map(|s| u16::from_le_bytes([s[0], s[1]]))
+    }
+}
+
+/// The layers and technology layers of a section, `None` when it is malformed or has bytes left.
+fn parse_layer_section(b: &[u8]) -> Option<(Vec<Layer>, Vec<TechLayer>)> {
+    let mut r = Section { b, at: 0 };
+    let n = usize::from(r.u16()?);
+    // Three bytes each: the count cannot exceed what the section holds.
+    if n > MAX_LAYERS || n * 3 > b.len() {
+        return None;
+    }
+    let mut layers = Vec::with_capacity(n);
+    for _ in 0..n {
+        let kind = Kind::from_tag(r.u8()?)?;
+        let tech = r.u16()?;
+        layers.push(Layer { kind, tech });
+    }
+    let m = usize::from(r.u16()?);
+    if m > MAX_LAYERS || m * 3 > b.len() {
+        return None;
+    }
+    let mut tech = Vec::with_capacity(m);
+    for _ in 0..m {
+        let len = usize::from(r.u8()?);
+        let name = String::from_utf8(r.take(len)?.to_vec()).ok()?;
+        let kind = TechKind::from_tag(r.u8()?)?;
+        let direction = TechDirection::from_tag(r.u8()?)?;
+        tech.push(TechLayer {
+            name,
+            kind,
+            direction,
+        });
+    }
+    (r.at == b.len()).then_some((layers, tech))
 }
 
 fn u32_at(b: &[u8], at: usize) -> u32 {
@@ -187,24 +270,26 @@ impl Archive {
         }
         let mut content_id = [0u8; 32];
         content_id.copy_from_slice(&b[16..48]);
-        let (log2_side, zmax, nlayers, die_flag) = (b[56], b[57], usize::from(b[58]), b[59]);
-        if log2_side > 40 || zmax > log2_side || nlayers > 8 || die_flag > 1 {
+        let (log2_side, zmax, die_flag) = (b[56], b[57], b[59]);
+        if log2_side > 40 || zmax > log2_side || b[58] != 0 || die_flag > 1 {
             return bad("header field out of range");
         }
-        let mut layers = Vec::new();
-        for &t in &b[112..112 + nlayers] {
-            match Layer::from_tag(t) {
-                Some(l) => layers.push(l),
-                None => return bad("unknown layer"),
-            }
-        }
+        let section = u64::from(u32_at(b, 12));
         let count = u64_at(b, 80);
         let (dir, blob, total) = (u64_at(b, 88), u64_at(b, 96), u64_at(b, 104));
         if total != b.len() as u64 {
             return bad("length does not match the header");
         }
-        if dir != HEADER as u64 {
+        if dir != HEADER as u64 + section || dir > total {
             return bad("directory offset");
+        }
+        let Some((layers, tech)) = parse_layer_section(&b[HEADER..dir as usize]) else {
+            return bad("layer section");
+        };
+        if layers.iter().any(|l| {
+            l.kind.has_tech() && l.tech != Layer::NONE && usize::from(l.tech) >= tech.len()
+        }) {
+            return bad("layer outside the technology table");
         }
         let dir_len = count.checked_mul(ENTRY as u64);
         if dir_len.and_then(|l| l.checked_add(dir)) != Some(blob) || blob > total {
@@ -212,7 +297,8 @@ impl Archive {
         }
         let count = count as usize;
         let dir = dir as usize;
-        let mut prev: Option<TileId> = None;
+        let mut prev: Option<(TileId, u16)> = None;
+        let mut groups = std::collections::BTreeSet::new();
         let mut next = blob;
         for i in 0..count {
             let at = dir + i * ENTRY;
@@ -221,13 +307,24 @@ impl Archive {
                 x: u32_at(b, at + 4),
                 y: u32_at(b, at + 8),
             };
+            let group = u16::from_le_bytes([b[at + 1], b[at + 2]]);
+            if b[at + 3] != 0 {
+                return bad("directory entry");
+            }
             if id.z > zmax || (u64::from(id.x) | u64::from(id.y)) >= 1u64 << id.z {
                 return bad("tile outside the grid");
             }
-            if prev.is_some_and(|p| p >= id) {
+            if group != crate::PLACEMENT && usize::from(group) >= tech.len() {
+                return bad("group outside the technology table");
+            }
+            if prev.is_some_and(|p| p >= (id, group)) {
                 return bad("directory not sorted");
             }
-            prev = Some(id);
+            prev = Some((id, group));
+            groups.insert(group);
+            if groups.len() > MAX_LAYERS {
+                return bad("too many groups");
+            }
             let (len, off) = (u64::from(u32_at(b, at + 12)), u64_at(b, at + 16));
             if off != next || off + len > total {
                 return bad("blob outside the file");
@@ -246,7 +343,9 @@ impl Archive {
             },
             die: (die_flag == 1)
                 .then(|| [i32_at(b, 64), i32_at(b, 68), i32_at(b, 72), i32_at(b, 76)]),
+            groups: groups.into_iter().collect(),
             layers,
+            tech,
             tile_count: count as u64,
         };
         Ok(Archive {
@@ -263,7 +362,7 @@ impl Archive {
         &self.meta
     }
 
-    fn entry(&self, i: usize) -> (TileId, usize, usize, [u8; 16]) {
+    fn entry(&self, i: usize) -> (TileId, u16, usize, usize, [u8; 16]) {
         let b = self.data();
         let at = self.dir + i * ENTRY;
         let id = TileId {
@@ -271,18 +370,20 @@ impl Archive {
             x: u32_at(b, at + 4),
             y: u32_at(b, at + 8),
         };
+        let group = u16::from_le_bytes([b[at + 1], b[at + 2]]);
         let len = u32_at(b, at + 12) as usize;
         let off = u64_at(b, at + 16) as usize;
         let mut hash = [0u8; 16];
         hash.copy_from_slice(&b[at + 24..at + 40]);
-        (id, off, len, hash)
+        (id, group, off, len, hash)
     }
 
-    fn find(&self, id: TileId) -> Option<usize> {
+    fn find(&self, id: TileId, group: u16) -> Option<usize> {
         let (mut lo, mut hi) = (0, self.count);
         while lo < hi {
             let mid = usize::midpoint(lo, hi);
-            match self.entry(mid).0.cmp(&id) {
+            let e = self.entry(mid);
+            match (e.0, e.1).cmp(&(id, group)) {
                 std::cmp::Ordering::Less => lo = mid + 1,
                 std::cmp::Ordering::Greater => hi = mid,
                 std::cmp::Ordering::Equal => return Some(mid),
@@ -291,22 +392,25 @@ impl Archive {
         None
     }
 
-    /// The compressed tile, or `None` for an empty tile.
+    /// The compressed blob of `group` of tile `id`, or `None` when it is empty.
     #[must_use]
-    pub fn get(&self, id: TileId) -> Option<&[u8]> {
-        let (_, off, len, _) = self.entry(self.find(id)?);
+    pub fn get(&self, id: TileId, group: u16) -> Option<&[u8]> {
+        let (_, _, off, len, _) = self.entry(self.find(id, group)?);
         self.data().get(off..off + len)
     }
 
-    /// The first 16 bytes of the `blake3` hash of the tile (its `ETag`).
+    /// The first 16 bytes of the `blake3` hash of the blob (its `ETag`).
     #[must_use]
-    pub fn hash(&self, id: TileId) -> Option<[u8; 16]> {
-        Some(self.entry(self.find(id)?).3)
+    pub fn hash(&self, id: TileId, group: u16) -> Option<[u8; 16]> {
+        Some(self.entry(self.find(id, group)?).4)
     }
 
-    /// Every tile id in `(z, x, y)` order.
-    pub fn ids(&self) -> impl Iterator<Item = TileId> + '_ {
-        (0..self.count).map(|i| self.entry(i).0)
+    /// Every blob address in `(z, x, y, group)` order.
+    pub fn ids(&self) -> impl Iterator<Item = (TileId, u16)> + '_ {
+        (0..self.count).map(|i| {
+            let e = self.entry(i);
+            (e.0, e.1)
+        })
     }
 }
 
@@ -319,17 +423,88 @@ impl Meta {
             || "null".to_owned(),
             |d| format!("[{},{},{},{}]", d[0], d[1], d[2], d[3]),
         );
-        let layers: Vec<String> = self.layers.iter().map(|l| format!("\"{l:?}\"")).collect();
+        let layers: Vec<String> = self
+            .layers
+            .iter()
+            .map(|l| {
+                if l.tech == Layer::NONE {
+                    format!("{{\"kind\":\"{}\"}}", l.kind.name())
+                } else {
+                    format!("{{\"kind\":\"{}\",\"tech\":{}}}", l.kind.name(), l.tech)
+                }
+            })
+            .collect();
+        let groups: Vec<String> = self
+            .groups
+            .iter()
+            .map(|g| format!("\"{}\"", group_name(*g)))
+            .collect();
+        let tech: Vec<String> = self
+            .tech
+            .iter()
+            .enumerate()
+            .map(|(i, t)| {
+                format!(
+                    "{{\"index\":{i},\"name\":{},\"kind\":\"{}\",\"direction\":\"{}\"}}",
+                    json_string(&t.name),
+                    t.kind.name(),
+                    t.direction.name()
+                )
+            })
+            .collect();
         format!(
-            "{{\"content_id\":\"{hex}\",\"origin\":[{},{}],\"log2_side\":{},\"zmax\":{},\"die\":{die},\"layers\":[{}],\"tiles\":{},\"tile_px\":{},\"raster\":{}}}",
+            "{{\"content_id\":\"{hex}\",\"origin\":[{},{}],\"log2_side\":{},\"zmax\":{},\"die\":{die},\"layers\":[{}],\"tech_layers\":[{}],\"groups\":[{}],\"tiles\":{},\"tile_px\":{},\"raster\":{}}}",
             self.world.origin[0],
             self.world.origin[1],
             self.world.log2_side,
             self.world.zmax,
             layers.join(","),
+            tech.join(","),
+            groups.join(","),
             self.tile_count,
             crate::TILE_PX,
             crate::RASTER,
         )
     }
+}
+
+/// `s` as a JSON string.
+fn json_string(s: &str) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            c if u32::from(c) < 0x20 => {
+                let _ = write!(out, "\\u{:04x}", u32::from(c));
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// The group as the URL and the metadata write it: `p` for the placement layers, else the
+/// technology layer index.
+#[must_use]
+pub fn group_name(group: u16) -> String {
+    if group == crate::PLACEMENT {
+        "p".to_owned()
+    } else {
+        group.to_string()
+    }
+}
+
+/// The group named `name` (`p` or a technology layer index).
+#[must_use]
+pub fn parse_group(name: &str) -> Option<u16> {
+    if name == "p" {
+        return Some(crate::PLACEMENT);
+    }
+    // No sign, no leading zero: one spelling per group.
+    let g: u16 = name.parse().ok().filter(|g| *g != crate::PLACEMENT)?;
+    (g.to_string() == name).then_some(g)
 }

@@ -1,15 +1,19 @@
 //! The parallel pyramid builder.
 //!
-//! 1. Enumerate the design to rectangles (parallel by row chunks).
+//! 1. Enumerate the design to rectangles (parallel by chunks of each table).
 //! 2. Fix the world and `zmax`, expand every rectangle to one entry per `zmax` tile it
 //!    overlaps and sort the entries on a total key (Morton code of the tile, layer, object, rect).
+//!    The layers are the distinct layers of the rectangles, in order; an entry names its layer by
+//!    that index. When a tile holds more rectangles of a layer than the cap, `zmax` grows to the
+//!    level that the ratio of the largest tile to the cap asks for (within the entry budget) and
+//!    this step is done again, while each level lowers the largest tile, up to the hard limit.
 //! 3. Walk the quadtree depth first. A leaf becomes vector or raster per layer; a parent is built
 //!    from its four children (union of vectors, 2x2 downsample of rasters). The top levels fork
 //!    in parallel, a subtree runs on one thread.
 //!
 //! Memory: the leaves, the entries, the compressed blobs, and per running task one chain of
-//! at most `zmax` nodes with four children each, every node holding at most five rasters of
-//! 64 KiB. So peak is entries + blobs + threads x zmax x 4 x 5 x 64 KiB.
+//! at most `zmax` nodes with four children each, every node holding at most one raster of
+//! 64 KiB per layer. So peak is entries + blobs + threads x zmax x 4 x layers x 64 KiB.
 //!
 //! Output is identical at any thread count: the sort key is total and sinks merge in child order.
 
@@ -30,9 +34,10 @@ use rayon::prelude::*;
 use sc_db::Design;
 
 use crate::container::{Entry as DirEntry, Meta, write};
-use crate::geometry::{Leaf, enumerate};
+use crate::geometry::{Leaf, enumerate, tech_table};
 use crate::{
-    Feature, Layer, MIN_VECTOR_PX, RASTER, RASTER_LEN, TILE_PX, Tile, TileId, World, encode,
+    Feature, Kind, Layer, MIN_VECTOR_PX, RASTER, RASTER_LEN, TILE_PX, TechLayer, Tile, TileId,
+    World, encode,
 };
 
 /// Wall-clock timer for the build report. Its readings go to the report only, never into the archive.
@@ -52,14 +57,16 @@ impl Clock {
     }
 }
 
-const LAYERS: [Layer; 5] = [
-    Layer::Rows,
-    Layer::Instances,
-    Layer::Pins,
-    Layer::IoPins,
-    Layer::Blockages,
-];
+/// The slot of the instance names in an item; they are not a layer of the archive.
+const LABEL_SLOT: u16 = u16::MAX;
+/// The finest level is at most this deep: the Morton code of a tile has 16 bits per axis.
 const MAX_ZMAX: u8 = 16;
+/// The entries of the finest level may be this many per rectangle (labels count as rectangles),
+/// at least [`MIN_ENTRY_BUDGET`]: deepening stops before a level that would need more. An entry
+/// is 48 bytes, so the item array stays below `max(4 x rectangles, 16 Mi) x 48` bytes, and only
+/// one array is alive at a time.
+const ENTRIES_PER_LEAF: u64 = 4;
+const MIN_ENTRY_BUDGET: u64 = 1 << 24;
 const MIN_LOG2_SIDE: u8 = 9;
 /// Levels above this fork their four children in parallel.
 const PAR_LEVELS: u8 = 7;
@@ -69,12 +76,16 @@ const PAR_LEVELS: u8 = 7;
 pub struct BuildOptions {
     /// Most vector features of one layer in one tile.
     pub feature_cap: usize,
+    /// The floor of the entry budget of the deepening of the finest level (the budget is the
+    /// larger of this and four entries per rectangle).
+    pub min_entry_budget: u64,
 }
 
 impl Default for BuildOptions {
     fn default() -> Self {
         BuildOptions {
             feature_cap: 32_768,
+            min_entry_budget: MIN_ENTRY_BUDGET,
         }
     }
 }
@@ -84,7 +95,7 @@ impl Default for BuildOptions {
 pub struct LevelStats {
     /// The level.
     pub z: u8,
-    /// Tiles present.
+    /// Blobs present: one per group of each tile.
     pub tiles: u64,
     /// Tiles with at least one raster.
     pub raster_tiles: u64,
@@ -107,6 +118,16 @@ pub struct BuildReport {
     pub tiles: u64,
     /// Rasters per layer.
     pub raster_blocks: Vec<(Layer, u64)>,
+    /// The layers of the archive, in the order of its layer table.
+    pub layers: Vec<Layer>,
+    /// The technology layers of the archive.
+    pub tech: Vec<TechLayer>,
+    /// Rectangles of the design per kind (the kinds that have any).
+    pub rects: Vec<(Kind, u64)>,
+    /// The level the finest level started at, before dense tiles deepened it.
+    pub zmax_start: u8,
+    /// How many times the entries were built again at a deeper level.
+    pub deepen_steps: u32,
     /// Bytes of the archive.
     pub total_bytes: u64,
     /// Largest compressed tile.
@@ -141,7 +162,7 @@ impl BuildReport {
     pub fn diagnostics(&self) -> Vec<sc_api::diag::Diagnostic> {
         use crate::codes::{
             TIL0101, TIL0102, TIL0103, TIL0104, TIL0105, TIL0106, TIL0107, TIL0108, TIL0109,
-            TIL0110, TIL0111,
+            TIL0110, TIL0111, TIL0112, TIL0113, TIL0114, TIL0115, TIL0116, TIL0117,
         };
         let pl = |n: u64, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
         self.notes
@@ -158,6 +179,12 @@ impl BuildReport {
                     "unplaced_io_pins" => (TIL0108, format!("{} unplaced", pl(n, "I/O pin is", "I/O pins are"))),
                     "empty_io_pin_shapes" => (TIL0109, format!("{} an empty shape", pl(n, "I/O pin has", "I/O pins have"))),
                     "coordinate_overflow" => (TIL0110, format!("{} outside the 32-bit coordinate range", pl(n, "shape lies", "shapes lie"))),
+                    "virtual_segments" => (TIL0112, format!("{} no metal and are not drawn", pl(n, "virtual segment has", "virtual segments have"))),
+                    "unknown_layer_shapes" => (TIL0113, format!("{} on a layer the library does not list; the layer is named by its index", pl(n, "shape lies", "shapes lie"))),
+                    "vias_without_shapes" => (TIL0114, format!("{} no rectangles and are not drawn", pl(n, "via has", "vias have"))),
+                    "vias_without_definition" => (TIL0116, format!("{} a definition that does not exist and are not drawn", pl(n, "via names", "vias name"))),
+                    "zmax_budget_stop" => (TIL0117, format!("the finest level was not deepened further: the next level needs {n} entries, over the entry budget")),
+                    "zmax_deepened_by" => (TIL0115, format!("the finest level is {n} levels deeper than the instances need, so that no tile holds more than {} features of a layer", self.feature_cap)),
                     "zmax_tiles_over_feature_cap" => (
                         TIL0111,
                         format!(
@@ -186,14 +213,14 @@ pub enum BuildError {
 #[derive(Clone, Copy)]
 struct Item {
     morton: u64,
-    layer: u8,
+    layer: u16,
     object: u64,
     rect: [i32; 4],
     aux: u32,
 }
 
 impl Item {
-    fn key(&self) -> (u64, u8, u64, [i32; 4], u32) {
+    fn key(&self) -> (u64, u16, u64, [i32; 4], u32) {
         (self.morton, self.layer, self.object, self.rect, self.aux)
     }
 }
@@ -217,14 +244,14 @@ enum Ln {
 }
 
 struct Node {
-    layers: [Ln; 5],
+    layers: Vec<Ln>,
     labels: Vec<(u64, String)>,
 }
 
 impl Node {
-    fn empty() -> Node {
+    fn empty(n: usize) -> Node {
         Node {
-            layers: std::array::from_fn(|_| Ln::Empty),
+            layers: (0..n).map(|_| Ln::Empty).collect(),
             labels: Vec::new(),
         }
     }
@@ -235,9 +262,9 @@ impl Node {
 
 #[derive(Default)]
 struct Sink {
-    blobs: Vec<(TileId, Vec<u8>)>,
+    blobs: Vec<(TileId, u16, Vec<u8>)>,
     levels: Vec<LevelStats>,
-    raster_blocks: [u64; 7],
+    raster_blocks: Vec<u64>,
     encode_ns: u64,
     down_ns: u64,
     over_tiles: u64,
@@ -245,8 +272,9 @@ struct Sink {
 }
 
 impl Sink {
-    fn new(zmax: u8) -> Sink {
+    fn new(zmax: u8, layers: usize) -> Sink {
         Sink {
+            raster_blocks: vec![0; layers],
             levels: (0..=zmax)
                 .map(|z| LevelStats {
                     z,
@@ -278,8 +306,10 @@ struct Ctx<'a> {
     cap: usize,
     design: &'a Design,
     items: &'a [Item],
+    /// The layers of the archive; a slot is an index into this.
+    layers: &'a [Layer],
     /// Per layer slot: the first level that is a vector in every tile (see `decide`).
-    vector_from: [u8; 5],
+    vector_from: Vec<u8>,
     /// An instance taller than this is a macro (4 rows), drawn as a vector over a raster.
     macro_h: i64,
 }
@@ -337,9 +367,9 @@ fn rasterize(feats: &[Feature], b: [i64; 4], ts: i64) -> Box<[u8; RASTER_LEN]> {
 /// What stays a vector on top of a raster level, whatever the level: blockages and macros
 /// (an instance more than four rows high; the row height is the median instance height).
 fn keep_overlay(c: &Ctx<'_>, f: &Feature) -> bool {
-    match f.layer {
-        Layer::Blockages => true,
-        Layer::Instances => i64::from(f.rect[3]) - i64::from(f.rect[1]) > c.macro_h,
+    match f.layer.kind {
+        Kind::Blockages => true,
+        Kind::Instances => i64::from(f.rect[3]) - i64::from(f.rect[1]) > c.macro_h,
         _ => false,
     }
 }
@@ -412,15 +442,38 @@ fn combine_layer(c: &Ctx<'_>, slot: usize, kids: [&Ln; 4], id: TileId, sink: &mu
     Ln::Raster(overlay(c, union), out)
 }
 
-fn emit(id: TileId, node: &mut Node, sink: &mut Sink) {
-    let mut tile = Tile {
-        id,
-        vectors: Vec::new(),
-        rasters: Vec::new(),
-        labels: std::mem::take(&mut node.labels),
+/// Encodes the node as one blob per group: the placement layers (and the labels), or one
+/// technology layer. The parent still needs the vectors and rasters, so they go back into the
+/// node.
+fn emit(ctx: &Ctx<'_>, id: TileId, node: &mut Node, sink: &mut Sink) {
+    let mut tiles: Vec<(u16, Tile)> = Vec::new();
+    let slot_of_group = |tiles: &mut Vec<(u16, Tile)>, g: u16| -> usize {
+        if let Some(i) = tiles.iter().position(|t| t.0 == g) {
+            return i;
+        }
+        tiles.push((
+            g,
+            Tile {
+                id,
+                vectors: Vec::new(),
+                rasters: Vec::new(),
+                labels: Vec::new(),
+            },
+        ));
+        tiles.len() - 1
     };
-    for (layer, ln) in LAYERS.iter().zip(node.layers.iter_mut()) {
-        match std::mem::replace(ln, Ln::Empty) {
+    if !node.labels.is_empty() {
+        let i = slot_of_group(&mut tiles, crate::PLACEMENT);
+        tiles[i].1.labels = std::mem::take(&mut node.labels);
+    }
+    for (layer, ln) in ctx.layers.iter().zip(node.layers.iter_mut()) {
+        let ln = std::mem::replace(ln, Ln::Empty);
+        if matches!(ln, Ln::Empty) {
+            continue;
+        }
+        let i = slot_of_group(&mut tiles, layer.group());
+        let tile = &mut tiles[i].1;
+        match ln {
             Ln::Empty => {}
             Ln::Vector(f) => tile.vectors.push((*layer, f)),
             Ln::Raster(f, r) => {
@@ -431,22 +484,34 @@ fn emit(id: TileId, node: &mut Node, sink: &mut Sink) {
             }
         }
     }
-    let t = Clock::start();
-    let blob = encode(&tile);
-    sink.encode_ns += t.elapsed().as_nanos() as u64;
-    let level = &mut sink.levels[usize::from(id.z)];
-    level.tiles += 1;
-    if tile.rasters.is_empty() {
-        level.vector_tiles += 1;
-    } else {
-        level.raster_tiles += 1;
+    tiles.sort_by_key(|t| t.0);
+    for (group, tile) in &tiles {
+        let t = Clock::start();
+        let blob = encode(tile);
+        sink.encode_ns += t.elapsed().as_nanos() as u64;
+        let level = &mut sink.levels[usize::from(id.z)];
+        level.tiles += 1;
+        if tile.rasters.is_empty() {
+            level.vector_tiles += 1;
+        } else {
+            level.raster_tiles += 1;
+        }
+        for (layer, _) in &tile.rasters {
+            if let Ok(slot) = ctx.layers.binary_search(layer) {
+                sink.raster_blocks[slot] += 1;
+            }
+        }
+        sink.blobs.push((id, *group, blob));
     }
-    for (layer, _) in &tile.rasters {
-        sink.raster_blocks[*layer as usize] += 1;
-    }
-    sink.blobs.push((id, blob));
-    // The parent still needs the vectors and rasters.
-    for (layer, ln) in LAYERS.iter().zip(node.layers.iter_mut()) {
+    node.labels = tiles
+        .iter_mut()
+        .find(|t| t.0 == crate::PLACEMENT)
+        .map(|t| std::mem::take(&mut t.1.labels))
+        .unwrap_or_default();
+    for (layer, ln) in ctx.layers.iter().zip(node.layers.iter_mut()) {
+        let Some((_, tile)) = tiles.iter_mut().find(|t| t.0 == layer.group()) else {
+            continue;
+        };
         let v = tile
             .vectors
             .iter()
@@ -466,24 +531,24 @@ fn emit(id: TileId, node: &mut Node, sink: &mut Sink) {
 }
 
 fn leaf(c: &Ctx<'_>, _id: TileId, items: &[Item], sink: &mut Sink) -> Node {
-    let mut node = Node::empty();
+    let mut node = Node::empty(c.layers.len());
     let mut at = 0;
     while at < items.len() {
         let tag = items[at].layer;
         let end = at + items[at..].iter().take_while(|i| i.layer == tag).count();
         let group = &items[at..end];
         at = end;
-        if tag == Layer::Labels as u8 {
+        if tag == LABEL_SLOT {
             node.labels = group
                 .iter()
                 .map(|i| (i.object, c.design.names.get(i.aux).to_string()))
                 .collect();
             continue;
         }
-        let Some(slot) = LAYERS.iter().position(|l| *l as u8 == tag) else {
+        let slot = usize::from(tag);
+        let Some(&layer) = c.layers.get(slot) else {
             continue;
         };
-        let layer = LAYERS[slot];
         let feats: Vec<Feature> = group
             .iter()
             .map(|i| Feature {
@@ -510,7 +575,7 @@ fn leaf(c: &Ctx<'_>, _id: TileId, items: &[Item], sink: &mut Sink) -> Node {
 
 fn walk(c: &Ctx<'_>, id: TileId, items: &[Item], sink: &mut Sink) -> Node {
     if items.is_empty() {
-        return Node::empty();
+        return Node::empty(c.layers.len());
     }
     let zmax = c.world.zmax;
     let mut node = if id.z == zmax {
@@ -531,7 +596,7 @@ fn walk(c: &Ctx<'_>, id: TileId, items: &[Item], sink: &mut Sink) -> Node {
         let slice = |d: usize| &items[cuts[d]..cuts[d + 1]];
         let run = |d: usize, s: &mut Sink| walk(c, child(d), slice(d), s);
         let kids: [Node; 4] = if id.z < PAR_LEVELS {
-            let mk = || Sink::new(zmax);
+            let mk = || Sink::new(zmax, c.layers.len());
             let ((a, b), (cc, dd)) = rayon::join(
                 || {
                     rayon::join(
@@ -565,13 +630,13 @@ fn walk(c: &Ctx<'_>, id: TileId, items: &[Item], sink: &mut Sink) -> Node {
             }
             match <[Node; 4]>::try_from(nodes) {
                 Ok(k) => k,
-                Err(_) => return Node::empty(),
+                Err(_) => return Node::empty(c.layers.len()),
             }
         } else {
             [run(0, sink), run(1, sink), run(2, sink), run(3, sink)]
         };
-        let mut node = Node::empty();
-        for slot in 0..5 {
+        let mut node = Node::empty(c.layers.len());
+        for slot in 0..c.layers.len() {
             node.layers[slot] = combine_layer(
                 c,
                 slot,
@@ -588,9 +653,140 @@ fn walk(c: &Ctx<'_>, id: TileId, items: &[Item], sink: &mut Sink) -> Node {
         node
     };
     if !node.is_empty() {
-        emit(id, &mut node, sink);
+        emit(c, id, &mut node, sink);
     }
     node
+}
+
+/// One entry per `zmax` tile of every rectangle, plus one label entry per instance, sorted on
+/// the total key. Count, then fill: one allocation of exactly the final size.
+fn make_items(world: &World, leaves: &[Leaf], layers: &[Layer]) -> Vec<Item> {
+    let chunk = 1 << 14;
+    let counts: Vec<usize> = leaves
+        .par_chunks(chunk)
+        .map(|c| c.iter().map(|l| expanded_len(world, l)).sum())
+        .collect();
+    let mut items = vec![
+        Item {
+            morton: 0,
+            layer: 0,
+            object: 0,
+            rect: [0; 4],
+            aux: 0,
+        };
+        counts.iter().sum()
+    ];
+    let mut slices: Vec<&mut [Item]> = Vec::with_capacity(counts.len());
+    let mut rest = items.as_mut_slice();
+    for n in &counts {
+        let (head, tail) = rest.split_at_mut(*n);
+        slices.push(head);
+        rest = tail;
+    }
+    slices
+        .par_iter_mut()
+        .zip(leaves.par_chunks(chunk))
+        .for_each(|(out, ls)| {
+            let mut at = 0;
+            for l in ls {
+                let n = expanded_len(world, l);
+                let slot = slot_of(layers, l.layer);
+                expand(world, l, slot, &mut out[at..at + n]);
+                at += n;
+            }
+        });
+    // The key is the whole item, so equal keys are equal items: the order is the same at any
+    // thread count, and the unstable sort needs no second buffer of the size of `items`.
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "the key is the whole item, so the sorted order does not depend on how ties would move"
+    )]
+    items.par_sort_unstable_by_key(Item::key);
+    items
+}
+
+/// How far to deepen.
+#[derive(Debug, PartialEq, Eq)]
+struct Target {
+    /// The level to build next (the current one when the budget forbids any deeper).
+    level: u8,
+    /// The entries the level after the current one would need, when it is over the budget.
+    next_entries: u64,
+}
+
+/// The entries of the finest level at `world.zmax`: the sum of the tiles every rectangle covers.
+fn entry_count(world: &World, leaves: &[Leaf]) -> u64 {
+    sc_kernel::reduce::tree_reduce(
+        leaves,
+        sc_kernel::reduce::GRAIN,
+        |chunk| {
+            chunk
+                .iter()
+                .map(|l| expanded_len(world, l) as u64)
+                .sum::<u64>()
+        },
+        |a, b| a + b,
+    )
+    .unwrap_or(0)
+}
+
+/// The level to deepen to from the ratio of the largest tile (`most` rectangles of a layer) to
+/// the cap: a tile of the next level holds about a quarter, so the levels are the smallest `k`
+/// with `cap x 4^k >= most` (at least one), within `limit`, and then the deepest of them whose
+/// entries fit the budget. Clustered shapes may need more: the caller goes on from there.
+fn target_level(
+    world: &World,
+    leaves: &[Leaf],
+    most: usize,
+    cap: usize,
+    limit: u8,
+    budget: u64,
+) -> Target {
+    let mut k = 1u8;
+    while k < limit - world.zmax && (cap as u128) << (2 * u32::from(k)) < most as u128 {
+        k += 1;
+    }
+    let mut level = world.zmax + k.min(limit - world.zmax);
+    let mut next_entries = 0;
+    while level > world.zmax {
+        let n = entry_count(
+            &World {
+                zmax: level,
+                ..*world
+            },
+            leaves,
+        );
+        if n <= budget {
+            return Target {
+                level,
+                next_entries: 0,
+            };
+        }
+        if level == world.zmax + 1 {
+            next_entries = n;
+        }
+        level -= 1;
+    }
+    Target {
+        level,
+        next_entries,
+    }
+}
+
+/// The most entries of one layer in one tile (labels are not features).
+fn most_in_a_tile(items: &[Item]) -> usize {
+    let (mut best, mut run) = (0usize, 0usize);
+    let mut prev = (u64::MAX, u16::MAX);
+    for i in items {
+        if i.layer == LABEL_SLOT {
+            continue;
+        }
+        let key = (i.morton, i.layer);
+        run = if key == prev { run + 1 } else { 1 };
+        prev = key;
+        best = best.max(run);
+    }
+    best
 }
 
 fn world_of(d: &Design, leaves: &[Leaf]) -> (World, i64) {
@@ -637,7 +833,7 @@ fn world_of(d: &Design, leaves: &[Leaf]) -> (World, i64) {
     }
     let mut heights: Vec<i32> = leaves
         .iter()
-        .filter(|l| l.layer == Layer::Instances)
+        .filter(|l| l.layer == Layer::INSTANCES)
         .map(|l| l.rect[3] - l.rect[1])
         .collect();
     let cap = MAX_ZMAX.min(log2_side);
@@ -686,19 +882,26 @@ fn span(w: &World, leaf: &Leaf) -> [u32; 4] {
 fn expanded_len(w: &World, leaf: &Leaf) -> usize {
     let [tx0, ty0, tx1, ty1] = span(w, leaf);
     let tiles = (tx1 - tx0 + 1) as usize * (ty1 - ty0 + 1) as usize;
-    tiles + usize::from(leaf.layer == Layer::Instances)
+    tiles + usize::from(leaf.layer == Layer::INSTANCES)
+}
+
+/// The slot of `layer` in the sorted `layers`.
+fn slot_of(layers: &[Layer], layer: Layer) -> u16 {
+    layers
+        .binary_search(&layer)
+        .map_or(LABEL_SLOT - 1, |i| i as u16)
 }
 
 /// Writes the items of a leaf into `out`, which has exactly `expanded_len` slots.
-fn expand(w: &World, leaf: &Leaf, out: &mut [Item]) {
+fn expand(w: &World, leaf: &Leaf, slot: u16, out: &mut [Item]) {
     let [tx0, ty0, tx1, ty1] = span(w, leaf);
     let mut slots = out.iter_mut();
     for ty in ty0..=ty1 {
         for tx in tx0..=tx1 {
-            if let Some(slot) = slots.next() {
-                *slot = Item {
+            if let Some(dst) = slots.next() {
+                *dst = Item {
                     morton: morton(tx, ty),
-                    layer: leaf.layer as u8,
+                    layer: slot,
                     object: leaf.object,
                     rect: leaf.rect,
                     aux: u32::MAX,
@@ -706,12 +909,12 @@ fn expand(w: &World, leaf: &Leaf, out: &mut [Item]) {
             }
         }
     }
-    if leaf.layer == Layer::Instances
-        && let Some(slot) = slots.next()
+    if leaf.layer == Layer::INSTANCES
+        && let Some(dst) = slots.next()
     {
-        *slot = Item {
+        *dst = Item {
             morton: morton(tx0, ty0),
-            layer: Layer::Labels as u8,
+            layer: LABEL_SLOT,
             object: leaf.object,
             rect: leaf.rect,
             aux: leaf.name,
@@ -730,9 +933,9 @@ enum Cn {
 struct Pass1<'a> {
     c: &'a Ctx<'a>,
     /// First level at which a feature of the layer is at least `MIN_VECTOR_PX` across, by slot.
-    size_level: [u8; 5],
+    size_level: Vec<u8>,
     /// `forced[z][slot]`: some tile of level `z` cannot be a vector for this layer.
-    forced: Vec<[AtomicBool; 5]>,
+    forced: Vec<Vec<AtomicBool>>,
 }
 
 fn split(items: &[Item], z: u8, zmax: u8) -> [&[Item]; 4] {
@@ -750,22 +953,24 @@ fn split(items: &[Item], z: u8, zmax: u8) -> [&[Item]; 4] {
     clippy::many_single_char_names,
     reason = "z, x, y and the pass names are the grid terms"
 )]
-fn pass1(p: &Pass1<'_>, z: u8, items: &[Item]) -> [Cn; 5] {
+fn pass1(p: &Pass1<'_>, z: u8, items: &[Item]) -> Vec<Cn> {
     let zmax = p.c.world.zmax;
+    let n = p.c.layers.len();
     if items.is_empty() {
-        return std::array::from_fn(|_| Cn::Empty);
+        return (0..n).map(|_| Cn::Empty).collect();
     }
     if z == zmax {
-        let mut out: [Cn; 5] = std::array::from_fn(|_| Cn::Empty);
+        let mut out: Vec<Cn> = (0..n).map(|_| Cn::Empty).collect();
         let mut at = 0;
         while at < items.len() {
             let tag = items[at].layer;
             let end = at + items[at..].iter().take_while(|i| i.layer == tag).count();
             let group = &items[at..end];
             at = end;
-            let Some(slot) = LAYERS.iter().position(|l| *l as u8 == tag) else {
+            let slot = usize::from(tag);
+            if tag == LABEL_SLOT || slot >= n {
                 continue;
-            };
+            }
             out[slot] = if p.size_level[slot] >= zmax || group.len() > p.c.cap {
                 // The parent will be a raster anyway; no list needed.
                 Cn::Raster
@@ -774,7 +979,7 @@ fn pass1(p: &Pass1<'_>, z: u8, items: &[Item]) -> [Cn; 5] {
                     group
                         .iter()
                         .map(|i| Feature {
-                            layer: LAYERS[slot],
+                            layer: p.c.layers[slot],
                             object: i.object,
                             rect: i.rect,
                         })
@@ -785,7 +990,7 @@ fn pass1(p: &Pass1<'_>, z: u8, items: &[Item]) -> [Cn; 5] {
         return out;
     }
     let parts = split(items, z, zmax);
-    let kids: [[Cn; 5]; 4] = if z < PAR_LEVELS {
+    let kids: [Vec<Cn>; 4] = if z < PAR_LEVELS {
         let ((a, b), (c, d)) = rayon::join(
             || rayon::join(|| pass1(p, z + 1, parts[0]), || pass1(p, z + 1, parts[1])),
             || rayon::join(|| pass1(p, z + 1, parts[2]), || pass1(p, z + 1, parts[3])),
@@ -799,30 +1004,32 @@ fn pass1(p: &Pass1<'_>, z: u8, items: &[Item]) -> [Cn; 5] {
             pass1(p, z + 1, parts[3]),
         ]
     };
-    std::array::from_fn(|slot| {
-        if kids.iter().all(|k| matches!(k[slot], Cn::Empty)) {
-            return Cn::Empty;
-        }
-        let force = || {
-            p.forced[usize::from(z)][slot].store(true, Ordering::Relaxed);
-            Cn::Raster
-        };
-        if z < p.size_level[slot] || kids.iter().any(|k| matches!(k[slot], Cn::Raster)) {
-            return force();
-        }
-        let mut union: Vec<Feature> = Vec::new();
-        for k in &kids {
-            if let Cn::Vec(f) = &k[slot] {
-                union.extend_from_slice(f);
+    (0..n)
+        .map(|slot| {
+            if kids.iter().all(|k| matches!(k[slot], Cn::Empty)) {
+                return Cn::Empty;
             }
-        }
-        union.sort_unstable();
-        union.dedup();
-        if union.len() > p.c.cap {
-            return force();
-        }
-        Cn::Vec(union)
-    })
+            let force = || {
+                p.forced[usize::from(z)][slot].store(true, Ordering::Relaxed);
+                Cn::Raster
+            };
+            if z < p.size_level[slot] || kids.iter().any(|k| matches!(k[slot], Cn::Raster)) {
+                return force();
+            }
+            let mut union: Vec<Feature> = Vec::new();
+            for k in &kids {
+                if let Cn::Vec(f) = &k[slot] {
+                    union.extend_from_slice(f);
+                }
+            }
+            union.sort_unstable();
+            union.dedup();
+            if union.len() > p.c.cap {
+                return force();
+            }
+            Cn::Vec(union)
+        })
+        .collect()
 }
 
 /// Decides, per layer, the first level that is a vector in every tile.
@@ -831,38 +1038,43 @@ fn pass1(p: &Pass1<'_>, z: u8, items: &[Item]) -> [Cn; 5] {
 /// least `MIN_VECTOR_PX` across and the count is at most the cap; otherwise it is a raster in
 /// every tile. Both conditions only get worse towards the root, so the vector levels of a layer
 /// are `vector_from..=zmax`. The finest level is always a vector.
-fn decide(c: &Ctx<'_>, min_dim: [i64; 5]) -> [u8; 5] {
+fn decide(c: &Ctx<'_>, min_dim: &[i64]) -> Vec<u8> {
     let zmax = c.world.zmax;
-    let size_level: [u8; 5] = std::array::from_fn(|slot| {
-        if min_dim[slot] == i64::MAX {
-            return 0;
-        }
-        (0..=zmax)
-            .find(|z| min_dim[slot] * TILE_PX >= MIN_VECTOR_PX * c.world.tile_side(*z))
-            .unwrap_or(zmax)
-    });
+    let n = c.layers.len();
+    let size_level: Vec<u8> = (0..n)
+        .map(|slot| {
+            if min_dim[slot] == i64::MAX {
+                return 0;
+            }
+            (0..=zmax)
+                .find(|z| min_dim[slot] * TILE_PX >= MIN_VECTOR_PX * c.world.tile_side(*z))
+                .unwrap_or(zmax)
+        })
+        .collect();
     let p = Pass1 {
         c,
         size_level,
         forced: (0..=zmax)
-            .map(|_| std::array::from_fn(|_| AtomicBool::new(false)))
+            .map(|_| (0..n).map(|_| AtomicBool::new(false)).collect())
             .collect(),
     };
     let _ = pass1(&p, 0, c.items);
-    std::array::from_fn(|slot| {
-        (0..zmax)
-            .rev()
-            .find(|z| p.forced[usize::from(*z)][slot].load(Ordering::Relaxed))
-            .map_or(0, |z| z + 1)
-    })
+    (0..n)
+        .map(|slot| {
+            (0..zmax)
+                .rev()
+                .find(|z| p.forced[usize::from(*z)][slot].load(Ordering::Relaxed))
+                .map_or(0, |z| z + 1)
+        })
+        .collect()
 }
 
-/// The content id: blake3 over the header fields and every tile of the directory, in directory
-/// order, with its address, length and hash. Two archives have the same id exactly when they
-/// have the same tiles at the same addresses.
+/// The content id: blake3 over the header fields and every blob of the directory, in directory
+/// order, with its address, group, length and hash. Two archives have the same id exactly when
+/// they have the same blobs at the same addresses.
 fn content_id(meta: &Meta, entries: &[DirEntry]) -> [u8; 32] {
     let mut h = blake3::Hasher::new();
-    h.update(b"sctiles-v0");
+    h.update(b"sctiles-v1");
     for v in meta.world.origin {
         h.update(&v.to_le_bytes());
     }
@@ -878,13 +1090,21 @@ fn content_id(meta: &Meta, entries: &[DirEntry]) -> [u8; 32] {
             h.update(&[0]);
         }
     }
-    h.update(&[meta.layers.len() as u8]);
+    h.update(&(meta.layers.len() as u32).to_le_bytes());
     for l in &meta.layers {
-        h.update(&[*l as u8]);
+        h.update(&[l.kind as u8]);
+        h.update(&l.tech.to_le_bytes());
+    }
+    h.update(&(meta.tech.len() as u32).to_le_bytes());
+    for t in &meta.tech {
+        h.update(&(t.name.len() as u32).to_le_bytes());
+        h.update(t.name.as_bytes());
+        h.update(&[t.kind as u8, t.direction as u8]);
     }
     h.update(&(entries.len() as u64).to_le_bytes());
     for e in entries {
         h.update(&[e.id.z]);
+        h.update(&e.group.to_le_bytes());
         h.update(&e.id.x.to_le_bytes());
         h.update(&e.id.y.to_le_bytes());
         h.update(&e.len.to_le_bytes());
@@ -912,58 +1132,114 @@ pub fn build(
     let enumerate_time = t.elapsed();
 
     let t = Clock::start();
-    let (world, median_h) = world_of(design, &leaves);
-    let min_dim = leaves.iter().fold([i64::MAX; 5], |mut a, l| {
-        if let Some(s) = LAYERS.iter().position(|x| *x == l.layer) {
-            a[s] = a[s].min(i64::from(
-                (l.rect[2] - l.rect[0]).min(l.rect[3] - l.rect[1]),
-            ));
+    // The layers of the archive: the distinct layers of the rectangles, in order.
+    let merge_layers = |mut a: Vec<Layer>, b: Vec<Layer>| {
+        a.extend(b);
+        a.sort_unstable();
+        a.dedup();
+        a
+    };
+    let mut layers: Vec<Layer> = sc_kernel::reduce::tree_reduce(
+        &leaves,
+        sc_kernel::reduce::GRAIN,
+        |chunk| merge_layers(Vec::new(), chunk.iter().map(|l| l.layer).collect()),
+        merge_layers,
+    )
+    .unwrap_or_default();
+    layers.retain(|l| *l != Layer::LABELS);
+    let slots = layers.len();
+    let counts: [u64; 16] = sc_kernel::reduce::tree_reduce(
+        &leaves,
+        sc_kernel::reduce::GRAIN,
+        |chunk| {
+            let mut n = [0u64; 16];
+            for l in chunk {
+                n[usize::from(l.layer.kind as u8)] += 1;
+            }
+            n
+        },
+        |mut a, b| {
+            for (x, y) in a.iter_mut().zip(b) {
+                *x += y;
+            }
+            a
+        },
+    )
+    .unwrap_or([0; 16]);
+    let rects: Vec<(Kind, u64)> = Kind::ALL
+        .iter()
+        .filter(|k| counts[usize::from(**k as u8)] > 0)
+        .map(|k| (*k, counts[usize::from(*k as u8)]))
+        .collect();
+    let max_tech = layers
+        .iter()
+        .filter(|l| l.kind.has_tech() && l.tech != Layer::NONE)
+        .map(|l| usize::from(l.tech) + 1)
+        .max()
+        .unwrap_or(0);
+    let tech = tech_table(design, max_tech);
+    let (mut world, median_h) = world_of(design, &leaves);
+    let merge_dims = |mut a: Vec<i64>, b: Vec<i64>| {
+        for (x, y) in a.iter_mut().zip(b) {
+            *x = (*x).min(y);
         }
         a
-    });
-    // Count, then fill: one allocation of exactly the final size, written in place by chunk.
-    let chunk = 1 << 14;
-    let counts: Vec<usize> = leaves
-        .par_chunks(chunk)
-        .map(|c| c.iter().map(|l| expanded_len(&world, l)).sum())
-        .collect();
-    let mut items = vec![
-        Item {
-            morton: 0,
-            layer: 0,
-            object: 0,
-            rect: [0; 4],
-            aux: 0,
-        };
-        counts.iter().sum()
-    ];
-    let mut slices: Vec<&mut [Item]> = Vec::with_capacity(counts.len());
-    let mut rest = items.as_mut_slice();
-    for n in &counts {
-        let (head, tail) = rest.split_at_mut(*n);
-        slices.push(head);
-        rest = tail;
-    }
-    slices
-        .par_iter_mut()
-        .zip(leaves.par_chunks(chunk))
-        .for_each(|(out, ls)| {
-            let mut at = 0;
-            for l in ls {
-                let n = expanded_len(&world, l);
-                expand(&world, l, &mut out[at..at + n]);
-                at += n;
+    };
+    let min_dim: Vec<i64> = sc_kernel::reduce::tree_reduce(
+        &leaves,
+        sc_kernel::reduce::GRAIN,
+        |chunk| {
+            let mut a = vec![i64::MAX; slots];
+            for l in chunk {
+                if let Ok(s) = layers.binary_search(&l.layer) {
+                    a[s] = a[s].min(i64::from(
+                        (l.rect[2] - l.rect[0]).min(l.rect[3] - l.rect[1]),
+                    ));
+                }
             }
-        });
+            a
+        },
+        merge_dims,
+    )
+    .unwrap_or_else(|| vec![i64::MAX; slots]);
+    // The finest level starts where the instances are legible. When a tile of it holds more
+    // rectangles of a layer than the cap (a dense routed design), it grows to the level that the
+    // ratio of the largest tile to the cap asks for, as far as the entry budget allows, and on
+    // while each level lowers the largest tile, up to the hard limit: nothing is cut and no
+    // layer is a raster at the finest level.
+    let zmax_start = world.zmax;
+    let limit = MAX_ZMAX.min(world.log2_side);
+    let budget = (ENTRIES_PER_LEAF * leaves.len() as u64).max(opts.min_entry_budget);
+    let mut deepen_steps = 0u32;
+    let mut budget_stop = 0u64;
+    let mut items = make_items(&world, &leaves, &layers);
+    let mut most = most_in_a_tile(&items);
+    while most > opts.feature_cap && world.zmax < limit {
+        let target = target_level(&world, &leaves, most, opts.feature_cap, limit, budget);
+        if target.level == world.zmax {
+            budget_stop = target.next_entries;
+            break;
+        }
+        let deeper = World {
+            zmax: target.level,
+            ..world
+        };
+        // One array at a time: the old one goes before the new one is built.
+        drop(std::mem::take(&mut items));
+        deepen_steps += 1;
+        let next = make_items(&deeper, &leaves, &layers);
+        let next_most = most_in_a_tile(&next);
+        // Shapes stacked on one another stay together at any depth: stop when a level does not
+        // lower the largest tile (the tiles over the cap are reported).
+        if next_most >= most {
+            drop(next);
+            items = make_items(&world, &leaves, &layers);
+            break;
+        }
+        (world, items, most) = (deeper, next, next_most);
+    }
     let n_leaves = leaves.len() as u64;
     drop(leaves);
-    // The key is the whole item, so equal keys are equal items: the order is the same at any
-    // thread count, and the unstable sort needs no second buffer of the size of `items`.
-    #[allow(
-        clippy::disallowed_methods,
-        reason = "the key is the whole item, so the sorted order does not depend on how ties would move"
-    )]
-    items.par_sort_unstable_by_key(Item::key);
     let bucket = t.elapsed();
 
     let t = Clock::start();
@@ -972,28 +1248,29 @@ pub fn build(
         cap: opts.feature_cap,
         design,
         items: &items,
-        vector_from: [world.zmax; 5],
+        layers: &layers,
+        vector_from: vec![world.zmax; slots],
         macro_h: 4 * median_h,
     };
-    ctx.vector_from = decide(&ctx, min_dim);
-    let mut sink = Sink::new(world.zmax);
+    ctx.vector_from = decide(&ctx, &min_dim);
+    let mut sink = Sink::new(world.zmax, slots);
     let root = walk(&ctx, TileId { z: 0, x: 0, y: 0 }, ctx.items, &mut sink);
     drop(root);
     let tiles_wall = t.elapsed();
 
     let t = Clock::start();
     let mut blobs = std::mem::take(&mut sink.blobs);
-    sc_kernel::sort::sort_by_key(&mut blobs, |b| b.0);
+    sc_kernel::sort::sort_by_key(&mut blobs, |b| (b.0, b.1));
     let hashes: Vec<[u8; 16]> = blobs
         .par_iter()
-        .map(|(_, b)| {
+        .map(|(_, _, b)| {
             let h = blake3::hash(b);
             let mut o = [0u8; 16];
             o.copy_from_slice(&h.as_bytes()[..16]);
             o
         })
         .collect();
-    let mut sizes: Vec<u64> = blobs.iter().map(|b| b.1.len() as u64).collect();
+    let mut sizes: Vec<u64> = blobs.iter().map(|b| b.2.len() as u64).collect();
     sizes.sort_unstable();
     let max_tile_bytes = sizes.last().copied().unwrap_or(0);
     let p99_tile_bytes = if sizes.is_empty() {
@@ -1004,8 +1281,9 @@ pub fn build(
     let entries: Vec<DirEntry> = blobs
         .iter()
         .zip(&hashes)
-        .map(|((id, b), h)| DirEntry {
+        .map(|((id, group, b), h)| DirEntry {
             id: *id,
+            group: *group,
             len: u32::try_from(b.len()).unwrap_or(u32::MAX),
             hash: *h,
         })
@@ -1014,13 +1292,20 @@ pub fn build(
         content_id: [0; 32],
         world,
         die: design.die.map(|d| [d.lo.x, d.lo.y, d.hi.x, d.hi.y]),
-        layers: LAYERS.to_vec(),
+        groups: {
+            let mut g: Vec<u16> = entries.iter().map(|e| e.group).collect();
+            g.sort_unstable();
+            g.dedup();
+            g
+        },
+        layers: layers.clone(),
+        tech: tech.clone(),
         tile_count: entries.len() as u64,
     };
     meta.content_id = content_id(&meta, &entries);
     let total_bytes: u64 = sizes.iter().sum::<u64>()
         + (entries.len() * crate::container::ENTRY + crate::container::HEADER) as u64;
-    let payload: Vec<Vec<u8>> = blobs.into_iter().map(|b| b.1).collect();
+    let payload: Vec<Vec<u8>> = blobs.into_iter().map(|b| b.2).collect();
     write(out, &meta, &entries, &payload)?;
     let write_time = t.elapsed();
 
@@ -1030,15 +1315,27 @@ pub fn build(
         leaves: n_leaves,
         entries: items.len() as u64,
         tiles: entries.len() as u64,
-        raster_blocks: LAYERS
+        raster_blocks: layers
             .iter()
-            .map(|l| (*l, sink.raster_blocks[*l as usize]))
+            .zip(&sink.raster_blocks)
+            .map(|(l, n)| (*l, *n))
             .collect(),
+        layers: layers.clone(),
+        tech,
+        rects,
+        zmax_start,
+        deepen_steps,
         total_bytes,
         max_tile_bytes,
         p99_tile_bytes,
         notes: {
             let mut n = notes.list();
+            if world.zmax > zmax_start {
+                n.push(("zmax_deepened_by", u64::from(world.zmax - zmax_start)));
+            }
+            if budget_stop > 0 && sink.over_tiles > 0 {
+                n.push(("zmax_budget_stop", budget_stop));
+            }
             if sink.over_tiles > 0 {
                 n.push(("zmax_tiles_over_feature_cap", sink.over_tiles));
                 n.push(("zmax_max_features_in_a_tile", sink.over_max));
@@ -1046,11 +1343,10 @@ pub fn build(
             n
         },
         feature_cap: opts.feature_cap,
-        vector_from: ctx
-            .vector_from
+        vector_from: layers
             .iter()
-            .zip(LAYERS)
-            .map(|(z, l)| (l, *z))
+            .zip(&ctx.vector_from)
+            .map(|(l, z)| (*l, *z))
             .collect(),
         enumerate: enumerate_time,
         bucket,

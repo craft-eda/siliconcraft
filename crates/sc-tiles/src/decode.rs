@@ -11,7 +11,7 @@
 use std::io::Read;
 
 use crate::encode::VERSION;
-use crate::{Feature, Layer, RASTER_LEN, Tile, TileId};
+use crate::{Feature, Kind, Layer, RASTER_LEN, Tile, TileId};
 
 /// What a decoder accepts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -20,6 +20,8 @@ pub struct Limits {
     pub max_decompressed: usize,
     /// Most features in one block.
     pub max_features: usize,
+    /// Most vector blocks or raster blocks in one tile.
+    pub max_layers: usize,
 }
 
 impl Default for Limits {
@@ -27,6 +29,7 @@ impl Default for Limits {
         Limits {
             max_decompressed: 64 << 20,
             max_features: 1 << 22,
+            max_layers: 1 << 12,
         }
     }
 }
@@ -114,7 +117,17 @@ impl<'a> Reader<'a> {
 }
 
 fn layer(r: &mut Reader<'_>) -> Result<Layer, DecodeError> {
-    Layer::from_tag(r.u8()?).ok_or(DecodeError::Invalid("layer"))
+    let kind = Kind::from_tag(r.u8()?).ok_or(DecodeError::Invalid("layer"))?;
+    if !kind.has_tech() {
+        return Ok(Layer::placement(kind));
+    }
+    // The index plus one, 0 for none; the top value would be an index of `Layer::NONE`.
+    let tech = match r.varint()? {
+        0 => Layer::NONE,
+        v if v <= u64::from(Layer::NONE) => (v - 1) as u16,
+        _ => return Err(DecodeError::Invalid("technology layer")),
+    };
+    Ok(Layer::on(kind, tech))
 }
 
 fn small(v: u64, what: &'static str) -> Result<u32, DecodeError> {
@@ -145,7 +158,7 @@ pub fn decode_raw(raw: &[u8], limits: &Limits) -> Result<Tile, DecodeError> {
         y: small(r.varint()?, "y")?,
     };
     let origin = [r.signed()?, r.signed()?];
-    let nblocks = r.count(2, 16)?;
+    let nblocks = r.count(2, limits.max_layers)?;
     let mut vectors = Vec::with_capacity(nblocks);
     for _ in 0..nblocks {
         let l = layer(&mut r)?;
@@ -196,7 +209,7 @@ pub fn decode_raw(raw: &[u8], limits: &Limits) -> Result<Tile, DecodeError> {
         }
         vectors.push((l, feats));
     }
-    let nr = r.count(1 + RASTER_LEN / 2, 16)?;
+    let nr = r.count(1 + RASTER_LEN / 2, limits.max_layers)?;
     let mut rasters = Vec::with_capacity(nr);
     for _ in 0..nr {
         let l = layer(&mut r)?;

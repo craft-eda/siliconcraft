@@ -14,7 +14,7 @@ default = ["build", "serve"]
 # The builder: design projection, bucketing, pyramid. Needs the database.
 build = ["dep:blake3", "dep:rayon", "dep:sc-core", "dep:sc-db", "dep:sc-kernel"]
 # The replies of the tile routes (hyper types).
-serve = ["dep:http-body-util", "dep:hyper"]
+serve = ["dep:blake3", "dep:http-body-util", "dep:hyper"]
 # The route bench client (`tile-route`); without `build` it needs only the format code.
 client = []
 

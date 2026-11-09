@@ -11,6 +11,7 @@ mod container;
 mod content_id;
 mod fuzz;
 mod grid;
+mod layers;
 mod raster_area;
 mod report;
 mod roundtrip;

@@ -1,5 +1,5 @@
 use sc_tiles::{
-    DecodeError, Feature, Layer, Limits, RASTER_LEN, Tile, TileId, decode, decode_raw, encode,
+    DecodeError, Feature, Kind, Layer, Limits, RASTER_LEN, Tile, TileId, decode, decode_raw, encode,
 };
 
 fn feat(layer: Layer, object: u64, rect: [i32; 4]) -> Feature {
@@ -19,24 +19,28 @@ fn sample() -> Tile {
         id: TileId { z: 7, x: 100, y: 3 },
         vectors: vec![
             (
-                Layer::Instances,
+                Layer::INSTANCES,
                 vec![
                     feat(
-                        Layer::Instances,
+                        Layer::INSTANCES,
                         1,
                         [i32::MIN, i32::MIN, i32::MAX, i32::MAX],
                     ),
-                    feat(Layer::Instances, (1 << 60) + 5, [-5, -7, 3, 9]),
-                    feat(Layer::Instances, u64::MAX, [10, 10, 10, 10]),
+                    feat(Layer::INSTANCES, (1 << 60) + 5, [-5, -7, 3, 9]),
+                    feat(Layer::INSTANCES, u64::MAX, [10, 10, 10, 10]),
                 ],
             ),
             (
-                Layer::Pins,
-                vec![feat(Layer::Pins, (1u64 << 53) + 1, [0, 0, 1, 1])],
+                Layer::on(Kind::Pins, 0),
+                vec![feat(
+                    Layer::on(Kind::Pins, 0),
+                    (1u64 << 53) + 1,
+                    [0, 0, 1, 1],
+                )],
             ),
-            (Layer::Rows, vec![]),
+            (Layer::ROWS, vec![]),
         ],
-        rasters: vec![(Layer::IoPins, raster)],
+        rasters: vec![(Layer::on(Kind::IoPins, 3), raster)],
         labels: vec![(3, "top/u_a".to_owned()), (2, String::new())],
     }
 }
@@ -49,10 +53,24 @@ fn roundtrip_exact_dbu_and_ids() {
     // every layer tag survives
     let all = Tile {
         id: TileId { z: 0, x: 0, y: 0 },
-        vectors: Layer::ALL
+        // Every kind except labels, on a technology layer where the kind has one; the extremes of
+        // the index (0, 1000 and the last one before "none") must survive.
+        vectors: Kind::ALL
             .iter()
-            .filter(|l| **l != Layer::Labels)
-            .map(|&l| {
+            .filter(|k| **k != Kind::Labels)
+            .flat_map(|&k| {
+                if k.has_tech() {
+                    [
+                        Layer::on(k, 0),
+                        Layer::on(k, 1000),
+                        Layer::on(k, Layer::NONE - 1),
+                    ]
+                    .to_vec()
+                } else {
+                    vec![Layer::placement(k)]
+                }
+            })
+            .map(|l| {
                 (
                     l,
                     vec![feat(l, u64::MAX - 1, [i32::MAX - 1, 0, i32::MAX, 1])],
@@ -81,8 +99,9 @@ fn decode_rejects_truncated_and_trailing() {
 
 #[test]
 fn decode_rejects_huge_count() {
-    // raw payload: version 0, z=0 x=0 y=0, origin 0 0, one vector block of layer 2 with count 2^40
-    let mut raw = vec![0u8, 0, 0, 0, 0, 0, 1, 2];
+    // raw payload: version 1, z=0 x=0 y=0, origin 0 0, one vector block of layer kind 3 with
+    // count 2^40
+    let mut raw = vec![1u8, 0, 0, 0, 0, 0, 1, 3];
     let mut v = 1u64 << 40;
     while v >= 0x80 {
         raw.push((v as u8 & 0x7f) | 0x80);
@@ -92,6 +111,7 @@ fn decode_rejects_huge_count() {
     let limits = Limits {
         max_decompressed: 1 << 20,
         max_features: 1 << 20,
+        max_layers: 1 << 10,
     };
     let e = decode_raw(&raw, &limits).unwrap_err();
     assert!(matches!(e, DecodeError::Count { .. }), "{e:?}");
@@ -103,6 +123,7 @@ fn decode_rejects_oversize_output() {
     let limits = Limits {
         max_decompressed: 1000,
         max_features: 100,
+        max_layers: 1 << 10,
     };
     let e = decode(&encode(&t), &limits).unwrap_err();
     assert!(matches!(e, DecodeError::TooLarge), "{e:?}");
@@ -129,7 +150,7 @@ fn rasters_are_stored_as_four_bit_levels() {
         raster[i] = v;
     }
     let mut t = sample();
-    t.rasters = vec![(Layer::Rows, raster)];
+    t.rasters = vec![(Layer::ROWS, raster)];
     let back = decode(&encode(&t), &Limits::default()).unwrap();
     let got: Vec<u8> = back.rasters[0].1[..10].to_vec();
     assert_eq!(got, [0, 17, 17, 17, 17, 34, 102, 136, 255, 255]);
@@ -161,9 +182,9 @@ fn raw_with_sizes(w: i64, h: i64) -> Vec<u8> {
     let t = Tile {
         id: TileId { z: 1, x: 0, y: 0 },
         vectors: vec![(
-            Layer::Pins,
+            Layer::on(Kind::Pins, 0),
             vec![Feature {
-                layer: Layer::Pins,
+                layer: Layer::on(Kind::Pins, 0),
                 object: 1,
                 rect: [5, 5, 6, 6],
             }],
@@ -217,6 +238,7 @@ fn a_frame_asking_for_a_big_window_is_refused() {
     let tight = Limits {
         max_decompressed: 1 << 16,
         max_features: 1 << 10,
+        max_layers: 1 << 10,
     };
     let err = decode(&frame, &tight).unwrap_err();
     assert!(matches!(err, DecodeError::Frame(_)), "{err:?}");
@@ -224,6 +246,7 @@ fn a_frame_asking_for_a_big_window_is_refused() {
     let roomy = Limits {
         max_decompressed: 1 << 26,
         max_features: 1 << 10,
+        max_layers: 1 << 10,
     };
     assert_eq!(decode(&frame, &roomy), Err(DecodeError::Truncated));
 }

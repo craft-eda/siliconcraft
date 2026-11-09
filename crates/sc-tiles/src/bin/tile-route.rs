@@ -1,6 +1,8 @@
 //! Replays a camera route against a tile server and reports when the picture is complete.
 //!
-//! `tile-route URL [--rtt-ms N] [--mbit N] [--conns N] [--screen WxH] [--timeout-s N]`
+//! `tile-route URL [--rtt-ms N] [--mbit N] [--conns N] [--screen WxH] [--timeout-s N]
+//! [--groups placement|all]` (the groups of tiles the view shows: the placement layers, or every
+//! group of the archive, one message per tile)
 //! where URL is `http://host:port` or `unix:/path`. The route is built in: fit, four zooms
 //! toward a corner, pans at the finest level, four zooms out. Latency (`--rtt-ms`) and a
 //! shared bandwidth (`--mbit`) are injected on top of the real transfer: a reply is released
@@ -42,7 +44,11 @@ struct Opts {
     conns: usize,
     screen: (u32, u32),
     timeout: Duration,
+    all_groups: bool,
 }
+
+/// A blob: its group and its tile.
+type Key = (u16, TileId);
 
 fn parse() -> Result<Opts, String> {
     let mut args = std::env::args().skip(1);
@@ -54,6 +60,7 @@ fn parse() -> Result<Opts, String> {
         conns: sc_tiles::http::CLIENT_CONNECTIONS,
         screen: (2048, 1536),
         timeout: Duration::from_secs(60),
+        all_groups: false,
     };
     while let Some(a) = args.next() {
         let mut val = || args.next().ok_or(format!("{a} needs a value"));
@@ -67,6 +74,13 @@ fn parse() -> Result<Opts, String> {
                 o.mbit = val()?
                     .parse()
                     .map_err(|e: std::num::ParseFloatError| e.to_string())?;
+            }
+            "--groups" => {
+                o.all_groups = match val()?.as_str() {
+                    "placement" => false,
+                    "all" => true,
+                    other => return Err(format!("--groups takes placement or all, not {other}")),
+                };
             }
             "--conns" => {
                 o.conns = val()?
@@ -98,13 +112,13 @@ fn parse() -> Result<Opts, String> {
 
 #[derive(Default)]
 struct Queue {
-    items: Vec<(u64, TileId)>,
+    items: Vec<(u64, Key)>,
     stop: bool,
 }
 
 struct Shared {
-    cache: Mutex<HashMap<TileId, Option<usize>>>,
-    inflight: Mutex<HashSet<TileId>>,
+    cache: Mutex<HashMap<Key, Option<usize>>>,
+    inflight: Mutex<HashSet<Key>>,
     queue: Mutex<Queue>,
     cv: Condvar,
     link_free: Mutex<Instant>,
@@ -140,7 +154,8 @@ fn release(shared: &Shared, o: &Opts, issued: Instant, bytes: usize) {
 fn worker(shared: &Shared, o: &Opts, cid: &str) {
     let mut conn: Option<Conn> = None;
     loop {
-        let (id, ()) = {
+        // The most urgent blob and the other queued groups of its tile: one message.
+        let (id, groups) = {
             let mut q = shared
                 .queue
                 .lock()
@@ -150,8 +165,18 @@ fn worker(shared: &Shared, o: &Opts, cid: &str) {
                     return;
                 }
                 if let Some(best) = (0..q.items.len()).min_by_key(|&i| q.items[i].0) {
-                    let (_, id) = q.items.swap_remove(best);
-                    break (id, ());
+                    let (_, (g, id)) = q.items.swap_remove(best);
+                    let mut groups = vec![g];
+                    let mut i = 0;
+                    while i < q.items.len() {
+                        if q.items[i].1.1 == id {
+                            groups.push(q.items.swap_remove(i).1.0);
+                        } else {
+                            i += 1;
+                        }
+                    }
+                    groups.sort_unstable();
+                    break (id, groups);
                 }
                 q = shared
                     .cv
@@ -159,7 +184,23 @@ fn worker(shared: &Shared, o: &Opts, cid: &str) {
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
             }
         };
-        let path = format!("/v1/t/{cid}/{}/{}/{}", id.z, id.x, id.y);
+        let path = if let [g] = groups[..] {
+            format!(
+                "/v1/t/{cid}/{}/{}/{}/{}",
+                sc_tiles::group_name(g),
+                id.z,
+                id.x,
+                id.y
+            )
+        } else {
+            format!(
+                "/v1/t/{cid}/{}/{}/{}?g={}",
+                id.z,
+                id.x,
+                id.y,
+                sc_tiles::frames::groups_list(&groups)
+            )
+        };
         let issued = Instant::now();
         let mut reply = None;
         for _ in 0..2 {
@@ -175,32 +216,46 @@ fn worker(shared: &Shared, o: &Opts, cid: &str) {
             }
         }
         shared.requests.fetch_add(1, Ordering::Relaxed);
-        let size = match &reply {
-            Some(r) if r.status == 200 => Some(r.body.len()),
-            Some(r) if r.status == 204 => None,
-            _ => {
-                shared.failed.store(true, Ordering::Relaxed);
-                shared
-                    .inflight
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .remove(&id);
-                continue;
+        // The size of each blob (`None` for an empty one) and the bytes on the wire.
+        let sizes: Option<(Vec<Option<usize>>, usize)> = match &reply {
+            Some(r) if r.status == 200 && groups.len() == 1 => {
+                Some((vec![Some(r.body.len())], r.body.len()))
             }
+            Some(r) if r.status == 204 && groups.len() == 1 => Some((vec![None], 0)),
+            Some(r) if r.status == 200 => sc_tiles::frames::decode_frames(&r.body, &groups)
+                .ok()
+                .map(|v| (v.iter().map(|b| b.map(<[u8]>::len)).collect(), r.body.len())),
+            _ => None,
         };
-        let n = size.unwrap_or(0);
-        release(shared, o, issued, n);
-        shared.bytes.fetch_add(n as u64, Ordering::Relaxed);
-        shared
-            .cache
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(id, size);
-        shared
+        let Some((sizes, wire)) = sizes else {
+            shared.failed.store(true, Ordering::Relaxed);
+            let mut inflight = shared
+                .inflight
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            for g in &groups {
+                inflight.remove(&(*g, id));
+            }
+            continue;
+        };
+        release(shared, o, issued, wire);
+        shared.bytes.fetch_add(wire as u64, Ordering::Relaxed);
+        {
+            let mut cache = shared
+                .cache
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            for (g, size) in groups.iter().zip(&sizes) {
+                cache.insert((*g, id), *size);
+            }
+        }
+        let mut inflight = shared
             .inflight
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(&id);
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for g in &groups {
+            inflight.remove(&(*g, id));
+        }
     }
 }
 
@@ -215,11 +270,11 @@ fn parent(t: TileId) -> Option<TileId> {
 }
 
 /// (no hole, sharp) of one needed tile.
-fn tile_state(cache: &HashMap<TileId, Option<usize>>, t: TileId) -> (bool, bool) {
+fn tile_state(cache: &HashMap<Key, Option<usize>>, group: u16, t: TileId) -> (bool, bool) {
     let mut cur = Some(t);
     let mut no_hole = false;
     while let Some(c) = cur {
-        match cache.get(&c) {
+        match cache.get(&(group, c)) {
             Some(Some(_)) => {
                 no_hole = true;
                 if c == t {
@@ -291,6 +346,11 @@ fn main() {
         .collect();
 
     let (sw, sh) = (f64::from(o.screen.0), f64::from(o.screen.1));
+    let groups: Vec<u16> = if o.all_groups {
+        meta.groups.clone()
+    } else {
+        vec![sc_tiles::PLACEMENT]
+    };
     let mut results = Vec::new();
     for (n, cam) in legs(&meta, o.screen).iter().enumerate() {
         let start = if n == 0 { t_connect } else { Instant::now() };
@@ -323,7 +383,7 @@ fn main() {
                 .queue
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            q.items.retain(|(_, t)| want.contains(t));
+            q.items.retain(|(_, (_, t))| want.contains(t));
         }
         let mut leg = Leg {
             name: cam.name,
@@ -342,16 +402,18 @@ fn main() {
                 .clone();
             let mut all_hole = true;
             let mut all_sharp = true;
-            let mut add: Vec<(u64, TileId)> = Vec::new();
-            for (rank, t) in tiles.iter().enumerate() {
-                let (nh, sh2) = tile_state(&cache, *t);
-                all_hole &= nh;
-                all_sharp &= sh2;
-                if !nh {
-                    add.push((0, root));
-                }
-                if !sh2 {
-                    add.push((1 + rank as u64, *t));
+            let mut add: Vec<(u64, Key)> = Vec::new();
+            for g in &groups {
+                for (rank, t) in tiles.iter().enumerate() {
+                    let (nh, sh2) = tile_state(&cache, *g, *t);
+                    all_hole &= nh;
+                    all_sharp &= sh2;
+                    if !nh {
+                        add.push((0, (*g, root)));
+                    }
+                    if !sh2 {
+                        add.push((1 + rank as u64, (*g, *t)));
+                    }
                 }
             }
             let ms = start.elapsed().as_secs_f64() * 1e3;
@@ -374,7 +436,7 @@ fn main() {
                     .queue
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                let mut seen: HashSet<TileId> = q.items.iter().map(|i| i.1).collect();
+                let mut seen: HashSet<Key> = q.items.iter().map(|i| i.1).collect();
                 for (p, t) in add {
                     if cache.contains_key(&t) || inflight.contains(&t) || !seen.insert(t) {
                         continue;

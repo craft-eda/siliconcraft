@@ -2,7 +2,7 @@
 //! is the mean of the four samples below it; the archive stores 4-bit levels.
 
 use sc_core::geom::{Orient, Point};
-use sc_tiles::{Archive, BuildOptions, Layer, Limits, RASTER, TileId, build, decode};
+use sc_tiles::{Archive, BuildOptions, Layer, RASTER, TileId, build};
 
 use crate::build::{Placed, design};
 
@@ -43,11 +43,11 @@ fn quant4(v: u32) -> u32 {
 }
 
 fn raster_of(a: &Archive, id: TileId) -> Vec<u8> {
-    let t = decode(a.get(id).unwrap(), &Limits::default()).unwrap();
+    let t = crate::build::merged(a, id).unwrap();
     let (_, r) = t
         .rasters
         .into_iter()
-        .find(|(l, _)| *l == Layer::Instances)
+        .find(|(l, _)| *l == Layer::INSTANCES)
         .expect("an instance raster");
     r.to_vec()
 }
@@ -60,14 +60,14 @@ fn raster_samples_are_covered_area_and_coarser_levels_are_their_mean() {
         orient: Orient::N,
     }]);
     let world = probe.meta().world;
-    let raster_top = probe
-        .ids()
+    let raster_top = crate::build::tile_ids(&probe)
+        .into_iter()
         .filter(|id| {
-            decode(probe.get(*id).unwrap(), &Limits::default())
+            crate::build::merged(&probe, *id)
                 .unwrap()
                 .rasters
                 .iter()
-                .any(|(l, _)| *l == Layer::Instances)
+                .any(|(l, _)| *l == Layer::INSTANCES)
         })
         .map(|id| id.z)
         .max()

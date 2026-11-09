@@ -18,6 +18,18 @@ pub struct ClientMeta {
     pub world: World,
     /// The die box.
     pub die: Option<[f64; 4]>,
+    /// The groups of tiles the archive has: technology layer indices and [`crate::PLACEMENT`].
+    pub groups: Vec<u16>,
+    /// The names of the technology layers, in library order.
+    pub tech: Vec<String>,
+    /// Which technology layers are cut layers (drawn hatched), parallel to `tech`.
+    pub tech_cut: Vec<bool>,
+    /// Which technology layers are routing (metal) layers, parallel to `tech`.
+    pub tech_routing: Vec<bool>,
+    /// The preferred direction of each technology layer, parallel to `tech`.
+    pub tech_dir: Vec<crate::TechDirection>,
+    /// The kinds with content on each technology layer: `(layer index, kind)`, ascending.
+    pub tech_kinds: Vec<(u16, crate::Kind)>,
 }
 
 fn field<'a>(json: &'a str, key: &str) -> Option<&'a str> {
@@ -39,6 +51,57 @@ fn numbers(s: &str) -> Vec<f64> {
 }
 
 impl ClientMeta {
+    /// The notes about a technology table that cannot give every layer its look: flags or
+    /// directions missing for some layers (TIL0118), a metal layer with no preferred direction
+    /// (TIL0119) and a cut layer with no metal below it (TIL0120). Each names the fallback.
+    #[must_use]
+    pub fn table_notes(&self) -> Vec<sc_api::diag::Diagnostic> {
+        use crate::codes::{TIL0118, TIL0119, TIL0120};
+        use sc_api::diag::Diagnostic;
+        let n = self.tech.len();
+        let mut out = Vec::new();
+        if self.tech_routing.len() != n || self.tech_cut.len() != n || self.tech_dir.len() != n {
+            out.push(Diagnostic::new(
+                TIL0118,
+                format!(
+                    "the technology table has {} routing flags, {} cut flags and {} directions for {n} layers; a layer without its flag is a device layer, not a cut, with no direction",
+                    self.tech_routing.len(),
+                    self.tech_cut.len(),
+                    self.tech_dir.len()
+                ),
+            ));
+        }
+        let mut below = false;
+        for (i, name) in self.tech.iter().enumerate() {
+            let routing = self.tech_routing.get(i).copied().unwrap_or(false);
+            let cut = self.tech_cut.get(i).copied().unwrap_or(false);
+            if routing {
+                let dir = self
+                    .tech_dir
+                    .get(i)
+                    .copied()
+                    .unwrap_or(crate::TechDirection::None);
+                if dir == crate::TechDirection::None {
+                    out.push(Diagnostic::new(
+                        TIL0119,
+                        format!(
+                            "metal layer {name} has no preferred direction and is drawn dotted"
+                        ),
+                    ));
+                }
+                below = true;
+            } else if cut && !below {
+                out.push(Diagnostic::new(
+                    TIL0120,
+                    format!(
+                        "cut layer {name} has no metal layer below it and takes the neutral colour"
+                    ),
+                ));
+            }
+        }
+        out
+    }
+
     /// True when the world and the die are what a client can draw: a side of 2 to 2^31 DBU, a
     /// finest level inside it, and a die with finite corners (low below high) inside the world.
     /// A server is not trusted: a bad value here would reach the camera and the tile maths.
@@ -61,6 +124,126 @@ impl ClientMeta {
     }
 }
 
+/// The quoted strings of the JSON array that follows `key` (no nesting, simple escapes).
+fn strings(json: &str, key: &str) -> Vec<String> {
+    let Some(rest) = field(json, key).and_then(|r| r.strip_prefix('[')) else {
+        return Vec::new();
+    };
+    let body = &rest[..rest.find(']').unwrap_or(rest.len())];
+    body.split('"')
+        .skip(1)
+        .step_by(2)
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The names in the `tech_layers` array: the value after each `"name":`.
+fn tech_names(json: &str) -> Vec<String> {
+    let Some(rest) = field(json, "tech_layers") else {
+        return Vec::new();
+    };
+    let end = rest.find("],\"groups\"").unwrap_or(rest.len());
+    let mut out = Vec::new();
+    let mut at = &rest[..end];
+    while let Some(i) = at.find("\"name\":\"") {
+        let tail = &at[i + 8..];
+        let mut name = String::new();
+        let mut used = tail.len();
+        let mut escaped = false;
+        for (k, c) in tail.char_indices() {
+            if escaped {
+                name.push(c);
+                escaped = false;
+            } else if c == '\\' {
+                escaped = true;
+            } else if c == '"' {
+                used = k + 1;
+                break;
+            } else {
+                name.push(c);
+            }
+        }
+        out.push(name);
+        at = &tail[used..];
+    }
+    out
+}
+
+/// Whether each entry of the `tech_layers` array is a cut layer.
+fn tech_cuts(json: &str) -> Vec<bool> {
+    let Some(rest) = field(json, "tech_layers") else {
+        return Vec::new();
+    };
+    let end = rest.find("],\"groups\"").unwrap_or(rest.len());
+    rest[..end]
+        .split("\"index\":")
+        .skip(1)
+        .map(|o| o.contains("\"kind\":\"cut\""))
+        .collect()
+}
+
+/// Whether each entry of the `tech_layers` array is a routing layer.
+fn tech_routings(json: &str) -> Vec<bool> {
+    let Some(rest) = field(json, "tech_layers") else {
+        return Vec::new();
+    };
+    let end = rest.find("],\"groups\"").unwrap_or(rest.len());
+    rest[..end]
+        .split("\"index\":")
+        .skip(1)
+        .map(|o| o.contains("\"kind\":\"routing\""))
+        .collect()
+}
+
+/// The preferred direction of each entry of the `tech_layers` array.
+fn tech_dirs(json: &str) -> Vec<crate::TechDirection> {
+    let Some(rest) = field(json, "tech_layers") else {
+        return Vec::new();
+    };
+    let end = rest.find("],\"groups\"").unwrap_or(rest.len());
+    rest[..end]
+        .split("\"index\":")
+        .skip(1)
+        .map(|o| {
+            if o.contains("\"direction\":\"horizontal\"") {
+                crate::TechDirection::Horizontal
+            } else if o.contains("\"direction\":\"vertical\"") {
+                crate::TechDirection::Vertical
+            } else {
+                crate::TechDirection::None
+            }
+        })
+        .collect()
+}
+
+/// The `(tech, kind)` pairs of the `layers` array that sit on a technology layer.
+fn tech_kinds(json: &str) -> Vec<(u16, crate::Kind)> {
+    let Some(rest) = field(json, "layers") else {
+        return Vec::new();
+    };
+    let end = rest.find(']').unwrap_or(rest.len());
+    let mut out: Vec<(u16, crate::Kind)> = Vec::new();
+    for o in rest[..end].split("{\"kind\":\"").skip(1) {
+        let Some(name) = o.split('"').next() else {
+            continue;
+        };
+        let Some(kind) = crate::Kind::ALL.iter().copied().find(|k| k.name() == name) else {
+            continue;
+        };
+        let tech = o
+            .split("\"tech\":")
+            .nth(1)
+            .and_then(|t| t.split(['}', ',']).next())
+            .and_then(|t| t.parse::<u16>().ok());
+        if let Some(t) = tech.filter(|_| kind.has_tech()) {
+            out.push((t, kind));
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
 /// The metadata of `/v1/meta`; `None` when it cannot be read or [`ClientMeta::is_valid`] fails.
 #[must_use]
 pub fn parse_meta(json: &str) -> Option<ClientMeta> {
@@ -77,7 +260,23 @@ pub fn parse_meta(json: &str) -> Option<ClientMeta> {
         .map(numbers)
         .filter(|d| d.len() == 4)
         .map(|d| [d[0], d[1], d[2], d[3]]);
-    Some(ClientMeta { cid, world, die }).filter(ClientMeta::is_valid)
+    let groups: Vec<u16> = strings(json, "groups")
+        .iter()
+        .filter_map(|g| crate::parse_group(g))
+        .collect();
+    let tech = tech_names(json);
+    Some(ClientMeta {
+        cid,
+        world,
+        die,
+        groups,
+        tech,
+        tech_cut: tech_cuts(json),
+        tech_routing: tech_routings(json),
+        tech_dir: tech_dirs(json),
+        tech_kinds: tech_kinds(json),
+    })
+    .filter(ClientMeta::is_valid)
 }
 
 /// A camera pose of the route: centre in DBU and physical pixels per DBU.
@@ -206,6 +405,30 @@ impl ClientMeta {
             cid: crate::hex(&meta.content_id),
             world: meta.world,
             die: meta.die.map(|d| d.map(f64::from)),
+            groups: meta.groups.clone(),
+            tech: meta.tech.iter().map(|t| t.name.clone()).collect(),
+            tech_cut: meta
+                .tech
+                .iter()
+                .map(|t| t.kind == crate::TechKind::Cut)
+                .collect(),
+            tech_routing: meta
+                .tech
+                .iter()
+                .map(|t| t.kind == crate::TechKind::Routing)
+                .collect(),
+            tech_dir: meta.tech.iter().map(|t| t.direction).collect(),
+            tech_kinds: {
+                let mut v: Vec<(u16, crate::Kind)> = meta
+                    .layers
+                    .iter()
+                    .filter(|l| l.tech != crate::Layer::NONE && l.kind.has_tech())
+                    .map(|l| (l.tech, l.kind))
+                    .collect();
+                v.sort();
+                v.dedup();
+                v
+            },
         }
     }
 }

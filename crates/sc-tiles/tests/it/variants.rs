@@ -96,7 +96,10 @@ fn payload(t: &Tile, v: Variant) -> Vec<u8> {
     bare.rasters.clear();
     let mut out = encode_raw(&bare);
     for (l, r) in &t.rasters {
-        out.push(*l as u8);
+        out.push(l.kind as u8);
+        if l.kind.has_tech() {
+            out.push((l.tech as u8).wrapping_add(1));
+        }
         out.extend_from_slice(&stored(&r[..], v).0);
     }
     out
@@ -147,16 +150,19 @@ fn variants() {
     let route = route_tiles(&meta, (2048, 1536));
     let zmax = a.meta().world.zmax;
     let limits = Limits::default();
-    let load = |id: TileId| a.get(id).and_then(|b| decode(b, &limits).ok());
+    let load = |id: TileId| {
+        a.get(id, sc_tiles::PLACEMENT)
+            .and_then(|b| decode(b, &limits).ok())
+    };
     let coarse: Vec<TileId> = route.iter().copied().filter(|t| t.z < zmax).collect();
     let archive_total: usize = route
         .iter()
-        .filter_map(|t| a.get(*t))
+        .filter_map(|t| a.get(*t, sc_tiles::PLACEMENT))
         .map(<[u8]>::len)
         .sum();
     let archive_coarse: usize = coarse
         .iter()
-        .filter_map(|t| a.get(*t))
+        .filter_map(|t| a.get(*t, sc_tiles::PLACEMENT))
         .map(<[u8]>::len)
         .sum();
     println!(
@@ -187,6 +193,8 @@ fn variants() {
                 let on_route: Vec<TileId> = coarse.iter().copied().filter(|t| t.z == z).collect();
                 let samples: Vec<Vec<u8>> = a
                     .ids()
+                    .filter(|t| t.1 == sc_tiles::PLACEMENT)
+                    .map(|t| t.0)
                     .filter(|t| t.z == z && !on_route.contains(t))
                     .step_by(7)
                     .take(4000)
@@ -272,7 +280,12 @@ fn variants() {
             let mut ids: Vec<(usize, TileId)> = coarse
                 .iter()
                 .copied()
-                .chain(a.ids().filter(|t| t.z == z).take(400))
+                .chain(
+                    crate::build::tile_ids(&a)
+                        .into_iter()
+                        .filter(|t| t.z == z)
+                        .take(400),
+                )
                 .filter(|t| t.z == z)
                 .filter_map(|id| {
                     load(id).map(|t| {
@@ -339,7 +352,7 @@ fn density() {
     let a = Archive::open(std::path::Path::new(&path)).unwrap();
     let world = a.meta().world;
     let limits = Limits::default();
-    let t = decode(a.get(id).unwrap(), &limits).unwrap();
+    let t = decode(a.get(id, sc_tiles::PLACEMENT).unwrap(), &limits).unwrap();
     let b = id.bounds(&world);
     let tile_area = ((b[2] - b[0]) * (b[3] - b[1])) as f64;
     for (layer, r) in &t.rasters {
@@ -357,7 +370,9 @@ fn density() {
                     x: (id.x << (zmax - id.z)) + dx,
                     y: (id.y << (zmax - id.z)) + dy,
                 };
-                let Some(bytes) = a.get(c) else { continue };
+                let Some(bytes) = a.get(c, sc_tiles::PLACEMENT) else {
+                    continue;
+                };
                 let ct = decode(bytes, &limits).unwrap();
                 let cb = c.bounds(&world);
                 for (l, feats) in &ct.vectors {

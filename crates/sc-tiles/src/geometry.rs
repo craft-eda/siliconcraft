@@ -1,14 +1,20 @@
-//! The projection of a design to rectangles: rows, instances, pin shapes, I/O pins, blockages.
+//! The projection of a design to rectangles: rows, instances, blockages, and on technology layers
+//! pin shapes, I/O pins, cell obstructions, route segments and vias.
 //!
-//! The orientation transform follows the LEF/DEF lower-left bounding-box convention. Data a
-//! projection cannot place is counted in [`Notes`], never dropped silently.
+//! Shapes are placed with `sc_core::geom::place_rect` (cells, LEF/DEF lower-left bounding-box
+//! convention) and `turn_rect` (vias and I/O pins, about their origin). Route segments follow the
+//! DEF rules of the route segment page: the default extension of a path is half its width for
+//! regular wiring and 0 for special wiring, a `RECT` is itself and a `VIRTUAL` has no metal.
+//! Data a projection cannot place is counted in [`Notes`], never dropped silently.
 
 use rayon::prelude::*;
-use sc_core::geom::{Orient, Point, Rect, sideways};
+use sc_core::geom::{Point, Rect, place_rect, sideways, turn_rect};
+use sc_core::id::LayerId;
 use sc_db::library::Master;
-use sc_db::{Design, MasterRef, PlaceStatus};
+use sc_db::route_tables::{RouteKind, Seg, SegForm, ViaRef, seg_rect};
+use sc_db::{Design, LibSet, MasterRef, PlaceStatus};
 
-use crate::{Layer, kind};
+use crate::{Kind, Layer, TechDirection, TechKind, TechLayer, kind};
 
 /// One rectangle of a layer, with the name of its object for labels.
 #[derive(Clone, Copy, Debug)]
@@ -33,6 +39,10 @@ pub(crate) struct Notes {
     pub unplaced_io_pins: u64,
     pub empty_io_pin_shapes: u64,
     pub coordinate_overflow: u64,
+    pub virtual_segments: u64,
+    pub unknown_layer_shapes: u64,
+    pub vias_without_shapes: u64,
+    pub vias_without_definition: u64,
 }
 
 impl Notes {
@@ -46,6 +56,10 @@ impl Notes {
         self.unplaced_io_pins += o.unplaced_io_pins;
         self.empty_io_pin_shapes += o.empty_io_pin_shapes;
         self.coordinate_overflow += o.coordinate_overflow;
+        self.virtual_segments += o.virtual_segments;
+        self.unknown_layer_shapes += o.unknown_layer_shapes;
+        self.vias_without_shapes += o.vias_without_shapes;
+        self.vias_without_definition += o.vias_without_definition;
         self
     }
 
@@ -62,6 +76,10 @@ impl Notes {
             ("unplaced_io_pins", self.unplaced_io_pins),
             ("empty_io_pin_shapes", self.empty_io_pin_shapes),
             ("coordinate_overflow", self.coordinate_overflow),
+            ("virtual_segments", self.virtual_segments),
+            ("unknown_layer_shapes", self.unknown_layer_shapes),
+            ("vias_without_shapes", self.vias_without_shapes),
+            ("vias_without_definition", self.vias_without_definition),
         ]
         .into_iter()
         .filter(|n| n.1 > 0)
@@ -80,46 +98,56 @@ fn rect64(c: [i64; 4]) -> Option<[i32; 4]> {
     ])
 }
 
-fn oriented(rect: Rect, size: Point, origin: Point, orient: Orient) -> Option<[i32; 4]> {
-    let transform = |point: Point| {
-        let x = i64::from(point.x);
-        let y = i64::from(point.y);
-        let w = i64::from(size.x);
-        let h = i64::from(size.y);
-        let [x, y] = match orient {
-            Orient::N => [x, y],
-            Orient::S => [w - x, h - y],
-            Orient::E => [y, w - x],
-            Orient::W => [h - y, x],
-            Orient::FN => [w - x, y],
-            Orient::FS => [x, h - y],
-            Orient::FE => [h - y, w - x],
-            Orient::FW => [y, x],
-        };
-        [x + i64::from(origin.x), y + i64::from(origin.y)]
-    };
-    let a = transform(rect.lo);
-    let b = transform(rect.hi);
-    rect64([
-        a[0].min(b[0]),
-        a[1].min(b[1]),
-        a[0].max(b[0]),
-        a[1].max(b[1]),
-    ])
-}
+/// The rectangles of each via definition, relative to its origin, by layer index.
+type ViaShapes = Option<Vec<(LayerId, Rect)>>;
 
 struct Ctx<'a> {
     d: &'a Design,
     masters: Vec<&'a Master>,
+    /// The vias of the library set, then those of the design.
+    lib_vias: Vec<ViaShapes>,
+    design_vias: Vec<ViaShapes>,
+    /// The layers the library lists; shapes on others are noted.
+    tech_count: usize,
 }
 
 impl<'a> Ctx<'a> {
+    /// The technology index of a layer; a layer the library does not list is noted and kept.
+    fn tech(&self, layer: LayerId, notes: &mut Notes) -> u16 {
+        let i = layer.index();
+        if i >= self.tech_count {
+            notes.unknown_layer_shapes += 1;
+        }
+        u16::try_from(i).unwrap_or(u16::MAX - 1).min(u16::MAX - 1)
+    }
+
     fn master(&self, inst: u32) -> Option<&'a Master> {
         match *self.d.insts.master.get(inst) {
             MasterRef::LibCell(id) => self.masters.get(id.raw() as usize).copied(),
             MasterRef::Module(_) => None,
         }
     }
+}
+
+/// The rectangles of every via definition: the library vias, then the vias of the design.
+fn via_shapes(d: &Design, libs: Option<&LibSet>) -> (Vec<ViaShapes>, Vec<ViaShapes>) {
+    let keep = |shapes: Vec<(LayerId, Rect)>| (!shapes.is_empty()).then_some(shapes);
+    let lib = libs
+        .map(|l| {
+            l.vias()
+                .iter()
+                .map(|v| keep(v.shapes.iter().map(|s| (s.layer, s.rect)).collect()))
+                .collect()
+        })
+        .unwrap_or_default();
+    let design = (0..d.via_defs.len())
+        .map(|i| {
+            d.via_defs
+                .shapes_of(i)
+                .and_then(|r| keep(r.iter().map(|s| (s.layer, s.rect)).collect()))
+        })
+        .collect();
+    (lib, design)
 }
 
 fn ranges(n: u32) -> Vec<(u32, u32)> {
@@ -140,7 +168,15 @@ pub(crate) fn enumerate(d: &Design) -> (Vec<Leaf>, Notes) {
                 .collect()
         })
         .unwrap_or_default();
-    let ctx = Ctx { d, masters };
+    let libs = d.libs.as_deref();
+    let (lib_vias, design_vias) = via_shapes(d, libs);
+    let ctx = Ctx {
+        d,
+        masters,
+        lib_vias,
+        design_vias,
+        tech_count: libs.map_or(0, |l| l.layers().len()),
+    };
     let mut jobs: Vec<(u8, u32, u32)> = Vec::new();
     for (tag, n) in [
         (0u8, d.rows.len()),
@@ -148,6 +184,8 @@ pub(crate) fn enumerate(d: &Design) -> (Vec<Leaf>, Notes) {
         (2, d.pins.len()),
         (3, d.io_pins.len()),
         (4, d.blockages.len()),
+        (5, d.segs.len()),
+        (6, d.vias.len()),
     ] {
         jobs.extend(ranges(n).into_iter().map(|(a, b)| (tag, a, b)));
     }
@@ -161,8 +199,10 @@ pub(crate) fn enumerate(d: &Design) -> (Vec<Leaf>, Notes) {
                     0 => row(&ctx, i, &mut out, &mut notes),
                     1 => instance(&ctx, i, &mut out, &mut notes),
                     2 => pin(&ctx, i, &mut out, &mut notes),
-                    3 => io_pin(d, i, &mut out, &mut notes),
-                    _ => blockage(d, i, &mut out, &mut notes),
+                    3 => io_pin(&ctx, i, &mut out, &mut notes),
+                    4 => blockage(d, i, &mut out, &mut notes),
+                    5 => segment(&ctx, i, &mut out, &mut notes),
+                    _ => via(&ctx, i, &mut out, &mut notes),
                 }
             }
             (out, notes)
@@ -238,7 +278,7 @@ fn row(c: &Ctx<'_>, row: u32, out: &mut Vec<Leaf>, notes: &mut Notes) {
     push(
         out,
         notes,
-        Layer::Rows,
+        Layer::ROWS,
         kind::object(kind::ROW, row),
         rect,
         u32::MAX,
@@ -275,11 +315,28 @@ fn instance(c: &Ctx<'_>, id: u32, out: &mut Vec<Leaf>, notes: &mut Notes) {
     push(
         out,
         notes,
-        Layer::Instances,
+        Layer::INSTANCES,
         kind::object(kind::INSTANCE, id),
         rect,
         d.insts.name.get(id).raw(),
     );
+    let at = Point {
+        x: *d.insts.x.get(id),
+        y: *d.insts.y.get(id),
+    };
+    let orient = *d.insts.orient.get(id);
+    for shape in &master.obstructions {
+        let rect = place_rect(shape.rect, master.size, orient, at).map(rect_of);
+        let layer = Layer::on(Kind::Obstructions, c.tech(shape.layer, notes));
+        push(
+            out,
+            notes,
+            layer,
+            kind::object(kind::OBSTRUCTION, 0),
+            rect,
+            u32::MAX,
+        );
+    }
 }
 
 fn pin(c: &Ctx<'_>, pin: u32, out: &mut Vec<Leaf>, notes: &mut Notes) {
@@ -316,11 +373,12 @@ fn pin(c: &Ctx<'_>, pin: u32, out: &mut Vec<Leaf>, notes: &mut Notes) {
     };
     let orient = *d.insts.orient.get(inst);
     for shape in &port.shapes {
-        let rect = oriented(shape.rect, master.size, origin, orient);
+        let rect = place_rect(shape.rect, master.size, orient, origin).map(rect_of);
+        let layer = Layer::on(Kind::Pins, c.tech(shape.layer, notes));
         push(
             out,
             notes,
-            Layer::Pins,
+            layer,
             kind::object(kind::PIN, pin),
             rect,
             u32::MAX,
@@ -328,7 +386,8 @@ fn pin(c: &Ctx<'_>, pin: u32, out: &mut Vec<Leaf>, notes: &mut Notes) {
     }
 }
 
-fn io_pin(d: &Design, pin: u32, out: &mut Vec<Leaf>, notes: &mut Notes) {
+fn io_pin(c: &Ctx<'_>, pin: u32, out: &mut Vec<Leaf>, notes: &mut Notes) {
+    let d = c.d;
     if !*d.io_pins.alive.get(pin) {
         return;
     }
@@ -341,16 +400,16 @@ fn io_pin(d: &Design, pin: u32, out: &mut Vec<Leaf>, notes: &mut Notes) {
         notes.empty_io_pin_shapes += 1;
         return;
     }
-    let rect = oriented(
-        shape,
-        Point::default(),
-        *d.io_pins.at.get(pin),
-        *d.io_pins.orient.get(pin),
-    );
+    let rect = turn_rect(shape, *d.io_pins.orient.get(pin), *d.io_pins.at.get(pin)).map(rect_of);
+    // A pin without a layer is kept on no technology layer.
+    let tech = d
+        .io_pins
+        .layer_of(sc_core::id::IoPinId::new(pin))
+        .map_or(Layer::NONE, |l| c.tech(l, notes));
     push(
         out,
         notes,
-        Layer::IoPins,
+        Layer::on(Kind::IoPins, tech),
         kind::object(kind::IO_PIN, pin),
         rect,
         u32::MAX,
@@ -365,9 +424,140 @@ fn blockage(d: &Design, id: u32, out: &mut Vec<Leaf>, notes: &mut Notes) {
     push(
         out,
         notes,
-        Layer::Blockages,
+        Layer::BLOCKAGES,
         kind::object(kind::BLOCKAGE, id),
         Some([r.lo.x, r.lo.y, r.hi.x, r.hi.y]),
         u32::MAX,
     );
+}
+
+/// The rectangle as the DBU array of a leaf.
+fn rect_of(r: Rect) -> [i32; 4] {
+    [r.lo.x, r.lo.y, r.hi.x, r.hi.y]
+}
+
+/// A route segment as the metal of a wire: its rectangle on its layer, the net as its object.
+fn segment(c: &Ctx<'_>, row: u32, out: &mut Vec<Leaf>, notes: &mut Notes) {
+    let g = &c.d.segs;
+    if !*g.alive.get(row) {
+        return;
+    }
+    let form = *g.form.get(row);
+    if form == SegForm::Virtual {
+        notes.virtual_segments += 1;
+        return;
+    }
+    let kind_of = *g.kind.get(row);
+    let width = *g.width.get(row);
+    // The DEF default extension: half the width of regular wiring, none of special wiring.
+    let half = if kind_of == RouteKind::Regular {
+        width / 2
+    } else {
+        0
+    };
+    let seg = Seg {
+        net: *g.net.get(row),
+        layer: *g.layer.get(row),
+        a: *g.a.get(row),
+        b: *g.b.get(row),
+        width,
+        ext_a: Some(g.ext_a.get(row).unwrap_or(half)),
+        ext_b: Some(g.ext_b.get(row).unwrap_or(half)),
+        kind: kind_of,
+        status: *g.status.get(row),
+        shape: *g.shape.get(row),
+        form,
+    };
+    let object = if kind_of == RouteKind::Special {
+        kind::SPECIAL_WIRE
+    } else {
+        kind::WIRE
+    };
+    let layer = Layer::on(Kind::Wires, c.tech(seg.layer, notes));
+    push(
+        out,
+        notes,
+        layer,
+        kind::object(object, seg.net.raw()),
+        seg_rect(&seg).map(rect_of),
+        u32::MAX,
+    );
+}
+
+/// A via as its rectangles on the layers of its definition, turned about its origin.
+fn via(c: &Ctx<'_>, row: u32, out: &mut Vec<Leaf>, notes: &mut Notes) {
+    let w = &c.d.vias;
+    if !*w.alive.get(row) {
+        return;
+    }
+    let found = match *w.via.get(row) {
+        ViaRef::Lib(i) => c.lib_vias.get(i as usize),
+        ViaRef::Design(id) => c.design_vias.get(id.raw() as usize),
+    };
+    let shapes = match found {
+        // The definition does not exist.
+        None => {
+            notes.vias_without_definition += 1;
+            return;
+        }
+        // It exists and has no rectangles.
+        Some(None) => {
+            notes.vias_without_shapes += 1;
+            return;
+        }
+        Some(Some(shapes)) => shapes,
+    };
+    let (at, orient) = (*w.at.get(row), *w.orient.get(row));
+    let object = if *w.kind.get(row) == RouteKind::Special {
+        kind::SPECIAL_VIA
+    } else {
+        kind::VIA
+    };
+    for &(layer, rect) in shapes {
+        let layer = Layer::on(Kind::Vias, c.tech(layer, notes));
+        push(
+            out,
+            notes,
+            layer,
+            kind::object(object, w.net.get(row).raw()),
+            turn_rect(rect, orient, at).map(rect_of),
+            u32::MAX,
+        );
+    }
+}
+
+/// The technology layers of the archive: those of the library in order, then one named `L<index>`
+/// for each index below `min_len` that the library does not list (shapes refer to it by index).
+pub(crate) fn tech_table(d: &Design, min_len: usize) -> Vec<TechLayer> {
+    use sc_db::library::{Direction, LayerKind};
+    let mut out: Vec<TechLayer> = d
+        .libs
+        .as_deref()
+        .map(|l| {
+            l.layers()
+                .iter()
+                .map(|l| TechLayer {
+                    name: l.name.clone(),
+                    kind: match l.kind {
+                        LayerKind::Routing => TechKind::Routing,
+                        LayerKind::Cut => TechKind::Cut,
+                        _ => TechKind::Other,
+                    },
+                    direction: match l.direction {
+                        Some(Direction::Horizontal) => TechDirection::Horizontal,
+                        Some(Direction::Vertical) => TechDirection::Vertical,
+                        _ => TechDirection::None,
+                    },
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    for i in out.len()..min_len {
+        out.push(TechLayer {
+            name: format!("L{i}"),
+            kind: TechKind::Other,
+            direction: TechDirection::None,
+        });
+    }
+    out
 }

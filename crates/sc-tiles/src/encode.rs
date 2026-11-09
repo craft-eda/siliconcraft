@@ -1,9 +1,10 @@
-//! The tile encoding (format v0).
+//! The tile encoding (format v1).
 //!
 //! Payload: version u8, z, x, y (varints), origin x and y (zigzag varints, the minimum corner of
 //! the vector features), the vector blocks, the raster blocks, the labels. A vector block is
-//! layer u8, count, then five columns: object ids (zigzag delta), x0 and y0 relative to the
-//! origin (zigzag delta), width and height (zigzag). A raster block is layer u8 and the
+//! layer, count, then five columns: object ids (zigzag delta), x0 and y0 relative to the
+//! origin (zigzag delta), width and height (zigzag). A layer is the kind u8 and, for a kind on a
+//! technology layer, the index plus one as a varint (0 for none). A raster block is its layer and the
 //! `RASTER_LEN` samples as 4-bit levels, two per byte (high nibble first); a level `q` reads back
 //! as `q * 17`. The payload is compressed as one zstd frame with a checksum.
 
@@ -17,9 +18,9 @@
 
 use std::cell::RefCell;
 
-use crate::{Feature, Tile};
+use crate::{Feature, Layer, Tile};
 
-pub(crate) const VERSION: u8 = 0;
+pub(crate) const VERSION: u8 = 1;
 const LEVEL: i32 = 3;
 
 /// Coverage to 4 bits: `round(v * 15 / 255)`, at least 1 where anything covers.
@@ -44,6 +45,19 @@ pub(crate) fn zigzag(v: i64) -> u64 {
 
 fn put_signed(out: &mut Vec<u8>, v: i64) {
     put_varint(out, zigzag(v));
+}
+
+/// The kind, then for a kind on a technology layer the index plus one (0 for none).
+fn put_layer(out: &mut Vec<u8>, layer: Layer) {
+    out.push(layer.kind as u8);
+    if layer.kind.has_tech() {
+        let v = if layer.tech == Layer::NONE {
+            0
+        } else {
+            u64::from(layer.tech) + 1
+        };
+        put_varint(out, v);
+    }
 }
 
 fn block(out: &mut Vec<u8>, feats: &[Feature], origin: [i64; 2]) {
@@ -91,12 +105,12 @@ pub fn encode_raw(t: &Tile) -> Vec<u8> {
     put_signed(&mut out, origin[1]);
     put_varint(&mut out, t.vectors.len() as u64);
     for (layer, feats) in &t.vectors {
-        out.push(*layer as u8);
+        put_layer(&mut out, *layer);
         block(&mut out, feats, origin);
     }
     put_varint(&mut out, t.rasters.len() as u64);
     for (layer, raster) in &t.rasters {
-        out.push(*layer as u8);
+        put_layer(&mut out, *layer);
         out.extend(
             raster
                 .as_chunks::<2>()

@@ -1,7 +1,7 @@
 use proptest::prelude::*;
 use proptest::test_runner::{Config, RngSeed, TestRunner};
 use sc_tiles::{
-    Feature, Layer, Limits, RASTER_LEN, Tile, TileId, decode, decode_raw, encode, encode_raw,
+    Feature, Kind, Layer, Limits, RASTER_LEN, Tile, TileId, decode, decode_raw, encode, encode_raw,
 };
 
 fn valid_tile() -> Tile {
@@ -18,20 +18,23 @@ fn valid_tile() -> Tile {
         id: TileId { z: 5, x: 17, y: 3 },
         vectors: vec![
             (
-                Layer::Instances,
+                Layer::INSTANCES,
                 (0..40u64)
                     .map(|i| {
                         f(
-                            Layer::Instances,
+                            Layer::INSTANCES,
                             i * 3,
                             [i as i32 * 10, 5, i as i32 * 10 + 8, 40],
                         )
                     })
                     .collect(),
             ),
-            (Layer::Pins, vec![f(Layer::Pins, 9, [-3, -4, 2, 2])]),
+            (
+                Layer::on(Kind::Pins, 0),
+                vec![f(Layer::on(Kind::Pins, 0), 9, [-3, -4, 2, 2])],
+            ),
         ],
-        rasters: vec![(Layer::Rows, raster)],
+        rasters: vec![(Layer::ROWS, raster)],
         labels: vec![(1, "a/b".into()), (4, "c".into())],
     }
 }
@@ -52,6 +55,7 @@ fn decode_fuzz_corpus_never_panics() {
     let tight = Limits {
         max_decompressed: 1 << 16,
         max_features: 1 << 10,
+        max_layers: 1 << 10,
     };
     let valid = encode(&valid_tile());
     let raw = encode_raw(&valid_tile());

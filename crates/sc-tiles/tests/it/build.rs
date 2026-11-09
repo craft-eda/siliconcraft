@@ -8,7 +8,7 @@ use sc_db::library::{
     PinUse, Shape, Site, SiteClass, Symmetry,
 };
 use sc_db::{BlockageKind, Db, LibSet, LoadedLib, MasterRef, PlaceStatus, PortDir};
-use sc_tiles::{Archive, BuildOptions, Layer, Limits, TileId, build, decode, kind};
+use sc_tiles::{Archive, BuildOptions, Kind, Layer, Limits, TileId, build, decode, kind};
 
 const CELL: Point = Point { x: 100, y: 200 };
 
@@ -166,6 +166,35 @@ pub(crate) fn design(die: Option<i32>, placed: &[Placed], unplaced: usize) -> sc
     db.snapshot().design
 }
 
+/// Every tile with at least one blob, in order.
+pub(crate) fn tile_ids(a: &Archive) -> Vec<TileId> {
+    let mut v: Vec<TileId> = a.ids().map(|x| x.0).collect();
+    v.dedup();
+    v
+}
+
+/// The tile with the blobs of all its groups put together, or `None` when it has none.
+pub(crate) fn merged(a: &Archive, id: TileId) -> Option<sc_tiles::Tile> {
+    let mut tile = sc_tiles::Tile {
+        id,
+        vectors: Vec::new(),
+        rasters: Vec::new(),
+        labels: Vec::new(),
+    };
+    let mut any = false;
+    for g in &a.meta().groups {
+        let Some(bytes) = a.get(id, *g) else { continue };
+        let part = decode(bytes, &Limits::default()).unwrap();
+        any = true;
+        tile.vectors.extend(part.vectors);
+        tile.rasters.extend(part.rasters);
+        tile.labels.extend(part.labels);
+    }
+    tile.vectors.sort_by_key(|v| v.0);
+    tile.rasters.sort_by_key(|r| r.0);
+    any.then_some(tile)
+}
+
 fn make(d: &sc_db::Design) -> (Archive, sc_tiles::BuildReport) {
     let mut out = Vec::new();
     let report = build(d, &mut out, &BuildOptions::default()).unwrap();
@@ -215,10 +244,13 @@ fn small_design_vector_at_zmax_raster_at_0() {
 
     // Collect instances at zmax.
     let mut seen: BTreeMap<u64, (Vec<i32>, Vec<TileId>)> = BTreeMap::new();
-    for id in a.ids().filter(|i| i.z == w.zmax) {
-        let tile = decode(a.get(id).unwrap(), &Limits::default()).unwrap();
+    for id in crate::build::tile_ids(&a)
+        .into_iter()
+        .filter(|i| i.z == w.zmax)
+    {
+        let tile = crate::build::merged(&a, id).unwrap();
         for (layer, feats) in &tile.vectors {
-            if *layer != Layer::Instances {
+            if *layer != Layer::INSTANCES {
                 continue;
             }
             for f in feats {
@@ -228,7 +260,7 @@ fn small_design_vector_at_zmax_raster_at_0() {
             }
         }
         assert!(
-            !tile.rasters.iter().any(|(l, _)| *l == Layer::Instances),
+            !tile.rasters.iter().any(|(l, _)| *l == Layer::INSTANCES),
             "instances are vectors at zmax"
         );
     }
@@ -260,15 +292,11 @@ fn small_design_vector_at_zmax_raster_at_0() {
     }
 
     // Level 0 is a raster with some coverage and no instance vectors.
-    let root = decode(
-        a.get(TileId { z: 0, x: 0, y: 0 }).unwrap(),
-        &Limits::default(),
-    )
-    .unwrap();
+    let root = merged(&a, TileId { z: 0, x: 0, y: 0 }).unwrap();
     let (_, raster) = root
         .rasters
         .iter()
-        .find(|(l, _)| *l == Layer::Instances)
+        .find(|(l, _)| *l == Layer::INSTANCES)
         .expect("instance raster at level 0");
     let sum: u64 = raster.iter().map(|b| u64::from(*b)).sum();
     assert!(sum > 0);
@@ -276,10 +304,15 @@ fn small_design_vector_at_zmax_raster_at_0() {
         !root
             .vectors
             .iter()
-            .any(|(l, v)| *l == Layer::Instances && !v.is_empty())
+            .any(|(l, v)| *l == Layer::INSTANCES && !v.is_empty())
     );
     // Rows, pins and the blockage exist too.
-    for l in [Layer::Rows, Layer::Pins, Layer::IoPins, Layer::Blockages] {
+    for l in [
+        Layer::ROWS,
+        Layer::on(Kind::Pins, 0),
+        Layer::on(Kind::IoPins, Layer::NONE),
+        Layer::BLOCKAGES,
+    ] {
         assert!(
             root.rasters.iter().any(|(x, _)| *x == l) || root.vectors.iter().any(|(x, _)| *x == l),
             "{l:?} missing at level 0"
@@ -287,7 +320,8 @@ fn small_design_vector_at_zmax_raster_at_0() {
     }
     // Per-level stats cover every level.
     assert_eq!(report.levels.len(), usize::from(w.zmax) + 1);
-    assert_eq!(report.levels[0].tiles, 1);
+    // The root has one blob per group: the placement layers and each technology layer in use.
+    assert_eq!(report.levels[0].tiles, a.meta().groups.len() as u64);
 }
 
 #[test]
@@ -306,12 +340,12 @@ fn stacked_cells_stay_vector_at_zmax_and_are_reported() {
         x: (5000 / w.tile_side(w.zmax)) as u32,
         y: (5000 / w.tile_side(w.zmax)) as u32,
     };
-    let tile = decode(a.get(id).unwrap(), &Limits::default()).unwrap();
-    assert!(!tile.rasters.iter().any(|(l, _)| *l == Layer::Instances));
+    let tile = crate::build::merged(&a, id).unwrap();
+    assert!(!tile.rasters.iter().any(|(l, _)| *l == Layer::INSTANCES));
     let vec_count: usize = tile
         .vectors
         .iter()
-        .filter(|(l, _)| *l == Layer::Instances)
+        .filter(|(l, _)| *l == Layer::INSTANCES)
         .map(|(_, v)| v.len())
         .sum();
     assert_eq!(vec_count, 100_000, "never truncated");
@@ -333,8 +367,8 @@ fn stacked_cells_stay_vector_at_zmax_and_are_reported() {
         x: id.x / 2,
         y: id.y / 2,
     };
-    let tile = decode(a.get(above).unwrap(), &Limits::default()).unwrap();
-    assert!(tile.rasters.iter().any(|(l, _)| *l == Layer::Instances));
+    let tile = crate::build::merged(&a, above).unwrap();
+    assert!(tile.rasters.iter().any(|(l, _)| *l == Layer::INSTANCES));
 }
 
 /// Cells of 100 x 200 DBU would be vectors from level 4 on; one 10 DBU wide cell far away would
@@ -387,13 +421,18 @@ fn neighbouring_tiles_of_a_level_share_one_representation() {
     assert_eq!(w.zmax, 5);
     let from = |l: Layer| report.vector_from.iter().find(|v| v.0 == l).unwrap().1;
     // the slim cell is 10 DBU: 4 px needs level 7 > zmax, so the layer is vector at zmax only
-    assert_eq!(from(Layer::Instances), w.zmax);
+    assert_eq!(from(Layer::INSTANCES), w.zmax);
     // Per level and layer: one representation in all tiles.
     for z in 0..=w.zmax {
-        for layer in [Layer::Rows, Layer::Instances, Layer::Pins, Layer::Blockages] {
+        for layer in [
+            Layer::ROWS,
+            Layer::INSTANCES,
+            Layer::on(Kind::Pins, 0),
+            Layer::BLOCKAGES,
+        ] {
             let mut kinds = std::collections::BTreeSet::new();
-            for id in a.ids().filter(|i| i.z == z) {
-                let tile = decode(a.get(id).unwrap(), &Limits::default()).unwrap();
+            for id in crate::build::tile_ids(&a).into_iter().filter(|i| i.z == z) {
+                let tile = crate::build::merged(&a, id).unwrap();
                 let r = tile.rasters.iter().any(|(l, _)| *l == layer);
                 let v = tile
                     .vectors
@@ -414,13 +453,13 @@ fn neighbouring_tiles_of_a_level_share_one_representation() {
     // blockage stay vectors on top, the ordinary and the slim cells do not.
     let mut overlay = Vec::new();
     let mut tiles_with = 0;
-    for id in a.ids().filter(|i| i.z == 4) {
-        let tile = decode(a.get(id).unwrap(), &Limits::default()).unwrap();
-        if tile.rasters.iter().any(|(l, _)| *l == Layer::Instances) {
+    for id in crate::build::tile_ids(&a).into_iter().filter(|i| i.z == 4) {
+        let tile = crate::build::merged(&a, id).unwrap();
+        if tile.rasters.iter().any(|(l, _)| *l == Layer::INSTANCES) {
             tiles_with += 1;
         }
         for (l, f) in &tile.vectors {
-            if *l == Layer::Instances {
+            if *l == Layer::INSTANCES {
                 overlay.extend(f.iter().map(|x| x.rect[3] - x.rect[1]));
             }
         }
@@ -430,12 +469,15 @@ fn neighbouring_tiles_of_a_level_share_one_representation() {
         !overlay.is_empty() && overlay.iter().all(|h| *h == 2000),
         "{overlay:?}"
     );
-    let blockage_overlay = a.ids().filter(|i| i.z == 4).any(|id| {
-        let tile = decode(a.get(id).unwrap(), &Limits::default()).unwrap();
-        tile.vectors
-            .iter()
-            .any(|(l, f)| *l == Layer::Blockages && !f.is_empty())
-    });
+    let blockage_overlay = crate::build::tile_ids(&a)
+        .into_iter()
+        .filter(|i| i.z == 4)
+        .any(|id| {
+            let tile = crate::build::merged(&a, id).unwrap();
+            tile.vectors
+                .iter()
+                .any(|(l, f)| *l == Layer::BLOCKAGES && !f.is_empty())
+        });
     assert!(blockage_overlay);
 }
 
@@ -446,7 +488,7 @@ fn no_die_builds_and_reports() {
     let (a, report) = make(&d);
     assert_eq!(a.meta().die, None);
     assert!(report.notes.iter().any(|n| n.0 == "no_die" && n.1 == 1));
-    assert!(a.ids().count() > 0);
+    assert!(!crate::build::tile_ids(&a).is_empty());
     // The world covers the placed instances.
     let w = a.meta().world;
     assert!(w.side() >= 2 * 1777 + 100);
@@ -456,7 +498,7 @@ fn no_die_builds_and_reports() {
 fn empty_design_builds_an_empty_archive() {
     let d = design(None, &[], 0);
     let (a, _) = make(&d);
-    assert_eq!(a.ids().count(), 0);
+    assert_eq!(crate::build::tile_ids(&a).len(), 0);
 }
 
 #[test]
@@ -514,15 +556,20 @@ fn tiny_pin_is_an_exact_vector_at_zmax() {
         x: (5010 / ts) as u32,
         y: (7010 / ts) as u32,
     };
-    let tile = decode(a.get(id).unwrap(), &Limits::default()).unwrap();
+    let tile = crate::build::merged(&a, id).unwrap();
     let feats = &tile
         .vectors
         .iter()
-        .find(|(l, _)| *l == Layer::Pins)
+        .find(|(l, _)| *l == Layer::on(Kind::Pins, 0))
         .unwrap()
         .1;
     assert_eq!(feats.len(), 1);
     assert_eq!(feats[0].rect, [5010, 7010, 5012, 7012]);
     assert_eq!(feats[0].object, kind::object(kind::PIN, pin.raw()));
-    assert!(!tile.rasters.iter().any(|(l, _)| *l == Layer::Pins));
+    assert!(
+        !tile
+            .rasters
+            .iter()
+            .any(|(l, _)| *l == Layer::on(Kind::Pins, 0))
+    );
 }
