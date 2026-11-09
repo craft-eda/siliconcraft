@@ -538,10 +538,21 @@ mod tests {
         )
         .unwrap();
         assert!(out["cells"].as_u64().unwrap() >= 1, "{out}");
-        assert_eq!((out["grown"].clone(), out["fallbacks"].clone()), (json!(0), json!(0)));
+        assert_eq!(
+            (out["grown"].clone(), out["fallbacks"].clone()),
+            (json!(0), json!(0))
+        );
         let (diags, _) = events(&mut ctx);
-        let note = diags.iter().find(|d| d.code().as_str() == "PLC0606").unwrap();
-        for d in ["window_um = 10", "window_rows = 1", "weight = 4", "limit_um"] {
+        let note = diags
+            .iter()
+            .find(|d| d.code().as_str() == "PLC0606")
+            .unwrap();
+        for d in [
+            "window_um = 10",
+            "window_rows = 1",
+            "weight = 4",
+            "limit_um",
+        ] {
             assert!(note.message.contains(d), "{}", note.message);
         }
         let after = run(&reg, "place.check", &mut ctx, json!({"require": "legal"})).unwrap();

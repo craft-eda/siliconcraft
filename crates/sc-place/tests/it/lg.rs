@@ -771,7 +771,12 @@ fn window_scope_neighbours_give_way_so_a_grown_cell_stays_near_its_spot() {
     // 4) lands on b at 8. `Only` sends d to the nearest free run, at least 6 away. The window
     // shifts the neighbours and d stays within 2 of 8.
     let p = parts(
-        &[("a", 4, 4, 0), ("b", 4, 8, 0), ("c", 4, 12, 0), ("d", 4, 8, 0)],
+        &[
+            ("a", 4, 4, 0),
+            ("b", 4, 8, 0),
+            ("c", 4, 12, 0),
+            ("d", 4, 8, 0),
+        ],
         &[],
         &[(0, 24)],
     );
@@ -916,7 +921,8 @@ fn window_scope_a_packed_run_gives_way_inside_the_grown_window_and_no_further() 
     // the run left by 4 into the free sites. The cell at 64 is outside the window.
     let mut cells: Vec<(String, i32)> = (0..11).map(|k| (format!("p{k}"), 24 + 4 * k)).collect();
     cells.push(("d".to_owned(), 40));
-    let spec: Vec<(&str, i32, i32, i32)> = cells.iter().map(|(n, x)| (n.as_str(), 4, *x, 0)).collect();
+    let spec: Vec<(&str, i32, i32, i32)> =
+        cells.iter().map(|(n, x)| (n.as_str(), 4, *x, 0)).collect();
     let p = parts(&spec, &[], &[(0, 100)]);
     let (m, _) = model(&design(&p));
     let only = flags(&m, &["d"]);

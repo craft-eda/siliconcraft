@@ -306,7 +306,8 @@ impl Pass<'_> {
             .iter()
             .filter(|p| own.binary_search(&p.obj).is_ok())
             .filter(|p| {
-                (p.x - i64::from(cur[p.obj].x)).abs() + (i64::from(p.y) - i64::from(cur[p.obj].y)).abs()
+                (p.x - i64::from(cur[p.obj].x)).abs()
+                    + (i64::from(p.y) - i64::from(cur[p.obj].y)).abs()
                     > limit
             })
             .map(|p| p.obj)
