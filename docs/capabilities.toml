@@ -170,7 +170,7 @@ need = "Every routing rule the reference checker enforces on sky130, ASAP7 and t
 reference = "odb lefin (LEF58 parsers), drt io"
 status = "in-progress"
 issues = [1073]
-note = "LEF58_SPACING end of line, LEF58_EOLKEEPOUT, LEF58_CORNERSPACING, LEF58_WIDTHTABLE, LEF58_PITCH, LEF58_RIGHTWAYONGRIDONLY, LEF58_RECTONLY, LEF58_TYPE, cut LEF58_CUTCLASS, LEF58_SPACINGTABLE and LEF58_ENCLOSURE, MINSIZE, MINIMUMCUT, layer antenna rules and NONDEFAULTRULE are in .sclib; other LEF58 properties and clauses are noted as lost. The ASAP7 and sky130 tech LEFs read with no lost layer rule. Routing layer LEF58_SPACINGTABLE, LEF58_MINSTEP, LEF58_AREA and pin antenna areas are not read; the ISPD 2019 LEFs are not held, so that kit is not checked"
+note = "LEF58_SPACING end of line, LEF58_EOLKEEPOUT, LEF58_CORNERSPACING, LEF58_WIDTHTABLE, LEF58_PITCH, LEF58_RIGHTWAYONGRIDONLY, LEF58_RECTONLY, LEF58_TYPE, cut LEF58_CUTCLASS, LEF58_SPACINGTABLE and LEF58_ENCLOSURE, MINSIZE, MINIMUMCUT, layer antenna rules and NONDEFAULTRULE are in .sclib; other LEF58 properties and clauses are noted as lost. The ASAP7 and sky130 tech LEFs read with no lost layer rule. Routing layer LEF58_SPACINGTABLE, LEF58_MINSTEP, LEF58_AREA and pin antenna areas are not read"
 
 [[capability]]
 area = "Formats"
@@ -188,7 +188,7 @@ need = "Layer RC for a technology LEF that has none, without changing the LEF"
 reference = "ORFS asap7 setRC.tcl"
 status = "done"
 issues = [883]
-note = "`lib.build` `layer_rc` and `via_rc`: stored in the library and in its input hash; the parameter wins over the LEF (note `LB0076`), an unknown layer is `LB0075`; `wire.signal_layer_range`, `wire.clock_layer_range` (named lowest and highest routing layer) or the explicit RC knobs choose the estimate. The bench kit entry of ASAP7 passes the values of `setRC.tcl` to `lib.build`; the kit entries of both kits record the `set_wire_rc` values for the estimate knobs `wire.signal_*` and `wire.clock_*` (explicit RC, no layer range needed), which stage C of the corpus flows, place-eval and cts-compare pass"
+note = "`lib.build` `layer_rc` and `via_rc`: stored in the library and in its input hash; the parameter wins over the LEF (note `LB0076`), an unknown layer is `LB0075`; `wire.signal_layer_range`, `wire.clock_layer_range` (named lowest and highest routing layer) or the explicit RC knobs choose the estimate."
 
 [[capability]]
 area = "Formats"
@@ -206,7 +206,7 @@ need = "Routed shapes exchange"
 reference = "odb defin/defout"
 status = "done"
 issues = [149]
-note = "NETS and SPECIALNETS wiring, VIAS and GCELLGRID are read into the route tables and written back; read, write, read gives an equal design on hand-written files and on a design that OpenROAD routed (global and detailed), with special vias as VIA statements or as path points. OpenROAD reads the path form and writes the same routing, with the wire length per layer of its own report; it refuses the VIA statement of a special net"
+note = "NETS and SPECIALNETS wiring, VIAS and GCELLGRID are read into the route tables and written back; read, write, read gives an equal design, with special vias as VIA statements or as path points"
 
 [[capability]]
 area = "Formats"
@@ -266,7 +266,7 @@ need = "Academic benchmark input"
 reference = "gpl reads via odb only"
 status = "done"
 issues = [43]
-note = "`io.read_bookshelf`, `io.write_bookshelf`; ISPD 2005 suite"
+note = "`io.read_bookshelf`, `io.write_bookshelf`"
 
 [[capability]]
 area = "Formats"
@@ -423,7 +423,7 @@ need = "Keep a memory macro that the RTL writes as an empty module as an instanc
 reference = "Yosys blackbox"
 status = "in-progress"
 issues = [1021]
-note = "`black_boxes` of `synth.elaborate`: a module of a named definition with matching parameter values is an instance of a library cell, its ports bound to bus pins by bit; the Bit IR loop check reads the combinational arcs of the cell. The PULP corpus maps its memory black boxes to generated SRAM views in its own data file; `equiv.netlist` takes the same entries"
+note = "`black_boxes` of `synth.elaborate`: a module of a named definition with matching parameter values is an instance of a library cell, its ports bound to bus pins by bit; the Bit IR loop check reads the combinational arcs of the cell. `equiv.netlist` takes the same entries"
 
 [[capability]]
 area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
@@ -450,7 +450,7 @@ need = "Place the cells of the whole hierarchy coarsely without committing a flo
 reference = "OpenROAD global_placement with estimate_parasitics -placement"
 status = "in-progress"
 issues = [407, 877]
-note = "`place.trial` and the wire model `trial` of the synthesis timing provider: a floorplan of the whole hierarchy from the cell area (`synth.wire.*`), global placement at a coarse overflow stop under a work budget per cell (`synth.wire.work_per_cell`; the note `PLC0408` when the budget ends it), and die, rows, I/O pins and positions held in a placement overlay beside the design (no epoch, no `placed` fact); the timer reads the pin locations from the overlay and times each net on its Steiner tree. A refresh puts a new instance at the centroid of its fan-in. The defaults of the floorplan and the stop are proposed, the work per cell is measured on the corpus; the correlation gate against placed and routed slack does not set a default wire model yet. `cargo xtask bench ref-pnr` runs the OpenROAD floorplan, global placement, legalisation and detailed placement reference flow on a netlist and SDC that gate can compare against."
+note = "`place.trial` and the wire model `trial` of the synthesis timing provider: a floorplan of the whole hierarchy from the cell area (`synth.wire.*`), global placement at a coarse overflow stop under a work budget per cell (`synth.wire.work_per_cell`; the note `PLC0408` when the budget ends it), and die, rows, I/O pins and positions held in a placement overlay beside the design (no epoch, no `placed` fact); the timer reads the pin locations from the overlay and times each net on its Steiner tree. A refresh puts a new instance at the centroid of its fan-in. The defaults of the floorplan and the stop are proposed; the correlation gate against placed and routed slack does not set a default wire model yet. `cargo xtask bench ref-pnr` runs the OpenROAD floorplan, global placement, legalisation and detailed placement reference flow on a netlist and SDC that gate can compare against."
 
 [[capability]]
 area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
@@ -538,7 +538,7 @@ need = "Prove each synthesis step"
 reference = "Yosys equiv_* (basic)"
 status = "in-progress"
 issues = [22, 112]
-note = "Each pass checks its own result with simulation and the in-process SAT solver (`sc-check`), and `synth.check` compares the mapped netlist with the frozen Word IR, registers as cut points paired by name. An output the solver does not decide fails the query. These are checks of our own work; sign-off is the external checker. `bench synth-area` runs the flow on the pinned designs and signs the netlist off with rIC3: the FIFO is proved, Ibex is not (some outputs differ, the rest is undecided within the limit), and the flow stops at the floorplan because the netlist keeps its hierarchy."
+note = "Each pass checks its own result with simulation and the in-process SAT solver (`sc-check`), and `synth.check` compares the mapped netlist with the frozen Word IR, registers as cut points paired by name. An output the solver does not decide fails the query. These are checks of our own work; sign-off is the external checker. `bench synth-area` runs the flow and signs the netlist off with rIC3."
 
 [[capability]]
 area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
@@ -547,7 +547,7 @@ need = "Independent formal check"
 reference = "none"
 status = "in-progress"
 issues = [194, 522]
-note = "rIC3 decides sequential equivalence of RTL against gates via `cargo xtask bench sec`; cdc-fifo-gray is proved, ibex-small has 168 of 428 outputs proved and 260 without a result within the time limit; kepler-formal is a column that decides nothing"
+note = "rIC3 decides sequential equivalence of RTL against gates via `cargo xtask bench sec`"
 
 [[capability]]
 area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
@@ -567,7 +567,7 @@ reference = "none"
 status = "in-progress"
 issues = [679, 573, 680, 569, 871, 982]
 own = true
-note = "`sc equiv netlist` maps the RTL from slang's own AST and reads the netlist and its Liberty cells with the checker's own mapping, then searches and certifies as the frontend check does. `bench corpus synth --equiv` runs it on the PULP variants. An x claim that fails the step case in an unreachable state gets implication candidates (clauses of two and three literals) from its counterexample. The RTL mapping proposes candidate invariants from enum types and `unique`, `unique0` and `priority` cases, which the induction proves or drops. One clock only; the register induction proves part of Ibex"
+note = "`sc equiv netlist` maps the RTL from slang's own AST and reads the netlist and its Liberty cells with the checker's own mapping, then searches and certifies as the frontend check does. `bench corpus synth --equiv` runs it. An x claim that fails the step case in an unreachable state gets implication candidates (clauses of two and three literals) from its counterexample. The RTL mapping proposes candidate invariants from enum types and `unique`, `unique0` and `priority` cases, which the induction proves or drops. One clock only"
 
 [[capability]]
 area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
@@ -577,7 +577,7 @@ reference = "none"
 status = "in-progress"
 issues = [579, 605]
 own = true
-note = "`sc-equiv-cert` checks the obligations of certifaiger split per claim, with its own AIGER reader and CaDiCaL with lrat-trim as processes; it is the default of `equiv.checker`; certifaiger stays selectable as the independent oracle. It agrees with certifaiger on every pair of the repository and on seeded wrong certificates. A cut-point sweep merges proved equal points of the witness (from hints, and optionally a latch simulation) into the `Safety` and `Inductive` claims"
+note = "`sc-equiv-cert` checks the obligations of certifaiger split per claim, with its own AIGER reader and CaDiCaL with lrat-trim as processes; it is the default of `equiv.checker`; certifaiger stays selectable as the independent oracle. A cut-point sweep merges proved equal points of the witness (from hints, and optionally a latch simulation) into the `Safety` and `Inductive` claims"
 
 [[capability]]
 area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
@@ -779,7 +779,7 @@ need = "Slack-aware net weighting"
 reference = "gpl -timing_driven"
 status = "done"
 issues = [125]
-note = "DREAMPlace 4.0 momentum net weights behind place.timing.enabled: the timer runs on the solver positions and weights nets by slack, from the first iteration at overflow 0.5; start and weight bound measured on ibex-small and cdc-fifo-gray"
+note = "DREAMPlace 4.0 momentum net weights behind place.timing.enabled: the timer runs on the solver positions and weights nets by slack, from the first iteration at overflow 0.5"
 
 [[capability]]
 area = "Placement"
@@ -910,7 +910,7 @@ need = "Per-net violations against SDC and Liberty limits"
 reference = "OpenSTA report_check_types (max slew, max capacitance, max fanout)"
 status = "done"
 issues = [738]
-note = "`timing.drc`: per pin or driver the class, value, limit and source of the limit; the limit is the tighter of `set_max_transition` (with `-clock_path`, `-data_path`, `-rise`, `-fall`), `set_max_capacitance`, `set_max_fanout` and the Liberty pin limit or `default_max_*`; real loads, ideal, constant and ideal-clock nets skipped, fanout needs a limit; slews from every source, also where no launch reaches (input ports without an input delay, registers behind them), without changing the timing; input ports checked against the limits of their driving cell; agrees with OpenSTA on the pin sets of the pinned designs but for a few pins listed on the timing engine page"
+note = "`timing.drc`: per pin or driver the class, value, limit and source of the limit; the limit is the tighter of `set_max_transition` (with `-clock_path`, `-data_path`, `-rise`, `-fall`), `set_max_capacitance`, `set_max_fanout` and the Liberty pin limit or `default_max_*`; real loads, ideal, constant and ideal-clock nets skipped, fanout needs a limit; slews from every source, also where no launch reaches (input ports without an input delay, registers behind them), without changing the timing; input ports checked against the limits of their driving cell"
 
 [[capability]]
 area = "Timing"
@@ -937,7 +937,7 @@ need = "Fast incremental and sub-graph timing for optimisers"
 reference = "OpenSTA incremental, rsz estimates"
 status = "in-progress"
 issues = [7, 117]
-note = "Lazy incremental update from the journal dirty sets (sc-timing `incr/`), with buffer insertion and removal and pin connections patched into the graph in place, in the top module and in the submodules of a uniquified design, flat nets split and joined across the hierarchy, also with case analysis and tie cells unless the edit touches a constant; positions from a placement view and wire models from a parasitics estimator, each with a cursor, so a move of a trial placement without a commit is seen and a rebuild shares the models of unchanged nets; `Timer::evaluate` gives the setup slack change of a resize or a buffer insertion on a local cone, without changing the timer; `Timer::timing_ready` gives a `&self` read view after one update (slacks, worst paths walked in parallel) and the sync keeps the worst slack, total negative slack and violating endpoints of setup and hold in proportion to the edit; datapath candidates are not evaluated; the cone limit and the change log length are measured, the speed targets are measured and missed on a large design (`cargo xtask bench timing`)"
+note = "Lazy incremental update from the journal dirty sets (sc-timing `incr/`), with buffer insertion and removal and pin connections patched into the graph in place, in the top module and in the submodules of a uniquified design, flat nets split and joined across the hierarchy, also with case analysis and tie cells unless the edit touches a constant; positions from a placement view and wire models from a parasitics estimator, each with a cursor, so a move of a trial placement without a commit is seen and a rebuild shares the models of unchanged nets; `Timer::evaluate` gives the setup slack change of a resize or a buffer insertion on a local cone, without changing the timer; `Timer::timing_ready` gives a `&self` read view after one update (slacks, worst paths walked in parallel) and the sync keeps the worst slack, total negative slack and violating endpoints of setup and hold in proportion to the edit; datapath candidates are not evaluated"
 
 [[capability]]
 area = "Timing"
@@ -1257,7 +1257,7 @@ need = "Low-effort routing for maps"
 reference = "grt"
 status = "in-progress"
 issues = [73, 721]
-note = "`route.estimate` (sc-route): a Steiner tree per net, L patterns with layers by dynamic programming against the capacity, then a rip-up pass with L and Z patterns on the nets that cross an overflowed GCell; demand per GCell and layer, overflow, utilisation shares and per-layer wire length, the same at any thread count; exact incremental reroute in the engine. `bench place-eval` compares its map and its per-net lengths with OpenROAD global_route, between GCell centres and in OpenROAD's reported form (one GCell side per straight run). No via demand, no RC per net and no timing hookup. The capacity keeps a share of the free tracks that falls with the pins and the wire of the nets in the GCell (`route.estimate.reserve_*`)"
+note = "`route.estimate` (sc-route): a Steiner tree per net, L patterns with layers by dynamic programming against the capacity, then a rip-up pass with L and Z patterns on the nets that cross an overflowed GCell; demand per GCell and layer, overflow, utilisation shares and per-layer wire length, the same at any thread count; exact incremental reroute in the engine. `bench place-eval` compares its map and its per-net lengths with OpenROAD global_route, between GCell centres and in OpenROAD's reported form (one GCell side per straight run). No via demand, no RC per net and no timing hookup. The capacity is soft: a share of the free tracks, 0.9 by default, which falls with the pins and the wire of the nets in the GCell when `route.estimate.reserve_min` is below `reserve_max` (`route.estimate.reserve_*`)"
 
 [[capability]]
 area = "Routing, DRC, antenna, filler"
@@ -1283,7 +1283,7 @@ need = "DRC-clean routed shapes"
 reference = "drt"
 status = "in-progress"
 issues = [84, 1150, 1151]
-note = "`route.detailed` (sc-route): one pass over the stored global route, in windows of GCells split by cost and coloured, on one sparse graph per window with off-track access points as nodes; prices for shorts, spacing, line-end and corner regions of other owners, wire outside the guide and minimum area in the search. Then a repair driven by the violations of `sc-drc`, in iterations: windows on a grid shifted every iteration; a window works through a queue of its ripped nets one at a time, as in TritonRoute-WXL, each net routed again at most 4 times with prices on the violations and their history; one window per net per colour; a region check around the old and new metal, by a window-local checker that is edited in place; each window keeps its result only if a full check of the window shows fewer violations than before, else its old metal; the best state is kept; it stops on a clean state, an iteration bound, patience or a stall test. Stored as regular wiring with its GCELLGRID, the same at any thread count, read by the OpenROAD checker and `route.check`. It does not reach zero violations; the corpus flow runs the first pass only"
+note = "`route.detailed` (sc-route): one pass over the stored global route, in windows of GCells split by cost and coloured, on one sparse graph per window with off-track access points as nodes; prices for shorts, spacing, line-end and corner regions of other owners, wire outside the guide and minimum area in the search. Then a repair driven by the violations of `sc-drc`, in iterations: windows on a grid shifted every iteration; a window works through a queue of its ripped nets one at a time, as in TritonRoute-WXL, each net routed again at most 4 times with prices on the violations and their history; one window per net per colour; a region check around the old and new metal, by a window-local checker that is edited in place; each window keeps its result only if a full check of the window shows fewer violations than before, else its old metal; the best state is kept; it stops on a clean state, an iteration bound, patience or a stall test. Stored as regular wiring with its GCELLGRID, the same at any thread count, read by the OpenROAD checker and `route.check`"
 
 [[capability]]
 area = "Routing, DRC, antenna, filler"
@@ -1292,7 +1292,7 @@ need = "Per-pin access points"
 reference = "drt check_pin_access"
 status = "in-progress"
 issues = [224]
-note = "`route.pin_access` (sc-route): access points per pin by coordinate type on unique instances, a conflict graph per unique instance, and a choice per cluster of row neighbours by incremental SAT or a dynamic program over patterns; pins with no access are named by code; output is `AccessData`, the same at any thread count. Every rule is a check of `sc-drc`, the LEF58 rules included; a via on each chosen point leaves only minimum area under the external checker on sky130 and ASAP7. No cross-row comparison and no on-disk cache by library digest"
+note = "`route.pin_access` (sc-route): access points per pin by coordinate type on unique instances, a conflict graph per unique instance, and a choice per cluster of row neighbours by incremental SAT or a dynamic program over patterns; pins with no access are named by code; output is `AccessData`, the same at any thread count. Every rule is a check of `sc-drc`, the LEF58 rules included. No cross-row comparison and no on-disk cache by library digest"
 
 [[capability]]
 area = "Routing, DRC, antenna, filler"
@@ -1301,7 +1301,7 @@ need = "Spacing, width, via, cut rules"
 reference = "drt (internal DRC engine)"
 status = "in-progress"
 issues = [82, 35]
-note = "`route.check` (sc-drc): shorts, width, spacing by width and run length, end of line, cut spacing, enclosure, area, enclosed area, step, grid, non-sufficient metal, `LEF58` end of line, end-of-line keep-out, corner spacing, rect only, cut class spacing and enclosure and minimum cut, full and by region after edits, with the rule queries of the router; same list as the reference checker on routed sky130 and ASAP7 designs for these rules; a stored rule without a check gives a note"
+note = "`route.check` (sc-drc): shorts, width, spacing by width and run length, end of line, cut spacing, enclosure, area, enclosed area, step, grid, non-sufficient metal, `LEF58` end of line, end-of-line keep-out, corner spacing, rect only, cut class spacing and enclosure and minimum cut, full and by region after edits, with the rule queries of the router; a stored rule without a check gives a note"
 
 [[capability]]
 area = "Routing, DRC, antenna, filler"
@@ -1650,7 +1650,7 @@ need = "QoR regression"
 reference = "ORFS designs"
 status = "in-progress"
 issues = [193, 69, 109, 88]
-note = "The ISPD 2005 placement gate and its determinism gate run (`cargo xtask bench ispd2005`), outside CI; synthesis and macro gates do not exist"
+note = "The placement gate and its determinism gate run (`cargo xtask bench ispd2005`), outside CI; synthesis and macro gates do not exist"
 
 [[capability]]
 area = "Scripting, flow engine, knobs, metrics, benchmarks"
@@ -2436,7 +2436,7 @@ need = "Tabulate the delay of an optimally buffered load so early timing anticip
 reference = "none (rsz buffers for real)"
 status = "in-progress"
 issues = [318, 1063]
-note = "Expected impact: high. `timing.buffered` times the selected nets with a model characterised from the stage calculation, in the timer and the mapper; off by default, and hold is not timed with it on; its error against real trees is measured by `bench buffered-model` on `ibex.minimal` only (the variant `cluster_tree` has the best buffer count and ranking, no variant meets rho 0.9 per bin); `cva6.default` and `snitch_cluster.minimal` do not reach the trial placement."
+note = "Expected impact: high. `timing.buffered` times the selected nets with a model characterised from the stage calculation, in the timer and the mapper; off by default, and hold is not timed with it on; its error against real trees is measured by `bench buffered-model`."
 
 [[capability]]
 area = "Timing"
