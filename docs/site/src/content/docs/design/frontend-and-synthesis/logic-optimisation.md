@@ -64,6 +64,19 @@ A window whose canonical form and context equal those of a window already optimi
 - **Splice.** The worker gets the canonical form and answers in its numbering. The splice of each window gets its own inputs and outputs in that numbering (the permutations of the form), so windows that differ in input or output order share an answer and each gets it in its own order (test `a_hit_is_spliced_in_the_order_of_the_member`).
 - **Memory.** The cache lives for one call of `synth.logic_opt`, all rounds. It holds at most one entry per distinct window of the call: the form (8 bytes per gate and 4 per output), the verdict (the answer AIG of an accepted window only), and 16 bytes per distinct key; each window also keeps four bytes per leaf and output until the splice. The cache grows with the distinct windows of the call, not with run time beyond it.
 
+### Measurements, reuse off and on
+
+`cargo xtask bench corpus synth --kit sky130 --threads 8`, `logic_opt.reuse` off and on back to back on one tree, host load average 53 to 144 (a shared host: the wall times are not comparable between runs, the CPU time and the counts are). `--stage-c off`, except the first row pair of ibex.full, which ran the full flow with `--signoff`. The windows are the jobs of the planner of a module body (`logic_opt.windows` off) unless marked. The hit rate is the share of windows that did not run the worker.
+
+| Design | Windows | Distinct keys | Worker runs on | Hit rate | Opt CPU off / on (s) | Opt peak RSS off / on (MiB) |
+|---|---|---|---|---|---|---|
+| ibex.full | 49 | 45 | 45 | 8 % | 39.3 / 38.6 | 235 / 237 |
+| cvfpu.full | 161 | 147 | 147 | 9 % | 76.7 / 78.2 | 275 / 249 |
+| cva6.default | 125 | 120 | 120 | 4 % | 173.9 / 173.2 | 605 / 582 |
+| ibex.full, `logic_opt.windows` | 129 | 92 | 92 | 29 % | 28.5 / 25.4 | 344 / 276 |
+
+Every pair has the same cells, area and netlist size (ibex.full 324553 cells, 2893304.91 um2, 41561368 bytes; cvfpu.full 273928 cells; cva6.default 301293 cells; ibex.full with windows 259142 cells), and `synth.check` proves each netlist against its RTL in all eight runs. The written netlist of ibex.full is byte for byte the same with reuse on and off (SHA-256 `43f848c29151f0a7...`). The first three rows are the packed jobs of a module body, almost all unique: the saving is where `design.uniquify` copied a module or a body repeats a cone (4 to 9 % of the windows). With windows the same logic is cut into many small windows and 29 % of them repeat an earlier one. The CPU saving follows the hits (11 % with windows) and is inside the noise at 4 to 9 % hits. The cache costs one export, one canonical form and one hash per window (a pass over the gates with up to 64 rounds); on the first three rows that is inside the noise too. The one-thread share and the parallel efficiency were not measured: the load average of the host was 53 to 144 on every run, so the time that a thread waited for a core cannot be told from a serial part. The splice stays serial in window order and is unchanged.
+
 ## Determinism
 
 Jobs run in parallel (`sc_kernel::try_map`), largest first (by gate count, then job order) in chunks, so that the big jobs do not start last; each in a job directory of its own, and their results are used in job order: the diagnostics, the metrics and the splices. The patterns of the self-check come from the run seed and the key of the window (see the result cache). The splices go to a copy of the Bit IR, which replaces the original only when all of them succeeded. A test runs the pass at 1, 2 and 8 threads and gets the same Bit IR, names and counts.
