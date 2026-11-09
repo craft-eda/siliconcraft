@@ -32,6 +32,7 @@ use anyhow::{Context, Result, bail};
 use serde::Serialize;
 
 use crate::flow_compare;
+use crate::synth_compare;
 use crate::pulp::{pnr, results, synth, timing};
 
 /// The directory of the recorded runs, relative to the workspace root.
@@ -1147,6 +1148,12 @@ pub(crate) fn build(
 ) -> Result<Output> {
     let mut parsed = Vec::new();
     for (rel, text) in files {
+        // The records of `bench synth-compare` are read and checked here; no page draws them.
+        if let Ok(inside) = rel.strip_prefix(synth_compare::SUITE) {
+            synth_compare::validate(inside, text)
+                .with_context(|| format!("{RESULTS_ROOT}/{}", rel.display()))?;
+            continue;
+        }
         parsed.push(
             parse_file(rel, text).with_context(|| format!("{RESULTS_ROOT}/{}", rel.display()))?,
         );

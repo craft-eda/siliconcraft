@@ -43,6 +43,7 @@ mod spice;
 mod sram;
 mod stats;
 mod synth_area;
+mod synth_compare;
 mod timing;
 mod view_bench;
 

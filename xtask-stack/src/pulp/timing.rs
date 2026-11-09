@@ -1006,19 +1006,19 @@ fn between<'a>(text: &'a str, begin: &str, end: &str) -> Option<&'a str> {
 
 /// One path of a `report_checks -format full` output of `OpenSTA`.
 #[derive(Debug, PartialEq)]
-struct StaPath {
-    start: Option<String>,
+pub(crate) struct StaPath {
+    pub(crate) start: Option<String>,
     /// The endpoint pin or port (the last point), else the endpoint name of the header.
-    end: Option<String>,
+    pub(crate) end: Option<String>,
     /// The delay (library unit) from the launch edge.
-    delay: f64,
-    slack: f64,
+    pub(crate) delay: f64,
+    pub(crate) slack: f64,
     /// A recovery or removal check (path group `asynchronous`).
-    asynchronous: bool,
+    pub(crate) asynchronous: bool,
 }
 
 /// The paths of a `report_checks -format full` output of `OpenSTA`, in order.
-fn sta_paths(block: &str) -> Vec<StaPath> {
+pub(crate) fn sta_paths(block: &str) -> Vec<StaPath> {
     let mut out = Vec::new();
     let (mut start, mut end, mut pin, mut arrival, mut launch) = (None, None, None, None, None);
     let mut asynchronous = false;

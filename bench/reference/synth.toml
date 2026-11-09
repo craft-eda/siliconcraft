@@ -502,3 +502,39 @@ parameters = ["WIDTH=8", "LOG_DEPTH=3"]
 top = "cdc_fifo_gray"
 target_ps = 2400
 reset = ["src_rst_ni=0", "dst_rst_ni=0"]
+
+# The designs of `cargo xtask bench synth-compare` (issue 1205): variants of the PULP corpus
+# (`bench/corpus/pulp.toml`), read with the file list, the Slang options of the package and those
+# of the variant (`pulp`). `top` and `target_ps` are those of the variant (`sky130_period_ps` of
+# `bench/corpus/pulp-periods.toml`); a test checks both. A design with memory macros lists the
+# modules the script keeps as black boxes (`blackbox`, the `macros` of the variant).
+[design."ibex.minimal"]
+library = "sky130_hd"
+pulp = "ibex.minimal"
+top = "ibex_minimal_synth"
+target_ps = 13000
+
+[design."cv32e40p.default"]
+library = "sky130_hd"
+pulp = "cv32e40p.default"
+top = "cv32e40p_core"
+target_ps = 14000
+
+[design."cvfpu.full"]
+library = "sky130_hd"
+pulp = "cvfpu.full"
+top = "cvfpu_full_synth"
+target_ps = 48000
+
+[design."ibex.full"]
+library = "sky130_hd"
+pulp = "ibex.full"
+top = "ibex_full_synth"
+target_ps = 20000
+
+[design."snitch_cluster.minimal"]
+library = "sky130_hd"
+pulp = "snitch_cluster.minimal"
+top = "snitch_cluster_wrapper"
+target_ps = 43000
+blackbox = ["tc_sram_blackbox$*"]

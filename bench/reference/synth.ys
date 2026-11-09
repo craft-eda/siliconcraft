@@ -18,6 +18,7 @@
 #    (`-D`), parameter overrides (`-G`) and further options of `read_slang`.
 read_liberty -overwrite -setattr liberty_cell -lib {lib}
 read_slang {sources} --top {top} {options}
+{blackbox_cmds}
 hierarchy -check -top {top}
 synth -flatten -booth -arith_tree -noabc -top {top}
 dfflibmap -liberty {lib} {dont_use_flags}

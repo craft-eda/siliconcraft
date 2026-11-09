@@ -370,6 +370,35 @@ pub enum Suite {
         #[arg(long)]
         record: bool,
     },
+    /// Our synthesis against the Yosys and ABC reference script (`bench/reference/synth.ys`) on
+    /// the designs of issue 1205 (`ibex.minimal`, `cv32e40p.default`, `cvfpu.full`, `ibex.full`,
+    /// `snitch_cluster.minimal`) on sky130 at the same clock period: Liberty area, cell count, wall
+    /// time and the critical path delay of both netlists from one timer (`OpenSTA`, no wires, one
+    /// constraint text with the driving cell and the load of the reference script), the ratios
+    /// ours over reference, and the verdict of the equivalence check of our netlist. Needs
+    /// `nix develop .#ref`.
+    SynthCompare {
+        /// A corpus variant of `bench/reference/synth.toml`; repeatable. Default: the five
+        /// designs of the issue.
+        #[arg(long = "design", value_name = "ID")]
+        designs: Vec<String>,
+        /// `run.threads` of our flow. Default: the physical cores of the host.
+        #[arg(long, value_name = "N")]
+        threads: Option<u32>,
+        /// Do not check our netlists against the RTL (the verdict column is then empty).
+        #[arg(long)]
+        no_equiv: bool,
+        /// `equiv.time_s` of each check, in seconds: the guard against hangs, not a budget.
+        #[arg(long, value_name = "SECONDS")]
+        equiv_time: Option<u64>,
+        /// CPU limit of one run of our flow, in seconds.
+        #[arg(long, value_name = "SECONDS", default_value_t = 20_000)]
+        cpu_limit: u64,
+        /// Write the record to `bench/results/synth-compare/` (a tree without changes and a HEAD
+        /// reachable from `origin/main`); else to `target/bench/synth-compare/`.
+        #[arg(long)]
+        record: bool,
+    },
     /// Our rule checker (`sc-drc`) against `OpenROAD`'s checker on the same routed DEF, both
     /// reading the same LEF files: matched, ours-only and theirs-only violations per rule
     /// kind, the time of both and our parallel efficiency with adaptive and uniform windows.
@@ -1078,6 +1107,27 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
                 },
             )
             .map(|_| ());
+        }
+        Suite::SynthCompare {
+            designs,
+            threads,
+            no_equiv,
+            equiv_time,
+            cpu_limit,
+            record,
+        } => {
+            return crate::synth_compare::run(
+                root,
+                &crate::synth_compare::Options {
+                    designs: designs.clone(),
+                    threads: threads
+                        .map_or_else(crate::pulp::elaborate::physical_cores, |t| t.max(1)),
+                    equiv: !*no_equiv,
+                    equiv_time: *equiv_time,
+                    cpu_limit_s: *cpu_limit,
+                    record: *record,
+                },
+            );
         }
         Suite::FlowCompare {
             variant,

@@ -1,0 +1,1067 @@
+//! `cargo xtask bench synth-compare`: our synthesis against the Yosys and ABC reference script
+//! (`bench/reference/synth.ys`) on the designs of issue 1205, at the same clock period.
+//!
+//! Ours is the corpus flow of `bench corpus synth` (full stage C, `--signoff` to keep the written
+//! netlist), the reference is the script filled from `bench/reference/synth.toml` (the same
+//! `read_slang` options as the package, `abc -D <period>`). Each netlist is then judged by the same
+//! measures: the Liberty area of its cells (`synth_area::design_totals`, every module instance
+//! counted) and, from one timer (`OpenSTA`, no wires) with one constraint text, the delay of the
+//! critical setup path. The constraint text is the corpus constraint file of the variant with the
+//! driving cell and the output load of the reference script (`library.sky130_hd.driving_cell` and
+//! `load_ff` of `bench/reference/synth.toml`), the clock periods at `timing::CLOCK_PERIOD` and the
+//! io delays 0, so the delay is the logic delay of the path (as the corpus timing columns).
+//!
+//! A design with memory macros keeps them as black boxes on both sides; the macros of the
+//! reference netlist are renamed to the view cell that our flow instantiates, so both netlists
+//! read the same Liberty file of the macro.
+//!
+//! The row of a design holds both sides, the ratios ours over reference, and the verdict of the
+//! equivalence check of our netlist (the corpus flow `--equiv`). A side that fails is a failed
+//! side with its reason, never a zero; the other side and the other designs go on. Needs
+//! `nix develop .#ref`. Not part of CI; the tests are.
+
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
+
+use crate::pulp::elaborate::{git, load_average, machine, read};
+use crate::pulp::kit::Kit;
+use crate::pulp::manifest::{MANIFEST, Manifest, Variant};
+use crate::pulp::pnr;
+use crate::pulp::results::{Machine, utc_stamp, write_new};
+use crate::pulp::synth::{self, EquivRow, Row as OursRow, STEPS, StageC};
+use crate::pulp::timing::{self, PathTiming, Reference, SdcUnits};
+use crate::ref_synth::{CONFIG, Config, SCRIPT};
+use crate::synth_area::{LibCells, design_totals, liberty_files_cells};
+
+/// The version of the record layout.
+pub(crate) const SCHEMA_VERSION: u32 = 1;
+/// The suite folder of the records under `bench/results/`.
+pub(crate) const SUITE: &str = "synth-compare";
+/// The target of the records (and the folder of the kit under the suite).
+pub(crate) const TARGET: &str = "synth-compare-sky130";
+const SCRATCH_DIR: &str = "target/bench/synth-compare";
+const RESULTS_DIR: &str = "bench/results/synth-compare";
+/// The corpus variants of issue 1205.
+pub(crate) const DESIGNS: [&str; 5] = [
+    "ibex.minimal",
+    "cv32e40p.default",
+    "cvfpu.full",
+    "ibex.full",
+    "snitch_cluster.minimal",
+];
+/// The output pin of the driving cell of the reference script (`buf_2`), for `set_driving_cell`.
+const DRIVING_PIN: &str = "X";
+
+/// What the delay of the critical path includes.
+const CONSTRAINTS: &str = "the corpus constraint file of the variant, clock periods 10 us, io delays 0, \
+set_driving_cell and set_load as in the constraint file of abc in the reference script \
+(library.sky130_hd.driving_cell and load_ff of bench/reference/synth.toml), no wires, \
+OpenSTA on both netlists; the critical path is the longest setup path by delay (launch edge to \
+endpoint) over the 20000 least-slack paths of each path group, so a half-cycle path of a clock \
+gate latch does not stand for the design";
+
+/// The differences of the two flows that the ratios do not show.
+const CAVEATS: &[&str] = &[
+    "Ours synthesises under the corpus constraint copy (reference inverter as driving cell, \
+     fanout-of-4 load) and the reference script under its own constraint file (driving cell and \
+     load of the library entry); both netlists are timed under the second, with io delays 0.",
+    "Ours includes the buffer trees of stage C (opt.buffer) and the copies of modules; the reference \
+     has no buffering. The area of both counts every module instance.",
+    "Wall time: ours is the sum of the synthesis steps at the thread count of the run (the \
+     equivalence check and the timing steps are not in it); the reference is the wall time of one \
+     Yosys process (single threaded apart from ABC).",
+];
+
+/// One side of a design.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Side {
+    /// Liberty area of the written netlist, um^2 (every module instance counted).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub area_um2: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cells: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flops: Option<u64>,
+    /// The delay (ns) of the setup path with the least slack, from the launch edge, `OpenSTA`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub critical_path_ns: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub startpoint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub endpoint: Option<String>,
+    /// Wall time of the synthesis, seconds (see the caveats).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wall_s: Option<f64>,
+    /// The warnings `OpenSTA` printed on the netlist.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub opensta_warnings: Vec<String>,
+    /// Why a number is missing: one entry per failed step.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub failed: Vec<String>,
+}
+
+/// Ours over the reference; absent when either number is.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Ratios {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub area: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub critical_path: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cells: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wall: Option<f64>,
+}
+
+/// One design.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Row {
+    /// `pulp/<variant>`.
+    pub design_id: String,
+    pub top: String,
+    /// The clock period both flows target, ps, and where it comes from.
+    pub period_ps: u64,
+    pub period_source: String,
+    pub ours: Side,
+    pub reference: Side,
+    pub ratios: Ratios,
+    /// The status of our corpus flow (`ok`, or the status of its first failed step) and that step.
+    pub ours_status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ours_failed_step: Option<String>,
+    /// The verdict of the equivalence check of our netlist; absent when it was not run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub equiv: Option<EquivRow>,
+    pub loadavg_start: String,
+    pub loadavg_end: String,
+}
+
+/// One run of the command.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Record {
+    pub schema_version: u32,
+    #[serde(rename = "sweep_id")]
+    pub id: String,
+    pub target_id: String,
+    pub kit: String,
+    /// The timer of the critical path, and what its constraints are.
+    pub timer: String,
+    pub constraints: String,
+    /// `run.threads` of our flow.
+    pub threads: u32,
+    pub siliconcraft_commit: String,
+    pub siliconcraft_dirty: bool,
+    pub flake_lock_sha256: String,
+    pub yosys: String,
+    pub opensta: String,
+    pub machine: Machine,
+    pub loadavg_start: String,
+    pub loadavg_end: String,
+    pub caveats: Vec<String>,
+    pub rows: Vec<Row>,
+}
+
+/// Reads and checks the text of a record file (`cargo xtask docs` reads every file of
+/// `bench/results/`). `rel` is its path under `bench/results/synth-compare/`.
+///
+/// # Errors
+/// A file that is not a record, has another schema version, or is not named
+/// `<target>/<stamp>-<target>.json`.
+pub(crate) fn validate(rel: &Path, text: &str) -> Result<Record> {
+    let r: Record = serde_json::from_str(text).context("not a synth-compare record")?;
+    if r.schema_version != SCHEMA_VERSION {
+        bail!(
+            "schema version {} is not {SCHEMA_VERSION}",
+            r.schema_version
+        );
+    }
+    let name = format!("{}/{}.json", r.target_id, r.id);
+    if rel.to_str() != Some(name.as_str()) {
+        bail!("the file is {}, its content names {name}", rel.display());
+    }
+    if !r.id.ends_with(&format!("-{}", r.target_id)) {
+        bail!("the sweep id `{}` does not end in -{}", r.id, r.target_id);
+    }
+    Ok(r)
+}
+
+/// Ours over the reference. `None` when the reference is not above 0 (no ratio of a zero).
+pub(crate) fn ratio(ours: Option<f64>, reference: Option<f64>) -> Option<f64> {
+    match (ours, reference) {
+        (Some(o), Some(r)) if r > 0.0 => Some(o / r),
+        _ => None,
+    }
+}
+
+fn ratios(ours: &Side, reference: &Side) -> Ratios {
+    #[allow(clippy::cast_precision_loss, reason = "cell counts are far below 2^52")]
+    let cells = |s: &Side| s.cells.map(|c| c as f64);
+    Ratios {
+        area: ratio(ours.area_um2, reference.area_um2),
+        critical_path: ratio(ours.critical_path_ns, reference.critical_path_ns),
+        cells: ratio(cells(ours), cells(reference)),
+        wall: ratio(ours.wall_s, reference.wall_s),
+    }
+}
+
+/// The wall time of the synthesis steps of a row of the corpus flow: the sum over the steps of
+/// the flow, without the equivalence check and the timing steps.
+pub(crate) fn synthesis_wall_s(row: &OursRow) -> f64 {
+    row.steps
+        .iter()
+        .filter(|s| STEPS.contains(&s.step.as_str()))
+        .map(|s| s.wall_s)
+        .sum()
+}
+
+/// The constraint text both timers read: the corpus constraint file of the variant with the
+/// driving cell and the load of the reference script.
+///
+/// `load_ff` is in fF, the load of `abc -constr`; the unit of the library is pF.
+///
+/// # Errors
+/// The errors of [`timing::timed_text`].
+pub(crate) fn eval_sdc(sdc: &str, driving_cell: &str, load_ff: f64, kit: Kit) -> Result<String> {
+    let reference = Reference {
+        driving_cell: driving_cell.to_owned(),
+        driving_pin: DRIVING_PIN.to_owned(),
+        input_pin: String::new(),
+        fanout: 0,
+        load: load_ff * 0.001 / kit.cap_unit_pf(),
+    };
+    let units = SdcUnits {
+        time_ns: kit.time_unit_ns(),
+        cap_pf: kit.cap_unit_pf(),
+        reference: Some(&reference),
+    };
+    timing::timed_text(sdc, timing::CLOCK_PERIOD, &units)
+}
+
+/// The netlist with every module type that starts like a black box pattern (`name$*`, a Yosys
+/// selection of the design entry) renamed to `view`. The type is written escaped by Yosys
+/// (`\name$...`).
+///
+/// # Errors
+/// A pattern that does not end in `*` or has another `*`, or a netlist with no such instance.
+pub(crate) fn rename_blackboxes(netlist: &str, patterns: &[String], view: &str) -> Result<String> {
+    let mut text = netlist.to_owned();
+    for p in patterns {
+        let prefix = match p.strip_suffix('*') {
+            Some(x) if !x.contains('*') => format!("\\{x}"),
+            _ => bail!("the black box pattern `{p}` is not `<name>*`"),
+        };
+        let mut out = String::with_capacity(text.len());
+        let mut rest = text.as_str();
+        let mut n = 0;
+        while let Some(i) = rest.find(&prefix) {
+            out.push_str(&rest[..i]);
+            let tail = &rest[i..];
+            let end = tail
+                .find(char::is_whitespace)
+                .unwrap_or(tail.len());
+            out.push_str(view);
+            rest = &tail[end..];
+            n += 1;
+        }
+        out.push_str(rest);
+        if n == 0 {
+            bail!("the netlist has no instance of the black box `{p}`");
+        }
+        text = out;
+    }
+    Ok(text)
+}
+
+/// The paths per path group that [`delay_script`] asks `OpenSTA` for. The order is by slack, so a
+/// half-cycle path (a clock gate latch) comes before the full-cycle paths that are longer in
+/// delay; the longest path is then taken over these paths, not as the one of least slack.
+const PATHS_PER_GROUP: u32 = 20_000;
+
+/// The script of `OpenSTA` for the longest setup path: the libraries, the netlist, the
+/// constraints and the setup paths of every group, one per endpoint, in the full format.
+pub(crate) fn delay_script(libs: &[PathBuf], netlist: &Path, top: &str, sdc: &Path) -> String {
+    use std::fmt::Write as _;
+    let mut s = String::new();
+    for l in libs {
+        let _ = writeln!(s, "read_liberty {}", l.display());
+    }
+    let _ = write!(
+        s,
+        "read_verilog {}\nlink_design {top}\nread_sdc {}\n\
+         puts \"SC_PATHS_BEGIN\"\n\
+         report_checks -path_delay max -group_path_count {PATHS_PER_GROUP} \
+         -unique_paths_to_endpoint -digits 6 -format full\n\
+         puts \"SC_PATHS_END\"\n",
+        netlist.display(),
+        sdc.display()
+    );
+    s
+}
+
+/// The longest setup path of the output of [`delay_script`], in ns (`unit_ns` is the time unit of
+/// the Liberty files): the delay from the launch edge to the endpoint, the most over the paths of
+/// the report, recovery and removal checks left out. The path is returned with whether the
+/// report was full (as many paths as asked in a group may mean more exist).
+///
+/// # Errors
+/// No path block, or no setup path in it.
+pub(crate) fn longest_setup_path(text: &str, unit_ns: f64) -> Result<(PathTiming, bool)> {
+    let block = text
+        .split("SC_PATHS_BEGIN")
+        .nth(1)
+        .and_then(|t| t.split("SC_PATHS_END").next())
+        .context("no path block in the OpenSTA output")?;
+    let paths = crate::pulp::timing::sta_paths(block);
+    let best = paths
+        .iter()
+        .filter(|p| !p.asynchronous)
+        .max_by(|a, b| a.delay.total_cmp(&b.delay))
+        .context("no setup path in the OpenSTA output")?;
+    let full = paths.len() >= PATHS_PER_GROUP as usize;
+    Ok((
+        PathTiming {
+            path_delay_ns: best.delay * unit_ns,
+            slack_ns: Some(best.slack * unit_ns),
+            startpoint: best.start.clone(),
+            endpoint: best.end.clone(),
+        },
+        full,
+    ))
+}
+
+/// The command line options.
+pub(crate) struct Options {
+    pub designs: Vec<String>,
+    pub threads: u32,
+    pub equiv: bool,
+    pub equiv_time: Option<u64>,
+    pub cpu_limit_s: u64,
+    pub record: bool,
+}
+
+/// The tools and data every design shares.
+struct Env<'a> {
+    root: &'a Path,
+    o: &'a Options,
+    cfg: Config,
+    manifest: Manifest,
+    sc: PathBuf,
+    yosys: PathBuf,
+    opensta: PathBuf,
+    hd: PathBuf,
+    kit_libertys: Vec<PathBuf>,
+    pkg: PathBuf,
+}
+
+/// A period in ps as ns.
+#[allow(clippy::cast_precision_loss, reason = "a period in ps is far below 2^52")]
+fn period_ns(ps: u64) -> f64 {
+    ps as f64 / 1000.0
+}
+
+/// Ratios of a design in one line.
+fn fmt_ratio(r: Option<f64>) -> String {
+    r.map_or("-".to_owned(), |x| format!("{x:.3}"))
+}
+
+/// The table printed after the run, and the lines of the failures.
+pub(crate) fn table(rows: &[Row]) -> String {
+    use std::fmt::Write as _;
+    let mut s = String::new();
+    let _ = writeln!(
+        s,
+        "design                  period  area ours   area ref   ratio | path ours  path ref   ratio | \
+         cells ours  cells ref   ratio | wall ours  wall ref   ratio | equiv"
+    );
+    let num = |x: Option<f64>, w: usize, d: usize| {
+        x.map_or_else(|| format!("{:>w$}", "-"), |v| format!("{v:>w$.d$}"))
+    };
+    #[allow(clippy::cast_precision_loss, reason = "cell counts are far below 2^52")]
+    let cnt = |c: Option<u64>| c.map(|c| c as f64);
+    for r in rows {
+        let equiv = match &r.equiv {
+            Some(e) => e.status.clone(),
+            None => "not checked".to_owned(),
+        };
+        let _ = writeln!(
+            s,
+            "{:<22} {:>6.1}  {} {} {:>7} | {} {} {:>7} | {} {} {:>7} | {} {} {:>7} | {}",
+            r.design_id.trim_start_matches("pulp/"),
+            period_ns(r.period_ps),
+            num(r.ours.area_um2, 10, 0),
+            num(r.reference.area_um2, 10, 0),
+            fmt_ratio(r.ratios.area),
+            num(r.ours.critical_path_ns, 9, 3),
+            num(r.reference.critical_path_ns, 9, 3),
+            fmt_ratio(r.ratios.critical_path),
+            num(cnt(r.ours.cells), 11, 0),
+            num(cnt(r.reference.cells), 10, 0),
+            fmt_ratio(r.ratios.cells),
+            num(r.ours.wall_s, 9, 1),
+            num(r.reference.wall_s, 9, 1),
+            fmt_ratio(r.ratios.wall),
+            equiv,
+        );
+    }
+    for r in rows {
+        for (who, side) in [("ours", &r.ours), ("reference", &r.reference)] {
+            for f in &side.failed {
+                let _ = writeln!(s, "FAILED {} {who}: {f}", r.design_id);
+            }
+        }
+    }
+    s
+}
+
+/// `OpenSTA` on `script`: the text of both streams, kept in `log`. A failed run is an error; the
+/// warnings are returned, not refused.
+fn run_sta(bin: &Path, script: &Path, log: &Path) -> Result<(String, Vec<String>)> {
+    let out = std::process::Command::new(bin)
+        .args(["-no_init", "-no_splash", "-exit"])
+        .arg(script)
+        .output()
+        .with_context(|| format!("cannot run {}", bin.display()))?;
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    std::fs::write(log, &text)?;
+    if !out.status.success() {
+        bail!("OpenSTA exited with {}: see {}", out.status, log.display());
+    }
+    let warnings = crate::pulp::timing::sta_warnings(&text);
+    Ok((text, warnings))
+}
+
+/// The area, the cell counts and the critical path of `netlist` into `side`, each step recorded
+/// as failed with its reason when it does not work.
+fn measure_netlist(
+    env: &Env,
+    side: &mut Side,
+    netlist: &Path,
+    top: &str,
+    libertys: &[PathBuf],
+    areas: &LibCells,
+    sdc: &Path,
+    dir: &Path,
+) {
+    let totals = read(netlist).and_then(|t| design_totals(&t, areas));
+    match totals {
+        Ok(t) => {
+            side.area_um2 = Some(t.area);
+            side.cells = Some(t.cells);
+            side.flops = Some(t.flops);
+        }
+        Err(e) => side.failed.push(format!("area: {e:#}")),
+    }
+    let script = dir.join("sta.tcl");
+    let timed = (|| -> Result<(PathTiming, Vec<String>)> {
+        std::fs::write(
+            &script,
+            delay_script(libertys, netlist, top, sdc),
+        )?;
+        let (text, mut warnings) = run_sta(&env.opensta, &script, &dir.join("sta.log"))?;
+        let (p, full) = longest_setup_path(&text, 1.0)?;
+        if full {
+            warnings.push(format!(
+                "note: the report holds {PATHS_PER_GROUP} paths or more; the longest is of the \
+                 {PATHS_PER_GROUP} least-slack paths of each group"
+            ));
+        }
+        Ok((p, warnings))
+    })();
+    match timed {
+        Ok((p, warnings)) => {
+            side.critical_path_ns = Some(p.path_delay_ns);
+            side.startpoint = p.startpoint;
+            side.endpoint = p.endpoint;
+            side.opensta_warnings = warnings;
+        }
+        Err(e) => side.failed.push(format!("timing: {e:#}")),
+    }
+}
+
+/// Our side: the corpus flow, then the area and the timing of the netlist it kept.
+fn ours_side(env: &Env, v: &Variant, period_ps: u64) -> Result<(Side, OursRow, PathBuf)> {
+    let o = &synth::Options {
+        variants: vec![v.id.clone()],
+        max_cells: crate::pulp::manifest::parse_cells("5M")?,
+        max_size: "5M".to_owned(),
+        cpu_limit_s: env.o.cpu_limit_s,
+        mem_cap_mib: None,
+        jobs: 1,
+        dry: true,
+        record: false,
+        to: None,
+        profile: None,
+        equiv: if env.o.equiv {
+            Some(synth::EquivRun {
+                time_s: env.o.equiv_time,
+                engine: "induct".to_owned(),
+                table: synth::equiv_table(&read(&env.root.join(synth::EQUIV_TABLE))?)?,
+            })
+        } else {
+            None
+        },
+        kit: Kit::Sky130,
+        stage_c: StageC::Full,
+        threads: env.o.threads,
+        extra_sets: Vec::new(),
+        period_ps: None,
+        signoff: true,
+    };
+    let logs = synth::run(env.root, o)?;
+    let rows = read(&logs.join("rows.jsonl"))?;
+    let line = rows
+        .lines()
+        .next()
+        .context("the corpus flow wrote no row")?;
+    let row: OursRow = serde_json::from_str(line).context("the row of the corpus flow")?;
+    let _ = period_ps;
+    let netlist = logs.join(&v.id).join(synth::SIGNOFF_DIR).join("netlist.v");
+    let mut side = Side {
+        wall_s: Some(synthesis_wall_s(&row)),
+        ..Side::default()
+    };
+    if !netlist.is_file() {
+        side.failed.push(format!(
+            "our flow kept no netlist: status {}, step {:?}, {}",
+            row.status.as_str(),
+            row.failed_step,
+            row.first_error.as_deref().unwrap_or("")
+        ));
+    }
+    Ok((side, row, netlist))
+}
+
+/// The reference side: the script of Yosys, with the macros renamed to their view.
+fn reference_side(
+    env: &Env,
+    v: &Variant,
+    dir: &Path,
+    view: Option<&str>,
+) -> Result<(Side, PathBuf)> {
+    std::fs::create_dir_all(dir)?;
+    let raw = dir.join("netlist-yosys.v");
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "a recorded run time, not a result"
+    )]
+    let start = std::time::Instant::now();
+    crate::ref_synth::run_script(
+        env.root, &env.yosys, &env.cfg, &v.id, SCRIPT, &env.hd, dir, &raw,
+    )?;
+    let wall = start.elapsed().as_secs_f64();
+    let design = &env.cfg.design[&v.id];
+    let netlist = dir.join("netlist.v");
+    let mut text = read(&raw)?;
+    if !design.blackbox.is_empty() {
+        let view = view.with_context(|| format!("{}: black boxes but no macro view", v.id))?;
+        text = rename_blackboxes(&text, &design.blackbox, view)?;
+    }
+    std::fs::write(&netlist, text)?;
+    Ok((
+        Side {
+            wall_s: Some(wall),
+            ..Side::default()
+        },
+        netlist,
+    ))
+}
+
+/// One design.
+fn design_row(env: &Env, id: &str) -> Result<Row> {
+    let v = env
+        .manifest
+        .variant
+        .iter()
+        .find(|v| v.id == id)
+        .with_context(|| format!("{MANIFEST}: no variant `{id}`"))?;
+    let period = v
+        .period_ps(Kit::Sky130, None)?
+        .with_context(|| format!("{id}: no sky130 period"))?;
+    let design = env
+        .cfg
+        .design
+        .get(id)
+        .with_context(|| format!("{CONFIG}: no design `{id}`"))?;
+    if design.target_ps != period.ps || design.top != v.top {
+        bail!(
+            "{CONFIG}: design `{id}` has top {} and target_ps {}, the corpus variant {} and {}",
+            design.top,
+            design.target_ps,
+            v.top,
+            period.ps
+        );
+    }
+    let lib = &env.cfg.library[&design.library];
+    let loadavg_start = load_average();
+    let dir = env.root.join("out/synth-compare").join(id);
+    if dir.exists() {
+        std::fs::remove_dir_all(&dir)?;
+    }
+    std::fs::create_dir_all(&dir)?;
+    // The libraries both netlists read: the kit and the views of the memory macros.
+    let mut libertys = env.kit_libertys.clone();
+    let mut view = None;
+    let data = crate::pulp::macros::MacroData::builtin()?;
+    if data.has_views(id) {
+        let views = data.views(id, Kit::Sky130, &env.sc, &dir.join("views"))?;
+        let names: Vec<&String> = views.files.keys().collect();
+        if let [n] = names.as_slice() {
+            view = Some((*n).clone());
+        }
+        libertys.extend(views.files.values().map(|f| f.1.clone()));
+    }
+    let areas = liberty_files_cells(&libertys)?;
+    let pkg_sdc = v.package_dir(&env.pkg)?.join("asap7/default.sdc");
+    let sdc_text = eval_sdc(&read(&pkg_sdc)?, &lib.driving_cell, lib.load_ff, Kit::Sky130)?;
+    let sdc = dir.join("eval.sdc");
+    std::fs::write(&sdc, sdc_text)?;
+
+    // Ours.
+    println!("{id}: our flow");
+    let (mut ours, ours_row, ours_netlist) = match ours_side(env, v, period.ps) {
+        Ok(x) => x,
+        Err(e) => {
+            let mut side = Side::default();
+            side.failed.push(format!("flow: {e:#}"));
+            (side, empty_row(id), PathBuf::new())
+        }
+    };
+    if ours_netlist.is_file() {
+        let d = dir.join("ours");
+        std::fs::create_dir_all(&d)?;
+        measure_netlist(env, &mut ours, &ours_netlist, &v.top, &libertys, &areas, &sdc, &d);
+    }
+
+    // The reference.
+    println!("{id}: Yosys and ABC reference");
+    let rdir = dir.join("reference");
+    let mut reference = Side::default();
+    match reference_side(env, v, &rdir, view.as_deref()) {
+        Ok((side, netlist)) => {
+            reference = side;
+            measure_netlist(
+                env, &mut reference, &netlist, &v.top, &libertys, &areas, &sdc, &rdir,
+            );
+        }
+        Err(e) => reference.failed.push(format!("synthesis: {e:#}")),
+    }
+    let r = ratios(&ours, &reference);
+    Ok(Row {
+        design_id: format!("pulp/{id}"),
+        top: v.top.clone(),
+        period_ps: period.ps,
+        period_source: period.source,
+        ours,
+        reference,
+        ratios: r,
+        ours_status: ours_row.status.as_str().to_owned(),
+        ours_failed_step: ours_row.failed_step.clone(),
+        equiv: ours_row.equiv.clone(),
+        loadavg_start,
+        loadavg_end: load_average(),
+    })
+}
+
+/// A row for a flow that did not start.
+fn empty_row(id: &str) -> OursRow {
+    OursRow {
+        design_id: format!("pulp/{id}"),
+        cells_estimate: 0,
+        status: crate::pulp::results::Status::Error,
+        failed_step: Some("setup".to_owned()),
+        first_error: None,
+        error_code: None,
+        cells: None,
+        flops: None,
+        latches: None,
+        clock_gates: None,
+        area_um2: None,
+        steps: Vec::new(),
+        wall_s: 0.0,
+        cpu_s: 0.0,
+        max_rss_mib: 0,
+        sampled_peak_mib: 0,
+        loadavg_start: String::new(),
+        loadavg_end: String::new(),
+        log_dir: String::new(),
+        equiv: None,
+        timing: None,
+        stage_c: None,
+        clock_period_ps: None,
+        period_source: None,
+    }
+}
+
+/// `cargo xtask bench synth-compare`.
+///
+/// # Errors
+/// A missing tool or input, or (after the table and the record are written) a side that failed.
+#[allow(
+    clippy::disallowed_methods,
+    reason = "the stamp of the record names when it ran; no result reads it"
+)]
+pub(crate) fn run(root: &Path, o: &Options) -> Result<()> {
+    if o.record {
+        crate::benchmarks::require_recordable(root)?;
+    }
+    let designs: Vec<String> = if o.designs.is_empty() {
+        DESIGNS.iter().map(|s| (*s).to_owned()).collect()
+    } else {
+        o.designs.clone()
+    };
+    let cfg: Config = toml::from_str(&read(&root.join(CONFIG))?)
+        .with_context(|| format!("bad {CONFIG}"))?;
+    let manifest = Manifest::parse(&read(&root.join(MANIFEST))?)?;
+    let sc = crate::ref_designs::sc_binary(root)?;
+    let kit = crate::pulp::kit::prepare(root, Kit::Sky130, &sc)?;
+    let yosys = crate::reference::binary("Yosys", "SC_YOSYS", "bin/yosys")?;
+    let opensta = crate::reference::binary("OpenSTA", "SC_OPENSTA", "bin/sta")?;
+    let hd = crate::ref_synth::env_dir("SC_SKY130_HD")?;
+    let env = Env {
+        root,
+        o,
+        cfg,
+        manifest,
+        sc,
+        yosys: yosys.clone(),
+        opensta: opensta.clone(),
+        hd,
+        kit_libertys: kit.libertys.clone(),
+        pkg: crate::pulp::package()?,
+    };
+    let loadavg_start = load_average();
+    let mut rows = Vec::new();
+    let mut failures = Vec::new();
+    for id in &designs {
+        match design_row(&env, id) {
+            Ok(r) => rows.push(r),
+            Err(e) => failures.push(format!("{id}: {e:#}")),
+        }
+    }
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let (commit, dirty) = pnr::source_state(|args| git(root, args));
+    let record = Record {
+        schema_version: SCHEMA_VERSION,
+        id: format!("{}-{TARGET}", utc_stamp(secs)),
+        target_id: TARGET.to_owned(),
+        kit: "sky130".to_owned(),
+        timer: "OpenSTA".to_owned(),
+        constraints: CONSTRAINTS.to_owned(),
+        threads: o.threads,
+        siliconcraft_commit: commit,
+        siliconcraft_dirty: dirty,
+        flake_lock_sha256: crate::place_eval::sha256_hex(
+            &std::fs::read(root.join("flake.lock")).unwrap_or_default(),
+        ),
+        yosys: yosys.display().to_string(),
+        opensta: opensta.display().to_string(),
+        machine: machine(),
+        loadavg_start,
+        loadavg_end: load_average(),
+        caveats: CAVEATS.iter().map(|s| (*s).to_owned()).collect(),
+        rows,
+    };
+    print!("\n{}", table(&record.rows));
+    let text = format!("{}\n", serde_json::to_string_pretty(&record)?);
+    let dir = root.join(if o.record { RESULTS_DIR } else { SCRATCH_DIR });
+    let path = write_new(&dir, TARGET, &record.id, &text)?;
+    println!("wrote {}", path.strip_prefix(root).unwrap_or(&path).display());
+    let side_failures: Vec<String> = record
+        .rows
+        .iter()
+        .flat_map(|r| {
+            [("ours", &r.ours), ("reference", &r.reference)]
+                .into_iter()
+                .flat_map(move |(who, s)| {
+                    s.failed
+                        .iter()
+                        .map(move |f| format!("{} {who}: {f}", r.design_id))
+                })
+        })
+        .collect();
+    failures.extend(side_failures);
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        bail!("{}", failures.join("\n"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn side(area: f64, path: f64, cells: u64, wall: f64) -> Side {
+        Side {
+            area_um2: Some(area),
+            cells: Some(cells),
+            critical_path_ns: Some(path),
+            wall_s: Some(wall),
+            ..Side::default()
+        }
+    }
+
+    fn row() -> Row {
+        let (ours, reference) = (side(90.0, 8.0, 100, 10.0), side(100.0, 10.0, 200, 5.0));
+        Row {
+            design_id: "pulp/x.y".into(),
+            top: "x".into(),
+            period_ps: 13000,
+            period_source: "s".into(),
+            ratios: ratios(&ours, &reference),
+            ours,
+            reference,
+            ours_status: "ok".into(),
+            ours_failed_step: None,
+            equiv: None,
+            loadavg_start: "1 1 1".into(),
+            loadavg_end: "1 1 1".into(),
+        }
+    }
+
+    #[test]
+    fn a_ratio_is_ours_over_the_reference_and_absent_without_either() {
+        assert_eq!(ratio(Some(9.0), Some(10.0)), Some(0.9));
+        assert_eq!(ratio(None, Some(10.0)), None);
+        assert_eq!(ratio(Some(1.0), None), None);
+        // A reference of zero has no ratio, and is not an infinity.
+        assert_eq!(ratio(Some(1.0), Some(0.0)), None);
+        let r = row().ratios;
+        assert_eq!(r.area, Some(0.9));
+        assert_eq!(r.critical_path, Some(0.8));
+        assert_eq!(r.cells, Some(0.5));
+        assert_eq!(r.wall, Some(2.0));
+        let mut failed = row();
+        failed.reference.critical_path_ns = None;
+        assert_eq!(
+            ratios(&failed.ours, &failed.reference).critical_path,
+            None
+        );
+    }
+
+    #[test]
+    fn the_wall_time_of_ours_is_the_synthesis_steps_only() {
+        let step = |name: &str, wall_s: f64| synth::StepRow {
+            step: name.to_owned(),
+            status: crate::pulp::results::Status::Ok,
+            wall_s,
+            cpu_s: 0.0,
+            max_rss_mib: 0,
+            sampled_peak_mib: 0,
+            exit_code: Some(0),
+            signal: None,
+            first_error: None,
+            loadavg: None,
+        };
+        let mut r = empty_row("x.y");
+        r.steps = vec![
+            step("elaborate", 1.0),
+            step("map", 2.0),
+            step("buffer", 4.0),
+            step("equiv", 100.0),
+            step("timing_correlate", 50.0),
+        ];
+        assert!((synthesis_wall_s(&r) - 7.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn the_evaluation_constraints_have_the_driver_and_load_of_the_reference_script() {
+        let sdc = "set clk_period 1000\ncreate_clock -name clk -period $clk_period [get_ports clk_i]\n\
+                   set_input_delay 100 -clock clk [get_ports a]\n\
+                   set_driving_cell -lib_cell INVx1_ASAP7_75t_R -pin Y [get_ports a]\n\
+                   set_load 1.0 [all_outputs]\n";
+        let t = eval_sdc(sdc, "sky130_fd_sc_hd__buf_2", 10.0, Kit::Sky130).unwrap();
+        assert!(
+            t.contains("-lib_cell sky130_fd_sc_hd__buf_2 -pin X"),
+            "{t}"
+        );
+        // 10 fF in the pF of the library.
+        assert!(t.contains("set_load 0.01 [all_outputs]"), "{t}");
+        // Clock 10 us (the unit of the library is ns), io delay 0.
+        assert!(t.contains("set clk_period 10000\n"), "{t}");
+        assert!(t.contains("set_input_delay 0 "), "{t}");
+        assert!(!t.contains("INVx1"), "{t}");
+    }
+
+    #[test]
+    fn the_longest_path_is_by_delay_not_by_slack() {
+        // A half-cycle path (a clock gate latch launched at the falling edge, 5000 ns) has the
+        // least slack and a short delay; the longer full-cycle path is the critical one.
+        let out = "SC_PATHS_BEGIN\n\
+Startpoint: g (negative level-sensitive latch clocked by clk)\n\
+Endpoint: c (rising clock gating-check end-point clocked by clk)\n\
+Path Group: gated clock\n\
+   5000.000000 5000.000000 clock clk (fall edge)\n\
+   5000.360352 5000.360352   data arrival time\n\
+   4999.639648   slack (MET)\n\
+\n\
+Startpoint: a (rising edge-triggered flip-flop clocked by clk)\n\
+Endpoint: b (rising edge-triggered flip-flop clocked by clk)\n\
+Path Group: clk\n\
+      0.000000 0.000000 clock clk (rise edge)\n\
+     12.500000 12.500000   data arrival time\n\
+   9987.000000   slack (MET)\n\
+SC_PATHS_END\n";
+        let (p, full) = longest_setup_path(out, 1.0).unwrap();
+        assert!((p.path_delay_ns - 12.5).abs() < 1e-9, "{p:?}");
+        assert_eq!(p.startpoint.as_deref(), Some("a"));
+        assert!(!full);
+        let e = longest_setup_path("nothing", 1.0).unwrap_err();
+        assert!(e.to_string().contains("no path block"), "{e}");
+        let s = delay_script(
+            &[PathBuf::from("a.lib"), PathBuf::from("b.lib")],
+            Path::new("n.v"),
+            "top",
+            Path::new("c.sdc"),
+        );
+        assert!(s.contains("read_liberty b.lib\nread_verilog n.v\nlink_design top\nread_sdc c.sdc"), "{s}");
+        assert!(s.contains("-unique_paths_to_endpoint"), "{s}");
+    }
+
+    #[test]
+    fn black_box_instances_are_renamed_to_the_view() {
+        let nl = "module top (a);\n  \\tc_sram_blackbox$p1  \\u0.m (.a(a));\n  \\tc_sram_blackbox$p2 \\u1.m (.a(a));\n  \\other  x (.a(a));\nendmodule\n";
+        let out = rename_blackboxes(nl, &["tc_sram_blackbox$*".to_owned()], "snitch_sram").unwrap();
+        assert_eq!(out.matches("snitch_sram ").count(), 2, "{out}");
+        assert!(!out.contains("tc_sram_blackbox"), "{out}");
+        assert!(out.contains("\\other  x"), "{out}");
+        let e = rename_blackboxes(nl, &["nothing$*".to_owned()], "v").unwrap_err();
+        assert!(e.to_string().contains("no instance"), "{e}");
+        let e = rename_blackboxes(nl, &["a*b".to_owned()], "v").unwrap_err();
+        assert!(e.to_string().contains("not `<name>*`"), "{e}");
+    }
+
+    #[test]
+    fn the_table_shows_both_sides_the_ratios_the_verdict_and_the_failures() {
+        let mut r = row();
+        r.reference.failed.push("timing: boom".to_owned());
+        r.reference.critical_path_ns = None;
+        r.ratios = ratios(&r.ours, &r.reference);
+        let t = table(&[r]);
+        assert!(t.contains("x.y"), "{t}");
+        assert!(t.contains("0.900"), "{t}");
+        assert!(t.contains("not checked"), "{t}");
+        assert!(t.contains("FAILED pulp/x.y reference: timing: boom"), "{t}");
+    }
+
+    #[test]
+    fn a_record_round_trips_and_its_name_is_checked() {
+        let rec = Record {
+            schema_version: SCHEMA_VERSION,
+            id: format!("20261109T000000Z-{TARGET}"),
+            target_id: TARGET.to_owned(),
+            kit: "sky130".into(),
+            timer: "OpenSTA".into(),
+            constraints: CONSTRAINTS.into(),
+            threads: 8,
+            siliconcraft_commit: "c".into(),
+            siliconcraft_dirty: false,
+            flake_lock_sha256: "f".into(),
+            yosys: "y".into(),
+            opensta: "s".into(),
+            machine: machine(),
+            loadavg_start: "1 1 1".into(),
+            loadavg_end: "1 1 1".into(),
+            caveats: vec!["c".into()],
+            rows: vec![row()],
+        };
+        let text = serde_json::to_string_pretty(&rec).unwrap();
+        let name = PathBuf::from(format!("{TARGET}/{}.json", rec.id));
+        assert_eq!(validate(&name, &text).unwrap(), rec);
+        let e = validate(Path::new("other/x.json"), &text).unwrap_err();
+        assert!(e.to_string().contains("its content names"), "{e}");
+        let bad = text.replace("\"schema_version\": 1", "\"schema_version\": 2");
+        let e = validate(&name, &bad).unwrap_err();
+        assert!(e.to_string().contains("schema version 2"), "{e}");
+        let e = validate(&name, "{}").unwrap_err();
+        assert!(e.to_string().contains("not a synth-compare record"), "{e}");
+    }
+
+    /// The design entries of `bench/reference/synth.toml` are the corpus variants: the top and the
+    /// period of the variant, and a black box list exactly when the variant has macros.
+    #[test]
+    fn the_design_entries_are_the_corpus_variants_with_their_periods() {
+        let root = crate::xtask_dir().join("..");
+        let cfg: Config =
+            toml::from_str(&std::fs::read_to_string(root.join(CONFIG)).unwrap()).unwrap();
+        let m = Manifest::parse(&std::fs::read_to_string(root.join(MANIFEST)).unwrap()).unwrap();
+        for id in DESIGNS {
+            let d = cfg.design.get(id).unwrap_or_else(|| panic!("no design {id}"));
+            let v = m.variant.iter().find(|v| v.id == id).unwrap();
+            assert_eq!(d.pulp.as_deref(), Some(id), "{id}");
+            assert_eq!(d.top, v.top, "{id}");
+            assert_eq!(Some(d.target_ps), v.sky130_period_ps, "{id}");
+            assert_eq!(d.library, "sky130_hd", "{id}");
+            let macros: Vec<String> = v.macros.clone();
+            assert_eq!(d.blackbox, macros, "{id}");
+        }
+    }
+
+    /// The reference script reads a corpus variant as the package does: the file list, the
+    /// options of the package and of the variant.
+    #[test]
+    fn the_reference_reads_a_variant_with_the_options_of_the_package_and_the_variant() {
+        let root = crate::xtask_dir().join("..");
+        let cfg: Config =
+            toml::from_str(&std::fs::read_to_string(root.join(CONFIG)).unwrap()).unwrap();
+        let d = &cfg.design["cvfpu.full"];
+        let i = crate::ref_synth::inputs(&root, d, &crate::ref_synth::env_dir, &root).unwrap();
+        assert!(i.sources.len() > 10, "{}", i.sources.len());
+        assert!(i.options.iter().any(|o| o == "--compat-mode"), "{:?}", i.options);
+        assert!(
+            i.options.iter().any(|o| o == "--ignore-assertions"),
+            "{:?}",
+            i.options
+        );
+        assert!(i.options.iter().any(|o| o.starts_with("-I ")), "{:?}", i.options);
+        // The script of the macro design keeps the macros as black boxes after the read.
+        let s = &cfg.design["snitch_cluster.minimal"];
+        let lib = &cfg.library[&s.library];
+        let text = crate::ref_synth::fill(
+            &std::fs::read_to_string(root.join(SCRIPT)).unwrap(),
+            s,
+            lib,
+            &crate::ref_synth::Paths {
+                sources: &[],
+                options: &[],
+                lib: Path::new("l.lib"),
+                constr_file: Path::new("c.txt"),
+                out: Path::new("o.v"),
+                golden_map: Path::new("g.v"),
+            },
+        )
+        .unwrap();
+        let read = text.find("read_slang").unwrap();
+        let bb = text.find("blackbox N:tc_sram_blackbox$*").unwrap();
+        let hier = text.find("hierarchy -check").unwrap();
+        assert!(read < bb && bb < hier, "{text}");
+        // A design without macros has no such line.
+        let plain = crate::ref_synth::fill(
+            &std::fs::read_to_string(root.join(SCRIPT)).unwrap(),
+            d,
+            lib,
+            &crate::ref_synth::Paths {
+                sources: &[],
+                options: &[],
+                lib: Path::new("l.lib"),
+                constr_file: Path::new("c.txt"),
+                out: Path::new("o.v"),
+                golden_map: Path::new("g.v"),
+            },
+        )
+        .unwrap();
+        assert!(!plain.contains("blackbox"), "{plain}");
+    }
+}

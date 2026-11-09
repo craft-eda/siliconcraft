@@ -159,6 +159,16 @@ pub struct Design {
     pub root: Option<String>,
     #[serde(default)]
     pub manifest: Option<ManifestRef>,
+    /// A variant of the PULP corpus (`bench/corpus/pulp.toml`, the package `SC_PULP_BENCH`): its
+    /// file list, include directories, defines and the Slang options of the package and of the
+    /// variant are the sources and options of the design. `top` and `target_ps` stay here (a test
+    /// checks them against the variant).
+    #[serde(default)]
+    pub pulp: Option<String>,
+    /// The modules the script keeps as black boxes (memory macros), as Yosys selection names
+    /// (`blackbox N:<pattern>`), the `macros` of the corpus variant.
+    #[serde(default)]
+    pub blackbox: Vec<String>,
     #[serde(default)]
     pub sources: Vec<String>,
     #[serde(default)]
@@ -242,6 +252,9 @@ pub fn inputs(
     env: &dyn Fn(&str) -> Result<PathBuf>,
     scratch: &Path,
 ) -> Result<Inputs> {
+    if let Some(id) = &design.pulp {
+        return pulp_inputs(root, id);
+    }
     let bench = root.join("bench/frontend");
     let (base, entries, include_dirs, defines, parameters, single_unit) = match &design.manifest {
         Some(r) => {
@@ -324,6 +337,48 @@ pub fn inputs(
     Ok(Inputs { sources, options })
 }
 
+/// The sources and options of the PULP corpus variant `id`: the files of its list (a source the
+/// corpus reads from a copy, `bench/corpus/pulp-replace.toml`, is the copy), then the options that
+/// the package passes to `read_slang` for every variant (`slang_args::PACKAGE_ARGS`), those of the
+/// variant, and `-I` and `-D` of the list.
+fn pulp_inputs(root: &Path, id: &str) -> Result<Inputs> {
+    use crate::pulp::{filelist, manifest, slang_args};
+    let pkg = crate::pulp::package()?;
+    let text = std::fs::read_to_string(root.join(manifest::MANIFEST))
+        .with_context(|| format!("cannot read {}", manifest::MANIFEST))?;
+    let m = manifest::Manifest::parse(&text)?;
+    let v = m
+        .variant
+        .iter()
+        .find(|v| v.id == id)
+        .with_context(|| format!("{}: no variant `{id}`", manifest::MANIFEST))?;
+    let dir = v.package_dir(&pkg)?;
+    let file = dir.join("filelist.f");
+    let mut list = filelist::parse(
+        &std::fs::read_to_string(&file)
+            .with_context(|| format!("cannot read {}", file.display()))?,
+        &dir,
+    )?;
+    filelist::replace_sources(
+        &mut list,
+        &filelist::replacements()?,
+        &pkg,
+        &root.join(filelist::CORPUS_DIR),
+        &v.id,
+    )?;
+    let mut options: Vec<String> = slang_args::PACKAGE_ARGS
+        .iter()
+        .map(|a| (*a).to_owned())
+        .chain(v.slang_args.iter().cloned())
+        .collect();
+    options.extend(list.include_dirs.iter().map(|d| format!("-I {}", d.display())));
+    options.extend(list.defines.iter().map(|d| format!("-D {d}")));
+    Ok(Inputs {
+        sources: list.sources,
+        options,
+    })
+}
+
 /// The script with every `{field}` replaced. A field left over is an error.
 pub fn fill(template: &str, design: &Design, lib: &Library, paths: &Paths) -> Result<String> {
     let join = |v: &[String]| v.join(" ");
@@ -351,6 +406,15 @@ pub fn fill(template: &str, design: &Design, lib: &Library, paths: &Paths) -> Re
         ("tielo_pin", lib.tielo.pin.clone()),
         ("out", paths.out.display().to_string()),
         ("golden_map", paths.golden_map.display().to_string()),
+        (
+            "blackbox_cmds",
+            design
+                .blackbox
+                .iter()
+                .map(|b| format!("blackbox N:{b}"))
+                .collect::<Vec<_>>()
+                .join("\n"),
+        ),
     ];
     // Comment lines document the script and may name fields; only commands are filled.
     let mut text = String::new();
