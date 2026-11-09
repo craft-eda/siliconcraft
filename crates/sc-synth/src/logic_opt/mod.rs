@@ -500,8 +500,7 @@ fn run_round(
         let _s = tracing::info_span!("splice_index").entered();
         let mut idx = UseIndex::default();
         for w in accepted.chunks(window) {
-            let nodes =
-                try_map(w, |_, &i| {
+            let nodes = try_map(w, |_, &i| {
                 Ok(accepted_job(cache, &list[i].1, &results[i])
                     .map_or_else(Vec::new, |(job, _)| tracked_nodes(shared, &job)))
             })
@@ -591,13 +590,16 @@ fn run_round(
             let w = &accepted[next_acc..(next_acc + window).min(accepted.len())];
             let _s = tracing::info_span!("splice_prepare", job_count = w.len()).entered();
             let got = try_map(w, |_, &i| {
-                Ok(accepted_job(cache, &list[i].1, &results[i])
-                    .and_then(|(job, d)| match &d.verdict {
-                        Verdict::Accepted { answer, .. } => {
-                            prepare_splice(shared, &job, answer, &FlatScopes)
+                Ok(
+                    accepted_job(cache, &list[i].1, &results[i]).and_then(|(job, d)| {
+                        match &d.verdict {
+                            Verdict::Accepted { answer, .. } => {
+                                prepare_splice(shared, &job, answer, &FlatScopes)
+                            }
+                            _ => None,
                         }
-                        _ => None,
-                    }))
+                    }),
+                )
             })
             .map_err(|d| vec![d])?;
             next_acc += w.len();
@@ -691,11 +693,7 @@ pub fn selfcheck_seed(run_seed: u64, key: Key) -> u64 {
 
 /// The window in the order of its canonical form, and its verdict, when the verdict is an
 /// accepted answer.
-fn accepted_job(
-    cache: &ResultCache,
-    spec: &JobSpec,
-    o: &Outcome1,
-) -> Option<(JobSpec, Arc<Done>)> {
+fn accepted_job(cache: &ResultCache, spec: &JobSpec, o: &Outcome1) -> Option<(JobSpec, Arc<Done>)> {
     let done = verdict_of(cache, o)?;
     matches!(done.verdict, Verdict::Accepted { .. }).then(|| (canon_job(spec, o), done))
 }
@@ -706,7 +704,11 @@ fn canon_job(spec: &JobSpec, o: &Outcome1) -> JobSpec {
         module: spec.module,
         region: spec.region,
         inputs: o.in_perm.iter().map(|&k| spec.inputs[k as usize]).collect(),
-        outputs: o.out_perm.iter().map(|&k| spec.outputs[k as usize]).collect(),
+        outputs: o
+            .out_perm
+            .iter()
+            .map(|&k| spec.outputs[k as usize])
+            .collect(),
     }
 }
 
