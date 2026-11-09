@@ -491,3 +491,24 @@ fn from_layers_refuses_a_layer_of_the_wrong_size() {
     assert_eq!(e.code().as_str(), "GRD0007");
     assert_eq!(e.message, "a layer has 5 values for a grid of 6 tiles");
 }
+
+#[test]
+fn an_edge_holds_the_smaller_free_tracks_of_its_two_tiles() {
+    // Layer 0 runs along x: the edge of tile i is the one from tile i - 1; a row has no
+    // edge before its first tile. Layer 1 runs along y: the edge of tile (i, j) comes from
+    // tile (i, j - 1).
+    let mut c = open_layers();
+    c.derate(0, &[RATIO_ONE, RATIO_ONE / 2, RATIO_ONE, RATIO_ONE, RATIO_ONE, RATIO_ONE / 4]);
+    let e = c.edges();
+    // Tiles per row: 3. Row 0: 2, 1, 2 tracks; row 1: 2, 2, 0.5.
+    assert_eq!(
+        e.layers()[0].tracks,
+        [0, TRACK, TRACK, 0, 2 * TRACK, TRACK / 2]
+    );
+    // One vertical track per tile: the first row has no edge, the second has one track.
+    assert_eq!(e.layers()[1].tracks, [0, 0, 0, TRACK, TRACK, TRACK]);
+    assert_eq!(e.grid().len(), c.grid().len());
+    assert_eq!(e.layers()[0].track_count, c.layers()[0].track_count);
+    // Thread invariance.
+    determinism_check(|| c.edges());
+}

@@ -599,6 +599,49 @@ impl CapacityMap {
         });
     }
 
+    /// The edge view: tile `t` of each layer holds the capacity of the edge between the
+    /// centre of the previous tile along the layer's tracks and the centre of `t`, the smaller
+    /// of the free tracks of the two tiles (exact where blockage is uniform along a tile,
+    /// never above the true count otherwise); the first tile of a row or column has no edge
+    /// and holds 0. One value per edge and layer, so the memory is that of the tile map. This
+    /// is the resource of NTHU-Route 2.0, NCTU-GR 2.0, FastRoute and CUGR: the edge between
+    /// two neighbouring `GCell`s. Rows (columns) are independent and run in parallel.
+    #[must_use]
+    pub fn edges(&self) -> CapacityMap {
+        let nx = self.grid.nx();
+        let layers = self
+            .layers
+            .iter()
+            .map(|lm| {
+                let mut tracks = vec![0_u32; lm.tracks.len()];
+                for_chunks_mut(&mut tracks, TILE_GRAIN, |start, chunk| {
+                    for (k, v) in chunk.iter_mut().enumerate() {
+                        let t = start + k;
+                        let (i, j) = (t % nx, t / nx);
+                        let prev = if lm.horizontal {
+                            (i > 0).then(|| t - 1)
+                        } else {
+                            (j > 0).then(|| t - nx)
+                        };
+                        *v = prev.map_or(0, |p| lm.tracks[p].min(lm.tracks[t]));
+                    }
+                });
+                LayerMap {
+                    id: lm.id,
+                    horizontal: lm.horizontal,
+                    tracks,
+                    track_count: lm.track_count,
+                    total_dbu: lm.total_dbu,
+                    blocked_dbu: lm.blocked_dbu,
+                }
+            })
+            .collect();
+        CapacityMap {
+            grid: self.grid.clone(),
+            layers,
+        }
+    }
+
     /// The capacity on [`TileGrid::coarsen`] of `fx` by `fy`: a coarse tile holds the free
     /// length of its fine tiles, counted again in tracks of its own length along them.
     #[must_use]
