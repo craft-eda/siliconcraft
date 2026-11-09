@@ -297,7 +297,7 @@ fn a_count_of_a_register_through_an_instance_converts_to_two_state_without_a_nod
 
 #[test]
 fn an_x_source_on_the_enable_of_a_register_no_longer_refuses_the_conversion() {
-    let m = ok("hier_xr_en");
+    ok("hier_xr_en");
 }
 
 #[test]
@@ -308,7 +308,7 @@ fn an_x_source_inside_the_instance_no_longer_refuses_the_conversion() {
 
 #[test]
 fn a_body_with_one_instance_reached_by_an_x_source_maps() {
-    let m = ok("hier_defmix_x");
+    ok("hier_defmix_x");
 }
 
 #[test]
@@ -370,7 +370,7 @@ fn sig_id(_t: &Module, i: usize) -> sc_equiv_model::ir::SigId {
 
 #[test]
 fn an_undriven_bit_of_a_four_state_variable_converts_without_a_refusal() {
-    let m = ok("hier_gap");
+    ok("hier_gap");
 }
 
 #[test]
@@ -403,7 +403,7 @@ fn a_body_whose_instances_are_all_free_of_x_converts_without_a_node() {
 
 #[test]
 fn an_unconnected_input_converts_without_a_refusal() {
-    let m = ok("hier_unconn");
+    ok("hier_unconn");
 }
 
 #[test]
@@ -489,7 +489,7 @@ fn generate_nesting_is_capped_and_fits_a_small_stack() {
 
 #[test]
 fn an_undriven_bit_between_two_parts_converts_without_a_refusal() {
-    let m = ok("hier_gap_mid");
+    ok("hier_gap_mid");
 }
 
 #[test]
