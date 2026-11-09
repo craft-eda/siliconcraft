@@ -45,6 +45,10 @@ pub struct Options {
     /// Threads of the pyramid build; 0 uses all cores.
     #[arg(long, default_value_t = 0)]
     threads: usize,
+    /// Run the route with every group of tiles on (the technology layers as well as the
+    /// placement layers), against the `_all` limits. The result goes to `<id>-all.json`.
+    #[arg(long)]
+    all_groups: bool,
     /// The plain limits and one route run (manual runs, the large design). Without it the time
     /// limits are the limits times the `[ci]` factor and the best of the `[ci]` runs counts.
     #[arg(long)]
@@ -102,9 +106,28 @@ struct Gates {
     /// The bytes and the requests of the whole route.
     route_bytes: Option<u64>,
     route_requests: Option<u64>,
+    /// The same for the route with every group of tiles on (its bytes need time on the link, so
+    /// the pans have a limit of their own; without one they keep the plain limit).
+    g5_pan_sharp_p95_ms_all: Option<f64>,
+    g5_zoom_rounds_all: Option<u64>,
+    route_bytes_all: Option<u64>,
+    route_requests_all: Option<u64>,
 }
 
 impl Gates {
+    /// The limits for a route with the placement group only (`all` false), or with every group on:
+    /// the counts and bytes of the second take the `_all` limits, and are not gated without them.
+    fn for_groups(&self, all: bool) -> Gates {
+        let mut g = self.clone();
+        if all {
+            g.g5_pan_sharp_p95_ms = self.g5_pan_sharp_p95_ms_all.or(self.g5_pan_sharp_p95_ms);
+            g.g5_zoom_rounds = self.g5_zoom_rounds_all;
+            g.route_bytes = self.route_bytes_all;
+            g.route_requests = self.route_requests_all;
+        }
+        g
+    }
+
     /// The limits of `self` where it has one, else those of `base`.
     fn over(&self, base: &Gates) -> Gates {
         Gates {
@@ -119,6 +142,12 @@ impl Gates {
             g5_zoom_rounds: self.g5_zoom_rounds.or(base.g5_zoom_rounds),
             route_bytes: self.route_bytes.or(base.route_bytes),
             route_requests: self.route_requests.or(base.route_requests),
+            g5_pan_sharp_p95_ms_all: self
+                .g5_pan_sharp_p95_ms_all
+                .or(base.g5_pan_sharp_p95_ms_all),
+            g5_zoom_rounds_all: self.g5_zoom_rounds_all.or(base.g5_zoom_rounds_all),
+            route_bytes_all: self.route_bytes_all.or(base.route_bytes_all),
+            route_requests_all: self.route_requests_all.or(base.route_requests_all),
         }
     }
 }
@@ -547,6 +576,7 @@ fn measure(
     out_dir: &Path,
     threads: usize,
     runs: usize,
+    all_groups: bool,
 ) -> Result<(Vec<Measured>, Value, Vec<Value>)> {
     let work = out_dir.join(&d.id);
     if work.exists() {
@@ -605,7 +635,14 @@ fn measure(
         .spawn()
         .context("cannot start `sc serve`")?;
     let ready_s = d.ready_timeout_s.unwrap_or(cfg.route.ready_timeout_s);
-    let routed = serve_and_route(&mut server, route_bin, &cfg.route, runs, ready_s);
+    let routed = serve_and_route(
+        &mut server,
+        route_bin,
+        &cfg.route,
+        runs,
+        ready_s,
+        all_groups,
+    );
     stop(&mut server);
     let routed = routed.with_context(|| format!("{}: the route", d.id))?;
     let mut measured = Vec::new();
@@ -652,6 +689,7 @@ fn serve_and_route(
     r: &Route,
     runs: usize,
     ready_s: u64,
+    all_groups: bool,
 ) -> Result<Vec<Value>> {
     use std::io::BufRead as _;
     let out = server.stdout.take().context("no output of the server")?;
@@ -692,6 +730,8 @@ fn serve_and_route(
                 &r.screen,
                 "--timeout-s",
                 &r.timeout_s.to_string(),
+                "--groups",
+                if all_groups { "all" } else { "placement" },
             ])
             .stdin(Stdio::null())
             .output()
@@ -774,9 +814,18 @@ pub fn run(root: &Path, o: &Options) -> Result<()> {
     let mut missed = Vec::new();
     for d in chosen {
         let load_before = load_average();
-        let (ms, report, routed) =
-            measure(d, &cfg, &sc, &route_bin, root, &out_dir, o.threads, runs)?;
-        let gates = d.gates.over(&cfg.gates);
+        let (ms, report, routed) = measure(
+            d,
+            &cfg,
+            &sc,
+            &route_bin,
+            root,
+            &out_dir,
+            o.threads,
+            runs,
+            o.all_groups,
+        )?;
+        let gates = d.gates.over(&cfg.gates).for_groups(o.all_groups);
         let verdicts = best(
             ms.iter()
                 .map(|m| evaluate(&gates, m, &cfg.route, factor))
@@ -787,6 +836,7 @@ pub fn run(root: &Path, o: &Options) -> Result<()> {
         missed.extend(failures(&d.id, &verdicts));
         let record = json!({
             "design": d.id,
+            "groups": if o.all_groups { "all" } else { "placement" },
             "route": cfg.route,
             "mode": if strict { "strict" } else { "ci" },
             "time_factor": factor,
@@ -799,7 +849,11 @@ pub fn run(root: &Path, o: &Options) -> Result<()> {
             "peak_rss_gib": m.peak_rss_gib,
             "build_wall_s": m.build_wall_s,
         });
-        let file = out_dir.join(format!("{}.json", d.id));
+        let file = out_dir.join(format!(
+            "{}{}.json",
+            d.id,
+            if o.all_groups { "-all" } else { "" }
+        ));
         std::fs::write(&file, serde_json::to_vec_pretty(&record)?)
             .with_context(|| format!("cannot write {}", file.display()))?;
         println!("  result: {}", file.display());
@@ -870,6 +924,10 @@ mod tests {
             g5_zoom_rounds: Some(2),
             route_bytes: Some(300_000),
             route_requests: Some(40),
+            g5_pan_sharp_p95_ms_all: None,
+            g5_zoom_rounds_all: None,
+            route_bytes_all: None,
+            route_requests_all: None,
         }
     }
 
@@ -1085,6 +1143,42 @@ mod tests {
         // The slow first run is beaten by the second on the time, but its bytes still count.
         assert_eq!(got.len(), 1, "{got:?}");
         assert!(got[0].contains("route bytes"), "{got:?}");
+    }
+
+    #[test]
+    fn the_route_with_every_group_has_its_own_limits() {
+        let mut g = limits();
+        g.route_bytes_all = Some(5_000_000);
+        g.route_requests_all = Some(120);
+        g.g5_zoom_rounds_all = Some(5);
+        // The placement route keeps the plain limits, the other takes the `_all` ones.
+        assert_eq!(g.for_groups(false).route_bytes, Some(300_000));
+        // The pans of the all-groups route have their own limit when the design gives one.
+        assert_eq!(g.for_groups(true).g5_pan_sharp_p95_ms, Some(300.0));
+        g.g5_pan_sharp_p95_ms_all = Some(900.0);
+        assert_eq!(g.for_groups(true).g5_pan_sharp_p95_ms, Some(900.0));
+        assert_eq!(g.for_groups(false).g5_pan_sharp_p95_ms, Some(300.0));
+        // The time factor is the same for both routes.
+        assert_eq!(g.for_groups(true).g5_zoom_sharp_factor, Some(1.2));
+        let all = g.for_groups(true);
+        assert_eq!(
+            (all.route_bytes, all.route_requests, all.g5_zoom_rounds),
+            (Some(5_000_000), Some(120), Some(5))
+        );
+        let mut m = good();
+        m.total_bytes = 4_000_000;
+        m.total_requests = 100;
+        let miss = |gates: &Gates| failures("d", &evaluate(gates, &m, &route(), 1.0));
+        assert!(
+            miss(&g.for_groups(false))
+                .iter()
+                .any(|f| f.contains("route bytes"))
+        );
+        assert!(miss(&all).is_empty(), "{:?}", miss(&all));
+        // Without an `_all` limit the all-groups route is reported, not gated.
+        let none = limits().for_groups(true);
+        assert_eq!(none.route_bytes, None);
+        assert_eq!(miss(&none).len(), 0);
     }
 
     #[test]
