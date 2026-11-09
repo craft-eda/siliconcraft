@@ -33,17 +33,17 @@ The check recomputes the walk on the Bit IR lowered from the frozen Word IR, acr
 
 ## Evidence
 
-Measured on `ibex-small` with `cargo xtask bench synth-area --design ibex-small` (sky130 hd, typical corner), the whole flow with and without the step:
+`cargo xtask bench corpus synth --kit sky130 --threads 8`, the whole flow, a pass that finds the unread nodes of one module at a time (before) and the walk across the instance tree with the equalities of `synth.lower` (after); counts do not depend on the load, the correlate path is the period minus the setup slack of our correlate timer without wires:
 
-| | Without | With |
-|---|---|---|
-| Flip-flops | 2093 | 2037 |
-| Cells | 17357 | 17148 |
-| Area (um2) | 134871.85 | 133284.08 |
+| Variant | Flops before | Flops after | Cells before | Cells after | Area before (um2) | Area after (um2) | Correlate path before / after (ns) |
+|---|---|---|---|---|---|---|---|
+| ibex.minimal | 2043 | 2007 | 17744 | 17501 | 138057 | 135898 | 12.00 / 12.89 |
+| cv32e40p.default | 2612 | 2416 | 38801 | 38315 | 259279 | 253000 | 12.29 / 12.30 |
+| serial_link.default | 2490 | 2279 | 13257 | 12326 | 119144 | 110317 | 1.26 / 1.26 |
+| ibex.full | 63607 | 63545 | 325591 | 325373 | 2897672 | 2894495 | 19.20 / 19.40 |
+| cvfpu.full | check fails | 7406 | none | 293213 | none | 1684175 | none / 44.19 |
 
-The 56 register bits are `ibex_prefetch_buffer` 4, `ibex_compressed_decoder` 13, `ibex_load_store_unit` 36 and `ibex_top` 3, with 41 gates that fed only them. The step alone, resumed from the lowered checkpoint (load, pass, self-check, save), takes 0.25 s to 0.4 s of wall clock. The netlist is byte-identical in two runs, placement is legal, and the sign-off proves 168 of 428 outputs with none different (the other outputs time out). `cdc-fifo-gray` has no unread register: 106 flip-flops before and after, 10 of 10 outputs proved, placement legal.
-
-@@MEASURE@@
+`synth.check` passes on every row after the change. `cvfpu.full` fails it before (`CHK0001` in `fpnew_sdotp_multi_1`); the cause was not investigated. `ibex.minimal` ends at 2007 flip-flops, the count of a flat experiment that inlines every instance before the logic optimisation (17473 cells there, 28 fewer than here; area and timing of that experiment were taken in another state of the flow and do not compare). The correlate path of `ibex.minimal` is 0.9 ns longer than before the change (the estimate timer reads 9.18 and 9.21 ns): the map and the buffer trees differ. This is a measured regression of the timing of one variant that the cell count does not show.
 
 Tests in `crates/sc-bit/src/kill_tests.rs`, `crates/sc-synth/tests/it/sweep.rs`, `crates/sc-synth/tests/it/check.rs`, `crates/sc-app/tests/it/synth_remove_unread.rs` and `crates/sc-app/tests/it/synth_remove_unread_flow.rs`:
 
