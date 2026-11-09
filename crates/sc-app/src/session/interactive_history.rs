@@ -7,7 +7,6 @@ use sc_api::knob::KnobValue;
 use sc_db::checkpoint::CheckpointHash;
 use sc_db::{Db, DbSourceIdentity};
 use serde::{Deserialize, Serialize};
-use std::io::Write;
 
 /// Transient decoded replay description. Accepted records retain only encoded backing.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -75,31 +74,28 @@ mod replay_settings {
 /// Existing terminal session command limit, selected explicitly by normal callers.
 pub const DEFAULT_MAX_ACCEPTED_COMMANDS: usize = 200;
 
-/// Explicit accepted record and retained backing limits.
+/// The explicit bound of the accepted commands a Session keeps.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SessionHistoryPolicy {
     pub max_accepted_commands: usize,
-    pub record_bytes: usize,
 }
 impl SessionHistoryPolicy {
-    /// Checks positive, representable history bounds.
+    /// Checks a positive, representable command bound.
     /// # Errors
-    /// `APP1103` for zero or overflowing bounds.
-    pub fn new(max_accepted_commands: usize, record_bytes: usize) -> Result<Self, Diagnostic> {
+    /// `APP1103` for zero or an overflowing bound.
+    pub fn new(max_accepted_commands: usize) -> Result<Self, Diagnostic> {
         if max_accepted_commands == 0
-            || record_bytes == 0
             || max_accepted_commands
-                .checked_mul(std::mem::size_of::<AcceptedRecord>().saturating_add(record_bytes))
+                .checked_mul(std::mem::size_of::<AcceptedRecord>())
                 .is_none_or(|bytes| bytes > isize::MAX as usize)
         {
             return Err(Diagnostic::new(
                 codes::HISTORY_POLICY,
-                "history requires positive representable command and record byte limits",
+                "history requires a positive representable command limit",
             ));
         }
         Ok(Self {
             max_accepted_commands,
-            record_bytes,
         })
     }
 
@@ -109,14 +105,14 @@ impl SessionHistoryPolicy {
         Diagnostic::new(
             codes::HISTORY_POLICY_NOTE,
             format!(
-                "interactive history: {} accepted commands, {} retained record bytes per command",
-                self.max_accepted_commands, self.record_bytes
+                "interactive history: {} accepted commands",
+                self.max_accepted_commands
             ),
         )
     }
 }
 
-/// An exact stored input. Path backing is exact and charged to its record.
+/// An exact stored input.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StoredOrigin {
     pub path: Box<str>,
@@ -211,13 +207,6 @@ impl AcceptedRecord {
     pub fn encoded_replay(&self) -> &[u8] {
         &self.encoded
     }
-    #[must_use]
-    pub fn retained_bytes(&self) -> usize {
-        std::mem::size_of::<Self>()
-            + self.encoded.len()
-            + self.before_origin.as_ref().map_or(0, |o| o.path.len())
-            + self.after_origin.path.len()
-    }
 }
 
 /// One fixed-capacity record vector. Re-enabling never resets it.
@@ -269,49 +258,11 @@ impl SessionHistory {
             .ok()
             .and_then(|n| self.records.get(n))
     }
-    /// Actual retained vector and backing ownership, without a JSON AST estimate.
-    #[must_use]
-    pub fn retained_bytes(&self) -> usize {
-        self.records.capacity() * std::mem::size_of::<AcceptedRecord>()
-            + self
-                .records
-                .iter()
-                .map(|r| r.retained_bytes() - std::mem::size_of::<AcceptedRecord>())
-                .sum::<usize>()
-    }
 }
 
-struct CountWriter {
-    count: usize,
-    limit: usize,
-}
-impl Write for CountWriter {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.count = self
-            .count
-            .checked_add(bytes.len())
-            .filter(|&n| n <= self.limit)
-            .ok_or_else(|| std::io::Error::other("record byte limit"))?;
-        Ok(bytes.len())
-    }
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-pub(crate) fn encode(
-    envelope: &ReplayEnvelope,
-    limit: usize,
-    origin_bytes: usize,
-) -> Option<Box<[u8]>> {
-    let limit = limit.checked_sub(origin_bytes)?;
+pub(crate) fn encode(envelope: &ReplayEnvelope) -> Option<Box<[u8]>> {
     let value = sc_api::json::sorted(&serde_json::to_value(envelope).ok()?);
-    let mut count = CountWriter { count: 0, limit };
-    serde_json::to_writer(&mut count, &value).ok()?;
-    let mut bytes = Vec::new();
-    bytes.try_reserve_exact(count.count).ok()?;
-    serde_json::to_writer(&mut bytes, &value).ok()?;
-    Some(bytes.into_boxed_slice())
+    serde_json::to_vec(&value).ok().map(Vec::into_boxed_slice)
 }
 
 pub(crate) fn evidence(

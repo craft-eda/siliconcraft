@@ -351,8 +351,11 @@ fn load_copy(
 }
 
 /// Load trusted service input using the same copied reader and identity checks as resume.
+///
+/// # Errors
+/// The diagnostics of the checkpoint reader.
 #[cfg(unix)]
-pub(crate) fn load_service_input(
+pub fn load_service_input(
     path: &Path,
     tool: &str,
     hermetic: bool,

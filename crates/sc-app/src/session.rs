@@ -27,9 +27,6 @@ use crate::prepare::{Prepared, RunOptions, prepare};
 use crate::registry::Registry;
 use crate::sink::{Sink, io_error};
 use crate::store::{CheckpointStore, Loaded, StepStore};
-use crate::view::metadata::FrozenMetadataPolicy;
-use crate::view::{PublicationKind, PublishOutcome, ViewPublisher};
-use sc_view::SessionId;
 use sc_worker::Workers;
 
 mod interactive;
@@ -37,7 +34,7 @@ mod interactive_actions;
 mod interactive_history;
 pub use interactive::{
     InteractiveAdmissionError, InteractiveDisposition, InteractiveReadiness, InteractiveRecovery,
-    InteractiveResult,
+    InteractiveResult, InteractiveState,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -50,63 +47,6 @@ pub use interactive_history::{
     ReplayDisposition, ReplayEnvelope, ReplayExecution, SessionHistory, SessionHistoryPolicy,
     StoredOrigin, UndoBarrier, UndoEvidence,
 };
-
-/// Transient in-process publication status. It never enters deterministic command events.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum SessionViewStatus {
-    Detached,
-    Publication(PublishOutcome),
-    Ineligible,
-    Ended,
-}
-
-struct SessionViews {
-    publisher: ViewPublisher,
-    session: SessionId,
-    design: u64,
-    source: sc_db::DbSourceIdentity,
-    policy: FrozenMetadataPolicy,
-    kind: PublicationKind,
-    status: SessionViewStatus,
-}
-impl SessionViews {
-    fn source_changed(&mut self, db: &mut Db) {
-        if self.status == SessionViewStatus::Ended {
-            return;
-        }
-        let source = db.source_identity();
-        if self.source.same_db(&source) {
-            return;
-        }
-        let Some(design) = self.design.checked_add(1) else {
-            self.publisher.finish();
-            self.status = SessionViewStatus::Ended;
-            return;
-        };
-        self.design = design;
-        self.source = source;
-        db.configure_view_accounting(self.policy.accounting_work());
-    }
-    fn publish(&mut self, db: &Db, kind: PublicationKind) {
-        if self.status == SessionViewStatus::Ended {
-            return;
-        }
-        self.kind = kind;
-        self.status = SessionViewStatus::Publication(self.publisher.try_publish_metadata(
-            db,
-            self.session,
-            self.design,
-            kind,
-        ));
-    }
-    fn invalidate(&mut self) {
-        if self.status == SessionViewStatus::Ended {
-            return;
-        }
-        self.publisher.invalidate_current();
-        self.status = SessionViewStatus::Ineligible;
-    }
-}
 
 /// What a run did.
 #[derive(Debug, Clone, PartialEq)]
@@ -257,12 +197,13 @@ pub struct Session {
     store: Box<dyn StepStore>,
     workers: Arc<Workers>,
     scratch: Scratch,
-    views: Option<SessionViews>,
+    /// Counts the databases the Session has held; a key of an earlier one is stale.
+    design: u64,
+    source: sc_db::DbSourceIdentity,
     accepted: Option<interactive::AcceptedSeed>,
     interactive: Option<SessionHistory>,
     recovery: interactive::RecoveryState,
     failed_checkpoint: Option<sc_db::CommandCheckpoint>,
-    observations: Option<crate::view::telemetry::TelemetryWriter>,
 }
 
 /// The folder that holds the scratch folders of the steps. Without a work directory it is a
@@ -580,54 +521,38 @@ impl Marker {
     }
 }
 
+/// The state a command is issued against: which database, which generation and epoch of it.
+/// A command issued against another state is refused as stale.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StateKey {
+    pub design: u64,
+    pub generation: u32,
+    pub epoch: u64,
+}
+
+/// The state of the undo and redo actions: the state key and the history revision.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ActionKey {
+    pub state: StateKey,
+    pub revision: u64,
+}
+
 impl Session {
-    pub(crate) fn attach_observations(&mut self, owner: crate::view::telemetry::TelemetryWriter) {
-        self.observations = Some(owner);
-        self.observe_authority();
-    }
-
-    fn observe_authority(&mut self) {
-        if self.observations.is_none() {
-            return;
-        }
-        let state = self.interactive_state();
-        if let Some(observations) = &mut self.observations {
-            observations.authority(
-                state.key,
-                crate::view::telemetry::readiness(state.readiness),
-                crate::view::telemetry::publication(&state.publication),
-            );
-        }
-    }
-
-    fn observe_begin(&mut self, command: &str) {
-        let id = self.reg.command(command).map(|command| command.meta().id);
-        self.observe_authority();
-        if let Some(observations) = &mut self.observations {
-            observations.begin(id);
-        }
-    }
-
-    fn observe_boundary(&mut self, diagnostic: &Diagnostic) {
-        if let Some(observations) = &mut self.observations {
-            observations.boundary(diagnostic);
-        }
-    }
-
-    fn observe_finish(&mut self, status: StepStatus) {
-        self.observe_authority();
-        if let Some(observations) = &mut self.observations {
-            observations.finish(match status {
-                StepStatus::Ok => sc_view::observation::ObservedStepState::Ok,
-                StepStatus::Failed => sc_view::observation::ObservedStepState::Failed,
-                StepStatus::Disabled => sc_view::observation::ObservedStepState::Disabled,
-            });
+    /// Counts a new design when the database is not the one held before.
+    fn source_changed(&mut self) {
+        let source = self.ctx.db.source_identity();
+        if !self.source.same_db(&source) {
+            self.design = self.design.saturating_add(1);
+            self.source = source;
         }
     }
 
     /// A checked source import into a dedicated fresh service store.
+    ///
+    /// # Errors
+    /// The diagnostics of the checkpoint reader and the store.
     #[cfg(unix)]
-    pub(crate) fn from_service_checkpoint(
+    pub fn from_service_checkpoint(
         reg: Arc<Registry>,
         opts: &RunOptions,
         checkpoint: &Path,
@@ -641,16 +566,19 @@ impl Session {
         )?;
         let path = crate::flow::StepPath::parse("session_input.initial")?;
         store.save(&path, hash, loaded.facts, &loaded.db)?;
+        let ctx = Ctx::new(loaded.db);
+        let source = ctx.db.source_identity();
         let session = Self {
             cancel: None,
             live: None,
             reg,
-            ctx: Ctx::new(loaded.db),
+            ctx,
+            design: 1,
+            source,
             store: Box::new(store),
             build: opts.build.clone(),
             workers: Arc::new(opts.workers.clone()),
             scratch: work_dir.map_or(Scratch::Temp(None), Scratch::Dir),
-            views: None,
             accepted: Some(interactive::AcceptedSeed {
                 facts: loaded.facts,
                 hash,
@@ -662,7 +590,6 @@ impl Session {
             interactive: None,
             recovery: interactive::RecoveryState::default(),
             failed_checkpoint: None,
-            observations: None,
         };
         Ok((session, loaded.notes))
     }
@@ -679,21 +606,23 @@ impl Session {
         build: BuildId,
         workers: &Workers,
     ) -> Result<Session, Diagnostic> {
+        let ctx = Ctx::new(Db::new());
+        let source = ctx.db.source_identity();
         Ok(Session {
             cancel: None,
             live: None,
             reg,
-            ctx: Ctx::new(Db::new()),
+            ctx,
+            design: 1,
+            source,
             store: Box::new(CheckpointStore::temp(&build, workers)?),
             build,
             workers: Arc::new(workers.clone()),
             scratch: Scratch::Temp(None),
-            views: None,
             accepted: Some(interactive::AcceptedSeed::empty()),
             interactive: None,
             recovery: interactive::RecoveryState::default(),
             failed_checkpoint: None,
-            observations: None,
         })
     }
 
@@ -736,39 +665,6 @@ impl Session {
         Ok(())
     }
 
-    /// Attach a fresh metadata-enabled publisher and publish the current accepted database.
-    /// # Errors
-    /// Rejects reused, closed or metadata-free publishers, a second attachment or unavailable OS entropy.
-    pub fn with_views(mut self, publisher: ViewPublisher) -> Result<Session, Diagnostic> {
-        if self.views.is_some() {
-            return Err(Diagnostic::new(
-                codes::VIEW_PARAMS,
-                "Session already owns a view publisher",
-            ));
-        }
-        let policy = publisher
-            .session_policy()
-            .map_err(|e| Diagnostic::new(codes::VIEW_PARAMS, e.message))?;
-        let mut bytes = [0; 16];
-        getrandom::fill(&mut bytes)
-            .map_err(|_| Diagnostic::new(codes::VIEW_UNAVAILABLE, "session entropy unavailable"))?;
-        self.ctx
-            .db
-            .configure_view_accounting(policy.accounting_work());
-        let mut views = SessionViews {
-            publisher,
-            session: SessionId(bytes),
-            design: 1,
-            source: self.ctx.db.source_identity(),
-            policy,
-            kind: PublicationKind::InputReset,
-            status: SessionViewStatus::Ineligible,
-        };
-        views.publish(&self.ctx.db, PublicationKind::InputReset);
-        self.views = Some(views);
-        Ok(self)
-    }
-
     /// The same session that sends the live events of its steps (step begin, phases and
     /// copies of metrics) to `l`. The record is not changed by it.
     #[must_use]
@@ -776,40 +672,6 @@ impl Session {
         Session {
             live: Some(l),
             ..self
-        }
-    }
-
-    #[must_use]
-    pub fn view_session(&self) -> Option<SessionId> {
-        self.views.as_ref().map(|views| views.session)
-    }
-
-    #[must_use]
-    pub fn view_status(&self) -> SessionViewStatus {
-        self.views
-            .as_ref()
-            .map_or(SessionViewStatus::Detached, |views| views.status.clone())
-    }
-
-    /// Retry only the current eligible accepted state, without execution or a new identity.
-    pub fn retry_views(&mut self) -> SessionViewStatus {
-        if let Some(views) = &mut self.views
-            && matches!(views.status, SessionViewStatus::Publication(_))
-        {
-            views.publish(&self.ctx.db, views.kind);
-        }
-        self.view_status()
-    }
-
-    /// End publication without waiting for the reclamation worker. Drop is the fallback.
-    pub fn end_views(&mut self) {
-        if let Some(views) = &mut self.views {
-            views.publisher.finish();
-            views.status = SessionViewStatus::Ended;
-        }
-        self.observe_authority();
-        if let Some(observations) = &mut self.observations {
-            observations.end();
         }
     }
 
@@ -939,12 +801,7 @@ impl Session {
         {
             start = Some(self.store.load(&flow.steps[j].path, hash_of(p, flow, j)?)?);
         }
-        let mut final_status = None;
-        let result = self.run_steps(flow, p, opts, start, sinks, &mut final_status);
-        if let Some(status) = final_status {
-            self.observe_finish(status);
-        }
-        result
+        self.run_steps(flow, p, opts, start, sinks)
     }
 
     /// Runs the selected steps of a checked flow.
@@ -965,15 +822,8 @@ impl Session {
         start: Option<Loaded>,
         sinks: &mut [Box<dyn Sink>],
     ) -> Result<RunReport, Diagnostic> {
-        let mut observation_final = None;
-        let run = self.run_steps(flow, p, opts, start, sinks, &mut observation_final);
+        let run = self.run_steps(flow, p, opts, start, sinks);
         let finished = finish_all(sinks);
-        if let Some(status) = observation_final {
-            if let Err(d) = &finished {
-                self.observe_boundary(d);
-            }
-            self.observe_finish(status);
-        }
         let report = run?;
         finished.map(|()| report)
     }
@@ -985,7 +835,6 @@ impl Session {
         opts: &RunOptions,
         mut start: Option<Loaded>,
         sinks: &mut [Box<dyn Sink>],
-        observation_final: &mut Option<StepStatus>,
     ) -> Result<RunReport, Diagnostic> {
         if let Some(l) = &start
             && let Some(&first) = p.steps.first()
@@ -1023,7 +872,6 @@ impl Session {
                 last,
                 &live,
             );
-            *observation_final = Some(out.status);
             // Every sink gets the batch; the first error is returned afterwards, so a failing
             // file sink does not hide the lines of the step from the others.
             let mut first = Ok(());
@@ -1036,14 +884,7 @@ impl Session {
                     }
                 }
             }
-            if let Err(d) = first {
-                self.observe_boundary(&d);
-                return Err(d);
-            }
-            if k + 1 < p.steps.len() && out.status != StepStatus::Failed {
-                self.observe_finish(out.status);
-                *observation_final = None;
-            }
+            first?;
             let path = flow.steps[i].path.as_str().to_owned();
             report.steps.push((path.clone(), out.status));
             if let Some(v) = out.output {
@@ -1272,10 +1113,7 @@ impl Session {
             }
         }
         self.reset_recovery_input();
-        if let Some(views) = &mut self.views {
-            views.source_changed(&mut self.ctx.db);
-            views.publish(&self.ctx.db, PublicationKind::Restored);
-        }
+        self.source_changed();
         Ok(())
     }
 
@@ -1297,12 +1135,10 @@ impl Session {
         let step = &flow.steps[i];
         let path = step.path.as_str();
         let knobs = p.res.for_step(&self.reg, flow, i);
-        self.observe_begin(&step.command);
         let scx = match StepCx::new(&knobs) {
             Ok(x) => x,
             Err(d) => {
                 let mut diags = Vec::new();
-                self.observe_boundary(&d);
                 push_late(&mut diags, d, path);
                 return out_of(step, diags, Vec::new(), BTreeMap::new(), true, None);
             }
@@ -1311,7 +1147,6 @@ impl Session {
             Ok(x) => x,
             Err(d) => {
                 let mut diags = Vec::new();
-                self.observe_boundary(&d);
                 push_late(&mut diags, d, path);
                 return out_of(step, diags, Vec::new(), BTreeMap::new(), true, None);
             }
@@ -1320,16 +1155,12 @@ impl Session {
             Ok(x) => x,
             Err(d) => {
                 let mut diags = Vec::new();
-                self.observe_boundary(&d);
                 push_late(&mut diags, d, path);
                 return out_of(step, diags, Vec::new(), BTreeMap::new(), true, None);
             }
         };
         self.ctx.db.start_step();
-        if let Some(views) = &mut self.views {
-            views.source_changed(&mut self.ctx.db);
-            views.publish(&self.ctx.db, PublicationKind::InputReset);
-        }
+        self.source_changed();
         let mut result = self.checked_execution(
             cx,
             flow,
@@ -1348,17 +1179,10 @@ impl Session {
         if result.failed {
             if let Err(d) = self.restore(flow, p, i) {
                 self.accepted = None;
-                self.observe_boundary(&d);
                 push_late(&mut result.diags, d, path);
-                if let Some(views) = &mut self.views {
-                    views.invalidate();
-                }
             }
             result.output = None;
         } else {
-            if let Some(views) = &mut self.views {
-                views.publish(&self.ctx.db, PublicationKind::Accepted);
-            }
             let _ = std::fs::remove_dir_all(&scratch_dir);
         }
         out_of(
@@ -1395,19 +1219,11 @@ impl Session {
         let step = &flow.steps[i];
         let path = step.path.as_str();
         let before = (step.enabled && contract::is_query(&self.reg, step)).then(|| self.marker());
-        self.observe_authority();
         let readonly_before = (access == ExecutionAccess::DesignReadOnly).then(|| self.marker());
         let job = Job::new(scx.budget);
         if let Some(c) = &self.cancel {
             c.attach(&job, path);
         }
-        if let Some(observations) = &mut self.observations {
-            observations.attach_root(&job);
-        }
-        let observations = self
-            .observations
-            .as_mut()
-            .and_then(crate::view::telemetry::TelemetryWriter::take_relay);
         self.ctx.env = Env {
             job,
             knobs,
@@ -1416,7 +1232,6 @@ impl Session {
             hermetic: cx.hermetic,
             workers: Some(Arc::clone(&self.workers) as Arc<dyn Any + Send + Sync>),
             scratch: Some(scratch_dir.to_path_buf()),
-            observations,
             ..Env::default()
         };
         self.ctx.env.live = live.clone();
@@ -1443,34 +1258,13 @@ impl Session {
             failed = true;
             output = None;
         }
-        if let Some(views) = &mut self.views {
-            views.source_changed(&mut self.ctx.db);
-        }
+        self.source_changed();
         let (diags, metrics) = self.ctx.env.events.take_sorted();
-        if let Some(observations) = &mut self.observations {
-            observations.restore_relay(self.ctx.env.observations.take());
-        }
         let backends = std::mem::take(&mut self.ctx.env.backends);
         let mut diags: Vec<SeqDiag> = diags
             .into_iter()
             .filter_map(|(task, seq, d)| {
-                let mut code = [0u8; 8];
-                let len = d.code().as_str().len();
-                let declared = d.severity();
-                if len <= code.len() {
-                    code[..len].copy_from_slice(d.code().as_str().as_bytes());
-                }
                 let final_diagnostic = p.policies[k].apply(d);
-                if len <= code.len()
-                    && let Some(observations) = &mut self.observations
-                {
-                    observations.final_diagnostic(
-                        sc_api::event::DiagnosticToken { task, seq },
-                        std::str::from_utf8(&code[..len]).unwrap_or(""),
-                        declared,
-                        final_diagnostic.as_ref().map(Diagnostic::severity),
-                    );
-                }
                 final_diagnostic.map(|d| (task, seq, d))
             })
             .map(|(task, seq, d)| {
@@ -1482,7 +1276,6 @@ impl Session {
         failed |= diags.iter().any(|x| x.2.severity() == Severity::Error);
         let pass = before.is_some_and(|b| b.same_as(&self.marker()));
         if !failed && let Err(d) = self.save(flow, p, i, in_facts, pass, origin) {
-            self.observe_boundary(&d);
             push_late(&mut diags, d, path);
             failed = true;
         }

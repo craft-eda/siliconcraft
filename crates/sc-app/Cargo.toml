@@ -26,12 +26,10 @@ tracy = ["dep:tracing-tracy"]
 
 [dependencies]
 blake3 = "1.8.7"
-getrandom = "=0.4.3"
 parquet = { version = "60.0.0", default-features = false, optional = true }
 # postcard is the encoding of the `groute` extension record, as of the `pdn` record.
 postcard = { version = "=1.1.3", default-features = false, features = ["use-std"] }
 rayon = "1.12.0"
-rstar = "=0.13.0"
 
 sc-api = { path = "../sc-api" }
 sc-aiger = { path = "../sc-aiger" }
@@ -40,7 +38,6 @@ sc-buffer = { path = "../sc-buffer" }
 sc-check = { path = "../sc-check" }
 sc-core = { path = "../sc-core" }
 sc-db = { path = "../sc-db" }
-sc-view = { path = "../sc-view" }
 sc-equiv = { path = "../sc-equiv" }
 sc-ctree = { path = "../sc-ctree" }
 sc-cts = { path = "../sc-cts" }
@@ -56,6 +53,7 @@ sc-kernel = { path = "../sc-kernel" }
 sc-libbuild = { path = "../sc-libbuild" }
 sc-opt = { path = "../sc-opt" }
 sc-sat = { path = "../sc-sat" }
+sc-tiles = { path = "../sc-tiles" }
 sc-synth = { path = "../sc-synth" }
 sc-pins = { path = "../sc-pins" }
 sc-steiner = { path = "../sc-steiner" }
@@ -77,15 +75,6 @@ tracing-tracy = { version = "0.12.0", default-features = false, features = [
   "enable",
   "ondemand",
 ], optional = true }
-
-[target.'cfg(unix)'.dependencies]
-rustix = { version = "=1.1.5", features = ["event", "fs", "process", "net"] }
-
-[target.'cfg(any(target_vendor = "apple", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd", target_os = "dragonfly"))'.dependencies]
-nix = { version = "=0.31.3", default-features = false, features = ["socket", "user"] }
-
-[target.'cfg(target_vendor = "apple")'.dependencies]
-libc = "=0.2.191"
 
 [dev-dependencies]
 sc-alloc-probe = { path = "../sc-alloc-probe" }
@@ -119,18 +108,3 @@ path = "tests/provider_measure.rs"
 [[test]]
 name = "timer_build_measure"
 path = "tests/timer_build_measure.rs"
-
-# Own process: global allocation accounting.
-[[test]]
-name = "command_session"
-path = "tests/command_session.rs"
-
-# Own process: global allocation accounting.
-[[test]]
-name = "view_scene"
-path = "tests/view_scene.rs"
-
-# Own process: global allocation accounting.
-[[test]]
-name = "view_serving"
-path = "tests/view_serving.rs"

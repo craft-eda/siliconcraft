@@ -15,14 +15,10 @@ use sc_app::session::{
 use sc_app::session::{RecordedBuild, ReplayEnvelope, ReplayExecution};
 use sc_app::session::{UndoBarrier, UndoEvidence};
 use sc_app::store::{CheckpointStore, Loaded, StepStore};
-use sc_app::view::metadata::FrozenMetadataPolicy;
-use sc_app::view::{SystemClock, ViewCatalog, ViewConfig};
 use sc_db::{Db, checkpoint::CheckpointHash};
 use sc_kernel::Ctx;
-use sc_view::limits::Limits;
 use std::sync::Arc;
 use std::sync::Mutex;
-use std::time::Duration;
 
 struct Query;
 impl Command<Ctx> for Query {
@@ -210,7 +206,7 @@ fn equal_geometry_with_new_reservations_cannot_alias_the_prior_origin() {
         &sc_worker::Workers::default(),
         false,
     );
-    let (mut session, _catalog) = setup_store(3, Box::new(store));
+    let mut session = setup_store(3, Box::new(store));
     run(&mut session, "a", "t.grow", "params = { n = 1 }");
     let epoch = session.db().command_revision().1;
     let result = run(&mut session, "reserve", "i.reserve_query", "");
@@ -232,7 +228,7 @@ fn equal_geometry_with_new_reservations_cannot_alias_the_prior_origin() {
 
 #[test]
 fn zero_commit_fact_changes_keep_before_and_after_facts_without_dummy_groups() {
-    let (mut session, _) = setup(2);
+    let mut session = setup(2);
     assert_eq!(
         run(&mut session, "fact", "i.fact", "").disposition,
         InteractiveDisposition::Accepted
@@ -257,75 +253,41 @@ fn zero_commit_fact_changes_keep_before_and_after_facts_without_dummy_groups() {
     assert_eq!(record.before_origin.as_ref().unwrap().path.as_ref(), "fact");
 }
 
-fn setup(cap: usize) -> (Session, ViewCatalog) {
-    setup_policy(cap, 1_048_576)
+fn setup(cap: usize) -> Session {
+    setup_config(cap, test_registry())
 }
-fn setup_policy(cap: usize, bytes: usize) -> (Session, ViewCatalog) {
-    setup_config(cap, bytes, test_registry(), 4)
-}
-fn setup_config(
-    cap: usize,
-    bytes: usize,
-    registry: Arc<sc_app::Registry>,
-    slots: usize,
-) -> (Session, ViewCatalog) {
-    let (mut session, catalog) = setup_fresh(registry, slots);
+fn setup_config(cap: usize, registry: Arc<sc_app::Registry>) -> Session {
+    let mut session = setup_fresh(registry);
     session
-        .enable_interactive(SessionHistoryPolicy::new(cap, bytes).unwrap())
+        .enable_interactive(SessionHistoryPolicy::new(cap).unwrap())
         .unwrap();
-    (session, catalog)
+    session
 }
 
-fn setup_store(cap: usize, store: Box<dyn StepStore>) -> (Session, ViewCatalog) {
-    let (mut session, catalog) = setup_fresh(test_registry(), 4);
+fn setup_store(cap: usize, store: Box<dyn StepStore>) -> Session {
+    let mut session = setup_fresh(test_registry());
     session.replace_store(store).unwrap();
     session
-        .enable_interactive(SessionHistoryPolicy::new(cap, 1_048_576).unwrap())
+        .enable_interactive(SessionHistoryPolicy::new(cap).unwrap())
         .unwrap();
-    (session, catalog)
+    session
 }
 
-fn setup_fresh(registry: Arc<sc_app::Registry>, slots: usize) -> (Session, ViewCatalog) {
-    setup_fresh_build(registry, slots, build())
+fn setup_fresh(registry: Arc<sc_app::Registry>) -> Session {
+    setup_fresh_build(registry, build())
 }
 fn setup_fresh_build(
     registry: Arc<sc_app::Registry>,
-    slots: usize,
     constructor_build: sc_app::BuildId,
-) -> (Session, ViewCatalog) {
-    setup_fresh_identity(
-        registry,
-        slots,
-        constructor_build,
-        &sc_worker::Workers::default(),
-    )
+) -> Session {
+    setup_fresh_identity(registry, constructor_build, &sc_worker::Workers::default())
 }
 fn setup_fresh_identity(
     registry: Arc<sc_app::Registry>,
-    slots: usize,
     constructor_build: sc_app::BuildId,
     workers: &sc_worker::Workers,
-) -> (Session, ViewCatalog) {
-    let limits = Limits::default();
-    let policy = FrozenMetadataPolicy::from_limits(&limits, 100_000).unwrap();
-    let (catalog, publisher) = ViewCatalog::new_with_metadata(
-        &limits,
-        ViewConfig {
-            handoff_slots: slots,
-            anchors: slots,
-            poll_interval: Duration::from_millis(1),
-        },
-        Arc::new(SystemClock::default()),
-        policy,
-        None,
-    )
-    .unwrap();
-    let session = Session::new(registry, constructor_build, workers)
-        .unwrap()
-        .with_views(publisher)
-        .unwrap();
-    catalog.synchronize();
-    (session, catalog)
+) -> Session {
+    Session::new(registry, constructor_build, workers).unwrap()
 }
 
 fn expected_replay(step: Step, options: &sc_app::prepare::RunOptions) -> ReplayEnvelope {
@@ -346,7 +308,7 @@ fn expected_replay(step: Step, options: &sc_app::prepare::RunOptions) -> ReplayE
 
 #[test]
 fn replay_envelope_reconstructs_ordered_overrides_output_and_checkpoint_hash() {
-    let (mut original, _catalog) = setup(4);
+    let mut original = setup(4);
     run(&mut original, "input", "t.grow", "params = { n = 3 }");
     let mut command = step("command", "t.shuffle", "params = { iters = 2 }");
     command.knobs = toml::from_str("'run.seed' = 3\n'diag.policy' = { TST0003 = 'deny' }").unwrap();
@@ -396,7 +358,7 @@ fn replay_envelope_reconstructs_ordered_overrides_output_and_checkpoint_hash() {
         text: envelope.execution.build.text,
         known: envelope.execution.build.known,
     };
-    let (mut replay, _replay_catalog) = setup(4);
+    let mut replay = setup(4);
     run(&mut replay, "input", "t.grow", "params = { n = 3 }");
     let repeated = replay
         .run_interactive(
@@ -465,7 +427,7 @@ fn replay_settings_preserve_typed_variants_and_normalize_signed_zero() {
 #[test]
 fn replay_identity_mismatch_refuses_before_pending_baseline_or_scratch() {
     let faults = Arc::new(Mutex::new(Faults::default()));
-    let (mut session, _catalog) = setup_store(
+    let mut session = setup_store(
         4,
         Box::new(FaultStore {
             inner: CheckpointStore::temp(&build(), &sc_worker::Workers::default()).unwrap(),
@@ -505,81 +467,15 @@ fn replay_identity_mismatch_refuses_before_pending_baseline_or_scratch() {
 }
 
 #[test]
-fn replay_settings_maps_and_build_identity_count_toward_record_capacity() {
-    use sc_api::knob::KnobValue;
-    let faults = Arc::new(Mutex::new(Faults::default()));
-    let (mut session, _catalog) = setup_fresh(test_registry(), 4);
-    session
-        .replace_store(Box::new(FaultStore {
-            inner: CheckpointStore::temp(&build(), &sc_worker::Workers::default()).unwrap(),
-            faults: Arc::clone(&faults),
-        }))
-        .unwrap();
-    session
-        .enable_interactive(SessionHistoryPolicy::new(2, 1000).unwrap())
-        .unwrap();
-    run(&mut session, "input", "t.grow", "params = { n = 1 }");
-    run(&mut session, "bad", "t.panic", "");
-    let directory = tempfile::tempdir().unwrap();
-    let scratch = directory.path().join("scratch");
-    session = session.with_work_dir(scratch.clone());
-    let mut options = opts();
-    options.set = vec![("run.seed".into(), KnobValue::Int(1)); 100];
-    let key = session.canonical_command_key().unwrap();
-    assert!(matches!(
-        session.run_interactive(key, step("long", "i.query", ""), &options, &mut []),
-        Err(InteractiveAdmissionError::RecordCapacity)
-    ));
-    assert_eq!(faults.lock().unwrap().baselines.as_slice(), &[]);
-    assert!(!scratch.exists());
-    options.set = vec![(
-        "diag.policy".into(),
-        KnobValue::Map(
-            sc_app::codes::registered()
-                .into_iter()
-                .flat_map(|table| table.codes.iter().flat_map(|codes| codes.iter()))
-                .map(|info| (info.code.as_str().into(), "warn".into()))
-                .collect(),
-        ),
-    )];
-    assert!(matches!(
-        session.run_interactive(key, step("long", "i.query", ""), &options, &mut []),
-        Err(InteractiveAdmissionError::RecordCapacity)
-    ));
-    let mut long_build = build();
-    long_build.text = "long-build".repeat(300);
-    let (mut session, _catalog) = setup_fresh_build(test_registry(), 4, long_build.clone());
-    session
-        .enable_interactive(SessionHistoryPolicy::new(2, 1000).unwrap())
-        .unwrap();
-    assert!(
-        session.interactive_retained_bytes().unwrap()
-            >= long_build.text.capacity() + std::mem::size_of::<sc_app::BuildId>()
-    );
-    options = opts();
-    options.build = long_build;
-    assert!(matches!(
-        session.run_interactive(
-            session.canonical_command_key().unwrap(),
-            step("long", "i.query", ""),
-            &options,
-            &mut []
-        ),
-        Err(InteractiveAdmissionError::RecordCapacity)
-    ));
-    assert!(session.db().history().is_empty());
-}
-
-#[test]
 fn replay_records_actual_worker_pins_without_host_paths() {
     let directory = tempfile::tempdir().unwrap();
     let manifest = directory.path().join("workers.json");
     let binary = directory.path().join("worker-binary");
     std::fs::write(&manifest, serde_json::to_vec(&serde_json::json!({"format":1,"workers":{"fixture":{"path":binary,"version":"1","blake3":"11".repeat(32)}}})).unwrap()).unwrap();
     let workers = sc_worker::Workers::from_manifest(&manifest).unwrap();
-    let (mut session, _catalog) = setup_fresh_identity(test_registry(), 4, build(), &workers);
+    let mut session = setup_fresh_identity(test_registry(), build(), &workers);
     session
-        .enable_interactive(SessionHistoryPolicy::new(2, 4096).unwrap())
+        .enable_interactive(SessionHistoryPolicy::new(2).unwrap())
         .unwrap();
     let mut options = opts();
     options.workers = workers.clone();
@@ -605,95 +501,36 @@ fn replay_records_actual_worker_pins_without_host_paths() {
 }
 
 #[test]
-fn replay_counts_actual_constructor_build_capacity() {
-    let text = build().text;
-    let mut reserved = String::with_capacity(4096);
-    reserved.push_str(&text);
-    let capacity = reserved.capacity();
-    let (mut session, _catalog) = setup_fresh_build(
-        test_registry(),
-        4,
-        sc_app::BuildId {
-            text: reserved,
-            known: true,
-        },
-    );
-    session
-        .enable_interactive(SessionHistoryPolicy::new(2, 4096).unwrap())
-        .unwrap();
-    let (ordinary, _ordinary_catalog) = setup_policy(2, 4096);
-    assert_eq!(
-        session.interactive_retained_bytes().unwrap()
-            - ordinary.interactive_retained_bytes().unwrap(),
-        capacity - build().text.capacity()
-    );
-}
-
-#[test]
-fn normalized_record_limit_and_stale_export_refuse_before_output_access() {
+fn stale_export_refuses_before_output_access() {
     let dir = tempfile::tempdir().unwrap();
     let output = dir.path().join("stale.def");
     let standard = Arc::new(sc_app::Registry::standard(&build()).unwrap());
-    let (mut session, _) = setup_config(2, 1_048_576, standard, 4);
+    let mut session = setup_config(2, standard);
     let mut export = step("export", "i.query", "");
     export.command = "io.write_def".into();
     export.params = serde_json::json!({"out": output, "def_version": "5.8"});
     let key = session.canonical_command_key().unwrap();
-    let stale = sc_view::ViewKey {
+    let stale = sc_app::session::StateKey {
         epoch: key.epoch + 1,
         ..key
     };
     assert!(matches!(
         session.run_interactive(stale, export, &opts(), &mut []),
-        Err(InteractiveAdmissionError::StaleView)
+        Err(InteractiveAdmissionError::StaleState)
     ));
     assert!(!output.exists());
-
-    let owned = tempfile::Builder::new()
-        .prefix(".a1b-record-")
-        .tempdir_in(".")
-        .unwrap();
-    let relative_output = std::path::Path::new(owned.path().file_name().unwrap()).join("out");
-    let mut command = step("write", "i.write", "params = { path = 'unused' }");
-    command.params = serde_json::json!({"path": relative_output});
-    let raw = sc_api::json::canonical_bytes(
-        &serde_json::to_value(expected_replay(command.clone(), &opts())).unwrap(),
-    )
-    .len()
-        + command.path.as_str().len();
-    let (mut session, _) = setup_policy(2, raw);
-    let scratch = dir.path().join("scratch");
-    session = session.with_work_dir(scratch.clone());
-    let key = session.canonical_command_key().unwrap();
-    assert!(matches!(
-        session.run_interactive(key, command.clone(), &opts(), &mut []),
-        Err(InteractiveAdmissionError::RecordCapacity)
-    ));
-    assert!(!relative_output.exists());
-    assert!(!scratch.exists());
-    assert_eq!(session.canonical_command_key(), Some(key));
-    command.pre.push(Hook::Command {
-        command: "t.grow".into(),
-        params: serde_json::from_value(serde_json::json!({"n": "bad"})).unwrap(),
-    });
-    assert!(
-        matches!(session.run_interactive(key, command, &opts(), &mut []), Err(InteractiveAdmissionError::Diagnostic(d)) if d.code().as_str() == "API0001")
-    );
 }
 
 #[test]
-fn publication_refusal_and_sink_failure_preserve_saved_acceptance_and_namespace() {
-    use sc_app::session::SessionViewStatus;
-    use sc_app::view::{ClientId, MetadataRefusal, PublishOutcome};
+fn sink_failure_preserves_saved_acceptance_and_namespace() {
     struct FailSink;
     impl sc_app::sink::Sink for FailSink {
         fn events(&mut self, _: &[sc_api::event::Event]) -> Result<(), Diagnostic> {
             Err(Diagnostic::new(sc_io::IO0002, "sink fault"))
         }
     }
-    let (mut session, catalog) = setup_config(3, 1_048_576, test_registry(), 1);
-    let lease = catalog.acquire_latest(ClientId(1)).unwrap();
-    let held = catalog.get(lease.id, lease.key).unwrap();
+    let mut session = setup_config(3, test_registry());
+    let before = session.canonical_command_key().unwrap();
     let result = session
         .run_interactive(
             session.canonical_command_key().unwrap(),
@@ -704,12 +541,8 @@ fn publication_refusal_and_sink_failure_preserve_saved_acceptance_and_namespace(
         .unwrap();
     assert_eq!(result.disposition, InteractiveDisposition::Accepted);
     assert_eq!(result.sink_error.unwrap().message, "sink fault");
-    assert_eq!(
-        result.publication,
-        SessionViewStatus::Publication(PublishOutcome::MetadataRefused(MetadataRefusal::Capacity))
-    );
     let key = result.key.unwrap();
-    assert!(key.design > lease.key.design);
+    assert!(key.design > before.design);
     assert_eq!(session.canonical_command_key(), Some(key));
     let record = &session.interactive_history().unwrap().records()[0];
     assert_eq!(record.after_design, key.design);
@@ -717,14 +550,6 @@ fn publication_refusal_and_sink_failure_preserve_saved_acceptance_and_namespace(
     assert_eq!(
         record.undo,
         UndoEvidence::Barrier(UndoBarrier::SourceChanged)
-    );
-    assert!(catalog.get(lease.id, lease.key).is_ok());
-    catalog.release(lease.id).unwrap();
-    drop(held);
-    catalog.synchronize();
-    assert_eq!(
-        session.retry_views(),
-        SessionViewStatus::Publication(PublishOutcome::Queued)
     );
     assert_eq!(session.canonical_command_key(), Some(key));
     assert_eq!(session.interactive_history().unwrap().records().len(), 1);
@@ -754,7 +579,7 @@ impl sc_app::sink::Sink for CaptureSink {
 
 #[test]
 fn ordinary_and_interactive_share_exact_hook_output_events_metrics_and_work() {
-    let (mut live, _) = setup(3);
+    let mut live = setup(3);
     let mut command = step("a", "t.shuffle", "params = { iters = 2 }");
     command.pre.push(Hook::Command {
         command: "t.grow".into(),
@@ -817,7 +642,7 @@ fn ordinary_and_interactive_share_exact_hook_output_events_metrics_and_work() {
 
 #[test]
 fn internal_undo_and_source_changes_are_barriers_without_resetting_capacity() {
-    let (mut session, _) = setup(4);
+    let mut session = setup(4);
     run(&mut session, "a", "t.grow", "params = { n = 2 }");
     run(&mut session, "b", "t.shuffle", "params = { iters = 1 }");
     run(
@@ -863,11 +688,11 @@ fn internal_undo_and_source_changes_are_barriers_without_resetting_capacity() {
         UndoEvidence::Barrier(UndoBarrier::SourceChanged)
     );
     session
-        .enable_interactive(SessionHistoryPolicy::new(4, 1_048_576).unwrap())
+        .enable_interactive(SessionHistoryPolicy::new(4).unwrap())
         .unwrap();
     assert_eq!(
         session
-            .enable_interactive(SessionHistoryPolicy::new(5, 1_048_576).unwrap())
+            .enable_interactive(SessionHistoryPolicy::new(5).unwrap())
             .unwrap_err()
             .code()
             .as_str(),
@@ -887,7 +712,7 @@ fn internal_undo_and_source_changes_are_barriers_without_resetting_capacity() {
 #[test]
 fn replacement_and_compaction_rejection_restore_data_with_new_design_identity() {
     for action in ["replace_reject", "compact_reject"] {
-        let (mut session, _) = setup(4);
+        let mut session = setup(4);
         run(&mut session, "a", "t.grow", "params = { n = 2 }");
         let key = session.canonical_command_key().unwrap();
         let failed = run(
@@ -921,7 +746,7 @@ fn step(path: &str, command: &str, params: &str) -> Step {
 
 #[test]
 fn accepted_commands_keep_live_groups_facts_and_records() {
-    let (mut session, catalog) = setup(3);
+    let mut session = setup(3);
     for (path, command, params) in [
         ("a", "t.grow", "params = { n = 2 }"),
         ("b", "t.shuffle", "params = { iters = 2 }"),
@@ -936,7 +761,6 @@ fn accepted_commands_keep_live_groups_facts_and_records() {
             .unwrap();
         assert_eq!(result.disposition, InteractiveDisposition::Accepted);
         assert_eq!(result.key, session.canonical_command_key());
-        catalog.synchronize();
     }
     assert_eq!(session.db().history().len(), 3);
     let result = session
@@ -980,7 +804,7 @@ fn run(
 
 #[test]
 fn missing_facts_keep_registered_detail_and_no_side_effect() {
-    let (mut session, _) = setup(3);
+    let mut session = setup(3);
     let key = session.canonical_command_key().unwrap();
     let error = session
         .run_interactive(
@@ -1002,7 +826,7 @@ fn missing_facts_keep_registered_detail_and_no_side_effect() {
 
 #[test]
 fn recovered_reservations_seed_real_baseline_and_next_step_hash() {
-    let (mut session, catalog) = setup(8);
+    let mut session = setup(8);
     run(&mut session, "a", "t.grow", "params = { n = 2 }");
     let accepted_hash = session.interactive_history().unwrap().records()[0].after_hash;
     let key = session.canonical_command_key().unwrap();
@@ -1030,12 +854,11 @@ fn recovered_reservations_seed_real_baseline_and_next_step_hash() {
         "session_recovery.r1"
     );
     assert!(session.db().high_water().modules >= 3);
-    catalog.synchronize();
 }
 
 #[test]
 fn hooks_have_exact_dense_evidence_and_policy_rejection_recovers_all_groups() {
-    let (mut session, _) = setup(8);
+    let mut session = setup(8);
     let mut command = step("a", "t.shuffle", "params = { iters = 2 }");
     command.pre.push(Hook::Command {
         command: "t.grow".into(),
@@ -1172,7 +995,7 @@ fn partial_baseline_retry_and_cleanup_never_accumulate_unreferenced_files() {
         &sc_worker::Workers::default(),
         false,
     );
-    let (mut session, _catalog) = setup_store(
+    let mut session = setup_store(
         12,
         Box::new(FaultStore {
             inner: store,
@@ -1194,13 +1017,13 @@ fn partial_baseline_retry_and_cleanup_never_accumulate_unreferenced_files() {
     let first_bytes = std::fs::read(&baseline).unwrap();
     assert_eq!(session.canonical_command_key(), Some(recovered));
     assert_eq!(session.interactive_history().unwrap().records().len(), 1);
-    let stale = sc_view::ViewKey {
+    let stale = sc_app::session::StateKey {
         epoch: recovered.epoch - 1,
         ..recovered
     };
     assert!(matches!(
         session.run_interactive(stale, next(), &opts(), &mut []),
-        Err(InteractiveAdmissionError::StaleView)
+        Err(InteractiveAdmissionError::StaleState)
     ));
     assert!(
         session
@@ -1277,7 +1100,7 @@ fn unsupported_store_refuses_before_interactive_execution_or_baseline_writes() {
         Session::new(test_registry(), build(), &sc_worker::Workers::default()).unwrap();
     session.replace_store(Box::new(Unsupported)).unwrap();
     let error = session
-        .enable_interactive(SessionHistoryPolicy::new(2, 1024).unwrap())
+        .enable_interactive(SessionHistoryPolicy::new(2).unwrap())
         .unwrap_err();
     assert_eq!(error.code().as_str(), "APP1101");
     assert!(error.message.contains("store does not support"));
@@ -1298,7 +1121,7 @@ fn unsupported_store_refuses_before_interactive_execution_or_baseline_writes() {
 fn save_failure_restores_facts_full_redo_and_releases_the_record_reservation() {
     let faults = Arc::new(Mutex::new(Faults::default()));
     let store = CheckpointStore::temp(&build(), &sc_worker::Workers::default()).unwrap();
-    let (mut session, _catalog) = setup_store(
+    let mut session = setup_store(
         4,
         Box::new(FaultStore {
             inner: store,
@@ -1351,7 +1174,7 @@ fn save_failure_restores_facts_full_redo_and_releases_the_record_reservation() {
 
 #[test]
 fn cancellation_and_pruning_keep_honest_recovery_and_undo_evidence() {
-    let (session, _) = setup(6);
+    let session = setup(6);
     let cancel = sc_app::session::CancelHandle::default();
     let mut session = session.with_cancel(cancel.clone());
     run(&mut session, "a", "t.grow", "params = { n = 1 }");
@@ -1400,8 +1223,8 @@ fn cancellation_and_pruning_keep_honest_recovery_and_undo_evidence() {
 
 #[test]
 fn recovered_allocator_state_changes_the_next_recipe_hash() {
-    let (mut left, _) = setup(4);
-    let (mut right, _) = setup(4);
+    let mut left = setup(4);
+    let mut right = setup(4);
     for session in [&mut left, &mut right] {
         run(session, "a", "t.grow", "params = { n = 1 }");
     }
@@ -1432,124 +1255,8 @@ fn recovered_allocator_state_changes_the_next_recipe_hash() {
 }
 
 #[test]
-fn retained_history_owns_only_canonical_bytes_and_exact_path_backing() {
-    let (mut session, _) = setup(2);
-    let empty_bytes = session.interactive_retained_bytes().unwrap();
-    run(&mut session, "a", "t.grow", "params = { n = 1 }");
-    run(&mut session, "q", "i.query", "");
-    let history = session.interactive_history().unwrap();
-    for record in history.records() {
-        let temporary: serde_json::Value = serde_json::from_slice(record.encoded_replay()).unwrap();
-        assert_eq!(
-            sc_api::json::canonical_bytes(&temporary),
-            record.encoded_replay()
-        );
-    }
-    let backing: usize = history
-        .records()
-        .iter()
-        .map(|r| {
-            r.encoded_replay().len()
-                + r.before_origin.as_ref().map_or(0, |o| o.path.len())
-                + r.after_origin.path.len()
-        })
-        .sum();
-    assert_eq!(
-        session.interactive_retained_bytes().unwrap(),
-        empty_bytes + backing + 1
-    );
-    println!(
-        "record_inline={} history_inline={} empty={} accepted={} backing={} vector_bytes={} optional_history_inline={}",
-        std::mem::size_of::<sc_app::session::AcceptedRecord>(),
-        std::mem::size_of::<sc_app::session::SessionHistory>(),
-        empty_bytes,
-        session.interactive_retained_bytes().unwrap(),
-        backing,
-        history.retained_bytes() - backing,
-        std::mem::size_of::<Option<sc_app::session::SessionHistory>>()
-    );
-    let note = SessionHistoryPolicy::new(200, 1_048_576)
-        .unwrap()
-        .startup_note();
-    assert_eq!(note.code().as_str(), "APP1107");
-    assert!(
-        note.message
-            .contains("200 accepted commands, 1048576 retained record bytes")
-    );
-}
-
-#[test]
-fn save_observes_only_the_preceding_accepted_publication() {
-    struct ObservedStore {
-        store: CheckpointStore,
-        catalog: ViewCatalog,
-        seen: Arc<Mutex<Vec<sc_view::ViewKey>>>,
-    }
-    impl StepStore for ObservedStore {
-        fn owns_recovery_baseline(&self, path: &StepPath, hash: CheckpointHash) -> bool {
-            self.store.owns_recovery_baseline(path, hash)
-        }
-        fn save_recovery_baseline(
-            &mut self,
-            path: &StepPath,
-            hash: CheckpointHash,
-            facts: FactSet,
-            db: &Db,
-        ) -> Result<(), Diagnostic> {
-            self.store.save_recovery_baseline(path, hash, facts, db)
-        }
-        fn discard_recovery_baseline(
-            &mut self,
-            path: &StepPath,
-            hash: CheckpointHash,
-        ) -> Result<(), Diagnostic> {
-            self.store.discard_recovery_baseline(path, hash)
-        }
-        fn supports_recovery_baselines(&self) -> bool {
-            true
-        }
-        fn save(
-            &mut self,
-            path: &StepPath,
-            hash: CheckpointHash,
-            facts: FactSet,
-            db: &Db,
-        ) -> Result<(), Diagnostic> {
-            self.catalog.synchronize();
-            let lease = self
-                .catalog
-                .acquire_latest(sc_app::view::ClientId(100))
-                .unwrap();
-            self.seen.lock().unwrap().push(lease.key);
-            self.catalog.release(lease.id).unwrap();
-            self.store.save(path, hash, facts, db)
-        }
-        fn load(&self, path: &StepPath, hash: CheckpointHash) -> Result<Loaded, Diagnostic> {
-            self.store.load(path, hash)
-        }
-    }
-    let (mut session, catalog) = setup_fresh(test_registry(), 4);
-    let seen = Arc::new(Mutex::new(Vec::new()));
-    session
-        .replace_store(Box::new(ObservedStore {
-            store: CheckpointStore::temp(&build(), &sc_worker::Workers::default()).unwrap(),
-            catalog,
-            seen: Arc::clone(&seen),
-        }))
-        .unwrap();
-    session
-        .enable_interactive(SessionHistoryPolicy::new(2, 1_048_576).unwrap())
-        .unwrap();
-    let input = session.canonical_command_key().unwrap();
-    let result = run(&mut session, "a", "t.grow", "params = { n = 1 }");
-    assert_eq!(result.disposition, InteractiveDisposition::Accepted);
-    assert_eq!(seen.lock().unwrap().as_slice(), &[input]);
-    assert_ne!(result.key, Some(input));
-}
-
-#[test]
 fn explicit_ordinary_input_reset_replaces_pending_recovery_provenance() {
-    let (mut session, _) = setup(4);
+    let mut session = setup(4);
     run(&mut session, "a", "t.grow", "params = { n = 1 }");
     run(&mut session, "bad", "t.panic", "");
     let ordinary = Flow {
@@ -1572,12 +1279,7 @@ fn explicit_ordinary_input_reset_replaces_pending_recovery_provenance() {
     assert_eq!(session.db().snapshot().design.insts.len(), 3);
 }
 
-fn lifecycle_store() -> (
-    Session,
-    ViewCatalog,
-    tempfile::TempDir,
-    sc_app::rundir::RunDir,
-) {
+fn lifecycle_store() -> (Session, tempfile::TempDir, sc_app::rundir::RunDir) {
     let directory = tempfile::tempdir().unwrap();
     let run_dir = sc_app::rundir::RunDir::create(&directory.path().join("run")).unwrap();
     let store = CheckpointStore::new(
@@ -1587,13 +1289,13 @@ fn lifecycle_store() -> (
         &sc_worker::Workers::default(),
         false,
     );
-    let (session, catalog) = setup_store(8, Box::new(store));
-    (session, catalog, directory, run_dir)
+    let session = setup_store(8, Box::new(store));
+    (session, directory, run_dir)
 }
 
 #[test]
 fn store_replacement_refuses_pending_cleanup_and_preserves_original_ownership() {
-    let (mut session, _catalog, _directory, run_dir) = lifecycle_store();
+    let (mut session, _directory, run_dir) = lifecycle_store();
     run(&mut session, "a", "t.grow", "params = { n = 1 }");
     run(&mut session, "bad", "t.panic", "");
     run(
@@ -1631,7 +1333,7 @@ fn store_replacement_refuses_pending_cleanup_and_preserves_original_ownership() 
 
 #[test]
 fn store_replacement_refuses_even_empty_enabled_history_without_resetting_it() {
-    let (mut session, _catalog) = setup(1);
+    let mut session = setup(1);
     let key = session.canonical_command_key();
     assert_eq!(
         session
@@ -1661,7 +1363,7 @@ fn store_replacement_refuses_even_empty_enabled_history_without_resetting_it() {
 
 #[test]
 fn store_replacement_refuses_record_referenced_baseline_without_erasing_history() {
-    let (mut session, _catalog, _directory, run_dir) = lifecycle_store();
+    let (mut session, _directory, run_dir) = lifecycle_store();
     run(&mut session, "a", "t.grow", "params = { n = 1 }");
     run(&mut session, "bad", "t.panic", "");
     run(&mut session, "q", "i.query", "");
@@ -1692,7 +1394,7 @@ fn store_replacement_refuses_record_referenced_baseline_without_erasing_history(
 
 #[test]
 fn typed_and_stale_admission_have_no_epoch_or_history_effect() {
-    let (mut session, _) = setup(1);
+    let mut session = setup(1);
     let key = session.canonical_command_key().unwrap();
     let bad = step("bad", "t.grow", "params = { n = 'wrong' }");
     let error = session
@@ -1722,7 +1424,7 @@ fn typed_and_stale_admission_have_no_epoch_or_history_effect() {
             &opts(),
             &mut []
         ),
-        Err(InteractiveAdmissionError::StaleView)
+        Err(InteractiveAdmissionError::StaleState)
     ));
     assert!(matches!(
         session.run_interactive(

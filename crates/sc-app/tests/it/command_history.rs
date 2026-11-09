@@ -9,12 +9,8 @@ use sc_app::flow::Step;
 use sc_app::session::{
     InteractiveAdmissionError, InteractiveDisposition, Session, SessionHistoryPolicy,
 };
-use sc_app::view::metadata::FrozenMetadataPolicy;
-use sc_app::view::{SystemClock, ViewCatalog, ViewConfig};
 use sc_kernel::Ctx;
-use sc_view::limits::Limits;
 use std::sync::Arc;
-use std::time::Duration;
 
 struct Mutation;
 impl Command<Ctx> for Mutation {
@@ -81,38 +77,22 @@ impl Command<Ctx> for Query {
         Ok(())
     }
 }
-fn fixture_store(store: Option<Box<dyn sc_app::store::StepStore>>) -> (Session, ViewCatalog) {
+fn fixture_store(store: Option<Box<dyn sc_app::store::StepStore>>) -> Session {
     let registry = common::registry_with(|r| {
         r.add(Box::new(Mutation));
         r.add(Box::new(FactOnly));
         r.add(Box::new(Query));
     });
-    let limits = Limits::default();
-    let (catalog, publisher) = ViewCatalog::new_with_metadata(
-        &limits,
-        ViewConfig {
-            handoff_slots: 4,
-            anchors: 4,
-            poll_interval: Duration::from_millis(1),
-        },
-        Arc::new(SystemClock::default()),
-        FrozenMetadataPolicy::from_limits(&limits, 100_000).unwrap(),
-        None,
-    )
-    .unwrap();
-    let mut session = Session::new(registry, build(), &opts().workers)
-        .unwrap()
-        .with_views(publisher)
-        .unwrap();
+    let mut session = Session::new(registry, build(), &opts().workers).unwrap();
     if let Some(store) = store {
         session.replace_store(store).unwrap();
     }
     session
-        .enable_interactive(SessionHistoryPolicy::new(32, 1_048_576).unwrap())
+        .enable_interactive(SessionHistoryPolicy::new(32).unwrap())
         .unwrap();
-    (session, catalog)
+    session
 }
-fn fixture() -> (Session, ViewCatalog) {
+fn fixture() -> Session {
     fixture_store(None)
 }
 fn step(path: &str, command: &str) -> Step {
@@ -179,7 +159,7 @@ fn redo(session: &mut Session) {
 }
 #[test]
 fn two_mutations_query_undo_twice_redo_twice() {
-    let (mut session, catalog) = fixture();
+    let mut session = fixture();
     run(&mut session, "a", "h.mutation");
     run(&mut session, "qa", "h.query");
     run(&mut session, "b", "h.mutation");
@@ -195,9 +175,6 @@ fn two_mutations_query_undo_twice_redo_twice() {
     undo(&mut session);
     assert_eq!(session.db().snapshot().design.modules.len(), 2);
     assert_eq!(session.db().history_state().applied, 2);
-    catalog.synchronize();
-    let lease = catalog.acquire_latest(sc_app::view::ClientId(1)).unwrap();
-    assert_eq!(lease.key, session.canonical_command_key().unwrap());
     undo(&mut session);
     assert_eq!(session.db().snapshot().design.modules.len(), 0);
     redo(&mut session);
@@ -218,21 +195,21 @@ fn two_mutations_query_undo_twice_redo_twice() {
 }
 #[test]
 fn fact_only_action_has_no_fake_epoch_and_stale_token_refuses() {
-    let (mut session, _) = fixture();
+    let mut session = fixture();
     let old = session.command_state_key().unwrap();
     run(&mut session, "fact", "h.fact");
     let current = session.command_state_key().unwrap();
-    assert_eq!(old.view, current.view);
+    assert_eq!(old.state, current.state);
     assert_eq!(current.revision, old.revision + 1);
     assert!(matches!(
         session.undo_interactive(old),
         Err(InteractiveAdmissionError::StaleCommandState)
     ));
     let mut wrong = current;
-    wrong.view.epoch += 1;
+    wrong.state.epoch += 1;
     assert!(matches!(
         session.undo_interactive(wrong),
-        Err(InteractiveAdmissionError::StaleView)
+        Err(InteractiveAdmissionError::StaleState)
     ));
     undo(&mut session);
     assert!(
@@ -254,7 +231,7 @@ fn fact_only_action_has_no_fake_epoch_and_stale_token_refuses() {
 #[test]
 fn query_after_undo_preserves_redo_and_original_branch() {
     use sc_app::session::ReplayDisposition::{Abandoned, Applied, Undone};
-    let (mut session, _) = fixture();
+    let mut session = fixture();
     for (p, c) in [
         ("a", "h.mutation"),
         ("qa", "h.query"),
@@ -308,7 +285,7 @@ fn query_after_undo_preserves_redo_and_original_branch() {
 }
 #[test]
 fn accepted_no_group_rebranch_discards_both_redos() {
-    let (mut session, _) = fixture();
+    let mut session = fixture();
     run(&mut session, "a", "h.mutation");
     undo(&mut session);
     run(&mut session, "fact", "h.fact");
@@ -425,21 +402,16 @@ impl sc_app::store::StepStore for FaultStore {
         self.inner.discard_recovery_baseline(p, h)
     }
 }
-fn persistent_fixture() -> (
-    Session,
-    ViewCatalog,
-    tempfile::TempDir,
-    Arc<std::sync::Mutex<Faults>>,
-) {
+fn persistent_fixture() -> (Session, tempfile::TempDir, Arc<std::sync::Mutex<Faults>>) {
     let dir = tempfile::tempdir().unwrap();
     let run = sc_app::rundir::RunDir::create(&dir.path().join("run")).unwrap();
     let faults = Arc::new(std::sync::Mutex::new(Faults::default()));
     let inner = sc_app::store::CheckpointStore::new(&run, None, &build(), &opts().workers, false);
-    let (session, catalog) = fixture_store(Some(Box::new(FaultStore {
+    let session = fixture_store(Some(Box::new(FaultStore {
         inner,
         faults: Arc::clone(&faults),
     })));
-    (session, catalog, dir, faults)
+    (session, dir, faults)
 }
 fn journal(session: &Session) -> (Vec<(String, u64)>, usize) {
     let state = session.db().history_state();
@@ -455,7 +427,7 @@ fn journal(session: &Session) -> (Vec<(String, u64)>, usize) {
 #[test]
 fn save_failure_after_moves_restores_full_action_state() {
     for panic in [false, true] {
-        let (mut session, _catalog, _dir, faults) = persistent_fixture();
+        let (mut session, _dir, faults) = persistent_fixture();
         run(&mut session, "a", "h.mutation");
         run(&mut session, "b", "h.mutation");
         undo(&mut session);
@@ -516,7 +488,7 @@ fn save_failure_after_moves_restores_full_action_state() {
 }
 #[test]
 fn candidate_cleanup_failure_blocks_new_identity_and_foreign_conflict_keeps_bytes() {
-    let (mut session, _catalog, dir, faults) = persistent_fixture();
+    let (mut session, dir, faults) = persistent_fixture();
     run(&mut session, "a", "h.mutation");
     faults.lock().unwrap().save = true;
     let result = session
@@ -555,7 +527,7 @@ fn candidate_cleanup_failure_blocks_new_identity_and_foreign_conflict_keeps_byte
 }
 #[test]
 fn persistent_close_keeps_accepted_action_baseline_and_bounded_owners() {
-    let (mut session, catalog, dir, faults) = persistent_fixture();
+    let (mut session, dir, faults) = persistent_fixture();
     run(&mut session, "a", "h.mutation");
     run(&mut session, "q", "h.query");
     let original = session
@@ -565,7 +537,6 @@ fn persistent_close_keeps_accepted_action_baseline_and_bounded_owners() {
         .iter()
         .map(|r| r.encoded_replay().to_vec())
         .collect::<Vec<_>>();
-    let retained = session.interactive_retained_bytes().unwrap();
     for _ in 0..20 {
         undo(&mut session);
         redo(&mut session);
@@ -580,17 +551,6 @@ fn persistent_close_keeps_accepted_action_baseline_and_bounded_owners() {
             .map(|r| r.encoded_replay().to_vec())
             .collect::<Vec<_>>(),
         original
-    );
-    let current_path = faults.lock().unwrap().last_path.clone();
-    assert_eq!(
-        session.interactive_retained_bytes().unwrap(),
-        retained + current_path.len() - 1
-    );
-    println!(
-        "action_cycles=20 records=2 retained_before={} retained_after={} current_path_bytes={}",
-        retained,
-        session.interactive_retained_bytes().unwrap(),
-        current_path.len()
     );
     let checkpoints = dir.path().join("run/checkpoints");
     let mut baselines = std::fs::read_dir(&checkpoints)
@@ -617,14 +577,13 @@ fn persistent_close_keeps_accepted_action_baseline_and_bounded_owners() {
     assert!(checkpoints.join("q.alias").is_file());
     drop(session);
     assert!(faults.lock().unwrap().dropped);
-    drop(catalog);
     for (path, bytes) in files {
         assert_eq!(std::fs::read(path).unwrap(), bytes);
     }
 }
 #[test]
 fn actual_state_seed_after_undo_preserves_allocator_reservations() {
-    let (mut session, _catalog, dir, _faults) = persistent_fixture();
+    let (mut session, dir, _faults) = persistent_fixture();
     run(&mut session, "a", "h.mutation");
     let hwm = session.db().high_water();
     undo(&mut session);
@@ -815,25 +774,9 @@ fn ordinary_timing_exports_and_mutating_hooks_are_whole_commands() {
     registry.add(Box::new(Move));
     registry.add(Box::new(Query));
     let registry = Arc::new(registry.finish().unwrap());
-    let limits = Limits::default();
-    let (catalog, publisher) = ViewCatalog::new_with_metadata(
-        &limits,
-        ViewConfig {
-            handoff_slots: 8,
-            anchors: 8,
-            poll_interval: Duration::from_millis(1),
-        },
-        Arc::new(SystemClock::default()),
-        FrozenMetadataPolicy::from_limits(&limits, 100_000).unwrap(),
-        None,
-    )
-    .unwrap();
-    let mut session = Session::new(Arc::clone(&registry), build(), &opts().workers)
-        .unwrap()
-        .with_views(publisher)
-        .unwrap();
+    let mut session = Session::new(Arc::clone(&registry), build(), &opts().workers).unwrap();
     session
-        .enable_interactive(SessionHistoryPolicy::new(8, 1_048_576).unwrap())
+        .enable_interactive(SessionHistoryPolicy::new(8).unwrap())
         .unwrap();
     let run_step = |session: &mut Session,
                     path: &str,
@@ -929,19 +872,11 @@ fn ordinary_timing_exports_and_mutating_hooks_are_whole_commands() {
     assert_eq!(spef.kind, CommandKind::Mutation);
     assert!(!spef.undoable);
     assert!(spef.provides.contains(&Fact::Parasitics));
-    catalog.synchronize();
-    assert_eq!(
-        catalog
-            .acquire_latest(sc_app::view::ClientId(1))
-            .unwrap()
-            .key,
-        session.canonical_command_key().unwrap()
-    );
 }
 
 #[test]
 fn rejected_no_group_rebranch_preserves_both_redos() {
-    let (mut session, _catalog, _dir, faults) = persistent_fixture();
+    let (mut session, _dir, faults) = persistent_fixture();
     run(&mut session, "a", "h.mutation");
     undo(&mut session);
     let before = journal(&session);
@@ -978,7 +913,7 @@ fn rejected_no_group_rebranch_preserves_both_redos() {
 #[test]
 fn prepublication_candidate_owner_does_not_delete_later_foreign_file() {
     use std::os::unix::fs::PermissionsExt as _;
-    let (mut session, _catalog, dir, _faults) = persistent_fixture();
+    let (mut session, dir, _faults) = persistent_fixture();
     run(&mut session, "a", "h.mutation");
     let checkpoints = dir.path().join("run/checkpoints");
     let original = std::fs::metadata(&checkpoints).unwrap().permissions();
@@ -1028,7 +963,7 @@ fn recovery_files(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
 }
 #[test]
 fn ordinary_acquire_after_action_overlap_does_not_orphan_cleanup() {
-    let (mut session, _catalog, dir, _faults) = persistent_fixture();
+    let (mut session, dir, _faults) = persistent_fixture();
     for n in 0..3 {
         run(&mut session, &format!("a{n}"), "h.mutation");
         undo(&mut session);
@@ -1045,7 +980,7 @@ fn ordinary_acquire_after_action_overlap_does_not_orphan_cleanup() {
 }
 #[test]
 fn ordinary_acquire_preserves_failed_candidate_and_cleanup_across_repeated_reset() {
-    let (mut session, _catalog, dir, faults) = persistent_fixture();
+    let (mut session, dir, faults) = persistent_fixture();
     run(&mut session, "a", "h.mutation");
     undo(&mut session);
     faults.lock().unwrap().save = true;
@@ -1065,7 +1000,7 @@ fn ordinary_acquire_preserves_failed_candidate_and_cleanup_across_repeated_reset
     let files = recovery_files(dir.path());
     let token = session.command_state_key().unwrap();
     let error = session
-        .run_interactive(token.view, step("blocked", "h.query"), &opts(), &mut [])
+        .run_interactive(token.state, step("blocked", "h.query"), &opts(), &mut [])
         .unwrap_err();
     let d = error.diagnostic().unwrap();
     assert_eq!(d.code().as_str(), "IO0002");

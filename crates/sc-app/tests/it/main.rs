@@ -46,13 +46,6 @@ mod synth_remove_unread_flow;
 mod timing_driven;
 mod trial_placement;
 mod verilog_def;
-mod view_connectivity;
-mod view_history;
-mod view_observations;
-mod view_publication;
-mod view_queries;
-mod view_server;
-mod view_session;
 
 /// The folder of this crate, read at run time: `env!` keeps the path of the worktree whose build
 /// was cloned for a new worktree (`cargo xtask ci` checks that tests do not use it).

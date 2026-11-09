@@ -384,30 +384,3 @@ fn open(
     }
     Ok((session, open, writer))
 }
-
-/// Execute the checked flow with Session-owned accepted publication.
-/// # Errors
-/// Returns the errors of [`execute`] or view attachment.
-pub fn execute_with_views(
-    reg: Arc<Registry>,
-    inv: Invocation,
-    publisher: crate::view::ViewPublisher,
-) -> Result<RunReport, Diagnostic> {
-    let flow = inv.flow.clone();
-    let opts = inv.opts.clone();
-    let (session, mut run) = open_execution(reg, inv, Vec::new(), None, CancelHandle::default())?;
-    let mut session = match session.with_views(publisher) {
-        Ok(session) => session,
-        Err(error) => {
-            let _ = run.finish();
-            return Err(error);
-        }
-    };
-    let report = match run.take_checked() {
-        Some(p) => session.run_in_prepared(&mut run, &flow, &p, &opts),
-        None => session.run_in(&mut run, &flow, &opts),
-    };
-    let finished = run.finish();
-    let report = report?;
-    finished.map(|()| report)
-}

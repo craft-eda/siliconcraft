@@ -44,11 +44,12 @@ default-members = [
   "crates/sc-sat",
   "crates/sc-slang",
   "crates/sc-steiner",
+  "crates/sc-server",
+  "crates/sc-tiles",
   "crates/sc-synth",
   "crates/sc-timing",
   "crates/sc-word",
   "crates/sc-worker",
-  "crates/sc-view",
 ]
 
 [workspace.dependencies]

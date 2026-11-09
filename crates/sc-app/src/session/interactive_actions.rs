@@ -3,11 +3,10 @@
 use super::interactive::{AcceptedSeed, Baseline, recovery_path, unavailable};
 use super::interactive_history::JournalFrontier;
 use super::{
-    ActionBarrier, ActionClass, InteractiveAdmissionError, InteractiveDisposition,
+    ActionBarrier, ActionClass, ActionKey, InteractiveAdmissionError, InteractiveDisposition,
     InteractiveRecovery, InteractiveResult, ReplayDisposition, Session, SessionHistory,
     UndoBarrier, UndoEvidence,
 };
-use crate::view::PublicationKind;
 use crate::{
     codes,
     flow::{Hook, Step},
@@ -15,7 +14,6 @@ use crate::{
 };
 use sc_api::{command::CommandKind, diag::Diagnostic, fact::FactSet};
 use sc_db::{Db, checkpoint::state_seed};
-use sc_view::CommandStateKey;
 
 pub(super) fn next_revision(history: &SessionHistory) -> Result<u64, Diagnostic> {
     history.revision.checked_add(1).ok_or_else(|| {
@@ -115,11 +113,11 @@ pub(super) struct ActionPlan {
 }
 
 impl Session {
-    /// Exact accepted logical authority. Geometry leases do not grant this authority.
+    /// The exact accepted logical authority: the state key and the history revision.
     #[must_use]
-    pub fn command_state_key(&self) -> Option<CommandStateKey> {
-        Some(CommandStateKey {
-            view: self.canonical_command_key()?,
+    pub fn command_state_key(&self) -> Option<ActionKey> {
+        Some(ActionKey {
+            state: self.canonical_command_key()?,
             revision: self.interactive.as_ref()?.revision,
         })
     }
@@ -129,7 +127,7 @@ impl Session {
     /// Refuses stale authority, barriers, pruned spans and exhausted limits before effects.
     pub fn undo_interactive(
         &mut self,
-        expected: CommandStateKey,
+        expected: ActionKey,
     ) -> Result<InteractiveResult, InteractiveAdmissionError> {
         self.action_interactive(expected, false)
     }
@@ -138,14 +136,14 @@ impl Session {
     /// Refuses stale authority, invalid redo lineage, pruned spans and exhausted limits.
     pub fn redo_interactive(
         &mut self,
-        expected: CommandStateKey,
+        expected: ActionKey,
     ) -> Result<InteractiveResult, InteractiveAdmissionError> {
         self.action_interactive(expected, true)
     }
 
     fn plan_action(
         &self,
-        expected: CommandStateKey,
+        expected: ActionKey,
         redo: bool,
     ) -> Result<ActionPlan, InteractiveAdmissionError> {
         self.plan_action_with_epoch(expected, redo, self.ctx.db.command_revision().2.0)
@@ -153,13 +151,13 @@ impl Session {
 
     pub(super) fn plan_action_with_epoch(
         &self,
-        expected: CommandStateKey,
+        expected: ActionKey,
         redo: bool,
         issued: u64,
     ) -> Result<ActionPlan, InteractiveAdmissionError> {
         let current = self.command_state_key().ok_or_else(unavailable)?;
-        if expected.view != current.view {
-            return Err(InteractiveAdmissionError::StaleView);
+        if expected.state != current.state {
+            return Err(InteractiveAdmissionError::StaleState);
         }
         if expected.revision != current.revision {
             return Err(InteractiveAdmissionError::StaleCommandState);
@@ -175,10 +173,10 @@ impl Session {
         if record.action != ActionClass::UndoableMutation {
             return Err(uncertified(target, "target is not a mutation").into());
         }
-        if history.design != current.view.design
-            || history.generation != current.view.generation
-            || record.after_design != current.view.design
-            || record.generation != current.view.generation
+        if history.design != current.state.design
+            || history.generation != current.state.generation
+            || record.after_design != current.state.design
+            || record.generation != current.state.generation
         {
             return Err(uncertified(target, "source or generation changed").into());
         }
@@ -217,8 +215,7 @@ impl Session {
         }
         let groups = validate_groups(&self.ctx.db, record.undo, target, redo)?;
         epoch_headroom(issued, groups)?;
-        let (baseline_number, baseline_next, origin) =
-            self.admit_action_origin(history.policy.record_bytes)?;
+        let (baseline_number, baseline_next, origin) = self.admit_action_origin()?;
         Ok(ActionPlan {
             redo,
             target,
@@ -237,10 +234,7 @@ impl Session {
         })
     }
 
-    fn admit_action_origin(
-        &self,
-        record_bytes: usize,
-    ) -> Result<(u64, u64, Box<str>), InteractiveAdmissionError> {
+    fn admit_action_origin(&self) -> Result<(u64, u64, Box<str>), InteractiveAdmissionError> {
         let baseline_number = self
             .recovery
             .next
@@ -260,28 +254,12 @@ impl Session {
             )
         })?;
         let origin: Box<str> = recovery_path(baseline_number)?.as_str().into();
-        // The candidate and accepted seed overlap with the retained prior seed until save acceptance.
-        let overlap = origin
-            .len()
-            .checked_mul(2)
-            .and_then(|n| n.checked_add(std::mem::size_of::<Baseline>()))
-            .and_then(|n| {
-                n.checked_add(
-                    self.accepted
-                        .as_ref()
-                        .and_then(|s| s.origin.as_ref())
-                        .map_or(0, |o| o.path.len()),
-                )
-            });
-        if overlap.is_none_or(|n| n > record_bytes) {
-            return Err(InteractiveAdmissionError::RecordCapacity);
-        }
         Ok((baseline_number, baseline_next, origin))
     }
 
     fn action_interactive(
         &mut self,
-        expected: CommandStateKey,
+        expected: ActionKey,
         redo: bool,
     ) -> Result<InteractiveResult, InteractiveAdmissionError> {
         // Validate authority and candidate backing before cleanup, checkpoint capture or filesystem access.
@@ -339,9 +317,6 @@ impl Session {
                     history.frontier = JournalFrontier::capture(&self.ctx.db);
                 }
                 checkpoint.accept();
-                if let Some(views) = &mut self.views {
-                    views.publish(&self.ctx.db, PublicationKind::Accepted);
-                }
                 (
                     InteractiveDisposition::Accepted,
                     InteractiveRecovery::NotNeeded,
@@ -373,7 +348,6 @@ impl Session {
             metrics: Vec::new(),
             key: state.key,
             command_state: state.command_state,
-            publication: state.publication,
             sink_error: None,
         })
     }

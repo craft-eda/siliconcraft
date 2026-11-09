@@ -9,8 +9,6 @@
 pub mod buildid;
 pub(crate) mod builtin;
 pub mod codes;
-#[cfg(unix)]
-pub mod command_session;
 pub mod config;
 pub mod contract;
 pub(crate) mod cts;
@@ -19,6 +17,7 @@ pub(crate) mod floorplan;
 pub mod flow;
 pub mod help;
 pub(crate) mod hierarchy;
+pub mod inspect;
 pub(crate) mod io;
 pub mod knobs;
 pub mod normalize;
@@ -45,7 +44,6 @@ pub mod trace;
 pub use buildid::BuildId;
 pub use registry::Registry;
 
-pub mod view;
 #[doc(hidden)]
 pub use opt::{reference, repair_design_timer_per_round, run_timer_per_round};
 pub use place::trial::{TrialPlacement, trial_budget, trial_placement};

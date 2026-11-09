@@ -20,8 +20,8 @@ pub const HISTORY_POLICY_NOTE: Code = Code::note("APP1107");
 pub const RECOVERY_SEQUENCE: Code = Code::error("APP1108");
 /// The accepted record metadata allocation could not be reserved.
 pub const HISTORY_RESERVATION: Code = Code::error("APP1109");
-/// The accepted input path exceeds the explicit retained record limit.
-pub const HISTORY_ORIGIN_LIMIT: Code = Code::error("APP1110");
+/// An interactive replay record cannot be encoded.
+pub const HISTORY_RECORD_ENCODE: Code = Code::error("APP1124");
 /// An enabled Session history cannot replace its explicit policy.
 pub const HISTORY_POLICY_CHANGED: Code = Code::error("APP1111");
 /// Store replacement would discard a persistent Session ownership lifetime.
@@ -204,6 +204,26 @@ pub const FLOW_EMPTY: Code = Code::error("APP0419");
 pub const SAVE_HERMETIC: Code = Code::note("APP0420");
 /// The session of `sc run` panicked outside a command.
 pub const SESSION_PANICKED: Code = Code::error("APP0421");
+/// The run directory of `sc serve` cannot be trusted.
+pub const SERVE_RUN_DIR: Code = Code::error("APP1401");
+/// Another server already holds the run directory.
+pub const SERVE_BUSY: Code = Code::error("APP1402");
+/// A session file of a run directory cannot be trusted.
+pub const SERVE_SESSION_FILE: Code = Code::error("APP1403");
+/// The server cannot publish its socket or its record.
+pub const SERVE_IO: Code = Code::error("APP1404");
+/// The tile pyramid of the served checkpoint cannot be built or stored.
+pub const SERVE_PYRAMID: Code = Code::error("APP1405");
+/// A pyramid sidecar of the run directory is left out and built again.
+pub const SERVE_PYRAMID_REBUILT: Code = Code::note("APP1406");
+/// The server stopped on an I/O error while serving.
+pub const SERVE_STOPPED: Code = Code::error("APP1407");
+/// A connection could not be accepted for now; the server goes on.
+pub const SERVE_ACCEPT_RETRY: Code = Code::note("APP1408");
+/// A live rebuild of the tile pyramid failed; the old view stays.
+pub const SERVE_REBUILD: Code = Code::error("APP1409");
+/// The server cannot start a thread or catch signals.
+pub const SERVE_START: Code = Code::error("APP1410");
 
 /// The run directory is in use.
 pub(crate) const RUN_DIR_IN_USE: Code = Code::error("APP0501");
@@ -274,38 +294,8 @@ pub(crate) const EQUIV_NO_LIBERTY: Code = Code::error("APP1007");
 /// The design holds no record of the elaboration request for `equiv.netlist`.
 pub(crate) const EQUIV_NETLIST_NO_BUNDLE: Code = Code::error("APP1008");
 
-/// View input is not parseable.
-pub const VIEW_PARSE: Code = Code::error("APP1201");
-/// A view request envelope is invalid.
-pub const VIEW_INVALID_REQUEST: Code = Code::error("APP1202");
-/// A view method is unknown.
-pub const VIEW_METHOD: Code = Code::error("APP1203");
-/// A view parameter or local session-file constraint is invalid.
-pub const VIEW_PARAMS: Code = Code::error("APP1204");
-/// View protocol versions are incompatible.
-pub const VIEW_PROTOCOL: Code = Code::error("APP1205");
-/// A view session or key is stale.
-pub const VIEW_STALE: Code = Code::error("APP1206");
-/// A view lease expired.
-pub const VIEW_LEASE: Code = Code::error("APP1207");
-/// A view resource allowance is exhausted.
-pub const VIEW_RESOURCE: Code = Code::error("APP1208");
-/// View work was cancelled.
-pub const VIEW_CANCELLED: Code = Code::error("APP1209");
-/// A view mutation was refused by read-only policy.
-pub const VIEW_READ_ONLY: Code = Code::error("APP1210");
-/// A view service resource has another active owner.
-pub const VIEW_BUSY: Code = Code::error("APP1211");
-/// A view service resource is unavailable.
-pub const VIEW_UNAVAILABLE: Code = Code::error("APP1212");
-/// A view service invariant failed.
-pub const VIEW_INTERNAL: Code = Code::error("APP1013");
-/// The view service selected omitted application policy values.
-pub const VIEW_DEFAULTS: Code = Code::note("APP1020");
 /// A repeater cell left out of the buffered-net model.
 pub const BUFFERED_CELL_DROPPED: Code = Code::note("APP1213");
-/// A flow-only option was supplied to a view service command.
-pub const VIEW_OPTION: Code = Code::error("APP1021");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -388,9 +378,9 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "The allocator could not reserve the explicit accepted record metadata capacity. No interactive execution starts. Severity: error.",
     },
     CodeInfo {
-        code: HISTORY_ORIGIN_LIMIT,
-        summary: "Accepted input path exceeds history backing limit.",
-        explanation: "The existing accepted input path cannot fit the explicit per-record backing limit. Select a larger limit before enabling history. Severity: error.",
+        code: HISTORY_RECORD_ENCODE,
+        summary: "Replay record cannot be encoded.",
+        explanation: "The assembled step and its execution settings cannot be written as a canonical replay record. No interactive execution starts. Severity: error.",
     },
     CodeInfo {
         code: HISTORY_POLICY_CHANGED,
@@ -410,7 +400,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: HISTORY_POLICY,
         summary: "Interactive history policy is invalid.",
-        explanation: "The accepted command count and encoded record byte limit must be positive and representable. Choose explicit bounds that fit the host. Severity: error.",
+        explanation: "The accepted command count must be positive and representable. Choose an explicit bound that fits the host. Severity: error.",
     },
     CodeInfo {
         code: INTERACTIVE_UNAVAILABLE,
@@ -430,82 +420,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: HISTORY_POLICY_NOTE,
         summary: "Interactive history bounds selected.",
-        explanation: "The message records the explicit maximum accepted commands and canonical encoded bytes per command selected for this Session. Severity: note.",
-    },
-    CodeInfo {
-        code: VIEW_PARSE,
-        summary: "view input cannot be parsed",
-        explanation: "View input is not parseable JSON or framing. The payload retains the parse error details. Send a complete valid protocol message. Severity: error.",
-    },
-    CodeInfo {
-        code: VIEW_INVALID_REQUEST,
-        summary: "view request envelope is invalid",
-        explanation: "A view request or reply violates the protocol envelope. The payload retains the invalid-request details. Check message shape and request identities. Severity: error.",
-    },
-    CodeInfo {
-        code: VIEW_METHOD,
-        summary: "view method is unknown",
-        explanation: "The view service does not recognize the requested method. The payload retains the method-not-found details. Use a method supported by the negotiated protocol. Severity: error.",
-    },
-    CodeInfo {
-        code: VIEW_PARAMS,
-        summary: "view parameters are invalid",
-        explanation: "A view parameter or local session-file ownership, type or permission constraint is invalid. The payload retains the invalid-params details. Correct the named value or filesystem constraint. Severity: error.",
-    },
-    CodeInfo {
-        code: VIEW_PROTOCOL,
-        summary: "view protocol is incompatible",
-        explanation: "The view discovery or protocol version is unsupported. The payload retains the incompatible-protocol details. Use endpoints with the same supported protocol. Severity: error.",
-    },
-    CodeInfo {
-        code: VIEW_STALE,
-        summary: "view identity is stale",
-        explanation: "The view session or complete view key differs from the expected identity. The payload retains the stale-view details. Discover or acquire the current session and view again. Severity: error.",
-    },
-    CodeInfo {
-        code: VIEW_LEASE,
-        summary: "view lease expired",
-        explanation: "The connection no longer owns the requested view lease. The payload retains the lease-expired details. Acquire another lease before querying. Severity: error.",
-    },
-    CodeInfo {
-        code: VIEW_RESOURCE,
-        summary: "view resource allowance is exhausted",
-        explanation: "A configured view memory, capacity or work allowance cannot admit the operation. The payload retains the resource-exhausted details. Reduce the request or explicitly adjust the named allowance. Severity: error.",
-    },
-    CodeInfo {
-        code: VIEW_CANCELLED,
-        summary: "view work was cancelled",
-        explanation: "View query work was cancelled or reached its soft deadline. The payload retains the cancelled details. Retry with an appropriate request and deadline. Severity: error.",
-    },
-    CodeInfo {
-        code: VIEW_READ_ONLY,
-        summary: "view service is read-only",
-        explanation: "A mutation request reached a read-only view service. The payload retains the read-only details. Use this service for queries. Severity: error.",
-    },
-    CodeInfo {
-        code: VIEW_BUSY,
-        summary: "view service resource is busy",
-        explanation: "Another active owner holds a required view service resource. The payload retains the busy details. Use a different session directory or stop the owner before retrying. Severity: error.",
-    },
-    CodeInfo {
-        code: VIEW_UNAVAILABLE,
-        summary: "view service resource is unavailable",
-        explanation: "A required view service resource cannot be accessed. The payload retains the unavailable details. Check the named socket, stale discovery, file or transport condition. Severity: error.",
-    },
-    CodeInfo {
-        code: VIEW_INTERNAL,
-        summary: "view service invariant failed",
-        explanation: "An internal view service invariant failed. The payload retains the internal-error details. Report the operation and its input. Severity: error.",
-    },
-    CodeInfo {
-        code: VIEW_DEFAULTS,
-        summary: "view service policy defaults selected",
-        explanation: "The view service resolved omitted application policy values. The message lists every selected value. Pass explicit settings to select other values. These are application policy, not values implied by a checkpoint. Severity: note.",
-    },
-    CodeInfo {
-        code: VIEW_OPTION,
-        summary: "flow option does not apply to a view service",
-        explanation: "A flow-only global option was given to serve or rpc-proxy. These commands do not execute flows and cannot apply that option. Remove the named option and use the command's explicit arguments. Severity: error.",
+        explanation: "The message records the explicit maximum of accepted commands selected for this Session. Severity: note.",
     },
     CodeInfo {
         code: RUN_DIR_IN_USE,
@@ -923,6 +838,56 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "The thread that runs the session of `sc run` panicked outside a command: while it opened the run directory, wrote to a sink or rewrote `config.lock`. A command that panics is `KRN0004` instead and the session goes on. The message holds the text of the panic; the run ends with exit code 101 and the files of the run directory may be incomplete. This is a bug: report it with the message. Severity: error.",
     },
     CodeInfo {
+        code: SERVE_RUN_DIR,
+        summary: "the run directory of the server cannot be trusted",
+        explanation: "`sc serve --run DIR` and the client that reads `DIR/session.json` accept only a directory that is not a symbolic link, is owned by the user and is not writable by anyone else, and whose identity does not change while the server runs. The message says which check failed. Create the directory with mode 0700 as the user who runs the server. Severity: error.",
+    },
+    CodeInfo {
+        code: SERVE_BUSY,
+        summary: "the run directory is already served",
+        explanation: "The lock `DIR/session.lock` is held by another server, or `DIR/session.sock` accepts connections. One run directory has one server. Stop the other server or use another directory. Severity: error.",
+    },
+    CodeInfo {
+        code: SERVE_SESSION_FILE,
+        summary: "a session file of the run directory cannot be trusted",
+        explanation: "`session.json`, `session.sock` or `session.lock` has the wrong owner, a mode other than 0600, more than one link, is not of the expected kind, is larger than 4096 bytes, names a schema or socket this program does not know, or belongs to a server that is gone (its socket refuses connections or its lock is not held). The message says which. Remove the stale files or start the server again. Severity: error.",
+    },
+    CodeInfo {
+        code: SERVE_IO,
+        summary: "the server cannot publish its socket or its record",
+        explanation: "Binding or publishing the session socket, or writing `session.json`, failed with an operating system error before the server started to serve. The message names the file and the error. Severity: error.",
+    },
+    CodeInfo {
+        code: SERVE_STOPPED,
+        summary: "the server stopped on an I/O error",
+        explanation: "The server was serving and its runtime or its listener failed with an error that is not transient, so it stopped, removed its socket and record and exits. The message holds the operating system error. Severity: error.",
+    },
+    CodeInfo {
+        code: SERVE_ACCEPT_RETRY,
+        summary: "a connection could not be accepted for now",
+        explanation: "Accepting a connection failed with an error that can pass, such as too many open files or an aborted connection. The server waits a moment and goes on; the note comes once for a run of such errors. If it repeats, raise the limit of open files or lower the number of clients. Severity: note.",
+    },
+    CodeInfo {
+        code: SERVE_REBUILD,
+        summary: "a live rebuild of the tile pyramid failed",
+        explanation: "`sc serve --live` accepted a command and the pyramid of the new state could not be built, stored or published (a build error, a full disk, or a panic of the builder thread). The server goes on with the view it had; `GET /v1/status` shows the code, the message and the epoch of the view that stayed in `build_error` until a later rebuild succeeds. The message names the cause. Severity: error.",
+    },
+    CodeInfo {
+        code: SERVE_START,
+        summary: "the server cannot start a thread or catch signals",
+        explanation: "`sc serve` could not start one of its threads (the session worker, the pyramid builder or the signal watcher) or register the handlers for SIGINT and SIGTERM, so it stops before it serves. The message holds the operating system error. Severity: error.",
+    },
+    CodeInfo {
+        code: SERVE_PYRAMID,
+        summary: "the tile pyramid of the checkpoint cannot be built or stored",
+        explanation: "`sc serve` builds the pyramid of the checkpoint into `DIR/tiles/` when no sidecar of the same checkpoint and builder version exists, and the build, the write or the rename failed. The message names the file and the error. Severity: error.",
+    },
+    CodeInfo {
+        code: SERVE_PYRAMID_REBUILT,
+        summary: "a pyramid sidecar was left out and built again",
+        explanation: "`DIR/tiles/` holds a file of the name of the pyramid of this checkpoint that does not open as a tile archive, so it is replaced by a new build. The message names the file and the reason. Severity: note.",
+    },
+    CodeInfo {
         code: FACT_MISSING,
         summary: "a step requires a design fact that does not hold",
         explanation: "A command or hook of a step requires a design fact, such as `netlist` or `placed`, that no earlier step on its input chain has provided, or that a later step has invalidated. The facts are derived from the root of the flow, so the check does not depend on `--from`. The message names the step and the fact, and the nearest step on the input chain whose contract provides the fact, or says that a step on another branch provides it. Add a step that provides the fact or move the step. Severity: error.",
@@ -1101,6 +1066,11 @@ pub fn registered() -> Vec<CrateCodes> {
             krate: "sc-libbuild",
             about: "The lib build (`LB`).",
             codes: &[sc_libbuild::codes::CODES],
+        },
+        CrateCodes {
+            krate: "sc-tiles",
+            about: "The tile pyramid (`TIL`).",
+            codes: &[sc_tiles::codes::CODES],
         },
         CrateCodes {
             krate: "sc-word",

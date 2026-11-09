@@ -301,32 +301,6 @@ impl Extension for Groute {
         &GROUTE
     }
 
-    fn retained_is_immutable(&self) -> bool {
-        true
-    }
-
-    fn account_retained(
-        &self,
-        a: &mut sc_db::accounting::Accounting,
-    ) -> Result<(), sc_db::accounting::AccountingError> {
-        a.vec(&self.grid.xs)?;
-        a.vec(&self.grid.ys)?;
-        a.vec(&self.grid.layers)?;
-        for l in &self.grid.layers {
-            a.visit()?;
-            a.string(&l.name)?;
-        }
-        let n = &self.nets;
-        a.vec(&n.nets)?;
-        a.vec(&n.wire_off)?;
-        a.vec(&n.via_off)?;
-        a.vec(&n.pin_off)?;
-        a.vec(&n.wires)?;
-        a.vec(&n.vias)?;
-        a.vec(&n.pins)?;
-        Ok(())
-    }
-
     fn sections(&self) -> Result<Vec<RawSection<'_>>, CheckpointError> {
         let (g, n) = self.to_bytes().map_err(|e| CheckpointError::Malformed {
             what: format!("the global route does not encode: {e}"),

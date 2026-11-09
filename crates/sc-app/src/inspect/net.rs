@@ -1,0 +1,107 @@
+use sc_core::id::{PinId, PortId};
+use sc_db::Design;
+
+use super::{
+    Error, Kind, Limits, Page, instance_live, invalid, module_live, net_live, not_found,
+    page_limit, text,
+};
+
+/// One end of a net: an instance pin or a module port.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Endpoint {
+    /// `Pin` or `Port`.
+    pub kind: Kind,
+    pub id: u32,
+    /// The pin or port name.
+    pub name: String,
+    /// The bit of a vector port or bus pin, if it has one.
+    pub bit: Option<i32>,
+    /// The instance of a pin, or the module of a port.
+    pub owner_kind: Kind,
+    pub owner_id: u32,
+    pub owner_name: String,
+    /// The box of the instance of a pin, when it is placed and has a library master.
+    pub rect: Option<[i32; 4]>,
+}
+
+/// The live pins and ports connected to one raw net, in creation order (pins first). `after` is
+/// the cursor of a previous page, 0 for the first.
+///
+/// A raw net is one net of one module. In a flattened design, which every placed design is, it is
+/// the whole electrical net.
+///
+/// # Errors
+/// `NotFound` for a dead net, `InvalidParams` for a bad page size or cursor.
+pub fn net_endpoints(
+    d: &Design,
+    net: u32,
+    after: u64,
+    limit: usize,
+    limits: &Limits,
+) -> Result<Page<Endpoint>, Error> {
+    let limit = page_limit(limit, limits)?;
+    if !net_live(d, net) {
+        return Err(not_found("the net is not a live row with a live module"));
+    }
+    let pins = u64::from(d.pins.len());
+    let rows = pins + u64::from(d.ports.len());
+    if after > rows {
+        return Err(invalid("cursor is past the last row"));
+    }
+    let mut items = Vec::new();
+    let mut at = after;
+    while at < rows {
+        let row = at;
+        at += 1;
+        let endpoint = if row < pins {
+            let raw = u32::try_from(row).map_err(|_| invalid("row id overflow"))?;
+            let inst = d.pins.inst.get(raw).raw();
+            if !*d.pins.alive.get(raw)
+                || !instance_live(d, inst)
+                || *d.pins.net.get(raw) != Some(sc_core::id::NetId::new(net))
+            {
+                continue;
+            }
+            Endpoint {
+                kind: Kind::Pin,
+                id: raw,
+                name: text(d, d.pins.port.get(raw).raw(), limits),
+                bit: d.pins.bit_of(PinId::new(raw)),
+                owner_kind: Kind::Instance,
+                owner_id: inst,
+                owner_name: text(d, d.insts.name.get(inst).raw(), limits),
+                rect: super::properties::instance_rect(d, inst),
+            }
+        } else {
+            let raw = u32::try_from(row - pins).map_err(|_| invalid("row id overflow"))?;
+            let module = d.ports.module.get(raw).raw();
+            if !*d.ports.alive.get(raw)
+                || !module_live(d, module)
+                || d.ports
+                    .net_of(PortId::new(raw))
+                    .map(sc_core::id::NetId::raw)
+                    != Some(net)
+            {
+                continue;
+            }
+            Endpoint {
+                kind: Kind::Port,
+                id: raw,
+                name: text(d, d.ports.name.get(raw).raw(), limits),
+                bit: d.ports.bit_of(PortId::new(raw)),
+                owner_kind: Kind::Module,
+                owner_id: module,
+                owner_name: text(d, d.modules.name.get(module).raw(), limits),
+                rect: None,
+            }
+        };
+        if items.len() == limit {
+            return Ok(Page {
+                items,
+                next: Some(row),
+            });
+        }
+        items.push(endpoint);
+    }
+    Ok(Page { items, next: None })
+}
