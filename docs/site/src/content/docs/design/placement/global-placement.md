@@ -170,9 +170,9 @@ Our choices in mLG, each stated in `mixed/mlg.rs`:
 | `route.global` overflow | 60 024 um in 17 782 pairs | 3 647 um in 2 254 pairs | -93.9 % (-87.3 % pairs) |
 | First-pass detailed violations | 1 732 263 | 1 122 285 | -35.2 % |
 | `place.global` iterations | 136 | 139 | |
-| `place.global` wall, CPU | 7.8 s, 56.1 s | 13.9 s, 85.6 s | +78 %, +52 % (load 8 against 13) |
-| `place.global` peak RSS | 761 MiB | 814 MiB | +53 MiB |
-| Flow peak RSS | 19 743 MiB | 19 557 MiB | |
+| `place.global` wall, CPU | 12.5 s, 74.4 s | 9.6 s, 71.9 s | -23 %, -3 % (load 21 against 10 at the step) |
+| `place.global` peak RSS | 748 MiB | 790 MiB | +42 MiB |
+| Flow peak RSS | 19 656 MiB | 19 592 MiB | |
 
 RC by round on ibex.full was 1.955 at the check overflow and 1.452 after the round. On ibex.minimal sky130 (RC 1.506) and ASAP7 (RC 0.779) no round ran: the HPWL after `place.global`, after detailed placement, the global routing and the first-pass violations (63 504 and 33 223) equal those of the knob off to the bit. Forced on ibex.minimal sky130 (`target_rc` 1.0): 3 rounds, 255 iterations against 122, HPWL after detailed placement +4.3 percent, violations -21.6 percent.
 
@@ -181,7 +181,7 @@ RC by round on ibex.full was 1.955 at the check overflow and 1.452 after the rou
 | knob off: wall, CPU | 1.54 s, 1.48 s | 0.63 s, 3.51 s |
 | forced rounds: wall, CPU | 3.39 s, 3.25 s | 1.57 s, 9.47 s |
 
-The parallel efficiency (CPU over wall times threads) at 16 threads is 0.35 for the plain run and 0.38 for the rounds on this 18 000-cell design (a speedup of 2.4 and 2.2), and 0.45 for the plain run and 0.39 with the round on ibex.full (325 000 cells). The share of wall time with one thread busy was not measured; the serial steps are the loop over the rounds and the copies of the snapshot, a few milliseconds at this size.
+The parallel efficiency (CPU over wall times threads) at 16 threads is 0.35 for the plain run and 0.38 for the rounds on this 18 000-cell design (a speedup of 2.4 and 2.2), and 0.37 for the plain run and 0.47 with the round on ibex.full (325 000 cells; the two runs had different loads, so the wall times differ by the load more than by the round). The share of wall time with one thread busy was not measured; the serial steps are the loop over the rounds and the copies of the snapshot, a few milliseconds at this size.
 
 *Work and metrics.* The job gets the total of the iterations the run can take, `min(max_iters, budget iterations)` times `work_per_iter` (nets, plus objects and fillers, plus bins squared; a mixed-size run takes two such phases plus `filler_iters` iterations and its annealing moves), where the budget iterations are the work budget (0 is none) divided by `work_per_iter` and rounded down. It gets one charge of `work_per_iter` per iteration, before the work of that iteration, so a budget or a cancel stops at the same iteration on every run. Every iteration emits, with its number (from 1), `place.global.hpwl` (DBU, of the reference solution), `place.global.overflow`, `place.global.lambda` and `place.global.backtracks`. The command adds `place.global.work` (the work units the solver charged) and `place.hpwl.dbu` (the HPWL of the committed, rounded positions).
 
