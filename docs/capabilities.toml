@@ -2026,19 +2026,19 @@ area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
 name = "Partition-parallel logic optimisation with deterministic serial merge"
 need = "Split the logic network into parts, optimise them in parallel and merge serially in a fixed order."
 reference = "none (rmp/cut handle one cloud at a time)"
-status = "planned"
+status = "in-progress"
 issues = [273]
 own = true
-note = "Expected impact: high. Own design."
+note = "`synth.logic_opt` with `logic_opt.windows` (off by default): each job is cut into windows of a fixed estimated cost, the windows run in parallel through the worker and are spliced in a fixed order, and a second round places the seams of the first inside windows. The output is the same at any thread count. Windows that read each other are merged; the serial parts are the lock around the partitioner calls and the splice in job order. Expected impact: high. Own design."
 
 [[capability]]
 area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
 name = "Multilevel partitioning of the logic netlist"
 need = "Partition the logic netlist by multilevel coarsening and refinement to feed parallel optimisation."
 reference = "no for logic (par is for placement)"
-status = "planned"
+status = "in-progress"
 issues = [274]
-note = "Expected impact: medium. Published source: Karypis and Kumar SIAM J. Sci. Comput. 1998."
+note = "The window planner of `synth.logic_opt` cuts a region by recursive min-cut bisection with METIS (multilevel k-way) on the clique expansion of the nets, a fixed cost function and best-fit packing of small regions. Nets with many pins are left out of the graph. Expected impact: medium. Published source: Karypis and Kumar SIAM J. Sci. Comput. 1998."
 
 [[capability]]
 area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"

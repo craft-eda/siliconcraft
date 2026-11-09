@@ -45,7 +45,7 @@ pub const SEAM_LEVELS: u32 = 3;
 const PAIR_WEIGHT: i64 = 1000;
 
 /// The exponent of the cost function, fitted offline (see the design page).
-pub const COST_EXPONENT: f64 = 1.5;
+pub const COST_EXPONENT: f64 = 1.3;
 
 /// The gate count at which the cost equals the gate count.
 pub const COST_UNIT_GATES: f64 = 1000.0;

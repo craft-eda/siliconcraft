@@ -85,9 +85,11 @@ Recipe A on the lowered EPFL circuits (`synth.lower` of the pinned benchmarks, l
 
 ## Window partitioner
 
-The partitioner for the windows of `synth.logic_opt` is the crate `metis` 0.2.2 (METIS 5.1, vendored through `metis-sys` 0.3.2), called as a k-way graph partition on the clique expansion of the nets. The tool owns the recursion above it (each half is a call of its own, so halves can run in parallel) and the expansion. Nothing of it is in the tool yet; this is the choice the planner starts from.
+With `logic_opt.windows` on (off by default), `synth.logic_opt` cuts each job into windows of a fixed estimated cost instead of packing its connected components, runs the windows as small tasks (largest estimated cost first) and splices them in a fixed order. The planner is `crates/sc-synth/src/logic_opt/window.rs`. The partitioner is the crate `metis` 0.2.2 (METIS 5.1, vendored through `metis-sys` 0.3.2), called as a graph bisection on the clique expansion of the nets. The tool owns the recursion above it (each half is a call of its own, and the sets of one level are bisected in parallel) and the expansion.
 
-- **Output at any thread count.** A call of METIS is serial and seeded, so its output is a function of the graph and the seed. Thread count enters only through the order the tool schedules calls, and results are used in window order.
+- **Plan.** The regions of a body (the connected sets of gates between cut points) are found once per body and round, in parallel by blocks of node IDs with a union-find merge in block order. A region above the window cost is cut by recursive bisection; regions within it are packed best fit. Windows that read each other are merged, and a merged window above twice the cost is cut along a topological order of its gates, so every seam edge goes from an earlier chunk to a later one. The windows come consumers first. A second round (`logic_opt.rounds`, default 2, ends early when a round gains less than `logic_opt.round_gain`) contracts the gates within 3 levels of a seam of the round before into one vertex (up to half the window cost) before the bisection, so the old seams lie inside windows.
+- **Knobs.** `logic_opt.window_cost` is the target cost of a window (default 20000, in units where a window of 1000 gates costs 1000), `logic_opt.rounds` and `logic_opt.round_gain`.
+- **Output at any thread count.** A call of METIS is seeded, so its output is a function of the graph and the seed. Thread count enters only through the order the tool schedules calls, and results are used in window order. METIS keeps its random state in the process (GKlib), so the planner takes one lock around each call; the graph is built outside the lock and every call sets its own seed, so the answer does not depend on the order of the calls.
 - **Licence.** `metis` and `metis-sys` are `MIT OR Apache-2.0`; the vendored METIS and GKlib are Apache-2.0. A manifest with `metis` and `mt-kahypar` passes `cargo deny check licenses bans` with `deny.toml`. The licences of the C++ code that `mt-kahypar` vendors (Mt-KaHyPar MIT, oneTBB Apache-2.0, Boost BSL-1.0, growt BSD-2-Clause, WHFC MIT) are outside what cargo-deny sees.
 - **Why not `mt-kahypar` 0.2.0.** Its deterministic preset gives the same partition at 1, 4 and 16 threads, but it cuts more on a design (below), takes seconds where METIS takes tens of milliseconds, builds in about 7 minutes cold, does not compile in the `nix develop` shell without `CXXFLAGS="-include cstdint"` (the vendored code lacks the include, so GCC fails on `uint8_t`), and takes its thread count once per process (`initialize`, a `Once`) and its seed as a global.
 - **Why not `coupe` 0.1.0.** It has no hypergraph or graph partitioner: its algorithms are geometric (space-filling curves, coordinate and inertial bisection, k-means) and number partitioning, plus move-based improvement of a given partition. A netlist has no coordinates. Last release 2022.
@@ -112,9 +114,54 @@ Input: the Bit IR of `ibex.minimal` after `synth.lower` (`nix develop .#synth`, 
 - The clique expansion costs the square of a net's pins, which is why nets above a cap are left out of the graph. A cap of 64 is what the spike used; the planner sets it by measurement.
 - The spike code is in `.scratch/1116/` (ignored).
 
+### Cost function
+
+The cost of a window of `g` gates (`and` and `xor` nodes) is `g * (g / 1000)^(e - 1)` with `e` = 1.3 (`COST_EXPONENT`), and the unit is 1000 gates (`COST_UNIT_GATES`). It stands for the work of recipe A and of the self-check of one job, is a fixed function of the gate count and is never timed at run time. `window_cost` fixes the largest window by inverting it: 20000 gives windows of about 9500 gates.
+
+Fit: the time of the worker plus the self-check of each job (`worker` and `self_check` spans), against the gates of the job, in log-log, for the 446 jobs of at least 2000 gates of the two designs below, with the knob on and off (`sky130`, `--stage-c off`, 8 threads, load average 14 to 117 at the starts of the runs, so the times are orders of magnitude). The exponent of the total is 1.30 and 1000 gates take about 0.04 s. Split by kind it is 1.0 for the jobs of the windows alone (404 jobs, 2000 to about 10000 gates), 1.0 for whole-module jobs (42 jobs, up to 60000 gates), and 1.7 for the self-check alone on the whole-module jobs (up to 60000 gates, where one job spent 25 s in the check and 2 s in the worker). The worker has a fixed cost of about 0.07 s per job (the process), which dominates below 500 gates. The exponent is for the sizes the planner produces and above; it is not a model of the small ones.
+
+| Design | `window_cost` | Cells | Area (um2) | Opt wall (s) | Opt CPU (s) |
+|---|---|---|---|---|---|
+| ibex.full | 20000 | 259491 | 2540100 | 11.2 | 27.1 |
+| ibex.full | 5000 | 259053 | 2540067 | 16.4 | 28.0 |
+| cvfpu.full | 20000 | 277786 | 1659041 | 22.1 | 55.0 |
+| cvfpu.full | 5000 | 281668 | 1671721 | 18.2 | 44.8 |
+
+The default is 20000: ibex.full is the same at both values and cvfpu.full is 0.8 % smaller in area at 20000; the wall time is lower at 5000 on cvfpu.full and higher on ibex.full (load 43 at the start of that run). The default has not been tuned beyond these two values.
+
+### Serial parts and their measured share
+
+Measured on ibex.full and cvfpu.full, sky130, 8 threads, `--stage-c off`, `window_cost` 20000, load average 13 to 26 at the starts; the share is of the wall time of the `opt` step. The METIS columns are the time under the lock (wait plus call) summed over all calls.
+
+| Design | Opt wall (s) | METIS calls | METIS lock wait + call (s) | Share | Cut jobs (s) | Splice (s) | Share of splice | Samples with at most one busy thread |
+|---|---|---|---|---|---|---|---|---|
+| ibex.full | 9.4 | 29 | 0.17 | 1.8 % | 0.61 | 2.7 | 29 % | 50 % |
+| cvfpu.full | 19.7 | 17 | 0.08 | 0.4 % | 0.47 | 9.8 | 50 % | 59 % |
+
+At `window_cost` 5000 the METIS share is 4.2 % (ibex.full, 117 calls, 0.69 s) and 1.7 % (cvfpu.full, 120 calls, 0.32 s). The union-find merge of the regions is below 0.01 s in every run. The largest single call is 0.03 s (ibex.full, 60720 gates in the biggest set) and 0.01 s (cvfpu.full, 33020 gates). The last column is the share of samples (every 0.1 s, threads in state running, over the process tree of the step) with at most one busy thread; it counts the whole step. The parallel efficiency of the step (CPU time over wall time times 8) is 34 % on ibex.full and 33 % on cvfpu.full; at 1 thread the step takes 27 s (ibex.full) and 66 s (cvfpu.full) of wall time.
+
+- **The first bisection is not the serial part that matters.** The METIS time is 0.4 to 1.8 % of the step at the default and does not follow the size of the design: cvfpu.full has more cells than ibex.full and a smaller METIS share, because the total is set by the gates in regions above the window cost and the size of the biggest one. The time of the calls is proportional to the gates they cut (times the depth of the recursion), so it grows with the design as the parallel work does, and its share of the CPU time is 0.6 % (ibex.full) and 0.1 % (cvfpu.full).
+- **The splice is the serial part that matters.** The accepted answers are spliced one job at a time in job order, and each splice replaces the uses of the job's outputs by a pass over all slots of the design (`BitIr::replace_uses_many`). That is about 30 to 40 ms per job on both designs, so the cost of the splice step is the number of jobs times the size of the design, and it is the cause of most of the samples with one busy thread. The share of the splice will grow with a larger design at a fixed window cost. The remedy is one redirect for all accepted jobs of a round (consumers first, a single pass at the end) or a use list; neither is in the tool yet.
+- **Other serial parts.** `cut_jobs` plans the modules one after another (each module in parallel inside); it takes 2 to 6 % of the step. The jobs of a round are run in chunks of at least 32 jobs with a join after each chunk, so the end of a chunk waits for its slowest job.
+
+### Measurements, knob off and on
+
+`--stage-c full` for ibex.full; for cvfpu.full `--stage-c off`, because `synth.check` fails there after the buffer step with the knob off as well as on. Cells, area and the slack at the design period are of the netlist after the flow, the timing is the estimate and the correlate timer of the corpus harness (no wires); WNS is the slack at the design period of the row. Loads at the starts: 20 to 48 (ibex.full), 13 to 29 (cvfpu.full), so CPU times are not comparable to better than tens of percent.
+
+| Design | Knob | Cells | Area (um2) | WNS estimate (ns) | WNS correlate (ns) | Opt wall (s) | Opt CPU (s) | Peak RSS of the flow (MiB) |
+|---|---|---|---|---|---|---|---|---|
+| ibex.full | off | 325591 | 2897672 | 5.82 | 0.80 | 27.9 | 33.6 | 1293 |
+| ibex.full | on, 8 threads | 321535 | 2892261 | 5.85 | -0.51 | 9.1 | 25.6 | 1318 |
+| ibex.full | on, 1 thread | 321535 | 2892261 | 5.85 | -0.51 | 27.1 | 23.1 | 1241 |
+| cvfpu.full | off | 288025 | 1708417 | 6.58 | -37.07 | 26.3 | 43.2 | 374 |
+| cvfpu.full | on, 8 threads | 277786 | 1659041 | 6.88 | -24.95 | 18.4 | 49.3 | 392 |
+| cvfpu.full | on, 1 thread | 277786 | 1659041 | 6.88 | -24.95 | 65.8 | 59.5 | 255 |
+
+The netlist of ibex.full with the knob on is byte for byte the same at 1 and 8 threads (same SHA-256); for cvfpu.full the cell count, area, both timing columns and the netlist size (17829749 bytes) are the same. The test `windows_run_splice_and_give_the_same_module_at_any_thread_count` checks the module itself.
+
 ### Revisit the partitioner when
 
-A corpus design larger than `ibex.minimal` shows METIS cutting clearly more nets than the deterministic preset of `mt-kahypar` on the same windows, or the high-fanout nets it leaves out of the graph decide the cuts: then a hypergraph partitioner (the deterministic preset, with its build and thread-pool constraints) or our own multilevel FM on hypergraphs. `metis-sys` fails to build on a target of `deny.toml` (only the host was built). A METIS call on the biggest region has a serial time that shows in the wall time of a design: then that call is split by connected component first, or by our own bisection.
+A corpus design larger than `ibex.minimal` shows METIS cutting clearly more nets than the deterministic preset of `mt-kahypar` on the same windows, or the high-fanout nets it leaves out of the graph decide the cuts: then a hypergraph partitioner (the deterministic preset, with its build and thread-pool constraints) or our own multilevel FM on hypergraphs. `metis-sys` fails to build on a target of `deny.toml` (only the host was built). The METIS lock takes more than 5 % of the step at the default cost, or the thread count grows to where 1 % of the CPU time is a limit (above about 100 threads): then the biggest regions are split by connected component first, or by our own bisection with its own random state.
 
 ## Revisit when
 
