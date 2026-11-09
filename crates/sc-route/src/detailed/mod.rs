@@ -136,7 +136,7 @@ pub struct DetailedOptions {
     pub repair_window: u32,
     /// The `GCell`s a repair search may go beyond the box of its terminals, inside the window.
     pub repair_margin: u32,
-    /// The tries of a repair window; it keeps the best of them and its old metal.
+    /// The most times a net of a repair window is routed again.
     pub inner: u32,
     /// The iterations a violation stays before its window rises a level.
     pub stuck: u32,

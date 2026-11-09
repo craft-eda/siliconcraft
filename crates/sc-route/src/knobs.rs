@@ -191,10 +191,8 @@ sc_api::knobs! {
         /// The GCells a repair search may go beyond the box of its terminals, inside its window,
         /// plus the level of the window. Proposed: our own value.
         repair_margin: i64 = 1, range(0, 1000), proposed, experimental, semantic;
-        /// The tries of a repair window: it routes again with the violations of the try before
-        /// as more markers while it has any, and keeps the best try or its old metal when no try
-        /// has fewer violations inside it. Proposed: our own value.
-        inner: i64 = 2, range(1, 1000), proposed, experimental, semantic;
+        /// The most times a net of a repair window is ripped up and routed again.
+        inner: i64 = 4, range(1, 1000), literature("Kahng, Wang and Xu, IEEE TCAD 2021: up to 4 reroutes per net in an outer iteration"), experimental, semantic;
         /// The iterations a violation stays before its window grows by half a side and rips the
         /// nets next to the violation too. Proposed: our own value.
         stuck: i64 = 3, range(1, 10_000), proposed, experimental, semantic;

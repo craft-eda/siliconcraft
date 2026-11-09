@@ -2323,6 +2323,14 @@ pages = "547-559"
 year = 2021
 doi = "10.1109/TCAD.2020.3003234"
 
+[tritonroutewxl22]
+authors = ["Andrew B. Kahng", "Lutong Wang", "Bangqi Xu"]
+title = "TritonRoute-WXL: The Open-Source Router with Integrated DRC Engine"
+venue = "IEEE TCAD"
+volume = "41(4)"
+year = 2022
+doi = "10.1109/TCAD.2021.3079268"
+
 [pao20]
 authors = ["Andrew B. Kahng", "Lutong Wang", "Bangqi Xu"]
 title = "The Tao of PAO: Anatomy of a Pin Access Oracle for Detailed Routing"

@@ -680,8 +680,8 @@ fn a_violation_no_route_can_clear_stops_the_repair_on_the_best_state() {
     );
 }
 
-#[test]
-fn the_repair_is_the_same_at_any_thread_count() {
+/// 120 random two-pin nets on eight layers, with a spacing rule on the first.
+fn scatter() -> (DetailedInput, Tech) {
     let mut r = stream(5);
     let mut nets = Vec::new();
     for k in 0..120 {
@@ -708,6 +708,12 @@ fn the_repair_is_the_same_at_any_thread_count() {
             rule: sc_db::library::SpacingRule::Plain,
         });
     });
+    (i, t)
+}
+
+#[test]
+fn the_repair_is_the_same_at_any_thread_count() {
+    let (i, t) = scatter();
     let e = engine(t.clone(), Vec::new());
     let o = DetailedOptions {
         window_cost: 30,
@@ -733,6 +739,32 @@ fn the_repair_is_the_same_at_any_thread_count() {
     assert_eq!(one.1, Vec::<u32>::new());
     assert_eq!(one, at(2));
     assert_eq!(one, at(8));
+}
+
+#[test]
+fn a_net_is_routed_again_up_to_inner_times_and_more_tries_leave_fewer_violations() {
+    let (i, t) = scatter();
+    let e = engine(t.clone(), Vec::new());
+    let at = |inner| {
+        let o = DetailedOptions {
+            window_cost: 30,
+            window_min: 1,
+            repair_window: 2,
+            inner,
+            ..cheap(6)
+        };
+        let r = pass(&i, &e, &o);
+        // The counts the repair reports are those of an engine of its routes.
+        assert_eq!(
+            r.repair.iterations[r.repair.best as usize].violations,
+            rules_of(&t, &i, &r).len() as u64
+        );
+        r.repair.iterations[r.repair.best as usize].violations
+    };
+    let (one, four) = (at(1), at(4));
+    let first = rules_of(&t, &i, &pass(&i, &e, &cheap(0))).len() as u64;
+    assert!(one < first, "one reroute: {one} of {first}");
+    assert!(four < one, "four reroutes {four} against one {one}");
 }
 
 /// A net with pins on neighbouring rows of `m1`, pads 140 wide on tracks 200 apart and a spacing

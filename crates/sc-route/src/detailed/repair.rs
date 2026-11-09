@@ -25,17 +25,22 @@
 //! 3. A ripped net keeps its metal outside the window. Its terminals in the window are the
 //!    points where kept metal or a pin meets the metal it loses; terminals that the kept metal
 //!    joins already are one terminal with several points, so the window adds no loop. A window
-//!    routes its nets in the order of the first pass (those with no pin in the window first,
-//!    then by the half perimeter of the terminals, then net) on a graph of the tracks of their
-//!    guides, each search inside the box of its terminals grown by `repair_margin` `GCell`s, with
+//!    routes its nets (the queue starts in the order of the first pass: those with no pin in the
+//!    window first, then by the half perimeter of the terminals, then net, after the distance to
+//!    the nearest violation) on a graph of the tracks of their guides, each search inside the box of its terminals grown by `repair_margin` `GCell`s, with
 //!    the prices of the first pass, the short and spacing prices growing by their own factors
 //!    every iteration, and on every step and via site the largest price of the violations over
 //!    it (by rule group, each with its start and growth) plus their history.
-//! 4. A window tries up to `inner` times, as the worker of `TritonRoute`: each try checks
-//!    the window with an engine of the shapes around it, the next try routes again only the
-//!    nets of the violations it found, with those as more markers, and the window keeps the
-//!    try with the fewest violations owned inside it, or its old metal when no try has fewer.
-//!    A net whose search fails keeps its old metal.
+//! 4. A window works through a queue of its nets one at a time, as the clips of
+//!    `TritonRoute-WXL` (Kahng, Wang, Xu, IEEE TCAD 2022, Alg. 11 and 12): a net is ripped up and
+//!    routed again among the current metal of the others, and only the region around its old and
+//!    new metal is checked, by an engine of the shapes around the window that stays for the
+//!    window. The new metal stays when that region has no more violations than before. The other
+//!    owners of the violations at the new metal go to the end of the queue, and the net itself
+//!    when it owns one; those violations are more markers for the later searches. A net is routed
+//!    again at most `inner` times (`TritonRoute`: 4). The window keeps its result when it owns
+//!    fewer violations than before, else its old metal. A net whose search fails keeps its old
+//!    metal.
 //! 5. The regions of the check whose shapes changed are checked again; the others keep their
 //!    violations. Every violation adds `history_step` to the history of its place.
 //!
@@ -169,6 +174,8 @@ pub(super) struct NetGeom {
 struct RipPlan {
     /// The net index.
     net: u32,
+    /// The net owns a violation of the window, not only metal next to one.
+    owns: bool,
     /// The shapes of the wires it loses.
     remove_wires: Vec<u32>,
     /// The first shapes of the vias it loses.
@@ -186,20 +193,37 @@ struct RipPlan {
     groups: Vec<u32>,
 }
 
-/// Keeps each net in the first window of `plans` (window order) that rips it and drops its plan
-/// from the others. The terminals of a plan are joined or not by the kept metal outside its
-/// window, which a second window of the same colour may rip too; each then leaves the join to the
-/// other and the net opens. `claimed` is all false and is all false again on return.
-fn one_window_per_net(plans: &mut [Vec<RipPlan>], claimed: &mut [bool]) {
-    for ps in plans.iter_mut() {
-        ps.retain(|p| {
-            let live = !(p.terms.is_empty() && p.inside.is_empty() && p.inside_vias.is_empty());
-            if live && claimed[p.net as usize] {
-                return false;
+/// Keeps each net in one window of `plans` (window order) that rips it and drops its plan from the
+/// others. The terminals of a plan are joined or not by the kept metal outside its window, which a
+/// second window of the same colour may rip too; each then leaves the join to the other and the
+/// net opens. A window where the net owns a violation wins over one where it only has metal next
+/// to one, and among equals the first window from `start` on (cyclic), so a net that one window
+/// cannot clear is not kept from the others in later iterations. `claimed` is all false and is all
+/// false again on return.
+fn one_window_per_net(plans: &mut [Vec<RipPlan>], claimed: &mut [bool], start: usize) {
+    let n = plans.len();
+    if n == 0 {
+        return;
+    }
+    let live =
+        |p: &RipPlan| !(p.terms.is_empty() && p.inside.is_empty() && p.inside_vias.is_empty());
+    let mut keep: Vec<Vec<bool>> = plans.iter().map(|ps| vec![false; ps.len()]).collect();
+    for owns in [true, false] {
+        for step in 0..n {
+            let wi = (start % n + step) % n;
+            for (k, p) in plans[wi].iter().enumerate() {
+                if !live(p) {
+                    keep[wi][k] = true;
+                } else if p.owns == owns && !claimed[p.net as usize] {
+                    claimed[p.net as usize] = true;
+                    keep[wi][k] = true;
+                }
             }
-            claimed[p.net as usize] |= live;
-            true
-        });
+        }
+    }
+    for (ps, kp) in plans.iter_mut().zip(&keep) {
+        let mut it = kp.iter();
+        ps.retain(|_| *it.next().unwrap_or(&false));
     }
     for ps in plans.iter() {
         for p in ps {
@@ -752,9 +776,167 @@ fn extra_of(kit: &Kit<'_>, g: &WindowGraph, markers: &[Marker]) -> Extra {
 /// old metal.
 type Routed = Option<(Vec<RoutedWire>, Vec<RoutedVia>)>;
 
-/// Routes the plans of a window.
+/// What a window gives: the routes, the searches, whether it kept the old metal, the failed searches.
+type Window = (Vec<Routed>, u64, bool, u64);
+
+/// The shapes of a route.
+fn shapes_of(
+    kit: &Kit<'_>,
+    input: &DetailedInput,
+    id: u32,
+    wires: &[RoutedWire],
+    vias: &[RoutedVia],
+) -> Vec<Shape> {
+    let mut out = Vec::new();
+    for x in wires {
+        out.push(wire_shape(kit, x, id));
+    }
+    for v in vias {
+        via_shapes(input, v, id, &mut out);
+    }
+    out
+}
+
+/// The centre line of a wire as a rectangle.
+fn line_of(w: &RoutedWire) -> Rect {
+    Rect {
+        lo: Point {
+            x: w.a.x.min(w.b.x),
+            y: w.a.y.min(w.b.y),
+        },
+        hi: Point {
+            x: w.a.x.max(w.b.x),
+            y: w.a.y.max(w.b.y),
+        },
+    }
+}
+
+/// The box that holds the rectangles, grown by `m` on every side; `None` for no rectangle.
+fn hull(it: impl Iterator<Item = Rect>, m: i32) -> Option<Rect> {
+    it.reduce(|a, b| a.union(&b)).map(|r| grown(r, m))
+}
+
+/// The regions to check around the rectangles `rs`, each grown by `m`: the cells of a grid of
+/// side `cell` that they meet, runs of cells in a row joined. The cells are disjoint, so a
+/// violation is owned by one region, and a long route is checked along its length, not in the box
+/// around it.
+fn regions_of(rs: impl Iterator<Item = Rect>, m: i32, cell: i32) -> Vec<Rect> {
+    let at = |v: i32| v.div_euclid(cell);
+    let mut cells: Vec<(i32, i32)> = Vec::new();
+    for r in rs {
+        let r = grown(r, m);
+        for y in at(r.lo.y)..=at(r.hi.y) {
+            for x in at(r.lo.x)..=at(r.hi.x) {
+                cells.push((y, x));
+            }
+        }
+    }
+    cells.sort_unstable();
+    cells.dedup();
+    let mut out: Vec<Rect> = Vec::new();
+    let mut i = 0;
+    while i < cells.len() {
+        let mut j = i;
+        while j + 1 < cells.len()
+            && cells[j + 1].0 == cells[i].0
+            && cells[j + 1].1 == cells[j].1 + 1
+        {
+            j += 1;
+        }
+        out.push(Rect {
+            lo: Point {
+                x: cells[i].1 * cell,
+                y: cells[i].0 * cell,
+            },
+            hi: Point {
+                x: (cells[j].1 + 1) * cell,
+                y: (cells[i].0 + 1) * cell,
+            },
+        });
+        i = j + 1;
+    }
+    out
+}
+
+/// A part of a check: a region and the layers checked in it.
+type Part = (Rect, [u16; 3]);
+
+/// The parts to check around the shapes `shapes`: per layer the regions of its shapes
+/// ([`regions_of`], grown by the halo of the layer), with the layers an edit of them can change (the layer and its neighbours:
+/// the cut layers of a metal, the metals of a cut). A cell is at least `floor` wide, so a layer
+/// with a small halo does not split a route into many cells.
+fn parts_of(
+    tech: &sc_drc::Tech,
+    floor: i32,
+    shapes: impl Iterator<Item = (u16, Rect)>,
+) -> Vec<Part> {
+    let mut by: BTreeMap<u16, Vec<Rect>> = BTreeMap::new();
+    for (l, r) in shapes {
+        by.entry(l).or_default().push(r);
+    }
+    let mut out = Vec::new();
+    for (l, rs) in by {
+        let layers = [l.saturating_sub(1), l, l.saturating_add(1)];
+        let m = tech.halo(usize::from(l)).max(1);
+        for r in regions_of(rs.into_iter(), m, (2 * m).max(floor)) {
+            out.push((r, layers));
+        }
+    }
+    out
+}
+
+/// True when the part checks the violation `v`.
+fn in_parts(parts: &[Part], v: &Violation) -> bool {
+    parts
+        .iter()
+        .any(|(r, ls)| r.contains(v.rect.lo) && ls.contains(&v.layer))
+}
+
+/// The violations the parts check, each once.
+fn check_in(e: &Engine, parts: &[Part]) -> Vec<Violation> {
+    let mut out: Vec<Violation> = parts
+        .iter()
+        .flat_map(|(r, ls)| e.check_layers(*r, |l| ls.contains(&l)))
+        .collect();
+    sc_drc::violation::canonical(&mut out);
+    out
+}
+
+/// Raises `extra` by the markers `ms`, as `extra_of` does for a list.
+fn mark_more(kit: &Kit<'_>, g: &WindowGraph, extra: &mut Extra, ms: &[Marker]) {
+    let more = extra_of(kit, g, ms);
+    for (a, b) in extra.wire.iter_mut().zip(&more.wire) {
+        *a = (*a).max(*b);
+    }
+    for (a, b) in extra.via.iter_mut().zip(&more.via) {
+        *a = (*a).max(*b);
+    }
+}
+
+/// Routes the plans of a window one net at a time and keeps the result when the window has fewer
+/// violations owned inside it than before, or the old metal of every plan when it has not.
+///
+/// This is the per-net queue of `TritonRoute-WXL` (A. B. Kahng, L. Wang, B. Xu, IEEE TCAD 2022,
+/// Alg. 11 and 12): the window starts with its plans in a queue, ordered by the distance of their
+/// metal to the nearest violation (`TritonRoute`, IEEE TCAD 2021, Sec. V-C), then in the order of
+/// the first pass. A net taken from the queue is ripped up and routed again among the current
+/// metal of the other plans of the window, and only the region around its old and new metal is
+/// checked, by one engine of the shapes around the window that stays for the window. The new
+/// route stays when that region has no more violations than before, otherwise the old metal goes
+/// back. The other owners of the violations at the new metal, the aggressors, go to the end of
+/// the queue, and so does the net itself when it owns one; those violations are more markers for
+/// the later searches of the window. A net is routed again at most `inner` times (`TritonRoute`:
+/// 4 per outer iteration).
+///
+/// Serial inside the window: the queue is ordered by its own results. The windows of a colour run
+/// in parallel and read the same engine, so the result is the same at any thread count. Memory,
+/// once per running window: the window graph, two copies of its marks, the search memory, the
+/// engine of the shapes around the window and the metal of its plans.
+///
+/// Returns per plan the new metal (`None` keeps the old one), the searches, whether the window
+/// kept the old metal of all plans and the plans whose search found no path.
 #[allow(clippy::too_many_arguments, reason = "the inputs of one window")]
-fn route_once(
+fn route_plans(
     kit: &Kit<'_>,
     input: &DetailedInput,
     guides: &[NetGuide],
@@ -764,13 +946,19 @@ fn route_once(
     w: &RWin,
     plans: &[RipPlan],
     markers: &[Marker],
-    fixed: Option<(&[Routed], &[bool])>,
-) -> (Vec<Routed>, u64) {
+    k: u32,
+) -> Window {
+    let none: Vec<Routed> = vec![None; plans.len()];
+    if plans.is_empty() {
+        return (none, 0, false, 0);
+    }
     let nl = kit.layers.len();
+    let reach = gap(kit) + kit.tech.max_halo();
     let size = (
         usize::from(w.hi.0 - w.lo.0) + 1,
         usize::from(w.hi.1 - w.lo.1) + 1,
     );
+    // The graph over the tracks of the guides of the plans.
     let mut uses: Vec<LayerUse> = kit
         .layers
         .iter()
@@ -796,7 +984,7 @@ fn route_once(
     }
     let mut graph = WindowGraph::build(kit, w.rect, w.lo, size, &uses);
     if graph.too_large {
-        return (vec![None; plans.len()], 0);
+        return (none, 0, false, 0);
     }
     drop(uses);
     let mut terms: Vec<Vec<Term>> = Vec::with_capacity(plans.len());
@@ -831,7 +1019,8 @@ fn route_once(
     }
     graph.finish_links();
     mark_engine(&mut graph, kit, engine, grown(w.rect, kit.tech.max_halo()));
-    let extra = extra_of(kit, &graph, markers);
+    let base = graph.marks.clone();
+    let mut extra = extra_of(kit, &graph, markers);
     let nodes = graph.first_extra as usize + graph.extras.len();
     let states = graph.first_extra_state as usize + graph.extras.len();
     let mut search = Search::new(nodes, states, nl, size, 0);
@@ -842,40 +1031,87 @@ fn route_once(
         prices,
         rect: w.rect,
     };
-    let mut out = Vec::with_capacity(plans.len());
-    let mut searches = 0u64;
-    // The nets a later try keeps: their metal of the try before, marked first.
-    let keeps = |k: usize| fixed.is_some_and(|(_, rip)| !rip[k]);
-    if let Some((before, _)) = fixed {
-        for (k, p) in plans.iter().enumerate() {
-            if !keeps(k) {
-                continue;
-            }
-            let (wires, vias) = match &before[k] {
-                Some((w, v)) => (w.clone(), v.clone()),
-                None => (p.inside.clone(), p.inside_vias.clone()),
-            };
-            let me = input.nets[p.net as usize].id;
-            mark_route(
-                &mut router,
-                &PieceRoute {
-                    wires,
-                    vias,
-                    ..PieceRoute::default()
-                },
-                me,
-            );
+    // The engine of the shapes around the window and the metal of the plans inside it.
+    let ids: Vec<u32> = plans
+        .iter()
+        .map(|p| input.nets[p.net as usize].id)
+        .collect();
+    let q = grown(w.rect, reach);
+    let mut shapes: Vec<Shape> = Vec::new();
+    for l in 0..engine.tech.layers.len() {
+        for id in engine.shapes_in(l as u16, q) {
+            shapes.push(engine.shapes[id as usize]);
         }
     }
-    for (k, p) in plans.iter().enumerate() {
-        if keeps(k) {
-            out.push(fixed.and_then(|(b, _)| b[k].clone()));
+    let mut mine: Vec<Vec<u32>> = Vec::with_capacity(plans.len());
+    for (p, &id) in plans.iter().zip(&ids) {
+        let first = shapes.len() as u32;
+        shapes.extend(shapes_of(kit, input, id, &p.inside, &p.inside_vias));
+        mine.push((first..shapes.len() as u32).collect());
+    }
+    let Ok((mut local, _)) = Engine::build(engine.tech.clone(), shapes, engine.scope) else {
+        return (none, 0, false, 0);
+    };
+    let before = local.check_region(w.rect);
+    // Edits add index items that every query reads one by one: the index is built again once
+    // they are a fraction of the built ones.
+    let built = local.index.all().count();
+    let compact = |local: &mut Engine| {
+        if local.index.added() > 64.max(built / 8) && local.compact().is_err() {
+            return false;
+        }
+        true
+    };
+    if before.is_empty() {
+        return (none, 0, false, 0);
+    }
+    // The queue: nearest to a violation first, then the order of the plans.
+    let distance = |i: usize| -> i64 {
+        let p = &plans[i];
+        let rects = p
+            .inside
+            .iter()
+            .map(line_of)
+            .chain(p.inside_vias.iter().map(|v| Rect { lo: v.at, hi: v.at }))
+            .chain(p.terms.iter().map(|t| Rect { lo: t.1, hi: t.1 }));
+        let Some(me) = hull(rects, 0) else {
+            return i64::MAX;
+        };
+        before
+            .iter()
+            .map(|v| {
+                if v.owners.contains(&Some(Owner::Net(ids[i]))) {
+                    return 0;
+                }
+                let dx = i64::from(v.rect.lo.x.max(me.lo.x)) - i64::from(v.rect.hi.x.min(me.hi.x));
+                let dy = i64::from(v.rect.lo.y.max(me.lo.y)) - i64::from(v.rect.hi.y.min(me.hi.y));
+                dx.max(dy).max(0)
+            })
+            .min()
+            .unwrap_or(i64::MAX)
+    };
+    let mut order: Vec<usize> = (0..plans.len()).collect();
+    order.sort_by_key(|&i| (distance(i), i));
+    let mut viol: Vec<Violation> = before.clone();
+    let mut queue: std::collections::VecDeque<usize> = order.into_iter().collect();
+    let mut queued = vec![true; plans.len()];
+    let mut tries = vec![0u32; plans.len()];
+    let mut current: Vec<(Vec<RoutedWire>, Vec<RoutedVia>)> = plans
+        .iter()
+        .map(|p| (p.inside.clone(), p.inside_vias.clone()))
+        .collect();
+    let mut changed = vec![false; plans.len()];
+    let mut searches = 0u64;
+    let mut failed = 0u64;
+    let limit = o.inner.max(1);
+    while let Some(i) = queue.pop_front() {
+        queued[i] = false;
+        if tries[i] >= limit {
             continue;
         }
-        if terms[k].len() < 2 {
-            out.push(Some((Vec::new(), Vec::new())));
-            continue;
-        }
+        tries[i] += 1;
+        let p = &plans[i];
+        let me = ids[i];
         // The box of the terminals grown by `repair_margin` GCells and the level, inside the
         // window.
         let m = (o.repair_margin + w.level) as u16;
@@ -903,144 +1139,151 @@ fn route_once(
                 y: kit.ys[usize::from(hi.1) + 1],
             },
         };
-        let r = grow_tree(
-            &mut router,
-            w.lo,
-            p.net,
-            &guides[p.net as usize].cells,
-            bx,
-            &terms[k],
-            &extra,
-            &mut search,
-        );
-        searches += r.searches;
-        if r.failed {
-            out.push(None);
+        // The marks: the shapes around the window and the current metal of the other plans
+        // within reach of the box.
+        router.graph.marks.clone_from(&base);
+        let near = grown(bx, reach);
+        for (j, (wires, vias)) in current.iter().enumerate() {
+            if j == i {
+                continue;
+            }
+            let part = PieceRoute {
+                wires: wires
+                    .iter()
+                    .filter(|x| touches(near, line_of(x)))
+                    .copied()
+                    .collect(),
+                vias: vias
+                    .iter()
+                    .filter(|v| touches(near, Rect { lo: v.at, hi: v.at }))
+                    .copied()
+                    .collect(),
+                ..PieceRoute::default()
+            };
+            mark_route(&mut router, &part, ids[j]);
+        }
+        // A net with fewer than two terminals in the window has nothing to connect: its metal
+        // inside goes.
+        let (wires, vias) = if terms[i].len() < 2 {
+            (Vec::new(), Vec::new())
+        } else {
+            let r = grow_tree(
+                &mut router,
+                w.lo,
+                p.net,
+                &guides[p.net as usize].cells,
+                bx,
+                &terms[i],
+                &extra,
+                &mut search,
+            );
+            searches += r.searches;
+            if r.failed {
+                failed += 1;
+                continue;
+            }
+            let (mut wires, vias) = (r.wires, r.vias);
+            let pins: Vec<u32> = p.terms.iter().filter_map(|x| x.2).collect();
+            let fixed: Vec<(u8, Point)> = p
+                .terms
+                .iter()
+                .filter(|x| x.2.is_none())
+                .map(|x| (x.0, x.1))
+                .collect();
+            fix_min_area(
+                &mut router,
+                &input.nets[p.net as usize],
+                &pins,
+                &fixed,
+                &mut wires,
+                &vias,
+            );
+            (wires, vias)
+        };
+        if wires == current[i].0 && vias == current[i].1 {
             continue;
         }
-        let (mut wires, vias) = (r.wires, r.vias);
-        let pins: Vec<u32> = p.terms.iter().filter_map(|x| x.2).collect();
-        let fixed: Vec<(u8, Point)> = p
-            .terms
-            .iter()
-            .filter(|x| x.2.is_none())
-            .map(|x| (x.0, x.1))
-            .collect();
-        fix_min_area(
-            &mut router,
-            &input.nets[p.net as usize],
-            &pins,
-            &fixed,
-            &mut wires,
-            &vias,
+        let news = shapes_of(kit, input, me, &wires, &vias);
+        let area = parts_of(
+            &engine.tech,
+            (kit.xs[1] - kit.xs[0]) / 4,
+            news.iter()
+                .map(|s| (s.layer, s.rect))
+                .chain(mine[i].iter().map(|&s| {
+                    let o = &local.shapes[s as usize];
+                    (o.layer, o.rect)
+                })),
         );
-        out.push(Some((wires, vias)));
-    }
-    (out, searches)
-}
-
-/// The violations owned inside the window `w` when the plans take `routed` (a `None` keeps the
-/// old metal of its net), by an engine of the shapes of `engine` around the window and the
-/// window's own metal. Shapes reach at most `reach` beyond the window, so every rule of a
-/// violation owned inside it sees what it needs.
-fn local_check(
-    kit: &Kit<'_>,
-    input: &DetailedInput,
-    engine: &Engine,
-    w: &RWin,
-    plans: &[RipPlan],
-    routed: &[Routed],
-    reach: i32,
-) -> Vec<Violation> {
-    let q = grown(w.rect, reach);
-    let mut shapes: Vec<Shape> = Vec::new();
-    for l in 0..engine.tech.layers.len() {
-        for id in engine.shapes_in(l as u16, q) {
-            shapes.push(engine.shapes[id as usize]);
+        if area.is_empty() {
+            continue;
         }
-    }
-    for (p, r) in plans.iter().zip(routed) {
-        let id = input.nets[p.net as usize].id;
-        let (wires, vias) = match r {
-            Some((w, v)) => (w, v),
-            None => (&p.inside, &p.inside_vias),
-        };
-        for x in wires {
-            shapes.push(wire_shape(kit, x, id));
-        }
-        for v in vias {
-            via_shapes(input, v, id, &mut shapes);
-        }
-    }
-    match Engine::build(engine.tech.clone(), shapes, engine.scope) {
-        Ok((e, _)) => e.check_region(w.rect),
-        Err(_) => Vec::new(),
-    }
-}
-
-/// Routes the plans of a window in up to `inner` tries and keeps the best of them and the old
-/// metal, by the violations owned inside the window (the worker of `TritonRoute`, IEEE TCAD
-/// 2021: a clip rips up and routes again the nets of its own violations, and keeps its
-/// best). The first try routes every plan; a later one keeps the nets of the try before that own
-/// no violation and routes the others again, with the violations of every try before as more
-/// markers. Returns per plan the new metal (`None` keeps the old one), the searches, and whether
-/// the window kept its old metal.
-#[allow(clippy::too_many_arguments, reason = "the inputs of one window")]
-fn route_plans(
-    kit: &Kit<'_>,
-    input: &DetailedInput,
-    guides: &[NetGuide],
-    o: &DetailedOptions,
-    prices: Prices,
-    engine: &Engine,
-    w: &RWin,
-    plans: &[RipPlan],
-    markers: &[Marker],
-    k: u32,
-) -> (Vec<Routed>, u64, bool) {
-    let reach = gap(kit) + kit.tech.max_halo();
-    let old: Vec<Routed> = vec![None; plans.len()];
-    let before = local_check(kit, input, engine, w, plans, &old, reach).len();
-    let mut best = (before, old);
-    let mut ms: Vec<Marker> = markers.to_vec();
-    let mut searches = 0u64;
-    let mut cur: Option<Vec<Routed>> = None;
-    let ids: Vec<u32> = plans
-        .iter()
-        .map(|p| input.nets[p.net as usize].id)
-        .collect();
-    let mut rip = vec![true; plans.len()];
-    for _ in 0..o.inner.max(1) {
-        let fixed = cur.as_deref().map(|c| (c, rip.as_slice()));
-        let (r, n) = route_once(kit, input, guides, o, prices, engine, w, plans, &ms, fixed);
-        searches += n;
-        let v = local_check(kit, input, engine, w, plans, &r, reach);
-        if v.len() < best.0 {
-            best = (v.len(), r.clone());
-        }
-        if best.0 == 0 {
+        // The violations the window holds now, owned in these parts.
+        let was = viol.iter().filter(|v| in_parts(&area, v)).count();
+        let (new_ids, _, _) = local.edit(&mine[i], &news);
+        if !compact(&mut local) {
             break;
         }
-        // The nets of these violations go again; the others keep this try.
-        rip.fill(false);
-        for x in &v {
-            for o in x.owners.into_iter().flatten() {
-                if let Owner::Net(id) = o
-                    && let Some(i) = ids.iter().position(|&n| n == id)
+        // As the window counts them: the violations owned inside it.
+        let mut now = check_in(&local, &area);
+        now.retain(|v| w.rect.contains(v.rect.lo));
+        // The violations at the new metal are more markers for the later searches, kept or not.
+        let mut fresh: Vec<Marker> = Vec::new();
+        let mut others: Vec<usize> = Vec::new();
+        let mut own = false;
+        for x in &now {
+            if !x.owners.contains(&Some(Owner::Net(me))) {
+                continue;
+            }
+            own = true;
+            let gi = group(x.rule);
+            fresh.push((x.layer, x.rect, scheduled(o.marker[gi], o.growth[gi], k)));
+            for ow in x.owners.into_iter().flatten() {
+                if let Owner::Net(id) = ow
+                    && id != me
+                    && let Some(j) = ids.iter().position(|&n| n == id)
                 {
-                    rip[i] = true;
+                    others.push(j);
                 }
             }
-            let g = group(x.rule);
-            ms.push((x.layer, x.rect, scheduled(o.marker[g], o.growth[g], k)));
         }
-        if !rip.contains(&true) {
-            break;
+        mark_more(kit, &router.graph, &mut extra, &fresh);
+        if now.len() <= was {
+            viol.retain(|v| !in_parts(&area, v));
+            viol.extend(now.iter().copied());
+            mine[i] = new_ids;
+            current[i] = (wires, vias);
+            changed[i] = true;
+            others.sort_unstable();
+            others.dedup();
+            for j in others {
+                if !queued[j] && tries[j] < limit {
+                    queued[j] = true;
+                    queue.push_back(j);
+                }
+            }
+            if own && !queued[i] && tries[i] < limit {
+                queued[i] = true;
+                queue.push_back(i);
+            }
+        } else {
+            // Not better: the old metal goes back.
+            let old = shapes_of(kit, input, me, &current[i].0, &current[i].1);
+            let (back, _, _) = local.edit(&new_ids, &old);
+            mine[i] = back;
+            if !compact(&mut local) {
+                break;
+            }
         }
-        cur = Some(r);
     }
-    let kept = best.1.iter().all(Option::is_none) && !plans.is_empty();
-    (best.1, searches, kept)
+    if local.check_region(w.rect).len() >= before.len() {
+        return (none, searches, true, failed);
+    }
+    let out: Vec<Routed> = current
+        .into_iter()
+        .zip(changed)
+        .map(|(c, ch)| ch.then_some(c))
+        .collect();
+    (out, searches, false, failed)
 }
 
 /// The nets a window rips up: those that own one of its violations, and at level 1 also those
@@ -1051,7 +1294,7 @@ fn ripped_of(
     w: &RWin,
     viols: &[Violation],
     index_of: &impl Fn(u32) -> Option<u32>,
-) -> Vec<u32> {
+) -> Vec<(u32, bool)> {
     let mut nets: Vec<u32> = Vec::new();
     let add = |o: Owner, nets: &mut Vec<u32>| {
         if let Owner::Net(id) = o
@@ -1065,6 +1308,9 @@ fn ripped_of(
             add(o, &mut nets);
         }
     }
+    let mut owners = nets.clone();
+    owners.sort_unstable();
+    owners.dedup();
     let metal = |l: &super::graph::LayerInfo| l.lib;
     if w.level >= 1 {
         for &v in &w.viols {
@@ -1086,7 +1332,9 @@ fn ripped_of(
     }
     nets.sort_unstable();
     nets.dedup();
-    nets
+    nets.into_iter()
+        .map(|n| (n, owners.binary_search(&n).is_ok()))
+        .collect()
 }
 
 /// The state the repair works on.
@@ -1254,7 +1502,10 @@ impl Repair<'_> {
                         let nets = ripped_of(kit, e, w, &viols, &index_of);
                         let mut v: Vec<RipPlan> = nets
                             .into_iter()
-                            .filter_map(|n| plan_of(kit, input, &st[n as usize], n, w.rect))
+                            .filter_map(|(n, owns)| {
+                                plan_of(kit, input, &st[n as usize], n, w.rect)
+                                    .map(|p| RipPlan { owns, ..p })
+                            })
                             .collect();
                         let hp = |p: &RipPlan| {
                             let xs = p.terms.iter().map(|t| t.1.x);
@@ -1282,7 +1533,7 @@ impl Repair<'_> {
                 // A net is ripped in one window of a colour: two windows would each count on the
                 // kept metal that the other one lost to join its terminals.
                 let mut plans = plans;
-                one_window_per_net(&mut plans, &mut claimed);
+                one_window_per_net(&mut plans, &mut claimed, k as usize);
                 // The rip-up, one edit per window in window order.
                 clock.serial("edit", || {
                     for (wi, ps) in mine.iter().zip(plans.iter_mut()) {
@@ -1355,7 +1606,7 @@ impl Repair<'_> {
                     }
                 });
                 // The routes, in parallel.
-                let outs: Vec<(Vec<Routed>, u64, bool)> = {
+                let outs: Vec<Window> = {
                     let e: &Engine = engine;
                     let pl = &plans;
                     // The costly windows (by the terminals of their plans) start first, so no
@@ -1384,8 +1635,7 @@ impl Repair<'_> {
                             k,
                         ))
                     })?;
-                    let mut slots: Vec<Option<(Vec<Routed>, u64, bool)>> =
-                        (0..mine.len()).map(|_| None).collect();
+                    let mut slots: Vec<Option<Window>> = (0..mine.len()).map(|_| None).collect();
                     for (&i, r) in idx.iter().zip(got) {
                         slots[i] = Some(r);
                     }
@@ -1393,10 +1643,11 @@ impl Repair<'_> {
                 };
                 // The new metal, one edit per window in window order.
                 clock.serial("edit", || {
-                    for (ps, (routed, _, kept)) in plans.iter().zip(&outs) {
+                    for (ps, (routed, _, kept, failed)) in plans.iter().zip(&outs) {
                         if *kept {
                             stat.kept += 1;
                         }
+                        stat.failed += failed;
                         let mut add: Vec<Shape> = Vec::new();
                         let mut what: Vec<(u32, Vec<RoutedWire>, Vec<RoutedVia>)> = Vec::new();
                         for (p, r) in ps.iter().zip(routed) {
@@ -1408,7 +1659,9 @@ impl Repair<'_> {
                             let (wires, vias) = if let Some((w, v)) = r {
                                 (w.clone(), v.clone())
                             } else {
-                                stat.failed += 1;
+                                if *kept {
+                                    stat.failed += 1;
+                                }
                                 (p.inside.clone(), p.inside_vias.clone())
                             };
                             let id = input.nets[p.net as usize].id;
@@ -1815,13 +2068,43 @@ mod tests {
             vec![live(7), live(8), live(9)],
         ];
         let mut claimed = vec![false; 10];
-        one_window_per_net(&mut plans, &mut claimed);
+        one_window_per_net(&mut plans, &mut claimed, 0);
         let nets: Vec<Vec<u32>> = plans
             .iter()
             .map(|ps| ps.iter().map(|p| p.net).collect())
             .collect();
         assert_eq!(nets, [vec![7], vec![7, 8], vec![9]]);
         assert!(claimed.iter().all(|c| !c), "the claims are cleared");
+    }
+
+    #[test]
+    fn a_net_goes_to_the_window_where_it_owns_a_violation_and_no_window_keeps_it_for_good() {
+        let owning = |net: u32| RipPlan {
+            owns: true,
+            ..live(net)
+        };
+        let nets = |plans: &[Vec<RipPlan>]| -> Vec<Vec<u32>> {
+            plans
+                .iter()
+                .map(|ps| ps.iter().map(|p| p.net).collect())
+                .collect()
+        };
+        let mut claimed = vec![false; 10];
+        // Net 7 only has metal next to a violation of window 0 and owns one in window 1.
+        let mut plans = vec![vec![live(7)], vec![owning(7)]];
+        one_window_per_net(&mut plans, &mut claimed, 0);
+        assert_eq!(nets(&plans), [vec![], vec![7]]);
+        // Net 7 owns a violation in both: the start window moves with the iteration.
+        for (start, want) in [
+            (0, [vec![7], vec![]]),
+            (1, [vec![], vec![7]]),
+            (2, [vec![7], vec![]]),
+        ] {
+            let mut plans = vec![vec![owning(7)], vec![owning(7)]];
+            one_window_per_net(&mut plans, &mut claimed, start);
+            assert_eq!(nets(&plans), want, "start {start}");
+        }
+        assert!(claimed.iter().all(|c| !c));
     }
 
     #[test]
