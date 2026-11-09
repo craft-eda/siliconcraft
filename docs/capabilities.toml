@@ -865,7 +865,7 @@ need = "Independent verdict on global routing"
 reference = "eval2008.pl, NTHU-Route 2.0"
 status = "in-progress"
 issues = [719, 722]
-note = "`cargo xtask bench ispd2008` reads the benchmarks, routes them with the engine of `route.global`, writes the contest format, runs the contest script and applies the gate against the pinned table, outside CI. The router counts demand per tile and layer, the contest per edge, and the gate is missed on the designs run"
+note = "`cargo xtask bench ispd2008` reads the benchmarks, routes them with the engine of `route.global`, writes the contest format, runs the contest script and applies the gate against the pinned table, outside CI. The router counts capacity and demand per edge between two GCells, as the contest does; the gate is met on some of the designs run and missed on the others"
 
 [[capability]]
 area = "Timing"
@@ -1284,7 +1284,7 @@ need = "Guides within capacity"
 reference = "grt (FastRoute family)"
 status = "in-progress"
 issues = [83, 440, 441, 451, 718]
-note = "`route.global` (sc-route): the routes of the estimate, then rip-up and reroute of the nets on overflowed GCells by 3D A* maze search with a bucket queue inside a box around the pins, under the negotiated congestion cost of PathFinder (history and a growing present factor), in disjoint squares for small nets and in bulk batches with repaired conflicts for large ones, the same at any thread count; it stops at zero overflow, after a number of iterations without a better state or at a bound, and keeps the best state seen. The routes are stored in the design (`groute`) and `io.write_guides` writes them as ISPD 2018 route guides. `bench route-eval` compares it with OpenROAD global_route on the same placement. `io.read_guides` stores the guides of another tool as the global route. Wire costs more with the resistance of its layer, so long nets go up. No guide patching, no via demand and no timing-driven cost. The capacity the router uses is soft: a share of the free tracks, 0.9 by default, which falls with the pins and the wire of the nets in the GCell when `route.estimate.reserve_min` is below `reserve_max` (`route.estimate.reserve_*`)"
+note = "`route.global` (sc-route): the routes of the estimate, then rip-up and reroute of the nets on overflowed GCells by 3D A* maze search with a bucket queue inside a box around the pins, under the negotiated congestion cost of PathFinder (history and a growing present factor), in disjoint squares for small nets and in bulk batches with repaired conflicts for large ones, the same at any thread count; it stops at zero overflow, after a number of iterations without a better state or at a bound, and keeps the best state seen. The routes are stored in the design (`groute`) and `io.write_guides` writes them as ISPD 2018 route guides. `bench route-eval` compares it with OpenROAD global_route on the same placement. `io.read_guides` stores the guides of another tool as the global route. Wire costs more with the resistance of its layer, so long nets go up. No guide patching, no via demand and no timing-driven cost. The resource is the edge between two neighbouring GCells (capacity the smaller of the two GCells' free tracks, demand one GCell length per crossed edge, nets inside one GCell put none). The capacity the router uses is soft: a share of the free tracks, 0.9 by default, which falls with the pins and the wire of the nets in the GCell when `route.estimate.reserve_min` is below `reserve_max` (`route.estimate.reserve_*`)"
 
 [[capability]]
 area = "Routing, DRC, antenna, filler"

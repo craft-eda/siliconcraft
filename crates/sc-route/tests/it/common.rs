@@ -17,6 +17,11 @@ pub fn pt(x: i32, y: i32) -> Point {
 /// vertical (from horizontal), each with one track every 10 DBU (10 tracks per GCell), and
 /// the rectangles `blocked[l]` blocking layer `l`.
 pub fn grid(nx: i32, ny: i32, layers: usize, blocked: &[Vec<Rect>]) -> RouteGrid {
+    RouteGrid::new(tile_cap(nx, ny, layers, blocked)).unwrap()
+}
+
+/// The capacity of [`grid`] before the edge view: free tracks per GCell.
+pub fn tile_cap(nx: i32, ny: i32, layers: usize, blocked: &[Vec<Rect>]) -> CapacityMap {
     let area = Rect::new(pt(0, 0), pt(100 * nx, 100 * ny));
     let tiles = TileGrid::new(area, 100, 100).unwrap();
     let tracks: Vec<TrackLayer> = (0..layers)
@@ -44,7 +49,7 @@ pub fn grid(nx: i32, ny: i32, layers: usize, blocked: &[Vec<Rect>]) -> RouteGrid
             shapes: blocked.get(l).unwrap_or(&empty),
         })
         .collect();
-    RouteGrid::new(CapacityMap::build(&tiles, &inputs).unwrap()).unwrap()
+    CapacityMap::build(&tiles, &inputs).unwrap()
 }
 
 /// A cost with no congestion term and a via worth `via` DBU of wire.

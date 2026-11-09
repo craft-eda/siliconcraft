@@ -5,10 +5,15 @@
 //! with `CapacityMap::coarsen`) and the capacity is `sc_grid::CapacityMap`; this module adds no
 //! second copy of either. A `GCell` column or row is a [`GIdx`].
 //!
-//! The resource is the `GCell` on a layer, as the capacity map counts it: its free track length.
-//! A wire on a layer runs along the layer's tracks and puts its length inside each `GCell` it
-//! crosses into that `GCell`'s demand, exact in DBU, so the demand of a route is its wirelength
-//! and compares with the free track length directly.
+//! The resource is the edge between two neighbouring `GCell`s along a layer's tracks, as in
+//! NTHU-Route 2.0, NCTU-GR 2.0, FastRoute and CUGR. One value per `GCell` and layer holds the
+//! edge from the previous `GCell` to this one (the first `GCell` of a row or column has none).
+//! A wire from the centre of one `GCell` to the centre of another puts one `GCell` length
+//! (that of the `GCell` holding the edge) of demand on every edge it crosses, so a wire is one
+//! unit of demand per edge and demand compares with the free track length of the edge
+//! directly. A leg that starts or ends off a centre (a pin) is snapped to the `GCell` it lies
+//! in, as the route is stored and written; a leg inside one `GCell` crosses no edge. Capacity
+//! is the edge view of the capacity map ([`CapacityMap::edges`]).
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
@@ -36,12 +41,23 @@ pub struct RouteGrid {
 }
 
 impl RouteGrid {
-    /// The router's view of `cap`.
+    /// The router's view of `cap`, the free tracks per `GCell`: the capacity of an edge is
+    /// the smaller of the two `GCell`s it joins ([`CapacityMap::edges`]).
     ///
     /// # Errors
     /// `RTE0001` above 65535 columns or rows, `RTE0002` without a horizontal or a vertical
     /// layer, `RTE0003` above [`MAX_LAYERS`] layers.
     pub fn new(cap: CapacityMap) -> Result<RouteGrid, Diagnostic> {
+        RouteGrid::from_edges(cap.edges())
+    }
+
+    /// The router's view of `edges`, a capacity map that already holds one edge per `GCell`
+    /// and layer (the edge from the previous `GCell`; see [`CapacityMap::edges`]), for a
+    /// source that states edge capacities itself.
+    ///
+    /// # Errors
+    /// As [`RouteGrid::new`].
+    pub fn from_edges(cap: CapacityMap) -> Result<RouteGrid, Diagnostic> {
         let g = cap.grid();
         if g.nx() > usize::from(GIdx::MAX) || g.ny() > usize::from(GIdx::MAX) {
             return Err(Diagnostic::new(
@@ -83,7 +99,8 @@ impl RouteGrid {
         })
     }
 
-    /// The capacity map.
+    /// The capacity map, as edges: tile `t` of a layer holds the edge from the previous tile
+    /// along the layer.
     #[must_use]
     pub fn cap(&self) -> &CapacityMap {
         &self.cap
@@ -150,8 +167,10 @@ impl RouteGrid {
         ay.start(usize::from(r)) + ay.len(usize::from(r)) / 2
     }
 
-    /// Calls `f(tile, length)` for every `GCell` that `leg` crosses with a length above 0, in
-    /// order along the leg.
+    /// Calls `f(tile, length)` for every edge that `leg` crosses, in order along the leg: the
+    /// edges between the `GCell` of `leg.lo` and the `GCell` of `leg.hi`. `tile` is the
+    /// `GCell` that holds the edge (the one further along) and `length` its length along the
+    /// layer, the demand of one wire on the edge. A leg inside one `GCell` calls nothing.
     pub fn walk(&self, leg: &Leg, mut f: impl FnMut(usize, i64)) {
         if leg.hi <= leg.lo {
             return;
@@ -163,19 +182,15 @@ impl RouteGrid {
         } else {
             (ay, usize::from(leg.line))
         };
-        let first = along.at(leg.lo);
+        let first = along.at(leg.lo) + 1;
         let last = along.at(leg.hi);
         for c in first..=last {
-            let s = along.start(c);
-            let len = leg.hi.min(s + along.len(c)) - leg.lo.max(s);
-            if len > 0 {
-                let t = if self.horizontal[usize::from(leg.layer)] {
-                    g.index(c, line)
-                } else {
-                    g.index(line, c)
-                };
-                f(t, len);
-            }
+            let t = if self.horizontal[usize::from(leg.layer)] {
+                g.index(c, line)
+            } else {
+                g.index(line, c)
+            };
+            f(t, along.len(c));
         }
     }
 }

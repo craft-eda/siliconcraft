@@ -46,12 +46,10 @@ fn an_l_costs_its_length_one_via_per_bend_and_the_pin_stacks() {
     assert_eq!(
         d,
         vec![
-            (0, 0, 50),
             (0, 1, 100),
-            (0, 2, 50),
-            (1, 2, 50),
+            (0, 2, 100),
             (1, 5, 100),
-            (1, 8, 50)
+            (1, 8, 100)
         ]
     );
 }
@@ -89,27 +87,28 @@ fn the_pin_stack_decides_the_layer_of_a_straight_edge() {
 
 #[test]
 fn a_long_wire_pays_for_the_stack_to_a_cheaper_layer_and_a_short_one_does_not() {
-    // Layers 0 H, 1 V, 2 H. Wire costs half more on layer 0 than on layer 2, so moving a straight
-    // edge up saves half its length and costs two stacks of two vias of 10: it pays above 80 DBU.
-    let g = grid(4, 1, 3, &[]);
-    let cost = flat_cost(10).with_layer_extra(vec![128, 64, 0]);
+    // Layers 0 H, 1 V, 2 H. Wire costs half more on layer 0 than on layer 2, so moving a
+    // straight edge up saves half its length and costs two stacks of two vias of 50: it pays
+    // above four edges (400 DBU, centre to centre). A pin off the centre counts as its centre.
+    let g = grid(6, 1, 3, &[]);
+    let cost = flat_cost(50).with_layer_extra(vec![128, 64, 0]);
     let c = ctx(&g, &cost, -1, false);
-    // 60 DBU of wire stays low: 1.5 * 60 + 2 vias.
-    let short = Owned::new(&g, vec![pt(50, 50), pt(110, 50)], vec![[0, 1]], 2);
+    // One edge stays low: 1.5 * 100 + 2 vias.
+    let short = Owned::new(&g, vec![pt(90, 50), pt(110, 50)], vec![[0, 1]], 2);
     let (total, recs) = route(&c, &short);
     assert_eq!(recs, vec![rec(STRAIGHT, [0, 0, 0], 0)]);
-    assert_eq!(total, 384 * 60 + 256 * 2 * 10);
+    assert_eq!(total, 384 * 100 + 256 * 2 * 50);
     assert_eq!(route_cost(&c, &short.tree(), &recs), total);
-    // 80 DBU is the tie, which goes to the lowest layer.
-    let tie = Owned::new(&g, vec![pt(50, 50), pt(130, 50)], vec![[0, 1]], 2);
+    // Four edges are the tie, which goes to the lowest layer.
+    let tie = Owned::new(&g, vec![pt(50, 50), pt(450, 50)], vec![[0, 1]], 2);
     assert_eq!(route(&c, &tie).1, vec![rec(STRAIGHT, [0, 0, 0], 0)]);
-    // 100 DBU goes up: 100 of plain wire and 6 vias.
-    let long = Owned::new(&g, vec![pt(50, 50), pt(150, 50)], vec![[0, 1]], 2);
+    // Five edges go up: 500 of plain wire and 6 vias.
+    let long = Owned::new(&g, vec![pt(10, 50), pt(590, 50)], vec![[0, 1]], 2);
     let (total, recs) = route(&c, &long);
     assert_eq!(recs, vec![rec(STRAIGHT, [2, 2, 2], 0)]);
-    assert_eq!(total, 256 * 100 + 256 * 6 * 10);
+    assert_eq!(total, 256 * 500 + 256 * 6 * 50);
     // Without the term the same wire stays low.
-    let plain = flat_cost(10);
+    let plain = flat_cost(50);
     let c = ctx(&g, &plain, -1, false);
     assert_eq!(route(&c, &long).1, vec![rec(STRAIGHT, [0, 0, 0], 0)]);
 }
@@ -175,8 +174,8 @@ fn a_z_leaves_when_both_ls_are_blocked() {
     // 300 + 200 DBU of wire, vias 1 + 1 + 1 + 1.
     assert_eq!(total, 256 * (500 + 4 * 10));
     assert_eq!(route_cost(&c, &net.tree(), &recs), total);
-    // The demand of the Z, by layer and line: row 0 from 50 to 150, row 2 from 150 to 350,
-    // column 1 from 50 to 250.
+    // The demand of the Z, one GCell of wire per edge: row 0 from column 0 to 1, row 2 from
+    // column 1 to 3, column 1 from row 0 to 2.
     let mut d = Vec::new();
     for_demand(&g, &net.tree(), &recs, &mut Vec::new(), |l, t, len| {
         d.push((l, t, len));
@@ -184,14 +183,11 @@ fn a_z_leaves_when_both_ls_are_blocked() {
     assert_eq!(
         d,
         vec![
-            (0, 0, 50),
-            (0, 1, 50),
-            (0, 9, 50),
+            (0, 1, 100),
             (0, 10, 100),
-            (0, 11, 50),
-            (1, 1, 50),
+            (0, 11, 100),
             (1, 5, 100),
-            (1, 9, 50)
+            (1, 9, 100)
         ]
     );
 }
@@ -403,12 +399,10 @@ fn a_piece_two_tree_edges_share_counts_once() {
     assert_eq!(
         d,
         vec![
-            (0, 0, 50),
             (0, 1, 100),
-            (0, 2, 50),
-            (1, 2, 50),
+            (0, 2, 100),
             (1, 5, 100),
-            (1, 8, 50)
+            (1, 8, 100)
         ]
     );
     let l = lengths(&g, &net, &recs, -1);

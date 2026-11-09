@@ -7,7 +7,7 @@ Layer 3. It may use any crate of a lower layer.
 
 `sc-route` owns the routing engine. It holds:
 
-- the router's view of the GCell grid and capacity of `sc-grid`, the legs of a route and the demand per GCell and layer,
+- the router's view of the GCell grid and capacity of `sc-grid`, the legs of a route and the demand per edge and layer,
 - the `CostModel` trait with integer lookup tables, the logistic cost of the estimate and the negotiated cost of rip-up and reroute,
 - the `TopologySource` trait and the Steiner trees of `sc-steiner`,
 - the `LayerAssign` trait and the pattern dynamic program (L and Z shapes, layers, via stacks),

@@ -180,7 +180,7 @@ impl NegotiationReport {
             out.push(Diagnostic::new(
                 OVERFLOW_LEFT,
                 format!(
-                    "global routing kept {} DBU of overflow in {} GCell and layer pairs after {} iterations ({why}); the state of iteration {} is kept",
+                    "global routing kept {} DBU of overflow in {} edge and layer pairs after {} iterations ({why}); the state of iteration {} is kept",
                     k.overflow >> sc_grid::capacity::TRACK_FRAC_BITS,
                     k.overflowed,
                     self.runs(),

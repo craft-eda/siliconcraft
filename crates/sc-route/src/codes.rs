@@ -172,7 +172,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: OVERFLOW_LEFT,
         summary: "global routing left overflow",
-        explanation: "Rip-up and reroute stopped before every GCell had its demand within its free track length on every layer: it reached `route.global.iterations`, `route.global.patience` iterations in a row gave no better state, or the least overflow fell by less than `route.global.stall_fraction` over them. The best state seen is kept. The message gives the overflow, the GCell and layer pairs with overflow, the iterations and why it stopped. More iterations, a larger margin, more layers or a placement with less local density may remove it. Severity: warning.",
+        explanation: "Rip-up and reroute stopped before every edge had its demand within its free track length on every layer: it reached `route.global.iterations`, `route.global.patience` iterations in a row gave no better state, or the least overflow fell by less than `route.global.stall_fraction` over them. The best state seen is kept. The message gives the overflow, the edge and layer pairs with overflow, the iterations and why it stopped. More iterations, a larger margin, more layers or a placement with less local density may remove it. Severity: warning.",
     },
     CodeInfo {
         code: MAZE_TOO_LARGE,

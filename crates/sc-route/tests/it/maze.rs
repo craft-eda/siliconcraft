@@ -112,13 +112,14 @@ fn a_two_pin_net_in_one_row_takes_the_lowest_horizontal_layer() {
 
 #[test]
 fn history_moves_the_route_to_an_upper_layer() {
-    // Three layers, horizontal, vertical, horizontal; a full history on layer 0 in GCell
-    // (1, 0). Layer 0: 50 + 825 per step through it; layer 2: a stack of 3 at each end (15
-    // each) and 2 steps of 25: 80.
+    // Three layers, horizontal, vertical, horizontal; a full history on layer 0 on both edges
+    // of the row (held by GCells (1, 0) and (2, 0)). Layer 0 costs far more per step through
+    // them; layer 2: a stack of 3 at each end (15 each) and 2 steps of 25: 80.
     let g = grid(3, 2, 3, &[]);
     let nt = g.tiles().len();
     let mut h = vec![0; 3 * nt];
     h[g.tiles().index(1, 0)] = 64 * UNIT;
+    h[g.tiles().index(2, 0)] = 64 * UNIT;
     let pins = [(0, 0), (2, 0)];
     let (runs, vias) = maze(&g, &flat(), &h, &pins, 1);
     assert_eq!(runs, vec![run(2, 0, 0, 2)]);
@@ -224,18 +225,14 @@ fn step(c: &DpCtx<'_>, u: &MazeUnits, l: usize, a: (u16, u16), b: (u16, u16)) ->
         t.index(usize::from(a.0), usize::from(a.1)),
         t.index(usize::from(b.0), usize::from(b.1)),
     );
-    let (ca, cb, ea) = if g.horizontal(l) {
-        let lo = a.0.min(b.0);
-        let edge = t.axis()[0].start(usize::from(lo) + 1);
-        (g.centre_x(a.0), g.centre_x(b.0), edge)
+    let (ca, cb) = if g.horizontal(l) {
+        (g.centre_x(a.0), g.centre_x(b.0))
     } else {
-        let lo = a.1.min(b.1);
-        let edge = t.axis()[1].start(usize::from(lo) + 1);
-        (g.centre_y(a.1), g.centre_y(b.1), edge)
+        (g.centre_y(a.1), g.centre_y(b.1))
     };
-    let da = (ea - ca).unsigned_abs();
-    let db = (cb - ea).unsigned_abs();
-    (da * u64::from(c.unit(l, ta)) + db * u64::from(c.unit(l, tb))) >> u.shift()
+    // The edge is held by the GCell further along.
+    let te = if ca < cb { tb } else { ta };
+    ((cb - ca).unsigned_abs() * u64::from(c.unit(l, te))) >> u.shift()
 }
 
 /// The least cost from `s` to `d` by Dijkstra over the whole box, on its own.
@@ -503,7 +500,8 @@ fn a_search_may_not_leave_its_area_even_at_a_higher_cost() {
     let cost = NegotiatedCost::new(LogisticCost::new(4.0, 1.0, 20), 1.0);
     let demand = DemandMap::new(g.layers(), g.tiles().len());
     let history = vec![0; g.layers() * g.tiles().len()];
-    for i in 3..8 {
+    // The edges between columns 2 and 8, held by the GCells 3 to 8.
+    for i in 3..=8 {
         demand.add(0, g.tiles().index(i, 5), 100_000);
     }
     let c = ctx(&g, &cost, &demand, &history);

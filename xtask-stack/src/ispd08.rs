@@ -146,8 +146,9 @@ fn directions(p: &Problem<'_>) -> Result<Vec<bool>> {
     Ok(d.into_iter().map(|h| h.unwrap_or(true)).collect())
 }
 
-/// The capacity of the tiles: per layer, the smaller capacity of the edges of a tile along the
-/// layer's direction in wires, with 8 fractional bits. Returns the layers and the number of
+/// The capacity of the edges: per layer, the capacity of each edge between two tiles along the
+/// layer's direction in wires, with 8 fractional bits, held by the tile further along (the
+/// edge view of the router; the first tile of a row or column holds 0). Returns the layers and the number of
 /// adjustments on the non-preferred direction of a layer, which are not used.
 fn capacity(p: &Problem<'_>) -> Result<(CapacityMap, usize)> {
     let (nx, ny) = (p.tiles_x as usize, p.tiles_y as usize);
@@ -216,23 +217,16 @@ fn capacity(p: &Problem<'_>) -> Result<(CapacityMap, usize)> {
         for y in 0..ny {
             for x in 0..nx {
                 let t = y * nx + x;
-                let (before, after) = if dirs[l] {
-                    (
-                        (x > 0).then(|| edge[l][t - 1]),
-                        (x + 1 < nx).then(|| edge[l][t]),
-                    )
+                // The edge from this tile to the next along the layer is held by the next
+                // tile (the edge view of `sc_grid::CapacityMap::edges`).
+                let next = if dirs[l] {
+                    (x + 1 < nx).then_some(t + 1)
                 } else {
-                    (
-                        (y > 0).then(|| edge[l][t - nx]),
-                        (y + 1 < ny).then(|| edge[l][t]),
-                    )
+                    (y + 1 < ny).then_some(t + nx)
                 };
-                let c = match (before, after) {
-                    (Some(a), Some(b)) => a.min(b),
-                    (Some(a), None) | (None, Some(a)) => a,
-                    (None, None) => 0,
-                };
-                tracks[t] = fixed(c);
+                if let Some(n) = next {
+                    tracks[n] = fixed(edge[l][t]);
+                }
             }
         }
         layers.push(LayerMap {
@@ -294,7 +288,7 @@ pub fn route<'a>(p: &'a Problem<'a>, iterations: Option<i64>) -> Result<Routed<'
         );
     }
     let (cap, wrong_way) = capacity(p)?;
-    let grid = RouteGrid::new(cap).map_err(|d| anyhow::anyhow!("{}", d.message))?;
+    let grid = RouteGrid::from_edges(cap).map_err(|d| anyhow::anyhow!("{}", d.message))?;
     let ek = RouteEstimateKnobs::default();
     let mut gk = RouteGlobalKnobs::default();
     if let Some(i) = iterations {

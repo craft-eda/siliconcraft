@@ -7,7 +7,7 @@ use sc_kernel::run_at;
 use sc_route::reserve::{Reserve, congestion, local_use, reserve_capacity, reserve_uniform};
 use sc_route::router::{NET_GRAIN, PlacedView};
 
-use crate::common::{grid, pt};
+use crate::common::{grid, pt, tile_cap};
 
 struct Nets(Vec<Vec<Point>>);
 
@@ -80,6 +80,7 @@ fn use_is_the_same_at_any_thread_count() {
 #[test]
 fn the_uniform_path_gives_the_capacity_of_the_shaped_one_with_equal_bounds() {
     let g = grid(3, 1, 2, &[]);
+    let tc = &tile_cap(3, 1, 2, &[]);
     let u = local_use(g.tiles(), &nets()).unwrap();
     let r = Reserve {
         max: 0.9,
@@ -87,20 +88,21 @@ fn the_uniform_path_gives_the_capacity_of_the_shaped_one_with_equal_bounds() {
         layers: vec![true, false],
         ..reserve()
     };
-    let (mut shaped, mut uniform) = (g.cap().clone(), g.cap().clone());
+    let (mut shaped, mut uniform) = (tc.clone(), tc.clone());
     reserve_capacity(&mut shaped, &u, &r);
     reserve_uniform(&mut uniform, &r);
     assert_eq!(shaped, uniform);
-    assert_ne!(&uniform, g.cap());
+    assert_ne!(&uniform, tc);
 }
 
 #[test]
 fn congestion_is_pins_per_site_plus_weighted_wire_per_free_length() {
     let g = grid(3, 1, 2, &[]);
+    let tc = &tile_cap(3, 1, 2, &[]);
     let u = local_use(g.tiles(), &nets()).unwrap();
     // A tile has 10 horizontal and 10 vertical tracks: 100 sites; its two layers have
     // 2000 DBU of free track.
-    let c = congestion(g.cap(), &u, 1.0);
+    let c = congestion(tc, &u, 1.0);
     let want = [
         4.0 / 100.0 + 160.0 / 2000.0,
         1.0 / 100.0 + 190.0 / 2000.0,
@@ -110,7 +112,7 @@ fn congestion_is_pins_per_site_plus_weighted_wire_per_free_length() {
         assert!((a - b).abs() < 1e-9, "{a} against {b}");
     }
     // The weight scales the wire term only.
-    let half = congestion(g.cap(), &u, 0.5);
+    let half = congestion(tc, &u, 0.5);
     assert!((half[0] - (4.0 / 100.0 + 0.5 * 160.0 / 2000.0)).abs() < 1e-9);
 }
 
@@ -133,17 +135,18 @@ fn the_ratio_falls_from_max_to_min_around_mid() {
 #[test]
 fn a_ratio_of_one_changes_nothing_and_only_the_chosen_layers_are_derated() {
     let g = grid(3, 1, 2, &[]);
+    let tc = &tile_cap(3, 1, 2, &[]);
     let u = local_use(g.tiles(), &nets()).unwrap();
-    let mut off = g.cap().clone();
+    let mut off = tc.clone();
     let flat = Reserve {
         max: 1.0,
         min: 1.0,
         ..reserve()
     };
     reserve_capacity(&mut off, &u, &flat);
-    assert_eq!(&off, g.cap());
+    assert_eq!(&off, tc);
 
-    let mut c = g.cap().clone();
+    let mut c = tc.clone();
     let only_top = Reserve {
         mid: 0.1,
         slope: 5.0,
@@ -151,14 +154,14 @@ fn a_ratio_of_one_changes_nothing_and_only_the_chosen_layers_are_derated() {
         ..reserve()
     };
     reserve_capacity(&mut c, &u, &only_top);
-    assert_eq!(c.layers()[0], g.cap().layers()[0]);
-    let hard = f64::from(g.cap().layers()[1].tracks[0]);
+    assert_eq!(c.layers()[0], tc.layers()[0]);
+    let hard = f64::from(tc.layers()[1].tracks[0]);
     let soft = f64::from(c.layers()[1].tracks[0]);
     // Tile 0: congestion 0.12, a ratio of 0.69.
     assert!(soft < hard * 0.70 && soft > hard * 0.68, "{soft} of {hard}");
     // The tile with the least use keeps the most.
     let share =
-        |t: usize| f64::from(c.layers()[1].tracks[t]) / f64::from(g.cap().layers()[1].tracks[t]);
+        |t: usize| f64::from(c.layers()[1].tracks[t]) / f64::from(tc.layers()[1].tracks[t]);
     assert!(share(0) < share(2));
-    assert_eq!(g.cap().layers()[1].tracks[0], 10 << TRACK_FRAC_BITS);
+    assert_eq!(tc.layers()[1].tracks[0], 10 << TRACK_FRAC_BITS);
 }

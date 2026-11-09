@@ -2,8 +2,8 @@
 //!
 //! **Graph.** The nodes are the `GCell`s of the box on every routing layer; no graph is built,
 //! the neighbours of a node come from its index. A wire step goes from the centre of a `GCell`
-//! to the centre of its neighbour along the layer's direction and costs the length it puts
-//! into each of the two `GCell`s times their multiplier of the [`CostModel`]; a via goes one
+//! to the centre of its neighbour along the layer's direction and costs its length times the
+//! multiplier of the edge it crosses ([`CostModel`]); a via goes one
 //! layer up or down in the same `GCell` and costs [`CostModel::via`]. Costs are the costs of
 //! the pattern router shifted right by [`MazeUnits::shift`] bits, so that a wire step through
 //! an empty `GCell` costs about 16. The queue is a ring of buckets over the keys from the
@@ -412,8 +412,9 @@ impl SearchGraph for BoxGraph<'_> {
                 (units.below[a][here], units.above[a][there])
             };
             let t1 = tile(nx, ny);
-            let c = (da.max(0).unsigned_abs() * self.unit(l, t0)
-                + db.max(0).unsigned_abs() * self.unit(l, t1))
+            // The step crosses one edge, held by the `GCell` further along.
+            let te = if up { t1 } else { t0 };
+            let c = ((da.max(0).unsigned_abs() + db.max(0).unsigned_abs()) * self.unit(l, te))
                 >> units.shift;
             let u = l * cells + ny * bw + nx;
             f(u32::try_from(u).unwrap_or(0), c, h(nx, ny));

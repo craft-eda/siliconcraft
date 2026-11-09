@@ -73,7 +73,7 @@ fn the_rip_up_pass_moves_a_net_off_an_overflowed_row() {
             .collect(),
     ];
     let g = grid(3, 3, 2, &blocked);
-    assert_eq!(g.cap().tracks(0, 0), 256);
+    assert_eq!(g.cap().tracks(0, 1), 256);
     let view = Nets(vec![
         vec![pt(50, 50), pt(250, 250)],
         vec![pt(50, 50), pt(250, 250)],
@@ -355,7 +355,7 @@ fn without_iterations_the_conflict_stays_with_a_warning() {
     assert_eq!(d[0].code().as_str(), "RTE0009");
     assert!(
         d[0].message.contains(
-            "in 3 GCell and layer pairs after 0 iterations (`route.global.iterations` reached)"
+            "in 4 edge and layer pairs after 0 iterations (`route.global.iterations` reached)"
         ),
         "{}",
         d[0].message
