@@ -201,6 +201,21 @@ const FIRST_PLACEMENT_KNOBS: [(&str, f64); 1] = [("place.global.overflow_stop", 
 /// sky130 placement. The reference flow uses 0.60 on these designs. A sweep may refine the value.
 const PLACEMENT_KNOBS: [(&str, f64); 1] = [("place.global.target_density", 0.7)];
 
+/// The step knob of the second global placement (`global`) that turns on cell inflation by the
+/// congestion of the routing grid of the kit, for a kit with routing data and a variant without
+/// memory macros ([`routability`]). With it ibex.full sky130 has 94 % less global routing
+/// overflow and 35 % fewer first-pass detailed violations for 6 % more HPWL; a design whose RUDY
+/// congestion is below the target (ibex.minimal on both kits) places as before, bit for bit
+/// (measured on the global placement design page).
+const ROUTABILITY_KNOB: &str = "place.routability.enabled";
+
+/// Whether the second global placement of the variant gets the routing grid of the kit for
+/// `place.routability` (params `tile_um`, `min_layer`, `max_layer` of `route.global`). Not for a
+/// variant with memory macros: mixed-size placement has no inflation rounds.
+fn routability(fp: &FloorplanRecord) -> bool {
+    fp.macros.is_none()
+}
+
 const FIRST_PLACEMENT_MACRO_KNOBS: [(&str, f64); 1] = [("place.global.cgp_overflow_stop", 0.5)];
 
 /// The start of the second global placement (`global`): the cells as the first one left them,
@@ -1205,10 +1220,20 @@ fn back_steps_timed(
             "floorplan.pdn_check" => serde_json::json!({
                 "require": if fp.macros.is_some() { "report" } else { "clean" }
             }),
-            "place.global" if path == "global" => {
-                serde_json::json!({"init": SECOND_PLACEMENT_INIT})
+            "place.global" => {
+                let init = if path == "global" {
+                    SECOND_PLACEMENT_INIT
+                } else {
+                    "center"
+                };
+                let mut p = serde_json::json!({ "init": init });
+                if let Some(g) = route.filter(|_| routability(fp)) {
+                    p["tile_um"] = serde_json::json!(g.tile_um);
+                    p["min_layer"] = serde_json::json!(g.min_layer);
+                    p["max_layer"] = serde_json::json!(g.max_layer);
+                }
+                p
             }
-            "place.global" => serde_json::json!({"init": "center"}),
             "floorplan.place_pins" => {
                 serde_json::json!({"method": "assign", "anchor": "net", "section_slots": 200})
             }
@@ -1287,7 +1312,14 @@ fn back_steps_timed(
                 .chain(macro_knobs)
                 .map(|(k, v)| ((*k).to_owned(), serde_json::json!(v)))
                 .collect();
-            let knobs = toml::Value::try_from(knobs)?;
+            let mut knobs = toml::Value::try_from(knobs)?;
+            if path == "global"
+                && route.is_some()
+                && routability(fp)
+                && let Some(t) = knobs.as_table_mut()
+            {
+                t.insert(ROUTABILITY_KNOB.to_owned(), toml::Value::Boolean(true));
+            }
             let _ = writeln!(one, "knobs = {knobs}");
         }
         if path == "groute"

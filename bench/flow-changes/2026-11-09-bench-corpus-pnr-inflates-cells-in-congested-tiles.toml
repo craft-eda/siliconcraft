@@ -1,0 +1,4 @@
+subject = "feat(bench): corpus pnr inflates cells in congested tiles"
+date = "2026-11-09"
+text = "The second global placement of a variant without memory macros runs with place.routability.enabled and the routing grid of the kit: a design whose RUDY congestion is above the target gets one round of cell inflation, so wirelength, legalisation moves, the clock tree and routing change; a design below it places as before."
+stages = ["placement", "cts", "routing"]
