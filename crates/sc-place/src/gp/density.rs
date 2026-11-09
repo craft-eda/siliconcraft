@@ -567,10 +567,8 @@ impl Density {
             0.0
         };
         let (sw, sh) = (fw * libm::sqrt(keep), fh * libm::sqrt(keep));
-        for f in n..self.w.len() {
-            self.w[f] = sw;
-            self.h[f] = sh;
-        }
+        for_chunks_mut(&mut self.w[n..], GRAIN, |_, chunk| chunk.fill(sw));
+        for_chunks_mut(&mut self.h[n..], GRAIN, |_, chunk| chunk.fill(sh));
         added
     }
 

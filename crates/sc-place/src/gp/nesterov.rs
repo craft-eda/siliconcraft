@@ -223,8 +223,8 @@ fn inner(
             "the design has no database units per micron (no library), so `hpwl_ref_um` has no length in DBU",
         ));
     }
+    knobs.routability.check_if_enabled()?;
     if route.is_some() {
-        knobs.routability.check()?;
         let why = if (0..n).any(|i| m.objs.movable[i] && m.objs.multi_row[i]) {
             Some("the design has a movable macro (mixed-size placement)")
         } else if weigher.is_some() {
@@ -747,12 +747,20 @@ impl<'a> Solver<'a> {
             }
         });
         let (lo, hi) = (&mut self.lo, &mut self.hi);
-        for (k, &i) in live.iter().enumerate() {
-            if i >= first {
-                lo[k] = b[k][0];
-                hi[k] = b[k][1];
+        for_chunks_mut(lo, GRAIN, |start, chunk| {
+            for (k, o) in chunk.iter_mut().enumerate() {
+                if live[start + k] >= first {
+                    *o = b[start + k][0];
+                }
             }
-        }
+        });
+        for_chunks_mut(hi, GRAIN, |start, chunk| {
+            for (k, o) in chunk.iter_mut().enumerate() {
+                if live[start + k] >= first {
+                    *o = b[start + k][1];
+                }
+            }
+        });
     }
 
     /// The number of variables.

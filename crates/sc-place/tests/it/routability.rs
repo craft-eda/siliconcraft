@@ -16,12 +16,12 @@ use crate::common;
 use common::{design, model, synthetic};
 use sc_api::diag::Diagnostic;
 use sc_grid::TileGrid;
-use sc_kernel::{Env, run_at};
+use sc_kernel::{Env, Job, run_at};
 use sc_place::gp::filler;
-use sc_place::gp::routability::{congestion, next_ratios, utilisation};
+use sc_place::gp::routability::{Measured, congestion, next_ratios, utilisation};
 use sc_place::knobs::{GlobalKnobs, RoutabilityKnobs};
 use sc_place::rudy::{DEMAND_FRAC_BITS, rudy};
-use sc_place::{Density, GpState, Init, PlaceModel, RouteMap, global, global_routable};
+use sc_place::{Density, GpState, Init, NetWeigher, PlaceModel, RouteMap, global, global_routable};
 
 const FRAC: u32 = 8;
 
@@ -37,7 +37,7 @@ fn grid_of(m: &PlaceModel, tile: i32) -> TileGrid {
 /// A map with the same free track length in every tile.
 fn flat(grid: TileGrid, per_tile: i64) -> RouteMap {
     let n = grid.len();
-    RouteMap::new(grid, vec![per_tile; n], FRAC).unwrap()
+    RouteMap::new(grid, vec![per_tile; n], FRAC)
 }
 
 fn knobs() -> RoutabilityKnobs {
@@ -156,7 +156,7 @@ fn rc_is_the_mean_of_the_top_half_percent_and_one_percent() {
     .unwrap();
     let mut cap = vec![10; g.len()];
     cap[0] = 0;
-    let map = RouteMap::new(g, cap, FRAC).unwrap();
+    let map = RouteMap::new(g, cap, FRAC);
     let mut util = vec![0.5; map.grid().len()];
     util[7] = 3.0;
     util[8] = 2.0;
@@ -339,7 +339,7 @@ fn rounds_inflate_notes_and_end_with_the_summary() {
         "the calibration note comes once per run: {diags:?}"
     );
     assert!(rounds_of(&diags) >= 1, "{diags:?}");
-    // The run is longer than one without rounds: each round runs on from an overflow the inflation raised.
+    // The run is longer than one without rounds: each round runs again from the check overflow to the stop.
     let mut env = Env::default();
     let plain = global(
         &m,
@@ -480,4 +480,213 @@ fn a_macro_design_or_a_weigher_is_plc0410() {
     let e = global_routable(&m, Init::Center, &rounds_knobs(), None, &map, &mut env).unwrap_err();
     assert_eq!(e.code().as_str(), "PLC0410");
     assert!(e.message.contains("movable macro"), "{}", e.message);
+}
+
+/// Weights of 1 for every net.
+struct Ones;
+
+impl NetWeigher for Ones {
+    fn weights(
+        &mut self,
+        _iter: usize,
+        _x: &[f64],
+        _y: &[f64],
+        m: &PlaceModel,
+        _job: &Job,
+    ) -> Result<Vec<f64>, Diagnostic> {
+        Ok(vec![1.0; m.net_count()])
+    }
+}
+
+#[test]
+fn a_weigher_is_plc0410() {
+    let m = synth(300);
+    let map = flat(grid_of(&m, 16), 1000);
+    let mut env = Env::default();
+    let mut w = Ones;
+    let e = global_routable(
+        &m,
+        Init::Center,
+        &rounds_knobs(),
+        Some(&mut w),
+        &map,
+        &mut env,
+    )
+    .unwrap_err();
+    assert_eq!(e.code().as_str(), "PLC0410");
+    assert!(e.message.contains("timing criticality"), "{}", e.message);
+}
+
+#[test]
+fn the_knobs_are_checked_whenever_the_knob_is_on() {
+    let m = synth(1500);
+    // The stop is above the check overflow, so no round runs; a bad knob is still PLC0409.
+    let mut k = rounds_knobs();
+    k.overflow_stop = 0.5;
+    k.routability.budget = 0.0;
+    let mut env = Env::default();
+    let e = global(&m, Init::Center, &k, None, &mut env).unwrap_err();
+    assert_eq!(e.code().as_str(), "PLC0409");
+    assert!(e.message.starts_with("budget"), "{}", e.message);
+    // Off, the same values are not looked at.
+    k.routability.enabled = false;
+    global(&m, Init::Center, &k, None, &mut Env::default()).unwrap();
+}
+
+#[test]
+fn the_ratios_are_looked_up_where_the_map_was_measured() {
+    let m = synth(300);
+    let n = m.objs.len();
+    let first = (0..n).find(|&i| m.objs.movable[i]).unwrap();
+    // Every cell at the lower-left corner, the first one at the middle.
+    let (mut x, mut y) = (vec![0.0; n], vec![0.0; n]);
+    for i in 0..n {
+        if m.objs.movable[i] {
+            x[i] = f64::from(m.region.lo.x);
+            y[i] = f64::from(m.region.lo.y);
+        }
+    }
+    let (mid_x, mid_y) = (
+        f64::from(m.region.lo.x + m.region.hi.x) / 2.0,
+        f64::from(m.region.lo.y + m.region.hi.y) / 2.0,
+    );
+    x[first] = mid_x;
+    y[first] = mid_y;
+    let grid = grid_of(&m, 16);
+    // Only the tile of the first cell in this placement has a free track worth speaking of.
+    let probe = flat(grid.clone(), 1 << 40);
+    let (_, hot) = tile_of_first_cell(&m, &probe, &x, &y);
+    let mut cap = vec![1_i64 << 40; grid.len()];
+    cap[hot] = 1;
+    let map = RouteMap::new(grid, cap, FRAC);
+    let measured = Measured::take(&m, &x, &y, &map, 1.0).unwrap();
+    let prev = vec![1.0; n];
+    let (r, s) = measured.ratios(&m, &map, &prev, &knobs(), 1e18);
+    assert_eq!(r[first], 3.0, "{s:?}");
+    // The cells of the other tiles are not inflated.
+    let other = (0..n).find(|&i| m.objs.movable[i] && i != first).unwrap();
+    assert_eq!(r[other], 1.0);
+    // The same utilisation read at the positions of another placement (every cell at the
+    // corner, as the snapshot of a pause could be) gives the first cell nothing.
+    let (mut sx, mut sy) = (vec![0.0; n], vec![0.0; n]);
+    for i in 0..n {
+        if m.objs.movable[i] {
+            sx[i] = f64::from(m.region.lo.x);
+            sy[i] = f64::from(m.region.lo.y);
+        }
+    }
+    let util = utilisation(&m, &x, &y, &map, 1.0).unwrap();
+    let (stale, _) = next_ratios(&m, (&sx, &sy), &util, &map, &prev, &knobs(), 1e18);
+    assert_eq!(stale[first], 1.0);
+}
+
+/// Bits of the positions and the overflow of a run.
+fn bits_of(r: &sc_place::GpResult) -> Vec<u64> {
+    let mut out: Vec<u64> = r.x.iter().chain(&r.y).map(|v| v.to_bits()).collect();
+    out.push(r.tau.to_bits());
+    out
+}
+
+#[test]
+fn a_round_cut_off_by_the_iteration_limit_is_not_kept() {
+    let m = synth(3000);
+    let map = calibrated(&m, 12, 0.8);
+    let k = rounds_knobs();
+    // Iterations to the check overflow of a plain run.
+    let to_check = global(
+        &m,
+        Init::Center,
+        &GlobalKnobs {
+            overflow_stop: k.routability.check_overflow,
+            routability: RoutabilityKnobs::default(),
+            ..k
+        },
+        None,
+        &mut Env::default(),
+    )
+    .unwrap()
+    .iters;
+    // The limit falls inside the first round: it cannot reach the stop.
+    let limited = GlobalKnobs {
+        max_iters: to_check + 5,
+        ..k
+    };
+    let off = GlobalKnobs {
+        routability: RoutabilityKnobs::default(),
+        ..limited
+    };
+    let mut env = Env::default();
+    let plain = global(&m, Init::Center, &off, None, &mut env).unwrap();
+    assert!(plain.tau > limited.overflow_stop);
+    let mut env = Env::default();
+    let r = global_routable(&m, Init::Center, &limited, None, &map, &mut env).unwrap();
+    let (diags, _) = env.events.take_sorted();
+    let d = diags
+        .iter()
+        .map(|(_, _, d)| d)
+        .find(|d| d.code().as_str() == "PLC0412")
+        .unwrap();
+    assert!(
+        d.message.starts_with("1 inflation rounds, round 0 kept"),
+        "{}",
+        d.message
+    );
+    assert!(d.message.contains("ended at max_iters"), "{}", d.message);
+    // No round is a candidate: the plain sizes and the paused run come back, so the result is
+    // the plain run's, bit for bit.
+    assert_eq!(r.iters, plain.iters);
+    assert!(bits_of(&r) == bits_of(&plain));
+}
+
+#[test]
+fn a_run_that_ends_before_the_check_overflow_says_so() {
+    let m = synth(500);
+    let map = flat(grid_of(&m, 16), 1000);
+    // No iteration is allowed, so the run ends at once above the check overflow.
+    let k = GlobalKnobs {
+        max_iters: 0,
+        ..rounds_knobs()
+    };
+    let mut env = Env::default();
+    global_routable(&m, Init::Center, &k, None, &map, &mut env).unwrap();
+    let (diags, _) = env.events.take_sorted();
+    let d = diags
+        .iter()
+        .map(|(_, _, d)| d)
+        .find(|d| d.code().as_str() == "PLC0412")
+        .unwrap();
+    assert!(
+        d.message
+            .starts_with("no inflation rounds: the run ended at overflow"),
+        "{}",
+        d.message
+    );
+    assert!(d.message.contains("without reaching the check overflow"));
+    assert!(diags.iter().all(|(_, _, d)| d.code().as_str() != "PLC0411"));
+}
+
+#[test]
+fn the_result_is_the_round_with_the_lowest_rc() {
+    let m = synth(3000);
+    let map = calibrated(&m, 12, 1.6);
+    let mut k = rounds_knobs();
+    k.routability.max_rounds = 4;
+    k.routability.stall_rounds = 4;
+    let mut env = Env {
+        step: "gp".into(),
+        seed: 3,
+        ..Env::default()
+    };
+    let r = global_routable(&m, Init::Center, &k, None, &map, &mut env).unwrap();
+    let (_, met) = env.events.take_sorted();
+    let rcs: Vec<f64> = met
+        .iter()
+        .filter(|x| x.name == "place.routability.rc")
+        .map(|x| x.value)
+        .collect();
+    assert!(rcs.len() >= 3, "{rcs:?}");
+    let best = rcs[1..].iter().copied().fold(f64::INFINITY, f64::min);
+    let at = Measured::take(&m, &r.x, &r.y, &map, k.routability.rudy_scale).unwrap();
+    assert_eq!(at.rc(&map), best, "{rcs:?}");
+    let _ = congestion;
 }

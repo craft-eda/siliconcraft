@@ -439,6 +439,15 @@ impl RoutabilityKnobs {
         self.enabled && overflow_stop < self.check_overflow
     }
 
+    /// [`Self::check`] when the knob is on, whether or not rounds run; nothing when it is off.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::check`].
+    pub fn check_if_enabled(&self) -> Result<(), Diagnostic> {
+        if self.enabled { self.check() } else { Ok(()) }
+    }
+
     /// Checks the ranges.
     ///
     /// # Errors

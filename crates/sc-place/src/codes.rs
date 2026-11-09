@@ -102,6 +102,8 @@ pub const ROUTABILITY_UNSUPPORTED: Code = Code::error("PLC0410");
 pub const RUDY_SCALE_NOTE: Code = Code::note("PLC0411");
 /// What the inflation rounds of routability-driven placement did.
 pub const ROUTABILITY_ROUNDS: Code = Code::note("PLC0412");
+/// Routability-driven placement was asked for and the design has no library.
+pub const ROUTABILITY_NO_LIBRARY: Code = Code::error("PLC0413");
 
 /// A knob of mixed-size placement is out of range.
 pub const BAD_MIXED_KNOB: Code = Code::error("PLC0501");
@@ -387,12 +389,17 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: RUDY_SCALE_NOTE,
         summary: "routability-driven placement calibration",
-        explanation: "Routability-driven placement reads the wire demand as RUDY over the free track length of all routing layers, which reads lower than the router's own map; `place.routability.rudy_scale` multiplies it before the published rule is applied. The scale is a calibration of ours, not a published value. Raised on every run that reaches the check overflow above the stop; the message gives the value. Severity: note.",
+        explanation: "Routability-driven placement reads the wire demand as RUDY over the free track length of all routing layers, which reads lower than the router's own map; `place.routability.rudy_scale` multiplies it before the published rule is applied. The scale is a calibration of ours, not a published value. Raised once per run that reaches the check overflow with the overflow still above the stop, not by a run that ends before it; the message gives the value. Severity: note.",
     },
     CodeInfo {
         code: ROUTABILITY_ROUNDS,
         summary: "routability-driven placement rounds",
-        explanation: "The summary of the inflation rounds of one global placement: the rounds run, the round kept, the congestion measure RC before and after, the area added as a share of the whitespace, the largest area ratio, and why the rounds ended (`target`, `max_rounds`, `stall`, `no room` or `nothing to inflate`). Severity: note.",
+        explanation: "The summary of the inflation rounds of one global placement: the rounds run, the round kept, the congestion measure RC before and after, the area added as a share of the whitespace, the largest area ratio, and why the rounds ended (`target`, `max_rounds`, `stall`, `no room`, `nothing to inflate` or `max_iters`). A run that ended before the check overflow has no rounds; the message says so and gives the overflow it ended at. A round counts as the kept one only when it reached the stop overflow. Severity: note.",
+    },
+    CodeInfo {
+        code: ROUTABILITY_NO_LIBRARY,
+        summary: "routability-driven placement needs a library",
+        explanation: "`place.routability.enabled` is on, `place.global.overflow_stop` is below `place.routability.check_overflow` (so rounds would run), and no library is loaded, so the design has no routing layers to take the free track length from. The message names the cause. Nothing is placed. Load a library or turn the knob off. Severity: error.",
     },
     CodeInfo {
         code: NO_DBU_PER_UM,

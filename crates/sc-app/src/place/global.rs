@@ -10,7 +10,7 @@ use sc_db::PlaceStatus;
 use sc_grid::capacity::{CapacityMap, LayerInput, TRACK_FRAC_BITS};
 use sc_grid::layers::{blockers, routing_layers};
 use sc_kernel::{Backend, Ctx, round_dbu};
-use sc_place::codes::ROUTABILITY_UNSUPPORTED;
+use sc_place::codes::{ROUTABILITY_NO_LIBRARY, ROUTABILITY_UNSUPPORTED};
 use sc_place::knobs::{PlaceGlobalKnobs, PlaceMlgKnobs, PlaceRoutabilityKnobs, PlaceTimingKnobs};
 use sc_place::{
     GpResult, Init, NetWeigher, ObjSrc, PlaceModel, RouteMap, global, global_routable, hpwl,
@@ -106,7 +106,7 @@ impl Command<Ctx> for PlaceGlobalCmd {
             A design with a movable object taller than a row is placed in mixed size: every object is placed to `place.global.overflow_stop`, the macros are legalised by simulated annealing with the knobs `place.mlg.*` (`PLC0502` if macros still overlap, `PLC0503` for a macro that cannot sit on the rows), `place.global.filler_iters` iterations place the fillers alone, and the standard cells are placed again with the macros fixed, to `place.global.cgp_overflow_stop` (`PLC0504` at the iteration limit). The macros are committed on rows and sites. Their metrics are `place.mlg.*`, `place.global.filler.*` and `place.global.cgp.*`.\n\n\
             The metrics `place.global.hpwl`, `place.global.overflow`, `place.global.lambda` and `place.global.backtracks` carry the iteration number. `place.global.work` is the work of the solver in work units, and `place.hpwl.dbu` is the wirelength of the committed positions.\n\n\
             With `place.timing.enabled` the nets are weighted by timing criticality (DREAMPlace 4.0, Liao et al., DATE 2022 and IEEE TCAD 2023). From the first iteration that starts at a density overflow of at most `place.timing.start_overflow` (and not before iteration `place.timing.start_iter`) on, every `place.timing.interval` iterations, the placement is timed with the Steiner wire model (whatever `timing.wire` says; the `timing.*` and `wire.*` knobs apply), and the log weight of each net moves by a velocity that mixes the old velocity (`place.timing.alpha`) and the slack ratio of the net to the worst slack. A weight stops at `place.timing.weight_max`. The metrics `place.timing.wns`, `place.timing.tns`, `place.timing.weighted` and `place.timing.capped` carry the iteration (in mixed size the second phase uses `place.timing.cgp.` instead of `place.timing.`, and the schedule restarts there). `place.timing.work` is the work of the timer, which `place.global.work` and the work budget include. The design needs constraints (`PLC0801`); `PLC0802`, `PLC0803` (no phase reached `start_iter`) and `PLC0805` (no iteration from there on started at `start_overflow`) warn when no weight can change, and `PLC0804` notes that `timing.wire` is not used.\n\n\
-            With `place.routability.enabled` the run inflates cells in congested tiles (RePlAce, Cheng et al., IEEE TCAD 2019, section V-C and V-D). It runs to the density overflow `place.routability.check_overflow` and measures the congestion there: RUDY wire demand over the free track length of the routing layers from `min_layer` to `max_layer` on tiles of `tile_um` (all three params are needed, `PLC0410` without them), times `place.routability.rudy_scale` (a calibration of ours, noted by `PLC0411` on every run). The congestion measure RC is the mean utilisation of the 0.5 and of the 1 percent most utilised tiles. While RC is above `place.routability.target_rc`, every cell takes the area ratio `(u / min_congestion)^coef` of the tile of its centre (at most `max_ratio` over all rounds, multiplied across rounds), the added area is rationed to at most `budget` of the whitespace, the fillers shrink by it, and the run goes on until the overflow is at the check overflow again. The rounds end at `target_rc`, `max_rounds`, `stall_rounds` rounds without a relative gain of `stall_gain`, or when there is no room; the best round by RC is kept and the run goes on to `overflow_stop` with its sizes. `PLC0412` summarises the rounds; the metric `place.routability.rc` carries the round number (0 before any inflation). A design with a movable macro, or with `place.timing.enabled`, is `PLC0410`.\n\n\
+            With `place.routability.enabled` the run inflates cells in congested tiles (RePlAce, Cheng et al., IEEE TCAD 2019, section V-C and V-D). It runs to the density overflow `place.routability.check_overflow` and measures the congestion there: RUDY wire demand over the free track length of the routing layers from `min_layer` to `max_layer` on tiles of `tile_um` (all three params are needed, `PLC0410` without them, `PLC0413` without a library), times `place.routability.rudy_scale` (a calibration of ours, noted by `PLC0411` once per run that reaches the check overflow above the stop). The congestion measure RC is the mean utilisation of the 0.5 and of the 1 percent most utilised tiles. While RC is above `place.routability.target_rc`, every cell takes the area ratio `(u / min_congestion)^coef` of the tile of its centre in the placement the map was measured on (at most `max_ratio` over all rounds, multiplied across rounds), the added area is rationed to at most `budget` of the whitespace, the fillers shrink by it, the positions and penalty factor of the check come back and the run goes on with the larger cells to `overflow_stop`; RC is measured there and gives the map of the next round. The rounds end at `target_rc`, `max_rounds`, `stall_rounds` rounds without a relative gain of `stall_gain`, when there is no room before the first round, when no cell can grow or at the iteration limit. The result is the placement of the round with the lowest RC among the rounds that reached `overflow_stop`; without one, the run goes on from the check as a plain run. `PLC0412` summarises the rounds; the metric `place.routability.rc` carries the round number (0 at the check overflow, before any inflation). The knobs are checked (`PLC0409`) whenever `place.routability.enabled` is on. A design with a movable macro, or with `place.timing.enabled`, is `PLC0410`. A design with a movable macro, or with `place.timing.enabled`, is `PLC0410`.\n\n\
             Positions are rounded to database units and committed with status `Placed`. Orientations do not change. The result is not legal: run `place.legalize` next. The run gives the same bits at any thread count. A failed or cancelled run changes nothing.",
         )
         .with_examples(const { &[
@@ -172,7 +172,7 @@ params = { init = "center" }
         ]})
         .with_plain_strings(&["min_layer", "max_layer"])
         .with_see_also(&["place.legalize", "place.check", "floorplan.init"])
-        .with_diagnostics(&["PLC0401", "PLC0402", "PLC0403", "PLC0409", "PLC0410", "PLC0411", "PLC0412", "PLC0502", "PLC0503", "PLC0504", "PLC0801", "PLC0802", "PLC0803", "PLC0804", "PLC0805", "KRN0002", "KRN0003"])
+        .with_diagnostics(&["PLC0401", "PLC0402", "PLC0403", "PLC0409", "PLC0410", "PLC0411", "PLC0412", "PLC0413", "PLC0502", "PLC0503", "PLC0504", "PLC0801", "PLC0802", "PLC0803", "PLC0804", "PLC0805", "KRN0002", "KRN0003"])
         .with_phases(&["model", "density", "global", "commit"])
         .with_optional_phases(&["timer", "mlg", "filler", "cgp"])
         .with_progress(&[
@@ -194,6 +194,7 @@ params = { init = "center" }
         let mut knobs = PlaceGlobalKnobs::from_values(&ctx.env.knobs)?.global_knobs();
         knobs.mlg = PlaceMlgKnobs::from_values(&ctx.env.knobs)?.mlg_knobs();
         knobs.routability = PlaceRoutabilityKnobs::from_values(&ctx.env.knobs)?.routability_knobs();
+        knobs.routability.check_if_enabled()?;
         let timing = PlaceTimingKnobs::from_values(&ctx.env.knobs)?;
         ctx.env.backend("place", &[Backend::Cpu])?;
         let snap = ctx.db.snapshot();
@@ -301,7 +302,7 @@ params = { init = "center" }
 /// each tile over the routing layers.
 ///
 /// # Errors
-/// `PLC0410` without `tile_um`, `min_layer` and `max_layer`; the errors of the grid, the layers
+/// `PLC0410` without `tile_um`, `min_layer` and `max_layer`, `PLC0413` without a library; the errors of the grid, the layers
 /// and the capacity.
 fn route_map(
     snap: &sc_db::Snapshot,
@@ -317,13 +318,13 @@ fn route_map(
     };
     let _p = env.live.phase("model");
     let d = &snap.design;
-    let area = die(d)?;
     let Some(libs) = d.libs.clone() else {
         return Err(Diagnostic::new(
-            ROUTABILITY_UNSUPPORTED,
+            ROUTABILITY_NO_LIBRARY,
             "place.routability.enabled is on and no library is loaded, so there are no routing layers",
         ));
     };
+    let area = die(d)?;
     let (layers, notes) = routing_layers(d, &libs, area, min, max)?;
     let grid = die_grid(d, tile_um, model.dbu_per_um)?;
     for n in notes {
@@ -344,7 +345,7 @@ fn route_map(
         })
         .collect();
     let cap = CapacityMap::build(&grid, &inputs)?;
-    RouteMap::new(grid, cap.lengths(), TRACK_FRAC_BITS)
+    Ok(RouteMap::new(grid, cap.lengths(), TRACK_FRAC_BITS))
 }
 
 /// The solver phases that have a net weigher, with the metric prefix and the iterations of
@@ -616,6 +617,53 @@ mod tests {
             sc_api::knob::KnobValue::Float(0.5),
         );
         run(&reg, "place.global", &mut ctx, json!({"init": "center"})).unwrap();
+    }
+
+    #[test]
+    fn routability_knobs_are_checked_when_on_even_without_rounds() {
+        let reg = standard();
+        let (mut ctx, _dir) = loaded(&reg);
+        let set = |ctx: &mut Ctx, k: &str, v: sc_api::knob::KnobValue| {
+            ctx.env.knobs.insert(k.into(), v);
+        };
+        set(
+            &mut ctx,
+            "place.routability.enabled",
+            sc_api::knob::KnobValue::Bool(true),
+        );
+        set(
+            &mut ctx,
+            "place.routability.budget",
+            sc_api::knob::KnobValue::Float(0.0),
+        );
+        // The stop is above the check overflow: no rounds and no grid needed, still PLC0409.
+        set(
+            &mut ctx,
+            "place.global.overflow_stop",
+            sc_api::knob::KnobValue::Float(0.5),
+        );
+        let e = run(&reg, "place.global", &mut ctx, json!({"init": "center"})).unwrap_err();
+        assert_eq!(e.code().as_str(), "PLC0409");
+        assert!(e.message.starts_with("budget"), "{}", e.message);
+    }
+
+    #[test]
+    fn routability_without_a_library_is_plc0413() {
+        let reg = standard();
+        let (ctx, _dir) = loaded(&reg);
+        let mut snap = ctx.db.snapshot();
+        let (model, _) = super::PlaceModel::build(&snap, &ctx.env.job).unwrap();
+        snap.design.libs = None;
+        let p = super::PlaceGlobalParams {
+            init: super::GlobalInit::Center,
+            tile_um: Some(10.0),
+            min_layer: Some("met1".into()),
+            max_layer: Some("met4".into()),
+        };
+        let mut env = sc_kernel::Env::default();
+        let e = super::route_map(&snap, &model, &p, &mut env).unwrap_err();
+        assert_eq!(e.code().as_str(), "PLC0413");
+        assert!(e.message.contains("no library"), "{}", e.message);
     }
 
     #[test]

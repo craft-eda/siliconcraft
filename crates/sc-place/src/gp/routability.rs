@@ -28,9 +28,13 @@
 //!    area, the snapshot is restored and the solver runs to `overflow_stop` with the inflated
 //!    sizes. RC is measured on that placement; the map of the next round is that placement's.
 //! 3. The rounds end at `target_rc`, `max_rounds`, when `stall_rounds` rounds in a row gained
-//!    less than `stall_gain` of the best RC, when the room is used up or when no cell has a ratio
-//!    above one.
-//! 4. The placement of the round with the lowest RC (the earliest on a tie) is the result.
+//!    less than `stall_gain` of the best RC, when there is no room before the first round (the
+//!    room is bounded by the true areas, so it does not change between rounds), when no cell has
+//!    a ratio above one or at the iteration limit.
+//! 4. A round is a candidate only when it reached `overflow_stop`. The placement of the
+//!    candidate with the lowest RC (the earliest on a tie) is the result. Without a candidate
+//!    (a round cut off by the iteration or work budget, or RC not a number) the plain sizes
+//!    come back and the paused run resumes as a plain one.
 //!
 //! Round 0 is measured at the check overflow, the rounds at the stop, so round 0 is not a
 //! candidate: a round is kept for being the best inflated one. `RePlAce` rolls the penalty factor
@@ -60,7 +64,8 @@
 //! number of passes over the cells and tiles, between runs of the (parallel) solver; it is
 //! edit-sized next to the iterations. The memory is a constant number of `f64` per object and
 //! filler and per tile, and does not grow with the rounds: the snapshot and the best placement
-//! (16 bytes per object and filler each), the ratios (current and previous, 16 bytes per
+//! (16 bytes per object and filler each), the positions the map was measured on (16 bytes per
+//! object), the ratios (current and previous, 16 bytes per
 //! object), the growth in the density model (16 bytes per object), transient arrays of 8 to 48
 //! bytes per object while a round is built, and 8 bytes of utilisation and 16 bytes of ranking
 //! per tile. A round costs the iterations from the check overflow to the stop overflow.
@@ -76,7 +81,7 @@ use sc_grid::rank::{rank_desc, top_shares};
 use sc_grid::tiles::TileGrid;
 use sc_kernel::{Env, GRAIN, for_chunks_mut, tree_reduce};
 
-use crate::codes::{ROUTABILITY_ROUNDS, ROUTABILITY_UNSUPPORTED, RUDY_SCALE_NOTE};
+use crate::codes::{ROUTABILITY_ROUNDS, RUDY_SCALE_NOTE};
 use crate::gp::nesterov::{Descent, Phase, Solver, descend, descend_with};
 use crate::knobs::{GlobalKnobs, RoutabilityKnobs};
 use crate::model::PlaceModel;
@@ -96,24 +101,18 @@ impl RouteMap {
     /// layers, in DBU with `frac_bits` fractional bits (`CapacityMap::lengths`, `TRACK_FRAC_BITS`
     /// of `sc-grid`).
     ///
-    /// # Errors
-    /// `PLC0410` when `capacity` does not have one entry per tile.
-    pub fn new(grid: TileGrid, capacity: Vec<i64>, frac_bits: u32) -> Result<Self, Diagnostic> {
-        if capacity.len() != grid.len() || frac_bits > 30 {
-            return Err(Diagnostic::new(
-                ROUTABILITY_UNSUPPORTED,
-                format!(
-                    "the capacity has {} entries for a grid of {} tiles",
-                    capacity.len(),
-                    grid.len()
-                ),
-            ));
-        }
-        Ok(Self {
+    /// # Panics
+    /// When `capacity` does not have one entry per tile or `frac_bits` is above 30: both come
+    /// from the caller's own grid, never from user input.
+    #[must_use]
+    pub fn new(grid: TileGrid, capacity: Vec<i64>, frac_bits: u32) -> Self {
+        assert_eq!(capacity.len(), grid.len(), "one capacity per tile");
+        assert!(frac_bits <= 30, "at most 30 fractional bits");
+        Self {
             grid,
             capacity,
             frac_bits,
-        })
+        }
     }
 
     /// The tile grid.
@@ -192,6 +191,56 @@ pub fn congestion(util: &[f64], map: &RouteMap) -> f64 {
     rank_desc(&mut ranked);
     let top = top_shares(&ranked[..live]);
     f64::midpoint(top[0].mean, top[1].mean)
+}
+
+/// A placement and the utilisation measured on it. The ratios of a round are looked up at the
+/// positions the map was measured on, never at other ones.
+#[derive(Clone, Debug)]
+pub struct Measured {
+    x: Vec<f64>,
+    y: Vec<f64>,
+    util: Vec<f64>,
+}
+
+impl Measured {
+    /// Measures the utilisation ([`utilisation`]) of the lower-left corners `x`, `y` and keeps
+    /// them.
+    ///
+    /// # Errors
+    /// The errors of [`utilisation`].
+    pub fn take(
+        m: &PlaceModel,
+        x: &[f64],
+        y: &[f64],
+        map: &RouteMap,
+        scale: f64,
+    ) -> Result<Self, Diagnostic> {
+        Ok(Self {
+            x: x.to_vec(),
+            y: y.to_vec(),
+            util: utilisation(m, x, y, map, scale)?,
+        })
+    }
+
+    /// The congestion measure RC of the map ([`congestion`]).
+    #[must_use]
+    pub fn rc(&self, map: &RouteMap) -> f64 {
+        congestion(&self.util, map)
+    }
+
+    /// The area ratios of the next round ([`next_ratios`]) with the cells at the positions the
+    /// map was measured on.
+    #[must_use]
+    pub fn ratios(
+        &self,
+        m: &PlaceModel,
+        map: &RouteMap,
+        prev: &[f64],
+        k: &RoutabilityKnobs,
+        room: f64,
+    ) -> (Vec<f64>, Rationed) {
+        next_ratios(m, (&self.x, &self.y), &self.util, map, prev, k, room)
+    }
 }
 
 /// What one round of inflation did to the area.
@@ -290,7 +339,8 @@ pub enum Stop {
     MaxRounds,
     /// `stall_rounds` rounds in a row gained less than `stall_gain`.
     Stall,
-    /// The room for inflation is used up.
+    /// There is no room for inflation (checked before the first round; the room does not change
+    /// between rounds).
     NoRoom,
     /// No cell is in a tile at or above `min_congestion`, or none can grow further.
     Nothing,
@@ -380,7 +430,7 @@ struct Summary {
 /// positions at `overflow_stop`.
 ///
 /// # Errors
-/// The errors of [`crate::gp::global`], those of [`utilisation`] and `PLC0410` for a weigher.
+/// The errors of [`crate::gp::global`] and those of [`utilisation`].
 #[allow(
     clippy::too_many_lines,
     reason = "one serial loop over the rounds, read top to bottom as the module docs list it"
@@ -450,6 +500,7 @@ pub(crate) fn run(
         rcs: Vec::new(),
     };
     // A run that ended before the check overflow has nothing to measure.
+    let paused = resume.is_some();
     let mut result = (check.tau, check.lambda);
     if let Some(resume) = resume {
         env.emit(Diagnostic::new(
@@ -460,8 +511,8 @@ pub(crate) fn run(
             ),
         ));
         let snap = Saved::take(s, check.lambda);
-        let mut util = utilisation(m, &s.st.x, &s.st.y, map, k.rudy_scale)?;
-        let rc0 = congestion(&util, map);
+        let mut measured = Measured::take(m, &s.st.x, &s.st.y, map, k.rudy_scale)?;
+        let rc0 = measured.rc(map);
         env.events.metric(None, "place.routability.rc", rc0);
         summary.rc_first = rc0;
         summary.rc_kept = rc0;
@@ -480,7 +531,7 @@ pub(crate) fn run(
                     summary.stop = Stop::NoRoom;
                     break;
                 }
-                let (ratio, r) = next_ratios(m, (&snap.x, &snap.y), &util, map, &prev, k, room);
+                let (ratio, r) = measured.ratios(m, map, &prev, k, room);
                 if r.added <= 0.0 {
                     summary.stop = Stop::Nothing;
                     break;
@@ -497,8 +548,8 @@ pub(crate) fn run(
                     env,
                 )?;
                 summary.rounds = round;
-                util = utilisation(m, &s.st.x, &s.st.y, map, k.rudy_scale)?;
-                let rc = congestion(&util, map);
+                measured = Measured::take(m, &s.st.x, &s.st.y, map, k.rudy_scale)?;
+                let rc = measured.rc(map);
                 env.events.metric(
                     Some(u32::try_from(round).unwrap_or(u32::MAX)),
                     "place.routability.rc",
@@ -506,7 +557,8 @@ pub(crate) fn run(
                 );
                 summary.rcs.push(rc);
                 prev = ratio;
-                if rc < best_rc {
+                // Only a round that reached the stop overflow is a candidate.
+                if d.tau <= knobs.overflow_stop && rc < best_rc {
                     stall = if rc >= best_rc * (1.0 - k.stall_gain) {
                         stall + 1
                     } else {
@@ -541,7 +593,12 @@ pub(crate) fn run(
             b.restore(s);
             result.0 = tau;
         } else {
-            // No round ran: the paused run goes on to the stop as a plain run would, bit for bit.
+            // No round ran, or none reached the stop: the plain sizes come back and the paused
+            // run goes on to the stop as a plain run would, bit for bit.
+            if summary.rounds > 0 {
+                s.density.inflate(m, &vec![1.0; n]);
+                s.resize();
+            }
             snap.restore(s);
             let _p = env.live.phase("global");
             let (d, _) = descend_with(
@@ -557,7 +614,8 @@ pub(crate) fn run(
             result = (d.tau, d.lambda);
         }
     }
-    env.emit(Diagnostic::new(
+    if paused {
+        env.emit(Diagnostic::new(
         ROUTABILITY_ROUNDS,
         format!(
             "{} inflation rounds, round {} kept, RC {:.3} to {:.3}, added area {:.2} percent of the whitespace, largest area ratio {:.2}, ended at {}; RC by round {}",
@@ -576,6 +634,15 @@ pub(crate) fn run(
                 .join(" ")
         ),
     ));
+    } else {
+        env.emit(Diagnostic::new(
+            ROUTABILITY_ROUNDS,
+            format!(
+                "no inflation rounds: the run ended at overflow {:.3} without reaching the check overflow {}",
+                check.tau, k.check_overflow
+            ),
+        ));
+    }
     let out = Descent {
         iters: tally.iters,
         tau: result.0,
