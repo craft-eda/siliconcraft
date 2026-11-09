@@ -85,7 +85,7 @@ pub(crate) struct Side {
     pub cells: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flops: Option<u64>,
-    /// The delay (ns) of the setup path with the least slack, from the launch edge, `OpenSTA`.
+    /// The delay (ns) of the longest setup path, from the launch edge, `OpenSTA`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub critical_path_ns: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -98,6 +98,9 @@ pub(crate) struct Side {
     /// The warnings `OpenSTA` printed on the netlist.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub opensta_warnings: Vec<String>,
+    /// Remarks on a number that is there (for example a report cut at its path limit).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
     /// Why a number is missing: one entry per failed step.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub failed: Vec<String>,
@@ -228,6 +231,19 @@ pub(crate) fn synthesis_wall_s(row: &OursRow) -> f64 {
 /// # Errors
 /// The errors of [`timing::timed_text`].
 pub(crate) fn eval_sdc(sdc: &str, driving_cell: &str, load_ff: f64, kit: Kit) -> Result<String> {
+    // The output pin is that of the plain buffers of the library.
+    if !driving_cell.contains("__buf_") {
+        bail!(
+            "the driving cell {driving_cell} is not a plain buffer; its output pin is not `{DRIVING_PIN}`"
+        );
+    }
+    for c in ["set_driving_cell", "set_load"] {
+        if !sdc.contains(c) {
+            bail!(
+                "the constraint file has no {c}: the driver and load of the reference script would not be applied"
+            );
+        }
+    }
     let reference = Reference {
         driving_cell: driving_cell.to_owned(),
         driving_pin: DRIVING_PIN.to_owned(),
@@ -262,9 +278,7 @@ pub(crate) fn rename_blackboxes(netlist: &str, patterns: &[String], view: &str) 
         while let Some(i) = rest.find(&prefix) {
             out.push_str(&rest[..i]);
             let tail = &rest[i..];
-            let end = tail
-                .find(char::is_whitespace)
-                .unwrap_or(tail.len());
+            let end = tail.find(char::is_whitespace).unwrap_or(tail.len());
             out.push_str(view);
             rest = &tail[end..];
             n += 1;
@@ -323,7 +337,17 @@ pub(crate) fn longest_setup_path(text: &str, unit_ns: f64) -> Result<(PathTiming
         .filter(|p| !p.asynchronous)
         .max_by(|a, b| a.delay.total_cmp(&b.delay))
         .context("no setup path in the OpenSTA output")?;
-    let full = paths.len() >= PATHS_PER_GROUP as usize;
+    // A group is cut when it holds as many paths as were asked for.
+    let mut per_group = std::collections::BTreeMap::<&str, usize>::new();
+    let mut group = "";
+    for l in block.lines() {
+        if let Some(g) = l.trim().strip_prefix("Path Group:") {
+            group = g.trim();
+        } else if l.trim().ends_with("slack (MET)") || l.trim().ends_with("slack (VIOLATED)") {
+            *per_group.entry(group).or_default() += 1;
+        }
+    }
+    let full = per_group.values().any(|n| *n >= PATHS_PER_GROUP as usize);
     Ok((
         PathTiming {
             path_delay_ns: best.delay * unit_ns,
@@ -360,7 +384,10 @@ struct Env<'a> {
 }
 
 /// A period in ps as ns.
-#[allow(clippy::cast_precision_loss, reason = "a period in ps is far below 2^52")]
+#[allow(
+    clippy::cast_precision_loss,
+    reason = "a period in ps is far below 2^52"
+)]
 fn period_ns(ps: u64) -> f64 {
     ps as f64 / 1000.0
 }
@@ -442,16 +469,24 @@ fn run_sta(bin: &Path, script: &Path, log: &Path) -> Result<(String, Vec<String>
 
 /// The area, the cell counts and the critical path of `netlist` into `side`, each step recorded
 /// as failed with its reason when it does not work.
-fn measure_netlist(
-    env: &Env,
-    side: &mut Side,
-    netlist: &Path,
-    top: &str,
-    libertys: &[PathBuf],
-    areas: &LibCells,
-    sdc: &Path,
-    dir: &Path,
-) {
+/// What both netlists of a design are judged by: the libraries (the kit and the views of the
+/// memory macros), their cells and the constraint file.
+struct Judge<'a> {
+    env: &'a Env<'a>,
+    top: &'a str,
+    libertys: Vec<PathBuf>,
+    areas: LibCells,
+    sdc: PathBuf,
+}
+
+impl Judge<'_> {
+    fn measure(&self, side: &mut Side, netlist: &Path, dir: &Path) {
+        measure_netlist(self, side, netlist, dir);
+    }
+}
+
+fn measure_netlist(j: &Judge, side: &mut Side, netlist: &Path, dir: &Path) {
+    let (env, top, libertys, areas, sdc) = (j.env, j.top, &j.libertys, &j.areas, &j.sdc);
     let totals = read(netlist).and_then(|t| design_totals(&t, areas));
     match totals {
         Ok(t) => {
@@ -462,34 +497,39 @@ fn measure_netlist(
         Err(e) => side.failed.push(format!("area: {e:#}")),
     }
     let script = dir.join("sta.tcl");
-    let timed = (|| -> Result<(PathTiming, Vec<String>)> {
-        std::fs::write(
-            &script,
-            delay_script(libertys, netlist, top, sdc),
-        )?;
-        let (text, mut warnings) = run_sta(&env.opensta, &script, &dir.join("sta.log"))?;
+    let timed = (|| -> Result<(PathTiming, Vec<String>, bool)> {
+        std::fs::write(&script, delay_script(libertys, netlist, top, sdc))?;
+        let (text, warnings) = run_sta(&env.opensta, &script, &dir.join("sta.log"))?;
         let (p, full) = longest_setup_path(&text, 1.0)?;
-        if full {
-            warnings.push(format!(
-                "note: the report holds {PATHS_PER_GROUP} paths or more; the longest is of the \
-                 {PATHS_PER_GROUP} least-slack paths of each group"
-            ));
-        }
-        Ok((p, warnings))
+        Ok((p, warnings, full))
     })();
     match timed {
-        Ok((p, warnings)) => {
+        // A warning is a pin or port that the timer could not connect: the paths through it are
+        // missing, so the delay is not a number of this netlist.
+        Ok((_, warnings, _)) if !warnings.is_empty() => {
+            side.failed.push(format!(
+                "timing: {} OpenSTA warnings, the paths through the unconnected pins are not timed; first: {}",
+                warnings.len(),
+                warnings[0]
+            ));
+            side.opensta_warnings = warnings;
+        }
+        Ok((p, _, full)) => {
             side.critical_path_ns = Some(p.path_delay_ns);
             side.startpoint = p.startpoint;
             side.endpoint = p.endpoint;
-            side.opensta_warnings = warnings;
+            if full {
+                side.notes.push(format!(
+                    "the longest path is of the {PATHS_PER_GROUP} least-slack paths of a group that the report cut"
+                ));
+            }
         }
         Err(e) => side.failed.push(format!("timing: {e:#}")),
     }
 }
 
 /// Our side: the corpus flow, then the area and the timing of the netlist it kept.
-fn ours_side(env: &Env, v: &Variant, period_ps: u64) -> Result<(Side, OursRow, PathBuf)> {
+fn ours_side(env: &Env, v: &Variant) -> Result<(Side, OursRow, PathBuf)> {
     let o = &synth::Options {
         variants: vec![v.id.clone()],
         max_cells: crate::pulp::manifest::parse_cells("5M")?,
@@ -524,7 +564,6 @@ fn ours_side(env: &Env, v: &Variant, period_ps: u64) -> Result<(Side, OursRow, P
         .next()
         .context("the corpus flow wrote no row")?;
     let row: OursRow = serde_json::from_str(line).context("the row of the corpus flow")?;
-    let _ = period_ps;
     let netlist = logs.join(&v.id).join(synth::SIGNOFF_DIR).join("netlist.v");
     let mut side = Side {
         wall_s: Some(synthesis_wall_s(&row)),
@@ -576,6 +615,48 @@ fn reference_side(
     ))
 }
 
+/// The libraries, the cells and the constraint file of design `v`, written into `dir`, and the
+/// name of the view cell of its memory macro (when it has exactly one).
+fn judge_of<'a>(
+    env: &'a Env<'a>,
+    v: &'a Variant,
+    library: &str,
+    dir: &Path,
+) -> Result<(Judge<'a>, Option<String>)> {
+    let lib = &env.cfg.library[library];
+    let mut libertys = env.kit_libertys.clone();
+    let mut view = None;
+    let data = crate::pulp::macros::MacroData::builtin()?;
+    if data.has_views(&v.id) {
+        let views = data.views(&v.id, Kit::Sky130, &env.sc, &dir.join("views"))?;
+        let names: Vec<&String> = views.files.keys().collect();
+        if let [n] = names.as_slice() {
+            view = Some((*n).clone());
+        }
+        libertys.extend(views.files.values().map(|f| f.1.clone()));
+    }
+    let areas = liberty_files_cells(&libertys)?;
+    let pkg_sdc = v.package_dir(&env.pkg)?.join("asap7/default.sdc");
+    let sdc_text = eval_sdc(
+        &read(&pkg_sdc)?,
+        &lib.driving_cell,
+        lib.load_ff,
+        Kit::Sky130,
+    )?;
+    let sdc = dir.join("eval.sdc");
+    std::fs::write(&sdc, sdc_text)?;
+    Ok((
+        Judge {
+            env,
+            top: &v.top,
+            libertys,
+            areas,
+            sdc,
+        },
+        view,
+    ))
+}
+
 /// One design.
 fn design_row(env: &Env, id: &str) -> Result<Row> {
     let v = env
@@ -601,34 +682,17 @@ fn design_row(env: &Env, id: &str) -> Result<Row> {
             period.ps
         );
     }
-    let lib = &env.cfg.library[&design.library];
     let loadavg_start = load_average();
     let dir = env.root.join("out/synth-compare").join(id);
     if dir.exists() {
         std::fs::remove_dir_all(&dir)?;
     }
     std::fs::create_dir_all(&dir)?;
-    // The libraries both netlists read: the kit and the views of the memory macros.
-    let mut libertys = env.kit_libertys.clone();
-    let mut view = None;
-    let data = crate::pulp::macros::MacroData::builtin()?;
-    if data.has_views(id) {
-        let views = data.views(id, Kit::Sky130, &env.sc, &dir.join("views"))?;
-        let names: Vec<&String> = views.files.keys().collect();
-        if let [n] = names.as_slice() {
-            view = Some((*n).clone());
-        }
-        libertys.extend(views.files.values().map(|f| f.1.clone()));
-    }
-    let areas = liberty_files_cells(&libertys)?;
-    let pkg_sdc = v.package_dir(&env.pkg)?.join("asap7/default.sdc");
-    let sdc_text = eval_sdc(&read(&pkg_sdc)?, &lib.driving_cell, lib.load_ff, Kit::Sky130)?;
-    let sdc = dir.join("eval.sdc");
-    std::fs::write(&sdc, sdc_text)?;
+    let (judge, view) = judge_of(env, v, &design.library, &dir)?;
 
     // Ours.
     println!("{id}: our flow");
-    let (mut ours, ours_row, ours_netlist) = match ours_side(env, v, period.ps) {
+    let (mut ours, ours_row, ours_netlist) = match ours_side(env, v) {
         Ok(x) => x,
         Err(e) => {
             let mut side = Side::default();
@@ -636,10 +700,25 @@ fn design_row(env: &Env, id: &str) -> Result<Row> {
             (side, empty_row(id), PathBuf::new())
         }
     };
+    // A flow that did not end well, or a netlist that is not proved equivalent, has no result.
+    if ours_row.status != crate::pulp::results::Status::Ok {
+        ours.failed.push(format!(
+            "flow: status {}, step {:?}: {}",
+            ours_row.status.as_str(),
+            ours_row.failed_step,
+            ours_row.first_error.as_deref().unwrap_or("")
+        ));
+    }
+    if let Some(e) = &ours_row.equiv
+        && e.status != "equivalent"
+    {
+        ours.failed
+            .push(format!("equiv: the check says `{}`", e.status));
+    }
     if ours_netlist.is_file() {
         let d = dir.join("ours");
         std::fs::create_dir_all(&d)?;
-        measure_netlist(env, &mut ours, &ours_netlist, &v.top, &libertys, &areas, &sdc, &d);
+        judge.measure(&mut ours, &ours_netlist, &d);
     }
 
     // The reference.
@@ -649,9 +728,7 @@ fn design_row(env: &Env, id: &str) -> Result<Row> {
     match reference_side(env, v, &rdir, view.as_deref()) {
         Ok((side, netlist)) => {
             reference = side;
-            measure_netlist(
-                env, &mut reference, &netlist, &v.top, &libertys, &areas, &sdc, &rdir,
-            );
+            judge.measure(&mut reference, &netlist, &rdir);
         }
         Err(e) => reference.failed.push(format!("synthesis: {e:#}")),
     }
@@ -678,7 +755,7 @@ fn empty_row(id: &str) -> OursRow {
         design_id: format!("pulp/{id}"),
         cells_estimate: 0,
         status: crate::pulp::results::Status::Error,
-        failed_step: Some("setup".to_owned()),
+        failed_step: Some("flow".to_owned()),
         first_error: None,
         error_code: None,
         cells: None,
@@ -719,8 +796,8 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<()> {
     } else {
         o.designs.clone()
     };
-    let cfg: Config = toml::from_str(&read(&root.join(CONFIG))?)
-        .with_context(|| format!("bad {CONFIG}"))?;
+    let cfg: Config =
+        toml::from_str(&read(&root.join(CONFIG))?).with_context(|| format!("bad {CONFIG}"))?;
     let manifest = Manifest::parse(&read(&root.join(MANIFEST))?)?;
     let sc = crate::ref_designs::sc_binary(root)?;
     let kit = crate::pulp::kit::prepare(root, Kit::Sky130, &sc)?;
@@ -777,7 +854,10 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<()> {
     let text = format!("{}\n", serde_json::to_string_pretty(&record)?);
     let dir = root.join(if o.record { RESULTS_DIR } else { SCRATCH_DIR });
     let path = write_new(&dir, TARGET, &record.id, &text)?;
-    println!("wrote {}", path.strip_prefix(root).unwrap_or(&path).display());
+    println!(
+        "wrote {}",
+        path.strip_prefix(root).unwrap_or(&path).display()
+    );
     let side_failures: Vec<String> = record
         .rows
         .iter()
@@ -845,10 +925,7 @@ mod tests {
         assert_eq!(r.wall, Some(2.0));
         let mut failed = row();
         failed.reference.critical_path_ns = None;
-        assert_eq!(
-            ratios(&failed.ours, &failed.reference).critical_path,
-            None
-        );
+        assert_eq!(ratios(&failed.ours, &failed.reference).critical_path, None);
     }
 
     #[test]
@@ -883,16 +960,24 @@ mod tests {
                    set_driving_cell -lib_cell INVx1_ASAP7_75t_R -pin Y [get_ports a]\n\
                    set_load 1.0 [all_outputs]\n";
         let t = eval_sdc(sdc, "sky130_fd_sc_hd__buf_2", 10.0, Kit::Sky130).unwrap();
-        assert!(
-            t.contains("-lib_cell sky130_fd_sc_hd__buf_2 -pin X"),
-            "{t}"
-        );
+        assert!(t.contains("-lib_cell sky130_fd_sc_hd__buf_2 -pin X"), "{t}");
         // 10 fF in the pF of the library.
         assert!(t.contains("set_load 0.01 [all_outputs]"), "{t}");
         // Clock 10 us (the unit of the library is ns), io delay 0.
         assert!(t.contains("set clk_period 10000\n"), "{t}");
         assert!(t.contains("set_input_delay 0 "), "{t}");
         assert!(!t.contains("INVx1"), "{t}");
+        // A file without the driver or the load, or a driver that is not a buffer, is refused.
+        let e = eval_sdc(
+            "create_clock -period 1 [get_ports c]\n",
+            "sky130_fd_sc_hd__buf_2",
+            10.0,
+            Kit::Sky130,
+        )
+        .unwrap_err();
+        assert!(e.to_string().contains("no set_driving_cell"), "{e}");
+        let e = eval_sdc(sdc, "sky130_fd_sc_hd__inv_2", 10.0, Kit::Sky130).unwrap_err();
+        assert!(e.to_string().contains("not a plain buffer"), "{e}");
     }
 
     #[test]
@@ -926,7 +1011,10 @@ SC_PATHS_END\n";
             "top",
             Path::new("c.sdc"),
         );
-        assert!(s.contains("read_liberty b.lib\nread_verilog n.v\nlink_design top\nread_sdc c.sdc"), "{s}");
+        assert!(
+            s.contains("read_liberty b.lib\nread_verilog n.v\nlink_design top\nread_sdc c.sdc"),
+            "{s}"
+        );
         assert!(s.contains("-unique_paths_to_endpoint"), "{s}");
     }
 
@@ -998,7 +1086,10 @@ SC_PATHS_END\n";
             toml::from_str(&std::fs::read_to_string(root.join(CONFIG)).unwrap()).unwrap();
         let m = Manifest::parse(&std::fs::read_to_string(root.join(MANIFEST)).unwrap()).unwrap();
         for id in DESIGNS {
-            let d = cfg.design.get(id).unwrap_or_else(|| panic!("no design {id}"));
+            let d = cfg
+                .design
+                .get(id)
+                .unwrap_or_else(|| panic!("no design {id}"));
             let v = m.variant.iter().find(|v| v.id == id).unwrap();
             assert_eq!(d.pulp.as_deref(), Some(id), "{id}");
             assert_eq!(d.top, v.top, "{id}");
@@ -1012,6 +1103,7 @@ SC_PATHS_END\n";
     /// The reference script reads a corpus variant as the package does: the file list, the
     /// options of the package and of the variant.
     #[test]
+    #[ignore = "needs SC_PULP_BENCH (nix develop .#ref), which the default shell of CI does not set"]
     fn the_reference_reads_a_variant_with_the_options_of_the_package_and_the_variant() {
         let root = crate::xtask_dir().join("..");
         let cfg: Config =
@@ -1019,14 +1111,30 @@ SC_PATHS_END\n";
         let d = &cfg.design["cvfpu.full"];
         let i = crate::ref_synth::inputs(&root, d, &crate::ref_synth::env_dir, &root).unwrap();
         assert!(i.sources.len() > 10, "{}", i.sources.len());
-        assert!(i.options.iter().any(|o| o == "--compat-mode"), "{:?}", i.options);
+        assert!(
+            i.options.iter().any(|o| o == "--compat-mode"),
+            "{:?}",
+            i.options
+        );
         assert!(
             i.options.iter().any(|o| o == "--ignore-assertions"),
             "{:?}",
             i.options
         );
-        assert!(i.options.iter().any(|o| o.starts_with("-I ")), "{:?}", i.options);
-        // The script of the macro design keeps the macros as black boxes after the read.
+        assert!(
+            i.options.iter().any(|o| o.starts_with("-I ")),
+            "{:?}",
+            i.options
+        );
+    }
+
+    /// The script of the macro design keeps the macros as black boxes after the read.
+    #[test]
+    fn the_script_keeps_the_macros_as_black_boxes_after_the_read() {
+        let root = crate::xtask_dir().join("..");
+        let cfg: Config =
+            toml::from_str(&std::fs::read_to_string(root.join(CONFIG)).unwrap()).unwrap();
+        let d = &cfg.design["cvfpu.full"];
         let s = &cfg.design["snitch_cluster.minimal"];
         let lib = &cfg.library[&s.library];
         let text = crate::ref_synth::fill(

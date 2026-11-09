@@ -371,7 +371,11 @@ fn pulp_inputs(root: &Path, id: &str) -> Result<Inputs> {
         .map(|a| (*a).to_owned())
         .chain(v.slang_args.iter().cloned())
         .collect();
-    options.extend(list.include_dirs.iter().map(|d| format!("-I {}", d.display())));
+    options.extend(
+        list.include_dirs
+            .iter()
+            .map(|d| format!("-I {}", d.display())),
+    );
     options.extend(list.defines.iter().map(|d| format!("-D {d}")));
     Ok(Inputs {
         sources: list.sources,

@@ -32,8 +32,8 @@ use anyhow::{Context, Result, bail};
 use serde::Serialize;
 
 use crate::flow_compare;
-use crate::synth_compare;
 use crate::pulp::{pnr, results, synth, timing};
+use crate::synth_compare;
 
 /// The directory of the recorded runs, relative to the workspace root.
 pub(crate) const RESULTS_ROOT: &str = "bench/results";
