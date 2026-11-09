@@ -15,9 +15,9 @@ use sc_api::fact::Fact;
 use sc_core::id::{InstId, NetId};
 use sc_db::Snapshot;
 use sc_kernel::{Ctx, try_map};
-use sc_opt::Hier;
 use sc_opt::codes::{KEPT_TREES, NO_INSERTED};
 use sc_opt::remove::{self, Keep, RemovePlan};
+use sc_opt::{Hier, HierDelta};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -76,10 +76,15 @@ fn keep_name(k: Keep) -> &'static str {
     }
 }
 
+/// The epoch a commit started from, the epoch it made and what it changed in the hierarchy
+/// index.
+pub(super) type Commit = (sc_core::id::Epoch, sc_core::id::Epoch, HierDelta);
+
 /// Takes out the trees of the marked buffers of `snap` (the latest snapshot of `ctx.db`)
 /// whose root or nets are in `only` (every tree when `None`), in one transaction checked by
 /// `sc_opt::remove::verify`. Emits one `OPT0039` per reason a tree was kept. Returns what it
-/// did and whether it committed.
+/// did and, when it committed, the epoch of the commit with its [`HierDelta`] (the index of
+/// `hier` is patched by it).
 ///
 /// # Errors
 /// A kernel error, a database error or `OPT0040`; nothing is committed then.
@@ -89,7 +94,7 @@ pub(super) fn remove_trees(
     hier: &Hier<'_>,
     set: &[InstId],
     only: Option<&BTreeSet<NetId>>,
-) -> Result<(RemovalOut, bool), Diagnostic> {
+) -> Result<(RemovalOut, Option<Commit>), Diagnostic> {
     let mut out = RemovalOut {
         inserted: set.len() as u64,
         ..RemovalOut::default()
@@ -127,7 +132,7 @@ pub(super) fn remove_trees(
         ));
     }
     if p.trees.is_empty() {
-        return Ok((out, false));
+        return Ok((out, None));
     }
     let mut txn = ctx.db.begin();
     if let Err(e) = remove::apply(&mut txn, &p) {
@@ -141,11 +146,12 @@ pub(super) fn remove_trees(
             return Err(e);
         }
     };
-    let _ = txn.commit("remove buffers");
+    let delta = HierDelta::of(&snap.design, txn.design(), txn.ops());
+    let change = txn.commit("remove buffers");
     out.trees = p.trees.len() as u64;
     out.buffers = r.buffers as u64;
     out.moved = r.moved as u64;
-    Ok((out, true))
+    Ok((out, Some((snap.epoch, change.epoch, delta))))
 }
 
 struct RemoveCmd;

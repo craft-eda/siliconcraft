@@ -37,6 +37,9 @@ pub use names::Names;
 pub use plan::{BufferPlan, NetRef, NewBuffer, PinMove, Punch, ResizePlan};
 pub use port::port_buffer;
 pub use run::build_net;
-pub use segment::{Entry, Hier, Link, PinEdge, PortEdge, SegError, Segment, Segments};
+pub use segment::{
+    Entry, Hier, HierDelta, HierIndex, HierWork, Link, PinEdge, PortEdge, SegError, Segment,
+    Segments,
+};
 pub use tree::{NetBuild, NetInput, SegInput};
 pub use verify::{Verified, verify};

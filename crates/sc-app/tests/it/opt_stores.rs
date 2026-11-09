@@ -139,17 +139,26 @@ fn run(dir: &Path, case: bool, per_round: bool, threads: usize, check_full: bool
     }
 }
 
-/// The metrics without the counts of the timer, which differ by design.
+/// The metrics without the counts of the timer and of the hierarchy index, which differ by
+/// design.
 fn results(m: &[Metric]) -> Vec<(Option<u32>, String, u64)> {
     m.iter()
-        .filter(|m| !m.name.starts_with("opt.buffer.repair.timer."))
+        .filter(|m| {
+            !m.name.starts_with("opt.buffer.repair.timer.")
+                && !m.name.starts_with("opt.buffer.repair.hier.")
+        })
         .map(|m| (m.iter, m.name.clone(), m.value.to_bits()))
         .collect()
 }
 
 /// The value of the timer count `name` per round, in round order.
 fn per_round(m: &[Metric], name: &str) -> Vec<u64> {
-    let full = format!("opt.buffer.repair.timer.{name}");
+    counts(m, "timer", name)
+}
+
+/// The value of the count `opt.buffer.repair.<group>.<name>` per round, in round order.
+fn counts(m: &[Metric], group: &str, name: &str) -> Vec<u64> {
+    let full = format!("opt.buffer.repair.{group}.{name}");
     m.iter()
         .filter(|m| m.name == full)
         .map(|m| {
@@ -223,6 +232,52 @@ fn the_synced_timer_gives_the_result_of_a_timer_per_round() {
 #[test]
 fn the_synced_timer_gives_the_result_of_a_timer_per_round_with_a_case_analysis() {
     equals_reference(true);
+}
+
+/// The hierarchy index is built once for the command and patched by each commit; the reference
+/// builds one at every use. Same results, and the counts show which is which.
+fn hier_is_patched_not_built(case: bool) {
+    let dir = tempfile::tempdir().unwrap();
+    let fresh = run(dir.path(), case, true, 1, false);
+    let patched = run(dir.path(), case, false, 1, false);
+    assert_same(
+        &fresh,
+        &patched,
+        "a patched index against one built per round",
+    );
+    // Recorded at each round that makes moves (not at the last, clean round).
+    let n = patched.out["repair"]["rounds"].as_array().unwrap().len();
+    let builds = counts(&patched.metrics, "hier", "builds");
+    let mut want = vec![0; n];
+    want[0] = 1;
+    assert_eq!(builds, want, "builds per round");
+    // The reference builds in every round.
+    assert_eq!(counts(&fresh.metrics, "hier", "builds"), vec![1; n]);
+    assert_eq!(counts(&fresh.metrics, "hier", "touched"), vec![0; n]);
+    // The commits of the trees and the rounds are patched: the work follows their edits.
+    let touched = counts(&patched.metrics, "hier", "touched");
+    let rows = counts(&patched.metrics, "hier", "rows");
+    let npatch = counts(&patched.metrics, "hier", "patches");
+    assert_eq!(npatch.iter().sum::<u64>(), n as u64, "{npatch:?}");
+    // The trees add buffers and punch a port; a round of upsizes changes no net.
+    assert!(
+        touched[0] >= 1 && touched.iter().sum::<u64>() >= 3,
+        "{touched:?}"
+    );
+    assert!(
+        rows.iter().zip(&touched).all(|(r, t)| *r <= 2 * t),
+        "rows {rows:?} touched {touched:?}"
+    );
+}
+
+#[test]
+fn the_hier_is_built_once_and_patched() {
+    hier_is_patched_not_built(false);
+}
+
+#[test]
+fn the_hier_is_built_once_and_patched_with_a_case_analysis() {
+    hier_is_patched_not_built(true);
 }
 
 fn passes_check_full(case: bool) {

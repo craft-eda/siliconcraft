@@ -270,7 +270,7 @@ impl<'a> Check<'_, 'a, '_> {
             );
         } else {
             ports.extend_from_slice(self.hier.ports_of(net));
-            for &p in self.hier.net_pins.row(net.index()) {
+            for &p in self.hier.pins_of(net) {
                 if self.net_of(p) == Some(net) {
                     pins.push(p);
                 }
@@ -409,8 +409,7 @@ impl<'a> Check<'_, 'a, '_> {
         let d = self.hier.design;
         let mut out: Vec<Drv> = self
             .hier
-            .net_pins
-            .row(net.index())
+            .pins_of(net)
             .iter()
             .filter(|&&p| self.hier.pin_drives(d, p) != Some(false))
             .map(|&p| Drv::Pin(p))
@@ -475,8 +474,7 @@ impl<'a> Check<'_, 'a, '_> {
         let d = self.hier.design;
         let pins = self
             .hier
-            .net_pins
-            .row(net.index())
+            .pins_of(net)
             .iter()
             .filter(|&&p| self.hier.pin_drives(d, p) != Some(false))
             .count();

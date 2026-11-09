@@ -393,7 +393,7 @@ fn plan_tree(
             return Err(kept(Keep::Constant));
         }
         t.nets.push(n);
-        for &p in hier.net_pins.row(n.index()) {
+        for &p in hier.pins_of(n) {
             if member_pin(p) {
                 continue;
             }
@@ -658,7 +658,7 @@ fn check(hier: &Hier<'_>, txn: &Txn<'_>, deleted_nets: bool) -> Result<Removed, 
             return Err(fail("d", format!("the net {n} was deleted")));
         }
         for &z in up.keys() {
-            let left = hier.net_pins.row(z.index()).iter().find(|&&p| {
+            let left = hier.pins_of(z).iter().find(|&&p| {
                 !moved.contains_key(&p) && !deleted.contains(before.pins.inst.get(p.raw()))
             });
             if let Some(p) = left {

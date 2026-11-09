@@ -17,8 +17,8 @@
 //! the moves run out, and a round may leave the count unchanged or higher, for example when an
 //! upsize puts the violation on the input net), or at the round limit (`OPT0009`).
 //!
-//! Memory: the timer and the estimator of the command, one hierarchy index per round, and per
-//! thread the arrays of the net it works on (as in `opt.buffer`); the proposals of a round are
+//! Memory: the timer and the estimator of the command, one hierarchy index for the
+//! command (patched by each commit, `HierState`), and per thread the arrays of the net it works on (as in `opt.buffer`); the proposals of a round are
 //! held until its commit, and the commit uses a dense index of the claimed resources.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -26,14 +26,17 @@ use std::collections::{BTreeMap, BTreeSet};
 use sc_api::diag::Diagnostic;
 use sc_buffer::{BuildKnobs, Sizes};
 use sc_core::geom::Orient;
-use sc_core::id::{InstId, LibCellId, ModuleId, PinId, PortId};
-use sc_db::{LibSet, PlacementOverlay};
+use sc_core::id::{Epoch, InstId, LibCellId, ModuleId, PinId, PortId};
+use sc_db::{Design, LibSet, PlacementOverlay};
 use sc_kernel::{CommitKey, Ctx, commit_round, try_map};
 use sc_opt::codes::{
     BUFFERED, LEFT_CAPACITANCE, LEFT_FANOUT, LEFT_GAIN, LEFT_NO_MOVE, LEFT_TRANSITION, NO_MOVE,
     PORT_BUFFER, ROUND_LIMIT,
 };
-use sc_opt::{BufferPlan, Entry, Hier, Names, ResizePlan, apply, build_net, port_buffer, verify};
+use sc_opt::{
+    BufferPlan, Entry, Hier, HierDelta, HierIndex, HierWork, Names, ResizePlan, apply, build_net,
+    port_buffer, verify,
+};
 use sc_synth::DontUse;
 use sc_timing::cons::DrcClass;
 use sc_timing::drc::{DrcRecord, DrcReport};
@@ -42,6 +45,7 @@ use schemars::JsonSchema;
 use serde::Serialize;
 
 use super::drc_view::{DrcCounts, Ready, TimerCfg, Timers};
+use super::remove::Commit;
 use super::source::{Buf, NetJob, Source};
 use sc_timing::stage::{StageCalc, StageWire};
 
@@ -158,6 +162,90 @@ pub(super) struct RepairState {
     /// Whether new buffers are committed `Placed` at their places in the transaction that
     /// makes them (`opt.repair_design`), instead of placed on the trial overlay after it.
     pub place: bool,
+    /// The hierarchy index of the command.
+    pub hier: HierState,
+}
+
+/// The hierarchy index of a command: built once, patched by every commit.
+#[derive(Default)]
+pub(super) struct HierState {
+    /// Build a new index at every use, the reference of the tests (`run_timer_per_round`).
+    pub fresh: bool,
+    /// The index with the epoch of the design it describes.
+    slot: Option<(Epoch, HierIndex)>,
+    /// The work of the index at the last record, for the metrics of a round.
+    seen: HierWork,
+    /// The commit that the index has not been patched by yet.
+    pub commit: Option<Commit>,
+}
+
+impl HierState {
+    /// An empty state; `fresh` builds a new index at every use.
+    pub(super) fn new(fresh: bool) -> Self {
+        Self {
+            fresh,
+            ..Self::default()
+        }
+    }
+
+    /// The hierarchy of `design`, the design at `epoch`: the index of the command when it
+    /// describes this epoch, else a new build.
+    ///
+    /// # Errors
+    /// `OPT0003` from a build.
+    pub(super) fn get<'a>(
+        &mut self,
+        epoch: Epoch,
+        design: &'a Design,
+        libs: &'a LibSet,
+    ) -> Result<Hier<'a>, Diagnostic> {
+        match self.slot.take() {
+            Some((at, idx)) if at == epoch && !self.fresh => {
+                Ok(Hier::from_index(design, libs, idx))
+            }
+            _ => Hier::new(design, libs),
+        }
+    }
+
+    /// Keeps the index of `hier` for the next use, patched by the commit that came since
+    /// (`commit`; the design was at `epoch` before it). An edit the patch does not cover drops
+    /// the index: the next use builds a new one.
+    pub(super) fn keep(&mut self, hier: Hier<'_>, epoch: Epoch) {
+        let mut idx = hier.into_index();
+        self.slot = match self.commit.take() {
+            // A commit patches the index only when it started from the epoch the index
+            // describes; any other commit drops the index.
+            Some((base, e, delta)) if base == epoch => idx.apply(&delta).then_some((e, idx)),
+            Some(_) => None,
+            None => Some((epoch, idx)),
+        };
+    }
+
+    /// Records the work of the index since the last record as the metrics
+    /// `opt.buffer.repair.hier.*` of `round`: builds and patches, the pins and ports the
+    /// patches looked at and the rows they changed.
+    fn record(&mut self, ctx: &mut Ctx, round: u32, now: HierWork) {
+        // A new index at every use starts its count at zero.
+        let was = if self.fresh {
+            HierWork::default()
+        } else {
+            self.seen
+        };
+        let rows = [
+            ("builds", was.builds, now.builds),
+            ("patches", was.patches, now.patches),
+            ("touched", was.touched, now.touched),
+            ("rows", was.rows, now.rows),
+        ];
+        for (name, old, new) in rows {
+            #[allow(clippy::cast_precision_loss, reason = "counts for metrics")]
+            let v = new.saturating_sub(old) as f64;
+            ctx.env
+                .events
+                .metric(Some(round), &format!("opt.buffer.repair.hier.{name}"), v);
+        }
+        self.seen = now;
+    }
 }
 
 /// `sc_opt::apply` with every new buffer marked as inserted by a repair step and, with `place`,
@@ -949,7 +1037,9 @@ pub(super) fn repair(
         let at_limit = round > inp.rounds;
         // The moves.
         let viols = group(&rep);
-        let hier = Hier::new(design, libs)?;
+        let hier = st.hier.get(snap.epoch, design, libs)?;
+        let hier_now = hier.index().work();
+        st.hier.record(ctx, round, hier_now);
         let source = Source {
             timer: tm,
             at,
@@ -1021,6 +1111,7 @@ pub(super) fn repair(
             if let Some(d) = d {
                 ctx.env.emit(d);
             }
+            st.hier.keep(hier, snap.epoch);
             break;
         }
         // The nets with no move, for `OPT0034` when the round commits nothing.
@@ -1104,6 +1195,7 @@ pub(super) fn repair(
             if let Some(d) = d {
                 ctx.env.emit(d);
             }
+            st.hier.keep(hier, snap.epoch);
             break;
         }
         // The edit.
@@ -1188,7 +1280,10 @@ pub(super) fn repair(
             drop(txn);
             return Err(e);
         }
-        let _ = txn.commit("opt.buffer");
+        let delta = HierDelta::of(design, txn.design(), txn.ops());
+        let change = txn.commit("opt.buffer");
+        st.hier.commit = Some((snap.epoch, change.epoch, delta));
+        st.hier.keep(hier, snap.epoch);
         drop(edit);
         st.commits += 1;
         for n in notes {

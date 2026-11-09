@@ -13,13 +13,13 @@
 //! and the pins of child instances that the signal goes down into may move to new nets of the
 //! same module, and so may the entry pin.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use sc_api::diag::Diagnostic;
 use sc_core::id::{InstId, ModuleId, NetId, PinId, PortId};
 use sc_core::names::NameLookup;
 use sc_db::library::PinDirection;
-use sc_db::{Csr, Design, LibSet, MasterRef, PortDir};
+use sc_db::{Csr, Design, LibSet, MasterRef, Op, PortDir};
 
 use crate::codes::NOT_UNIQUIFIED;
 
@@ -181,38 +181,311 @@ pub enum SegError {
     UnknownPin(PinId),
 }
 
-/// The index of a hierarchy, built once for a snapshot: where each module is instantiated,
-/// how the ports of a module meet the pins of its instance, and the pins and ports of every
-/// net. It is the only structure sized by the design.
+/// The work counters of a [`HierIndex`]: what the builds and the patches cost.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HierWork {
+    /// Full builds.
+    pub builds: u64,
+    /// Deltas applied.
+    pub patches: u64,
+    /// Pins and ports that deltas looked at.
+    pub touched: u64,
+    /// Rows (nets) that patches changed, counted once per patch.
+    pub rows: u64,
+}
+
+/// One pin whose place in the index may have changed in a commit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PinChange {
+    pin: PinId,
+    old_net: Option<NetId>,
+    new_net: Option<NetId>,
+    /// The key of the pin of a module instance in `pin_of`, with whether it was in and is in.
+    key: Option<((u32, u32, i32), bool, bool)>,
+}
+
+/// One port whose place in the index may have changed in a commit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PortChange {
+    port: PortId,
+    old_net: Option<NetId>,
+    new_net: Option<NetId>,
+    key: (u32, u32, i32),
+    was_in: bool,
+    is_in: bool,
+}
+
+/// What a commit changed in the index of a hierarchy, read once from the operation log and the
+/// two designs, so that the index can be patched later without them.
+///
+/// The patch rule: a pin or port the commit added, connected, disconnected or deleted is moved
+/// from the row of its old net to the row of its new net (rows stay in ID order), and its key in
+/// the lookup tables is added or removed. Everything else in the index is unchanged. An
+/// operation that changes the instances of modules (a module instance added, deleted or given
+/// another master, a module added or deleted) or that is not logged (a bulk transaction) is not
+/// patched: the delta asks for a new build.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HierDelta {
+    rebuild: bool,
+    pins: Vec<PinChange>,
+    ports: Vec<PortChange>,
+}
+
+impl HierDelta {
+    /// The delta of a commit: `old` is the design before, `new` the design after (a
+    /// transaction's working design), `ops` the transaction's log. The cost is the log and the
+    /// pins of the instances it deletes.
+    #[must_use]
+    #[allow(clippy::too_many_lines, reason = "one match over every operation kind")]
+    pub fn of(old: &Design, new: &Design, ops: Option<&[Op]>) -> HierDelta {
+        let Some(ops) = ops else {
+            return HierDelta::rebuild();
+        };
+        let mut pins: Vec<PinId> = Vec::new();
+        let mut ports: Vec<PortId> = Vec::new();
+        for op in ops {
+            match op {
+                Op::AddPin { id, .. } => pins.push(*id),
+                Op::Connect { pin, .. } => pins.push(*pin),
+                Op::DeleteInst { inst, .. } => {
+                    if inst.index() < old.insts.len() as usize {
+                        if matches!(old.insts.master.get(inst.raw()), MasterRef::Module(_)) {
+                            return HierDelta::rebuild();
+                        }
+                        pins.extend(old.pins_of(*inst));
+                    }
+                }
+                Op::AddInst { master, .. } => {
+                    if matches!(master, MasterRef::Module(_)) {
+                        return HierDelta::rebuild();
+                    }
+                }
+                Op::SetMaster { master, prev, .. } => {
+                    if matches!(master, MasterRef::Module(_))
+                        || matches!(prev, MasterRef::Module(_))
+                    {
+                        return HierDelta::rebuild();
+                    }
+                }
+                Op::AddModule { .. } | Op::DeleteModules { .. } | Op::Bulk(_) => {
+                    return HierDelta::rebuild();
+                }
+                Op::AddPort { id, .. } => ports.push(*id),
+                Op::ConnectPort { port, .. } | Op::DeletePort { port, .. } => ports.push(*port),
+                // Not part of the index: nets without pins, placement, routing, constraints and
+                // the other tables.
+                Op::AddNet { .. }
+                | Op::Place { .. }
+                | Op::SetNetConstant { .. }
+                | Op::AddBus { .. }
+                | Op::DeleteBus { .. }
+                | Op::SetTop { .. }
+                | Op::SetDie { .. }
+                | Op::AddRow { .. }
+                | Op::DeleteRow { .. }
+                | Op::AddTrack { .. }
+                | Op::DeleteTrack { .. }
+                | Op::AddIoPin { .. }
+                | Op::SetIoPinShape { .. }
+                | Op::PlaceIoPin { .. }
+                | Op::DeleteIoPin { .. }
+                | Op::AddBlockage { .. }
+                | Op::DeleteBlockage { .. }
+                | Op::AddRegion { .. }
+                | Op::AddRegionRect { .. }
+                | Op::DeleteRegion { .. }
+                | Op::AddGroup { .. }
+                | Op::SetInstGroup { .. }
+                | Op::DeleteGroup { .. }
+                | Op::AddDpRegion { .. }
+                | Op::SetInstDpRegion { .. }
+                | Op::DissolveDpRegion { .. }
+                | Op::MergeDpRegions { .. }
+                | Op::AddSeg { .. }
+                | Op::AddVia { .. }
+                | Op::DeleteVia { .. }
+                | Op::AddViaDef { .. }
+                | Op::DeleteViaDef { .. }
+                | Op::AddGcellGrid { .. }
+                | Op::DeleteGcellGrid { .. }
+                | Op::DeleteSeg { .. }
+                | Op::AddConstraints { .. }
+                | Op::SetLibs { .. }
+                | Op::SetExtension { .. }
+                | Op::RemoveExtension { .. }
+                | Op::ReplacePlaceColumns { .. }
+                | Op::DeleteNets { .. }
+                | Op::SetInstOrigin { .. } => {}
+            }
+        }
+        pins.sort_unstable();
+        pins.dedup();
+        ports.sort_unstable();
+        ports.dedup();
+        let pin_net = |d: &Design, p: PinId| {
+            let live = p.index() < d.pins.len() as usize
+                && *d.pins.alive.get(p.raw())
+                && d.insts.is_alive(*d.pins.inst.get(p.raw()));
+            (live, if live { *d.pins.net.get(p.raw()) } else { None })
+        };
+        let pins = pins
+            .into_iter()
+            .filter_map(|pin| {
+                let (was, old_net) = pin_net(old, pin);
+                let (is, new_net) = pin_net(new, pin);
+                let inst = *new.pins.inst.get(pin.raw());
+                let key = match *new.insts.master.get(inst.raw()) {
+                    MasterRef::Module(_) => Some((
+                        (
+                            inst.raw(),
+                            new.pins.port.get(pin.raw()).raw(),
+                            bit_key(new.pins.bit_of(pin)),
+                        ),
+                        was,
+                        is,
+                    )),
+                    MasterRef::LibCell(_) => None,
+                };
+                (old_net != new_net || key.is_some_and(|(_, w, i)| w != i)).then_some(PinChange {
+                    pin,
+                    old_net,
+                    new_net,
+                    key,
+                })
+            })
+            .collect();
+        let port_net = |d: &Design, p: PortId| {
+            let live = p.index() < d.ports.len() as usize && d.ports.is_alive(p);
+            (live, if live { d.ports.net_of(p) } else { None })
+        };
+        let ports = ports
+            .into_iter()
+            .filter_map(|port| {
+                let (was_in, old_net) = port_net(old, port);
+                let (is_in, new_net) = port_net(new, port);
+                (old_net != new_net || was_in != is_in).then_some(PortChange {
+                    port,
+                    old_net,
+                    new_net,
+                    key: (
+                        new.ports.module.get(port.raw()).raw(),
+                        new.ports.name.get(port.raw()).raw(),
+                        bit_key(new.ports.bit_of(port)),
+                    ),
+                    was_in,
+                    is_in,
+                })
+            })
+            .collect();
+        HierDelta {
+            rebuild: false,
+            pins,
+            ports,
+        }
+    }
+
+    fn rebuild() -> HierDelta {
+        HierDelta {
+            rebuild: true,
+            ..HierDelta::default()
+        }
+    }
+
+    /// Whether the commit needs a new build of the index.
+    #[must_use]
+    pub fn needs_rebuild(&self) -> bool {
+        self.rebuild
+    }
+}
+
+/// The owned part of a hierarchy index: where each module is instantiated, how the ports of a
+/// module meet the pins of its instance, and the pins and ports of every net. It holds no
+/// reference to a design, so one index lives through the commits of a command and is patched by
+/// each ([`HierIndex::apply`]); [`Hier::from_index`] binds it to the design it describes.
+///
+/// The rows of the nets are the build's rows with the rows that patches changed laid over them,
+/// so a patch costs the commit's edits and one pass over each row it changes, never the
+/// design.
 #[derive(Debug)]
-pub struct Hier<'a> {
-    /// The design.
-    pub design: &'a Design,
-    /// The library set.
-    pub libs: &'a LibSet,
+pub struct HierIndex {
     /// Per module: its one instance, `None` for the top and for a module nobody instantiates.
     parent_inst: Vec<Option<InstId>>,
     /// The port of a module by its name and bit (`i32::MIN` for none).
     port_of: HashMap<(u32, u32, i32), PortId>,
     /// The pin of a module instance by the port name and bit.
     pin_of: HashMap<(u32, u32, i32), PinId>,
-    /// The live pins of each net, in pin ID order.
-    pub net_pins: Csr<PinId>,
-    /// The live ports bound to each net, in port ID order.
-    net_ports: Csr<PortId>,
+    /// The live pins of each net at the build, in pin ID order.
+    base_pins: Csr<PinId>,
+    /// The live ports bound to each net at the build, in port ID order.
+    base_ports: Csr<PortId>,
+    /// The rows that patches changed, whole.
+    pin_rows: HashMap<u32, Vec<PinId>>,
+    /// The rows of ports that patches changed, whole.
+    port_rows: HashMap<u32, Vec<PortId>>,
+    work: HierWork,
+}
+
+/// The pins (or ports) that leave and join one row in a patch.
+struct RowEdit<T> {
+    out: Vec<T>,
+    inn: Vec<T>,
+}
+
+impl<T> Default for RowEdit<T> {
+    fn default() -> Self {
+        Self {
+            out: Vec::new(),
+            inn: Vec::new(),
+        }
+    }
+}
+
+/// Applies the edits to the rows in net order and returns the number of rows changed. A row
+/// stays sorted; an item that is not in its old row or is already in its new row is ignored.
+fn patch_rows<T: Ord + Copy>(
+    rows: &mut HashMap<u32, Vec<T>>,
+    base: &Csr<T>,
+    edits: BTreeMap<u32, RowEdit<T>>,
+) -> u64 {
+    let n = edits.len() as u64;
+    for (net, mut e) in edits {
+        e.out.sort_unstable();
+        e.inn.sort_unstable();
+        e.inn.dedup();
+        let row = rows.entry(net).or_insert_with(|| {
+            if (net as usize) < base.rows() {
+                base.row(net as usize).to_vec()
+            } else {
+                Vec::new()
+            }
+        });
+        row.retain(|x| e.out.binary_search(x).is_err());
+        let old = row.len();
+        let new: Vec<T> = e
+            .inn
+            .iter()
+            .copied()
+            .filter(|x| row.binary_search(x).is_err())
+            .collect();
+        row.extend(new);
+        if row.len() > old {
+            row.sort_unstable();
+        }
+    }
+    n
 }
 
 fn bit_key(bit: Option<i32>) -> i32 {
     bit.unwrap_or(i32::MIN)
 }
 
-impl<'a> Hier<'a> {
+impl HierIndex {
     /// Indexes `design`.
     ///
     /// # Errors
     /// `OPT0003` when a module has more than one instance. It names the module with the lowest
     /// ID that has, and two of its instances.
-    pub fn new(design: &'a Design, libs: &'a LibSet) -> Result<Hier<'a>, Diagnostic> {
+    pub fn build(design: &Design) -> Result<HierIndex, Diagnostic> {
         let d = design;
         let mut parent_inst: Vec<Option<InstId>> = vec![None; d.modules.len() as usize];
         let mut second: Vec<Option<InstId>> = vec![None; d.modules.len() as usize];
@@ -286,7 +559,7 @@ impl<'a> Hier<'a> {
                 );
             }
         }
-        let net_ports = Csr::from_pairs(d.nets.len() as usize, || {
+        let base_ports = Csr::from_pairs(d.nets.len() as usize, || {
             (0..d.ports.len()).filter_map(|p| {
                 let id = PortId::new(p);
                 d.ports
@@ -296,27 +569,173 @@ impl<'a> Hier<'a> {
                     .map(|n| (n.index(), id))
             })
         });
-        Ok(Hier {
-            design,
-            libs,
+        Ok(HierIndex {
             parent_inst,
             port_of,
             pin_of,
-            net_pins: d.net_pins(),
-            net_ports,
+            base_pins: d.net_pins(),
+            base_ports,
+            pin_rows: HashMap::new(),
+            port_rows: HashMap::new(),
+            work: HierWork {
+                builds: 1,
+                ..HierWork::default()
+            },
         })
+    }
+
+    /// The live pins of `net`, in pin ID order.
+    #[must_use]
+    pub fn pins_row(&self, net: NetId) -> &[PinId] {
+        match self.pin_rows.get(&net.raw()) {
+            Some(r) => r,
+            None if net.index() < self.base_pins.rows() => self.base_pins.row(net.index()),
+            None => &[],
+        }
+    }
+
+    /// The live ports bound to `net`, in port ID order.
+    #[must_use]
+    pub fn ports_row(&self, net: NetId) -> &[PortId] {
+        match self.port_rows.get(&net.raw()) {
+            Some(r) => r,
+            None if net.index() < self.base_ports.rows() => self.base_ports.row(net.index()),
+            None => &[],
+        }
+    }
+
+    /// What the build and the patches of this index cost so far.
+    #[must_use]
+    pub fn work(&self) -> HierWork {
+        self.work
+    }
+
+    /// Patches the index by the commit `delta` describes. Returns `false` and changes nothing
+    /// when the delta needs a new build ([`HierDelta::needs_rebuild`]).
+    pub fn apply(&mut self, delta: &HierDelta) -> bool {
+        if delta.rebuild {
+            return false;
+        }
+        self.work.patches += 1;
+        self.work.touched += (delta.pins.len() + delta.ports.len()) as u64;
+        // The edits of a row are gathered and applied in one pass over the row, so a commit
+        // that moves k pins of a net of L pins costs O(L + k log k), never O(k L).
+        let mut pin_edits: BTreeMap<u32, RowEdit<PinId>> = BTreeMap::new();
+        let mut port_edits: BTreeMap<u32, RowEdit<PortId>> = BTreeMap::new();
+        for c in &delta.pins {
+            if c.old_net != c.new_net {
+                if let Some(n) = c.old_net {
+                    pin_edits.entry(n.raw()).or_default().out.push(c.pin);
+                }
+                if let Some(n) = c.new_net {
+                    pin_edits.entry(n.raw()).or_default().inn.push(c.pin);
+                }
+            }
+            if let Some((key, was, is)) = c.key {
+                if was {
+                    self.pin_of.remove(&key);
+                }
+                if is {
+                    self.pin_of.insert(key, c.pin);
+                }
+            }
+        }
+        for c in &delta.ports {
+            if c.old_net != c.new_net {
+                if let Some(n) = c.old_net {
+                    port_edits.entry(n.raw()).or_default().out.push(c.port);
+                }
+                if let Some(n) = c.new_net {
+                    port_edits.entry(n.raw()).or_default().inn.push(c.port);
+                }
+            }
+            if c.was_in {
+                self.port_of.remove(&c.key);
+            }
+            if c.is_in {
+                self.port_of.insert(c.key, c.port);
+            }
+        }
+        self.work.rows += patch_rows(&mut self.pin_rows, &self.base_pins, pin_edits);
+        self.work.rows += patch_rows(&mut self.port_rows, &self.base_ports, port_edits);
+        true
+    }
+
+    /// Whether this index equals `fresh`, the index built from the design that has the nets
+    /// `0..nets`: the module instances, the lookup tables and every row. For tests and
+    /// self-checks; it costs the design.
+    #[must_use]
+    pub fn same_as(&self, fresh: &HierIndex, nets: u32) -> bool {
+        self.parent_inst == fresh.parent_inst
+            && self.port_of == fresh.port_of
+            && self.pin_of == fresh.pin_of
+            && (0..nets).all(|n| {
+                let n = NetId::new(n);
+                self.pins_row(n) == fresh.pins_row(n) && self.ports_row(n) == fresh.ports_row(n)
+            })
+    }
+}
+
+/// The index of a hierarchy, built once and then patched: a [`HierIndex`] bound to the design
+/// and library set it describes.
+#[derive(Debug)]
+pub struct Hier<'a> {
+    /// The design.
+    pub design: &'a Design,
+    /// The library set.
+    pub libs: &'a LibSet,
+    idx: HierIndex,
+}
+
+impl<'a> Hier<'a> {
+    /// Indexes `design`.
+    ///
+    /// # Errors
+    /// `OPT0003` when a module has more than one instance. It names the module with the lowest
+    /// ID that has, and two of its instances.
+    pub fn new(design: &'a Design, libs: &'a LibSet) -> Result<Hier<'a>, Diagnostic> {
+        Ok(Hier {
+            design,
+            libs,
+            idx: HierIndex::build(design)?,
+        })
+    }
+
+    /// Binds `idx` to `design`, which it must describe (the caller patched it by every commit
+    /// since its build).
+    #[must_use]
+    pub fn from_index(design: &'a Design, libs: &'a LibSet, idx: HierIndex) -> Hier<'a> {
+        Hier { design, libs, idx }
+    }
+
+    /// The index without the design, to patch it and bind it again.
+    #[must_use]
+    pub fn into_index(self) -> HierIndex {
+        self.idx
+    }
+
+    /// The index.
+    #[must_use]
+    pub fn index(&self) -> &HierIndex {
+        &self.idx
+    }
+
+    /// The live pins of `net`, in pin ID order.
+    #[must_use]
+    pub fn pins_of(&self, net: NetId) -> &[PinId] {
+        self.idx.pins_row(net)
     }
 
     /// The live ports bound to `net`, in port ID order.
     #[must_use]
     pub fn ports_of(&self, net: NetId) -> &[PortId] {
-        self.net_ports.row(net.index())
+        self.idx.ports_row(net)
     }
 
     /// The one instance of `module`, `None` for the top and for a module nobody instantiates.
     #[must_use]
     pub fn parent_inst(&self, module: ModuleId) -> Option<InstId> {
-        self.parent_inst.get(module.index()).copied().flatten()
+        self.idx.parent_inst.get(module.index()).copied().flatten()
     }
 
     /// The port that the pin of a module instance stands for, in the snapshot of the index;
@@ -332,7 +751,7 @@ impl<'a> Hier<'a> {
             d.pins.port.get(pin.raw()).raw(),
             bit_key(d.pins.bit_of(pin)),
         );
-        self.port_of.get(&key).copied()
+        self.idx.port_of.get(&key).copied()
     }
 
     /// The direction of a pin of a leaf cell of `d`, `None` when the master has no such pin.
@@ -368,7 +787,7 @@ impl<'a> Hier<'a> {
                     d.pins.port.get(pin.raw()).raw(),
                     bit_key(d.pins.bit_of(pin)),
                 );
-                let q = self.port_of.get(&key)?;
+                let q = self.idx.port_of.get(&key)?;
                 match *d.ports.dir.get(q.raw()) {
                     PortDir::Output => Some(true),
                     PortDir::Input => Some(false),
@@ -461,7 +880,7 @@ impl<'a> Hier<'a> {
                 });
                 Link::Child(idx)
             };
-            for &p in self.net_ports.row(net.index()) {
+            for &p in self.idx.ports_row(net) {
                 if entry == Entry::Port(p) {
                     continue;
                 }
@@ -470,7 +889,7 @@ impl<'a> Hier<'a> {
                     return Err(SegError::Inout(Entry::Port(p)));
                 }
                 let mut link = Link::Open;
-                match self.parent_inst[module.index()] {
+                match self.idx.parent_inst[module.index()] {
                     None => {
                         if d.top != Some(module) {
                             return Err(SegError::Unreachable(start));
@@ -485,7 +904,7 @@ impl<'a> Hier<'a> {
                             d.ports.name.get(p.raw()).raw(),
                             bit_key(d.ports.bit_of(p)),
                         );
-                        if let Some(&pin) = self.pin_of.get(&key)
+                        if let Some(&pin) = self.idx.pin_of.get(&key)
                             && let Some(m) = *d.pins.net.get(pin.raw())
                         {
                             link =
@@ -495,7 +914,7 @@ impl<'a> Hier<'a> {
                 }
                 ports.push(PortEdge { port: p, link });
             }
-            for &pin in self.net_pins.row(net.index()) {
+            for &pin in self.idx.pins_row(net) {
                 if entry == Entry::Pin(pin) {
                     continue;
                 }
@@ -520,7 +939,7 @@ impl<'a> Hier<'a> {
                             bit_key(d.pins.bit_of(pin)),
                         );
                         let mut link = Link::Open;
-                        if let Some(&q) = self.port_of.get(&key) {
+                        if let Some(&q) = self.idx.port_of.get(&key) {
                             if *d.ports.dir.get(q.raw()) == PortDir::Inout {
                                 return Err(SegError::Inout(Entry::Pin(pin)));
                             }

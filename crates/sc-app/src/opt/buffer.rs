@@ -7,8 +7,8 @@
 //! Nothing is committed on any error.
 //!
 //! Memory: the timer and the estimator of the command (`drc_view::Timers`, built once and synced
-//! by the repair rounds), the hierarchy index of the snapshot, the trial placement, the segments
-//! of the selected nets, and per thread the arrays of the net it works on (see
+//! by the repair rounds), the hierarchy index of the command (built once, patched by each
+//! commit), the trial placement, the segments of the selected nets, and per thread the arrays of the net it works on (see
 //! `sc_opt::run`). The plans of all nets are held until the commit.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -26,7 +26,7 @@ use sc_opt::codes::{
     BUFFERED, LOGICAL, MODE_DRC, SKIP_CLOCK, SKIP_CONSTANT, SKIP_FIXED, SKIP_GUARDED, SKIP_IDEAL,
     SKIP_MULTI, SKIP_SHAPE, SKIP_TRISTATE, TRIAL_DEF_LOGICAL,
 };
-use sc_opt::{Hier, Names, OptBufferKnobs, OptKnobs, build_net, usable_buffers, verify};
+use sc_opt::{Hier, HierDelta, Names, OptBufferKnobs, OptKnobs, build_net, usable_buffers, verify};
 use sc_synth::{DontUse, WireTrialKnobs};
 use sc_timing::wire::steiner_knobs;
 use sc_timing::{HfnKnobs, TimingKnobs, WireKnobs};
@@ -36,9 +36,10 @@ use serde::{Deserialize, Serialize};
 use super::drc_view::{DrcCounts, Ready, TimerCfg, Timers, knobs as timer_knobs};
 use super::place_changed::{ChangedPlaced, place_changed};
 use super::recover::{RecoverIn, RecoveryOut, recover};
-use super::remove::{RemovalOut, inserted, remove_trees};
+use super::remove::{Commit, RemovalOut, inserted, remove_trees};
 use super::repair::{
-    Drv, RepairIn, RepairOut, RepairState, apply_placed, buffer_list, no_tree_why, repair,
+    Drv, HierState, RepairIn, RepairOut, RepairState, apply_placed, buffer_list, no_tree_why,
+    repair,
 };
 use super::source::{NetJob, Skip, Source};
 use super::trial_def;
@@ -577,6 +578,7 @@ fn run_inner(
         port_buffered: BTreeSet::new(),
         commits: 0,
         place: committed,
+        hier: HierState::new(per_round),
     };
     let cfg = TimerCfg {
         tk: &tk2,
@@ -590,13 +592,16 @@ fn run_inner(
     let mut violating = BTreeSet::new();
     if !marked.is_empty() {
         let (rm, did, viol) = stale(ctx, &snap, &hier0, &marked, &cfg, &mut st)?;
-        commits += u32::from(did);
+        commits += u32::from(did.is_some());
         out.removal = Some(rm);
         violating = viol;
+        st.hier.commit = did;
     }
-    drop(hier0);
+    // The one index of the command from here on: patched by the commit of the removal, then by
+    // each commit of the trees and the rounds.
+    st.hier.keep(hier0, snap.epoch);
     let snap1 = ctx.db.snapshot();
-    let hier = match Hier::new(&snap1.design, libs) {
+    let hier = match st.hier.get(snap1.epoch, &snap1.design, libs) {
         Ok(h) => h,
         Err(e) => return Err(undo_commits(ctx, commits, e)),
     };
@@ -630,6 +635,7 @@ fn run_inner(
             Err(e) => return Err(undo_commits(ctx, commits, e)),
         }
     }
+    st.hier.keep(hier, snap1.epoch);
     if !ex.repair {
         if let Some(o) = ex.overlay_out.take() {
             *o = st.overlay.take();
@@ -693,7 +699,6 @@ fn run_inner(
         let commits = commits + st.commits;
         let ov = st.overlay.take();
         drop(st);
-        drop(hier);
         if let Some(ov) = ov {
             match trial_def::write_trial_def(&ctx.db, &ov, path) {
                 Ok(notes) => {
@@ -725,7 +730,7 @@ fn stale(
     marked: &[sc_core::id::InstId],
     cfg: &TimerCfg<'_>,
     st: &mut RepairState,
-) -> Result<(RemovalOut, bool, BTreeSet<sc_core::id::NetId>), Diagnostic> {
+) -> Result<(RemovalOut, Option<Commit>, BTreeSet<sc_core::id::NetId>), Diagnostic> {
     let committed = sc_db::DesignPlacement::of(ctx.db.id(), snap);
     let at: &dyn sc_db::PlacementView = match &st.overlay {
         Some(o) => o,
@@ -969,7 +974,9 @@ fn trees(
     drop(verify_phase);
     let commit_phase = ctx.env.live.phase("commit");
     if !plans.is_empty() {
-        let _ = txn.commit("opt.buffer");
+        let delta = HierDelta::of(design, txn.design(), txn.ops());
+        let change = txn.commit("opt.buffer");
+        st.hier.commit = Some((snap.epoch, change.epoch, delta));
     }
     drop(commit_phase);
     // The new buffers are placed at their centroids; the buffered drivers are not asked again.

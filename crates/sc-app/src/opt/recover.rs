@@ -196,11 +196,7 @@ fn candidate(
 fn watch(hier: &Hier<'_>, c: &Cand) -> Vec<NetId> {
     let d = hier.design;
     let mut out = vec![c.input];
-    let pins = hier
-        .net_pins
-        .row(c.input.index())
-        .iter()
-        .chain(hier.net_pins.row(c.output.index()));
+    let pins = hier.pins_of(c.input).iter().chain(hier.pins_of(c.output));
     for &p in pins {
         let inst = *d.pins.inst.get(p.raw());
         if inst == c.inst || hier.pin_drives(d, p) != Some(false) {
@@ -474,7 +470,9 @@ pub(super) fn recover(
         if out.passes == 1 {
             out.inserted = marked.len() as u64;
         }
-        let hier = Hier::new(d, libs)?;
+        // The index of the command, patched by every commit of the trees and the rounds, for the
+        // first pass; a pass after a removal builds its own.
+        let hier = st.hier.get(snap.epoch, d, libs)?;
         let routed = sc_opt::remove::routed_nets(d);
         let at = sc_db::DesignPlacement::of(ctx.db.id(), &snap);
         let cand_phase = ctx.env.live.phase("candidates");

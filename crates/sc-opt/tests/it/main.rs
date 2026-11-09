@@ -4,6 +4,7 @@ mod buffers;
 mod common;
 mod edit;
 mod expose;
+mod hier_patch;
 mod punch;
 mod remove;
 mod segment;
