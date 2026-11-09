@@ -15,8 +15,6 @@
 //! equiv/cover/c<i>.witness      the checked trace of cover target i
 //! equiv/cex/b<i>.witness        the checked counterexample of bad i
 //! equiv/cex/b<i>.vcd            the same trace as a waveform of gold and impl names
-//! equiv/cex/x<k>.witness        the checked trace of obligation k (the obligation stage)
-//! equiv/cex/x<k>.vcd            the same trace as a waveform
 //! ```
 
 use std::path::{Path, PathBuf};
@@ -154,19 +152,6 @@ impl Layout {
     #[must_use]
     pub fn cex(&self, i: u32) -> PathBuf {
         self.root.join(format!("cex/b{i}.witness"))
-    }
-
-    /// The trace of obligation `k` (by position in `Miter::obligations`) from the obligation
-    /// stage.
-    #[must_use]
-    pub fn cex_x(&self, k: usize) -> PathBuf {
-        self.root.join(format!("cex/x{k}.witness"))
-    }
-
-    /// The waveform of the trace of obligation `k`.
-    #[must_use]
-    pub fn cex_x_vcd(&self, k: usize) -> PathBuf {
-        self.root.join(format!("cex/x{k}.vcd"))
     }
 
     /// The waveform of the counterexample of bad `i`.

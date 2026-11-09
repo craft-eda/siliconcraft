@@ -196,7 +196,7 @@ pub fn map_netlist_with(
     let model = Model {
         modules,
         top: top_id,
-        x_obligations: Vec::new(),
+        side_conditions: Vec::new(),
     };
     verify(&model)?;
     Ok(model)

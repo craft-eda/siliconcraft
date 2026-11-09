@@ -40,20 +40,20 @@
 //! `first` excuse). A gold input bit that is x is not compared; its cover target is then
 //! unreachable and the run is vacuous there instead of passing.
 //!
-//! # Two-state obligations
+//! # Side conditions
 //!
-//! Each obligation of the gold model ([`Model::x_obligations`]) becomes, for every instance of
-//! its module, one more bad of `model.aig`, after the output and cell input bads, in obligation
-//! order then instance order: the or of the x literals of the bits of its signal, named
-//! `x:<instance path><signal>`. It has no reset phase mask and no `first` excuse: it must hold
-//! in step 0 and in every step of the reset phase, like a cell input bad. `cover.aig` has no
-//! target for it, so `outputs` stays one to one with the targets and the obligation bads come
-//! after them ([`Miter::obligations`]). The obligations of the implementation are dropped: its
-//! encoding is two-valued, where `TwoState` is the identity. A model without obligations gives
-//! the bytes it gave before.
+//! Each side condition of the gold model ([`Model::side_conditions`]) becomes, for every
+//! instance of its module, one more bad of `model.aig`, after the output and cell input bads,
+//! in condition order then instance order: the or of the value and x literals of the bits of
+//! its signal (a bit that may be 1 fires it), named `side:<instance path><signal>`. It has no
+//! reset phase mask and no `first` excuse: it must hold in step 0 and in every step of the
+//! reset phase, like a cell input bad. `cover.aig` has no target for it, so `outputs` stays one
+//! to one with the targets and the side-condition bads come after them
+//! ([`Miter::side_conditions`]). An implementation with side conditions is refused (`EQV0320`):
+//! nothing lowers them. A model without side conditions gives the bytes it gave before.
 //!
 //! The kind of a bad comes from [`BadKind`], never from its label: an escaped identifier can be
-//! named `x:a` or `inst:b`.
+//! named `side:a` or `inst:b`.
 //!
 //! # Cost
 //!
@@ -79,7 +79,7 @@ use crate::codes::{
 };
 use crate::ir::{Dir, Level, Model, ModuleId, Port};
 use crate::rules::Rules;
-use crate::seq::XSignalBits;
+use crate::seq::SideSignalBits;
 use crate::seq::{
     CellPin, CellPinInfo, ClockSpec, Encoded, Shared, bit_name, clock_nets_with, one_clock_shared,
 };
@@ -138,8 +138,8 @@ pub enum BadKind {
     TristateEnable,
     /// A bit of a library cell input pin.
     CellInput,
-    /// A two-state obligation of one instance: an x reaches the signal ([`Miter::obligations`]).
-    XObligation,
+    /// A side condition of one instance: its signal may be 1 ([`Miter::side_conditions`]).
+    SideCondition,
 }
 
 /// The output bit (or the cell input bit) behind a bad.
@@ -154,16 +154,16 @@ pub struct OutputBitRef {
     pub bit: String,
 }
 
-/// The bad of a two-state obligation in one instance of its module.
+/// The bad of a side condition in one instance of its module.
 #[derive(Clone, PartialEq, Eq, Debug)]
-pub struct ObligationBad {
+pub struct SideConditionBad {
     /// The bad, by position in `model.aig`.
     pub bad: usize,
-    /// The obligation, by position in [`Model::x_obligations`] of gold.
-    pub obligation: usize,
+    /// The side condition, by position in [`Model::side_conditions`] of gold.
+    pub side_condition: usize,
     /// The instance: the names along its path, each followed by `/`; empty for the top module.
     pub instance: String,
-    /// The label of the bad, `x:<instance path><signal>`.
+    /// The label of the bad, `side:<instance path><signal>`.
     pub label: String,
 }
 
@@ -172,7 +172,7 @@ pub struct ObligationBad {
 pub struct Miter {
     /// The bads say that gold is defined and impl differs: one per output bit in port then bit
     /// order, then one per bit of every library cell input pin, then one per instance of every
-    /// two-state obligation of gold.
+    /// side condition of gold.
     pub model: Aig,
     /// The same circuit; one bad per entry of `outputs`, in the same order, that says gold is
     /// defined after the reset phase, or after step 0 for a cell input bit (cell input bits are
@@ -182,9 +182,9 @@ pub struct Miter {
     pub first: Option<Lit>,
     /// What each bad of `model` and each target of `cover` stands for, one to one.
     pub outputs: Vec<OutputBitRef>,
-    /// The bads of the two-state obligations of gold: the bads of `model` after the first
+    /// The bads of the side conditions of gold: the bads of `model` after the first
     /// `outputs.len()`, in order. `cover` has no target for them.
-    pub obligations: Vec<ObligationBad>,
+    pub side_conditions: Vec<SideConditionBad>,
     /// The declared bit behind each register latch, by side.
     pub names: NameTable,
     /// The x literal of each gold value literal.
@@ -556,6 +556,11 @@ pub fn build(
     spec: &MiterSpec,
     rules: &Rules,
 ) -> Result<Miter, Vec<Diagnostic>> {
+    if !imp.side_conditions.is_empty() {
+        return Err(internal_msg(
+            "the implementation has side conditions, which the miter does not lower".to_owned(),
+        ));
+    }
     let (gn, inn) = (
         clock_nets_with(gold, &spec.clock, rules),
         clock_nets_with(imp, &spec.clock, rules),
@@ -723,18 +728,18 @@ pub fn build(
         }
         cell_input_props(&ge.cells, &ie.cells, &mut g, first, &mut props)?;
         // Last, so that the bads of the outputs and the cell inputs keep their places.
-        props.add_obligations(&mut g, gold, &ge.x_signals);
+        props.add_side_conditions(&mut g, gold, &ge.side_signals);
     }
     let Props {
         model_bads,
         cover_bads,
         outputs,
-        mut obligations,
+        mut side_conditions,
     } = props;
-    // The obligation bads are the last ones of `model_bads`.
-    let first_obligation = model_bads.len() - obligations.len();
-    for (k, o) in obligations.iter_mut().enumerate() {
-        o.bad = first_obligation + k;
+    // The side-condition bads are the last ones of `model_bads`.
+    let first_side = model_bads.len() - side_conditions.len();
+    for (k, o) in side_conditions.iter_mut().enumerate() {
+        o.bad = first_side + k;
     }
 
     let rails = rail_map(&mut b, &ge);
@@ -758,7 +763,7 @@ pub fn build(
         cover,
         first,
         outputs,
-        obligations,
+        side_conditions,
         names,
         rails,
         reg_bits,
@@ -860,7 +865,7 @@ struct Props {
     model_bads: Vec<(String, Lit)>,
     cover_bads: Vec<(String, Lit)>,
     outputs: Vec<OutputBitRef>,
-    obligations: Vec<ObligationBad>,
+    side_conditions: Vec<SideConditionBad>,
 }
 
 impl Props {
@@ -949,22 +954,25 @@ impl Props {
         });
     }
 
-    /// Adds the bads of the two-state obligations of gold, one for each instance of the module
-    /// of an obligation: the or of the x literals of the signal, in step 0 and every later
+    /// Adds the bads of the side conditions of gold, one for each instance of the module of a
+    /// condition: the or of the value and x literals of the signal, in step 0 and every later
     /// step. There is no cover target.
-    fn add_obligations(&mut self, g: &mut G<'_>, gold: &Model, bits: &[XSignalBits]) {
+    fn add_side_conditions(&mut self, g: &mut G<'_>, gold: &Model, bits: &[SideSignalBits]) {
         let mut taken: BTreeSet<String> = BTreeSet::new();
         for xs in bits {
-            let name = gold.x_obligations.get(xs.obligation).and_then(|o| {
+            let name = gold.side_conditions.get(xs.side_condition).and_then(|o| {
                 gold.modules
                     .get(o.module.index())
                     .and_then(|m| m.sigs.get(o.sig.index()))
                     .and_then(|s| s.name.as_ref())
                     .map(ToString::to_string)
             });
-            let sig = gold.x_obligations.get(xs.obligation).map_or(0, |o| o.sig.0);
+            let sig = gold
+                .side_conditions
+                .get(xs.side_condition)
+                .map_or(0, |o| o.sig.0);
             let mut label = format!(
-                "x:{}{}",
+                "side:{}{}",
                 xs.instance.replace('/', "."),
                 name.unwrap_or_else(|| format!("sig{sig}"))
             );
@@ -975,11 +983,12 @@ impl Props {
             }
             let mut any = Lit::FALSE;
             for bit in &xs.bits {
-                any = g.or(any, bit.x);
+                let maybe = g.or(bit.v, bit.x);
+                any = g.or(any, maybe);
             }
-            self.obligations.push(ObligationBad {
+            self.side_conditions.push(SideConditionBad {
                 bad: usize::MAX,
-                obligation: xs.obligation,
+                side_condition: xs.side_condition,
                 instance: xs.instance.clone(),
                 label: label.clone(),
             });
@@ -1203,7 +1212,7 @@ mod tests {
             cells: Vec::new(),
             regs: Vec::new(),
             all: vec![XLit { v, x: p }, XLit { v: !v, x: q }],
-            x_signals: Vec::new(),
+            side_signals: Vec::new(),
         };
         let rails = rail_map(&mut b, &enc);
         let x = rails.get(v).unwrap();

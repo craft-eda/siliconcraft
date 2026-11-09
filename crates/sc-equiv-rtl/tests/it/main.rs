@@ -9,7 +9,6 @@ mod map_ff;
 mod map_hier;
 mod map_init;
 mod map_loop;
-mod map_obligations;
 mod map_subprog;
 mod map_tristate;
 mod map_two_state;

@@ -988,7 +988,7 @@ fn two_instances_with_one_name_are_eqv0332() {
     let e = verify(&Model {
         modules: vec![top, sub],
         top: ModuleId(0),
-        x_obligations: Vec::new(),
+        side_conditions: Vec::new(),
     })
     .unwrap_err();
     assert_eq!(e.len(), 1);
@@ -1052,18 +1052,17 @@ fn a_path_and_a_name_with_a_slash_are_two_instances() {
     mk(&gold, &gold, &nospec());
 }
 
-// ---- two-state obligations of gold lowered to bads ----
+// ---- side conditions of gold lowered to bads ----
 
 fn named(m: &mut sc_equiv_model::ir::Module, s: SigId, n: &str) {
     m.sigs[s.index()].name = Some(sc_equiv_model::ir::DeclName::parse(n).unwrap());
 }
 
-fn obligation(module: u32, sig: SigId) -> sc_equiv_model::ir::XObligation {
-    sc_equiv_model::ir::XObligation {
+fn side(module: u32, sig: SigId) -> sc_equiv_model::ir::SideCondition {
+    sc_equiv_model::ir::SideCondition {
         module: ModuleId(module),
         sig,
-        refusal: Diagnostic::new(sc_equiv_model::codes::EQV0320, "converted".to_owned()),
-        at: String::new(),
+        refusal: Diagnostic::new(sc_equiv_model::codes::EQV0320, "fired".to_owned()),
     }
 }
 
@@ -1072,7 +1071,7 @@ fn bad_index(a: &Aig, name: &str) -> usize {
 }
 
 /// A top with a clock, a reset `rst`, an input `a` and a register `q <= a`; with `x`, the
-/// signal `s = rst ? 1'bx : 1'b0` exists and is obligation 0. Returns the model and `s`.
+/// signal `s = rst ? 1'bx : 1'b0` exists and is side condition 0. Returns the model and `s`.
 fn reset_phase_x(x: bool) -> Model {
     let mut b = B::new("top");
     let c = b.input("clk", 1);
@@ -1097,21 +1096,21 @@ fn reset_phase_x(x: bool) -> Model {
     b.output("y", q);
     let mut m = model(vec![b.0]);
     if let Some(s) = s {
-        m.x_obligations.push(obligation(0, s));
+        m.side_conditions.push(side(0, s));
     }
     m
 }
 
 #[test]
-fn an_obligation_bad_holds_in_the_reset_phase_without_a_mask() {
+fn a_side_condition_bad_holds_in_the_reset_phase_without_a_mask() {
     let gold = reset_phase_x(true);
     let imp = reset_phase_x(false);
     let s = spec(clk(), &[("rst", Level::High)]);
     let m = mk(&gold, &imp, &s);
-    let k = bad_index(&m.model, "x:s");
-    assert_eq!(m.obligations.len(), 1);
-    assert_eq!(m.obligations[0].bad, k);
-    assert_eq!(m.obligations[0].label, "x:s");
+    let k = bad_index(&m.model, "side:s");
+    assert_eq!(m.side_conditions.len(), 1);
+    assert_eq!(m.side_conditions[0].bad, k);
+    assert_eq!(m.side_conditions[0].label, "side:s");
     // The reset is held active in step 0, so the x reaches `s` there; after the phase the
     // input is free and 0.
     let r = bads_at(
@@ -1130,7 +1129,7 @@ fn an_obligation_bad_holds_in_the_reset_phase_without_a_mask() {
     );
 }
 
-/// A top that instantiates `leaf` three times; `leaf` has `s = p ? 1'bx : 1'b0` (obligation 0).
+/// A top that instantiates `leaf` three times; `leaf` has `s = p ? 1'bx : 1'b0` (side condition 0).
 /// `u1` reads the input `a`, the others a constant 0.
 fn three_instances(x: bool) -> Model {
     let mut leaf = B::new("leaf");
@@ -1175,20 +1174,20 @@ fn three_instances(x: bool) -> Model {
     top.output("y", y);
     let mut m = model(vec![top.0, leaf.0]);
     if x {
-        m.x_obligations.push(obligation(1, SigId(3)));
+        m.side_conditions.push(side(1, SigId(3)));
     }
     m
 }
 
 #[test]
-fn an_obligation_gets_one_bad_per_instance_and_only_the_reached_one_fires() {
+fn a_side_condition_gets_one_bad_per_instance_and_only_the_reached_one_fires() {
     let gold = three_instances(true);
     let imp = three_instances(false);
     let m = mk(&gold, &imp, &nospec());
-    let labels: Vec<&str> = m.obligations.iter().map(|o| o.label.as_str()).collect();
-    assert_eq!(labels, ["x:u0.s", "x:u1.s", "x:u2.s"]);
+    let labels: Vec<&str> = m.side_conditions.iter().map(|o| o.label.as_str()).collect();
+    assert_eq!(labels, ["side:u0.s", "side:u1.s", "side:u2.s"]);
     assert_eq!(
-        m.obligations
+        m.side_conditions
             .iter()
             .map(|o| o.instance.as_str())
             .collect::<Vec<_>>(),
@@ -1204,14 +1203,14 @@ fn an_obligation_gets_one_bad_per_instance_and_only_the_reached_one_fires() {
 }
 
 #[test]
-fn obligation_bads_come_last_and_change_nothing_else() {
+fn side_condition_bads_come_last_and_change_nothing_else() {
     let with = mk(&three_instances(true), &three_instances(false), &nospec());
     let without = {
         let mut g = three_instances(true);
-        g.x_obligations.clear();
+        g.side_conditions.clear();
         mk(&g, &three_instances(false), &nospec())
     };
-    assert!(without.obligations.is_empty());
+    assert!(without.side_conditions.is_empty());
     assert_eq!(without.model.bads().len(), without.outputs.len());
     // The bads of the outputs keep their places and the cover model is the same bytes.
     let names = |m: &Miter| {
@@ -1228,18 +1227,31 @@ fn obligation_bads_come_last_and_change_nothing_else() {
         v
     };
     assert_eq!(bytes(&with.cover), bytes(&without.cover));
-    // The implementation's obligations are dropped: they add no bad.
-    let mut imp = three_instances(false);
-    imp.x_obligations.push(obligation(1, SigId(3)));
-    let both = mk(&three_instances(true), &imp, &nospec());
-    assert_eq!(both.obligations.len(), 3);
-    assert_eq!(both.model.bads().len(), with.model.bads().len());
 }
 
 #[test]
-fn an_obligation_naming_a_signal_the_model_does_not_have_is_refused() {
+fn an_implementation_with_side_conditions_is_refused() {
+    // Nothing lowers the side conditions of impl, so a silent drop would be unsound.
+    let mut imp = three_instances(false);
+    imp.side_conditions.push(side(1, SigId(3)));
+    let d = refused(build(
+        &three_instances(true),
+        &imp,
+        &nospec(),
+        &Rules::exact(),
+    ));
+    assert_eq!(d.len(), 1, "{d:?}");
+    assert_eq!(d[0].0, "EQV0320");
+    assert!(
+        d[0].1.contains("implementation has side conditions"),
+        "{d:?}"
+    );
+}
+
+#[test]
+fn a_side_condition_naming_a_signal_the_model_does_not_have_is_refused() {
     let mut gold = three_instances(true);
-    gold.x_obligations[0].sig = SigId(99);
+    gold.side_conditions[0].sig = SigId(99);
     let d = refused(build(
         &gold,
         &three_instances(false),
@@ -1248,5 +1260,29 @@ fn an_obligation_naming_a_signal_the_model_does_not_have_is_refused() {
     ));
     assert_eq!(d.len(), 1, "{d:?}");
     assert_eq!(d[0].0, "EQV0320");
-    assert!(d[0].1.contains("two-state obligation 0"), "{d:?}");
+    assert!(d[0].1.contains("side condition 0"), "{d:?}");
+}
+
+/// A top with an input `a` and a side condition on it: a plain value 1 fires the bad, as an x
+/// does.
+fn plain_condition(with: bool) -> Model {
+    let mut b = B::new("top");
+    let a = b.input("a", 1);
+    named(&mut b.0, a, "a");
+    b.output("y", a);
+    let mut m = model(vec![b.0]);
+    if with {
+        m.side_conditions.push(side(0, a));
+    }
+    m
+}
+
+#[test]
+fn a_side_condition_fires_on_a_value_one() {
+    let m = mk(&plain_condition(true), &plain_condition(false), &nospec());
+    assert_eq!(m.side_conditions.len(), 1);
+    let k = m.side_conditions[0].bad;
+    let r = bads_at(&m.model, &[&[("a", true)], &[("a", false)]]);
+    assert!(r[0][k], "a signal that is 1 fires the side condition");
+    assert!(!r[1][k], "a signal that is 0 does not");
 }

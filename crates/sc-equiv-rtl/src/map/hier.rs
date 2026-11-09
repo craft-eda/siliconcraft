@@ -2689,7 +2689,7 @@ fn map_design_inner(
     let model = Model {
         modules: modules.into_iter().flatten().collect(),
         top: ModuleId(0),
-        x_obligations: Vec::new(),
+        side_conditions: Vec::new(),
     };
     Ok((
         model,

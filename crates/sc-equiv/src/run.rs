@@ -54,7 +54,7 @@ use sc_equiv_model::cells::{CellLib, from_liberty};
 use sc_equiv_model::facts::{FactKind, Facts};
 use sc_equiv_model::ir::{Level, Model};
 use sc_equiv_model::miter::{
-    BadKind, Miter, MiterSpec, ObligationBad, OutputBitRef, StartPair, build,
+    BadKind, Miter, MiterSpec, OutputBitRef, SideConditionBad, StartPair, build,
 };
 use sc_equiv_model::rules::Rules;
 use sc_equiv_model::seq::ClockSpec;
@@ -67,7 +67,6 @@ use sc_equiv_search::prune::{Reduced, zero_latches};
 use sc_equiv_search::regpair::{register_pairs, seeds_with};
 use sc_equiv_search::sim::{Candidate, SimScope, candidates_in};
 use sc_equiv_search::witness::witness;
-use sc_equiv_search::xprove::{self, mask_bads};
 use sc_equiv_search::xrate::x_rate;
 use sc_equiv_search::{SearchBudget, SearchStop};
 
@@ -75,7 +74,7 @@ use crate::budget::{Budget, Meter};
 use crate::cert::check;
 use crate::codes::{
     EQV0005, EQV0006, EQV0007, EQV0008, EQV0010, EQV0013, EQV0014, EQV0015, EQV0016, EQV0017,
-    EQV0018, EQV0020, EQV0021, EQV0022, EQV0023, EQV0024,
+    EQV0018, EQV0020, EQV0021, EQV0022, EQV0023, EQV0025,
 };
 use crate::cone;
 use crate::outputs::{Layout, write_file};
@@ -615,18 +614,14 @@ struct State {
     claims: ClaimStats,
     /// The facts the RTL mapping read off the gold source, for the search.
     facts: sc_equiv_model::facts::Facts,
-    /// For each obligation bad of the miter (`Miter::obligations`, same order): the first
-    /// replayed trace in which it holds. A refused obligation.
-    obligation_hits: Vec<Option<ObligationHit>>,
-    /// The work units the obligation stage used of `equiv.induct_work` (comb checks and unit
-    /// loops) and of `equiv.bmc_work` (traces); the main searches get the rest.
-    stage_induct: u64,
-    stage_bmc: u64,
+    /// For each side-condition bad of the miter (`Miter::side_conditions`, same order): the first
+    /// replayed trace in which it holds. A refused side condition.
+    side_hits: Vec<Option<SideHit>>,
 }
 
-/// A trace that shows an obligation bad: the x it forbids reaches the operand.
+/// A trace that shows a side-condition bad: the condition fires.
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct ObligationHit {
+struct SideHit {
     /// The first step of the trace in which the bad holds.
     step: usize,
     /// The file name of the trace, below `equiv/cex/`.
@@ -672,13 +667,7 @@ impl Ctx<'_> {
     /// limit for each call ([`BMC_CONFLICTS`] or the conflicts of the run's budget). Recorded
     /// as `budget-<phase>-work` and `budget-<phase>-conflicts`.
     fn bmc_budget(&self, st: &mut State, phase: &str) -> SearchBudget {
-        // The obligation stage's searches come out of the same pool.
-        let work = if phase == "bmc" {
-            self.p.budget.bmc_work.saturating_sub(st.stage_bmc)
-        } else {
-            self.p.budget.bmc_work
-        };
-        let mut b = self.search_budget(st, phase, work);
+        let mut b = self.search_budget(st, phase, self.p.budget.bmc_work);
         let limit = b.conflicts.unwrap_or(BMC_CONFLICTS);
         b.conflicts = Some(limit);
         st.counts.push((format!("budget-{phase}-conflicts"), limit));
@@ -1376,7 +1365,7 @@ fn execute(cx: &Ctx<'_>, st: &mut State) {
         return;
     };
     model_counts(st, &m);
-    st.obligation_hits = vec![None; m.obligations.len()];
+    st.side_hits = vec![None; m.side_conditions.len()];
     // No output bit: nothing to prove. The verdict is `Refused` with `EQV0012`.
     if m.outputs.is_empty() {
         return;
@@ -1394,7 +1383,7 @@ fn execute(cx: &Ctx<'_>, st: &mut State) {
     // The bits an accepted certificate covers, also short of a full proof.
     let mut proved_bits: Vec<bool> = vec![false; n];
     let mut different: Vec<bool> = vec![false; n];
-    // The bads an accepted certificate covers (`Proof::certified`), obligation bads included.
+    // The bads an accepted certificate covers (`Proof::certified`), side-condition bads included.
     let mut certified: Vec<u32> = Vec::new();
     let mut cover: Vec<CoverStatus> = vec![CoverStatus::Open; n];
     lap(cx, st, "write", t);
@@ -1432,11 +1421,11 @@ fn execute(cx: &Ctx<'_>, st: &mut State) {
             // The bads rIC3 refuted keep its trace; the bounded search looks at the others.
             let mut skip: Vec<u32> = lemmas.clone();
             skip.extend((0u32..).zip(&refuted).filter(|(_, r)| **r).map(|(k, _)| k));
-            // An obligation bad that a trace already shows needs no search of its own.
+            // A side-condition bad that a trace already shows needs no search of its own.
             skip.extend(
-                m.obligations
+                m.side_conditions
                     .iter()
-                    .zip(&st.obligation_hits)
+                    .zip(&st.side_hits)
                     .filter(|(_, h)| h.is_some())
                     .filter_map(|(o, _)| u32::try_from(o.bad).ok()),
             );
@@ -1449,8 +1438,7 @@ fn execute(cx: &Ctx<'_>, st: &mut State) {
         }
         cover = covered(cx, st, &m);
     }
-    settle_obligations(
-        cx,
+    settle_side_conditions(
         st,
         &gold,
         &m,
@@ -1571,7 +1559,7 @@ fn model_counts(st: &mut State, m: &Miter) {
         ("impl-register-bits", imp),
         ("ands", m.model.num_ands()),
         ("bads", m.model.bads().len()),
-        ("obligation-bads", m.obligations.len()),
+        ("side-condition-bads", m.side_conditions.len()),
         ("cover-targets", m.cover.bads().len()),
     ] {
         st.counts.push((name.to_owned(), n as u64));
@@ -1807,15 +1795,7 @@ fn prove(cx: &Ctx<'_>, st: &mut State, m: &Miter, paired_only: bool) -> Proof {
     lap(cx, st, "candidates", t);
     let t = cx.clock.ms();
     let n_cands = paired.len() + simulated.len();
-    // The obligation stage: it decides what it can of the obligation bads first, and the main
-    // induction gets the rest of the pool and a model in which those bads are constant 0.
-    let stage = obligation_stage(cx, st, m, &red, &paired);
-    let masked = (!stage.proved.is_empty()).then(|| mask_bads(&red.aig, &stage.proved));
-    let budget = cx.search_budget(
-        st,
-        "induct",
-        cx.p.budget.induct_work.saturating_sub(st.stage_induct),
-    );
+    let budget = cx.search_budget(st, "induct", cx.p.budget.induct_work);
     // The name and register pairs go to a fixed point on their own first, then their lemmas
     // with the simulation candidates (`induct_staged`). Both loops share the budget.
     let cover = CoverParams::new(Simulation {
@@ -1824,7 +1804,7 @@ fn prove(cx: &Ctx<'_>, st: &mut State, m: &Miter, paired_only: bool) -> Proof {
         seed: cx.p.seed,
     });
     let staged = induct_covered(
-        masked.as_ref().unwrap_or(&red.aig),
+        &red.aig,
         &red.rails,
         red.first,
         paired,
@@ -1875,16 +1855,11 @@ fn prove(cx: &Ctx<'_>, st: &mut State, m: &Miter, paired_only: bool) -> Proof {
         st.diags.push(d);
     }
     let bads = m.model.bads().len();
-    // The proofs of the stage and of the main loop; each lemma set is inductive by itself, so
-    // the union is (the checker decides it anyway).
-    let mut proves = if ind.stopped.is_some() {
+    let proves = if ind.stopped.is_some() {
         Vec::new()
     } else {
         ind.proves.clone()
     };
-    proves.extend(&stage.proved);
-    proves.sort_unstable();
-    proves.dedup();
     let none = Proof {
         full: false,
         certified: Vec::new(),
@@ -1899,9 +1874,9 @@ fn prove(cx: &Ctx<'_>, st: &mut State, m: &Miter, paired_only: bool) -> Proof {
     if !full && !cell_inputs_held(&m.outputs, &proves) {
         return none;
     }
-    // A partial certificate keeps every obligation bad: the two-state conversions of gold are
-    // exact only on the runs where none of them sees an x. One bad unproved, no output bit is.
-    if !full && !obligations_held(&m.obligations, &proves) {
+    // A partial certificate keeps every side-condition bad: a result of the miter holds only on
+    // the runs where no side condition fires. One bad unproved, no output bit is.
+    if !full && !side_conditions_held(&m.side_conditions, &proves) {
         return none;
     }
 
@@ -1909,12 +1884,6 @@ fn prove(cx: &Ctx<'_>, st: &mut State, m: &Miter, paired_only: bool) -> Proof {
     let t = cx.clock.ms();
     // The lemmas in model literals, after the facts the search assumed: each zero latch is 0.
     let mut lemmas = red.zero_lemmas();
-    let before = lemmas.len();
-    lemmas.extend(stage.lemmas.iter().filter_map(|c| red.lemma_back(*c)));
-    st.counts.push((
-        "witness-lemmas-stage".to_owned(),
-        (lemmas.len() - before) as u64,
-    ));
     lemmas.extend(ind.lemmas.iter().filter_map(|c| red.lemma_back(*c)));
     st.counts
         .push(("witness-lemmas".to_owned(), lemmas.len() as u64));
@@ -1999,88 +1968,6 @@ fn prove(cx: &Ctx<'_>, st: &mut State, m: &Miter, paired_only: bool) -> Proof {
     }
 }
 
-/// The obligation stage (`sc_equiv_search::xprove`) on the search AIG `red`: a combinational
-/// check and a loop per unit, then a bounded search for a trace of each bad left open. A trace
-/// that replays on `model.aig` is written as `cex/x<k>.witness` and `.vcd` and recorded as the
-/// hit of its obligations. Its budget is at most half of `equiv.induct_work` and of
-/// `equiv.bmc_work`; the main searches get the rest. Without obligations it does nothing.
-fn obligation_stage(
-    cx: &Ctx<'_>,
-    st: &mut State,
-    m: &Miter,
-    red: &Reduced,
-    seeds: &[Candidate],
-) -> xprove::Stage {
-    if m.obligations.is_empty() {
-        return xprove::Stage::default();
-    }
-    let t = cx.clock.ms();
-    let bads: Vec<u32> = m
-        .obligations
-        .iter()
-        .filter_map(|o| u32::try_from(o.bad).ok())
-        .collect();
-    let params = xprove::StageParams {
-        induct_work: cx.p.budget.induct_work / 2,
-        bmc_work: cx.p.budget.bmc_work / 2,
-        step_conflicts: cx.p.budget.conflicts.unwrap_or(STEP_CONFLICTS),
-        bmc_conflicts: cx.p.budget.conflicts.unwrap_or(BMC_CONFLICTS),
-        backstop: cx.remaining(),
-        check: cx.step_check(),
-        sim: Simulation {
-            rounds: cx.p.sim_rounds,
-            steps: SIM_STEPS,
-            seed: cx.p.seed,
-        },
-        scope: cx.p.sim_scope,
-        depth: cx.p.bmc_depth,
-        threads: cx.p.budget.jobs.get(),
-    };
-    let stage = xprove::prove_obligations(&red.aig, &red.rails, red.first, &bads, seeds, &params);
-    st.stage_induct = stage.stats.work_comb + stage.stats.work_induct;
-    st.stage_bmc = stage.stats.work_bmc;
-    let bytes = std::fs::read(cx.layout.model()).unwrap_or_default();
-    for r in &stage.refuted {
-        let Some(k) = bads.iter().position(|b| *b == r.bad) else {
-            continue;
-        };
-        let trace = red.trace_back(&r.trace_in(&red.aig));
-        let path = cx.layout.cex_x(k);
-        let Some(text) = confirmed(cx, st, &bytes, &trace, Claim::Bad(r.bad), &path) else {
-            continue;
-        };
-        note_obligation_hits(st, m, &bytes, &text, &path);
-        write_waveform(
-            st,
-            &m.model,
-            &m.names,
-            &trace,
-            r.bad,
-            &cx.layout.cex_x_vcd(k),
-        );
-    }
-    let s = stage.stats;
-    for (name, n) in [
-        ("xprove-obligations", s.obligations),
-        ("xprove-comb-proved", s.comb_proved),
-        ("xprove-units", s.units),
-        ("xprove-largest-unit", s.largest_unit),
-        ("xprove-unit-proved", s.unit_proved),
-        ("xprove-refuted", s.refuted),
-        ("xprove-open", s.open),
-        ("xprove-lemmas", s.lemmas),
-        ("xprove-rounds", s.rounds),
-        ("xprove-ctis", s.ctis),
-        ("work-xprove-comb", s.work_comb),
-        ("work-xprove-induct", s.work_induct),
-        ("work-xprove-bmc", s.work_bmc),
-    ] {
-        st.counts.push((name.to_owned(), n));
-    }
-    lap(cx, st, "xprove", t);
-    stage
-}
-
 /// Whether every cell input bad (kind [`BadKind::CellInput`], never the label: an escaped
 /// identifier can be named `inst:b`) of `outputs` is in `proves` (increasing). The shared
 /// outputs of the library cells are sound only while the cells read the same values on both
@@ -2093,10 +1980,10 @@ fn cell_inputs_held(outputs: &[OutputBitRef], proves: &[u32]) -> bool {
         .all(|(k, _)| u32::try_from(k).is_ok_and(|k| proves.binary_search(&k).is_ok()))
 }
 
-/// Whether every obligation bad of `obligations` (by position in `model.aig`, never by label)
-/// is in `proves` (increasing).
-fn obligations_held(obligations: &[ObligationBad], proves: &[u32]) -> bool {
-    obligations
+/// Whether every side-condition bad of `side_conditions` (by position in `model.aig`, never by
+/// label) is in `proves` (increasing).
+fn side_conditions_held(side_conditions: &[SideConditionBad], proves: &[u32]) -> bool {
+    side_conditions
         .iter()
         .all(|o| u32::try_from(o.bad).is_ok_and(|b| proves.binary_search(&b).is_ok()))
 }
@@ -2312,7 +2199,7 @@ fn ric3_witness(
     };
     let bytes = std::fs::read(cx.layout.model()).unwrap_or_default();
     let gold_budget = cx.bmc_budget(st, "ric3-confirm");
-    let mut n_obligations = 0u64;
+    let mut n_side = 0u64;
     for k in claimed {
         let Ok(target) = u32::try_from(k) else {
             continue;
@@ -2339,9 +2226,9 @@ fn ric3_witness(
             continue;
         };
         if k >= m.outputs.len() {
-            // An obligation bad: the trace is a refusal (`report_obligations`), no difference.
-            if !note_obligation_hits(st, m, &bytes, &text, &cx.layout.cex(target)) {
-                n_obligations += 1;
+            // A side-condition bad: the trace is a refusal (`report_side_conditions`), no difference.
+            if !note_side_hits(st, m, &bytes, &text, &cx.layout.cex(target)) {
+                n_side += 1;
                 write_waveform(
                     st,
                     &m.model,
@@ -2353,7 +2240,7 @@ fn ric3_witness(
             }
             continue;
         }
-        if note_obligation_hits(st, m, &bytes, &text, &cx.layout.cex(target))
+        if note_side_hits(st, m, &bytes, &text, &cx.layout.cex(target))
             && claim_refuted(cx, st, m, unpaired, &trace, target, &gold_budget)
         {
             out.different[k] = true;
@@ -2370,8 +2257,7 @@ fn ric3_witness(
     let n_confirmed = out.different.iter().filter(|d| **d).count();
     st.counts
         .push(("ric3-confirmed".to_owned(), n_confirmed as u64));
-    st.counts
-        .push(("ric3-obligations".to_owned(), n_obligations));
+    st.counts.push(("ric3-side-conditions".to_owned(), n_side));
 }
 
 /// Step 5: bounded search for the bads not in `skip` (sorted: the bads the lemmas prove and
@@ -2425,9 +2311,9 @@ fn counterexamples(
                 continue;
             };
             if target as usize >= m.outputs.len() {
-                // An obligation bad: the trace is a refusal (`report_obligations`), no
-                // difference.
-                if !note_obligation_hits(st, m, &bytes, &text, &cx.layout.cex(target)) {
+                // A side-condition bad: the trace is a refusal (`report_side_conditions`),
+                // no difference.
+                if !note_side_hits(st, m, &bytes, &text, &cx.layout.cex(target)) {
                     write_waveform(
                         st,
                         &m.model,
@@ -2439,7 +2325,7 @@ fn counterexamples(
                 }
                 continue;
             }
-            if note_obligation_hits(st, m, &bytes, &text, &cx.layout.cex(target))
+            if note_side_hits(st, m, &bytes, &text, &cx.layout.cex(target))
                 && claim_refuted(cx, st, m, unpaired, &trace, target, &budget)
             {
                 found[target as usize] = true;
@@ -2461,18 +2347,18 @@ fn counterexamples(
     found
 }
 
-/// Reads the replay of a confirmed trace for the obligation bads: records, for each obligation
-/// bad that holds in some step of `text` and has no trace yet, the first such step and the
-/// trace file `path` (`ObligationHit`). `true` when no obligation bad holds in any
-/// step of the trace (also without obligations). A trace ends at the failing step of its bad,
-/// so "any step of the trace" is "up to and including the failing step". A replay that fails
-/// is an internal error (`EQV0007`) and reads as a hit, so no difference rests on it.
-fn note_obligation_hits(st: &mut State, m: &Miter, model: &[u8], text: &str, path: &Path) -> bool {
-    if m.obligations.is_empty() {
+/// Reads the replay of a confirmed trace for the side-condition bads: records, for each
+/// side-condition bad that holds in some step of `text` and has no trace yet, the first such
+/// step and the trace file `path` (`SideHit`). `true` when no side-condition bad holds in any
+/// step of the trace (also without side conditions). A trace ends at the failing step of its
+/// bad, so "any step of the trace" is "up to and including the failing step". A replay that
+/// fails is an internal error (`EQV0007`) and reads as a hit, so no difference rests on it.
+fn note_side_hits(st: &mut State, m: &Miter, model: &[u8], text: &str, path: &Path) -> bool {
+    if m.side_conditions.is_empty() {
         return true;
     }
     let bads: Vec<u32> = m
-        .obligations
+        .side_conditions
         .iter()
         .map(|o| u32::try_from(o.bad).unwrap_or(u32::MAX))
         .collect();
@@ -2480,11 +2366,11 @@ fn note_obligation_hits(st: &mut State, m: &Miter, model: &[u8], text: &str, pat
         Ok(hits) => {
             let file = file_name(path);
             let mut clean = true;
-            for (slot, hit) in st.obligation_hits.iter_mut().zip(hits) {
+            for (slot, hit) in st.side_hits.iter_mut().zip(hits) {
                 if let Some(step) = hit {
                     clean = false;
                     if slot.is_none() {
-                        *slot = Some(ObligationHit {
+                        *slot = Some(SideHit {
                             step,
                             trace: file.clone(),
                         });
@@ -2498,7 +2384,7 @@ fn note_obligation_hits(st: &mut State, m: &Miter, model: &[u8], text: &str, pat
             st.diags.push(Diagnostic::new(
                 EQV0007,
                 format!(
-                    "the obligation bads of the trace for {} could not be replayed: {e}",
+                    "the side-condition bads of the trace for {} could not be replayed: {e}",
                     file_name(path)
                 ),
             ));
@@ -2507,14 +2393,12 @@ fn note_obligation_hits(st: &mut State, m: &Miter, model: &[u8], text: &str, pat
     }
 }
 
-/// Rule "obligations": an output bit counts as proved only when every obligation bad is covered
-/// too (`prove` already builds no partial certificate otherwise; this keeps the bookkeeping
-/// closed whatever the stages above did). Then the obligations are reported
-/// ([`report_obligations`]). A cover target proved unreachable on the model does not carry over
-/// to the run where the obligations fail, so with an obligation not covered it reads open.
-#[allow(clippy::too_many_arguments, reason = "the state of one run")]
-fn settle_obligations(
-    cx: &Ctx<'_>,
+/// Rule "side conditions": an output bit counts as proved only when every side-condition bad is
+/// covered too (`prove` already builds no partial certificate otherwise; this keeps the
+/// bookkeeping closed whatever the stages above did). Then the side conditions are reported
+/// ([`report_side_conditions`]). A cover target proved unreachable on the model does not carry
+/// over to the run where a side condition fires, so with one not covered it reads open.
+fn settle_side_conditions(
     st: &mut State,
     gold: &Model,
     m: &Miter,
@@ -2523,7 +2407,7 @@ fn settle_obligations(
     proved_bits: &mut [bool],
     cover: &mut [CoverStatus],
 ) {
-    let covered = proved || obligations_held(&m.obligations, certified);
+    let covered = proved || side_conditions_held(&m.side_conditions, certified);
     if !covered {
         for b in proved_bits.iter_mut() {
             *b = false;
@@ -2534,80 +2418,60 @@ fn settle_obligations(
             }
         }
     }
-    report_obligations(cx, st, gold, m, covered);
+    report_side_conditions(st, gold, m, covered);
 }
 
-/// The end of the obligation rules: each obligation bad that no accepted certificate covers
-/// (`covered` says all are) and that a replayed trace shows is a refusal with the code of its
-/// construct that recorded it, the message with the site, the structural path of
-/// the x, the instance, the step and the trace file; each one neither covered nor shown is
-/// `EQV0024`. Both in the order of the obligations, so the output does not depend on the
-/// threads.
-fn report_obligations(cx: &Ctx<'_>, st: &mut State, gold: &Model, m: &Miter, covered: bool) {
-    if m.obligations.is_empty() {
+/// The end of the side-condition rules: each side-condition bad that no accepted certificate
+/// covers (`covered` says all are) and that a replayed trace shows is a refusal with the code
+/// and message of the construct that recorded it, the instance, the step and the trace file;
+/// each one neither covered nor shown is `EQV0025`. Both in the order of the side conditions,
+/// so the output does not depend on the threads.
+fn report_side_conditions(st: &mut State, gold: &Model, m: &Miter, covered: bool) {
+    if m.side_conditions.is_empty() {
         return;
     }
     if covered {
         // A certificate of the full model and a replayed trace of one of its bads cannot both
         // be right: the checker or the lowering is broken.
-        if st.obligation_hits.iter().any(Option::is_some) {
+        if st.side_hits.iter().any(Option::is_some) {
             st.internal_errors += 1;
             st.diags.push(Diagnostic::new(
                 EQV0006,
-                "an accepted certificate covers an obligation bad that a replayed trace shows",
+                "an accepted certificate covers a side-condition bad that a replayed trace shows",
             ));
         }
         return;
     }
-    // The structural reach explains the first `EXPLAINED` of them; it is computed once, and
-    // only when an obligation is reported.
-    let reach = sc_equiv_model::xreach::reach(gold, cx.p.budget.jobs.get());
-    let mut explained = 0usize;
-    for (k, ob) in m.obligations.iter().enumerate() {
-        let Some(x) = gold.x_obligations.get(ob.obligation) else {
+    for (k, sc) in m.side_conditions.iter().enumerate() {
+        let Some(c) = gold.side_conditions.get(sc.side_condition) else {
             st.internal_errors += 1;
             st.diags.push(Diagnostic::new(
                 EQV0006,
                 format!(
-                    "the obligation bad `{}` names no obligation of gold",
-                    ob.label
+                    "the side-condition bad `{}` names no side condition of gold",
+                    sc.label
                 ),
             ));
             continue;
         };
-        let mut base = x.refusal.clone();
-        let mut path = None;
-        if explained < sc_equiv_model::xreach::EXPLAINED {
-            explained += 1;
-            path = sc_equiv_model::xreach::refusals(
-                gold,
-                &reach,
-                std::iter::once((x.module, x.sig, x.refusal.clone(), x.at.as_str())),
-            )
-            .into_iter()
-            .next();
-        }
-        match path {
-            Some(d) => base = d,
-            None => base.message.push_str(&x.at),
-        }
-        let place = if ob.instance.is_empty() {
+        let mut base = c.refusal.clone();
+        let place = if sc.instance.is_empty() {
             "the top module".to_owned()
         } else {
-            format!("instance `{}`", ob.instance.trim_end_matches('/'))
+            format!("instance `{}`", sc.instance.trim_end_matches('/'))
         };
-        if let Some(hit) = st.obligation_hits.get(k).and_then(Clone::clone) {
+        if let Some(hit) = st.side_hits.get(k).and_then(Clone::clone) {
             base.message = format!(
-                "{}; the value is x in {place} in step {} of the trace cex/{} ({})",
-                base.message, hit.step, hit.trace, ob.label
+                "{}; the side condition fires in {place} in step {} of the trace cex/{} ({})",
+                base.message, hit.step, hit.trace, sc.label
             );
             refuse(st, vec![base]);
         } else {
             let message = format!(
                 "no certificate covers `{}` and no trace shows it: {}",
-                ob.label, base.message
+                sc.label, base.message
             );
-            st.diags.push(Diagnostic::new(EQV0024, message));
+            st.diags.push(Diagnostic::new(EQV0025, message));
         }
     }
 }
@@ -2814,7 +2678,7 @@ fn gold_start_query(m: &Miter, m0: &Miter, trace: &Trace, target: u32) -> Option
     let gold_frees: std::collections::BTreeSet<u32> =
         m0.gold_frees.iter().map(|l| l.var()).collect();
     let mut all_equal = Lit::TRUE;
-    // Some obligation bad holds in some step of the trace under this gold start.
+    // Some side-condition bad holds in some step of the trace under this gold start.
     let mut fired = Lit::FALSE;
     for step in &trace.steps {
         let mut map = vec![Lit::FALSE; n];
@@ -2840,7 +2704,7 @@ fn gold_start_query(m: &Miter, m0: &Miter, trace: &Trace, target: u32) -> Option
         let (_, bad) = m0.model.bads().get(target as usize)?;
         let bad = get(&map, *bad);
         all_equal = b.and(all_equal, !bad);
-        for o in &m0.obligations {
+        for o in &m0.side_conditions {
             let (_, ob) = m0.model.bads().get(o.bad)?;
             let ob = get(&map, *ob);
             let none = b.and(!fired, !ob);
@@ -2854,8 +2718,8 @@ fn gold_start_query(m: &Miter, m0: &Miter, trace: &Trace, target: u32) -> Option
             .collect();
     }
     // Rule "paired start": some gold start keeps the bit equal in every step, or makes some
-    // obligation bad hold in some step (then the model and the two-valued reading of its
-    // conversions differ, and the trace says nothing about the claim).
+    // side-condition bad hold in some step (then the side condition fails, and the trace says
+    // nothing about the claim).
     let reaches = b.and(!all_equal, !fired);
     b.bad("equal", !reaches);
     b.finish().ok()
@@ -3060,7 +2924,7 @@ mod tests {
         // A port named `inst:b` is an output; a port whose bits end in `.en` is no enable.
         let outs = [
             out("inst:b", "inst:b"),
-            out("x:a", "x:a"),
+            out("side:a", "side:a"),
             out("q", "q.en"),
             out("q", "q"),
         ];
@@ -3069,44 +2933,44 @@ mod tests {
         owned_together(&outs, &mut p);
         assert_eq!(p, vec![true, true, true, false]);
         // The last enable of the outputs has no partner; it is never paired with the bad after
-        // them (an obligation bad is no output).
+        // them (a side-condition bad is no output).
         let outs = [out("y", "y"), of_kind(BadKind::TristateEnable, "q", "q.en")];
         let mut p = vec![true, true];
         owned_together(&outs, &mut p);
         assert_eq!(p, vec![true, true]);
     }
 
-    fn obligation(bad: usize, label: &str) -> sc_equiv_model::miter::ObligationBad {
-        sc_equiv_model::miter::ObligationBad {
+    fn side(bad: usize, label: &str) -> sc_equiv_model::miter::SideConditionBad {
+        sc_equiv_model::miter::SideConditionBad {
             bad,
-            obligation: 0,
+            side_condition: 0,
             instance: String::new(),
             label: label.to_owned(),
         }
     }
 
     #[test]
-    fn obligation_bads_are_found_by_position_not_by_label() {
-        use super::obligations_held;
-        // The obligation is bad 3, whatever its label looks like; a port named `x:a` (bad 1)
+    fn side_condition_bads_are_found_by_position_not_by_label() {
+        use super::side_conditions_held;
+        // The side condition is bad 3, whatever its label looks like; a port named `side:a` (bad 1)
         // does not count as one.
-        let obl = [obligation(3, "y[0]")];
-        assert!(obligations_held(&obl, &[0, 1, 3]));
-        assert!(!obligations_held(&obl, &[0, 1, 2]));
-        assert!(!obligations_held(&obl, &[]));
-        assert!(obligations_held(&[], &[]));
-        let outs = [out("x:a", "x:a"), out("y", "y")];
+        let obl = [side(3, "y[0]")];
+        assert!(side_conditions_held(&obl, &[0, 1, 3]));
+        assert!(!side_conditions_held(&obl, &[0, 1, 2]));
+        assert!(!side_conditions_held(&obl, &[]));
+        assert!(side_conditions_held(&[], &[]));
+        let outs = [out("side:a", "side:a"), out("y", "y")];
         assert!(
             cell_inputs_held(&outs, &[]),
-            "an output named x:a is no obligation"
+            "an output named side:a is no side condition"
         );
-        let two = [obligation(2, "x:a"), obligation(4, "inst:u.A[0]")];
-        assert!(obligations_held(&two, &[2, 4]));
-        assert!(!obligations_held(&two, &[2, 3]));
+        let two = [side(2, "side:a"), side(4, "inst:u.A[0]")];
+        assert!(side_conditions_held(&two, &[2, 4]));
+        assert!(!side_conditions_held(&two, &[2, 3]));
     }
 
     /// A hand-made miter without pairs: bad 0 is the input `in` (an output bit that differs
-    /// whenever `in` is 1, whatever the gold start), bad 1 (an obligation, if `with`) is the
+    /// whenever `in` is 1, whatever the gold start), bad 1 (a side condition, if `with`) is the
     /// free gold start `g`. The impl latch `i` has a free start.
     fn start_miter(with: bool) -> sc_equiv_model::miter::Miter {
         use sc_equiv_aig::names::{NameTable, RailMap};
@@ -3120,7 +2984,7 @@ mod tests {
         b.set_next(i, il);
         b.bad("size", input);
         if with {
-            b.bad("x:g", gl);
+            b.bad("side:g", gl);
         }
         let model = b.finish().unwrap();
         let cover = model.clone();
@@ -3132,8 +2996,8 @@ mod tests {
             cover,
             first: None,
             outputs: vec![out("size", "size")],
-            obligations: if with {
-                vec![obligation(1, "x:g")]
+            side_conditions: if with {
+                vec![side(1, "side:g")]
             } else {
                 vec![]
             },
@@ -3166,11 +3030,100 @@ mod tests {
     }
 
     #[test]
-    fn the_gold_start_check_also_accepts_a_start_that_fires_an_obligation() {
-        // Every gold start differs on the output bit, but the start g = 1 fires the obligation:
+    fn the_gold_start_check_also_accepts_a_start_that_fires_a_side_condition() {
+        // Every gold start differs on the output bit, but the start g = 1 fires the side condition:
         // the trace says nothing about the claim, so the query is satisfiable (EQV0016, the bit
-        // stays undecided). Without the obligation no gold start matches (a difference).
+        // stays undecided). Without the side condition no gold start matches (a difference).
         assert!(start_query_satisfiable(&start_miter(true)));
         assert!(!start_query_satisfiable(&start_miter(false)));
+    }
+
+    fn settle_gold() -> sc_equiv_model::ir::Model {
+        sc_equiv_model::ir::Model {
+            modules: vec![],
+            top: sc_equiv_model::ir::ModuleId(0),
+            side_conditions: vec![sc_equiv_model::ir::SideCondition {
+                module: sc_equiv_model::ir::ModuleId(0),
+                sig: sc_equiv_model::ir::SigId(0),
+                refusal: sc_api::diag::Diagnostic::new(sc_equiv_model::codes::EQV0320, "the loop"),
+            }],
+        }
+    }
+
+    #[test]
+    fn an_uncovered_side_condition_clears_the_proof_and_is_undecided() {
+        let m = start_miter(true);
+        let mut st = super::State::default();
+        st.side_hits = vec![None];
+        let mut bits = vec![true];
+        let mut cover = vec![super::CoverStatus::Unreachable];
+        super::settle_side_conditions(
+            &mut st,
+            &settle_gold(),
+            &m,
+            false,
+            &[0],
+            &mut bits,
+            &mut cover,
+        );
+        assert_eq!(bits, [false]);
+        assert_eq!(cover, [super::CoverStatus::Open]);
+        assert_eq!(st.diags.len(), 1);
+        assert_eq!(st.diags[0].code().as_str(), "EQV0025");
+        assert!(st.diags[0].message.contains("`side:g`"), "{:?}", st.diags);
+        assert!(st.diags[0].message.contains("the loop"), "{:?}", st.diags);
+        assert_eq!(st.refusals, 0);
+    }
+
+    #[test]
+    fn a_shown_side_condition_is_a_refusal_with_the_trace() {
+        let m = start_miter(true);
+        let mut st = super::State::default();
+        st.side_hits = vec![Some(super::SideHit {
+            step: 3,
+            trace: "b1.witness".to_owned(),
+        })];
+        let mut bits = vec![true];
+        let mut cover = vec![super::CoverStatus::Open];
+        super::settle_side_conditions(
+            &mut st,
+            &settle_gold(),
+            &m,
+            false,
+            &[],
+            &mut bits,
+            &mut cover,
+        );
+        assert_eq!(bits, [false]);
+        assert_eq!(st.refusals, 1);
+        assert_eq!(st.diags.len(), 1);
+        assert_eq!(st.diags[0].code().as_str(), "EQV0320");
+        let msg = &st.diags[0].message;
+        assert!(msg.contains("step 3 of the trace cex/b1.witness"), "{msg}");
+        assert!(msg.contains("the top module"), "{msg}");
+    }
+
+    #[test]
+    fn a_certificate_and_a_trace_on_one_side_condition_is_an_internal_error() {
+        let m = start_miter(true);
+        let mut st = super::State::default();
+        st.side_hits = vec![Some(super::SideHit {
+            step: 0,
+            trace: "b1.witness".to_owned(),
+        })];
+        let mut bits = vec![true];
+        let mut cover = vec![super::CoverStatus::Open];
+        super::settle_side_conditions(
+            &mut st,
+            &settle_gold(),
+            &m,
+            true,
+            &[0, 1],
+            &mut bits,
+            &mut cover,
+        );
+        assert_eq!(bits, [true]);
+        assert_eq!(st.internal_errors, 1);
+        assert_eq!(st.diags[0].code().as_str(), "EQV0006");
     }
 }

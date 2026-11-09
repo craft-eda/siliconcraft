@@ -16,5 +16,4 @@ Layer 3, see `xtask/layers.toml`. The untrusted search: engines, candidate lemma
 
 - `nix develop -c cargo nextest run -p sc-equiv-search`
 - `rtl` turns a fact of the RTL mapping into its implicates of at most three literals (`template`, once per module fact) and puts them on the literals of an instance (`instantiate`); `seeds_with` adds them to the paired loop. They are candidates like any other.
-- `xprove` is the obligation stage (comb check, units, per-unit houdini loop, traces); its tests are `src/xprove_tests.rs`, and the run end to end is `tests/it/xprove.rs` of `sc-equiv`.
 - Design pages: `design/equivalence-check/index.md`.

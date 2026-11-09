@@ -569,27 +569,26 @@ pub struct Module {
     pub insts: Vec<Inst>,
 }
 
-/// A two-state obligation of the mapping: signal `sig` of module `module` has x rail 0 in every
-/// reachable step, in every instance of the module. A mapper makes one where a conversion to a
-/// two-state value (`Op::TwoState`) reads an operand its local rule cannot show free of x and
-/// the structural reach ([`crate::xreach`]) cannot clear. The conversion is exact only on the
-/// runs that satisfy it, so the miter ([`crate::miter::build`]) lowers each obligation to one
-/// bad per instance, and a tool that has no search refuses it ([`Model::refuse_open`]).
+/// A side condition of the mapping: signal `sig` of module `module` stays 0 in every reachable
+/// step, in every instance of the module. A bit that may be 1 or x counts as 1. A result of the
+/// miter ([`crate::miter::build`]) holds only on the runs that satisfy it, so the miter lowers
+/// each condition to one bad per instance. The run reads such a bad apart from an output bad:
+/// a difference counts only if no side-condition bad fired up to that step, a trace on a
+/// side-condition bad is a refusal with the trace attached, and a partial certificate keeps
+/// every side-condition bad.
 #[derive(Clone, Debug, PartialEq)]
-pub struct XObligation {
+pub struct SideCondition {
     /// The module.
     pub module: ModuleId,
-    /// The signal that must be free of x (the operand of the conversion, never its output).
+    /// The signal that must stay 0.
     pub sig: SigId,
-    /// The refusal for a tool that cannot prove it, with the code and message of the construct.
+    /// The refusal the run reports when a trace shows the condition fired, with the code and
+    /// the message of the construct that made it.
     pub refusal: sc_api::diag::Diagnostic,
-    /// The place in the source, such as ` at file.sv:12:3`, that [`Model::refuse_open`] appends
-    /// to the message after the explained path; empty when the mapper has none.
-    pub at: String,
 }
 
 // The diagnostic holds text, numbers and JSON without NaN, so equality is reflexive.
-impl Eq for XObligation {}
+impl Eq for SideCondition {}
 
 /// A model: modules with their hierarchy, and the top module.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -598,41 +597,13 @@ pub struct Model {
     pub modules: Vec<Module>,
     /// The top module.
     pub top: ModuleId,
-    /// The two-state obligations the structural reach did not clear, in the order the mapper
-    /// made them. The miter lowers them of the gold model; none is dropped by a caller, because
-    /// they are part of the model.
-    pub x_obligations: Vec<XObligation>,
+    /// The side conditions of the model, in the order the mapper made them. The miter lowers
+    /// the ones of the gold model; none is dropped by a caller, because they are part of the
+    /// model.
+    pub side_conditions: Vec<SideCondition>,
 }
 
 impl Model {
-    /// The refusals of the obligations ([`Model::x_obligations`]) for a tool that has no search
-    /// to prove them: each obligation that an x source of the model reaches
-    /// ([`crate::xreach::reach`]) gives its recorded diagnostic, with the source and one path
-    /// in the message, the first [`crate::xreach::EXPLAINED`] of them. `threads` is the
-    /// parallelism of the reach; the result does not depend on it.
-    ///
-    /// # Errors
-    ///
-    /// The refusals, in the order of the obligations.
-    pub fn refuse_open(&self, threads: usize) -> Result<(), Vec<sc_api::diag::Diagnostic>> {
-        if self.x_obligations.is_empty() {
-            return Ok(());
-        }
-        let reach = crate::xreach::reach(self, threads);
-        let refused = crate::xreach::refusals(
-            self,
-            &reach,
-            self.x_obligations
-                .iter()
-                .map(|o| (o.module, o.sig, o.refusal.clone(), o.at.as_str())),
-        );
-        if refused.is_empty() {
-            Ok(())
-        } else {
-            Err(refused)
-        }
-    }
-
     /// Whether any module has a z source, see [`Module::has_z_source`]. The bit-blasters use it
     /// as the safe default for the inputs of a module (see `blast::comb`): a z can travel
     /// through ports, registers and instances.

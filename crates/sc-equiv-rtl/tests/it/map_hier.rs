@@ -69,10 +69,7 @@ fn ok(name: &str) -> Model {
 }
 
 fn err(name: &str) -> Vec<Diagnostic> {
-    // A tool without a search refuses the obligations the model carries.
-    map(name)
-        .and_then(|m| m.refuse_open(1).map(|()| m))
-        .expect_err(name)
+    map(name).expect_err(name)
 }
 
 fn top(m: &Model) -> &Module {
@@ -280,7 +277,6 @@ fn a_conversion_in_the_callee_of_an_instance_output_is_the_identity() {
     // The conversion keeps the x: no `TwoState`, no obligation.
     let m = ok("hier_undef");
     assert!(!has_two_state(&m, "hier_undef_leaf"));
-    assert!(m.x_obligations.is_empty());
 }
 
 fn has_two_state(m: &Model, module: &str) -> bool {
@@ -297,28 +293,22 @@ fn has_two_state(m: &Model, module: &str) -> bool {
 fn a_count_of_a_register_through_an_instance_converts_to_two_state_without_a_node() {
     let m = ok("hier_xr_ok");
     assert!(!has_two_state(&m, "hier_xr_ok"));
-    assert!(m.x_obligations.is_empty());
 }
 
 #[test]
 fn an_x_source_on_the_enable_of_a_register_no_longer_refuses_the_conversion() {
     let m = ok("hier_xr_en");
-    assert!(m.x_obligations.is_empty());
-    assert!(m.refuse_open(1).is_ok());
 }
 
 #[test]
 fn an_x_source_inside_the_instance_no_longer_refuses_the_conversion() {
     let m = ok("hier_xr_div");
-    assert!(m.x_obligations.is_empty());
-    assert!(m.refuse_open(1).is_ok());
     assert!(!has_two_state(&m, "hier_xr_div"));
 }
 
 #[test]
 fn a_body_with_one_instance_reached_by_an_x_source_maps() {
     let m = ok("hier_defmix_x");
-    assert!(m.x_obligations.is_empty());
 }
 
 #[test]
@@ -381,7 +371,6 @@ fn sig_id(_t: &Module, i: usize) -> sc_equiv_model::ir::SigId {
 #[test]
 fn an_undriven_bit_of_a_four_state_variable_converts_without_a_refusal() {
     let m = ok("hier_gap");
-    assert!(m.x_obligations.is_empty());
 }
 
 #[test]
@@ -415,7 +404,6 @@ fn a_body_whose_instances_are_all_free_of_x_converts_without_a_node() {
 #[test]
 fn an_unconnected_input_converts_without_a_refusal() {
     let m = ok("hier_unconn");
-    assert!(m.x_obligations.is_empty());
 }
 
 #[test]
@@ -502,7 +490,6 @@ fn generate_nesting_is_capped_and_fits_a_small_stack() {
 #[test]
 fn an_undriven_bit_between_two_parts_converts_without_a_refusal() {
     let m = ok("hier_gap_mid");
-    assert!(m.x_obligations.is_empty());
 }
 
 #[test]

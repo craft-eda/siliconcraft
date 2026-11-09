@@ -35,7 +35,7 @@ pub mod tristate;
 ///
 /// The diagnostics of the first body that cannot be mapped (`EQV0101`, `EQV0111`, `EQV0112`,
 /// `EQV0113`, `EQV0141` and the codes of the expression rules). A conversion to a two-state type
-/// passes the x on, so the mapping makes no x obligation (`Model::x_obligations` is empty).
+/// passes the x on, so the mapping makes no side condition (`Model::side_conditions` is empty).
 #[allow(
     clippy::trivially_copy_pass_by_ref,
     reason = "the signature of the entry is fixed"
