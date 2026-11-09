@@ -33,6 +33,8 @@ pub enum Target {
     RtlExchange,
     /// The checkpoint reader.
     Checkpoint,
+    /// The tile decoders.
+    Tiles,
     /// Differential fuzzing of synthesis against the sign-off checker (`--seed`, `--flow`;
     /// needs `nix develop .#ref`).
     SynthDiff,
@@ -41,7 +43,7 @@ pub enum Target {
 impl Target {
     /// Every cargo-fuzz target (`synth-diff` is not one).
     #[cfg(test)]
-    const ALL: [Target; 13] = [
+    const ALL: [Target; 14] = [
         Target::Liberty,
         Target::BusExpansion,
         Target::Lef,
@@ -55,6 +57,7 @@ impl Target {
         Target::Aiger,
         Target::RtlExchange,
         Target::Checkpoint,
+        Target::Tiles,
     ];
 
     fn name(self) -> &'static str {
@@ -72,6 +75,7 @@ impl Target {
             Target::Aiger => "aiger",
             Target::RtlExchange => "rtl_exchange",
             Target::Checkpoint => "checkpoint",
+            Target::Tiles => "tiles",
             Target::SynthDiff => "synth-diff",
         }
     }

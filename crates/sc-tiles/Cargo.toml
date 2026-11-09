@@ -1,0 +1,52 @@
+[package]
+autotests = false
+name = "sc-tiles"
+version = "0.0.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+default = ["build", "serve"]
+# The builder: design projection, bucketing, pyramid. Needs the database.
+build = ["dep:blake3", "dep:rayon", "dep:sc-core", "dep:sc-db", "dep:sc-kernel"]
+# The replies of the tile routes (hyper types).
+serve = ["dep:http-body-util", "dep:hyper"]
+# The route bench client (`tile-route`); without `build` it needs only the format code.
+client = []
+
+[dependencies]
+blake3 = { version = "1.8.7", optional = true }
+http-body-util = { version = "0.1", optional = true }
+hyper = { version = "1", default-features = false, features = ["http1", "server"], optional = true }
+rayon = { version = "1.12.0", optional = true }
+sc-api = { path = "../sc-api" }
+sc-core = { path = "../sc-core", optional = true }
+sc-db = { path = "../sc-db", optional = true }
+sc-kernel = { path = "../sc-kernel", optional = true }
+sc-mmap = { path = "../sc-mmap" }
+thiserror = "2.0.21"
+zstd = { version = "0.13.3", default-features = false }
+
+[dev-dependencies]
+png = "0.18.1"
+proptest = "1.12.0"
+rayon = "1.12.0"
+sc-core = { path = "../sc-core" }
+sc-db = { path = "../sc-db" }
+tempfile = "3.27.0"
+# `zdict_builder` trains the dictionaries of the variants experiment.
+zstd = { version = "0.13.3", default-features = false, features = ["zdict_builder"] }
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
+required-features = ["build", "serve"]
+
+[[bin]]
+name = "tile-route"
+path = "src/bin/tile-route.rs"
+required-features = ["client"]

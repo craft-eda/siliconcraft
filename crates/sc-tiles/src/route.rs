@@ -1,0 +1,245 @@
+//! The built-in camera route and the `/v1/meta` reader of the clients.
+
+#![allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss,
+    reason = "screen sizes and tile counts are far below 2^52"
+)]
+
+use crate::World;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ClientMeta {
+    /// Content id (hex).
+    pub cid: String,
+    /// The world.
+    pub world: World,
+    /// The die box.
+    pub die: Option<[f64; 4]>,
+}
+
+fn field<'a>(json: &'a str, key: &str) -> Option<&'a str> {
+    let at = json.find(&format!("\"{key}\":"))? + key.len() + 3;
+    Some(&json[at..])
+}
+
+fn numbers(s: &str) -> Vec<f64> {
+    let end = s.find([']', '}', ',']).unwrap_or(s.len());
+    let inner = if s.starts_with('[') {
+        &s[1..s.find(']').unwrap_or(s.len())]
+    } else {
+        &s[..end]
+    };
+    inner
+        .split(',')
+        .filter_map(|t| t.trim().parse().ok())
+        .collect()
+}
+
+impl ClientMeta {
+    /// True when the world and the die are what a client can draw: a side of 2 to 2^31 DBU, a
+    /// finest level inside it, and a die with finite corners (low below high) inside the world.
+    /// A server is not trusted: a bad value here would reach the camera and the tile maths.
+    #[must_use]
+    pub fn is_valid(&self) -> bool {
+        let w = &self.world;
+        if !(1..=31).contains(&w.log2_side) || w.zmax > w.log2_side {
+            return false;
+        }
+        let Some(d) = self.die else { return true };
+        let lo = [f64::from(w.origin[0]), f64::from(w.origin[1])];
+        let side = w.side() as f64;
+        d.iter().all(|v| v.is_finite())
+            && d[0] < d[2]
+            && d[1] < d[3]
+            && d[0] >= lo[0]
+            && d[1] >= lo[1]
+            && d[2] <= lo[0] + side
+            && d[3] <= lo[1] + side
+    }
+}
+
+/// The metadata of `/v1/meta`; `None` when it cannot be read or [`ClientMeta::is_valid`] fails.
+#[must_use]
+pub fn parse_meta(json: &str) -> Option<ClientMeta> {
+    let cid = field(json, "content_id")?.trim_start_matches('"');
+    let cid = cid[..cid.find('"')?].to_owned();
+    let origin = numbers(field(json, "origin")?);
+    let world = World {
+        origin: [*origin.first()? as i32, *origin.get(1)? as i32],
+        log2_side: *numbers(field(json, "log2_side")?).first()? as u8,
+        zmax: *numbers(field(json, "zmax")?).first()? as u8,
+    };
+    let die = field(json, "die")
+        .filter(|d| d.starts_with('['))
+        .map(numbers)
+        .filter(|d| d.len() == 4)
+        .map(|d| [d[0], d[1], d[2], d[3]]);
+    Some(ClientMeta { cid, world, die }).filter(ClientMeta::is_valid)
+}
+
+/// A camera pose of the route: centre in DBU and physical pixels per DBU.
+#[derive(Clone, Debug)]
+pub struct Cam {
+    /// Leg kind.
+    pub name: &'static str,
+    /// Centre.
+    pub c: [f64; 2],
+    /// Pixels per DBU.
+    pub scale: f64,
+}
+
+/// The built-in route: fit, four zooms toward a corner, eight pans at the finest level, four zooms out.
+#[must_use]
+#[allow(
+    clippy::many_single_char_names,
+    reason = "x, y, z, w, h are the camera terms"
+)]
+pub fn legs(m: &ClientMeta, screen: (u32, u32)) -> Vec<Cam> {
+    let w = &m.world;
+    let r = m.die.unwrap_or_else(|| {
+        let s = w.side() as f64;
+        [
+            f64::from(w.origin[0]),
+            f64::from(w.origin[1]),
+            f64::from(w.origin[0]) + s,
+            f64::from(w.origin[1]) + s,
+        ]
+    });
+    let (rw, rh) = (r[2] - r[0], r[3] - r[1]);
+    let (sw, sh) = (f64::from(screen.0), f64::from(screen.1));
+    let fit = (sw / rw).min(sh / rh) * 0.98;
+    let fine = w.px_per_dbu(w.zmax);
+    let c0 = [r[0] + rw / 2.0, r[1] + rh / 2.0];
+    let p = [r[0] + 0.2 * rw, r[1] + 0.2 * rh];
+    let mut out = vec![Cam {
+        name: "fit",
+        c: c0,
+        scale: fit,
+    }];
+    let mut cf = c0;
+    for k in 1..=4 {
+        let s = fit * (fine / fit).powf(f64::from(k) / 4.0);
+        cf = [
+            p[0] + (c0[0] - p[0]) * fit / s,
+            p[1] + (c0[1] - p[1]) * fit / s,
+        ];
+        out.push(Cam {
+            name: "zoom_in",
+            c: cf,
+            scale: s,
+        });
+    }
+    let (vw, vh) = (sw / fine, sh / fine);
+    let mut c = cf;
+    let steps: [(f64, f64); 8] = [
+        (0.9, 0.0),
+        (0.9, 0.0),
+        (0.9, 0.0),
+        (0.9, 0.0),
+        (0.0, 0.9),
+        (0.0, 0.9),
+        (-0.9, 0.0),
+        (-0.9, 0.0),
+    ];
+    for (dx, dy) in steps {
+        let mut n = [c[0] + dx * vw, c[1] + dy * vh];
+        if n[0] < r[0] || n[0] > r[2] {
+            n[0] = c[0] - dx * vw;
+        }
+        if n[1] < r[1] || n[1] > r[3] {
+            n[1] = c[1] - dy * vh;
+        }
+        c = n;
+        out.push(Cam {
+            name: "pan",
+            c,
+            scale: fine,
+        });
+    }
+    for k in 1..=4 {
+        let s = fine * (fit / fine).powf(f64::from(k) / 4.0);
+        let t = (1.0 / s - 1.0 / fine) / (1.0 / fit - 1.0 / fine);
+        out.push(Cam {
+            name: "zoom_out",
+            c: [c[0] + (c0[0] - c[0]) * t, c[1] + (c0[1] - c[1]) * t],
+            scale: s,
+        });
+    }
+    out
+}
+
+/// The unique tiles the built-in route fetches on a screen of `screen` physical pixels, in the
+/// order of first use. A client that keeps every tile fetches exactly these.
+#[must_use]
+pub fn route_tiles(meta: &ClientMeta, screen: (u32, u32)) -> Vec<crate::TileId> {
+    let (sw, sh) = (f64::from(screen.0), f64::from(screen.1));
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for cam in legs(meta, screen) {
+        let view = [
+            cam.c[0] - sw / 2.0 / cam.scale,
+            cam.c[1] - sh / 2.0 / cam.scale,
+            cam.c[0] + sw / 2.0 / cam.scale,
+            cam.c[1] + sh / 2.0 / cam.scale,
+        ];
+        let (z, tiles) = crate::cover(&meta.world, view, cam.scale);
+        // Every level from the root to `z` that the view touches: the client draws ancestors
+        // while the tile it wants is on its way, and it fetches the root first.
+        let _ = z;
+        for t in tiles {
+            if seen.insert(t) {
+                out.push(t);
+            }
+        }
+    }
+    out
+}
+
+impl ClientMeta {
+    /// The metadata of an opened archive.
+    #[must_use]
+    pub fn of(meta: &crate::Meta) -> ClientMeta {
+        ClientMeta {
+            cid: crate::hex(&meta.content_id),
+            world: meta.world,
+            die: meta.die.map(|d| d.map(f64::from)),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn meta(extra: &str) -> String {
+        format!(
+            "{{\"content_id\":\"ab\",\"origin\":[0,0],\"log2_side\":10,\"zmax\":3,{extra}\"tiles\":1}}"
+        )
+    }
+
+    #[test]
+    fn a_world_and_die_that_a_client_cannot_draw_are_refused() {
+        assert!(parse_meta(&meta("\"die\":[10,10,500,900],")).is_some());
+        assert!(parse_meta(&meta("")).is_some());
+        for bad in [
+            "\"die\":[500,10,10,900],",
+            "\"die\":[0,0,2000,900],",
+            "\"die\":[10,10,10,900],",
+            "\"die\":[-5,0,10,10],",
+        ] {
+            assert!(parse_meta(&meta(bad)).is_none(), "{bad}");
+        }
+        let world = |log2: u32, zmax: u32| {
+            format!(
+                "{{\"content_id\":\"ab\",\"origin\":[0,0],\"log2_side\":{log2},\"zmax\":{zmax}}}"
+            )
+        };
+        assert!(parse_meta(&world(10, 3)).is_some());
+        for (log2, zmax) in [(0, 0), (32, 3), (10, 11), (255, 255)] {
+            assert!(parse_meta(&world(log2, zmax)).is_none(), "{log2} {zmax}");
+        }
+    }
+}

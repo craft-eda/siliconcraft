@@ -196,6 +196,31 @@ impl Mapped {
         })
     }
 
+    /// Maps the file at `path` in place, without a copy.
+    ///
+    /// Sound only under the caller contract: the file is written once (through
+    /// [`OwnedWriter`], which renames it into place) and never truncated or rewritten in
+    /// place afterwards. A new version replaces the path by rename, which leaves this
+    /// mapping on the old inode. Use it for large immutable archives; otherwise use
+    /// [`Mapped::copy_of`].
+    ///
+    /// # Errors
+    /// Fails with `InvalidInput` when `path` is not a regular file, and otherwise when
+    /// it cannot be opened or mapped.
+    pub fn immutable(path: &Path) -> io::Result<Mapped> {
+        let file = File::open(path)?;
+        if !file.metadata()?.is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("{} is not a regular file", path.display()),
+            ));
+        }
+        Ok(Mapped {
+            map: map(Source::Private(&file))?,
+            _copy: Some(file),
+        })
+    }
+
     /// Copies the file at `path` into an unlinked file in `scratch` and maps the copy,
     /// so later changes to `path` cannot affect the mapping.
     ///
@@ -262,7 +287,8 @@ fn map(src: Source<'_>) -> io::Result<Option<Mmap>> {
         return Ok(None);
     }
     // SAFETY: the only risk is another writer shrinking the file under the mapping.
-    // `Private` is an unlinked copy that only this process can reach. `Owned` is a
+    // `Private` is an unlinked copy that only this process can reach (or, for
+    // `Mapped::immutable`, a file the caller promises never to modify in place). `Owned` is a
     // file this process created through `OwnedWriter`, in a directory no other process
     // writes (caller contract); a rename over its path does not change the inode, and
     // the mapping itself keeps the inode referenced.

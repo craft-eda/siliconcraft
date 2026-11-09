@@ -19,6 +19,7 @@ sc-io = { path = "../crates/sc-io", features = ["testing"] }
 sc-libbuild = { path = "../crates/sc-libbuild", features = ["testing"] }
 sc-frontend = { path = "../crates/sc-frontend", features = ["testing"] }
 sc-word = { path = "../crates/sc-word", features = ["testing"] }
+sc-tiles = { path = "../crates/sc-tiles", default-features = false }
 
 [[bin]]
 name = "liberty"
@@ -107,6 +108,13 @@ bench = false
 [[bin]]
 name = "bus_expansion"
 path = "fuzz_targets/bus_expansion.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "tiles"
+path = "fuzz_targets/tiles.rs"
 test = false
 doc = false
 bench = false
