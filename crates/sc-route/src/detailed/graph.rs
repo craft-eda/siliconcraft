@@ -1055,6 +1055,10 @@ pub(super) enum Side {
     Across,
 }
 
+/// An end rule: the edge length under which an edge is an end, the (ahead, beside) of the two
+/// directions and the backward reach.
+type EndRule = (i64, [(i32, i32); 2], i32);
+
 /// [`end_regions`] with the side of each region, for a layer whose wires run `horizontal`.
 /// `facing` is the shape the region is for, when known: the spacing between two line ends
 /// (`ENDTOEND`) applies when its edge facing `rect` is an end too (shorter than the rule's end
@@ -1075,7 +1079,7 @@ pub(super) fn end_regions_sided(
     let (w, h) = (rect.width(), rect.height());
     // (edge length, ahead, behind, beside) per end rule, per direction: along the wires (the
     // left and right ends of a horizontal layer) and across them.
-    let mut ends: Vec<(i64, [(i32, i32); 2], i32)> = Vec::new();
+    let mut ends: Vec<EndRule> = Vec::new();
     for e in tech.eol(lib).iter().chain(tech.lef58_eol(lib)) {
         // A pad or a wire end (not the body of a wire passing) faces an end at the `ENDTOEND`
         // spacing, and the parallel-edge spacing (`ENDPRLSPACING`) is the box of every edge.
@@ -1089,7 +1093,7 @@ pub(super) fn end_regions_sided(
                 // The length of the facing edge of the other shape: its extent across the
                 // direction of the region.
                 let facing_len = facing.map(|f| {
-                    let (fw, fh) = (i64::from(f.width()), i64::from(f.height()));
+                    let (fw, fh) = (f.width(), f.height());
                     if k == 0 { fh } else { fw }
                 });
                 if facing_len.is_none_or(|n| n < i64::from(e.width)) {
