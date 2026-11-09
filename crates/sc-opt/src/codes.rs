@@ -94,8 +94,8 @@ pub const LARGE_EXPOSURE: Code = Code::warning("OPT0045");
 pub const TIMING_ROUND_LIMIT: Code = Code::warning("OPT0046");
 /// A round of `opt.repair_timing` was undone: setup did not improve strictly.
 pub const ROUND_NO_GAIN: Code = Code::note("OPT0047");
-/// A round of `opt.repair_timing` was undone: hold got worse.
-pub const ROUND_HOLD_WORSE: Code = Code::note("OPT0048");
+// `OPT0048` (a round undone because the hold figures got worse) is retired and never reused:
+// hold is judged per endpoint now, `OPT0058`.
 /// A phase of `opt.repair_timing` found no move.
 pub const TIMING_NO_MOVE: Code = Code::note("OPT0049");
 /// A phase of `opt.repair_timing` stopped after `patience` rounds without gain.
@@ -108,13 +108,17 @@ pub const TIMING_UNDO: Code = Code::error("OPT0052");
 pub const RESIZES_REVERTED: Code = Code::note("OPT0053");
 /// The placement of the changed cells cost slack against the end of the rounds; the commits stay.
 pub const PLACEMENT_COST: Code = Code::note("OPT0054");
-/// The placement of the changed cells made hold worse than at the start; all commits are undone.
-pub const PLACEMENT_HOLD: Code = Code::warning("OPT0055");
+// `OPT0055` (the placement made the hold figures worse than at the start) is retired and
+// never reused: hold is judged per endpoint now, `OPT0059`.
 /// The window placement of the changed cells was not legal; they were placed with only the
 /// changed cells.
 pub const WINDOW_RESULT_ILLEGAL: Code = Code::note("OPT0056");
 /// The placement after the resizes were taken back is not legal.
 pub const TAKE_BACK_ILLEGAL: Code = Code::error("OPT0057");
+/// A round of `opt.repair_timing` was undone: hold endpoints got worse than at the start.
+pub const ROUND_HOLD_ENDPOINTS: Code = Code::note("OPT0058");
+/// The placement of the changed cells harmed hold endpoints; all commits are undone.
+pub const PLACEMENT_HOLD_ENDPOINTS: Code = Code::warning("OPT0059");
 
 /// A buffer was left out: the timer has no buffer arc for it.
 pub const SKIP_BUFFER_TIMING: Code = Code::note("OPT0029");
@@ -387,11 +391,6 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "A round of `opt.repair_timing` was taken back because its setup figures were not strictly better than at the start of the round: the worst slack, then the total negative slack in the worst-slack phase, the other way round in the total phase. The message gives the figures before and after and the number of moves. The phase ends, because the same round would be made again. Severity: note.",
     },
     CodeInfo {
-        code: ROUND_HOLD_WORSE,
-        summary: "timing repair round undone: hold got worse",
-        explanation: "A round of `opt.repair_timing` improved setup but was taken back because the worst hold slack or the total negative hold slack got worse. The message gives the hold figures before and after and the number of moves. The phase ends. Severity: note.",
-    },
-    CodeInfo {
         code: TIMING_NO_MOVE,
         summary: "timing repair found no move",
         explanation: "In a round of `opt.repair_timing` no stage of the worst paths has a resize that gains by the stage estimate within the limits; the phase ends. The message gives the phase, the stages looked at and the stages left out as clock, sequential, fixed or port stages. Severity: note.",
@@ -407,9 +406,14 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "After `opt.repair_timing` placed the cells it resized on free sites (and took back the resizes of cells that moved too far, `OPT0053`), a setup figure (the worst slack or the total negative slack) was worse than at the start of the command, so the command took back all its commits. The message gives the figures after the placement and at the start. Severity: warning.",
     },
     CodeInfo {
-        code: PLACEMENT_HOLD,
-        summary: "placement of the changed cells made hold worse",
-        explanation: "After `opt.repair_timing` placed the cells it resized on free sites, the hold worst slack (counted below zero) or the hold total negative slack was worse than at the start of the command, so the command took back all its commits. The message gives the figures after the placement and at the start. Severity: warning.",
+        code: ROUND_HOLD_ENDPOINTS,
+        summary: "timing repair round undone: hold endpoints got worse",
+        explanation: "A round of `opt.repair_timing` improved setup but was taken back, with no other round, because at least one hold endpoint had a slack below zero and below its slack at the start of the command (a new violation, or a violation made worse; a violation that is not worse and a positive slack that stays at or above zero never count, and there is no tolerance). The message gives the count of those endpoints and the worst slack among them, and the row of the round has both. The phase ends. Severity: note.",
+    },
+    CodeInfo {
+        code: PLACEMENT_HOLD_ENDPOINTS,
+        summary: "placement of the changed cells harmed hold endpoints",
+        explanation: "After `opt.repair_timing` placed the cells it resized on free sites, at least one hold endpoint had a slack below zero and below its slack at the start of the command, so the command took back all its commits. The message gives the figures after the placement and at the start, the count of those endpoints and the worst slack among them; the output has both. Severity: warning.",
     },
     CodeInfo {
         code: PLACEMENT_COST,

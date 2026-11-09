@@ -1760,19 +1760,24 @@ fn step_summary(step: &str, status: Status, log: &str) -> Option<serde_json::Val
             .into()
     };
     Some(match step {
-        "timing_gp" | "timing_legal" | "timing_cts" => pick(&[
-            "start",
-            "end",
-            "after_placement",
-            "kept_rounds",
-            "undone_rounds",
-            "upsized",
-            "downsized",
-            "area_delta_um2",
-            "stop",
-            "undone",
-            "legalized",
-        ]),
+        "timing_gp" | "timing_legal" | "timing_cts" => hold_rounds(
+            &v,
+            pick(&[
+                "start",
+                "end",
+                "after_placement",
+                "kept_rounds",
+                "undone_rounds",
+                "upsized",
+                "downsized",
+                "area_delta_um2",
+                "stop",
+                "undone",
+                "legalized",
+                "placement_hold_endpoints",
+                "placement_hold_worst_ps",
+            ]),
+        ),
         "repair" | "repair_legal" | "repair_last" | "repair_again" | "repair_third"
         | "repair_fourth" => pick(&[
             "nets_selected",
@@ -1787,6 +1792,34 @@ fn step_summary(step: &str, status: Status, log: &str) -> Option<serde_json::Val
         ]),
         _ => pick(&["transition", "capacitance", "fanout", "no_fanout_limit"]),
     })
+}
+
+/// Adds `hold_rounds` to the picked fields of a timing step: for each round undone for hold, its
+/// index (from 1), the count of hold endpoints that caused it and the worst slack among them.
+fn hold_rounds(v: &serde_json::Value, mut picked: serde_json::Value) -> serde_json::Value {
+    let rows: Vec<serde_json::Value> = v
+        .get("rounds")
+        .and_then(serde_json::Value::as_array)
+        .map(|rs| {
+            rs.iter()
+                .enumerate()
+                .filter(|(_, r)| {
+                    r.get("hold_endpoints").and_then(serde_json::Value::as_u64) > Some(0)
+                })
+                .map(|(i, r)| {
+                    serde_json::json!({
+                        "round": i + 1,
+                        "hold_endpoints": r["hold_endpoints"],
+                        "hold_worst_ps": r["hold_worst_ps"],
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    if let Some(m) = picked.as_object_mut() {
+        m.insert("hold_rounds".to_owned(), rows.into());
+    }
+    picked
 }
 
 /// Runs every step of the flow, in `run_dir`, at `threads` threads, with a fresh CPU and wall
@@ -3541,7 +3574,10 @@ mod tests {
             "hold_wns_ps": 12.0, "hold_tns_ps": 0.0},
             "end": {"setup_wns_ps": -250.0, "setup_tns_ps": -7000.0, "violating": 30,
             "hold_wns_ps": 11.0, "hold_tns_ps": 0.0},
-            "rounds": [], "kept_rounds": 3, "undone_rounds": 1, "upsized": 20, "downsized": 4,
+            "rounds": [{"kept": true, "hold_endpoints": 0, "hold_worst_ps": null},
+                       {"kept": false, "hold_endpoints": 7, "hold_worst_ps": -12.5}],
+            "placement_hold_endpoints": 0, "placement_hold_worst_ps": null,
+            "kept_rounds": 3, "undone_rounds": 1, "upsized": 20, "downsized": 4,
             "area_delta_um2": 12.5, "stop": "patience", "undone": false,
             "legalized": {"cells": 5, "moved": 5}}"#;
         let s = step_summary("timing_gp", Status::Ok, log).unwrap();
@@ -3557,6 +3593,11 @@ mod tests {
         assert_eq!(s["undone"], false);
         assert_eq!(s["legalized"]["moved"], 5);
         assert!(s.get("rounds").is_none());
+        assert_eq!(s["hold_rounds"].as_array().unwrap().len(), 1);
+        assert_eq!(s["hold_rounds"][0]["round"], 2);
+        assert_eq!(s["hold_rounds"][0]["hold_endpoints"], 7);
+        assert_eq!(s["hold_rounds"][0]["hold_worst_ps"], -12.5);
+        assert_eq!(s["placement_hold_endpoints"], 0);
         assert!(OUTPUT_STEPS.contains(&"timing_cts"));
         assert_eq!(step_summary("timing_gp", Status::Error, log), None);
     }

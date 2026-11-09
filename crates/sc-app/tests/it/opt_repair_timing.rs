@@ -219,7 +219,7 @@ fn a_round_that_makes_hold_worse_is_undone() {
     let out = run(&reg, &mut c, 1, json!({}));
     eprintln!("{}", serde_json::to_string_pretty(&out).unwrap());
     let cs = codes(&mut c);
-    assert!(cs.contains(&"OPT0048".to_owned()), "{cs:?}");
+    assert!(cs.contains(&"OPT0058".to_owned()), "{cs:?}");
     assert!(f(&out["start"]["hold_wns_ps"]) > 0.0, "{out}");
     assert_eq!(out["kept_rounds"], 0, "{out}");
     assert!(out["undone_rounds"].as_u64().unwrap() >= 1, "{out}");
@@ -778,4 +778,182 @@ fn positions(c: &Ctx) -> std::collections::BTreeMap<String, (i32, i32)> {
             )
         })
         .collect()
+}
+
+/// Two loaded `buf_1` drivers `d1` and `d2` behind inputs `a1` and `a2` (`n` flops each) and a
+/// light `d3` behind `a3` (two flops).
+fn hold_design(n: usize) -> String {
+    let mut v = String::from(
+        "module top (input clk, input a1, input a2, input a3, output z);\n  assign z = 1'b0;\n",
+    );
+    for (k, (a, m)) in [("a1", n), ("a2", n), ("a3", 2)].iter().enumerate() {
+        let k = k + 1;
+        writeln!(v, "  wire w{k};\n  {BUF} d{k} (.A({a}), .X(w{k}));").unwrap();
+        for i in 0..*m {
+            writeln!(
+                v,
+                "  wire q{k}_{i};\n  {DFF} f{k}_{i} (.CLK(clk), .D(w{k}), .Q(q{k}_{i}));"
+            )
+            .unwrap();
+        }
+    }
+    v.push_str("endmodule\n");
+    v
+}
+
+/// The constraints of `hold_design`: `a1` is the worst setup path with a large hold margin, `a2`
+/// a less bad one whose hold slack is `min2` ns below the margin of `a1`'s, `a3` violates hold
+/// from the start and has no setup problem.
+fn hold_sdc(min2: f64, min3: f64) -> String {
+    format!(
+        "create_clock -name clk -period 1.0 [get_ports clk]\n\
+         set_input_transition 0.02 [get_ports a*]\n\
+         set_input_delay -max 0.9 -clock clk [get_ports a1]\n\
+         set_input_delay -min 1.5 -clock clk [get_ports a1]\n\
+         set_input_delay -max 0.8 -clock clk [get_ports a2]\n\
+         set_input_delay -min {min2} -clock clk [get_ports a2]\n\
+         set_input_delay -max 0.0 -clock clk [get_ports a3]\n\
+         set_input_delay -min {min3} -clock clk [get_ports a3]\n\
+         set_output_delay 0.1 -clock clk [get_ports z]\n"
+    )
+}
+
+/// The run of `hold_design` with `a2` at the hold margin where its third round pushes the
+/// hold slack of its flops below zero, and `a3` violating hold from the start.
+fn hold_run(
+    threads: usize,
+) -> (
+    Value,
+    Vec<String>,
+    std::collections::BTreeMap<String, Vec<String>>,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut c) = start_v(dir.path(), &hold_design(60), &hold_sdc(-0.3, -2.0), true);
+    knob(&mut c, "timing.wire", KnobValue::Str("none".into()));
+    knob(
+        &mut c,
+        "run.threads",
+        KnobValue::Int(i64::try_from(threads).unwrap()),
+    );
+    let out = run(&reg, &mut c, threads, json!({}));
+    let cs = codes(&mut c);
+    (out, cs, text(&c.db.snapshot().design))
+}
+
+/// A round that pushes the hold slack of 60 endpoints below zero is undone, with its endpoints
+/// in its row, and the rounds before it stay. The hold violation of `a3` is there from the start,
+/// does not change and never blocks a round.
+#[test]
+fn only_the_round_that_harms_hold_endpoints_is_undone() {
+    let (out, cs, _) = hold_run(1);
+    assert!(f(&out["start"]["hold_wns_ps"]) < -1000.0, "{out}");
+    assert_eq!(out["kept_rounds"], 2, "{out}");
+    let rounds = out["rounds"].as_array().unwrap();
+    for r in &rounds[..2] {
+        assert_eq!(r["kept"], true, "{out}");
+        assert_eq!(r["hold_endpoints"], 0, "{out}");
+        assert!(r["hold_worst_ps"].is_null(), "{out}");
+    }
+    let bad = &rounds[2];
+    assert_eq!(bad["kept"], false, "{out}");
+    assert_eq!(bad["hold_endpoints"], 60, "{out}");
+    assert!(f(&bad["hold_worst_ps"]) < 0.0, "{out}");
+    // The hold figure of the violation at the start is the same at the end.
+    assert_eq!(
+        out["end"]["hold_wns_ps"], out["start"]["hold_wns_ps"],
+        "{out}"
+    );
+    assert_eq!(out["end"], rounds[1]["after"], "{out}");
+    assert!(
+        f(&out["end"]["setup_wns_ps"]) > f(&out["start"]["setup_wns_ps"]),
+        "{out}"
+    );
+    assert!(cs.contains(&"OPT0058".to_owned()), "{cs:?}");
+    assert!(!cs.contains(&"OPT0047".to_owned()), "{cs:?}");
+}
+
+/// The result, with the harmed endpoints, is the same at 1 and 8 threads.
+#[test]
+fn the_hold_judgement_is_the_same_at_1_and_8_threads() {
+    let a = hold_run(1);
+    let b = hold_run(8);
+    assert_eq!(a, b);
+}
+
+/// A flop `fs` drives `w1`, which has `d` (a `buf_1` that drives `n` flops through `w2`) and `k`
+/// flops `v<i>` on it. Making `d` stronger loads `fs` a little more (the `v` flops get later: their
+/// hold slack improves) and speeds up the `f` flops behind `d` (their hold slack falls).
+fn shared_design(n: usize, k: usize) -> String {
+    let mut v = String::from("module top (input clk, input a1, output z);\n  assign z = 1'b0;\n");
+    writeln!(
+        v,
+        "  wire w1, w2;\n  {DFF} fs (.CLK(clk), .D(a1), .Q(w1));\n  sky130_fd_sc_hd__buf_2 d (.A(w1), .X(w2));"
+    )
+    .unwrap();
+    for i in 0..n {
+        writeln!(
+            v,
+            "  wire q{i};\n  {DFF} f{i} (.CLK(clk), .D(w2), .Q(q{i}));"
+        )
+        .unwrap();
+    }
+    for i in 0..k {
+        writeln!(
+            v,
+            "  wire r{i};\n  {DFF} v{i} (.CLK(clk), .D(w1), .Q(r{i}));"
+        )
+        .unwrap();
+    }
+    v.push_str("endmodule\n");
+    v
+}
+
+/// The constraints of `shared_design` with a hold uncertainty of `hold` ns.
+fn shared_sdc(hold: f64) -> String {
+    format!(
+        "create_clock -name clk -period 1.0 [get_ports clk]\n\
+         set_input_transition 0.02 [get_ports a1]\n\
+         set_input_delay -max 0.1 -clock clk [get_ports a1]\n\
+         set_input_delay -min 1.0 -clock clk [get_ports a1]\n\
+         set_clock_uncertainty -hold {hold} [get_clocks clk]\n\
+         set_output_delay 0.1 -clock clk [get_ports z]\n"
+    )
+}
+
+/// A round that improves the hold worst slack and the hold total negative slack (the violations on
+/// `w1` get later) but pushes 60 endpoints that had slack below zero by less than a picosecond is
+/// undone: only the per-endpoint rule sees it, the figures of the design are better.
+#[test]
+fn a_round_that_improves_the_hold_figures_but_harms_an_endpoint_is_undone() {
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut c) = start_v(dir.path(), &shared_design(60, 40), &shared_sdc(0.957), true);
+    knob(&mut c, "timing.wire", KnobValue::Str("none".into()));
+    assert_eq!(cell(&c, "d"), "sky130_fd_sc_hd__buf_2");
+    let out = run(&reg, &mut c, 1, json!({}));
+    let cs = codes(&mut c);
+    let r = &out["rounds"][0];
+    // The hold figures of the whole design are better after the round ...
+    assert!(
+        f(&r["after"]["hold_wns_ps"]) > f(&r["before"]["hold_wns_ps"]),
+        "{out}"
+    );
+    assert!(
+        f(&r["after"]["hold_tns_ps"]) > f(&r["before"]["hold_tns_ps"]),
+        "{out}"
+    );
+    assert!(
+        f(&r["after"]["setup_wns_ps"]) > f(&r["before"]["setup_wns_ps"]),
+        "{out}"
+    );
+    // ... but the round is undone for the endpoints it pushed below zero.
+    assert_eq!(r["kept"], false, "{out}");
+    assert_eq!(r["hold_endpoints"], 60, "{out}");
+    assert!(
+        f(&r["hold_worst_ps"]) < 0.0 && f(&r["hold_worst_ps"]) > -1.0,
+        "{out}"
+    );
+    assert_eq!(out["kept_rounds"], 0, "{out}");
+    assert_eq!(out["end"], out["start"], "{out}");
+    assert_eq!(cell(&c, "d"), "sky130_fd_sc_hd__buf_2");
+    assert!(cs.contains(&"OPT0058".to_owned()), "{cs:?}");
 }

@@ -37,8 +37,9 @@ use sc_core::id::{Epoch, InstId, LibCellId};
 use sc_db::{DesignPlacement, InstOrigin, MasterRef, PlaceStatus, Snapshot};
 use sc_kernel::{CommitKey, Ctx, commit_round, try_map};
 use sc_opt::codes::{
-    PLACEMENT_COST, PLACEMENT_HOLD, PLACEMENT_LOST, RESIZES_REVERTED, ROUND_HOLD_WORSE,
-    ROUND_NO_GAIN, TIMING_NO_MOVE, TIMING_PATIENCE, TIMING_ROUND_LIMIT, TIMING_UNDO,
+    PLACEMENT_COST, PLACEMENT_HOLD_ENDPOINTS, PLACEMENT_LOST, RESIZES_REVERTED,
+    ROUND_HOLD_ENDPOINTS, ROUND_NO_GAIN, TIMING_NO_MOVE, TIMING_PATIENCE, TIMING_ROUND_LIMIT,
+    TIMING_UNDO,
 };
 use sc_opt::setup::{Candidate, Class, Dir, Dirs, Env, Move, candidates, rank};
 use sc_opt::{
@@ -76,8 +77,9 @@ pub struct RepairTimingParams {
     /// `OPT0044`, `OPT0056`). With `opt.repair_timing.max_move_um` above 0 (default 0, off), a
     /// cell that moves farther than that gets its original cell back at its original place
     /// (note `OPT0053`). If the setup
-    /// or hold figures after this placement are worse than at the start of the command, the
-    /// command takes back all its commits (`OPT0051` for setup, `OPT0055` for hold); otherwise they stay and the loss against
+    /// figures after this placement are worse than at the start of the command, or a hold
+    /// endpoint is below zero and below its slack at the start, the command takes back all its
+    /// commits (`OPT0051` for setup, `OPT0059` for hold); otherwise they stay and the loss against
     /// the end of the rounds is in the output and a note (`OPT0054`). Cells taken back return to
     /// their start, so that placement must be legal. Not given or false: resized cells stay
     /// where they are, for a later `place.legalize`.
@@ -159,18 +161,45 @@ fn gained(phase: Phase, new: &Fp, old: &Fp) -> bool {
     }
 }
 
-/// Whether the hold figures are not worse. The worst slack counts below zero only (a hold slack
-/// that stays positive is not a violation, the rule of the recovery's slack floor), the total
-/// negative slack counts as it is.
-fn hold_ok(new: &Fp, old: &Fp) -> bool {
-    let w = |f: &Fp| f.hold_wns.unwrap_or(i64::MAX).min(0);
-    w(new) >= w(old) && new.hold_tns >= old.hold_tns
+/// The endpoints with a hold violation at the start of the command, by endpoint index, with
+/// their slack. An endpoint that is not here had a slack of zero or more (or none): its floor is
+/// zero, so only the violators are read, which costs their number.
+fn hold_base(violating: &[(usize, f64)]) -> Vec<(usize, f64)> {
+    let mut base = violating.to_vec();
+    base.sort_by_key(|&(i, _)| i);
+    base
+}
+
+/// The endpoints that hold judges: those whose hold slack is below zero and below their slack at
+/// the start of the command (a new violation, or a worse one). A violation that is not worse
+/// than at the start, and a positive slack that stays positive, never count.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct HoldHarm {
+    /// The endpoints that got worse.
+    endpoints: u64,
+    /// The lowest hold slack among them in ps.
+    worst_ps: Option<f64>,
+}
+
+/// The endpoints of `now` (index, hold slack) that are harmed against `base`.
+fn hold_harm(base: &[(usize, f64)], now: &[(usize, f64)]) -> HoldHarm {
+    let mut h = HoldHarm::default();
+    for &(i, s) in now {
+        let floor = base
+            .binary_search_by_key(&i, |&(j, _)| j)
+            .map_or(0.0, |k| base[k].1.min(0.0));
+        if s < floor {
+            h.endpoints += 1;
+            h.worst_ps = Some(h.worst_ps.map_or(s, |w| w.min(s)));
+        }
+    }
+    h
 }
 
 /// Whether the figures after the placement of the changed cells are worse than at the start:
-/// the setup worst slack or total, or the hold worst slack (below zero) or total.
-fn placement_worse(after: &Fp, start: &Fp) -> bool {
-    setup_worse(after, start) || !hold_ok(after, start)
+/// the setup worst slack or total, or a hold endpoint.
+fn placement_worse(after: &Fp, start: &Fp, hold: &HoldHarm) -> bool {
+    setup_worse(after, start) || hold.endpoints > 0
 }
 
 /// Whether the setup worst slack or total is worse than at the start.
@@ -193,6 +222,11 @@ pub struct RoundOut {
     pub moves: u64,
     /// Whether the round was kept.
     pub kept: bool,
+    /// The hold endpoints that made the round be undone (0 when it was kept or undone for
+    /// setup): their slack is below zero and below their slack at the start of the command.
+    pub hold_endpoints: u64,
+    /// The lowest hold slack of those endpoints in ps.
+    pub hold_worst_ps: Option<f64>,
     /// The figures at the start of the round.
     pub before: Figures,
     /// The figures after the moves (before an undo).
@@ -269,6 +303,11 @@ pub struct RepairTimingOut {
     /// `opt.repair_timing.max_move_um` (they have their original cell at their original place).
     /// `upsized`, `downsized` and `area_delta_um2` count the resizes that stay.
     pub reverted: u64,
+    /// The hold endpoints that made the placement take back all commits (0 when it did not):
+    /// slack below zero and below the slack at the start.
+    pub placement_hold_endpoints: u64,
+    /// The lowest hold slack of those endpoints in ps.
+    pub placement_hold_worst_ps: Option<f64>,
 }
 
 struct RepairTimingCmd;
@@ -298,8 +337,8 @@ impl Command<Ctx> for RepairTimingCmd {
         .with_description(
             "Setup repair on the committed placement, first mode: resize rounds. It needs a placed, uniquified design and constraints. The timer reads the knobs `timing.*` and `wire.*` as they are set, so its worst slack is the one `timing.report` gives; `timing.wire = steiner` gives the stages their wire.\n\n\
             A round takes the endpoints with a setup slack below `opt.repair_timing.setup_margin` (0 is no margin), worst first. In the worst-slack phase it works on those within `opt.repair_timing.window` ps of the worst slack, in the total phase on all of them. For each endpoint the worst path is walked in parallel, and for each stage of it (a driver pin and its net) the candidates are the cells of the same family, larger and smaller, that the stage estimate shows to gain on the path, counting the change of the stage in front of it from the new input capacitance, and that keep the stage within `opt.buffer.limit_share` of the design-rule limits. A stage on several paths belongs to the worst of them. The best candidate of each stage by gain per added area is kept, at most `opt.repair_timing.moves_per_path` per path. Moves on the same driver or net are decided by the worst endpoint slack (`sc_kernel::commit_round`), and the winners are one transaction after the independent check of the edit (`OPT0004`). The result is the same at any thread count.\n\n\
-            The timer is brought up to date once for the round and the round is kept only when the setup figures are strictly better: in the worst-slack phase the worst slack, then the total negative slack, in the total phase the other way round, both in fixed point; and the hold figures (worst slack and total negative slack) are not worse. Otherwise the transaction is undone and the phase ends (`OPT0047`, `OPT0048`): the same round would be made again. The worst-slack phase goes on to the total phase; the total phase ends the command. A phase also ends after `opt.repair_timing.patience` kept rounds in a row that do not improve its figure (`OPT0050`) or when no stage has a candidate (`OPT0049`), and the command at `opt.repair_timing.rounds` (`OPT0046`). An instance changes its size in one direction only in a command.\n\n\
-            It never changes a cell of the clock network or a cell on a net of an ideal or constant network, a sequential cell, a fixed cell or a port. With `legalize_changed` the cells it resized go to the nearest free sites; the cells around them may move to make room (the output `neighbours_moved`), the repeaters and gates of a live clock tree are held, and when the design is not legal apart from the changed cells the note `OPT0056` says the changed cells were placed with no other cell moving. With `opt.repair_timing.max_move_um` above 0 (default 0, off), a cell that moves farther than that gets its original cell back at its original place, and the rest is placed again with these cells as obstacles, in at most three such passes (`OPT0053`; what is still farther after the last pass stays; after a take-back the whole placement is checked and an illegal one fails the command, `OPT0057`). The design is timed again, and if its setup worst slack or total negative slack or the hold worst slack or total is worse than at the start of the command, all commits are taken back (`OPT0051` for setup, `OPT0055` for hold); otherwise they stay, and the output and a note (`OPT0054`) give the loss against the end of the rounds. The output has the figures at the start and the end and the rounds. A failed run leaves the design as it was.",
+            The timer is brought up to date once for the round and the round is kept only when the setup figures are strictly better: in the worst-slack phase the worst slack, then the total negative slack, in the total phase the other way round, both in fixed point; and no hold endpoint is harmed: an endpoint is harmed when its hold slack is below zero and below its slack at the start of the command, so a new violation or a worse one counts and a violation that is not worse never does. Otherwise the transaction is undone (the earlier rounds stay) and the phase ends (`OPT0047` for setup, `OPT0058` for hold, with the count and the worst slack of the harmed endpoints in the round's row): the same round would be made again. The worst-slack phase goes on to the total phase; the total phase ends the command. A phase also ends after `opt.repair_timing.patience` kept rounds in a row that do not improve its figure (`OPT0050`) or when no stage has a candidate (`OPT0049`), and the command at `opt.repair_timing.rounds` (`OPT0046`). An instance changes its size in one direction only in a command.\n\n\
+            It never changes a cell of the clock network or a cell on a net of an ideal or constant network, a sequential cell, a fixed cell or a port. With `legalize_changed` the cells it resized go to the nearest free sites; the cells around them may move to make room (the output `neighbours_moved`), the repeaters and gates of a live clock tree are held, and when the design is not legal apart from the changed cells the note `OPT0056` says the changed cells were placed with no other cell moving. With `opt.repair_timing.max_move_um` above 0 (default 0, off), a cell that moves farther than that gets its original cell back at its original place, and the rest is placed again with these cells as obstacles, in at most three such passes (`OPT0053`; what is still farther after the last pass stays; after a take-back the whole placement is checked and an illegal one fails the command, `OPT0057`). The design is timed again, and if its setup worst slack or total negative slack is worse than at the start of the command (`OPT0051`), or a hold endpoint is harmed as above (`OPT0059`), all commits are taken back; otherwise they stay, and the output and a note (`OPT0054`) give the loss against the end of the rounds. The output has the figures at the start and the end and the rounds. A failed run leaves the design as it was.",
         )
         .with_examples(const { &[Example::flow(
             "Repair the setup slack of a small placed design",
@@ -340,8 +379,8 @@ params = {}
         )] })
         .with_see_also(&["opt.repair_design", "place.legalize", "timing.report"])
         .with_diagnostics(&[
-            "OPT0003", "OPT0004", "OPT0044", "OPT0046", "OPT0047", "OPT0048", "OPT0049", "OPT0050",
-            "OPT0051", "OPT0052", "OPT0053", "OPT0054", "OPT0055", "PLC0601", "PLC0602", "PLC0603", "PLC0604", "KRN0002",
+            "OPT0003", "OPT0004", "OPT0044", "OPT0046", "OPT0047", "OPT0058", "OPT0049", "OPT0050",
+            "OPT0051", "OPT0052", "OPT0053", "OPT0054", "OPT0059", "PLC0601", "PLC0602", "PLC0603", "PLC0604", "KRN0002",
             "KRN0003",
         ])
         .with_phases(&["repair"])
@@ -988,10 +1027,14 @@ fn body(
         placement_loss_wns_ps: None,
         placement_loss_tns_ps: 0.0,
         reverted: 0,
+        placement_hold_endpoints: 0,
+        placement_hold_worst_ps: None,
     };
     let mut phase = Phase::Wns;
     let mut stale = 0_u32;
     let mut start: Option<Fp> = None;
+    // The hold slack of each endpoint at the start of the command.
+    let mut hold0: Vec<(usize, f64)> = Vec::new();
     // The figures after the last kept round, the ones the loss of the placement is read against.
     let mut cur: Option<Fp> = None;
     let mut round = 0_u32;
@@ -1013,6 +1056,7 @@ fn body(
                 ctx.env.emit(n);
             }
             start = Some(f0);
+            hold0 = hold_base(&tr.violating_endpoints(El::Early));
             cur = Some(f0);
             out.start = f0.out();
         }
@@ -1058,6 +1102,8 @@ fn body(
             candidates: prop.with_candidate,
             moves: prop.moves.len() as u64,
             kept: false,
+            hold_endpoints: 0,
+            hold_worst_ps: None,
             before: f0.out(),
             after: f0.out(),
         };
@@ -1097,12 +1143,12 @@ fn body(
         let (tm, _) = timers.get(&ctx.db, &committed1, &cfg, &ctx.env.job)?;
         let tr1 = tm.timing_ready()?;
         let (f1, _) = read_figures(tr1, inp.margin)?;
+        let harm = hold_harm(&hold0, &tr1.violating_endpoints(El::Early));
         drop(sync);
         timers.record(ctx, "opt.repair_timing.sync", round);
         ro.after = f1.out();
         let setup_ok = better(phase, &f1, &f0);
-        let hold = hold_ok(&f1, &f0);
-        if setup_ok && hold {
+        if setup_ok && harm.endpoints == 0 {
             ro.kept = true;
             out.kept_rounds += 1;
             for (plan, dir, area) in &prop.moves {
@@ -1156,14 +1202,14 @@ fn body(
             drop(undo);
             out.undone_rounds += 1;
             let (code, why) = if setup_ok {
+                ro.hold_endpoints = harm.endpoints;
+                ro.hold_worst_ps = harm.worst_ps;
                 (
-                    ROUND_HOLD_WORSE,
+                    ROUND_HOLD_ENDPOINTS,
                     format!(
-                        "hold worst slack {:?} -> {:?} ps, total {} -> {} ps",
-                        f0.out().hold_wns_ps,
-                        f1.out().hold_wns_ps,
-                        f0.out().hold_tns_ps,
-                        f1.out().hold_tns_ps
+                        "{} hold endpoints are below zero and below their slack at the start \
+                         of the command, the worst at {:?} ps",
+                        harm.endpoints, harm.worst_ps
                     ),
                 )
             } else {
@@ -1220,6 +1266,7 @@ fn body(
         let (tm, _) = timers.get(&ctx.db, &committed, &cfg, &ctx.env.job)?;
         let tr = tm.timing_ready()?;
         let (f, _) = read_figures(tr, inp.margin)?;
+        let hold_after = hold_harm(&hold0, &tr.violating_endpoints(El::Early));
         out.after_placement = Some(f.out());
         out.end = f.out();
         // The loss of the placement (and of the reverts) against the end of the rounds.
@@ -1233,9 +1280,9 @@ fn body(
             out.placement_loss_wns_ps = Some(lw);
             out.placement_loss_tns_ps = lt;
         }
-        // Do no harm: the commits stay when the setup and hold figures are no worse than at
+        // Do no harm: the commits stay when the setup figures are no worse and no hold endpoint is harmed against
         // the start of the command.
-        if placement_worse(&f, &start) {
+        if placement_worse(&f, &start, &hold_after) {
             let (code, what, now, then) = if setup_worse(&f, &start) {
                 (
                     PLACEMENT_LOST,
@@ -1244,9 +1291,11 @@ fn body(
                     (start.out().setup_wns_ps, start.out().setup_tns_ps),
                 )
             } else {
+                out.placement_hold_endpoints = hold_after.endpoints;
+                out.placement_hold_worst_ps = hold_after.worst_ps;
                 (
-                    PLACEMENT_HOLD,
-                    "hold worst slack",
+                    PLACEMENT_HOLD_ENDPOINTS,
+                    "hold worst slack (the endpoints judged are named below)",
                     (f.out().hold_wns_ps, f.out().hold_tns_ps),
                     (start.out().hold_wns_ps, start.out().hold_tns_ps),
                 )
@@ -1255,9 +1304,21 @@ fn body(
                 code,
                 format!(
                     "after the placement of the changed cells the {what} is {:?} ps and the \
-                     total {} ps, against {:?} ps and {} ps at the start of the command: all \
+                     total {} ps, against {:?} ps and {} ps at the start of the command{}: all \
                      commits are taken back",
-                    now.0, now.1, then.0, then.1
+                    now.0,
+                    now.1,
+                    then.0,
+                    then.1,
+                    if hold_after.endpoints > 0 && !setup_worse(&f, &start) {
+                        format!(
+                            "; {} hold endpoints are below zero and below their slack at the \
+                             start, the worst at {:?} ps",
+                            hold_after.endpoints, hold_after.worst_ps
+                        )
+                    } else {
+                        String::new()
+                    }
                 ),
             ));
             let n = *commits;
@@ -1383,30 +1444,44 @@ mod tests {
     #[test]
     fn the_placement_is_judged_against_the_start_on_setup_and_hold() {
         let start = fp(-5, -10, 3, -4);
+        let none = HoldHarm::default();
+        let one = HoldHarm {
+            endpoints: 1,
+            worst_ps: Some(-1.0),
+        };
         // As good as the start, and better: kept.
-        assert!(!placement_worse(&start, &start));
-        assert!(!placement_worse(&fp(-4, -9, 3, -4), &start));
-        // Worse than the end of some rounds but better than the start: kept.
-        assert!(!placement_worse(&fp(-5, -10, 5, 0), &start));
+        assert!(!placement_worse(&start, &start, &none));
+        assert!(!placement_worse(&fp(-4, -9, 3, -4), &start, &none));
         // Each figure alone.
-        assert!(placement_worse(&fp(-6, -9, 3, -4), &start));
-        assert!(placement_worse(&fp(-4, -11, 3, -4), &start));
-        assert!(placement_worse(&fp(-4, -9, -1, -4), &start));
-        assert!(placement_worse(&fp(-4, -9, 3, -5), &start));
+        assert!(placement_worse(&fp(-6, -9, 3, -4), &start, &none));
+        assert!(placement_worse(&fp(-4, -11, 3, -4), &start, &none));
+        assert!(placement_worse(&start, &start, &one));
     }
 
     #[test]
-    fn hold_must_not_get_worse() {
-        let old = fp(-5, -10, 3, -4);
-        assert!(hold_ok(&old, &old));
-        assert!(!hold_ok(&fp(-5, -10, -2, -4), &old));
-        assert!(!hold_ok(&fp(-5, -10, 3, -5), &old));
-        assert!(hold_ok(&fp(-5, -10, 4, -3), &old));
-        // A positive hold slack may shrink while it stays positive.
-        assert!(hold_ok(&fp(-5, -10, 1, -4), &old));
-        let neg = fp(-5, -10, -3, -4);
-        assert!(!hold_ok(&fp(-5, -10, -4, -4), &neg));
-        assert!(hold_ok(&fp(-5, -10, -3, -4), &neg));
+    fn hold_judges_endpoints_that_got_worse_below_zero() {
+        // Endpoint 0 violates at the start; 1 had slack, 2 was not timed (neither is listed).
+        let base = hold_base(&[(3, -1.0), (0, -5.0)]);
+        assert_eq!(base, vec![(0, -5.0), (3, -1.0)]);
+        // Nothing changed, or better: no harm, whatever the violation at the start.
+        assert_eq!(
+            hold_harm(&base, &[(0, -5.0), (3, -1.0)]),
+            HoldHarm::default()
+        );
+        assert_eq!(hold_harm(&base, &[(0, -2.0)]), HoldHarm::default());
+        assert_eq!(hold_harm(&base, &[]), HoldHarm::default());
+        // A new violation (1, 2, 4), a worse violation (0): harm, worst first.
+        let h = hold_harm(&base, &[(0, -5.5), (1, -0.5), (2, -1.0), (4, -0.2)]);
+        assert_eq!(h.endpoints, 4);
+        assert_eq!(h.worst_ps, Some(-5.5));
+        // The smallest step is harm: no tolerance.
+        let step = -5.0 - f64::EPSILON * 8.0;
+        assert_eq!(hold_harm(&base, &[(0, step)]).endpoints, 1);
+        // A violation that is not worse than at the start is no harm, in any order of the list.
+        assert_eq!(
+            hold_harm(&base, &[(3, -1.0), (0, -5.0)]),
+            HoldHarm::default()
+        );
     }
 
     #[test]
