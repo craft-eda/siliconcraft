@@ -542,54 +542,6 @@ impl WindowGraph {
         }
     }
 
-    /// Sets the marks of every node whose point lies in `area` (and of the extra nodes) to those
-    /// of `base`, the marks as they were before the metal of the nets was added; the marks
-    /// elsewhere stay as they are.
-    pub fn reset_marks_in(&mut self, base: &Marks, kit: &Kit<'_>, area: Rect) {
-        fn copy(dst: &mut [u32], src: &[u32], a: usize, b: usize) {
-            dst[a..b].copy_from_slice(&src[a..b]);
-        }
-        for (l, g) in self.grids.iter().enumerate() {
-            let (a0, a1, b0, b1) = if kit.layers[l].horizontal {
-                (area.lo.y, area.hi.y, area.lo.x, area.hi.x)
-            } else {
-                (area.lo.x, area.hi.x, area.lo.y, area.hi.y)
-            };
-            let (i0, i1) = (
-                g.lines.partition_point(|&v| v < a0),
-                g.lines.partition_point(|&v| v <= a1),
-            );
-            let (c0, c1) = (
-                g.coords.partition_point(|&v| v < b0),
-                g.coords.partition_point(|&v| v <= b1),
-            );
-            if c0 >= c1 {
-                continue;
-            }
-            for i in i0..i1 {
-                let a = g.node(i as u32, c0 as u32) as usize;
-                let b = g.node(i as u32, c1 as u32 - 1) as usize + 1;
-                copy(&mut self.marks.wire_short, &base.wire_short, a, b);
-                copy(&mut self.marks.wire_space, &base.wire_space, a, b);
-                copy(&mut self.marks.via_short, &base.via_short, a, b);
-                copy(&mut self.marks.via_space, &base.via_space, a, b);
-                copy(&mut self.marks.via_gap, &base.via_gap, a, b);
-            }
-        }
-        let a = self.first_extra as usize;
-        for (d, s) in [
-            (&mut self.marks.wire_short, &base.wire_short),
-            (&mut self.marks.wire_space, &base.wire_space),
-            (&mut self.marks.via_short, &base.via_short),
-            (&mut self.marks.via_space, &base.via_space),
-            (&mut self.marks.via_gap, &base.via_gap),
-        ] {
-            if a < d.len() {
-                d[a..].copy_from_slice(&s[a..]);
-            }
-        }
-    }
-
     /// The grid node at `at` on layer `l`, when `at` is a crossing of a line and a coordinate.
     pub fn grid_node(&self, kit: &Kit<'_>, l: usize, at: Point) -> Option<u32> {
         let (a, b) = if kit.layers[l].horizontal {

@@ -96,6 +96,8 @@ pub(super) struct WindowOut {
     pub queue_searches: u64,
     /// Pieces the loop gave new metal.
     pub queue_changed: u64,
+    /// The most times one piece was routed in the loop.
+    pub queue_most_tries: u32,
 }
 
 /// The box of an aim in cost positions, and its layer: x, x, y, y, layer.

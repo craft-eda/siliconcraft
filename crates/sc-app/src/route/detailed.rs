@@ -663,6 +663,10 @@ params = { }
                 ("route.detailed.searches", s.searches),
                 ("route.detailed.queue_searches", s.queue_searches),
                 ("route.detailed.queue_changed", s.queue_changed),
+                (
+                    "route.detailed.queue_most_tries",
+                    u64::from(s.queue_most_tries),
+                ),
                 ("route.detailed.pops", s.pops),
                 ("route.detailed.crossings", s.crossings),
                 ("route.detailed.max_nodes", s.max_nodes),

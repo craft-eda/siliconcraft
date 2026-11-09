@@ -1223,6 +1223,7 @@ fn route_plans(
         markers,
         k,
         true,
+        o.inner.max(1),
     )
 }
 
@@ -1253,7 +1254,10 @@ pub(super) struct Member<'a> {
 /// window (the engine holds the metal of the members besides), `markers` the places that cost
 /// extra, `k` the iteration the marker prices come from. With `all` every live member starts in
 /// the queue, else those that own a violation of the window. The graph of `router` holds the
-/// marks of the context only (the marks of the members are added here).
+/// marks of the context only (the marks of the members are added here). A member is routed at
+/// most `limit` times (`limit` 0 routes none). Memory: the clone of `base` held by `router`, and
+/// the engine of the context and the members' metal, with the dead shapes of the edits (at most
+/// `limit` x 2 x the members' metal, since each try adds a new shape set and retires an old one).
 #[allow(clippy::too_many_arguments, reason = "the inputs of one window")]
 pub(super) fn run_queue(
     kit: &Kit<'_>,
@@ -1269,6 +1273,7 @@ pub(super) fn run_queue(
     markers: &[Marker],
     k: u32,
     all: bool,
+    limit: u32,
 ) -> Window {
     let none: Vec<Routed> = vec![None; members.len()];
     let reach = gap(kit) + kit.tech.max_halo();
@@ -1340,7 +1345,12 @@ pub(super) fn run_queue(
     let mut order: Vec<usize> = (0..members.len()).filter(|&i| live[i]).collect();
     order.sort_by_key(|&i| (distance(i), i));
     if !all {
-        order.retain(|&i| distance(i) == 0);
+        // The owners of a violation of the window.
+        order.retain(|&i| {
+            before
+                .iter()
+                .any(|v| v.owners.contains(&Some(Owner::Net(ids[i]))))
+        });
     }
     let mut viol: Vec<Violation> = before.clone();
     let mut queued = vec![false; members.len()];
@@ -1356,7 +1366,6 @@ pub(super) fn run_queue(
     let mut changed = vec![false; members.len()];
     let mut searches = 0u64;
     let mut failed = 0u64;
-    let limit = o.inner.max(1);
     while let Some(i) = queue.pop_front() {
         queued[i] = false;
         if tries[i] >= limit {
@@ -1387,7 +1396,9 @@ pub(super) fn run_queue(
         // The marks: the shapes around the window and the current metal of the other members
         // within reach of the box.
         let near = grown(bx, reach);
-        router.graph.reset_marks_in(base, kit, near);
+        // The whole marks, not only those about the box: the extension for the minimum area
+        // reads the marks out to the window.
+        router.graph.marks.clone_from(base);
         for (j, (wires, vias)) in current.iter().enumerate() {
             if j == i {
                 continue;
@@ -1515,7 +1526,9 @@ pub(super) fn run_queue(
 /// `maxIter` 1). `fixed` holds per piece its terminals with a fixed point (pins and the crossings
 /// the earlier windows fixed), `failed` the pieces whose first search failed (they stay as they
 /// are). The points chosen at free crossings stay, so the windows of later colours meet them.
-/// `out` holds the pieces in order and is updated in place.
+/// `out` holds the pieces in order and is updated in place. Memory per window: the clone of the
+/// base marks held while the loop runs, and the engine of the shapes around the window and the
+/// pieces' metal with the dead shapes of the edits, up to `first_inner` x 2 x the pieces' metal.
 #[allow(clippy::too_many_arguments, reason = "the state of one window")]
 pub(super) fn first_pass_queue(
     o: &DetailedOptions,
@@ -1537,6 +1550,7 @@ pub(super) fn first_pass_queue(
         let (we, ve) = (out.ends[k].0 as usize, out.ends[k].1 as usize);
         let mut terms: Vec<Term> = Vec::new();
         let mut points: Vec<(u8, Point, Option<u32>)> = Vec::new();
+        let mut whole = true;
         for (l, at, pin, t) in &fixed[k] {
             points.push((*l, *at, *pin));
             terms.push(t.clone());
@@ -1553,10 +1567,13 @@ pub(super) fn first_pass_queue(
                         price: vec![0],
                     });
                     points.push((l, at, None));
+                } else {
+                    // A chosen crossing without a node: the piece cannot be routed again.
+                    whole = false;
                 }
             }
         }
-        live.push(!failed[k] && terms.len() >= 2);
+        live.push(whole && !failed[k] && terms.len() >= 2);
         members.push(Member {
             net: p.net,
             cells: &p.cells,
@@ -1601,7 +1618,7 @@ pub(super) fn first_pass_queue(
         colour: w.colour,
         viols: Vec::new(),
     };
-    let (news, searches, kept_old, _, _) = run_queue(
+    let (news, searches, kept_old, _, most_tries) = run_queue(
         kit,
         input,
         o,
@@ -1615,9 +1632,11 @@ pub(super) fn first_pass_queue(
         &[],
         1,
         false,
+        o.first_inner,
     );
     out.searches += searches;
     out.queue_searches += searches;
+    out.queue_most_tries = out.queue_most_tries.max(most_tries);
     if !kept_old {
         out.queue_changed += news.iter().flatten().count() as u64;
     }

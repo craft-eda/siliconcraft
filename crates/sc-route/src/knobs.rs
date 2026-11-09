@@ -194,10 +194,10 @@ sc_api::knobs! {
         /// The most times a net of a repair window is ripped up and routed again. The published value
         /// is used in every iteration; the published first iteration uses 1.
         inner: i64 = 4, range(1, 1000), literature("tritonroute21, p. 9: maxIter 4 per net from the second outer iteration"), experimental, semantic;
-        /// The most times a net of a first-pass window is ripped up and routed again after the
-        /// window's check; 0 leaves the first pass without a check. The published first
-        /// iteration uses 1; the default is 0 because the loop costs several times the first
-        /// pass (see the design page).
+        /// The most times a piece of a first-pass window is ripped up and routed again after the
+        /// window's check (the limit of the loop, apart from `inner`); 0 leaves the first pass
+        /// without a check. The published first iteration uses 1; the default is 0 because the
+        /// loop costs several times the first pass (see the design page).
         first_inner: i64 = 0, range(0, 1000), proposed, experimental, semantic;
         /// The iterations a violation stays before its window grows by half a side and rips the
         /// nets next to the violation too. Proposed: our own value.

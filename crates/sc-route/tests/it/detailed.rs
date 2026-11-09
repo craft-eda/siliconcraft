@@ -891,6 +891,24 @@ fn the_check_and_reroute_in_the_first_pass_leaves_fewer_violations_and_no_open()
 }
 
 #[test]
+fn a_piece_of_the_first_pass_is_routed_again_up_to_first_inner_times_and_not_more() {
+    // `inner` of `cheap` is 3: the cap of the first pass is `first_inner`, not `inner`.
+    let tries = |n| first_pass(n).0.stats;
+    let (off, one, two, three) = (tries(0), tries(1), tries(2), tries(3));
+    assert_eq!(off.queue_most_tries, 0);
+    assert_eq!(off.queue_searches, 0);
+    assert_eq!(one.queue_most_tries, 1);
+    assert_eq!(two.queue_most_tries, 2);
+    assert!(three.queue_most_tries <= 3);
+    assert!(
+        two.queue_searches > one.queue_searches,
+        "a second try helps on the scatter: {} against {}",
+        two.queue_searches,
+        one.queue_searches
+    );
+}
+
+#[test]
 fn the_first_pass_with_the_queue_is_the_same_at_any_thread_count() {
     let (i, t) = scatter();
     let e = engine(t, Vec::new());

@@ -210,6 +210,8 @@ pub struct DetailedStats {
     pub queue_searches: u64,
     /// Pieces whose metal the loop replaced.
     pub queue_changed: u64,
+    /// The most times one piece was routed in the loop (at most `first_inner`).
+    pub queue_most_tries: u32,
 }
 
 /// What a pass gives.
@@ -595,6 +597,7 @@ pub fn route(
         stats.extended += r.extended;
         stats.queue_searches += r.queue_searches;
         stats.queue_changed += r.queue_changed;
+        stats.queue_most_tries = stats.queue_most_tries.max(r.queue_most_tries);
         let (mut wf, mut vf) = (0usize, 0usize);
         for (k, &net) in r.nets.iter().enumerate() {
             let (we, ve) = r.ends[k];
