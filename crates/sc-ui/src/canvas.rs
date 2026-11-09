@@ -420,7 +420,7 @@ mod label_tests {
             ] {
                 if let Some(f) = fit_label(name, w, 10.0) {
                     let width = f.text.chars().count() as f32 * LABEL_ASPECT * f.size;
-                    assert!(width <= w, "{name} in {w}: {width} ({:?})", f);
+                    assert!(width <= w, "{name} in {w}: {width} ({f:?})");
                     assert!(f.size >= LABEL_MIN - 1e-6 && f.size <= LABEL_MAX);
                 }
             }
