@@ -6,6 +6,7 @@ mod controls;
 mod cover;
 mod cuts;
 mod delay;
+mod hold;
 mod import;
 mod keep;
 mod logic_opt;

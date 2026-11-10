@@ -312,7 +312,7 @@ pub(super) mod tests {
     use sc_equiv::runner::{Tool, ToolIdentity};
     use sc_equiv::testing::FakeRunner;
 
-    use super::super::knobs::EquivKnobs;
+    use super::super::knobs::all_defs;
     use super::*;
 
     const MUX: &str = "sc.word 1\nmodule \"run_mux\" {\n  %0 = input \"c\" : i1\n  \
@@ -421,7 +421,7 @@ pub(super) mod tests {
 
     fn ctx_with(golden: Option<&str>, record: Option<&[u8]>, clock: &[&str]) -> Ctx {
         let mut c = Ctx::new(Db::new());
-        for d in EquivKnobs::defs() {
+        for d in all_defs() {
             c.env.knobs.insert(d.name, d.default);
         }
         // The fake runner records the answers of certifaiger, not of the own checker's tools.
@@ -528,7 +528,7 @@ pub(super) mod tests {
             .filter(|x| x.code().as_str() == "APP1003")
             .map(|x| x.message)
             .collect();
-        assert_eq!(notes.len(), EquivKnobs::defs().len() - 3, "{notes:?}");
+        assert_eq!(notes.len(), all_defs().len() - 3, "{notes:?}");
         assert!(
             notes
                 .iter()

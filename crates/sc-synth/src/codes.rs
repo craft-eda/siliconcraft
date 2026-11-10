@@ -2,7 +2,8 @@
 //!
 //! `SYN00xx` belong to the pass runner. `SYN01xx` are lowering, `SYN02xx` logic optimisation,
 //! `SYN03xx` library and `dont_use`, `SYN04xx` mapping, `SYN05xx` netlist, import and check and
-//! `SYN06xx` the removal of unread registers, `SYN07xx` the timing provider, `SYN08xx` the keep boundaries.
+//! `SYN06xx` the removal of unread registers, `SYN07xx` the timing provider, `SYN08xx` the keep boundaries and `SYN09xx` hold constants (registers that only hold their reset
+//! value).
 
 use sc_api::diag::{Code, CodeInfo};
 
@@ -256,6 +257,19 @@ pub const SYN0709: Code = Code::error("SYN0709");
 pub const SYN0801: Code = Code::error("SYN0801");
 /// The Word IR has no module of the name a keep boundary asks for.
 pub const SYN0802: Code = Code::error("SYN0802");
+
+/// `equiv.resets` is empty.
+pub const SYN0903: Code = Code::note("SYN0903");
+/// Registers whose reset is not a listed reset port at its active level.
+pub const SYN0904: Code = Code::note("SYN0904");
+/// Registers whose reset comes from a synchroniser flop.
+pub const SYN0909: Code = Code::note("SYN0909");
+/// Registers whose reset enters through a kept boundary.
+pub const SYN0910: Code = Code::note("SYN0910");
+/// An `equiv.resets` name that the top does not have.
+pub const SYN0911: Code = Code::warning("SYN0911");
+/// The `equiv.clock` port that the top does not have.
+pub const SYN0916: Code = Code::warning("SYN0916");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -891,5 +905,35 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN0802,
         summary: "the Word IR has no module of the name of a keep boundary",
         explanation: "`synth.keep_boundary` was given a module name, and no module of the Word IR of the design has it. The message names the module. The design is as it was. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0903,
+        summary: "`equiv.resets` is empty",
+        explanation: "`synth.hold_constants` is on and `equiv.resets` lists no reset port. A register is claimed to hold its reset value only through a listed reset port at its active level, so nothing is claimed and the Bit IR is as it was. List the reset ports with their active levels in `equiv.resets`. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN0904,
+        summary: "registers whose reset is not a listed reset port at its active level",
+        explanation: "Per module, the register bits with an asynchronous or synchronous reset control that does not come, through instance pins and complements only, from a port of the top listed in `equiv.resets` at its active level, and not from a synchroniser flop (`SYN0909`) or through a kept boundary (`SYN0910`). The control is logic, another signal, a port at the opposite level or an unlisted port. These registers are not claimed. A register with no reset control, or with a constant one, is not counted. The message names the module and the count. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN0909,
+        summary: "registers whose reset comes from a synchroniser flop",
+        explanation: "Per module, the register bits whose reset control is the output of a register that, through registers only (at most 8 deep), takes a listed reset port as its data or as its own reset control: a reset synchroniser. The control is a register output, not the port, so these registers are not claimed. The message names the module and the count. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN0910,
+        summary: "registers whose reset enters through a kept boundary",
+        explanation: "Per module, the register bits whose reset control comes through the input pins of a module kept as a boundary (`synth.keep_boundary`, `design.keep`) in some instance. No reset fact crosses the ports of a kept module, so these registers are not claimed. The message names the module and the count. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN0911,
+        summary: "an `equiv.resets` name that the top does not have",
+        explanation: "`equiv.resets` names a port that no uninstantiated module of the Bit IR has as an input. No register is claimed from that entry. The message names the port and the tops. Severity: warning.",
+    },
+    CodeInfo {
+        code: SYN0916,
+        summary: "the `equiv.clock` port that the top does not have",
+        explanation: "`equiv.clock` names a port that no uninstantiated module of the Bit IR has as an input. No register with a synchronous reset is claimed. The message names the port and the tops. Severity: warning.",
     },
 ];

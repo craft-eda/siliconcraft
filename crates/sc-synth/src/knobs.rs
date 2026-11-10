@@ -3,6 +3,8 @@
 //! `SynthKnobs` is registered by `sc-app`, because the pass runner reads it. The other sets are
 //! registered by the command that first reads them.
 
+use std::collections::BTreeMap;
+
 sc_api::knobs! {
     /// Knobs shared by every synthesis pass.
     pub struct SynthKnobs in "synth" {
@@ -20,6 +22,26 @@ sc_api::knobs! {
         /// instantiates by name stays and is noted (`SYN0302`). The default is the empty list:
         /// only the Liberty flag keeps a cell out.
         dont_use: Vec<String> = Vec::<String>::new(), any, proposed, experimental, semantic;
+        /// Find the registers that only hold their reset value and make them constants
+        /// (`synth.remove_unread`), reading the reset ports of `equiv.resets` and the clock of
+        /// `equiv.clock`. Off: nothing changes. It turns on when the sign-off agreement, the
+        /// fuzz and the measurement of #305 (J6, J7 and J8) pass.
+        hold_constants: bool = false, any, proposed, experimental, semantic;
+    }
+}
+
+sc_api::knobs! {
+    /// The ports of the top that equivalence checking and `synth.remove_unread` read.
+    pub struct EquivPortKnobs in "equiv" {
+        /// The clock of the run: `["none"]` for a design without a register, or the port of the
+        /// top module and its active edge, `["clk_i", "posedge"]`. There is no default: a
+        /// run without a value is an error. The empty list stands for "not given". The model
+        /// refuses `none` for a design that has a register, and a falling edge.
+        clock: Vec<String> = Vec::<String>::new(), any, proposed, experimental, semantic;
+        /// The reset ports and their active levels, `high` or `low`. The reset ports are
+        /// active in the steps of the reset phase (`reset_steps`) and free after it. The default is the empty table: the
+        /// design has no reset port.
+        resets: BTreeMap<String, String> = BTreeMap::<String, String>::new(), one_of("high", "low"), proposed, experimental, semantic;
     }
 }
 

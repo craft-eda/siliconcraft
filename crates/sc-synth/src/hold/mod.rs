@@ -1,0 +1,257 @@
+//! Registers that only hold their reset value (#305): the reset and clock facts.
+//!
+//! [`HoldConstants`] is a pass of the runner on a [`BitSubject`]. It runs first in
+//! `synth.remove_unread` when the knob `synth.hold_constants` is on. It changes nothing yet: it
+//! computes the [`Facts`] (which input bit of which module is a listed reset port at its active
+//! level, or the top clock port) and raises the notes and warnings about the reset table and
+//! about the registers whose reset is not such a port.
+//!
+//! The classification of the registers is one task per module (`sc_kernel::try_map`, read-only on
+//! the Bit IR, results in module order), so the notes come in module order at any thread count.
+//! Memory: the facts hold one entry per input bit with a fact; a task holds the registers of its
+//! module. The fact pass is serial and linear in the instance pins (see [`facts`]).
+
+pub mod facts;
+
+use sc_api::diag::Diagnostic;
+use sc_bit::{BModuleId, BitIr, BitPortDir, Lit, NodeKind};
+use sc_kernel::Env;
+
+use crate::codes::{SYN0903, SYN0904, SYN0909, SYN0910, SYN0911, SYN0916};
+use crate::runner::Pass;
+use crate::sweep::BitSubject;
+pub use facts::{ClockFact, Fact, Facts, HoldInputs, ResetFact};
+
+/// The deepest chain of registers that the synchroniser rule follows.
+const SYNC_DEPTH: u32 = 8;
+
+/// Why a register is not a candidate, or that it is one.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum ResetKind {
+    /// No reset control, or a constant one: no claim and no note.
+    None,
+    /// A listed reset port at its active level drives the control.
+    Listed,
+    /// The control is something else.
+    Other,
+    /// The control comes from a synchroniser flop.
+    Synchroniser,
+    /// The control enters through the inputs of a kept module.
+    Kept,
+}
+
+/// The register bits of one module by the kind of their reset.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct ModuleResets {
+    /// Resets that are a listed port at its active level.
+    pub listed: u32,
+    /// Resets that are not (`SYN0904`).
+    pub other: u32,
+    /// Resets from a synchroniser flop (`SYN0909`).
+    pub synchroniser: u32,
+    /// Resets entering through a kept boundary (`SYN0910`).
+    pub kept: u32,
+}
+
+/// The pass that computes the facts and raises the notes.
+#[derive(Debug, Default)]
+pub struct HoldConstants {
+    /// The listed reset ports and the clock port of the run.
+    pub inputs: HoldInputs,
+    /// The facts of the last run.
+    pub facts: Facts,
+    /// The registers of the last run by module (ID order, with the module name).
+    pub modules: Vec<(String, ModuleResets)>,
+    /// The notes and warnings of the last run.
+    notes: Vec<Diagnostic>,
+}
+
+impl HoldConstants {
+    /// A pass for the ports `inputs`.
+    #[must_use]
+    pub fn new(inputs: HoldInputs) -> HoldConstants {
+        HoldConstants {
+            inputs,
+            ..HoldConstants::default()
+        }
+    }
+
+    /// The notes of the last run: the table notes first, then one note per module and code.
+    #[must_use]
+    pub fn notes(&self) -> Vec<Diagnostic> {
+        self.notes.clone()
+    }
+}
+
+impl Pass<BitSubject> for HoldConstants {
+    fn name(&self) -> &'static str {
+        "hold_constants"
+    }
+
+    fn run(&mut self, subject: &mut BitSubject, env: &mut Env) -> Result<(), Diagnostic> {
+        env.job.check()?;
+        let ir = &subject.ir;
+        self.notes.clear();
+        self.modules.clear();
+        self.facts = Facts::default();
+        if self.inputs.resets.is_empty() {
+            self.notes.push(Diagnostic::new(
+                SYN0903,
+                "`equiv.resets` is empty: no register is claimed to hold its reset value",
+            ));
+            return Ok(());
+        }
+        self.table_notes(ir);
+        self.facts = Facts::compute(ir, &self.inputs, &subject.kept);
+        let mods = ir.modules();
+        let (facts, ir_ref) = (&self.facts, ir);
+        let counts = sc_kernel::try_map(&mods, |_, &m| Ok(classify_module(ir_ref, facts, m)))?;
+        for (&m, c) in mods.iter().zip(counts) {
+            let name = ir.module_name(m).to_owned();
+            for (code, n, what) in [
+                (
+                    SYN0904,
+                    c.other,
+                    "whose reset is not a listed reset port at its active level",
+                ),
+                (SYN0909, c.synchroniser, "whose reset comes from a synchroniser flop"),
+                (SYN0910, c.kept, "whose reset enters through a kept boundary"),
+            ] {
+                if n > 0 {
+                    self.notes.push(
+                        Diagnostic::new(code, format!("module {name}: {n} register bits {what}"))
+                            .with_payload(serde_json::json!({ "module": name, "registers": n })),
+                    );
+                }
+            }
+            self.modules.push((name, c));
+        }
+        Ok(())
+    }
+}
+
+impl HoldConstants {
+    /// `SYN0911` and `SYN0916`: the listed names that no top has.
+    fn table_notes(&mut self, ir: &BitIr) {
+        let mut roots: Vec<BModuleId> = ir.modules();
+        for m in ir.modules() {
+            for i in ir.insts_of(m) {
+                let c = ir.inst_callee(i);
+                roots.retain(|&r| r != c);
+            }
+        }
+        let has = |name: &str| {
+            roots.iter().any(|&m| {
+                ir.ports_of(m).into_iter().any(|p| {
+                    let info = ir.port_info(p);
+                    info.dir == BitPortDir::In && ir.str(info.name) == name
+                })
+            })
+        };
+        let tops: Vec<&str> = roots.iter().map(|&m| ir.module_name(m)).collect();
+        let tops = tops.join(", ");
+        for (name, _) in &self.inputs.resets {
+            if !has(name) {
+                self.notes.push(
+                    Diagnostic::new(
+                        SYN0911,
+                        format!(
+                            "`equiv.resets` names `{name}`, which the top ({tops}) has no input port of: no claim comes from it"
+                        ),
+                    )
+                    .with_payload(serde_json::json!({ "port": name })),
+                );
+            }
+        }
+        if let Some(clock) = &self.inputs.clock
+            && !has(clock)
+        {
+            self.notes.push(
+                Diagnostic::new(
+                    SYN0916,
+                    format!(
+                        "`equiv.clock` names `{clock}`, which the top ({tops}) has no input port of: no synchronous reset is claimed"
+                    ),
+                )
+                .with_payload(serde_json::json!({ "port": clock })),
+            );
+        }
+    }
+}
+
+/// The kind of the reset of the register with control literals `async_ctrl` and `sync_ctrl`.
+#[must_use]
+pub fn reset_kind(
+    ir: &BitIr,
+    facts: &Facts,
+    m: BModuleId,
+    async_ctrl: Option<Lit>,
+    sync_ctrl: Option<Lit>,
+) -> ResetKind {
+    let live = |l: Option<Lit>| l.filter(|l| l.node().raw() != 0);
+    let (a, s) = (live(async_ctrl), live(sync_ctrl));
+    let listed = |l: Lit| {
+        facts
+            .of_lit(ir, m, l)
+            .reset
+            .is_some_and(|r| !r.inverted)
+    };
+    if a.is_some_and(listed) || s.is_some_and(listed) {
+        return ResetKind::Listed;
+    }
+    let Some(l) = a.or(s) else {
+        return ResetKind::None;
+    };
+    if facts.of_lit(ir, m, l).via_kept {
+        return ResetKind::Kept;
+    }
+    if from_synchroniser(ir, facts, m, l, SYNC_DEPTH) {
+        return ResetKind::Synchroniser;
+    }
+    ResetKind::Other
+}
+
+/// Whether `l` is the output of a register that, through registers only, takes a reset port as
+/// its data or its control.
+fn from_synchroniser(ir: &BitIr, facts: &Facts, m: BModuleId, l: Lit, depth: u32) -> bool {
+    let n = l.node();
+    if depth == 0 || ir.node_kind(n) != NodeKind::Dff {
+        return false;
+    }
+    let Some(seq) = ir.seq_of(n) else {
+        return false;
+    };
+    let info = ir.seq_info(seq);
+    let on_reset = |l: Lit| facts.of_lit(ir, m, l).reset.is_some();
+    info.async_ctrl.is_some_and(|(c, _)| on_reset(c))
+        || info.sync_ctrl.is_some_and(|(c, _)| on_reset(c))
+        || on_reset(info.data)
+        || from_synchroniser(ir, facts, m, info.data, depth - 1)
+}
+
+/// The registers of `m` by the kind of their reset.
+fn classify_module(ir: &BitIr, facts: &Facts, m: BModuleId) -> ModuleResets {
+    let mut out = ModuleResets::default();
+    for n in ir.nodes_of(m) {
+        if ir.node_kind(n) != NodeKind::Dff {
+            continue;
+        }
+        let Some(seq) = ir.seq_of(n) else { continue };
+        let info = ir.seq_info(seq);
+        let k = reset_kind(
+            ir,
+            facts,
+            m,
+            info.async_ctrl.map(|c| c.0),
+            info.sync_ctrl.map(|c| c.0),
+        );
+        match k {
+            ResetKind::None => {}
+            ResetKind::Listed => out.listed += 1,
+            ResetKind::Other => out.other += 1,
+            ResetKind::Synchroniser => out.synchroniser += 1,
+            ResetKind::Kept => out.kept += 1,
+        }
+    }
+    out
+}

@@ -304,7 +304,7 @@ mod tests {
     use sc_db::Db;
 
     use super::super::frontend::tests::fake;
-    use super::super::knobs::EquivKnobs;
+    use super::super::knobs::all_defs;
     use super::*;
 
     const RECORD: &[u8] = b"{\"tops\":[\"net_comb\"]}";
@@ -330,7 +330,7 @@ endmodule
 
     fn ctx(record: Option<&[u8]>, clock: &[&str]) -> Ctx {
         let mut c = Ctx::new(Db::new());
-        for d in EquivKnobs::defs() {
+        for d in all_defs() {
             c.env.knobs.insert(d.name, d.default);
         }
         // The fake runner records the answers of certifaiger, not of the own checker's tools.

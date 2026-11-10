@@ -1,0 +1,374 @@
+//! `HoldConstants` (#305, J1): the reset and clock facts, the table notes and the register notes.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::many_single_char_names,
+    reason = "tests; literals read best as a, b, m"
+)]
+
+use sc_api::diag::Diagnostic;
+use sc_api::knob::Knobs;
+use sc_bit::{BModuleId, BitIr, DffSpec, Lit, SetReset};
+use sc_db::DpRegionTable;
+use sc_kernel::Env;
+use sc_synth::codes::{SYN0903, SYN0904, SYN0909, SYN0910, SYN0911, SYN0916};
+use sc_synth::{BitRefinement, BitSubject, HoldConstants, HoldInputs, SynthKnobs, run_pass};
+
+fn env() -> Env {
+    let mut env = Env::default();
+    for d in SynthKnobs::defs() {
+        env.knobs.insert(d.name, d.default);
+    }
+    env.step = "hold".into();
+    env.seed = 1;
+    env
+}
+
+fn inputs(resets: &[(&str, bool)], clock: Option<&str>) -> HoldInputs {
+    let mut resets: Vec<(String, bool)> = resets
+        .iter()
+        .map(|&(n, h)| (n.to_owned(), h))
+        .collect();
+    resets.sort();
+    HoldInputs {
+        resets,
+        clock: clock.map(str::to_owned),
+    }
+}
+
+fn run(
+    ir: BitIr,
+    tops: Vec<BModuleId>,
+    kept: Vec<BModuleId>,
+    inputs: HoldInputs,
+) -> (BitSubject, HoldConstants) {
+    let mut s = BitSubject {
+        ir,
+        regions: DpRegionTable::default(),
+        libs: None,
+        tops,
+        kept,
+    };
+    let mut pass = HoldConstants::new(inputs);
+    run_pass(&mut env(), &mut pass, &mut s, &BitRefinement).unwrap();
+    (s, pass)
+}
+
+fn dff(clk: Lit, d: Lit, async_ctrl: Option<Lit>, sync_ctrl: Option<Lit>) -> DffSpec {
+    DffSpec {
+        clk,
+        d,
+        en: None,
+        async_ctrl: async_ctrl.map(|l| (l, SetReset::Reset)),
+        sync_ctrl: sync_ctrl.map(|l| (l, SetReset::Reset)),
+    }
+}
+
+/// A child with inputs `r` and `clk` and one flop `q` with the async control `ctl(r)`.
+fn child(ir: &mut BitIr, name: &str, ctl: impl Fn(Lit) -> Lit) -> (BModuleId, Lit, Lit) {
+    let c = ir.add_module(name);
+    let r = ir.add_input(c, "r", 0).unwrap();
+    let clk = ir.add_input(c, "clk", 0).unwrap();
+    let (_, q) = ir
+        .dff(c, dff(clk, Lit::TRUE, Some(ctl(r)), None), "q", None)
+        .unwrap();
+    ir.add_output(c, "o", 0, q).unwrap();
+    (c, r, clk)
+}
+
+/// A top with the inputs `clk`, `rst_n` and `x` and its output `o` driven by the instances.
+fn top(ir: &mut BitIr) -> (BModuleId, Lit, Lit, Lit) {
+    let t = ir.add_module("top");
+    let clk = ir.add_input(t, "clk", 0).unwrap();
+    let rst = ir.add_input(t, "rst_n", 0).unwrap();
+    let x = ir.add_input(t, "x", 0).unwrap();
+    (t, clk, rst, x)
+}
+
+fn instance(ir: &mut BitIr, t: BModuleId, c: BModuleId, name: &str, r: Lit, clk: Lit) -> Lit {
+    ir.inst(t, c, name, &[r, clk]).unwrap().1[0]
+}
+
+fn codes(notes: &[Diagnostic]) -> Vec<String> {
+    notes.iter().map(|d| d.code().as_str().to_owned()).collect()
+}
+
+#[test]
+fn facts_go_through_pins_and_complements() {
+    let mut ir = BitIr::new();
+    let (c, r, clk_c) = child(&mut ir, "c", |r| r);
+    let (t, clk, rst, _) = top(&mut ir);
+    // The child sees !rst_n: 1 exactly when the active-low reset is active.
+    let o = instance(&mut ir, t, c, "u", rst.not(), clk);
+    ir.add_output(t, "o", 0, o).unwrap();
+    let (s, pass) = run(ir, vec![], vec![], inputs(&[("rst_n", false)], Some("clk")));
+    let f = pass.facts.of_lit(&s.ir, c, r);
+    let rf = f.reset.unwrap();
+    assert!(!rf.inverted && rf.reset == 0 && rf.bit == 0);
+    // The complement of the child input is 1 when the reset is inactive.
+    assert!(pass.facts.of_lit(&s.ir, c, r.not()).reset.unwrap().inverted);
+    let cf = pass.facts.of_lit(&s.ir, c, clk_c).clock.unwrap();
+    assert!(!cf.inverted && cf.bit == 0);
+    // The top port itself: low reset, so its node is 1 when the reset is inactive.
+    assert!(pass.facts.of_lit(&s.ir, t, rst).reset.unwrap().inverted);
+    assert!(pass.facts.of_lit(&s.ir, t, clk).clock.is_some());
+    // A port that is not listed has no fact, nor has a constant.
+    assert!(pass.facts.of_lit(&s.ir, t, Lit::TRUE).is_none());
+    // The register is reset by a listed port at its active level: no note.
+    assert!(pass.notes().is_empty(), "{:?}", pass.notes());
+    assert_eq!(pass.modules.iter().map(|m| m.1.listed).sum::<u32>(), 1);
+}
+
+#[test]
+fn the_active_level_decides() {
+    let mut ir = BitIr::new();
+    let (c, _, _) = child(&mut ir, "c", |r| r);
+    let (t, clk, rst, _) = top(&mut ir);
+    // The child sees rst_n itself: 1 when the active-low reset is inactive.
+    let o = instance(&mut ir, t, c, "u", rst, clk);
+    ir.add_output(t, "o", 0, o).unwrap();
+    let (_, pass) = run(ir, vec![], vec![], inputs(&[("rst_n", false)], None));
+    let notes = pass.notes();
+    assert_eq!(codes(&notes), ["SYN0904"]);
+    assert_eq!(
+        notes[0].message,
+        "module c: 1 register bits whose reset is not a listed reset port at its active level"
+    );
+    assert_eq!(*notes[0].code(), SYN0904);
+}
+
+#[test]
+fn two_instances_with_different_polarity_give_no_fact() {
+    let mut ir = BitIr::new();
+    let (c, r, _) = child(&mut ir, "c", |r| r);
+    let (t, clk, rst, _) = top(&mut ir);
+    let a = instance(&mut ir, t, c, "u0", rst.not(), clk);
+    let b = instance(&mut ir, t, c, "u1", rst, clk);
+    let g = ir.xor(t, a, b, None).unwrap();
+    ir.add_output(t, "o", 0, g).unwrap();
+    let (s, pass) = run(ir, vec![], vec![], inputs(&[("rst_n", false)], None));
+    assert!(pass.facts.of_lit(&s.ir, c, r).reset.is_none());
+    assert_eq!(codes(&pass.notes()), ["SYN0904"]);
+}
+
+#[test]
+fn two_instances_with_the_same_fact_keep_it() {
+    let mut ir = BitIr::new();
+    let (c, r, _) = child(&mut ir, "c", |r| r);
+    let (t, clk, rst, _) = top(&mut ir);
+    let a = instance(&mut ir, t, c, "u0", rst.not(), clk);
+    let b = instance(&mut ir, t, c, "u1", rst.not(), clk);
+    let g = ir.xor(t, a, b, None).unwrap();
+    ir.add_output(t, "o", 0, g).unwrap();
+    let (s, pass) = run(ir, vec![], vec![], inputs(&[("rst_n", false)], None));
+    assert!(pass.facts.of_lit(&s.ir, c, r).reset.is_some());
+    assert!(pass.notes().is_empty());
+}
+
+#[test]
+fn an_instance_driven_by_logic_or_another_port_gives_no_fact() {
+    let mut ir = BitIr::new();
+    let (c, r, _) = child(&mut ir, "c", |r| r);
+    let (t, clk, rst, x) = top(&mut ir);
+    let a = instance(&mut ir, t, c, "u0", rst.not(), clk);
+    let g = ir.and(t, rst, x, None).unwrap();
+    let b = instance(&mut ir, t, c, "u1", g, clk);
+    let h = ir.xor(t, a, b, None).unwrap();
+    ir.add_output(t, "o", 0, h).unwrap();
+    let (s, pass) = run(ir, vec![], vec![], inputs(&[("rst_n", false)], None));
+    assert!(pass.facts.of_lit(&s.ir, c, r).reset.is_none());
+}
+
+#[test]
+fn a_kept_module_is_a_root() {
+    let mut ir = BitIr::new();
+    // leaf(r, clk) is instantiated by the kept module k, k by the top.
+    let (leaf, lr, _) = child(&mut ir, "leaf", |r| r);
+    let k = ir.add_module("k");
+    let kr = ir.add_input(k, "r", 0).unwrap();
+    let kclk = ir.add_input(k, "clk", 0).unwrap();
+    let (_, kq) = ir
+        .dff(k, dff(kclk, Lit::TRUE, Some(kr), None), "kq", None)
+        .unwrap();
+    let lo = instance(&mut ir, k, leaf, "l", kr, kclk);
+    let g = ir.xor(k, lo, kq, None).unwrap();
+    ir.add_output(k, "o", 0, g).unwrap();
+    let (t, clk, rst, _) = top(&mut ir);
+    let o = instance(&mut ir, t, k, "u", rst.not(), clk);
+    ir.add_output(t, "o", 0, o).unwrap();
+    let want = inputs(&[("rst_n", false)], Some("clk"));
+    // Not kept: the fact reaches both.
+    let (s, pass) = run(ir.clone(), vec![], vec![], want.clone());
+    assert!(pass.facts.of_lit(&s.ir, k, kr).reset.is_some());
+    assert!(pass.facts.of_lit(&s.ir, leaf, lr).reset.is_some());
+    assert!(pass.notes().is_empty());
+    // Kept: no fact on its inputs or below, and the registers say why.
+    let (s, pass) = run(ir, vec![], vec![k], want);
+    assert!(pass.facts.is_kept(k));
+    assert!(pass.facts.of_lit(&s.ir, k, kr).reset.is_none());
+    assert!(pass.facts.of_lit(&s.ir, k, kclk).clock.is_none());
+    assert!(pass.facts.of_lit(&s.ir, leaf, lr).reset.is_none());
+    let notes = pass.notes();
+    assert_eq!(codes(&notes), ["SYN0910", "SYN0910"]);
+    assert_eq!(
+        notes[0].message,
+        "module leaf: 1 register bits whose reset enters through a kept boundary"
+    );
+    assert_eq!(notes[1].message.split(':').next().unwrap(), "module k");
+    assert_eq!(*notes[0].code(), SYN0910);
+}
+
+#[test]
+fn a_top_that_is_also_instantiated_is_not_a_root() {
+    let mut ir = BitIr::new();
+    // `inner` is a top of the elaboration and is instantiated by `outer`, which feeds its
+    // port `rst_n` with a signal that is not a listed reset.
+    let inner = ir.add_module("inner");
+    let irst = ir.add_input(inner, "rst_n", 0).unwrap();
+    let iclk = ir.add_input(inner, "clk", 0).unwrap();
+    let (_, q) = ir
+        .dff(inner, dff(iclk, Lit::TRUE, Some(irst.not()), None), "q", None)
+        .unwrap();
+    ir.add_output(inner, "o", 0, q).unwrap();
+    let outer = ir.add_module("outer");
+    let x = ir.add_input(outer, "x", 0).unwrap();
+    let oclk = ir.add_input(outer, "clk", 0).unwrap();
+    let o = ir.inst(outer, inner, "u", &[x, oclk]).unwrap().1[0];
+    ir.add_output(outer, "o", 0, o).unwrap();
+    let (s, pass) = run(
+        ir,
+        vec![inner],
+        vec![],
+        inputs(&[("rst_n", false)], Some("clk")),
+    );
+    assert!(pass.facts.of_lit(&s.ir, inner, irst).is_none());
+    // The clock does reach it, from the root `outer`.
+    assert!(pass.facts.of_lit(&s.ir, inner, iclk).clock.is_some());
+    let notes = pass.notes();
+    assert_eq!(codes(&notes), ["SYN0911", "SYN0904"]);
+    assert_eq!(
+        notes[0].message,
+        "`equiv.resets` names `rst_n`, which the top (outer) has no input port of: no claim comes from it"
+    );
+    assert_eq!(
+        notes[1].message,
+        "module inner: 1 register bits whose reset is not a listed reset port at its active level"
+    );
+}
+
+#[test]
+fn the_tables_are_checked_against_the_top() {
+    let mut ir = BitIr::new();
+    let (t, _, _, x) = top(&mut ir);
+    ir.add_output(t, "o", 0, x).unwrap();
+    let (_, pass) = run(
+        ir.clone(),
+        vec![],
+        vec![],
+        inputs(&[("rst_n", false), ("arst", true), ("zrst", true)], Some("clock")),
+    );
+    let notes = pass.notes();
+    assert_eq!(codes(&notes), ["SYN0911", "SYN0911", "SYN0916"]);
+    assert_eq!(*notes[0].code(), SYN0911);
+    assert!(notes[0].message.contains("`arst`"), "{}", notes[0].message);
+    assert!(notes[1].message.contains("`zrst`"));
+    assert_eq!(*notes[2].code(), SYN0916);
+    assert_eq!(
+        notes[2].message,
+        "`equiv.clock` names `clock`, which the top (top) has no input port of: no synchronous reset is claimed"
+    );
+    // An empty table: one note and no claim, no facts.
+    let (_, pass) = run(ir, vec![], vec![], inputs(&[], Some("clk")));
+    let notes = pass.notes();
+    assert_eq!(codes(&notes), ["SYN0903"]);
+    assert_eq!(*notes[0].code(), SYN0903);
+    assert_eq!(
+        notes[0].message,
+        "`equiv.resets` is empty: no register is claimed to hold its reset value"
+    );
+}
+
+#[test]
+fn a_reset_from_a_synchroniser_is_counted_apart() {
+    let mut ir = BitIr::new();
+    let (t, clk, rst, x) = top(&mut ir);
+    // s = flop(1) with the async reset rst_n; the second synchroniser stage; the register that
+    // the synchronised reset resets.
+    let (_, s1) = ir
+        .dff(t, dff(clk, Lit::TRUE, Some(rst.not()), None), "s1", None)
+        .unwrap();
+    let (_, s2) = ir.dff(t, dff(clk, s1, None, None), "s2", None).unwrap();
+    let (_, q) = ir
+        .dff(t, dff(clk, x, Some(s2.not()), None), "q", None)
+        .unwrap();
+    let (_, u) = ir
+        .dff(t, dff(clk, x, Some(x), None), "u", None)
+        .unwrap();
+    let g = ir.xor(t, q, u, None).unwrap();
+    ir.add_output(t, "o", 0, g).unwrap();
+    let (_, pass) = run(ir, vec![], vec![], inputs(&[("rst_n", false)], Some("clk")));
+    let notes = pass.notes();
+    // s1 is listed; s2 has no reset; q is from the synchroniser; u is from the plain port x.
+    assert_eq!(codes(&notes), ["SYN0904", "SYN0909"]);
+    assert_eq!(*notes[1].code(), SYN0909);
+    assert_eq!(
+        notes[1].message,
+        "module top: 1 register bits whose reset comes from a synchroniser flop"
+    );
+    assert_eq!(
+        notes[0].message,
+        "module top: 1 register bits whose reset is not a listed reset port at its active level"
+    );
+}
+
+#[test]
+fn a_sync_reset_counts_and_no_or_constant_reset_does_not() {
+    let mut ir = BitIr::new();
+    let (t, clk, rst, x) = top(&mut ir);
+    // Sync control on the listed port: listed. Async that is not listed but sync that is: listed.
+    let (_, a) = ir
+        .dff(t, dff(clk, x, None, Some(rst.not())), "a", None)
+        .unwrap();
+    let (_, b) = ir
+        .dff(t, dff(clk, x, Some(x), Some(rst.not())), "b", None)
+        .unwrap();
+    // No reset, and constant resets: no note.
+    let (_, c) = ir.dff(t, dff(clk, x, None, None), "c", None).unwrap();
+    let (_, d) = ir
+        .dff(t, dff(clk, x, Some(Lit::FALSE), None), "d", None)
+        .unwrap();
+    let gs = [a, b, c, d];
+    let mut acc = gs[0];
+    for g in &gs[1..] {
+        acc = ir.xor(t, acc, *g, None).unwrap();
+    }
+    ir.add_output(t, "o", 0, acc).unwrap();
+    let (_, pass) = run(ir, vec![], vec![], inputs(&[("rst_n", false)], None));
+    assert!(pass.notes().is_empty(), "{:?}", pass.notes());
+    assert_eq!(pass.modules[0].1.listed, 2);
+}
+
+#[test]
+fn the_pass_changes_nothing_and_the_notes_do_not_depend_on_the_threads() {
+    let mut ir = BitIr::new();
+    let (t, clk, rst, _) = top(&mut ir);
+    let mut acc = Lit::FALSE;
+    for k in 0..24u32 {
+        let (c, _, _) = child(&mut ir, &format!("c{k}"), |r| if k % 3 == 0 { r.not() } else { r });
+        let o = instance(&mut ir, t, c, &format!("u{k}"), rst.not(), clk);
+        acc = ir.xor(t, acc, o, None).unwrap();
+    }
+    ir.add_output(t, "o", 0, acc).unwrap();
+    let before = ir.clone();
+    let want = inputs(&[("rst_n", false)], Some("clk"));
+    let out = sc_kernel::determinism_check(|| {
+        let (s, pass) = run(ir.clone(), vec![], vec![], want.clone());
+        assert!(s.ir.content_eq(&before));
+        pass.notes()
+            .iter()
+            .map(|d| format!("{} {}", d.code().as_str(), d.message))
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(out.len(), 8);
+    assert!(out[0].starts_with("SYN0904 module c0:"), "{out:?}");
+}

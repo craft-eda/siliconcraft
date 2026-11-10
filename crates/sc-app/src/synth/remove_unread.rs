@@ -11,8 +11,10 @@ use sc_api::diag::Diagnostic;
 use sc_bit::{BIT, BitIr};
 use sc_kernel::Ctx;
 use sc_synth::codes::SYN0602;
+use sc_api::knob::Knobs as _;
 use sc_synth::{
-    BitRefinement, BitSubject, RemoveUnread, TOPS, Tops, applied_in, run_pass, tops_in,
+    BitRefinement, BitSubject, EquivPortKnobs, HoldConstants, HoldInputs, RemoveUnread,
+    SynthKnobs, TOPS, Tops, applied_in, run_pass, tops_in,
 };
 use sc_word::{WORD, WordIr};
 use schemars::JsonSchema;
@@ -58,6 +60,32 @@ fn registers(ir: &BitIr) -> u32 {
         .unwrap_or(u32::MAX)
 }
 
+/// The reset ports and the clock port of the run, from `equiv.resets` and `equiv.clock`.
+///
+/// # Errors
+///
+/// `APP1002` when `equiv.clock` is neither empty, `["none"]` nor a port and an edge.
+fn hold_inputs(values: &sc_api::knob::KnobValues) -> Result<HoldInputs, Diagnostic> {
+    let k = EquivPortKnobs::from_values(values)?;
+    // `settings` is the one reading of the shape; an empty clock is not an error here.
+    let clock = if k.clock.is_empty() {
+        None
+    } else {
+        match crate::equiv::knobs::clock(&k.clock)? {
+            sc_equiv::model::seq::ClockSpec::None => None,
+            sc_equiv::model::seq::ClockSpec::One { port, .. } => Some(port),
+        }
+    };
+    Ok(HoldInputs {
+        resets: k
+            .resets
+            .iter()
+            .map(|(port, level)| (port.clone(), level != "low"))
+            .collect(),
+        clock,
+    })
+}
+
 impl Command<Ctx> for RemoveUnreadCmd {
     type Params = RemoveUnreadParams;
     type Output = UnreadRemoval;
@@ -68,13 +96,14 @@ impl Command<Ctx> for RemoveUnreadCmd {
             "Remove the registers that nothing reads from the Bit IR",
             CommandKind::Mutation,
             Stability::Experimental,
-            &["synth"],
+            &["synth", "equiv.resets", "equiv.clock"],
             &[],
         )
         .with_description(
             "Removes the flops, latches and clock gates of the Bit IR whose output nothing reads, and the AND and XOR gates that fed only them. A node is read when an output port bit of a top, a cell input or a tri-state port node reaches it through the operands, clocks, enables, data and controls of nodes that are themselves read, and through the instance tree: an instance input is read when the callee reads the input bit, and an output bit of a callee is read when an instance output of it is read, in any module. A register that only feeds itself, or only other unread registers, is unread too, and so is a loop through a child that nothing outside reads. The walk is one pass over the design and is linear in its size.\n\n\
             A module is shared by its instances, so a node of a callee is read when any instance reads it. A module that loses a register this way also loses the gates the walk finds unread in it; an output port bit that no instance reads and whose driver is removed is driven by 0, and an instance input that reads a removed node is connected to 0. The ports and instances stay. A module that loses no register loses only what nothing in it reads. A clock gate is removed only when nothing reads its output, which includes the clocks of the registers that are kept.\n\n\
-            The pass runs through the pass runner. With `synth.self_check` on, which is the default, the result is compared with the input: the nodes that are live before and dead after must be removable together from a copy of the input, by a scan of the rows that does not share the walk of the pass, and the copy must be equal to the result. The note `SYN0601` gives the register bits and gates removed for each module that lost a register bit; gates that nothing reads in a module without such a loss are removed without a note and counted in `gates_removed`. The result must also be unread in the walk across the instance tree run again on the input. A self-check that fails is `SYN0603` to `SYN0607`. `synth.check` accounts for the removed registers: it shows on the lowered Word IR that nothing reads them and leaves them out of the pairing. The self-check is a check of our own work; sign-off is the external checker.",
+            The pass runs through the pass runner. With `synth.self_check` on, which is the default, the result is compared with the input: the nodes that are live before and dead after must be removable together from a copy of the input, by a scan of the rows that does not share the walk of the pass, and the copy must be equal to the result. The note `SYN0601` gives the register bits and gates removed for each module that lost a register bit; gates that nothing reads in a module without such a loss are removed without a note and counted in `gates_removed`. The result must also be unread in the walk across the instance tree run again on the input. A self-check that fails is `SYN0603` to `SYN0607`. `synth.check` accounts for the removed registers: it shows on the lowered Word IR that nothing reads them and leaves them out of the pairing. The self-check is a check of our own work; sign-off is the external checker.\n\n\
+            With `synth.hold_constants` on, the command first reads the reset and clock facts: which input bit of which module is, through instance pins and complements only, a port of the top listed in `equiv.resets` at its active level, or the port of `equiv.clock`. The meet over all instances decides, a kept module gets no fact on its inputs, and the trace ends at the ports of the modules that nothing instantiates. This changes nothing yet. It raises the notes `SYN0903` (no reset listed), `SYN0904`, `SYN0909` and `SYN0910` (registers whose reset is not a listed port, comes from a synchroniser or enters through a kept boundary, by module) and the warnings `SYN0911` and `SYN0916` (a listed name that the top lacks).",
         )
         .with_examples(const { &[
             Example::flow(
@@ -107,7 +136,8 @@ command = "synth.remove_unread"
         .with_see_also(&["synth.lower", "synth.logic_opt", "synth.check"])
         .with_diagnostics(&[
             "SYN0001", "SYN0005", "SYN0006", "SYN0601", "SYN0602", "SYN0603", "SYN0604",
-            "SYN0605", "SYN0606", "SYN0607",
+            "SYN0605", "SYN0606", "SYN0607", "SYN0903", "SYN0904", "SYN0909", "SYN0910",
+            "SYN0911", "SYN0916", "APP1002",
         ])
         .with_undoable(true)
         .with_cancellable(true)
@@ -142,6 +172,14 @@ command = "synth.remove_unread"
                 .map(|w| applied_in(bit, w, design.ext::<Tops>(&TOPS)))
                 .unwrap_or_default(),
         };
+        if SynthKnobs::from_values(&ctx.env.knobs)?.hold_constants {
+            let inputs = hold_inputs(&ctx.env.knobs)?;
+            let mut hold = HoldConstants::new(inputs);
+            run_pass(&mut ctx.env, &mut hold, &mut subject, &BitRefinement)?;
+            for d in hold.notes() {
+                ctx.env.emit(d);
+            }
+        }
         let mut pass = RemoveUnread::default();
         run_pass(&mut ctx.env, &mut pass, &mut subject, &BitRefinement)?;
         let out = UnreadRemoval {

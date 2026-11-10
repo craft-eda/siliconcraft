@@ -2352,9 +2352,9 @@ area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
 name = "Sequential constant propagation with assumed reset state and restriction-aware trimming"
 need = "Propagate constants through registers under an assumed reset state, then trim results that break power intent or restrictions."
 reference = "none"
-status = "planned"
+status = "in-progress"
 issues = [305]
-note = "Expected impact: medium to high. Published source: Entrena and Cheng ICCAD 1993 (variant of)."
+note = "The reset ports and the clock of the top are traced through instance pins and complements to every module input, with the meet over all instances and kept boundaries as roots; the registers whose reset is not a listed port are reported. No register is made constant yet. Published source: Entrena and Cheng ICCAD 1993 (variant of)."
 
 [[capability]]
 area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"

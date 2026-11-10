@@ -19,6 +19,7 @@
 pub mod check;
 pub mod codes;
 pub mod controls;
+pub mod hold;
 pub mod knobs;
 pub mod logic_opt;
 pub mod lower;
@@ -39,8 +40,9 @@ pub use controls::{
     Carriers, ControlCounts, ENUMERATE_SELECTS, FlopKind, Limit, ProofBudget, TakeControls, Taken,
     Unproven, holds::verify_holds, take_controls, take_controls_with, verify_controls,
 };
+pub use hold::{Facts, HoldConstants, HoldInputs};
 pub use knobs::{
-    DatapathKnobs, HierKnobs, LogicOptKnobs, MapKnobs, ProviderKnobs, SynthKnobs, WireTrialKnobs,
+    DatapathKnobs, EquivPortKnobs, HierKnobs, LogicOptKnobs, MapKnobs, ProviderKnobs, SynthKnobs, WireTrialKnobs,
 };
 pub use logic_opt::{
     AbcExchange, JobStatus, LogicOptOpts, OptReport, PlanStats, ResultCache, ReuseStats,

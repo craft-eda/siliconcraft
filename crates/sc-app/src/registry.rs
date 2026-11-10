@@ -10,7 +10,7 @@ use sc_kernel::Ctx;
 
 use crate::buildid::BuildId;
 use crate::codes::{self, registered};
-use crate::equiv::knobs::EquivKnobs;
+use crate::equiv::knobs::all_defs;
 use crate::knobs::{DiagKnobs, RunKnobs};
 use crate::param_path::{classified_strings, is_file_param};
 use sc_check::CheckKnobs;
@@ -152,7 +152,7 @@ impl Registry {
         sc_api::command::Registry::add_knobs(&mut reg, CheckKnobs::defs());
         sc_api::command::Registry::add_knobs(&mut reg, SatKnobs::defs());
         sc_api::command::Registry::add_knobs(&mut reg, LogicOptKnobs::defs());
-        sc_api::command::Registry::add_knobs(&mut reg, EquivKnobs::defs());
+        sc_api::command::Registry::add_knobs(&mut reg, all_defs());
         sc_api::command::Registry::add_knobs(&mut reg, vec![sc_kernel::backend_knob("sta")]);
         crate::builtin::add_all(&mut reg, build);
         crate::io::add_all(&mut reg, build);

@@ -15,24 +15,25 @@ use sc_equiv::model::blast::mul::MulArch;
 use sc_equiv::model::ir::{Edge, Level};
 use sc_equiv::model::seq::ClockSpec;
 use sc_equiv::run::{Checker, Engine};
+use sc_synth::EquivPortKnobs;
 
 use crate::codes::{EQUIV_CLOCK_BAD, EQUIV_CLOCK_MISSING, EQUIV_KNOB_DEFAULT};
 
 /// The denominator of the x rate limit handed to the run.
 const X_RATE_DEN: u64 = 1_000_000;
 
+/// The definitions of every knob `equiv.*`: those declared here and the ports, which `sc-synth`
+/// declares because `synth.remove_unread` reads them too.
+#[must_use]
+pub fn all_defs() -> Vec<KnobDef> {
+    let mut defs = EquivKnobs::defs();
+    defs.extend(EquivPortKnobs::defs());
+    defs
+}
+
 sc_api::knobs! {
     /// Knobs of the equivalence commands.
     pub struct EquivKnobs in "equiv" {
-        /// The clock of the run: `["none"]` for a design without a register, or the port of the
-        /// top module and its active edge, `["clk_i", "posedge"]`. There is no default: a
-        /// run without a value is an error. The empty list stands for "not given". The model
-        /// refuses `none` for a design that has a register, and a falling edge.
-        clock: Vec<String> = Vec::<String>::new(), any, proposed, experimental, semantic;
-        /// The reset ports and their active levels, `high` or `low`. The reset ports are
-        /// active in the steps of the reset phase (`reset_steps`) and free after it. The default is the empty table: the
-        /// design has no reset port.
-        resets: BTreeMap<String, String> = BTreeMap::<String, String>::new(), one_of("high", "low"), proposed, experimental, semantic;
         /// The guard against hangs, in seconds of wall time for the whole run and for each
         /// process it starts (rIC3, the certificate checker). It is no budget: the searches
         /// stop on `induct_work` and `bmc_work`, which do not depend on the host, and the
@@ -127,8 +128,9 @@ pub struct Settings {
 /// port and an edge, `API0003` when a knob has no value of its type.
 pub fn settings(values: &KnobValues) -> Result<Settings, Diagnostic> {
     let k = EquivKnobs::from_values(values)?;
-    let clock = clock(&k.clock)?;
-    let resets = k
+    let ports = EquivPortKnobs::from_values(values)?;
+    let clock = clock(&ports.clock)?;
+    let resets = ports
         .resets
         .iter()
         .map(|(port, level)| {
@@ -180,7 +182,7 @@ pub fn settings(values: &KnobValues) -> Result<Settings, Diagnostic> {
     })
 }
 
-fn clock(words: &[String]) -> Result<ClockSpec, Diagnostic> {
+pub(crate) fn clock(words: &[String]) -> Result<ClockSpec, Diagnostic> {
     match words {
         [] => Err(Diagnostic::new(
             EQUIV_CLOCK_MISSING,
@@ -220,7 +222,7 @@ fn clock(words: &[String]) -> Result<ClockSpec, Diagnostic> {
 #[must_use]
 pub fn default_notes(values: &KnobValues) -> Vec<Diagnostic> {
     let mut out = Vec::new();
-    for def in EquivKnobs::defs() {
+    for def in all_defs() {
         if def.name == "equiv.clock" {
             continue;
         }
@@ -248,7 +250,7 @@ mod tests {
 
     fn defaults() -> KnobValues {
         let mut v = KnobValues::new();
-        for d in EquivKnobs::defs() {
+        for d in all_defs() {
             v.insert(d.name.clone(), d.default.clone());
         }
         v
@@ -362,18 +364,18 @@ mod tests {
     #[test]
     fn every_default_but_the_clock_is_a_note() {
         let notes = default_notes(&defaults());
-        assert_eq!(notes.len(), EquivKnobs::defs().len() - 1);
+        assert_eq!(notes.len(), all_defs().len() - 1);
         assert!(notes.iter().all(|d| d.code().as_str() == "APP1003"));
         let mut v = defaults();
         v.insert("equiv.bmc_depth".into(), KnobValue::Int(7));
         let notes = default_notes(&v);
-        assert_eq!(notes.len(), EquivKnobs::defs().len() - 2);
+        assert_eq!(notes.len(), all_defs().len() - 2);
         assert!(notes.iter().all(|d| !d.message.contains("bmc_depth")));
     }
 
     #[test]
     fn defaults_pass_their_own_checks() {
-        for d in EquivKnobs::defs() {
+        for d in all_defs() {
             assert_eq!(d.check(&d.default).unwrap(), d.default, "{}", d.name);
         }
     }
@@ -381,7 +383,7 @@ mod tests {
     #[test]
     fn the_work_knobs_count_work_and_have_a_range() {
         for name in ["equiv.induct_work", "equiv.bmc_work"] {
-            let def = EquivKnobs::defs()
+            let def = all_defs()
                 .into_iter()
                 .find(|d| d.name == name)
                 .unwrap();
