@@ -395,7 +395,7 @@ fn a_histogram_bin_filters_the_table_by_slack_range_on_the_server() {
     };
     for bin in 0..8 {
         let w = bin_window(&fine, bin).unwrap();
-        let edge = ((-3 + bin as i32) as f64) * 0.1;
+        let edge = (bin as f64 - 3.0) * 0.1;
         assert_eq!(w.lo, edge, "bin {bin}");
     }
     assert_eq!(bin_note(&w), "342 endpoints");

@@ -494,8 +494,8 @@ mod tests {
         // Find the button by its hover text: the rail is a column of equal rows.
         let mut found = false;
         run(vec![], &mut super::Output::default());
-        for y in (20..400).step_by(15) {
-            let at = pos2(27.0, y as f32);
+        for y in (20..400_u16).step_by(15) {
+            let at = pos2(27.0, f32::from(y));
             let mut probe = super::Output::default();
             let press = |pressed| egui::Event::PointerButton {
                 pos: at,

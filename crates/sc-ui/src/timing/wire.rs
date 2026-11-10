@@ -1,6 +1,8 @@
 //! The wire types of the timing routes of `sc serve` and the calls that fetch them. Blocking:
 //! they run on the job threads of the session, never on the UI thread.
 
+use std::fmt::Write as _;
+
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -433,7 +435,7 @@ impl PathFilter {
             }
         }
         if let Some(r) = self.range {
-            out.push_str(&format!("&slack_min={}&slack_max={}", r.lo, r.hi));
+            let _ = write!(out, "&slack_min={}&slack_max={}", r.lo, r.hi);
         }
         out
     }
