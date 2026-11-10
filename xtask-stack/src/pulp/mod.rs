@@ -244,9 +244,9 @@ pub enum Action {
         #[arg(long, value_name = "NAME")]
         macro_placer: Option<String>,
         /// The timing repair steps to run, a comma separated subset of `timing_gp`,
-        /// `timing_legal` and `timing_cts` (`opt.repair_timing` after the first repair, after
-        /// the repair of the legal placement and after the clock tree), `all` (the default: the
-        /// three steps) or `none`. For experiments: a selection other than `all` is refused
+        /// `timing_legal`, `timing_cts` and `timing_hold` (`opt.repair_timing` after the first
+        /// repair, after the repair of the legal placement, after the clock tree and the hold
+        /// repair), `all` (the default: the four steps) or `none`. For experiments: a selection other than `all` is refused
         /// with `--record`.
         #[arg(long, value_name = "LIST", default_value = "all")]
         timing_steps: String,

@@ -165,20 +165,30 @@ const LAST_REPAIR_MARGIN: f64 = 5.0;
 /// The timing repair steps (`opt.repair_timing`, resize rounds): after the repair of the first
 /// placement (`timing_gp`, ideal clocks), after the repair of the legal placement
 /// (`timing_legal`, ideal clocks) and after the clock tree (`timing_cts`, propagated clocks, a
-/// kit with clock tree data only). Each moves the cells it resizes onto free sites
+/// kit with clock tree data only), and the hold repair (`timing_hold`, `mode = "hold"`, clock
+/// tree data only; [`HOLD_AFTER`] gives its place). Each moves the cells it resizes onto free sites
 /// (`legalize_changed`), so the clock tree record that `cts.report` needs stays. A run takes
 /// any subset (`--timing-steps`).
-pub(crate) const TIMING_STEPS: [&str; 3] = ["timing_gp", "timing_legal", "timing_cts"];
+pub(crate) const TIMING_STEPS: [&str; 4] =
+    ["timing_gp", "timing_legal", "timing_cts", "timing_hold"];
+
+/// The step that sets the latency of the ports after the clock tree.
+const IO_LATENCY: (&str, &str) = ("io_latency", "timing.set_io_latency");
+
+/// The step that the hold repair (`timing_hold`) follows.
+const HOLD_AFTER: &str = "timing_cts";
 
 /// The command of the timing repair steps.
 const TIMING_COMMAND: &str = "opt.repair_timing";
 
 /// The steps that take the timing knobs of `bench place-eval` as step knobs: the repairs and the
 /// check of their result see the same wires.
-const TIMED_STEPS: [&str; 10] = [
+const TIMED_STEPS: [&str; 12] = [
     "timing_gp",
     "timing_legal",
     "timing_cts",
+    "timing_hold",
+    "io_latency",
     "repair",
     "repair_legal",
     "repair_last",
@@ -245,6 +255,10 @@ const SECOND_PLACEMENT_INIT: &str = "current";
 /// record (`CTR0102`), and `cts.report` needs it. `cts.refine` follows `cts.build` (it lowers
 /// the latency and the skew on propagated clocks with the timer, legalising only the cells it
 /// moves), before the timing and design-rule repairs, which then see the final tree.
+/// `timing.set_io_latency` (`io_latency`, [`IO_LATENCY`], a timing step with the knobs of
+/// `timing_cts`) follows it: the ports then take the median latency of the register
+/// pins of the real clock, so the setup and hold repairs and the checks see the paths of the
+/// ports with the latency the tree gave.
 const CTS_STEPS: [(&str, &str); 4] = [
     ("cts_check", "cts.check"),
     ("cts", "cts.build"),
@@ -399,10 +413,21 @@ fn place_steps(
     if cts {
         let (build, report) = CTS_STEPS.split_at(CTS_STEPS.len() - 1);
         v.extend(build);
+        v.push(IO_LATENCY);
+        let hold = timing.contains(&"timing_hold");
+        let after = |v: &mut Vec<(&'static str, &'static str)>, name: &str| {
+            if hold && HOLD_AFTER == name {
+                v.push(("timing_hold", TIMING_COMMAND));
+            }
+        };
         if timing.contains(&"timing_cts") {
             v.push(("timing_cts", TIMING_COMMAND));
         }
-        v.extend(LAST_REPAIR_STEPS);
+        after(&mut v, "timing_cts");
+        for step in LAST_REPAIR_STEPS {
+            v.push(step);
+            after(&mut v, step.0);
+        }
         v.extend(report);
     } else {
         v.extend(LAST_REPAIR_STEPS);
@@ -466,10 +491,12 @@ pub(crate) fn steps_timed(
 }
 
 /// The steps that print their output (`sc run --print-output`), which the row reads.
-const OUTPUT_STEPS: [&str; 19] = [
+const OUTPUT_STEPS: [&str; 21] = [
     "timing_gp",
     "timing_legal",
     "timing_cts",
+    "timing_hold",
+    "io_latency",
     "drc_before",
     "buffer",
     "drc_after",
@@ -1304,6 +1331,9 @@ fn back_steps_timed(
                 serde_json::json!({"method": "assign", "anchor": "net", "section_slots": 200})
             }
             // The legalisation of the flow follows the repair of the first placement right after.
+            "opt.repair_timing" if path == "timing_hold" => {
+                serde_json::json!({"mode": "hold", "legalize_changed": true})
+            }
             "opt.repair_timing" => serde_json::json!({"legalize_changed": path != "timing_gp"}),
             "opt.repair_design" if path != "repair" => {
                 serde_json::json!({"legalize_changed": true})
@@ -1349,7 +1379,9 @@ fn back_steps_timed(
             // are the larger part of their cost.
             let extra = match path {
                 "repair_legal" => "\"opt.buffer.recover\" = false, ".to_owned(),
-                "timing_cts" => "\"timing.clocks\" = \"propagated\", ".to_owned(),
+                "timing_cts" | "timing_hold" | "io_latency" => {
+                    "\"timing.clocks\" = \"propagated\", ".to_owned()
+                }
                 p if LAST_REPAIRS.contains(&p) => format!(
                     "\"opt.buffer.cap_margin\" = {LAST_REPAIR_MARGIN:?}, \
                      \"opt.buffer.recover\" = false, \
@@ -1744,6 +1776,8 @@ fn step_summary(step: &str, status: Status, log: &str) -> Option<serde_json::Val
             "timing_gp"
                 | "timing_legal"
                 | "timing_cts"
+                | "timing_hold"
+                | "io_latency"
                 | "repair"
                 | "repair_legal"
                 | "repair_last"
@@ -1763,7 +1797,8 @@ fn step_summary(step: &str, status: Status, log: &str) -> Option<serde_json::Val
             .into()
     };
     Some(match step {
-        "timing_gp" | "timing_legal" | "timing_cts" => hold_rounds(
+        "io_latency" => pick(&["clocks"]),
+        "timing_gp" | "timing_legal" | "timing_cts" | "timing_hold" => hold_rounds(
             &v,
             pick(&[
                 "start",
@@ -1781,6 +1816,7 @@ fn step_summary(step: &str, status: Status, log: &str) -> Option<serde_json::Val
                 "placement_hold_worst_ps",
                 "placement_kept_rounds",
                 "placements_tried",
+                "hold",
             ]),
         ),
         "repair" | "repair_legal" | "repair_last" | "repair_again" | "repair_third"
@@ -2840,8 +2876,13 @@ mod tests {
         assert_eq!(at("cts_check"), at("legalize_new") + 1);
         assert_eq!(at("cts"), at("cts_check") + 1);
         assert_eq!(at("cts_refine"), at("cts") + 1);
-        assert_eq!(at("timing_cts"), at("cts_refine") + 1);
-        assert_eq!(at("repair_last"), at("timing_cts") + 1);
+        assert_eq!(at("io_latency"), at("cts_refine") + 1);
+        assert_eq!(at("timing_cts"), at("io_latency") + 1);
+        assert_eq!(at("timing_hold"), at(HOLD_AFTER) + 1);
+        assert_eq!(
+            at("repair_last"),
+            at("timing_cts") + 1 + usize::from(HOLD_AFTER == "timing_cts")
+        );
         assert_eq!(at("cts_report"), at("repair_fourth") + 1);
         assert_eq!(at("place_check"), at("cts_report") + 1);
         assert_eq!(at("drc"), at("place_check") + 1);
@@ -2854,7 +2895,7 @@ mod tests {
         );
         let without = steps(false, false);
         assert!(!without.iter().any(|s| s.starts_with("cts")), "{without:?}");
-        assert_eq!(without.len() + 5, steps(true, false).len());
+        assert_eq!(without.len() + 7, steps(true, false).len());
     }
 
     #[test]
@@ -3508,7 +3549,7 @@ mod tests {
         }
         let none = steps_timed(true, true, MacroFlow::None, false, &[]);
         assert!(!none.iter().any(|s| s.starts_with("timing_")), "{none:?}");
-        assert_eq!(none.len() + 3, steps(true, true).len());
+        assert_eq!(none.len() + 4, steps(true, true).len());
         // A kit without clock tree data has the two placement steps only.
         let no_cts = steps_timed(false, false, MacroFlow::None, false, &TIMING_STEPS);
         assert!(no_cts.contains(&"timing_gp") && no_cts.contains(&"timing_legal"));
@@ -3521,7 +3562,11 @@ mod tests {
         );
         assert_eq!(
             pos(&all, "timing_cts"),
-            pos(&all, "cts_refine").map(|p| p + 1)
+            pos(&all, "io_latency").map(|p| p + 1)
+        );
+        assert_eq!(
+            pos(&all, "timing_hold"),
+            pos(&all, HOLD_AFTER).map(|p| p + 1)
         );
         // The option names a subset, in flow order.
         let chosen = vec!["timing_cts".to_owned(), "timing_gp".to_owned()];
@@ -3560,6 +3605,11 @@ mod tests {
                 .find(|s| s["path"].as_str() == Some(name))
                 .unwrap_or_else(|| panic!("{name}: {text}"));
             assert_eq!(s["command"].as_str(), Some("opt.repair_timing"));
+            assert_eq!(
+                s["params"].get("mode").and_then(toml::Value::as_str),
+                (name == "timing_hold").then_some("hold"),
+                "{name}"
+            );
             // The legalisation of the flow follows `timing_gp` right after.
             assert_eq!(
                 s["params"]["legalize_changed"].as_bool(),
@@ -3571,7 +3621,7 @@ mod tests {
             assert_eq!(k["timing.delay_calc"].as_str(), Some("correlate"), "{name}");
             assert_eq!(
                 k.get("timing.clocks").and_then(toml::Value::as_str),
-                (name == "timing_cts").then_some("propagated"),
+                matches!(name, "timing_cts" | "timing_hold").then_some("propagated"),
                 "{name}"
             );
         }
@@ -3653,7 +3703,9 @@ mod tests {
                 "cts_check",
                 "cts",
                 "cts_refine",
+                "io_latency",
                 "timing_cts",
+                "timing_hold",
                 "repair_last",
                 "repair_again",
                 "repair_third",
