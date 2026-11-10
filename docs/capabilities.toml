@@ -995,6 +995,16 @@ note = "`set_input_delay` and `set_output_delay` with `-source_latency_included`
 
 [[capability]]
 area = "Timing"
+name = "I/O latency in the corpus flow"
+need = "The latency of the clock at the ports after clock tree synthesis, set in the place-and-route flow before the timing repairs"
+reference = "OpenSTA"
+status = "done"
+issues = [1231]
+note = "`bench corpus pnr` runs `timing.set_io_latency` as the step `io_latency` right after `cts_refine`, with the timer knobs of `timing_cts`; the row keeps per clock its kind, the register pins counted, the median latency and the latency it replaced. `bench flow-compare` times both flows in OpenSTA against a virtual I/O clock at the median latency of the register clock pins of each tree."
+
+
+[[capability]]
+area = "Timing"
 name = "Multi-corner multi-mode analysis"
 need = "Several scenarios analysed together"
 reference = "OpenSTA corners (modes limited)"
@@ -1176,6 +1186,15 @@ reference = "rsz repair_timing -hold"
 status = "in-progress"
 issues = [81, 366]
 note = "`opt.repair_timing` with `mode = \"hold\"` inserts delay buffers in front of the sink pins of hold-violating endpoints, with a setup guard per endpoint."
+
+[[capability]]
+area = "Optimisation"
+name = "Hold repair in the corpus flow"
+need = "A hold repair step in the place-and-route flow after the clock tree"
+reference = "rsz repair_timing -hold"
+status = "done"
+issues = [366]
+note = "`bench corpus pnr` runs `opt.repair_timing` with `mode = \"hold\"` and `legalize_changed` as the step `timing_hold`, right after `timing_cts`, with the timer knobs of the repairs and propagated clocks; the row keeps its figures (hold and setup slack at the start and the end, buffers inserted and taken out, cells resized, area added, endpoints left below zero, endpoints blocked by the setup guard)."
 
 [[capability]]
 area = "Optimisation"

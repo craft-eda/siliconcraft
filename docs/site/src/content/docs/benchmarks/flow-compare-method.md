@@ -26,11 +26,13 @@ The same external tool judges both sides where one exists:
 | Global route wire, vias, overflow | each tool's own report |
 | Detailed route wire and vias | `report_wire_length -detailed_route` and the vias of each routed DEF |
 | Detailed route violations | `drt::check_drc` on each routed DEF |
-| Setup and hold WNS, TNS | standalone OpenSTA on each netlist with the placement estimate of each routed DEF |
+| Setup and hold WNS, TNS at CTS | OpenSTA in OpenROAD on each post-CTS DEF, propagated clocks, platform RC, the I/O delays timed against a virtual clock at the median latency of the register clock pins |
+| I/O latency | that median, in ps |
+| Setup and hold WNS, TNS after routing | standalone OpenSTA on each netlist with the placement estimate of each routed DEF, with the same virtual I/O clock |
 | Extracted timing | the final report of ORFS; we have no extraction |
 | Wall, CPU, peak memory | per stage, every process of the stage |
 
-Each row carries a note on how far it is like for like; the page shows it as a short label with the note as its tooltip. A number that a tool has no step for is absent, one that could not be read is failed with the reason; neither is drawn as a zero. A failed step of one flow does not stop the other.
+The virtual I/O clock is the rule of `timing.set_io_latency` written in Tcl for both sides: the SDC is read with `set_input_delay` and `set_output_delay` referring to a new virtual clock of the period of the real one, and after the real clock is propagated the virtual clock gets, as its latency, the median (the lower middle of an even count) of the late rising arrivals at the register clock pins of the real clock. Our own timer is not read for it, so a tree is judged by the same script on both sides. Our flow runs the same timing and hold steps as the corpus flow.\n\nEach row carries a note on how far it is like for like; the page shows it as a short label with the note as its tooltip. A number that a tool has no step for is absent, one that could not be read is failed with the reason; neither is drawn as a zero. A failed step of one flow does not stop the other.
 
 ## Trends
 
