@@ -98,17 +98,17 @@ target/debug/sc run out/flow.toml --run-dir out/run1
 ✓ netlist
 ✓ place
 ✓ constraints
-warning[SDC0019]: crates/sc-io/testdata/sdc/example.sdc:34: set_driving_cell names library cell `BUF_X2`, but no loaded library has it
-    ,-[ crates/sc-io/testdata/sdc/example.sdc:34:1 ]
+warning[SDC0019]: crates/sc-io/testdata/sdc/example.sdc:38: set_driving_cell names library cell `BUF_X2`, but no loaded library has it
+    ,-[ crates/sc-io/testdata/sdc/example.sdc:38:1 ]
     |
- 34 | set_driving_cell -lib_cell BUF_X2 -library lib -pin Z -from_pin A -rise -min -input_transition_rise 0.1 -input_transition_fall 0.2 [get_ports din*]
+ 38 | set_driving_cell -lib_cell BUF_X2 -library lib -pin Z -from_pin A -rise -min -input_transition_rise 0.1 -input_transition_fall 0.2 [get_ports din*]
     | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^|^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^  
     |                                                                          `--------------------------------------------------------------------------- here
 ----'
-warning[SDC0019]: crates/sc-io/testdata/sdc/example.sdc:35: set_driving_cell names library cell `BUF_X4`, but no loaded library has it
-    ,-[ crates/sc-io/testdata/sdc/example.sdc:35:1 ]
+warning[SDC0019]: crates/sc-io/testdata/sdc/example.sdc:39: set_driving_cell names library cell `BUF_X4`, but no loaded library has it
+    ,-[ crates/sc-io/testdata/sdc/example.sdc:39:1 ]
     |
- 35 | set_driving_cell -lib_cell BUF_X4 -fall -max [get_ports rst]
+ 39 | set_driving_cell -lib_cell BUF_X4 -fall -max [get_ports rst]
     | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^|^^^^^^^^^^^^^^^^^^^^^^^^^^^^^  
     |                               `------------------------------- here
 ----'
@@ -185,7 +185,7 @@ target/debug/sc run out/flow.toml --from write_def --input-run out/run1 --set ru
 ```
 
 ```text out
-error[APP0602]: the stored checkpoint for step `stats` has hash 2ba55db96b2c96f5b8a0d281d02f52ca94c29ce860810c7a43447c870aa7a438, expected ee6298ded359a194aff52155b9887a1b5c266faf0bb5ad4f8a0381c34e2b2dc7: a knob, param, input file or the step path changed
+error[APP0602]: the stored checkpoint for step `stats` has hash 857b96cdb879bc253d2e6525a1a723e08952804aca5bc0abc07579a8248b74f8, expected 5613ddd2f9a7b5118ff105d087451492d378a6788a179d9e7616dd17f07a4f22: a knob, param, input file or the step path changed
 ```
 
 Nothing is written for a refused resume. Read on in [Concepts](/guide/concepts/).

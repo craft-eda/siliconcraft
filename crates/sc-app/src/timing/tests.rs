@@ -1831,3 +1831,281 @@ fn only_buffers_become_cells_of_the_model() {
         note.message
     );
 }
+
+// ---------------------------------------------------------------------------------------------
+// timing.set_io_latency
+// ---------------------------------------------------------------------------------------------
+
+/// A clock chain of four buffers with a register after each, so the four register clock pins
+/// have four different latencies.
+const SKEW_TREE: &str = "module skew_tree (clk, d, q);
+  input clk;
+  input [3:0] d;
+  output [3:0] q;
+  wire c0, c1, c2, c3;
+  sky130_fd_sc_hd__clkbuf_1 cb0 (.A(clk), .X(c0));
+  sky130_fd_sc_hd__clkbuf_1 cb1 (.A(c0), .X(c1));
+  sky130_fd_sc_hd__clkbuf_1 cb2 (.A(c1), .X(c2));
+  sky130_fd_sc_hd__clkbuf_1 cb3 (.A(c2), .X(c3));
+  sky130_fd_sc_hd__dfxtp_1 f0 (.D(d[0]), .CLK(c0), .Q(q[0]));
+  sky130_fd_sc_hd__dfxtp_1 f1 (.D(d[1]), .CLK(c1), .Q(q[1]));
+  sky130_fd_sc_hd__dfxtp_1 f2 (.D(d[2]), .CLK(c2), .Q(q[2]));
+  sky130_fd_sc_hd__dfxtp_1 f3 (.D(d[3]), .CLK(c3), .Q(q[3]));
+endmodule
+";
+
+fn clock_tree_v(dir: &std::path::Path) -> String {
+    let file = dir.join("skew_tree.v");
+    std::fs::write(&file, SKEW_TREE).unwrap();
+    file.display().to_string()
+}
+
+/// A session on the clock tree of `help/data` with the constraints `sdc` (ns), the clocks
+/// propagated when `propagated`.
+fn io_session(reg: &Registry, dir: &std::path::Path, sdc: &str, propagated: bool) -> Ctx {
+    let file = dir.join("io.sdc");
+    std::fs::write(
+        &file,
+        format!("set_units -time ns -capacitance pF\n{sdc}set_input_transition 0.1 [all_inputs]\n"),
+    )
+    .unwrap();
+    let mut c = session_of(reg, dir, &clock_tree_v(dir), &file.display().to_string());
+    if propagated {
+        c.env.knobs.insert(
+            "timing.clocks".to_owned(),
+            KnobValue::Str("propagated".into()),
+        );
+    }
+    c
+}
+
+const REAL_SDC: &str = "create_clock -name clk -period 2 -waveform {0 1} [get_ports clk]\n\
+                        set_input_delay 0.2 -clock clk [get_ports {d[*]}]\n\
+                        set_output_delay 0.2 -clock clk [get_ports {q[*]}]\n";
+
+/// The late rise latency of the four register clock pins, sorted.
+fn register_latencies(reg: &Registry, c: &mut Ctx) -> Vec<f64> {
+    let out = run(reg, "timing.clock_latency", c, json!({})).unwrap();
+    let mut v: Vec<f64> = out["sinks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|s| s["kind"] == "register")
+        .map(|s| s["latency"]["rise"]["late"].as_f64().unwrap())
+        .collect();
+    v.sort_by(f64::total_cmp);
+    v
+}
+
+/// The smallest hold slack of the rising and falling edge at `pin`, in ps.
+fn hold_slack(reg: &Registry, c: &mut Ctx, pin: &str) -> f64 {
+    let out = run(reg, "timing.slack", c, json!({"pin": pin})).unwrap();
+    ["rise", "fall"]
+        .iter()
+        .map(|e| out["hold"][e].as_f64().unwrap())
+        .fold(f64::INFINITY, f64::min)
+}
+
+fn codes_of(c: &mut Ctx) -> Vec<String> {
+    events(c)
+        .0
+        .iter()
+        .map(|d| d.code().as_str().to_owned())
+        .collect()
+}
+
+/// After the tree is built, an input-to-register hold check counts from the median latency of
+/// the register pins: without the command the data arrives at the source latency only and the
+/// hold slack is that much smaller.
+#[test]
+fn the_io_latency_is_the_median_and_moves_the_input_hold_check() {
+    let reg = standard();
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = io_session(&reg, dir.path(), REAL_SDC, true);
+    let lat = register_latencies(&reg, &mut c);
+    assert_eq!(lat.len(), 4);
+    assert!(lat[0] < lat[3], "{lat:?}");
+    let before = hold_slack(&reg, &mut c, "f0/D");
+    let _ = events(&mut c);
+    let epoch = c.db.snapshot().epoch;
+    let out = run(&reg, "timing.set_io_latency", &mut c, json!({})).unwrap();
+    // The median of four sorted values is the second: the lower middle.
+    let median = lat[1];
+    let rows = out["clocks"].as_array().unwrap();
+    assert_eq!(rows.len(), 1, "{out}");
+    assert_eq!(rows[0]["clock"], "clk");
+    assert_eq!(rows[0]["clock_kind"], "real");
+    assert_eq!(rows[0]["from_clock"], "clk");
+    assert_eq!(rows[0]["sinks"], 4);
+    assert_eq!(rows[0]["old_ps"], Value::Null);
+    assert_eq!(
+        rows[0]["median_ps"].as_f64().unwrap().to_bits(),
+        median.to_bits()
+    );
+    assert_ne!(c.db.snapshot().epoch, epoch);
+    let after = hold_slack(&reg, &mut c, "f0/D");
+    assert!(
+        (after - before - median).abs() < 1e-6,
+        "{before} -> {after}, median {median}"
+    );
+    // The latency of the register pins does not move.
+    assert_eq!(register_latencies(&reg, &mut c), lat);
+    // Run again: the same median, and the earlier latency at ports is now the old value.
+    let _ = events(&mut c);
+    let again = run(&reg, "timing.set_io_latency", &mut c, json!({})).unwrap();
+    assert_eq!(
+        again["clocks"][0]["old_ps"].as_f64().unwrap().to_bits(),
+        median.to_bits()
+    );
+    assert!(codes_of(&mut c).contains(&"TIM0723".to_owned()));
+}
+
+/// A virtual clock of the I/O delays is overwritten, with a note that has both values; a latency
+/// of the constraints on a real clock is replaced with its own note.
+#[test]
+fn a_virtual_clock_is_overwritten_with_a_note() {
+    let reg = standard();
+    let dir = tempfile::tempdir().unwrap();
+    let sdc = "create_clock -name clk -period 2 -waveform {0 1} [get_ports clk]\n\
+               create_clock -name vclk -period 2 -waveform {0 1}\n\
+               set_clock_latency 0.3 [get_clocks vclk]\n\
+               set_input_delay 0.2 -clock vclk [get_ports {d[*]}]\n\
+               set_output_delay 0.2 -clock vclk [get_ports {q[*]}]\n";
+    let mut c = io_session(&reg, dir.path(), sdc, true);
+    let lat = register_latencies(&reg, &mut c);
+    let median = lat[1];
+    let before = hold_slack(&reg, &mut c, "f0/D");
+    let _ = events(&mut c);
+    let out = run(&reg, "timing.set_io_latency", &mut c, json!({})).unwrap();
+    let rows = out["clocks"].as_array().unwrap();
+    assert_eq!(rows.len(), 2, "{out}");
+    assert_eq!(rows[1]["clock"], "vclk");
+    assert_eq!(rows[1]["clock_kind"], "virtual");
+    assert_eq!(rows[1]["from_clock"], "clk");
+    assert_eq!(rows[1]["sinks"], 4);
+    assert_eq!(
+        rows[1]["old_ps"].as_f64().unwrap().to_bits(),
+        300.0_f64.to_bits()
+    );
+    assert_eq!(
+        rows[1]["median_ps"].as_f64().unwrap().to_bits(),
+        median.to_bits()
+    );
+    let (d, _) = events(&mut c);
+    let n: Vec<&Diagnostic> = d
+        .iter()
+        .filter(|d| d.code().as_str() == "TIM0722")
+        .collect();
+    assert_eq!(n.len(), 1, "{d:?}");
+    assert!(n[0].message.contains("was 300 ps"), "{}", n[0].message);
+    assert!(
+        n[0].message.contains(&format!("now {median} ps")),
+        "{}",
+        n[0].message
+    );
+    // The hold slack moved by the new latency minus the old one.
+    let after = hold_slack(&reg, &mut c, "f0/D");
+    assert!(
+        (after - before - (median - 300.0)).abs() < 1e-6,
+        "{before} -> {after}, median {median}"
+    );
+}
+
+/// A `set_clock_latency` on the real clock is replaced by the median, with `TIM0723`.
+#[test]
+fn an_explicit_latency_of_the_real_clock_is_replaced_with_a_note() {
+    let reg = standard();
+    let dir = tempfile::tempdir().unwrap();
+    let sdc = format!("{REAL_SDC}set_clock_latency 0.25 [get_clocks clk]\n");
+    let mut c = io_session(&reg, dir.path(), &sdc, true);
+    let _ = events(&mut c);
+    let out = run(&reg, "timing.set_io_latency", &mut c, json!({})).unwrap();
+    assert_eq!(out["clocks"][0]["old_ps"].as_f64().unwrap(), 250.0);
+    let (d, _) = events(&mut c);
+    let n: Vec<&Diagnostic> = d
+        .iter()
+        .filter(|d| d.code().as_str() == "TIM0723")
+        .collect();
+    assert_eq!(n.len(), 1, "{d:?}");
+    assert!(n[0].message.contains("was 250 ps"), "{}", n[0].message);
+}
+
+/// Before clock tree synthesis no clock is propagated: nothing changes but a note.
+#[test]
+fn without_a_propagated_clock_it_changes_nothing() {
+    let reg = standard();
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = io_session(&reg, dir.path(), REAL_SDC, false);
+    let _ = events(&mut c);
+    let snap = c.db.snapshot();
+    let out = run(&reg, "timing.set_io_latency", &mut c, json!({})).unwrap();
+    assert_eq!(out["clocks"], json!([]));
+    let after = c.db.snapshot();
+    assert_eq!(after.epoch, snap.epoch);
+    assert_eq!(after.design.constraints, snap.design.constraints);
+    let codes = codes_of(&mut c);
+    assert_eq!(
+        codes.iter().filter(|x| *x == "TIM0724").count(),
+        1,
+        "{codes:?}"
+    );
+}
+
+/// The result is the same at 1 and 8 threads, bit for bit.
+#[test]
+fn the_io_latency_is_the_same_at_1_and_8_threads() {
+    let reg = standard();
+    let dir = tempfile::tempdir().unwrap();
+    let sdc = "create_clock -name clk -period 2 -waveform {0 1} [get_ports clk]\n\
+               create_clock -name vclk -period 2 -waveform {0 1}\n\
+               set_input_delay 0.2 -clock vclk [get_ports {d[*]}]\n";
+    let mut results = Vec::new();
+    for threads in [1, 8] {
+        let mut c = io_session(&reg, dir.path(), sdc, true);
+        let out = sc_kernel::run_at(threads, || {
+            run(&reg, "timing.set_io_latency", &mut c, json!({})).unwrap()
+        })
+        .unwrap();
+        let cmds = c.db.snapshot().design.constraints.clone();
+        results.push((out.to_string(), cmds));
+    }
+    assert_eq!(results[0], results[1]);
+}
+
+/// The source latency is not counted twice: with `-source` latency on the clock the arrival at
+/// an input port is the source latency plus the median network latency plus the delay.
+#[test]
+fn the_source_latency_is_added_once_at_the_ports() {
+    let reg = standard();
+    let dir = tempfile::tempdir().unwrap();
+    let sdc = format!("{REAL_SDC}set_clock_latency -source 0.5 [get_clocks clk]\n");
+    let mut c = io_session(&reg, dir.path(), &sdc, true);
+    let net: Vec<f64> = {
+        let out = run(&reg, "timing.clock_latency", &mut c, json!({})).unwrap();
+        let mut v: Vec<f64> = out["sinks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s["network"]["rise"]["late"].as_f64().unwrap())
+            .collect();
+        v.sort_by(f64::total_cmp);
+        v
+    };
+    let out = run(&reg, "timing.set_io_latency", &mut c, json!({})).unwrap();
+    assert_eq!(
+        out["clocks"][0]["median_ps"].as_f64().unwrap().to_bits(),
+        net[1].to_bits()
+    );
+    let p = run(
+        &reg,
+        "timing.paths",
+        &mut c,
+        json!({"check": "setup", "count": 1, "endpoint": "f0/D"}),
+    )
+    .unwrap();
+    let launch = &p["paths"][0]["launch"];
+    assert!(
+        (launch["latency"].as_f64().unwrap() - (500.0 + net[1])).abs() < 1e-6,
+        "{launch}"
+    );
+}

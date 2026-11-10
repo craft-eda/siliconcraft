@@ -33,6 +33,7 @@ pub mod graph;
 #[cfg(test)]
 mod ideal_tests;
 pub mod incr;
+pub mod io_latency;
 pub mod knobs;
 pub mod para;
 pub mod path;

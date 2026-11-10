@@ -307,6 +307,13 @@ pub const DRC_UNTIMED_SLEW: Code = Code::note("TIM0719");
 /// The untimed slews of the design-rule check did not settle within their sweep limit.
 pub const DRC_UNSETTLED: Code = Code::warning("TIM0720");
 
+/// `timing.set_io_latency` overwrote the latency of a virtual clock.
+pub const IO_LATENCY_VIRTUAL: Code = Code::note("TIM0722");
+/// `timing.set_io_latency` replaced a latency the constraints gave a real clock at ports.
+pub const IO_LATENCY_REAL: Code = Code::note("TIM0723");
+/// `timing.set_io_latency` found no propagated clock at a register pin.
+pub const IO_LATENCY_NONE: Code = Code::note("TIM0724");
+
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
     CodeInfo {
@@ -1517,6 +1524,35 @@ pub const CODES: &[CodeInfo] = &[
                       answer. The message names both. Sync the timer with the placement first. \
                       Severity: error.",
     },
+    CodeInfo {
+        code: IO_LATENCY_VIRTUAL,
+        summary: "latency of a virtual clock overwritten by the median latency",
+        explanation: "`timing.set_io_latency` set the network latency of a virtual clock (a \
+                      clock with no source objects that an I/O delay refers to) to the median \
+                      latency of the register clock pins of a real clock. The message gives \
+                      the old value (or none), the new value, the number of pins and the real \
+                      clock. The median rule is a decision of ours, not a published default. \
+                      Remove the command to keep the latency of the constraints. Severity: \
+                      note.",
+    },
+    CodeInfo {
+        code: IO_LATENCY_REAL,
+        summary: "latency of a real clock at ports replaced by the median latency",
+        explanation: "`timing.set_io_latency` set the latency of a real clock at ports to the \
+                      median latency of its register clock pins, and the constraints (a \
+                      `set_clock_latency` on the clock) or an earlier run had given it \
+                      another one. The message gives both values and the number of pins. \
+                      Severity: note.",
+    },
+    CodeInfo {
+        code: IO_LATENCY_NONE,
+        summary: "no propagated clock at a register pin, no latency at ports set",
+        explanation: "`timing.set_io_latency` found no real clock that is propagated at a \
+                      register clock pin, which is the case before clock tree synthesis, so \
+                      it changed nothing. Run it after `cts.build` with the clocks propagated \
+                      (`timing.clocks = propagated`, or `set_propagated_clock`). Severity: \
+                      note.",
+    },
 ];
 
 #[cfg(test)]
@@ -1563,7 +1599,8 @@ mod tests {
                 "TIM0605", "TIM0606", "TIM0607", "TIM0609", "TIM0610", "TIM0611", "TIM0612",
                 "TIM0701", "TIM0702", "TIM0703", "TIM0704", "TIM0705", "TIM0706", "TIM0707",
                 "TIM0708", "TIM0709", "TIM0710", "TIM0711", "TIM0712", "TIM0713", "TIM0714",
-                "TIM0715", "TIM0716", "TIM0718", "TIM0719", "TIM0720", "TIM0721",
+                "TIM0715", "TIM0716", "TIM0718", "TIM0719", "TIM0720", "TIM0721", "TIM0722",
+                "TIM0723", "TIM0724"
             ]
         );
     }

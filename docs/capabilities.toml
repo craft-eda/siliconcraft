@@ -986,6 +986,15 @@ note = "`set_propagated_clock` on clocks, ports and pins and the knob `timing.cl
 
 [[capability]]
 area = "Timing"
+name = "Clock latency of I/O delays"
+need = "I/O delays relative to ideal, propagated and virtual clocks, with the latency inclusion flags and a reference pin, and a latency at the ports after clock tree synthesis"
+reference = "OpenSTA"
+status = "done"
+issues = [1231]
+note = "`set_input_delay` and `set_output_delay` with `-source_latency_included`, `-network_latency_included` and `-reference_pin`: an ideal clock adds its source and network latency, a propagated clock its source latency, a virtual clock keeps its latency, and the input and output times equal the reference timer on the cases of the correlation test; `timing.set_io_latency` sets the latency of each propagated clock at the ports to the median latency of its register pins and overwrites the latency of a virtual clock of the I/O delays, with notes"
+
+[[capability]]
+area = "Timing"
 name = "Multi-corner multi-mode analysis"
 need = "Several scenarios analysed together"
 reference = "OpenSTA corners (modes limited)"

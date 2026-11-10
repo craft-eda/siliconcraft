@@ -176,6 +176,12 @@ impl ClockNetworkTimer {
         self.t.port_vertex(port).map(VertexId)
     }
 
+    /// The resolved constraints.
+    #[must_use]
+    pub fn resolved(&self) -> &crate::cons::Resolved {
+        &self.t.res
+    }
+
     /// The clock of the constraints with this name.
     #[must_use]
     pub fn clock(&self, name: &str) -> Option<ClockId> {
