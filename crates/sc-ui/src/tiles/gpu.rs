@@ -29,10 +29,18 @@ pub const ORDER: [Kind; SLOTS] = [
     Kind::Obstructions,
     Kind::Wires,
     Kind::Vias,
+    Kind::ViaBelow,
+    Kind::ViaAbove,
 ];
 
 /// The number of drawn kinds.
-pub const SLOTS: usize = 8;
+pub const SLOTS: usize = 10;
+
+/// The slots in paint order. The enclosures of a via are painted before its cut, so the cut is on
+/// top of the metal patch it sits in. They are in the blob of the cut layer, so they are painted
+/// with that group (between the metal below and the metal above, `group_rank`), not with the
+/// draws of the metal they are coloured like.
+pub const PAINT: [usize; SLOTS] = [0, 1, 2, 3, 4, 5, 6, 8, 9, 7];
 
 /// The vectors and the raster of one kind in a tile, the technology layers of the kind merged.
 fn of_kind(tile: &Tile, kind: Kind) -> (Vec<Feature>, Option<Box<[u8; RASTER_LEN]>>) {
@@ -92,6 +100,53 @@ pub fn rgba(c: egui::Color32) -> [f32; 4] {
     c.to_srgba_unmultiplied().map(|v| f32::from(v) / 255.0)
 }
 
+/// How far a raster quad reaches past its tile on every side, in pixels (the uniform `ext_px`).
+pub const RASTER_EXT_PX: f32 = 2.0;
+
+/// The width of the outline of a rectangle in physical pixels (`d < 1.0` in the shader).
+pub const OUTLINE_PX: f32 = 1.0;
+
+/// The mean alpha of a vector rectangle of `w_px` by `h_px` pixels: the fill, and the outline
+/// (`OUTLINE_PX` wide, inside the rectangle) over it. The outline covers the share of the
+/// rectangle that lies within `OUTLINE_PX` of its border, `1 - (1 - 2o/W)(1 - 2o/H)`.
+#[must_use]
+pub fn effective_alpha(fill_alpha: f32, outline_alpha: f32, w_px: f32, h_px: f32) -> f32 {
+    let inner = |s: f32| (1.0 - 2.0 * OUTLINE_PX / s.max(f32::EPSILON)).clamp(0.0, 1.0);
+    let outline = 1.0 - inner(w_px) * inner(h_px);
+    let (f, s) = (fill_alpha.clamp(0.0, 1.0), outline_alpha.clamp(0.0, 1.0));
+    // Source over: an outline pixel has alpha s + f (1 - s), the inside f.
+    f + outline * s * (1.0 - f)
+}
+
+/// The gain of the coverage of a raster of `style` whose rectangles are typically `size` DBU at
+/// `scale` physical pixels per DBU, and whether it draws the edges of its clusters.
+///
+/// A style with a translucent fill and an outline (the cell boxes) is drawn as vectors with a
+/// dark inside and an outline; its raster must have the same mean colour where the rectangles
+/// touch, so its coverage is multiplied by the mean alpha of such a rectangle
+/// ([`effective_alpha`]) over the alpha of the outline, times the boost that small features keep
+/// (full below one pixel, none from four). A solid style keeps its boost. Edges are drawn when
+/// the outline would be visible: a rectangle of at least two pixels in each direction.
+#[must_use]
+pub fn raster_gain(style: &LayerStyle, size: Option<[u32; 2]>, scale: f32) -> (f32, bool) {
+    let Some(size) = size else {
+        return (style.boost, false);
+    };
+    let translucent = style.fill[3] < style.stroke[3] && !style.cut;
+    if !translucent {
+        return (style.boost, false);
+    }
+    let (w, h) = (size[0] as f32 * scale, size[1] as f32 * scale);
+    let small = w.min(h);
+    let boost = 1.0 + (style.boost - 1.0) * (1.0 - (small - 1.0) / 3.0).clamp(0.0, 1.0);
+    let alpha = effective_alpha(style.fill[3], style.stroke[3], w, h);
+    // The shader multiplies by the alpha of the outline once more.
+    (
+        (alpha * boost / style.stroke[3].max(f32::EPSILON)).max(0.0),
+        small >= 2.0,
+    )
+}
+
 fn layer(g: &sc_render::GeometryStyle, boost: f32) -> LayerStyle {
     LayerStyle {
         stroke: rgba(g.stroke.color),
@@ -102,6 +157,18 @@ fn layer(g: &sc_render::GeometryStyle, boost: f32) -> LayerStyle {
         tier: u32::from(g.tier),
         boost,
     }
+}
+
+/// The canvas in physical pixels, rounded the way egui rounds the viewport of a paint callback:
+/// each edge on its own, so the size is `round(ppp * max) - round(ppp * min)`, not
+/// `round(ppp * size)`. Returns the origin and the size. The shader maps the canvas to exactly
+/// this viewport, so the camera, the scissors and the uniform all use these numbers.
+#[must_use]
+pub fn viewport_px(rect: egui::Rect, ppp: f32) -> ([f32; 2], [f32; 2]) {
+    let edge = |v: f32| (ppp * v).round();
+    let (l, t) = (edge(rect.min.x), edge(rect.min.y));
+    let (r, b) = (edge(rect.max.x).max(l), edge(rect.max.y).max(t));
+    ([l, t], [r - l, b - t])
 }
 
 /// A rectangle filled with the colour of its outline.
@@ -128,6 +195,8 @@ pub fn tech_style(kind: Kind, g: &sc_render::GeometryStyle) -> LayerStyle {
             ..layer(g, 1.5)
         },
         Kind::Vias if g.cut => layer(g, 4.0),
+        // The enclosure of a via is a patch of the metal it lies on, with its colour and pattern.
+        Kind::ViaBelow | Kind::ViaAbove => layer(g, 4.0),
         Kind::Vias => LayerStyle {
             pattern: 0,
             ..layer(g, 4.0)
@@ -168,6 +237,8 @@ pub fn placement_styles(style: &sc_render::RenderStyle) -> [LayerStyle; SLOTS] {
         unused,
         unused,
         unused,
+        unused,
+        unused,
     ]
 }
 
@@ -186,6 +257,10 @@ struct Uniform {
     pattern: u32,
     flags: u32,
     tier: u32,
+    offset_lo: [f32; 2],
+    /// How far a raster quad reaches past its tile, in pixels.
+    ext_px: f32,
+    pad: f32,
 }
 
 struct GpuLayer {
@@ -398,7 +473,8 @@ impl GpuState {
         let b = l.id.bounds(world);
         let origin = [b[0], b[1]];
         let mut layers = Vec::new();
-        for (slot, kind) in ORDER.iter().enumerate() {
+        for slot in PAINT {
+            let kind = &ORDER[slot];
             let (feats, raster) = of_kind(&l.tile, *kind);
             let feats = Some(&feats);
             let raster = raster.as_ref();
@@ -492,6 +568,11 @@ pub struct TileCallback {
     pub tech: Vec<(u32, sc_render::GeometryStyle)>,
     /// The style of a layer the scheme does not know.
     pub unknown: sc_render::GeometryStyle,
+    /// Per technology layer: it is a routing layer (the metals the enclosures of a via lie on).
+    pub routing: Vec<bool>,
+    /// The typical size in DBU of the rectangles of each layer, as the entries (technology layer
+    /// or `Layer::NONE`, kind, size), from the metadata.
+    pub sizes: Vec<(u16, Kind, [u32; 2])>,
     /// The camera centre in DBU (f64, for the pattern phase).
     pub center: [f64; 2],
     /// The top left of the canvas in physical pixels of the window, as the viewport has it.
@@ -530,12 +611,42 @@ impl TileCallback {
         if group == sc_tiles::PLACEMENT {
             return self.placement[slot];
         }
-        let g = self
-            .tech
-            .binary_search_by_key(&u32::from(group), |(id, _)| *id)
-            .map_or(&self.unknown, |i| &self.tech[i].1);
-        tech_style(ORDER[slot], g)
+        group_style(&self.tech, &self.unknown, &self.routing, group, ORDER[slot])
     }
+}
+
+/// The routing layer an enclosure lies on: the nearest routing layer below the cut layer `cut`
+/// for `ViaBelow`, above it for `ViaAbove`. `routing` is the routing flag per technology layer.
+#[must_use]
+pub fn enclosure_metal(routing: &[bool], cut: u16, kind: Kind) -> Option<u16> {
+    let cut = usize::from(cut);
+    let found = match kind {
+        Kind::ViaBelow => (0..cut.min(routing.len())).rev().find(|i| routing[*i]),
+        Kind::ViaAbove => (cut + 1..routing.len()).find(|i| routing[*i]),
+        _ => None,
+    };
+    found.and_then(|i| u16::try_from(i).ok())
+}
+
+/// The look of `kind` in the blob `group` of a technology layer: the style of the layer, or for an
+/// enclosure of a via (a layer of the cut group) the style of the metal it lies on.
+#[must_use]
+pub fn group_style(
+    tech: &[(u32, sc_render::GeometryStyle)],
+    unknown: &sc_render::GeometryStyle,
+    routing: &[bool],
+    group: u16,
+    kind: Kind,
+) -> LayerStyle {
+    let layer = if matches!(kind, Kind::ViaBelow | Kind::ViaAbove) {
+        enclosure_metal(routing, group, kind).unwrap_or(group)
+    } else {
+        group
+    };
+    let g = tech
+        .binary_search_by_key(&u32::from(layer), |(id, _)| *id)
+        .map_or(unknown, |i| &tech[i].1);
+    tech_style(kind, g)
 }
 
 impl CallbackTrait for TileCallback {
@@ -572,6 +683,21 @@ impl CallbackTrait for TileCallback {
                     if (raster && gl.raster.is_none()) || (!raster && gl.instances.is_none()) {
                         continue;
                     }
+                    let (boost, edges) = if raster {
+                        let tech = if d.group == sc_tiles::PLACEMENT {
+                            sc_tiles::Layer::NONE
+                        } else {
+                            d.group
+                        };
+                        let size = self
+                            .sizes
+                            .iter()
+                            .find(|s| s.0 == tech && s.1 == ORDER[gl.slot])
+                            .map(|s| s.2);
+                        raster_gain(&st, size, self.scale)
+                    } else {
+                        (st.boost, false)
+                    };
                     let u = Uniform {
                         offset: d.offset,
                         view: self.view,
@@ -581,10 +707,13 @@ impl CallbackTrait for TileCallback {
                         stroke: st.stroke,
                         fill: st.fill,
                         pcolor: st.pattern_color,
-                        boost: st.boost,
+                        boost,
                         pattern: st.pattern,
-                        flags: u32::from(st.cut),
+                        flags: u32::from(st.cut) | (u32::from(edges) << 1),
                         tier: st.tier,
+                        offset_lo: d.offset_lo,
+                        ext_px: RASTER_EXT_PX,
+                        pad: 0.0,
                     };
                     let at = bytes.len();
                     bytes.extend_from_slice(bytemuck::bytes_of(&u));
@@ -696,9 +825,10 @@ mod tests {
             tech_style(Kind::Obstructions, &g).pattern,
             pattern_number(FillPattern::Cross)
         );
-        // The enclosure of a via on a metal has no pattern; the cut layer is an outline and a
-        // cross with no fill.
+        // The cut layer is an outline and a cross with no fill; an enclosure is a patch of its
+        // metal with the pattern of the metal.
         assert_eq!(tech_style(Kind::Vias, &g).pattern, 0);
+        assert_eq!(tech_style(Kind::ViaBelow, &g).pattern, diagonal);
         let cut = tech_style(
             Kind::Vias,
             &GeometryStyle {
@@ -709,6 +839,209 @@ mod tests {
             },
         );
         assert!(cut.cut && cut.pattern == 0 && cut.fill[3] == 0.0);
+    }
+
+    /// Test mirror of `fs_rect` for a plain rectangle of `size` pixels: the premultiplied colour
+    /// of the pixel with its centre at `p` inside it (fill, then the outline over it).
+    fn vector_pixel(st: &LayerStyle, p: [f32; 2], size: [f32; 2]) -> [f32; 4] {
+        let over = |dst: [f32; 4], c: [f32; 4]| {
+            let a = c[3];
+            [
+                c[0] * a + dst[0] * (1.0 - a),
+                c[1] * a + dst[1] * (1.0 - a),
+                c[2] * a + dst[2] * (1.0 - a),
+                a + dst[3] * (1.0 - a),
+            ]
+        };
+        let mut col = over([0.0; 4], st.fill);
+        let d = p[0].min(size[0] - p[0]).min(p[1]).min(size[1] - p[1]);
+        if d < OUTLINE_PX {
+            col = over(col, st.stroke);
+        }
+        col
+    }
+
+    /// Test mirror of `fs_raster` inside a cluster (all neighbours the same, no edge): the
+    /// premultiplied colour of a sample of coverage `cov`.
+    fn raster_pixel(st: &LayerStyle, cov: f32, gain: f32) -> [f32; 4] {
+        let a = (cov * gain).clamp(0.0, 1.0) * st.stroke[3];
+        [st.stroke[0] * a, st.stroke[1] * a, st.stroke[2] * a, a]
+    }
+
+    /// The mean premultiplied colour of a grid of abutting `cell` pixel rectangles.
+    fn vector_mean(st: &LayerStyle, cell: [f32; 2]) -> [f32; 4] {
+        let (nx, ny) = (24usize, 24usize);
+        let (w, h) = (cell[0] * nx as f32, cell[1] * ny as f32);
+        let mut sum = [0.0f64; 4];
+        let mut n = 0usize;
+        for j in 0..h.floor() as usize {
+            for i in 0..w.floor() as usize {
+                let (x, y) = (i as f32 + 0.5, j as f32 + 0.5);
+                let (cx, cy) = ((x / cell[0]).floor(), (y / cell[1]).floor());
+                let p = [x - cx * cell[0], y - cy * cell[1]];
+                let c = vector_pixel(st, p, cell);
+                for k in 0..4 {
+                    sum[k] += f64::from(c[k]);
+                }
+                n += 1;
+            }
+        }
+        sum.map(|v| (v / n as f64) as f32)
+    }
+
+    fn worst_relative_difference(a: [f32; 4], b: [f32; 4]) -> f32 {
+        (0..4)
+            .map(|k| (a[k] - b[k]).abs() / a[k].max(b[k]).max(1e-3))
+            .fold(0.0, f32::max)
+    }
+
+    #[test]
+    fn effective_alpha_is_the_fill_plus_the_outline_share() {
+        // A big rectangle is its fill; a rectangle of two outlines across is all outline.
+        assert!((effective_alpha(0.18, 1.0, 1000.0, 1000.0) - 0.18).abs() < 0.01);
+        assert_eq!(effective_alpha(0.18, 1.0, 2.0, 50.0), 1.0);
+        assert_eq!(effective_alpha(0.18, 1.0, 1.0, 1.0), 1.0);
+        // 10 x 20: the inside is 8 x 18 of 200, so 0.28 is outline; 0.18 + 0.82 * 0.28.
+        let a = effective_alpha(0.18, 1.0, 10.0, 20.0);
+        assert!((a - (0.18 + 0.82 * 0.28)).abs() < 1e-5, "{a}");
+        // An outline with half the alpha adds half as much.
+        let h = effective_alpha(0.18, 0.5, 10.0, 20.0);
+        assert!((h - (0.18 + 0.28 * 0.5 * 0.82)).abs() < 1e-5, "{h}");
+        // No outline, no gain over the fill; never above one or below the fill.
+        assert_eq!(effective_alpha(0.3, 0.0, 10.0, 10.0), 0.3);
+        assert!((0.0..=1.0).contains(&effective_alpha(1.0, 1.0, 0.0, 0.0)));
+    }
+
+    #[test]
+    fn a_raster_of_touching_cells_has_the_mean_colour_of_their_vectors() {
+        use crate::view_style::{LayerScheme, resolve};
+        for dark in [true, false] {
+            for scheme in [LayerScheme::Generated, LayerScheme::Classic] {
+                let st = placement_styles(&resolve(&[], dark, scheme))[2];
+                assert!(st.fill[3] < st.stroke[3], "the cell box is translucent");
+                let mut today_differs = false;
+                for cell in [
+                    [3.0f32, 6.0],
+                    [6.0, 12.0],
+                    [8.0, 16.0],
+                    [12.5, 25.0],
+                    [30.0, 40.0],
+                ] {
+                    let vector = vector_mean(&st, cell);
+                    // One DBU is one pixel here, the cell has the size of the cell in DBU.
+                    let (gain, _) = raster_gain(
+                        &st,
+                        Some([(cell[0] * 100.0) as u32, (cell[1] * 100.0) as u32]),
+                        0.01,
+                    );
+                    let new = raster_pixel(&st, 1.0, gain);
+                    let d = worst_relative_difference(vector, new);
+                    assert!(d <= 0.10, "{cell:?} dark {dark}: {vector:?} {new:?} ({d})");
+                    // The gain of the raster before this rule: the boost alone.
+                    let old = raster_pixel(&st, 1.0, st.boost);
+                    today_differs |= worst_relative_difference(vector, old) > 0.10;
+                }
+                assert!(today_differs, "the old alpha is a solid mass for big cells");
+            }
+        }
+    }
+
+    #[test]
+    fn raster_gain_keeps_the_boost_of_a_solid_style_and_draws_edges_only_for_visible_outlines() {
+        use crate::view_style::{LayerScheme, resolve};
+        let style = resolve(&[], true, LayerScheme::Generated);
+        let pins = placement_styles(&style)[3];
+        assert_eq!(
+            raster_gain(&pins, Some([100, 100]), 0.1),
+            (pins.boost, false)
+        );
+        let cell = placement_styles(&style)[2];
+        // Without a size, or with a cut: the boost.
+        assert_eq!(raster_gain(&cell, None, 1.0), (cell.boost, false));
+        // A cell of 1 px: all outline, no edges; of 40 px: the fill plus the outline share.
+        let (tiny, edges) = raster_gain(&cell, Some([1, 1]), 1.0);
+        assert!(tiny >= 0.99 && !edges);
+        let (big, edges) = raster_gain(&cell, Some([40, 40]), 1.0);
+        assert!(big < 0.4 && edges, "{big}");
+    }
+
+    #[test]
+    fn cut_row_shows_the_enclosures_in_the_metal_colour() {
+        use crate::view_style::{LayerScheme, catalog_of, resolve};
+        let meta = sc_tiles::route::ClientMeta {
+            cid: "ab".repeat(32),
+            world: World {
+                origin: [0, 0],
+                log2_side: 10,
+                zmax: 2,
+            },
+            die: None,
+            groups: vec![0, 1, 2, 3, 4, sc_tiles::PLACEMENT],
+            tech: ["met1", "via1", "met2", "via2", "met3"]
+                .map(String::from)
+                .to_vec(),
+            tech_cut: vec![false, true, false, true, false],
+            tech_dir: vec![
+                sc_tiles::TechDirection::Horizontal,
+                sc_tiles::TechDirection::None,
+                sc_tiles::TechDirection::Vertical,
+                sc_tiles::TechDirection::None,
+                sc_tiles::TechDirection::Horizontal,
+            ],
+            tech_routing: vec![true, false, true, false, true],
+            tech_kinds: Vec::new(),
+            sizes: Vec::new(),
+        };
+        let st = resolve(&catalog_of(&meta), true, LayerScheme::Generated);
+        let look = |group: u16, kind: Kind| {
+            group_style(
+                &st.technologies,
+                &st.unknown,
+                &meta.tech_routing,
+                group,
+                kind,
+            )
+        };
+        let of = |layer: u32, kind: Kind| tech_style(kind, &st.technology(layer));
+        // Below the cut on via1 is met1, above is met2; on via2 met2 and met3.
+        assert_eq!(
+            enclosure_metal(&meta.tech_routing, 1, Kind::ViaBelow),
+            Some(0)
+        );
+        assert_eq!(
+            enclosure_metal(&meta.tech_routing, 1, Kind::ViaAbove),
+            Some(2)
+        );
+        assert_eq!(
+            enclosure_metal(&meta.tech_routing, 3, Kind::ViaBelow),
+            Some(2)
+        );
+        assert_eq!(
+            enclosure_metal(&meta.tech_routing, 3, Kind::ViaAbove),
+            Some(4)
+        );
+        // Nothing above the top cut layer.
+        assert_eq!(enclosure_metal(&meta.tech_routing, 5, Kind::ViaAbove), None);
+        // The enclosures take the colour and the pattern of their metal, which differ per metal;
+        // the cut itself is the outline and cross of the cut layer.
+        let (below, above) = (look(1, Kind::ViaBelow), look(1, Kind::ViaAbove));
+        assert_eq!(below, of(0, Kind::ViaBelow));
+        assert_eq!(above, of(2, Kind::ViaAbove));
+        assert_ne!(
+            below.pattern, above.pattern,
+            "met1 and met2 run in other directions"
+        );
+        assert_ne!(below.stroke, above.stroke);
+        assert_eq!(look(3, Kind::ViaBelow), of(2, Kind::ViaBelow));
+        assert_eq!(look(3, Kind::ViaAbove), of(4, Kind::ViaAbove));
+        let cut = look(1, Kind::Vias);
+        assert!(cut.cut && cut.pattern == 0);
+        // The enclosure of a cut with no metal listed falls back to the cut layer's own style
+        // (no table of routing layers: the unknown layer or the cut).
+        assert_eq!(
+            group_style(&st.technologies, &st.unknown, &[], 1, Kind::ViaBelow),
+            of(1, Kind::ViaBelow)
+        );
     }
 
     #[test]
@@ -723,6 +1056,12 @@ mod tests {
         assert_eq!(FillPattern::ALL.len(), 11);
     }
 
+    #[test]
+    fn the_shader_constants_are_those_of_the_raster() {
+        let src = include_str!("shader.wgsl");
+        assert!(src.contains(&format!("const RASTER_PX: f32 = {RASTER}.0;")));
+    }
+
     /// The shader parses and validates (no GPU needed), so a typo fails here and not at start.
     #[test]
     fn the_shader_is_valid_wgsl() {
@@ -734,8 +1073,10 @@ mod tests {
         )
         .validate(&module)
         .unwrap();
-        // The uniform is 96 bytes: the struct of the shader and the one of the CPU agree.
-        assert_eq!(std::mem::size_of::<Uniform>(), 96);
+        // The uniform is 112 bytes: the struct of the shader and the one of the CPU agree.
+        assert_eq!(std::mem::size_of::<Uniform>(), 112);
+        assert_eq!(std::mem::offset_of!(Uniform, offset_lo), 96);
+        assert_eq!(std::mem::offset_of!(Uniform, ext_px), 104);
         // The offsets of the vectors and of the trailing scalars are those of the shader struct.
         assert_eq!(std::mem::offset_of!(Uniform, phase), 24);
         assert_eq!(std::mem::offset_of!(Uniform, stroke), 32);
@@ -767,7 +1108,7 @@ mod tests {
         // pixels) and magnified; the camera sits far from the origin.
         let view = [1500.0, 900.0];
         let origin = [320.0, 64.0];
-        for scale in [512.0 / 16384.0, 4.0 * 512.0 / 16384.0, 1.0] {
+        for scale in [512.0 / 16384.0, 4.0 * 512.0 / 16384.0, 1.0, 40.0, 1000.0] {
             let centre = [1_073_000_000.123_f64, 1_072_900_000.456_f64];
             let a = pattern_phase(centre, scale, view, origin);
             // Panning the camera by `d` pixels moves the world under a fixed window pixel by
@@ -798,6 +1139,199 @@ mod tests {
         let b = world_px(pattern_phase([7.0, 0.0], 1.0, view, origin), [100.0, 50.0])[0];
         assert!(wrap_distance(a, b) < 0.01);
         assert!(wrap_distance(world_px(fixed, [100.0, 50.0])[0], a) > 1.0);
+    }
+
+    /// Test mirror of the shader along one axis: the span in pixels of a tile quad, `ext` past
+    /// the tile on both sides. The position is the offset plus its low part plus the point in
+    /// the tile, times the scale, from the viewport centre (`flip` for y, which grows upwards).
+    fn quad_span(
+        off: f32,
+        lo: f32,
+        size: f32,
+        scale: f32,
+        view: f32,
+        flip: bool,
+        ext: f32,
+    ) -> (f32, f32) {
+        let at = |local: f32| {
+            let p = ((local + off) + lo) * scale;
+            view * 0.5 + if flip { -p } else { p }
+        };
+        let (a, b) = (at(0.0), at(size));
+        (a.min(b) - ext, a.max(b) + ext)
+    }
+
+    /// The formulas before the seams were fixed (01bcb0e31): the viewport as `round(ppp * size)`
+    /// for the shader, an unrounded size for the scissors, a scissor edge cut with `round`, and
+    /// no reach of the quad past its tile.
+    fn old_clip(ab: [i64; 4], center: [f64; 2], pxd: f64, view_px: [f64; 2]) -> [i32; 4] {
+        let sx = |wx: i64| view_px[0] / 2.0 + (wx as f64 - center[0]) * pxd;
+        let sy = |wy: i64| view_px[1] / 2.0 - (wy as f64 - center[1]) * pxd;
+        [
+            sx(ab[0]).round().clamp(0.0, view_px[0]) as i32,
+            sy(ab[3]).round().clamp(0.0, view_px[1]) as i32,
+            sx(ab[2]).round().clamp(0.0, view_px[0]) as i32,
+            sy(ab[1]).round().clamp(0.0, view_px[1]) as i32,
+        ]
+    }
+
+    /// One configuration of the seam test.
+    struct SeamCase {
+        ppp: f32,
+        rect: egui::Rect,
+        side: i64,
+        tile_px: f64,
+        centre: [f64; 2],
+    }
+
+    /// The violations of the seam rule along x and along y over the row and the column of tiles
+    /// that the case shows, with the real code (`old` false) or the old formulas: the integer
+    /// scissors of neighbours must abut (no gap, no overlap), and the quad of each tile must hold
+    /// every pixel centre of its scissor.
+    fn seam_violations(c: &SeamCase, old: bool) -> [usize; 2] {
+        let (_, size) = viewport_px(c.rect, c.ppp);
+        let rounded = [f64::from(size[0]), f64::from(size[1])];
+        let (quad_view, clip_view, ext) = if old {
+            let unrounded = [
+                f64::from(c.rect.width()) * f64::from(c.ppp),
+                f64::from(c.rect.height()) * f64::from(c.ppp),
+            ];
+            ([unrounded[0].round(), unrounded[1].round()], unrounded, 0.0)
+        } else {
+            (rounded, rounded, RASTER_EXT_PX)
+        };
+        let pxd = c.tile_px / c.side as f64;
+        let mut bad = [0usize; 2];
+        for axis in 0..2 {
+            let view = rounded[axis];
+            let first = ((c.centre[axis] - view / 2.0 / pxd) / c.side as f64).floor() as i64 - 1;
+            let count = (view / c.tile_px).ceil() as i64 + 3;
+            let mut prev: Option<[i32; 4]> = None;
+            for k in first..first + count {
+                // The tile k along this axis, tile 3 along the other.
+                let mut ab = [3 * c.side, 3 * c.side, 4 * c.side, 4 * c.side];
+                ab[axis] = k * c.side;
+                ab[axis + 2] = (k + 1) * c.side;
+                let clip = if old {
+                    old_clip(ab, c.centre, pxd, clip_view)
+                } else {
+                    crate::tiles::clip_px(ab, c.centre, pxd, clip_view)
+                };
+                // x: the left edge is clip[0] and the right clip[2]; y: top clip[1], bottom clip[3].
+                if let Some(p) = prev {
+                    let abut = if axis == 0 {
+                        p[2] == clip[0]
+                    } else {
+                        p[1] == clip[3]
+                    };
+                    bad[axis] += usize::from(!abut);
+                }
+                prev = Some(clip);
+                let (hi, lo) = crate::tiles::split_offset(ab, c.centre);
+                let (s0, s1) = if axis == 0 {
+                    (clip[0], clip[2])
+                } else {
+                    (clip[1], clip[3])
+                };
+                if s1 <= s0 {
+                    continue;
+                }
+                let span = quad_span(
+                    hi[axis],
+                    lo[axis],
+                    c.side as f32,
+                    pxd as f32,
+                    quad_view[axis] as f32,
+                    axis == 1,
+                    ext,
+                );
+                let covers = span.0 <= s0 as f32 + 0.5 && s1 as f32 - 0.5 < span.1;
+                bad[axis] += usize::from(!covers);
+            }
+        }
+        bad
+    }
+
+    #[test]
+    fn the_viewport_is_the_one_egui_gives_the_callback() {
+        for (x, w, ppp) in [
+            (100.2_f32, 500.3_f32, 2.0_f32),
+            (13.7, 801.6, 1.0),
+            (0.4, 333.3, 1.5),
+            (250.5, 640.25, 2.0),
+        ] {
+            let rect = egui::Rect::from_min_size(egui::pos2(x, 31.3), egui::vec2(w, 400.4));
+            let info = egui::PaintCallbackInfo {
+                viewport: rect,
+                clip_rect: rect,
+                pixels_per_point: ppp,
+                screen_size_px: [4000, 3000],
+            };
+            let v = info.viewport_in_pixels();
+            let (o, s) = viewport_px(rect, ppp);
+            assert_eq!(
+                [o[0], o[1]],
+                [v.left_px as f32, v.top_px as f32],
+                "{rect:?} {ppp}"
+            );
+            assert_eq!(
+                [s[0], s[1]],
+                [v.width_px as f32, v.height_px as f32],
+                "{rect:?} {ppp}"
+            );
+        }
+        // The size is not the rounded size: the check can fail on that formula.
+        let rect = egui::Rect::from_min_size(egui::pos2(100.4, 0.0), egui::vec2(500.2, 10.0));
+        assert_ne!(viewport_px(rect, 1.0).1[0], (500.2_f32).round());
+    }
+
+    #[test]
+    fn neighbouring_tiles_meet_at_one_pixel_edge_on_both_axes() {
+        const {
+            assert!(
+                RASTER_EXT_PX >= 1.0,
+                "the quad reaches at least a pixel past its tile"
+            );
+        }
+        let rects = [
+            (0.4_f32, 33.7_f32, 800.3_f32, 400.6_f32),
+            (100.2, 20.0, 1233.6, 777.7),
+            (250.7, 5.5, 640.25, 509.1),
+        ];
+        let (mut cases, mut old_bad) = (0usize, [0usize; 2]);
+        for ppp in [1.0_f32, 1.5, 2.0] {
+            for (x, y, w, h) in rects {
+                let rect = egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(w, h));
+                // Tile sides are powers of two; a level is drawn at 256 to 512 pixels a tile.
+                for side in [1_i64 << 10, 1 << 14, 1 << 16] {
+                    for i in 0..10 {
+                        let tile_px = 256.0 + f64::from(i) * 256.0 / 9.0 + 0.37 * f64::from(i % 2);
+                        for pan in 0..24 {
+                            let step = f64::from(pan) * 0.0731 * side as f64;
+                            let centre = [1_000_003.123 + step, 700_000.456 - step * 0.613];
+                            let c = SeamCase {
+                                ppp,
+                                rect,
+                                side,
+                                tile_px,
+                                centre,
+                            };
+                            assert_eq!(
+                                seam_violations(&c, false),
+                                [0, 0],
+                                "{pan} {tile_px} {side} {rect:?} {ppp}"
+                            );
+                            let o = seam_violations(&c, true);
+                            old_bad = [old_bad[0] + o[0], old_bad[1] + o[1]];
+                            cases += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(cases, 3 * 3 * 3 * 10 * 24);
+        // The test can fail: with the formulas before the fix both axes leave pixels uncovered.
+        assert!(old_bad[0] > 0 && old_bad[1] > 0, "{old_bad:?}");
     }
 
     #[test]

@@ -157,9 +157,65 @@ fn layers(ui: &mut egui::Ui, c: &mut Connected) {
     technology_layers(ui, c);
 }
 
+/// A number key of a routing layer: the key toggles the layer and the cut layer just above it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LayerKey {
+    /// The key: 1 to 9, and 10 for the key `0`.
+    pub key: u8,
+    /// The routing layer (technology layer index).
+    pub routing: u16,
+    /// The cut layer directly above it in library order, if there is one.
+    pub cut: Option<u16>,
+}
+
+/// The number keys of the routing layers: the routing layers in stack order from the bottom, the
+/// first ten, are the keys 1 to 9 and 10 (the key `0`). The cut layer of a key is the layer just
+/// above its routing layer in library order, when that is a cut. Layer names are not used, so
+/// any technology works. Sorted by key.
+#[must_use]
+pub fn layer_keys(routing: &[bool], cut: &[bool]) -> Vec<LayerKey> {
+    routing
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| **r)
+        .zip(1u8..=10)
+        .filter_map(|((i, _), key)| {
+            let above = i + 1;
+            Some(LayerKey {
+                key,
+                routing: u16::try_from(i).ok()?,
+                cut: cut
+                    .get(above)
+                    .copied()
+                    .unwrap_or(false)
+                    .then(|| u16::try_from(above).ok())
+                    .flatten(),
+            })
+        })
+        .collect()
+}
+
+/// Presses the key `key` (1 to 10): the layer and its cut take the opposite of the state of the
+/// routing layer, so both end on or both end off.
+pub fn toggle_key(on: &mut std::collections::BTreeSet<u16>, keys: &[LayerKey], key: u8) {
+    let Some(k) = keys.iter().find(|k| k.key == key) else {
+        return;
+    };
+    let turn_on = !on.contains(&k.routing);
+    for g in std::iter::once(k.routing).chain(k.cut) {
+        if turn_on {
+            on.insert(g);
+        } else {
+            on.remove(&g);
+        }
+    }
+}
+
 /// A technology layer of the panel.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TechRow {
+    /// The number key of the layer, as it is written (`0` for the tenth).
+    pub key: Option<u8>,
     /// The group of tiles (the layer index).
     pub group: u16,
     /// The layer name.
@@ -175,10 +231,11 @@ pub struct TechRow {
 }
 
 /// The sub-toggles of a layer, in panel order, with their names.
-const TECH_KINDS: [(sc_tiles::Kind, &str); 4] = [
+///
+/// A via has no sub-toggle: its cut layer's row switches the cut and both enclosures.
+const TECH_KINDS: [(sc_tiles::Kind, &str); 3] = [
     (sc_tiles::Kind::Pins, "pins"),
     (sc_tiles::Kind::Wires, "wires"),
-    (sc_tiles::Kind::Vias, "vias"),
     (sc_tiles::Kind::Obstructions, "obstructions"),
 ];
 
@@ -193,9 +250,11 @@ pub fn tech_rows(meta: &crate::tiles::ClientMeta, style: &sc_render::RenderStyle
         .filter(|g| *g != sc_tiles::PLACEMENT)
         .collect();
     groups.sort_unstable();
+    let keys = layer_keys(&meta.tech_routing, &meta.tech_cut);
     groups
         .into_iter()
         .map(|g| TechRow {
+            key: keys.iter().find(|k| k.routing == g).map(|k| k.key),
             group: g,
             name: meta
                 .tech
@@ -242,13 +301,16 @@ fn technology_layers(ui: &mut egui::Ui, c: &mut Connected) {
                 }
             }
             swatch(ui, row.color, row.cut);
+            if let Some(k) = row.key {
+                ui.weak(if k == 10 { 0 } else { k }.to_string());
+            }
             ui.label(if row.cut {
                 format!("{} (cut)", row.name)
             } else {
                 row.name.clone()
             });
         });
-        if on {
+        if on && (!row.cut || !row.kinds.is_empty()) {
             ui.indent(("tech-kinds", row.group), |ui| {
                 ui.horizontal_wrapped(|ui| {
                     if !row.cut {
@@ -622,10 +684,13 @@ mod tests {
                 sc_tiles::TechDirection::Horizontal,
             ],
             tech_routing: vec![true, false, true, false, true],
+            sizes: Vec::new(),
             tech_kinds: vec![
                 (0, Kind::Pins),
                 (0, Kind::Wires),
                 (1, Kind::Vias),
+                (1, Kind::ViaBelow),
+                (1, Kind::ViaAbove),
                 (2, Kind::Obstructions),
                 (2, Kind::Wires),
                 (4, Kind::Wires),
@@ -653,9 +718,15 @@ mod tests {
             rows.iter().map(|r| r.cut).collect::<Vec<_>>(),
             [false, true, false, false]
         );
+        // The keys count the routing layers from the bottom; cut layers have none.
+        assert_eq!(
+            rows.iter().map(|r| r.key).collect::<Vec<_>>(),
+            [Some(1), None, Some(2), Some(3)]
+        );
         // The kinds in panel order: pins, wires, vias, obstructions.
         assert_eq!(rows[0].kinds, [Kind::Pins, Kind::Wires]);
-        assert_eq!(rows[1].kinds, [Kind::Vias]);
+        // A cut layer has no sub-toggle: the whole via is one switch.
+        assert_eq!(rows[1].kinds, Vec::<Kind>::new());
         assert_eq!(rows[2].kinds, [Kind::Wires, Kind::Obstructions]);
         // The metals differ and a cut layer has the hue of the metal below it, drawn as a cross.
         assert_ne!(rows[0].color, rows[2].color);
@@ -684,12 +755,34 @@ mod tests {
         let v = vis(&[], &[]);
         assert!(v.shows(p, Kind::Instances));
         assert!(!v.shows(0, Kind::Wires));
-        let v = vis(&[0], &[(0, Kind::Vias)]);
-        assert!(v.shows(0, Kind::Wires) && v.shows(0, Kind::Pins));
+        let v = vis(&[0], &[(0, Kind::Pins)]);
+        assert!(v.shows(0, Kind::Wires) && v.shows(0, Kind::Obstructions));
         // A kind that is off on a layer, and only there.
-        assert!(!v.shows(0, Kind::Vias));
-        let v = vis(&[0, 1], &[(0, Kind::Vias)]);
-        assert!(v.shows(1, Kind::Vias));
+        assert!(!v.shows(0, Kind::Pins));
+        let v = vis(&[0, 1], &[(0, Kind::Pins)]);
+        assert!(v.shows(1, Kind::Pins));
+        // A via is one switch: the cut layer being on shows the cut and both enclosures, and
+        // being off hides all three; the metal layers do not matter.
+        let v = vis(&[1], &[]);
+        assert!(
+            [Kind::Vias, Kind::ViaBelow, Kind::ViaAbove]
+                .iter()
+                .all(|k| v.shows(1, *k))
+        );
+        let v = vis(&[0, 2], &[]);
+        assert!(
+            [Kind::Vias, Kind::ViaBelow, Kind::ViaAbove]
+                .iter()
+                .all(|k| !v.shows(1, *k))
+        );
+        // The global switch of vias hides the enclosures too.
+        let mut v = vis(&[1], &[]);
+        v.mask[crate::tiles::slot_of(Kind::Vias).unwrap()] = false;
+        assert!(
+            [Kind::Vias, Kind::ViaBelow, Kind::ViaAbove]
+                .iter()
+                .all(|k| !v.shows(1, *k))
+        );
         // The global switch of a kind hides it on every layer.
         let mut v = vis(&[0], &[]);
         v.mask[crate::tiles::slot_of(Kind::Wires).unwrap()] = false;
@@ -739,6 +832,55 @@ mod tests {
     }
 
     #[test]
+    fn picking_a_via_enclosure_selects_its_net() {
+        use crate::tiles::net_of;
+        // A via of net 0x04d2: the cut and both enclosures are in the group of the cut layer
+        // (group 1); an enclosure that sticks out of the cut is hit and gives the net.
+        let object = (8u64 << 56) | 0x04d2;
+        let feat = |kind: Kind, rect: [i32; 4]| {
+            let layer = sc_tiles::Layer::on(kind, 1);
+            (
+                layer,
+                vec![sc_tiles::Feature {
+                    layer,
+                    object,
+                    rect,
+                }],
+            )
+        };
+        let tile = sc_tiles::Tile {
+            id: sc_tiles::TileId { z: 0, x: 0, y: 0 },
+            vectors: vec![
+                feat(Kind::ViaBelow, [-70, -35, 130, 95]),
+                feat(Kind::ViaAbove, [-35, -70, 95, 130]),
+                feat(Kind::Vias, [0, 0, 40, 40]),
+            ],
+            rasters: vec![],
+            labels: vec![],
+        };
+        let v = vis(&[1], &[]);
+        let at = |x: f64, y: f64, v: &Visibility| {
+            crate::tiles::pick(&tile, [x, y], 0.0, &|k| v.shows(1, k))
+        };
+        // (-60, 80) is in the enclosure below only, (90, -60) in the enclosure above only.
+        for (p, kind) in [
+            ([-60.0, 80.0], Kind::ViaBelow),
+            ([90.0, -60.0], Kind::ViaAbove),
+        ] {
+            let hit = at(p[0], p[1], &v).unwrap();
+            assert_eq!(hit.layer.kind, kind);
+            assert_eq!(net_of(hit.object), Some(0x04d2));
+        }
+        // The cut wins where it is.
+        assert_eq!(at(20.0, 20.0, &v).unwrap().layer.kind, Kind::Vias);
+        // With the cut layer off, or the vias switched off globally, the enclosures are not hit.
+        assert!(at(-60.0, 80.0, &vis(&[], &[])).is_none());
+        let mut off = vis(&[1], &[]);
+        off.mask[crate::tiles::slot_of(Kind::Vias).unwrap()] = false;
+        assert!(at(-60.0, 80.0, &off).is_none());
+    }
+
+    #[test]
     fn picking_a_wire_selects_its_net() {
         use crate::tiles::{describe, net_of};
         for (kind, name) in [(6u64, "Wire"), (7, "Wire"), (8, "Via"), (9, "Via")] {
@@ -751,5 +893,112 @@ mod tests {
             assert_eq!(net_of((kind << 56) | 9), None, "{kind}");
         }
         assert_eq!(describe(10 << 56).0, "Obstruction");
+    }
+
+    /// The flags of a table: `r` a routing layer, `c` a cut, `.` neither.
+    fn flags(table: &str) -> (Vec<bool>, Vec<bool>) {
+        (
+            table.chars().map(|c| c == 'r').collect(),
+            table.chars().map(|c| c == 'c').collect(),
+        )
+    }
+
+    #[test]
+    fn key_map_counts_routing_layers_bottom_up_with_the_cut_above() {
+        // sky130: li1, mcon, met1, via, met2, via2, met3, via3, met4, via4, met5.
+        let (r, c) = flags("rcrcrcrcrcr");
+        let keys = layer_keys(&r, &c);
+        let key = |n: u8| keys.iter().find(|k| k.key == n).copied();
+        assert_eq!(
+            key(1),
+            Some(LayerKey {
+                key: 1,
+                routing: 0,
+                cut: Some(1)
+            })
+        );
+        assert_eq!(
+            key(2),
+            Some(LayerKey {
+                key: 2,
+                routing: 2,
+                cut: Some(3)
+            })
+        );
+        // The top metal has no cut above it, and there is no key beyond the last layer.
+        assert_eq!(
+            key(6),
+            Some(LayerKey {
+                key: 6,
+                routing: 10,
+                cut: None
+            })
+        );
+        assert_eq!(key(7), None);
+        assert_eq!(keys.len(), 6);
+        // Twelve routing layers: the first ten have keys, the tenth is the key 0.
+        let (r, c) = flags(&"rc".repeat(12));
+        let keys = layer_keys(&r, &c);
+        assert_eq!(keys.len(), 10);
+        assert_eq!(
+            keys[9],
+            LayerKey {
+                key: 10,
+                routing: 18,
+                cut: Some(19)
+            }
+        );
+        // Layers that are neither routing nor cut are skipped; a routing layer followed by one
+        // has no cut.
+        let (r, c) = flags(".rr.rc");
+        let keys = layer_keys(&r, &c);
+        assert_eq!(
+            keys,
+            [
+                LayerKey {
+                    key: 1,
+                    routing: 1,
+                    cut: None
+                },
+                LayerKey {
+                    key: 2,
+                    routing: 2,
+                    cut: None
+                },
+                LayerKey {
+                    key: 3,
+                    routing: 4,
+                    cut: Some(5)
+                },
+            ]
+        );
+        // No technology layers: no keys.
+        assert_eq!(layer_keys(&[], &[]), Vec::new());
+    }
+
+    #[test]
+    fn a_key_sets_the_layer_and_its_cut_to_the_same_state() {
+        // li1, mcon, met1, via, met2: the key 1 is li1 with mcon, the key 2 met1 with via.
+        let (r, c) = flags("rcrcr");
+        let keys = layer_keys(&r, &c);
+        let mut on: std::collections::BTreeSet<u16> = std::collections::BTreeSet::new();
+        toggle_key(&mut on, &keys, 1);
+        assert_eq!(on.iter().copied().collect::<Vec<_>>(), [0, 1]);
+        toggle_key(&mut on, &keys, 1);
+        assert!(on.is_empty());
+        // A mixed pair (only the cut on) follows the routing layer: it goes on, both on.
+        on.insert(1);
+        toggle_key(&mut on, &keys, 1);
+        assert_eq!(on.iter().copied().collect::<Vec<_>>(), [0, 1]);
+        // A mixed pair (only the routing layer on) goes off, both off.
+        on.remove(&1);
+        toggle_key(&mut on, &keys, 1);
+        assert!(on.is_empty());
+        // Other layers stay as they are; a key without a layer does nothing.
+        on.insert(4);
+        toggle_key(&mut on, &keys, 2);
+        assert_eq!(on.iter().copied().collect::<Vec<_>>(), [2, 3, 4]);
+        toggle_key(&mut on, &keys, 9);
+        assert_eq!(on.iter().copied().collect::<Vec<_>>(), [2, 3, 4]);
     }
 }

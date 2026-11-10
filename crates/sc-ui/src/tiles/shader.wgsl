@@ -12,8 +12,10 @@ struct U {
     pcolor: vec4<f32>,   // pattern colour, straight RGBA
     boost: f32,          // coverage gain of a raster
     pattern: u32,        // pattern number, as sc_render::FillPattern::ALL
-    flags: u32,          // bit 0: a cut, drawn with a cross
+    flags: u32,          // bit 0: a cut, drawn with a cross; bit 1: cluster edges of a raster
     tier: u32,           // weight of the pattern lines: 0 fine, 1 normal, 2 heavy
+    offset_lo: vec2<f32>, // what the rounding of `offset` left out, DBU
+    ext_px: f32,         // how far a raster quad reaches past its tile, px
 };
 
 @group(0) @binding(0) var<uniform> u: U;
@@ -33,8 +35,11 @@ fn corner(i: u32) -> vec2<f32> {
     return c[i];
 }
 
-fn to_clip(local: vec2<f32>) -> vec4<f32> {
-    let p = (local + u.offset) * u.scale;
+// `local` is a tile-relative point in DBU, `extra_px` a pixel shift. The sum with the offset
+// cancels near the camera, and the low part is added after it, so the position keeps its
+// precision when one DBU is a thousand pixels.
+fn to_clip(local: vec2<f32>, extra_px: vec2<f32>) -> vec4<f32> {
+    let p = ((local + u.offset) + u.offset_lo) * u.scale + extra_px;
     let px = vec2<f32>(u.view.x * 0.5 + p.x, u.view.y * 0.5 - p.y);
     return vec4<f32>(px.x / u.view.x * 2.0 - 1.0, 1.0 - px.y / u.view.y * 2.0, 0.0, 1.0);
 }
@@ -45,9 +50,8 @@ fn vs_rect(@builtin(vertex_index) vi: u32, @location(0) rect: vec4<f32>) -> VOut
     // at least one pixel across, so tiny pins stay visible
     let half_px = max(rect.zw * u.scale, vec2<f32>(1.0, 1.0)) * 0.5;
     let centre = rect.xy + rect.zw * 0.5;
-    let p = centre + (c * 2.0 - 1.0) * half_px / u.scale;
     var o: VOut;
-    o.pos = to_clip(p);
+    o.pos = to_clip(centre, (c * 2.0 - 1.0) * half_px);
     o.uv = c;
     o.size_px = half_px * 2.0;
     return o;
@@ -125,12 +129,18 @@ fn fs_rect(in: VOut) -> @location(0) vec4<f32> {
     return col;
 }
 
+// Samples per raster edge (`sc_tiles::RASTER`).
+const RASTER_PX: f32 = 512.0;
+
 @vertex
 fn vs_tile(@builtin(vertex_index) vi: u32) -> VOut {
     let c = corner(vi);
+    // The quad reaches past its tile on every side (the texture clamps to its edge), so the
+    // scissor of the tile alone decides which pixels it covers.
+    let ext = (c * 2.0 - 1.0) * u.ext_px;
     var o: VOut;
-    o.pos = to_clip(c * u.tile_size);
-    o.uv = c;
+    o.pos = to_clip(c * u.tile_size, ext);
+    o.uv = c + ext / (u.tile_size * u.scale);
     o.size_px = vec2<f32>(0.0, 0.0);
     return o;
 }
@@ -138,6 +148,15 @@ fn vs_tile(@builtin(vertex_index) vi: u32) -> VOut {
 @fragment
 fn fs_raster(in: VOut) -> @location(0) vec4<f32> {
     let cov = textureSample(tex, samp, in.uv).r;
-    let a = clamp(cov * u.boost, 0.0, 1.0) * u.stroke.a;
+    let t = 1.0 / RASTER_PX;
+    let up = textureSample(tex, samp, in.uv + vec2<f32>(0.0, t)).r;
+    let down = textureSample(tex, samp, in.uv - vec2<f32>(0.0, t)).r;
+    let right = textureSample(tex, samp, in.uv + vec2<f32>(t, 0.0)).r;
+    let left = textureSample(tex, samp, in.uv - vec2<f32>(t, 0.0)).r;
+    // The border of a cluster: coverage that drops towards a neighbour is drawn in the outline
+    // colour, as the outline of the vectors is.
+    let drop = max(max(cov - up, cov - down), max(cov - right, cov - left));
+    let edge = select(0.0, clamp(drop, 0.0, 1.0), (u.flags & 2u) != 0u);
+    let a = max(clamp(cov * u.boost, 0.0, 1.0), edge) * u.stroke.a;
     return vec4<f32>(u.stroke.rgb * a, a);
 }

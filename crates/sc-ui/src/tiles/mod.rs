@@ -102,6 +102,41 @@ pub struct Camera {
     pub scale: f64,
 }
 
+/// The first pixel whose centre is at or past the edge `e`. A quad covers a pixel when its centre
+/// is inside it, left edge included, so a scissor edge cut here holds exactly the pixels the quad
+/// covers, also when the edge lies on a centre.
+fn first_pixel(e: f64) -> f64 {
+    (e - 0.5).ceil()
+}
+
+/// The scissor of the tile area `ab` (DBU) in canvas pixels: the area edges rounded to whole
+/// pixels. `view_px` must be the viewport size the shader gets (`canvas::viewport_px`): the quads
+/// and the scissors of neighbouring tiles then meet at the same pixel edge.
+#[must_use]
+pub(crate) fn clip_px(ab: [i64; 4], center: [f64; 2], pxd: f64, view_px: [f64; 2]) -> [i32; 4] {
+    let sx = |wx: i64| view_px[0] / 2.0 + (wx as f64 - center[0]) * pxd;
+    let sy = |wy: i64| view_px[1] / 2.0 - (wy as f64 - center[1]) * pxd;
+    [
+        first_pixel(sx(ab[0])).clamp(0.0, view_px[0]) as i32,
+        first_pixel(sy(ab[3])).clamp(0.0, view_px[1]) as i32,
+        first_pixel(sx(ab[2])).clamp(0.0, view_px[0]) as i32,
+        first_pixel(sy(ab[1])).clamp(0.0, view_px[1]) as i32,
+    ]
+}
+
+/// The tile origin minus the camera centre in DBU as two f32: the rounded difference and the
+/// rounding error. Both come from the f64 difference.
+#[must_use]
+pub(crate) fn split_offset(sb: [i64; 4], center: [f64; 2]) -> ([f32; 2], [f32; 2]) {
+    let d = [sb[0] as f64 - center[0], sb[1] as f64 - center[1]];
+    let hi = [d[0] as f32, d[1] as f32];
+    let lo = [
+        (d[0] - f64::from(hi[0])) as f32,
+        (d[1] - f64::from(hi[1])) as f32,
+    ];
+    (hi, lo)
+}
+
 /// One tile draw: the decoded blob `source` of `group`, clipped to the screen area of `area`.
 #[derive(Clone, Copy, Debug)]
 pub struct Draw {
@@ -115,6 +150,9 @@ pub struct Draw {
     pub clip: [i32; 4],
     /// Tile origin minus camera centre in DBU, rounded to f32 after the f64 subtraction.
     pub offset: [f32; 2],
+    /// What the f32 rounding of `offset` left out (the rest of the f64 difference, as f32). The
+    /// shader adds it after the rectangle, so far from the origin a DBU stays a DBU.
+    pub offset_lo: [f32; 2],
     /// Edge of the source tile in DBU.
     pub tile_size: f32,
 }
@@ -339,14 +377,7 @@ impl Pyramid {
             let Some(src) = source else { continue };
             let sb = src.bounds(&world);
             let ab = t.bounds(&world);
-            let sx = |wx: i64| view_px[0] / 2.0 + (wx as f64 - cam.center[0]) * pxd;
-            let sy = |wy: i64| view_px[1] / 2.0 - (wy as f64 - cam.center[1]) * pxd;
-            let clip = [
-                sx(ab[0]).round().clamp(0.0, view_px[0]) as i32,
-                sy(ab[3]).round().clamp(0.0, view_px[1]) as i32,
-                sx(ab[2]).round().clamp(0.0, view_px[0]) as i32,
-                sy(ab[1]).round().clamp(0.0, view_px[1]) as i32,
-            ];
+            let clip = clip_px(ab, cam.center, pxd, view_px);
             if clip[2] <= clip[0] || clip[3] <= clip[1] {
                 continue;
             }
@@ -355,10 +386,8 @@ impl Pyramid {
                 source: src,
                 area: *t,
                 clip,
-                offset: [
-                    (sb[0] as f64 - cam.center[0]) as f32,
-                    (sb[1] as f64 - cam.center[1]) as f32,
-                ],
+                offset: split_offset(sb, cam.center).0,
+                offset_lo: split_offset(sb, cam.center).1,
                 tile_size: (sb[2] - sb[0]) as f32,
             });
             let _ = self.cache.get(&(group, src));
@@ -643,6 +672,14 @@ pub fn slot_of(kind: Kind) -> Option<usize> {
     gpu::ORDER.iter().position(|k| *k == kind)
 }
 
+/// The slot of the global switch of `kind`: the enclosures of a via follow the switch of vias.
+fn switch_slot(kind: Kind) -> Option<usize> {
+    match kind {
+        Kind::ViaBelow | Kind::ViaAbove => slot_of(Kind::Vias),
+        _ => slot_of(kind),
+    }
+}
+
 /// What is switched on: the drawn kinds, the technology layers (groups of tiles) and, per
 /// technology layer, the kinds that are switched off. It decides what is drawn and what is picked;
 /// only the layers decide what is fetched.
@@ -660,7 +697,7 @@ impl Visibility {
     /// True when `kind` of the blob `group` is drawn and can be picked.
     #[must_use]
     pub fn shows(&self, group: u16, kind: Kind) -> bool {
-        slot_of(kind).is_some_and(|s| self.mask[s])
+        switch_slot(kind).is_some_and(|s| self.mask[s])
             && (group == sc_tiles::PLACEMENT
                 || (self.tech_on.contains(&group) && !self.tech_off.contains(&(group, kind))))
     }
@@ -675,6 +712,8 @@ pub fn pick(tile: &Tile, p: [f64; 2], tol: f64, shows: &dyn Fn(Kind) -> bool) ->
         Kind::Pins,
         Kind::IoPins,
         Kind::Vias,
+        Kind::ViaBelow,
+        Kind::ViaAbove,
         Kind::Wires,
         Kind::Instances,
         Kind::Blockages,

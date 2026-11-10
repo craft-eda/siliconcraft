@@ -57,6 +57,7 @@ fn meta_with(cid: &str, groups: Vec<u16>) -> ClientMeta {
         tech_dir: Vec::new(),
         tech_routing: Vec::new(),
         tech_kinds: Vec::new(),
+        sizes: Vec::new(),
     }
 }
 
@@ -288,6 +289,23 @@ fn instance_data_is_exact_within_2_pow_24_of_the_tile_origin() {
     let d = plan.draws[0];
     assert_eq!(f64::from(d.offset[0]), -1000.0 - 1_000_000.5);
     assert_eq!(f64::from(d.offset[1]), -2000.0 - 700_000.25);
+    // The low part carries what the f32 rounding of the offset dropped, so the sum is the f64
+    // difference to well under a thousandth of a DBU.
+    let cam = Camera {
+        center: [1_000_000.123_456, 700_000.654_321],
+        scale: 1000.0,
+    };
+    let plan = c.plan(&cam, [800.0, 600.0], 1.0, 0.0);
+    let d = plan.draws[0];
+    let b = id(0, 0, 0).bounds(&c.world());
+    let want = b[0] as f64 - cam.center[0];
+    let sum = f64::from(d.offset[0]) + f64::from(d.offset_lo[0]);
+    assert!((sum - want).abs() < 1e-4, "{sum} {want}");
+    assert!(
+        (f64::from(d.offset[0]) - want).abs() > 1e-3,
+        "the high part alone is off by more than a screen pixel at 1000 per DBU"
+    );
+    assert_ne!(d.offset_lo[0], 0.0);
 }
 
 #[test]

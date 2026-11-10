@@ -512,6 +512,7 @@ fn a_restarted_server_with_epoch_zero_replaces_the_status_it_replaces() {
             tech_dir: Vec::new(),
             tech_routing: Vec::new(),
             tech_kinds: Vec::new(),
+            sizes: Vec::new(),
             cid: cid.clone(),
             world: sc_tiles::World {
                 origin: [0, 0],

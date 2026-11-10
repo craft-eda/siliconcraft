@@ -537,7 +537,7 @@ impl eframe::App for Workstation {
                             ui.set_clip_rect(ui.clip_rect().intersect(ui.max_rect()));
                             let zoom = self.model.conn.as_ref().map_or_else(
                                 || "-".to_owned(),
-                                |c| format!("{:.2}%", c.cam.scale * 100.0),
+                                |c| crate::canvas::zoom_text(c.cam.scale, c.fit.scale),
                             );
                             let response = menu_trigger(ui, &zoom, 88.0, &tokens);
                             egui::Popup::menu(&response).show(|ui| {

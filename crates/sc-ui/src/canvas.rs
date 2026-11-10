@@ -22,11 +22,80 @@ use crate::session::Link;
 use crate::tiles::gpu::{TileCallback, placement_styles};
 use crate::tiles::{Camera, Plan, pick};
 
-fn to_screen(rect: Rect, cam: &Camera, w: [f64; 2]) -> Pos2 {
-    Pos2::new(
-        rect.center().x + ((w[0] - cam.center[0]) * cam.scale) as f32,
-        rect.center().y - ((w[1] - cam.center[1]) * cam.scale) as f32,
-    )
+/// A world point on the screen in points, in f64: at 1000 points per DBU a die edge is about
+/// 1e8 points away, which an f32 `Pos2` would not hold to a point.
+fn screen_point(rect: Rect, cam: &Camera, w: [f64; 2]) -> [f64; 2] {
+    [
+        f64::from(rect.center().x) + (w[0] - cam.center[0]) * cam.scale,
+        f64::from(rect.center().y) - (w[1] - cam.center[1]) * cam.scale,
+    ]
+}
+
+/// How far past the canvas a shape is kept when it is clipped, in points: the strokes and the
+/// expanded outlines stay whole at the border, and what lies outside is clipped by the painter.
+const CLIP_MARGIN: f64 = 16.0;
+
+/// The canvas and the margin around it as `[x0, y0, x1, y1]` in f64 points.
+fn clip_box(rect: Rect) -> [f64; 4] {
+    [
+        f64::from(rect.min.x) - CLIP_MARGIN,
+        f64::from(rect.min.y) - CLIP_MARGIN,
+        f64::from(rect.max.x) + CLIP_MARGIN,
+        f64::from(rect.max.y) + CLIP_MARGIN,
+    ]
+}
+
+/// The part of the f64 box `b` (`[x0, y0, x1, y1]`) inside the canvas and its margin, as an f32
+/// rectangle; `None` when nothing of it is inside.
+fn visible(b: [f64; 4], rect: Rect) -> Option<Rect> {
+    let k = clip_box(rect);
+    let (x0, y0, x1, y1) = (
+        b[0].max(k[0]),
+        b[1].max(k[1]),
+        b[2].min(k[2]),
+        b[3].min(k[3]),
+    );
+    (x0 <= x1 && y0 <= y1).then(|| {
+        Rect::from_min_max(
+            Pos2::new(x0 as f32, y0 as f32),
+            Pos2::new(x1 as f32, y1 as f32),
+        )
+    })
+}
+
+/// The segment `a` to `b` (f64 points) clipped to the canvas and its margin (Liang-Barsky), in
+/// f32; `None` when it lies outside.
+#[allow(
+    clippy::many_single_char_names,
+    reason = "the Liang-Barsky terms: a, b the ends, d the step, k the box, t the parameter"
+)]
+fn clip_segment(a: [f64; 2], b: [f64; 2], rect: Rect) -> Option<[Pos2; 2]> {
+    let k = clip_box(rect);
+    let (mut t0, mut t1) = (0.0_f64, 1.0_f64);
+    let d = [b[0] - a[0], b[1] - a[1]];
+    for (p, q) in [
+        (-d[0], a[0] - k[0]),
+        (d[0], k[2] - a[0]),
+        (-d[1], a[1] - k[1]),
+        (d[1], k[3] - a[1]),
+    ] {
+        if p == 0.0 {
+            if q < 0.0 {
+                return None;
+            }
+        } else {
+            let t = q / p;
+            if p < 0.0 {
+                t0 = t0.max(t);
+            } else {
+                t1 = t1.min(t);
+            }
+        }
+    }
+    (t0 <= t1).then(|| {
+        let at = |t: f64| Pos2::new((a[0] + t * d[0]) as f32, (a[1] + t * d[1]) as f32);
+        [at(t0), at(t1)]
+    })
 }
 
 fn to_world(rect: Rect, cam: &Camera, p: Pos2) -> [f64; 2] {
@@ -47,6 +116,49 @@ pub fn fit_camera(die: [f64; 4], view_pts: Vec2) -> Camera {
     }
 }
 
+/// The most the camera zooms in: one DBU is this many screen points.
+pub const MAX_POINTS_PER_DBU: f64 = 1000.0;
+
+/// The camera scale (points per DBU) limited to half the fit scale below and
+/// `MAX_POINTS_PER_DBU` above. `max` then `min` never panics, whatever the two limits are.
+#[must_use]
+pub fn clamp_scale(scale: f64, fit_scale: f64) -> f64 {
+    scale.max(fit_scale * 0.5).min(MAX_POINTS_PER_DBU)
+}
+
+/// The zoom as shown in the status bar: 100% is the whole die fitting the canvas, 1600% is 16
+/// times closer. Whole percent from 10%, one decimal below.
+#[must_use]
+pub fn zoom_text(scale: f64, fit_scale: f64) -> String {
+    if fit_scale.is_nan() || fit_scale <= 0.0 || !scale.is_finite() {
+        return "-".to_owned();
+    }
+    let pct = scale / fit_scale * 100.0;
+    // One decimal below 10%, judged after rounding to it (9.96% shows as 10%).
+    if (pct * 10.0).round() / 10.0 >= 10.0 {
+        format!("{pct:.0}%")
+    } else {
+        format!("{pct:.1}%")
+    }
+}
+
+/// The digit key pressed in `events` without a modifier and not as a key repeat: 1 to 9, and 10
+/// for `0`. Holding a key sends repeats, which must not flip the layers again.
+fn digit_in(events: &[egui::Event]) -> Option<u8> {
+    use egui::Key::{Num0, Num1, Num2, Num3, Num4, Num5, Num6, Num7, Num8, Num9};
+    let keys = [Num1, Num2, Num3, Num4, Num5, Num6, Num7, Num8, Num9, Num0];
+    events.iter().find_map(|e| match e {
+        egui::Event::Key {
+            key,
+            pressed: true,
+            repeat: false,
+            modifiers,
+            ..
+        } if modifiers.is_none() => keys.iter().position(|k| k == key).map(|i| i as u8 + 1),
+        _ => None,
+    })
+}
+
 /// What the canvas tells the shell.
 #[derive(Default)]
 pub struct Out {
@@ -54,10 +166,22 @@ pub struct Out {
     pub pointer: Option<[f64; 2]>,
 }
 
-fn rect_of(rect: Rect, cam: &Camera, r: [i32; 4]) -> Rect {
-    let a = to_screen(rect, cam, [f64::from(r[0]), f64::from(r[1])]);
-    let b = to_screen(rect, cam, [f64::from(r[2]), f64::from(r[3])]);
-    Rect::from_two_pos(a, b)
+/// The box of a world rectangle on the screen in f64 points, `[x0, y0, x1, y1]`.
+fn screen_box(rect: Rect, cam: &Camera, r: [i32; 4]) -> [f64; 4] {
+    let a = screen_point(rect, cam, [f64::from(r[0]), f64::from(r[1])]);
+    let b = screen_point(rect, cam, [f64::from(r[2]), f64::from(r[3])]);
+    [
+        a[0].min(b[0]),
+        a[1].min(b[1]),
+        a[0].max(b[0]),
+        a[1].max(b[1]),
+    ]
+}
+
+/// The part of a world rectangle that is on the canvas (with the margin), clipped in f64 before
+/// it becomes an f32 rectangle.
+fn rect_of(rect: Rect, cam: &Camera, r: [i32; 4]) -> Option<Rect> {
+    visible(screen_box(rect, cam, r), rect)
 }
 
 /// Draws the canvas into `ui` and handles its input. `fit` asks for the camera that fits the die.
@@ -70,9 +194,10 @@ pub fn show(ui: &mut egui::Ui, c: &mut Connected, tool: Tool, fit: bool) -> Out 
     let ppp = f64::from(ctx.pixels_per_point());
     let (rect, resp) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
     let view_pts = rect.size();
-    let view_px = [f64::from(view_pts.x) * ppp, f64::from(view_pts.y) * ppp];
+    // The viewport the paint callback gets: the camera, the scissors and the shader share it.
+    let (origin_px, size_px) = crate::tiles::gpu::viewport_px(rect, ppp as f32);
+    let view_px = [f64::from(size_px[0]), f64::from(size_px[1])];
     let world = c.core.world();
-    let zmax_scale = world.px_per_dbu(world.zmax) / ppp;
 
     if (!c.fitted || fit) && view_pts.x > 10.0 && view_pts.y > 10.0 {
         c.fit = fit_camera(c.die(), view_pts);
@@ -90,9 +215,7 @@ pub fn show(ui: &mut egui::Ui, c: &mut Connected, tool: Tool, fit: bool) -> Out 
     let zoom_at = |c: &mut Connected, factor: f64, at: Pos2| {
         let before = to_world(rect, &c.cam, at);
         // `max` then `min` never panics, whatever the two limits are.
-        c.cam.scale = (c.cam.scale * factor)
-            .max(c.fit.scale * 0.5)
-            .min(zmax_scale * 16.0);
+        c.cam.scale = clamp_scale(c.cam.scale * factor, c.fit.scale);
         let after = to_world(rect, &c.cam, at);
         c.cam.center[0] += before[0] - after[0];
         c.cam.center[1] += before[1] - after[1];
@@ -118,6 +241,15 @@ pub fn show(ui: &mut egui::Ui, c: &mut Connected, tool: Tool, fit: bool) -> Out 
         zoom_at(c, if out { 0.5 } else { 2.0 }, p);
     }
 
+    // The number keys toggle a routing layer with the cut above it, unless a text field has the
+    // keyboard.
+    if !ctx.egui_wants_keyboard_input()
+        && let Some(key) = ctx.input(|i| digit_in(&i.events))
+    {
+        let keys = crate::panels::layer_keys(&c.core.meta().tech_routing, &c.core.meta().tech_cut);
+        crate::panels::toggle_key(&mut c.tech_on, &keys, key);
+    }
+
     // Tiles.
     let now = ctx.input(|i| i.time);
     c.core.poll(now);
@@ -136,12 +268,9 @@ pub fn show(ui: &mut egui::Ui, c: &mut Connected, tool: Tool, fit: bool) -> Out 
                 work,
                 draws: plan.draws.clone(),
                 scale: (c.cam.scale * ppp) as f32,
-                view: [view_px[0].round() as f32, view_px[1].round() as f32],
+                view: size_px,
                 center: c.cam.center,
-                origin_px: [
-                    (f64::from(rect.min.x) * ppp).round() as f32,
-                    (f64::from(rect.min.y) * ppp).round() as f32,
-                ],
+                origin_px,
                 vis: c.visibility(),
                 placement: placement_styles(&st),
                 tech: {
@@ -150,6 +279,8 @@ pub fn show(ui: &mut egui::Ui, c: &mut Connected, tool: Tool, fit: bool) -> Out 
                     tech
                 },
                 unknown: st.unknown,
+                routing: c.core.meta().tech_routing.clone(),
+                sizes: c.core.meta().sizes.clone(),
             },
         ),
     ));
@@ -157,34 +288,42 @@ pub fn show(ui: &mut egui::Ui, c: &mut Connected, tool: Tool, fit: bool) -> Out 
     let painter = ui.painter_at(rect);
     // The die.
     let die = c.die();
-    let pts: Vec<Pos2> = [
+    let corners: Vec<[f64; 2]> = [
         [die[0], die[1]],
         [die[2], die[1]],
         [die[2], die[3]],
         [die[0], die[3]],
     ]
     .iter()
-    .map(|p| to_screen(rect, &c.cam, *p))
+    .map(|p| screen_point(rect, &c.cam, *p))
     .collect();
-    painter.add(egui::Shape::closed_line(
-        pts,
-        Stroke::new(1.0, role(ObjectRole::Die)),
-    ));
+    for i in 0..4 {
+        if let Some(seg) = clip_segment(corners[i], corners[(i + 1) % 4], rect) {
+            painter.line_segment(seg, Stroke::new(1.0, role(ObjectRole::Die)));
+        }
+    }
     // The net overlay and the selection.
     if let Some(h) = &c.highlight {
         for r in &h.rects {
-            let b = rect_of(rect, &c.cam, *r).expand(1.0);
+            let Some(b) = rect_of(rect, &c.cam, *r) else {
+                continue;
+            };
             painter.rect_stroke(
-                b,
+                b.expand(1.0),
                 0.0,
                 Stroke::new(2.0, role(ObjectRole::Highlight)),
                 egui::StrokeKind::Outside,
             );
         }
     }
-    if let Some(r) = c.pick.as_ref().and_then(|p| p.rect) {
+    if let Some(b) = c
+        .pick
+        .as_ref()
+        .and_then(|p| p.rect)
+        .and_then(|r| rect_of(rect, &c.cam, r))
+    {
         painter.rect_stroke(
-            rect_of(rect, &c.cam, r).expand(2.0),
+            b.expand(2.0),
             0.0,
             Stroke::new(2.0, role(ObjectRole::Selection)),
             egui::StrokeKind::Outside,
@@ -464,18 +603,14 @@ fn labels(c: &mut Connected, painter: &egui::Painter, rect: Rect, plan: &Plan) {
             let Ok(i) = insts.1.binary_search_by_key(obj, |f| f.object) else {
                 continue;
             };
-            let b = rect_of(rect, &c.cam, insts.1[i].rect);
-            if !rect.intersects(b) {
-                continue;
-            }
-            let Some(fit) = fit_label(text, b.width(), b.height()) else {
+            let r = insts.1[i].rect;
+            let Some((cell, fit)) = label_cell(rect, &c.cam, r, text) else {
                 continue;
             };
-            let r = insts.1[i].rect;
             cands.push(Candidate {
                 object: *obj,
                 area: i64::from(r[2] - r[0]) * i64::from(r[3] - r[1]),
-                cell: b,
+                cell,
                 fit,
             });
         }
@@ -486,6 +621,23 @@ fn labels(c: &mut Connected, painter: &egui::Painter, rect: Rect, plan: &Plan) {
             &cand,
         );
     }
+}
+
+/// The label of an instance with the world rectangle `r`: the part of its cell that is on the
+/// canvas (the label is centred there) and what fits in the whole cell. The cell is cut in f64 to
+/// the canvas, so at 1000 points per DBU, where a cell is far larger than the screen, the label
+/// still sits on the screen. `None` when the cell is off the canvas or nothing fits.
+fn label_cell(rect: Rect, cam: &Camera, r: [i32; 4], text: &str) -> Option<(Rect, LabelFit)> {
+    let b = screen_box(rect, cam, r);
+    let cell = visible(b, rect).filter(|v| rect.intersects(*v))?;
+    // The size of the whole cell, capped where the font cannot use more.
+    let cap = f64::from(f32::MAX / 4.0);
+    let fit = fit_label(
+        text,
+        (b[2] - b[0]).min(cap) as f32,
+        (b[3] - b[1]).min(cap) as f32,
+    )?;
+    Some((cell, fit))
 }
 
 /// Draws a label: its lines centred in the cell, turned when the fit says so.
@@ -872,5 +1024,180 @@ mod label_tests {
         let few_base = place_labels(grid(25), 50);
         assert_eq!(few.len(), 50);
         assert_eq!(key(&few), key(&few_base));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_scale_is_limited_by_half_the_fit_and_one_dbu_in_a_thousand_points() {
+        let fit = 0.002;
+        // Zooming out stops at half the fit.
+        assert_eq!(clamp_scale(1e-9, fit), fit * 0.5);
+        // The old limit (16 times the finest level) now passes.
+        let old = 512.0 / 16384.0 * 16.0;
+        assert_eq!(clamp_scale(old, fit), old);
+        assert_eq!(clamp_scale(999.0, fit), 999.0);
+        // The new maximum holds.
+        assert_eq!(clamp_scale(1000.0, fit), MAX_POINTS_PER_DBU);
+        assert_eq!(clamp_scale(1e6, fit), MAX_POINTS_PER_DBU);
+        // Two limits that cross do not panic.
+        assert_eq!(clamp_scale(5.0, 4000.0), MAX_POINTS_PER_DBU);
+    }
+
+    #[test]
+    fn the_zoom_is_relative_to_the_fit() {
+        assert_eq!(zoom_text(0.01, 0.01), "100%");
+        assert_eq!(zoom_text(0.16, 0.01), "1600%");
+        assert_eq!(zoom_text(0.005, 0.01), "50%");
+        assert_eq!(zoom_text(0.0004, 0.01), "4.0%");
+        assert_eq!(zoom_text(0.00999, 0.01), "100%");
+        assert_eq!(zoom_text(0.000_95, 0.01), "9.5%");
+        assert_eq!(zoom_text(0.000_996, 0.01), "10%");
+        assert_eq!(zoom_text(0.000_994, 0.01), "9.9%");
+        assert_eq!(zoom_text(1000.0, 0.01), "10000000%");
+        assert_eq!(zoom_text(1.0, 0.0), "-");
+        assert_eq!(zoom_text(f64::NAN, 1.0), "-");
+    }
+
+    fn canvas() -> Rect {
+        Rect::from_min_size(Pos2::new(250.0, 40.0), Vec2::new(800.0, 600.0))
+    }
+
+    /// The camera at the maximum zoom, looking at the middle of a cell far from the origin.
+    fn deep(at: [f64; 2]) -> Camera {
+        Camera {
+            center: at,
+            scale: MAX_POINTS_PER_DBU,
+        }
+    }
+
+    #[test]
+    fn overlays_are_cut_to_the_canvas_in_f64_at_the_maximum_zoom() {
+        let rect = canvas();
+        let cam = deep([5_000_000.5, 3_000_000.25]);
+        let k = clip_box(rect);
+        let inside = |p: Pos2| {
+            f64::from(p.x) >= k[0] - 1e-3
+                && f64::from(p.x) <= k[2] + 1e-3
+                && f64::from(p.y) >= k[1] - 1e-3
+                && f64::from(p.y) <= k[3] + 1e-3
+        };
+        // A die from 0 to 10 million DBU: its edges are 5e9 points away; the edges that cross the
+        // canvas are cut to it and the others are gone.
+        let die = [0.0, 0.0, 10_000_000.0, 6_000_000.0];
+        let corners: Vec<[f64; 2]> = [
+            [die[0], die[1]],
+            [die[2], die[1]],
+            [die[2], die[3]],
+            [die[0], die[3]],
+        ]
+        .iter()
+        .map(|p| screen_point(rect, &cam, *p))
+        .collect();
+        assert!(corners.iter().all(|p| p[0].abs() > 1e9 || p[1].abs() > 1e9));
+        for i in 0..4 {
+            assert_eq!(clip_segment(corners[i], corners[(i + 1) % 4], rect), None);
+        }
+        // A die edge 100 DBU to the right of the camera crosses the canvas in y: 100000 points
+        // away in x, outside; one 0.1 DBU to the right is at 100 points and is cut to the box.
+        let near = screen_point(rect, &cam, [5_000_000.6, 0.0]);
+        let far = screen_point(rect, &cam, [5_000_000.6, 6_000_000.0]);
+        let seg = clip_segment(near, far, rect).unwrap();
+        assert!(seg.iter().all(|p| inside(*p)), "{seg:?}");
+        assert!((f64::from(seg[0].x) - (f64::from(rect.center().x) + 100.0)).abs() < 1e-2);
+        assert_eq!(seg[0].x, seg[1].x);
+        // A rectangle larger than the screen is the canvas and its margin, not 1e9 points.
+        let big = rect_of(rect, &cam, [0, 0, 10_000_000, 6_000_000]).unwrap();
+        assert_eq!(f64::from(big.min.x), k[0]);
+        assert_eq!(f64::from(big.max.y), k[3]);
+        // A rectangle off the canvas is gone; one around the camera is the canvas (1 DBU is
+        // 1000 points, wider than the canvas) and one inside it keeps its place and size.
+        assert_eq!(rect_of(rect, &cam, [0, 0, 100, 100]), None);
+        let around = rect_of(rect, &cam, [5_000_000, 3_000_000, 5_000_001, 3_000_001]).unwrap();
+        assert!(
+            (f64::from(around.width()) - (k[2] - k[0])).abs() < 1e-2,
+            "{around:?}"
+        );
+        let flat = Camera {
+            center: [5_000_000.5, 3_000_000.25],
+            scale: 100.0,
+        };
+        let small = rect_of(rect, &flat, [5_000_000, 3_000_000, 5_000_001, 3_000_001]).unwrap();
+        assert!((small.width() - 100.0).abs() < 1e-3 && (small.height() - 100.0).abs() < 1e-3);
+        // The clip is the same one segment at any zoom: a segment inside is unchanged.
+        let a = [f64::from(rect.center().x), f64::from(rect.center().y)];
+        let b = [a[0] + 10.0, a[1] + 5.0];
+        let kept = clip_segment(a, b, rect).unwrap();
+        assert_eq!((kept[0].x, kept[1].y), (a[0] as f32, b[1] as f32));
+    }
+
+    #[test]
+    fn a_label_sits_on_the_canvas_at_the_maximum_zoom() {
+        let rect = canvas();
+        // A cell of 460 x 2720 DBU is 460000 x 2.7 million points; the camera is inside it, off
+        // its middle.
+        let r = [1_000_000, 2_000_000, 1_000_460, 2_002_720];
+        for at in [
+            [1_000_100.0, 2_000_500.0],
+            [1_000_459.9, 2_002_719.0],
+            [1_000_000.2, 2_000_000.1],
+        ] {
+            let cam = deep(at);
+            let (cell, fit) = label_cell(rect, &cam, r, "core/alu/u_add_4711").unwrap();
+            let k = clip_box(rect);
+            // The cell is the canvas (with the margin) and the label is centred on the screen.
+            assert!(
+                f64::from(cell.min.x) >= k[0] && f64::from(cell.max.x) <= k[2],
+                "{cell:?}"
+            );
+            assert!(
+                f64::from(cell.min.y) >= k[1] && f64::from(cell.max.y) <= k[3],
+                "{cell:?}"
+            );
+            assert!(rect.contains(cell.center()), "{:?}", cell.center());
+            // The font is the largest, the label fits and is not outside the screen by size.
+            assert_eq!(fit.size, LABEL_MAX);
+            assert!(fit.w.is_finite() && fit.h.is_finite() && fit.w <= 460_000.0);
+        }
+        // A cell off the canvas has no label.
+        assert!(label_cell(rect, &deep([1_500_000.0, 2_000_500.0]), r, "x").is_none());
+    }
+
+    #[test]
+    fn a_digit_key_counts_once_without_modifiers_and_repeats() {
+        use egui::{Key, Modifiers};
+        let key = |key, pressed, repeat, modifiers| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed,
+            repeat,
+            modifiers,
+        };
+        assert_eq!(
+            digit_in(&[key(Key::Num1, true, false, Modifiers::NONE)]),
+            Some(1)
+        );
+        assert_eq!(
+            digit_in(&[key(Key::Num0, true, false, Modifiers::NONE)]),
+            Some(10)
+        );
+        // Held: the repeats, the release, a modifier and other keys do nothing.
+        assert_eq!(
+            digit_in(&[key(Key::Num1, true, true, Modifiers::NONE)]),
+            None
+        );
+        assert_eq!(
+            digit_in(&[key(Key::Num1, false, false, Modifiers::NONE)]),
+            None
+        );
+        assert_eq!(
+            digit_in(&[key(Key::Num1, true, false, Modifiers::COMMAND)]),
+            None
+        );
+        assert_eq!(digit_in(&[key(Key::F, true, false, Modifiers::NONE)]), None);
+        assert_eq!(digit_in(&[]), None);
     }
 }

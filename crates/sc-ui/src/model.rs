@@ -889,6 +889,7 @@ mod toggle_tests {
             tech_dir: Vec::new(),
             tech_routing: Vec::new(),
             tech_kinds: Vec::new(),
+            sizes: Vec::new(),
         }
     }
 
@@ -897,7 +898,7 @@ mod toggle_tests {
         let old: Vec<String> = ["met1", "via1", "met2", "via2"].map(String::from).to_vec();
         let mut on: std::collections::BTreeSet<u16> = [0, 1, 2, 3].into();
         let mut off: std::collections::BTreeSet<(u16, Kind)> =
-            [(0, Kind::Wires), (2, Kind::Vias), (3, Kind::Pins)].into();
+            [(0, Kind::Wires), (2, Kind::Obstructions), (3, Kind::Pins)].into();
         let mut dense: std::collections::BTreeSet<u16> = [0, 1, 2].into();
         // Layer 1 has no tiles any more, layer 2 is another layer now (renumbered table).
         let new = meta(
