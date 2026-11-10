@@ -1316,7 +1316,8 @@ pub(super) fn run_queue(
         shapes.extend(shapes_of(kit, input, id, &p.wires, &p.vias));
         mine.push((first..shapes.len() as u32).collect());
     }
-    let Ok((mut local, _)) = Engine::build(tech, shapes, scope) else {
+    let Ok((mut local, _)) = Engine::build_in(tech, shapes, scope, Some(grown(w.rect, reach)))
+    else {
         return (none, 0, false, 0, 0);
     };
     let before = local.check_region(w.rect);

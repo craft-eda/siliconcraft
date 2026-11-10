@@ -198,3 +198,17 @@ fn a_check_of_chosen_layers_is_that_part_of_the_check_of_the_region() {
     assert_eq!(low.len() + high.len(), full.len(), "{full:?}");
     assert_eq!(e.check_layers(all, |_| false), Vec::<Violation>::new());
 }
+
+#[test]
+fn a_window_engine_keeps_its_area_over_a_compaction() {
+    // A rail across the die and a few shapes in the window: the bins cover the window.
+    let win = rect(0, 0, 2000, 2000);
+    let mut shapes = vec![wire(1, 1, 0, 0, 1_000_000, 100)];
+    for i in 0..40 {
+        shapes.push(wire(2, 2, 100 + i * 40, 500, 120 + i * 40, 900));
+    }
+    let (mut e, _) = Engine::build_in(full_tech(), shapes, Scope::Routed, Some(win)).unwrap();
+    assert_eq!(e.area, win);
+    e.compact().unwrap();
+    assert_eq!(e.area, win, "the die-wide rail stretched the area");
+}

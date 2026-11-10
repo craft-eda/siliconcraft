@@ -697,15 +697,8 @@ impl Engine {
             ItemKind::Shape(s) => self.shape_alive[s as usize],
             _ => true,
         });
-        let area = self
-            .shapes
-            .iter()
-            .zip(&self.shape_alive)
-            .filter(|(_, a)| **a)
-            .map(|(s, _)| s.rect)
-            .reduce(|a, b| a.union(&b))
-            .unwrap_or_default();
-        self.area = area;
+        // The area given at the build stays: shapes that reach far (rails) must not stretch the bins.
+        let area = self.area;
         self.index = Index::build(items, area, &self.tech.bin_floors())?;
         Ok(())
     }
