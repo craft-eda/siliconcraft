@@ -1318,15 +1318,16 @@ fn timer_rounds_with_a_delay_map_commit_once_and_say_nothing() {
     let before = c.db.snapshot().epoch;
     call(&reg, &mut c).unwrap();
     // Both rounds ran: the metric of the feedback is there once per round.
-    let rounds = c
-        .env
-        .events
-        .take_sorted()
-        .1
-        .iter()
-        .filter(|m| m.name == "synth.map.timer_tightened")
-        .count();
-    assert_eq!(rounds, 2);
+    let metrics = c.env.events.take_sorted().1;
+    let count = |name: &str| metrics.iter().filter(|m| m.name == name).count();
+    assert_eq!(count("synth.map.timer_tightened"), 2);
+    assert_eq!(count("synth.map.timer_inputs_moved"), 2);
+    assert_eq!(count("synth.map.timer_drift_ps"), 2);
+    // The timer sees one input of the fixture 1.598 ps later than the map assumed in the first
+    // round: it takes that arrival (the trial inputs reach `calibrated`).
+    let first = |name: &str| metrics.iter().find(|m| m.name == name).map(|m| m.value);
+    assert_eq!(first("synth.map.timer_inputs_moved"), Some(1.0));
+    assert_eq!(first("synth.map.timer_drift_ps"), Some(1.598));
     // The trial maps ran on a scratch copy: the design has one new commit.
     assert_eq!(c.db.snapshot().epoch.0, before.0 + 1);
 }

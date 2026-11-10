@@ -529,15 +529,27 @@ impl ModuleTimes {
         }
     }
 
-    /// The times for a new cover of the module, after the timer judged this one: an output
-    /// whose arrival in `timing` plus its slack under the timer (`slack`, by literal, in
-    /// femtoseconds) is earlier than its required time takes that time. The timer slack is the
-    /// slack of the arrival of the model, so the new time holds the timer, not the model, to
-    /// the period. An output with no slack or no arrival keeps its time; a time is never moved
-    /// later, so slack that the timer sees is not spent by this step. A module that the netlist
-    /// has several copies of is timed in its first copy, as the times of the provider are.
+    /// The times for a new cover of the module, after the timer judged this one. `trial` is
+    /// the arrival of the timer at the inputs of the module (a list by literal, from
+    /// [`ModuleTimes::from_bounds`] of the trial netlist). An input takes the arrival of the
+    /// timer where that is later. An output whose arrival in `timing` plus its slack under
+    /// the timer (`slack`, by literal, in femtoseconds) is earlier than its required time
+    /// takes that time. The timer slack is the slack of the arrival of the model, so the new
+    /// time holds the timer, not the model, to the period. The slack contains the lateness of
+    /// the inputs (the timer sees upstream logic later than the times the cover assumed), and
+    /// that lateness is now in the arrival of the inputs: the output time is moved later by
+    /// the largest of it, so that a path through several modules is charged for each stretch
+    /// once, in the module that has it, and not by every module after it. An output with no
+    /// slack or no arrival keeps its time; a time is never moved later than the one it had, so
+    /// slack that the timer sees is not spent by this step. A module that the netlist has
+    /// several copies of is timed in its first copy, as the times of the provider are.
     #[must_use]
-    pub fn calibrated(&self, timing: &CoverTiming, slack: &[(Lit, Fs)]) -> ModuleTimes {
+    pub fn calibrated(
+        &self,
+        timing: &CoverTiming,
+        slack: &[(Lit, Fs)],
+        trial: &[(Lit, Fs)],
+    ) -> ModuleTimes {
         // Sorted by literal, so a module costs its demands and outputs, not their product.
         let sorted = |v: &[(Lit, Fs)]| {
             let mut v = v.to_vec();
@@ -549,14 +561,24 @@ impl ModuleTimes {
                 .ok()
                 .map(|i| v[i].1)
         };
-        let (arrival, slack) = (sorted(&timing.arrival), sorted(slack));
+        let (arrival, slack, trial) = (sorted(&timing.arrival), sorted(slack), sorted(trial));
         let mut out = self.clone();
+        let mut drift: Fs = 0;
+        for (l, a) in &mut out.inputs {
+            if let Some(t) = find(&trial, *l)
+                && t != FS_INF
+                && t > *a
+            {
+                drift = drift.max(t - *a);
+                *a = t;
+            }
+        }
         for (l, req) in &mut out.outputs {
             let (Some(arr), Some(s)) = (find(&arrival, *l), find(&slack, *l)) else {
                 continue;
             };
             if s != FS_INF && arr != FS_INF {
-                *req = (*req).min(add(arr, s));
+                *req = (*req).min(add(add(arr, s), drift));
             }
         }
         out
@@ -677,20 +699,58 @@ mod tests {
         // late: the timer is 30 fs late (slack -30), so the cover may only reach 960;
         // spent: 150 fs of real slack, the time stays 1000; free: unconstrained; unknown: no required time.
         let slack = [(late, -30), (spent, 150), (free, FS_INF), (unknown, -5)];
-        let cal = times.calibrated(&timing, &slack);
+        let cal = times.calibrated(&timing, &slack, &[]);
         assert_eq!(cal.outputs, vec![(late, 960), (spent, 1000), (free, 1000)]);
         assert_eq!(cal.inputs, times.inputs);
         assert_eq!(cal.loads, times.loads);
         // Positive slack tightens too when the timer is later than the model: arrival 800 plus
         // slack 100 is 900, earlier than the required time 1000.
         let more = [(late, 500), (spent, 150), (free, 100), (unknown, 0)];
-        let cal = times.calibrated(&timing, &more);
+        let cal = times.calibrated(&timing, &more, &[]);
         assert_eq!(cal.outputs, vec![(late, 1000), (spent, 1000), (free, 900)]);
         // A literal the cover does not time keeps its time.
         let none = CoverTiming {
             arrival: Vec::new(),
             ..timing
         };
-        assert_eq!(times.calibrated(&none, &slack), times);
+        assert_eq!(times.calibrated(&none, &slack, &[]), times);
+    }
+
+    #[test]
+    fn the_drift_of_the_inputs_is_taken_as_an_arrival_and_not_charged_to_the_outputs() {
+        let (i, j, o, p) = (
+            Lit::from_raw(2),
+            Lit::from_raw(4),
+            Lit::from_raw(6),
+            Lit::from_raw(8),
+        );
+        let times = ModuleTimes {
+            inputs: vec![(i, 100), (j, 300)],
+            outputs: vec![(o, 2000), (p, 2000)],
+            missing: 0,
+            loads: Vec::new(),
+        };
+        let timing = CoverTiming {
+            arrival: vec![(o, 1000), (p, 1000)],
+            required: Vec::new(),
+            relaxed: 0,
+            latest_miss: (0, 0),
+            worst: Vec::new(),
+        };
+        // The timer sees input i 500 later than the cover assumed and input j 50 earlier. The
+        // timer slack of o is 300 and that of p 900. Without the drift o would be held to
+        // 1000 + 300; the drift is upstream of the module (it is in the new arrival of i), so
+        // it is not charged to the outputs again: 1000 + 300 + 500. p keeps its time.
+        let slack = [(o, 300), (p, 1500)];
+        let trial = [(i, 600), (j, 250)];
+        let cal = times.calibrated(&timing, &slack, &trial);
+        assert_eq!(cal.outputs, vec![(o, 1800), (p, 2000)]);
+        // An arrival is only moved later: j stays at 300.
+        assert_eq!(cal.inputs, vec![(i, 600), (j, 300)]);
+        // No drift (the timer is earlier everywhere): the outputs are held as without trial.
+        let early = [(i, 50), (j, 250)];
+        let cal = times.calibrated(&timing, &slack, &early);
+        assert_eq!(cal.outputs, vec![(o, 1300), (p, 2000)]);
+        assert_eq!(cal.inputs, times.inputs);
     }
 }

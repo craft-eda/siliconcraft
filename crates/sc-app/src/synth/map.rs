@@ -266,6 +266,7 @@ fn calibrate(
         let s = prov.scenarios().max(1);
         let mut next = Vec::with_capacity(times.len());
         let (mut tightened, mut largest) = (0_u64, 0_i64);
+        let (mut moved, mut drift) = (0_u64, 0_i64);
         for (m, prev) in &times {
             let Ok(at) = mapped.timing.binary_search_by_key(&m.raw(), |e| e.0.raw()) else {
                 next.push((*m, prev.clone()));
@@ -282,7 +283,14 @@ fn calibrate(
                     Some((*l, sc_synth::fs_of_ps(w)?))
                 })
                 .collect();
-            let cal = prev.calibrated(ct, &slack);
+            let trial = ModuleTimes::from_bounds(&prov.bounds(*m, &ctx.env.job)?);
+            let cal = prev.calibrated(ct, &slack, &trial.inputs);
+            for (a, b) in prev.inputs.iter().zip(&cal.inputs) {
+                if b.1 > a.1 {
+                    moved += 1;
+                    drift = drift.max(b.1 - a.1);
+                }
+            }
             for (a, b) in prev.outputs.iter().zip(&cal.outputs) {
                 if b.1 < a.1 {
                     tightened += 1;
@@ -302,6 +310,12 @@ fn calibrate(
             ctx.env
                 .events
                 .metric(None, "synth.map.timer_shift_ps", largest as f64 / 1000.0);
+            ctx.env
+                .events
+                .metric(None, "synth.map.timer_inputs_moved", moved as f64);
+            ctx.env
+                .events
+                .metric(None, "synth.map.timer_drift_ps", drift as f64 / 1000.0);
         }
         times = next;
     }
