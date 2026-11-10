@@ -90,6 +90,14 @@ pub enum Command {
         /// Fail at once, naming the holder, if another merge is running (default: wait for it).
         #[arg(long, conflicts_with = "status")]
         no_wait: bool,
+        /// Keep `target/` of the merge worktree whatever its size.
+        #[arg(long, conflicts_with = "status")]
+        keep_target: bool,
+        /// After the run, remove `target/` of the merge worktree when it is above this many GiB
+        /// on disk (the next run rebuilds from sccache). The default is 150: one worktree grew
+        /// to 416 GB over many gate runs on a 945 GB disk and filled it twice.
+        #[arg(long, default_value_t = merge::DEFAULT_TARGET_LIMIT_GIB, conflicts_with = "status")]
+        target_limit_gib: u64,
         /// Print the merge that is running (branches, pid, start time) or `free`, and exit.
         #[arg(long, conflicts_with_all = ["branches", "dry_run"])]
         status: bool,
@@ -232,13 +240,22 @@ pub fn run(cli: Cli) -> Result<()> {
             branches,
             dry_run,
             no_wait,
+            keep_target,
+            target_limit_gib,
             status,
         } => {
             let here = std::env::current_dir()?;
             if status {
                 merge::print_status(&here)
             } else {
-                merge::run(&here, branches, dry_run, !no_wait)
+                merge::run(
+                    &here,
+                    branches,
+                    dry_run,
+                    !no_wait,
+                    keep_target,
+                    target_limit_gib,
+                )
             }
         }
         Command::Layers => layers::check(&workspace_root()),

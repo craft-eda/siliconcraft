@@ -47,6 +47,10 @@ pub struct Options {
     pub dry_run: bool,
     /// Block while another merge runs; if false, fail at once naming the holder.
     pub wait: bool,
+    /// Never remove `target/` of the merge worktree after the run.
+    pub keep_target: bool,
+    /// Remove `target/` after the run when it is larger than this (bytes on disk).
+    pub target_limit: u64,
 }
 
 /// The outcome.
@@ -422,7 +426,16 @@ pub fn merge(opts: &Options, ci: Ci<'_>, docs: DocsInputs<'_>) -> Result<Report>
             eprintln!("merge: waiting for the merge of {}", describe(h));
         },
     )?;
-    let wt_path = worktree_path(&repo);
+    let result = merge_locked(&repo, opts, ci, docs);
+    // Landed or not, and while the lock is held: no other merge uses the worktree meanwhile.
+    if let Err(e) = trim_target(&worktree_path(&repo), opts) {
+        eprintln!("merge: cannot trim target/: {e:#}");
+    }
+    result
+}
+
+fn merge_locked(repo: &Git, opts: &Options, ci: Ci<'_>, docs: DocsInputs<'_>) -> Result<Report> {
+    let wt_path = worktree_path(repo);
     repo.out(&["fetch", "-q", "origin"])?;
     if !wt_path.join(".git").exists() {
         if let Some(p) = wt_path.parent() {
@@ -431,7 +444,7 @@ pub fn merge(opts: &Options, ci: Ci<'_>, docs: DocsInputs<'_>) -> Result<Report>
         let p = wt_path.to_string_lossy();
         repo.out(&["worktree", "add", "-q", "--detach", &p, "origin/main"])?;
     }
-    check_merge_worktree(&repo, &wt_path)?;
+    check_merge_worktree(repo, &wt_path)?;
     let wt = Git { dir: wt_path };
     let mut m = Merger {
         wt: wt.clone(),
@@ -504,9 +517,59 @@ pub fn merge(opts: &Options, ci: Ci<'_>, docs: DocsInputs<'_>) -> Result<Report>
     report.ci_runs = m.ci_runs;
     if report.pushed.is_some() {
         wt.out(&["fetch", "-q", "origin"])?;
-        fast_forward_main(&repo);
+        fast_forward_main(repo);
     }
     Ok(report)
+}
+
+/// Default limit for `target/` of the merge worktree, in GiB. Measured: one worktree grew to
+/// 416 GB through debug, release, doc and bench builds of many gate runs on a 945 GB disk, and
+/// filled it twice (links and rustdoc failed with "Disk full"). A removed `target/` is rebuilt
+/// from sccache.
+pub const DEFAULT_TARGET_LIMIT_GIB: u64 = 150;
+
+const GIB: u64 = 1 << 30;
+
+/// Whether `target/` of the size `size` is removed: not when kept, only above the limit.
+fn should_trim(size: u64, limit: u64, keep: bool) -> bool {
+    !keep && size > limit
+}
+
+/// Bytes on disk of a folder tree (allocated blocks, links not followed).
+fn disk_size(dir: &Path) -> std::io::Result<u64> {
+    use std::os::unix::fs::MetadataExt as _;
+    let mut total = 0;
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for e in std::fs::read_dir(&d)? {
+            let path = e?.path();
+            let m = path.symlink_metadata()?;
+            total += m.blocks() * 512;
+            if m.is_dir() {
+                stack.push(path);
+            }
+        }
+    }
+    Ok(total)
+}
+
+/// Removes `target/` of the worktree when it is above the limit; prints one line.
+fn trim_target(wt: &Path, opts: &Options) -> Result<()> {
+    let target = wt.join("target");
+    if opts.keep_target || !target.is_dir() {
+        return Ok(());
+    }
+    let size = disk_size(&target)?;
+    if should_trim(size, opts.target_limit, opts.keep_target) {
+        std::fs::remove_dir_all(&target)?;
+        println!(
+            "merge: removed {} ({} GiB, above the limit of {} GiB)",
+            target.display(),
+            size / GIB,
+            opts.target_limit / GIB
+        );
+    }
+    Ok(())
 }
 
 /// Whether the stack changes docs inputs; if so, prints why `[skip ci]` is left out.
@@ -617,6 +680,11 @@ fn main_checkout(from: &Path) -> Result<PathBuf> {
 
 /// The real CI step: `cargo xtask ci --base origin/main` in the merge worktree.
 fn real_ci(dir: &Path) -> Result<bool> {
+    // A stale `target/doc` once made rustdoc grow past 11 GB and get killed.
+    let doc = dir.join("target").join("doc");
+    if doc.is_dir() {
+        std::fs::remove_dir_all(&doc).context("cannot remove target/doc")?;
+    }
     let s = Command::new("cargo")
         .args(["xtask", "ci", "--base", "origin/main"])
         .current_dir(dir)
@@ -656,12 +724,21 @@ pub fn print_status(from: &Path) -> Result<()> {
 ///
 /// # Errors
 /// See [`merge`].
-pub fn run(from: &Path, branches: Vec<String>, dry_run: bool, wait: bool) -> Result<()> {
+pub fn run(
+    from: &Path,
+    branches: Vec<String>,
+    dry_run: bool,
+    wait: bool,
+    keep_target: bool,
+    target_limit_gib: u64,
+) -> Result<()> {
     let opts = Options {
         repo: main_checkout(from)?,
         branches,
         dry_run,
         wait,
+        keep_target,
+        target_limit: target_limit_gib.saturating_mul(GIB),
     };
     let r = merge(&opts, &mut real_ci, &mut real_docs)?;
     for b in &r.landed {
@@ -757,6 +834,8 @@ mod tests {
                 branches: branches.iter().map(|s| (*s).to_owned()).collect(),
                 dry_run,
                 wait: true,
+                keep_target: true,
+                target_limit: DEFAULT_TARGET_LIMIT_GIB * GIB,
             }
         }
 
@@ -1063,6 +1142,56 @@ mod tests {
         assert_eq!(h.started.len(), 8);
         drop(l);
         assert_eq!(status(tmp.path()).unwrap(), Status::Free);
+    }
+
+    #[test]
+    fn trim_decision_follows_limit_and_keep_flag() {
+        assert!(!should_trim(100, 100, false), "at the limit stays");
+        assert!(should_trim(101, 100, false), "above the limit goes");
+        assert!(!should_trim(1, 100, false));
+        assert!(!should_trim(u64::MAX, 100, true), "keep wins");
+    }
+
+    fn opts_with(keep: bool, limit: u64) -> Options {
+        Options {
+            repo: PathBuf::new(),
+            branches: Vec::new(),
+            dry_run: false,
+            wait: true,
+            keep_target: keep,
+            target_limit: limit,
+        }
+    }
+
+    fn fake_target(wt: &Path) {
+        let deep = wt.join("target/debug/deps");
+        std::fs::create_dir_all(&deep).unwrap();
+        std::fs::write(deep.join("big.rlib"), vec![1u8; 64 * 1024]).unwrap();
+    }
+
+    #[test]
+    fn disk_size_counts_nested_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        fake_target(tmp.path());
+        assert!(disk_size(&tmp.path().join("target")).unwrap() >= 64 * 1024);
+    }
+
+    #[test]
+    fn target_above_the_limit_is_removed_and_below_is_kept() {
+        let tmp = tempfile::tempdir().unwrap();
+        fake_target(tmp.path());
+        trim_target(tmp.path(), &opts_with(false, GIB)).unwrap();
+        assert!(tmp.path().join("target").is_dir(), "below the limit");
+        trim_target(tmp.path(), &opts_with(false, 1024)).unwrap();
+        assert!(!tmp.path().join("target").exists(), "above the limit");
+    }
+
+    #[test]
+    fn keep_target_keeps_a_huge_target() {
+        let tmp = tempfile::tempdir().unwrap();
+        fake_target(tmp.path());
+        trim_target(tmp.path(), &opts_with(true, 0)).unwrap();
+        assert!(tmp.path().join("target").is_dir());
     }
 
     #[test]
