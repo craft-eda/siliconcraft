@@ -6,7 +6,7 @@ use std::sync::Arc;
 use sc_api::command::CommandKind;
 use sc_api::diag::Diagnostic;
 use sc_api::fact::{Fact, SYNTH_CONTRACTS};
-use sc_api::knob::KnobValues;
+use sc_api::knob::{KnobValue, KnobValues};
 use sc_app::{BuildId, Registry};
 use sc_bit::{BIT, BitIr, DffSpec, Lit};
 use sc_db::Db;
@@ -92,7 +92,7 @@ fn contract_and_knobs() {
     assert_eq!(m.requires, row.requires);
     assert_eq!(m.requires, [Fact::Bit]);
     assert_eq!(m.invalidates, [Fact::Netlist]);
-    assert_eq!(m.knobs, ["synth"]);
+    assert_eq!(m.knobs, ["synth", "equiv.resets", "equiv.clock"]);
     assert_eq!(m.kind, CommandKind::Mutation);
     assert!(m.undoable && m.cancellable);
 }
@@ -177,4 +177,56 @@ fn a_design_without_a_bit_ir_is_syn0602() {
     assert_eq!(e.code().as_str(), "SYN0602");
     assert!(e.message.contains("synth.lower"), "{}", e.message);
     assert_eq!(c.db.snapshot().epoch, before);
+}
+
+#[test]
+fn hold_constants_off_raises_no_hold_note_and_on_raises_the_notes() {
+    let reg = registry();
+    let mut c = ctx(&reg, Some(design()));
+    call(&reg, &mut c).unwrap();
+    assert!(
+        emitted(&mut c)
+            .iter()
+            .all(|d| !d.code().as_str().starts_with("SYN09"))
+    );
+    // On, with no reset listed: SYN0903, and the removal is the same.
+    let mut c = ctx(&reg, Some(design()));
+    c.env
+        .knobs
+        .insert("synth.hold_constants".into(), KnobValue::Bool(true));
+    let out = call(&reg, &mut c).unwrap();
+    assert_eq!(out["registers_removed"], 3);
+    let codes: Vec<_> = emitted(&mut c)
+        .into_iter()
+        .map(|d| d.code().as_str().to_owned())
+        .filter(|c| c.starts_with("SYN09"))
+        .collect();
+    assert_eq!(codes, ["SYN0903"]);
+    // On, naming a port the top lacks and a bad clock shape.
+    let mut c = ctx(&reg, Some(design()));
+    c.env
+        .knobs
+        .insert("synth.hold_constants".into(), KnobValue::Bool(true));
+    c.env.knobs.insert(
+        "equiv.resets".into(),
+        KnobValue::Map([("rst_n".to_owned(), "low".to_owned())].into()),
+    );
+    c.env.knobs.insert(
+        "equiv.clock".into(),
+        KnobValue::List(vec!["clk".into(), "posedge".into()]),
+    );
+    call(&reg, &mut c).unwrap();
+    let notes: Vec<_> = emitted(&mut c)
+        .into_iter()
+        .filter(|d| d.code().as_str().starts_with("SYN09"))
+        .map(|d| (d.code().as_str().to_owned(), d.message))
+        .collect();
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert_eq!(notes[0].0, "SYN0911");
+    assert!(notes[0].1.contains("`rst_n`") && notes[0].1.contains("top, sub"));
+    c.env.knobs.insert(
+        "equiv.clock".into(),
+        KnobValue::List(vec!["clk".into(), "up".into()]),
+    );
+    assert_eq!(call(&reg, &mut c).unwrap_err().code().as_str(), "APP1002");
 }
