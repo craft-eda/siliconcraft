@@ -182,8 +182,7 @@ fn ranges(n: u32) -> Vec<(u32, u32)> {
         .collect()
 }
 
-/// Every leaf of the design and the notes. Chunks run in parallel and join in order.
-pub(crate) fn enumerate(d: &Design) -> (Vec<Leaf>, Notes) {
+fn context(d: &Design) -> Ctx<'_> {
     let masters: Vec<&Master> = d
         .libs
         .as_ref()
@@ -196,7 +195,7 @@ pub(crate) fn enumerate(d: &Design) -> (Vec<Leaf>, Notes) {
         .unwrap_or_default();
     let libs = d.libs.as_deref();
     let (lib_vias, design_vias) = via_shapes(d, libs);
-    let ctx = Ctx {
+    Ctx {
         d,
         masters,
         lib_vias,
@@ -208,7 +207,12 @@ pub(crate) fn enumerate(d: &Design) -> (Vec<Leaf>, Notes) {
                 .map(|l| l.kind == sc_db::library::LayerKind::Cut)
                 .collect()
         }),
-    };
+    }
+}
+
+/// Every leaf of the design and the notes. Chunks run in parallel and join in order.
+pub(crate) fn enumerate(d: &Design) -> (Vec<Leaf>, Notes) {
+    let ctx = context(d);
     let mut jobs: Vec<(u8, u32, u32)> = Vec::new();
     for (tag, n) in [
         (0u8, d.rows.len()),
@@ -646,4 +650,81 @@ pub(crate) fn tech_table(d: &Design, min_len: usize) -> Vec<TechLayer> {
         });
     }
     out
+}
+
+/// One rectangle of the wiring of a net.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NetShape {
+    /// The layer, as in the tiles: a wire is on `Wires`, a via cut on `Vias`, its enclosures on
+    /// `ViaBelow` and `ViaAbove` (the technology index is that of the cut).
+    pub layer: Layer,
+    /// True for special wiring.
+    pub special: bool,
+    /// `[x0, y0, x1, y1]` in DBU.
+    pub rect: [i32; 4],
+}
+
+/// The wiring shapes of a net that touch `window` (all when `None`): wires in segment order,
+/// then vias in via order, each via as its rectangles in the order of its definition. These are
+/// the rectangles of the tiles: the same expansion, run on the rows of the net.
+///
+/// At most `limit` are returned; the flag is true when more matched. The scan reads the net
+/// column of the segments and of the vias and stops at the cut.
+#[must_use]
+pub fn net_shapes(
+    d: &Design,
+    net: u32,
+    window: Option<[i32; 4]>,
+    limit: usize,
+) -> (Vec<NetShape>, bool) {
+    let ctx = context(d);
+    let hit = |r: &[i32; 4]| {
+        window.is_none_or(|w| r[0] <= w[2] && r[2] >= w[0] && r[1] <= w[3] && r[3] >= w[1])
+    };
+    let mut out: Vec<NetShape> = Vec::new();
+    let mut leaves: Vec<Leaf> = Vec::new();
+    let mut notes = Notes::default();
+    // True when a matching shape does not fit the limit.
+    let take = |leaves: &mut Vec<Leaf>, out: &mut Vec<NetShape>| {
+        for l in leaves.drain(..) {
+            if !hit(&l.rect) {
+                continue;
+            }
+            if out.len() == limit {
+                return true;
+            }
+            let tag = l.object >> 56;
+            out.push(NetShape {
+                layer: l.layer,
+                special: tag == kind::SPECIAL_WIRE || tag == kind::SPECIAL_VIA,
+                rect: l.rect,
+            });
+        }
+        false
+    };
+    for row in 0..d.segs.len() {
+        if d.segs.net.get(row).raw() != net {
+            continue;
+        }
+        segment(&ctx, row, &mut leaves, &mut notes);
+        if take(&mut leaves, &mut out) {
+            return (out, true);
+        }
+    }
+    for row in 0..d.vias.len() {
+        if d.vias.net.get(row).raw() != net {
+            continue;
+        }
+        via(&ctx, row, &mut leaves, &mut notes);
+        if take(&mut leaves, &mut out) {
+            return (out, true);
+        }
+    }
+    (out, false)
+}
+
+/// The names of the technology layers, by technology index.
+#[must_use]
+pub fn tech_names(d: &Design) -> Vec<String> {
+    tech_table(d, 0).into_iter().map(|t| t.name).collect()
 }
