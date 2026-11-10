@@ -47,6 +47,9 @@ pub struct Meta {
     pub groups: Vec<u16>,
     /// The layers present.
     pub layers: Vec<Layer>,
+    /// The typical size of a rectangle of each layer in DBU (width, height), parallel to
+    /// `layers`: the median, from a histogram with eight steps per octave.
+    pub layer_sizes: Vec<[u32; 2]>,
     /// The technology layers, in library order; the layers refer to them by index.
     pub tech: Vec<TechLayer>,
     /// Number of tiles.
@@ -144,9 +147,11 @@ pub(crate) fn write(
 fn layer_section(meta: &Meta) -> Vec<u8> {
     let mut s = Vec::new();
     s.extend_from_slice(&(meta.layers.len() as u16).to_le_bytes());
-    for l in &meta.layers {
+    for (l, size) in meta.layers.iter().zip(&meta.layer_sizes) {
         s.push(l.kind as u8);
         s.extend_from_slice(&l.tech.to_le_bytes());
+        s.extend_from_slice(&size[0].to_le_bytes());
+        s.extend_from_slice(&size[1].to_le_bytes());
     }
     s.extend_from_slice(&(meta.tech.len() as u16).to_le_bytes());
     for t in &meta.tech {
@@ -178,21 +183,29 @@ impl Section<'_> {
     fn u16(&mut self) -> Option<u16> {
         self.take(2).map(|s| u16::from_le_bytes([s[0], s[1]]))
     }
+    fn u32(&mut self) -> Option<u32> {
+        self.take(4)
+            .map(|s| u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
+    }
 }
 
 /// The layers and technology layers of a section, `None` when it is malformed or has bytes left.
-fn parse_layer_section(b: &[u8]) -> Option<(Vec<Layer>, Vec<TechLayer>)> {
+type LayerSection = (Vec<Layer>, Vec<[u32; 2]>, Vec<TechLayer>);
+
+fn parse_layer_section(b: &[u8]) -> Option<LayerSection> {
     let mut r = Section { b, at: 0 };
     let n = usize::from(r.u16()?);
-    // Three bytes each: the count cannot exceed what the section holds.
-    if n > MAX_LAYERS || n * 3 > b.len() {
+    // Eleven bytes each: the count cannot exceed what the section holds.
+    if n > MAX_LAYERS || n * 11 > b.len() {
         return None;
     }
     let mut layers = Vec::with_capacity(n);
+    let mut sizes = Vec::with_capacity(n);
     for _ in 0..n {
         let kind = Kind::from_tag(r.u8()?)?;
         let tech = r.u16()?;
         layers.push(Layer { kind, tech });
+        sizes.push([r.u32()?, r.u32()?]);
     }
     let m = usize::from(r.u16()?);
     if m > MAX_LAYERS || m * 3 > b.len() {
@@ -210,7 +223,7 @@ fn parse_layer_section(b: &[u8]) -> Option<(Vec<Layer>, Vec<TechLayer>)> {
             direction,
         });
     }
-    (r.at == b.len()).then_some((layers, tech))
+    (r.at == b.len()).then_some((layers, sizes, tech))
 }
 
 fn u32_at(b: &[u8], at: usize) -> u32 {
@@ -253,6 +266,10 @@ impl Archive {
         }
     }
 
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one pass over the header, the sections and the directory, each checked"
+    )]
     fn parse(bytes: Bytes) -> Result<Archive, ArchiveError> {
         let bad = |m| Err(ArchiveError::Malformed(m));
         let b = match &bytes {
@@ -283,7 +300,8 @@ impl Archive {
         if dir != HEADER as u64 + section || dir > total {
             return bad("directory offset");
         }
-        let Some((layers, tech)) = parse_layer_section(&b[HEADER..dir as usize]) else {
+        let Some((layers, layer_sizes, tech)) = parse_layer_section(&b[HEADER..dir as usize])
+        else {
             return bad("layer section");
         };
         if layers.iter().any(|l| {
@@ -345,6 +363,7 @@ impl Archive {
                 .then(|| [i32_at(b, 64), i32_at(b, 68), i32_at(b, 72), i32_at(b, 76)]),
             groups: groups.into_iter().collect(),
             layers,
+            layer_sizes,
             tech,
             tile_count: count as u64,
         };
@@ -426,11 +445,23 @@ impl Meta {
         let layers: Vec<String> = self
             .layers
             .iter()
-            .map(|l| {
+            .zip(&self.layer_sizes)
+            .map(|(l, s)| {
                 if l.tech == Layer::NONE {
-                    format!("{{\"kind\":\"{}\"}}", l.kind.name())
+                    format!(
+                        "{{\"kind\":\"{}\",\"w\":{},\"h\":{}}}",
+                        l.kind.name(),
+                        s[0],
+                        s[1]
+                    )
                 } else {
-                    format!("{{\"kind\":\"{}\",\"tech\":{}}}", l.kind.name(), l.tech)
+                    format!(
+                        "{{\"kind\":\"{}\",\"tech\":{},\"w\":{},\"h\":{}}}",
+                        l.kind.name(),
+                        l.tech,
+                        s[0],
+                        s[1]
+                    )
                 }
             })
             .collect();

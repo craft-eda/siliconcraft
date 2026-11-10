@@ -51,6 +51,10 @@ pub const TIL0119: Code = Code::note("TIL0119");
 pub const TIL0120: Code = Code::note("TIL0120");
 /// The finest level was not deepened further because the entries would pass the budget.
 pub const TIL0117: Code = Code::note("TIL0117");
+/// Vias have no cut layer in their definition.
+pub const TIL0121: Code = Code::note("TIL0121");
+/// Via enclosures lie on a layer that is not next to the cut layer.
+pub const TIL0122: Code = Code::note("TIL0122");
 
 /// The codes of the tile pyramid.
 pub const CODES: &[CodeInfo] = &[
@@ -184,6 +188,21 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "These vias name a via definition (of the library or of the design) that \
                       does not exist, so they are left out. The message gives their number. \
                       Severity: note.",
+    },
+    CodeInfo {
+        code: TIL0121,
+        summary: "vias have no cut layer",
+        explanation: "The definition of these vias has no rectangle on a cut layer of the \
+                      library, so they have no group of tiles to be in and are not drawn. The \
+                      message gives their number. Severity: note.",
+    },
+    CodeInfo {
+        code: TIL0122,
+        summary: "via enclosures are not on the layers next to the cut",
+        explanation: "These via rectangles lie on a layer that is not the layer just below or \
+                      just above the cut layer of their via. They are kept as an enclosure \
+                      below or above, by the side of the cut they lie on. The message gives \
+                      their number. Severity: note.",
     },
     CodeInfo {
         code: TIL0117,

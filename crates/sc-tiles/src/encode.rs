@@ -21,7 +21,7 @@ use std::cell::RefCell;
 use crate::{Feature, Layer, Tile};
 
 pub(crate) const VERSION: u8 = 1;
-const LEVEL: i32 = 3;
+const LEVEL: i32 = 9;
 
 /// Coverage to 4 bits: `round(v * 15 / 255)`, at least 1 where anything covers.
 pub(crate) fn quant4(v: u8) -> u8 {

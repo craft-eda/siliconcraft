@@ -43,6 +43,8 @@ pub(crate) struct Notes {
     pub unknown_layer_shapes: u64,
     pub vias_without_shapes: u64,
     pub vias_without_definition: u64,
+    pub vias_without_cut: u64,
+    pub via_enclosures_off_the_cut: u64,
 }
 
 impl Notes {
@@ -60,6 +62,8 @@ impl Notes {
         self.unknown_layer_shapes += o.unknown_layer_shapes;
         self.vias_without_shapes += o.vias_without_shapes;
         self.vias_without_definition += o.vias_without_definition;
+        self.vias_without_cut += o.vias_without_cut;
+        self.via_enclosures_off_the_cut += o.via_enclosures_off_the_cut;
         self
     }
 
@@ -80,6 +84,11 @@ impl Notes {
             ("unknown_layer_shapes", self.unknown_layer_shapes),
             ("vias_without_shapes", self.vias_without_shapes),
             ("vias_without_definition", self.vias_without_definition),
+            ("vias_without_cut", self.vias_without_cut),
+            (
+                "via_enclosures_off_the_cut",
+                self.via_enclosures_off_the_cut,
+            ),
         ]
         .into_iter()
         .filter(|n| n.1 > 0)
@@ -109,6 +118,8 @@ struct Ctx<'a> {
     design_vias: Vec<ViaShapes>,
     /// The layers the library lists; shapes on others are noted.
     tech_count: usize,
+    /// Per library layer: it is a cut layer.
+    cut: Vec<bool>,
 }
 
 impl<'a> Ctx<'a> {
@@ -176,6 +187,12 @@ pub(crate) fn enumerate(d: &Design) -> (Vec<Leaf>, Notes) {
         lib_vias,
         design_vias,
         tech_count: libs.map_or(0, |l| l.layers().len()),
+        cut: libs.map_or_else(Vec::new, |l| {
+            l.layers()
+                .iter()
+                .map(|l| l.kind == sc_db::library::LayerKind::Cut)
+                .collect()
+        }),
     };
     let mut jobs: Vec<(u8, u32, u32)> = Vec::new();
     for (tag, n) in [
@@ -513,8 +530,30 @@ fn via(c: &Ctx<'_>, row: u32, out: &mut Vec<Leaf>, notes: &mut Notes) {
     } else {
         kind::VIA
     };
+    // A via is in the group of its cut layer (the first cut layer of its definition). A shape on
+    // a layer below the cut is an enclosure below, on a layer above it an enclosure above, even
+    // when the layer is not the one next to the cut (that is noted).
+    let is_cut = |l: LayerId| c.cut.get(l.index()).copied().unwrap_or(false);
+    let Some(cut) = shapes.iter().map(|s| s.0).find(|l| is_cut(*l)) else {
+        notes.vias_without_cut += 1;
+        return;
+    };
+    let cut_tech = c.tech(cut, notes);
     for &(layer, rect) in shapes {
-        let layer = Layer::on(Kind::Vias, c.tech(layer, notes));
+        let tech = c.tech(layer, notes);
+        let layer = if is_cut(layer) {
+            Layer::on(Kind::Vias, tech)
+        } else {
+            let kind = if tech < cut_tech {
+                Kind::ViaBelow
+            } else {
+                Kind::ViaAbove
+            };
+            if tech.abs_diff(cut_tech) != 1 {
+                notes.via_enclosures_off_the_cut += 1;
+            }
+            Layer::on(kind, cut_tech)
+        };
         push(
             out,
             notes,

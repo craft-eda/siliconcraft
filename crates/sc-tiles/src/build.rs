@@ -162,7 +162,8 @@ impl BuildReport {
     pub fn diagnostics(&self) -> Vec<sc_api::diag::Diagnostic> {
         use crate::codes::{
             TIL0101, TIL0102, TIL0103, TIL0104, TIL0105, TIL0106, TIL0107, TIL0108, TIL0109,
-            TIL0110, TIL0111, TIL0112, TIL0113, TIL0114, TIL0115, TIL0116, TIL0117,
+            TIL0110, TIL0111, TIL0112, TIL0113, TIL0114, TIL0115, TIL0116, TIL0117, TIL0121,
+            TIL0122,
         };
         let pl = |n: u64, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
         self.notes
@@ -183,6 +184,8 @@ impl BuildReport {
                     "unknown_layer_shapes" => (TIL0113, format!("{} on a layer the library does not list; the layer is named by its index", pl(n, "shape lies", "shapes lie"))),
                     "vias_without_shapes" => (TIL0114, format!("{} no rectangles and are not drawn", pl(n, "via has", "vias have"))),
                     "vias_without_definition" => (TIL0116, format!("{} a definition that does not exist and are not drawn", pl(n, "via names", "vias name"))),
+                    "vias_without_cut" => (TIL0121, format!("{} no cut layer, so {} not drawn", pl(n, "via has", "vias have"), if n == 1 { "it is" } else { "they are" })),
+                    "via_enclosures_off_the_cut" => (TIL0122, format!("{} on a layer that is not next to the cut; the side of the cut decides", pl(n, "via rectangle lies", "via rectangles lie"))),
                     "zmax_budget_stop" => (TIL0117, format!("the finest level was not deepened further: the next level needs {n} entries, over the entry budget")),
                     "zmax_deepened_by" => (TIL0115, format!("the finest level is {n} levels deeper than the instances need, so that no tile holds more than {} features of a layer", self.feature_cap)),
                     "zmax_tiles_over_feature_cap" => (
@@ -1091,9 +1094,11 @@ fn content_id(meta: &Meta, entries: &[DirEntry]) -> [u8; 32] {
         }
     }
     h.update(&(meta.layers.len() as u32).to_le_bytes());
-    for l in &meta.layers {
+    for (l, s) in meta.layers.iter().zip(&meta.layer_sizes) {
         h.update(&[l.kind as u8]);
         h.update(&l.tech.to_le_bytes());
+        h.update(&s[0].to_le_bytes());
+        h.update(&s[1].to_le_bytes());
     }
     h.update(&(meta.tech.len() as u32).to_le_bytes());
     for t in &meta.tech {
@@ -1202,6 +1207,7 @@ pub fn build(
         merge_dims,
     )
     .unwrap_or_else(|| vec![i64::MAX; slots]);
+    let layer_sizes = typical_sizes(&leaves, &layers);
     // The finest level starts where the instances are legible. When a tile of it holds more
     // rectangles of a layer than the cap (a dense routed design), it grows to the level that the
     // ratio of the largest tile to the cap asks for, as far as the entry budget allows, and on
@@ -1299,6 +1305,7 @@ pub fn build(
             g
         },
         layers: layers.clone(),
+        layer_sizes,
         tech: tech.clone(),
         tile_count: entries.len() as u64,
     };
@@ -1356,4 +1363,125 @@ pub fn build(
         write: write_time,
         total: start.elapsed(),
     })
+}
+
+/// Steps of the size histogram per octave.
+const SIZE_STEPS: usize = 8;
+/// Buckets of the size histogram: 32 octaves of 32-bit sizes.
+const SIZE_BUCKETS: usize = 32 * SIZE_STEPS;
+
+/// The histogram bucket of a size (at least 1).
+fn size_bucket(v: i64) -> usize {
+    let v = v.clamp(1, i64::from(i32::MAX)) as u64;
+    let octave = 63 - v.leading_zeros() as usize;
+    let into = ((v - (1 << octave)) * SIZE_STEPS as u64) >> octave;
+    octave * SIZE_STEPS + into as usize
+}
+
+/// The middle of a bucket, in the size unit.
+fn size_of_bucket(b: usize) -> u32 {
+    let (octave, into) = (b / SIZE_STEPS, (b % SIZE_STEPS) as u64);
+    let base = 1u64 << octave;
+    let step = (base / SIZE_STEPS as u64).max(1);
+    u32::try_from((base + into * base / SIZE_STEPS as u64 + step / 2).min(u64::from(u32::MAX)))
+        .unwrap_or(u32::MAX)
+}
+
+/// The typical width and height of the rectangles of each layer (the median, from a histogram
+/// with eight steps per octave, so within about 6 percent; width and height are taken apart, so
+/// the pair of a layer with mixed shapes is not the size of one rectangle). The histograms are
+/// integer counts that add, so the result does not depend on the thread count.
+///
+/// Memory: the leaves are cut into at most one slice per worker thread, and each slice builds its
+/// own histograms, one of 4 KiB (two axes of 256 buckets of 8 bytes) for each layer it meets and
+/// none for the others. The peak is at most threads times (layers touched times 4 KiB), plus a
+/// pointer per layer and slice; it does not grow with the number of rectangles.
+fn typical_sizes(leaves: &[crate::geometry::Leaf], layers: &[Layer]) -> Vec<[u32; 2]> {
+    type Hist = Box<[[u64; SIZE_BUCKETS]; 2]>;
+    type Slice = Vec<Option<Hist>>;
+    let workers = sc_kernel::pool::threads().max(1);
+    let per = leaves.len().div_ceil(workers).max(1);
+    let merged: Slice = sc_kernel::reduce::tree_reduce(
+        leaves,
+        per,
+        |chunk| {
+            let mut h: Slice = vec![None; layers.len()];
+            for l in chunk {
+                if let Ok(s) = layers.binary_search(&l.layer) {
+                    let hist = h[s].get_or_insert_with(|| Box::new([[0; SIZE_BUCKETS]; 2]));
+                    hist[0][size_bucket(i64::from(l.rect[2]) - i64::from(l.rect[0]))] += 1;
+                    hist[1][size_bucket(i64::from(l.rect[3]) - i64::from(l.rect[1]))] += 1;
+                }
+            }
+            h
+        },
+        |mut a: Slice, b: Slice| {
+            for (x, y) in a.iter_mut().zip(b) {
+                match (x.as_mut(), y) {
+                    (Some(x), Some(y)) => {
+                        for axis in 0..2 {
+                            for (p, q) in x[axis].iter_mut().zip(&y[axis]) {
+                                *p += q;
+                            }
+                        }
+                    }
+                    (None, y) => *x = y,
+                    (Some(_), None) => {}
+                }
+            }
+            a
+        },
+    )
+    .unwrap_or_else(|| vec![None; layers.len()]);
+    let empty: Hist = Box::new([[0; SIZE_BUCKETS]; 2]);
+    let hist: Vec<&Hist> = merged
+        .iter()
+        .map(|h| h.as_ref().unwrap_or(&empty))
+        .collect();
+    hist.iter()
+        .map(|h| {
+            let median = |axis: &[u64; SIZE_BUCKETS]| {
+                let total: u64 = axis.iter().sum();
+                let mut seen = 0u64;
+                for (b, n) in axis.iter().enumerate() {
+                    seen += n;
+                    if total > 0 && seen * 2 >= total {
+                        return size_of_bucket(b);
+                    }
+                }
+                0
+            };
+            [median(&h[0]), median(&h[1])]
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod size_tests {
+    use super::*;
+
+    #[test]
+    fn size_buckets_round_trip_within_a_step() {
+        for v in [
+            1i64,
+            2,
+            3,
+            7,
+            8,
+            9,
+            100,
+            460,
+            2720,
+            65_536,
+            1_000_003,
+            i64::from(i32::MAX),
+        ] {
+            let m = i64::from(size_of_bucket(size_bucket(v)));
+            // Within one step of the octave (an eighth) of the value.
+            assert!((m - v).abs() <= (v / 8).max(1), "{v} -> {m}");
+        }
+        // Buckets are ordered like the sizes.
+        assert!(size_bucket(100) < size_bucket(101 + 100 / 8));
+        assert_eq!(size_bucket(0), size_bucket(1));
+    }
 }

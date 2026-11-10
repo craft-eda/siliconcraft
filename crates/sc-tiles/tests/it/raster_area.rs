@@ -142,3 +142,69 @@ fn raster_samples_are_covered_area_and_coarser_levels_are_their_mean() {
     assert_eq!(exact8(&[[0, 0, 2, 4]], 4, 0, 0), 128);
     assert_eq!(quant4(128) * 17, 136);
 }
+
+#[test]
+fn raster_has_one_sample_per_tile_pixel() {
+    let probe = make(&[Placed {
+        at: Point { x: 1000, y: 1000 },
+        orient: Orient::N,
+    }]);
+    let world = probe.meta().world;
+    // The root is a raster for instances; one tile pixel is `side / TILE_PX` DBU there.
+    let root = TileId { z: 0, x: 0, y: 0 };
+    assert!(
+        crate::build::merged(&probe, root)
+            .unwrap()
+            .rasters
+            .iter()
+            .any(|(l, _)| *l == Layer::INSTANCES),
+        "the root level is a raster"
+    );
+    let p = world.tile_side(0) / sc_tiles::TILE_PX;
+    assert!(p > H, "a pixel ({p} DBU) is larger than an instance");
+    let (col, row) = (37usize, 91usize);
+    // The instance lies inside one pixel (one DBU in from its corner).
+    let a = make(&[Placed {
+        at: Point {
+            x: (col as i64 * p + 1) as i32,
+            y: (row as i64 * p + 1) as i32,
+        },
+        orient: Orient::N,
+    }]);
+    assert_eq!(a.meta().world, world);
+    let r = raster_of(&a, root);
+    assert_eq!(r.len(), (sc_tiles::TILE_PX * sc_tiles::TILE_PX) as usize);
+    assert_eq!(RASTER as i64, sc_tiles::TILE_PX);
+    let set: Vec<usize> = (0..r.len()).filter(|n| r[*n] != 0).collect();
+    assert_eq!(
+        set,
+        vec![row * RASTER + col],
+        "exactly one sample, at its pixel"
+    );
+}
+
+#[test]
+fn the_meta_carries_the_typical_size_of_a_layer() {
+    // Three instances of 100 x 200 DBU: the typical size is that, to within a step of the
+    // histogram (an eighth).
+    let at = |x: i32| Placed {
+        at: Point { x, y: 1000 },
+        orient: Orient::N,
+    };
+    let a = make(&[at(1000), at(3000), at(5000)]);
+    let m = a.meta();
+    let i = m
+        .layers
+        .iter()
+        .position(|l| *l == Layer::INSTANCES)
+        .unwrap();
+    let [w, h] = m.layer_sizes[i];
+    assert!(w.abs_diff(W as u32) <= W as u32 / 8, "{w}");
+    assert!(h.abs_diff(H as u32) <= H as u32 / 8, "{h}");
+    assert_eq!(m.layer_sizes.len(), m.layers.len());
+    let client = sc_tiles::route::ClientMeta::of(m);
+    assert_eq!(
+        client.size_of(Layer::NONE, sc_tiles::Kind::Instances),
+        Some([w, h])
+    );
+}

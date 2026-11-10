@@ -30,6 +30,9 @@ pub struct ClientMeta {
     pub tech_dir: Vec<crate::TechDirection>,
     /// The kinds with content on each technology layer: `(layer index, kind)`, ascending.
     pub tech_kinds: Vec<(u16, crate::Kind)>,
+    /// The typical width and height in DBU of the rectangles of each layer, as the entries
+    /// (technology layer or `Layer::NONE`, kind, size), ascending by layer.
+    pub sizes: Vec<(u16, crate::Kind, [u32; 2])>,
 }
 
 fn field<'a>(json: &'a str, key: &str) -> Option<&'a str> {
@@ -100,6 +103,16 @@ impl ClientMeta {
             }
         }
         out
+    }
+
+    /// The typical size of a rectangle of `kind` on the technology layer `tech` (`Layer::NONE`
+    /// for a placement kind), in DBU.
+    #[must_use]
+    pub fn size_of(&self, tech: u16, kind: crate::Kind) -> Option<[u32; 2]> {
+        self.sizes
+            .iter()
+            .find(|s| s.0 == tech && s.1 == kind)
+            .map(|s| s.2)
     }
 
     /// True when the world and the die are what a client can draw: a side of 2 to 2^31 DBU, a
@@ -244,6 +257,37 @@ fn tech_kinds(json: &str) -> Vec<(u16, crate::Kind)> {
     out
 }
 
+/// The `(tech, kind, [w, h])` of every entry of the `layers` array; `None` when an entry has no
+/// kind or no size.
+fn layer_sizes(json: &str) -> Option<Vec<(u16, crate::Kind, [u32; 2])>> {
+    let rest = field(json, "layers")?;
+    let end = rest.find(']').unwrap_or(rest.len());
+    let num = |o: &str, key: &str| -> Option<u32> {
+        o.split(&format!("\"{key}\":"))
+            .nth(1)?
+            .split(['}', ','])
+            .next()?
+            .parse()
+            .ok()
+    };
+    let mut out = Vec::new();
+    for o in rest[..end].split("{\"kind\":\"").skip(1) {
+        let name = o.split('"').next()?;
+        let kind = crate::Kind::ALL
+            .iter()
+            .copied()
+            .find(|k| k.name() == name)?;
+        let tech = if kind.has_tech() {
+            u16::try_from(num(o, "tech")?).ok()?
+        } else {
+            crate::Layer::NONE
+        };
+        out.push((tech, kind, [num(o, "w")?, num(o, "h")?]));
+    }
+    out.sort();
+    Some(out)
+}
+
 /// The metadata of `/v1/meta`; `None` when it cannot be read or [`ClientMeta::is_valid`] fails.
 #[must_use]
 pub fn parse_meta(json: &str) -> Option<ClientMeta> {
@@ -275,6 +319,7 @@ pub fn parse_meta(json: &str) -> Option<ClientMeta> {
         tech_routing: tech_routings(json),
         tech_dir: tech_dirs(json),
         tech_kinds: tech_kinds(json),
+        sizes: layer_sizes(json)?,
     })
     .filter(ClientMeta::is_valid)
 }
@@ -429,6 +474,16 @@ impl ClientMeta {
                 v.dedup();
                 v
             },
+            sizes: {
+                let mut v: Vec<(u16, crate::Kind, [u32; 2])> = meta
+                    .layers
+                    .iter()
+                    .zip(&meta.layer_sizes)
+                    .map(|(l, s)| (l.tech, l.kind, *s))
+                    .collect();
+                v.sort();
+                v
+            },
         }
     }
 }
@@ -439,7 +494,7 @@ mod tests {
 
     fn meta(extra: &str) -> String {
         format!(
-            "{{\"content_id\":\"ab\",\"origin\":[0,0],\"log2_side\":10,\"zmax\":3,{extra}\"tiles\":1}}"
+            "{{\"content_id\":\"ab\",\"origin\":[0,0],\"log2_side\":10,\"zmax\":3,\"layers\":[],{extra}\"tiles\":1}}"
         )
     }
 
@@ -457,10 +512,23 @@ mod tests {
         }
         let world = |log2: u32, zmax: u32| {
             format!(
-                "{{\"content_id\":\"ab\",\"origin\":[0,0],\"log2_side\":{log2},\"zmax\":{zmax}}}"
+                "{{\"content_id\":\"ab\",\"origin\":[0,0],\"log2_side\":{log2},\"zmax\":{zmax},\"layers\":[]}}"
             )
         };
         assert!(parse_meta(&world(10, 3)).is_some());
+        // A layer without a size, or a layers array that is missing, is refused.
+        let no_size = "{\"content_id\":\"ab\",\"origin\":[0,0],\"log2_side\":10,\"zmax\":3,\"layers\":[{\"kind\":\"instances\"}]}";
+        assert!(parse_meta(no_size).is_none());
+        let sized = no_size.replace("\"instances\"", "\"instances\",\"w\":460,\"h\":2720");
+        let m = parse_meta(&sized).unwrap();
+        assert_eq!(
+            m.size_of(crate::Layer::NONE, crate::Kind::Instances),
+            Some([460, 2720])
+        );
+        assert!(
+            parse_meta("{\"content_id\":\"ab\",\"origin\":[0,0],\"log2_side\":10,\"zmax\":3}")
+                .is_none()
+        );
         for (log2, zmax) in [(0, 0), (32, 3), (10, 11), (255, 255)] {
             assert!(parse_meta(&world(log2, zmax)).is_none(), "{log2} {zmax}");
         }

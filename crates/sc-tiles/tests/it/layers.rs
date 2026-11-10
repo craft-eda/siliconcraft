@@ -439,22 +439,28 @@ fn vias_expand_per_layer_with_orientation() {
         let (a, report) = build_archive(&d, &BuildOptions::default());
         let at = |r: [i32; 4]| [r[0] + 5000, r[1] + 6000, r[2] + 5000, r[3] + 6000];
         assert_eq!(
-            rects(&a, Layer::on(Kind::Vias, MET1 as u16)),
+            rects(&a, Layer::on(Kind::ViaBelow, VIA1 as u16)),
             [at(want)],
             "{orient:?}"
         );
-        // The cut is on the cut layer and the other metal on its own layer.
+        // The cut is on the cut layer and the enclosures are in its group, below and above.
         assert_eq!(
             rects(&a, Layer::on(Kind::Vias, VIA1 as u16)).len(),
             1,
             "{orient:?}"
         );
         assert_eq!(
-            rects(&a, Layer::on(Kind::Vias, MET2 as u16)).len(),
+            rects(&a, Layer::on(Kind::ViaAbove, VIA1 as u16)).len(),
             1,
             "{orient:?}"
         );
-        assert!(rects(&a, Layer::on(Kind::Vias, MET3 as u16)).is_empty());
+        // Nothing of a via is left on a metal layer.
+        for metal in [MET1, MET2, MET3] {
+            for k in [Kind::Vias, Kind::ViaBelow, Kind::ViaAbove] {
+                assert!(rects(&a, Layer::on(k, metal as u16)).is_empty());
+            }
+        }
+        assert_eq!(note(&report, "via_enclosures_off_the_cut"), 0);
         assert_eq!(note(&report, "vias_without_shapes"), 0);
         let object = finest(&a, Layer::on(Kind::Vias, VIA1 as u16))[0].1.object;
         assert_eq!(object >> 56, kind::VIA);
@@ -498,7 +504,7 @@ fn vias_expand_per_layer_with_orientation() {
     });
     let (a, _) = build_archive(&d, &BuildOptions::default());
     assert_eq!(
-        rects(&a, Layer::on(Kind::Vias, MET2 as u16)),
+        rects(&a, Layer::on(Kind::ViaBelow, VIA2 as u16)),
         [[7950, 7980, 8150, 8020]]
     );
     assert_eq!(
@@ -506,7 +512,7 @@ fn vias_expand_per_layer_with_orientation() {
         [[8000, 7990, 8020, 8010]]
     );
     assert_eq!(
-        rects(&a, Layer::on(Kind::Vias, MET3 as u16)),
+        rects(&a, Layer::on(Kind::ViaAbove, VIA2 as u16)),
         [[7980, 7950, 8020, 8150]]
     );
 }
@@ -619,8 +625,14 @@ fn deterministic_at_1_and_4_threads_on_a_routed_design() {
         out
     };
     let one = bytes(1);
-    assert_eq!(one, bytes(4));
+    let four = bytes(4);
+    assert_eq!(one, four);
     let a = Archive::from_bytes(one).unwrap();
+    // The typical sizes are in the bytes above; they are also real numbers, the same at 1 and
+    // 4 threads, for every layer.
+    let b = Archive::from_bytes(four).unwrap();
+    assert_eq!(a.meta().layer_sizes, b.meta().layer_sizes);
+    assert!(a.meta().layer_sizes.iter().all(|s| s[0] > 0 && s[1] > 0));
     assert!(a.meta().layers.iter().any(|l| l.kind == Kind::Wires));
     assert!(a.meta().layers.iter().any(|l| l.kind == Kind::Vias));
     // The wide special stripe crosses tiles: it is in every tile it touches at the finest level.
@@ -890,14 +902,23 @@ fn the_client_meta_of_the_json_carries_cut_layers_and_the_kinds_per_layer() {
     // Wires on met1, vias on the via layer and on the metals it encloses.
     assert!(direct.tech_kinds.contains(&(MET1 as u16, Kind::Wires)));
     assert!(direct.tech_kinds.contains(&(VIA1 as u16, Kind::Vias)));
+    assert!(direct.tech_kinds.contains(&(VIA1 as u16, Kind::ViaBelow)));
+    assert!(direct.tech_kinds.contains(&(VIA1 as u16, Kind::ViaAbove)));
     assert!(!direct.tech_kinds.contains(&(MET1 as u16, Kind::Rows)));
     assert!(direct.tech_kinds.windows(2).all(|w| w[0] < w[1]));
-    // A server that sends nonsense gives empty lists, not a panic.
+    // Every layer of the meta carries its typical size, and a size is a DBU count, not zero.
+    assert_eq!(direct.sizes.len(), a.meta().layers.len());
+    assert!(
+        direct.sizes.iter().all(|s| s.2[0] > 0 && s.2[1] > 0),
+        "{:?}",
+        direct.sizes
+    );
+    // A server that sends nonsense gives nothing, not a panic.
     let bad = a.meta().to_json().replace(
         "\"layers\":[",
         "\"layers\":[{\"kind\":\"wires\",\"tech\":x},{\"kind\":\"zz\"},",
     );
-    assert!(parse_meta(&bad).is_some());
+    assert!(parse_meta(&bad).is_none());
 }
 
 #[test]
@@ -1126,4 +1147,126 @@ fn table_notes_name_the_layer_and_the_fallback() {
         ..meta
     };
     assert!(text(&ok).is_empty());
+}
+
+#[test]
+fn via_enclosures_live_in_the_cut_group() {
+    let d = design_with(|t, net| {
+        t.add_via(Via {
+            net,
+            via: ViaRef::Lib(0),
+            at: Point { x: 5000, y: 6000 },
+            orient: Orient::N,
+            kind: RouteKind::Regular,
+            status: RouteStatus::Routed,
+            shape: RouteShape::None,
+        })
+        .unwrap();
+    });
+    let (a, _) = build_archive(&d, &BuildOptions::default());
+    let kinds_of = |layer: Layer| -> Vec<Kind> {
+        a.meta()
+            .layers
+            .iter()
+            .filter(|l| l.group() == layer.group())
+            .map(|l| l.kind)
+            .collect()
+    };
+    // The group of the cut layer holds the cut and both enclosures; the metals have no via.
+    let group = VIA1 as u16;
+    let mut in_group = kinds_of(Layer::on(Kind::Vias, group));
+    in_group.sort();
+    assert_eq!(in_group, [Kind::Vias, Kind::ViaBelow, Kind::ViaAbove]);
+    assert_eq!(Layer::on(Kind::ViaBelow, group).group(), group);
+    assert_eq!(Layer::on(Kind::ViaAbove, group).group(), group);
+    for metal in [MET1 as u16, MET2 as u16] {
+        assert!(
+            !kinds_of(Layer::on(Kind::Wires, metal))
+                .iter()
+                .any(|k| matches!(k, Kind::Vias | Kind::ViaBelow | Kind::ViaAbove)),
+            "metal {metal}"
+        );
+    }
+    // The cut rectangle is a vector on the cut layer, the enclosures keep the object of the via.
+    let object = finest(&a, Layer::on(Kind::Vias, group))[0].1.object;
+    for k in [Kind::ViaBelow, Kind::ViaAbove] {
+        assert_eq!(finest(&a, Layer::on(k, group))[0].1.object, object);
+    }
+    // The group of tiles of the cut layer exists and carries all three layers in one tile blob.
+    assert!(a.meta().groups.contains(&group));
+}
+
+#[test]
+fn a_via_with_a_distant_enclosure_or_no_cut_is_reported() {
+    // An enclosure on met3 for a cut on via1 is two layers above it: kept as an enclosure above
+    // and counted. A definition without a cut layer is counted and not drawn.
+    let d = design_with(|t, net| {
+        let far = t
+            .add_via_def(
+                "FAR",
+                LayerId::new(MET1),
+                LayerId::new(VIA1),
+                LayerId::new(MET3),
+                vec![
+                    (LayerId::new(MET1), rect(-50, -20, 150, 20)),
+                    (LayerId::new(VIA1), rect(0, -10, 20, 10)),
+                    (LayerId::new(MET3), rect(-20, -50, 20, 150)),
+                ],
+                None,
+            )
+            .unwrap();
+        let nocut = t
+            .add_via_def(
+                "NOCUT",
+                LayerId::new(MET1),
+                LayerId::new(MET2),
+                LayerId::new(MET3),
+                vec![
+                    (LayerId::new(MET1), rect(0, 0, 40, 40)),
+                    (LayerId::new(MET2), rect(0, 0, 40, 40)),
+                ],
+                None,
+            )
+            .unwrap();
+        for (def, x) in [(far, 8000), (nocut, 9000)] {
+            t.add_via(Via {
+                net,
+                via: ViaRef::Design(def),
+                at: Point { x, y: 8000 },
+                orient: Orient::N,
+                kind: RouteKind::Regular,
+                status: RouteStatus::Routed,
+                shape: RouteShape::None,
+            })
+            .unwrap();
+        }
+    });
+    let (a, report) = build_archive(&d, &BuildOptions::default());
+    assert_eq!(note(&report, "via_enclosures_off_the_cut"), 1);
+    assert_eq!(note(&report, "vias_without_cut"), 1);
+    assert_eq!(
+        rects(&a, Layer::on(Kind::ViaAbove, VIA1 as u16)),
+        [[7980, 7950, 8020, 8150]]
+    );
+    assert_eq!(
+        rects(&a, Layer::on(Kind::ViaBelow, VIA1 as u16)),
+        [[7950, 7980, 8150, 8020]]
+    );
+    let diags = report.diagnostics();
+    let text = |code: &str| {
+        diags
+            .iter()
+            .find(|d| d.code().as_str() == code)
+            .map(|d| d.message.clone())
+    };
+    assert_eq!(
+        text("TIL0122").as_deref(),
+        Some(
+            "1 via rectangle lies on a layer that is not next to the cut; the side of the cut decides"
+        )
+    );
+    assert_eq!(
+        text("TIL0121").as_deref(),
+        Some("1 via has no cut layer, so it is not drawn")
+    );
 }

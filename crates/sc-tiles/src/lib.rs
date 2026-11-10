@@ -26,12 +26,12 @@ pub use stats::{LayerCount, stats};
 
 /// The version of the builder: it changes whenever the same checkpoint would give other bytes, so a
 /// stored archive of another version is built again.
-pub const BUILDER_VERSION: u32 = 2;
+pub const BUILDER_VERSION: u32 = 4;
 
 /// Tile edge in screen pixels at every level.
 pub const TILE_PX: i64 = 512;
 /// Raster edge in samples.
-pub const RASTER: usize = 256;
+pub const RASTER: usize = 512;
 /// Samples per raster.
 pub const RASTER_LEN: usize = RASTER * RASTER;
 
@@ -55,7 +55,7 @@ pub fn hex(bytes: &[u8]) -> String {
     s
 }
 /// A feature at least this many pixels across (min of width and height) is drawn as a vector.
-pub const MIN_VECTOR_PX: i64 = 4;
+pub const MIN_VECTOR_PX: i64 = 2;
 
 /// What kind of content a layer holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -77,13 +77,18 @@ pub enum Kind {
     Obstructions = 7,
     /// Route segments, on their technology layer.
     Wires = 8,
-    /// Via rectangles (cuts and enclosures), on their technology layer.
+    /// Via cut rectangles, on the cut layer.
     Vias = 9,
+    /// The enclosures of a via on the routing layer just below its cut. They are stored in the
+    /// group of the cut layer (`Layer::tech` is the cut layer).
+    ViaBelow = 10,
+    /// The enclosures of a via on the routing layer just above its cut, in the group of the cut.
+    ViaAbove = 11,
 }
 
 impl Kind {
     /// Every kind, in tag order.
-    pub const ALL: [Kind; 9] = [
+    pub const ALL: [Kind; 11] = [
         Kind::Rows,
         Kind::Blockages,
         Kind::Instances,
@@ -93,6 +98,8 @@ impl Kind {
         Kind::Obstructions,
         Kind::Wires,
         Kind::Vias,
+        Kind::ViaBelow,
+        Kind::ViaAbove,
     ];
 
     /// The kind with tag `tag`.
@@ -106,7 +113,13 @@ impl Kind {
     pub fn has_tech(self) -> bool {
         matches!(
             self,
-            Kind::IoPins | Kind::Pins | Kind::Obstructions | Kind::Wires | Kind::Vias
+            Kind::IoPins
+                | Kind::Pins
+                | Kind::Obstructions
+                | Kind::Wires
+                | Kind::Vias
+                | Kind::ViaBelow
+                | Kind::ViaAbove
         )
     }
 
@@ -123,6 +136,8 @@ impl Kind {
             Kind::Obstructions => "obstructions",
             Kind::Wires => "wires",
             Kind::Vias => "vias",
+            Kind::ViaBelow => "via_below",
+            Kind::ViaAbove => "via_above",
         }
     }
 }
@@ -146,11 +161,17 @@ impl Layer {
     pub const NONE: u16 = u16::MAX;
 
     /// The group of tiles this layer is stored in: the technology layer for pins, obstructions,
-    /// wires and vias, [`PLACEMENT`] for the rest.
+    /// wires and vias, [`PLACEMENT`] for the rest. A via is in the group of its cut layer: its
+    /// enclosures (`ViaBelow`, `ViaAbove`) carry the cut layer as their technology index.
     #[must_use]
     pub const fn group(self) -> u16 {
         match self.kind {
-            Kind::Pins | Kind::Obstructions | Kind::Wires | Kind::Vias => self.tech,
+            Kind::Pins
+            | Kind::Obstructions
+            | Kind::Wires
+            | Kind::Vias
+            | Kind::ViaBelow
+            | Kind::ViaAbove => self.tech,
             _ => PLACEMENT,
         }
     }
