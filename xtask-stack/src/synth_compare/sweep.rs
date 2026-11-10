@@ -3,8 +3,9 @@
 //!
 //! The target periods are the design period times the factors of the command line (no default
 //! list). The achieved period of a netlist is its critical path delay from the one timer (the
-//! constraint text has a 10 us clock, so the delay is the logic delay, as in the plain table). A
-//! netlist meets a target when its achieved period is at most the target.
+//! constraint text has a 10 us clock, so the delay is the logic delay from the launch edge, as in
+//! the plain table; the setup time of the capturing flop is not in it). A netlist meets a target
+//! when its achieved period is at most the target, so both sides are judged alike.
 
 use std::fmt::Write as _;
 
