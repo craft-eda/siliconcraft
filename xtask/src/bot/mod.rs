@@ -12,6 +12,7 @@ use clap::{Subcommand, ValueEnum};
 mod merge;
 mod pr;
 mod retry;
+mod wait;
 
 /// The login of the App that opens the results pull requests. One place, so a rename is one line.
 pub const BOT_LOGIN: &str = "siliconcraft-bot[bot]";
@@ -75,6 +76,16 @@ pub enum Action {
         #[arg(long)]
         run_url: String,
     },
+    /// Wait until the runner of the benchmark VM is registered and online; fail after the
+    /// timeout, so a VM that never came up does not leave the job queued.
+    WaitRunner {
+        /// The runner name (the name in the JIT config).
+        #[arg(long)]
+        name: String,
+        /// How long to wait, in minutes.
+        #[arg(long, default_value_t = 20)]
+        timeout_min: u64,
+    },
 }
 
 /// Runs an action.
@@ -96,5 +107,6 @@ pub fn run(action: &Action) -> Result<()> {
             force,
             run_url,
         } => retry::run(*attempt, *cause, *force, run_url),
+        Action::WaitRunner { name, timeout_min } => wait::run(name, *timeout_min),
     }
 }
