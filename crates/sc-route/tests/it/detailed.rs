@@ -792,6 +792,17 @@ fn pins_on_neighbouring_rows(gap_cost: u32) -> (Tech, DetailedInput, DetailedRes
 
 /// As [`pins_on_neighbouring_rows`], with the pins at `pins`.
 fn pins_at(gap_cost: u32, pins: [(i32, i32); 2]) -> (Tech, DetailedInput, DetailedResult) {
+    pins_with(
+        DetailedOptions {
+            gap_cost,
+            ..options()
+        },
+        pins,
+    )
+}
+
+/// As [`pins_on_neighbouring_rows`], with the options `o` and the pins at `pins`.
+fn pins_with(o: DetailedOptions, pins: [(i32, i32); 2]) -> (Tech, DetailedInput, DetailedResult) {
     let mut n = net(
         1,
         vec![term(pins[0].0, pins[0].1, 0), term(pins[1].0, pins[1].1, 0)],
@@ -811,13 +822,21 @@ fn pins_at(gap_cost: u32, pins: [(i32, i32); 2]) -> (Tech, DetailedInput, Detail
         }
     });
     let e = store_of(t.clone(), Vec::new());
-    let o = DetailedOptions {
-        gap_cost,
-        ..options()
-    };
     let r = pass(&i, &e, &o);
     assert_eq!(r.opens, Vec::<u32>::new());
     (t, i, r)
+}
+
+/// The registered defaults of `route.detailed` where they differ from `options()`: the vias
+/// at the two ends of a short run are not priced inside a path (`gap_hops` off), the via costs 32
+/// and the gap 128.
+fn defaults() -> DetailedOptions {
+    DetailedOptions {
+        via_cost: 32,
+        gap_cost: 128,
+        gap_hops: false,
+        ..options()
+    }
 }
 
 #[test]
@@ -855,6 +874,16 @@ fn a_price_on_the_gap_sends_the_vias_of_one_net_apart() {
     assert_eq!(rules_of(&t, &i, &r), []);
     // The way round costs vias and wire: the route is longer than the direct one of 1400.
     assert!(length(&r.routes[0]) > 1400, "{:?}", r.routes[0]);
+}
+
+#[test]
+#[ignore = "diagnosis: with gap_hops off a one-track jog makes two via pads of one net 60 apart"]
+fn a_jog_to_the_neighbouring_track_leaves_no_gap_under_the_spacing_with_the_defaults() {
+    // The way to change a track on a one-direction layer is a stub on the next layer between two
+    // vias. The two pads face each other across a gap under the spacing, a violation of the
+    // checks although they are one net, and the default search does not price it inside a path.
+    let (t, i, r) = pins_with(defaults(), [(300, 500), (1500, 700)]);
+    assert_eq!(rules_of(&t, &i, &r), []);
 }
 
 /// The first pass of `scatter()` in small windows, with `first_inner` reroutes per net.
@@ -1005,4 +1034,69 @@ fn the_end_of_a_via_pad_keeps_the_end_of_line_spacing_from_the_side_of_a_wide_sh
     // The shape binds: the pass without the end marks routes into the violation.
     let (t, i, r, fixed) = column_with(other, false);
     assert_ne!(rules_with(&t, &i, &r, fixed), [], "{:?}", r.routes[0]);
+}
+
+/// Two nets that cross window edges in one window, on a die of 8 by 8 `GCell`s with tracks
+/// every 200 from 0 (so the tracks at 4000 and 10000 lie on window edges), spacing 100 and the
+/// registered defaults. The guide of each is an L (as in `scatter`). With `window_cost` the
+/// windows split at x = 4000 and 10000 along the bottom rows.
+fn crossing_pair(window_cost: u32) -> (Tech, DetailedInput, Store, DetailedOptions) {
+    let pins = [(13200, 1400, 3000, 5200), (0, 1200, 15200, 6600)];
+    let mut nets = Vec::new();
+    for (k, &(x0, y0, x1, y1)) in pins.iter().enumerate() {
+        let cell = |v: i32| u16::try_from(v / 2000).unwrap();
+        let mut n = net(k as u32, vec![term(x0, y0, 0), term(x1, y1, 0)]);
+        let (cx0, cx1, cy0, cy1) = (cell(x0), cell(x1), cell(y0), cell(y1));
+        if cx0 != cx1 {
+            n.wires.push((0, cy0, cx0.min(cx1), cx0.max(cx1)));
+        }
+        if cy0 != cy1 {
+            n.wires.push((1, cx1, cy0.min(cy1), cy0.max(cy1)));
+            n.vias.push((0, cx1, cy0));
+        }
+        nets.push(n);
+    }
+    let mut i = input(8, nets);
+    for l in &mut i.layers {
+        l.tracks = (0..80).map(|k| k * 200).collect();
+    }
+    let t = tech(|r| {
+        for l in [0, 2, 4] {
+            r[l].spacing.push(sc_db::library::Spacing {
+                min: 100,
+                rule: sc_db::library::SpacingRule::Plain,
+            });
+        }
+    });
+    let e = store_of(t.clone(), Vec::new());
+    let o = DetailedOptions {
+        window_cost,
+        window_min: 2,
+        ..defaults()
+    };
+    (t, i, e, o)
+}
+
+#[test]
+#[ignore = "diagnosis: a piece routed first takes the only approach to the fixed crossing of a later piece"]
+fn the_first_piece_of_a_window_leaves_the_approach_to_the_fixed_crossing_of_the_next() {
+    // One window: the two nets route clean.
+    let (t, i, e, o) = crossing_pair(1_000_000);
+    let r = pass(&i, &e, &o);
+    assert_eq!(r.stats.windows, 1);
+    assert_eq!(rules_of(&t, &i, &r), []);
+    // Windows of 6000 by 4000 meet at x = 10000: net 1 crosses at (10000, 1800) on `m1` and net 0 at
+    // (10000, 1400), both fixed by the windows of colour 0 before the window between them
+    // routes. The only way to (10000, 1800) in that window is along `m1` from the west, and net 0
+    // (routed first, a pass-through piece with fewer pins) runs along the same row.
+    let (t, i, e, o) = crossing_pair(10);
+    let plan = window_plan(&i, &e, &o).unwrap();
+    assert!(
+        plan.iter()
+            .any(|w| w.rect == rect(4000, 0, 10000, 4000) && w.colour == 1),
+        "{plan:?}"
+    );
+    let r = pass(&i, &e, &o);
+    assert_eq!(r.opens, Vec::<u32>::new());
+    assert_eq!(rules_of(&t, &i, &r), []);
 }
