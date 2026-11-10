@@ -75,52 +75,66 @@ Create the App `siliconcraft-bot` and install it on this repository only. Permis
 
 ### Google Cloud project
 
-The region is us-east1 and the zone us-east1-b. `PROJECT` is `siliconcraft-ci`; the billing account is yours.
+The project `siliconcraft-ci` and its billing link were set up in the console. The region is us-east1 and the zone us-east1-b. The commands ran in this order:
+
+Shell variables used below.
 
 ```sh
-gcloud projects create siliconcraft-ci
-gcloud billing projects link siliconcraft-ci --billing-account=BILLING_ACCOUNT_ID
-gcloud config set project siliconcraft-ci
-gcloud services enable compute.googleapis.com iamcredentials.googleapis.com
-
-# The VM identity: it only writes logs.
-gcloud iam service-accounts create sc-ci-vm
-gcloud projects add-iam-policy-binding siliconcraft-ci \
-  --member=serviceAccount:sc-ci-vm@siliconcraft-ci.iam.gserviceaccount.com \
-  --role=roles/logging.logWriter
-
-# The launcher: creates and deletes VMs, and may run them as sc-ci-vm.
-gcloud iam service-accounts create sc-ci-launcher
-gcloud projects add-iam-policy-binding siliconcraft-ci \
-  --member=serviceAccount:sc-ci-launcher@siliconcraft-ci.iam.gserviceaccount.com \
-  --role=roles/compute.instanceAdmin.v1
-gcloud iam service-accounts add-iam-policy-binding \
-  sc-ci-vm@siliconcraft-ci.iam.gserviceaccount.com \
-  --member=serviceAccount:sc-ci-launcher@siliconcraft-ci.iam.gserviceaccount.com \
-  --role=roles/iam.serviceAccountUser
-
-# Workload Identity Federation: GitHub Actions on main of this repository, no key.
-gcloud iam workload-identity-pools create github --location=global
-gcloud iam workload-identity-pools providers create-oidc siliconcraft \
-  --location=global --workload-identity-pool=github \
-  --issuer-uri=https://token.actions.githubusercontent.com \
-  --attribute-mapping=google.subject=assertion.sub,attribute.repository=assertion.repository,attribute.ref=assertion.ref \
-  --attribute-condition="assertion.repository == 'zarubaf/siliconcraft' && assertion.ref == 'refs/heads/main'"
-gcloud iam service-accounts add-iam-policy-binding \
-  sc-ci-launcher@siliconcraft-ci.iam.gserviceaccount.com \
-  --member="principalSet://iam.googleapis.com/projects/PROJECT_NUMBER/locations/global/workloadIdentityPools/github/attribute.repository/zarubaf/siliconcraft" \
-  --role=roles/iam.workloadIdentityUser
-
-# The cache disk and its weekly snapshot.
-gcloud compute disks create sc-bench-cache --zone=us-east1-b \
-  --type=hyperdisk-balanced --size=100GB
-gcloud compute resource-policies create snapshot-schedule sc-bench-cache-weekly \
-  --region=us-east1 --weekly-schedule=sunday --start-time=12:00 --max-retention-days=15
-gcloud compute disks add-resource-policies sc-bench-cache --zone=us-east1-b \
-  --resource-policies=sc-bench-cache-weekly
+PROJECT=siliconcraft-ci
+REGION=us-east1
+REPO=zarubaf/siliconcraft
 ```
 
-`PROJECT_NUMBER` is the number from `gcloud projects describe siliconcraft-ci`. The provider name for the variable below is `projects/PROJECT_NUMBER/locations/global/workloadIdentityPools/github/providers/siliconcraft`.
+Select the project and enable the APIs.
+
+```sh
+gcloud config set project $PROJECT
+gcloud services enable compute.googleapis.com iam.googleapis.com iamcredentials.googleapis.com sts.googleapis.com
+```
+
+Check that the machine type exists in the region, pick the zone and check the N4D quota of the region.
+
+```sh
+gcloud compute machine-types list --filter="name=n4d-standard-16 AND zone~^$REGION" --format="value(zone)"
+ZONE=us-east1-b
+gcloud compute regions describe $REGION --format=json | grep -B1 -A2 N4D
+```
+
+The service accounts and their roles: the VM only writes logs; the launcher creates and deletes VMs and may run them as the VM account.
+
+```sh
+gcloud iam service-accounts create sc-ci-vm --display-name="CI VM"
+gcloud iam service-accounts create sc-ci-launcher --display-name="CI launcher"
+VM_SA=sc-ci-vm@$PROJECT.iam.gserviceaccount.com
+LAUNCH_SA=sc-ci-launcher@$PROJECT.iam.gserviceaccount.com
+gcloud projects add-iam-policy-binding $PROJECT --member=serviceAccount:$VM_SA --role=roles/logging.logWriter
+gcloud projects add-iam-policy-binding $PROJECT --member=serviceAccount:$LAUNCH_SA --role=roles/compute.instanceAdmin.v1
+gcloud iam service-accounts add-iam-policy-binding $VM_SA --member=serviceAccount:$LAUNCH_SA --role=roles/iam.serviceAccountUser
+```
+
+The Workload Identity pool and provider for GitHub Actions on `main` of this repository, and the binding of the launcher account to it (no key).
+
+```sh
+gcloud iam workload-identity-pools create github --location=global --display-name=GitHub
+gcloud iam workload-identity-pools providers create-oidc siliconcraft --location=global \
+  --workload-identity-pool=github --issuer-uri=https://token.actions.githubusercontent.com \
+  --attribute-mapping="google.subject=assertion.sub,attribute.repository=assertion.repository,attribute.ref=assertion.ref" \
+  --attribute-condition="assertion.repository == '$REPO' && assertion.ref == 'refs/heads/main'"
+NUM=$(gcloud projects describe $PROJECT --format='value(projectNumber)')
+gcloud iam service-accounts add-iam-policy-binding $LAUNCH_SA --role=roles/iam.workloadIdentityUser \
+  --member="principalSet://iam.googleapis.com/projects/$NUM/locations/global/workloadIdentityPools/github/attribute.repository/$REPO"
+```
+
+The cache disk, with a weekly snapshot (about two kept).
+
+```sh
+gcloud compute disks create sc-bench-cache --zone=$ZONE --size=100GB --type=hyperdisk-balanced
+gcloud compute resource-policies create snapshot-schedule sc-bench-cache-weekly --region=$REGION \
+  --weekly-schedule=sunday --start-time=12:00 --max-retention-days=15
+gcloud compute disks add-resource-policies sc-bench-cache --zone=$ZONE --resource-policies=sc-bench-cache-weekly
+```
+
+The provider name for the variable below is `projects/<NUM>/locations/global/workloadIdentityPools/github/providers/siliconcraft`, with `<NUM>` the project number from `gcloud projects describe siliconcraft-ci --format='value(projectNumber)'`.
 
 ### Repository variables
 

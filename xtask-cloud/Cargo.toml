@@ -14,7 +14,11 @@ workspace = true
 anyhow = "1.0.104"
 clap = { version = "4.6.7", features = ["derive"] }
 google-cloud-auth = "1.18.0"
-google-cloud-compute-v1 = { version = "4.1.0", default-features = false, features = ["default-rustls-provider", "instances", "zone-operations"] }
+google-cloud-compute-v1 = { version = "4.1.0", default-features = false, features = [
+  "default-rustls-provider",
+  "instances",
+  "zone-operations",
+] }
 google-cloud-lro = "1.11.0"
 tokio = { version = "1", default-features = false, features = ["rt", "time"] }
 xtask = { path = "../xtask" }
