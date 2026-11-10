@@ -23,6 +23,7 @@ use sc_core::id::LibCellId;
 use sc_db::LibSet;
 use sc_db::library::{PinDirection, PinUse, ideal_tree_stages};
 
+use super::cover::CoverTiming;
 use crate::matchlib::{
     MatchLib,
     delay::{arc_delays_ps, pin_delays_ps},
@@ -528,6 +529,27 @@ impl ModuleTimes {
         }
     }
 
+    /// The times for a new cover of the module, after the timer judged this one: an output
+    /// whose arrival in `timing` plus its slack under the timer (`slack`, by literal, in
+    /// femtoseconds) is earlier than its required time takes that time. The timer slack is the
+    /// slack of the arrival of the model, so the new time holds the timer, not the model, to
+    /// the period. An output with no slack or no arrival keeps its time; a time is never moved
+    /// later, so slack that the timer sees is not spent by this step.
+    #[must_use]
+    pub fn calibrated(&self, timing: &CoverTiming, slack: &[(Lit, Fs)]) -> ModuleTimes {
+        let find = |v: &[(Lit, Fs)], l: Lit| v.iter().find(|e| e.0 == l).map(|e| e.1);
+        let mut out = self.clone();
+        for (l, req) in &mut out.outputs {
+            let (Some(arr), Some(s)) = (find(&timing.arrival, *l), find(slack, *l)) else {
+                continue;
+            };
+            if s != FS_INF && arr != FS_INF {
+                *req = (*req).min(add(arr, s));
+            }
+        }
+        out
+    }
+
     /// The load of the sinks of output literal `l` outside the module, if given.
     #[must_use]
     pub fn load(&self, l: Lit) -> Option<f64> {
@@ -617,5 +639,41 @@ mod tests {
         }
         // Without the model the same node keeps its structural load.
         assert_eq!(node_load(sinks(4, 0), 3.0, &NoWire), (12.0, 0));
+    }
+
+    #[test]
+    fn the_timer_slack_tightens_an_output_and_never_loosens_it() {
+        let (late, spent, free, unknown) = (
+            Lit::from_raw(2),
+            Lit::from_raw(4),
+            Lit::from_raw(6),
+            Lit::from_raw(8),
+        );
+        let times = ModuleTimes {
+            inputs: vec![(Lit::from_raw(0), 7)],
+            outputs: vec![(late, 1000), (spent, 1000), (free, 1000)],
+            missing: 0,
+            loads: vec![(late, 1.5)],
+        };
+        let timing = CoverTiming {
+            arrival: vec![(late, 990), (spent, 900), (free, 800), (unknown, 100)],
+            required: Vec::new(),
+            relaxed: 0,
+            latest_miss: (0, 0),
+            worst: Vec::new(),
+        };
+        // late: the timer is 30 fs late (slack -30), so the cover may only reach 960;
+        // spent: 150 fs of real slack, the time stays 1000; free: unconstrained; unknown: no required time.
+        let slack = [(late, -30), (spent, 150), (free, FS_INF), (unknown, -5)];
+        let cal = times.calibrated(&timing, &slack);
+        assert_eq!(cal.outputs, vec![(late, 960), (spent, 1000), (free, 1000)]);
+        assert_eq!(cal.inputs, times.inputs);
+        assert_eq!(cal.loads, times.loads);
+        // A literal the cover does not time keeps its time.
+        let none = CoverTiming {
+            arrival: Vec::new(),
+            ..timing
+        };
+        assert_eq!(times.calibrated(&none, &slack), times);
     }
 }

@@ -17,7 +17,7 @@ use sc_core::id::ModuleId;
 use sc_db::{Snapshot, Txn};
 use sc_kernel::{Ctx, TaskKey};
 use sc_sat::{Budget, SatKnobs};
-use sc_synth::codes::{SYN0005, SYN0412, SYN0423, SYN0424, SYN0506, SYN0507};
+use sc_synth::codes::{SYN0005, SYN0412, SYN0423, SYN0424, SYN0425, SYN0506, SYN0507};
 use sc_synth::timing::{BufferedWire, wire_model};
 use sc_synth::{
     CellLine, CutRank, DelayMode, DelayRun, DontUse, HierKnobs, LIT_NETS, LoadRounds, MAP_RECORD,
@@ -181,6 +181,128 @@ fn delay_inputs(
         times,
         notes: prov.notes().to_vec(),
     })
+}
+
+/// The delay run of `map` over `times`.
+fn delay_run<'a>(
+    i: &'a DelayInputs,
+    times: &'a [(BModuleId, ModuleTimes)],
+    map: &MapKnobs,
+) -> DelayRun<'a> {
+    DelayRun {
+        model: &i.model,
+        wire: &*i.wire,
+        times,
+        rank: CutRank::Arrival { area_slot: true },
+        relax: if map.relax == "worst" {
+            Relax::Worst
+        } else {
+            Relax::PerOutput
+        },
+        load: i.load_model.as_ref().map(|m| LoadRounds {
+            model: m,
+            rounds: u8::try_from(map.load_rounds).unwrap_or(u8::MAX),
+        }),
+    }
+}
+
+/// The trial maps of `map.timer_rounds`: each maps the design on a scratch copy of the
+/// database, buffers the netlist as `opt.buffer` does, times it with the NLDM timer and tightens the required time of every
+/// output to the arrival of the model plus the timer slack where that is earlier ([`ModuleTimes::calibrated`]). Returns the times of the final map. The design is not changed.
+fn calibrate(
+    ctx: &mut Ctx,
+    bit: &BitIr,
+    libs: &sc_db::LibSet,
+    lib: &MatchLib,
+    opts: MapOpts,
+    inputs: &DelayInputs,
+    map: &MapKnobs,
+) -> Result<Vec<(BModuleId, ModuleTimes)>, Diagnostic> {
+    let pk = ProviderKnobs::from_values(&ctx.env.knobs)?;
+    let mut times = inputs.times.clone();
+    for _ in 0..map.timer_rounds {
+        ctx.env.job.check()?;
+        let mut scratch = ctx.db.fork();
+        let mut t = scratch.begin();
+        clear_netlist(&mut t)?;
+        let mapped = {
+            let run = delay_run(inputs, &times, map);
+            match map_design_timed(bit, lib, libs, &opts, &mut t, Some(&run), &|_, _| {}) {
+                Ok(m) => m,
+                Err(diags) => {
+                    drop(t);
+                    return Err(fail(ctx, diags, "mapping the trial"));
+                }
+            }
+        };
+        sc_db::uniquify(&mut t).map_err(Diagnostic::from)?;
+        t.set_extension(Arc::new(StoredLitNets::new(&mapped.stats.lit_nets)))
+            .map_err(Diagnostic::from)?;
+        let _ = t.commit("synth.map");
+        // The trial netlist is buffered as the flow will buffer it (`opt.buffer`, on the scratch
+        // copy: the design, the knobs and the events of the command are not touched), so the
+        // timer sees the netlist the map ends as, not the unbuffered fanout.
+        std::mem::swap(&mut ctx.db, &mut scratch);
+        let events = std::mem::take(&mut ctx.env.events);
+        let buffered = crate::opt::buffer_trial(ctx);
+        ctx.env.events = events;
+        std::mem::swap(&mut ctx.db, &mut scratch);
+        buffered?;
+        let snap = scratch.snapshot();
+        #[allow(
+            clippy::expect_used,
+            reason = "the knob registry keeps synth.provider.wire to its values"
+        )]
+        let wire = wire_model(&pk.wire).expect("a wire model of the knob");
+        let mut prov = super::provider::build_provider(
+            &mut ctx.env,
+            &snap,
+            mapped.stats.lit_nets.clone(),
+            DelayMode::Nldm,
+            wire,
+        )?;
+        let s = prov.scenarios().max(1);
+        let mut next = Vec::with_capacity(times.len());
+        let (mut tightened, mut largest) = (0_u64, 0_i64);
+        for (m, prev) in &times {
+            let Some((_, ct)) = mapped.timing.iter().find(|e| e.0 == *m) else {
+                next.push((*m, prev.clone()));
+                continue;
+            };
+            let demands: Vec<_> = ct.arrival.iter().map(|e| e.0).collect();
+            let raw = prov.slack(*m, &demands, &ctx.env.job)?;
+            let slack: Vec<_> = demands
+                .iter()
+                .zip(raw.chunks(s))
+                .filter_map(|(l, c)| {
+                    let w = c.iter().copied().filter(|v| !v.is_nan()).reduce(f64::min)?;
+                    Some((*l, sc_synth::fs_of_ps(w)?))
+                })
+                .collect();
+            let cal = prev.calibrated(ct, &slack);
+            for (a, b) in prev.outputs.iter().zip(&cal.outputs) {
+                if b.1 < a.1 {
+                    tightened += 1;
+                    largest = largest.max(a.1 - b.1);
+                }
+            }
+            next.push((*m, cal));
+        }
+        #[allow(
+            clippy::cast_precision_loss,
+            reason = "a count and a time in fs for a metric"
+        )]
+        {
+            ctx.env
+                .events
+                .metric(None, "synth.map.timer_tightened", tightened as f64);
+            ctx.env
+                .events
+                .metric(None, "synth.map.timer_error_ps", largest as f64 / 1000.0);
+        }
+        times = next;
+    }
+    Ok(times)
 }
 
 /// Removes the netlist of an earlier map from `t`: no top, no modules.
@@ -574,6 +696,16 @@ command = "synth.map"
                 },
             ));
         }
+        if map.timer_rounds > 0 && (map.scope != "all" || map.objective != "delay") {
+            ctx.env.emit(Diagnostic::new(
+                SYN0425,
+                if map.objective == "delay" {
+                    "`map.timer_rounds` is above 0 and ignored: `map.scope` is not `all`; the knob acts on the map of the whole design only"
+                } else {
+                    "`map.timer_rounds` is above 0 and ignored: `map.objective` is not `delay`; the knob acts on the delay map"
+                },
+            ));
+        }
         if map.scope != "all" {
             let checks = synth.self_check.then(|| check_opts(ctx, &check, &sat));
             return run_scoped(ctx, &snap, bit, &lib, &map, opts, checks.as_ref());
@@ -584,21 +716,16 @@ command = "synth.map"
         } else {
             None
         };
-        let run = inputs.as_ref().map(|i| DelayRun {
-            model: &i.model,
-            wire: &*i.wire,
-            times: &i.times,
-            rank: CutRank::Arrival { area_slot: true },
-            relax: if map.relax == "worst" {
-                Relax::Worst
-            } else {
-                Relax::PerOutput
-            },
-            load: i.load_model.as_ref().map(|m| LoadRounds {
-                model: m,
-                rounds: u8::try_from(map.load_rounds).unwrap_or(u8::MAX),
-            }),
-        });
+        let calibrated = match &inputs {
+            Some(i) if map.timer_rounds > 0 => {
+                let _phase = ctx.env.live.phase("calibrate");
+                Some(calibrate(ctx, bit, libs, &lib, opts, i, &map)?)
+            }
+            _ => None,
+        };
+        let run = inputs
+            .as_ref()
+            .map(|i| delay_run(i, calibrated.as_deref().unwrap_or(&i.times), &map));
         let mut t = ctx.db.begin();
         if run.is_some()
             && let Err(e) = clear_netlist(&mut t)

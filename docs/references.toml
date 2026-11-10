@@ -1556,6 +1556,14 @@ volume = "25(11)"
 pages = "2331-2340"
 url = "https://www.eecg.utoronto.ca/~brown/papers/tcad06-manohararajah.pdf"
 
+[pedram91]
+authors = ["Massoud Pedram", "Narasimha Bhat"]
+title = "Layout driven technology mapping"
+venue = "28th ACM/IEEE Design Automation Conference"
+year = 1991
+pages = "99-105"
+doi = "10.1145/127601.127635"
+
 [rudell89]
 authors = ["Richard L. Rudell"]
 title = "Logic Synthesis for VLSI Design"

@@ -395,6 +395,15 @@ pub fn run_timer_per_round(ctx: &mut Ctx) -> Result<BufferOut, Diagnostic> {
     run(ctx, true, false, None)
 }
 
+/// `opt.buffer` on the design of `ctx` as the command runs it (trial placement, no DEF), for a
+/// caller that times a trial netlist as it will be after buffering.
+///
+/// # Errors
+/// As the command.
+pub(crate) fn buffer_trial(ctx: &mut Ctx) -> Result<BufferOut, Diagnostic> {
+    run(ctx, false, false, None)
+}
+
 /// What the reference entry point (`reference.rs`) asks of the command besides its result.
 pub(super) struct Extra<'a> {
     /// Whether the repair rounds (and, on the committed placement, the recovery) run. Without

@@ -147,6 +147,8 @@ pub const SYN0422: Code = Code::note("SYN0422");
 pub const SYN0423: Code = Code::note("SYN0423");
 /// `map.load_rounds` is above 0 and the map ignores it: it works on the delay map of the whole design.
 pub const SYN0424: Code = Code::note("SYN0424");
+/// `map.timer_rounds` is above 0 and the map ignores it: it works on the delay map of the whole design.
+pub const SYN0425: Code = Code::note("SYN0425");
 
 /// A literal that a cell pin or a port reads has no driver in the cover.
 pub const SYN0501: Code = Code::error("SYN0501");
@@ -624,6 +626,11 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN0424,
         summary: "map.load_rounds is above 0 and ignored by this map",
         explanation: "The knob `map.load_rounds` makes the delay map cover each module again with the delay of each arc read at the load of its net, estimated from the cells of the cover before. It acts on the delay map of the whole design: with `map.objective = area`, or with `map.scope` other than `all`, the map runs as if the knob were 0. The message names the setting that causes it. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN0425,
+        summary: "map.timer_rounds is above 0 and ignored by this map",
+        explanation: "The knob `map.timer_rounds` makes the delay map time the netlist of each trial map with the NLDM timer and take the error of the model off the required times of the next map. It acts on the delay map of the whole design: with `map.objective = area`, or with `map.scope` other than `all`, the map runs as if the knob were 0. The message names the setting that causes it. Severity: note.",
     },
     CodeInfo {
         code: SYN0501,

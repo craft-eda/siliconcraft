@@ -136,6 +136,12 @@ sc_api::knobs! {
         /// again with the delay of each arc read at the load of its net, estimated from the
         /// input capacitances of the cells that read it in the cover before.
         load_rounds: i64 = 0, range(0, 4), literature("Sutherland, Sproull and Harris, Logical Effort, 1999 (delay at the gain of the net); Rezvani and Pedram, 2003"), experimental, semantic;
+        /// The rounds of the timer feedback of the delay map. 0 holds each output to the required
+        /// time of the provider. With n above 0 the map is made n times first and the netlist
+        /// of each is buffered as `opt.buffer` does and timed with the NLDM timer, on a scratch copy of the design;
+        /// each output whose slack under the timer is below zero gets a required time earlier by
+        /// that much for the next map, so the area recovery spends only slack the timer also sees.
+        timer_rounds: i64 = 0, range(0, 3), literature("Pedram and Bhat, Layout driven technology mapping, 1991 (a map is judged by the measured netlist and made again)"), experimental, semantic;
         /// How outputs that miss their required time are relaxed in the delay map:
         /// `per_output` each to its own best arrival; `worst` every output of the module to at
         /// least the worst best arrival of the module when one output misses.

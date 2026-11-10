@@ -1298,3 +1298,70 @@ fn load_rounds_with_a_scoped_map_is_syn0424() {
         "`map.load_rounds` is above 0 and ignored: `map.scope` is not `all`; the knob acts on the map of the whole design only"
     );
 }
+
+fn timer_notes(c: &mut Ctx) -> Vec<Diagnostic> {
+    emitted(c)
+        .into_iter()
+        .filter(|d| d.code().as_str() == "SYN0425")
+        .collect()
+}
+
+#[test]
+fn timer_rounds_with_a_delay_map_commit_once_and_say_nothing() {
+    let reg = registry();
+    let mut c = timed_ctx(&reg, 1000);
+    call(&reg, &mut c).unwrap();
+    let _ = emitted(&mut c);
+    objective(&mut c, "delay");
+    knob(&mut c, "map.timer_rounds", KnobValue::Int(2));
+    let before = c.db.snapshot().epoch;
+    call(&reg, &mut c).unwrap();
+    assert_eq!(timer_notes(&mut c), Vec::<Diagnostic>::new());
+    // The trial maps ran on a scratch copy: the design has one new commit.
+    assert_eq!(c.db.snapshot().epoch.0, before.0 + 1);
+}
+
+#[test]
+fn timer_rounds_at_a_loose_period_change_nothing() {
+    let reg = registry();
+    let run = |rounds: i64| {
+        let mut c = timed_ctx(&reg, 1_000_000);
+        call(&reg, &mut c).unwrap();
+        objective(&mut c, "delay");
+        knob(&mut c, "map.timer_rounds", KnobValue::Int(rounds));
+        let out = call(&reg, &mut c).unwrap();
+        (out["area_um2"].clone(), out["by_cell"].clone())
+    };
+    assert_eq!(run(0), run(1));
+}
+
+#[test]
+fn timer_rounds_with_an_area_map_is_syn0425() {
+    let reg = registry();
+    let mut c = timed_ctx(&reg, 1000);
+    knob(&mut c, "map.timer_rounds", KnobValue::Int(1));
+    call(&reg, &mut c).unwrap();
+    let notes = timer_notes(&mut c);
+    assert_eq!(notes.len(), 1);
+    assert_eq!(
+        notes[0].message,
+        "`map.timer_rounds` is above 0 and ignored: `map.objective` is not `delay`; the knob acts on the delay map"
+    );
+}
+
+#[test]
+fn timer_rounds_with_a_scoped_map_is_syn0425() {
+    let reg = registry();
+    let mut c = timed_ctx(&reg, 1_000_000);
+    call(&reg, &mut c).unwrap();
+    let _ = emitted(&mut c);
+    knob(&mut c, "map.timer_rounds", KnobValue::Int(2));
+    objective(&mut c, "delay");
+    scoped(&mut c, &reg, "critical", "slack").unwrap();
+    let notes = timer_notes(&mut c);
+    assert_eq!(notes.len(), 1);
+    assert_eq!(
+        notes[0].message,
+        "`map.timer_rounds` is above 0 and ignored: `map.scope` is not `all`; the knob acts on the map of the whole design only"
+    );
+}
