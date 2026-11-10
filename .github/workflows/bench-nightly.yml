@@ -38,7 +38,9 @@ env:
   ATTEMPT: ${{ inputs.attempt || '1' }}
   PROVISIONING: ${{ inputs.provisioning || 'spot' }}
   FORCE: ${{ inputs.force && 'true' || '' }}
-  VM_NAME: sc-bench-${{ github.run_id }}-${{ inputs.attempt || '1' }}
+  # A manual re-run of failed jobs keeps the run id and the attempt input, so the run attempt
+  # makes the JIT runner name and the instance name new.
+  VM_NAME: sc-bench-${{ github.run_id }}-${{ inputs.attempt || '1' }}-${{ github.run_attempt }}
   # The runner label of this run: the only label the bench job asks for.
   RUNNER_LABEL: gce-spot-${{ github.run_id }}
   GCP_PROJECT: ${{ vars.GCP_PROJECT }}
@@ -199,8 +201,9 @@ jobs:
         run: >
           nix develop -c cargo xtask cloud vm delete
           --project "$GCP_PROJECT" --zone "$GCP_ZONE" --name "$VM_NAME"
+      # `always()`: a failed step before must not skip the retry.
       - id: app
-        if: env.BENCH != 'success'
+        if: always() && env.BENCH != 'success'
         uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
         with:
           app-id: ${{ vars.BOT_APP_ID }}
@@ -208,10 +211,11 @@ jobs:
           permission-actions: write
           permission-issues: write
       - name: Next attempt
-        if: env.BENCH != 'success'
+        if: always() && env.BENCH != 'success'
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
-          CAUSE: ${{ steps.cause.outputs.cause }}
+          # `other` when the lookup failed and wrote nothing.
+          CAUSE: ${{ steps.cause.outputs.cause || 'other' }}
         run: >
           nix develop -c cargo xtask bot retry --attempt "$ATTEMPT" --cause "$CAUSE"
           ${FORCE:+--force}
