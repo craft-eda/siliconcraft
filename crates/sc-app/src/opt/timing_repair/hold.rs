@@ -74,6 +74,9 @@ pub struct HoldOut {
     pub placement_setup_endpoints: u64,
     /// The lowest setup slack of those endpoints in ps.
     pub placement_setup_worst_ps: Option<f64>,
+    /// The endpoints with no move because every buffer would take their setup slack below
+    /// zero and below its slack at the start, over the rounds.
+    pub setup_blocked: u64,
     /// The hold endpoints left below zero at the end.
     pub hold_endpoints_left: u64,
 }
@@ -157,6 +160,9 @@ enum Left {
     Shape,
     /// No buffer and no register size meets the limits.
     Limits,
+    /// Every buffer would take the setup slack of the endpoint below zero and below its slack
+    /// at the start.
+    Setup,
 }
 
 enum Eval {
@@ -173,6 +179,7 @@ struct LeftCount {
     fixed: u64,
     shape: u64,
     limits: u64,
+    setup: u64,
 }
 
 impl LeftCount {
@@ -183,6 +190,7 @@ impl LeftCount {
             Left::Fixed => self.fixed += 1,
             Left::Shape => self.shape += 1,
             Left::Limits => self.limits += 1,
+            Left::Setup => self.setup += 1,
         }
     }
 }
@@ -201,6 +209,8 @@ struct Planner<'a> {
     share: f64,
     /// The registers sized so far by the command: never sized twice.
     done_sizing: &'a BTreeSet<InstId>,
+    /// The setup endpoints below zero at the start, by key: the floors of the setup guard.
+    setup0: &'a [(usize, f64)],
 }
 
 fn pin_name(d: &sc_db::Design, p: sc_core::id::PinId) -> String {
@@ -266,6 +276,27 @@ impl Planner<'_> {
             limit_ff: limit,
             delta_ff,
         })
+    }
+
+    /// The setup slack the endpoint `v` may lose: its slack now less the floor of the guard (the
+    /// lower of its slack at the start of the command and zero); `None` when it has no setup
+    /// slack (nothing to protect).
+    fn setup_room(&self, v: sc_timing::types::VertexId) -> Option<f64> {
+        let now = self
+            .tr
+            .slack(v, El::Late)
+            .map(|s| s[0].min(s[1]))
+            .filter(|s| s.is_finite())?;
+        let key = self
+            .tr
+            .timer()
+            .vertex_key(v)
+            .map_or(usize::MAX, |k| k as usize);
+        let floor = self
+            .setup0
+            .binary_search_by_key(&key, |&(k, _)| k)
+            .map_or(0.0, |i| self.setup0[i].1.min(0.0));
+        Some(now - floor)
     }
 
     /// The estimate of buffer `b` driving the sink `sink` from `at`, with the input slew.
@@ -366,6 +397,8 @@ impl Planner<'_> {
             }
         }
         // The smallest delay that covers the deficit within the limits, else the largest.
+        let room = self.setup_room(v_end);
+        let mut setup_blocked = false;
         let mut best: Option<(&HoldBuf, f64, Claim)> = None;
         let mut covering: Option<(&HoldBuf, f64, Claim)> = None;
         for b in self.bufs {
@@ -381,6 +414,10 @@ impl Planner<'_> {
                 continue;
             }
             let dl = est.delay_ps;
+            if room.is_some_and(|r| dl > r) {
+                setup_blocked = true;
+                continue;
+            }
             if dl >= deficit && covering.is_none_or(|(c, cd, _)| (dl, b.area) < (cd, c.area)) {
                 covering = Some((b, dl, cl));
             }
@@ -415,6 +452,9 @@ impl Planner<'_> {
                 cl,
             );
         }
+        if setup_blocked {
+            return Eval::Left(Left::Setup);
+        }
         // No buffer meets the limits: the launch register one size down.
         match self.register(&pv, deficit) {
             Some((s, cl)) => Eval::Size(s, cl),
@@ -448,6 +488,7 @@ impl Planner<'_> {
             .find(|p| p.kind == sc_timing::path::PointKind::Pin && p.vertex == v_in)
             .map_or(0.0, |p| p.slew);
         let base = self.estimate(cur, at, sink, sink_at, in_slew)?.delay_ps;
+        let room = self.setup_room(pv[n - 1]);
         let mut best: Option<(&HoldBuf, f64, Claim)> = None;
         let mut covering: Option<(&HoldBuf, f64, Claim)> = None;
         for b in self.bufs.iter().filter(|b| b.cell != cur.cell) {
@@ -461,6 +502,7 @@ impl Planner<'_> {
             if gain <= 0.0
                 || !self.buffer_ok(&nl.generic, b, &est, in_slew, sink_trans)
                 || cl.load_ff + cl.delta_ff > cl.limit_ff
+                || room.is_some_and(|r| gain > r)
             {
                 continue;
             }
@@ -1214,6 +1256,7 @@ pub(super) fn body(
             sizes: &sizes,
             share: bk.limit_share,
             done_sizing: &done_sizing,
+            setup0: &setup0,
         };
         let stages = ctx.env.live.phase("stages");
         let evals = try_map(&paths, |_, p| {
@@ -1227,6 +1270,7 @@ pub(super) fn body(
         out.left_out.clock += left.clock;
         out.left_out.fixed += left.fixed;
         out.left_out.shape += left.port + left.shape;
+        extra.setup_blocked += left.setup;
         count(ctx, round, "endpoints", hv.len() as u64);
         count(ctx, round, "candidates", with_move);
         count(ctx, round, "moves", moves.len() as u64);
@@ -1252,13 +1296,15 @@ pub(super) fn body(
                 format!(
                     "the hold repair found no move for {} endpoints: left out {} not a pin of a \
                      cell, {} on a clock or constant net, {} fixed, {} not described, {} with no \
-                     buffer or register size within the limits",
+                     buffer or register size within the limits, {} that every buffer would take \
+                     below zero and below their setup slack at the start",
                     hv.len(),
                     left.port,
                     left.clock,
                     left.fixed,
                     left.shape,
-                    left.limits
+                    left.limits,
+                    left.setup
                 ),
             ));
             out.rounds.push(ro);

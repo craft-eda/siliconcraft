@@ -464,7 +464,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: HOLD_NO_MOVE,
         summary: "hold repair found no move",
-        explanation: "In a round of `opt.repair_timing` with `mode = \"hold\"` no hold-violating endpoint has a buffer that meets the slew and capacitance limits, a register that can be sized, or a data pin that can take a buffer. The message gives the endpoints read and why the others were left out. The command goes on to the removal of surplus hold buffers. Severity: note.",
+        explanation: "In a round of `opt.repair_timing` with `mode = \"hold\"` no hold-violating endpoint has a buffer that meets the slew and capacitance limits and leaves its setup slack at or above its floor (the lower of its slack at the start of the command and zero), a register that can be sized, or a data pin that can take a buffer. The message gives the endpoints read and why the others were left out. The command goes on to the removal of surplus hold buffers. Severity: note.",
     },
     CodeInfo {
         code: HOLD_ROUND_LIMIT,

@@ -183,26 +183,59 @@ fn a_hold_violation_is_fixed_by_buffers_and_setup_stays_met() {
 }
 
 /// The only way to fix hold here is a buffer in front of the data pin, and the setup slack of
-/// that endpoint is a few ps: the round is undone with the setup endpoints in its row and the
-/// design is as it was.
+/// that endpoint is a few ps: no buffer fits below its setup floor, so the endpoint gets no move
+/// (`OPT0063`, counted in `setup_blocked`) and the design is as it was.
 #[test]
-fn a_round_that_would_break_a_setup_endpoint_is_undone() {
+fn an_endpoint_whose_setup_slack_cannot_pay_for_a_buffer_gets_no_move() {
     let dir = tempfile::tempdir().unwrap();
-    // Setup slack of the flops: 1.0 - 0.9 - the path, a few ps; hold violation of 150 ps.
+    // Setup slack of the flops: 1.0 - 0.8 - the path, a few ps; hold violation of 300 ps.
     let (reg, mut c) = start(dir.path(), &design(2), &sdc(1.0, 0.8, -0.3, ""));
     let before = text(&c.db.snapshot().design);
     let out = hold(&reg, &mut c, 1, json!({"mode": "hold"}));
     let cs = codes();
     assert_eq!(out["kept_rounds"], 0, "{out}");
-    assert_eq!(out["undone_rounds"], 1, "{out}");
-    let r = &out["rounds"][0];
-    assert_eq!(r["kept"], false, "{out}");
-    assert!(r["setup_endpoints"].as_u64().unwrap() >= 1, "{out}");
-    assert!(f(&r["setup_worst_ps"]) < 0.0, "{out}");
-    assert!(cs.contains(&"OPT0061".to_owned()), "{cs:?}");
     assert_eq!(out["hold"]["buffers_inserted"], 0, "{out}");
+    assert_eq!(out["hold"]["setup_blocked"], 2, "{out}");
+    assert!(cs.contains(&"OPT0063".to_owned()), "{cs:?}");
     assert_eq!(out["end"], out["start"], "{out}");
     assert_eq!(text(&c.db.snapshot().design), before);
+}
+
+/// With the setup slack to pay for it a buffer goes in, and an endpoint that cannot pay for one
+/// is left alone in the same run: the one that can is fixed and the round is not undone.
+#[test]
+fn endpoints_that_can_pay_are_fixed_while_those_that_cannot_are_left() {
+    let dir = tempfile::tempdir().unwrap();
+    // `a` feeds two flops with setup room; `b` feeds one with none.
+    let v = format!(
+        "module top (input clk, input a, input b, output z);\n  wire w1, w2, q0, q1, q2;\n  assign z = 1'b0;\n  \
+         {BUF} u1 (.A(a), .X(w1));\n  {BUF} u2 (.A(b), .X(w2));\n  \
+         {DFF} f0 (.CLK(clk), .D(w1), .Q(q0));\n  {DFF} f1 (.CLK(clk), .D(w1), .Q(q1));\n  \
+         {DFF} f2 (.CLK(clk), .D(w2), .Q(q2));\nendmodule\n"
+    );
+    let s = "create_clock -name clk -period 1.0 [get_ports clk]\n\
+             set_input_transition 0.02 [get_ports {a b}]\n\
+             set_input_delay -max 0.1 -clock clk [get_ports a]\n\
+             set_input_delay -min -0.3 -clock clk [get_ports a]\n\
+             set_input_delay -max 0.8 -clock clk [get_ports b]\n\
+             set_input_delay -min -0.3 -clock clk [get_ports b]\n\
+             set_output_delay 0.1 -clock clk [get_ports z]\n";
+    let (reg, mut c) = start(dir.path(), &v, s);
+    let out = hold(&reg, &mut c, 1, json!({"mode": "hold"}));
+    assert_eq!(out["hold"]["buffers_inserted"], 2, "{out}");
+    assert!(out["hold"]["setup_blocked"].as_u64().unwrap() >= 1, "{out}");
+    assert!(out["rounds"][0]["kept"] == true, "{out}");
+    let sinks: Vec<&str> = out["hold"]["inserted"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|b| b["sink_pin"].as_str().unwrap())
+        .collect();
+    assert!(sinks.iter().all(|s| !s.starts_with("f2/")), "{sinks:?}");
+    assert!(
+        f(&out["end"]["setup_wns_ps"]) >= f(&out["start"]["setup_wns_ps"]) - 1e-6,
+        "{out}"
+    );
 }
 
 /// A buffer of a hold run whose slack is above its delay is taken out, and the setup slack
