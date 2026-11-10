@@ -78,6 +78,7 @@ pub fn substitute(
 
 /// Proves the claims and rewrites `subject`. The serial parts are the merge of the verdicts per
 /// round (see [`Prover`]) and the propagation (a worklist over replaced nodes, edit-sized).
+#[allow(clippy::too_many_lines, reason = "one pass in phases, each commented")]
 pub(super) fn run_proof(
     h: &mut HoldConstants,
     subject: &mut BitSubject,

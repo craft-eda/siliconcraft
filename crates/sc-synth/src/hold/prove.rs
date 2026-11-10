@@ -143,6 +143,9 @@ impl ProofSet {
     }
 }
 
+/// The callback that runs the fixpoint again with the dropped items unknown.
+pub type Rerun<'a> = dyn FnMut(&ProofSet, &[Dropped]) -> Result<ProofSet, Diagnostic> + 'a;
+
 /// An item that was dropped as undecided.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Dropped {
@@ -403,7 +406,7 @@ impl<'a> Prover<'a> {
         &self,
         start: ProofSet,
         job: &Job,
-        rerun: &mut dyn FnMut(&ProofSet, &[Dropped]) -> Result<ProofSet, Diagnostic>,
+        rerun: &mut Rerun<'_>,
     ) -> Result<Proof, Diagnostic> {
         self.base_hyps(&start)?;
         let mut set = start;

@@ -527,9 +527,9 @@ impl ForcedPorts {
         for &(m, output, k) in list {
             if let Ok(p) = mods.binary_search(&m) {
                 if output {
-                    v[p].1.push(k)
+                    v[p].1.push(k);
                 } else {
-                    v[p].0.push(k)
+                    v[p].0.push(k);
                 }
             }
         }

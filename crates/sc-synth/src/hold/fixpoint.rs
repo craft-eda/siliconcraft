@@ -225,6 +225,7 @@ fn update(state: &mut [u8], i: usize, new: Val) -> bool {
 /// The candidates of module `m` as the start state: a candidate holds its reset value with the
 /// `CAND` flag, a gate is `Unset`, everything else is `X`. Counts the filtered registers in
 /// `out`. The step-0 cone is decided once, and only if a sync register needs it.
+#[allow(clippy::too_many_arguments, reason = "the tables of one start state")]
 fn start_state(
     ir: &BitIr,
     facts: &Facts,
@@ -309,6 +310,7 @@ impl ModState {
     /// The start state of module `m` with the index `idx`. `cone` gives the step-0 cone verdict
     /// (called once, only when a sync register needs it); `forced` (sorted) are registers held at `X`; `port` the start value of an input or
     /// instance output node. With `count`, the changes of each node are counted.
+    #[allow(clippy::too_many_arguments, reason = "the tables of one start state")]
     pub fn new(
         ir: &BitIr,
         facts: &Facts,

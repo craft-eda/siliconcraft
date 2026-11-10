@@ -143,6 +143,7 @@ impl Pass<BitSubject> for HoldConstants {
         "hold_constants"
     }
 
+    #[allow(clippy::too_many_lines, reason = "one pass in phases, each commented")]
     fn run(&mut self, subject: &mut BitSubject, env: &mut Env) -> Result<(), Diagnostic> {
         env.job.check()?;
         let ir = &subject.ir;
