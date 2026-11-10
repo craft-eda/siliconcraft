@@ -54,15 +54,27 @@
 //! restored at the end.
 //!
 //! **Parallel.** Plans and routes per window of a colour, the check per region, the polygons of
-//! an edit per run. The serial parts are the windows and their colours (in the windows), the
-//! index items of the edits (in the shapes the iteration changes), the queue of a window (inherently
-//! ordered: each net is routed among the results of the nets before it) and the copy of the best
-//! state (in the routes, when an iteration improves).
+//! an edit per run, the sorts (violations, markers, new routes of the best state) and the age of
+//! each violation. Every other step costs in proportion to its own work, never to the design:
+//! the regions to check again come from a bin index of the regions by the dirty rectangles, the
+//! markers are one sorted merge of the new violations into the history (the history is the set
+//! of markers, so the merge is the output), the index of the markers holds the `GCell`s with a
+//! marker only, the colouring bins only the blocks of a window, the nets a colour rips are
+//! flagged in one array of the nets that is allocated once, and the best state copies the nets
+//! whose metal changed since it was last taken. The parts of a net that the plan joins are found
+//! on a grid of the items of the net, not by comparing items pairwise.
+//! The serial parts are the edits of the engine (in the shapes the iteration changes), the
+//! take-out of the shapes of a ripped net from its list (a search per shape and one move of the
+//! entries behind the first), the per-violation tally of the report, the windows and the greedy
+//! colours (in the windows), the queue of a window (inherently ordered: each net is routed among
+//! the results of the nets before it) and the copy of the best state. A plan walks the metal of
+//! its net once per window that rips it, so that part grows with the size of a net and not the
+//! design. The first improvement also sorts the routes of the first pass once, in parallel.
 //! The result does not depend on the thread count: a window reads the engine as its colour began
 //! and the edits run in window order. Peak memory beyond the routes and the engine: the history,
-//! one copy of the routes for the best state, and threads times the largest window graph and
-//! window engine. The window engine keeps the dead shapes of its edits: up to `inner` times 2
-//! times the metal of the plans of the window.
+//! the routes of the best state (changed nets copied again), and threads times the largest
+//! window graph and window engine. The window engine keeps the dead shapes of its edits: up to
+//! `inner` times 2 times the metal of the plans of the window.
 
 #![allow(
     clippy::many_single_char_names,
@@ -472,19 +484,50 @@ fn groups_of(
     for (a, b) in joins {
         union(&mut parent, a, b);
     }
-    let mut order: Vec<u32> = (0..items.len() as u32).collect();
-    order.sort_unstable_by_key(|&i| (items[i as usize].0, items[i as usize].1.lo.x, i));
-    for (s, &i) in order.iter().enumerate() {
-        let (li, ri) = items[i as usize];
-        for &j in &order[s + 1..] {
-            let (lj, rj) = items[j as usize];
-            if lj != li || rj.lo.x > ri.hi.x {
-                break;
-            }
-            if touches(ri, rj) {
-                union(&mut parent, i, j);
+    // Items that touch share a point, so they share the cell of the point: a grid of about as
+    // many cells as items, each item listed in the cells of its extent (a line: one row of
+    // cells), and only the items of one cell are compared. A long wire is no longer compared with
+    // every item that lies in its range along x. The roots are the least item of a part, so the
+    // order of the unions does not matter.
+    let (mut x0, mut y0, mut x1, mut y1) = (i64::MAX, i64::MAX, i64::MIN, i64::MIN);
+    for (_, r) in &items {
+        x0 = x0.min(i64::from(r.lo.x));
+        y0 = y0.min(i64::from(r.lo.y));
+        x1 = x1.max(i64::from(r.hi.x));
+        y1 = y1.max(i64::from(r.hi.y));
+    }
+    let cells_per_axis = (items.len() as f64).sqrt().ceil().max(1.0) as i64;
+    let cell_len = ((x1 - x0).max(y1 - y0) / cells_per_axis + 1).max(1);
+    // (layer, cell column, cell row, low x, item)
+    let mut listed: Vec<(u8, i64, i64, i32, u32)> = Vec::with_capacity(items.len() * 2);
+    for (i, (l, r)) in items.iter().enumerate() {
+        for cy in (i64::from(r.lo.y) - y0) / cell_len..=(i64::from(r.hi.y) - y0) / cell_len {
+            for cx in (i64::from(r.lo.x) - x0) / cell_len..=(i64::from(r.hi.x) - x0) / cell_len {
+                listed.push((*l, cx, cy, r.lo.x, i as u32));
             }
         }
+    }
+    listed.sort_unstable();
+    let mut s = 0;
+    while s < listed.len() {
+        let key = (listed[s].0, listed[s].1, listed[s].2);
+        let e = s + listed[s..]
+            .iter()
+            .take_while(|x| (x.0, x.1, x.2) == key)
+            .count();
+        for a in s..e {
+            let (i, ri) = (listed[a].4, items[listed[a].4 as usize].1);
+            for b in &listed[a + 1..e] {
+                let rj = items[b.4 as usize].1;
+                if rj.lo.x > ri.hi.x {
+                    break;
+                }
+                if touches(ri, rj) {
+                    union(&mut parent, i, b.4);
+                }
+            }
+        }
+        s = e;
     }
     (t0..items.len())
         .map(|k| find(&mut parent, k as u32))
@@ -559,7 +602,8 @@ fn colour_windows(kit: &Kit<'_>, wins: &mut [RWin], g: i32) -> u32 {
     let (nx, ny) = (kit.xs.len() - 1, kit.ys.len() - 1);
     let block = 8usize;
     let (bx, by) = (nx.div_ceil(block), ny.div_ceil(block));
-    let mut bins: Vec<Vec<u32>> = vec![Vec::new(); bx * by];
+    // Only the blocks that meet a window take space.
+    let mut bins: BTreeMap<usize, Vec<u32>> = BTreeMap::new();
     let range = |r: Rect| {
         let x0 = usize::from(cell_of(kit.xs, r.lo.x - g)) / block;
         let x1 = (usize::from(cell_of(kit.xs, r.hi.x + g)) / block).min(bx - 1);
@@ -575,7 +619,7 @@ fn colour_windows(kit: &Kit<'_>, wins: &mut [RWin], g: i32) -> u32 {
         taken.clear();
         for y in y0..=y1 {
             for x in x0..=x1 {
-                for &o in &bins[y * bx + x] {
+                for &o in bins.get(&(y * bx + x)).map_or(&[][..], Vec::as_slice) {
                     let r = wins[o as usize].rect;
                     let dx = (r.lo.x - w.hi.x).max(w.lo.x - r.hi.x);
                     let dy = (r.lo.y - w.hi.y).max(w.lo.y - r.hi.y);
@@ -597,7 +641,7 @@ fn colour_windows(kit: &Kit<'_>, wins: &mut [RWin], g: i32) -> u32 {
         colours = colours.max(c + 1);
         for y in y0..=y1 {
             for x in x0..=x1 {
-                bins[y * bx + x].push(k as u32);
+                bins.entry(y * bx + x).or_default().push(k as u32);
             }
         }
     }
@@ -641,12 +685,12 @@ fn prices_at(o: &DetailedOptions, k: u32) -> Prices {
 /// A marker: library layer, rectangle and price in cost units.
 pub(super) type Marker = (u16, Rect, u64);
 
-/// The markers of `wins`' windows from the merged list, binned by `GCell`.
+/// The markers of `wins`' windows from the merged list, binned by `GCell`: only the `GCell`s
+/// that hold a marker take space.
 struct MarkerIndex {
     markers: Vec<Marker>,
-    /// Per `GCell` the start of its list in `ids`.
-    start: Vec<u32>,
-    ids: Vec<u32>,
+    /// (`GCell` number, marker), sorted.
+    cells: Vec<(u64, u32)>,
 }
 
 impl MarkerIndex {
@@ -660,34 +704,19 @@ impl MarkerIndex {
                 usize::from(cell_of(kit.ys, r.hi.y)).min(ny - 1),
             )
         };
-        let mut count = vec![0u32; nx * ny + 1];
-        for m in &markers {
-            let (x0, x1, y0, y1) = cells(m.1);
-            for y in y0..=y1 {
-                for x in x0..=x1 {
-                    count[y * nx + x + 1] += 1;
-                }
-            }
-        }
-        for i in 1..count.len() {
-            count[i] += count[i - 1];
-        }
-        let mut fill = count.clone();
-        let mut ids = vec![0u32; count[nx * ny] as usize];
+        let mut pairs: Vec<(u64, u32)> = Vec::new();
         for (k, m) in markers.iter().enumerate() {
             let (x0, x1, y0, y1) = cells(m.1);
             for y in y0..=y1 {
                 for x in x0..=x1 {
-                    let c = y * nx + x;
-                    ids[fill[c] as usize] = k as u32;
-                    fill[c] += 1;
+                    pairs.push(((y * nx + x) as u64, k as u32));
                 }
             }
         }
+        sc_kernel::sort_by_key(&mut pairs, |p| *p);
         MarkerIndex {
             markers,
-            start: count,
-            ids,
+            cells: pairs,
         }
     }
 
@@ -695,12 +724,13 @@ impl MarkerIndex {
     fn of(&self, nx: usize, lo: (u16, u16), hi: (u16, u16)) -> Vec<u32> {
         let mut out = Vec::new();
         for y in usize::from(lo.1)..=usize::from(hi.1) {
-            for x in usize::from(lo.0)..=usize::from(hi.0) {
-                let c = y * nx + x;
-                out.extend_from_slice(
-                    &self.ids[self.start[c] as usize..self.start[c + 1] as usize],
-                );
-            }
+            let (a, b) = (
+                (y * nx + usize::from(lo.0)) as u64,
+                (y * nx + usize::from(hi.0)) as u64,
+            );
+            let s = self.cells.partition_point(|p| p.0 < a);
+            let e = self.cells.partition_point(|p| p.0 <= b);
+            out.extend(self.cells[s..e].iter().map(|p| p.1));
         }
         out.sort_unstable();
         out.dedup();
@@ -1803,9 +1833,9 @@ impl Repair<'_> {
                 .ok()
                 .map(|i| ids[i].1)
         };
-        let count = |by_tile: &[Vec<Violation>], k: u32, wire_dbu: u64, n_vias: u64| {
+        let count = |viols: &[Violation], k: u32, wire_dbu: u64, n_vias: u64| {
             let mut per = [0u64; Rule::ALL.len()];
-            for v in &all_of(by_tile) {
+            for v in viols {
                 per[Rule::ALL.iter().position(|r| *r == v.rule).unwrap_or(0)] += 1;
             }
             RepairIter {
@@ -1822,51 +1852,58 @@ impl Repair<'_> {
                 ..RepairIter::default()
             }
         };
-        report.iterations.push(count(&by_tile, 0, wire_dbu, n_vias));
+        let mut cur: Vec<Violation> = all_of(&by_tile);
+        report.iterations.push(count(&cur, 0, wire_dbu, n_vias));
         let mut best = (report.iterations[0].violations, 0u32);
         // The routes of the best state; the first pass to begin with.
         let mut best_routes: Vec<RoutedNet> = routes;
-        let mut history: BTreeMap<(u16, Rect), u64> = BTreeMap::new();
-        let mut seen: BTreeMap<Violation, u32> = BTreeMap::new();
+        // The history of every place that had a violation, and the violations of the last
+        // iteration with the iterations they were seen in a row, both sorted.
+        let mut history: Vec<(MarkKey, u64)> = Vec::new();
+        let mut seen: Vec<(Violation, u32)> = Vec::new();
+        let tile_index = TileIndex::new(&tiles);
+        // Flags per net for the plans of a colour; all false between colours.
+        let mut claimed = vec![false; input.nets.len()];
+        // The nets whose metal changed since the best state was copied.
+        let mut changed: Vec<u32> = Vec::new();
+        let mut best_sorted = false;
         let g = gap(kit);
         let halo = kit.tech.max_halo();
         let nx = kit.xs.len() - 1;
         let mut totals: Vec<i128> = vec![i128::from(best.0)];
         report.stop = RepairStop::Iterations;
         for k in 1..=o.iterations {
-            let viols: Vec<Violation> = all_of(&by_tile);
+            let viols: Vec<Violation> = std::mem::take(&mut cur);
             if viols.is_empty() {
                 report.stop = RepairStop::Clean;
                 break;
             }
             // How long each violation has been there, and the levels.
-            let mut now: BTreeMap<Violation, u32> = BTreeMap::new();
-            let levels: Vec<u32> = viols
+            let counts: Vec<u32> = {
+                let seen = &seen;
+                let vs = &viols;
+                sc_kernel::map_range(viols.len(), |i| {
+                    seen.binary_search_by(|x| x.0.cmp(&vs[i]))
+                        .map_or(0, |p| seen[p].1)
+                        + 1
+                })
+            };
+            let levels: Vec<u32> = counts
+                .iter()
+                .map(|c| ((c - 1) / o.stuck.max(1)).min(MAX_LEVEL))
+                .collect();
+            seen = viols.iter().copied().zip(counts).collect();
+            // The markers: the violations by group, then their history.
+            let adds: Vec<(MarkKey, u64)> = viols
                 .iter()
                 .map(|v| {
-                    let c = seen.get(v).copied().unwrap_or(0) + 1;
-                    now.insert(*v, c);
-                    ((c - 1) / o.stuck.max(1)).min(MAX_LEVEL)
+                    let gi = group(v.rule);
+                    ((v.layer, v.rect), scheduled(o.marker[gi], o.growth[gi], k))
                 })
                 .collect();
-            seen = now;
-            // The markers: the violations by group, then their history.
-            let mut merged: BTreeMap<(u16, Rect), u64> = BTreeMap::new();
-            for v in &viols {
-                let gi = group(v.rule);
-                *merged.entry((v.layer, v.rect)).or_default() +=
-                    scheduled(o.marker[gi], o.growth[gi], k);
-                *history.entry((v.layer, v.rect)).or_default() += u64::from(o.history_step) * 16;
-            }
-            for (key, h) in &history {
-                *merged.entry(*key).or_default() += *h;
-            }
             let markers = MarkerIndex::new(
                 kit,
-                merged
-                    .into_iter()
-                    .map(|((l, r), p)| (l, r, (p as f64).min(PRICE_CAP) as u64))
-                    .collect(),
+                merge_markers(&mut history, adds, u64::from(o.history_step) * 16),
             );
             let mut wins = windows_of(kit, o, k, &viols, &levels);
             let colours = colour_windows(kit, &mut wins, g);
@@ -1879,11 +1916,11 @@ impl Repair<'_> {
             };
             job.charge(wins.len() as u64)?;
             let mut dirty: Vec<Rect> = Vec::new();
-            let mut claimed = vec![false; input.nets.len()];
-            for col in 0..colours {
-                let mine: Vec<u32> = (0..wins.len() as u32)
-                    .filter(|&w| wins[w as usize].colour == col)
-                    .collect();
+            let mut of_colour: Vec<Vec<u32>> = vec![Vec::new(); colours as usize];
+            for (w, win) in wins.iter().enumerate() {
+                of_colour[win.colour as usize].push(w as u32);
+            }
+            for mine in of_colour {
                 // The plans, in parallel.
                 let plans: Vec<Vec<RipPlan>> = {
                     let (e, st): (&Engine, &[NetGeom]) = (engine, &store);
@@ -1929,19 +1966,17 @@ impl Repair<'_> {
                 clock.serial("edit", || {
                     for (wi, ps) in mine.iter().zip(plans.iter_mut()) {
                         let rect = wins[*wi as usize].rect;
+                        changed.extend(ps.iter().map(|p| p.net));
                         let mut remove: Vec<u32> = Vec::new();
                         let mut add: Vec<Shape> = Vec::new();
                         for p in ps.iter_mut() {
                             let g = &store[p.net as usize];
                             p.remove_wires.sort_unstable();
                             p.remove_vias.sort_unstable();
-                            // In the shapes of the net: a pass over its metal, not one per shape,
-                            // which a net with many wires would pay many times.
-                            let has = |ids: &[u32], of: &mut dyn Iterator<Item = u32>| {
-                                of.filter(|s| ids.binary_search(s).is_ok()).count() == ids.len()
-                            };
-                            let live = has(&p.remove_wires, &mut g.wires.iter().map(|x| x.1))
-                                && has(&p.remove_vias, &mut g.vias.iter().map(|x| x.1));
+                            // The metal of a net is in the order of its shape ids: one search per
+                            // shape that goes, no pass over the net.
+                            let live =
+                                holds(&g.wires, &p.remove_wires) && holds(&g.vias, &p.remove_vias);
                             if !live {
                                 // An earlier window of the colour changed its metal: plan again.
                                 if let Some(q) = plan_of(kit, input, g, p.net, rect) {
@@ -1959,21 +1994,13 @@ impl Repair<'_> {
                             p.remove_wires.sort_unstable();
                             p.remove_vias.sort_unstable();
                             remove.extend_from_slice(&p.remove_wires);
-                            g.wires.retain(|x| {
-                                let gone = p.remove_wires.binary_search(&x.1).is_ok();
-                                if gone {
-                                    wire_dbu -= wire_len(&x.0);
-                                }
-                                !gone
+                            take_ids(&mut g.wires, &p.remove_wires, |w| {
+                                wire_dbu -= wire_len(&w.0);
                             });
-                            g.vias.retain(|x| {
-                                let gone = p.remove_vias.binary_search(&x.1).is_ok();
-                                if gone {
-                                    let n = input.vias[x.0.via as usize].pieces.len() as u32;
-                                    remove.extend(x.1..x.1 + n);
-                                    n_vias -= 1;
-                                }
-                                !gone
+                            take_ids(&mut g.vias, &p.remove_vias, |v| {
+                                n_vias -= 1;
+                                let n = input.vias[v.0.via as usize].pieces.len() as u32;
+                                remove.extend(v.1..v.1 + n);
                             });
                             for w in &p.keep {
                                 add.push(wire_shape(kit, w, id));
@@ -2071,6 +2098,7 @@ impl Repair<'_> {
                         }
                         let mut it = new_ids.into_iter();
                         for (net, wires, vias) in what {
+                            changed.push(net);
                             let g = &mut store[net as usize];
                             for w in wires {
                                 if let Some(s) = it.next() {
@@ -2112,12 +2140,7 @@ impl Repair<'_> {
             }
             // The regions whose shapes changed, checked again.
             let reach = halo + 2;
-            let again: Vec<u32> = (0..tiles.len() as u32)
-                .filter(|&t| {
-                    let tr = tiles[t as usize];
-                    dirty.iter().any(|d| touches(tr, grown(*d, reach)))
-                })
-                .collect();
+            let again: Vec<u32> = tile_index.touched(&tiles, &dirty, reach);
             let fresh = {
                 let e: &Engine = engine;
                 clock.map("check", &again, |_, &t| {
@@ -2128,7 +2151,8 @@ impl Repair<'_> {
             for (t, v) in again.into_iter().zip(fresh) {
                 by_tile[t as usize] = v;
             }
-            let mut it = count(&by_tile, k, wire_dbu, n_vias);
+            cur = all_of(&by_tile);
+            let mut it = count(&cur, k, wire_dbu, n_vias);
             it.windows = stat.windows;
             it.colours = stat.colours;
             it.escalated = stat.escalated;
@@ -2141,7 +2165,24 @@ impl Repair<'_> {
             totals.push(i128::from(total));
             if total < best.0 {
                 best = (total, k);
-                best_routes = clock.serial("best", || routes_of(&store));
+                clock.serial("best", || {
+                    if !best_sorted {
+                        // The routes of the first pass, in the form of `route_of`.
+                        sc_kernel::for_chunks_mut(&mut best_routes, 256, |_, chunk| {
+                            for r in chunk {
+                                r.wires.sort_unstable();
+                                r.vias.sort_unstable();
+                            }
+                        });
+                        best_sorted = true;
+                    }
+                    changed.sort_unstable();
+                    changed.dedup();
+                    for &n in &changed {
+                        best_routes[n as usize] = route_of(&store[n as usize]);
+                    }
+                    changed.clear();
+                });
             }
             if total == 0 {
                 report.stop = RepairStop::Clean;
@@ -2184,20 +2225,173 @@ fn all_of(by_tile: &[Vec<Violation>]) -> Vec<Violation> {
     v
 }
 
-/// The routes of the store, sorted.
-fn routes_of(store: &[NetGeom]) -> Vec<RoutedNet> {
-    store
+/// The route of one net of the store, sorted.
+fn route_of(g: &NetGeom) -> RoutedNet {
+    let mut r = RoutedNet {
+        wires: g.wires.iter().map(|x| x.0).collect(),
+        vias: g.vias.iter().map(|x| x.0).collect(),
+    };
+    r.wires.sort_unstable();
+    r.vias.sort_unstable();
+    r
+}
+
+/// Whether every id of `ids` (sorted) is the shape of an entry of `list` (in the order of the
+/// ids): one search per id.
+fn holds<T>(list: &[(T, u32)], ids: &[u32]) -> bool {
+    ids.iter()
+        .all(|id| list.binary_search_by_key(id, |x| x.1).is_ok())
+}
+
+/// Takes the entries of `list` (in the order of the ids) whose id is in `ids` out, in order,
+/// and calls `f` on each. The entries behind the first one that goes move once.
+fn take_ids<T>(list: &mut Vec<(T, u32)>, ids: &[u32], mut f: impl FnMut(&(T, u32))) {
+    let mut at: Vec<usize> = ids
         .iter()
-        .map(|g| {
-            let mut r = RoutedNet {
-                wires: g.wires.iter().map(|x| x.0).collect(),
-                vias: g.vias.iter().map(|x| x.0).collect(),
+        .filter_map(|id| list.binary_search_by_key(id, |x| x.1).ok())
+        .collect();
+    at.sort_unstable();
+    let Some(&first) = at.first() else { return };
+    let mut gone = at.iter().peekable();
+    let mut w = first;
+    for r in first..list.len() {
+        if gone.peek() == Some(&&r) {
+            gone.next();
+            f(&list[r]);
+        } else {
+            list.swap(w, r);
+            w += 1;
+        }
+    }
+    list.truncate(w);
+}
+
+/// The key of a place of markers: library layer and rectangle.
+type MarkKey = (u16, Rect);
+
+/// Adds the violations of an iteration (`adds`: place and price) to the `history` (sorted by
+/// place, `step` per violation) and returns the markers: every place of the history, at its
+/// history plus the prices of the violations there, in the order of the places. One sort of the
+/// new violations and one pass over the history, which every marker is made from.
+fn merge_markers(
+    history: &mut Vec<(MarkKey, u64)>,
+    mut adds: Vec<(MarkKey, u64)>,
+    step: u64,
+) -> Vec<Marker> {
+    sc_kernel::sort_by_key(&mut adds, |a| a.0);
+    let old = std::mem::take(history);
+    let mut markers: Vec<Marker> = Vec::with_capacity(old.len() + adds.len());
+    history.reserve(old.len() + adds.len());
+    let (mut i, mut j) = (0, 0);
+    while i < old.len() || j < adds.len() {
+        let key = match (old.get(i), adds.get(j)) {
+            (Some(a), Some(b)) => a.0.min(b.0),
+            (Some(a), None) => a.0,
+            (None, Some(b)) => b.0,
+            (None, None) => break,
+        };
+        let mut h = 0u64;
+        if i < old.len() && old[i].0 == key {
+            h = old[i].1;
+            i += 1;
+        }
+        let (mut price, mut n) = (0u64, 0u64);
+        while j < adds.len() && adds[j].0 == key {
+            price += adds[j].1;
+            n += 1;
+            j += 1;
+        }
+        h += step * n;
+        history.push((key, h));
+        markers.push((key.0, key.1, ((h + price) as f64).min(PRICE_CAP) as u64));
+    }
+    markers
+}
+
+/// The check regions (tiles) in bins, so the regions that meet a rectangle come from the bins it
+/// meets and not from a pass over every region.
+struct TileIndex {
+    x0: i64,
+    y0: i64,
+    bin_len: i64,
+    bins_per_axis: usize,
+    bins: Vec<Vec<u32>>,
+}
+
+impl TileIndex {
+    fn new(tiles: &[Rect]) -> TileIndex {
+        let (mut x0, mut y0, mut x1, mut y1) = (i64::MAX, i64::MAX, i64::MIN, i64::MIN);
+        for t in tiles {
+            x0 = x0.min(i64::from(t.lo.x));
+            y0 = y0.min(i64::from(t.lo.y));
+            x1 = x1.max(i64::from(t.hi.x));
+            y1 = y1.max(i64::from(t.hi.y));
+        }
+        if tiles.is_empty() {
+            return TileIndex {
+                x0: 0,
+                y0: 0,
+                bin_len: 1,
+                bins_per_axis: 1,
+                bins: vec![Vec::new()],
             };
-            r.wires.sort_unstable();
-            r.vias.sort_unstable();
-            r
-        })
-        .collect()
+        }
+        let bins_per_axis = (tiles.len() as f64).sqrt().ceil().max(1.0) as usize;
+        let bin_len = ((x1 - x0).max(y1 - y0) / bins_per_axis as i64 + 1).max(1);
+        let mut ix = TileIndex {
+            x0,
+            y0,
+            bin_len,
+            bins_per_axis,
+            bins: vec![Vec::new(); bins_per_axis * bins_per_axis],
+        };
+        for (k, t) in tiles.iter().enumerate() {
+            let (bx0, bx1, by0, by1) = ix.range(*t);
+            for by in by0..=by1 {
+                for bx in bx0..=bx1 {
+                    ix.bins[by * bins_per_axis + bx].push(k as u32);
+                }
+            }
+        }
+        ix
+    }
+
+    /// The bins a closed rectangle meets, clamped to the grid.
+    fn range(&self, r: Rect) -> (usize, usize, usize, usize) {
+        let b = |c: i64, o: i64| {
+            (c - o)
+                .div_euclid(self.bin_len)
+                .clamp(0, self.bins_per_axis as i64 - 1) as usize
+        };
+        (
+            b(i64::from(r.lo.x), self.x0),
+            b(i64::from(r.hi.x), self.x0),
+            b(i64::from(r.lo.y), self.y0),
+            b(i64::from(r.hi.y), self.y0),
+        )
+    }
+
+    /// The tiles that meet a rectangle of `dirty` grown by `reach`, once each, in order.
+    fn touched(&self, tiles: &[Rect], dirty: &[Rect], reach: i32) -> Vec<u32> {
+        let mut out: Vec<u32> = Vec::new();
+        for d in dirty {
+            let g = grown(*d, reach);
+            let (bx0, bx1, by0, by1) = self.range(g);
+            for by in by0..=by1 {
+                for bx in bx0..=bx1 {
+                    out.extend(
+                        self.bins[by * self.bins_per_axis + bx]
+                            .iter()
+                            .copied()
+                            .filter(|&t| touches(tiles[t as usize], g)),
+                    );
+                }
+            }
+        }
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
 }
 
 #[cfg(test)]
@@ -2209,7 +2403,13 @@ mod tests {
     use super::super::{
         DetailedInput, DetailedNet, DetailedOptions, RoutedVia, RoutedWire, Terminal,
     };
-    use super::{NetGeom, RipPlan, one_window_per_net, plan_of, windows_of};
+    use std::collections::BTreeMap;
+
+    use super::super::window::{grown, touches};
+    use super::{
+        MarkKey, Marker, NetGeom, PRICE_CAP, RipPlan, TileIndex, groups_of, holds, merge_markers,
+        one_window_per_net, plan_of, take_ids, windows_of,
+    };
     use crate::access::{AccessVia, Piece};
 
     fn at(x: i32, y: i32) -> Point {
@@ -2405,6 +2605,185 @@ mod tests {
         );
         assert_ne!(p.groups[0], p.groups[1]);
         assert_eq!(p.groups[1], p.groups[2]);
+    }
+
+    /// A deterministic stream of numbers below `n`.
+    fn lcg(state: &mut u64, n: u64) -> u64 {
+        *state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (*state >> 33) % n
+    }
+
+    #[test]
+    fn the_parts_of_a_net_equal_those_of_every_pair_compared() {
+        let i = input();
+        let mut st = 7u64;
+        for round in 0..40 {
+            // Wires of both directions on both layers, short and long, on a small lattice so many
+            // of them touch.
+            let n = 5 + lcg(&mut st, 60) as usize;
+            let mut g = NetGeom::default();
+            for k in 0..n {
+                let layer = lcg(&mut st, 2) as u8;
+                let (a, b, c) = (
+                    lcg(&mut st, 12) as i32 * 100,
+                    lcg(&mut st, 12) as i32 * 100,
+                    lcg(&mut st, 12) as i32 * 100,
+                );
+                let (p, q) = if layer == 0 {
+                    (at(a.min(b), c), at(a.max(b), c))
+                } else {
+                    (at(c, a.min(b)), at(c, a.max(b)))
+                };
+                g.wires.push((wire(layer, p, q), k as u32));
+            }
+            let terms: Vec<(u8, Point, Option<u32>)> = (0..=(round % 5))
+                .map(|_| {
+                    let l = lcg(&mut st, 2) as u8;
+                    (
+                        l,
+                        at(lcg(&mut st, 12) as i32 * 100, lcg(&mut st, 12) as i32 * 100),
+                        None,
+                    )
+                })
+                .collect();
+            let got = with_kit(|k| groups_of(k, &i, &g, &RipPlan::default(), &terms));
+            // Reference: every pair of the same items.
+            let mut items: Vec<(u8, Rect)> = g
+                .wires
+                .iter()
+                .map(|(w, _)| (w.layer, rect(w.a.x, w.a.y, w.b.x, w.b.y)))
+                .collect();
+            let t0 = items.len();
+            items.extend(
+                terms
+                    .iter()
+                    .map(|t| (t.0, rect(t.1.x, t.1.y, t.1.x, t.1.y))),
+            );
+            let mut part: Vec<usize> = (0..items.len()).collect();
+            loop {
+                let mut moved = false;
+                for a in 0..items.len() {
+                    for b in 0..items.len() {
+                        if items[a].0 == items[b].0
+                            && touches(items[a].1, items[b].1)
+                            && part[a] != part[b]
+                        {
+                            let m = part[a].min(part[b]);
+                            part[a] = m;
+                            part[b] = m;
+                            moved = true;
+                        }
+                    }
+                }
+                if !moved {
+                    break;
+                }
+            }
+            let want: Vec<u32> = (t0..items.len()).map(|k| part[k] as u32).collect();
+            assert_eq!(got, want, "round {round}");
+        }
+    }
+
+    #[test]
+    fn the_markers_of_the_merge_equal_the_maps_they_replace() {
+        let mut st = 3u64;
+        let mut history: Vec<(MarkKey, u64)> = Vec::new();
+        let mut reference: BTreeMap<MarkKey, u64> = BTreeMap::new();
+        for _ in 0..12 {
+            let adds: Vec<(MarkKey, u64)> = (0..lcg(&mut st, 40))
+                .map(|_| {
+                    let (x, y) = (lcg(&mut st, 6) as i32, lcg(&mut st, 6) as i32);
+                    (
+                        (lcg(&mut st, 3) as u16, rect(x, y, x + 1, y + 2)),
+                        lcg(&mut st, 1000),
+                    )
+                })
+                .collect();
+            let mut merged: BTreeMap<MarkKey, u64> = BTreeMap::new();
+            for (k, p) in &adds {
+                *merged.entry(*k).or_default() += p;
+                *reference.entry(*k).or_default() += 32;
+            }
+            for (k, h) in &reference {
+                *merged.entry(*k).or_default() += h;
+            }
+            let want: Vec<Marker> = merged
+                .into_iter()
+                .map(|((l, r), p)| (l, r, (p as f64).min(PRICE_CAP) as u64))
+                .collect();
+            assert_eq!(merge_markers(&mut history, adds, 32), want);
+            assert_eq!(
+                history,
+                reference.iter().map(|(k, h)| (*k, *h)).collect::<Vec<_>>()
+            );
+        }
+    }
+
+    #[test]
+    fn the_tiles_of_the_index_are_those_of_a_pass_over_every_tile() {
+        let mut st = 11u64;
+        let tiles: Vec<Rect> = (0..90)
+            .map(|k| {
+                let (x, y) = ((k % 10) * 1000 - 3000, (k / 10) * 700);
+                rect(x, y, x + 1000, y + 700)
+            })
+            .collect();
+        let ix = TileIndex::new(&tiles);
+        for _ in 0..200 {
+            let dirty: Vec<Rect> = (0..=lcg(&mut st, 4))
+                .map(|_| {
+                    let (x, y) = (
+                        lcg(&mut st, 14000) as i32 - 4000,
+                        lcg(&mut st, 8000) as i32 - 1000,
+                    );
+                    rect(
+                        x,
+                        y,
+                        x + lcg(&mut st, 2500) as i32,
+                        y + lcg(&mut st, 1500) as i32,
+                    )
+                })
+                .collect();
+            let want: Vec<u32> = (0..tiles.len() as u32)
+                .filter(|&t| {
+                    dirty
+                        .iter()
+                        .any(|d| touches(tiles[t as usize], grown(*d, 50)))
+                })
+                .collect();
+            assert_eq!(ix.touched(&tiles, &dirty, 50), want);
+        }
+    }
+
+    #[test]
+    fn taking_shapes_out_of_a_net_equals_a_retain() {
+        let mut st = 5u64;
+        for _ in 0..50 {
+            let n = lcg(&mut st, 30) as u32;
+            let list: Vec<(u32, u32)> = (0..n).map(|k| (k * 7, k * 3 + 2)).collect();
+            let ids: Vec<u32> = list
+                .iter()
+                .filter(|_| lcg(&mut st, 3) == 0)
+                .map(|x| x.1)
+                .collect();
+            assert!(holds(&list, &ids));
+            let mut a = list.clone();
+            let mut gone = Vec::new();
+            take_ids(&mut a, &ids, |x| gone.push(x.0));
+            let mut b = list.clone();
+            let mut gone_b = Vec::new();
+            b.retain(|x| {
+                let g = ids.binary_search(&x.1).is_ok();
+                if g {
+                    gone_b.push(x.0);
+                }
+                !g
+            });
+            assert_eq!((a, gone), (b, gone_b));
+        }
+        assert!(!holds(&[(0u32, 4u32)], &[5]));
     }
 
     #[test]
