@@ -8,13 +8,13 @@ use std::sync::Arc;
 
 use sc_api::command::{Command, CommandKind, CommandMeta, Example, Registry as _, Stability};
 use sc_api::diag::Diagnostic;
+use sc_api::knob::Knobs as _;
 use sc_bit::{BIT, BitIr};
 use sc_kernel::Ctx;
 use sc_synth::codes::SYN0602;
-use sc_api::knob::Knobs as _;
 use sc_synth::{
-    BitRefinement, BitSubject, EquivPortKnobs, HoldConstants, HoldInputs, RemoveUnread,
-    SynthKnobs, TOPS, Tops, applied_in, run_pass, tops_in,
+    BitRefinement, BitSubject, EquivPortKnobs, HoldConstants, HoldInputs, RemoveUnread, SynthKnobs,
+    TOPS, Tops, applied_in, run_pass, tops_in,
 };
 use sc_word::{WORD, WordIr};
 use schemars::JsonSchema;

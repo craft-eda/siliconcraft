@@ -114,8 +114,16 @@ impl Pass<BitSubject> for HoldConstants {
                     c.other,
                     "whose reset is not a listed reset port at its active level",
                 ),
-                (SYN0909, c.synchroniser, "whose reset comes from a synchroniser flop"),
-                (SYN0910, c.kept, "whose reset enters through a kept boundary"),
+                (
+                    SYN0909,
+                    c.synchroniser,
+                    "whose reset comes from a synchroniser flop",
+                ),
+                (
+                    SYN0910,
+                    c.kept,
+                    "whose reset enters through a kept boundary",
+                ),
             ] {
                 if n > 0 {
                     self.notes.push(
@@ -190,12 +198,7 @@ pub fn reset_kind(
 ) -> ResetKind {
     let live = |l: Option<Lit>| l.filter(|l| l.node().raw() != 0);
     let (a, s) = (live(async_ctrl), live(sync_ctrl));
-    let listed = |l: Lit| {
-        facts
-            .of_lit(ir, m, l)
-            .reset
-            .is_some_and(|r| !r.inverted)
-    };
+    let listed = |l: Lit| facts.of_lit(ir, m, l).reset.is_some_and(|r| !r.inverted);
     if a.is_some_and(listed) || s.is_some_and(listed) {
         return ResetKind::Listed;
     }

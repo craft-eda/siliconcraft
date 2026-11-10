@@ -383,10 +383,7 @@ mod tests {
     #[test]
     fn the_work_knobs_count_work_and_have_a_range() {
         for name in ["equiv.induct_work", "equiv.bmc_work"] {
-            let def = all_defs()
-                .into_iter()
-                .find(|d| d.name == name)
-                .unwrap();
+            let def = all_defs().into_iter().find(|d| d.name == name).unwrap();
             assert!(def.check(&KnobValue::Int(0)).is_err(), "{name}");
             assert!(def.check(&KnobValue::Int(-5)).is_err(), "{name}");
             assert!(

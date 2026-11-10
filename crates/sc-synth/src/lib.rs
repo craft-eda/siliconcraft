@@ -42,7 +42,8 @@ pub use controls::{
 };
 pub use hold::{Facts, HoldConstants, HoldInputs};
 pub use knobs::{
-    DatapathKnobs, EquivPortKnobs, HierKnobs, LogicOptKnobs, MapKnobs, ProviderKnobs, SynthKnobs, WireTrialKnobs,
+    DatapathKnobs, EquivPortKnobs, HierKnobs, LogicOptKnobs, MapKnobs, ProviderKnobs, SynthKnobs,
+    WireTrialKnobs,
 };
 pub use logic_opt::{
     AbcExchange, JobStatus, LogicOptOpts, OptReport, PlanStats, ResultCache, ReuseStats,

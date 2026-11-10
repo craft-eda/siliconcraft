@@ -25,10 +25,7 @@ fn env() -> Env {
 }
 
 fn inputs(resets: &[(&str, bool)], clock: Option<&str>) -> HoldInputs {
-    let mut resets: Vec<(String, bool)> = resets
-        .iter()
-        .map(|&(n, h)| (n.to_owned(), h))
-        .collect();
+    let mut resets: Vec<(String, bool)> = resets.iter().map(|&(n, h)| (n.to_owned(), h)).collect();
     resets.sort();
     HoldInputs {
         resets,
@@ -227,7 +224,12 @@ fn a_top_that_is_also_instantiated_is_not_a_root() {
     let irst = ir.add_input(inner, "rst_n", 0).unwrap();
     let iclk = ir.add_input(inner, "clk", 0).unwrap();
     let (_, q) = ir
-        .dff(inner, dff(iclk, Lit::TRUE, Some(irst.not()), None), "q", None)
+        .dff(
+            inner,
+            dff(iclk, Lit::TRUE, Some(irst.not()), None),
+            "q",
+            None,
+        )
         .unwrap();
     ir.add_output(inner, "o", 0, q).unwrap();
     let outer = ir.add_module("outer");
@@ -265,7 +267,10 @@ fn the_tables_are_checked_against_the_top() {
         ir.clone(),
         vec![],
         vec![],
-        inputs(&[("rst_n", false), ("arst", true), ("zrst", true)], Some("clock")),
+        inputs(
+            &[("rst_n", false), ("arst", true), ("zrst", true)],
+            Some("clock"),
+        ),
     );
     let notes = pass.notes();
     assert_eq!(codes(&notes), ["SYN0911", "SYN0911", "SYN0916"]);
@@ -301,9 +306,7 @@ fn a_reset_from_a_synchroniser_is_counted_apart() {
     let (_, q) = ir
         .dff(t, dff(clk, x, Some(s2.not()), None), "q", None)
         .unwrap();
-    let (_, u) = ir
-        .dff(t, dff(clk, x, Some(x), None), "u", None)
-        .unwrap();
+    let (_, u) = ir.dff(t, dff(clk, x, Some(x), None), "u", None).unwrap();
     let g = ir.xor(t, q, u, None).unwrap();
     ir.add_output(t, "o", 0, g).unwrap();
     let (_, pass) = run(ir, vec![], vec![], inputs(&[("rst_n", false)], Some("clk")));
@@ -354,7 +357,9 @@ fn the_pass_changes_nothing_and_the_notes_do_not_depend_on_the_threads() {
     let (t, clk, rst, _) = top(&mut ir);
     let mut acc = Lit::FALSE;
     for k in 0..24u32 {
-        let (c, _, _) = child(&mut ir, &format!("c{k}"), |r| if k % 3 == 0 { r.not() } else { r });
+        let (c, _, _) = child(&mut ir, &format!("c{k}"), |r| {
+            if k % 3 == 0 { r.not() } else { r }
+        });
         let o = instance(&mut ir, t, c, &format!("u{k}"), rst.not(), clk);
         acc = ir.xor(t, acc, o, None).unwrap();
     }
