@@ -9,6 +9,7 @@ use sc_bit::{BModuleId, BitIr, MAX_NODES, NodeId};
 use sc_db::{LibSet, Txn};
 use sc_kernel::try_map;
 
+pub mod budget;
 pub mod copies;
 pub mod cover;
 pub mod cuts;
