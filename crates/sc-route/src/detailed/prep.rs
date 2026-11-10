@@ -40,7 +40,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use sc_api::diag::Diagnostic;
 use sc_core::geom::{Point, Rect};
-use sc_drc::Engine;
+use sc_drc::Store;
 use sc_kernel::try_map;
 
 use super::graph::Kit;
@@ -193,7 +193,7 @@ pub(super) fn guide_of(kit: &Kit<'_>, net: &DetailedNet) -> NetGuide {
 pub(super) fn cost_grid(
     kit: &Kit<'_>,
     guides: &[NetGuide],
-    engine: &Engine,
+    store: &Store,
 ) -> Result<Vec<u32>, Diagnostic> {
     let (nx, ny) = (kit.xs.len() - 1, kit.ys.len() - 1);
     let cost: Vec<AtomicU32> = (0..nx * ny).map(|_| AtomicU32::new(0)).collect();
@@ -215,18 +215,7 @@ pub(super) fn cost_grid(
         }
         Ok(())
     })?;
-    let polys: Vec<(usize, usize)> = (0..engine.polys.len())
-        .step_by(1 << 14)
-        .map(|s| (s, (s + (1 << 14)).min(engine.polys.len())))
-        .collect();
-    try_map(&polys, |_, &(s, e)| {
-        for p in &engine.polys[s..e] {
-            if p.alive {
-                add(cell_of(kit.xs, p.anchor.x), cell_of(kit.ys, p.anchor.y), 1);
-            }
-        }
-        Ok(())
-    })?;
+    store.visit_anchors(|p| add(cell_of(kit.xs, p.x), cell_of(kit.ys, p.y), 1))?;
     Ok(cost.into_iter().map(AtomicU32::into_inner).collect())
 }
 

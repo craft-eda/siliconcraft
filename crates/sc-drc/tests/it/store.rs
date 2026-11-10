@@ -225,3 +225,71 @@ fn a_halo_shorter_than_the_reach_is_made_up_by_the_extension() {
     assert!(extended > 0, "no window was extended");
     same(&got, &want, "halo 0");
 }
+
+/// `layout` and rings: four wires of one net that close a hole, and a stub inside some.
+fn with_rings(n: u32) -> Vec<Shape> {
+    let mut shapes = layout(n);
+    for k in 0..30 {
+        let (x, y) = (500 + k * 300, 400 + (k % 7) * 1000);
+        let net = 50 + k as u32;
+        shapes.push(wire(0, net, x, y, x + 1000, y + 100));
+        shapes.push(wire(0, net, x, y + 700, x + 1000, y + 800));
+        shapes.push(wire(0, net, x, y, x + 100, y + 800));
+        shapes.push(wire(0, net, x + 900, y, x + 1000, y + 800));
+        if k % 2 == 0 {
+            shapes.push(wire(0, net, x + 400, y + 100, x + 500, y + 300));
+        }
+    }
+    shapes
+}
+
+#[test]
+fn the_anchor_of_a_polygon_is_the_least_lower_left_corner_of_its_shapes() {
+    let shapes = with_rings(4000);
+    let (e, _) = Engine::build(rules(), shapes.clone(), Scope::Routed).unwrap();
+    let mut want: Vec<(i32, i32)> = e
+        .polys
+        .iter()
+        .filter(|p| p.alive)
+        .map(|p| (p.anchor.x, p.anchor.y))
+        .collect();
+    let s = Store::build(rules(), shapes, Scope::Routed).unwrap();
+    let got = std::sync::Mutex::new(Vec::new());
+    s.visit_anchors(|p| got.lock().unwrap().push((p.x, p.y)))
+        .unwrap();
+    let mut got = got.into_inner().unwrap();
+    got.sort_unstable();
+    want.sort_unstable();
+    assert_eq!(got.len() as u64, s.polygons());
+    assert_eq!(got, want);
+}
+
+/// What `mark_engine` reads of an engine: the pieces meeting `q` per layer with their owners.
+fn pieces(e: &Engine, q: Rect) -> Vec<(u16, Owner, Rect, bool)> {
+    let mut v = Vec::new();
+    for l in 0..e.tech.layers.len() {
+        for (p, _, piece) in e.maxrects(l as u16, q) {
+            v.push((l as u16, e.polys[p as usize].owner, piece.rect, piece.fixed));
+        }
+    }
+    v.sort_unstable();
+    v
+}
+
+#[test]
+fn a_local_engine_gives_the_pieces_of_the_engine_of_every_shape() {
+    let shapes = with_rings(4000);
+    let (whole, _) = Engine::build(rules(), shapes.clone(), Scope::Routed).unwrap();
+    let s = Store::build(rules(), shapes, Scope::Routed).unwrap();
+    let mut seen = 0;
+    for k in 0..60 {
+        let (x, y) = (k * 170 % 11000, k * 410 % 11000);
+        let q = rect(x, y, x + 600 + k * 40, y + 500 + k * 30);
+        let want = pieces(&whole, q);
+        seen += want.len();
+        let local = s.local_engine(q).unwrap();
+        assert_eq!(pieces(&local, q), want, "{q:?}");
+        assert!(local.escaped().is_empty(), "{q:?}");
+    }
+    assert!(seen > 200, "{seen}");
+}

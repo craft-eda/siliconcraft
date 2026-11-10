@@ -30,7 +30,7 @@ pub(crate) mod window;
 
 use sc_api::diag::Diagnostic;
 use sc_core::geom::{Point, Rect};
-use sc_drc::Engine;
+use sc_drc::Store;
 use sc_drc::Tech;
 use sc_drc::rules::Side;
 use sc_kernel::{Job, sort_by_key};
@@ -391,19 +391,19 @@ pub struct PlannedWindow {
 /// As [`route`], before any routing.
 pub fn window_plan(
     input: &DetailedInput,
-    engine: &Engine,
+    store: &Store,
     options: &DetailedOptions,
 ) -> Result<Vec<PlannedWindow>, Diagnostic> {
-    let pairs = choose_vias(input, &engine.tech)?;
+    let pairs = choose_vias(input, store.tech())?;
     let kit = kit_of(
         input,
         pairs,
-        &engine.tech,
+        store.tech(),
         options.line_ends,
         options.gap_hops,
     )?;
     let guides: Vec<NetGuide> = input.nets.iter().map(|n| prep::guide_of(&kit, n)).collect();
-    let cost = prep::cost_grid(&kit, &guides, engine)?;
+    let cost = prep::cost_grid(&kit, &guides, store)?;
     let (mut windows, of) = prep::split_windows(
         &kit,
         &cost,
@@ -420,9 +420,10 @@ pub fn window_plan(
         .collect())
 }
 
-/// Routes `input` around the shapes of `engine` (fixed shapes and the access vias), then repairs
-/// the violations for at most `options.iterations` iterations. With a repair, `engine` holds the
-/// routed shapes too afterwards.
+/// Routes `input` around the shapes of `store` (fixed shapes and the access vias), then repairs
+/// the violations for at most `options.iterations` iterations. Each window reads a local engine
+/// of the polygons around it; only the repair builds one engine of every shape, after the first
+/// pass, from the shapes of the store and the routes.
 ///
 /// # Errors
 /// `KRN0003` when `job` is cancelled, `RTE0020` or `RTE0021` for a library without what the search
@@ -430,13 +431,13 @@ pub fn window_plan(
 #[allow(clippy::too_many_lines, reason = "the phases of a pass in order")]
 pub fn route(
     input: &DetailedInput,
-    engine: &mut Engine,
+    store: Store,
     options: &DetailedOptions,
     job: &Job,
 ) -> Result<DetailedResult, Diagnostic> {
     // The search memories of the windows are freed when the step ends, however it ends.
     let _release = window::release_at_end();
-    let tech_arc = engine.tech.clone();
+    let tech_arc = store.tech().clone();
     let tech: &Tech = &tech_arc;
     let mut clock = crate::access::Clock {
         on: options.timed,
@@ -455,7 +456,7 @@ pub fn route(
             .collect())
     })?;
     let guides: Vec<NetGuide> = guides.into_iter().flatten().collect();
-    let cost = prep::cost_grid(&kit, &guides, engine)?;
+    let cost = prep::cost_grid(&kit, &guides, &store)?;
     let (mut windows, of) = clock.serial("windows", || {
         prep::split_windows(
             &kit,
@@ -562,10 +563,14 @@ pub fn route(
                 .map(|&o| &results[o as usize])
                 .collect();
             let cx = Context {
-                engine: &*engine,
+                store: &store,
                 earlier,
                 crossings: &crossings,
             };
+            // The shapes around the window, whole polygons, in an engine of their own: the
+            // marks equal those of one engine of every shape. Memory: the polygons that meet
+            // the window and its halo, held while the window is routed.
+            let local = store.local_engine(window::grown(w.rect, tech.max_halo()))?;
             Ok(route_window(
                 &kit,
                 input,
@@ -573,6 +578,7 @@ pub fn route(
                 &w,
                 &flat[s as usize..e as usize],
                 &cx,
+                &local,
             ))
         })?;
         for (&k, o) in mine.iter().zip(outs) {
@@ -617,7 +623,9 @@ pub fn route(
             guides: &guides,
             options,
         };
-        let (kept, rep) = r.run(engine, routes, job, &mut clock)?;
+        // The repair checks on one engine of the fixed shapes and the routes.
+        let fixed = store.into_shapes();
+        let (kept, rep) = r.run(&tech_arc, fixed, routes, job, &mut clock)?;
         routes = kept;
         report = rep;
     }

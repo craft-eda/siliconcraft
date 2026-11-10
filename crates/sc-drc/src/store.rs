@@ -63,7 +63,7 @@ const TILE_SHAPES: u64 = 1 << 17;
 const MIN_PARTS: u64 = 64;
 
 /// The shapes of a layout with their polygons and a bin index.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Store {
     tech: Arc<Tech>,
     scope: Scope,
@@ -272,6 +272,101 @@ impl Store {
     #[must_use]
     pub fn polygon_of(&self) -> &[u32] {
         &self.poly
+    }
+
+    /// The technology.
+    #[must_use]
+    pub fn tech(&self) -> &Arc<Tech> {
+        &self.tech
+    }
+
+    /// The scope.
+    #[must_use]
+    pub fn scope(&self) -> Scope {
+        self.scope
+    }
+
+    /// The shapes, dropping the polygons and the bin index.
+    #[must_use]
+    pub fn into_shapes(self) -> Vec<Shape> {
+        self.shapes
+    }
+
+    /// Calls `f` once per polygon with its anchor, in parallel. The anchor is the least
+    /// lower left corner (by x, then y) of the shapes of the polygon, which equals
+    /// [`Engine`]'s anchor of the polygon (a test holds them to it), so a count of polygons per
+    /// cell needs no polygon geometry. Per polygon: a search of its members, `O(log m)`.
+    ///
+    /// # Errors
+    /// The first error of a task (none today).
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "shape counts are below 2^32"
+    )]
+    pub fn visit_anchors(&self, f: impl Fn(Point) + Sync) -> Result<(), Diagnostic> {
+        let n = self.shapes.len();
+        let ranges: Vec<(usize, usize)> = (0..n)
+            .step_by(GRAIN)
+            .map(|a| (a, (a + GRAIN).min(n)))
+            .collect();
+        try_map(&ranges, |_, &(a, b)| {
+            for i in a..b {
+                if self.poly[i] != i as u32 {
+                    continue;
+                }
+                let mut lo = self.shapes[i].rect.lo;
+                let from = self.members.partition_point(|&m| m < (i as u64) << 32);
+                for &m in self.members[from..]
+                    .iter()
+                    .take_while(|&&m| (m >> 32) as usize == i)
+                {
+                    let q = self.shapes[(m & 0xffff_ffff) as usize].rect.lo;
+                    if (q.x, q.y) < (lo.x, lo.y) {
+                        lo = q;
+                    }
+                }
+                f(lo);
+            }
+            Ok(())
+        })?;
+        Ok(())
+    }
+
+    /// The shapes that meet `q` (touching counts), by layer, then shape number.
+    #[must_use]
+    pub fn shapes_in(&self, q: Rect) -> Vec<Shape> {
+        let mut v = Vec::new();
+        for l in 0..self.bins.layers() {
+            let Ok(l) = u16::try_from(l) else { break };
+            v.extend(
+                self.bins
+                    .candidates(l, q)
+                    .into_iter()
+                    .map(|i| self.shapes[i as usize])
+                    .filter(|s| meets(s.rect, q)),
+            );
+        }
+        v
+    }
+
+    /// A local engine of the polygons that have a shape meeting `q`, whole, covering `q`: what
+    /// a query inside `q` reads (the maximal rectangles that meet `q`, their owners and kinds)
+    /// equals what the engine of every shape gives, because a maximal rectangle comes from
+    /// its whole polygon. A query beyond `q` is noted ([`Engine::escaped`]) and may miss
+    /// polygons. The warnings of too large polygons are not returned: a check of the store
+    /// raises them.
+    ///
+    /// # Errors
+    /// The first error of the build (none today).
+    pub fn local_engine(&self, q: Rect) -> Result<Engine, Diagnostic> {
+        let local: Vec<Shape> = self
+            .gather(&[q])
+            .into_iter()
+            .map(|i| self.shapes[i as usize])
+            .collect();
+        let (mut e, _) = Engine::build_in(Arc::clone(&self.tech), local, self.scope, Some(q))?;
+        e.set_cover(vec![q]);
+        Ok(e)
     }
 
     /// The number of polygons.

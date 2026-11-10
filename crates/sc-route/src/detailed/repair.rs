@@ -75,12 +75,13 @@
 )]
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use sc_api::diag::Diagnostic;
 use sc_core::geom::{Point, Rect};
 use sc_db::library::LayerKind;
 use sc_drc::partition::{Partition, windows as check_tiles};
-use sc_drc::{Class, Engine, Owner, Rule, Shape, Violation};
+use sc_drc::{Class, Engine, Owner, Rule, Shape, Tech, Violation};
 use sc_kernel::Job;
 
 use super::graph::{Kit, LayerUse, Marks, WindowGraph};
@@ -1609,11 +1610,7 @@ pub(super) fn first_pass_queue(
     // The shapes around the window: the fixed shapes and the metal of the earlier windows.
     let q = grown(w.rect, gap(kit) + kit.tech.max_halo());
     let mut context: Vec<Shape> = Vec::new();
-    for l in 0..cx.engine.tech.layers.len() {
-        for id in cx.engine.shapes_in(l as u16, q) {
-            context.push(cx.engine.shapes[id as usize]);
-        }
-    }
+    context.extend(cx.store.shapes_in(q));
     for e in &cx.earlier {
         let (mut wf, mut vf) = (0usize, 0usize);
         for (k, &net) in e.nets.iter().enumerate() {
@@ -1645,7 +1642,7 @@ pub(super) fn first_pass_queue(
         search,
         &members,
         &live,
-        (cx.engine.tech.clone(), cx.engine.scope, context),
+        (cx.store.tech().clone(), cx.store.scope(), context),
         base,
         &[],
         1,
@@ -1745,7 +1742,8 @@ impl Repair<'_> {
     /// `KRN0003` when `job` is cancelled; the errors of the engine build.
     pub(super) fn run(
         &self,
-        fixed: &mut Engine,
+        tech: &Arc<Tech>,
+        fixed: Vec<Shape>,
         routes: Vec<RoutedNet>,
         job: &Job,
         clock: &mut Clock,
@@ -1753,13 +1751,7 @@ impl Repair<'_> {
         let (kit, input, o) = (self.kit, self.input, self.options);
         let mut report = RepairReport::default();
         // The engine of the fixed shapes and the routes.
-        let mut shapes: Vec<Shape> = fixed
-            .shapes
-            .iter()
-            .zip(&fixed.shape_alive)
-            .filter(|(_, a)| **a)
-            .map(|(s, _)| *s)
-            .collect();
+        let mut shapes: Vec<Shape> = fixed;
         let mut store: Vec<NetGeom> = Vec::with_capacity(routes.len());
         let (mut wire_dbu, mut n_vias) = (0u64, 0u64);
         for (k, r) in routes.iter().enumerate() {
@@ -1778,12 +1770,11 @@ impl Repair<'_> {
             store.push(g);
         }
         job.charge(shapes.len() as u64)?;
-        let tech = fixed.tech.clone();
-        let (engine, _) = clock.serial("repair_build", || {
+        let tech = Arc::clone(tech);
+        let (mut built, _) = clock.serial("repair_build", || {
             Engine::build(tech, shapes, sc_drc::Scope::Routed)
         })?;
-        *fixed = engine;
-        let engine = fixed;
+        let engine = &mut built;
         let tiles = check_tiles(engine, Partition::Adaptive)?;
         let mut by_tile: Vec<Vec<Violation>> = {
             let e: &Engine = engine;

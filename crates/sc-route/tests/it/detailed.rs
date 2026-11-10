@@ -10,7 +10,7 @@
 use sc_core::geom::{Point, Rect};
 use sc_db::library::{Direction, Enclosure, Layer, LayerKind, LayerRules};
 use sc_drc::shape::rect;
-use sc_drc::{Class, Engine, Owner, Partition, Rule, Scope, Shape, Tech};
+use sc_drc::{Class, Engine, Owner, Partition, Rule, Scope, Shape, Store, Tech};
 use sc_kernel::Job;
 use sc_route::access::{AccessVia, Piece};
 use sc_route::detailed::repair::RepairStop;
@@ -129,12 +129,12 @@ fn net(id: u32, terminals: Vec<Terminal>) -> DetailedNet {
     }
 }
 
-fn engine(t: Tech, fixed: Vec<Shape>) -> Engine {
-    Engine::build(t, fixed, Scope::Routed).unwrap().0
+fn engine(t: Tech, fixed: Vec<Shape>) -> Store {
+    Store::build(t, fixed, Scope::Routed).unwrap()
 }
 
-fn pass(i: &DetailedInput, e: &Engine, o: &DetailedOptions) -> DetailedResult {
-    route(i, &mut e.clone(), o, &Job::default()).unwrap()
+fn pass(i: &DetailedInput, e: &Store, o: &DetailedOptions) -> DetailedResult {
+    route(i, e.clone(), o, &Job::default()).unwrap()
 }
 
 /// The shapes of a result.
@@ -576,7 +576,7 @@ fn a_pair_of_layers_without_a_via_is_an_error_that_names_them() {
     let mut i = input(1, vec![net(7, vec![term(100, 500, 0), term(900, 1500, 1)])]);
     i.vias.retain(|v| v.name != "v23");
     let e = engine(tech(|_| {}), Vec::new());
-    let err = route(&i, &mut e.clone(), &options(), &Job::default()).unwrap_err();
+    let err = route(&i, e.clone(), &options(), &Job::default()).unwrap_err();
     assert_eq!(err.code().as_str(), "RTE0020");
     assert!(err.message.contains("layers 2 and 4"), "{}", err.message);
 }
@@ -586,7 +586,7 @@ fn neighbouring_layers_in_one_direction_are_an_error_that_names_them() {
     let mut i = input(1, Vec::new());
     i.layers[1].horizontal = true;
     let e = engine(tech(|_| {}), Vec::new());
-    let err = route(&i, &mut e.clone(), &options(), &Job::default()).unwrap_err();
+    let err = route(&i, e.clone(), &options(), &Job::default()).unwrap_err();
     assert_eq!(err.code().as_str(), "RTE0021");
     assert!(err.message.contains("layers 0 and 2"), "{}", err.message);
 }

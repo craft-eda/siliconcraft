@@ -18,7 +18,7 @@ use sc_api::knob::Knobs as _;
 use sc_core::id::{InstId, LayerId, NetId};
 use sc_db::library::PinUse;
 use sc_db::{Design, LibSet, RouteKind, RouteShape, RouteStatus, Seg, TrackDir, Via, ViaRef};
-use sc_drc::{Class, Engine, Owner, Rule, Scope, Shape, Tech, Violation};
+use sc_drc::{Class, Owner, Rule, Scope, Shape, Store, Tech, Violation};
 use sc_io::IO0002;
 use sc_kernel::Ctx;
 use sc_route::access::{AccessOptions, AccessResult, NO_VIA, Selection, analyse};
@@ -548,10 +548,9 @@ params = { }
         }
         access_shapes(&input, &mut shapes);
         ctx.env.job.charge(shapes.len() as u64)?;
-        let (mut engine, warns) = Engine::build(tech, shapes, Scope::Routed)?;
-        for w in warns {
-            ctx.env.emit(w);
-        }
+        // The warnings of polygons too large to build (DRC0102) come out of the check of the
+        // result below, which builds the polygons of the fixed shapes and the routes.
+        let store = Store::build(tech, shapes, Scope::Routed)?;
         let clamp = |v: i64| u32::try_from(v).unwrap_or(u32::MAX);
         let o = DetailedOptions {
             window_cost: clamp(knobs.window_cost),
@@ -589,8 +588,7 @@ params = { }
             history_step: clamp(knobs.history_step),
             timed: p.times_out.is_some(),
         };
-        let r = route(&input, &mut engine, &o, &ctx.env.job)?;
-        drop(engine);
+        let r = route(&input, store, &o, &ctx.env.job)?;
         let s = r.stats;
         if !r.opens.is_empty() || missing > 0 {
             let first: Vec<String> = r
