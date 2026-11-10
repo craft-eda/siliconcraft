@@ -1,11 +1,12 @@
 [workspace]
 resolver = "3"
-members = ["xtask", "xtask-stack", "crates/*"]
+members = ["xtask", "xtask-cloud", "xtask-stack", "crates/*"]
 exclude = ["third-party/rayon-core"]
 # The native workstation (sc-ui, sc-render, sc-craft-adapter: egui, eframe, wgpu) builds only
 # with `-p` or `--workspace`. A new crate needs an entry here.
 default-members = [
   "xtask",
+  "xtask-cloud",
   "xtask-stack",
   "crates/sc-aiger",
   "crates/sc-alloc-probe",

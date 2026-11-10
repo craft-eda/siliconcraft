@@ -50,7 +50,11 @@ pub fn check(root: &Path) -> Result<()> {
 /// built, so its tests would silently not run.
 pub fn test_targets(root: &Path) -> Result<()> {
     let mut missing = Vec::new();
-    let mut dirs = vec![root.join("xtask"), root.join("xtask-stack")];
+    let mut dirs = vec![
+        root.join("xtask"),
+        root.join("xtask-cloud"),
+        root.join("xtask-stack"),
+    ];
     if let Ok(rd) = std::fs::read_dir(root.join("crates")) {
         dirs.extend(rd.filter_map(Result::ok).map(|e| e.path()));
     }
@@ -121,7 +125,15 @@ const COMPILED_MANIFEST_DIR: &str = concat!("env!(\"CARGO_", "MANIFEST_DIR\")");
 /// (`std::env::var`), which cargo and nextest set for the test process. There is no exception.
 pub fn manifest_dir(root: &Path) -> Result<()> {
     let mut hits = Vec::new();
-    for top in ["crates", "xtask", "xtask-stack", "workers", "fuzz", "bench"] {
+    for top in [
+        "crates",
+        "xtask",
+        "xtask-cloud",
+        "xtask-stack",
+        "workers",
+        "fuzz",
+        "bench",
+    ] {
         rust_files(&root.join(top), &mut hits)?;
     }
     hits.sort();

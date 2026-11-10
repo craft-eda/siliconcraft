@@ -32,7 +32,7 @@ const FULL_FILES: [&str; 8] = [
     "rustfmt.toml",
 ];
 const FULL_PREFIXES: [&str; 2] = ["nix/", ".cargo/"];
-const TOOLING_PREFIXES: [&str; 3] = ["xtask/", "xtask-stack/", ".github/"];
+const TOOLING_PREFIXES: [&str; 4] = ["xtask/", "xtask-cloud/", "xtask-stack/", ".github/"];
 
 /// Files at the root that only the always-run checks read.
 const TEXT_ONLY: [&str; 10] = [

@@ -14,8 +14,11 @@ use sha2::{Digest, Sha256};
 
 use crate::cmd;
 
-const VERSION: &str = "2.338.1";
-const SHA256_LINUX_X64: &str = "08e9ccb3604d2462c24b5e33604dc30810296ca15cc65f23cffd4317eb144c37";
+/// The version of the Actions runner.
+pub const VERSION: &str = "2.338.1";
+/// The SHA-256 of `actions-runner-linux-x64-{VERSION}.tar.gz`.
+pub const SHA256_LINUX_X64: &str =
+    "08e9ccb3604d2462c24b5e33604dc30810296ca15cc65f23cffd4317eb144c37";
 const NAME: &str = "siliconcraft";
 const LABEL: &str = "siliconcraft-nix";
 const SCCACHE_SIZE: &str = "50G";

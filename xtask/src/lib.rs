@@ -22,6 +22,9 @@ mod testcache;
 mod trailers;
 mod worktree;
 
+/// The pinned version and checksum of the Actions runner (for the startup script of the VM).
+pub use runner::{SHA256_LINUX_X64 as RUNNER_SHA256_LINUX_X64, VERSION as RUNNER_VERSION};
+
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
@@ -165,6 +168,10 @@ pub enum Command {
     /// that run in CI when none is named; Ibex needs `nix develop .#synth`.
     #[command(disable_help_flag = true)]
     ViewBench(Forward),
+    /// The VM of the scheduled benchmark: create it, delete it, ask whether it was preempted.
+    /// Runs in `xtask-cloud`; needs Google application default credentials.
+    #[command(disable_help_flag = true)]
+    Cloud(Forward),
     /// Show build-cache statistics.
     Cache {
         /// Delete the cargo target directory. sccache refills it quickly.
@@ -262,17 +269,36 @@ pub fn run(cli: Cli) -> Result<()> {
         Command::SatBudget(f) => stack::forward("sat-budget", &f.args),
         Command::Sram(f) => stack::forward("sram", &f.args),
         Command::ViewBench(f) => stack::forward("view-bench", &f.args),
+        Command::Cloud(f) => stack::forward_to(stack::CLOUD, "cloud", &f.args),
     }
 }
 
-/// The names of the commands that run in `xtask-stack`.
-#[must_use]
-pub fn forwarded() -> Vec<String> {
+/// The names of the forwarded commands that run in `xtask-cloud`.
+pub const CLOUD_COMMANDS: [&str; 1] = ["cloud"];
+
+/// The names of the forwarded commands (all packages).
+fn all_forwarded() -> Vec<String> {
     Cli::command()
         .get_subcommands()
         .filter(|s| s.get_arguments().any(|a| a.get_id() == "args"))
         .map(|s| s.get_name().to_owned())
         .collect()
+}
+
+/// The names of the commands that run in `xtask-stack`.
+#[must_use]
+pub fn forwarded() -> Vec<String> {
+    let mut v = all_forwarded();
+    v.retain(|n| !CLOUD_COMMANDS.contains(&n.as_str()));
+    v
+}
+
+/// The names of the commands that run in `xtask-cloud`.
+#[must_use]
+pub fn forwarded_cloud() -> Vec<String> {
+    let mut v = all_forwarded();
+    v.retain(|n| CLOUD_COMMANDS.contains(&n.as_str()));
+    v
 }
 
 /// The workspace root, found at run time: the nearest folder at or above the current directory

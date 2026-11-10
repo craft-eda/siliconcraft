@@ -1,0 +1,20 @@
+[package]
+name = "xtask-cloud"
+version = "0.0.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+# The `cargo xtask cloud` commands: the VM of the scheduled benchmark. The driver (`xtask`) runs
+# this package on demand, so the HTTP and TLS stack below is built only for these commands.
+[dependencies]
+anyhow = "1.0.104"
+clap = { version = "4.6.7", features = ["derive"] }
+google-cloud-auth = "1.18.0"
+google-cloud-compute-v1 = { version = "4.1.0", default-features = false, features = ["default-rustls-provider", "instances", "zone-operations"] }
+google-cloud-lro = "1.11.0"
+tokio = { version = "1", default-features = false, features = ["rt", "time"] }
+xtask = { path = "../xtask" }
