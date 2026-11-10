@@ -23,6 +23,7 @@ pub mod journal;
 pub mod library;
 pub mod libset;
 pub mod overlay;
+pub mod pin_point;
 pub mod route_tables;
 pub mod tables;
 mod tag;
