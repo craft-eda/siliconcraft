@@ -750,6 +750,100 @@ fn object_tokens(dark: bool, scheme: LayerScheme) -> RenderStyle {
     result
 }
 
+/// The colours of the data series on the canvas overlays: one per net, the three segments of a
+/// timing path and one per rule of the design rule check. Each series keeps its members apart
+/// for normal vision and the two common deficiencies (0.04 in `OKLab`, checked in the tests).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OverlayTokens {
+    /// Per-net colours, in the order the nets are numbered.
+    pub nets: [Color32; 6],
+    /// Network latency, cell delay and wire delay of a timing path.
+    pub timing: [Color32; 3],
+    /// Short, spacing, end-of-line, minimum area, cut and enclosure rules.
+    pub drc: [Color32; 6],
+}
+
+/// The overlay series colours of a theme.
+#[must_use]
+pub fn overlay_tokens(dark: bool) -> OverlayTokens {
+    let rgb = Color32::from_rgb;
+    if dark {
+        OverlayTokens {
+            nets: [
+                rgb(0, 220, 220),
+                rgb(216, 124, 206),
+                rgb(133, 227, 159),
+                rgb(100, 165, 245),
+                rgb(237, 105, 125),
+                rgb(243, 153, 54),
+            ],
+            timing: [rgb(128, 139, 152), rgb(100, 165, 245), rgb(190, 180, 245)],
+            drc: [
+                rgb(255, 77, 77),
+                rgb(255, 138, 76),
+                rgb(255, 194, 102),
+                rgb(255, 111, 174),
+                rgb(217, 140, 208),
+                rgb(255, 163, 163),
+            ],
+        }
+    } else {
+        OverlayTokens {
+            nets: [
+                rgb(0, 110, 110),
+                rgb(113, 33, 120),
+                rgb(89, 126, 89),
+                rgb(45, 100, 155),
+                rgb(119, 44, 56),
+                rgb(130, 74, 19),
+            ],
+            timing: [rgb(89, 97, 106), rgb(49, 100, 163), rgb(133, 125, 171)],
+            drc: [
+                rgb(134, 49, 9),
+                rgb(182, 79, 13),
+                rgb(173, 124, 70),
+                rgb(156, 40, 99),
+                rgb(155, 95, 158),
+                rgb(165, 105, 105),
+            ],
+        }
+    }
+}
+
+/// Everything the overlay primitives of the kit draw with: the roles of the layout style and the
+/// series colours. A primitive takes no colour of its own, only one of these.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OverlayStyle {
+    /// Cells of a net or a path, fly-lines, pins.
+    pub highlight: Color32,
+    /// The picked object and the path line.
+    pub selection: Color32,
+    /// Markers and failures.
+    pub alert: Color32,
+    /// Label text.
+    pub text: Color32,
+    /// The canvas, for halos and hollow pins.
+    pub back: Color32,
+    /// The series colours.
+    pub series: OverlayTokens,
+}
+
+/// The overlay style of the active scheme and theme.
+#[must_use]
+pub fn overlay_style(ctx: &Context) -> OverlayStyle {
+    use sc_render::ObjectRole;
+    let style = sc_render::style_for(ctx);
+    let dark = ctx.style_of(ctx.theme()).visuals.dark_mode;
+    OverlayStyle {
+        highlight: style.object(ObjectRole::Highlight).stroke.color,
+        selection: style.object(ObjectRole::Selection).stroke.color,
+        alert: style.object(ObjectRole::Alert).stroke.color,
+        text: style.object(ObjectRole::Text).stroke.color,
+        back: style.background,
+        series: overlay_tokens(dark),
+    }
+}
+
 /// The alpha of the hatch of an obstruction in the dark theme: the lines are light on a dark
 /// canvas, so a small alpha is enough.
 pub const OBSTRUCTION_HATCH_ALPHA_DARK: f32 = 0.25;
@@ -1083,6 +1177,62 @@ mod tests {
         }
     }
 
+    /// The overlay series colours stay apart inside their series (0.04 in `OKLab`, the limit of
+    /// the layer ramp) for normal vision and both deficiencies, and read on the canvas of the
+    /// generated scheme and of the classic one.
+    #[test]
+    fn overlay_series_stay_distinguishable_with_colour_vision_deficiency() {
+        for dark in [true, false] {
+            let t = overlay_tokens(dark);
+            let back = resolve(&catalog(6), dark, LayerScheme::Generated).background;
+            for (series, colors) in [
+                ("nets", t.nets.to_vec()),
+                ("timing", t.timing.to_vec()),
+                ("drc", t.drc.to_vec()),
+            ] {
+                for (name, matrix) in VISION {
+                    for (i, a) in colors.iter().enumerate() {
+                        assert!(
+                            seen_contrast(*a, back, matrix) >= 3.0,
+                            "{series}[{i}] on the canvas, dark {dark}, {name}"
+                        );
+                        for (j, b) in colors.iter().enumerate().skip(i + 1) {
+                            let d = seen_distance(*a, *b, matrix);
+                            assert!(
+                                d >= 0.04,
+                                "{series}[{i}] and [{j}], dark {dark}, {name}: {d:.3}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        // The check can fail: the pink and the lilac of the first draft of the net colours are
+        // 0.016 apart for deuteranopia.
+        let (a, b) = (
+            Color32::from_rgb(233, 148, 237),
+            Color32::from_rgb(190, 180, 245),
+        );
+        assert!(seen_distance(a, b, VISION[2].1) < 0.04);
+    }
+
+    /// The overlay style is the roles of the layout style and the series of the theme.
+    #[test]
+    fn overlay_style_takes_the_roles_of_the_layout_style() {
+        let ctx = Context::default();
+        let style = overlay_style(&ctx);
+        let layout = sc_render::style_for(&ctx);
+        assert_eq!(
+            style.highlight,
+            layout.object(sc_render::ObjectRole::Highlight).stroke.color
+        );
+        assert_eq!(style.back, layout.background);
+        assert_eq!(
+            style.series,
+            overlay_tokens(ctx.style_of(ctx.theme()).visuals.dark_mode)
+        );
+    }
+
     #[test]
     fn obstructions_are_a_sparse_hatch_with_no_fill_in_the_layer_colour() {
         for dark in [true, false] {
@@ -1318,6 +1468,7 @@ mod tests {
             "src/tiles/mod.rs",
             "src/tiles/shader.wgsl",
             "src/preview.rs",
+            "src/kit/overlay.rs",
             "../sc-render/src/pattern_math.rs",
             "../sc-render/src/viewport.rs",
             "../sc-render/src/lib.rs",

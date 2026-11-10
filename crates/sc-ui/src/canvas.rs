@@ -593,10 +593,17 @@ pub fn show(
     let world = c.core.world();
 
     if (!c.fitted || fit) && view_pts.x > 10.0 && view_pts.y > 10.0 {
+        let first = !c.fitted;
         c.fit = fit_camera(c.die(), view_pts);
-        c.cam = c.fit;
+        if first {
+            c.cam = c.fit;
+            c.tween = None;
+        } else {
+            c.zoom_to(&ctx, c.fit);
+        }
         c.fitted = true;
     }
+    c.step_camera(&ctx);
 
     // Camera. The middle button pans in every tool; the primary button pans with the select and
     // pan tools, draws a ruler with the ruler tool and a rectangle with the zoom tool.
@@ -611,6 +618,7 @@ pub fn show(
         Drag::None
     };
     if action == Drag::Pan {
+        c.tween = None;
         let d = resp.drag_delta();
         c.cam.center[0] -= f64::from(d.x) / c.cam.scale;
         c.cam.center[1] += f64::from(d.y) / c.cam.scale;
@@ -625,6 +633,7 @@ pub fn show(
         });
         let factor = (f64::from(scroll) * 0.0015).exp() * f64::from(zoom);
         if (factor - 1.0).abs() > 1e-6 {
+            c.tween = None;
             c.cam = zoom_about(
                 &c.cam,
                 rect,
@@ -653,13 +662,15 @@ pub fn show(
                 let out = ctx.input(|i| i.modifiers.alt || i.modifiers.shift);
                 let [a, b] = *drag;
                 c.zoom_drag = None;
-                c.cam = zoom_release(&c.cam, rect, a, b, out, c.fit.scale);
+                let target = zoom_release(&c.cam, rect, a, b, out, c.fit.scale);
+                c.zoom_to(&ctx, target);
             }
         } else if resp.clicked()
             && let Some(p) = resp.interact_pointer_pos()
         {
             let out = ctx.input(|i| i.modifiers.alt || i.modifiers.shift);
-            c.cam = zoom_release(&c.cam, rect, p, p, out, c.fit.scale);
+            let target = zoom_release(&c.cam, rect, p, p, out, c.fit.scale);
+            c.zoom_to(&ctx, target);
         }
     }
 

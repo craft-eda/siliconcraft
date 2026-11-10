@@ -159,40 +159,45 @@ fn icon_button(
 }
 
 // Shared chrome composition; content describes the workstation's canvas tools.
-fn show_tool_hint(ui: &mut egui::Ui, tool: Tool, tokens: &theme::Tokens) {
-    egui::Panel::bottom("hint_bar")
-        .exact_size(28.0)
-        .frame(
-            egui::Frame::NONE
-                .fill(tokens.panel)
-                .inner_margin(egui::Margin::symmetric(10, 0))
-                .stroke(egui::Stroke::new(1.0, tokens.border)),
-        )
-        .show(ui, |ui| {
-            ui.horizontal_centered(|ui| {
-                let (rect, _) =
-                    ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
-                ui.painter()
-                    .circle_stroke(rect.center(), 7.0, egui::Stroke::new(1.2, tokens.text));
-                ui.painter().text(
-                    rect.center(),
-                    egui::Align2::CENTER_CENTER,
-                    "?",
-                    egui::FontId::proportional(11.0),
-                    tokens.text,
-                );
-                ui.add_space(6.0);
-                let hint = match tool {
-                    Tool::Select => "Click to select an object · Drag to pan the layout",
-                    Tool::Pan => "Drag to pan the layout",
-                    Tool::Zoom => "Drag a rectangle to zoom to it · Click to zoom in, Alt or Shift out · Esc cancels",
-                    Tool::Ruler => {
-                        "Click to start, click to end and chain on · Shift keeps it level or plumb · Esc ends the chain · Alt turns snapping off · Shift+K clears the rulers · Middle drag pans"
-                    }
-                };
-                ui.label(egui::RichText::new(hint).size(12.5).color(tokens.text));
-            });
-        });
+/// The hint of the tool, for the first slot of the status bar.
+fn tool_hint(tool: Tool) -> &'static str {
+     match tool {
+        Tool::Select => "Click to select an object · Drag to pan the layout",
+        Tool::Pan => "Drag to pan the layout",
+        Tool::Zoom => {
+            "Drag a rectangle to zoom to it · Click to zoom in, Alt or Shift out · Esc cancels"
+        }
+        Tool::Ruler => {
+            "Click to start, click to end and chain on · Shift keeps it level or plumb · Esc ends the chain · Alt turns snapping off · Shift+K clears the rulers · Middle drag pans"
+        }
+    }
+}
+
+/// What the selection slot of the status bar says: the kind and name of the picked object.
+fn selection_text(model: &Model) -> String {
+    let Some(c) = &model.conn else {
+        return String::new();
+    };
+    match (&c.props, &c.pick) {
+        (Some(p), _) => format!("{} {}", p.kind, p.name),
+        (None, Some(k)) => format!("{} {}", k.kind, k.id),
+        (None, None) => String::new(),
+    }
+}
+
+/// Sets the animation time of every style to the UI duration, or to 0 with reduced motion;
+/// only when it differs (a theme change resets it).
+fn sync_motion(ctx: &egui::Context, reduced: bool) {
+    let want = if reduced {
+        0.0
+    } else {
+        crate::kit::motion::UI_SECS
+    };
+    if crate::kit::motion::reduced(ctx) != reduced
+        || (ctx.global_style().animation_time - want).abs() > f32::EPSILON
+    {
+        crate::kit::motion::set_reduced(ctx, reduced);
+    }
 }
 
 /// What the status bar says about the connection.
@@ -318,10 +323,11 @@ impl Workstation {
         };
         if let Some(text) = saved {
             match settings::decode(text) {
-                Ok((brightness, workspace, view_rulers)) => {
-                    app.brightness = brightness;
-                    app.workspace = workspace;
-                    app.model.view_rulers = view_rulers;
+                Ok(prefs) => {
+                    app.brightness = prefs.brightness;
+                    app.workspace = prefs.workspace;
+                    app.model.view_rulers = prefs.view_rulers;
+                    app.model.reduced_motion = prefs.reduced_motion;
                 }
                 Err(error) => {
                     app.diagnostics.push(format!(
@@ -419,6 +425,8 @@ impl eframe::App for Workstation {
             actions.extend(ctx.input_mut(|input| menu::shortcuts(input, text_editing, true)));
         }
         let tokens = theme::tokens(self.brightness);
+        crate::kit::install(&ctx, tokens);
+        sync_motion(&ctx, self.model.reduced_motion);
         crate::view_style::install(
             &ctx,
             self.model
@@ -504,64 +512,42 @@ impl eframe::App for Workstation {
                 });
             });
         }
+        let zoom = self.model.conn.as_ref().map_or_else(
+            || "-".to_owned(),
+            |c| crate::canvas::zoom_text(c.cam.scale, c.fit.scale),
+        );
+        let coordinates = self
+            .model
+            .pointer
+            .filter(|_| self.model.conn.is_some())
+            .map(|[x, y]| format!("x {x:.0} · y {y:.0} DBU"))
+            .unwrap_or_default();
+        let selection = selection_text(&self.model);
+        let mode = connection_text(&self.model);
         egui::Panel::bottom("status")
-            .exact_size(24.0)
-            .frame(
-                egui::Frame::NONE
-                    .fill(tokens.panel)
-                    .inner_margin(egui::Margin::symmetric(8, 1))
-                    .stroke(egui::Stroke::new(1.0, tokens.border)),
-            )
+            .exact_size(crate::kit::status_bar::HEIGHT)
+            .frame(egui::Frame::NONE)
             .show(ui, |ui| {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let coordinates = self
-                        .model
-                        .pointer
-                        .filter(|_| self.model.conn.is_some())
-                        .map(|[x, y]| format!("x {x:.0} · y {y:.0} DBU"));
-                    if let Some(coordinates) = coordinates {
-                        let width = ui
-                            .painter()
-                            .layout_no_wrap(
-                                coordinates.clone(),
-                                egui::TextStyle::Monospace.resolve(ui.style()),
-                                tokens.text,
-                            )
-                            .size()
-                            .x
-                            .min(ui.available_width() * 0.45);
-                        ui.add_sized(
-                            [width, 18.0],
-                            egui::Label::new(egui::RichText::new(&coordinates).monospace())
-                                .truncate(),
-                        )
-                        .on_hover_text(coordinates);
+                let out = crate::kit::status_bar::show(
+                    ui,
+                    &crate::kit::status_bar::Content {
+                        hint: tool_hint(self.model.tool),
+                        zoom: &zoom,
+                        tool: self.model.tool.label(),
+                        mode: &mode,
+                        chips: &[],
+                        selection: &selection,
+                        coordinates: &coordinates,
+                    },
+                );
+                egui::Popup::menu(&out.zoom).show(|ui| {
+                    if ui.button("Fit view").clicked() {
+                        actions.push(menu::Action::FitView);
+                        ui.close();
                     }
-                    ui.allocate_ui_with_layout(
-                        ui.available_size(),
-                        egui::Layout::left_to_right(egui::Align::Center),
-                        |ui| {
-                            ui.set_clip_rect(ui.clip_rect().intersect(ui.max_rect()));
-                            let zoom = self.model.conn.as_ref().map_or_else(
-                                || "-".to_owned(),
-                                |c| crate::canvas::zoom_text(c.cam.scale, c.fit.scale),
-                            );
-                            let response = menu_trigger(ui, &zoom, 88.0, &tokens);
-                            egui::Popup::menu(&response).show(|ui| {
-                                if ui.button("Fit view").clicked() {
-                                    actions.push(menu::Action::FitView);
-                                    ui.close();
-                                }
-                            });
-                            ui.separator();
-                            ui.weak(self.model.tool.label());
-                            ui.separator();
-                            ui.weak(connection_text(&self.model));
-                        },
-                    );
+                    ui.checkbox(&mut self.model.reduced_motion, "Reduce motion");
                 });
             });
-        show_tool_hint(ui, self.model.tool, &tokens);
         for action in actions {
             self.dispatch(action, &ctx);
         }
@@ -676,7 +662,12 @@ impl eframe::App for Workstation {
         if self.persistence_blocked {
             return;
         }
-        match settings::encode(self.brightness, &self.workspace, self.model.view_rulers) {
+        match settings::encode(
+            self.brightness,
+            &self.workspace,
+            self.model.view_rulers,
+            self.model.reduced_motion,
+        ) {
             Ok(value) => storage.set_string(settings::KEY, value),
             Err(error) => self.diagnostics.push(error),
         }
@@ -1000,7 +991,7 @@ mod tests {
 
     #[test]
     fn saved_medium_dark_controls_widgets_under_light_system_theme() -> Result<(), String> {
-        let saved = settings::encode(Brightness::MediumDark, &Workspace::default(), false)?;
+        let saved = settings::encode(Brightness::MediumDark, &Workspace::default(), false, false)?;
         let app = Workstation::from_saved(Some(&saved));
         assert_eq!(app.brightness, Brightness::MediumDark);
         let ctx = egui::Context::default();

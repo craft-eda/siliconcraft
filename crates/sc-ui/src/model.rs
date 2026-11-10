@@ -146,6 +146,8 @@ pub struct Connected {
     pub fit: Camera,
     /// False until the first frame has a size to fit to.
     pub fitted: bool,
+    /// The camera move that is on its way (every "zoom to" goes through [`Connected::zoom_to`]).
+    pub tween: Option<crate::kit::motion::CameraTween>,
     /// Enabled layers in paint order.
     pub mask: [bool; crate::tiles::gpu::SLOTS],
     /// The technology layers that are shown (groups of tiles), by index. The placement layers
@@ -196,6 +198,35 @@ pub struct Connected {
 }
 
 impl Connected {
+    /// Moves the camera to `target`: animated over the camera duration, at once with reduced
+    /// motion. Zoom to fit, to the selection, to a rectangle and to a property all use it.
+    pub fn zoom_to(&mut self, ctx: &egui::Context, target: Camera) {
+        let secs = f64::from(crate::kit::motion::camera_secs(ctx));
+        if secs <= 0.0 {
+            self.cam = target;
+            self.tween = None;
+            return;
+        }
+        let now = ctx.input(|i| i.time);
+        self.tween = Some(crate::kit::motion::CameraTween::new(
+            self.cam, target, now, secs,
+        ));
+        ctx.request_repaint();
+    }
+
+    /// Takes one step of the camera move; keeps the frames coming while it runs.
+    pub fn step_camera(&mut self, ctx: &egui::Context) {
+        if let Some(t) = self.tween {
+            let now = ctx.input(|i| i.time);
+            self.cam = t.at(now);
+            if t.finished(now) {
+                self.tween = None;
+            } else {
+                ctx.request_repaint();
+            }
+        }
+    }
+
     /// Starts to show `session` with the tiles of its server.
     #[must_use]
     pub fn new(session: Session, repaint: Arc<dyn Fn() + Send + Sync>) -> Connected {
@@ -231,6 +262,7 @@ impl Connected {
             cam,
             fit: cam,
             fitted: false,
+            tween: None,
             mask: [true; crate::tiles::gpu::SLOTS],
             tech_on: std::collections::BTreeSet::new(),
             tech_off: std::collections::BTreeSet::new(),
@@ -823,11 +855,17 @@ pub fn begin_open(spec: OpenSpec, repaint: Arc<dyn Fn() + Send + Sync>) -> Resul
 
 /// The state of the workstation's design.
 #[derive(Default)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent view switches, each saved or reset on its own"
+)]
 pub struct Model {
     /// The canvas tool.
     pub tool: crate::app::Tool,
     /// The rulers along the top and the left edge of the canvas (a saved view preference).
     pub view_rulers: bool,
+    /// Reduced motion (a saved preference): every duration is 0 and the loops stop.
+    pub reduced_motion: bool,
     /// The open design.
     pub conn: Option<Connected>,
     /// A design being opened.

@@ -5372,6 +5372,7 @@ dependencies = [
  "eframe",
  "egui",
  "egui-wgpu",
+ "egui_extras",
  "palette",
  "png 0.18.1",
  "ron",

@@ -4,6 +4,7 @@ mod app;
 mod canvas;
 mod client;
 mod highlight;
+pub mod kit;
 mod model;
 mod open;
 mod panels;

@@ -13,12 +13,26 @@ use sc_render::{ObjectRole, style_for};
 
 use crate::canvas;
 use crate::client::Entry;
+use crate::kit::{
+    self,
+    analysis::{AnalysisState, Reason},
+};
 use crate::model::{Connected, LAYER_NAMES, Model};
 use crate::session::Link;
 
 pub struct Panels<'a> {
     pub model: &'a mut Model,
     pub diagnostics: &'a [String],
+}
+
+/// The panel header of the kit: title, state chip and info lines.
+fn header(ui: &mut egui::Ui, title: &str, state: Option<&AnalysisState>, info: &[String]) {
+    kit::chip::panel_header(ui, title, state, info, |_| {});
+}
+
+/// `1 message`, `2 messages`.
+fn count_text(n: usize, noun: &str) -> String {
+    format!("{n} {noun}{}", if n == 1 { "" } else { "s" })
 }
 
 fn singleline(text: &mut String) -> egui::TextEdit<'_> {
@@ -42,6 +56,12 @@ impl PanelContent<Panel> for Panels<'_> {
             if *panel == Panel::Canvas {
                 not_connected(ui, self.model);
             } else if *panel == Panel::Diagnostics {
+                header(
+                    ui,
+                    "Diagnostics",
+                    None,
+                    &[count_text(self.diagnostics.len(), "message")],
+                );
                 for d in self.diagnostics {
                     ui.label(d);
                 }
@@ -71,7 +91,12 @@ impl PanelContent<Panel> for Panels<'_> {
             Panel::Diagnostics => diagnostics(ui, c, self.diagnostics),
             Panel::Metrics => metrics(ui, c),
             Panel::TimingPaths | Panel::PathInspector | Panel::SlackHistogram => {
-                ui.weak("Timing is not served by this session.");
+                let state = AnalysisState::Unavailable(Reason {
+                    code: None,
+                    short: "not served".into(),
+                    line: "Timing is not served by this session".into(),
+                });
+                header(ui, panel.label(), Some(&state), &[]);
                 ui.weak("The server gives tiles, the design objects and commands; timing views need a timing endpoint.");
             }
         }
@@ -150,6 +175,12 @@ fn layers(ui: &mut egui::Ui, c: &mut Connected) {
         (st.object(ObjectRole::Macro).stroke.color, false),
         (st.object(ObjectRole::Timing).stroke.color, false),
     ];
+    header(
+        ui,
+        "Layers",
+        None,
+        &[count_text(c.catalog.len(), "technology layer")],
+    );
     crate::view_style::scheme_selector(ui);
     ui.horizontal(|ui| {
         if ui.small_button("Show all").clicked() {
@@ -473,6 +504,12 @@ fn hierarchy(ui: &mut egui::Ui, c: &mut Connected) {
 }
 
 fn properties(ui: &mut egui::Ui, c: &mut Connected) {
+    let info = match (&c.props, &c.pick) {
+        (Some(p), _) => format!("{} #{}", p.kind, p.id),
+        (None, Some(k)) => format!("{} #{}", k.kind, k.id),
+        (None, None) => "Nothing selected".to_owned(),
+    };
+    header(ui, "Properties", None, &[info]);
     let Some(p) = c.props.clone() else {
         match &c.pick {
             Some(k) => ui.weak(format!("{} {}: loading...", k.kind, k.id)),
@@ -505,11 +542,14 @@ fn properties(ui: &mut egui::Ui, c: &mut Connected) {
         {
             let w = f64::from(r[2] - r[0]).max(1.0);
             let h = f64::from(r[3] - r[1]).max(1.0);
-            c.cam.center = [
-                f64::midpoint(f64::from(r[0]), f64::from(r[2])),
-                f64::midpoint(f64::from(r[1]), f64::from(r[3])),
-            ];
-            c.cam.scale = (c.fit.scale * 0.5).max(300.0 / w.max(h));
+            let target = crate::tiles::Camera {
+                center: [
+                    f64::midpoint(f64::from(r[0]), f64::from(r[2])),
+                    f64::midpoint(f64::from(r[1]), f64::from(r[3])),
+                ],
+                scale: (c.fit.scale * 0.5).max(300.0 / w.max(h)),
+            };
+            c.zoom_to(ui.ctx(), target);
         }
         if let Some(net) = p.fields.iter().find(|f| f.name == "net")
             && ui.button("Show net").clicked()
@@ -604,6 +644,8 @@ fn history(ui: &mut egui::Ui, c: &mut Connected) {
 
 fn diagnostics(ui: &mut egui::Ui, c: &Connected, own: &[String]) {
     let shared = c.session.shared();
+    let total = own.len() + c.table_notes.len() + c.errors.len() + shared.observations.len();
+    header(ui, "Diagnostics", None, &[count_text(total, "message")]);
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
         .show(ui, |ui| {
