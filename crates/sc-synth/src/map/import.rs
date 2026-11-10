@@ -1900,30 +1900,23 @@ fn register_roots(
     kept
 }
 
-/// The flops of `gold` that the netlist lacks and that the unread walk finds read: the registers
-/// that `drop_unread` does not leave out, so that the netlist cannot do without them unless they
-/// hold a constant (the hint of the hold step, `hold::check`).
-fn lacking_read(
+/// The flops of `gold` that the netlist lacks, read or not (the hint of the hold step,
+/// `hold::check`). The unread ones count too: the pass replaced them by their constant before it
+/// removed them, and the netlist has the constants that this propagated across the modules, so
+/// the golden side must be specialised the same way.
+fn lacking(
     gold: &BitIr,
     imp: &BitIr,
     by_name: &BTreeMap<String, BModuleId>,
-    top: &str,
-    boundaries: &[BModuleId],
 ) -> Vec<(BModuleId, sc_bit::NodeId)> {
-    let roots = register_roots(gold, imp, by_name);
-    let tops: Vec<BModuleId> = gold
-        .modules()
-        .into_iter()
-        .filter(|&m| gold.module_name(m) == top)
+    let roots: BTreeSet<u32> = register_roots(gold, imp, by_name)
+        .iter()
+        .map(|n| n.raw())
         .collect();
-    let Ok(unread) = gold.unread_nodes_across_kept(&roots, &tops, boundaries) else {
-        return Vec::new();
-    };
-    let skip: BTreeSet<u32> = roots.iter().chain(&unread).map(|n| n.raw()).collect();
     let mut out = Vec::new();
     for i in 0..gold.node_count() {
         let n = sc_bit::NodeId::new(i);
-        if !gold.is_alive(n) || gold.node_kind(n) != sc_bit::NodeKind::Dff || skip.contains(&i) {
+        if !gold.is_alive(n) || gold.node_kind(n) != sc_bit::NodeKind::Dff || roots.contains(&i) {
             continue;
         }
         let Some(m) = gold.node_module(n) else {
@@ -2610,8 +2603,7 @@ pub(crate) fn compare_netlist(
     if pass == Pass::Check
         && let Some(hc) = hold
     {
-        let top_name = imp.module_name(imp_top);
-        let hint = lacking_read(&gold, &imp, &by_name, top_name, applied);
+        let hint = lacking(&gold, &imp, &by_name);
         let held = crate::hold::check::hold_golden(
             &mut gold,
             &hint,

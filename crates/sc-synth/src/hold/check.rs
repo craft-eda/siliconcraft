@@ -6,8 +6,10 @@
 //! on the Bit IR lowered from the frozen Word IR, that each of them holds its reset value, and
 //! substitutes the constant for it, as the pass does.
 //!
-//! - The hint is the set of registers that the netlist lacks, that the unread walk of the
-//!   comparison finds read (an unread one is left out of the pairing already) and that pass the
+//! - The hint is the set of registers that the netlist lacks, read or not (the pass replaced an
+//!   unread one by its constant before it removed it, and the netlist has the constants that
+//!   this propagated across the modules, so the golden side must be specialised the same way),
+//!   and that pass the
 //!   base of the prover (`Prover::base_value`); the claimed value is the reset value. A
 //!   register without a reset is never a hint.
 //! - The hypotheses and the claims come from the rounds across modules on the golden side. The
@@ -111,7 +113,7 @@ pub(crate) fn hold_golden(
         .filter_map(|c| c.module.map(|m| (m, &c.claims)))
         .flat_map(|(m, cs)| cs.iter().map(move |&(n, v)| (m, n, v)))
         .collect();
-    // The hint: lacking and read, passing the base; the value is the reset value.
+    // The hint: lacking, passing the base; the value is the reset value.
     let (allowed, extras, forced) = {
         let prover = Prover::new(gold, hc.inputs, (hc.tops, kept), opts);
         let mut bad: BTreeMap<u32, Option<_>> = BTreeMap::new();

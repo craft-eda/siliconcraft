@@ -185,7 +185,7 @@ pub fn check_golden_units(
 }
 
 /// [`check_golden_units`] with the reset ports and the clock of the run (`equiv.resets`,
-/// `equiv.clock`): a register that the netlist lacks, that something reads and that holds its
+/// `equiv.clock`): a register that the netlist lacks and that holds its
 /// reset value is proved to (the shared prover of `synth.hold_constants`, see
 /// [`crate::hold::check`]) and replaced by its constant on the Word IR side, so the two are
 /// compared without it. A register that is not proved stays `SYN0530`. Without `hold`, or with
