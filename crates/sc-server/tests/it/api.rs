@@ -6,6 +6,7 @@ use sc_tiles::http::{Conn, Reply, Target};
 use serde_json::Value;
 
 use crate::fixture::{Running, options, run_dir, start, write_checkpoint, write_wired_checkpoint};
+use sc_app::inspect::{self, Limits, NetIndex};
 
 fn setup() -> (tempfile::TempDir, Running) {
     let dir = tempfile::tempdir().unwrap();
@@ -707,5 +708,124 @@ fn shapes_are_bounded_to_the_box_and_to_a_limit() {
     }
     for bad in ["net/1/shapes?bbox=1,2,3", "net/1/shapes?bbox=a,b,c,d"] {
         assert_eq!(error_code(&server, bad, 400), "bad_request", "{bad}");
+    }
+}
+
+#[test]
+fn the_index_answers_what_the_scan_answered() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = crate::fixture::wired_db(dir.path());
+    let snap = db.snapshot();
+    let d = &snap.design;
+    let limits = Limits::default();
+    let index = NetIndex::build(d);
+    let pins = u64::from(d.pins.len());
+    for net in 0..d.nets.len() {
+        // Every cursor and several page sizes: the same page.
+        for limit in [1, 2, 100] {
+            for after in 0..=pins + u64::from(d.ports.len()) {
+                assert_eq!(
+                    inspect::net_endpoints_in(d, &index, net, after, limit, &limits),
+                    inspect::net_endpoints(d, net, after, limit, &limits),
+                    "net {net} after {after} limit {limit}"
+                );
+            }
+        }
+        for window in [None, Some([400, 400, 800, 600]), Some([0, 0, 300, 300])] {
+            for limit in [1, 3, 100] {
+                let scan = sc_tiles::net_shapes(d, net, window, limit);
+                let rows = sc_tiles::net_shapes_rows(
+                    d,
+                    index.segs_of(net),
+                    index.vias_of(net),
+                    window,
+                    limit,
+                );
+                assert_eq!(scan, rows, "net {net} {window:?} {limit}");
+            }
+        }
+    }
+    // Connections against a reference that reads the scan: every other endpoint of the net,
+    // sorted by (distance to the first placed pin of the instance on it, row).
+    for inst in 0..d.insts.len() {
+        for nearest in [1, 2, 32] {
+            let got = inspect::instance_connections(d, &index, inst, 0, 100, nearest, &limits);
+            let Ok(got) = got else {
+                // The sub-module's own instance has no library master; it has no pins either.
+                continue;
+            };
+            let own = d.pins_of(sc_core::id::InstId::new(inst));
+            assert_eq!(got.items.len(), own.len());
+            for (conn, pin) in got.items.iter().zip(&own) {
+                let Some(net) = *d.pins.net.get(pin.raw()) else {
+                    assert!(conn.net.is_none());
+                    continue;
+                };
+                let anchor = own
+                    .iter()
+                    .filter(|p| *d.pins.net.get(p.raw()) == Some(net))
+                    .find_map(|p| d.pin_point(*p).ok());
+                let mut all = Vec::new();
+                let mut after = 0;
+                loop {
+                    let page = inspect::net_endpoints(d, net.raw(), after, 100, &limits).unwrap();
+                    all.extend(page.items);
+                    match page.next {
+                        Some(n) => after = n,
+                        None => break,
+                    }
+                }
+                let mut bbox: Option<[i32; 4]> = None;
+                let mut others = Vec::new();
+                for e in &all {
+                    let (at, row) = if e.kind == inspect::Kind::Port {
+                        (
+                            d.port_point(sc_core::id::PortId::new(e.id)).ok(),
+                            pins + u64::from(e.id),
+                        )
+                    } else {
+                        (
+                            d.pin_point(sc_core::id::PinId::new(e.id)).ok(),
+                            u64::from(e.id),
+                        )
+                    };
+                    if let Some(p) = at {
+                        bbox = Some(bbox.map_or([p.x, p.y, p.x, p.y], |b| {
+                            [b[0].min(p.x), b[1].min(p.y), b[2].max(p.x), b[3].max(p.y)]
+                        }));
+                    }
+                    if e.kind == inspect::Kind::Pin && e.owner_id == inst {
+                        continue;
+                    }
+                    let dist = match (at, anchor) {
+                        (Some(p), Some(a)) => {
+                            (i64::from(p.x) - i64::from(a.x)).abs()
+                                + (i64::from(p.y) - i64::from(a.y)).abs()
+                        }
+                        (None, _) => i64::MAX,
+                        (Some(_), None) => 0,
+                    };
+                    others.push((dist, row, e.kind, e.id));
+                }
+                others.sort_unstable_by_key(|o| (o.0, o.1));
+                let total = others.len() as u64;
+                others.truncate(nearest);
+                let want: Vec<(inspect::Kind, u32)> = others.iter().map(|o| (o.2, o.3)).collect();
+                let have: Vec<(inspect::Kind, u32)> = conn
+                    .others
+                    .iter()
+                    .map(|o| (o.endpoint.kind, o.endpoint.id))
+                    .collect();
+                assert_eq!(
+                    have,
+                    want,
+                    "inst {inst} pin {} nearest {nearest}",
+                    pin.raw()
+                );
+                assert_eq!(conn.others_total, total);
+                assert_eq!(conn.bbox, bbox);
+                assert_eq!(conn.cut, (want.len() as u64) < total);
+            }
+        }
     }
 }

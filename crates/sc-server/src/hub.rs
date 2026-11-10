@@ -50,6 +50,9 @@ pub(crate) struct View {
     #[allow(dead_code, reason = "held so the file lives as long as the view")]
     file: Option<Arc<OwnedFile>>,
     asked: Mutex<Clock>,
+    /// The rows of each net, built by the first query that starts from a net. It lives and
+    /// dies with the view, so a content id switch drops it.
+    pub(crate) net_index: sc_app::inspect::LazyNetIndex,
 }
 
 impl View {
@@ -69,6 +72,7 @@ impl View {
             changed,
             file,
             asked: Mutex::new(Clock::now()),
+            net_index: sc_app::inspect::LazyNetIndex::default(),
         }
     }
 

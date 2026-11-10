@@ -2,7 +2,7 @@ use sc_core::id::{PinId, PortId};
 use sc_db::Design;
 
 use super::{
-    Error, Kind, Limits, Page, instance_live, invalid, module_live, net_live, not_found,
+    Error, Kind, Limits, NetIndex, Page, instance_live, invalid, module_live, net_live, not_found,
     page_limit, text,
 };
 
@@ -119,4 +119,61 @@ pub(crate) fn endpoint_row(
         }
     };
     Ok(Some(endpoint))
+}
+
+/// As [`net_endpoints`], from the rows of an index: the same page for the same cursor, in time
+/// proportional to the endpoints of the net, not to the design.
+///
+/// # Errors
+/// As [`net_endpoints`].
+pub fn net_endpoints_in(
+    d: &Design,
+    index: &NetIndex,
+    net: u32,
+    after: u64,
+    limit: usize,
+    limits: &Limits,
+) -> Result<Page<Endpoint>, Error> {
+    let limit = page_limit(limit, limits)?;
+    if !net_live(d, net) {
+        return Err(not_found("the net is not a live row with a live module"));
+    }
+    let pins = u64::from(d.pins.len());
+    if after > pins + u64::from(d.ports.len()) {
+        return Err(invalid("cursor is past the last row"));
+    }
+    let (on_pins, on_ports) = (index.pins_of(net), index.ports_of(net));
+    let total = on_pins.len() + on_ports.len();
+    let row_at = |at: usize| {
+        if at < on_pins.len() {
+            u64::from(on_pins[at])
+        } else {
+            pins + u64::from(on_ports[at - on_pins.len()])
+        }
+    };
+    // The first entry at or after the cursor.
+    let (mut low, mut high) = (0, total);
+    while low < high {
+        let mid = low + (high - low) / 2;
+        if row_at(mid) < after {
+            low = mid + 1;
+        } else {
+            high = mid;
+        }
+    }
+    let mut items = Vec::new();
+    for at in low..total {
+        let row = row_at(at);
+        let Some(endpoint) = endpoint_row(d, net, row, pins, limits)? else {
+            continue;
+        };
+        if items.len() == limit {
+            return Ok(Page {
+                items,
+                next: Some(row),
+            });
+        }
+        items.push(endpoint);
+    }
+    Ok(Page { items, next: None })
 }

@@ -1,5 +1,5 @@
 //! Read-only inspection of a design: object properties, hierarchy, name search and the endpoints
-//! of a net. Plain functions over a [`Design`], paged by a creation-order cursor.
+//! of a net. The queries that start from a net take a [`NetIndex`]. Plain functions over a [`Design`], paged by a creation-order cursor.
 //!
 //! A cursor is the position after the last row returned, so it is stable while the design does
 //! not change. Row ids are creation order. Work per call is bounded by the page size and the
@@ -7,6 +7,7 @@
 
 mod connect;
 mod hierarchy;
+mod index;
 mod net;
 mod properties;
 mod search;
@@ -14,7 +15,8 @@ mod shapes;
 
 pub use connect::{Connection, Dir, PinPoint, instance_connections, net_points};
 pub use hierarchy::hierarchy;
-pub use net::{Endpoint, net_endpoints};
+pub use index::{LazyNetIndex, NetIndex};
+pub use net::{Endpoint, net_endpoints, net_endpoints_in};
 pub use properties::{Properties, properties};
 pub use search::search;
 pub use shapes::{NetShapeRow, NetShapes, net_shapes};

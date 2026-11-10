@@ -176,7 +176,7 @@ fn tech_layer(name: &str, kind: LayerKind) -> Layer {
     }
 }
 
-/// A design with connectivity, pins with shapes and routing. Layers M1 (0), V1 (1), M2 (2); cell
+/// The design of [`write_wired_checkpoint`]: connectivity, pins with shapes and routing. Layers M1 (0), V1 (1), M2 (2); cell
 /// BUF (100 x 200) with the pins `a` (input, centre (20, 90)), `n` (no shapes) and `z` (output,
 /// centre (80, 90)). Net ids: nin 0, n0 1, nbig 2, nu 3.
 ///
@@ -186,7 +186,7 @@ fn tech_layer(name: &str, kind: LayerKind) -> Layer {
 /// - The input port `pi` is on nin; its I/O pin is at (0, 150) with the shape (-5, -5, 5, 5).
 /// - n0 is routed: a wire on M1 and one on M2, a special wire on M2 and a via. nbig has one wire.
 ///   Die 10000 x 10000.
-pub fn write_wired_checkpoint(dir: &Path) -> PathBuf {
+pub fn wired_db(dir: &Path) -> Db {
     use sc_db::PlaceStatus::{Placed, Unplaced};
     use sc_db::route_tables::{RouteKind, Seg, Via, ViaRef};
     use sc_db::tables::PortDir;
@@ -293,6 +293,12 @@ pub fn write_wired_checkpoint(dir: &Path) -> PathBuf {
     .unwrap();
     t.set_die(Some(rect(0, 0, 10_000, 10_000))).unwrap();
     let _ = t.commit("fixture");
+    db
+}
+
+/// [`wired_db`] written as a checkpoint `dir/wired.sckpt`.
+pub fn write_wired_checkpoint(dir: &Path) -> PathBuf {
+    let db = wired_db(dir);
     let facts = sc_api::fact::FactSet::default();
     let hash = sc_db::checkpoint::state_seed(&db, facts).unwrap();
     let path = dir.join("wired.sckpt");

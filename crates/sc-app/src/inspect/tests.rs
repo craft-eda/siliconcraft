@@ -284,3 +284,34 @@ fn text_is_cut_on_a_character_boundary() {
     assert_eq!(cut("aé", 2), "a");
     assert_eq!(cut("abc", 10), "abc");
 }
+
+#[test]
+fn the_index_is_built_once_and_shared_by_concurrent_first_users() {
+    let d = design();
+    let lazy = LazyNetIndex::default();
+    assert_eq!(lazy.builds(), 0);
+    // Many callers ask at once, from plain threads as the server's query threads are (a waiter
+    // on a pool thread of the build itself could not be served).
+    let lazy = std::sync::Arc::new(lazy);
+    let users: Vec<_> = (0..16)
+        .map(|_| {
+            let (lazy, d) = (std::sync::Arc::clone(&lazy), d.clone());
+            std::thread::Builder::new()
+                .spawn(move || std::ptr::from_ref(lazy.get(&d)) as usize)
+                .unwrap()
+        })
+        .collect();
+    let seen: Vec<usize> = users.into_iter().map(|u| u.join().unwrap()).collect();
+    assert_eq!(lazy.builds(), 1);
+    assert!(seen.iter().all(|&at| at == seen[0]));
+    lazy.get(&d);
+    assert_eq!(lazy.builds(), 1);
+    // Pins 0 and 1 are on n0 and pin 2 on n1; there are no ports, segments or vias.
+    let index = lazy.get(&d);
+    assert_eq!(index.pins_of(0), &[0, 1]);
+    assert_eq!(index.pins_of(1), &[2]);
+    assert!(index.ports_of(0).is_empty() && index.segs_of(0).is_empty());
+    assert!(index.vias_of(1).is_empty() && index.pins_of(99).is_empty());
+    // Four tables of 3 offsets, and 3 pin entries: 4 bytes each.
+    assert_eq!(index.bytes(), 4 * (4 * 3 + 3));
+}

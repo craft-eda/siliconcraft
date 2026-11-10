@@ -668,12 +668,32 @@ pub struct NetShape {
 /// then vias in via order, each via as its rectangles in the order of its definition. These are
 /// the rectangles of the tiles: the same expansion, run on the rows of the net.
 ///
-/// At most `limit` are returned; the flag is true when more matched. The scan reads the net
-/// column of the segments and of the vias and stops at the cut.
+/// At most `limit` are returned; the flag is true when more matched. This finds the rows of the
+/// net by reading the net column of every segment and via, so its cost grows with the design;
+/// [`net_shapes_rows`] takes the rows from an index.
 #[must_use]
 pub fn net_shapes(
     d: &Design,
     net: u32,
+    window: Option<[i32; 4]>,
+    limit: usize,
+) -> (Vec<NetShape>, bool) {
+    let segs: Vec<u32> = (0..d.segs.len())
+        .filter(|&row| d.segs.net.get(row).raw() == net)
+        .collect();
+    let vias: Vec<u32> = (0..d.vias.len())
+        .filter(|&row| d.vias.net.get(row).raw() == net)
+        .collect();
+    net_shapes_rows(d, &segs, &vias, window, limit)
+}
+
+/// As [`net_shapes`], for a net whose segment rows and via rows are given (ascending). The cost
+/// is the rows given, up to the cut.
+#[must_use]
+pub fn net_shapes_rows(
+    d: &Design,
+    segs: &[u32],
+    vias: &[u32],
     window: Option<[i32; 4]>,
     limit: usize,
 ) -> (Vec<NetShape>, bool) {
@@ -702,19 +722,13 @@ pub fn net_shapes(
         }
         false
     };
-    for row in 0..d.segs.len() {
-        if d.segs.net.get(row).raw() != net {
-            continue;
-        }
+    for &row in segs {
         segment(&ctx, row, &mut leaves, &mut notes);
         if take(&mut leaves, &mut out) {
             return (out, true);
         }
     }
-    for row in 0..d.vias.len() {
-        if d.vias.net.get(row).raw() != net {
-            continue;
-        }
+    for &row in vias {
         via(&ctx, row, &mut leaves, &mut notes);
         if take(&mut leaves, &mut out) {
             return (out, true);

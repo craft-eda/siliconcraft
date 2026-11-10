@@ -12,11 +12,11 @@ use sc_db::library::PinDirection;
 use sc_db::tables::PortDir;
 use sc_db::{Design, MasterRef};
 
-use super::net::{Endpoint, endpoint_row, net_endpoints};
+use super::net::{Endpoint, endpoint_row, net_endpoints_in};
 use super::properties::instance_rect;
 use super::{
-    Error, Kind, Limits, Page, instance_live, invalid, module_live, net_live, not_found,
-    page_limit, text,
+    Error, Kind, Limits, NetIndex, Page, instance_live, invalid, net_live, not_found, page_limit,
+    text,
 };
 
 /// What an endpoint does on its net.
@@ -120,41 +120,23 @@ fn locate(d: &Design, e: Endpoint) -> PinPoint {
     }
 }
 
-/// The live pins and ports of one raw net with their points, as [`net_endpoints`] pages them.
+/// The live pins and ports of one raw net with their points, as [`net_endpoints_in`] pages them.
 ///
 /// # Errors
-/// As [`net_endpoints`].
+/// As [`net_endpoints_in`].
 pub fn net_points(
     d: &Design,
+    index: &NetIndex,
     net: u32,
     after: u64,
     limit: usize,
     limits: &Limits,
 ) -> Result<Page<PinPoint>, Error> {
-    let page = net_endpoints(d, net, after, limit, limits)?;
+    let page = net_endpoints_in(d, index, net, after, limit, limits)?;
     Ok(Page {
         items: page.items.into_iter().map(|e| locate(d, e)).collect(),
         next: page.next,
     })
-}
-
-/// The net of a pin row or port row when it is a live endpoint, else `None`.
-fn row_net(d: &Design, row: u64, pins: u64) -> Option<u32> {
-    if row < pins {
-        let raw = u32::try_from(row).ok()?;
-        if !*d.pins.alive.get(raw) || !instance_live(d, d.pins.inst.get(raw).raw()) {
-            return None;
-        }
-        d.pins.net.get(raw).map(sc_core::id::NetId::raw)
-    } else {
-        let raw = u32::try_from(row - pins).ok()?;
-        if !*d.ports.alive.get(raw) || !module_live(d, d.ports.module.get(raw).raw()) {
-            return None;
-        }
-        d.ports
-            .net_of(PortId::new(raw))
-            .map(sc_core::id::NetId::raw)
-    }
 }
 
 /// What the scan collects for one net.
@@ -193,43 +175,41 @@ fn row_place(d: &Design, row: u64, pins: u64) -> Option<[i32; 2]> {
     found.ok().map(|p| [p.x, p.y])
 }
 
-/// One scan of the pin and port rows: for each net of `nets` (sorted), the count, the box and the
-/// `nearest` closest other endpoints of the instance `inst`.
-fn scan(d: &Design, inst: u32, nets: &[u32], acc: &mut [Acc], nearest: usize) {
+/// Takes the endpoint at `row` into the state of its net: the box, the count and the `nearest`
+/// closest. `own` is true for a pin of the instance itself, which only grows the box.
+fn visit(d: &Design, state: &mut Acc, row: u64, pins: u64, own: bool, nearest: usize) {
+    let place = row_place(d, row, pins);
+    if let Some(at) = place {
+        grow(&mut state.bbox, at);
+    }
+    if own {
+        return;
+    }
+    state.total += 1;
+    let dist = match (place, state.anchor) {
+        (Some(at), Some(from)) => manhattan(at, from),
+        // No place: after those that have a distance.
+        (None, _) => i64::MAX,
+        // Nothing to measure from: creation order.
+        (Some(_), None) => 0,
+    };
+    state.heap.push((dist, row));
+    if state.heap.len() > nearest {
+        state.heap.pop();
+    }
+}
+
+/// For each net of `nets`, the count, the box and the `nearest` closest other endpoints of the
+/// instance `inst`, from the rows of the index: the pins of the net, then its ports.
+fn collect(d: &Design, index: &NetIndex, inst: u32, nets: &[u32], acc: &mut [Acc], nearest: usize) {
     let pins = u64::from(d.pins.len());
-    let rows = pins + u64::from(d.ports.len());
-    for row in 0..rows {
-        let Some(net) = row_net(d, row, pins) else {
-            continue;
-        };
-        let Ok(slot) = nets.binary_search(&net) else {
-            continue;
-        };
-        let state = &mut acc[slot];
-        let place = row_place(d, row, pins);
-        if let Some(p) = place {
-            grow(&mut state.bbox, p);
+    for (state, &net) in acc.iter_mut().zip(nets) {
+        for &pin in index.pins_of(net) {
+            let own = d.pins.inst.get(pin).raw() == inst;
+            visit(d, state, u64::from(pin), pins, own, nearest);
         }
-        if row < pins
-            && d.pins
-                .inst
-                .get(u32::try_from(row).unwrap_or(u32::MAX))
-                .raw()
-                == inst
-        {
-            continue;
-        }
-        state.total += 1;
-        let dist = match (place, state.anchor) {
-            (Some(at), Some(from)) => manhattan(at, from),
-            // No place: after those that have a distance.
-            (None, _) => i64::MAX,
-            // Nothing to measure from: creation order.
-            (Some(_), None) => 0,
-        };
-        state.heap.push((dist, row));
-        if state.heap.len() > nearest {
-            state.heap.pop();
+        for &port in index.ports_of(net) {
+            visit(d, state, pins + u64::from(port), pins, false, nearest);
         }
     }
 }
@@ -238,14 +218,15 @@ fn scan(d: &Design, inst: u32, nets: &[u32], acc: &mut [Acc], nearest: usize) {
 /// net: all of them when the net has at most `nearest` others, else the `nearest` closest, the
 /// total and the box of the net. `after` is the index in the pin list of the instance.
 ///
-/// One scan of the pin and port tables serves the whole page. Memory: at most `nearest` rows
-/// per net of the page, so `limit * nearest` rows.
+/// The cost is the endpoints of the nets of the page (from the index). Memory: at most `nearest`
+/// rows per net of the page, so `limit * nearest` rows.
 ///
 /// # Errors
 /// `NotFound` for a dead instance; `InvalidParams` for a bad page size, cursor or `nearest`
 /// (zero or above `Limits::max_nearest`).
 pub fn instance_connections(
     d: &Design,
+    index: &NetIndex,
     inst: u32,
     after: u64,
     limit: usize,
@@ -294,7 +275,7 @@ pub fn instance_connections(
             acc[slot].anchor = Some([at.x, at.y]);
         }
     }
-    scan(d, inst, &nets, &mut acc, nearest);
+    collect(d, index, inst, &nets, &mut acc, nearest);
     let mut items = Vec::with_capacity(own.len());
     for &(pin, net) in &own {
         let slot = net.and_then(|n| nets.binary_search(&n).ok().map(|s| (n, s)));

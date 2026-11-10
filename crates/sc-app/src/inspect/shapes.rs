@@ -3,7 +3,7 @@
 use sc_db::Design;
 use sc_tiles::Kind as TileKind;
 
-use super::{Error, Limits, invalid, net_live, not_found};
+use super::{Error, Limits, NetIndex, invalid, net_live, not_found};
 
 /// One rectangle of the wiring of a net.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -30,13 +30,14 @@ pub struct NetShapes {
 
 /// The wires and vias of raw net `net` that touch `bbox` (`[x0, y0, x1, y1]`; all when `None`),
 /// at most `limit`, in segment order then via order. The expansion is that of the tile builder
-/// ([`sc_tiles::net_shapes`]), so the rectangles are those of the tiles.
+/// ([`sc_tiles::net_shapes_rows`], on the rows of the index), so the rectangles are those of the tiles.
 ///
 /// # Errors
 /// `NotFound` for a dead net; `InvalidParams` for a `limit` of zero or above `max_shapes`, or a
 /// box with a corner out of order.
 pub fn net_shapes(
     d: &Design,
+    index: &NetIndex,
     net: u32,
     bbox: Option<[i32; 4]>,
     limit: usize,
@@ -51,7 +52,8 @@ pub fn net_shapes(
     if !net_live(d, net) {
         return Err(not_found("the net is not a live row with a live module"));
     }
-    let (shapes, cut) = sc_tiles::net_shapes(d, net, bbox, limit);
+    let (shapes, cut) =
+        sc_tiles::net_shapes_rows(d, index.segs_of(net), index.vias_of(net), bbox, limit);
     let names = sc_tiles::tech_names(d);
     let items = shapes
         .into_iter()

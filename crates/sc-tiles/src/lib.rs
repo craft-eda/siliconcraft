@@ -22,7 +22,7 @@ pub use container::{Archive, ArchiveError, Meta, group_name, parse_group};
 pub use decode::{DecodeError, Limits, decode, decode_raw};
 pub use encode::{encode, encode_raw};
 #[cfg(feature = "build")]
-pub use geometry::{NetShape, net_shapes, tech_names};
+pub use geometry::{NetShape, net_shapes, net_shapes_rows, tech_names};
 pub use grid::{TileId, World, cover};
 pub use stats::{LayerCount, stats};
 

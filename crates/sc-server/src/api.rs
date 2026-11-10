@@ -203,6 +203,8 @@ fn inspect_reply(
 ) -> Result<Value, ApiError> {
     let design = &view.snapshot.design;
     let limits = &config.limits;
+    // Built by the first request that starts from a net; the others wait for that build.
+    let index = || view.net_index.get(design);
     let page = query.number("limit", config.default_page)?;
     let after: u64 = query.number("after", 0)?;
     match rest {
@@ -232,14 +234,14 @@ fn inspect_reply(
         }
         [net, id, points] if net == "net" && points == "points" => {
             query.only(&["after", "limit"])?;
-            let p = inspect::net_points(design, id_of(id)?, after, page, limits)?;
+            let p = inspect::net_points(design, index(), id_of(id)?, after, page, limits)?;
             Ok(page_json(&p, pin_point_json))
         }
         [net, id, shapes] if net == "net" && shapes == "shapes" => {
             query.only(&["bbox", "limit"])?;
             let window = query.get("bbox").map(bbox).transpose()?;
             let limit = query.number("limit", limits.max_shapes)?;
-            let s = inspect::net_shapes(design, id_of(id)?, window, limit, limits)?;
+            let s = inspect::net_shapes(design, index(), id_of(id)?, window, limit, limits)?;
             Ok(json!({
                 "items": s.items.iter().map(|r| json!({
                     "layer": r.layer,
@@ -258,8 +260,15 @@ fn inspect_reply(
         {
             query.only(&["after", "limit", "nearest"])?;
             let nearest = query.number("nearest", DEFAULT_NEAREST.min(limits.max_nearest))?;
-            let p =
-                inspect::instance_connections(design, id_of(id)?, after, page, nearest, limits)?;
+            let p = inspect::instance_connections(
+                design,
+                index(),
+                id_of(id)?,
+                after,
+                page,
+                nearest,
+                limits,
+            )?;
             Ok(page_json(&p, connection_json))
         }
         [net, id] if net == "net" => {
@@ -267,7 +276,7 @@ fn inspect_reply(
             let id: u32 = id
                 .parse()
                 .map_err(|_| ApiError::bad("the id is not a number in range"))?;
-            let p = inspect::net_endpoints(design, id, after, page, limits)?;
+            let p = inspect::net_endpoints_in(design, index(), id, after, page, limits)?;
             Ok(page_json(&p, endpoint_json))
         }
         _ => Err(ApiError::not_found("no such route")),
