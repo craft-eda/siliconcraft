@@ -1733,6 +1733,7 @@ fn lemma_candidates(
             ("candidates-excused", s.excused),
             ("candidates-excused-bits-cut", s.excused_bits_cut),
             ("candidates-x-guards", s.x_guards),
+            ("candidates-holds", s.holds),
             ("candidates-rtl", s.rtl),
             ("register-pairs", s.reg_stats.paired),
             ("register-unmatched-gold", s.reg_stats.unmatched_gold),

@@ -255,6 +255,10 @@ pub struct Seeds {
     pub x_guards: usize,
     /// The candidates from the RTL in the paired loop, after repeats are dropped and the cap.
     pub rtl: usize,
+    /// The simulation constants of the gold register bits that no flop pairs (a register that
+    /// only holds its reset value, the flop removed), and of their x latches, in the paired
+    /// loop.
+    pub holds: usize,
     /// The counts of the register pairing.
     pub reg_stats: RegPairStats,
     /// How many of `candidates` come first: the name and register pairs, the x latches of the
@@ -366,6 +370,49 @@ pub fn seeds_with(
     // is 1, and a pair may be inductive only together with that.
     let found = crate::excused::excused_search(aig, names, rails, sim.0, sim.1, sim.2);
     let (excused, excused_bits_cut) = (found.candidates, found.bits_cut);
+    // A gold register bit that no flop pairs is one whose flop synthesis replaced by the
+    // constant it holds. The pairs that read it are inductive only together with that constant,
+    // so it joins the paired loop: left to the second loop, the pairs fail first and the loop
+    // that runs on every simulation candidate has to do the whole proof. Its x latch joins too.
+    let paired_gold: std::collections::HashSet<u32> = regs
+        .candidates
+        .iter()
+        .filter_map(|c| match *c {
+            Candidate::Equal(g, _) | Candidate::Inverse(g, _) => Some(g.var()),
+            Candidate::Const(..)
+            | Candidate::EqualWhen(..)
+            | Candidate::Or2(..)
+            | Candidate::Or3(..) => None,
+        })
+        .chain(by_name.iter().filter_map(|c| match *c {
+            Candidate::Equal(g, _) => Some(g.var()),
+            _ => None,
+        }))
+        .collect();
+    let mut alone: std::collections::HashSet<u32> = std::collections::HashSet::new();
+    for (id, side, _) in names.iter() {
+        if side != Side::Gold {
+            continue;
+        }
+        let Some(lit) = aig.latch_lit(id) else {
+            continue;
+        };
+        if paired_gold.contains(&lit.var()) {
+            continue;
+        }
+        alone.insert(lit.var());
+        if let Some(x) = rails.get(lit)
+            && matches!(aig.node(x.var()), Some(Node::Latch(_)))
+        {
+            alone.insert(x.var());
+        }
+    }
+    let holds: Vec<Candidate> = simulated
+        .iter()
+        .copied()
+        .filter(|c| matches!(*c, Candidate::Const(l, _) if alone.contains(&l.var())))
+        .collect();
+    let n_holds = holds.len();
     let (n_x_zeros, n_reg_classes) = (x_zeros.len(), reg_classes.len());
     let mut seen = std::collections::HashSet::new();
     let mut candidates: Vec<Candidate> = by_name
@@ -375,6 +422,7 @@ pub fn seeds_with(
         .chain(reg_classes)
         .chain(excused.iter().copied())
         .chain(x_guards.iter().copied())
+        .chain(holds)
         .filter(|c| seen.insert(*c))
         .collect();
     let before = candidates.len();
@@ -400,6 +448,7 @@ pub fn seeds_with(
         excused_bits_cut,
         x_guards: x_guards.len(),
         rtl: n_rtl,
+        holds: n_holds,
         reg_stats: regs.stats,
         paired,
         simulated,
@@ -1054,6 +1103,79 @@ mod tests {
     fn b_and(b: &mut sc_equiv_aig::AigBuilder, x: Lit, y: Lit, z: Lit) -> Lit {
         let xy = b.and(x, y);
         b.and(xy, z)
+    }
+
+    #[test]
+    fn a_gold_register_without_a_flop_that_holds_a_constant_joins_the_paired_loop() {
+        // l0 and l1 pair; l2 and l4 are gold registers with no flop (their flops were replaced
+        // by the constants they hold), l3 is no register. All hold their reset value.
+        let d = design(&[false, false, false, false, true]);
+        let t = table(
+            &d,
+            &[(0, G, "a"), (1, I, "a_reg"), (2, G, "b"), (4, G, "c")],
+        );
+        let s = seeds(&d.aig, &t, &RailMap::new(), (4, 8, 7), SimScope::Cones);
+        let paired = &s.candidates[..s.paired];
+        let l = |k: usize| d.aig.latch_lit(d.ids[k]).unwrap_or_else(|| panic!("latch"));
+        assert!(paired.contains(&eq(&d, 0, 1)), "{paired:?}");
+        assert!(paired.contains(&Candidate::Const(l(2), false)), "{paired:?}");
+        assert!(paired.contains(&Candidate::Const(l(4), true)), "{paired:?}");
+        // The constant of a latch that is no gold register stays with the simulation.
+        assert!(!paired.contains(&Candidate::Const(l(3), false)), "{paired:?}");
+        assert!(s.simulated.contains(&Candidate::Const(l(3), false)));
+        assert_eq!(s.holds, 2);
+    }
+
+    #[test]
+    fn the_paired_loop_proves_a_pair_that_reads_a_held_gold_register() {
+        // Gold `a` loads `d | h`, where the gold register `h` holds 0 and has no flop; the flop
+        // `a_reg` loads `d`. The pair is inductive only with `h == 0`.
+        let mut b = Aig::builder();
+        let f = b.latch("first", Init::One);
+        b.set_next(f, Lit::FALSE);
+        let first = b.latch_lit(f);
+        let d = b.input("d");
+        let (a, i, h) = (
+            b.latch("a", Init::Zero),
+            b.latch("a_reg", Init::Zero),
+            b.latch("h", Init::Zero),
+        );
+        let (al, il, hl) = (b.latch_lit(a), b.latch_lit(i), b.latch_lit(h));
+        let next_a = !b.and(!d, !hl);
+        b.set_next(a, next_a);
+        b.set_next(i, d);
+        b.set_next(h, hl);
+        let differ = {
+            let x = b.and(al, !il);
+            let y = b.and(!al, il);
+            !b.and(!x, !y)
+        };
+        b.bad("out", differ);
+        let aig = b.finish().unwrap_or_else(|e| panic!("{e}"));
+        let mut names = NameTable::new();
+        names.insert(a, G, "a");
+        names.insert(i, I, "a_reg");
+        names.insert(h, G, "h");
+        let rails = RailMap::new();
+        let s = seeds(&aig, &names, &rails, (8, 16, 7), SimScope::Cones);
+        let budget = SearchBudget {
+            conflicts: None,
+            work: u64::MAX,
+            backstop: Duration::from_secs(10),
+            rounds: 50,
+        };
+        let paired = s.candidates[..s.paired].to_vec();
+        let out = induct(&aig, &rails, first, paired, &budget);
+        assert_eq!(out.proves, vec![0], "{out:?}");
+        assert!(out.lemmas.contains(&Candidate::Const(hl, false)));
+        // Without the constant the pair is not inductive: the loop proves nothing.
+        let without: Vec<Candidate> = s.candidates[..s.paired]
+            .iter()
+            .copied()
+            .filter(|c| *c != Candidate::Const(hl, false))
+            .collect();
+        let out = induct(&aig, &rails, first, without, &budget);
+        assert!(out.proves.is_empty(), "{out:?}");
     }
 
     #[test]
