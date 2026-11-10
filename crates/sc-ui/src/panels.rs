@@ -210,7 +210,40 @@ fn layers(ui: &mut egui::Ui, c: &mut Connected) {
     ui.separator();
     ui.checkbox(&mut c.labels, "Instance names at the finest level");
     ui.checkbox(&mut c.macro_labels, "Macro names");
+    analysis_overlays(ui, c);
     technology_layers(ui, c);
+}
+
+/// The overlays of the selection, with visibility only: the wiring of the selected net on every
+/// layer and the fly-lines.
+fn analysis_overlays(ui: &mut egui::Ui, c: &mut Connected) {
+    use crate::kit::controls::{Swatch, swatch};
+    let style = crate::view_style::overlay_style(ui.ctx());
+    ui.separator();
+    ui.strong("Analysis overlays");
+    for (on, kind, label) in [
+        (
+            &mut c.links.show_net,
+            Swatch::Outline(style.highlight),
+            "Selected net, all layers",
+        ),
+        (
+            &mut c.links.show_fly,
+            Swatch::Line(style.highlight),
+            "Fly-lines",
+        ),
+    ] {
+        ui.allocate_ui_with_layout(
+            egui::vec2(ui.available_width(), 24.0),
+            egui::Layout::left_to_right(egui::Align::Center),
+            |ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                ui.checkbox(on, "");
+                swatch(ui, &kind);
+                ui.label(label);
+            },
+        );
+    }
 }
 
 /// A number key of a routing layer: the key toggles the layer and the cut layer just above it.
@@ -589,8 +622,10 @@ fn pin_camera(c: &Connected, p: [i32; 2]) -> crate::tiles::Camera {
     reason = "the net summary and the instance legend in order"
 )]
 fn connectivity(ui: &mut egui::Ui, c: &mut Connected) {
-    use crate::netview::{FlyMode, driver_and_fanout};
+    use crate::netview::driver_and_fanout;
     let tok = crate::kit::tokens(ui.ctx());
+    let dbu = c.core.meta().dbu_per_micron;
+    let tech = style_for(ui.ctx());
     if let Some(n) = &c.links.net {
         ui.separator();
         ui.strong("Connectivity");
@@ -618,32 +653,32 @@ fn connectivity(ui: &mut egui::Ui, c: &mut Connected) {
                 });
             }
             Some(st) => {
-                let max = st.layers.iter().map(|l| l.length).max().unwrap_or(1).max(1);
+                let max = st.layers.iter().map(|l| l.length).max().unwrap_or(1);
                 let bound = if st.cut { "at least " } else { "" };
+                let unit = if dbu.is_some() { "um" } else { "DBU" };
                 ui.weak(format!(
-                    "routed length per layer ({bound}DBU), {} vias",
+                    "routed length per layer ({bound}{unit}), {} vias",
                     st.vias
                 ));
-                for l in &st.layers {
-                    ui.horizontal(|ui| {
-                        ui.add_sized(
-                            [70.0, 14.0],
-                            egui::Label::new(egui::RichText::new(&l.name).size(11.5)).truncate(),
-                        );
-                        let (r, _) =
-                            ui.allocate_exact_size(egui::vec2(90.0, 8.0), egui::Sense::hover());
-                        ui.painter().rect_filled(r, 2.0, tok.button);
-                        let f = (l.length as f32 / max as f32).clamp(0.0, 1.0);
-                        let mut fill = r;
-                        fill.set_width((r.width() * f).max(1.0));
-                        ui.painter().rect_filled(fill, 2.0, tok.accent);
-                        crate::kit::table::num_cell(ui, &l.length.to_string());
-                    });
-                }
+                let rows: Vec<crate::kit::bars::BarRow> = st
+                    .layers
+                    .iter()
+                    .map(|l| crate::kit::bars::BarRow {
+                        label: l.name.clone(),
+                        value: length_text(l.length, dbu),
+                        fraction: crate::kit::bars::bar_fraction(l.length, max),
+                        color: tech.technology(u32::from(l.layer)).stroke.color,
+                        off: !c.tech_on.contains(&l.layer),
+                    })
+                    .collect();
+                crate::kit::bars::bar_list(ui, &rows);
             }
             None => {}
         }
-        if let Some(text) = c.links.cut_text() {
+        for text in [c.links.cut_text(), c.links.failure_text()]
+            .into_iter()
+            .flatten()
+        {
             ui.colored_label(tok.text_dim, text);
         }
         if let Some(pins) = &n.pins {
@@ -686,55 +721,125 @@ fn connectivity(ui: &mut egui::Ui, c: &mut Connected) {
         }
     }
     if c.links.inst.is_some() {
-        ui.separator();
-        ui.strong("Fly-lines");
-        if c.links.mode == FlyMode::Off {
-            ui.weak("Fly-lines are off (toolbar).");
-            return;
+        connections_table(ui, c, &tok);
+    }
+}
+
+/// The text of a length: micrometres when the unit is known, else DBU.
+fn length_text(dbu_len: i64, dbu_per_micron: Option<u32>) -> String {
+    match dbu_per_micron {
+        Some(d) if d > 0 => format!("{:.1}", dbu_len as f64 / f64::from(d)),
+        _ => dbu_len.to_string(),
+    }
+}
+
+/// The camera that fits the box `b` (DBU), with at most 300 points across it.
+fn box_camera(c: &Connected, b: [i32; 4]) -> crate::tiles::Camera {
+    let w = f64::from(b[2] - b[0]).max(1000.0);
+    let h = f64::from(b[3] - b[1]).max(1000.0);
+    crate::tiles::Camera {
+        center: [
+            f64::midpoint(f64::from(b[0]), f64::from(b[2])),
+            f64::midpoint(f64::from(b[1]), f64::from(b[3])),
+        ],
+        scale: (c.fit.scale * 0.5).max(300.0 / w.max(h)),
+    }
+}
+
+/// The connections of a selected instance: the switch for clock, reset and power nets and a
+/// table of its pins (net colour, pin, direction, net, fanout); a click on a row zooms to the net.
+fn connections_table(ui: &mut egui::Ui, c: &mut Connected, tok: &sc_craft_adapter::theme::Tokens) {
+    use crate::kit::table::{Col, DENSE_ROW_HEIGHT, Width, name_cell, num_cell, table};
+    use crate::netview::{Dir, FlyMode, connection_rows};
+    ui.separator();
+    ui.strong("Connections");
+    if c.links.mode == FlyMode::Off {
+        ui.weak("Fly-lines are off (toolbar).");
+        return;
+    }
+    let mut show = c.links.show_infra;
+    ui.horizontal(|ui| {
+        crate::kit::controls::switch(ui, &mut show);
+        ui.label("Show clock, reset and power nets");
+    });
+    c.links.show_infra = show;
+    for text in [c.links.cut_text(), c.links.failure_text()]
+        .into_iter()
+        .flatten()
+    {
+        ui.colored_label(tok.text_dim, text);
+    }
+    let Some(conns) = c.links.conns() else {
+        ui.weak("loading...");
+        return;
+    };
+    let rows = connection_rows(conns, c.links.show_infra);
+    if rows.is_empty() {
+        ui.weak("no connected pins");
+        return;
+    }
+    let style = crate::view_style::overlay_style(ui.ctx());
+    let cols = [
+        Col::new("", Width::Fixed(18.0)),
+        Col::new("Pin", Width::Fixed(48.0)),
+        Col::new("Dir", Width::Fixed(30.0)),
+        Col::new("Net", Width::Rest),
+        Col::new("Fanout", Width::Fixed(52.0)).right(),
+    ];
+    let height = (rows.len() as f32 * DENSE_ROW_HEIGHT + 24.0).min(220.0);
+    let mut zoom = None;
+    ui.allocate_ui(egui::vec2(ui.available_width(), height), |ui| {
+        let out = table(
+            ui,
+            "instconns",
+            &cols,
+            rows.len(),
+            None,
+            DENSE_ROW_HEIGHT,
+            |i, col, ui| {
+                let r = &rows[i];
+                let color =
+                    style.series.nets[crate::netview::net_slot(r.net) % style.series.nets.len()];
+                match col {
+                    0 if !r.hidden => {
+                        crate::kit::controls::swatch(
+                            ui,
+                            &crate::kit::controls::Swatch::Fill(color),
+                        );
+                    }
+                    0 => {}
+                    1 => {
+                        ui.label(egui::RichText::new(&r.pin).font(crate::kit::mono(11.0)));
+                    }
+                    2 => {
+                        ui.weak(match r.dir {
+                            Dir::Driver => "out",
+                            Dir::Load => "in",
+                            Dir::Bidir => "io",
+                        });
+                    }
+                    3 => {
+                        if r.hidden {
+                            ui.weak(format!(
+                                "{} ({}, hidden)",
+                                r.net_name,
+                                r.class.map_or("", |k| k.name())
+                            ));
+                        } else {
+                            name_cell(ui, &r.net_name);
+                        }
+                    }
+                    _ => num_cell(ui, &r.fanout.to_string()),
+                }
+            },
+        );
+        if let Some(i) = out.clicked {
+            zoom = rows[i].bbox;
         }
-        let mut show = c.links.show_infra;
-        ui.horizontal(|ui| {
-            crate::kit::controls::switch(ui, &mut show);
-            ui.label("Clock, reset and power nets");
-        });
-        c.links.show_infra = show;
-        let style = crate::view_style::overlay_style(ui.ctx());
-        match c.links.instance_plan() {
-            None => {
-                ui.weak("loading...");
-            }
-            Some(plan) => {
-                if plan.legend.is_empty() {
-                    ui.weak("no connected pins");
-                }
-                for row in &plan.legend {
-                    let color = style.series.nets
-                        [crate::netview::net_slot(row.net) % style.series.nets.len()];
-                    let color = if row.hidden {
-                        color.gamma_multiply(0.35)
-                    } else {
-                        color
-                    };
-                    let value = match (row.class, row.hidden) {
-                        (Some(k), true) => format!("{} pin(s), {} hidden", row.pins, k.name()),
-                        (Some(k), false) => format!("{} pin(s), {}", row.pins, k.name()),
-                        (None, _) => format!("{} pin(s)", row.pins),
-                    };
-                    crate::kit::controls::legend_chip(
-                        ui,
-                        &crate::kit::controls::Swatch::Line(color),
-                        &row.name,
-                        Some(&value),
-                    );
-                }
-                if plan.cut_nets > 0 {
-                    ui.colored_label(
-                        tok.text_dim,
-                        format!("{} net(s) show only the nearest ends", plan.cut_nets),
-                    );
-                }
-            }
-        }
+    });
+    if let Some(b) = zoom {
+        let target = box_camera(c, b);
+        c.zoom_to(ui.ctx(), target);
     }
 }
 

@@ -131,13 +131,19 @@ enum Wait {
     Tree(Option<(String, u32)>),
     NetLookup(String),
     Net,
-    NetPoints,
+    NetPoints {
+        cid: String,
+        id: u32,
+    },
     NetShapes {
         cid: String,
         id: u32,
         window: Option<[i32; 4]>,
     },
-    Conns,
+    Conns {
+        cid: String,
+        id: u32,
+    },
     Console,
 }
 
@@ -204,6 +210,8 @@ pub struct Connected {
     waiting: HashMap<u64, Wait>,
     seen_version: u64,
     switches_applied: u64,
+    /// The time of the frame in seconds (set by the shell), for the waits after a failure.
+    pub clock: f64,
 }
 
 impl Connected {
@@ -297,6 +305,7 @@ impl Connected {
             waiting: HashMap::new(),
             seen_version: 0,
             switches_applied: 0,
+            clock: 0.0,
         };
         c.ask_tree(None);
         c
@@ -430,9 +439,15 @@ impl Connected {
     /// Asks for the wires of the net in the view `view` (DBU) when the ones on screen do not
     /// serve it. Called once per frame; it asks for one window at a time.
     pub fn want_window(&mut self, view: [i32; 4]) {
-        if let Some(w) = self.links.want_window(view) {
+        let now = self.now();
+        if let Some(w) = self.links.want_window(view, now) {
             self.send_wants(vec![w]);
         }
+    }
+
+    /// The time of the frame in seconds.
+    fn now(&self) -> f64 {
+        self.clock
     }
 
     fn send_wants(&mut self, wants: Vec<crate::netview::Want>) {
@@ -440,7 +455,11 @@ impl Connected {
         for w in wants {
             match w {
                 Want::Points { cid, net } => {
-                    self.send(Req::NetPoints { cid, id: net }, Wait::NetPoints);
+                    let wait = Wait::NetPoints {
+                        cid: cid.clone(),
+                        id: net,
+                    };
+                    self.send(Req::NetPoints { cid, id: net }, wait);
                 }
                 Want::Shapes { cid, net, window } => {
                     let wait = Wait::NetShapes {
@@ -458,7 +477,11 @@ impl Connected {
                     );
                 }
                 Want::Connections { cid, inst } => {
-                    self.send(Req::Connections { cid, id: inst }, Wait::Conns);
+                    let wait = Wait::Conns {
+                        cid: cid.clone(),
+                        id: inst,
+                    };
+                    self.send(Req::Connections { cid, id: inst }, wait);
                 }
             }
         }
@@ -624,6 +647,9 @@ impl Connected {
                 self.send(Req::Net { cid, id: h.net }, Wait::Net);
             }
         }
+        let now = self.now();
+        let again = self.links.retry(now);
+        self.send_wants(again);
         for (ticket, resp) in self.session.replies() {
             let Some(wait) = self.waiting.remove(&ticket) else {
                 continue;
@@ -674,7 +700,7 @@ impl Connected {
             (Wait::Net, Resp::Net { id, endpoints }) => {
                 self.highlight = Some(highlight::from_endpoints(id, &endpoints));
             }
-            (Wait::NetPoints, Resp::NetPoints { cid, id, pins, cut }) => {
+            (Wait::NetPoints { .. }, Resp::NetPoints { cid, id, pins, cut }) => {
                 let active = self.cid();
                 let pins = crate::netview::Pins {
                     pins: pins.iter().map(crate::netview::Pin::from_row).collect(),
@@ -697,10 +723,10 @@ impl Connected {
                     .links
                     .apply_shapes(&active, &cid, id, window, &items, cut);
             }
-            (Wait::Conns, Resp::Connections { cid, id, rows }) => {
+            (Wait::Conns { .. }, Resp::Connections { cid, id, rows, cut }) => {
                 let active = self.cid();
                 let conns = rows.iter().map(crate::netview::Conn::from_row).collect();
-                let _ = self.links.apply_connections(&active, &cid, id, conns);
+                let _ = self.links.apply_connections(&active, &cid, id, conns, cut);
             }
             (Wait::Console, Resp::Report(v)) => {
                 self.output.push(format!(
@@ -733,7 +759,18 @@ impl Connected {
                     }
                 }
                 Wait::NetShapes { cid, id, window } => {
-                    self.links.shapes_failed(&cid, id, window);
+                    let now = self.now();
+                    self.links.shapes_failed(&cid, id, window, now);
+                    self.errors.push(e);
+                }
+                Wait::NetPoints { cid, id } => {
+                    let now = self.now();
+                    self.links.points_failed(&cid, id, now);
+                    self.errors.push(e);
+                }
+                Wait::Conns { cid, id } => {
+                    let now = self.now();
+                    self.links.connections_failed(&cid, id, now);
                     self.errors.push(e);
                 }
                 _ => self.errors.push(e),

@@ -183,6 +183,9 @@ pub struct ConnRow {
     /// True when `others` is shorter than `others_total`.
     #[serde(default)]
     pub cut: bool,
+    /// The box of every placed end of the net.
+    #[serde(default)]
+    pub bbox: Option<[i32; 4]>,
 }
 
 /// One rectangle of the wiring of a net.

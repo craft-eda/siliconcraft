@@ -6,6 +6,7 @@
 //! - `chip`: the state chip and the panel header.
 //! - `status_bar`: the status bar with its fixed slots.
 //! - `controls`: switch, segmented control, swatch, legend chip, tooltip.
+//! - `bars`: the bar list (a label, a bar and a value per row).
 //! - `table`: tables on `egui_extras::TableBuilder`.
 //! - `overlay`: the canvas overlay primitives, each with one style of `view_style`.
 //!
@@ -13,6 +14,7 @@
 //! `view_style`; the kit holds no colour literal.
 
 pub mod analysis;
+pub mod bars;
 pub mod chip;
 pub mod controls;
 pub mod motion;

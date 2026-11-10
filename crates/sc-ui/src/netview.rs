@@ -21,6 +21,8 @@ pub const POINT_PAGES: usize = 10;
 const MARGIN: f64 = 0.25;
 /// A window that holds this many times the area of the view is refetched when the reply was cut.
 const ZOOM_REFETCH: f64 = 6.0;
+/// How long a failed request waits before it is asked again, in seconds (the tile rule).
+use crate::tiles::RETRY_AFTER;
 
 /// What the fly-line toggle shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -75,6 +77,10 @@ impl Dir {
 pub struct Pin {
     /// `owner/pin`.
     pub label: String,
+    /// The name of the owner (an instance, or a module for a port).
+    pub owner_name: String,
+    /// The name of the pin.
+    pub name: String,
     /// The row of the owner.
     pub owner: u32,
     /// The place in DBU, when it has one.
@@ -88,6 +94,8 @@ impl Pin {
     pub fn from_row(r: &PointRow) -> Pin {
         Pin {
             label: format!("{}/{}", r.owner.name, r.pin.name),
+            owner_name: r.owner.name.clone(),
+            name: r.pin.name.clone(),
             owner: r.owner.id,
             point: r.x.zip(r.y).map(|(x, y)| [x, y]),
             dir: Dir::parse(&r.dir),
@@ -153,13 +161,17 @@ pub struct Pins {
 }
 
 /// What one selected net shows.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct NetData {
     pub cid: String,
     pub id: u32,
     pub pins: Option<Pins>,
     pub shapes: Option<Shapes>,
     pub stats: Option<Stats>,
+    /// When the last shapes request failed; cleared by a reply.
+    shapes_failed: Option<f64>,
+    /// When the last points request failed; cleared by a reply.
+    pins_failed: Option<f64>,
     /// The window of the shapes request on its way.
     #[allow(
         clippy::option_option,
@@ -176,6 +188,8 @@ pub struct Conn {
     pub others: Vec<Pin>,
     pub total: u64,
     pub cut: bool,
+    /// The box of every placed end of the net, `[x0, y0, x1, y1]`.
+    pub bbox: Option<[i32; 4]>,
 }
 
 impl Conn {
@@ -187,16 +201,21 @@ impl Conn {
             others: r.others.iter().map(Pin::from_row).collect(),
             total: r.others_total,
             cut: r.cut,
+            bbox: r.bbox,
         }
     }
 }
 
 /// What a selected instance shows.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct InstData {
     pub cid: String,
     pub id: u32,
     pub conns: Option<Vec<Conn>>,
+    /// True when the instance has more pins than were read.
+    pub pins_cut: bool,
+    /// When the last request failed; cleared by a reply.
+    failed: Option<f64>,
 }
 
 /// A request the state wants sent.
@@ -218,13 +237,30 @@ pub enum Want {
 }
 
 /// The connectivity state of the canvas.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct NetView {
     pub mode: FlyMode,
     /// Clock, reset and power nets of an instance are drawn.
     pub show_infra: bool,
+    /// The layer row "Selected net, all layers" is on.
+    pub show_net: bool,
+    /// The layer row "Fly-lines" is on.
+    pub show_fly: bool,
     pub net: Option<NetData>,
     pub inst: Option<InstData>,
+}
+
+impl Default for NetView {
+    fn default() -> Self {
+        Self {
+            mode: FlyMode::default(),
+            show_infra: false,
+            show_net: true,
+            show_fly: true,
+            net: None,
+            inst: None,
+        }
+    }
 }
 
 impl NetView {
@@ -240,6 +276,8 @@ impl NetView {
                     pins: None,
                     shapes: None,
                     stats: None,
+                    shapes_failed: None,
+                    pins_failed: None,
                     inflight: Some(None),
                 });
                 vec![
@@ -259,6 +297,8 @@ impl NetView {
                     cid: cid.to_owned(),
                     id,
                     conns: None,
+                    pins_cut: false,
+                    failed: None,
                 });
                 self.connection_wants()
             }
@@ -294,6 +334,7 @@ impl NetView {
         match &mut self.net {
             Some(n) if n.cid == cid && cid == active && n.id == net => {
                 n.pins = Some(pins);
+                n.pins_failed = None;
                 true
             }
             _ => false,
@@ -317,6 +358,7 @@ impl NetView {
             return false;
         }
         n.inflight = None;
+        n.shapes_failed = None;
         let items: Vec<Shape> = items.iter().map(Shape::from_row).collect();
         if n.stats.is_none() {
             n.stats = Some(stats_of(&items, cut));
@@ -325,23 +367,73 @@ impl NetView {
         true
     }
 
-    /// A shapes request failed: the next frame may ask again.
-    pub fn shapes_failed(&mut self, cid: &str, net: u32, window: Option<[i32; 4]>) {
+    /// A shapes request failed at `now` (seconds): nothing asks again before [`RETRY_AFTER`].
+    pub fn shapes_failed(&mut self, cid: &str, net: u32, window: Option<[i32; 4]>, now: f64) {
         if let Some(n) = &mut self.net
             && n.cid == cid
             && n.id == net
             && n.inflight == Some(window)
         {
             n.inflight = None;
-            // Without a first reply the net has no shapes to show; keep it quiet.
-            if n.shapes.is_none() {
-                n.shapes = Some(Shapes {
-                    items: Vec::new(),
-                    window,
-                    cut: true,
-                });
-            }
+            n.shapes_failed = Some(now);
         }
+    }
+
+    /// A points request failed at `now`.
+    pub fn points_failed(&mut self, cid: &str, net: u32, now: f64) {
+        if let Some(n) = &mut self.net
+            && n.cid == cid
+            && n.id == net
+        {
+            n.pins_failed = Some(now);
+        }
+    }
+
+    /// A connections request failed at `now`.
+    pub fn connections_failed(&mut self, cid: &str, inst: u32, now: f64) {
+        if let Some(i) = &mut self.inst
+            && i.cid == cid
+            && i.id == inst
+        {
+            i.failed = Some(now);
+        }
+    }
+
+    /// The requests to ask again at `now`: the points of a net and the connections of an
+    /// instance that failed at least [`RETRY_AFTER`] ago. Each is asked once per period.
+    pub fn retry(&mut self, now: f64) -> Vec<Want> {
+        let mut wants = Vec::new();
+        if let Some(n) = &mut self.net
+            && n.pins_failed.is_some_and(|t| now - t >= RETRY_AFTER)
+        {
+            n.pins_failed = None;
+            wants.push(Want::Points {
+                cid: n.cid.clone(),
+                net: n.id,
+            });
+        }
+        if self.mode != FlyMode::Off
+            && let Some(i) = &mut self.inst
+            && i.failed.is_some_and(|t| now - t >= RETRY_AFTER)
+        {
+            i.failed = None;
+            wants.push(Want::Connections {
+                cid: i.cid.clone(),
+                inst: i.id,
+            });
+        }
+        wants
+    }
+
+    /// The text of the failure of a request that waits to be asked again, if there is one.
+    #[must_use]
+    pub fn failure_text(&self) -> Option<&'static str> {
+        let net = self
+            .net
+            .as_ref()
+            .is_some_and(|n| n.shapes_failed.is_some() || n.pins_failed.is_some());
+        let inst = self.inst.as_ref().is_some_and(|i| i.failed.is_some());
+        (net || inst).then_some("Request failed, asking again")
     }
 
     /// The connections of an instance arrived (see [`NetView::apply_points`]).
@@ -351,28 +443,33 @@ impl NetView {
         cid: &str,
         inst: u32,
         conns: Vec<Conn>,
+        pins_cut: bool,
     ) -> bool {
         match &mut self.inst {
             Some(i) if i.cid == cid && cid == active && i.id == inst => {
                 i.conns = Some(conns);
+                i.pins_cut = pins_cut;
+                i.failed = None;
                 true
             }
             _ => false,
         }
     }
 
-    /// The shapes request a frame with `view` (`[x0, y0, x1, y1]` DBU) needs, if any. It marks
-    /// the request as on its way, so one asks at a time.
-    pub fn want_window(&mut self, view: [i32; 4]) -> Option<Want> {
+    /// The shapes request a frame with `view` (`[x0, y0, x1, y1]` DBU) needs at `now`, if any.
+    /// It marks the request as on its way, so one asks at a time, and after a failure it waits
+    /// [`RETRY_AFTER`] seconds.
+    pub fn want_window(&mut self, view: [i32; 4], now: f64) -> Option<Want> {
         let n = self.net.as_mut()?;
-        if n.inflight.is_some() {
+        if n.inflight.is_some() || n.shapes_failed.is_some_and(|t| now - t < RETRY_AFTER) {
             return None;
         }
-        let s = n.shapes.as_ref()?;
-        if !window_needed(s, view) {
-            return None;
-        }
-        let window = Some(expand(view, MARGIN));
+        let window = match &n.shapes {
+            // The whole net has not arrived: only a failure asks again.
+            None if n.shapes_failed.is_some() => None,
+            Some(s) if window_needed(s, view) => Some(expand(view, MARGIN)),
+            None | Some(_) => return None,
+        };
         n.inflight = Some(window);
         Some(Want::Shapes {
             cid: n.cid.clone(),
@@ -394,16 +491,25 @@ impl NetView {
     /// The star of an unrouted selected net, when the toggle shows it.
     #[must_use]
     pub fn star(&self) -> Option<Star> {
-        if self.mode == FlyMode::Off || !self.unrouted() {
+        if self.mode == FlyMode::Off || !self.show_fly || !self.unrouted() {
             return None;
         }
         let pins = &self.net.as_ref()?.pins.as_ref()?.pins;
         star(pins, FLY_LIMIT)
     }
 
+    /// The connections of a selected instance, once they arrived.
+    #[must_use]
+    pub fn conns(&self) -> Option<&[Conn]> {
+        self.inst.as_ref()?.conns.as_deref()
+    }
+
     /// The text of the badge that says something was cut, if something was.
     #[must_use]
     pub fn cut_text(&self) -> Option<&'static str> {
+        if self.inst.as_ref().is_some_and(|i| i.pins_cut) {
+            return Some("Pins cut");
+        }
         let n = self.net.as_ref()?;
         let wires = n.shapes.as_ref().is_some_and(|s| s.cut);
         let pins = n.pins.as_ref().is_some_and(|p| p.cut);
@@ -418,7 +524,7 @@ impl NetView {
     /// The lines of a selected instance and the legend of its nets, when the toggle shows them.
     #[must_use]
     pub fn instance_plan(&self) -> Option<InstancePlan> {
-        if self.mode == FlyMode::Off {
+        if self.mode == FlyMode::Off || !self.show_fly {
             return None;
         }
         let conns = self.inst.as_ref()?.conns.as_ref()?;
@@ -618,10 +724,63 @@ pub struct LegendRow {
     pub hidden: bool,
 }
 
+/// An end of a fly-line: a pin of another instance on a net of the selected one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct End {
+    pub net: u32,
+    pub at: [i32; 2],
+    pub dir: Dir,
+    /// The name of its owner, the text of its label.
+    pub owner: String,
+}
+
+/// One row of the connections table of an instance.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConnView {
+    /// The pin of the instance.
+    pub pin: String,
+    pub dir: Dir,
+    pub net: u32,
+    pub net_name: String,
+    /// The other ends of the net.
+    pub fanout: u64,
+    pub class: Option<NetClass>,
+    /// True when the net is behind the switch and not drawn.
+    pub hidden: bool,
+    /// The box of the net, to zoom to.
+    pub bbox: Option<[i32; 4]>,
+}
+
+/// The rows of the connections table: every connected pin of the instance, in pin order.
+#[must_use]
+pub fn connection_rows(conns: &[Conn], show_infra: bool) -> Vec<ConnView> {
+    conns
+        .iter()
+        .filter_map(|c| {
+            let (net, name) = c.net.as_ref()?;
+            let class = net_class(name);
+            Some(ConnView {
+                pin: c.pin.name.clone(),
+                dir: c.pin.dir,
+                net: *net,
+                net_name: name.clone(),
+                fanout: c.total,
+                class,
+                hidden: class.is_some() && !show_infra,
+                bbox: c.bbox,
+            })
+        })
+        .collect()
+}
+
 /// The fly-lines of an instance and its legend.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct InstancePlan {
     pub lines: Vec<Line>,
+    /// The ends the lines run to, outlined and labelled on the canvas, in line order.
+    pub ends: Vec<End>,
+    /// The pins of the instance itself that have a line: `(net, place, direction)`.
+    pub own: Vec<(u32, [i32; 2], Dir)>,
     pub legend: Vec<LegendRow>,
     /// Nets with more other ends than the reply carries.
     pub cut_nets: usize,
@@ -659,6 +818,7 @@ pub fn instance_plan(conns: &[Conn], show_infra: bool) -> InstancePlan {
         let Some(me) = c.pin.point else {
             continue;
         };
+        plan.own.push((*net, me, c.pin.dir));
         match c.pin.dir {
             Dir::Load => {
                 if let Some(d) = c
@@ -672,6 +832,14 @@ pub fn instance_plan(conns: &[Conn], show_infra: bool) -> InstancePlan {
                         to: me,
                         net: *net,
                     });
+                    if let Some(o) = c.others.iter().find(|o| o.point == Some(d)) {
+                        plan.ends.push(End {
+                            net: *net,
+                            at: d,
+                            dir: o.dir,
+                            owner: o.owner_name.clone(),
+                        });
+                    }
                 }
             }
             Dir::Driver | Dir::Bidir => {
@@ -684,6 +852,12 @@ pub fn instance_plan(conns: &[Conn], show_infra: bool) -> InstancePlan {
                             from: me,
                             to: p,
                             net: *net,
+                        });
+                        plan.ends.push(End {
+                            net: *net,
+                            at: p,
+                            dir: o.dir,
+                            owner: o.owner_name.clone(),
                         });
                     }
                 }
@@ -718,9 +892,18 @@ mod tests {
         }
     }
 
+    fn pin_named(name: &str) -> Pin {
+        Pin {
+            name: name.into(),
+            ..pin(None, Dir::Load)
+        }
+    }
+
     fn pin(p: Option<[i32; 2]>, dir: Dir) -> Pin {
         Pin {
             label: "u/p".into(),
+            owner_name: "u".into(),
+            name: "p".into(),
             owner: 1,
             point: p,
             dir,
@@ -828,9 +1011,9 @@ mod tests {
         assert!(v.apply_shapes("cid-b", "cid-b", 1, None, &items, false));
         let mut i = NetView::default();
         let _ = i.select(CID, "instance", 3);
-        assert!(!i.apply_connections("cid-b", CID, 3, vec![]));
-        assert!(!i.apply_connections(CID, CID, 4, vec![]));
-        assert!(i.apply_connections(CID, CID, 3, vec![]));
+        assert!(!i.apply_connections("cid-b", CID, 3, vec![], false));
+        assert!(!i.apply_connections(CID, CID, 4, vec![], false));
+        assert!(i.apply_connections(CID, CID, 3, vec![], false));
     }
 
     #[test]
@@ -839,28 +1022,31 @@ mod tests {
         let _ = v.select(CID, "net", 1);
         let view = [0, 0, 1000, 1000];
         // Nothing yet: the first request is on its way.
-        assert!(v.want_window(view).is_none());
+        assert!(v.want_window(view, 0.0).is_none());
         let items = [shape(1, "wire", [0, 0, 100, 10])];
         assert!(v.apply_shapes(CID, CID, 1, None, &items, false));
-        assert!(v.want_window(view).is_none(), "the whole net is in memory");
+        assert!(
+            v.want_window(view, 0.0).is_none(),
+            "the whole net is in memory"
+        );
 
         let mut c = NetView::default();
         let _ = c.select(CID, "net", 1);
         assert!(c.apply_shapes(CID, CID, 1, None, &items, true));
-        let Some(Want::Shapes { window, .. }) = c.want_window(view) else {
+        let Some(Want::Shapes { window, .. }) = c.want_window(view, 0.0) else {
             panic!("a cut net asks for the view");
         };
         let window = window.unwrap();
         assert!(window[0] < 0 && window[2] > 1000, "the window has a margin");
         // One request at a time.
-        assert!(c.want_window([5000, 5000, 6000, 6000]).is_none());
+        assert!(c.want_window([5000, 5000, 6000, 6000], 0.0).is_none());
         assert!(c.apply_shapes(CID, CID, 1, Some(window), &items, true));
         // The same view again: no request.
-        assert!(c.want_window(view).is_none());
+        assert!(c.want_window(view, 0.0).is_none());
         // A small pan stays inside the margin.
-        assert!(c.want_window([100, 100, 1100, 1100]).is_none());
+        assert!(c.want_window([100, 100, 1100, 1100], 0.0).is_none());
         // A big pan leaves the window.
-        assert!(c.want_window([4000, 0, 5000, 1000]).is_some());
+        assert!(c.want_window([4000, 0, 5000, 1000], 0.0).is_some());
     }
 
     #[test]
@@ -878,13 +1064,140 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_first_request_does_not_loop() {
+    fn a_failed_request_waits_before_it_asks_again() {
+        let view = [0, 0, 1000, 1000];
+        // The first, whole-net request fails: it is asked again once per period, no sooner.
         let mut v = NetView::default();
         let _ = v.select(CID, "net", 1);
-        v.shapes_failed(CID, 1, None);
-        let s = v.net.as_ref().unwrap().shapes.as_ref().unwrap();
-        assert!(s.cut && s.items.is_empty());
+        v.shapes_failed(CID, 1, None, 10.0);
         assert!(!v.unrouted(), "an unknown net is not drawn as unrouted");
+        assert!(v.failure_text().is_some());
+        let mut asked = 0;
+        let mut t = 10.0;
+        for _ in 0..600 {
+            t += 0.01;
+            if v.want_window(view, t).is_some() {
+                asked += 1;
+                v.shapes_failed(CID, 1, None, t);
+            }
+        }
+        // Six seconds of frames: at most one request per two seconds.
+        assert!((2..=3).contains(&asked), "{asked}");
+        // Once more, then every other frame inside the wait is refused, whatever the view.
+        let t = t + 2.5;
+        let _ = v.want_window(view, t);
+        v.shapes_failed(CID, 1, None, t);
+        assert!(v.want_window(view, t + 0.5).is_none());
+        assert!(v.want_window([5000, 5000, 6000, 6000], t + 0.5).is_none());
+        assert!(v.want_window(view, t + RETRY_AFTER + 0.1).is_some());
+
+        // A pan refetch that fails on a net that has shapes.
+        let mut c = NetView::default();
+        let _ = c.select(CID, "net", 1);
+        let items = [shape(1, "wire", [0, 0, 100, 10])];
+        assert!(c.apply_shapes(CID, CID, 1, None, &items, true));
+        let Some(Want::Shapes { window, .. }) = c.want_window(view, 20.0) else {
+            panic!("asks for the view");
+        };
+        c.shapes_failed(CID, 1, window, 20.1);
+        assert!(c.want_window(view, 20.2).is_none());
+        assert!(c.want_window(view, 21.9).is_none());
+        let Some(Want::Shapes { window: w2, .. }) = c.want_window(view, 22.2) else {
+            panic!("asks again after the wait");
+        };
+        assert_eq!(w2, window);
+        // A reply ends the failure.
+        assert!(c.apply_shapes(CID, CID, 1, w2, &items, true));
+        assert_eq!(c.failure_text(), None);
+    }
+
+    #[test]
+    fn failed_points_and_connections_are_retried_once_per_period() {
+        let mut v = NetView::default();
+        let _ = v.select(CID, "net", 1);
+        v.points_failed(CID, 1, 5.0);
+        assert_eq!(v.retry(6.0), Vec::<Want>::new());
+        assert_eq!(
+            v.retry(7.1),
+            vec![Want::Points {
+                cid: CID.into(),
+                net: 1
+            }]
+        );
+        assert!(v.retry(7.2).is_empty(), "asked, now waiting for the reply");
+        let mut i = NetView::default();
+        let _ = i.select(CID, "instance", 4);
+        i.connections_failed(CID, 4, 1.0);
+        assert_eq!(i.retry(2.9), Vec::<Want>::new());
+        assert_eq!(
+            i.retry(3.0),
+            vec![Want::Connections {
+                cid: CID.into(),
+                inst: 4
+            }]
+        );
+        // A failure of another selection is ignored.
+        i.connections_failed(CID, 9, 3.0);
+        assert_eq!(i.retry(9.0), Vec::<Want>::new());
+    }
+
+    #[test]
+    fn the_connections_table_lists_every_connected_pin() {
+        let mk = |pin: &str, net: u32, name: &str, total: u64| {
+            let mut p = pin_named(pin);
+            p.dir = Dir::Load;
+            Conn {
+                pin: p,
+                net: Some((net, name.into())),
+                others: vec![],
+                total,
+                cut: false,
+                bbox: Some([0, 0, 10, 10]),
+            }
+        };
+        let mut loose = mk("Z", 0, "x", 0);
+        loose.net = None;
+        let rows = connection_rows(
+            &[mk("A", 1, "data", 3), mk("CLK", 2, "clk_i", 900), loose],
+            false,
+        );
+        assert_eq!(
+            rows.iter()
+                .map(|r| (r.pin.as_str(), r.net, r.fanout, r.hidden))
+                .collect::<Vec<_>>(),
+            vec![("A", 1, 3, false), ("CLK", 2, 900, true)]
+        );
+        assert!(!connection_rows(&[mk("CLK", 2, "clk_i", 9)], true)[0].hidden);
+        assert_eq!(rows[0].bbox, Some([0, 0, 10, 10]));
+    }
+
+    #[test]
+    fn the_ends_of_the_lines_carry_their_owner_names() {
+        let mut other = pin(Some([50, 0]), Dir::Load);
+        other.owner_name = "U388".into();
+        let conn = Conn {
+            pin: pin(Some([10, 20]), Dir::Driver),
+            net: Some((2, "b".into())),
+            others: vec![other],
+            total: 1,
+            cut: false,
+            bbox: None,
+        };
+        let p = instance_plan(&[conn], false);
+        assert_eq!(p.ends.len(), 1);
+        assert_eq!((p.ends[0].owner.as_str(), p.ends[0].at), ("U388", [50, 0]));
+    }
+
+    #[test]
+    fn a_cut_instance_says_so_and_the_layer_rows_hide_the_drawing() {
+        let mut v = NetView::default();
+        let _ = v.select(CID, "instance", 3);
+        assert!(v.apply_connections(CID, CID, 3, vec![], true));
+        assert_eq!(v.cut_text(), Some("Pins cut"));
+        assert!(v.instance_plan().is_some());
+        v.show_fly = false;
+        assert!(v.instance_plan().is_none());
+        assert!(v.conns().is_some(), "the table stays");
     }
 
     #[test]
@@ -918,6 +1231,7 @@ mod tests {
             )],
             total: 1,
             cut: false,
+            bbox: None,
         };
         let conns = [
             conn(1, "data", Dir::Load, [10, 10], [0, 0]),
@@ -946,6 +1260,7 @@ mod tests {
             ],
             total: 2,
             cut: true,
+            bbox: None,
         };
         let output = Conn {
             pin: pin(Some([10, 20]), Dir::Driver),
@@ -953,6 +1268,7 @@ mod tests {
             others: vec![pin(Some([70, 0]), Dir::Load), pin(None, Dir::Load)],
             total: 2,
             cut: false,
+            bbox: None,
         };
         let p = instance_plan(&[input, output], false);
         assert_eq!(
@@ -991,6 +1307,7 @@ mod tests {
             others: vec![pin(Some([5, 5]), Dir::Load)],
             total: 1,
             cut: false,
+            bbox: None,
         }];
         let p = instance_plan(&conns, false);
         assert_eq!(net_slot(p.lines[0].net), net_slot(42));
@@ -1105,6 +1422,7 @@ mod tests {
             others: vec![],
             others_total: 0,
             cut: false,
+            bbox: None,
         });
         assert_eq!(c.net, Some((5, "n".into())));
     }

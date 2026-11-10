@@ -404,6 +404,9 @@ impl eframe::App for Workstation {
     )]
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        if let Some(c) = self.model.conn.as_mut() {
+            c.clock = ctx.input(|i| i.time);
+        }
         self.model.poll(&self.repaint);
         let mut actions = Vec::new();
         if let Some(native) = self.native_menu.as_mut() {

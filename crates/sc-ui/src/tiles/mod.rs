@@ -255,7 +255,7 @@ pub fn instance_rect(rect: [i32; 4], origin: [i64; 2]) -> [f32; 4] {
 }
 
 /// How long a tile that failed to load waits before it is asked for again, in seconds.
-const RETRY_AFTER: f64 = 2.0;
+pub(crate) const RETRY_AFTER: f64 = 2.0;
 
 /// Operations kept for a GPU that does not acknowledge before the core sends a full state.
 const OUTBOX_MAX: usize = 4096;

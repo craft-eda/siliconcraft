@@ -193,6 +193,8 @@ pub enum Resp {
         id: u32,
         /// One row per pin.
         rows: Vec<crate::client::ConnRow>,
+        /// True when the instance has more pins than the request reads.
+        cut: bool,
     },
     /// The report of a command, undo or redo.
     Report(Value),
@@ -539,6 +541,7 @@ fn serve_job(api: &Api, shared: &Mutex<Shared>, req: Req) -> Resp {
                 Ok(p) => Resp::Connections {
                     cid,
                     id,
+                    cut: p.next.is_some(),
                     rows: p.items,
                 },
                 Err(e) => fail(e),
