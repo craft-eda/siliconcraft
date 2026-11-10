@@ -1295,6 +1295,9 @@ fn state_banner(painter: &egui::Painter, rect: Rect, c: &Connected, plan: &Plan)
     if c.core.staging_cid().is_some() {
         lines.push(("Updating the view...".into(), tone(ObjectRole::Highlight)));
     }
+    if let Some(note) = crate::tiles::reduced_note(plan) {
+        lines.push((note, tone(ObjectRole::Alert)));
+    }
     if !plan.no_hole {
         lines.push((
             "Loading tiles...".into(),

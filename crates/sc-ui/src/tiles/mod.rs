@@ -32,7 +32,31 @@ use sc_tiles::{Feature, Kind, Tile, TileId, World, cover};
 pub use source::{CachedSource, DiskCache, HttpSource, TileSource, valid_cid};
 
 /// Default byte cap of decoded and uploaded data.
+///
+/// Memory bound of one pyramid. The blobs of the last plan (its tiles in every shown group, the
+/// stand-ins drawn for them and the root of every group) are never evicted; every other blob is,
+/// least recently used first, so the cache holds `max(cap, kept bytes)`. A plan is cut to a
+/// coarser level until its estimate is at most `cap / 2` (per group and level: the mean of the
+/// blobs seen, else the mean of the same kind of blob, raster or vector, else a prior), and
+/// every plan checks the real bytes of the previous plan's kept blobs and cuts one more level
+/// when they exceed `cap / 2`. So, once a plan has been checked, the kept bytes are at most
+/// `cap / 2`, and the cache is at most `cap`. Between two plans only the blobs that arrived
+/// since the last one are added, and each blob of a plan is asked for once, so the transient
+/// excess is the blobs of one plan. The one exception is level 0, the floor of the cut: a tile
+/// and its root are the same blob, so the kept set there is one blob per shown group, whatever
+/// its size.
 pub const CACHE_BYTES: usize = 512 << 20;
+
+/// The size of a blob that has a raster, before one of its group has been seen: two rasters.
+const RASTER_PRIOR_BYTES: usize = 2 * 2 * sc_tiles::RASTER_LEN;
+
+/// The size of a blob without a raster, before one of its group has been seen.
+const VECTOR_PRIOR_BYTES: usize = 32 << 10;
+
+/// Mean of a sum and a count; `None` for no blob.
+fn mean(s: Option<&(usize, usize)>) -> Option<usize> {
+    s.filter(|s| s.1 > 0).map(|s| s.0 / s.1)
+}
 
 /// What the cache knows about a tile.
 #[derive(Clone)]
@@ -170,9 +194,25 @@ pub struct Plan {
     pub no_hole: bool,
     /// Every needed tile is known (decoded or empty).
     pub sharp: bool,
+    /// How many levels coarser than the screen asks the tiles are, so that the plan fits the
+    /// memory budget; 0 when the view is at its natural level and while no blob has been seen
+    /// (the cut then rests on priors only).
+    pub reduced: u8,
     /// Physical pixels per DBU.
     #[allow(dead_code, reason = "read by the tests")]
     pub px_per_dbu: f64,
+}
+
+/// What the canvas says while the plan is cut to a coarser level than the scale asks for.
+#[must_use]
+pub fn reduced_note(plan: &Plan) -> Option<String> {
+    (plan.reduced > 0).then(|| {
+        format!(
+            "Reduced detail: tiles {} level{} coarser, the tile cache is too small for the layers shown.",
+            plan.reduced,
+            if plan.reduced == 1 { "" } else { "s" }
+        )
+    })
 }
 
 /// The paint order of a group: the placement layers first, then the technology layers from the
@@ -220,11 +260,39 @@ const RETRY_AFTER: f64 = 2.0;
 /// Operations kept for a GPU that does not acknowledge before the core sends a full state.
 const OUTBOX_MAX: usize = 4096;
 
+/// The level a pyramid is planned at, held from frame to frame.
+///
+/// The level depends on the zoom (the natural level), the size of the canvas and the sizes of the
+/// blobs seen, never on where the camera is: the tile count it is judged by is the most a view
+/// of that size can need at the level. A cut relaxes only when the finer level is under 3/8 of
+/// the cap while it tightens above 1/2, so a camera that stands still or pans stays at its
+/// level. What remains timing dependent is the sizes seen (which blobs arrived first).
+#[derive(Clone, Copy)]
+struct Cut {
+    /// The level the scale asks for.
+    natural: u8,
+    /// The level used.
+    level: u8,
+    /// The finest level allowed, lowered when the real bytes of a plan came out over half of
+    /// the cap; it holds until the natural level changes.
+    max: u8,
+}
+
 /// One pyramid, one content id: its cache, its fetchers and what the GPU has still to do.
 pub struct Pyramid {
     /// The pyramid.
     pub meta: ClientMeta,
     cache: ByteLru<Key, Entry>,
+    /// The blobs of the last plan: the cache never evicts them.
+    keep: HashSet<Key>,
+    /// Bytes and number of the blobs that arrived (decoded or empty), per group and level.
+    seen_level: HashMap<(u16, u8), (usize, usize)>,
+    /// The same per group and kind of blob: has a raster or not (an empty tile counts as none).
+    seen_kind: HashMap<(u16, bool), (usize, usize)>,
+    /// The same per group.
+    seen_group: HashMap<u16, (usize, usize)>,
+    /// The level the plan was cut to, see [`Cut`].
+    cut: Option<Cut>,
     /// The fetch pool.
     pub fetcher: Fetcher,
     failed: HashMap<Key, f64>,
@@ -244,6 +312,11 @@ impl Pyramid {
         Pyramid {
             meta,
             cache: ByteLru::new(cap),
+            keep: HashSet::new(),
+            seen_level: HashMap::new(),
+            seen_kind: HashMap::new(),
+            seen_group: HashMap::new(),
+            cut: None,
             fetcher,
             failed: HashMap::new(),
             pending: Vec::new(),
@@ -254,11 +327,26 @@ impl Pyramid {
     }
 
     fn put(&mut self, id: Key, entry: Entry, upload: bool) {
-        let (entry_bytes, new) = match &entry {
-            Entry::Empty => (64, None),
-            Entry::Loaded(l) => (loaded_bytes(&l.tile), upload.then(|| Arc::clone(l))),
+        let (entry_bytes, new, raster) = match &entry {
+            Entry::Empty => (64, None, false),
+            Entry::Loaded(l) => (
+                loaded_bytes(&l.tile),
+                upload.then(|| Arc::clone(l)),
+                !l.tile.rasters.is_empty(),
+            ),
         };
-        let ev = self.cache.insert(id, entry, entry_bytes);
+        if self.cache.peek(&id).is_none() {
+            let add = |s: &mut (usize, usize)| {
+                s.0 += entry_bytes;
+                s.1 += 1;
+            };
+            add(self.seen_level.entry((id.0, id.1.z)).or_default());
+            add(self.seen_group.entry(id.0).or_default());
+            if matches!(entry, Entry::Loaded(_)) {
+                add(self.seen_kind.entry((id.0, raster)).or_default());
+            }
+        }
+        let ev = self.cache.insert(id, entry, entry_bytes, &self.keep);
         self.pending.extend(ev.into_iter().map(GpuOp::Evict));
         if let Some(l) = new {
             self.pending.push(GpuOp::Upload(l));
@@ -326,7 +414,8 @@ impl Pyramid {
             cam.center[0] + half[0],
             cam.center[1] + half[1],
         ];
-        let (z, mut tiles) = cover(&world, view, pxd);
+        let (natural, natural_tiles) = cover(&world, view, pxd);
+        let (z, mut tiles) = self.fit_level(&world, view, natural, natural_tiles, groups);
         let ts = world.tile_side(z) as f64;
         let dist = |t: &TileId| {
             let b = t.bounds(&world);
@@ -335,6 +424,12 @@ impl Pyramid {
             dx * dx + dy * dy
         };
         tiles.sort_by(|a, b| dist(a).total_cmp(&dist(b)));
+        // Said only once a blob has been seen: before, the cut rests on priors alone.
+        let reduced = if self.seen_group.is_empty() {
+            0
+        } else {
+            natural - z
+        };
         let root = TileId { z: 0, x: 0, y: 0 };
         let mut visible: HashSet<TileId> = tiles.iter().copied().collect();
         visible.insert(root);
@@ -396,6 +491,15 @@ impl Pyramid {
         // within a group the coarse sources come first, so a finer tile drawn later never sits
         // under a coarser one.
         draws.sort_by_key(|d| (group_rank(d.group), d.source.z));
+        // What this frame uses stays in the cache until a later plan says otherwise.
+        let mut keep: HashSet<Key> = draws.iter().map(|d| (d.group, d.source)).collect();
+        for g in groups {
+            keep.insert((*g, root));
+            keep.extend(tiles.iter().map(|t| (*g, *t)));
+        }
+        self.keep = keep;
+        let evicted = self.cache.trim(&self.keep);
+        self.pending.extend(evicted.into_iter().map(GpuOp::Evict));
         self.requested += self.fetcher.request_all(&asks) as u64;
         Plan {
             z,
@@ -403,7 +507,105 @@ impl Pyramid {
             draws,
             no_hole,
             sharp,
+            reduced,
             px_per_dbu: pxd,
+        }
+    }
+
+    /// The size to plan for one blob of `group` at level `z`: the mean of the blobs seen there,
+    /// else of the blobs of the group of the same kind (the archive tells the size of the
+    /// features of a group, and a level is a raster where they would be under two pixels), else
+    /// a prior. A group the archive gives no size for takes the mean of all its blobs seen.
+    fn blob_estimate(&self, world: &World, group: u16, z: u8) -> usize {
+        if let Some(m) = mean(self.seen_level.get(&(group, z))) {
+            return m;
+        }
+        let tech = if group == sc_tiles::PLACEMENT {
+            sc_tiles::Layer::NONE
+        } else {
+            group
+        };
+        let dim = self
+            .meta
+            .sizes
+            .iter()
+            .filter(|s| s.0 == tech)
+            .map(|s| i64::from(s.2[0].min(s.2[1])))
+            .min();
+        match dim {
+            Some(d) => {
+                let raster = d * sc_tiles::TILE_PX < sc_tiles::MIN_VECTOR_PX * world.tile_side(z);
+                mean(self.seen_kind.get(&(group, raster))).unwrap_or(if raster {
+                    RASTER_PRIOR_BYTES
+                } else {
+                    VECTOR_PRIOR_BYTES
+                })
+            }
+            None => mean(self.seen_group.get(&group)).unwrap_or(RASTER_PRIOR_BYTES),
+        }
+    }
+
+    /// Bytes of the kept blobs of the last plan that are in the cache.
+    fn kept_bytes(&self) -> usize {
+        self.keep
+            .iter()
+            .filter_map(|k| self.cache.bytes_of(k))
+            .sum()
+    }
+
+    /// The level to plan at and its tiles: the natural level of the scale, or a coarser one
+    /// while the estimate of the plan is over half of the cap (see [`CACHE_BYTES`]).
+    fn fit_level(
+        &mut self,
+        world: &World,
+        view: [f64; 4],
+        natural: u8,
+        natural_tiles: Vec<TileId>,
+        groups: &[u16],
+    ) -> (u8, Vec<TileId>) {
+        let cap = self.cache.cap();
+        // The most tiles a view of this size covers at a level, wherever it is.
+        let tiles_at = |z: u8| -> usize {
+            let ts = world.tile_side(z) as f64;
+            let axis = |lo: f64, hi: f64| ((hi - lo) / ts).floor() as usize + 2;
+            let all = 1usize << z;
+            axis(view[0], view[2])
+                .min(all)
+                .saturating_mul(axis(view[1], view[3]).min(all))
+        };
+        let cost = |z: u8| -> usize {
+            let per_tile: usize = groups
+                .iter()
+                .map(|g| self.blob_estimate(world, *g, z))
+                .fold(0, usize::saturating_add);
+            tiles_at(z).saturating_mul(per_tile)
+        };
+        let prev = self.cut.filter(|c| c.natural == natural);
+        let mut max = prev.map_or(natural, |c| c.max);
+        let mut level = prev.map_or(natural, |c| c.level);
+        if let Some(c) = prev
+            && c.level > 0
+            && self.kept_bytes() > cap / 2
+        {
+            // The real bytes of the last plan say the estimate was low.
+            max = max.min(c.level - 1);
+        }
+        level = level.min(max);
+        while level > 0 && cost(level) > cap / 2 {
+            level -= 1;
+        }
+        while level < natural.min(max) && cost(level + 1) <= cap / 8 * 3 {
+            level += 1;
+        }
+        self.cut = Some(Cut {
+            natural,
+            level,
+            max,
+        });
+        if level == natural {
+            (level, natural_tiles)
+        } else {
+            (level, cover(world, view, world.px_per_dbu(level)).1)
         }
     }
 

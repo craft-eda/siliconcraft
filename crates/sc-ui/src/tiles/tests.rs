@@ -181,21 +181,21 @@ fn core(cap: usize) -> Core {
 #[test]
 fn cache_evicts_by_bytes_lru() {
     let mut c: ByteLru<u32, &str> = ByteLru::new(100);
-    assert_eq!(c.insert(1, "a", 40), Vec::<u32>::new());
-    assert_eq!(c.insert(2, "b", 40), Vec::<u32>::new());
+    assert_eq!(c.insert(1, "a", 40, &HashSet::new()), Vec::<u32>::new());
+    assert_eq!(c.insert(2, "b", 40, &HashSet::new()), Vec::<u32>::new());
     // touch 1 so 2 is the oldest
     assert_eq!(c.get(&1), Some(&"a"));
-    let ev = c.insert(3, "c", 40);
+    let ev = c.insert(3, "c", 40, &HashSet::new());
     assert_eq!(ev, vec![2]);
     assert_eq!(c.used(), 80);
     assert!(c.peek(&2).is_none() && c.peek(&1).is_some() && c.peek(&3).is_some());
     // an entry larger than the cap evicts everything else but stays itself
-    let ev = c.insert(4, "d", 500);
+    let ev = c.insert(4, "d", 500, &HashSet::new());
     assert_eq!(ev.len(), 2);
     assert_eq!(c.len(), 1);
     assert_eq!(c.used(), 500);
     // replacing an entry adjusts the total
-    c.insert(4, "e", 10);
+    c.insert(4, "e", 10, &HashSet::new());
     assert_eq!(c.used(), 10);
 }
 
@@ -348,7 +348,7 @@ fn plan_draws_the_ancestor_clipped_and_queues_the_missing_tiles() {
 
 #[test]
 fn plan_with_nothing_cached_asks_for_the_root_first_and_reports_a_hole() {
-    let mut c = core(1 << 20);
+    let mut c = core(64 << 20);
     let cam = Camera {
         center: [-1000.0 + 524_288.0, -2000.0 + 524_288.0],
         scale: 512.0 * 4.0 / 1_048_576.0,
@@ -1140,4 +1140,397 @@ fn the_draws_are_in_group_order_and_coarse_before_fine_within_a_group() {
         order.contains(&(2, 0)) && order.contains(&(3, 1)),
         "{order:?}"
     );
+}
+
+/// The twelve groups of a routed design: the placement group and eleven technology layers.
+fn twelve() -> Vec<u16> {
+    let mut g: Vec<u16> = (1..=11).collect();
+    g.push(P);
+    g
+}
+
+/// A camera that shows the whole die at level 3 (about 64 tiles) on a 4096 px canvas.
+fn level3() -> (Camera, [f64; 2]) {
+    let w = world();
+    let side = w.side() as f64;
+    (
+        Camera {
+            center: [
+                f64::from(w.origin[0]) + side / 2.0,
+                f64::from(w.origin[1]) + side / 2.0,
+            ],
+            scale: w.px_per_dbu(3),
+        },
+        [4096.0, 4096.0],
+    )
+}
+
+/// Every tile of levels 0 to 3 in every group, each with a label of about 2 kB.
+fn pyramid_of_twelve(script: &Script, cid: &str) {
+    let text = "x".repeat(2000);
+    for z in 0..=3u8 {
+        for y in 0..(1u32 << z) {
+            for x in 0..(1u32 << z) {
+                for g in twelve() {
+                    script.put_in(cid, g, &labelled(id(z, x, y), &text));
+                }
+            }
+        }
+    }
+}
+
+/// What a steady camera costs: fetches per frame and tiles of its own plan that were evicted.
+struct Run {
+    /// Blobs of the plan of the last frame (needed tiles times groups).
+    wanted: usize,
+    /// Requests that reached the source in the last 100 frames.
+    late_fetches: usize,
+    /// Requests in all frames.
+    fetches: usize,
+    /// Evictions, in all frames, of a blob the plan of the frame before used.
+    plan_evictions: usize,
+    /// The last frame had no hole and drew every needed tile at its level.
+    settled: bool,
+    /// The plan of the last frame.
+    reduced: u8,
+    /// Most bytes the cache held in any frame.
+    peak_bytes: usize,
+}
+
+fn steady(cap: usize, frames: u32) -> Run {
+    let script = Arc::new(Script::default());
+    pyramid_of_twelve(&script, OLD);
+    let source: Arc<dyn TileSource> = script.clone();
+    let mut c = Core::new(source, meta_with(OLD, twelve()), 4, cap, Arc::new(|| {}));
+    c.set_groups(&twelve());
+    let (cam, view) = level3();
+    let mut prev: HashSet<Key> = HashSet::new();
+    let (mut plan_evictions, mut peak_bytes) = (0, 0);
+    let (mut at_late, mut last) = (0, None);
+    for step in 0..frames {
+        let now = f64::from(step);
+        c.poll(now);
+        let plan = c.plan(&cam, view, 1.0, now);
+        let work = acked(&mut c);
+        plan_evictions += work
+            .ops
+            .iter()
+            .filter(|o| matches!(o, GpuOp::Evict(k) if prev.contains(k)))
+            .count();
+        peak_bytes = peak_bytes.max(c.cache_bytes());
+        prev = plan
+            .needed
+            .iter()
+            .flat_map(|t| twelve().into_iter().map(move |g| (g, *t)))
+            .chain(plan.draws.iter().map(|d| (d.group, d.source)))
+            .collect();
+        if step + 100 == frames {
+            at_late = script.asked().len();
+        }
+        last = Some(plan);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let plan = last.unwrap();
+    Run {
+        wanted: plan.needed.len() * twelve().len(),
+        late_fetches: script.asked().len() - at_late,
+        fetches: script.asked().len(),
+        plan_evictions,
+        settled: plan.no_hole && plan.sharp,
+        reduced: plan.reduced,
+        peak_bytes,
+    }
+}
+
+#[test]
+fn a_cache_larger_than_the_plan_reaches_zero_fetches() {
+    // About 64 to 81 tiles times 12 groups of 4.3 kB is 3.3 to 4.2 MB; the plan may use half of
+    // the cache, which has 16 MB.
+    let r = steady(16 << 20, 400);
+    assert!(r.settled, "no hole and sharp: {} wanted", r.wanted);
+    assert_eq!(r.late_fetches, 0);
+    assert_eq!(r.plan_evictions, 0);
+    assert_eq!(r.reduced, 0);
+}
+
+#[test]
+fn a_plan_larger_than_the_cache_never_evicts_itself_and_stops_fetching() {
+    // The plan wants 3.3 MB; the cache holds 2.5 MB.
+    let cap = 5 << 19;
+    let r = steady(cap, 600);
+    let msg = format!(
+        "wanted {} blobs, {} fetches ({} in the last 100 frames), {} evictions of the plan, \
+         peak {} bytes, reduced {}",
+        r.wanted, r.fetches, r.late_fetches, r.plan_evictions, r.peak_bytes, r.reduced
+    );
+    assert_eq!(r.late_fetches, 0, "{msg}");
+    assert_eq!(r.plan_evictions, 0, "{msg}");
+    assert!(r.settled, "{msg}");
+    assert!(r.reduced > 0, "coarser levels are shown and said so: {msg}");
+    assert!(r.peak_bytes <= cap, "{msg}");
+}
+
+#[test]
+fn the_cache_never_evicts_a_kept_entry() {
+    let mut c: ByteLru<u32, &str> = ByteLru::new(100);
+    c.insert(1, "a", 40, &HashSet::new());
+    c.insert(2, "b", 40, &HashSet::new());
+    let keep: HashSet<u32> = [1].into();
+    // 1 is the oldest but kept: 2 goes.
+    assert_eq!(c.insert(3, "c", 40, &keep), vec![2]);
+    // Everything else kept: the cache grows over its cap rather than drop a kept entry.
+    let keep: HashSet<u32> = [1, 3].into();
+    assert_eq!(c.insert(4, "d", 40, &keep), Vec::<u32>::new());
+    assert_eq!(c.used(), 120);
+    // Once the keep set is gone the next insert brings it back under the cap.
+    assert_eq!(c.insert(5, "e", 10, &HashSet::new()), vec![1]);
+    assert_eq!(c.used(), 90);
+}
+
+/// A tile of one label of 2000 bytes, so that every blob has the same size.
+fn blob(t: TileId) -> Tile {
+    labelled(t, &"x".repeat(2000))
+}
+
+fn blob_bytes() -> usize {
+    loaded_bytes(&blob(id(0, 0, 0)))
+}
+
+/// A camera that shows the die at level `z`: the scale of the level, `px` canvas pixels.
+fn at_level(z: u8, px: f64, shift: f64) -> (Camera, [f64; 2]) {
+    let w = world();
+    let side = w.side() as f64;
+    (
+        Camera {
+            center: [
+                f64::from(w.origin[0]) + side / 2.0 + shift,
+                f64::from(w.origin[1]) + side / 2.0,
+            ],
+            scale: w.px_per_dbu(z),
+        },
+        [px, px],
+    )
+}
+
+#[test]
+fn the_blobs_of_the_last_plan_survive_the_arrival_of_others() {
+    // The plan is level 1 (4 tiles) and the root of one group: 5 blobs, 21 kB, in a cache of
+    // 100 kB. 40 tiles of level 3 then arrive, 172 kB. Plain LRU drops the plan, the kept set
+    // does not.
+    let cap = 100_000;
+    let mut c = core(cap);
+    for t in level1_tiles() {
+        c.insert(t, Some(blob(t)));
+    }
+    c.insert(id(0, 0, 0), Some(blob(id(0, 0, 0))));
+    let (cam, view) = level1();
+    let plan = c.plan(&cam, view, 1.0, 0.0);
+    assert!(plan.sharp && plan.z == 1 && plan.reduced == 0);
+    for n in 0..40 {
+        let t = id(3, n % 8, n / 8);
+        c.insert(t, Some(blob(t)));
+    }
+    assert!(c.cache_bytes() <= cap, "{} bytes", c.cache_bytes());
+    for t in level1_tiles().into_iter().chain([id(0, 0, 0)]) {
+        assert!(c.loaded(P, t).is_some(), "{t:?} was evicted");
+    }
+    // A later plan elsewhere releases them.
+    let (cam, view) = at_level(0, 512.0, 0.0);
+    let plan = c.plan(&cam, view, 1.0, 1.0);
+    assert_eq!(plan.z, 0);
+    for n in 0..40 {
+        let t = id(3, n % 8, n / 8);
+        c.insert(t, Some(blob(t)));
+    }
+    assert!(c.loaded(P, id(1, 1, 1)).is_none());
+    assert!(c.loaded(P, id(0, 0, 0)).is_some());
+    assert!(c.cache_bytes() <= cap);
+}
+
+#[test]
+fn the_cut_tightens_relaxes_and_does_not_flap_while_standing_or_panning() {
+    let b = blob_bytes();
+    let mut c = core(200 * b);
+    // One blob seen: every blob is estimated at its size. Whole die at level 4 needs 256 tiles
+    // (256 b), over half of the cap (100 b); level 3 needs 64 b.
+    c.insert(id(3, 0, 0), Some(blob(id(3, 0, 0))));
+    let mut step = 0.0;
+    let mut level = |c: &mut Core, z: u8, px: f64, shift: f64| {
+        step += 1.0;
+        let (cam, view) = at_level(z, px, shift);
+        let p = c.plan(&cam, view, 1.0, step);
+        (p.z, p.reduced)
+    };
+    // Standing still and panning at level 4: level 3 every frame.
+    for n in 0..20 {
+        let shift = f64::from(n) * 20_000.0;
+        assert_eq!(level(&mut c, 4, 8192.0, shift), (3, 1), "frame {n}");
+    }
+    for _ in 0..20 {
+        assert_eq!(level(&mut c, 4, 8192.0, 0.0), (3, 1));
+    }
+    // Zoomed out to the level that fits: natural.
+    assert_eq!(level(&mut c, 3, 4096.0, 0.0), (3, 0));
+    // In again: tightened again.
+    assert_eq!(level(&mut c, 4, 8192.0, 0.0), (3, 1));
+    // A view of 100 tiles (100 b) is between 3/8 and 1/2 of the cap: the level it came from stays.
+    assert_eq!(level(&mut c, 4, 4096.0, 0.0), (3, 1));
+    // A view of 36 tiles (36 b) is under 3/8: relaxed to the natural level.
+    assert_eq!(level(&mut c, 4, 2048.0, 0.0), (4, 0));
+    assert_eq!(level(&mut c, 4, 4096.0, 0.0), (4, 0), "held in the band");
+    for n in 0..20 {
+        let shift = f64::from(n) * 20_000.0;
+        assert_eq!(level(&mut c, 4, 4096.0, shift), (4, 0), "frame {n}");
+    }
+    // The whole die again: tightened.
+    assert_eq!(level(&mut c, 4, 8192.0, 0.0), (3, 1));
+}
+
+#[test]
+fn the_real_bytes_of_the_kept_blobs_cut_one_more_level() {
+    let b = blob_bytes();
+    let cap = 400 * b;
+    let mut c = core(cap);
+    // One small blob seen: the estimate of level 3 (64 tiles) is far under the cap.
+    c.insert(id(3, 0, 0), Some(labelled(id(3, 0, 0), "x")));
+    let (cam, view) = at_level(3, 4096.0, 0.0);
+    assert_eq!(c.plan(&cam, view, 1.0, 0.0).z, 3);
+    // Three blobs of the plan turn out to hold 0.6 of the cap together.
+    let keep = c.active.keep.clone();
+    let mut kept: Vec<Key> = keep.iter().copied().filter(|k| k.1.z == 3).collect();
+    kept.sort_by_key(|k| k.1);
+    for k in &kept[..3] {
+        c.active.cache.insert(*k, Entry::Empty, cap / 5, &keep);
+    }
+    assert!(c.active.kept_bytes() > cap / 2);
+    assert_eq!(c.plan(&cam, view, 1.0, 1.0).z, 2);
+    // The cut holds although the estimate would allow level 3.
+    for step in 2..20 {
+        let p = c.plan(&cam, view, 1.0, f64::from(step));
+        assert_eq!((p.z, p.reduced), (2, 1));
+    }
+    assert!(c.active.kept_bytes() <= cap / 2);
+    // Another zoom starts again from its own natural level.
+    let (cam, view) = at_level(2, 2048.0, 0.0);
+    assert_eq!(c.plan(&cam, view, 1.0, 30.0).z, 2);
+}
+
+#[test]
+fn a_pyramid_that_is_being_fetched_pins_its_own_blobs() {
+    let script = Arc::new(Script::default());
+    full(&script, OLD, "o");
+    full(&script, &hex(2), "n");
+    let source: Arc<dyn TileSource> = script.clone();
+    let cap = 100_000;
+    let mut c = Core::new(source, meta(OLD), 2, cap, Arc::new(|| {}));
+    assert!(sharp(&mut c));
+    // Hold the new pyramid back so that it is still the staging one.
+    for t in level1_tiles() {
+        script.hold(&hex(2), t);
+    }
+    // The other tiles are taken over from the one on screen, so sizes are known.
+    c.begin_switch(meta(&hex(2)), Some(&[id(1, 0, 0)]));
+    let plan = plan_once(&mut c, 9000);
+    assert!(plan.sharp, "the pyramid on screen is whole");
+    assert_eq!(c.staging_cid(), Some(&*hex(2)));
+    let want: HashSet<Key> = level1_tiles()
+        .into_iter()
+        .chain([id(0, 0, 0)])
+        .map(|t| (P, t))
+        .collect();
+    let staging = c.staging.as_mut().expect("still staging");
+    assert_eq!(staging.keep, want);
+    // Its blobs arrive and then others in great number: the kept ones stay in the staging cache.
+    for t in &want {
+        let l = Arc::new(Loaded {
+            group: P,
+            id: t.1,
+            tile: blob(t.1),
+        });
+        staging.put(*t, Entry::Loaded(l), false);
+    }
+    for n in 0..40 {
+        let t = id(3, n % 8, n / 8);
+        let l = Arc::new(Loaded {
+            group: P,
+            id: t,
+            tile: blob(t),
+        });
+        staging.put((P, t), Entry::Loaded(l), false);
+    }
+    assert!(staging.cache.used() <= cap);
+    for t in &want {
+        assert!(staging.cache.peek(t).is_some(), "{t:?} was evicted");
+    }
+    // The pyramid on screen keeps its own set meanwhile and drops the staging one at the swap.
+    assert_eq!(c.active.keep, want);
+    for t in level1_tiles() {
+        script.release(&hex(2), t);
+    }
+    assert!(sharp(&mut c));
+    assert_eq!(c.switches, 1);
+    assert_eq!(c.active.keep, want);
+}
+
+#[test]
+fn the_note_says_a_cut_only_once_blobs_have_been_seen() {
+    let script = Arc::new(Script::default());
+    pyramid_of_twelve(&script, OLD);
+    let source: Arc<dyn TileSource> = script.clone();
+    let mut c = Core::new(
+        source,
+        meta_with(OLD, twelve()),
+        4,
+        5 << 19,
+        Arc::new(|| {}),
+    );
+    c.set_groups(&twelve());
+    let (cam, view) = level3();
+    // The first frame rests on priors: cut, but nothing is said.
+    let first = c.plan(&cam, view, 1.0, 0.0);
+    assert!(first.z < 3);
+    assert_eq!(first.reduced, 0);
+    assert_eq!(reduced_note(&first), None);
+    // Once blobs have arrived the cut is real and is said.
+    let mut note = None;
+    for step in 1..600 {
+        c.poll(f64::from(step));
+        let p = c.plan(&cam, view, 1.0, f64::from(step));
+        if p.reduced > 0 {
+            note = reduced_note(&p);
+            assert_eq!(p.reduced, 3 - p.z);
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let note = note.expect("a note");
+    assert!(
+        note.contains("level coarser") || note.contains("levels coarser"),
+        "{note}"
+    );
+    // No cut, no note: the whole die at level 1 in a large cache.
+    let mut c = core(64 << 20);
+    let (cam, view) = level1();
+    assert_eq!(reduced_note(&c.plan(&cam, view, 1.0, 0.0)), None);
+}
+
+#[test]
+fn the_cache_keeps_its_order_through_touches_and_kept_entries() {
+    let none = HashSet::new();
+    let mut c: ByteLru<u32, ()> = ByteLru::new(30);
+    for k in 1..=3 {
+        assert_eq!(c.insert(k, (), 10, &none), Vec::<u32>::new());
+    }
+    // Many touches of 1 make the queue long and stale; the order is still 2, 3, 1.
+    for _ in 0..200 {
+        let _ = c.get(&1);
+    }
+    assert_eq!(c.insert(4, (), 10, &none), vec![2]);
+    assert_eq!(c.insert(5, (), 10, &none), vec![3]);
+    // Order now 1, 4, 5. 1 is kept: 4 goes, and 1 is still the oldest after that.
+    let keep: HashSet<u32> = [1].into();
+    assert_eq!(c.insert(6, (), 10, &keep), vec![4]);
+    assert_eq!(c.insert(7, (), 10, &none), vec![1]);
+    assert_eq!(c.used(), 30);
+    assert_eq!(c.bytes_of(&5), Some(10));
 }

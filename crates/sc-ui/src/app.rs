@@ -187,7 +187,7 @@ fn show_tool_hint(ui: &mut egui::Ui, tool: Tool, tokens: &theme::Tokens) {
                     Tool::Pan => "Drag to pan the layout",
                     Tool::Zoom => "Drag a rectangle to zoom to it · Click to zoom in, Alt or Shift out · Esc cancels",
                     Tool::Ruler => {
-                        "Drag to measure · Shift keeps it level or plumb · Esc cancels · Alt turns snapping off · Shift+K clears the rulers · Middle drag pans"
+                        "Click to start, click to end and chain on · Shift keeps it level or plumb · Esc ends the chain · Alt turns snapping off · Shift+K clears the rulers · Middle drag pans"
                     }
                 };
                 ui.label(egui::RichText::new(hint).size(12.5).color(tokens.text));
