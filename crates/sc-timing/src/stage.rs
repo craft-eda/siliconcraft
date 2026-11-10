@@ -204,6 +204,15 @@ impl Timer {
         (p != crate::graph::NO_PIN && p.0 < nl.pin_base()).then(|| PinId::new(p.0))
     }
 
+    /// A key of vertex `v` that survives a renumbering of the graph: the number of its source
+    /// pin (a pin of the netlist, or the pin base plus the port for a port); `None` for a spare
+    /// slot. Equal keys are the same pin or port.
+    #[must_use]
+    pub fn vertex_key(&self, v: VertexId) -> Option<u32> {
+        let p = *self.graph.vertex_src.get(v.0 as usize)?;
+        (p != crate::graph::NO_PIN).then_some(p.0)
+    }
+
     /// The net of the graph that vertex `v` is on (the net its pin drives or loads); `None`
     /// for a spare slot or another source.
     #[must_use]

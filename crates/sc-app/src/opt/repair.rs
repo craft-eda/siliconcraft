@@ -188,6 +188,13 @@ impl HierState {
         }
     }
 
+    /// Drops the index and the commit that has not patched it: the next use builds a new one.
+    /// For an undo of an edit that changed pins or nets.
+    pub(super) fn reset(&mut self) {
+        self.slot = None;
+        self.commit = None;
+    }
+
     /// The hierarchy of `design`, the design at `epoch`: the index of the command when it
     /// describes this epoch, else a new build.
     ///

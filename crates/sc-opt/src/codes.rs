@@ -136,6 +136,10 @@ pub const HOLD_PLACEMENT_LOST: Code = Code::warning("OPT0065");
 pub const HOLD_PLACEMENT_PREFIX: Code = Code::note("OPT0066");
 /// `max_rounds` of the hold repair is 0.
 pub const HOLD_BAD_ROUNDS: Code = Code::error("OPT0067");
+/// A round of the hold repair was undone: hold endpoints got worse than at the start.
+pub const HOLD_ROUND_HOLD: Code = Code::note("OPT0068");
+/// `max_rounds` is given in the setup mode.
+pub const MAX_ROUNDS_MODE: Code = Code::error("OPT0069");
 
 /// A buffer was left out: the timer has no buffer arc for it.
 pub const SKIP_BUFFER_TIMING: Code = Code::note("OPT0029");
@@ -445,7 +449,17 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: HOLD_ROUND_NO_GAIN,
         summary: "hold repair round undone: no gain",
-        explanation: "A round of `opt.repair_timing` with `mode = \"hold\"` did not improve the hold figures strictly (the worst hold slack, then the total negative hold slack, in fixed point) and was taken back. The message gives the figures before and after. The command goes on to the removal of surplus hold buffers. Severity: note.",
+        explanation: "A round of `opt.repair_timing` with `mode = \"hold\"` did not improve the hold figures strictly (the total negative hold slack, then the worst hold slack, in fixed point) and was taken back. The message gives the figures before and after. The command goes on to the removal of surplus hold buffers. Severity: note.",
+    },
+    CodeInfo {
+        code: HOLD_ROUND_HOLD,
+        summary: "hold repair round undone: hold endpoints got worse",
+        explanation: "A round of `opt.repair_timing` with `mode = \"hold\"` was taken back because at least one hold endpoint had a slack below zero and below its slack at the start of the command (a new violation or a worse one; there is no tolerance). The message gives the count and the worst slack; the row of the round has both. The command goes on to the removal of surplus hold buffers. Severity: note.",
+    },
+    CodeInfo {
+        code: MAX_ROUNDS_MODE,
+        summary: "max_rounds is for the hold mode",
+        explanation: "The parameter `max_rounds` of `opt.repair_timing` is given with `mode = \"setup\"`, which reads `opt.repair_timing.rounds` only. Leave it out, or set `mode = \"hold\"`. Severity: error.",
     },
     CodeInfo {
         code: HOLD_NO_MOVE,

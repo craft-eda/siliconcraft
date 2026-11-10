@@ -7,6 +7,7 @@
     clippy::unwrap_used,
     clippy::too_many_lines,
     clippy::type_complexity,
+    clippy::cast_possible_truncation,
     reason = "test code"
 )]
 
@@ -126,7 +127,7 @@ fn hold(reg: &sc_app::Registry, c: &mut Ctx, threads: usize, params: Value) -> V
 }
 
 /// The codes of the diagnostics of the last `hold` run.
-fn codes(_: &mut Ctx) -> Vec<String> {
+fn codes() -> Vec<String> {
     SEEN.with(|s| s.borrow().iter().map(|d| d.0.clone()).collect())
 }
 
@@ -191,7 +192,7 @@ fn a_round_that_would_break_a_setup_endpoint_is_undone() {
     let (reg, mut c) = start(dir.path(), &design(2), &sdc(1.0, 0.8, -0.3, ""));
     let before = text(&c.db.snapshot().design);
     let out = hold(&reg, &mut c, 1, json!({"mode": "hold"}));
-    let cs = codes(&mut c);
+    let cs = codes();
     assert_eq!(out["kept_rounds"], 0, "{out}");
     assert_eq!(out["undone_rounds"], 1, "{out}");
     let r = &out["rounds"][0];
@@ -318,7 +319,7 @@ fn a_buffer_that_breaks_a_slew_or_capacitance_limit_is_not_taken() {
         let dir = tempfile::tempdir().unwrap();
         let (reg, mut c) = start(dir.path(), &design(2), &sdc(10.0, 0.1, -0.3, limit));
         let out = hold(&reg, &mut c, 1, json!({"mode": "hold"}));
-        let cs = codes(&mut c);
+        let cs = codes();
         assert_eq!(out["hold"]["buffers_inserted"], 0, "{limit}: {out}");
         assert!(cs.contains(&"OPT0063".to_owned()), "{limit}: {cs:?}");
         assert_eq!(origin_count(&c, InstOrigin::Hold), 0);
@@ -390,7 +391,7 @@ fn run_at(
         threads,
         json!({"mode": "hold", "legalize_changed": true}),
     );
-    let cs = codes(&mut c);
+    let cs = codes();
     (out, cs, text(&c.db.snapshot().design))
 }
 
@@ -398,4 +399,68 @@ fn run_at(
 #[test]
 fn the_hold_repair_is_the_same_at_1_and_8_threads() {
     assert_eq!(run_at(1), run_at(8));
+}
+
+/// The net of pin `pin` of instance `name`.
+fn net_of(d: &Design, name: &str, pin: &str) -> Option<sc_core::id::NetId> {
+    let i = inst(d, name)?;
+    d.pins_of(i)
+        .into_iter()
+        .find(|&p| d.name(*d.pins.port.get(p.raw())) == pin)
+        .and_then(|p| *d.pins.net.get(p.raw()))
+}
+
+/// Each entry of `inserted` names the buffer that stands in front of its sink pin: the cell is
+/// the cell of the instance, and the output net of the instance is the net of the sink pin.
+#[test]
+fn the_inserted_list_pairs_each_buffer_with_its_pins() {
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut c) = start(dir.path(), &design(6), &sdc(10.0, 0.1, -0.3, ""));
+    let out = hold(&reg, &mut c, 1, json!({"mode": "hold"}));
+    let list = out["hold"]["inserted"].as_array().unwrap();
+    assert_eq!(list.len(), 6, "{out}");
+    let snap = c.db.snapshot();
+    let d = &snap.design;
+    let libs = d.libs.as_deref().unwrap();
+    for b in list {
+        let name = b["name"].as_str().unwrap();
+        let i = inst(d, name).unwrap();
+        let sc_db::MasterRef::LibCell(m) = *d.insts.master.get(i.raw()) else {
+            panic!("{name} is not a leaf cell");
+        };
+        assert_eq!(libs.master(m).name, b["cell"].as_str().unwrap(), "{out}");
+        let sink = b["sink_pin"].as_str().unwrap();
+        let (flop, pin) = sink.split_once('/').unwrap();
+        assert_eq!(net_of(d, flop, pin), net_of(d, name, "X"), "{name}: {out}");
+    }
+}
+
+/// A deficit that one round of the allowed delay cells cannot cover takes more rounds, and a
+/// buffer of an earlier round is sized to a slower cell instead of a second one chained.
+#[test]
+fn a_deficit_beyond_one_cell_takes_rounds_and_sizes_the_buffer_of_the_command() {
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut c) = start(dir.path(), &design(2), &sdc(10.0, 0.1, -0.9, ""));
+    // Only the small buffers: a round adds at most their delay.
+    knob(
+        &mut c,
+        "synth.dont_use",
+        KnobValue::List(vec![
+            "*dly*".to_owned(),
+            "*clkbuf*".to_owned(),
+            "*buf_8".to_owned(),
+            "*buf_16".to_owned(),
+            "*clkdlybuf*".to_owned(),
+            "*lpflow*".to_owned(),
+        ]),
+    );
+    let out = hold(&reg, &mut c, 1, json!({"mode": "hold", "max_rounds": 12}));
+    let rounds = out["rounds"].as_array().unwrap();
+    assert!(rounds.len() >= 2, "{out}");
+    assert!(
+        f(&out["end"]["hold_wns_ps"]) > f(&out["start"]["hold_wns_ps"]),
+        "{out}"
+    );
+    // Two flops: a sized buffer is no second buffer.
+    assert!(out["hold"]["buffers_inserted"].as_u64().unwrap() <= 2 * rounds.len() as u64);
 }

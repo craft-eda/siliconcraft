@@ -30,9 +30,10 @@
 //! timer: the paths of the round and, per thread, the plan of one endpoint. Output is identical
 //! at any thread count: units are made into slots in input order and everything after is keyed.
 
+use sc_core::id::NetId;
 use sc_opt::codes::{
-    HOLD_BAD_ROUNDS, HOLD_NO_MOVE, HOLD_PLACEMENT_LOST, HOLD_PLACEMENT_PREFIX, HOLD_ROUND_LIMIT,
-    HOLD_ROUND_NO_GAIN, HOLD_ROUND_SETUP,
+    HOLD_BAD_ROUNDS, HOLD_NO_MOVE, HOLD_PLACEMENT_LOST, HOLD_PLACEMENT_PREFIX, HOLD_ROUND_HOLD,
+    HOLD_ROUND_LIMIT, HOLD_ROUND_NO_GAIN, HOLD_ROUND_SETUP,
 };
 use sc_opt::{BufferPlan, NetRef, NewBuffer, PinMove, buffer_pins, remove};
 
@@ -86,11 +87,24 @@ struct HoldBuf {
     area: f64,
 }
 
+/// The load a move puts on the driver of a net: the driver must stay within its capacitance
+/// limit with the loads of all the moves of the round on that net.
+#[derive(Clone, Copy, Debug)]
+struct Claim {
+    /// The graph net.
+    flat: u32,
+    /// Its load now in fF (the pins and the wire).
+    load_ff: f64,
+    /// The capacitance limit of the driver in fF, with `opt.buffer.limit_share`.
+    limit_ff: f64,
+    /// The change of the load by this move in fF.
+    delta_ff: f64,
+}
+
 /// An inserted buffer as planned.
 #[derive(Clone, Debug)]
 struct Insert {
     plan: BufferPlan,
-    cell: LibCellId,
     area: f64,
     driver: String,
     sink: String,
@@ -101,6 +115,8 @@ struct Insert {
 struct Size {
     plan: ResizePlan,
     area: f64,
+    /// A register sized down (else a buffer of the command sized to a slower cell).
+    register: bool,
 }
 
 /// The moves of a round.
@@ -116,21 +132,16 @@ impl Moves {
     }
 }
 
-/// A round kept by its own figures.
+/// A round kept by its own figures. The plans name objects as they were when the round was
+/// first made; a replay in the bisection makes new ones (`HoldRun::ri`, `rn`).
 struct HKept {
     moves: Moves,
     row: usize,
-    /// The buffers of the round as they are in the design now (a replay may give them new IDs).
+    /// The buffers and nets of the round as first made.
+    orig_insts: Vec<InstId>,
+    orig_nets: Vec<NetId>,
+    /// The buffers of the round as they are in the design now.
     new: Vec<InstId>,
-}
-
-impl HKept {
-    fn changed(&self) -> impl Iterator<Item = InstId> + '_ {
-        self.new
-            .iter()
-            .copied()
-            .chain(self.moves.sizes.iter().map(|s| s.plan.inst))
-    }
 }
 
 /// Why an endpoint got no move.
@@ -149,8 +160,8 @@ enum Left {
 }
 
 enum Eval {
-    Insert(Insert),
-    Size(Size),
+    Insert(Insert, Claim),
+    Size(Size, Claim),
     Left(Left),
 }
 
@@ -189,7 +200,7 @@ struct Planner<'a> {
     sizes: &'a Sizes,
     share: f64,
     /// The registers sized so far by the command: never sized twice.
-    sized: &'a BTreeSet<InstId>,
+    done_sizing: &'a BTreeSet<InstId>,
 }
 
 fn pin_name(d: &sc_db::Design, p: sc_core::id::PinId) -> String {
@@ -223,34 +234,38 @@ impl Planner<'_> {
             .and_then(|p| p.cap)
     }
 
-    /// Whether the driver `v_drv` of the net of `v_sink` stays within its capacitance limit
-    /// when the load changes by `delta_ff`. A port driver has none.
-    fn driver_ok(
+    /// The claim on the driver `v_drv` of the net of `v_sink` for a change of the load by
+    /// `delta_ff`; a port driver has no limit. `None` when the timer cannot describe the net.
+    fn driver_claim(
         &self,
         path: &Path,
         v_drv: sc_timing::types::VertexId,
         v_sink: sc_timing::types::VertexId,
         delta_ff: f64,
-    ) -> bool {
-        let Some(dp) = self.tr.vertex_pin(v_drv) else {
-            return true;
+    ) -> Option<Claim> {
+        let flat = self.tr.vertex_net(v_sink)?;
+        let load = Self::net_cap(path, v_drv)?;
+        let limit = match self
+            .tr
+            .vertex_pin(v_drv)
+            .and_then(|p| self.tr.leaf_pin(p, self.at))
+        {
+            Some(dl) => {
+                let nl = self.drc.net_limits(self.ix, flat)?;
+                self.drc
+                    .driver_limits(&nl, dl.cell, dl.lib_pin)
+                    .max_cap
+                    .unwrap_or(f64::INFINITY)
+                    * self.share
+            }
+            None => f64::INFINITY,
         };
-        let Some(dl) = self.tr.leaf_pin(dp, self.at) else {
-            return true;
-        };
-        let (Some(flat), Some(load)) = (self.tr.vertex_net(v_sink), Self::net_cap(path, v_drv))
-        else {
-            return false;
-        };
-        let Some(nl) = self.drc.net_limits(self.ix, flat) else {
-            return false;
-        };
-        let lim = self
-            .drc
-            .driver_limits(&nl, dl.cell, dl.lib_pin)
-            .max_cap
-            .unwrap_or(f64::INFINITY);
-        load + delta_ff <= lim * self.share
+        Some(Claim {
+            flat,
+            load_ff: load,
+            limit_ff: limit,
+            delta_ff,
+        })
     }
 
     /// The estimate of buffer `b` driving the sink `sink` from `at`, with the input slew.
@@ -342,35 +357,38 @@ impl Planner<'_> {
         // A sink pin driven by a buffer of the command: size that buffer, not a second one.
         if let Some((dp, dl)) = drv_leaf {
             let binst = self.leaf_inst(dp);
-            if d.insts.origin_of(binst) == InstOrigin::Hold && n >= 4 {
-                if let Some(cur) = self.bufs.iter().find(|b| b.cell == dl.cell) {
-                    if let Some(e) = self.swap(path, &pv, cur, binst, sink, sink_at, deficit) {
-                        return Eval::Size(e);
-                    }
-                }
+            if d.insts.origin_of(binst) == InstOrigin::Hold
+                && n >= 4
+                && let Some(cur) = self.bufs.iter().find(|b| b.cell == dl.cell)
+                && let Some((e, c)) = self.swap(path, &pv, cur, binst, sink, sink_at, deficit)
+            {
+                return Eval::Size(e, c);
             }
         }
         // The smallest delay that covers the deficit within the limits, else the largest.
-        let mut best: Option<(&HoldBuf, f64)> = None;
-        let mut covering: Option<(&HoldBuf, f64)> = None;
+        let mut best: Option<(&HoldBuf, f64, Claim)> = None;
+        let mut covering: Option<(&HoldBuf, f64, Claim)> = None;
         for b in self.bufs {
             let Some(est) = self.estimate(b, at, sink, sink_at, in_slew) else {
                 continue;
             };
+            let Some(cl) = self.driver_claim(path, v_drv, v_end, b.in_cap_ff - sink.cap_ff) else {
+                continue;
+            };
             if !self.buffer_ok(g, b, &est, in_slew, sink_trans)
-                || !self.driver_ok(path, v_drv, v_end, b.in_cap_ff - sink.cap_ff)
+                || cl.load_ff + cl.delta_ff > cl.limit_ff
             {
                 continue;
             }
             let dl = est.delay_ps;
-            if dl >= deficit && covering.is_none_or(|(c, cd)| (dl, b.area) < (cd, c.area)) {
-                covering = Some((b, dl));
+            if dl >= deficit && covering.is_none_or(|(c, cd, _)| (dl, b.area) < (cd, c.area)) {
+                covering = Some((b, dl, cl));
             }
-            if best.is_none_or(|(_, bd)| dl > bd) {
-                best = Some((b, dl));
+            if best.is_none_or(|(_, bd, _)| dl > bd) {
+                best = Some((b, dl, cl));
             }
         }
-        if let Some((b, _)) = covering.or(best) {
+        if let Some((b, _, cl)) = covering.or(best) {
             let plan = BufferPlan {
                 net: Some(net),
                 nets: vec![module],
@@ -387,17 +405,19 @@ impl Planner<'_> {
                 }],
                 punches: Vec::new(),
             };
-            return Eval::Insert(Insert {
-                plan,
-                cell: b.cell,
-                area: b.area,
-                driver: driver_name,
-                sink: pin_name(d, sink_pin),
-            });
+            return Eval::Insert(
+                Insert {
+                    plan,
+                    area: b.area,
+                    driver: driver_name,
+                    sink: pin_name(d, sink_pin),
+                },
+                cl,
+            );
         }
         // No buffer meets the limits: the launch register one size down.
-        match self.register(path, &pv, deficit) {
-            Some(s) => Eval::Size(s),
+        match self.register(&pv, deficit) {
+            Some((s, cl)) => Eval::Size(s, cl),
             None => Eval::Left(Left::Limits),
         }
     }
@@ -413,7 +433,7 @@ impl Planner<'_> {
         sink: sc_timing::stage::LeafPin,
         sink_at: sc_core::geom::Point,
         deficit: f64,
-    ) -> Option<Size> {
+    ) -> Option<(Size, Claim)> {
         let n = pv.len();
         let (v_in, v_up) = (pv[n - 3], pv[n - 4]);
         let flat = self.tr.vertex_net(pv[n - 1])?;
@@ -428,44 +448,46 @@ impl Planner<'_> {
             .find(|p| p.kind == sc_timing::path::PointKind::Pin && p.vertex == v_in)
             .map_or(0.0, |p| p.slew);
         let base = self.estimate(cur, at, sink, sink_at, in_slew)?.delay_ps;
-        let mut best: Option<(&HoldBuf, f64)> = None;
-        let mut covering: Option<(&HoldBuf, f64)> = None;
+        let mut best: Option<(&HoldBuf, f64, Claim)> = None;
+        let mut covering: Option<(&HoldBuf, f64, Claim)> = None;
         for b in self.bufs.iter().filter(|b| b.cell != cur.cell) {
             let Some(est) = self.estimate(b, at, sink, sink_at, in_slew) else {
                 continue;
             };
             let gain = est.delay_ps - base;
+            let Some(cl) = self.driver_claim(path, v_up, v_in, b.in_cap_ff - cur.in_cap_ff) else {
+                continue;
+            };
             if gain <= 0.0
                 || !self.buffer_ok(&nl.generic, b, &est, in_slew, sink_trans)
-                || !self.driver_ok(path, v_up, v_in, b.in_cap_ff - cur.in_cap_ff)
+                || cl.load_ff + cl.delta_ff > cl.limit_ff
             {
                 continue;
             }
-            if gain >= deficit && covering.is_none_or(|(c, cg)| (gain, b.area) < (cg, c.area)) {
-                covering = Some((b, gain));
+            if gain >= deficit && covering.is_none_or(|(c, cg, _)| (gain, b.area) < (cg, c.area)) {
+                covering = Some((b, gain, cl));
             }
-            if best.is_none_or(|(_, bg)| gain > bg) {
-                best = Some((b, gain));
+            if best.is_none_or(|(_, bg, _)| gain > bg) {
+                best = Some((b, gain, cl));
             }
         }
-        let (b, _) = covering.or(best)?;
-        Some(Size {
-            plan: ResizePlan {
-                inst: binst,
-                from: cur.cell,
-                to: b.cell,
+        let (b, _, cl) = covering.or(best)?;
+        Some((
+            Size {
+                plan: ResizePlan {
+                    inst: binst,
+                    from: cur.cell,
+                    to: b.cell,
+                },
+                area: b.area - cur.area,
+                register: false,
             },
-            area: b.area - cur.area,
-        })
+            cl,
+        ))
     }
 
     /// The launch register of the path one size down, within the limits of its output net.
-    fn register(
-        &self,
-        path: &Path,
-        pv: &[sc_timing::types::VertexId],
-        deficit: f64,
-    ) -> Option<Size> {
+    fn register(&self, pv: &[sc_timing::types::VertexId], deficit: f64) -> Option<(Size, Claim)> {
         let d = self.design;
         let (&v_clk, &v_q) = (pv.first()?, pv.get(1)?);
         let (qp, cp) = (self.tr.vertex_pin(v_q)?, self.tr.vertex_pin(v_clk)?);
@@ -473,7 +495,7 @@ impl Planner<'_> {
         let inst = self.leaf_inst(qp);
         if inst != self.leaf_inst(cp)
             || self.libs.master(q.cell).seq.is_none()
-            || self.sized.contains(&inst)
+            || self.done_sizing.contains(&inst)
             || *d.insts.status.get(inst.raw()) == PlaceStatus::Fixed
         {
             return None;
@@ -496,8 +518,8 @@ impl Planner<'_> {
                 .ok()
         };
         let base = est(q.cell)?.delay_ps;
-        let mut best: Option<(LibCellId, f64)> = None;
-        let mut covering: Option<(LibCellId, f64)> = None;
+        let mut best: Option<(LibCellId, f64, Claim)> = None;
+        let mut covering: Option<(LibCellId, f64, Claim)> = None;
         for c in self.sizes.smaller(q.cell) {
             let Some(e) = est(c) else {
                 continue;
@@ -512,36 +534,146 @@ impl Planner<'_> {
             {
                 continue;
             }
-            if gain >= deficit && covering.is_none_or(|(_, cg)| gain < cg) {
-                covering = Some((c, gain));
+            let cl = Claim {
+                flat,
+                load_ff: e.load_ff,
+                limit_ff: inf(l.max_cap) * self.share,
+                delta_ff: 0.0,
+            };
+            if gain >= deficit && covering.is_none_or(|(_, cg, _)| gain < cg) {
+                covering = Some((c, gain, cl));
             }
-            if best.is_none_or(|(_, bg)| gain > bg) {
-                best = Some((c, gain));
+            if best.is_none_or(|(_, bg, _)| gain > bg) {
+                best = Some((c, gain, cl));
             }
         }
-        let _ = path;
-        let (c, _) = covering.or(best)?;
+        let (c, _, cl) = covering.or(best)?;
         let area = |c: LibCellId| self.libs.master(c).area_um2.unwrap_or(0.0);
-        Some(Size {
-            plan: ResizePlan {
-                inst,
-                from: q.cell,
-                to: c,
+        Some((
+            Size {
+                plan: ResizePlan {
+                    inst,
+                    from: q.cell,
+                    to: c,
+                },
+                area: area(c) - area(q.cell),
+                register: true,
             },
-            area: area(c) - area(q.cell),
-        })
+            cl,
+        ))
     }
 }
 
+/// The moves of the endpoints that the limits of the drivers allow together: a move claims the
+/// change of the load on the net of its driver, and a driver must stay within its capacitance
+/// limit with the claims of all the moves on its net (inserts first, then sizes of command
+/// buffers, then registers, each in the order of the endpoints). Returns the moves in the order
+/// of the edit (inserts by net, sizes by instance) and the number of endpoints that got one.
+fn admit(evals: Vec<Eval>, left: &mut LeftCount) -> (Moves, u64) {
+    let mut ins: Vec<(Insert, Claim)> = Vec::new();
+    let mut swaps: Vec<(Size, Claim)> = Vec::new();
+    let mut regs: Vec<(Size, Claim)> = Vec::new();
+    for e in evals {
+        match e {
+            Eval::Insert(i, c) => ins.push((i, c)),
+            Eval::Size(s, c) if s.register => regs.push((s, c)),
+            Eval::Size(s, c) => swaps.push((s, c)),
+            Eval::Left(l) => left.add(l),
+        }
+    }
+    let mut acc: BTreeMap<u32, f64> = BTreeMap::new();
+    let mut seen: BTreeSet<InstId> = BTreeSet::new();
+    let mut moves = Moves::default();
+    let mut ok = |c: &Claim, left: &mut LeftCount| {
+        let a = acc.entry(c.flat).or_insert(0.0);
+        if c.load_ff + *a + c.delta_ff > c.limit_ff {
+            left.limits += 1;
+            return false;
+        }
+        *a += c.delta_ff;
+        true
+    };
+    for (i, c) in ins {
+        if ok(&c, left) {
+            moves.inserts.push(i);
+        }
+    }
+    for (sz, c) in swaps.into_iter().chain(regs) {
+        if seen.contains(&sz.plan.inst) {
+            continue;
+        }
+        if ok(&c, left) {
+            seen.insert(sz.plan.inst);
+            moves.sizes.push(sz);
+        }
+    }
+    moves.inserts.sort_by_key(|i| i.plan.net);
+    moves.sizes.sort_by_key(|s| s.plan.inst);
+    let n = moves.len() as u64;
+    (moves, n)
+}
+
+/// What an edit made.
+struct Edited {
+    insts: Vec<InstId>,
+    nets: Vec<NetId>,
+}
+
+/// Takes the last commit back. The hierarchy index is dropped: a hold edit changes pins and
+/// nets, so the next use builds a new one.
+fn undo_hold(ctx: &mut Ctx, hs: &mut HierState) -> Result<(), Diagnostic> {
+    ctx.db.undo().map_err(|e| {
+        Diagnostic::new(
+            TIMING_UNDO,
+            format!("a round of the hold repair could not be taken back: {e}"),
+        )
+    })?;
+    ctx.db.discard_redo();
+    hs.reset();
+    Ok(())
+}
+
+/// Takes the last commits back until `commits` is `target`.
+fn roll_hold(
+    ctx: &mut Ctx,
+    hs: &mut HierState,
+    commits: &mut u32,
+    target: u32,
+) -> Result<(), Diagnostic> {
+    while *commits > target {
+        undo_hold(ctx, hs)?;
+        *commits -= 1;
+    }
+    Ok(())
+}
+
+/// The moves with the buffers and nets of rounds that were made again named as they are now.
+fn translate(m: &Moves, ri: &BTreeMap<InstId, InstId>, rn: &BTreeMap<NetId, NetId>) -> Moves {
+    let net = |n: NetId| rn.get(&n).copied().unwrap_or(n);
+    let mut out = m.clone();
+    for i in &mut out.inserts {
+        i.plan.net = i.plan.net.map(net);
+        for b in &mut i.plan.buffers {
+            if let NetRef::Existing(n) = b.input {
+                b.input = NetRef::Existing(net(n));
+            }
+        }
+    }
+    for s in &mut out.sizes {
+        s.plan.inst = ri.get(&s.plan.inst).copied().unwrap_or(s.plan.inst);
+    }
+    out
+}
+
 /// The edit of a round: the buffers and sizes in one transaction after the independent check.
-/// Returns the epoch of the commit and the buffers made.
+/// Returns the epoch of the commit and the buffers and nets made, in plan order.
 fn edit_hold(
     ctx: &mut Ctx,
     hs: &mut HierState,
     snap: &Snapshot,
     m: &Moves,
     round: u32,
-) -> Result<(Epoch, Vec<InstId>), Diagnostic> {
+) -> Result<Edited, Diagnostic> {
     let design = &snap.design;
     let Some(libs) = design.libs.as_deref() else {
         return Err(Diagnostic::new(
@@ -582,7 +714,10 @@ fn edit_hold(
     let change = txn.commit("opt.repair_timing hold");
     hs.commit = Some((snap.epoch, change.epoch, delta));
     hs.keep(hier, snap.epoch);
-    Ok((change.epoch, applied.buffers.iter().map(|b| b.0).collect()))
+    Ok(Edited {
+        insts: applied.buffers.iter().map(|b| b.0).collect(),
+        nets: applied.nets.clone(),
+    })
 }
 
 /// The hold figures are strictly better: the total negative slack, then the worst slack.
@@ -591,9 +726,20 @@ fn hold_better(new: &Fp, old: &Fp) -> bool {
     (new.hold_tns, w(new)) > (old.hold_tns, w(old))
 }
 
-/// The endpoints below zero at the start, by index with their slack (the floor of the guard).
+/// The endpoints below zero with their slack, by a key of the pin or port that survives a
+/// renumbering of the timer's endpoints (the guards compare lists of different moments, and
+/// buffers change the order of the endpoints).
 fn violators(tr: TimingReady<'_>, el: El) -> Vec<(usize, f64)> {
+    let t = tr.timer();
     tr.violating_endpoints(el)
+        .into_iter()
+        .map(|(ei, s)| {
+            let key = t
+                .vertex_key(t.endpoints()[ei].vertex)
+                .map_or(usize::MAX - ei, |k| k as usize);
+            (key, s)
+        })
+        .collect()
 }
 
 /// The placements of the prefixes of the kept rounds: as `PlaceRun` of the setup mode, for the
@@ -605,6 +751,9 @@ struct HoldRun<'a, 'c> {
     hold0: &'a [(usize, f64)],
     setup0: &'a [(usize, f64)],
     cur: usize,
+    /// The buffers and nets of the rounds first made, by what they are now.
+    ri: BTreeMap<InstId, InstId>,
+    rn: BTreeMap<NetId, NetId>,
     tried: u64,
     good: Option<HJudged>,
     rejected: Option<HJudged>,
@@ -627,25 +776,42 @@ impl HoldRun<'_, '_> {
         commits: &mut u32,
         n: usize,
     ) -> Result<bool, Diagnostic> {
-        roll_to(
+        roll_hold(
             ctx,
             hs,
             commits,
             u32::try_from(self.cur).unwrap_or(u32::MAX),
         )?;
         if n < self.cur {
-            roll_to(ctx, hs, commits, u32::try_from(n).unwrap_or(u32::MAX))?;
+            roll_hold(ctx, hs, commits, u32::try_from(n).unwrap_or(u32::MAX))?;
         }
         self.cur = self.cur.min(n);
         while self.cur < n {
-            let moves = self.kept[self.cur].moves.clone();
+            let k = self.cur;
+            let moves = translate(&self.kept[k].moves, &self.ri, &self.rn);
             let snap = ctx.db.snapshot();
-            let (_, new) = edit_hold(ctx, hs, &snap, &moves, self.round)?;
-            self.kept[self.cur].new = new;
+            let made = edit_hold(ctx, hs, &snap, &moves, self.round)?;
+            for (o, c) in self.kept[k].orig_insts.iter().zip(&made.insts) {
+                self.ri.insert(*o, *c);
+            }
+            for (o, c) in self.kept[k].orig_nets.iter().zip(&made.nets) {
+                self.rn.insert(*o, *c);
+            }
+            self.kept[k].new = made.insts;
             *commits += 1;
             self.cur += 1;
         }
-        let changed: BTreeSet<InstId> = self.kept[..n].iter().flat_map(HKept::changed).collect();
+        let changed: BTreeSet<InstId> = self.kept[..n]
+            .iter()
+            .flat_map(|k| {
+                k.new.iter().copied().chain(
+                    k.moves
+                        .sizes
+                        .iter()
+                        .map(|s| self.ri.get(&s.plan.inst).copied().unwrap_or(s.plan.inst)),
+                )
+            })
+            .collect();
         self.tried += 1;
         let fin = place_bounded(
             ctx,
@@ -692,6 +858,10 @@ fn hold_inserted(d: &sc_db::Design, b: u32) -> Vec<InstId> {
         .collect()
 }
 
+#[allow(
+    clippy::many_single_char_names,
+    reason = "d the design, c the cell, i the instance, s the slack, v the vertex"
+)]
 /// The surplus buffers: marked `Hold`, with a hold slack at their output at or above their delay
 /// by the stage estimate, so that taking them out leaves the slack at or above zero.
 fn surplus(
@@ -784,7 +954,8 @@ fn read_now(
 }
 
 /// Takes the surplus hold buffers out in one transaction, kept when no hold or setup endpoint is
-/// harmed against the start. Returns the names taken out and their area.
+/// harmed against the start and against the state just before the removal (a violation this
+/// command fixed must not come back). Returns the names taken out and their area.
 #[allow(clippy::too_many_arguments, reason = "the state of the command")]
 fn remove_surplus(
     ctx: &mut Ctx,
@@ -794,12 +965,13 @@ fn remove_surplus(
     commits: &mut u32,
     hold0: &[(usize, f64)],
     setup0: &[(usize, f64)],
-    round: u32,
 ) -> Result<(Vec<String>, f64), Diagnostic> {
     let snap = ctx.db.snapshot();
     let committed = DesignPlacement::of(ctx.db.id(), &snap);
     let (tm, _) = timers.get(&ctx.db, &committed, cfg, &ctx.env.job)?;
     let tr = tm.timing_ready()?;
+    let before_hold = hold_base(&violators(tr, El::Early));
+    let before_setup = hold_base(&violators(tr, El::Late));
     let set = surplus(ctx, tr, &snap, &committed)?;
     if set.is_empty() {
         return Ok((Vec::new(), 0.0));
@@ -820,7 +992,7 @@ fn remove_surplus(
     }
     let area = |i: InstId| match *design.insts.master.get(i.raw()) {
         MasterRef::LibCell(c) => libs.master(c).area_um2.unwrap_or(0.0),
-        _ => 0.0,
+        MasterRef::Module(_) => 0.0,
     };
     let mut names: Vec<(InstId, String)> = Vec::new();
     let mut gone = 0.0;
@@ -852,13 +1024,13 @@ fn remove_surplus(
     *commits += 1;
     drop(edit_phase);
     let (now, _) = read_now(ctx, timers, cfg)?;
-    let hold = hold_harm(hold0, &now.hold);
-    let setup = hold_harm(setup0, &now.setup);
-    if hold.endpoints > 0 || setup.endpoints > 0 {
-        let at = change.epoch;
-        undo_round(ctx, hs, at)?;
+    let harmed = hold_harm(hold0, &now.hold).endpoints
+        + hold_harm(setup0, &now.setup).endpoints
+        + hold_harm(&before_hold, &now.hold).endpoints
+        + hold_harm(&before_setup, &now.setup).endpoints;
+    if harmed > 0 {
+        undo_hold(ctx, hs)?;
         *commits -= 1;
-        let _ = round;
         return Ok((Vec::new(), 0.0));
     }
     Ok((names.into_iter().map(|n| n.1).collect(), gone))
@@ -950,10 +1122,9 @@ pub(super) fn body(
         placements_tried: 0,
         hold: None,
     };
-    let mut hout = HoldOut::default();
+    let mut extra = HoldOut::default();
     let mut kept: Vec<HKept> = Vec::new();
-    let mut sized: BTreeSet<InstId> = BTreeSet::new();
-    let mut left = LeftCount::default();
+    let mut done_sizing: BTreeSet<InstId> = BTreeSet::new();
     let mut start = None;
     let mut hold0: Vec<(usize, f64)> = Vec::new();
     let mut setup0: Vec<(usize, f64)> = Vec::new();
@@ -970,14 +1141,14 @@ pub(super) fn body(
         let (tm, notes) = timers.get(&ctx.db, &committed, &cfg, &ctx.env.job)?;
         let tr = tm.timing_ready()?;
         let (f0, _) = read_figures(tr, 0.0)?;
-        let mut hv = violators(tr, El::Early);
+        let mut hv = tr.violating_endpoints(El::Early);
         drop(timing);
         if round == 1 {
             for n in notes {
                 ctx.env.emit(n);
             }
             start = Some(f0);
-            hold0 = hold_base(&hv);
+            hold0 = hold_base(&violators(tr, El::Early));
             setup0 = hold_base(&violators(tr, El::Late));
             out.start = f0.out();
         }
@@ -1042,7 +1213,7 @@ pub(super) fn body(
             bufs: &bufs,
             sizes: &sizes,
             share: bk.limit_share,
-            sized: &sized,
+            done_sizing: &done_sizing,
         };
         let stages = ctx.env.live.phase("stages");
         let evals = try_map(&paths, |_, p| {
@@ -1050,25 +1221,12 @@ pub(super) fn body(
                 .map_or(Eval::Left(Left::Shape), |p| planner.plan(p)))
         })?;
         drop(stages);
-        let mut moves = Moves::default();
-        let mut seen_sizes: BTreeSet<InstId> = BTreeSet::new();
-        let mut with_move = 0_u64;
-        for e in evals {
-            match e {
-                Eval::Insert(i) => {
-                    with_move += 1;
-                    moves.inserts.push(i);
-                }
-                Eval::Size(s) => {
-                    with_move += 1;
-                    if seen_sizes.insert(s.plan.inst) {
-                        moves.sizes.push(s);
-                    }
-                }
-                Eval::Left(l) => left.add(l),
-            }
-        }
-        moves.sizes.sort_by_key(|s| s.plan.inst);
+        let mut left = LeftCount::default();
+        let with_move = evals.iter().filter(|e| !matches!(e, Eval::Left(_))).count() as u64;
+        let (moves, _) = admit(evals, &mut left);
+        out.left_out.clock += left.clock;
+        out.left_out.fixed += left.fixed;
+        out.left_out.shape += left.port + left.shape;
         count(ctx, round, "endpoints", hv.len() as u64);
         count(ctx, round, "candidates", with_move);
         count(ctx, round, "moves", moves.len() as u64);
@@ -1109,7 +1267,7 @@ pub(super) fn body(
             break;
         }
         let edit_phase = ctx.env.live.phase("edit");
-        let (at, new) = edit_hold(ctx, &mut hs, &snap, &moves, round)?;
+        let made = edit_hold(ctx, &mut hs, &snap, &moves, round)?;
         *commits += 1;
         drop(edit_phase);
         let sync = ctx.env.live.phase("sync");
@@ -1128,18 +1286,20 @@ pub(super) fn body(
             ro.kept = true;
             out.kept_rounds += 1;
             for s in &moves.sizes {
-                sized.insert(s.plan.inst);
+                done_sizing.insert(s.plan.inst);
             }
             out.end = f1.out();
             kept.push(HKept {
                 moves,
                 row: out.rounds.len(),
-                new,
+                orig_insts: made.insts.clone(),
+                orig_nets: made.nets,
+                new: made.insts,
             });
             out.rounds.push(ro);
         } else {
             let undo = ctx.env.live.phase("undo");
-            undo_round(ctx, &mut hs, at)?;
+            undo_hold(ctx, &mut hs)?;
             *commits -= 1;
             drop(undo);
             out.undone_rounds += 1;
@@ -1158,7 +1318,7 @@ pub(super) fn body(
                 ro.hold_endpoints = hold_harm_now.endpoints;
                 ro.hold_worst_ps = hold_harm_now.worst_ps;
                 (
-                    HOLD_ROUND_NO_GAIN,
+                    HOLD_ROUND_HOLD,
                     format!(
                         "{} hold endpoints are below zero and below their slack at the start \
                          of the command, the worst at {:?} ps",
@@ -1192,7 +1352,7 @@ pub(super) fn body(
         drop(live);
     }
     let Some(start) = start else {
-        out.hold = Some(hout);
+        out.hold = Some(extra);
         return Ok(out);
     };
     // The placement of the changed cells.
@@ -1207,6 +1367,8 @@ pub(super) fn body(
             hold0: &hold0,
             setup0: &setup0,
             cur: k,
+            ri: BTreeMap::new(),
+            rn: BTreeMap::new(),
             tried: 0,
             good: None,
             rejected: None,
@@ -1226,8 +1388,8 @@ pub(super) fn body(
                 out.placement_hold_worst_ps = r.hold.worst_ps;
             }
             if r.setup.endpoints > 0 {
-                hout.placement_setup_endpoints = r.setup.endpoints;
-                hout.placement_setup_worst_ps = r.setup.worst_ps;
+                extra.placement_setup_endpoints = r.setup.endpoints;
+                extra.placement_setup_worst_ps = r.setup.worst_ps;
             }
         }
         if let Some(j) = good.filter(|_| ok_all) {
@@ -1259,13 +1421,16 @@ pub(super) fn body(
                 HOLD_PLACEMENT_LOST,
                 format!(
                     "after the placement of the changed cells no prefix of the {k} kept rounds \
-                     survives it ({} hold endpoints and {} setup endpoints below zero and below \
-                     their slack at the start, after {tried} placements): all commits are taken \
-                     back",
-                    out.placement_hold_endpoints, hout.placement_setup_endpoints
+                     survives it ({} hold endpoints, the worst at {:?} ps, and {} setup endpoints, \
+                     the worst at {:?} ps, below zero and below their slack at the start, after \
+                     {tried} placements): all commits are taken back",
+                    out.placement_hold_endpoints,
+                    out.placement_hold_worst_ps,
+                    extra.placement_setup_endpoints,
+                    extra.placement_setup_worst_ps
                 ),
             ));
-            roll_to(ctx, &mut hs, commits, 0)?;
+            roll_hold(ctx, &mut hs, commits, 0)?;
             out.undone = true;
             out.end = start.out();
             stays = 0;
@@ -1280,29 +1445,32 @@ pub(super) fn body(
     kept.truncate(stays);
     for k in &kept {
         for i in &k.moves.inserts {
-            hout.buffers_inserted += 1;
-            hout.area_added_um2 += i.area;
+            extra.buffers_inserted += 1;
+            extra.area_added_um2 += i.area;
         }
         for s in &k.moves.sizes {
-            hout.cells_resized += 1;
-            hout.area_added_um2 += s.area;
+            extra.cells_resized += 1;
+            extra.area_added_um2 += s.area;
         }
     }
     // The names and cells of the buffers that stay, from the design.
     let snap = ctx.db.snapshot();
     for k in &kept {
         for (ins, &inst) in k.moves.inserts.iter().zip(&k.new) {
-            hout.inserted.push(InsertedBuffer {
+            extra.inserted.push(InsertedBuffer {
                 name: sc_core::names::NameLookup::name(
                     &snap.design,
                     *snap.design.insts.name.get(inst.raw()),
                 )
                 .to_owned(),
-                cell: snap
-                    .design
-                    .libs
-                    .as_deref()
-                    .map_or_else(String::new, |l| l.master(ins.cell).name.clone()),
+                cell: match *snap.design.insts.master.get(inst.raw()) {
+                    MasterRef::LibCell(c) => snap
+                        .design
+                        .libs
+                        .as_deref()
+                        .map_or_else(String::new, |l| l.master(c).name.clone()),
+                    MasterRef::Module(_) => String::new(),
+                },
                 driver_pin: ins.driver.clone(),
                 sink_pin: ins.sink.clone(),
             });
@@ -1326,25 +1494,17 @@ pub(super) fn body(
         .map(|i| i.area)
         .sum::<f64>();
     // The removal of surplus buffers.
-    let (removed, gone) = remove_surplus(
-        ctx,
-        &mut hs,
-        &mut timers,
-        &cfg,
-        commits,
-        &hold0,
-        &setup0,
-        round,
-    )?;
-    hout.buffers_removed = removed.len() as u64;
-    hout.area_added_um2 -= gone;
+    let (removed, gone) =
+        remove_surplus(ctx, &mut hs, &mut timers, &cfg, commits, &hold0, &setup0)?;
+    extra.buffers_removed = removed.len() as u64;
+    extra.area_added_um2 -= gone;
     out.area_delta_um2 -= gone;
-    hout.removed = removed;
+    extra.removed = removed;
     // The figures at the end.
     let (now, _) = read_now(ctx, &mut timers, &cfg)?;
     out.end = now.fp.out();
-    hout.hold_endpoints_left = now.hold.len() as u64;
-    out.hold = Some(hout);
+    extra.hold_endpoints_left = now.hold.len() as u64;
+    out.hold = Some(extra);
     #[allow(clippy::cast_precision_loss, reason = "counts for metrics")]
     {
         let ev = &mut ctx.env.events;
