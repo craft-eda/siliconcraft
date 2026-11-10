@@ -39,7 +39,7 @@
 //! A hypothesis is therefore never dropped as cyclic.
 //!
 //! Houdini: rounds are Jacobi (each round proves every item under the set of the round
-//! before). A refutation is a fault ([`SYN0912`](crate::codes::SYN0912)): the fixpoint is sound
+//! before). A refutation is a fault ([`SYN0912`]): the fixpoint is sound
 //! and an item that is assumed is only ever substituted, so a refuted item is refuted whatever
 //! the rest. An item that the solver does not decide within the budget is dropped; the caller
 //! runs the fixpoint again without it (`rerun`), the modules the change reaches are proved again

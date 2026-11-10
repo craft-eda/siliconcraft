@@ -1,6 +1,6 @@
 //! The proof and the rewrite of the hold constants, and their self-check (#305).
 //!
-//! [`run_proof`] takes the claims R and the port hypotheses H of the rounds across modules, proves them with [`Prover`], replaces every proven register
+//! `run_proof` takes the claims R and the port hypotheses H of the rounds across modules, proves them with [`Prover`], replaces every proven register
 //! output by its constant (`BitIr::replace_uses_many`), then runs the constant propagation across
 //! the modules ([`propagate_port_constants_in`], with the modules that got constants as the ones
 //! whose gates with a constant fanin are folded) and checks it with `Propagated::verify_premises`,
