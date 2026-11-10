@@ -423,3 +423,96 @@ fn sparse_upper_levels_gather_and_keep_the_tree_shallow() {
     assert!(depth <= 16, "{depth} buffers on the deepest path");
     assert!(late < 5_000.0, "latency {late:.0} ps");
 }
+
+/// A tree of one far clock gate input (the clock reaches a gate through a long chain, as the
+/// top of a gated clock does): the root buffer and the repeaters drive the wire to the pin, one
+/// buffer for each stretch of at most one stage, and no buffer sits at the pin, which would add
+/// a stage and a hop of no length.
+#[test]
+fn a_lone_far_gate_input_is_driven_by_the_chain_and_has_no_buffer_of_its_own() {
+    let m = model_130();
+    let lim = far_limits();
+    let mut sinks = vec![sink(218_000, 1_069_000, 2.0)];
+    sinks[0].direct = true;
+    sinks[0].offset_ps = 1_900.0;
+    let at = Point {
+        x: 2_416_000,
+        y: 14_000,
+    };
+    let b = LevelCluster
+        .build(
+            &TreeInput {
+                root: at,
+                sinks: &sinks,
+            },
+            &m,
+            &lim,
+            &sc_kernel::Job::new(None),
+        )
+        .unwrap();
+    check_shape(&b);
+    assert_eq!(b.over_limit, 0);
+    let e = evaluate(&b, &sinks, &m, lim.max_slew_ps);
+    assert!(e.reached.iter().all(|&r| r == 1));
+    // 3253 um at a reach of 1363 um: three stretches, three buffers.
+    let depth = buffers_to_sinks(&b);
+    assert_eq!(depth, [3], "buffers from the root pin to the gate input");
+    // The last hop is a full stretch to the pin, not a hop of no length to a buffer at it.
+    let sink_at = b
+        .nodes
+        .iter()
+        .position(|n| matches!(n.kind, NodeKind::Sink(_)))
+        .unwrap();
+    assert!(
+        b.nodes[sink_at].wire_dbu > 1_000_000,
+        "the last hop is a full stretch"
+    );
+}
+
+/// An ungated flop and a far gate input that waits behind it (the top of the tree of
+/// `ibex.full`): the two are 2 mm apart, more than one stage drives, so they gather with
+/// repeaters at their centroid. The cluster that then joins the two repeaters has no buffer of
+/// its own: the stage above drives their inputs. With a buffer there the clock reached the gate
+/// through one stage more, behind a hop of no length.
+#[test]
+fn the_cluster_of_gathered_repeaters_at_the_top_has_no_buffer_of_its_own() {
+    let m = model_130();
+    let lim = far_limits();
+    let mut sinks = vec![
+        sink(218_000, 1_069_000, 3.8),
+        sink(1_526_000, 1_743_000, 2.0),
+    ];
+    sinks[0].direct = true;
+    sinks[0].offset_ps = 2_904.0;
+    let at = Point {
+        x: 2_416_000,
+        y: 14_000,
+    };
+    let b = LevelCluster
+        .build(
+            &TreeInput {
+                root: at,
+                sinks: &sinks,
+            },
+            &m,
+            &lim,
+            &sc_kernel::Job::new(None),
+        )
+        .unwrap();
+    check_shape(&b);
+    assert_eq!(b.over_limit, 0);
+    let e = evaluate(&b, &sinks, &m, lim.max_slew_ps);
+    assert!(e.reached.iter().all(|&r| r == 1));
+    assert_eq!((e.slew_over, e.cap_over), (0, 0));
+    // The sinks come in tree order: the flop with its delay stages, then the gate input.
+    let depth = buffers_to_sinks(&b);
+    // Root buffer, two repeaters on the 2.9 mm to the centroid, the repeater of the gate.
+    assert_eq!(depth[1], 4, "buffers from the root pin to the gate input");
+    // No buffer stands at the point where the two meet: the joint is a Steiner point.
+    assert!(
+        b.nodes
+            .iter()
+            .any(|n| matches!(n.kind, NodeKind::Steiner) && n.at.x == 872_000),
+        "the joint of the two repeaters is no buffer"
+    );
+}
