@@ -306,7 +306,7 @@ pub(super) mod tests {
     use std::sync::Arc;
     use std::time::Duration;
 
-    use sc_api::knob::{KnobValue, Knobs};
+    use sc_api::knob::KnobValue;
     use sc_db::Db;
     use sc_equiv::runner::ProcessResult;
     use sc_equiv::runner::{Tool, ToolIdentity};

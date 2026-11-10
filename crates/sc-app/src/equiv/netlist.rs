@@ -300,7 +300,7 @@ mod tests {
     use std::path::PathBuf;
     use std::sync::Arc;
 
-    use sc_api::knob::{KnobValue, Knobs};
+    use sc_api::knob::KnobValue;
     use sc_db::Db;
 
     use super::super::frontend::tests::fake;

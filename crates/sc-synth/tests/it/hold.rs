@@ -159,7 +159,7 @@ fn two_instances_with_the_same_fact_keep_it() {
     ir.add_output(t, "o", 0, g).unwrap();
     let (s, pass) = run(ir, vec![], vec![], inputs(&[("rst_n", false)], None));
     assert!(pass.facts.of_lit(&s.ir, c, r).reset.is_some());
-    assert!(pass.notes().is_empty());
+    assert_eq!(codes(&pass.notes()), [] as [&str; 0]);
 }
 
 #[test]
@@ -198,7 +198,7 @@ fn a_kept_module_is_a_root() {
     let (s, pass) = run(ir.clone(), vec![], vec![], want.clone());
     assert!(pass.facts.of_lit(&s.ir, k, kr).reset.is_some());
     assert!(pass.facts.of_lit(&s.ir, leaf, lr).reset.is_some());
-    assert!(pass.notes().is_empty());
+    assert_eq!(codes(&pass.notes()), [] as [&str; 0]);
     // Kept: no fact on its inputs or below, and the registers say why.
     let (s, pass) = run(ir, vec![], vec![k], want);
     assert!(pass.facts.is_kept(k));
