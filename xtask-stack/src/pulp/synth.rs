@@ -740,6 +740,7 @@ fn set_args(
     v: &Variant,
     dont_use: &[String],
     equiv: Option<&EquivRun>,
+    table: &BTreeMap<String, EquivEntry>,
     stage_c: Option<&StageCKit>,
 ) -> Result<Vec<String>> {
     let applied = slang_args::translate(&v.slang_args)?;
@@ -756,20 +757,27 @@ fn set_args(
     if let Some(k) = stage_c {
         out.extend(k.sets()?);
     }
-    if let Some(e) = equiv {
-        let entry = e
-            .table
-            .get(&v.id)
-            .with_context(|| format!("{EQUIV_TABLE} has no clock and resets for {}", v.id))?;
+    // The clock and the resets of the variant go to every run that has them, so the knob
+    // `synth.hold_constants` finds them; the check of a sweep (`--equiv`) needs them.
+    let entry = table.get(&v.id);
+    if equiv.is_some() && entry.is_none() {
+        bail!("{EQUIV_TABLE} has no clock and resets for {}", v.id);
+    }
+    if let Some(entry) = entry {
         for (name, value) in [
             ("equiv.clock", serde_json::to_string(&entry.clock)?),
             // `--set` reads a TOML value: the table is an inline table (`{ "a" = "low" }`),
             // whose keys and strings are written as JSON strings, which TOML reads the same.
             ("equiv.resets", toml_inline_table(&entry.resets)?),
-            ("equiv.engine", serde_json::to_string(&e.engine)?),
-        ]
-        .into_iter()
-        .chain(e.time_s.map(|t| ("equiv.time_s", t.to_string())))
+        ] {
+            out.push("--set".to_owned());
+            out.push(format!("{name}={value}"));
+        }
+    }
+    if let Some(e) = equiv {
+        for (name, value) in [("equiv.engine", serde_json::to_string(&e.engine)?)]
+            .into_iter()
+            .chain(e.time_s.map(|t| ("equiv.time_s", t.to_string())))
         {
             out.push("--set".to_owned());
             out.push(format!("{name}={value}"));
@@ -1569,7 +1577,15 @@ fn prepare(
     sdc_period_ps: Option<u64>,
 ) -> Result<(PathBuf, Vec<String>, FlowLibs)> {
     let stage = (env.o.stage_c == StageC::Full).then_some(env.stage_c_kit);
-    let mut sets = set_args(v, env.dont_use, env.o.equiv.as_ref(), stage)?;
+    let table = match &env.o.equiv {
+        Some(e) => e.table.clone(),
+        // A root without the table (a test folder) has no variant with a clock.
+        None => match env.root.join(EQUIV_TABLE) {
+            t if t.is_file() => equiv_table(&read(&t)?)?,
+            _ => BTreeMap::new(),
+        },
+    };
+    let mut sets = set_args(v, env.dont_use, env.o.equiv.as_ref(), &table, stage)?;
     sets.extend(thread_set(env.o.threads));
     for x in &env.o.extra_sets {
         sets.extend(["--set".to_owned(), x.clone()]);
@@ -3081,7 +3097,14 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             tap: None,
             reference: None,
         };
-        let sets = set_args(&broken_variant("a.b"), &[], None, Some(&kit)).unwrap();
+        let sets = set_args(
+            &broken_variant("a.b"),
+            &[],
+            None,
+            &BTreeMap::new(),
+            Some(&kit),
+        )
+        .unwrap();
         for k in [
             r#"opt.buffers=["b1","b2"]"#,
             r#"synth.wire.site=["s"]"#,
@@ -3095,8 +3118,29 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             !sets.iter().any(|s| s.starts_with("timing.wire")),
             "{sets:?}"
         );
-        let none = set_args(&broken_variant("a.b"), &[], None, None).unwrap();
+        let none = set_args(&broken_variant("a.b"), &[], None, &BTreeMap::new(), None).unwrap();
         assert!(none.iter().all(|a| !a.starts_with("opt.")), "{none:?}");
+    }
+
+    #[test]
+    fn a_run_without_the_check_still_carries_the_clock_and_resets() {
+        let table = equiv_table(TABLE).unwrap();
+        let sets = set_args(&broken_variant("a.b"), &[], None, &table, None).unwrap();
+        assert!(
+            sets.iter()
+                .any(|s| s == "equiv.clock=[\"clk_i\",\"posedge\"]"),
+            "{sets:?}"
+        );
+        assert!(
+            sets.iter()
+                .any(|s| s == "equiv.resets={ \"rst_ni\" = \"low\" }"),
+            "{sets:?}"
+        );
+        // The check's own knobs stay with `--equiv`.
+        assert!(!sets.iter().any(|s| s.contains("equiv.engine")), "{sets:?}");
+        // A variant the table lacks gets nothing and is no error without the check.
+        let none = set_args(&broken_variant("x.y"), &[], None, &table, None).unwrap();
+        assert!(none.iter().all(|s| !s.starts_with("equiv.")), "{none:?}");
     }
 
     #[test]
@@ -3242,7 +3286,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             engine: "both".into(),
             table: equiv_table(TABLE).unwrap(),
         };
-        let sets = set_args(&broken_variant("a.b"), &[], Some(&run), None).unwrap();
+        let sets = set_args(&broken_variant("a.b"), &[], Some(&run), &run.table, None).unwrap();
         for want in [
             "equiv.clock=[\"clk_i\",\"posedge\"]",
             "equiv.resets={ \"rst_ni\" = \"low\" }",
@@ -3263,13 +3307,27 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             time_s: None,
             ..run
         };
-        let sets = set_args(&broken_variant("a.b"), &[], Some(&no_time), None).unwrap();
+        let sets = set_args(
+            &broken_variant("a.b"),
+            &[],
+            Some(&no_time),
+            &no_time.table,
+            None,
+        )
+        .unwrap();
         assert!(!sets.iter().any(|s| s.contains("equiv.time_s")), "{sets:?}");
         assert!(
             sets.iter().any(|s| s == "equiv.engine=\"both\""),
             "{sets:?}"
         );
-        let e = set_args(&broken_variant("x.y"), &[], Some(&no_time), None).unwrap_err();
+        let e = set_args(
+            &broken_variant("x.y"),
+            &[],
+            Some(&no_time),
+            &no_time.table,
+            None,
+        )
+        .unwrap_err();
         assert!(e.to_string().contains("x.y"), "{e}");
     }
 
