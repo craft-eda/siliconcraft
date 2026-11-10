@@ -4,7 +4,6 @@
 //! checker calls [`settings`] to read and check them, and [`default_notes`] for the notes that
 //! say which of them kept the value of its default. Nothing here depends on the design.
 
-use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
 use std::time::Duration;
 
