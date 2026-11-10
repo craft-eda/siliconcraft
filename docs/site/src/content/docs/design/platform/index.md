@@ -31,6 +31,7 @@ The tables hold netlist and placement data. Extensions hold the data of the laye
 6. [SAT solving](/design/platform/sat-solving/): the solver trait for equivalence checks and sweeping.
 7. [Accepted command recovery](/design/platform/command-recovery/): explicit recovery of data, journal and allocator identity.
 8. [Flat netlist and recorded hierarchy](/design/platform/hierarchy-record/): the flat view for floorplan, placement and timing, and the hierarchy kept in the design.
+9. [Scheduled benchmark runs](/design/platform/scheduled-benchmarks/): the corpus benchmark on a spot VM, merged through pull requests.
 
 ## Allocator
 

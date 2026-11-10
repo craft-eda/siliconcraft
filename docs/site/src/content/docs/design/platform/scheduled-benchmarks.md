@@ -1,0 +1,110 @@
+---
+title: Scheduled benchmark runs
+description: The PULP corpus benchmark on a Compute Engine spot VM, with results merged through pull requests.
+---
+
+## Decision
+
+Every night, when an input of the PULP corpus benchmark changed on `main`, the sweeps `sc-elaborate` and `sc-synth-sky130` run on a Compute Engine spot VM and record their result files. A pull request adds the files and merges when `ci` passes. A night without a change creates no VM and no pull request.
+
+The VM is a just-in-time (JIT) self-hosted GitHub runner. It registers for one job and then shuts down, so GitHub shows the logs and a lost VM shows as a failed job. Three commands do one job each, and no command wraps the work of another:
+
+| Command | Job |
+| --- | --- |
+| `cargo xtask bench corpus stale`, `--summary` on `elaborate` and `synth` | Decide which targets are out of date; write a Markdown summary against the previous run. |
+| `cargo xtask cloud vm create\|delete\|preempted` | Create and delete the VM; tell whether it was preempted. It knows nothing about benchmarks. |
+| `cargo xtask bot results-pr\|merge-check\|retry\|wait-runner` | The actions of the GitHub App `siliconcraft-bot`. |
+
+`cargo xtask bench corpus` stays the only entry point of the benchmarks. The VM runs `bench corpus elaborate --record` and `bench corpus synth --record` as they are.
+
+```mermaid
+flowchart TD
+  cron["Schedule, 02:47 UTC"] --> stale["plan on the host: bench corpus stale"]
+  stale -->|"nothing stale"| green["Green, no VM"]
+  stale -->|"stale targets"| jit["JIT runner config, label gce-spot-RUNID"]
+  jit --> create["cloud vm create"]
+  create --> wait["bot wait-runner"]
+  wait --> bench["bench on the VM: elaborate and synth with --record"]
+  bench --> pr["bot results-pr opens the pull request"]
+  pr --> ci["ci on the pull request"]
+  ci -->|"success"| check["bench-merge: bot merge-check"]
+  check -->|"all rules hold"| merge["Squash merge"]
+  check -->|"a rule fails"| open["Comment, PR stays open"]
+  bench --> cleanup["cleanup: cloud vm delete"]
+  cleanup -->|"no result"| retry["bot retry"]
+```
+
+### Change detection
+
+`bench corpus stale` reads the newest result file of each target under `bench/results/corpus/pulp/<target>/` with the types of the writers, so there is no second schema and no second target list. A target is stale when one of these holds:
+
+- no result file exists;
+- the newest result was made on a dirty tree;
+- its `siliconcraft_commit` is not an ancestor of `origin/main`;
+- a path of the inputs changed since that commit: `crates/`, `workers/`, `Cargo.lock`, `flake.lock`, `flake.nix`, `nix/`, `bench/corpus/`, `bench/flows/`, `xtask-stack/src/pulp/`;
+- `--force` is given.
+
+With `GITHUB_OUTPUT` set it writes `run`, one `<subcommand>=true|false` per target and `sha`, the `origin/main` commit of the planning step. The `bench` job checks out exactly that commit, which `--record` needs.
+
+### Login
+
+The host job asks GitHub for an OIDC token. Workload Identity Federation (WIF) exchanges it: the pool `github` and provider `siliconcraft` accept the token only when the repository is `zarubaf/siliconcraft` and the ref is `refs/heads/main`. The token then impersonates the service account `sc-ci-launcher`. No key is stored anywhere. The launcher account may create and delete instances in the project `siliconcraft-ci` and may run the VM as `sc-ci-vm`, which holds only the log writer role.
+
+### Retry ladder
+
+`bench` has no result when the VM was lost. The `cleanup` job deletes the VM, finds the cause (`stockout` when the create call found no capacity, `preempted` when `cloud vm preempted` names the instance, else `other`) and calls `bot retry`:
+
+| Attempt | Provisioning |
+| --- | --- |
+| 1 | spot |
+| 2 | spot |
+| 3 | standard |
+| after 3 | one issue labelled `C-bench-nightly`, or a comment on the open one |
+
+`bot wait-runner` waits up to 20 minutes for the runner to register, so a VM that never registers fails the plan job instead of leaving `bench` queued. All VMs, spot or standard, are deleted on termination and stop after 4 hours.
+
+### Merge rule
+
+The workflow `bench-merge` runs after a successful `ci` on a branch `bench/nightly-*`. `bot merge-check` passes only when all of these hold:
+
+- the head branch matches `bench/nightly-<YYYYMMDD>-<HHMMSS>`;
+- the author is `siliconcraft-bot[bot]`;
+- every changed path is under `bench/results/`;
+- the head commit has a successful `ci` check run.
+
+Then the workflow squash-merges and deletes the branch. Otherwise it comments the first failing rule and leaves the pull request open. A `main` that moved meanwhile does not block the merge, because the pull request only adds files. Merging is a workflow because the repository is private on GitHub Free: no branch protection, no rulesets and no native auto-merge. The pull request is opened with an App token, because one opened with `GITHUB_TOKEN` does not trigger `ci`.
+
+### Tracking, not gating
+
+The sweeps run without `--equiv`. This deviates from the rule that a benchmark netlist that is not proved equivalent fails CI, on purpose: these runs track results over time and are not the sign-off gate. A design that fails to elaborate or synthesise, or times out, is a row of the result file. The job fails only on an infrastructure error: the VM, nix, the build, a result file that does not parse, the push or the pull request. Adding a target (placement, CTS, routing, or `sc-synth-equiv-sky130`) is one more entry in the target list of `bench corpus`.
+
+## Crate choice
+
+The `cloud` commands are the package `xtask-cloud`, forwarded by the driver like `xtask-stack`. They use `google-cloud-compute-v1` 4.1.0 (features `instances` and `zone-operations`) and `google-cloud-auth` 1.18.0, both from googleapis/google-cloud-rust (Apache-2.0, maintained by Google, GA since 2025-12, released 2026-10), with `google-cloud-lro` for the long-running operation types and `tokio` (current-thread runtime, `rt` and `time` only). They fit because they give typed requests for exactly the three calls and read the credentials file of the WIF login. `gcloud` at run time is rejected: it is a large install on the host runner, its output is text to parse and the error of a stockout would be a string. The package is separate because the crates bring an async runtime and an HTTP and TLS stack that the driver and `xtask-stack` do not build, so the driver keeps starting in seconds.
+
+A stockout shows on the finished insert operation, not on the call. `create` then writes `created=false` and `cause=stockout` to `GITHUB_OUTPUT` and exits 0.
+
+## Evidence
+
+- The repository is private on GitHub Free: no branch protection, rulesets or native auto-merge (`allow_auto_merge` is false and the protection API answers 403).
+- Bench pages are generated from `bench/results/**.json`, so a results-only pull request updates the docs with no page edit.
+- The last recorded `sc-synth-sky130` sweep (2026-11-03) had 20 designs and about 3600 s of summed wall time on a 16-thread, 64 GB host, with step caps of 1800 s CPU, 7200 s wall and 12 GiB.
+- Machine choice, measured on 2026-11-10. That sweep used 1.57 threads per design on average (5642 s CPU over 3603 s wall) and peaked at 11.5 GB (redmule). The run therefore uses `--jobs 4` on 16 vCPU and 64 GB, which keeps the per-step memory cap at 16 GB, above the peak.
+- `n4d-standard-16` (AMD Turin, 4.1 GHz maximum boost) had the lowest spot price among the types with the fastest threads: about 0.18 USD per hour in us-east1. The source is the price list at gcloud-compute.com, read on 2026-11-08. For comparison, `c3d-standard-16` costs 0.17 USD per hour in us-central1 and 0.46 USD per hour in europe-west4, and `c4d-standard-16` 0.32 USD per hour in us-central1.
+- N4D supports only Hyperdisk, so the boot and cache disks are Hyperdisk Balanced. The cache disk (100 GB, zone us-east1-b) holds the `.#synth` closure (4.1 GB), `target/` (13 GB) and the cargo registry (1.1 GB). The cache is kept between runs; a weekly snapshot protects it.
+- Tests are pure and written to fail first: the stale decision on temporary git repositories, the merge rule, the retry ladder, the summary text, the commit subject, the instance request for spot and standard, and the stockout classifier.
+
+## What would change it
+
+- A paid GitHub plan with native auto-merge: the `bench-merge` workflow goes away.
+- A run longer than a spot VM usually survives: the first attempts use standard provisioning, or the sweep is split by target.
+- Equivalence becoming part of the nightly: the sweeps get `--equiv` and the tracking-only rule goes.
+- A sweep that needs more than one VM at a time: the single read-write cache disk becomes one disk per VM.
+
+## Extension points
+
+| Point | Where | Change |
+| --- | --- | --- |
+| A further target | the target list of `bench corpus` | `stale` and the workflow read the new subcommand; add a step guarded by its `stale` output. |
+| Another cloud job | `xtask-cloud` | `cloud vm` takes no benchmark input, so a scheduled fuzz run can use it. |
+| Another bot action | `xtask/src/bot/` | The App has general permissions; add the action as a `bot` subcommand. |

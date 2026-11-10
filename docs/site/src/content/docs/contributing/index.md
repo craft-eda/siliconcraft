@@ -62,6 +62,87 @@ cargo xtask docs serve
 
 `cargo xtask docs build` builds the static site into `docs/site/dist`.
 
+## Scheduled benchmark runs
+
+The workflow `bench-nightly.yml` runs the PULP corpus benchmark on a Compute Engine spot VM when an input changed; `bench-merge.yml` merges the pull request with the results. The design is on the [Scheduled benchmark runs](/design/platform/scheduled-benchmarks/) page. The owner sets it up once, by hand, in this order.
+
+### GitHub App
+
+Create the App `siliconcraft-bot` and install it on this repository only. Permissions: Administration, Contents, Pull requests, Issues and Actions (write) and Checks (read). Generate a private key.
+
+- Repository secret `BOT_APP_KEY`: the private key (the whole PEM file).
+- Repository variable `BOT_APP_ID`: the App id.
+
+### Google Cloud project
+
+The region is us-east1 and the zone us-east1-b. `PROJECT` is `siliconcraft-ci`; the billing account is yours.
+
+```sh
+gcloud projects create siliconcraft-ci
+gcloud billing projects link siliconcraft-ci --billing-account=BILLING_ACCOUNT_ID
+gcloud config set project siliconcraft-ci
+gcloud services enable compute.googleapis.com iamcredentials.googleapis.com
+
+# The VM identity: it only writes logs.
+gcloud iam service-accounts create sc-ci-vm
+gcloud projects add-iam-policy-binding siliconcraft-ci \
+  --member=serviceAccount:sc-ci-vm@siliconcraft-ci.iam.gserviceaccount.com \
+  --role=roles/logging.logWriter
+
+# The launcher: creates and deletes VMs, and may run them as sc-ci-vm.
+gcloud iam service-accounts create sc-ci-launcher
+gcloud projects add-iam-policy-binding siliconcraft-ci \
+  --member=serviceAccount:sc-ci-launcher@siliconcraft-ci.iam.gserviceaccount.com \
+  --role=roles/compute.instanceAdmin.v1
+gcloud iam service-accounts add-iam-policy-binding \
+  sc-ci-vm@siliconcraft-ci.iam.gserviceaccount.com \
+  --member=serviceAccount:sc-ci-launcher@siliconcraft-ci.iam.gserviceaccount.com \
+  --role=roles/iam.serviceAccountUser
+
+# Workload Identity Federation: GitHub Actions on main of this repository, no key.
+gcloud iam workload-identity-pools create github --location=global
+gcloud iam workload-identity-pools providers create-oidc siliconcraft \
+  --location=global --workload-identity-pool=github \
+  --issuer-uri=https://token.actions.githubusercontent.com \
+  --attribute-mapping=google.subject=assertion.sub,attribute.repository=assertion.repository,attribute.ref=assertion.ref \
+  --attribute-condition="assertion.repository == 'zarubaf/siliconcraft' && assertion.ref == 'refs/heads/main'"
+gcloud iam service-accounts add-iam-policy-binding \
+  sc-ci-launcher@siliconcraft-ci.iam.gserviceaccount.com \
+  --member="principalSet://iam.googleapis.com/projects/PROJECT_NUMBER/locations/global/workloadIdentityPools/github/attribute.repository/zarubaf/siliconcraft" \
+  --role=roles/iam.workloadIdentityUser
+
+# The cache disk and its weekly snapshot.
+gcloud compute disks create sc-bench-cache --zone=us-east1-b \
+  --type=hyperdisk-balanced --size=100GB
+gcloud compute resource-policies create snapshot-schedule sc-bench-cache-weekly \
+  --region=us-east1 --weekly-schedule=sunday --start-time=12:00 --max-retention-days=15
+gcloud compute disks add-resource-policies sc-bench-cache --zone=us-east1-b \
+  --resource-policies=sc-bench-cache-weekly
+```
+
+`PROJECT_NUMBER` is the number from `gcloud projects describe siliconcraft-ci`. The provider name for the variable below is `projects/PROJECT_NUMBER/locations/global/workloadIdentityPools/github/providers/siliconcraft`.
+
+### Repository variables
+
+| Variable | Value |
+| --- | --- |
+| `BOT_APP_ID` | the App id |
+| `GCP_PROJECT` | `siliconcraft-ci` |
+| `GCP_ZONE` | `us-east1-b` |
+| `GCP_WIF_PROVIDER` | the provider name above |
+
+The only secret is `BOT_APP_KEY`.
+
+### Running it by hand
+
+In the Actions tab, run `bench-nightly` with `workflow_dispatch`. The inputs:
+
+- `force`: run every target, whether or not its inputs changed. The first run, which fills the cache disk, uses it.
+- `provisioning`: `spot` (default) or `standard`.
+- `attempt`: the attempt number, `1` by default. The retry step sets it.
+
+Without `force`, a run with no changed input reports that and creates no VM.
+
 ## Flow changes
 
 A change of the flow (step order, repair rounds, margins, knobs, a target such as a clock period) makes the benchmark rows of a stage stop comparing with the rows before it. The change that makes it adds a file to `bench/flow-changes/`, named `<YYYY-MM-DD>-<short-slug>.toml` after the day of the commit. One file per change means branches never touch the same file. The fields are at the top level:
