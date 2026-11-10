@@ -261,3 +261,42 @@ fn seeded_wrong_certificates() {
     assert_eq!(rejected[2], total[2]);
     assert!(rejected[0] > 0);
 }
+
+/// The certificates of the don't-care rule (`dontcare_cert.rs` of `sc-equiv`): a register that
+/// stores an x while the netlist resolves it to the complement of the gold value. Witness A
+/// (the full proof, the pair guarded by the gold x rail) is accepted by both checkers. Witness B is the witness of the run with
+/// the guard dropped in `Reduced::back_rails`: the pair is false in a reachable state, so both
+/// checkers reject it, and with the same failed checks.
+#[test]
+#[ignore = "needs the pinned tools of nix develop .#synth"]
+fn dont_care_certificates_are_judged_alike() {
+    let tmp = tempfile::tempdir().unwrap();
+    let failed = agree(
+        &fixture("dc-reg.model.aig"),
+        &fixture("dc-reg.witness.aig"),
+        tmp.path(),
+    );
+    assert!(failed.is_empty(), "witness A: {failed:?}");
+    let failed = agree(
+        &fixture("dc-reg.model.aig"),
+        &fixture("dc-reg-unguarded.witness.aig"),
+        tmp.path(),
+    );
+    assert!(!failed.is_empty(), "the unguarded pair must be rejected");
+    eprintln!("unguarded witness fails: {failed:?}");
+}
+
+/// Case C: the partial certificate of the same model with one output left open
+/// (`dc-reg-part.*`, from `dc_reg_hold`). The run's own witness must be accepted by both
+/// checkers.
+#[test]
+#[ignore = "needs the pinned tools of nix develop .#synth"]
+fn dont_care_partial_certificate_is_accepted_by_both() {
+    let tmp = tempfile::tempdir().unwrap();
+    let failed = agree(
+        &fixture("dc-reg-part.model.aig"),
+        &fixture("dc-reg-part.witness.aig"),
+        tmp.path(),
+    );
+    assert!(failed.is_empty(), "case C: {failed:?}");
+}

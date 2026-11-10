@@ -4785,6 +4785,8 @@ dependencies = [
  "sc-db",
  "sc-drc",
  "sc-equiv",
+ "sc-equiv-model",
+ "sc-equiv-rtl",
  "sc-floorplan",
  "sc-frontend",
  "sc-grid",

@@ -80,6 +80,9 @@ tracing-tracy = { version = "0.12.0", default-features = false, features = [
 sc-alloc-probe = { path = "../sc-alloc-probe" }
 sc-api = { path = "../sc-api", features = ["testing"] }
 sc-equiv = { path = "../sc-equiv", features = ["testing"] }
+# The seeded rule mutations, for the ignored synthesis tests of `equiv/dontcare_real.rs`.
+sc-equiv-model = { path = "../sc-equiv-model", features = ["mutation-controls"] }
+sc-equiv-rtl = { path = "../sc-equiv-rtl", features = ["mutation-controls"] }
 sc-frontend = { path = "../sc-frontend", features = ["testing"] }
 sc-io = { path = "../sc-io", features = ["testing"] }
 

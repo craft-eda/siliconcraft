@@ -3,6 +3,7 @@
 mod cells;
 mod cert;
 mod common;
+mod dontcare_cert;
 mod facts;
 mod hier_e2e;
 mod hold_run;

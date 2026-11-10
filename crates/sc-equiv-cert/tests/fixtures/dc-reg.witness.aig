@@ -1,0 +1,61 @@
+aig 63 3 6 0 54 20
+0 1
+20
+50
+0
+52
+20 18
+64
+72
+80
+80
+0
+0
+0
+94
+94
+0
+100
+102
+104
+112
+116
+118
+120
+122
+124
+126
+
+"!$5)9)=-A%E) I 
+!
+*S/(WVV_WZfhemnnnni0 i0
+i1 i1
+i2 i2
+l0 l0
+l1 l1
+l2 l2
+l3 l3
+l4 l4
+l5 l5
+b0 st[0]
+b1 st[1]
+b2 y_agree[0]
+b3 y_agree[1]
+b4 y_agree[2]
+b5 y_agree[3]
+b6 y_x[0]
+b7 y_x[1]
+b8 y_x[2]
+b9 y_x[3]
+b10 lemma0
+b11 lemma1
+b12 lemma2
+b13 lemma3
+b14 lemma4
+b15 reset0
+b16 reset1
+b17 reset2
+b18 reset3
+b19 reset4
+c
+sc-equiv-aig

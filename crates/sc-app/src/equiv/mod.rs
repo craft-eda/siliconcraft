@@ -17,6 +17,8 @@ pub(crate) fn add_all(reg: &mut crate::registry::Registry) {
     netlist::add(reg);
 }
 #[cfg(test)]
+mod dontcare_real;
+#[cfg(test)]
 mod hold_real;
 #[cfg(test)]
 mod ibex_smoke;
