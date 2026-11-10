@@ -34,7 +34,10 @@ pub mod timing;
 pub mod tops;
 pub mod word;
 
-pub use check::{Checked, check_golden, check_golden_units, check_golden_with};
+pub use check::{
+    Checked, check_golden, check_golden_held, check_golden_hooked, check_golden_units,
+    check_golden_with,
+};
 pub use codes::CODES;
 pub use controls::{
     Carriers, ControlCounts, ENUMERATE_SELECTS, FlopKind, Limit, ProofBudget, TakeControls, Taken,

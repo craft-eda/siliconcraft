@@ -1,0 +1,243 @@
+//! The hold step of `synth.check` (#305, J5).
+//!
+//! `synth.remove_unread` with `synth.hold_constants` on removes registers that only hold their
+//! reset value, so the netlist lacks registers that the frozen Word IR has and that something
+//! reads. [`hold_golden`] shows that the golden side may be compared without them: it proves,
+//! on the Bit IR lowered from the frozen Word IR, that each of them holds its reset value, and
+//! substitutes the constant for it, as the pass does.
+//!
+//! - The hint is the set of registers that the netlist lacks, that the unread walk of the
+//!   comparison finds read (an unread one is left out of the pairing already) and that pass the
+//!   base of the prover ([`Prover::base_value`]); the claimed value is the reset value. A
+//!   register without a reset is never a hint.
+//! - The hypotheses and the claims come from the rounds across modules on the golden side. The
+//!   claims that are not a hint are held at `x` in the rounds again (and in every run of
+//!   Houdini), so no hypothesis rests on a register that the netlist keeps and the golden side
+//!   does not replace.
+//! - The set is proved by the shared prover with Houdini ([`super::apply`]); the proven claims
+//!   are substituted and the constants propagated across the modules with the checked
+//!   propagation (`verify_premises`, the reference and `check_propagation`). The comparison
+//!   then proceeds as before: `drop_unread` removes the substituted registers, and an output
+//!   that differs is `CHK0001`.
+//! - A register that is not proved is not replaced, so it stays `SYN0530`.
+//!
+//! The prover relies on the verifier refusing loops through logic and recursion in the
+//! hierarchy; the golden side is verified here for those two codes first.
+//!
+//! The rounds, the proof and the propagation are the passes of `synth.remove_unread`, so they
+//! run in parallel per module and per round. The serial parts are the merge of the verdicts
+//! per round and the propagation (edit-sized, see `apply.rs`). The result does not depend on
+//! the thread count. Memory: the rounds hold one byte per node of every module, a proof task
+//! the cone of one query.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use sc_api::diag::{Diagnostic, Severity};
+use sc_bit::{BModuleId, BitIr, NodeId, NodeKind};
+use sc_check::CheckOpts;
+use sc_db::DpRegionTable;
+use sc_kernel::Job;
+
+use super::apply::{HoudiniIn, houdini, substitute_checked};
+use super::facts::{Facts, HoldInputs};
+use super::prove::{Hyp, ProofSet, Prover};
+use super::rounds::{Options, rounds};
+use crate::codes::SYN0536;
+
+/// What the hold step of `synth.check` is given.
+#[derive(Copy, Clone, Debug)]
+pub struct HoldCheck<'a> {
+    /// The reset ports and the clock port of the run.
+    pub inputs: &'a HoldInputs,
+    /// The modules that the lowering takes as tops (`specialise::tops_in`).
+    pub tops: &'a [BModuleId],
+    /// Test hook: claims (module name, register name, value) added to the hint of the netlist's
+    /// lacking registers. They pass the same base as the hint, and the prover decides them.
+    #[doc(hidden)]
+    pub extra: &'a [(String, String, bool)],
+}
+
+/// What the hold step did.
+#[derive(Clone, Debug, Default)]
+pub struct Held {
+    /// The registers substituted.
+    pub registers: u64,
+    /// The rounds of the prover.
+    pub rounds: u32,
+    /// The notes: `SYN0536` per module, and `SYN0913`.
+    pub notes: Vec<Diagnostic>,
+}
+
+/// Proves that the registers of `hint` (the golden registers that the netlist lacks and that
+/// something reads) hold their reset value, and substitutes them in `gold`.
+///
+/// # Errors
+/// A loop through logic or a recursion in `gold` (`BIT0103`, `BIT0111`), `SYN0912` (a refuted
+/// claim), `SYN0915`, the errors of the checked propagation, `KRN0002` and `KRN0003`.
+pub(crate) fn hold_golden(
+    gold: &mut BitIr,
+    hint: &[(BModuleId, NodeId)],
+    (hc, kept): (&HoldCheck<'_>, &[BModuleId]),
+    regions: &DpRegionTable,
+    opts: &CheckOpts,
+    job: &Job,
+) -> Result<Held, Vec<Diagnostic>> {
+    if (hint.is_empty() && hc.extra.is_empty()) || hc.inputs.resets.is_empty() {
+        return Ok(Held::default());
+    }
+    let loops: Vec<Diagnostic> = sc_bit::verify(gold, regions)
+        .diags
+        .into_iter()
+        .filter(|d| d.severity() == Severity::Error)
+        .filter(|d| matches!(d.code().as_str(), "BIT0103" | "BIT0111"))
+        .collect();
+    if !loops.is_empty() {
+        return Err(loops);
+    }
+    let one = |d: Diagnostic| vec![d];
+    let facts = Facts::compute(gold, hc.inputs, kept);
+    let first = rounds(gold, &facts, Options::default()).map_err(one)?;
+    let from_rounds: Vec<(BModuleId, NodeId, bool)> = first
+        .claims
+        .iter()
+        .filter_map(|c| c.module.map(|m| (m, &c.claims)))
+        .flat_map(|(m, cs)| cs.iter().map(move |&(n, v)| (m, n, v)))
+        .collect();
+    // The hint: lacking and read, passing the base; the value is the reset value.
+    let (allowed, extras, forced) = {
+        let prover = Prover::new(gold, hc.inputs, (hc.tops, kept), opts);
+        let mut bad: BTreeMap<u32, Option<_>> = BTreeMap::new();
+        let mut value_of = |m: BModuleId, n: NodeId| {
+            let slot = bad.entry(m.raw()).or_default();
+            prover.base_value(m, n, slot)
+        };
+        let hinted: BTreeMap<(BModuleId, NodeId), bool> = hint
+            .iter()
+            .filter_map(|&(m, n)| value_of(m, n).map(|v| ((m, n), v)))
+            .collect();
+        let mut allowed = Vec::new();
+        let mut forced = Vec::new();
+        for &(m, n, v) in &from_rounds {
+            if hinted.get(&(m, n)) == Some(&v) {
+                allowed.push((m, n, v));
+            } else {
+                forced.push((m, n));
+            }
+        }
+        forced.sort();
+        let mut extras = Vec::new();
+        for (mname, rname, v) in hc.extra {
+            let Some((m, n)) = find_register(gold, mname, rname) else {
+                continue;
+            };
+            if prover
+                .base(m, n, *v, bad.entry(m.raw()).or_default())
+                .is_ok()
+            {
+                extras.push((m, n, *v));
+            }
+        }
+        (allowed, extras, forced)
+    };
+    let second = if forced.is_empty() {
+        first
+    } else {
+        rounds(
+            gold,
+            &facts,
+            Options {
+                forced_regs: &forced,
+                ..Options::default()
+            },
+        )
+        .map_err(one)?
+    };
+    let allowed: BTreeSet<(BModuleId, NodeId, bool)> = allowed.into_iter().collect();
+    let claims: Vec<(BModuleId, NodeId, bool)> = second
+        .claims
+        .iter()
+        .filter_map(|c| c.module.map(|m| (m, &c.claims)))
+        .flat_map(|(m, cs)| cs.iter().map(move |&(n, v)| (m, n, v)))
+        .filter(|c| allowed.contains(c))
+        .chain(extras.iter().copied())
+        .collect();
+    let hyps: Vec<Hyp> = second
+        .hyps
+        .iter()
+        .map(|p| Hyp {
+            module: p.module,
+            output: p.output,
+            index: p.pin as usize,
+            value: p.value,
+        })
+        .collect();
+    let start = ProofSet::new(&claims, &hyps);
+    if start.claims.iter().all(Vec::is_empty) {
+        return Ok(Held::default());
+    }
+    let proof = houdini(
+        job,
+        HoudiniIn {
+            ir: gold,
+            inputs: hc.inputs,
+            tops: hc.tops,
+            kept,
+            opts,
+            start,
+            fixed: &forced,
+            extra_claims: &extras,
+            extra_hyps: &[],
+            limit: None,
+            measure: false,
+        },
+    )
+    .map_err(one)?;
+    let mut held = Held {
+        registers: 0,
+        rounds: proof.rounds,
+        notes: proof.notes,
+    };
+    let proven = proof.set.all_claims();
+    if proven.is_empty() {
+        return Ok(held);
+    }
+    substitute_checked(gold, &proven, (hc.tops, kept), opts, job)?;
+    held.registers = proven.len() as u64;
+    for m in gold.modules() {
+        let n = proven.iter().filter(|c| c.0 == m).count();
+        if n == 0 {
+            continue;
+        }
+        let name = gold.module_name(m);
+        held.notes.push(
+            Diagnostic::new(
+                SYN0536,
+                format!(
+                    "module {name}: {n} registers that the netlist lacks were proved to hold their reset value, in {} Houdini rounds",
+                    proof.rounds
+                ),
+            )
+            .with_payload(serde_json::json!({
+                "module": name,
+                "registers": n,
+                "rounds": proof.rounds,
+            })),
+        );
+    }
+    Ok(held)
+}
+
+/// The register `reg` of the module `module` (by name), a flop.
+fn find_register(ir: &BitIr, module: &str, reg: &str) -> Option<(BModuleId, NodeId)> {
+    let m = ir
+        .modules()
+        .into_iter()
+        .find(|&m| ir.module_name(m) == module)?;
+    ir.nodes_of(m)
+        .into_iter()
+        .find(|&n| {
+            ir.node_kind(n) == NodeKind::Dff
+                && ir.seq_of(n).is_some_and(|s| ir.str(ir.seq_name(s)) == reg)
+        })
+        .map(|n| (m, n))
+}

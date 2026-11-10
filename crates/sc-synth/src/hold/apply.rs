@@ -19,11 +19,11 @@ use std::sync::{Arc, Mutex};
 use sc_api::diag::Diagnostic;
 use sc_bit::{BModuleId, BitIr, Lit, NodeId};
 use sc_check::CheckOpts;
-use sc_kernel::Env;
+use sc_kernel::{Env, Job};
 
 use super::HoldConstants;
 use super::facts::HoldInputs;
-use super::prove::{Dropped, Hyp, ProofSet, Prover};
+use super::prove::{Dropped, Hyp, Proof, ProofSet, Prover};
 use super::rounds::{Options as RoundOptions, rounds};
 use crate::codes::{SYN0901, SYN0912, SYN0914};
 use crate::runner::{Mismatch, Refinement};
@@ -76,52 +76,38 @@ pub fn substitute(
     Ok((before, tied))
 }
 
-/// Proves the claims and rewrites `subject`. The serial parts are the merge of the verdicts per
-/// round (see [`Prover`]) and the propagation (a worklist over replaced nodes, edit-sized).
-#[allow(clippy::too_many_lines, reason = "one pass in phases, each commented")]
-pub(super) fn run_proof(
-    h: &mut HoldConstants,
-    subject: &mut BitSubject,
-    env: &mut Env,
-    opts: &CheckOpts,
-) -> Result<(), Diagnostic> {
-    h.record.set(None);
-    // R and H of the rounds across modules, with the test hooks added.
-    let claims: Vec<(BModuleId, NodeId, bool)> = h
-        .claims
-        .iter()
-        .filter_map(|c| c.module.map(|m| (m, &c.claims)))
-        .flat_map(|(m, cs)| cs.iter().map(move |&(n, v)| (m, n, v)))
-        .chain(h.extra_claims.iter().copied())
-        .collect();
-    let hyps: Vec<Hyp> = h
-        .hyps
-        .iter()
-        .map(|p| Hyp {
-            module: p.module,
-            output: p.output,
-            index: p.pin as usize,
-            value: p.value,
-        })
-        .chain(h.extra_hyps.iter().copied())
-        .collect();
-    let start = ProofSet::new(&claims, &hyps);
-    if start.is_empty() {
-        return Ok(());
-    }
-    let (tops, kept) = (subject.tops.clone(), subject.kept.clone());
-    let proof = {
-        let prover = Prover::new(&subject.ir, &h.inputs, (&tops, &kept), opts);
-        let mut regs: BTreeSet<(BModuleId, NodeId)> = BTreeSet::new();
-        let mut ports: BTreeSet<(BModuleId, bool, u32)> = BTreeSet::new();
-        let (extra_c, extra_h) = (&h.extra_claims, &h.extra_hyps);
-        let ir = &subject.ir;
-        let (limit, measure) = (h.round_limit, false);
-        // The rounds across modules again with every dropped item unknown (a register held at
-        // `x`, a port bit delivered as `x`), so a claim or hypothesis that rested on a dropped
-        // one is no longer found. It replaces the tainted-module rule: no refutation can rest
-        // on a dropped item.
-        let mut rerun = |set: &ProofSet, dropped: &[Dropped]| -> Result<ProofSet, Diagnostic> {
+/// What [`houdini`] proves.
+pub(super) struct HoudiniIn<'a> {
+    pub ir: &'a BitIr,
+    pub inputs: &'a HoldInputs,
+    pub tops: &'a [BModuleId],
+    pub kept: &'a [BModuleId],
+    pub opts: &'a CheckOpts,
+    pub start: ProofSet,
+    /// Registers held at `x` in every run of the rounds, besides the dropped ones: no claim
+    /// rests on them (`synth.check` keeps the registers that the netlist has out of the claims).
+    pub fixed: &'a [(BModuleId, NodeId)],
+    /// Test hooks: claims and hypotheses added to those of the rounds.
+    pub extra_claims: &'a [(BModuleId, NodeId, bool)],
+    pub extra_hyps: &'a [Hyp],
+    pub limit: Option<u64>,
+    pub measure: bool,
+}
+
+/// Proves `start` with the shared prover, Houdini style: an item that is not decided is dropped
+/// and the rounds across modules run again with the dropped items unknown.
+pub(super) fn houdini(job: &Job, p: HoudiniIn<'_>) -> Result<Proof, Diagnostic> {
+    let prover = Prover::new(p.ir, p.inputs, (p.tops, p.kept), p.opts);
+    let mut regs: BTreeSet<(BModuleId, NodeId)> = p.fixed.iter().copied().collect();
+    let mut ports: BTreeSet<(BModuleId, bool, u32)> = BTreeSet::new();
+    let (extra_c, extra_h) = (p.extra_claims, p.extra_hyps);
+    let (ir, limit, measure) = (p.ir, p.limit, p.measure);
+    // The rounds across modules again with every dropped item unknown (a register held at
+    // `x`, a port bit delivered as `x`), so a claim or hypothesis that rested on a dropped
+    // one is no longer found. It replaces the tainted-module rule: no refutation can rest
+    // on a dropped item.
+    let mut rerun =
+        |set: &ProofSet, dropped: &[Dropped]| -> Result<ProofSet, Diagnostic> {
             for d in dropped {
                 match *d {
                     Dropped::Claim(m, n) => {
@@ -175,8 +161,78 @@ pub(super) fn run_proof(
             );
             Ok(ProofSet::new(&cs, &hs))
         };
-        prover.prove(start, &env.job, &mut rerun)?
-    };
+    prover.prove(p.start, job, &mut rerun)
+}
+
+/// Replaces the claims in `ir`, propagates the constants across the modules and checks the
+/// propagation: `verify_premises`, the reference and `check_propagation`. Returns the
+/// propagation.
+///
+/// # Errors
+/// The errors of the steps; the diagnostics of `check_propagation` all, in order.
+pub(crate) fn substitute_checked(
+    ir: &mut BitIr,
+    claims: &[(BModuleId, NodeId, bool)],
+    (tops, kept): (&[BModuleId], &[BModuleId]),
+    opts: &CheckOpts,
+    job: &Job,
+) -> Result<Propagated, Vec<Diagnostic>> {
+    let (subst, tied) = substitute(ir, claims, tops, kept).map_err(|d| vec![d])?;
+    tied.verify_premises(ir, tops, kept).map_err(|d| vec![d])?;
+    let reference = tied.reference(&subst).map_err(|d| vec![d])?;
+    check_propagation(&reference, ir, &tied, opts, job)?;
+    Ok(tied)
+}
+
+/// Proves the claims and rewrites `subject`. The serial parts are the merge of the verdicts per
+/// round (see [`Prover`]) and the propagation (a worklist over replaced nodes, edit-sized).
+pub(super) fn run_proof(
+    h: &mut HoldConstants,
+    subject: &mut BitSubject,
+    env: &mut Env,
+    opts: &CheckOpts,
+) -> Result<(), Diagnostic> {
+    h.record.set(None);
+    // R and H of the rounds across modules, with the test hooks added.
+    let claims: Vec<(BModuleId, NodeId, bool)> = h
+        .claims
+        .iter()
+        .filter_map(|c| c.module.map(|m| (m, &c.claims)))
+        .flat_map(|(m, cs)| cs.iter().map(move |&(n, v)| (m, n, v)))
+        .chain(h.extra_claims.iter().copied())
+        .collect();
+    let hyps: Vec<Hyp> = h
+        .hyps
+        .iter()
+        .map(|p| Hyp {
+            module: p.module,
+            output: p.output,
+            index: p.pin as usize,
+            value: p.value,
+        })
+        .chain(h.extra_hyps.iter().copied())
+        .collect();
+    let start = ProofSet::new(&claims, &hyps);
+    if start.is_empty() {
+        return Ok(());
+    }
+    let (tops, kept) = (subject.tops.clone(), subject.kept.clone());
+    let proof = houdini(
+        &env.job,
+        HoudiniIn {
+            ir: &subject.ir,
+            inputs: &h.inputs,
+            tops: &tops,
+            kept: &kept,
+            opts,
+            start,
+            fixed: &[],
+            extra_claims: &h.extra_claims,
+            extra_hyps: &h.extra_hyps,
+            limit: h.round_limit,
+            measure: false,
+        },
+    )?;
     h.notes.extend(proof.notes);
     h.proof_rounds = proof.rounds;
     h.record.set(Some(proof.set.clone()));
@@ -184,16 +240,16 @@ pub(super) fn run_proof(
     if claims.is_empty() {
         return Ok(());
     }
-    let (subst, tied) = substitute(&mut subject.ir, &claims, &tops, &kept)?;
-    tied.verify_premises(&subject.ir, &tops, &kept)?;
-    let reference = tied.reference(&subst)?;
-    if let Err(mut diags) = check_propagation(&reference, &subject.ir, &tied, opts, &env.job) {
-        let first = diags.remove(0);
-        for d in diags {
-            env.emit(d);
+    let tied = match substitute_checked(&mut subject.ir, &claims, (&tops, &kept), opts, &env.job) {
+        Ok(t) => t,
+        Err(mut diags) => {
+            let first = diags.remove(0);
+            for d in diags {
+                env.emit(d);
+            }
+            return Err(first);
         }
-        return Err(first);
-    }
+    };
     let ir = &subject.ir;
     for m in ir.modules() {
         let bits = claims.iter().filter(|c| c.0 == m).count();

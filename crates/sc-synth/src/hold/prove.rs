@@ -711,8 +711,23 @@ impl<'a> Prover<'a> {
         })
     }
 
+    /// The value that register `n` of `m` is reset to when it passes the base rules (a listed
+    /// reset at its active level, and for a synchronous one the top clock and a step-0 cone
+    /// that step 0 overrides), else `None`: the hint of `synth.check` for a register that the
+    /// netlist lacks. A register without a reset is never a hint.
+    pub(crate) fn base_value(
+        &self,
+        m: BModuleId,
+        n: NodeId,
+        bad: &mut Option<(ModIndex, Vec<bool>)>,
+    ) -> Option<bool> {
+        [false, true]
+            .into_iter()
+            .find(|&v| self.base(m, n, v, bad).is_ok())
+    }
+
     /// The base rules of claim `n` with value `v`, read from the Bit IR.
-    fn base(
+    pub(crate) fn base(
         &self,
         m: BModuleId,
         n: NodeId,

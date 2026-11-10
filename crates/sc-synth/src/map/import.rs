@@ -1728,7 +1728,7 @@ pub fn check_netlist_units(
     compare_netlist(
         gold,
         design,
-        (opts, cover, &[]),
+        (opts, cover, &[], None),
         unit_cost,
         job,
         Pass::Map,
@@ -1818,8 +1818,14 @@ impl Pass {
 }
 
 /// What a comparison covered.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct Compared {
+    /// The register bits that the hold step replaced by their reset value on the Word IR side.
+    pub held: u64,
+    /// The Houdini rounds of the hold step.
+    pub hold_rounds: u32,
+    /// The notes of the hold step.
+    pub notes: Vec<Diagnostic>,
     /// The modules compared.
     pub modules: u32,
     /// The register bits paired.
@@ -1847,25 +1853,14 @@ fn register_names(cut: &Cut, key: &dyn Fn(&CutPoint) -> Option<String>) -> BTree
         .collect()
 }
 
-/// Removes from `gold` the registers that the netlist `imp` lacks and that nothing reads in
-/// `gold`, with the gates that nothing reads, and gives the number of register bits removed.
-///
-/// `synth.remove_unread` removes the registers that nothing reads, so the Word IR side has
-/// registers without a partner. They are not paired; they are proved unobservable instead: the
-/// walk is `BitIr::unread_nodes` on the Bit IR lowered from the frozen Word IR, and
-/// `BitIr::kill_nodes` checks by its own scan that no live row outside the set reads one of
-/// them. Everything else is compared as before: a register of the Word IR side that is read
-/// and has no partner is still `SYN0530`, and so is one that nothing reads when the netlist
-/// keeps another unread register that reads it (the set of that module cannot be removed
-/// together, so that module removes nothing and the others are not affected).
-fn drop_unread(
-    gold: &mut BitIr,
-    imp: &mut BitIr,
+/// The registers of `gold` that the netlist `imp` keeps (paired by name in the module of that
+/// name), in node order. The registers of the netlist are read, whatever reads them there: a
+/// register that the netlist keeps is a root of the unread walk, and what it reads stays.
+fn register_roots(
+    gold: &BitIr,
+    imp: &BitIr,
     by_name: &BTreeMap<String, BModuleId>,
-    canon: &BTreeMap<String, String>,
-    (top, blanked): (&str, &mut Blanked),
-    boundaries: &[BModuleId],
-) -> u64 {
+) -> Vec<sc_bit::NodeId> {
     // The register names of the netlist, by module.
     let mut present: BTreeMap<u32, BTreeSet<&str>> = BTreeMap::new();
     for i in 0..imp.node_count() {
@@ -1902,6 +1897,65 @@ fn drop_unread(
             kept.push(n);
         }
     }
+    kept
+}
+
+/// The flops of `gold` that the netlist lacks and that the unread walk finds read: the registers
+/// that `drop_unread` does not leave out, so that the netlist cannot do without them unless they
+/// hold a constant (the hint of the hold step, `hold::check`).
+fn lacking_read(
+    gold: &BitIr,
+    imp: &BitIr,
+    by_name: &BTreeMap<String, BModuleId>,
+    top: &str,
+    boundaries: &[BModuleId],
+) -> Vec<(BModuleId, sc_bit::NodeId)> {
+    let roots = register_roots(gold, imp, by_name);
+    let tops: Vec<BModuleId> = gold
+        .modules()
+        .into_iter()
+        .filter(|&m| gold.module_name(m) == top)
+        .collect();
+    let Ok(unread) = gold.unread_nodes_across_kept(&roots, &tops, boundaries) else {
+        return Vec::new();
+    };
+    let skip: BTreeSet<u32> = roots.iter().chain(&unread).map(|n| n.raw()).collect();
+    let mut out = Vec::new();
+    for i in 0..gold.node_count() {
+        let n = sc_bit::NodeId::new(i);
+        if !gold.is_alive(n) || gold.node_kind(n) != sc_bit::NodeKind::Dff || skip.contains(&i) {
+            continue;
+        }
+        let Some(m) = gold.node_module(n) else {
+            continue;
+        };
+        if by_name.contains_key(gold.module_name(m)) {
+            out.push((m, n));
+        }
+    }
+    out
+}
+
+/// Removes from `gold` the registers that the netlist `imp` lacks and that nothing reads in
+/// `gold`, with the gates that nothing reads, and gives the number of register bits removed.
+///
+/// `synth.remove_unread` removes the registers that nothing reads, so the Word IR side has
+/// registers without a partner. They are not paired; they are proved unobservable instead: the
+/// walk is `BitIr::unread_nodes` on the Bit IR lowered from the frozen Word IR, and
+/// `BitIr::kill_nodes` checks by its own scan that no live row outside the set reads one of
+/// them. Everything else is compared as before: a register of the Word IR side that is read
+/// and has no partner is still `SYN0530`, and so is one that nothing reads when the netlist
+/// keeps another unread register that reads it (the set of that module cannot be removed
+/// together, so that module removes nothing and the others are not affected).
+fn drop_unread(
+    gold: &mut BitIr,
+    imp: &mut BitIr,
+    by_name: &BTreeMap<String, BModuleId>,
+    canon: &BTreeMap<String, String>,
+    (top, blanked): (&str, &mut Blanked),
+    boundaries: &[BModuleId],
+) -> u64 {
+    let kept = register_roots(gold, imp, by_name);
     // One walk across the instance tree: an instance input is read only when the callee reads
     // the port bit, and an output of a callee only when an instance output of it is read. The
     // top of the netlist (and every module nothing instantiates) is read at its outputs.
@@ -2504,7 +2558,12 @@ fn check_all(
 pub(crate) fn compare_netlist(
     gold: &BitIr,
     design: &Design,
-    (opts, cover, applied): (&CheckOpts, Option<&LitNets>, &[BModuleId]),
+    (opts, cover, applied, hold): (
+        &CheckOpts,
+        Option<&LitNets>,
+        &[BModuleId],
+        Option<&crate::hold::HoldCheck<'_>>,
+    ),
     unit_cost: u64,
     job: &Job,
     pass: Pass,
@@ -2546,6 +2605,25 @@ pub(crate) fn compare_netlist(
         .collect();
     let (canon, extra, copy_ix) = copies_to_check(gold, design, &by_name);
     let mut gold = gold.clone();
+    // The registers that the netlist lacks and that something reads: when they hold their reset
+    // value, the golden side is compared without them (`hold::check`).
+    if pass == Pass::Check
+        && let Some(hc) = hold
+    {
+        let top_name = imp.module_name(imp_top);
+        let hint = lacking_read(&gold, &imp, &by_name, top_name, applied);
+        let held = crate::hold::check::hold_golden(
+            &mut gold,
+            &hint,
+            (hc, applied),
+            &design.dp_regions,
+            opts,
+            job,
+        )?;
+        done.held = held.registers;
+        done.hold_rounds = held.rounds;
+        done.notes = held.notes;
+    }
     // A clock gate is compared in its latch form on both sides, so a latch in clock-gate form
     // that the mapping took as a clock gate pairs with the latch of its read-back.
     expand_clock_gates(&mut gold).map_err(|e| vec![e])?;

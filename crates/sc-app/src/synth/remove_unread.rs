@@ -67,7 +67,7 @@ fn registers(ir: &BitIr) -> u32 {
 /// # Errors
 ///
 /// `APP1002` when `equiv.clock` is neither empty, `["none"]` nor a port and an edge.
-fn hold_inputs(values: &sc_api::knob::KnobValues) -> Result<HoldInputs, Diagnostic> {
+pub(super) fn hold_inputs(values: &sc_api::knob::KnobValues) -> Result<HoldInputs, Diagnostic> {
     let k = EquivPortKnobs::from_values(values)?;
     // `settings` is the one reading of the shape; an empty clock is not an error here.
     let clock = if k.clock.is_empty() {

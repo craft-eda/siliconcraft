@@ -19,6 +19,7 @@ use sc_db::{Design, LibSet};
 use sc_kernel::Job;
 use sc_word::WordIr;
 
+use crate::hold::{HoldCheck, HoldInputs};
 use crate::knobs::DatapathKnobs;
 use crate::lower::{LowerOpts, lower};
 use crate::map::import::{Pass, compare_netlist};
@@ -27,7 +28,7 @@ use crate::matchlib::MatchLib;
 use crate::timing::{LitNets, ModuleNets};
 
 /// What the check covered.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default)]
 pub struct Checked {
     /// The modules compared.
     pub modules: u32,
@@ -47,7 +48,35 @@ pub struct Checked {
     pub duplicated: u64,
     /// The nodes of the Bit IR lowered from the Word IR.
     pub nodes: u32,
+    /// The register bits that the netlist lacks and that were proved to hold their reset value
+    /// (`SYN0536`), so the Word IR side was compared without them. They are also in `unread`
+    /// once they are replaced, so `unread` counts them too.
+    pub held: u64,
+    /// The Houdini rounds of the proof of `held`.
+    pub hold_rounds: u32,
+    /// The notes of the hold step: `SYN0536` per module and `SYN0913`.
+    pub notes: Vec<Diagnostic>,
 }
+
+impl PartialEq for Checked {
+    /// The counts and the notes (by code and message) are equal.
+    fn eq(&self, o: &Checked) -> bool {
+        let notes = |c: &Checked| -> Vec<(String, String)> {
+            c.notes
+                .iter()
+                .map(|d| (d.code().as_str().to_owned(), d.message.clone()))
+                .collect()
+        };
+        (self.modules, self.registers, self.outputs, self.unread)
+            == (o.modules, o.registers, o.outputs, o.unread)
+            && (self.units, self.largest_unit, self.duplicated, self.nodes)
+                == (o.units, o.largest_unit, o.duplicated, o.nodes)
+            && (self.held, self.hold_rounds) == (o.held, o.hold_rounds)
+            && notes(self) == notes(o)
+    }
+}
+
+impl Eq for Checked {}
 
 /// Checks the netlist of `design` against `golden`, the frozen Word IR.
 ///
@@ -135,6 +164,78 @@ pub fn check_golden_units(
     job: &Job,
     progress: &(dyn Fn(u64, u64) + Sync),
 ) -> Result<Checked, Vec<Diagnostic>> {
+    check_golden_held(
+        golden,
+        design,
+        (libs, lib),
+        datapath,
+        subject,
+        (opts, unit_cost, None),
+        job,
+        progress,
+    )
+}
+
+/// [`check_golden_units`] with the reset ports and the clock of the run (`equiv.resets`,
+/// `equiv.clock`): a register that the netlist lacks, that something reads and that holds its
+/// reset value is proved to (the shared prover of `synth.hold_constants`, see
+/// [`crate::hold::check`]) and replaced by its constant on the Word IR side, so the two are
+/// compared without it. A register that is not proved stays `SYN0530`. Without `hold`, or with
+/// no reset port in it, it is [`check_golden_units`].
+///
+/// # Errors
+/// The errors of [`check_golden_units`]; `SYN0912` for a claim the prover refutes, `SYN0915`,
+/// and the errors of the checked propagation.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "check_golden_units plus the hold step"
+)]
+pub fn check_golden_held(
+    golden: &WordIr,
+    design: &Design,
+    (libs, lib): (&LibSet, &MatchLib),
+    datapath: DatapathKnobs,
+    subject: Option<(&BitIr, &LitNets)>,
+    (opts, unit_cost, hold): (&CheckOpts, u64, Option<&HoldInputs>),
+    job: &Job,
+    progress: &(dyn Fn(u64, u64) + Sync),
+) -> Result<Checked, Vec<Diagnostic>> {
+    check_golden_hooked(
+        golden,
+        design,
+        (libs, lib),
+        datapath,
+        subject,
+        (opts, unit_cost, hold, &[]),
+        job,
+        progress,
+    )
+}
+
+/// [`check_golden_held`] with the test hook of the hold step (`HoldCheck::extra`).
+///
+/// # Errors
+/// The errors of [`check_golden_held`].
+#[doc(hidden)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "check_golden_held plus the test hook"
+)]
+pub fn check_golden_hooked(
+    golden: &WordIr,
+    design: &Design,
+    (libs, lib): (&LibSet, &MatchLib),
+    datapath: DatapathKnobs,
+    subject: Option<(&BitIr, &LitNets)>,
+    (opts, unit_cost, hold, extra): (
+        &CheckOpts,
+        u64,
+        Option<&HoldInputs>,
+        &[(String, String, bool)],
+    ),
+    job: &Job,
+    progress: &(dyn Fn(u64, u64) + Sync),
+) -> Result<Checked, Vec<Diagnostic>> {
     let mut lowered = lower(
         golden,
         libs,
@@ -172,10 +273,15 @@ pub fn check_golden_units(
         job,
     )?;
     let hints = subject.map(|(s, t)| golden_hints(&lowered.bit, s, t));
+    let hold_check = hold.map(|inputs| HoldCheck {
+        inputs,
+        tops: &tops,
+        extra,
+    });
     let c = compare_netlist(
         &lowered.bit,
         design,
-        (opts, hints.as_ref(), &kept),
+        (opts, hints.as_ref(), &kept, hold_check.as_ref()),
         unit_cost,
         job,
         Pass::Check,
@@ -190,6 +296,9 @@ pub fn check_golden_units(
         largest_unit: c.largest_unit,
         duplicated: c.duplicated,
         nodes: lowered.bit.node_count(),
+        held: c.held,
+        hold_rounds: c.hold_rounds,
+        notes: c.notes,
     })
 }
 

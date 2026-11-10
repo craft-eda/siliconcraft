@@ -221,6 +221,8 @@ pub const SYN0533: Code = Code::error("SYN0533");
 pub const SYN0534: Code = Code::error("SYN0534");
 /// The check units of a module do not partition its outputs.
 pub const SYN0535: Code = Code::error("SYN0535");
+/// `synth.check` proved registers that the netlist lacks to hold their reset value.
+pub const SYN0536: Code = Code::note("SYN0536");
 /// Register bits that nothing reads were removed from a module.
 pub const SYN0601: Code = Code::note("SYN0601");
 /// The design has no Bit IR to remove unread registers from.
@@ -842,6 +844,11 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN0535,
         summary: "the check units of a module do not partition its outputs",
         explanation: "The self-check of a module proves its outputs in units (groups of outputs) and puts the reports of the units back in the order of the outputs. The units must hold every output exactly once, and the report of a unit must hold the outputs of the unit, each with the cut point of its pair. Here an output is in two units or in none, or a report is for other outputs than its unit, so the check gives no verdict on the module and the netlist is not shown equal. This is a fault of the splitting of the check, not of the netlist. The message names the fault. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0536,
+        summary: "synth.check proved registers that the netlist lacks to hold their reset value",
+        explanation: "`synth.check` with `equiv.resets` set found registers of the frozen Word IR that the netlist lacks, that something reads and that pass the base of the prover (a listed reset port at its active level, for a synchronous reset the top clock and a step-0 cone that step 0 overrides; the claimed value is the reset value). They were proved to hold that value with the shared prover of `synth.hold_constants` (SAT within `sat.inproc_conflicts` conflicts a query, Houdini rounds), replaced by their constant on the Word IR side and the constants propagated across the modules with the checked propagation; the comparison then runs as before. The message names the module, the number of register bits and the Houdini rounds of the run; the payload has the same. One note for each module with such registers. A register that is not proved stays `SYN0530`. Severity: note.",
     },
     CodeInfo {
         code: SYN0601,

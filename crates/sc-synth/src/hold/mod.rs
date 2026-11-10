@@ -14,6 +14,7 @@
 //! module. The fact pass is serial and linear in the instance pins (see [`facts`]).
 
 pub mod apply;
+pub mod check;
 pub mod cone;
 pub mod facts;
 pub mod fixpoint;
@@ -32,6 +33,7 @@ use crate::codes::{
 use crate::runner::Pass;
 use crate::sweep::BitSubject;
 pub use apply::{HoldRecord, HoldRefinement};
+pub use check::{Held, HoldCheck};
 pub use facts::{ClockFact, Fact, Facts, HoldInputs, ResetFact};
 pub use fixpoint::{ModState, ModuleHold, Stats, Val};
 pub use prove::{Hyp, ProofSet};
