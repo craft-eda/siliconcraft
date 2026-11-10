@@ -1776,6 +1776,8 @@ fn step_summary(step: &str, status: Status, log: &str) -> Option<serde_json::Val
                 "legalized",
                 "placement_hold_endpoints",
                 "placement_hold_worst_ps",
+                "placement_kept_rounds",
+                "placements_tried",
             ]),
         ),
         "repair" | "repair_legal" | "repair_last" | "repair_again" | "repair_third"
@@ -3577,6 +3579,7 @@ mod tests {
             "rounds": [{"kept": true, "hold_endpoints": 0, "hold_worst_ps": null},
                        {"kept": false, "hold_endpoints": 7, "hold_worst_ps": -12.5}],
             "placement_hold_endpoints": 0, "placement_hold_worst_ps": null,
+            "placement_kept_rounds": 3, "placements_tried": 1,
             "kept_rounds": 3, "undone_rounds": 1, "upsized": 20, "downsized": 4,
             "area_delta_um2": 12.5, "stop": "patience", "undone": false,
             "legalized": {"cells": 5, "moved": 5}}"#;
@@ -3598,6 +3601,8 @@ mod tests {
         assert_eq!(s["hold_rounds"][0]["hold_endpoints"], 7);
         assert_eq!(s["hold_rounds"][0]["hold_worst_ps"], -12.5);
         assert_eq!(s["placement_hold_endpoints"], 0);
+        assert_eq!(s["placement_kept_rounds"], 3);
+        assert_eq!(s["placements_tried"], 1);
         assert!(OUTPUT_STEPS.contains(&"timing_cts"));
         assert_eq!(step_summary("timing_gp", Status::Error, log), None);
     }

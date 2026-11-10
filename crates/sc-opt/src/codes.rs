@@ -119,6 +119,8 @@ pub const TAKE_BACK_ILLEGAL: Code = Code::error("OPT0057");
 pub const ROUND_HOLD_ENDPOINTS: Code = Code::note("OPT0058");
 /// The placement of the changed cells harmed hold endpoints; all commits are undone.
 pub const PLACEMENT_HOLD_ENDPOINTS: Code = Code::warning("OPT0059");
+/// The placement of the changed cells did harm with all kept rounds; a prefix of them stays.
+pub const PLACEMENT_PREFIX: Code = Code::note("OPT0060");
 
 /// A buffer was left out: the timer has no buffer arc for it.
 pub const SKIP_BUFFER_TIMING: Code = Code::note("OPT0029");
@@ -403,7 +405,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: PLACEMENT_LOST,
         summary: "placement of the changed cells lost the timing gain",
-        explanation: "After `opt.repair_timing` placed the cells it resized on free sites (and took back the resizes of cells that moved too far, `OPT0053`), a setup figure (the worst slack or the total negative slack) was worse than at the start of the command, so the command took back all its commits. The message gives the figures after the placement and at the start. Severity: warning.",
+        explanation: "After `opt.repair_timing` placed the cells it resized on free sites (and took back the resizes of cells that moved too far, `OPT0053`), a setup figure (the worst slack or the total negative slack) was worse than at the start of the command, and no prefix of the kept rounds placed without that (`OPT0060`), so the command took back all its commits. The message gives the figures after the placement and at the start. Severity: warning.",
     },
     CodeInfo {
         code: ROUND_HOLD_ENDPOINTS,
@@ -412,8 +414,13 @@ pub const CODES: &[CodeInfo] = &[
     },
     CodeInfo {
         code: PLACEMENT_HOLD_ENDPOINTS,
-        summary: "placement of the changed cells harmed hold endpoints",
-        explanation: "After `opt.repair_timing` placed the cells it resized on free sites, at least one hold endpoint had a slack below zero and below its slack at the start of the command, so the command took back all its commits. The message gives the figures after the placement and at the start, the count of those endpoints and the worst slack among them; the output has both. Severity: warning.",
+        summary: "no prefix of the kept rounds survives the placement: hold endpoints harmed",
+        explanation: "After `opt.repair_timing` placed the cells it resized on free sites, at least one hold endpoint had a slack below zero and below its slack at the start of the command, and no prefix of the kept rounds placed without that (the search over the prefixes, `OPT0060`, ended with none), so the command took back all its commits. The message gives the figures after the placement of the first round, the count of the harmed endpoints and the worst slack among them, and the placements made; the output has the count and the slack. Severity: warning.",
+    },
+    CodeInfo {
+        code: PLACEMENT_PREFIX,
+        summary: "placement of the changed cells did harm: a prefix of the kept rounds stays",
+        explanation: "After `opt.repair_timing` placed the cells of all its kept rounds, a setup figure was worse than at the start of the command or a hold endpoint was below zero and below its slack at the start. The command took back the newest rounds by bisection over the prefixes of the kept rounds and placed again, at most about log2 of the kept rounds extra times, and kept the largest prefix whose placement does none of that. The message gives the number of rounds kept of the total, the placements made and the figures or the count and worst slack of the hold endpoints of the first prefix that failed; the rows of the dropped rounds say `dropped_by_placement` and the output has `placement_kept_rounds` and `placements_tried`. Severity: note.",
     },
     CodeInfo {
         code: PLACEMENT_COST,
@@ -462,6 +469,6 @@ mod tests {
             assert!(c.explanation.ends_with(&want), "{name}");
             assert_eq!(c.explanation.matches("Severity:").count(), 1, "{name}");
         }
-        assert_eq!(CODES.len(), 57);
+        assert_eq!(CODES.len(), 58);
     }
 }

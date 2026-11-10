@@ -957,3 +957,84 @@ fn a_round_that_improves_the_hold_figures_but_harms_an_endpoint_is_undone() {
     assert_eq!(cell(&c, "d"), "sky130_fd_sc_hd__buf_2");
     assert!(cs.contains(&"OPT0058".to_owned()), "{cs:?}");
 }
+
+/// The chains design in packed rows with a heavy wire RC, so that the placement of the cells the
+/// rounds resized matters for the figures: `rounds` limits the rounds (0: the knob default).
+fn prefix_run(
+    rounds: i64,
+    threads: usize,
+) -> (
+    Value,
+    Vec<String>,
+    std::collections::BTreeMap<String, Vec<String>>,
+    std::collections::BTreeMap<String, (i32, i32)>,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut c) = start_u(dir.path(), &chains(6), &sdc(0.4, ""), true, 0.85);
+    knob(&mut c, "wire.signal_r_kohm_per_um", KnobValue::Float(0.3));
+    knob(&mut c, "wire.signal_c_ff_per_um", KnobValue::Float(0.3));
+    if rounds > 0 {
+        knob(&mut c, "opt.repair_timing.rounds", KnobValue::Int(rounds));
+    }
+    let (out, _, diags, _) = said(&reg, &mut c, threads, json!({"legalize_changed": true}));
+    let diags: Vec<String> = diags.into_iter().filter(|d| d.starts_with("OPT")).collect();
+    let _ = call(&reg, &mut c, "place.check", json!({"require": "legal"})).unwrap();
+    (out, diags, text(&c.db.snapshot().design), positions(&c))
+}
+
+/// Four rounds are kept by their own figures, but the placement of the cells they resized leaves
+/// the setup worse than at the start. The search over the prefixes keeps the first two rounds
+/// and takes the newest two back, instead of taking everything back: the design is that of a run
+/// that stops after two rounds, and the output says what was tried.
+#[test]
+fn the_placement_keeps_the_largest_prefix_of_the_rounds_that_does_no_harm() {
+    let (out, diags, netlist, places) = prefix_run(0, 1);
+    let rounds = out["rounds"].as_array().unwrap();
+    let kept: Vec<bool> = rounds.iter().map(|r| r["kept"] == true).collect();
+    let dropped: Vec<bool> = rounds
+        .iter()
+        .map(|r| r["dropped_by_placement"] == true)
+        .collect();
+    assert_eq!(kept.iter().filter(|k| **k).count(), 2, "{out}");
+    assert_eq!(dropped.iter().filter(|d| **d).count(), 2, "{out}");
+    // The rounds are kept in order: the dropped ones are the newest of those kept by their figures.
+    let first_dropped = dropped.iter().position(|d| *d).unwrap();
+    assert!(
+        kept[..first_dropped].iter().filter(|k| **k).count() == 2,
+        "{out}"
+    );
+    assert_eq!(out["kept_rounds"], 2, "{out}");
+    assert_eq!(out["undone_rounds"], 4, "{out}");
+    assert_eq!(out["undone"], false, "{out}");
+    assert_eq!(out["placement_kept_rounds"], 2, "{out}");
+    // All four, then 2 (fine), 3 (not), and 2 again to put the state back.
+    assert_eq!(out["placements_tried"], 4, "{out}");
+    let cs: Vec<&String> = diags.iter().filter(|d| d.starts_with("OPT0060")).collect();
+    assert_eq!(cs.len(), 1, "{diags:?}");
+    assert!(
+        cs[0].contains("first 2 rounds stay after 4 placements"),
+        "{cs:?}"
+    );
+    assert!(diags.iter().all(|d| !d.starts_with("OPT0051")), "{diags:?}");
+    assert!(diags.iter().all(|d| !d.starts_with("OPT0059")), "{diags:?}");
+    // What stays is better than what the command found, and it is the figures after the placement.
+    assert!(
+        f(&out["end"]["setup_wns_ps"]) > f(&out["start"]["setup_wns_ps"]),
+        "{out}"
+    );
+    assert_eq!(out["end"], out["after_placement"], "{out}");
+    // The design is that of a run that stops after two rounds.
+    let (out2, _, netlist2, places2) = prefix_run(2, 1);
+    assert_eq!(out2["kept_rounds"], 2, "{out2}");
+    assert_eq!(out["end"], out2["end"], "{out} {out2}");
+    assert_eq!(netlist, netlist2);
+    assert_eq!(places, places2);
+    assert_eq!(out["upsized"], out2["upsized"], "{out}");
+    assert_eq!(out["area_delta_um2"], out2["area_delta_um2"], "{out}");
+}
+
+/// The search is the same at 1 and 8 threads.
+#[test]
+fn the_search_over_the_prefixes_is_the_same_at_1_and_8_threads() {
+    assert_eq!(prefix_run(0, 1), prefix_run(0, 8));
+}
