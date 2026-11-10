@@ -1314,9 +1314,19 @@ fn timer_rounds_with_a_delay_map_commit_once_and_say_nothing() {
     let _ = emitted(&mut c);
     objective(&mut c, "delay");
     knob(&mut c, "map.timer_rounds", KnobValue::Int(2));
+    trial_knobs(&mut c);
     let before = c.db.snapshot().epoch;
     call(&reg, &mut c).unwrap();
-    assert_eq!(timer_notes(&mut c), Vec::<Diagnostic>::new());
+    // Both rounds ran: the metric of the feedback is there once per round.
+    let rounds = c
+        .env
+        .events
+        .take_sorted()
+        .1
+        .iter()
+        .filter(|m| m.name == "synth.map.timer_tightened")
+        .count();
+    assert_eq!(rounds, 2);
     // The trial maps ran on a scratch copy: the design has one new commit.
     assert_eq!(c.db.snapshot().epoch.0, before.0 + 1);
 }
@@ -1329,6 +1339,7 @@ fn timer_rounds_at_a_loose_period_change_nothing() {
         call(&reg, &mut c).unwrap();
         objective(&mut c, "delay");
         knob(&mut c, "map.timer_rounds", KnobValue::Int(rounds));
+        trial_knobs(&mut c);
         let out = call(&reg, &mut c).unwrap();
         (out["area_um2"].clone(), out["by_cell"].clone())
     };

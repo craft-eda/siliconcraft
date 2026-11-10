@@ -244,7 +244,9 @@ fn calibrate(
         // timer sees the netlist the map ends as, not the unbuffered fanout.
         std::mem::swap(&mut ctx.db, &mut scratch);
         let events = std::mem::take(&mut ctx.env.events);
+        let live = std::mem::replace(&mut ctx.env.live, sc_api::live::Live::none());
         let buffered = crate::opt::buffer_trial(ctx);
+        ctx.env.live = live;
         ctx.env.events = events;
         std::mem::swap(&mut ctx.db, &mut scratch);
         buffered?;
@@ -265,10 +267,11 @@ fn calibrate(
         let mut next = Vec::with_capacity(times.len());
         let (mut tightened, mut largest) = (0_u64, 0_i64);
         for (m, prev) in &times {
-            let Some((_, ct)) = mapped.timing.iter().find(|e| e.0 == *m) else {
+            let Ok(at) = mapped.timing.binary_search_by_key(&m.raw(), |e| e.0.raw()) else {
                 next.push((*m, prev.clone()));
                 continue;
             };
+            let ct = &mapped.timing[at].1;
             let demands: Vec<_> = ct.arrival.iter().map(|e| e.0).collect();
             let raw = prov.slack(*m, &demands, &ctx.env.job)?;
             let slack: Vec<_> = demands
@@ -298,7 +301,7 @@ fn calibrate(
                 .metric(None, "synth.map.timer_tightened", tightened as f64);
             ctx.env
                 .events
-                .metric(None, "synth.map.timer_error_ps", largest as f64 / 1000.0);
+                .metric(None, "synth.map.timer_shift_ps", largest as f64 / 1000.0);
         }
         times = next;
     }
@@ -616,7 +619,14 @@ command = "synth.map"
         .with_cancellable(true)
         .with_phases(&["map", "check"])
         .with_optional_phases(&[
-            "bounds", "trial", "density", "global", "mlg", "filler", "cgp",
+            "bounds",
+            "calibrate",
+            "trial",
+            "density",
+            "global",
+            "mlg",
+            "filler",
+            "cgp",
         ])
         .with_progress(&[
             ("map", "modules"),

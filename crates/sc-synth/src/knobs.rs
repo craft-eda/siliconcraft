@@ -139,8 +139,9 @@ sc_api::knobs! {
         /// The rounds of the timer feedback of the delay map. 0 holds each output to the required
         /// time of the provider. With n above 0 the map is made n times first and the netlist
         /// of each is buffered as `opt.buffer` does and timed with the NLDM timer, on a scratch copy of the design;
-        /// each output whose slack under the timer is below zero gets a required time earlier by
-        /// that much for the next map, so the area recovery spends only slack the timer also sees.
+        /// each output whose arrival in the map plus its slack under the timer is earlier than
+        /// its required time takes that time for the next map, so the area recovery spends only
+        /// slack the timer also sees. A module with several copies is timed in its first copy. The buffering needs the knobs `opt.buffer` needs (the pin layers of `synth.wire.*`).
         timer_rounds: i64 = 0, range(0, 3), literature("Pedram and Bhat, Layout driven technology mapping, 1991 (a map is judged by the measured netlist and made again)"), experimental, semantic;
         /// How outputs that miss their required time are relaxed in the delay map:
         /// `per_output` each to its own best arrival; `worst` every output of the module to at

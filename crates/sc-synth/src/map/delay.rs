@@ -534,13 +534,25 @@ impl ModuleTimes {
     /// femtoseconds) is earlier than its required time takes that time. The timer slack is the
     /// slack of the arrival of the model, so the new time holds the timer, not the model, to
     /// the period. An output with no slack or no arrival keeps its time; a time is never moved
-    /// later, so slack that the timer sees is not spent by this step.
+    /// later, so slack that the timer sees is not spent by this step. A module that the netlist
+    /// has several copies of is timed in its first copy, as the times of the provider are.
     #[must_use]
     pub fn calibrated(&self, timing: &CoverTiming, slack: &[(Lit, Fs)]) -> ModuleTimes {
-        let find = |v: &[(Lit, Fs)], l: Lit| v.iter().find(|e| e.0 == l).map(|e| e.1);
+        // Sorted by literal, so a module costs its demands and outputs, not their product.
+        let sorted = |v: &[(Lit, Fs)]| {
+            let mut v = v.to_vec();
+            v.sort_by_key(|e| e.0.raw());
+            v
+        };
+        let find = |v: &[(Lit, Fs)], l: Lit| {
+            v.binary_search_by_key(&l.raw(), |e| e.0.raw())
+                .ok()
+                .map(|i| v[i].1)
+        };
+        let (arrival, slack) = (sorted(&timing.arrival), sorted(slack));
         let mut out = self.clone();
         for (l, req) in &mut out.outputs {
-            let (Some(arr), Some(s)) = (find(&timing.arrival, *l), find(slack, *l)) else {
+            let (Some(arr), Some(s)) = (find(&arrival, *l), find(&slack, *l)) else {
                 continue;
             };
             if s != FS_INF && arr != FS_INF {
@@ -669,6 +681,11 @@ mod tests {
         assert_eq!(cal.outputs, vec![(late, 960), (spent, 1000), (free, 1000)]);
         assert_eq!(cal.inputs, times.inputs);
         assert_eq!(cal.loads, times.loads);
+        // Positive slack tightens too when the timer is later than the model: arrival 800 plus
+        // slack 100 is 900, earlier than the required time 1000.
+        let more = [(late, 500), (spent, 150), (free, 100), (unknown, 0)];
+        let cal = times.calibrated(&timing, &more);
+        assert_eq!(cal.outputs, vec![(late, 1000), (spent, 1000), (free, 900)]);
         // A literal the cover does not time keeps its time.
         let none = CoverTiming {
             arrival: Vec::new(),
