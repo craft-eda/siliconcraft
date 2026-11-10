@@ -400,3 +400,70 @@ fn the_selfcheck_seed_follows_the_run_seed_and_the_key_only() {
     assert_ne!(selfcheck_seed(7, k1), selfcheck_seed(7, k2));
     assert_ne!(selfcheck_seed(7, k1), selfcheck_seed(8, k1));
 }
+
+/// `s ? a : b` as `!(!(s & a) & !(!s & b))` in region `r`.
+fn region_mux2(
+    ir: &mut BitIr,
+    m: BModuleId,
+    r: Option<DpRegionId>,
+    s: sc_bit::Lit,
+    a: sc_bit::Lit,
+    b: sc_bit::Lit,
+) -> sc_bit::Lit {
+    let x = ir.and(m, s, a, r).unwrap();
+    let y = ir.and(m, s.not(), b, r).unwrap();
+    ir.and(m, x.not(), y.not(), r).unwrap().not()
+}
+
+#[test]
+fn frozen_shapes_stay_out_of_the_windows_the_cache_shares() {
+    // Three equal slices, each a four-way multiplexer beside doubled logic. The windows hold
+    // the doubled logic only (the shape is not exported), so the key is the one of that logic:
+    // the three windows are equal and run once, and the gates of every shape stay.
+    let mut ir0 = BitIr::new();
+    let m = ir0.add_module("top");
+    let mut shapes = Vec::new();
+    for i in 0..3u32 {
+        let r = Some(DpRegionId::new(i));
+        let s0 = ir0.add_input(m, "s0", i).unwrap();
+        let s1 = ir0.add_input(m, "s1", i).unwrap();
+        let d: Vec<_> = (0..4u32)
+            .map(|k| ir0.add_input(m, &format!("d{k}"), i).unwrap())
+            .collect();
+        let first = ir0.nodes_of(m).len();
+        let lo = region_mux2(&mut ir0, m, r, s0, d[1], d[0]);
+        let hi = region_mux2(&mut ir0, m, r, s0, d[3], d[2]);
+        let root = region_mux2(&mut ir0, m, r, s1, hi, lo);
+        shapes.extend(ir0.nodes_of(m)[first..].to_vec());
+        ir0.add_output(m, "o", i, root).unwrap();
+        let a = ir0.add_input(m, "a", i).unwrap();
+        let b = ir0.add_input(m, "b", i).unwrap();
+        let c = ir0.add_input(m, "c", i).unwrap();
+        let x1 = ir0.and(m, a, b, r).unwrap();
+        let x2 = ir0.and(m, a, b, r).unwrap();
+        let y1 = ir0.and(m, x1, c, r).unwrap();
+        let y2 = ir0.and(m, x2, c, r).unwrap();
+        ir0.add_output(m, "y1", i, y1).unwrap();
+        ir0.add_output(m, "y2", i, y2).unwrap();
+    }
+    let on = LogicOptOpts {
+        keep_mux: true,
+        ..with_reuse(true)
+    };
+    let (ir, r) = run(&ir0, &on);
+    assert!(equal(&ir0, &ir, m));
+    assert!(
+        shapes.iter().all(|&n| ir.is_alive(n)),
+        "the shapes were left out of the jobs"
+    );
+    assert_eq!(r.reuse.windows, 3);
+    assert_eq!(r.reuse.runs, 1);
+    assert_eq!(r.reuse.hits, 2);
+    // Without the freeze the shapes are in the windows and are rebuilt.
+    let off = LogicOptOpts {
+        keep_mux: false,
+        ..with_reuse(true)
+    };
+    let (ir_off, _) = run(&ir0, &off);
+    assert!(shapes.iter().any(|&n| !ir_off.is_alive(n)));
+}
