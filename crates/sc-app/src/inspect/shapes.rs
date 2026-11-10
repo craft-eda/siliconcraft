@@ -12,7 +12,7 @@ pub struct NetShapeRow {
     pub layer: u16,
     /// The name of the layer, `L<index>` when the library does not list it.
     pub layer_name: String,
-    /// `wire`, `via_cut`, `via_below` or `via_above`.
+    /// `wire`, `via_cut`, `via_below` or `via_above`; for special wiring the tile kind name (`special_wires`, `special_vias`, `special_via_below`, `special_via_above`).
     pub kind: &'static str,
     /// True for special wiring.
     pub special: bool,

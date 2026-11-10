@@ -663,7 +663,7 @@ fn the_shapes_of_a_net_are_its_wires_and_vias_as_in_the_tiles() {
         [
             "wire 0 M1 special=false [-10,-10,210,10]",
             "wire 2 M2 special=false [190,-10,210,310]",
-            "wire 2 M2 special=true [500,480,700,520]",
+            "special_wires 2 M2 special=true [500,480,700,520]",
             "via_below 1 V1 special=false [195,-5,205,5]",
             "via_cut 1 V1 special=false [197,-3,203,3]",
             "via_above 1 V1 special=false [195,-5,205,5]",
