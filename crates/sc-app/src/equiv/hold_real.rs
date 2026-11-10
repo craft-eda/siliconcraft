@@ -10,7 +10,7 @@
 
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use sc_equiv::budget::Budget;
 use sc_equiv::codes::{EQV0007, EQV0016};
@@ -61,7 +61,7 @@ fn job(dir: &Path, case: &str, steps: u32, checker: Checker) -> NetlistJob {
         sim_scope: SimScope::Cones,
         engine: Engine::Induct,
         checker,
-        gold_mul: Default::default(),
+        gold_mul: sc_equiv::model::blast::mul::MulArch::default(),
     }
 }
 
@@ -69,18 +69,13 @@ fn run(case: &str, steps: u32, checker: Checker) -> RunStatus {
     let dir = tempfile::tempdir().unwrap();
     let runner = ProcessRunner::from_env(Job::default())
         .unwrap_or_else(|e| panic!("the pinned tools are missing: {e:?}"));
-    let t = Instant::now();
     let r = run_netlist(
         &job(dir.path(), case, steps, checker),
         &runner,
         &JobMeter::new(Job::default()),
     );
     let status = r.verdict.status();
-    eprintln!(
-        "{case} steps {steps} {checker:?}: {} in {:?}",
-        status.as_str(),
-        t.elapsed()
-    );
+    eprintln!("{case} steps {steps} {checker:?}: {}", status.as_str());
     let codes: Vec<_> = r.diagnostics.iter().map(|d| d.code().as_str()).collect();
     match status {
         RunStatus::Equivalent => {
