@@ -83,7 +83,11 @@ impl From<inspect::Error> for ApiError {
 }
 
 fn json_reply(status: StatusCode, body: &Value, immutable: bool) -> Response<Full<Bytes>> {
-    let mut r = Response::new(Full::new(Bytes::from(body.to_string())));
+    json_text_reply(status, body.to_string(), immutable)
+}
+
+fn json_text_reply(status: StatusCode, text: String, immutable: bool) -> Response<Full<Bytes>> {
+    let mut r = Response::new(Full::new(Bytes::from(text)));
     *r.status_mut() = status;
     let h = r.headers_mut();
     h.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
@@ -308,14 +312,22 @@ fn name_param(query: &Query, key: &str, config: &Config) -> Result<Option<String
 }
 
 /// The paths request of `timing/paths`, checked against the limits (never clamped).
-fn path_query(query: &Query, config: &Config) -> Result<PathQuery, ApiError> {
-    query.only(&["check", "count", "from", "through", "to", "clock"])?;
+fn path_query(query: &Query, config: &Config, list: bool) -> Result<PathQuery, ApiError> {
+    query.only(if list {
+        &["check", "count", "from", "through", "to", "clock"][..]
+    } else {
+        &["check", "from", "through", "to", "clock"][..]
+    })?;
     let check = check_param(
         query
             .get("check")
             .ok_or_else(|| ApiError::bad("`check` is required"))?,
     )?;
-    let count: usize = query.number("count", config.default_page)?;
+    let count: usize = if list {
+        query.number("count", config.default_page)?
+    } else {
+        1
+    };
     if count == 0 || count > config.max_paths {
         return Err(ApiError::bad("`count` is zero or above the limit"));
     }
@@ -357,6 +369,52 @@ fn timer_or_state(view: &View) -> Result<Arc<TimerModel>, Response<Full<Bytes>>>
     }
 }
 
+/// The reply of a path request: the body, or the error of the query.
+fn timing_answer<T: serde::Serialize>(
+    config: &Config,
+    cid: &str,
+    work: Result<Result<Option<T>, QueryError>, tokio::task::JoinError>,
+) -> Response<Full<Bytes>> {
+    let query_error = |status, code, d: &sc_api::diag::Diagnostic| {
+        error_reply(&ApiError::new(
+            status,
+            code,
+            &format!("{}: {}", d.code().as_str(), d.message),
+        ))
+    };
+    match work {
+        Ok(Ok(Some(out))) => {
+            let mut body = serde_json::to_value(out).unwrap_or(Value::Null);
+            body["content_id"] = json!(cid);
+            capped_reply(config, &body)
+        }
+        Ok(Ok(None)) => error_reply(&ApiError::not_found("there is no such path")),
+        Ok(Err(QueryError::Name(d))) => query_error(StatusCode::BAD_REQUEST, "invalid_params", &d),
+        Ok(Err(QueryError::Timer(d))) => {
+            query_error(StatusCode::INTERNAL_SERVER_ERROR, "internal", &d)
+        }
+        Ok(Err(QueryError::Busy)) => error_reply(&ApiError::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            "busy",
+            "another request is walking paths of this timer; ask again",
+        )),
+        Err(_) => error_reply(&ApiError::internal("the query did not finish")),
+    }
+}
+
+/// A timing body, refused with 413 when its text is over the limit of timing replies.
+fn capped_reply(config: &Config, body: &Value) -> Response<Full<Bytes>> {
+    let text = body.to_string();
+    if text.len() > config.max_timing_bytes {
+        return error_reply(&ApiError::new(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "too_large",
+            "the reply is larger than the limit of a timing reply; ask for fewer paths",
+        ));
+    }
+    json_text_reply(StatusCode::OK, text, false)
+}
+
 /// `GET /v1/{cid}/timing/...`: the state, the summary and the paths. Never waits for the build.
 async fn timing_get(
     state: Arc<State>,
@@ -387,10 +445,10 @@ async fn timing_get(
                 list.retain(|x| x["check"] == c.name());
             }
             body["content_id"] = json!(view.cid);
-            json_reply(StatusCode::OK, &body, false)
+            capped_reply(config, &body)
         }
         [s] if s == "paths" => {
-            let q = match path_query(&query, config) {
+            let q = match path_query(&query, config, true) {
                 Ok(q) => q,
                 Err(e) => return error_reply(&e),
             };
@@ -398,27 +456,31 @@ async fn timing_get(
                 Ok(m) => m,
                 Err(r) => return r,
             };
+            let work = tokio::task::spawn_blocking(move || model.paths(&q));
+            timing_answer(config, &view.cid, work.await.map(|r| r.map(Some)))
+        }
+        [s, n] if s == "path" => {
+            let n: usize = match n.parse() {
+                Ok(n) if n < config.max_paths => n,
+                _ => return error_reply(&ApiError::bad("`n` is not a number below the limit")),
+            };
+            let q = match path_query(&query, config, false) {
+                Ok(q) => q,
+                Err(e) => return error_reply(&e),
+            };
+            let model = match timer_or_state(&view) {
+                Ok(m) => m,
+                Err(r) => return r,
+            };
+            let cid = view.cid.clone();
             let work = tokio::task::spawn_blocking(move || {
                 let index = view.net_index.get(&view.snapshot.design);
-                let out = model.paths(&view.snapshot.design, index, &q);
-                (out, view.cid.clone())
+                model.path(&view.snapshot.design, index, &q, n)
             });
             match work.await {
-                Ok((Ok(out), cid)) => {
-                    let mut body = serde_json::to_value(out).unwrap_or(Value::Null);
-                    body["content_id"] = json!(cid);
-                    json_reply(StatusCode::OK, &body, false)
-                }
-                Ok((Err(QueryError::Name(d)), _)) => error_reply(&ApiError::new(
-                    StatusCode::BAD_REQUEST,
-                    "invalid_params",
-                    &format!("{}: {}", d.code().as_str(), d.message),
-                )),
-                Ok((Err(QueryError::Timer(d)), _)) => error_reply(&ApiError::new(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "internal",
-                    &format!("{}: {}", d.code().as_str(), d.message),
-                )),
+                Ok(Ok(None)) => error_reply(&ApiError::not_found("there is no such path")),
+                Ok(Ok(Some(p))) => timing_answer(config, &cid, Ok(Ok(Some(p)))),
+                Ok(Err(e)) => timing_answer::<()>(config, &cid, Ok(Err(e))),
                 Err(_) => error_reply(&ApiError::internal("the query did not finish")),
             }
         }

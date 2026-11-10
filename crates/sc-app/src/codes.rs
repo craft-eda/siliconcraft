@@ -224,6 +224,8 @@ pub const SERVE_ACCEPT_RETRY: Code = Code::note("APP1408");
 pub const SERVE_REBUILD: Code = Code::error("APP1409");
 /// The server cannot start a thread or catch signals.
 pub const SERVE_START: Code = Code::error("APP1410");
+/// The served checkpoint cannot be timed: no constraints, or constraints with no clock.
+pub const SERVED_TIMING_NO_CLOCK: Code = Code::error("APP1411");
 
 /// The run directory is in use.
 pub(crate) const RUN_DIR_IN_USE: Code = Code::error("APP0501");
@@ -871,6 +873,11 @@ pub const CODES: &[CodeInfo] = &[
         code: SERVE_REBUILD,
         summary: "a live rebuild of the tile pyramid failed",
         explanation: "`sc serve --live` accepted a command and the pyramid of the new state could not be built, stored or published (a build error, a full disk, or a panic of the builder thread). The server goes on with the view it had; `GET /v1/status` shows the code, the message and the epoch of the view that stayed in `build_error` until a later rebuild succeeds. The message names the cause. Severity: error.",
+    },
+    CodeInfo {
+        code: SERVED_TIMING_NO_CLOCK,
+        summary: "the served design cannot be timed: no clock",
+        explanation: "The timing routes of `sc serve` build one timer per content id. The checkpoint has no timing constraints, or its constraints define no clock, so no endpoint has a capture clock and there is nothing to report. The state of the timer is `unavailable` with this code and the message says which of the two it is. Read an SDC file that defines a clock (`io.read_sdc`) before the checkpoint is written. Severity: error.",
     },
     CodeInfo {
         code: SERVE_START,

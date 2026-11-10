@@ -227,7 +227,7 @@ impl Hub {
         let old = std::mem::replace(&mut views.current, next);
         old.touch();
         // The content id switched: a build for the old one is not wanted any more.
-        old.timing.cancel();
+        old.timing.retire();
         views.previous = Some(old);
         drop(views);
         self.epoch.send_replace(epoch);

@@ -774,3 +774,74 @@ fn a_key_of_another_server_process_is_stale() {
     let (code, r) = post(server, "/v1/command", &mv(&s0["key"], 2000, 200));
     assert_eq!(code, 200, "{r}");
 }
+
+fn timing_state(server: &Running, cid: &str) -> Value {
+    get(server, &format!("/v1/{cid}/timing/state")).1
+}
+
+#[test]
+fn a_new_view_cancels_the_timer_build_of_the_old_one() {
+    let live = setup();
+    let server = &live.server;
+    let s0 = status(server);
+    let cid0 = s0["content_id"].as_str().unwrap().to_owned();
+    // The build of the first view is held at the gate, running.
+    sc_server::gate::arm();
+    let (code, _) = get(server, &format!("/v1/{cid0}/timing/summary"));
+    assert_eq!(code, 202);
+    let t = std::time::Instant::now();
+    while sc_server::gate::reached() < 1 {
+        assert!(t.elapsed() < Duration::from_secs(30));
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(timing_state(server, &cid0)["state"], "running");
+    // A command makes a new content id: the old view's build is cancelled.
+    let (code, r) = post(server, "/v1/command", &mv(&s0["key"], 2000, 200));
+    assert_eq!(
+        (code, r["outcome"].as_str()),
+        (200, Some("accepted")),
+        "{r}"
+    );
+    let (_, s1) = get(server, "/v1/status?after_epoch=0");
+    assert_eq!(s1["epoch"], 1, "{s1}");
+    let st = timing_state(server, &cid0);
+    assert_eq!(
+        (st["state"].as_str(), st["short"].as_str()),
+        (Some("failed"), Some("cancelled")),
+        "{st}"
+    );
+    // Its thread is let go and cannot write its result.
+    sc_server::gate::release(1);
+    std::thread::sleep(Duration::from_millis(300));
+    let st = timing_state(server, &cid0);
+    assert_eq!(
+        (st["state"].as_str(), st["short"].as_str()),
+        (Some("failed"), Some("cancelled")),
+        "{st}"
+    );
+    sc_server::gate::disarm();
+}
+
+#[test]
+fn an_old_view_that_never_ran_a_timer_does_not_start_one() {
+    let live = setup();
+    let server = &live.server;
+    let s0 = status(server);
+    let cid0 = s0["content_id"].as_str().unwrap().to_owned();
+    let (code, r) = post(server, "/v1/command", &mv(&s0["key"], 2000, 200));
+    assert_eq!(
+        (code, r["outcome"].as_str()),
+        (200, Some("accepted")),
+        "{r}"
+    );
+    let (_, s1) = get(server, "/v1/status?after_epoch=0");
+    assert_eq!(s1["previous_content_id"], cid0);
+    sc_server::gate::arm();
+    let (code, v) = get(server, &format!("/v1/{cid0}/timing/summary"));
+    assert_eq!(code, 409, "{v}");
+    assert_eq!(v["state"]["short"], "superseded");
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(sc_server::gate::reached(), 0);
+    assert_eq!(timing_state(server, &cid0)["short"], "superseded");
+    sc_server::gate::disarm();
+}

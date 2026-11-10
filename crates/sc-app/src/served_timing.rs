@@ -7,20 +7,29 @@
 //! build is cancelled through its [`Job`]. The build uses the rayon pool, so it must not be
 //! called from a pool thread that something waits on.
 //!
-//! Limits: path walks are serial, so one path request holds the mutex for the walk of at most
-//! `count` paths (`scan` paths with `from`). The peak memory of a request is the paths it
-//! returns plus those of one walk.
+//! Wire model: `timing.wire = steiner` when every instance is placed (the model needs a place for
+//! every pin, a partly placed design would be `TIM0401`), `none` otherwise (the checkpoint
+//! records no timing knobs and the timer has no routed parasitics), the other knobs at their
+//! defaults. The model is in the summary and the state.
+//!
+//! Cost of a path request: the timer's own walk of the paths it visits, one `Path` alive at a
+//! time (`critical_paths_each` with a sink that keeps only rows or the one asked path), so the
+//! memory is the answer plus one path. Without `through` the visited paths are the first
+//! `skip + take` of the order (after a sort of the candidates of all timed endpoints, which
+//! follows the endpoints); with `from` up to `scan` of them. With `through` the timer builds
+//! every path through that pin before it gives the first (the cone of the pin). Path walks are
+//! serial behind one mutex: a request that finds it taken is refused as busy, never queued.
 
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError, TryLockError};
 
 use sc_api::diag::Diagnostic;
 use sc_api::knob::{KnobValues, Knobs};
 use sc_core::id::{PinId, PortId};
-use sc_db::{Design, Snapshot};
+use sc_db::{Design, PlaceStatus, Snapshot};
 use sc_kernel::Job;
 use sc_timing::checks::EndKind;
 use sc_timing::checks::flop::CheckLabel;
-use sc_timing::codes::{NO_LIBRARY, QUERY_NO_CLOCK, QUERY_NO_PIN, UNCONSTRAINED};
+use sc_timing::codes::{INVARIANT, NO_LIBRARY, QUERY_NO_CLOCK, QUERY_NO_PIN};
 use sc_timing::cons::UNCLOCKED;
 pub use sc_timing::path::Check;
 use sc_timing::path::{PathClass, PathGroup, PointKind, StartKind};
@@ -29,6 +38,7 @@ use sc_timing::{
 };
 use serde::Serialize;
 
+use crate::codes::SERVED_TIMING_NO_CLOCK;
 use crate::inspect::NetIndex;
 
 const SC: Scenario = Scenario(0);
@@ -104,6 +114,8 @@ pub struct CheckSummary {
 /// The summary of the timer.
 #[derive(Debug, Clone, Serialize)]
 pub struct Summary {
+    /// The wire model of the timer: `steiner` or `none`.
+    pub wire_model: &'static str,
     /// The endpoints of the design, timed or not.
     pub endpoints: u64,
     /// One row per capture clock, in clock order, the unclocked row last.
@@ -118,6 +130,20 @@ pub struct TimerModel {
     summary: Summary,
 }
 
+fn all_placed(d: &Design) -> bool {
+    let mut any = false;
+    for i in 0..d.insts.len() {
+        if !*d.insts.alive.get(i) {
+            continue;
+        }
+        if *d.insts.status.get(i) == PlaceStatus::Unplaced {
+            return false;
+        }
+        any = true;
+    }
+    any
+}
+
 fn z(x: f64) -> f64 {
     x + 0.0
 }
@@ -130,7 +156,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-fn default_knobs() -> KnobValues {
+fn default_knobs(wire: &str) -> KnobValues {
     let mut v = KnobValues::new();
     for d in TimingKnobs::defs()
         .into_iter()
@@ -139,6 +165,10 @@ fn default_knobs() -> KnobValues {
     {
         v.insert(d.name, d.default);
     }
+    v.insert(
+        "timing.wire".to_owned(),
+        sc_api::knob::KnobValue::Str(wire.to_owned()),
+    );
     v
 }
 
@@ -168,11 +198,16 @@ pub fn build(snap: &Snapshot, job: &Job, step: &dyn Fn(&str)) -> Result<TimerMod
     }
     if snap.design.constraints.cmds.is_empty() {
         return Err(BuildError::Unavailable(Diagnostic::new(
-            UNCONSTRAINED,
-            "the checkpoint has no timing constraints, so no endpoint has a capture clock",
+            SERVED_TIMING_NO_CLOCK,
+            "the checkpoint has no timing constraints, so the design cannot be timed",
         )));
     }
-    let values = default_knobs();
+    let wire_model = if all_placed(&snap.design) {
+        "steiner"
+    } else {
+        "none"
+    };
+    let values = default_knobs(wire_model);
     let knobs = TimingKnobs::from_values(&values).map_err(BuildError::Failed)?;
     let wire = WireKnobs::from_values(&values).map_err(BuildError::Failed)?;
     step("Building the timing graph");
@@ -180,14 +215,14 @@ pub fn build(snap: &Snapshot, job: &Job, step: &dyn Fn(&str)) -> Result<TimerMod
         Timer::new_buffered(snap, &knobs, &wire, None, job).map_err(|d| classify(job, d))?;
     if t.resolved().clocks.is_empty() {
         return Err(BuildError::Unavailable(Diagnostic::new(
-            UNCONSTRAINED,
-            "the constraints define no clock, so no endpoint has a capture clock",
+            SERVED_TIMING_NO_CLOCK,
+            "the constraints define no clock, so the design cannot be timed",
         )));
     }
     step("Propagating arrivals");
     t.update_full(job).map_err(|d| classify(job, d))?;
     step("Summarising endpoints");
-    let summary = summarise(&mut t).map_err(|d| classify(job, d))?;
+    let summary = summarise(&mut t, wire_model).map_err(|d| classify(job, d))?;
     Ok(TimerModel {
         timer: Mutex::new(t),
         summary,
@@ -262,7 +297,7 @@ fn blank_row(name: String, period: Option<f64>) -> ClockRow {
     }
 }
 
-fn summarise(t: &mut Timer) -> Result<Summary, Diagnostic> {
+fn summarise(t: &mut Timer, wire_model: &'static str) -> Result<Summary, Diagnostic> {
     let rows = t.summary(SC)?;
     let mut clocks: Vec<ClockRow> = t
         .resolved()
@@ -310,6 +345,7 @@ fn summarise(t: &mut Timer) -> Result<Summary, Diagnostic> {
         });
     }
     Ok(Summary {
+        wire_model,
         endpoints: t.endpoints().len() as u64,
         clocks,
         checks,
@@ -403,6 +439,8 @@ pub struct CaptureOut {
 /// A path.
 #[derive(Debug, Serialize)]
 pub struct PathOut {
+    /// The place of the path in the answer for these filters, from 0: the `n` of `path/{n}`.
+    pub id: usize,
     /// `setup` or `hold`.
     pub check: &'static str,
     /// The first pin of the path (the clock pin of a register, or the port).
@@ -457,13 +495,36 @@ pub struct PathQuery {
     pub scan: usize,
 }
 
-/// The answer to a path window.
+/// One row of the path table: a path without its points.
+#[derive(Debug, Serialize)]
+pub struct PathRow {
+    /// The place in the answer for these filters, from 0: the `n` of `path/{n}`.
+    pub id: usize,
+    /// The first pin of the path.
+    pub startpoint: String,
+    /// The endpoint pin.
+    pub endpoint: String,
+    /// The launch clock; `null` without one.
+    pub launch_clock: Option<String>,
+    /// The capture clock; `null` without one.
+    pub capture_clock: Option<String>,
+    /// The edge of the data at the endpoint.
+    pub edge: &'static str,
+    /// The slack in ps.
+    pub slack: f64,
+    /// The number of nets on the path.
+    pub depth: u32,
+    /// The data path delay in ps.
+    pub delay: f64,
+}
+
+/// The answer to a path window: rows, worst first.
 #[derive(Debug, Serialize)]
 pub struct PathsOut {
     /// `setup` or `hold`.
     pub check: &'static str,
-    /// The paths, worst first.
-    pub paths: Vec<PathOut>,
+    /// The rows.
+    pub paths: Vec<PathRow>,
     /// With `from`: the number of paths walked.
     pub scanned: Option<usize>,
     /// `true` when `from` was given and the scan limit was reached, so a matching path may be
@@ -478,6 +539,8 @@ pub enum QueryError {
     Name(Diagnostic),
     /// The timer failed.
     Timer(Diagnostic),
+    /// Another request is walking paths; ask again.
+    Busy,
 }
 
 impl From<Diagnostic> for QueryError {
@@ -511,7 +574,13 @@ fn place(t: &Timer, design: &Design, index: &NetIndex, v: VertexId) -> (Option<i
     found.map_or((None, None), |p| (Some(p.x), Some(p.y)))
 }
 
-fn path_out(t: &Timer, design: &Design, index: &NetIndex, check: Check, p: &Path) -> PathOut {
+fn path_out(
+    t: &Timer,
+    (design, index): (&Design, &NetIndex),
+    check: Check,
+    id: usize,
+    p: &Path,
+) -> PathOut {
     let l = &p.launch;
     let launch_clock = (l.clock != UNCLOCKED).then(|| l.clock_name.clone());
     let capture_clock = p
@@ -519,8 +588,8 @@ fn path_out(t: &Timer, design: &Design, index: &NetIndex, check: Check, p: &Path
         .as_ref()
         .filter(|c| c.capture.clock != UNCLOCKED)
         .map(|c| c.clock_name.clone());
-    let depth = p.points.iter().filter(|x| x.kind == PointKind::Net).count();
     PathOut {
+        id,
         check: check.name(),
         startpoint: t.name(l.start),
         endpoint: p.endpoint_name.clone(),
@@ -530,7 +599,7 @@ fn path_out(t: &Timer, design: &Design, index: &NetIndex, check: Check, p: &Path
         slack: z(p.slack),
         arrival: z(p.arrival),
         required: z(p.required),
-        depth: u32::try_from(depth).unwrap_or(u32::MAX),
+        depth: depth(p),
         delay: z(p.arrival - (l.clock_time + l.latency)),
         launch: LaunchOut {
             clock: launch_clock,
@@ -620,6 +689,13 @@ fn pin_of(t: &Timer, name: &str) -> Result<VertexId, QueryError> {
     })
 }
 
+/// What a walk gave.
+struct Walked<T> {
+    items: Vec<T>,
+    scanned: Option<usize>,
+    truncated: bool,
+}
+
 impl TimerModel {
     /// The summary, made once by the build.
     #[must_use]
@@ -627,18 +703,28 @@ impl TimerModel {
         &self.summary
     }
 
-    /// The worst paths for `q`, worst first.
-    ///
-    /// # Errors
-    /// [`QueryError::Name`] for a name that is no pin, port or clock; [`QueryError::Timer`] for
-    /// a walk that fails.
-    pub fn paths(
+    /// Runs `f` with the timer mutex held. For tests of the busy answer.
+    #[doc(hidden)]
+    pub fn while_locked<R>(&self, f: impl FnOnce() -> R) -> R {
+        let _g = lock(&self.timer);
+        f()
+    }
+
+    /// The paths `skip` to `skip + take` of the order for `q`, each made by `make` from the
+    /// timer and the path (the path is dropped after). Cost: see the module comment.
+    fn walk<T>(
         &self,
-        design: &Design,
-        index: &NetIndex,
         q: &PathQuery,
-    ) -> Result<PathsOut, QueryError> {
-        let mut t = lock(&self.timer);
+        skip: usize,
+        take: usize,
+        make: &dyn Fn(&Timer, usize, &Path) -> T,
+    ) -> Result<Walked<T>, QueryError> {
+        let mut guard = match self.timer.try_lock() {
+            Ok(g) => g,
+            Err(TryLockError::Poisoned(p)) => p.into_inner(),
+            Err(TryLockError::WouldBlock) => return Err(QueryError::Busy),
+        };
+        let t: &mut Timer = &mut guard;
         let clock = match &q.clock {
             Some(name) => Some(
                 t.resolved()
@@ -656,8 +742,8 @@ impl TimerModel {
             ),
             None => None,
         };
-        let endpoint = q.to.as_deref().map(|n| pin_of(&t, n)).transpose()?;
-        let through = q.through.as_deref().map(|n| pin_of(&t, n)).transpose()?;
+        let endpoint = q.to.as_deref().map(|n| pin_of(t, n)).transpose()?;
+        let through = q.through.as_deref().map(|n| pin_of(t, n)).transpose()?;
         let f = PathFilter {
             clock,
             endpoint,
@@ -665,32 +751,96 @@ impl TimerModel {
             tag: None,
             el: q.check.el(),
         };
+        let want = skip + take;
         let fetch = if q.from.is_some() {
-            q.scan.max(q.count)
+            q.scan.max(want)
         } else {
-            q.count
+            want
         };
-        let mut paths = t.critical_paths(fetch, &f)?;
-        let walked = paths.len();
-        let mut truncated = false;
-        if let Some(from) = &q.from {
-            truncated = walked >= fetch;
-            let keep: Vec<bool> = paths
-                .iter()
-                .map(|p| p.launch.name == *from || t.name(p.launch.start) == *from)
-                .collect();
-            let mut it = keep.into_iter();
-            paths.retain(|_| it.next().unwrap_or(false));
+        let mut items = Vec::new();
+        let (mut walked, mut matched, mut done) = (0_usize, 0_usize, false);
+        let mut sink = |t: &Timer, p: Path| -> Result<(), Diagnostic> {
+            walked += 1;
+            let keep = q
+                .from
+                .as_ref()
+                .is_none_or(|from| p.launch.name == *from || t.name(p.launch.start) == *from);
+            if keep {
+                if matched >= skip {
+                    items.push(make(t, matched, &p));
+                }
+                matched += 1;
+                if matched >= want {
+                    done = true;
+                    // Ends the walk: the walk gives no other way to stop.
+                    return Err(Diagnostic::new(INVARIANT, "enough paths"));
+                }
+            }
+            Ok(())
+        };
+        let ended = t.critical_paths_each(fetch, &f, &mut sink);
+        if let Err(d) = ended
+            && !done
+        {
+            return Err(QueryError::Timer(d));
         }
-        paths.truncate(q.count);
-        Ok(PathsOut {
-            check: q.check.name(),
-            paths: paths
-                .iter()
-                .map(|p| path_out(&t, design, index, q.check, p))
-                .collect(),
+        Ok(Walked {
+            items,
             scanned: q.from.as_ref().map(|_| walked),
-            truncated,
+            truncated: q.from.is_some() && !done && walked >= fetch,
         })
     }
+
+    /// The rows of the worst `q.count` paths, worst first.
+    ///
+    /// # Errors
+    /// [`QueryError::Name`] for a name that is no pin or clock, [`QueryError::Busy`] while
+    /// another request walks, [`QueryError::Timer`] for a walk that fails.
+    pub fn paths(&self, q: &PathQuery) -> Result<PathsOut, QueryError> {
+        let w = self.walk(q, 0, q.count, &|t, id, p| {
+            let l = &p.launch;
+            PathRow {
+                id,
+                startpoint: t.name(l.start),
+                endpoint: p.endpoint_name.clone(),
+                launch_clock: (l.clock != UNCLOCKED).then(|| l.clock_name.clone()),
+                capture_clock: p
+                    .capture
+                    .as_ref()
+                    .filter(|c| c.capture.clock != UNCLOCKED)
+                    .map(|c| c.clock_name.clone()),
+                edge: edge(p.rf),
+                slack: z(p.slack),
+                depth: depth(p),
+                delay: z(p.arrival - (l.clock_time + l.latency)),
+            }
+        })?;
+        Ok(PathsOut {
+            check: q.check.name(),
+            paths: w.items,
+            scanned: w.scanned,
+            truncated: w.truncated,
+        })
+    }
+
+    /// The path `n` of the order for `q` in full, or `None` when there are fewer paths.
+    ///
+    /// # Errors
+    /// As [`TimerModel::paths`].
+    pub fn path(
+        &self,
+        design: &Design,
+        index: &NetIndex,
+        q: &PathQuery,
+        n: usize,
+    ) -> Result<Option<PathOut>, QueryError> {
+        let w = self.walk(q, n, 1, &|t, id, p| {
+            path_out(t, (design, index), q.check, id, p)
+        })?;
+        Ok(w.items.into_iter().next())
+    }
+}
+
+fn depth(p: &Path) -> u32 {
+    u32::try_from(p.points.iter().filter(|x| x.kind == PointKind::Net).count()).unwrap_or(u32::MAX)
 }

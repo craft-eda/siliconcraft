@@ -15,6 +15,8 @@ mod timing;
 pub use live::LiveOptions;
 #[cfg(feature = "testing")]
 pub use live::{PANIC_BUILD, PANIC_JOB};
+#[cfg(feature = "testing")]
+pub use timing::gate;
 
 use std::convert::Infallible;
 use std::io;
@@ -63,6 +65,8 @@ pub struct Config {
     pub max_paths: usize,
     /// The paths walked to find those that start at a `from` name.
     pub max_path_scan: usize,
+    /// The largest body of a timing reply in bytes; a bigger one is a 413.
+    pub max_timing_bytes: usize,
 }
 
 impl Default for Config {
@@ -81,6 +85,7 @@ impl Default for Config {
             max_changed_tiles: 4096,
             max_paths: 1000,
             max_path_scan: 2000,
+            max_timing_bytes: 4 << 20,
         }
     }
 }

@@ -8,10 +8,18 @@
 //! build is `failed` with the short reason `cancelled` until a `rerun`. A thread that finishes
 //! after its slot was cancelled or replaced drops its result (the generation differs). The
 //! timer is shared by the requests of its view, each walking its paths behind the timer's own
-//! mutex, so one view holds one timer and the memory is that of one build.
+//! mutex (a request that finds it taken is refused as busy).
+//!
+//! Memory bound: one timer per view and two views at most, so two timers, plus a build that was
+//! cancelled and has not seen it yet. A new build first joins the thread of the build before it,
+//! so builds never run at the same time. A view that stops being current is retired: its running
+//! build is cancelled and a view that never started one never does; its finished timer stays
+//! until the view is dropped.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 
 use sc_app::served_timing::{self, BuildError, TimerModel};
 use sc_db::Snapshot;
@@ -32,6 +40,7 @@ enum Slot {
         model: Arc<TimerModel>,
         made: Clock,
         build_secs: f64,
+        wire_model: &'static str,
     },
     Failed {
         code: Option<String>,
@@ -49,6 +58,10 @@ struct Inner {
     slot: Mutex<Slot>,
     /// Counts the builds started, so a thread that was cancelled cannot write its result.
     generation: Mutex<u64>,
+    /// The thread of the last build; the next build waits for it.
+    last: Mutex<Option<JoinHandle<()>>>,
+    /// The view is not the current one any more.
+    retired: AtomicBool,
 }
 
 /// The timer of one view and its state.
@@ -71,6 +84,8 @@ impl ViewTiming {
             inner: Arc::new(Inner {
                 slot: Mutex::new(Slot::NotRun),
                 generation: Mutex::new(0),
+                last: Mutex::new(None),
+                retired: AtomicBool::new(false),
             }),
             version,
         }
@@ -79,6 +94,12 @@ impl ViewTiming {
     /// The state as the viewer shows it.
     pub(crate) fn state(&self) -> Value {
         match &*lock(&self.inner.slot) {
+            Slot::NotRun if self.inner.retired.load(Ordering::SeqCst) => json!({
+                "state": "failed",
+                "code": null,
+                "short": "superseded",
+                "line": "the content id is not the current one, so no timer is built for it",
+            }),
             Slot::NotRun => json!({"state": "not_run"}),
             Slot::Running {
                 started, step, job, ..
@@ -98,9 +119,13 @@ impl ViewTiming {
                 })
             }
             Slot::Ready {
-                made, build_secs, ..
+                made,
+                build_secs,
+                wire_model,
+                ..
             } => json!({
                 "state": "ready",
+                "wire_model": wire_model,
                 "version": self.version,
                 "age_secs": made.elapsed().as_secs_f64(),
                 "build_secs": build_secs,
@@ -137,6 +162,9 @@ impl ViewTiming {
     pub(crate) fn start(&self, snapshot: &Arc<Snapshot>, retry: bool) {
         let (generation, job) = {
             let mut slot = lock(&self.inner.slot);
+            if self.inner.retired.load(Ordering::SeqCst) {
+                return;
+            }
             let startable = match &*slot {
                 Slot::NotRun => true,
                 Slot::Failed { .. } => retry,
@@ -158,9 +186,14 @@ impl ViewTiming {
         };
         let inner = Arc::clone(&self.inner);
         let snap = Arc::clone(snapshot);
+        let before = lock(&self.inner.last).take();
         let spawned = std::thread::Builder::new()
             .name("timing-build".into())
             .spawn(move || {
+                // One build at a time: a cancelled one ends at its next poll.
+                if let Some(b) = before {
+                    let _ = b.join();
+                }
                 let started = Clock::now();
                 let step = |name: &str| {
                     if let Slot::Running {
@@ -174,14 +207,25 @@ impl ViewTiming {
                     }
                 };
                 let built = catch_unwind(AssertUnwindSafe(|| {
+                    #[cfg(feature = "testing")]
+                    gate::maybe_panic();
                     served_timing::build(&snap, &job, &step)
                 }));
+                #[cfg(feature = "testing")]
+                gate::wait_point();
                 let next = match built {
-                    Ok(Ok(model)) => Slot::Ready {
-                        model: Arc::new(model),
-                        made: Clock::now(),
-                        build_secs: started.elapsed().as_secs_f64(),
-                    },
+                    Ok(Ok(model)) => {
+                        let wire_model = model.summary().wire_model;
+                        let model = Arc::new(model);
+                        #[cfg(feature = "testing")]
+                        gate::remember(&model);
+                        Slot::Ready {
+                            model,
+                            made: Clock::now(),
+                            build_secs: started.elapsed().as_secs_f64(),
+                            wire_model,
+                        }
+                    }
                     Ok(Err(BuildError::Unavailable(d))) => Slot::Unavailable {
                         code: Some(d.code().as_str().to_owned()),
                         short: d.code().as_str().to_owned(),
@@ -204,12 +248,15 @@ impl ViewTiming {
                     *slot = next;
                 }
             });
-        if spawned.is_err() {
-            *lock(&self.inner.slot) = Slot::Failed {
-                code: None,
-                short: "internal".to_owned(),
-                line: "the timer build thread could not start".to_owned(),
-            };
+        match spawned {
+            Ok(h) => *lock(&self.inner.last) = Some(h),
+            Err(_) => {
+                *lock(&self.inner.slot) = Slot::Failed {
+                    code: None,
+                    short: "internal".to_owned(),
+                    line: "the timer build thread could not start".to_owned(),
+                };
+            }
         }
     }
 
@@ -227,6 +274,14 @@ impl ViewTiming {
     }
 }
 
+impl ViewTiming {
+    /// The view stopped being the current one: cancels a running build and starts none later.
+    pub(crate) fn retire(&self) {
+        self.inner.retired.store(true, Ordering::SeqCst);
+        self.cancel();
+    }
+}
+
 fn cancelled() -> Slot {
     Slot::Failed {
         code: None,
@@ -238,5 +293,107 @@ fn cancelled() -> Slot {
 impl Drop for ViewTiming {
     fn drop(&mut self) {
         self.cancel();
+    }
+}
+
+/// Hooks for the tests of the build: a gate the build thread waits at after it has built and
+/// before it writes its result, a panic on the next build, and a hold of the timer mutex.
+#[cfg(feature = "testing")]
+#[allow(clippy::expect_used, reason = "test hooks")]
+pub mod gate {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex, mpsc};
+    use std::time::Duration;
+
+    use sc_app::served_timing::TimerModel;
+
+    static ARMED: AtomicBool = AtomicBool::new(false);
+    static REACHED: AtomicUsize = AtomicUsize::new(0);
+    static RELEASED: AtomicUsize = AtomicUsize::new(0);
+    static PANIC: AtomicBool = AtomicBool::new(false);
+    static MODEL: Mutex<Option<Arc<TimerModel>>> = Mutex::new(None);
+
+    /// Makes every build thread wait at the gate until a release lets it pass.
+    pub fn arm() {
+        REACHED.store(0, Ordering::SeqCst);
+        RELEASED.store(0, Ordering::SeqCst);
+        ARMED.store(true, Ordering::SeqCst);
+    }
+
+    /// Opens the gate for good.
+    pub fn disarm() {
+        ARMED.store(false, Ordering::SeqCst);
+    }
+
+    /// The build threads that have reached the gate.
+    pub fn reached() -> usize {
+        REACHED.load(Ordering::SeqCst)
+    }
+
+    /// Lets `n` more waiting threads pass, in the order they arrived.
+    pub fn release(n: usize) {
+        RELEASED.fetch_add(n, Ordering::SeqCst);
+    }
+
+    /// The next build panics.
+    pub fn panic_next() {
+        PANIC.store(true, Ordering::SeqCst);
+    }
+
+    pub(super) fn maybe_panic() {
+        assert!(!PANIC.swap(false, Ordering::SeqCst), "injected build panic");
+    }
+
+    pub(super) fn wait_point() {
+        if ARMED.load(Ordering::SeqCst) {
+            let ticket = REACHED.fetch_add(1, Ordering::SeqCst) + 1;
+            while ARMED.load(Ordering::SeqCst) && RELEASED.load(Ordering::SeqCst) < ticket {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+    }
+
+    pub(super) fn remember(m: &Arc<TimerModel>) {
+        *crate::hub::lock(&MODEL) = Some(Arc::clone(m));
+    }
+
+    /// The timer mutex of the last finished build, held until dropped.
+    pub struct Hold {
+        release: Option<mpsc::Sender<()>>,
+        thread: Option<std::thread::JoinHandle<()>>,
+    }
+
+    /// Holds the timer mutex of the last finished build.
+    ///
+    /// # Panics
+    /// When no build has finished.
+    #[must_use]
+    pub fn hold_timer() -> Hold {
+        let model = crate::hub::lock(&MODEL).clone().expect("a finished timer");
+        let (tx, rx) = mpsc::channel::<()>();
+        let (locked_tx, locked) = mpsc::channel::<()>();
+        let thread = std::thread::Builder::new()
+            .name("timing-hold".into())
+            .spawn(move || {
+                model.while_locked(|| {
+                    let _ = locked_tx.send(());
+                    let _ = rx.recv();
+                });
+            })
+            .expect("the hold thread starts");
+        locked.recv().expect("the hold started");
+        Hold {
+            release: Some(tx),
+            thread: Some(thread),
+        }
+    }
+
+    impl Drop for Hold {
+        fn drop(&mut self) {
+            drop(self.release.take());
+            if let Some(t) = self.thread.take() {
+                let _ = t.join();
+            }
+        }
     }
 }

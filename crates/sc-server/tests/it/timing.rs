@@ -9,6 +9,7 @@ use sc_core::geom::{Orient, Point};
 use sc_core::id::InstId;
 use sc_db::PlaceStatus;
 use sc_kernel::Ctx;
+use sc_server::gate;
 use sc_tiles::http::{Conn, Reply, Target};
 use serde_json::{Value, json};
 
@@ -33,9 +34,21 @@ fn run(reg: &Registry, id: &str, ctx: &mut Ctx, p: Value) -> Value {
     serde_json::from_str(&out.to_string()).unwrap()
 }
 
+/// Which instances a fixture places.
+#[derive(Clone, Copy, PartialEq)]
+enum Place {
+    All,
+    Half,
+    Nothing,
+}
+
 /// A session with sky130 loaded and `small.v` read, with `small.sdc` when `sdc` is true; every
 /// instance is placed on a row.
 fn session(dir: &Path, sdc: bool) -> (Registry, Ctx) {
+    session_placed(dir, sdc, Place::All)
+}
+
+fn session_placed(dir: &Path, sdc: bool, place: Place) -> (Registry, Ctx) {
     let reg = Registry::standard(&BuildId::from_parts("0.0.0", None, false)).unwrap();
     let hd = PathBuf::from(std::env::var_os("SC_SKY130_HD").expect("run inside nix develop"));
     let mut cells: Vec<String> = std::fs::read_dir(hd.join("cells"))
@@ -78,6 +91,18 @@ fn session(dir: &Path, sdc: bool) -> (Registry, Ctx) {
         );
     }
     let n = ctx.db.snapshot().design.insts.len();
+    let n = match place {
+        Place::All => n,
+        Place::Half => n / 2,
+        Place::Nothing => 0,
+    };
+    if place == Place::All {
+        // The timing commands read the same wire model as the served timer picks.
+        ctx.env.knobs.insert(
+            "timing.wire".into(),
+            sc_api::knob::KnobValue::Str("steiner".into()),
+        );
+    }
     let mut t = ctx.db.begin();
     for i in 0..n {
         let at = Point {
@@ -86,6 +111,29 @@ fn session(dir: &Path, sdc: bool) -> (Registry, Ctx) {
         };
         t.place(InstId::new(i), at, Orient::N, PlaceStatus::Placed)
             .unwrap();
+    }
+    if place == Place::All {
+        // The ports have places too: the wire model needs every pin located.
+        for i in 0..t.design().ports.len() {
+            let port = sc_core::id::PortId::new(i);
+            let io = t.add_io_pin(port).unwrap();
+            t.set_io_pin_shape(
+                io,
+                None,
+                sc_core::geom::Rect::new(Point { x: -5, y: -5 }, Point { x: 5, y: 5 }),
+            )
+            .unwrap();
+            t.place_io_pin(
+                io,
+                Point {
+                    x: 1000 * i32::try_from(i).unwrap(),
+                    y: 10_000,
+                },
+                Orient::N,
+                PlaceStatus::Placed,
+            )
+            .unwrap();
+        }
     }
     let _ = t.commit("place");
     (reg, ctx)
@@ -99,8 +147,19 @@ fn checkpoint(ctx: &Ctx, dir: &Path) -> PathBuf {
     path
 }
 
+fn serve_with(
+    dir: &Path,
+    ck: &Path,
+    name: &str,
+    tweak: impl FnOnce(&mut sc_server::Config),
+) -> Running {
+    let mut o = options(ck, &run_dir(dir, name));
+    tweak(&mut o.config);
+    start(&o)
+}
+
 fn serve(dir: &Path, ck: &Path) -> Running {
-    start(&options(ck, &run_dir(dir, "run")))
+    serve_with(dir, ck, "run", |_| {})
 }
 
 fn call(server: &Running, post: bool, path: &str) -> (u16, Value) {
@@ -119,14 +178,15 @@ fn get(server: &Running, path: &str) -> (u16, Value) {
     call(server, false, path)
 }
 
+fn state_of(server: &Running) -> Value {
+    get(server, &format!("/v1/{}/timing/state", server.cid)).1
+}
+
 fn wait_for(server: &Running, want: &str) -> Vec<String> {
-    let url = format!("/v1/{}/timing/state", server.cid);
     let t = Instant::now();
     let mut seen: Vec<String> = Vec::new();
     loop {
-        let (status, v) = get(server, &url);
-        assert_eq!(status, 200);
-        let s = v["state"].as_str().unwrap().to_owned();
+        let s = state_of(server)["state"].as_str().unwrap().to_owned();
         if seen.last() != Some(&s) {
             seen.push(s.clone());
         }
@@ -138,11 +198,26 @@ fn wait_for(server: &Running, want: &str) -> Vec<String> {
     }
 }
 
+fn wait_reached(n: usize) {
+    let t = Instant::now();
+    while gate::reached() < n {
+        assert!(
+            t.elapsed() < Duration::from_secs(60),
+            "the build never reached the gate"
+        );
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
 /// Starts the build and waits for the timer.
 fn ready(server: &Running) {
     let (status, _) = get(server, &format!("/v1/{}/timing/summary", server.cid));
     assert!(status == 200 || status == 202, "{status}");
     wait_for(server, "ready");
+}
+
+fn rows(v: &Value) -> &Vec<Value> {
+    v["paths"].as_array().unwrap()
 }
 
 #[test]
@@ -151,38 +226,39 @@ fn the_state_goes_from_not_run_through_running_to_ready() {
     let (_reg, ctx) = session(dir.path(), true);
     let server = serve(dir.path(), &checkpoint(&ctx, dir.path()));
     let cid = server.cid.clone();
-    let (status, v) = get(&server, &format!("/v1/{cid}/timing/state"));
-    assert_eq!((status, v["state"].as_str()), (200, Some("not_run")));
+    let v = state_of(&server);
+    assert_eq!(v["state"], "not_run");
     assert_eq!(v["content_id"], cid);
-    // Asking for the summary starts the build; the answer is the state, at once.
+    // The build is held at the gate, so `running` is seen for certain.
+    gate::arm();
     let (status, v) = get(&server, &format!("/v1/{cid}/timing/summary"));
     assert_eq!(status, 202, "{v}");
-    assert!(
-        ["not_run", "running"].contains(&v["state"]["state"].as_str().unwrap()),
-        "{v}"
-    );
+    assert_eq!(v["state"]["state"], "running");
+    wait_reached(1);
     let (status, v) = get(&server, &format!("/v1/{cid}/timing/paths?check=setup"));
-    if status == 202 {
-        assert!(v["state"]["state"].is_string(), "{v}");
-    }
-    let seen = wait_for(&server, "ready");
-    assert!(
-        seen.iter()
-            .all(|s| ["running", "ready"].contains(&s.as_str())),
-        "{seen:?}"
-    );
-    let (_, v) = get(&server, &format!("/v1/{cid}/timing/state"));
+    assert_eq!(status, 202, "{v}");
+    let v = state_of(&server);
+    assert_eq!(v["state"], "running");
+    assert!(v["step"].as_str().unwrap().len() > 3);
+    assert!(v["elapsed_secs"].as_f64().unwrap() >= 0.0);
+    assert_eq!(v["cancellable"], true);
+    gate::release(1);
+    wait_for(&server, "ready");
+    gate::disarm();
+    let v = state_of(&server);
     assert_eq!(v["state"], "ready");
     assert_eq!(v["version"], 0);
+    assert_eq!(v["wire_model"], "steiner");
     assert!(v["age_secs"].as_f64().unwrap() >= 0.0);
     assert!(v["build_secs"].as_f64().unwrap() > 0.0);
     let (status, v) = get(&server, &format!("/v1/{cid}/timing/summary"));
     assert_eq!(status, 200);
     assert_eq!(v["endpoints"], 5);
+    assert_eq!(v["wire_model"], "steiner");
 }
 
 #[test]
-fn a_build_can_be_cancelled_and_run_again() {
+fn a_cancelled_build_cannot_write_its_result() {
     let dir = tempfile::tempdir().unwrap();
     let (_reg, ctx) = session(dir.path(), true);
     let server = serve(dir.path(), &checkpoint(&ctx, dir.path()));
@@ -193,29 +269,80 @@ fn a_build_can_be_cancelled_and_run_again() {
         (status, &v["cancelled"], v["state"]["state"].as_str()),
         (200, &json!(false), Some("not_run"))
     );
-    let (status, _) = get(&server, &format!("/v1/{cid}/timing/summary"));
-    assert_eq!(status, 202);
+    gate::arm();
+    let _ = get(&server, &format!("/v1/{cid}/timing/summary"));
+    wait_reached(1);
     let (_, v) = call(&server, true, &format!("/v1/{cid}/timing/cancel"));
     assert_eq!(v["cancelled"], true, "{v}");
-    assert_eq!(v["state"]["state"], "failed");
-    assert_eq!(v["state"]["short"], "cancelled");
-    // The cancelled thread cannot write its result over the state.
-    std::thread::sleep(Duration::from_millis(1500));
-    let (_, v) = get(&server, &format!("/v1/{cid}/timing/state"));
-    assert_eq!(v["state"], "failed", "{v}");
+    assert_eq!(
+        (v["state"]["state"].as_str(), v["state"]["short"].as_str()),
+        (Some("failed"), Some("cancelled"))
+    );
+    // The thread has its result and is let go: the slot stays as the cancel left it.
+    gate::release(1);
+    std::thread::sleep(Duration::from_millis(300));
+    let v = state_of(&server);
+    assert_eq!(
+        (v["state"].as_str(), v["short"].as_str()),
+        (Some("failed"), Some("cancelled")),
+        "{v}"
+    );
     let (status, v) = get(&server, &format!("/v1/{cid}/timing/summary"));
     assert_eq!(
         (status, v["state"]["short"].as_str()),
         (409, Some("cancelled"))
     );
+    gate::disarm();
+}
+
+#[test]
+fn a_rerun_after_a_cancel_waits_for_the_first_build_and_keeps_only_its_own_result() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_reg, ctx) = session(dir.path(), true);
+    let server = serve(dir.path(), &checkpoint(&ctx, dir.path()));
+    let cid = server.cid.clone();
+    gate::arm();
+    let _ = get(&server, &format!("/v1/{cid}/timing/summary"));
+    wait_reached(1);
+    let _ = call(&server, true, &format!("/v1/{cid}/timing/cancel"));
     let (status, v) = call(&server, true, &format!("/v1/{cid}/timing/rerun"));
-    assert_eq!(status, 200);
-    assert_eq!(v["state"]["state"], "running");
+    assert_eq!(
+        (status, v["state"]["state"].as_str()),
+        (200, Some("running")),
+        "{v}"
+    );
+    // The second build does not start while the first one lives: it has not reached the gate.
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(gate::reached(), 1);
+    // The first one is let go. Its result is dropped, so the state stays running until the
+    // second build ends.
+    gate::release(1);
+    wait_reached(2);
+    assert_eq!(state_of(&server)["state"], "running");
+    gate::release(1);
+    wait_for(&server, "ready");
+    gate::disarm();
+}
+
+#[test]
+fn a_panic_of_the_build_is_a_failed_state() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_reg, ctx) = session(dir.path(), true);
+    let server = serve(dir.path(), &checkpoint(&ctx, dir.path()));
+    let cid = server.cid.clone();
+    gate::panic_next();
+    let _ = get(&server, &format!("/v1/{cid}/timing/summary"));
+    wait_for(&server, "failed");
+    let v = state_of(&server);
+    assert_eq!(v["short"], "internal");
+    assert!(v["line"].as_str().unwrap().contains("panicked"), "{v}");
+    // A rerun builds again.
+    let _ = call(&server, true, &format!("/v1/{cid}/timing/rerun"));
     wait_for(&server, "ready");
 }
 
 #[test]
-fn paths_are_those_of_timing_paths() {
+fn the_path_table_has_rows_and_path_n_is_the_full_path() {
     let dir = tempfile::tempdir().unwrap();
     let (reg, mut ctx) = session(dir.path(), true);
     let server = serve(dir.path(), &checkpoint(&ctx, dir.path()));
@@ -229,15 +356,30 @@ fn paths_are_those_of_timing_paths() {
             json!({"check": check, "count": 6}),
         );
         let want = want["paths"].as_array().unwrap();
-        let (status, got) = get(
+        let (status, list) = get(
             &server,
             &format!("/v1/{cid}/timing/paths?check={check}&count=6"),
         );
-        assert_eq!(status, 200, "{got}");
-        let got = got["paths"].as_array().unwrap();
+        assert_eq!(status, 200, "{list}");
+        let got = rows(&list);
         assert_eq!(got.len(), want.len());
         assert!(got.len() >= 5);
-        for (g, w) in got.iter().zip(want) {
+        for (n, (r, w)) in got.iter().zip(want).enumerate() {
+            // A row has no points.
+            assert!(
+                r.get("points").is_none() && r.get("launch").is_none(),
+                "{r}"
+            );
+            assert_eq!(r["id"], n);
+            assert_eq!(r["endpoint"], w["endpoint"]);
+            assert_eq!(r["startpoint"], w["launch"]["start"]);
+            assert_eq!(r["slack"], w["slack"]);
+            assert_eq!(r["edge"], w["edge"]);
+            assert_eq!(r["launch_clock"], w["launch"]["clock"]);
+            assert_eq!(r["capture_clock"], w["capture"]["clock"]);
+            let (status, g) = get(&server, &format!("/v1/{cid}/timing/path/{n}?check={check}"));
+            assert_eq!(status, 200, "{g}");
+            assert_eq!(g["id"], n);
             assert_eq!(g["check"], w["check"]);
             assert_eq!(g["endpoint"], w["endpoint"]);
             assert_eq!(g["startpoint"], w["launch"]["start"]);
@@ -245,8 +387,6 @@ fn paths_are_those_of_timing_paths() {
             assert_eq!(g["arrival"], w["arrival"]);
             assert_eq!(g["required"], w["required"]);
             assert_eq!(g["edge"], w["edge"]);
-            assert_eq!(g["launch_clock"], w["launch"]["clock"]);
-            assert_eq!(g["capture_clock"], w["capture"]["clock"]);
             assert_eq!(g["launch"]["latency"], w["launch"]["latency"]);
             assert_eq!(g["launch"]["edge_time"], w["launch"]["clock_time"]);
             assert_eq!(g["capture"]["latency"], w["capture"]["latency"]);
@@ -273,29 +413,72 @@ fn paths_are_those_of_timing_paths() {
                 assert_eq!(a["arrival"], b["at"]);
                 assert_eq!(a["edge"], b["edge"]);
             }
-            // The delay is the arrival less the arrival of the launch clock.
+            // The delay is the arrival less the arrival of the launch clock; the row agrees.
             let delay = g["arrival"].as_f64().unwrap()
                 - g["launch"]["edge_time"].as_f64().unwrap()
                 - g["launch"]["latency"].as_f64().unwrap();
             assert!((g["delay"].as_f64().unwrap() - delay).abs() < 1e-9);
+            assert_eq!(g["delay"], r["delay"]);
             let nets = gp.iter().filter(|p| p["kind"] == "net").count();
             assert_eq!(g["depth"], nets);
+            assert_eq!(r["depth"], nets);
         }
+        // One past the last is not found.
+        let (status, v) = get(
+            &server,
+            &format!("/v1/{cid}/timing/path/{}?check={check}", got.len() + 50),
+        );
+        assert_eq!(
+            (status, v["error"]["code"].as_str()),
+            (404, Some("not_found")),
+            "{v}"
+        );
     }
     // Worst first, and the first setup path is the failing one of the golden design.
     let (_, got) = get(
         &server,
         &format!("/v1/{cid}/timing/paths?check=setup&count=6"),
     );
-    let slacks: Vec<f64> = got["paths"]
-        .as_array()
-        .unwrap()
+    let slacks: Vec<f64> = rows(&got)
         .iter()
         .map(|p| p["slack"].as_f64().unwrap())
         .collect();
     assert!(slacks.windows(2).all(|w| w[0] <= w[1]), "{slacks:?}");
-    assert_eq!(got["paths"][0]["endpoint"], "u_f2/D");
+    assert_eq!(rows(&got)[0]["endpoint"], "u_f2/D");
     assert!(slacks[0] < 0.0);
+}
+
+#[test]
+fn the_wire_model_is_steiner_when_something_is_placed_and_none_otherwise() {
+    let delay_of = |place: Place| -> (String, f64, Value) {
+        let dir = tempfile::tempdir().unwrap();
+        let (_reg, ctx) = session_placed(dir.path(), true, place);
+        let server = serve(dir.path(), &checkpoint(&ctx, dir.path()));
+        ready(&server);
+        let state = state_of(&server);
+        assert_eq!(state["state"], "ready", "{state}");
+        let (status, v) = get(
+            &server,
+            &format!("/v1/{}/timing/path/0?check=setup&to=u_f2/D", server.cid),
+        );
+        assert_eq!(status, 200, "{v}");
+        let (_, s) = get(&server, &format!("/v1/{}/timing/summary", server.cid));
+        assert_eq!(s["wire_model"], state["wire_model"]);
+        (
+            state["wire_model"].as_str().unwrap().to_owned(),
+            v["delay"].as_f64().unwrap(),
+            v,
+        )
+    };
+    let (wire, placed, _) = delay_of(Place::All);
+    assert_eq!(wire, "steiner");
+    let (wire, none, _) = delay_of(Place::Nothing);
+    assert_eq!(wire, "none");
+    // The wires add delay.
+    assert!(placed > none, "{placed} {none}");
+    // Some instances placed and the others not: no model that needs every place, and no error.
+    let (wire, _, _) = delay_of(Place::Half);
+    assert_eq!(wire, "none");
 }
 
 #[test]
@@ -305,11 +488,10 @@ fn a_cell_pin_has_its_place() {
     let server = serve(dir.path(), &checkpoint(&ctx, dir.path()));
     let cid = server.cid.clone();
     ready(&server);
-    let (_, got) = get(
+    let (_, path) = get(
         &server,
-        &format!("/v1/{cid}/timing/paths?check=setup&count=1&to=u_f2/D"),
+        &format!("/v1/{cid}/timing/path/0?check=setup&to=u_f2/D"),
     );
-    let path = &got["paths"][0];
     // Instances sit in slots of 20 000 DBU along x at y = 30 000; a pin lies inside its cell
     // (under 10 000 DBU wide and 3 000 high), so the pins of one instance share a slot.
     let mut slots: std::collections::BTreeMap<String, i64> = std::collections::BTreeMap::new();
@@ -412,87 +594,228 @@ fn limits_and_filters() {
     let cid = server.cid.clone();
     ready(&server);
     let p = |q: &str| get(&server, &format!("/v1/{cid}/timing/paths?{q}"));
-    let bad = |q: &str, code: &str, text: &str| {
-        let (status, v) = p(q);
-        assert_eq!(status, 400, "{q}: {v}");
-        assert_eq!(v["error"]["code"], code, "{q}: {v}");
+    let bad = |path: &str, code: &str, text: &str| {
+        let (status, v) = get(&server, &format!("/v1/{cid}/timing/{path}"));
+        assert_eq!(status, 400, "{path}: {v}");
+        assert_eq!(v["error"]["code"], code, "{path}: {v}");
         let m = v["error"]["message"].as_str().unwrap();
-        assert!(m.contains(text), "{q}: {m}");
+        assert!(m.contains(text), "{path}: {m}");
     };
-    bad("count=3", "bad_request", "`check` is required");
-    bad("check=late", "bad_request", "`check` is `setup` or `hold`");
+    bad("paths?count=3", "bad_request", "`check` is required");
     bad(
-        "check=setup&count=0",
+        "paths?check=late",
+        "bad_request",
+        "`check` is `setup` or `hold`",
+    );
+    bad(
+        "paths?check=setup&count=0",
         "bad_request",
         "zero or above the limit",
     );
     bad(
-        "check=setup&count=1001",
+        "paths?check=setup&count=1001",
         "bad_request",
         "zero or above the limit",
     );
-    bad("check=setup&count=x", "bad_request", "not a number");
+    bad("paths?check=setup&count=x", "bad_request", "not a number");
     bad(
-        "check=setup&sort=slack",
+        "paths?check=setup&sort=slack",
         "bad_request",
         "unknown parameter `sort`",
     );
-    bad("check=setup&check=hold", "bad_request", "given twice");
-    bad("check=setup&to=", "bad_request", "`to` is empty");
+    bad("paths?check=setup&check=hold", "bad_request", "given twice");
+    bad("paths?check=setup&to=", "bad_request", "`to` is empty");
     let long = "a".repeat(5000);
     bad(
-        &format!("check=setup&from={long}"),
+        &format!("paths?check=setup&from={long}"),
         "bad_request",
         "longer than",
     );
-    bad("check=setup&to=nope/D", "invalid_params", "TIM0702");
-    bad("check=setup&through=nope/Y", "invalid_params", "TIM0702");
-    bad("check=setup&clock=nope", "invalid_params", "TIM0703");
+    bad("paths?check=setup&to=nope/D", "invalid_params", "TIM0702");
+    bad(
+        "paths?check=setup&through=nope/Y",
+        "invalid_params",
+        "TIM0702",
+    );
+    bad("paths?check=setup&clock=nope", "invalid_params", "TIM0703");
+    bad(
+        "path/x?check=setup",
+        "bad_request",
+        "not a number below the limit",
+    );
+    bad(
+        "path/1000?check=setup",
+        "bad_request",
+        "not a number below the limit",
+    );
+    bad(
+        "path/0?check=setup&count=2",
+        "bad_request",
+        "unknown parameter `count`",
+    );
+    bad("path/0", "bad_request", "`check` is required");
+    // The largest allowed table is rows and fits the reply limit.
+    let (status, v) = p("check=setup&count=1000");
+    assert_eq!(status, 200);
+    assert!(rows(&v).len() >= 5);
     // The count bounds the answer.
     let (_, v) = p("check=setup&count=2");
-    assert_eq!(v["paths"].as_array().unwrap().len(), 2);
+    assert_eq!(rows(&v).len(), 2);
     // `to` keeps the paths of one endpoint.
     let (_, v) = p("check=hold&count=20&to=u_f1/D");
-    let paths = v["paths"].as_array().unwrap();
-    assert!(!paths.is_empty());
-    assert!(paths.iter().all(|x| x["endpoint"] == "u_f1/D"));
-    // `through` keeps the paths that pass the pin.
+    assert!(!rows(&v).is_empty());
+    assert!(rows(&v).iter().all(|x| x["endpoint"] == "u_f1/D"));
+    // `through` keeps the paths that pass the pin: path n is that path in full.
     let (_, v) = p("check=setup&count=20&through=u_xor/X");
-    let paths = v["paths"].as_array().unwrap();
-    assert!(!paths.is_empty());
-    assert!(paths.iter().all(|x| {
-        x["points"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|q| q["pin"] == "u_xor/X")
-    }));
+    assert!(!rows(&v).is_empty());
+    for r in rows(&v) {
+        let (_, g) = get(
+            &server,
+            &format!(
+                "/v1/{cid}/timing/path/{}?check=setup&through=u_xor/X",
+                r["id"]
+            ),
+        );
+        assert_eq!(g["endpoint"], r["endpoint"]);
+        assert!(
+            g["points"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|q| q["pin"] == "u_xor/X")
+        );
+    }
     // `from` keeps the paths that start at an instance, a clock pin or a port.
     for from in ["u_f1", "u_f1/CLK"] {
         let (_, v) = p(&format!("check=setup&count=20&from={from}"));
-        let paths = v["paths"].as_array().unwrap();
-        assert!(!paths.is_empty(), "{from}: {v}");
-        assert!(paths.iter().all(|x| x["launch"]["name"] == "u_f1"), "{v}");
+        assert!(!rows(&v).is_empty(), "{from}: {v}");
+        assert!(
+            rows(&v).iter().all(|x| x["startpoint"] == "u_f1/CLK"),
+            "{v}"
+        );
         assert_eq!(v["truncated"], false);
-        assert!(v["scanned"].as_u64().unwrap() >= paths.len() as u64);
+        assert!(v["scanned"].as_u64().unwrap() >= rows(&v).len() as u64);
+        let (_, g) = get(
+            &server,
+            &format!("/v1/{cid}/timing/path/0?check=setup&from={from}"),
+        );
+        assert_eq!(g["launch"]["name"], "u_f1");
     }
     let (_, v) = p("check=setup&count=20&from=a");
-    let paths = v["paths"].as_array().unwrap();
-    assert!(!paths.is_empty());
-    assert!(
-        paths
-            .iter()
-            .all(|x| x["launch"]["kind"] == "input_port" && x["launch"]["name"] == "a")
+    assert!(!rows(&v).is_empty());
+    let (_, g) = get(
+        &server,
+        &format!("/v1/{cid}/timing/path/0?check=setup&from=a"),
+    );
+    assert_eq!(
+        (g["launch"]["kind"].as_str(), g["launch"]["name"].as_str()),
+        (Some("input_port"), Some("a"))
     );
     // `clock` keeps the paths captured by that clock.
     let (_, v) = p("check=setup&count=20&clock=clk");
-    assert!(
-        v["paths"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|x| x["capture_clock"] == "clk")
+    assert!(rows(&v).iter().all(|x| x["capture_clock"] == "clk"));
+}
+
+#[test]
+fn the_scan_limit_of_from_is_reported() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_reg, ctx) = session(dir.path(), true);
+    let server = serve_with(dir.path(), &checkpoint(&ctx, dir.path()), "run", |c| {
+        c.max_path_scan = 1
+    });
+    let cid = server.cid.clone();
+    ready(&server);
+    // The worst path is not from u_f1, and the walk stops after one path.
+    let (_, v) = get(
+        &server,
+        &format!("/v1/{cid}/timing/paths?check=setup&count=1&from=u_f1"),
     );
+    assert!(rows(&v).is_empty(), "{v}");
+    assert_eq!(
+        (v["scanned"].as_u64(), &v["truncated"]),
+        (Some(1), &json!(true))
+    );
+}
+
+#[test]
+fn a_reply_over_the_byte_limit_is_413() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_reg, ctx) = session(dir.path(), true);
+    let server = serve_with(dir.path(), &checkpoint(&ctx, dir.path()), "run", |c| {
+        c.max_timing_bytes = 1500
+    });
+    let cid = server.cid.clone();
+    ready(&server);
+    let (status, v) = get(&server, &format!("/v1/{cid}/timing/path/0?check=setup"));
+    assert_eq!(
+        (status, v["error"]["code"].as_str()),
+        (413, Some("too_large")),
+        "{v}"
+    );
+    // The state and the rows fit.
+    assert_eq!(get(&server, &format!("/v1/{cid}/timing/state")).0, 200);
+    let (status, v) = get(
+        &server,
+        &format!("/v1/{cid}/timing/paths?check=setup&count=2"),
+    );
+    assert_eq!(status, 200, "{v}");
+}
+
+#[test]
+fn a_request_that_finds_the_timer_busy_is_refused_and_asks_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_reg, ctx) = session(dir.path(), true);
+    let server = serve(dir.path(), &checkpoint(&ctx, dir.path()));
+    let cid = server.cid.clone();
+    ready(&server);
+    let hold = gate::hold_timer();
+    let (status, v) = get(&server, &format!("/v1/{cid}/timing/paths?check=setup"));
+    assert_eq!(
+        (status, v["error"]["code"].as_str()),
+        (429, Some("busy")),
+        "{v}"
+    );
+    let (status, v) = get(&server, &format!("/v1/{cid}/timing/path/0?check=setup"));
+    assert_eq!(
+        (status, v["error"]["code"].as_str()),
+        (429, Some("busy")),
+        "{v}"
+    );
+    // The summary and the state never wait for the timer.
+    assert_eq!(get(&server, &format!("/v1/{cid}/timing/summary")).0, 200);
+    assert_eq!(state_of(&server)["state"], "ready");
+    drop(hold);
+    assert_eq!(
+        get(&server, &format!("/v1/{cid}/timing/paths?check=setup")).0,
+        200
+    );
+}
+
+#[test]
+fn two_builds_of_one_checkpoint_give_the_same_answers() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_reg, ctx) = session(dir.path(), true);
+    let ck = checkpoint(&ctx, dir.path());
+    let answers = |name: &str| {
+        let server = serve_with(dir.path(), &ck, name, |_| {});
+        ready(&server);
+        let c = server.cid.clone();
+        (
+            get(&server, &format!("/v1/{c}/timing/summary")).1,
+            get(
+                &server,
+                &format!("/v1/{c}/timing/paths?check=setup&count=50"),
+            )
+            .1,
+            get(
+                &server,
+                &format!("/v1/{c}/timing/paths?check=hold&count=50"),
+            )
+            .1,
+            get(&server, &format!("/v1/{c}/timing/path/1?check=hold")).1,
+        )
+    };
+    assert_eq!(answers("run-a"), answers("run-b"));
 }
 
 #[test]
@@ -501,18 +824,14 @@ fn a_design_without_constraints_is_unavailable_with_its_code() {
     let (_reg, ctx) = session(dir.path(), false);
     let server = serve(dir.path(), &checkpoint(&ctx, dir.path()));
     let cid = server.cid.clone();
-    let (status, _) = get(&server, &format!("/v1/{cid}/timing/paths?check=setup"));
-    assert!(status == 202 || status == 409, "{status}");
+    let _ = get(&server, &format!("/v1/{cid}/timing/paths?check=setup"));
     wait_for(&server, "unavailable");
     let (status, v) = get(&server, &format!("/v1/{cid}/timing/state"));
     assert_eq!(status, 200);
     assert_eq!(v["state"], "unavailable");
-    assert_eq!(v["code"], "TIM0501");
+    assert_eq!(v["code"], "APP1411");
     assert!(
-        v["line"]
-            .as_str()
-            .unwrap()
-            .contains("no timing constraints"),
+        v["line"].as_str().unwrap().contains("cannot be timed"),
         "{v}"
     );
     let (status, v) = get(&server, &format!("/v1/{cid}/timing/summary"));
@@ -522,7 +841,7 @@ fn a_design_without_constraints_is_unavailable_with_its_code() {
             v["state"]["state"].as_str(),
             v["state"]["code"].as_str()
         ),
-        (409, Some("unavailable"), Some("TIM0501"))
+        (409, Some("unavailable"), Some("APP1411"))
     );
     // The state stays: a rerun does not turn it into a build.
     let (_, v) = call(&server, true, &format!("/v1/{cid}/timing/rerun"));
