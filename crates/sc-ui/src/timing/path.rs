@@ -79,7 +79,7 @@ impl Sec {
         }
     }
 
-    /// The place in [`Sec::ALL`].
+    /// The place in table order.
     #[must_use]
     pub fn index(self) -> usize {
         self as usize
