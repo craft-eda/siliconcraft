@@ -171,18 +171,17 @@ sc_api::knobs! {
         /// The length factor of wire against the direction of a one-direction layer (wrong-way
         /// wire, also the stub from an off-track point to a track): a wrong-way step costs its
         /// length times this factor. 1 prices it like preferred-direction wire; 0 switches
-        /// wrong-way wiring off. It is 1 plus the ratio of the weights of wrong-way and
-        /// preferred wire of the ISPD 2018 contest score (Dr. CU, TCAD 2020, Table II). Proposed:
-        /// our own value.
-        wrong_way_factor: i64 = 3, range(0, 1000), proposed, experimental, semantic;
+        /// wrong-way wiring off. Our own value, measured: the violations of the first pass fell
+        /// with the factor up to 8 and stayed level to 12 (Dr. CU, TCAD 2020, Table II, derives 3).
+        wrong_way_factor: i64 = 12, range(0, 1000), measured("ibex.minimal sky130, docs/design/routing/detailed-routing"), experimental, semantic;
         /// Wrong-way steps exist at every this many coordinates of a layer that lie on a track
-        /// of the layer above (Dr. CU, TCAD 2020, p. 6: every ten vertices); a step joins
-        /// neighbouring tracks only. Proposed: our own value.
-        wrong_way_every: i64 = 10, range(1, 1_000_000), proposed, experimental, semantic;
+        /// of the layer above (Dr. CU, TCAD 2020, p. 6: every tenth vertex); a step joins
+        /// neighbouring tracks only. Our own value, measured.
+        wrong_way_every: i64 = 5, range(1, 1_000_000), measured("ibex.minimal sky130, docs/design/routing/detailed-routing"), experimental, semantic;
         /// Wrong-way steps exist at every coordinate on a track of the layer above within this
         /// many coordinates and tracks of a terminal (Dr. CU grows the access box by 2 tracks).
-        /// Proposed: our own value.
-        wrong_way_near: i64 = 2, range(0, 1000), proposed, experimental, semantic;
+        /// Our own value, measured.
+        wrong_way_near: i64 = 4, range(0, 1000), measured("ibex.minimal sky130, docs/design/routing/detailed-routing"), experimental, semantic;
         /// Price wire steps and via pads in the regions beyond the line ends and corners of
         /// another owner's metal (end-of-line, end-of-line keep-out and corner spacing rules) as
         /// spacing conflicts, and pads whose own ends face it. Proposed: our own choice.

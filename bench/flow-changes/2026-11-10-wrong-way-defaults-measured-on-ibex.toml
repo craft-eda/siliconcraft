@@ -1,0 +1,4 @@
+subject = "perf(route): wrong-way defaults measured on ibex, factor 12, every 5, near 4"
+date = "2026-11-10"
+text = "route.detailed prices wrong-way steps at 12 times their length, with steps at every 5th track coordinate and 4 coordinates and tracks around a terminal; the violations, vias, wire and detailed time of sky130 designs change (ASAP7 layers have no steps)."
+stages = ["routing"]
