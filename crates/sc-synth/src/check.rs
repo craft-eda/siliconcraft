@@ -58,6 +58,14 @@ pub struct Checked {
     pub notes: Vec<Diagnostic>,
 }
 
+/// The options, the unit cost, the hold inputs and the test hook of [`check_golden_hooked`].
+type HoldArgs<'a> = (
+    &'a CheckOpts,
+    u64,
+    Option<&'a HoldInputs>,
+    &'a [(String, String, bool)],
+);
+
 impl PartialEq for Checked {
     /// The counts and the notes (by code and message) are equal.
     fn eq(&self, o: &Checked) -> bool {
@@ -227,12 +235,7 @@ pub fn check_golden_hooked(
     (libs, lib): (&LibSet, &MatchLib),
     datapath: DatapathKnobs,
     subject: Option<(&BitIr, &LitNets)>,
-    (opts, unit_cost, hold, extra): (
-        &CheckOpts,
-        u64,
-        Option<&HoldInputs>,
-        &[(String, String, bool)],
-    ),
+    (opts, unit_cost, hold, extra): HoldArgs<'_>,
     job: &Job,
     progress: &(dyn Fn(u64, u64) + Sync),
 ) -> Result<Checked, Vec<Diagnostic>> {

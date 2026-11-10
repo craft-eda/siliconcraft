@@ -74,6 +74,7 @@ pub struct Held {
 /// # Errors
 /// A loop through logic or a recursion in `gold` (`BIT0103`, `BIT0111`), `SYN0912` (a refuted
 /// claim), `SYN0915`, the errors of the checked propagation, `KRN0002` and `KRN0003`.
+#[allow(clippy::too_many_lines, reason = "one step in phases, each commented")]
 pub(crate) fn hold_golden(
     gold: &mut BitIr,
     hint: &[(BModuleId, NodeId)],
