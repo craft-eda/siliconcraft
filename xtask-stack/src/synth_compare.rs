@@ -35,6 +35,8 @@ use crate::pulp::timing::{self, PathTiming, Reference, SdcUnits};
 use crate::ref_synth::{CONFIG, Config, SCRIPT};
 use crate::synth_area::{LibCells, design_totals, liberty_files_cells};
 
+pub(crate) mod sweep;
+
 /// The version of the record layout.
 pub(crate) const SCHEMA_VERSION: u32 = 1;
 /// The suite folder of the records under `bench/results/`.
@@ -140,6 +142,11 @@ pub(crate) struct Row {
     /// The verdict of the equivalence check of our netlist; absent when it was not run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub equiv: Option<EquivRow>,
+    /// The period sweep (`--sweep`): both flows at several target periods of this design, the
+    /// curves and the two bar figures. `ours` and `reference` above are the run at the design
+    /// period (factor 1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sweep: Option<sweep::Sweep>,
     pub loadavg_start: String,
     pub loadavg_end: String,
 }
@@ -367,6 +374,9 @@ pub(crate) struct Options {
     pub equiv_time: Option<u64>,
     pub cpu_limit_s: u64,
     pub record: bool,
+    /// The factors of the design period to sweep (`--sweep`), one of them 1; none for the plain
+    /// comparison at the design period.
+    pub sweep: Option<Vec<f64>>,
 }
 
 /// The tools and data every design shares.
@@ -437,13 +447,41 @@ pub(crate) fn table(rows: &[Row]) -> String {
         );
     }
     for r in rows {
-        for (who, side) in [("ours", &r.ours), ("reference", &r.reference)] {
-            for f in &side.failed {
-                let _ = writeln!(s, "FAILED {} {who}: {f}", r.design_id);
+        if let Some(sw) = &r.sweep {
+            s.push('\n');
+            s.push_str(&sweep::table(r.design_id.trim_start_matches("pulp/"), sw));
+        }
+    }
+    for f in side_failures(rows) {
+        let _ = writeln!(s, "FAILED {f}");
+    }
+    s
+}
+
+/// The failed steps of every side of every run, `<design> <side>: <reason>`; the runs of a sweep
+/// other than the design period say their target.
+fn side_failures(rows: &[Row]) -> Vec<String> {
+    let mut out = Vec::new();
+    for r in rows {
+        let mut push = |tag: &str, o: &Side, rf: &Side| {
+            for (who, side) in [("ours", o), ("reference", rf)] {
+                for f in &side.failed {
+                    out.push(format!("{}{tag} {who}: {f}", r.design_id));
+                }
+            }
+        };
+        push("", &r.ours, &r.reference);
+        if let Some(sw) = &r.sweep {
+            for p in sw.points.iter().filter(|p| p.factor != 1.0) {
+                push(
+                    &format!(" (target {} ps)", p.period_ps),
+                    &p.ours,
+                    &p.reference,
+                );
             }
         }
     }
-    s
+    out
 }
 
 /// `OpenSTA` on `script`: the text of both streams, kept in `log`. A failed run is an error; the
@@ -529,7 +567,7 @@ fn measure_netlist(j: &Judge, side: &mut Side, netlist: &Path, dir: &Path) {
 }
 
 /// Our side: the corpus flow, then the area and the timing of the netlist it kept.
-fn ours_side(env: &Env, v: &Variant) -> Result<(Side, OursRow, PathBuf)> {
+fn ours_side(env: &Env, v: &Variant, period_ps: Option<u64>) -> Result<(Side, OursRow, PathBuf)> {
     let o = &synth::Options {
         variants: vec![v.id.clone()],
         max_cells: crate::pulp::manifest::parse_cells("5M")?,
@@ -554,7 +592,7 @@ fn ours_side(env: &Env, v: &Variant) -> Result<(Side, OursRow, PathBuf)> {
         stage_c: StageC::Full,
         threads: env.o.threads,
         extra_sets: Vec::new(),
-        period_ps: None,
+        period_ps,
         signoff: true,
     };
     let logs = synth::run(env.root, o)?;
@@ -586,6 +624,7 @@ fn reference_side(
     v: &Variant,
     dir: &Path,
     view: Option<&str>,
+    target_ps: u64,
 ) -> Result<(Side, PathBuf)> {
     std::fs::create_dir_all(dir)?;
     let raw = dir.join("netlist-yosys.v");
@@ -594,11 +633,17 @@ fn reference_side(
         reason = "a recorded run time, not a result"
     )]
     let start = std::time::Instant::now();
+    // The target of the script is the period of the run, not the one of the file.
+    let mut cfg = env.cfg.clone();
+    cfg.design
+        .get_mut(&v.id)
+        .with_context(|| format!("{CONFIG}: no design `{}`", v.id))?
+        .target_ps = target_ps;
     crate::ref_synth::run_script(
-        env.root, &env.yosys, &env.cfg, &v.id, SCRIPT, &env.hd, dir, &raw,
+        env.root, &env.yosys, &cfg, &v.id, SCRIPT, &env.hd, dir, &raw,
     )?;
     let wall = start.elapsed().as_secs_f64();
-    let design = &env.cfg.design[&v.id];
+    let design = &cfg.design[&v.id];
     let netlist = dir.join("netlist.v");
     let mut text = read(&raw)?;
     if !design.blackbox.is_empty() {
@@ -657,6 +702,67 @@ fn judge_of<'a>(
     ))
 }
 
+/// Both sides at one target period: our flow and the reference script, each measured by the one
+/// timer. `override_ps` is the period override of our flow (`None`: the period of the variant).
+#[allow(clippy::too_many_arguments, reason = "one run of both flows")]
+fn point_sides(
+    env: &Env,
+    v: &Variant,
+    judge: &Judge,
+    view: Option<&str>,
+    dir: &Path,
+    label: &str,
+    override_ps: Option<u64>,
+    target_ps: u64,
+) -> (Side, OursRow, Side) {
+    let id = &v.id;
+    // Ours.
+    println!("{label}: our flow");
+    let (mut ours, ours_row, ours_netlist) = match ours_side(env, v, override_ps) {
+        Ok(x) => x,
+        Err(e) => {
+            let mut side = Side::default();
+            side.failed.push(format!("flow: {e:#}"));
+            (side, empty_row(id), PathBuf::new())
+        }
+    };
+    // A flow that did not end well, or a netlist that is not proved equivalent, has no result.
+    if ours_row.status != crate::pulp::results::Status::Ok {
+        ours.failed.push(format!(
+            "flow: status {}, step {:?}: {}",
+            ours_row.status.as_str(),
+            ours_row.failed_step,
+            ours_row.first_error.as_deref().unwrap_or("")
+        ));
+    }
+    if let Some(e) = &ours_row.equiv
+        && e.status != "equivalent"
+    {
+        ours.failed
+            .push(format!("equiv: the check says `{}`", e.status));
+    }
+    if ours_netlist.is_file() {
+        let d = dir.join("ours");
+        match std::fs::create_dir_all(&d) {
+            Ok(()) => judge.measure(&mut ours, &ours_netlist, &d),
+            Err(e) => ours.failed.push(format!("timing: {}: {e}", d.display())),
+        }
+    }
+
+    // The reference.
+    println!("{label}: Yosys and ABC reference");
+    let rdir = dir.join("reference");
+    let mut reference = Side::default();
+    match reference_side(env, v, &rdir, view, target_ps) {
+        Ok((side, netlist)) => {
+            reference = side;
+            judge.measure(&mut reference, &netlist, &rdir);
+        }
+        Err(e) => reference.failed.push(format!("synthesis: {e:#}")),
+    }
+    (ours, ours_row, reference)
+}
+
 /// One design.
 fn design_row(env: &Env, id: &str) -> Result<Row> {
     let v = env
@@ -690,48 +796,50 @@ fn design_row(env: &Env, id: &str) -> Result<Row> {
     std::fs::create_dir_all(&dir)?;
     let (judge, view) = judge_of(env, v, &design.library, &dir)?;
 
-    // Ours.
-    println!("{id}: our flow");
-    let (mut ours, ours_row, ours_netlist) = match ours_side(env, v) {
-        Ok(x) => x,
-        Err(e) => {
-            let mut side = Side::default();
-            side.failed.push(format!("flow: {e:#}"));
-            (side, empty_row(id), PathBuf::new())
-        }
+    let plain = env.o.sweep.is_none();
+    let factors = env.o.sweep.clone().unwrap_or_else(|| vec![1.0]);
+    let targets = if plain {
+        vec![period.ps]
+    } else {
+        sweep::targets(period.ps, &factors)?
     };
-    // A flow that did not end well, or a netlist that is not proved equivalent, has no result.
-    if ours_row.status != crate::pulp::results::Status::Ok {
-        ours.failed.push(format!(
-            "flow: status {}, step {:?}: {}",
-            ours_row.status.as_str(),
-            ours_row.failed_step,
-            ours_row.first_error.as_deref().unwrap_or("")
-        ));
-    }
-    if let Some(e) = &ours_row.equiv
-        && e.status != "equivalent"
-    {
-        ours.failed
-            .push(format!("equiv: the check says `{}`", e.status));
-    }
-    if ours_netlist.is_file() {
-        let d = dir.join("ours");
-        std::fs::create_dir_all(&d)?;
-        judge.measure(&mut ours, &ours_netlist, &d);
-    }
-
-    // The reference.
-    println!("{id}: Yosys and ABC reference");
-    let rdir = dir.join("reference");
-    let mut reference = Side::default();
-    match reference_side(env, v, &rdir, view.as_deref()) {
-        Ok((side, netlist)) => {
-            reference = side;
-            judge.measure(&mut reference, &netlist, &rdir);
+    let mut points = Vec::new();
+    let mut at_design = None;
+    for (factor, ps) in factors.iter().zip(&targets) {
+        let pdir = if plain {
+            dir.clone()
+        } else {
+            dir.join(format!("p{ps}"))
+        };
+        std::fs::create_dir_all(&pdir)?;
+        let label = if plain {
+            id.to_owned()
+        } else {
+            format!("{id} @ {ps} ps")
+        };
+        let override_ps = (!plain).then_some(*ps);
+        let (ours, ours_row, reference) = point_sides(
+            env,
+            v,
+            &judge,
+            view.as_deref(),
+            &pdir,
+            &label,
+            override_ps,
+            *ps,
+        );
+        if *ps == period.ps {
+            at_design = Some((ours.clone(), ours_row, reference.clone()));
         }
-        Err(e) => reference.failed.push(format!("synthesis: {e:#}")),
+        points.push(sweep::Point {
+            factor: *factor,
+            period_ps: *ps,
+            ours,
+            reference,
+        });
     }
+    let (ours, ours_row, reference) = at_design.context("the sweep has no design period run")?;
+    let sweep = (!plain).then(|| sweep::summarise(factors, points, period.ps));
     let r = ratios(&ours, &reference);
     Ok(Row {
         design_id: format!("pulp/{id}"),
@@ -744,6 +852,7 @@ fn design_row(env: &Env, id: &str) -> Result<Row> {
         ours_status: ours_row.status.as_str().to_owned(),
         ours_failed_step: ours_row.failed_step.clone(),
         equiv: ours_row.equiv.clone(),
+        sweep,
         loadavg_start,
         loadavg_end: load_average(),
     })
@@ -858,19 +967,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<()> {
         "wrote {}",
         path.strip_prefix(root).unwrap_or(&path).display()
     );
-    let side_failures: Vec<String> = record
-        .rows
-        .iter()
-        .flat_map(|r| {
-            [("ours", &r.ours), ("reference", &r.reference)]
-                .into_iter()
-                .flat_map(move |(who, s)| {
-                    s.failed
-                        .iter()
-                        .map(move |f| format!("{} {who}: {f}", r.design_id))
-                })
-        })
-        .collect();
+    let side_failures = side_failures(&record.rows);
     failures.extend(side_failures);
     if failures.is_empty() {
         Ok(())
@@ -906,6 +1003,7 @@ mod tests {
             ours_status: "ok".into(),
             ours_failed_step: None,
             equiv: None,
+            sweep: None,
             loadavg_start: "1 1 1".into(),
             loadavg_end: "1 1 1".into(),
         }
@@ -1171,5 +1269,42 @@ SC_PATHS_END\n";
         )
         .unwrap();
         assert!(!plain.contains("blackbox"), "{plain}");
+    }
+
+    #[test]
+    fn a_sweep_row_round_trips_and_its_table_and_failures_name_the_target() {
+        let mut slow = side(120.0, 6.0, 100, 1.0);
+        slow.failed
+            .push("equiv: the check says `differs`".to_owned());
+        let sw = sweep::summarise(
+            vec![0.5, 1.0],
+            vec![
+                sweep::Point {
+                    factor: 0.5,
+                    period_ps: 6500,
+                    ours: slow,
+                    reference: side(100.0, 6.0, 200, 1.0),
+                },
+                sweep::Point {
+                    factor: 1.0,
+                    period_ps: 13_000,
+                    ours: row().ours,
+                    reference: row().reference,
+                },
+            ],
+            13_000,
+        );
+        let mut r = row();
+        r.sweep = Some(sw);
+        let back: Row = serde_json::from_str(&serde_json::to_string(&r).unwrap()).unwrap();
+        assert_eq!(back, r);
+        // A row without a sweep has no `sweep` member (the records of before stay valid).
+        assert!(!serde_json::to_string(&row()).unwrap().contains("sweep"));
+        let t = table(&[r]);
+        assert!(t.contains("x.y: period sweep"), "{t}");
+        assert!(
+            t.contains("FAILED pulp/x.y (target 6500 ps) ours: equiv"),
+            "{t}"
+        );
     }
 }

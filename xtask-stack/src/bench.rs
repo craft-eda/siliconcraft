@@ -398,6 +398,14 @@ pub enum Suite {
         /// reachable from `origin/main`); else to `target/bench/synth-compare/`.
         #[arg(long)]
         record: bool,
+        /// Period sweep: run both flows at the design period times each factor of the comma
+        /// separated list (one of them 1, for example `0.6,0.7,0.8,0.9,1,1.2`), the same target
+        /// for ours (the corpus period override) and the reference (`abc -D`). Per design it
+        /// records the area and the achieved period (the critical path delay of the one timer)
+        /// of every run, the two Pareto curves, the area ratio at the design period (which side
+        /// meets it) and the ratio of the shortest achieved periods. No default list.
+        #[arg(long, value_name = "FACTORS")]
+        sweep: Option<String>,
     },
     /// Our rule checker (`sc-drc`) against `OpenROAD`'s checker on the same routed DEF, both
     /// reading the same LEF files: matched, ours-only and theirs-only violations per rule
@@ -1148,6 +1156,7 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
             equiv_time,
             cpu_limit,
             record,
+            sweep,
         } => {
             return crate::synth_compare::run(
                 root,
@@ -1159,6 +1168,10 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
                     equiv_time: *equiv_time,
                     cpu_limit_s: *cpu_limit,
                     record: *record,
+                    sweep: sweep
+                        .as_deref()
+                        .map(crate::synth_compare::sweep::parse_factors)
+                        .transpose()?,
                 },
             );
         }

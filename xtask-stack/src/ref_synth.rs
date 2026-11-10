@@ -33,13 +33,13 @@ const SMOKE: &str = "mac4";
 const EXPECTED_CELLS: u64 = 123;
 const EXPECTED_AREA: &str = "1182.384000";
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 pub struct Cell {
     pub cell: String,
     pub pin: String,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 pub struct Library {
     pub liberty: String,
     pub dont_use: Vec<String>,
@@ -104,7 +104,7 @@ pub struct Library {
 
 /// The reference inverter of a library: the driving cell of the input ports and, with
 /// `fanout`, the load of the output ports (`fanout` times its input capacitance).
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReferenceCells {
     pub cell: String,
@@ -114,7 +114,7 @@ pub struct ReferenceCells {
 }
 
 /// The source of a design in a frontend corpus manifest (`bench/frontend/*.toml`).
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ManifestRef {
     /// The manifest, relative to the workspace root.
@@ -125,7 +125,7 @@ pub struct ManifestRef {
 }
 
 /// A source replaced by another file.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Replace {
     pub from: String,
@@ -134,7 +134,7 @@ pub struct Replace {
 
 /// A text replacement in one source of a design. The file is copied with the replacement into the
 /// output folder and read from there; the original stays as fetched.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Patch {
     /// The source, as listed (before `BENCH/` and root resolution).
@@ -147,7 +147,7 @@ pub struct Patch {
 /// A design of `synth.toml`. A design either names a corpus manifest entry (`manifest`) or lists
 /// its own sources; a path starts with `BENCH/` for a file under `bench/frontend`, else it is
 /// relative to the root.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Design {
     pub library: String,
@@ -201,7 +201,7 @@ pub struct Design {
     pub clocks: Vec<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 pub struct Config {
     pub library: BTreeMap<String, Library>,
     pub design: BTreeMap<String, Design>,
