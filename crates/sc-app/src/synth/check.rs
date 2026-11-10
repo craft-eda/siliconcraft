@@ -203,7 +203,7 @@ command = "synth.check"
         let _phase = ctx.env.live.phase("check");
         let hold = {
             // The hold step specialises the frozen Word IR side the way `synth.remove_unread`
-            // did, so it runs only when the pass ran with `synth.hold_constants` on.
+            // did, so it runs only with `synth.hold_constants` on (the knob of the pass).
             let has = SynthKnobs::from_values(&ctx.env.knobs)?.hold_constants
                 && !sc_synth::EquivPortKnobs::from_values(&ctx.env.knobs)?
                     .resets

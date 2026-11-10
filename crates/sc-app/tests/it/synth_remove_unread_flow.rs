@@ -230,3 +230,39 @@ fn check_runs_no_hold_step_with_the_knob_off_whatever_equiv_resets_says() {
         "no hold note"
     );
 }
+
+#[test]
+fn check_proves_the_held_registers_with_the_knob_at_its_default() {
+    let reg = registry();
+    let mut c = ctx_with(&reg, word_ir_with(true));
+    c.env.knobs.insert(
+        "equiv.resets".into(),
+        KnobValue::Map([("rst".to_owned(), "high".to_owned())].into()),
+    );
+    c.env.knobs.insert(
+        "equiv.clock".into(),
+        KnobValue::List(vec!["clk".into(), "posedge".into()]),
+    );
+    call(&reg, &mut c, "synth.lower").unwrap();
+    call(&reg, &mut c, "synth.remove_unread").unwrap();
+    call(&reg, &mut c, "synth.map").unwrap();
+    assert_eq!(flops(&c), 4);
+    let _ = c.env.events.take_sorted();
+    let checked = call(&reg, &mut c, "synth.check").unwrap();
+    assert_eq!(checked["held_registers"], 4, "{checked}");
+    let notes: Vec<_> = c
+        .env
+        .events
+        .take_sorted()
+        .0
+        .into_iter()
+        .map(|(_, _, d)| d)
+        .filter(|d| d.code().as_str() == "SYN0536")
+        .collect();
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(
+        notes[0].message.contains("module top: 4 registers"),
+        "{}",
+        notes[0].message
+    );
+}

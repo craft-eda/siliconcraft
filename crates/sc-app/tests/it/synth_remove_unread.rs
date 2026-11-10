@@ -148,11 +148,11 @@ fn a_second_run_changes_nothing() {
     assert_eq!(out["modules"], 0);
     assert_eq!(c.db.snapshot().epoch, epoch);
     // The only thing it says is that no reset is listed.
-    assert!(
-        emitted(&mut c)
-            .iter()
-            .all(|d| d.code().as_str() == "SYN0903")
-    );
+    let codes: Vec<_> = emitted(&mut c)
+        .iter()
+        .map(|d| d.code().as_str().to_owned())
+        .collect();
+    assert_eq!(codes, ["SYN0903"]);
 }
 
 #[test]
