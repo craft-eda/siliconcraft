@@ -19,6 +19,5 @@ google-cloud-compute-v1 = { version = "4.1.0", default-features = false, feature
   "instances",
   "zone-operations",
 ] }
-google-cloud-lro = "1.11.0"
 tokio = { version = "1", default-features = false, features = ["rt", "time"] }
 xtask = { path = "../xtask" }
