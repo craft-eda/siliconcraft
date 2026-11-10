@@ -219,6 +219,8 @@ pub const SYN0532: Code = Code::error("SYN0532");
 pub const SYN0533: Code = Code::error("SYN0533");
 /// A gate lists other outputs than the output pins of its cell.
 pub const SYN0534: Code = Code::error("SYN0534");
+/// The check units of a module do not partition its outputs.
+pub const SYN0535: Code = Code::error("SYN0535");
 /// Register bits that nothing reads were removed from a module.
 pub const SYN0601: Code = Code::note("SYN0601");
 /// The design has no Bit IR to remove unread registers from.
@@ -827,6 +829,11 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN0534,
         summary: "a gate drives other outputs than the output pins of its cell",
         explanation: "A gate of the cover has outputs (a position among the output pins of its cell, in pin order, and a literal each), and one of them is not an output pin of the cell, or the positions are not ascending and distinct. A cell with several outputs, as a full or half adder, is one gate with a root for each output that is read; an output that nothing reads has no root and stays unconnected. The cover builds each gate from a match of that cell, so this is a fault of the caller. The message names the module, the gate, the cell and the output. The design is as it was. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0535,
+        summary: "the check units of a module do not partition its outputs",
+        explanation: "The self-check of a module proves its outputs in units (groups of outputs) and puts the reports of the units back in the order of the outputs. The units must hold every output exactly once, and the report of a unit must hold the outputs of the unit, each with the cut point of its pair. Here an output is in two units or in none, or a report is for other outputs than its unit, so the check gives no verdict on the module and the netlist is not shown equal. This is a fault of the splitting of the check, not of the netlist. The message names the fault. Severity: error.",
     },
     CodeInfo {
         code: SYN0601,

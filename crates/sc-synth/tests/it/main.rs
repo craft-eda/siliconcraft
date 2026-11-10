@@ -1,6 +1,7 @@
 //! The integration tests of `sc-synth`: one binary, one module per former test file.
 
 mod check;
+mod check_units;
 mod common;
 mod controls;
 mod cover;

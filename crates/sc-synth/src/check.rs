@@ -22,6 +22,7 @@ use sc_word::WordIr;
 use crate::knobs::DatapathKnobs;
 use crate::lower::{LowerOpts, lower};
 use crate::map::import::{Pass, compare_netlist};
+use crate::map::units::UNIT_COST;
 use crate::matchlib::MatchLib;
 use crate::timing::{LitNets, ModuleNets};
 
@@ -36,6 +37,14 @@ pub struct Checked {
     pub outputs: u64,
     /// The register bits of the frozen Word IR that the netlist lacks and that nothing reads.
     pub unread: u64,
+    /// The check units the outputs were split into: one per module whose cones fit the
+    /// target (`UNIT_COST`), more for a larger one. 0 under a work budget (each module is
+    /// checked whole).
+    pub units: u64,
+    /// The gates of the cones of the largest check unit, both sides.
+    pub largest_unit: u64,
+    /// The gates that the split of groups of outputs above the target checks twice.
+    pub duplicated: u64,
     /// The nodes of the Bit IR lowered from the Word IR.
     pub nodes: u32,
 }
@@ -94,6 +103,38 @@ pub fn check_golden_with(
     job: &Job,
     progress: &(dyn Fn(u64, u64) + Sync),
 ) -> Result<Checked, Vec<Diagnostic>> {
+    check_golden_units(
+        golden,
+        design,
+        (libs, lib),
+        datapath,
+        subject,
+        (opts, UNIT_COST),
+        job,
+        progress,
+    )
+}
+
+/// [`check_golden_with`] with the target of a check unit, in gates of the cones of both sides
+/// (`map::units`): the outputs of a module whose cones are above it are split into units that
+/// are proved on their own, in parallel. The default is [`UNIT_COST`].
+///
+/// # Errors
+/// The errors of [`check_golden_with`].
+#[allow(
+    clippy::too_many_arguments,
+    reason = "check_golden_with plus the unit target"
+)]
+pub fn check_golden_units(
+    golden: &WordIr,
+    design: &Design,
+    (libs, lib): (&LibSet, &MatchLib),
+    datapath: DatapathKnobs,
+    subject: Option<(&BitIr, &LitNets)>,
+    (opts, unit_cost): (&CheckOpts, u64),
+    job: &Job,
+    progress: &(dyn Fn(u64, u64) + Sync),
+) -> Result<Checked, Vec<Diagnostic>> {
     let mut lowered = lower(
         golden,
         libs,
@@ -135,6 +176,7 @@ pub fn check_golden_with(
         &lowered.bit,
         design,
         (opts, hints.as_ref(), &kept),
+        unit_cost,
         job,
         Pass::Check,
         progress,
@@ -144,6 +186,9 @@ pub fn check_golden_with(
         registers: c.registers,
         outputs: c.outputs,
         unread: c.unread,
+        units: c.units,
+        largest_unit: c.largest_unit,
+        duplicated: c.duplicated,
         nodes: lowered.bit.node_count(),
     })
 }

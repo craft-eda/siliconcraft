@@ -51,13 +51,13 @@ use sc_kernel::Job;
 use sc_sat::{Budget, SatResult, SatSolver};
 
 use crate::cnf::{Encoder, Side, SideLit};
-use crate::codes::{CHK0001, CHK0002, CHK0003};
-use crate::cut::{Cut, CutPoint, Pairs, SeqPin};
+use crate::codes::{CHK0001, CHK0002, CHK0003, CHK0103};
+use crate::cut::{Cut, CutPoint, Pair, Pairs, SeqPin};
 use crate::hash::Strash;
 use crate::index::LocalIndex;
 use crate::local::{Fanouts, local_match, table_equal};
 use crate::patterns::{Patterns, patterns};
-use crate::sim::{Values, check_cut, simulate, simulate_in};
+use crate::sim::{Values, check_cut, simulate_in};
 
 /// The settings of one check.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -89,7 +89,8 @@ pub struct CheckOpts {
 pub enum OutStatus {
     /// The two outputs are equal for every input.
     Equal,
-    /// The outputs differ. The assignment gives a value to every paired input, named by the
+    /// The outputs differ. The assignment gives a value to every paired input that the cones
+    /// of the checked outputs read (all of them for a check of a whole list), named by the
     /// point of the first circuit, and the outputs differ under it. For a flop control that
     /// sets on one side and resets on the other, the assignment makes a control active.
     Differs(Vec<(CutPoint, bool)>),
@@ -658,10 +659,10 @@ impl Split {
 ///
 /// # Errors
 /// `CHK0003` for the first output whose counterexample does not show it; the errors of
-/// [`simulate`].
+/// [`crate::sim::simulate`].
 fn replay(
-    (ira, ma, cut_a): (&BitIr, BModuleId, &Cut),
-    (irb, mb, cut_b): (&BitIr, BModuleId, &Cut),
+    (ira, ix_a, ta, cut_a): (&BitIr, &Arc<LocalIndex>, &[NodeId], &Cut),
+    (irb, ix_b, tb, cut_b): (&BitIr, &Arc<LocalIndex>, &[NodeId], &Cut),
     outputs: &[(CutPoint, OutStatus)],
     fire: &[bool],
 ) -> Result<(), Diagnostic> {
@@ -678,8 +679,8 @@ fn replay(
         let Some(word) = cex_patterns(&cex, cut_a.inputs.len()) else {
             continue;
         };
-        let wa = simulate(ira, ma, cut_a, &word)?;
-        let wb = simulate(irb, mb, cut_b, &word)?;
+        let wa = simulate_in(ira, ix_a, ta, cut_a, &word)?;
+        let wb = simulate_in(irb, ix_b, tb, cut_b, &word)?;
         for (bit, (k, _)) in chunk.iter().enumerate() {
             let bit = u32::try_from(bit).unwrap_or(u32::MAX);
             let x = wa.bit(cut_a.outputs[*k].1, bit);
@@ -812,7 +813,7 @@ fn cex_patterns(cex: &[Vec<bool>], inputs: usize) -> Option<Patterns> {
 ///
 /// # Errors
 /// `CHK0102` for a combinational loop and `CHK0103` when the pairs do not describe the
-/// modules (see [`simulate`]); `KRN0002` or `KRN0003` from the job.
+/// modules (see [`crate::sim::simulate`]); `KRN0002` or `KRN0003` from the job.
 pub fn check_comb(
     a: (&BitIr, BModuleId),
     b: (&BitIr, BModuleId),
@@ -841,7 +842,7 @@ pub fn check_comb_stop(
     solver: &mut dyn SatSolver,
     job: &Job,
 ) -> Result<CheckReport, Diagnostic> {
-    run(a, b, pairs, (opts, stop, &[]), solver, job)
+    run(a, b, (pairs, None), (opts, stop, &[]), solver, job)
 }
 
 /// A candidate pair that the caller knows of: literal `b` of the second circuit is expected to
@@ -879,14 +880,41 @@ pub fn check_comb_hinted(
     solver: &mut dyn SatSolver,
     job: &Job,
 ) -> Result<CheckReport, Diagnostic> {
-    run(a, b, pairs, (opts, Stop::NEVER, hints), solver, job)
+    run(a, b, (pairs, None), (opts, Stop::NEVER, hints), solver, job)
+}
+
+/// [`check_comb_hinted`] for the outputs `only` (indices into `pairs.outputs`) only, in that
+/// order: the report holds those outputs. `index` is `PairIndex::new(pairs)`, and `hints` are
+/// sorted by the node of their second literal (a stable sort keeps the order of the hints of
+/// one node). The check sizes its tables by the cones of those
+/// outputs on each side and the inputs they read, never by the modules, so a caller that
+/// splits the outputs of a module into units pays for each unit by its cones only.
+///
+/// # Errors
+/// As [`check_comb_hinted`]; an index of `outs` that is not an output is `CHK0103`.
+pub fn check_comb_outputs(
+    a: (&BitIr, BModuleId),
+    b: (&BitIr, BModuleId),
+    (pairs, index, only): (&Pairs, &PairIndex, &[usize]),
+    (opts, hints): (&CheckOpts, &[Hint]),
+    solver: &mut dyn SatSolver,
+    job: &Job,
+) -> Result<CheckReport, Diagnostic> {
+    run(
+        a,
+        b,
+        (pairs, Some((index, only))),
+        (opts, Stop::NEVER, hints),
+        solver,
+        job,
+    )
 }
 
 /// [`check_comb_stop`] with hints ([`check_comb_hinted`]).
 fn run(
     a: (&BitIr, BModuleId),
     b: (&BitIr, BModuleId),
-    pairs: &Pairs,
+    pairs: (&Pairs, Option<(&PairIndex, &[usize])>),
     (opts, stop, hints): (&CheckOpts, Stop, &[Hint]),
     solver: &mut dyn SatSolver,
     job: &Job,
@@ -924,6 +952,148 @@ fn take_second(first: &mut CheckReport, second: CheckReport) {
     first.exhausted = second.exhausted || first.outputs.iter().any(|o| o.1 == OutStatus::Undecided);
 }
 
+/// The input pairs of a list of pairs by the node of each side, so that a check of some
+/// outputs finds the inputs its cones read without scanning the list. Built once per module
+/// ([`check_comb_outputs`]).
+#[derive(Clone, Debug)]
+pub struct PairIndex {
+    /// (node of the first circuit, input position), ascending.
+    by_a: Vec<(u32, u32)>,
+    /// (node of the second circuit, input position), ascending.
+    by_b: Vec<(u32, u32)>,
+}
+
+impl PairIndex {
+    /// The index of the input pairs of `pairs`.
+    #[must_use]
+    pub fn new(pairs: &Pairs) -> PairIndex {
+        let rows = |side: fn(&Pair) -> Lit| {
+            let mut v: Vec<(u32, u32)> = pairs
+                .inputs
+                .iter()
+                .enumerate()
+                .map(|(i, p)| (side(p).node().raw(), u32::try_from(i).unwrap_or(u32::MAX)))
+                .collect();
+            v.sort_unstable();
+            v
+        };
+        PairIndex {
+            by_a: rows(|p| p.a.1),
+            by_b: rows(|p| p.b.1),
+        }
+    }
+
+    fn find(rows: &[(u32, u32)], n: NodeId) -> Option<u32> {
+        let at = rows.partition_point(|r| r.0 < n.raw());
+        rows.get(at).filter(|r| r.0 == n.raw()).map(|r| r.1)
+    }
+}
+
+/// What a check works on: its pairs, the local index of each side and, for a check of some
+/// outputs, the hints of its cones.
+struct Restricted {
+    pairs: Pairs,
+    ix_a: Arc<LocalIndex>,
+    ix_b: Arc<LocalIndex>,
+    hints: Option<Vec<Hint>>,
+}
+
+fn is_node_of(ir: &BitIr, m: BModuleId, n: NodeId) -> bool {
+    n.raw() != 0 && n.raw() < ir.node_count() && ir.is_alive(n) && ir.node_module(n) == Some(m)
+}
+
+/// The pairs of a check, with the local index of each side. A check of all outputs of the
+/// list (`None`) or of no output keeps the whole module: it validates the cut and the
+/// structure of the two modules. A check of some outputs is restricted to the cones of those
+/// outputs on each side, the inputs those cones read (found by `index`), and the hints whose
+/// second literal is a gate of the second cone (the cone of the first literal of such a hint
+/// joins the first side, so a hint is asked as it would be in the module). A source node of a
+/// cone that is no input pair is `CHK0103` in the simulation.
+///
+/// Memory and time: by the cones and the hints of those gates, never by the module; the
+/// list of hints must be sorted by the node of the second literal.
+///
+/// # Errors
+/// `CHK0103`, `CHK0105` and `CHK0106` for a cut point or a fanin of a cone that is not a
+/// live node of its module.
+fn restrict(
+    (ira, ma): (&BitIr, BModuleId),
+    (irb, mb): (&BitIr, BModuleId),
+    (pairs, sel): (&Pairs, Option<(&PairIndex, &[usize])>),
+    hints: &[Hint],
+) -> Result<Restricted, Diagnostic> {
+    let whole = |outputs: Vec<Pair>| Restricted {
+        pairs: Pairs {
+            inputs: pairs.inputs.clone(),
+            outputs,
+        },
+        ix_a: Arc::new(LocalIndex::new(ira, ma)),
+        ix_b: Arc::new(LocalIndex::new(irb, mb)),
+        hints: None,
+    };
+    let Some((index, only)) = sel else {
+        return Ok(whole(pairs.outputs.clone()));
+    };
+    let outputs: Vec<Pair> = only
+        .iter()
+        .map(|&o| {
+            pairs.outputs.get(o).cloned().ok_or_else(|| {
+                Diagnostic::new(CHK0103, format!("output {o} is not an output of the pairs"))
+            })
+        })
+        .collect::<Result<_, _>>()?;
+    if outputs.is_empty() {
+        return Ok(whole(outputs));
+    }
+    let cone_b = LocalIndex::cone_nodes(irb, mb, outputs.iter().map(|p| p.b.1))?;
+    let mut mine: Vec<Hint> = Vec::new();
+    for &n in cone_b.iter().filter(|&&n| is_gate(irb, n)) {
+        let lo = hints.partition_point(|h| h.b.node().raw() < n.raw());
+        mine.extend(
+            hints[lo..]
+                .iter()
+                .take_while(|h| h.b.node() == n)
+                .filter(|h| h.a.node().raw() == 0 || is_node_of(ira, ma, h.a.node())),
+        );
+    }
+    let roots_a = outputs
+        .iter()
+        .map(|p| p.a.1)
+        .chain(mine.iter().map(|h| h.a));
+    let cone_a = LocalIndex::cone_nodes(ira, ma, roots_a)?;
+    let mut picked = std::collections::BTreeSet::new();
+    let (mut nodes_a, mut nodes_b) = (cone_a.clone(), cone_b.clone());
+    for (nodes, ir, rows) in [(&cone_a, ira, &index.by_a), (&cone_b, irb, &index.by_b)] {
+        for &n in nodes.iter().filter(|&&n| !is_gate(ir, n)) {
+            if let Some(i) = PairIndex::find(rows, n) {
+                picked.insert(i);
+            }
+        }
+    }
+    let mut inputs = Vec::with_capacity(picked.len());
+    for i in picked {
+        let p = &pairs.inputs[i as usize];
+        // The point on the other side is a source of its module as well, in or out of the cone.
+        if is_node_of(ira, ma, p.a.1.node()) && !is_gate(ira, p.a.1.node()) {
+            nodes_a.push(p.a.1.node());
+        }
+        if is_node_of(irb, mb, p.b.1.node()) && !is_gate(irb, p.b.1.node()) {
+            nodes_b.push(p.b.1.node());
+        }
+        inputs.push(p.clone());
+    }
+    for v in [&mut nodes_a, &mut nodes_b] {
+        v.sort_unstable();
+        v.dedup();
+    }
+    Ok(Restricted {
+        pairs: Pairs { inputs, outputs },
+        ix_a: Arc::new(LocalIndex::of_nodes(nodes_a)),
+        ix_b: Arc::new(LocalIndex::of_nodes(nodes_b)),
+        hints: Some(mine),
+    })
+}
+
 /// One check of [`check_comb`] with the strategies of `opts`.
 #[allow(
     clippy::too_many_lines,
@@ -932,13 +1102,24 @@ fn take_second(first: &mut CheckReport, second: CheckReport) {
 fn check_once(
     a: (&BitIr, BModuleId),
     b: (&BitIr, BModuleId),
-    pairs: &Pairs,
+    pairs: (&Pairs, Option<(&PairIndex, &[usize])>),
     (opts, stop, hints): (&CheckOpts, Stop, &[Hint]),
     left: &mut u64,
     solver: &mut dyn SatSolver,
     job: &Job,
 ) -> Result<CheckReport, Diagnostic> {
-    let ((ira, ma), (irb, mb)) = (a, b);
+    let ((ira, _), (irb, _)) = (a, b);
+    // Every table of the check is indexed by the local index of the cones of the outputs it
+    // is asked about, on each side, so the check costs time and memory by those cones, not by
+    // the modules and not by the designs. The inputs are those the cones read.
+    let Restricted {
+        pairs: restricted,
+        ix_a,
+        ix_b,
+        hints: cone_hints,
+    } = restrict(a, b, pairs, hints)?;
+    let pairs = &restricted;
+    let hints: &[Hint] = cone_hints.as_deref().unwrap_or(hints);
     let cut_a = Cut {
         inputs: pairs.inputs.iter().map(|p| p.a).collect(),
         outputs: pairs.outputs.iter().map(|p| p.a).collect(),
@@ -950,12 +1131,6 @@ fn check_once(
     let n_in = u32::try_from(pairs.inputs.len()).unwrap_or(u32::MAX);
     let pats: Patterns = patterns(opts.seed, n_in, opts.sim_words.max(1));
     let sim_span = tracing::info_span!("check_simulate", words = pats.words()).entered();
-    // Every table of the check is indexed by the local index of its module, so the check
-    // costs time and memory by the two modules, not by the designs.
-    let (ix_a, ix_b) = (
-        Arc::new(LocalIndex::new(ira, ma)),
-        Arc::new(LocalIndex::new(irb, mb)),
-    );
     let ta = check_cut(ira, &ix_a, &cut_a, &pats)?;
     let va = simulate_in(ira, &ix_a, &ta, &cut_a, &pats)?;
     let tb = check_cut(irb, &ix_b, &cut_b, &pats)?;
@@ -1289,7 +1464,12 @@ fn check_once(
     };
     out_span.record("escalated", escalated);
     drop(out_span);
-    replay((ira, ma, &cut_a), (irb, mb, &cut_b), &outputs, &fire)?;
+    replay(
+        (ira, &ix_a, &ta, &cut_a),
+        (irb, &ix_b, &tb, &cut_b),
+        &outputs,
+        &fire,
+    )?;
     Ok(CheckReport {
         outputs,
         exhausted,
@@ -2164,7 +2344,20 @@ mod tests {
             )]
         };
         let run = |out: &[(CutPoint, OutStatus)], fire: bool| {
-            replay((&a.0, a.1, &cut_a), (&b.0, b.1, &cut_b), out, &[fire])
+            let (ix_a, ix_b) = (
+                Arc::new(LocalIndex::new(&a.0, a.1)),
+                Arc::new(LocalIndex::new(&b.0, b.1)),
+            );
+            let (ta, tb) = (
+                crate::sim::topo_in(&a.0, &ix_a).unwrap(),
+                crate::sim::topo_in(&b.0, &ix_b).unwrap(),
+            );
+            replay(
+                (&a.0, &ix_a, &ta, &cut_a),
+                (&b.0, &ix_b, &tb, &cut_b),
+                out,
+                &[fire],
+            )
         };
         // AND and OR differ when exactly one input is 1.
         assert_eq!(run(&witness([true, false]), false), Ok(()));

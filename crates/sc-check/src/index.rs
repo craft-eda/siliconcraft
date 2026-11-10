@@ -6,7 +6,12 @@
 //! extends holds a few. A lookup finds the run by binary search over the runs, then the
 //! position by the offset in the run.
 
-use sc_bit::{BModuleId, BitIr, NodeId};
+use std::collections::BTreeSet;
+
+use sc_api::diag::Diagnostic;
+use sc_bit::{BModuleId, BitIr, Lit, NodeId, NodeKind};
+
+use crate::codes::{CHK0103, CHK0105, CHK0106};
 
 /// Node 0 and the live nodes of one module, by local number.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -38,6 +43,87 @@ impl LocalIndex {
             }
         }
         LocalIndex { ids, runs }
+    }
+
+    /// The nodes of module `m` in the cones of `roots` (a root and the fanins of every gate
+    /// reached), ascending, node 0 left out. The cost follows the cones, never the module: the
+    /// tables of a check of some outputs are sized by it.
+    ///
+    /// # Errors
+    /// `CHK0103` for a root outside the circuit or in another module, `CHK0105` for a root
+    /// or a fanin that is deleted, `CHK0106` for a gate that reads a node of another module.
+    pub fn cone_nodes(
+        ir: &BitIr,
+        m: BModuleId,
+        roots: impl Iterator<Item = Lit>,
+    ) -> Result<Vec<NodeId>, Diagnostic> {
+        let mut seen: BTreeSet<u32> = BTreeSet::new();
+        let mut stack: Vec<NodeId> = Vec::new();
+        for r in roots {
+            let n = r.node();
+            if n.raw() >= ir.node_count() {
+                return Err(Diagnostic::new(
+                    CHK0103,
+                    format!("a cut output uses {n}, which is outside the circuit"),
+                ));
+            }
+            if n.raw() == 0 {
+                continue;
+            }
+            if !ir.is_alive(n) {
+                return Err(Diagnostic::new(
+                    CHK0105,
+                    format!("a cut output uses the deleted node {n}"),
+                ));
+            }
+            if ir.node_module(n) != Some(m) {
+                return Err(Diagnostic::new(
+                    CHK0103,
+                    format!("a cut output uses {n}, which is in another module"),
+                ));
+            }
+            if seen.insert(n.raw()) {
+                stack.push(n);
+            }
+        }
+        while let Some(n) = stack.pop() {
+            if !matches!(ir.node_kind(n), NodeKind::And | NodeKind::Xor) {
+                continue;
+            }
+            for f in ir.fanins(n) {
+                let child = f.node();
+                if child.raw() == 0 || seen.contains(&child.raw()) {
+                    continue;
+                }
+                if !ir.is_alive(child) {
+                    return Err(Diagnostic::new(
+                        CHK0105,
+                        format!("{n} uses the deleted node {child}"),
+                    ));
+                }
+                if ir.node_module(child) != Some(m) {
+                    return Err(Diagnostic::new(
+                        CHK0106,
+                        format!("{n} uses {child}, which is in another module"),
+                    ));
+                }
+                seen.insert(child.raw());
+                stack.push(child);
+            }
+        }
+        let mut ids: Vec<NodeId> = seen.into_iter().map(NodeId::new).collect();
+        ids.sort_unstable();
+        Ok(ids)
+    }
+
+    /// Node 0 and `nodes`, which are ascending and distinct and not node 0: the index of a
+    /// cone ([`LocalIndex::cone_nodes`]) with the nodes added to it.
+    #[must_use]
+    pub fn of_nodes(nodes: Vec<NodeId>) -> LocalIndex {
+        let mut ids = Vec::with_capacity(nodes.len() + 1);
+        ids.push(NodeId::new(0));
+        ids.extend(nodes);
+        LocalIndex::from_sorted(ids)
     }
 
     /// The number of nodes in the index, node 0 included.

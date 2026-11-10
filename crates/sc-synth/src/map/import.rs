@@ -32,13 +32,14 @@
 )]
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use sc_api::diag::Diagnostic;
 use sc_bit::{BModuleId, BitIr, BitPortDir, CellKind, DffSpec, Lit, NodeId, SetReset};
 use sc_check::{
-    CHK0001, CHK0002, CHK0101, CheckOpts, CheckReport, Cut, CutPoint, Hint, Pairs, SeqPin,
-    check_comb_hinted, comb_cut,
+    CHK0001, CHK0002, CHK0101, CheckOpts, CheckReport, Cut, CutPoint, Hint, PairIndex, Pairs,
+    SeqPin, check_comb_outputs, comb_cut,
 };
 use sc_core::id::{InstId, LibCellId, ModuleId, NetId};
 use sc_core::names::NameLookup;
@@ -50,9 +51,11 @@ use sc_sat::BatSolver;
 use super::gates::expand_clock_gates;
 use super::netlist::{TriShape, split_selectors, tri_shape};
 use super::seq::{FlopShape, GateShape, LatchShape, Level, flop_shape, gate_shape, latch_shape};
+use super::units;
 use crate::codes::{
     SYN0507, SYN0514, SYN0515, SYN0516, SYN0517, SYN0518, SYN0519, SYN0520, SYN0521, SYN0522,
     SYN0523, SYN0524, SYN0525, SYN0526, SYN0527, SYN0528, SYN0529, SYN0530, SYN0531, SYN0533,
+    SYN0535,
 };
 use crate::matchlib::{CombOut, SeqCell, comb_function, comb_outputs, comb_pins, q_pin_of};
 use crate::timing::LitNets;
@@ -1702,7 +1705,33 @@ pub fn check_netlist_with(
     job: &Job,
     progress: &(dyn Fn(u64, u64) + Sync),
 ) -> Result<(), Vec<Diagnostic>> {
-    compare_netlist(gold, design, (opts, cover, &[]), job, Pass::Map, progress).map(|_| ())
+    check_netlist_units(gold, design, cover, (opts, units::UNIT_COST), job, progress)
+}
+
+/// [`check_netlist_with`] with the target of a check unit, in gates of the cones of both sides
+/// (see [`units`]): the outputs of a module whose cones are above it are split into units that
+/// are proved on their own, in parallel. The default is [`units::UNIT_COST`].
+///
+/// # Errors
+/// The errors of [`check_netlist`].
+pub fn check_netlist_units(
+    gold: &BitIr,
+    design: &Design,
+    cover: Option<&LitNets>,
+    (opts, unit_cost): (&CheckOpts, u64),
+    job: &Job,
+    progress: &(dyn Fn(u64, u64) + Sync),
+) -> Result<(), Vec<Diagnostic>> {
+    compare_netlist(
+        gold,
+        design,
+        (opts, cover, &[]),
+        unit_cost,
+        job,
+        Pass::Map,
+        progress,
+    )
+    .map(|_| ())
 }
 
 /// The copies of the netlist that `design.uniquify` made (`copy_origins`) whose name is not a
@@ -1797,6 +1826,12 @@ pub(crate) struct Compared {
     /// The register bits of the Word IR that the netlist lacks and nothing reads
     /// ([`drop_unread`]); always 0 for [`Pass::Map`].
     pub unread: u64,
+    /// The check units the outputs were split into (one per module that fits the target).
+    pub units: u64,
+    /// The gates of the cones of the largest unit, both sides.
+    pub largest_unit: u64,
+    /// The gates that the split of groups above the target checks twice.
+    pub duplicated: u64,
 }
 
 /// The register names (`<name>` of the key `<name>#Q`) of a cut.
@@ -2112,10 +2147,15 @@ fn hints_of(ctx: &Side<'_>, gold: &BitIr, gm: BModuleId, im: BModuleId) -> Vec<H
         }
         _ => &mn.nets,
     };
-    nets.iter()
+    let mut hints: Vec<Hint> = nets
+        .iter()
         .filter(|(l, _)| l.node().raw() < ctx.base && gold.is_alive(l.node()))
         .filter_map(|&(a, net)| known.get(&net.raw()).map(|&b| Hint { a, b }))
-        .collect()
+        .collect();
+    // By the node of the second literal (stable: the hints of one node keep their order), so
+    // that a check of some outputs finds the hints of its cones without scanning the list.
+    hints.sort_by_key(|h| h.b.node().raw());
+    hints
 }
 
 /// What the check of one module needs, made by [`prepare_module`].
@@ -2290,37 +2330,74 @@ fn prepare_module(
     Ok(Prepared { gm, im, pairs })
 }
 
-/// The check of a prepared module with its hints, on `job`. It only reads the two sides.
+/// The check of the outputs `outs` of a prepared module with its `hints`, on `job`. It only
+/// reads the two sides. The check sizes its tables by the cones of `outs` on each side (and
+/// the inputs they read), never by the module.
 fn check_module(
     ctx: &Side<'_>,
-    gold: &BitIr,
-    imp: &BitIr,
-    p: &Prepared,
+    (gold, imp): (&BitIr, &BitIr),
+    (p, hints, index): (&Prepared, &[Hint], &PairIndex),
+    (outs, escalation): (&[usize], u64),
     job: &Job,
 ) -> Result<CheckReport, Diagnostic> {
-    let hints = hints_of(ctx, gold, p.gm, p.im);
-    check_comb_hinted(
+    let opts = CheckOpts {
+        escalation,
+        ..*ctx.opts
+    };
+    check_comb_outputs(
         (gold, p.gm),
         (imp, p.im),
-        &p.pairs,
-        (ctx.opts, &hints),
+        (&p.pairs, index, outs),
+        (&opts, hints),
         &mut BatSolver::new(),
         job,
     )
 }
 
-/// The checks of the prepared modules, in their order. Without a work budget they run in
-/// parallel, each on a child job whose work is charged to `job` afterwards, in module order.
-/// With a budget the solver of each check is limited by what the checks before it left, so
-/// they run one after the other on `job`, as the budget needs.
+/// The error of units that do not partition the outputs of a module.
+fn partition_failure(why: &str) -> Diagnostic {
+    Diagnostic::new(
+        SYN0535,
+        format!("the check units do not partition the outputs: {why}"),
+    )
+}
+
+/// What the units of a comparison measured.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct UnitStats {
+    /// The check units.
+    units: u64,
+    /// The gates of the cones of the largest unit, both sides.
+    largest: u64,
+    /// The gates that the split of large groups checks twice.
+    duplicated: u64,
+}
+
+/// The checks of the prepared modules, in their order. Without a work budget the outputs of
+/// each module are split into check units by the cost of their cones ([`units::plan`], target
+/// `unit_cost`) and all units of all modules run in parallel, each on a solver and a child job
+/// of its own whose work is charged to `job` afterwards, in module and unit order; the reports
+/// of the units of a module are put back in output order. With a budget the solver of each
+/// check is limited by what the checks before it left, so each module is one unit and they
+/// run one after the other on `job`, as the budget needs.
+///
+/// Memory: the plan of a module holds three arrays by its nodes (two owners and a mark
+/// stamp per side), freed when the plan is made, so planning holds at most threads times the
+/// largest module. A running unit holds the tables of its own cones, the hints of those cones and the inputs they read
+/// (`check_comb_outputs`), so the peak of the checks is threads times the largest unit
+/// (`UNIT_COST` gates of both sides, more only for one output whose cone is bigger), plus
+/// the plans and hints of all modules (a few words per output and per cell output).
+///
+/// A module with no output pair is one empty unit: its check validates the cut and the
+/// structure of the two modules (`CHK0103`, `CHK0105`, `CHK0106`) and proves nothing.
 fn check_all(
     ctx: &Side<'_>,
     gold: &BitIr,
     imp: &BitIr,
     tasks: &[&Prepared],
-    progress: &(dyn Fn(u64, u64) + Sync),
-    total: u64,
-) -> Result<Vec<Result<CheckReport, Diagnostic>>, Diagnostic> {
+    (progress, total): (&(dyn Fn(u64, u64) + Sync), u64),
+    unit_cost: u64,
+) -> Result<(Vec<Result<CheckReport, Diagnostic>>, UnitStats), Diagnostic> {
     let checked = Mutex::new(0u64);
     let tick = || {
         if let Ok(mut n) = checked.lock() {
@@ -2329,27 +2406,89 @@ fn check_all(
         }
     };
     if ctx.job.remaining().is_some() {
-        return Ok(tasks
+        let out = tasks
             .iter()
             .map(|p| {
-                let r = check_module(ctx, gold, imp, p, ctx.job);
+                let all: Vec<usize> = (0..p.pairs.outputs.len()).collect();
+                let hints = hints_of(ctx, gold, p.gm, p.im);
+                let index = PairIndex::new(&p.pairs);
+                let r = check_module(
+                    ctx,
+                    (gold, imp),
+                    (p, &hints, &index),
+                    (&all, ctx.opts.escalation),
+                    ctx.job,
+                );
                 tick();
                 r
             })
-            .collect());
+            .collect();
+        return Ok((out, UnitStats::default()));
     }
-    let done = try_map(tasks, |_, p| {
+    let plans = try_map(tasks, |_, p| {
+        Ok(units::plan(
+            (gold, p.gm),
+            (imp, p.im),
+            &p.pairs.outputs,
+            unit_cost,
+        ))
+    })?;
+    // The hints of a module (8 bytes per cell output of the module) are made once and shared
+    // by its units, so a unit never walks the module for them.
+    let hints = try_map(tasks, |_, p| {
+        Ok((hints_of(ctx, gold, p.gm, p.im), PairIndex::new(&p.pairs)))
+    })?;
+    let flat: Vec<(usize, usize)> = plans
+        .iter()
+        .enumerate()
+        .flat_map(|(t, pl)| (0..pl.units.len()).map(move |u| (t, u)))
+        .collect();
+    let left: Vec<AtomicUsize> = plans
+        .iter()
+        .map(|pl| AtomicUsize::new(pl.units.len()))
+        .collect();
+    let done = try_map(&flat, |_, &(t, u)| {
         let child = ctx.job.child(None);
-        let r = check_module(ctx, gold, imp, p, &child);
-        tick();
+        let r = check_module(
+            ctx,
+            (gold, imp),
+            (tasks[t], &hints[t].0, &hints[t].1),
+            (&plans[t].units[u], plans[t].share(u, ctx.opts.escalation)),
+            &child,
+        );
+        if left[t].fetch_sub(1, Ordering::AcqRel) == 1 {
+            tick();
+        }
         Ok((r, child.progress().done))
     })?;
-    let mut out = Vec::with_capacity(done.len());
-    for (r, work) in done {
+    let mut by_task: Vec<Vec<Result<CheckReport, Diagnostic>>> =
+        plans.iter().map(|_| Vec::new()).collect();
+    for (&(t, _), (r, work)) in flat.iter().zip(done) {
         ctx.job.charge(work)?;
-        out.push(r);
+        by_task[t].push(r);
     }
-    Ok(out)
+    let mut stats = UnitStats::default();
+    let mut out = Vec::with_capacity(tasks.len());
+    for ((pl, results), p) in plans.iter().zip(by_task).zip(tasks) {
+        stats.units += pl.units.len() as u64;
+        stats.largest = stats.largest.max(pl.largest);
+        stats.duplicated += pl.duplicated;
+        let mut reports = Vec::with_capacity(results.len());
+        let mut failed = None;
+        for r in results {
+            match r {
+                Ok(rep) => reports.push(rep),
+                Err(e) => {
+                    failed.get_or_insert(e);
+                }
+            }
+        }
+        out.push(match failed {
+            Some(e) => Err(e),
+            None => units::merge(pl, &p.pairs.outputs, reports).map_err(|m| partition_failure(&m)),
+        });
+    }
+    Ok((out, stats))
 }
 
 /// [`check_netlist`] for either pass. With [`Pass::Check`] a register that only one side has
@@ -2363,6 +2502,7 @@ pub(crate) fn compare_netlist(
     gold: &BitIr,
     design: &Design,
     (opts, cover, applied): (&CheckOpts, Option<&LitNets>, &[BModuleId]),
+    unit_cost: u64,
     job: &Job,
     pass: Pass,
     progress: &(dyn Fn(u64, u64) + Sync),
@@ -2507,7 +2647,11 @@ pub(crate) fn compare_netlist(
         }
     }
     let tasks: Vec<&Prepared> = prepared.iter().filter_map(|r| r.as_ref().ok()).collect();
-    let reports = check_all(&ctx, &gold, &imp, &tasks, progress, total).map_err(|e| vec![e])?;
+    let (reports, stats) =
+        check_all(&ctx, &gold, &imp, &tasks, (progress, total), unit_cost).map_err(|e| vec![e])?;
+    done.units = stats.units;
+    done.largest_unit = stats.largest;
+    done.duplicated = stats.duplicated;
     let mut reports = reports.into_iter();
     for r in prepared {
         let errors = match r {
@@ -2553,6 +2697,17 @@ pub(crate) fn compare_netlist(
 mod tests {
     use super::*;
     use crate::map::netlist::reg_name;
+
+    #[test]
+    fn a_bad_partition_is_syn0535_and_not_a_counterexample_fault() {
+        let d = partition_failure("an output is in no unit");
+        assert_eq!(d.code().as_str(), "SYN0535");
+        assert!(
+            d.message.ends_with("an output is in no unit"),
+            "{}",
+            d.message
+        );
+    }
 
     #[test]
     fn element_names_undo_reg_name() {

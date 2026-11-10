@@ -27,7 +27,7 @@ use crate::common;
 
 use common::fixture::{cell, libs, match_lib, new_db};
 
-fn opts(conflicts: u64) -> CheckOpts {
+pub(crate) fn opts(conflicts: u64) -> CheckOpts {
     CheckOpts {
         sim_words: 4,
         budget: Budget::conflicts(conflicts),
@@ -63,7 +63,7 @@ fn nary(ir: &mut WordIr, m: WModuleId, kind: OpKind, args: &[ValueId]) -> ValueI
 
 /// `q <= sel ? (a & b) : (a ^ b)` on `clk` with an enable and an asynchronous reset to 0, and
 /// `y = a ^ b`. With `extra`, one more register `r` that holds `en`.
-fn design_ir(extra: bool) -> WordIr {
+pub(crate) fn design_ir(extra: bool) -> WordIr {
     design_ir_x(u8::from(extra))
 }
 
@@ -163,7 +163,7 @@ fn design_ir_x(extra: u8) -> WordIr {
 }
 
 /// The database holding the netlist that `ir` maps to.
-fn mapped(ir: &WordIr) -> Db {
+pub(crate) fn mapped(ir: &WordIr) -> Db {
     let mut l = lower(ir, libs(), match_lib(), &LowerOpts::default()).unwrap();
     // As `synth.lower` does: what the parents tell the modules is in the Bit IR that is mapped.
     propagate_port_constants(&mut l.bit, &[], &[]).unwrap();
@@ -510,7 +510,7 @@ fn logic(ir: &mut WordIr, m: WModuleId, y_and: bool) -> (Vec<ValueId>, ValueId, 
 
 /// `leaf` holds the logic and `top` instantiates it as `u` and has its own output
 /// `z = a & b` with `z_and`, else `a ^ b`.
-fn hier_ir(leaf_y_and: bool, top_z_and: bool) -> WordIr {
+pub(crate) fn hier_ir(leaf_y_and: bool, top_z_and: bool) -> WordIr {
     let mut ir = WordIr::new();
     let leaf = ir.add_module("leaf").unwrap();
     let (_, q, y) = logic(&mut ir, leaf, leaf_y_and);
@@ -562,7 +562,7 @@ fn flat_ir(y_and: bool, z_and: bool) -> WordIr {
     ir
 }
 
-fn messages(errs: &[Diagnostic]) -> Vec<(String, String)> {
+pub(crate) fn messages(errs: &[Diagnostic]) -> Vec<(String, String)> {
     errs.iter()
         .map(|d| (d.code().as_str().to_owned(), d.message.clone()))
         .collect()

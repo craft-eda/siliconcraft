@@ -11,8 +11,8 @@
 use sc_bit::{BModuleId, BitIr, DffSpec, Lit, SetReset};
 use sc_check::{
     CHK0001, CHK0002, CHK0101, CHK0102, CHK0103, CHK0104, CHK0105, CHK0106, CheckOpts, CutPoint,
-    MEMBER_TRIES, OutStatus, Pairs, Patterns, SeqPin, Stop, check_comb, check_comb_stop, comb_cut,
-    id_key, pair, simulate,
+    MEMBER_TRIES, OutStatus, PairIndex, Pairs, Patterns, SeqPin, Stop, check_comb,
+    check_comb_outputs, check_comb_stop, comb_cut, id_key, pair, simulate,
 };
 use sc_core::id::LibCellId;
 use sc_kernel::{Job, determinism_check};
@@ -181,11 +181,18 @@ fn replay_differs(
     out: usize,
     cex: &[(CutPoint, bool)],
 ) -> bool {
-    assert_eq!(cex.len(), pairs.inputs.len());
-    for (c, p) in cex.iter().zip(&pairs.inputs) {
-        assert_eq!(c.0, p.a.0, "the cex names inputs in pair order");
-    }
-    let bits: Vec<bool> = cex.iter().map(|c| c.1).collect();
+    // The cex holds the inputs that the cones of the checked outputs read, in pair order; an
+    // input it lacks is not read by them, so any value does.
+    let mut next = cex.iter().peekable();
+    let bits: Vec<bool> = pairs
+        .inputs
+        .iter()
+        .map(|p| match next.peek() {
+            Some(c) if c.0 == p.a.0 => next.next().is_some_and(|c| c.1),
+            _ => false,
+        })
+        .collect();
+    assert!(next.next().is_none(), "the cex names inputs in pair order");
     let pats = Patterns::from_bits(&bits);
     let cut = |side: usize| sc_check::Cut {
         inputs: pairs
@@ -856,6 +863,98 @@ fn a_large_check_restarts_the_solver_and_proves_every_output() {
         "{} variables for {nodes} nodes",
         solver.num_vars()
     );
+}
+
+#[test]
+fn some_outputs_are_checked_by_their_cones_alone() {
+    let plant = [1usize];
+    let a = lanes(4, Adder::Ripple, &[]);
+    let b = lanes(4, Adder::Sklansky, &plant);
+    let pairs = paired(&a, &b);
+    let key = id_key(&a.0);
+    let at = |name: &str| {
+        pairs
+            .outputs
+            .iter()
+            .position(|p| key(&p.a.0).unwrap() == name)
+            .unwrap()
+    };
+    let outs = [at("cout2[0]"), at("cout1[0]")];
+    let o = CheckOpts {
+        sim_words: 1,
+        ..opts()
+    };
+    let r = check_comb_outputs(
+        (&a.0, a.1),
+        (&b.0, b.1),
+        (&pairs, &PairIndex::new(&pairs), &outs),
+        (&o, &[]),
+        &mut BatSolver::new(),
+        &Job::default(),
+    )
+    .unwrap();
+    // The outputs come back in the order asked.
+    assert_eq!(r.outputs.len(), 2);
+    assert_eq!(key(&r.outputs[0].0).unwrap(), "cout2[0]");
+    assert_eq!(r.outputs[0].1, OutStatus::Equal);
+    assert_eq!(key(&r.outputs[1].0).unwrap(), "cout1[0]");
+    // The witness holds the inputs of the cones of the two outputs (lanes 1 and 2), not the
+    // module's 64.
+    let OutStatus::Differs(cex) = &r.outputs[1].1 else {
+        panic!("{:?}", r.outputs[1]);
+    };
+    assert_eq!(cex.len(), 32, "{cex:?}");
+    assert!(cex.iter().all(|c| {
+        let n = key(&c.0).unwrap();
+        ["a1[", "b1[", "a2[", "b2["]
+            .iter()
+            .any(|p| n.starts_with(p))
+    }));
+    // An index that is no output is refused.
+    let bad = check_comb_outputs(
+        (&a.0, a.1),
+        (&b.0, b.1),
+        (&pairs, &PairIndex::new(&pairs), &[pairs.outputs.len()]),
+        (&o, &[]),
+        &mut BatSolver::new(),
+        &Job::default(),
+    )
+    .unwrap_err();
+    assert_eq!(bad.code().as_str(), CHK0103.as_str());
+}
+
+#[test]
+fn a_check_of_no_output_validates_the_module_and_one_of_some_outputs_its_cones() {
+    // `d` reads `b`, which has moved to the module `other`, and nothing reads `d`.
+    let mut ir = BitIr::new();
+    let m = ir.add_module("m");
+    let a = ir.add_input(m, "a", 0).unwrap();
+    let b = ir.add_input(m, "b", 0).unwrap();
+    let c = ir.add_input(m, "c", 0).unwrap();
+    let y = ir.and(m, a, c, None).unwrap();
+    ir.add_output(m, "y", 0, y).unwrap();
+    let _d = ir.and(m, b, c, None).unwrap();
+    let other = ir.add_module("other");
+    let moved = sc_bit::fuzz::with_node_module(&ir, b.node(), other);
+    let cut = comb_cut(&moved, m);
+    let key = id_key(&moved);
+    let pairs = pair(&cut, &cut, &key, &key).unwrap();
+    let index = PairIndex::new(&pairs);
+    let run = |outs: &[usize]| {
+        check_comb_outputs(
+            (&moved, m),
+            (&moved, m),
+            (&pairs, &index, outs),
+            (&opts(), &[]),
+            &mut BatSolver::new(),
+            &Job::default(),
+        )
+    };
+    let err = run(&[]).unwrap_err();
+    assert_eq!(err.code().as_str(), CHK0106.as_str(), "{}", err.message);
+    // The cone of `y` does not reach `d`.
+    let r = run(&[0]).unwrap();
+    assert!(r.all_equal(), "{r:?}");
 }
 
 #[test]

@@ -19,6 +19,7 @@ pub mod multi;
 pub mod netlist;
 pub mod scope;
 pub mod seq;
+pub mod units;
 
 pub use copies::{
     ModIndex, copies_by_origin, copy_nets, copy_nets_by_name, copy_origins, same_structure,
@@ -33,7 +34,7 @@ pub use cuts::{
 };
 pub use delay::{CellLine, FS_INF, Fs, Loads, MatchDelay, ModuleTimes, fs_of_ps};
 pub use gates::take_clock_gates;
-pub use import::{check_netlist, check_netlist_with, import};
+pub use import::{check_netlist, check_netlist_units, check_netlist_with, import};
 pub use netlist::{
     NetlistStats, cover_loads, demand_caps, reg_name, scalar_ports, uninstantiated, write,
 };
