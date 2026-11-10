@@ -507,6 +507,9 @@ mod tests {
                 clock: Some(query(src, "", "[get_clocks c]", QueryKind::Clocks, &["c"])),
                 clock_fall: true,
                 add_delay: true,
+                source_latency_included: false,
+                network_latency_included: false,
+                reference_pin: None,
                 rf: RiseFall::Rise,
                 mm: MinMax::Max,
                 ports: vec![ports(src, "[get_ports {a b}]", &["a", "b"])],
@@ -521,6 +524,9 @@ mod tests {
                 clock: Some(nm(src, "-clock ", "c")),
                 clock_fall: false,
                 add_delay: false,
+                source_latency_included: false,
+                network_latency_included: false,
+                reference_pin: None,
                 rf: RiseFall::Both,
                 mm: MinMax::Both,
                 ports: vec![query(src, "", "[all_outputs]", QueryKind::AllOutputs, &[])],
@@ -1199,6 +1205,9 @@ mod tests {
                 clock: Some(nm(src, "-clock ", "clk")),
                 clock_fall: false,
                 add_delay: false,
+                source_latency_included: false,
+                network_latency_included: false,
+                reference_pin: None,
                 rf: RiseFall::Both,
                 mm: MinMax::Both,
                 ports: vec![ports(src, "[get_ports {a b}]", &["a", "b"])],
@@ -1295,6 +1304,7 @@ mod tests {
                 Cmd::SetMaxDelay { .. } => "set_max_delay",
                 Cmd::SetUnits { .. } => "set_units",
                 Cmd::CurrentDesign { .. } => "current_design",
+                Cmd::SetIoLatency { .. } => unreachable!("the reader never makes it"),
             })
             .collect();
         assert_eq!(kinds, PARSED.iter().copied().collect());

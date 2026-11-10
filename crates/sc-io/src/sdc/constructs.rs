@@ -288,11 +288,9 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "transition_time", "object_list");
 
     Supported("set_input_delay", "";
-        "-clock", "-clock_fall", "-rise", "-fall", "-max", "-min", "-add_delay");
-    Error("set_input_delay", "delays from a reference pin are not supported"; "-reference_pin");
+        "-clock", "-clock_fall", "-rise", "-fall", "-max", "-min", "-add_delay",
+        "-reference_pin", "-network_latency_included", "-source_latency_included");
     Error("set_input_delay", "level sensitive clocking is not supported"; "-level_sensitive");
-    Error("set_input_delay", "latency inclusion flags are not supported, delays could be wrong";
-        "-network_latency_included", "-source_latency_included");
     Ignored("set_input_delay", "comments are dropped"; "-comment");
 
     Supported("set_input_delay argument", ""; "value", "objects");
@@ -305,11 +303,9 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Warned("set_min_pulse_width argument", "the check is not done (#124)"; "value", "object_list");
 
     Supported("set_output_delay", "";
-        "-clock", "-clock_fall", "-rise", "-fall", "-max", "-min", "-add_delay");
-    Error("set_output_delay", "delays from a reference pin are not supported"; "-reference_pin");
+        "-clock", "-clock_fall", "-rise", "-fall", "-max", "-min", "-add_delay",
+        "-reference_pin", "-network_latency_included", "-source_latency_included");
     Error("set_output_delay", "level sensitive clocking is not supported"; "-level_sensitive");
-    Error("set_output_delay", "latency inclusion flags are not supported, delays could be wrong";
-        "-network_latency_included", "-source_latency_included");
     Ignored("set_output_delay", "comments are dropped"; "-comment");
 
     Supported("set_output_delay argument", ""; "value", "objects");
@@ -772,6 +768,9 @@ mod tests {
                 clock: _,
                 clock_fall: _,
                 add_delay: _,
+                source_latency_included: _,
+                network_latency_included: _,
+                reference_pin: _,
                 rf: _,
                 mm: _,
                 ports: _,
@@ -791,12 +790,17 @@ mod tests {
                             "-fall",
                             "-min",
                             "-max",
+                            "-reference_pin",
+                            "-source_latency_included",
+                            "-network_latency_included",
                         ],
                     ),
                     args(c, &["value", "objects"]),
                 ]
                 .concat()
             }
+            // Not an SDC command: `timing.set_io_latency` writes it.
+            Cmd::SetIoLatency { value: _, clock: _ } => Vec::new(),
             Cmd::SetLoad {
                 value: _,
                 mm: _,
@@ -960,6 +964,9 @@ mod tests {
             clock: None,
             clock_fall: false,
             add_delay: false,
+            source_latency_included: false,
+            network_latency_included: false,
+            reference_pin: None,
             rf: RiseFall::Both,
             mm: MinMax::Both,
             ports: Vec::new(),

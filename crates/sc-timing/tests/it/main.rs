@@ -7,6 +7,7 @@ mod determinism;
 mod estimate;
 mod golden;
 mod incremental;
+mod io_latency;
 mod layer_rc;
 mod output_arcs;
 mod report_golden;

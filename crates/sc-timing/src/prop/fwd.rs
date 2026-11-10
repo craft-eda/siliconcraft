@@ -460,9 +460,8 @@ fn compute_vertex(env: &Env<'_>, vals: &Values, tags: &TagTable, v: u32) -> VOut
             };
             out.clamped += clamped;
             out.overload += over;
-            let base = first_edge(&env.res.clocks[d.clock.0 as usize], edge)
-                + cv.source_latency(d.clock, edge, d.el)
-                + cv.network(None, d.clock, Rf::Rise, edge, d.el);
+            let (source, network) = cv.io_latency_parts(d, edge, d.el);
+            let base = first_edge(&env.res.clocks[d.clock.0 as usize], edge) + source + network;
             let tag = Tag {
                 clock: d.clock,
                 edge,

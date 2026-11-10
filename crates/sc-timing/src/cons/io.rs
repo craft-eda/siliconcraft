@@ -18,7 +18,7 @@ use super::units::span;
 use super::{Cx, IoDelay, PortDrive, PortSlew, Resolved, els, rfs};
 use crate::codes::{
     DRIVE_NO_SLEW, DRIVING_CELL_UNKNOWN, DRIVING_PIN_UNCLEAR, INVARIANT, LOAD_NOT_PIN,
-    PORT_DIRECTION, PORT_NO_LOAD, PORT_NO_SLEW,
+    PORT_DIRECTION, PORT_NO_LOAD, PORT_NO_SLEW, REF_PIN_COUNT, REF_PIN_VIRTUAL,
 };
 use crate::delay::PackedLib;
 use crate::source::{ObjRef, PinKind, QueryKind};
@@ -31,11 +31,31 @@ const LISTED: usize = 5;
 #[derive(Default)]
 pub(super) struct IoState {
     /// `(is output, port, early/late, rise/fall, clock, falling clock edge)` to the delay.
-    delays: BTreeMap<(bool, VertexId, El, Rf, ClockId, bool), f64>,
+    delays: BTreeMap<(bool, VertexId, El, Rf, ClockId, bool), Delay>,
     slew: BTreeMap<(VertexId, Rf, El), f64>,
     drive: BTreeMap<(VertexId, Rf, El), (DriveArc, [f64; 2])>,
     /// The `[min, max]` load of a port, and whether each was set.
     load: BTreeMap<VertexId, ([f64; 2], [bool; 2])>,
+}
+
+/// What one I/O delay command gives a port, besides the key.
+#[derive(Clone, Copy)]
+struct Delay {
+    value: f64,
+    source_included: bool,
+    network_included: bool,
+    ref_pin: Option<VertexId>,
+}
+
+/// The options of `set_input_delay` and `set_output_delay` that decide which latency of the
+/// clock the delay is relative to.
+pub(super) struct IoLatencyOpts<'a> {
+    /// `-source_latency_included`.
+    pub(super) source_included: bool,
+    /// `-network_latency_included`.
+    pub(super) network_included: bool,
+    /// `-reference_pin`.
+    pub(super) reference_pin: Option<&'a ObjSpec>,
 }
 
 /// The cell and pins a `set_driving_cell` names.
@@ -234,6 +254,7 @@ impl Cx<'_> {
         clock: Option<&ObjSpec>,
         clock_fall: bool,
         add_delay: bool,
+        lat: &IoLatencyOpts<'_>,
         rf: RiseFall,
         mm: MinMax,
         port_specs: &[ObjSpec],
@@ -263,6 +284,51 @@ impl Cx<'_> {
         let (Some(ps), Some(clocks), Some(ports)) = (ps, clocks, ports) else {
             return;
         };
+        let mut ref_pin = None;
+        if let Some(spec) = lat.reference_pin {
+            let objs = self.object_list(
+                std::slice::from_ref(spec),
+                k.file,
+                &format!("{cmd} -reference_pin"),
+                &[&[Want::Port, Want::Pin]],
+            );
+            let Some(objs) = objs else { return };
+            let [o] = objs.as_slice() else {
+                self.diags.push(
+                    Diagnostic::new(
+                        REF_PIN_COUNT,
+                        format!("{cmd}: `-reference_pin` names {} objects", objs.len()),
+                    )
+                    .at(span(self.cons, k.file, k.at)),
+                );
+                return;
+            };
+            let Some(v) = self.vertex_of(*o, k) else {
+                return;
+            };
+            // A virtual clock has no network, so it has no arrival at a pin.
+            let virtual_clock = clocks.iter().any(|c| {
+                matches!(c, Obj::Clock(c) if self.clocks.get(c.0 as usize)
+                    .is_some_and(|c| c.sources.is_empty() && c.generated.is_none()))
+            });
+            if virtual_clock {
+                self.diags.push(
+                    Diagnostic::new(
+                        REF_PIN_VIRTUAL,
+                        format!("{cmd}: `-reference_pin` with a clock that has no source"),
+                    )
+                    .at(span(self.cons, k.file, k.at)),
+                );
+                return;
+            }
+            ref_pin = Some(v);
+        }
+        let delay = Delay {
+            value: ps,
+            source_included: lat.source_included,
+            network_included: lat.network_included,
+            ref_pin,
+        };
         let is_out = dir == IoDir::Output;
         for (_, v) in ports {
             let Some(v) = v else { continue };
@@ -278,7 +344,9 @@ impl Cx<'_> {
                     }
                     for c in &clocks {
                         let Obj::Clock(c) = *c else { continue };
-                        self.io.delays.insert((is_out, v, e, r, c, clock_fall), ps);
+                        self.io
+                            .delays
+                            .insert((is_out, v, e, r, c, clock_fall), delay);
                     }
                 }
             }
@@ -519,14 +587,17 @@ impl Cx<'_> {
         let delays = io
             .delays
             .into_iter()
-            .map(|((out, port, el, rf, clock, clock_fall), value)| IoDelay {
+            .map(|((out, port, el, rf, clock, clock_fall), d)| IoDelay {
                 dir: if out { IoDir::Output } else { IoDir::Input },
                 port,
                 clock,
                 clock_fall,
                 el,
                 rf,
-                value,
+                value: d.value,
+                source_included: d.source_included,
+                network_included: d.network_included,
+                ref_pin: d.ref_pin,
             })
             .collect();
         // A driving cell wins over an input transition on the same port, edge and analysis

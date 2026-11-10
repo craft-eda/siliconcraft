@@ -27,6 +27,10 @@ set_input_delay -clock [get_clocks clk] -clock_fall -add_delay -min -rise 1.0 $i
 set_input_delay -clock vclk -max -fall 2.0 [all_inputs]
 set_output_delay -clock [get_clocks clk] -clock_fall -add_delay -max -rise 1.5 [all_outputs]
 set_output_delay -clock vclk -min -fall 0.5 [get_ports dout]
+set_input_delay -clock [get_clocks clk] -add_delay -source_latency_included -network_latency_included 0.4 [get_ports en]
+set_input_delay -clock [get_clocks clk] -add_delay -reference_pin [get_pins reg/CK] 0.4 [get_ports sel]
+set_output_delay -clock [get_clocks clk] -add_delay -source_latency_included -network_latency_included 0.4 [get_ports dout]
+set_output_delay -clock [get_clocks clk] -add_delay -reference_pin [get_pins reg/CK] 0.4 [get_ports dout2]
 
 set_load -min 0.1 [get_ports dout]
 set_load -max -pin_load 0.2 [get_ports dout]

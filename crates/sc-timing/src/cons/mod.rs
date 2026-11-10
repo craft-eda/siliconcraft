@@ -136,6 +136,12 @@ pub struct IoDelay {
     pub rf: Rf,
     /// The delay in ps.
     pub value: f64,
+    /// The delay already includes the source latency of the clock.
+    pub source_included: bool,
+    /// The delay already includes the network latency of the clock.
+    pub network_included: bool,
+    /// The delay is relative to the arrival of the clock at this pin.
+    pub ref_pin: Option<VertexId>,
 }
 
 /// The slew at an input port, in ps.
@@ -261,6 +267,9 @@ pub struct Resolved {
     pub uncertainty: Uncertainty,
     /// The clock latencies.
     pub latency: Vec<Latency>,
+    /// The latency of a clock at ports from `Cmd::SetIoLatency`, in ps, by clock, in clock
+    /// order; at most one per clock.
+    pub io_latency: Vec<(ClockId, f64)>,
     /// The objects of `set_propagated_clock`, clocks and pins, in command order.
     pub propagated: Vec<Target>,
     /// The clock groups, in command order.
@@ -561,6 +570,7 @@ impl Resolved {
             out_load,
             uncertainty,
             latency,
+            io_latency,
             propagated,
             groups,
             ideal,
@@ -738,6 +748,9 @@ impl Cx<'_> {
                 clock,
                 clock_fall,
                 add_delay,
+                source_latency_included,
+                network_latency_included,
+                reference_pin,
                 rf,
                 mm,
                 ports,
@@ -748,10 +761,16 @@ impl Cx<'_> {
                 clock.as_ref(),
                 *clock_fall,
                 *add_delay,
+                &io::IoLatencyOpts {
+                    source_included: *source_latency_included,
+                    network_included: *network_latency_included,
+                    reference_pin: reference_pin.as_ref(),
+                },
                 *rf,
                 *mm,
                 ports,
             ),
+            Cmd::SetIoLatency { value, clock } => self.io_latency(k, r, *value, clock),
             Cmd::SetLoad {
                 value,
                 mm,
@@ -1213,6 +1232,27 @@ impl Cx<'_> {
                 }
             }
         }
+    }
+
+    /// `Cmd::SetIoLatency`: the latency of the clock at ports; a later one for the same clock
+    /// replaces the earlier one.
+    fn io_latency(&mut self, k: &Constraint, r: &mut Resolved, value: f64, clock: &ObjSpec) {
+        let ps = self.ps(value, k.file, k.at);
+        let clocks = self.object_list(
+            std::slice::from_ref(clock),
+            k.file,
+            "the I/O latency clock",
+            &[&[Want::Clock]],
+        );
+        let (Some(ps), Some(clocks)) = (ps, clocks) else {
+            return;
+        };
+        for c in clocks {
+            let Obj::Clock(c) = c else { continue };
+            r.io_latency.retain(|&(x, _)| x != c);
+            r.io_latency.push((c, ps));
+        }
+        r.io_latency.sort_by_key(|&(c, _)| c);
     }
 
     #[allow(clippy::too_many_arguments, reason = "the fields of one command")]

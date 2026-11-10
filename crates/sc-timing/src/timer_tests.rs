@@ -2209,20 +2209,201 @@ fn an_input_delay_without_a_driving_table_is_reported() {
     );
 }
 
-/// The reader refuses the flags that say a delay includes clock latency, so the timer never sees
-/// a delay that already holds it.
+/// The arrival of the input port `din` and the required time of the output port `dout` of
+/// `reg_to_reg`, late, for a clock `clk` of period 1000 with 10 ps of source latency and 20 ps of
+/// network latency, an input delay of 100 ps and an output delay of 50 ps, both written with
+/// `opts`. `extra` follows the clock commands.
+fn port_times(opts: &str, extra: &str) -> (f64, f64) {
+    let snap = reg_to_reg("DFF");
+    let sdc = format!(
+        "{HEAD}set_clock_latency -source 10 [get_clocks clk]\n\
+         set_clock_latency 20 [get_clocks clk]\n{extra}\
+         set_input_delay 100 -clock clk {opts} [get_ports din]\n\
+         set_input_transition 20 [get_ports din]\n\
+         set_output_delay 50 -clock clk {opts} [get_ports dout]\n\
+         set_load 4 [get_ports dout]\n"
+    );
+    let (mut t, _) = timer(&snap, &sdc);
+    let din = at(&mut t, "din");
+    let dout = at(&mut t, "dout");
+    let arr = t.arrival(din, SC).unwrap();
+    let req = t.required(dout, SC).unwrap();
+    assert_eq!((arr.len(), req.len()), (1, 1), "{arr:?} {req:?}");
+    (
+        arr[0].1[El::Late.idx()][Rf::Rise.idx()],
+        req[0].1[El::Late.idx()][Rf::Rise.idx()],
+    )
+}
+
+/// An ideal clock adds its source latency and its network latency to an I/O delay, unless the
+/// delay includes it (`-source_latency_included`, `-network_latency_included`). The reference
+/// timer gives the same times (`tests/it/io_latency.rs`).
 #[test]
-fn input_delay_latency_flags_are_refused_by_the_reader() {
-    for flag in ["-network_latency_included", "-source_latency_included"] {
-        let text = format!("set_input_delay {flag} 1 -clock clk [get_ports din]\n");
-        let e = sc_io::sdc::read(text.as_bytes(), "t.sdc").unwrap_err();
-        assert!(
-            e.iter().any(|d| d
-                .message
-                .contains("latency inclusion flags are not supported")),
-            "{flag}: {e:?}"
+fn ideal_clock_latency_in_io_delays_follows_the_inclusion_flags() {
+    let cases = [
+        ("", 130.0, 1000.0 + 30.0 - 50.0),
+        ("-source_latency_included", 120.0, 1000.0 + 20.0 - 50.0),
+        ("-network_latency_included", 110.0, 1000.0 + 10.0 - 50.0),
+        (
+            "-source_latency_included -network_latency_included",
+            100.0,
+            1000.0 - 50.0,
+        ),
+    ];
+    for (opts, arrival, required) in cases {
+        let (a, r) = port_times(opts, "");
+        close(a, arrival);
+        close(r, required);
+    }
+}
+
+/// A propagated clock adds its source latency only at ports: its network latency of the
+/// constraints is ignored there. A virtual clock is never propagated and keeps its latency.
+#[test]
+fn propagated_and_virtual_clocks_at_ports() {
+    let (a, r) = port_times("", "set_propagated_clock [get_clocks clk]\n");
+    close(a, 110.0);
+    close(r, 1000.0 + 10.0 - 50.0);
+    let (a, r) = port_times(
+        "-network_latency_included",
+        "set_propagated_clock [get_clocks clk]\n",
+    );
+    close(a, 110.0);
+    close(r, 1000.0 + 10.0 - 50.0);
+    let (a, r) = port_times(
+        "-source_latency_included",
+        "set_propagated_clock [get_clocks clk]\n",
+    );
+    close(a, 100.0);
+    close(r, 1000.0 - 50.0);
+    // The delays refer to the virtual clock `v`, which is propagated by the same command.
+    let snap = reg_to_reg("DFF");
+    let sdc = format!(
+        "{HEAD}create_clock -name v -period 1000 -waveform {{0 500}}\n\
+         set_clock_latency -source 10 [get_clocks v]\n\
+         set_clock_latency 20 [get_clocks v]\n\
+         set_propagated_clock [get_clocks v]\n\
+         set_input_delay 100 -clock v [get_ports din]\n\
+         set_output_delay 50 -clock v [get_ports dout]\n"
+    );
+    let (mut t, _) = timer(&snap, &sdc);
+    let din = at(&mut t, "din");
+    let dout = at(&mut t, "dout");
+    close(t.arrival(din, SC).unwrap()[0].1[El::Late.idx()][0], 130.0);
+    close(
+        t.required(dout, SC).unwrap()[0].1[El::Late.idx()][0],
+        1000.0 + 30.0 - 50.0,
+    );
+}
+
+/// The latency of `Cmd::SetIoLatency` replaces the network latency of a clock at ports, also
+/// of a propagated clock; it does not move the clock pins.
+#[test]
+fn io_latency_replaces_the_network_latency_at_ports() {
+    use sc_db::constraints::{Cmd, Constraint, ObjSpec, SrcSpan};
+    let snap = reg_to_reg("DFF");
+    for propagated in [false, true] {
+        let prop = if propagated {
+            "set_propagated_clock [get_clocks clk]\n"
+        } else {
+            ""
+        };
+        let sdc = format!(
+            "{HEAD}set_clock_latency -source 10 [get_clocks clk]\n\
+             set_clock_latency 20 [get_clocks clk]\n{prop}\
+             set_input_delay 100 -clock clk [get_ports din]\n\
+             set_output_delay 50 -clock clk [get_ports dout]\n"
+        );
+        let mut c = parse(&sdc);
+        c.cmds.push(Constraint {
+            file: 0,
+            at: SrcSpan { start: 0, end: 0 },
+            cmd: Cmd::SetIoLatency {
+                value: 40.0,
+                clock: ObjSpec::Name {
+                    text: "clk".to_owned(),
+                    at: SrcSpan { start: 0, end: 0 },
+                },
+            },
+        });
+        let src = NetlistSource::new(&snap).unwrap();
+        let (mut t, _) = Timer::with_source(
+            Box::new(src),
+            &sc_db::DesignPlacement::new(&snap),
+            &mut crate::para::Estimator::new(),
+            snap.design.libs.as_deref().unwrap(),
+            &c,
+            &knobs(),
+            &WireKnobs::default(),
+            None,
+            &Job::new(None),
+        )
+        .unwrap();
+        let din = at(&mut t, "din");
+        let dout = at(&mut t, "dout");
+        close(
+            t.arrival(din, SC).unwrap()[0].1[El::Late.idx()][0],
+            10.0 + 40.0 + 100.0,
+        );
+        close(
+            t.required(dout, SC).unwrap()[0].1[El::Late.idx()][0],
+            1000.0 + 10.0 + 40.0 - 50.0,
         );
     }
+}
+
+/// With `-reference_pin` the delay counts from the clock arrival at the pin: the source latency
+/// plus the propagated delay to the pin, or, where the clock is ideal, the source latency (and
+/// for an output delay the latency of the constraints at the pin).
+#[test]
+fn reference_pin_counts_from_the_clock_arrival_at_the_pin() {
+    let snap = reg_to_reg("DFF");
+    let sdc = |prop: &str| {
+        format!(
+            "{HEAD}set_clock_latency -source 10 [get_clocks clk]\n\
+             set_clock_latency 20 [get_pins u_ff1/CK]\n{prop}\
+             set_input_delay 100 -clock clk -reference_pin [get_pins u_ff1/CK] [get_ports din]\n\
+             set_output_delay 50 -clock clk -reference_pin [get_pins u_ff1/CK] [get_ports dout]\n"
+        )
+    };
+    let (mut t, _) = timer(&snap, &sdc(""));
+    let din = at(&mut t, "din");
+    let dout = at(&mut t, "dout");
+    close(t.arrival(din, SC).unwrap()[0].1[El::Late.idx()][0], 110.0);
+    close(
+        t.required(dout, SC).unwrap()[0].1[El::Late.idx()][0],
+        1000.0 + 30.0 - 50.0,
+    );
+    // Propagated: the clock pin has the arrival of the pre-pass, source latency included.
+    let (mut t, _) = timer(&snap, &sdc("set_propagated_clock [get_clocks clk]\n"));
+    let ck = at(&mut t, "u_ff1/CK");
+    let at_pin = t.arrival(ck, SC).unwrap()[0].1[El::Late.idx()][0];
+    close(at_pin, 10.0);
+    let din = at(&mut t, "din");
+    close(
+        t.arrival(din, SC).unwrap()[0].1[El::Late.idx()][0],
+        at_pin + 100.0,
+    );
+}
+
+/// A reference pin needs a clock with a source, and one object.
+#[test]
+fn reference_pin_errors() {
+    let snap = reg_to_reg("DFF");
+    let sdc = format!(
+        "{HEAD}create_clock -name v -period 1000\n\
+         set_input_delay 100 -clock v -reference_pin [get_pins u_ff1/CK] [get_ports din]\n"
+    );
+    let e = timer_with(&snap, &sdc, &knobs()).err().unwrap();
+    assert_eq!(e.code().as_str(), "TIM0224");
+    let sdc = format!(
+        "{HEAD}set_input_delay 100 -clock clk -reference_pin [get_pins u_ff*/CK] [get_ports din]\n"
+    );
+    let e = timer_with(&snap, &sdc, &knobs()).err().unwrap();
+    assert!(
+        e.message.contains("names 2 objects") || e.message.contains("TIM0225"),
+        "{e:?}"
+    );
 }
 
 /// A clock gate that is the only clocked cell: its clock pin and its gated clock output report

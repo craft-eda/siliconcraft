@@ -284,10 +284,7 @@ fn output_required(
         }
         let cap_edge = if d.clock_fall { Rf::Fall } else { Rf::Rise };
         let rel = relation_of(env, launch, d.clock, cap_edge);
-        let lat = |el| {
-            env.clocks().source_latency(d.clock, cap_edge, el)
-                + env.clocks().network(None, d.clock, Rf::Rise, cap_edge, el)
-        };
+        let lat = |el| env.clocks().io_latency(d, cap_edge, el);
         let kind = match d.el {
             El::Late => SetupHold::Setup,
             El::Early => SetupHold::Hold,

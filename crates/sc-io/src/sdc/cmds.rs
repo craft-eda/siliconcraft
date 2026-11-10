@@ -19,6 +19,7 @@ use super::eval::{Command, Value, split_list};
 use super::scope::{Scope, flat_name};
 use crate::codes::{
     SDC0002, SDC0003, SDC0005, SDC0006, SDC0010, SDC0011, SDC0014, SDC0016, SDC0017, SDC0020,
+    SDC0021,
 };
 use crate::coverage::{Support, Tally};
 use crate::num::Num;
@@ -189,6 +190,20 @@ impl Cx<'_> {
         let many = matches!(o.as_slice(), [ObjSpec::Query(q)] if q.patterns.len() > 1);
         if o.len() != 1 || many {
             return self.fail(SDC0005, format!("{what} needs exactly one clock"), v.span());
+        }
+        Ok(o.remove(0))
+    }
+
+    /// Exactly one pin or port name or query that names one object.
+    fn one_object(&mut self, v: &Value, what: &str) -> Res<ObjSpec> {
+        let mut o = self.objects(v)?;
+        let many = matches!(o.as_slice(), [ObjSpec::Query(q)] if q.patterns.len() > 1);
+        if o.len() != 1 || many {
+            return self.fail(
+                SDC0005,
+                format!("{what} needs exactly one object"),
+                v.span(),
+            );
         }
         Ok(o.remove(0))
     }
@@ -711,6 +726,8 @@ fn io_delay(cx: &mut Cx<'_>, c: &Command, dir: IoDir) -> Res<Cmd> {
             "-max",
             "-rise",
             "-fall",
+            "-source_latency_included",
+            "-network_latency_included",
         ],
         &[],
     )?;
@@ -718,6 +735,18 @@ fn io_delay(cx: &mut Cx<'_>, c: &Command, dir: IoDir) -> Res<Cmd> {
     let value = {
         let v = a.need(cx, 0, "a delay value")?;
         cx.number(v, "the delay")?
+    };
+    let reference_pin = match a.val("-reference_pin") {
+        Some(v) => {
+            for flag in ["-source_latency_included", "-network_latency_included"] {
+                if a.has(flag) {
+                    let m = format!("`-reference_pin` and `{flag}` cannot be used together");
+                    return cx.fail(SDC0021, m, a.span(flag));
+                }
+            }
+            Some(cx.one_object(v, "`-reference_pin`")?)
+        }
+        None => None,
     };
     let ports = {
         let v = a.need(cx, 1, "the ports")?;
@@ -736,6 +765,9 @@ fn io_delay(cx: &mut Cx<'_>, c: &Command, dir: IoDir) -> Res<Cmd> {
         clock,
         clock_fall: a.has("-clock_fall"),
         add_delay: a.has("-add_delay"),
+        source_latency_included: a.has("-source_latency_included"),
+        network_latency_included: a.has("-network_latency_included"),
+        reference_pin,
         rf: a.rf(),
         mm: a.mm(),
         ports,

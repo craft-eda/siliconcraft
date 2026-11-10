@@ -860,11 +860,9 @@ impl Timer {
         for i in range.clone() {
             let d = &self.res.io_delays[i];
             if d.el == el && d.rf == rf && d.clock == tag.clock && io_edge(d) == tag.edge {
-                let base = first_edge(&self.res.clocks[d.clock.0 as usize], tag.edge)
-                    + self.clocks().source_latency(d.clock, tag.edge, d.el)
-                    + self
-                        .clocks()
-                        .network(None, d.clock, Rf::Rise, tag.edge, d.el);
+                let (source, network) = self.clocks().io_latency_parts(d, tag.edge, d.el);
+                let base =
+                    first_edge(&self.res.clocks[d.clock.0 as usize], tag.edge) + source + network;
                 if same(base + d.value + drive, x) {
                     return Some((i, drive));
                 }
@@ -1074,10 +1072,7 @@ impl Timer {
                 match walk.start {
                     Start::Port { index, drive } => {
                         let d = &self.res.io_delays[index];
-                        let latency = self.clocks().source_latency(d.clock, tag.edge, d.el)
-                            + self
-                                .clocks()
-                                .network(None, d.clock, Rf::Rise, tag.edge, d.el);
+                        let latency = self.clocks().io_latency(d, tag.edge, d.el);
                         if keep {
                             points.push(self.pin_point(hop.v, el, hop.rf, drive, x));
                         }

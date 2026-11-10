@@ -347,6 +347,8 @@ pub const SDC0018: Code = Code::error("SDC0018");
 pub const SDC0019: Code = Code::warning("SDC0019");
 /// A `set_case_analysis` value that is not 0 or 1.
 pub const SDC0020: Code = Code::error("SDC0020");
+/// `-reference_pin` of an I/O delay together with a latency inclusion flag (error).
+pub const SDC0021: Code = Code::error("SDC0021");
 
 /// Verilog syntax error.
 pub const VLG0001: Code = Code::error("VLG0001");
@@ -1614,6 +1616,17 @@ pub const CODES: &[CodeInfo] = &[
                       1. Severity: error.",
     },
     CodeInfo {
+        code: SDC0021,
+        summary: "reference pin with a latency inclusion flag",
+        explanation: "`set_input_delay` or `set_output_delay` has `-reference_pin` and also \
+                      `-source_latency_included` or `-network_latency_included`. The delay \
+                      then counts from the clock arrival at the pin, which already says \
+                      what latency is in it, so the flag has no meaning; another tool \
+                      ignores the flag with a warning and the result would differ from the \
+                      file's intent. The message names the flag. Use one or the other. \
+                      Severity: error.",
+    },
+    CodeInfo {
         code: VLG0001,
         summary: "Verilog syntax error",
         explanation: "The Verilog text breaks the syntax: an unclosed comment, string or \
@@ -1946,6 +1959,6 @@ mod tests {
             assert!(!c.summary.is_empty() && !c.explanation.is_empty());
             assert!(c.explanation.contains("Severity: "), "{s}");
         }
-        assert_eq!(CODES.len(), 214);
+        assert_eq!(CODES.len(), 215);
     }
 }

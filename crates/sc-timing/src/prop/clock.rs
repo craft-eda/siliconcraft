@@ -35,6 +35,7 @@
 use std::collections::BTreeMap;
 
 use sc_api::diag::Diagnostic;
+use sc_db::constraints::IoDir;
 use sc_db::library::ArcKind as LibArcKind;
 use sc_kernel::{GRAIN, Job, for_chunks_mut, try_map};
 
@@ -42,7 +43,7 @@ use super::fwd::{VFallbacks, eval_cell, net_eval, port_start};
 use super::{Arr, Env, NAN_ARR, VOut, merge_into, out_edges};
 use crate::checks::{first_edge, has_own_source_latency, network_latency, source_latency};
 use crate::cons::clocks::{BitSet, ClockNet};
-use crate::cons::{Resolved, Target};
+use crate::cons::{IoDelay, Resolved, Target};
 use crate::graph::{ArcKind, Graph, NONE};
 use crate::source::PinKind;
 use crate::types::{ClockId, El, Rf, VertexId};
@@ -301,9 +302,10 @@ impl ClockView<'_> {
     }
 
     /// The network latency of `clock` with polarity `pol` at `pin` for the edge `pin_edge` at
-    /// the pin: the propagated delay where the entry is propagated; 0 for a propagated clock
-    /// with no pin (a port of an I/O delay), whose network latency of the constraints is
-    /// ignored; otherwise that of the constraints (`checks::network_latency`).
+    /// the pin: the propagated delay where the entry is propagated; at no pin (a port of an
+    /// I/O delay) the latency of `Cmd::SetIoLatency` when the clock has one, else 0 for a
+    /// propagated clock, whose network latency of the constraints is ignored; otherwise that
+    /// of the constraints (`checks::network_latency`).
     #[must_use]
     pub fn network(
         &self,
@@ -319,10 +321,63 @@ impl ClockView<'_> {
         {
             return self.ct.lat[i][el.idx()][pin_edge.idx()];
         }
-        if pin.is_none() && self.ct.prop_clock.get(clock.0 as usize) == Some(&true) {
-            return 0.0;
+        if pin.is_none() {
+            if let Some(&(_, v)) = self.res.io_latency.iter().find(|&&(c, _)| c == clock) {
+                return v;
+            }
+            if self.ct.prop_clock.get(clock.0 as usize) == Some(&true) {
+                return 0.0;
+            }
         }
         network_latency(self.res, pin, clock, pin_edge, el)
+    }
+
+    /// The part of the clock arrival that an I/O delay adds to the clock edge time, for the
+    /// clock edge `edge` and analysis kind `el`.
+    ///
+    /// Without a reference pin it is the source latency unless the delay includes it, plus the
+    /// network latency at ports ([`ClockView::network`] with no pin) unless the delay includes
+    /// that. With a reference pin it is the arrival of the clock at the pin: the source latency
+    /// plus the propagated delay to the pin; where the clock is not propagated at the pin, the
+    /// source latency, plus for an output delay the latency the constraints give the pin or the
+    /// clock (an input delay from an ideal reference pin has the source latency only, as the
+    /// reference timer gives it).
+    #[must_use]
+    pub fn io_latency(&self, d: &IoDelay, edge: Rf, el: El) -> f64 {
+        let (src, net) = self.io_latency_parts(d, edge, el);
+        src + net
+    }
+
+    /// [`ClockView::io_latency`] as its two terms, the source latency and the rest, so a caller
+    /// that adds them to the clock edge time can keep the order of the sum (the forward pass
+    /// and the path walk compare sums bit for bit).
+    #[must_use]
+    pub fn io_latency_parts(&self, d: &IoDelay, edge: Rf, el: El) -> (f64, f64) {
+        let Some(pin) = d.ref_pin else {
+            let src = if d.source_included {
+                0.0
+            } else {
+                self.source_latency(d.clock, edge, el)
+            };
+            let net = if d.network_included {
+                0.0
+            } else {
+                self.network(None, d.clock, Rf::Rise, edge, el)
+            };
+            return (src, net);
+        };
+        let src = self.source_latency(d.clock, edge, el);
+        for pol in Rf::ALL {
+            if self.propagated(pin, d.clock, pol) {
+                let pin_edge = if pol == Rf::Rise { edge } else { edge.flip() };
+                return (src, self.network(Some(pin), d.clock, pol, pin_edge, el));
+            }
+        }
+        if d.dir == IoDir::Input {
+            (src, 0.0)
+        } else {
+            (src, network_latency(self.res, Some(pin), d.clock, edge, el))
+        }
     }
 
     /// The arrival of `clock` with polarity `pol` at clock network pin `pin`, for the edge
@@ -938,6 +993,27 @@ pub fn mode_notes(
                     ),
                 ));
             }
+        }
+    }
+    // A reference pin of an I/O delay that its clock does not reach, once for each pair.
+    let mut seen = std::collections::BTreeSet::new();
+    for d in &res.io_delays {
+        let Some(pin) = d.ref_pin else { continue };
+        let reached = Rf::ALL
+            .iter()
+            .any(|&pol| clk.reach.binary_search(&(pin, d.clock, pol)).is_ok());
+        if !reached && seen.insert((pin, d.clock)) {
+            out.push(Diagnostic::new(
+                crate::codes::REF_PIN_OFF_CLOCK,
+                format!(
+                    "the reference pin `{}` of an I/O delay is not on the network of clock \
+                     `{}`, so the clock has no arrival there; the delay is relative to the \
+                     ideal arrival (the source latency, and for an output delay also the \
+                     latency of the constraints at the pin)",
+                    names.pin(g.vertex_src[pin.0 as usize]),
+                    res.clocks[d.clock.0 as usize].name
+                ),
+            ));
         }
     }
     out

@@ -276,6 +276,9 @@ impl Timer {
         // keeps the order of the delays of one port), and the ranges of each port again.
         for d in &mut res.io_delays {
             d.port = vid(new_of, d.port);
+            if let Some(p) = &mut d.ref_pin {
+                *p = vid(new_of, *p);
+            }
         }
         res.io_delays
             .sort_by_key(|d| (d.dir == sc_db::constraints::IoDir::Output, d.port));
