@@ -97,6 +97,13 @@ pub(crate) struct Side {
     /// Wall time of the synthesis, seconds (see the caveats).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wall_s: Option<f64>,
+    /// CPU seconds of the `map_delay` step of our flow (absent: the step did not run, or the
+    /// reference side).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub map_delay_cpu_s: Option<f64>,
+    /// `ru_maxrss` of the `map_delay` step, MiB.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub map_delay_rss_mib: Option<u64>,
     /// The warnings `OpenSTA` printed on the netlist.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub opensta_warnings: Vec<String>,
@@ -228,6 +235,44 @@ pub(crate) fn synthesis_wall_s(row: &OursRow) -> f64 {
         .filter(|s| STEPS.contains(&s.step.as_str()))
         .map(|s| s.wall_s)
         .sum()
+}
+
+/// CPU seconds and peak resident set (MiB) of the `map_delay` step of a row of the corpus flow;
+/// `None` when the row has no such step.
+pub(crate) fn map_delay_cost(row: &OursRow) -> (Option<f64>, Option<u64>) {
+    row.steps
+        .iter()
+        .find(|s| s.step == "map_delay")
+        .map_or((None, None), |s| (Some(s.cpu_s), Some(s.max_rss_mib)))
+}
+
+/// The options of the corpus flow for our side of design `id`.
+fn ours_options(
+    o: &Options,
+    id: &str,
+    period_ps: Option<u64>,
+    equiv: Option<synth::EquivRun>,
+) -> Result<synth::Options> {
+    Ok(synth::Options {
+        variants: vec![id.to_owned()],
+        max_cells: crate::pulp::manifest::parse_cells("5M")?,
+        max_size: "5M".to_owned(),
+        cpu_limit_s: o.cpu_limit_s,
+        mem_cap_mib: None,
+        jobs: 1,
+        dry: true,
+        record: false,
+        summary: None,
+        to: None,
+        profile: None,
+        equiv,
+        kit: Kit::Sky130,
+        stage_c: StageC::Full,
+        threads: o.threads,
+        extra_sets: o.sets.clone(),
+        period_ps,
+        signoff: true,
+    })
 }
 
 /// The constraint text both timers read: the corpus constraint file of the variant with the
@@ -377,6 +422,9 @@ pub(crate) struct Options {
     /// The factors of the design period to sweep (`--sweep`), one of them 1; none for the plain
     /// comparison at the design period.
     pub sweep: Option<Vec<f64>>,
+    /// `--set NAME=VALUE` of our corpus flow, as of `bench corpus synth`. A run with any is not
+    /// recorded.
+    pub sets: Vec<String>,
 }
 
 /// The tools and data every design shares.
@@ -402,6 +450,12 @@ fn period_ns(ps: u64) -> f64 {
     ps as f64 / 1000.0
 }
 
+/// The `map_delay` peak resident set of a side as a number for the tables.
+#[allow(clippy::cast_precision_loss, reason = "MiB are far below 2^52")]
+pub(crate) fn rss(s: &Side) -> Option<f64> {
+    s.map_delay_rss_mib.map(|m| m as f64)
+}
+
 /// Ratios of a design in one line.
 fn fmt_ratio(r: Option<f64>) -> String {
     r.map_or("-".to_owned(), |x| format!("{x:.3}"))
@@ -414,7 +468,7 @@ pub(crate) fn table(rows: &[Row]) -> String {
     let _ = writeln!(
         s,
         "design                  period  area ours   area ref   ratio | path ours  path ref   ratio | \
-         cells ours  cells ref   ratio | wall ours  wall ref   ratio | equiv"
+         cells ours  cells ref   ratio | wall ours  wall ref   ratio | md cpu s  md rss MiB | equiv"
     );
     let num = |x: Option<f64>, w: usize, d: usize| {
         x.map_or_else(|| format!("{:>w$}", "-"), |v| format!("{v:>w$.d$}"))
@@ -428,7 +482,7 @@ pub(crate) fn table(rows: &[Row]) -> String {
         };
         let _ = writeln!(
             s,
-            "{:<22} {:>6.1}  {} {} {:>7} | {} {} {:>7} | {} {} {:>7} | {} {} {:>7} | {}",
+            "{:<22} {:>6.1}  {} {} {:>7} | {} {} {:>7} | {} {} {:>7} | {} {} {:>7} | {} {} | {}",
             r.design_id.trim_start_matches("pulp/"),
             period_ns(r.period_ps),
             num(r.ours.area_um2, 10, 0),
@@ -443,6 +497,8 @@ pub(crate) fn table(rows: &[Row]) -> String {
             num(r.ours.wall_s, 9, 1),
             num(r.reference.wall_s, 9, 1),
             fmt_ratio(r.ratios.wall),
+            num(r.ours.map_delay_cpu_s, 8, 1),
+            num(rss(&r.ours), 11, 0),
             equiv,
         );
     }
@@ -568,34 +624,16 @@ fn measure_netlist(j: &Judge, side: &mut Side, netlist: &Path, dir: &Path) {
 
 /// Our side: the corpus flow, then the area and the timing of the netlist it kept.
 fn ours_side(env: &Env, v: &Variant, period_ps: Option<u64>) -> Result<(Side, OursRow, PathBuf)> {
-    let o = &synth::Options {
-        variants: vec![v.id.clone()],
-        max_cells: crate::pulp::manifest::parse_cells("5M")?,
-        max_size: "5M".to_owned(),
-        cpu_limit_s: env.o.cpu_limit_s,
-        mem_cap_mib: None,
-        jobs: 1,
-        dry: true,
-        record: false,
-        summary: None,
-        to: None,
-        profile: None,
-        equiv: if env.o.equiv {
-            Some(synth::EquivRun {
-                time_s: env.o.equiv_time,
-                engine: "induct".to_owned(),
-                table: synth::equiv_table(&read(&env.root.join(synth::EQUIV_TABLE))?)?,
-            })
-        } else {
-            None
-        },
-        kit: Kit::Sky130,
-        stage_c: StageC::Full,
-        threads: env.o.threads,
-        extra_sets: Vec::new(),
-        period_ps,
-        signoff: true,
+    let equiv = if env.o.equiv {
+        Some(synth::EquivRun {
+            time_s: env.o.equiv_time,
+            engine: "induct".to_owned(),
+            table: synth::equiv_table(&read(&env.root.join(synth::EQUIV_TABLE))?)?,
+        })
+    } else {
+        None
     };
+    let o = &ours_options(env.o, &v.id, period_ps, equiv)?;
     let logs = synth::run(env.root, o)?;
     let rows = read(&logs.join("rows.jsonl"))?;
     let line = rows
@@ -604,8 +642,11 @@ fn ours_side(env: &Env, v: &Variant, period_ps: Option<u64>) -> Result<(Side, Ou
         .context("the corpus flow wrote no row")?;
     let row: OursRow = serde_json::from_str(line).context("the row of the corpus flow")?;
     let netlist = logs.join(&v.id).join(synth::SIGNOFF_DIR).join("netlist.v");
+    let (map_delay_cpu_s, map_delay_rss_mib) = map_delay_cost(&row);
     let mut side = Side {
         wall_s: Some(synthesis_wall_s(&row)),
+        map_delay_cpu_s,
+        map_delay_rss_mib,
         ..Side::default()
     };
     if !netlist.is_file() {
@@ -898,6 +939,9 @@ fn empty_row(id: &str) -> OursRow {
     reason = "the stamp of the record names when it ran; no result reads it"
 )]
 pub(crate) fn run(root: &Path, o: &Options) -> Result<()> {
+    if o.record && !o.sets.is_empty() {
+        bail!("--record does not take --set: a recorded run uses the default knobs");
+    }
     if o.record {
         crate::benchmarks::require_recordable(root)?;
     }
@@ -980,6 +1024,63 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_map_delay_columns_come_from_a_recorded_row() {
+        let line = include_str!("synth_compare/map_delay-row.jsonl");
+        let r: OursRow = serde_json::from_str(line.lines().next().unwrap()).unwrap();
+        assert_eq!(map_delay_cost(&r), (Some(45.6), Some(1234)));
+        // A flow without the step has no numbers, not zeros.
+        let mut none = r.clone();
+        none.steps.retain(|s| s.step != "map_delay");
+        assert_eq!(map_delay_cost(&none), (None, None));
+        // They reach the tables and the record.
+        let ours = Side {
+            map_delay_cpu_s: Some(45.6),
+            map_delay_rss_mib: Some(1234),
+            ..side(90.0, 8.0, 100, 10.0)
+        };
+        let mut row = row();
+        row.ours = ours.clone();
+        let t = table(&[row.clone()]);
+        assert!(t.contains("md cpu s"), "{t}");
+        assert!(t.contains("45.6") && t.contains("1234"), "{t}");
+        let json = serde_json::to_string(&row).unwrap();
+        assert!(json.contains("\"map_delay_cpu_s\":45.6"), "{json}");
+        assert!(json.contains("\"map_delay_rss_mib\":1234"), "{json}");
+        let p = sweep::Point {
+            factor: 1.0,
+            period_ps: 13000,
+            ours,
+            reference: side(100.0, 10.0, 200, 5.0),
+        };
+        let st = sweep::table("x", &sweep::summarise(vec![1.0], vec![p], 13000));
+        assert!(
+            st.contains("md rss MiB") && st.contains("45.6") && st.contains("1234"),
+            "{st}"
+        );
+    }
+
+    #[test]
+    fn the_set_options_reach_the_corpus_flow_and_a_record_refuses_them() {
+        let o = Options {
+            designs: Vec::new(),
+            threads: 2,
+            equiv: false,
+            equiv_time: None,
+            cpu_limit_s: 10,
+            record: false,
+            sweep: None,
+            sets: vec!["synth.dont_use=[\"b\"]".into(), "map.x=1".into()],
+        };
+        let f = ours_options(&o, "ibex.minimal", Some(9000), None).unwrap();
+        assert_eq!(f.extra_sets, o.sets);
+        assert_eq!(f.variants, ["ibex.minimal"]);
+        assert_eq!(f.period_ps, Some(9000));
+        let rec = Options { record: true, ..o };
+        let e = format!("{:#}", run(Path::new("/nonexistent"), &rec).unwrap_err());
+        assert!(e.contains("--record does not take --set"), "{e}");
+    }
 
     fn side(area: f64, path: f64, cells: u64, wall: f64) -> Side {
         Side {

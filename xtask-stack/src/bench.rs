@@ -410,6 +410,10 @@ pub enum Suite {
         /// meets it) and the ratio of the shortest achieved periods. No default list.
         #[arg(long, value_name = "FACTORS")]
         sweep: Option<String>,
+        /// A knob of our flow, `NAME=VALUE`; repeatable, a later one wins over the flow's own.
+        /// A run with any is not recorded (`--record` refuses it).
+        #[arg(long = "set", value_name = "NAME=VALUE")]
+        set: Vec<String>,
     },
     /// Our rule checker (`sc-drc`) against `OpenROAD`'s checker on the same routed DEF, both
     /// reading the same LEF files: matched, ours-only and theirs-only violations per rule
@@ -1161,6 +1165,7 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
             cpu_limit,
             record,
             sweep,
+            set,
         } => {
             return crate::synth_compare::run(
                 root,
@@ -1176,6 +1181,7 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
                         .as_deref()
                         .map(crate::synth_compare::sweep::parse_factors)
                         .transpose()?,
+                    sets: set.clone(),
                 },
             );
         }

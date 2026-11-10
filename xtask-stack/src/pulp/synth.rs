@@ -1529,6 +1529,36 @@ fn thread_set(threads: u32) -> [String; 2] {
     ["--set".to_owned(), format!("run.threads={threads}")]
 }
 
+/// The `--set` arguments with one pair per knob: a knob given twice keeps its last value, in the
+/// place of its last pair, so `sets.txt` shows the effective settings and a driver that reads
+/// the file and appends to it cannot be overridden by an earlier value (issue 1209).
+pub(crate) fn last_wins(sets: Vec<String>) -> Vec<String> {
+    let name = |v: &str| {
+        v.split_once('=')
+            .map_or(v.to_owned(), |(n, _)| n.to_owned())
+    };
+    let mut out: Vec<String> = Vec::with_capacity(sets.len());
+    let mut it = sets.into_iter();
+    while let Some(flag) = it.next() {
+        let Some(value) = it.next() else {
+            out.push(flag);
+            break;
+        };
+        let n = name(&value);
+        let mut i = 0;
+        while i + 1 < out.len() {
+            if out[i] == "--set" && name(&out[i + 1]) == n {
+                out.drain(i..i + 2);
+            } else {
+                i += 2;
+            }
+        }
+        out.push(flag);
+        out.push(value);
+    }
+    out
+}
+
 /// The folder of the variant with its flow file, and the `--set` arguments.
 ///
 /// `sdc_period_ps` is the clock period the copy of the constraint file takes, when it differs
@@ -1544,6 +1574,7 @@ fn prepare(
     for x in &env.o.extra_sets {
         sets.extend(["--set".to_owned(), x.clone()]);
     }
+    let sets = last_wins(sets);
     let dir = v.package_dir(env.pkg)?;
     let mut list = filelist::parse(&read(&dir.join("filelist.f"))?, &dir)?;
     // A source the corpus reads from a copy (`bench/corpus/pulp-replace.toml`) is under the root
@@ -2872,6 +2903,29 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
         };
         let text = format!("{:#}", run(tmp.path(), &o).unwrap_err());
         assert!(text.contains("--set run.threads is refused"), "{text}");
+    }
+
+    #[test]
+    fn a_later_set_of_a_knob_wins_over_the_flow_own() {
+        let own = set_args(&broken_variant("x.y"), &["a".to_owned()], None, None).unwrap();
+        assert!(
+            own.contains(&"synth.dont_use=[\"a\"]".to_owned()),
+            "{own:?}"
+        );
+        let mut sets = own;
+        sets.extend(thread_set(4));
+        sets.extend(["--set".to_owned(), "synth.dont_use=[\"b\"]".to_owned()]);
+        sets.extend(["--set".to_owned(), "synth.map.timer_rounds=1".to_owned()]);
+        let got = last_wins(sets);
+        let dont: Vec<&String> = got
+            .iter()
+            .filter(|s| s.starts_with("synth.dont_use="))
+            .collect();
+        assert_eq!(dont, ["synth.dont_use=[\"b\"]"], "{got:?}");
+        assert_eq!(got.last().unwrap(), "synth.map.timer_rounds=1");
+        assert!(got.contains(&"run.threads=4".to_owned()));
+        // Pairs stay pairs.
+        assert!(got.chunks(2).all(|c| c[0] == "--set"), "{got:?}");
     }
 
     #[test]
