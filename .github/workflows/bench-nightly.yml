@@ -81,7 +81,8 @@ jobs:
           GH_TOKEN: ${{ steps.app.outputs.token }}
         run: |
           umask 077
-          gh api -X POST "repos/${{ github.repository }}/actions/runners/generate-jitconfig" \
+          # The host runner's PATH has no gh; it comes from the dev shell.
+          nix develop -c gh api -X POST "repos/${{ github.repository }}/actions/runners/generate-jitconfig" \
             -f name="$VM_NAME" -F runner_group_id=1 -f "labels[]=$RUNNER_LABEL" \
             --jq .encoded_jit_config > "$RUNNER_TEMP/jit-config"
       - if: steps.stale.outputs.run == 'true'

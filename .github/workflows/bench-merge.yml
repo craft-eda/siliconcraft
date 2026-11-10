@@ -41,9 +41,10 @@ jobs:
           HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
         run: |
           if reason=$(nix develop -c cargo xtask bot merge-check "$PR" 2>&1); then
-            gh pr merge "$PR" --squash --delete-branch --match-head-commit "$HEAD_SHA"
+            # The host runner's PATH has no gh; it comes from the dev shell.
+            nix develop -c gh pr merge "$PR" --squash --delete-branch --match-head-commit "$HEAD_SHA"
           else
             { printf 'Not merged by the bot.\n\n'; printf '%s\n' "$reason" | sed 's/^/    /'; } > "$RUNNER_TEMP/reason.md"
-            gh pr comment "$PR" --body-file "$RUNNER_TEMP/reason.md"
+            nix develop -c gh pr comment "$PR" --body-file "$RUNNER_TEMP/reason.md"
             exit 1
           fi
