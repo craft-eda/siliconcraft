@@ -7,12 +7,12 @@ use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
 use sc_api::diag::Diagnostic;
-use sc_api::knob::KnobValues;
+use sc_api::knob::{KnobValue, KnobValues};
 use sc_app::{BuildId, Registry};
 use sc_db::{Db, LibSet, LoadedLib};
 use sc_kernel::Ctx;
 use sc_libbuild::{LibInputs, SourceFile, build};
-use sc_word::{OpKind, OpSpec, ValueId, WordIr};
+use sc_word::{Bits, OpKind, OpSpec, Reset, ResetKind, ValueId, WordIr};
 use serde_json::{Value, json};
 
 fn registry() -> Arc<Registry> {
@@ -58,6 +58,12 @@ fn value(ir: &WordIr, op: sc_word::OpId) -> ValueId {
 
 /// `q <= d` is read by the output `q`; `spare <= d ^ q` is read by nothing.
 fn word_ir() -> WordIr {
+    word_ir_with(false)
+}
+
+/// With `held`, `spare` is reset to 0 by the input `rst` (active high, asynchronous) and loads
+/// 0: it only ever holds its reset value, and nothing reads it.
+fn word_ir_with(held: bool) -> WordIr {
     let mut ir = WordIr::new();
     let m = ir.add_module("top").unwrap();
     let input = |ir: &mut WordIr, name: &str, width: u32| {
@@ -68,7 +74,17 @@ fn word_ir() -> WordIr {
     };
     let clk = input(&mut ir, "clk", 1);
     let d = input(&mut ir, "d", 4);
+    let rst = if held { input(&mut ir, "rst", 1) } else { clk };
+    let zero = ir
+        .add_op(m, OpSpec::Const(&Bits::zero(4)), None, None)
+        .unwrap();
+    let zero = value(&ir, zero);
     let reg = |ir: &mut WordIr, name: &str, d: ValueId| {
+        let reset = (held && name.starts_with("spare")).then_some(Reset {
+            kind: ResetKind::Async,
+            signal: rst,
+            value: zero,
+        });
         let op = ir
             .add_op(
                 m,
@@ -77,7 +93,7 @@ fn word_ir() -> WordIr {
                     clk,
                     d,
                     en: None,
-                    reset: None,
+                    reset,
                 },
                 None,
                 None,
@@ -98,6 +114,7 @@ fn word_ir() -> WordIr {
         )
         .unwrap();
     let x = value(&ir, x);
+    let x = if held { zero } else { x };
     reg(&mut ir, "spare[3:0]", x);
     ir.add_op(
         m,
@@ -113,13 +130,16 @@ fn word_ir() -> WordIr {
 }
 
 fn ctx(reg: &Registry) -> Ctx {
+    ctx_with(reg, word_ir())
+}
+
+fn ctx_with(reg: &Registry, ir: WordIr) -> Ctx {
     let mut c = Ctx::new(Db::new());
     let mut knobs = KnobValues::new();
     for k in reg.knobs() {
         knobs.insert(k.name.clone(), k.default.clone());
     }
     c.env.knobs = knobs;
-    let ir = word_ir();
     let golden = ir.golden();
     let mut t = c.db.begin();
     t.set_libs(sky130().clone()).unwrap();
@@ -172,4 +192,38 @@ fn without_the_removal_the_netlist_keeps_it_and_check_pairs_it() {
     let checked = call(&reg, &mut c, "synth.check").unwrap();
     assert_eq!(checked["registers"], 8, "{checked}");
     assert_eq!(checked["unread_registers"], 0, "{checked}");
+}
+
+#[test]
+fn check_runs_no_hold_step_with_the_knob_off_whatever_equiv_resets_says() {
+    let reg = registry();
+    let mut c = ctx_with(&reg, word_ir_with(true));
+    c.env.knobs.insert(
+        "equiv.resets".into(),
+        KnobValue::Map([("rst".to_owned(), "high".to_owned())].into()),
+    );
+    c.env.knobs.insert(
+        "equiv.clock".into(),
+        KnobValue::List(vec!["clk".into(), "posedge".into()]),
+    );
+    call(&reg, &mut c, "synth.lower").unwrap();
+    // The knob is off: the pass removes `spare` as unread and notes nothing about holds.
+    let out = call(&reg, &mut c, "synth.remove_unread").unwrap();
+    assert_eq!(out["registers_removed"], 4, "{out}");
+    call(&reg, &mut c, "synth.map").unwrap();
+    assert_eq!(flops(&c), 4);
+    // `spare` only holds its reset value and the netlist lacks it, so a hold step would claim
+    // it. With the knob off the step does not run: it is an unread register, as before.
+    let checked = call(&reg, &mut c, "synth.check").unwrap();
+    assert_eq!(checked["held_registers"], 0, "{checked}");
+    assert_eq!(checked["unread_registers"], 4, "{checked}");
+    assert!(
+        c.env
+            .events
+            .take_sorted()
+            .0
+            .into_iter()
+            .all(|(_, _, d)| d.code().as_str() != "SYN0536"),
+        "no hold note"
+    );
 }
