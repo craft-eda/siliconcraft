@@ -2,7 +2,7 @@
 //!
 //! Four values: `Unset` (nothing known yet) above `Zero` and `One`, above `X` (not constant).
 //! A value only goes down. Every update is `new = old meet f(inputs)`, so a node changes at most
-//! twice (`Unset` to a constant to `X`), whatever the order of the events; [`update`] asserts it.
+//! twice (`Unset` to a constant to `X`), whatever the order of the events; `update` asserts it.
 //!
 //! Start: a candidate flop (a register whose reset is a listed port at its active level and that
 //! passes the filters) holds its reset value; every other flop, latch, clock gate, input, cell
