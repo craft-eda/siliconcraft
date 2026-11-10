@@ -14,18 +14,21 @@
 pub mod cone;
 pub mod facts;
 pub mod fixpoint;
+pub mod rounds;
 
 use sc_api::diag::Diagnostic;
 use sc_bit::{BModuleId, BitIr, BitPortDir, Lit, NodeKind};
 use sc_kernel::Env;
 
 use crate::codes::{
-    SYN0903, SYN0904, SYN0905, SYN0906, SYN0907, SYN0908, SYN0909, SYN0910, SYN0911, SYN0916,
+    SYN0902, SYN0903, SYN0904, SYN0905, SYN0906, SYN0907, SYN0908, SYN0909, SYN0910, SYN0911,
+    SYN0916,
 };
 use crate::runner::Pass;
 use crate::sweep::BitSubject;
 pub use facts::{ClockFact, Fact, Facts, HoldInputs, ResetFact};
-pub use fixpoint::{ModuleHold, Stats, Val};
+pub use fixpoint::{ModState, ModuleHold, Stats, Val};
+pub use rounds::{PortHyp, RoundStats};
 
 /// The deepest chain of registers that the synchroniser rule follows.
 const SYNC_DEPTH: u32 = 8;
@@ -67,9 +70,17 @@ pub struct HoldConstants {
     pub facts: Facts,
     /// The registers of the last run by module (ID order, with the module name).
     pub modules: Vec<(String, ModuleResets)>,
-    /// The in-module fixpoint of the last run by module (ID order): the claims and the counts of
-    /// the filters. J3 takes it across modules, J4 proves and rewrites it.
+    /// The fixpoint across modules of the last run by module (ID order): the claims `R` and the
+    /// counts of the filters. J4 proves and rewrites it.
     pub claims: Vec<ModuleHold>,
+    /// The port hypotheses `H` of the last run: port bits that ended at 0 or 1, sorted.
+    pub hyps: Vec<PortHyp>,
+    /// The rounds of the last run.
+    pub rounds: RoundStats,
+    /// A bound on the rounds in place of the derived one (a test hook).
+    pub round_limit: Option<u64>,
+    /// Count the changes of every node (a test hook, a byte per node).
+    pub measure: bool,
     /// The notes and warnings of the last run.
     notes: Vec<Diagnostic>,
 }
@@ -102,6 +113,8 @@ impl Pass<BitSubject> for HoldConstants {
         self.notes.clear();
         self.modules.clear();
         self.claims.clear();
+        self.hyps.clear();
+        self.rounds = RoundStats::default();
         self.facts = Facts::default();
         if self.inputs.resets.is_empty() {
             self.notes.push(Diagnostic::new(
@@ -115,10 +128,25 @@ impl Pass<BitSubject> for HoldConstants {
         let mods = ir.modules();
         let (facts, ir_ref) = (&self.facts, ir);
         let counts = sc_kernel::try_map(&mods, |_, &m| Ok(classify_module(ir_ref, facts, m)))?;
-        let holds = sc_kernel::try_map(&mods, |_, &m| {
-            Ok(fixpoint::module_hold(ir_ref, facts, m, false))
-        })?;
-        for ((&m, c), h) in mods.iter().zip(counts).zip(&holds) {
+        let opts = rounds::Options {
+            limit: self.round_limit,
+            measure: self.measure,
+        };
+        let done = rounds::rounds(ir_ref, facts, opts)?;
+        for (&d, name) in done.stats.dirty.iter().zip(0u32..) {
+            env.events.metric(
+                None,
+                &format!("synth.hold_constants.dirty_round_{name}"),
+                f64::from(d),
+            );
+        }
+        env.events.metric(
+            None,
+            "synth.hold_constants.rounds",
+            f64::from(done.stats.rounds),
+        );
+        let holds = done.claims;
+        for (((&m, c), h), &partial) in mods.iter().zip(counts).zip(&holds).zip(&done.partial) {
             let name = ir.module_name(m).to_owned();
             for (code, n, what) in [
                 (
@@ -135,6 +163,11 @@ impl Pass<BitSubject> for HoldConstants {
                     SYN0910,
                     c.kept,
                     "register bits whose reset enters through a kept boundary",
+                ),
+                (
+                    SYN0902,
+                    partial,
+                    "register bits that hold in some instances of this shared module but not in all",
                 ),
                 (
                     SYN0905,
@@ -167,6 +200,8 @@ impl Pass<BitSubject> for HoldConstants {
             self.modules.push((name, c));
         }
         self.claims = holds;
+        self.hyps = done.hyps;
+        self.rounds = done.stats;
         Ok(())
     }
 }

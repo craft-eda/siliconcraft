@@ -6,8 +6,9 @@
 //!
 //! Start: a candidate flop (a register whose reset is a listed port at its active level and that
 //! passes the filters) holds its reset value; every other flop, latch, clock gate, input, cell
-//! output and instance output is `X` (the ports are `X` in this version; the rounds across
-//! modules come later); gates are `Unset`. The next state of a candidate is the data, merged
+//! output is `X`; gates are `Unset`; module input bits and instance outputs are what the caller
+//! says (`X` for one module alone, `Unset` or `X` in the rounds across modules, see `rounds.rs`,
+//! which delivers port values into the kept [`ModState`]). The next state of a candidate is the data, merged
 //! with the held value where the enable is not 1, then with the synchronous reset value where
 //! that control is not 0, then with the asynchronous one. A merge is defined only where both
 //! arms agree. A candidate whose next value is not its own value goes to `X` and leaves the claim
@@ -230,12 +231,15 @@ fn start_state(
     m: BModuleId,
     idx: &ModIndex,
     out: &mut ModuleHold,
+    cone: &dyn Fn(&ModIndex) -> Vec<bool>,
+    port: &dyn Fn(NodeId) -> Val,
 ) -> Vec<u8> {
     let mut bad: Option<Vec<bool>> = None;
     let mut state = vec![Val::X.bits(); idx.nodes().len()];
     for (i, &node) in idx.nodes().iter().enumerate() {
         match ir.node_kind(node) {
             NodeKind::And | NodeKind::Xor => state[i] = Val::Unset.bits(),
+            NodeKind::Input | NodeKind::InstOut => state[i] = port(node).bits(),
             NodeKind::Dff => {
                 let Some(seq) = ir.seq_of(node) else { continue };
                 let info = ir.seq_info(seq);
@@ -265,7 +269,7 @@ fn start_state(
                         out.not_top_clock += 1;
                         continue;
                     }
-                    let unsafe_ = bad.get_or_insert_with(|| idx.unsafe_nodes(ir, facts, m));
+                    let unsafe_ = bad.get_or_insert_with(|| cone(idx));
                     if unsafe_[i] {
                         out.cone_unsafe += 1;
                         continue;
@@ -281,52 +285,109 @@ fn start_state(
     state
 }
 
-/// Runs the events to the fixpoint. With `count`, the most changes of one node are measured.
-fn run_events(ir: &BitIr, idx: &ModIndex, state: &mut [u8], count: bool, work: &mut Stats) {
-    let nodes = idx.nodes();
-    let mut changes = count.then(|| vec![0u8; nodes.len()]);
-    let mut queue: VecDeque<u32> = VecDeque::new();
-    for (i, s) in state.iter_mut().enumerate() {
-        let is_gate = matches!(ir.node_kind(nodes[i]), NodeKind::And | NodeKind::Xor);
-        if is_gate || *s & CAND != 0 {
-            *s |= QUEUED;
-            queue.push_back(u32::try_from(i).unwrap_or(u32::MAX));
+/// The state of the fixpoint of one module, kept across the rounds: the dense index, one byte
+/// per live node (value, queue flag, candidate flag), the queue and the port events that wait for
+/// the next run. The module is never run again from scratch: a port event updates its node and
+/// queues only the readers.
+#[derive(Debug)]
+pub struct ModState {
+    idx: ModIndex,
+    state: Vec<u8>,
+    queue: VecDeque<u32>,
+    /// Port events (local node, value) that the next [`ModState::run`] takes first.
+    pub inbox: Vec<(u32, Val)>,
+    out: ModuleHold,
+    changes: Option<Vec<u8>>,
+}
+
+impl ModState {
+    /// The start state of module `m` with the index `idx`. `cone` gives the step-0 cone verdict
+    /// (called once, only when a sync register needs it); `port` the start value of an input or
+    /// instance output node. With `count`, the changes of each node are counted.
+    pub fn new(
+        ir: &BitIr,
+        facts: &Facts,
+        m: BModuleId,
+        idx: ModIndex,
+        cone: &dyn Fn(&ModIndex) -> Vec<bool>,
+        port: &dyn Fn(NodeId) -> Val,
+        count: bool,
+    ) -> ModState {
+        let mut out = ModuleHold {
+            module: Some(m),
+            ..ModuleHold::default()
+        };
+        let n = idx.nodes().len();
+        out.stats.nodes = u32::try_from(n).unwrap_or(u32::MAX);
+        let state = start_state(ir, facts, m, &idx, &mut out, cone, port);
+        let mut s = ModState {
+            idx,
+            state,
+            queue: VecDeque::new(),
+            inbox: Vec::new(),
+            out,
+            changes: count.then(|| vec![0u8; n]),
+        };
+        for i in 0..n {
+            let is_gate = matches!(
+                ir.node_kind(s.idx.nodes()[i]),
+                NodeKind::And | NodeKind::Xor
+            );
+            if is_gate || s.state[i] & CAND != 0 {
+                s.state[i] |= QUEUED;
+                s.queue.push_back(u32::try_from(i).unwrap_or(u32::MAX));
+            }
+        }
+        s
+    }
+
+    /// The index.
+    #[must_use]
+    pub fn index(&self) -> &ModIndex {
+        &self.idx
+    }
+
+    /// The value of the literal `l` of this module.
+    #[must_use]
+    pub fn lit(&self, l: Lit) -> Val {
+        lit_val(&self.state, &self.idx, l)
+    }
+
+    /// The value of local node `i`.
+    #[must_use]
+    pub fn val(&self, i: usize) -> Val {
+        Val::from_bits(self.state[i])
+    }
+
+    /// The changes of the work so far.
+    #[must_use]
+    pub fn stats(&self) -> Stats {
+        self.out.stats
+    }
+
+    fn wake(queue: &mut VecDeque<u32>, state: &mut [u8], j: usize) {
+        if state[j] & QUEUED == 0 {
+            state[j] |= QUEUED;
+            queue.push_back(u32::try_from(j).unwrap_or(u32::MAX));
         }
     }
-    while let Some(i) = queue.pop_front() {
-        let i = i as usize;
-        state[i] &= !QUEUED;
-        work.evals += 1;
-        let node = nodes[i];
-        let new = if state[i] & CAND != 0 {
-            let q = Val::from_bits(state[i]);
-            next_state(ir, state, idx, node, q)
-        } else {
-            let [la, lb] = ir.fanins(node);
-            let (va, vb) = (lit_val(state, idx, la), lit_val(state, idx, lb));
-            if ir.node_kind(node) == NodeKind::And {
-                va.and(vb)
-            } else {
-                va.xor(vb)
-            }
-        };
-        if !update(state, i, new) {
-            continue;
+
+    /// Meets local node `i` with `new`; on a change counts it and queues the readers.
+    fn set(&mut self, i: usize, new: Val) -> bool {
+        if !update(&mut self.state, i, new) {
+            return false;
         }
-        work.changes += 1;
-        if let Some(c) = changes.as_mut() {
+        self.out.stats.changes += 1;
+        if let Some(c) = self.changes.as_mut() {
             c[i] += 1;
-            work.max_changes = work.max_changes.max(c[i]);
+            self.out.stats.max_changes = self.out.stats.max_changes.max(c[i]);
         }
-        let mut wake = |j: usize, state: &mut [u8]| {
-            if state[j] & QUEUED == 0 {
-                state[j] |= QUEUED;
-                queue.push_back(u32::try_from(j).unwrap_or(u32::MAX));
-            }
-        };
+        let ModState {
+            idx, state, queue, ..
+        } = self;
         // A candidate reads its own value through the enable.
         if state[i] & CAND != 0 {
-            wake(i, state);
+            Self::wake(queue, state, i);
         }
         for (j, pin) in idx.reads(i) {
             let live = match pin {
@@ -335,52 +396,91 @@ fn run_events(ir: &BitIr, idx: &ModIndex, state: &mut [u8], count: bool, work: &
                 Pin::Clk | Pin::Other | Pin::Port => false,
             };
             if live {
-                wake(j, state);
+                Self::wake(queue, state, j);
             }
         }
+        true
+    }
+
+    /// Takes the inbox and runs the events to the fixpoint. True when a value changed.
+    pub fn run(&mut self, ir: &BitIr) -> bool {
+        let before = self.out.stats.changes;
+        for (i, v) in std::mem::take(&mut self.inbox) {
+            self.set(i as usize, v);
+        }
+        while let Some(i) = self.queue.pop_front() {
+            let i = i as usize;
+            self.state[i] &= !QUEUED;
+            self.out.stats.evals += 1;
+            let node = self.idx.nodes()[i];
+            let new = if self.state[i] & CAND != 0 {
+                let q = Val::from_bits(self.state[i]);
+                next_state(ir, &self.state, &self.idx, node, q)
+            } else {
+                let [la, lb] = ir.fanins(node);
+                let (va, vb) = (self.lit(la), self.lit(lb));
+                if ir.node_kind(node) == NodeKind::And {
+                    va.and(vb)
+                } else {
+                    va.xor(vb)
+                }
+            };
+            self.set(i, new);
+        }
+        self.out.stats.changes != before
+    }
+
+    /// The result: the claims and the counts. Latches and clock gates are never claimed; those
+    /// that hold one value are counted.
+    #[must_use]
+    pub fn summary(&self, ir: &BitIr) -> ModuleHold {
+        let mut out = self.out.clone();
+        let konst = |v: Val| matches!(v, Val::Zero | Val::One);
+        for (i, &node) in self.idx.nodes().iter().enumerate() {
+            if self.state[i] & CAND != 0 {
+                match Val::from_bits(self.state[i]) {
+                    Val::Zero => out.claims.push((node, false)),
+                    Val::One => out.claims.push((node, true)),
+                    Val::X | Val::Unset => {}
+                }
+            }
+            let Some(seq) = ir.seq_of(node) else { continue };
+            let info = ir.seq_info(seq);
+            let v = |l: Lit| self.lit(l);
+            match ir.node_kind(node) {
+                NodeKind::Latch => {
+                    if konst(v(info.data)) {
+                        out.latches += 1;
+                    }
+                }
+                NodeKind::ClockGate => {
+                    let off =
+                        info.en.is_some_and(|e| v(e) == Val::Zero) && v(info.data) == Val::Zero;
+                    if off || info.clk.is_some_and(|c| konst(v(c))) {
+                        out.clock_gates += 1;
+                    }
+                }
+                _ => {}
+            }
+        }
+        out
     }
 }
 
-/// The in-module fixpoint of module `m`. With `count`, the most changes of one node are
-/// measured.
+/// The in-module fixpoint of module `m` alone: every port is `X`, every instance pin unsafe in
+/// the step-0 cone. With `count`, the most changes of one node are measured.
 #[must_use]
 pub fn module_hold(ir: &BitIr, facts: &Facts, m: BModuleId, count: bool) -> ModuleHold {
     let idx = ModIndex::build(ir, m);
-    let nodes = idx.nodes();
-    let mut out = ModuleHold {
-        module: Some(m),
-        ..ModuleHold::default()
-    };
-    out.stats.nodes = u32::try_from(nodes.len()).unwrap_or(u32::MAX);
-    let mut state = start_state(ir, facts, m, &idx, &mut out);
-    run_events(ir, &idx, &mut state, count, &mut out.stats);
-    let konst = |v: Val| matches!(v, Val::Zero | Val::One);
-    for (i, &node) in nodes.iter().enumerate() {
-        if state[i] & CAND != 0 {
-            match Val::from_bits(state[i]) {
-                Val::Zero => out.claims.push((node, false)),
-                Val::One => out.claims.push((node, true)),
-                Val::X | Val::Unset => {}
-            }
-        }
-        // Latches and clock gates are never claimed; count those that hold one value.
-        let Some(seq) = ir.seq_of(node) else { continue };
-        let info = ir.seq_info(seq);
-        let v = |l: Lit| lit_val(&state, &idx, l);
-        match ir.node_kind(node) {
-            NodeKind::Latch => {
-                if konst(v(info.data)) {
-                    out.latches += 1;
-                }
-            }
-            NodeKind::ClockGate => {
-                let off = info.en.is_some_and(|e| v(e) == Val::Zero) && v(info.data) == Val::Zero;
-                if off || info.clk.is_some_and(|c| konst(v(c))) {
-                    out.clock_gates += 1;
-                }
-            }
-            _ => {}
-        }
-    }
-    out
+    let mut st = ModState::new(
+        ir,
+        facts,
+        m,
+        idx,
+        &|idx| idx.unsafe_nodes(ir, facts, m),
+        &|_| Val::X,
+        count,
+    );
+    st.run(ir);
+    st.summary(ir)
 }

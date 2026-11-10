@@ -136,8 +136,8 @@ command = "synth.remove_unread"
         .with_see_also(&["synth.lower", "synth.logic_opt", "synth.check"])
         .with_diagnostics(&[
             "SYN0001", "SYN0005", "SYN0006", "SYN0601", "SYN0602", "SYN0603", "SYN0604",
-            "SYN0605", "SYN0606", "SYN0607", "SYN0903", "SYN0904", "SYN0909", "SYN0910",
-            "SYN0911", "SYN0916", "APP1002",
+            "SYN0605", "SYN0606", "SYN0607", "SYN0902", "SYN0903", "SYN0904", "SYN0909",
+            "SYN0910", "SYN0911", "SYN0915", "SYN0916", "APP1002",
         ])
         .with_undoable(true)
         .with_cancellable(true)

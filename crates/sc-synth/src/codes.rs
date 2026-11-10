@@ -258,6 +258,8 @@ pub const SYN0801: Code = Code::error("SYN0801");
 /// The Word IR has no module of the name a keep boundary asks for.
 pub const SYN0802: Code = Code::error("SYN0802");
 
+/// Registers that hold in some instances of a shared module and not in all.
+pub const SYN0902: Code = Code::note("SYN0902");
 /// `equiv.resets` is empty.
 pub const SYN0903: Code = Code::note("SYN0903");
 /// Registers whose reset is not a listed reset port at its active level.
@@ -276,6 +278,8 @@ pub const SYN0909: Code = Code::note("SYN0909");
 pub const SYN0910: Code = Code::note("SYN0910");
 /// An `equiv.resets` name that the top does not have.
 pub const SYN0911: Code = Code::warning("SYN0911");
+/// The round bound of the fixpoint across modules was reached.
+pub const SYN0915: Code = Code::error("SYN0915");
 /// The `equiv.clock` port that the top does not have.
 pub const SYN0916: Code = Code::warning("SYN0916");
 
@@ -915,6 +919,11 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "`synth.keep_boundary` was given a module name, and no module of the Word IR of the design has it. The message names the module. The design is as it was. Severity: error.",
     },
     CodeInfo {
+        code: SYN0902,
+        summary: "registers that hold in some instances of a shared module and not in all",
+        explanation: "Per module with several instances, the register bits that hold their reset value when the module is run on the pins of one instance, but not in the meet over all its instances. The fixpoint gives a shared module one value per input bit (no cloning), so these are not claimed. The message names the module and the count. Severity: note.",
+    },
+    CodeInfo {
         code: SYN0903,
         summary: "`equiv.resets` is empty",
         explanation: "`synth.hold_constants` is on and `equiv.resets` lists no reset port. A register is claimed to hold its reset value only through a listed reset port at its active level, so nothing is claimed and the Bit IR is as it was. List the reset ports with their active levels in `equiv.resets`. Severity: note.",
@@ -932,7 +941,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN0906,
         summary: "synchronous-reset registers whose step-0 cone is not safe",
-        explanation: "Per module, the register bits with a synchronous reset on a listed port and the top clock whose value at step 0 (before the first edge, when the reset has not acted yet) reaches, through gates, something that step 0 does not override: a flop that no listed reset resets in step 0, the asynchronous control or the clock of a flop, a latch, a clock gate, a cell or black-box input, a tri-state node, or an instance input pin (the callee is not followed in this version). Making the register constant would change that value at step 0, so it is not claimed. Reaching a flop that a listed reset overrides (on its data, enable or synchronous control) or an output port is safe. The message names the module and the count. Severity: note.",
+        explanation: "Per module, the register bits with a synchronous reset on a listed port and the top clock whose value at step 0 (before the first edge, when the reset has not acted yet) reaches, through gates, something that step 0 does not override: a flop that no listed reset resets in step 0, the asynchronous control or the clock of a flop, a latch, a clock gate, a cell or black-box input, a tri-state node, an input pin of a kept module, or, followed through the instance tree in every instance, any of those in a parent that reads it through an instance output or in a child that reads it through an input bit. Making the register constant would change that value at step 0, so it is not claimed. Reaching a flop that a listed reset overrides (on its data, enable or synchronous control) or an output port is safe. The message names the module and the count. Severity: note.",
     },
     CodeInfo {
         code: SYN0907,
@@ -958,6 +967,11 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN0911,
         summary: "an `equiv.resets` name that the top does not have",
         explanation: "`equiv.resets` names a port that no uninstantiated module of the Bit IR has as an input. No register is claimed from that entry. The message names the port and the tops. Severity: warning.",
+    },
+    CodeInfo {
+        code: SYN0915,
+        summary: "the round bound of the fixpoint across modules was reached",
+        explanation: "The rounds across modules (Jacobi, one run of each module whose ports changed) are bounded by 2 times the delivered port bits plus 1, because a port value goes down at most twice (unset, constant, x). Reaching the bound with port values still changing is a fault of the pass, not of the design. The pass fails and the Bit IR is as it was. The message names the bound and the port bits. Severity: error.",
     },
     CodeInfo {
         code: SYN0916,

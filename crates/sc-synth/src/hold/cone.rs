@@ -11,9 +11,14 @@
 //! sound only when the free value reaches nothing that lasts: only flops that a listed reset
 //! overrides in step 0 (on their data, enable or synchronous control) and output ports. Anything
 //! else (a cell or black-box input, a latch, a clock gate, an asynchronous control, a clock, a
-//! flop no listed reset overrides, or an instance pin, which J3 will follow into the callee) is
-//! not safe. [`ModIndex::unsafe_nodes`] decides it for every node of the module in one reverse
-//! sweep, linear in the reads: gates read only lower nodes, so a gate is done before its fanins.
+//! flop no listed reset overrides, an input pin of a kept module) is not safe. An instance pin is
+//! safe when the callee input bit it feeds is, and an output port when the instance output nodes
+//! of the parents that read it are (`rounds.rs` finds both as a fixpoint over the port bits, and
+//! gives them as the closures of [`ModIndex::unsafe_nodes_with`]); a top output is masked by the
+//! reset phase. [`ModIndex::unsafe_nodes_with`] decides it for every node of the module in one
+//! reverse sweep, linear in the reads: gates read only lower nodes, so a gate is done before its
+//! fanins. Instance input pins are not reads of the index (no value flows from them), they are
+//! seeds of that sweep.
 
 use sc_bit::{BModuleId, BitIr, BitPortDir, Lit, NodeId, NodeKind};
 
@@ -56,7 +61,7 @@ impl Pin {
 }
 
 /// The dense index of the live nodes of one module and their reads.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct ModIndex {
     /// The live nodes in ID order; the position is the local index.
     nodes: Vec<NodeId>,
@@ -160,11 +165,6 @@ impl ModIndex {
                 at(l, 0, Pin::Other);
             }
         }
-        for i in ir.insts_of(m) {
-            for l in ir.inst_inputs(i) {
-                at(l, 0, Pin::Other);
-            }
-        }
         for t in ir.tris_of(m) {
             at(ir.tri_en(t), 0, Pin::Other);
             at(ir.tri_data(t), 0, Pin::Other);
@@ -180,17 +180,57 @@ impl ModIndex {
     }
 
     /// For every node (by local index): whether its value at step 0, if it were free, reaches
-    /// something that step 0 does not override. Linear in the reads.
+    /// something that step 0 does not override. Linear in the reads. Every instance input pin is
+    /// unsafe and every output port is safe: the module on its own.
     #[must_use]
     pub fn unsafe_nodes(&self, ir: &BitIr, facts: &Facts, m: BModuleId) -> Vec<bool> {
-        let mut bad = vec![false; self.nodes.len()];
+        self.unsafe_nodes_with(ir, facts, m, &|_, _| true, &|_| false)
+    }
+
+    /// As [`ModIndex::unsafe_nodes`], where `inst_in(callee, k)` says whether input bit `k` of
+    /// the callee is unsafe and `out_bad(k)` whether output port bit `k` of `m` is read by an
+    /// unsafe sink in some parent.
+    #[must_use]
+    pub fn unsafe_nodes_with(
+        &self,
+        ir: &BitIr,
+        facts: &Facts,
+        m: BModuleId,
+        inst_in: &dyn Fn(BModuleId, usize) -> bool,
+        out_bad: &dyn Fn(usize) -> bool,
+    ) -> Vec<bool> {
+        let mut seed = vec![false; self.nodes.len()];
+        for i in ir.insts_of(m) {
+            let callee = ir.inst_callee(i);
+            for (k, l) in ir.inst_inputs(i).into_iter().enumerate() {
+                if let Some(j) = self.local(l.node())
+                    && inst_in(callee, k)
+                {
+                    seed[j] = true;
+                }
+            }
+        }
+        let outs = ir
+            .ports_of(m)
+            .into_iter()
+            .map(|p| ir.port_info(p))
+            .filter(|info| info.dir == BitPortDir::Out);
+        for (k, info) in outs.enumerate() {
+            if let Some(j) = self.local(Lit::from_raw(info.driver).node())
+                && out_bad(k)
+            {
+                seed[j] = true;
+            }
+        }
+        let mut bad = seed;
         for i in (0..self.nodes.len()).rev() {
-            bad[i] = self.reads(i).any(|(c, pin)| match pin {
+            let reads = self.reads(i).any(|(c, pin)| match pin {
                 Pin::Gate => bad[c],
                 Pin::Data | Pin::En | Pin::Sync => !overridden(ir, facts, m, self.nodes[c]),
                 Pin::Port => false,
                 Pin::Async | Pin::Clk | Pin::Other => true,
             });
+            bad[i] |= reads;
         }
         bad
     }

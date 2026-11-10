@@ -726,3 +726,377 @@ fn the_claims_do_not_depend_on_the_threads() {
     assert_eq!(total, want);
     assert!(total > 0);
 }
+
+// ---- J3: the rounds across modules ----
+
+use sc_synth::codes::{SYN0902, SYN0915};
+use sc_synth::hold::PortHyp;
+
+/// `run` with a hook on the pass.
+fn run_with(
+    ir: BitIr,
+    kept: Vec<BModuleId>,
+    setup: impl FnOnce(&mut HoldConstants),
+) -> (BitSubject, HoldConstants) {
+    let mut s = BitSubject {
+        ir,
+        regions: DpRegionTable::default(),
+        libs: None,
+        tops: vec![],
+        kept,
+    };
+    let mut pass = HoldConstants::new(want());
+    setup(&mut pass);
+    run_pass(&mut env(), &mut pass, &mut s, &BitRefinement).unwrap();
+    (s, pass)
+}
+
+fn hyp(module: BModuleId, output: bool, pin: u32, value: bool) -> PortHyp {
+    PortHyp {
+        module,
+        output,
+        pin,
+        value,
+    }
+}
+
+/// A child with inputs `r`, `clk`, `en`: a register `q` with the async reset `r`, the enable
+/// `en` and the data `!q`, so it holds only while `en` is 0. Its output `o` is `q`.
+fn en_child(ir: &mut BitIr, name: &str) -> (BModuleId, Lit) {
+    let c = ir.add_module(name);
+    let r = ir.add_input(c, "r", 0).unwrap();
+    let clk = ir.add_input(c, "clk", 0).unwrap();
+    let en = ir.add_input(c, "en", 0).unwrap();
+    let mut spec = dff(clk, Lit::FALSE, Some(r), None);
+    spec.en = Some(en);
+    let (seq, q) = ir.dff(c, spec, "q", None).unwrap();
+    ir.set_seq_data(seq, q.not()).unwrap();
+    ir.add_output(c, "o", 0, q).unwrap();
+    (c, q)
+}
+
+#[test]
+fn a_register_in_a_child_holds_because_the_parent_drives_its_enable_0() {
+    let mut ir = BitIr::new();
+    let (c, q) = en_child(&mut ir, "c");
+    let (t, clk, rst, _) = top(&mut ir);
+    let o = ir.inst(t, c, "u", &[rst.not(), clk, Lit::FALSE]).unwrap().1[0];
+    ir.add_output(t, "o", 0, o).unwrap();
+    let (s, pass) = run_with(ir, vec![], |_| {});
+    assert_eq!(claim(&pass, &s, c, q), Some(false));
+    // The enable pin is 0, and so is the output (pin 0), which the parent reads.
+    assert!(
+        pass.hyps.contains(&hyp(c, false, 2, false)),
+        "{:?}",
+        pass.hyps
+    );
+    assert!(
+        pass.hyps.contains(&hyp(c, true, 0, false)),
+        "{:?}",
+        pass.hyps
+    );
+    // Not a constant from the top: the reset and clock pins are not hypotheses.
+    assert_eq!(pass.hyps.len(), 2, "{:?}", pass.hyps);
+    assert!(pass.notes().is_empty(), "{:?}", pass.notes());
+}
+
+#[test]
+fn a_register_in_a_parent_holds_because_a_child_output_is_constant() {
+    let mut ir = BitIr::new();
+    // The child's register holds its reset value 0; its output is a constant.
+    let c = ir.add_module("c");
+    let r = ir.add_input(c, "r", 0).unwrap();
+    let ck = ir.add_input(c, "clk", 0).unwrap();
+    let (seq, cq) = ir
+        .dff(c, dff(ck, Lit::FALSE, Some(r), None), "q", None)
+        .unwrap();
+    ir.set_seq_data(seq, cq).unwrap();
+    ir.add_output(c, "o", 0, cq).unwrap();
+    let (t, clk, rst, _) = top(&mut ir);
+    let o = ir.inst(t, c, "u", &[rst.not(), clk]).unwrap().1[0];
+    // The parent register flips unless the child output enables it.
+    let p = async_flop(&mut ir, t, clk, rst, "p", Some(o), |_, q| q.not());
+    observe(&mut ir, t, &[p]);
+    let (s, pass) = run_with(ir, vec![], |_| {});
+    assert_eq!(claim(&pass, &s, c, cq), Some(false));
+    assert_eq!(claim(&pass, &s, t, p), Some(false));
+    assert!(
+        pass.hyps.contains(&hyp(c, true, 0, false)),
+        "{:?}",
+        pass.hyps
+    );
+}
+
+#[test]
+fn a_loop_across_a_boundary_is_claimed() {
+    let mut ir = BitIr::new();
+    // A child that passes its input to its output; the parent register reads it back.
+    let c = ir.add_module("c");
+    let a = ir.add_input(c, "a", 0).unwrap();
+    ir.add_output(c, "o", 0, a).unwrap();
+    let (t, clk, rst, _) = top(&mut ir);
+    let p = async_flop(&mut ir, t, clk, rst, "p", None, |ir, q| {
+        ir.inst(t, c, "u", &[q]).unwrap().1[0]
+    });
+    observe(&mut ir, t, &[p]);
+    let (s, pass) = run_with(ir, vec![], |_| {});
+    assert_eq!(claim(&pass, &s, t, p), Some(false));
+    assert_eq!(pass.hyps, [hyp(c, false, 0, false), hyp(c, true, 0, false)]);
+    // Round 1 runs the parent, 2 the child, 3 the parent again, 4 finds nothing.
+    assert!(pass.rounds.rounds >= 3, "{:?}", pass.rounds);
+    assert_eq!(pass.rounds.dirty[0], 2);
+}
+
+#[test]
+fn a_shared_module_with_one_constant_and_one_free_enable_is_not_claimed() {
+    // Either instance first: the meet does not depend on the order.
+    for free_first in [false, true] {
+        let mut ir = BitIr::new();
+        let (c, q) = en_child(&mut ir, "c");
+        let (t, clk, rst, x) = top(&mut ir);
+        let (e0, e1) = if free_first {
+            (x, Lit::FALSE)
+        } else {
+            (Lit::FALSE, x)
+        };
+        let o0 = ir.inst(t, c, "u0", &[rst.not(), clk, e0]).unwrap().1[0];
+        let o1 = ir.inst(t, c, "u1", &[rst.not(), clk, e1]).unwrap().1[0];
+        observe(&mut ir, t, &[o0, o1]);
+        let (s, pass) = run_with(ir, vec![], |_| {});
+        assert_eq!(claim(&pass, &s, c, q), None, "{free_first}");
+        assert!(pass.hyps.is_empty(), "{:?}", pass.hyps);
+        let notes = pass.notes();
+        assert_eq!(codes(&notes), ["SYN0902"]);
+        assert_eq!(*notes[0].code(), SYN0902);
+        assert_eq!(
+            notes[0].message,
+            "module c: 1 register bits that hold in some instances of this shared module but not in all"
+        );
+    }
+}
+
+#[test]
+fn a_shared_module_with_the_same_constant_in_every_instance_is_claimed() {
+    let mut ir = BitIr::new();
+    let (c, q) = en_child(&mut ir, "c");
+    let (t, clk, rst, _) = top(&mut ir);
+    let o0 = ir
+        .inst(t, c, "u0", &[rst.not(), clk, Lit::FALSE])
+        .unwrap()
+        .1[0];
+    let o1 = ir
+        .inst(t, c, "u1", &[rst.not(), clk, Lit::FALSE])
+        .unwrap()
+        .1[0];
+    observe(&mut ir, t, &[o0, o1]);
+    let (s, pass) = run_with(ir, vec![], |_| {});
+    assert_eq!(claim(&pass, &s, c, q), Some(false));
+    assert!(pass.notes().is_empty(), "{:?}", pass.notes());
+}
+
+/// A child with the inputs `r`, `clk`: a register `s` with the sync reset `r` that holds,
+/// output `o` is `s`.
+fn sync_child(ir: &mut BitIr, name: &str) -> (BModuleId, Lit) {
+    let c = ir.add_module(name);
+    let r = ir.add_input(c, "r", 0).unwrap();
+    let ck = ir.add_input(c, "clk", 0).unwrap();
+    let (seq, s) = ir
+        .dff(c, dff(ck, Lit::FALSE, None, Some(r)), "s", None)
+        .unwrap();
+    ir.set_seq_data(seq, s).unwrap();
+    ir.add_output(c, "o", 0, s).unwrap();
+    (c, s)
+}
+
+#[test]
+fn a_sync_reset_whose_step_0_cone_reaches_an_unreset_register_in_the_parent_is_not_claimed() {
+    for reset_parent in [false, true] {
+        let mut ir = BitIr::new();
+        let (c, s_q) = sync_child(&mut ir, "c");
+        let (t, clk, rst, _) = top(&mut ir);
+        let o = ir.inst(t, c, "u", &[rst.not(), clk]).unwrap().1[0];
+        let u = if reset_parent {
+            // The parent register is overridden by the listed reset in step 0: safe.
+            async_flop(&mut ir, t, clk, rst, "u", None, |_, _| o)
+        } else {
+            ir.dff(t, dff(clk, o, None, None), "u", None).unwrap().1
+        };
+        observe(&mut ir, t, &[u]);
+        let (s, pass) = run_with(ir, vec![], |_| {});
+        if reset_parent {
+            assert_eq!(claim(&pass, &s, c, s_q), Some(false));
+            assert!(pass.notes().is_empty(), "{:?}", pass.notes());
+        } else {
+            assert_eq!(claim(&pass, &s, c, s_q), None);
+            let notes = pass.notes();
+            assert_eq!(codes(&notes), ["SYN0906"]);
+            assert_eq!(*notes[0].code(), SYN0906);
+            assert!(notes[0].message.starts_with("module c: 1 register bits"));
+        }
+    }
+}
+
+#[test]
+fn a_sync_reset_whose_step_0_cone_reaches_a_sink_in_a_child_is_not_claimed() {
+    // The child takes `a` into the data of a register that its input `r` resets (safe), or
+    // into the async control of one (not safe), or the child is kept (its pin is not safe).
+    for variant in ["safe", "async", "kept"] {
+        let mut ir = BitIr::new();
+        let c = ir.add_module("c");
+        let a = ir.add_input(c, "a", 0).unwrap();
+        let r = ir.add_input(c, "r", 0).unwrap();
+        let ck = ir.add_input(c, "clk", 0).unwrap();
+        let w = if variant == "async" {
+            ir.dff(c, dff(ck, Lit::TRUE, Some(a), None), "w", None)
+                .unwrap()
+                .1
+        } else {
+            ir.dff(c, dff(ck, a, Some(r), None), "w", None).unwrap().1
+        };
+        ir.add_output(c, "o", 0, w).unwrap();
+        let (t, clk, rst, _) = top(&mut ir);
+        let (seq, s_q) = ir
+            .dff(t, dff(clk, Lit::FALSE, None, Some(rst.not())), "s", None)
+            .unwrap();
+        ir.set_seq_data(seq, s_q).unwrap();
+        let o = ir.inst(t, c, "u", &[s_q, rst.not(), clk]).unwrap().1[0];
+        observe(&mut ir, t, &[o]);
+        let kept = if variant == "kept" { vec![c] } else { vec![] };
+        let (s, pass) = run_with(ir, kept, |_| {});
+        if variant == "safe" {
+            assert_eq!(claim(&pass, &s, t, s_q), Some(false), "{variant}");
+        } else {
+            assert_eq!(claim(&pass, &s, t, s_q), None, "{variant}");
+            assert!(
+                codes(&pass.notes()).contains(&"SYN0906".to_owned()),
+                "{variant}: {:?}",
+                pass.notes()
+            );
+        }
+    }
+}
+
+#[test]
+fn a_kept_module_shows_x_at_its_ports() {
+    // The loop of `a_loop_across_a_boundary_is_claimed`, with the child kept: nothing crosses.
+    let mut ir = BitIr::new();
+    let c = ir.add_module("c");
+    let a = ir.add_input(c, "a", 0).unwrap();
+    ir.add_output(c, "o", 0, a).unwrap();
+    let (t, clk, rst, _) = top(&mut ir);
+    let p = async_flop(&mut ir, t, clk, rst, "p", None, |ir, q| {
+        ir.inst(t, c, "u", &[q]).unwrap().1[0]
+    });
+    observe(&mut ir, t, &[p]);
+    let (s, pass) = run_with(ir, vec![c], |_| {});
+    assert_eq!(claim(&pass, &s, t, p), None);
+    assert!(pass.hyps.is_empty(), "{:?}", pass.hyps);
+}
+
+#[test]
+fn the_round_bound_is_a_fault_and_leaves_the_bit_ir_alone() {
+    let build = || {
+        let mut ir = BitIr::new();
+        let c = ir.add_module("c");
+        let a = ir.add_input(c, "a", 0).unwrap();
+        ir.add_output(c, "o", 0, a).unwrap();
+        let (t, clk, rst, _) = top(&mut ir);
+        let p = async_flop(&mut ir, t, clk, rst, "p", None, |ir, q| {
+            ir.inst(t, c, "u", &[q]).unwrap().1[0]
+        });
+        observe(&mut ir, t, &[p]);
+        ir
+    };
+    let ir = build();
+    let mut s = BitSubject {
+        ir: ir.clone(),
+        regions: DpRegionTable::default(),
+        libs: None,
+        tops: vec![],
+        kept: vec![],
+    };
+    let mut pass = HoldConstants::new(want());
+    pass.round_limit = Some(2);
+    let err = run_pass(&mut env(), &mut pass, &mut s, &BitRefinement).unwrap_err();
+    assert_eq!(*err.code(), SYN0915);
+    assert!(err.message.contains("bound of 2 rounds"), "{}", err.message);
+    assert_eq!(
+        s.ir.nodes_of(s.ir.modules()[0]),
+        ir.nodes_of(ir.modules()[0])
+    );
+    // The derived bound is enough: this design needs fewer rounds than 2 * port bits + 1.
+    let (_, pass) = run_with(build(), vec![], |_| {});
+    assert!(
+        u64::from(pass.rounds.rounds) <= pass.rounds.bound,
+        "{:?}",
+        pass.rounds
+    );
+    assert_eq!(pass.rounds.bound, 2 * pass.rounds.port_bits + 1);
+}
+
+#[test]
+fn a_port_value_changes_at_most_twice() {
+    let mut ir = BitIr::new();
+    // The child inverts its input. The parent register reads it back: the input of the child is
+    // unset, then 0, then x, and the parent register leaves its claim.
+    let c = ir.add_module("c");
+    let a = ir.add_input(c, "a", 0).unwrap();
+    ir.add_output(c, "o", 0, a.not()).unwrap();
+    let (t, clk, rst, _) = top(&mut ir);
+    let p = async_flop(&mut ir, t, clk, rst, "p", None, |ir, q| {
+        ir.inst(t, c, "u", &[q]).unwrap().1[0]
+    });
+    observe(&mut ir, t, &[p]);
+    let (s, pass) = run_with(ir, vec![], |p| p.measure = true);
+    assert_eq!(claim(&pass, &s, t, p), None);
+    assert!(pass.hyps.is_empty(), "{:?}", pass.hyps);
+    assert_eq!(pass.rounds.max_changes, 2, "{:?}", pass.rounds);
+    assert!(pass.rounds.rounds >= 4, "{:?}", pass.rounds);
+}
+
+/// Top, two middle instances, each with two instances of the shared enable child.
+fn hier() -> (BitIr, BModuleId) {
+    let mut ir = BitIr::new();
+    let (leaf, _) = en_child(&mut ir, "leaf");
+    let mid = ir.add_module("mid");
+    let r = ir.add_input(mid, "r", 0).unwrap();
+    let ck = ir.add_input(mid, "clk", 0).unwrap();
+    let x = ir.add_input(mid, "x", 0).unwrap();
+    let a = ir.inst(mid, leaf, "a", &[r, ck, Lit::FALSE]).unwrap().1[0];
+    let b = ir.inst(mid, leaf, "b", &[r, ck, x]).unwrap().1[0];
+    let o = ir.xor(mid, a, b, None).unwrap();
+    ir.add_output(mid, "o", 0, o).unwrap();
+    let (t, clk, rst, x) = top(&mut ir);
+    let m0 = ir
+        .inst(t, mid, "m0", &[rst.not(), clk, Lit::FALSE])
+        .unwrap()
+        .1[0];
+    let m1 = ir.inst(t, mid, "m1", &[rst.not(), clk, x]).unwrap().1[0];
+    observe(&mut ir, t, &[m0, m1]);
+    (ir, leaf)
+}
+
+#[test]
+fn the_rounds_do_not_depend_on_the_threads() {
+    let (ir, leaf) = hier();
+    let out = sc_kernel::determinism_check(|| {
+        let (_, pass) = run_with(ir.clone(), vec![], |p| p.measure = true);
+        let notes: Vec<String> = pass.notes().iter().map(|d| d.message.clone()).collect();
+        (
+            pass.claims.clone(),
+            pass.hyps
+                .iter()
+                .map(|h| (h.module.index(), h.output, h.pin, h.value))
+                .collect::<Vec<_>>(),
+            pass.rounds.clone(),
+            notes,
+        )
+    });
+    assert!(
+        out.3.iter().any(|n| n.starts_with("module leaf: ")),
+        "{:?}",
+        out.3
+    );
+    assert!(out.2.rounds >= 3);
+    let _ = leaf;
+}
