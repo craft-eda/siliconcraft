@@ -2923,7 +2923,14 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
 
     #[test]
     fn a_later_set_of_a_knob_wins_over_the_flow_own() {
-        let own = set_args(&broken_variant("x.y"), &["a".to_owned()], None, None).unwrap();
+        let own = set_args(
+            &broken_variant("x.y"),
+            &["a".to_owned()],
+            None,
+            &BTreeMap::new(),
+            None,
+        )
+        .unwrap();
         assert!(
             own.contains(&"synth.dont_use=[\"a\"]".to_owned()),
             "{own:?}"
