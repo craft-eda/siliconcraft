@@ -184,6 +184,7 @@ pub(crate) fn run(root: &Path, variant: &str, to: &str, cpu_limit: u64, alloc: b
             jobs: 1,
             dry: true,
             record: false,
+            summary: None,
             to: Some(to.to_owned()),
             equiv: None,
             kit: super::kit::Kit::Sky130,

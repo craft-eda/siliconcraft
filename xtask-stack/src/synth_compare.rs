@@ -577,6 +577,7 @@ fn ours_side(env: &Env, v: &Variant, period_ps: Option<u64>) -> Result<(Side, Ou
         jobs: 1,
         dry: true,
         record: false,
+        summary: None,
         to: None,
         profile: None,
         equiv: if env.o.equiv {

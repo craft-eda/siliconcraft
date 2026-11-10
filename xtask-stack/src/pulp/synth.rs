@@ -27,6 +27,7 @@ use super::proctree::{Killed, Measured};
 use super::results::{DIRTY_ARGS, Machine, Skipped, Status, output_dir, utc_stamp, write_new};
 use super::slang_args;
 use super::stage_c::{self, StageCRow};
+use super::summary;
 use super::timing::{self, TimingOutcome, TimingRow};
 use crate::synth_area::{LibCells, Totals, design_totals, flow_text_with, liberty_files_cells};
 
@@ -246,6 +247,8 @@ pub(crate) struct Options {
     pub dry: bool,
     /// Write to `bench/results/` instead of `target/bench/`.
     pub record: bool,
+    /// Write a Markdown summary against the previous run to this file.
+    pub summary: Option<PathBuf>,
     /// Stop after this step (a path of `STEPS`); the netlist is then not read.
     pub to: Option<String>,
     /// Capture a Tracy trace of each step (`bench corpus profile`).
@@ -2035,6 +2038,26 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
             "wrote {}",
             path.strip_prefix(root).unwrap_or(&path).display()
         );
+        if let Some(out) = &o.summary {
+            summary::write(
+                root,
+                out,
+                &sweep.target_id,
+                &path,
+                &sweep
+                    .rows
+                    .iter()
+                    .map(|r| (r.design_id.clone(), r.status.as_str().to_owned()))
+                    .collect::<Vec<_>>(),
+                |t| {
+                    Ok(Sweep::parse(t)?
+                        .rows
+                        .iter()
+                        .map(|r| (r.design_id.clone(), r.status.as_str().to_owned()))
+                        .collect())
+                },
+            )?;
+        }
     }
     Ok(logs)
 }
@@ -2462,6 +2485,7 @@ mod tests {
             jobs: 2,
             dry: true,
             record: false,
+            summary: None,
             to: None,
             profile: None,
             equiv: None,
@@ -2561,6 +2585,7 @@ mod tests {
             jobs: 1,
             dry: true,
             record: false,
+            summary: None,
             to: None,
             profile: None,
             equiv: None,
@@ -2653,6 +2678,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             jobs: 1,
             dry: true,
             record: false,
+            summary: None,
             to: None,
             profile: None,
             equiv: None,
@@ -2775,6 +2801,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             jobs: 1,
             dry: false,
             record: true,
+            summary: None,
             to: None,
             profile: None,
             equiv: None,
@@ -2802,6 +2829,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             jobs: 1,
             dry: true,
             record: true,
+            summary: None,
             to: None,
             profile: None,
             equiv: None,
@@ -2831,6 +2859,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             jobs: 1,
             dry: true,
             record: false,
+            summary: None,
             to: None,
             profile: None,
             equiv: None,
@@ -3319,6 +3348,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             jobs: 1,
             dry: true,
             record: false,
+            summary: None,
             to: None,
             profile: None,
             equiv: None,

@@ -21,6 +21,7 @@ pub(crate) mod signoff;
 pub(crate) mod slang_args;
 pub(crate) mod stage_c;
 pub(crate) mod stale;
+pub(crate) mod summary;
 pub(crate) mod synth;
 pub(crate) mod timing;
 
@@ -70,6 +71,10 @@ pub enum Action {
         /// `origin/main`). Without it the file goes to `target/bench/`.
         #[arg(long, conflicts_with = "dry")]
         record: bool,
+        /// After the result file, write a Markdown summary (counts per status, newly ok, no
+        /// longer ok) against the newest recorded result of the target to this file.
+        #[arg(long, value_name = "PATH", conflicts_with = "dry")]
+        summary: Option<PathBuf>,
         /// With `--tool sc`: read the variants without the Slang options (every knob of them
         /// at its default). The rows then say `slang_args_applied = false`. It is the baseline
         /// that shows what the options change.
@@ -109,6 +114,10 @@ pub enum Action {
         /// `origin/main`). Without it the file goes to `target/bench/`.
         #[arg(long, conflicts_with = "dry")]
         record: bool,
+        /// After the result file, write a Markdown summary (counts per status, newly ok, no
+        /// longer ok) against the newest recorded result of the target to this file.
+        #[arg(long, value_name = "PATH", conflicts_with = "dry")]
+        summary: Option<PathBuf>,
         /// Check each netlist against its RTL with `equiv.netlist` as a last step `equiv`,
         /// with the clock and resets of `bench/corpus/pulp-equiv.toml` (a variant without an
         /// entry fails at `setup`). The result goes to the target `sc-synth-equiv-sky130`, and
@@ -396,6 +405,7 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
             mem_cap,
             dry,
             record,
+            summary,
             no_slang_options,
         } => elaborate::run(
             root,
@@ -408,6 +418,7 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
                 mem_cap_mib: mem_cap * 1024,
                 dry: *dry,
                 record: *record,
+                summary: summary.clone(),
                 with_slang_args: !*no_slang_options,
             },
         ),
@@ -419,6 +430,7 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
             jobs,
             dry,
             record,
+            summary,
             equiv,
             equiv_time,
             equiv_engine,
@@ -439,6 +451,7 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
                 jobs: *jobs,
                 dry: *dry,
                 record: *record,
+                summary: summary.clone(),
                 to: None,
                 profile: None,
                 equiv: if *equiv {
@@ -593,6 +606,7 @@ mod platform_tests {
             mem_cap: 1,
             dry: false,
             record: false,
+            summary: None,
             no_slang_options: false,
         };
         let err = run(Path::new("/nonexistent"), &action).unwrap_err();

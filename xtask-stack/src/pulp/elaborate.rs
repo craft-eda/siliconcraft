@@ -27,6 +27,7 @@ use super::results::{
     output_dir, utc_stamp,
 };
 use super::slang_args;
+use super::summary;
 use crate::corpus::{Runner, unsupported_constructs};
 
 /// The tool of an elaboration target.
@@ -58,6 +59,8 @@ pub(crate) struct Options {
     pub dry: bool,
     /// Write to `bench/results/` instead of `target/bench/`.
     pub record: bool,
+    /// Write a Markdown summary against the previous run to this file.
+    pub summary: Option<PathBuf>,
     /// Whether our frontend reads with the Slang options (`false`: the baseline).
     pub with_slang_args: bool,
 }
@@ -635,6 +638,26 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<()> {
             "wrote {}",
             path.strip_prefix(root).unwrap_or(&path).display()
         );
+        if let Some(out) = &o.summary {
+            summary::write(
+                root,
+                out,
+                &sweep.target_id,
+                &path,
+                &sweep
+                    .rows
+                    .iter()
+                    .map(|r| (r.design_id.clone(), r.status.as_str().to_owned()))
+                    .collect::<Vec<_>>(),
+                |t| {
+                    Ok(Sweep::parse(t)?
+                        .rows
+                        .iter()
+                        .map(|r| (r.design_id.clone(), r.status.as_str().to_owned()))
+                        .collect())
+                },
+            )?;
+        }
     }
     Ok(())
 }
@@ -727,6 +750,7 @@ mod tests {
             mem_cap_mib: 1,
             dry: true,
             record: false,
+            summary: None,
             with_slang_args,
         }
     }

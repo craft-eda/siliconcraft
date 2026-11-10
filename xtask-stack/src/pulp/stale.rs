@@ -5,7 +5,7 @@
 //! sweeps changed on the main branch. Result files are read with the types of their writers.
 
 use std::fmt::{self, Write as _};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use anyhow::{Context, Result, bail};
@@ -93,9 +93,13 @@ fn is_stamped(name: &str) -> bool {
         && b[15] == b'Z'
 }
 
-/// The commit and dirty flag of the newest result of `target` (the greatest stamped file name),
-/// or `None` when there is none.
-fn newest(root: &Path, target: &str, read: Reader) -> Result<Option<Recorded>> {
+/// The path of the newest stamped result of `target` (the greatest stamped file name) other
+/// than the file called `except`, or `None` when there is none.
+pub(crate) fn newest_path(
+    root: &Path,
+    target: &str,
+    except: Option<&str>,
+) -> Result<Option<PathBuf>> {
     let dir = root.join(RESULTS_DIR).join(target);
     let entries = match std::fs::read_dir(&dir) {
         Ok(e) => e,
@@ -105,14 +109,18 @@ fn newest(root: &Path, target: &str, read: Reader) -> Result<Option<Recorded>> {
     let mut names = Vec::new();
     for entry in entries {
         let name = entry?.file_name().to_string_lossy().into_owned();
-        if is_stamped(&name) {
+        if is_stamped(&name) && Some(name.as_str()) != except {
             names.push(name);
         }
     }
-    let Some(last) = names.iter().max() else {
+    Ok(names.iter().max().map(|n| dir.join(n)))
+}
+
+/// The commit and dirty flag of the newest result of `target`, or `None` when there is none.
+fn newest(root: &Path, target: &str, read: Reader) -> Result<Option<Recorded>> {
+    let Some(path) = newest_path(root, target, None)? else {
         return Ok(None);
     };
-    let path = dir.join(last);
     let text = std::fs::read_to_string(&path)
         .with_context(|| format!("cannot read {}", path.display()))?;
     read(&text)
