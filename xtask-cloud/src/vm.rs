@@ -69,18 +69,19 @@ pub struct VmSpec {
     pub jit_config: String,
 }
 
+/// Every VM ends with its run: the termination action is `DELETE` and the run lasts at most
+/// [`MAX_RUN_SECONDS`], so a stopped VM never keeps the cache disk attached.
 fn scheduling(p: Provisioning) -> Scheduling {
-    match p {
-        Provisioning::Spot => Scheduling::new()
-            .set_provisioning_model(scheduling::ProvisioningModel::Spot)
-            .set_instance_termination_action(scheduling::InstanceTerminationAction::Delete)
-            .set_max_run_duration(
-                google_cloud_compute_v1::model::Duration::new().set_seconds(MAX_RUN_SECONDS),
-            ),
-        Provisioning::Standard => {
-            Scheduling::new().set_provisioning_model(scheduling::ProvisioningModel::Standard)
-        }
-    }
+    let model = match p {
+        Provisioning::Spot => scheduling::ProvisioningModel::Spot,
+        Provisioning::Standard => scheduling::ProvisioningModel::Standard,
+    };
+    Scheduling::new()
+        .set_provisioning_model(model)
+        .set_instance_termination_action(scheduling::InstanceTerminationAction::Delete)
+        .set_max_run_duration(
+            google_cloud_compute_v1::model::Duration::new().set_seconds(MAX_RUN_SECONDS),
+        )
 }
 
 /// The request body of the insert.
@@ -146,7 +147,29 @@ pub fn operation_stockout(op: &Operation) -> bool {
     })
 }
 
-/// Whether an HTTP status says the resource does not exist.
+/// Whether text names a stockout code as a whole word (codes are upper case with underscores).
+#[must_use]
+pub fn text_stockout(text: &str) -> bool {
+    text.split(|c: char| !(c.is_ascii_uppercase() || c == '_'))
+        .any(stockout_reason)
+}
+
+/// Whether the error of the insert call itself is a stockout. The call normally succeeds and the
+/// stockout comes on the finished operation ([`operation_stockout`]). The error of the call
+/// does not expose a code field: the Compute error body (`error.errors[].reason`) is not part of
+/// the `Status` of the crate (`google-cloud-gax` `error/rpc.rs`, `Status` has `code`, `message`,
+/// `details`; `google-cloud-gax-internal` `http.rs:617` keeps the raw body only when the body is
+/// no `Status`). So this reads the `Debug` form of the error, which includes the details and
+/// the message, for the stockout codes. It is a best effort that no test of ours can reach
+/// without the API.
+#[must_use]
+pub fn error_stockout(e: &google_cloud_compute_v1::Error) -> bool {
+    text_stockout(&format!("{e:?}"))
+}
+
+/// Whether an HTTP status says the resource does not exist. `OperationError::Generic.status_code`
+/// is the HTTP status of the operation (`google-cloud-compute-v1` `errors.rs:28-32` sets it from
+/// `Operation.http_error_status_code`), so 404 is the right test there too.
 #[must_use]
 pub fn not_found_status(code: Option<u16>) -> bool {
     code == Some(404)
@@ -251,8 +274,15 @@ pub async fn create(spec: &VmSpec) -> Result<()> {
         .set_zone(&spec.zone)
         .set_body(instance(spec))
         .send()
-        .await
-        .context("cannot insert the instance")?;
+        .await;
+    let op = match op {
+        Ok(op) => op,
+        Err(e) if error_stockout(&e) => {
+            eprintln!("no capacity in {}", spec.zone);
+            return append_github_output(&create_output(false));
+        }
+        Err(e) => return Err(e).context("cannot insert the instance"),
+    };
     let op = finish(&zones, &spec.project, &spec.zone, op).await?;
     if operation_stockout(&op) {
         eprintln!("no capacity in {}", spec.zone);
@@ -396,7 +426,7 @@ mod tests {
     }
 
     #[test]
-    fn standard_differs_only_in_scheduling() {
+    fn standard_differs_only_in_the_provisioning_model() {
         let spot = instance(&spec(Provisioning::Spot));
         let std = instance(&spec(Provisioning::Standard));
         let s = std.scheduling.clone().unwrap();
@@ -404,9 +434,13 @@ mod tests {
             s.provisioning_model,
             Some(scheduling::ProvisioningModel::Standard)
         );
-        assert_eq!(s.instance_termination_action, None);
+        assert_eq!(
+            s.instance_termination_action,
+            Some(scheduling::InstanceTerminationAction::Delete)
+        );
+        assert_eq!(s.max_run_duration.as_ref().unwrap().seconds, Some(14400));
         let mut a = spot;
-        a.scheduling = std.scheduling.clone();
+        a.scheduling.as_mut().unwrap().provisioning_model = s.provisioning_model;
         assert_eq!(a, std);
     }
 
@@ -430,6 +464,18 @@ mod tests {
         assert!(operation_stockout(&failed("ZONE_RESOURCE_POOL_EXHAUSTED")));
         assert!(!operation_stockout(&failed("QUOTA_EXCEEDED")));
         assert!(!operation_stockout(&Operation::new()));
+    }
+
+    #[test]
+    fn a_stockout_code_in_error_text_is_found_as_a_word() {
+        assert!(text_stockout(
+            "Status { details: [ErrorInfo { reason: \"ZONE_RESOURCE_POOL_EXHAUSTED_WITH_DETAILS\" }] }"
+        ));
+        assert!(text_stockout("code ZONE_RESOURCE_POOL_EXHAUSTED."));
+        assert!(!text_stockout(
+            "QUOTA_EXCEEDED in ZONE_RESOURCE_POOL_EXHAUSTED_X"
+        ));
+        assert!(!text_stockout("nothing here"));
     }
 
     #[test]
