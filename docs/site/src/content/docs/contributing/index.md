@@ -66,7 +66,7 @@ cargo xtask docs serve
 
 ## Scheduled benchmark runs
 
-The workflow `bench-nightly.yml` runs the PULP corpus benchmark on a Compute Engine spot VM when an input changed; `bench-merge.yml` merges the pull request with the results. The design is on the [Scheduled benchmark runs](/design/platform/scheduled-benchmarks/) page. The owner sets it up once, by hand, in this order.
+The workflow `bench-nightly.yml` runs the PULP corpus benchmark every day at 07:17 UTC on a Compute Engine spot VM when an input changed; `bench-merge.yml` merges the pull request with the results. The design is on the [Scheduled benchmark runs](/design/platform/scheduled-benchmarks/) page. The jobs other than `bench` run on the runner scale set `home`, which needs nix. The owner sets it up once, by hand, in this order.
 
 ### GitHub App
 

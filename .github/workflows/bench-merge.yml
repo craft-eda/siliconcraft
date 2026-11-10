@@ -21,12 +21,9 @@ jobs:
       github.event.workflow_run.conclusion == 'success'
       && startsWith(github.event.workflow_run.head_branch, 'bench/nightly-')
       && github.event.workflow_run.pull_requests[0].number
-    runs-on: [self-hosted, siliconcraft-nix]
+    runs-on: home
     timeout-minutes: 30
     steps:
-      # The runner unit makes ~/.config/gh inaccessible (InaccessiblePaths), so gh gets its own
-      # empty config folder for this job.
-      - run: echo "GH_CONFIG_DIR=$RUNNER_TEMP/gh" >> "$GITHUB_ENV"
       - uses: actions/checkout@v7
       - id: app
         uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
@@ -44,7 +41,7 @@ jobs:
           HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
         run: |
           if reason=$(nix develop -c cargo xtask bot merge-check "$PR" 2>&1); then
-            # The host runner's PATH has no gh; it comes from the dev shell.
+            # gh comes from the dev shell.
             nix develop -c gh pr merge "$PR" --squash --delete-branch --match-head-commit "$HEAD_SHA"
           else
             { printf 'Not merged by the bot.\n\n'; printf '%s\n' "$reason" | sed 's/^/    /'; } > "$RUNNER_TEMP/reason.md"

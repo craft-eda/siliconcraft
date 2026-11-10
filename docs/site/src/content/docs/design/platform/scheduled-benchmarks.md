@@ -5,7 +5,7 @@ description: The PULP corpus benchmark on a Compute Engine spot VM, with results
 
 ## Decision
 
-The workflow `bench-nightly` is started by hand (`workflow_dispatch` with the inputs `force`, `provisioning` and `attempt`). When an input of the PULP corpus benchmark changed on `main`, the sweeps `sc-elaborate` and `sc-synth-sky130` run on a Compute Engine spot VM and record their result files. A pull request adds the files and merges when `ci` passes. A start with no changed input creates no VM and no pull request.
+The workflow `bench-nightly` starts every day at 07:17 UTC (`schedule`) and can be started by hand (`workflow_dispatch` with the inputs `force`, `provisioning` and `attempt`). When an input of the PULP corpus benchmark changed on `main`, the sweeps `sc-elaborate` and `sc-synth-sky130` run on a Compute Engine spot VM and record their result files. A pull request adds the files and merges when `ci` passes. A start with no changed input creates no VM and no pull request.
 
 The VM is a just-in-time (JIT) self-hosted GitHub runner. It registers for one job and then shuts down, so GitHub shows the logs and a lost VM shows as a failed job. Three commands do one job each, and no command wraps the work of another:
 
@@ -19,7 +19,7 @@ The VM is a just-in-time (JIT) self-hosted GitHub runner. It registers for one j
 
 ```mermaid
 flowchart TD
-  cron["Manual start (workflow_dispatch)"] --> stale["plan on the host: bench corpus stale"]
+  cron["Daily at 07:17 UTC, or by hand"] --> stale["plan on home: bench corpus stale"]
   stale -->|"nothing stale"| green["Green, no VM"]
   stale -->|"stale targets"| jit["JIT runner config, label gce-spot-RUNID"]
   jit --> create["cloud vm create"]
@@ -46,9 +46,17 @@ flowchart TD
 
 With `GITHUB_OUTPUT` set it writes `run`, one `<subcommand>=true|false` per target and `sha`, the `origin/main` commit of the planning step. The `bench` job checks out exactly that commit, which `--record` needs.
 
+### Runners
+
+`plan`, `cleanup` and the job of `bench-merge` run on the runner scale set `home`; `bench` runs on the VM. The scale set starts one runner per job, so these short jobs do not queue behind `ci` on a single host runner. Every step takes its tools, `gh` included, from `nix develop`.
+
+### Start time
+
+07:17 UTC is 02:17 in New York in winter and 03:17 in summer: the hours of least demand in the region of the zone `us-east1-b`, when a spot VM is least likely to be reclaimed. A start off the full hour avoids the minutes when GitHub's scheduler is busiest and delays scheduled runs most. A cold run takes 40 to 90 minutes, so it ends before the working day of the region starts.
+
 ### Login
 
-The host job asks GitHub for an OIDC token. Workload Identity Federation (WIF) exchanges it: the pool `github` and provider `siliconcraft` accept the token only when the repository is `zarubaf/siliconcraft` and the ref is `refs/heads/main`. The token then impersonates the service account `sc-ci-launcher`. No key is stored anywhere. The launcher account may create and delete instances in the project `siliconcraft-ci` and may run the VM as `sc-ci-vm`, which holds only the log writer role.
+The `plan` and `cleanup` jobs ask GitHub for an OIDC token. Workload Identity Federation (WIF) exchanges it: the pool `github` and provider `siliconcraft` accept the token only when the repository is `zarubaf/siliconcraft` and the ref is `refs/heads/main`. The token then impersonates the service account `sc-ci-launcher`. No key is stored anywhere. The launcher account may create and delete instances in the project `siliconcraft-ci` and may run the VM as `sc-ci-vm`, which holds only the log writer role.
 
 ### Retry ladder
 
@@ -84,7 +92,7 @@ The workflow `bench-merge` runs after a successful `ci` on a branch `bench/night
 - every changed path is under `bench/results/`;
 - the head commit has a successful `ci` check run.
 
-Then the workflow squash-merges and deletes the branch. Otherwise it comments the first failing rule and leaves the pull request open. A `main` that moved meanwhile does not block the merge, because the pull request only adds files. Merging is a workflow because the repository is private on GitHub Free: no branch protection, no rulesets and no native auto-merge. The pull request is opened with an App token, because one opened with `GITHUB_TOKEN` does not trigger `ci`.
+Then the workflow squash-merges and deletes the branch. A design that fails is a row whose failure class (`<step>/<code or status>`) must have an issue in the file's `issues` map; the harness writes the map empty, so a sweep with a new failure class fails `ci` (`the_recorded_sweeps_parse_and_name_their_failure_classes`). `bench-merge` then does not run and the pull request stays open until someone adds the issue to the file or closes it. Otherwise it comments the first failing rule and leaves the pull request open. A `main` that moved meanwhile does not block the merge, because the pull request only adds files. Merging is a workflow because the repository is private on GitHub Free: no branch protection, no rulesets and no native auto-merge. The pull request is opened with an App token, because one opened with `GITHUB_TOKEN` does not trigger `ci`.
 
 ### Tracking, not gating
 
@@ -92,7 +100,7 @@ The sweeps run without `--equiv`. This deviates from the rule that a benchmark n
 
 ## Crate choice
 
-The `cloud` commands are the package `xtask-cloud`, forwarded by the driver like `xtask-stack`. They use `google-cloud-compute-v1` 4.1.0 (features `instances`, `disks` and `zone-operations`) and `google-cloud-auth` 1.18.0, both from googleapis/google-cloud-rust (Apache-2.0, maintained by Google, GA since 2025-12, released 2026-10) and `tokio` (current-thread runtime, `rt` and `time` only). They fit because they give typed requests for exactly the calls they make and read the credentials file of the WIF login. `gcloud` at run time is rejected: it is a large install on the host runner, its output is text to parse and the error of a stockout would be a string. The package is separate because the crates bring an async runtime and an HTTP and TLS stack that the driver and `xtask-stack` do not build, so the driver keeps starting in seconds.
+The `cloud` commands are the package `xtask-cloud`, forwarded by the driver like `xtask-stack`. They use `google-cloud-compute-v1` 4.1.0 (features `instances`, `disks` and `zone-operations`) and `google-cloud-auth` 1.18.0, both from googleapis/google-cloud-rust (Apache-2.0, maintained by Google, GA since 2025-12, released 2026-10) and `tokio` (current-thread runtime, `rt` and `time` only). They fit because they give typed requests for exactly the calls they make and read the credentials file of the WIF login. `gcloud` at run time is rejected: it is a large install on every runner, its output is text to parse and the error of a stockout would be a string. The package is separate because the crates bring an async runtime and an HTTP and TLS stack that the driver and `xtask-stack` do not build, so the driver keeps starting in seconds.
 
 A stockout shows on the finished insert operation, not on the call. `create` then writes `created=false` and `cause=stockout` to `GITHUB_OUTPUT` and exits 0.
 
@@ -100,6 +108,8 @@ A stockout shows on the finished insert operation, not on the call. `create` the
 
 - The repository is private on GitHub Free: no branch protection, rulesets or native auto-merge (`allow_auto_merge` is false and the protection API answers 403).
 - Bench pages are generated from `bench/results/**.json`, so a results-only pull request updates the docs with no page edit.
+- Start time: Google publishes no spot reclaim rate by hour; reclaims follow demand in the region. The one reclaim seen so far was at 15:11 UTC on 2026-11-10 (run 42833754829), a weekday morning in the region's time zone.
+- Runners: on 2026-11-10, with one host runner shared with `ci`, `cleanup` of run 42850313166 waited 55 minutes (17:45 to 18:40 UTC) to delete a VM that had finished.
 - The last recorded `sc-synth-sky130` sweep (2026-11-03) had 20 designs and about 3600 s of summed wall time on a 16-thread, 64 GB host, with step caps of 1800 s CPU, 7200 s wall and 12 GiB.
 - Machine choice, measured on 2026-11-10. That sweep used 1.57 threads per design on average (5642 s CPU over 3603 s wall) and peaked at 11.5 GB (redmule). The run therefore uses `--jobs 4` on 16 vCPU and 64 GB, which keeps the per-step memory cap at 16 GB, above the peak.
 - `n4d-standard-16` (AMD Turin, 4.1 GHz maximum boost) had the lowest spot price among the types with the fastest threads: about 0.18 USD per hour in us-east1. The source is the price list at gcloud-compute.com, read on 2026-11-08. For comparison, `c3d-standard-16` costs 0.17 USD per hour in us-central1 and 0.46 USD per hour in europe-west4, and `c4d-standard-16` 0.32 USD per hour in us-central1.
@@ -109,6 +119,7 @@ A stockout shows on the finished insert operation, not on the call. `create` the
 ## What would change it
 
 - A paid GitHub plan with native auto-merge: the `bench-merge` workflow goes away.
+- Reclaims that cluster at another hour in the cause records of the runs: the start time moves.
 - A run longer than a spot VM usually survives: the first attempts use standard provisioning, or the sweep is split by target.
 - Equivalence becoming part of the scheduled sweeps: the sweeps get `--equiv` and the tracking-only rule goes.
 - A sweep that needs more than one VM at a time: the single read-write cache disk becomes one disk per VM.
