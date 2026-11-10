@@ -255,15 +255,15 @@ pub struct Seeds {
     pub x_guards: usize,
     /// The candidates from the RTL in the paired loop, after repeats are dropped and the cap.
     pub rtl: usize,
-    /// The simulation constants of the gold register bits that no flop pairs (a register that
-    /// only holds its reset value, the flop removed), and of their x latches, in the paired
-    /// loop.
+    /// The simulation constants of the gold register bits that no name or register pair covers
+    /// (the target: a register that only holds its reset value, its flop removed), and of their
+    /// x latches, in the paired loop.
     pub holds: usize,
     /// The counts of the register pairing.
     pub reg_stats: RegPairStats,
     /// How many of `candidates` come first: the name and register pairs, the x latches of the
     /// paired gold bits at 0, the simulation classes of two register bits, the excused
-    /// equalities, the x guards and the candidates from the RTL. The other simulation
+    /// equalities, the x guards, the holds and the candidates from the RTL. The other simulation
     /// candidates follow.
     pub paired: usize,
     /// The simulation candidates without repeats among themselves (a repeat of a pair stays).
@@ -273,7 +273,8 @@ pub struct Seeds {
 /// The candidate lemma set that `induct` starts from: the exact name pairs, the register
 /// pairs by name (the polarity from the name table), the x latch of each paired gold bit at 0,
 /// the simulation classes of two register bits, the excused equalities of two free-start
-/// register bits ([`crate::excused`]), the x guards, then the other simulation candidates.
+/// register bits ([`crate::excused`]), the x guards, the simulation constants of the gold bits
+/// that no pair covers, then the other simulation candidates.
 /// Duplicates are dropped
 /// (the first occurrence stays), so the order is deterministic. `sim` is the rounds, steps and
 /// seed of the simulation candidates.
@@ -304,7 +305,7 @@ pub fn seeds(
 pub const MAX_RTL_CANDIDATES: usize = 4096;
 
 /// [`seeds`] with the candidates read off the RTL (`rtl`, [`crate::rtl`]) in the paired loop
-/// after the x guards: those not already there, at most [`MAX_RTL_CANDIDATES`]. The
+/// after the holds: those not already there, at most [`MAX_RTL_CANDIDATES`]. The
 /// simulation candidates are as in [`seeds`].
 #[must_use]
 pub fn seeds_with(
@@ -370,8 +371,9 @@ pub fn seeds_with(
     // is 1, and a pair may be inductive only together with that.
     let found = crate::excused::excused_search(aig, names, rails, sim.0, sim.1, sim.2);
     let (excused, excused_bits_cut) = (found.candidates, found.bits_cut);
-    // A gold register bit that no flop pairs is one whose flop synthesis replaced by the
-    // constant it holds. The pairs that read it are inductive only together with that constant,
+    // A gold register bit that no name or register pair covers is, in the case this targets, a
+    // register whose flop synthesis replaced by the constant it holds (an ambiguous or
+    // unreadable name gives the same). The pairs that read it are inductive only together with that constant,
     // so it joins the paired loop: left to the second loop, the pairs fail first and the loop
     // that runs on every simulation candidate has to do the whole proof. Its x latch joins too.
     let paired_gold: std::collections::HashSet<u32> = regs
@@ -1176,6 +1178,27 @@ mod tests {
             .collect();
         let out = induct(&aig, &rails, first, without, &budget);
         assert!(out.proves.is_empty(), "{out:?}");
+    }
+
+    #[test]
+    fn the_x_latch_of_an_unpaired_gold_register_joins_with_it() {
+        // l0 and l1 pair; l2 is the unpaired gold register with the x latch l3 (both 0), the
+        // pair l4 and l5 only by exact name.
+        let d = design(&[false; 6]);
+        let t = table(
+            &d,
+            &[(0, G, "a"), (1, I, "a_reg"), (2, G, "b"), (4, G, "q\\x"), (5, I, "q\\x")],
+        );
+        let l = |k: usize| d.aig.latch_lit(d.ids[k]).unwrap_or_else(|| panic!("latch"));
+        let mut rails = RailMap::new();
+        rails.insert(l(2), l(3));
+        let s = seeds(&d.aig, &t, &rails, (4, 8, 7), SimScope::Cones);
+        let paired = &s.candidates[..s.paired];
+        assert!(paired.contains(&Candidate::Const(l(2), false)), "{paired:?}");
+        assert!(paired.contains(&Candidate::Const(l(3), false)), "{paired:?}");
+        // The name pair is covered: its constants stay with the simulation.
+        assert!(!paired.contains(&Candidate::Const(l(4), false)), "{paired:?}");
+        assert_eq!(s.holds, 2);
     }
 
     #[test]
