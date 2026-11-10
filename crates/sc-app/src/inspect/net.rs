@@ -53,47 +53,8 @@ pub fn net_endpoints(
     while at < rows {
         let row = at;
         at += 1;
-        let endpoint = if row < pins {
-            let raw = u32::try_from(row).map_err(|_| invalid("row id overflow"))?;
-            let inst = d.pins.inst.get(raw).raw();
-            if !*d.pins.alive.get(raw)
-                || !instance_live(d, inst)
-                || *d.pins.net.get(raw) != Some(sc_core::id::NetId::new(net))
-            {
-                continue;
-            }
-            Endpoint {
-                kind: Kind::Pin,
-                id: raw,
-                name: text(d, d.pins.port.get(raw).raw(), limits),
-                bit: d.pins.bit_of(PinId::new(raw)),
-                owner_kind: Kind::Instance,
-                owner_id: inst,
-                owner_name: text(d, d.insts.name.get(inst).raw(), limits),
-                rect: super::properties::instance_rect(d, inst),
-            }
-        } else {
-            let raw = u32::try_from(row - pins).map_err(|_| invalid("row id overflow"))?;
-            let module = d.ports.module.get(raw).raw();
-            if !*d.ports.alive.get(raw)
-                || !module_live(d, module)
-                || d.ports
-                    .net_of(PortId::new(raw))
-                    .map(sc_core::id::NetId::raw)
-                    != Some(net)
-            {
-                continue;
-            }
-            Endpoint {
-                kind: Kind::Port,
-                id: raw,
-                name: text(d, d.ports.name.get(raw).raw(), limits),
-                bit: d.ports.bit_of(PortId::new(raw)),
-                owner_kind: Kind::Module,
-                owner_id: module,
-                owner_name: text(d, d.modules.name.get(module).raw(), limits),
-                rect: None,
-            }
+        let Some(endpoint) = endpoint_row(d, net, row, pins, limits)? else {
+            continue;
         };
         if items.len() == limit {
             return Ok(Page {
@@ -104,4 +65,58 @@ pub fn net_endpoints(
         items.push(endpoint);
     }
     Ok(Page { items, next: None })
+}
+
+/// The endpoint at row `row` of the pin rows then the port rows (`pins` is the pin row count), or
+/// `None` when the row is not a live endpoint of `net`.
+pub(crate) fn endpoint_row(
+    d: &Design,
+    net: u32,
+    row: u64,
+    pins: u64,
+    limits: &Limits,
+) -> Result<Option<Endpoint>, Error> {
+    let endpoint = if row < pins {
+        let raw = u32::try_from(row).map_err(|_| invalid("row id overflow"))?;
+        let inst = d.pins.inst.get(raw).raw();
+        if !*d.pins.alive.get(raw)
+            || !instance_live(d, inst)
+            || *d.pins.net.get(raw) != Some(sc_core::id::NetId::new(net))
+        {
+            return Ok(None);
+        }
+        Endpoint {
+            kind: Kind::Pin,
+            id: raw,
+            name: text(d, d.pins.port.get(raw).raw(), limits),
+            bit: d.pins.bit_of(PinId::new(raw)),
+            owner_kind: Kind::Instance,
+            owner_id: inst,
+            owner_name: text(d, d.insts.name.get(inst).raw(), limits),
+            rect: super::properties::instance_rect(d, inst),
+        }
+    } else {
+        let raw = u32::try_from(row - pins).map_err(|_| invalid("row id overflow"))?;
+        let module = d.ports.module.get(raw).raw();
+        if !*d.ports.alive.get(raw)
+            || !module_live(d, module)
+            || d.ports
+                .net_of(PortId::new(raw))
+                .map(sc_core::id::NetId::raw)
+                != Some(net)
+        {
+            return Ok(None);
+        }
+        Endpoint {
+            kind: Kind::Port,
+            id: raw,
+            name: text(d, d.ports.name.get(raw).raw(), limits),
+            bit: d.ports.bit_of(PortId::new(raw)),
+            owner_kind: Kind::Module,
+            owner_id: module,
+            owner_name: text(d, d.modules.name.get(module).raw(), limits),
+            rect: None,
+        }
+    };
+    Ok(Some(endpoint))
 }

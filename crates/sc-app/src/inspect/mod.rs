@@ -5,15 +5,19 @@
 //! not change. Row ids are creation order. Work per call is bounded by the page size and the
 //! rows scanned to fill it. Nothing here holds a lease, a catalog or a budget.
 
+mod connect;
 mod hierarchy;
 mod net;
 mod properties;
 mod search;
+mod shapes;
 
+pub use connect::{Connection, Dir, PinPoint, instance_connections, net_points};
 pub use hierarchy::hierarchy;
 pub use net::{Endpoint, net_endpoints};
 pub use properties::{Properties, properties};
 pub use search::search;
+pub use shapes::{NetShapeRow, NetShapes, net_shapes};
 
 use sc_db::Design;
 
@@ -24,6 +28,10 @@ pub struct Limits {
     pub max_page: usize,
     /// Longest name or path in a reply, in bytes; longer text is cut.
     pub max_text: usize,
+    /// Most other pins listed for one net of an instance (the nearest ones); more is a cut.
+    pub max_nearest: usize,
+    /// Most rectangles in one reply of net geometry.
+    pub max_shapes: usize,
 }
 
 impl Default for Limits {
@@ -31,6 +39,8 @@ impl Default for Limits {
         Self {
             max_page: 1000,
             max_text: 4096,
+            max_nearest: 256,
+            max_shapes: 50_000,
         }
     }
 }
