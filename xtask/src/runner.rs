@@ -65,7 +65,8 @@ fn unit_name() -> String {
     format!("actions-runner-{NAME}.service")
 }
 
-fn repo() -> Result<String> {
+/// The `owner/name` of the repository of the current checkout.
+pub(crate) fn repo() -> Result<String> {
     Ok(cmd::output(
         "gh",
         &[

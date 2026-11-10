@@ -33,6 +33,7 @@ C-design	f5f1fd	Category: needs a spec or ADR before work starts
 C-research	f5f1fd	Category: investigation with a written answer as output
 C-discussion	f5f1fd	Category: open question for discussion
 C-tracking-issue	f5f1fd	Category: epic; tracks sub-issues
+C-bench-nightly	f5f1fd	Category: failed scheduled benchmark run
 I-crash	e10c02	Issue: session crash or abort
 I-nondeterministic	e10c02	Issue: output differs between runs or thread counts
 I-slow	e10c02	Issue: runtime problem

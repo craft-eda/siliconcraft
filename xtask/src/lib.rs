@@ -3,6 +3,7 @@
 //! package `xtask-stack`; the driver forwards them to it (`xtask/src/stack.rs`).
 
 mod affected;
+mod bot;
 mod cache;
 mod ci;
 #[allow(clippy::must_use_candidate, clippy::missing_errors_doc)]
@@ -99,6 +100,12 @@ pub enum Command {
     Coverage(Forward),
     /// Check crate dependencies against the layer table in `xtask/layers.toml`.
     Layers,
+    /// Steps of the scheduled benchmark that the GitHub App performs: open the results pull
+    /// request, check it before the merge, start the next attempt of a run without a VM.
+    Bot {
+        #[command(subcommand)]
+        action: bot::Action,
+    },
     /// Sync GitHub labels with `.github/labels.tsv`.
     Labels {
         /// Also delete labels that are not in the file.
@@ -237,6 +244,7 @@ pub fn run(cli: Cli) -> Result<()> {
         Command::Layers => layers::check(&workspace_root()),
         Command::Labels { prune } => labels::sync(&workspace_root(), prune),
         Command::Runner { action } => runner::run(&action),
+        Command::Bot { action } => bot::run(&action),
         Command::Worktree { action } => worktree::run(&action),
         Command::Donor { action } => donor::run(&action),
         Command::Examples { bless, only } => {
