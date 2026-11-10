@@ -1,0 +1,696 @@
+//! The timer of a served checkpoint: one timer per content id, built once from the snapshot with
+//! the defaults of the timing knobs, and the summary and path windows read from it.
+//!
+//! [`build`] runs one full update and keeps the timer behind a mutex with the summary of both
+//! checks. [`TimerModel::paths`] walks the worst paths for a request. Nothing here reads a clock
+//! or starts a thread: the server owns the state machine around it (`sc-server::timing`). A
+//! build is cancelled through its [`Job`]. The build uses the rayon pool, so it must not be
+//! called from a pool thread that something waits on.
+//!
+//! Limits: path walks are serial, so one path request holds the mutex for the walk of at most
+//! `count` paths (`scan` paths with `from`). The peak memory of a request is the paths it
+//! returns plus those of one walk.
+
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+use sc_api::diag::Diagnostic;
+use sc_api::knob::{KnobValues, Knobs};
+use sc_core::id::{PinId, PortId};
+use sc_db::{Design, Snapshot};
+use sc_kernel::Job;
+use sc_timing::checks::EndKind;
+use sc_timing::checks::flop::CheckLabel;
+use sc_timing::codes::{NO_LIBRARY, QUERY_NO_CLOCK, QUERY_NO_PIN, UNCONSTRAINED};
+use sc_timing::cons::UNCLOCKED;
+pub use sc_timing::path::Check;
+use sc_timing::path::{PathClass, PathGroup, PointKind, StartKind};
+use sc_timing::{
+    ClockId, HfnKnobs, Path, PathFilter, Rf, Scenario, Timer, TimingKnobs, VertexId, WireKnobs,
+};
+use serde::Serialize;
+
+use crate::inspect::NetIndex;
+
+const SC: Scenario = Scenario(0);
+
+/// Most bins of a slack histogram.
+pub const MAX_BINS: usize = 64;
+
+/// Why there is no timer.
+#[derive(Debug)]
+pub enum BuildError {
+    /// The design cannot be timed: no library set (`TIM0108`) or no constraints (`TIM0501`).
+    Unavailable(Diagnostic),
+    /// The build or the update failed.
+    Failed(Diagnostic),
+    /// The job was cancelled.
+    Cancelled,
+}
+
+/// WNS, TNS and failing endpoints of one check.
+#[derive(Debug, Clone, Serialize)]
+pub struct Figures {
+    /// The worst slack in ps; `null` when no endpoint is timed for this clock and check.
+    pub wns: Option<f64>,
+    /// The sum of the negative slacks in ps.
+    pub tns: f64,
+    /// The number of endpoints with a negative slack.
+    pub failing: u32,
+}
+
+/// One row of the summary: a capture clock.
+#[derive(Debug, Clone, Serialize)]
+pub struct ClockRow {
+    /// The clock name, or `(unclocked)` for the checks with no capture clock.
+    pub name: String,
+    /// The period in ps; `null` for a clock without one (unclocked, or generated and not made).
+    pub period: Option<f64>,
+    /// The setup figures.
+    pub setup: Figures,
+    /// The hold figures.
+    pub hold: Figures,
+}
+
+/// A slack histogram of the timed endpoints of one check. Bin `i` is the slacks from
+/// `first + i * width` up to but not including `first + (i + 1) * width`; a slack on an edge is
+/// in the bin that starts there. The width is the smallest of 1, 2 and 5 times a power of ten
+/// in ps for which the bins from the one of the worst slack to the one of the best slack are at
+/// most [`MAX_BINS`]; `first` is a multiple of the width, so 0 is always an edge and no bin
+/// holds both failing and passing endpoints. Every timed endpoint counts once, with its worst
+/// slack across clocks and edges.
+#[derive(Debug, Clone, Serialize)]
+pub struct Histogram {
+    /// The width of a bin in ps.
+    pub width: f64,
+    /// The lower edge of the first bin in ps.
+    pub first: f64,
+    /// The count of each bin; empty when no endpoint is timed.
+    pub counts: Vec<u64>,
+}
+
+/// The figures of one check over the whole design.
+#[derive(Debug, Clone, Serialize)]
+pub struct CheckSummary {
+    /// `setup` or `hold`.
+    pub check: &'static str,
+    /// The endpoints with a slack for this check.
+    pub timed: u64,
+    /// The whole design: every timed endpoint once, with its worst slack.
+    pub total: Figures,
+    /// The histogram of the timed endpoints.
+    pub histogram: Histogram,
+}
+
+/// The summary of the timer.
+#[derive(Debug, Clone, Serialize)]
+pub struct Summary {
+    /// The endpoints of the design, timed or not.
+    pub endpoints: u64,
+    /// One row per capture clock, in clock order, the unclocked row last.
+    pub clocks: Vec<ClockRow>,
+    /// Setup, then hold.
+    pub checks: Vec<CheckSummary>,
+}
+
+/// A built timer with its summary.
+pub struct TimerModel {
+    timer: Mutex<Timer>,
+    summary: Summary,
+}
+
+fn z(x: f64) -> f64 {
+    x + 0.0
+}
+
+fn finite(x: f64) -> Option<f64> {
+    x.is_finite().then(|| z(x))
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn default_knobs() -> KnobValues {
+    let mut v = KnobValues::new();
+    for d in TimingKnobs::defs()
+        .into_iter()
+        .chain(WireKnobs::defs())
+        .chain(HfnKnobs::defs())
+    {
+        v.insert(d.name, d.default);
+    }
+    v
+}
+
+fn classify(job: &Job, d: Diagnostic) -> BuildError {
+    if job.is_cancelled() {
+        BuildError::Cancelled
+    } else if *d.code() == NO_LIBRARY {
+        BuildError::Unavailable(d)
+    } else {
+        BuildError::Failed(d)
+    }
+}
+
+/// Builds the timer of `snap` and runs one full update. `step` is told the name of each phase
+/// before it starts. The knobs are their defaults.
+///
+/// # Errors
+/// [`BuildError::Unavailable`] without a library set or without constraints (no clock gives
+/// no endpoint a capture clock), [`BuildError::Cancelled`] after `job.cancel()`, else
+/// [`BuildError::Failed`] with the diagnostic of the timer.
+pub fn build(snap: &Snapshot, job: &Job, step: &dyn Fn(&str)) -> Result<TimerModel, BuildError> {
+    if snap.design.libs.is_none() {
+        return Err(BuildError::Unavailable(Diagnostic::new(
+            NO_LIBRARY,
+            "the checkpoint has no library set, so the timer has no timing data",
+        )));
+    }
+    if snap.design.constraints.cmds.is_empty() {
+        return Err(BuildError::Unavailable(Diagnostic::new(
+            UNCONSTRAINED,
+            "the checkpoint has no timing constraints, so no endpoint has a capture clock",
+        )));
+    }
+    let values = default_knobs();
+    let knobs = TimingKnobs::from_values(&values).map_err(BuildError::Failed)?;
+    let wire = WireKnobs::from_values(&values).map_err(BuildError::Failed)?;
+    step("Building the timing graph");
+    let (mut t, _notes) =
+        Timer::new_buffered(snap, &knobs, &wire, None, job).map_err(|d| classify(job, d))?;
+    if t.resolved().clocks.is_empty() {
+        return Err(BuildError::Unavailable(Diagnostic::new(
+            UNCONSTRAINED,
+            "the constraints define no clock, so no endpoint has a capture clock",
+        )));
+    }
+    step("Propagating arrivals");
+    t.update_full(job).map_err(|d| classify(job, d))?;
+    step("Summarising endpoints");
+    let summary = summarise(&mut t).map_err(|d| classify(job, d))?;
+    Ok(TimerModel {
+        timer: Mutex::new(t),
+        summary,
+    })
+}
+
+fn figures(wns: f64, tns: f64, failing: u32) -> Figures {
+    Figures {
+        wns: finite(wns),
+        tns: z(tns),
+        failing,
+    }
+}
+
+/// The histogram of `slacks` by the rule of [`Histogram`].
+#[must_use]
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss,
+    reason = "bin indices are small non-negative whole numbers"
+)]
+pub fn histogram(slacks: &[f64]) -> Histogram {
+    let (lo, hi) = slacks
+        .iter()
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), &s| {
+            (a.min(s), b.max(s))
+        });
+    if !lo.is_finite() {
+        return Histogram {
+            width: 1.0,
+            first: 0.0,
+            counts: Vec::new(),
+        };
+    }
+    let mut width = 1.0;
+    'found: for k in -3..=15 {
+        for m in [1.0, 2.0, 5.0] {
+            let w = m * 10f64.powi(k);
+            let n = ((hi / w).floor() - (lo / w).floor()) + 1.0;
+            if n <= MAX_BINS as f64 {
+                width = w;
+                break 'found;
+            }
+        }
+    }
+    let first_ix = (lo / width).floor();
+    let bins = ((hi / width).floor() - first_ix) as usize + 1;
+    let mut counts = vec![0_u64; bins];
+    for &s in slacks {
+        let ix = (((s / width).floor() - first_ix) as usize).min(bins - 1);
+        counts[ix] += 1;
+    }
+    Histogram {
+        width,
+        first: z(first_ix * width),
+        counts,
+    }
+}
+
+fn blank_row(name: String, period: Option<f64>) -> ClockRow {
+    let empty = Figures {
+        wns: None,
+        tns: 0.0,
+        failing: 0,
+    };
+    ClockRow {
+        name,
+        period,
+        setup: empty.clone(),
+        hold: empty,
+    }
+}
+
+fn summarise(t: &mut Timer) -> Result<Summary, Diagnostic> {
+    let rows = t.summary(SC)?;
+    let mut clocks: Vec<ClockRow> = t
+        .resolved()
+        .clocks
+        .iter()
+        .map(|c| blank_row(c.name.clone(), finite(c.period)))
+        .collect();
+    let mut unclocked: Option<ClockRow> = None;
+    for r in rows.iter().filter(|r| r.class == PathClass::All) {
+        let slot = match r.group {
+            PathGroup::Total => continue,
+            PathGroup::Clock(ClockId(i)) => match clocks.get_mut(i as usize) {
+                Some(c) => c,
+                None => continue,
+            },
+            PathGroup::Unclocked => unclocked
+                .get_or_insert_with(|| blank_row(sc_timing::path::UNCLOCKED_NAME.to_owned(), None)),
+        };
+        let f = figures(r.wns, r.tns, r.violators);
+        match r.check {
+            Check::Setup => slot.setup = f,
+            Check::Hold => slot.hold = f,
+        }
+    }
+    clocks.extend(unclocked);
+    let mut checks = Vec::new();
+    for check in [Check::Setup, Check::Hold] {
+        let slacks: Vec<f64> = t
+            .endpoint_slacks(SC, check.el())?
+            .into_iter()
+            .map(|(_, s)| s)
+            .collect();
+        let total = rows
+            .iter()
+            .find(|r| r.check == check && r.group == PathGroup::Total)
+            .map_or_else(
+                || figures(f64::NAN, 0.0, 0),
+                |r| figures(r.wns, r.tns, r.violators),
+            );
+        checks.push(CheckSummary {
+            check: check.name(),
+            timed: slacks.len() as u64,
+            total,
+            histogram: histogram(&slacks),
+        });
+    }
+    Ok(Summary {
+        endpoints: t.endpoints().len() as u64,
+        clocks,
+        checks,
+    })
+}
+
+/// One point of a path.
+#[derive(Debug, Serialize)]
+pub struct PointOut {
+    /// `pin` or `net`.
+    pub kind: &'static str,
+    /// The flat name of the pin, or the name of the net.
+    pub pin: String,
+    /// The instance of a cell pin; `null` for a port and a net.
+    pub cell: Option<String>,
+    /// The library cell of a cell pin.
+    pub master: Option<String>,
+    /// The sinks of the net the pin drives.
+    pub fanout: Option<u32>,
+    /// The load on the net in fF.
+    pub cap: Option<f64>,
+    /// The slew in ps.
+    pub slew: Option<f64>,
+    /// The delay added at the point in ps.
+    pub incr: f64,
+    /// The arrival time in ps.
+    pub arrival: f64,
+    /// `rise` or `fall`.
+    pub edge: &'static str,
+    /// The x of the pin in DBU; `null` for a net, an unplaced pin or a pin with no shape.
+    pub x: Option<i32>,
+    /// The y of the pin in DBU.
+    pub y: Option<i32>,
+}
+
+/// The launch side of a path.
+#[derive(Debug, Serialize)]
+pub struct LaunchOut {
+    /// The launch clock; `null` without one.
+    pub clock: Option<String>,
+    /// The edge at the clock source.
+    pub edge: &'static str,
+    /// `input_port`, `register`, `clock_data` or `latch_borrow`.
+    pub kind: &'static str,
+    /// The instance of a register, or the port.
+    pub name: String,
+    /// The library cell of a register.
+    pub cell: Option<String>,
+    /// The time of the launch edge in ps.
+    pub edge_time: f64,
+    /// The clock network delay up to the start in ps.
+    pub latency: f64,
+    /// `true` when the latency is the propagated delay of the clock.
+    pub propagated: bool,
+    /// The input delay of an input port in ps.
+    pub ext_delay: Option<f64>,
+    /// The time a latch borrowed in ps.
+    pub borrow: Option<f64>,
+}
+
+/// The capture side of a path: the rows of the capture clock section and of the result.
+#[derive(Debug, Serialize)]
+pub struct CaptureOut {
+    /// The capture clock; `null` without one.
+    pub clock: Option<String>,
+    /// The capture edge at the clock source.
+    pub edge: &'static str,
+    /// `flop`, `output_port`, `latch` or `clock_gate`.
+    pub kind: &'static str,
+    /// The instance of a register, or the port.
+    pub name: String,
+    /// The library cell of a register.
+    pub cell: Option<String>,
+    /// The time of the capture edge in ps, without latency.
+    pub edge_time: f64,
+    /// The clock network delay at the capture pin in ps.
+    pub latency: f64,
+    /// `true` when the latency is the propagated delay of the clock.
+    pub propagated: bool,
+    /// The clock reconvergence pessimism in ps. Always `null`: the timer does not remove it.
+    pub reconvergence_pessimism: Option<f64>,
+    /// What the clock uncertainty adds to the required time in ps (negative for setup).
+    pub uncertainty: f64,
+    /// `lib_setup`, `lib_hold`, `output_delay`, `time_borrowed` or `max_delay`.
+    pub check: &'static str,
+    /// What the check adds to the required time in ps: the setup time and the output delay
+    /// subtract, the hold time adds.
+    pub check_delta: f64,
+}
+
+/// A path.
+#[derive(Debug, Serialize)]
+pub struct PathOut {
+    /// `setup` or `hold`.
+    pub check: &'static str,
+    /// The first pin of the path (the clock pin of a register, or the port).
+    pub startpoint: String,
+    /// The endpoint pin.
+    pub endpoint: String,
+    /// The launch clock; `null` without one.
+    pub launch_clock: Option<String>,
+    /// The capture clock; `null` without one.
+    pub capture_clock: Option<String>,
+    /// The edge of the data at the endpoint.
+    pub edge: &'static str,
+    /// The slack in ps.
+    pub slack: f64,
+    /// The arrival time at the endpoint in ps.
+    pub arrival: f64,
+    /// The required time at the endpoint in ps.
+    pub required: f64,
+    /// The number of nets the data crosses from the startpoint to the endpoint: the driver
+    /// pins on the path.
+    pub depth: u32,
+    /// The data path delay in ps: the arrival at the endpoint less the arrival of the launch
+    /// clock at the startpoint.
+    pub delay: f64,
+    /// The launch side.
+    pub launch: LaunchOut,
+    /// The capture side; `null` when the endpoint has no check of its own (`TIM0705`).
+    pub capture: Option<CaptureOut>,
+    /// The points from the startpoint to the endpoint.
+    pub points: Vec<PointOut>,
+    /// The abstract estimated cell views the path passes through.
+    pub estimated_macros: Vec<String>,
+}
+
+/// What a path window asks for. Names are flat names of pins and ports, exact.
+#[derive(Debug, Clone)]
+pub struct PathQuery {
+    /// Setup or hold.
+    pub check: Check,
+    /// The most paths to return.
+    pub count: usize,
+    /// Only paths that start at this instance, port or clock pin: found among the worst
+    /// `scan` paths that the other filters keep.
+    pub from: Option<String>,
+    /// Only paths through this pin or port.
+    pub through: Option<String>,
+    /// Only paths to this endpoint pin or port.
+    pub to: Option<String>,
+    /// Only paths captured by this clock.
+    pub clock: Option<String>,
+    /// The paths walked to find those that match `from`.
+    pub scan: usize,
+}
+
+/// The answer to a path window.
+#[derive(Debug, Serialize)]
+pub struct PathsOut {
+    /// `setup` or `hold`.
+    pub check: &'static str,
+    /// The paths, worst first.
+    pub paths: Vec<PathOut>,
+    /// With `from`: the number of paths walked.
+    pub scanned: Option<usize>,
+    /// `true` when `from` was given and the scan limit was reached, so a matching path may be
+    /// missing.
+    pub truncated: bool,
+}
+
+/// A request that cannot be answered.
+#[derive(Debug)]
+pub enum QueryError {
+    /// A name is not a pin, a port or a clock (`TIM0702`, `TIM0703`).
+    Name(Diagnostic),
+    /// The timer failed.
+    Timer(Diagnostic),
+}
+
+impl From<Diagnostic> for QueryError {
+    fn from(d: Diagnostic) -> Self {
+        QueryError::Timer(d)
+    }
+}
+
+fn edge(rf: Rf) -> &'static str {
+    match rf {
+        Rf::Rise => "rise",
+        Rf::Fall => "fall",
+    }
+}
+
+fn instance_of(pin: &str) -> Option<String> {
+    pin.rsplit_once('/').map(|(i, _)| i.to_owned())
+}
+
+fn place(t: &Timer, design: &Design, index: &NetIndex, v: VertexId) -> (Option<i32>, Option<i32>) {
+    let Some(src) = t.graph().vertex_src.get(v.0 as usize) else {
+        return (None, None);
+    };
+    let pins = design.pins.len();
+    let found = if src.0 < pins {
+        design.pin_point(PinId::new(src.0))
+    } else {
+        let port = src.0 - pins;
+        design.port_point_in(PortId::new(port), index.io_pins_of(port))
+    };
+    found.map_or((None, None), |p| (Some(p.x), Some(p.y)))
+}
+
+fn path_out(t: &Timer, design: &Design, index: &NetIndex, check: Check, p: &Path) -> PathOut {
+    let l = &p.launch;
+    let launch_clock = (l.clock != UNCLOCKED).then(|| l.clock_name.clone());
+    let capture_clock = p
+        .capture
+        .as_ref()
+        .filter(|c| c.capture.clock != UNCLOCKED)
+        .map(|c| c.clock_name.clone());
+    let depth = p.points.iter().filter(|x| x.kind == PointKind::Net).count();
+    PathOut {
+        check: check.name(),
+        startpoint: t.name(l.start),
+        endpoint: p.endpoint_name.clone(),
+        launch_clock: launch_clock.clone(),
+        capture_clock,
+        edge: edge(p.rf),
+        slack: z(p.slack),
+        arrival: z(p.arrival),
+        required: z(p.required),
+        depth: u32::try_from(depth).unwrap_or(u32::MAX),
+        delay: z(p.arrival - (l.clock_time + l.latency)),
+        launch: LaunchOut {
+            clock: launch_clock,
+            edge: edge(l.edge),
+            kind: match l.kind {
+                StartKind::InputPort => "input_port",
+                StartKind::Register(_) => "register",
+                StartKind::ClockData => "clock_data",
+                StartKind::LatchBorrow => "latch_borrow",
+            },
+            name: l.name.clone(),
+            cell: l.cell.clone(),
+            edge_time: z(l.clock_time),
+            latency: z(l.latency),
+            propagated: l.propagated,
+            ext_delay: l.ext_delay.map(z),
+            borrow: l.borrow.map(z),
+        },
+        capture: p.capture.as_ref().map(|c| {
+            let cap = &c.capture;
+            CaptureOut {
+                clock: (cap.clock != UNCLOCKED).then(|| c.clock_name.clone()),
+                edge: edge(cap.edge),
+                kind: match c.kind {
+                    EndKind::FlopD => "flop",
+                    EndKind::Output => "output_port",
+                    EndKind::LatchD => "latch",
+                    EndKind::IcgEnable => "clock_gate",
+                },
+                name: c.name.clone(),
+                cell: c.cell.clone(),
+                edge_time: z(cap.edge_time),
+                latency: z(cap.latency),
+                propagated: c.propagated,
+                reconvergence_pessimism: None,
+                uncertainty: z(cap.unc_delta),
+                check: match cap.label {
+                    CheckLabel::LibSetup => "lib_setup",
+                    CheckLabel::LibHold => "lib_hold",
+                    CheckLabel::OutputDelay => "output_delay",
+                    CheckLabel::TimeBorrowed => "time_borrowed",
+                    CheckLabel::MaxDelay => "max_delay",
+                },
+                check_delta: z(cap.check_delta),
+            }
+        }),
+        points: p
+            .points
+            .iter()
+            .map(|x| {
+                let is_pin = x.kind == PointKind::Pin;
+                let (px, py) = if is_pin {
+                    place(t, design, index, x.vertex)
+                } else {
+                    (None, None)
+                };
+                PointOut {
+                    kind: if is_pin { "pin" } else { "net" },
+                    pin: x.name.clone(),
+                    cell: if is_pin && x.cell.is_some() {
+                        instance_of(&x.name)
+                    } else {
+                        None
+                    },
+                    master: x.cell.clone(),
+                    fanout: x.fanout,
+                    cap: x.cap.map(z),
+                    slew: finite(x.slew),
+                    incr: z(x.incr),
+                    arrival: z(x.at),
+                    edge: edge(x.rf),
+                    x: px,
+                    y: py,
+                }
+            })
+            .collect(),
+        estimated_macros: p.estimated.clone(),
+    }
+}
+
+fn pin_of(t: &Timer, name: &str) -> Result<VertexId, QueryError> {
+    t.vertex(name).ok_or_else(|| {
+        QueryError::Name(Diagnostic::new(
+            QUERY_NO_PIN,
+            format!("the timing graph has no pin or port named `{name}`"),
+        ))
+    })
+}
+
+impl TimerModel {
+    /// The summary, made once by the build.
+    #[must_use]
+    pub fn summary(&self) -> &Summary {
+        &self.summary
+    }
+
+    /// The worst paths for `q`, worst first.
+    ///
+    /// # Errors
+    /// [`QueryError::Name`] for a name that is no pin, port or clock; [`QueryError::Timer`] for
+    /// a walk that fails.
+    pub fn paths(
+        &self,
+        design: &Design,
+        index: &NetIndex,
+        q: &PathQuery,
+    ) -> Result<PathsOut, QueryError> {
+        let mut t = lock(&self.timer);
+        let clock = match &q.clock {
+            Some(name) => Some(
+                t.resolved()
+                    .clocks
+                    .iter()
+                    .position(|c| &c.name == name)
+                    .and_then(|i| u32::try_from(i).ok())
+                    .map(ClockId)
+                    .ok_or_else(|| {
+                        QueryError::Name(Diagnostic::new(
+                            QUERY_NO_CLOCK,
+                            format!("the constraints define no clock named `{name}`"),
+                        ))
+                    })?,
+            ),
+            None => None,
+        };
+        let endpoint = q.to.as_deref().map(|n| pin_of(&t, n)).transpose()?;
+        let through = q.through.as_deref().map(|n| pin_of(&t, n)).transpose()?;
+        let f = PathFilter {
+            clock,
+            endpoint,
+            through,
+            tag: None,
+            el: q.check.el(),
+        };
+        let fetch = if q.from.is_some() {
+            q.scan.max(q.count)
+        } else {
+            q.count
+        };
+        let mut paths = t.critical_paths(fetch, &f)?;
+        let walked = paths.len();
+        let mut truncated = false;
+        if let Some(from) = &q.from {
+            truncated = walked >= fetch;
+            let keep: Vec<bool> = paths
+                .iter()
+                .map(|p| p.launch.name == *from || t.name(p.launch.start) == *from)
+                .collect();
+            let mut it = keep.into_iter();
+            paths.retain(|_| it.next().unwrap_or(false));
+        }
+        paths.truncate(q.count);
+        Ok(PathsOut {
+            check: q.check.name(),
+            paths: paths
+                .iter()
+                .map(|p| path_out(&t, design, index, q.check, p))
+                .collect(),
+            scanned: q.from.as_ref().map(|_| walked),
+            truncated,
+        })
+    }
+}

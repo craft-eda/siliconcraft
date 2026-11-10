@@ -32,6 +32,7 @@ pub(crate) mod route;
 pub mod run;
 pub mod rundir;
 pub mod sections;
+pub mod served_timing;
 pub mod session;
 pub mod sink;
 pub mod store;

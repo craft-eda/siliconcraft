@@ -13,6 +13,8 @@ Layer 4, see `xtask/layers.toml`. Owns the concrete command registry (`registry.
 - The binary `sc-app-fake-slang` is the source of `sc-fake-slang`, built here because `CARGO_BIN_EXE_*` names only the binaries of the test's own package; the tests of `rtl.read` and `synth.elaborate` pin it as `slang`. `sc-app-fake-abc` is the same for `sc-fake-abc` of `sc-synth`; the tests of `synth.logic_opt` pin a copy as `abc`.
 - Design pages: `design/timing/timing-engine.md`, `design/frontend-and-synthesis/rtl-frontend.md`, `design/tools-and-ui/flows-and-step-hashes.mdx`, `design/tools-and-ui/step-contracts.mdx`, `design/tools-and-ui/run-directory-and-resume.mdx`, `design/formats-and-io/bookshelf-masters.mdx`, `design/formats-and-io/def-import.mdx`, `design/formats-and-io/tie-cells.mdx`, `design/frontend-and-synthesis/bit-lowering.md`, `design/floorplan/floorplan-init.md`, `design/floorplan/power-grid.md`, `design/tools-and-ui/command-help.mdx`.
 
+- `served_timing.rs` is the timer of a served checkpoint for `sc-server`: `build` (default knobs, one full update, the summary and the histogram of both checks) and `TimerModel::paths` (the path window with pin places). It reads no clock and starts no thread; the state machine is in `sc-server`. Values are those of `timing.paths`, a test in `sc-server` compares them.
+
 ## Invariants
 
 - The registry is the single table of commands. The CLI and the docs are generated from it. A bad registration gives `APP0001` to `APP0033` and is not registered.

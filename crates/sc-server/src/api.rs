@@ -7,6 +7,8 @@ use hyper::body::{Bytes, Incoming};
 use hyper::header::{ALLOW, CACHE_CONTROL, CONTENT_TYPE, HeaderValue, IF_NONE_MATCH};
 use hyper::{Method, Request, Response, StatusCode};
 use sc_app::inspect::{self, Connection, Endpoint, Entry, Kind, Page, PinPoint, Properties};
+use sc_app::served_timing::{Check, PathQuery, QueryError, TimerModel};
+
 use serde_json::{Value, json};
 
 use crate::hub::View;
@@ -283,6 +285,164 @@ fn inspect_reply(
     }
 }
 
+/// The check a `check` parameter names.
+fn check_param(text: &str) -> Result<Check, ApiError> {
+    match text {
+        "setup" => Ok(Check::Setup),
+        "hold" => Ok(Check::Hold),
+        _ => Err(ApiError::bad("`check` is `setup` or `hold`")),
+    }
+}
+
+/// A name filter of `timing/paths`, no longer than the text limit.
+fn name_param(query: &Query, key: &str, config: &Config) -> Result<Option<String>, ApiError> {
+    match query.get(key) {
+        Some("") => Err(ApiError::bad(&format!("`{key}` is empty"))),
+        Some(v) if v.len() > config.limits.max_text => Err(ApiError::bad(&format!(
+            "`{key}` is longer than {} bytes",
+            config.limits.max_text
+        ))),
+        Some(v) => Ok(Some(v.to_owned())),
+        None => Ok(None),
+    }
+}
+
+/// The paths request of `timing/paths`, checked against the limits (never clamped).
+fn path_query(query: &Query, config: &Config) -> Result<PathQuery, ApiError> {
+    query.only(&["check", "count", "from", "through", "to", "clock"])?;
+    let check = check_param(
+        query
+            .get("check")
+            .ok_or_else(|| ApiError::bad("`check` is required"))?,
+    )?;
+    let count: usize = query.number("count", config.default_page)?;
+    if count == 0 || count > config.max_paths {
+        return Err(ApiError::bad("`count` is zero or above the limit"));
+    }
+    Ok(PathQuery {
+        check,
+        count,
+        from: name_param(query, "from", config)?,
+        through: name_param(query, "through", config)?,
+        to: name_param(query, "to", config)?,
+        clock: name_param(query, "clock", config)?,
+        scan: config.max_path_scan,
+    })
+}
+
+fn timing_state_reply(state: &Value, cid: &str) -> Response<Full<Bytes>> {
+    let mut v = json!({"content_id": cid});
+    if let (Some(map), Some(src)) = (v.as_object_mut(), state.as_object()) {
+        for (k, x) in src {
+            map.insert(k.clone(), x.clone());
+        }
+    }
+    json_reply(StatusCode::OK, &v, false)
+}
+
+/// The timer of `view`, or the reply that tells why there is none yet: `202` with the state
+/// while the build is on its way, `409` with the state when it cannot finish.
+fn timer_or_state(view: &View) -> Result<Arc<TimerModel>, Response<Full<Bytes>>> {
+    match view.timing.ensure(&view.snapshot) {
+        crate::timing::Found::Ready(m) => Ok(m),
+        crate::timing::Found::State(s, in_flight) => Err(json_reply(
+            if in_flight {
+                StatusCode::ACCEPTED
+            } else {
+                StatusCode::CONFLICT
+            },
+            &json!({"content_id": view.cid, "state": s}),
+            false,
+        )),
+    }
+}
+
+/// `GET /v1/{cid}/timing/...`: the state, the summary and the paths. Never waits for the build.
+async fn timing_get(
+    state: Arc<State>,
+    view: Arc<View>,
+    rest: Vec<String>,
+    query: Query,
+) -> Response<Full<Bytes>> {
+    let config = &state.hub.config;
+    match rest.as_slice() {
+        [s] if s == "state" => match query.only(&[]) {
+            Ok(()) => timing_state_reply(&view.timing.state(), &view.cid),
+            Err(e) => error_reply(&e),
+        },
+        [s] if s == "summary" => {
+            if let Err(e) = query.only(&["check"]) {
+                return error_reply(&e);
+            }
+            let only = match query.get("check").map(check_param).transpose() {
+                Ok(c) => c,
+                Err(e) => return error_reply(&e),
+            };
+            let model = match timer_or_state(&view) {
+                Ok(m) => m,
+                Err(r) => return r,
+            };
+            let mut body = serde_json::to_value(model.summary()).unwrap_or(Value::Null);
+            if let (Some(c), Some(list)) = (only, body["checks"].as_array_mut()) {
+                list.retain(|x| x["check"] == c.name());
+            }
+            body["content_id"] = json!(view.cid);
+            json_reply(StatusCode::OK, &body, false)
+        }
+        [s] if s == "paths" => {
+            let q = match path_query(&query, config) {
+                Ok(q) => q,
+                Err(e) => return error_reply(&e),
+            };
+            let model = match timer_or_state(&view) {
+                Ok(m) => m,
+                Err(r) => return r,
+            };
+            let work = tokio::task::spawn_blocking(move || {
+                let index = view.net_index.get(&view.snapshot.design);
+                let out = model.paths(&view.snapshot.design, index, &q);
+                (out, view.cid.clone())
+            });
+            match work.await {
+                Ok((Ok(out), cid)) => {
+                    let mut body = serde_json::to_value(out).unwrap_or(Value::Null);
+                    body["content_id"] = json!(cid);
+                    json_reply(StatusCode::OK, &body, false)
+                }
+                Ok((Err(QueryError::Name(d)), _)) => error_reply(&ApiError::new(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_params",
+                    &format!("{}: {}", d.code().as_str(), d.message),
+                )),
+                Ok((Err(QueryError::Timer(d)), _)) => error_reply(&ApiError::new(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "internal",
+                    &format!("{}: {}", d.code().as_str(), d.message),
+                )),
+                Err(_) => error_reply(&ApiError::internal("the query did not finish")),
+            }
+        }
+        _ => error_reply(&ApiError::not_found("no such route")),
+    }
+}
+
+/// Finds the view of `cid` and answers a timing route.
+async fn timing_route(
+    state: &Arc<State>,
+    cid: &str,
+    rest: &[&str],
+    query: Query,
+) -> Response<Full<Bytes>> {
+    let Some(view) = state.hub.view_for(cid) else {
+        return error_reply(&ApiError::not_found("unknown content id"));
+    };
+    let rest: Vec<String> = match rest.iter().map(|s| crate::query::decode(s)).collect() {
+        Ok(v) => v,
+        Err(e) => return error_reply(&e),
+    };
+    timing_get(Arc::clone(state), view, rest, query).await
+}
+
 fn status_json(state: &State) -> Value {
     let hub = &state.hub;
     let (view, previous) = hub.pair();
@@ -393,6 +553,25 @@ async fn post(state: &State, req: Request<Incoming>, parts: &[&str]) -> Result<V
             let live = state.live.as_ref().ok_or_else(read_only)?;
             live.redo(body_json(req, max).await?).await
         }
+        ["", "v1", cid, "timing", action] => {
+            let view = state
+                .hub
+                .view_for(cid)
+                .ok_or_else(|| ApiError::not_found("unknown content id"))?;
+            match *action {
+                "cancel" => {
+                    let cancelled = view.timing.cancel();
+                    Ok(
+                        json!({"content_id": view.cid, "cancelled": cancelled, "state": view.timing.state()}),
+                    )
+                }
+                "rerun" => {
+                    view.timing.start(&view.snapshot, true);
+                    Ok(json!({"content_id": view.cid, "state": view.timing.state()}))
+                }
+                _ => Err(ApiError::not_found("no such route")),
+            }
+        }
         ["", "v1", "cancel"] => {
             let live = state.live.as_ref().ok_or_else(read_only)?;
             live.cancel()?;
@@ -481,6 +660,7 @@ pub(crate) async fn route(state: Arc<State>, req: Request<Incoming>) -> Response
                 None => error_reply(&ApiError::not_found("unknown content id")),
             }
         }
+        ["", "v1", cid, "timing", rest @ ..] => timing_route(&state, cid, rest, query).await,
         ["", "v1", cid, rest @ ..] if !rest.is_empty() => {
             let Some(view) = state.hub.view_for(cid) else {
                 return error_reply(&ApiError::not_found("unknown content id"));

@@ -53,6 +53,9 @@ pub(crate) struct View {
     /// The rows of each net, built by the first query that starts from a net. It lives and
     /// dies with the view, so a content id switch drops it.
     pub(crate) net_index: sc_app::inspect::LazyNetIndex,
+    /// The timer of this view, built on the first timing request. It dies with the view, and a
+    /// build that is running is cancelled when the view stops being the current one.
+    pub(crate) timing: crate::timing::ViewTiming,
 }
 
 impl View {
@@ -73,6 +76,7 @@ impl View {
             file,
             asked: Mutex::new(Clock::now()),
             net_index: sc_app::inspect::LazyNetIndex::default(),
+            timing: crate::timing::ViewTiming::new(epoch),
         }
     }
 
@@ -222,6 +226,8 @@ impl Hub {
         let next = Arc::new(View::new(snapshot, archive, epoch, changed, file));
         let old = std::mem::replace(&mut views.current, next);
         old.touch();
+        // The content id switched: a build for the old one is not wanted any more.
+        old.timing.cancel();
         views.previous = Some(old);
         drop(views);
         self.epoch.send_replace(epoch);

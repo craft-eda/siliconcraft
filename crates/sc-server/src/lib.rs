@@ -10,6 +10,7 @@ pub mod pyramid;
 mod query;
 #[cfg(feature = "testing")]
 pub mod testing;
+mod timing;
 
 pub use live::LiveOptions;
 #[cfg(feature = "testing")]
@@ -58,6 +59,10 @@ pub struct Config {
     pub previous_ttl: Duration,
     /// The most changed tiles a status lists; more means "all".
     pub max_changed_tiles: usize,
+    /// The most paths one `timing/paths` request may ask for.
+    pub max_paths: usize,
+    /// The paths walked to find those that start at a `from` name.
+    pub max_path_scan: usize,
 }
 
 impl Default for Config {
@@ -74,6 +79,8 @@ impl Default for Config {
             status_wait: Duration::from_secs(25),
             previous_ttl: Duration::from_secs(60),
             max_changed_tiles: 4096,
+            max_paths: 1000,
+            max_path_scan: 2000,
         }
     }
 }
