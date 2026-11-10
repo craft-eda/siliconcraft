@@ -1949,7 +1949,7 @@ mod tests {
         let cases: Vec<(&str, &str, Vec<RawSection<'_>>)> = vec![(
             "insts.origin",
             "has a value that is not allowed",
-            mutated(base(), "insts.origin", bytes_at(0, vec![2])),
+            mutated(base(), "insts.origin", bytes_at(0, vec![3])),
         )];
         expect_physical_error(cases, |_| db.high_water());
     }

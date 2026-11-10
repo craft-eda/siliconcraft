@@ -2374,11 +2374,15 @@ mod tests {
             assert_eq!(region_kind_from_code(c), Some(k));
         }
         assert_eq!(region_kind_from_code(4), None);
-        for (o, c) in [(InstOrigin::Netlist, 0), (InstOrigin::Repair, 1)] {
+        for (o, c) in [
+            (InstOrigin::Netlist, 0),
+            (InstOrigin::Repair, 1),
+            (InstOrigin::Hold, 2),
+        ] {
             assert_eq!(inst_origin_code(o), c);
             assert_eq!(inst_origin_from_code(c), Some(o));
         }
-        assert_eq!(inst_origin_from_code(2), None);
+        assert_eq!(inst_origin_from_code(3), None);
     }
 
     #[test]

@@ -533,6 +533,6 @@ mod tests {
             assert!(c.explanation.ends_with(&want), "{name}");
             assert_eq!(c.explanation.matches("Severity:").count(), 1, "{name}");
         }
-        assert_eq!(CODES.len(), 58);
+        assert_eq!(CODES.len(), 67);
     }
 }
