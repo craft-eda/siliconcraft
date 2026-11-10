@@ -222,7 +222,17 @@ fn contract_and_knobs() {
     assert_eq!(m.requires, row.requires);
     assert_eq!(m.requires, [Fact::Rtl, Fact::Netlist]);
     assert!(m.provides.is_empty());
-    assert_eq!(m.knobs, ["synth", "datapath", "check", "sat"]);
+    assert_eq!(
+        m.knobs,
+        [
+            "synth",
+            "datapath",
+            "check",
+            "sat",
+            "equiv.resets",
+            "equiv.clock"
+        ]
+    );
     assert_eq!(m.kind, CommandKind::Query);
     assert!(
         m.description.contains("cargo xtask bench sec")
