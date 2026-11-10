@@ -315,6 +315,8 @@ struct Ctx<'a> {
     vector_from: Vec<u8>,
     /// An instance taller than this is a macro (4 rows), drawn as a vector over a raster.
     macro_h: i64,
+    /// The object ids of the macros, ascending: their names are labelled at every level.
+    macros: Vec<u64>,
 }
 
 thread_local! {
@@ -371,7 +373,7 @@ fn rasterize(feats: &[Feature], b: [i64; 4], ts: i64) -> Box<[u8; RASTER_LEN]> {
 /// (an instance more than four rows high; the row height is the median instance height).
 fn keep_overlay(c: &Ctx<'_>, f: &Feature) -> bool {
     match f.layer.kind {
-        Kind::Blockages => true,
+        Kind::Blockages | Kind::Macros => true,
         Kind::Instances => i64::from(f.rect[3]) - i64::from(f.rect[1]) > c.macro_h,
         _ => false,
     }
@@ -653,6 +655,21 @@ fn walk(c: &Ctx<'_>, id: TileId, items: &[Item], sink: &mut Sink) -> Node {
                 sink,
             );
         }
+        // The name of a macro is in every tile it touches, at every level: a tile has the names
+        // of the macros it overlaps, once each: bounded by the number of macros that overlap the
+        // tile (and, at the finest level, by the entry budget that counts the label items).
+        // Macros are vectors at the levels where a client labels them.
+        if !c.macros.is_empty() {
+            let mut labels: Vec<(u64, String)> = kids
+                .iter()
+                .flat_map(|k| k.labels.iter())
+                .filter(|(object, _)| c.macros.binary_search(object).is_ok())
+                .cloned()
+                .collect();
+            labels.sort_by_key(|l| l.0);
+            labels.dedup_by_key(|l| l.0);
+            node.labels = labels;
+        }
         node
     };
     if !node.is_empty() {
@@ -885,7 +902,34 @@ fn span(w: &World, leaf: &Leaf) -> [u32; 4] {
 fn expanded_len(w: &World, leaf: &Leaf) -> usize {
     let [tx0, ty0, tx1, ty1] = span(w, leaf);
     let tiles = (tx1 - tx0 + 1) as usize * (ty1 - ty0 + 1) as usize;
-    tiles + usize::from(leaf.layer == Layer::INSTANCES)
+    if leaf.layer == Layer::MACROS {
+        // A macro is named in every tile it touches, so a client that sees only a part of it has
+        // the name. Macros are few, so the labels stay few.
+        2 * tiles
+    } else {
+        tiles + usize::from(is_named(leaf.layer))
+    }
+}
+
+/// True for the layers whose objects carry a name for a label: instances and macros.
+fn is_named(layer: Layer) -> bool {
+    layer == Layer::INSTANCES || layer == Layer::MACROS
+}
+
+/// The object ids of the macros in `items`, ascending and unique.
+fn macro_objects(items: &[Item], layers: &[Layer]) -> Vec<u64> {
+    let Ok(slot) = layers.binary_search(&Layer::MACROS) else {
+        return Vec::new();
+    };
+    let slot = slot as u16;
+    let mut v: Vec<u64> = items
+        .par_iter()
+        .filter(|i| i.layer == slot)
+        .map(|i| i.object)
+        .collect();
+    v.sort_unstable();
+    v.dedup();
+    v
 }
 
 /// The slot of `layer` in the sorted `layers`.
@@ -899,6 +943,7 @@ fn slot_of(layers: &[Layer], layer: Layer) -> u16 {
 fn expand(w: &World, leaf: &Leaf, slot: u16, out: &mut [Item]) {
     let [tx0, ty0, tx1, ty1] = span(w, leaf);
     let mut slots = out.iter_mut();
+    let everywhere = leaf.layer == Layer::MACROS;
     for ty in ty0..=ty1 {
         for tx in tx0..=tx1 {
             if let Some(dst) = slots.next() {
@@ -910,9 +955,19 @@ fn expand(w: &World, leaf: &Leaf, slot: u16, out: &mut [Item]) {
                     aux: u32::MAX,
                 };
             }
+            if everywhere && let Some(dst) = slots.next() {
+                *dst = Item {
+                    morton: morton(tx, ty),
+                    layer: LABEL_SLOT,
+                    object: leaf.object,
+                    rect: leaf.rect,
+                    aux: leaf.name,
+                };
+            }
         }
     }
-    if leaf.layer == Layer::INSTANCES
+    if !everywhere
+        && is_named(leaf.layer)
         && let Some(dst) = slots.next()
     {
         *dst = Item {
@@ -1082,6 +1137,7 @@ fn content_id(meta: &Meta, entries: &[DirEntry]) -> [u8; 32] {
         h.update(&v.to_le_bytes());
     }
     h.update(&[meta.world.log2_side, meta.world.zmax]);
+    h.update(&meta.dbu_per_micron.to_le_bytes());
     match meta.die {
         Some(d) => {
             h.update(&[1]);
@@ -1153,11 +1209,11 @@ pub fn build(
     .unwrap_or_default();
     layers.retain(|l| *l != Layer::LABELS);
     let slots = layers.len();
-    let counts: [u64; 16] = sc_kernel::reduce::tree_reduce(
+    let counts: [u64; 32] = sc_kernel::reduce::tree_reduce(
         &leaves,
         sc_kernel::reduce::GRAIN,
         |chunk| {
-            let mut n = [0u64; 16];
+            let mut n = [0u64; 32];
             for l in chunk {
                 n[usize::from(l.layer.kind as u8)] += 1;
             }
@@ -1170,7 +1226,7 @@ pub fn build(
             a
         },
     )
-    .unwrap_or([0; 16]);
+    .unwrap_or([0; 32]);
     let rects: Vec<(Kind, u64)> = Kind::ALL
         .iter()
         .filter(|k| counts[usize::from(**k as u8)] > 0)
@@ -1257,6 +1313,7 @@ pub fn build(
         layers: &layers,
         vector_from: vec![world.zmax; slots],
         macro_h: 4 * median_h,
+        macros: macro_objects(&items, &layers),
     };
     ctx.vector_from = decide(&ctx, &min_dim);
     let mut sink = Sink::new(world.zmax, slots);
@@ -1298,6 +1355,10 @@ pub fn build(
         content_id: [0; 32],
         world,
         die: design.die.map(|d| [d.lo.x, d.lo.y, d.hi.x, d.hi.y]),
+        dbu_per_micron: design
+            .libs
+            .as_deref()
+            .map_or(0, sc_db::LibSet::dbu_per_micron),
         groups: {
             let mut g: Vec<u16> = entries.iter().map(|e| e.group).collect();
             g.sort_unstable();

@@ -18,6 +18,8 @@ pub struct ClientMeta {
     pub world: World,
     /// The die box.
     pub die: Option<[f64; 4]>,
+    /// Database units per micron; `None` when the design has no library.
+    pub dbu_per_micron: Option<u32>,
     /// The groups of tiles the archive has: technology layer indices and [`crate::PLACEMENT`].
     pub groups: Vec<u16>,
     /// The names of the technology layers, in library order.
@@ -313,6 +315,10 @@ pub fn parse_meta(json: &str) -> Option<ClientMeta> {
         cid,
         world,
         die,
+        dbu_per_micron: field(json, "dbu_per_micron")
+            .and_then(|d| numbers(d).first().copied())
+            .map(|d| d as u32)
+            .filter(|d| *d > 0),
         groups,
         tech,
         tech_cut: tech_cuts(json),
@@ -450,6 +456,7 @@ impl ClientMeta {
             cid: crate::hex(&meta.content_id),
             world: meta.world,
             die: meta.die.map(|d| d.map(f64::from)),
+            dbu_per_micron: Some(meta.dbu_per_micron).filter(|d| *d > 0),
             groups: meta.groups.clone(),
             tech: meta.tech.iter().map(|t| t.name.clone()).collect(),
             tech_cut: meta

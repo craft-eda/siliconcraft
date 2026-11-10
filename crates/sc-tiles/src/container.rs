@@ -1,9 +1,9 @@
 //! The `.sctiles` archive.
 //!
 //! Header of 128 bytes (little endian): magic `SCTILES\0`, version u32, the length of the layer
-//! section u32, content id (32), origin x and y (i32), log2 side, zmax, 0, die flag (u8 each), 4
-//! zero bytes, die rect (4 x i32), tile count u64, directory offset u64, blob offset u64, file
-//! length u64, zero padding. Then the layer section: the layers present (count u16, then kind u8
+//! section u32, content id (32), origin x and y (i32), log2 side, zmax, 0, die flag (u8 each), the
+//! database units per micron u32 (0 when the design has no library), die rect (4 x i32), tile count
+//! u64, directory offset u64, blob offset u64, file length u64, zero padding. Then the layer section: the layers present (count u16, then kind u8
 //! and technology index u16 each; `u16::MAX` for none) and the technology layers in library order
 //! (count u16, then name length u8, the name, kind u8 and direction u8 each). Then the
 //! directory, 40 bytes per blob sorted by `(z, x, y, group)`: z u8, group u16, 1 zero byte, x u32,
@@ -43,6 +43,8 @@ pub struct Meta {
     pub world: World,
     /// The die, if the design has one.
     pub die: Option<[i32; 4]>,
+    /// Database units per micron of the design's library; 0 when it has none.
+    pub dbu_per_micron: u32,
     /// The groups with at least one blob: technology layer indices, and [`crate::PLACEMENT`].
     pub groups: Vec<u16>,
     /// The layers present.
@@ -111,7 +113,7 @@ pub(crate) fn write(
     h.push(meta.world.zmax);
     h.push(0);
     h.push(u8::from(meta.die.is_some()));
-    h.extend_from_slice(&[0; 4]);
+    h.extend_from_slice(&meta.dbu_per_micron.to_le_bytes());
     for v in meta.die.unwrap_or([0; 4]) {
         h.extend_from_slice(&v.to_le_bytes());
     }
@@ -361,6 +363,7 @@ impl Archive {
             },
             die: (die_flag == 1)
                 .then(|| [i32_at(b, 64), i32_at(b, 68), i32_at(b, 72), i32_at(b, 76)]),
+            dbu_per_micron: u32_at(b, 60),
             groups: groups.into_iter().collect(),
             layers,
             layer_sizes,
@@ -465,6 +468,11 @@ impl Meta {
                 }
             })
             .collect();
+        let dbu = if self.dbu_per_micron == 0 {
+            "null".to_owned()
+        } else {
+            self.dbu_per_micron.to_string()
+        };
         let groups: Vec<String> = self
             .groups
             .iter()
@@ -484,7 +492,7 @@ impl Meta {
             })
             .collect();
         format!(
-            "{{\"content_id\":\"{hex}\",\"origin\":[{},{}],\"log2_side\":{},\"zmax\":{},\"die\":{die},\"layers\":[{}],\"tech_layers\":[{}],\"groups\":[{}],\"tiles\":{},\"tile_px\":{},\"raster\":{}}}",
+            "{{\"content_id\":\"{hex}\",\"origin\":[{},{}],\"log2_side\":{},\"zmax\":{},\"die\":{die},\"dbu_per_micron\":{dbu},\"layers\":[{}],\"tech_layers\":[{}],\"groups\":[{}],\"tiles\":{},\"tile_px\":{},\"raster\":{}}}",
             self.world.origin[0],
             self.world.origin[1],
             self.world.log2_side,

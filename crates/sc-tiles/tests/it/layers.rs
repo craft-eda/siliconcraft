@@ -50,6 +50,12 @@ fn shape(layer: u32, r: Rect) -> Shape {
 /// A technology of three metals and two cut layers, a cell with pins on `met1` and `met2` and an
 /// obstruction on `met1`, and one library via with an off-centre rectangle on each of its layers.
 fn libset() -> LibSet {
+    libset_with(1000, false)
+}
+
+/// The test library with `dbu` database units per micron, and with a second master `ZBLK` of
+/// class block when `block` is set.
+fn libset_with(dbu: u32, block: bool) -> LibSet {
     let pin = |name: &str, shapes: Vec<Shape>| MasterPin {
         name: name.into(),
         direction: PinDirection::Input,
@@ -95,6 +101,26 @@ fn libset() -> LibSet {
         family: None,
         footprint: FootprintId::new(0),
     };
+    let mut masters = vec![cell.clone()];
+    let mut footprints = vec![Footprint {
+        members: vec![LibCellId::new(0)],
+    }];
+    if block {
+        masters.push(Master {
+            name: "ZBLK".into(),
+            class: MasterClass::Block,
+            size: Point { x: 4000, y: 3000 },
+            // One pin on met2 and an obstruction that covers the whole macro on met1, like the
+            // memory macros of a library.
+            pins: vec![pin("P", vec![shape(MET2, rect(100, 100, 300, 200))])],
+            obstructions: vec![shape(MET1, rect(0, 0, 4000, 3000))],
+            footprint: FootprintId::new(1),
+            ..cell.clone()
+        });
+        footprints.push(Footprint {
+            members: vec![LibCellId::new(1)],
+        });
+    }
     let mut route = sc_db::library::RouteRules::default();
     route.vias.push(ViaDef {
         name: "V1".into(),
@@ -113,7 +139,7 @@ fn libset() -> LibSet {
     let library = Library {
         route,
         name: "t".into(),
-        dbu_per_micron: 1000,
+        dbu_per_micron: dbu,
         manufacturing_grid: 5,
         delay: DelayKind::Unit { delay_ps: 1.0 },
         ref_slew: None,
@@ -134,11 +160,9 @@ fn libset() -> LibSet {
             size: Point { x: 100, y: 200 },
             symmetry: Symmetry::default(),
         }],
-        masters: vec![cell],
+        masters,
         families: Vec::new(),
-        footprints: vec![Footprint {
-            members: vec![LibCellId::new(0)],
-        }],
+        footprints,
     };
     LibSet::from_libraries(
         "tt",
@@ -330,23 +354,30 @@ fn wires_expand_by_width_and_extensions() {
     let (a, report) = build_archive(&d, &BuildOptions::default());
     let w = |tech: u32| rects(&a, Layer::on(Kind::Wires, tech as u16));
     assert_eq!(w(MET1), [[930, 4930, 3070, 5070], [1000, 6930, 3200, 7070]]);
-    assert_eq!(w(MET2), [[6900, 1000, 7101, 4000], [8930, 930, 9070, 4070]]);
+    assert_eq!(w(MET2), [[8930, 930, 9070, 4070]]);
+    // Special wiring is its own kind, with its own layer.
+    assert_eq!(
+        rects(&a, Layer::on(Kind::SpecialWires, MET2 as u16)),
+        [[6900, 1000, 7101, 4000]]
+    );
     assert_eq!(w(MET3), [[100, 100, 300, 400]]);
     assert_eq!(note(&report, "virtual_segments"), 1);
     // Special wires and regular wires carry different object kinds, with the net as the row.
-    let kinds: Vec<u64> = finest(&a, Layer::on(Kind::Wires, MET2 as u16))
-        .iter()
-        .map(|f| f.1.object >> 56)
-        .collect();
-    assert!(
-        kinds.contains(&kind::SPECIAL_WIRE) && kinds.contains(&kind::WIRE),
-        "{kinds:?}"
-    );
-    assert!(
-        finest(&a, Layer::on(Kind::Wires, MET2 as u16))
+    let kinds_of = |k: Kind| -> Vec<u64> {
+        finest(&a, Layer::on(k, MET2 as u16))
             .iter()
-            .all(|f| f.1.object & 0xffff_ffff == 0)
-    );
+            .map(|f| f.1.object >> 56)
+            .collect()
+    };
+    assert_eq!(kinds_of(Kind::Wires), [kind::WIRE]);
+    assert_eq!(kinds_of(Kind::SpecialWires), [kind::SPECIAL_WIRE]);
+    for k in [Kind::Wires, Kind::SpecialWires] {
+        assert!(
+            finest(&a, Layer::on(k, MET2 as u16))
+                .iter()
+                .all(|f| f.1.object & 0xffff_ffff == 0)
+        );
+    }
 }
 
 #[test]
@@ -480,13 +511,17 @@ fn vias_expand_per_layer_with_orientation() {
     });
     let (a, _) = build_archive(&d, &BuildOptions::default());
     assert_eq!(
-        rects(&a, Layer::on(Kind::Vias, VIA1 as u16)),
+        rects(&a, Layer::on(Kind::SpecialVias, VIA1 as u16)),
         [[4960, 6000, 5000, 6040]]
     );
     assert_eq!(
-        finest(&a, Layer::on(Kind::Vias, VIA1 as u16))[0].1.object >> 56,
+        finest(&a, Layer::on(Kind::SpecialVias, VIA1 as u16))[0]
+            .1
+            .object
+            >> 56,
         kind::SPECIAL_VIA
     );
+    assert!(rects(&a, Layer::on(Kind::Vias, VIA1 as u16)).is_empty());
     // A design via definition puts its rectangles on its own layers, and a via whose
     // definition has no rectangle is counted, not drawn.
     let d = design_with(|t, net| {
@@ -636,7 +671,7 @@ fn deterministic_at_1_and_4_threads_on_a_routed_design() {
     assert!(a.meta().layers.iter().any(|l| l.kind == Kind::Wires));
     assert!(a.meta().layers.iter().any(|l| l.kind == Kind::Vias));
     // The wide special stripe crosses tiles: it is in every tile it touches at the finest level.
-    let stripe = finest(&a, Layer::on(Kind::Wires, MET3 as u16));
+    let stripe = finest(&a, Layer::on(Kind::SpecialWires, MET3 as u16));
     assert!(stripe.len() > 1, "{}", stripe.len());
 }
 
@@ -1269,4 +1304,363 @@ fn a_via_with_a_distant_enclosure_or_no_cut_is_reported() {
         text("TIL0121").as_deref(),
         Some("1 via has no cut layer, so it is not drawn")
     );
+}
+
+#[test]
+fn special_vias_are_flagged() {
+    let d = design_with(|t, net| {
+        for (x, kind) in [(5000, RouteKind::Regular), (9000, RouteKind::Special)] {
+            t.add_via(Via {
+                net,
+                via: ViaRef::Lib(0),
+                at: Point { x, y: 6000 },
+                orient: Orient::N,
+                kind,
+                status: RouteStatus::Routed,
+                shape: RouteShape::None,
+            })
+            .unwrap();
+        }
+    });
+    let (a, _) = build_archive(&d, &BuildOptions::default());
+    // Each part of a via is in the kind of its class, regular and special apart.
+    for (regular, special) in [
+        (Kind::Vias, Kind::SpecialVias),
+        (Kind::ViaBelow, Kind::SpecialViaBelow),
+        (Kind::ViaAbove, Kind::SpecialViaAbove),
+    ] {
+        let objects = |k: Kind| -> Vec<(i32, u64)> {
+            finest(&a, Layer::on(k, VIA1 as u16))
+                .iter()
+                .map(|f| (f.1.rect[0], f.1.object >> 56))
+                .collect()
+        };
+        assert_eq!(objects(regular).len(), 1, "{regular:?}");
+        assert_eq!(objects(regular)[0].1, kind::VIA, "{regular:?}");
+        assert_eq!(objects(special).len(), 1, "{special:?}");
+        assert_eq!(objects(special)[0].1, kind::SPECIAL_VIA, "{special:?}");
+        assert!(objects(regular)[0].0 < objects(special)[0].0);
+        assert!(special.is_special() && !regular.is_special());
+        assert_eq!(special.regular(), regular);
+        assert_eq!(regular.special(), special);
+    }
+}
+
+#[test]
+fn the_dbu_per_micron_of_the_library_is_in_the_header_and_the_meta() {
+    use sc_tiles::route::parse_meta;
+    let d = routed();
+    let (a, _) = build_archive(&d, &BuildOptions::default());
+    let want = d.libs.as_deref().unwrap().dbu_per_micron();
+    assert!(want > 0);
+    assert_eq!(a.meta().dbu_per_micron, want);
+    let json = a.meta().to_json();
+    assert!(
+        json.contains(&format!("\"dbu_per_micron\":{want},")),
+        "{json}"
+    );
+    assert_eq!(parse_meta(&json).unwrap().dbu_per_micron, Some(want));
+    // A design without a library has none: null in the JSON, `None` in the client.
+    let mut db = Db::new();
+    let mut t = db.begin();
+    let top = t.add_module("top");
+    t.set_top(Some(top)).unwrap();
+    t.set_die(Some(rect(0, 0, 20_000, 20_000))).unwrap();
+    let _ = t.commit("d");
+    let d = db.snapshot().design;
+    let (b, _) = build_archive(&d, &BuildOptions::default());
+    assert_eq!(b.meta().dbu_per_micron, 0);
+    let json = b.meta().to_json();
+    assert!(json.contains("\"dbu_per_micron\":null,"), "{json}");
+    assert_eq!(parse_meta(&json).unwrap().dbu_per_micron, None);
+}
+
+#[test]
+fn the_content_id_covers_the_database_units_per_micron() {
+    let build_with = |dbu| {
+        let mut db = Db::new();
+        let mut t = db.begin();
+        t.set_libs(libset_with(dbu, false)).unwrap();
+        let top = t.add_module("top");
+        t.set_top(Some(top)).unwrap();
+        t.set_die(Some(rect(0, 0, 20_000, 20_000))).unwrap();
+        let net = t.add_net("n", top).unwrap();
+        t.add_seg(seg(net, MET1, (1000, 1000), (3000, 1000), 140))
+            .unwrap();
+        let _ = t.commit("d");
+        let d = db.snapshot().design;
+        build_archive(&d, &BuildOptions::default()).0
+    };
+    let (a, b) = (build_with(1000), build_with(2000));
+    // The same blobs at the same addresses ...
+    let ids: Vec<_> = a.ids().collect();
+    assert_eq!(ids, b.ids().collect::<Vec<_>>());
+    assert!(!ids.is_empty());
+    for (id, group) in ids {
+        assert_eq!(a.get(id, group), b.get(id, group));
+    }
+    // ... and another unit: another archive.
+    assert_eq!(
+        (a.meta().dbu_per_micron, b.meta().dbu_per_micron),
+        (1000, 2000)
+    );
+    assert_ne!(a.meta().content_id, b.meta().content_id);
+}
+
+#[test]
+fn block_masters_build_as_macros_and_stay_out_of_instances() {
+    let mut db = Db::new();
+    let mut t = db.begin();
+    t.set_libs(libset_with(1000, true)).unwrap();
+    let top = t.add_module("top");
+    t.set_top(Some(top)).unwrap();
+    for (name, cell, x) in [("u0", 0, 1000), ("m0", 1, 8000)] {
+        let inst = t
+            .add_inst(name, top, MasterRef::LibCell(LibCellId::new(cell)))
+            .unwrap();
+        t.place(inst, Point { x, y: 2000 }, Orient::N, PlaceStatus::Placed)
+            .unwrap();
+    }
+    t.set_die(Some(rect(0, 0, 20_000, 20_000))).unwrap();
+    let _ = t.commit("d");
+    let d = db.snapshot().design;
+    let (a, report) = build_archive(&d, &BuildOptions::default());
+    // The block is a macro, the core cell an instance, each in exactly one layer.
+    assert_eq!(rects(&a, Layer::MACROS), [[8000, 2000, 12_000, 5000]]);
+    assert_eq!(rects(&a, Layer::INSTANCES), [[1000, 2000, 1100, 2200]]);
+    assert!(a.meta().layers.contains(&Layer::MACROS));
+    assert_eq!(note(&report, "macro_instances"), 1);
+    assert_eq!(note(&report, "pad_instances"), 0);
+    // The object stays an instance, so picking and properties work as before.
+    let f = finest(&a, Layer::MACROS);
+    assert_eq!(f[0].1.object >> 56, kind::INSTANCE);
+}
+
+#[test]
+fn macro_labels_exist_above_zmax() {
+    let mut db = Db::new();
+    let mut t = db.begin();
+    t.set_libs(libset_with(1000, true)).unwrap();
+    let top = t.add_module("top");
+    t.set_top(Some(top)).unwrap();
+    for (name, cell, x) in [("u0", 0, 1000), ("m0", 1, 8000)] {
+        let inst = t
+            .add_inst(name, top, MasterRef::LibCell(LibCellId::new(cell)))
+            .unwrap();
+        t.place(inst, Point { x, y: 2000 }, Orient::N, PlaceStatus::Placed)
+            .unwrap();
+    }
+    t.set_die(Some(rect(0, 0, 20_000, 20_000))).unwrap();
+    let _ = t.commit("d");
+    let d = db.snapshot().design;
+    let (a, _) = build_archive(&d, &BuildOptions::default());
+    let zmax = a.meta().world.zmax;
+    assert!(zmax > 0);
+    // At every level the macro name is in the tiles, and the instance name only at zmax.
+    for z in 0..=zmax {
+        let mut names: Vec<String> = Vec::new();
+        for (id, group) in a
+            .ids()
+            .filter(|(id, g)| id.z == z && *g == sc_tiles::PLACEMENT)
+        {
+            let tile = group_blob(&a, id, group).unwrap();
+            names.extend(tile.labels.into_iter().map(|l| l.1));
+        }
+        names.sort();
+        names.dedup();
+        let want: &[&str] = if z == zmax { &["m0", "u0"] } else { &["m0"] };
+        assert_eq!(names, want, "level {z}");
+    }
+}
+
+#[test]
+fn special_wiring_has_its_own_raster_at_coarse_levels() {
+    // Thin regular and thin special wires on one metal: both are rasters at the coarse levels.
+    let d = design_with(|t, net| {
+        for i in 0..40 {
+            t.add_seg(seg(
+                net,
+                MET1,
+                (500, 1000 + i * 400),
+                (9500, 1000 + i * 400),
+                20,
+            ))
+            .unwrap();
+        }
+        for i in 0..40 {
+            let mut s = seg(
+                net,
+                MET1,
+                (10_500, 1200 + i * 400),
+                (19_500, 1200 + i * 400),
+                20,
+            );
+            s.kind = RouteKind::Special;
+            t.add_seg(s).unwrap();
+        }
+    });
+    let (a, _) = build_archive(&d, &BuildOptions::default());
+    let regular = Layer::on(Kind::Wires, MET1 as u16);
+    let special = Layer::on(Kind::SpecialWires, MET1 as u16);
+    let mut checked = 0;
+    for (id, group) in a
+        .ids()
+        .filter(|(id, g)| id.z < a.meta().world.zmax && *g == MET1 as u16)
+    {
+        let tile = group_blob(&a, id, group).unwrap();
+        let raster = |l: Layer| {
+            tile.rasters
+                .iter()
+                .find(|r| r.0 == l)
+                .map(|r| r.1.iter().filter(|v| **v > 0).count())
+        };
+        let (r, s) = (raster(regular), raster(special));
+        // Where a tile has both, the coverage of each is its own: the left half of the world
+        // holds the regular wires, the right half the special ones.
+        let b = id.bounds(&a.meta().world);
+        let mid = 10_000;
+        if b[2] <= mid {
+            assert!(s.is_none(), "{id:?}");
+        }
+        if b[0] >= mid {
+            assert!(r.is_none(), "{id:?}");
+        }
+        if r.is_some() || s.is_some() {
+            checked += 1;
+        }
+        // The coverage of each is its own: a sample of the regular raster lies in the left
+        // half of the world (one sample of slack), a sample of the special raster in the right.
+        let side = (b[2] - b[0]) as f64;
+        let x_of =
+            |i: usize| b[0] as f64 + (i % sc_tiles::RASTER) as f64 * side / sc_tiles::RASTER as f64;
+        let slack = side / sc_tiles::RASTER as f64 + 1.0;
+        for (layer, left) in [(regular, true), (special, false)] {
+            if let Some((_, r)) = tile.rasters.iter().find(|r| r.0 == layer) {
+                for (i, v) in r.iter().enumerate() {
+                    if *v > 0 {
+                        let x = x_of(i);
+                        if left {
+                            assert!(x <= (mid as f64) + slack, "{id:?} regular at {x}");
+                        } else {
+                            assert!(x + slack >= (mid as f64), "{id:?} special at {x}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(checked > 0);
+    // Both layers have a raster somewhere, so a client can hide either one at a coarse level.
+    let any = |l: Layer| {
+        a.ids()
+            .filter(|(id, g)| id.z < a.meta().world.zmax && *g == MET1 as u16)
+            .any(|(id, g)| {
+                group_blob(&a, id, g)
+                    .unwrap()
+                    .rasters
+                    .iter()
+                    .any(|r| r.0 == l)
+            })
+    };
+    assert!(any(regular) && any(special));
+}
+
+#[test]
+fn a_macro_that_spans_tiles_is_named_in_every_tile_it_touches_at_every_level() {
+    // A macro of 4000 x 3000 DBU in a die of 20000: at the finest level it spans several tiles,
+    // and the one that holds its lower left corner is only one of them.
+    let mut db = Db::new();
+    let mut t = db.begin();
+    t.set_libs(libset_with(1000, true)).unwrap();
+    let top = t.add_module("top");
+    t.set_top(Some(top)).unwrap();
+    for (name, cell, x) in [("u0", 0, 1000), ("m0", 1, 8000)] {
+        let inst = t
+            .add_inst(name, top, MasterRef::LibCell(LibCellId::new(cell)))
+            .unwrap();
+        t.place(inst, Point { x, y: 2000 }, Orient::N, PlaceStatus::Placed)
+            .unwrap();
+    }
+    t.set_die(Some(rect(0, 0, 20_000, 20_000))).unwrap();
+    let _ = t.commit("d");
+    let d = db.snapshot().design;
+    let (a, _) = build_archive(&d, &BuildOptions::default());
+    let zmax = a.meta().world.zmax;
+    let mut multi = 0;
+    for z in 0..=zmax {
+        // Every placement tile that has the macro as a vector has its name.
+        for (id, group) in a
+            .ids()
+            .filter(|(id, g)| id.z == z && *g == sc_tiles::PLACEMENT)
+        {
+            let tile = group_blob(&a, id, group).unwrap();
+            let has_macro = tile
+                .vectors
+                .iter()
+                .any(|(l, f)| *l == Layer::MACROS && !f.is_empty());
+            let named = tile.labels.iter().any(|l| l.1 == "m0");
+            assert_eq!(has_macro, named, "level {z} tile {id:?}");
+            // At most one label per object in a tile.
+            let mut objects: Vec<u64> = tile.labels.iter().map(|l| l.0).collect();
+            objects.sort_unstable();
+            let n = objects.len();
+            objects.dedup();
+            assert_eq!(n, objects.len(), "level {z} tile {id:?}");
+            if has_macro && z == zmax {
+                multi += 1;
+            }
+        }
+    }
+    // The macro spans several tiles at the finest level (else the test shows nothing).
+    assert!(multi > 1, "{multi}");
+}
+
+#[test]
+fn the_pins_of_a_macro_and_its_covering_obstruction_are_in_their_own_kinds() {
+    let mut db = Db::new();
+    let mut t = db.begin();
+    t.set_libs(libset_with(1000, true)).unwrap();
+    let top = t.add_module("top");
+    t.set_top(Some(top)).unwrap();
+    let inst = t
+        .add_inst("m0", top, MasterRef::LibCell(LibCellId::new(1)))
+        .unwrap();
+    t.add_pin(inst, "P").unwrap();
+    t.place(
+        inst,
+        Point { x: 8000, y: 2000 },
+        Orient::N,
+        PlaceStatus::Placed,
+    )
+    .unwrap();
+    t.set_die(Some(rect(0, 0, 20_000, 20_000))).unwrap();
+    let net = t.add_net("n", top).unwrap();
+    let _ = net;
+    let _ = t.commit("d");
+    let d = db.snapshot().design;
+    let (a, _) = build_archive(&d, &BuildOptions::default());
+    let box_ = [8000, 2000, 12_000, 5000];
+    // The macro is a macro.
+    assert_eq!(rects(&a, Layer::MACROS), [box_]);
+    // The obstruction covers it, on met1, in the kind of obstructions, with no object.
+    let obs = Layer::on(Kind::Obstructions, MET1 as u16);
+    assert_eq!(rects(&a, obs), [box_]);
+    assert_eq!(
+        finest(&a, obs)[0].1.object,
+        kind::object(kind::OBSTRUCTION, 0)
+    );
+    // The pin is on its own layer, inside the macro, with the pin as its object.
+    let pin = Layer::on(Kind::Pins, MET2 as u16);
+    assert_eq!(rects(&a, pin), [[8100, 2100, 8300, 2200]]);
+    assert_eq!(finest(&a, pin)[0].1.object >> 56, kind::PIN);
+    // Nothing of the pin or the obstruction is in the placement group.
+    for (id, g) in a.ids().filter(|(_, g)| *g == sc_tiles::PLACEMENT) {
+        let tile = group_blob(&a, id, g).unwrap();
+        assert!(
+            tile.vectors
+                .iter()
+                .all(|(l, _)| !matches!(l.kind, Kind::Pins | Kind::Obstructions)),
+            "{id:?}"
+        );
+    }
 }

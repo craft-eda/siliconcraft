@@ -26,7 +26,7 @@ pub use stats::{LayerCount, stats};
 
 /// The version of the builder: it changes whenever the same checkpoint would give other bytes, so a
 /// stored archive of another version is built again.
-pub const BUILDER_VERSION: u32 = 4;
+pub const BUILDER_VERSION: u32 = 8;
 
 /// Tile edge in screen pixels at every level.
 pub const TILE_PX: i64 = 512;
@@ -84,11 +84,21 @@ pub enum Kind {
     ViaBelow = 10,
     /// The enclosures of a via on the routing layer just above its cut, in the group of the cut.
     ViaAbove = 11,
+    /// Macro boxes (instances of a block master), in the placement group.
+    Macros = 12,
+    /// Route segments of special wiring, on their technology layer.
+    SpecialWires = 13,
+    /// Via cut rectangles of special wiring, on the cut layer.
+    SpecialVias = 14,
+    /// The enclosures below the cut of a via of special wiring, in the group of the cut.
+    SpecialViaBelow = 15,
+    /// The enclosures above the cut of a via of special wiring, in the group of the cut.
+    SpecialViaAbove = 16,
 }
 
 impl Kind {
     /// Every kind, in tag order.
-    pub const ALL: [Kind; 11] = [
+    pub const ALL: [Kind; 16] = [
         Kind::Rows,
         Kind::Blockages,
         Kind::Instances,
@@ -100,6 +110,11 @@ impl Kind {
         Kind::Vias,
         Kind::ViaBelow,
         Kind::ViaAbove,
+        Kind::Macros,
+        Kind::SpecialWires,
+        Kind::SpecialVias,
+        Kind::SpecialViaBelow,
+        Kind::SpecialViaAbove,
     ];
 
     /// The kind with tag `tag`.
@@ -120,7 +135,46 @@ impl Kind {
                 | Kind::Vias
                 | Kind::ViaBelow
                 | Kind::ViaAbove
+                | Kind::SpecialWires
+                | Kind::SpecialVias
+                | Kind::SpecialViaBelow
+                | Kind::SpecialViaAbove
         )
+    }
+
+    /// True for the kinds of special wiring (the power grid and its vias).
+    #[must_use]
+    pub fn is_special(self) -> bool {
+        matches!(
+            self,
+            Kind::SpecialWires | Kind::SpecialVias | Kind::SpecialViaBelow | Kind::SpecialViaAbove
+        )
+    }
+
+    /// The kind of special wiring that a kind of regular wiring is the counterpart of; any other
+    /// kind is its own.
+    #[must_use]
+    pub fn special(self) -> Kind {
+        match self {
+            Kind::Wires => Kind::SpecialWires,
+            Kind::Vias => Kind::SpecialVias,
+            Kind::ViaBelow => Kind::SpecialViaBelow,
+            Kind::ViaAbove => Kind::SpecialViaAbove,
+            k => k,
+        }
+    }
+
+    /// The kind of regular wiring that a kind of special wiring is the counterpart of; any other
+    /// kind is its own.
+    #[must_use]
+    pub fn regular(self) -> Kind {
+        match self {
+            Kind::SpecialWires => Kind::Wires,
+            Kind::SpecialVias => Kind::Vias,
+            Kind::SpecialViaBelow => Kind::ViaBelow,
+            Kind::SpecialViaAbove => Kind::ViaAbove,
+            k => k,
+        }
     }
 
     /// The name of the kind, as the metadata and the reports write it.
@@ -138,6 +192,11 @@ impl Kind {
             Kind::Vias => "vias",
             Kind::ViaBelow => "via_below",
             Kind::ViaAbove => "via_above",
+            Kind::Macros => "macros",
+            Kind::SpecialWires => "special_wires",
+            Kind::SpecialVias => "special_vias",
+            Kind::SpecialViaBelow => "special_via_below",
+            Kind::SpecialViaAbove => "special_via_above",
         }
     }
 }
@@ -152,7 +211,7 @@ pub struct Layer {
     pub tech: u16,
 }
 
-/// The group of tiles that holds the placement layers (rows, blockages, instances, I/O pins,
+/// The group of tiles that holds the placement layers (rows, blockages, macros, instances, I/O pins,
 /// labels). The other groups are technology layers, named by their index.
 pub const PLACEMENT: u16 = u16::MAX;
 
@@ -171,7 +230,11 @@ impl Layer {
             | Kind::Wires
             | Kind::Vias
             | Kind::ViaBelow
-            | Kind::ViaAbove => self.tech,
+            | Kind::ViaAbove
+            | Kind::SpecialWires
+            | Kind::SpecialVias
+            | Kind::SpecialViaBelow
+            | Kind::SpecialViaAbove => self.tech,
             _ => PLACEMENT,
         }
     }
@@ -181,6 +244,8 @@ impl Layer {
     pub const BLOCKAGES: Layer = Layer::placement(Kind::Blockages);
     /// Instance boxes.
     pub const INSTANCES: Layer = Layer::placement(Kind::Instances);
+    /// Macro boxes.
+    pub const MACROS: Layer = Layer::placement(Kind::Macros);
     /// Instance names.
     pub const LABELS: Layer = Layer::placement(Kind::Labels);
 

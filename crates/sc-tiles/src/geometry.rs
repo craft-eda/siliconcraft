@@ -11,6 +11,7 @@ use rayon::prelude::*;
 use sc_core::geom::{Point, Rect, place_rect, sideways, turn_rect};
 use sc_core::id::LayerId;
 use sc_db::library::Master;
+use sc_db::library::MasterClass;
 use sc_db::route_tables::{RouteKind, Seg, SegForm, ViaRef, seg_rect};
 use sc_db::{Design, LibSet, MasterRef, PlaceStatus};
 
@@ -45,6 +46,12 @@ pub(crate) struct Notes {
     pub vias_without_definition: u64,
     pub vias_without_cut: u64,
     pub via_enclosures_off_the_cut: u64,
+    /// Instances of a block master, drawn as macros.
+    pub macro_instances: u64,
+    /// Instances of pad, ring and cover masters, which stay instances.
+    pub pad_instances: u64,
+    pub ring_instances: u64,
+    pub cover_instances: u64,
 }
 
 impl Notes {
@@ -64,6 +71,10 @@ impl Notes {
         self.vias_without_definition += o.vias_without_definition;
         self.vias_without_cut += o.vias_without_cut;
         self.via_enclosures_off_the_cut += o.via_enclosures_off_the_cut;
+        self.macro_instances += o.macro_instances;
+        self.pad_instances += o.pad_instances;
+        self.ring_instances += o.ring_instances;
+        self.cover_instances += o.cover_instances;
         self
     }
 
@@ -89,6 +100,10 @@ impl Notes {
                 "via_enclosures_off_the_cut",
                 self.via_enclosures_off_the_cut,
             ),
+            ("macro_instances", self.macro_instances),
+            ("pad_instances", self.pad_instances),
+            ("ring_instances", self.ring_instances),
+            ("cover_instances", self.cover_instances),
         ]
         .into_iter()
         .filter(|n| n.1 > 0)
@@ -329,10 +344,31 @@ fn instance(c: &Ctx<'_>, id: u32, out: &mut Vec<Leaf>, notes: &mut Notes) {
     };
     let (x, y) = (i64::from(*d.insts.x.get(id)), i64::from(*d.insts.y.get(id)));
     let rect = rect64([x, y, x + i64::from(size.x), y + i64::from(size.y)]);
+    // A block master (LEF CLASS BLOCK with any subclass) is a macro. Pads, rings and covers stay
+    // instances and are counted.
+    let layer = match master.class {
+        MasterClass::Block => {
+            notes.macro_instances += 1;
+            Layer::MACROS
+        }
+        MasterClass::Pad => {
+            notes.pad_instances += 1;
+            Layer::INSTANCES
+        }
+        MasterClass::Ring => {
+            notes.ring_instances += 1;
+            Layer::INSTANCES
+        }
+        MasterClass::Cover => {
+            notes.cover_instances += 1;
+            Layer::INSTANCES
+        }
+        _ => Layer::INSTANCES,
+    };
     push(
         out,
         notes,
-        Layer::INSTANCES,
+        layer,
         kind::object(kind::INSTANCE, id),
         rect,
         d.insts.name.get(id).raw(),
@@ -490,7 +526,14 @@ fn segment(c: &Ctx<'_>, row: u32, out: &mut Vec<Leaf>, notes: &mut Notes) {
     } else {
         kind::WIRE
     };
-    let layer = Layer::on(Kind::Wires, c.tech(seg.layer, notes));
+    let layer = Layer::on(
+        if kind_of == RouteKind::Special {
+            Kind::SpecialWires
+        } else {
+            Kind::Wires
+        },
+        c.tech(seg.layer, notes),
+    );
     push(
         out,
         notes,
@@ -525,11 +568,15 @@ fn via(c: &Ctx<'_>, row: u32, out: &mut Vec<Leaf>, notes: &mut Notes) {
         Some(Some(shapes)) => shapes,
     };
     let (at, orient) = (*w.at.get(row), *w.orient.get(row));
-    let object = if *w.kind.get(row) == RouteKind::Special {
+    let special = *w.kind.get(row) == RouteKind::Special;
+    let object = if special {
         kind::SPECIAL_VIA
     } else {
         kind::VIA
     };
+    // Special wiring has its own kinds, so it has its own rasters at coarse levels and a client
+    // can switch it apart from the regular wiring at every level.
+    let kind_of = |regular: Kind| if special { regular.special() } else { regular };
     // A via is in the group of its cut layer (the first cut layer of its definition). A shape on
     // a layer below the cut is an enclosure below, on a layer above it an enclosure above, even
     // when the layer is not the one next to the cut (that is noted).
@@ -542,13 +589,13 @@ fn via(c: &Ctx<'_>, row: u32, out: &mut Vec<Leaf>, notes: &mut Notes) {
     for &(layer, rect) in shapes {
         let tech = c.tech(layer, notes);
         let layer = if is_cut(layer) {
-            Layer::on(Kind::Vias, tech)
+            Layer::on(kind_of(Kind::Vias), tech)
         } else {
-            let kind = if tech < cut_tech {
+            let kind = kind_of(if tech < cut_tech {
                 Kind::ViaBelow
             } else {
                 Kind::ViaAbove
-            };
+            });
             if tech.abs_diff(cut_tech) != 1 {
                 notes.via_enclosures_off_the_cut += 1;
             }
