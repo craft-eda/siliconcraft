@@ -130,6 +130,22 @@ The DEF is byte-identical at 1 and 16 threads in all rows. Metal spacing violati
 
 **Decision: no rounds inside a window in this pass.** Evidence, `ibex.minimal` sky130, windows of cost 100000 and at least 16 `GCell`s, rip-up of the nets with a conflict and those they conflict with, with a history price: 119694 violations with one round, 121738 with three, at 2.8 times the time; on smaller windows three rounds gave 223593 against 229508. Moving conflicts without negotiation does not remove them. Revisit when: negotiation is built.
 
+**Decision: `first_inner` 0, `gap_hops` off and `window_min` 8 stay the defaults.** Evidence, sky130 `ibex.minimal` (placed DEF of `bench corpus pnr`, 17639 cells), `bench route-detailed`, 16 threads, violations by the reference checker (`drt::check_drc`, 8 by 8 tiles) with `sc-drc` beside it, one run per row on a shared host. Config A is the defaults, B is `first_inner` 3 with `window_min` 16, C is `gap_hops`, D is all three. Wall and CPU are those of the whole run (`route.global`, `route.detailed`, DEF read and written); the detailed step is given on its own. Load is the one-minute load average when the run began.
+
+| Config | Iterations | Reference | `sc-drc` | Detailed step wall (s) | Run CPU (s) | Peak RSS (MiB) | Efficiency | One-thread share | Wire (um) | Vias | Load |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| A | 0 | 68343 | 68025 | 11.1 | 49.7 | 738 | 0.26 | 0.34 | 725006 | 216319 | 29 |
+| B | 0 | 40958 | 40732 | 264.9 | 524.8 | 1621 | 0.13 | 0.50 | 726172 | 212749 | 38 |
+| C | 0 | 58762 | 58400 | 15.8 | 65.3 | 828 | 0.28 | 0.30 | 737083 | 218137 | 66 |
+| D | 0 | 34865 | 34625 | 239.9 | 449.9 | 1356 | 0.12 | 0.56 | 733636 | 215680 | 35 |
+| A | 8 | 23060 | 22845 | 1628.7 | 3474.7 | 5301 | 0.21 | 0.37 | 748905 | 220190 | 24 |
+| B | 8 | 21732 | 21540 | 2917.1 | 4184.8 | 5108 | 0.21 | 0.41 | 741517 | 217493 | 52 |
+
+Config B gives the same DEF at 1 and 16 threads (1 thread: 469 s CPU, 611 s wall). Config B at 16 threads reaches an efficiency of 0.13 to 0.14: with 16 windows of at least 16 `GCell`s the step is a few long windows, so the wall time is about half the CPU time of one thread. On `ibex.full` config A in the first pass (reference checker 1139537, `sc-drc` 1134136, wire 16631784 um, vias 3862941): detailed step 146.8 s wall, 1054 windows, efficiency 0.92, one-thread share 0.02, run CPU 3830 s, peak RSS 4803 MiB, load 52; the same run in the corpus flow reaches its route CPU budget of 1847 s before the first pass ends. Configs B to D were not run on `ibex.full` or on ASAP7.
+
+On sky130 `ibex.minimal` the first pass falls by 40 % with B and 15 % with C, at 24 times the step wall time with B and 1.4 times with C. After 8 repair iterations B ends 6 % below A (21732 against 23060) at 1.8 times the wall time and 1.2 times the CPU time, so the gain of the first pass is mostly regained by the repair. The defaults stay. Revisit when: the window loop is cheaper (a reroute that re-marks only what changed) or a window minimum of 16 keeps the parallelism, and the numbers are measured again on `ibex.full` and ASAP7.
+
+
 ## Windows and parallelism
 
 A pass runs an explicit list of windows, rectangles of `GCell`s that tile the die. The cost of a `GCell` is the guide cells of the nets on it, 4 per terminal and one per fixed polygon. A k-d split [@bentley75] cuts a box across its longer side at the cost median until its cost is at most `route.detailed.window_cost` or a side would drop below `route.detailed.window_min`, so windows are small where the design is dense and their number grows with the design. Windows, colours and results read no thread count.
