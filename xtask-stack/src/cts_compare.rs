@@ -377,69 +377,130 @@ fn or_read(files: &OrFiles, def: &Path, sdc: &Path) -> String {
     or_read_io(files, def, sdc, false)
 }
 
-/// The Tcl that makes the I/O delays of an SDC refer to virtual clocks, one per real clock
-/// (`sc_io_<clock>`, the period of the real clock), by wrapping `set_input_delay` and
-/// `set_output_delay` while the file is read. The latency of the virtual clocks is set by
-/// [`IO_LATENCY_TCL`] once the real clocks are propagated.
-pub(crate) fn io_read_sdc(sdc: &Path) -> String {
-    format!(
-        r#"set sc_io [dict create]
-proc sc_io_args {{cmd list}} {{
-  global sc_io
-  set out {{}}
-  set n [llength $list]
-  for {{set i 0}} {{$i < $n}} {{incr i}} {{
-    set a [lindex $list $i]
-    if {{$a eq "-clock" && $i + 1 < $n}} {{
-      incr i
-      set clk [lindex [get_clocks [lindex $list $i]] 0]
-      set nm [get_name $clk]
-      if {{![dict exists $sc_io $nm]}} {{
-        create_clock -name sc_io_$nm -period [get_property $clk period]
-        dict set sc_io $nm 1
-      }}
-      lappend out -clock sc_io_$nm
-    }} else {{
-      lappend out $a
-    }}
-  }}
-  $cmd {{*}}$out
-}}
-foreach cmd {{set_input_delay set_output_delay}} {{
-  rename $cmd sc_orig_$cmd
-  proc $cmd {{args}} "sc_io_args sc_orig_$cmd \$args"
-}}
-read_sdc {sdc}
-foreach cmd {{set_input_delay set_output_delay}} {{
-  rename $cmd {{}}
-  rename sc_orig_$cmd $cmd
-}}
-"#,
-        sdc = sdc.display()
-    )
+/// The Tcl that records the I/O delays while the SDC is read: `set_input_delay` and
+/// `set_output_delay` are wrapped and store their arguments instead of acting, so that
+/// [`IO_LATENCY_TCL`] can issue them again with the latency of the clock folded in. Every other
+/// command of the file, the clocks, clock groups, uncertainty and false paths, is read as it is.
+pub(crate) const IO_RECORD_TCL: &str = r#"set sc_io_calls {}
+proc sc_io_record {cmd list} {
+  global sc_io_calls
+  lappend sc_io_calls [list $cmd $list]
 }
-
-/// The Tcl that gives the virtual I/O clocks of [`io_read_sdc`] the median latency of the
-/// register clock pins of their real clock (the late rising arrival, the lower middle of an even
-/// count: the rule of `timing.set_io_latency`), after the clock tree, with the real clocks
-/// propagated and the parasitics read. The virtual clock stays ideal, so the latency is its
-/// network latency. A clock with no register pin keeps latency 0. Prints one `SC_IOLAT` line per
-/// clock: name, pins, median.
-pub(crate) const IO_LATENCY_TCL: &str = r#"foreach nm [dict keys $sc_io] {
-  set arr {}
-  foreach pin [all_registers -clock [get_clocks $nm] -edge_triggered -clock_pins] {
-    set a [get_property $pin arrival_max_rise]
-    if {$a ne ""} { lappend arr $a }
-  }
-  if {[llength $arr] == 0} { puts "SC_IOLAT $nm 0 0"; continue }
-  set arr [lsort -real $arr]
-  set med [lindex $arr [expr {([llength $arr] - 1) / 2}]]
-  puts "SC_IOLAT $nm [llength $arr] $med"
-  set_clock_latency $med [get_clocks sc_io_$nm]
+foreach cmd {set_input_delay set_output_delay} {
+  rename $cmd sc_orig_$cmd
+  proc $cmd {args} "sc_io_record sc_orig_$cmd \$args"
 }
 "#;
 
-/// The reading part of a reference script; with `io` the I/O delays refer to virtual clocks
+/// The Tcl that puts the original commands back after the file is read.
+const IO_RESTORE_TCL: &str = r"foreach cmd {set_input_delay set_output_delay} {
+  rename $cmd {}
+  rename sc_orig_$cmd $cmd
+}
+";
+
+/// Reads `sdc` with the I/O delays recorded ([`IO_RECORD_TCL`]); [`IO_LATENCY_TCL`] issues them.
+pub(crate) fn io_read_sdc(sdc: &Path) -> String {
+    format!(
+        "{IO_RECORD_TCL}read_sdc {}\n{IO_RESTORE_TCL}",
+        sdc.display()
+    )
+}
+
+/// Propagates every clock that has a source (a virtual clock has none and stays ideal, so its
+/// latency counts).
+pub(crate) const IO_PROPAGATE_TCL: &str = r"foreach clk [all_clocks] {
+  if {[llength [get_property $clk sources]] > 0} { set_propagated_clock $clk }
+}
+";
+
+/// The Tcl that sets the latency of the ports, after the clock tree, with the real clocks
+/// propagated and the parasitics read, by the rule of `timing.set_io_latency`. The median of a
+/// clock is the late rising arrival at its register clock pins, the lower middle of an even
+/// count. A real clock keeps its place in every constraint (clock groups, uncertainty, false
+/// paths); at ports its network latency is the median, so each input delay is issued again plus
+/// the median and each output delay minus it, with its own options (min, max, rise, fall,
+/// `-add_delay`). A delay with `-network_latency_included` or `-reference_pin` is issued as it
+/// is, as the timer does. A virtual clock that an I/O delay refers to gets as network latency
+/// the median of the real clock with the same period and the most register pins, or of the real
+/// clock with the most register pins. A clock with no register pin changes nothing. Prints one
+/// `SC_IOLAT` line per real clock: name, pins, median.
+pub(crate) const IO_LATENCY_TCL: &str = r#"proc sc_io_apply {} {
+  global sc_io_calls
+  set med [dict create]
+  foreach clk [all_clocks] {
+    if {[llength [get_property $clk sources]] == 0} { continue }
+    set nm [get_name $clk]
+    set arr {}
+    foreach pin [all_registers -clock $clk -edge_triggered -clock_pins] {
+      set a [get_property $pin arrival_max_rise]
+      if {$a ne ""} { lappend arr $a }
+    }
+    if {[llength $arr] == 0} { puts "SC_IOLAT $nm 0 0"; continue }
+    set arr [lsort -real $arr]
+    set m [lindex $arr [expr {([llength $arr] - 1) / 2}]]
+    puts "SC_IOLAT $nm [llength $arr] $m"
+    dict set med $nm [list [llength $arr] $m [get_property $clk period]]
+  }
+  set done {}
+  foreach call $sc_io_calls {
+    set cmd [string range [lindex $call 0] 8 end]
+    set args [lindex $call 1]
+    set n [llength $args]
+    set clock {}
+    set skip 0
+    set pos -1
+    for {set i 0} {$i < $n} {incr i} {
+      set a [lindex $args $i]
+      if {$a eq "-clock"} {
+        incr i
+        set clock [lindex $args $i]
+      } elseif {$a eq "-reference_pin"} {
+        incr i
+        set skip 1
+      } elseif {$a eq "-network_latency_included"} {
+        set skip 1
+      } elseif {[string index $a 0] ne "-" && $pos < 0} {
+        set pos $i
+      }
+    }
+    if {$clock ne "" && $pos >= 0} {
+      set ck [lindex [get_clocks $clock] 0]
+      set nm [get_name $ck]
+      if {[llength [get_property $ck sources]] == 0} {
+        if {[lsearch -exact $done $nm] < 0} {
+          lappend done $nm
+          set best {}
+          set bestpins -1
+          set same 0
+          foreach {rn v} $med {
+            set is [expr {abs([lindex $v 2] - [get_property $ck period]) <= 1e-6}]
+            set pins [lindex $v 0]
+            if {($is > $same) || ($is == $same && $pins > $bestpins)} {
+              set best $rn
+              set bestpins $pins
+              set same $is
+            }
+          }
+          if {$best ne ""} { set_clock_latency [lindex [dict get $med $best] 1] $ck }
+        }
+      } elseif {!$skip && [dict exists $med $nm]} {
+        set m [lindex [dict get $med $nm] 1]
+        set d [lindex $args $pos]
+        if {$cmd eq "set_input_delay"} {
+          lset args $pos [expr {$d + $m}]
+        } else {
+          lset args $pos [expr {$d - $m}]
+        }
+      }
+    }
+    $cmd {*}$args
+  }
+}
+sc_io_apply
+"#;
+
+/// The reading part of a reference script; with `io` the I/O delays are recorded
 /// ([`io_read_sdc`]).
 fn or_read_io(files: &OrFiles, def: &Path, sdc: &Path, io: bool) -> String {
     let mut t = String::new();
@@ -497,13 +558,13 @@ pub(crate) fn or_eval(files: &OrFiles, def: &Path, sdc: &Path, lat: &Path) -> St
 }
 
 /// The timing script of a tree; with `io` the ports take the median latency of the register
-/// pins of the clock they are timed against ([`io_read_sdc`], [`IO_LATENCY_TCL`]), and the last
+/// pins of their clock ([`io_read_sdc`], [`IO_LATENCY_TCL`]), and the last
 /// line is `SC_TIMING`: setup WNS and TNS, hold WNS and TNS.
 pub(crate) fn or_eval_io(files: &OrFiles, def: &Path, sdc: &Path, lat: &Path, io: bool) -> String {
     let mut t = or_read_io(files, def, sdc, io);
     t.push_str("set sta_recovery_removal_checks_enabled 0\n");
     if io {
-        t.push_str("foreach nm [dict keys $sc_io] { set_propagated_clock [get_clocks $nm] }\n");
+        t.push_str(IO_PROPAGATE_TCL);
     } else {
         t.push_str("set_propagated_clock [all_clocks]\n");
     }
@@ -1095,5 +1156,77 @@ mod tests {
                 .unwrap(),
         );
         assert!(repair < dont_use && dont_use < build, "{t}");
+    }
+
+    /// The I/O latency Tcl on an SDC with clock groups, run by `OpenSTA` (`nix develop .#ref`;
+    /// the test is left out where `SC_OPENSTA` is not set): the clock groups still hold, no clock
+    /// is added, and the input delay is the SDC value plus the median of its own clock.
+    #[test]
+    fn the_io_latency_keeps_the_clock_groups_and_folds_the_median_into_the_delays() {
+        let Some(root) = std::env::var_os("SC_OPENSTA") else {
+            eprintln!("SC_OPENSTA is not set: the OpenSTA run is left out");
+            return;
+        };
+        let lib = Path::new(&std::env::var_os("SC_SKY130_HD").expect("SC_SKY130_HD"))
+            .join("sky130_fd_sc_hd__tt_025C_1v80.lib");
+        let dir = tempfile::tempdir().unwrap();
+        let netlist = "module top(input clk1, input clk2, input a, input b, output y);\n\
+            wire c1, q1, q2, q3;\n\
+            sky130_fd_sc_hd__clkbuf_4 b1(.A(clk1), .X(c1));\n\
+            sky130_fd_sc_hd__dfxtp_1 f1(.CLK(c1), .D(a), .Q(q1));\n\
+            sky130_fd_sc_hd__dfxtp_1 f2(.CLK(clk2), .D(q1), .Q(q2));\n\
+            sky130_fd_sc_hd__dfxtp_1 f3(.CLK(c1), .D(b), .Q(q3));\n\
+            sky130_fd_sc_hd__buf_1 o(.A(q2), .X(y));\nendmodule\n";
+        let sdc = "create_clock -name clk1 -period 2 [get_ports clk1]\n\
+            create_clock -name clk2 -period 3 [get_ports clk2]\n\
+            set_clock_groups -asynchronous -group clk1 -group clk2\n\
+            create_clock -name vclk -period 2\n\
+            set_input_delay 0.05 -clock vclk [get_ports b]\n\
+            set_input_delay 0.1 -clock clk1 [get_ports a]\n\
+            set_output_delay 0.1 -clock clk2 [get_ports y]\n";
+        std::fs::write(dir.path().join("t.v"), netlist).unwrap();
+        std::fs::write(dir.path().join("t.sdc"), sdc).unwrap();
+        let mut t = format!(
+            "read_liberty {}\nread_verilog {}\nlink_design top\n",
+            lib.display(),
+            dir.path().join("t.v").display()
+        );
+        t.push_str(&io_read_sdc(&dir.path().join("t.sdc")));
+        t.push_str(IO_PROPAGATE_TCL);
+        t.push_str(IO_LATENCY_TCL);
+        t.push_str(
+            "puts \"CLOCKS [llength [all_clocks]]\"\n\
+             report_checks -from [get_pins f1/CLK] -to [get_pins f2/D]\n\
+             report_checks -from [get_ports a] -path_delay min\n\
+             report_checks -from [get_ports b] -path_delay min\n",
+        );
+        let script = dir.path().join("t.tcl");
+        std::fs::write(&script, t).unwrap();
+        let bin = Path::new(&root).join("bin/sta");
+        let out = crate::reference::run_script("OpenSTA", &bin, &script).unwrap();
+        assert!(out.contains("CLOCKS 3"), "no clock is added: {out}");
+        assert!(
+            out.contains("No paths found"),
+            "the clock groups hold: {out}"
+        );
+        let med: f64 = out
+            .lines()
+            .find_map(|l| l.strip_prefix("SC_IOLAT clk1 "))
+            .and_then(|l| l.split_whitespace().nth(1)?.parse().ok())
+            .unwrap_or_else(|| panic!("no median for clk1: {out}"));
+        assert!(med > 0.01, "{med}");
+        let delay: f64 = out
+            .lines()
+            .find(|l| l.contains("input external delay"))
+            .and_then(|l| l.split_whitespace().next()?.parse().ok())
+            .unwrap_or_else(|| panic!("no input delay: {out}"));
+        assert!((delay - (0.1 + med)).abs() < 0.0051, "{delay} {med}: {out}");
+        // The virtual clock of the SDC takes the median of the real clock of its period.
+        let net: f64 = out
+            .lines()
+            .find(|l| l.contains("clock network delay (ideal)") && !l.contains('-'))
+            .and_then(|l| l.split_whitespace().next()?.parse().ok())
+            .unwrap_or_else(|| panic!("no latency of the virtual clock: {out}"));
+        assert!((net - med).abs() < 0.0051, "{net} {med}: {out}");
     }
 }

@@ -1000,8 +1000,7 @@ need = "The latency of the clock at the ports after clock tree synthesis, set in
 reference = "OpenSTA"
 status = "done"
 issues = [1231]
-note = "`bench corpus pnr` runs `timing.set_io_latency` as the step `io_latency` right after `cts_refine`, with the timer knobs of `timing_cts`; the row keeps per clock its kind, the register pins counted, the median latency and the latency it replaced. `bench flow-compare` times both flows in OpenSTA against a virtual I/O clock at the median latency of the register clock pins of each tree."
-
+note = "`bench corpus pnr` runs `timing.set_io_latency` as the step `io_latency` right after `cts_refine`, with the timer knobs of `timing_cts`; the row keeps per clock its kind, the register pins counted, the median latency and the latency it replaced. `bench flow-compare` times both flows in OpenSTA with the I/O delays moved by the median latency of the register clock pins of each tree."
 
 [[capability]]
 area = "Timing"

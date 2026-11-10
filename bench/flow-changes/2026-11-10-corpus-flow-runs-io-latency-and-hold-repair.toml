@@ -1,4 +1,4 @@
 subject = "feat(xtask-stack): corpus place-and-route flow runs timing.set_io_latency and the hold repair"
 date = "2026-11-10"
 text = "The clock tree stage runs timing.set_io_latency after cts.refine and opt.repair_timing in hold mode after timing_cts, so the I/O paths of every later timing step and check carry the median latency of the register clock pins, the hold slack at the ports changes, and the stage cost and the row figures change."
-stages = ["cts"]
+stages = ["cts", "routing"]

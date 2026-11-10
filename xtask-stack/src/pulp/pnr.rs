@@ -3628,6 +3628,44 @@ mod tests {
     }
 
     #[test]
+    fn the_io_latency_step_has_the_timer_knobs_and_propagated_clocks() {
+        assert!(TIMED_STEPS.contains(&"io_latency"));
+        let fp = FloorplanRecord::new(
+            "unithd",
+            &crate::pulp::kit::IoLayers {
+                horizontal: vec!["met3".into()],
+                vertical: vec!["met2".into()],
+            },
+            &[],
+            &[],
+        );
+        let knobs =
+            "knobs = { \"timing.wire\" = \"steiner\", \"timing.delay_calc\" = \"correlate\" }\n";
+        let cts = cts_data();
+        let text = back_steps_timed(
+            Path::new("/x/s.sdc"),
+            &fp,
+            &tap(),
+            Some(&cts),
+            None,
+            knobs,
+            &[],
+        )
+        .unwrap();
+        let t: toml::Value = toml::from_str(&text).unwrap();
+        let steps = t["step"].as_array().unwrap();
+        let s = steps
+            .iter()
+            .find(|s| s["path"].as_str() == Some("io_latency"))
+            .unwrap_or_else(|| panic!("{text}"));
+        assert_eq!(s["command"].as_str(), Some("timing.set_io_latency"));
+        let k = &s["knobs"];
+        assert_eq!(k["timing.clocks"].as_str(), Some("propagated"));
+        assert_eq!(k["timing.wire"].as_str(), Some("steiner"));
+        assert_eq!(k["timing.delay_calc"].as_str(), Some("correlate"));
+    }
+
+    #[test]
     fn the_timing_step_row_holds_the_figures_and_the_counts() {
         let log = r#"{
 "start": {"setup_wns_ps": -300.0, "setup_tns_ps": -9000.0, "violating": 40,

@@ -1,0 +1,4 @@
+subject = "feat(bench): flow-compare runs the timing and hold steps of the flow on our side"
+date = "2026-11-10"
+text = "The flow-compare run of our flow now runs timing_gp, timing_legal, timing_cts and timing_hold like the corpus flow, so the placement, clock tree and routing figures, the slack rows and the stage costs of our side change."
+stages = ["placement", "cts", "routing"]

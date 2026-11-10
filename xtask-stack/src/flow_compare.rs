@@ -128,11 +128,11 @@ struct Spec {
 const N_SYNTH: &str = "Both from the written netlist with the Liberty areas of the kit. Ours includes the buffer trees of stage C (opt.buffer) and ties; ORFS is Yosys and ABC with no buffering. Not like for like: each tool's own synthesis.";
 const N_PLACE: &str = "Half perimeter over the signal and clock nets, same definition, after detailed placement and before the clock tree. ORFS placement is timing and routability driven at the platform density 0.60 with its repair and sizing inside; ours is wirelength driven at target density 1.0 with design rule repair and no gate sizing.";
 const N_CTS_STA: &str = "OpenSTA inside OpenROAD on each post-CTS DEF: propagated clocks, the same placement wire estimate with the platform RC. Same measure; ORFS trees also went through repair_timing (hold buffers and sizing); ours went through the timing and hold steps of the flow, which come after the clock tree.";
-const N_CTS_SLACK: &str = "OpenSTA inside OpenROAD on each post-CTS DEF, same script on both sides: propagated real clock, the same placement wire estimate with the platform RC, and the I/O delays timed against a virtual clock whose latency is the median late rising arrival of the register clock pins of the real clock (the rule of timing.set_io_latency, written in Tcl for both sides, so ours is not read from our timer). Same measure on different netlists; ORFS ran repair_timing at CTS, ours the flow steps after the tree.";
+const N_CTS_SLACK: &str = "OpenSTA inside OpenROAD on each post-CTS DEF, same script on both sides: propagated real clock, the same placement wire estimate with the platform RC, and the I/O delays moved by the median late rising arrival of the register clock pins of their clock (the rule of timing.set_io_latency, written in Tcl for both sides, so ours is not read from our timer; the clock groups and other clock constraints of the SDC stay). Same measure on different netlists; ORFS ran repair_timing at CTS, ours the flow steps after the tree.";
 const N_IOLAT: &str = "The median of the same script (the lower middle of an even count), in ps. Same measure on different trees.";
 const N_CTS_BUF: &str = "Clock repeaters by cts.report; ORFS tree adopted from its DEF by cts.adopt. Same measure; hold buffers are not in this row.";
 const N_HOLD: &str = "ORFS: the log of repair_timing in its CTS stage. Ours: the buffers that opt.repair_timing in hold mode inserted and kept. Both are the tool's own count.";
-const N_SIZE: &str = "ORFS log of repair_timing and repair_design from placement to global route. We have no gate sizing for timing; opt.repair_design upsizes drivers for the design rules only and reports no such count.";
+const N_SIZE: &str = "ORFS log of repair_timing and repair_design from placement to global route. Ours: the cells upsized and downsized by the timing repair steps (opt.repair_timing, setup and hold mode) of the flow; opt.repair_design upsizes drivers for the design rules and reports no such count, and nothing runs at global route. Each tool's own count of cells it resized; not like for like.";
 const N_GRT_WIRE: &str = "Each tool's own report, in the same form (one GCell side per straight run). ORFS repairs and reroutes incrementally inside global routing, on its own GCell grid and layer adjustment; ours is one route on the kit grid, no repair.";
 const N_GRT_VIA: &str = "Each tool's own count. ORFS: the last `Final number of vias`, before its incremental repair where that reports none; ours the via levels of the kept route.";
 const N_GRT_OVER: &str = "Tracks above capacity summed over GCell and layer. ORFS from its final congestion report, with its layer adjustment subtracted from capacity; ours from the map of route.global with its own reduction of the capacity.";
@@ -142,7 +142,7 @@ const N_DRT_DRC: &str = "drt::check_drc on each routed DEF, 8 by 8 tiles (a mark
 const N_DRT_OWN: &str = "Each tool's own checker: ours route.check over regular wiring (sc-drc), ORFS its last iteration in the log. Different checkers; ORFS iterates, ours is a first pass.";
 const N_DRT_FIRST: &str = "The nearest thing to like for like on effort: ORFS's own count at the end of its first iteration, ours route.check after our only pass. Different checkers.";
 const N_OPENS: &str = "Ours from route.detailed. ORFS reports no count of open nets in its logs; it stops on what it cannot route.";
-const N_STA: &str = "Standalone OpenSTA on each netlist, with the SPEF that OpenROAD estimates from each routed DEF (estimate_parasitics -placement, platform RC), propagated clocks, same SDC. Estimated wires on both: routing is not seen, there is no extraction here. The I/O delays are timed against a virtual clock with the median latency of the register clock pins, as in the CTS rows. Both flows fix hold and size gates behind it, each with its own tool.";
+const N_STA: &str = "Standalone OpenSTA on each netlist, with the SPEF that OpenROAD estimates from each routed DEF (estimate_parasitics -placement, platform RC), propagated clocks, same SDC. Estimated wires on both: routing is not seen, there is no extraction here. The I/O delays are moved by the median latency of the register clock pins, as in the CTS rows. Both flows fix hold and size gates behind it, each with its own tool.";
 const N_RCX: &str = "ORFS's own final report on wires extracted by OpenRCX, after fill. We use estimated wires and have no extraction, so ours is absent.";
 
 /// The rows of the comparison, in flow order.
@@ -828,19 +828,35 @@ fn clock_timing(log: &str) -> Result<[f64; 4]> {
     <[f64; 4]>::try_from(v).map_err(|_| anyhow::anyhow!("bad SC_TIMING line `{line}`"))
 }
 
-/// The median latency of the first `SC_IOLAT` line (`name pins median`), in the unit of the
-/// library. A clock with no register pin has none and is an error.
+/// The median latency of the clock with the most register pins among the `SC_IOLAT` lines
+/// (`name pins median`), in the unit of the library. An error names every clock that has none.
 fn io_latency(log: &str) -> Result<f64> {
-    let line = log
-        .lines()
-        .find_map(|l| l.strip_prefix("SC_IOLAT "))
-        .context("the timing script printed no SC_IOLAT line (no I/O delay refers to a clock)")?;
-    let w: Vec<&str> = line.split_whitespace().collect();
-    match w.as_slice() {
-        [_, pins, med] if *pins != "0" => med
+    let mut best: Option<(u64, f64)> = None;
+    let mut seen = Vec::new();
+    for line in log.lines().filter_map(|l| l.strip_prefix("SC_IOLAT ")) {
+        let w: Vec<&str> = line.split_whitespace().collect();
+        let [name, pins, med] = w.as_slice() else {
+            bail!("bad SC_IOLAT line `{line}`");
+        };
+        let pins: u64 = pins
             .parse()
-            .with_context(|| format!("bad SC_IOLAT line `{line}`")),
-        _ => bail!("no register clock pin for the I/O clock: `{line}`"),
+            .with_context(|| format!("bad SC_IOLAT line `{line}`"))?;
+        seen.push(format!("{name} ({pins} pins)"));
+        if pins > 0 && best.is_none_or(|(n, _)| pins > n) {
+            let med: f64 = med
+                .parse()
+                .with_context(|| format!("bad SC_IOLAT line `{line}`"))?;
+            best = Some((pins, med));
+        }
+    }
+    match best {
+        Some((_, med)) => Ok(med),
+        None if seen.is_empty() => {
+            bail!(
+                "the timing script printed no SC_IOLAT line (the design has no clock with a source)"
+            )
+        }
+        None => bail!("no register clock pin on any clock: {}", seen.join(", ")),
     }
 }
 
@@ -894,10 +910,11 @@ fn sta_script(libertys: &[PathBuf], verilog: &Path, top: &str, sdc: &Path, spef:
     let _ = write!(
         t,
         "read_verilog {{{v}}}\nlink_design {top}\n{read}read_spef {{{spef}}}\n\
-         foreach nm [dict keys $sc_io] {{ set_propagated_clock [get_clocks $nm] }}\n{lat}\
+         {prop}{lat}\
          puts \"SC_STA [sta::time_sta_ui [sta::worst_slack_cmd max]] [sta::time_sta_ui [sta::total_negative_slack_cmd max]] [sta::endpoint_violation_count max] [sta::time_sta_ui [sta::worst_slack_cmd min]] [sta::time_sta_ui [sta::total_negative_slack_cmd min]]\"\n",
         v = verilog.display(),
         read = crate::cts_compare::io_read_sdc(sdc),
+        prop = crate::cts_compare::IO_PROPAGATE_TCL,
         lat = crate::cts_compare::IO_LATENCY_TCL,
         spef = spef.display(),
     );
@@ -990,7 +1007,16 @@ impl Judge<'_> {
         for (key, x) in keys.into_iter().zip(clock_timing(&text)?) {
             val(f, key, x * self.ps_per_unit);
         }
-        val(f, "io_latency", io_latency(&text)? * self.ps_per_unit);
+        // A failed latency leaves the other rows as they are.
+        match io_latency(&text) {
+            Ok(x) => val(f, "io_latency", x * self.ps_per_unit),
+            Err(e) => {
+                f.insert(
+                    "io_latency".to_owned(),
+                    Cell::Failed(format!("I/O latency: {}", short(&e))),
+                );
+            }
+        }
         Ok(())
     }
 
@@ -1150,8 +1176,32 @@ fn ours_from_row(row: &pnr::Row, units: f64) -> Facts {
             .get("timing_hold")
             .and_then(|o| o.get("hold")?.get("buffers_inserted")?.as_f64()),
     );
+    let steps: Vec<&serde_json::Value> = pnr::TIMING_STEPS
+        .iter()
+        .filter_map(|s| row.outputs.get(*s))
+        .collect();
+    let resized = (!steps.is_empty()).then(|| {
+        steps
+            .iter()
+            .map(|o| {
+                let own: f64 = ["upsized", "downsized"]
+                    .iter()
+                    .filter_map(|k| o.get(*k)?.as_f64())
+                    .sum();
+                own + o
+                    .get("hold")
+                    .and_then(|h| h.get("cells_resized")?.as_f64())
+                    .unwrap_or(0.0)
+            })
+            .sum::<f64>()
+    });
+    opt(
+        &mut f,
+        "resized",
+        "the timing steps (upsized, downsized, hold cells resized)",
+        resized,
+    );
     for (k, w) in [
-        ("resized", "we have no gate sizing"),
         ("rcx_wns", "we have no extraction"),
         ("rcx_tns", "we have no extraction"),
         ("rcx_hold_wns", "we have no extraction"),
@@ -1413,7 +1463,36 @@ fn add_stage_cost(costs: &mut Vec<(String, Cost)>, name: &str, m: &Measured, loa
 /// the configuration (with the paths of the pinned tools and sources, which hold theirs) without
 /// the folders of this run, and the constraint text.
 fn orfs_key(orfs: &Path, config_text: &str, sdc_text: &str) -> String {
-    let mut t = format!("{}\n", orfs.display());
+    orfs_key_stamped(orfs, config_text, sdc_text, &judge_stamp())
+}
+
+/// What the judge of the numbers of a side is: the keys of [`SPECS`] and the texts of its Tcl
+/// scripts. A side kept with another stamp is judged again.
+fn judge_stamp() -> String {
+    let keys: Vec<&str> = SPECS.iter().map(|s| s.key).collect();
+    judge_stamp_of(
+        &keys,
+        &[
+            crate::cts_compare::IO_RECORD_TCL,
+            crate::cts_compare::IO_PROPAGATE_TCL,
+            crate::cts_compare::IO_LATENCY_TCL,
+            crate::cts_compare::TIMING_LINE,
+        ],
+    )
+}
+
+/// The stamp of a list of row keys and script texts.
+fn judge_stamp_of(keys: &[&str], scripts: &[&str]) -> String {
+    let mut t = keys.join(",");
+    for s in scripts {
+        t.push('\n');
+        t.push_str(s);
+    }
+    crate::place_eval::sha256_hex(t.as_bytes())[..16].to_owned()
+}
+
+fn orfs_key_stamped(orfs: &Path, config_text: &str, sdc_text: &str, stamp: &str) -> String {
+    let mut t = format!("{}\njudge {stamp}\n", orfs.display());
     for l in config_text.lines() {
         if l.starts_with("export WORK_HOME") || l.starts_with("export SDC_FILE") {
             continue;
@@ -1770,28 +1849,71 @@ mod tests {
     fn a_step_a_tool_does_not_do_is_absent_not_zero() {
         let row = pnr::Row::failed_for_test("droute");
         let ours = ours_from_row(&row, 1000.0);
-        let orfs = Facts::from([("resized".to_owned(), Cell::Value(7.0))]);
+        let orfs = Facts::from([("rcx_wns".to_owned(), Cell::Value(7.0))]);
         let r = record(&ours, &orfs);
-        let resized = r.rows.iter().find(|x| x.key == "resized").unwrap();
-        assert_eq!(
-            resized.ours,
-            Cell::Absent("we have no gate sizing".to_owned())
-        );
-        assert_eq!(resized.orfs, Cell::Value(7.0));
+        let rcx = r.rows.iter().find(|x| x.key == "rcx_wns").unwrap();
+        assert_eq!(rcx.ours, Cell::Absent("we have no extraction".to_owned()));
+        assert_eq!(rcx.orfs, Cell::Value(7.0));
         let t = table(&r);
         let line = t
             .lines()
-            .find(|l| l.contains("resized"))
+            .find(|l| l.contains("setup WNS, extracted"))
             .unwrap_or_else(|| panic!("{t}"));
         assert!(line.contains("absent"), "{line}");
         assert!(!line.contains(" 0 "), "{line}");
         assert!(
-            t.contains("absent, ours, instances resized: we have no gate sizing"),
+            t.contains("absent, ours, setup WNS, extracted: we have no extraction"),
             "{t}"
         );
         // A stage one flow does not have has no cost, and no zero either.
         let finish = t.lines().find(|l| l.starts_with("finish")).unwrap();
         assert!(finish.contains("absent"), "{finish}");
+    }
+
+    #[test]
+    fn the_resized_cells_of_ours_are_the_sum_of_the_timing_steps() {
+        let mut row = pnr::Row::failed_for_test("droute");
+        let none = ours_from_row(&row, 1000.0);
+        assert!(matches!(none.get("resized"), Some(Cell::Failed(_))));
+        row.outputs.insert(
+            "timing_gp".into(),
+            serde_json::json!({"upsized": 10, "downsized": 2}),
+        );
+        row.outputs.insert(
+            "timing_hold".into(),
+            serde_json::json!({"upsized": 0, "downsized": 0, "hold": {"cells_resized": 3}}),
+        );
+        let ours = ours_from_row(&row, 1000.0);
+        assert_eq!(ours.get("resized"), Some(&Cell::Value(15.0)));
+    }
+
+    #[test]
+    fn a_failed_io_latency_names_the_clocks_and_keeps_the_other_figures() {
+        let log = "SC_IOLAT a 0 0\nSC_IOLAT b 12 1.5\nSC_IOLAT c 40 2.5\n";
+        assert_eq!(io_latency(log).unwrap(), 2.5);
+        let e = io_latency("SC_IOLAT a 0 0\nSC_IOLAT b 0 0\n").unwrap_err();
+        assert!(e.to_string().contains("a (0 pins), b (0 pins)"), "{e}");
+        assert!(io_latency("SC_IOLAT a x 1\n").is_err());
+    }
+
+    #[test]
+    fn a_side_kept_by_another_judge_is_not_reused() {
+        let o = Path::new("/nix/orfs-1");
+        let keys = ["a", "b"];
+        let base = judge_stamp_of(&keys, &["script"]);
+        assert_ne!(judge_stamp_of(&["a", "b", "c"], &["script"]), base);
+        assert_ne!(judge_stamp_of(&keys, &["script 2"]), base);
+        assert_ne!(
+            orfs_key_stamped(o, "c", "s", &base),
+            orfs_key_stamped(o, "c", "s", &judge_stamp_of(&["a"], &["script"]))
+        );
+        assert_eq!(
+            orfs_key(o, "c", "s"),
+            orfs_key_stamped(o, "c", "s", &judge_stamp())
+        );
+        // The stamp holds every key of the table.
+        let all: Vec<&str> = SPECS.iter().map(|s| s.key).collect();
+        assert_ne!(judge_stamp(), judge_stamp_of(&all[1..], &[]));
     }
 
     #[test]
@@ -1939,9 +2061,12 @@ mod tests {
         );
         assert!(s.contains("link_design top"), "{s}");
         assert!(s.contains("read_spef {f.spef}"), "{s}");
-        assert!(s.contains("proc sc_io_args"), "{s}");
+        assert!(s.contains("proc sc_io_record"), "{s}");
         assert!(s.contains("read_sdc c.sdc"), "{s}");
-        assert!(s.contains("set_clock_latency $med"), "{s}");
+        assert!(s.contains("set_clock_latency"), "{s}");
+        // No clock is made: the clocks, groups and uncertainty are the ones of the file.
+        assert!(!s.contains("create_clock"), "{s}");
+        assert!(s.contains("set_propagated_clock $clk"), "{s}");
         assert!(s.contains("SC_STA"), "{s}");
         assert_eq!(
             sta_numbers("noise\nSC_STA -1.5 -30 12 0.25 -4\n").unwrap(),
