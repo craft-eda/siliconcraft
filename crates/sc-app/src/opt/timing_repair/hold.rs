@@ -1,0 +1,1393 @@
+//! `opt.repair_timing` with `mode = "hold"`: hold repair by minimum padding, on the engine of the
+//! setup mode (rounds, keep rule, transaction and undo, placement of the changed cells with the
+//! bisection over the kept rounds).
+//!
+//! A round reads the endpoints with a hold slack below zero, worst first, walks the worst early
+//! path of each in parallel on the read view of the timer, and gives each endpoint one move in a
+//! parallel unit: a delay buffer on its sink pin, of the smallest delay that covers the deficit
+//! by the stage estimate (minimum padding, Shenoy, Brayton and Sangiovanni-Vincentelli
+//! `shenoy93` in `docs/references.toml`: the least delay that satisfies the short path constraint, so the
+//! least area and the least harm to the long paths); when the sink pin is already driven by a
+//! buffer this command inserted, that buffer is sized to a slower cell instead of a second one
+//! chained; when no buffer meets the slew and capacitance limits (the limits of `opt.buffer`: the
+//! output of the buffer and its sink within `opt.buffer.limit_share` of them, and the load on the
+//! driver above it) the launch register is sized down. The moves are one transaction (`sc_opt`
+//! edit and `verify`, new buffers marked `InstOrigin::Hold`, placed at the midpoint of the driver
+//! and the sink), the timer syncs once, and the round is kept only when the hold figures are
+//! strictly better (total, then worst), no hold endpoint is below zero and below its slack at the
+//! start, and no setup endpoint is below zero and below its slack at the start (the guard of the
+//! setup mode, mirrored); otherwise the transaction is undone and the rounds end.
+//!
+//! After the rounds the changed cells are placed (`legalize_changed`, the same bounded placement
+//! and bisection as the setup mode). Last, the buffers marked `Hold` whose hold slack is at or
+//! above their delay by the stage estimate are taken out in one transaction (the removal of
+//! surplus buffers of this command or an earlier run), kept under the same do-no-harm rule.
+//!
+//! Serial parts: reading the endpoint list (follows the violators), the choice of one move per
+//! sink pin and per register (follows the moves of the round), the edit and the timer sync
+//! (follow the moves). Per-endpoint planning, the walks of the paths and the scan for surplus
+//! buffers are parallel, one unit per endpoint or per block of instances. Peak memory beyond the
+//! timer: the paths of the round and, per thread, the plan of one endpoint. Output is identical
+//! at any thread count: units are made into slots in input order and everything after is keyed.
+
+use sc_opt::codes::{
+    HOLD_BAD_ROUNDS, HOLD_NO_MOVE, HOLD_PLACEMENT_LOST, HOLD_PLACEMENT_PREFIX, HOLD_ROUND_LIMIT,
+    HOLD_ROUND_NO_GAIN, HOLD_ROUND_SETUP,
+};
+use sc_opt::{BufferPlan, NetRef, NewBuffer, PinMove, buffer_pins, remove};
+
+use sc_timing::Path;
+
+use super::*;
+
+/// One buffer inserted by the command.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct InsertedBuffer {
+    /// The instance name.
+    pub name: String,
+    /// The library cell.
+    pub cell: String,
+    /// The pin that drives the net the buffer was put on.
+    pub driver_pin: String,
+    /// The sink pin the buffer was put in front of.
+    pub sink_pin: String,
+}
+
+/// What the hold mode did, besides the figures and rounds of the output.
+#[derive(Clone, Debug, Default, Serialize, JsonSchema)]
+pub struct HoldOut {
+    /// The buffers inserted that stay.
+    pub buffers_inserted: u64,
+    /// The buffers of this command or an earlier run that were taken out as surplus.
+    pub buffers_removed: u64,
+    /// The cells sized: buffers of this command sized to a slower cell, registers sized down.
+    pub cells_resized: u64,
+    /// The cell area added by the moves that stay, less the removed buffers, in um^2.
+    pub area_added_um2: f64,
+    /// The buffers inserted that stay, in creation order.
+    pub inserted: Vec<InsertedBuffer>,
+    /// The names of the surplus buffers taken out, in instance order.
+    pub removed: Vec<String>,
+    /// The setup endpoints that made the placement take back commits (below zero and below
+    /// their slack at the start).
+    pub placement_setup_endpoints: u64,
+    /// The lowest setup slack of those endpoints in ps.
+    pub placement_setup_worst_ps: Option<f64>,
+    /// The hold endpoints left below zero at the end.
+    pub hold_endpoints_left: u64,
+}
+
+/// A buffer cell the command may insert.
+struct HoldBuf {
+    cell: LibCellId,
+    in_pin: u16,
+    out_pin: u16,
+    in_cap_ff: f64,
+    area: f64,
+}
+
+/// An inserted buffer as planned.
+#[derive(Clone, Debug)]
+struct Insert {
+    plan: BufferPlan,
+    cell: LibCellId,
+    area: f64,
+    driver: String,
+    sink: String,
+}
+
+/// A resize as planned: a buffer of the command sized to a slower cell, or a register sized down.
+#[derive(Clone, Debug)]
+struct Size {
+    plan: ResizePlan,
+    area: f64,
+}
+
+/// The moves of a round.
+#[derive(Clone, Debug, Default)]
+struct Moves {
+    inserts: Vec<Insert>,
+    sizes: Vec<Size>,
+}
+
+impl Moves {
+    fn len(&self) -> usize {
+        self.inserts.len() + self.sizes.len()
+    }
+}
+
+/// A round kept by its own figures.
+struct HKept {
+    moves: Moves,
+    row: usize,
+    /// The buffers of the round as they are in the design now (a replay may give them new IDs).
+    new: Vec<InstId>,
+}
+
+impl HKept {
+    fn changed(&self) -> impl Iterator<Item = InstId> + '_ {
+        self.new
+            .iter()
+            .copied()
+            .chain(self.moves.sizes.iter().map(|s| s.plan.inst))
+    }
+}
+
+/// Why an endpoint got no move.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Left {
+    /// An output port, or a pin of no leaf cell.
+    Port,
+    /// A clock-network or constant net.
+    Clock,
+    /// A fixed cell.
+    Fixed,
+    /// The timer could not describe it.
+    Shape,
+    /// No buffer and no register size meets the limits.
+    Limits,
+}
+
+enum Eval {
+    Insert(Insert),
+    Size(Size),
+    Left(Left),
+}
+
+/// The counts of the endpoints left out.
+#[derive(Default)]
+struct LeftCount {
+    port: u64,
+    clock: u64,
+    fixed: u64,
+    shape: u64,
+    limits: u64,
+}
+
+impl LeftCount {
+    fn add(&mut self, l: Left) {
+        match l {
+            Left::Port => self.port += 1,
+            Left::Clock => self.clock += 1,
+            Left::Fixed => self.fixed += 1,
+            Left::Shape => self.shape += 1,
+            Left::Limits => self.limits += 1,
+        }
+    }
+}
+
+/// Everything the planning of an endpoint reads.
+struct Planner<'a> {
+    tr: TimingReady<'a>,
+    drc: sc_timing::drc::DrcReady<'a>,
+    ix: &'a sc_timing::drc::DrcIndex<'a>,
+    design: &'a sc_db::Design,
+    libs: &'a sc_db::LibSet,
+    at: &'a dyn sc_db::PlacementView,
+    model: &'a sc_timing::stage::StageCalc<'a>,
+    bufs: &'a [HoldBuf],
+    sizes: &'a Sizes,
+    share: f64,
+    /// The registers sized so far by the command: never sized twice.
+    sized: &'a BTreeSet<InstId>,
+}
+
+fn pin_name(d: &sc_db::Design, p: sc_core::id::PinId) -> String {
+    let inst = *d.pins.inst.get(p.raw());
+    format!(
+        "{}/{}",
+        sc_core::names::NameLookup::name(d, *d.insts.name.get(inst.raw())),
+        sc_core::names::NameLookup::name(d, *d.pins.port.get(p.raw()))
+    )
+}
+
+fn mid(a: sc_core::geom::Point, b: sc_core::geom::Point) -> sc_core::geom::Point {
+    let m =
+        |p: i32, q: i32| i32::try_from((i64::from(p) + i64::from(q)).div_euclid(2)).unwrap_or(p);
+    sc_core::geom::Point {
+        x: m(a.x, b.x),
+        y: m(a.y, b.y),
+    }
+}
+
+impl Planner<'_> {
+    fn leaf_inst(&self, p: sc_core::id::PinId) -> InstId {
+        *self.design.pins.inst.get(p.raw())
+    }
+
+    /// The load of the net the driver `v_drv` drives in fF, from the path.
+    fn net_cap(path: &Path, v_drv: sc_timing::types::VertexId) -> Option<f64> {
+        path.points
+            .iter()
+            .find(|p| p.kind == sc_timing::path::PointKind::Pin && p.vertex == v_drv)
+            .and_then(|p| p.cap)
+    }
+
+    /// Whether the driver `v_drv` of the net of `v_sink` stays within its capacitance limit
+    /// when the load changes by `delta_ff`. A port driver has none.
+    fn driver_ok(
+        &self,
+        path: &Path,
+        v_drv: sc_timing::types::VertexId,
+        v_sink: sc_timing::types::VertexId,
+        delta_ff: f64,
+    ) -> bool {
+        let Some(dp) = self.tr.vertex_pin(v_drv) else {
+            return true;
+        };
+        let Some(dl) = self.tr.leaf_pin(dp, self.at) else {
+            return true;
+        };
+        let (Some(flat), Some(load)) = (self.tr.vertex_net(v_sink), Self::net_cap(path, v_drv))
+        else {
+            return false;
+        };
+        let Some(nl) = self.drc.net_limits(self.ix, flat) else {
+            return false;
+        };
+        let lim = self
+            .drc
+            .driver_limits(&nl, dl.cell, dl.lib_pin)
+            .max_cap
+            .unwrap_or(f64::INFINITY);
+        load + delta_ff <= lim * self.share
+    }
+
+    /// The estimate of buffer `b` driving the sink `sink` from `at`, with the input slew.
+    fn estimate(
+        &self,
+        b: &HoldBuf,
+        at: sc_core::geom::Point,
+        sink: sc_timing::stage::LeafPin,
+        sink_at: sc_core::geom::Point,
+        in_slew: f64,
+    ) -> Option<sc_buffer::StageEst> {
+        let s = [sc_buffer::StageSink {
+            at: sink_at,
+            cap_ff: sink.cap_ff,
+        }];
+        self.model.stage_estimate(b.cell, at, &s, in_slew).ok()
+    }
+
+    /// Whether the buffer `b` with the estimate `est` meets the limits of its pins and of the
+    /// sink `sink_trans`.
+    fn buffer_ok(
+        &self,
+        g: &sc_timing::drc::GenericLimits,
+        b: &HoldBuf,
+        est: &sc_buffer::StageEst,
+        in_slew: f64,
+        sink_trans: f64,
+    ) -> bool {
+        let o = self.drc.pin_limits(g, b.cell, b.out_pin);
+        let i = self.drc.pin_limits(g, b.cell, b.in_pin);
+        let inf = |v: Option<f64>| v.unwrap_or(f64::INFINITY);
+        est.delay_ps.is_finite()
+            && est.load_ff <= inf(o.max_cap) * self.share
+            && est.worst_slew_ps <= inf(o.max_transition).min(sink_trans) * self.share
+            && in_slew <= inf(i.max_transition) * self.share
+    }
+
+    /// The move of one endpoint, from its worst early path.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "the choices of one endpoint in order"
+    )]
+    fn plan(&self, path: &Path) -> Eval {
+        let pv = pins(path);
+        let n = pv.len();
+        if n < 2 {
+            return Eval::Left(Left::Shape);
+        }
+        let (v_end, v_drv) = (pv[n - 1], pv[n - 2]);
+        let d = self.design;
+        let Some(sink_pin) = self.tr.vertex_pin(v_end) else {
+            return Eval::Left(Left::Port);
+        };
+        let Some(sink) = self.tr.leaf_pin(sink_pin, self.at) else {
+            return Eval::Left(Left::Port);
+        };
+        let inst = self.leaf_inst(sink_pin);
+        if *d.insts.status.get(inst.raw()) == PlaceStatus::Fixed {
+            return Eval::Left(Left::Fixed);
+        }
+        let Some(flat) = self.tr.vertex_net(v_end) else {
+            return Eval::Left(Left::Shape);
+        };
+        if self.tr.net_kind(flat) != sc_timing::drc::NetKind::Data {
+            return Eval::Left(Left::Clock);
+        }
+        let (Some(net), Some(sink_at), Some(nl)) = (
+            *d.pins.net.get(sink_pin.raw()),
+            sink.at,
+            self.drc.net_limits(self.ix, flat),
+        ) else {
+            return Eval::Left(Left::Shape);
+        };
+        let module = *d.nets.parent.get(net.raw());
+        let deficit = -path.slack;
+        let drv_pin = self.tr.vertex_pin(v_drv);
+        let drv_leaf = drv_pin.and_then(|p| self.tr.leaf_pin(p, self.at).map(|l| (p, l)));
+        let drv_at = drv_leaf.and_then(|(_, l)| l.at).unwrap_or(sink_at);
+        let at = mid(drv_at, sink_at);
+        let in_slew = path
+            .points
+            .iter()
+            .rev()
+            .find(|p| p.kind == sc_timing::path::PointKind::Pin)
+            .map_or(0.0, |p| p.slew);
+        let sink_trans = nl.max_transition([sink_pin.raw()]).unwrap_or(f64::INFINITY);
+        let g = &nl.generic;
+        let driver_name = drv_pin.map_or_else(|| "port".to_owned(), |p| pin_name(d, p));
+        // A sink pin driven by a buffer of the command: size that buffer, not a second one.
+        if let Some((dp, dl)) = drv_leaf {
+            let binst = self.leaf_inst(dp);
+            if d.insts.origin_of(binst) == InstOrigin::Hold && n >= 4 {
+                if let Some(cur) = self.bufs.iter().find(|b| b.cell == dl.cell) {
+                    if let Some(e) = self.swap(path, &pv, cur, binst, sink, sink_at, deficit) {
+                        return Eval::Size(e);
+                    }
+                }
+            }
+        }
+        // The smallest delay that covers the deficit within the limits, else the largest.
+        let mut best: Option<(&HoldBuf, f64)> = None;
+        let mut covering: Option<(&HoldBuf, f64)> = None;
+        for b in self.bufs {
+            let Some(est) = self.estimate(b, at, sink, sink_at, in_slew) else {
+                continue;
+            };
+            if !self.buffer_ok(g, b, &est, in_slew, sink_trans)
+                || !self.driver_ok(path, v_drv, v_end, b.in_cap_ff - sink.cap_ff)
+            {
+                continue;
+            }
+            let dl = est.delay_ps;
+            if dl >= deficit && covering.is_none_or(|(c, cd)| (dl, b.area) < (cd, c.area)) {
+                covering = Some((b, dl));
+            }
+            if best.is_none_or(|(_, bd)| dl > bd) {
+                best = Some((b, dl));
+            }
+        }
+        if let Some((b, _)) = covering.or(best) {
+            let plan = BufferPlan {
+                net: Some(net),
+                nets: vec![module],
+                buffers: vec![NewBuffer {
+                    module,
+                    cell: b.cell,
+                    at,
+                    input: NetRef::Existing(net),
+                    output: NetRef::New(0),
+                }],
+                moves: vec![PinMove {
+                    pin: sink_pin,
+                    to: NetRef::New(0),
+                }],
+                punches: Vec::new(),
+            };
+            return Eval::Insert(Insert {
+                plan,
+                cell: b.cell,
+                area: b.area,
+                driver: driver_name,
+                sink: pin_name(d, sink_pin),
+            });
+        }
+        // No buffer meets the limits: the launch register one size down.
+        match self.register(path, &pv, deficit) {
+            Some(s) => Eval::Size(s),
+            None => Eval::Left(Left::Limits),
+        }
+    }
+
+    /// A buffer of the command on the sink pin sized to a slower buffer.
+    #[allow(clippy::too_many_arguments, reason = "the stage of one buffer")]
+    fn swap(
+        &self,
+        path: &Path,
+        pv: &[sc_timing::types::VertexId],
+        cur: &HoldBuf,
+        binst: InstId,
+        sink: sc_timing::stage::LeafPin,
+        sink_at: sc_core::geom::Point,
+        deficit: f64,
+    ) -> Option<Size> {
+        let n = pv.len();
+        let (v_in, v_up) = (pv[n - 3], pv[n - 4]);
+        let flat = self.tr.vertex_net(pv[n - 1])?;
+        let nl = self.drc.net_limits(self.ix, flat)?;
+        let sink_pin = self.tr.vertex_pin(pv[n - 1])?;
+        let sink_trans = nl.max_transition([sink_pin.raw()]).unwrap_or(f64::INFINITY);
+        let bp = self.tr.vertex_pin(pv[n - 2])?;
+        let at = self.tr.leaf_pin(bp, self.at)?.at?;
+        let in_slew = path
+            .points
+            .iter()
+            .find(|p| p.kind == sc_timing::path::PointKind::Pin && p.vertex == v_in)
+            .map_or(0.0, |p| p.slew);
+        let base = self.estimate(cur, at, sink, sink_at, in_slew)?.delay_ps;
+        let mut best: Option<(&HoldBuf, f64)> = None;
+        let mut covering: Option<(&HoldBuf, f64)> = None;
+        for b in self.bufs.iter().filter(|b| b.cell != cur.cell) {
+            let Some(est) = self.estimate(b, at, sink, sink_at, in_slew) else {
+                continue;
+            };
+            let gain = est.delay_ps - base;
+            if gain <= 0.0
+                || !self.buffer_ok(&nl.generic, b, &est, in_slew, sink_trans)
+                || !self.driver_ok(path, v_up, v_in, b.in_cap_ff - cur.in_cap_ff)
+            {
+                continue;
+            }
+            if gain >= deficit && covering.is_none_or(|(c, cg)| (gain, b.area) < (cg, c.area)) {
+                covering = Some((b, gain));
+            }
+            if best.is_none_or(|(_, bg)| gain > bg) {
+                best = Some((b, gain));
+            }
+        }
+        let (b, _) = covering.or(best)?;
+        Some(Size {
+            plan: ResizePlan {
+                inst: binst,
+                from: cur.cell,
+                to: b.cell,
+            },
+            area: b.area - cur.area,
+        })
+    }
+
+    /// The launch register of the path one size down, within the limits of its output net.
+    fn register(
+        &self,
+        path: &Path,
+        pv: &[sc_timing::types::VertexId],
+        deficit: f64,
+    ) -> Option<Size> {
+        let d = self.design;
+        let (&v_clk, &v_q) = (pv.first()?, pv.get(1)?);
+        let (qp, cp) = (self.tr.vertex_pin(v_q)?, self.tr.vertex_pin(v_clk)?);
+        let q = self.tr.leaf_pin(qp, self.at)?;
+        let inst = self.leaf_inst(qp);
+        if inst != self.leaf_inst(cp)
+            || self.libs.master(q.cell).seq.is_none()
+            || self.sized.contains(&inst)
+            || *d.insts.status.get(inst.raw()) == PlaceStatus::Fixed
+        {
+            return None;
+        }
+        let flat = self.tr.vertex_net(v_q)?;
+        if self.tr.net_kind(flat) != sc_timing::drc::NetKind::Data {
+            return None;
+        }
+        let nl = self.drc.net_limits(self.ix, flat)?;
+        let ns = self.drc.net_stage(flat, self.at)?;
+        let at = q.at.or(ns.at)?;
+        let sink_trans = nl
+            .sinks
+            .iter()
+            .filter_map(sc_timing::drc::SinkLimit::min_transition)
+            .fold(f64::INFINITY, f64::min);
+        let est = |c: LibCellId| {
+            self.model
+                .driver_stage_estimate(c, q.lib_pin, v_q.0, at, &ns.sinks)
+                .ok()
+        };
+        let base = est(q.cell)?.delay_ps;
+        let mut best: Option<(LibCellId, f64)> = None;
+        let mut covering: Option<(LibCellId, f64)> = None;
+        for c in self.sizes.smaller(q.cell) {
+            let Some(e) = est(c) else {
+                continue;
+            };
+            let gain = e.delay_ps - base;
+            let l = self.drc.driver_limits(&nl, c, q.lib_pin);
+            let inf = |v: Option<f64>| v.unwrap_or(f64::INFINITY);
+            if !gain.is_finite()
+                || gain <= 0.0
+                || e.load_ff > inf(l.max_cap) * self.share
+                || e.worst_slew_ps > inf(l.max_transition).min(sink_trans) * self.share
+            {
+                continue;
+            }
+            if gain >= deficit && covering.is_none_or(|(_, cg)| gain < cg) {
+                covering = Some((c, gain));
+            }
+            if best.is_none_or(|(_, bg)| gain > bg) {
+                best = Some((c, gain));
+            }
+        }
+        let _ = path;
+        let (c, _) = covering.or(best)?;
+        let area = |c: LibCellId| self.libs.master(c).area_um2.unwrap_or(0.0);
+        Some(Size {
+            plan: ResizePlan {
+                inst,
+                from: q.cell,
+                to: c,
+            },
+            area: area(c) - area(q.cell),
+        })
+    }
+}
+
+/// The edit of a round: the buffers and sizes in one transaction after the independent check.
+/// Returns the epoch of the commit and the buffers made.
+fn edit_hold(
+    ctx: &mut Ctx,
+    hs: &mut HierState,
+    snap: &Snapshot,
+    m: &Moves,
+    round: u32,
+) -> Result<(Epoch, Vec<InstId>), Diagnostic> {
+    let design = &snap.design;
+    let Some(libs) = design.libs.as_deref() else {
+        return Err(Diagnostic::new(
+            sc_timing::codes::NO_LIBRARY,
+            "the design has no library set",
+        ));
+    };
+    let hier = hs.get(snap.epoch, design, libs)?;
+    let work = hier.index().work();
+    hs.record(ctx, "opt.repair_timing", round, work);
+    let mut plans: Vec<BufferPlan> = m.inserts.iter().map(|i| i.plan.clone()).collect();
+    plans.sort_by_key(|p| p.net);
+    let sizes: Vec<ResizePlan> = m.sizes.iter().map(|s| s.plan).collect();
+    let mut touched: Vec<sc_core::id::ModuleId> =
+        plans.iter().flat_map(|p| p.nets.iter().copied()).collect();
+    touched.sort_unstable();
+    touched.dedup();
+    let mut names = Names::scan(design, &touched);
+    let mut txn = ctx.db.begin();
+    let applied = match apply(&mut txn, libs, &mut names, &plans, &sizes, InstOrigin::Hold) {
+        Ok(a) => a,
+        Err(e) => {
+            drop(txn);
+            return Err(e);
+        }
+    };
+    for &(inst, at) in &applied.buffers {
+        if let Err(e) = txn.place(inst, at, sc_core::geom::Orient::N, PlaceStatus::Placed) {
+            drop(txn);
+            return Err(Diagnostic::from(e));
+        }
+    }
+    if let Err(e) = verify(&hier, &txn) {
+        drop(txn);
+        return Err(e);
+    }
+    let delta = HierDelta::of(design, txn.design(), txn.ops());
+    let change = txn.commit("opt.repair_timing hold");
+    hs.commit = Some((snap.epoch, change.epoch, delta));
+    hs.keep(hier, snap.epoch);
+    Ok((change.epoch, applied.buffers.iter().map(|b| b.0).collect()))
+}
+
+/// The hold figures are strictly better: the total negative slack, then the worst slack.
+fn hold_better(new: &Fp, old: &Fp) -> bool {
+    let w = |f: &Fp| f.hold_wns.unwrap_or(i64::MAX);
+    (new.hold_tns, w(new)) > (old.hold_tns, w(old))
+}
+
+/// The endpoints below zero at the start, by index with their slack (the floor of the guard).
+fn violators(tr: TimingReady<'_>, el: El) -> Vec<(usize, f64)> {
+    tr.violating_endpoints(el)
+}
+
+/// The placements of the prefixes of the kept rounds: as `PlaceRun` of the setup mode, for the
+/// buffers and sizes of the hold rounds.
+struct HoldRun<'a, 'c> {
+    kept: &'a mut Vec<HKept>,
+    cfg: &'a TimerCfg<'c>,
+    round: u32,
+    hold0: &'a [(usize, f64)],
+    setup0: &'a [(usize, f64)],
+    cur: usize,
+    tried: u64,
+    good: Option<HJudged>,
+    rejected: Option<HJudged>,
+}
+
+struct HJudged {
+    prefix: usize,
+    fin: Bounded,
+    figures: Fp,
+    hold: HoldHarm,
+    setup: HoldHarm,
+}
+
+impl HoldRun<'_, '_> {
+    fn judge(
+        &mut self,
+        ctx: &mut Ctx,
+        hs: &mut HierState,
+        timers: &mut Timers,
+        commits: &mut u32,
+        n: usize,
+    ) -> Result<bool, Diagnostic> {
+        roll_to(
+            ctx,
+            hs,
+            commits,
+            u32::try_from(self.cur).unwrap_or(u32::MAX),
+        )?;
+        if n < self.cur {
+            roll_to(ctx, hs, commits, u32::try_from(n).unwrap_or(u32::MAX))?;
+        }
+        self.cur = self.cur.min(n);
+        while self.cur < n {
+            let moves = self.kept[self.cur].moves.clone();
+            let snap = ctx.db.snapshot();
+            let (_, new) = edit_hold(ctx, hs, &snap, &moves, self.round)?;
+            self.kept[self.cur].new = new;
+            *commits += 1;
+            self.cur += 1;
+        }
+        let changed: BTreeSet<InstId> = self.kept[..n].iter().flat_map(HKept::changed).collect();
+        self.tried += 1;
+        let fin = place_bounded(
+            ctx,
+            hs,
+            &changed,
+            &BTreeMap::new(),
+            0.0,
+            self.round,
+            commits,
+        )?;
+        let snap = ctx.db.snapshot();
+        let committed = DesignPlacement::of(ctx.db.id(), &snap);
+        let (tm, _) = timers.get(&ctx.db, &committed, self.cfg, &ctx.env.job)?;
+        let tr = tm.timing_ready()?;
+        let (figures, _) = read_figures(tr, 0.0)?;
+        let hold = hold_harm(self.hold0, &violators(tr, El::Early));
+        let setup = hold_harm(self.setup0, &violators(tr, El::Late));
+        let bad = hold.endpoints > 0 || setup.endpoints > 0;
+        let j = HJudged {
+            prefix: n,
+            fin,
+            figures,
+            hold,
+            setup,
+        };
+        if bad {
+            if self.rejected.as_ref().is_none_or(|r| n < r.prefix) {
+                self.rejected = Some(j);
+            }
+        } else {
+            self.good = Some(j);
+        }
+        Ok(!bad)
+    }
+}
+
+/// The buffers marked `Hold` in block `b` of the instance table.
+fn hold_inserted(d: &sc_db::Design, b: u32) -> Vec<InstId> {
+    let len = d.insts.len();
+    let lo = b.saturating_mul(remove::BLOCK).min(len);
+    (lo..lo.saturating_add(remove::BLOCK).min(len))
+        .map(InstId::new)
+        .filter(|&i| d.insts.is_alive(i) && d.insts.origin_of(i) == InstOrigin::Hold)
+        .collect()
+}
+
+/// The surplus buffers: marked `Hold`, with a hold slack at their output at or above their delay
+/// by the stage estimate, so that taking them out leaves the slack at or above zero.
+fn surplus(
+    ctx: &mut Ctx,
+    tr: TimingReady<'_>,
+    snap: &Snapshot,
+    at: &dyn sc_db::PlacementView,
+) -> Result<Vec<InstId>, Diagnostic> {
+    let d = &snap.design;
+    let Some(libs) = d.libs.as_deref() else {
+        return Err(Diagnostic::new(
+            sc_timing::codes::NO_LIBRARY,
+            "the design has no library set",
+        ));
+    };
+    let blocks: Vec<u32> = (0..d.insts.len().div_ceil(remove::BLOCK)).collect();
+    let all: Vec<InstId> = try_map(&blocks, |_, &b| Ok(hold_inserted(d, b)))?
+        .into_iter()
+        .flatten()
+        .collect();
+    if all.is_empty() {
+        return Ok(all);
+    }
+    let _p = ctx.env.live.phase("stages");
+    let drc = tr.drc()?;
+    let inputs = drc.driver_inputs();
+    let model = tr
+        .timer()
+        .stage_calc(StageWire::of(!tr.has_wire_model()))?
+        .with_inputs(&inputs);
+    let picked = try_map(&all, |_, &i| {
+        let MasterRef::LibCell(c) = *d.insts.master.get(i.raw()) else {
+            return Ok(None);
+        };
+        let Some((_, out)) = buffer_pins(libs.master(c)) else {
+            return Ok(None);
+        };
+        let Some(zp) = d
+            .pins_of(i)
+            .into_iter()
+            .find(|&p| sc_core::names::NameLookup::name(d, *d.pins.port.get(p.raw())) == out)
+        else {
+            return Ok(None);
+        };
+        let (Some(v), Some(lp)) = (tr.timer().pin_vertex(zp), tr.leaf_pin(zp, at)) else {
+            return Ok(None);
+        };
+        let Some(s) = tr.slack(v, El::Early).map(|s| s[0].min(s[1])) else {
+            return Ok(None);
+        };
+        let (Some(flat), Some(place)) = (tr.vertex_net(v), lp.at) else {
+            return Ok(None);
+        };
+        let Some(ns) = drc.net_stage(flat, at) else {
+            return Ok(None);
+        };
+        let Ok(e) = model.driver_stage_estimate(c, lp.lib_pin, v.0, place, &ns.sinks) else {
+            return Ok(None);
+        };
+        Ok((e.delay_ps.is_finite() && s >= e.delay_ps).then_some(i))
+    })?;
+    Ok(picked.into_iter().flatten().collect())
+}
+
+/// The figures and endpoint lists of the timer now.
+struct Now {
+    fp: Fp,
+    hold: Vec<(usize, f64)>,
+    setup: Vec<(usize, f64)>,
+}
+
+fn read_now(
+    ctx: &mut Ctx,
+    timers: &mut Timers,
+    cfg: &TimerCfg<'_>,
+) -> Result<(Now, Snapshot), Diagnostic> {
+    let snap = ctx.db.snapshot();
+    let committed = DesignPlacement::of(ctx.db.id(), &snap);
+    let (tm, _) = timers.get(&ctx.db, &committed, cfg, &ctx.env.job)?;
+    let tr = tm.timing_ready()?;
+    let (fp, _) = read_figures(tr, 0.0)?;
+    Ok((
+        Now {
+            fp,
+            hold: violators(tr, El::Early),
+            setup: violators(tr, El::Late),
+        },
+        snap,
+    ))
+}
+
+/// Takes the surplus hold buffers out in one transaction, kept when no hold or setup endpoint is
+/// harmed against the start. Returns the names taken out and their area.
+#[allow(clippy::too_many_arguments, reason = "the state of the command")]
+fn remove_surplus(
+    ctx: &mut Ctx,
+    hs: &mut HierState,
+    timers: &mut Timers,
+    cfg: &TimerCfg<'_>,
+    commits: &mut u32,
+    hold0: &[(usize, f64)],
+    setup0: &[(usize, f64)],
+    round: u32,
+) -> Result<(Vec<String>, f64), Diagnostic> {
+    let snap = ctx.db.snapshot();
+    let committed = DesignPlacement::of(ctx.db.id(), &snap);
+    let (tm, _) = timers.get(&ctx.db, &committed, cfg, &ctx.env.job)?;
+    let tr = tm.timing_ready()?;
+    let set = surplus(ctx, tr, &snap, &committed)?;
+    if set.is_empty() {
+        return Ok((Vec::new(), 0.0));
+    }
+    let design = &snap.design;
+    let Some(libs) = design.libs.as_deref() else {
+        return Err(Diagnostic::new(
+            sc_timing::codes::NO_LIBRARY,
+            "the design has no library set",
+        ));
+    };
+    let hier = hs.get(snap.epoch, design, libs)?;
+    let routed = remove::routed_nets(design);
+    let plan = remove::plan_routed_of(&hier, &set, &routed, InstOrigin::Hold);
+    if plan.trees.is_empty() {
+        hs.keep(hier, snap.epoch);
+        return Ok((Vec::new(), 0.0));
+    }
+    let area = |i: InstId| match *design.insts.master.get(i.raw()) {
+        MasterRef::LibCell(c) => libs.master(c).area_um2.unwrap_or(0.0),
+        _ => 0.0,
+    };
+    let mut names: Vec<(InstId, String)> = Vec::new();
+    let mut gone = 0.0;
+    for t in &plan.trees {
+        for &i in &t.insts {
+            gone += area(i);
+            names.push((
+                i,
+                sc_core::names::NameLookup::name(design, *design.insts.name.get(i.raw()))
+                    .to_owned(),
+            ));
+        }
+    }
+    names.sort_by_key(|n| n.0);
+    let edit_phase = ctx.env.live.phase("edit");
+    let mut txn = ctx.db.begin();
+    if let Err(e) = remove::apply(&mut txn, &plan) {
+        drop(txn);
+        return Err(e);
+    }
+    if let Err(e) = remove::verify_of(&hier, &txn, InstOrigin::Hold) {
+        drop(txn);
+        return Err(e);
+    }
+    let delta = HierDelta::of(design, txn.design(), txn.ops());
+    let change = txn.commit("opt.repair_timing hold removal");
+    hs.commit = Some((snap.epoch, change.epoch, delta));
+    hs.keep(hier, snap.epoch);
+    *commits += 1;
+    drop(edit_phase);
+    let (now, _) = read_now(ctx, timers, cfg)?;
+    let hold = hold_harm(hold0, &now.hold);
+    let setup = hold_harm(setup0, &now.setup);
+    if hold.endpoints > 0 || setup.endpoints > 0 {
+        let at = change.epoch;
+        undo_round(ctx, hs, at)?;
+        *commits -= 1;
+        let _ = round;
+        return Ok((Vec::new(), 0.0));
+    }
+    Ok((names.into_iter().map(|n| n.1).collect(), gone))
+}
+
+#[allow(
+    clippy::too_many_lines,
+    reason = "the rounds, the placement and the removal in order"
+)]
+pub(super) fn body(
+    ctx: &mut Ctx,
+    p: &RepairTimingParams,
+    commits: &mut u32,
+) -> Result<RepairTimingOut, Diagnostic> {
+    let ok = OptKnobs::from_values(&ctx.env.knobs)?;
+    let bk = OptBufferKnobs::from_values(&ctx.env.knobs)?;
+    let rk = OptRepairTimingKnobs::from_values(&ctx.env.knobs)?;
+    let tk = TimingKnobs::from_values(&ctx.env.knobs)?;
+    let wk = WireKnobs::from_values(&ctx.env.knobs)?;
+    let hk = HfnKnobs::from_values(&ctx.env.knobs)?;
+    let dont_use = match DontUse::from_knobs(&ctx.env.knobs) {
+        Ok(d) => d,
+        Err(diags) => return Err(fail(ctx, diags, "reading synth.dont_use")),
+    };
+    let rounds = match p.max_rounds {
+        Some(0) => {
+            return Err(Diagnostic::new(
+                HOLD_BAD_ROUNDS,
+                "`max_rounds` is 0: the hold repair needs at least one round",
+            ));
+        }
+        Some(r) => r,
+        None => u32::try_from(rk.rounds).unwrap_or(u32::MAX),
+    };
+    let snap0 = ctx.db.snapshot();
+    let Some(libs0) = snap0.design.libs.as_deref() else {
+        return Err(Diagnostic::new(
+            sc_timing::codes::NO_LIBRARY,
+            "the design has no library set",
+        ));
+    };
+    let sizes = Sizes::new(libs0, |n| dont_use.matches(n));
+    let ids = match sc_opt::usable_buffers(libs0, &ok.buffers, &dont_use) {
+        Ok(ids) => ids,
+        Err(diags) => return Err(fail(ctx, diags, "choosing the buffers")),
+    };
+    let fallback = (ok.max_fanout > 0).then(|| {
+        #[allow(clippy::cast_precision_loss, reason = "a limit")]
+        let v = ok.max_fanout as f64;
+        v
+    });
+    let cfg = TimerCfg {
+        tk: &tk,
+        wk: &wk,
+        fanout_fallback: fallback,
+        margin: sc_timing::drc::LimitMargin::of_percent(bk.slew_margin, bk.cap_margin),
+    };
+    let mut timers = Timers::new(false, u32::try_from(hk.threshold).unwrap_or(u32::MAX));
+    let mut hs = HierState::new(false);
+    let zero = Figures {
+        setup_wns_ps: None,
+        setup_tns_ps: 0.0,
+        violating: 0,
+        hold_wns_ps: None,
+        hold_tns_ps: 0.0,
+    };
+    let mut out = RepairTimingOut {
+        start: zero,
+        end: zero,
+        after_placement: None,
+        rounds: Vec::new(),
+        kept_rounds: 0,
+        undone_rounds: 0,
+        upsized: 0,
+        downsized: 0,
+        area_delta_um2: 0.0,
+        stop: Stop::Clean,
+        left_out: LeftOut::default(),
+        undone: false,
+        legalized: None,
+        placed_first: None,
+        after_rounds: None,
+        placement_loss_wns_ps: None,
+        placement_loss_tns_ps: 0.0,
+        reverted: 0,
+        placement_hold_endpoints: 0,
+        placement_hold_worst_ps: None,
+        placement_kept_rounds: None,
+        placements_tried: 0,
+        hold: None,
+    };
+    let mut hout = HoldOut::default();
+    let mut kept: Vec<HKept> = Vec::new();
+    let mut sized: BTreeSet<InstId> = BTreeSet::new();
+    let mut left = LeftCount::default();
+    let mut start = None;
+    let mut hold0: Vec<(usize, f64)> = Vec::new();
+    let mut setup0: Vec<(usize, f64)> = Vec::new();
+    let mut round = 0_u32;
+    loop {
+        round += 1;
+        let live = ctx.env.live.phase("repair");
+        ctx.env
+            .live
+            .progress(u64::from(round), u64::from(rounds) + 1);
+        let snap = ctx.db.snapshot();
+        let committed = DesignPlacement::of(ctx.db.id(), &snap);
+        let timing = ctx.env.live.phase("timing");
+        let (tm, notes) = timers.get(&ctx.db, &committed, &cfg, &ctx.env.job)?;
+        let tr = tm.timing_ready()?;
+        let (f0, _) = read_figures(tr, 0.0)?;
+        let mut hv = violators(tr, El::Early);
+        drop(timing);
+        if round == 1 {
+            for n in notes {
+                ctx.env.emit(n);
+            }
+            start = Some(f0);
+            hold0 = hold_base(&hv);
+            setup0 = hold_base(&violators(tr, El::Late));
+            out.start = f0.out();
+        }
+        out.end = f0.out();
+        if hv.is_empty() {
+            out.stop = Stop::Clean;
+            break;
+        }
+        if round > rounds {
+            out.stop = Stop::RoundLimit;
+            ctx.env.emit(Diagnostic::new(
+                HOLD_ROUND_LIMIT,
+                format!(
+                    "the hold repair stopped at `max_rounds` = {rounds}; left: worst hold slack \
+                     {:?} ps, total {} ps, {} endpoints below zero",
+                    f0.out().hold_wns_ps,
+                    f0.out().hold_tns_ps,
+                    hv.len()
+                ),
+            ));
+            break;
+        }
+        hv.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
+        let eis: Vec<usize> = hv.iter().map(|h| h.0).collect();
+        let paths_phase = ctx.env.live.phase("paths");
+        let paths = tr.worst_paths(&eis, El::Early)?;
+        drop(paths_phase);
+        let drc = tr.drc()?;
+        let ix = drc.drc_index();
+        let inputs = drc.driver_inputs();
+        let model = tr
+            .timer()
+            .stage_calc(StageWire::of(!tr.has_wire_model()))?
+            .with_inputs(&inputs);
+        let Some(libs) = snap.design.libs.as_deref() else {
+            return Err(Diagnostic::new(
+                sc_timing::codes::NO_LIBRARY,
+                "the design has no library set",
+            ));
+        };
+        let bufs: Vec<HoldBuf> = ids
+            .iter()
+            .filter_map(|&c| {
+                let t = model.buffer_timing(c)?;
+                Some(HoldBuf {
+                    cell: c,
+                    in_pin: t.in_pin,
+                    out_pin: t.out_pin,
+                    in_cap_ff: t.in_cap_ff,
+                    area: libs.master(c).area_um2?,
+                })
+            })
+            .collect();
+        let planner = Planner {
+            tr,
+            drc,
+            ix: &ix,
+            design: &snap.design,
+            libs,
+            at: &committed,
+            model: &model,
+            bufs: &bufs,
+            sizes: &sizes,
+            share: bk.limit_share,
+            sized: &sized,
+        };
+        let stages = ctx.env.live.phase("stages");
+        let evals = try_map(&paths, |_, p| {
+            Ok(p.as_ref()
+                .map_or(Eval::Left(Left::Shape), |p| planner.plan(p)))
+        })?;
+        drop(stages);
+        let mut moves = Moves::default();
+        let mut seen_sizes: BTreeSet<InstId> = BTreeSet::new();
+        let mut with_move = 0_u64;
+        for e in evals {
+            match e {
+                Eval::Insert(i) => {
+                    with_move += 1;
+                    moves.inserts.push(i);
+                }
+                Eval::Size(s) => {
+                    with_move += 1;
+                    if seen_sizes.insert(s.plan.inst) {
+                        moves.sizes.push(s);
+                    }
+                }
+                Eval::Left(l) => left.add(l),
+            }
+        }
+        moves.sizes.sort_by_key(|s| s.plan.inst);
+        count(ctx, round, "endpoints", hv.len() as u64);
+        count(ctx, round, "candidates", with_move);
+        count(ctx, round, "moves", moves.len() as u64);
+        timers.record(ctx, "opt.repair_timing.timer", round);
+        let mut ro = RoundOut {
+            phase: "hold".to_owned(),
+            endpoints: hv.len() as u64,
+            stages: 0,
+            candidates: with_move,
+            moves: moves.len() as u64,
+            kept: false,
+            hold_endpoints: 0,
+            hold_worst_ps: None,
+            setup_endpoints: 0,
+            setup_worst_ps: None,
+            dropped_by_placement: false,
+            before: f0.out(),
+            after: f0.out(),
+        };
+        if moves.len() == 0 {
+            ctx.env.emit(Diagnostic::new(
+                HOLD_NO_MOVE,
+                format!(
+                    "the hold repair found no move for {} endpoints: left out {} not a pin of a \
+                     cell, {} on a clock or constant net, {} fixed, {} not described, {} with no \
+                     buffer or register size within the limits",
+                    hv.len(),
+                    left.port,
+                    left.clock,
+                    left.fixed,
+                    left.shape,
+                    left.limits
+                ),
+            ));
+            out.rounds.push(ro);
+            out.stop = Stop::NoGain;
+            drop(live);
+            break;
+        }
+        let edit_phase = ctx.env.live.phase("edit");
+        let (at, new) = edit_hold(ctx, &mut hs, &snap, &moves, round)?;
+        *commits += 1;
+        drop(edit_phase);
+        let sync = ctx.env.live.phase("sync");
+        let snap1 = ctx.db.snapshot();
+        let committed1 = DesignPlacement::of(ctx.db.id(), &snap1);
+        let (tm, _) = timers.get(&ctx.db, &committed1, &cfg, &ctx.env.job)?;
+        let tr1 = tm.timing_ready()?;
+        let (f1, _) = read_figures(tr1, 0.0)?;
+        let hold_harm_now = hold_harm(&hold0, &violators(tr1, El::Early));
+        let setup_harm = hold_harm(&setup0, &violators(tr1, El::Late));
+        drop(sync);
+        timers.record(ctx, "opt.repair_timing.sync", round);
+        ro.after = f1.out();
+        let gain = hold_better(&f1, &f0);
+        if gain && hold_harm_now.endpoints == 0 && setup_harm.endpoints == 0 {
+            ro.kept = true;
+            out.kept_rounds += 1;
+            for s in &moves.sizes {
+                sized.insert(s.plan.inst);
+            }
+            out.end = f1.out();
+            kept.push(HKept {
+                moves,
+                row: out.rounds.len(),
+                new,
+            });
+            out.rounds.push(ro);
+        } else {
+            let undo = ctx.env.live.phase("undo");
+            undo_round(ctx, &mut hs, at)?;
+            *commits -= 1;
+            drop(undo);
+            out.undone_rounds += 1;
+            let (code, why) = if setup_harm.endpoints > 0 {
+                ro.setup_endpoints = setup_harm.endpoints;
+                ro.setup_worst_ps = setup_harm.worst_ps;
+                (
+                    HOLD_ROUND_SETUP,
+                    format!(
+                        "{} setup endpoints are below zero and below their slack at the start \
+                         of the command, the worst at {:?} ps",
+                        setup_harm.endpoints, setup_harm.worst_ps
+                    ),
+                )
+            } else if hold_harm_now.endpoints > 0 {
+                ro.hold_endpoints = hold_harm_now.endpoints;
+                ro.hold_worst_ps = hold_harm_now.worst_ps;
+                (
+                    HOLD_ROUND_NO_GAIN,
+                    format!(
+                        "{} hold endpoints are below zero and below their slack at the start \
+                         of the command, the worst at {:?} ps",
+                        hold_harm_now.endpoints, hold_harm_now.worst_ps
+                    ),
+                )
+            } else {
+                (
+                    HOLD_ROUND_NO_GAIN,
+                    format!(
+                        "hold worst slack {:?} -> {:?} ps, total {} -> {} ps",
+                        f0.out().hold_wns_ps,
+                        f1.out().hold_wns_ps,
+                        f0.out().hold_tns_ps,
+                        f1.out().hold_tns_ps
+                    ),
+                )
+            };
+            ctx.env.emit(Diagnostic::new(
+                code,
+                format!(
+                    "round {round} of the hold repair with {} moves was undone: {why}",
+                    moves.len()
+                ),
+            ));
+            out.rounds.push(ro);
+            out.stop = Stop::NoGain;
+            drop(live);
+            break;
+        }
+        drop(live);
+    }
+    let Some(start) = start else {
+        out.hold = Some(hout);
+        return Ok(out);
+    };
+    // The placement of the changed cells.
+    let mut stays = kept.len();
+    if p.legalize_changed && !kept.is_empty() {
+        let _p = ctx.env.live.phase("legalize");
+        let k = kept.len();
+        let mut run = HoldRun {
+            kept: &mut kept,
+            cfg: &cfg,
+            round,
+            hold0: &hold0,
+            setup0: &setup0,
+            cur: k,
+            tried: 0,
+            good: None,
+            rejected: None,
+        };
+        let mut ok_all = run.judge(ctx, &mut hs, &mut timers, commits, k)?;
+        if !ok_all {
+            let found = bisect_prefix(k, |n| run.judge(ctx, &mut hs, &mut timers, commits, n))?;
+            stays = if found.settled { found.kept } else { 0 };
+            ok_all = stays > 0;
+        }
+        let (tried, good, rejected) = (run.tried, run.good.take(), run.rejected.take());
+        out.placements_tried = tried;
+        out.placement_kept_rounds = Some(stays as u64);
+        if let Some(r) = rejected.as_ref() {
+            if r.hold.endpoints > 0 {
+                out.placement_hold_endpoints = r.hold.endpoints;
+                out.placement_hold_worst_ps = r.hold.worst_ps;
+            }
+            if r.setup.endpoints > 0 {
+                hout.placement_setup_endpoints = r.setup.endpoints;
+                hout.placement_setup_worst_ps = r.setup.worst_ps;
+            }
+        }
+        if let Some(j) = good.filter(|_| ok_all) {
+            out.reverted = 0;
+            out.placed_first = Some(j.fin.first.clone());
+            out.legalized = Some(j.fin.last.clone());
+            out.after_placement = Some(j.figures.out());
+            out.end = j.figures.out();
+        }
+        if ok_all {
+            if stays < k {
+                for kr in &kept[stays..] {
+                    out.rounds[kr.row].kept = false;
+                    out.rounds[kr.row].dropped_by_placement = true;
+                }
+                out.kept_rounds = stays as u64;
+                out.undone_rounds += (k - stays) as u64;
+                ctx.env.emit(Diagnostic::new(
+                    HOLD_PLACEMENT_PREFIX,
+                    format!(
+                        "the placement of the changed cells of all {k} kept rounds was worse \
+                         than the start of the command; the first {stays} rounds stay after \
+                         {tried} placements"
+                    ),
+                ));
+            }
+        } else {
+            ctx.env.emit(Diagnostic::new(
+                HOLD_PLACEMENT_LOST,
+                format!(
+                    "after the placement of the changed cells no prefix of the {k} kept rounds \
+                     survives it ({} hold endpoints and {} setup endpoints below zero and below \
+                     their slack at the start, after {tried} placements): all commits are taken \
+                     back",
+                    out.placement_hold_endpoints, hout.placement_setup_endpoints
+                ),
+            ));
+            roll_to(ctx, &mut hs, commits, 0)?;
+            out.undone = true;
+            out.end = start.out();
+            stays = 0;
+            for kr in &kept {
+                out.rounds[kr.row].kept = false;
+                out.rounds[kr.row].dropped_by_placement = true;
+            }
+            out.kept_rounds = 0;
+            out.undone_rounds += k as u64;
+        }
+    }
+    kept.truncate(stays);
+    for k in &kept {
+        for i in &k.moves.inserts {
+            hout.buffers_inserted += 1;
+            hout.area_added_um2 += i.area;
+        }
+        for s in &k.moves.sizes {
+            hout.cells_resized += 1;
+            hout.area_added_um2 += s.area;
+        }
+    }
+    // The names and cells of the buffers that stay, from the design.
+    let snap = ctx.db.snapshot();
+    for k in &kept {
+        for (ins, &inst) in k.moves.inserts.iter().zip(&k.new) {
+            hout.inserted.push(InsertedBuffer {
+                name: sc_core::names::NameLookup::name(
+                    &snap.design,
+                    *snap.design.insts.name.get(inst.raw()),
+                )
+                .to_owned(),
+                cell: snap
+                    .design
+                    .libs
+                    .as_deref()
+                    .map_or_else(String::new, |l| l.master(ins.cell).name.clone()),
+                driver_pin: ins.driver.clone(),
+                sink_pin: ins.sink.clone(),
+            });
+        }
+    }
+    // Upsized and downsized for the shared counters: a slower cell is a smaller or larger one by
+    // area.
+    for k in &kept {
+        for s in &k.moves.sizes {
+            if s.area >= 0.0 {
+                out.upsized += 1;
+            } else {
+                out.downsized += 1;
+            }
+            out.area_delta_um2 += s.area;
+        }
+    }
+    out.area_delta_um2 += kept
+        .iter()
+        .flat_map(|k| &k.moves.inserts)
+        .map(|i| i.area)
+        .sum::<f64>();
+    // The removal of surplus buffers.
+    let (removed, gone) = remove_surplus(
+        ctx,
+        &mut hs,
+        &mut timers,
+        &cfg,
+        commits,
+        &hold0,
+        &setup0,
+        round,
+    )?;
+    hout.buffers_removed = removed.len() as u64;
+    hout.area_added_um2 -= gone;
+    out.area_delta_um2 -= gone;
+    hout.removed = removed;
+    // The figures at the end.
+    let (now, _) = read_now(ctx, &mut timers, &cfg)?;
+    out.end = now.fp.out();
+    hout.hold_endpoints_left = now.hold.len() as u64;
+    out.hold = Some(hout);
+    #[allow(clippy::cast_precision_loss, reason = "counts for metrics")]
+    {
+        let ev = &mut ctx.env.events;
+        let h = out.hold.as_ref();
+        ev.metric(
+            None,
+            "opt.repair_timing.rounds_kept",
+            out.kept_rounds as f64,
+        );
+        ev.metric(
+            None,
+            "opt.repair_timing.rounds_undone",
+            out.undone_rounds as f64,
+        );
+        ev.metric(
+            None,
+            "opt.repair_timing.placements",
+            out.placements_tried as f64,
+        );
+        if let Some(h) = h {
+            ev.metric(
+                None,
+                "opt.repair_timing.buffers_inserted",
+                h.buffers_inserted as f64,
+            );
+            ev.metric(
+                None,
+                "opt.repair_timing.buffers_removed",
+                h.buffers_removed as f64,
+            );
+            ev.metric(None, "opt.repair_timing.area_added_um2", h.area_added_um2);
+        }
+        if let Some(w) = out.start.hold_wns_ps {
+            ev.metric(None, "opt.repair_timing.start.hold_wns_ps", w);
+        }
+        if let Some(w) = out.end.hold_wns_ps {
+            ev.metric(None, "opt.repair_timing.end.hold_wns_ps", w);
+        }
+        ev.metric(
+            None,
+            "opt.repair_timing.end.hold_tns_ps",
+            out.end.hold_tns_ps,
+        );
+    }
+    Ok(out)
+}

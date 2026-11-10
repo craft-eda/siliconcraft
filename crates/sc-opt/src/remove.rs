@@ -241,7 +241,18 @@ pub fn plan(hier: &Hier<'_>, set: &[InstId]) -> RemovePlan {
 /// plans many small sets on one design.
 #[must_use]
 pub fn plan_routed(hier: &Hier<'_>, set: &[InstId], routed: &BTreeSet<NetId>) -> RemovePlan {
-    let g = group(hier, set, routed);
+    plan_routed_of(hier, set, routed, InstOrigin::Repair)
+}
+
+/// [`plan_routed`] for the buffers marked `origin`.
+#[must_use]
+pub fn plan_routed_of(
+    hier: &Hier<'_>,
+    set: &[InstId],
+    routed: &BTreeSet<NetId>,
+    origin: InstOrigin,
+) -> RemovePlan {
+    let g = group_of(hier, set, routed, origin);
     let r = (0..g.trees()).map(|k| g.tree(k)).collect();
     g.finish(r)
 }
@@ -256,15 +267,25 @@ pub fn group<'h, 'a>(
     set: &[InstId],
     routed: &'h BTreeSet<NetId>,
 ) -> Grouping<'h, 'a> {
+    group_of(hier, set, routed, InstOrigin::Repair)
+}
+
+/// [`group`] for the buffers marked `origin` (`Repair` for the design-rule steps, `Hold` for
+/// the buffers of the hold repair).
+#[must_use]
+pub fn group_of<'h, 'a>(
+    hier: &'h Hier<'a>,
+    set: &[InstId],
+    routed: &'h BTreeSet<NetId>,
+    origin: InstOrigin,
+) -> Grouping<'h, 'a> {
     let d = hier.design;
     let libs = hier.libs;
     let mut set: Vec<InstId> = set
         .iter()
         .copied()
         .filter(|&i| {
-            i.raw() < d.insts.len()
-                && d.insts.is_alive(i)
-                && d.insts.origin_of(i) == InstOrigin::Repair
+            i.raw() < d.insts.len() && d.insts.is_alive(i) && d.insts.origin_of(i) == origin
         })
         .collect();
     set.sort_unstable();
@@ -510,7 +531,19 @@ pub struct Removed {
 /// # Errors
 /// `OPT0040` naming the check and the object.
 pub fn verify(hier: &Hier<'_>, txn: &Txn<'_>) -> Result<Removed, Diagnostic> {
-    check(hier, txn, true)
+    check(hier, txn, true, InstOrigin::Repair)
+}
+
+/// [`verify`] of a removal of buffers marked `origin` (the nets are deleted).
+///
+/// # Errors
+/// `OPT0040` naming the check and the object.
+pub fn verify_of(
+    hier: &Hier<'_>,
+    txn: &Txn<'_>,
+    origin: InstOrigin,
+) -> Result<Removed, Diagnostic> {
+    check(hier, txn, true, origin)
 }
 
 /// [`verify`] of a removal made by [`apply_cells`]: (d) is that no net was deleted and that
@@ -521,12 +554,17 @@ pub fn verify(hier: &Hier<'_>, txn: &Txn<'_>) -> Result<Removed, Diagnostic> {
 /// # Errors
 /// `OPT0040` naming the check and the object.
 pub fn verify_cells(hier: &Hier<'_>, txn: &Txn<'_>) -> Result<Removed, Diagnostic> {
-    check(hier, txn, false)
+    check(hier, txn, false, InstOrigin::Repair)
 }
 
 /// [`verify`] with the nets deleted (`deleted_nets`) or left with no pin.
 #[allow(clippy::too_many_lines, reason = "the checks in order")]
-fn check(hier: &Hier<'_>, txn: &Txn<'_>, deleted_nets: bool) -> Result<Removed, Diagnostic> {
+fn check(
+    hier: &Hier<'_>,
+    txn: &Txn<'_>,
+    deleted_nets: bool,
+    origin: InstOrigin,
+) -> Result<Removed, Diagnostic> {
     let (before, libs) = (hier.design, hier.libs);
     let Some(ops) = txn.ops() else {
         return Err(fail("a", "the edit is a bulk transaction".to_owned()));
@@ -561,7 +599,7 @@ fn check(hier: &Hier<'_>, txn: &Txn<'_>, deleted_nets: bool) -> Result<Removed, 
     let mut up: BTreeMap<NetId, Option<NetId>> = BTreeMap::new();
     for &i in &deleted {
         let name = before.name(*before.insts.name.get(i.raw()));
-        if before.insts.origin_of(i) != InstOrigin::Repair {
+        if before.insts.origin_of(i) != origin {
             return Err(fail(
                 "b",
                 format!("the deleted instance `{name}` was not inserted by a repair step"),

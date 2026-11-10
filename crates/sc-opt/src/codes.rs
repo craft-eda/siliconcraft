@@ -121,6 +121,21 @@ pub const ROUND_HOLD_ENDPOINTS: Code = Code::note("OPT0058");
 pub const PLACEMENT_HOLD_ENDPOINTS: Code = Code::warning("OPT0059");
 /// The placement of the changed cells did harm with all kept rounds; a prefix of them stays.
 pub const PLACEMENT_PREFIX: Code = Code::note("OPT0060");
+/// A round of the hold repair was undone: setup endpoints got worse than at the start.
+pub const HOLD_ROUND_SETUP: Code = Code::note("OPT0061");
+/// A round of the hold repair was undone: the hold figures did not improve strictly.
+pub const HOLD_ROUND_NO_GAIN: Code = Code::note("OPT0062");
+/// The hold repair found no move.
+pub const HOLD_NO_MOVE: Code = Code::note("OPT0063");
+/// The hold repair stopped at its round limit with hold violations left.
+pub const HOLD_ROUND_LIMIT: Code = Code::warning("OPT0064");
+/// The placement of the changed cells harmed the design; all commits of the hold repair are undone.
+pub const HOLD_PLACEMENT_LOST: Code = Code::warning("OPT0065");
+/// The placement of the changed cells harmed the design; a prefix of the rounds of the hold
+/// repair stays.
+pub const HOLD_PLACEMENT_PREFIX: Code = Code::note("OPT0066");
+/// `max_rounds` of the hold repair is 0.
+pub const HOLD_BAD_ROUNDS: Code = Code::error("OPT0067");
 
 /// A buffer was left out: the timer has no buffer arc for it.
 pub const SKIP_BUFFER_TIMING: Code = Code::note("OPT0029");
@@ -421,6 +436,41 @@ pub const CODES: &[CodeInfo] = &[
         code: PLACEMENT_PREFIX,
         summary: "placement of the changed cells did harm: a prefix of the kept rounds stays",
         explanation: "After `opt.repair_timing` placed the cells of all its kept rounds, a setup figure was worse than at the start of the command or a hold endpoint was below zero and below its slack at the start. The command took back the newest rounds by bisection over the prefixes of the kept rounds and placed again, at most about log2 of the kept rounds extra times, and kept the largest prefix whose placement does none of that. The message gives the number of rounds kept of the total, the placements made and the figures or the count and worst slack of the hold endpoints of the first prefix that failed; the rows of the dropped rounds say `dropped_by_placement` and the output has `placement_kept_rounds` and `placements_tried`. Severity: note.",
+    },
+    CodeInfo {
+        code: HOLD_ROUND_SETUP,
+        summary: "hold repair round undone: setup endpoints got worse",
+        explanation: "A round of `opt.repair_timing` with `mode = \"hold\"` improved hold but was taken back, with no other round, because at least one setup endpoint had a slack below zero and below its slack at the start of the command (a new violation or a worse one; a setup violation that is not worse never counts, and there is no tolerance). The message gives the count of those endpoints and the worst slack among them, and the row of the round has both. The command goes on to the removal of surplus hold buffers. Severity: note.",
+    },
+    CodeInfo {
+        code: HOLD_ROUND_NO_GAIN,
+        summary: "hold repair round undone: no gain",
+        explanation: "A round of `opt.repair_timing` with `mode = \"hold\"` did not improve the hold figures strictly (the worst hold slack, then the total negative hold slack, in fixed point) and was taken back. The message gives the figures before and after. The command goes on to the removal of surplus hold buffers. Severity: note.",
+    },
+    CodeInfo {
+        code: HOLD_NO_MOVE,
+        summary: "hold repair found no move",
+        explanation: "In a round of `opt.repair_timing` with `mode = \"hold\"` no hold-violating endpoint has a buffer that meets the slew and capacitance limits, a register that can be sized, or a data pin that can take a buffer. The message gives the endpoints read and why the others were left out. The command goes on to the removal of surplus hold buffers. Severity: note.",
+    },
+    CodeInfo {
+        code: HOLD_ROUND_LIMIT,
+        summary: "hold repair stopped at its round limit",
+        explanation: "`opt.repair_timing` with `mode = \"hold\"` reached `max_rounds` (default `opt.repair_timing.rounds`) with hold endpoints below zero. The message gives the worst hold slack, the total and the endpoints left. Severity: warning.",
+    },
+    CodeInfo {
+        code: HOLD_PLACEMENT_LOST,
+        summary: "hold repair: no prefix of the rounds survives the placement",
+        explanation: "After `opt.repair_timing` with `mode = \"hold\"` placed the buffers it inserted and the cells it resized, a setup endpoint or a hold endpoint was below zero and below its slack at the start of the command, and no prefix of the kept rounds placed without that, so the command took back all its commits. The message gives the count of the harmed endpoints of each kind, the worst slack among them and the placements made. Severity: warning.",
+    },
+    CodeInfo {
+        code: HOLD_PLACEMENT_PREFIX,
+        summary: "hold repair: the placement did harm, a prefix of the rounds stays",
+        explanation: "After `opt.repair_timing` with `mode = \"hold\"` placed the cells of all its kept rounds, a setup or hold endpoint was below zero and below its slack at the start of the command. The command took back the newest rounds by bisection over the prefixes and placed again, and kept the largest prefix whose placement does no harm. The message gives the rounds kept of the total and the placements made; the rows of the dropped rounds say `dropped_by_placement`. Severity: note.",
+    },
+    CodeInfo {
+        code: HOLD_BAD_ROUNDS,
+        summary: "hold repair needs at least one round",
+        explanation: "The parameter `max_rounds` of `opt.repair_timing` is 0. Give a value of 1 or more, or leave it out for `opt.repair_timing.rounds`. Severity: error.",
     },
     CodeInfo {
         code: PLACEMENT_COST,

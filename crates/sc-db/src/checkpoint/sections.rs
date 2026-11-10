@@ -818,6 +818,7 @@ pub(crate) fn inst_origin_code(o: InstOrigin) -> u8 {
     match o {
         InstOrigin::Netlist => 0,
         InstOrigin::Repair => 1,
+        InstOrigin::Hold => 2,
     }
 }
 
@@ -827,6 +828,7 @@ pub(crate) fn inst_origin_from_code(c: u8) -> Option<InstOrigin> {
     Some(match c {
         0 => InstOrigin::Netlist,
         1 => InstOrigin::Repair,
+        2 => InstOrigin::Hold,
         _ => return None,
     })
 }

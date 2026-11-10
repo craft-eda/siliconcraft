@@ -1,0 +1,401 @@
+//! `opt.repair_timing` with `mode = "hold"` on placed sky130 netlists (needs `SC_SKY130_HD`): a
+//! hold violation fixed by delay buffers with setup unchanged, a round that would break a setup
+//! endpoint undone, the limits of slew and capacitance, the removal of a surplus hold buffer,
+//! the mark that keeps `opt.repair_design` and `opt.remove_buffers` from taking hold buffers out,
+//! and 1 and 8 threads equal.
+#![allow(
+    clippy::unwrap_used,
+    clippy::too_many_lines,
+    clippy::type_complexity,
+    reason = "test code"
+)]
+
+use std::fmt::Write as _;
+use std::path::Path;
+
+use sc_api::knob::KnobValue;
+use sc_core::id::InstId;
+use sc_core::names::NameLookup;
+use sc_db::view::{ViewOpts, view};
+use sc_db::{Design, InstOrigin};
+use sc_kernel::Ctx;
+use serde_json::{Value, json};
+
+use super::synth_check::{call, ctx, emitted, registry};
+
+const BUF: &str = "sky130_fd_sc_hd__buf_1";
+const DFF: &str = "sky130_fd_sc_hd__dfxtp_1";
+
+/// Input `a` behind a `buf_1` `d` drives the data pins of `n` flops.
+fn design(n: usize) -> String {
+    let mut v = String::from("module top (input clk, input a, output z);\n  wire w;\n");
+    v.push_str("  assign z = 1'b0;\n");
+    writeln!(v, "  {BUF} d (.A(a), .X(w));").unwrap();
+    for i in 0..n {
+        writeln!(
+            v,
+            "  wire q{i};\n  {DFF} f{i} (.CLK(clk), .D(w), .Q(q{i}));"
+        )
+        .unwrap();
+    }
+    v.push_str("endmodule\n");
+    v
+}
+
+/// `a` arrives early (a hold violation of about `-min` ns less the hold time) and late by
+/// `max` ns (the setup slack is the period less that).
+fn sdc(period: f64, max: f64, min: f64, extra: &str) -> String {
+    format!(
+        "create_clock -name clk -period {period} [get_ports clk]\n\
+         set_input_transition 0.02 [get_ports a]\n\
+         set_input_delay -max {max} -clock clk [get_ports a]\n\
+         set_input_delay -min {min} -clock clk [get_ports a]\n\
+         set_output_delay 0.1 -clock clk [get_ports z]\n{extra}"
+    )
+}
+
+fn knob(c: &mut Ctx, k: &str, v: KnobValue) {
+    c.env.knobs.insert(k.to_owned(), v);
+}
+
+fn start(dir: &Path, v: &str, s: &str) -> (std::sync::Arc<sc_app::Registry>, Ctx) {
+    let reg = registry();
+    let mut c = ctx(&reg, None, true);
+    knob(&mut c, "timing.wire", KnobValue::Str("steiner".into()));
+    knob(
+        &mut c,
+        "timing.delay_calc",
+        KnobValue::Str("correlate".into()),
+    );
+    let (vf, sf) = (dir.join("d.v"), dir.join("d.sdc"));
+    std::fs::write(&vf, v).unwrap();
+    std::fs::write(&sf, s).unwrap();
+    call(&reg, &mut c, "io.read_verilog", json!({"files": [vf]})).unwrap();
+    call(&reg, &mut c, "io.read_sdc", json!({"files": [sf]})).unwrap();
+    call(&reg, &mut c, "design.uniquify", json!({})).unwrap();
+    call(
+        &reg,
+        &mut c,
+        "floorplan.init",
+        json!({"utilisation": 0.5, "aspect_ratio": 1.0, "core_margin_um": 2.0,
+               "site": "unithd", "io_layers_horizontal": ["met3"],
+               "io_layers_vertical": ["met2"], "pins": "even"}),
+    )
+    .unwrap();
+    call(&reg, &mut c, "place.global", json!({"init": "center"})).unwrap();
+    call(&reg, &mut c, "place.legalize", json!({"scope": "all"})).unwrap();
+    let _ = emitted(&mut c);
+    (reg, c)
+}
+
+fn inst(d: &Design, name: &str) -> Option<InstId> {
+    (0..d.insts.len())
+        .map(InstId::new)
+        .find(|&i| d.insts.is_alive(i) && d.name(*d.insts.name.get(i.raw())) == name)
+}
+
+fn text(d: &Design) -> std::collections::BTreeMap<String, Vec<String>> {
+    view(
+        d,
+        ViewOpts {
+            sorted: true,
+            connected_only: true,
+        },
+    )
+}
+
+thread_local! {
+    static SEEN: std::cell::RefCell<Vec<(String, String)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+fn hold(reg: &sc_app::Registry, c: &mut Ctx, threads: usize, params: Value) -> Value {
+    let out = sc_kernel::run_at(threads, || call(reg, c, "opt.repair_timing", params))
+        .unwrap()
+        .unwrap_or_else(|e| panic!("{}: {}", e.code().as_str(), e.message));
+    let ds: Vec<(String, String)> = emitted(c)
+        .iter()
+        .map(|d| (d.code().as_str().to_owned(), d.message.clone()))
+        .collect();
+    if std::env::var_os("HOLD_DEBUG").is_some() {
+        for (k, m) in &ds {
+            eprintln!("{k}: {m}");
+        }
+    }
+    SEEN.with(|s| *s.borrow_mut() = ds);
+    out
+}
+
+/// The codes of the diagnostics of the last `hold` run.
+fn codes(_: &mut Ctx) -> Vec<String> {
+    SEEN.with(|s| s.borrow().iter().map(|d| d.0.clone()).collect())
+}
+
+fn f(v: &Value) -> f64 {
+    v.as_f64().unwrap()
+}
+
+/// The flat count of live instances whose origin is `o`.
+fn origin_count(c: &Ctx, o: InstOrigin) -> usize {
+    let snap = c.db.snapshot();
+    let d = &snap.design;
+    (0..d.insts.len())
+        .map(InstId::new)
+        .filter(|&i| d.insts.is_alive(i) && d.insts.origin_of(i) == o)
+        .count()
+}
+
+/// A hold violation is fixed by delay buffers; the setup slack of the endpoints does not move
+/// below its start and the buffers are marked `Hold`.
+#[test]
+fn a_hold_violation_is_fixed_by_buffers_and_setup_stays_met() {
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut c) = start(dir.path(), &design(2), &sdc(10.0, 0.1, -0.3, ""));
+    let out = hold(&reg, &mut c, 1, json!({"mode": "hold"}));
+    assert!(f(&out["start"]["hold_wns_ps"]) < -50.0, "{out}");
+    assert!(f(&out["end"]["hold_wns_ps"]) >= 0.0, "{out}");
+    assert_eq!(out["end"]["hold_tns_ps"], 0.0, "{out}");
+    let h = &out["hold"];
+    assert!(h["buffers_inserted"].as_u64().unwrap() >= 1, "{out}");
+    assert_eq!(
+        h["inserted"].as_array().unwrap().len() as u64,
+        h["buffers_inserted"].as_u64().unwrap()
+    );
+    assert!(f(&h["area_added_um2"]) > 0.0, "{out}");
+    let first = &h["inserted"][0];
+    assert!(first["sink_pin"].as_str().unwrap().contains("/D"), "{out}");
+    assert!(
+        first["driver_pin"].as_str().unwrap().contains("/X"),
+        "{out}"
+    );
+    // No setup endpoint violates: the slack the buffers use was there to spend.
+    assert!(f(&out["end"]["setup_wns_ps"]) > 0.0, "{out}");
+    assert_eq!(out["end"]["violating"], 0, "{out}");
+    assert_eq!(out["end"]["setup_tns_ps"], 0.0, "{out}");
+    assert_eq!(
+        origin_count(&c, InstOrigin::Hold) as u64,
+        h["buffers_inserted"].as_u64().unwrap()
+    );
+    assert_eq!(origin_count(&c, InstOrigin::Repair), 0);
+    let rounds = out["rounds"].as_array().unwrap();
+    assert!(rounds.iter().all(|r| r["phase"] == "hold"), "{out}");
+    assert_eq!(out["stop"], "clean", "{out}");
+}
+
+/// The only way to fix hold here is a buffer in front of the data pin, and the setup slack of
+/// that endpoint is a few ps: the round is undone with the setup endpoints in its row and the
+/// design is as it was.
+#[test]
+fn a_round_that_would_break_a_setup_endpoint_is_undone() {
+    let dir = tempfile::tempdir().unwrap();
+    // Setup slack of the flops: 1.0 - 0.9 - the path, a few ps; hold violation of 150 ps.
+    let (reg, mut c) = start(dir.path(), &design(2), &sdc(1.0, 0.8, -0.3, ""));
+    let before = text(&c.db.snapshot().design);
+    let out = hold(&reg, &mut c, 1, json!({"mode": "hold"}));
+    let cs = codes(&mut c);
+    assert_eq!(out["kept_rounds"], 0, "{out}");
+    assert_eq!(out["undone_rounds"], 1, "{out}");
+    let r = &out["rounds"][0];
+    assert_eq!(r["kept"], false, "{out}");
+    assert!(r["setup_endpoints"].as_u64().unwrap() >= 1, "{out}");
+    assert!(f(&r["setup_worst_ps"]) < 0.0, "{out}");
+    assert!(cs.contains(&"OPT0061".to_owned()), "{cs:?}");
+    assert_eq!(out["hold"]["buffers_inserted"], 0, "{out}");
+    assert_eq!(out["end"], out["start"], "{out}");
+    assert_eq!(text(&c.db.snapshot().design), before);
+}
+
+/// A buffer of a hold run whose slack is above its delay is taken out, and the setup slack
+/// gets better by it.
+#[test]
+fn a_surplus_hold_buffer_is_taken_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let v = format!(
+        "module top (input clk, input a, output z);\n  wire w1, w2, q0;\n  assign z = 1'b0;\n  \
+         {BUF} u (.A(a), .X(w1));\n  {BUF} h (.A(w1), .X(w2));\n  \
+         {DFF} f0 (.CLK(clk), .D(w2), .Q(q0));\nendmodule\n"
+    );
+    let (reg, mut c) = start(dir.path(), &v, &sdc(10.0, 0.1, 0.5, ""));
+    {
+        let snap = c.db.snapshot();
+        let h = inst(&snap.design, "h").unwrap();
+        let mut t = c.db.begin();
+        t.set_inst_origin(h, InstOrigin::Hold).unwrap();
+        let _ = t.commit("mark");
+    }
+    let out = hold(&reg, &mut c, 1, json!({"mode": "hold"}));
+    assert_eq!(out["stop"], "clean", "{out}");
+    assert_eq!(out["hold"]["buffers_removed"], 1, "{out}");
+    assert_eq!(out["hold"]["removed"], json!(["h"]), "{out}");
+    assert!(f(&out["hold"]["area_added_um2"]) < 0.0, "{out}");
+    let snap = c.db.snapshot();
+    assert!(inst(&snap.design, "h").is_none());
+    assert!(inst(&snap.design, "u").is_some());
+    assert!(
+        f(&out["end"]["setup_wns_ps"]) > f(&out["start"]["setup_wns_ps"]),
+        "{out}"
+    );
+    assert!(f(&out["end"]["hold_wns_ps"]) >= 0.0, "{out}");
+}
+
+/// A surplus buffer that holds a hold endpoint above zero stays.
+#[test]
+fn a_hold_buffer_that_is_needed_stays() {
+    let dir = tempfile::tempdir().unwrap();
+    let v = format!(
+        "module top (input clk, input a, output z);\n  wire w1, w2, q0;\n  assign z = 1'b0;\n  \
+         {BUF} u (.A(a), .X(w1));\n  {BUF} h (.A(w1), .X(w2));\n  \
+         {DFF} f0 (.CLK(clk), .D(w2), .Q(q0));\nendmodule\n"
+    );
+    // The hold slack of f0 is below the delay of `h`: taking `h` out would break it.
+    let (reg, mut c) = start(dir.path(), &v, &sdc(10.0, 0.1, -0.17, ""));
+    let snap = c.db.snapshot();
+    let h = inst(&snap.design, "h").unwrap();
+    let mut t = c.db.begin();
+    t.set_inst_origin(h, InstOrigin::Hold).unwrap();
+    let _ = t.commit("mark");
+    let out = hold(&reg, &mut c, 1, json!({"mode": "hold"}));
+    assert_eq!(out["hold"]["buffers_removed"], 0, "{out}");
+    assert!(f(&out["start"]["hold_wns_ps"]) >= 0.0, "{out}");
+    assert!(f(&out["start"]["hold_wns_ps"]) < 100.0, "{out}");
+    assert!(inst(&c.db.snapshot().design, "h").is_some());
+}
+
+/// The mark `Hold` keeps `opt.remove_buffers` and `opt.repair_design` from taking a hold buffer
+/// out; the same buffer marked `Repair` is taken out by `opt.remove_buffers`.
+#[test]
+fn design_rule_steps_leave_hold_buffers_in_place() {
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut c) = start(dir.path(), &design(2), &sdc(10.0, 0.1, -0.3, ""));
+    let out = hold(&reg, &mut c, 1, json!({"mode": "hold"}));
+    let n = out["hold"]["buffers_inserted"].as_u64().unwrap() as usize;
+    assert!(n >= 1, "{out}");
+    let names: Vec<String> = out["hold"]["inserted"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|b| b["name"].as_str().unwrap().to_owned())
+        .collect();
+    let _ = emitted(&mut c);
+    call(&reg, &mut c, "opt.repair_design", json!({})).unwrap();
+    let snap = c.db.snapshot();
+    for nm in &names {
+        assert!(inst(&snap.design, nm).is_some(), "{nm} after repair_design");
+    }
+    let _ = call(&reg, &mut c, "opt.remove_buffers", json!({}));
+    let snap = c.db.snapshot();
+    for nm in &names {
+        assert!(
+            inst(&snap.design, nm).is_some(),
+            "{nm} after remove_buffers"
+        );
+    }
+    assert_eq!(origin_count(&c, InstOrigin::Hold), n);
+    // The contrast: marked `Repair`, the same buffers go.
+    {
+        let mut t = c.db.begin();
+        for nm in &names {
+            t.set_inst_origin(inst(&snap.design, nm).unwrap(), InstOrigin::Repair)
+                .unwrap();
+        }
+        let _ = t.commit("mark");
+    }
+    let _ = emitted(&mut c);
+    call(&reg, &mut c, "opt.remove_buffers", json!({})).unwrap();
+    let snap = c.db.snapshot();
+    for nm in &names {
+        assert!(inst(&snap.design, nm).is_none(), "{nm} marked Repair");
+    }
+}
+
+/// A buffer whose output would break a capacitance or slew limit is not taken: the endpoint
+/// gets no move (`OPT0063`) while the same design with the limit away is fixed.
+#[test]
+fn a_buffer_that_breaks_a_slew_or_capacitance_limit_is_not_taken() {
+    for limit in [
+        "set_max_capacitance 0.0005 [current_design]\n",
+        "set_max_transition 0.001 [current_design]\n",
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let (reg, mut c) = start(dir.path(), &design(2), &sdc(10.0, 0.1, -0.3, limit));
+        let out = hold(&reg, &mut c, 1, json!({"mode": "hold"}));
+        let cs = codes(&mut c);
+        assert_eq!(out["hold"]["buffers_inserted"], 0, "{limit}: {out}");
+        assert!(cs.contains(&"OPT0063".to_owned()), "{limit}: {cs:?}");
+        assert_eq!(origin_count(&c, InstOrigin::Hold), 0);
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut c) = start(dir.path(), &design(2), &sdc(10.0, 0.1, -0.3, ""));
+    let out = hold(&reg, &mut c, 1, json!({"mode": "hold"}));
+    assert!(
+        out["hold"]["buffers_inserted"].as_u64().unwrap() >= 1,
+        "{out}"
+    );
+}
+
+/// `legalize_changed` places the buffers on legal sites and the design is legal after.
+#[test]
+fn the_buffers_are_placed_with_legalize_changed() {
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut c) = start(dir.path(), &design(8), &sdc(10.0, 0.1, -0.3, ""));
+    let out = hold(
+        &reg,
+        &mut c,
+        1,
+        json!({"mode": "hold", "legalize_changed": true}),
+    );
+    assert!(
+        out["hold"]["buffers_inserted"].as_u64().unwrap() >= 1,
+        "{out}"
+    );
+    assert!(out["legalized"]["cells"].as_u64().unwrap() >= 1, "{out}");
+    assert!(
+        f(&out["end"]["hold_wns_ps"]) >= -1e-9 || out["undone"] == true,
+        "{out}"
+    );
+    call(&reg, &mut c, "place.check", json!({"require": "legal"})).unwrap();
+}
+
+/// `max_rounds` of 0 is `OPT0067`.
+#[test]
+fn zero_rounds_is_an_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut c) = start(dir.path(), &design(2), &sdc(10.0, 0.1, -0.3, ""));
+    let e = call(
+        &reg,
+        &mut c,
+        "opt.repair_timing",
+        json!({"mode": "hold", "max_rounds": 0}),
+    )
+    .unwrap_err();
+    assert_eq!(e.code().as_str(), "OPT0067");
+}
+
+fn run_at(
+    threads: usize,
+) -> (
+    Value,
+    Vec<String>,
+    std::collections::BTreeMap<String, Vec<String>>,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut c) = start(dir.path(), &design(40), &sdc(10.0, 0.1, -0.2, ""));
+    knob(
+        &mut c,
+        "run.threads",
+        KnobValue::Int(i64::try_from(threads).unwrap()),
+    );
+    let out = hold(
+        &reg,
+        &mut c,
+        threads,
+        json!({"mode": "hold", "legalize_changed": true}),
+    );
+    let cs = codes(&mut c);
+    (out, cs, text(&c.db.snapshot().design))
+}
+
+/// The result, the notes and the design are the same at 1 and 8 threads.
+#[test]
+fn the_hold_repair_is_the_same_at_1_and_8_threads() {
+    assert_eq!(run_at(1), run_at(8));
+}

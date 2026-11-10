@@ -1155,8 +1155,9 @@ area = "Optimisation"
 name = "Hold fixing"
 need = "Hold buffer insertion"
 reference = "rsz repair_timing -hold"
-status = "planned"
-issues = [81]
+status = "in-progress"
+issues = [81, 366]
+note = "`opt.repair_timing` with `mode = \"hold\"` inserts delay buffers in front of the sink pins of hold-violating endpoints, with a setup guard per endpoint."
 
 [[capability]]
 area = "Optimisation"
@@ -2952,10 +2953,10 @@ area = "Optimisation"
 name = "Multi-pass hold repair with redundancy removal, setup guard and register sizing"
 need = "Fix hold in passes, remove redundant hold buffers, protect setup and size registers."
 reference = "rsz `repair_timing -hold` (simpler: buffer insertion with a cap and setup margin)"
-status = "planned"
+status = "in-progress"
 issues = [366]
 own = true
-note = "Expected impact: high. Own design."
+note = "`opt.repair_timing` with `mode = \"hold\"`: rounds of delay buffers in front of the sink pins of the hold-violating endpoints, of the least delay that covers the deficit, within the slew and capacitance limits; a buffer of the command on the pin is sized instead of a second one chained; the launch register is sized down when no buffer meets the limits; a round is kept only when the hold figures improve and no hold or setup endpoint ends below zero and below its slack at the start; the placement of the changed cells with the bisection over the kept rounds; surplus hold buffers (their own mark, which the design-rule steps leave alone) are taken out at the end. Not built: padding at a shared stem of several violating paths, register sizing up, a slack margin."
 
 [[capability]]
 area = "Optimisation"

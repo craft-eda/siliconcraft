@@ -34,7 +34,7 @@ pub enum PlaceStatus {
     Fixed,
 }
 
-/// Where an instance comes from. Stored as a code in the checkpoint (`Netlist` 0, `Repair` 1);
+/// Where an instance comes from. Stored as a code in the checkpoint (`Netlist` 0, `Repair` 1, `Hold` 2);
 /// a new variant gets the next code and codes are never renumbered.
 #[derive(Copy, Clone, Eq, PartialEq, Hash, Debug, Default)]
 pub enum InstOrigin {
@@ -44,6 +44,9 @@ pub enum InstOrigin {
     /// Inserted by a design-rule repair step (`opt.buffer`, `opt.repair_design`), which may take
     /// it out again.
     Repair,
+    /// Inserted by the hold repair (`opt.repair_timing` with `mode = "hold"`). The design-rule
+    /// steps never take it out; the hold repair may.
+    Hold,
 }
 
 /// The direction of a module port.

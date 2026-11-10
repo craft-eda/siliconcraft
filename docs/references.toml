@@ -959,6 +959,12 @@ year = 2003
 doi = "10.1007/978-1-4615-0292-0_23"
 note = "Reprint of the ICCAD 1985 paper."
 
+[shenoy93]
+authors = ["Narendra Shenoy", "Robert K. Brayton", "Alberto L. Sangiovanni-Vincentelli"]
+title = "Minimum Padding to Satisfy Short Path Constraints"
+venue = "ICCAD"
+year = 1993
+
 [singh88]
 authors = ["K. J. Singh", "A. R. Wang", "R. K. Brayton", "A. Sangiovanni-Vincentelli"]
 title = "Timing Optimization of Combinational Logic"

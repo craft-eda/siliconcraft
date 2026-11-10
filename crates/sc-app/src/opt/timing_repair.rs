@@ -53,6 +53,10 @@ use sc_timing::{HfnKnobs, TimingKnobs, TimingReady, WireKnobs};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+mod hold;
+
+pub use hold::HoldOut;
+
 use super::buffer::undo_commits;
 use super::drc_view::{TimerCfg, Timers};
 use super::place_changed::{
@@ -88,6 +92,28 @@ pub struct RepairTimingParams {
     /// where they are, for a later `place.legalize`.
     #[serde(default)]
     pub legalize_changed: bool,
+    /// `setup` (the default) repairs setup violations by resizing; `hold` repairs hold
+    /// violations by delay buffers on the sink pins of the violating endpoints, then register
+    /// sizing, and takes out surplus buffers it inserted (`InstOrigin::Hold`). The hold mode
+    /// keeps a round only when the hold figures improve and no hold or setup endpoint ends below
+    /// zero and below its slack at the start of the command. Target hold slack 0, no margin.
+    #[serde(default)]
+    pub mode: Mode,
+    /// The most rounds of the hold mode; not given: `opt.repair_timing.rounds`. 0 is `OPT0067`.
+    /// The setup mode reads `opt.repair_timing.rounds` only.
+    #[serde(default)]
+    pub max_rounds: Option<u32>,
+}
+
+/// What `opt.repair_timing` repairs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Mode {
+    /// Setup violations, by resizing.
+    #[default]
+    Setup,
+    /// Hold violations, by delay buffers.
+    Hold,
 }
 
 /// The setup and hold figures of the design.
@@ -230,6 +256,11 @@ pub struct RoundOut {
     pub hold_endpoints: u64,
     /// The lowest hold slack of those endpoints in ps.
     pub hold_worst_ps: Option<f64>,
+    /// The setup endpoints that made a hold round be undone (0 otherwise; always 0 in the setup
+    /// mode): their slack is below zero and below their slack at the start of the command.
+    pub setup_endpoints: u64,
+    /// The lowest setup slack of those endpoints in ps.
+    pub setup_worst_ps: Option<f64>,
     /// Whether the round was kept by its own figures but taken back because the placement of the
     /// changed cells harmed the design with it (`OPT0060`).
     pub dropped_by_placement: bool,
@@ -320,6 +351,8 @@ pub struct RepairTimingOut {
     pub placement_kept_rounds: Option<u64>,
     /// The placements of the changed cells made, the first one included.
     pub placements_tried: u64,
+    /// The hold mode: the buffers, sizes and removals. `null` in the setup mode.
+    pub hold: Option<HoldOut>,
 }
 
 struct RepairTimingCmd;
@@ -331,7 +364,7 @@ impl Command<Ctx> for RepairTimingCmd {
     fn meta(&self) -> CommandMeta {
         CommandMeta::new(
             "opt.repair_timing",
-            "Repair setup violations on the placement by resizing cells on the worst paths",
+            "Repair setup violations on the placement by resizing cells on the worst paths, or hold violations by delay buffers",
             CommandKind::Mutation,
             Stability::Experimental,
             &[
@@ -350,7 +383,8 @@ impl Command<Ctx> for RepairTimingCmd {
             "Setup repair on the committed placement, first mode: resize rounds. It needs a placed, uniquified design and constraints. The timer reads the knobs `timing.*` and `wire.*` as they are set, so its worst slack is the one `timing.report` gives; `timing.wire = steiner` gives the stages their wire.\n\n\
             A round takes the endpoints with a setup slack below `opt.repair_timing.setup_margin` (0 is no margin), worst first. In the worst-slack phase it works on those within `opt.repair_timing.window` ps of the worst slack, in the total phase on all of them. For each endpoint the worst path is walked in parallel, and for each stage of it (a driver pin and its net) the candidates are the cells of the same family, larger and smaller, that the stage estimate shows to gain on the path, counting the change of the stage in front of it from the new input capacitance, and that keep the stage within `opt.buffer.limit_share` of the design-rule limits. A stage on several paths belongs to the worst of them. The best candidate of each stage by gain per added area is kept, at most `opt.repair_timing.moves_per_path` per path. Moves on the same driver or net are decided by the worst endpoint slack (`sc_kernel::commit_round`), and the winners are one transaction after the independent check of the edit (`OPT0004`). The result is the same at any thread count.\n\n\
             The timer is brought up to date once for the round and the round is kept only when the setup figures are strictly better: in the worst-slack phase the worst slack, then the total negative slack, in the total phase the other way round, both in fixed point; and no hold endpoint is harmed: an endpoint is harmed when its hold slack is below zero and below its slack at the start of the command, so a new violation or a worse one counts and a violation that is not worse never does. Otherwise the transaction is undone (the earlier rounds stay) and the phase ends (`OPT0047` for setup, `OPT0058` for hold, with the count and the worst slack of the harmed endpoints in the round's row): the same round would be made again. The worst-slack phase goes on to the total phase; the total phase ends the command. A phase also ends after `opt.repair_timing.patience` kept rounds in a row that do not improve its figure (`OPT0050`) or when no stage has a candidate (`OPT0049`), and the command at `opt.repair_timing.rounds` (`OPT0046`). An instance changes its size in one direction only in a command.\n\n\
-            It never changes a cell of the clock network or a cell on a net of an ideal or constant network, a sequential cell, a fixed cell or a port. With `legalize_changed` the cells it resized go to the nearest free sites; the cells around them may move to make room (the output `neighbours_moved`), the repeaters and gates of a live clock tree are held, and when the design is not legal apart from the changed cells the note `OPT0056` says the changed cells were placed with no other cell moving. With `opt.repair_timing.max_move_um` above 0 (default 0, off), a cell that moves farther than that gets its original cell back at its original place, and the rest is placed again with these cells as obstacles, in at most three such passes (`OPT0053`; what is still farther after the last pass stays; after a take-back the whole placement is checked and an illegal one fails the command, `OPT0057`). The design is timed again, and if its setup worst slack or total negative slack is worse than at the start of the command (`OPT0051`), or a hold endpoint is harmed as above, the newest half of the kept rounds is taken back and the cells are placed again, halving what is left (bisection, at most about log2 of the kept rounds extra placements) until the largest prefix of the kept rounds whose placement does no harm stays (`OPT0060`); all commits are taken back (`OPT0051` for setup, `OPT0059` for hold) only when no prefix does; otherwise they stay, and the output and a note (`OPT0054`) give the loss against the end of the rounds. The output has the figures at the start and the end and the rounds. A failed run leaves the design as it was.",
+            It never changes a cell of the clock network or a cell on a net of an ideal or constant network, a sequential cell, a fixed cell or a port. With `legalize_changed` the cells it resized go to the nearest free sites; the cells around them may move to make room (the output `neighbours_moved`), the repeaters and gates of a live clock tree are held, and when the design is not legal apart from the changed cells the note `OPT0056` says the changed cells were placed with no other cell moving. With `opt.repair_timing.max_move_um` above 0 (default 0, off), a cell that moves farther than that gets its original cell back at its original place, and the rest is placed again with these cells as obstacles, in at most three such passes (`OPT0053`; what is still farther after the last pass stays; after a take-back the whole placement is checked and an illegal one fails the command, `OPT0057`). The design is timed again, and if its setup worst slack or total negative slack is worse than at the start of the command (`OPT0051`), or a hold endpoint is harmed as above, the newest half of the kept rounds is taken back and the cells are placed again, halving what is left (bisection, at most about log2 of the kept rounds extra placements) until the largest prefix of the kept rounds whose placement does no harm stays (`OPT0060`); all commits are taken back (`OPT0051` for setup, `OPT0059` for hold) only when no prefix does; otherwise they stay, and the output and a note (`OPT0054`) give the loss against the end of the rounds. The output has the figures at the start and the end and the rounds. A failed run leaves the design as it was.\n\n\
+            With `mode = \"hold\"` the command repairs hold violations by minimum padding instead. Each round takes every endpoint with a hold slack below zero, worst first (target slack 0, no margin), walks its worst early path in parallel and gives it one move: a delay buffer in front of its sink pin, put at the midpoint of the driver and the sink, of the smallest delay that covers the deficit by the stage estimate (the buffer and delay cells of the library, `synth.dont_use` and the Liberty flag respected); when the pin is already driven by a buffer this command inserted, that buffer is sized to a slower cell; when no buffer meets the slew and capacitance limits (the output of the buffer and its sink within `opt.buffer.limit_share` of them, and the driver above it) the launch register is sized down. New buffers carry the mark `Hold`, which `opt.repair_design` and `opt.remove_buffers` leave alone. A round is kept only when the hold figures are strictly better, no hold endpoint is below zero and below its slack at the start of the command, and no setup endpoint is below zero and below its slack at the start (`OPT0061`; otherwise the round is undone and the rounds end, `OPT0062`); `legalize_changed` places the new buffers and the sized cells as in the setup mode, with the same bisection over the kept rounds (`OPT0065`, `OPT0066`). At the end the buffers marked `Hold` whose hold slack is above their delay are taken out in one transaction under the same rule. The output has `hold` with the counts, the area added and the list of inserted buffers (name, cell, driver pin, sink pin), and the rows of the rounds carry the hold and setup endpoints that undid them. `max_rounds` (default `opt.repair_timing.rounds`) bounds the rounds (`OPT0064`, `OPT0067`).",
         )
         .with_examples(const { &[Example::flow(
             "Repair the setup slack of a small placed design",
@@ -392,7 +426,8 @@ params = {}
         .with_see_also(&["opt.repair_design", "place.legalize", "timing.report"])
         .with_diagnostics(&[
             "OPT0003", "OPT0004", "OPT0044", "OPT0046", "OPT0047", "OPT0058", "OPT0049", "OPT0050",
-            "OPT0051", "OPT0052", "OPT0053", "OPT0054", "OPT0059", "OPT0060", "PLC0601", "PLC0602", "PLC0603", "PLC0604", "KRN0002",
+            "OPT0051", "OPT0052", "OPT0053", "OPT0054", "OPT0059", "OPT0060", "OPT0061", "OPT0062",
+            "OPT0063", "OPT0064", "OPT0065", "OPT0066", "OPT0067", "PLC0601", "PLC0602", "PLC0603", "PLC0604", "KRN0002",
             "KRN0003",
         ])
         .with_phases(&["repair"])
@@ -411,7 +446,11 @@ params = {}
 
     fn run(&self, ctx: &mut Ctx, p: RepairTimingParams) -> Result<RepairTimingOut, Diagnostic> {
         let mut commits = 0_u32;
-        match body(ctx, &p, &mut commits) {
+        let r = match p.mode {
+            Mode::Setup => body(ctx, &p, &mut commits),
+            Mode::Hold => hold::body(ctx, &p, &mut commits),
+        };
+        match r {
             Ok(o) => Ok(o),
             Err(e) => Err(undo_commits(ctx, commits, e)),
         }
@@ -1236,6 +1275,7 @@ fn body(
         placement_hold_worst_ps: None,
         placement_kept_rounds: None,
         placements_tried: 0,
+        hold: None,
     };
     let mut phase = Phase::Wns;
     let mut stale = 0_u32;
@@ -1308,6 +1348,8 @@ fn body(
             kept: false,
             hold_endpoints: 0,
             hold_worst_ps: None,
+            setup_endpoints: 0,
+            setup_worst_ps: None,
             dropped_by_placement: false,
             before: f0.out(),
             after: f0.out(),
