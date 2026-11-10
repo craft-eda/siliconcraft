@@ -205,12 +205,19 @@ impl Timer {
     }
 
     /// A key of vertex `v` that survives a renumbering of the graph: the number of its source
-    /// pin (a pin of the netlist, or the pin base plus the port for a port); `None` for a spare
+    /// pin (a pin of the netlist, or `0x8000_0000` plus the port, whatever the number of pins); `None` for a spare
     /// slot. Equal keys are the same pin or port.
     #[must_use]
     pub fn vertex_key(&self, v: VertexId) -> Option<u32> {
         let p = *self.graph.vertex_src.get(v.0 as usize)?;
-        (p != crate::graph::NO_PIN).then_some(p.0)
+        if p == crate::graph::NO_PIN {
+            return None;
+        }
+        // Ports are numbered after the pins: a port keeps its key when pins are added.
+        match self.src.as_netlist() {
+            Some(nl) if p.0 >= nl.pin_base() => Some(0x8000_0000 + (p.0 - nl.pin_base())),
+            _ => Some(p.0),
+        }
     }
 
     /// The net of the graph that vertex `v` is on (the net its pin drives or loads); `None`

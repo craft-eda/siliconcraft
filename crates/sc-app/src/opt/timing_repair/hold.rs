@@ -77,9 +77,14 @@ pub struct HoldOut {
     /// The endpoints with no move because every buffer would take their setup slack below
     /// zero and below its slack at the start, over the rounds.
     pub setup_blocked: u64,
+    /// The endpoints left alone because their buffer made an endpoint worse than its floor.
+    pub harm_blocked: u64,
     /// The hold endpoints left below zero at the end.
     pub hold_endpoints_left: u64,
 }
+
+/// The most times a round is made again with fewer moves.
+const HARM_RETRIES: u32 = 6;
 
 /// A buffer cell the command may insert.
 struct HoldBuf {
@@ -108,6 +113,8 @@ struct Claim {
 #[derive(Clone, Debug)]
 struct Insert {
     plan: BufferPlan,
+    /// The key of the sink pin (as `Timer::vertex_key`).
+    key: usize,
     area: f64,
     driver: String,
     sink: String,
@@ -211,6 +218,8 @@ struct Planner<'a> {
     done_sizing: &'a BTreeSet<InstId>,
     /// The setup endpoints below zero at the start, by key: the floors of the setup guard.
     setup0: &'a [(usize, f64)],
+    /// The sink pins (by key) whose buffer made an endpoint worse: left alone.
+    blocked: &'a BTreeSet<usize>,
 }
 
 fn pin_name(d: &sc_db::Design, p: sc_core::id::PinId) -> String {
@@ -375,7 +384,14 @@ impl Planner<'_> {
         let drv_pin = self.tr.vertex_pin(v_drv);
         let drv_leaf = drv_pin.and_then(|p| self.tr.leaf_pin(p, self.at).map(|l| (p, l)));
         let drv_at = drv_leaf.and_then(|(_, l)| l.at).unwrap_or(sink_at);
-        let at = mid(drv_at, sink_at);
+        // The midpoint of a point-to-point net; on a net with other sinks the sink's own place, so
+        // the wires to the other sinks stay as they are (a buffer at the midpoint of a long
+        // wire changes the tree and the delay of its other sinks).
+        let at = if self.tr.net_sinks(flat) > 1 {
+            sink_at
+        } else {
+            mid(drv_at, sink_at)
+        };
         let in_slew = path
             .points
             .iter()
@@ -397,6 +413,9 @@ impl Planner<'_> {
             }
         }
         // The smallest delay that covers the deficit within the limits, else the largest.
+        if self.blocked.contains(&(sink_pin.raw() as usize)) {
+            return Eval::Left(Left::Setup);
+        }
         let room = self.setup_room(v_end);
         let mut setup_blocked = false;
         let mut best: Option<(&HoldBuf, f64, Claim)> = None;
@@ -445,6 +464,7 @@ impl Planner<'_> {
             return Eval::Insert(
                 Insert {
                     plan,
+                    key: sink_pin.raw() as usize,
                     area: b.area,
                     driver: driver_name,
                     sink: pin_name(d, sink_pin),
@@ -762,6 +782,37 @@ fn edit_hold(
     })
 }
 
+/// The slack in ps that an endpoint may go below its floor: the ripple of the load of a new
+/// buffer on the other sinks of the driver of its sink pin reaches endpoints far downstream by
+/// hundredths of a picosecond, and the guard is about the slack the moves spend, not about that.
+/// Measured on a placed design with clock tree (ibex.minimal, sky130): the endpoints a round
+/// lowered below their floor by a round of buffers at the sink pins lost 0.00002 to 0.1 ps.
+const RIPPLE_PS: f64 = 0.5;
+
+/// [`hold_harm`] with the ripple allowed for, for the hold and the setup endpoints: an endpoint
+/// is harmed when it is below its floor by more than [`RIPPLE_PS`].
+fn harm_of(base: &[(usize, f64)], now: &[(usize, f64)]) -> HoldHarm {
+    let lowered: Vec<(usize, f64)> = now.iter().map(|&(i, s)| (i, s + RIPPLE_PS)).collect();
+    let mut h = hold_harm(base, &lowered);
+    if let Some(w) = h.worst_ps.as_mut() {
+        *w -= RIPPLE_PS;
+    }
+    h
+}
+
+/// The keys of the endpoints of `now` below their floor in `base` by more than [`RIPPLE_PS`].
+fn harmed(base: &[(usize, f64)], now: &[(usize, f64)]) -> Vec<usize> {
+    now.iter()
+        .filter(|&&(i, s)| {
+            let floor = base
+                .binary_search_by_key(&i, |&(j, _)| j)
+                .map_or(0.0, |k| base[k].1.min(0.0));
+            s + RIPPLE_PS < floor
+        })
+        .map(|&(i, _)| i)
+        .collect()
+}
+
 /// The hold figures are strictly better: the total negative slack, then the worst slack.
 fn hold_better(new: &Fp, old: &Fp) -> bool {
     let w = |f: &Fp| f.hold_wns.unwrap_or(i64::MAX);
@@ -869,8 +920,8 @@ impl HoldRun<'_, '_> {
         let (tm, _) = timers.get(&ctx.db, &committed, self.cfg, &ctx.env.job)?;
         let tr = tm.timing_ready()?;
         let (figures, _) = read_figures(tr, 0.0)?;
-        let hold = hold_harm(self.hold0, &violators(tr, El::Early));
-        let setup = hold_harm(self.setup0, &violators(tr, El::Late));
+        let hold = harm_of(self.hold0, &violators(tr, El::Early));
+        let setup = harm_of(self.setup0, &violators(tr, El::Late));
         let bad = hold.endpoints > 0 || setup.endpoints > 0;
         let j = HJudged {
             prefix: n,
@@ -1066,10 +1117,10 @@ fn remove_surplus(
     *commits += 1;
     drop(edit_phase);
     let (now, _) = read_now(ctx, timers, cfg)?;
-    let harmed = hold_harm(hold0, &now.hold).endpoints
-        + hold_harm(setup0, &now.setup).endpoints
-        + hold_harm(&before_hold, &now.hold).endpoints
-        + hold_harm(&before_setup, &now.setup).endpoints;
+    let harmed = harm_of(hold0, &now.hold).endpoints
+        + harm_of(setup0, &now.setup).endpoints
+        + harm_of(&before_hold, &now.hold).endpoints
+        + harm_of(&before_setup, &now.setup).endpoints;
     if harmed > 0 {
         undo_hold(ctx, hs)?;
         *commits -= 1;
@@ -1167,6 +1218,7 @@ pub(super) fn body(
     let mut extra = HoldOut::default();
     let mut kept: Vec<HKept> = Vec::new();
     let mut done_sizing: BTreeSet<InstId> = BTreeSet::new();
+    let mut blocked: BTreeSet<usize> = BTreeSet::new();
     let mut start = None;
     let mut hold0: Vec<(usize, f64)> = Vec::new();
     let mut setup0: Vec<(usize, f64)> = Vec::new();
@@ -1257,6 +1309,7 @@ pub(super) fn body(
             share: bk.limit_share,
             done_sizing: &done_sizing,
             setup0: &setup0,
+            blocked: &blocked,
         };
         let stages = ctx.env.live.phase("stages");
         let evals = try_map(&paths, |_, p| {
@@ -1297,7 +1350,8 @@ pub(super) fn body(
                     "the hold repair found no move for {} endpoints: left out {} not a pin of a \
                      cell, {} on a clock or constant net, {} fixed, {} not described, {} with no \
                      buffer or register size within the limits, {} that every buffer would take \
-                     below zero and below their setup slack at the start",
+                     below zero and below their setup slack at the start, or whose earlier buffer \
+                     made an endpoint worse",
                     hv.len(),
                     left.port,
                     left.clock,
@@ -1312,20 +1366,113 @@ pub(super) fn body(
             drop(live);
             break;
         }
-        let edit_phase = ctx.env.live.phase("edit");
-        let made = edit_hold(ctx, &mut hs, &snap, &moves, round)?;
-        *commits += 1;
-        drop(edit_phase);
-        let sync = ctx.env.live.phase("sync");
-        let snap1 = ctx.db.snapshot();
-        let committed1 = DesignPlacement::of(ctx.db.id(), &snap1);
-        let (tm, _) = timers.get(&ctx.db, &committed1, &cfg, &ctx.env.job)?;
-        let tr1 = tm.timing_ready()?;
-        let (f1, _) = read_figures(tr1, 0.0)?;
-        let hold_harm_now = hold_harm(&hold0, &violators(tr1, El::Early));
-        let setup_harm = hold_harm(&setup0, &violators(tr1, El::Late));
-        drop(sync);
-        timers.record(ctx, "opt.repair_timing.sync", round);
+        let mut moves = moves;
+        let mut retries = 0_u32;
+        let mut exhausted = false;
+        let (made, f1, hold_harm_now, setup_harm) = loop {
+            let edit_phase = ctx.env.live.phase("edit");
+            let made = edit_hold(ctx, &mut hs, &snap, &moves, round)?;
+            *commits += 1;
+            drop(edit_phase);
+            let sync = ctx.env.live.phase("sync");
+            let snap1 = ctx.db.snapshot();
+            let committed1 = DesignPlacement::of(ctx.db.id(), &snap1);
+            let (tm, _) = timers.get(&ctx.db, &committed1, &cfg, &ctx.env.job)?;
+            let tr1 = tm.timing_ready()?;
+            let (f1, _) = read_figures(tr1, 0.0)?;
+            let (hold_now, setup_now) = (violators(tr1, El::Early), violators(tr1, El::Late));
+            let hold_harm_now = harm_of(&hold0, &hold_now);
+            let setup_harm = harm_of(&setup0, &setup_now);
+            drop(sync);
+            timers.record(ctx, "opt.repair_timing.sync", round);
+            if (hold_harm_now.endpoints == 0 && setup_harm.endpoints == 0)
+                || retries >= HARM_RETRIES
+            {
+                break (made, f1, hold_harm_now, setup_harm);
+            }
+            // A buffer can make its own endpoint worse (the hold time of a flop grows with the
+            // slew at its pin) and the load of a new buffer moves the other sinks of the net:
+            // the moves on the endpoints that got worse are left out and the round is made
+            // again, never the endpoint again.
+            let bad: BTreeSet<usize> = harmed(&hold0, &hold_now)
+                .into_iter()
+                .chain(harmed(&setup0, &setup_now))
+                .collect();
+            let mut trial = moves.clone();
+            trial.inserts.retain(|i| !bad.contains(&i.key));
+            let mut dropped = moves.inserts.len() - trial.inserts.len();
+            let halved = dropped == 0;
+            if halved {
+                // No move is to blame: the loads of the new buffers together move the sinks of
+                // the shared nets. Half of the moves (in the order of the nets) go in.
+                if moves.inserts.len() < 2 {
+                    break (made, f1, hold_harm_now, setup_harm);
+                }
+                trial.inserts.truncate(moves.inserts.len() / 2);
+                dropped = moves.inserts.len() - trial.inserts.len();
+            }
+            blocked.extend(
+                moves
+                    .inserts
+                    .iter()
+                    .map(|i| i.key)
+                    .filter(|k| !halved && bad.contains(k)),
+            );
+            if !halved {
+                extra.harm_blocked += dropped as u64;
+            }
+            let undo = ctx.env.live.phase("undo");
+            undo_hold(ctx, &mut hs)?;
+            *commits -= 1;
+            drop(undo);
+            let (code, what, n, worst) = if setup_harm.endpoints > 0 {
+                (
+                    HOLD_ROUND_SETUP,
+                    "setup",
+                    setup_harm.endpoints,
+                    setup_harm.worst_ps,
+                )
+            } else {
+                (
+                    HOLD_ROUND_HOLD,
+                    "hold",
+                    hold_harm_now.endpoints,
+                    hold_harm_now.worst_ps,
+                )
+            };
+            ctx.env.emit(Diagnostic::new(
+                code,
+                format!(
+                    "round {round} of the hold repair with {} moves was undone: {n} {what} \
+                     endpoints are below zero and below their slack at the start of the \
+                     command, the worst at {worst:?} ps; the {dropped} moves on endpoints that \
+                     got worse (or, with none to blame, the second half of the moves) are left out and the \
+                     round is made again",
+                    moves.len(),
+                ),
+            ));
+            retries += 1;
+            moves = trial;
+            if moves.len() == 0 {
+                exhausted = true;
+                break (made, f1, hold_harm_now, setup_harm);
+            }
+        };
+        if exhausted {
+            ctx.env.emit(Diagnostic::new(
+                HOLD_NO_MOVE,
+                format!(
+                    "the hold repair found no move left for {} endpoints after the moves that \
+                     made endpoints worse were left out",
+                    hv.len()
+                ),
+            ));
+            out.rounds.push(ro);
+            out.stop = Stop::NoGain;
+            drop(live);
+            break;
+        }
+        ro.moves = moves.len() as u64;
         ro.after = f1.out();
         let gain = hold_better(&f1, &f0);
         if gain && hold_harm_now.endpoints == 0 && setup_harm.endpoints == 0 {
