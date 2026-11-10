@@ -215,7 +215,6 @@ impl Sweep {
     }
 
     /// Parses a result file.
-    #[cfg(test)]
     pub(crate) fn parse(text: &str) -> Result<Sweep> {
         let s: Sweep = serde_json::from_str(text).context("parsing a sweep")?;
         if s.schema_version != SCHEMA_VERSION {

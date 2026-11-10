@@ -20,6 +20,7 @@ pub(crate) mod results;
 pub(crate) mod signoff;
 pub(crate) mod slang_args;
 pub(crate) mod stage_c;
+pub(crate) mod stale;
 pub(crate) mod synth;
 pub(crate) mod timing;
 
@@ -154,6 +155,18 @@ pub enum Action {
         /// is written inside the measured buffer step.
         #[arg(long)]
         signoff: bool,
+    },
+    /// Names the targets whose newest result is out of date: no result, a dirty one, a commit
+    /// that is not on `--main`, or a change to the inputs of the sweeps since that commit.
+    /// Prints one line per target. With `GITHUB_OUTPUT` set it appends `run`, `elaborate`,
+    /// `synth` and `sha`.
+    Stale {
+        /// Treat every target as stale.
+        #[arg(long)]
+        force: bool,
+        /// The branch the results are compared with.
+        #[arg(long, value_name = "REF", default_value = "origin/main")]
+        main: String,
     },
     /// Takes each `pnr` variant (an SDC and no memory macro) through the synthesis flow of
     /// `synth` (full stage C), then `floorplan.init` (utilisation 0.5, the corpus value),
@@ -525,6 +538,7 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
             },
         )
         .map(|_| ()),
+        Action::Stale { force, main } => stale::run(root, main, *force),
         Action::SignoffLink { dir, top, lef } => signoff::run(dir, top, lef).map(|_| ()),
         Action::Profile {
             variant,
