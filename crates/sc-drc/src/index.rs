@@ -8,14 +8,15 @@
 //! the bins they touch, not with the area, at 4 bytes per entry. The build counts the entries per
 //! bin (atomic adds), scans the counts, places every item at a cursor of its bins (atomic
 //! decrements) and sorts each bin, in parallel tasks over items and over bins; the layout is the
-//! same at any thread count. Items added after the build (edits) are kept in an ordered map from
-//! (layer, bin row, bin column, item) keys, so a query reads the added items of its bins only and
-//! an edit costs its own items, never the design; [`crate::Engine::compact`] folds them in. The
-//! added items sit in one flat list of links, with the head of the list of every bin (one `u32`
-//! per bin, made on the first added item). A query collects the numbers of the items that meet
-//! it into a scratch buffer, once each by a generation stamp, sorts that short list and visits
-//! the items: no allocation per query. The scratch is owned by the caller
-//! ([`Scratch`], [`Index::visit_with`]) or by the thread ([`Index::visit`]).
+//! same at any thread count. Items added after the build (edits) sit in one flat list of
+//! links with the head of the list of every bin (one `u32` per bin, made on the first added
+//! item), so a query reads the added items of its bins only and an edit costs its own items,
+//! never the design; [`crate::Engine::compact`] folds them in. A query pushes the numbers of the
+//! items that meet it, repeats included, into a scratch list, sorts and dedups that list and
+//! visits the items. The list is bounded by the entries of the bins one query touches, never by
+//! the design. The scratch is owned by the caller ([`Scratch`], [`Index::visit_with`]) or kept
+//! per thread ([`Index::visit`]); the index itself allocates nothing per query once the
+//! scratch has grown.
 //!
 //! The bin side of a layer is a speed choice with no effect on a result: about eight items of
 //! the layer per bin, and at least the rule distance of the layer. A common side would put the
@@ -100,44 +101,18 @@ pub struct Index {
 
 const NONE: u32 = u32::MAX;
 
-/// The buffers of a query: the stamp of every item seen (built items, then added ones) with the
-/// generation of the current query, and the numbers of the items that meet it.
+/// The buffer of a query: the numbers of the items that meet it. Its length is bounded by the
+/// entries of the bins one query touches (repeats included), not by the design.
 #[derive(Debug, Default)]
 pub struct Scratch {
-    stamp: Vec<u32>,
-    generation: u32,
     ids: Vec<u32>,
 }
 
 impl Scratch {
-    /// A new scratch; it grows to the largest index it serves.
+    /// A new, empty scratch.
     #[must_use]
     pub fn new() -> Scratch {
         Scratch::default()
-    }
-
-    /// Starts a query over `n` item numbers.
-    fn begin(&mut self, n: usize) {
-        if self.stamp.len() < n {
-            self.stamp.resize(n, 0);
-        }
-        if self.generation == u32::MAX {
-            self.stamp.iter_mut().for_each(|x| *x = 0);
-            self.generation = 0;
-        }
-        self.generation += 1;
-        self.ids.clear();
-    }
-
-    /// True the first time `id` is seen in this query.
-    fn first(&mut self, id: u32) -> bool {
-        let s = &mut self.stamp[id as usize];
-        if *s == self.generation {
-            false
-        } else {
-            *s = self.generation;
-            true
-        }
     }
 }
 
@@ -414,6 +389,9 @@ impl Index {
                 for r in r0..=r1 {
                     for c in c0..=c1 {
                         let b = g.base + (r * g.cols + c) as usize;
+                        // Added items are edit-sized (the engine compacts them), far below
+                        // 2^32 links; `NONE` is never a link.
+                        debug_assert!(self.extra_links.len() < NONE as usize);
                         let link = self.extra_links.len() as u32;
                         self.extra_links.push((id, self.extra_head[b]));
                         self.extra_head[b] = link;
@@ -426,21 +404,21 @@ impl Index {
 
     /// Visits the items on `layer` that meet `q` (closed), in a fixed order (built items by
     /// item, then added items by item), with the scratch of the thread. A visitor that breaks
-    /// stops the query. The visitor must not query the same thread's scratch re-entrantly
-    /// through a shared borrow; a nested query takes a fresh one.
+    /// stops the query. The scratch is taken out of the thread while the query runs, so a query
+    /// from inside a visitor starts from an empty scratch of its own (a short list, grown by
+    /// its matches only) and cannot alias the outer one.
     pub fn visit(&self, layer: u16, q: Rect, f: impl FnMut(&Item) -> ControlFlow<()>) {
         let mut scratch = SCRATCH.with(RefCell::take);
         self.visit_with(&mut scratch, layer, q, f);
         SCRATCH.with(|s| {
             let mut s = s.borrow_mut();
-            if s.stamp.len() < scratch.stamp.len() {
+            if s.ids.capacity() < scratch.ids.capacity() {
                 *s = scratch;
             }
         });
     }
 
     /// [`Index::visit`] with the scratch of the caller.
-    #[allow(clippy::cast_possible_truncation, reason = "item counts below 2^32")]
     pub fn visit_with(
         &self,
         scratch: &mut Scratch,
@@ -448,41 +426,27 @@ impl Index {
         q: Rect,
         mut f: impl FnMut(&Item) -> ControlFlow<()>,
     ) {
-        let n = self.items.len();
-        scratch.begin(n + self.extra.len());
-        {
-            let Scratch {
-                stamp,
-                generation,
-                ids,
-            } = &mut *scratch;
-            let mut take = |id: u32, it: &Item| {
-                let s = &mut stamp[id as usize];
-                if *s != *generation {
-                    *s = *generation;
-                    if meets(it.rect, q) {
-                        ids.push(id);
-                    }
-                }
-            };
-            self.bins.for_runs(layer, q, |run| {
-                for &i in run {
-                    take(i, &self.items[i as usize]);
-                }
-            });
-            // Built items first, in item order; added items follow in theirs.
-            ids.sort_unstable();
-        }
-        let built = scratch.ids.len();
-        for k in 0..built {
-            if f(&self.items[scratch.ids[k] as usize]).is_break() {
+        let ids = &mut scratch.ids;
+        ids.clear();
+        self.bins.for_runs(layer, q, |run| {
+            ids.extend(
+                run.iter()
+                    .copied()
+                    .filter(|&i| meets(self.items[i as usize].rect, q)),
+            );
+        });
+        // An item in several bins repeats: sort and dedup the matches.
+        ids.sort_unstable();
+        ids.dedup();
+        for &id in ids.iter() {
+            if f(&self.items[id as usize]).is_break() {
                 return;
             }
         }
         if self.extra.is_empty() {
             return;
         }
-        scratch.ids.clear();
+        ids.clear();
         if !self.extra_head.is_empty()
             && let Some((c0, c1, r0, r1)) = self.bins.span(layer, q)
         {
@@ -492,9 +456,8 @@ impl Index {
                     let mut link = self.extra_head[g.base + (r * g.cols + c) as usize];
                     while link != NONE {
                         let (id, next) = self.extra_links[link as usize];
-                        let it = &self.extra[id as usize];
-                        if scratch.first(n as u32 + id) && meets(it.rect, q) {
-                            scratch.ids.push(id);
+                        if meets(self.extra[id as usize].rect, q) {
+                            ids.push(id);
                         }
                         link = next;
                     }
@@ -503,13 +466,14 @@ impl Index {
         }
         for &id in &self.extra_loose {
             let it = &self.extra[id as usize];
-            if it.layer == layer && scratch.first(n as u32 + id) && meets(it.rect, q) {
-                scratch.ids.push(id);
+            if it.layer == layer && meets(it.rect, q) {
+                ids.push(id);
             }
         }
-        scratch.ids.sort_unstable();
-        for k in 0..scratch.ids.len() {
-            if f(&self.extra[scratch.ids[k] as usize]).is_break() {
+        ids.sort_unstable();
+        ids.dedup();
+        for &id in ids.iter() {
+            if f(&self.extra[id as usize]).is_break() {
                 return;
             }
         }

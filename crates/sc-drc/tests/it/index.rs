@@ -146,7 +146,7 @@ fn grown_index(n: u32) -> (Index, Vec<Item>) {
 fn a_visit_with_a_reused_scratch_equals_the_brute_scan_across_indexes() {
     use std::ops::ControlFlow;
     let mut scratch = sc_drc::index::Scratch::new();
-    // Large, small, large again: stale stamps of another index never count as seen.
+    // Large, small, large again: the scratch carries nothing from one index to the next.
     for n in [6000, 700, 9000] {
         let (ix, added) = grown_index(n);
         let all = items(n);
