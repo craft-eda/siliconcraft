@@ -2107,7 +2107,7 @@ impl Repair<'_> {
                         v.1 = map[v.1 as usize];
                     }
                 }
-            } else if engine.index.added() > engine.index.all().count() / 2 {
+            } else if engine.index.added() > engine.index.all().count() / 4 {
                 clock.serial("compact", || engine.compact())?;
             }
             // The regions whose shapes changed, checked again.
