@@ -157,6 +157,10 @@ fn eol_spacing_clause_not_modelled_drops_the_rule_with_a_note() {
     );
     let (r, d) = routing("LEF58_SPACING", "SPACING 0.1 WRONGDIRECTION 0.2 ;");
     assert_eq!(r.eol_spacing.len(), 0);
+    // The rule is lost, and the layer keeps the fact that it has one.
+    assert!(r.wrong_direction_spacing);
+    let (r, _) = routing("LEF58_SPACING", "SPACING 0.1 ENDOFLINE 0.2 WITHIN 0.3 ;");
+    assert!(!r.wrong_direction_spacing);
     assert_eq!(
         notes(&d),
         note("LEF0003", "LEF58_SPACING", "WRONGDIRECTION")

@@ -833,13 +833,16 @@ fn pins_with(o: DetailedOptions, pins: [(i32, i32); 2]) -> (Tech, DetailedInput,
 
 /// The registered defaults of `route.detailed` where they differ from `options()`: the vias
 /// at the two ends of a short run are not priced inside a path (`gap_hops` off), the via costs 32,
-/// the gap 128 and wrong-way wire 3 times its length.
+/// the gap 128 and wrong-way wire 12 times its length, with steps at every 5th coordinate and
+/// 4 around a terminal.
 fn defaults() -> DetailedOptions {
     DetailedOptions {
         via_cost: 32,
         gap_cost: 128,
         gap_hops: false,
-        wrong_way_factor: 3,
+        wrong_way_factor: 12,
+        wrong_way_every: 5,
+        wrong_way_near: 4,
         ..options()
     }
 }
@@ -976,28 +979,30 @@ fn the_first_pass_with_the_queue_is_the_same_at_any_thread_count() {
 /// `m2` (vertical) with an end-of-line rule: ends under 150 wide, 100 ahead, 50 beside, and 300
 /// between two line ends.
 fn end_to_end_tech() -> Tech {
-    tech(|r| {
-        r[2].eol_spacing.push(sc_db::library::EolSpacing {
-            space: 100,
-            eol_width: 150,
-            exact_width: false,
-            wrong_dir_space: None,
-            opposite_width: None,
-            within: 50,
-            wrong_dir_within: None,
-            same_mask: false,
-            end_prl: None,
-            end_to_end: Some(sc_db::library::EolEndToEnd {
-                space: 300,
-                cut_space: None,
-                extension: None,
-                other_end_width: None,
-            }),
-            length: None,
-            parallel_edge: None,
-            enclose_cut: None,
-        });
-    })
+    tech(|r| r[2].eol_spacing.push(end_rule()))
+}
+
+fn end_rule() -> sc_db::library::EolSpacing {
+    sc_db::library::EolSpacing {
+        space: 100,
+        eol_width: 150,
+        exact_width: false,
+        wrong_dir_space: None,
+        opposite_width: None,
+        within: 50,
+        wrong_dir_within: None,
+        same_mask: false,
+        end_prl: None,
+        end_to_end: Some(sc_db::library::EolEndToEnd {
+            space: 300,
+            cut_space: None,
+            extension: None,
+            other_end_width: None,
+        }),
+        length: None,
+        parallel_edge: None,
+        enclose_cut: None,
+    }
 }
 
 /// Two pins of `m1` in one column, 800 apart, and a fixed `m2` shape `other` of another owner
@@ -1186,7 +1191,7 @@ fn a_layer_with_line_end_rules_has_no_wrong_way_step_and_the_pass_says_so() {
         .collect();
     assert_eq!(notes.len(), 1, "{notes:?}");
     assert_eq!(notes[0].0, "RTE0037");
-    assert!(notes[0].1.contains("library layer 2"), "{notes:?}");
+    assert!(notes[0].1.contains("layer m2:"), "{notes:?}");
     // `m1` has no end rules and keeps its wrong-way steps: the jog is on it.
     assert_eq!(wrong_way_wires(&i, &r.routes[0]), 1, "{:?}", r.routes[0]);
     // With the factor 0 or without line ends there is nothing to say.
@@ -1203,4 +1208,78 @@ fn a_layer_with_line_end_rules_has_no_wrong_way_step_and_the_pass_says_so() {
         let r = pass(&i, &store_of(t.clone(), Vec::new()), &o);
         assert_eq!(r.notes.len(), 0, "{:?}", r.notes);
     }
+}
+
+/// The jog pins of the tests above on the layer rules `f` sets, the wrong-way factor 3: the
+/// notes of the pass as (code, message), and the result.
+fn jog_with(
+    f: impl FnOnce(&mut [LayerRules]),
+) -> (Vec<(String, String)>, DetailedInput, DetailedResult) {
+    let mut n = net(1, vec![term(300, 500, 0), term(1500, 700, 0)]);
+    n.wires = vec![(0, 0, 0, 0), (1, 0, 0, 0), (2, 0, 0, 0)];
+    let i = input(1, vec![n]);
+    let o = DetailedOptions {
+        wrong_way_factor: 3,
+        via_cost: 32,
+        ..options()
+    };
+    let r = pass(&i, &store_of(tech(f), Vec::new()), &o);
+    let notes = r
+        .notes
+        .iter()
+        .map(|d| (d.code().as_str().to_owned(), d.message.clone()))
+        .collect();
+    (notes, i, r)
+}
+
+#[test]
+fn a_layer_with_a_wrong_direction_width_table_has_no_wrong_way_step_and_the_pass_says_so() {
+    let (notes, i, r) = jog_with(|r| {
+        r[0].width_tables.push(sc_db::library::WidthTable {
+            widths: vec![100],
+            wrong_direction: true,
+            orthogonal: false,
+        });
+    });
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert_eq!(notes[0].0, "RTE0038");
+    assert!(notes[0].1.contains("layer m1:"), "{notes:?}");
+    assert_eq!(wrong_way_wires(&i, &r.routes[0]), 0, "{:?}", r.routes[0]);
+    // A width table for the direction of the layer says nothing.
+    let (notes, i, r) = jog_with(|r| {
+        r[0].width_tables.push(sc_db::library::WidthTable {
+            widths: vec![100],
+            wrong_direction: false,
+            orthogonal: false,
+        });
+    });
+    assert_eq!(notes, []);
+    assert_eq!(wrong_way_wires(&i, &r.routes[0]), 1, "{:?}", r.routes[0]);
+}
+
+#[test]
+fn a_layer_with_a_wrong_direction_spacing_has_no_wrong_way_step_and_the_pass_says_so() {
+    let (notes, i, r) = jog_with(|r| r[0].wrong_direction_spacing = true);
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert_eq!(notes[0].0, "RTE0038");
+    assert!(notes[0].1.contains("layer m1:"), "{notes:?}");
+    assert_eq!(wrong_way_wires(&i, &r.routes[0]), 0, "{:?}", r.routes[0]);
+}
+
+#[test]
+fn a_layer_with_rect_only_and_other_rules_raises_no_note() {
+    // `LEF58_RECTONLY` decides first: the layer has no steps and nothing more to say, whatever
+    // else it has.
+    let (notes, i, r) = jog_with(|r| {
+        r[0].rect_only = Some(sc_db::library::RectOnly {
+            except_non_core_pins: false,
+        });
+        r[0].wrong_direction_spacing = true;
+        r[2].eol_spacing.push(end_rule());
+        r[2].rect_only = Some(sc_db::library::RectOnly {
+            except_non_core_pins: false,
+        });
+    });
+    assert_eq!(notes, []);
+    assert_eq!(wrong_way_wires(&i, &r.routes[0]), 0, "{:?}", r.routes[0]);
 }

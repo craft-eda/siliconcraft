@@ -313,6 +313,10 @@ impl Reader<'_> {
         self.first58(c, CTX, "SPACING")?;
         let space = self.c_num(c)?;
         if !self.c_eat(c, "ENDOFLINE") {
+            // The clause is lost, but the layer keeps the fact that it has one.
+            if self.c_peek(c) == Some("WRONGDIRECTION") {
+                r.wrong_direction_spacing = true;
+            }
             return Err(self.stray58(c, CTX));
         }
         let eol_width = self.c_num(c)?;

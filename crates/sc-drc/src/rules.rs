@@ -195,6 +195,10 @@ pub struct LayerTech {
     pub corner_spacing: Vec<CornerSpacing>,
     /// `LEF58_RECTONLY`.
     pub rect_only: bool,
+    /// The layer has a rule for wires against its direction that this checker does not
+    /// check: a `LEF58_WIDTHTABLE` with `WRONGDIRECTION` or a `LEF58_SPACING` with
+    /// `WRONGDIRECTION`.
+    pub wrong_direction_rules: bool,
     /// The `MINIMUMCUT` rules.
     pub minimum_cut: Vec<MinimumCut>,
     /// The `LEF58_CUTCLASS` classes.
@@ -260,6 +264,9 @@ impl Tech {
                 eol_keepout: r.eol_keepout.clone(),
                 corner_spacing: Vec::new(),
                 rect_only: routing && r.rect_only.is_some(),
+                wrong_direction_rules: routing
+                    && (r.wrong_direction_spacing
+                        || r.width_tables.iter().any(|w| w.wrong_direction)),
                 minimum_cut: r.minimum_cut.clone(),
                 cut_classes: r.cut_classes.clone(),
                 cut_tables: Vec::new(),

@@ -169,10 +169,12 @@ sc_api::knobs! {
         /// `w_minArea`). Proposed: our own value.
         min_area_cost: i64 = 8, range(0, 100_000), proposed, experimental, semantic;
         /// The length factor of wire against the direction of a one-direction layer (wrong-way
-        /// wire, also the stub from an off-track point to a track): a wrong-way step costs its
-        /// length times this factor. 1 prices it like preferred-direction wire; 0 switches
-        /// wrong-way wiring off. Our own value, measured: the violations of the first pass fell
-        /// with the factor up to 8 and stayed level to 12 (Dr. CU, TCAD 2020, Table II, derives 3).
+        /// wire, also the stub from an off-track point to a track on a layer with steps): a
+        /// wrong-way step costs its length times this factor. 1 prices it like
+        /// preferred-direction wire; 0 switches the steps off, and the stubs from off-track points
+        /// stay, at their length plus a fixed price, as on a layer without steps. Our own value,
+        /// measured: the violations of the first pass fell with the factor up to 8 and stayed
+        /// level to 12 (Dr. CU, TCAD 2020, p. 9, derives 3).
         wrong_way_factor: i64 = 12, range(0, 1000), measured("ibex.minimal sky130, docs/design/routing/detailed-routing"), experimental, semantic;
         /// Wrong-way steps exist at every this many coordinates of a layer that lie on a track
         /// of the layer above (Dr. CU, TCAD 2020, p. 6: every tenth vertex); a step joins

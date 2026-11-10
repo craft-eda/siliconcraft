@@ -39,7 +39,7 @@ use self::graph::{Kit, LayerInfo, PairVia};
 use self::prep::{Crossing, NetGuide, Piece};
 use self::window::{Context, WindowOut, route_window};
 use crate::access::{AccessVia, PhaseTime};
-use crate::codes::{NO_LAYER_VIA, NOT_ALTERNATING, WRONG_WAY_OFF};
+use crate::codes::{NO_LAYER_VIA, NOT_ALTERNATING, WRONG_WAY_OFF, WRONG_WAY_RULES};
 
 /// A wire of a guide: layer, row or column, first and last `GCell` along it.
 pub type GWire = (u8, u16, u16, u16);
@@ -363,18 +363,30 @@ fn kit_of<'a>(
         if p > 0 {
             smallest = smallest.min(p);
         }
-        // Wrong-way steps: a layer whose polygons must be rectangles (`LEF58_RECTONLY`) has none,
-        // and a layer with line-end rules has none (a step would need its own arrival class
-        // for the end rules), which is a note.
+        // Wrong-way steps: a layer whose polygons must be rectangles (`LEF58_RECTONLY`) has none.
+        // A layer with line-end rules has none (a step would need its own arrival class for the
+        // end rules), and a layer with width or spacing rules for wires against its direction
+        // has none (neither the checker nor the marks check them); each is a note.
         let lib = usize::from(x.lib);
         let rect_only = tech.layers.get(lib).is_some_and(|t| t.rect_only);
         let end_rules = ends && graph::has_end_rules(tech, lib);
-        if options.wrong_way_factor > 0 && n > 1 && !rect_only && end_rules {
+        let wrong_rules = tech
+            .layers
+            .get(lib)
+            .is_some_and(|t| t.wrong_direction_rules);
+        let wanted = options.wrong_way_factor > 0 && n > 1 && !rect_only;
+        let name = tech.layers.get(lib).map_or("?", |t| t.name.as_str());
+        if wanted && end_rules {
             notes.push(Diagnostic::new(
                 WRONG_WAY_OFF,
+                format!("wrong-way wiring is off on layer {name}: the layer has line-end rules"),
+            ));
+        }
+        if wanted && wrong_rules {
+            notes.push(Diagnostic::new(
+                WRONG_WAY_RULES,
                 format!(
-                    "wrong-way wiring is off on library layer {}: the layer has line-end rules",
-                    x.lib
+                    "wrong-way wiring is off on layer {name}: the layer has rules for wires against its direction"
                 ),
             ));
         }
@@ -385,7 +397,7 @@ fn kit_of<'a>(
             tracks: x.tracks.clone(),
             need,
             along_pitch: along,
-            wrong_way: options.wrong_way_factor > 0 && n > 1 && !rect_only && !end_rules,
+            wrong_way: wanted && !end_rules && !wrong_rules,
         });
     }
     Ok(Kit {

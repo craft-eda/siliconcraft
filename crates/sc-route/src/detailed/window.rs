@@ -1801,20 +1801,21 @@ pub(super) fn fix_min_area(
             let mut more = (area - geom.area + width - 1) / width;
             more = (more + grid - 1) / grid * grid;
             let more = more as i32;
-            // The longest wire of the polygon, else the first pad: extend along the layer.
+            // The longest wire of the polygon along the layer (a wrong-way step lies between two
+            // tracks and is never grown), else the first via pad: extend along the layer.
             let wire = members
                 .iter()
                 .filter_map(|&m| rects[m].1)
+                .filter(|&k| {
+                    let w = &wires[k];
+                    (w.a.y == w.b.y) == info.horizontal
+                })
                 .max_by_key(|&k| {
                     let w = &wires[k];
                     (
                         (w.a.x - w.b.x).abs() + (w.a.y - w.b.y).abs(),
                         std::cmp::Reverse(k),
                     )
-                })
-                .filter(|&k| {
-                    let w = &wires[k];
-                    (w.a.y == w.b.y) == info.horizontal
                 });
             let (lo, hi, across) = if let Some(k) = wire {
                 let w = &wires[k];
@@ -1824,7 +1825,10 @@ pub(super) fn fix_min_area(
                     (w.a.y.min(w.b.y), w.a.y.max(w.b.y), w.a.x)
                 }
             } else {
-                let r = rects[members[0]].0;
+                let Some(&pad) = members.iter().find(|&&m| rects[m].1.is_none()) else {
+                    continue;
+                };
+                let r = rects[pad].0;
                 let c = Point {
                     x: i32::midpoint(r.lo.x, r.hi.x),
                     y: i32::midpoint(r.lo.y, r.hi.y),
@@ -2551,5 +2555,133 @@ mod tests {
             });
         }
         assert!(across_paths > 0, "no optimal path used a wrong-way step");
+    }
+
+    /// A met1 access pad, a wrong-way step to the neighbouring track and a via up, on a layer
+    /// whose polygons must hold 120000 square units: the polygon is below it, and what the fix
+    /// adds lies on a track, never along the step between two tracks.
+    #[test]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "a hand-made technology, input and route in one test"
+    )]
+    fn the_minimum_area_of_a_pad_and_a_step_grows_a_wire_on_a_track() {
+        use sc_db::library::Direction;
+
+        use super::super::{DetailedInput, DetailedLayer, DetailedNet, Terminal};
+        use super::{RoutedVia, Router, fix_min_area};
+        use crate::access::{AccessVia, Piece};
+
+        let layer = |name: &str, kind, direction| Layer {
+            name: name.to_owned(),
+            kind,
+            direction,
+            pitch: Point { x: 200, y: 200 },
+            offset: Point { x: 0, y: 0 },
+            width: 100,
+            r_kohm_per_um: None,
+            c_ff_per_um: None,
+            via_r_kohm: None,
+        };
+        let layers = vec![
+            layer("m1", LayerKind::Routing, Some(Direction::Horizontal)),
+            layer("v1", LayerKind::Cut, None),
+            layer("m2", LayerKind::Routing, Some(Direction::Vertical)),
+        ];
+        let mut rules = vec![LayerRules::default(); 3];
+        rules[0].area_um2 = Some(120_000.0 / 1e6);
+        let tech = Tech::new(&layers, &rules, 1000, 1).0;
+        let fix = Fix {
+            tech,
+            xs: vec![0, 2000],
+            need: 0,
+        };
+        let mut kit = fix.kit();
+        kit.ends = false;
+        let g = graph(&kit);
+        let tracks: Vec<i32> = (0..10).map(|k| 100 + 200 * k).collect();
+        let pad = rect(-50, -50, 50, 50);
+        let input = DetailedInput {
+            xs: fix.xs.clone(),
+            ys: fix.xs.clone(),
+            layers: vec![
+                DetailedLayer {
+                    lib: 0,
+                    horizontal: true,
+                    width: 100,
+                    tracks: tracks.clone(),
+                },
+                DetailedLayer {
+                    lib: 2,
+                    horizontal: false,
+                    width: 100,
+                    tracks,
+                },
+            ],
+            vias: vec![AccessVia {
+                name: "v1".to_owned(),
+                default: true,
+                bottom: 0,
+                cut: 1,
+                top: 2,
+                pieces: vec![
+                    Piece {
+                        layer: 0,
+                        rect: pad,
+                    },
+                    Piece {
+                        layer: 1,
+                        rect: rect(-30, -30, 30, 30),
+                    },
+                    Piece {
+                        layer: 2,
+                        rect: pad,
+                    },
+                ],
+            }],
+            nets: Vec::new(),
+        };
+        let net = DetailedNet {
+            id: 1,
+            terminals: vec![Terminal {
+                at: Point { x: 300, y: 500 },
+                layer: 0,
+                via: Some(0),
+            }],
+            wires: Vec::new(),
+            vias: Vec::new(),
+        };
+        let mut router = Router {
+            kit: &kit,
+            input: &input,
+            graph: g,
+            prices: Prices {
+                via: 4,
+                short: 64,
+                space: 16,
+                gap: 16,
+                min_area: 8,
+                outside: 1,
+                across: 3,
+            },
+            rect: rect(0, 0, 2000, 2000),
+        };
+        // The step is the only wire: the longest, and across the layer.
+        let mut wires = vec![RoutedWire {
+            layer: 0,
+            a: Point { x: 300, y: 500 },
+            b: Point { x: 300, y: 700 },
+        }];
+        let vias = [RoutedVia {
+            via: 0,
+            at: Point { x: 300, y: 700 },
+        }];
+        let grown = fix_min_area(&mut router, &net, &[0], &[], &mut wires, &vias);
+        assert_eq!(grown, 1, "{wires:?}");
+        assert_eq!(wires.len(), 2, "{wires:?}");
+        let added = wires[1];
+        assert_eq!(added.layer, 0);
+        assert_eq!(added.a.y, added.b.y, "along the layer: {added:?}");
+        assert_eq!((added.a.y - 100) % 200, 0, "on a track: {added:?}");
     }
 }

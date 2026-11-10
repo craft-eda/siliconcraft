@@ -259,6 +259,11 @@ pub struct LayerRules<L = Dbu, N = LayerId> {
     pub right_way_on_grid_only: Option<RightWayOnGridOnly>,
     /// `LEF58_RECTONLY`.
     pub rect_only: Option<RectOnly>,
+    /// A `LEF58_SPACING` clause with `WRONGDIRECTION` was in the file. The rule itself is
+    /// lost (note `LEF0003`); the flag tells a router that wires against the direction of
+    /// the layer that the layer has such a rule.
+    #[serde(default)]
+    pub wrong_direction_spacing: bool,
     /// The `LEF58_CUTCLASS` classes of a cut layer, in file order. Rules name a class by its
     /// index here.
     pub cut_classes: Vec<CutClass<L>>,
@@ -295,6 +300,7 @@ impl<L, N> Default for LayerRules<L, N> {
             pitch: None,
             right_way_on_grid_only: None,
             rect_only: None,
+            wrong_direction_spacing: false,
             cut_classes: Vec::new(),
             cut_spacing_tables: Vec::new(),
             cut_enclosure: Vec::new(),
@@ -624,6 +630,7 @@ impl<A: Copy, M> LayerRules<A, M> {
             pitch: self.pitch.as_ref().map(|p| p.map(h)),
             right_way_on_grid_only: self.right_way_on_grid_only,
             rect_only: self.rect_only,
+            wrong_direction_spacing: self.wrong_direction_spacing,
             cut_classes: self.cut_classes.iter().map(|r| r.map(h)).collect(),
             cut_spacing_tables: self
                 .cut_spacing_tables
@@ -841,6 +848,7 @@ impl<L, N> LayerRules<L, N> {
             && self.pitch.is_none()
             && self.right_way_on_grid_only.is_none()
             && self.rect_only.is_none()
+            && !self.wrong_direction_spacing
             && self.cut_classes.is_empty()
             && self.cut_spacing_tables.is_empty()
             && self.cut_enclosure.is_empty()
