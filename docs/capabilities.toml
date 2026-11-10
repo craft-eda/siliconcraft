@@ -1591,7 +1591,7 @@ need = "Viewer and scripts read the design of a checkpoint without a database"
 reference = "gui in process"
 status = "in-progress"
 issues = [1178, 1179, 1181]
-note = "`sc serve CHECKPOINT --run DIR` serves the tile pyramid and the object, search, hierarchy and net queries of one checkpoint on an owner-only Unix socket, with a discovery record and limits on pages, targets and connections; with `--live --work DIR` one session runs commands, undo and redo, keeps a bounded history and live events, and a new pyramid is published after each accepted command; the route over a slow link is gated on a small design in CI and on the large design by hand"
+note = "`sc serve CHECKPOINT --run DIR` serves the tile pyramid and the object, search, hierarchy and net queries of one checkpoint, the places of the pins of a net, the connections of an instance (the nearest other pins of each net, with the total and the box of a large one) and the wires and vias of a net as rectangles bounded to a box on an owner-only Unix socket, with a discovery record and limits on pages, targets and connections; with `--live --work DIR` one session runs commands, undo and redo, keeps a bounded history and live events, and a new pyramid is published after each accepted command; the route over a slow link is gated on a small design in CI and on the large design by hand"
 
 [[capability]]
 area = "GUI and visualisation"

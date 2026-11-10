@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use sc_tiles::http::{Conn, Reply, Target};
 use serde_json::Value;
 
-use crate::fixture::{Running, options, run_dir, start, write_checkpoint};
+use crate::fixture::{Running, options, run_dir, start, write_checkpoint, write_wired_checkpoint};
 
 fn setup() -> (tempfile::TempDir, Running) {
     let dir = tempfile::tempdir().unwrap();
@@ -411,4 +411,301 @@ fn slow_client_does_not_block_another() {
         hog.join().unwrap(),
         "the slow client never filled the buffers"
     );
+}
+
+// ---- connectivity routes: pin points, instance connections, net shapes ----
+
+fn wired() -> (tempfile::TempDir, Running) {
+    let dir = tempfile::tempdir().unwrap();
+    let ck = write_wired_checkpoint(dir.path());
+    let run = run_dir(dir.path(), "run");
+    let server = start(&options(&ck, &run));
+    (dir, server)
+}
+
+fn ok(server: &Running, path: &str) -> Value {
+    let r = get(server, &format!("/v1/{}/{path}", server.cid));
+    assert_eq!(
+        r.status,
+        200,
+        "{path}: {}",
+        String::from_utf8_lossy(&r.body)
+    );
+    json(&r)
+}
+
+fn error_code(server: &Running, path: &str, status: u16) -> String {
+    let r = get(server, &format!("/v1/{}/{path}", server.cid));
+    assert_eq!(
+        r.status,
+        status,
+        "{path}: {}",
+        String::from_utf8_lossy(&r.body)
+    );
+    json(&r)["error"]["code"].as_str().unwrap().to_owned()
+}
+
+/// `name` of the pin and `x,y` and the direction, one string per row.
+fn rows(v: &Value) -> Vec<String> {
+    v.as_array()
+        .unwrap()
+        .iter()
+        .map(|p| {
+            format!(
+                "{}/{} {},{} {} {}",
+                p["owner"]["name"].as_str().unwrap(),
+                p["pin"]["name"].as_str().unwrap(),
+                p["x"],
+                p["y"],
+                p["dir"].as_str().unwrap(),
+                p["no_point"],
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn the_points_of_a_net_have_a_driver_and_loads_in_creation_order() {
+    let (_dir, server) = wired();
+    // n0: u0.z drives; u1.a and u2.a (flipped: x = 900 + 100 - 20 = 980) read.
+    let v = ok(&server, "net/1/points");
+    assert_eq!(
+        rows(&v["items"]),
+        [
+            "u0/z 180,290 driver null",
+            "u1/a 520,290 load null",
+            "u2/a 980,290 load null"
+        ]
+    );
+    assert_eq!(v["next"], Value::Null);
+    // The same bytes twice.
+    let again = get(&server, &format!("/v1/{}/net/1/points", server.cid));
+    assert_eq!(
+        again.body,
+        get(&server, &format!("/v1/{}/net/1/points", server.cid)).body
+    );
+}
+
+#[test]
+fn a_port_is_a_driver_at_its_io_pin_and_pins_without_a_place_say_why() {
+    let (_dir, server) = wired();
+    // nin: u0.a reads, the input port pi drives from its I/O pin (0, 150).
+    let v = ok(&server, "net/0/points");
+    assert_eq!(
+        rows(&v["items"]),
+        ["u0/a 120,290 load null", "top/pi 0,150 driver null"]
+    );
+    assert_eq!(v["items"][1]["pin"]["kind"], "port");
+    // nu: u2.n has no shapes and u9 is not placed.
+    let v = ok(&server, "net/3/points");
+    assert_eq!(
+        rows(&v["items"]),
+        [
+            "u2/n null,null load \"no_shapes\"",
+            "u9/a null,null load \"unplaced\""
+        ]
+    );
+}
+
+#[test]
+fn points_are_paged_and_bounded() {
+    let (_dir, server) = wired();
+    let first = ok(&server, "net/1/points?limit=2");
+    assert_eq!(first["items"].as_array().unwrap().len(), 2);
+    let next = first["next"].as_u64().unwrap();
+    let rest = ok(&server, &format!("net/1/points?limit=2&after={next}"));
+    assert_eq!(rows(&rest["items"]), ["u2/a 980,290 load null"]);
+    assert_eq!(rest["next"], Value::Null);
+    assert_eq!(
+        error_code(&server, "net/1/points?limit=0", 400),
+        "invalid_params"
+    );
+    assert_eq!(
+        error_code(&server, "net/1/points?limit=1001", 400),
+        "invalid_params"
+    );
+    assert_eq!(
+        error_code(&server, "net/1/points?after=99999", 400),
+        "invalid_params"
+    );
+    assert_eq!(
+        error_code(&server, "net/1/points?bogus=1", 400),
+        "bad_request"
+    );
+}
+
+#[test]
+fn unknown_ids_and_stale_content_ids_are_refused() {
+    let (_dir, server) = wired();
+    for path in [
+        "net/99/points",
+        "net/99/shapes",
+        "object/instance/99/connections",
+    ] {
+        assert_eq!(error_code(&server, path, 404), "not_found", "{path}");
+    }
+    for path in [
+        "net/x/points",
+        "net/x/shapes",
+        "object/instance/-1/connections",
+    ] {
+        assert_eq!(error_code(&server, path, 400), "bad_request", "{path}");
+    }
+    let stale = get(&server, "/v1/0000/net/1/points");
+    assert_eq!(stale.status, 404);
+    for path in ["net/1/shapes", "object/instance/1/connections"] {
+        assert_eq!(get(&server, &format!("/v1/0000/{path}")).status, 404);
+    }
+}
+
+#[test]
+fn an_instance_lists_the_other_pins_of_each_net() {
+    let (_dir, server) = wired();
+    let v = ok(&server, "object/instance/1/connections");
+    let items = v["items"].as_array().unwrap();
+    assert_eq!(items.len(), 2);
+    // u1.a on n0: the others nearest first (u0.z is 340 away, u2.a 460).
+    assert_eq!(items[0]["net"], serde_json::json!({"id": 1, "name": "n0"}));
+    assert_eq!(
+        rows(&items[0]["others"]),
+        ["u0/z 180,290 driver null", "u2/a 980,290 load null"]
+    );
+    assert_eq!(items[0]["others_total"], 2);
+    assert_eq!(items[0]["cut"], false);
+    assert_eq!(items[0]["bbox"], serde_json::json!([180, 290, 980, 290]));
+    assert_eq!(items[0]["pin"]["dir"], "load");
+    assert_eq!(items[0]["pin"]["x"], 520);
+    // u1.z on nbig: six loads, all listed at the default.
+    assert_eq!(items[1]["pin"]["dir"], "driver");
+    assert_eq!(items[1]["others_total"], 6);
+    assert_eq!(items[1]["others"].as_array().unwrap().len(), 6);
+    assert_eq!(items[1]["cut"], false);
+}
+
+#[test]
+fn a_net_above_the_fanout_limit_is_cut_to_the_nearest_with_a_total_and_a_box() {
+    let (_dir, server) = wired();
+    let v = ok(&server, "object/instance/1/connections?nearest=2");
+    let big = &v["items"][1];
+    // From u1.z (580, 290): u3.a at 1320 and u4.a at 1720 are the nearest.
+    assert_eq!(
+        rows(&big["others"]),
+        ["u3/a 1320,290 load null", "u4/a 1720,290 load null"]
+    );
+    assert_eq!(big["others_total"], 6);
+    assert_eq!(big["cut"], true);
+    // The box covers every pin of the net, not only the ones listed.
+    assert_eq!(big["bbox"], serde_json::json!([580, 290, 3320, 290]));
+    // The small net is not cut at 2.
+    assert_eq!(v["items"][0]["cut"], false);
+    // The cut is the same on every call.
+    let again = get(
+        &server,
+        &format!("/v1/{}/object/instance/1/connections?nearest=2", server.cid),
+    );
+    assert_eq!(json(&again), v);
+    assert_eq!(
+        error_code(&server, "object/instance/1/connections?nearest=0", 400),
+        "invalid_params"
+    );
+    assert_eq!(
+        error_code(&server, "object/instance/1/connections?nearest=257", 400),
+        "invalid_params"
+    );
+}
+
+#[test]
+fn connections_are_paged_and_an_unplaced_instance_has_no_points() {
+    let (_dir, server) = wired();
+    let first = ok(&server, "object/instance/1/connections?limit=1");
+    assert_eq!(first["items"].as_array().unwrap().len(), 1);
+    assert_eq!(first["next"], 1);
+    let second = ok(&server, "object/instance/1/connections?limit=1&after=1");
+    assert_eq!(second["items"][0]["pin"]["pin"]["name"], "z");
+    assert_eq!(second["next"], Value::Null);
+    assert_eq!(
+        error_code(&server, "object/instance/1/connections?after=3", 400),
+        "invalid_params"
+    );
+    // u9: not placed. Its pin has no point; the other pin of nu has no shapes either.
+    let v = ok(&server, "object/instance/9/connections");
+    let c = &v["items"][0];
+    assert_eq!(c["pin"]["no_point"], "unplaced");
+    assert_eq!(rows(&c["others"]), ["u2/n null,null load \"no_shapes\""]);
+    assert_eq!(c["bbox"], Value::Null);
+    assert_eq!(c["cut"], false);
+}
+
+#[test]
+fn the_shapes_of_a_net_are_its_wires_and_vias_as_in_the_tiles() {
+    let (_dir, server) = wired();
+    let v = ok(&server, "net/1/shapes");
+    let items = v["items"].as_array().unwrap();
+    let got: Vec<String> = items
+        .iter()
+        .map(|s| {
+            format!(
+                "{} {} {} special={} {}",
+                s["kind"].as_str().unwrap(),
+                s["layer"],
+                s["layer_name"].as_str().unwrap(),
+                s["special"],
+                s["rect"]
+            )
+        })
+        .collect();
+    assert_eq!(
+        got,
+        [
+            "wire 0 M1 special=false [-10,-10,210,10]",
+            "wire 2 M2 special=false [190,-10,210,310]",
+            "wire 2 M2 special=true [500,480,700,520]",
+            "via_below 1 V1 special=false [195,-5,205,5]",
+            "via_cut 1 V1 special=false [197,-3,203,3]",
+            "via_above 1 V1 special=false [195,-5,205,5]",
+        ]
+    );
+    assert_eq!(v["cut"], false);
+    // nbig has its own wire; the unrouted net has none.
+    assert_eq!(
+        ok(&server, "net/2/shapes")["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    let none = ok(&server, "net/0/shapes");
+    assert_eq!(none["items"], serde_json::json!([]));
+    assert_eq!(none["cut"], false);
+}
+
+#[test]
+fn shapes_are_bounded_to_the_box_and_to_a_limit() {
+    let (_dir, server) = wired();
+    // Only the special wire reaches this box.
+    let v = ok(&server, "net/1/shapes?bbox=400,400,800,600");
+    assert_eq!(v["items"].as_array().unwrap().len(), 1);
+    assert_eq!(v["items"][0]["special"], true);
+    assert_eq!(v["bbox"], serde_json::json!([400, 400, 800, 600]));
+    // A box that touches nothing.
+    let v = ok(&server, "net/1/shapes?bbox=5000,5000,6000,6000");
+    assert_eq!(v["items"], serde_json::json!([]));
+    assert_eq!(v["cut"], false);
+    // A limit below the matches cuts, and says so.
+    let v = ok(&server, "net/1/shapes?limit=2");
+    assert_eq!(v["items"].as_array().unwrap().len(), 2);
+    assert_eq!(v["cut"], true);
+    // A limit that equals the matches does not.
+    let v = ok(&server, "net/1/shapes?limit=6");
+    assert_eq!(v["cut"], false);
+    for bad in [
+        "net/1/shapes?limit=0",
+        "net/1/shapes?limit=50001",
+        "net/1/shapes?bbox=5,5,1,9",
+    ] {
+        assert_eq!(error_code(&server, bad, 400), "invalid_params", "{bad}");
+    }
+    for bad in ["net/1/shapes?bbox=1,2,3", "net/1/shapes?bbox=a,b,c,d"] {
+        assert_eq!(error_code(&server, bad, 400), "bad_request", "{bad}");
+    }
 }

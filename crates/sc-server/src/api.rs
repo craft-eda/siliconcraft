@@ -6,7 +6,7 @@ use http_body_util::{BodyExt, Full, Limited};
 use hyper::body::{Bytes, Incoming};
 use hyper::header::{ALLOW, CACHE_CONTROL, CONTENT_TYPE, HeaderValue, IF_NONE_MATCH};
 use hyper::{Method, Request, Response, StatusCode};
-use sc_app::inspect::{self, Endpoint, Entry, Kind, Page, Properties};
+use sc_app::inspect::{self, Connection, Endpoint, Entry, Kind, Page, PinPoint, Properties};
 use serde_json::{Value, json};
 
 use crate::hub::View;
@@ -125,6 +125,46 @@ fn endpoint_json(e: &Endpoint) -> Value {
     })
 }
 
+fn pin_point_json(p: &PinPoint) -> Value {
+    let e = &p.endpoint;
+    json!({
+        "pin": {"kind": e.kind.name(), "id": e.id, "name": e.name, "bit": e.bit},
+        "owner": {"kind": e.owner_kind.name(), "id": e.owner_id, "name": e.owner_name},
+        "x": p.point.map(|q| q[0]),
+        "y": p.point.map(|q| q[1]),
+        "no_point": p.no_point,
+        "dir": p.dir.name(),
+    })
+}
+
+fn connection_json(c: &Connection) -> Value {
+    json!({
+        "pin": pin_point_json(&c.pin),
+        "net": c.net.as_ref().map(|(id, name)| json!({"id": id, "name": name})),
+        "others": c.others.iter().map(pin_point_json).collect::<Vec<_>>(),
+        "others_total": c.others_total,
+        "cut": c.cut,
+        "bbox": c.bbox,
+    })
+}
+
+/// `x0,y0,x1,y1` of a `bbox` parameter.
+fn bbox(text: &str) -> Result<[i32; 4], ApiError> {
+    let numbers: Result<Vec<i32>, _> = text.split(',').map(str::parse::<i32>).collect();
+    match numbers.as_deref() {
+        Ok(&[x0, y0, x1, y1]) => Ok([x0, y0, x1, y1]),
+        Ok(_) => Err(ApiError::bad("`bbox` is `x0,y0,x1,y1`")),
+        Err(_) => Err(ApiError::bad(
+            "`bbox` has a value that is not a number in range",
+        )),
+    }
+}
+
+fn id_of(s: &str) -> Result<u32, ApiError> {
+    s.parse()
+        .map_err(|_| ApiError::bad("the id is not a number in range"))
+}
+
 fn properties_json(p: &Properties) -> Value {
     json!({
         "kind": p.kind.name(),
@@ -150,6 +190,9 @@ fn parent(s: &str) -> Result<(Kind, u32), ApiError> {
         .map_err(|_| ApiError::bad("`parent` has an id that is not a number in range"))?;
     Ok((kind, id))
 }
+
+/// Other pins listed per net of an instance when a request gives no `nearest`.
+const DEFAULT_NEAREST: usize = 32;
 
 /// One inspection request, run on the blocking pool.
 fn inspect_reply(
@@ -186,6 +229,38 @@ fn inspect_reply(
             let parent = query.get("parent").map(parent).transpose()?;
             let p = inspect::hierarchy(design, parent, after, page, limits)?;
             Ok(page_json(&p, entry_json))
+        }
+        [net, id, points] if net == "net" && points == "points" => {
+            query.only(&["after", "limit"])?;
+            let p = inspect::net_points(design, id_of(id)?, after, page, limits)?;
+            Ok(page_json(&p, pin_point_json))
+        }
+        [net, id, shapes] if net == "net" && shapes == "shapes" => {
+            query.only(&["bbox", "limit"])?;
+            let window = query.get("bbox").map(bbox).transpose()?;
+            let limit = query.number("limit", limits.max_shapes)?;
+            let s = inspect::net_shapes(design, id_of(id)?, window, limit, limits)?;
+            Ok(json!({
+                "items": s.items.iter().map(|r| json!({
+                    "layer": r.layer,
+                    "layer_name": r.layer_name,
+                    "kind": r.kind,
+                    "special": r.special,
+                    "rect": r.rect,
+                })).collect::<Vec<_>>(),
+                "cut": s.cut,
+                "limit": limit,
+                "bbox": window,
+            }))
+        }
+        [object, kind, id, connections]
+            if object == "object" && kind == "instance" && connections == "connections" =>
+        {
+            query.only(&["after", "limit", "nearest"])?;
+            let nearest = query.number("nearest", DEFAULT_NEAREST.min(limits.max_nearest))?;
+            let p =
+                inspect::instance_connections(design, id_of(id)?, after, page, nearest, limits)?;
+            Ok(page_json(&p, connection_json))
         }
         [net, id] if net == "net" => {
             query.only(&["after", "limit"])?;

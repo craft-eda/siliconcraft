@@ -17,10 +17,10 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 
 use sc_core::geom::{Orient, Point, Rect};
-use sc_core::id::{FootprintId, LibCellId};
+use sc_core::id::{FootprintId, LayerId, LibCellId};
 use sc_db::library::{
-    DelayKind, DesignRules, Footprint, Library, Master, MasterClass, RouteRules, Symmetry,
-    Thresholds,
+    DelayKind, DesignRules, Direction, Footprint, Layer, LayerKind, Library, Master, MasterClass,
+    MasterPin, PinDirection, PinThresholds, PinUse, RouteRules, Shape, Symmetry, Thresholds,
 };
 use sc_db::{Db, LibSet, LoadedLib, MasterRef, PlaceStatus};
 
@@ -28,7 +28,11 @@ use crate::{Config, Options, Stop};
 
 /// The library, written to `dir/t.sclib`, where the checkpoint will find it again.
 fn libset(dir: &Path) -> LibSet {
-    let master = Master {
+    libset_of(dir, bare_master(), Vec::new())
+}
+
+fn bare_master() -> Master {
+    Master {
         name: "BUF".into(),
         class: MasterClass::Core,
         size: Point { x: 100, y: 200 },
@@ -47,7 +51,10 @@ fn libset(dir: &Path) -> LibSet {
         arcs: Vec::new(),
         family: None,
         footprint: FootprintId::new(0),
-    };
+    }
+}
+
+fn libset_of(dir: &Path, master: Master, layers: Vec<Layer>) -> LibSet {
     let library = Library {
         route: RouteRules::default(),
         name: "t".into(),
@@ -59,7 +66,7 @@ fn libset(dir: &Path) -> LibSet {
         design_rules: DesignRules::default(),
         source_units: None,
         inputs: Vec::new(),
-        layers: Vec::new(),
+        layers,
         sites: Vec::new(),
         masters: vec![master],
         families: Vec::new(),
@@ -122,6 +129,173 @@ pub fn write_checkpoint(dir: &Path) -> PathBuf {
     let facts = sc_api::fact::FactSet::default();
     let hash = sc_db::checkpoint::state_seed(&db, facts).unwrap();
     let path = dir.join("in.sckpt");
+    sc_db::checkpoint::write(&db, hash, "test", facts, &path).unwrap();
+    path
+}
+
+fn wired_pin(name: &str, direction: PinDirection, shapes: Vec<Rect>) -> MasterPin {
+    MasterPin {
+        name: name.into(),
+        direction,
+        use_: PinUse::Signal,
+        cap_ff: 0.0,
+        rise_cap_ff: None,
+        fall_cap_ff: None,
+        max_transition_ps: None,
+        max_cap_ff: None,
+        function: None,
+        three_state: None,
+        shapes: shapes
+            .into_iter()
+            .map(|rect| Shape {
+                layer: LayerId::new(0),
+                rect,
+            })
+            .collect(),
+        thresholds: PinThresholds::default(),
+        max_fanout: None,
+        fanout_load: None,
+    }
+}
+
+fn rect(x0: i32, y0: i32, x1: i32, y1: i32) -> Rect {
+    Rect::new(Point { x: x0, y: y0 }, Point { x: x1, y: y1 })
+}
+
+fn tech_layer(name: &str, kind: LayerKind) -> Layer {
+    Layer {
+        name: name.into(),
+        kind,
+        direction: (kind == LayerKind::Routing).then_some(Direction::Horizontal),
+        pitch: Point { x: 100, y: 100 },
+        offset: Point { x: 0, y: 0 },
+        width: 20,
+        r_kohm_per_um: None,
+        c_ff_per_um: None,
+        via_r_kohm: None,
+    }
+}
+
+/// A design with connectivity, pins with shapes and routing. Layers M1 (0), V1 (1), M2 (2); cell
+/// BUF (100 x 200) with the pins `a` (input, centre (20, 90)), `n` (no shapes) and `z` (output,
+/// centre (80, 90)). Net ids: nin 0, n0 1, nbig 2, nu 3.
+///
+/// - `u0` (100, 200) N: a on nin, z on n0. `u1` (500, 200) N: a on n0, z on nbig.
+///   `u2` (900, 200) FN: a on n0, n on nu. `u3` to `u8` at x = 1300 + 400 i, y 200: a on nbig.
+///   `u9` is not placed: a on nu. Instance ids are the numbers.
+/// - The input port `pi` is on nin; its I/O pin is at (0, 150) with the shape (-5, -5, 5, 5).
+/// - n0 is routed: a wire on M1 and one on M2, a special wire on M2 and a via. nbig has one wire.
+///   Die 10000 x 10000.
+pub fn write_wired_checkpoint(dir: &Path) -> PathBuf {
+    use sc_db::PlaceStatus::{Placed, Unplaced};
+    use sc_db::route_tables::{RouteKind, Seg, Via, ViaRef};
+    use sc_db::tables::PortDir;
+    let mut master = bare_master();
+    master.pins = vec![
+        wired_pin("a", PinDirection::Input, vec![rect(10, 80, 30, 100)]),
+        wired_pin("n", PinDirection::Input, Vec::new()),
+        wired_pin("z", PinDirection::Output, vec![rect(70, 80, 90, 100)]),
+    ];
+    let layers = vec![
+        tech_layer("M1", LayerKind::Routing),
+        tech_layer("V1", LayerKind::Cut),
+        tech_layer("M2", LayerKind::Routing),
+    ];
+    let mut db = Db::new();
+    let mut t = db.begin();
+    t.set_libs(libset_of(dir, master, layers)).unwrap();
+    let top = t.add_module("top");
+    t.set_top(Some(top)).unwrap();
+    let nets: Vec<_> = ["nin", "n0", "nbig", "nu"]
+        .iter()
+        .map(|n| t.add_net(n, top).unwrap())
+        .collect();
+    let cell = MasterRef::LibCell(LibCellId::new(0));
+    let inst = |t: &mut sc_db::Txn<'_>, name: &str, at: Option<(i32, Orient)>| {
+        let i = t.add_inst(name, top, cell).unwrap();
+        match at {
+            Some((x, o)) => t.place(i, Point { x, y: 200 }, o, Placed).unwrap(),
+            None => t
+                .place(i, Point { x: 0, y: 0 }, Orient::N, Unplaced)
+                .unwrap(),
+        }
+        i
+    };
+    let u0 = inst(&mut t, "u0", Some((100, Orient::N)));
+    let u1 = inst(&mut t, "u1", Some((500, Orient::N)));
+    let u2 = inst(&mut t, "u2", Some((900, Orient::FN)));
+    let loads: Vec<_> = (0..6)
+        .map(|i| {
+            inst(
+                &mut t,
+                &format!("u{}", 3 + i),
+                Some((1300 + 400 * i, Orient::N)),
+            )
+        })
+        .collect();
+    let u9 = inst(&mut t, "u9", None);
+    let wire = |t: &mut sc_db::Txn<'_>, i, pin: &str, net| {
+        let p = t.add_pin(i, pin).unwrap();
+        t.connect(p, Some(net)).unwrap();
+    };
+    wire(&mut t, u0, "a", nets[0]);
+    wire(&mut t, u0, "z", nets[1]);
+    wire(&mut t, u1, "a", nets[1]);
+    wire(&mut t, u1, "z", nets[2]);
+    wire(&mut t, u2, "a", nets[1]);
+    wire(&mut t, u2, "n", nets[3]);
+    for l in loads {
+        wire(&mut t, l, "a", nets[2]);
+    }
+    wire(&mut t, u9, "a", nets[3]);
+    let pi = t.add_port(top, "pi", None, PortDir::Input).unwrap();
+    t.connect_port(pi, Some(nets[0])).unwrap();
+    let io = t.add_io_pin(pi).unwrap();
+    t.set_io_pin_shape(io, None, rect(-5, -5, 5, 5)).unwrap();
+    t.place_io_pin(io, Point { x: 0, y: 150 }, Orient::N, Placed)
+        .unwrap();
+    let (m1, v1, m2) = (LayerId::new(0), LayerId::new(1), LayerId::new(2));
+    let p = |x, y| Point { x, y };
+    t.add_seg(Seg::wire(nets[1], m1, p(0, 0), p(200, 0), 20))
+        .unwrap();
+    t.add_seg(Seg::wire(nets[1], m2, p(200, 0), p(200, 300), 20))
+        .unwrap();
+    t.add_seg(Seg::wire(nets[2], m1, p(2000, 0), p(2500, 0), 20))
+        .unwrap();
+    let special = Seg {
+        kind: RouteKind::Special,
+        ..Seg::wire(nets[1], m2, p(500, 500), p(700, 500), 40)
+    };
+    t.add_seg(special).unwrap();
+    let def = t
+        .add_via_def(
+            "v12",
+            m1,
+            v1,
+            m2,
+            vec![
+                (m1, rect(-5, -5, 5, 5)),
+                (v1, rect(-3, -3, 3, 3)),
+                (m2, rect(-5, -5, 5, 5)),
+            ],
+            None,
+        )
+        .unwrap();
+    t.add_via(Via {
+        net: nets[1],
+        via: ViaRef::Design(def),
+        at: p(200, 0),
+        orient: Orient::N,
+        kind: RouteKind::Regular,
+        status: sc_db::route_tables::RouteStatus::Routed,
+        shape: sc_db::route_tables::RouteShape::None,
+    })
+    .unwrap();
+    t.set_die(Some(rect(0, 0, 10_000, 10_000))).unwrap();
+    let _ = t.commit("fixture");
+    let facts = sc_api::fact::FactSet::default();
+    let hash = sc_db::checkpoint::state_seed(&db, facts).unwrap();
+    let path = dir.join("wired.sckpt");
     sc_db::checkpoint::write(&db, hash, "test", facts, &path).unwrap();
     path
 }
