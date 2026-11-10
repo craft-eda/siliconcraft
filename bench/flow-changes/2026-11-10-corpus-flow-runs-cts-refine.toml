@@ -1,0 +1,4 @@
+subject = "feat(bench): run cts.refine in the corpus clock tree stage"
+date = "2026-11-10"
+text = "The clock tree stage runs cts.refine after cts.build, before the repairs, so latency, skew, the clock tree figures and the stage cost change."
+stages = ["cts"]

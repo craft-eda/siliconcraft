@@ -242,11 +242,13 @@ const SECOND_PLACEMENT_INIT: &str = "current";
 /// moves the cells the buffers land on (797 of 21,832 on ibex.minimal sky130, up to 101 um), so
 /// the design is legal after it and there is no legalisation or detailed placement after it: any
 /// of those drops the clock tree
-/// record (`CTR0102`), and `cts.report` needs it. The step for `cts.refine` goes between `cts`
-/// and `cts_report`.
-const CTS_STEPS: [(&str, &str); 3] = [
+/// record (`CTR0102`), and `cts.report` needs it. `cts.refine` follows `cts.build` (it lowers
+/// the latency and the skew on propagated clocks with the timer, legalising only the cells it
+/// moves), before the timing and design-rule repairs, which then see the final tree.
+const CTS_STEPS: [(&str, &str); 4] = [
     ("cts_check", "cts.check"),
     ("cts", "cts.build"),
+    ("cts_refine", "cts.refine"),
     ("cts_report", "cts.report"),
 ];
 
@@ -625,7 +627,8 @@ pub(crate) struct CtsRow {
     pub wire_dbu: i64,
 }
 
-/// The knobs of one clock tree step of the kit: `cts.cells`, `cts.max_slew_ps` (not on `cts_report`: `cts.report` reads no `cts.*` knob), the delay
+/// The knobs of one clock tree step of the kit (`cts_refine` too: `cts.refine` forces propagated
+/// clocks and the Steiner wires itself): `cts.cells`, `cts.max_slew_ps` (not on `cts_report`: `cts.report` reads no `cts.*` knob), the delay
 /// calculation and the wire estimate of the kit on all of them; the timer of `cts.report` also
 /// gets propagated clocks and the Steiner wire model, set here and on no other step, so no
 /// earlier checkpoint depends on them.
@@ -2836,7 +2839,8 @@ mod tests {
         let at = |n: &str| with.iter().position(|s| *s == n).unwrap();
         assert_eq!(at("cts_check"), at("legalize_new") + 1);
         assert_eq!(at("cts"), at("cts_check") + 1);
-        assert_eq!(at("timing_cts"), at("cts") + 1);
+        assert_eq!(at("cts_refine"), at("cts") + 1);
+        assert_eq!(at("timing_cts"), at("cts_refine") + 1);
         assert_eq!(at("repair_last"), at("timing_cts") + 1);
         assert_eq!(at("cts_report"), at("repair_fourth") + 1);
         assert_eq!(at("place_check"), at("cts_report") + 1);
@@ -2850,7 +2854,7 @@ mod tests {
         );
         let without = steps(false, false);
         assert!(!without.iter().any(|s| s.starts_with("cts")), "{without:?}");
-        assert_eq!(without.len() + 4, steps(true, false).len());
+        assert_eq!(without.len() + 5, steps(true, false).len());
     }
 
     #[test]
@@ -2951,6 +2955,7 @@ mod tests {
         for (p, c) in [
             ("cts_check", "cts.check"),
             ("cts", "cts.build"),
+            ("cts_refine", "cts.refine"),
             ("cts_report", "cts.report"),
         ] {
             assert_eq!(by(p)["command"].as_str(), Some(c));
@@ -2972,7 +2977,7 @@ mod tests {
         let r = &by("cts_report")["knobs"];
         assert_eq!(r["timing.clocks"].as_str(), Some("propagated"));
         assert_eq!(r["timing.wire"].as_str(), Some("steiner"));
-        for p in ["cts_check", "cts"] {
+        for p in ["cts_check", "cts", "cts_refine"] {
             let k = by(p)["knobs"].as_table().unwrap();
             assert!(
                 !k.contains_key("timing.clocks") && !k.contains_key("timing.wire"),
@@ -3514,7 +3519,10 @@ mod tests {
             pos(&all, "timing_legal"),
             pos(&all, "repair_legal").map(|p| p + 1)
         );
-        assert_eq!(pos(&all, "timing_cts"), pos(&all, "cts").map(|p| p + 1));
+        assert_eq!(
+            pos(&all, "timing_cts"),
+            pos(&all, "cts_refine").map(|p| p + 1)
+        );
         // The option names a subset, in flow order.
         let chosen = vec!["timing_cts".to_owned(), "timing_gp".to_owned()];
         assert_eq!(selected_timing(&chosen), ["timing_gp", "timing_cts"]);
@@ -3644,6 +3652,7 @@ mod tests {
                 "legalize_new",
                 "cts_check",
                 "cts",
+                "cts_refine",
                 "timing_cts",
                 "repair_last",
                 "repair_again",

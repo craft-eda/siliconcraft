@@ -407,9 +407,9 @@ fn our_stage(step: &str) -> Option<&'static str> {
         | "pdn_check" | "halos" | "legalize_halo" => "floorplan",
         "global_first" | "pins" | "global" | "pins_again" | "repair" | "legalize" | "detailed"
         | "repair_legal" | "legalize_new" | "timing_gp" | "timing_legal" => "place",
-        "cts_check" | "cts" | "timing_cts" | "repair_last" | "legalize_last" | "repair_again"
-        | "legalize_again" | "repair_third" | "legalize_third" | "repair_fourth"
-        | "legalize_fourth" | "cts_report" => "cts",
+        "cts_check" | "cts" | "cts_refine" | "timing_cts" | "repair_last" | "legalize_last"
+        | "repair_again" | "legalize_again" | "repair_third" | "legalize_third"
+        | "repair_fourth" | "legalize_fourth" | "cts_report" => "cts",
         "place_check" | "drc" | "def" => "checks",
         "groute" | "guides" => "groute",
         "droute" | "routed_def" => "droute",
