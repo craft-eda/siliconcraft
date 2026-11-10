@@ -374,6 +374,74 @@ pub(crate) fn run_sc(
 
 /// The reading part of a reference script.
 fn or_read(files: &OrFiles, def: &Path, sdc: &Path) -> String {
+    or_read_io(files, def, sdc, false)
+}
+
+/// The Tcl that makes the I/O delays of an SDC refer to virtual clocks, one per real clock
+/// (`sc_io_<clock>`, the period of the real clock), by wrapping `set_input_delay` and
+/// `set_output_delay` while the file is read. The latency of the virtual clocks is set by
+/// [`IO_LATENCY_TCL`] once the real clocks are propagated.
+pub(crate) fn io_read_sdc(sdc: &Path) -> String {
+    format!(
+        r#"set sc_io [dict create]
+proc sc_io_args {{cmd list}} {{
+  global sc_io
+  set out {{}}
+  set n [llength $list]
+  for {{set i 0}} {{$i < $n}} {{incr i}} {{
+    set a [lindex $list $i]
+    if {{$a eq "-clock" && $i + 1 < $n}} {{
+      incr i
+      set clk [lindex [get_clocks [lindex $list $i]] 0]
+      set nm [get_name $clk]
+      if {{![dict exists $sc_io $nm]}} {{
+        create_clock -name sc_io_$nm -period [get_property $clk period]
+        dict set sc_io $nm 1
+      }}
+      lappend out -clock sc_io_$nm
+    }} else {{
+      lappend out $a
+    }}
+  }}
+  $cmd {{*}}$out
+}}
+foreach cmd {{set_input_delay set_output_delay}} {{
+  rename $cmd sc_orig_$cmd
+  proc $cmd {{args}} "sc_io_args sc_orig_$cmd \$args"
+}}
+read_sdc {sdc}
+foreach cmd {{set_input_delay set_output_delay}} {{
+  rename $cmd {{}}
+  rename sc_orig_$cmd $cmd
+}}
+"#,
+        sdc = sdc.display()
+    )
+}
+
+/// The Tcl that gives the virtual I/O clocks of [`io_read_sdc`] the median latency of the
+/// register clock pins of their real clock (the late rising arrival, the lower middle of an even
+/// count: the rule of `timing.set_io_latency`), after the clock tree, with the real clocks
+/// propagated and the parasitics read. The virtual clock stays ideal, so the latency is its
+/// network latency. A clock with no register pin keeps latency 0. Prints one `SC_IOLAT` line per
+/// clock: name, pins, median.
+pub(crate) const IO_LATENCY_TCL: &str = r#"foreach nm [dict keys $sc_io] {
+  set arr {}
+  foreach pin [all_registers -clock [get_clocks $nm] -edge_triggered -clock_pins] {
+    set a [get_property $pin arrival_max_rise]
+    if {$a ne ""} { lappend arr $a }
+  }
+  if {[llength $arr] == 0} { puts "SC_IOLAT $nm 0 0"; continue }
+  set arr [lsort -real $arr]
+  set med [lindex $arr [expr {([llength $arr] - 1) / 2}]]
+  puts "SC_IOLAT $nm [llength $arr] $med"
+  set_clock_latency $med [get_clocks sc_io_$nm]
+}
+"#;
+
+/// The reading part of a reference script; with `io` the I/O delays refer to virtual clocks
+/// ([`io_read_sdc`]).
+fn or_read_io(files: &OrFiles, def: &Path, sdc: &Path, io: bool) -> String {
     let mut t = String::new();
     for l in &files.lefs {
         let _ = writeln!(t, "read_lef {}", l.display());
@@ -382,7 +450,11 @@ fn or_read(files: &OrFiles, def: &Path, sdc: &Path) -> String {
         let _ = writeln!(t, "read_liberty {}", l.display());
     }
     let _ = writeln!(t, "read_def {}", def.display());
-    let _ = writeln!(t, "read_sdc {}", sdc.display());
+    if io {
+        t.push_str(&io_read_sdc(sdc));
+    } else {
+        let _ = writeln!(t, "read_sdc {}", sdc.display());
+    }
     let _ = writeln!(t, "source {}", files.set_rc.display());
     t
 }
@@ -421,10 +493,24 @@ fn or_cts(files: &OrFiles, def: &Path, sdc: &Path, out: &Path, tree: &OrTree) ->
 /// The timing of a tree: arrivals at every edge-triggered register clock pin, pair skew,
 /// worst slacks and the placement check.
 pub(crate) fn or_eval(files: &OrFiles, def: &Path, sdc: &Path, lat: &Path) -> String {
-    let mut t = or_read(files, def, sdc);
+    or_eval_io(files, def, sdc, lat, false)
+}
+
+/// The timing script of a tree; with `io` the ports take the median latency of the register
+/// pins of the clock they are timed against ([`io_read_sdc`], [`IO_LATENCY_TCL`]), and the last
+/// line is `SC_TIMING`: setup WNS and TNS, hold WNS and TNS.
+pub(crate) fn or_eval_io(files: &OrFiles, def: &Path, sdc: &Path, lat: &Path, io: bool) -> String {
+    let mut t = or_read_io(files, def, sdc, io);
     t.push_str("set sta_recovery_removal_checks_enabled 0\n");
-    t.push_str("set_propagated_clock [all_clocks]\n");
+    if io {
+        t.push_str("foreach nm [dict keys $sc_io] { set_propagated_clock [get_clocks $nm] }\n");
+    } else {
+        t.push_str("set_propagated_clock [all_clocks]\n");
+    }
     t.push_str("estimate_parasitics -placement\n");
+    if io {
+        t.push_str(IO_LATENCY_TCL);
+    }
     let _ = writeln!(t, "set f [open {} w]", lat.display());
     t.push_str(
         "foreach pin [all_registers -edge_triggered -clock_pins] {\n  \
@@ -435,8 +521,15 @@ pub(crate) fn or_eval(files: &OrFiles, def: &Path, sdc: &Path, lat: &Path) -> St
          puts \"WNS setup [sta::time_sta_ui [sta::worst_slack_cmd max]] hold [sta::time_sta_ui [sta::worst_slack_cmd min]]\"\n\
          if {[catch {check_placement -verbose} msg]} { puts \"PLACEMENT illegal $msg\" } else { puts \"PLACEMENT legal\" }\n",
     );
+    if io {
+        t.push_str(TIMING_LINE);
+    }
     t
 }
+
+/// The Tcl line that prints the setup and hold figures of the timer: `SC_TIMING` and the setup
+/// WNS, the setup TNS, the hold WNS and the hold TNS, in the unit of the library.
+pub(crate) const TIMING_LINE: &str = "puts \"SC_TIMING [sta::time_sta_ui [sta::worst_slack_cmd max]] [sta::time_sta_ui [sta::total_negative_slack_cmd max]] [sta::time_sta_ui [sta::worst_slack_cmd min]] [sta::time_sta_ui [sta::total_negative_slack_cmd min]]\"\n";
 
 /// The reference tool's files.
 pub(crate) struct OrFiles {
