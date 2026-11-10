@@ -1546,7 +1546,7 @@ need = "Interactive layout and timing views"
 reference = "gui (Qt)"
 status = "in-progress"
 issues = [63, 168, 816, 1180, 1181, 1207]
-note = "Native shell with docking panels, toolbar and preferences around a layout canvas over a design served by `sc serve` (a checkpoint here, a server through an ssh forward, or a socket): tile canvas with instance names, a layer panel with one row per technology layer (switch, kind switches, dense-dot fill, colours and patterns from a generated or a classic scheme by routing direction, cuts as an outline with a cross), picking of pins, wires and vias that selects the net, hierarchy, search, properties, net highlight, console with undo and redo, history and diagnostics; technology layers are off by default and fetched only while on; the timing panels are unavailable until the server has a timing endpoint"
+note = "Native shell with docking panels, toolbar and preferences around a layout canvas over a design served by `sc serve` (a checkpoint here, a server through an ssh forward, or a socket): tile canvas with instance names, a layer panel with one row per technology layer (switch, number keys for the routing layers, kind switches, dense-dot fill, colours and patterns from a generated or a classic scheme by routing direction, cuts as an outline with a cross), picking of pins, wires and vias that selects the net, hierarchy, search, properties, net highlight, console with undo and redo, history and diagnostics; technology layers are off by default and fetched only while on; the timing panels are unavailable until the server has a timing endpoint"
 
 [[capability]]
 area = "GUI and visualisation"
