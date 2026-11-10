@@ -1,3 +1,17 @@
+#![allow(
+    clippy::many_single_char_names,
+    clippy::too_many_lines,
+    clippy::similar_names,
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    clippy::bool_assert_comparison,
+    clippy::default_trait_access,
+    clippy::field_reassign_with_default,
+    clippy::manual_assert,
+    clippy::assert_is_empty,
+    reason = "test fixtures"
+)]
+
 use super::path::{self, Layout, RowKind};
 use super::wire::{Capture, Figures, Launch, PathsReply, Point};
 use std::sync::Arc;

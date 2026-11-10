@@ -15,6 +15,8 @@
 //! - Rows come in pages of 100: a request for more asks for the worst `n * 100` again, because
 //!   the route has no cursor.
 
+use std::fmt::Write as _;
+
 pub mod path;
 pub mod view;
 pub mod wire;
@@ -162,7 +164,7 @@ pub fn list_note(rows: usize, more: bool, scanned: Option<usize>, truncated: boo
         if more { " so far" } else { "" }
     );
     if let Some(n) = scanned {
-        s.push_str(&format!(", scanned {} paths", path::group(n as u64)));
+        let _ = write!(s, ", scanned {} paths", path::group(n as u64));
         if truncated {
             s.push_str(" (limit reached, a match may be missing)");
         }
@@ -171,6 +173,10 @@ pub fn list_note(rows: usize, more: bool, scanned: Option<usize>, truncated: boo
 }
 
 /// The model of the timing panels.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent view switches and the state of the build"
+)]
 pub struct Timing {
     cid: String,
     /// The last state the server gave.

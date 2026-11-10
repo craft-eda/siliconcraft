@@ -138,6 +138,10 @@ pub enum Req {
 }
 
 /// The answer to a [`Req`].
+#[allow(
+    clippy::large_enum_variant,
+    reason = "one answer per request, taken at once"
+)]
 #[derive(Clone, Debug)]
 pub enum Resp {
     /// Properties.

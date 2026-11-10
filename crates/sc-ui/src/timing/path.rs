@@ -2,6 +2,15 @@
 //! timeline on one time axis, the text that is copied, and where it lies on the layout. All of
 //! it is pure: the drawing is in `view`.
 
+#![allow(
+    clippy::many_single_char_names,
+    clippy::too_many_lines,
+    clippy::similar_names,
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    reason = "layout and geometry code with short coordinates; one function per panel"
+)]
+
 use std::fmt::Write as _;
 
 use super::wire::{PathFull, Point};
@@ -228,10 +237,10 @@ fn point_row(p: &Point, index: usize, stage: Option<usize>) -> Row {
     }
 }
 
-fn clock_label(name: &Option<String>, edge: &str) -> String {
+fn clock_label(name: Option<&str>, edge: &str) -> String {
     format!(
         "clock {} ({} edge)",
-        name.as_deref().unwrap_or("(none)"),
+        name.unwrap_or("(none)"),
         edge_word(edge)
     )
 }
@@ -270,7 +279,7 @@ pub fn rows(p: &PathFull, layout: Layout) -> Vec<Row> {
     let mut t = l.edge_time;
     if !layout.folded[Sec::Launch.index()] {
         out.push(Row::clock(
-            clock_label(&l.clock, &l.edge),
+            clock_label(l.clock.as_deref(), &l.edge),
             Some(l.edge_time),
             t,
         ));
@@ -345,7 +354,7 @@ pub fn rows(p: &PathFull, layout: Layout) -> Vec<Row> {
         if let Some(c) = &p.capture {
             let mut t = c.edge_time;
             out.push(Row::clock(
-                clock_label(&c.clock, &c.edge),
+                clock_label(c.clock.as_deref(), &c.edge),
                 Some(c.edge_time),
                 t,
             ));
@@ -651,7 +660,7 @@ pub fn axis_x(t: f64, tmax: f64, left: f32, right: f32) -> f32 {
 /// kept in 0 to 1; none when there is no increment or the axis is empty.
 #[must_use]
 pub fn profile_span(path: f64, incr: f64, tmax: f64) -> Option<(f32, f32)> {
-    if !(tmax > 0.0) || !path.is_finite() || !incr.is_finite() {
+    if tmax.is_nan() || tmax <= 0.0 || !path.is_finite() || !incr.is_finite() {
         return None;
     }
     let (a, b) = ((path - incr).min(path), (path - incr).max(path));

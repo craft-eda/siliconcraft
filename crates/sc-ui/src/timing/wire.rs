@@ -60,6 +60,7 @@ impl StateWire {
     /// The state of the shared model; `since` is the seconds since the reply arrived, added to
     /// the elapsed time of a run and to the age of a result.
     #[must_use]
+    #[allow(clippy::cast_possible_truncation, reason = "a fraction for display")]
     pub fn analysis(&self, since: f64) -> AnalysisState {
         let since = if since.is_finite() && since > 0.0 {
             since
@@ -479,6 +480,10 @@ impl Ask {
 }
 
 /// What came back.
+#[allow(
+    clippy::large_enum_variant,
+    reason = "a summary or a state; one value per request"
+)]
 #[derive(Clone, Debug, PartialEq)]
 pub enum Reply {
     /// The state route, or the state after a cancel or a rerun.
@@ -511,6 +516,7 @@ pub struct Answer {
 }
 
 /// A body that is either the result (200) or the state of a timer that has none (202, 409).
+#[allow(clippy::large_enum_variant, reason = "one value per request")]
 enum Timed<T> {
     Ready(T),
     Pending(StateWire),

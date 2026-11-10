@@ -8,6 +8,12 @@
     clippy::cast_sign_loss,
     reason = "screen points and counts of rows are far below the precision limits"
 )]
+#![allow(
+    clippy::many_single_char_names,
+    clippy::too_many_lines,
+    clippy::similar_names,
+    reason = "layout and geometry code with short coordinates; one function per panel"
+)]
 
 use egui::{Align2, Color32, Pos2, Rect, RichText, Sense, Shape, Stroke, Ui, Vec2};
 use sc_craft_adapter::docking::Panel;
@@ -79,7 +85,7 @@ fn gate(ui: &mut Ui, c: &mut Connected, state: &AnalysisState) -> bool {
 
 /// The panel header with the state chip; `check` adds the setup and hold control. Sends the
 /// cancel and the rerun the user asked for.
-fn header(ui: &mut Ui, c: &mut Connected, title: &str, info: Vec<String>, check: bool) {
+fn header(ui: &mut Ui, c: &mut Connected, title: &str, info: &[String], check: bool) {
     let state = c.timing.analysis(c.clock);
     let mut at = usize::from(c.timing.check == Check::Hold);
     let mut changed = false;
@@ -91,7 +97,7 @@ fn header(ui: &mut Ui, c: &mut Connected, title: &str, info: Vec<String>, check:
     } else {
         "Rerun"
     };
-    let out = kit::chip::panel_header(ui, title, Some(&state), &info, |ui| {
+    let out = kit::chip::panel_header(ui, title, Some(&state), info, |ui| {
         if show_rerun && ui.small_button(label).clicked() {
             rerun = true;
         }
@@ -305,7 +311,7 @@ pub fn paths_panel(ui: &mut Ui, c: &mut Connected) {
     touch(ui, c);
     let state = c.timing.analysis(c.clock);
     let info = summary_info(&c.timing);
-    header(ui, c, "Timing Paths", info, true);
+    header(ui, c, "Timing Paths", &info, true);
     if !gate(ui, c, &state) {
         return;
     }
@@ -827,7 +833,7 @@ fn path_table(ui: &mut Ui, c: &mut Connected, p: &super::PathFull, tl: Option<&p
 pub fn inspector_panel(ui: &mut Ui, c: &mut Connected) {
     touch(ui, c);
     let state = c.timing.analysis(c.clock);
-    header(ui, c, "Path Inspector", Vec::new(), false);
+    header(ui, c, "Path Inspector", &[], false);
     if !gate(ui, c, &state) {
         return;
     }
@@ -884,7 +890,7 @@ pub fn histogram_panel(ui: &mut Ui, c: &mut Connected) {
             path::ns(h.width).trim_end_matches('0')
         ));
     }
-    header(ui, c, "Slack Histogram", info, true);
+    header(ui, c, "Slack Histogram", &info, true);
     if !gate(ui, c, &state) {
         return;
     }
