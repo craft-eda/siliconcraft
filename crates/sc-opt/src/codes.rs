@@ -140,6 +140,8 @@ pub const HOLD_BAD_ROUNDS: Code = Code::error("OPT0067");
 pub const HOLD_ROUND_HOLD: Code = Code::note("OPT0068");
 /// `max_rounds` is given in the setup mode.
 pub const MAX_ROUNDS_MODE: Code = Code::error("OPT0069");
+/// `opt.repair_timing.ripple_ps` is negative.
+pub const NEGATIVE_RIPPLE: Code = Code::error("OPT0070");
 
 /// A buffer was left out: the timer has no buffer arc for it.
 pub const SKIP_BUFFER_TIMING: Code = Code::note("OPT0029");
@@ -462,6 +464,11 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "The parameter `max_rounds` of `opt.repair_timing` is given with `mode = \"setup\"`, which reads `opt.repair_timing.rounds` only. Leave it out, or set `mode = \"hold\"`. Severity: error.",
     },
     CodeInfo {
+        code: NEGATIVE_RIPPLE,
+        summary: "ripple tolerance is negative",
+        explanation: "The knob `opt.repair_timing.ripple_ps`, how far an endpoint may end below its floor in the do-no-harm guards, is below 0. Give 0 for the strict guard or a positive value. Severity: error.",
+    },
+    CodeInfo {
         code: HOLD_NO_MOVE,
         summary: "hold repair found no move",
         explanation: "In a round of `opt.repair_timing` with `mode = \"hold\"` no hold-violating endpoint has a buffer that meets the slew and capacitance limits and leaves its setup slack at or above its floor (the lower of its slack at the start of the command and zero), a register that can be sized, or a data pin that can take a buffer. The message gives the endpoints read and why the others were left out (an endpoint is also left out once a buffer of the command on its pin made an endpoint worse). The command goes on to the removal of surplus hold buffers. Severity: note.",
@@ -533,6 +540,6 @@ mod tests {
             assert!(c.explanation.ends_with(&want), "{name}");
             assert_eq!(c.explanation.matches("Severity:").count(), 1, "{name}");
         }
-        assert_eq!(CODES.len(), 67);
+        assert_eq!(CODES.len(), 68);
     }
 }

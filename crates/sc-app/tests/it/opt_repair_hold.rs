@@ -497,3 +497,58 @@ fn a_deficit_beyond_one_cell_takes_rounds_and_sizes_the_buffer_of_the_command() 
     // Two flops: a sized buffer is no second buffer.
     assert!(out["hold"]["buffers_inserted"].as_u64().unwrap() <= 2 * rounds.len() as u64);
 }
+
+/// `w` drives `f0` (hold violation, setup room) and a chain of buffers to `f1` (setup
+/// violation at the start): the buffer in front of `f0` changes the load on `w` and with it the
+/// setup slack of `f1` by a fraction of a picosecond.
+fn ripple_design() -> (String, String) {
+    let v = format!(
+        "module top (input clk, input a, output z);\n  wire w, c1, c2, c3, q0, q1;\n  assign z = 1'b0;\n  \
+         sky130_fd_sc_hd__buf_16 u (.A(a), .X(w));\n  {DFF} f0 (.CLK(clk), .D(w), .Q(q0));\n  \
+         {BUF} g1 (.A(w), .X(c1));\n  {BUF} g2 (.A(c1), .X(c2));\n  {BUF} g3 (.A(c2), .X(c3));\n  \
+         {DFF} f1 (.CLK(clk), .D(c3), .Q(q1));\nendmodule\n"
+    );
+    (v, sdc(0.93, 0.5, -0.25, ""))
+}
+
+/// The ripple knob at 0 is the strict guard: a round whose buffer moves the setup slack of a
+/// sibling endpoint that already violates by a fraction of a picosecond is undone (`OPT0061`);
+/// at the default 0.5 ps the round is kept.
+#[test]
+fn the_ripple_knob_decides_whether_a_tiny_shift_of_a_sibling_undoes_the_round() {
+    let (v, s) = ripple_design();
+    let run_with = |ripple: Option<f64>| {
+        let dir = tempfile::tempdir().unwrap();
+        let (reg, mut c) = start(dir.path(), &v, &s);
+        if let Some(r) = ripple {
+            knob(&mut c, "opt.repair_timing.ripple_ps", KnobValue::Float(r));
+        }
+        let out = hold(&reg, &mut c, 1, json!({"mode": "hold"}));
+        (out, codes())
+    };
+    let (kept, _) = run_with(None);
+    assert!(f(&kept["start"]["setup_wns_ps"]) < 0.0, "{kept}");
+    assert!(
+        kept["hold"]["buffers_inserted"].as_u64().unwrap() >= 1,
+        "{kept}"
+    );
+    let (strict, cs) = run_with(Some(0.0));
+    assert_eq!(strict["hold"]["buffers_inserted"], 0, "{strict}");
+    assert!(cs.contains(&"OPT0061".to_owned()), "{cs:?}");
+}
+
+/// A negative ripple is `OPT0070`.
+#[test]
+fn a_negative_ripple_is_an_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut c) = start(dir.path(), &design(2), &sdc(10.0, 0.1, -0.3, ""));
+    knob(
+        &mut c,
+        "opt.repair_timing.ripple_ps",
+        KnobValue::Float(-0.1),
+    );
+    for mode in ["hold", "setup"] {
+        let e = call(&reg, &mut c, "opt.repair_timing", json!({"mode": mode})).unwrap_err();
+        assert_eq!(e.code().as_str(), "OPT0070", "{mode}");
+    }
+}

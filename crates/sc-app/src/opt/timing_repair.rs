@@ -210,14 +210,15 @@ struct HoldHarm {
     worst_ps: Option<f64>,
 }
 
-/// The endpoints of `now` (index, hold slack) that are harmed against `base`.
-fn hold_harm(base: &[(usize, f64)], now: &[(usize, f64)]) -> HoldHarm {
+/// The endpoints of `now` (index, slack) that are harmed against `base`: below their floor by
+/// more than `ripple` ps (`opt.repair_timing.ripple_ps`, 0 is strict).
+fn hold_harm(base: &[(usize, f64)], now: &[(usize, f64)], ripple: f64) -> HoldHarm {
     let mut h = HoldHarm::default();
     for &(i, s) in now {
         let floor = base
             .binary_search_by_key(&i, |&(j, _)| j)
             .map_or(0.0, |k| base[k].1.min(0.0));
-        if s < floor {
+        if s + ripple < floor {
             h.endpoints += 1;
             h.worst_ps = Some(h.worst_ps.map_or(s, |w| w.min(s)));
         }
@@ -427,7 +428,7 @@ params = {}
         .with_diagnostics(&[
             "OPT0003", "OPT0004", "OPT0044", "OPT0046", "OPT0047", "OPT0058", "OPT0049", "OPT0050",
             "OPT0051", "OPT0052", "OPT0053", "OPT0054", "OPT0059", "OPT0060", "OPT0061", "OPT0062",
-            "OPT0063", "OPT0064", "OPT0065", "OPT0066", "OPT0067", "OPT0068", "OPT0069", "PLC0601", "PLC0602", "PLC0603", "PLC0604", "KRN0002",
+            "OPT0063", "OPT0064", "OPT0065", "OPT0066", "OPT0067", "OPT0068", "OPT0069", "OPT0070", "PLC0601", "PLC0602", "PLC0603", "PLC0604", "KRN0002",
             "KRN0003",
         ])
         .with_phases(&["repair"])
@@ -499,6 +500,17 @@ fn read_figures(tr: TimingReady<'_>, margin: f64) -> Result<(Fp, Vec<(usize, f64
         },
         below,
     ))
+}
+
+/// `opt.repair_timing.ripple_ps`, refused when negative.
+fn check_ripple(v: f64) -> Result<f64, Diagnostic> {
+    if v < 0.0 || v.is_nan() {
+        return Err(Diagnostic::new(
+            sc_opt::codes::NEGATIVE_RIPPLE,
+            format!("`opt.repair_timing.ripple_ps` is {v}: give 0 or more"),
+        ));
+    }
+    Ok(v)
 }
 
 /// The knobs and tables a round reads, fixed over the rounds.
@@ -1106,6 +1118,7 @@ struct PlaceRun<'a, 'c> {
     round: u32,
     start: Fp,
     hold0: &'a [(usize, f64)],
+    ripple: f64,
     cur: usize,
     tried: u64,
     /// The last prefix that did no harm.
@@ -1162,7 +1175,7 @@ impl PlaceRun<'_, '_> {
         let (tm, _) = timers.get(&ctx.db, &committed, self.cfg, &ctx.env.job)?;
         let tr = tm.timing_ready()?;
         let (figures, _) = read_figures(tr, self.margin)?;
-        let hold = hold_harm(self.hold0, &tr.violating_endpoints(El::Early));
+        let hold = hold_harm(self.hold0, &tr.violating_endpoints(El::Early), self.ripple);
         let setup_bad = setup_worse(&figures, &self.start);
         let bad = placement_worse(&figures, &self.start, &hold);
         let j = Judged {
@@ -1195,6 +1208,7 @@ fn body(
     let ok = OptKnobs::from_values(&ctx.env.knobs)?;
     let bk = OptBufferKnobs::from_values(&ctx.env.knobs)?;
     let rk = OptRepairTimingKnobs::from_values(&ctx.env.knobs)?;
+    let ripple = check_ripple(rk.ripple_ps)?;
     let tk = TimingKnobs::from_values(&ctx.env.knobs)?;
     let wk = WireKnobs::from_values(&ctx.env.knobs)?;
     let hk = HfnKnobs::from_values(&ctx.env.knobs)?;
@@ -1396,7 +1410,7 @@ fn body(
         let (tm, _) = timers.get(&ctx.db, &committed1, &cfg, &ctx.env.job)?;
         let tr1 = tm.timing_ready()?;
         let (f1, _) = read_figures(tr1, inp.margin)?;
-        let harm = hold_harm(&hold0, &tr1.violating_endpoints(El::Early));
+        let harm = hold_harm(&hold0, &tr1.violating_endpoints(El::Early), ripple);
         drop(sync);
         timers.record(ctx, "opt.repair_timing.sync", round);
         ro.after = f1.out();
@@ -1508,6 +1522,7 @@ fn body(
             round,
             start,
             hold0: &hold0,
+            ripple,
             cur: k,
             tried: 0,
             good: None,
@@ -1782,21 +1797,21 @@ mod tests {
         assert_eq!(base, vec![(0, -5.0), (3, -1.0)]);
         // Nothing changed, or better: no harm, whatever the violation at the start.
         assert_eq!(
-            hold_harm(&base, &[(0, -5.0), (3, -1.0)]),
+            hold_harm(&base, &[(0, -5.0), (3, -1.0)], 0.0),
             HoldHarm::default()
         );
-        assert_eq!(hold_harm(&base, &[(0, -2.0)]), HoldHarm::default());
-        assert_eq!(hold_harm(&base, &[]), HoldHarm::default());
+        assert_eq!(hold_harm(&base, &[(0, -2.0)], 0.0), HoldHarm::default());
+        assert_eq!(hold_harm(&base, &[], 0.0), HoldHarm::default());
         // A new violation (1, 2, 4), a worse violation (0): harm, worst first.
-        let h = hold_harm(&base, &[(0, -5.5), (1, -0.5), (2, -1.0), (4, -0.2)]);
+        let h = hold_harm(&base, &[(0, -5.5), (1, -0.5), (2, -1.0), (4, -0.2)], 0.0);
         assert_eq!(h.endpoints, 4);
         assert_eq!(h.worst_ps, Some(-5.5));
         // The smallest step is harm: no tolerance.
         let step = -5.0 - f64::EPSILON * 8.0;
-        assert_eq!(hold_harm(&base, &[(0, step)]).endpoints, 1);
+        assert_eq!(hold_harm(&base, &[(0, step)], 0.0).endpoints, 1);
         // A violation that is not worse than at the start is no harm, in any order of the list.
         assert_eq!(
-            hold_harm(&base, &[(3, -1.0), (0, -5.0)]),
+            hold_harm(&base, &[(3, -1.0), (0, -5.0)], 0.0),
             HoldHarm::default()
         );
     }

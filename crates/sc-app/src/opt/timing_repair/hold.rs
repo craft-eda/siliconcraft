@@ -782,32 +782,14 @@ fn edit_hold(
     })
 }
 
-/// The slack in ps that an endpoint may go below its floor: the ripple of the load of a new
-/// buffer on the other sinks of the driver of its sink pin reaches endpoints far downstream by
-/// hundredths of a picosecond, and the guard is about the slack the moves spend, not about that.
-/// Measured on a placed design with clock tree (ibex.minimal, sky130): the endpoints a round
-/// lowered below their floor by a round of buffers at the sink pins lost 0.00002 to 0.1 ps.
-const RIPPLE_PS: f64 = 0.5;
-
-/// [`hold_harm`] with the ripple allowed for, for the hold and the setup endpoints: an endpoint
-/// is harmed when it is below its floor by more than [`RIPPLE_PS`].
-fn harm_of(base: &[(usize, f64)], now: &[(usize, f64)]) -> HoldHarm {
-    let lowered: Vec<(usize, f64)> = now.iter().map(|&(i, s)| (i, s + RIPPLE_PS)).collect();
-    let mut h = hold_harm(base, &lowered);
-    if let Some(w) = h.worst_ps.as_mut() {
-        *w -= RIPPLE_PS;
-    }
-    h
-}
-
-/// The keys of the endpoints of `now` below their floor in `base` by more than [`RIPPLE_PS`].
-fn harmed(base: &[(usize, f64)], now: &[(usize, f64)]) -> Vec<usize> {
+/// The keys of the endpoints of `now` below their floor in `base` by more than `ripple` ps.
+fn harmed(base: &[(usize, f64)], now: &[(usize, f64)], ripple: f64) -> Vec<usize> {
     now.iter()
         .filter(|&&(i, s)| {
             let floor = base
                 .binary_search_by_key(&i, |&(j, _)| j)
                 .map_or(0.0, |k| base[k].1.min(0.0));
-            s + RIPPLE_PS < floor
+            s + ripple < floor
         })
         .map(|&(i, _)| i)
         .collect()
@@ -843,6 +825,7 @@ struct HoldRun<'a, 'c> {
     round: u32,
     hold0: &'a [(usize, f64)],
     setup0: &'a [(usize, f64)],
+    ripple: f64,
     cur: usize,
     /// The buffers and nets of the rounds first made, by what they are now.
     ri: BTreeMap<InstId, InstId>,
@@ -920,8 +903,8 @@ impl HoldRun<'_, '_> {
         let (tm, _) = timers.get(&ctx.db, &committed, self.cfg, &ctx.env.job)?;
         let tr = tm.timing_ready()?;
         let (figures, _) = read_figures(tr, 0.0)?;
-        let hold = harm_of(self.hold0, &violators(tr, El::Early));
-        let setup = harm_of(self.setup0, &violators(tr, El::Late));
+        let hold = hold_harm(self.hold0, &violators(tr, El::Early), self.ripple);
+        let setup = hold_harm(self.setup0, &violators(tr, El::Late), self.ripple);
         let bad = hold.endpoints > 0 || setup.endpoints > 0;
         let j = HJudged {
             prefix: n,
@@ -1058,6 +1041,7 @@ fn remove_surplus(
     commits: &mut u32,
     hold0: &[(usize, f64)],
     setup0: &[(usize, f64)],
+    ripple: f64,
 ) -> Result<(Vec<String>, f64), Diagnostic> {
     let snap = ctx.db.snapshot();
     let committed = DesignPlacement::of(ctx.db.id(), &snap);
@@ -1117,10 +1101,10 @@ fn remove_surplus(
     *commits += 1;
     drop(edit_phase);
     let (now, _) = read_now(ctx, timers, cfg)?;
-    let harmed = harm_of(hold0, &now.hold).endpoints
-        + harm_of(setup0, &now.setup).endpoints
-        + harm_of(&before_hold, &now.hold).endpoints
-        + harm_of(&before_setup, &now.setup).endpoints;
+    let harmed = hold_harm(hold0, &now.hold, ripple).endpoints
+        + hold_harm(setup0, &now.setup, ripple).endpoints
+        + hold_harm(&before_hold, &now.hold, ripple).endpoints
+        + hold_harm(&before_setup, &now.setup, ripple).endpoints;
     if harmed > 0 {
         undo_hold(ctx, hs)?;
         *commits -= 1;
@@ -1141,6 +1125,7 @@ pub(super) fn body(
     let ok = OptKnobs::from_values(&ctx.env.knobs)?;
     let bk = OptBufferKnobs::from_values(&ctx.env.knobs)?;
     let rk = OptRepairTimingKnobs::from_values(&ctx.env.knobs)?;
+    let ripple = check_ripple(rk.ripple_ps)?;
     let tk = TimingKnobs::from_values(&ctx.env.knobs)?;
     let wk = WireKnobs::from_values(&ctx.env.knobs)?;
     let hk = HfnKnobs::from_values(&ctx.env.knobs)?;
@@ -1381,8 +1366,8 @@ pub(super) fn body(
             let tr1 = tm.timing_ready()?;
             let (f1, _) = read_figures(tr1, 0.0)?;
             let (hold_now, setup_now) = (violators(tr1, El::Early), violators(tr1, El::Late));
-            let hold_harm_now = harm_of(&hold0, &hold_now);
-            let setup_harm = harm_of(&setup0, &setup_now);
+            let hold_harm_now = hold_harm(&hold0, &hold_now, ripple);
+            let setup_harm = hold_harm(&setup0, &setup_now, ripple);
             drop(sync);
             timers.record(ctx, "opt.repair_timing.sync", round);
             if (hold_harm_now.endpoints == 0 && setup_harm.endpoints == 0)
@@ -1394,9 +1379,9 @@ pub(super) fn body(
             // slew at its pin) and the load of a new buffer moves the other sinks of the net:
             // the moves on the endpoints that got worse are left out and the round is made
             // again, never the endpoint again.
-            let bad: BTreeSet<usize> = harmed(&hold0, &hold_now)
+            let bad: BTreeSet<usize> = harmed(&hold0, &hold_now, ripple)
                 .into_iter()
-                .chain(harmed(&setup0, &setup_now))
+                .chain(harmed(&setup0, &setup_now, ripple))
                 .collect();
             let mut trial = moves.clone();
             trial.inserts.retain(|i| !bad.contains(&i.key));
@@ -1559,6 +1544,7 @@ pub(super) fn body(
             round,
             hold0: &hold0,
             setup0: &setup0,
+            ripple,
             cur: k,
             ri: BTreeMap::new(),
             rn: BTreeMap::new(),
@@ -1687,8 +1673,16 @@ pub(super) fn body(
         .map(|i| i.area)
         .sum::<f64>();
     // The removal of surplus buffers.
-    let (removed, gone) =
-        remove_surplus(ctx, &mut hs, &mut timers, &cfg, commits, &hold0, &setup0)?;
+    let (removed, gone) = remove_surplus(
+        ctx,
+        &mut hs,
+        &mut timers,
+        &cfg,
+        commits,
+        &hold0,
+        &setup0,
+        ripple,
+    )?;
     extra.buffers_removed = removed.len() as u64;
     extra.area_added_um2 -= gone;
     out.area_delta_um2 -= gone;

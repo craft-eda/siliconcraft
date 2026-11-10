@@ -78,6 +78,13 @@ sc_api::knobs! {
         /// A phase stops after this many kept rounds in a row that do not improve the figure
         /// of the phase (the worst slack, then the total negative slack).
         patience: i64 = 3, range(1, 100_000), proposed, experimental, semantic;
+        /// How far in ps an endpoint may end below its floor in the do-no-harm guards of both
+        /// modes: the floor of a setup or hold endpoint is the lower of its slack at the start of
+        /// the command and zero. A new buffer or a resize shifts the load on the other sinks of a
+        /// net, and the endpoints behind them, by 0.00002 to 5 ps (measured on `ibex.minimal`
+        /// and `ibex.full`); with 0 every such shift undoes the round. The default is a decision
+        /// of the owner, not a published value. A negative value is `OPT0070`.
+        ripple_ps: f64 = 0.5, range(-1.0e12, 1.0e12), proposed, experimental, semantic;
         /// With `legalize_changed`, a resized cell that the placement moves farther than this
         /// many um (rectilinear) gets its original cell back at its original place. 0 is off:
         /// no resize is taken back.
