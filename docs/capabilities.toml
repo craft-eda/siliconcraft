@@ -1577,6 +1577,15 @@ note = "`sc tiles build` writes one archive per checkpoint: exact vector tiles a
 
 [[capability]]
 area = "GUI and visualisation"
+name = "Timing paths over a served checkpoint"
+need = "Worst paths, endpoint slack summary and a path inspector for a viewer"
+reference = "gui (Qt)"
+status = "in-progress"
+issues = [1236]
+note = "`sc serve` builds one timer per content id in the background on the first timing request, with a state (not run, running with step and progress, ready, failed, unavailable), cancel and rerun: `timing/state`, `timing/summary` (worst slack, total negative slack and failing endpoints per clock, slack histogram), `timing/paths` (path rows with from, through, to and clock filters) and `timing/path/{n}` (launch and capture rows and the points with pin places). Wires are Steiner trees when every instance is placed, else none; no routed parasitics, no reconvergence pessimism removal, no incremental timer, exact names in the filters"
+
+[[capability]]
+area = "GUI and visualisation"
 name = "Technology layers in the tile pyramid (pins, obstructions, wires, vias)"
 need = "See the routing, the power grid and the vias of a routed design layer by layer"
 reference = "gui (Qt)"
