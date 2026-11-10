@@ -1721,3 +1721,145 @@ fn a_drop_gives_the_same_result_at_any_thread_count() {
     });
     assert!(out.iter().any(|r| r.starts_with("SYN0913")), "{out:?}");
 }
+
+// ---- J3 and J4 together: the rounds feed the prover ----
+
+/// Runs the proving pass, then `RemoveUnread`, and returns the subject.
+fn prove_and_remove(ir: BitIr) -> (BitSubject, HoldConstants) {
+    let (mut s, pass, r) = prove_run(ir, check_opts(10_000, true), &no_hook);
+    r.unwrap();
+    run_pass(
+        &mut env(),
+        &mut RemoveUnread::default(),
+        &mut s,
+        &BitRefinement,
+    )
+    .unwrap();
+    (s, pass)
+}
+
+#[test]
+fn a_child_held_by_the_parents_enable_is_replaced_and_its_cone_removed() {
+    let mut ir = BitIr::new();
+    let (c, q) = en_child(&mut ir, "c");
+    let (t, clk, rst, _) = top(&mut ir);
+    let o = ir.inst(t, c, "u", &[rst.not(), clk, Lit::FALSE]).unwrap().1[0];
+    ir.add_output(t, "o", 0, o).unwrap();
+    let (s, pass) = prove_and_remove(ir);
+    assert_eq!(out_driver(&s.ir, c, "o"), Lit::FALSE);
+    assert_eq!(out_driver(&s.ir, t, "o"), Lit::FALSE);
+    assert!(!s.ir.is_alive(q.node()));
+    assert!(messages(&pass, "SYN0912").is_empty());
+    assert!(
+        messages(&pass, "SYN0901")
+            .iter()
+            .any(|m| m.starts_with("module c: 1 register bits replaced")),
+        "{:?}",
+        pass.notes()
+    );
+}
+
+#[test]
+fn a_parent_held_by_a_child_constant_output_is_replaced_and_its_cone_removed() {
+    let mut ir = BitIr::new();
+    let c = ir.add_module("c");
+    let r = ir.add_input(c, "r", 0).unwrap();
+    let ck = ir.add_input(c, "clk", 0).unwrap();
+    let (seq, cq) = ir
+        .dff(c, dff(ck, Lit::FALSE, Some(r), None), "q", None)
+        .unwrap();
+    ir.set_seq_data(seq, cq).unwrap();
+    ir.add_output(c, "o", 0, cq).unwrap();
+    let (t, clk, rst, _) = top(&mut ir);
+    let o = ir.inst(t, c, "u", &[rst.not(), clk]).unwrap().1[0];
+    let p = async_flop(&mut ir, t, clk, rst, "p", Some(o), |_, q| q.not());
+    observe(&mut ir, t, &[p]);
+    let (s, _) = prove_and_remove(ir);
+    assert!(!s.ir.is_alive(p.node()));
+    assert!(!s.ir.is_alive(cq.node()));
+    assert_eq!(out_driver(&s.ir, t, "o"), Lit::FALSE);
+}
+
+#[test]
+fn a_loop_across_a_boundary_is_replaced_and_its_cone_removed() {
+    let mut ir = BitIr::new();
+    let c = ir.add_module("c");
+    let a = ir.add_input(c, "a", 0).unwrap();
+    ir.add_output(c, "o", 0, a).unwrap();
+    let (t, clk, rst, _) = top(&mut ir);
+    let p = async_flop(&mut ir, t, clk, rst, "p", None, |ir, q| {
+        ir.inst(t, c, "u", &[q]).unwrap().1[0]
+    });
+    observe(&mut ir, t, &[p]);
+    let (s, pass) = prove_and_remove(ir);
+    assert!(!s.ir.is_alive(p.node()));
+    assert!(messages(&pass, "SYN0912").is_empty());
+}
+
+#[test]
+fn a_dropped_port_bit_and_a_dropped_register_are_unknown_in_the_rounds_again() {
+    use sc_synth::hold::rounds::{Options, rounds};
+    let mut ir = BitIr::new();
+    let (c, q) = en_child(&mut ir, "c");
+    let (t, clk, rst, _) = top(&mut ir);
+    let o = ir.inst(t, c, "u", &[rst.not(), clk, Lit::FALSE]).unwrap().1[0];
+    ir.add_output(t, "o", 0, o).unwrap();
+    let mut pass = HoldConstants::new(want());
+    let mut s = subject(ir);
+    run_pass(&mut env(), &mut pass, &mut s, &BitRefinement).unwrap();
+    let facts = pass.facts.clone();
+    let all = rounds(&s.ir, &facts, Options::default()).unwrap();
+    let held = |r: &sc_synth::hold::rounds::Rounds| {
+        r.claims
+            .iter()
+            .any(|m| m.module == Some(c) && m.claims.contains(&(q.node(), false)))
+    };
+    assert!(held(&all));
+    // The enable pin (input 2) is unknown: no claim, no hypothesis on it or on the output.
+    let fp = [(c, false, 2)];
+    let no_en = rounds(
+        &s.ir,
+        &facts,
+        Options {
+            forced_ports: &fp,
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    assert!(!held(&no_en));
+    assert!(no_en.hyps.is_empty(), "{:?}", no_en.hyps);
+    // The register itself is unknown: no claim, but the enable pin stays a constant.
+    let fr = [(c, q.node())];
+    let no_q = rounds(
+        &s.ir,
+        &facts,
+        Options {
+            forced_regs: &fr,
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    assert!(!held(&no_q));
+    assert!(no_q.hyps.contains(&hyp(c, false, 2, false)));
+    assert!(!no_q.hyps.iter().any(|h| h.output));
+}
+
+#[test]
+fn the_cross_module_proof_does_not_depend_on_the_threads() {
+    let mut ir = BitIr::new();
+    let (c, _) = en_child(&mut ir, "c");
+    let (t, clk, rst, _) = top(&mut ir);
+    let o = ir.inst(t, c, "u", &[rst.not(), clk, Lit::FALSE]).unwrap().1[0];
+    ir.add_output(t, "o", 0, o).unwrap();
+    let out = sc_kernel::determinism_check(|| {
+        let (s, pass, r) = prove_run(ir.clone(), check_opts(10_000, true), &no_hook);
+        r.unwrap();
+        let mut rows: Vec<String> = pass.notes().iter().map(|d| d.message.clone()).collect();
+        for i in 0..s.ir.node_count() {
+            let n = NodeId::new(i);
+            rows.push(format!("{:?} {:?}", s.ir.node_kind(n), s.ir.fanins(n)));
+        }
+        rows
+    });
+    assert!(out.iter().any(|r| r.contains("replaced")), "{out:?}");
+}

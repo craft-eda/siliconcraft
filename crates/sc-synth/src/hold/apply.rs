@@ -151,12 +151,11 @@ pub(super) fn run_proof(
                 .filter_map(|c| c.module.map(|m| (m, &c.claims)))
                 .flat_map(|(m, cs)| cs.iter().map(move |&(n, v)| (m, n, v)))
                 .collect();
-            cs.extend(
-                extra_c
-                    .iter()
-                    .copied()
-                    .filter(|e| set.claims_of(e.0).binary_search(&(e.1, e.2)).is_ok()),
-            );
+            // A hook claim has no known dependencies: it stays only while no hypothesis was
+            // dropped, as it may rest on one.
+            cs.extend(extra_c.iter().copied().filter(|e| {
+                ports.is_empty() && set.claims_of(e.0).binary_search(&(e.1, e.2)).is_ok()
+            }));
             let mut hs: Vec<Hyp> = done
                 .hyps
                 .iter()
