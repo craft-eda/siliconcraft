@@ -63,7 +63,17 @@ The host job asks GitHub for an OIDC token. Workload Identity Federation (WIF) e
 
 The ladder applies to the causes `preempted` and `stockout`. The cause `other` (anything that is not a preemption or a stockout) is not retried: the run stays red and `bot retry` starts nothing.
 
-`bot wait-runner` waits up to 20 minutes for the runner to register, so a VM that never registers fails the plan job instead of leaving `bench` queued. All VMs, spot or standard, are deleted on termination and stop after 4 hours.
+`bot wait-runner` waits up to 20 minutes for the runner to register, so a VM that never registers fails the plan job instead of leaving `bench` queued.
+
+### VM life
+
+The VM is named `sc-bench-<run_id>-<attempt>-<run_attempt>`, which is also the JIT runner name, so a manual re-run of failed jobs asks for a new runner. Its startup script ends with `shutdown -h now`. A shutdown from inside the guest only stops the VM: the termination action `DELETE` applies only when Compute Engine stops it, on a preemption or at the end of the 4 hour maximum run duration. The `cleanup` job's `cloud vm delete` is what deletes the VM; preemption and the 4 hour limit are the backstops. A stopped VM keeps the cache disk attached, so `cloud vm create` first reads the users of the disk `sc-bench-cache`: it deletes an instance named `sc-bench-*` that still holds it, waits for the delete and prints its name, and fails naming any other instance that holds it.
+
+The nix profile of `runner` lives on the cache disk, at `/nix/var/nix/profiles/per-user/runner/profile`. A single-user install for a user other than root puts the profile in `~/.local/state/nix/profiles`, which is on the boot disk and lost on every boot, unless `~/.nix-profile` already is a link; then nix uses its target (nix 2.35.6, `getDefaultProfile` in `src/libstore/profiles.cc`). So the startup script creates the profile folder, owned by `runner`, and the link on every boot before the install. nix is installed when the marker `/mnt/cache/.nix-installed` or `bin/nix` of the profile is missing. The JIT runner has no `.path` file (only `config.sh` writes one), so a job step gets the PATH of the runner process, which the script starts with the profile's `bin`. Profiles under `/nix/var/nix/profiles` are garbage collector roots.
+
+### Cache upkeep
+
+`bench` starts with `cargo xtask cache --gcroots --synth` and ends, whatever happened, with `nix-collect-garbage --max-freed 50G`. The gcroots keep the live closure, so the collection removes only store paths that no run needs. `CARGO_HOME`, `CARGO_TARGET_DIR` and `SCCACHE_DIR` are on the cache disk; the dev shell sets `RUSTC_WRAPPER=sccache`.
 
 ### Merge rule
 
@@ -82,7 +92,7 @@ The sweeps run without `--equiv`. This deviates from the rule that a benchmark n
 
 ## Crate choice
 
-The `cloud` commands are the package `xtask-cloud`, forwarded by the driver like `xtask-stack`. They use `google-cloud-compute-v1` 4.1.0 (features `instances` and `zone-operations`) and `google-cloud-auth` 1.18.0, both from googleapis/google-cloud-rust (Apache-2.0, maintained by Google, GA since 2025-12, released 2026-10) and `tokio` (current-thread runtime, `rt` and `time` only). They fit because they give typed requests for exactly the three calls and read the credentials file of the WIF login. `gcloud` at run time is rejected: it is a large install on the host runner, its output is text to parse and the error of a stockout would be a string. The package is separate because the crates bring an async runtime and an HTTP and TLS stack that the driver and `xtask-stack` do not build, so the driver keeps starting in seconds.
+The `cloud` commands are the package `xtask-cloud`, forwarded by the driver like `xtask-stack`. They use `google-cloud-compute-v1` 4.1.0 (features `instances`, `disks` and `zone-operations`) and `google-cloud-auth` 1.18.0, both from googleapis/google-cloud-rust (Apache-2.0, maintained by Google, GA since 2025-12, released 2026-10) and `tokio` (current-thread runtime, `rt` and `time` only). They fit because they give typed requests for exactly the calls they make and read the credentials file of the WIF login. `gcloud` at run time is rejected: it is a large install on the host runner, its output is text to parse and the error of a stockout would be a string. The package is separate because the crates bring an async runtime and an HTTP and TLS stack that the driver and `xtask-stack` do not build, so the driver keeps starting in seconds.
 
 A stockout shows on the finished insert operation, not on the call. `create` then writes `created=false` and `cause=stockout` to `GITHUB_OUTPUT` and exits 0.
 

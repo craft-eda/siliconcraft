@@ -1,4 +1,4 @@
-//! The benchmark VM: the request body (pure) and the three calls.
+//! The benchmark VM: the request body (pure) and the calls of the Compute API.
 //!
 //! A stockout does not show on the insert call. The call returns an operation, and the finished
 //! operation carries the error list, with the code `ZONE_RESOURCE_POOL_EXHAUSTED` or
@@ -11,7 +11,7 @@ use std::path::Path;
 use anyhow::{Context, Result, bail};
 use clap::ValueEnum;
 use google_cloud_auth::credentials::{Builder as Auth, Credentials};
-use google_cloud_compute_v1::client::{Instances, ZoneOperations};
+use google_cloud_compute_v1::client::{Disks, Instances, ZoneOperations};
 use google_cloud_compute_v1::errors::OperationError;
 use google_cloud_compute_v1::model::{
     AccessConfig, AttachedDisk, AttachedDiskInitializeParams, Instance, Metadata, NetworkInterface,
@@ -69,8 +69,10 @@ pub struct VmSpec {
     pub jit_config: String,
 }
 
-/// Every VM ends with its run: the termination action is `DELETE` and the run lasts at most
-/// [`MAX_RUN_SECONDS`], so a stopped VM never keeps the cache disk attached.
+/// The termination action `DELETE` applies when Compute Engine stops the VM: a preemption or
+/// the end of [`MAX_RUN_SECONDS`]. A shutdown from inside the guest only stops the VM, which
+/// keeps the cache disk attached; the `cleanup` job deletes it, and `create` deletes a stopped
+/// benchmark VM that still holds the disk ([`stale_holders`]).
 fn scheduling(p: Provisioning) -> Scheduling {
     let model = match p {
         Provisioning::Spot => scheduling::ProvisioningModel::Spot,
@@ -189,6 +191,34 @@ pub fn is_preemption_of(op: &Operation, name: &str) -> bool {
         && op.target_link.as_deref().and_then(|l| l.rsplit('/').next()) == Some(name)
 }
 
+/// The name prefix of every benchmark VM.
+pub const VM_PREFIX: &str = "sc-bench-";
+
+/// The instances that hold the cache disk and that `create` deletes first, from the `users` of
+/// the disk (instance URLs). A benchmark VM holds it after a shutdown from inside the guest, which
+/// only stops the VM. An instance with another name fails: it is not ours to delete.
+///
+/// # Errors
+/// An instance whose name does not start with [`VM_PREFIX`] holds the disk.
+pub fn stale_holders(users: &[String]) -> Result<Vec<String>> {
+    let names: Vec<&str> = users
+        .iter()
+        .map(|u| u.rsplit('/').next().unwrap_or(u))
+        .collect();
+    let foreign: Vec<&str> = names
+        .iter()
+        .copied()
+        .filter(|n| !n.starts_with(VM_PREFIX))
+        .collect();
+    if !foreign.is_empty() {
+        bail!(
+            "the disk {CACHE_DISK} is attached to {}, which is not a benchmark VM",
+            foreign.join(", ")
+        );
+    }
+    Ok(names.into_iter().map(str::to_owned).collect())
+}
+
 /// The lines `create` appends to `GITHUB_OUTPUT`.
 #[must_use]
 pub fn create_output(created: bool) -> String {
@@ -206,8 +236,19 @@ fn credentials() -> Result<Credentials> {
         .context("cannot load the application default credentials")
 }
 
-async fn clients() -> Result<(Instances, ZoneOperations)> {
+struct Clients {
+    instances: Instances,
+    zones: ZoneOperations,
+    disks: Disks,
+}
+
+async fn clients() -> Result<Clients> {
     let creds = credentials()?;
+    let disks = Disks::builder()
+        .with_credentials(creds.clone())
+        .build()
+        .await
+        .context("cannot create the disks client")?;
     let instances = Instances::builder()
         .with_credentials(creds.clone())
         .build()
@@ -218,7 +259,11 @@ async fn clients() -> Result<(Instances, ZoneOperations)> {
         .build()
         .await
         .context("cannot create the zone operations client")?;
-    Ok((instances, zones))
+    Ok(Clients {
+        instances,
+        zones,
+        disks,
+    })
 }
 
 /// Waits until the operation is done.
@@ -267,7 +312,21 @@ fn append_github_output(text: &str) -> Result<()> {
 /// # Errors
 /// Any failure other than a stockout.
 pub async fn create(spec: &VmSpec) -> Result<()> {
-    let (instances, zones) = clients().await?;
+    let c = clients().await?;
+    let disk = c
+        .disks
+        .get()
+        .set_project(&spec.project)
+        .set_zone(&spec.zone)
+        .set_disk(CACHE_DISK)
+        .send()
+        .await
+        .with_context(|| format!("cannot read the disk {CACHE_DISK}"))?;
+    for name in stale_holders(&disk.users)? {
+        println!("deleting {name}, which still holds the disk {CACHE_DISK}");
+        delete_with(&c, &spec.project, &spec.zone, &name).await?;
+    }
+    let (instances, zones) = (&c.instances, &c.zones);
     let op = instances
         .insert()
         .set_project(&spec.project)
@@ -283,7 +342,7 @@ pub async fn create(spec: &VmSpec) -> Result<()> {
         }
         Err(e) => return Err(e).context("cannot insert the instance"),
     };
-    let op = finish(&zones, &spec.project, &spec.zone, op).await?;
+    let op = finish(zones, &spec.project, &spec.zone, op).await?;
     if operation_stockout(&op) {
         eprintln!("no capacity in {}", spec.zone);
         return append_github_output(&create_output(false));
@@ -299,8 +358,12 @@ pub async fn create(spec: &VmSpec) -> Result<()> {
 /// # Errors
 /// A failure other than "not found".
 pub async fn delete(project: &str, zone: &str, name: &str) -> Result<()> {
-    let (instances, zones) = clients().await?;
-    let op = match instances
+    delete_with(&clients().await?, project, zone, name).await
+}
+
+async fn delete_with(c: &Clients, project: &str, zone: &str, name: &str) -> Result<()> {
+    let op = match c
+        .instances
         .delete()
         .set_project(project)
         .set_zone(zone)
@@ -315,7 +378,7 @@ pub async fn delete(project: &str, zone: &str, name: &str) -> Result<()> {
         }
         Err(e) => return Err(e).context("cannot delete the instance"),
     };
-    let op = finish(&zones, project, zone, op).await?;
+    let op = finish(&c.zones, project, zone, op).await?;
     match op.to_result() {
         Ok(_) => Ok(()),
         Err(OperationError::Generic(g))
@@ -332,8 +395,9 @@ pub async fn delete(project: &str, zone: &str, name: &str) -> Result<()> {
 /// # Errors
 /// The list call fails.
 pub async fn preempted(project: &str, zone: &str, name: &str) -> Result<()> {
-    let (_, zones) = clients().await?;
-    let list = zones
+    let list = clients()
+        .await?
+        .zones
         .list()
         .set_project(project)
         .set_zone(zone)
@@ -354,7 +418,7 @@ mod tests {
         VmSpec {
             project: "proj".into(),
             zone: "us-central1-a".into(),
-            name: "sc-bench-1-1".into(),
+            name: "sc-bench-1-1-1".into(),
             label: "gce-spot-1".into(),
             provisioning: p,
             jit_config: "JIT".into(),
@@ -364,7 +428,7 @@ mod tests {
     #[test]
     fn spot_instance_fields() {
         let i = instance(&spec(Provisioning::Spot));
-        assert_eq!(i.name.as_deref(), Some("sc-bench-1-1"));
+        assert_eq!(i.name.as_deref(), Some("sc-bench-1-1-1"));
         assert_eq!(
             i.machine_type.as_deref(),
             Some("zones/us-central1-a/machineTypes/n4d-standard-16")
@@ -489,11 +553,48 @@ mod tests {
     fn a_preemption_names_the_last_segment_of_the_target() {
         let op = Operation::new()
             .set_operation_type(PREEMPTED_TYPE)
-            .set_target_link("https://x/compute/v1/projects/p/zones/z/instances/sc-bench-1-1");
-        assert!(is_preemption_of(&op, "sc-bench-1-1"));
-        assert!(!is_preemption_of(&op, "sc-bench-1"));
+            .set_target_link("https://x/compute/v1/projects/p/zones/z/instances/sc-bench-1-1-1");
+        assert!(is_preemption_of(&op, "sc-bench-1-1-1"));
+        assert!(!is_preemption_of(&op, "sc-bench-1-1"));
         let other = op.clone().set_operation_type("compute.instances.insert");
-        assert!(!is_preemption_of(&other, "sc-bench-1-1"));
+        assert!(!is_preemption_of(&other, "sc-bench-1-1-1"));
+    }
+
+    fn urls(names: &[&str]) -> Vec<String> {
+        names
+            .iter()
+            .map(|n| {
+                format!("https://www.googleapis.com/compute/v1/projects/p/zones/z/instances/{n}")
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_free_disk_needs_no_delete() {
+        assert_eq!(stale_holders(&[]).unwrap(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_stopped_benchmark_vm_on_the_disk_is_deleted() {
+        assert_eq!(
+            stale_holders(&urls(&["sc-bench-7-1-1"])).unwrap(),
+            ["sc-bench-7-1-1"]
+        );
+        assert_eq!(
+            stale_holders(&urls(&["sc-bench-7-1-1", "sc-bench-8-2-1"])).unwrap(),
+            ["sc-bench-7-1-1", "sc-bench-8-2-1"]
+        );
+    }
+
+    #[test]
+    fn another_instance_on_the_disk_fails_and_is_named() {
+        let e = stale_holders(&urls(&["sc-bench-7-1-1", "dev-box"])).unwrap_err();
+        let msg = format!("{e:#}");
+        assert!(msg.contains("dev-box"), "{msg}");
+        assert!(msg.contains(CACHE_DISK), "{msg}");
+        assert!(!msg.contains("sc-bench-7-1-1"), "{msg}");
+        let e = stale_holders(&urls(&["my-sc-bench-1"])).unwrap_err();
+        assert!(format!("{e:#}").contains("my-sc-bench-1"));
     }
 
     #[test]

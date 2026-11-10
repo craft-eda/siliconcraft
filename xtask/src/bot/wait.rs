@@ -48,15 +48,15 @@ mod tests {
 
     fn list(status: &str) -> String {
         format!(
-            r#"{{"total_count":2,"runners":[{{"name":"other","status":"online"}},{{"name":"sc-bench-1-1","status":"{status}"}}]}}"#
+            r#"{{"total_count":2,"runners":[{{"name":"other","status":"online"}},{{"name":"sc-bench-1-1-1","status":"{status}"}}]}}"#
         )
     }
 
     #[test]
     fn online_offline_and_absent() {
-        assert!(runner_online(&list("online"), "sc-bench-1-1").unwrap());
-        assert!(!runner_online(&list("offline"), "sc-bench-1-1").unwrap());
-        assert!(!runner_online(&list("online"), "sc-bench-1-2").unwrap());
+        assert!(runner_online(&list("online"), "sc-bench-1-1-1").unwrap());
+        assert!(!runner_online(&list("offline"), "sc-bench-1-1-1").unwrap());
+        assert!(!runner_online(&list("online"), "sc-bench-1-2-1").unwrap());
         assert!(!runner_online(r#"{"runners":[]}"#, "x").unwrap());
         assert!(runner_online("{}", "x").is_err());
     }

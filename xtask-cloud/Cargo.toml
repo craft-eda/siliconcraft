@@ -16,6 +16,7 @@ clap = { version = "4.6.7", features = ["derive"] }
 google-cloud-auth = "1.18.0"
 google-cloud-compute-v1 = { version = "4.1.0", default-features = false, features = [
   "default-rustls-provider",
+  "disks",
   "instances",
   "zone-operations",
 ] }

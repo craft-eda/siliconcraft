@@ -2,7 +2,9 @@
 //!
 //! It mounts the cache disk, binds `/nix` and the cache directories from it, installs nix once,
 //! installs the pinned Actions runner and runs it with the JIT config for one job. The VM shuts
-//! down at the end whatever happened, and the instance termination action deletes it.
+//! down at the end whatever happened. A shutdown from inside the guest only stops the VM: the
+//! `cleanup` job of the workflow deletes it, and the termination action `DELETE` (preemption,
+//! max run duration) is the backstop.
 
 use xtask::{RUNNER_SHA256_LINUX_X64 as SHA256_LINUX_X64, RUNNER_VERSION as VERSION};
 
@@ -16,6 +18,13 @@ pub const RUNNER_UID: u32 = 1001;
 /// Written on the cache disk after a complete nix install. The install runs when it is missing,
 /// not when `/nix/store` is empty, so a run that a preemption cut short is repaired.
 pub const NIX_MARKER: &str = "/mnt/cache/.nix-installed";
+
+/// The nix profile of `runner`, on the cache disk. A single-user install for a user other than
+/// root puts its profile in `~/.local/state/nix/profiles`, on the boot disk, unless
+/// `~/.nix-profile` is already a link: then nix uses the target of the link (nix 2.35.6
+/// `src/libstore/profiles.cc`, `getDefaultProfile`). So the script makes the link on every boot,
+/// before the install. Profiles under `/nix/var/nix/profiles` are also garbage collector roots.
+pub const NIX_PROFILE: &str = "/nix/var/nix/profiles/per-user/runner/profile";
 
 /// The text of the startup script.
 #[must_use]
@@ -39,13 +48,15 @@ mkdir -p /mnt/cache/cargo-home /mnt/cache/target /mnt/cache/sccache
 chown runner:runner /mnt/cache /mnt/cache/nix /mnt/cache/cargo-home /mnt/cache/target /mnt/cache/sccache
 apt-get update -qq
 DEBIAN_FRONTEND=noninteractive apt-get install -y -qq curl xz-utils git ca-certificates sudo
-if [ ! -e {NIX_MARKER} ]; then
+# The profile of runner lives on the cache disk: nix follows an existing ~/.nix-profile link.
+mkdir -p /nix/var/nix/profiles/per-user/runner
+chown runner:runner /nix/var /nix/var/nix /nix/var/nix/profiles /nix/var/nix/profiles/per-user /nix/var/nix/profiles/per-user/runner
+ln -sfn {NIX_PROFILE} /home/runner/.nix-profile
+chown -h runner:runner /home/runner/.nix-profile
+if [ ! -e {NIX_MARKER} ] || [ ! -x {NIX_PROFILE}/bin/nix ]; then
   sudo -u runner -H bash -c 'curl -fsSL https://nixos.org/nix/install | sh -s -- --no-daemon'
   touch {NIX_MARKER}
 fi
-mkdir -p /nix/var/nix/profiles/per-user/runner
-ln -sfn /nix/var/nix/profiles/per-user/runner/profile /home/runner/.nix-profile
-chown -h runner:runner /home/runner/.nix-profile
 sudo -u runner -H bash -c 'mkdir -p ~/.config/nix && echo "experimental-features = nix-command flakes" > ~/.config/nix/nix.conf'
 RUNNER=actions-runner-linux-x64-{VERSION}.tar.gz
 mkdir -p /opt/runner
@@ -111,20 +122,80 @@ mod tests {
         }
     }
 
-    #[test]
-    fn the_profile_link_is_made_on_every_boot_and_the_install_follows_the_marker() {
-        let s = startup_script();
-        let guard = s.find(&format!("if [ ! -e {NIX_MARKER} ]")).unwrap();
+    /// The profile folder of `runner` and the chain above it, on the cache disk.
+    const PROFILE_DIRS: [&str; 5] = [
+        "/nix/var",
+        "/nix/var/nix",
+        "/nix/var/nix/profiles",
+        "/nix/var/nix/profiles/per-user",
+        "/nix/var/nix/profiles/per-user/runner",
+    ];
+
+    fn install_branch(s: &str) -> (usize, usize) {
+        let guard = s.find("\nif [ ! -e ").unwrap();
         let fi = guard + s[guard..].find("\nfi\n").unwrap();
-        let link = s
-            .find("ln -sfn /nix/var/nix/profiles/per-user/runner/profile /home/runner/.nix-profile")
+        (guard, fi)
+    }
+
+    #[test]
+    fn the_profile_is_set_up_before_the_install_on_every_boot() {
+        let s = startup_script();
+        let (guard, fi) = install_branch(&s);
+        let mkdir = s
+            .find("\nmkdir -p /nix/var/nix/profiles/per-user/runner\n")
             .unwrap();
-        assert!(link > fi, "the link must be outside the install branch");
+        let chown = s
+            .find(&format!(
+                "\nchown runner:runner {}\n",
+                PROFILE_DIRS.join(" ")
+            ))
+            .unwrap();
+        let link = s
+            .find("\nln -sfn /nix/var/nix/profiles/per-user/runner/profile /home/runner/.nix-profile\n")
+            .unwrap();
+        let link_owner = s
+            .find("\nchown -h runner:runner /home/runner/.nix-profile\n")
+            .unwrap();
+        let user = s.find("useradd -m -u 1001").unwrap();
+        let bind = s.find("mount --bind /mnt/cache/nix /nix").unwrap();
+        assert!(
+            bind < mkdir && user < link,
+            "after the bind mount and the user"
+        );
+        assert!(mkdir < chown && chown < link && link < link_owner);
+        assert!(
+            link_owner < guard,
+            "the profile must be set up before the install branch"
+        );
+        assert_eq!(
+            s.matches("ln -sfn").count(),
+            1,
+            "one link, not one per branch"
+        );
+        let body = guard + 1 + s[guard + 1..].find('\n').unwrap();
+        assert!(
+            !s[body..fi].contains("per-user"),
+            "nothing of the profile in the branch"
+        );
+    }
+
+    #[test]
+    fn the_install_follows_the_marker_and_a_missing_nix() {
+        let s = startup_script();
+        let (guard, fi) = install_branch(&s);
+        assert!(s[guard..].starts_with(&format!(
+            "\nif [ ! -e {NIX_MARKER} ] || [ ! -x {NIX_PROFILE}/bin/nix ]; then\n"
+        )));
         let touch = s.find(&format!("touch {NIX_MARKER}")).unwrap();
         let install = s.find("nixos.org/nix/install").unwrap();
         assert!(guard < install && install < touch && touch < fi);
         assert!(!s.contains("ls -A /nix/store"));
-        assert!(s.contains("useradd -m -u 1001"));
+    }
+
+    #[test]
+    fn the_runner_finds_nix_through_its_path() {
+        let s = startup_script();
+        assert!(s.contains("PATH=\"/home/runner/.nix-profile/bin:"));
     }
 
     #[test]
