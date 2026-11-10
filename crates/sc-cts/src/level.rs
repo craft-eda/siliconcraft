@@ -180,6 +180,12 @@ fn stage_reach_for(m: &dyn DelayModel, lim: &BuildLimits, load: f64, w0: f64) ->
     lo
 }
 
+/// Whether the strongest cell drives what `v` holds below it (its inputs, with no buffer of its
+/// own on it) within the limits, with a wire of no length.
+fn drivable(v: &Node, model: &dyn DelayModel, lim: &BuildLimits) -> bool {
+    stage_reach_for(model, lim, v.below.cap, v.w) > 0
+}
+
 /// The point on the way from `a` to `b` at most `reach` from `a`, in proportion on both axes.
 fn step_toward(a: Point, b: Point, reach: i64) -> Point {
     let dx = i64::from(b.x) - i64::from(a.x);
@@ -603,9 +609,15 @@ impl TreeBuilder for LevelCluster {
                 if gates.is_empty() && (nodes[only.node as usize].cell != NO_CELL || fan_out_top) {
                     break;
                 }
-                // A bare input alone (a gate input at the top of a gated clock) needs no buffer
-                // of its own: the repeaters and the root buffer drive the wire to its pin.
-                if gates.is_empty() && nodes[only.node as usize].kids[0] == NONE {
+                // A gate input alone at the top of a gated clock needs no buffer of its own:
+                // the repeaters and the root buffer drive the wire to its pin, where the
+                // strongest cell drives its load at all. A lone flop or macro pin keeps its
+                // buffer.
+                if gates.is_empty()
+                    && only.sink.direct
+                    && nodes[only.node as usize].kids[0] == NONE
+                    && drivable(&nodes[only.node as usize], model, lim)
+                {
                     break;
                 }
                 // A single node waits for a gate, or needs its root buffer: it gets a buffer.
@@ -768,6 +780,7 @@ impl TreeBuilder for LevelCluster {
                 } else if after_gather
                     && last
                     && c.nodes.len() > 1
+                    && drivable(&nodes[root as usize], model, lim)
                     && pts.windows(2).all(|w| w[0] == w[1])
                     && members.iter().all(|&m| nodes[m as usize].cell != NO_CELL)
                 {
@@ -799,19 +812,21 @@ impl TreeBuilder for LevelCluster {
         let reach = stage_reach(model, lim);
         let mut over = 0;
         let mut guard = 0;
-        while reach > 0 && manhattan(head.sink.at, input.root) > reach && guard < MAX_DELAY_LEVELS {
-            // The first repeater drives the head: the inputs it holds, not one buffer input.
-            let first = if guard == 0 {
-                let (s, w0) = nodes[head.node as usize].above(model);
-                reach.min(stage_reach_for(model, lim, s.cap, w0))
-            } else {
-                reach
-            };
+        // The first stage above the head drives the inputs it holds, not one buffer input: its
+        // reach is shorter, and the test of the loop and the first hop use it.
+        let first = {
+            let (s, w0) = nodes[head.node as usize].above(model);
+            reach.min(stage_reach_for(model, lim, s.cap, w0))
+        };
+        while reach > 0
+            && manhattan(head.sink.at, input.root) > if guard == 0 { first } else { reach }
+            && guard < MAX_DELAY_LEVELS
+        {
             let (n, fits) = repeater_node(
                 &nodes[head.node as usize],
                 &head,
                 input.root,
-                first,
+                if guard == 0 { first } else { reach },
                 model,
                 lim,
             );

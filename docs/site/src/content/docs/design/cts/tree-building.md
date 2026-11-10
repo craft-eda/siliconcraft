@@ -124,7 +124,7 @@ The tree is a checkpointed extension, `ctree`, like `hier` and `groute`. It live
 Two more rules save a stage at the top of a tree that gathers.
 
 - The cluster that joins the repeaters of the last gather, when they sit at one point and the whole level is that one cluster, gets no buffer of its own. Its buffer would only fan out to the repeaters, and the stage above it (a repeater of the way to the root, or the root buffer) drives their inputs. That stage reaches a shorter wire, since it drives the inputs of all of them: the first repeater of the way takes the reach for the load it holds.
-- A bare input that is the whole tree (a gate input at the top of a gated clock) gets no buffer of its own, for the same reason: the chain from the root pin drives it.
+- A gate input that is the whole tree (the top of a gated clock) gets no buffer of its own, for the same reason: the chain from the root pin drives it. A lone flop or macro pin keeps its buffer. Both rules apply only where the strongest cell drives what the node holds at all.
 
 The delay stages and repeaters of a level and the groups of a gather (the parts of one bisection wave) are planned in parallel, and appended to the arena in node order: the IDs are part of the output, and the append is a copy per new node.
 
@@ -252,8 +252,8 @@ Revisit when: a schedule with unequal targets reaches the builder (the offsets a
 | `ibex.full`, OpenSTA | flop latency min / median / max (ns) | skew (ns) | repeaters | repeater area (um2) |
 |---|---|---|---|---|
 | reference tree | 2.374 / 2.512 / 2.710 | 0.336 | 11 425 | 218 348 |
-| ours, before the change | 3.517 / 3.686 / 3.905 | 0.388 | 6752 | 58 546 |
-| ours, no buffer over the gathered repeaters | 3.416 / 3.578 / 3.802 | 0.386 | 6751 | 58 476 |
+| ours, a buffer over the gathered repeaters | 3.517 / 3.686 / 3.905 | 0.388 | 6752 | 58 546 |
+| ours, none over the gathered repeaters | 3.416 / 3.578 / 3.802 | 0.386 | 6751 | 58 476 |
 
 On `ibex.minimal` the top has one flop and the gate input, which one stage joins with no gather, so the tree does not change (latency 1.383 / 1.438 / 1.521 ns, skew 0.137 ns, 304 repeaters; reference 1.285 / 1.359 / 1.389 ns, 0.105 ns, 413 repeaters).
 

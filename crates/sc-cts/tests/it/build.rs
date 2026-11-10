@@ -469,13 +469,27 @@ fn a_lone_far_gate_input_is_driven_by_the_chain_and_has_no_buffer_of_its_own() {
     );
 }
 
-/// An ungated flop and a far gate input that waits behind it (the top of the tree of
-/// `ibex.full`): the two are 2 mm apart, more than one stage drives, so they gather with
-/// repeaters at their centroid. The cluster that then joins the two repeaters has no buffer of
-/// its own: the stage above drives their inputs. With a buffer there the clock reached the gate
-/// through one stage more, behind a hop of no length.
-#[test]
-fn the_cluster_of_gathered_repeaters_at_the_top_has_no_buffer_of_its_own() {
+/// Buffers on the path from the root pin to the sink `k` of the input.
+fn buffers_to(b: &Built, k: u32) -> u32 {
+    let mut at = b
+        .nodes
+        .iter()
+        .position(|n| n.kind == NodeKind::Sink(k))
+        .unwrap();
+    let mut n = 0;
+    while at != 0 {
+        n += u32::from(matches!(b.nodes[at].kind, NodeKind::Buffer(_)));
+        at = b.nodes[at].parent as usize;
+    }
+    n
+}
+
+/// A flop (sink 1, with delay stages to wait for the gate) and a far gate input (sink 0, direct,
+/// with the offset of the tree below it): the two are 2 mm apart, more than one stage drives,
+/// so they gather with repeaters at their centroid. The cluster that then joins the two
+/// repeaters has no buffer of its own: the stage above drives their inputs. With a buffer there
+/// the clock reached the gate through one stage more, behind a hop of no length.
+fn gate_and_flop(root: Point) -> (Vec<sc_cts::Sink>, Built) {
     let m = model_130();
     let lim = far_limits();
     let mut sinks = vec![
@@ -484,6 +498,78 @@ fn the_cluster_of_gathered_repeaters_at_the_top_has_no_buffer_of_its_own() {
     ];
     sinks[0].direct = true;
     sinks[0].offset_ps = 2_904.0;
+    let b = LevelCluster
+        .build(
+            &TreeInput {
+                root,
+                sinks: &sinks,
+            },
+            &m,
+            &lim,
+            &sc_kernel::Job::new(None),
+        )
+        .unwrap();
+    (sinks, b)
+}
+
+#[test]
+fn the_cluster_of_gathered_repeaters_at_the_top_has_no_buffer_of_its_own() {
+    let at = Point {
+        x: 2_416_000,
+        y: 14_000,
+    };
+    let (sinks, b) = gate_and_flop(at);
+    let (m, lim) = (model_130(), far_limits());
+    check_shape(&b);
+    assert_eq!(b.over_limit, 0);
+    let e = evaluate(&b, &sinks, &m, lim.max_slew_ps);
+    assert!(e.reached.iter().all(|&r| r == 1));
+    assert_eq!((e.slew_over, e.cap_over), (0, 0));
+    // Root buffer, two repeaters on the 2.9 mm to the centroid, the repeater of the gate.
+    assert_eq!(
+        buffers_to(&b, 0),
+        4,
+        "buffers from the root pin to the gate input"
+    );
+    // No buffer stands at the point where the two meet: the joint is a Steiner point.
+    assert!(
+        b.nodes
+            .iter()
+            .any(|n| matches!(n.kind, NodeKind::Steiner) && n.at.x == 872_000),
+        "the joint of the two repeaters is no buffer"
+    );
+}
+
+/// The joint of the two repeaters holds both inputs, so the stage above it reaches less than
+/// one stage that drives a single buffer input. A root pin between the two reaches is driven
+/// by a repeater, not by the root buffer alone (a wire above the reach of the load it holds
+/// breaks the slew limit).
+#[test]
+fn the_stage_above_the_joint_reaches_for_the_inputs_it_holds() {
+    // The joint is at (872, 1406) um; the root is 1.32 mm to its right.
+    let at = Point {
+        x: 2_192_000,
+        y: 1_406_000,
+    };
+    let (sinks, b) = gate_and_flop(at);
+    let (m, lim) = (model_130(), far_limits());
+    check_shape(&b);
+    assert_eq!(b.over_limit, 0, "stages above a limit");
+    let e = evaluate(&b, &sinks, &m, lim.max_slew_ps);
+    assert_eq!((e.slew_over, e.cap_over), (0, 0));
+    assert_eq!(
+        buffers_to(&b, 0),
+        3,
+        "root buffer, one repeater, the gate's"
+    );
+}
+
+/// A lone flop keeps the buffer that drives its pin: only a gate input goes without.
+#[test]
+fn a_lone_far_flop_keeps_its_own_buffer() {
+    let m = model_130();
+    let lim = far_limits();
+    let sinks = vec![sink(218_000, 1_069_000, 2.0)];
     let at = Point {
         x: 2_416_000,
         y: 14_000,
@@ -501,18 +587,12 @@ fn the_cluster_of_gathered_repeaters_at_the_top_has_no_buffer_of_its_own() {
         .unwrap();
     check_shape(&b);
     assert_eq!(b.over_limit, 0);
-    let e = evaluate(&b, &sinks, &m, lim.max_slew_ps);
-    assert!(e.reached.iter().all(|&r| r == 1));
-    assert_eq!((e.slew_over, e.cap_over), (0, 0));
-    // The sinks come in tree order: the flop with its delay stages, then the gate input.
-    let depth = buffers_to_sinks(&b);
-    // Root buffer, two repeaters on the 2.9 mm to the centroid, the repeater of the gate.
-    assert_eq!(depth[1], 4, "buffers from the root pin to the gate input");
-    // No buffer stands at the point where the two meet: the joint is a Steiner point.
-    assert!(
-        b.nodes
-            .iter()
-            .any(|n| matches!(n.kind, NodeKind::Steiner) && n.at.x == 872_000),
-        "the joint of the two repeaters is no buffer"
-    );
+    let s = b
+        .nodes
+        .iter()
+        .position(|n| n.kind == NodeKind::Sink(0))
+        .unwrap();
+    let parent = &b.nodes[b.nodes[s].parent as usize];
+    assert!(matches!(parent.kind, NodeKind::Buffer(_)));
+    assert_eq!(parent.at, b.nodes[s].at, "the buffer stands at the pin");
 }
