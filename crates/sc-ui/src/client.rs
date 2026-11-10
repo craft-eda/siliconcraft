@@ -298,7 +298,7 @@ pub struct Api {
     target: Target,
 }
 
-fn encode(s: &str) -> String {
+pub(crate) fn encode(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for b in s.bytes() {
         if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
@@ -308,6 +308,19 @@ fn encode(s: &str) -> String {
         }
     }
     out
+}
+
+/// The error of an answer that is not a 200.
+pub(crate) fn http_fail(status: u16, body: &[u8]) -> Fail {
+    let v: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
+    Fail::Http {
+        status,
+        code: v["error"]["code"].as_str().unwrap_or("").to_owned(),
+        message: v["error"]["message"]
+            .as_str()
+            .unwrap_or(&String::from_utf8_lossy(body))
+            .to_owned(),
+    }
 }
 
 impl Api {
@@ -329,7 +342,13 @@ impl Api {
         &self.target
     }
 
-    fn call(&self, method: &str, path: &str, body: Option<&Value>) -> Result<Vec<u8>, Fail> {
+    /// One call; the status and the body whatever the status.
+    pub(crate) fn call_raw(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<&Value>,
+    ) -> Result<(u16, Vec<u8>), Fail> {
         let mut conn =
             Conn::connect(&self.target).map_err(|e| Fail::Disconnected(e.to_string()))?;
         let reply = match body {
@@ -337,21 +356,18 @@ impl Api {
             Some(b) => conn.post(path, b.to_string().as_bytes()),
         }
         .map_err(|e| Fail::Disconnected(format!("{method} {path}: {e}")))?;
-        if reply.status == 200 {
-            return Ok(reply.body);
-        }
-        let v: Value = serde_json::from_slice(&reply.body).unwrap_or(Value::Null);
-        Err(Fail::Http {
-            status: reply.status,
-            code: v["error"]["code"].as_str().unwrap_or("").to_owned(),
-            message: v["error"]["message"]
-                .as_str()
-                .unwrap_or(&String::from_utf8_lossy(&reply.body))
-                .to_owned(),
-        })
+        Ok((reply.status, reply.body))
     }
 
-    fn json<T: for<'de> Deserialize<'de>>(
+    fn call(&self, method: &str, path: &str, body: Option<&Value>) -> Result<Vec<u8>, Fail> {
+        let (status, body) = self.call_raw(method, path, body)?;
+        if status == 200 {
+            return Ok(body);
+        }
+        Err(http_fail(status, &body))
+    }
+
+    pub(crate) fn json<T: for<'de> Deserialize<'de>>(
         &self,
         method: &str,
         path: &str,

@@ -822,6 +822,7 @@ pub fn show(
     c.want_window(view);
     let overlay_style = crate::view_style::overlay_style(&ctx);
     crate::netdraw::under(&painter, rect, c, &overlay_style);
+    crate::timing::view::under(&painter, rect, c, &overlay_style);
     // The net overlay and the selection.
     if let Some(h) = &c.highlight {
         for r in &h.rects {
@@ -850,6 +851,7 @@ pub fn show(
         );
     }
     crate::netdraw::over(&painter, rect, c, overlay_style);
+    crate::timing::view::over(&painter, rect, c, overlay_style);
     let instance_names = c.labels && labels_active(plan.z, world.zmax, plan.sharp);
     let macro_names = macro_names_shown(c.macro_labels, &c.mask);
     if instance_names || macro_names {
@@ -1278,6 +1280,9 @@ fn paint_label(painter: &egui::Painter, cand: &Candidate) {
     reason = "c is the connection, p the pointer, w the world point"
 )]
 fn do_pick(c: &mut Connected, rect: Rect, p: Pos2, ppp: f64, plan: &Plan) {
+    if crate::timing::view::pick(c, rect, p) {
+        return;
+    }
     let w = to_world(rect, &c.cam, p);
     let world = c.core.world();
     let tol = 3.0 / (c.cam.scale * ppp);

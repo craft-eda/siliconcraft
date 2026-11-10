@@ -13,10 +13,7 @@ use sc_render::{ObjectRole, style_for};
 
 use crate::canvas;
 use crate::client::Entry;
-use crate::kit::{
-    self,
-    analysis::{AnalysisState, Reason},
-};
+use crate::kit::{self, analysis::AnalysisState};
 use crate::model::{Connected, LAYER_NAMES, Model};
 use crate::session::Link;
 
@@ -82,6 +79,7 @@ impl PanelContent<Panel> for Panels<'_> {
                     self.model.tool = tool;
                 }
                 self.model.last_canvas = Some(ui.min_rect());
+                c.canvas_px = [ui.min_rect().width(), ui.min_rect().height()];
             }
             Panel::Layers => layers(ui, c),
             Panel::Hierarchy => hierarchy(ui, c),
@@ -90,15 +88,9 @@ impl PanelContent<Panel> for Panels<'_> {
             Panel::History => history(ui, c),
             Panel::Diagnostics => diagnostics(ui, c, self.diagnostics),
             Panel::Metrics => metrics(ui, c),
-            Panel::TimingPaths | Panel::PathInspector | Panel::SlackHistogram => {
-                let state = AnalysisState::Unavailable(Reason {
-                    code: None,
-                    short: "not served".into(),
-                    line: "Timing is not served by this session".into(),
-                });
-                header(ui, panel.label(), Some(&state), &[]);
-                ui.weak("The server gives tiles, the design objects and commands; timing views need a timing endpoint.");
-            }
+            Panel::TimingPaths => crate::timing::view::paths_panel(ui, c),
+            Panel::PathInspector => crate::timing::view::inspector_panel(ui, c),
+            Panel::SlackHistogram => crate::timing::view::histogram_panel(ui, c),
         }
     }
 }

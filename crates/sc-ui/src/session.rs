@@ -133,6 +133,8 @@ pub enum Req {
     },
     /// Cancel the running command.
     Cancel,
+    /// A request of the timing views.
+    Timing(crate::timing::Ask),
 }
 
 /// The answer to a [`Req`].
@@ -200,6 +202,8 @@ pub enum Resp {
     Report(Value),
     /// A cancel was requested.
     Cancelled,
+    /// The answer to a timing request.
+    Timing(crate::timing::Answer),
     /// The request failed.
     Failed(String),
 }
@@ -572,6 +576,7 @@ fn serve_job(api: &Api, shared: &Mutex<Shared>, req: Req) -> Resp {
                 Err(e) => fail(e),
             }
         }
+        Req::Timing(ask) => Resp::Timing(crate::timing::serve(api, ask)),
         Req::Cancel => match api.cancel() {
             Ok(_) => Resp::Cancelled,
             Err(e) => fail(e),

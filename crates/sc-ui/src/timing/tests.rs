@@ -1,0 +1,923 @@
+use super::path::{self, Layout, RowKind};
+use super::wire::{Capture, Figures, Launch, PathsReply, Point};
+use super::*;
+use crate::kit::analysis::{AnalysisState, ChipKind, Progress};
+
+const CID: &str = "c1";
+
+fn state(kind: &str) -> StateWire {
+    StateWire {
+        state: kind.into(),
+        ..StateWire::default()
+    }
+}
+
+fn ready() -> StateWire {
+    StateWire {
+        version: Some(7),
+        age_secs: Some(3.0),
+        wire_model: Some("steiner".into()),
+        ..state("ready")
+    }
+}
+
+fn answer(ask: Ask, reply: Reply) -> Answer {
+    Answer { ask, reply }
+}
+
+fn figures() -> Figures {
+    Figures {
+        wns: Some(-1284.0),
+        tns: -412_906.0,
+        failing: 342,
+    }
+}
+
+fn summary() -> Summary {
+    Summary {
+        wire_model: "steiner".into(),
+        endpoints: 1000,
+        clocks: Vec::new(),
+        checks: vec![
+            CheckSummary {
+                check: "setup".into(),
+                timed: 1000,
+                total: figures(),
+                histogram: Histogram {
+                    width: 250.0,
+                    first: -1500.0,
+                    counts: vec![2, 9, 38, 131, 342, 685, 100, 80],
+                },
+            },
+            CheckSummary {
+                check: "hold".into(),
+                timed: 1000,
+                total: figures(),
+                histogram: Histogram {
+                    width: 100.0,
+                    first: 0.0,
+                    counts: vec![10, 20],
+                },
+            },
+        ],
+    }
+}
+
+fn rows(n: usize, from_slack: f64) -> Vec<PathRow> {
+    (0..n)
+        .map(|i| PathRow {
+            id: i,
+            startpoint: format!("a{i}/CLK"),
+            endpoint: format!("b{i}/D"),
+            launch_clock: Some("clk".into()),
+            capture_clock: Some("clk".into()),
+            edge: "rise".into(),
+            slack: from_slack + i as f64,
+            depth: 3,
+            delay: 100.0,
+        })
+        .collect()
+}
+
+/// A model with a ready timer and a summary, shown at time `now`.
+fn ready_model(now: f64) -> Timing {
+    let mut t = Timing::new(CID);
+    t.touch(now);
+    let asks = t.tick(now);
+    assert_eq!(asks, vec![Ask::State { cid: CID.into() }]);
+    t.apply(now, CID, answer(asks[0].clone(), Reply::State(ready())));
+    let asks = t.tick(now + 1.5);
+    assert_eq!(asks, vec![Ask::Summary { cid: CID.into() }]);
+    t.apply(now, CID, answer(asks[0].clone(), Reply::Summary(summary())));
+    t
+}
+
+fn paths_ask(t: &mut Timing, now: f64) -> (Ask, usize) {
+    t.touch(now);
+    let asks = t.tick(now);
+    let Some(a @ Ask::Paths { count, .. }) =
+        asks.into_iter().find(|a| matches!(a, Ask::Paths { .. }))
+    else {
+        panic!("no paths request");
+    };
+    (a, count)
+}
+
+fn paths_reply(ask: &Ask, n: usize, from: f64) -> Answer {
+    answer(
+        ask.clone(),
+        Reply::Paths(PathsReply {
+            check: "setup".into(),
+            paths: rows(n, from),
+            scanned: None,
+            truncated: false,
+        }),
+    )
+}
+
+#[test]
+fn every_server_state_gives_its_chip() {
+    let mut s = state("running");
+    s.step = Some("Propagating arrivals".into());
+    s.elapsed_secs = Some(14.0);
+    s.fraction = Some(0.614);
+    s.cancellable = Some(true);
+    let a = s.analysis(0.0);
+    let c = a.chip();
+    assert_eq!((c.kind, c.text.as_str()), (ChipKind::Run, "61%"));
+    assert!(a.cancellable());
+    // No fraction: the step is the text.
+    s.fraction = None;
+    let c = s.analysis(0.0).chip();
+    assert_eq!(
+        (c.kind, c.text.as_str()),
+        (ChipKind::Indeterminate, "Propagating arrivals")
+    );
+    assert_eq!(state("not_run").analysis(0.0), AnalysisState::NotRun);
+    let c = ready().analysis(0.0).chip();
+    assert_eq!((c.kind, c.text.as_str()), (ChipKind::Ready, "v7 · 3 s ago"));
+    let mut f = state("failed");
+    f.code = Some("TIM0404".into());
+    f.short = Some("no placement".into());
+    f.line = Some("the design has no placed instance".into());
+    let c = f.analysis(0.0).chip();
+    assert_eq!((c.kind, c.text.as_str()), (ChipKind::Failed, "TIM0404"));
+    let mut u = state("unavailable");
+    u.short = Some("no library".into());
+    let c = u.analysis(0.0).chip();
+    assert_eq!((c.kind, c.text.as_str()), (ChipKind::Na, "no library"));
+    let c = StateWire::not_served().analysis(0.0).chip();
+    assert_eq!(c.text, "not served");
+    // A state this client does not know is shown as a failure, never as a result.
+    let c = state("exploded").analysis(0.0).chip();
+    assert_eq!(c.kind, ChipKind::Failed);
+}
+
+#[test]
+fn the_age_and_the_elapsed_time_grow_between_polls() {
+    let mut s = state("running");
+    s.elapsed_secs = Some(2.0);
+    let AnalysisState::Running(run) = s.analysis(3.5) else {
+        panic!("running");
+    };
+    assert!((run.elapsed_secs - 5.5).abs() < 1e-9);
+    assert_eq!(run.progress, Progress::Indeterminate);
+    let AnalysisState::Ready { age_secs, .. } = ready().analysis(4.0) else {
+        panic!("ready");
+    };
+    assert!((age_secs - 7.0).abs() < 1e-9);
+    // A negative or broken time since does not move it back.
+    let AnalysisState::Ready { age_secs, .. } = ready().analysis(f64::NAN) else {
+        panic!("ready");
+    };
+    assert!((age_secs - 3.0).abs() < 1e-9);
+}
+
+#[test]
+fn a_running_timer_is_polled_at_a_bounded_rate() {
+    let mut t = Timing::new(CID);
+    let mut asked = 0;
+    let mut now = 0.0;
+    // 10 seconds at 60 frames a second; every request is answered in the frame it is sent.
+    while now < 10.0 {
+        for ask in t.tick(now) {
+            asked += 1;
+            t.apply(now, CID, answer(ask, Reply::State(state("running"))));
+        }
+        now += 1.0 / 60.0;
+    }
+    assert!((9..=11).contains(&asked), "{asked} polls in 10 s");
+    assert!(t.needs_wake(now), "a running timer keeps the frames coming");
+}
+
+#[test]
+fn a_poll_that_is_on_its_way_is_not_asked_twice_and_failures_slow_it_down() {
+    let mut t = Timing::new(CID);
+    let mut asked = 0;
+    for frame in 0..600 {
+        asked += t.tick(f64::from(frame) / 60.0).len();
+    }
+    assert_eq!(asked, 1, "one request in flight, no reply");
+    // The server cannot be reached: 2 s, then 4 s, then 5 s at most.
+    let mut t = Timing::new(CID);
+    let mut times = Vec::new();
+    let mut now = 0.0;
+    while now < 30.0 {
+        for ask in t.tick(now) {
+            times.push(now);
+            t.apply(now, CID, answer(ask, Reply::Down("gone".into())));
+        }
+        now += 0.05;
+    }
+    let gaps: Vec<f64> = times.windows(2).map(|w| w[1] - w[0]).collect();
+    assert!(gaps.iter().all(|g| *g >= 1.95), "{gaps:?}");
+    assert!(gaps.iter().all(|g| *g <= 5.1), "{gaps:?}");
+    assert!(times.len() <= 10, "{times:?}");
+}
+
+#[test]
+fn a_ready_timer_is_not_polled() {
+    let mut t = Timing::new(CID);
+    let ask = t.tick(0.0).remove(0);
+    t.apply(0.0, CID, answer(ask, Reply::State(ready())));
+    for frame in 1..300 {
+        assert!(t.tick(f64::from(frame)).is_empty());
+    }
+    assert!(!t.needs_wake(300.0));
+}
+
+#[test]
+fn the_build_starts_when_a_panel_is_shown_and_not_after_a_cancel() {
+    let mut t = Timing::new(CID);
+    let ask = t.tick(0.0).remove(0);
+    t.apply(0.0, CID, answer(ask, Reply::State(state("not_run"))));
+    // No panel: the state is known and nothing starts the build.
+    assert!(t.tick(2.0).is_empty());
+    t.touch(2.0);
+    assert_eq!(t.tick(2.0), vec![Ask::Summary { cid: CID.into() }]);
+    // The reply says it runs: the summary is not asked again, the state is polled.
+    t.apply(
+        2.0,
+        CID,
+        answer(
+            Ask::Summary { cid: CID.into() },
+            Reply::Pending(state("running")),
+        ),
+    );
+    assert_eq!(t.analysis(2.0).chip().kind, ChipKind::Indeterminate);
+    t.touch(3.5);
+    assert_eq!(t.tick(3.5), vec![Ask::State { cid: CID.into() }]);
+    // The user cancels: nothing starts it again until the user asks.
+    let mut s = state("running");
+    s.cancellable = Some(true);
+    t.apply(
+        3.5,
+        CID,
+        answer(Ask::State { cid: CID.into() }, Reply::State(s)),
+    );
+    let cancel = t.cancel().expect("a running timer can be cancelled");
+    assert_eq!(cancel, Ask::Cancel { cid: CID.into() });
+    t.apply(4.0, CID, answer(cancel, Reply::State(state("not_run"))));
+    assert!(t.held());
+    for frame in 5..60 {
+        t.touch(f64::from(frame));
+        assert!(
+            !t.tick(f64::from(frame))
+                .iter()
+                .any(|a| matches!(a, Ask::Summary { .. })),
+            "a cancelled build starts again at {frame}"
+        );
+    }
+    let rerun = t.rerun().expect("rerun");
+    assert_eq!(rerun, Ask::Rerun { cid: CID.into() });
+    assert!(!t.held());
+}
+
+#[test]
+fn a_busy_server_is_asked_again_after_a_growing_wait() {
+    let mut t = ready_model(0.0);
+    let (ask, _) = paths_ask(&mut t, 10.0);
+    t.apply(10.0, CID, answer(ask, Reply::Busy));
+    t.touch(10.5);
+    assert!(t.tick(10.5).iter().all(|a| !matches!(a, Ask::Paths { .. })));
+    assert!(t.needs_wake(10.5), "a frame must come to send it again");
+    let (ask, _) = paths_ask(&mut t, 11.0);
+    t.apply(11.0, CID, answer(ask, Reply::Busy));
+    // The second refusal waits two seconds.
+    t.touch(12.5);
+    assert!(t.tick(12.5).iter().all(|a| !matches!(a, Ask::Paths { .. })));
+    let (ask, count) = paths_ask(&mut t, 13.0);
+    assert_eq!(count, 100);
+    t.apply(13.0, CID, paths_reply(&ask, 100, -50.0));
+    assert_eq!(t.rows.len(), 100);
+}
+
+#[test]
+fn rows_load_in_pages_of_a_hundred() {
+    let mut t = ready_model(0.0);
+    let (ask, count) = paths_ask(&mut t, 10.0);
+    assert_eq!(count, 100);
+    t.apply(10.0, CID, paths_reply(&ask, 100, -50.0));
+    assert!(t.more);
+    // Nothing more is asked until the user opens the next page.
+    t.touch(11.0);
+    assert!(t.tick(11.0).iter().all(|a| !matches!(a, Ask::Paths { .. })));
+    t.load_more();
+    let (ask, count) = paths_ask(&mut t, 11.0);
+    assert_eq!(count, 200);
+    t.apply(11.0, CID, paths_reply(&ask, 200, -50.0));
+    assert_eq!(t.rows.len(), 200);
+    // A second call while the page is not loaded does not skip ahead.
+    t.load_more();
+    t.load_more();
+    let (ask, count) = paths_ask(&mut t, 12.0);
+    assert_eq!(count, 300);
+    // A short answer: there is nothing more.
+    t.apply(13.0, CID, paths_reply(&ask, 250, -50.0));
+    assert!(!t.more);
+    t.load_more();
+    assert_eq!(t.want_rows(), 300);
+}
+
+#[test]
+fn the_pages_stop_at_the_limit_of_the_route() {
+    let mut t = ready_model(0.0);
+    t.pages = 9;
+    let (ask, count) = paths_ask(&mut t, 10.0);
+    assert_eq!(count, 900);
+    t.apply(10.0, CID, paths_reply(&ask, 900, 0.0));
+    t.load_more();
+    let (ask, count) = paths_ask(&mut t, 11.0);
+    assert_eq!(count, 1000);
+    t.apply(11.0, CID, paths_reply(&ask, 1000, 0.0));
+    assert!(!t.more, "1000 is all the route gives");
+    t.load_more();
+    assert_eq!(t.want_rows(), 1000);
+}
+
+#[test]
+fn a_histogram_bin_filters_the_table() {
+    let h = &summary().checks[0].histogram;
+    let w = bin_window(h, 4).expect("bin 4");
+    assert_eq!((w.lo, w.hi, w.count, w.start), (-500.0, -250.0, 342, 180));
+    assert_eq!(bin_label(&w), "-0.50 to -0.25");
+    // 180 worse endpoints and the 342 of the bin: 522, in pages of 100.
+    assert_eq!(bin_rows(&w, 0), 600);
+    assert_eq!(bin_rows(&w, 1), MAX_ROWS);
+    assert!(bin_window(h, 8).is_none());
+    // The edge belongs to the bin that starts there.
+    let b = bin_window(h, 5).expect("bin 5");
+    assert_eq!(b.lo, -250.0);
+    assert_eq!(bin_label(&bin_window(h, 6).unwrap()), "0.00 to 0.25");
+    // The bin far out is out of reach of the route.
+    let far = BinWindow { start: 2000, ..w };
+    assert!(bin_note(&far, 0, 1000).contains("after the 1 000 worst"));
+
+    let mut t = ready_model(0.0);
+    t.set_bin(Some(4));
+    let (ask, count) = paths_ask(&mut t, 10.0);
+    assert_eq!(count, 600);
+    // Slacks from -600 up, one a ps: the bin [-500, -250) holds 250 of them.
+    t.apply(10.0, CID, paths_reply(&ask, 600, -600.0));
+    let shown = t.shown();
+    assert_eq!(shown.len(), 250);
+    assert!(shown.iter().all(|i| {
+        let s = t.rows[*i].slack;
+        (-500.0..-250.0).contains(&s)
+    }));
+    assert_eq!(t.bin_window().map(|w| w.count), Some(342));
+    assert!(t.note().contains("250 of 342"), "{}", t.note());
+    // Lifting the bin shows every row again.
+    t.set_bin(None);
+    assert_eq!(t.shown().len(), 600);
+    // Another check has its own bins: the bin is lifted.
+    t.set_bin(Some(1));
+    t.set_check(Check::Hold);
+    assert_eq!(t.bin, None);
+    assert!(t.rows.is_empty());
+}
+
+#[test]
+fn the_selection_steps_through_the_shown_rows_and_opens_the_next_page() {
+    let mut t = ready_model(0.0);
+    let (ask, _) = paths_ask(&mut t, 10.0);
+    t.apply(10.0, CID, paths_reply(&ask, 100, -50.0));
+    t.step(1);
+    assert_eq!(t.sel_id, Some(0));
+    t.step(1);
+    assert_eq!(t.sel_id, Some(1));
+    t.step(-5);
+    assert_eq!(t.sel_id, Some(0));
+    t.select(99);
+    t.step(1);
+    assert_eq!(t.sel_id, Some(99));
+    assert_eq!(t.pages, 2, "at the last row, the next page opens");
+    // The path of the selected row is asked with the names of the rows.
+    t.touch(20.0);
+    let asks = t.tick(20.0);
+    assert!(
+        asks.iter().any(|a| matches!(
+            a,
+            Ask::Path {
+                n: 99,
+                check: Check::Setup,
+                ..
+            }
+        )),
+        "{asks:?}"
+    );
+}
+
+fn path_with_stages(stages: usize) -> PathFull {
+    let mut points = Vec::new();
+    let mut arrival = 800.0;
+    for s in 0..stages {
+        arrival += 100.0;
+        points.push(Point {
+            kind: "pin".into(),
+            pin: format!("U{s}/Y"),
+            cell: Some(format!("U{s}")),
+            master: Some("nand2_1".into()),
+            fanout: None,
+            cap: None,
+            slew: Some(120.0),
+            incr: 100.0,
+            arrival,
+            edge: "rise".into(),
+            x: Some(1000 * i32::try_from(s).unwrap()),
+            y: Some(500),
+        });
+        if s + 1 < stages {
+            arrival += 10.0;
+            points.push(Point {
+                kind: "net".into(),
+                pin: format!("n{s}"),
+                cell: None,
+                master: None,
+                fanout: Some(2),
+                cap: Some(3.5),
+                slew: Some(121.0),
+                incr: 10.0,
+                arrival,
+                edge: "rise".into(),
+                x: None,
+                y: None,
+            });
+        }
+    }
+    let required = 25_000.0 + 850.0 - 150.0 - 100.0;
+    PathFull {
+        id: 0,
+        check: "setup".into(),
+        startpoint: "r0/CLK".into(),
+        endpoint: "r1/D".into(),
+        launch_clock: Some("clk".into()),
+        capture_clock: Some("clk".into()),
+        edge: "rise".into(),
+        slack: required - arrival,
+        arrival,
+        required,
+        depth: 3,
+        delay: arrival - 800.0,
+        launch: Launch {
+            clock: Some("clk".into()),
+            edge: "rise".into(),
+            kind: "reg".into(),
+            name: "r0/CLK".into(),
+            cell: Some("dfxtp_2".into()),
+            edge_time: 0.0,
+            latency: 800.0,
+            propagated: true,
+            ext_delay: None,
+            borrow: None,
+        },
+        capture: Some(Capture {
+            clock: Some("clk".into()),
+            edge: "rise".into(),
+            kind: "reg".into(),
+            name: "r1/CLK".into(),
+            cell: Some("dfxtp_1".into()),
+            edge_time: 25_000.0,
+            latency: 850.0,
+            propagated: true,
+            reconvergence_pessimism: None,
+            uncertainty: -150.0,
+            check: "lib_setup".into(),
+            check_delta: -100.0,
+        }),
+        points,
+    }
+}
+
+#[test]
+fn the_timeline_puts_launch_and_capture_on_one_axis() {
+    let p = path_with_stages(3);
+    let tl = path::timeline(&p, Some(2)).expect("a timeline");
+    // The latency first, then one bar per delay, each starting where the one before ended.
+    assert_eq!((tl.launch[0].t0, tl.launch[0].t1), (0.0, 800.0));
+    for w in tl.launch.windows(2) {
+        assert!((w[1].t0 - w[0].t1).abs() < 1e-9, "{w:?}");
+    }
+    assert_eq!(tl.launch.len(), 1 + p.points.len());
+    assert_eq!(tl.launch.last().unwrap().t1, p.arrival);
+    assert_eq!(tl.period, Some((0.0, 25_000.0)));
+    assert_eq!(tl.capture_latency, Some((25_000.0, 25_850.0)));
+    assert!(tl.slack > 0.0);
+    assert_eq!(tl.result.0, tl.arrival);
+    assert_eq!(tl.result.1, tl.required);
+    assert!(tl.tmax >= 25_850.0);
+    // Exactly the selected point is outlined.
+    let sel: Vec<_> = tl.launch.iter().filter(|s| s.sel).collect();
+    assert_eq!(sel.len(), 1);
+    assert_eq!(sel[0].point, Some(2));
+    // The axis maps the ends to the ends and stays inside them.
+    assert_eq!(path::axis_x(0.0, tl.tmax, 58.0, 550.0), 58.0);
+    assert_eq!(path::axis_x(tl.tmax, tl.tmax, 58.0, 550.0), 550.0);
+    assert_eq!(path::axis_x(tl.tmax * 2.0, tl.tmax, 58.0, 550.0), 550.0);
+    assert!((path::axis_x(tl.tmax / 2.0, tl.tmax, 0.0, 100.0) - 50.0).abs() < 1e-4);
+    // Ticks are round multiples inside the axis.
+    assert!(tl.ticks.len() >= 2 && tl.ticks.len() <= 9, "{:?}", tl.ticks);
+    assert_eq!(tl.ticks[0], 0.0);
+    assert!(tl.ticks.iter().all(|t| *t <= tl.tmax + 1e-6));
+    let step = tl.ticks[1] - tl.ticks[0];
+    assert!(
+        tl.ticks
+            .windows(2)
+            .all(|w| ((w[1] - w[0]) - step).abs() < 1e-6)
+    );
+    // A failing path draws its result bar from the arrival to the required time.
+    let mut late = p.clone();
+    late.arrival = late.required + 1284.0;
+    late.slack = -1284.0;
+    let tl = path::timeline(&late, None).expect("a timeline");
+    assert_eq!(tl.result, (late.required, late.arrival));
+    assert!(tl.tmax >= late.arrival);
+    // No capture side: no period bar.
+    late.capture = None;
+    let tl = path::timeline(&late, None).expect("a timeline");
+    assert_eq!((tl.period, tl.capture_latency), (None, None));
+    assert!(
+        path::timeline(
+            &PathFull {
+                points: Vec::new(),
+                ..p
+            },
+            None
+        )
+        .is_none()
+    );
+}
+
+#[test]
+fn the_profile_bar_spans_the_increment() {
+    assert_eq!(path::profile_span(500.0, 100.0, 1000.0), Some((0.4, 0.5)));
+    // A negative increment is a bar the other way round.
+    assert_eq!(path::profile_span(500.0, -100.0, 1000.0), Some((0.5, 0.6)));
+    assert_eq!(path::profile_span(5000.0, 100.0, 1000.0), Some((1.0, 1.0)));
+    assert_eq!(path::profile_span(500.0, 100.0, 0.0), None);
+}
+
+#[test]
+fn a_long_path_folds_its_middle_into_one_row() {
+    let p = path_with_stages(40);
+    let all = path::rows(
+        &p,
+        Layout {
+            open_middle: true,
+            ..Layout::default()
+        },
+    );
+    let folded = path::rows(&p, Layout::default());
+    let pins = |rows: &[path::Row]| {
+        rows.iter()
+            .filter(|r| r.kind == RowKind::Pin && r.stage.is_some())
+            .count()
+    };
+    assert_eq!(pins(&all), 40);
+    let more: Vec<_> = folded.iter().filter(|r| r.kind == RowKind::More).collect();
+    assert_eq!(more.len(), 1);
+    assert_eq!(more[0].point, "stages 4 to 37 · 68 points");
+    // The three first and the three last stages stay, the sum of the increments is kept.
+    assert_eq!(pins(&folded), 6);
+    let hidden: f64 = p.points
+        [path::stages(&p.points, 0)[3].start..path::stages(&p.points, 0)[36].end]
+        .iter()
+        .map(|q| q.incr)
+        .sum();
+    assert_eq!(more[0].incr, Some(hidden));
+    assert_eq!(more[0].path, Some(p.points[p.points.len() - 6].arrival));
+    // A short path is never folded.
+    let short = path_with_stages(path::COLLAPSE_OVER);
+    assert!(
+        path::rows(&short, Layout::default())
+            .iter()
+            .all(|r| r.kind != RowKind::More)
+    );
+    // The stage of the selected point stays, and the fold splits in two around it.
+    let sel = path::stages(&p.points, 0)[20].start;
+    let split = path::rows(
+        &p,
+        Layout {
+            selected: Some(sel),
+            ..Layout::default()
+        },
+    );
+    assert_eq!(split.iter().filter(|r| r.kind == RowKind::More).count(), 2);
+    assert!(split.iter().any(|r| r.index == Some(sel)));
+    // A folded section has only its header.
+    let mut folded_sections = Layout::default();
+    folded_sections.folded[path::Sec::Data.index()] = true;
+    let rows = path::rows(&p, folded_sections);
+    assert!(
+        rows.iter()
+            .all(|r| r.kind != RowKind::Pin || r.stage.is_none())
+    );
+}
+
+#[test]
+fn the_capture_rows_say_n_a_for_a_pessimism_the_timer_does_not_remove() {
+    let p = path_with_stages(2);
+    let rows = path::rows(&p, Layout::default());
+    let r = rows
+        .iter()
+        .find(|r| r.point == "clock reconvergence pessimism")
+        .expect("the row");
+    assert_eq!(r.incr_text(), "n/a");
+    let mut with = p.clone();
+    with.capture.as_mut().unwrap().reconvergence_pessimism = Some(60.0);
+    let rows = path::rows(&with, Layout::default());
+    let r = rows
+        .iter()
+        .find(|r| r.point == "clock reconvergence pessimism")
+        .unwrap();
+    assert_eq!(r.incr_text(), "+0.060");
+    // The uncertainty and the check have their own rows; the required time closes the section.
+    let names: Vec<&str> = rows.iter().map(|r| r.point.as_str()).collect();
+    assert!(names.contains(&"clock uncertainty"));
+    assert!(names.contains(&"library setup time"));
+    // Result: the slack of a failing path is VIOLATED.
+    let mut late = p;
+    late.slack = -1284.0;
+    let rows = path::rows(&late, Layout::default());
+    let last = rows.last().unwrap();
+    assert_eq!(
+        (last.kind, last.point.as_str()),
+        (RowKind::Violated, "slack (VIOLATED)")
+    );
+    assert_eq!(last.path, Some(-1284.0));
+}
+
+#[test]
+fn copy_as_text_writes_the_header_and_the_table() {
+    let mut p = path_with_stages(2);
+    p.slack = -1284.0;
+    let text = path::path_text(&p);
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines[0], "Startpoint: r0/CLK (rising edge, clk)");
+    assert_eq!(lines[1], "Endpoint: r1/D (rising edge, clk)");
+    assert_eq!(lines[2], "Path group: clk");
+    assert_eq!(lines[3], "Check: Setup (max delay)");
+    assert_eq!(lines[4], "");
+    assert!(
+        lines[5].starts_with("Point") && lines[5].ends_with("Path"),
+        "{}",
+        lines[5]
+    );
+    assert_eq!(lines[6], "Launch clock");
+    assert!(
+        lines[7].starts_with("clock clk (rising edge)"),
+        "{}",
+        lines[7]
+    );
+    assert!(text.contains("\nData path\n"));
+    assert!(text.contains("\nCapture clock\n"));
+    // The net row and a pin row carry their numbers.
+    let pin = lines
+        .iter()
+        .find(|l| l.starts_with("U0/Y"))
+        .expect("pin row");
+    assert!(
+        pin.contains("nand2_1")
+            && pin.contains("0.120")
+            && pin.contains("0.100")
+            && pin.ends_with(" r"),
+        "{pin}"
+    );
+    let net = lines
+        .iter()
+        .find(|l| l.starts_with("n0 "))
+        .expect("net row");
+    assert!(
+        net.contains("net") && net.contains("3.500") && net.contains("0.010"),
+        "{net}"
+    );
+    assert!(text.contains("clock reconvergence pessimism"));
+    assert!(text.contains("n/a"));
+    assert!(text.trim_end().ends_with("slack (VIOLATED)                                                                       -1.284")
+        || text.trim_end().lines().last().unwrap().contains("slack (VIOLATED)")
+            && text.trim_end().ends_with("-1.284"));
+    // Nothing is folded in the text, however long the path.
+    let long = path::path_text(&path_with_stages(40));
+    assert!(!long.contains("stages 4 to"));
+    assert_eq!(long.matches("/Y").count(), 40);
+    // No line ends in a blank.
+    assert!(text.lines().all(|l| l == l.trim_end()));
+}
+
+#[test]
+fn an_answer_for_another_content_id_is_dropped() {
+    let mut t = ready_model(0.0);
+    let (ask, _) = paths_ask(&mut t, 10.0);
+    // The right answer to the wrong view: nothing changes.
+    let mut other = ask.clone();
+    if let Ask::Paths { cid, .. } = &mut other {
+        *cid = "c2".into();
+    }
+    t.apply(10.0, CID, paths_reply(&other, 100, 0.0));
+    assert!(t.rows.is_empty());
+    // The answer of this view, but the view on screen is another one.
+    t.apply(10.0, "c2", paths_reply(&ask, 100, 0.0));
+    assert!(t.rows.is_empty());
+    // A state of an old view does not turn a ready timer into anything else.
+    t.apply(
+        10.0,
+        CID,
+        answer(
+            Ask::State { cid: "c0".into() },
+            Reply::State(state("failed")),
+        ),
+    );
+    assert_eq!(t.analysis(10.0).chip().kind, ChipKind::Ready);
+    // The right one is taken.
+    t.apply(10.0, CID, paths_reply(&ask, 100, 0.0));
+    assert_eq!(t.rows.len(), 100);
+}
+
+#[test]
+fn an_answer_for_other_names_or_another_check_is_dropped() {
+    let mut t = ready_model(0.0);
+    let (ask, _) = paths_ask(&mut t, 10.0);
+    // The user changes the check while the request is on its way.
+    t.set_check(Check::Hold);
+    t.apply(10.0, CID, paths_reply(&ask, 100, 0.0));
+    assert!(t.rows.is_empty(), "a setup table under the hold check");
+    assert!(t.rows_key.is_none());
+    // The same for the names.
+    let mut t = ready_model(0.0);
+    let (ask, _) = paths_ask(&mut t, 10.0);
+    t.edit.to = "r1/D".into();
+    t.apply_edit();
+    t.apply(10.0, CID, paths_reply(&ask, 100, 0.0));
+    assert!(t.rows.is_empty());
+    let (ask2, _) = paths_ask(&mut t, 11.0);
+    let Ask::Paths { filter, .. } = &ask2 else {
+        panic!("paths");
+    };
+    assert_eq!(filter.to, "r1/D");
+    t.apply(11.0, CID, paths_reply(&ask2, 3, 0.0));
+    assert_eq!(t.rows.len(), 3);
+    // A path of rows that are gone is dropped too.
+    t.select(1);
+    t.touch(12.0);
+    let asks = t.tick(12.0);
+    let path_ask = asks
+        .iter()
+        .find(|a| matches!(a, Ask::Path { .. }))
+        .cloned()
+        .expect("path ask");
+    t.edit.to.clear();
+    t.apply_edit();
+    t.apply(
+        12.0,
+        CID,
+        answer(path_ask, Reply::Path(Box::new(path_with_stages(2)))),
+    );
+    assert!(t.path.is_none());
+}
+
+#[test]
+fn a_new_content_id_starts_the_timing_views_over() {
+    let mut t = ready_model(0.0);
+    let (ask, _) = paths_ask(&mut t, 10.0);
+    t.apply(10.0, CID, paths_reply(&ask, 100, 0.0));
+    t.select(3);
+    t.check = Check::Hold;
+    t.show = false;
+    t.sync_cid(CID);
+    assert_eq!(t.rows.len(), 100, "the same content id keeps its rows");
+    t.sync_cid("c2");
+    assert!(t.rows.is_empty() && t.summary.is_none() && t.sel_id.is_none() && t.path.is_none());
+    assert!(t.state.is_none());
+    // The user's choices stay.
+    assert_eq!(t.check, Check::Hold);
+    assert!(!t.show);
+    // The old view's answers no longer count.
+    t.apply(11.0, "c2", paths_reply(&ask, 100, 0.0));
+    assert!(t.rows.is_empty());
+}
+
+#[test]
+fn a_failed_request_is_not_asked_again_until_something_changes() {
+    let mut t = ready_model(0.0);
+    let (ask, _) = paths_ask(&mut t, 10.0);
+    t.apply(
+        10.0,
+        CID,
+        answer(ask, Reply::Failed("400 invalid_params: TIM0702".into())),
+    );
+    assert_eq!(t.list_failure(), Some("400 invalid_params: TIM0702"));
+    for frame in 11..40 {
+        t.touch(f64::from(frame));
+        assert!(
+            t.tick(f64::from(frame))
+                .iter()
+                .all(|a| !matches!(a, Ask::Paths { .. }))
+        );
+    }
+    t.edit.from = "other".into();
+    t.apply_edit();
+    assert!(t.list_failure().is_none());
+    t.touch(41.0);
+    assert!(t.tick(41.0).iter().any(|a| matches!(a, Ask::Paths { .. })));
+}
+
+#[test]
+fn an_old_server_without_timing_is_shown_as_not_served() {
+    let mut t = Timing::new(CID);
+    let ask = t.tick(0.0).remove(0);
+    t.apply(0.0, CID, answer(ask, Reply::Missing));
+    let c = t.analysis(0.0).chip();
+    assert_eq!((c.kind, c.text.as_str()), (ChipKind::Na, "not served"));
+    assert!(
+        t.tick(100.0).is_empty(),
+        "no polling of a server without the route"
+    );
+}
+
+#[test]
+fn the_table_note_says_what_a_search_walked() {
+    assert_eq!(list_note(1, false, None, false), "1 path");
+    assert_eq!(list_note(1207, true, None, false), "1 207 paths so far");
+    assert_eq!(
+        list_note(3, false, Some(2000), true),
+        "3 paths, scanned 2 000 paths (limit reached, a match may be missing)"
+    );
+    assert_eq!(
+        list_note(3, false, Some(40), false),
+        "3 paths, scanned 40 paths"
+    );
+}
+
+#[test]
+fn numbers_are_written_like_the_mock_up() {
+    assert_eq!(path::ns(-1284.0), "-1.284");
+    assert_eq!(path::ns(-0.2), "0.000");
+    assert_eq!(path::ns(25_000.0), "25.000");
+    assert_eq!(path::group(1207), "1 207");
+    assert_eq!(path::group(18_412), "18 412");
+    assert_eq!(path::group(7), "7");
+    assert_eq!(path::group(1_000_000), "1 000 000");
+}
+
+#[test]
+fn round_steps_and_ticks() {
+    assert_eq!(path::nice_step(27.5, 8), 5.0);
+    assert_eq!(path::nice_step(1.0, 4), 0.5);
+    assert_eq!(path::nice_step(1600.0, 4), 500.0);
+    assert_eq!(path::nice_step(0.0, 4), 1.0);
+    assert_eq!(path::tick_positions(10.0, 5.0), vec![0.0, 5.0, 10.0]);
+    assert_eq!(path::tick_positions(f64::NAN, 5.0), vec![0.0]);
+}
+
+#[test]
+fn the_histogram_bin_under_the_pointer() {
+    assert_eq!(view::bin_at(10.0, 10.0, 110.0, 10), Some(0));
+    assert_eq!(view::bin_at(19.9, 10.0, 110.0, 10), Some(0));
+    assert_eq!(view::bin_at(20.0, 10.0, 110.0, 10), Some(1));
+    assert_eq!(view::bin_at(109.9, 10.0, 110.0, 10), Some(9));
+    assert_eq!(view::bin_at(110.0, 10.0, 110.0, 10), None);
+    assert_eq!(view::bin_at(5.0, 10.0, 110.0, 10), None);
+    assert_eq!(view::bin_at(50.0, 10.0, 110.0, 0), None);
+}
+
+#[test]
+fn zoom_to_path_fits_the_placed_pins() {
+    let p = path_with_stages(3);
+    let b = path::bbox(&p.points).expect("a box");
+    assert_eq!(b, [0, 500, 2000, 500]);
+    let cam = path::fit_box(b, 800.0, 600.0);
+    assert_eq!(cam.center, [1000.0, 500.0]);
+    // The box (at least 2000 DBU) fits with a margin.
+    assert!(
+        (cam.scale - 600.0 * 0.8 / 2000.0).abs() < 1e-9,
+        "the shorter side limits"
+    );
+    // Pins without a place are not on the line.
+    let mut q = p;
+    q.points[0].x = None;
+    assert_eq!(path::trace(&q.points).len(), 2);
+    assert!(path::bbox(&[]).is_none());
+    // The nearest point within the radius, by screen distance.
+    let trace = path::trace(&path_with_stages(3).points);
+    let to_screen = |p: [i32; 2]| [p[0] as f32 / 10.0, p[1] as f32 / 10.0];
+    assert_eq!(
+        path::nearest_point(&trace, [101.0, 51.0], 5.0, to_screen),
+        Some(2)
+    );
+    assert_eq!(
+        path::nearest_point(&trace, [150.0, 150.0], 5.0, to_screen),
+        None
+    );
+}
+
+#[test]
+fn the_path_filter_is_sent_encoded_and_only_when_set() {
+    let f = PathFilter {
+        from: "a/b[3]".into(),
+        to: "x y".into(),
+        ..PathFilter::default()
+    };
+    assert_eq!(f.query(), "&from=a%2Fb%5B3%5D&to=x%20y");
+    assert_eq!(PathFilter::default().query(), "");
+    assert_eq!(f.names(), 2);
+}

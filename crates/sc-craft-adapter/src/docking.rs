@@ -55,7 +55,7 @@ impl Panel {
             Self::Console => "Console",
             Self::TimingPaths => "Timing Paths",
             Self::SlackHistogram => "Slack Histogram",
-            Self::PathInspector => "Path Details",
+            Self::PathInspector => "Path Inspector",
         }
     }
 
@@ -133,11 +133,14 @@ pub fn default_layout() -> Layout<Panel> {
                 side: Side::End,
                 columns: vec![
                     Column::new(
-                        vec![Group::new(vec![Panel::Properties, Panel::Layers], 1)],
+                        vec![Group::new(
+                            vec![Panel::Properties, Panel::Layers, Panel::PathInspector],
+                            1,
+                        )],
                         300.0,
                     ),
                     Column {
-                        groups: vec![Group::new(vec![Panel::Hierarchy, Panel::PathInspector], 0)],
+                        groups: vec![Group::new(vec![Panel::Hierarchy], 0)],
                         width: 300.0,
                         iconic: true,
                         iconic_width: Some(38.0),

@@ -145,6 +145,7 @@ enum Wait {
         id: u32,
     },
     Console,
+    Timing,
 }
 
 /// An open design: the session, the tiles and the state of the panels.
@@ -195,6 +196,10 @@ pub struct Connected {
     pub highlight: Option<Highlight>,
     /// The wires, pins and fly-lines of the selection.
     pub links: crate::netview::NetView,
+    /// The timing views: state, summary, paths and the path on the canvas.
+    pub timing: crate::timing::Timing,
+    /// The size of the canvas in points, as of the last frame (for "zoom to").
+    pub canvas_px: [f32; 2],
     /// The hierarchy, by parent.
     pub tree: HashMap<Option<(String, u32)>, Node>,
     /// The search box.
@@ -296,6 +301,8 @@ impl Connected {
             props: None,
             highlight: None,
             links: crate::netview::NetView::default(),
+            timing: crate::timing::Timing::new(&meta.cid),
+            canvas_px: [0.0, 0.0],
             tree: HashMap::new(),
             search: Search::default(),
             console: String::new(),
@@ -334,6 +341,11 @@ impl Connected {
     fn send(&mut self, req: Req, wait: Wait) {
         let ticket = self.session.request(req);
         self.waiting.insert(ticket, wait);
+    }
+
+    /// Sends a request of the timing views to the session threads.
+    pub fn send_timing(&mut self, ask: crate::timing::Ask) {
+        self.send(Req::Timing(ask), Wait::Timing);
     }
 
     /// Asks for the children of `parent` (`None`: the top), from the first page.
@@ -647,6 +659,8 @@ impl Connected {
                 self.send(Req::Net { cid, id: h.net }, Wait::Net);
             }
         }
+        let active = self.cid();
+        self.timing.sync_cid(&active);
         let now = self.now();
         let again = self.links.retry(now);
         self.send_wants(again);
@@ -655,6 +669,9 @@ impl Connected {
                 continue;
             };
             self.apply(wait, resp);
+        }
+        for ask in self.timing.tick(now) {
+            self.send_timing(ask);
         }
     }
 
@@ -745,6 +762,10 @@ impl Connected {
                         d["message"].as_str().unwrap_or("")
                     ));
                 }
+            }
+            (Wait::Timing, Resp::Timing(ans)) => {
+                let (now, active) = (self.now(), self.cid());
+                self.timing.apply(now, &active, ans);
             }
             (Wait::Console, Resp::Cancelled) => self.output.push("cancel requested".into()),
             (wait, Resp::Failed(e)) => match wait {

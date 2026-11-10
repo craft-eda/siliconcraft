@@ -32,7 +32,7 @@ pub fn view_box(a: [f64; 2], b: [f64; 2]) -> [i32; 4] {
     ]
 }
 
-fn at(rect: Rect, c: &Connected, p: [i32; 2]) -> Pos2 {
+pub(crate) fn at(rect: Rect, c: &Connected, p: [i32; 2]) -> Pos2 {
     let s = screen_point(rect, &c.cam, [f64::from(p[0]), f64::from(p[1])]);
     Pos2::new(
         s[0].clamp(-1.0e7, 1.0e7) as f32,

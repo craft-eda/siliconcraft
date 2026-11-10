@@ -145,7 +145,7 @@ fn report_panels_have_stable_default_locations() {
     assert_eq!(columns[0].groups.len(), 1);
     assert_eq!(
         columns[0].groups[0].panels,
-        vec![Panel::Properties, Panel::Layers]
+        vec![Panel::Properties, Panel::Layers, Panel::PathInspector]
     );
     assert_eq!(columns[0].groups[0].active, 1);
     assert!(columns[1].iconic);
@@ -156,10 +156,7 @@ fn report_panels_have_stable_default_locations() {
         1,
         "the icon rail must not divide every icon"
     );
-    assert_eq!(
-        columns[1].groups[0].panels,
-        vec![Panel::Hierarchy, Panel::PathInspector]
-    );
+    assert_eq!(columns[1].groups[0].panels, vec![Panel::Hierarchy]);
 }
 
 #[test]

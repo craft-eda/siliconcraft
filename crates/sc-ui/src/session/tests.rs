@@ -522,6 +522,55 @@ fn the_reaper_drops_off_the_calling_thread() {
 }
 
 #[test]
+fn the_timing_client_reads_the_state_routes_of_a_real_server() {
+    use crate::timing::{Ask, Reply, serve};
+    let (_dir, running, _run) = server();
+    let api = Api::unix(&running.sock);
+    let cid = running.cid.clone();
+    // A timer that nobody asked for is not run, and the state route does not start it.
+    let first = serve(&api, Ask::State { cid: cid.clone() });
+    let Reply::State(s) = first.reply else {
+        panic!("{:?}", first.reply);
+    };
+    assert_eq!(s.state, "not_run");
+    // The checkpoint has no library set or no constraints: the first summary starts the build
+    // and the answer is a 202 or a 409 with the state in the body, never a failure of the call.
+    let mut last = None;
+    for _ in 0..200 {
+        let a = serve(&api, Ask::Summary { cid: cid.clone() });
+        match a.reply {
+            Reply::Pending(s) if s.state == "running" => {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            other => {
+                last = Some(other);
+                break;
+            }
+        }
+    }
+    let Some(Reply::Pending(s)) = last else {
+        panic!("the build did not end: {last:?}");
+    };
+    assert!(s.state == "unavailable" || s.state == "failed", "{s:?}");
+    assert!(s.code.as_deref().is_some_and(|c| !c.is_empty()), "{s:?}");
+    assert!(!s.line.clone().unwrap_or_default().is_empty(), "{s:?}");
+    // The state route says the same and the chip shows the code.
+    let Reply::State(again) = serve(&api, Ask::State { cid: cid.clone() }).reply else {
+        panic!("state");
+    };
+    assert_eq!(again.code, s.code);
+    assert_eq!(again.analysis(0.0).chip().text, s.code.unwrap());
+    // Another content id is 404.
+    let other = serve(
+        &api,
+        Ask::State {
+            cid: "00000000".repeat(8),
+        },
+    );
+    assert_eq!(other.reply, Reply::Missing);
+}
+
+#[test]
 fn an_unknown_content_id_is_not_cached_as_an_empty_tile() {
     use crate::tiles::{CachedSource, DiskCache};
     let (dir, running, _run) = server();

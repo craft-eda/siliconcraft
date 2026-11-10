@@ -16,6 +16,7 @@ mod session;
 mod settings;
 mod snap;
 mod tiles;
+mod timing;
 mod toolbar;
 pub mod view_style;
 mod vruler;

@@ -409,6 +409,16 @@ impl eframe::App for Workstation {
         }
         self.model.poll(&self.repaint);
         let mut actions = Vec::new();
+        if let Some(c) = self.model.conn.as_mut() {
+            if let Some(panel) = c.timing.take_raise() {
+                actions.push(menu::Action::ShowPanel(panel));
+            }
+            // A running timer is polled and a waiting request is sent when its time comes:
+            // a frame at least every half second until then, and none after.
+            if c.timing.needs_wake(c.clock) {
+                ctx.request_repaint_after(std::time::Duration::from_millis(500));
+            }
+        }
         if let Some(native) = self.native_menu.as_mut() {
             menu::sync_native(
                 native,
@@ -525,6 +535,14 @@ impl eframe::App for Workstation {
             .unwrap_or_default();
         let selection = selection_text(&self.model);
         let mode = connection_text(&self.model);
+        let timing_state = self.model.conn.as_ref().map(crate::timing::view::status);
+        let status_chips: Vec<crate::kit::status_bar::StatusChip<'_>> = timing_state
+            .iter()
+            .map(|state| crate::kit::status_bar::StatusChip {
+                name: "Timing",
+                state,
+            })
+            .collect();
         egui::Panel::bottom("status")
             .exact_size(crate::kit::status_bar::HEIGHT)
             .frame(egui::Frame::NONE)
@@ -536,11 +554,14 @@ impl eframe::App for Workstation {
                         zoom: &zoom,
                         tool: self.model.tool.label(),
                         mode: &mode,
-                        chips: &[],
+                        chips: &status_chips,
                         selection: &selection,
                         coordinates: &coordinates,
                     },
                 );
+                if out.chip_clicked == Some(0) {
+                    actions.push(menu::Action::ShowPanel(Panel::TimingPaths));
+                }
                 egui::Popup::menu(&out.zoom).show(|ui| {
                     if ui.button("Fit view").clicked() {
                         actions.push(menu::Action::FitView);
@@ -1062,7 +1083,7 @@ mod tests {
     }
 
     #[test]
-    fn review_request_raises_the_existing_iconic_panel() {
+    fn review_request_raises_the_existing_panel() {
         let mut app = Workstation::from_saved(None);
         let ctx = egui::Context::default();
         app.review_panel(Panel::PathInspector, &ctx);
