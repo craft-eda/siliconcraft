@@ -1749,7 +1749,7 @@ fn a_child_held_by_the_parents_enable_is_replaced_and_its_cone_removed() {
     assert_eq!(out_driver(&s.ir, c, "o"), Lit::FALSE);
     assert_eq!(out_driver(&s.ir, t, "o"), Lit::FALSE);
     assert!(!s.ir.is_alive(q.node()));
-    assert!(messages(&pass, "SYN0912").is_empty());
+    assert_eq!(messages(&pass, "SYN0912"), Vec::<String>::new());
     assert!(
         messages(&pass, "SYN0901")
             .iter()
@@ -1793,7 +1793,7 @@ fn a_loop_across_a_boundary_is_replaced_and_its_cone_removed() {
     observe(&mut ir, t, &[p]);
     let (s, pass) = prove_and_remove(ir);
     assert!(!s.ir.is_alive(p.node()));
-    assert!(messages(&pass, "SYN0912").is_empty());
+    assert_eq!(messages(&pass, "SYN0912"), Vec::<String>::new());
 }
 
 #[test]
