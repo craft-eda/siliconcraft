@@ -361,7 +361,7 @@ fn without_iterations_the_conflict_stays_with_a_warning() {
     assert_eq!(d[0].code().as_str(), "RTE0009");
     assert!(
         d[0].message.contains(
-            "in 4 edge and layer pairs after 0 iterations (`route.global.iterations` and `route.global.refine_iterations` reached)"
+            "in 4 edge and layer pairs after 0 iterations (the main stage reached `route.global.iterations`, the refinement stage reached `route.global.refine_iterations`)"
         ),
         "{}",
         d[0].message
@@ -477,7 +477,7 @@ fn the_main_stage_runs_to_its_bound_and_the_refinement_stage_after_it() {
             assert!(
                 warning[0]
                     .message
-                    .contains("`route.global.refine_iterations` reached"),
+                    .contains("the refinement stage reached `route.global.refine_iterations`"),
                 "{}",
                 warning[0].message
             );
@@ -528,7 +528,7 @@ fn the_refinement_stage_clears_overflow_the_main_stage_left() {
 }
 
 #[test]
-fn the_refinement_stage_never_raises_the_overflow_even_with_a_bulk_schedule() {
+fn the_refinement_stage_runs_in_regions_so_a_bulk_schedule_cannot_raise_the_overflow() {
     // The edge cost of the stage is flat, so nets that search on frozen demand in a bulk batch
     // would all take the same free edge: the stage routes in regions, one net after the other,
     // and a net never leaves its edges with more overflow than it found.
@@ -559,6 +559,45 @@ fn the_refinement_stage_never_raises_the_overflow_even_with_a_bulk_schedule() {
         }
         assert!(rep.iterations.iter().any(|s| s.refine), "{rep:?}");
     }
+}
+
+#[test]
+fn overflow_on_nets_too_large_for_the_maze_ends_the_run_with_no_net_and_reports_them() {
+    // Both nets span 10 nodes; a search of at most 5 nodes takes neither, so nothing can be
+    // rerouted: the run ends at once, the skipped nets are in the iteration, and the warning
+    // and the note say so.
+    let (g, view) = one_row_case();
+    let mut neg = negotiation();
+    neg.max_nodes = 5;
+    let mut r = PatternRouter::new(RouterParts {
+        grid: g.clone(),
+        cost: Box::new(LogisticCost::new(4.0, 1.0, 20)),
+        topology: Box::new(SteinerTopology::new(SteinerKnobs::new(11, 0.45)).unwrap()),
+        assign: Box::new(PatternDp),
+        pin_layer: -1,
+        z: true,
+        window: WINDOW,
+        negotiation: neg,
+    });
+    let rep = r.route(&view, &Job::new(None)).unwrap();
+    assert_eq!(rep.stop, sc_route::Stop::NoNet, "{rep:?}");
+    assert_eq!(rep.runs(), 1);
+    assert_eq!(rep.iterations[1].skipped, 2);
+    assert_eq!(rep.iterations[1].rerouted, 0);
+    let d = rep.diagnostics();
+    let codes: Vec<_> = d.iter().map(|x| x.code().as_str()).collect();
+    assert_eq!(codes, ["RTE0009", "RTE0010"], "{d:?}");
+    assert!(
+        d[0].message
+            .contains("no net on overflow could be rerouted"),
+        "{}",
+        d[0].message
+    );
+    assert!(
+        d[1].message.starts_with("2 nets on overflow"),
+        "{}",
+        d[1].message
+    );
 }
 
 #[test]

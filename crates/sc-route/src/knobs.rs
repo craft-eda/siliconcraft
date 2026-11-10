@@ -71,8 +71,9 @@ sc_api::knobs! {
         main_overflow_share: f64 = 0.0002, range(0.0, 1.0), proposed, experimental, semantic;
         /// The most iterations of the refinement stage, where every net on an overflowed edge is
         /// ripped up and rerouted at a cost of 1 per overflowed edge and 0 otherwise (TCAD 2010,
-        /// p. 1934), in the order of the most overflowed edges crossed first. The stage ends
-        /// earlier when no overflow is left. The paper gives no count. Proposed: our own value,
+        /// p. 1934). The paper's order, the most overflowed edges crossed first, holds only inside a
+        /// region of the maze schedule; the schedule orders regions, phases and squares first (an
+        /// order of ours). The stage ends earlier when no overflow is left. The paper gives no count. Proposed: our own value,
         /// see the global routing page.
         refine_iterations: i64 = 10, range(0, 1000), proposed, experimental, semantic;
         /// The growth of the margin of a box per iteration of the refinement stage, in GCells:

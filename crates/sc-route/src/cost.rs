@@ -382,9 +382,9 @@ impl CostModel for NthuCost {
     }
 }
 
-/// The multiplier of an edge that one more wire would overflow in [`RefineCost`]: 2^12 times
-/// the cost of a free edge, so that a path through one overflowed edge costs more than any
-/// detour a box allows.
+/// The multiplier of an edge that one more wire would overflow in [`RefineCost`]: 4096 times
+/// that of a free edge ([`UNIT`]), so one step over an overflowed edge costs as much as 4096
+/// steps over free ones.
 pub const REFINE_OVER: u32 = 1 << 20;
 
 /// The cost of the refinement stage of NTHU-Route 2.0 (TCAD 2010, p. 1934): an edge costs 1 if it
@@ -433,8 +433,10 @@ impl CostModel for RefineCost {
         (u64::from(REFINE_OVER) * along.max(0).unsigned_abs()).max(self.via)
     }
 
+    /// An upper bound, not the cost of an overflowed edge: no step of the refinement stage is
+    /// counted as saturated.
     fn max_unit(&self) -> u32 {
-        REFINE_OVER
+        u32::MAX
     }
 }
 
@@ -636,6 +638,6 @@ mod tests {
         assert_eq!(c.wire_unit(1, 0, 100, 0, 0), REFINE_OVER);
         assert_eq!(c.via(), 7 * u64::from(UNIT));
         assert_eq!(c.min_unit(), UNIT);
-        assert_eq!(c.max_unit(), REFINE_OVER);
+        assert_eq!(c.max_unit(), u32::MAX);
     }
 }

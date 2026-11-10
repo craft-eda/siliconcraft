@@ -106,7 +106,20 @@ pub struct Negotiation {
 pub enum Stop {
     /// No overflow left.
     Clean,
-    /// Both stages ran to their bounds with overflow left.
+    /// The refinement stage ran its `route.global.refine_iterations` with overflow left (the
+    /// main stage before it ended as [`MainEnd`] says).
+    Bound,
+    /// Overflow is left but no net on it can be rerouted: every one spans more than
+    /// `route.maze.max_nodes` nodes (note `RTE0010`).
+    NoNet,
+}
+
+/// What ended the main stage.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MainEnd {
+    /// The share of overflowed edge and layer pairs fell to `route.global.main_overflow_share`.
+    Threshold,
+    /// `route.global.iterations` iterations ran.
     Bound,
 }
 
@@ -150,6 +163,8 @@ pub struct NegotiationReport {
     pub best: u32,
     /// Why it stopped.
     pub stop: Stop,
+    /// What ended the main stage; `None` when the run ended inside it (clean, or no net left).
+    pub main_end: Option<MainEnd>,
 }
 
 impl NegotiationReport {
@@ -174,9 +189,19 @@ impl NegotiationReport {
         let k = self.kept();
         if k.overflowed > 0 {
             let why = match self.stop {
-                Stop::Clean => "no overflow left",
+                Stop::Clean => "no overflow left".to_owned(),
+                Stop::NoNet => {
+                    "no net on overflow could be rerouted, each spans more than `route.maze.max_nodes` nodes"
+                        .to_owned()
+                }
                 Stop::Bound => {
-                    "`route.global.iterations` and `route.global.refine_iterations` reached"
+                    let main = match self.main_end {
+                        Some(MainEnd::Threshold) => {
+                            "the main stage ended at `route.global.main_overflow_share`"
+                        }
+                        _ => "the main stage reached `route.global.iterations`",
+                    };
+                    format!("{main}, the refinement stage reached `route.global.refine_iterations`")
                 }
             };
             out.push(Diagnostic::new(
@@ -815,12 +840,20 @@ impl PatternRouter {
         )]
         let main_pairs = (neg.main_share * (nl * nt) as f64).floor() as u64;
         let mut stop = Stop::Bound;
+        let mut main_end = None;
         let (mut k, mut main_done, mut round) = (0_u32, false, 0_u32);
         loop {
             if last.overflowed == 0 {
                 break;
             }
-            main_done |= k >= neg.iterations || last.overflowed <= main_pairs;
+            if !main_done && (k >= neg.iterations || last.overflowed <= main_pairs) {
+                main_done = true;
+                main_end = Some(if k >= neg.iterations {
+                    MainEnd::Bound
+                } else {
+                    MainEnd::Threshold
+                });
+            }
             if main_done {
                 if round >= neg.refine_iterations {
                     break;
@@ -845,6 +878,14 @@ impl PatternRouter {
             let units = MazeUnits::new(&self.p.grid, cost.as_ref());
             let (rip, skipped) = self.find_overflowed(&tries, refine.then_some(round))?;
             if rip.is_empty() {
+                // Nothing to reroute: the iteration is recorded with the nets it had to skip, so
+                // that `RTE0010` reports them.
+                iterations.push(IterStat {
+                    refine,
+                    skipped,
+                    ..stat(k, &last, vias)
+                });
+                stop = Stop::NoNet;
                 break;
             }
             let mut routed = Routed::default();
@@ -901,9 +942,13 @@ impl PatternRouter {
                     job.charge(pops)?;
                 }
             }
-            for r in &rip {
-                let t = &mut tries[r.net as usize];
-                *t = t.saturating_add(1);
+            // The reroutes of the refinement stage do not count: the margin of a net there grows
+            // by the step of the stage alone.
+            if !refine {
+                for r in &rip {
+                    let t = &mut tries[r.net as usize];
+                    *t = t.saturating_add(1);
+                }
             }
             self.maze = self.maze.merged(&mut routed);
             let (s, _) = self.scan(None)?;
@@ -934,6 +979,7 @@ impl PatternRouter {
             iterations,
             best: at,
             stop,
+            main_end,
         });
         Ok(())
     }

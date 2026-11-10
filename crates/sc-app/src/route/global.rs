@@ -54,9 +54,10 @@ pub struct RouteGlobalOut {
     /// The final routes, in the form of `route.estimate`.
     #[serde(flatten)]
     pub routes: RouteEstimated,
-    /// `clean` (no overflow left), or `bound` (the main stage and the
-    /// refinement stage ran to their bounds, `route.global.iterations` and
-    /// `route.global.refine_iterations`).
+    /// `clean` (no overflow left), `bound` (the refinement stage ran its
+    /// `route.global.refine_iterations`; the main stage before it ended at its threshold or at
+    /// `route.global.iterations`) or `no_net` (overflow is left on nets that all span more than
+    /// `route.maze.max_nodes` nodes).
     pub stop: String,
     /// The iteration whose state is kept (0: the estimate).
     pub kept_iteration: u32,
@@ -138,7 +139,7 @@ impl Command<Ctx> for RouteGlobalCmd {
         .with_description(
             "Routes every net on the grid of `route.estimate` (square GCells of `tile_um` microns over the routing layers from `min_layer` to `max_layer`) and stores the result in the design. It starts from the routes of the estimate: Steiner trees, pattern routes with layers by dynamic programming and one pattern rip-up pass (see `route.estimate` and its knobs).\n\n\
             Then each iteration rips up every net whose route crosses an edge between two GCells whose demand on a layer is above its free track length and routes it again by A* search over the GCells and layers of a box around its pins (`route.global.margin`, grown by `route.global.margin_growth` per earlier maze route of the net, at most `route.maze.max_nodes` nodes), one pin at a time from the tree built so far, each search within the net's margin plus `route.global.search_margin` of its start and its aim. A wire step costs the cost of NTHU-Route 2.0: a base cost that falls with the iteration plus the history of its edge times a penalty that rises with the fifth power of the demand over the capacity (the negotiated congestion of PathFinder, in the published form with its constants). The history of an edge grows by one after each iteration that ended with it overflowed. Nets with a box side up to `route.global.bulk_side` run in parallel in disjoint squares of the grid (`route.global.region`, doubled per level, each in four shifted partitions), one after the other inside a square. Larger nets run in batches of `route.global.bulk_nets` that search on the same demand; a route that would overflow an edge that had room, because an earlier route of its round took the room, searches again. The result is the same at any thread count.\n\n\
-            It stops when no overflow is left, after the main stage (`route.global.iterations`, or at most the share `route.global.main_overflow_share` of the edge and layer pairs with overflow) and the refinement stage (`route.global.refine_iterations`: every net on an overflowed edge rerouted at a cost of 1 per overflowed edge and 0 otherwise, the most overflowed first), and keeps the best state seen (least overflow, then least largest overflow, then least wire plus vias at the via cost of the estimate). Overflow left is the warning `RTE0009`; the schedule in use is the note `RTE0011`; nets too large for one search keep their pattern route (note `RTE0010`).\n\n\
+            It stops when no overflow is left, after the main stage (`route.global.iterations`, or at most the share `route.global.main_overflow_share` of the edge and layer pairs with overflow) and the refinement stage (`route.global.refine_iterations`: every net on an overflowed edge rerouted at a cost of 1 per overflowed edge and 0 otherwise, the most overflowed edges crossed first inside a region of the maze schedule, which orders regions and phases itself), and keeps the best state seen (least overflow, then least largest overflow, then least wire plus vias at the via cost of the estimate). Overflow left is the warning `RTE0009`; the schedule in use is the note `RTE0011`; nets too large for one search keep their pattern route (note `RTE0010`).\n\n\
             The output has the fields of `route.estimate` for the final routes, the iteration kept and why it stopped, and per iteration the overflow, demand, vias and nets rerouted. Maze routes run from GCell centre to GCell centre, so their wire length per layer is their length between GCell centres. The metrics are those of `route.estimate` under `route.global.` and, per iteration, `route.global.iter.overflow_um`, `route.global.iter.demand_um`, `route.global.iter.vias`, `route.global.iter.rerouted`, `route.global.iter.maze_pops`, `route.global.iter.maze_span` and `route.global.iter.maze_retries`. Demand (`route.global.iter.demand_um`, `route.global.demand_um`) is one GCell length per crossed edge. The routes are stored as the `groute` extension and the command provides `global_routed`; `io.write_guides` writes them as route guides.",
         )
         .with_examples(const { &[
@@ -251,6 +252,7 @@ params = { tile_um = 6.9, min_layer = "met1", max_layer = "met5" }
             stop: match rep.stop {
                 Stop::Clean => "clean",
                 Stop::Bound => "bound",
+                Stop::NoNet => "no_net",
             }
             .to_owned(),
             kept_iteration: rep.best,

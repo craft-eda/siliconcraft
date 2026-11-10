@@ -405,6 +405,7 @@ impl PatternRouter {
             iterations: Vec::new(),
             best: 0,
             stop: crate::negotiate::Stop::Clean,
+            main_end: None,
         }))
     }
 

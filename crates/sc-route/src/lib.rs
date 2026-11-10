@@ -38,7 +38,7 @@ pub use knobs::{
     RouteDetailedKnobs, RouteEstimateKnobs, RouteGlobalKnobs, RouteMazeKnobs, RoutePinAccessKnobs,
 };
 pub use maze::{GVia, MazeBox};
-pub use negotiate::{IterStat, Negotiation, NegotiationReport, Stop};
+pub use negotiate::{IterStat, MainEnd, Negotiation, NegotiationReport, Stop};
 pub use pattern::{EdgeRec, GridRun, LayerAssign, NetTree, PatternDp};
 pub use router::{GlobalRouter, Mode, PatternRouter, PlacedView, RouterParts, Totals};
 pub use topology::{SteinerTopology, TopologySource};

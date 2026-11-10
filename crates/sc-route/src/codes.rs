@@ -172,7 +172,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: OVERFLOW_LEFT,
         summary: "global routing left overflow",
-        explanation: "Rip-up and reroute stopped before every edge had its demand within its free track length on every layer: the main stage reached `route.global.iterations` (or its overflow threshold) and the refinement stage reached `route.global.refine_iterations`, or no net was left to reroute. The best state seen is kept. The message gives the overflow, the edge and layer pairs with overflow, the iterations and why it stopped. More iterations, a larger margin, more layers or a placement with less local density may remove it. Severity: warning.",
+        explanation: "Rip-up and reroute stopped before every edge had its demand within its free track length on every layer: the main stage ended at its overflow threshold or at `route.global.iterations` and the refinement stage then reached `route.global.refine_iterations`, or every net on overflow spans more than `route.maze.max_nodes` nodes and none could be rerouted. The best state seen is kept. The message gives the overflow, the edge and layer pairs with overflow, the iterations and why it stopped. More iterations, a larger margin, more layers or a placement with less local density may remove it. Severity: warning.",
     },
     CodeInfo {
         code: MAZE_TOO_LARGE,
@@ -182,7 +182,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SCHEDULE,
         summary: "the negotiation schedule of global routing",
-        explanation: "Rip-up and reroute prices wire by the cost of NTHU-Route 2.0 (base cost, plus history times a penalty on the demand over the capacity, with the constants of the paper). The message gives the values in use: the threshold and bound of the main stage, the bound of the refinement stage, the box margin and its growth, the node bound and the margin of a search and the schedule of regions and bulk batches. They are our own proposed values (`route.global.*`, `route.maze.max_nodes`). Severity: note.",
+        explanation: "Rip-up and reroute prices wire by the cost of NTHU-Route 2.0 (base cost, plus history times a penalty on the demand over the capacity, with the constants of the paper). The message gives the values in use: the threshold and bound of the main stage, the bound of the refinement stage, the box margin and its growth, the node bound and the margin of a search and the schedule of regions and bulk batches. They are our own proposed values (`route.global.*`, `route.maze.max_nodes`), except `route.global.refine_margin_growth`, which is the published value. Severity: note.",
     },
     CodeInfo {
         code: NO_ACCESS,

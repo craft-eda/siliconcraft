@@ -738,7 +738,7 @@ pub(crate) struct RouteRow {
     pub iterations: u64,
     /// The iteration whose state is kept (0: the estimate).
     pub kept_iteration: u64,
-    /// Why the iterations stopped: `clean`, `patience` or `bound`.
+    /// Why the iterations stopped: `clean`, `bound` or `no_net`.
     pub stop: String,
     /// Wall time of the `groute` step, in s.
     pub wall_s: f64,
@@ -3802,7 +3802,7 @@ mod tests {
 
     const ROUTE_OUT: &str = r#"{"overflow_um": 12.5, "overflow_gcell_layers": 7,
         "peak_utilisation": 1.25, "grid_wirelength_um": 1000.5, "run_wirelength_um": 1200.0,
-        "vias": 345, "stop": "patience", "kept_iteration": 3,
+        "vias": 345, "stop": "bound", "kept_iteration": 3,
         "iterations": [{"iteration": 0}, {"iteration": 1}, {"iteration": 2}, {"iteration": 3}]}"#;
 
     #[test]
@@ -3816,7 +3816,7 @@ mod tests {
         assert_eq!(r.vias, 345);
         assert_eq!(r.iterations, 3);
         assert_eq!(r.kept_iteration, 3);
-        assert_eq!(r.stop, "patience");
+        assert_eq!(r.stop, "bound");
         assert_eq!((r.wall_s, r.cpu_s, r.max_rss_mib), (4.5, 20.0, 310));
         // The cost is not a figure of the route: two thread counts differ in it.
         assert_eq!(

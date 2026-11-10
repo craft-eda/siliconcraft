@@ -2139,7 +2139,7 @@ stages = ["routing"]
         let route = json!({"overflow_um": 12.5, "overflow_gcell_layers": 7,
             "peak_utilisation": 1.25, "grid_wirelength_um": 1000.5,
             "run_wirelength_um": 1200.0, "vias": 345, "iterations": 3, "kept_iteration": 3,
-            "stop": "patience", "wall_s": 4.5, "cpu_s": 20.0, "max_rss_mib": 310});
+            "stop": "bound", "wall_s": 4.5, "cpu_s": 20.0, "max_rss_mib": 310});
         json!({
             "design_id": id, "cells_estimate": 20_000,
             "status": if failed.is_some() { "error" } else { "ok" },
