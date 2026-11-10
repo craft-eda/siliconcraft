@@ -2,13 +2,13 @@
 //!
 //! `synth.remove_unread` with `synth.hold_constants` on removes registers that only hold their
 //! reset value, so the netlist lacks registers that the frozen Word IR has and that something
-//! reads. [`hold_golden`] shows that the golden side may be compared without them: it proves,
+//! reads. `hold_golden` shows that the golden side may be compared without them: it proves,
 //! on the Bit IR lowered from the frozen Word IR, that each of them holds its reset value, and
 //! substitutes the constant for it, as the pass does.
 //!
 //! - The hint is the set of registers that the netlist lacks, that the unread walk of the
 //!   comparison finds read (an unread one is left out of the pairing already) and that pass the
-//!   base of the prover ([`Prover::base_value`]); the claimed value is the reset value. A
+//!   base of the prover (`Prover::base_value`); the claimed value is the reset value. A
 //!   register without a reset is never a hint.
 //! - The hypotheses and the claims come from the rounds across modules on the golden side. The
 //!   claims that are not a hint are held at `x` in the rounds again (and in every run of
