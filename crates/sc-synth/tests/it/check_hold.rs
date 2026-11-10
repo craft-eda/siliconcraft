@@ -4,6 +4,7 @@
 #![allow(
     clippy::unwrap_used,
     clippy::too_many_lines,
+    clippy::many_single_char_names,
     reason = "tests; the fixtures are long designs"
 )]
 
