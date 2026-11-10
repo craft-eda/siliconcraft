@@ -2354,7 +2354,7 @@ need = "Propagate constants through registers under an assumed reset state, then
 reference = "none"
 status = "in-progress"
 issues = [305]
-note = "The reset ports and the clock of the top are traced through instance pins and complements to every module input, with the meet over all instances and kept boundaries as roots; the registers whose reset is not a listed port are reported. No register is made constant yet. Published source: Entrena and Cheng ICCAD 1993 (variant of)."
+note = "The reset ports and the clock of the top are traced through instance pins and complements to every module input, with the meet over all instances and kept boundaries as roots; the registers whose reset is not a listed port are reported. Inside each module a ternary fixpoint finds the registers that hold their reset value (asynchronous resets, and synchronous resets on the top clock with a safe first step) and reports the ones it leaves out; module ports are unknown, so nothing crosses a module yet. No register is made constant yet. Published source: Entrena and Cheng ICCAD 1993 (variant of)."
 
 [[capability]]
 area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"

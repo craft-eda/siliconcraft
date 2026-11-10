@@ -262,6 +262,14 @@ pub const SYN0802: Code = Code::error("SYN0802");
 pub const SYN0903: Code = Code::note("SYN0903");
 /// Registers whose reset is not a listed reset port at its active level.
 pub const SYN0904: Code = Code::note("SYN0904");
+/// Sync-reset registers whose clock is not the top clock port through pins.
+pub const SYN0905: Code = Code::note("SYN0905");
+/// Sync-reset registers whose step-0 cone is not safe.
+pub const SYN0906: Code = Code::note("SYN0906");
+/// Latches that hold one value.
+pub const SYN0907: Code = Code::note("SYN0907");
+/// Clock gates that hold one value.
+pub const SYN0908: Code = Code::note("SYN0908");
 /// Registers whose reset comes from a synchroniser flop.
 pub const SYN0909: Code = Code::note("SYN0909");
 /// Registers whose reset enters through a kept boundary.
@@ -915,6 +923,26 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN0904,
         summary: "registers whose reset is not a listed reset port at its active level",
         explanation: "Per module, the register bits with an asynchronous or synchronous reset control that does not come, through instance pins and complements only, from a port of the top listed in `equiv.resets` at its active level, and not from a synchroniser flop (`SYN0909`) or through a kept boundary (`SYN0910`). The control is logic, another signal, a port at the opposite level or an unlisted port. These registers are not claimed. A register with no reset control, or with a constant one, is not counted. The message names the module and the count. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN0905,
+        summary: "synchronous-reset registers whose clock is not the top clock port",
+        explanation: "Per module, the register bits whose reset is a listed reset port at its active level on the synchronous control only, and whose clock is not the clock port of `equiv.clock` through instance pins and complements (a gated, divided or other clock, or no `equiv.clock`). A synchronous reset acts at an edge of the clock it is read on; only the top clock port is known to tick during the reset phase, so these registers are not claimed. The message names the module and the count. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN0906,
+        summary: "synchronous-reset registers whose step-0 cone is not safe",
+        explanation: "Per module, the register bits with a synchronous reset on a listed port and the top clock whose value at step 0 (before the first edge, when the reset has not acted yet) reaches, through gates, something that step 0 does not override: a flop that no listed reset resets in step 0, the asynchronous control or the clock of a flop, a latch, a clock gate, a cell or black-box input, a tri-state node, or an instance input pin (the callee is not followed in this version). Making the register constant would change that value at step 0, so it is not claimed. Reaching a flop that a listed reset overrides (on its data, enable or synchronous control) or an output port is safe. The message names the module and the count. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN0907,
+        summary: "latches that hold one value",
+        explanation: "Per module, the latches whose data input is a constant after the in-module fixpoint, so the latch can only hold that constant or its unknown start. A latch has no reset, so it is not claimed and stays unknown in the fixpoint. The message names the module and the count. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN0908,
+        summary: "clock gates that hold one value",
+        explanation: "Per module, the clock gates whose clock is a constant, or whose enable and test enable are both constant 0, after the in-module fixpoint: the gated clock holds one value. A clock gate is not claimed and stays unknown in the fixpoint. The message names the module and the count. Severity: note.",
     },
     CodeInfo {
         code: SYN0909,

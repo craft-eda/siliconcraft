@@ -11,16 +11,21 @@
 //! Memory: the facts hold one entry per input bit with a fact; a task holds the registers of its
 //! module. The fact pass is serial and linear in the instance pins (see [`facts`]).
 
+pub mod cone;
 pub mod facts;
+pub mod fixpoint;
 
 use sc_api::diag::Diagnostic;
 use sc_bit::{BModuleId, BitIr, BitPortDir, Lit, NodeKind};
 use sc_kernel::Env;
 
-use crate::codes::{SYN0903, SYN0904, SYN0909, SYN0910, SYN0911, SYN0916};
+use crate::codes::{
+    SYN0903, SYN0904, SYN0905, SYN0906, SYN0907, SYN0908, SYN0909, SYN0910, SYN0911, SYN0916,
+};
 use crate::runner::Pass;
 use crate::sweep::BitSubject;
 pub use facts::{ClockFact, Fact, Facts, HoldInputs, ResetFact};
+pub use fixpoint::{ModuleHold, Stats, Val};
 
 /// The deepest chain of registers that the synchroniser rule follows.
 const SYNC_DEPTH: u32 = 8;
@@ -62,6 +67,9 @@ pub struct HoldConstants {
     pub facts: Facts,
     /// The registers of the last run by module (ID order, with the module name).
     pub modules: Vec<(String, ModuleResets)>,
+    /// The in-module fixpoint of the last run by module (ID order): the claims and the counts of
+    /// the filters. J3 takes it across modules, J4 proves and rewrites it.
+    pub claims: Vec<ModuleHold>,
     /// The notes and warnings of the last run.
     notes: Vec<Diagnostic>,
 }
@@ -93,6 +101,7 @@ impl Pass<BitSubject> for HoldConstants {
         let ir = &subject.ir;
         self.notes.clear();
         self.modules.clear();
+        self.claims.clear();
         self.facts = Facts::default();
         if self.inputs.resets.is_empty() {
             self.notes.push(Diagnostic::new(
@@ -106,34 +115,58 @@ impl Pass<BitSubject> for HoldConstants {
         let mods = ir.modules();
         let (facts, ir_ref) = (&self.facts, ir);
         let counts = sc_kernel::try_map(&mods, |_, &m| Ok(classify_module(ir_ref, facts, m)))?;
-        for (&m, c) in mods.iter().zip(counts) {
+        let holds = sc_kernel::try_map(&mods, |_, &m| {
+            Ok(fixpoint::module_hold(ir_ref, facts, m, false))
+        })?;
+        for ((&m, c), h) in mods.iter().zip(counts).zip(&holds) {
             let name = ir.module_name(m).to_owned();
             for (code, n, what) in [
                 (
                     SYN0904,
                     c.other,
-                    "whose reset is not a listed reset port at its active level",
+                    "register bits whose reset is not a listed reset port at its active level",
                 ),
                 (
                     SYN0909,
                     c.synchroniser,
-                    "whose reset comes from a synchroniser flop",
+                    "register bits whose reset comes from a synchroniser flop",
                 ),
                 (
                     SYN0910,
                     c.kept,
-                    "whose reset enters through a kept boundary",
+                    "register bits whose reset enters through a kept boundary",
+                ),
+                (
+                    SYN0905,
+                    h.not_top_clock,
+                    "register bits with a synchronous reset whose clock is not the top clock port through pins",
+                ),
+                (
+                    SYN0906,
+                    h.cone_unsafe,
+                    "register bits with a synchronous reset whose step-0 cone reaches state or a cell input that step 0 does not override",
+                ),
+                (
+                    SYN0907,
+                    h.latches,
+                    "latches that hold one value (latches are not claimed)",
+                ),
+                (
+                    SYN0908,
+                    h.clock_gates,
+                    "clock gates that hold one value (clock gates are not claimed)",
                 ),
             ] {
                 if n > 0 {
                     self.notes.push(
-                        Diagnostic::new(code, format!("module {name}: {n} register bits {what}"))
+                        Diagnostic::new(code, format!("module {name}: {n} {what}"))
                             .with_payload(serde_json::json!({ "module": name, "registers": n })),
                     );
                 }
             }
             self.modules.push((name, c));
         }
+        self.claims = holds;
         Ok(())
     }
 }

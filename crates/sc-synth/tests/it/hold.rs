@@ -346,7 +346,7 @@ fn a_sync_reset_counts_and_no_or_constant_reset_does_not() {
         acc = ir.xor(t, acc, *g, None).unwrap();
     }
     ir.add_output(t, "o", 0, acc).unwrap();
-    let (_, pass) = run(ir, vec![], vec![], inputs(&[("rst_n", false)], None));
+    let (_, pass) = run(ir, vec![], vec![], inputs(&[("rst_n", false)], Some("clk")));
     assert!(pass.notes().is_empty(), "{:?}", pass.notes());
     assert_eq!(pass.modules[0].1.listed, 2);
 }
@@ -376,4 +376,353 @@ fn the_pass_changes_nothing_and_the_notes_do_not_depend_on_the_threads() {
     });
     assert_eq!(out.len(), 8);
     assert!(out[0].starts_with("SYN0904 module c0:"), "{out:?}");
+}
+
+// ---- J2: the in-module fixpoint ----
+
+use sc_synth::codes::{SYN0905, SYN0906, SYN0907, SYN0908};
+use sc_synth::hold::Val;
+use sc_synth::hold::fixpoint::module_hold;
+
+fn want() -> HoldInputs {
+    inputs(&[("rst_n", false)], Some("clk"))
+}
+
+/// The claim of the register `q` in module `m`: its reset value, if claimed.
+fn claim(pass: &HoldConstants, s: &BitSubject, m: BModuleId, q: Lit) -> Option<bool> {
+    let i = s.ir.modules().iter().position(|&x| x == m).unwrap();
+    pass.claims[i]
+        .claims
+        .iter()
+        .find(|c| c.0 == q.node())
+        .map(|c| c.1)
+}
+
+/// A flop in `t` with `d` and the async reset `rst_n` (low), reset to 0; `d` may name the
+/// register itself through a closure that gets its output.
+fn async_flop(
+    ir: &mut BitIr,
+    t: BModuleId,
+    clk: Lit,
+    rst: Lit,
+    name: &str,
+    en: Option<Lit>,
+    d: impl FnOnce(&mut BitIr, Lit) -> Lit,
+) -> Lit {
+    let mut spec = dff(clk, Lit::FALSE, Some(rst.not()), None);
+    spec.en = en;
+    let (seq, q) = ir.dff(t, spec, name, None).unwrap();
+    let dl = d(ir, q);
+    ir.set_seq_data(seq, dl).unwrap();
+    q
+}
+
+/// A top that keeps every `qs` alive through an output.
+fn observe(ir: &mut BitIr, t: BModuleId, qs: &[Lit]) {
+    let mut acc = qs[0];
+    for q in &qs[1..] {
+        acc = ir.xor(t, acc, *q, None).unwrap();
+    }
+    ir.add_output(t, "o", 0, acc).unwrap();
+}
+
+#[test]
+fn async_hold_only_and_and_with_input_and_enable_zero_and_constant_are_claimed() {
+    let mut ir = BitIr::new();
+    let (t, clk, rst, x) = top(&mut ir);
+    let hold = async_flop(&mut ir, t, clk, rst, "hold", None, |_, q| q);
+    let anded = async_flop(&mut ir, t, clk, rst, "anded", None, |ir, q| {
+        ir.and(t, q, x, None).unwrap()
+    });
+    let en0 = async_flop(&mut ir, t, clk, rst, "en0", Some(Lit::FALSE), |_, q| {
+        q.not()
+    });
+    let konst = async_flop(&mut ir, t, clk, rst, "konst", None, |_, _| Lit::FALSE);
+    observe(&mut ir, t, &[hold, anded, en0, konst]);
+    let (s, pass) = run(ir, vec![], vec![], want());
+    for q in [hold, anded, en0, konst] {
+        assert_eq!(claim(&pass, &s, t, q), Some(false), "{q:?}");
+    }
+    assert_eq!(pass.claims[0].candidates, 4);
+    assert!(pass.notes().is_empty(), "{:?}", pass.notes());
+}
+
+#[test]
+fn a_set_flop_is_claimed_at_one() {
+    let mut ir = BitIr::new();
+    let (t, clk, rst, _) = top(&mut ir);
+    let mut spec = dff(clk, Lit::TRUE, None, None);
+    spec.async_ctrl = Some((rst.not(), SetReset::Set));
+    let (_, q) = ir.dff(t, spec, "q", None).unwrap();
+    observe(&mut ir, t, &[q]);
+    let (s, pass) = run(ir, vec![], vec![], want());
+    assert_eq!(claim(&pass, &s, t, q), Some(true));
+}
+
+#[test]
+fn a_register_that_can_leave_its_reset_value_is_not_claimed() {
+    let mut ir = BitIr::new();
+    let (t, clk, rst, x) = top(&mut ir);
+    let inv = async_flop(&mut ir, t, clk, rst, "inv", None, |_, q| q.not());
+    let one = async_flop(&mut ir, t, clk, rst, "one", None, |_, _| Lit::TRUE);
+    let free = async_flop(&mut ir, t, clk, rst, "free", None, |_, _| x);
+    // The enable is not constant: the data may differ from the held value.
+    let en = async_flop(&mut ir, t, clk, rst, "en", Some(x), |_, _| Lit::TRUE);
+    // No reset at all.
+    let (seq, none) = ir
+        .dff(t, dff(clk, Lit::FALSE, None, None), "none", None)
+        .unwrap();
+    ir.set_seq_data(seq, none).unwrap();
+    observe(&mut ir, t, &[inv, one, free, en, none]);
+    let (s, pass) = run(ir, vec![], vec![], want());
+    for q in [inv, one, free, en, none] {
+        assert_eq!(claim(&pass, &s, t, q), None, "{q:?}");
+    }
+    // The register without a reset is not counted: four candidates.
+    assert_eq!(pass.claims[0].candidates, 4);
+}
+
+#[test]
+fn a_loss_reaches_the_registers_that_read_it() {
+    let mut ir = BitIr::new();
+    let (t, clk, rst, _) = top(&mut ir);
+    // b holds its reset only while a does: b = a, and a flips.
+    let (sa, a) = ir
+        .dff(t, dff(clk, Lit::FALSE, Some(rst.not()), None), "a", None)
+        .unwrap();
+    ir.set_seq_data(sa, a.not()).unwrap();
+    let b = async_flop(&mut ir, t, clk, rst, "b", None, |_, _| a);
+    observe(&mut ir, t, &[a, b]);
+    let (s, pass) = run(ir, vec![], vec![], want());
+    assert_eq!(claim(&pass, &s, t, a), None);
+    assert_eq!(claim(&pass, &s, t, b), None);
+}
+
+#[test]
+fn a_sync_reset_on_the_top_clock_with_a_safe_cone_is_claimed() {
+    let mut ir = BitIr::new();
+    let (t, clk, rst, _) = top(&mut ir);
+    let (seq, s_q) = ir
+        .dff(t, dff(clk, Lit::FALSE, None, Some(rst.not())), "s", None)
+        .unwrap();
+    ir.set_seq_data(seq, s_q).unwrap();
+    // Its value reaches a register that the same reset overrides, and an output.
+    let (_, r) = ir
+        .dff(t, dff(clk, s_q, None, Some(rst.not())), "r", None)
+        .unwrap();
+    observe(&mut ir, t, &[s_q, r]);
+    let (s, pass) = run(ir, vec![], vec![], want());
+    assert_eq!(claim(&pass, &s, t, s_q), Some(false));
+    assert!(pass.notes().is_empty(), "{:?}", pass.notes());
+}
+
+#[test]
+fn a_sync_reset_feeding_an_unreset_register_is_not_claimed() {
+    let mut ir = BitIr::new();
+    let (t, clk, rst, _) = top(&mut ir);
+    let (seq, s_q) = ir
+        .dff(t, dff(clk, Lit::FALSE, None, Some(rst.not())), "s", None)
+        .unwrap();
+    ir.set_seq_data(seq, s_q).unwrap();
+    let (_, u) = ir.dff(t, dff(clk, s_q, None, None), "u", None).unwrap();
+    observe(&mut ir, t, &[u]);
+    let (s, pass) = run(ir, vec![], vec![], want());
+    assert_eq!(claim(&pass, &s, t, s_q), None);
+    let notes = pass.notes();
+    assert_eq!(codes(&notes), ["SYN0906"]);
+    assert_eq!(*notes[0].code(), SYN0906);
+    assert_eq!(
+        notes[0].message,
+        "module top: 1 register bits with a synchronous reset whose step-0 cone reaches state or a cell input that step 0 does not override"
+    );
+}
+
+#[test]
+fn the_step_0_cone_follows_gates_and_stops_at_cells_and_instances_and_controls() {
+    // Each sink makes the register unsafe when the register's value reaches it through a gate.
+    for sink in ["async", "clock", "instance", "latch"] {
+        let mut ir = BitIr::new();
+        let (t, clk, rst, x) = top(&mut ir);
+        let (seq, q) = ir
+            .dff(t, dff(clk, Lit::FALSE, None, Some(rst.not())), "q", None)
+            .unwrap();
+        ir.set_seq_data(seq, q).unwrap();
+        let g = ir.and(t, q, x, None).unwrap();
+        let out = match sink {
+            "async" => ir.dff(t, dff(clk, x, Some(g), None), "u", None).unwrap().1,
+            "clock" => ir.dff(t, dff(g, x, None, None), "u", None).unwrap().1,
+            "instance" => {
+                let (c, _, _) = child(&mut ir, "c", |r| r);
+                ir.inst(t, c, "i", &[g, clk]).unwrap().1[0]
+            }
+            _ => ir.latch(t, g, x, "u", None).unwrap().1,
+        };
+        observe(&mut ir, t, &[out]);
+        let (s, pass) = run(ir, vec![], vec![], want());
+        assert_eq!(claim(&pass, &s, t, q), None, "{sink}");
+        assert!(
+            codes(&pass.notes()).contains(&"SYN0906".to_owned()),
+            "{sink}"
+        );
+    }
+}
+
+#[test]
+fn a_sync_reset_on_a_gated_clock_or_without_the_clock_port_is_counted() {
+    let mut ir = BitIr::new();
+    let (t, clk, rst, x) = top(&mut ir);
+    let (_, gclk) = ir.clock_gate(t, clk, x, Lit::FALSE, "cg", None).unwrap();
+    let (seq, q) = ir
+        .dff(t, dff(gclk, Lit::FALSE, None, Some(rst.not())), "q", None)
+        .unwrap();
+    ir.set_seq_data(seq, q).unwrap();
+    observe(&mut ir, t, &[q]);
+    let (s, pass) = run(ir.clone(), vec![], vec![], want());
+    assert_eq!(claim(&pass, &s, t, q), None);
+    let notes = pass.notes();
+    assert_eq!(codes(&notes), ["SYN0905"]);
+    assert_eq!(*notes[0].code(), SYN0905);
+    assert_eq!(
+        notes[0].message,
+        "module top: 1 register bits with a synchronous reset whose clock is not the top clock port through pins"
+    );
+    // No `equiv.clock` at all: the same.
+    let (_, pass) = run(ir, vec![], vec![], inputs(&[("rst_n", false)], None));
+    assert_eq!(codes(&pass.notes()), ["SYN0905"]);
+    // An async reset needs no clock fact.
+}
+
+#[test]
+fn latches_and_clock_gates_that_hold_one_value_are_counted_not_claimed() {
+    let mut ir = BitIr::new();
+    let (t, clk, _, x) = top(&mut ir);
+    let (_, l) = ir.latch(t, x, Lit::FALSE, "l", None).unwrap();
+    let (_, l2) = ir.latch(t, x, x, "l2", None).unwrap();
+    let (_, g) = ir
+        .clock_gate(t, clk, Lit::FALSE, Lit::FALSE, "g", None)
+        .unwrap();
+    let (_, g2) = ir.clock_gate(t, clk, x, Lit::FALSE, "g2", None).unwrap();
+    observe(&mut ir, t, &[l, l2, g, g2]);
+    let (_, pass) = run(ir, vec![], vec![], want());
+    let notes = pass.notes();
+    assert_eq!(codes(&notes), ["SYN0907", "SYN0908"]);
+    assert_eq!(*notes[0].code(), SYN0907);
+    assert_eq!(*notes[1].code(), SYN0908);
+    assert_eq!(
+        notes[0].message,
+        "module top: 1 latches that hold one value (latches are not claimed)"
+    );
+    assert_eq!(
+        notes[1].message,
+        "module top: 1 clock gates that hold one value (clock gates are not claimed)"
+    );
+    assert!(pass.claims[0].claims.is_empty());
+}
+
+#[test]
+fn a_node_changes_at_most_twice() {
+    let mut ir = BitIr::new();
+    let (t, clk, rst, _) = top(&mut ir);
+    // q1 holds. g1 = !q1 is 1. q2 reads q3, which flips, so q2 starts at 0 and falls to x.
+    let q1 = async_flop(&mut ir, t, clk, rst, "q1", None, |_, q| q);
+    let (s2, q2) = ir
+        .dff(t, dff(clk, Lit::FALSE, Some(rst.not()), None), "q2", None)
+        .unwrap();
+    let g = ir.and(t, q2, q1.not(), None).unwrap();
+    let q3 = async_flop(&mut ir, t, clk, rst, "q3", None, |_, q| q.not());
+    ir.set_seq_data(s2, q3).unwrap();
+    observe(&mut ir, t, &[q1, q2, q3, g]);
+    let (s, pass) = run(ir, vec![], vec![], want());
+    assert_eq!(claim(&pass, &s, t, q1), Some(false));
+    assert_eq!(claim(&pass, &s, t, q2), None);
+    assert_eq!(claim(&pass, &s, t, q3), None);
+    let facts = pass.facts.clone();
+    let h = module_hold(&s.ir, &facts, t, true);
+    // g was 0 while q2 was 0, then x: unset, 0, x is two changes, never three.
+    assert_eq!(h.stats.max_changes, 2);
+    assert!(
+        h.stats.changes <= 2 * u64::from(h.stats.nodes),
+        "{:?}",
+        h.stats
+    );
+}
+
+#[test]
+fn the_lattice_reads_unset_as_unknown_not_as_zero() {
+    use Val::{One, Unset, X, Zero};
+    assert_eq!(Unset.and(Zero), Zero);
+    assert_eq!(Zero.and(Unset), Zero);
+    assert_eq!(Unset.and(One), Unset);
+    assert_eq!(Unset.and(X), Unset);
+    assert_eq!(X.and(One), X);
+    assert_eq!(Unset.xor(Zero), Unset);
+    assert_eq!(Unset.xor(X), Unset);
+    assert_eq!(X.xor(One), X);
+    assert_eq!(One.xor(One), Zero);
+    assert_eq!(Unset.meet(One), One);
+    assert_eq!(One.meet(Unset), One);
+    assert_eq!(One.meet(Zero), X);
+    assert_eq!(Zero.meet(Zero), Zero);
+    assert_eq!(X.meet(Zero), X);
+    // The merge of the arms: defined only where they agree.
+    assert_eq!(Val::mux(X, Zero, Zero), Zero);
+    assert_eq!(Val::mux(Unset, Zero, Zero), Zero);
+    assert_eq!(Val::mux(X, Zero, One), X);
+    assert_eq!(Val::mux(Unset, One, Zero), Unset);
+    assert_eq!(Val::mux(X, Unset, Zero), Unset);
+    assert_eq!(Val::mux(One, Zero, One), Zero);
+    assert_eq!(Val::mux(Zero, Zero, One), One);
+    assert_eq!(Val::mux(X, X, X), X);
+}
+
+#[test]
+fn the_claims_do_not_depend_on_the_threads() {
+    let mut ir = BitIr::new();
+    let (t, clk, rst, x) = top(&mut ir);
+    let mut acc = Lit::FALSE;
+    for k in 0..24u32 {
+        let c = ir.add_module(&format!("m{k}"));
+        let r = ir.add_input(c, "r", 0).unwrap();
+        let ck = ir.add_input(c, "clk", 0).unwrap();
+        let y = ir.add_input(c, "y", 0).unwrap();
+        let mut qs = Vec::new();
+        for j in 0..=(k % 4) {
+            let (seq, q) = ir
+                .dff(
+                    c,
+                    dff(ck, Lit::FALSE, Some(r), None),
+                    &format!("q{j}"),
+                    None,
+                )
+                .unwrap();
+            let d = if (j + k) % 2 == 0 { q } else { q.not() };
+            let d = ir.and(c, d, y, None).unwrap();
+            ir.set_seq_data(seq, d).unwrap();
+            qs.push(q);
+        }
+        let mut o = qs[0];
+        for q in &qs[1..] {
+            o = ir.xor(c, o, *q, None).unwrap();
+        }
+        ir.add_output(c, "o", 0, o).unwrap();
+        let v = ir
+            .inst(t, c, &format!("u{k}"), &[rst.not(), clk, x])
+            .unwrap()
+            .1[0];
+        acc = ir.xor(t, acc, v, None).unwrap();
+    }
+    ir.add_output(t, "o", 0, acc).unwrap();
+    let w = want();
+    let out = sc_kernel::determinism_check(|| {
+        let (_, pass) = run(ir.clone(), vec![], vec![], w.clone());
+        pass.claims
+    });
+    assert_eq!(out.len(), 25);
+    // d = q & y holds; d = !q & y flips.
+    let total: usize = out.iter().map(|h| h.claims.len()).sum();
+    let want: usize = (0..24u32)
+        .map(|k| (0..=k % 4).filter(|j| (j + k) % 2 == 0).count())
+        .sum();
+    assert_eq!(total, want);
+    assert!(total > 0);
 }
