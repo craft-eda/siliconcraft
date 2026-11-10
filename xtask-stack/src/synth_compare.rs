@@ -472,7 +472,7 @@ fn side_failures(rows: &[Row]) -> Vec<String> {
         };
         push("", &r.ours, &r.reference);
         if let Some(sw) = &r.sweep {
-            for p in sw.points.iter().filter(|p| p.factor != 1.0) {
+            for p in sw.points.iter().filter(|p| p.period_ps != r.period_ps) {
                 push(
                     &format!(" (target {} ps)", p.period_ps),
                     &p.ours,
