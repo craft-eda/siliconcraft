@@ -165,6 +165,9 @@ pub struct CheckSummary {
 pub struct Summary {
     /// `steiner` or `none`.
     pub wire_model: String,
+    /// The corner of the library set of the timer; the server times one corner.
+    #[serde(default)]
+    pub corner: String,
     /// The endpoints of the design.
     pub endpoints: u64,
     /// One row per capture clock.
@@ -377,9 +380,21 @@ pub struct PathFull {
     pub points: Vec<Point>,
 }
 
-/// The names that narrow a paths request; an empty one is not sent.
+/// A range of slack in ps: from `lo` (included) up to `hi` (excluded).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SlackRange {
+    pub lo: f64,
+    pub hi: f64,
+}
+
+// The edges are finite numbers of a histogram, never NaN.
+impl Eq for SlackRange {}
+
+/// The names and the slack range that narrow a paths request; an empty one is not sent.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PathFilter {
+    /// The slack range (a histogram bin).
+    pub range: Option<SlackRange>,
     /// An instance, a port or the clock pin of a register.
     pub from: String,
     /// A pin or port.
@@ -391,7 +406,7 @@ pub struct PathFilter {
 }
 
 impl PathFilter {
-    /// The names with `from` or `through` set: the server walks more for them.
+    /// The names that are set (the slack range is not a name).
     #[must_use]
     pub fn names(&self) -> usize {
         [&self.from, &self.through, &self.to, &self.clock]
@@ -416,6 +431,9 @@ impl PathFilter {
                 out.push('=');
                 out.push_str(&crate::client::encode(v));
             }
+        }
+        if let Some(r) = self.range {
+            out.push_str(&format!("&slack_min={}&slack_max={}", r.lo, r.hi));
         }
         out
     }
@@ -447,11 +465,14 @@ pub enum Ask {
     State { cid: String },
     /// The summary (starts the build on the first use).
     Summary { cid: String },
-    /// The worst `count` paths of a check.
+    /// `count` paths of a check and its filters from the `skip`-th on, worst first.
     Paths {
         cid: String,
         check: Check,
         filter: PathFilter,
+        /// The rows before the first one asked for.
+        skip: usize,
+        /// The most rows.
         count: usize,
     },
     /// The path `n` of the order of a check and its filters.
@@ -602,10 +623,11 @@ pub fn serve(api: &Api, ask: Ask) -> Answer {
             cid,
             check,
             filter,
+            skip,
             count,
         } => reply_of(
             api.timing_get(&format!(
-                "/v1/{cid}/timing/paths?check={}&count={count}{}",
+                "/v1/{cid}/timing/paths?check={}&skip={skip}&count={count}{}",
                 check.name(),
                 filter.query()
             )),

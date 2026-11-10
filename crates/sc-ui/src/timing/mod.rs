@@ -12,8 +12,9 @@
 //!   failed poll, never slower than five seconds). The build starts when a timing panel is shown
 //!   and the state is `not_run`; a cancel stops it until the user starts it again.
 //! - A `429` is asked again after a backoff of one second, doubling to four.
-//! - Rows come in pages of 100: a request for more asks for the worst `n * 100` again, because
-//!   the route has no cursor.
+//! - Rows come in pages of 100: a request for more asks for the next page (`skip` is the number
+//!   of rows loaded) and appends it, so the table and the inspector reach every path.
+//! - A histogram bin is a slack range the server filters by; the rows are the paths of the bin.
 
 use std::fmt::Write as _;
 
@@ -24,16 +25,14 @@ pub mod wire;
 use sc_craft_adapter::docking::Panel;
 
 pub use wire::{
-    Answer, Ask, Check, CheckSummary, Histogram, PathFilter, PathFull, PathRow, Reply, StateWire,
-    Summary, serve,
+    Answer, Ask, Check, CheckSummary, Histogram, PathFilter, PathFull, PathRow, Reply, SlackRange,
+    StateWire, Summary, serve,
 };
 
 use crate::kit::analysis::AnalysisState;
 
 /// The rows of one page of the paths table.
 pub const PAGE: usize = 100;
-/// The most rows the route gives.
-pub const MAX_ROWS: usize = 1000;
 /// The shortest time between two polls of a running timer.
 pub const POLL_SECS: f64 = 1.0;
 /// The longest time between two polls after failures.
@@ -103,25 +102,14 @@ pub struct BinWindow {
 pub fn bin_window(h: &Histogram, bin: usize) -> Option<BinWindow> {
     let count = *h.counts.get(bin)?;
     #[allow(clippy::cast_precision_loss, reason = "a bin number is small")]
-    let lo = h.first + bin as f64 * h.width;
+    // The edge as the server computed it: a whole number of widths, not a sum of floats.
+    let lo = ((h.first / h.width).round() + bin as f64) * h.width;
     Some(BinWindow {
         lo,
         hi: lo + h.width,
         count,
         start: h.counts[..bin].iter().sum(),
     })
-}
-
-/// How many rows to ask for to reach a bin: the endpoints before it and in it, in whole pages;
-/// all the route gives when names narrow the list (the position in the order is not the one of
-/// the histogram then).
-#[must_use]
-pub fn bin_rows(w: &BinWindow, names: usize) -> usize {
-    if names > 0 {
-        return MAX_ROWS;
-    }
-    let end = usize::try_from(w.start.saturating_add(w.count)).unwrap_or(MAX_ROWS);
-    end.div_ceil(PAGE).max(1).saturating_mul(PAGE).min(MAX_ROWS)
 }
 
 /// The edges of a bin as text in ns: `-0.50 to -0.25`.
@@ -134,23 +122,9 @@ pub fn bin_label(w: &BinWindow) -> String {
     format!("{} to {}", one(w.lo), one(w.hi))
 }
 
-/// What the table says about its rows under a filter by bin.
+/// What the table says about a filter by bin: the endpoints of the bin.
 #[must_use]
-pub fn bin_note(w: &BinWindow, shown: usize, loaded: usize) -> String {
-    if usize::try_from(w.start).is_ok_and(|s| s >= MAX_ROWS) {
-        return format!(
-            "The bin starts after the {} worst paths the server gives",
-            path::group(MAX_ROWS as u64)
-        );
-    }
-    if (shown as u64) < w.count {
-        return format!(
-            "{} of {} endpoints (the worst {} paths are loaded)",
-            path::group(shown as u64),
-            path::group(w.count),
-            path::group(loaded as u64)
-        );
-    }
+pub fn bin_note(w: &BinWindow) -> String {
     format!("{} endpoints", path::group(w.count))
 }
 
@@ -195,14 +169,15 @@ pub struct Timing {
     pub filter: PathFilter,
     /// The text of the name fields (applied on Enter).
     pub edit: PathFilter,
-    /// The loaded rows, worst first.
+    /// The loaded rows, worst first: the pages of the key `rows_key`, in order.
     pub rows: Vec<PathRow>,
     rows_key: Option<ListKey>,
-    rows_count: usize,
-    /// The rows to ask for, from the pages the user opened.
+    /// The pages the user opened.
     pages: usize,
-    /// More rows exist than are loaded.
+    /// More rows may exist than are loaded.
     pub more: bool,
+    /// The first `id` the server said does not exist (the end of the paths).
+    end_id: Option<usize>,
     /// With `from`: the paths the server walked.
     pub scanned: Option<usize>,
     /// The scan limit ended the search.
@@ -226,6 +201,7 @@ pub struct Timing {
     pub layout: path::Layout,
     /// The user cancelled: no build starts until the user asks.
     hold: bool,
+    /// The key and the offset of the page that failed, and why.
     list_error: Option<(ListKey, usize, String)>,
     path_error: Option<(ListKey, usize, String)>,
     /// The last failure of the summary or of the link.
@@ -253,9 +229,9 @@ impl Timing {
             edit: PathFilter::default(),
             rows: Vec::new(),
             rows_key: None,
-            rows_count: 0,
             pages: 1,
             more: false,
+            end_id: None,
             scanned: None,
             truncated: false,
             bin: None,
@@ -351,28 +327,6 @@ impl Timing {
         }
     }
 
-    /// The rows to ask for now.
-    fn want_rows(&self) -> usize {
-        match self.bin_window() {
-            Some(w) => bin_rows(&w, self.filter.names()),
-            None => (self.pages * PAGE).min(MAX_ROWS),
-        }
-    }
-
-    /// The indices of the rows the table shows: all, or the ones in the bin.
-    #[must_use]
-    pub fn shown(&self) -> Vec<usize> {
-        match self.bin_window() {
-            Some(w) => (0..self.rows.len())
-                .filter(|i| {
-                    let s = self.rows[*i].slack;
-                    s >= w.lo && s < w.hi
-                })
-                .collect(),
-            None => (0..self.rows.len()).collect(),
-        }
-    }
-
     /// What to ask for at `now`. Call once a frame; it marks what it returns as on its way.
     pub fn tick(&mut self, now: f64) -> Vec<Ask> {
         let mut asks = Vec::new();
@@ -395,19 +349,21 @@ impl Timing {
             return asks;
         }
         let key = self.list_key();
-        let count = self.want_rows();
-        let stale = self.rows_key.as_ref() != Some(&key) || self.rows_count < count;
+        let fresh = self.rows_key.as_ref() != Some(&key);
+        let skip = if fresh { 0 } else { self.rows.len() };
+        let wanted = fresh || (self.more && self.rows.len() < self.pages * PAGE);
         let failed = self
             .list_error
             .as_ref()
-            .is_some_and(|(k, c, _)| *k == key && *c == count);
-        if stale && !failed && self.s_list.ready(now) {
+            .is_some_and(|(k, c, _)| *k == key && *c == skip);
+        if wanted && !failed && self.s_list.ready(now) {
             self.s_list.sent();
             asks.push(Ask::Paths {
                 cid: cid.clone(),
                 check: key.check,
                 filter: key.filter.clone(),
-                count,
+                skip,
+                count: PAGE,
             });
         }
         if let (Some(n), Some(k)) = (self.sel_id, self.rows_key.clone()) {
@@ -453,9 +409,10 @@ impl Timing {
             Ask::Paths {
                 check,
                 filter,
+                skip,
                 count,
                 ..
-            } => self.on_paths(now, ListKey { check, filter }, count, reply),
+            } => self.on_paths(now, ListKey { check, filter }, skip, count, reply),
             Ask::Path {
                 check, filter, n, ..
             } => self.on_path(now, ListKey { check, filter }, n, reply),
@@ -532,28 +489,34 @@ impl Timing {
         }
     }
 
-    fn on_paths(&mut self, now: f64, key: ListKey, count: usize, reply: Reply) {
+    fn on_paths(&mut self, now: f64, key: ListKey, skip: usize, count: usize, reply: Reply) {
         let Some(reply) = self.common(now, 2, reply) else {
             return;
         };
         match reply {
             Reply::Paths(r) => {
                 self.s_list.ok(now, 0.0);
-                // Not the names or the check of the table now: nothing to show from it.
+                // Not the names, the range or the check of the table now: nothing to show.
                 if key != self.list_key() {
                     return;
                 }
-                self.more = r.paths.len() >= count && count < MAX_ROWS;
-                self.rows = r.paths;
+                let n = r.paths.len();
+                if skip == 0 {
+                    self.rows = r.paths;
+                } else if skip == self.rows.len() && self.rows_key.as_ref() == Some(&key) {
+                    self.rows.extend(r.paths);
+                } else {
+                    return;
+                }
                 self.rows_key = Some(key);
-                self.rows_count = count;
+                self.more = n >= count && !r.truncated;
                 self.scanned = r.scanned;
                 self.truncated = r.truncated;
                 self.list_error = None;
             }
             Reply::Failed(m) => {
                 self.s_list.ok(now, 0.0);
-                self.list_error = Some((key, count, m));
+                self.list_error = Some((key, skip, m));
             }
             _ => self.s_list.ok(now, 0.0),
         }
@@ -575,8 +538,13 @@ impl Timing {
                 self.path_error = None;
             }
             Reply::Failed(m) => self.path_error = Some((key, n, m)),
-            Reply::Missing => {
-                self.path_error = Some((key, n, "there is no such path".to_owned()));
+            Reply::Missing if current => {
+                // The end of the paths: stay on the last one.
+                self.end_id = Some(self.end_id.map_or(n, |e| e.min(n)));
+                match n.checked_sub(1) {
+                    Some(last) => self.select(last),
+                    None => self.path_error = Some((key, n, "there is no such path".to_owned())),
+                }
             }
             _ => {}
         }
@@ -607,7 +575,7 @@ impl Timing {
         self.summary = None;
         self.rows.clear();
         self.rows_key = None;
-        self.rows_count = 0;
+        self.end_id = None;
         self.path = None;
         self.path_key = None;
         self.point = None;
@@ -646,8 +614,9 @@ impl Timing {
     pub fn set_check(&mut self, check: Check) {
         if self.check != check {
             self.check = check;
-            self.reset_list();
             self.bin = None;
+            self.filter.range = None;
+            self.reset_list();
         }
     }
 
@@ -655,6 +624,7 @@ impl Timing {
     pub fn apply_edit(&mut self) {
         let clean = |s: &str| s.trim().to_owned();
         let next = PathFilter {
+            range: self.filter.range,
             from: clean(&self.edit.from),
             through: clean(&self.edit.through),
             to: clean(&self.edit.to),
@@ -670,7 +640,8 @@ impl Timing {
     pub fn clear_filter(&mut self) {
         self.edit = PathFilter::default();
         self.bin = None;
-        self.apply_edit();
+        self.filter = PathFilter::default();
+        self.reset_list();
     }
 
     /// Filters by the capture clock `name`, or lifts it when it is the one set.
@@ -687,7 +658,7 @@ impl Timing {
         self.pages = 1;
         self.rows.clear();
         self.rows_key = None;
-        self.rows_count = 0;
+        self.end_id = None;
         self.more = false;
         self.scanned = None;
         self.truncated = false;
@@ -699,15 +670,25 @@ impl Timing {
         self.path_error = None;
     }
 
-    /// Filters the table by histogram bin `bin` (or lifts the filter).
+    /// Filters the table by histogram bin `bin` (or lifts the filter): the server lists the
+    /// paths with a slack in the range of the bin.
     pub fn set_bin(&mut self, bin: Option<usize>) {
+        let range = bin
+            .and_then(|b| bin_window_of(self.check_summary()?, b))
+            .map(|w| SlackRange { lo: w.lo, hi: w.hi });
+        let bin = bin.filter(|_| range.is_some());
+        if self.bin == bin && self.filter.range == range {
+            return;
+        }
         self.bin = bin;
+        self.filter.range = range;
+        self.reset_list();
     }
 
     /// Opens the next page of rows, if there is one and none is loading.
     pub fn load_more(&mut self) {
-        if self.more && !self.s_list.inflight && self.rows_count >= self.pages * PAGE {
-            self.pages = (self.rows_count / PAGE + 1).min(MAX_ROWS / PAGE);
+        if self.more && !self.s_list.inflight && self.rows.len() >= self.pages * PAGE {
+            self.pages += 1;
         }
     }
 
@@ -719,27 +700,34 @@ impl Timing {
         }
     }
 
-    /// The place of the selected row among the shown ones, from 0.
+    /// The place of the selected row among the loaded ones, from 0.
     #[must_use]
     pub fn position(&self) -> Option<usize> {
         let id = self.sel_id?;
-        self.shown().iter().position(|i| self.rows[*i].id == id)
+        self.rows.iter().position(|r| r.id == id)
     }
 
-    /// Moves the selection by `delta` rows among the shown ones; at the end it opens the next
-    /// page.
-    pub fn step(&mut self, delta: isize) {
-        let shown = self.shown();
-        if shown.is_empty() {
-            return;
+    /// The last `id` there is, when it is known: the loaded rows are all of them, or the
+    /// server said the next one does not exist.
+    #[must_use]
+    pub fn last_id(&self) -> Option<usize> {
+        let all = (self.rows_key.is_some() && !self.more).then(|| self.rows.len().checked_sub(1));
+        let end = self.end_id.map(|e| e.checked_sub(1));
+        match (all.flatten(), end.flatten()) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
         }
-        let at = self
-            .position()
-            .map_or(0, |p| p.saturating_add_signed(delta).min(shown.len() - 1));
-        if delta > 0 && at + 1 >= shown.len() {
+    }
+
+    /// Moves the selection by `delta` paths: any path of the order, not only the loaded rows.
+    /// Near the end of the loaded rows the next page opens.
+    pub fn step(&mut self, delta: isize) {
+        let next = self.sel_id.map_or(0, |c| c.saturating_add_signed(delta));
+        let next = self.last_id().map_or(next, |top| next.min(top));
+        if delta > 0 && next + 1 >= self.rows.len() {
             self.load_more();
         }
-        self.select(self.rows[shown[at]].id);
+        self.select(next);
     }
 
     /// The failure to show for the table, if the last request for it failed.
@@ -787,7 +775,7 @@ impl Timing {
     #[must_use]
     pub fn note(&self) -> String {
         if let Some(w) = self.bin_window() {
-            return bin_note(&w, self.shown().len(), self.rows.len());
+            return bin_note(&w);
         }
         if self.rows.is_empty() && self.loading_rows() {
             return "Loading...".to_owned();
@@ -814,6 +802,10 @@ impl Timing {
     pub fn loading_rows(&self) -> bool {
         self.s_list.inflight
     }
+}
+
+fn bin_window_of(s: &CheckSummary, bin: usize) -> Option<BinWindow> {
+    bin_window(&s.histogram, bin)
 }
 
 #[cfg(test)]

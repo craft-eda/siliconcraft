@@ -505,9 +505,6 @@ pub fn timeline(p: &PathFull, selected: Option<usize>) -> Option<Timeline> {
     for (i, q) in p.points.iter().enumerate() {
         let end = q.arrival - origin;
         let start = end - q.incr;
-        if q.incr == 0.0 && selected != Some(i) {
-            continue;
-        }
         launch.push(Seg {
             t0: start.min(end),
             t1: start.max(end),

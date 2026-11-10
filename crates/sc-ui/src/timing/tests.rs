@@ -54,6 +54,7 @@ fn figures() -> Figures {
 fn summary() -> Summary {
     Summary {
         wire_model: "steiner".into(),
+        corner: "tt_025C_1v80".into(),
         endpoints: 1000,
         clocks: Vec::new(),
         checks: vec![
@@ -110,23 +111,34 @@ fn ready_model(now: f64) -> Timing {
     t
 }
 
+/// The next paths request and its offset.
 fn paths_ask(t: &mut Timing, now: f64) -> (Ask, usize) {
     t.touch(now);
     let asks = t.tick(now);
-    let Some(a @ Ask::Paths { count, .. }) =
+    let Some(a @ Ask::Paths { skip, count, .. }) =
         asks.into_iter().find(|a| matches!(a, Ask::Paths { .. }))
     else {
         panic!("no paths request");
     };
-    (a, count)
+    assert_eq!(count, PAGE);
+    (a, skip)
 }
 
+/// The answer to a paths request with `n` rows: the ids start at its offset, the slack of a
+/// row is `from` plus its id.
 fn paths_reply(ask: &Ask, n: usize, from: f64) -> Answer {
+    let Ask::Paths { skip, .. } = ask else {
+        panic!("paths");
+    };
+    let mut paths = rows(n, from + *skip as f64);
+    for (i, r) in paths.iter_mut().enumerate() {
+        r.id = skip + i;
+    }
     answer(
         ask.clone(),
         Reply::Paths(PathsReply {
             check: "setup".into(),
-            paths: rows(n, from),
+            paths,
             scanned: None,
             truncated: false,
         }),
@@ -304,99 +316,158 @@ fn a_busy_server_is_asked_again_after_a_growing_wait() {
     // The second refusal waits two seconds.
     t.touch(12.5);
     assert!(t.tick(12.5).iter().all(|a| !matches!(a, Ask::Paths { .. })));
-    let (ask, count) = paths_ask(&mut t, 13.0);
-    assert_eq!(count, 100);
+    let (ask, skip) = paths_ask(&mut t, 13.0);
+    assert_eq!(skip, 0);
     t.apply(13.0, CID, paths_reply(&ask, 100, -50.0));
     assert_eq!(t.rows.len(), 100);
 }
 
 #[test]
-fn rows_load_in_pages_of_a_hundred() {
+fn rows_load_in_pages_of_a_hundred_that_append() {
     let mut t = ready_model(0.0);
-    let (ask, count) = paths_ask(&mut t, 10.0);
-    assert_eq!(count, 100);
+    let (ask, skip) = paths_ask(&mut t, 10.0);
+    assert_eq!(skip, 0);
     t.apply(10.0, CID, paths_reply(&ask, 100, -50.0));
     assert!(t.more);
     // Nothing more is asked until the user opens the next page.
     t.touch(11.0);
     assert!(t.tick(11.0).iter().all(|a| !matches!(a, Ask::Paths { .. })));
     t.load_more();
-    let (ask, count) = paths_ask(&mut t, 11.0);
-    assert_eq!(count, 200);
-    t.apply(11.0, CID, paths_reply(&ask, 200, -50.0));
+    let (ask, skip) = paths_ask(&mut t, 11.0);
+    assert_eq!(skip, 100, "the next page, not the first 200 again");
+    t.apply(11.0, CID, paths_reply(&ask, 100, -50.0));
     assert_eq!(t.rows.len(), 200);
+    assert!(t.rows.iter().enumerate().all(|(i, r)| r.id == i));
     // A second call while the page is not loaded does not skip ahead.
     t.load_more();
     t.load_more();
-    let (ask, count) = paths_ask(&mut t, 12.0);
-    assert_eq!(count, 300);
+    let (ask, skip) = paths_ask(&mut t, 12.0);
+    assert_eq!(skip, 200);
     // A short answer: there is nothing more.
-    t.apply(13.0, CID, paths_reply(&ask, 250, -50.0));
+    t.apply(13.0, CID, paths_reply(&ask, 50, -50.0));
+    assert_eq!(t.rows.len(), 250);
     assert!(!t.more);
     t.load_more();
-    assert_eq!(t.want_rows(), 300);
+    t.touch(14.0);
+    assert!(t.tick(14.0).iter().all(|a| !matches!(a, Ask::Paths { .. })));
 }
 
 #[test]
-fn the_pages_stop_at_the_limit_of_the_route() {
+fn the_pages_go_past_the_thousand_rows_of_one_request() {
     let mut t = ready_model(0.0);
-    t.pages = 9;
-    let (ask, count) = paths_ask(&mut t, 10.0);
-    assert_eq!(count, 900);
-    t.apply(10.0, CID, paths_reply(&ask, 900, 0.0));
-    t.load_more();
-    let (ask, count) = paths_ask(&mut t, 11.0);
-    assert_eq!(count, 1000);
-    t.apply(11.0, CID, paths_reply(&ask, 1000, 0.0));
-    assert!(!t.more, "1000 is all the route gives");
-    t.load_more();
-    assert_eq!(t.want_rows(), 1000);
+    let mut at = 10.0;
+    for page in 0..12 {
+        let (ask, skip) = paths_ask(&mut t, at);
+        assert_eq!(skip, page * PAGE);
+        t.apply(at, CID, paths_reply(&ask, PAGE, 0.0));
+        t.load_more();
+        at += 1.0;
+    }
+    assert_eq!(t.rows.len(), 1200);
+    assert!(t.more, "a full page: there may be more");
+    let (ask, skip) = paths_ask(&mut t, at);
+    assert_eq!(skip, 1200);
+    // A stale page (another offset than the rows loaded) is dropped.
+    let mut stale = ask.clone();
+    if let Ask::Paths { skip, .. } = &mut stale {
+        *skip = 700;
+    }
+    t.apply(at, CID, paths_reply(&stale, PAGE, 0.0));
+    assert_eq!(t.rows.len(), 1200);
 }
 
 #[test]
-fn a_histogram_bin_filters_the_table() {
+fn a_histogram_bin_filters_the_table_by_slack_range_on_the_server() {
     let h = &summary().checks[0].histogram;
     let w = bin_window(h, 4).expect("bin 4");
     assert_eq!((w.lo, w.hi, w.count, w.start), (-500.0, -250.0, 342, 180));
     assert_eq!(bin_label(&w), "-0.50 to -0.25");
-    // 180 worse endpoints and the 342 of the bin: 522, in pages of 100.
-    assert_eq!(bin_rows(&w, 0), 600);
-    assert_eq!(bin_rows(&w, 1), MAX_ROWS);
     assert!(bin_window(h, 8).is_none());
     // The edge belongs to the bin that starts there.
     let b = bin_window(h, 5).expect("bin 5");
     assert_eq!(b.lo, -250.0);
     assert_eq!(bin_label(&bin_window(h, 6).unwrap()), "0.00 to 0.25");
-    // The bin far out is out of reach of the route.
-    let far = BinWindow { start: 2000, ..w };
-    assert!(bin_note(&far, 0, 1000).contains("after the 1 000 worst"));
+    // The edges are whole numbers of widths, as the server made them.
+    let fine = Histogram {
+        width: 0.1,
+        first: -0.3,
+        counts: vec![1; 8],
+    };
+    for bin in 0..8 {
+        let w = bin_window(&fine, bin).unwrap();
+        let edge = ((-3 + bin as i32) as f64) * 0.1;
+        assert_eq!(w.lo, edge, "bin {bin}");
+    }
+    assert_eq!(bin_note(&w), "342 endpoints");
 
     let mut t = ready_model(0.0);
+    let (ask, _) = paths_ask(&mut t, 10.0);
+    t.apply(10.0, CID, paths_reply(&ask, 100, -50.0));
+    assert_eq!(t.rows.len(), 100);
     t.set_bin(Some(4));
-    let (ask, count) = paths_ask(&mut t, 10.0);
-    assert_eq!(count, 600);
-    // Slacks from -600 up, one a ps: the bin [-500, -250) holds 250 of them.
-    t.apply(10.0, CID, paths_reply(&ask, 600, -600.0));
-    let shown = t.shown();
-    assert_eq!(shown.len(), 250);
-    assert!(shown.iter().all(|i| {
-        let s = t.rows[*i].slack;
-        (-500.0..-250.0).contains(&s)
-    }));
+    // The table is empty until the paths of the bin come; they are asked for by their range.
+    assert!(t.rows.is_empty());
+    let (ask, skip) = paths_ask(&mut t, 11.0);
+    assert_eq!(skip, 0);
+    let Ask::Paths { filter, .. } = &ask else {
+        panic!("paths");
+    };
+    assert_eq!(
+        filter.range,
+        Some(SlackRange {
+            lo: -500.0,
+            hi: -250.0
+        })
+    );
+    assert_eq!(filter.names(), 0, "the range is not a name");
+    assert!(
+        filter.query().ends_with("&slack_min=-500&slack_max=-250"),
+        "{}",
+        filter.query()
+    );
+    t.apply(11.0, CID, paths_reply(&ask, 100, -500.0));
+    assert_eq!(t.rows.len(), 100);
     assert_eq!(t.bin_window().map(|w| w.count), Some(342));
-    assert!(t.note().contains("250 of 342"), "{}", t.note());
-    // Lifting the bin shows every row again.
+    assert_eq!(t.note(), "342 endpoints");
+    // The inspector asks for a path of the same bin.
+    t.select(5);
+    t.touch(12.0);
+    let asks = t.tick(12.0);
+    let Some(Ask::Path { filter, n: 5, .. }) = asks.iter().find(|a| matches!(a, Ask::Path { .. }))
+    else {
+        panic!("{asks:?}");
+    };
+    assert_eq!(
+        filter.range,
+        Some(SlackRange {
+            lo: -500.0,
+            hi: -250.0
+        })
+    );
+    // Lifting the bin lists every path again from the first.
     t.set_bin(None);
-    assert_eq!(t.shown().len(), 600);
+    assert!(t.rows.is_empty() && t.filter.range.is_none());
+    let (ask, skip) = paths_ask(&mut t, 13.0);
+    let Ask::Paths { filter, .. } = &ask else {
+        panic!("paths");
+    };
+    assert_eq!((skip, filter.range), (0, None));
+    // The names keep the range when they change, and the range goes with a clear.
+    t.set_bin(Some(4));
+    t.edit.to = "b3/D".into();
+    t.apply_edit();
+    assert!(t.filter.range.is_some() && t.filter.to == "b3/D");
+    t.clear_filter();
+    assert!(t.filter.range.is_none() && t.bin.is_none());
     // Another check has its own bins: the bin is lifted.
     t.set_bin(Some(1));
     t.set_check(Check::Hold);
-    assert_eq!(t.bin, None);
+    assert_eq!((t.bin, t.filter.range), (None, None));
     assert!(t.rows.is_empty());
 }
 
 #[test]
-fn the_selection_steps_through_the_shown_rows_and_opens_the_next_page() {
+fn the_selection_walks_every_path_not_only_the_loaded_rows() {
     let mut t = ready_model(0.0);
     let (ask, _) = paths_ask(&mut t, 10.0);
     t.apply(10.0, CID, paths_reply(&ask, 100, -50.0));
@@ -408,22 +479,50 @@ fn the_selection_steps_through_the_shown_rows_and_opens_the_next_page() {
     assert_eq!(t.sel_id, Some(0));
     t.select(99);
     t.step(1);
-    assert_eq!(t.sel_id, Some(99));
+    assert_eq!(t.sel_id, Some(100), "past the loaded rows");
     assert_eq!(t.pages, 2, "at the last row, the next page opens");
-    // The path of the selected row is asked with the names of the rows.
+    // Far past the first thousand: the path is asked for with its own id.
+    t.select(64_116);
+    t.step(1);
+    assert_eq!(t.sel_id, Some(64_117));
     t.touch(20.0);
     let asks = t.tick(20.0);
     assert!(
         asks.iter().any(|a| matches!(
             a,
             Ask::Path {
-                n: 99,
+                n: 64_117,
                 check: Check::Setup,
                 ..
             }
         )),
         "{asks:?}"
     );
+    // The server says there is no such path: the selection goes back to the last one.
+    let path_ask = asks
+        .into_iter()
+        .find(|a| matches!(a, Ask::Path { .. }))
+        .unwrap();
+    t.apply(20.0, CID, answer(path_ask, Reply::Missing));
+    assert_eq!(t.sel_id, Some(64_116));
+    assert_eq!(t.last_id(), Some(64_116));
+    t.step(1);
+    t.step(1);
+    assert_eq!(t.sel_id, Some(64_116), "no step past the end");
+    // Up to the first.
+    t.step(-100_000);
+    assert_eq!(t.sel_id, Some(0));
+}
+
+#[test]
+fn the_end_of_a_short_list_is_the_last_path() {
+    let mut t = ready_model(0.0);
+    let (ask, _) = paths_ask(&mut t, 10.0);
+    t.apply(10.0, CID, paths_reply(&ask, 3, 0.0));
+    assert_eq!(t.last_id(), Some(2));
+    t.select(2);
+    t.step(1);
+    assert_eq!(t.sel_id, Some(2));
 }
 
 fn path_with_stages(stages: usize) -> PathFull {
@@ -572,6 +671,39 @@ fn the_timeline_puts_launch_and_capture_on_one_axis() {
         )
         .is_none()
     );
+}
+
+#[test]
+fn the_timeline_is_a_function_of_the_path_and_the_point_moves_only_the_marker() {
+    let mut p = path_with_stages(4);
+    // A point that adds nothing (an input pin) is still a bar: it must not appear and vanish.
+    p.points[2].incr = 0.0;
+    let base = path::timeline(&p, None).expect("a timeline");
+    for sel in 0..p.points.len() {
+        let tl = path::timeline(&p, Some(sel)).expect("a timeline");
+        assert_eq!(tl.launch.len(), base.launch.len(), "selected {sel}");
+        let same = |a: &crate::kit::timeline::Seg, b: &crate::kit::timeline::Seg| {
+            (a.t0, a.t1, a.kind, a.point) == (b.t0, b.t1, b.kind, b.point)
+        };
+        assert!(
+            tl.launch.iter().zip(&base.launch).all(|(a, b)| same(a, b)),
+            "selected {sel}"
+        );
+        assert_eq!(tl.tmax, base.tmax);
+        assert_eq!(tl.ticks, base.ticks);
+        assert_eq!(
+            (tl.period, tl.capture_latency, tl.result),
+            (base.period, base.capture_latency, base.result)
+        );
+        // Only the flag of the selected point moves.
+        let flagged: Vec<_> = tl
+            .launch
+            .iter()
+            .filter(|s| s.sel)
+            .map(|s| s.point)
+            .collect();
+        assert_eq!(flagged, vec![Some(sel)]);
+    }
 }
 
 #[test]
@@ -1290,4 +1422,47 @@ fn a_waiting_first_poll_keeps_the_frames_coming() {
         "the retry of the first poll needs a frame"
     );
     assert!(!t.needs_wake(10.0));
+}
+
+/// The widest the content of `panel` (0: paths, 1: inspector, 2: histogram) is when it is
+/// given `w` points; a panel that asks for more than it is given cannot be dragged narrower.
+fn used_width(c: &mut Connected, panel: u8, w: f32) -> f32 {
+    let ctx = egui::Context::default();
+    let mut used = 0.0;
+    for _ in 0..3 {
+        let mut input = egui::RawInput::default();
+        input.screen_rect = Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1400.0, 800.0),
+        ));
+        let mut out = ctx.run_ui(input, |ui| {
+            let r = ui.allocate_ui(egui::vec2(w, 700.0), |ui| match panel {
+                0 => view::paths_panel(ui, c),
+                1 => view::inspector_panel(ui, c),
+                _ => view::histogram_panel(ui, c),
+            });
+            used = r.response.rect.width();
+        });
+        out.textures_delta.clear();
+    }
+    used
+}
+
+#[test]
+fn the_inspector_does_not_ask_for_more_width_than_its_dock_gives() {
+    let (mut c, _dir, _running) = connected();
+    c.timing.state = Some(ready());
+    c.timing.summary = Some(summary());
+    c.timing.rows = rows(30, -2000.0);
+    c.timing.sel_id = Some(2);
+    c.timing.path = Some(path_from_register(40));
+    c.timing.point = Some(7);
+    c.timing.touch(0.0);
+    for w in [220.0, 260.0, 300.0, 420.0] {
+        let used = used_width(&mut c, 1, w);
+        assert!(
+            used <= w + 0.5,
+            "the inspector asks for {used} points of the {w} it is given"
+        );
+    }
 }

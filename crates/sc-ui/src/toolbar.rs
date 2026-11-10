@@ -9,6 +9,8 @@ const TOOL_WIDTH: f32 = 36.0;
 const TOOL_PITCH: f32 = 30.0;
 const TOOL_HEIGHT: f32 = TOOL_PITCH - 1.0;
 const DOCK_WIDTH: f32 = 54.0;
+/// The icon of the fly-lines toggle: its own, not one of a panel.
+const FLY_ICON: &str = "eda-flyline";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct State {
@@ -205,7 +207,7 @@ pub(crate) fn show(
     button(
         ui,
         Button {
-            icon: "eda-timing-path",
+            icon: FLY_ICON,
             label: &fly_label,
             selected: fly != crate::netview::FlyMode::Off,
             action: Some(Action::FlyLines),
@@ -457,6 +459,60 @@ mod tests {
             frame.textures_delta.clear();
         }
         assert_eq!(selected, Some(crate::app::Tool::Pan));
+    }
+
+    /// A click on the fly-lines button gives `fly` and nothing else.
+    #[test]
+    fn the_flyline_button_asks_for_the_flyline_toggle_only() {
+        let ctx = egui::Context::default();
+        let tokens =
+            sc_craft_adapter::theme::tokens(sc_craft_adapter::theme::Brightness::MediumDark);
+        let mut state = State::default();
+        let mut run = |events: Vec<egui::Event>, got: &mut super::Output| {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    ui.set_max_width(super::width(&State::default()));
+                    let o = super::show(
+                        ui,
+                        &mut state,
+                        crate::app::Tool::Select,
+                        crate::netview::FlyMode::Off,
+                        &tokens,
+                    );
+                    got.fly |= o.fly;
+                    got.fit |= o.fit;
+                    got.clear_rulers |= o.clear_rulers;
+                    got.selected = got.selected.or(o.selected);
+                },
+            );
+            out.textures_delta.clear();
+        };
+        // Find the button by its hover text: the rail is a column of equal rows.
+        let mut found = false;
+        run(vec![], &mut super::Output::default());
+        for y in (20..400).step_by(15) {
+            let at = pos2(27.0, y as f32);
+            let mut probe = super::Output::default();
+            let press = |pressed| egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            run(vec![egui::Event::PointerMoved(at)], &mut probe);
+            run(vec![press(true)], &mut probe);
+            run(vec![press(false)], &mut probe);
+            if probe.fly {
+                found = true;
+                assert!(!probe.fit && !probe.clear_rulers && probe.selected.is_none());
+                break;
+            }
+        }
+        assert!(found, "no button of the rail asked for the fly-lines");
     }
 
     #[test]

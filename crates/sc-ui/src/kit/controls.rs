@@ -88,7 +88,8 @@ pub fn segmented(ui: &mut Ui, items: &[&str], selected: &mut usize) -> Response 
             .text_dim
             .lerp_to_gamma(tok.text, hover)
             .lerp_to_gamma(on_accent(&tok), on_mix);
-        paint.galley(
+        // The colour of the state wins over the one the text was laid out with.
+        paint.galley_with_override_text_color(
             Pos2::new(x + 9.0, cell.center().y - galley.size().y / 2.0),
             galley,
             color,
@@ -465,5 +466,60 @@ mod tests {
             &mut seg_rect,
         );
         assert_eq!(sel, 1);
+    }
+
+    /// The text of the selected segment is painted in the on-accent colour, not in the colour
+    /// the text was laid out with.
+    #[test]
+    fn the_selected_segment_reads_on_the_accent() {
+        fn texts(shape: &egui::Shape, out: &mut Vec<(String, Option<Color32>)>) {
+            match shape {
+                egui::Shape::Text(t) => {
+                    out.push((t.galley.text().to_owned(), t.override_text_color));
+                }
+                egui::Shape::Vec(v) => v.iter().for_each(|s| texts(s, out)),
+                _ => {}
+            }
+        }
+        for dark in [true, false] {
+            let ctx = egui::Context::default();
+            ctx.set_theme(if dark {
+                egui::Theme::Dark
+            } else {
+                egui::Theme::Light
+            });
+            super::motion::set_reduced(&ctx, true);
+            let mut sel = 0_usize;
+            let mut found = Vec::new();
+            for _ in 0..2 {
+                let mut out = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(300.0, 100.0))),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        segmented(ui, &["Setup", "Hold"], &mut sel);
+                    },
+                );
+                found.clear();
+                for s in &out.shapes {
+                    texts(&s.shape, &mut found);
+                }
+                out.textures_delta.clear();
+            }
+            let tok = tokens(&ctx);
+            let setup = found.iter().find(|t| t.0 == "Setup").expect("Setup drawn");
+            assert_eq!(
+                setup.1,
+                Some(on_accent(&tok)),
+                "dark {dark}: the selected text colour"
+            );
+            let hold = found.iter().find(|t| t.0 == "Hold").expect("Hold drawn");
+            assert_eq!(
+                hold.1,
+                Some(tok.text_dim),
+                "dark {dark}: the other segment is dim"
+            );
+        }
     }
 }

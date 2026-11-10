@@ -28,6 +28,9 @@ use crate::kit::table::{
 use crate::kit::{self, mono, tokens};
 use crate::model::Connected;
 
+/// The most rows of the clock table before it scrolls.
+const STRIP_ROWS: usize = 6;
+
 /// Below this width the inspector table drops the cell, load, transition and edge columns.
 const WIDE: f32 = 520.0;
 
@@ -89,6 +92,8 @@ struct Opts {
     check: bool,
     /// The linear and log control of the histogram.
     scale: bool,
+    /// The corner of the timer.
+    corner: bool,
 }
 
 /// The panel header with the state chip. Rerun is always there; Cancel comes with a running
@@ -98,6 +103,12 @@ fn header(ui: &mut Ui, c: &mut Connected, title: &str, info: &[String], opts: Op
     let mut at = usize::from(c.timing.check == Check::Hold);
     let mut scale = usize::from(c.timing.scale == Scale::Log);
     let (mut check_changed, mut scale_changed, mut rerun) = (false, false, false);
+    let corner = c
+        .timing
+        .summary
+        .as_ref()
+        .map(|s| s.corner.clone())
+        .filter(|n| opts.corner && !n.is_empty());
     let out = kit::chip::panel_header(ui, title, Some(&state), info, |ui| {
         let running = matches!(state, AnalysisState::Running(_));
         if kit::controls::icon_button(ui, "rotate-cw", "Rerun timing", false, !running).clicked() {
@@ -108,6 +119,25 @@ fn header(ui: &mut Ui, c: &mut Connected, title: &str, info: &[String], opts: Op
         }
         if opts.check && kit::controls::segmented(ui, &["Setup", "Hold"], &mut at).changed() {
             check_changed = true;
+        }
+        // The timer has one corner, so it is shown and not a choice.
+        if let Some(name) = &corner {
+            let view = kit::analysis::ChipView {
+                kind: kit::analysis::ChipKind::Na,
+                text: name.clone(),
+                fraction: None,
+            };
+            kit::chip::chip(
+                ui,
+                None,
+                &view,
+                Some("The corner of the library set of the timer"),
+            );
+            ui.label(
+                RichText::new("Corner")
+                    .color(tokens(ui.ctx()).text_dim)
+                    .size(11.5),
+            );
         }
     });
     if check_changed {
@@ -187,17 +217,21 @@ fn strip(ui: &mut Ui, c: &mut Connected) {
             .iter()
             .position(|k| k.name == c.timing.filter.clock)
     };
-    let height = ROW_HEIGHT * (rows.min(4) as f32 + 1.0) + 2.0;
     let dim = tokens(ui.ctx()).text_dim;
-    let mut clicked = None;
-    ui.allocate_ui(Vec2::new(ui.available_width(), height), |ui| {
-        let out = kit::table::table(
+    let clicked;
+    {
+        // As high as its rows (the clocks and "all clocks"); past six rows it scrolls.
+        let out = kit::table::table_with(
             ui,
             "timing-strip",
             &cols,
             rows,
             selected,
             DENSE_ROW_HEIGHT,
+            kit::table::Opts {
+                fit_rows: Some(STRIP_ROWS),
+                ..kit::table::Opts::default()
+            },
             |row, col, ui| {
                 let (name, period, setup, hold, timed) = if row < s.clocks.len() {
                     let k = &s.clocks[row];
@@ -250,7 +284,7 @@ fn strip(ui: &mut Ui, c: &mut Connected) {
             },
         );
         clicked = out.clicked;
-    });
+    }
     if let Some(i) = clicked {
         if i < s.clocks.len() {
             c.timing.toggle_clock(&s.clocks[i].name.clone());
@@ -300,7 +334,20 @@ fn filters(ui: &mut Ui, c: &mut Connected) {
             );
         }
         if let (Some(w), Some(_)) = (c.timing.bin_window(), c.timing.bin) {
-            ui.label(RichText::new(format!("bin {} ns", bin_label(&w))).font(mono(11.0)));
+            let view = kit::analysis::ChipView {
+                kind: kit::analysis::ChipKind::Na,
+                text: format!("bin {} ns", bin_label(&w)),
+                fraction: None,
+            };
+            kit::chip::chip(
+                ui,
+                None,
+                &view,
+                Some("Only the paths with a slack in this bin"),
+            );
+            if ui.small_button("Clear bin").clicked() {
+                c.timing.set_bin(None);
+            }
         }
         ui.label(
             RichText::new(c.timing.note())
@@ -332,6 +379,7 @@ pub fn paths_panel(ui: &mut Ui, c: &mut Connected) {
         Opts {
             check: true,
             scale: false,
+            corner: true,
         },
     );
     if !gate(ui, c, &state) {
@@ -343,10 +391,11 @@ pub fn paths_panel(ui: &mut Ui, c: &mut Connected) {
         let color = bad(ui);
         ui.colored_label(color, m);
     }
-    let shown = c.timing.shown();
-    let max = shown
+    let max = c
+        .timing
+        .rows
         .iter()
-        .map(|i| c.timing.rows[*i].slack.abs() / 1000.0)
+        .map(|r| r.slack.abs() / 1000.0)
         .fold(0.0_f64, f64::max);
     let cols = [
         Col::new("Slack ns", Width::Fixed(110.0)).right().sorted(),
@@ -363,12 +412,12 @@ pub fn paths_panel(ui: &mut Ui, c: &mut Connected) {
         ui,
         "timing-paths",
         &cols,
-        shown.len(),
+        rows.len(),
         selected,
         ROW_HEIGHT,
         |i, col, ui| {
-            let r = &rows[shown[i]];
-            if i + 8 >= shown.len() {
+            let r = &rows[i];
+            if i + 8 >= rows.len() {
                 more_near.set(true);
             }
             match col {
@@ -390,7 +439,7 @@ pub fn paths_panel(ui: &mut Ui, c: &mut Connected) {
             }
         },
     );
-    let picked = out.clicked.map(|i| rows[shown[i]].id);
+    let picked = out.clicked.map(|i| rows[i].id);
     if more_near.get() {
         c.timing.load_more();
     }
@@ -400,87 +449,109 @@ pub fn paths_panel(ui: &mut Ui, c: &mut Connected) {
     }
 }
 
+/// The width from which the toolbar of the inspector has its copy button at the right edge;
+/// narrower it wraps into rows, so the dock can be dragged as narrow as one button.
+const TOOLBAR_WIDE: f32 = 340.0;
+
 fn toolbar(ui: &mut Ui, c: &mut Connected) {
-    use kit::controls::icon_button;
     egui::Frame::NONE
         .inner_margin(egui::Margin::symmetric(8, 3))
         .show(ui, |ui| {
-            let tok = tokens(ui.ctx());
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-                if icon_button(ui, "chevron-left", "Previous path", false, true).clicked() {
-                    c.timing.step(-1);
-                }
-                let at = c
-                    .timing
-                    .position()
-                    .map_or_else(|| "-".to_owned(), |p| path::group(p as u64 + 1));
-                let total = c.timing.path_total().map_or_else(String::new, |(n, more)| {
-                    format!(" of {}{}", path::group(n), if more { "+" } else { "" })
+            if ui.available_width() >= TOOLBAR_WIDE {
+                ui.horizontal(|ui| {
+                    toolbar_left(ui, c);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        toolbar_copy(ui, c);
+                    });
                 });
-                ui.label(RichText::new(format!("Path {at}{total}")).color(tok.text));
-                if icon_button(ui, "chevron-right", "Next path", false, true).clicked() {
-                    c.timing.step(1);
-                }
-                ui.separator();
-                if icon_button(
-                    ui,
-                    "mouse-pointer",
-                    "Select a point of the path on the canvas",
-                    c.timing.pick,
-                    true,
-                )
-                .clicked()
-                {
-                    c.timing.pick = !c.timing.pick;
-                }
-                if icon_button(
-                    ui,
-                    "eye",
-                    "Show the path on the canvas",
-                    c.timing.show,
-                    true,
-                )
-                .clicked()
-                {
-                    c.timing.show = !c.timing.show;
-                }
-                let have = c.timing.path.as_ref().and_then(|p| path::bbox(&p.points));
-                if icon_button(ui, "maximize-2", "Zoom to the path", false, have.is_some())
-                    .clicked()
-                    && let Some(b) = have
-                {
-                    let [w, h] = c.canvas_px;
-                    let cam = path::fit_box(
-                        b,
-                        if w > 1.0 { w } else { 800.0 },
-                        if h > 1.0 { h } else { 600.0 },
-                    );
-                    c.zoom_to(ui.ctx(), cam);
-                }
-                if c.timing.layout.open_middle
-                    && icon_button(ui, "minus", "Fold the middle stages", false, true).clicked()
-                {
-                    c.timing.layout.open_middle = false;
-                }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if icon_button(
-                        ui,
-                        "copy",
-                        "Copy the path as text",
-                        false,
-                        c.timing.path.is_some(),
-                    )
-                    .clicked()
-                        && let Some(p) = &c.timing.path
-                    {
-                        ui.ctx().copy_text(path::path_text(p));
-                    }
+            } else {
+                ui.horizontal_wrapped(|ui| {
+                    toolbar_left(ui, c);
+                    toolbar_copy(ui, c);
                 });
-            });
+            }
         });
     kit::controls::rule(ui);
 }
+
+fn toolbar_left(ui: &mut Ui, c: &mut Connected) {
+    use kit::controls::icon_button;
+    let tok = tokens(ui.ctx());
+    ui.spacing_mut().item_spacing.x = 4.0;
+    if icon_button(ui, "chevron-left", "Previous path", false, true).clicked() {
+        c.timing.step(-1);
+    }
+    let at = c
+        .timing
+        .sel_id
+        .map_or_else(|| "-".to_owned(), |p| path::group(p as u64 + 1));
+    let total = c.timing.path_total().map_or_else(String::new, |(n, more)| {
+        format!(" of {}{}", path::group(n), if more { "+" } else { "" })
+    });
+    ui.label(RichText::new(format!("Path {at}{total}")).color(tok.text));
+    if icon_button(ui, "chevron-right", "Next path", false, true).clicked() {
+        c.timing.step(1);
+    }
+    ui.separator();
+    if icon_button(
+        ui,
+        "mouse-pointer",
+        "Select a point of the path on the canvas",
+        c.timing.pick,
+        true,
+    )
+    .clicked()
+    {
+        c.timing.pick = !c.timing.pick;
+    }
+    if icon_button(
+        ui,
+        "eye",
+        "Show the path on the canvas",
+        c.timing.show,
+        true,
+    )
+    .clicked()
+    {
+        c.timing.show = !c.timing.show;
+    }
+    let have = c.timing.path.as_ref().and_then(|p| path::bbox(&p.points));
+    if icon_button(ui, "maximize-2", "Zoom to the path", false, have.is_some()).clicked()
+        && let Some(b) = have
+    {
+        let [w, h] = c.canvas_px;
+        let cam = path::fit_box(
+            b,
+            if w > 1.0 { w } else { 800.0 },
+            if h > 1.0 { h } else { 600.0 },
+        );
+        c.zoom_to(ui.ctx(), cam);
+    }
+    if c.timing.layout.open_middle
+        && icon_button(ui, "minus", "Fold the middle stages", false, true).clicked()
+    {
+        c.timing.layout.open_middle = false;
+    }
+}
+
+fn toolbar_copy(ui: &mut Ui, c: &mut Connected) {
+    use kit::controls::icon_button;
+    if icon_button(
+        ui,
+        "copy",
+        "Copy the path as text",
+        false,
+        c.timing.path.is_some(),
+    )
+    .clicked()
+        && let Some(p) = &c.timing.path
+    {
+        ui.ctx().copy_text(path::path_text(p));
+    }
+}
+
+/// The width of the names of the header block.
+const KEY_WIDTH: f32 = 86.0;
 
 fn header_block(ui: &mut Ui, p: &super::PathFull) {
     let tok = tokens(ui.ctx());
@@ -494,65 +565,79 @@ fn header_block(ui: &mut Ui, p: &super::PathFull) {
     egui::Frame::NONE
         .inner_margin(egui::Margin::symmetric(10, 6))
         .show(ui, |ui| {
-            egui::Grid::new("path-header")
-                .num_columns(2)
-                .spacing([10.0, 3.0])
-                .show(ui, |ui| {
-                    let line = |ui: &mut Ui, k: &str, v: &str, note: &str| {
-                        ui.label(RichText::new(k).color(tok.text_dim).size(11.5));
-                        ui.horizontal(|ui| {
-                            ui.add(egui::Label::new(RichText::new(v).font(mono(11.0))).truncate())
-                                .on_hover_text(v);
-                            if !note.is_empty() {
-                                ui.label(RichText::new(note).color(tok.text_dim).size(11.5));
-                            }
-                        });
-                        ui.end_row();
-                    };
-                    line(
-                        ui,
-                        "Startpoint",
-                        &p.startpoint,
-                        &edge(&p.launch.edge, &p.launch_clock),
+            // One row per line: the value is cut to the width that is left, so the block never
+            // asks for more than the panel has.
+            let line = |ui: &mut Ui, k: &str, v: &str, note: &str| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 10.0;
+                    let (key, _) =
+                        ui.allocate_exact_size(Vec2::new(KEY_WIDTH, 15.0), egui::Sense::hover());
+                    ui.painter().text(
+                        key.left_center(),
+                        egui::Align2::LEFT_CENTER,
+                        k,
+                        egui::FontId::proportional(11.5),
+                        tok.text_dim,
                     );
-                    line(
-                        ui,
-                        "Endpoint",
-                        &p.endpoint,
-                        &edge(&p.edge, &p.capture_clock),
-                    );
-                    line(
-                        ui,
-                        "Path group",
-                        p.capture_clock.as_deref().unwrap_or("(unclocked)"),
-                        "",
-                    );
-                    line(ui, "Check", path::check_name(&p.check), "");
-                    let launch = format!(
-                        "{} at {} ns",
-                        p.launch.clock.as_deref().unwrap_or("(none)"),
-                        path::ns(p.launch.edge_time)
-                    );
-                    line(
-                        ui,
-                        "Launch clock",
-                        &launch,
-                        &format!("{} edge", path::edge_word(&p.launch.edge)),
-                    );
-                    if let Some(cap) = &p.capture {
-                        let t = format!(
-                            "{} at {} ns",
-                            cap.clock.as_deref().unwrap_or("(none)"),
-                            path::ns(cap.edge_time)
-                        );
-                        line(
-                            ui,
-                            "Capture clock",
-                            &t,
-                            &format!("{} edge", path::edge_word(&cap.edge)),
+                    let mut job = egui::text::LayoutJob::default();
+                    job.append(v, 0.0, egui::TextFormat::simple(mono(11.0), tok.text));
+                    if !note.is_empty() {
+                        job.append(
+                            note,
+                            6.0,
+                            egui::TextFormat::simple(
+                                egui::FontId::proportional(11.5),
+                                tok.text_dim,
+                            ),
                         );
                     }
+                    ui.add(egui::Label::new(job).truncate()).on_hover_text(v);
                 });
+            };
+            ui.spacing_mut().item_spacing.y = 3.0;
+            line(
+                ui,
+                "Startpoint",
+                &p.startpoint,
+                &edge(&p.launch.edge, &p.launch_clock),
+            );
+            line(
+                ui,
+                "Endpoint",
+                &p.endpoint,
+                &edge(&p.edge, &p.capture_clock),
+            );
+            line(
+                ui,
+                "Path group",
+                p.capture_clock.as_deref().unwrap_or("(unclocked)"),
+                "",
+            );
+            line(ui, "Check", path::check_name(&p.check), "");
+            let launch = format!(
+                "{} at {} ns",
+                p.launch.clock.as_deref().unwrap_or("(none)"),
+                path::ns(p.launch.edge_time)
+            );
+            line(
+                ui,
+                "Launch clock",
+                &launch,
+                &format!("{} edge", path::edge_word(&p.launch.edge)),
+            );
+            if let Some(cap) = &p.capture {
+                let t = format!(
+                    "{} at {} ns",
+                    cap.clock.as_deref().unwrap_or("(none)"),
+                    path::ns(cap.edge_time)
+                );
+                line(
+                    ui,
+                    "Capture clock",
+                    &t,
+                    &format!("{} edge", path::edge_word(&cap.edge)),
+                );
+            }
         });
 }
 
@@ -575,18 +660,18 @@ fn columns(wide: bool) -> Vec<(Column, Col<'static>)> {
         vec![
             (Column::Point, Col::new("Point", Width::Rest)),
             (Column::Cell, f("Cell", 62.0)),
-            (Column::Fo, f("Fo", 28.0).right()),
-            (Column::Cap, f("Cap fF", 52.0).right()),
-            (Column::Trans, f("Trans", 48.0).right()),
-            (Column::Incr, f("Incr", 56.0).right()),
+            (Column::Fo, f("Fo", 24.0).right()),
+            (Column::Cap, f("Cap fF", 50.0).right()),
+            (Column::Trans, f("Trans", 44.0).right()),
+            (Column::Incr, f("Incr", 52.0).right()),
             (Column::Path, f("Path", 60.0).right()),
-            (Column::Edge, f("", 16.0)),
+            (Column::Edge, f("", 14.0)),
             (Column::Profile, f("Profile", 78.0)),
         ]
     } else {
         vec![
             (Column::Point, Col::new("Point", Width::Rest)),
-            (Column::Incr, f("Incr", 56.0).right()),
+            (Column::Incr, f("Incr", 52.0).right()),
             (Column::Path, f("Path", 60.0).right()),
             (Column::Profile, f("Profile", 60.0)),
         ]
@@ -658,18 +743,27 @@ fn path_table(
             .position(|r| r.index == Some(pt) && r.kind != RowKind::More)
     });
     let tmax = tl.map_or(1.0, |t| t.tmax);
-    let out = kit::table::table(
+    let is_band = |i: usize| matches!(rows[i].kind, RowKind::Section(_));
+    let out = kit::table::table_with(
         ui,
-        "path-rows",
+        // The widths the user dragged belong to one set of columns.
+        if cols.len() > 4 {
+            "path-rows-wide"
+        } else {
+            "path-rows-narrow"
+        },
         &heads,
         rows.len(),
         selected,
         DENSE_ROW_HEIGHT,
+        kit::table::Opts {
+            band: Some(&is_band),
+            ..kit::table::Opts::default()
+        },
         |i, ci, ui| {
             let r = &rows[i];
             let which = cols[ci].0;
             if let RowKind::Section(s) = r.kind {
-                kit::table::section_fill(ui);
                 if which == Column::Point {
                     kit::controls::disclosure(ui, !c.timing.layout.folded[s.index()]);
                     ui.label(RichText::new(&r.point).color(tok.text_strong).size(11.5));
@@ -746,6 +840,7 @@ pub fn inspector_panel(ui: &mut Ui, c: &mut Connected) {
         Opts {
             check: false,
             scale: false,
+            corner: false,
         },
     );
     if !gate(ui, c, &state) {
@@ -802,6 +897,7 @@ pub fn histogram_panel(ui: &mut Ui, c: &mut Connected) {
         Opts {
             check: true,
             scale: true,
+            corner: true,
         },
     );
     if !gate(ui, c, &state) {
@@ -814,12 +910,8 @@ pub fn histogram_panel(ui: &mut Ui, c: &mut Connected) {
         match c.timing.bin_window() {
             Some(w) => {
                 ui.label(
-                    RichText::new(format!(
-                        "bin {} ns · {}",
-                        bin_label(&w),
-                        bin_note(&w, c.timing.shown().len(), c.timing.rows.len())
-                    ))
-                    .font(mono(11.0)),
+                    RichText::new(format!("bin {} ns · {}", bin_label(&w), bin_note(&w)))
+                        .font(mono(11.0)),
                 );
                 if ui.small_button("Show in Timing Paths").clicked() {
                     c.timing.raise(Panel::TimingPaths);

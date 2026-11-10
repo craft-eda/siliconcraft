@@ -68,8 +68,23 @@ pub struct Out {
 pub const ROW_HEIGHT: f32 = 20.0;
 pub const DENSE_ROW_HEIGHT: f32 = 18.0;
 
+/// The least width a column can be dragged to.
+pub const MIN_COLUMN: f32 = 24.0;
+
+/// What a table does besides showing rows.
+#[derive(Clone, Copy, Default)]
+pub struct Opts<'a> {
+    /// The table is as high as its rows, up to this many; it scrolls past that. `None`: it
+    /// takes the room it has.
+    pub fit_rows: Option<usize>,
+    /// Rows that are one solid band over the whole width (a section header): what the cells
+    /// of such a row draw is on top of it.
+    pub band: Option<&'a dyn Fn(usize) -> bool>,
+}
+
 /// Shows a table of `rows` rows; `cell(row, column, ui)` fills one cell. Only the visible rows
-/// are asked for.
+/// are asked for. Every row is one click target with the pointing hand and its text cannot be
+/// selected; the columns can be resized.
 pub fn table(
     ui: &mut Ui,
     id: &str,
@@ -77,6 +92,33 @@ pub fn table(
     rows: usize,
     selected: Option<usize>,
     row_height: f32,
+    cell: impl FnMut(usize, usize, &mut Ui),
+) -> Out {
+    table_with(
+        ui,
+        id,
+        cols,
+        rows,
+        selected,
+        row_height,
+        Opts::default(),
+        cell,
+    )
+}
+
+/// [`table`] with [`Opts`].
+#[allow(
+    clippy::too_many_arguments,
+    reason = "one table call; the options are a struct"
+)]
+pub fn table_with(
+    ui: &mut Ui,
+    id: &str,
+    cols: &[Col<'_>],
+    rows: usize,
+    selected: Option<usize>,
+    row_height: f32,
+    opts: Opts<'_>,
     mut cell: impl FnMut(usize, usize, &mut Ui),
 ) -> Out {
     let t = tokens(ui.ctx());
@@ -84,13 +126,19 @@ pub fn table(
     let mut builder = TableBuilder::new(ui)
         .id_salt(id)
         .striped(false)
+        .resizable(true)
         .sense(Sense::click())
-        .auto_shrink([false, false])
+        .auto_shrink([false, opts.fit_rows.is_some()])
         .cell_layout(Layout::left_to_right(Align::Center));
+    if let Some(n) = opts.fit_rows {
+        builder = builder
+            .min_scrolled_height(0.0)
+            .max_scroll_height(row_height * n as f32);
+    }
     for c in cols {
         builder = builder.column(match c.width {
-            Width::Fixed(w) => Column::exact(w),
-            Width::Rest => Column::remainder().clip(true),
+            Width::Fixed(w) => Column::initial(w).at_least(MIN_COLUMN.min(w)).clip(true),
+            Width::Rest => Column::remainder().at_least(MIN_COLUMN).clip(true),
         });
     }
     builder
@@ -118,9 +166,20 @@ pub fn table(
             body.rows(row_height, rows, |mut row| {
                 let i = row.index();
                 row.set_selected(selected == Some(i));
+                let is_band = opts.band.is_some_and(|b| b(i));
+                let mut band_slot = None;
                 for (ci, col) in cols.iter().enumerate() {
                     let right = col.right;
                     row.col(|ui| {
+                        // A row is a click target: its text is not selectable.
+                        ui.style_mut().interaction.selectable_labels = false;
+                        if is_band && ci == 0 {
+                            // Under the cells of the row; the band itself is set below, once
+                            // the row is as wide as it gets.
+                            let p = ui.painter().clone();
+                            let at = p.add(egui::Shape::Noop);
+                            band_slot = Some((p, at));
+                        }
                         if right {
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 cell(i, ci, ui);
@@ -131,8 +190,19 @@ pub fn table(
                     });
                 }
                 let r = row.response();
+                if let Some((p, at)) = band_slot {
+                    p.with_clip_rect(r.rect.expand2(Vec2::new(4.0, 0.0))).set(
+                        at,
+                        egui::Shape::rect_filled(
+                            r.rect.expand2(Vec2::new(4.0, 0.0)),
+                            0.0,
+                            t.panel_darker,
+                        ),
+                    );
+                }
                 if r.hovered() {
                     out.hovered = Some(i);
+                    r.ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
                 }
                 if r.clicked() {
                     out.clicked = Some(i);
@@ -154,16 +224,6 @@ fn sort_marker(ui: &mut Ui, color: egui::Color32) {
         color,
         Stroke::NONE,
     ));
-}
-
-/// Fills the cell being drawn (a section header row) with the panel colour of the header.
-pub fn section_fill(ui: &Ui) {
-    let t = tokens(ui.ctx());
-    ui.painter().rect_filled(
-        ui.max_rect().expand2(Vec2::new(4.0, 0.0)),
-        0.0,
-        t.panel_darker,
-    );
 }
 
 /// A number cell: right aligned data font.
@@ -314,5 +374,134 @@ mod tests {
         assert!((slack_fraction(-9.0, 1.4) - 1.0).abs() < 1e-6);
         assert!(slack_fraction(1.0, 0.0).abs() < 1e-6);
         assert!(slack_fraction(f64::NAN, 1.0).abs() < 1e-6);
+    }
+
+    thread_local! {
+        // A cell was drawn with selectable labels.
+        static SELECTABLE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    /// Runs the table in a window with the pointer at `at` (moved there a frame earlier);
+    /// returns what the table reported, the cursor and the rect of the table.
+    fn frame(
+        ctx: &egui::Context,
+        events: Vec<egui::Event>,
+        opts: Opts<'_>,
+        rows: usize,
+    ) -> (Out, egui::CursorIcon, f32) {
+        let mut out = Out::default();
+        let mut height = 0.0;
+        let mut full = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 400.0))),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                let cols = [
+                    Col::new("Name", Width::Rest),
+                    Col::new("N", Width::Fixed(60.0)),
+                ];
+                let top = ui.cursor().top();
+                out = table_with(
+                    ui,
+                    "t",
+                    &cols,
+                    rows,
+                    None,
+                    DENSE_ROW_HEIGHT,
+                    opts,
+                    |i, c, ui| {
+                        if ui.style().interaction.selectable_labels {
+                            SELECTABLE.with(|s| s.set(true));
+                        }
+                        if c == 0 {
+                            ui.label(format!("row {i}"));
+                        } else {
+                            num_cell(ui, "1");
+                        }
+                    },
+                );
+                height = ui.min_rect().bottom() - top;
+            },
+        );
+        full.textures_delta.clear();
+        assert!(
+            !SELECTABLE.with(std::cell::Cell::get),
+            "the text of a cell is selectable"
+        );
+        (out, full.platform_output.cursor_icon, height)
+    }
+
+    fn click_at(at: Pos2) -> Vec<Vec<egui::Event>> {
+        let b = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        vec![
+            vec![egui::Event::PointerMoved(at)],
+            vec![b(true)],
+            vec![b(false)],
+        ]
+    }
+
+    #[test]
+    fn a_row_is_one_click_target_with_the_pointing_hand_and_no_selectable_text() {
+        let mut hovered_rows = 0;
+        let mut clicked = None;
+        for y in (24..120).step_by(4) {
+            let ctx = egui::Context::default();
+            let at = Pos2::new(40.0, y as f32);
+            let mut last = (Out::default(), egui::CursorIcon::Default, 0.0);
+            let _ = frame(&ctx, vec![], Opts::default(), 5);
+            for events in click_at(at) {
+                last = frame(&ctx, events, Opts::default(), 5);
+                clicked = clicked.or(last.0.clicked);
+            }
+            if last.0.hovered.is_some() {
+                hovered_rows += 1;
+                // Over the text of a cell, not only over the empty part of the row.
+                assert_eq!(last.1, egui::CursorIcon::PointingHand, "y {y}");
+            }
+        }
+        assert!(hovered_rows >= 4, "{hovered_rows} pointer places hit a row");
+        assert!(clicked.is_some(), "a click on a row is reported");
+    }
+
+    #[test]
+    fn a_table_can_be_as_high_as_its_rows() {
+        let ctx = egui::Context::default();
+        let (_, _, free) = frame(&ctx, vec![], Opts::default(), 3);
+        let (_, _, fit3) = frame(
+            &ctx,
+            vec![],
+            Opts {
+                fit_rows: Some(6),
+                ..Opts::default()
+            },
+            3,
+        );
+        let (_, _, fit10) = frame(
+            &ctx,
+            vec![],
+            Opts {
+                fit_rows: Some(6),
+                ..Opts::default()
+            },
+            10,
+        );
+        // Header and three rows, a little room for the frame.
+        assert!(fit3 < ROW_HEIGHT + 3.0 * DENSE_ROW_HEIGHT + 12.0, "{fit3}");
+        assert!(fit3 > ROW_HEIGHT + 3.0 * DENSE_ROW_HEIGHT - 1.0, "{fit3}");
+        // Past the maximum it scrolls and stops growing.
+        assert!(
+            fit10 < ROW_HEIGHT + 6.0 * DENSE_ROW_HEIGHT + 12.0,
+            "{fit10}"
+        );
+        assert!(fit10 > fit3);
+        // Without the option it takes the room it has.
+        assert!(free > fit10, "{free}");
     }
 }

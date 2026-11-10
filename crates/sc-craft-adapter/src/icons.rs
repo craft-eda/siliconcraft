@@ -62,6 +62,10 @@ const ICONS: &[(&str, &[u8])] = &[
         "eda-timing-path",
         include_bytes!("../assets/icons/eda-timing-path.svg"),
     ),
+    (
+        "eda-flyline",
+        include_bytes!("../assets/icons/eda-flyline.svg"),
+    ),
     ("eda-cell", include_bytes!("../assets/icons/eda-cell.svg")),
     ("menu", include_bytes!("../assets/icons/menu.svg")),
     (
@@ -146,6 +150,14 @@ mod tests {
             "rotate-cw",
         ] {
             assert!(catalog().contains(name), "missing {name}");
+        }
+    }
+
+    #[test]
+    fn the_flyline_toggle_has_an_icon_of_its_own() {
+        assert!(catalog().contains("eda-flyline"));
+        for panel in crate::docking::Panel::ALL {
+            assert_ne!(panel.icon_name(), "eda-flyline", "{}", panel.id());
         }
     }
 

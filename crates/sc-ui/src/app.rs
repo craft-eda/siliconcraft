@@ -373,6 +373,28 @@ impl Workstation {
         ctx.request_repaint();
     }
 
+    /// What the buttons of the rail asked for. The fly-lines button changes the fly-lines mode
+    /// of the overlay and nothing of the panels.
+    fn apply_toolbar(&mut self, output: &toolbar::Output, ctx: &egui::Context) {
+        if output.fly
+            && let Some(c) = self.model.conn.as_mut()
+        {
+            let next = c.links.mode.next();
+            c.set_fly(next);
+        }
+        if let Some(tool) = output.selected {
+            self.model.tool = tool;
+        }
+        if output.clear_rulers
+            && let Some(c) = self.model.conn.as_mut()
+        {
+            c.rulers.clear();
+        }
+        if output.fit {
+            self.dispatch(menu::Action::FitView, ctx);
+        }
+    }
+
     fn on_dock_event(&mut self, event: &DockEvent<Panel>) {
         match event {
             DockEvent::ToggleMaximize { panel } => {
@@ -637,23 +659,7 @@ impl eframe::App for Workstation {
                 })
                 .inner
         };
-        if toolbar_output.fly
-            && let Some(c) = self.model.conn.as_mut()
-        {
-            let next = c.links.mode.next();
-            c.set_fly(next);
-        }
-        if let Some(tool) = toolbar_output.selected {
-            self.model.tool = tool;
-        }
-        if toolbar_output.clear_rulers
-            && let Some(c) = self.model.conn.as_mut()
-        {
-            c.rulers.clear();
-        }
-        if toolbar_output.fit {
-            self.dispatch(menu::Action::FitView, &ctx);
-        }
+        self.apply_toolbar(&toolbar_output, &ctx);
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(tokens.app_bar))
             .show(ui, |ui| {
@@ -1080,6 +1086,43 @@ mod tests {
         });
         assert_eq!(app.open_flyout, Some(Panel::PathInspector));
         assert_eq!(app.workspace.to_json().unwrap(), before);
+    }
+
+    #[test]
+    fn the_flyline_button_changes_the_overlay_and_not_the_panels() {
+        use sc_server::testing::{options, run_dir, start, write_checkpoint};
+        let dir = tempfile::tempdir().unwrap();
+        let ck = write_checkpoint(dir.path());
+        let run = run_dir(dir.path(), "run");
+        let running = start(&options(&ck, &run));
+        let repaint: std::sync::Arc<dyn Fn() + Send + Sync> = std::sync::Arc::new(|| {});
+        let session =
+            crate::session::Session::open_socket(&running.sock, std::sync::Arc::clone(&repaint))
+                .unwrap();
+        let mut app = Workstation::from_saved(None);
+        app.model.conn = Some(crate::model::Connected::new(session, repaint));
+        app.on_dock_event(&DockEvent::FlyoutChanged {
+            panel: Some(Panel::PathInspector),
+        });
+        let ctx = egui::Context::default();
+        let layout = app.workspace.to_json().unwrap();
+        let before = app.model.conn.as_ref().unwrap().links.mode;
+        let out = toolbar::Output {
+            fly: true,
+            ..toolbar::Output::default()
+        };
+        app.apply_toolbar(&out, &ctx);
+        let after = app.model.conn.as_ref().unwrap().links.mode;
+        assert_eq!(after, before.next());
+        assert_ne!(after, before);
+        // The panels did not move: layout, the open flyout, the raised panel, the maximised one.
+        assert_eq!(app.workspace.to_json().unwrap(), layout);
+        assert_eq!(app.open_flyout, Some(Panel::PathInspector));
+        assert_eq!(app.dock_view.raise, None);
+        assert_eq!(app.dock_view.maximized, None);
+        // And again: back to the first mode.
+        app.apply_toolbar(&out, &ctx);
+        assert_eq!(app.model.conn.as_ref().unwrap().links.mode, before);
     }
 
     #[test]
