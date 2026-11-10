@@ -12,7 +12,7 @@ title: View server
 
 | Route | Answer |
 | --- | --- |
-| `/v1/meta` | the archive header as JSON (content id, world, `zmax`, die, the layers with content, the technology layers with their kinds and directions, the groups of tiles) |
+| `/v1/meta` | the archive header as JSON (content id, world, `zmax`, die, the database units per micron or null, the layers with content, the technology layers with their kinds and directions, the groups of tiles) |
 | `/v1/t/{cid}/{group}/{z}/{x}/{y}` | the compressed blob of a group of a tile (`p`: the placement layers; a number: that technology layer); `ETag` is the blob hash, `If-None-Match` gives 304, an empty blob is 204, another content id or a bad address is 404 |
 | `/v1/t/{cid}/{z}/{x}/{y}?g={groups}` | the blobs of several groups of one tile in one body: `g` lists groups (`p` or layer indexes) ascending, unique and known, else 400; the body has one frame per group in that order, a header (group u16, status u8: 0 empty or 1 present, length u32, 16 byte blob hash; little endian) and the blob; an empty blob is a frame marked empty and the reply is 200; `ETag` is a hash over the groups and blob hashes, `If-None-Match` gives 304 |
 | `/v1/{cid}/object/{kind}/{id}` | properties of one object: name, kind, the box `rect` `[x0, y0, x1, y1]` in DBU of a placed instance, and ordered named fields |
