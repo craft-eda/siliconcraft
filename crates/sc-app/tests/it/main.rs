@@ -17,6 +17,7 @@ mod macro_place;
 mod nested_params;
 mod opt_buffer;
 mod opt_edit;
+mod opt_place_changed;
 mod opt_repair;
 mod opt_repair_design;
 mod opt_repair_timing;

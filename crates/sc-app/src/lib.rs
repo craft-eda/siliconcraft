@@ -45,7 +45,10 @@ pub use buildid::BuildId;
 pub use registry::Registry;
 
 #[doc(hidden)]
-pub use opt::{reference, repair_design_timer_per_round, run_timer_per_round};
+pub use opt::{
+    ChangedPlaced, place_changed_cells, reference, repair_design_timer_per_round,
+    run_timer_per_round,
+};
 pub use place::trial::{TrialPlacement, trial_budget, trial_placement};
 pub use synth::provider::{NetlistTiming, ProviderOpts};
 

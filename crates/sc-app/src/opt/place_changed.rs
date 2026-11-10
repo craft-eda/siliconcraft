@@ -285,6 +285,20 @@ pub(super) fn place_changed(
     Ok((out, pl.did))
 }
 
+/// The placement of `changed` as `legalize_changed` does it, with no note of the model build and
+/// the notes `OPT0044` and `OPT0056` as the commands emit them. A harness entry for the tests of
+/// the placement of cells an edit inserted, not a pass of its own.
+///
+/// # Errors
+/// As [`place_changed`].
+#[doc(hidden)]
+pub fn place_changed_cells(
+    ctx: &mut Ctx,
+    changed: &BTreeSet<InstId>,
+) -> Result<ChangedPlaced, Diagnostic> {
+    place_changed(ctx, changed, "place changed cells").map(|(out, _)| out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

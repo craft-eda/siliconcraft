@@ -852,7 +852,14 @@ pub(super) fn run(
             pos[i] = start[i];
             only[i] = true;
         }
-        let (fpos, forient, _) = legalize(m, &pos, Scope::Only(&only), job)?;
+        let (fpos, mut forient, _) = legalize(m, &pos, Scope::Only(&only), job)?;
+        // `legalize` starts from the orientations of the model: the cells the pass placed keep
+        // the orientation of their new row.
+        for (i, o) in forient.iter_mut().enumerate() {
+            if !only[i] {
+                *o = orient[i];
+            }
+        }
         touched.extend(bad.iter().copied());
         touched.sort_unstable();
         touched.dedup();

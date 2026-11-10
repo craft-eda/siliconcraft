@@ -21,7 +21,7 @@ use crate::timing_driven::generated;
 
 /// A sink that keeps the events and metrics.
 #[derive(Clone, Default)]
-struct Memory(Arc<Mutex<MemorySink>>);
+pub(super) struct Memory(Arc<Mutex<MemorySink>>);
 
 impl Sink for Memory {
     fn events(&mut self, e: &[Event]) -> Result<(), Diagnostic> {
@@ -37,7 +37,7 @@ impl Sink for Memory {
     }
 }
 
-fn step(path: &str, command: &str, params: &serde_json::Value) -> String {
+pub(super) fn step(path: &str, command: &str, params: &serde_json::Value) -> String {
     let params = toml::Value::try_from(params).unwrap();
     format!("[[step]]\npath = \"{path}\"\ncommand = \"{command}\"\nparams = {params}\n")
 }
@@ -72,6 +72,18 @@ fn flow_text(dir: &Path, knobs: &str, tail: &str) -> String {
 
 /// The flow: netlist `verilog` with constraints `sdc`, placed and legalised, then `tail`.
 fn flow_on(dir: &Path, verilog: &str, sdc: &str, knobs: &str, tail: &str) -> String {
+    flow_util(dir, verilog, sdc, knobs, tail, 0.5)
+}
+
+/// [`flow_on`] with the utilisation of the floorplan.
+pub(super) fn flow_util(
+    dir: &Path,
+    verilog: &str,
+    sdc: &str,
+    knobs: &str,
+    tail: &str,
+    utilisation: f64,
+) -> String {
     let p = |n: &str| dir.join(n);
     std::fs::write(p("d.v"), verilog).unwrap();
     std::fs::write(p("d.sdc"), sdc).unwrap();
@@ -100,7 +112,7 @@ fn flow_on(dir: &Path, verilog: &str, sdc: &str, knobs: &str, tail: &str) -> Str
             "floorplan",
             "floorplan.init",
             &serde_json::json!({
-                "utilisation": 0.5, "aspect_ratio": 1.0, "core_margin_um": 2.0,
+                "utilisation": utilisation, "aspect_ratio": 1.0, "core_margin_um": 2.0,
                 "site": "unithd", "io_layers_horizontal": ["met3"], "io_layers_vertical": ["met2"],
             }),
         ),
@@ -119,10 +131,10 @@ fn flow_on(dir: &Path, verilog: &str, sdc: &str, knobs: &str, tail: &str) -> Str
     .concat()
 }
 
-const CELLS: &str = "\"cts.cells\" = [\"sky130_fd_sc_hd__clkbuf_4\", \"sky130_fd_sc_hd__clkbuf_8\", \"sky130_fd_sc_hd__clkbuf_16\"]\n\"cts.max_slew_ps\" = 400.0\n";
+pub(super) const CELLS: &str = "\"cts.cells\" = [\"sky130_fd_sc_hd__clkbuf_4\", \"sky130_fd_sc_hd__clkbuf_8\", \"sky130_fd_sc_hd__clkbuf_16\"]\n\"cts.max_slew_ps\" = 400.0\n";
 
 /// Runs the flow; the session, whether it passed and the sink.
-fn run(text: &str) -> (Session, bool, Memory) {
+pub(super) fn run(text: &str) -> (Session, bool, Memory) {
     let (s, r, sink) = run_report(text);
     (s, r.ok, sink)
 }
