@@ -1,0 +1,4 @@
+subject = "feat(route): global routing ends its main stage at an overflow threshold and refines the rest"
+date = "2026-11-10"
+text = "route.global ends the main stage at route.global.main_overflow_share of overflowed edge and layer pairs or route.global.iterations, then runs the refinement stage of NTHU-Route 2.0 (route.global.refine_iterations); route.global.patience is gone, so the iterations, overflow, wire, vias, guides and the global route time change."
+stages = ["routing"]

@@ -59,14 +59,25 @@ sc_api::knobs! {
 sc_api::knobs! {
     /// Knobs of `route.global`: rip-up and reroute by maze under negotiated congestion.
     pub struct RouteGlobalKnobs in "route.global" {
-        /// The most rip-up and reroute iterations. NTHU-Route 2.0 gives no count (TCAD 2010,
-        /// p. 1934: "a pre-defined number of iterations"). Proposed: our own value, see the
+        /// The most iterations of the main stage of rip-up and reroute. NTHU-Route 2.0 gives no
+        /// count (TCAD 2010, p. 1934: "a pre-defined number of iterations"). Proposed: our own value, see the
         /// global routing page.
-        iterations: i64 = 100, range(0, 1000), proposed, experimental, semantic;
-        /// The iterations in a row without a better state (less overflow, then less wire and
-        /// vias) after which rip-up and reroute stops. A fall of the overflow in progress never
-        /// stops it. Proposed: our own value, see the global routing page.
-        patience: i64 = 15, range(1, 1000), proposed, experimental, semantic;
+        iterations: i64 = 50, range(0, 1000), proposed, experimental, semantic;
+        /// The share of the edge and layer pairs with overflow at or below which the main stage
+        /// ends and the refinement stage begins. NTHU-Route 2.0 ends its main stage at a
+        /// threshold of total overflow or at an iteration bound and gives neither value (TCAD
+        /// 2010, p. 1934); a share keeps the threshold the same measure on every grid. Proposed:
+        /// our own value, see the global routing page.
+        main_overflow_share: f64 = 0.0002, range(0.0, 1.0), proposed, experimental, semantic;
+        /// The most iterations of the refinement stage, where every net on an overflowed edge is
+        /// ripped up and rerouted at a cost of 1 per overflowed edge and 0 otherwise (TCAD 2010,
+        /// p. 1934), in the order of the most overflowed edges crossed first. The stage ends
+        /// earlier when no overflow is left. The paper gives no count. Proposed: our own value,
+        /// see the global routing page.
+        refine_iterations: i64 = 10, range(0, 1000), proposed, experimental, semantic;
+        /// The growth of the margin of a box per iteration of the refinement stage, in GCells:
+        /// 10 in NTHU-Route (TCAD 2010, p. 1935), against 1 in its main stage.
+        refine_margin_growth: i64 = 10, range(0, 1000), literature("nthuroute2-10"), experimental, semantic;
         /// The margin of the box of a maze route around the pins of its net, in GCells.
         /// Proposed: our own value.
         margin: i64 = 2, range(0, 1000), proposed, experimental, semantic;

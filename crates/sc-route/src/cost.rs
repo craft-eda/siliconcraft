@@ -382,6 +382,62 @@ impl CostModel for NthuCost {
     }
 }
 
+/// The multiplier of an edge that one more wire would overflow in [`RefineCost`]: 2^12 times
+/// the cost of a free edge, so that a path through one overflowed edge costs more than any
+/// detour a box allows.
+pub const REFINE_OVER: u32 = 1 << 20;
+
+/// The cost of the refinement stage of NTHU-Route 2.0 (TCAD 2010, p. 1934): an edge costs 1 if it
+/// has overflow and 0 otherwise. A free edge of the paper costs 0, which leaves the length of a
+/// path undecided; here a free edge costs [`UNIT`] per DBU of wire (the term of the layer
+/// added, as in [`NthuCost`]) and an edge that one more wire would overflow [`REFINE_OVER`]
+/// per DBU, so the search finds a path with the fewest overflowed edges and, among those, the
+/// shortest (proposed: the tie-break and the factor are ours). The via costs what it does in
+/// the base. The history plays no part.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RefineCost {
+    via: u64,
+    layer_extra: Vec<u32>,
+}
+
+impl RefineCost {
+    /// The cost over `base`: its via cost and its term per layer.
+    #[must_use]
+    pub fn new(base: &LogisticCost) -> RefineCost {
+        RefineCost {
+            via: base.via(),
+            layer_extra: base.layer_extra().to_vec(),
+        }
+    }
+}
+
+impl CostModel for RefineCost {
+    fn wire_unit(&self, layer: usize, tracks: u32, along: i64, demand: u32, _history: u32) -> u32 {
+        let used = (i64::from(demand) << TRACK_FRAC) / along.max(1);
+        if used + (1 << TRACK_FRAC) > i64::from(tracks) {
+            REFINE_OVER
+        } else {
+            UNIT.saturating_add(self.layer_extra.get(layer).copied().unwrap_or(0))
+        }
+    }
+
+    fn via(&self) -> u64 {
+        self.via
+    }
+
+    fn min_unit(&self) -> u32 {
+        UNIT
+    }
+
+    fn max_step(&self, along: i64) -> u64 {
+        (u64::from(REFINE_OVER) * along.max(0).unsigned_abs()).max(self.via)
+    }
+
+    fn max_unit(&self) -> u32 {
+        REFINE_OVER
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{CostModel, LogisticCost, NEGOTIATED_MAX_UNIT, NTHU_ONE, NthuCost, UNIT};
@@ -564,5 +620,22 @@ mod tests {
         assert_eq!(end, 16_u64.pow(5) << 32);
         assert_eq!(NthuCost::ratio5(1000, 1), end);
         assert_eq!(NthuCost::ratio5(1, 0), end);
+    }
+
+    #[test]
+    fn the_refinement_cost_is_the_overflow_test_with_a_length_tie_break() {
+        use super::{REFINE_OVER, RefineCost};
+        let c = RefineCost::new(&LogisticCost::new(4.0, 1.0, 7).with_layer_extra(vec![100, 0]));
+        // Ten free tracks of a 100 DBU GCell: nine used leaves room for one more wire.
+        assert_eq!(c.wire_unit(0, 10 << 8, 100, 900, 0), UNIT + 100);
+        assert_eq!(c.wire_unit(1, 10 << 8, 100, 900, 0), UNIT);
+        // Ten used: one more overflows, whatever the history.
+        assert_eq!(c.wire_unit(1, 10 << 8, 100, 1000, 0), REFINE_OVER);
+        assert_eq!(c.wire_unit(1, 10 << 8, 100, 1000, 99 * UNIT), REFINE_OVER);
+        // No capacity: always over.
+        assert_eq!(c.wire_unit(1, 0, 100, 0, 0), REFINE_OVER);
+        assert_eq!(c.via(), 7 * u64::from(UNIT));
+        assert_eq!(c.min_unit(), UNIT);
+        assert_eq!(c.max_unit(), REFINE_OVER);
     }
 }

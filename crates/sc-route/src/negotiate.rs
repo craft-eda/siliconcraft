@@ -24,12 +24,20 @@
 //! and layers), both small next to the searches; the scans of the demand and of the routes run
 //! in parallel over chunks.
 //!
-//! **Stop.** No overflow left; `route.global.patience` iterations in a row without a better
-//! state (a fall of the total overflow, or at an equal total of the largest overflow, or of the
-//! demand plus vias); or `route.global.iterations` done. A fall in progress never stops the
-//! run: the rule counts iterations without a new least, not the size of the fall. The best state
-//! seen is restored: the least (total overflow, largest overflow of one edge and layer, demand
-//! plus the via weight times the vias), which is our own order.
+//! **Main stage** ends when no more than the share `route.global.main_overflow_share` of the
+//! edge and layer pairs have overflow, or after `route.global.iterations` iterations (NTHU-Route 2.0 ends it at a
+//! total overflow threshold or an iteration bound, TCAD 2010, p. 1934).
+//!
+//! **Refinement stage** (TCAD 2010, p. 1934), at most `route.global.refine_iterations`
+//! iterations while overflow is left. It differs from an iteration of the main stage in three
+//! ways: every net on an overflowed edge and layer is ripped up, in the order of the most
+//! overflowed edges crossed first (no order by box); an edge costs 1 if one more wire overflows
+//! it and 0 otherwise ([`RefineCost`], with a length tie-break of our own); the box margin
+//! grows by `route.global.refine_margin_growth` per iteration of the stage; every net runs in
+//! regions (one after the other inside a region, as one-by-one routing), never in a bulk batch. There is no
+//! patience: the stages end on a threshold and two bounds. The best state seen is restored: the
+//! least (total overflow, largest overflow of one edge and layer, demand plus the via weight
+//! times the vias), which is our own order.
 //!
 //! **Memory** (the bound the code keeps): the history, 4 bytes per `GCell` and layer; one
 //! more copy of the demand and of the maze routes for the best state; per net 1 byte of
@@ -49,13 +57,16 @@ use sc_api::diag::Diagnostic;
 use sc_kernel::{Job, try_map};
 
 use crate::codes::{MAZE_TOO_LARGE, OVERFLOW_LEFT, SCHEDULE};
-use crate::cost::{LogisticCost, MAX_HISTORY, NthuCost, UNIT};
+use crate::cost::{CostModel, LogisticCost, MAX_HISTORY, NthuCost, RefineCost, UNIT};
 use crate::grid::GIdx;
 use crate::knobs::{RouteGlobalKnobs, RouteMazeKnobs};
 use crate::maze::{GVia, MazeBox, MazeStats, MazeUnits, MazeWork, for_wire_demand, route_net};
 use crate::pattern::{DpCtx, GridRun, LengthWork, NetLengths, for_demand, net_vias};
 use crate::router::{NET_GRAIN, PatternRouter};
 use crate::schedule::{Phase, PhaseKind, ScheduleParams, schedule};
+
+/// The largest box side the refinement stage routes in regions: above any grid.
+const REFINE_BULK_SIDE: u32 = 1 << 20;
 
 /// The `GCell`s and layers per task of a scan of the demand.
 const SCAN_GRAIN: usize = 1 << 16;
@@ -65,10 +76,15 @@ const SCAN_GRAIN: usize = 1 << 16;
 pub struct Negotiation {
     /// The base cost: the logistic cost of the estimate.
     pub base: LogisticCost,
-    /// The most iterations.
+    /// The most iterations of the main stage.
     pub iterations: u32,
-    /// The iterations in a row without a better state after which the search stops.
-    pub patience: u32,
+    /// The share of the edge and layer pairs with overflow at or below which the main stage
+    /// ends.
+    pub main_share: f64,
+    /// The most iterations of the refinement stage.
+    pub refine_iterations: u32,
+    /// The growth of the margin per iteration of the refinement stage, in `GCell`s.
+    pub refine_margin_growth: GIdx,
     /// The margin of a box around the pins of a net, in `GCell`s.
     pub margin: GIdx,
     /// The growth of the margin per earlier maze route of the net, in `GCell`s.
@@ -90,9 +106,7 @@ pub struct Negotiation {
 pub enum Stop {
     /// No overflow left.
     Clean,
-    /// `patience` iterations in a row without a better state.
-    Patience,
-    /// The iteration bound.
+    /// Both stages ran to their bounds with overflow left.
     Bound,
 }
 
@@ -112,6 +126,8 @@ pub struct IterStat {
     pub demand: u64,
     /// The via levels of all routes.
     pub vias: u64,
+    /// Whether the iteration is one of the refinement stage.
+    pub refine: bool,
     /// The nets routed by maze in the iteration.
     pub rerouted: u64,
     /// The nets left on their route because their box of pins exceeds `max_nodes`.
@@ -159,8 +175,9 @@ impl NegotiationReport {
         if k.overflowed > 0 {
             let why = match self.stop {
                 Stop::Clean => "no overflow left",
-                Stop::Patience => "no better state within `route.global.patience` iterations",
-                Stop::Bound => "`route.global.iterations` reached",
+                Stop::Bound => {
+                    "`route.global.iterations` and `route.global.refine_iterations` reached"
+                }
             };
             out.push(Diagnostic::new(
                 OVERFLOW_LEFT,
@@ -201,7 +218,9 @@ impl Negotiation {
         Negotiation {
             base,
             iterations: u32_of(g.iterations),
-            patience: u32_of(g.patience),
+            main_share: g.main_overflow_share,
+            refine_iterations: u32_of(g.refine_iterations),
+            refine_margin_growth: gidx(g.refine_margin_growth),
             margin: gidx(g.margin),
             margin_growth: gidx(g.margin_growth),
             margin_max: gidx(g.margin_max),
@@ -222,12 +241,14 @@ impl Negotiation {
         Diagnostic::new(
             SCHEDULE,
             format!(
-                "rip-up and reroute: at most {} iterations, patience {}, the cost of NTHU-Route 2.0, box margin {} GCells growing by {} per reroute up to {}, at most {} nodes per search, a search within {} GCells more than the net's margin, regions of {} GCells doubling per level up to boxes of {}, bulk batches of {} nets",
+                "rip-up and reroute: the main stage ends at a share {} of overflowed edge and layer pairs or after {} iterations, the refinement stage after {} more; the cost of NTHU-Route 2.0, box margin {} GCells growing by {} per reroute up to {} (by {} per iteration in the refinement stage), at most {} nodes per search, a search within {} GCells more than the net's margin, regions of {} GCells doubling per level up to boxes of {}, bulk batches of {} nets",
+                self.main_share,
                 self.iterations,
-                self.patience,
+                self.refine_iterations,
                 self.margin,
                 self.margin_growth,
                 self.margin_max,
+                self.refine_margin_growth,
                 self.max_nodes,
                 self.search_margin,
                 self.schedule.region,
@@ -242,6 +263,17 @@ impl Negotiation {
 /// more (eq. (7) of NTHU-Route 2.0), held at [`MAX_HISTORY`].
 fn grown(history: u32) -> u32 {
     history.saturating_add(UNIT).min(MAX_HISTORY)
+}
+
+/// The first part of the order of the nets of an iteration: the half-perimeter of the box of
+/// the pins in the main stage (smaller nets first), and in the refinement stage the number of
+/// overflowed edges the route crosses, the most first (non-increasing, TCAD 2010, p. 1934).
+fn order_key(refine: bool, half_perimeter: u32, overflowed_edges: u32) -> u32 {
+    if refine {
+        u32::MAX - overflowed_edges
+    } else {
+        half_perimeter
+    }
 }
 
 /// The maze routes of the nets that have one, in net order: offsets into the runs and vias.
@@ -453,7 +485,15 @@ impl PatternRouter {
 
     /// The nets whose final route crosses an overflowed edge and layer, in routing order,
     /// with their boxes; and the count of nets whose pins' box alone exceeds `max_nodes`.
-    fn find_overflowed(&self, tries: &[u8]) -> Result<(Vec<Rip>, u64), Diagnostic> {
+    /// The order of the main stage is (half-perimeter of the box of the pins, net); with `refine`
+    /// (the iteration of the refinement stage) it is the most overflowed edges crossed first,
+    /// then the net, and the margin grows by the growth of the stage times the iteration on top of
+    /// the growth by earlier reroutes.
+    fn find_overflowed(
+        &self,
+        tries: &[u8],
+        refine: Option<u32>,
+    ) -> Result<(Vec<Rip>, u64), Diagnostic> {
         let grid = &self.p.grid;
         let neg = &self.p.negotiation;
         let cap = grid.cap();
@@ -475,15 +515,17 @@ impl PatternRouter {
                 reason = "the net index names the route too"
             )]
             for net in c * NET_GRAIN..((c + 1) * NET_GRAIN).min(self.nets) {
-                let mut hit = false;
+                let mut hits = 0_u32;
                 if let Some((runs, _)) = self.maze.get(off32(net)) {
-                    for_wire_demand(grid, runs, |l, t, _| hit |= over(l, t));
+                    for_wire_demand(grid, runs, |l, t, _| hits += u32::from(over(l, t)));
                 } else {
                     self.with_route(net, |tree, recs| {
-                        for_demand(grid, tree, recs, &mut legs, |l, t, _| hit |= over(l, t));
+                        for_demand(grid, tree, recs, &mut legs, |l, t, _| {
+                            hits += u32::from(over(l, t));
+                        });
                     });
                 }
-                if !hit {
+                if hits == 0 {
                     continue;
                 }
                 self.pin_cells(net, &mut cells);
@@ -492,10 +534,16 @@ impl PatternRouter {
                     skipped += 1;
                     continue;
                 }
-                let grow = u32::from(neg.margin_growth) * u32::from(tries[net]);
-                let mut m = GIdx::try_from(u32::from(neg.margin) + grow)
-                    .unwrap_or(GIdx::MAX)
-                    .min(neg.margin_max.max(neg.margin));
+                // The refinement stage grows the margin by its own step per iteration on top of
+                // the margin the net had at the end of the main stage (so its old route stays in
+                // the box), and its cap grows with it.
+                let step = u32::from(neg.refine_margin_growth).saturating_mul(refine.unwrap_or(0));
+                let grow = u32::from(neg.margin_growth)
+                    .saturating_mul(u32::from(tries[net]))
+                    .saturating_add(step);
+                let cap = u32::from(neg.margin_max.max(neg.margin)).saturating_add(step);
+                let mut m =
+                    GIdx::try_from((u32::from(neg.margin) + grow).min(cap)).unwrap_or(GIdx::MAX);
                 let mut bx = MazeBox::around(&cells, m, grid);
                 while m > 0 && bx.nodes(nl) > neg.max_nodes {
                     m -= 1;
@@ -504,7 +552,7 @@ impl PatternRouter {
                 let hp = u32::from(own.hi.0 - own.lo.0) + u32::from(own.hi.1 - own.lo.1);
                 out.push(Rip {
                     net: off32(net),
-                    key: (hp, off32(net)),
+                    key: (order_key(refine.is_some(), hp, hits), off32(net)),
                     bx,
                     margin: m,
                     pins: cells.clone(),
@@ -758,22 +806,47 @@ impl PatternRouter {
             self.cur.copy(),
             self.maze.clone(),
         );
-        let mut since = 0;
+        // The threshold of the main stage in pairs, rounded down.
+        #[allow(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            clippy::cast_precision_loss,
+            reason = "a share of a count, rounded down"
+        )]
+        let main_pairs = (neg.main_share * (nl * nt) as f64).floor() as u64;
         let mut stop = Stop::Bound;
-        for k in 1..=neg.iterations {
+        let (mut k, mut main_done, mut round) = (0_u32, false, 0_u32);
+        loop {
             if last.overflowed == 0 {
                 break;
             }
+            main_done |= k >= neg.iterations || last.overflowed <= main_pairs;
+            if main_done {
+                if round >= neg.refine_iterations {
+                    break;
+                }
+                round += 1;
+            }
+            k += 1;
+            let refine = main_done;
             // The history of the first iteration is 1 everywhere: the overflow of the estimate
-            // counts only from the second.
-            if k > 1
+            // counts only from the second. The refinement stage has none.
+            if !refine
+                && k > 1
                 && let (_, Some(h)) = self.scan(Some(&hist))?
             {
                 hist = h;
             }
-            let cost = NthuCost::new(&neg.base, k);
-            let units = MazeUnits::new(&self.p.grid, &cost);
-            let (rip, skipped) = self.find_overflowed(&tries)?;
+            let cost: Box<dyn CostModel> = if refine {
+                Box::new(RefineCost::new(&neg.base))
+            } else {
+                Box::new(NthuCost::new(&neg.base, k))
+            };
+            let units = MazeUnits::new(&self.p.grid, cost.as_ref());
+            let (rip, skipped) = self.find_overflowed(&tries, refine.then_some(round))?;
+            if rip.is_empty() {
+                break;
+            }
             let mut routed = Routed::default();
             let mut maze = MazeStats::default();
             let mut span = 0;
@@ -781,7 +854,7 @@ impl PatternRouter {
             {
                 let ctx = DpCtx {
                     grid: &self.p.grid,
-                    cost: &cost,
+                    cost: cost.as_ref(),
                     demand: Some(&self.cur),
                     history: Some(&hist),
                     pin_layer: self.p.pin_layer,
@@ -793,7 +866,18 @@ impl PatternRouter {
                     pool: &pool,
                 };
                 let boxes: Vec<MazeBox> = rip.iter().map(|r| r.bx).collect();
-                let plan = schedule(&boxes, neg.schedule);
+                // The refinement stage runs every net in regions, one after the other in each: the
+                // cost of an edge there is flat, so nets of a bulk batch that search on frozen
+                // demand all take the same free edge and overflow it.
+                let sched = if refine {
+                    ScheduleParams {
+                        bulk_side: REFINE_BULK_SIDE,
+                        ..neg.schedule
+                    }
+                } else {
+                    neg.schedule
+                };
+                let plan = schedule(&boxes, sched);
                 for phase in &plan.phases {
                     let done = self.maze_phase(&rip, &plan.order, phase, &env, &mut marks)?;
                     let mut pops = 0;
@@ -825,6 +909,7 @@ impl PatternRouter {
             let (s, _) = self.scan(None)?;
             last = s;
             iterations.push(IterStat {
+                refine,
                 rerouted: rip.len() as u64,
                 skipped,
                 maze,
@@ -835,13 +920,6 @@ impl PatternRouter {
             let now = score(&s, vias);
             if now < best.0 {
                 best = (now, k, self.cur.copy(), self.maze.clone());
-                since = 0;
-            } else {
-                since += 1;
-                if since >= neg.patience {
-                    stop = Stop::Patience;
-                    break;
-                }
             }
         }
         if last.overflowed == 0 {
@@ -863,7 +941,7 @@ impl PatternRouter {
 
 #[cfg(test)]
 mod tests {
-    use super::{MAX_HISTORY, UNIT, grown};
+    use super::{MAX_HISTORY, UNIT, grown, order_key};
 
     #[test]
     fn the_history_grows_by_one_per_overflowed_iteration_and_is_held() {
@@ -871,5 +949,15 @@ mod tests {
         assert_eq!(grown(3 * UNIT), 4 * UNIT);
         assert_eq!(grown(MAX_HISTORY), MAX_HISTORY);
         assert_eq!(grown(u32::MAX), MAX_HISTORY);
+    }
+
+    #[test]
+    fn the_refinement_order_is_the_most_overflowed_edges_first_and_the_main_order_the_smallest_box()
+    {
+        let mut nets = [(7_u32, 1_u32), (3, 5), (9, 2), (4, 5)];
+        nets.sort_by_key(|&(hp, hits)| order_key(true, hp, hits));
+        assert_eq!(nets.map(|n| n.1), [5, 5, 2, 1]);
+        nets.sort_by_key(|&(hp, hits)| order_key(false, hp, hits));
+        assert_eq!(nets.map(|n| n.0), [3, 4, 7, 9]);
     }
 }

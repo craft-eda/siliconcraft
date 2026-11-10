@@ -256,11 +256,17 @@ fn the_errors_name_their_cause() {
     );
 }
 
-/// The router with `iterations` and `patience` of rip-up and reroute.
-fn router_with(g: &RouteGrid, window: usize, iterations: u32, patience: u32) -> PatternRouter {
+/// The router with the bounds of the main stage (`iterations`, ending earlier at `threshold`
+/// overflowed edge and layer pairs) and of the refinement stage.
+fn router_with(
+    g: &RouteGrid,
+    window: usize,
+    (iterations, threshold, refine): (u32, f64, u32),
+) -> PatternRouter {
     let mut neg = negotiation();
     neg.iterations = iterations;
-    neg.patience = patience;
+    neg.main_share = threshold;
+    neg.refine_iterations = refine;
     PatternRouter::new(RouterParts {
         grid: g.clone(),
         cost: Box::new(LogisticCost::new(4.0, 1.0, 20)),
@@ -346,7 +352,7 @@ fn negotiation_resolves_two_nets_on_one_row() {
 #[test]
 fn without_iterations_the_conflict_stays_with_a_warning() {
     let (g, view) = one_row_case();
-    let mut r = router_with(&g, WINDOW, 0, 5);
+    let mut r = router_with(&g, WINDOW, (0, 0.0, 0));
     r.route(&view, &Job::new(None)).unwrap();
     let rep = r.negotiation().unwrap();
     assert_eq!(rep.stop, sc_route::Stop::Bound);
@@ -355,7 +361,7 @@ fn without_iterations_the_conflict_stays_with_a_warning() {
     assert_eq!(d[0].code().as_str(), "RTE0009");
     assert!(
         d[0].message.contains(
-            "in 4 edge and layer pairs after 0 iterations (`route.global.iterations` reached)"
+            "in 4 edge and layer pairs after 0 iterations (`route.global.iterations` and `route.global.refine_iterations` reached)"
         ),
         "{}",
         d[0].message
@@ -390,20 +396,24 @@ fn measured(r: &PatternRouter, g: &RouteGrid) -> (i128, u64, u64) {
 
 #[test]
 fn the_best_state_seen_is_restored() {
-    // A small patience on a tight case: the run stops after iterations that are not better,
-    // so the last state is not the best one; the router holds the best.
-    let (g, view) = hotspot_case(5, 200);
+    // A short main stage on a tight case: the last state is not always the best one; the
+    // router holds the best, and the state kept is the one measured.
     let mut found = false;
-    for patience in [1, 2, 3] {
-        let mut r = router_with(&g, WINDOW, 30, patience);
-        r.route(&view, &Job::new(None)).unwrap();
-        let rep = r.negotiation().unwrap().clone();
-        let k = rep.kept();
-        assert_eq!(measured(&r, &g), (k.overflow, k.demand, k.vias));
-        let last = rep.iterations.last().unwrap();
-        found |= last.iteration != rep.best;
+    for (seed, nets) in [(3, 200), (5, 200), (7, 150), (9, 200), (11, 180)] {
+        let (g, view) = hotspot_case(seed, nets);
+        for iterations in [2, 3, 5, 8, 12] {
+            let mut r = router_with(&g, WINDOW, (iterations, 0.0, 3));
+            r.route(&view, &Job::new(None)).unwrap();
+            let rep = r.negotiation().unwrap().clone();
+            let k = rep.kept();
+            assert_eq!(measured(&r, &g), (k.overflow, k.demand, k.vias));
+            let fewest = rep.iterations.iter().map(|s| s.overflow).min().unwrap();
+            assert_eq!(k.overflow, fewest, "{rep:?}");
+            let end = rep.iterations.last().unwrap();
+            found |= end.iteration != rep.best;
+        }
     }
-    assert!(found, "the case must end on a state worse than the best");
+    assert!(found, "a case must end on a state worse than the best");
 }
 
 #[test]
@@ -442,33 +452,113 @@ fn router_sched(g: &RouteGrid, sched: ScheduleParams, iterations: u32) -> Patter
 }
 
 #[test]
-fn a_run_that_is_not_clean_ends_on_patience_iterations_after_its_best_state_or_at_the_bound() {
-    // The run ends on `patience` iterations in a row without a better state: the kept iteration
-    // is exactly `patience` before the last, and the least overflow is the kept one.
-    let mut stopped = 0;
-    for (seed, nets, patience) in [(3, 200, 2), (5, 200, 3), (7, 150, 2), (3, 200, 4)] {
+fn the_main_stage_runs_to_its_bound_and_the_refinement_stage_after_it() {
+    // No threshold: the main stage runs `iterations` times unless clean, then at most `refine`
+    // iterations of the refinement stage follow, and no main iteration comes after one of them.
+    let mut ended = 0;
+    for (seed, nets, main, refine) in [(3, 200, 2, 3), (5, 200, 3, 2), (7, 150, 2, 4)] {
         let (g, view) = hotspot_case(seed, nets);
-        let mut r = router_with(&g, WINDOW, 60, patience);
+        let mut r = router_with(&g, WINDOW, (main, 0.0, refine));
         let rep = r.route(&view, &Job::new(None)).unwrap();
+        let runs = &rep.iterations[1..];
+        let first = runs.iter().position(|s| s.refine).unwrap_or(runs.len());
+        assert!(runs[first..].iter().all(|s| s.refine), "{rep:?}");
+        assert!(first <= main as usize, "{rep:?}");
+        assert!(runs.len() - first <= refine as usize, "{rep:?}");
         let least = rep.iterations.iter().map(|s| s.overflow).min().unwrap();
         assert_eq!(rep.kept().overflow, least, "{rep:?}");
-        if rep.stop == sc_route::Stop::Patience {
-            stopped += 1;
-            assert_eq!(rep.runs() - rep.best, patience, "{rep:?}");
+        if rep.stop == sc_route::Stop::Bound {
+            ended += 1;
+            assert_eq!(
+                (first, runs.len() - first),
+                (main as usize, refine as usize)
+            );
             let warning = rep.diagnostics();
             assert!(
-                warning[0].message.contains("`route.global.patience`"),
+                warning[0]
+                    .message
+                    .contains("`route.global.refine_iterations` reached"),
                 "{}",
                 warning[0].message
             );
         } else {
-            assert!(
-                matches!(rep.stop, sc_route::Stop::Clean | sc_route::Stop::Bound),
-                "{rep:?}"
-            );
+            assert_eq!(rep.stop, sc_route::Stop::Clean, "{rep:?}");
         }
     }
-    assert!(stopped > 0, "a case must end by patience");
+    assert!(ended > 0, "a case must end on the bounds");
+}
+
+#[test]
+fn a_main_stage_at_its_threshold_hands_over_to_the_refinement_stage() {
+    // The estimate has overflow on a few pairs; a threshold above that skips the main stage,
+    // so every iteration is a refinement iteration, and a clean run ends on the refinement.
+    let (g, view) = one_row_case();
+    let mut r = router_with(&g, WINDOW, (50, 1.0, 5));
+    let rep = r.route(&view, &Job::new(None)).unwrap();
+    assert!(rep.iterations[0].overflowed > 0);
+    assert!(rep.iterations[1].refine, "{rep:?}");
+    assert_eq!(rep.stop, sc_route::Stop::Clean);
+    assert_eq!(rep.kept().overflowed, 0);
+    // With the threshold below it, the same case runs its first iteration in the main stage.
+    let mut r = router_with(&g, WINDOW, (50, 0.0, 5));
+    let rep = r.route(&view, &Job::new(None)).unwrap();
+    assert!(!rep.iterations[1].refine, "{rep:?}");
+    // No refinement iterations: a threshold above the overflow ends the run at the estimate.
+    let mut r = router_with(&g, WINDOW, (50, 1.0, 0));
+    let rep = r.route(&view, &Job::new(None)).unwrap();
+    assert_eq!(rep.runs(), 0);
+    assert_eq!(rep.stop, sc_route::Stop::Bound);
+}
+
+#[test]
+fn the_refinement_stage_clears_overflow_the_main_stage_left() {
+    // A main stage of one iteration on a tight case leaves overflow; the refinement stage that
+    // follows lowers it, and its iterations reroute nets.
+    let (g, view) = hotspot_case(5, 200);
+    let mut r = router_with(&g, WINDOW, (1, 0.0, 6));
+    let rep = r.route(&view, &Job::new(None)).unwrap();
+    let main_end = rep.iterations[1].overflow;
+    assert!(main_end > 0, "{rep:?}");
+    let refined: Vec<_> = rep.iterations.iter().filter(|s| s.refine).collect();
+    assert!(
+        !refined.is_empty() && refined.iter().all(|s| s.rerouted > 0),
+        "{rep:?}"
+    );
+    assert!(rep.kept().overflow < main_end, "{rep:?}");
+}
+
+#[test]
+fn the_refinement_stage_never_raises_the_overflow_even_with_a_bulk_schedule() {
+    // The edge cost of the stage is flat, so nets that search on frozen demand in a bulk batch
+    // would all take the same free edge: the stage routes in regions, one net after the other,
+    // and a net never leaves its edges with more overflow than it found.
+    let bulk = ScheduleParams {
+        region: 8,
+        bulk_side: 2,
+        bulk_nets: 8,
+    };
+    for (seed, nets) in [(5, 200), (7, 150), (3, 200)] {
+        let (g, view) = hotspot_case(seed, nets);
+        let mut neg = negotiation();
+        neg.iterations = 1;
+        neg.refine_iterations = 6;
+        neg.schedule = bulk;
+        let mut r = PatternRouter::new(RouterParts {
+            grid: g.clone(),
+            cost: Box::new(LogisticCost::new(4.0, 1.0, 20)),
+            topology: Box::new(SteinerTopology::new(SteinerKnobs::new(11, 0.45)).unwrap()),
+            assign: Box::new(PatternDp),
+            pin_layer: -1,
+            z: true,
+            window: WINDOW,
+            negotiation: neg,
+        });
+        let rep = r.route(&view, &Job::new(None)).unwrap();
+        for w in rep.iterations.windows(2).filter(|w| w[1].refine) {
+            assert!(w[1].overflow <= w[0].overflow, "{rep:?}");
+        }
+        assert!(rep.iterations.iter().any(|s| s.refine), "{rep:?}");
+    }
 }
 
 #[test]
@@ -477,7 +567,7 @@ fn the_note_names_the_schedule() {
     assert_eq!(note.code().as_str(), "RTE0011");
     assert!(
         note.message.contains(
-            "at most 100 iterations, patience 15, the cost of NTHU-Route 2.0, box margin"
+            "the main stage ends at a share 0.0002 of overflowed edge and layer pairs or after 50 iterations, the refinement stage after 10 more; the cost of NTHU-Route 2.0, box margin"
         ),
         "{}",
         note.message
