@@ -176,6 +176,26 @@ fn tech_layer(name: &str, kind: LayerKind) -> Layer {
     }
 }
 
+/// The cell of the wired fixtures: BUF, 100 x 200, with `a`, `n` (no shapes) and `z`.
+fn wired_cell() -> Master {
+    let mut master = bare_master();
+    master.pins = vec![
+        wired_pin("a", PinDirection::Input, vec![rect(10, 80, 30, 100)]),
+        wired_pin("n", PinDirection::Input, Vec::new()),
+        wired_pin("z", PinDirection::Output, vec![rect(70, 80, 90, 100)]),
+    ];
+    master
+}
+
+/// The layers of the wired fixtures: M1 (0), V1 (1, cut), M2 (2).
+fn wired_layers() -> Vec<Layer> {
+    vec![
+        tech_layer("M1", LayerKind::Routing),
+        tech_layer("V1", LayerKind::Cut),
+        tech_layer("M2", LayerKind::Routing),
+    ]
+}
+
 /// The design of [`write_wired_checkpoint`]: connectivity, pins with shapes and routing. Layers M1 (0), V1 (1), M2 (2); cell
 /// BUF (100 x 200) with the pins `a` (input, centre (20, 90)), `n` (no shapes) and `z` (output,
 /// centre (80, 90)). Net ids: nin 0, n0 1, nbig 2, nu 3.
@@ -190,17 +210,7 @@ pub fn wired_db(dir: &Path) -> Db {
     use sc_db::PlaceStatus::{Placed, Unplaced};
     use sc_db::route_tables::{RouteKind, Seg, Via, ViaRef};
     use sc_db::tables::PortDir;
-    let mut master = bare_master();
-    master.pins = vec![
-        wired_pin("a", PinDirection::Input, vec![rect(10, 80, 30, 100)]),
-        wired_pin("n", PinDirection::Input, Vec::new()),
-        wired_pin("z", PinDirection::Output, vec![rect(70, 80, 90, 100)]),
-    ];
-    let layers = vec![
-        tech_layer("M1", LayerKind::Routing),
-        tech_layer("V1", LayerKind::Cut),
-        tech_layer("M2", LayerKind::Routing),
-    ];
+    let (master, layers) = (wired_cell(), wired_layers());
     let mut db = Db::new();
     let mut t = db.begin();
     t.set_libs(libset_of(dir, master, layers)).unwrap();
@@ -253,6 +263,15 @@ pub fn wired_db(dir: &Path) -> Db {
     let io = t.add_io_pin(pi).unwrap();
     t.set_io_pin_shape(io, None, rect(-5, -5, 5, 5)).unwrap();
     t.place_io_pin(io, Point { x: 0, y: 150 }, Orient::N, Placed)
+        .unwrap();
+    // Ports without a net: one with no I/O pin, one with an unplaced and then a placed I/O pin.
+    t.add_port(top, "po", None, PortDir::Output).unwrap();
+    let two = t.add_port(top, "two", None, PortDir::Output).unwrap();
+    t.add_io_pin(two).unwrap();
+    let placed = t.add_io_pin(two).unwrap();
+    t.set_io_pin_shape(placed, None, rect(0, 0, 10, 10))
+        .unwrap();
+    t.place_io_pin(placed, Point { x: 50, y: 60 }, Orient::N, Placed)
         .unwrap();
     let (m1, v1, m2) = (LayerId::new(0), LayerId::new(1), LayerId::new(2));
     let p = |x, y| Point { x, y };
@@ -626,5 +645,86 @@ pub fn write_demo_checkpoint(dir: &Path, rows: i32, width: i32) -> PathBuf {
     let hash = sc_db::checkpoint::state_seed(&db, facts).unwrap();
     let path = dir.join("demo.sckpt");
     sc_db::checkpoint::write(&db, hash, "demo", facts, &path).unwrap();
+    path
+}
+
+/// One net `big` of `loads` + 1 pins: `u0.z` drives and `u1` to `u<loads>` read on `a`, on a grid
+/// of 1000 cells per row (pitch 200 x 400). Every second load has a wire on M1 at its pin and
+/// every fifth a via at its pin, all on `big`. Net 0 is `big`. Die 10000000 x 10000000.
+pub fn big_net_db(dir: &Path, loads: u32) -> Db {
+    use sc_db::PlaceStatus::Placed;
+    use sc_db::route_tables::{RouteKind, RouteShape, RouteStatus, Seg, Via, ViaRef};
+    let mut db = Db::new();
+    let mut t = db.begin();
+    t.set_libs(libset_of(dir, wired_cell(), wired_layers()))
+        .unwrap();
+    let top = t.add_module("top");
+    t.set_top(Some(top)).unwrap();
+    let net = t.add_net("big", top).unwrap();
+    let cell = MasterRef::LibCell(LibCellId::new(0));
+    let (m1, v1, m2) = (LayerId::new(0), LayerId::new(1), LayerId::new(2));
+    let def = t
+        .add_via_def(
+            "v12",
+            m1,
+            v1,
+            m2,
+            vec![
+                (m1, rect(-5, -5, 5, 5)),
+                (v1, rect(-3, -3, 3, 3)),
+                (m2, rect(-5, -5, 5, 5)),
+            ],
+            None,
+        )
+        .unwrap();
+    for i in 0..=loads {
+        let inst = t.add_inst(&format!("u{i}"), top, cell).unwrap();
+        let (x, y) = (i64::from(i % 1000) * 200, i64::from(i / 1000) * 400);
+        let (x, y) = (i32::try_from(x).unwrap(), i32::try_from(y).unwrap());
+        t.place(inst, Point { x, y }, Orient::N, Placed).unwrap();
+        let pin = t.add_pin(inst, if i == 0 { "z" } else { "a" }).unwrap();
+        t.connect(pin, Some(net)).unwrap();
+        // The pin `a` is at (x + 20, y + 90).
+        if i % 2 == 1 {
+            let (from, to) = (
+                Point {
+                    x: x + 10,
+                    y: y + 90,
+                },
+                Point {
+                    x: x + 30,
+                    y: y + 90,
+                },
+            );
+            t.add_seg(Seg::wire(net, m1, from, to, 20)).unwrap();
+        }
+        if i % 5 == 1 {
+            t.add_via(Via {
+                net,
+                via: ViaRef::Design(def),
+                at: Point {
+                    x: x + 20,
+                    y: y + 90,
+                },
+                orient: Orient::N,
+                kind: RouteKind::Regular,
+                status: RouteStatus::Routed,
+                shape: RouteShape::None,
+            })
+            .unwrap();
+        }
+    }
+    t.set_die(Some(rect(0, 0, 10_000_000, 10_000_000))).unwrap();
+    let _ = t.commit("fixture");
+    db
+}
+
+/// [`big_net_db`] written as a checkpoint `dir/big.sckpt`.
+pub fn write_big_net_checkpoint(dir: &Path, loads: u32) -> PathBuf {
+    let db = big_net_db(dir, loads);
+    let facts = sc_api::fact::FactSet::default();
+    let hash = sc_db::checkpoint::state_seed(&db, facts).unwrap();
+    let path = dir.join("big.sckpt");
+    sc_db::checkpoint::write(&db, hash, "test", facts, &path).unwrap();
     path
 }

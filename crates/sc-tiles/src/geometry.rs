@@ -687,6 +687,54 @@ pub fn net_shapes(
     net_shapes_rows(d, &segs, &vias, window, limit)
 }
 
+/// False only when the metal of segment `row` cannot touch `w`: its raw end points grown by the
+/// width and the largest extension. A cheap test before the expansion; it may say true for a
+/// segment that does not touch (the exact test follows).
+fn seg_may_hit(design: &Design, row: u32, window: [i32; 4]) -> bool {
+    let segs = &design.segs;
+    let (from, to) = (*segs.a.get(row), *segs.b.get(row));
+    let width = i64::from(*segs.width.get(row));
+    let reach = |e: Option<i32>| e.map_or(width / 2, i64::from);
+    let margin = width
+        + reach(*segs.ext_a.get(row))
+            .max(reach(*segs.ext_b.get(row)))
+            .max(0)
+        + 1;
+    let x_lo = i64::from(from.x.min(to.x)) - margin;
+    let x_hi = i64::from(from.x.max(to.x)) + margin;
+    let y_lo = i64::from(from.y.min(to.y)) - margin;
+    let y_hi = i64::from(from.y.max(to.y)) + margin;
+    x_lo <= i64::from(window[2])
+        && x_hi >= i64::from(window[0])
+        && y_lo <= i64::from(window[3])
+        && y_hi >= i64::from(window[1])
+}
+
+/// False only when no rectangle of via `row` can touch `w`: its origin, grown by the largest
+/// coordinate of its definition (a turn keeps the distance from the origin). A cheap test.
+fn via_may_hit(ctx: &Ctx<'_>, row: u32, window: [i32; 4]) -> bool {
+    let vias = &ctx.d.vias;
+    let found = match *vias.via.get(row) {
+        ViaRef::Lib(i) => ctx.lib_vias.get(i as usize),
+        ViaRef::Design(id) => ctx.design_vias.get(id.raw() as usize),
+    };
+    let Some(Some(shapes)) = found else {
+        // The expansion notes it and gives nothing.
+        return true;
+    };
+    let reach = shapes
+        .iter()
+        .flat_map(|(_, r)| [r.lo.x, r.lo.y, r.hi.x, r.hi.y])
+        .map(|coord| i64::from(coord).abs())
+        .max()
+        .unwrap_or(0);
+    let at = *vias.at.get(row);
+    i64::from(at.x) - reach <= i64::from(window[2])
+        && i64::from(at.x) + reach >= i64::from(window[0])
+        && i64::from(at.y) - reach <= i64::from(window[3])
+        && i64::from(at.y) + reach >= i64::from(window[1])
+}
+
 /// As [`net_shapes`], for a net whose segment rows and via rows are given (ascending). The cost
 /// is the rows given, up to the cut.
 #[must_use]
@@ -723,12 +771,18 @@ pub fn net_shapes_rows(
         false
     };
     for &row in segs {
+        if window.is_some_and(|win| !seg_may_hit(d, row, win)) {
+            continue;
+        }
         segment(&ctx, row, &mut leaves, &mut notes);
         if take(&mut leaves, &mut out) {
             return (out, true);
         }
     }
     for &row in vias {
+        if window.is_some_and(|win| !via_may_hit(&ctx, row, win)) {
+            continue;
+        }
         via(&ctx, row, &mut leaves, &mut notes);
         if take(&mut leaves, &mut out) {
             return (out, true);

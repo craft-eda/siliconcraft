@@ -8,7 +8,8 @@
 //!
 //! Memory: four u32 offset tables of one entry per net plus one u32 per entry (a live pin of a
 //! live instance, a live port with a net, a live segment, a live via), so about 4 bytes per
-//! entry and 16 bytes per net. The build holds the `(net, row)` pairs once more, 8 bytes per
+//! entry and 16 bytes per net; a fifth table gives the I/O pins of each port (4 bytes per port
+//! and per live I/O pin). The build holds the `(net, row)` pairs once more, 8 bytes per
 //! entry, while it runs.
 
 use std::sync::OnceLock;
@@ -26,6 +27,10 @@ pub struct NetIndex {
     ports: Csr<u32>,
     segs: Csr<u32>,
     vias: Csr<u32>,
+    /// The live I/O pins of each port (rows of the I/O pin table).
+    io_pins: Csr<u32>,
+    /// The row counts of the design it was built from, to check a later use against.
+    rows: [u32; 4],
 }
 
 /// `(net, row)` of every row `f` accepts, in row order.
@@ -37,7 +42,8 @@ fn pairs(rows: u32, nets: u32, f: impl Fn(u32) -> Option<u32> + Sync) -> Vec<(u3
 }
 
 fn table(nets: u32, pairs: &[(u32, u32)]) -> Csr<u32> {
-    // Fails only for more than u32::MAX pairs, which u32 row ids exclude.
+    // Fails only for more than u32::MAX pairs; every pair is a distinct u32 row of one table, so
+    // that cannot happen and the empty table below is never returned for a valid design.
     sc_kernel::csr_from_pairs(nets as usize, pairs).unwrap_or_default()
 }
 
@@ -50,37 +56,63 @@ fn row_of(csr: &Csr<u32>, net: u32) -> &[u32] {
 }
 
 impl NetIndex {
-    /// Builds the index of `d`.
+    /// Builds the index of `d`. Each table is built and its pairs dropped before the next, so
+    /// the transient peak is the pairs of the largest table.
     #[must_use]
     pub fn build(d: &Design) -> NetIndex {
         let nets = d.nets.len();
-        let pins = pairs(d.pins.len(), nets, |row| {
-            let live = *d.pins.alive.get(row) && instance_live(d, d.pins.inst.get(row).raw());
-            d.pins
-                .net
-                .get(row)
-                .filter(|_| live)
-                .map(sc_core::id::NetId::raw)
-        });
-        let ports = pairs(d.ports.len(), nets, |row| {
-            let live = *d.ports.alive.get(row) && module_live(d, d.ports.module.get(row).raw());
-            d.ports
-                .net_of(sc_core::id::PortId::new(row))
-                .filter(|_| live)
-                .map(sc_core::id::NetId::raw)
-        });
-        let segs = pairs(d.segs.len(), nets, |row| {
-            (*d.segs.alive.get(row)).then(|| d.segs.net.get(row).raw())
-        });
-        let vias = pairs(d.vias.len(), nets, |row| {
-            (*d.vias.alive.get(row)).then(|| d.vias.net.get(row).raw())
-        });
+        let pins = {
+            let rows = pairs(d.pins.len(), nets, |row| {
+                let live = *d.pins.alive.get(row) && instance_live(d, d.pins.inst.get(row).raw());
+                d.pins
+                    .net
+                    .get(row)
+                    .filter(|_| live)
+                    .map(sc_core::id::NetId::raw)
+            });
+            table(nets, &rows)
+        };
+        let ports = {
+            let rows = pairs(d.ports.len(), nets, |row| {
+                let live = *d.ports.alive.get(row) && module_live(d, d.ports.module.get(row).raw());
+                d.ports
+                    .net_of(sc_core::id::PortId::new(row))
+                    .filter(|_| live)
+                    .map(sc_core::id::NetId::raw)
+            });
+            table(nets, &rows)
+        };
+        let segs = {
+            let rows = pairs(d.segs.len(), nets, |row| {
+                (*d.segs.alive.get(row)).then(|| d.segs.net.get(row).raw())
+            });
+            table(nets, &rows)
+        };
+        let vias = {
+            let rows = pairs(d.vias.len(), nets, |row| {
+                (*d.vias.alive.get(row)).then(|| d.vias.net.get(row).raw())
+            });
+            table(nets, &rows)
+        };
+        let io_pins = {
+            let ports = d.ports.len();
+            let rows = pairs(d.io_pins.len(), ports, |row| {
+                (*d.io_pins.alive.get(row)).then(|| d.io_pins.port.get(row).raw())
+            });
+            table(ports, &rows)
+        };
         NetIndex {
-            pins: table(nets, &pins),
-            ports: table(nets, &ports),
-            segs: table(nets, &segs),
-            vias: table(nets, &vias),
+            pins,
+            ports,
+            segs,
+            vias,
+            io_pins,
+            rows: Self::counts(d),
         }
+    }
+
+    fn counts(d: &Design) -> [u32; 4] {
+        [d.pins.len(), d.ports.len(), d.segs.len(), d.vias.len()]
     }
 
     /// The live pins (rows of the pin table) on `net`, ascending.
@@ -107,13 +139,25 @@ impl NetIndex {
         row_of(&self.vias, net)
     }
 
+    /// The live I/O pins (rows of the I/O pin table) of `port`, ascending.
+    #[must_use]
+    pub fn io_pins_of(&self, port: u32) -> &[u32] {
+        row_of(&self.io_pins, port)
+    }
+
     /// The memory the index holds, in bytes.
     #[must_use]
     pub fn bytes(&self) -> usize {
-        [&self.pins, &self.ports, &self.segs, &self.vias]
-            .iter()
-            .map(|c| 4 * (c.offsets.len() + c.items.len()))
-            .sum()
+        [
+            &self.pins,
+            &self.ports,
+            &self.segs,
+            &self.vias,
+            &self.io_pins,
+        ]
+        .iter()
+        .map(|c| 4 * (c.offsets.len() + c.items.len()))
+        .sum()
     }
 }
 
@@ -125,12 +169,34 @@ pub struct LazyNetIndex {
 }
 
 impl LazyNetIndex {
-    /// The index of `d`, built by the first caller. `d` must be the same design every time.
+    /// The index of `d`, built by the first caller; later and concurrent callers get the same
+    /// one. `d` must be the same design every time (checked by row counts in debug builds).
+    ///
+    /// The build runs on the rayon pool, and callers that arrive during it block. A caller that is
+    /// itself a rayon worker can therefore starve the build and deadlock, so this must never be
+    /// called from a pool thread (debug builds assert it). The server calls it from tokio's
+    /// blocking threads, which are not rayon workers.
     pub fn get(&self, d: &Design) -> &NetIndex {
-        self.cell.get_or_init(|| {
+        #[allow(
+            clippy::disallowed_methods,
+            reason = "a guard against a deadlock, not a value that reaches a result"
+        )]
+        {
+            debug_assert!(
+                rayon::current_thread_index().is_none(),
+                "LazyNetIndex::get called from a rayon worker"
+            );
+        }
+        let index = self.cell.get_or_init(|| {
             self.builds.fetch_add(1, Ordering::SeqCst);
             NetIndex::build(d)
-        })
+        });
+        debug_assert_eq!(
+            index.rows,
+            NetIndex::counts(d),
+            "another design than the built one"
+        );
+        index
     }
 
     /// How many times the index was built (0 before the first use, then 1).

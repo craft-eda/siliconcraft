@@ -17,3 +17,4 @@ Layer 5. `sc serve CHECKPOINT --run DIR`: the HTTP service that gives a viewer t
 - The builder thread builds the latest snapshot only (older waiting ones are skipped); a build whose content id equals the current view's publishes nothing.
 - The observation ring is bounded by its count only; numbers grow without end, and a reader sees a gap when its cursor is older than the oldest held number.
 - A route that starts from a net uses the view's net index (`View::net_index`, a `LazyNetIndex` built once by the first such request, shared by concurrent ones, dropped with the view); it never scans the pin, segment or via tables.
+- `LazyNetIndex::get` builds on the rayon pool and blocks concurrent callers, so it is never called from a rayon worker (it would starve the build; a debug assertion checks it). Queries run on tokio's blocking threads, which are not rayon workers, and tests start callers with `std::thread::Builder`.

@@ -60,8 +60,9 @@ pub struct Connection {
     pub pin: PinPoint,
     /// The net `(id, name)`, if the pin is connected.
     pub net: Option<(u32, String)>,
-    /// The other endpoints of the net, nearest first (by Manhattan distance to the pin, then in
-    /// creation order); at most `nearest` of them.
+    /// The other endpoints of the net, nearest first (by Manhattan distance, then in creation
+    /// order); at most `nearest` of them. The distance is measured from the first pin of the
+    /// instance on this net that has a place, among the pins of the page.
     pub others: Vec<PinPoint>,
     /// How many other endpoints the net has.
     pub others_total: u64,
@@ -103,9 +104,12 @@ fn port_dir(d: &Design, raw: u32) -> Dir {
 }
 
 /// The point and direction of an endpoint.
-fn locate(d: &Design, e: Endpoint) -> PinPoint {
+fn locate(d: &Design, index: &NetIndex, e: Endpoint) -> PinPoint {
     let (found, dir) = match e.kind {
-        Kind::Port => (d.port_point(PortId::new(e.id)), port_dir(d, e.id)),
+        Kind::Port => (
+            d.port_point_in(PortId::new(e.id), index.io_pins_of(e.id)),
+            port_dir(d, e.id),
+        ),
         _ => (d.pin_point(PinId::new(e.id)), pin_dir(d, e.id)),
     };
     let (point, no_point) = match found {
@@ -134,7 +138,11 @@ pub fn net_points(
 ) -> Result<Page<PinPoint>, Error> {
     let page = net_endpoints_in(d, index, net, after, limit, limits)?;
     Ok(Page {
-        items: page.items.into_iter().map(|e| locate(d, e)).collect(),
+        items: page
+            .items
+            .into_iter()
+            .map(|e| locate(d, index, e))
+            .collect(),
         next: page.next,
     })
 }
@@ -166,19 +174,30 @@ fn manhattan(a: [i32; 2], b: [i32; 2]) -> i64 {
 }
 
 /// The place of a pin row or port row.
-fn row_place(d: &Design, row: u64, pins: u64) -> Option<[i32; 2]> {
+fn row_place(d: &Design, index: &NetIndex, row: u64, pins: u64) -> Option<[i32; 2]> {
     let found = if row < pins {
         d.pin_point(PinId::new(u32::try_from(row).ok()?))
     } else {
-        d.port_point(PortId::new(u32::try_from(row - pins).ok()?))
+        {
+            let port = u32::try_from(row - pins).ok()?;
+            d.port_point_in(PortId::new(port), index.io_pins_of(port))
+        }
     };
     found.ok().map(|p| [p.x, p.y])
 }
 
 /// Takes the endpoint at `row` into the state of its net: the box, the count and the `nearest`
 /// closest. `own` is true for a pin of the instance itself, which only grows the box.
-fn visit(d: &Design, state: &mut Acc, row: u64, pins: u64, own: bool, nearest: usize) {
-    let place = row_place(d, row, pins);
+fn visit(
+    d: &Design,
+    index: &NetIndex,
+    state: &mut Acc,
+    row: u64,
+    pins: u64,
+    own: bool,
+    nearest: usize,
+) {
+    let place = row_place(d, index, row, pins);
     if let Some(at) = place {
         grow(&mut state.bbox, at);
     }
@@ -206,10 +225,18 @@ fn collect(d: &Design, index: &NetIndex, inst: u32, nets: &[u32], acc: &mut [Acc
     for (state, &net) in acc.iter_mut().zip(nets) {
         for &pin in index.pins_of(net) {
             let own = d.pins.inst.get(pin).raw() == inst;
-            visit(d, state, u64::from(pin), pins, own, nearest);
+            visit(d, index, state, u64::from(pin), pins, own, nearest);
         }
         for &port in index.ports_of(net) {
-            visit(d, state, pins + u64::from(port), pins, false, nearest);
+            visit(
+                d,
+                index,
+                state,
+                pins + u64::from(port),
+                pins,
+                false,
+                nearest,
+            );
         }
     }
 }
@@ -281,6 +308,7 @@ pub fn instance_connections(
         let slot = net.and_then(|n| nets.binary_search(&n).ok().map(|s| (n, s)));
         items.push(connection(
             d,
+            index,
             inst,
             pin,
             slot.map(|(n, s)| (n, &acc[s])),
@@ -296,6 +324,7 @@ pub fn instance_connections(
 /// The connection of one pin of the instance, given what the scan found for its net.
 fn connection(
     d: &Design,
+    index: &NetIndex,
     inst: u32,
     pin: u32,
     found: Option<(u32, &Acc)>,
@@ -311,7 +340,7 @@ fn connection(
         owner_name: text(d, d.insts.name.get(inst).raw(), limits),
         rect: instance_rect(d, inst),
     };
-    let pin = locate(d, endpoint);
+    let pin = locate(d, index, endpoint);
     let Some((net, state)) = found else {
         return Ok(Connection {
             pin,
@@ -328,7 +357,7 @@ fn connection(
     let mut others = Vec::with_capacity(rows.len());
     for (_, row) in rows {
         if let Some(e) = endpoint_row(d, net, row, pins, limits)? {
-            others.push(locate(d, e));
+            others.push(locate(d, index, e));
         }
     }
     Ok(Connection {

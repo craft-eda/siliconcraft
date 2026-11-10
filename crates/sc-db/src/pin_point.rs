@@ -91,20 +91,33 @@ impl Design {
             .ok_or(NoPoint::OutOfRange)
     }
 
-    /// The point of a port: its first live, placed I/O pin with a shape, in id order.
+    /// The point of a port: its first live, placed I/O pin with a shape, in id order. This finds
+    /// the I/O pins of the port by reading the whole I/O pin table; [`Self::port_point_in`] takes
+    /// them from an index.
     ///
     /// # Errors
     /// The reason the port has none ([`NoPoint`]).
     pub fn port_point(&self, port: PortId) -> Result<Point, NoPoint> {
+        let rows: Vec<u32> = self
+            .io_pins_of(port)
+            .into_iter()
+            .map(sc_core::id::IoPinId::raw)
+            .collect();
+        self.port_point_in(port, &rows)
+    }
+
+    /// As [`Self::port_point`], for a port whose live I/O pin rows are given (ascending). The cost
+    /// is the rows given.
+    ///
+    /// # Errors
+    /// The reason the port has none ([`NoPoint`]).
+    pub fn port_point_in(&self, port: PortId, io_pins: &[u32]) -> Result<Point, NoPoint> {
         if port.raw() >= self.ports.len() || !*self.ports.alive.get(port.raw()) {
             return Err(NoPoint::Dead);
         }
         let t = &self.io_pins;
-        for i in 0..t.len() {
-            if !*t.alive.get(i)
-                || *t.port.get(i) != port
-                || *t.status.get(i) == PlaceStatus::Unplaced
-            {
+        for &i in io_pins {
+            if *t.status.get(i) == PlaceStatus::Unplaced {
                 continue;
             }
             let shape = *t.shape.get(i);
@@ -311,20 +324,41 @@ mod tests {
     #[test]
     fn a_port_is_its_io_pin_centre_and_unplaced_has_none() {
         let mut db = Db::new();
-        let mut t = db.begin();
-        let top = t.add_module("top");
-        t.set_top(Some(top)).unwrap();
-        let a = t.add_port(top, "a", None, PortDir::Input).unwrap();
-        let b = t.add_port(top, "b", None, PortDir::Input).unwrap();
-        let io = t.add_io_pin(a).unwrap();
-        t.set_io_pin_shape(io, None, rect(-10, 0, 10, 40)).unwrap();
-        t.place_io_pin(io, at(500, 700), Orient::N, PlaceStatus::Placed)
+        let mut txn = db.begin();
+        let top = txn.add_module("top");
+        txn.set_top(Some(top)).unwrap();
+        let port_a = txn.add_port(top, "a", None, PortDir::Input).unwrap();
+        let port_b = txn.add_port(top, "b", None, PortDir::Input).unwrap();
+        let io_a = txn.add_io_pin(port_a).unwrap();
+        txn.set_io_pin_shape(io_a, None, rect(-10, 0, 10, 40))
             .unwrap();
-        let _ = t.commit("t");
+        txn.place_io_pin(io_a, at(500, 700), Orient::N, PlaceStatus::Placed)
+            .unwrap();
+        // A port with two I/O pins: the first is not placed, so the second gives the point.
+        let port_c = txn.add_port(top, "c", None, PortDir::Input).unwrap();
+        let first = txn.add_io_pin(port_c).unwrap();
+        txn.set_io_pin_shape(first, None, rect(0, 0, 10, 10))
+            .unwrap();
+        let second = txn.add_io_pin(port_c).unwrap();
+        txn.set_io_pin_shape(second, None, rect(0, 0, 10, 10))
+            .unwrap();
+        txn.place_io_pin(second, at(50, 60), Orient::N, PlaceStatus::Placed)
+            .unwrap();
+        let _ = txn.commit("t");
         let snap = db.snapshot();
         let d = &snap.design;
-        assert_eq!(d.port_point(a), Ok(at(500, 720)));
-        assert_eq!(d.port_point(b), Err(NoPoint::NoIoPin));
+        assert_eq!(d.port_point(port_c), Ok(at(55, 65)));
+        assert_eq!(
+            d.port_point_in(port_c, &[first.raw(), second.raw()]),
+            Ok(at(55, 65))
+        );
+        // Rows given by the caller are the only ones looked at.
+        assert_eq!(
+            d.port_point_in(port_c, &[first.raw()]),
+            Err(NoPoint::NoIoPin)
+        );
+        assert_eq!(d.port_point(port_a), Ok(at(500, 720)));
+        assert_eq!(d.port_point(port_b), Err(NoPoint::NoIoPin));
         assert_eq!(d.port_point(PortId::new(9)), Err(NoPoint::Dead));
     }
 }

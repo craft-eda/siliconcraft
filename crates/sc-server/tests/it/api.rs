@@ -5,7 +5,10 @@ use std::time::{Duration, Instant};
 use sc_tiles::http::{Conn, Reply, Target};
 use serde_json::Value;
 
-use crate::fixture::{Running, options, run_dir, start, write_checkpoint, write_wired_checkpoint};
+use crate::fixture::{
+    Running, options, run_dir, start, write_big_net_checkpoint, write_checkpoint,
+    write_wired_checkpoint,
+};
 use sc_app::inspect::{self, Limits, NetIndex};
 
 fn setup() -> (tempfile::TempDir, Running) {
@@ -720,6 +723,16 @@ fn the_index_answers_what_the_scan_answered() {
     let limits = Limits::default();
     let index = NetIndex::build(d);
     let pins = u64::from(d.pins.len());
+    // Ports: the index lists the I/O pins the scan lists, and gives the same point.
+    for port in 0..d.ports.len() {
+        let id = sc_core::id::PortId::new(port);
+        let scan: Vec<u32> = d.io_pins_of(id).into_iter().map(|p| p.raw()).collect();
+        assert_eq!(index.io_pins_of(port), scan.as_slice(), "port {port}");
+        assert_eq!(
+            d.port_point_in(id, index.io_pins_of(port)),
+            d.port_point(id)
+        );
+    }
     for net in 0..d.nets.len() {
         // Every cursor and several page sizes: the same page.
         for limit in [1, 2, 100] {
@@ -730,6 +743,28 @@ fn the_index_answers_what_the_scan_answered() {
                     "net {net} after {after} limit {limit}"
                 );
             }
+        }
+        // The cheap rejection of a window loses nothing: with the window, the rectangles of the
+        // whole net that touch it, in the same order.
+        let all =
+            sc_tiles::net_shapes_rows(d, index.segs_of(net), index.vias_of(net), None, 1000).0;
+        for w in [
+            [400, 400, 800, 600],
+            [0, 0, 300, 300],
+            [190, -10, 195, 0],
+            [-50, -50, -5, -5],
+            [196, 0, 196, 0],
+        ] {
+            let want: Vec<_> = all
+                .iter()
+                .filter(|s| {
+                    s.rect[0] <= w[2] && s.rect[2] >= w[0] && s.rect[1] <= w[3] && s.rect[3] >= w[1]
+                })
+                .copied()
+                .collect();
+            let got =
+                sc_tiles::net_shapes_rows(d, index.segs_of(net), index.vias_of(net), Some(w), 1000);
+            assert_eq!((got.0, got.1), (want, false), "net {net} window {w:?}");
         }
         for window in [None, Some([400, 400, 800, 600]), Some([0, 0, 300, 300])] {
             for limit in [1, 3, 100] {
@@ -828,4 +863,63 @@ fn the_index_answers_what_the_scan_answered() {
             }
         }
     }
+}
+
+/// Pins on the huge net of the fixture. Each request is timed and printed (`--nocapture`).
+const BIG_LOADS: u32 = 20_000;
+
+#[test]
+fn a_net_of_many_pins_is_cut_bounded_and_boxed() {
+    let dir = tempfile::tempdir().unwrap();
+    let ck = write_big_net_checkpoint(dir.path(), BIG_LOADS);
+    let run = run_dir(dir.path(), "run");
+    let server = start(&options(&ck, &run));
+    let ask = |path: &str| {
+        let t = Instant::now();
+        let v = ok(&server, path);
+        eprintln!("{path}: {:?}", t.elapsed());
+        v
+    };
+    // Points: a page of the pins, the driver first (row 0).
+    let v = ask("net/0/points?limit=5");
+    assert_eq!(v["items"][0]["dir"], "driver");
+    assert_eq!(v["items"].as_array().unwrap().len(), 5);
+    assert_eq!(v["next"], 5);
+    // Connections of u1.a: 20000 other pins, the nearest 3 listed; u0.z at (80, 90) is the
+    // nearest to u1.a at (220, 90), then u2.a at (420, 90) and u3.a at (620, 90).
+    let v = ask("object/instance/1/connections?nearest=3");
+    let c = &v["items"][0];
+    assert_eq!(c["others_total"], BIG_LOADS);
+    assert_eq!(c["cut"], true);
+    let names: Vec<&str> = c["others"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| o["owner"]["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["u0", "u2", "u3"]);
+    // The box covers all pins: x from 20 (the first cell of a row) to the last cell, y from row 0 to row 20.
+    assert_eq!(
+        c["bbox"],
+        serde_json::json!([
+            20,
+            90,
+            999 * 200 + 20,
+            (i32::try_from(BIG_LOADS).unwrap() / 1000) * 400 + 90
+        ])
+    );
+    // Shapes in a small box: u1's wire (x 10..30 around 200..220 + y 90.. of row 0) and via only.
+    let v = ask("net/0/shapes?bbox=205,80,235,100");
+    let kinds: Vec<&str> = v["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(kinds, ["wire", "via_below", "via_cut", "via_above"]);
+    assert_eq!(v["cut"], false);
+    // The limit cuts the rest.
+    let v = ask("net/0/shapes?limit=7");
+    assert_eq!(v["items"].as_array().unwrap().len(), 7);
+    assert_eq!(v["cut"], true);
 }
