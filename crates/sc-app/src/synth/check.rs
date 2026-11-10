@@ -131,6 +131,7 @@ command = "synth.check"
         )
     }
 
+    #[allow(clippy::too_many_lines, reason = "one query in the order of its steps")]
     fn run(&self, ctx: &mut Ctx, _: CheckParams) -> Result<Checking, Diagnostic> {
         let datapath = DatapathKnobs::from_values(&ctx.env.knobs)?;
         let check = CheckKnobs::from_values(&ctx.env.knobs)?;
