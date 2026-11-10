@@ -562,15 +562,18 @@ pub fn route(
                 .filter(|&&o| windows[o as usize].colour < col)
                 .map(|&o| &results[o as usize])
                 .collect();
-            let cx = Context {
-                store: &store,
-                earlier,
-                crossings: &crossings,
-            };
             // The shapes around the window, whole polygons, in an engine of their own: the
             // marks equal those of one engine of every shape. Memory: the polygons that meet
             // the window and its halo, held while the window is routed.
-            let local = store.local_engine(window::grown(w.rect, tech.max_halo()))?;
+            let reach = window::grown(w.rect, tech.max_halo());
+            let local = store.local_engine(reach)?;
+            let cx = Context {
+                store: &store,
+                local: &local,
+                reach,
+                earlier,
+                crossings: &crossings,
+            };
             Ok(route_window(
                 &kit,
                 input,
@@ -578,7 +581,6 @@ pub fn route(
                 &w,
                 &flat[s as usize..e as usize],
                 &cx,
-                &local,
             ))
         })?;
         for (&k, o) in mine.iter().zip(outs) {

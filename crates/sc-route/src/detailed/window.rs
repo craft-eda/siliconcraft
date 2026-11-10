@@ -851,14 +851,17 @@ pub(super) fn mark_engine(graph: &mut WindowGraph, kit: &Kit<'_>, engine: &Engin
 pub(super) struct Context<'a> {
     /// The fixed shapes and the access vias.
     pub store: &'a Store,
+    /// The local engine of the polygons around the window (`Store::local_engine(reach)`).
+    pub local: &'a Engine,
+    /// The window grown by the halo: the cover of `local`, and where the marks read.
+    pub reach: Rect,
     /// The results of the earlier windows within reach.
     pub earlier: Vec<&'a WindowOut>,
     /// All crossings by index.
     pub crossings: &'a [Crossing],
 }
 
-/// Routes the pieces of window `w`. `engine` is the local engine of the shapes around the window
-/// (`Store::local_engine` of the window grown by the halo).
+/// Routes the pieces of window `w`.
 #[allow(
     clippy::too_many_lines,
     reason = "the build, the marks and the nets in order"
@@ -870,7 +873,6 @@ pub(super) fn route_window(
     w: &Window,
     pieces: &[Piece],
     cx: &Context<'_>,
-    engine: &Engine,
 ) -> WindowOut {
     let nl = kit.layers.len();
     let size = (
@@ -1010,9 +1012,12 @@ pub(super) fn route_window(
     graph.finish_links();
     // Marks of what is already there: fixed shapes and access vias, then the earlier windows and
     // the crossings. The order does not change a mark.
-    let halo = kit.tech.max_halo();
-    let q = grown(w.rect, halo);
-    mark_engine(&mut graph, kit, engine, q);
+    let q = cx.reach;
+    mark_engine(&mut graph, kit, cx.local, q);
+    debug_assert!(
+        cx.local.escaped().is_empty(),
+        "a mark read beyond the cover of the window engine"
+    );
     for e in &cx.earlier {
         let mut wire = 0usize;
         let mut via = 0usize;

@@ -353,8 +353,8 @@ impl Store {
     /// a query inside `q` reads (the maximal rectangles that meet `q`, their owners and kinds)
     /// equals what the engine of every shape gives, because a maximal rectangle comes from
     /// its whole polygon. A query beyond `q` is noted ([`Engine::escaped`]) and may miss
-    /// polygons. The warnings of too large polygons are not returned: a check of the store
-    /// raises them.
+    /// polygons. The warnings of too large polygons (`DRC0102`) are not returned: they come
+    /// from the final check of the store ([`check_tiled`]).
     ///
     /// # Errors
     /// The first error of the build (none today).

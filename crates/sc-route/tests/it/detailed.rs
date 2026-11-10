@@ -129,7 +129,7 @@ fn net(id: u32, terminals: Vec<Terminal>) -> DetailedNet {
     }
 }
 
-fn engine(t: Tech, fixed: Vec<Shape>) -> Store {
+fn store_of(t: Tech, fixed: Vec<Shape>) -> Store {
     Store::build(t, fixed, Scope::Routed).unwrap()
 }
 
@@ -209,7 +209,7 @@ fn length(r: &RoutedNet) -> i32 {
 #[test]
 fn a_two_pin_net_on_one_track_is_one_straight_wire() {
     let i = input(1, vec![net(7, vec![term(100, 500, 0), term(1900, 500, 0)])]);
-    let e = engine(tech(|_| {}), Vec::new());
+    let e = store_of(tech(|_| {}), Vec::new());
     let r = pass(&i, &e, &options());
     assert_eq!(r.opens, Vec::<u32>::new());
     assert_eq!(r.routes[0].vias, []);
@@ -220,7 +220,7 @@ fn a_two_pin_net_on_one_track_is_one_straight_wire() {
 #[test]
 fn two_pins_on_crossing_tracks_turn_through_a_via() {
     let i = input(1, vec![net(7, vec![term(100, 500, 0), term(900, 1500, 1)])]);
-    let e = engine(tech(|_| {}), Vec::new());
+    let e = store_of(tech(|_| {}), Vec::new());
     let r = pass(&i, &e, &options());
     assert_eq!(r.opens, Vec::<u32>::new());
     assert_eq!(r.routes[0].vias.len(), 1);
@@ -239,7 +239,7 @@ fn a_later_net_goes_around_a_routed_one() {
         ],
     );
     let t = tech(|_| {});
-    let e = engine(t.clone(), Vec::new());
+    let e = store_of(t.clone(), Vec::new());
     let r = pass(&i, &e, &options());
     assert_eq!(r.opens, Vec::<u32>::new());
     let bad = rules_of(&t, &i, &r);
@@ -258,10 +258,10 @@ fn a_wire_keeps_off_a_fixed_shape_of_another_owner_not_its_own() {
     };
     let i = input(1, vec![net(1, vec![term(100, 500, 0), term(1900, 500, 0)])]);
     let t = tech(|_| {});
-    let other = engine(t.clone(), vec![fixed(Owner::Blockage(0))]);
+    let other = store_of(t.clone(), vec![fixed(Owner::Blockage(0))]);
     let r = pass(&i, &other, &options());
     assert!(!r.routes[0].vias.is_empty(), "around {:?}", r.routes[0]);
-    let mine = engine(t, vec![fixed(Owner::Net(1))]);
+    let mine = store_of(t, vec![fixed(Owner::Net(1))]);
     let r = pass(&i, &mine, &options());
     assert_eq!(r.routes[0].vias, [], "through {:?}", r.routes[0]);
 }
@@ -311,7 +311,7 @@ fn joined(i: &DetailedInput, r: &DetailedResult, k: usize) -> bool {
 fn an_off_track_point_reaches_a_track_by_a_stub() {
     // Tracks at 100 + 200 k: y = 550 is on none.
     let i = input(1, vec![net(7, vec![term(300, 550, 0), term(1500, 500, 0)])]);
-    let e = engine(tech(|_| {}), Vec::new());
+    let e = store_of(tech(|_| {}), Vec::new());
     let r = pass(&i, &e, &options());
     assert_eq!(r.opens, Vec::<u32>::new());
     let stub = r.routes[0]
@@ -328,7 +328,7 @@ fn an_off_track_point_reaches_a_track_by_a_stub() {
 fn a_point_between_coordinates_joins_its_line() {
     // x = 450 is on no track of `m2`, the only source of coordinates on `m1` here.
     let i = input(1, vec![net(7, vec![term(450, 500, 0), term(1500, 500, 0)])]);
-    let e = engine(tech(|_| {}), Vec::new());
+    let e = store_of(tech(|_| {}), Vec::new());
     let r = pass(&i, &e, &options());
     assert_eq!(r.opens, Vec::<u32>::new());
     assert_eq!(r.routes[0].vias, []);
@@ -341,7 +341,7 @@ fn pieces_in_two_windows_meet_at_one_point_on_the_edge() {
     let mut n = net(1, vec![term(100, 500, 0), term(7900, 500, 0)]);
     n.wires.push((0, 0, 0, 3));
     let i = input(4, vec![n]);
-    let e = engine(tech(|_| {}), Vec::new());
+    let e = store_of(tech(|_| {}), Vec::new());
     let o = DetailedOptions {
         window_cost: 1,
         window_min: 1,
@@ -367,7 +367,7 @@ fn a_net_through_a_window_with_no_pin_in_it_stays_connected() {
     n.vias.push((0, 1, 0));
     n.vias.push((0, 1, 2));
     let i = input(3, vec![n]);
-    let e = engine(tech(|_| {}), Vec::new());
+    let e = store_of(tech(|_| {}), Vec::new());
     let o = DetailedOptions {
         window_cost: 1,
         window_min: 1,
@@ -386,7 +386,7 @@ fn a_terminal_with_no_track_in_reach_is_an_open() {
     for l in &mut i.layers {
         l.tracks.clear();
     }
-    let e = engine(tech(|_| {}), Vec::new());
+    let e = store_of(tech(|_| {}), Vec::new());
     let r = pass(&i, &e, &options());
     assert_eq!(r.opens, [0]);
     assert!(!joined(&i, &r, 0));
@@ -411,7 +411,7 @@ fn windows_are_small_where_the_cost_is_and_neighbours_differ_in_colour() {
     // Twice the largest via pad and the reach of a rule.
     let gap = 2 * 50 + t.max_halo();
     assert!(gap > 700, "{gap}");
-    let e = engine(t, Vec::new());
+    let e = store_of(t, Vec::new());
     let o = DetailedOptions {
         window_cost: 20,
         window_min: 1,
@@ -481,7 +481,7 @@ fn the_routes_are_the_same_at_any_thread_count() {
     }
     let i = input(i32::from(side), nets);
     let t = tech(|_| {});
-    let e = engine(t, Vec::new());
+    let e = store_of(t, Vec::new());
     let o = DetailedOptions {
         window_cost: 30,
         window_min: 1,
@@ -506,7 +506,7 @@ fn the_routes_are_the_same_at_any_thread_count() {
 fn a_point_past_the_last_coordinate_still_joins_its_line() {
     // A shape past the grid: x = 2100 is beyond the window edge at 2000.
     let i = input(1, vec![net(7, vec![term(2100, 500, 0), term(900, 500, 0)])]);
-    let e = engine(tech(|_| {}), Vec::new());
+    let e = store_of(tech(|_| {}), Vec::new());
     let r = pass(&i, &e, &options());
     assert_eq!(r.opens, Vec::<u32>::new());
     assert_eq!(length(&r.routes[0]), 1200);
@@ -521,7 +521,7 @@ fn a_window_above_the_bound_reports_its_nets_open_without_allocating() {
     for l in &mut i.layers {
         l.tracks = (0..70_000).collect();
     }
-    let e = engine(tech(|_| {}), Vec::new());
+    let e = store_of(tech(|_| {}), Vec::new());
     let r = pass(&i, &e, &options());
     assert_eq!(r.stats.failed_pieces, 1);
     assert_eq!(r.opens, [0]);
@@ -533,7 +533,7 @@ fn a_short_segment_grows_to_the_minimum_area() {
     let i = input(1, vec![net(1, vec![term(900, 500, 0), term(900, 900, 0)])]);
     let area = 100 * 1200;
     let t = tech(|r| r[2].area_um2 = Some(f64::from(area) / 1e6));
-    let e = engine(t.clone(), Vec::new());
+    let e = store_of(t.clone(), Vec::new());
     let r = pass(&i, &e, &options());
     assert_eq!(r.opens, Vec::<u32>::new());
     assert!(r.stats.extended > 0, "{:?}", r.stats);
@@ -566,7 +566,7 @@ fn a_via_with_a_legal_enclosure_goes_before_a_default_one() {
             length: None,
         });
     });
-    let e = engine(t, Vec::new());
+    let e = store_of(t, Vec::new());
     let r = pass(&i, &e, &options());
     assert_eq!(r.routes[0].vias[0].via, 1, "{:?}", r.routes[0].vias);
 }
@@ -575,7 +575,7 @@ fn a_via_with_a_legal_enclosure_goes_before_a_default_one() {
 fn a_pair_of_layers_without_a_via_is_an_error_that_names_them() {
     let mut i = input(1, vec![net(7, vec![term(100, 500, 0), term(900, 1500, 1)])]);
     i.vias.retain(|v| v.name != "v23");
-    let e = engine(tech(|_| {}), Vec::new());
+    let e = store_of(tech(|_| {}), Vec::new());
     let err = route(&i, e.clone(), &options(), &Job::default()).unwrap_err();
     assert_eq!(err.code().as_str(), "RTE0020");
     assert!(err.message.contains("layers 2 and 4"), "{}", err.message);
@@ -585,7 +585,7 @@ fn a_pair_of_layers_without_a_via_is_an_error_that_names_them() {
 fn neighbouring_layers_in_one_direction_are_an_error_that_names_them() {
     let mut i = input(1, Vec::new());
     i.layers[1].horizontal = true;
-    let e = engine(tech(|_| {}), Vec::new());
+    let e = store_of(tech(|_| {}), Vec::new());
     let err = route(&i, e.clone(), &options(), &Job::default()).unwrap_err();
     assert_eq!(err.code().as_str(), "RTE0021");
     assert!(err.message.contains("layers 0 and 2"), "{}", err.message);
@@ -615,7 +615,7 @@ fn the_repair_clears_a_short_the_first_pass_left() {
         ],
     );
     let t = tech(|_| {});
-    let e = engine(t.clone(), Vec::new());
+    let e = store_of(t.clone(), Vec::new());
     let first = pass(&i, &e, &cheap(0));
     let left = rules_of(&t, &i, &first);
     assert!(left.iter().any(|x| x.0 == Rule::Short), "{left:?}");
@@ -660,7 +660,7 @@ fn a_violation_no_route_can_clear_stops_the_repair_on_the_best_state() {
         ],
     );
     let t = tech(|_| {});
-    let e = engine(t.clone(), vec![block]);
+    let e = store_of(t.clone(), vec![block]);
     let r = pass(&i, &e, &cheap(30));
     let rep = &r.repair;
     assert_eq!(rep.stop, RepairStop::Patience, "{rep:?}");
@@ -715,7 +715,7 @@ fn scatter() -> (DetailedInput, Tech) {
 #[test]
 fn the_repair_is_the_same_at_any_thread_count() {
     let (i, t) = scatter();
-    let e = engine(t.clone(), Vec::new());
+    let e = store_of(t.clone(), Vec::new());
     let o = DetailedOptions {
         window_cost: 30,
         window_min: 1,
@@ -745,7 +745,7 @@ fn the_repair_is_the_same_at_any_thread_count() {
 #[test]
 fn a_net_is_routed_again_up_to_inner_times_and_more_tries_leave_fewer_violations() {
     let (i, t) = scatter();
-    let e = engine(t.clone(), Vec::new());
+    let e = store_of(t.clone(), Vec::new());
     let at = |inner| {
         let o = DetailedOptions {
             window_cost: 30,
@@ -810,7 +810,7 @@ fn pins_at(gap_cost: u32, pins: [(i32, i32); 2]) -> (Tech, DetailedInput, Detail
             });
         }
     });
-    let e = engine(t.clone(), Vec::new());
+    let e = store_of(t.clone(), Vec::new());
     let o = DetailedOptions {
         gap_cost,
         ..options()
@@ -860,7 +860,7 @@ fn a_price_on_the_gap_sends_the_vias_of_one_net_apart() {
 /// The first pass of `scatter()` in small windows, with `first_inner` reroutes per net.
 fn first_pass(first_inner: u32) -> (DetailedResult, usize) {
     let (i, t) = scatter();
-    let e = engine(t.clone(), Vec::new());
+    let e = store_of(t.clone(), Vec::new());
     let o = DetailedOptions {
         window_cost: 30,
         window_min: 1,
@@ -911,7 +911,7 @@ fn a_piece_of_the_first_pass_is_routed_again_up_to_first_inner_times_and_not_mor
 #[test]
 fn the_first_pass_with_the_queue_is_the_same_at_any_thread_count() {
     let (i, t) = scatter();
-    let e = engine(t, Vec::new());
+    let e = store_of(t, Vec::new());
     let o = DetailedOptions {
         window_cost: 30,
         window_min: 1,
@@ -968,7 +968,7 @@ fn column_with(other: Rect, line_ends: bool) -> (Tech, DetailedInput, DetailedRe
         rect: other,
         class: Class::Fixed,
     };
-    let e = engine(t.clone(), vec![other]);
+    let e = store_of(t.clone(), vec![other]);
     let r = pass(
         &i,
         &e,
