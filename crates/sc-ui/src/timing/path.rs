@@ -175,14 +175,14 @@ pub fn stages(points: &[Point], first: usize) -> Vec<std::ops::Range<usize>> {
     out
 }
 
-/// The first point of the data path: the launch pin itself (the startpoint) belongs to the launch
-/// clock section when the server lists it as the first point.
+/// The first point of the data path: the launch pin itself (the clock pin of the register, with
+/// no delay) belongs to the launch clock section when the server lists it as the first point.
 fn data_start(p: &PathFull) -> usize {
-    usize::from(
-        p.points
-            .first()
-            .is_some_and(|q| q.kind == "pin" && q.pin == p.launch.name && p.launch.kind != ""),
-    )
+    usize::from(p.points.first().is_some_and(|q| {
+        q.kind == "pin"
+            && q.incr == 0.0
+            && (q.pin == p.launch.name || q.cell.as_deref() == Some(p.launch.name.as_str()))
+    }))
 }
 
 /// The stage that holds point `index`.

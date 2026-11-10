@@ -1,7 +1,10 @@
 use super::path::{self, Layout, RowKind};
 use super::wire::{Capture, Figures, Launch, PathsReply, Point};
+use std::sync::Arc;
+
 use super::*;
 use crate::kit::analysis::{AnalysisState, ChipKind, Progress};
+use crate::model::Connected;
 
 const CID: &str = "c1";
 
@@ -920,4 +923,139 @@ fn the_path_filter_is_sent_encoded_and_only_when_set() {
     assert_eq!(f.query(), "&from=a%2Fb%5B3%5D&to=x%20y");
     assert_eq!(PathFilter::default().query(), "");
     assert_eq!(f.names(), 2);
+}
+
+/// A path the way the server gives it: the clock pin of the launch register first.
+fn path_from_register(stages: usize) -> PathFull {
+    let mut p = path_with_stages(stages);
+    p.points.insert(
+        0,
+        Point {
+            kind: "pin".into(),
+            pin: "r0/CLK".into(),
+            cell: Some("r0".into()),
+            master: Some("dfxtp_2".into()),
+            fanout: None,
+            cap: None,
+            slew: Some(0.0),
+            incr: 0.0,
+            arrival: 800.0,
+            edge: "rise".into(),
+            x: Some(-500),
+            y: Some(500),
+        },
+    );
+    p.launch.name = "r0".into();
+    p
+}
+
+#[test]
+fn the_clock_pin_of_the_launch_register_is_in_the_launch_section() {
+    let p = path_from_register(3);
+    let rows = path::rows(&p, Layout::default());
+    let launch_pin = rows
+        .iter()
+        .find(|r| r.kind == RowKind::Pin && r.point == "r0/CLK")
+        .expect("the launch pin");
+    assert_eq!(launch_pin.stage, None);
+    assert_eq!(launch_pin.path, Some(800.0));
+    let data: Vec<_> = rows
+        .iter()
+        .filter(|r| r.kind == RowKind::Pin && r.stage.is_some())
+        .collect();
+    // Stage 1 is the first pin after it.
+    assert_eq!(data.len(), 3);
+    assert_eq!((data[0].stage, data[0].point.as_str()), (Some(1), "U0/Y"));
+    assert_eq!(path::stage_of(&p, 0), None);
+    assert_eq!(path::stage_of(&p, 1), Some(0));
+    // The launch pin is on the layout line, and nothing is listed twice.
+    assert_eq!(path::trace(&p.points).len(), 4);
+    assert_eq!(rows.iter().filter(|r| r.point == "r0/CLK").count(), 1);
+}
+
+#[test]
+fn the_panels_and_the_canvas_draw_every_state_without_panicking() {
+    use sc_server::testing::{options, run_dir, start, write_checkpoint};
+    let dir = tempfile::tempdir().unwrap();
+    let ck = write_checkpoint(dir.path());
+    let run = run_dir(dir.path(), "run");
+    let running = start(&options(&ck, &run));
+    let repaint: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
+    let session =
+        crate::session::Session::open_socket(&running.sock, Arc::clone(&repaint)).unwrap();
+    let mut c = Connected::new(session, repaint);
+    let cid = c.cid();
+    c.timing = Timing::new(&cid);
+    let ctx = egui::Context::default();
+    let draw = |c: &mut Connected, w: f32| {
+        let mut input = egui::RawInput::default();
+        input.screen_rect = Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(w, 700.0),
+        ));
+        let out = ctx.run_ui(input, |ui| {
+            for panel in 0..3 {
+                ui.push_id(panel, |ui| match panel {
+                    0 => view::paths_panel(ui, c),
+                    1 => view::inspector_panel(ui, c),
+                    _ => view::histogram_panel(ui, c),
+                });
+            }
+            let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w, 600.0));
+            let style = crate::view_style::overlay_style(ui.ctx());
+            let painter = ui.painter().clone();
+            view::under(&painter, rect, c, &style);
+            view::over(&painter, rect, c, style);
+        });
+        out.drop_without_applying_deltas();
+    };
+    // Nothing known, then every state the server can report.
+    draw(&mut c, 900.0);
+    for kind in ["not_run", "running", "failed", "unavailable", "exploded"] {
+        c.timing.state = Some(state(kind));
+        draw(&mut c, 900.0);
+    }
+    // A ready timer with a summary, rows, a path with its middle folded, a selected point.
+    c.timing.state = Some(ready());
+    c.timing.summary = Some(summary());
+    c.timing.rows = rows(30, -2000.0);
+    c.timing.sel_id = Some(2);
+    c.timing.path = Some(path_from_register(40));
+    c.timing.point = Some(7);
+    c.timing.touch(0.0);
+    for w in [260.0, 520.0, 900.0] {
+        draw(&mut c, w);
+    }
+    // Hold, a bin selected, an empty histogram, a path without a capture side and with no place.
+    c.timing.set_check(Check::Hold);
+    c.timing.set_bin(Some(1));
+    c.timing.show = true;
+    draw(&mut c, 900.0);
+    let mut hollow = path_from_register(2);
+    hollow.capture = None;
+    for q in &mut hollow.points {
+        q.x = None;
+        q.y = None;
+    }
+    c.timing.path = Some(hollow);
+    c.timing.point = None;
+    c.timing.summary.as_mut().unwrap().checks[1]
+        .histogram
+        .counts
+        .clear();
+    draw(&mut c, 900.0);
+    c.timing.path = Some(PathFull {
+        points: Vec::new(),
+        ..path_with_stages(1)
+    });
+    draw(&mut c, 900.0);
+    // Folded sections and the opened middle.
+    c.timing.path = Some(path_from_register(40));
+    c.timing.layout.folded = [true; 4];
+    draw(&mut c, 900.0);
+    c.timing.layout = Layout {
+        open_middle: true,
+        ..Layout::default()
+    };
+    draw(&mut c, 900.0);
 }

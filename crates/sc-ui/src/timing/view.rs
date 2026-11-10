@@ -65,7 +65,15 @@ fn gate(ui: &mut Ui, c: &mut Connected, state: &AnalysisState) -> bool {
             });
             false
         }
-        _ => t.summary.is_some(),
+        _ if t.summary.is_some() => true,
+        _ => {
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                ui.add_space(10.0);
+                ui.weak(t.error.as_deref().unwrap_or("Loading the summary."));
+            });
+            false
+        }
     }
 }
 
@@ -388,8 +396,13 @@ fn toolbar(ui: &mut Ui, c: &mut Connected) {
                     c.timing.step(1);
                 }
                 ui.separator();
-                ui.selectable_value(&mut c.timing.pick, true, "Select")
-                    .on_hover_text("Click a point of the path on the canvas to select it");
+                if ui
+                    .selectable_label(c.timing.pick, "Select")
+                    .on_hover_text("Click a point of the path on the canvas to select it")
+                    .clicked()
+                {
+                    c.timing.pick = !c.timing.pick;
+                }
                 if ui.selectable_label(c.timing.show, "Show").clicked() {
                     c.timing.show = !c.timing.show;
                 }
@@ -819,7 +832,7 @@ pub fn inspector_panel(ui: &mut Ui, c: &mut Connected) {
         return;
     }
     toolbar(ui, c);
-    let Some(p) = c.timing.path.clone() else {
+    let Some(p) = c.timing.path.take() else {
         ui.add_space(8.0);
         let note = match (c.timing.path_failure(), c.timing.sel_id) {
             (Some(m), _) => m.to_owned(),
@@ -841,6 +854,7 @@ pub fn inspector_panel(ui: &mut Ui, c: &mut Connected) {
             .show(ui, |ui| draw_timeline(ui, t, &style));
     }
     path_table(ui, c, &p, tl.as_ref());
+    c.timing.path = Some(p);
 }
 
 /// The bin under `x` on bars drawn from `left` to `right`, or none.

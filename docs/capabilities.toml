@@ -1598,9 +1598,9 @@ area = "GUI and visualisation"
 name = "Timing paths over a served checkpoint"
 need = "Worst paths, endpoint slack summary and a path inspector for a viewer"
 reference = "gui (Qt)"
-status = "in-progress"
+status = "done"
 issues = [1236]
-note = "`sc serve` builds one timer per content id in the background on the first timing request, with a state (not run, running with step and progress, ready, failed, unavailable), cancel and rerun: `timing/state`, `timing/summary` (worst slack, total negative slack and failing endpoints per clock, slack histogram), `timing/paths` (path rows with from, through, to and clock filters) and `timing/path/{n}` (launch and capture rows and the points with pin places). Wires are Steiner trees when every instance is placed, else none; no routed parasitics, no reconvergence pessimism removal, no incremental timer, exact names in the filters"
+note = "`sc serve` builds one timer per content id in the background on the first timing request, with a state (not run, running with step and progress, ready, failed, unavailable), cancel and rerun: `timing/state`, `timing/summary` (worst slack, total negative slack and failing endpoints per clock, slack histogram), `timing/paths` (path rows with from, through, to and clock filters) and `timing/path/{n}` (launch and capture rows and the points with pin places). Wires are Steiner trees when every instance is placed, else none; no routed parasitics, no reconvergence pessimism removal, no incremental timer, exact names in the filters. The workstation shows them as the Timing Paths panel (summary strip per clock, setup and hold, worst paths with the filters in pages of 100), the Path Inspector (header, launch and capture timeline, the four sections with net rows, profile column and folded long paths, copy as text) and the Slack Histogram (a click on a bin filters the table); the selected path is a white line with chevrons on the canvas. The state of the timer is polled while it runs and shown by the Timing chip. The cells of a path are marked at their pins, not by their boxes"
 
 [[capability]]
 area = "GUI and visualisation"
