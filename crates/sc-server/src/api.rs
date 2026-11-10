@@ -311,12 +311,41 @@ fn name_param(query: &Query, key: &str, config: &Config) -> Result<Option<String
     }
 }
 
+/// A slack bound in ps: a finite number.
+fn slack_param(query: &Query, key: &str) -> Result<Option<f64>, ApiError> {
+    match query.get(key) {
+        None => Ok(None),
+        Some(v) => match v.parse::<f64>() {
+            Ok(x) if x.is_finite() => Ok(Some(x)),
+            _ => Err(ApiError::bad(&format!("`{key}` is not a finite number"))),
+        },
+    }
+}
+
 /// The paths request of `timing/paths`, checked against the limits (never clamped).
 fn path_query(query: &Query, config: &Config, list: bool) -> Result<PathQuery, ApiError> {
     query.only(if list {
-        &["check", "count", "from", "through", "to", "clock"][..]
+        &[
+            "check",
+            "count",
+            "skip",
+            "from",
+            "through",
+            "to",
+            "clock",
+            "slack_min",
+            "slack_max",
+        ][..]
     } else {
-        &["check", "from", "through", "to", "clock"][..]
+        &[
+            "check",
+            "from",
+            "through",
+            "to",
+            "clock",
+            "slack_min",
+            "slack_max",
+        ][..]
     })?;
     let check = check_param(
         query
@@ -331,9 +360,19 @@ fn path_query(query: &Query, config: &Config, list: bool) -> Result<PathQuery, A
     if count == 0 || count > config.max_paths {
         return Err(ApiError::bad("`count` is zero or above the limit"));
     }
+    let skip: usize = if list { query.number("skip", 0)? } else { 0 };
+    if skip > config.max_path_walk {
+        return Err(ApiError::bad("`skip` is above the limit"));
+    }
+    let slack_min = slack_param(query, "slack_min")?;
+    let slack_max = slack_param(query, "slack_max")?;
     Ok(PathQuery {
         check,
         count,
+        skip,
+        slack_min,
+        slack_max,
+        walk: config.max_path_walk,
         from: name_param(query, "from", config)?,
         through: name_param(query, "through", config)?,
         to: name_param(query, "to", config)?,
@@ -461,7 +500,7 @@ async fn timing_get(
         }
         [s, n] if s == "path" => {
             let n: usize = match n.parse() {
-                Ok(n) if n < config.max_paths => n,
+                Ok(n) if n < config.max_path_walk => n,
                 _ => return error_reply(&ApiError::bad("`n` is not a number below the limit")),
             };
             let q = match path_query(&query, config, false) {

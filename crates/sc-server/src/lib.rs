@@ -67,6 +67,9 @@ pub struct Config {
     pub max_path_scan: usize,
     /// The largest body of a timing reply in bytes; a bigger one is a 413.
     pub max_timing_bytes: usize,
+    /// The most paths one timing request walks: the offset and the count of a page, `n` of
+    /// `timing/path/{n}`, and the paths before a `slack_min`.
+    pub max_path_walk: usize,
 }
 
 impl Default for Config {
@@ -86,6 +89,7 @@ impl Default for Config {
             max_paths: 1000,
             max_path_scan: 2000,
             max_timing_bytes: 4 << 20,
+            max_path_walk: 1_000_000,
         }
     }
 }

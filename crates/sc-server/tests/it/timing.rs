@@ -667,9 +667,29 @@ fn limits_and_filters() {
         "not a number below the limit",
     );
     bad(
-        "path/1000?check=setup",
+        "path/1000000?check=setup",
         "bad_request",
         "not a number below the limit",
+    );
+    bad(
+        "paths?check=setup&skip=1000001",
+        "bad_request",
+        "`skip` is above the limit",
+    );
+    bad(
+        "paths?check=setup&slack_min=x",
+        "bad_request",
+        "`slack_min` is not a finite number",
+    );
+    bad(
+        "paths?check=setup&slack_max=NaN",
+        "bad_request",
+        "`slack_max` is not a finite number",
+    );
+    bad(
+        "path/0?check=setup&skip=1",
+        "bad_request",
+        "unknown parameter `skip`",
     );
     bad(
         "path/0?check=setup&count=2",
@@ -919,4 +939,149 @@ fn a_stale_content_id_is_not_found() {
         (status, v["error"]["code"].as_str()),
         (404, Some("not_found"))
     );
+}
+
+#[test]
+fn a_page_can_start_past_the_thousandth_path_and_path_n_reaches_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_reg, ctx) = session(dir.path(), true);
+    let server = serve(dir.path(), &checkpoint(&ctx, dir.path()));
+    let cid = server.cid.clone();
+    ready(&server);
+    let (_, all) = get(
+        &server,
+        &format!("/v1/{cid}/timing/paths?check=setup&count=1000"),
+    );
+    let all = rows(&all).clone();
+    assert!(all.len() >= 5);
+    // A page from `skip` is the same rows of the order, with their place as id.
+    let (status, page) = get(
+        &server,
+        &format!("/v1/{cid}/timing/paths?check=setup&skip=2&count=2"),
+    );
+    assert_eq!(status, 200, "{page}");
+    let got = rows(&page);
+    assert_eq!(got.len(), 2);
+    for (i, r) in got.iter().enumerate() {
+        assert_eq!(r["id"], 2 + i);
+        assert_eq!(r["endpoint"], all[2 + i]["endpoint"]);
+        assert_eq!(r["slack"], all[2 + i]["slack"]);
+    }
+    // Past the end: no rows, not an error.
+    let (status, page) = get(
+        &server,
+        &format!("/v1/{cid}/timing/paths?check=setup&skip=5000&count=10"),
+    );
+    assert_eq!((status, rows(&page).len()), (200, 0), "{page}");
+    // `path/{n}` takes any n under the walk limit: past the 1000 of a page it is 404 when
+    // there are fewer paths, not a bad request.
+    for n in [1000, 1500, 999_999] {
+        let (status, v) = get(&server, &format!("/v1/{cid}/timing/path/{n}?check=setup"));
+        assert_eq!(
+            (status, v["error"]["code"].as_str()),
+            (404, Some("not_found")),
+            "{n}: {v}"
+        );
+    }
+    let (status, g) = get(&server, &format!("/v1/{cid}/timing/path/3?check=setup"));
+    assert_eq!((status, &g["endpoint"]), (200, &all[3]["endpoint"]));
+}
+
+#[test]
+fn a_slack_range_keeps_only_the_paths_in_it_and_the_bounds_of_a_page() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_reg, ctx) = session(dir.path(), true);
+    let server = serve(dir.path(), &checkpoint(&ctx, dir.path()));
+    let cid = server.cid.clone();
+    ready(&server);
+    let (_, all) = get(
+        &server,
+        &format!("/v1/{cid}/timing/paths?check=setup&count=1000"),
+    );
+    let all = rows(&all).clone();
+    let slacks: Vec<f64> = all.iter().map(|r| r["slack"].as_f64().unwrap()).collect();
+    assert!(slacks.len() >= 5 && slacks.windows(2).all(|w| w[0] <= w[1]));
+    // [slacks[1], slacks[3]): the second and third path, the lower edge in, the upper out.
+    let (lo, hi) = (slacks[1], slacks[3]);
+    let want: Vec<usize> = (0..slacks.len())
+        .filter(|i| slacks[*i] >= lo && slacks[*i] < hi)
+        .collect();
+    assert!(!want.is_empty());
+    let (status, v) = get(
+        &server,
+        &format!("/v1/{cid}/timing/paths?check=setup&count=1000&slack_min={lo}&slack_max={hi}"),
+    );
+    assert_eq!(status, 200, "{v}");
+    let got = rows(&v);
+    assert_eq!(got.len(), want.len(), "{v}");
+    for (k, r) in got.iter().enumerate() {
+        let s = r["slack"].as_f64().unwrap();
+        assert!(s >= lo && s < hi, "{s} outside [{lo}, {hi})");
+        // The id is the place among the paths of the range: `path/{id}` is the same path.
+        assert_eq!(r["id"], k);
+        assert_eq!(r["endpoint"], all[want[k]]["endpoint"]);
+        let (_, g) = get(
+            &server,
+            &format!("/v1/{cid}/timing/path/{k}?check=setup&slack_min={lo}&slack_max={hi}"),
+        );
+        assert_eq!(g["endpoint"], r["endpoint"]);
+        assert_eq!(g["slack"], r["slack"]);
+    }
+    // Reported as a filtered walk.
+    assert!(v["scanned"].as_u64().unwrap() >= got.len() as u64);
+    assert_eq!(v["truncated"], false);
+    // A lower bound only keeps the better paths, an upper bound only the worse ones.
+    let (_, v) = get(
+        &server,
+        &format!("/v1/{cid}/timing/paths?check=setup&count=1000&slack_min={lo}"),
+    );
+    assert_eq!(rows(&v).len(), slacks.iter().filter(|s| **s >= lo).count());
+    let (_, v) = get(
+        &server,
+        &format!("/v1/{cid}/timing/paths?check=setup&count=1000&slack_max={hi}"),
+    );
+    assert_eq!(rows(&v).len(), slacks.iter().filter(|s| **s < hi).count());
+    // A page of the range: the count bounds it, `skip` moves it inside the range.
+    let (_, v) = get(
+        &server,
+        &format!(
+            "/v1/{cid}/timing/paths?check=setup&count=1&skip=1&slack_min={slacks_0}&slack_max=1e12",
+            slacks_0 = slacks[0]
+        ),
+    );
+    assert_eq!(rows(&v).len(), 1);
+    assert_eq!(rows(&v)[0]["id"], 1);
+    assert_eq!(rows(&v)[0]["endpoint"], all[1]["endpoint"]);
+    // An empty range gives no rows and no error.
+    let (status, v) = get(
+        &server,
+        &format!("/v1/{cid}/timing/paths?check=setup&slack_min=1e11&slack_max=1e12"),
+    );
+    assert_eq!((status, rows(&v).len()), (200, 0), "{v}");
+    // The walk before the range is bounded by the limit of the server and says so.
+    let small = serve_with(dir.path(), &checkpoint(&ctx, dir.path()), "run2", |c| {
+        c.max_path_walk = 2
+    });
+    let cid2 = small.cid.clone();
+    ready(&small);
+    let (_, v) = get(
+        &small,
+        &format!(
+            "/v1/{cid2}/timing/paths?check=setup&count=1&slack_min={}",
+            slacks[3]
+        ),
+    );
+    assert_eq!(v["truncated"], true, "{v}");
+    assert_eq!(v["scanned"], 2);
+}
+
+#[test]
+fn the_summary_names_the_corner_of_the_timer() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_reg, ctx) = session(dir.path(), true);
+    let server = serve(dir.path(), &checkpoint(&ctx, dir.path()));
+    let cid = server.cid.clone();
+    ready(&server);
+    let (status, v) = get(&server, &format!("/v1/{cid}/timing/summary"));
+    assert_eq!((status, v["corner"].as_str()), (200, Some("tt")), "{v}");
 }

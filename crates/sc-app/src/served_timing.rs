@@ -116,6 +116,8 @@ pub struct CheckSummary {
 pub struct Summary {
     /// The wire model of the timer: `steiner` or `none`.
     pub wire_model: &'static str,
+    /// The corner of the library set the timer was built with.
+    pub corner: String,
     /// The endpoints of the design, timed or not.
     pub endpoints: u64,
     /// One row per capture clock, in clock order, the unclocked row last.
@@ -222,7 +224,12 @@ pub fn build(snap: &Snapshot, job: &Job, step: &dyn Fn(&str)) -> Result<TimerMod
     step("Propagating arrivals");
     t.update_full(job).map_err(|d| classify(job, d))?;
     step("Summarising endpoints");
-    let summary = summarise(&mut t, wire_model).map_err(|d| classify(job, d))?;
+    let corner = snap
+        .design
+        .libs
+        .as_ref()
+        .map_or_else(String::new, |l| l.corner.clone());
+    let summary = summarise(&mut t, wire_model, corner).map_err(|d| classify(job, d))?;
     Ok(TimerModel {
         timer: Mutex::new(t),
         summary,
@@ -297,7 +304,11 @@ fn blank_row(name: String, period: Option<f64>) -> ClockRow {
     }
 }
 
-fn summarise(t: &mut Timer, wire_model: &'static str) -> Result<Summary, Diagnostic> {
+fn summarise(
+    t: &mut Timer,
+    wire_model: &'static str,
+    corner: String,
+) -> Result<Summary, Diagnostic> {
     let rows = t.summary(SC)?;
     let mut clocks: Vec<ClockRow> = t
         .resolved()
@@ -346,6 +357,7 @@ fn summarise(t: &mut Timer, wire_model: &'static str) -> Result<Summary, Diagnos
     }
     Ok(Summary {
         wire_model,
+        corner,
         endpoints: t.endpoints().len() as u64,
         clocks,
         checks,
@@ -497,6 +509,16 @@ pub struct PathQuery {
     pub clock: Option<String>,
     /// The paths walked to find those that match `from`.
     pub scan: usize,
+    /// The paths of the order before the first row: the offset of a page.
+    pub skip: usize,
+    /// Only paths with a slack of at least this many ps.
+    pub slack_min: Option<f64>,
+    /// Only paths with a slack below this many ps. The order is by slack, so the walk ends at
+    /// the first path that is not below it.
+    pub slack_max: Option<f64>,
+    /// The most paths a request walks for `slack_min` (the paths before the range are walked,
+    /// not kept).
+    pub walk: usize,
 }
 
 /// One row of the path table: a path without its points.
@@ -529,10 +551,10 @@ pub struct PathsOut {
     pub check: &'static str,
     /// The rows.
     pub paths: Vec<PathRow>,
-    /// With `from`: the number of paths walked.
+    /// With `from` or a slack range: the number of paths walked.
     pub scanned: Option<usize>,
-    /// `true` when `from` was given and the scan limit was reached, so a matching path may be
-    /// missing.
+    /// `true` when `from` or a slack range was given and the scan limit was reached, so a
+    /// matching path may be missing.
     pub truncated: bool,
 }
 
@@ -775,7 +797,12 @@ impl TimerModel {
             el: q.check.el(),
         };
         let want = skip + take;
-        let fetch = if q.from.is_some() {
+        let filtered = q.from.is_some() || q.slack_min.is_some() || q.slack_max.is_some();
+        // A slack range walks the paths before it too (in order, none kept); `from` walks up to
+        // `scan`.
+        let fetch = if q.slack_min.is_some() {
+            q.walk.max(want)
+        } else if q.from.is_some() {
             q.scan.max(want)
         } else {
             want
@@ -784,10 +811,16 @@ impl TimerModel {
         let (mut walked, mut matched, mut done) = (0_usize, 0_usize, false);
         let mut sink = |t: &Timer, p: Path| -> Result<(), Diagnostic> {
             walked += 1;
-            let keep = q
-                .from
-                .as_ref()
-                .is_none_or(|from| p.launch.name == *from || t.name(p.launch.start) == *from);
+            let slack = z(p.slack);
+            if q.slack_max.is_some_and(|hi| slack >= hi) {
+                // Worst first: no later path is below the range.
+                done = true;
+                return Err(Diagnostic::new(INVARIANT, "past the range"));
+            }
+            let keep = q.slack_min.is_none_or(|lo| slack >= lo)
+                && q.from
+                    .as_ref()
+                    .is_none_or(|from| p.launch.name == *from || t.name(p.launch.start) == *from);
             if keep {
                 if matched >= skip {
                     items.push(make(t, matched, &p));
@@ -809,8 +842,8 @@ impl TimerModel {
         }
         Ok(Walked {
             items,
-            scanned: q.from.as_ref().map(|_| walked),
-            truncated: q.from.is_some() && !done && walked >= fetch,
+            scanned: filtered.then_some(walked),
+            truncated: filtered && !done && walked >= fetch,
         })
     }
 
@@ -820,7 +853,7 @@ impl TimerModel {
     /// [`QueryError::Name`] for a name that is no pin or clock, [`QueryError::Busy`] while
     /// another request walks, [`QueryError::Timer`] for a walk that fails.
     pub fn paths(&self, q: &PathQuery) -> Result<PathsOut, QueryError> {
-        let w = self.walk(q, 0, q.count, &|t, id, p| {
+        let w = self.walk(q, q.skip, q.count, &|t, id, p| {
             let l = &p.launch;
             PathRow {
                 id,
