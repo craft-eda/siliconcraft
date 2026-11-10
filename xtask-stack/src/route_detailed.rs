@@ -31,6 +31,10 @@ use crate::place_eval::{platform_files, route_grid, sha256_hex};
 use crate::pulp::kit::Kit;
 
 /// The command line of `bench route-detailed`.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "the switches of one command line"
+)]
 pub(crate) struct Options {
     /// The placements: `NAME=FILE` or `FILE`.
     pub defs: Vec<String>,
@@ -46,6 +50,9 @@ pub(crate) struct Options {
     pub reference_full: bool,
     /// Skip `OpenROAD`'s routing; its checker still reads our DEF.
     pub no_reference_route: bool,
+    /// `OpenROAD` routes on the guides of our `route.global` (`read_guides` of the file of
+    /// `io.write_guides`) instead of its own `global_route`.
+    pub our_guides: bool,
     pub out: Option<PathBuf>,
 }
 
@@ -54,6 +61,7 @@ fn flow(
     def: &Path,
     g: &crate::place_eval::RouteGrid,
     routed: &str,
+    guides: &str,
 ) -> Result<String> {
     let mut t = step_text(
         "load",
@@ -70,6 +78,7 @@ fn flow(
         "route.global",
         &json!({"tile_um": g.tile_um, "min_layer": g.min_layer, "max_layer": g.max_layer}),
     )?;
+    t += &step_text("write_guides", "io.write_guides", &json!({"out": guides}))?;
     t += &step_text(
         "detailed",
         "route.detailed",
@@ -96,6 +105,7 @@ fn route_tcl(
     out: &Path,
     adjustment: f64,
     full: bool,
+    guides: Option<&Path>,
 ) -> String {
     let mut t = String::new();
     for l in lefs {
@@ -112,7 +122,7 @@ fn route_tcl(
          set ::env(MAX_ROUTING_LAYER) {max}\n\
          set ::env(ROUTING_LAYER_ADJUSTMENT) {adjustment}\n\
          source {{{p}/fastroute.tcl}}\n\
-         global_route -allow_congestion\n\
+         {route}\n\
          set t0 [clock milliseconds]\n\
          detailed_route {end}-verbose 1\n\
          puts \"sc-bench detailed_route_ms [expr {{[clock milliseconds] - $t0}}]\"\n\
@@ -123,6 +133,10 @@ fn route_tcl(
         max = g.max_layer,
         out = out.display(),
         end = if full { "" } else { "-droute_end_iter 0 " },
+        route = guides.map_or_else(
+            || "global_route -allow_congestion".to_owned(),
+            |g| format!("read_guides {{{}}}", g.display()),
+        ),
     );
     t
 }
@@ -314,7 +328,10 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<()> {
         for &t in &counts_at {
             let routed = format!("sc-{t}.def");
             let file = work.join(format!("sc-{t}.toml"));
-            std::fs::write(&file, flow(&kit.sclibs, &def, &grid, &routed)?)?;
+            std::fs::write(
+                &file,
+                flow(&kit.sclibs, &def, &grid, &routed, &format!("sc-{t}.guide"))?,
+            )?;
             let mut argv = vec![
                 sc.display().to_string(),
                 "run".to_owned(),
@@ -417,6 +434,9 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<()> {
                 &or_def,
                 adjustment,
                 o.reference_full,
+                o.our_guides
+                    .then(|| work.join(format!("sc-{}.guide", o.threads)))
+                    .as_deref(),
             ),
         )?;
         let mut its = std::fs::read_to_string(work.join("iterations.tsv")).unwrap_or_default();

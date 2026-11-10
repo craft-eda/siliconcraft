@@ -317,6 +317,10 @@ pub enum Suite {
         /// Skip the reference's routing; its checker still reads our DEF.
         #[arg(long)]
         no_reference_route: bool,
+        /// The reference routes on the guides of our `route.global` (`read_guides`) instead of
+        /// its own `global_route`, so both detailed routers see the same guides.
+        #[arg(long)]
+        our_guides: bool,
         /// The folder of the files. Default: `out/route-detailed/<UTC time>`.
         #[arg(long, value_name = "DIR")]
         out: Option<PathBuf>,
@@ -1209,6 +1213,7 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
             ours_only,
             reference_full,
             no_reference_route,
+            our_guides,
             out,
         } => {
             return crate::route_detailed::run(
@@ -1222,6 +1227,7 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
                     ours_only: *ours_only,
                     reference_full: *reference_full,
                     no_reference_route: *no_reference_route,
+                    our_guides: *our_guides,
                     out: out.clone(),
                 },
             );
