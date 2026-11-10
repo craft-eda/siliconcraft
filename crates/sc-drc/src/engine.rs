@@ -19,6 +19,7 @@
 //! design.
 
 use std::collections::BTreeSet;
+use std::ops::ControlFlow;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -611,14 +612,15 @@ impl Engine {
         }
         let mut new_ids = Vec::with_capacity(add.len());
         for sh in add {
-            for it in self.index.query(sh.layer, sh.rect) {
+            self.index.visit(sh.layer, sh.rect, |it| {
                 if let ItemKind::MaxRect(p, _) = it.kind {
                     let q = &self.polys[p as usize];
                     if q.alive && q.owner == sh.owner {
                         touched.insert(p);
                     }
                 }
-            }
+                ControlFlow::Continue(())
+            });
             let id = self.shapes.len() as u32;
             self.shapes.push(*sh);
             self.shape_alive.push(true);
@@ -728,8 +730,8 @@ impl Engine {
         v
     }
 
-    /// The items on `layer` that meet `q`, noting a query beyond the cover.
-    fn read(&self, layer: u16, q: Rect) -> Vec<Item> {
+    /// Visits the items on `layer` that meet `q`, noting a query beyond the cover.
+    fn visit(&self, layer: u16, q: Rect, f: impl FnMut(&Item) -> ControlFlow<()>) {
         if let Some(c) = &self.cover
             && !c.rects.iter().any(|r| {
                 r.lo.x <= q.lo.x && r.lo.y <= q.lo.y && q.hi.x <= r.hi.x && q.hi.y <= r.hi.y
@@ -737,44 +739,68 @@ impl Engine {
         {
             lock(&c.escaped).push(q);
         }
-        self.index.query(layer, q)
+        self.index.visit(layer, q, f);
+    }
+
+    /// Calls `f` with every live maximal rectangle on `layer` that meets `q`: (polygon, index,
+    /// piece), in the order of [`Engine::maxrects`].
+    pub fn for_maxrects(&self, layer: u16, q: Rect, mut f: impl FnMut(u32, u32, Piece)) {
+        self.visit(layer, q, |it| {
+            if let ItemKind::MaxRect(p, k) = it.kind
+                && self.polys[p as usize].alive
+            {
+                f(p, k, self.polys[p as usize].geom.maxrects[k as usize]);
+            }
+            ControlFlow::Continue(())
+        });
+    }
+
+    /// Calls `f` with every live shape on `layer` that meets `q`, by index; `f` stops the walk
+    /// by returning `Break`.
+    pub fn for_shapes(&self, layer: u16, q: Rect, mut f: impl FnMut(u32) -> ControlFlow<()>) {
+        self.visit(layer, q, |it| match it.kind {
+            ItemKind::Shape(s) if self.shape_alive[s as usize] => f(s),
+            _ => ControlFlow::Continue(()),
+        });
+    }
+
+    /// Calls `f` with every live boundary edge on `layer` that meets `q`: (polygon, loop,
+    /// index).
+    pub fn for_edges(&self, layer: u16, q: Rect, mut f: impl FnMut(u32, u32, u32)) {
+        self.visit(layer, q, |it| {
+            if let ItemKind::Edge(p, l, k) = it.kind
+                && self.polys[p as usize].alive
+            {
+                f(p, l, k);
+            }
+            ControlFlow::Continue(())
+        });
     }
 
     /// The live maximal rectangles on `layer` that meet `q`: (polygon, index, piece).
     #[must_use]
     pub fn maxrects(&self, layer: u16, q: Rect) -> Vec<(u32, u32, Piece)> {
-        self.read(layer, q)
-            .into_iter()
-            .filter_map(|it| match it.kind {
-                ItemKind::MaxRect(p, k) if self.polys[p as usize].alive => {
-                    Some((p, k, self.polys[p as usize].geom.maxrects[k as usize]))
-                }
-                _ => None,
-            })
-            .collect()
+        let mut out = Vec::new();
+        self.for_maxrects(layer, q, |p, k, m| out.push((p, k, m)));
+        out
     }
 
     /// The live shapes on `layer` that meet `q`, by index.
     #[must_use]
     pub fn shapes_in(&self, layer: u16, q: Rect) -> Vec<u32> {
-        self.read(layer, q)
-            .into_iter()
-            .filter_map(|it| match it.kind {
-                ItemKind::Shape(s) if self.shape_alive[s as usize] => Some(s),
-                _ => None,
-            })
-            .collect()
+        let mut out = Vec::new();
+        self.for_shapes(layer, q, |s| {
+            out.push(s);
+            ControlFlow::Continue(())
+        });
+        out
     }
 
     /// The live boundary edges on `layer` that meet `q`: (polygon, loop, index).
     #[must_use]
     pub fn edges_in(&self, layer: u16, q: Rect) -> Vec<(u32, u32, u32)> {
-        self.read(layer, q)
-            .into_iter()
-            .filter_map(|it| match it.kind {
-                ItemKind::Edge(p, l, k) if self.polys[p as usize].alive => Some((p, l, k)),
-                _ => None,
-            })
-            .collect()
+        let mut out = Vec::new();
+        self.for_edges(layer, q, |p, l, k| out.push((p, l, k)));
+        out
     }
 }

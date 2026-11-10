@@ -10,7 +10,12 @@
 //! decrements) and sorts each bin, in parallel tasks over items and over bins; the layout is the
 //! same at any thread count. Items added after the build (edits) are kept in an ordered map from
 //! (layer, bin row, bin column, item) keys, so a query reads the added items of its bins only and
-//! an edit costs its own items, never the design; [`crate::Engine::compact`] folds them in.
+//! an edit costs its own items, never the design; [`crate::Engine::compact`] folds them in. The
+//! added items sit in one flat list of links, with the head of the list of every bin (one `u32`
+//! per bin, made on the first added item). A query collects the numbers of the items that meet
+//! it into a scratch buffer, once each by a generation stamp, sorts that short list and visits
+//! the items: no allocation per query. The scratch is owned by the caller
+//! ([`Scratch`], [`Index::visit_with`]) or by the thread ([`Index::visit`]).
 //!
 //! The bin side of a layer is a speed choice with no effect on a result: about eight items of
 //! the layer per bin, and at least the rule distance of the layer. A common side would put the
@@ -22,7 +27,8 @@
     reason = "bin numbers are clamped to the grid and below 2^40; entry and item counts are below 2^32"
 )]
 
-use std::collections::BTreeSet;
+use std::cell::RefCell;
+use std::ops::ControlFlow;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use sc_api::diag::Diagnostic;
@@ -83,10 +89,60 @@ pub struct Index {
     bins: Bins,
     items: Vec<Item>,
     extra: Vec<Item>,
-    /// The added items by key: (key, index into `extra`).
-    extra_keys: BTreeSet<(u64, u32)>,
+    /// The first link of the added items of every bin (`NONE` for none); empty until the
+    /// first added item.
+    extra_head: Vec<u32>,
+    /// The added items of a bin as a list: (index into `extra`, next link).
+    extra_links: Vec<(u32, u32)>,
     /// Added items on a layer without a grid.
     extra_loose: Vec<u32>,
+}
+
+const NONE: u32 = u32::MAX;
+
+/// The buffers of a query: the stamp of every item seen (built items, then added ones) with the
+/// generation of the current query, and the numbers of the items that meet it.
+#[derive(Debug, Default)]
+pub struct Scratch {
+    stamp: Vec<u32>,
+    generation: u32,
+    ids: Vec<u32>,
+}
+
+impl Scratch {
+    /// A new scratch; it grows to the largest index it serves.
+    #[must_use]
+    pub fn new() -> Scratch {
+        Scratch::default()
+    }
+
+    /// Starts a query over `n` item numbers.
+    fn begin(&mut self, n: usize) {
+        if self.stamp.len() < n {
+            self.stamp.resize(n, 0);
+        }
+        if self.generation == u32::MAX {
+            self.stamp.iter_mut().for_each(|x| *x = 0);
+            self.generation = 0;
+        }
+        self.generation += 1;
+        self.ids.clear();
+    }
+
+    /// True the first time `id` is seen in this query.
+    fn first(&mut self, id: u32) -> bool {
+        let s = &mut self.stamp[id as usize];
+        if *s == self.generation {
+            false
+        } else {
+            *s = self.generation;
+            true
+        }
+    }
+}
+
+thread_local! {
+    static SCRATCH: RefCell<Scratch> = RefCell::new(Scratch::new());
 }
 
 /// True when `a` and `b` meet (closed intervals).
@@ -278,12 +334,10 @@ impl Bins {
         Some((cx(r.lo.x), cx(r.hi.x), cy(r.lo.y), cy(r.hi.y)))
     }
 
-    /// The entries of the bins `q` touches on `layer`, ascending and without repeats: every
-    /// entry that meets `q` and some that do not.
-    #[must_use]
+    /// Calls `f` with every run of entries of the bins `q` touches on `layer`: one run per bin
+    /// row, ascending within a bin, an entry repeated where it touches several bins.
     #[allow(clippy::cast_sign_loss, reason = "clamped to the grid")]
-    pub fn candidates(&self, layer: u16, q: Rect) -> Vec<u32> {
-        let mut ids: Vec<u32> = Vec::new();
+    fn for_runs(&self, layer: u16, q: Rect, mut f: impl FnMut(&[u32])) {
         if let Some((c0, c1, r0, r1)) = self.span(layer, q)
             && let Some(g) = self.grids.get(usize::from(layer))
         {
@@ -293,9 +347,18 @@ impl Bins {
                     self.offsets[row + c0 as usize] as usize,
                     self.offsets[row + c1 as usize + 1] as usize,
                 );
-                ids.extend_from_slice(&self.keys[s..e]);
+                f(&self.keys[s..e]);
             }
         }
+    }
+
+    /// The entries of the bins `q` touches on `layer`, ascending and without repeats: every
+    /// entry that meets `q` and some that do not.
+    #[must_use]
+    #[allow(clippy::cast_sign_loss, reason = "clamped to the grid")]
+    pub fn candidates(&self, layer: u16, q: Rect) -> Vec<u32> {
+        let mut ids: Vec<u32> = Vec::new();
+        self.for_runs(layer, q, |run| ids.extend_from_slice(run));
         ids.sort_unstable();
         ids.dedup();
         ids
@@ -319,7 +382,8 @@ impl Index {
             bins,
             items,
             extra: Vec::new(),
-            extra_keys: BTreeSet::new(),
+            extra_head: Vec::new(),
+            extra_links: Vec::new(),
             extra_loose: Vec::new(),
         })
     }
@@ -336,11 +400,6 @@ impl Index {
         self.bins.entries() * std::mem::size_of::<u32>()
     }
 
-    #[allow(clippy::cast_sign_loss, reason = "clamped to the grid")]
-    fn key(layer: u16, r: i64, c: i64) -> u64 {
-        (u64::from(layer) << 40) | ((r as u64) << 20) | c as u64
-    }
-
     /// Adds an item after the build.
     #[allow(clippy::cast_possible_truncation, reason = "item counts below 2^32")]
     pub fn add(&mut self, it: Item) {
@@ -348,9 +407,16 @@ impl Index {
         self.extra.push(it);
         match self.bins.span(it.layer, it.rect) {
             Some((c0, c1, r0, r1)) => {
+                if self.extra_head.is_empty() {
+                    self.extra_head = vec![NONE; self.bins.bins()];
+                }
+                let g = self.bins.grids[usize::from(it.layer)];
                 for r in r0..=r1 {
                     for c in c0..=c1 {
-                        self.extra_keys.insert((Self::key(it.layer, r, c), id));
+                        let b = g.base + (r * g.cols + c) as usize;
+                        let link = self.extra_links.len() as u32;
+                        self.extra_links.push((id, self.extra_head[b]));
+                        self.extra_head[b] = link;
                     }
                 }
             }
@@ -358,34 +424,105 @@ impl Index {
         }
     }
 
+    /// Visits the items on `layer` that meet `q` (closed), in a fixed order (built items by
+    /// item, then added items by item), with the scratch of the thread. A visitor that breaks
+    /// stops the query. The visitor must not query the same thread's scratch re-entrantly
+    /// through a shared borrow; a nested query takes a fresh one.
+    pub fn visit(&self, layer: u16, q: Rect, f: impl FnMut(&Item) -> ControlFlow<()>) {
+        let mut scratch = SCRATCH.with(RefCell::take);
+        self.visit_with(&mut scratch, layer, q, f);
+        SCRATCH.with(|s| {
+            let mut s = s.borrow_mut();
+            if s.stamp.len() < scratch.stamp.len() {
+                *s = scratch;
+            }
+        });
+    }
+
+    /// [`Index::visit`] with the scratch of the caller.
+    #[allow(clippy::cast_possible_truncation, reason = "item counts below 2^32")]
+    pub fn visit_with(
+        &self,
+        scratch: &mut Scratch,
+        layer: u16,
+        q: Rect,
+        mut f: impl FnMut(&Item) -> ControlFlow<()>,
+    ) {
+        let n = self.items.len();
+        scratch.begin(n + self.extra.len());
+        {
+            let Scratch {
+                stamp,
+                generation,
+                ids,
+            } = &mut *scratch;
+            let mut take = |id: u32, it: &Item| {
+                let s = &mut stamp[id as usize];
+                if *s != *generation {
+                    *s = *generation;
+                    if meets(it.rect, q) {
+                        ids.push(id);
+                    }
+                }
+            };
+            self.bins.for_runs(layer, q, |run| {
+                for &i in run {
+                    take(i, &self.items[i as usize]);
+                }
+            });
+            // Built items first, in item order; added items follow in theirs.
+            ids.sort_unstable();
+        }
+        let built = scratch.ids.len();
+        for k in 0..built {
+            if f(&self.items[scratch.ids[k] as usize]).is_break() {
+                return;
+            }
+        }
+        if self.extra.is_empty() {
+            return;
+        }
+        scratch.ids.clear();
+        if !self.extra_head.is_empty()
+            && let Some((c0, c1, r0, r1)) = self.bins.span(layer, q)
+        {
+            let g = self.bins.grids[usize::from(layer)];
+            for r in r0..=r1 {
+                for c in c0..=c1 {
+                    let mut link = self.extra_head[g.base + (r * g.cols + c) as usize];
+                    while link != NONE {
+                        let (id, next) = self.extra_links[link as usize];
+                        let it = &self.extra[id as usize];
+                        if scratch.first(n as u32 + id) && meets(it.rect, q) {
+                            scratch.ids.push(id);
+                        }
+                        link = next;
+                    }
+                }
+            }
+        }
+        for &id in &self.extra_loose {
+            let it = &self.extra[id as usize];
+            if it.layer == layer && scratch.first(n as u32 + id) && meets(it.rect, q) {
+                scratch.ids.push(id);
+            }
+        }
+        scratch.ids.sort_unstable();
+        for k in 0..scratch.ids.len() {
+            if f(&self.extra[scratch.ids[k] as usize]).is_break() {
+                return;
+            }
+        }
+    }
+
     /// The items on `layer` that meet `q` (closed), in a fixed order (by item).
     #[must_use]
     pub fn query(&self, layer: u16, q: Rect) -> Vec<Item> {
-        let mut added: Vec<u32> = Vec::new();
-        if !self.extra_keys.is_empty()
-            && let Some((c0, c1, r0, r1)) = self.bins.span(layer, q)
-        {
-            for r in r0..=r1 {
-                let (a, b) = (Self::key(layer, r, c0), Self::key(layer, r, c1));
-                added.extend(self.extra_keys.range((a, 0)..=(b, u32::MAX)).map(|k| k.1));
-            }
-        }
-        added.extend(self.extra_loose.iter().copied());
-        added.sort_unstable();
-        added.dedup();
-        let mut out: Vec<Item> = self
-            .bins
-            .candidates(layer, q)
-            .into_iter()
-            .map(|i| self.items[i as usize])
-            .filter(|it| meets(it.rect, q))
-            .collect();
-        out.extend(
-            added
-                .into_iter()
-                .map(|i| self.extra[i as usize])
-                .filter(|it| it.layer == layer && meets(it.rect, q)),
-        );
+        let mut out = Vec::new();
+        self.visit(layer, q, |it| {
+            out.push(*it);
+            ControlFlow::Continue(())
+        });
         out
     }
 

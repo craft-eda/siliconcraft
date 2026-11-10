@@ -123,3 +123,78 @@ fn the_index_is_the_same_at_any_thread_count() {
     });
     assert!(got.0 > 20_000);
 }
+
+/// Built items, then added ones (one on a layer without a grid), in a fixed order.
+fn grown_index(n: u32) -> (Index, Vec<Item>) {
+    let all = items(n);
+    let mut ix = Index::build(all.clone(), area(), &[1, 1, 1, 1]).unwrap();
+    let mut added = Vec::new();
+    for (i, it) in items(300).into_iter().enumerate() {
+        let layer = if i % 50 == 0 { 9 } else { it.layer };
+        let it = Item {
+            layer,
+            kind: ItemKind::Shape(100_000 + i as u32),
+            ..it
+        };
+        ix.add(it);
+        added.push(it);
+    }
+    (ix, added)
+}
+
+#[test]
+fn a_visit_with_a_reused_scratch_equals_the_brute_scan_across_indexes() {
+    use std::ops::ControlFlow;
+    let mut scratch = sc_drc::index::Scratch::new();
+    // Large, small, large again: stale stamps of another index never count as seen.
+    for n in [6000, 700, 9000] {
+        let (ix, added) = grown_index(n);
+        let all = items(n);
+        for (l, q) in queries().into_iter().chain([(9, area())]) {
+            let mut want = brute(&all, l, q);
+            want.extend(brute(&added, l, q));
+            let mut got = Vec::new();
+            ix.visit_with(&mut scratch, l, q, |it| {
+                got.push(*it);
+                ControlFlow::Continue(())
+            });
+            assert_eq!(got, want, "n {n} layer {l} {q:?}");
+            assert_eq!(ix.query(l, q), want, "n {n} layer {l} {q:?}");
+        }
+    }
+}
+
+#[test]
+fn a_visitor_that_breaks_stops_the_query_and_a_nested_query_is_exact() {
+    use std::ops::ControlFlow;
+    let (ix, added) = grown_index(4000);
+    let all = items(4000);
+    let q = rect(0, 0, 5000, 5000);
+    let want: Vec<Item> = brute(&all, 1, q)
+        .into_iter()
+        .chain(brute(&added, 1, q))
+        .collect();
+    let mut seen = 0;
+    ix.visit(1, q, |_| {
+        seen += 1;
+        if seen == 3 {
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
+        }
+    });
+    assert_eq!(seen, 3);
+    let mut first = Vec::new();
+    ix.visit(1, q, |it| {
+        if first.is_empty() {
+            assert_eq!(ix.query(2, rect(0, 0, 900, 900)), {
+                let mut w = brute(&all, 2, rect(0, 0, 900, 900));
+                w.extend(brute(&added, 2, rect(0, 0, 900, 900)));
+                w
+            });
+        }
+        first.push(*it);
+        ControlFlow::Continue(())
+    });
+    assert_eq!(first, want);
+}

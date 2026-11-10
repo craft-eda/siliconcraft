@@ -12,6 +12,8 @@
 //! the corner distance, the rectangle between the two shapes, the true-edge and the fixed-part
 //! conditions) follows the reference checker (`TritonRoute`) so that the two can be compared.
 
+use std::ops::ControlFlow;
+
 use sc_core::geom::{Point, Rect};
 
 use crate::engine::{Engine, Poly};
@@ -139,15 +141,16 @@ impl Engine {
     }
 
     fn mrs(&self, layer: u16, q: Rect) -> Vec<Mr> {
-        self.maxrects(layer, q)
-            .into_iter()
-            .map(|(p, k, piece)| Mr {
+        let mut out = Vec::new();
+        self.for_maxrects(layer, q, |p, k, piece| {
+            out.push(Mr {
                 poly: p,
                 k,
                 owner: self.polys[p as usize].owner,
                 piece,
-            })
-            .collect()
+            });
+        });
+        out
     }
 
     /// The pairs of `mrs` closer than `halo` in both directions, each once.
@@ -207,12 +210,12 @@ impl Engine {
             || !t.eol_keepout.is_empty()
             || !t.corner_spacing.is_empty()
         {
-            for (p, li, k) in self.edges_in(layer, region) {
+            self.for_edges(layer, region, |p, li, k| {
                 let e = self.polys[p as usize].geom.loops[li as usize][k as usize];
                 if owns(region, e.ends().0) {
                     self.edge_rules(layer, (p, li, k), out);
                 }
-            }
+            });
         }
         self.minimum_cut(layer, region, out);
     }
@@ -220,25 +223,38 @@ impl Engine {
     /// The fixed area of `owner` on `layer` inside `r`: the union of its shapes outside the
     /// scope, clipped to `r`.
     fn fixed_area(&self, layer: u16, owner: Owner, r: Rect) -> i64 {
-        let rects: Vec<(Rect, bool)> = self
-            .shapes_in(layer, r)
-            .into_iter()
-            .map(|s| self.shapes[s as usize])
-            .filter(|s| s.owner == owner && !self.scope.active(s.class))
-            .filter_map(|s| clip(s.rect, r).map(|c| (c, false)))
-            .collect();
-        if rects.is_empty() {
-            return 0;
+        let mut rects: Vec<(Rect, bool)> = Vec::new();
+        self.for_shapes(layer, r, |s| {
+            let s = self.shapes[s as usize];
+            if s.owner == owner
+                && !self.scope.active(s.class)
+                && let Some(c) = clip(s.rect, r)
+            {
+                rects.push((c, false));
+            }
+            ControlFlow::Continue(())
+        });
+        match rects.as_slice() {
+            [] => 0,
+            // One rectangle is its own union.
+            [(c, _)] if c.lo.x < c.hi.x && c.lo.y < c.hi.y => c.area(),
+            _ => poly::build(&rects).map_or(r.area(), |g| g.area),
         }
-        poly::build(&rects).map_or(r.area(), |g| g.area)
     }
 
     /// True when a shape of `owner` in the scope shares area with `r`.
     fn has_active(&self, layer: u16, owner: Owner, r: Rect) -> bool {
-        self.shapes_in(layer, r).into_iter().any(|s| {
+        let mut found = false;
+        self.for_shapes(layer, r, |s| {
             let s = self.shapes[s as usize];
-            s.owner == owner && self.scope.active(s.class) && overlaps(s.rect, r)
-        })
+            if s.owner == owner && self.scope.active(s.class) && overlaps(s.rect, r) {
+                found = true;
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        });
+        found
     }
 
     /// The reference checker's "has route": the part of `m` within its width of `marker` is
@@ -254,10 +270,10 @@ impl Engine {
     /// shapes are edges of their polygons.
     fn has_poly_edge(&self, layer: u16, a: &Mr, b: &Mr, marker: Rect, kind: u8, prl: i64) -> bool {
         let (mut fb, mut ft, mut fl, mut fr) = (false, false, false, false);
-        for (p, li, k) in self.edges_in(layer, marker) {
+        self.for_edges(layer, marker, |p, li, k| {
             let o = self.polys[p as usize].owner;
             if o != a.owner && o != b.owner {
-                continue;
+                return;
             }
             let e = self.polys[p as usize].geom.loops[li as usize][k as usize];
             // The reference checker reads an edge by its start and end, not by its lower and upper
@@ -289,7 +305,7 @@ impl Engine {
                     _ => {}
                 }
             }
-        }
+        });
         ((kind == 0 || kind == 2) && fb && ft) || ((kind == 1 || kind == 2) && fl && fr)
     }
 
