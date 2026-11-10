@@ -312,6 +312,9 @@ fn the_index_is_built_once_and_shared_by_concurrent_first_users() {
     assert_eq!(index.pins_of(1), &[2]);
     assert!(index.ports_of(0).is_empty() && index.segs_of(0).is_empty());
     assert!(index.vias_of(1).is_empty() && index.pins_of(99).is_empty());
-    // Four tables of 3 offsets, and 3 pin entries: 4 bytes each.
-    assert_eq!(index.bytes(), 4 * (4 * 3 + 3));
+    // Four tables with one offset per net plus one, one table with one offset per port plus one
+    // (the I/O pins of each port), and 3 pin entries: 4 bytes each.
+    let (nets, ports) = (d.nets.len() as usize, d.ports.len() as usize);
+    assert_eq!(index.bytes(), 4 * (4 * (nets + 1) + (ports + 1) + 3));
+    assert_eq!((nets, ports), (2, 0));
 }
