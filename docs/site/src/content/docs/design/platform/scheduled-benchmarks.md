@@ -5,7 +5,7 @@ description: The PULP corpus benchmark on a Compute Engine spot VM, with results
 
 ## Decision
 
-Every night, when an input of the PULP corpus benchmark changed on `main`, the sweeps `sc-elaborate` and `sc-synth-sky130` run on a Compute Engine spot VM and record their result files. A pull request adds the files and merges when `ci` passes. A night without a change creates no VM and no pull request.
+The workflow `bench-nightly` is started by hand (`workflow_dispatch` with the inputs `force`, `provisioning` and `attempt`). When an input of the PULP corpus benchmark changed on `main`, the sweeps `sc-elaborate` and `sc-synth-sky130` run on a Compute Engine spot VM and record their result files. A pull request adds the files and merges when `ci` passes. A start with no changed input creates no VM and no pull request.
 
 The VM is a just-in-time (JIT) self-hosted GitHub runner. It registers for one job and then shuts down, so GitHub shows the logs and a lost VM shows as a failed job. Three commands do one job each, and no command wraps the work of another:
 
@@ -19,7 +19,7 @@ The VM is a just-in-time (JIT) self-hosted GitHub runner. It registers for one j
 
 ```mermaid
 flowchart TD
-  cron["Schedule, 02:47 UTC"] --> stale["plan on the host: bench corpus stale"]
+  cron["Manual start (workflow_dispatch)"] --> stale["plan on the host: bench corpus stale"]
   stale -->|"nothing stale"| green["Green, no VM"]
   stale -->|"stale targets"| jit["JIT runner config, label gce-spot-RUNID"]
   jit --> create["cloud vm create"]
@@ -52,7 +52,7 @@ The host job asks GitHub for an OIDC token. Workload Identity Federation (WIF) e
 
 ### Retry ladder
 
-`bench` has no result when the VM was lost. The `cleanup` job deletes the VM, finds the cause (`stockout` when the create call found no capacity, `preempted` when `cloud vm preempted` names the instance, else `other`) and calls `bot retry`:
+`bench` has no result when the VM was lost or the run failed. The `cleanup` job deletes the VM, finds the cause (`stockout` when the create call found no capacity, `preempted` when `cloud vm preempted` names the instance, else `other`) and calls `bot retry`:
 
 | Attempt | Provisioning |
 | --- | --- |
@@ -60,6 +60,8 @@ The host job asks GitHub for an OIDC token. Workload Identity Federation (WIF) e
 | 2 | spot |
 | 3 | standard |
 | after 3 | one issue labelled `C-bench-nightly`, or a comment on the open one |
+
+The ladder applies to the causes `preempted` and `stockout`. The cause `other` (anything that is not a preemption or a stockout) is not retried: the run stays red and `bot retry` starts nothing.
 
 `bot wait-runner` waits up to 20 minutes for the runner to register, so a VM that never registers fails the plan job instead of leaving `bench` queued. All VMs, spot or standard, are deleted on termination and stop after 4 hours.
 
@@ -98,7 +100,7 @@ A stockout shows on the finished insert operation, not on the call. `create` the
 
 - A paid GitHub plan with native auto-merge: the `bench-merge` workflow goes away.
 - A run longer than a spot VM usually survives: the first attempts use standard provisioning, or the sweep is split by target.
-- Equivalence becoming part of the nightly: the sweeps get `--equiv` and the tracking-only rule goes.
+- Equivalence becoming part of the scheduled sweeps: the sweeps get `--equiv` and the tracking-only rule goes.
 - A sweep that needs more than one VM at a time: the single read-write cache disk becomes one disk per VM.
 
 ## Extension points
