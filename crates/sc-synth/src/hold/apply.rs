@@ -1,0 +1,277 @@
+//! The proof and the rewrite of the hold constants, and their self-check (#305).
+//!
+//! [`run_proof`] takes the claims R and the port hypotheses H of the rounds across modules, proves them with [`Prover`], replaces every proven register
+//! output by its constant (`BitIr::replace_uses_many`), then runs the constant propagation across
+//! the modules ([`propagate_port_constants_in`], with the modules that got constants as the ones
+//! whose gates with a constant fanin are folded) and checks it with `Propagated::verify_premises`,
+//! `Propagated::reference` and `check_propagation`: the folding is never trusted. The registers
+//! and the cones they kept alive are left for `RemoveUnread`.
+//!
+//! [`HoldRefinement`] is the self-check of the pass. It proves the final set again on the input
+//! with the same budget per query (no new search), builds the result again as the input with the
+//! proven registers substituted followed by the propagation, and requires it to equal the
+//! result of the pass row for row (paired by node ID: the node IDs of the two sides are the
+//! same, because both are derived from the input by the same deterministic steps).
+
+use std::collections::BTreeSet;
+use std::sync::{Arc, Mutex};
+
+use sc_api::diag::Diagnostic;
+use sc_bit::{BModuleId, BitIr, Lit, NodeId};
+use sc_check::CheckOpts;
+use sc_kernel::Env;
+
+use super::HoldConstants;
+use super::facts::HoldInputs;
+use super::prove::{Dropped, Hyp, ProofSet, Prover};
+use super::rounds::{Options as RoundOptions, rounds};
+use crate::codes::{SYN0901, SYN0912, SYN0914};
+use crate::runner::{Mismatch, Refinement};
+use crate::specialise::{Propagated, check_propagation, propagate_port_constants_in};
+use crate::sweep::BitSubject;
+
+/// The final proven set of the last run, shared between the pass and its refinement.
+#[derive(Clone, Debug, Default)]
+pub struct HoldRecord(Arc<Mutex<Option<ProofSet>>>);
+
+impl HoldRecord {
+    pub(super) fn set(&self, s: Option<ProofSet>) {
+        if let Ok(mut g) = self.0.lock() {
+            *g = s;
+        }
+    }
+
+    fn get(&self) -> Option<ProofSet> {
+        self.0.lock().ok().and_then(|g| g.clone())
+    }
+}
+
+/// Replaces the registers of `claims` by their constants in `ir` and propagates the constants
+/// across the modules. Returns the Bit IR after the substitution alone (the reference of the
+/// propagation) and the propagation.
+///
+/// # Errors
+/// The errors of `BitIr::replace_uses_many`.
+pub fn substitute(
+    ir: &mut BitIr,
+    claims: &[(BModuleId, NodeId, bool)],
+    tops: &[BModuleId],
+    kept: &[BModuleId],
+) -> Result<(BitIr, Propagated), Diagnostic> {
+    let pairs: Vec<(Lit, Lit)> = claims
+        .iter()
+        .map(|&(_, n, v)| (Lit::new(n, false), if v { Lit::TRUE } else { Lit::FALSE }))
+        .collect();
+    if !pairs.is_empty() {
+        ir.replace_uses_many(&pairs)?;
+    }
+    let before = ir.clone();
+    let modules: Vec<BModuleId> = claims
+        .iter()
+        .map(|c| c.0)
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let tied = propagate_port_constants_in(ir, tops, kept, &modules)?;
+    Ok((before, tied))
+}
+
+/// Proves the claims and rewrites `subject`. The serial parts are the merge of the verdicts per
+/// round (see [`Prover`]) and the propagation (a worklist over replaced nodes, edit-sized).
+pub(super) fn run_proof(
+    h: &mut HoldConstants,
+    subject: &mut BitSubject,
+    env: &mut Env,
+    opts: &CheckOpts,
+) -> Result<(), Diagnostic> {
+    h.record.set(None);
+    // R and H of the rounds across modules, with the test hooks added.
+    let claims: Vec<(BModuleId, NodeId, bool)> = h
+        .claims
+        .iter()
+        .filter_map(|c| c.module.map(|m| (m, &c.claims)))
+        .flat_map(|(m, cs)| cs.iter().map(move |&(n, v)| (m, n, v)))
+        .chain(h.extra_claims.iter().copied())
+        .collect();
+    let hyps: Vec<Hyp> = h
+        .hyps
+        .iter()
+        .map(|p| Hyp {
+            module: p.module,
+            output: p.output,
+            index: p.pin as usize,
+            value: p.value,
+        })
+        .chain(h.extra_hyps.iter().copied())
+        .collect();
+    let start = ProofSet::new(&claims, &hyps);
+    if start.is_empty() {
+        return Ok(());
+    }
+    let (tops, kept) = (subject.tops.clone(), subject.kept.clone());
+    let proof = {
+        let prover = Prover::new(&subject.ir, &h.inputs, (&tops, &kept), opts);
+        let mut regs: BTreeSet<(BModuleId, NodeId)> = BTreeSet::new();
+        let mut ports: BTreeSet<(BModuleId, bool, u32)> = BTreeSet::new();
+        let (extra_c, extra_h) = (&h.extra_claims, &h.extra_hyps);
+        let ir = &subject.ir;
+        let (limit, measure) = (h.round_limit, false);
+        // The rounds across modules again with every dropped item unknown (a register held at
+        // `x`, a port bit delivered as `x`), so a claim or hypothesis that rested on a dropped
+        // one is no longer found. It replaces the tainted-module rule: no refutation can rest
+        // on a dropped item.
+        let mut rerun = |set: &ProofSet, dropped: &[Dropped]| -> Result<ProofSet, Diagnostic> {
+            for d in dropped {
+                match *d {
+                    Dropped::Claim(m, n) => {
+                        regs.insert((m, n));
+                    }
+                    Dropped::Hyp(m, o, i) => {
+                        ports.insert((m, o, u32::try_from(i).unwrap_or(u32::MAX)));
+                    }
+                }
+            }
+            let (fr, fp): (Vec<_>, Vec<_>) = (
+                regs.iter().copied().collect(),
+                ports.iter().copied().collect(),
+            );
+            let done = rounds(
+                ir,
+                prover.facts(),
+                RoundOptions {
+                    limit,
+                    measure,
+                    forced_regs: &fr,
+                    forced_ports: &fp,
+                },
+            )?;
+            let mut cs: Vec<(BModuleId, NodeId, bool)> = done
+                .claims
+                .iter()
+                .filter_map(|c| c.module.map(|m| (m, &c.claims)))
+                .flat_map(|(m, cs)| cs.iter().map(move |&(n, v)| (m, n, v)))
+                .collect();
+            cs.extend(
+                extra_c
+                    .iter()
+                    .copied()
+                    .filter(|e| set.claims_of(e.0).binary_search(&(e.1, e.2)).is_ok()),
+            );
+            let mut hs: Vec<Hyp> = done
+                .hyps
+                .iter()
+                .map(|p| Hyp {
+                    module: p.module,
+                    output: p.output,
+                    index: p.pin as usize,
+                    value: p.value,
+                })
+                .collect();
+            hs.extend(
+                extra_h
+                    .iter()
+                    .copied()
+                    .filter(|e| set.hyps.binary_search(e).is_ok()),
+            );
+            Ok(ProofSet::new(&cs, &hs))
+        };
+        prover.prove(start, &env.job, &mut rerun)?
+    };
+    h.notes.extend(proof.notes);
+    h.proof_rounds = proof.rounds;
+    h.record.set(Some(proof.set.clone()));
+    let claims = proof.set.all_claims();
+    if claims.is_empty() {
+        return Ok(());
+    }
+    let (subst, tied) = substitute(&mut subject.ir, &claims, &tops, &kept)?;
+    tied.verify_premises(&subject.ir, &tops, &kept)?;
+    let reference = tied.reference(&subst)?;
+    if let Err(mut diags) = check_propagation(&reference, &subject.ir, &tied, opts, &env.job) {
+        let first = diags.remove(0);
+        for d in diags {
+            env.emit(d);
+        }
+        return Err(first);
+    }
+    let ir = &subject.ir;
+    for m in ir.modules() {
+        let bits = claims.iter().filter(|c| c.0 == m).count();
+        let gates = tied
+            .modules
+            .iter()
+            .find(|x| x.module == m)
+            .map_or(0, |x| x.gates);
+        if bits == 0 && gates == 0 {
+            continue;
+        }
+        let name = ir.module_name(m);
+        h.notes.push(
+            Diagnostic::new(
+                SYN0901,
+                format!(
+                    "module {name}: {bits} register bits replaced by their reset constant, {gates} gates folded"
+                ),
+            )
+            .with_payload(serde_json::json!({ "module": name, "registers": bits, "gates": gates })),
+        );
+    }
+    Ok(())
+}
+
+/// The self-check of [`HoldConstants`]; see the module documentation.
+#[derive(Debug, Clone)]
+pub struct HoldRefinement {
+    pub(super) record: HoldRecord,
+    pub(super) inputs: HoldInputs,
+    pub(super) opts: CheckOpts,
+}
+
+impl Refinement<BitSubject> for HoldRefinement {
+    fn check(
+        &self,
+        before: &BitSubject,
+        after: &BitSubject,
+        env: &Env,
+        _patterns: u32,
+    ) -> Result<Vec<Mismatch>, Diagnostic> {
+        let fail = |what: String| Err(Diagnostic::new(SYN0914, what));
+        let Some(set) = self.record.get().filter(|s| !s.is_empty()) else {
+            return if before.ir.content_eq(&after.ir) {
+                Ok(Vec::new())
+            } else {
+                fail("the pass proved nothing and still changed the Bit IR".to_owned())
+            };
+        };
+        let (tops, kept) = (&before.tops, &before.kept);
+        let prover = Prover::new(&before.ir, &self.inputs, (tops, kept), &self.opts);
+        match prover.verify(&set, &env.job) {
+            Err(d) if *d.code() == SYN0912 => {
+                return fail(format!("the final set is not proved again: {}", d.message));
+            }
+            Err(d) => return Err(d),
+            Ok(Err(msg)) => return fail(format!("the final set is not proved again: {msg}")),
+            Ok(Ok(())) => {}
+        }
+        let claims = set.all_claims();
+        let mut expect = before.ir.clone();
+        if !claims.is_empty() {
+            let (subst, tied) = substitute(&mut expect, &claims, tops, kept)?;
+            tied.verify_premises(&expect, tops, kept)?;
+            let reference = tied.reference(&subst)?;
+            if let Err(diags) = check_propagation(&reference, &expect, &tied, &self.opts, &env.job)
+            {
+                return Err(diags.into_iter().next().unwrap_or_else(|| {
+                    Diagnostic::new(SYN0914, "the propagation check failed".to_owned())
+                }));
+            }
+        }
+        if !expect.content_eq(&after.ir) {
+            return fail(
+                "the result is not the input with the proven registers replaced by their constants followed by the constant propagation"
+                    .to_owned(),
+            );
+        }
+        Ok(Vec::new())
+    }
+}

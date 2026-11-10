@@ -262,6 +262,8 @@ pub const SYN0802: Code = Code::error("SYN0802");
 
 /// Registers that hold in some instances of a shared module and not in all.
 pub const SYN0902: Code = Code::note("SYN0902");
+/// Register bits replaced by their reset constant, and gates folded.
+pub const SYN0901: Code = Code::note("SYN0901");
 /// `equiv.resets` is empty.
 pub const SYN0903: Code = Code::note("SYN0903");
 /// Registers whose reset is not a listed reset port at its active level.
@@ -282,6 +284,12 @@ pub const SYN0910: Code = Code::note("SYN0910");
 pub const SYN0911: Code = Code::warning("SYN0911");
 /// The round bound of the fixpoint across modules was reached.
 pub const SYN0915: Code = Code::error("SYN0915");
+/// The prover refutes a claim or hypothesis of the pass.
+pub const SYN0912: Code = Code::error("SYN0912");
+/// Claims or hypotheses dropped as undecided within the SAT budget.
+pub const SYN0913: Code = Code::note("SYN0913");
+/// The result differs from the input with the proven claims substituted.
+pub const SYN0914: Code = Code::error("SYN0914");
 /// The `equiv.clock` port that the top does not have.
 pub const SYN0916: Code = Code::warning("SYN0916");
 
@@ -931,6 +939,11 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "Per module with several instances, the register bits that hold their reset value when the module is run on the pins of one instance, but not in the meet over all its instances. The fixpoint gives a shared module one value per input bit (no cloning), so these are not claimed. The message names the module and the count. Severity: note.",
     },
     CodeInfo {
+        code: SYN0901,
+        summary: "register bits replaced by their reset constant",
+        explanation: "Per module, the register bits that `synth.hold_constants` proved to hold their reset value and replaced by that constant, and the gates that the constant propagation then folded in the module. The message names the module and both counts. Severity: note.",
+    },
+    CodeInfo {
         code: SYN0903,
         summary: "`equiv.resets` is empty",
         explanation: "`synth.hold_constants` is on and `equiv.resets` lists no reset port. A register is claimed to hold its reset value only through a listed reset port at its active level, so nothing is claimed and the Bit IR is as it was. List the reset ports with their active levels in `equiv.resets`. Severity: note.",
@@ -979,6 +992,21 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN0915,
         summary: "the round bound of the fixpoint across modules was reached",
         explanation: "The rounds across modules (Jacobi, one run of each module whose ports changed) are bounded by 2 times the delivered port bits plus 1, because a port value goes down at most twice (unset, constant, x). Reaching the bound with port values still changing is a fault of the pass, not of the design. The pass fails and the Bit IR is as it was. The message names the bound and the port bits. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0912,
+        summary: "the prover refutes a claim or hypothesis of the hold constants",
+        explanation: "`synth.hold_constants` found a claim (a register that only holds its reset value) or a hypothesis (a constant port bit) that the prover refutes: the register fails the reset rules read again from the Bit IR (no reset, a reset that is not a listed port at its active level, a synchronous reset off the top clock or with an unsafe step-0 cone, or a different reset value), the exact next-state function of the register is not its reset value although every claim and hypothesis is assumed, an output bit is not the hypothesised constant, or an instance drives an input bit with something else. The ternary fixpoint is sound by construction, so this is a fault of the pass. The message names the module and the item. The Bit IR is unchanged. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0913,
+        summary: "claims or hypotheses dropped as undecided within the SAT budget",
+        explanation: "Per module, the claims and hypotheses whose proof the solver did not finish within `sat.inproc_conflicts` conflicts, and the claims that depended on them. They are dropped, the fixpoint runs again without them, and the rest is proved again; the registers stay as they are. The message names the module, the dropped items and the dependents. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN0914,
+        summary: "the hold constants differ from the input with the proven claims substituted",
+        explanation: "The self-check of `synth.hold_constants` proved the final claims again on the input with the same budget per query and rebuilt the result as the input with every proven register replaced by its constant followed by the checked constant propagation. A claim is not proved again, or the result is not the rebuilt Bit IR. The message names the module and the difference. The Bit IR is unchanged. Severity: error.",
     },
     CodeInfo {
         code: SYN0916,

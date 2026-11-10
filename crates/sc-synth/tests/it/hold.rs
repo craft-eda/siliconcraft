@@ -3,6 +3,8 @@
 #![allow(
     clippy::unwrap_used,
     clippy::many_single_char_names,
+    clippy::similar_names,
+    clippy::too_many_lines,
     reason = "tests; literals read best as a, b, m"
 )]
 
@@ -1099,4 +1101,623 @@ fn the_rounds_do_not_depend_on_the_threads() {
     );
     assert!(out.2.rounds >= 3);
     let _ = leaf;
+}
+
+// ---- J4: the prover, the rewrite and the refinement ----
+
+use sc_bit::{BitPortDir, NodeId};
+use sc_check::CheckOpts;
+use sc_sat::Budget;
+use sc_synth::codes::{SYN0122, SYN0912, SYN0914};
+use sc_synth::hold::{HoldRefinement, Hyp};
+use sc_synth::{Refinement, RemoveUnread};
+
+fn check_opts(conflicts: u64, local: bool) -> CheckOpts {
+    CheckOpts {
+        sim_words: 2,
+        budget: Budget::conflicts(conflicts),
+        escalation: 0,
+        members: 1,
+        local,
+        seed: 3,
+    }
+}
+
+fn subject(ir: BitIr) -> BitSubject {
+    BitSubject {
+        ir,
+        regions: DpRegionTable::default(),
+        libs: None,
+        tops: vec![],
+        kept: vec![],
+    }
+}
+
+type Hook<'a> = &'a dyn Fn(&mut HoldConstants);
+
+/// Runs the proving pass with its refinement on `ir`; the subject is restored on an error.
+fn prove_run(
+    ir: BitIr,
+    opts: CheckOpts,
+    hook: Hook<'_>,
+) -> (BitSubject, HoldConstants, Result<(), Diagnostic>) {
+    let mut s = subject(ir);
+    let (mut pass, refinement) = HoldConstants::proving(want(), opts);
+    hook(&mut pass);
+    let r = run_pass(&mut env(), &mut pass, &mut s, &refinement).map(|_| ());
+    (s, pass, r)
+}
+
+fn no_hook(_: &mut HoldConstants) {}
+
+fn out_driver(ir: &BitIr, m: BModuleId, name: &str) -> Lit {
+    ir.ports_of(m)
+        .into_iter()
+        .map(|p| ir.port_info(p))
+        .find(|p| p.dir == BitPortDir::Out && ir.str(p.name) == name)
+        .map(|p| Lit::from_raw(p.driver))
+        .unwrap()
+}
+
+fn messages(pass: &HoldConstants, code: &str) -> Vec<String> {
+    pass.notes()
+        .iter()
+        .filter(|d| d.code().as_str() == code)
+        .map(|d| d.message.clone())
+        .collect()
+}
+
+#[test]
+fn a_claimed_register_is_replaced_and_its_dead_cone_removed() {
+    let mut ir = BitIr::new();
+    let (t, clk, rst, x) = top(&mut ir);
+    let hold = async_flop(&mut ir, t, clk, rst, "hold", None, |_, q| q);
+    let g = ir.and(t, hold, x, None).unwrap();
+    ir.add_output(t, "o", 0, g).unwrap();
+    let (mut s, pass, r) = prove_run(ir, check_opts(10_000, true), &no_hook);
+    r.unwrap();
+    // The register output is the constant in its reader, the gate folds, the output is 0.
+    assert_eq!(out_driver(&s.ir, t, "o"), Lit::FALSE);
+    let m = messages(&pass, "SYN0901");
+    assert_eq!(m.len(), 1, "{m:?}");
+    assert!(
+        m[0].contains(
+            "module top: 1 register bits replaced by their reset constant, 1 gates folded"
+        ),
+        "{m:?}"
+    );
+    // The register and the gate are dead after RemoveUnread.
+    assert!(s.ir.is_alive(hold.node()) && s.ir.is_alive(g.node()));
+    run_pass(
+        &mut env(),
+        &mut RemoveUnread::default(),
+        &mut s,
+        &BitRefinement,
+    )
+    .unwrap();
+    assert!(!s.ir.is_alive(hold.node()) && !s.ir.is_alive(g.node()));
+}
+
+#[test]
+fn a_claim_in_a_callee_folds_the_caller() {
+    let mut ir = BitIr::new();
+    let c = ir.add_module("c");
+    let r = ir.add_input(c, "r", 0).unwrap();
+    let ck = ir.add_input(c, "clk", 0).unwrap();
+    let (sq, q) = ir
+        .dff(c, dff(ck, Lit::FALSE, Some(r), None), "q", None)
+        .unwrap();
+    ir.set_seq_data(sq, q).unwrap();
+    ir.add_output(c, "o", 0, q).unwrap();
+    let (t, clk, rst, x) = top(&mut ir);
+    let o = instance(&mut ir, t, c, "u", rst.not(), clk);
+    let g = ir.and(t, o, x, None).unwrap();
+    ir.add_output(t, "y", 0, g).unwrap();
+    let (s, pass, r) = prove_run(ir, check_opts(10_000, true), &no_hook);
+    r.unwrap();
+    assert_eq!(out_driver(&s.ir, c, "o"), Lit::FALSE);
+    assert_eq!(out_driver(&s.ir, t, "y"), Lit::FALSE);
+    let m = messages(&pass, "SYN0901");
+    assert_eq!(m.len(), 2, "{m:?}");
+    assert!(
+        m[0].starts_with("module c: 1 register bits replaced"),
+        "{m:?}"
+    );
+    assert!(
+        m[1].starts_with("module top: 0 register bits replaced"),
+        "{m:?}"
+    );
+}
+
+/// A top with a register `free` that follows `x` and a register `hold`.
+fn wrong_claim_design() -> (BitIr, BModuleId, Lit, Lit, Lit) {
+    let mut ir = BitIr::new();
+    let (t, clk, rst, x) = top(&mut ir);
+    let hold = async_flop(&mut ir, t, clk, rst, "hold", None, |_, q| q);
+    let free = async_flop(&mut ir, t, clk, rst, "free", None, |_, _| x);
+    let (seq, none) = ir
+        .dff(t, dff(clk, Lit::FALSE, None, None), "none", None)
+        .unwrap();
+    ir.set_seq_data(seq, none).unwrap();
+    observe(&mut ir, t, &[hold, free, none]);
+    (ir, t, hold, free, none)
+}
+
+#[test]
+fn a_refuted_claim_is_syn0912_and_the_bit_ir_is_unchanged() {
+    let (ir, t, _, free, _) = wrong_claim_design();
+    let before = ir.clone();
+    let node = free.node();
+    let hook = move |p: &mut HoldConstants| p.extra_claims.push((t, node, false));
+    let (s, _, r) = prove_run(ir, check_opts(10_000, true), &hook);
+    let e = r.unwrap_err();
+    assert_eq!(*e.code(), SYN0912, "{e:?}");
+    assert!(e.message.contains("module top"), "{}", e.message);
+    assert!(e.message.contains("register free"), "{}", e.message);
+    assert!(e.message.contains("is not 0"), "{}", e.message);
+    assert!(s.ir.content_eq(&before));
+}
+
+#[test]
+fn a_register_without_reset_is_never_accepted() {
+    let (ir, t, _, _, none) = wrong_claim_design();
+    let before = ir.clone();
+    let node = none.node();
+    let hook = move |p: &mut HoldConstants| p.extra_claims.push((t, node, false));
+    let (s, _, r) = prove_run(ir, check_opts(10_000, true), &hook);
+    let e = r.unwrap_err();
+    assert_eq!(*e.code(), SYN0912, "{e:?}");
+    assert!(
+        e.message
+            .contains("register none has no reset that is a listed port"),
+        "{}",
+        e.message
+    );
+    assert!(s.ir.content_eq(&before));
+    // A claim with the wrong reset value fails the base as well.
+    let (ir, t, hold, _, _) = wrong_claim_design();
+    let node = hold.node();
+    let hook = move |p: &mut HoldConstants| p.extra_claims.push((t, node, true));
+    let (_, _, r) = prove_run(ir, check_opts(10_000, true), &hook);
+    assert!(r.unwrap_err().message.contains("resets to 0, not to 1"));
+}
+
+/// A register `hard` whose next state is 0 by a proof that needs a decision: `(x ^ y) & (x & y)`.
+fn hard_design() -> (BitIr, BModuleId, Lit, Lit) {
+    let mut ir = BitIr::new();
+    let (t, clk, rst, x) = top(&mut ir);
+    let y = ir.add_input(t, "y", 0).unwrap();
+    let hold = async_flop(&mut ir, t, clk, rst, "hold", None, |_, q| q);
+    let hard = async_flop(&mut ir, t, clk, rst, "hard", None, |ir, _| {
+        let a = ir.xor(t, x, y, None).unwrap();
+        let b = ir.and(t, x, y, None).unwrap();
+        ir.and(t, a, b, None).unwrap()
+    });
+    observe(&mut ir, t, &[hold, hard]);
+    (ir, t, hold, hard)
+}
+
+#[test]
+fn an_undecided_claim_is_dropped_with_syn0913_and_the_rest_proceeds() {
+    let (ir, t, hold, hard) = hard_design();
+    let node = hard.node();
+    let hook = move |p: &mut HoldConstants| p.extra_claims.push((t, node, false));
+    // No conflict is allowed and nothing reduces the miter first: the decision is open.
+    let (s, pass, r) = prove_run(ir.clone(), check_opts(0, false), &hook);
+    r.unwrap();
+    let m = messages(&pass, "SYN0913");
+    assert_eq!(m.len(), 1, "{m:?}");
+    assert!(
+        m[0].starts_with("module top: 1 claims or hypotheses not decided within 0 conflicts were dropped, and 0 more"),
+        "{m:?}"
+    );
+    // `hold` is replaced by 0 in the xor, which folds to the other operand: the output reads
+    // `hard` itself, the register that was dropped.
+    assert_eq!(out_driver(&s.ir, t, "o").node(), hard.node());
+    assert!(s.ir.is_alive(hold.node()));
+    // With a budget the same claim is proved and replaced.
+    let (s, pass, r) = prove_run(ir, check_opts(10_000, false), &hook);
+    r.unwrap();
+    assert_eq!(messages(&pass, "SYN0913"), Vec::<String>::new());
+    assert_eq!(out_driver(&s.ir, t, "o"), Lit::FALSE);
+}
+
+#[test]
+fn a_hypothesis_that_holds_is_used_and_one_that_does_not_is_syn0912() {
+    // c(r, clk, y): q holds its reset; o = q ^ y; the parent ties y to 0 at every instance.
+    let build = |tie: Option<Lit>| {
+        let mut ir = BitIr::new();
+        let c = ir.add_module("c");
+        let r = ir.add_input(c, "r", 0).unwrap();
+        let ck = ir.add_input(c, "clk", 0).unwrap();
+        let y = ir.add_input(c, "y", 0).unwrap();
+        let (sq, q) = ir
+            .dff(c, dff(ck, Lit::FALSE, Some(r), None), "q", None)
+            .unwrap();
+        // q follows y: it holds its reset value only if y is 0.
+        ir.set_seq_data(sq, y).unwrap();
+        ir.add_output(c, "o", 0, q).unwrap();
+        let (t, clk, rst, x) = top(&mut ir);
+        let pin = tie.unwrap_or(x);
+        let o = ir.inst(t, c, "u", &[rst.not(), clk, pin]).unwrap().1[0];
+        ir.add_output(t, "y", 0, o).unwrap();
+        (ir, c, q)
+    };
+    let hyp = |c| Hyp {
+        module: c,
+        output: false,
+        index: 2,
+        value: false,
+    };
+    // Tied to 0: the hypothesis is proved in the parent, the claim under it.
+    let (ir, c, q) = build(Some(Lit::FALSE));
+    let node = q.node();
+    let hook = move |p: &mut HoldConstants| {
+        p.extra_hyps.push(hyp(c));
+        p.extra_claims.push((c, node, false));
+    };
+    let (s, _, r) = prove_run(ir, check_opts(10_000, true), &hook);
+    r.unwrap();
+    assert_eq!(out_driver(&s.ir, c, "o"), Lit::FALSE);
+    // Driven by an input: refuted in the parent.
+    let (ir, c, _) = build(None);
+    let before = ir.clone();
+    let hook = move |p: &mut HoldConstants| p.extra_hyps.push(hyp(c));
+    let (s, _, r) = prove_run(ir, check_opts(10_000, true), &hook);
+    let e = r.unwrap_err();
+    assert_eq!(*e.code(), SYN0912, "{e:?}");
+    assert!(
+        e.message.contains("input bit 2 of c at instance u of top"),
+        "{}",
+        e.message
+    );
+    assert!(s.ir.content_eq(&before));
+    // A hypothesis on a top is refused before any query.
+    let (ir, _, _) = build(Some(Lit::FALSE));
+    let t = ir.modules()[1];
+    let hook = move |p: &mut HoldConstants| p.extra_hyps.push(hyp(t));
+    let (_, _, r) = prove_run(ir, check_opts(10_000, true), &hook);
+    assert!(r.unwrap_err().message.contains("is a top"));
+}
+
+#[test]
+fn a_constant_async_control_and_a_constant_clock_survive_the_mapper_and_writer() {
+    use crate::common::fixture::{libs, match_lib, new_db};
+    use sc_kernel::Job;
+    use sc_synth::{MapOpts, check_netlist, map_design};
+    let mut ir = BitIr::new();
+    let (t, clk, rst, x) = top(&mut ir);
+    let hold = async_flop(&mut ir, t, clk, rst, "hold", None, |_, q| q);
+    // `u` has the claimed register as its asynchronous reset, `k` as its clock.
+    let (_, u) = ir.dff(t, dff(clk, x, Some(hold), None), "u", None).unwrap();
+    let (_, k) = ir.dff(t, dff(hold, x, None, None), "k", None).unwrap();
+    observe(&mut ir, t, &[u, k]);
+    let (s, _, r) = prove_run(ir, check_opts(10_000, true), &no_hook);
+    r.unwrap();
+    // The controls are constants now, and the result is a valid Bit IR (the runner verified it).
+    let info = |q: Lit| s.ir.seq_info(s.ir.seq_of(q.node()).unwrap());
+    assert_eq!(info(u).async_ctrl.unwrap().0, Lit::FALSE);
+    assert_eq!(info(k).clk.unwrap(), Lit::FALSE);
+    let mut db = new_db();
+    let mut txn = db.begin();
+    map_design(&s.ir, match_lib(), libs(), &MapOpts::default(), &mut txn)
+        .unwrap_or_else(|d| panic!("{d:#?}"));
+    let _ = txn.commit("map");
+    let snap = db.snapshot();
+    check_netlist(
+        &s.ir,
+        &snap.design,
+        &check_opts(100_000, false),
+        &Job::default(),
+    )
+    .unwrap_or_else(|d| panic!("{d:#?}"));
+}
+
+/// A top with a register `hold` that reads `q` (or `x` when `follows_x`) and an output `o`.
+fn hold_and(follows_x: bool) -> (BitIr, BModuleId) {
+    let mut ir = BitIr::new();
+    let (t, clk, rst, x) = top(&mut ir);
+    let hold = async_flop(&mut ir, t, clk, rst, "hold", None, |_, q| {
+        if follows_x { x } else { q }
+    });
+    let g = ir.and(t, hold, x, None).unwrap();
+    ir.add_output(t, "o", 0, g).unwrap();
+    (ir, t)
+}
+
+#[test]
+fn the_refinement_catches_a_wrong_propagation_and_a_claim_that_is_not_proved_again() {
+    let (ir, t) = hold_and(false);
+    let before = subject(ir);
+    let mut after = before.clone();
+    let (mut pass, refinement): (HoldConstants, HoldRefinement) =
+        HoldConstants::proving(want(), check_opts(10_000, true));
+    sc_synth::Pass::run(&mut pass, &mut after, &mut env()).unwrap();
+    refinement.check(&before, &after, &env(), 0).unwrap();
+    // A claim that the input refutes is not proved again.
+    let (other, _) = hold_and(true);
+    let e = refinement
+        .check(&subject(other), &after, &env(), 0)
+        .unwrap_err();
+    assert_eq!(*e.code(), SYN0914, "{e:?}");
+    assert!(e.message.contains("not proved again"), "{}", e.message);
+    assert!(e.message.contains("register hold"), "{}", e.message);
+    // A wrong folding: the output reads 1 instead of 0.
+    let o = after
+        .ir
+        .ports_of(t)
+        .into_iter()
+        .find(|&p| after.ir.port_info(p).dir == BitPortDir::Out)
+        .unwrap();
+    after.ir.set_port_driver(t, o, Lit::TRUE).unwrap();
+    let e = refinement.check(&before, &after, &env(), 0).unwrap_err();
+    assert_eq!(*e.code(), SYN0914, "{e:?}");
+    assert!(
+        e.message
+            .contains("not the input with the proven registers replaced"),
+        "{}",
+        e.message
+    );
+    // The check of the propagation has its own code.
+    assert_ne!(*e.code(), SYN0122);
+}
+
+#[test]
+fn the_result_does_not_depend_on_the_threads() {
+    let mut ir = BitIr::new();
+    let (t, clk, rst, x) = top(&mut ir);
+    let mut acc = Lit::FALSE;
+    for k in 0..16u32 {
+        let c = ir.add_module(&format!("m{k}"));
+        let r = ir.add_input(c, "r", 0).unwrap();
+        let ck = ir.add_input(c, "clk", 0).unwrap();
+        let y = ir.add_input(c, "y", 0).unwrap();
+        let mut o = y;
+        for j in 0..=(k % 3) {
+            let (seq, q) = ir
+                .dff(
+                    c,
+                    dff(ck, Lit::FALSE, Some(r), None),
+                    &format!("q{j}"),
+                    None,
+                )
+                .unwrap();
+            let d = if j == 1 {
+                ir.and(c, q, y, None).unwrap()
+            } else {
+                q
+            };
+            ir.set_seq_data(seq, d).unwrap();
+            o = ir.and(c, o, q.not(), None).unwrap();
+        }
+        ir.add_output(c, "o", 0, o).unwrap();
+        let v = ir
+            .inst(t, c, &format!("u{k}"), &[rst.not(), clk, x])
+            .unwrap()
+            .1[0];
+        acc = ir.xor(t, acc, v, None).unwrap();
+    }
+    ir.add_output(t, "o", 0, acc).unwrap();
+    let out = sc_kernel::determinism_check(|| {
+        let (s, pass, r) = prove_run(ir.clone(), check_opts(10_000, true), &no_hook);
+        r.unwrap();
+        let mut rows: Vec<String> = pass
+            .notes()
+            .iter()
+            .map(|d| format!("{} {}", d.code().as_str(), d.message))
+            .collect();
+        for i in 0..s.ir.node_count() {
+            let n = NodeId::new(i);
+            rows.push(format!(
+                "{} {:?} {:?}",
+                s.ir.is_alive(n),
+                s.ir.node_kind(n),
+                s.ir.fanins(n)
+            ));
+        }
+        rows
+    });
+    assert!(out.iter().any(|r| r.starts_with("SYN0901")), "{out:?}");
+}
+
+#[test]
+fn the_pass_without_a_budget_changes_nothing() {
+    let (ir, _, _, _, _) = wrong_claim_design();
+    let before = ir.clone();
+    let (s, _) = run(ir, vec![], vec![], want());
+    assert!(s.ir.content_eq(&before));
+}
+
+#[test]
+fn the_prover_copies_a_cone_whose_gate_reads_a_later_node() {
+    use sc_synth::hold::prove::{ProofSet, Prover};
+    let mut ir = BitIr::new();
+    let (t, clk, rst, x) = top(&mut ir);
+    let y = ir.add_input(t, "y", 0).unwrap();
+    let z = ir.add_input(t, "z", 0).unwrap();
+    // g = x & z, later pointed at w = x & y, which has a higher node ID than g.
+    let g = ir.and(t, x, z, None).unwrap();
+    let w = ir.and(t, x, y, None).unwrap();
+    ir.set_fanin(g.node(), 1, w).unwrap();
+    let q = async_flop(&mut ir, t, clk, rst, "q", None, |_, _| g);
+    observe(&mut ir, t, &[q]);
+    let opts = check_opts(10_000, true);
+    let prover = Prover::new(&ir, &want(), (&[], &[]), &opts);
+    let set = ProofSet::new(&[(t, q.node(), false)], &[]);
+    let e = prover
+        .prove(set, &sc_kernel::Job::default(), &mut |s, _| Ok(s.clone()))
+        .unwrap_err();
+    assert_eq!(*e.code(), SYN0912, "{e:?}");
+    assert!(e.message.contains("register q"), "{}", e.message);
+}
+
+#[test]
+fn a_claim_or_hypothesis_on_a_module_that_does_not_exist_is_refused() {
+    use sc_synth::hold::prove::{ProofSet, Prover};
+    let (ir, _, hold, _) = hard_design();
+    let opts = check_opts(10_000, true);
+    let prover = Prover::new(&ir, &want(), (&[], &[]), &opts);
+    let ghost = BModuleId::new(999);
+    let job = sc_kernel::Job::default();
+    let set = ProofSet::new(&[(ghost, hold.node(), false)], &[]);
+    let e = prover
+        .prove(set, &job, &mut |s, _| Ok(s.clone()))
+        .unwrap_err();
+    assert_eq!(*e.code(), SYN0912);
+    assert!(e.message.contains("not a live module"), "{}", e.message);
+    let h = Hyp {
+        module: ghost,
+        output: true,
+        index: 0,
+        value: false,
+    };
+    let e = prover
+        .prove(ProofSet::new(&[], &[h]), &job, &mut |s, _| Ok(s.clone()))
+        .unwrap_err();
+    assert!(e.message.contains("not a live module"), "{}", e.message);
+}
+
+#[test]
+fn the_verifier_refuses_a_loop_across_instance_ports() {
+    // The prover relies on this: a wire module whose output feeds its own input in the parent.
+    let mut ir = BitIr::new();
+    let w = ir.add_module("w");
+    let i = ir.add_input(w, "i", 0).unwrap();
+    ir.add_output(w, "o", 0, i).unwrap();
+    let t = ir.add_module("top");
+    let (inst, outs) = ir.inst(t, w, "u", &[Lit::FALSE]).unwrap();
+    ir.set_inst_input(inst, 0, outs[0]).unwrap();
+    ir.add_output(t, "o", 0, outs[0]).unwrap();
+    let report = sc_bit::verify(&ir, &DpRegionTable::default());
+    assert!(
+        report.diags.iter().any(|d| d.code().as_str() == "BIT0103"),
+        "{:?}",
+        report.diags
+    );
+}
+
+#[test]
+fn a_constant_one_async_control_survives_the_mapper_and_writer() {
+    use crate::common::fixture::{libs, match_lib, new_db};
+    use sc_synth::{MapOpts, check_netlist, map_design};
+    let mut ir = BitIr::new();
+    let (t, clk, rst, x) = top(&mut ir);
+    let mut spec = dff(clk, Lit::TRUE, None, None);
+    spec.async_ctrl = Some((rst.not(), SetReset::Set));
+    let (_, one) = ir.dff(t, spec, "one", None).unwrap();
+    let (_, u) = ir.dff(t, dff(clk, x, Some(one), None), "u", None).unwrap();
+    observe(&mut ir, t, &[one, u]);
+    let (s, _, r) = prove_run(ir, check_opts(10_000, true), &no_hook);
+    r.unwrap();
+    let info = s.ir.seq_info(s.ir.seq_of(u.node()).unwrap());
+    assert_eq!(info.async_ctrl.unwrap().0, Lit::TRUE);
+    let mut db = new_db();
+    let mut txn = db.begin();
+    map_design(&s.ir, match_lib(), libs(), &MapOpts::default(), &mut txn)
+        .unwrap_or_else(|d| panic!("{d:#?}"));
+    let _ = txn.commit("map");
+    let snap = db.snapshot();
+    check_netlist(
+        &s.ir,
+        &snap.design,
+        &check_opts(100_000, false),
+        &sc_kernel::Job::default(),
+    )
+    .unwrap_or_else(|d| panic!("{d:#?}"));
+}
+
+/// `c(r, clk, y)`: `hold` holds its reset, `q` follows `y`; `o = q`, `o2 = hold`. The parent
+/// drives `y` with `(x ^ p) & (x & p)`, which is 0 but takes a decision to see.
+fn dependent_design() -> (BitIr, BModuleId, Lit, Lit) {
+    let mut ir = BitIr::new();
+    let c = ir.add_module("c");
+    let r = ir.add_input(c, "r", 0).unwrap();
+    let ck = ir.add_input(c, "clk", 0).unwrap();
+    let y = ir.add_input(c, "y", 0).unwrap();
+    let (sh, hold) = ir
+        .dff(c, dff(ck, Lit::FALSE, Some(r), None), "hold", None)
+        .unwrap();
+    ir.set_seq_data(sh, hold).unwrap();
+    let (_, q) = ir.dff(c, dff(ck, y, Some(r), None), "q", None).unwrap();
+    ir.add_output(c, "o", 0, q).unwrap();
+    ir.add_output(c, "o2", 0, hold).unwrap();
+    let (t, clk, rst, x) = top(&mut ir);
+    let p = ir.add_input(t, "p", 0).unwrap();
+    let a = ir.xor(t, x, p, None).unwrap();
+    let b = ir.and(t, x, p, None).unwrap();
+    let hard = ir.and(t, a, b, None).unwrap();
+    let outs = ir.inst(t, c, "u", &[rst.not(), clk, hard]).unwrap().1;
+    ir.add_output(t, "o", 0, outs[0]).unwrap();
+    ir.add_output(t, "o2", 0, outs[1]).unwrap();
+    (ir, c, q, hold)
+}
+
+#[test]
+fn a_claim_that_rests_on_a_dropped_hypothesis_is_dropped_too() {
+    let (ir, c, q, _) = dependent_design();
+    let hyp = Hyp {
+        module: c,
+        output: false,
+        index: 2,
+        value: false,
+    };
+    let node = q.node();
+    let hook = move |p: &mut HoldConstants| {
+        p.extra_hyps.push(hyp);
+        p.extra_claims.push((c, node, false));
+    };
+    // No conflict is allowed: the hypothesis is not decided in the parent. The claim `q` is
+    // proved under it in the first round, and refuted without it in the second.
+    let (s, pass, r) = prove_run(ir.clone(), check_opts(0, false), &hook);
+    r.unwrap();
+    let m = messages(&pass, "SYN0913");
+    assert_eq!(m.len(), 1, "{m:?}");
+    assert!(
+        m[0].contains("module c: 1 claims or hypotheses not decided within 0 conflicts were dropped, and 1 more that rest on them"),
+        "{m:?}"
+    );
+    // `hold` is replaced; `q` and the hypothesis are not.
+    assert_eq!(out_driver(&s.ir, c, "o2"), Lit::FALSE);
+    assert_eq!(out_driver(&s.ir, c, "o"), q);
+    // With a budget the hypothesis and the claim are proved, and both outputs are 0.
+    let (s, pass, r) = prove_run(ir, check_opts(10_000, false), &hook);
+    r.unwrap();
+    assert_eq!(messages(&pass, "SYN0913"), Vec::<String>::new());
+    assert_eq!(out_driver(&s.ir, c, "o"), Lit::FALSE);
+}
+
+#[test]
+fn a_drop_gives_the_same_result_at_any_thread_count() {
+    let (ir, c, q, _) = dependent_design();
+    let node = q.node();
+    let hyp = Hyp {
+        module: c,
+        output: false,
+        index: 2,
+        value: false,
+    };
+    let out = sc_kernel::determinism_check(|| {
+        let hook = move |p: &mut HoldConstants| {
+            p.extra_hyps.push(hyp);
+            p.extra_claims.push((c, node, false));
+        };
+        let (s, pass, r) = prove_run(ir.clone(), check_opts(0, false), &hook);
+        r.unwrap();
+        let mut rows: Vec<String> = pass
+            .notes()
+            .iter()
+            .map(|d| format!("{} {}", d.code().as_str(), d.message))
+            .collect();
+        for i in 0..s.ir.node_count() {
+            let n = NodeId::new(i);
+            rows.push(format!(
+                "{} {:?} {:?}",
+                s.ir.is_alive(n),
+                s.ir.node_kind(n),
+                s.ir.fanins(n)
+            ));
+        }
+        rows
+    });
+    assert!(out.iter().any(|r| r.starts_with("SYN0913")), "{out:?}");
 }

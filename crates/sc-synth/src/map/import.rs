@@ -1523,7 +1523,7 @@ fn or_lit(ir: &mut BitIr, m: BModuleId, a: Lit, b: Lit) -> Res<Lit> {
 
 /// The cut of module `m` with every flop compared by its next-state value: the data, enable and
 /// synchronous control fold into the data pin (a mapped flop has the multiplexer or not,
-/// whichever is cheaper). A clock gate is already in its latch form (`expand_clock_gates`).
+/// whichever is cheaper), and a constant 0 asynchronous control is left out. A clock gate is already in its latch form (`expand_clock_gates`).
 /// The nodes of the fold are added to `ir`.
 fn folded_cut(ir: &mut BitIr, m: BModuleId) -> Res<Cut> {
     let cut = comb_cut(ir, m);
@@ -1552,6 +1552,9 @@ fn folded_cut(ir: &mut BitIr, m: BModuleId) -> Res<Cut> {
                 outputs.push((p, x));
             }
             (sc_bit::NodeKind::Dff, SeqPin::En | SeqPin::Sync) => {}
+            // An asynchronous control that is the constant 0 never acts: the mapper builds a
+            // flop without one, so it has no partner in the netlist.
+            (sc_bit::NodeKind::Dff, SeqPin::Async) if l == Lit::FALSE => {}
             _ => outputs.push((p, l)),
         }
     }

@@ -230,6 +230,7 @@ fn start_state(
     facts: &Facts,
     m: BModuleId,
     idx: &ModIndex,
+    forced: &[NodeId],
     out: &mut ModuleHold,
     cone: &dyn Fn(&ModIndex) -> Vec<bool>,
     port: &dyn Fn(NodeId) -> Val,
@@ -241,6 +242,10 @@ fn start_state(
             NodeKind::And | NodeKind::Xor => state[i] = Val::Unset.bits(),
             NodeKind::Input | NodeKind::InstOut => state[i] = port(node).bits(),
             NodeKind::Dff => {
+                // A register that the prover dropped stays `X`: no claim.
+                if forced.binary_search(&node).is_ok() {
+                    continue;
+                }
                 let Some(seq) = ir.seq_of(node) else { continue };
                 let info = ir.seq_info(seq);
                 let kind = reset_kind(
@@ -302,13 +307,14 @@ pub struct ModState {
 
 impl ModState {
     /// The start state of module `m` with the index `idx`. `cone` gives the step-0 cone verdict
-    /// (called once, only when a sync register needs it); `port` the start value of an input or
+    /// (called once, only when a sync register needs it); `forced` (sorted) are registers held at `X`; `port` the start value of an input or
     /// instance output node. With `count`, the changes of each node are counted.
     pub fn new(
         ir: &BitIr,
         facts: &Facts,
         m: BModuleId,
         idx: ModIndex,
+        forced: &[NodeId],
         cone: &dyn Fn(&ModIndex) -> Vec<bool>,
         port: &dyn Fn(NodeId) -> Val,
         count: bool,
@@ -319,7 +325,7 @@ impl ModState {
         };
         let n = idx.nodes().len();
         out.stats.nodes = u32::try_from(n).unwrap_or(u32::MAX);
-        let state = start_state(ir, facts, m, &idx, &mut out, cone, port);
+        let state = start_state(ir, facts, m, &idx, forced, &mut out, cone, port);
         let mut s = ModState {
             idx,
             state,
@@ -471,12 +477,27 @@ impl ModState {
 /// the step-0 cone. With `count`, the most changes of one node are measured.
 #[must_use]
 pub fn module_hold(ir: &BitIr, facts: &Facts, m: BModuleId, count: bool) -> ModuleHold {
+    module_hold_forced(ir, facts, m, count, &[])
+}
+
+/// [`module_hold`] with the registers of `forced` (sorted) held at `X`: they are no candidates,
+/// so no claim rests on them. The prover runs it again for a module after it dropped a claim
+/// that it could not decide.
+#[must_use]
+pub fn module_hold_forced(
+    ir: &BitIr,
+    facts: &Facts,
+    m: BModuleId,
+    count: bool,
+    forced: &[NodeId],
+) -> ModuleHold {
     let idx = ModIndex::build(ir, m);
     let mut st = ModState::new(
         ir,
         facts,
         m,
         idx,
+        forced,
         &|idx| idx.unsafe_nodes(ir, facts, m),
         &|_| Val::X,
         count,

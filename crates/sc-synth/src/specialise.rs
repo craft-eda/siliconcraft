@@ -580,6 +580,8 @@ struct Engine<'a> {
     dirty_in: BTreeSet<BModuleId>,
     /// The modules with an output port whose driver is now another literal.
     dirty_out: BTreeSet<BModuleId>,
+    /// The modules whose gates with a constant fanin are folded at the start.
+    fold_in: Vec<BModuleId>,
 }
 
 impl<'a> Engine<'a> {
@@ -598,6 +600,7 @@ impl<'a> Engine<'a> {
             eq: BTreeMap::new(),
             dirty_in: BTreeSet::new(),
             dirty_out: BTreeSet::new(),
+            fold_in: Vec::new(),
         }
     }
 
@@ -700,6 +703,16 @@ impl<'a> Engine<'a> {
                 for (pin, l) in ir.inst_inputs(i).into_iter().enumerate() {
                     if l.node() == NodeId::new(0) {
                         self.tally.entry((c, pin)).or_default()[usize::from(l == Lit::TRUE)] += 1;
+                    }
+                }
+            }
+        }
+        for m in std::mem::take(&mut self.fold_in) {
+            for n in ir.nodes_of(m) {
+                if matches!(ir.node_kind(n), NodeKind::And | NodeKind::Xor) {
+                    let [a, b] = ir.fanins(n);
+                    if a.node() == NodeId::new(0) || b.node() == NodeId::new(0) {
+                        self.fold(m, n);
                     }
                 }
             }
@@ -1055,8 +1068,25 @@ pub fn propagate_port_constants(
     tops: &[BModuleId],
     kept: &[BModuleId],
 ) -> Result<Propagated, Diagnostic> {
+    propagate_port_constants_in(ir, tops, kept, &[])
+}
+
+/// [`propagate_port_constants`] that first folds, in each module of `fold_in`, every gate with
+/// a constant fanin (a module in which a pass put constants into the rows, as the hold
+/// constants do with the registers that hold their reset value). A module not in the list is
+/// never scanned for this, so the cost is the size of the listed modules.
+///
+/// # Errors
+/// The errors of [`BitIr::replace_uses_many`]; the Bit IR is then as it was.
+pub fn propagate_port_constants_in(
+    ir: &mut BitIr,
+    tops: &[BModuleId],
+    kept: &[BModuleId],
+    fold_in: &[BModuleId],
+) -> Result<Propagated, Diagnostic> {
     let (done, pairs) = {
         let mut e = Engine::new(ir, tops, kept);
+        e.fold_in = fold_in.to_vec();
         e.run();
         e.finish()
     };

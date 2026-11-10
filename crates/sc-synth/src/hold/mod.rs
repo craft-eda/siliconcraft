@@ -1,23 +1,28 @@
 //! Registers that only hold their reset value (#305): the reset and clock facts.
 //!
 //! [`HoldConstants`] is a pass of the runner on a [`BitSubject`]. It runs first in
-//! `synth.remove_unread` when the knob `synth.hold_constants` is on. It changes nothing yet: it
-//! computes the [`Facts`] (which input bit of which module is a listed reset port at its active
-//! level, or the top clock port) and raises the notes and warnings about the reset table and
-//! about the registers whose reset is not such a port.
+//! `synth.remove_unread` when the knob `synth.hold_constants` is on. It computes the [`Facts`]
+//! (which input bit of which module is a listed reset port at its active level, or the top clock
+//! port), raises the notes and warnings about the reset table and about the registers whose reset
+//! is not such a port, and runs the in-module fixpoint. Built with [`HoldConstants::proving`] it
+//! then proves the claims and rewrites the Bit IR (`prove.rs`, `apply.rs`); built with
+//! [`HoldConstants::new`] it changes nothing.
 //!
 //! The classification of the registers is one task per module (`sc_kernel::try_map`, read-only on
 //! the Bit IR, results in module order), so the notes come in module order at any thread count.
 //! Memory: the facts hold one entry per input bit with a fact; a task holds the registers of its
 //! module. The fact pass is serial and linear in the instance pins (see [`facts`]).
 
+pub mod apply;
 pub mod cone;
 pub mod facts;
 pub mod fixpoint;
+pub mod prove;
 pub mod rounds;
 
 use sc_api::diag::Diagnostic;
-use sc_bit::{BModuleId, BitIr, BitPortDir, Lit, NodeKind};
+use sc_bit::{BModuleId, BitIr, BitPortDir, Lit, NodeId, NodeKind};
+use sc_check::CheckOpts;
 use sc_kernel::Env;
 
 use crate::codes::{
@@ -26,8 +31,10 @@ use crate::codes::{
 };
 use crate::runner::Pass;
 use crate::sweep::BitSubject;
+pub use apply::{HoldRecord, HoldRefinement};
 pub use facts::{ClockFact, Fact, Facts, HoldInputs, ResetFact};
 pub use fixpoint::{ModState, ModuleHold, Stats, Val};
+pub use prove::{Hyp, ProofSet};
 pub use rounds::{PortHyp, RoundStats};
 
 /// The deepest chain of registers that the synchroniser rule follows.
@@ -83,6 +90,18 @@ pub struct HoldConstants {
     pub measure: bool,
     /// The notes and warnings of the last run.
     notes: Vec<Diagnostic>,
+    /// With a budget, the pass proves the claims and rewrites; without, it only analyses.
+    opts: Option<CheckOpts>,
+    /// The final proven set, read by [`HoldRefinement`].
+    record: HoldRecord,
+    /// The rounds of the prover in the last run.
+    pub proof_rounds: u32,
+    /// Test hook: claims added to those of the rounds, wrong ones included.
+    #[doc(hidden)]
+    pub extra_claims: Vec<(BModuleId, NodeId, bool)>,
+    /// Test hook: port hypotheses added to those of the rounds, wrong ones included.
+    #[doc(hidden)]
+    pub extra_hyps: Vec<Hyp>,
 }
 
 impl HoldConstants {
@@ -93,6 +112,23 @@ impl HoldConstants {
             inputs,
             ..HoldConstants::default()
         }
+    }
+
+    /// The pass with the prover and the rewrite on, `opts` giving the budget of every query,
+    /// and the self-check that goes with it.
+    #[must_use]
+    pub fn proving(inputs: HoldInputs, opts: CheckOpts) -> (HoldConstants, HoldRefinement) {
+        let pass = HoldConstants {
+            inputs: inputs.clone(),
+            opts: Some(opts),
+            ..HoldConstants::default()
+        };
+        let refinement = HoldRefinement {
+            record: pass.record.clone(),
+            inputs,
+            opts,
+        };
+        (pass, refinement)
     }
 
     /// The notes of the last run: the table notes first, then one note per module and code.
@@ -116,6 +152,8 @@ impl Pass<BitSubject> for HoldConstants {
         self.hyps.clear();
         self.rounds = RoundStats::default();
         self.facts = Facts::default();
+        self.proof_rounds = 0;
+        self.record.set(None);
         if self.inputs.resets.is_empty() {
             self.notes.push(Diagnostic::new(
                 SYN0903,
@@ -131,6 +169,7 @@ impl Pass<BitSubject> for HoldConstants {
         let opts = rounds::Options {
             limit: self.round_limit,
             measure: self.measure,
+            ..rounds::Options::default()
         };
         let done = rounds::rounds(ir_ref, facts, opts)?;
         for (&d, name) in done.stats.dirty.iter().zip(0u32..) {
@@ -202,6 +241,9 @@ impl Pass<BitSubject> for HoldConstants {
         self.claims = holds;
         self.hyps = done.hyps;
         self.rounds = done.stats;
+        if let Some(opts) = self.opts {
+            apply::run_proof(self, subject, env, &opts)?;
+        }
         Ok(())
     }
 }

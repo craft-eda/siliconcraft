@@ -49,11 +49,17 @@ use crate::codes::SYN0915;
 
 /// How to run the rounds.
 #[derive(Copy, Clone, Debug, Default)]
-pub struct Options {
+pub struct Options<'a> {
     /// A bound on the rounds in place of the derived one; a test hook.
     pub limit: Option<u64>,
     /// Count the changes of every node (a byte per node).
     pub measure: bool,
+    /// Registers held at `X` (module, node), sorted: no candidates, so no claim rests on them.
+    /// The prover runs the rounds again with the registers it dropped.
+    pub forced_regs: &'a [(sc_bit::BModuleId, NodeId)],
+    /// Port bits delivered as `X` (module, output, position), sorted: no hypothesis rests on
+    /// them. The prover runs the rounds again with the hypotheses it dropped.
+    pub forced_ports: &'a [(sc_bit::BModuleId, bool, u32)],
 }
 
 /// A port bit that ended at a constant.
@@ -200,7 +206,7 @@ struct Cone {
 /// # Errors
 /// `SYN0915` when the round bound is reached with work left.
 #[allow(clippy::too_many_lines, reason = "one pass in phases, each commented")]
-pub fn rounds(ir: &BitIr, facts: &Facts, opts: Options) -> Result<Rounds, Diagnostic> {
+pub fn rounds(ir: &BitIr, facts: &Facts, opts: Options<'_>) -> Result<Rounds, Diagnostic> {
     let mods = ir.modules();
     let n = mods.len();
     let mut pos = vec![usize::MAX; mods.last().map_or(0, |m| m.index() + 1)];
@@ -215,6 +221,7 @@ pub fn rounds(ir: &BitIr, facts: &Facts, opts: Options) -> Result<Rounds, Diagno
         }
     }
     let kept: Vec<bool> = mods.iter().map(|&m| facts.is_kept(m)).collect();
+    let fports = ForcedPorts::new(&mods, &topo, opts.forced_ports);
     // Phase 1: the indices, kept for the whole run.
     let idxs: Vec<Mutex<Option<ModIndex>>> =
         sc_kernel::try_map(&mods, |_, &m| Ok(Mutex::new(Some(ModIndex::build(ir, m)))))?;
@@ -263,6 +270,13 @@ pub fn rounds(ir: &BitIr, facts: &Facts, opts: Options) -> Result<Rounds, Diagno
         }
         _ => Val::X,
     };
+    let forced_of = |m: sc_bit::BModuleId| -> Vec<NodeId> {
+        opts.forced_regs
+            .iter()
+            .filter(|f| f.0 == m)
+            .map(|f| f.1)
+            .collect()
+    };
     let states: Vec<Mutex<ModState>> = sc_kernel::try_map(&mods, |p, &m| {
         let idx = lock(&idxs[p])
             .take()
@@ -273,6 +287,7 @@ pub fn rounds(ir: &BitIr, facts: &Facts, opts: Options) -> Result<Rounds, Diagno
             facts,
             m,
             idx,
+            &forced_of(m),
             &|idx| module_bad(p, idx),
             &|node| port_start(rk, node),
             opts.measure,
@@ -314,7 +329,7 @@ pub fn rounds(ir: &BitIr, facts: &Facts, opts: Options) -> Result<Rounds, Diagno
             .map(|(&p, _)| p)
             .collect();
         first = false;
-        let mut events = port_events(&topo, &callers, &kept, &states, &changed);
+        let mut events = port_events(&topo, &callers, &kept, &states, &changed, &fports);
         if events.is_empty() {
             events = unset_to_x(&topo, &callers, &kept, &states);
         }
@@ -359,7 +374,7 @@ pub fn rounds(ir: &BitIr, facts: &Facts, opts: Options) -> Result<Rounds, Diagno
         let st = &states[p];
         for (k, &node) in t.ins.iter().enumerate() {
             let v = st.index().local(node).map(|i| st.val(i));
-            if let Some(value) = v.and_then(konst) {
+            if let Some(value) = v.and_then(konst).filter(|_| !fports.is_in(p, k)) {
                 hyps.push(PortHyp {
                     module: mods[p],
                     output: false,
@@ -369,7 +384,7 @@ pub fn rounds(ir: &BitIr, facts: &Facts, opts: Options) -> Result<Rounds, Diagno
             }
         }
         for (k, &l) in t.outs.iter().enumerate() {
-            if let Some(value) = konst(st.lit(l)) {
+            if let Some(value) = konst(st.lit(l)).filter(|_| !fports.is_out(p, k)) {
                 hyps.push(PortHyp {
                     module: mods[p],
                     output: true,
@@ -405,6 +420,7 @@ pub fn rounds(ir: &BitIr, facts: &Facts, opts: Options) -> Result<Rounds, Diagno
                 facts,
                 mods[c],
                 st.index().clone(),
+                &forced_of(mods[c]),
                 &|idx| bad.get_or_init(|| module_bad(c, idx)).clone(),
                 &port,
                 false,
@@ -498,6 +514,41 @@ fn cone_ports(
     Ok(())
 }
 
+/// The forced port bits by module position: (input, output) positions, sorted.
+struct ForcedPorts(Vec<(Vec<u32>, Vec<u32>)>);
+
+impl ForcedPorts {
+    fn new(
+        mods: &[sc_bit::BModuleId],
+        _topo: &[ModTopo],
+        list: &[(sc_bit::BModuleId, bool, u32)],
+    ) -> Self {
+        let mut v = vec![(Vec::new(), Vec::new()); mods.len()];
+        for &(m, output, k) in list {
+            if let Ok(p) = mods.binary_search(&m) {
+                if output {
+                    v[p].1.push(k)
+                } else {
+                    v[p].0.push(k)
+                }
+            }
+        }
+        for e in &mut v {
+            e.0.sort_unstable();
+            e.1.sort_unstable();
+        }
+        ForcedPorts(v)
+    }
+
+    fn is_in(&self, p: usize, k: usize) -> bool {
+        u32::try_from(k).is_ok_and(|k| self.0[p].0.binary_search(&k).is_ok())
+    }
+
+    fn is_out(&self, p: usize, k: usize) -> bool {
+        u32::try_from(k).is_ok_and(|k| self.0[p].1.binary_search(&k).is_ok())
+    }
+}
+
 type Events = BTreeMap<usize, Vec<(u32, Val)>>;
 
 /// The port events after a round, from the states at its end: for every callee of an instance of
@@ -509,6 +560,7 @@ fn port_events(
     kept: &[bool],
     states: &[Mutex<ModState>],
     changed: &[usize],
+    fports: &ForcedPorts,
 ) -> Events {
     let mut ev: Events = BTreeMap::new();
     let mut below: BTreeSet<usize> = BTreeSet::new();
@@ -527,6 +579,9 @@ fn port_events(
                     v = v.meet(lock(&states[p]).lit(l));
                 }
             }
+            if fports.is_in(c, k) {
+                v = Val::X;
+            }
             let st = lock(&states[c]);
             if let Some(i) = st.index().local(node) {
                 let old = st.val(i);
@@ -543,7 +598,11 @@ fn port_events(
             continue;
         }
         for (k, &l) in topo[c].outs.iter().enumerate() {
-            let v = lock(&states[c]).lit(l);
+            let v = if fports.is_out(c, k) {
+                Val::X
+            } else {
+                lock(&states[c]).lit(l)
+            };
             for &(p, ii) in &callers[c] {
                 let Some(Some(node)) = topo[p].insts[ii].outs.get(k) else {
                     continue;
