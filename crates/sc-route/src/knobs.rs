@@ -168,9 +168,21 @@ sc_api::knobs! {
         /// The price of a segment that cannot meet the minimum area (Dr. CU, section IV-B,
         /// `w_minArea`). Proposed: our own value.
         min_area_cost: i64 = 8, range(0, 100_000), proposed, experimental, semantic;
-        /// The price of the wrong-way stub from an off-track point to a track. Proposed: our own
-        /// value.
-        wrong_way: i64 = 2, range(0, 100_000), proposed, experimental, semantic;
+        /// The length factor of wire against the direction of a one-direction layer (wrong-way
+        /// wire, also the stub from an off-track point to a track): a wrong-way step costs its
+        /// length times this factor. 1 prices it like preferred-direction wire; 0 switches
+        /// wrong-way wiring off. It is 1 plus the ratio of the weights of wrong-way and
+        /// preferred wire of the ISPD 2018 contest score (Dr. CU, TCAD 2020, Table II). Proposed:
+        /// our own value.
+        wrong_way_factor: i64 = 3, range(0, 1000), proposed, experimental, semantic;
+        /// Wrong-way steps exist at every this many coordinates of a layer that lie on a track
+        /// of the layer above (Dr. CU, TCAD 2020, p. 6: every ten vertices); a step joins
+        /// neighbouring tracks only. Proposed: our own value.
+        wrong_way_every: i64 = 10, range(1, 1_000_000), proposed, experimental, semantic;
+        /// Wrong-way steps exist at every coordinate on a track of the layer above within this
+        /// many coordinates and tracks of a terminal (Dr. CU grows the access box by 2 tracks).
+        /// Proposed: our own value.
+        wrong_way_near: i64 = 2, range(0, 1000), proposed, experimental, semantic;
         /// Price wire steps and via pads in the regions beyond the line ends and corners of
         /// another owner's metal (end-of-line, end-of-line keep-out and corner spacing rules) as
         /// spacing conflicts, and pads whose own ends face it. Proposed: our own choice.

@@ -94,7 +94,9 @@ fn options() -> DetailedOptions {
         gap_cost: 16,
         outside_guide: 1,
         min_area_cost: 8,
-        wrong_way: 2,
+        wrong_way_factor: 0,
+        wrong_way_every: 10,
+        wrong_way_near: 2,
         line_ends: true,
         gap_hops: true,
         iterations: 0,
@@ -485,6 +487,7 @@ fn the_routes_are_the_same_at_any_thread_count() {
     let o = DetailedOptions {
         window_cost: 30,
         window_min: 1,
+        wrong_way_factor: 3,
         ..options()
     };
     let at = |threads| {
@@ -720,6 +723,7 @@ fn the_repair_is_the_same_at_any_thread_count() {
         window_cost: 30,
         window_min: 1,
         repair_window: 2,
+        wrong_way_factor: 3,
         ..cheap(6)
     };
     let at = |threads| {
@@ -828,13 +832,14 @@ fn pins_with(o: DetailedOptions, pins: [(i32, i32); 2]) -> (Tech, DetailedInput,
 }
 
 /// The registered defaults of `route.detailed` where they differ from `options()`: the vias
-/// at the two ends of a short run are not priced inside a path (`gap_hops` off), the via costs 32
-/// and the gap 128.
+/// at the two ends of a short run are not priced inside a path (`gap_hops` off), the via costs 32,
+/// the gap 128 and wrong-way wire 3 times its length.
 fn defaults() -> DetailedOptions {
     DetailedOptions {
         via_cost: 32,
         gap_cost: 128,
         gap_hops: false,
+        wrong_way_factor: 3,
         ..options()
     }
 }
@@ -877,13 +882,21 @@ fn a_price_on_the_gap_sends_the_vias_of_one_net_apart() {
 }
 
 #[test]
-#[ignore = "diagnosis: with gap_hops off a one-track jog makes two via pads of one net 60 apart"]
 fn a_jog_to_the_neighbouring_track_leaves_no_gap_under_the_spacing_with_the_defaults() {
-    // The way to change a track on a one-direction layer is a stub on the next layer between two
-    // vias. The two pads face each other across a gap under the spacing, a violation of the
-    // checks although they are one net, and the default search does not price it inside a path.
+    // The way to change a track is a wrong-way step on the layer itself: without it the route
+    // is two vias and a stub on the next layer, whose two pads face each other across a gap
+    // under the spacing, a violation of the checks although they are one net.
     let (t, i, r) = pins_with(defaults(), [(300, 500), (1500, 700)]);
     assert_eq!(rules_of(&t, &i, &r), []);
+    let route = &r.routes[0];
+    assert!(route.vias.is_empty(), "{route:?}");
+    let jogs: Vec<_> = route
+        .wires
+        .iter()
+        .filter(|w| w.layer == 0 && w.a.x == w.b.x && w.a.y != w.b.y)
+        .collect();
+    assert_eq!(jogs.len(), 1, "{route:?}");
+    assert_eq!(length(route), 1400, "{route:?}");
 }
 
 /// The first pass of `scatter()` in small windows, with `first_inner` reroutes per net.
@@ -945,6 +958,7 @@ fn the_first_pass_with_the_queue_is_the_same_at_any_thread_count() {
         window_cost: 30,
         window_min: 1,
         first_inner: 2,
+        wrong_way_factor: 3,
         ..cheap(0)
     };
     let at = |threads| {
@@ -1099,4 +1113,94 @@ fn the_first_piece_of_a_window_leaves_the_approach_to_the_fixed_crossing_of_the_
     let r = pass(&i, &e, &o);
     assert_eq!(r.opens, Vec::<u32>::new());
     assert_eq!(rules_of(&t, &i, &r), []);
+}
+
+/// The wires of a route against the direction of their layer (the layers alternate from
+/// horizontal).
+fn wrong_way_wires(i: &DetailedInput, r: &RoutedNet) -> usize {
+    r.wires
+        .iter()
+        .filter(|w| {
+            let horizontal = i.layers[usize::from(w.layer)].horizontal;
+            w.a != w.b && (w.a.y == w.b.y) != horizontal
+        })
+        .count()
+}
+
+#[test]
+fn a_layer_with_rect_only_has_no_wrong_way_wire() {
+    // The pins of the jog test, on a layer whose polygons must be rectangles: the route changes
+    // track by vias, and the checks find no polygon that is not a rectangle.
+    let mut n = net(1, vec![term(300, 500, 0), term(1500, 700, 0)]);
+    n.wires = vec![(0, 0, 0, 0), (1, 0, 0, 0), (2, 0, 0, 0)];
+    let i = input(1, vec![n]);
+    let rect_only = |on: bool| {
+        tech(|r| {
+            r[0].spacing.push(sc_db::library::Spacing {
+                min: 100,
+                rule: sc_db::library::SpacingRule::Plain,
+            });
+            if on {
+                r[0].rect_only = Some(sc_db::library::RectOnly {
+                    except_non_core_pins: false,
+                });
+            }
+        })
+    };
+    let o = DetailedOptions {
+        wrong_way_factor: 3,
+        via_cost: 32,
+        ..options()
+    };
+    let t = rect_only(true);
+    let r = pass(&i, &store_of(t.clone(), Vec::new()), &o);
+    assert_eq!(r.opens, Vec::<u32>::new());
+    assert_eq!(wrong_way_wires(&i, &r.routes[0]), 0, "{:?}", r.routes[0]);
+    assert!(!r.routes[0].vias.is_empty(), "{:?}", r.routes[0]);
+    assert!(
+        rules_of(&t, &i, &r).iter().all(|v| v.0 != Rule::RectOnly),
+        "{:?}",
+        rules_of(&t, &i, &r)
+    );
+    // Without the rule the same input jogs.
+    let t = rect_only(false);
+    let r = pass(&i, &store_of(t, Vec::new()), &o);
+    assert_eq!(wrong_way_wires(&i, &r.routes[0]), 1, "{:?}", r.routes[0]);
+}
+
+#[test]
+fn a_layer_with_line_end_rules_has_no_wrong_way_step_and_the_pass_says_so() {
+    let mut n = net(1, vec![term(300, 500, 0), term(1500, 700, 0)]);
+    n.wires = vec![(0, 0, 0, 0), (1, 0, 0, 0), (2, 0, 0, 0)];
+    let i = input(1, vec![n]);
+    let t = end_to_end_tech();
+    let o = DetailedOptions {
+        wrong_way_factor: 3,
+        ..options()
+    };
+    let r = pass(&i, &store_of(t.clone(), Vec::new()), &o);
+    let notes: Vec<_> = r
+        .notes
+        .iter()
+        .map(|d| (d.code().as_str(), &d.message))
+        .collect();
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert_eq!(notes[0].0, "RTE0037");
+    assert!(notes[0].1.contains("library layer 2"), "{notes:?}");
+    // `m1` has no end rules and keeps its wrong-way steps: the jog is on it.
+    assert_eq!(wrong_way_wires(&i, &r.routes[0]), 1, "{:?}", r.routes[0]);
+    // With the factor 0 or without line ends there is nothing to say.
+    for o in [
+        DetailedOptions {
+            wrong_way_factor: 0,
+            ..o
+        },
+        DetailedOptions {
+            line_ends: false,
+            ..o
+        },
+    ] {
+        let r = pass(&i, &store_of(t.clone(), Vec::new()), &o);
+        assert_eq!(r.notes.len(), 0, "{:?}", r.notes);
+    }
 }

@@ -55,6 +55,8 @@ pub(super) struct Prices {
     pub min_area: u64,
     /// The length multiplier outside the guide.
     pub outside: u64,
+    /// The length factor of a wrong-way step.
+    pub across: u64,
 }
 
 impl Prices {
@@ -66,6 +68,7 @@ impl Prices {
             gap: u64::from(o.gap_cost) * 16,
             min_area: u64::from(o.min_area_cost) * 16,
             outside: u64::from(o.outside_guide),
+            across: u64::from(o.wrong_way_factor),
         }
     }
 }
@@ -148,6 +151,8 @@ struct NetView<'a> {
 pub(super) struct Extra {
     pub wire: Vec<u32>,
     pub via: Vec<u32>,
+    /// Per layer the price of each wrong-way site; empty without.
+    pub across: Vec<Vec<u32>>,
 }
 
 impl Extra {
@@ -159,6 +164,14 @@ impl Extra {
     #[inline]
     fn via(&self, n: usize) -> u64 {
         self.via.get(n).map_or(0, |&v| u64::from(v))
+    }
+
+    #[inline]
+    fn across(&self, l: usize, site: usize) -> u64 {
+        self.across
+            .get(l)
+            .and_then(|a| a.get(site))
+            .map_or(0, |&v| u64::from(v))
     }
 }
 
@@ -721,6 +734,40 @@ impl SearchGraph for NetView<'_> {
                 }
             }
         }
+        // Wrong-way steps to the neighbouring kept line, at the coordinates that have them.
+        if let Some(k0) = g.ww_at.get(c as usize).copied().filter(|&k| k != NONE) {
+            let nww = g.ww.len();
+            let wm = &marks.ww[l];
+            let mut across = |j: u32, site: usize| {
+                if !g.ww_has(site) {
+                    return;
+                }
+                let len = (g.pos_line[j as usize] - g.pos_line[i as usize]).unsigned_abs();
+                let mut cost = len * self.prices.across;
+                if !self.in_guide(l, j, c) {
+                    cost += cost * self.prices.outside;
+                }
+                cost += self.conflict(wm.short[site], self.prices.short);
+                cost += self.conflict(wm.space[site], self.prices.space);
+                cost += self.gap(wm.gap[site]);
+                cost += self.extra.across(l, site);
+                // The metal goes on, so the step counts to the minimum area.
+                let tk = if last_area == 0 {
+                    0
+                } else {
+                    let jog = (g.lines[j as usize] - g.lines[i as usize]).abs();
+                    (ke as i32 + jog / g.q).min(last_area) as u32
+                };
+                let h = self.h_at(l, g.pos_line[j as usize], g.pos_coord[c as usize]);
+                f(self.state(l, j, c, tk, CLS_START), cost, h);
+            };
+            if i + 1 < r_i1 {
+                across(i + 1, i as usize * nww + k0 as usize);
+            }
+            if i > r_i0 {
+                across(i - 1, (i - 1) as usize * nww + k0 as usize);
+            }
+        }
         // Links to extra nodes.
         for &(_, to) in self.g.links_of(g.node(i, c)) {
             let e = &self.g.extras[(to - self.g.first_extra) as usize];
@@ -936,13 +983,9 @@ pub(super) fn route_window(
         for &ti in &p.pins {
             let term_index = ti;
             let t = &net.terminals[ti as usize];
-            if let Some(node) = graph.terminal(
-                kit,
-                usize::from(t.layer),
-                t.at,
-                options.via_cost * 16,
-                options.wrong_way * 16,
-            ) {
+            if let Some(node) =
+                graph.terminal(kit, usize::from(t.layer), t.at, options.via_cost * 16)
+            {
                 let term = Term {
                     nodes: vec![node],
                     pad: t.via.is_some(),
@@ -957,13 +1000,7 @@ pub(super) fn route_window(
         }
         for &c in &p.crosses {
             if let Some((l, at)) = fixed_cross(cx, c) {
-                if let Some(node) = graph.terminal(
-                    kit,
-                    usize::from(l),
-                    at,
-                    options.via_cost * 16,
-                    options.wrong_way * 16,
-                ) {
+                if let Some(node) = graph.terminal(kit, usize::from(l), at, options.via_cost * 16) {
                     let term = Term {
                         nodes: vec![node],
                         pad: false,
@@ -1009,7 +1046,7 @@ pub(super) fn route_window(
         terms.push(v);
         fixed_terms.push(fx);
     }
-    graph.finish_links();
+    graph.finish_links(kit);
     // Marks of what is already there: fixed shapes and access vias, then the earlier windows and
     // the crossings. The order does not change a mark.
     let q = cx.reach;
@@ -1977,6 +2014,7 @@ mod tests {
             tech: &tech,
             ends: false,
             hops: true,
+            ww: crate::detailed::graph::WrongWay::default(),
         };
         // Along the line to x = 900 and back: the wire reaches 900, which a later path may join.
         let pts = [at(100, 5), at(300, 5), at(900, 5), at(300, 5)];
@@ -2004,6 +2042,7 @@ mod tests {
             tech: &tech,
             ends: false,
             hops: true,
+            ww: crate::detailed::graph::WrongWay::default(),
         };
         let (wires, _) = segments(&kit, &[at(100, 5), at(100, 50), at(400, 50)]);
         assert_eq!(wires.len(), 2);
@@ -2101,6 +2140,7 @@ mod tests {
                 tracks: tracks.clone(),
                 need: self.need,
                 along_pitch: 200,
+                wrong_way: false,
             };
             let pad = rect(-50, -50, 50, 50);
             Kit {
@@ -2118,6 +2158,7 @@ mod tests {
                 tech: &self.tech,
                 ends: true,
                 hops: false,
+                ww: crate::detailed::graph::WrongWay::default(),
             }
         }
     }
@@ -2149,6 +2190,17 @@ mod tests {
         target: u32,
         f: impl FnOnce(&NetView<'_>) -> T,
     ) -> T {
+        with_view_extra(kit, g, target, &Extra::default(), f)
+    }
+
+    /// [`with_view`] with the marker prices `extra`.
+    fn with_view_extra<T>(
+        kit: &Kit<'_>,
+        g: &WindowGraph,
+        target: u32,
+        extra: &Extra,
+        f: impl FnOnce(&NetView<'_>) -> T,
+    ) -> T {
         let nodes = g.first_extra as usize;
         let mut targets = vec![0u32; nodes];
         targets[target as usize] = 1;
@@ -2173,6 +2225,7 @@ mod tests {
                 gap: 16,
                 min_area: 128,
                 outside: 1,
+                across: 3,
             },
             aim: (x, x, y, y, l as i64),
             region: &region,
@@ -2181,7 +2234,7 @@ mod tests {
             epoch: 1,
             pad: &vec![false; nodes],
             price: &vec![0; nodes],
-            extra: &Extra::default(),
+            extra,
             states: g.first_extra_state as usize,
             ring: 64,
         };
@@ -2327,5 +2380,176 @@ mod tests {
         g.marks.end[up as usize * 6 + END_WIRE * 2 + 1] = ME;
         assert!(tip_free(&kit, &g, 0, 500, 1000, true, ME));
         assert_eq!(g.marks.end[0], EMPTY);
+    }
+    /// `m1` over `m2`, no spacing rules, no end rules, wrong-way steps on `m1` at every track of
+    /// `m2`, factor 3.
+    fn wrong_way_fix() -> Fix {
+        Fix {
+            tech: Tech::new(&[], &[], 1000, 1).0,
+            xs: vec![0, 2000],
+            need: 0,
+        }
+    }
+
+    fn wrong_way_kit(fix: &Fix) -> Kit<'_> {
+        let mut kit = fix.kit();
+        kit.ends = false;
+        kit.layers[0].wrong_way = true;
+        kit.ww = crate::detailed::graph::WrongWay {
+            factor: 3,
+            every: 1,
+            near: 0,
+        };
+        kit
+    }
+
+    fn wrong_way_graph(kit: &Kit<'_>) -> WindowGraph {
+        let mut g = graph(kit);
+        g.finish_links(kit);
+        g
+    }
+
+    /// The cost of the edge from `a` to `b` of the view, or `None` when there is none.
+    fn edge_cost(view: &NetView<'_>, a: u32, b: u32) -> Option<u64> {
+        let (l, i, c, ..) = view.decode_cls(view.state_of_node(a, 0)).unwrap();
+        let v = view.state(l, i, c, 0, 0);
+        let mut out = None;
+        view.edges(v, &[], |u, cost, _| {
+            if view.node_of_state(u) == b {
+                out = Some(cost);
+            }
+        });
+        out
+    }
+
+    #[test]
+    fn the_wrong_way_edge_costs_its_length_times_the_factor_and_each_mark_adds_its_price() {
+        let fix = wrong_way_fix();
+        let kit = wrong_way_kit(&fix);
+        let mut g = wrong_way_graph(&kit);
+        let a = node(&g, &kit, 0, 700, 500);
+        let b = node(&g, &kit, 0, 700, 700);
+        let far = node(&g, &kit, 0, 700, 900);
+        // 200 DBU is one pitch, 16 units: 3 times that.
+        assert_eq!(with_view(&kit, &g, b, |v| edge_cost(v, a, b)), Some(48));
+        // Both ways, and only to the neighbouring line.
+        assert_eq!(with_view(&kit, &g, a, |v| edge_cost(v, b, a)), Some(48));
+        assert_eq!(with_view(&kit, &g, far, |v| edge_cost(v, a, far)), None);
+        let site = {
+            let gr = &g.grids[0];
+            let i = gr.lines.binary_search(&500).unwrap();
+            let c = gr.coords.binary_search(&700).unwrap();
+            i * gr.ww.len() + gr.ww_at[c] as usize
+        };
+        let priced = |g: &WindowGraph, extra: &Extra| {
+            with_view_extra(&kit, g, b, extra, |v| edge_cost(v, a, b)).unwrap()
+        };
+        g.marks.ww[0].short[site] = OTHER;
+        assert_eq!(priced(&g, &Extra::default()), 48 + 64);
+        g.marks.ww[0].short[site] = ME;
+        assert_eq!(priced(&g, &Extra::default()), 48);
+        g.marks.ww[0].short[site] = EMPTY;
+        g.marks.ww[0].space[site] = OTHER;
+        assert_eq!(priced(&g, &Extra::default()), 48 + SPACE);
+        g.marks.ww[0].space[site] = EMPTY;
+        g.marks.ww[0].gap[site] = ME;
+        assert_eq!(priced(&g, &Extra::default()), 48 + 16);
+        g.marks.ww[0].gap[site] = OTHER;
+        assert_eq!(priced(&g, &Extra::default()), 48);
+        g.marks.ww[0].gap[site] = EMPTY;
+        let mut extra = Extra {
+            across: vec![vec![0; g.marks.ww[0].short.len()], Vec::new()],
+            ..Extra::default()
+        };
+        extra.across[0][site] = 40;
+        assert_eq!(priced(&g, &extra), 48 + 40);
+        // The price of the site one coordinate over does not price this step.
+        extra.across[0][site] = 0;
+        extra.across[0][site + 1] = 40;
+        assert_eq!(priced(&g, &extra), 48);
+    }
+
+    #[test]
+    fn the_search_with_wrong_way_edges_finds_the_least_cost_of_an_independent_search() {
+        // Bellman-Ford over the edges of every state, against the A* of the kernel, on random
+        // marks of every kind: the heuristic stays a lower bound with the factor above 1.
+        let fix = wrong_way_fix();
+        let kit = wrong_way_kit(&fix);
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let mut next = |m: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % m
+        };
+        let mut across_paths = 0;
+        for case in 0..40 {
+            let mut g = wrong_way_graph(&kit);
+            let owner = |r: u64| match r {
+                0 => OTHER,
+                1 => ME,
+                _ => EMPTY,
+            };
+            for m in &mut g.marks.ww[0].short {
+                *m = owner(next(6));
+            }
+            for m in &mut g.marks.ww[0].space {
+                *m = owner(next(5));
+            }
+            for m in &mut g.marks.ww[0].gap {
+                *m = owner(next(5));
+            }
+            for m in &mut g.marks.wire_space {
+                *m = owner(next(4));
+            }
+            for m in &mut g.marks.via_space {
+                *m = owner(next(4));
+            }
+            let nodes = g.first_extra as usize;
+            let (src, dst) = (next(nodes as u64) as u32, next(nodes as u64) as u32);
+            with_view(&kit, &g, dst, |view| {
+                let n = g.first_extra_state as usize;
+                let mut adj: Vec<Vec<(u32, u64)>> = vec![Vec::new(); n];
+                for v in 0..n as u32 {
+                    view.edges(v, &[], |u, cost, _| adj[v as usize].push((u, cost)));
+                }
+                let s = view.state_of_node(src, 0);
+                let mut dist = vec![u64::MAX; n];
+                dist[s as usize] = 0;
+                for _ in 0..n {
+                    let mut changed = false;
+                    for v in 0..n {
+                        if dist[v] == u64::MAX {
+                            continue;
+                        }
+                        for &(u, c) in &adj[v] {
+                            if dist[v] + c < dist[u as usize] {
+                                dist[u as usize] = dist[v] + c;
+                                changed = true;
+                            }
+                        }
+                    }
+                    if !changed {
+                        break;
+                    }
+                }
+                let t = view.state_of_node(dst, 0);
+                let mut w = SearchWork::default();
+                let found = w.run(view, [(s, 0)]).unwrap();
+                assert_eq!(found.cost, dist[t as usize], "case {case}");
+                let mut v = found.node;
+                while let Some(q) = w.parent(v) {
+                    let (a, b) = (view.node_of_state(v), view.node_of_state(q));
+                    let (la, lb) = (g.layer_of(a), g.layer_of(b));
+                    let (ia, ca) = g.split(la, a);
+                    let (ib, cb) = g.split(lb, b);
+                    if la == 0 && lb == 0 && ca == cb && ia != ib {
+                        across_paths += 1;
+                    }
+                    v = q;
+                }
+            });
+        }
+        assert!(across_paths > 0, "no optimal path used a wrong-way step");
     }
 }

@@ -39,7 +39,7 @@ use self::graph::{Kit, LayerInfo, PairVia};
 use self::prep::{Crossing, NetGuide, Piece};
 use self::window::{Context, WindowOut, route_window};
 use crate::access::{AccessVia, PhaseTime};
-use crate::codes::{NO_LAYER_VIA, NOT_ALTERNATING};
+use crate::codes::{NO_LAYER_VIA, NOT_ALTERNATING, WRONG_WAY_OFF};
 
 /// A wire of a guide: layer, row or column, first and last `GCell` along it.
 pub type GWire = (u8, u16, u16, u16);
@@ -120,8 +120,13 @@ pub struct DetailedOptions {
     pub outside_guide: u32,
     /// The price of a segment that cannot meet the minimum area.
     pub min_area_cost: u32,
-    /// The price of a wrong-way stub from an off-track point.
-    pub wrong_way: u32,
+    /// The length factor of wrong-way wire on one-direction layers (steps against the direction
+    /// and stubs from off-track points); 0 switches wrong-way wiring off.
+    pub wrong_way_factor: u32,
+    /// Wrong-way steps at every this many coordinates on a track of the layer above (at least 1).
+    pub wrong_way_every: u32,
+    /// Wrong-way steps at every coordinate within this many coordinates and tracks of a terminal.
+    pub wrong_way_near: u32,
     /// Mark the line-end and corner regions of shapes as spacing conflicts.
     pub line_ends: bool,
     /// Price the vias at the ends of a short run inside a path.
@@ -227,6 +232,8 @@ pub struct DetailedResult {
     pub times: Vec<PhaseTime>,
     /// The repair, per iteration.
     pub repair: repair::RepairReport,
+    /// The notes of the pass, in layer order.
+    pub notes: Vec<Diagnostic>,
 }
 
 fn bbox(pieces: impl Iterator<Item = Rect>) -> Option<Rect> {
@@ -310,9 +317,10 @@ fn kit_of<'a>(
     input: &'a DetailedInput,
     pairs: Vec<PairVia>,
     tech: &'a Tech,
-    ends: bool,
-    hops: bool,
+    options: &DetailedOptions,
+    notes: &mut Vec<Diagnostic>,
 ) -> Result<Kit<'a>, Diagnostic> {
+    let (ends, hops) = (options.line_ends, options.gap_hops);
     let mut layers = Vec::with_capacity(input.layers.len());
     let n = input.layers.len();
     for w in input.layers.windows(2) {
@@ -355,6 +363,21 @@ fn kit_of<'a>(
         if p > 0 {
             smallest = smallest.min(p);
         }
+        // Wrong-way steps: a layer whose polygons must be rectangles (`LEF58_RECTONLY`) has none,
+        // and a layer with line-end rules has none (a step would need its own arrival class
+        // for the end rules), which is a note.
+        let lib = usize::from(x.lib);
+        let rect_only = tech.layers.get(lib).is_some_and(|t| t.rect_only);
+        let end_rules = ends && graph::has_end_rules(tech, lib);
+        if options.wrong_way_factor > 0 && n > 1 && !rect_only && end_rules {
+            notes.push(Diagnostic::new(
+                WRONG_WAY_OFF,
+                format!(
+                    "wrong-way wiring is off on library layer {}: the layer has line-end rules",
+                    x.lib
+                ),
+            ));
+        }
         layers.push(LayerInfo {
             lib: x.lib,
             horizontal: x.horizontal,
@@ -362,6 +385,7 @@ fn kit_of<'a>(
             tracks: x.tracks.clone(),
             need,
             along_pitch: along,
+            wrong_way: options.wrong_way_factor > 0 && n > 1 && !rect_only && !end_rules,
         });
     }
     Ok(Kit {
@@ -373,6 +397,11 @@ fn kit_of<'a>(
         tech,
         ends,
         hops,
+        ww: graph::WrongWay {
+            factor: options.wrong_way_factor,
+            every: options.wrong_way_every.max(1),
+            near: options.wrong_way_near,
+        },
     })
 }
 
@@ -395,13 +424,7 @@ pub fn window_plan(
     options: &DetailedOptions,
 ) -> Result<Vec<PlannedWindow>, Diagnostic> {
     let pairs = choose_vias(input, store.tech())?;
-    let kit = kit_of(
-        input,
-        pairs,
-        store.tech(),
-        options.line_ends,
-        options.gap_hops,
-    )?;
+    let kit = kit_of(input, pairs, store.tech(), options, &mut Vec::new())?;
     let guides: Vec<NetGuide> = input.nets.iter().map(|n| prep::guide_of(&kit, n)).collect();
     let cost = prep::cost_grid(&kit, &guides, store)?;
     let (mut windows, of) = prep::split_windows(
@@ -444,7 +467,8 @@ pub fn route(
         times: Vec::new(),
     };
     let pairs = choose_vias(input, tech)?;
-    let kit = kit_of(input, pairs, tech, options.line_ends, options.gap_hops)?;
+    let mut notes = Vec::new();
+    let kit = kit_of(input, pairs, tech, options, &mut notes)?;
     let ids: Vec<(usize, usize)> = (0..input.nets.len())
         .step_by(1 << 10)
         .map(|s| (s, (s + (1 << 10)).min(input.nets.len())))
@@ -669,6 +693,7 @@ pub fn route(
         stats,
         times: clock.times,
         repair: report,
+        notes,
     })
 }
 

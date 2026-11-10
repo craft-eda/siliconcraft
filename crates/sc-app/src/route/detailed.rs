@@ -562,7 +562,9 @@ params = { }
             gap_cost: clamp(knobs.gap_cost),
             outside_guide: clamp(knobs.outside_guide),
             min_area_cost: clamp(knobs.min_area_cost),
-            wrong_way: clamp(knobs.wrong_way),
+            wrong_way_factor: clamp(knobs.wrong_way_factor),
+            wrong_way_every: clamp(knobs.wrong_way_every),
+            wrong_way_near: clamp(knobs.wrong_way_near),
             line_ends: knobs.line_ends,
             gap_hops: knobs.gap_hops,
             iterations: clamp(knobs.iterations),
@@ -589,6 +591,9 @@ params = { }
             timed: p.times_out.is_some(),
         };
         let r = route(&input, store, &o, &ctx.env.job)?;
+        for n in &r.notes {
+            ctx.env.emit(n.clone());
+        }
         let s = r.stats;
         if !r.opens.is_empty() || missing > 0 {
             let first: Vec<String> = r

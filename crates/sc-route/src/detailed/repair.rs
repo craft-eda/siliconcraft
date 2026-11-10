@@ -746,6 +746,7 @@ fn extra_of(kit: &Kit<'_>, g: &WindowGraph, markers: &[Marker]) -> Extra {
     let mut e = Extra {
         wire: vec![0; nodes],
         via: vec![0; nodes],
+        across: g.marks.ww.iter().map(|m| vec![0; m.short.len()]).collect(),
     };
     fill_extra(kit, g, markers, &mut e);
     e
@@ -780,6 +781,13 @@ fn fill_extra(kit: &Kit<'_>, g: &WindowGraph, markers: &[Marker], e: &mut Extra)
                             e.wire[n] = e.wire[n].max(price.min(u64::from(u32::MAX)) as u32);
                         }
                     }
+                }
+                // Wrong-way steps whose metal meets the marker.
+                if let Some(across) = e.across.get_mut(l) {
+                    let p = price.min(u64::from(u32::MAX)) as u32;
+                    g.ww_sites_near(kit, l, (a0, a1, b0, b1), 0, |_, _, site| {
+                        across[site] = across[site].max(p);
+                    });
                 }
                 if let Some(p) = kit.pairs.get(l) {
                     add_sites(g, l, info.horizontal, p.bottom, r, price, &mut e.via);
@@ -1158,8 +1166,7 @@ fn route_plans(
         let mut v: Vec<Term> = Vec::new();
         let mut of: Vec<u32> = Vec::new();
         for (k, &(l, at, pin)) in p.terms.iter().enumerate() {
-            let at_node =
-                graph.terminal(kit, usize::from(l), at, o.via_cost * 16, o.wrong_way * 16);
+            let at_node = graph.terminal(kit, usize::from(l), at, o.via_cost * 16);
             let on_pad = pin.is_some_and(|k| net.terminals[k as usize].via.is_some());
             if let Some(i) = of.iter().position(|&x| x == p.groups[k]) {
                 v[i].pad = false;
@@ -1181,7 +1188,7 @@ fn route_plans(
         }
         terms.push(v);
     }
-    graph.finish_links();
+    graph.finish_links(kit);
     mark_engine(&mut graph, kit, engine, grown(w.rect, kit.tech.max_halo()));
     let nodes = graph.first_extra as usize + graph.extras.len();
     let states = graph.first_extra_state as usize + graph.extras.len();
@@ -2223,6 +2230,7 @@ mod tests {
             tracks: (0..100).map(|k| 100 + 200 * k).collect(),
             need: 0,
             along_pitch: 200,
+            wrong_way: false,
         }
     }
 
@@ -2274,6 +2282,7 @@ mod tests {
             tech: &tech,
             ends: false,
             hops: true,
+            ww: crate::detailed::graph::WrongWay::default(),
         };
         f(&kit)
     }
@@ -2504,7 +2513,9 @@ mod tests {
             gap_cost: 1,
             outside_guide: 0,
             min_area_cost: 0,
-            wrong_way: 0,
+            wrong_way_factor: 0,
+            wrong_way_every: 10,
+            wrong_way_near: 2,
             line_ends: true,
             gap_hops: false,
             iterations: 7,
