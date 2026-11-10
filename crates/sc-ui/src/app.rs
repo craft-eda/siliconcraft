@@ -68,13 +68,14 @@ impl TitlebarIcon {
         mark
     }
 }
-/// The three direct canvas gestures exposed by the source-style tool rail.
+/// The direct canvas gestures exposed by the source-style tool rail.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(crate) enum Tool {
     #[default]
     Select,
     Pan,
     Zoom,
+    Ruler,
 }
 
 impl Tool {
@@ -83,6 +84,7 @@ impl Tool {
             Self::Select => "Select",
             Self::Pan => "Pan",
             Self::Zoom => "Zoom",
+            Self::Ruler => "Ruler (K)",
         }
     }
     pub(super) const fn icon(self) -> &'static str {
@@ -90,6 +92,7 @@ impl Tool {
             Self::Select => "dc-selection",
             Self::Pan => "hand",
             Self::Zoom => "zoom-in",
+            Self::Ruler => "ruler",
         }
     }
 }
@@ -104,7 +107,7 @@ pub fn native_options() -> Result<eframe::NativeOptions, Box<dyn std::error::Err
         renderer: eframe::Renderer::Wgpu,
         viewport: window::decorate(
             egui::ViewportBuilder::default()
-                .with_title("SiliconCraft")
+                .with_title(sc_craft_adapter::brand::APP_NAME)
                 .with_icon(icon)
                 .with_inner_size([1512.0, 982.0])
                 .with_min_inner_size([900.0, 600.0])
@@ -182,7 +185,10 @@ fn show_tool_hint(ui: &mut egui::Ui, tool: Tool, tokens: &theme::Tokens) {
                 let hint = match tool {
                     Tool::Select => "Click to select an object · Drag to pan the layout",
                     Tool::Pan => "Drag to pan the layout",
-                    Tool::Zoom => "Click to zoom in",
+                    Tool::Zoom => "Drag a rectangle to zoom to it · Click to zoom in, Alt or Shift out · Esc cancels",
+                    Tool::Ruler => {
+                        "Drag to measure · Shift keeps it level or plumb · Esc cancels · Alt turns snapping off · Shift+K clears the rulers · Middle drag pans"
+                    }
                 };
                 ui.label(egui::RichText::new(hint).size(12.5).color(tokens.text));
             });
@@ -312,9 +318,10 @@ impl Workstation {
         };
         if let Some(text) = saved {
             match settings::decode(text) {
-                Ok((brightness, workspace)) => {
+                Ok((brightness, workspace, view_rulers)) => {
                     app.brightness = brightness;
                     app.workspace = workspace;
+                    app.model.view_rulers = view_rulers;
                 }
                 Err(error) => {
                     app.diagnostics.push(format!(
@@ -562,8 +569,8 @@ impl eframe::App for Workstation {
             #[expect(deprecated, reason = "Area identity must remain stable between frames")]
             let id = egui::Id::new("canvas-tools-floating");
             let size = ctx.memory(|memory| memory.area_rect(id)).map_or(
-                egui::vec2(toolbar::width(&self.toolbar) - 6.0, 160.0),
-                |rect| egui::vec2(rect.width(), rect.height().min(160.0)),
+                egui::vec2(toolbar::width(&self.toolbar) - 6.0, 220.0),
+                |rect| egui::vec2(rect.width(), rect.height().min(220.0)),
             );
             let position = toolbar::clamp(position, size, ctx.content_rect());
             egui::Area::new(id)
@@ -620,6 +627,11 @@ impl eframe::App for Workstation {
         if let Some(tool) = toolbar_output.selected {
             self.model.tool = tool;
         }
+        if toolbar_output.clear_rulers
+            && let Some(c) = self.model.conn.as_mut()
+        {
+            c.rulers.clear();
+        }
         if toolbar_output.fit {
             self.dispatch(menu::Action::FitView, &ctx);
         }
@@ -664,7 +676,7 @@ impl eframe::App for Workstation {
         if self.persistence_blocked {
             return;
         }
-        match settings::encode(self.brightness, &self.workspace) {
+        match settings::encode(self.brightness, &self.workspace, self.model.view_rulers) {
             Ok(value) => storage.set_string(settings::KEY, value),
             Err(error) => self.diagnostics.push(error),
         }
@@ -988,7 +1000,7 @@ mod tests {
 
     #[test]
     fn saved_medium_dark_controls_widgets_under_light_system_theme() -> Result<(), String> {
-        let saved = settings::encode(Brightness::MediumDark, &Workspace::default())?;
+        let saved = settings::encode(Brightness::MediumDark, &Workspace::default(), false)?;
         let app = Workstation::from_saved(Some(&saved));
         assert_eq!(app.brightness, Brightness::MediumDark);
         let ctx = egui::Context::default();

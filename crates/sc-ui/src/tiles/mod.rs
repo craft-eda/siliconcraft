@@ -672,11 +672,33 @@ pub fn slot_of(kind: Kind) -> Option<usize> {
     gpu::ORDER.iter().position(|k| *k == kind)
 }
 
-/// The slot of the global switch of `kind`: the enclosures of a via follow the switch of vias.
+/// The slot of the global switch of `kind`: the enclosures of a via follow the switch of vias,
+/// and special wiring the switch of the regular wiring it is the counterpart of.
 fn switch_slot(kind: Kind) -> Option<usize> {
-    match kind {
+    match kind.regular() {
         Kind::ViaBelow | Kind::ViaAbove => slot_of(Kind::Vias),
-        _ => slot_of(kind),
+        k => slot_of(k),
+    }
+}
+
+/// The two wiring classes: regular wiring and special wiring, with their vias.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Classes {
+    /// Regular wiring is drawn and picked.
+    pub signal: bool,
+    /// Special wiring is drawn and picked.
+    pub power: bool,
+    /// The obstructions of the layers are drawn; off by default.
+    pub obstructions: bool,
+}
+
+impl Default for Classes {
+    fn default() -> Self {
+        Self {
+            signal: true,
+            power: true,
+            obstructions: false,
+        }
     }
 }
 
@@ -691,31 +713,59 @@ pub struct Visibility {
     pub tech_on: std::collections::BTreeSet<u16>,
     /// The kinds that are off on a technology layer.
     pub tech_off: std::collections::BTreeSet<(u16, Kind)>,
+    /// Regular wiring and its vias are drawn and picked.
+    pub signal: bool,
+    /// Special wiring (power grid, stripes, rings) and its vias are drawn and picked.
+    pub power: bool,
+    /// The obstructions of the layers are drawn (on top of the layer and kind switches).
+    pub obstructions: bool,
 }
 
 impl Visibility {
-    /// True when `kind` of the blob `group` is drawn and can be picked.
+    /// True when `kind` of the blob `group` is drawn and can be picked. Special wiring follows the
+    /// switches of its regular counterpart and, on top of them, the Power switch; regular wiring
+    /// the Signal switch, and obstructions the Obstructions switch.
     #[must_use]
     pub fn shows(&self, group: u16, kind: Kind) -> bool {
-        switch_slot(kind).is_some_and(|s| self.mask[s])
+        let regular = kind.regular();
+        let class = if kind.is_special() {
+            self.power
+        } else if matches!(
+            kind,
+            Kind::Wires | Kind::Vias | Kind::ViaBelow | Kind::ViaAbove
+        ) {
+            self.signal
+        } else if kind == Kind::Obstructions {
+            self.obstructions
+        } else {
+            true
+        };
+        class
+            && switch_slot(kind).is_some_and(|s| self.mask[s])
             && (group == sc_tiles::PLACEMENT
-                || (self.tech_on.contains(&group) && !self.tech_off.contains(&(group, kind))))
+                || (self.tech_on.contains(&group) && !self.tech_off.contains(&(group, regular))))
     }
 }
 
-/// The feature under `p` (DBU), preferring pins, then I/O pins, vias, wires, instances, blockages,
-/// rows, among the kinds `shows` accepts. A tolerance widens every rectangle so tiny pins can be
-/// hit. Obstructions have no object and are not picked.
+/// The feature under `p` (DBU), preferring pins, then I/O pins, vias, wires, instances, macros,
+/// blockages, rows (special wiring before the regular wiring it is drawn over), among the kinds
+/// `shows` accepts. A tolerance widens every rectangle so tiny pins can be hit. Obstructions
+/// have no object and are not picked.
 #[must_use]
 pub fn pick(tile: &Tile, p: [f64; 2], tol: f64, shows: &dyn Fn(Kind) -> bool) -> Option<Feature> {
     for kind in [
         Kind::Pins,
         Kind::IoPins,
+        Kind::SpecialVias,
         Kind::Vias,
+        Kind::SpecialViaBelow,
         Kind::ViaBelow,
+        Kind::SpecialViaAbove,
         Kind::ViaAbove,
+        Kind::SpecialWires,
         Kind::Wires,
         Kind::Instances,
+        Kind::Macros,
         Kind::Blockages,
         Kind::Rows,
     ] {

@@ -48,6 +48,7 @@ fn meta(cid: &str) -> ClientMeta {
 
 fn meta_with(cid: &str, groups: Vec<u16>) -> ClientMeta {
     ClientMeta {
+        dbu_per_micron: None,
         cid: cid.into(),
         world: world(),
         die: None,

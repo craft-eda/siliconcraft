@@ -208,7 +208,7 @@ pub fn platform_bar(workspace: &Workspace, brightness: Brightness) -> MenuBar {
     craft_menu::layout(
         &bar(workspace, brightness),
         Target::current(),
-        &LayoutOptions::new("SiliconCraft"),
+        &LayoutOptions::new(crate::brand::APP_NAME),
     )
     .bar
 }
@@ -295,7 +295,7 @@ pub fn sync_native(
     menu.sync(craft_menu::layout(
         &bar(workspace, brightness),
         Target::Mac,
-        &LayoutOptions::new("SiliconCraft"),
+        &LayoutOptions::new(crate::brand::APP_NAME),
     ));
 }
 

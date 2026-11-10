@@ -23,24 +23,31 @@ use super::{Draw, GpuWork, Loaded, Residency, instance_rect};
 pub const ORDER: [Kind; SLOTS] = [
     Kind::Rows,
     Kind::Blockages,
+    Kind::Macros,
     Kind::Instances,
     Kind::Pins,
     Kind::IoPins,
     Kind::Obstructions,
     Kind::Wires,
+    Kind::SpecialWires,
     Kind::Vias,
+    Kind::SpecialVias,
     Kind::ViaBelow,
+    Kind::SpecialViaBelow,
     Kind::ViaAbove,
+    Kind::SpecialViaAbove,
 ];
 
 /// The number of drawn kinds.
-pub const SLOTS: usize = 10;
+pub const SLOTS: usize = 15;
 
-/// The slots in paint order. The enclosures of a via are painted before its cut, so the cut is on
+/// The slots in paint order. The obstructions of a layer are painted before its pins, so a pin is
+/// never under the hatch of an obstruction of its own layer. The enclosures of a via are painted
+/// before its cut, so the cut is on
 /// top of the metal patch it sits in. They are in the blob of the cut layer, so they are painted
 /// with that group (between the metal below and the metal above, `group_rank`), not with the
 /// draws of the metal they are coloured like.
-pub const PAINT: [usize; SLOTS] = [0, 1, 2, 3, 4, 5, 6, 8, 9, 7];
+pub const PAINT: [usize; SLOTS] = [0, 1, 2, 3, 6, 4, 5, 7, 8, 11, 12, 13, 14, 9, 10];
 
 /// The vectors and the raster of one kind in a tile, the technology layers of the kind merged.
 fn of_kind(tile: &Tile, kind: Kind) -> (Vec<Feature>, Option<Box<[u8; RASTER_LEN]>>) {
@@ -83,6 +90,21 @@ pub struct LayerStyle {
     pub tier: u32,
     /// Gain of the coverage of a raster.
     pub boost: f32,
+    /// The width of the outline of a rectangle in points; 0 is one physical pixel.
+    pub outline: f32,
+}
+
+impl LayerStyle {
+    /// The width of the outline in physical pixels at `ppp` pixels per point: the width in
+    /// points, or one pixel when the style gives none.
+    #[must_use]
+    pub fn outline_px(&self, ppp: f32) -> f32 {
+        if self.outline > 0.0 {
+            self.outline * ppp
+        } else {
+            OUTLINE_PX
+        }
+    }
 }
 
 /// The pattern number the shader uses.
@@ -156,6 +178,11 @@ fn layer(g: &sc_render::GeometryStyle, boost: f32) -> LayerStyle {
         cut: g.cut,
         tier: u32::from(g.tier),
         boost,
+        outline: if g.stroke.width > OUTLINE_PX {
+            g.stroke.width
+        } else {
+            0.0
+        },
     }
 }
 
@@ -186,14 +213,11 @@ fn solid(g: &sc_render::GeometryStyle, boost: f32) -> LayerStyle {
 /// cut layer's outline and cross or a metal's outline and fill, obstructions the cross pattern,
 /// pins a solid fill.
 #[must_use]
-pub fn tech_style(kind: Kind, g: &sc_render::GeometryStyle) -> LayerStyle {
+pub fn tech_style(kind: Kind, g: &sc_render::GeometryStyle, hatch: f32) -> LayerStyle {
     match kind {
         Kind::Pins => solid(g, 4.0),
-        Kind::Obstructions => LayerStyle {
-            pattern: pattern_number(sc_render::FillPattern::Cross),
-            cut: false,
-            ..layer(g, 1.5)
-        },
+        // An outline and a sparse hatch, no fill: it must not hide what is on or under it.
+        Kind::Obstructions => layer(&crate::view_style::obstruction_style(g, hatch), 1.5),
         Kind::Vias if g.cut => layer(g, 4.0),
         // The enclosure of a via is a patch of the metal it lies on, with its colour and pattern.
         Kind::ViaBelow | Kind::ViaAbove => layer(g, 4.0),
@@ -225,15 +249,22 @@ pub fn placement_styles(style: &sc_render::RenderStyle) -> [LayerStyle; SLOTS] {
         }
     };
     let instances = layer(&tint(style.object(ObjectRole::Cell), 0.18), 1.0);
+    // A macro is opaque: its fill is the canvas colour at full alpha, so nothing below shows.
+    let macros = layer(&style.object(ObjectRole::Block), 1.0);
     let pins = solid(&style.object(ObjectRole::Macro), 4.0);
     let io = solid(&style.object(ObjectRole::Timing), 4.0);
     let unused = layer(&style.unknown, 1.0);
     [
         rows,
         layer(&blockage, 1.5),
+        macros,
         instances,
         pins,
         io,
+        unused,
+        unused,
+        unused,
+        unused,
         unused,
         unused,
         unused,
@@ -260,11 +291,13 @@ struct Uniform {
     offset_lo: [f32; 2],
     /// How far a raster quad reaches past its tile, in pixels.
     ext_px: f32,
-    pad: f32,
+    /// The width of the outline of a rectangle in physical pixels.
+    outline_px: f32,
 }
 
 struct GpuLayer {
     slot: usize,
+    /// The buffer and the number of rectangles.
     instances: Option<(wgpu::Buffer, u32)>,
     raster: Option<wgpu::BindGroup>,
 }
@@ -557,6 +590,10 @@ pub struct TileCallback {
     pub draws: Vec<Draw>,
     /// Physical pixels per DBU.
     pub scale: f32,
+    /// Physical pixels per point (the outline of a macro is 1.5 points).
+    pub ppp: f32,
+    /// The alpha of the hatch of an obstruction (`RenderStyle::obstruction_alpha`).
+    pub hatch: f32,
     /// Canvas size in physical pixels.
     pub view: [f32; 2],
     /// What is switched on.
@@ -611,7 +648,14 @@ impl TileCallback {
         if group == sc_tiles::PLACEMENT {
             return self.placement[slot];
         }
-        group_style(&self.tech, &self.unknown, &self.routing, group, ORDER[slot])
+        group_style(
+            &self.tech,
+            &self.unknown,
+            &self.routing,
+            group,
+            ORDER[slot],
+            self.hatch,
+        )
     }
 }
 
@@ -637,7 +681,10 @@ pub fn group_style(
     routing: &[bool],
     group: u16,
     kind: Kind,
+    hatch: f32,
 ) -> LayerStyle {
+    // Special wiring looks like the regular wiring it is the counterpart of.
+    let kind = kind.regular();
     let layer = if matches!(kind, Kind::ViaBelow | Kind::ViaAbove) {
         enclosure_metal(routing, group, kind).unwrap_or(group)
     } else {
@@ -646,7 +693,7 @@ pub fn group_style(
     let g = tech
         .binary_search_by_key(&u32::from(layer), |(id, _)| *id)
         .map_or(unknown, |i| &tech[i].1);
-    tech_style(kind, g)
+    tech_style(kind, g, hatch)
 }
 
 impl CallbackTrait for TileCallback {
@@ -713,7 +760,7 @@ impl CallbackTrait for TileCallback {
                         tier: st.tier,
                         offset_lo: d.offset_lo,
                         ext_px: RASTER_EXT_PX,
-                        pad: 0.0,
+                        outline_px: st.outline_px(self.ppp),
                     };
                     let at = bytes.len();
                     bytes.extend_from_slice(bytemuck::bytes_of(&u));
@@ -798,6 +845,9 @@ mod tests {
     use super::*;
     use sc_render::{FillPattern, GeometryStyle};
 
+    /// The alpha of the hatch in the tests.
+    const H: f32 = crate::view_style::OBSTRUCTION_HATCH_ALPHA_DARK;
+
     fn metal() -> GeometryStyle {
         GeometryStyle {
             fill: egui::Color32::from_rgba_unmultiplied(40, 120, 200, 30),
@@ -808,27 +858,60 @@ mod tests {
     }
 
     #[test]
+    fn pins_are_painted_above_obstructions_and_macros_below_every_technology_layer() {
+        let at = |k: Kind| PAINT.iter().position(|s| ORDER[*s] == k).unwrap();
+        // Within a group: the obstructions, then the pins, then the wires.
+        assert!(at(Kind::Obstructions) < at(Kind::Pins));
+        assert!(at(Kind::Pins) < at(Kind::Wires));
+        assert!(at(Kind::Macros) < at(Kind::Instances));
+        // Every slot is painted once.
+        let mut once = PAINT.to_vec();
+        once.sort_unstable();
+        assert_eq!(once, (0..SLOTS).collect::<Vec<_>>());
+        // The placement group, which holds the macros, is painted before every technology layer.
+        for g in [0u16, 1, 12, 4000] {
+            assert!(super::super::group_rank(sc_tiles::PLACEMENT) < super::super::group_rank(g));
+        }
+        let g = metal();
+        // The obstruction reaches the GPU style as a sparse cross at the alpha of the token.
+        let o = tech_style(Kind::Obstructions, &g, H);
+        assert_eq!(o.pattern, pattern_number(FillPattern::Cross));
+        assert_eq!(o.tier, 2);
+        assert!(
+            (o.pattern_color[3] - H).abs() < 0.01,
+            "{:?}",
+            o.pattern_color
+        );
+        // The obstruction has no fill; the pin is solid.
+        assert_eq!(tech_style(Kind::Obstructions, &g, H).fill[3], 0.0);
+        assert_eq!(
+            tech_style(Kind::Pins, &g, H).fill,
+            tech_style(Kind::Pins, &g, H).stroke
+        );
+    }
+
+    #[test]
     fn the_look_follows_the_kind_on_a_layer() {
         let g = metal();
         let diagonal = pattern_number(FillPattern::Diagonal);
         // A wire keeps the translucent fill and the pattern of the routing direction.
-        let wire = tech_style(Kind::Wires, &g);
+        let wire = tech_style(Kind::Wires, &g, H);
         assert_eq!(wire.pattern, diagonal);
         assert!(wire.fill[3] > 0.0 && wire.fill[3] < 0.3, "{:?}", wire.fill);
         assert_eq!(wire.stroke, rgba(g.stroke.color));
         assert!(!wire.cut);
         // A pin is filled with the outline colour and has no pattern.
-        let pin = tech_style(Kind::Pins, &g);
+        let pin = tech_style(Kind::Pins, &g, H);
         assert_eq!((pin.pattern, pin.fill), (0, pin.stroke));
         // An obstruction is crossed.
         assert_eq!(
-            tech_style(Kind::Obstructions, &g).pattern,
+            tech_style(Kind::Obstructions, &g, H).pattern,
             pattern_number(FillPattern::Cross)
         );
         // The cut layer is an outline and a cross with no fill; an enclosure is a patch of its
         // metal with the pattern of the metal.
-        assert_eq!(tech_style(Kind::Vias, &g).pattern, 0);
-        assert_eq!(tech_style(Kind::ViaBelow, &g).pattern, diagonal);
+        assert_eq!(tech_style(Kind::Vias, &g, H).pattern, 0);
+        assert_eq!(tech_style(Kind::ViaBelow, &g, H).pattern, diagonal);
         let cut = tech_style(
             Kind::Vias,
             &GeometryStyle {
@@ -837,6 +920,7 @@ mod tests {
                 pattern: FillPattern::None,
                 ..g
             },
+            H,
         );
         assert!(cut.cut && cut.pattern == 0 && cut.fill[3] == 0.0);
     }
@@ -917,7 +1001,7 @@ mod tests {
         use crate::view_style::{LayerScheme, resolve};
         for dark in [true, false] {
             for scheme in [LayerScheme::Generated, LayerScheme::Classic] {
-                let st = placement_styles(&resolve(&[], dark, scheme))[2];
+                let st = placement_styles(&resolve(&[], dark, scheme))[3];
                 assert!(st.fill[3] < st.stroke[3], "the cell box is translucent");
                 let mut today_differs = false;
                 for cell in [
@@ -950,12 +1034,12 @@ mod tests {
     fn raster_gain_keeps_the_boost_of_a_solid_style_and_draws_edges_only_for_visible_outlines() {
         use crate::view_style::{LayerScheme, resolve};
         let style = resolve(&[], true, LayerScheme::Generated);
-        let pins = placement_styles(&style)[3];
+        let pins = placement_styles(&style)[4];
         assert_eq!(
             raster_gain(&pins, Some([100, 100]), 0.1),
             (pins.boost, false)
         );
-        let cell = placement_styles(&style)[2];
+        let cell = placement_styles(&style)[3];
         // Without a size, or with a cut: the boost.
         assert_eq!(raster_gain(&cell, None, 1.0), (cell.boost, false));
         // A cell of 1 px: all outline, no edges; of 40 px: the fill plus the outline share.
@@ -969,6 +1053,7 @@ mod tests {
     fn cut_row_shows_the_enclosures_in_the_metal_colour() {
         use crate::view_style::{LayerScheme, catalog_of, resolve};
         let meta = sc_tiles::route::ClientMeta {
+            dbu_per_micron: None,
             cid: "ab".repeat(32),
             world: World {
                 origin: [0, 0],
@@ -1000,9 +1085,10 @@ mod tests {
                 &meta.tech_routing,
                 group,
                 kind,
+                H,
             )
         };
-        let of = |layer: u32, kind: Kind| tech_style(kind, &st.technology(layer));
+        let of = |layer: u32, kind: Kind| tech_style(kind, &st.technology(layer), H);
         // Below the cut on via1 is met1, above is met2; on via2 met2 and met3.
         assert_eq!(
             enclosure_metal(&meta.tech_routing, 1, Kind::ViaBelow),
@@ -1039,7 +1125,7 @@ mod tests {
         // The enclosure of a cut with no metal listed falls back to the cut layer's own style
         // (no table of routing layers: the unknown layer or the cut).
         assert_eq!(
-            group_style(&st.technologies, &st.unknown, &[], 1, Kind::ViaBelow),
+            group_style(&st.technologies, &st.unknown, &[], 1, Kind::ViaBelow, H),
             of(1, Kind::ViaBelow)
         );
     }
@@ -1341,10 +1427,103 @@ mod tests {
         // Rows are outlines, blockages carry the backward diagonal, pins are solid.
         assert_eq!(s[0].pattern, 0);
         assert_eq!(s[1].pattern, pattern_number(FillPattern::ReverseDiagonal));
-        assert_eq!(s[3].fill, s[3].stroke);
+        assert_eq!(s[4].fill, s[4].stroke);
         assert_eq!(
-            s[2].stroke,
+            s[3].stroke,
             rgba(style.object(sc_render::ObjectRole::Cell).stroke.color)
         );
+        assert_eq!(ORDER[2], Kind::Macros);
+    }
+
+    /// The colour of one pixel of a rectangle of `st`, as the shader makes it: the fill over the
+    /// destination, then the pattern, then the outline (`outline_px` wide) when the pixel is at
+    /// `edge` pixels from the border. `dst` is premultiplied, as is the blend of the pipeline.
+    fn shade(
+        st: &LayerStyle,
+        dst: [f32; 4],
+        pattern_coverage: f32,
+        edge: f32,
+        ppp: f32,
+    ) -> [f32; 4] {
+        let over = |dst: [f32; 4], rgb: [f32; 3], a: f32| {
+            [
+                rgb[0] * a + dst[0] * (1.0 - a),
+                rgb[1] * a + dst[1] * (1.0 - a),
+                rgb[2] * a + dst[2] * (1.0 - a),
+                a + dst[3] * (1.0 - a),
+            ]
+        };
+        let mut col = over([0.0; 4], [st.fill[0], st.fill[1], st.fill[2]], st.fill[3]);
+        let p = st.pattern_color;
+        col = over(col, [p[0], p[1], p[2]], p[3] * pattern_coverage);
+        if edge < st.outline_px(ppp) {
+            col = over(
+                col,
+                [st.stroke[0], st.stroke[1], st.stroke[2]],
+                st.stroke[3],
+            );
+        }
+        // The pipeline blends the rectangle (premultiplied) over what is there.
+        [
+            col[0] + dst[0] * (1.0 - col[3]),
+            col[1] + dst[1] * (1.0 - col[3]),
+            col[2] + dst[2] * (1.0 - col[3]),
+            col[3] + dst[3] * (1.0 - col[3]),
+        ]
+    }
+
+    #[test]
+    fn macro_fill_is_opaque_over_rows() {
+        use crate::view_style::{LayerScheme, resolve};
+        for dark in [true, false] {
+            for scheme in [LayerScheme::Generated, LayerScheme::Classic] {
+                let style = resolve(&[], dark, scheme);
+                let s = placement_styles(&style);
+                let (macros, cell) = (s[2], s[3]);
+                // A row pixel under the macro: the row colour, translucent, on the canvas.
+                let canvas = rgba(style.background);
+                let row_colour = [0.9, 0.2, 0.2];
+                let row_alpha = 0.5;
+                let dst = [
+                    row_colour[0] * row_alpha + canvas[0] * (1.0 - row_alpha),
+                    row_colour[1] * row_alpha + canvas[1] * (1.0 - row_alpha),
+                    row_colour[2] * row_alpha + canvas[2] * (1.0 - row_alpha),
+                    1.0,
+                ];
+                // Inside the macro, between two dots (no pattern, no outline): exactly the
+                // canvas colour, none of the row.
+                let inside = shade(&macros, dst, 0.0, 10.0, 1.0);
+                assert!((inside[3] - 1.0).abs() < 1e-6);
+                for k in 0..3 {
+                    assert!(
+                        (inside[k] - canvas[k]).abs() < 1e-6,
+                        "{dark} {scheme:?} {inside:?}"
+                    );
+                    assert!((inside[k] - dst[k]).abs() > 1e-3, "the row must not show");
+                }
+                // On a dot: the signature colour. On the outline: the signature colour.
+                let near = |a: [f32; 4], b: [f32; 4]| (0..3).all(|k| (a[k] - b[k]).abs() < 1e-6);
+                assert!(near(
+                    shade(&macros, dst, 1.0, 10.0, 1.0),
+                    macros.pattern_color
+                ));
+                assert!(near(shade(&macros, dst, 0.0, 0.5, 1.0), macros.stroke));
+                // The outline is 1.5 points: 1.5 pixels on a 1x screen, 3 on a 2x one; a cell box keeps
+                // one pixel.
+                assert!((macros.outline_px(1.0) - 1.5).abs() < 1e-6);
+                assert!((macros.outline_px(2.0) - 3.0).abs() < 1e-6);
+                assert!((cell.outline_px(2.0) - 1.0).abs() < 1e-6);
+                // On a 2x screen a pixel 2 from the border is on the outline, on a 1x one not.
+                assert!(near(shade(&macros, dst, 0.0, 2.0, 2.0), macros.stroke));
+                assert!(!near(shade(&macros, dst, 0.0, 2.0, 1.0), macros.stroke));
+                // The check can fail: a translucent cell box lets the row show through, so its
+                // pixel is not the canvas colour.
+                let through = shade(&cell, dst, 0.0, 10.0, 1.0);
+                assert!((0..3).any(|k| (through[k] - canvas[k]).abs() > 1e-3));
+                assert!(cell.fill[3] < 1.0 && (macros.fill[3] - 1.0).abs() < 1e-6);
+                assert_ne!(macros.pattern, 0);
+                assert_eq!(macros.pattern, pattern_number(FillPattern::DotsDense));
+            }
+        }
     }
 }

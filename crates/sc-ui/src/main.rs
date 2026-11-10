@@ -52,7 +52,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let spec = parse()?;
     let options = sc_ui::native_options()?;
     eframe::run_native(
-        "SiliconCraft",
+        sc_craft_adapter::brand::APP_NAME,
         options,
         Box::new(move |cc| {
             let mut app = sc_ui::Workstation::new(cc);

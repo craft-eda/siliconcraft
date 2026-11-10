@@ -16,6 +16,7 @@ struct U {
     tier: u32,           // weight of the pattern lines: 0 fine, 1 normal, 2 heavy
     offset_lo: vec2<f32>, // what the rounding of `offset` left out, DBU
     ext_px: f32,         // how far a raster quad reaches past its tile, px
+    outline_px: f32,     // width of the outline of a rectangle, px
 };
 
 @group(0) @binding(0) var<uniform> u: U;
@@ -123,7 +124,7 @@ fn fs_rect(in: VOut) -> @location(0) vec4<f32> {
         let cross = clamp(0.7 + 0.5 - min(d1, d2), 0.0, 1.0);
         col = over(col, u.stroke.rgb, u.stroke.a * cross);
     }
-    if (d < 1.0) {
+    if (d < u.outline_px) {
         col = over(col, u.stroke.rgb, u.stroke.a);
     }
     return col;

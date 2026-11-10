@@ -47,7 +47,14 @@ pub fn cache_dir() -> PathBuf {
 }
 
 /// The five layers of the tiles in paint order, with the names the panels show.
-pub const LAYER_NAMES: [&str; 5] = ["Rows", "Blockages", "Instances", "Pins", "I/O pins"];
+pub const LAYER_NAMES: [&str; 6] = [
+    "Rows",
+    "Blockages",
+    "Macros",
+    "Instances",
+    "Pins",
+    "I/O pins",
+];
 
 /// The notes of the technology table of `meta`, as lines for the diagnostics panel.
 fn table_notes(meta: &crate::tiles::ClientMeta) -> Vec<String> {
@@ -147,6 +154,12 @@ pub struct Connected {
     /// The kinds switched off on a technology layer; they stay fetched but are not drawn or
     /// picked.
     pub tech_off: std::collections::BTreeSet<(u16, sc_tiles::Kind)>,
+    /// Regular wiring and its vias are drawn and picked (on top of the layer switches).
+    pub classes: crate::tiles::Classes,
+    /// The rectangle of the zoom tool while it is dragged, as two screen points.
+    pub zoom_drag: Option<[egui::Pos2; 2]>,
+    /// The rulers on the canvas (view state, not saved).
+    pub rulers: crate::ruler::Rulers,
     /// The technology layers whose fill is dense dots (a per-layer option).
     pub dense_dots: std::collections::BTreeSet<u16>,
     /// The technology layer names of the archive the toggles were made for.
@@ -157,6 +170,8 @@ pub struct Connected {
     pub table_notes: Vec<String>,
     /// Draw instance names at the finest level.
     pub labels: bool,
+    /// Draw macro names at every level where they fit.
+    pub macro_labels: bool,
     /// The last thing picked.
     pub pick: Option<Pick>,
     /// Its properties.
@@ -219,11 +234,15 @@ impl Connected {
             mask: [true; crate::tiles::gpu::SLOTS],
             tech_on: std::collections::BTreeSet::new(),
             tech_off: std::collections::BTreeSet::new(),
+            classes: crate::tiles::Classes::default(),
+            rulers: crate::ruler::Rulers::default(),
+            zoom_drag: None,
             dense_dots: std::collections::BTreeSet::new(),
             tech_names: meta.tech.clone(),
             catalog: crate::view_style::catalog_of(&meta),
             table_notes: table_notes(&meta),
             labels: true,
+            macro_labels: true,
             pick: None,
             props: None,
             highlight: None,
@@ -359,6 +378,9 @@ impl Connected {
             mask: self.mask,
             tech_on: self.tech_on.clone(),
             tech_off: self.tech_off.clone(),
+            signal: self.classes.signal,
+            power: self.classes.power,
+            obstructions: self.classes.obstructions,
         }
     }
 
@@ -804,6 +826,8 @@ pub fn begin_open(spec: OpenSpec, repaint: Arc<dyn Fn() + Send + Sync>) -> Resul
 pub struct Model {
     /// The canvas tool.
     pub tool: crate::app::Tool,
+    /// The rulers along the top and the left edge of the canvas (a saved view preference).
+    pub view_rulers: bool,
     /// The open design.
     pub conn: Option<Connected>,
     /// A design being opened.
@@ -876,6 +900,7 @@ mod toggle_tests {
 
     fn meta(groups: &[u16], tech: &[&str]) -> crate::tiles::ClientMeta {
         crate::tiles::ClientMeta {
+            dbu_per_micron: None,
             cid: "ab".repeat(32),
             world: sc_tiles::World {
                 origin: [0, 0],

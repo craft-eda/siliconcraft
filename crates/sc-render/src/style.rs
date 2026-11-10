@@ -89,10 +89,14 @@ pub enum ObjectRole {
     Highlight,
     /// A condition that needs attention, such as a lost connection.
     Alert,
+    /// A measuring ruler on the canvas.
+    Ruler,
+    /// A macro: a block master, drawn opaque with the signature colour.
+    Block,
 }
 
 /// The number of object roles.
-pub const ROLES: usize = 18;
+pub const ROLES: usize = 20;
 
 #[derive(Clone, Debug)]
 pub struct RenderStyle {
@@ -100,6 +104,8 @@ pub struct RenderStyle {
     pub objects: [GeometryStyle; ROLES],
     pub technologies: Vec<(u32, GeometryStyle)>,
     pub unknown: GeometryStyle,
+    /// The alpha of the hatch of an obstruction of a technology layer: faint, but visible.
+    pub obstruction_alpha: f32,
     /// Reserved separate roles for quantitative maps, never selected geometry.
     pub continuous: [Color32; 3],
 }
@@ -113,6 +119,7 @@ impl RenderStyle {
             objects: [neutral; ROLES],
             technologies: Vec::new(),
             unknown: neutral,
+            obstruction_alpha: 0.25,
             continuous: [
                 visuals.faint_bg_color,
                 visuals.widgets.inactive.bg_fill,

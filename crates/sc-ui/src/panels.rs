@@ -56,8 +56,11 @@ impl PanelContent<Panel> for Panels<'_> {
         match panel {
             Panel::Canvas => {
                 let fit = std::mem::take(&mut self.model.fit_pending);
-                let out = canvas::show(ui, c, self.model.tool, fit);
+                let out = canvas::show(ui, c, self.model.tool, fit, &mut self.model.view_rulers);
                 self.model.pointer = out.pointer;
+                if let Some(tool) = out.set_tool {
+                    self.model.tool = tool;
+                }
                 self.model.last_canvas = Some(ui.min_rect());
             }
             Panel::Layers => layers(ui, c),
@@ -121,11 +124,28 @@ fn swatch(ui: &mut egui::Ui, color: egui::Color32, outline: bool) {
     }
 }
 
+/// The swatch of a macro: the canvas colour with dense dots in the macro colour and an outline.
+fn dotted_swatch(ui: &mut egui::Ui, color: egui::Color32, back: egui::Color32) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(9.0, 9.0), egui::Sense::hover());
+    let p = ui.painter();
+    p.rect_filled(rect, 0.0, back);
+    for (x, y) in [(2.0, 2.0), (6.0, 2.0), (2.0, 6.0), (6.0, 6.0), (4.0, 4.0)] {
+        p.circle_filled(rect.min + egui::vec2(x, y), 0.8, color);
+    }
+    p.rect_stroke(
+        rect,
+        0.0,
+        egui::Stroke::new(1.0, color),
+        egui::StrokeKind::Inside,
+    );
+}
+
 fn layers(ui: &mut egui::Ui, c: &mut Connected) {
     let st = style_for(ui.ctx());
     let colors = [
         (st.object(ObjectRole::Row).stroke.color, true),
         (st.object(ObjectRole::Bound).stroke.color, false),
+        (st.object(ObjectRole::Block).stroke.color, false),
         (st.object(ObjectRole::Cell).stroke.color, true),
         (st.object(ObjectRole::Macro).stroke.color, false),
         (st.object(ObjectRole::Timing).stroke.color, false),
@@ -147,13 +167,18 @@ fn layers(ui: &mut egui::Ui, c: &mut Connected) {
             |ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 ui.checkbox(&mut c.mask[i], "");
-                swatch(ui, colors[i].0, colors[i].1);
+                if *name == "Macros" {
+                    dotted_swatch(ui, colors[i].0, st.background);
+                } else {
+                    swatch(ui, colors[i].0, colors[i].1);
+                }
                 ui.label(*name);
             },
         );
     }
     ui.separator();
     ui.checkbox(&mut c.labels, "Instance names at the finest level");
+    ui.checkbox(&mut c.macro_labels, "Macro names");
     technology_layers(ui, c);
 }
 
@@ -267,7 +292,11 @@ pub fn tech_rows(meta: &crate::tiles::ClientMeta, style: &sc_render::RenderStyle
             kinds: TECH_KINDS
                 .iter()
                 .map(|(k, _)| *k)
-                .filter(|k| meta.tech_kinds.contains(&(g, *k)))
+                .filter(|k| {
+                    meta.tech_kinds.contains(&(g, *k))
+                        || (*k == sc_tiles::Kind::Wires
+                            && meta.tech_kinds.contains(&(g, sc_tiles::Kind::SpecialWires)))
+                })
                 .collect(),
         })
         .collect()
@@ -289,6 +318,17 @@ fn technology_layers(ui: &mut egui::Ui, c: &mut Connected) {
         if ui.small_button("Hide all").clicked() {
             c.tech_on.clear();
         }
+    });
+    ui.horizontal(|ui| {
+        ui.checkbox(&mut c.classes.signal, "Signal")
+            .on_hover_text("Regular wiring and its vias, on the layers that are on");
+        ui.checkbox(&mut c.classes.power, "Power").on_hover_text(
+            "Special wiring (power grid, stripes, rings) and its vias, on the layers that are on",
+        );
+        ui.checkbox(&mut c.classes.obstructions, "Obstructions")
+            .on_hover_text(
+                "The obstructions of the cells, on the layers that are on (off by default)",
+            );
     });
     for row in rows {
         let mut on = c.tech_on.contains(&row.group);
@@ -663,6 +703,7 @@ mod tests {
 
     fn meta() -> ClientMeta {
         ClientMeta {
+            dbu_per_micron: None,
             cid: "ab".repeat(32),
             world: sc_tiles::World {
                 origin: [0, 0],
@@ -745,6 +786,9 @@ mod tests {
             mask: [true; crate::tiles::gpu::SLOTS],
             tech_on: on.iter().copied().collect(),
             tech_off: off.iter().copied().collect(),
+            signal: true,
+            power: true,
+            obstructions: true,
         }
     }
 
@@ -878,6 +922,188 @@ mod tests {
         let mut off = vis(&[1], &[]);
         off.mask[crate::tiles::slot_of(Kind::Vias).unwrap()] = false;
         assert!(at(-60.0, 80.0, &off).is_none());
+    }
+
+    /// A tile with a regular wire, a special wire, a regular via and a special via side by side
+    /// on layer 0, each in the kind of its class, and what `v` lets through at each of them: the
+    /// object kind, or none.
+    fn class_hits(v: &Visibility) -> [Option<u64>; 4] {
+        let feat = |kind: Kind, object: u64, x: i32| {
+            let layer = sc_tiles::Layer::on(kind, 0);
+            (
+                layer,
+                vec![sc_tiles::Feature {
+                    layer,
+                    object,
+                    rect: [x, 0, x + 10, 10],
+                }],
+            )
+        };
+        let tile = sc_tiles::Tile {
+            id: sc_tiles::TileId { z: 0, x: 0, y: 0 },
+            vectors: vec![
+                feat(Kind::Wires, (6 << 56) | 1, 0),
+                feat(Kind::SpecialWires, (7 << 56) | 2, 20),
+                feat(Kind::Vias, (8 << 56) | 3, 40),
+                feat(Kind::SpecialVias, (9 << 56) | 4, 60),
+            ],
+            rasters: vec![],
+            labels: vec![],
+        };
+        [5.0, 25.0, 45.0, 65.0].map(|x| {
+            crate::tiles::pick(&tile, [x, 5.0], 0.0, &|k| v.shows(0, k)).map(|f| f.object >> 56)
+        })
+    }
+
+    #[test]
+    fn pick_order_matches_draw_order() {
+        // Where two kinds overlap, the pick is the one painted later (on top). The pairs are
+        // the kinds of one group that overlap in a design.
+        let paint_pos = |k: Kind| {
+            crate::tiles::gpu::PAINT
+                .iter()
+                .position(|s| crate::tiles::gpu::ORDER[*s] == k)
+                .unwrap()
+        };
+        for (a, b, group) in [
+            (Kind::Macros, Kind::Instances, sc_tiles::PLACEMENT),
+            (Kind::Wires, Kind::SpecialWires, 0),
+            (Kind::Wires, Kind::Vias, 0),
+            (Kind::SpecialWires, Kind::SpecialVias, 0),
+            (Kind::Wires, Kind::SpecialVias, 0),
+        ] {
+            let feat = |kind: Kind, object: u64| {
+                let layer = if kind.has_tech() {
+                    sc_tiles::Layer::on(kind, 0)
+                } else {
+                    sc_tiles::Layer::placement(kind)
+                };
+                (
+                    layer,
+                    vec![sc_tiles::Feature {
+                        layer,
+                        object,
+                        rect: [0, 0, 100, 100],
+                    }],
+                )
+            };
+            let tile = sc_tiles::Tile {
+                id: sc_tiles::TileId { z: 0, x: 0, y: 0 },
+                vectors: vec![feat(a, (2 << 56) | 1), feat(b, (2 << 56) | 2)],
+                rasters: vec![],
+                labels: vec![],
+            };
+            let v = vis(&[0], &[]);
+            let hit = crate::tiles::pick(&tile, [50.0, 50.0], 0.0, &|k| v.shows(group, k)).unwrap();
+            let top = if paint_pos(a) > paint_pos(b) { a } else { b };
+            assert_eq!(hit.layer.kind, top, "{a:?} over {b:?}");
+        }
+    }
+
+    #[test]
+    fn power_off_hides_special_wires_and_vias_only() {
+        let mut v = vis(&[0], &[]);
+        assert_eq!(class_hits(&v), [Some(6), Some(7), Some(8), Some(9)]);
+        v.power = false;
+        assert_eq!(class_hits(&v), [Some(6), None, Some(8), None]);
+        // Pins, obstructions and instances are of no class.
+        for kind in [
+            Kind::Pins,
+            Kind::Obstructions,
+            Kind::Instances,
+            Kind::Macros,
+        ] {
+            assert!(
+                v.shows(
+                    if kind == Kind::Instances || kind == Kind::Macros {
+                        sc_tiles::PLACEMENT
+                    } else {
+                        0
+                    },
+                    kind
+                ),
+                "{kind:?}"
+            );
+        }
+        // On top of the layer: a layer that is off hides both classes.
+        assert_eq!(class_hits(&vis(&[], &[])), [None; 4]);
+    }
+
+    #[test]
+    fn obstructions_off_hides_obstructions_only() {
+        // The switch is off by default, in the state of the panel and not in the test helper.
+        assert!(!crate::tiles::Classes::default().obstructions);
+        assert!(crate::tiles::Classes::default().signal && crate::tiles::Classes::default().power);
+        let mut v = vis(&[0], &[]);
+        assert!(v.shows(0, Kind::Obstructions));
+        v.obstructions = false;
+        assert!(!v.shows(0, Kind::Obstructions));
+        // Every other kind is drawn as before.
+        for kind in [
+            Kind::Pins,
+            Kind::Wires,
+            Kind::SpecialWires,
+            Kind::Vias,
+            Kind::ViaBelow,
+            Kind::SpecialVias,
+        ] {
+            assert!(v.shows(0, kind), "{kind:?}");
+        }
+        for kind in [Kind::Instances, Kind::Macros, Kind::Blockages, Kind::Rows] {
+            assert!(v.shows(sc_tiles::PLACEMENT, kind), "{kind:?}");
+        }
+        // On: it still follows the layer and the kind switch of the layer.
+        v.obstructions = true;
+        assert!(!vis(&[], &[]).shows(0, Kind::Obstructions));
+        assert!(!vis(&[0], &[(0, Kind::Obstructions)]).shows(0, Kind::Obstructions));
+        // The other classes do not touch it.
+        let mut w = vis(&[0], &[]);
+        w.signal = false;
+        w.power = false;
+        assert!(w.shows(0, Kind::Obstructions));
+    }
+
+    #[test]
+    fn signal_off_hides_regular_wires_and_vias_only() {
+        let mut v = vis(&[0], &[]);
+        v.signal = false;
+        assert_eq!(class_hits(&v), [None, Some(7), None, Some(9)]);
+        // Both off: no wiring, but the layer switches are not touched.
+        v.power = false;
+        assert_eq!(class_hits(&v), [None; 4]);
+        assert!(v.shows(0, Kind::Pins));
+        // The kind switch of a layer and the global switch hide the special counterpart too.
+        let mut w = vis(&[0], &[(0, Kind::Wires)]);
+        assert_eq!(class_hits(&w), [None, None, Some(8), Some(9)]);
+        w = vis(&[0], &[]);
+        w.mask[crate::tiles::slot_of(Kind::Vias).unwrap()] = false;
+        assert_eq!(class_hits(&w), [Some(6), Some(7), None, None]);
+    }
+
+    #[test]
+    fn at_a_raster_level_power_off_removes_the_special_raster_and_signal_off_the_regular_one() {
+        // A coarse tile of a layer: one raster of regular wiring and one of special wiring, as
+        // the builder stores them (each kind is its own layer).
+        let layers = [
+            sc_tiles::Layer::on(Kind::Wires, 0),
+            sc_tiles::Layer::on(Kind::SpecialWires, 0),
+            sc_tiles::Layer::on(Kind::ViaBelow, 1),
+            sc_tiles::Layer::on(Kind::SpecialViaBelow, 1),
+        ];
+        let drawn = |v: &Visibility| -> Vec<Kind> {
+            layers
+                .iter()
+                .filter(|l| v.shows(l.group(), l.kind))
+                .map(|l| l.kind)
+                .collect()
+        };
+        let mut v = vis(&[0, 1], &[]);
+        assert_eq!(drawn(&v).len(), 4);
+        v.power = false;
+        assert_eq!(drawn(&v), [Kind::Wires, Kind::ViaBelow]);
+        v.power = true;
+        v.signal = false;
+        assert_eq!(drawn(&v), [Kind::SpecialWires, Kind::SpecialViaBelow]);
     }
 
     #[test]

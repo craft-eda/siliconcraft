@@ -68,6 +68,7 @@ impl State {
 pub(crate) struct Output {
     pub(crate) selected: Option<Tool>,
     pub(crate) fit: bool,
+    pub(crate) clear_rulers: bool,
 }
 
 pub(crate) fn width(state: &State) -> f32 {
@@ -92,6 +93,10 @@ pub(crate) fn clamp(position: egui::Pos2, size: egui::Vec2, screen: egui::Rect) 
     )
 }
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "one rail: the grip, the tools and the actions in order"
+)]
 pub(crate) fn show(
     ui: &mut egui::Ui,
     state: &mut State,
@@ -159,7 +164,7 @@ pub(crate) fn show(
         .on_hover_text(grip_label);
 
     let cols = state.columns();
-    let tools = [Tool::Select, Tool::Pan, Tool::Zoom];
+    let tools = [Tool::Select, Tool::Pan, Tool::Zoom, Tool::Ruler];
     if cols == 1 {
         for tool in tools {
             tool_button(ui, tool, active, tokens, &mut output, false);
@@ -186,6 +191,20 @@ pub(crate) fn show(
             icon: "frame",
             label: "Fit view (F)",
             selected: false,
+            action: Some(Action::Fit),
+            tool: None,
+            narrow: false,
+        },
+        tokens,
+        &mut output,
+    );
+    button(
+        ui,
+        Button {
+            icon: "x",
+            label: "Clear rulers (Shift+K)",
+            selected: false,
+            action: Some(Action::ClearRulers),
             tool: None,
             narrow: false,
         },
@@ -233,6 +252,7 @@ fn tool_button(
             icon: tool.icon(),
             label: tool.label(),
             selected: active == tool,
+            action: None,
             tool: Some(tool),
             narrow,
         },
@@ -241,8 +261,16 @@ fn tool_button(
     );
 }
 
+/// What a button of the rail that is not a tool does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Action {
+    Fit,
+    ClearRulers,
+}
+
 #[derive(Clone, Copy)]
 struct Button<'a> {
+    action: Option<Action>,
     icon: &'a str,
     label: &'a str,
     selected: bool,
@@ -289,7 +317,11 @@ fn button(ui: &mut egui::Ui, button: Button<'_>, tokens: &theme::Tokens, output:
         if let Some(tool) = button.tool {
             output.selected = Some(tool);
         } else {
-            output.fit = true;
+            match button.action {
+                Some(Action::ClearRulers) => output.clear_rulers = true,
+                Some(Action::Fit) => output.fit = true,
+                None => {}
+            }
         }
     }
 }
@@ -487,8 +519,8 @@ mod tests {
         );
         output.textures_delta.clear();
         assert!(
-            height < 200.0,
-            "floating toolbar must fit its four controls, got {height}"
+            height < 240.0,
+            "floating toolbar must fit its six controls, got {height}"
         );
     }
 

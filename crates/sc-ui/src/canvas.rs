@@ -14,7 +14,7 @@ use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, Vec2};
 use sc_render::{ObjectRole, style_for};
 use std::collections::HashMap;
 
-use sc_tiles::Layer;
+use sc_tiles::{Kind, Layer};
 
 use crate::app::Tool;
 use crate::model::Connected;
@@ -70,6 +70,19 @@ fn visible(b: [f64; 4], rect: Rect) -> Option<Rect> {
     reason = "the Liang-Barsky terms: a, b the ends, d the step, k the box, t the parameter"
 )]
 fn clip_segment(a: [f64; 2], b: [f64; 2], rect: Rect) -> Option<[Pos2; 2]> {
+    let (t0, t1) = clip_params(a, b, rect)?;
+    let d = [b[0] - a[0], b[1] - a[1]];
+    let at = |t: f64| Pos2::new((a[0] + t * d[0]) as f32, (a[1] + t * d[1]) as f32);
+    Some([at(t0), at(t1)])
+}
+
+/// The parameters `(t0, t1)` in `[0, 1]` of the part of the segment `a` to `b` inside the canvas
+/// and its margin; `None` when it lies outside.
+#[allow(
+    clippy::many_single_char_names,
+    reason = "the Liang-Barsky terms: a, b the ends, d the step, k the box, t the parameter"
+)]
+fn clip_params(a: [f64; 2], b: [f64; 2], rect: Rect) -> Option<(f64, f64)> {
     let k = clip_box(rect);
     let (mut t0, mut t1) = (0.0_f64, 1.0_f64);
     let d = [b[0] - a[0], b[1] - a[1]];
@@ -92,10 +105,7 @@ fn clip_segment(a: [f64; 2], b: [f64; 2], rect: Rect) -> Option<[Pos2; 2]> {
             }
         }
     }
-    (t0 <= t1).then(|| {
-        let at = |t: f64| Pos2::new((a[0] + t * d[0]) as f32, (a[1] + t * d[1]) as f32);
-        [at(t0), at(t1)]
-    })
+    (t0 <= t1).then_some((t0, t1))
 }
 
 fn to_world(rect: Rect, cam: &Camera, p: Pos2) -> [f64; 2] {
@@ -159,11 +169,370 @@ fn digit_in(events: &[egui::Event]) -> Option<u8> {
     })
 }
 
+/// The mouse buttons that are held.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Buttons {
+    primary: bool,
+    middle: bool,
+    secondary: bool,
+}
+
+/// What a drag on the canvas does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Drag {
+    /// Moves the view.
+    Pan,
+    /// Draws the rectangle of the zoom tool.
+    ZoomRect,
+    /// Nothing.
+    None,
+}
+
+/// What a drag does in `tool` with the buttons `b` held: the middle button pans in every tool;
+/// the primary button pans with the select and pan tools, draws a rectangle with the zoom tool
+/// and does nothing with the ruler tool (a ruler is made by clicks); the secondary button pans with the select and pan tools.
+fn drag_action(tool: Tool, b: Buttons) -> Drag {
+    if b.middle {
+        return Drag::Pan;
+    }
+    let pans = matches!(tool, Tool::Pan | Tool::Select);
+    if b.primary {
+        return match tool {
+            Tool::Select | Tool::Pan => Drag::Pan,
+            Tool::Ruler => Drag::None,
+            Tool::Zoom => Drag::ZoomRect,
+        };
+    }
+    if b.secondary && pans {
+        Drag::Pan
+    } else {
+        Drag::None
+    }
+}
+
+/// The wheel delta that zooms. egui turns Shift plus the wheel into a horizontal scroll (the
+/// delta is in `x`, or `y` is zero), and Shift keeps a ruler level, so with Shift held the
+/// delta that is not zero counts: `y`, else `x`. Without Shift a horizontal scroll is not a zoom.
+/// A pinch is a separate delta and is not touched.
+fn wheel_zoom_delta(raw: Vec2, modifiers: egui::Modifiers) -> f32 {
+    if modifiers.shift && raw.y == 0.0 {
+        raw.x
+    } else {
+        raw.y
+    }
+}
+
+/// A drag shorter than this many points is a click.
+const CLICK_DRAG_POINTS: f32 = 4.0;
+
+/// True when a drag from `a` to `b` is a click: it moved less than [`CLICK_DRAG_POINTS`].
+fn small_drag(a: Pos2, b: Pos2) -> bool {
+    (b - a).length() < CLICK_DRAG_POINTS
+}
+
+/// `cam` zoomed by `factor` about the screen point `at` of the canvas `rect`, the scale limited
+/// by [`clamp_scale`]; the world point under `at` stays there.
+fn zoom_about(cam: &Camera, rect: Rect, factor: f64, at: Pos2, fit_scale: f64) -> Camera {
+    let before = to_world(rect, cam, at);
+    // `max` then `min` never panics, whatever the two limits are.
+    let mut out = *cam;
+    out.scale = clamp_scale(cam.scale * factor, fit_scale);
+    let after = to_world(rect, &out, at);
+    out.center[0] += before[0] - after[0];
+    out.center[1] += before[1] - after[1];
+    out
+}
+
+/// The camera after the zoom tool is released: a drag from `a` to `b` (screen points) fits the
+/// view to the dragged rectangle, the larger side of it (against the canvas) touching the edge
+/// and the rectangle centred; a click, or a drag under four points, zooms 2x in at `a`, or out
+/// when `out` is set.
+fn zoom_release(cam: &Camera, rect: Rect, a: Pos2, b: Pos2, out: bool, fit_scale: f64) -> Camera {
+    if small_drag(a, b) {
+        return zoom_about(cam, rect, if out { 0.5 } else { 2.0 }, a, fit_scale);
+    }
+    let (wa, wb) = (to_world(rect, cam, a), to_world(rect, cam, b));
+    let (w, h) = ((wb[0] - wa[0]).abs(), (wb[1] - wa[1]).abs());
+    let scale = (f64::from(rect.width()) / w.max(f64::MIN_POSITIVE))
+        .min(f64::from(rect.height()) / h.max(f64::MIN_POSITIVE));
+    Camera {
+        center: [f64::midpoint(wa[0], wb[0]), f64::midpoint(wa[1], wb[1])],
+        scale: clamp_scale(scale, fit_scale),
+    }
+}
+
+/// True when `events` have the key that shows or hides the rulers along the canvas: Command+R
+/// (Control+R where there is no Command key), not as a key repeat and without Shift or Alt.
+fn view_rulers_toggle_in(events: &[egui::Event]) -> bool {
+    events.iter().any(|e| {
+        matches!(
+            e,
+            egui::Event::Key {
+                key: egui::Key::R,
+                pressed: true,
+                repeat: false,
+                modifiers,
+                ..
+            } if modifiers.command && !modifiers.shift && !modifiers.alt
+        )
+    })
+}
+
+/// Marks a snap target: a square at a corner, a diamond at a centre, a short bar along an edge.
+fn draw_snap_marker(
+    painter: &egui::Painter,
+    rect: Rect,
+    cam: &Camera,
+    s: crate::snap::Snap,
+    color: Color32,
+) {
+    use crate::snap::SnapKind;
+    let p = screen_point(rect, cam, s.at);
+    if !rect
+        .expand(CLIP_MARGIN as f32)
+        .contains(Pos2::new(p[0] as f32, p[1] as f32))
+    {
+        return;
+    }
+    let c = Pos2::new(p[0] as f32, p[1] as f32);
+    let stroke = Stroke::new(1.5, color);
+    match s.kind {
+        SnapKind::Corner => {
+            painter.rect_stroke(
+                Rect::from_center_size(c, Vec2::splat(9.0)),
+                0.0,
+                stroke,
+                egui::StrokeKind::Middle,
+            );
+        }
+        SnapKind::Centre => {
+            let r = 5.5;
+            painter.add(egui::Shape::closed_line(
+                vec![
+                    c + Vec2::new(0.0, -r),
+                    c + Vec2::new(r, 0.0),
+                    c + Vec2::new(0.0, r),
+                    c + Vec2::new(-r, 0.0),
+                ],
+                stroke,
+            ));
+        }
+        SnapKind::Edge { horizontal } => {
+            let half = if horizontal {
+                Vec2::new(7.0, 0.0)
+            } else {
+                Vec2::new(0.0, 7.0)
+            };
+            painter.line_segment([c - half, c + half], Stroke::new(3.0, color));
+        }
+    }
+}
+
+/// Draws the rulers along the top and the left edge of the canvas `rect` inside `full`: the
+/// ticks and the labels in micrometres in die coordinates, a marker at the pointer, and the unit
+/// in the corner. Positions come from the f64 camera, so they are right at 1000 points per DBU.
+fn draw_view_rulers(
+    ui: &egui::Ui,
+    full: Rect,
+    rect: Rect,
+    c: &Connected,
+    st: &sc_render::RenderStyle,
+) {
+    let painter = ui.painter_at(full);
+    let ink = st.object(ObjectRole::Text).stroke.color;
+    let line = st.object(ObjectRole::Die).stroke.color;
+    let mark = st.object(ObjectRole::Ruler).stroke.color;
+    let t = crate::vruler::THICKNESS;
+    let dbu = c.core.meta().dbu_per_micron;
+    let top = Rect::from_min_max(
+        Pos2::new(full.min.x + t, full.min.y),
+        Pos2::new(full.max.x, full.min.y + t),
+    );
+    let left = Rect::from_min_max(
+        Pos2::new(full.min.x, full.min.y + t),
+        Pos2::new(full.min.x + t, full.max.y),
+    );
+    let corner = Rect::from_min_size(full.min, Vec2::splat(t));
+    for r in [top, left, corner] {
+        painter.rect_filled(r, 0.0, st.background);
+    }
+    painter.line_segment(
+        [
+            Pos2::new(full.min.x, full.min.y + t),
+            Pos2::new(full.max.x, full.min.y + t),
+        ],
+        Stroke::new(1.0, line),
+    );
+    painter.line_segment(
+        [
+            Pos2::new(full.min.x + t, full.min.y),
+            Pos2::new(full.min.x + t, full.max.y),
+        ],
+        Stroke::new(1.0, line),
+    );
+    let font = FontId::monospace(9.5);
+    painter.text(
+        corner.center(),
+        Align2::CENTER_CENTER,
+        crate::vruler::unit_label(dbu),
+        font.clone(),
+        ink,
+    );
+    // Horizontal: position along x from the left edge of the canvas; the world x there.
+    let wx = to_world(rect, &c.cam, rect.left_top())[0];
+    for tick in crate::vruler::ticks(wx, c.cam.scale, false, f64::from(rect.width()), dbu) {
+        let x = rect.min.x + tick.pos as f32;
+        let h = if tick.major { t * 0.7 } else { t * 0.3 };
+        painter.line_segment(
+            [Pos2::new(x, top.max.y - h), Pos2::new(x, top.max.y)],
+            Stroke::new(1.0, ink),
+        );
+        if let Some(label) = tick.label {
+            painter.text(
+                Pos2::new(x + 2.0, top.min.y + 1.0),
+                Align2::LEFT_TOP,
+                label,
+                font.clone(),
+                ink,
+            );
+        }
+    }
+    // Vertical: position along y from the top edge; the world y there falls as it grows. The
+    // labels are turned to read upwards.
+    let wy = to_world(rect, &c.cam, rect.left_top())[1];
+    for tick in crate::vruler::ticks(wy, c.cam.scale, true, f64::from(rect.height()), dbu) {
+        let y = rect.min.y + tick.pos as f32;
+        let h = if tick.major { t * 0.7 } else { t * 0.3 };
+        painter.line_segment(
+            [Pos2::new(left.max.x - h, y), Pos2::new(left.max.x, y)],
+            Stroke::new(1.0, ink),
+        );
+        if let Some(label) = tick.label {
+            let galley = painter.layout_no_wrap(label, font.clone(), ink);
+            let at = Pos2::new(left.min.x + 1.0, y - 2.0);
+            painter.add(
+                egui::epaint::TextShape::new(at, galley, ink)
+                    .with_angle_and_anchor(-std::f32::consts::FRAC_PI_2, Align2::LEFT_TOP),
+            );
+        }
+    }
+    // The pointer, as a thin line across each ruler.
+    if let Some(p) = ui
+        .input(|i| i.pointer.latest_pos())
+        .filter(|p| rect.contains(*p))
+    {
+        painter.line_segment(
+            [Pos2::new(p.x, top.min.y), Pos2::new(p.x, top.max.y)],
+            Stroke::new(1.5, mark),
+        );
+        painter.line_segment(
+            [Pos2::new(left.min.x, p.y), Pos2::new(left.max.x, p.y)],
+            Stroke::new(1.5, mark),
+        );
+    }
+}
+
+/// True when the live ruler is dropped: another tool is taken, or `Esc` is pressed while no text
+/// field has the keyboard. The fixed rulers stay either way.
+fn live_ruler_ends(tool: Tool, esc: bool, typing: bool) -> bool {
+    tool != Tool::Ruler || (esc && !typing)
+}
+
+/// What a key press asks of the rulers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RulerKey {
+    /// `K`: take the ruler tool.
+    Tool,
+    /// `Shift+K`: remove every ruler.
+    Clear,
+}
+
+/// The ruler key pressed in `events`, not as a key repeat and without Command, Control or Alt.
+fn ruler_key_in(events: &[egui::Event]) -> Option<RulerKey> {
+    events.iter().find_map(|e| match e {
+        egui::Event::Key {
+            key: egui::Key::K,
+            pressed: true,
+            repeat: false,
+            modifiers,
+            ..
+        } if !(modifiers.command || modifiers.ctrl || modifiers.alt) => Some(if modifiers.shift {
+            RulerKey::Clear
+        } else {
+            RulerKey::Tool
+        }),
+        _ => None,
+    })
+}
+
+/// Draws every ruler: the line, ticks at a nice step, caps at the ends and the label at the
+/// middle of the part on screen. Everything is clipped in f64 first.
+#[allow(
+    clippy::many_single_char_names,
+    reason = "c is the connection, a and b the ends, d the step, n the normal, t the parameter"
+)]
+fn draw_rulers(painter: &egui::Painter, rect: Rect, c: &Connected, color: Color32, back: Color32) {
+    let dbu = c.core.meta().dbu_per_micron;
+    let step = crate::ruler::tick_step(c.cam.scale, dbu);
+    let stroke = Stroke::new(1.5, color);
+    let totals = c.rulers.totals();
+    for (n, r) in c.rulers.all().enumerate() {
+        let a = screen_point(rect, &c.cam, r.a);
+        let b = screen_point(rect, &c.cam, r.b);
+        let Some((t0, t1)) = clip_params(a, b, rect) else {
+            continue;
+        };
+        let d = [b[0] - a[0], b[1] - a[1]];
+        let at = |t: f64| [a[0] + t * d[0], a[1] + t * d[1]];
+        let pos = |p: [f64; 2]| Pos2::new(p[0] as f32, p[1] as f32);
+        painter.line_segment([pos(at(t0)), pos(at(t1))], stroke);
+        let len = d[0].hypot(d[1]);
+        if len > 0.0 {
+            let n = [-d[1] / len, d[0] / len];
+            let cross = |t: f64, half: f64| {
+                let p = at(t);
+                painter.line_segment(
+                    [
+                        pos([p[0] - n[0] * half, p[1] - n[1] * half]),
+                        pos([p[0] + n[0] * half, p[1] + n[1] * half]),
+                    ],
+                    stroke,
+                );
+            };
+            for t in crate::ruler::ticks(r.length(), step, t0, t1) {
+                cross(t, 3.0);
+            }
+            if t0 <= 0.0 {
+                cross(0.0, 7.0);
+            }
+            if t1 >= 1.0 {
+                cross(1.0, 7.0);
+            }
+        }
+        let mid = at(f64::midpoint(t0, t1));
+        let mut text = crate::ruler::label(r, dbu);
+        // The total of a chain is a second line under the label of its last ruler.
+        if let Some((_, total)) = totals.iter().find(|(i, _)| *i == n) {
+            text.push('\n');
+            text.push_str(&crate::ruler::total_text(*total, dbu));
+        }
+        let galley = painter.layout_no_wrap(text, FontId::monospace(12.0), color);
+        let at_label = Rect::from_center_size(
+            pos([mid[0], mid[1]]) - Vec2::new(0.0, galley.size().y / 2.0 + 10.0),
+            galley.size() + Vec2::new(10.0, 4.0),
+        );
+        painter.rect_filled(at_label, 3.0, back.gamma_multiply(0.85));
+        painter.galley(at_label.min + Vec2::new(5.0, 2.0), galley, color);
+    }
+}
+
 /// What the canvas tells the shell.
 #[derive(Default)]
 pub struct Out {
     /// The pointer in DBU.
     pub pointer: Option<[f64; 2]>,
+    /// A tool the keyboard asked for.
+    pub set_tool: Option<Tool>,
 }
 
 /// The box of a world rectangle on the screen in f64 points, `[x0, y0, x1, y1]`.
@@ -189,10 +558,34 @@ fn rect_of(rect: Rect, cam: &Camera, r: [i32; 4]) -> Option<Rect> {
     clippy::too_many_lines,
     reason = "one frame: camera, tiles, overlays and picking in order"
 )]
-pub fn show(ui: &mut egui::Ui, c: &mut Connected, tool: Tool, fit: bool) -> Out {
+pub fn show(
+    ui: &mut egui::Ui,
+    c: &mut Connected,
+    tool: Tool,
+    fit: bool,
+    view_rulers: &mut bool,
+) -> Out {
     let ctx = ui.ctx().clone();
     let ppp = f64::from(ctx.pixels_per_point());
-    let (rect, resp) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
+    if !ctx.egui_wants_keyboard_input() && ctx.input(|i| view_rulers_toggle_in(&i.events)) {
+        *view_rulers = !*view_rulers;
+    }
+    // The rulers along the top and the left edge take their room from the canvas.
+    let (full, _) = ui.allocate_exact_size(ui.available_size(), Sense::hover());
+    let thick = if *view_rulers {
+        crate::vruler::THICKNESS
+    } else {
+        0.0
+    };
+    let rect = Rect::from_min_max(
+        full.min + Vec2::splat(thick),
+        full.max.max(full.min + Vec2::splat(thick)),
+    );
+    let resp = ui.interact(
+        rect,
+        ui.make_persistent_id("canvas"),
+        Sense::click_and_drag(),
+    );
     let view_pts = rect.size();
     // The viewport the paint callback gets: the camera, the scissors and the shader share it.
     let (origin_px, size_px) = crate::tiles::gpu::viewport_px(rect, ppp as f32);
@@ -205,40 +598,69 @@ pub fn show(ui: &mut egui::Ui, c: &mut Connected, tool: Tool, fit: bool) -> Out 
         c.fitted = true;
     }
 
-    // Camera.
-    let pans = resp.dragged() && matches!(tool, Tool::Pan | Tool::Select);
-    if pans {
+    // Camera. The middle button pans in every tool; the primary button pans with the select and
+    // pan tools, draws a ruler with the ruler tool and a rectangle with the zoom tool.
+    let buttons = ctx.input(|i| Buttons {
+        primary: i.pointer.primary_down(),
+        middle: i.pointer.middle_down(),
+        secondary: i.pointer.secondary_down(),
+    });
+    let action = if resp.dragged() {
+        drag_action(tool, buttons)
+    } else {
+        Drag::None
+    };
+    if action == Drag::Pan {
         let d = resp.drag_delta();
         c.cam.center[0] -= f64::from(d.x) / c.cam.scale;
         c.cam.center[1] += f64::from(d.y) / c.cam.scale;
     }
-    let zoom_at = |c: &mut Connected, factor: f64, at: Pos2| {
-        let before = to_world(rect, &c.cam, at);
-        // `max` then `min` never panics, whatever the two limits are.
-        c.cam.scale = clamp_scale(c.cam.scale * factor, c.fit.scale);
-        let after = to_world(rect, &c.cam, at);
-        c.cam.center[0] += before[0] - after[0];
-        c.cam.center[1] += before[1] - after[1];
-    };
     if resp.hovered() {
         let (scroll, zoom, ptr) = ui.input(|i| {
             (
-                i.smooth_scroll_delta.y,
+                wheel_zoom_delta(i.smooth_scroll_delta, i.modifiers),
                 i.zoom_delta(),
                 i.pointer.hover_pos(),
             )
         });
         let factor = (f64::from(scroll) * 0.0015).exp() * f64::from(zoom);
         if (factor - 1.0).abs() > 1e-6 {
-            zoom_at(c, factor, ptr.unwrap_or(rect.center()));
+            c.cam = zoom_about(
+                &c.cam,
+                rect,
+                factor,
+                ptr.unwrap_or(rect.center()),
+                c.fit.scale,
+            );
         }
     }
-    if tool == Tool::Zoom
-        && resp.clicked()
-        && let Some(p) = resp.interact_pointer_pos()
-    {
-        let out = ui.input(|i| i.modifiers.alt || i.modifiers.shift);
-        zoom_at(c, if out { 0.5 } else { 2.0 }, p);
+    // The zoom tool: a drag shows a rectangle and fits the view to it on release; a click, or a
+    // drag under four points, zooms in at the point, with Alt or Shift out. Escape cancels.
+    if tool != Tool::Zoom || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        c.zoom_drag = None;
+    }
+    if tool == Tool::Zoom {
+        if resp.drag_started_by(egui::PointerButton::Primary)
+            && let Some(p) = ctx.input(|i| i.pointer.press_origin())
+        {
+            c.zoom_drag = Some([p, p]);
+        }
+        if let Some(drag) = &mut c.zoom_drag {
+            if let Some(p) = ctx.input(|i| i.pointer.latest_pos()) {
+                drag[1] = p;
+            }
+            if ctx.input(|i| i.pointer.primary_released()) {
+                let out = ctx.input(|i| i.modifiers.alt || i.modifiers.shift);
+                let [a, b] = *drag;
+                c.zoom_drag = None;
+                c.cam = zoom_release(&c.cam, rect, a, b, out, c.fit.scale);
+            }
+        } else if resp.clicked()
+            && let Some(p) = resp.interact_pointer_pos()
+        {
+            let out = ctx.input(|i| i.modifiers.alt || i.modifiers.shift);
+            c.cam = zoom_release(&c.cam, rect, p, p, out, c.fit.scale);
+        }
     }
 
     // The number keys toggle a routing layer with the cut above it, unless a text field has the
@@ -250,12 +672,88 @@ pub fn show(ui: &mut egui::Ui, c: &mut Connected, tool: Tool, fit: bool) -> Out 
         crate::panels::toggle_key(&mut c.tech_on, &keys, key);
     }
 
+    // Rulers: K takes the ruler tool, Shift+K removes every ruler, Escape drops the live one and
+    // ends the chain; clicks with the tool make them.
+    let mut set_tool = None;
+    if !ctx.egui_wants_keyboard_input() {
+        match ctx.input(|i| ruler_key_in(&i.events)) {
+            Some(RulerKey::Tool) => set_tool = Some(Tool::Ruler),
+            Some(RulerKey::Clear) => c.rulers.clear(),
+            None => {}
+        }
+    }
+    if live_ruler_ends(
+        tool,
+        ctx.input(|i| i.key_pressed(egui::Key::Escape)),
+        ctx.egui_wants_keyboard_input(),
+    ) {
+        c.rulers.esc();
+    }
     // Tiles.
     let now = ctx.input(|i| i.time);
     c.core.poll(now);
     let shown = shown_groups(&c.tech_on, &c.core.meta().groups);
     c.core.set_groups(&shown);
     let plan = c.core.plan(&c.cam, view_px, ppp, now);
+
+    // The ruler tool: a click starts a ruler, which follows the pointer (also while the middle
+    // button pans the view under it) and snaps to the drawn features near the pointer, not with
+    // Alt held; the next click fixes its end and starts the next ruler there. The target is
+    // marked.
+    let mut snap_marker: Option<crate::snap::Snap> = None;
+    if tool == Tool::Ruler {
+        let (alt, shift) = ctx.input(|i| (i.modifiers.alt, i.modifiers.shift));
+        let radius = crate::snap::SNAP_POINTS / c.cam.scale;
+        let vis = c.visibility();
+        let core = &mut c.core;
+        let mut find = |q: [f64; 2]| {
+            // The blobs of the planned tiles within the radius of the point, once each.
+            let near = crate::snap::near_blobs(
+                plan.draws
+                    .iter()
+                    .map(|d| (d.group, d.source, d.area.bounds(&world))),
+                q,
+                radius,
+            );
+            let held: Vec<_> = near
+                .iter()
+                .filter_map(|(g, id)| core.loaded(*g, *id).map(|l| (*g, l)))
+                .collect();
+            let tiles: Vec<(u16, &sc_tiles::Tile)> =
+                held.iter().map(|(g, l)| (*g, &l.tile)).collect();
+            crate::snap::snap(q, radius, &tiles, &vis)
+        };
+        let pointer = ctx
+            .input(|i| i.pointer.latest_pos())
+            .map(|p| to_world(rect, &c.cam, p));
+        let over = resp.hovered() || resp.dragged();
+        if let Some(a) = c.rulers.live.map(|r| r.a) {
+            if over && let Some(p) = pointer {
+                let (end, s) = crate::snap::end_point(a, p, shift, alt, &mut find);
+                c.rulers.follow(end);
+                // The marker sits at the end of the ruler (on the axis with Shift).
+                snap_marker = s.map(|s| crate::snap::Snap {
+                    at: end,
+                    kind: s.kind,
+                });
+            }
+        } else if over
+            && !alt
+            && let Some(p) = pointer
+        {
+            snap_marker = find(p);
+        }
+        if resp.clicked()
+            && let Some(p) = resp.interact_pointer_pos()
+        {
+            let w = to_world(rect, &c.cam, p);
+            let end = match c.rulers.live.map(|r| r.a) {
+                Some(a) => crate::snap::end_point(a, w, shift, alt, &mut find).0,
+                None => crate::snap::end_point(w, w, false, alt, &mut find).0,
+            };
+            c.rulers.click(end);
+        }
+    }
     let work = c.core.take_gpu_work();
     let st = style_for(&ctx);
     let role = |r: ObjectRole| st.object(r).stroke.color;
@@ -281,6 +779,8 @@ pub fn show(ui: &mut egui::Ui, c: &mut Connected, tool: Tool, fit: bool) -> Out 
                 unknown: st.unknown,
                 routing: c.core.meta().tech_routing.clone(),
                 sizes: c.core.meta().sizes.clone(),
+                ppp: ppp as f32,
+                hatch: st.obstruction_alpha,
             },
         ),
     ));
@@ -329,8 +829,24 @@ pub fn show(ui: &mut egui::Ui, c: &mut Connected, tool: Tool, fit: bool) -> Out 
             egui::StrokeKind::Outside,
         );
     }
-    if c.labels && labels_active(plan.z, world.zmax, plan.sharp) {
-        labels(c, &painter, rect, &plan);
+    let instance_names = c.labels && labels_active(plan.z, world.zmax, plan.sharp);
+    let macro_names = macro_names_shown(c.macro_labels, &c.mask);
+    if instance_names || macro_names {
+        labels(c, &painter, rect, &plan, instance_names, macro_names);
+    }
+    draw_rulers(&painter, rect, c, role(ObjectRole::Ruler), st.background);
+    if let Some(s) = snap_marker {
+        draw_snap_marker(&painter, rect, &c.cam, s, role(ObjectRole::Ruler));
+    }
+    if let Some([a, b]) = c.zoom_drag {
+        let r = Rect::from_two_pos(a, b).intersect(rect);
+        painter.rect_filled(r, 0.0, role(ObjectRole::Highlight).gamma_multiply(0.15));
+        painter.rect_stroke(
+            r,
+            0.0,
+            Stroke::new(1.5, role(ObjectRole::Highlight)),
+            egui::StrokeKind::Inside,
+        );
     }
 
     // Picking.
@@ -350,7 +866,14 @@ pub fn show(ui: &mut egui::Ui, c: &mut Connected, tool: Tool, fit: bool) -> Out 
     if busy {
         ctx.request_repaint_after(Duration::from_millis(16));
     }
-    Out { pointer: hover }
+    if *view_rulers {
+        let st = style_for(&ctx);
+        draw_view_rulers(ui, full, rect, c, &st);
+    }
+    Out {
+        pointer: hover,
+        set_tool,
+    }
 }
 
 /// The largest and the smallest font of an instance label, in points.
@@ -377,6 +900,12 @@ fn shown_groups(on: &std::collections::BTreeSet<u16>, present: &[u16]) -> Vec<u1
 /// finer tiles cached only where it was visited before, shows none.
 fn labels_active(plan_z: u8, zmax: u8, sharp: bool) -> bool {
     plan_z == zmax && sharp
+}
+
+/// True when the names of macros are drawn: the Macro names switch is on and so is the Macros
+/// row (a name over nothing is not drawn).
+fn macro_names_shown(macro_names: bool, mask: &[bool; crate::tiles::gpu::SLOTS]) -> bool {
+    macro_names && crate::tiles::slot_of(Kind::Macros).is_some_and(|s| mask[s])
 }
 
 /// What to draw in an instance cell.
@@ -522,6 +1051,8 @@ const LABEL_GRID: f32 = 32.0;
 /// An instance name that fits its cell on the screen.
 #[derive(Clone, Debug, PartialEq)]
 struct Candidate {
+    /// 0 for a macro name, 1 for an instance name: macros are placed first.
+    rank: u8,
     /// The instance, for a stable order.
     object: u64,
     /// The area of the instance in DBU squared: the priority, which a pan or a zoom does not
@@ -541,12 +1072,14 @@ impl Candidate {
 }
 
 /// The labels to draw: the candidates in the order of their cell area (largest first), then
-/// their object, each kept if its text box, with a small padding, overlaps none kept before it,
+/// their object, each kept if its text box, with a small padding, overlaps none kept before it
+/// (a macro name is kept whatever it touches: macros do not overlap, and it is placed first),
 /// at most `limit` of them. The result does not depend on the order of the input.
 fn place_labels(mut cands: Vec<Candidate>, limit: usize) -> Vec<Candidate> {
     cands.sort_by(|a, b| {
-        b.area
-            .cmp(&a.area)
+        a.rank
+            .cmp(&b.rank)
+            .then(b.area.cmp(&a.area))
             .then(a.object.cmp(&b.object))
             .then(a.cell.min.x.total_cmp(&b.cell.min.x))
             .then(a.cell.min.y.total_cmp(&b.cell.min.y))
@@ -563,12 +1096,16 @@ fn place_labels(mut cands: Vec<Candidate>, limit: usize) -> Vec<Candidate> {
         }
         let b = c.text_box().expand(LABEL_PAD);
         let (x0, y0, x1, y1) = span(b);
-        let free = (x0..=x1).all(|x| {
-            (y0..=y1).all(|y| {
-                grid.get(&(x, y))
-                    .is_none_or(|v| v.iter().all(|o| !o.intersects(b)))
-            })
-        });
+        // Macros do not overlap, so their names never collide with one another (the padded boxes
+        // of two macros that touch would): a macro name is always kept and only reserves its
+        // box; the names of instances are placed around it.
+        let free = c.rank == 0
+            || (x0..=x1).all(|x| {
+                (y0..=y1).all(|y| {
+                    grid.get(&(x, y))
+                        .is_none_or(|v| v.iter().all(|o| !o.intersects(b)))
+                })
+            });
         if !free {
             continue;
         }
@@ -586,40 +1123,85 @@ fn place_labels(mut cands: Vec<Candidate>, limit: usize) -> Vec<Candidate> {
     clippy::many_single_char_names,
     reason = "c is the connection, r the rectangle of an instance"
 )]
-fn labels(c: &mut Connected, painter: &egui::Painter, rect: Rect, plan: &Plan) {
+fn labels(
+    c: &mut Connected,
+    painter: &egui::Painter,
+    rect: Rect,
+    plan: &Plan,
+    instances: bool,
+    macros: bool,
+) {
     let zmax = c.core.world().zmax;
     let mut cands = Vec::new();
+    // A macro is named in every tile it touches: one name per object, in the visible part.
+    let mut seen = std::collections::BTreeSet::new();
     for d in &plan.draws {
-        if d.group != sc_tiles::PLACEMENT || d.source.z != zmax || d.source != d.area {
+        if d.group != sc_tiles::PLACEMENT {
             continue;
         }
         let Some(l) = c.core.loaded(d.group, d.source) else {
             continue;
         };
-        let Some(insts) = l.tile.vectors.iter().find(|v| v.0 == Layer::INSTANCES) else {
-            continue;
-        };
-        for (obj, text) in &l.tile.labels {
-            let Ok(i) = insts.1.binary_search_by_key(obj, |f| f.object) else {
-                continue;
-            };
-            let r = insts.1[i].rect;
-            let Some((cell, fit)) = label_cell(rect, &c.cam, r, text) else {
-                continue;
-            };
-            cands.push(Candidate {
-                object: *obj,
-                area: i64::from(r[2] - r[0]) * i64::from(r[3] - r[1]),
-                cell,
-                fit,
-            });
-        }
+        // The names of macros are in the tiles of every level where the macro is a vector, so a
+        // macro is named as soon as its name fits; the names of instances only at the finest
+        // level, where every tile of the view is exact.
+        let exact = d.source.z == zmax && d.source == d.area;
+        collect_names(
+            &l.tile,
+            rect,
+            &c.cam,
+            [macros, instances && exact],
+            &mut seen,
+            &mut cands,
+        );
     }
     for cand in place_labels(cands, LABEL_LIMIT) {
         paint_label(
             &painter.with_clip_rect(cand.cell.intersect(painter.clip_rect())),
             &cand,
         );
+    }
+}
+
+/// The candidates for the names of the tile `tile`: macros (rank 0) when `on[0]`, instances
+/// (rank 1) when `on[1]`. An object that is in `seen` already is skipped and each one taken is
+/// added, so a macro that is named in every tile it touches gets one candidate, in its visible
+/// part, however many of its tiles are drawn.
+fn collect_names(
+    tile: &sc_tiles::Tile,
+    rect: Rect,
+    cam: &Camera,
+    on: [bool; 2],
+    seen: &mut std::collections::BTreeSet<(u8, u64)>,
+    out: &mut Vec<Candidate>,
+) {
+    for (layer, rank, on) in [(Layer::MACROS, 0u8, on[0]), (Layer::INSTANCES, 1, on[1])] {
+        if !on {
+            continue;
+        }
+        let Some(boxes) = tile.vectors.iter().find(|v| v.0 == layer) else {
+            continue;
+        };
+        for (obj, text) in &tile.labels {
+            let Ok(i) = boxes.1.binary_search_by_key(obj, |f| f.object) else {
+                continue;
+            };
+            let r = boxes.1[i].rect;
+            let Some((cell, fit)) = label_cell(rect, cam, r, text) else {
+                continue;
+            };
+            // Taken only when it has a cell on the canvas: another tile may show more of it.
+            if !seen.insert((rank, *obj)) {
+                continue;
+            }
+            out.push(Candidate {
+                rank,
+                object: *obj,
+                area: i64::from(r[2] - r[0]) * i64::from(r[3] - r[1]),
+                cell,
+                fit,
+            });
+        }
     }
 }
 
@@ -866,6 +1448,7 @@ mod label_tests {
     fn cand(object: u64, x: f32, y: f32, w: f32, h: f32, text: &str) -> Candidate {
         let cell = Rect::from_min_size(egui::pos2(x, y), egui::vec2(w, h));
         Candidate {
+            rank: 1,
             object,
             area: (w * h) as i64,
             cell,
@@ -900,6 +1483,33 @@ mod label_tests {
             ..cand(1, 5.0, 2.0, 80.0, 14.0, "small_name")
         };
         assert_eq!(place_labels(vec![small, big], LABEL_LIMIT)[0].object, 7);
+    }
+
+    #[test]
+    fn macro_names_go_before_instance_names_and_keep_the_array_index() {
+        // A macro name wins over an instance name that overlaps it, whatever the areas.
+        let m = Candidate {
+            rank: 0,
+            area: 10,
+            ..cand(3, 0.0, 0.0, 120.0, 20.0, "u_mem/gen_sram[3]")
+        };
+        let i = Candidate {
+            area: 900_000,
+            ..cand(1, 10.0, 4.0, 120.0, 20.0, "u_core/some_cell")
+        };
+        let kept = place_labels(vec![i, m], LABEL_LIMIT);
+        assert_eq!(kept.len(), 1);
+        assert_eq!((kept[0].rank, kept[0].object), (0, 3));
+        // A long generated name is cut at the front, the array index stays.
+        let f = fit_label("top/u_memories/u_bank/gen_sram[3]", 90.0, 12.0).unwrap();
+        assert!(f.text.ends_with("gen_sram[3]"), "{}", f.text);
+        let f = fit_label(
+            "top/u_memories/u_bank/gen_sram_with_a_long_name[3]",
+            60.0,
+            12.0,
+        )
+        .unwrap();
+        assert!(f.text.ends_with("[3]"), "{}", f.text);
     }
 
     /// A grid of equal cells, `n` by `n`, each 30 by 12 points with a 2 point gap.
@@ -1199,5 +1809,493 @@ mod tests {
         );
         assert_eq!(digit_in(&[key(Key::F, true, false, Modifiers::NONE)]), None);
         assert_eq!(digit_in(&[]), None);
+    }
+
+    #[test]
+    fn k_takes_the_ruler_tool_and_shift_k_clears() {
+        use egui::{Key, Modifiers};
+        let key = |key, pressed, repeat, modifiers| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed,
+            repeat,
+            modifiers,
+        };
+        let k = |pressed, repeat, m| ruler_key_in(&[key(Key::K, pressed, repeat, m)]);
+        assert_eq!(k(true, false, Modifiers::NONE), Some(RulerKey::Tool));
+        assert_eq!(k(true, false, Modifiers::SHIFT), Some(RulerKey::Clear));
+        assert_eq!(k(true, true, Modifiers::NONE), None);
+        assert_eq!(k(false, false, Modifiers::NONE), None);
+        assert_eq!(k(true, false, Modifiers::COMMAND), None);
+        assert_eq!(k(true, false, Modifiers::ALT), None);
+        assert_eq!(
+            ruler_key_in(&[key(Key::J, true, false, Modifiers::NONE)]),
+            None
+        );
+    }
+
+    #[test]
+    fn a_ruler_far_off_screen_is_clipped_in_f64() {
+        // 1000 points per DBU: a ruler over 100000 DBU is 1e8 points long, and the part on the
+        // canvas is still found, with ticks only where it is.
+        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0));
+        let cam = Camera {
+            center: [0.0, 0.0],
+            scale: 1000.0,
+        };
+        let a = screen_point(rect, &cam, [-50_000.0, 0.0]);
+        let b = screen_point(rect, &cam, [50_000.0, 0.0]);
+        let (t0, t1) = clip_params(a, b, rect).unwrap();
+        assert!(t0 > 0.0 && t1 < 1.0 && t1 > t0);
+        let ticks = crate::ruler::ticks(
+            100_000.0,
+            crate::ruler::tick_step(cam.scale, Some(1000)),
+            t0,
+            t1,
+        );
+        assert!(!ticks.is_empty() && ticks.len() < 100, "{}", ticks.len());
+        // A ruler wholly off the canvas gives nothing.
+        let far = screen_point(rect, &cam, [90_000.0, 90_000.0]);
+        assert!(clip_params(far, [far[0] + 5.0, far[1]], rect).is_none());
+    }
+
+    #[test]
+    fn middle_drag_pans_in_every_tool() {
+        let only = |primary, middle, secondary| Buttons {
+            primary,
+            middle,
+            secondary,
+        };
+        for tool in [Tool::Select, Tool::Pan, Tool::Zoom, Tool::Ruler] {
+            assert_eq!(
+                drag_action(tool, only(false, true, false)),
+                Drag::Pan,
+                "{tool:?}"
+            );
+            // The middle button wins while the primary one is held (a ruler being drawn).
+            assert_eq!(
+                drag_action(tool, only(true, true, false)),
+                Drag::Pan,
+                "{tool:?}"
+            );
+        }
+        // The primary button: pan, pan, rectangle, nothing (a ruler is made by clicks).
+        assert_eq!(
+            drag_action(Tool::Select, only(true, false, false)),
+            Drag::Pan
+        );
+        assert_eq!(drag_action(Tool::Pan, only(true, false, false)), Drag::Pan);
+        assert_eq!(
+            drag_action(Tool::Zoom, only(true, false, false)),
+            Drag::ZoomRect
+        );
+        assert_eq!(
+            drag_action(Tool::Ruler, only(true, false, false)),
+            Drag::None
+        );
+        // No button, or the secondary one with the zoom and ruler tools: nothing.
+        for tool in [Tool::Zoom, Tool::Ruler] {
+            assert_eq!(drag_action(tool, only(false, false, true)), Drag::None);
+            assert_eq!(drag_action(tool, only(false, false, false)), Drag::None);
+        }
+    }
+
+    #[test]
+    fn small_drag_counts_as_click() {
+        let a = Pos2::new(100.0, 100.0);
+        assert!(small_drag(a, a));
+        assert!(small_drag(a, Pos2::new(102.0, 102.0)));
+        assert!(!small_drag(a, Pos2::new(104.0, 100.0)));
+        assert!(!small_drag(a, Pos2::new(100.0, 90.0)));
+        // A small drag zooms 2x at its start, or out with Alt or Shift, like a click.
+        let rect = Rect::from_min_size(Pos2::new(10.0, 20.0), Vec2::new(800.0, 600.0));
+        let cam = Camera {
+            center: [5000.0, 7000.0],
+            scale: 0.37,
+        };
+        let at = Pos2::new(300.0, 200.0);
+        let w = to_world(rect, &cam, at);
+        for (out, factor) in [(false, 2.0), (true, 0.5)] {
+            let z = zoom_release(&cam, rect, at, at + Vec2::new(3.0, 1.0), out, 0.01);
+            assert!((z.scale / cam.scale - factor).abs() < 1e-12);
+            // The point under the click stays under the click.
+            let w2 = to_world(rect, &z, at);
+            assert!(
+                (w2[0] - w[0]).abs() < 1e-6 && (w2[1] - w[1]).abs() < 1e-6,
+                "{w:?} {w2:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn zoom_rect_fits_the_dragged_rectangle() {
+        let rect = Rect::from_min_size(Pos2::new(10.0, 20.0), Vec2::new(800.0, 600.0));
+        for scale in [0.37, 1.7, 0.0123, 91.3] {
+            let cam = Camera {
+                center: [12_345.6, -7_890.1],
+                scale,
+            };
+            // Wide, tall and square drags, from any corner to any corner.
+            for (a, b) in [
+                (Pos2::new(100.0, 150.0), Pos2::new(500.0, 300.0)),
+                (Pos2::new(600.0, 500.0), Pos2::new(650.0, 100.0)),
+                (Pos2::new(200.0, 200.0), Pos2::new(300.0, 300.0)),
+            ] {
+                let z = zoom_release(&cam, rect, a, b, false, 1e-6);
+                let (wa, wb) = (to_world(rect, &cam, a), to_world(rect, &cam, b));
+                // The centre of the rectangle is the centre of the view.
+                let mid = [f64::midpoint(wa[0], wb[0]), f64::midpoint(wa[1], wb[1])];
+                assert!((z.center[0] - mid[0]).abs() < 1e-9 * mid[0].abs().max(1.0));
+                assert!((z.center[1] - mid[1]).abs() < 1e-9 * mid[1].abs().max(1.0));
+                // The rectangle now fills the view in the larger direction and fits in the other.
+                let wpx = (wb[0] - wa[0]).abs() * z.scale;
+                let hpx = (wb[1] - wa[1]).abs() * z.scale;
+                let (fw, fh) = (
+                    wpx / f64::from(rect.width()),
+                    hpx / f64::from(rect.height()),
+                );
+                assert!((fw.max(fh) - 1.0).abs() < 1e-9, "{scale}: {fw} {fh}");
+                assert!(fw <= 1.0 + 1e-9 && fh <= 1.0 + 1e-9);
+                // Mapped back through the new camera, the corners are within half a point.
+                let back = |w: [f64; 2]| screen_point(rect, &z, w);
+                let (pa, pb) = (back(wa), back(wb));
+                let c = rect.center();
+                let mid_px = [f64::midpoint(pa[0], pb[0]), f64::midpoint(pa[1], pb[1])];
+                assert!(
+                    (mid_px[0] - f64::from(c.x)).abs() < 0.5
+                        && (mid_px[1] - f64::from(c.y)).abs() < 0.5
+                );
+            }
+        }
+        // The scale is limited like the wheel: a tiny rectangle stops at the maximum zoom.
+        let cam = Camera {
+            center: [0.0, 0.0],
+            scale: 500.0,
+        };
+        let z = zoom_release(
+            &cam,
+            rect,
+            Pos2::new(300.0, 300.0),
+            Pos2::new(310.0, 305.0),
+            false,
+            0.01,
+        );
+        assert_eq!(z.scale, MAX_POINTS_PER_DBU);
+    }
+
+    #[test]
+    fn command_r_toggles_the_viewport_rulers() {
+        use egui::{Key, Modifiers};
+        let key = |key, pressed, repeat, modifiers| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed,
+            repeat,
+            modifiers,
+        };
+        let r = |pressed, repeat, m| view_rulers_toggle_in(&[key(Key::R, pressed, repeat, m)]);
+        assert!(r(true, false, Modifiers::COMMAND));
+        // Plain R, a repeat, a release, Shift or Alt with it, or another key: nothing.
+        assert!(!r(true, false, Modifiers::NONE));
+        assert!(!r(true, true, Modifiers::COMMAND));
+        assert!(!r(false, false, Modifiers::COMMAND));
+        assert!(!r(true, false, Modifiers::COMMAND | Modifiers::SHIFT));
+        assert!(!r(true, false, Modifiers::COMMAND | Modifiers::ALT));
+        assert!(!view_rulers_toggle_in(&[key(
+            Key::K,
+            true,
+            false,
+            Modifiers::COMMAND
+        )]));
+        assert!(!view_rulers_toggle_in(&[]));
+    }
+
+    #[test]
+    fn the_macros_row_hides_the_macro_names() {
+        let mut mask = [true; crate::tiles::gpu::SLOTS];
+        assert!(macro_names_shown(true, &mask));
+        assert!(!macro_names_shown(false, &mask));
+        mask[crate::tiles::slot_of(Kind::Macros).unwrap()] = false;
+        assert!(!macro_names_shown(true, &mask));
+        // The other rows do not matter.
+        let mut other = [true; crate::tiles::gpu::SLOTS];
+        other[crate::tiles::slot_of(Kind::Instances).unwrap()] = false;
+        assert!(macro_names_shown(true, &other));
+    }
+
+    #[test]
+    fn middle_drag_pans_while_a_ruler_is_live() {
+        let rect = Rect::from_min_size(Pos2::new(10.0, 20.0), Vec2::new(800.0, 600.0));
+        let first = Camera {
+            center: [5000.0, 7000.0],
+            scale: 0.37,
+        };
+        let mut cam = first;
+        let mut rulers = crate::ruler::Rulers::default();
+        // A click at the screen point `s` starts a ruler at its world point.
+        let s = Pos2::new(300.0, 200.0);
+        rulers.click(to_world(rect, &cam, s));
+        let start = rulers.live.unwrap().a;
+        // A middle drag pans in the ruler tool.
+        let b = Buttons {
+            primary: false,
+            middle: true,
+            secondary: false,
+        };
+        assert_eq!(drag_action(Tool::Ruler, b), Drag::Pan);
+        // The pan moves the camera by the drag delta, as the pan tool does, and the pointer
+        // moves with the drag.
+        let delta = Vec2::new(40.0, -25.0);
+        cam.center[0] -= f64::from(delta.x) / cam.scale;
+        cam.center[1] += f64::from(delta.y) / cam.scale;
+        rulers.follow(to_world(rect, &cam, s + delta));
+        let live = rulers.live.unwrap();
+        // The start did not move; the end is the world point under the pointer in the new view,
+        // which is the point that was under the pointer before the pan.
+        assert_eq!(live.a, start);
+        let before = to_world(rect, &first, s);
+        assert!((live.b[0] - before[0]).abs() < 1e-6 && (live.b[1] - before[1]).abs() < 1e-6);
+        // The ruler is still live and not fixed by the pan.
+        assert_eq!(rulers.done.len(), 0);
+    }
+
+    /// A tile of the grid of the fixture: 4 tiles of 1000 DBU in a 2000 x 2000 world, each with
+    /// the vector and the name of every macro that touches it, as the builder writes them.
+    fn grid_tile(x: u32, y: u32, macros: &[(u64, [i32; 4], &str)]) -> sc_tiles::Tile {
+        let (xi, yi) = (i32::try_from(x).unwrap(), i32::try_from(y).unwrap());
+        let b = [xi * 1000, yi * 1000, (xi + 1) * 1000, (yi + 1) * 1000];
+        let touch: Vec<_> = macros
+            .iter()
+            .filter(|(_, r, _)| r[0] < b[2] && r[2] > b[0] && r[1] < b[3] && r[3] > b[1])
+            .collect();
+        sc_tiles::Tile {
+            id: sc_tiles::TileId { z: 1, x, y },
+            vectors: vec![(
+                Layer::MACROS,
+                touch
+                    .iter()
+                    .map(|(o, r, _)| sc_tiles::Feature {
+                        layer: Layer::MACROS,
+                        object: *o,
+                        rect: *r,
+                    })
+                    .collect(),
+            )],
+            rasters: vec![],
+            labels: touch
+                .iter()
+                .map(|(o, _, n)| (*o, (*n).to_owned()))
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn a_macro_that_spans_tiles_gets_exactly_one_name_in_its_visible_part() {
+        // A 2 x 2 grid of macros of 900 x 900 DBU that each span two tiles: macro 1 over the
+        // tiles (0,0) and (1,0), 2 over (0,1) and (1,1), 3 over (1,0) and (1,1), 4 over (0,0)
+        // and (0,1) (the lower left corner of each is in the first tile of its pair).
+        let macros: [(u64, [i32; 4], &str); 4] = [
+            (1, [550, 50, 1450, 950], "m/one"),
+            (2, [550, 1050, 1450, 1950], "m/two"),
+            (3, [1550, 550, 1950, 1450], "m/three"),
+            (4, [50, 550, 450, 1450], "m/four"),
+        ];
+        let tiles: Vec<_> = [(0, 0), (1, 0), (0, 1), (1, 1)]
+            .iter()
+            .map(|(x, y)| grid_tile(*x, *y, &macros))
+            .collect();
+        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0));
+        // 0.3 points per DBU: the macros are 270 points wide, so their names fit.
+        for (centre, planned) in [
+            // Everything in view, every tile drawn.
+            ([1000.0, 1000.0], vec![0, 1, 2, 3]),
+            // Only the right column: the lower left corners of macros 1 and 2 are not drawn.
+            ([1500.0, 1000.0], vec![1, 3]),
+            // Only the upper right tile.
+            ([1500.0, 1500.0], vec![3]),
+            // Only the lower right tile, then the upper left one.
+            ([1500.0, 500.0], vec![1]),
+            ([500.0, 1500.0], vec![2]),
+        ] {
+            let cam = Camera {
+                center: centre,
+                scale: 0.3,
+            };
+            let mut seen = std::collections::BTreeSet::new();
+            let mut cands = Vec::new();
+            for i in &planned {
+                collect_names(&tiles[*i], rect, &cam, [true, false], &mut seen, &mut cands);
+            }
+            // Which macros have a cell on the canvas where their name fits: every macro that
+            // touches a drawn tile and whose visible part is big enough.
+            let mut got: Vec<u64> = cands.iter().map(|c| c.object).collect();
+            got.sort_unstable();
+            let mut want: Vec<u64> = macros
+                .iter()
+                .filter(|(o, r, n)| {
+                    planned
+                        .iter()
+                        .any(|i| tiles[*i].labels.iter().any(|l| l.0 == *o))
+                        && label_cell(rect, &cam, *r, n).is_some()
+                })
+                .map(|m| m.0)
+                .collect();
+            want.sort_unstable();
+            assert_eq!(got, want, "centre {centre:?} tiles {planned:?}");
+            // Exactly one name per macro, never two.
+            let mut dedup = got.clone();
+            dedup.dedup();
+            assert_eq!(got, dedup, "{centre:?}");
+            assert!(!got.is_empty(), "{centre:?}");
+        }
+        // The case that was broken: macro 1 with only the tile that does not hold its lower left
+        // corner drawn has its name.
+        let cam = Camera {
+            center: [1500.0, 500.0],
+            scale: 0.3,
+        };
+        let mut seen = std::collections::BTreeSet::new();
+        let mut cands = Vec::new();
+        collect_names(&tiles[1], rect, &cam, [true, false], &mut seen, &mut cands);
+        assert!(cands.iter().any(|c| c.object == 1));
+        // With the Macros names off, nothing.
+        let mut none = Vec::new();
+        collect_names(
+            &tiles[1],
+            rect,
+            &cam,
+            [false, false],
+            &mut std::collections::BTreeSet::new(),
+            &mut none,
+        );
+        assert_eq!(none.len(), 0);
+    }
+
+    #[test]
+    fn the_tool_switch_and_esc_drop_the_live_ruler_but_not_the_fixed_ones() {
+        let make = || {
+            let mut r = crate::ruler::Rulers::default();
+            r.click([0.0, 0.0]);
+            r.click([10.0, 0.0]);
+            r.follow([10.0, 5.0]);
+            r
+        };
+        // Esc with the ruler tool and no text field: the live ruler goes, the fixed one stays.
+        let mut r = make();
+        assert!(live_ruler_ends(Tool::Ruler, true, false));
+        r.esc();
+        assert_eq!((r.done.len(), r.live), (1, None));
+        // Esc in a text field leaves the ruler alone, so does no key.
+        assert!(!live_ruler_ends(Tool::Ruler, true, true));
+        assert!(!live_ruler_ends(Tool::Ruler, false, false));
+        // Taking another tool drops the live ruler whatever the keyboard does.
+        for tool in [Tool::Select, Tool::Pan, Tool::Zoom] {
+            let mut r = make();
+            assert!(live_ruler_ends(tool, false, true));
+            r.esc();
+            assert_eq!((r.done.len(), r.live), (1, None), "{tool:?}");
+        }
+    }
+
+    #[test]
+    fn a_row_of_abutting_macros_all_get_their_name_shortened() {
+        // Eight macros of 300 x 200 DBU side by side with no gap, at 0.3 points per DBU: each is
+        // 90 x 60 points, and the name fits only cut to its end. The text box of a name is as wide
+        // as its macro, so with the padding the boxes of neighbours touch; macros do not overlap,
+        // so every one still gets its name.
+        let macros: Vec<(u64, [i32; 4], String)> = (0..8)
+            .map(|i| {
+                (
+                    i as u64 + 1,
+                    [i * 300, 0, (i + 1) * 300, 200],
+                    format!("top/u_memories/u_bank/gen_column[{i}].i_column"),
+                )
+            })
+            .collect();
+        let tile = sc_tiles::Tile {
+            id: sc_tiles::TileId { z: 1, x: 0, y: 0 },
+            vectors: vec![(
+                Layer::MACROS,
+                macros
+                    .iter()
+                    .map(|(o, r, _)| sc_tiles::Feature {
+                        layer: Layer::MACROS,
+                        object: *o,
+                        rect: *r,
+                    })
+                    .collect(),
+            )],
+            rasters: vec![],
+            labels: macros.iter().map(|(o, _, n)| (*o, n.clone())).collect(),
+        };
+        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 400.0));
+        let cam = Camera {
+            center: [1200.0, 100.0],
+            scale: 0.3,
+        };
+        let mut cands = Vec::new();
+        collect_names(
+            &tile,
+            rect,
+            &cam,
+            [true, false],
+            &mut std::collections::BTreeSet::new(),
+            &mut cands,
+        );
+        assert_eq!(cands.len(), 8, "every macro has a name that fits");
+        // The names are cut: the longest is shorter than the full path.
+        assert!(cands.iter().all(|c| c.fit.size >= LABEL_MIN));
+        assert!(
+            cands.iter().all(|c| c.fit.text.contains('\u{2026}')),
+            "cut names"
+        );
+        let kept = place_labels(cands, LABEL_LIMIT);
+        let mut objects: Vec<u64> = kept.iter().map(|c| c.object).collect();
+        objects.sort_unstable();
+        assert_eq!(objects, (1..=8).collect::<Vec<u64>>());
+        // Each label is inside its own macro.
+        for k in &kept {
+            assert!(k.cell.contains_rect(k.text_box()), "{k:?}");
+        }
+        // An instance name that collides with a macro name is the one dropped.
+        let mut cands2 = Vec::new();
+        collect_names(
+            &tile,
+            rect,
+            &cam,
+            [true, false],
+            &mut std::collections::BTreeSet::new(),
+            &mut cands2,
+        );
+        let inst = Candidate {
+            rank: 1,
+            area: 1_000_000_000,
+            ..cands2[0].clone()
+        };
+        let mut all = cands2;
+        all.push(Candidate { object: 99, ..inst });
+        let kept = place_labels(all, LABEL_LIMIT);
+        assert_eq!(kept.iter().filter(|c| c.rank == 0).count(), 8);
+        assert_eq!(kept.iter().filter(|c| c.rank == 1).count(), 0);
+    }
+
+    #[test]
+    fn shift_wheel_zooms_like_the_plain_wheel() {
+        use egui::Modifiers;
+        let none = Modifiers::NONE;
+        let shift = Modifiers::SHIFT;
+        // The plain wheel: the vertical delta; a horizontal scroll is not a zoom.
+        assert_eq!(wheel_zoom_delta(Vec2::new(0.0, 12.0), none), 12.0);
+        assert_eq!(wheel_zoom_delta(Vec2::new(7.0, 0.0), none), 0.0);
+        assert_eq!(wheel_zoom_delta(Vec2::new(3.0, 5.0), none), 5.0);
+        // Shift turns the wheel into a horizontal scroll: the delta in x is the zoom.
+        assert_eq!(wheel_zoom_delta(Vec2::new(7.0, 0.0), shift), 7.0);
+        assert_eq!(wheel_zoom_delta(Vec2::new(-4.0, 0.0), shift), -4.0);
+        // When y is there (a trackpad, or a platform that keeps it), y is used.
+        assert_eq!(wheel_zoom_delta(Vec2::new(3.0, 5.0), shift), 5.0);
+        assert_eq!(wheel_zoom_delta(Vec2::new(0.0, 5.0), shift), 5.0);
+        assert_eq!(wheel_zoom_delta(Vec2::ZERO, shift), 0.0);
+        // Other modifiers do not change the plain behaviour.
+        assert_eq!(wheel_zoom_delta(Vec2::new(7.0, 0.0), Modifiers::ALT), 0.0);
     }
 }

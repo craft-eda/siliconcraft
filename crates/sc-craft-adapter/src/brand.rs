@@ -12,3 +12,6 @@ pub const APP_ICON_PNG: &[u8] =
 /// Platform-specific pre-rendered application icon. No runtime SVG parsing.
 #[cfg(not(target_os = "macos"))]
 pub const APP_ICON_PNG: &[u8] = include_bytes!("../../../assets/app-icon/siliconcraft-256.png");
+
+/// The name of the application: the window title, the application menu and the process.
+pub const APP_NAME: &str = "SiliconCraft";

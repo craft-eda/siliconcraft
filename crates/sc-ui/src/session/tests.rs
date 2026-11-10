@@ -506,6 +506,7 @@ fn a_restarted_server_with_epoch_zero_replaces_the_status_it_replaces() {
         link: Link::Up,
         status: Some(status_of("old", 7, &cid)),
         meta: Some(sc_tiles::route::ClientMeta {
+            dbu_per_micron: None,
             groups: vec![sc_tiles::PLACEMENT],
             tech: Vec::new(),
             tech_cut: Vec::new(),

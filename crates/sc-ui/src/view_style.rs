@@ -382,7 +382,207 @@ pub fn resolve(catalog: &[TechnologyLayer], dark: bool, scheme: LayerScheme) -> 
     }
     result.technologies.extend(others);
     result.technologies.sort_by_key(|(id, _)| *id);
+    // The ruler is moved apart from the layers it is drawn over, the macro from everything.
+    let mut under = vec![result.background];
+    under.extend(result.technologies.iter().map(|(_, g)| g.stroke.color));
+    let ruler = signature_color(
+        result.object(sc_render::ObjectRole::Ruler).stroke.color,
+        &under,
+        result.background,
+        4.5,
+    );
+    result.objects[sc_render::ObjectRole::Ruler as usize] = GeometryStyle::outline(ruler);
+    apply_macro_style(&mut result, dark);
+    result.obstruction_alpha = if dark {
+        OBSTRUCTION_HATCH_ALPHA_DARK
+    } else {
+        OBSTRUCTION_HATCH_ALPHA_LIGHT
+    };
     result
+}
+
+/// The style of a macro. It hides the rows and cells under it (the fill is the canvas colour at
+/// full alpha), has dense dots and a 1.5 point outline in the signature colour: the accent of
+/// the app, moved in lightness and chroma only as far as it takes to keep it apart from the
+/// cell, row and ruler colours, the canvas and every technology layer, for normal vision and
+/// the two common deficiencies.
+fn apply_macro_style(result: &mut RenderStyle, dark: bool) {
+    use sc_render::ObjectRole;
+    let accent = sc_craft_adapter::theme::tokens(if dark {
+        sc_craft_adapter::theme::Brightness::Dark
+    } else {
+        sc_craft_adapter::theme::Brightness::Light
+    })
+    .accent;
+    let mut others = vec![
+        result.background,
+        result.object(ObjectRole::Cell).stroke.color,
+        result.object(ObjectRole::Row).stroke.color,
+        result.object(ObjectRole::Ruler).stroke.color,
+    ];
+    others.extend(result.technologies.iter().map(|(_, g)| g.stroke.color));
+    let signature = signature_color(accent, &others, result.background, 3.0);
+    result.objects[ObjectRole::Block as usize] = GeometryStyle {
+        stroke: egui::Stroke::new(1.5, signature),
+        fill: result.background,
+        pattern: FillPattern::DotsDense,
+        pattern_color: signature,
+        ..GeometryStyle::outline(signature)
+    };
+}
+
+/// Machado, Oliveira and Fernandes (2009), severity 1.0, linear RGB: normal vision, protanopia
+/// and deuteranopia.
+pub(crate) const VISION: [(&str, [[f32; 3]; 3]); 3] = [
+    (
+        "normal",
+        [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+    ),
+    (
+        "protanopia",
+        [
+            [0.152_286, 1.052_583, -0.204_868],
+            [0.114_503, 0.786_281, 0.099_216],
+            [-0.003_882, -0.048_116, 1.051_998],
+        ],
+    ),
+    (
+        "deuteranopia",
+        [
+            [0.367_322, 0.860_646, -0.227_968],
+            [0.280_085, 0.672_501, 0.047_413],
+            [-0.011_820, 0.042_940, 0.968_881],
+        ],
+    ),
+];
+
+/// The `OKLab` distance of two colours as seen with `matrix`.
+pub(crate) fn seen_distance(a: Color32, b: Color32, matrix: [[f32; 3]; 3]) -> f32 {
+    use palette::Oklab;
+    let lab = |c: Color32| {
+        let linear = Srgb::new(
+            f32::from(c.r()) / 255.0,
+            f32::from(c.g()) / 255.0,
+            f32::from(c.b()) / 255.0,
+        )
+        .into_linear();
+        let v = [linear.red, linear.green, linear.blue];
+        let t = matrix.map(|row| {
+            row.iter()
+                .zip(v)
+                .map(|(m, x)| m * x)
+                .sum::<f32>()
+                .clamp(0.0, 1.0)
+        });
+        Oklab::from_color_unclamped(palette::LinSrgb::new(t[0], t[1], t[2]))
+    };
+    let (x, y) = (lab(a), lab(b));
+    ((x.l - y.l).powi(2) + (x.a - y.a).powi(2) + (x.b - y.b).powi(2)).sqrt()
+}
+
+/// The smallest `OKLab` distance of `color` to any of `others`, over the three kinds of vision.
+fn apart(color: Color32, others: &[Color32]) -> f32 {
+    VISION
+        .iter()
+        .flat_map(|(_, m)| others.iter().map(move |o| seen_distance(color, *o, *m)))
+        .fold(f32::MAX, f32::min)
+}
+
+/// The luminance contrast ratio of two colours as seen with `matrix`.
+pub(crate) fn seen_contrast(a: Color32, b: Color32, matrix: [[f32; 3]; 3]) -> f32 {
+    let luminance = |c: Color32| {
+        let linear = Srgb::new(
+            f32::from(c.r()) / 255.0,
+            f32::from(c.g()) / 255.0,
+            f32::from(c.b()) / 255.0,
+        )
+        .into_linear();
+        let v = [linear.red, linear.green, linear.blue];
+        let t = matrix.map(|row| {
+            row.iter()
+                .zip(v)
+                .map(|(m, x)| m * x)
+                .sum::<f32>()
+                .clamp(0.0, 1.0)
+        });
+        t[0] * 0.2126 + t[1] * 0.7152 + t[2] * 0.0722
+    };
+    let (x, y) = (luminance(a), luminance(b));
+    (x.max(y) + 0.05) / (x.min(y) + 0.05)
+}
+
+/// The smallest contrast of `color` to `back` over the three kinds of vision.
+fn contrast_on(color: Color32, back: Color32) -> f32 {
+    VISION
+        .iter()
+        .map(|(_, m)| seen_contrast(color, back, *m))
+        .fold(f32::MAX, f32::min)
+}
+
+/// The distance the signature colour aims for: above the 0.04 that the checks ask for.
+const SIGNATURE_APART: f32 = 0.05;
+
+/// `accent` itself when it is apart from `others`, else the nearest colour of its hue (by steps
+/// of lightness, then of chroma) that is; the best found when none is.
+#[allow(clippy::cast_precision_loss)]
+fn signature_color(
+    accent: Color32,
+    others: &[Color32],
+    back: Color32,
+    min_contrast: f32,
+) -> Color32 {
+    let score = |c: Color32| {
+        if contrast_on(c, back) >= min_contrast {
+            apart(c, others)
+        } else {
+            0.0
+        }
+    };
+    let lch = Oklch::from_color_unclamped(Srgb::new(
+        f32::from(accent.r()) / 255.0,
+        f32::from(accent.g()) / 255.0,
+        f32::from(accent.b()) / 255.0,
+    ));
+    let mut best = (score(accent), accent);
+    if best.0 >= SIGNATURE_APART {
+        return accent;
+    }
+    for step in 1..=14 {
+        for sign in [1.0_f32, -1.0] {
+            for chroma in [1.0_f32, 0.7, 1.3] {
+                let color = oklch_color(
+                    (lch.l + sign * 0.03 * step as f32).clamp(0.05, 0.98),
+                    lch.chroma * chroma,
+                    lch.hue.into_degrees(),
+                );
+                let d = score(color);
+                if d >= SIGNATURE_APART {
+                    return color;
+                }
+                if d > best.0 {
+                    best = (d, color);
+                }
+            }
+        }
+    }
+    best.1
+}
+
+/// The colour of an `OKLCH` triple; the chroma is reduced until it is inside sRGB.
+fn oklch_color(lightness: f32, chroma: f32, hue: f32) -> Color32 {
+    let mut chroma = chroma;
+    loop {
+        let color: Srgb<f32> = Srgb::from_color_unclamped(Oklch::new(lightness, chroma, hue));
+        if [color.red, color.green, color.blue]
+            .iter()
+            .all(|v| (0.0..=1.0).contains(v))
+            || chroma < 0.001
+        {
+            let pixel: Srgb<u8> = color.into_format();
+            return Color32::from_rgb(pixel.red, pixel.green, pixel.blue);
+        }
+        chroma *= 0.90;
+    }
 }
 
 fn nonrouting_style(style: &RenderStyle, layer: &TechnologyLayer, dark: bool) -> GeometryStyle {
@@ -515,7 +715,7 @@ fn object_tokens(dark: bool, scheme: LayerScheme) -> RenderStyle {
             result.objects[role as usize] = GeometryStyle::outline(color);
         }
     }
-    // The highlight of an action and the alert are outside the layer ramp, like the selection.
+    // The highlight of an action, the alert and the ruler are outside the layer ramp, like the selection.
     for (role, dark_color, light_color) in [
         (
             sc_render::ObjectRole::Highlight,
@@ -526,6 +726,11 @@ fn object_tokens(dark: bool, scheme: LayerScheme) -> RenderStyle {
             sc_render::ObjectRole::Alert,
             rgb(255, 120, 90),
             rgb(190, 50, 30),
+        ),
+        (
+            sc_render::ObjectRole::Ruler,
+            rgb(90, 200, 255),
+            rgb(0, 90, 160),
         ),
     ] {
         result.objects[role as usize] =
@@ -543,6 +748,30 @@ fn object_tokens(dark: bool, scheme: LayerScheme) -> RenderStyle {
     });
     result.continuous = [rgb(53, 93, 140), rgb(83, 167, 150), rgb(240, 201, 91)];
     result
+}
+
+/// The alpha of the hatch of an obstruction in the dark theme: the lines are light on a dark
+/// canvas, so a small alpha is enough.
+pub const OBSTRUCTION_HATCH_ALPHA_DARK: f32 = 0.25;
+
+/// The alpha of the hatch of an obstruction in the light theme: dark lines on a light canvas fade
+/// more, so a little more.
+pub const OBSTRUCTION_HATCH_ALPHA_LIGHT: f32 = 0.30;
+
+/// The look of the obstructions of a technology layer whose style is `g`, with the hatch at
+/// `alpha` ([`OBSTRUCTION_HATCH_ALPHA_DARK`], [`OBSTRUCTION_HATCH_ALPHA_LIGHT`]): the outline of the
+/// layer colour and a sparse cross hatch at low alpha, never a fill. An obstruction says that
+/// nothing is routed there, so it must not hide the pins and wires on or under it.
+#[must_use]
+pub fn obstruction_style(g: &GeometryStyle, alpha: f32) -> GeometryStyle {
+    GeometryStyle {
+        fill: Color32::TRANSPARENT,
+        pattern: FillPattern::Cross,
+        pattern_color: g.stroke.color.gamma_multiply(alpha),
+        cut: false,
+        tier: 2,
+        ..*g
+    }
 }
 
 /// The weight tier of metal `index` of `count`: the lower third of the stack is fine (0), the
@@ -573,19 +802,7 @@ fn generated_color(index: usize, count: usize, dark: bool) -> Color32 {
             -alternate
         };
     let hue = 25.0 + 360.0 * index as f32 / count.max(1) as f32;
-    let mut chroma = 0.18;
-    loop {
-        let color: Srgb<f32> = Srgb::from_color_unclamped(Oklch::new(lightness, chroma, hue));
-        if [color.red, color.green, color.blue]
-            .iter()
-            .all(|v| (0.0..=1.0).contains(v))
-            || chroma < 0.001
-        {
-            let pixel: Srgb<u8> = color.into_format();
-            return Color32::from_rgb(pixel.red, pixel.green, pixel.blue);
-        }
-        chroma *= 0.90;
-    }
+    oklch_color(lightness, 0.18, hue)
 }
 
 fn classic_color(index: usize, dark: bool) -> Color32 {
@@ -755,59 +972,19 @@ mod tests {
                             background
                         ) >= 12.0
                     );
+                    assert!(
+                        contrast(
+                            luminance(
+                                style.object(sc_render::ObjectRole::Ruler).stroke.color,
+                                matrix
+                            ),
+                            background
+                        ) >= 4.5,
+                        "ruler dark {dark}"
+                    );
                 }
             }
         }
-    }
-
-    /// Machado, Oliveira and Fernandes (2009), severity 1.0, linear RGB: protanopia and
-    /// deuteranopia, and the identity for normal vision.
-    const VISION: [(&str, [[f32; 3]; 3]); 3] = [
-        (
-            "normal",
-            [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
-        ),
-        (
-            "protanopia",
-            [
-                [0.152_286, 1.052_583, -0.204_868],
-                [0.114_503, 0.786_281, 0.099_216],
-                [-0.003_882, -0.048_116, 1.051_998],
-            ],
-        ),
-        (
-            "deuteranopia",
-            [
-                [0.367_322, 0.860_646, -0.227_968],
-                [0.280_085, 0.672_501, 0.047_413],
-                [-0.011_820, 0.042_940, 0.968_881],
-            ],
-        ),
-    ];
-
-    /// The `OKLab` distance of two colours as seen with `matrix`.
-    fn seen_distance(a: Color32, b: Color32, matrix: [[f32; 3]; 3]) -> f32 {
-        use palette::Oklab;
-        let lab = |c: Color32| {
-            let linear = Srgb::new(
-                f32::from(c.r()) / 255.0,
-                f32::from(c.g()) / 255.0,
-                f32::from(c.b()) / 255.0,
-            )
-            .into_linear();
-            let v = [linear.red, linear.green, linear.blue];
-            let t = matrix.map(|row| {
-                row.iter()
-                    .zip(v)
-                    .map(|(m, x)| m * x)
-                    .sum::<f32>()
-                    .clamp(0.0, 1.0)
-            });
-            let seen = palette::LinSrgb::new(t[0], t[1], t[2]);
-            Oklab::from_color_unclamped(seen)
-        };
-        let (x, y) = (lab(a), lab(b));
-        ((x.l - y.l).powi(2) + (x.a - y.a).powi(2) + (x.b - y.b).powi(2)).sqrt()
     }
 
     /// Adjacent metals stay apart for the two common colour-vision deficiencies. The limit is
@@ -853,6 +1030,91 @@ mod tests {
         // And the same ramp of neighbours passes for normal vision, so the control is about the
         // deficiency and not about a ramp that is bad anyway.
         assert!(seen_distance(bad[0], bad[1], VISION[0].1) > 0.04);
+    }
+
+    /// The macro colour is apart from the cell colour, the row colour, the ruler and every
+    /// technology layer colour, for normal vision and the two deficiencies; the macro and the
+    /// ruler are also apart from the layer ramp they are drawn over.
+    #[test]
+    fn macro_and_ruler_colours_are_distinguishable_from_cells_rows_and_layers() {
+        use sc_render::ObjectRole;
+        for count in [6, 10, 16, 32] {
+            for dark in [true, false] {
+                for scheme in [LayerScheme::Generated, LayerScheme::Classic] {
+                    let style = resolve(&catalog(count), dark, scheme);
+                    let block = style.object(ObjectRole::Block).stroke.color;
+                    for (name, matrix) in VISION {
+                        let mut others: Vec<(String, Color32)> = vec![
+                            ("cell".into(), style.object(ObjectRole::Cell).stroke.color),
+                            ("row".into(), style.object(ObjectRole::Row).stroke.color),
+                        ];
+                        others.extend(
+                            style
+                                .technologies
+                                .iter()
+                                .map(|(i, g)| (format!("layer {i}"), g.stroke.color)),
+                        );
+                        for (what, other) in &others {
+                            let d = seen_distance(block, *other, matrix);
+                            assert!(
+                                d >= 0.04,
+                                "macro vs {what}: {count} metals, dark {dark}, {scheme:?}, {name}: {d:.3}"
+                            );
+                        }
+                        assert!(
+                            seen_contrast(block, style.background, matrix) >= 3.0,
+                            "macro on the canvas: {count} metals, dark {dark}, {scheme:?}, {name}"
+                        );
+                        let ruler = style.object(ObjectRole::Ruler).stroke.color;
+                        for (i, g) in &style.technologies {
+                            let d = seen_distance(ruler, g.stroke.color, matrix);
+                            assert!(
+                                d >= 0.04,
+                                "ruler vs layer {i}: {count} metals, dark {dark}, {scheme:?}, {name}: {d:.3}"
+                            );
+                        }
+                    }
+                    // The fill is the canvas colour at full alpha.
+                    let g = style.object(ObjectRole::Block);
+                    assert_eq!(g.fill, style.background);
+                    assert_eq!(g.fill.a(), 255);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn obstructions_are_a_sparse_hatch_with_no_fill_in_the_layer_colour() {
+        for dark in [true, false] {
+            for scheme in [LayerScheme::Generated, LayerScheme::Classic] {
+                let style = resolve(&catalog(8), dark, scheme);
+                // The token of the theme, bounded on both sides: visible (a quarter) and
+                // faint (under half).
+                let token = if dark {
+                    OBSTRUCTION_HATCH_ALPHA_DARK
+                } else {
+                    OBSTRUCTION_HATCH_ALPHA_LIGHT
+                };
+                assert!((style.obstruction_alpha - token).abs() < 1e-6);
+                assert!((0.2..=0.4).contains(&token), "{dark}: {token}");
+                for (_, g) in &style.technologies {
+                    let o = obstruction_style(g, style.obstruction_alpha);
+                    // The outline is the layer colour, there is no fill, the pattern is a cross
+                    // at the alpha of the token with the widest spacing.
+                    assert_eq!(o.stroke, g.stroke);
+                    assert_eq!(o.fill, Color32::TRANSPARENT);
+                    assert_eq!(o.pattern, FillPattern::Cross);
+                    assert_eq!(o.tier, 2);
+                    let a = o.pattern_color.a();
+                    assert!(
+                        (50..=100).contains(&a),
+                        "alpha {a} of {:?}",
+                        o.pattern_color
+                    );
+                    assert!(!o.cut);
+                }
+            }
+        }
     }
 
     /// Prints the distances of the table on the design page.
