@@ -252,6 +252,9 @@ pub struct Point {
     /// The place of the pin in DBU.
     #[serde(default)]
     pub y: Option<i32>,
+    /// The box `[x0, y0, x1, y1]` in DBU of the placed instance of a cell pin.
+    #[serde(default)]
+    pub rect: Option<[i32; 4]>,
 }
 
 /// The launch side of a path.

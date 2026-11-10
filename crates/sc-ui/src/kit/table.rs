@@ -156,6 +156,16 @@ fn sort_marker(ui: &mut Ui, color: egui::Color32) {
     ));
 }
 
+/// Fills the cell being drawn (a section header row) with the panel colour of the header.
+pub fn section_fill(ui: &Ui) {
+    let t = tokens(ui.ctx());
+    ui.painter().rect_filled(
+        ui.max_rect().expand2(Vec2::new(4.0, 0.0)),
+        0.0,
+        t.panel_darker,
+    );
+}
+
 /// A number cell: right aligned data font.
 pub fn num_cell(ui: &mut Ui, text: &str) {
     let t = tokens(ui.ctx());

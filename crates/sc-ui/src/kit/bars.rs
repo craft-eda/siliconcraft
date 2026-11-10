@@ -61,6 +61,25 @@ pub fn bar_rects(row: Rect, fraction: f32) -> (Rect, Rect) {
     (track, fill)
 }
 
+/// The bar of a profile cell in a cell of `cell`: from `a` to `b` as shares of the cell width
+/// less a margin of 4 points on each side, 5 points high, at least 2 points wide.
+#[must_use]
+pub fn profile_rect(cell: Rect, a: f32, b: f32) -> Rect {
+    let (l, w) = (cell.left() + 4.0, (cell.width() - 8.0).max(1.0));
+    let (a, b) = (a.clamp(0.0, 1.0), b.clamp(0.0, 1.0));
+    Rect::from_min_max(
+        Pos2::new(l + a * w, cell.center().y - 2.5),
+        Pos2::new((l + b * w).max(l + a * w + 2.0), cell.center().y + 2.5),
+    )
+}
+
+/// Paints a profile bar in the cell being filled (a table cell): `a` to `b` are shares of the
+/// cell width.
+pub fn profile_bar(ui: &Ui, a: f32, b: f32, color: Color32) {
+    ui.painter()
+        .rect_filled(profile_rect(ui.max_rect(), a, b), 1.0, color);
+}
+
 /// Shows the rows one below the other; returns the rectangles of the rows.
 pub fn bar_list(ui: &mut Ui, rows: &[BarRow]) -> Vec<Rect> {
     let t = tokens(ui.ctx());
@@ -142,5 +161,22 @@ mod tests {
         assert_eq!(rects.len(), 3);
         assert!((rects[1].top() - rects[0].bottom()).abs() < 4.1);
         assert!((rects[0].height() - BAR_ROW).abs() < 1e-4);
+    }
+}
+
+#[cfg(test)]
+mod profile_tests {
+    use super::*;
+
+    #[test]
+    fn a_profile_bar_is_a_share_of_the_cell_between_margins() {
+        let cell = Rect::from_min_size(Pos2::new(100.0, 0.0), Vec2::new(108.0, 18.0));
+        let r = profile_rect(cell, 0.4, 0.5);
+        assert_eq!((r.min.x, r.max.x), (104.0 + 40.0, 104.0 + 50.0));
+        assert_eq!((r.min.y, r.max.y), (6.5, 11.5));
+        // A bar of no length keeps 2 points; shares outside 0 to 1 are cut.
+        assert_eq!(profile_rect(cell, 0.5, 0.5).width(), 2.0);
+        let all = profile_rect(cell, -1.0, 5.0);
+        assert_eq!((all.min.x, all.max.x), (104.0, 204.0));
     }
 }

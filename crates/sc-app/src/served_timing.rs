@@ -379,6 +379,10 @@ pub struct PointOut {
     pub x: Option<i32>,
     /// The y of the pin in DBU.
     pub y: Option<i32>,
+    /// The box `[x0, y0, x1, y1]` in DBU of the placed instance of a cell pin, from its origin,
+    /// orientation and the size of its master; `null` for a port, a net, an unplaced instance
+    /// and a module instance.
+    pub rect: Option<[i32; 4]>,
 }
 
 /// The launch side of a path.
@@ -574,6 +578,20 @@ fn place(t: &Timer, design: &Design, index: &NetIndex, v: VertexId) -> (Option<i
     found.map_or((None, None), |p| (Some(p.x), Some(p.y)))
 }
 
+/// The box of the placed instance that owns the pin of vertex `v`.
+fn cell_box(t: &Timer, design: &Design, v: VertexId) -> Option<[i32; 4]> {
+    let src = t.graph().vertex_src.get(v.0 as usize)?;
+    if src.0 >= design.pins.len() {
+        return None;
+    }
+    let inst = design.pins.inst.get(src.0).raw();
+    crate::inspect::instance_rect(design, inst)
+}
+
+#[allow(
+    clippy::too_many_lines,
+    reason = "one record of the path detail, field by field"
+)]
 fn path_out(
     t: &Timer,
     (design, index): (&Design, &NetIndex),
@@ -673,6 +691,11 @@ fn path_out(
                     edge: edge(x.rf),
                     x: px,
                     y: py,
+                    rect: if is_pin {
+                        cell_box(t, design, x.vertex)
+                    } else {
+                        None
+                    },
                 }
             })
             .collect(),

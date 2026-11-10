@@ -15,12 +15,13 @@
     reason = "layout and geometry code with short coordinates; one function per panel"
 )]
 
-use egui::{Align2, Color32, Pos2, Rect, RichText, Sense, Shape, Stroke, Ui, Vec2};
+use egui::{Color32, Pos2, Rect, RichText, Ui, Vec2};
 use sc_craft_adapter::docking::Panel;
 
-use super::path::{self, Row, RowKind, SegKind};
+use super::path::{self, Row, RowKind};
 use super::{Check, Timing, bin_label, bin_note};
 use crate::kit::analysis::AnalysisState;
+use crate::kit::chart::Scale;
 use crate::kit::table::{
     Col, DENSE_ROW_HEIGHT, ROW_HEIGHT, Width, name_cell, num_cell, slack_cell,
 };
@@ -29,8 +30,6 @@ use crate::model::Connected;
 
 /// Below this width the inspector table drops the cell, load, transition and edge columns.
 const WIDE: f32 = 520.0;
-/// The height of the launch and capture timeline.
-const TIMELINE_H: f32 = 76.0;
 
 /// The state of the timer for the chip of the status bar and the headers.
 #[must_use]
@@ -83,31 +82,44 @@ fn gate(ui: &mut Ui, c: &mut Connected, state: &AnalysisState) -> bool {
     }
 }
 
-/// The panel header with the state chip; `check` adds the setup and hold control. Sends the
-/// cancel and the rerun the user asked for.
-fn header(ui: &mut Ui, c: &mut Connected, title: &str, info: &[String], check: bool) {
+/// What the header of a panel offers besides the state.
+#[derive(Clone, Copy)]
+struct Opts {
+    /// The setup and hold control.
+    check: bool,
+    /// The linear and log control of the histogram.
+    scale: bool,
+}
+
+/// The panel header with the state chip. Rerun is always there; Cancel comes with a running
+/// timer. Sends the cancel and the rerun the user asked for.
+fn header(ui: &mut Ui, c: &mut Connected, title: &str, info: &[String], opts: Opts) {
     let state = c.timing.analysis(c.clock);
     let mut at = usize::from(c.timing.check == Check::Hold);
-    let mut changed = false;
-    let mut rerun = false;
-    let show_rerun = matches!(state, AnalysisState::Failed(_))
-        || (matches!(state, AnalysisState::NotRun) && c.timing.held());
-    let label = if matches!(state, AnalysisState::NotRun) {
-        "Run"
-    } else {
-        "Rerun"
-    };
+    let mut scale = usize::from(c.timing.scale == Scale::Log);
+    let (mut check_changed, mut scale_changed, mut rerun) = (false, false, false);
     let out = kit::chip::panel_header(ui, title, Some(&state), info, |ui| {
-        if show_rerun && ui.small_button(label).clicked() {
+        let running = matches!(state, AnalysisState::Running(_));
+        if kit::controls::icon_button(ui, "rotate-cw", "Rerun timing", false, !running).clicked() {
             rerun = true;
         }
-        if check && kit::controls::segmented(ui, &["Setup", "Hold"], &mut at).changed() {
-            changed = true;
+        if opts.scale && kit::controls::segmented(ui, &["Linear", "Log"], &mut scale).changed() {
+            scale_changed = true;
+        }
+        if opts.check && kit::controls::segmented(ui, &["Setup", "Hold"], &mut at).changed() {
+            check_changed = true;
         }
     });
-    if changed {
+    if check_changed {
         c.timing
             .set_check(if at == 1 { Check::Hold } else { Check::Setup });
+    }
+    if scale_changed {
+        c.timing.scale = if scale == 1 {
+            Scale::Log
+        } else {
+            Scale::Linear
+        };
     }
     if out.cancel
         && let Some(a) = c.timing.cancel()
@@ -153,7 +165,7 @@ fn wns(v: Option<f64>) -> String {
 
 /// The summary strip: one row per capture clock and one for the whole design.
 fn strip(ui: &mut Ui, c: &mut Connected) {
-    let Some(s) = c.timing.summary.clone() else {
+    let Some(s) = c.timing.summary.take() else {
         return;
     };
     let total = |check: &str| s.checks.iter().find(|x| x.check == check);
@@ -247,6 +259,7 @@ fn strip(ui: &mut Ui, c: &mut Connected) {
             c.timing.apply_edit();
         }
     }
+    c.timing.summary = Some(s);
 }
 
 /// The text fields of the names.
@@ -311,7 +324,16 @@ pub fn paths_panel(ui: &mut Ui, c: &mut Connected) {
     touch(ui, c);
     let state = c.timing.analysis(c.clock);
     let info = summary_info(&c.timing);
-    header(ui, c, "Timing Paths", &info, true);
+    header(
+        ui,
+        c,
+        "Timing Paths",
+        &info,
+        Opts {
+            check: true,
+            scale: false,
+        },
+    );
     if !gate(ui, c, &state) {
         return;
     }
@@ -379,42 +401,52 @@ pub fn paths_panel(ui: &mut Ui, c: &mut Connected) {
 }
 
 fn toolbar(ui: &mut Ui, c: &mut Connected) {
-    let tok = tokens(ui.ctx());
+    use kit::controls::icon_button;
     egui::Frame::NONE
         .inner_margin(egui::Margin::symmetric(8, 3))
         .show(ui, |ui| {
+            let tok = tokens(ui.ctx());
             ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                if ui.small_button("Prev").clicked() {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                if icon_button(ui, "chevron-left", "Previous path", false, true).clicked() {
                     c.timing.step(-1);
                 }
-                let total = c.timing.shown().len();
                 let at = c
                     .timing
                     .position()
-                    .map_or_else(|| "-".to_owned(), |p| (p + 1).to_string());
-                let plus = if c.timing.more { "+" } else { "" };
-                ui.label(
-                    RichText::new(format!("Path {at} of {}{plus}", path::group(total as u64)))
-                        .color(tok.text),
-                );
-                if ui.small_button("Next").clicked() {
+                    .map_or_else(|| "-".to_owned(), |p| path::group(p as u64 + 1));
+                let total = c.timing.path_total().map_or_else(String::new, |(n, more)| {
+                    format!(" of {}{}", path::group(n), if more { "+" } else { "" })
+                });
+                ui.label(RichText::new(format!("Path {at}{total}")).color(tok.text));
+                if icon_button(ui, "chevron-right", "Next path", false, true).clicked() {
                     c.timing.step(1);
                 }
                 ui.separator();
-                if ui
-                    .selectable_label(c.timing.pick, "Select")
-                    .on_hover_text("Click a point of the path on the canvas to select it")
-                    .clicked()
+                if icon_button(
+                    ui,
+                    "mouse-pointer",
+                    "Select a point of the path on the canvas",
+                    c.timing.pick,
+                    true,
+                )
+                .clicked()
                 {
                     c.timing.pick = !c.timing.pick;
                 }
-                if ui.selectable_label(c.timing.show, "Show").clicked() {
+                if icon_button(
+                    ui,
+                    "eye",
+                    "Show the path on the canvas",
+                    c.timing.show,
+                    true,
+                )
+                .clicked()
+                {
                     c.timing.show = !c.timing.show;
                 }
                 let have = c.timing.path.as_ref().and_then(|p| path::bbox(&p.points));
-                if ui
-                    .add_enabled(have.is_some(), egui::Button::new("Zoom to").small())
+                if icon_button(ui, "maximize-2", "Zoom to the path", false, have.is_some())
                     .clicked()
                     && let Some(b) = have
                 {
@@ -426,24 +458,28 @@ fn toolbar(ui: &mut Ui, c: &mut Connected) {
                     );
                     c.zoom_to(ui.ctx(), cam);
                 }
-                if ui
-                    .add_enabled(c.timing.path.is_some(), egui::Button::new("Copy").small())
-                    .on_hover_text("Copy the path as text")
-                    .clicked()
-                    && let Some(p) = &c.timing.path
+                if c.timing.layout.open_middle
+                    && icon_button(ui, "minus", "Fold the middle stages", false, true).clicked()
                 {
-                    ui.ctx().copy_text(path::path_text(p));
-                }
-                if c.timing.layout.open_middle && ui.small_button("Fold stages").clicked() {
                     c.timing.layout.open_middle = false;
                 }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if icon_button(
+                        ui,
+                        "copy",
+                        "Copy the path as text",
+                        false,
+                        c.timing.path.is_some(),
+                    )
+                    .clicked()
+                        && let Some(p) = &c.timing.path
+                    {
+                        ui.ctx().copy_text(path::path_text(p));
+                    }
+                });
             });
         });
-    ui.painter().hline(
-        ui.max_rect().x_range(),
-        ui.cursor().top(),
-        Stroke::new(1.0, tok.divider),
-    );
+    kit::controls::rule(ui);
 }
 
 fn header_block(ui: &mut Ui, p: &super::PathFull) {
@@ -520,133 +556,6 @@ fn header_block(ui: &mut Ui, p: &super::PathFull) {
         });
 }
 
-/// The launch and capture bars on one time axis.
-fn draw_timeline(ui: &mut Ui, tl: &path::Timeline, style: &crate::view_style::OverlayStyle) {
-    let tok = tokens(ui.ctx());
-    let (rect, _) =
-        ui.allocate_exact_size(Vec2::new(ui.available_width(), TIMELINE_H), Sense::hover());
-    let p = ui.painter_at(rect);
-    let (left, right) = (rect.left() + 58.0, rect.right() - 10.0);
-    let x = |t: f64| path::axis_x(t, tl.tmax, left, right);
-    let bar = |a: f64, b: f64, y: f32, color: Color32| {
-        let r = Rect::from_min_max(
-            Pos2::new(x(a), rect.top() + y),
-            Pos2::new(x(b).max(x(a) + 0.8), rect.top() + y + 14.0),
-        );
-        p.rect_filled(r, 0.0, color);
-        r
-    };
-    let font = egui::FontId::proportional(11.5);
-    p.text(
-        Pos2::new(rect.left() + 10.0, rect.top() + 14.0),
-        Align2::LEFT_CENTER,
-        "Launch",
-        font.clone(),
-        tok.text,
-    );
-    p.text(
-        Pos2::new(rect.left() + 10.0, rect.top() + 36.0),
-        Align2::LEFT_CENTER,
-        "Capture",
-        font,
-        tok.text,
-    );
-    let colors = style.series.timing;
-    for (i, s) in tl.launch.iter().enumerate() {
-        let color = match s.kind {
-            SegKind::Latency => colors[0],
-            SegKind::Cell if i % 2 == 0 => colors[1],
-            SegKind::Cell => colors[1].gamma_multiply(0.75),
-            SegKind::Wire => colors[2],
-        };
-        let r = bar(s.t0, s.t1, 7.0, color);
-        if s.sel {
-            p.rect_stroke(
-                r.expand(1.5),
-                0.0,
-                Stroke::new(1.5, style.selection),
-                egui::StrokeKind::Outside,
-            );
-        }
-    }
-    if let Some((a, b)) = tl.period {
-        let r = bar(a, b, 29.0, colors[0].gamma_multiply(0.55));
-        p.text(
-            r.left_center() + Vec2::new(6.0, 0.0),
-            Align2::LEFT_CENTER,
-            format!("Clock period {}", path::ns(b - a)),
-            mono(10.5),
-            tok.text,
-        );
-    }
-    if let Some((a, b)) = tl.capture_latency {
-        bar(a, b, 29.0, colors[0]);
-    }
-    let failing = tl.slack < 0.0;
-    bar(
-        tl.result.0,
-        tl.result.1,
-        29.0,
-        if failing { bad(ui) } else { tok.text_dim },
-    );
-    p.vline(
-        x(tl.required),
-        rect.top() + 25.0..=rect.top() + 47.0,
-        Stroke::new(1.5, tok.text),
-    );
-    for t in &tl.ticks {
-        let tx = x(*t);
-        p.vline(
-            tx,
-            rect.top() + 45.0..=rect.top() + 48.0,
-            Stroke::new(1.0, tok.text_dim),
-        );
-        p.text(
-            Pos2::new(tx, rect.top() + 57.0),
-            Align2::CENTER_CENTER,
-            path::ns(*t).trim_end_matches('0').trim_end_matches('.'),
-            mono(9.5),
-            tok.text_dim,
-        );
-    }
-    let text = format!(
-        "required {} · arrival {} · slack {}",
-        path::ns(tl.required),
-        path::ns(tl.arrival),
-        path::ns(tl.slack)
-    );
-    p.text(
-        Pos2::new(right, rect.top() + 70.0),
-        Align2::RIGHT_CENTER,
-        text,
-        mono(10.5),
-        if failing { bad(ui) } else { tok.text },
-    );
-    ui.painter()
-        .hline(rect.x_range(), rect.bottom(), Stroke::new(1.0, tok.divider));
-}
-
-/// A disclosure triangle: pointing right when closed, down when open.
-fn disclosure(ui: &mut Ui, open: bool, color: Color32) {
-    let (r, _) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
-    let c = r.center();
-    let pts = if open {
-        vec![
-            c + Vec2::new(-3.5, -2.0),
-            c + Vec2::new(3.5, -2.0),
-            c + Vec2::new(0.0, 3.0),
-        ]
-    } else {
-        vec![
-            c + Vec2::new(-2.0, -3.5),
-            c + Vec2::new(-2.0, 3.5),
-            c + Vec2::new(3.0, 0.0),
-        ]
-    };
-    ui.painter()
-        .add(Shape::convex_polygon(pts, color, Stroke::NONE));
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Column {
     Point,
@@ -710,6 +619,7 @@ fn cell_text(ui: &mut Ui, r: &Row, text: String, mono_font: bool) {
     ui.add(egui::Label::new(t).truncate());
 }
 
+/// The profile bar of a row: its increment on the axis of the timeline.
 fn profile_cell(ui: &mut Ui, r: &Row, tmax: f64, colors: [Color32; 3]) {
     let (Some(path), Some(incr)) = (r.path, r.incr) else {
         return;
@@ -726,17 +636,16 @@ fn profile_cell(ui: &mut Ui, r: &Row, tmax: f64, colors: [Color32; 3]) {
         RowKind::Pin | RowKind::More => colors[1],
         _ => colors[0],
     };
-    let rect = ui.max_rect();
-    let (l, w) = (rect.left() + 4.0, (rect.width() - 8.0).max(1.0));
-    let bar = Rect::from_min_max(
-        Pos2::new(l + a * w, rect.center().y - 2.5),
-        Pos2::new((l + b * w).max(l + a * w + 2.0), rect.center().y + 2.5),
-    );
-    ui.painter().rect_filled(bar, 1.0, color);
+    kit::bars::profile_bar(ui, a, b, color);
 }
 
 /// The table of the Path Inspector: the four sections, nets in italic, the profile column.
-fn path_table(ui: &mut Ui, c: &mut Connected, p: &super::PathFull, tl: Option<&path::Timeline>) {
+fn path_table(
+    ui: &mut Ui,
+    c: &mut Connected,
+    p: &super::PathFull,
+    tl: Option<&crate::kit::timeline::Timeline>,
+) {
     let tok = tokens(ui.ctx());
     let style = crate::view_style::overlay_style(ui.ctx());
     let mut layout = c.timing.layout;
@@ -760,13 +669,9 @@ fn path_table(ui: &mut Ui, c: &mut Connected, p: &super::PathFull, tl: Option<&p
             let r = &rows[i];
             let which = cols[ci].0;
             if let RowKind::Section(s) = r.kind {
-                ui.painter().rect_filled(
-                    ui.max_rect().expand2(Vec2::new(4.0, 0.0)),
-                    0.0,
-                    tok.panel_darker,
-                );
+                kit::table::section_fill(ui);
                 if which == Column::Point {
-                    disclosure(ui, !c.timing.layout.folded[s.index()], tok.text_dim);
+                    kit::controls::disclosure(ui, !c.timing.layout.folded[s.index()]);
                     ui.label(RichText::new(&r.point).color(tok.text_strong).size(11.5));
                 }
                 return;
@@ -774,7 +679,7 @@ fn path_table(ui: &mut Ui, c: &mut Connected, p: &super::PathFull, tl: Option<&p
             match which {
                 Column::Point => {
                     if r.kind == RowKind::More {
-                        disclosure(ui, false, tok.text_dim);
+                        kit::controls::disclosure(ui, false);
                     }
                     if let Some(n) = r.stage {
                         ui.label(
@@ -833,7 +738,16 @@ fn path_table(ui: &mut Ui, c: &mut Connected, p: &super::PathFull, tl: Option<&p
 pub fn inspector_panel(ui: &mut Ui, c: &mut Connected) {
     touch(ui, c);
     let state = c.timing.analysis(c.clock);
-    header(ui, c, "Path Inspector", &[], false);
+    header(
+        ui,
+        c,
+        "Path Inspector",
+        &[],
+        Opts {
+            check: false,
+            scale: false,
+        },
+    );
     if !gate(ui, c, &state) {
         return;
     }
@@ -857,20 +771,10 @@ pub fn inspector_panel(ui: &mut Ui, c: &mut Connected) {
         let style = crate::view_style::overlay_style(ui.ctx());
         egui::Frame::NONE
             .inner_margin(egui::Margin::symmetric(10, 4))
-            .show(ui, |ui| draw_timeline(ui, t, &style));
+            .show(ui, |ui| kit::timeline::show(ui, t, &style));
     }
     path_table(ui, c, &p, tl.as_ref());
     c.timing.path = Some(p);
-}
-
-/// The bin under `x` on bars drawn from `left` to `right`, or none.
-#[must_use]
-pub fn bin_at(x: f32, left: f32, right: f32, bins: usize) -> Option<usize> {
-    if bins == 0 || x < left || x >= right || right <= left {
-        return None;
-    }
-    let i = ((x - left) / (right - left) * bins as f32) as usize;
-    Some(i.min(bins - 1))
 }
 
 /// The Slack Histogram panel (bottom dock).
@@ -887,22 +791,24 @@ pub fn histogram_panel(ui: &mut Ui, c: &mut Connected) {
             } else {
                 "Setup"
             },
-            path::ns(h.width).trim_end_matches('0')
+            kit::axis::ns_short(h.width)
         ));
     }
-    header(ui, c, "Slack Histogram", &info, true);
+    header(
+        ui,
+        c,
+        "Slack Histogram",
+        &info,
+        Opts {
+            check: true,
+            scale: true,
+        },
+    );
     if !gate(ui, c, &state) {
         return;
     }
     let Some(h) = hist else { return };
-    let total = c.timing.check_summary().map_or(0, |s| s.timed);
-    let failing = c
-        .timing
-        .check_summary()
-        .map_or(0, |s| u64::from(s.total.failing));
-    let tok = tokens(ui.ctx());
-    let alert = bad(ui);
-    let style = crate::view_style::overlay_style(ui.ctx());
+    let (failing, timed) = c.timing.totals().unwrap_or((0, 0));
     ui.horizontal(|ui| {
         ui.add_space(8.0);
         match c.timing.bin_window() {
@@ -931,116 +837,27 @@ pub fn histogram_panel(ui: &mut Ui, c: &mut Connected) {
         ui.weak("No endpoint is timed.");
         return;
     }
-    let (rect, resp) = ui.allocate_exact_size(ui.available_size(), Sense::click());
-    let p = ui.painter_at(rect);
-    let (l, r) = (rect.left() + 56.0, rect.right() - 12.0);
-    let (t, b) = (rect.top() + 14.0, rect.bottom() - 34.0);
-    let n = h.counts.len();
-    let max = h.counts.iter().copied().max().unwrap_or(1).max(1);
-    let step = path::nice_step(max as f64, 4);
-    let bw = (r - l) / n as f32;
-    let y_of = |v: f64| b - (v / (step * (max as f64 / step).ceil()).max(1.0)) as f32 * (b - t);
-    for v in path::tick_positions(max as f64, step) {
-        let y = y_of(v);
-        p.hline(l..=r, y, Stroke::new(1.0, tok.divider));
-        p.text(
-            Pos2::new(l - 8.0, y),
-            Align2::RIGHT_CENTER,
-            path::group(v as u64),
-            mono(10.0),
-            tok.text_dim,
-        );
-    }
-    let hover = resp.hover_pos().and_then(|q| bin_at(q.x, l, r, n));
-    for (i, count) in h.counts.iter().enumerate() {
-        let lo = h.first + i as f64 * h.width;
-        let failing_bin = lo + h.width <= 0.0;
-        let sel = c.timing.bin == Some(i);
-        let x = l + i as f32 * bw;
-        let top = y_of(*count as f64);
-        let rb = Rect::from_min_max(Pos2::new(x + 1.0, top), Pos2::new(x + bw - 1.0, b));
-        let (fill, alpha) = if failing_bin {
-            (alert, if sel { 1.0 } else { 0.55 })
-        } else {
-            (tok.text_dim, 0.45)
-        };
-        p.rect_filled(rb, 0.0, fill.gamma_multiply(alpha));
-        if sel || hover == Some(i) {
-            p.rect_stroke(
-                rb,
-                0.0,
-                Stroke::new(1.5, style.selection),
-                egui::StrokeKind::Outside,
-            );
-        }
-        if failing_bin && *count > 0 {
-            p.text(
-                Pos2::new(x + bw / 2.0, top - 4.0),
-                Align2::CENTER_BOTTOM,
-                count.to_string(),
-                mono(10.0),
-                alert,
-            );
-        }
-    }
-    // The x axis in ns, at round values.
-    let (lo, hi) = (h.first, h.first + n as f64 * h.width);
-    let xs = path::nice_step((hi - lo) / 1000.0, 10) * 1000.0;
-    let mut v = (lo / xs).ceil() * xs;
-    while v <= hi + 1e-9 {
-        let x = l + ((v - lo) / (hi - lo)) as f32 * (r - l);
-        p.vline(x, b..=b + 4.0, Stroke::new(1.0, tok.text_dim));
-        p.text(
-            Pos2::new(x, b + 14.0),
-            Align2::CENTER_CENTER,
-            path::ns(v).trim_end_matches('0').trim_end_matches('.'),
-            mono(10.0),
-            tok.text_dim,
-        );
-        v += xs;
-    }
-    if lo < 0.0 && hi > 0.0 {
-        let zx = l + (-lo / (hi - lo)) as f32 * (r - l);
-        p.vline(zx, t..=b + 4.0, Stroke::new(1.0, tok.text));
-        p.text(
-            Pos2::new(zx + 5.0, t + 8.0),
-            Align2::LEFT_CENTER,
-            format!(
-                "0 ns · {} failing of {}",
-                path::group(failing),
-                path::group(total)
-            ),
-            mono(10.0),
-            tok.text,
-        );
-    }
-    p.text(
-        Pos2::new(r, b + 28.0),
-        Align2::RIGHT_CENTER,
-        "slack (ns)",
-        mono(10.0),
-        tok.text_dim,
+    let zero = format!(
+        "0 ns · {} failing of {}",
+        path::group(failing),
+        path::group(timed)
     );
-    p.text(
-        Pos2::new(l, b + 28.0),
-        Align2::LEFT_CENTER,
-        "endpoints per bin",
-        mono(10.0),
-        tok.text_dim,
+    let style = crate::view_style::overlay_style(ui.ctx());
+    let out = kit::chart::show(
+        ui,
+        &kit::chart::Chart {
+            counts: &h.counts,
+            first: h.first,
+            width: h.width,
+            scale: c.timing.scale,
+            selected: c.timing.bin,
+            zero_label: &zero,
+            x_title: "slack (ns)",
+            y_title: "endpoints per bin",
+        },
+        &style,
     );
-    if let Some(i) = hover
-        && let Some(w) = super::bin_window(&h, i)
-    {
-        resp.clone().on_hover_text(format!(
-            "{} ns · {} endpoints",
-            bin_label(&w),
-            path::group(w.count)
-        ));
-    }
-    if resp.clicked()
-        && let Some(q) = resp.interact_pointer_pos()
-        && let Some(i) = bin_at(q.x, l, r, n)
-    {
+    if let Some(i) = out.clicked {
         c.timing.set_bin(if c.timing.bin == Some(i) {
             None
         } else {
@@ -1051,10 +868,13 @@ pub fn histogram_panel(ui: &mut Ui, c: &mut Connected) {
 
 // ---- the canvas ----
 
-/// The selected path is shown and has a place.
+/// The selected path, when it is shown.
 fn drawn(c: &Connected) -> Option<&super::PathFull> {
     c.timing.path.as_ref().filter(|_| c.timing.show)
 }
+
+/// How much of the canvas colour covers the layout while a path is shown.
+const DIM: f32 = 0.55;
 
 /// Under the cell outlines: the rest of the layout dims while the path is shown (the net view
 /// dims it already).
@@ -1067,56 +887,44 @@ pub fn under(
     if drawn(c).is_none() || (c.links.show_net && c.links.net.is_some()) {
         return;
     }
-    painter.rect_filled(rect, 0.0, style.back.gamma_multiply(0.55));
+    kit::overlay::Overlay::new(painter, *style).dim(rect, DIM);
 }
 
-/// Over the cell outlines: the white line with chevrons from launch to capture, the cells it
-/// passes, the labels of its ends and the outline of the selected point.
+/// The plan of the path for the view `rect` of the canvas.
+#[must_use]
+pub fn plan_of(c: &Connected, rect: Rect) -> Option<path::Plan> {
+    let p = drawn(c)?;
+    Some(path::plan(
+        p,
+        c.timing.point,
+        rect,
+        |pt| crate::netdraw::at(rect, c, pt),
+        |b| crate::canvas::rect_of(rect, &c.cam, b),
+    ))
+}
+
+/// Over the cell outlines: the white line with chevrons from launch to capture, the boxes of
+/// the cells it passes, the labels of its ends and the outline of the selected point.
 pub fn over(
     painter: &egui::Painter,
     rect: Rect,
     c: &Connected,
     style: crate::view_style::OverlayStyle,
 ) {
-    let Some(p) = drawn(c) else { return };
-    let trace = path::trace(&p.points);
-    if trace.is_empty() {
-        return;
-    }
-    let at = |pt: [i32; 2]| crate::netdraw::at(rect, c, pt);
+    let Some(plan) = plan_of(c, rect) else { return };
     let ov = kit::overlay::Overlay::new(painter, style);
-    let pts: Vec<Pos2> = trace.iter().map(|(_, q)| at(*q)).collect();
-    for ((i, _), pos) in trace.iter().zip(&pts) {
-        if p.points[*i].cell.is_some() && rect.expand(8.0).contains(*pos) {
-            ov.highlight(Rect::from_center_size(*pos, Vec2::splat(12.0)), None);
-        }
+    for b in &plan.boxes {
+        ov.highlight(*b, None);
     }
-    ov.path(&pts, kit::overlay::CHEVRON_EVERY);
-    let name = |i: usize| {
-        let q = &p.points[i];
-        crate::netdraw::short_name(q.cell.as_deref().unwrap_or(&q.pin), 24)
-    };
-    let stage =
-        |i: usize| path::stage_of(p, i).map_or_else(|| "-".to_owned(), |s| (s + 1).to_string());
-    let (first, last) = (trace[0].0, trace[trace.len() - 1].0);
-    let label = |pos: Pos2, text: String| {
-        if rect.contains(pos) {
-            let _ = ov.label(pos + Vec2::new(6.0, 6.0), &text, Some(style.selection));
-        }
-    };
-    label(pts[0], format!("{}  launch", name(first)));
-    label(
-        pts[pts.len() - 1],
-        format!("{}  {}  capture", stage(last), name(last)),
-    );
-    if let Some(sel) = c.timing.point
-        && let Some(k) = trace.iter().position(|(i, _)| *i == sel)
-    {
-        ov.selection(Rect::from_center_size(pts[k], Vec2::splat(14.0)), 2.0);
-        label(
-            pts[k] + Vec2::new(0.0, -26.0),
-            format!("{}  {}", stage(sel), p.points[sel].pin),
-        );
+    for m in &plan.marks {
+        ov.highlight(Rect::from_center_size(*m, Vec2::splat(12.0)), None);
+    }
+    ov.path(&plan.line, kit::overlay::CHEVRON_EVERY);
+    for (pos, text) in &plan.labels {
+        let _ = ov.label(*pos + Vec2::new(6.0, 6.0), text, Some(style.selection));
+    }
+    if let Some(s) = plan.selected {
+        ov.selection(Rect::from_center_size(s, Vec2::splat(14.0)), 2.0);
     }
 }
 
@@ -1128,7 +936,7 @@ pub fn pick(c: &mut Connected, rect: Rect, at: Pos2) -> bool {
     }
     let Some(p) = drawn(c) else { return false };
     let trace = path::trace(&p.points);
-    let hit = path::nearest_point(&trace, [at.x, at.y], 14.0, |pt| {
+    let hit = path::nearest_point(&trace, [at.x, at.y], PICK_RADIUS, |pt| {
         let s = crate::netdraw::at(rect, c, pt);
         [s.x, s.y]
     });
@@ -1140,3 +948,6 @@ pub fn pick(c: &mut Connected, rect: Rect, at: Pos2) -> bool {
         None => false,
     }
 }
+
+/// How near a click must be to a point of the path to pick it, in points.
+pub const PICK_RADIUS: f32 = 14.0;

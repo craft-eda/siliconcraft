@@ -14,6 +14,11 @@
 use std::fmt::Write as _;
 
 use super::wire::{PathFull, Point};
+pub use crate::kit::axis::{group, ns};
+use crate::kit::axis::{nice_step, tick_positions};
+use crate::kit::timeline::{Seg, SegKind, Timeline};
+use egui::{Pos2, Rect, Vec2};
+
 use crate::tiles::Camera;
 
 /// A path with more stages than this folds its middle into one row.
@@ -22,27 +27,6 @@ pub const COLLAPSE_OVER: usize = 12;
 pub const KEEP_HEAD: usize = 3;
 /// See [`KEEP_HEAD`].
 pub const KEEP_TAIL: usize = 3;
-
-/// `1.284` from ps; never `-0.000`.
-#[must_use]
-pub fn ns(ps: f64) -> String {
-    let t = format!("{:.3}", ps / 1000.0);
-    if t == "-0.000" { "0.000".to_owned() } else { t }
-}
-
-/// A count with a space between the thousands: `1 207`.
-#[must_use]
-pub fn group(n: u64) -> String {
-    let digits = n.to_string();
-    let mut out = String::new();
-    for (i, ch) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i).is_multiple_of(3) {
-            out.push(' ');
-        }
-        out.push(ch);
-    }
-    out
-}
 
 /// `rising` or `falling` from the `rise` and `fall` of the server.
 #[must_use]
@@ -504,82 +488,6 @@ pub fn check_name(check: &str) -> &'static str {
     }
 }
 
-/// What a bar of the launch timeline is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SegKind {
-    /// The clock network latency.
-    Latency,
-    /// The delay of a cell.
-    Cell,
-    /// The delay of a net.
-    Wire,
-}
-
-/// A bar on the time axis, in ps from the launch edge.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Seg {
-    pub t0: f64,
-    pub t1: f64,
-    pub kind: SegKind,
-    /// The index in `points`.
-    pub point: Option<usize>,
-    /// The selected point is in this bar.
-    pub sel: bool,
-}
-
-/// The launch and capture timeline on one time axis.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Timeline {
-    /// The end of the axis in ps.
-    pub tmax: f64,
-    /// The launch bars in time order: the latency, then one per cell and net.
-    pub launch: Vec<Seg>,
-    /// The clock period: from the launch edge to the capture edge.
-    pub period: Option<(f64, f64)>,
-    /// The capture latency after the capture edge.
-    pub capture_latency: Option<(f64, f64)>,
-    /// The bar between the required and the arrival time.
-    pub result: (f64, f64),
-    pub required: f64,
-    pub arrival: f64,
-    pub slack: f64,
-    /// The tick positions in ps.
-    pub ticks: Vec<f64>,
-}
-
-/// The smallest of 1, 2 and 5 times a power of ten that gives at most `max_ticks` steps over
-/// `range`; 1 when the range is not a positive number.
-#[must_use]
-pub fn nice_step(range: f64, max_ticks: usize) -> f64 {
-    if !range.is_finite() || range <= 0.0 || max_ticks == 0 {
-        return 1.0;
-    }
-    #[allow(clippy::cast_precision_loss, reason = "a tick count is small")]
-    let raw = range / max_ticks as f64;
-    let pow = 10_f64.powf(raw.log10().floor());
-    for m in [1.0, 2.0, 5.0, 10.0] {
-        if m * pow >= raw {
-            return m * pow;
-        }
-    }
-    10.0 * pow
-}
-
-/// The multiples of `step` from 0 up to `max`.
-#[must_use]
-pub fn tick_positions(max: f64, step: f64) -> Vec<f64> {
-    if !max.is_finite() || !step.is_finite() || step <= 0.0 || max < 0.0 {
-        return vec![0.0];
-    }
-    let mut v = Vec::new();
-    let mut i = 0.0_f64;
-    while i * step <= max + step * 1e-9 && v.len() < 64 {
-        v.push(i * step);
-        i += 1.0;
-    }
-    v
-}
-
 /// The timeline of a path, or none when it has no point. Times are ps from the launch edge.
 #[must_use]
 pub fn timeline(p: &PathFull, selected: Option<usize>) -> Option<Timeline> {
@@ -643,17 +551,6 @@ pub fn timeline(p: &PathFull, selected: Option<usize>) -> Option<Timeline> {
         slack: p.slack,
         ticks: tick_positions(tmax, step),
     })
-}
-
-/// The x of time `t` on an axis of `tmax` drawn from `left` to `right`.
-#[must_use]
-pub fn axis_x(t: f64, tmax: f64, left: f32, right: f32) -> f32 {
-    if tmax <= 0.0 || !t.is_finite() {
-        return left;
-    }
-    #[allow(clippy::cast_possible_truncation, reason = "a screen position")]
-    let f = (t / tmax).clamp(0.0, 1.0) as f32;
-    left + f * (right - left)
 }
 
 /// The bar of a profile cell: from `path - incr` to `path` as fractions of the axis, ordered and
@@ -730,4 +627,88 @@ pub fn nearest_point(
         }
     }
     best.map(|(_, i)| i)
+}
+
+/// What the canvas draws of the selected path, in screen points: the line through the placed
+/// pins, the boxes of the cells, a mark at the pin of a cell that has no box, the labels of the
+/// ends and of the selected point, and the outline of the selected point.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Plan {
+    /// The placed pins in path order.
+    pub line: Vec<Pos2>,
+    /// One box per cell that is in view.
+    pub boxes: Vec<Rect>,
+    /// The pins of cells that have no box and are in view.
+    pub marks: Vec<Pos2>,
+    /// The labels: the launch cell, the capture cell, the selected point.
+    pub labels: Vec<(Pos2, String)>,
+    /// The selected point.
+    pub selected: Option<Pos2>,
+}
+
+/// The longest name on a label of the canvas.
+const LABEL_CHARS: usize = 24;
+
+/// Plans the drawing of `p` for a view `view`. `at` maps DBU to screen points and `box_of` maps
+/// a box in DBU to the part of it that is on screen (none when it is off screen).
+#[must_use]
+pub fn plan(
+    p: &PathFull,
+    selected: Option<usize>,
+    view: Rect,
+    at: impl Fn([i32; 2]) -> Pos2,
+    box_of: impl Fn([i32; 4]) -> Option<Rect>,
+) -> Plan {
+    let trace = trace(&p.points);
+    let mut out = Plan::default();
+    if trace.is_empty() {
+        return out;
+    }
+    let mut seen = std::collections::HashSet::new();
+    for (i, pt) in &trace {
+        let pos = at(*pt);
+        out.line.push(pos);
+        let q = &p.points[*i];
+        if q.cell.is_none() {
+            continue;
+        }
+        match q.rect {
+            Some(r) => {
+                if seen.insert(r)
+                    && let Some(b) = box_of(r)
+                {
+                    out.boxes.push(b);
+                }
+            }
+            None if view.expand(8.0).contains(pos) => out.marks.push(pos),
+            None => {}
+        }
+    }
+    let name = |i: usize| {
+        let q = &p.points[i];
+        crate::netdraw::short_name(q.cell.as_deref().unwrap_or(&q.pin), LABEL_CHARS)
+    };
+    let stage = |i: usize| stage_of(p, i).map_or_else(|| "-".to_owned(), |s| (s + 1).to_string());
+    let (first, last) = (trace[0].0, trace[trace.len() - 1].0);
+    let (start, end) = (out.line[0], out.line[out.line.len() - 1]);
+    let mut labels = Vec::new();
+    let mut label = |pos: Pos2, text: String| {
+        if view.contains(pos) {
+            labels.push((pos, text));
+        }
+    };
+    label(start, format!("{}  launch", name(first)));
+    label(end, format!("{}  {}  capture", stage(last), name(last)));
+    if let Some(sel) = selected
+        && let Some(k) = trace.iter().position(|(i, _)| *i == sel)
+    {
+        let pos = out.line[k];
+        out.selected = Some(pos);
+        label(
+            pos + Vec2::new(0.0, -26.0),
+            format!("{}  {}", stage(sel), p.points[sel].pin),
+        );
+    }
+    out.labels = labels;
+    out
 }

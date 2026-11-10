@@ -9,6 +9,7 @@
     clippy::field_reassign_with_default,
     clippy::manual_assert,
     clippy::assert_is_empty,
+    clippy::unnecessary_wraps,
     reason = "test fixtures"
 )]
 
@@ -443,6 +444,7 @@ fn path_with_stages(stages: usize) -> PathFull {
             edge: "rise".into(),
             x: Some(1000 * i32::try_from(s).unwrap()),
             y: Some(500),
+            rect: None,
         });
         if s + 1 < stages {
             arrival += 10.0;
@@ -459,6 +461,7 @@ fn path_with_stages(stages: usize) -> PathFull {
                 edge: "rise".into(),
                 x: None,
                 y: None,
+                rect: None,
             });
         }
     }
@@ -528,10 +531,16 @@ fn the_timeline_puts_launch_and_capture_on_one_axis() {
     assert_eq!(sel.len(), 1);
     assert_eq!(sel[0].point, Some(2));
     // The axis maps the ends to the ends and stays inside them.
-    assert_eq!(path::axis_x(0.0, tl.tmax, 58.0, 550.0), 58.0);
-    assert_eq!(path::axis_x(tl.tmax, tl.tmax, 58.0, 550.0), 550.0);
-    assert_eq!(path::axis_x(tl.tmax * 2.0, tl.tmax, 58.0, 550.0), 550.0);
-    assert!((path::axis_x(tl.tmax / 2.0, tl.tmax, 0.0, 100.0) - 50.0).abs() < 1e-4);
+    assert_eq!(crate::kit::axis::axis_x(0.0, tl.tmax, 58.0, 550.0), 58.0);
+    assert_eq!(
+        crate::kit::axis::axis_x(tl.tmax, tl.tmax, 58.0, 550.0),
+        550.0
+    );
+    assert_eq!(
+        crate::kit::axis::axis_x(tl.tmax * 2.0, tl.tmax, 58.0, 550.0),
+        550.0
+    );
+    assert!((crate::kit::axis::axis_x(tl.tmax / 2.0, tl.tmax, 0.0, 100.0) - 50.0).abs() < 1e-4);
     // Ticks are round multiples inside the axis.
     assert!(tl.ticks.len() >= 2 && tl.ticks.len() <= 9, "{:?}", tl.ticks);
     assert_eq!(tl.ticks[0], 0.0);
@@ -878,23 +887,15 @@ fn numbers_are_written_like_the_mock_up() {
 
 #[test]
 fn round_steps_and_ticks() {
-    assert_eq!(path::nice_step(27.5, 8), 5.0);
-    assert_eq!(path::nice_step(1.0, 4), 0.5);
-    assert_eq!(path::nice_step(1600.0, 4), 500.0);
-    assert_eq!(path::nice_step(0.0, 4), 1.0);
-    assert_eq!(path::tick_positions(10.0, 5.0), vec![0.0, 5.0, 10.0]);
-    assert_eq!(path::tick_positions(f64::NAN, 5.0), vec![0.0]);
-}
-
-#[test]
-fn the_histogram_bin_under_the_pointer() {
-    assert_eq!(view::bin_at(10.0, 10.0, 110.0, 10), Some(0));
-    assert_eq!(view::bin_at(19.9, 10.0, 110.0, 10), Some(0));
-    assert_eq!(view::bin_at(20.0, 10.0, 110.0, 10), Some(1));
-    assert_eq!(view::bin_at(109.9, 10.0, 110.0, 10), Some(9));
-    assert_eq!(view::bin_at(110.0, 10.0, 110.0, 10), None);
-    assert_eq!(view::bin_at(5.0, 10.0, 110.0, 10), None);
-    assert_eq!(view::bin_at(50.0, 10.0, 110.0, 0), None);
+    assert_eq!(crate::kit::axis::nice_step(27.5, 8), 5.0);
+    assert_eq!(crate::kit::axis::nice_step(1.0, 4), 0.5);
+    assert_eq!(crate::kit::axis::nice_step(1600.0, 4), 500.0);
+    assert_eq!(crate::kit::axis::nice_step(0.0, 4), 1.0);
+    assert_eq!(
+        crate::kit::axis::tick_positions(10.0, 5.0),
+        vec![0.0, 5.0, 10.0]
+    );
+    assert_eq!(crate::kit::axis::tick_positions(f64::NAN, 5.0), vec![0.0]);
 }
 
 #[test]
@@ -957,6 +958,7 @@ fn path_from_register(stages: usize) -> PathFull {
             edge: "rise".into(),
             x: Some(-500),
             y: Some(500),
+            rect: None,
         },
     );
     p.launch.name = "r0".into();
@@ -1072,4 +1074,220 @@ fn the_panels_and_the_canvas_draw_every_state_without_panicking() {
         ..Layout::default()
     };
     draw(&mut c, 900.0);
+}
+
+/// A path whose cells have boxes: the launch register and three gates in a row.
+fn path_with_boxes() -> PathFull {
+    let mut p = path_from_register(3);
+    for q in &mut p.points {
+        if let (Some(x), Some(y)) = (q.x, q.y) {
+            q.rect = Some([x - 400, y - 300, x + 400, y + 300]);
+        }
+    }
+    p
+}
+
+fn screen(dbu: [i32; 2]) -> egui::Pos2 {
+    egui::pos2(dbu[0] as f32 / 10.0, dbu[1] as f32 / 10.0)
+}
+
+fn screen_box(b: [i32; 4]) -> Option<egui::Rect> {
+    Some(egui::Rect::from_min_max(
+        screen([b[0], b[1]]),
+        screen([b[2], b[3]]),
+    ))
+}
+
+#[test]
+fn the_canvas_plan_has_the_line_the_cell_boxes_and_the_labels() {
+    let view = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 300.0));
+    let mut p = path_with_boxes();
+    // Select the second gate (point 3: after r0/CLK, U0/Y, n0).
+    let plan = path::plan(&p, Some(3), view, screen, screen_box);
+    // The line goes through the four placed pins in order; the nets have no place.
+    assert_eq!(
+        plan.line,
+        vec![
+            egui::pos2(-50.0, 50.0),
+            egui::pos2(0.0, 50.0),
+            egui::pos2(100.0, 50.0),
+            egui::pos2(200.0, 50.0)
+        ]
+    );
+    // One box per cell, none twice, none for a mark.
+    assert_eq!(plan.boxes.len(), 4);
+    assert_eq!(
+        plan.boxes[1],
+        egui::Rect::from_min_max(egui::pos2(-40.0, 20.0), egui::pos2(40.0, 80.0))
+    );
+    assert!(plan.marks.is_empty());
+    // The ends are labelled with their cell and the stage; the launch pin is off the view.
+    assert_eq!(plan.labels.len(), 2, "{:?}", plan.labels);
+    assert_eq!(plan.labels[0].1, "3  U2  capture");
+    assert_eq!(plan.labels[0].0, egui::pos2(200.0, 50.0));
+    // The selected point has its outline and its label.
+    assert_eq!(plan.selected, Some(egui::pos2(100.0, 50.0)));
+    assert_eq!(plan.labels[1].1, "2  U1/Y");
+    // A cell without a box is marked at its pin; a box that is off screen is dropped.
+    p.points[1].rect = None;
+    let plan = path::plan(&p, None, view, screen, |b| {
+        (b[0] > 0).then(|| screen_box(b)).flatten()
+    });
+    assert_eq!(plan.marks, vec![egui::pos2(0.0, 50.0)]);
+    assert_eq!(plan.boxes.len(), 2);
+    assert_eq!(plan.selected, None);
+    // Two pins of one cell give one box.
+    let mut q = path_with_boxes();
+    let again = q.points[1].clone();
+    q.points.insert(2, again);
+    assert_eq!(
+        path::plan(&q, None, view, screen, screen_box).boxes.len(),
+        4
+    );
+    // A path with no placed pin draws nothing.
+    for pt in &mut q.points {
+        pt.x = None;
+        pt.y = None;
+    }
+    assert_eq!(
+        path::plan(&q, None, view, screen, screen_box),
+        path::Plan::default()
+    );
+}
+
+fn connected() -> (Connected, tempfile::TempDir, sc_server::testing::Running) {
+    use sc_server::testing::{options, run_dir, start, write_checkpoint};
+    let dir = tempfile::tempdir().unwrap();
+    let ck = write_checkpoint(dir.path());
+    let run = run_dir(dir.path(), "run");
+    let running = start(&options(&ck, &run));
+    let repaint: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
+    let session =
+        crate::session::Session::open_socket(&running.sock, Arc::clone(&repaint)).unwrap();
+    let mut c = Connected::new(session, repaint);
+    let cid = c.cid();
+    c.timing = Timing::new(&cid);
+    (c, dir, running)
+}
+
+#[test]
+fn the_overlay_is_drawn_for_a_shown_path_and_a_click_picks_the_nearest_point() {
+    let (mut c, _dir, _running) = connected();
+    let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+    // Nothing selected: nothing is drawn and nothing is picked.
+    assert!(view::plan_of(&c, rect).is_none());
+    c.timing.path = Some(path_with_boxes());
+    c.timing.pick = true;
+    // The camera on the pins: the second gate is at the centre of the view.
+    c.cam = crate::tiles::Camera {
+        center: [1000.0, 500.0],
+        scale: 0.1,
+    };
+    assert!(!view::pick(
+        &mut c,
+        rect,
+        rect.left_top() + egui::vec2(5.0, 5.0)
+    ));
+    let plan = view::plan_of(&c, rect).expect("a plan");
+    assert_eq!(plan.line.len(), 4);
+    assert_eq!(plan.boxes.len(), 4);
+    let pin = |i: usize| plan.line[i];
+    // A click 3 points from the third pin picks point 3 (U1/Y); one far from all picks none.
+    let near = pin(2) + egui::vec2(3.0, -2.0);
+    assert!(view::pick(&mut c, rect, near));
+    assert_eq!(c.timing.point, Some(3));
+    c.timing.point = None;
+    assert!(!view::pick(&mut c, rect, pin(2) + egui::vec2(0.0, 40.0)));
+    assert_eq!(c.timing.point, None);
+    // Not in the Select mode: the click is the canvas's.
+    c.timing.pick = false;
+    assert!(!view::pick(&mut c, rect, near));
+    // Hidden: no plan, no picking.
+    c.timing.pick = true;
+    c.timing.show = false;
+    assert!(view::plan_of(&c, rect).is_none());
+    assert!(!view::pick(&mut c, rect, near));
+    // The selected point is part of what is drawn.
+    c.timing.show = true;
+    c.timing.point = Some(3);
+    let plan = view::plan_of(&c, rect).unwrap();
+    assert_eq!(plan.selected, Some(pin(2)));
+    let ctx = egui::Context::default();
+    let out = ctx.run_ui(egui::RawInput::default(), |ui| {
+        let style = crate::view_style::overlay_style(ui.ctx());
+        let painter = ui.painter().clone();
+        view::under(&painter, rect, &c, &style);
+        view::over(&painter, rect, &c, style);
+    });
+    // The dim, four boxes, the line with its halo and chevrons, the labels and the outline.
+    assert!(out.shapes.len() >= 12, "{}", out.shapes.len());
+    out.drop_without_applying_deltas();
+}
+
+#[test]
+fn the_totals_of_the_summary_are_the_counts_of_the_views() {
+    let mut t = ready_model(0.0);
+    // The summary says 54 failing of 1000 endpoints timed: the table and the toolbar use them
+    // whatever has been loaded.
+    assert_eq!(t.totals(), Some((342, 1000)));
+    assert_eq!(t.path_total(), Some((1000, false)));
+    assert_eq!(t.note(), "342 failing of 1 000 endpoints");
+    let (ask, _) = paths_ask(&mut t, 10.0);
+    t.apply(10.0, CID, paths_reply(&ask, 100, -50.0));
+    assert_eq!(t.note(), "342 failing of 1 000 endpoints");
+    assert_eq!(t.path_total(), Some((1000, false)));
+    // Names narrow the list: the rows that match, and the design's failing count beside.
+    t.edit.to = "b3/D".into();
+    t.apply_edit();
+    let (ask, _) = paths_ask(&mut t, 11.0);
+    t.apply(11.0, CID, paths_reply(&ask, 1, 0.0));
+    assert_eq!(t.path_total(), Some((1, false)));
+    assert_eq!(t.note(), "1 path · 342 failing in the design");
+    // A bin: its endpoints.
+    t.clear_filter();
+    t.set_bin(Some(4));
+    assert_eq!(t.path_total(), Some((342, false)));
+    // The hold check has its own totals.
+    t.set_check(Check::Hold);
+    assert_eq!(t.totals(), Some((342, 1000)));
+    t.summary.as_mut().unwrap().checks[1].total.failing = 0;
+    t.summary.as_mut().unwrap().checks[1].timed = 64_117;
+    assert_eq!(t.note(), "0 failing of 64 117 endpoints");
+}
+
+#[test]
+fn the_busy_wait_grows_to_four_seconds_and_no_further() {
+    let mut t = ready_model(0.0);
+    let mut now = 10.0;
+    let mut gaps = Vec::new();
+    for _ in 0..5 {
+        let (ask, _) = paths_ask(&mut t, now);
+        t.apply(now, CID, answer(ask, Reply::Busy));
+        let mut next = now;
+        loop {
+            next += 0.25;
+            t.touch(next);
+            if t.tick(next).iter().any(|a| matches!(a, Ask::Paths { .. })) {
+                break;
+            }
+        }
+        gaps.push(next - now);
+        // The request was sent by that tick: answer it with another refusal.
+        t.s_list.inflight = false;
+        now = next;
+    }
+    assert_eq!(gaps, vec![1.0, 2.0, 4.0, 4.0, 4.0]);
+}
+
+#[test]
+fn a_waiting_first_poll_keeps_the_frames_coming() {
+    let mut t = Timing::new(CID);
+    let ask = t.tick(0.0).remove(0);
+    t.apply(0.0, CID, answer(ask, Reply::Down("gone".into())));
+    assert!(t.state.is_none());
+    assert!(
+        t.needs_wake(0.5),
+        "the retry of the first poll needs a frame"
+    );
+    assert!(!t.needs_wake(10.0));
 }

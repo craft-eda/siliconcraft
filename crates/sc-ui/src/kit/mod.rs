@@ -6,7 +6,10 @@
 //! - `chip`: the state chip and the panel header.
 //! - `status_bar`: the status bar with its fixed slots.
 //! - `controls`: switch, segmented control, swatch, legend chip, tooltip.
-//! - `bars`: the bar list (a label, a bar and a value per row).
+//! - `axis`: round steps, ticks and the text of a time.
+//! - `bars`: the bar list (a label, a bar and a value per row) and the profile bar.
+//! - `chart`: the bar chart of the slack histogram, linear or log.
+//! - `timeline`: the launch and capture timeline on one time axis.
 //! - `table`: tables on `egui_extras::TableBuilder`.
 //! - `overlay`: the canvas overlay primitives, each with one style of `view_style`.
 //!
@@ -14,13 +17,16 @@
 //! `view_style`; the kit holds no colour literal.
 
 pub mod analysis;
+pub mod axis;
 pub mod bars;
+pub mod chart;
 pub mod chip;
 pub mod controls;
 pub mod motion;
 pub mod overlay;
 pub mod status_bar;
 pub mod table;
+pub mod timeline;
 
 use egui::{Context, Id};
 use sc_craft_adapter::theme::{self, Brightness, Tokens};

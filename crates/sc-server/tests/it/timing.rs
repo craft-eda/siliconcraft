@@ -496,10 +496,33 @@ fn a_cell_pin_has_its_place() {
     // (under 10 000 DBU wide and 3 000 high), so the pins of one instance share a slot.
     let mut slots: std::collections::BTreeMap<String, i64> = std::collections::BTreeMap::new();
     let mut placed = 0;
+    let mut boxes: std::collections::BTreeMap<String, Value> = std::collections::BTreeMap::new();
     for p in path["points"].as_array().unwrap() {
         if p["kind"] == "net" {
-            assert!(p["x"].is_null() && p["y"].is_null());
+            assert!(p["x"].is_null() && p["y"].is_null() && p["rect"].is_null());
         } else if let Some(cell) = p["cell"].as_str() {
+            // The box of the instance: its origin to its origin plus the size of the master,
+            // the same for every pin of it, and it holds the pin.
+            let r: Vec<i64> = p["rect"]
+                .as_array()
+                .unwrap_or_else(|| panic!("no rect: {p}"))
+                .iter()
+                .map(|v| v.as_i64().unwrap())
+                .collect();
+            let (px, py) = (p["x"].as_i64().unwrap(), p["y"].as_i64().unwrap());
+            assert!(r[0] < r[2] && r[1] < r[3], "{r:?}");
+            assert!(
+                r[0] <= px && px <= r[2] && r[1] <= py && py <= r[3],
+                "{r:?} {p}"
+            );
+            assert_eq!(r[0] / 20_000, px / 20_000, "{r:?} {p}");
+            assert_eq!(r[1], 30_000, "{r:?}");
+            assert_eq!(
+                boxes
+                    .entry(cell.to_owned())
+                    .or_insert_with(|| p["rect"].clone()),
+                &p["rect"]
+            );
             let (x, y) = (p["x"].as_i64().unwrap(), p["y"].as_i64().unwrap());
             assert!(x >= 20_000 && (30_000..33_000).contains(&y), "{p}");
             let slot = *slots.entry(cell.to_owned()).or_insert(x / 20_000);

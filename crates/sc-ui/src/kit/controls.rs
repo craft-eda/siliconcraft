@@ -141,6 +141,85 @@ impl Swatch {
     }
 }
 
+/// The three points of a disclosure triangle in a box centred on `c`: pointing down when open,
+/// right when closed.
+#[must_use]
+pub fn disclosure_points(c: Pos2, open: bool) -> [Pos2; 3] {
+    if open {
+        [
+            c + Vec2::new(-3.5, -2.0),
+            c + Vec2::new(3.5, -2.0),
+            c + Vec2::new(0.0, 3.0),
+        ]
+    } else {
+        [
+            c + Vec2::new(-2.0, -3.5),
+            c + Vec2::new(-2.0, 3.5),
+            c + Vec2::new(3.0, 0.0),
+        ]
+    }
+}
+
+/// A disclosure triangle for a section header or a folded row.
+pub fn disclosure(ui: &mut Ui, open: bool) {
+    let t = tokens(ui.ctx());
+    let (r, _) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
+    ui.painter().add(egui::Shape::convex_polygon(
+        disclosure_points(r.center(), open).to_vec(),
+        t.text_dim,
+        Stroke::NONE,
+    ));
+}
+
+/// The side of an icon button and of its icon.
+pub const ICON_BUTTON: f32 = 22.0;
+pub const ICON_SIZE: f32 = 14.0;
+
+/// A ghost button with an icon of the adapter's set (a toolbar of a panel). `selected` is a
+/// switch that is on; a disabled button shows dimmed and does not click. The name is the
+/// tooltip.
+pub fn icon_button(ui: &mut Ui, icon: &str, name: &str, selected: bool, enabled: bool) -> Response {
+    let t = tokens(ui.ctx());
+    let (rect, resp) = ui.allocate_exact_size(
+        Vec2::splat(ICON_BUTTON),
+        if enabled {
+            Sense::click()
+        } else {
+            Sense::hover()
+        },
+    );
+    let fill = if selected {
+        t.tool_active
+    } else if enabled && resp.hovered() {
+        t.hover
+    } else {
+        Color32::TRANSPARENT
+    };
+    ui.painter().rect_filled(rect, CornerRadius::same(5), fill);
+    let tint = if !enabled {
+        t.text_disabled
+    } else if selected {
+        t.text_strong
+    } else {
+        t.icon
+    };
+    sc_craft_adapter::icons::paint(
+        ui,
+        icon,
+        Rect::from_center_size(rect.center(), Vec2::splat(ICON_SIZE)),
+        tint,
+    );
+    resp.on_hover_text(name)
+}
+
+/// A hairline across the width, below a toolbar or a header.
+pub fn rule(ui: &mut Ui) {
+    let t = tokens(ui.ctx());
+    let y = ui.cursor().top();
+    ui.painter()
+        .hline(ui.max_rect().x_range(), y, Stroke::new(1.0, t.divider));
+}
+
 /// The two diagonals of a box, corner to corner.
 #[must_use]
 pub fn cross_lines(r: Rect) -> [[Pos2; 2]; 2] {
@@ -283,6 +362,17 @@ pub fn tooltip(resp: Response, rows: &[(&str, &str)]) -> Response {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_disclosure_triangle_points_down_open_and_right_closed() {
+        let c = Pos2::new(10.0, 10.0);
+        let open = disclosure_points(c, true);
+        assert_eq!(open[0].y, open[1].y);
+        assert!(open[2].y > open[0].y && (open[2].x - c.x).abs() < 1e-6);
+        let shut = disclosure_points(c, false);
+        assert_eq!(shut[0].x, shut[1].x);
+        assert!(shut[2].x > shut[0].x && (shut[2].y - c.y).abs() < 1e-6);
+    }
+
     use super::*;
 
     #[test]

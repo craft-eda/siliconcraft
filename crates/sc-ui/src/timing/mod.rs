@@ -209,6 +209,8 @@ pub struct Timing {
     pub truncated: bool,
     /// The histogram bin the table is filtered by.
     pub bin: Option<usize>,
+    /// The scale of the count axis of the histogram.
+    pub scale: crate::kit::chart::Scale,
     /// The `id` of the selected row.
     pub sel_id: Option<usize>,
     /// The selected path in full.
@@ -257,6 +259,7 @@ impl Timing {
             scanned: None,
             truncated: false,
             bin: None,
+            scale: crate::kit::chart::Scale::Linear,
             sel_id: None,
             path: None,
             path_key: None,
@@ -285,6 +288,7 @@ impl Timing {
         fresh.edit = self.edit.clone();
         fresh.show = self.show;
         fresh.pick = self.pick;
+        fresh.scale = self.scale;
         fresh.last_touch = self.last_touch;
         *self = fresh;
     }
@@ -428,10 +432,12 @@ impl Timing {
     /// A frame is needed soon: the timer runs or a request waits for its time.
     #[must_use]
     pub fn needs_wake(&self, now: f64) -> bool {
+        let waiting = |s: &Slot| !s.inflight && s.not_before > now;
         self.state.as_ref().is_some_and(StateWire::is_running)
+            || (self.state.is_none() && waiting(&self.s_state))
             || [self.s_summary, self.s_list, self.s_path, self.s_ctl]
                 .iter()
-                .any(|s| !s.inflight && s.not_before > now)
+                .any(waiting)
     }
 
     /// Takes an answer at `now`. `active` is the content id on screen: an answer of any other
@@ -756,7 +762,28 @@ impl Timing {
             .map(|(_, _, m)| m.as_str())
     }
 
-    /// What the table says about its rows.
+    /// The failing and the timed endpoints of the shown check, from the summary.
+    #[must_use]
+    pub fn totals(&self) -> Option<(u64, u64)> {
+        let s = self.check_summary()?;
+        Some((u64::from(s.total.failing), s.timed))
+    }
+
+    /// The number of paths the views count: the endpoints of the bin, the rows that match the
+    /// names (more may follow, the second value says so), or all timed endpoints.
+    #[must_use]
+    pub fn path_total(&self) -> Option<(u64, bool)> {
+        if let Some(w) = self.bin_window() {
+            return Some((w.count, false));
+        }
+        if self.filter.names() > 0 {
+            return Some((self.rows.len() as u64, self.more));
+        }
+        self.totals().map(|(_, timed)| (timed, false))
+    }
+
+    /// What the table says about its rows: the failing and the timed endpoints of the design
+    /// for the whole table, what matches for names, the bin for a bin.
     #[must_use]
     pub fn note(&self) -> String {
         if let Some(w) = self.bin_window() {
@@ -765,7 +792,21 @@ impl Timing {
         if self.rows.is_empty() && self.loading_rows() {
             return "Loading...".to_owned();
         }
-        list_note(self.rows.len(), self.more, self.scanned, self.truncated)
+        let totals = self.totals();
+        if self.filter.names() == 0
+            && let Some((failing, timed)) = totals
+        {
+            return format!(
+                "{} failing of {} endpoints",
+                path::group(failing),
+                path::group(timed)
+            );
+        }
+        let mut s = list_note(self.rows.len(), self.more, self.scanned, self.truncated);
+        if let Some((failing, _)) = totals {
+            let _ = write!(s, " · {} failing in the design", path::group(failing));
+        }
+        s
     }
 
     /// A request for the table is on its way.

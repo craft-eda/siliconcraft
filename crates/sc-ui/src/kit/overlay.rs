@@ -297,6 +297,13 @@ impl<'a> Overlay<'a> {
         w
     }
 
+    /// Covers `r` with the canvas colour at `strength` (0 to 1): the rest of the layout fades
+    /// while a net or a path is shown.
+    pub fn dim(&self, r: Rect, strength: f32) {
+        self.painter
+            .rect_filled(r, 0.0, self.style.back.gamma_multiply(strength));
+    }
+
     /// A dashed bounding box.
     pub fn bbox(&self, r: Rect, color: Option<Color32>) {
         let color = color.unwrap_or(self.style.highlight).gamma_multiply(0.8);

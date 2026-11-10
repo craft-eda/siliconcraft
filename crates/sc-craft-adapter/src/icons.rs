@@ -69,6 +69,21 @@ const ICONS: &[(&str, &[u8])] = &[
         include_bytes!("../assets/icons/maximize-2.svg"),
     ),
     ("minus", include_bytes!("../assets/icons/minus.svg")),
+    (
+        "chevron-left",
+        include_bytes!("../assets/icons/chevron-left.svg"),
+    ),
+    (
+        "chevron-right",
+        include_bytes!("../assets/icons/chevron-right.svg"),
+    ),
+    (
+        "mouse-pointer",
+        include_bytes!("../assets/icons/mouse-pointer.svg"),
+    ),
+    ("eye", include_bytes!("../assets/icons/eye.svg")),
+    ("copy", include_bytes!("../assets/icons/copy.svg")),
+    ("rotate-cw", include_bytes!("../assets/icons/rotate-cw.svg")),
 ];
 
 fn catalog() -> &'static SvgIconSet {
@@ -116,6 +131,21 @@ mod tests {
                 "{} maps to missing {name}",
                 panel.id()
             );
+        }
+    }
+
+    #[test]
+    fn the_timing_toolbar_has_its_icons() {
+        for name in [
+            "chevron-left",
+            "chevron-right",
+            "mouse-pointer",
+            "eye",
+            "maximize-2",
+            "copy",
+            "rotate-cw",
+        ] {
+            assert!(catalog().contains(name), "missing {name}");
         }
     }
 

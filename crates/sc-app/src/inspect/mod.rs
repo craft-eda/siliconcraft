@@ -17,6 +17,7 @@ pub use connect::{Connection, Dir, PinPoint, instance_connections, net_points};
 pub use hierarchy::hierarchy;
 pub use index::{LazyNetIndex, NetIndex};
 pub use net::{Endpoint, net_endpoints, net_endpoints_in};
+pub(crate) use properties::instance_rect;
 pub use properties::{Properties, properties};
 pub use search::search;
 pub use shapes::{NetShapeRow, NetShapes, net_shapes};
