@@ -1302,6 +1302,30 @@ fn orfs_extracted(json: &str, ps_per_unit: f64, f: &mut Facts) -> Result<()> {
     Ok(())
 }
 
+/// The ORFS databases kept as DEFs for `bench stage-timing`.
+const STAGE_DEFS: [(&str, &str); 3] = [
+    ("3_3_place_gp.odb", "stage-gp.def"),
+    ("3_5_place_dp.odb", "stage-dp.def"),
+    ("4_1_cts.odb", "stage-cts.def"),
+];
+
+/// Writes the stage DEFs into `side_dir`, each after removing an older file of the same name.
+/// A failure is a note: these files are not part of the record or of the reuse of a side.
+fn export_stage_defs(run: &FullRun, side_dir: &Path) {
+    for (odb, name) in STAGE_DEFS {
+        let def = side_dir.join(name);
+        let _ = std::fs::remove_file(&def);
+        if let Err(e) = run.run.export(
+            &run.openroad,
+            &run.results.join(odb),
+            &def,
+            name.trim_end_matches(".def"),
+        ) {
+            println!("note: no ORFS {name}: {}", short(&e));
+        }
+    }
+}
+
 /// Runs ORFS from the RTL and judges its result, or reads the kept side of the same key.
 #[allow(clippy::too_many_lines, reason = "the stages of one side in order")]
 fn orfs_side(
@@ -1319,6 +1343,14 @@ fn orfs_side(
         let side: OrfsSide =
             serde_json::from_str(&text).with_context(|| format!("bad {}", side_file.display()))?;
         if side.key == key && side.failed.is_empty() {
+            let side_dir = job.out.join("judge");
+            if STAGE_DEFS.iter().any(|(_, n)| !side_dir.join(n).is_file()) {
+                // The stages are kept: this runs none of them.
+                match job.run(root, false) {
+                    Ok(run) => export_stage_defs(&run, &side_dir),
+                    Err(e) => println!("note: no ORFS stage DEFs: {}", short(&e)),
+                }
+            }
             return Ok((side, true));
         }
     }
@@ -1374,21 +1406,7 @@ fn orfs_side(
             &e,
         ),
     }
-    // The DEFs of the stages before the end, kept for `bench stage-timing`.
-    for (odb, name) in [
-        ("3_3_place_gp.odb", "stage-gp.def"),
-        ("3_5_place_dp.odb", "stage-dp.def"),
-        ("4_1_cts.odb", "stage-cts.def"),
-    ] {
-        if let Err(e) = run.run.export(
-            &run.openroad,
-            &run.results.join(odb),
-            &side_dir.join(name),
-            name.trim_end_matches(".def"),
-        ) {
-            failed.push(format!("ORFS: no {name}: {}", short(&e)));
-        }
-    }
+    export_stage_defs(&run, &side_dir);
     // The clock tree, by the same timer and the same adoption as ours.
     let cts_def = side_dir.join("cts.def");
     let cts_keys = CLOCK_KEYS

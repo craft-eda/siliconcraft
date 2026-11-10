@@ -289,7 +289,7 @@ pub enum Suite {
         #[arg(long, value_name = "N")]
         openroad_iterations: Option<u32>,
     },
-    /// The same OpenSTA script on placed DEFs of both flows, one table per DEF: setup WNS, TNS,
+    /// The same `OpenSTA` script on placed DEFs of both flows, one table per DEF: setup WNS, TNS,
     /// violators, HPWL, clock latency, and the worst paths split into cell delay, wire delay,
     /// buffers and long nets, with their clock skew. Needs `nix develop .#ref`.
     StageTiming {
@@ -317,9 +317,10 @@ pub enum Suite {
         /// The kept steps of `--ours-dir` to write as DEFs, comma separated.
         #[arg(long, value_name = "STEPS", value_delimiter = ',')]
         ours_steps: Vec<String>,
-        /// `run.threads` of `sc` for the DEF writes.
-        #[arg(long, value_name = "N", default_value_t = 4)]
-        threads: u32,
+        /// The `t<N>` folder of the kept checkpoints and `run.threads` of `sc` for the DEF writes;
+        /// without it the checkpoint must be in exactly one folder.
+        #[arg(long, value_name = "N")]
+        threads: Option<u32>,
     },
     /// Our `route.detailed` against the first iteration of `OpenROAD`'s `detailed_route` on the
     /// same placed DEF, back to back, both counted by `OpenROAD`'s checker, with the time, peak
@@ -1260,11 +1261,7 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
         } => {
             let defs = defs
                 .iter()
-                .map(|d| {
-                    d.split_once('=')
-                        .map(|(n, f)| (n.to_owned(), PathBuf::from(f)))
-                        .ok_or_else(|| anyhow::anyhow!("--def wants NAME=FILE, not `{d}`"))
-                })
+                .map(|d| crate::stage_timing::parse_def_arg(d))
                 .collect::<Result<Vec<_>>>()?;
             return crate::stage_timing::run(
                 root,
