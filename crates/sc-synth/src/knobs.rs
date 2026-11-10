@@ -24,9 +24,10 @@ sc_api::knobs! {
         dont_use: Vec<String> = Vec::<String>::new(), any, proposed, experimental, semantic;
         /// Find the registers that only hold their reset value and make them constants
         /// (`synth.remove_unread`), reading the reset ports of `equiv.resets` and the clock of
-        /// `equiv.clock`. Off: nothing changes. It turns on when the sign-off agreement, the
-        /// fuzz and the measurement of #305 (J6, J7 and J8) pass.
-        hold_constants: bool = false, any, proposed, experimental, semantic;
+        /// `equiv.clock`. Without a listed reset port nothing is found (`SYN0903`). Off:
+        /// nothing changes. `synth.check` proves every register that the netlist lacks to hold
+        /// its reset value.
+        hold_constants: bool = true, any, proposed, experimental, semantic;
     }
 }
 

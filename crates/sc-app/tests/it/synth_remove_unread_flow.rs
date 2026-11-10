@@ -198,6 +198,9 @@ fn without_the_removal_the_netlist_keeps_it_and_check_pairs_it() {
 fn check_runs_no_hold_step_with_the_knob_off_whatever_equiv_resets_says() {
     let reg = registry();
     let mut c = ctx_with(&reg, word_ir_with(true));
+    c.env
+        .knobs
+        .insert("synth.hold_constants".into(), KnobValue::Bool(false));
     c.env.knobs.insert(
         "equiv.resets".into(),
         KnobValue::Map([("rst".to_owned(), "high".to_owned())].into()),

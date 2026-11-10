@@ -147,7 +147,12 @@ fn a_second_run_changes_nothing() {
     assert_eq!(out["registers_removed"], 0);
     assert_eq!(out["modules"], 0);
     assert_eq!(c.db.snapshot().epoch, epoch);
-    assert!(emitted(&mut c).is_empty());
+    // The only thing it says is that no reset is listed.
+    assert!(
+        emitted(&mut c)
+            .iter()
+            .all(|d| d.code().as_str() == "SYN0903")
+    );
 }
 
 #[test]
@@ -186,6 +191,9 @@ fn a_design_without_a_bit_ir_is_syn0602() {
 fn hold_constants_off_raises_no_hold_note_and_on_raises_the_notes() {
     let reg = registry();
     let mut c = ctx(&reg, Some(design()));
+    c.env
+        .knobs
+        .insert("synth.hold_constants".into(), KnobValue::Bool(false));
     call(&reg, &mut c).unwrap();
     assert!(
         emitted(&mut c)
