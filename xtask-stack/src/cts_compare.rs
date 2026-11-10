@@ -502,7 +502,7 @@ sc_io_apply
 
 /// The reading part of a reference script; with `io` the I/O delays are recorded
 /// ([`io_read_sdc`]).
-fn or_read_io(files: &OrFiles, def: &Path, sdc: &Path, io: bool) -> String {
+pub(crate) fn or_read_io(files: &OrFiles, def: &Path, sdc: &Path, io: bool) -> String {
     let mut t = String::new();
     for l in &files.lefs {
         let _ = writeln!(t, "read_lef {}", l.display());

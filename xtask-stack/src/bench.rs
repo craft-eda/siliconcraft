@@ -289,6 +289,38 @@ pub enum Suite {
         #[arg(long, value_name = "N")]
         openroad_iterations: Option<u32>,
     },
+    /// The same OpenSTA script on placed DEFs of both flows, one table per DEF: setup WNS, TNS,
+    /// violators, HPWL, clock latency, and the worst paths split into cell delay, wire delay,
+    /// buffers and long nets, with their clock skew. Needs `nix develop .#ref`.
+    StageTiming {
+        /// A placed DEF, `NAME=FILE`; repeatable.
+        #[arg(long = "def", value_name = "NAME=FILE")]
+        defs: Vec<String>,
+        /// The constraint file (`flow.sdc` of the flow).
+        #[arg(long, value_name = "FILE")]
+        sdc: PathBuf,
+        /// The technology kit of the DEFs.
+        #[arg(long, value_enum)]
+        kit: crate::pulp::kit::Kit,
+        /// Propagated clocks with the I/O latency of the flow comparison; else ideal clocks.
+        #[arg(long)]
+        propagated: bool,
+        /// The worst paths to split. Default 50.
+        #[arg(long, value_name = "N")]
+        paths: Option<u32>,
+        /// The folder of the scripts, logs and DEFs.
+        #[arg(long, value_name = "DIR")]
+        out: PathBuf,
+        /// The variant folder of our flow run (`out/corpus/pulp/<sweep>/<variant>`).
+        #[arg(long, value_name = "DIR")]
+        ours_dir: Option<PathBuf>,
+        /// The kept steps of `--ours-dir` to write as DEFs, comma separated.
+        #[arg(long, value_name = "STEPS", value_delimiter = ',')]
+        ours_steps: Vec<String>,
+        /// `run.threads` of `sc` for the DEF writes.
+        #[arg(long, value_name = "N", default_value_t = 4)]
+        threads: u32,
+    },
     /// Our `route.detailed` against the first iteration of `OpenROAD`'s `detailed_route` on the
     /// same placed DEF, back to back, both counted by `OpenROAD`'s checker, with the time, peak
     /// memory and load of each side. Needs `nix develop .#ref` unless `--ours-only`.
@@ -373,6 +405,9 @@ pub enum Suite {
         /// reachable from `origin/main`); else to `target/bench/flow-compare/`.
         #[arg(long)]
         record: bool,
+        /// Steps of our flow whose checkpoints stay, comma separated (for `bench stage-timing`).
+        #[arg(long, value_name = "STEPS", value_delimiter = ',')]
+        keep_steps: Vec<String>,
     },
     /// Our synthesis against the Yosys and ABC reference script (`bench/reference/synth.ys`) on
     /// the designs of issue 1205 (`ibex.minimal`, `cv32e40p.default`, `cvfpu.full`, `ibex.full`,
@@ -1194,6 +1229,7 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
             cpu_limit,
             fresh,
             record,
+            keep_steps,
         } => {
             return crate::flow_compare::run(
                 root,
@@ -1206,9 +1242,44 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
                     cpu_limit_s: *cpu_limit,
                     fresh: *fresh,
                     record: *record,
+                    keep_steps: keep_steps.clone(),
                 },
             )
             .map(|_| ());
+        }
+        Suite::StageTiming {
+            defs,
+            sdc,
+            kit,
+            propagated,
+            paths,
+            out,
+            ours_dir,
+            ours_steps,
+            threads,
+        } => {
+            let defs = defs
+                .iter()
+                .map(|d| {
+                    d.split_once('=')
+                        .map(|(n, f)| (n.to_owned(), PathBuf::from(f)))
+                        .ok_or_else(|| anyhow::anyhow!("--def wants NAME=FILE, not `{d}`"))
+                })
+                .collect::<Result<Vec<_>>>()?;
+            return crate::stage_timing::run(
+                root,
+                &crate::stage_timing::Options {
+                    defs,
+                    sdc: sdc.clone(),
+                    kit: *kit,
+                    propagated: *propagated,
+                    paths: paths.unwrap_or(50),
+                    out: out.clone(),
+                    ours_dir: ours_dir.clone(),
+                    ours_steps: ours_steps.clone(),
+                    threads: *threads,
+                },
+            );
         }
         Suite::RouteDetailed {
             defs,

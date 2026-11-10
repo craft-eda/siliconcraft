@@ -65,6 +65,9 @@ pub(crate) struct Options {
     /// Run ORFS again even if a kept run has the same key.
     pub fresh: bool,
     pub record: bool,
+    /// Steps of our flow whose checkpoints stay (`run-<step>/` of the variant folder), for
+    /// `bench stage-timing`.
+    pub keep_steps: Vec<String>,
 }
 
 /// One number of one tool.
@@ -1371,6 +1374,21 @@ fn orfs_side(
             &e,
         ),
     }
+    // The DEFs of the stages before the end, kept for `bench stage-timing`.
+    for (odb, name) in [
+        ("3_3_place_gp.odb", "stage-gp.def"),
+        ("3_5_place_dp.odb", "stage-dp.def"),
+        ("4_1_cts.odb", "stage-cts.def"),
+    ] {
+        if let Err(e) = run.run.export(
+            &run.openroad,
+            &run.results.join(odb),
+            &side_dir.join(name),
+            name.trim_end_matches(".def"),
+        ) {
+            failed.push(format!("ORFS: no {name}: {}", short(&e)));
+        }
+    }
     // The clock tree, by the same timer and the same adoption as ours.
     let cts_def = side_dir.join("cts.def");
     let cts_keys = CLOCK_KEYS
@@ -1551,7 +1569,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
             compare: false,
             extra_sets: Vec::new(),
             stop_after: None,
-            keep_steps: Vec::new(),
+            keep_steps: o.keep_steps.clone(),
             period_ps: None,
             macro_def: None,
             macro_placer: None,

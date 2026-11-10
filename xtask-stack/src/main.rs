@@ -42,6 +42,7 @@ mod slang_settings;
 mod spef_roundtrip;
 mod spice;
 mod sram;
+mod stage_timing;
 mod stats;
 mod synth_area;
 mod synth_compare;
