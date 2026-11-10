@@ -616,7 +616,7 @@ fn latches_and_clock_gates_that_hold_one_value_are_counted_not_claimed() {
         notes[1].message,
         "module top: 1 clock gates that hold one value (clock gates are not claimed)"
     );
-    assert!(pass.claims[0].claims.is_empty());
+    assert_eq!(pass.claims[0].claims, []);
 }
 
 #[test]

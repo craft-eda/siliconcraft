@@ -221,34 +221,32 @@ fn update(state: &mut [u8], i: usize, new: Val) -> bool {
     true
 }
 
-/// The in-module fixpoint of module `m`. With `count`, the most changes of one node are
-/// measured.
-#[must_use]
-pub fn module_hold(ir: &BitIr, facts: &Facts, m: BModuleId, count: bool) -> ModuleHold {
-    let idx = ModIndex::build(ir, m);
-    let nodes = idx.nodes();
-    let mut out = ModuleHold {
-        module: Some(m),
-        ..ModuleHold::default()
-    };
-    out.stats.nodes = u32::try_from(nodes.len()).unwrap_or(u32::MAX);
-    // Pick the candidates. The step-0 cone is decided once, only if a sync register needs it.
+/// The candidates of module `m` as the start state: a candidate holds its reset value with the
+/// `CAND` flag, a gate is `Unset`, everything else is `X`. Counts the filtered registers in
+/// `out`. The step-0 cone is decided once, and only if a sync register needs it.
+fn start_state(
+    ir: &BitIr,
+    facts: &Facts,
+    m: BModuleId,
+    idx: &ModIndex,
+    out: &mut ModuleHold,
+) -> Vec<u8> {
     let mut bad: Option<Vec<bool>> = None;
-    let mut state = vec![Val::X.bits(); nodes.len()];
-    for (i, &n) in nodes.iter().enumerate() {
-        match ir.node_kind(n) {
+    let mut state = vec![Val::X.bits(); idx.nodes().len()];
+    for (i, &node) in idx.nodes().iter().enumerate() {
+        match ir.node_kind(node) {
             NodeKind::And | NodeKind::Xor => state[i] = Val::Unset.bits(),
             NodeKind::Dff => {
-                let Some(seq) = ir.seq_of(n) else { continue };
+                let Some(seq) = ir.seq_of(node) else { continue };
                 let info = ir.seq_info(seq);
-                let k = reset_kind(
+                let kind = reset_kind(
                     ir,
                     facts,
                     m,
                     info.async_ctrl.map(|c| c.0),
                     info.sync_ctrl.map(|c| c.0),
                 );
-                if k != ResetKind::Listed {
+                if kind != ResetKind::Listed {
                     continue;
                 }
                 let rv = if let Some((_, sr)) =
@@ -267,8 +265,8 @@ pub fn module_hold(ir: &BitIr, facts: &Facts, m: BModuleId, count: bool) -> Modu
                         out.not_top_clock += 1;
                         continue;
                     }
-                    let b = bad.get_or_insert_with(|| idx.unsafe_nodes(ir, facts, m));
-                    if b[i] {
+                    let unsafe_ = bad.get_or_insert_with(|| idx.unsafe_nodes(ir, facts, m));
+                    if unsafe_[i] {
                         out.cone_unsafe += 1;
                         continue;
                     }
@@ -280,7 +278,12 @@ pub fn module_hold(ir: &BitIr, facts: &Facts, m: BModuleId, count: bool) -> Modu
             _ => {}
         }
     }
-    drop(bad);
+    state
+}
+
+/// Runs the events to the fixpoint. With `count`, the most changes of one node are measured.
+fn run_events(ir: &BitIr, idx: &ModIndex, state: &mut [u8], count: bool, work: &mut Stats) {
+    let nodes = idx.nodes();
     let mut changes = count.then(|| vec![0u8; nodes.len()]);
     let mut queue: VecDeque<u32> = VecDeque::new();
     for (i, s) in state.iter_mut().enumerate() {
@@ -293,27 +296,27 @@ pub fn module_hold(ir: &BitIr, facts: &Facts, m: BModuleId, count: bool) -> Modu
     while let Some(i) = queue.pop_front() {
         let i = i as usize;
         state[i] &= !QUEUED;
-        out.stats.evals += 1;
-        let n = nodes[i];
+        work.evals += 1;
+        let node = nodes[i];
         let new = if state[i] & CAND != 0 {
             let q = Val::from_bits(state[i]);
-            next_state(ir, &state, &idx, n, q)
+            next_state(ir, state, idx, node, q)
         } else {
-            let [a, b] = ir.fanins(n);
-            let (va, vb) = (lit_val(&state, &idx, a), lit_val(&state, &idx, b));
-            if ir.node_kind(n) == NodeKind::And {
+            let [la, lb] = ir.fanins(node);
+            let (va, vb) = (lit_val(state, idx, la), lit_val(state, idx, lb));
+            if ir.node_kind(node) == NodeKind::And {
                 va.and(vb)
             } else {
                 va.xor(vb)
             }
         };
-        if !update(&mut state, i, new) {
+        if !update(state, i, new) {
             continue;
         }
-        out.stats.changes += 1;
+        work.changes += 1;
         if let Some(c) = changes.as_mut() {
             c[i] += 1;
-            out.stats.max_changes = out.stats.max_changes.max(c[i]);
+            work.max_changes = work.max_changes.max(c[i]);
         }
         let mut wake = |j: usize, state: &mut [u8]| {
             if state[j] & QUEUED == 0 {
@@ -323,7 +326,7 @@ pub fn module_hold(ir: &BitIr, facts: &Facts, m: BModuleId, count: bool) -> Modu
         };
         // A candidate reads its own value through the enable.
         if state[i] & CAND != 0 {
-            wake(i, &mut state);
+            wake(i, state);
         }
         for (j, pin) in idx.reads(i) {
             let live = match pin {
@@ -332,26 +335,39 @@ pub fn module_hold(ir: &BitIr, facts: &Facts, m: BModuleId, count: bool) -> Modu
                 Pin::Clk | Pin::Other | Pin::Port => false,
             };
             if live {
-                wake(j, &mut state);
+                wake(j, state);
             }
         }
     }
-    for (i, &n) in nodes.iter().enumerate() {
+}
+
+/// The in-module fixpoint of module `m`. With `count`, the most changes of one node are
+/// measured.
+#[must_use]
+pub fn module_hold(ir: &BitIr, facts: &Facts, m: BModuleId, count: bool) -> ModuleHold {
+    let idx = ModIndex::build(ir, m);
+    let nodes = idx.nodes();
+    let mut out = ModuleHold {
+        module: Some(m),
+        ..ModuleHold::default()
+    };
+    out.stats.nodes = u32::try_from(nodes.len()).unwrap_or(u32::MAX);
+    let mut state = start_state(ir, facts, m, &idx, &mut out);
+    run_events(ir, &idx, &mut state, count, &mut out.stats);
+    let konst = |v: Val| matches!(v, Val::Zero | Val::One);
+    for (i, &node) in nodes.iter().enumerate() {
         if state[i] & CAND != 0 {
             match Val::from_bits(state[i]) {
-                Val::Zero => out.claims.push((n, false)),
-                Val::One => out.claims.push((n, true)),
+                Val::Zero => out.claims.push((node, false)),
+                Val::One => out.claims.push((node, true)),
                 Val::X | Val::Unset => {}
             }
         }
-    }
-    // Latches and clock gates are never claimed; count those that hold one value.
-    let konst = |v: Val| matches!(v, Val::Zero | Val::One);
-    for &n in nodes {
-        let Some(seq) = ir.seq_of(n) else { continue };
+        // Latches and clock gates are never claimed; count those that hold one value.
+        let Some(seq) = ir.seq_of(node) else { continue };
         let info = ir.seq_info(seq);
         let v = |l: Lit| lit_val(&state, &idx, l);
-        match ir.node_kind(n) {
+        match ir.node_kind(node) {
             NodeKind::Latch => {
                 if konst(v(info.data)) {
                     out.latches += 1;
