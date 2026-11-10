@@ -1,6 +1,8 @@
 //! The status bar with its fixed slots, the same on every view: tool hint | zoom, tool, mode |
 //! analysis chips | selection | coordinates.
 
+#![allow(clippy::cast_precision_loss, reason = "the number of chips is tiny")]
+
 use egui::{Align, Layout, Pos2, Rect, Response, RichText, Sense, Stroke, Ui, UiBuilder, Vec2};
 
 use super::analysis::AnalysisState;
@@ -16,6 +18,8 @@ pub const VIEW_W: f32 = 330.0;
 pub const COORD_W: f32 = 210.0;
 /// What the chips and the selection keep when the three fixed slots have to shrink.
 const FLEX_MIN: f32 = 160.0;
+/// The room one chip asks for (name, text and bar), for the split of the free width.
+pub const CHIP_W: f32 = 130.0;
 
 /// The five slots of the bar, left to right; together they cover the bar exactly.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -29,10 +33,11 @@ pub struct Slots {
 
 /// Splits `bar` into the slots. The hint, view and coordinate slots have their fixed widths and
 /// shrink together (keeping their proportions) only when the bar is too narrow to leave
-/// [`FLEX_MIN`] to the rest. The selection takes the width of its text (`selection_w`) out of
-/// what is left and the chips the remainder.
+/// `FLEX_MIN` to the rest. The selection takes the width of its text (`selection_w`) out of
+/// what is left and the chips the room they ask for (`chips_w`); the hint takes all the free
+/// width beyond its fixed width, so it is cut only when the window is too narrow.
 #[must_use]
-pub fn layout(bar: Rect, selection_w: f32) -> Slots {
+pub fn layout(bar: Rect, selection_w: f32, chips_w: f32) -> Slots {
     let width = bar.width().max(0.0);
     let fixed = HINT_W + VIEW_W + COORD_W;
     let k = ((width - FLEX_MIN).max(0.0) / fixed).min(1.0);
@@ -43,7 +48,12 @@ pub fn layout(bar: Rect, selection_w: f32) -> Slots {
     } else {
         0.0
     };
-    let chips_w = rest - sel_w;
+    let chips_w = if chips_w.is_finite() {
+        chips_w.clamp(0.0, rest - sel_w)
+    } else {
+        0.0
+    };
+    let hint_w = hint_w + (rest - sel_w - chips_w);
     let x0 = bar.left();
     let x1 = x0 + hint_w;
     let x2 = x1 + view_w;
@@ -117,7 +127,7 @@ pub fn show(ui: &mut Ui, content: &Content<'_>) -> Out {
             .x
             + 20.0
     };
-    let slots = layout(bar, sel_w);
+    let slots = layout(bar, sel_w, content.chips.len() as f32 * CHIP_W);
     for x in [slots.hint.right(), slots.view.right()] {
         ui.painter()
             .vline(x, bar.y_range().shrink(4.0), Stroke::new(1.0, tok.divider));
@@ -226,19 +236,19 @@ mod tests {
 
     #[test]
     fn a_wide_bar_has_the_fixed_slots_exactly() {
-        let s = layout(bar(1600.0), 120.0);
+        let s = layout(bar(1600.0), 120.0, 0.0);
         let w = widths(&s);
-        assert!((w[0] - 250.0).abs() < 1e-3);
+        assert!(
+            (w[0] - (1600.0 - 330.0 - 210.0 - 120.0)).abs() < 1e-3,
+            "the hint takes the free width"
+        );
         assert!((w[1] - 330.0).abs() < 1e-3);
         assert!((w[4] - 210.0).abs() < 1e-3);
         assert!(
             (w[3] - 120.0).abs() < 1e-3,
             "the selection takes its text width"
         );
-        assert!(
-            (w[2] - (1600.0 - 250.0 - 330.0 - 210.0 - 120.0)).abs() < 1e-3,
-            "chips take the rest"
-        );
+        assert!(w[2].abs() < 1e-3, "no chips ask for no room");
     }
 
     #[test]
@@ -246,9 +256,14 @@ mod tests {
         for width in [
             0.0, 50.0, 300.0, 640.0, 790.0, 951.0, 1100.0, 1600.0, 4000.0,
         ] {
-            for sel in [0.0, 80.0, 5000.0, f32::NAN] {
+            for (sel, chips) in [
+                (0.0, 0.0),
+                (80.0, 260.0),
+                (5000.0, 130.0),
+                (f32::NAN, f32::NAN),
+            ] {
                 let b = bar(width);
-                let s = layout(b, sel);
+                let s = layout(b, sel, chips);
                 let rects = [s.hint, s.view, s.chips, s.selection, s.coord];
                 assert!((rects[0].left() - b.left()).abs() < 1e-3);
                 assert!((rects[4].right() - b.right()).abs() < 1e-3, "{width} {sel}");
@@ -268,21 +283,39 @@ mod tests {
 
     #[test]
     fn a_narrow_bar_shrinks_the_fixed_slots_together_and_keeps_room_for_the_rest() {
-        let s = layout(bar(640.0), 0.0);
+        let s = layout(bar(640.0), 0.0, 200.0);
         let w = widths(&s);
         let k = w[0] / 250.0;
         assert!(k < 1.0 && k > 0.0);
         assert!((w[1] / 330.0 - k).abs() < 1e-4 && (w[4] / 210.0 - k).abs() < 1e-4);
         assert!((w[2] - FLEX_MIN).abs() < 1e-3, "{w:?}");
         // Below the reserve the fixed slots vanish and the rest takes what there is.
-        let s = layout(bar(100.0), 0.0);
+        let s = layout(bar(100.0), 0.0, 200.0);
         assert!(widths(&s)[0].abs() < 1e-6);
         assert!((widths(&s)[2] - 100.0).abs() < 1e-3);
     }
 
     #[test]
+    fn the_hint_slot_grows_with_the_bar_and_the_chips_keep_their_room() {
+        let mut last = 0.0;
+        for width in [1200.0, 1600.0, 2000.0, 3000.0, 4000.0] {
+            let s = layout(bar(width), 60.0, 2.0 * CHIP_W);
+            let w = widths(&s);
+            assert!(w[0] > last, "{width}: the hint slot did not grow: {w:?}");
+            assert!((w[2] - 2.0 * CHIP_W).abs() < 1e-3, "{width}: chips {w:?}");
+            last = w[0];
+        }
+        // From the width where the three fixed slots fit, every point goes to the hint.
+        let (a, b) = (
+            widths(&layout(bar(1500.0), 0.0, 0.0))[0],
+            widths(&layout(bar(1600.0), 0.0, 0.0))[0],
+        );
+        assert!((b - a - 100.0).abs() < 1e-3, "{a} {b}");
+    }
+
+    #[test]
     fn the_selection_never_takes_more_than_what_is_left() {
-        let s = layout(bar(1000.0), 10_000.0);
+        let s = layout(bar(1000.0), 10_000.0, 0.0);
         let w = widths(&s);
         assert!(w[2].abs() < 1e-3, "chips are squeezed out first: {w:?}");
         assert!((w[3] - (1000.0 - 790.0)).abs() < 1e-3);

@@ -2,6 +2,9 @@
 //! `view_style::OverlayStyle` (highlight, selection, alert, text, canvas and the series colours)
 //! and a colour only from that style. All coordinates are screen points. Overlays are not
 //! animated: they appear at once with their selection.
+//!
+//! There is no wire, via or note primitive: they draw the geometry of a net (its wire segments,
+//! vias and annotations), which comes with net geometry (#1235).
 
 use egui::{Color32, FontId, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, Vec2};
 

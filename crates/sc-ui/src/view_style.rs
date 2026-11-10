@@ -780,11 +780,11 @@ pub fn overlay_tokens(dark: bool) -> OverlayTokens {
             timing: [rgb(128, 139, 152), rgb(100, 165, 245), rgb(190, 180, 245)],
             drc: [
                 rgb(255, 77, 77),
-                rgb(255, 138, 76),
+                rgb(240, 135, 96),
                 rgb(255, 194, 102),
-                rgb(255, 111, 174),
-                rgb(217, 140, 208),
-                rgb(255, 163, 163),
+                rgb(245, 94, 173),
+                rgb(228, 148, 191),
+                rgb(243, 160, 167),
             ],
         }
     } else {
@@ -799,12 +799,12 @@ pub fn overlay_tokens(dark: bool) -> OverlayTokens {
             ],
             timing: [rgb(89, 97, 106), rgb(49, 100, 163), rgb(133, 125, 171)],
             drc: [
-                rgb(134, 49, 9),
+                rgb(138, 6, 5),
                 rgb(182, 79, 13),
                 rgb(173, 124, 70),
-                rgb(156, 40, 99),
-                rgb(155, 95, 158),
-                rgb(165, 105, 105),
+                rgb(165, 43, 82),
+                rgb(136, 103, 142),
+                rgb(169, 108, 121),
             ],
         }
     }
@@ -1184,7 +1184,8 @@ mod tests {
     fn overlay_series_stay_distinguishable_with_colour_vision_deficiency() {
         for dark in [true, false] {
             let t = overlay_tokens(dark);
-            let back = resolve(&catalog(6), dark, LayerScheme::Generated).background;
+            let backs = [LayerScheme::Generated, LayerScheme::Classic]
+                .map(|scheme| (scheme, resolve(&catalog(6), dark, scheme).background));
             for (series, colors) in [
                 ("nets", t.nets.to_vec()),
                 ("timing", t.timing.to_vec()),
@@ -1192,10 +1193,12 @@ mod tests {
             ] {
                 for (name, matrix) in VISION {
                     for (i, a) in colors.iter().enumerate() {
-                        assert!(
-                            seen_contrast(*a, back, matrix) >= 3.0,
-                            "{series}[{i}] on the canvas, dark {dark}, {name}"
-                        );
+                        for (scheme, back) in backs {
+                            assert!(
+                                seen_contrast(*a, back, matrix) >= 3.0,
+                                "{series}[{i}] on the {scheme:?} canvas, dark {dark}, {name}"
+                            );
+                        }
                         for (j, b) in colors.iter().enumerate().skip(i + 1) {
                             let d = seen_distance(*a, *b, matrix);
                             assert!(
@@ -1214,6 +1217,116 @@ mod tests {
             Color32::from_rgb(190, 180, 245),
         );
         assert!(seen_distance(a, b, VISION[2].1) < 0.04);
+    }
+
+    /// The overlay series are apart (0.02 in `OKLab`, half the limit of the layer ramp: an overlay
+    /// has a halo and a shape of its own) from every technology layer colour of the generated
+    /// scheme they are drawn over, for normal vision, in both themes.
+    #[test]
+    fn overlay_series_are_apart_from_the_layers_they_draw_over() {
+        for dark in [true, false] {
+            let t = overlay_tokens(dark);
+            let series: Vec<(String, Color32)> = [
+                ("net", t.nets.to_vec()),
+                ("timing", t.timing.to_vec()),
+                ("drc", t.drc.to_vec()),
+            ]
+            .into_iter()
+            .flat_map(|(n, v)| {
+                v.into_iter()
+                    .enumerate()
+                    .map(move |(i, c)| (format!("{n}[{i}]"), c))
+            })
+            .collect();
+            let mut bad = Vec::new();
+            for count in [6, 16] {
+                for scheme in [LayerScheme::Generated] {
+                    let style = resolve(&catalog(count), dark, scheme);
+                    for (name, matrix) in &VISION[..1] {
+                        for (what, color) in &series {
+                            for (layer, g) in &style.technologies {
+                                let d = seen_distance(*color, g.stroke.color, *matrix);
+                                if d < 0.02 {
+                                    bad.push(format!(
+                                        "{what} vs layer {layer}: {count} metals, dark {dark}, {scheme:?}, {name}: {d:.3}"
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            assert!(bad.is_empty(), "{} collisions: {bad:#?}", bad.len());
+        }
+    }
+
+    /// The short rule is an error colour: red in both themes (OKLCH hue 15 to 35 degrees), so a
+    /// rule does not change meaning with the theme.
+    #[test]
+    fn the_short_rule_stays_in_the_red_hue_range() {
+        for dark in [true, false] {
+            let c = overlay_tokens(dark).drc[0];
+            let lch = Oklch::from_color_unclamped(Srgb::new(
+                f32::from(c.r()) / 255.0,
+                f32::from(c.g()) / 255.0,
+                f32::from(c.b()) / 255.0,
+            ));
+            let hue = lch.hue.into_positive_degrees();
+            assert!((15.0..=35.0).contains(&hue), "dark {dark}: hue {hue:.1}");
+            assert!(lch.chroma > 0.15, "dark {dark}: chroma {:.3}", lch.chroma);
+        }
+        // The check can fail: the brown of the first draft is at a hue above the range.
+        let brown = Color32::from_rgb(134, 49, 9);
+        let lch = Oklch::from_color_unclamped(Srgb::new(
+            f32::from(brown.r()) / 255.0,
+            f32::from(brown.g()) / 255.0,
+            f32::from(brown.b()) / 255.0,
+        ));
+        assert!(!(15.0..=35.0).contains(&lch.hue.into_positive_degrees()));
+    }
+
+    /// The rule colours of the design rule check are apart (0.04 in `OKLab`) from the net
+    /// colours, the path colours and the cell outline they are drawn next to.
+    #[test]
+    fn rule_colours_are_apart_from_the_other_overlay_series() {
+        use sc_render::ObjectRole;
+        for dark in [true, false] {
+            let t = overlay_tokens(dark);
+            let mut bad = Vec::new();
+            for scheme in [LayerScheme::Generated, LayerScheme::Classic] {
+                let style = resolve(&catalog(6), dark, scheme);
+                let mut others: Vec<(String, Color32)> = t
+                    .nets
+                    .iter()
+                    .enumerate()
+                    .map(|(i, c)| (format!("net[{i}]"), *c))
+                    .chain(
+                        t.timing
+                            .iter()
+                            .enumerate()
+                            .map(|(i, c)| (format!("timing[{i}]"), *c)),
+                    )
+                    .collect();
+                // The hierarchy is drawn in the cell outline of the layout style.
+                others.push((
+                    "cell".to_owned(),
+                    style.object(ObjectRole::Cell).stroke.color,
+                ));
+                for (name, matrix) in VISION {
+                    for (i, rule) in t.drc.iter().enumerate() {
+                        for (what, other) in &others {
+                            let d = seen_distance(*rule, *other, matrix);
+                            if d < 0.04 {
+                                bad.push(format!(
+                                    "drc[{i}] vs {what}: dark {dark}, {scheme:?}, {name}: {d:.3}"
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+            assert!(bad.is_empty(), "{} collisions: {bad:#?}", bad.len());
+        }
     }
 
     /// The overlay style is the roles of the layout style and the series of the theme.
@@ -1468,16 +1581,30 @@ mod tests {
             "src/tiles/mod.rs",
             "src/tiles/shader.wgsl",
             "src/preview.rs",
-            "src/kit/overlay.rs",
             "../sc-render/src/pattern_math.rs",
             "../sc-render/src/viewport.rs",
             "../sc-render/src/lib.rs",
         ];
-        for file in checked {
+        // Every file of the kit, not a list that a new file can miss.
+        let mut kit: Vec<String> = std::fs::read_dir(root.join("src/kit"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| n.to_ascii_lowercase().ends_with(".rs"))
+            .map(|n| format!("src/kit/{n}"))
+            .collect();
+        kit.sort();
+        assert!(kit.len() >= 8, "the kit files were not found: {kit:?}");
+        let checked: Vec<String> = checked
+            .iter()
+            .map(|f| (*f).to_owned())
+            .filter(|f| !f.starts_with("src/kit/"))
+            .chain(kit)
+            .collect();
+        for file in &checked {
             let text = std::fs::read_to_string(root.join(file)).unwrap();
             let found = colour_literals(&text);
             assert!(found.is_empty(), "{file}: colour literals {found:?}");
-            if std::path::Path::new(file)
+            if std::path::Path::new(file.as_str())
                 .extension()
                 .is_some_and(|e| e.eq_ignore_ascii_case("wgsl"))
             {

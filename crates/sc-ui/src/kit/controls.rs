@@ -13,7 +13,7 @@ use egui::{
 };
 use sc_render::GeometryStyle;
 
-use super::{mono, motion, tokens};
+use super::{mono, motion, on_accent, tokens};
 
 /// A switch for a group or an option (a checkbox is for the visibility of one layer). The knob
 /// and the colours follow the value in the UI duration with the ease-out.
@@ -38,7 +38,7 @@ pub fn switch(ui: &mut Ui, on: &mut bool) -> Response {
         p.circle_filled(
             Pos2::new(x, rect.center().y),
             5.0,
-            t.text_dim.lerp_to_gamma(Color32::WHITE, f),
+            t.text_dim.lerp_to_gamma(on_accent(&t), f),
         );
     }
     resp
@@ -87,7 +87,7 @@ pub fn segmented(ui: &mut Ui, items: &[&str], selected: &mut usize) -> Response 
         let color = tok
             .text_dim
             .lerp_to_gamma(tok.text, hover)
-            .lerp_to_gamma(Color32::WHITE, on_mix);
+            .lerp_to_gamma(on_accent(&tok), on_mix);
         paint.galley(
             Pos2::new(x + 9.0, cell.center().y - galley.size().y / 2.0),
             galley,

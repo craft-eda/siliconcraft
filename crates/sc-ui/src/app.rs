@@ -161,14 +161,12 @@ fn icon_button(
 // Shared chrome composition; content describes the workstation's canvas tools.
 /// The hint of the tool, for the first slot of the status bar.
 fn tool_hint(tool: Tool) -> &'static str {
-     match tool {
+    match tool {
         Tool::Select => "Click to select an object · Drag to pan the layout",
         Tool::Pan => "Drag to pan the layout",
-        Tool::Zoom => {
-            "Drag a rectangle to zoom to it · Click to zoom in, Alt or Shift out · Esc cancels"
-        }
+        Tool::Zoom => "Drag: zoom to box · Click: zoom in · Alt+click: zoom out · Esc: cancel",
         Tool::Ruler => {
-            "Click to start, click to end and chain on · Shift keeps it level or plumb · Esc ends the chain · Alt turns snapping off · Shift+K clears the rulers · Middle drag pans"
+            "Click: start, end, chain · Shift: level · Alt: no snap · Shift+K: clear · Esc: end · Middle: pan"
         }
     }
 }
@@ -676,6 +674,19 @@ impl eframe::App for Workstation {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn tool_hints_are_key_action_pairs_that_fit_the_hint_slot() {
+        for tool in [Tool::Select, Tool::Pan, Tool::Zoom, Tool::Ruler] {
+            let hint = tool_hint(tool);
+            assert!(hint.chars().count() <= 100, "{tool:?}: {hint}");
+            assert!(!hint.contains('.'), "{tool:?}: a sentence, not a pair list");
+        }
+        assert_eq!(
+            tool_hint(Tool::Zoom),
+            "Drag: zoom to box · Click: zoom in · Alt+click: zoom out · Esc: cancel"
+        );
+    }
+
     use super::*;
     use egui::{Event, Key, Modifiers};
     use sc_craft_adapter::docking::Panel;

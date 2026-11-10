@@ -280,6 +280,68 @@ fn wait_for<T>(mut f: impl FnMut() -> Option<T>) -> T {
     panic!("timed out");
 }
 
+/// Every "zoom to" jumps with reduced motion and moves over the camera duration without it.
+#[test]
+fn zoom_to_jumps_with_reduced_motion_and_tweens_without() {
+    use crate::kit::motion::{CAMERA_SECS, set_reduced};
+    let (_dir, running, _run) = server();
+    let session = Session::open_socket(&running.sock, no_repaint()).unwrap();
+    let mut conn = crate::model::Connected::new(session, no_repaint());
+    let ctx = egui::Context::default();
+    let frame = |time: f64, f: &mut dyn FnMut()| {
+        let out = ctx.run_ui(
+            egui::RawInput {
+                time: Some(time),
+                ..Default::default()
+            },
+            |_| f(),
+        );
+        out.drop_without_applying_deltas();
+    };
+    let start = Camera {
+        center: [10.0, 20.0],
+        scale: 0.1,
+    };
+    let target = Camera {
+        center: [1234.0, 567.0],
+        scale: 0.4,
+    };
+    let near = |a: Camera, b: Camera| {
+        (a.center[0] - b.center[0]).abs() < 1e-9
+            && (a.center[1] - b.center[1]).abs() < 1e-9
+            && (a.scale - b.scale).abs() < 1e-12
+    };
+
+    // Reduced motion: the camera is at the target at once and no move is on its way.
+    set_reduced(&ctx, true);
+    conn.cam = start;
+    frame(10.0, &mut || conn.zoom_to(&ctx, target));
+    assert!(near(conn.cam, target), "{:?}", conn.cam);
+    assert!(conn.tween.is_none());
+
+    // Without: a move starts, is between the two halfway and ends at the target after the
+    // camera duration.
+    set_reduced(&ctx, false);
+    conn.cam = start;
+    frame(20.0, &mut || conn.zoom_to(&ctx, target));
+    assert!(conn.tween.is_some());
+    assert!(near(conn.cam, start), "the camera has not moved yet");
+    frame(20.0 + f64::from(CAMERA_SECS) / 2.0, &mut || {
+        conn.step_camera(&ctx);
+    });
+    assert!(
+        !near(conn.cam, start) && !near(conn.cam, target),
+        "{:?}",
+        conn.cam
+    );
+    assert!(conn.tween.is_some());
+    frame(20.0 + f64::from(CAMERA_SECS) + 0.01, &mut || {
+        conn.step_camera(&ctx);
+    });
+    assert!(near(conn.cam, target), "{:?}", conn.cam);
+    assert!(conn.tween.is_none());
+}
+
 #[test]
 fn reconnect_after_server_kill_keeps_tiles() {
     let dir = tempfile::tempdir().unwrap();

@@ -46,8 +46,41 @@ pub fn tokens(ctx: &Context) -> Tokens {
         })
 }
 
+/// The text colour on the accent (a selected switch or segment): the one of the chrome tokens
+/// with the most contrast to the accent, so it holds no colour literal and reads in both themes.
+#[must_use]
+pub fn on_accent(tok: &Tokens) -> egui::Color32 {
+    let normal = crate::view_style::VISION[0].1;
+    let contrast = |c: egui::Color32| crate::view_style::seen_contrast(c, tok.accent, normal);
+    [tok.text_strong, tok.panel, tok.app_bar]
+        .into_iter()
+        .fold(tok.text_strong, |best, c| {
+            if contrast(c) > contrast(best) {
+                c
+            } else {
+                best
+            }
+        })
+}
+
 /// The font of data: names, numbers, coordinates.
 #[must_use]
 pub fn mono(size: f32) -> egui::FontId {
     theme::mono(size)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_text_on_the_accent_reads_in_both_themes() {
+        for brightness in [Brightness::Dark, Brightness::Light] {
+            let tok = theme::tokens(brightness);
+            let ink = on_accent(&tok);
+            let c =
+                crate::view_style::seen_contrast(ink, tok.accent, crate::view_style::VISION[0].1);
+            assert!(c >= 3.0, "{brightness:?}: {c:.2}");
+        }
+    }
 }

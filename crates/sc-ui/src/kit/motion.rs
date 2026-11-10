@@ -3,6 +3,10 @@
 //! Everything builds on egui's own support: the style's `animation_time`, `animate_bool_*`,
 //! `animate_value_with_time` and the easing functions of `emath`. With reduced motion every
 //! duration is 0 and the loops stop.
+//!
+//! Reduced motion follows the saved preference only. The operating system setting is not read:
+//! on macOS it is an accessibility query of the system frameworks, which needs `unsafe` or a
+//! binding crate, and the workspace forbids `unsafe_code`.
 
 #![allow(
     clippy::cast_possible_truncation,
@@ -218,6 +222,93 @@ mod tests {
         assert!((CAMERA_SECS - 0.25).abs() < f32::EPSILON);
         assert!((SPIN_SECS - 1.0).abs() < f64::EPSILON);
         assert!((INDETERMINATE_SECS - 1.4).abs() < f64::EPSILON);
+    }
+
+    /// The files of `dir` below `src`, with their text up to the test module.
+    fn sources(dir: &std::path::Path, out: &mut Vec<(String, String)>) {
+        let mut entries: Vec<_> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
+        entries.sort();
+        for path in entries {
+            if path.is_dir() {
+                sources(&path, out);
+            } else if path.extension().is_some_and(|e| e == "rs")
+                && path.file_name().is_none_or(|n| n != "tests.rs")
+            {
+                let text = std::fs::read_to_string(&path).unwrap();
+                let end = text.find("\n#[cfg(test)]\nmod ").unwrap_or(text.len());
+                let root =
+                    std::path::Path::new(&std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("src");
+                let name = path
+                    .strip_prefix(root)
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned();
+                out.push((name, text[..end].to_owned()));
+            }
+        }
+    }
+
+    /// The camera is written only by the tween (`model.rs`) and by the three direct gestures of
+    /// the canvas: the first fit, the pan and the wheel zoom. Every "zoom to" goes through
+    /// `Connected::zoom_to`.
+    #[test]
+    fn the_camera_is_written_only_at_the_allowed_sites() {
+        let allowed = [
+            ("model.rs", "self.cam = target;"),
+            ("model.rs", "self.cam = t.at(now);"),
+            ("canvas.rs", "c.cam = c.fit;"),
+            ("canvas.rs", "c.cam = zoom_about("),
+            ("canvas.rs", "c.cam.center[0] -="),
+            ("canvas.rs", "c.cam.center[1] +="),
+        ];
+        let mut files = Vec::new();
+        sources(
+            &std::path::Path::new(&std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("src"),
+            &mut files,
+        );
+        let mut used = [false; 6];
+        let mut found = 0;
+        for (file, text) in &files {
+            for (n, line) in text.lines().enumerate() {
+                let code = line.split("//").next().unwrap_or("").trim();
+                for (at, _) in code.match_indices(".cam") {
+                    let tail = &code[at + 4..];
+                    if tail.starts_with(|c: char| c.is_alphanumeric() || c == '_') {
+                        continue;
+                    }
+                    let assign = |s: &str| {
+                        ["=", "+=", "-=", "*=", "/="]
+                            .iter()
+                            .any(|op| s.trim_start().starts_with(&format!("{op} ")))
+                    };
+                    let writes = assign(tail)
+                        || tail.strip_prefix(".scale").is_some_and(assign)
+                        || tail
+                            .strip_prefix(".center[")
+                            .and_then(|t| t.split_once(']'))
+                            .is_some_and(|(_, rest)| assign(rest));
+                    if !writes {
+                        continue;
+                    }
+                    found += 1;
+                    let site = allowed
+                        .iter()
+                        .position(|(f, p)| f == file && code.contains(p));
+                    let Some(site) = site else {
+                        panic!(
+                            "{file}:{}: the camera is written outside the tween: {code}",
+                            n + 1
+                        );
+                    };
+                    used[site] = true;
+                }
+            }
+        }
+        assert!(found >= 6, "the scan found only {found} writes");
+        assert!(used.iter().all(|u| *u), "an allowed site is gone: {used:?}");
     }
 
     #[test]
