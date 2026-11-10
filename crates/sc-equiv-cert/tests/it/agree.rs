@@ -190,6 +190,31 @@ fn every_pair_of_the_repository() {
     assert_eq!(rejected, 13);
 }
 
+/// The certificates of the hold-constant sign-off fixtures (`hold_run.rs` of `sc-equiv`: a
+/// register that only holds its reset value is replaced by its constant): the search proves
+/// each case, and certifaiger and the own checker both accept the certificate, whatever the
+/// thread count and the sweep.
+#[test]
+#[ignore = "needs the pinned tools of nix develop .#synth"]
+fn hold_constant_certificates_are_accepted_by_both() {
+    let tmp = tempfile::tempdir().unwrap();
+    for n in [
+        "hold-async",
+        "hold-sync",
+        "hold-and",
+        "hold-en0",
+        "hold-constd",
+        "hold-loop",
+    ] {
+        let failed = agree(
+            &fixture(&format!("{n}.model.aig")),
+            &fixture(&format!("{n}.witness.aig")),
+            tmp.path(),
+        );
+        assert!(failed.is_empty(), "{n}: {failed:?}");
+    }
+}
+
 /// Seeded wrong certificates of the search fixtures: every lemma dropped in turn, every
 /// witness latch with a negated next state, every constant witness reset flipped.
 #[test]

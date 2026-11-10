@@ -1,0 +1,183 @@
+//! Sign-off of "a register that only holds its reset value is replaced by its constant": the
+//! recorded gold RTL `hold_*` (`sc-equiv-rtl/tests/rtl`) against the hand-written Sky130 netlists
+//! `tests/hold/*.v`, where the register and its dead logic are gone. The positives must be
+//! proved and their certificates are the fixtures `hold-*.{model,witness}.aig` of
+//! `sc-equiv-cert` (compared with certifaiger by its `agree` tests); the negatives must not be
+//! accepted: the trace is checked and refutes only its own gold start (`EQV0016`), so the verdict
+//! is undecided, not different (see `not_proved`). The proofs with the real tools are `hold_real` of `sc-app`.
+#![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
+
+use std::path::{Path, PathBuf};
+
+use crate::common::{netlist_job, no_runner, runner};
+use sc_equiv::aig::read_trace;
+use sc_equiv::codes::{EQV0004, EQV0007, EQV0016};
+use sc_equiv::model::ir::{Edge, Level};
+use sc_equiv::model::seq::ClockSpec;
+use sc_equiv::run::{NetlistJob, Report, run_netlist};
+use sc_equiv::testing::CountingMeter;
+use sc_equiv::verdict::{BitStatus, CoverStatus, RunStatus};
+
+/// The cases that must be proved.
+const POSITIVE: [&str; 6] = [
+    "hold_async",
+    "hold_sync",
+    "hold_and",
+    "hold_en0",
+    "hold_constd",
+    "hold_loop",
+];
+
+fn netlist(name: &str) -> String {
+    let p = Path::new(crate::manifest_dir())
+        .join("tests/hold")
+        .join(format!("{name}.v"));
+    std::fs::read_to_string(p).unwrap()
+}
+
+fn job(d: &Path, gold: &str, steps: u32) -> NetlistJob {
+    let mut j = netlist_job(d, gold, &netlist(gold));
+    j.clock = ClockSpec::One {
+        port: "clk_i".to_owned(),
+        edge: Edge::Pos,
+    };
+    j.resets = vec![("rst_ni".to_owned(), Level::Low)];
+    j.reset_steps = steps;
+    j
+}
+
+fn meter() -> CountingMeter {
+    CountingMeter::new(u64::MAX)
+}
+
+fn fixtures() -> PathBuf {
+    Path::new(crate::manifest_dir()).join("../sc-equiv-cert/tests/fixtures")
+}
+
+/// The run of `gold` with a certifaiger that accepts: the search must produce a certificate.
+fn proved(gold: &str) -> (tempfile::TempDir, Report) {
+    let d = tempfile::tempdir().unwrap();
+    let rn = runner(d.path(), "accept");
+    let r = run_netlist(&job(d.path(), gold, 1), &rn, &meter());
+    assert_eq!(
+        r.verdict.status(),
+        RunStatus::Equivalent,
+        "{gold}: {:?}",
+        r.diagnostics
+    );
+    for b in r.verdict.bits() {
+        assert_eq!(
+            (b.status, b.cover),
+            (BitStatus::Proved, CoverStatus::Covered),
+            "{gold} {}",
+            b.port
+        );
+    }
+    assert_eq!(
+        rn.calls().len(),
+        1,
+        "{gold}: the certificate was asked for once"
+    );
+    (d, r)
+}
+
+/// The run of `gold` that must not be accepted. By the paired start rule the claim is "for
+/// every start of the implementation some gold start matches", and the constant matches the
+/// gold start 0 (`hold_noreset`, the first reset step 0, an internal reset never applied), so
+/// the bit is not `different` but undecided: the trace refutes its own gold start only
+/// (`EQV0016`, confirmed by the gold start check), and no certificate exists.
+fn not_proved(gold: &str, steps: u32) {
+    let d = tempfile::tempdir().unwrap();
+    let rn = no_runner();
+    let r = run_netlist(&job(d.path(), gold, steps), &rn, &meter());
+    let codes: Vec<_> = r.diagnostics.iter().map(|x| x.code().as_str()).collect();
+    assert_eq!(
+        r.verdict.status(),
+        RunStatus::Undecided,
+        "{gold}: {codes:?}"
+    );
+    assert!(codes.contains(&EQV0016.as_str()), "{gold}: {codes:?}");
+    assert!(codes.contains(&EQV0004.as_str()), "{gold}: {codes:?}");
+    assert!(
+        !codes.contains(&EQV0007.as_str()),
+        "{gold}: trace not confirmed"
+    );
+    assert_eq!(r.verdict.counts().internal_errors, 0, "{gold}");
+    assert_eq!(r.verdict.counts().proved, 0, "{gold}");
+    assert!(rn.calls().is_empty(), "{gold}: no certificate");
+    let t = std::fs::read_to_string(d.path().join("equiv/cex/b0.witness")).unwrap();
+    assert!(read_trace(&t).is_ok(), "{gold}");
+}
+
+#[test]
+fn async_hold_only_register_is_proved_constant() {
+    proved("hold_async");
+}
+
+#[test]
+fn sync_hold_only_register_with_reset_cone_is_proved_constant() {
+    proved("hold_sync");
+}
+
+#[test]
+fn and_with_reset_zero_is_proved_constant() {
+    proved("hold_and");
+}
+
+#[test]
+fn constant_zero_enable_is_proved_constant() {
+    proved("hold_en0");
+}
+
+#[test]
+fn constant_d_equal_to_the_reset_value_is_proved_constant() {
+    proved("hold_constd");
+}
+
+#[test]
+fn loop_across_a_module_boundary_is_proved_constant() {
+    proved("hold_loop");
+}
+
+#[test]
+fn hold_only_register_without_reset_made_constant_is_not_proved() {
+    not_proved("hold_noreset", 1);
+}
+
+#[test]
+fn async_case_without_reset_steps_is_not_proved() {
+    not_proved("hold_async", 0);
+}
+
+#[test]
+fn reset_from_internal_logic_is_not_proved() {
+    not_proved("hold_intrst", 1);
+}
+
+#[test]
+fn sync_reset_hold_register_feeding_an_unreset_register_is_not_proved() {
+    not_proved("hold_syncfeed", 1);
+}
+
+/// The certificates of the positives are the files `hold-*.{model,witness}.aig` of
+/// `sc-equiv-cert`. With `SC_UPDATE_FIXTURES=1` the test rewrites them.
+#[test]
+fn hold_cert_fixtures_are_current() {
+    let update = std::env::var_os("SC_UPDATE_FIXTURES").is_some();
+    for name in POSITIVE {
+        let (d, _) = proved(name);
+        for kind in ["model", "witness"] {
+            let bytes = std::fs::read(d.path().join(format!("equiv/cert/{kind}.aig"))).unwrap();
+            let path = fixtures().join(format!("{}.{kind}.aig", name.replace('_', "-")));
+            if update {
+                std::fs::write(&path, &bytes).unwrap();
+            }
+            let held = std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+            assert!(
+                held == bytes,
+                "{} differs from what the code writes",
+                path.display()
+            );
+        }
+    }
+}

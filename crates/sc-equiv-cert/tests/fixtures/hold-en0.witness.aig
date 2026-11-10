@@ -1,0 +1,26 @@
+aig 27 3 3 0 21 6
+0 1
+28 10
+30
+40
+46
+48
+50
+52
+54
+
+
+!"'(+*i0 i0
+i1 i1
+i2 i2
+l0 l0
+l1 l1
+l2 l2
+b0 y_o
+b1 lemma0
+b2 lemma1
+b3 lemma2
+b4 reset0
+b5 reset2
+c
+sc-equiv-aig

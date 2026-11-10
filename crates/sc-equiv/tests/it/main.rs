@@ -5,6 +5,7 @@ mod cert;
 mod common;
 mod facts;
 mod hier_e2e;
+mod hold_run;
 mod miter;
 mod mutation_run;
 mod net_run;

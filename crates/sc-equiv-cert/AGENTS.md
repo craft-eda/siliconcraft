@@ -19,4 +19,5 @@ Layer 3, see `xtask/layers.toml`. The certificate stage: the driver and judge of
 
 - `nix develop -c cargo nextest run -p sc-equiv-cert` (an in-process DPLL stands in for the solver).
 - `nix develop .#synth -c cargo nextest run -p sc-equiv-cert agree --run-ignored only`: agreement with the pinned certifaiger, real tools.
+- `agree.rs` also checks the certificates of the hold-constant sign-off fixtures (`hold-*.{model,witness}.aig`, written by `hold_cert_fixtures_are_current` in `sc-equiv`; `SC_UPDATE_FIXTURES=1` rewrites them): both checkers must accept each.
 - Design pages: `design/equivalence-check/index.md`, `design/equivalence-check/certificates.md`.
