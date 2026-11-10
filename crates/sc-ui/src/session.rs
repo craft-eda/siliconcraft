@@ -96,6 +96,29 @@ pub enum Req {
         /// The net row.
         id: u32,
     },
+    /// The pins of a net with their places.
+    NetPoints {
+        /// The content id.
+        cid: String,
+        /// The net row.
+        id: u32,
+    },
+    /// The wires and vias of a net, bounded to `window` when given.
+    NetShapes {
+        /// The content id.
+        cid: String,
+        /// The net row.
+        id: u32,
+        /// `[x0, y0, x1, y1]` in DBU.
+        window: Option<[i32; 4]>,
+    },
+    /// The pins of an instance and the other ends of their nets.
+    Connections {
+        /// The content id.
+        cid: String,
+        /// The instance row.
+        id: u32,
+    },
     /// A registry command, issued against the state of the last status.
     Command {
         /// The command id.
@@ -137,6 +160,39 @@ pub enum Resp {
         id: u32,
         /// The endpoints.
         endpoints: Vec<crate::client::Endpoint>,
+    },
+    /// The pins of a net.
+    NetPoints {
+        /// The content id asked.
+        cid: String,
+        /// The net row.
+        id: u32,
+        /// The pins.
+        pins: Vec<crate::client::PointRow>,
+        /// True when the net has more pins than were read.
+        cut: bool,
+    },
+    /// The wiring of a net.
+    NetShapes {
+        /// The content id asked.
+        cid: String,
+        /// The net row.
+        id: u32,
+        /// The window asked.
+        window: Option<[i32; 4]>,
+        /// The rectangles.
+        items: Vec<crate::client::ShapeRow>,
+        /// True when the server had more.
+        cut: bool,
+    },
+    /// The connections of an instance.
+    Connections {
+        /// The content id asked.
+        cid: String,
+        /// The instance row.
+        id: u32,
+        /// One row per pin.
+        rows: Vec<crate::client::ConnRow>,
     },
     /// The report of a command, undo or redo.
     Report(Value),
@@ -398,6 +454,7 @@ fn pulse(api: &Api, shared: &Mutex<Shared>, stop: &AtomicBool, repaint: &Repaint
     }
 }
 
+#[allow(clippy::too_many_lines, reason = "one arm per kind of request")]
 fn serve_job(api: &Api, shared: &Mutex<Shared>, req: Req) -> Resp {
     let fail = |e: Fail| Resp::Failed(e.to_string());
     match req {
@@ -439,6 +496,53 @@ fn serve_job(api: &Api, shared: &Mutex<Shared>, req: Req) -> Resp {
                 }
             }
             Resp::Net { id, endpoints }
+        }
+        Req::NetPoints { cid, id } => {
+            let mut pins = Vec::new();
+            let mut after = 0;
+            let mut cut = false;
+            for page in 0..crate::netview::POINT_PAGES {
+                match api.net_points(&cid, id, after, 1000) {
+                    Ok(p) => {
+                        pins.extend(p.items);
+                        match p.next {
+                            Some(n) if page + 1 < crate::netview::POINT_PAGES => after = n,
+                            Some(_) => cut = true,
+                            None => break,
+                        }
+                    }
+                    Err(e) => return fail(e),
+                }
+            }
+            Resp::NetPoints { cid, id, pins, cut }
+        }
+        Req::NetShapes { cid, id, window } => {
+            match api.net_shapes(&cid, id, window, crate::netview::SHAPE_LIMIT) {
+                Ok(r) => Resp::NetShapes {
+                    cid,
+                    id,
+                    window,
+                    items: r.items,
+                    cut: r.cut,
+                },
+                Err(e) => fail(e),
+            }
+        }
+        Req::Connections { cid, id } => {
+            match api.connections(
+                &cid,
+                id,
+                0,
+                crate::netview::CONN_PINS,
+                crate::netview::NEAREST,
+            ) {
+                Ok(p) => Resp::Connections {
+                    cid,
+                    id,
+                    rows: p.items,
+                },
+                Err(e) => fail(e),
+            }
         }
         Req::Command { command, params } => {
             let key = lock(shared).status.as_ref().and_then(|s| s.key.clone());

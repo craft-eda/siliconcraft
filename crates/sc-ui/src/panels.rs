@@ -560,6 +560,7 @@ fn properties(ui: &mut egui::Ui, c: &mut Connected) {
             c.highlight = None;
         }
     });
+    connectivity(ui, c);
     if let Some(h) = &c.highlight {
         ui.separator();
         ui.strong(format!("Net {}: {} ends", h.net, h.ends.len()));
@@ -570,6 +571,170 @@ fn properties(ui: &mut egui::Ui, c: &mut Connected) {
                     ui.monospace(e);
                 }
             });
+    }
+}
+
+/// The camera that centres `p` with about 300 points across 2000 DBU.
+fn pin_camera(c: &Connected, p: [i32; 2]) -> crate::tiles::Camera {
+    crate::tiles::Camera {
+        center: [f64::from(p[0]), f64::from(p[1])],
+        scale: (c.fit.scale * 0.5).max(300.0 / 2000.0),
+    }
+}
+
+/// The connectivity of the selection: the driver, fanout, routed length and pins of a net, or
+/// the legend of the nets of an instance.
+#[allow(
+    clippy::too_many_lines,
+    reason = "the net summary and the instance legend in order"
+)]
+fn connectivity(ui: &mut egui::Ui, c: &mut Connected) {
+    use crate::netview::{FlyMode, driver_and_fanout};
+    let tok = crate::kit::tokens(ui.ctx());
+    if let Some(n) = &c.links.net {
+        ui.separator();
+        ui.strong("Connectivity");
+        let mut zoom = None;
+        if let Some(pins) = &n.pins {
+            let (driver, fanout) = driver_and_fanout(&pins.pins);
+            let more = if pins.cut { "+" } else { "" };
+            egui::Grid::new("netsum").num_columns(2).show(ui, |ui| {
+                ui.label("driver");
+                ui.monospace(driver.unwrap_or("none"));
+                ui.end_row();
+                ui.label("fanout");
+                ui.monospace(format!("{fanout}{more}"));
+                ui.end_row();
+            });
+        } else {
+            ui.weak("pins: loading...");
+        }
+        match &n.stats {
+            Some(st) if st.layers.is_empty() => {
+                ui.weak(if st.cut {
+                    "no wires in the first reply"
+                } else {
+                    "unrouted"
+                });
+            }
+            Some(st) => {
+                let max = st.layers.iter().map(|l| l.length).max().unwrap_or(1).max(1);
+                let bound = if st.cut { "at least " } else { "" };
+                ui.weak(format!(
+                    "routed length per layer ({bound}DBU), {} vias",
+                    st.vias
+                ));
+                for l in &st.layers {
+                    ui.horizontal(|ui| {
+                        ui.add_sized(
+                            [70.0, 14.0],
+                            egui::Label::new(egui::RichText::new(&l.name).size(11.5)).truncate(),
+                        );
+                        let (r, _) =
+                            ui.allocate_exact_size(egui::vec2(90.0, 8.0), egui::Sense::hover());
+                        ui.painter().rect_filled(r, 2.0, tok.button);
+                        let f = (l.length as f32 / max as f32).clamp(0.0, 1.0);
+                        let mut fill = r;
+                        fill.set_width((r.width() * f).max(1.0));
+                        ui.painter().rect_filled(fill, 2.0, tok.accent);
+                        crate::kit::table::num_cell(ui, &l.length.to_string());
+                    });
+                }
+            }
+            None => {}
+        }
+        if let Some(text) = c.links.cut_text() {
+            ui.colored_label(tok.text_dim, text);
+        }
+        if let Some(pins) = &n.pins {
+            let list = &pins.pins;
+            ui.allocate_ui(egui::vec2(ui.available_width(), 170.0), |ui| {
+                let cols = [
+                    crate::kit::table::Col::new("Pin", crate::kit::table::Width::Rest),
+                    crate::kit::table::Col::new("Dir", crate::kit::table::Width::Fixed(48.0)),
+                ];
+                let out = crate::kit::table::table(
+                    ui,
+                    "netpins",
+                    &cols,
+                    list.len(),
+                    None,
+                    crate::kit::table::DENSE_ROW_HEIGHT,
+                    |row, col, ui| {
+                        let p = &list[row];
+                        if col == 0 {
+                            crate::kit::table::name_cell(ui, &p.label);
+                        } else {
+                            ui.label(match p.dir {
+                                crate::netview::Dir::Driver => "driver",
+                                crate::netview::Dir::Load => "load",
+                                crate::netview::Dir::Bidir => "both",
+                            });
+                        }
+                    },
+                );
+                if let Some(i) = out.clicked
+                    && let Some(pt) = list[i].point
+                {
+                    zoom = Some(pt);
+                }
+            });
+        }
+        if let Some(pt) = zoom {
+            let target = pin_camera(c, pt);
+            c.zoom_to(ui.ctx(), target);
+        }
+    }
+    if c.links.inst.is_some() {
+        ui.separator();
+        ui.strong("Fly-lines");
+        if c.links.mode == FlyMode::Off {
+            ui.weak("Fly-lines are off (toolbar).");
+            return;
+        }
+        let mut show = c.links.show_infra;
+        ui.horizontal(|ui| {
+            crate::kit::controls::switch(ui, &mut show);
+            ui.label("Clock, reset and power nets");
+        });
+        c.links.show_infra = show;
+        let style = crate::view_style::overlay_style(ui.ctx());
+        match c.links.instance_plan() {
+            None => {
+                ui.weak("loading...");
+            }
+            Some(plan) => {
+                if plan.legend.is_empty() {
+                    ui.weak("no connected pins");
+                }
+                for row in &plan.legend {
+                    let color = style.series.nets
+                        [crate::netview::net_slot(row.net) % style.series.nets.len()];
+                    let color = if row.hidden {
+                        color.gamma_multiply(0.35)
+                    } else {
+                        color
+                    };
+                    let value = match (row.class, row.hidden) {
+                        (Some(k), true) => format!("{} pin(s), {} hidden", row.pins, k.name()),
+                        (Some(k), false) => format!("{} pin(s), {}", row.pins, k.name()),
+                        (None, _) => format!("{} pin(s)", row.pins),
+                    };
+                    crate::kit::controls::legend_chip(
+                        ui,
+                        &crate::kit::controls::Swatch::Line(color),
+                        &row.name,
+                        Some(&value),
+                    );
+                }
+                if plan.cut_nets > 0 {
+                    ui.colored_label(
+                        tok.text_dim,
+                        format!("{} net(s) show only the nearest ends", plan.cut_nets),
+                    );
+                }
+            }
+        }
     }
 }
 

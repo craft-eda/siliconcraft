@@ -131,6 +131,86 @@ pub struct Owner {
     pub name: String,
 }
 
+/// A pin or port with its place, from the points and connections routes.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct PointRow {
+    /// The pin or port.
+    pub pin: PinRef,
+    /// The owner (instance or module).
+    pub owner: Owner,
+    /// The place in DBU, when it has one.
+    #[serde(default)]
+    pub x: Option<i32>,
+    /// The place in DBU, when it has one.
+    #[serde(default)]
+    pub y: Option<i32>,
+    /// `driver`, `load` or `bidir`.
+    pub dir: String,
+}
+
+/// The name of a pin or port in a [`PointRow`].
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct PinRef {
+    /// The row.
+    pub id: u32,
+    /// The pin or port name.
+    pub name: String,
+}
+
+/// A net of a [`ConnRow`].
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct NetRef {
+    /// The row.
+    pub id: u32,
+    /// The name.
+    pub name: String,
+}
+
+/// One pin of an instance and the other ends of its net.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct ConnRow {
+    /// The pin of the instance.
+    pub pin: PointRow,
+    /// Its net, when connected.
+    #[serde(default)]
+    pub net: Option<NetRef>,
+    /// The other ends, nearest first.
+    #[serde(default)]
+    pub others: Vec<PointRow>,
+    /// How many other ends the net has.
+    #[serde(default)]
+    pub others_total: u64,
+    /// True when `others` is shorter than `others_total`.
+    #[serde(default)]
+    pub cut: bool,
+}
+
+/// One rectangle of the wiring of a net.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct ShapeRow {
+    /// The technology layer index.
+    pub layer: u16,
+    /// The layer name.
+    pub layer_name: String,
+    /// `wire`, `via_cut`, `via_below`, `via_above` or the kind name of special wiring.
+    pub kind: String,
+    /// True for special wiring.
+    #[serde(default)]
+    pub special: bool,
+    /// `[x0, y0, x1, y1]` in DBU.
+    pub rect: [i32; 4],
+}
+
+/// The reply of the shapes route.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct ShapesReply {
+    /// The rectangles.
+    pub items: Vec<ShapeRow>,
+    /// True when more rectangles matched than were sent.
+    #[serde(default)]
+    pub cut: bool,
+}
+
 /// A page and the cursor of the next one.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct Page<T> {
@@ -362,6 +442,66 @@ impl Api {
         self.json(
             "GET",
             &format!("/v1/{cid}/net/{id}?after={after}&limit={limit}"),
+            None,
+        )
+    }
+
+    /// `GET /v1/{cid}/net/{id}/points`.
+    ///
+    /// # Errors
+    /// [`Fail`].
+    pub fn net_points(
+        &self,
+        cid: &str,
+        id: u32,
+        after: u64,
+        limit: u32,
+    ) -> Result<Page<PointRow>, Fail> {
+        self.json(
+            "GET",
+            &format!("/v1/{cid}/net/{id}/points?after={after}&limit={limit}"),
+            None,
+        )
+    }
+
+    /// `GET /v1/{cid}/net/{id}/shapes`, bounded to `bbox` when given.
+    ///
+    /// # Errors
+    /// [`Fail`].
+    pub fn net_shapes(
+        &self,
+        cid: &str,
+        id: u32,
+        bbox: Option<[i32; 4]>,
+        limit: u32,
+    ) -> Result<ShapesReply, Fail> {
+        let window = bbox.map_or_else(String::new, |b| {
+            format!("bbox={},{},{},{}&", b[0], b[1], b[2], b[3])
+        });
+        self.json(
+            "GET",
+            &format!("/v1/{cid}/net/{id}/shapes?{window}limit={limit}"),
+            None,
+        )
+    }
+
+    /// `GET /v1/{cid}/object/instance/{id}/connections`.
+    ///
+    /// # Errors
+    /// [`Fail`].
+    pub fn connections(
+        &self,
+        cid: &str,
+        id: u32,
+        after: u64,
+        limit: u32,
+        nearest: u32,
+    ) -> Result<Page<ConnRow>, Fail> {
+        self.json(
+            "GET",
+            &format!(
+                "/v1/{cid}/object/instance/{id}/connections?after={after}&limit={limit}&nearest={nearest}"
+            ),
             None,
         )
     }

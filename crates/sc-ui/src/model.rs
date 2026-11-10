@@ -131,6 +131,13 @@ enum Wait {
     Tree(Option<(String, u32)>),
     NetLookup(String),
     Net,
+    NetPoints,
+    NetShapes {
+        cid: String,
+        id: u32,
+        window: Option<[i32; 4]>,
+    },
+    Conns,
     Console,
 }
 
@@ -180,6 +187,8 @@ pub struct Connected {
     pub props: Option<Props>,
     /// The net on the overlay.
     pub highlight: Option<Highlight>,
+    /// The wires, pins and fly-lines of the selection.
+    pub links: crate::netview::NetView,
     /// The hierarchy, by parent.
     pub tree: HashMap<Option<(String, u32)>, Node>,
     /// The search box.
@@ -278,6 +287,7 @@ impl Connected {
             pick: None,
             props: None,
             highlight: None,
+            links: crate::netview::NetView::default(),
             tree: HashMap::new(),
             search: Search::default(),
             console: String::new(),
@@ -392,6 +402,7 @@ impl Connected {
             rect: None,
         });
         self.props = None;
+        self.links_select(kind, id);
         let cid = self.cid();
         self.send(
             Req::Properties {
@@ -401,6 +412,56 @@ impl Connected {
             },
             Wait::Props,
         );
+    }
+
+    /// The selection is `kind` `id`: asks for what the canvas draws of it.
+    fn links_select(&mut self, kind: &str, id: u32) {
+        let cid = self.cid();
+        let wants = self.links.select(&cid, kind, id);
+        self.send_wants(wants);
+    }
+
+    /// Moves the fly-line toggle.
+    pub fn set_fly(&mut self, mode: crate::netview::FlyMode) {
+        let wants = self.links.set_mode(mode);
+        self.send_wants(wants);
+    }
+
+    /// Asks for the wires of the net in the view `view` (DBU) when the ones on screen do not
+    /// serve it. Called once per frame; it asks for one window at a time.
+    pub fn want_window(&mut self, view: [i32; 4]) {
+        if let Some(w) = self.links.want_window(view) {
+            self.send_wants(vec![w]);
+        }
+    }
+
+    fn send_wants(&mut self, wants: Vec<crate::netview::Want>) {
+        use crate::netview::Want;
+        for w in wants {
+            match w {
+                Want::Points { cid, net } => {
+                    self.send(Req::NetPoints { cid, id: net }, Wait::NetPoints);
+                }
+                Want::Shapes { cid, net, window } => {
+                    let wait = Wait::NetShapes {
+                        cid: cid.clone(),
+                        id: net,
+                        window,
+                    };
+                    self.send(
+                        Req::NetShapes {
+                            cid,
+                            id: net,
+                            window,
+                        },
+                        wait,
+                    );
+                }
+                Want::Connections { cid, inst } => {
+                    self.send(Req::Connections { cid, id: inst }, Wait::Conns);
+                }
+            }
+        }
     }
 
     /// What is switched on, for drawing and picking.
@@ -438,6 +499,7 @@ impl Connected {
                     rect: Some(rect),
                 });
                 self.props = None;
+                self.links.clear();
                 return;
             }
         };
@@ -545,6 +607,11 @@ impl Connected {
             self.tree.clear();
             self.ask_tree(None);
             if let Some(p) = self.pick.clone()
+                && p.kind == "net"
+            {
+                self.links_select("net", p.id);
+            }
+            if let Some(p) = self.pick.clone()
                 && (p.kind == "instance" || p.kind == "pin")
             {
                 self.select(&p.kind, p.id);
@@ -565,6 +632,7 @@ impl Connected {
         }
     }
 
+    #[allow(clippy::too_many_lines, reason = "one arm per kind of answer")]
     fn apply(&mut self, wait: Wait, resp: Resp) {
         match (wait, resp) {
             (Wait::Props, Resp::Properties(p)) => {
@@ -606,6 +674,34 @@ impl Connected {
             (Wait::Net, Resp::Net { id, endpoints }) => {
                 self.highlight = Some(highlight::from_endpoints(id, &endpoints));
             }
+            (Wait::NetPoints, Resp::NetPoints { cid, id, pins, cut }) => {
+                let active = self.cid();
+                let pins = crate::netview::Pins {
+                    pins: pins.iter().map(crate::netview::Pin::from_row).collect(),
+                    cut,
+                };
+                let _ = self.links.apply_points(&active, &cid, id, pins);
+            }
+            (
+                Wait::NetShapes { .. },
+                Resp::NetShapes {
+                    cid,
+                    id,
+                    window,
+                    items,
+                    cut,
+                },
+            ) => {
+                let active = self.cid();
+                let _ = self
+                    .links
+                    .apply_shapes(&active, &cid, id, window, &items, cut);
+            }
+            (Wait::Conns, Resp::Connections { cid, id, rows }) => {
+                let active = self.cid();
+                let conns = rows.iter().map(crate::netview::Conn::from_row).collect();
+                let _ = self.links.apply_connections(&active, &cid, id, conns);
+            }
             (Wait::Console, Resp::Report(v)) => {
                 self.output.push(format!(
                     "{} (recovery {}, readiness {})",
@@ -635,6 +731,10 @@ impl Connected {
                     if let Some(n) = self.tree.get_mut(&parent) {
                         n.loading = false;
                     }
+                }
+                Wait::NetShapes { cid, id, window } => {
+                    self.links.shapes_failed(&cid, id, window);
+                    self.errors.push(e);
                 }
                 _ => self.errors.push(e),
             },

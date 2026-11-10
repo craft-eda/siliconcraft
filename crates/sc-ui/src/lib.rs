@@ -6,6 +6,8 @@ mod client;
 mod highlight;
 pub mod kit;
 mod model;
+mod netdraw;
+mod netview;
 mod open;
 mod panels;
 pub mod preview;

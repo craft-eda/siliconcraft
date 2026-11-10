@@ -69,6 +69,8 @@ pub(crate) struct Output {
     pub(crate) selected: Option<Tool>,
     pub(crate) fit: bool,
     pub(crate) clear_rulers: bool,
+    /// The fly-line toggle was pressed.
+    pub(crate) fly: bool,
 }
 
 pub(crate) fn width(state: &State) -> f32 {
@@ -101,6 +103,7 @@ pub(crate) fn show(
     ui: &mut egui::Ui,
     state: &mut State,
     active: Tool,
+    fly: crate::netview::FlyMode,
     tokens: &theme::Tokens,
 ) -> Output {
     let mut output = Output::default();
@@ -198,6 +201,20 @@ pub(crate) fn show(
         tokens,
         &mut output,
     );
+    let fly_label = format!("Fly-lines: {} (click to change)", fly.label());
+    button(
+        ui,
+        Button {
+            icon: "eda-timing-path",
+            label: &fly_label,
+            selected: fly != crate::netview::FlyMode::Off,
+            action: Some(Action::FlyLines),
+            tool: None,
+            narrow: false,
+        },
+        tokens,
+        &mut output,
+    );
     button(
         ui,
         Button {
@@ -266,6 +283,7 @@ fn tool_button(
 enum Action {
     Fit,
     ClearRulers,
+    FlyLines,
 }
 
 #[derive(Clone, Copy)]
@@ -320,6 +338,7 @@ fn button(ui: &mut egui::Ui, button: Button<'_>, tokens: &theme::Tokens, output:
             match button.action {
                 Some(Action::ClearRulers) => output.clear_rulers = true,
                 Some(Action::Fit) => output.fit = true,
+                Some(Action::FlyLines) => output.fly = true,
                 None => {}
             }
         }
@@ -474,6 +493,7 @@ mod tests {
                         ui,
                         &mut state,
                         crate::app::Tool::Select,
+                        crate::netview::FlyMode::default(),
                         &sc_craft_adapter::theme::tokens(
                             sc_craft_adapter::theme::Brightness::MediumDark,
                         ),
@@ -510,6 +530,7 @@ mod tests {
                     ui,
                     &mut state,
                     crate::app::Tool::Select,
+                    crate::netview::FlyMode::default(),
                     &sc_craft_adapter::theme::tokens(
                         sc_craft_adapter::theme::Brightness::MediumDark,
                     ),

@@ -24,7 +24,7 @@ use crate::tiles::{Camera, Plan, pick};
 
 /// A world point on the screen in points, in f64: at 1000 points per DBU a die edge is about
 /// 1e8 points away, which an f32 `Pos2` would not hold to a point.
-fn screen_point(rect: Rect, cam: &Camera, w: [f64; 2]) -> [f64; 2] {
+pub(crate) fn screen_point(rect: Rect, cam: &Camera, w: [f64; 2]) -> [f64; 2] {
     [
         f64::from(rect.center().x) + (w[0] - cam.center[0]) * cam.scale,
         f64::from(rect.center().y) - (w[1] - cam.center[1]) * cam.scale,
@@ -108,7 +108,7 @@ fn clip_params(a: [f64; 2], b: [f64; 2], rect: Rect) -> Option<(f64, f64)> {
     (t0 <= t1).then_some((t0, t1))
 }
 
-fn to_world(rect: Rect, cam: &Camera, p: Pos2) -> [f64; 2] {
+pub(crate) fn to_world(rect: Rect, cam: &Camera, p: Pos2) -> [f64; 2] {
     [
         cam.center[0] + f64::from(p.x - rect.center().x) / cam.scale,
         cam.center[1] - f64::from(p.y - rect.center().y) / cam.scale,
@@ -549,7 +549,7 @@ fn screen_box(rect: Rect, cam: &Camera, r: [i32; 4]) -> [f64; 4] {
 
 /// The part of a world rectangle that is on the canvas (with the margin), clipped in f64 before
 /// it becomes an f32 rectangle.
-fn rect_of(rect: Rect, cam: &Camera, r: [i32; 4]) -> Option<Rect> {
+pub(crate) fn rect_of(rect: Rect, cam: &Camera, r: [i32; 4]) -> Option<Rect> {
     visible(screen_box(rect, cam, r), rect)
 }
 
@@ -813,6 +813,15 @@ pub fn show(
             painter.line_segment(seg, Stroke::new(1.0, role(ObjectRole::Die)));
         }
     }
+    // The selected net: the rest dims, its wiring is drawn on every layer.
+    let view = {
+        let a = to_world(rect, &c.cam, rect.left_top());
+        let b = to_world(rect, &c.cam, rect.right_bottom());
+        crate::netdraw::view_box(a, b)
+    };
+    c.want_window(view);
+    let overlay_style = crate::view_style::overlay_style(&ctx);
+    crate::netdraw::under(&painter, rect, c, &overlay_style);
     // The net overlay and the selection.
     if let Some(h) = &c.highlight {
         for r in &h.rects {
@@ -840,6 +849,7 @@ pub fn show(
             egui::StrokeKind::Outside,
         );
     }
+    crate::netdraw::over(&painter, rect, c, overlay_style);
     let instance_names = c.labels && labels_active(plan.z, world.zmax, plan.sharp);
     let macro_names = macro_names_shown(c.macro_labels, &c.mask);
     if instance_names || macro_names {
@@ -1289,6 +1299,7 @@ fn do_pick(c: &mut Connected, rect: Rect, p: Pos2, ppp: f64, plan: &Plan) {
     c.pick = None;
     c.props = None;
     c.highlight = None;
+    c.links.clear();
 }
 
 /// Says in the corner what the connection and the content id are doing.

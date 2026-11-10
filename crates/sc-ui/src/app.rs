@@ -549,6 +549,11 @@ impl eframe::App for Workstation {
         for action in actions {
             self.dispatch(action, &ctx);
         }
+        let fly = self
+            .model
+            .conn
+            .as_ref()
+            .map_or_else(crate::netview::FlyMode::default, |c| c.links.mode);
         let toolbar_output = if let Some(position) = self.toolbar.floating_position() {
             #[expect(deprecated, reason = "Area identity must remain stable between frames")]
             let id = egui::Id::new("canvas-tools-floating");
@@ -578,7 +583,7 @@ impl eframe::App for Workstation {
                             bottom: 4,
                         })
                         .show(ui, |ui| {
-                            toolbar::show(ui, &mut self.toolbar, self.model.tool, &tokens)
+                            toolbar::show(ui, &mut self.toolbar, self.model.tool, fly, &tokens)
                         })
                         .inner
                 })
@@ -602,12 +607,18 @@ impl eframe::App for Workstation {
                         .fill(tokens.panel)
                         .corner_radius(egui::CornerRadius::same(8))
                         .show(ui, |ui| {
-                            toolbar::show(ui, &mut self.toolbar, self.model.tool, &tokens)
+                            toolbar::show(ui, &mut self.toolbar, self.model.tool, fly, &tokens)
                         })
                         .inner
                 })
                 .inner
         };
+        if toolbar_output.fly
+            && let Some(c) = self.model.conn.as_mut()
+        {
+            let next = c.links.mode.next();
+            c.set_fly(next);
+        }
         if let Some(tool) = toolbar_output.selected {
             self.model.tool = tool;
         }
