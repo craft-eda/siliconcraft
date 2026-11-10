@@ -164,7 +164,7 @@ impl Pass<BitSubject> for HoldConstants {
             ));
             return Ok(());
         }
-        self.table_notes(ir);
+        self.notes.extend(table_notes(ir, &self.inputs));
         self.facts = Facts::compute(ir, &self.inputs, &subject.kept);
         let mods = ir.modules();
         let (facts, ir_ref) = (&self.facts, ir);
@@ -251,9 +251,10 @@ impl Pass<BitSubject> for HoldConstants {
     }
 }
 
-impl HoldConstants {
-    /// `SYN0911` and `SYN0916`: the listed names that no top has.
-    fn table_notes(&mut self, ir: &BitIr) {
+/// `SYN0911` and `SYN0916`: the listed names that no top has.
+pub(crate) fn table_notes(ir: &BitIr, inputs: &HoldInputs) -> Vec<Diagnostic> {
+    let mut notes = Vec::new();
+    {
         let mut roots: Vec<BModuleId> = ir.modules();
         for m in ir.modules() {
             for i in ir.insts_of(m) {
@@ -271,9 +272,9 @@ impl HoldConstants {
         };
         let tops: Vec<&str> = roots.iter().map(|&m| ir.module_name(m)).collect();
         let tops = tops.join(", ");
-        for (name, _) in &self.inputs.resets {
+        for (name, _) in &inputs.resets {
             if !has(name) {
-                self.notes.push(
+                notes.push(
                     Diagnostic::new(
                         SYN0911,
                         format!(
@@ -284,10 +285,10 @@ impl HoldConstants {
                 );
             }
         }
-        if let Some(clock) = &self.inputs.clock
+        if let Some(clock) = &inputs.clock
             && !has(clock)
         {
-            self.notes.push(
+            notes.push(
                 Diagnostic::new(
                     SYN0916,
                     format!(
@@ -298,6 +299,7 @@ impl HoldConstants {
             );
         }
     }
+    notes
 }
 
 /// The kind of the reset of the register with control literals `async_ctrl` and `sync_ctrl`.

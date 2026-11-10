@@ -11,7 +11,7 @@ use sc_api::diag::Diagnostic;
 use sc_bit::BitIr;
 use sc_db::{Db, DpRegionTable};
 use sc_kernel::Job;
-use sc_synth::codes::{SYN0530, SYN0912};
+use sc_synth::codes::SYN0530;
 use sc_synth::map::units::UNIT_COST;
 use sc_synth::{
     BitRefinement, BitSubject, Checked, DatapathKnobs, HoldConstants, HoldInputs, LowerOpts,
@@ -374,7 +374,6 @@ fn the_base_keeps_a_register_without_a_reset_out_of_the_claims() {
             codes(&errs).contains(&SYN0530.as_str().to_owned()),
             "{errs:?}"
         );
-        assert_ne!(SYN0912.as_str(), SYN0530.as_str());
     }
 }
 

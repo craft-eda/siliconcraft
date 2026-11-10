@@ -2616,7 +2616,7 @@ pub(crate) fn compare_netlist(
             &mut gold,
             &hint,
             (hc, applied),
-            &design.dp_regions,
+            (&design.dp_regions, design.libs.as_deref()),
             opts,
             job,
         )?;
@@ -2759,7 +2759,8 @@ pub(crate) fn compare_netlist(
     if !undecided.is_empty() || !failures.is_empty() {
         // The warnings first, then every failure, then the error for the undecided outputs.
         let n = undecided.len();
-        let mut all = undecided;
+        let mut all = std::mem::take(&mut done.notes);
+        all.extend(undecided);
         all.extend(failures);
         if n > 0 {
             all.push(Diagnostic::new(

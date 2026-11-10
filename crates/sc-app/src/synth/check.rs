@@ -118,7 +118,7 @@ command = "synth.check"
             "SYN0006", "SYN0110", "SYN0514", "SYN0515", "SYN0516", "SYN0517", "SYN0518", "SYN0519",
             "SYN0520", "SYN0521", "SYN0522", "SYN0523", "SYN0524", "SYN0525", "SYN0526",
             "SYN0527", "SYN0528", "SYN0530", "SYN0531", "SYN0532", "SYN0533", "SYN0536", "SYN0912",
-            "SYN0913", "SYN0915", "APP1002", "CHK0001", "CHK0002",
+            "SYN0911", "SYN0913", "SYN0915", "SYN0916", "APP1002", "CHK0001", "CHK0002",
             "CHK0101", "CHK0102", "CHK0103", "CHK0104",
         ])
         .with_phases(&["check"])
@@ -199,8 +199,14 @@ command = "synth.check"
         let subject = design.ext::<BitIr>(&BIT).zip(table.as_ref());
         let _phase = ctx.env.live.phase("check");
         let hold = {
-            let h = hold_inputs(&ctx.env.knobs)?;
-            (!h.resets.is_empty()).then_some(h)
+            let has = !sc_synth::EquivPortKnobs::from_values(&ctx.env.knobs)?
+                .resets
+                .is_empty();
+            if has {
+                Some(hold_inputs(&ctx.env.knobs)?)
+            } else {
+                None
+            }
         };
         let checked = match check_golden_held(
             golden,

@@ -78,14 +78,21 @@ pub(crate) fn hold_golden(
     gold: &mut BitIr,
     hint: &[(BModuleId, NodeId)],
     (hc, kept): (&HoldCheck<'_>, &[BModuleId]),
-    regions: &DpRegionTable,
+    (regions, libs): (&DpRegionTable, Option<&sc_db::LibSet>),
     opts: &CheckOpts,
     job: &Job,
 ) -> Result<Held, Vec<Diagnostic>> {
-    if (hint.is_empty() && hc.extra.is_empty()) || hc.inputs.resets.is_empty() {
+    if hc.inputs.resets.is_empty() {
         return Ok(Held::default());
     }
-    let loops: Vec<Diagnostic> = sc_bit::verify(gold, regions)
+    let table = super::table_notes(gold, hc.inputs);
+    if hint.is_empty() && hc.extra.is_empty() {
+        return Ok(Held {
+            notes: table,
+            ..Held::default()
+        });
+    }
+    let loops: Vec<Diagnostic> = sc_bit::verify_with(gold, regions, libs)
         .diags
         .into_iter()
         .filter(|d| d.severity() == Severity::Error)
@@ -173,7 +180,10 @@ pub(crate) fn hold_golden(
         .collect();
     let start = ProofSet::new(&claims, &hyps);
     if start.claims.iter().all(Vec::is_empty) {
-        return Ok(Held::default());
+        return Ok(Held {
+            notes: table,
+            ..Held::default()
+        });
     }
     let proof = houdini(
         job,
@@ -195,8 +205,9 @@ pub(crate) fn hold_golden(
     let mut held = Held {
         registers: 0,
         rounds: proof.rounds,
-        notes: proof.notes,
+        notes: table,
     };
+    held.notes.extend(proof.notes);
     let proven = proof.set.all_claims();
     if proven.is_empty() {
         return Ok(held);
