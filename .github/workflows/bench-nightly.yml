@@ -1,0 +1,203 @@
+name: bench-nightly
+
+# The PULP corpus benchmark, recorded on a GCE spot VM. `plan` (on the host runner) decides which
+# targets are out of date and creates the VM; `bench` runs on the VM as a one-job runner
+# (JIT config), records the results and opens the pull request; `cleanup` deletes the VM and,
+# when the run has no result because the VM was lost, starts the next attempt.
+# Setup (GCP project, the GitHub App, the variables and the secret) is on the contributing page.
+
+on:
+  # Enabled after the first manual runs.
+  # schedule:
+  #   - cron: "47 2 * * *"
+  workflow_dispatch:
+    inputs:
+      force:
+        description: Run every target, whether or not its inputs changed
+        type: boolean
+        default: false
+      provisioning:
+        description: VM provisioning model
+        type: choice
+        options: [spot, standard]
+        default: spot
+      attempt:
+        description: Attempt number (set by the retry step)
+        type: string
+        default: "1"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bench-nightly
+  cancel-in-progress: false
+
+env:
+  # A scheduled run has no inputs; these are the defaults.
+  ATTEMPT: ${{ inputs.attempt || '1' }}
+  PROVISIONING: ${{ inputs.provisioning || 'spot' }}
+  FORCE: ${{ inputs.force && 'true' || '' }}
+  VM_NAME: sc-bench-${{ github.run_id }}-${{ inputs.attempt || '1' }}
+  # The runner label of this run: the only label the bench job asks for.
+  RUNNER_LABEL: gce-spot-${{ github.run_id }}
+  # The user id of the bot `siliconcraft-bot[bot]`, for its noreply commit address.
+  BOT_USER_ID: "354843570"
+
+jobs:
+  plan:
+    runs-on: [self-hosted, siliconcraft-nix]
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      run: ${{ steps.stale.outputs.run }}
+      elaborate: ${{ steps.stale.outputs.elaborate }}
+      synth: ${{ steps.stale.outputs.synth }}
+      sha: ${{ steps.stale.outputs.sha }}
+      created: ${{ steps.create.outputs.created }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # `stale` diffs against the commit of each recorded result.
+          fetch-depth: 0
+      - id: stale
+        run: nix develop -c cargo xtask bench corpus stale ${FORCE:+--force}
+      - id: app
+        if: steps.stale.outputs.run == 'true'
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          app-id: ${{ vars.BOT_APP_ID }}
+          private-key: ${{ secrets.BOT_APP_KEY }}
+          permission-administration: write
+      - name: Request the JIT runner config
+        if: steps.stale.outputs.run == 'true'
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+        run: |
+          umask 077
+          gh api -X POST "repos/${{ github.repository }}/actions/runners/generate-jitconfig" \
+            -f name="$VM_NAME" -F runner_group_id=1 -f "labels[]=$RUNNER_LABEL" \
+            --jq .encoded_jit_config > "$RUNNER_TEMP/jit-config"
+      - if: steps.stale.outputs.run == 'true'
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: sc-ci-launcher@${{ vars.GCP_PROJECT }}.iam.gserviceaccount.com
+      - id: create
+        if: steps.stale.outputs.run == 'true'
+        run: >
+          nix develop -c cargo xtask cloud vm create
+          --project "${{ vars.GCP_PROJECT }}" --zone "${{ vars.GCP_ZONE }}"
+          --name "$VM_NAME" --label "$RUNNER_LABEL" --provisioning "$PROVISIONING"
+          --jit-config-file "$RUNNER_TEMP/jit-config"
+
+  bench:
+    needs: plan
+    if: needs.plan.outputs.run == 'true' && needs.plan.outputs.created == 'true'
+    runs-on: gce-spot-${{ github.run_id }}
+    timeout-minutes: 210
+    permissions:
+      contents: read
+    env:
+      # sccache cannot cache incremental builds. CARGO_HOME, CARGO_TARGET_DIR and SCCACHE_DIR
+      # come from the startup script of the VM and live on the cache disk.
+      CARGO_INCREMENTAL: "0"
+      SHA: ${{ needs.plan.outputs.sha }}
+    steps:
+      - id: app
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          app-id: ${{ vars.BOT_APP_ID }}
+          private-key: ${{ secrets.BOT_APP_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          fetch-depth: 0
+          # The push of `bot results-pr` uses this token.
+          token: ${{ steps.app.outputs.token }}
+      - run: nix develop -c cargo xtask cache --gcroots --synth
+      - name: Elaborate
+        if: needs.plan.outputs.elaborate == 'true'
+        run: >
+          nix develop .#synth -c cargo xtask bench corpus elaborate --record
+          --summary "$RUNNER_TEMP/elaborate.md"
+      - name: Synthesise
+        if: needs.plan.outputs.synth == 'true'
+        run: >
+          nix develop .#synth -c cargo xtask bench corpus synth --record
+          --summary "$RUNNER_TEMP/synth.md"
+      - name: Open the results pull request
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          ELABORATE: ${{ needs.plan.outputs.elaborate }}
+          SYNTH: ${{ needs.plan.outputs.synth }}
+        run: |
+          summaries=()
+          if [ "$ELABORATE" = true ]; then summaries+=(--summary "$RUNNER_TEMP/elaborate.md"); fi
+          if [ "$SYNTH" = true ]; then summaries+=(--summary "$RUNNER_TEMP/synth.md"); fi
+          nix develop -c cargo xtask bot results-pr --sha "$SHA" "${summaries[@]}" \
+            --author-name 'siliconcraft-bot[bot]' \
+            --author-email "${BOT_USER_ID}+siliconcraft-bot[bot]@users.noreply.github.com"
+      - name: Free disk space on the cache disk
+        if: always()
+        run: nix-collect-garbage --max-freed 50G
+
+  cleanup:
+    needs: [plan, bench]
+    if: always() && needs.plan.outputs.run == 'true'
+    runs-on: [self-hosted, siliconcraft-nix]
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      CREATED: ${{ needs.plan.outputs.created }}
+      BENCH: ${{ needs.bench.result }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: sc-ci-launcher@${{ vars.GCP_PROJECT }}.iam.gserviceaccount.com
+      - name: Find out why the run has no result
+        id: cause
+        if: env.BENCH != 'success'
+        run: |
+          # Asked before the delete: the record of a preemption names the instance.
+          if [ "$CREATED" = false ]; then
+            cause=stockout
+          elif [ "$CREATED" != true ]; then
+            cause=other
+          elif [ "$(nix develop -c cargo xtask cloud vm preempted \
+              --project "${{ vars.GCP_PROJECT }}" --zone "${{ vars.GCP_ZONE }}" \
+              --name "$VM_NAME" | tail -n 1)" = preempted ]; then
+            cause=preempted
+          else
+            cause=other
+          fi
+          echo "cause=$cause" >> "$GITHUB_OUTPUT"
+      - name: Delete the VM
+        run: >
+          nix develop -c cargo xtask cloud vm delete
+          --project "${{ vars.GCP_PROJECT }}" --zone "${{ vars.GCP_ZONE }}" --name "$VM_NAME"
+      - id: app
+        if: env.BENCH != 'success'
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          app-id: ${{ vars.BOT_APP_ID }}
+          private-key: ${{ secrets.BOT_APP_KEY }}
+          permission-actions: write
+          permission-issues: write
+      - name: Next attempt
+        if: env.BENCH != 'success'
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          CAUSE: ${{ steps.cause.outputs.cause }}
+        run: >
+          nix develop -c cargo xtask bot retry --attempt "$ATTEMPT" --cause "$CAUSE"
+          ${FORCE:+--force}
+          --run-url "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
