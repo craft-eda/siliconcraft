@@ -17,10 +17,13 @@ name = "route"
 first = "groute"
 
 # The defaults: the most costly of ibex.full, cvfpu.full and opope.default per stage, with the
-# timing repair steps (`timing_gp` and `timing_legal` in synth_place, `timing_cts` in cts).
+# timing repair steps (`timing_gp` and `timing_legal` in synth_place, `io_latency`, `timing_cts`
+# and `timing_hold` in cts).
 # Measured CPU in s per stage (synth_place, cts, route): ibex.full 1868.6, 716.4, 1477.6;
 # cvfpu.full 1160.5, 223.0, 1331.0; opope.default 1157.7, 403.9, 1337.5 (the cts figures of
-# these two were measured without cts_refine and are below ibex.full's).
+# these two were measured without cts_refine and are below ibex.full's). The cts stage of the
+# flow with `io_latency` and `timing_hold`: ibex.full 700.7, cva6.default 432.0, cvfpu.full 313.8
+# (below the default, so no variant needs its own).
 
 [kit.sky130.default.synth_place]
 commit = "3b5e30d28"
@@ -32,13 +35,13 @@ margin = 1.25
 note = "owner approved a total above 2,200 s, 2026-11-08; includes the timing repair steps"
 
 [kit.sky130.default.cts]
-commit = "cac3a0f83"
+commit = "c58172759"
 date = "2026-11-10"
-loadavg = "36.84/21.87"
+loadavg = "12.92/20.75"
 design = "ibex.full"
-measured_cpu_s = 716.4
+measured_cpu_s = 700.7
 margin = 1.25
-note = "owner approved a total above 2,200 s, 2026-11-08; includes timing_cts and cts_refine (79 s CPU on ibex.full); measured on the tree of the change that added cts_refine"
+note = "owner approved a total above 2,200 s, 2026-11-08; includes io_latency, timing_cts (387.1 s CPU on ibex.full), timing_hold (30.1 s) and cts_refine (82.5 s); measured with --cpu-limit 3800 (the rows of the stage are summed from its steps); cva6.default 432.0 s (load 37.9) and cvfpu.full 313.8 s (load 43.2) in the same sweep"
 
 [kit.sky130.default.route]
 commit = "3b5e30d28"
