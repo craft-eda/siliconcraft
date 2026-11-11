@@ -337,6 +337,25 @@ fn choose_vias(input: &DetailedInput, tech: &Tech) -> Result<Vec<PairVia>, Diagn
     Ok(out)
 }
 
+/// How far a via of the input reaches from its origin.
+fn via_extent(input: &DetailedInput) -> i32 {
+    input
+        .vias
+        .iter()
+        .flat_map(|v| v.pieces.iter())
+        .map(|p| {
+            p.rect
+                .lo
+                .x
+                .abs()
+                .max(p.rect.hi.x.abs())
+                .max(p.rect.lo.y.abs())
+                .max(p.rect.hi.y.abs())
+        })
+        .max()
+        .unwrap_or(0)
+}
+
 /// The tables of a pass.
 #[allow(clippy::cast_possible_truncation, reason = "lengths inside the die")]
 fn kit_of<'a>(
@@ -440,21 +459,7 @@ fn kit_of<'a>(
             every: options.wrong_way_every.max(1),
             near: options.wrong_way_near,
         },
-        extent: input
-            .vias
-            .iter()
-            .flat_map(|v| v.pieces.iter())
-            .map(|p| {
-                p.rect
-                    .lo
-                    .x
-                    .abs()
-                    .max(p.rect.hi.x.abs())
-                    .max(p.rect.lo.y.abs())
-                    .max(p.rect.hi.y.abs())
-            })
-            .max()
-            .unwrap_or(0),
+        extent: via_extent(input),
     })
 }
 

@@ -1317,7 +1317,7 @@ pub(super) fn route_window(
     let none = Extra::default();
     // The access vias other pins took at points other than their preferred ones: this window's
     // and those of the earlier windows within reach.
-    let mut taken = Taken::new(kit, input);
+    let mut taken = Taken::new(kit);
     for c in cx.earlier.iter().flat_map(|e| e.chosen.iter()) {
         taken.push(input.nets[c.net as usize].id, c.at);
     }
@@ -2164,23 +2164,9 @@ struct Taken {
 }
 
 impl Taken {
-    fn new(kit: &Kit<'_>, input: &DetailedInput) -> Taken {
+    fn new(kit: &Kit<'_>) -> Taken {
         // Two vias interact when their centres are closer than the halo plus both extents.
-        let extent = input
-            .vias
-            .iter()
-            .flat_map(|v| v.pieces.iter())
-            .map(|p| {
-                p.rect
-                    .lo
-                    .x
-                    .abs()
-                    .max(p.rect.hi.x.abs())
-                    .max(p.rect.lo.y.abs())
-                    .max(p.rect.hi.y.abs())
-            })
-            .max()
-            .unwrap_or(0);
+        let extent = kit.extent;
         let reach = kit
             .tech
             .max_halo()

@@ -18,7 +18,7 @@ pub fn sort_by<T: Send>(v: &mut [T], cmp: impl Fn(&T, &T) -> Ordering + Sync) {
 /// the result is the same at any thread count. Use `f64::total_cmp` based keys for floats.
 pub fn sort_by_key<T: Send, K: Ord>(v: &mut [T], key: impl Fn(&T) -> K + Sync) {
     if crate::pool::is_serial() {
-        v.sort_by(|a, b| key(a).cmp(&key(b)));
+        v.sort_by_key(|a| key(a));
         return;
     }
     v.par_sort_by(|a, b| key(a).cmp(&key(b)));
