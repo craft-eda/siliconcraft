@@ -739,6 +739,10 @@ fn engine_thread(req: Request, env: EngineEnv) {
 }
 
 /// The session: opens the run, runs the flow, then lines until `Quit`.
+#[allow(
+    clippy::too_many_lines,
+    reason = "one session: open, run, the lines, and the end of the run in order"
+)]
 fn session(req: Request, env: EngineEnv) {
     let EngineEnv {
         tx,
@@ -808,8 +812,10 @@ fn session(req: Request, env: EngineEnv) {
         {
             out.text(&format!("{pretty}\n"));
         }
-        let phases = sc_app::phases::write_run(root.as_deref());
-        if let Err(d) = phases.and(engine.finish()) {
+        if let Err(w) = sc_app::phases::write_run(root.as_deref()) {
+            out.diag(w);
+        }
+        if let Err(d) = engine.finish() {
             out.diag(d);
             code = 1;
         }
@@ -828,8 +834,10 @@ fn session(req: Request, env: EngineEnv) {
             EngineMsg::Quit => break,
         }
     }
-    let phases = sc_app::phases::write_run(root.as_deref());
-    let code = match phases.and(engine.finish()) {
+    if let Err(w) = sc_app::phases::write_run(root.as_deref()) {
+        out.diag(w);
+    }
+    let code = match engine.finish() {
         Ok(()) => 0,
         Err(d) => {
             out.diag(d);

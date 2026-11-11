@@ -9,7 +9,7 @@ Phase cost comes from one mechanism. A command marks a phase only with `Live::ph
 
 A layer filter lets only the `step` and `phase` spans reach the layer, so no other span or event is enabled for it. With `--no-phases` the layer is not installed, and a run without a run directory records nothing.
 
-Each entry is keyed by the step path and the phase path (the phase names from the outermost to the span, joined with `/`). The key is found by walking the parents of the span, never by thread, so a phase opened on a worker thread with the right parent lands under its step. A phase without a parent span takes the step that was opened last and its own name as the path.
+Each entry is keyed by the step path and the phase path (the phase names from the outermost to the span, joined with `/`). The key is found by walking the parents of the span, never by thread. Open phases on the thread that runs the step, or give a worker span its parent: rayon does not carry spans, so a phase opened in a worker task without a parent is recorded as `<step>/<name>`, under the step that was opened last.
 
 | Field | Meaning |
 | --- | --- |
@@ -18,7 +18,7 @@ Each entry is keyed by the step path and the phase path (the phase names from th
 | `cpu_s` | Process CPU seconds (user plus system, `getrusage` of the process) over the same time. It covers work the phase gave to other threads. |
 | `one_thread_s` | Seconds in which at most one thread of the process was running. Linux only; absent without `/proc`. |
 
-A sampler thread wakes every 10 ms while a phase is open. It counts the tasks of the process in state `R` (`/proc/self/task/*/stat`, its own task left out) and, when the count is at most one, adds the interval to every open entry. It starts with the run, stops when the run ends and holds no strong reference to the recorder, so it never keeps the process alive.
+A sampler thread wakes every 10 ms. While a phase is open it counts the tasks of the process in state `R` (`/proc/self/task/*/stat`, its own task left out) and, when the count is at most one, adds the interval to every open entry, at most the time the entry has been open, so `one_thread_s` never exceeds `wall_s`. It starts with the run, stops when the run ends and holds no strong reference to the recorder, so it never keeps the process alive.
 
 File format (`schema_version` 1): `{"schema_version":1,"threads":N,"phases":[{"step","path","calls","wall_s","cpu_s","one_thread_s"?}]}`, rows in first-open order. The file is a measurement: floats are written as they are, `-0.0` as `0.0`, and nothing compares it byte for byte. `threads` is the size of the run's pool.
 

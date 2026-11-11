@@ -55,14 +55,15 @@ fn wall_covers_the_children() {
     let r = record(&rec, || {
         let _s = info_span!("step", path = "s1").entered();
         let _a = info_span!("phase", name = "a").entered();
-        std::thread::sleep(Duration::from_millis(30));
+        std::thread::sleep(Duration::from_millis(100));
         let _b = info_span!("phase", name = "b").entered();
-        std::thread::sleep(Duration::from_millis(20));
+        std::thread::sleep(Duration::from_millis(50));
     });
     let (a, b) = (row(&r, "s1", "a"), row(&r, "s1", "a/b"));
-    assert!(b.wall_s >= 0.020 && b.wall_s < 0.045, "{}", b.wall_s);
-    assert!(a.wall_s >= 0.050 && a.wall_s < 0.080, "{}", a.wall_s);
-    assert!(a.wall_s >= b.wall_s);
+    // Sleeps last at least their time; a loaded machine only makes them longer.
+    assert!(b.wall_s >= 0.050 && b.wall_s < 1.0, "{}", b.wall_s);
+    assert!(a.wall_s >= 0.150 && a.wall_s < 2.0, "{}", a.wall_s);
+    assert!(a.wall_s >= b.wall_s + 0.100, "{} {}", a.wall_s, b.wall_s);
 }
 
 #[test]
@@ -103,16 +104,17 @@ fn a_nested_instance_of_the_same_key_counts_once() {
     let r = record(&rec, || {
         let _s = info_span!("step", path = "s1").entered();
         let outer = info_span!("phase", name = "a").entered();
-        std::thread::sleep(Duration::from_millis(20));
+        std::thread::sleep(Duration::from_millis(100));
         // A second instance of the same key, opened by a thread without the parent.
         let inner = info_span!(parent: None, "phase", name = "a").entered();
-        std::thread::sleep(Duration::from_millis(20));
+        std::thread::sleep(Duration::from_millis(200));
         drop(inner);
         drop(outer);
     });
     let a = row(&r, "s1", "a");
     assert_eq!(a.calls, 2);
-    assert!(a.wall_s >= 0.040 && a.wall_s < 0.058, "{}", a.wall_s);
+    // Counted once: 100 + 200 ms. Counted twice it would be 500 ms.
+    assert!(a.wall_s >= 0.300 && a.wall_s < 0.450, "{}", a.wall_s);
 }
 
 #[test]
@@ -175,7 +177,7 @@ fn an_injected_source_with_one_running_task_adds_the_interval() {
     });
     let a = row(&r, "s1", "a");
     let share = a.one_thread_s.unwrap() / a.wall_s;
-    assert!((0.6..=1.05).contains(&share), "{share}");
+    assert!((0.3..=1.0).contains(&share), "{share}");
 }
 
 #[cfg(target_os = "linux")]
@@ -191,7 +193,7 @@ fn a_serial_phase_has_one_thread_share_near_one() {
     assert!(a.wall_s >= 0.2, "{}", a.wall_s);
     assert!(a.cpu_s >= 0.15, "{}", a.cpu_s);
     let share = a.one_thread_s.unwrap() / a.wall_s;
-    assert!(share >= 0.8, "{share}");
+    assert!((0.8..=1.0).contains(&share), "{share}");
 }
 
 #[test]
@@ -225,4 +227,39 @@ fn no_phases_writes_no_file() {
     set_enabled(true);
     write_run(Some(dir.path())).unwrap();
     assert!(dir.path().join("phases.json").is_file());
+}
+
+#[test]
+fn a_span_from_before_a_restart_is_ignored() {
+    let rec = Recorder::new(None);
+    rec.start();
+    let sub = tracing_subscriber::registry().with(PhaseLayer::new(Arc::clone(&rec)));
+    let report = tracing::subscriber::with_default(sub, || {
+        let _s = info_span!("step", path = "s1").entered();
+        // Two entries in the old table, so the old slot is out of range in the new one.
+        let _x = info_span!("phase", name = "x").entered();
+        let old = info_span!("phase", name = "old");
+        rec.start();
+        // Enter and exit the span of the old table: no panic, no entry.
+        drop(old.entered());
+        {
+            let _n = info_span!(parent: None, "phase", name = "new").entered();
+        }
+        rec.finish()
+    });
+    assert_eq!(report.phases.len(), 1, "{:?}", report.phases);
+    assert_eq!(report.phases[0].path, "new");
+    assert_eq!(report.phases[0].calls, 1);
+}
+
+#[test]
+fn a_foreign_step_span_does_not_set_the_step() {
+    let rec = Recorder::new(None);
+    let r = record(&rec, || {
+        let _s = info_span!("step", path = "s1").entered();
+        // A span of another crate with the same name and no `path` field.
+        let _f = info_span!(target: "other", "step", n = 3).entered();
+        let _p = info_span!(parent: None, "phase", name = "orphan").entered();
+    });
+    assert_eq!(row(&r, "s1", "orphan").calls, 1);
 }

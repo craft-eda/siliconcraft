@@ -18,8 +18,9 @@
 //! CPU is the process-wide user plus system time (`getrusage`), so it also covers work that the
 //! phase gave to other threads.
 //!
-//! A phase entered on a worker thread without a parent span takes the step that was opened
-//! last and its own name as the path.
+//! Open phases on the thread that runs the step, or give a worker span its parent: rayon does not
+//! carry spans, so a phase opened in a worker task without a parent is recorded as
+//! `<step>/<name>`, under the step that was opened last.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -35,6 +36,7 @@ use tracing_subscriber::Layer;
 use tracing_subscriber::layer::Context;
 use tracing_subscriber::registry::LookupSpan;
 
+use crate::codes::PHASES_NOT_WRITTEN;
 use crate::sink::io_error;
 
 /// The name of the file in the run directory.
@@ -134,6 +136,8 @@ struct State {
     step: String,
     /// Whether a sampler runs, so every entry has a one-thread time.
     sampling: bool,
+    /// Counts the starts: a span made before a later start belongs to a table that is gone.
+    generation: u64,
 }
 
 impl State {
@@ -260,10 +264,14 @@ impl Recorder {
     pub fn start(self: &Arc<Self>) {
         self.halt();
         let sampling = self.source.as_ref().is_some_and(|s| s().is_some());
-        *self.lock() = State {
+        let mut st = self.lock();
+        let generation = st.generation + 1;
+        *st = State {
             sampling,
+            generation,
             ..State::default()
         };
+        drop(st);
         if !sampling {
             return;
         }
@@ -332,8 +340,10 @@ fn sample_loop(weak: &Weak<Recorder>) {
         };
         if n <= 1 {
             for e in rec.lock().entries.iter_mut().filter(|e| e.open > 0) {
+                // Not more than the entry has been open, so the sum stays within its wall time.
+                let open_for = t.saturating_duration_since(e.t0).as_secs_f64();
                 if let Some(x) = e.one_thread_s.as_mut() {
-                    *x += dt;
+                    *x += dt.min(open_for);
                 }
             }
         }
@@ -375,7 +385,8 @@ pub fn begin_run() {
 /// the recording is off or there is no run directory.
 ///
 /// # Errors
-/// `IO0002` if the file cannot be written.
+/// `APP0422`, a warning, if the file cannot be written: the caller prints it and the run ends as
+/// it would have, because the file is a measurement and not a result.
 pub fn write_run(dir: Option<&Path>) -> Result<(), Diagnostic> {
     let rec = global();
     if !rec.enabled() {
@@ -383,7 +394,12 @@ pub fn write_run(dir: Option<&Path>) -> Result<(), Diagnostic> {
     }
     let report = rec.finish();
     match dir {
-        Some(dir) => report.write(dir, report.threads),
+        Some(dir) => report.write(dir, report.threads).map_err(|e| {
+            Diagnostic::new(
+                PHASES_NOT_WRITTEN,
+                format!("`phases.json` was not written: {}", e.message),
+            )
+        }),
         None => Ok(()),
     }
 }
@@ -392,7 +408,19 @@ pub fn write_run(dir: Option<&Path>) -> Result<(), Diagnostic> {
 /// the events stay disabled.
 #[must_use]
 pub fn wants(meta: &tracing::Metadata<'_>) -> bool {
-    meta.is_span() && matches!(meta.name(), "step" | "phase")
+    meta.is_span() && kind(meta).is_some()
+}
+
+/// The spans of this crate: a `step` span has the field `path`, a `phase` span the field
+/// `name` (`Some(true)` for a step). A span of another crate that is also called `step` has
+/// neither.
+fn kind(meta: &tracing::Metadata<'_>) -> Option<bool> {
+    let field = |n: &str| meta.fields().field(n).is_some();
+    match meta.name() {
+        "step" if field("path") => Some(true),
+        "phase" if field("name") => Some(false),
+        _ => None,
+    }
 }
 
 /// The layer: records `phase` spans under their `step` span in a [`Recorder`].
@@ -433,22 +461,21 @@ impl tracing::field::Visit for Pick {
 struct StepName(String);
 /// Kept on a phase span.
 struct PhaseName(String);
-/// The entry of a phase span.
-struct Slot(usize);
+/// The entry of a phase span and the generation of the table it is in.
+struct Slot(usize, u64);
 
 impl<S: tracing::Subscriber + for<'a> LookupSpan<'a>> Layer<S> for PhaseLayer {
     fn on_new_span(&self, attrs: &Attributes<'_>, id: &tracing::span::Id, ctx: Context<'_, S>) {
         if !self.rec.enabled() {
             return;
         }
-        let name = attrs.metadata().name();
-        if name != "step" && name != "phase" {
+        let Some(is_step) = kind(attrs.metadata()) else {
             return;
-        }
+        };
         let Some(span) = ctx.span(id) else { return };
         let mut pick = Pick::default();
         attrs.record(&mut pick);
-        if name == "step" {
+        if is_step {
             self.rec.lock().step.clone_from(&pick.0);
             span.extensions_mut().insert(StepName(pick.0));
             return;
@@ -471,19 +498,26 @@ impl<S: tracing::Subscriber + for<'a> LookupSpan<'a>> Layer<S> for PhaseLayer {
         let step = step.unwrap_or_else(|| st.step.clone());
         let i = st.slot(step, path);
         st.entries[i].calls += 1;
+        let generation = st.generation;
         drop(st);
         let mut ext = span.extensions_mut();
         ext.insert(PhaseName(pick.0));
-        ext.insert(Slot(i));
+        ext.insert(Slot(i, generation));
     }
 
     fn on_enter(&self, id: &tracing::span::Id, ctx: Context<'_, S>) {
         let Some(span) = ctx.span(id) else { return };
-        let Some(i) = span.extensions().get::<Slot>().map(|s| s.0) else {
+        let Some((i, generation)) = span.extensions().get::<Slot>().map(|s| (s.0, s.1)) else {
             return;
         };
         let mut st = self.rec.lock();
-        let e = &mut st.entries[i];
+        // A span from before a restart is not in this table.
+        if st.generation != generation {
+            return;
+        }
+        let Some(e) = st.entries.get_mut(i) else {
+            return;
+        };
         e.open += 1;
         if e.open == 1 {
             e.t0 = now();
@@ -493,11 +527,16 @@ impl<S: tracing::Subscriber + for<'a> LookupSpan<'a>> Layer<S> for PhaseLayer {
 
     fn on_exit(&self, id: &tracing::span::Id, ctx: Context<'_, S>) {
         let Some(span) = ctx.span(id) else { return };
-        let Some(i) = span.extensions().get::<Slot>().map(|s| s.0) else {
+        let Some((i, generation)) = span.extensions().get::<Slot>().map(|s| (s.0, s.1)) else {
             return;
         };
         let mut st = self.rec.lock();
-        let e = &mut st.entries[i];
+        if st.generation != generation {
+            return;
+        }
+        let Some(e) = st.entries.get_mut(i) else {
+            return;
+        };
         e.open = e.open.saturating_sub(1);
         if e.open == 0 {
             e.wall_s += e.t0.elapsed().as_secs_f64();

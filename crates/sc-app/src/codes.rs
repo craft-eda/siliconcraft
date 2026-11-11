@@ -214,6 +214,8 @@ pub const FLOW_EMPTY: Code = Code::error("APP0419");
 pub const SAVE_HERMETIC: Code = Code::note("APP0420");
 /// The session of `sc run` panicked outside a command.
 pub const SESSION_PANICKED: Code = Code::error("APP0421");
+/// `phases.json` of a run could not be written.
+pub const PHASES_NOT_WRITTEN: Code = Code::warning("APP0422");
 /// The run directory of `sc serve` cannot be trusted.
 pub const SERVE_RUN_DIR: Code = Code::error("APP1401");
 /// Another server already holds the run directory.
@@ -874,6 +876,11 @@ pub const CODES: &[CodeInfo] = &[
         code: SESSION_PANICKED,
         summary: "the session of sc run panicked",
         explanation: "The thread that runs the session of `sc run` panicked outside a command: while it opened the run directory, wrote to a sink or rewrote `config.lock`. A command that panics is `KRN0004` instead and the session goes on. The message holds the text of the panic; the run ends with exit code 101 and the files of the run directory may be incomplete. This is a bug: report it with the message. Severity: error.",
+    },
+    CodeInfo {
+        code: PHASES_NOT_WRITTEN,
+        summary: "phases.json was not written",
+        explanation: "The run ended and its result is complete, but `phases.json`, the time of every step phase, could not be written into the run directory. The message holds the cause. The file is a measurement and not a result, so the run does not fail; run with `--no-phases` to leave the file out. Severity: warning.",
     },
     CodeInfo {
         code: SERVE_RUN_DIR,

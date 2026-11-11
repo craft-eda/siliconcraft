@@ -169,8 +169,11 @@ pub(crate) fn run_plain(
         Some(p) => session.run_in_prepared(&mut run, &flow, &p, &opts),
         None => session.run_in(&mut run, &flow, &opts),
     };
-    let phases = sc_app::phases::write_run(root.as_deref());
-    let finished = phases.and(run.finish());
+    // A phases.json that cannot be written is a warning: the file is a measurement.
+    if let Err(w) = sc_app::phases::write_run(root.as_deref()) {
+        io.print(w);
+    }
+    let finished = run.finish();
     let report = match (report, finished) {
         (Ok(r), Ok(())) => r,
         (Err(d), _) | (Ok(_), Err(d)) => return io.fail(d),
