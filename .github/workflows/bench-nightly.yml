@@ -60,6 +60,7 @@ jobs:
       run: ${{ steps.stale.outputs.run }}
       elaborate: ${{ steps.stale.outputs.elaborate }}
       synth: ${{ steps.stale.outputs.synth }}
+      pnr: ${{ steps.stale.outputs.pnr }}
       sha: ${{ steps.stale.outputs.sha }}
       created: ${{ steps.create.outputs.created }}
     steps:
@@ -138,6 +139,11 @@ jobs:
         run: >
           nix develop .#synth -c cargo xtask bench corpus synth --record --jobs 4
           --summary "$RUNNER_TEMP/synth.md"
+      - name: Place and route
+        if: needs.plan.outputs.pnr == 'true'
+        run: >
+          nix develop .#synth -c cargo xtask bench corpus pnr --kit sky130 --nightly --record
+          --summary "$RUNNER_TEMP/pnr.md"
       # The sweeps can run for hours and an App token lives one hour: mint it only now.
       - id: app
         uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
@@ -151,12 +157,14 @@ jobs:
           GH_TOKEN: ${{ steps.app.outputs.token }}
           ELABORATE: ${{ needs.plan.outputs.elaborate }}
           SYNTH: ${{ needs.plan.outputs.synth }}
+          PNR: ${{ needs.plan.outputs.pnr }}
         run: |
           git config http.https://github.com/.extraheader \
             "AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
           summaries=()
           if [ "$ELABORATE" = true ]; then summaries+=(--summary "$RUNNER_TEMP/elaborate.md"); fi
           if [ "$SYNTH" = true ]; then summaries+=(--summary "$RUNNER_TEMP/synth.md"); fi
+          if [ "$PNR" = true ]; then summaries+=(--summary "$RUNNER_TEMP/pnr.md"); fi
           nix develop -c cargo xtask bot results-pr --sha "$SHA" "${summaries[@]}" \
             --author-name 'siliconcraft-bot[bot]' \
             --author-email "${BOT_USER_ID}+siliconcraft-bot[bot]@users.noreply.github.com"

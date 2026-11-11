@@ -81,6 +81,7 @@ pub(crate) fn run_flow_to(root: &Path, f: &FlowRun, design: &str) -> Result<Path
             macro_def: None,
             macro_placer: None,
             timing_steps: Vec::new(),
+            summary: None,
         },
     )
 }

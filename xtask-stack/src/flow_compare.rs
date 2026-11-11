@@ -1593,6 +1593,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
             macro_def: None,
             macro_placer: None,
             timing_steps: pnr::TIMING_STEPS.map(str::to_owned).to_vec(),
+            summary: None,
         },
     )?;
     let row: pnr::Row = serde_json::from_str(

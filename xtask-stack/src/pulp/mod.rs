@@ -13,6 +13,7 @@ pub(crate) mod filelist;
 pub(crate) mod kit;
 pub(crate) mod macros;
 pub(crate) mod manifest;
+pub(crate) mod nightly;
 pub(crate) mod pnr;
 pub(crate) mod proctree;
 mod profile;
@@ -168,7 +169,7 @@ pub enum Action {
     /// Names the targets whose newest result is out of date: no result, a dirty one, a commit
     /// that is not on `--main`, or a change to the inputs of the sweeps since that commit.
     /// Prints one line per target. With `GITHUB_OUTPUT` set it appends `run`, `elaborate`,
-    /// `synth` and `sha`.
+    /// `synth`, `pnr` and `sha`.
     Stale {
         /// Treat every target as stale.
         #[arg(long)]
@@ -189,6 +190,10 @@ pub enum Action {
         /// A variant (`design.variant`); repeatable. All of the manifest when none is given.
         #[arg(long = "variant", value_name = "ID")]
         variants: Vec<String>,
+        /// The variants of `bench/corpus/nightly.toml` (the full flow of the nightly) instead of
+        /// `--variant`; the two do not combine.
+        #[arg(long)]
+        nightly: bool,
         /// Skip variants whose cell count estimate is above this (`20k`, `5M`).
         #[arg(long, value_name = "CELLS", default_value = "5M")]
         max_size: String,
@@ -250,6 +255,10 @@ pub enum Action {
         /// other than `all` is refused with `--record`.
         #[arg(long, value_name = "LIST", default_value = "all")]
         timing_steps: String,
+        /// After the result file, write a Markdown summary (counts per status, newly ok, no
+        /// longer ok) against the previous run to this file.
+        #[arg(long, value_name = "FILE")]
+        summary: Option<PathBuf>,
     },
     /// The thread-count check of `pnr`: runs each variant through the same flow at 1 thread and
     /// at `--threads N` and fails unless the cells, the HPWL, the SHA-256 of every step's
@@ -476,6 +485,7 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
         .map(|_| ()),
         Action::Pnr {
             variants,
+            nightly,
             max_size,
             cpu_limit,
             mem_cap,
@@ -488,11 +498,12 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
             period_ps,
             macro_def,
             macro_placer,
+            summary,
             timing_steps,
         } => pnr::run(
             root,
             &pnr::Options {
-                variants: variants.clone(),
+                variants: nightly::pnr_variants(root, variants, *nightly)?,
                 max_cells: manifest::parse_cells(max_size)?,
                 max_size: max_size.clone(),
                 cpu_limit_s: *cpu_limit,
@@ -516,6 +527,7 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
                     .transpose()?,
                 macro_placer: macro_placer.clone(),
                 timing_steps: parse_timing_steps(timing_steps, *record)?,
+                summary: summary.clone(),
             },
         )
         .map(|_| ()),
@@ -548,6 +560,7 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
                 macro_def: None,
                 macro_placer: None,
                 timing_steps: pnr::TIMING_STEPS.map(str::to_owned).to_vec(),
+                summary: None,
             },
         )
         .map(|_| ()),

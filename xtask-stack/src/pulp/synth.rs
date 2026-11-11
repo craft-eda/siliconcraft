@@ -3554,4 +3554,36 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
         assert_flows_read_the_view(&work);
         assert!(rows.iter().any(|r| r.step == "timing_correlate_design"));
     }
+
+    #[test]
+    fn every_recorded_pnr_failure_names_its_issue() {
+        let base = crate::xtask_dir().join("../bench/results/corpus/pulp");
+        let mut n = 0;
+        for kit in [Kit::Sky130, Kit::Asap7] {
+            let Ok(dir) = std::fs::read_dir(base.join(crate::pulp::pnr::target(kit))) else {
+                continue;
+            };
+            for e in dir.flatten() {
+                let s = crate::pulp::pnr::Sweep::parse(&std::fs::read_to_string(e.path()).unwrap())
+                    .unwrap();
+                for r in &s.rows {
+                    let Some(step) = &r.failed_step else {
+                        continue;
+                    };
+                    let class = format!(
+                        "{step}/{}",
+                        r.error_code.as_deref().unwrap_or(r.status.as_str())
+                    );
+                    assert!(
+                        s.issues.contains_key(&class),
+                        "{}: {} has no issue for {class}",
+                        e.path().display(),
+                        r.design_id
+                    );
+                    n += 1;
+                }
+            }
+        }
+        assert!(n > 0, "no recorded pnr failure was checked");
+    }
 }

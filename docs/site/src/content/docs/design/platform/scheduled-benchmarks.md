@@ -5,17 +5,17 @@ description: The PULP corpus benchmark on a Compute Engine spot VM, with results
 
 ## Decision
 
-The workflow `bench-nightly` is started with `workflow_dispatch` (inputs `force`, `provisioning` and `attempt`): every day at 07:17 UTC by a systemd timer on the NAS, or by hand. When an input of the PULP corpus benchmark changed on `main`, the sweeps `sc-elaborate` and `sc-synth-sky130` run on a Compute Engine spot VM and record their result files. A pull request adds the files and merges when `ci` passes. A start with no changed input creates no VM and no pull request.
+The workflow `bench-nightly` is started with `workflow_dispatch` (inputs `force`, `provisioning` and `attempt`): every day at 07:17 UTC by a systemd timer on the NAS, or by hand. When an input of the PULP corpus benchmark changed on `main`, the sweeps `sc-elaborate`, `sc-synth-sky130` and `sc-pnr-sky130` run on a Compute Engine spot VM and record their result files. A pull request adds the files and merges when `ci` passes. A start with no changed input creates no VM and no pull request.
 
 The VM is a just-in-time (JIT) self-hosted GitHub runner. It registers for one job and then shuts down, so GitHub shows the logs and a lost VM shows as a failed job. Three commands do one job each, and no command wraps the work of another:
 
 | Command | Job |
 | --- | --- |
-| `cargo xtask bench corpus stale`, `--summary` on `elaborate` and `synth` | Decide which targets are out of date; write a Markdown summary against the previous run. |
+| `cargo xtask bench corpus stale`, `--summary` on `elaborate`, `synth` and `pnr` | Decide which targets are out of date; write a Markdown summary against the previous run. |
 | `cargo xtask cloud vm create\|delete\|preempted` | Create and delete the VM; tell whether it was preempted. It knows nothing about benchmarks. |
 | `cargo xtask bot results-pr\|merge-check\|retry\|wait-runner` | The actions of the GitHub App `siliconcraft-bot`. |
 
-`cargo xtask bench corpus` stays the only entry point of the benchmarks. The VM runs `bench corpus elaborate --record` and `bench corpus synth --record` as they are.
+`cargo xtask bench corpus` stays the only entry point of the benchmarks. The VM runs `bench corpus elaborate --record`, `bench corpus synth --record` and `bench corpus pnr --kit sky130 --nightly --record` as they are. `pnr --nightly` takes the variants of `bench/corpus/nightly.toml` (key `full`: each an id of the manifest with the `pnr` target, checked on every read), which run the whole flow from elaboration to the routed DEF. A variant joins the list by a line in that file; `--nightly` does not combine with `--variant`.
 
 ```mermaid
 flowchart TD
@@ -24,7 +24,7 @@ flowchart TD
   stale -->|"stale targets"| jit["JIT runner config, label gce-spot-RUNID"]
   jit --> create["cloud vm create"]
   create --> wait["bot wait-runner"]
-  wait --> bench["bench on the VM: elaborate and synth with --record"]
+  wait --> bench["bench on the VM: elaborate, synth and pnr with --record"]
   bench --> pr["bot results-pr opens the pull request"]
   pr --> ci["ci on the pull request"]
   ci -->|"success"| check["bench-merge: bot merge-check"]

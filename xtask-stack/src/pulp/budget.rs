@@ -460,4 +460,22 @@ margin = 1.2
     fn committed_file_parses() {
         Budgets::load().unwrap();
     }
+
+    #[test]
+    fn ibex_minimal_has_its_own_budgets() {
+        let b = Budgets::load().unwrap();
+        let p = b
+            .plan("sky130", "ibex.minimal", &["load", "cts_check", "groute"])
+            .unwrap();
+        assert_eq!(
+            p.iter()
+                .map(|p| (p.name.as_str(), p.cpu_s, p.from))
+                .collect::<Vec<_>>(),
+            [
+                ("synth_place", 900, "variant"),
+                ("cts", 600, "variant"),
+                ("route", 1200, "variant")
+            ]
+        );
+    }
 }

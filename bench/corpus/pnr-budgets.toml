@@ -92,3 +92,35 @@ design = "cva6.default"
 measured_cpu_s = 5016.1
 margin = 1.25
 note = "same as cva6.default, not measured separately; owner approved a total above 2,200 s, 2026-11-08"
+
+# ibex.minimal (the nightly full flow): guessed budgets of 900, 600 and 1200 s. The commit, date and
+# load are those of the recorded run bench/results/corpus/pulp/sc-pnr-sky130/20261107T010736Z-sc-pnr-sky130.json
+# (58.1 s CPU in total, before the timing, clock refine and route steps), not of a measurement of
+# the whole flow.
+
+[kit.sky130.variant."ibex.minimal".synth_place]
+commit = "461833009"
+date = "2026-11-07"
+loadavg = "1.02/1.59"
+design = "ibex.minimal"
+measured_cpu_s = 720.0
+margin = 1.25
+note = "guess, 3 to 10 times the CPU of the 2026-11-07 run; replace with a measured row"
+
+[kit.sky130.variant."ibex.minimal".cts]
+commit = "461833009"
+date = "2026-11-07"
+loadavg = "1.02/1.59"
+design = "ibex.minimal"
+measured_cpu_s = 480.0
+margin = 1.25
+note = "guess, 3 to 10 times the CPU of the 2026-11-07 run; replace with a measured row"
+
+[kit.sky130.variant."ibex.minimal".route]
+commit = "461833009"
+date = "2026-11-07"
+loadavg = "1.02/1.59"
+design = "ibex.minimal"
+measured_cpu_s = 960.0
+margin = 1.25
+note = "guess, 3 to 10 times the CPU of the 2026-11-07 run; replace with a measured row"

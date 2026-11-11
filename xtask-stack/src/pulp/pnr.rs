@@ -66,6 +66,7 @@ use super::manifest::{MANIFEST, Manifest, Variant, generate};
 use super::proctree::{Killed, Measured};
 use super::results::{DIRTY_ARGS, Machine, Skipped, Status, output_dir, utc_stamp, write_new};
 use super::slang_args;
+use super::summary;
 use super::synth::{DELAY_MAP_KNOBS, StepRow, WALL_FACTOR, first_error_of, resolve_mem_cap};
 use super::timing;
 use crate::place_eval::RouteGrid;
@@ -549,7 +550,7 @@ fn kit_name(kit: Kit) -> &'static str {
     }
 }
 
-fn target(kit: Kit) -> &'static str {
+pub(crate) fn target(kit: Kit) -> &'static str {
     match kit {
         Kit::Sky130 => "sc-pnr-sky130",
         Kit::Asap7 => "sc-pnr-asap7",
@@ -594,6 +595,8 @@ pub(crate) struct Options {
     pub macro_placer: Option<String>,
     /// The timing repair steps of the run, a subset of [`TIMING_STEPS`] (`--timing-steps`).
     pub timing_steps: Vec<String>,
+    /// Write a Markdown summary against the previous run to this file.
+    pub summary: Option<PathBuf>,
 }
 
 /// The steps of [`TIMING_STEPS`] named in `chosen`, in flow order.
@@ -1020,7 +1023,6 @@ impl Sweep {
     }
 
     /// Parses a result file.
-    #[cfg(test)]
     pub(crate) fn parse(text: &str) -> Result<Sweep> {
         let s: Sweep = serde_json::from_str(text).context("parsing a sweep")?;
         if s.schema_version != SCHEMA_VERSION {
@@ -2500,6 +2502,14 @@ fn run_parallel<T: Send>(
         .unwrap_or_default()
 }
 
+/// `(design id, status)` of the rows of a sweep, for `--summary`.
+fn pairs(s: &Sweep) -> Vec<(String, String)> {
+    s.rows
+        .iter()
+        .map(|r| (r.design_id.clone(), r.status.as_str().to_owned()))
+        .collect()
+}
+
 /// The variants to run and the ones skipped, with the reason printed: `select` (elaborate.rs)
 /// first (it skips a variant without the `elaborate` target, or above `max_cells`), then the
 /// variants without the `pnr` target (an SDC and no memory macro) too, with their own reason.
@@ -2683,6 +2693,11 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
             "wrote {}",
             path.strip_prefix(root).unwrap_or(&path).display()
         );
+        if let Some(out) = &o.summary {
+            summary::write(root, out, &sweep.target_id, &path, &pairs(&sweep), |t| {
+                Ok(pairs(&Sweep::parse(t)?))
+            })?;
+        }
     }
     if o.compare {
         if let Some(r) = sweep.rows.iter().find(|r| r.status.as_str() != "ok") {
@@ -3454,6 +3469,7 @@ mod tests {
             macro_def: None,
             macro_placer: None,
             timing_steps: Vec::new(),
+            summary: None,
         };
         assert_eq!(macro_placer(&o, "hier").as_deref(), Some("hier"));
         o.macro_placer = Some("re2map".into());
@@ -4379,6 +4395,7 @@ mod tests {
             macro_def: None,
             macro_placer: None,
             timing_steps: Vec::new(),
+            summary: None,
         };
         let mut o = base();
         o.extra_sets = vec!["run.threads=4".into()];
@@ -4435,6 +4452,7 @@ mod tests {
             macro_def: None,
             macro_placer: None,
             timing_steps: Vec::new(),
+            summary: None,
         };
         let e = run(Path::new("/nonexistent"), &o).unwrap_err();
         assert_eq!(
@@ -4494,6 +4512,7 @@ mod tests {
             macro_def: None,
             macro_placer: None,
             timing_steps: Vec::new(),
+            summary: None,
         };
         let env = Env {
             root: tmp.path(),
@@ -5063,6 +5082,7 @@ mod tests {
             macro_def: None,
             macro_placer: None,
             timing_steps: Vec::new(),
+            summary: None,
         };
         let e = run(Path::new("/nonexistent"), &o).unwrap_err();
         assert!(e.to_string().contains("--threads must be 2 or more"), "{e}");

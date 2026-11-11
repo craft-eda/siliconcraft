@@ -12,7 +12,7 @@ use anyhow::{Context, Result, bail};
 
 use super::kit::Kit;
 use super::results::RESULTS_DIR;
-use super::{results, synth};
+use super::{pnr, results, synth};
 
 /// The paths whose change makes a recorded result out of date.
 pub(crate) const INPUTS: &[&str] = &[
@@ -77,6 +77,11 @@ fn read_elaborate(text: &str) -> Result<Recorded> {
 
 fn read_synth(text: &str) -> Result<Recorded> {
     let s = synth::Sweep::parse(text)?;
+    Ok((s.siliconcraft_commit, s.siliconcraft_dirty))
+}
+
+fn read_pnr(text: &str) -> Result<Recorded> {
+    let s = pnr::Sweep::parse(text)?;
     Ok((s.siliconcraft_commit, s.siliconcraft_dirty))
 }
 
@@ -184,9 +189,10 @@ fn reason_for(
 pub(crate) fn stale(root: &Path, main: &str, force: bool) -> Result<Vec<Stale>> {
     main_sha(root, main)?;
     let sky130 = Kit::Sky130.target();
-    let targets: [(&'static str, &'static str, Reader); 2] = [
+    let targets: [(&'static str, &'static str, Reader); 3] = [
         ("elaborate", "sc-elaborate", read_elaborate),
         ("synth", sky130, read_synth),
+        ("pnr", pnr::target(Kit::Sky130), read_pnr),
     ];
     let mut out = Vec::new();
     for (subcommand, target_id, read) in targets {
@@ -321,6 +327,34 @@ mod tests {
         .unwrap()
     }
 
+    /// The text of a pnr result for `commit`.
+    fn pnr_text(stamp: &str, commit: &str, dirty: bool) -> String {
+        pnr::Sweep {
+            schema_version: pnr::SCHEMA_VERSION,
+            id: format!("{stamp}-sc-pnr-sky130"),
+            target_id: pnr::target(Kit::Sky130).into(),
+            corpus_version: "v".into(),
+            corpus_commit: "c".into(),
+            corpus_path: "/p".into(),
+            siliconcraft_commit: commit.into(),
+            siliconcraft_dirty: dirty,
+            flake_lock_sha256: "f".into(),
+            tool_version: "t".into(),
+            library: "l".into(),
+            dont_use: vec![],
+            cpu_limit_s: None,
+            wall_limit_s: None,
+            mem_cap_mib: 1,
+            threads: 1,
+            machine: machine(),
+            rows: vec![],
+            skipped: vec![],
+            issues: BTreeMap::new(),
+        }
+        .text()
+        .unwrap()
+    }
+
     struct Repo {
         _tmp: tempfile::TempDir,
         root: PathBuf,
@@ -353,6 +387,13 @@ mod tests {
                 synth_text("20261101T000000Z", &base, dirty),
             )
             .unwrap();
+            let d = dir.join("sc-pnr-sky130");
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(
+                d.join("20261101T000000Z-sc-pnr-sky130.json"),
+                pnr_text("20261101T000000Z", &base, dirty),
+            )
+            .unwrap();
         }
         git_ok(&root, &["add", "-A"]);
         git_ok(&root, &["commit", "-q", "-m", "results"]);
@@ -377,7 +418,11 @@ mod tests {
         commit_file(&r.root, "docs/x.md", "y\n");
         assert_eq!(
             reasons(&r, false),
-            [("sc-elaborate", None), ("sc-synth-sky130", None)]
+            [
+                ("sc-elaborate", None),
+                ("sc-synth-sky130", None),
+                ("sc-pnr-sky130", None)
+            ]
         );
     }
 
@@ -390,7 +435,8 @@ mod tests {
             reasons(&r, false),
             [
                 ("sc-elaborate", changed.clone()),
-                ("sc-synth-sky130", changed)
+                ("sc-synth-sky130", changed.clone()),
+                ("sc-pnr-sky130", changed)
             ]
         );
     }
@@ -401,6 +447,7 @@ mod tests {
         let got = reasons(&r, false);
         assert_eq!(got[0].1, Some(Reason::Dirty));
         assert_eq!(got[1].1, Some(Reason::Dirty));
+        assert_eq!(got[2].1, Some(Reason::Dirty));
     }
 
     #[test]
@@ -410,7 +457,8 @@ mod tests {
             reasons(&r, false),
             [
                 ("sc-elaborate", None),
-                ("sc-synth-sky130", Some(Reason::NoResult))
+                ("sc-synth-sky130", Some(Reason::NoResult)),
+                ("sc-pnr-sky130", Some(Reason::NoResult))
             ]
         );
     }
@@ -491,10 +539,15 @@ mod tests {
                 target_id: "sc-synth-sky130",
                 reason: Some(Reason::NoResult),
             },
+            Stale {
+                subcommand: "pnr",
+                target_id: "sc-pnr-sky130",
+                reason: None,
+            },
         ];
         assert_eq!(
             github_output(&states, "abc"),
-            "run=true\nelaborate=false\nsynth=true\nsha=abc\n"
+            "run=true\nelaborate=false\nsynth=true\npnr=false\nsha=abc\n"
         );
         assert_eq!(
             github_output(&states[..1], "abc"),
@@ -504,5 +557,16 @@ mod tests {
             Reason::Changed(vec!["a".into(), "b".into()]).to_string(),
             "changed: a, b"
         );
+    }
+    #[test]
+    fn stale_knows_three_targets() {
+        let r = repo(false, true, true);
+        let text = github_output(&stale(&r.root, "main", false).unwrap(), "abc");
+        let keys: Vec<&str> = text
+            .lines()
+            .filter_map(|l| l.split_once('='))
+            .map(|(k, _)| k)
+            .collect();
+        assert_eq!(keys, ["run", "elaborate", "synth", "pnr", "sha"]);
     }
 }

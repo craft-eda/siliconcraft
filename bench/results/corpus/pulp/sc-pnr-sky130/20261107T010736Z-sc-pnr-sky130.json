@@ -2730,5 +2730,10 @@
       "reason": "the pnr target does not apply"
     }
   ],
-  "issues": {}
+  "issues": {
+    "cts/CTR0202": 1055,
+    "cts_check/CTR0004": 742,
+    "cts_report/error": 1055,
+    "cts_report/timeout": 1072
+  }
 }
