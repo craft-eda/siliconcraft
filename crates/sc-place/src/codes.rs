@@ -517,7 +517,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: TIMING_NO_NEGATIVE_SLACK,
         summary: "timing-driven placement saw no negative slack",
-        explanation: "`place.timing.enabled` is set and every timing update of global placement found a worst setup slack of zero or more, so no net was weighted and the run equals one with the knob off. The timer times the placement with the `timing` and `wire` knobs of the step (the Steiner wire model whatever `timing.wire` says), so a step without the wire resistance and capacitance of the kit times the nets with a different wire than the later steps do. The message gives the number of updates and the lowest worst slack. Give the step the same `timing` and `wire` knobs as the steps that judge the placement. Severity: warning.",
+        explanation: "`place.timing.enabled` is set and every timing update of global placement found a worst setup slack of zero or more, so no net was weighted and the run equals one with the knob off. Either the design meets timing at that placement, or the timer sees shorter delays than the steps that judge the placement: it times with the `timing` and `wire` knobs of the step (the Steiner wire model whatever `timing.wire` says), so a step without the wire resistance and capacitance of the kit times the nets with other wires. The message gives the number of updates and the lowest worst slack. Severity: warning.",
     },
     CodeInfo {
         code: PIN_OUTSIDE_TILES,

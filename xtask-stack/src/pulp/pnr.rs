@@ -1422,14 +1422,26 @@ fn back_steps_timed(
             {
                 t.insert(ROUTABILITY_KNOB.to_owned(), toml::Value::Boolean(true));
             }
-            // The timer of `place.timing` reads the wire model and the delay mode of the step: the
-            // same knobs as the steps that judge the placement, so its slacks are theirs.
-            if let Some(t) = knobs.as_table_mut()
-                && let Ok(v) = toml::from_str::<toml::Table>(timer_line)
-                && let Some(toml::Value::Table(k)) = v.get("knobs")
+            // The timer of `place.timing` reads the wire model and the delay mode of the step:
+            // the same knobs as the steps that judge the placement, so its slacks are theirs.
+            // Timing belongs to the second placement: the first stops at the overflow where the
+            // weights would start, and runs before the pins exist.
+            if path == "global"
+                && let Some(t) = knobs.as_table_mut()
             {
-                for (a, b) in k {
-                    t.insert(a.clone(), b.clone());
+                let v: toml::Table = toml::from_str(timer_line).context("timer knobs")?;
+                if let Some(toml::Value::Table(k)) = v.get("knobs") {
+                    for (a, b) in k {
+                        t.insert(a.clone(), b.clone());
+                    }
+                }
+                for x in fp.extra_sets.iter().filter(|x| is_timing_set(x)) {
+                    let (name, value) = x
+                        .split_once('=')
+                        .with_context(|| format!("`--set {x}` has no value"))?;
+                    let v: toml::Table = toml::from_str(&format!("v = {value}"))
+                        .with_context(|| format!("`--set {x}`: the value is not TOML"))?;
+                    t.insert(name.to_owned(), v["v"].clone());
                 }
             }
             let _ = writeln!(one, "knobs = {knobs}");
@@ -1882,6 +1894,12 @@ fn hold_rounds(v: &serde_json::Value, mut picked: serde_json::Value) -> serde_js
     clippy::too_many_lines,
     reason = "one run of the whole flow in one place, as `synth.rs`'s `run_steps`"
 )]
+/// A `--set` of the `place.timing` namespace: it goes on the second global placement as a step
+/// knob, not on every step.
+fn is_timing_set(x: &str) -> bool {
+    x.starts_with("place.timing.")
+}
+
 fn run_thread(
     env: &Env,
     v: &Variant,
@@ -1893,7 +1911,7 @@ fn run_thread(
     std::fs::create_dir_all(run_dir.join("out")).ok();
     let mut sets = p.sets.clone();
     sets.extend(["--set".to_owned(), format!("run.threads={threads}")]);
-    for x in &env.o.extra_sets {
+    for x in env.o.extra_sets.iter().filter(|x| !is_timing_set(x)) {
         sets.extend(["--set".to_owned(), x.clone()]);
     }
     let all = steps_timed(
@@ -4061,7 +4079,6 @@ mod tests {
             [
                 ("drc_before", "none"),
                 ("drc_after", "none"),
-                ("global_first", "steiner"),
                 ("global", "steiner"),
                 ("repair", "steiner"),
                 ("timing_gp", "steiner"),

@@ -367,6 +367,18 @@ fn rounds_do_not_depend_on_the_thread_count() {
 }
 
 #[test]
+fn a_weigher_with_rounds_gives_the_same_bits_at_any_thread_count() {
+    let m = synth(3000);
+    let map = calibrated(&m, 12, 0.8);
+    let k = rounds_knobs();
+    let at = |threads: usize| run_at(threads, || weighted_bits(&m, &map, &k)).unwrap();
+    let one = at(1);
+    assert!(one.1 >= 2, "{} updates", one.1);
+    assert!(one == at(8), "8 threads");
+    assert!(one == at(16), "16 threads");
+}
+
+#[test]
 fn off_is_the_plain_solver_bit_for_bit() {
     let m = synth(1500);
     let map = flat(grid_of(&m, 12), 1000);
@@ -492,11 +504,21 @@ struct Steps {
 
 impl NetWeigher for Steps {
     fn due(&mut self, iter: usize, _overflow: f64) -> bool {
-        iter.is_multiple_of(10)
+        iter == 1 || iter.is_multiple_of(10)
     }
 
     fn phase(&mut self, _prefix: &str) {
         self.phases += 1;
+    }
+
+    fn save(&self) -> Option<Box<dyn std::any::Any>> {
+        Some(Box::new(self.calls))
+    }
+
+    fn restore(&mut self, state: &dyn std::any::Any) {
+        if let Some(&c) = state.downcast_ref::<usize>() {
+            self.calls = c;
+        }
     }
 
     fn weights(
@@ -553,6 +575,72 @@ fn a_weigher_runs_with_the_rounds() {
         .map(|v| v.to_bits())
         .collect();
     assert!(bits[..plain.len()] != plain[..]);
+}
+
+#[test]
+fn rounds_that_reach_no_stop_leave_the_plain_weighted_run_bit_for_bit() {
+    // The run pauses at the check overflow, the rounds run and none reaches the stop (the
+    // iteration limit is a few iterations past the pause), so the paused run resumes as the
+    // plain run: the weights and the weigher come back as they were at the pause.
+    let m = synth(3000);
+    let map = calibrated(&m, 12, 0.8);
+    let k = rounds_knobs();
+    let plain_knobs = GlobalKnobs {
+        routability: RoutabilityKnobs::default(),
+        ..k
+    };
+    let mut env = Env {
+        step: "gp".into(),
+        seed: 3,
+        ..Env::default()
+    };
+    let mut w0 = Steps::default();
+    let _ = global(&m, Init::Center, &plain_knobs, Some(&mut w0), &mut env).unwrap();
+    let (_, met) = env.events.take_sorted();
+    let pause = met
+        .iter()
+        .filter(|x| x.name == "place.global.overflow")
+        .find(|x| x.value <= k.routability.check_overflow)
+        .and_then(|x| x.iter)
+        .unwrap() as usize;
+    let limit = GlobalKnobs {
+        max_iters: pause + 3,
+        ..k
+    };
+    let off = GlobalKnobs {
+        routability: RoutabilityKnobs::default(),
+        ..limit
+    };
+    let mut env = Env {
+        step: "gp".into(),
+        seed: 3,
+        ..Env::default()
+    };
+    let mut w = Steps::default();
+    let r = global(&m, Init::Center, &off, Some(&mut w), &mut env).unwrap();
+    let mut plain: Vec<u64> = r.x.iter().chain(&r.y).map(|v| v.to_bits()).collect();
+    plain.push(r.tau.to_bits());
+    let mut env = Env {
+        step: "gp".into(),
+        seed: 3,
+        ..Env::default()
+    };
+    let mut w2 = Steps::default();
+    let r = global_routable(&m, Init::Center, &limit, Some(&mut w2), &map, &mut env).unwrap();
+    let (diags, _) = env.events.take_sorted();
+    let d = diags
+        .iter()
+        .find(|(_, _, d)| d.code().as_str() == "PLC0412")
+        .unwrap();
+    assert!(
+        d.2.message.starts_with(|c: char| c != '0'),
+        "{}",
+        d.2.message
+    );
+    let mut bits: Vec<u64> = r.x.iter().chain(&r.y).map(|v| v.to_bits()).collect();
+    bits.push(r.tau.to_bits());
+    assert_eq!(w2.calls, w.calls);
+    assert!(bits == plain);
 }
 
 #[test]

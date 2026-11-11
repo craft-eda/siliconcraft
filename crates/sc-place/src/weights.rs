@@ -34,6 +34,23 @@ pub trait NetWeigher {
     /// phase. The filler-only phase of a mixed-size run has no weigher. The default does nothing.
     fn phase(&mut self, _prefix: &str) {}
 
+    /// Called right after [`NetWeigher::phase`] with the iterations of the same phase that ran
+    /// before this descent (0 except in the descents of inflation rounds): the metrics of the
+    /// solver are numbered `base + iter`, and a weigher that records metrics numbers them the
+    /// same way. The default ignores it.
+    fn iter_base(&mut self, _base: usize) {}
+
+    /// The state that decides later calls (schedule, velocities, last weights), for a pause of
+    /// the solver: [`NetWeigher::restore`] puts it back, so a run that resumes after other
+    /// descents (inflation rounds) goes on as the run that never paused. The default has no
+    /// state.
+    fn save(&self) -> Option<Box<dyn std::any::Any>> {
+        None
+    }
+
+    /// Puts back a state of [`NetWeigher::save`] of the same weigher.
+    fn restore(&mut self, _state: &dyn std::any::Any) {}
+
     /// One weight per net of `m` (dead nets included), each finite and at least 1, for the
     /// lower-left corners `x` and `y` of the objects (fillers follow the objects and have no
     /// nets). `iter` is the iteration of the solver (0 before the first gradient). `job` is the

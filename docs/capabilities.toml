@@ -796,7 +796,7 @@ need = "Slack-aware net weighting"
 reference = "gpl -timing_driven"
 status = "done"
 issues = [125]
-note = "DREAMPlace 4.0 momentum net weights behind place.timing.enabled: the timer runs on the solver positions with the timing and wire knobs of the step and weights nets by slack, from the first iteration at overflow 0.5; runs with routability rounds and before the I/O pins are placed"
+note = "DREAMPlace 4.0 momentum net weights behind place.timing.enabled: the timer runs on the solver positions with the timing and wire knobs of the step and weights nets by slack, from the first iteration at overflow 0.5; runs with routability rounds, after the I/O pins are placed"
 
 [[capability]]
 area = "Placement"

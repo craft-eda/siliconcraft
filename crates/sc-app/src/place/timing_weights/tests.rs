@@ -379,6 +379,43 @@ fn one_update(sdc_text: &str, weight_max: f64) -> (Vec<(String, f64)>, Vec<super
     (named, w.stats().to_vec())
 }
 
+#[test]
+fn updates_are_numbered_with_the_iterations_before_the_descent() {
+    // The descents of inflation rounds restart their count at 1; the metrics carry
+    // `iter_base + iter`, as `place.global.*` does.
+    let reg = standard();
+    let dir = tempfile::tempdir().unwrap();
+    let mut ctx = session(&reg, dir.path(), Some(&loose_sdc()));
+    run(&reg, "place.global", &mut ctx, json!({"init": "center"})).unwrap();
+    let snap = ctx.db.snapshot();
+    let job = Job::new(None);
+    let (m, _) = PlaceModel::build(&snap, &job).unwrap();
+    let knobs = PlaceTimingKnobs {
+        enabled: true,
+        start_iter: 1,
+        start_overflow: 1.0,
+        interval: 1,
+        alpha: 0.5,
+        weight_max: 3.0,
+    };
+    let mut w = TimerWeigher::new(
+        &snap,
+        &m,
+        &knobs,
+        &TimingKnobs::default(),
+        &WireKnobs::default(),
+        &job,
+    )
+    .unwrap();
+    let x: Vec<f64> = m.objs.at.iter().map(|p| f64::from(p.x)).collect();
+    let y: Vec<f64> = m.objs.at.iter().map(|p| f64::from(p.y)).collect();
+    w.weights(1, &x, &y, &m, &job).unwrap();
+    w.iter_base(100);
+    w.weights(1, &x, &y, &m, &job).unwrap();
+    let iters: Vec<usize> = w.stats().iter().map(|u| u.iter).collect();
+    assert_eq!(iters, [1, 101]);
+}
+
 /// The constraints of `small.sdc` with a clock of 10 ns: no path violates.
 fn loose_sdc() -> String {
     std::fs::read_to_string(testdata("small.sdc"))
@@ -504,10 +541,9 @@ fn enabled_with_no_violations_matches_off() {
 }
 
 #[test]
-fn ports_without_an_io_pin_are_timed_at_their_net() {
-    // Before `floorplan.place_pins` a port has no place; the timer still needs one for every
-    // pin (`TIM0401` otherwise), so the port sits at the mean place of the other pins of its
-    // net.
+fn ports_without_an_io_pin_are_tim0401() {
+    // The timer needs a place for every pin; a port with no I/O pin has none, so timing waits
+    // for the pin steps (`floorplan.place_pins`).
     let reg = standard();
     let dir = tempfile::tempdir().unwrap();
     let text = std::fs::read_to_string(testdata("small.sdc")).unwrap();
@@ -519,16 +555,12 @@ fn ports_without_an_io_pin_are_timed_at_their_net() {
         json!({"status": "all"}),
     )
     .unwrap();
-    let _ = events(&mut ctx);
     timing_on(&mut ctx, 1, 5);
-    run(&reg, "place.global", &mut ctx, json!({"init": "center"})).unwrap();
-    let (_, met) = events(&mut ctx);
-    let wns: Vec<_> = met
-        .iter()
-        .filter(|m| m.name == "place.timing.wns")
-        .collect();
-    assert!(wns.len() > 1, "{} updates", wns.len());
-    assert!(wns.iter().all(|m| m.value.is_finite()));
+    let before = ctx.db.snapshot();
+    let e = run(&reg, "place.global", &mut ctx, json!({"init": "center"})).unwrap_err();
+    assert_eq!(e.code().as_str(), "TIM0401");
+    assert!(e.message.contains("has no location"), "{}", e.message);
+    assert_eq!(before.epoch, ctx.db.snapshot().epoch);
 }
 
 #[test]
@@ -542,7 +574,12 @@ fn violations_change_the_placement() {
     timing_on(&mut on, 20, 15);
     run(&reg, "place.global", &mut on, json!({"init": "center"})).unwrap();
     assert_ne!(positions(&off), positions(&on));
-    let (_, met) = events(&mut on);
+    let (diags, met) = events(&mut on);
+    // The worst slack was negative, so weights changed and `PLC0806` stays quiet.
+    assert!(
+        diags.iter().all(|d| d.code().as_str() != "PLC0806"),
+        "{diags:?}"
+    );
     assert!(
         met.iter()
             .filter(|m| m.name == "place.timing.weighted")

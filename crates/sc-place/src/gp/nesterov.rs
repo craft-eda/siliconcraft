@@ -414,15 +414,19 @@ pub(crate) struct Resume {
     lambda: f64,
     hpwl_prev: f64,
     iters: usize,
-    /// The net weights in force (the weigher keeps its own state).
+    /// The net weights in force.
     weights: Option<Vec<f64>>,
+    /// The state of the weigher at the pause ([`NetWeigher::save`]).
+    weigher: Option<Box<dyn std::any::Any>>,
 }
 
 /// [`descend`] that stops early at the overflow `pause` (above `phase.stop`) and returns the
 /// state it stopped in, and that goes on from such a state: with `resume` it skips the start and
 /// continues the iteration count (`Descent::iters` of a resumed run is the total, and the
 /// iterations of `phase.max_iters` count from the first run). A run without a pause and a run
-/// paused and resumed give the same bits, also with a net weigher: the weights in force are part of the state, and the weigher keeps its schedule.
+/// paused and resumed give the same bits, also with a net weigher: the weights in force and
+/// the state of the weigher ([`NetWeigher::save`]) are part of the state, so a resume after
+/// rounds goes on as the plain run would.
 #[allow(
     clippy::too_many_lines,
     clippy::many_single_char_names,
@@ -461,12 +465,16 @@ pub(crate) fn descend_with(
         if let Some(w) = weights.as_deref() {
             s.apply_weights(w);
         }
+        if let (Some(w), Some(state)) = (weigher.as_deref_mut(), r.weigher.as_deref()) {
+            w.restore(state);
+        }
         s.put(&v);
     } else {
         // Iteration 0: the start, its gradient, lambda_0 and the first reference point z.
         v = s.positions();
         if let Some(w) = weigher.as_deref_mut() {
             w.phase(phase.prefix);
+            w.iter_base(phase.iter_base);
         }
         weights = s.weights(weigher, 0, &v, &job)?;
         tau = s.charge(&v)?;
@@ -571,6 +579,7 @@ pub(crate) fn descend_with(
                 hpwl_prev,
                 iters,
                 weights: weights.clone(),
+                weigher: weigher.as_deref().and_then(|w| w.save()),
             });
             break;
         }
