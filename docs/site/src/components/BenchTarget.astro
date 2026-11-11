@@ -4,6 +4,7 @@
 // HTML; the trend lines are an enhancement (`BenchTrends.tsx`).
 import BenchBars from "./BenchBars.astro";
 import BenchTrends from "./BenchTrends.tsx";
+import Latest from "./BenchLatest.astro";
 import {
   type Run,
   type Stage,
@@ -14,6 +15,7 @@ import {
   latestRun,
   loadBenchmarks,
   isMarked,
+  latestTable,
   num,
   otherHostRuns,
   reachedStage,
@@ -55,6 +57,8 @@ const stageChanges = stageFlowChanges(stage, t, flowChanges);
 const { trends, bars } = splitCharts(stage, t);
 const timing = splitMetrics(t, stageTiming(all, stage.id));
 const groups = stageGroups(t, registryMetrics(all, stage.id));
+const timingTable = latestTable(t, timing.trends);
+const groupTables = groups.map((g) => latestTable(t, g.trends));
 const reached = rows.filter((r) => reachedStage(stage, r)).length;
 const failed = rows.filter((r) => r.status !== "ok");
 const columnHead = (label: string, unit: string) => (unit ? `${label} (${unit})` : label);
@@ -90,12 +94,18 @@ const columnHead = (label: string, unit: string) => (unit ? `${label} (${unit})`
       </div>
     ) : null
   }
-  {trends.length + bars.length + timing.trends.length + timing.bars.length === 0 ? <p>No design of this target has a value at this stage yet.</p> : null}
+  {trends.length + bars.length + timing.trends.length + timing.bars.length + groups.length === 0 ? <p>No design of this target has a value at this stage yet.</p> : null}
   {
     timing.trends.length + timing.bars.length > 0 ? (
       <>
         <p class="bench-block"><strong>Stage timing</strong>: setup and hold slack at the end of the stage.</p>
-        {timing.trends.length > 0 ? <BenchTrends data={trendData(t, timing.trends)} client:only="react" /> : null}
+        {timing.trends.length > 0 ? (
+          <>
+            <BenchTrends data={trendData(t, timing.trends)} client:only="react" />
+            <noscript><p>The charts need JavaScript. The table has the latest values.</p></noscript>
+            <Latest table={timingTable} />
+          </>
+        ) : null}
         {timing.bars.length > 0 ? (
           <div class="bench-bar-grid">
             {timing.bars.map((m) => <BenchBars chart={barChart(t, m)} />)}
@@ -108,10 +118,16 @@ const columnHead = (label: string, unit: string) => (unit ? `${label} (${unit})`
     groups.length > 0 ? (
       <>
         <p class="bench-block"><strong>Every step of the stage</strong>, one section per step in flow order. Open a step to see its charts.</p>
-        {groups.map((g) => (
+        {groups.map((g, i) => (
           <details class="bench-more bench-step">
             <summary>{g.step} ({g.trends.length + g.bars.length} metrics)</summary>
-            {g.trends.length > 0 ? <BenchTrends data={trendData(t, g.trends)} lazy client:only="react" /> : null}
+            {g.trends.length > 0 ? (
+              <>
+                <BenchTrends data={trendData(t, g.trends)} lazy client:only="react" />
+                <noscript><p>The charts need JavaScript. The table has the latest values.</p></noscript>
+                <Latest table={groupTables[i]!} />
+              </>
+            ) : null}
             {g.bars.length > 0 ? (
               <div class="bench-bar-grid">
                 {g.bars.map((m) => <BenchBars chart={barChart(t, m)} />)}
@@ -119,7 +135,6 @@ const columnHead = (label: string, unit: string) => (unit ? `${label} (${unit})`
             ) : null}
           </details>
         ))}
-        <noscript><p>The trend lines need JavaScript. The bars show the latest values.</p></noscript>
       </>
     ) : null
   }

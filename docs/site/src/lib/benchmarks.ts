@@ -202,6 +202,9 @@ export function rowValue(r: Row, key: string): number | undefined {
   return typeof v === "number" ? v : undefined;
 }
 
+/** The value of a metric in a row that may not exist. */
+const valueIn = (r: Row | undefined, key: string): number | undefined => (r ? rowValue(r, key) : undefined);
+
 const toMetric = (e: RegistryEntry): Metric => ({
   key: e.key,
   label: e.label,
@@ -456,6 +459,28 @@ export function splitMetrics(t: Target, metrics: Metric[]): { trends: Metric[]; 
   return { trends, bars };
 }
 
+/** The latest value of each design for each metric with a value, for the table that stands in for
+ *  the trend lines without JavaScript. The designs are those of the rows listed, sorted. */
+export function latestTable(
+  t: Target,
+  metrics: Metric[],
+): { designs: string[]; rows: { metric: Metric; values: (number | undefined)[] }[] } {
+  const designs = [...new Set(t.runs.flatMap((r) => r.rows.map((x) => x.design_id)))].sort();
+  const rows = metrics
+    .map((metric) => ({
+      metric,
+      values: designs.map((d) => {
+        for (const run of [...metricRuns(t, metric)].reverse()) {
+          const v = valueIn(run.rows.find((x) => x.design_id === d), metric.key);
+          if (v !== undefined) return v;
+        }
+        return undefined;
+      }),
+    }))
+    .filter((r) => r.values.some((v) => v !== undefined));
+  return { designs, rows };
+}
+
 /** The charts of one step of the flow. */
 export interface StepGroup {
   step: string;
@@ -550,7 +575,7 @@ export function trendData(t: Target, metrics: Metric[]) {
   for (const m of metrics) {
     const keep = metricRuns(t, m);
     const series = designs.map((d) =>
-      runs.map((run) => (keep.includes(run) ? (rowValue(find(run, d) ?? ({} as Row), m.key) ?? null) : null)),
+      runs.map((run) => (keep.includes(run) ? (valueIn(find(run, d), m.key) ?? null) : null)),
     );
     values[m.key] = series;
     first[m.key] = Math.max(0, runs.findIndex((_, i) => series.some((s) => s[i] !== null)));

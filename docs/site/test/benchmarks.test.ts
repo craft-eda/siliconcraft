@@ -10,6 +10,7 @@ import {
   barChart,
   changeText,
   getStage,
+  latestTable,
   overviewTile,
   registryMetrics,
   splitCharts,
@@ -219,4 +220,21 @@ test("a change of a registry metric shows its label and both values", () => {
   assert.equal(changeText(change, [withUnit]), "cts: skew 1,234.5 to 1,300.0 ps (+5.3 %)");
   assert.equal(changeText(change, []), "cts.buffers 1,234.5 to 1,300.0 (+5.3 %)");
   assert.equal(changeText({ design_id: "d", kind: "cpu", from: 1, to: 2, pct: 100 }, []), "CPU time 1.0 to 2.0 s (+100.0 %)");
+});
+
+test("the table of a block has the latest value of each design and leaves out a metric without one", () => {
+  const extra = registryMetrics({ metrics: registry }, "placement");
+  const t = target("h", [
+    run("a", "h", [row("x", { metrics: { "repair.moves": 4 } }), row("y", { metrics: { "repair.moves": 7 } })]),
+    run("b", "h", [row("x", { metrics: { "repair.moves": 5, "buffer.moves": 1.25 } })]),
+  ]);
+  const table = latestTable(t, extra);
+  assert.deepEqual(table.designs, ["x", "y"]);
+  assert.deepEqual(
+    table.rows.map((r) => [r.metric.key, r.values]),
+    [
+      ["repair.moves", [5, 7]],
+      ["buffer.moves", [1.25, undefined]],
+    ],
+  );
 });
