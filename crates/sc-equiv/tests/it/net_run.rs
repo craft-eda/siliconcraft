@@ -932,8 +932,8 @@ fn a_black_box_is_proved_cell_by_cell() {
     assert!(!bits.iter().any(|b| b.contains(".clk")), "{bits:?}");
 }
 
-/// The netlist that `io.write_verilog` writes for the memories: every bit of a bus pin bound on
-/// its own, under its escaped name.
+/// A netlist of the memories with every bit of a bus pin bound on its own, under its escaped
+/// name (a form the loader accepts; `io.write_verilog` writes a bus pin as one connection).
 fn bbmem_by_bits(swap: bool) -> String {
     let mut text = String::from(
         "module net_bbmem (clk_i, en_i, d_i, q_o, w_o);
@@ -1029,7 +1029,7 @@ fn bbmem_differences(text: &str) -> Vec<String> {
 
 #[test]
 fn an_input_bit_left_out_of_a_bus_pin_is_undriven() {
-    // `io.write_verilog` leaves an unconnected bit out; the bus keeps its width.
+    // A netlist may leave an unconnected bit out; the bus keeps its width.
     let text = bbmem_by_bits(false).replace(" .\\d[3] (d_i[3]),", "");
     assert_eq!(bbmem_differences(&text), ["inst:wide.d[3]"]);
 }

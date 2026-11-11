@@ -504,8 +504,9 @@ fn lib_master(d: &Design, c: LibCellId) -> Res<&sc_db::library::Master> {
 /// Writes `d` as structural Verilog.
 ///
 /// The output is deterministic. Reading it with `load`, the library set of `d` and the same
-/// `top` gives a design equal to `d` by [`Design::content_eq`]. Nets with partial buses reach a
-/// fixed point after one round.
+/// `top` gives a design equal to `d` by [`Design::content_eq`], with two exceptions that reach a
+/// fixed point after one round: nets with partial buses, and an unconnected bit of a library bus
+/// pin, which is written as its own declared wire `sc_open_<k>` and reloads as that net.
 ///
 /// # Errors
 ///

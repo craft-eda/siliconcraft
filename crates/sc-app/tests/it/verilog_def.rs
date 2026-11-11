@@ -114,7 +114,7 @@ fn verilog_then_def_sky130() {
     assert_eq!(design.io_pins.len(), 10);
 
     // A fresh session reads the written files. The Verilog writer is `content_eq` for designs
-    // without partial buses (this one has none) and DEF 5.8 carries all of the placement, so
+    // without partial buses and without unconnected library bus bits (this one has neither) and DEF 5.8 carries all of the placement, so
     // the design equals the one of the run.
     let second_flow = [
         step("load", "lib.load", &load),
