@@ -579,19 +579,29 @@ fn header_block(ui: &mut Ui, p: &super::PathFull) {
                         egui::FontId::proportional(11.5),
                         tok.text_dim,
                     );
-                    let mut job = egui::text::LayoutJob::default();
-                    job.append(v, 0.0, egui::TextFormat::simple(mono(11.0), tok.text));
+                    // The note keeps its width; the name is cut by component to what is left.
+                    let note_font = egui::FontId::proportional(11.5);
+                    let note_w = if note.is_empty() {
+                        0.0
+                    } else {
+                        ui.painter()
+                            .layout_no_wrap(note.to_owned(), note_font.clone(), tok.text_dim)
+                            .size()
+                            .x
+                            + 10.0
+                    };
+                    ui.scope(|ui| {
+                        ui.set_max_width((ui.available_width() - note_w).max(20.0));
+                        kit::table::name_label(ui, v, mono(11.0), tok.text, false);
+                    });
                     if !note.is_empty() {
-                        job.append(
-                            note,
-                            6.0,
-                            egui::TextFormat::simple(
-                                egui::FontId::proportional(11.5),
-                                tok.text_dim,
-                            ),
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(note).font(note_font).color(tok.text_dim),
+                            )
+                            .truncate(),
                         );
                     }
-                    ui.add(egui::Label::new(job).truncate()).on_hover_text(v);
                 });
             };
             ui.spacing_mut().item_spacing.y = 3.0;
@@ -782,12 +792,18 @@ fn path_table(
                                 .color(tok.text_dim),
                         );
                     }
-                    cell_text(
-                        ui,
-                        r,
-                        r.point.clone(),
-                        matches!(r.kind, RowKind::Pin | RowKind::Net),
-                    );
+                    if matches!(r.kind, RowKind::Pin | RowKind::Net) {
+                        // A pin or a net name: cut by component, the whole name on hover.
+                        kit::table::name_label(
+                            ui,
+                            &r.point,
+                            mono(11.0),
+                            row_color(r.kind, ui),
+                            r.kind == RowKind::Net,
+                        );
+                    } else {
+                        cell_text(ui, r, r.point.clone(), false);
+                    }
                 }
                 Column::Cell => cell_text(ui, r, r.cell.clone(), true),
                 Column::Fo => cell_text(

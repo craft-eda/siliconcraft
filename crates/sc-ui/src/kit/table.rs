@@ -241,28 +241,67 @@ pub fn split_leaf(path: &str) -> (&str, &str) {
     }
 }
 
-/// `path` cut from the left to fit `max_width` as measured by `measure`: the whole text when it
-/// fits, else `…` and the longest tail that fits, never shorter than the leaf. The leaf alone
-/// is returned when even it does not fit (the caller clips).
-pub fn fit_leaf(path: &str, max_width: f32, measure: impl Fn(&str) -> f32) -> String {
+/// `path` shortened to fit `max_width` as measured by `measure`, by path component: the whole
+/// name when it fits, else the first component, `/…/` and as many trailing components as fit;
+/// else `…/` and the trailing components; else `…` and the longest tail of the name that fits
+/// (at least one character, the caller clips).
+pub fn fit_name(path: &str, max_width: f32, measure: impl Fn(&str) -> f32) -> String {
     if measure(path) <= max_width {
         return path.to_owned();
     }
-    let (_, leaf) = split_leaf(path);
-    let starts: Vec<usize> = path.char_indices().map(|(i, _)| i).collect();
-    let leaf_start = path.len() - leaf.len();
-    // The longest tail first: the first start whose "…" + tail fits.
-    for &s in &starts {
-        if s > leaf_start {
-            break;
+    let parts: Vec<&str> = path.split('/').collect();
+    let n = parts.len();
+    let tail = |k: usize| parts[n - k..].join("/");
+    if n > 2 {
+        for k in (1..=n - 2).rev() {
+            let text = format!("{}/…/{}", parts[0], tail(k));
+            if measure(&text) <= max_width {
+                return text;
+            }
         }
-        let tail = &path[s..];
-        let text = format!("…{tail}");
-        if measure(&text) <= max_width || s == leaf_start {
+    }
+    if n > 1 {
+        for k in (1..n).rev() {
+            let text = format!("…/{}", tail(k));
+            if measure(&text) <= max_width {
+                return text;
+            }
+        }
+    }
+    // Not even the last component: its end (and what lies before it, if that still fits).
+    let starts: Vec<usize> = path.char_indices().map(|(i, _)| i).collect();
+    for &st in &starts {
+        let text = format!("…{}", &path[st..]);
+        if measure(&text) <= max_width {
             return text;
         }
     }
-    leaf.to_owned()
+    let last = starts.last().copied().unwrap_or(0);
+    format!("…{}", &path[last..])
+}
+
+/// A name as one label cut by path component to the width left, in `font` and `color`, with
+/// the whole name as the tooltip.
+pub fn name_label(
+    ui: &mut Ui,
+    name: &str,
+    font: egui::FontId,
+    color: egui::Color32,
+    italics: bool,
+) -> egui::Response {
+    let width = ui.available_width();
+    let shown = fit_name(name, width, |s| {
+        ui.painter()
+            .layout_no_wrap(s.to_owned(), font.clone(), color)
+            .size()
+            .x
+    });
+    let mut text = RichText::new(shown).font(font).color(color);
+    if italics {
+        text = text.italics();
+    }
+    ui.add(egui::Label::new(text).truncate())
+        .on_hover_text(name)
 }
 
 /// A hierarchical name cell: the path dim and the leaf in the text colour, cut from the left.
@@ -270,7 +309,7 @@ pub fn name_cell(ui: &mut Ui, path: &str) {
     let t = tokens(ui.ctx());
     let font = mono(11.0);
     let width = ui.available_width();
-    let shown = fit_leaf(path, width, |s| {
+    let shown = fit_name(path, width, |s| {
         ui.painter()
             .layout_no_wrap(s.to_owned(), font.clone(), t.text)
             .size()
@@ -337,34 +376,43 @@ mod tests {
 
     #[test]
     fn a_name_that_fits_is_kept_whole() {
-        assert_eq!(fit_leaf("a/b/c", 5.0, m), "a/b/c");
+        assert_eq!(fit_name("a/b/c", 5.0, m), "a/b/c");
+        assert_eq!(fit_name("", 0.0, m), "");
+        assert_eq!(fit_name("top", 3.0, m), "top");
     }
 
     #[test]
-    fn a_long_name_loses_its_head_and_keeps_the_leaf() {
-        let p = "i_cva6/ex_stage_i/i_mult/res_q_reg[31]";
-        let s = fit_leaf(p, 20.0, m);
-        assert!(s.starts_with('…') && s.ends_with("res_q_reg[31]"), "{s}");
-        assert!(m(&s) <= 20.0, "{s}");
-        // As long as it can be: one more character of the head would not fit.
-        let longer = format!("…{}", &p[p.len() - (s.chars().count() - 1 + 1)..]);
-        assert!(m(&longer) > 20.0, "{s} vs {longer}");
+    fn a_long_name_keeps_the_first_and_the_trailing_components() {
+        let p = "i_ibex/core/x/g0/Y";
+        assert_eq!(fit_name(p, 13.0, m), "i_ibex/…/g0/Y");
+        // One more point and the next component comes back.
+        assert_eq!(fit_name(p, 15.0, m), "i_ibex/…/x/g0/Y");
+        // Less room: the last component only.
+        assert_eq!(fit_name(p, 10.0, m), "i_ibex/…/Y");
     }
 
     #[test]
-    fn a_leaf_wider_than_the_cell_is_still_shown_from_its_start() {
-        let s = fit_leaf("a/very_long_leaf_name", 4.0, m);
-        assert_eq!(s, "…very_long_leaf_name");
-        assert_eq!(
-            fit_leaf("noslash_longer_than_cell", 3.0, m),
-            "…noslash_longer_than_cell"
-        );
+    fn when_the_head_does_not_fit_the_trailing_components_stay() {
+        let p = "i_ibex/core/x/g0/Y";
+        assert_eq!(fit_name(p, 6.0, m), "…/g0/Y");
+        assert_eq!(fit_name(p, 3.0, m), "…/Y");
+        assert_eq!(fit_name("a/b", 2.0, m), "…b");
+    }
+
+    #[test]
+    fn a_last_component_that_is_too_long_keeps_its_end() {
+        assert_eq!(fit_name("i_ibex/core/long_name_g0", 5.0, m), "…e_g0");
+        // A name without a separator is cut the same way.
+        assert_eq!(fit_name("noslash_longer_than_cell", 6.0, m), "…_cell");
+        let one = fit_name("abcdef", 0.0, m);
+        assert_eq!(one, "…f", "never empty: the clip is the caller's");
     }
 
     #[test]
     fn multibyte_names_are_cut_on_character_boundaries() {
-        let s = fit_leaf("é/ü/ö_leaf", 7.0, m);
-        assert!(s.is_char_boundary(0) && s.ends_with("ö_leaf"), "{s}");
+        let s = fit_name("é/ü/ö_leaf", 7.0, m);
+        assert!(s.ends_with("leaf"), "{s}");
+        assert!(m(&s) <= 7.0, "{s}");
     }
 
     #[test]
