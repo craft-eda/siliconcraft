@@ -77,8 +77,8 @@ pub enum Req {
         cid: String,
         /// The text.
         q: String,
-        /// The cursor.
-        after: u64,
+        /// The cursor: the reference of the last row of the page before.
+        after: Option<String>,
     },
     /// The children of a node (`None`: the top).
     Hierarchy {
@@ -151,7 +151,7 @@ pub enum Resp {
         /// The rows.
         items: Vec<Entry>,
         /// The next cursor.
-        next: Option<u64>,
+        next: Option<String>,
     },
     /// A hierarchy page.
     Hierarchy {
@@ -472,7 +472,7 @@ fn serve_job(api: &Api, shared: &Mutex<Shared>, req: Req) -> Resp {
             Ok(p) => Resp::Properties(p),
             Err(e) => fail(e),
         },
-        Req::Search { cid, q, after } => match api.search(&cid, &q, after, 100) {
+        Req::Search { cid, q, after } => match api.search(&cid, &q, after.as_deref(), 100) {
             Ok(p) => Resp::Search {
                 items: p.items,
                 next: p.next,

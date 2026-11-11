@@ -1,0 +1,316 @@
+//! The object model of the design queries: the kinds of object, their fields, and how an object is
+//! named and referenced. `design.find` and `design.object` both read it, and the field reference
+//! of the documentation is generated from it, so a field is written down once.
+//!
+//! A name is the flat name the netlist gives: an instance and a net by their name, a pin as
+//! `instance/pin`, a port by its name, a module by its name. A reference is a name with the kind
+//! in front, `inst:i_ibex/u_core/g0`, `net:clk`, `pin:u0/A`, `port:d[3]`, `module:top`; a reference
+//! can also be a kind and a row (`kind` and `id`). In a design that keeps its hierarchy the full
+//! name is the path of instance names from the top module and then the local name (see
+//! `names.rs`), so two modules with the same local name are told apart by their paths.
+
+use sc_core::id::{NetId, PinId, PortId};
+use sc_core::names::NameLookup;
+use sc_ctree::Obj;
+use sc_ctree::netlist::{net_name, obj_name};
+use sc_db::Design;
+
+use super::{Error, Kind, instance_live, invalid, module_live, net_live};
+
+/// The type of a field, for the reference.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FieldType {
+    /// Text.
+    Text,
+    /// A whole number in DBU.
+    Dbu,
+    /// `true` or `false`.
+    Bool,
+}
+
+impl FieldType {
+    /// The name in the reference.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            FieldType::Text => "text",
+            FieldType::Dbu => "dbu",
+            FieldType::Bool => "bool",
+        }
+    }
+}
+
+/// One field of a kind: what `design.object` lists under `fields`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FieldDef {
+    /// The kind that has it.
+    pub kind: Kind,
+    /// The name in the output.
+    pub name: &'static str,
+    /// Its type.
+    pub ty: FieldType,
+    /// What it is, and when it is absent.
+    pub doc: &'static str,
+}
+
+const fn f(kind: Kind, name: &'static str, ty: FieldType, doc: &'static str) -> FieldDef {
+    FieldDef {
+        kind,
+        name,
+        ty,
+        doc,
+    }
+}
+
+/// The fields of every kind, in the order `design.object` lists them.
+pub const FIELDS: &[FieldDef] = &[
+    f(
+        Kind::Module,
+        "top",
+        FieldType::Bool,
+        "Whether it is the top module of the design.",
+    ),
+    f(
+        Kind::Instance,
+        "module",
+        FieldType::Text,
+        "The module that contains the instance.",
+    ),
+    f(
+        Kind::Instance,
+        "master_kind",
+        FieldType::Text,
+        "`module` for an instance of a module, `library_cell` for an instance of a cell.",
+    ),
+    f(
+        Kind::Instance,
+        "master",
+        FieldType::Text,
+        "The name of the module or the library cell; absent when the master is deleted or not in the library.",
+    ),
+    f(
+        Kind::Instance,
+        "status",
+        FieldType::Text,
+        "`unplaced`, `placed` or `fixed`.",
+    ),
+    f(
+        Kind::Instance,
+        "orientation",
+        FieldType::Text,
+        "`N`, `S`, `E`, `W`, `FN`, `FS`, `FE` or `FW`; absent when unplaced.",
+    ),
+    f(
+        Kind::Instance,
+        "x",
+        FieldType::Dbu,
+        "The x of the origin; absent when unplaced.",
+    ),
+    f(
+        Kind::Instance,
+        "y",
+        FieldType::Dbu,
+        "The y of the origin; absent when unplaced.",
+    ),
+    f(
+        Kind::Net,
+        "module",
+        FieldType::Text,
+        "The module that contains the net.",
+    ),
+    f(
+        Kind::Net,
+        "constant",
+        FieldType::Text,
+        "`0` or `1` for a net tied to a constant; absent otherwise.",
+    ),
+    f(
+        Kind::Pin,
+        "instance",
+        FieldType::Text,
+        "The instance of the pin.",
+    ),
+    f(
+        Kind::Pin,
+        "net",
+        FieldType::Text,
+        "The net the pin is on; absent when it is not connected.",
+    ),
+    f(
+        Kind::Port,
+        "module",
+        FieldType::Text,
+        "The module that has the port.",
+    ),
+];
+
+/// What every object has, whatever its kind: the base properties of `design.object` and the items
+/// of `design.find`.
+pub const BASE: &[(&str, &str, &str)] = &[
+    (
+        "kind",
+        "text",
+        "`module`, `instance`, `net`, `pin` or `port`.",
+    ),
+    (
+        "id",
+        "u32",
+        "The row of the object in its table, in creation order.",
+    ),
+    (
+        "name",
+        "text",
+        "The name, see the module documentation of the model.",
+    ),
+    (
+        "ref",
+        "text",
+        "The typed reference of the object: `inst:`, `net:`, `pin:`, `port:` or `module:` and the name.",
+    ),
+    (
+        "rect",
+        "dbu[4]",
+        "`design.object` only: `[x0, y0, x1, y1]`, the box of a placed instance with a library master.",
+    ),
+];
+
+/// The fields of one kind.
+pub fn fields_of(kind: Kind) -> impl Iterator<Item = &'static FieldDef> {
+    FIELDS.iter().filter(move |d| d.kind == kind)
+}
+
+/// Whether `kind` has a field `name`.
+#[must_use]
+pub fn has_field(kind: Kind, name: &str) -> bool {
+    fields_of(kind).any(|d| d.name == name)
+}
+
+/// The kinds in the order of a cursor over several kinds: the order of the enum.
+pub const KINDS: [Kind; 5] = [
+    Kind::Module,
+    Kind::Instance,
+    Kind::Net,
+    Kind::Pin,
+    Kind::Port,
+];
+
+/// The prefix of a reference of this kind.
+#[must_use]
+pub fn prefix(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Module => "module",
+        Kind::Instance => "inst",
+        Kind::Net => "net",
+        Kind::Pin => "pin",
+        Kind::Port => "port",
+    }
+}
+
+/// The reference text of an object.
+#[must_use]
+pub fn ref_text(kind: Kind, name: &str) -> String {
+    format!("{}:{name}", prefix(kind))
+}
+
+/// The kind and the name of a reference text.
+///
+/// # Errors
+/// `InvalidParams` when it has no known prefix or no name.
+pub fn parse_ref(text: &str) -> Result<(Kind, &str), Error> {
+    let (p, name) = text
+        .split_once(':')
+        .ok_or_else(|| invalid("a reference is `kind:name`, for example `inst:u0`"))?;
+    let kind = KINDS.into_iter().find(|k| prefix(*k) == p).ok_or_else(|| {
+        invalid("a reference starts with `module:`, `inst:`, `net:`, `pin:` or `port:`")
+    })?;
+    if name.is_empty() {
+        return Err(invalid("a reference has a name after the colon"));
+    }
+    Ok((kind, name))
+}
+
+/// Whether row `id` of `kind` is a live object.
+#[must_use]
+pub fn live(d: &Design, kind: Kind, id: u32) -> bool {
+    match kind {
+        Kind::Module => module_live(d, id),
+        Kind::Instance => instance_live(d, id),
+        Kind::Net => net_live(d, id),
+        Kind::Pin => {
+            id < d.pins.len()
+                && *d.pins.alive.get(id)
+                && instance_live(d, d.pins.inst.get(id).raw())
+        }
+        Kind::Port => {
+            id < d.ports.len()
+                && *d.ports.alive.get(id)
+                && module_live(d, d.ports.module.get(id).raw())
+        }
+    }
+}
+
+/// The number of rows of the table of `kind`, dead ones included.
+#[must_use]
+pub fn rows(d: &Design, kind: Kind) -> u32 {
+    match kind {
+        Kind::Module => d.modules.len(),
+        Kind::Instance => d.insts.len(),
+        Kind::Net => d.nets.len(),
+        Kind::Pin => d.pins.len(),
+        Kind::Port => d.ports.len(),
+    }
+}
+
+/// The name of a live object (see the module documentation).
+#[must_use]
+pub fn name_of(d: &Design, kind: Kind, id: u32) -> String {
+    match kind {
+        Kind::Module => d.name(*d.modules.name.get(id)).to_owned(),
+        Kind::Instance => d.name(*d.insts.name.get(id)).to_owned(),
+        Kind::Net => net_name(d, NetId::new(id)),
+        Kind::Pin => obj_name(d, Obj::Pin(PinId::new(id))),
+        Kind::Port => obj_name(d, Obj::Port(PortId::new(id))),
+    }
+}
+
+/// The row of the object of `kind` with the full name `name`: one lookup in the name index of the
+/// view, no scan of the tables.
+///
+/// # Errors
+/// `NotFound` when no live object has the name, `Ambiguous` when two have.
+pub fn resolve(
+    d: &Design,
+    index: &super::ObjectIndex,
+    kind: Kind,
+    name: &str,
+) -> Result<u32, Error> {
+    index.get(d)?.get(kind, name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_reference_is_a_kind_and_a_name() {
+        assert_eq!(
+            parse_ref("inst:u_core/g0").unwrap(),
+            (Kind::Instance, "u_core/g0")
+        );
+        assert_eq!(parse_ref("pin:u0/A").unwrap(), (Kind::Pin, "u0/A"));
+        assert_eq!(parse_ref("net:d[3]").unwrap(), (Kind::Net, "d[3]"));
+        for bad in ["u0", "gate:u0", "inst:", ":u0"] {
+            assert!(parse_ref(bad).is_err(), "{bad}");
+        }
+        assert_eq!(ref_text(Kind::Port, "clk"), "port:clk");
+    }
+
+    #[test]
+    fn every_field_is_documented_once_per_kind() {
+        let mut seen = std::collections::BTreeSet::new();
+        for d in FIELDS {
+            assert!(!d.doc.is_empty(), "{} has no text", d.name);
+            assert!(seen.insert((d.kind.name(), d.name)), "{} twice", d.name);
+        }
+    }
+}

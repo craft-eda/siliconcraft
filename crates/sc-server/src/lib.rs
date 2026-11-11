@@ -63,6 +63,8 @@ pub struct Config {
     pub max_changed_tiles: usize,
     /// The most paths one `timing.paths` request may scan for a `from` name.
     pub max_scan: usize,
+    /// The most rows one `design.find` may visit.
+    pub max_work: u64,
     /// The largest body of a command reply in bytes; a bigger one is a 413.
     pub max_timing_bytes: usize,
 }
@@ -82,6 +84,7 @@ impl Default for Config {
             previous_ttl: Duration::from_secs(60),
             max_changed_tiles: 4096,
             max_scan: 2000,
+            max_work: 200_000_000,
             max_timing_bytes: 4 << 20,
         }
     }

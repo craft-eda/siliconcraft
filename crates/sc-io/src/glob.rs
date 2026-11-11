@@ -53,6 +53,27 @@ impl Pattern {
         }
     }
 
+    /// The pattern as a regular expression over characters, for an automaton: a literal
+    /// character is itself, `*` is any run of characters (`(?s:.)*`) and the one-character
+    /// wildcard is `(?s:.)`. It is meant to be anchored at both ends by the caller.
+    #[must_use]
+    pub fn regex(&self) -> String {
+        let mut out = String::new();
+        for p in &self.pat {
+            match p {
+                Pat::Lit(c) => {
+                    if "\\.+*?()|[]{}^$#&-~".contains(*c) {
+                        out.push('\\');
+                    }
+                    out.push(*c);
+                }
+                Pat::One => out.push_str("(?s:.)"),
+                Pat::Any => out.push_str("(?s:.)*"),
+            }
+        }
+        out
+    }
+
     /// The pattern as it was written, for messages.
     #[must_use]
     pub fn as_str(&self) -> &str {
@@ -125,6 +146,14 @@ mod tests {
     fn m(p: &str, s: &str) -> bool {
         let mut left = u64::MAX;
         Pattern::parse(p).matches(s, &mut left).unwrap()
+    }
+
+    #[test]
+    fn the_regular_expression_of_a_pattern_escapes_what_is_plain() {
+        assert_eq!(Pattern::parse("u*x?").regex(), "u(?s:.)*x(?s:.)");
+        // A backslash makes a wildcard plain; a character that a regular expression reads as an
+        // operator is escaped.
+        assert_eq!(Pattern::parse("a\\*b.c[0]").regex(), "a\\*b\\.c\\[0\\]");
     }
 
     #[test]

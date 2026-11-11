@@ -1,7 +1,6 @@
 //! The JSON client of `sc serve`: status, inspection and control. Blocking; it runs on worker
 //! threads, never on the UI thread.
 
-use std::fmt::Write as _;
 use std::path::Path;
 
 use sc_tiles::http::{Conn, Target};
@@ -146,11 +145,17 @@ pub struct PointRow {
     pub y: Option<i32>,
     /// `driver`, `load` or `bidir`.
     pub dir: String,
+    /// The box of the instance of a pin.
+    #[serde(default)]
+    pub rect: Option<[i32; 4]>,
 }
 
 /// The name of a pin or port in a [`PointRow`].
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct PinRef {
+    /// `pin` or `port`.
+    #[serde(default)]
+    pub kind: String,
     /// The row.
     pub id: u32,
     /// The pin or port name.
@@ -221,6 +226,31 @@ pub struct Page<T> {
     pub items: Vec<T>,
     /// The cursor of the next page, if there is one.
     pub next: Option<u64>,
+}
+
+/// The answer of `design.object`: the properties and the parts that were asked for.
+#[derive(Clone, Debug, Deserialize)]
+struct Object {
+    kind: String,
+    id: u32,
+    name: String,
+    #[serde(default)]
+    pins: Option<Page<PointRow>>,
+    #[serde(default)]
+    children: Option<Page<Entry>>,
+    #[serde(default)]
+    shapes: Option<ShapesReply>,
+    #[serde(default)]
+    connections: Option<Page<ConnRow>>,
+}
+
+/// A page of a search: the cursor is the reference of the last row.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct SearchPage {
+    /// The rows.
+    pub items: Vec<Entry>,
+    /// The cursor of the next page, if there is one.
+    pub next: Option<String>,
 }
 
 /// What is known about an object.
@@ -296,18 +326,6 @@ pub struct Observations {
 #[derive(Clone, Debug)]
 pub struct Api {
     target: Target,
-}
-
-pub(crate) fn encode(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for b in s.bytes() {
-        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
-            out.push(char::from(b));
-        } else {
-            let _ = write!(out, "%{b:02X}");
-        }
-    }
-    out
 }
 
 /// The error of an answer that is not a 200.
@@ -411,30 +429,49 @@ impl Api {
         Ok(st)
     }
 
-    /// `GET /v1/{cid}/object/{kind}/{id}`.
+    /// `POST /v1/{cid}/cmd/{name}`: the servable command `name` with `params`; its output.
+    fn cmd<T: for<'de> Deserialize<'de>>(
+        &self,
+        cid: &str,
+        name: &str,
+        params: &Value,
+    ) -> Result<T, Fail> {
+        self.json("POST", &format!("/v1/{cid}/cmd/{name}"), Some(params))
+    }
+
+    /// `design.object` of `kind` and `id`: the properties.
     ///
     /// # Errors
     /// [`Fail`].
     pub fn properties(&self, cid: &str, kind: &str, id: u32) -> Result<Props, Fail> {
-        self.json("GET", &format!("/v1/{cid}/object/{kind}/{id}"), None)
+        self.cmd(cid, "design.object", &json!({"kind": kind, "id": id}))
     }
 
-    /// `GET /v1/{cid}/search`.
+    /// `design.find` for the instances and nets whose name contains `q`.
     ///
     /// # Errors
     /// [`Fail`].
-    pub fn search(&self, cid: &str, q: &str, after: u64, limit: u32) -> Result<Page<Entry>, Fail> {
-        self.json(
-            "GET",
-            &format!(
-                "/v1/{cid}/search?q={}&after={after}&limit={limit}",
-                encode(q)
-            ),
-            None,
+    pub fn search(
+        &self,
+        cid: &str,
+        q: &str,
+        after: Option<&str>,
+        limit: u32,
+    ) -> Result<SearchPage, Fail> {
+        self.cmd(
+            cid,
+            "design.find",
+            &json!({
+                "kind": ["instance", "net"],
+                "name": format!("*{q}*"),
+                "after": after,
+                "limit": limit,
+            }),
         )
     }
 
-    /// `GET /v1/{cid}/hierarchy`.
+    /// `design.object` with `children`: the top module, or the instances in a module or in an
+    /// instance of a module.
     ///
     /// # Errors
     /// [`Fail`].
@@ -445,27 +482,54 @@ impl Api {
         after: u64,
         limit: u32,
     ) -> Result<Page<Entry>, Fail> {
-        let parent = parent.map_or(String::new(), |(k, id)| format!("&parent={k}:{id}"));
-        self.json(
-            "GET",
-            &format!("/v1/{cid}/hierarchy?after={after}&limit={limit}{parent}"),
-            None,
-        )
+        let Some((kind, id)) = parent else {
+            // The top module is the object without a reference.
+            let top: Object = self.cmd(cid, "design.object", &json!({}))?;
+            return Ok(Page {
+                items: vec![Entry {
+                    kind: top.kind,
+                    id: top.id,
+                    name: top.name,
+                    module: None,
+                    has_children: true,
+                }],
+                next: None,
+            });
+        };
+        let o: Object = self.cmd(
+            cid,
+            "design.object",
+            &json!({"kind": kind, "id": id, "include": "children", "after": after, "limit": limit}),
+        )?;
+        Ok(o.children.unwrap_or(Page {
+            items: Vec::new(),
+            next: None,
+        }))
     }
 
-    /// `GET /v1/{cid}/net/{id}`.
+    /// `design.object` of a net with `pins`: its pins and ports.
     ///
     /// # Errors
     /// [`Fail`].
     pub fn net(&self, cid: &str, id: u32, after: u64, limit: u32) -> Result<Page<Endpoint>, Fail> {
-        self.json(
-            "GET",
-            &format!("/v1/{cid}/net/{id}?after={after}&limit={limit}"),
-            None,
-        )
+        let p = self.net_pins(cid, id, after, limit)?;
+        Ok(Page {
+            items: p
+                .items
+                .into_iter()
+                .map(|r| Endpoint {
+                    kind: r.pin.kind,
+                    id: r.pin.id,
+                    name: r.pin.name,
+                    owner: r.owner,
+                    rect: r.rect,
+                })
+                .collect(),
+            next: p.next,
+        })
     }
 
-    /// `GET /v1/{cid}/net/{id}/points`.
+    /// `design.object` of a net with `pins`: its pins and ports with their places.
     ///
     /// # Errors
     /// [`Fail`].
@@ -476,14 +540,22 @@ impl Api {
         after: u64,
         limit: u32,
     ) -> Result<Page<PointRow>, Fail> {
-        self.json(
-            "GET",
-            &format!("/v1/{cid}/net/{id}/points?after={after}&limit={limit}"),
-            None,
-        )
+        self.net_pins(cid, id, after, limit)
     }
 
-    /// `GET /v1/{cid}/net/{id}/shapes`, bounded to `bbox` when given.
+    fn net_pins(&self, cid: &str, id: u32, after: u64, limit: u32) -> Result<Page<PointRow>, Fail> {
+        let o: Object = self.cmd(
+            cid,
+            "design.object",
+            &json!({"kind": "net", "id": id, "include": "pins", "after": after, "limit": limit}),
+        )?;
+        Ok(o.pins.unwrap_or(Page {
+            items: Vec::new(),
+            next: None,
+        }))
+    }
+
+    /// `design.object` of a net with `shapes`, only what touches `bbox` when given.
     ///
     /// # Errors
     /// [`Fail`].
@@ -494,17 +566,18 @@ impl Api {
         bbox: Option<[i32; 4]>,
         limit: u32,
     ) -> Result<ShapesReply, Fail> {
-        let window = bbox.map_or_else(String::new, |b| {
-            format!("bbox={},{},{},{}&", b[0], b[1], b[2], b[3])
-        });
-        self.json(
-            "GET",
-            &format!("/v1/{cid}/net/{id}/shapes?{window}limit={limit}"),
-            None,
-        )
+        let mut p = json!({"kind": "net", "id": id, "include": "shapes", "limit": limit});
+        if let Some(b) = bbox {
+            p["within"] = json!(b);
+        }
+        let o: Object = self.cmd(cid, "design.object", &p)?;
+        Ok(o.shapes.unwrap_or(ShapesReply {
+            items: Vec::new(),
+            cut: false,
+        }))
     }
 
-    /// `GET /v1/{cid}/object/instance/{id}/connections`.
+    /// `design.object` of an instance with `connections`.
     ///
     /// # Errors
     /// [`Fail`].
@@ -516,13 +589,18 @@ impl Api {
         limit: u32,
         nearest: u32,
     ) -> Result<Page<ConnRow>, Fail> {
-        self.json(
-            "GET",
-            &format!(
-                "/v1/{cid}/object/instance/{id}/connections?after={after}&limit={limit}&nearest={nearest}"
-            ),
-            None,
-        )
+        let o: Object = self.cmd(
+            cid,
+            "design.object",
+            &json!({
+                "kind": "instance", "id": id, "include": "connections",
+                "after": after, "limit": limit, "nearest": nearest,
+            }),
+        )?;
+        Ok(o.connections.unwrap_or(Page {
+            items: Vec::new(),
+            next: None,
+        }))
     }
 
     /// `GET /v1/history`.

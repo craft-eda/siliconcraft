@@ -240,6 +240,14 @@ pub const SERVED_TIMING_NO_CLOCK: Code = Code::error("APP1411");
 pub const SERVED_TIMER_BUSY: Code = Code::error("APP1412");
 /// A request panicked while it held the timer of the served view.
 pub const SERVED_TIMER_LOST: Code = Code::error("APP1414");
+/// A design query was asked for something outside what it accepts.
+pub const INSPECT_INVALID: Code = Code::error("APP1415");
+/// A design query was asked for an object that does not exist.
+pub const INSPECT_NOT_FOUND: Code = Code::error("APP1416");
+/// A design query would do more work than its budget.
+pub const INSPECT_BUDGET: Code = Code::error("APP1417");
+/// A reference by name matches two objects.
+pub const INSPECT_AMBIGUOUS: Code = Code::error("APP1418");
 
 /// The run directory is in use.
 pub(crate) const RUN_DIR_IN_USE: Code = Code::error("APP0501");
@@ -899,6 +907,26 @@ pub const CODES: &[CodeInfo] = &[
         code: SERVE_REBUILD,
         summary: "a live rebuild of the tile pyramid failed",
         explanation: "`sc serve --live` accepted a command and the pyramid of the new state could not be built, stored or published (a build error, a full disk, or a panic of the builder thread). The server goes on with the view it had; `GET /v1/status` shows the code, the message and the epoch of the view that stayed in `build_error` until a later rebuild succeeds. The message names the cause. Severity: error.",
+    },
+    CodeInfo {
+        code: INSPECT_INVALID,
+        summary: "a design query is asked for something it does not accept",
+        explanation: "A design query (`design.find` or `design.object`) got a page size of zero or above the limit, a cursor past the last row, an empty or too long name pattern, a box with a corner out of order, a reference that is not `kind:name`, an object given in more than one way, or a part (`connections`, `pins`, `children`, `shapes`) that does not apply to the kind of the object. The message names the parameter. Ask for something inside the limit; a request above a limit is refused, never clamped. Severity: error.",
+    },
+    CodeInfo {
+        code: INSPECT_BUDGET,
+        summary: "a design query would do more work than its budget",
+        explanation: "`design.find` visits the rows of the tables of the kinds it was asked for, and a name pattern costs steps. The scan stopped because it would visit more rows than `work`, or than the bound of the server, or because one name needs more steps than the limit to match the pattern. Ask for fewer kinds, a later cursor or a cheaper pattern, or raise `work` up to the bound. Severity: error.",
+    },
+    CodeInfo {
+        code: INSPECT_AMBIGUOUS,
+        summary: "a name matches two objects",
+        explanation: "The full name of a design query belongs to two objects of the same kind: a name stored whole in the top module (a flat design stores `a/b/c` as one name) equals the path of instance names and the local name of another object. Ask for the object by `kind` and `id`, which `design.find` gives for each. Severity: error.",
+    },
+    CodeInfo {
+        code: INSPECT_NOT_FOUND,
+        summary: "a design query is asked for an object that does not exist",
+        explanation: "The row of a module, instance, net, pin or port that a design query was asked for is not live: it is past the last row, deleted, or in a module that is deleted. Search for the object again. Severity: error.",
     },
     CodeInfo {
         code: SERVED_TIMER_LOST,

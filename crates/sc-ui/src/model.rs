@@ -105,8 +105,8 @@ pub struct Search {
     pub asked: String,
     /// The rows.
     pub items: Vec<Entry>,
-    /// The cursor of the next page.
-    pub next: Option<u64>,
+    /// The cursor of the next page: the reference of the last row.
+    pub next: Option<String>,
     /// True while a page is on its way.
     pub loading: bool,
     /// The last error.
@@ -399,12 +399,19 @@ impl Connected {
         self.search.asked.clone_from(&q);
         self.search.loading = true;
         let cid = self.cid();
-        self.send(Req::Search { cid, q, after: 0 }, Wait::Search(true));
+        self.send(
+            Req::Search {
+                cid,
+                q,
+                after: None,
+            },
+            Wait::Search(true),
+        );
     }
 
     /// The next page of the search.
     pub fn more_search(&mut self) {
-        let Some(after) = self.search.next else {
+        let Some(after) = self.search.next.clone() else {
             return;
         };
         if self.search.loading {
@@ -412,7 +419,14 @@ impl Connected {
         }
         self.search.loading = true;
         let (cid, q) = (self.cid(), self.search.asked.clone());
-        self.send(Req::Search { cid, q, after }, Wait::Search(false));
+        self.send(
+            Req::Search {
+                cid,
+                q,
+                after: Some(after),
+            },
+            Wait::Search(false),
+        );
     }
 
     /// Selects an object: its properties arrive and, for a placed instance, its box.
@@ -551,7 +565,7 @@ impl Connected {
             Req::Search {
                 cid,
                 q: name.to_owned(),
-                after: 0,
+                after: None,
             },
             Wait::NetLookup(name.to_owned()),
         );

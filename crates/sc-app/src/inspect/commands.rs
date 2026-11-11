@@ -1,0 +1,765 @@
+//! The queries of the viewer as commands: `design.object`, `design.search`, `design.hierarchy`,
+//! `design.net`, `design.net_points`, `design.net_shapes` and `design.connections`. Each wraps the
+//! function of this module of the same name and gives its answer as data, so the command line, the
+//! viewer server (`POST /v1/{cid}/cmd/{name}`) and a script read the same numbers.
+//!
+//! The commands that start from a net use the net index of the view when the server puts one in
+//! the environment (`Env::net_index`, built once per view); a session builds one for the call. The
+//! bounds are those of the server when it sets `Env::query_limits`, else the defaults of
+//! [`Limits`]. A request above a bound is refused (`APP1415`), never clamped, and an object that
+//! does not exist is `APP1416`.
+
+use sc_api::command::{
+    Command, CommandKind, CommandMeta, Example, Registry as _, Serving, Stability,
+};
+use sc_api::diag::Diagnostic;
+use sc_api::fact::Fact;
+use sc_kernel::Ctx;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use super::model::{self, ref_text};
+use super::{
+    Connection, Endpoint, Entry, Error, ErrorKind, FindError, FindQuery, Kind, LazyNetIndex,
+    Limits, NetIndex, ObjectIndex, Page, PinPoint, find, hierarchy, instance_connections,
+    net_points, net_shapes,
+};
+use crate::codes::{INSPECT_AMBIGUOUS, INSPECT_BUDGET, INSPECT_INVALID, INSPECT_NOT_FOUND};
+use crate::registry::Registry;
+
+/// Rows in a page when `limit` is not given.
+const DEFAULT_PAGE: u32 = 100;
+/// Other pins listed per net of an instance when `nearest` is not given.
+const DEFAULT_NEAREST: usize = 32;
+
+pub(crate) fn add_all(reg: &mut Registry) {
+    reg.add(Box::new(FindCmd));
+    reg.add(Box::new(ObjectCmd));
+}
+
+/// The kinds of object that can be inspected.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum KindParam {
+    /// A module.
+    Module,
+    /// An instance of a cell or a module.
+    Instance,
+    /// A net of a module.
+    Net,
+    /// A pin of an instance.
+    Pin,
+    /// A port of a module.
+    Port,
+}
+
+impl From<KindParam> for Kind {
+    fn from(k: KindParam) -> Kind {
+        match k {
+            KindParam::Module => Kind::Module,
+            KindParam::Instance => Kind::Instance,
+            KindParam::Net => Kind::Net,
+            KindParam::Pin => Kind::Pin,
+            KindParam::Port => Kind::Port,
+        }
+    }
+}
+
+fn diag(e: &Error) -> Diagnostic {
+    let code = match e.kind {
+        ErrorKind::InvalidParams => INSPECT_INVALID,
+        ErrorKind::NotFound => INSPECT_NOT_FOUND,
+        ErrorKind::Ambiguous => INSPECT_AMBIGUOUS,
+    };
+    Diagnostic::new(code, e.message.clone())
+}
+
+/// The bounds of a request: those of the server, or the defaults.
+fn limits(ctx: &Ctx) -> Limits {
+    ctx.env
+        .query_limits
+        .map_or_else(Limits::default, |q| Limits {
+            max_page: q.max_page,
+            max_text: q.max_text,
+            max_nearest: q.max_nearest,
+            max_shapes: q.max_shapes,
+        })
+}
+
+fn page_size(limit: Option<u32>) -> usize {
+    usize::try_from(limit.unwrap_or(DEFAULT_PAGE)).unwrap_or(usize::MAX)
+}
+
+/// Runs `f` with the net index of the view, or of the design when the environment has none. The
+/// build, when there is one, runs on the rayon pool and is never waited on from a pool thread: a
+/// command runs on a thread of its own (the blocking pool, or the session).
+fn with_index<R>(ctx: &Ctx, d: &sc_db::Design, f: impl FnOnce(&NetIndex) -> R) -> R {
+    let lazy = ctx
+        .env
+        .net_index
+        .as_ref()
+        .and_then(|a| std::sync::Arc::clone(a).downcast::<LazyNetIndex>().ok());
+    match lazy {
+        Some(l) => f(l.get(d)),
+        None => f(&NetIndex::build(d)),
+    }
+}
+
+/// The name index a command reads: the one of the view, built once by the first query, or one
+/// built for this call (a session). A session runs its commands on a pool thread, where waiting
+/// for a shared build is not allowed, so it builds its own without the shared cell.
+enum Names {
+    Shared(std::sync::Arc<ObjectIndex>),
+    Local(Box<Result<super::Built, Error>>),
+}
+
+impl Names {
+    fn of(ctx: &Ctx, d: &sc_db::Design) -> Names {
+        match ctx
+            .env
+            .object_index
+            .as_ref()
+            .and_then(|a| std::sync::Arc::clone(a).downcast::<ObjectIndex>().ok())
+        {
+            Some(l) => Names::Shared(l),
+            None => Names::Local(Box::new(super::names::build(d))),
+        }
+    }
+
+    fn built(&self, d: &sc_db::Design) -> Result<&super::Built, Error> {
+        match self {
+            Names::Shared(l) => l.get(d),
+            Names::Local(b) => b.as_ref().as_ref().map_err(Clone::clone),
+        }
+    }
+}
+
+/// A page of rows and the cursor of the next, if there is more.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct PageOut<T> {
+    /// The rows, in creation order.
+    pub items: Vec<T>,
+    /// The cursor to pass as `after` for the next page; `null` after the last.
+    pub next: Option<u64>,
+}
+
+fn page_out<T, U>(p: &Page<T>, f: impl Fn(&T) -> U) -> PageOut<U> {
+    PageOut {
+        items: p.items.iter().map(f).collect(),
+        next: p.next,
+    }
+}
+
+/// A row of a hierarchy or search page.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct EntryOut {
+    /// `module`, `instance` or `net`.
+    pub kind: String,
+    /// The row.
+    pub id: u32,
+    /// The name.
+    pub name: String,
+    /// The typed reference.
+    #[serde(rename = "ref")]
+    pub reference: String,
+    /// The module that contains it, for instances and nets.
+    pub module: Option<String>,
+    /// True for an instance of a module and for a module with instances.
+    pub has_children: bool,
+}
+
+fn entry_out(e: &Entry) -> EntryOut {
+    EntryOut {
+        kind: e.kind.name().to_owned(),
+        id: e.id,
+        name: e.name.clone(),
+        reference: ref_text(e.kind, &e.name),
+        module: e.module.clone(),
+        has_children: e.has_children,
+    }
+}
+
+/// The owner of a pin or port: its instance or its module.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct OwnerOut {
+    /// `instance` or `module`.
+    pub kind: String,
+    /// The row.
+    pub id: u32,
+    /// The name.
+    pub name: String,
+}
+
+/// A pin or port, as in a list of points.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct PinRef {
+    /// `pin` or `port`.
+    pub kind: String,
+    /// The row.
+    pub id: u32,
+    /// The pin or port name.
+    pub name: String,
+    /// The bit of a vector port or bus pin, if it has one.
+    pub bit: Option<i32>,
+}
+
+/// An endpoint with its place and direction.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct PointOut {
+    /// The pin or port.
+    pub pin: PinRef,
+    /// Its instance or module.
+    pub owner: OwnerOut,
+    /// The x of the place in DBU; `null` without one.
+    pub x: Option<i32>,
+    /// The y of the place in DBU; `null` without one.
+    pub y: Option<i32>,
+    /// Why there is no place (`unplaced`, `no_shapes`, `module_instance`, `no_master_pin`,
+    /// `no_library`, `no_io_pin`, `out_of_range`); `null` with one.
+    pub no_point: Option<String>,
+    /// `driver` (an output pin, an input port), `load` (an input pin, an output port) or `bidir`
+    /// (both ways, or not known).
+    pub dir: String,
+    /// `[x0, y0, x1, y1]` in DBU: the box of the instance of a pin, when it is placed and has a
+    /// library master.
+    pub rect: Option<[i32; 4]>,
+}
+
+fn owner(e: &Endpoint) -> OwnerOut {
+    OwnerOut {
+        kind: e.owner_kind.name().to_owned(),
+        id: e.owner_id,
+        name: e.owner_name.clone(),
+    }
+}
+
+fn point_out(p: &PinPoint) -> PointOut {
+    let e = &p.endpoint;
+    PointOut {
+        pin: PinRef {
+            kind: e.kind.name().to_owned(),
+            id: e.id,
+            name: e.name.clone(),
+            bit: e.bit,
+        },
+        owner: owner(e),
+        x: p.point.map(|q| q[0]),
+        y: p.point.map(|q| q[1]),
+        no_point: p.no_point.map(str::to_owned),
+        dir: p.dir.name().to_owned(),
+        rect: e.rect,
+    }
+}
+
+/// The net of a pin.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct NetRef {
+    /// The row.
+    pub id: u32,
+    /// The name.
+    pub name: String,
+}
+
+/// What one pin of an instance is connected to.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct ConnectionOut {
+    /// The pin of the instance.
+    pub pin: PointOut,
+    /// The net, if the pin is connected.
+    pub net: Option<NetRef>,
+    /// The other endpoints of the net, nearest first (Manhattan distance from the first pin of the
+    /// instance on this net that has a place, among the pins of the page; then creation order); at
+    /// most `nearest` of them.
+    pub others: Vec<PointOut>,
+    /// How many other endpoints the net has.
+    pub others_total: u64,
+    /// True when `others` is shorter than `others_total`.
+    pub cut: bool,
+    /// `[x0, y0, x1, y1]` of every endpoint of the net that has a place (the pin included).
+    pub bbox: Option<[i32; 4]>,
+}
+
+fn connection_out(c: &Connection) -> ConnectionOut {
+    ConnectionOut {
+        pin: point_out(&c.pin),
+        net: c.net.as_ref().map(|(id, name)| NetRef {
+            id: *id,
+            name: name.clone(),
+        }),
+        others: c.others.iter().map(point_out).collect(),
+        others_total: c.others_total,
+        cut: c.cut,
+        bbox: c.bbox,
+    }
+}
+
+/// Examples start from a netlist and a library.
+macro_rules! example {
+    ($title:literal, $id:literal, $params:literal) => {
+        Example::flow(
+            $title,
+            concat!(
+                "[[step]]\npath = \"load\"\ncommand = \"lib.load\"\n",
+                "params = { corner = \"tt\", sclib = [\"out/help/hd.sclib\"] }\n\n",
+                "[[step]]\npath = \"netlist\"\ncommand = \"io.read_verilog\"\n",
+                "params = { files = [\"crates/sc-io/testdata/verilog/sky130_flat.v\"] }\n\n",
+                "[[step]]\npath = \"query\"\ncommand = \"",
+                $id,
+                "\"\nparams = ",
+                $params,
+                "\n"
+            ),
+        )
+    };
+}
+
+/// The meta of a servable design query: no knobs, no file, no fact beyond the netlist.
+fn meta(id: &'static str, summary: &'static str, description: &'static str) -> CommandMeta {
+    CommandMeta::new(
+        id,
+        summary,
+        CommandKind::Query,
+        Stability::Experimental,
+        &[],
+        &[],
+    )
+    .with_description(description)
+    .with_serving(Serving::Yes)
+    .with_facts(&[Fact::Netlist], &[], &[])
+}
+
+/// A list that may be given as one value: `"net"` is `["net"]`.
+fn one_or_many<'de, D, T>(d: D) -> Result<Vec<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Either<T> {
+        One(T),
+        Many(Vec<T>),
+    }
+    Ok(match Either::<T>::deserialize(d)? {
+        Either::One(x) => vec![x],
+        Either::Many(v) => v,
+    })
+}
+
+/// Work a request may do when the environment sets no bound: rows visited.
+const DEFAULT_WORK: u64 = 1_000_000_000;
+
+// design.find
+
+/// The parameters of `design.find`.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FindParams {
+    /// The kinds to look in, one or a list; all without it.
+    #[serde(default, deserialize_with = "one_or_many")]
+    pub kind: Vec<KindParam>,
+    /// The pattern of the full name: SDC `*` and `?`, `\` escapes. A plain text matches only that
+    /// name (one lookup), `*text*` finds names that contain it (a walk of the name index under
+    /// the work budget). All names without it.
+    #[serde(default)]
+    pub name: Option<String>,
+    /// The cursor of the previous page: the `next` of its answer, the reference of its last item.
+    #[serde(default)]
+    pub after: Option<String>,
+    /// The most items in the page; 100 without it.
+    #[serde(default)]
+    pub limit: Option<u32>,
+    /// Count the matches instead of listing them.
+    #[serde(default)]
+    pub count: bool,
+    /// The most rows the request may visit; the limit of the server, or 1000000000, without it.
+    #[serde(default)]
+    pub work: Option<u64>,
+}
+
+/// The output of `design.find`.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct FindOutput {
+    /// The objects, in the order of the kinds (module, instance, net, pin, port) and then by row;
+    /// none with `count`.
+    pub items: Vec<ItemOut>,
+    /// The cursor to pass as `after` for the next page; `null` after the last.
+    pub next: Option<String>,
+    /// The number of matches, with `count`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub count: Option<u64>,
+}
+
+/// One object found.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct ItemOut {
+    /// `module`, `instance`, `net`, `pin` or `port`.
+    pub kind: String,
+    /// The row.
+    pub id: u32,
+    /// The name.
+    pub name: String,
+    /// The typed reference: `inst:`, `net:`, `pin:`, `port:` or `module:` and the name.
+    #[serde(rename = "ref")]
+    pub reference: String,
+    /// The module that holds an instance, a net or a port, or the instance of a pin.
+    pub module: Option<String>,
+}
+
+struct FindCmd;
+
+impl Command<Ctx> for FindCmd {
+    type Params = FindParams;
+    type Output = FindOutput;
+
+    fn meta(&self) -> CommandMeta {
+        meta(
+            "design.find",
+            "Find objects of the design by kind and name pattern",
+            "Lists the live modules, instances, nets, pins and ports whose full name matches a pattern, or counts them. `kind` is one kind or a list (all without it); `name` is an SDC pattern with `*` and `?` and `\\` as the escape. A name without a wildcard is one lookup in the name index of the design, `lsu*` walks only the names under that prefix, and `*lsu*` walks the whole index under the work budget. The names are the full names of the netlist: a flat design stores `a/b/c` as one name, a hierarchical one gives the path of instance names from the top module; a pin is `instance/pin`.\n\n\
+            The order is by kind (module, instance, net, pin, port) and then by name in byte order. A page has at most 1000 items (100 without `limit`); `after` is the cursor of the previous page, the `next` of its answer, which is the reference of its last item, so it stays valid while the design does not change. `count` gives the number of matches and no items. A walk that needs more than `work` keys and transitions (or the bound of the server) is stopped with `APP1417`, never answered slowly. A name two objects have is `APP1418`. A parameter above a limit is `APP1415`, never clamped. The fields of each kind are in the design field reference.\n\n\
+            The viewer server runs the command on a served checkpoint; it changes nothing.",
+        )
+        .with_examples(const { &[
+            example!("Find the instances and nets whose name contains f0", "design.find", "{ kind = [\"instance\", \"net\"], name = \"*f0*\" }"),
+            example!("Count the pins of the design", "design.find", "{ kind = \"pin\", count = true }"),
+        ] })
+        .with_see_also(&["design.object"])
+        .with_diagnostics(&["APP1415", "APP1417", "APP1418"])
+        .with_plain_strings(&["name", "after"])
+    }
+
+    fn run(&self, ctx: &mut Ctx, p: FindParams) -> Result<FindOutput, Diagnostic> {
+        let snap = ctx.db.snapshot();
+        let limits = limits(ctx);
+        let bound = ctx.env.query_limits.map_or(DEFAULT_WORK, |q| q.max_work);
+        let kinds: Vec<Kind> = p.kind.iter().map(|k| Kind::from(*k)).collect();
+        let q = FindQuery {
+            kinds: &kinds,
+            name: p.name.as_deref(),
+            after: p.after.as_deref(),
+            limit: page_size(p.limit),
+            count: p.count,
+            budget: p.work.map_or(bound, |w| w.min(bound)),
+        };
+        let names = Names::of(ctx, &snap.design);
+        let out = names
+            .built(&snap.design)
+            .map_err(FindError::Invalid)
+            .and_then(|built| find(&snap.design, built, &q, &limits))
+            .map_err(|e| match e {
+                FindError::Invalid(e) => diag(&e),
+                FindError::Budget(m) => Diagnostic::new(INSPECT_BUDGET, m),
+            })?;
+        Ok(FindOutput {
+            items: out
+                .page
+                .items
+                .into_iter()
+                .map(|f| ItemOut {
+                    kind: f.kind.name().to_owned(),
+                    id: f.id,
+                    name: f.name,
+                    reference: f.reference,
+                    module: f.module,
+                })
+                .collect(),
+            next: out.next,
+            count: out.count,
+        })
+    }
+}
+
+// design.object
+
+/// What `design.object` adds to the properties of the object.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum IncludeParam {
+    /// An instance: what each of its pins is connected to.
+    Connections,
+    /// A net: its pins and ports with their places and directions.
+    Pins,
+    /// A module or an instance of a module: the instances in it.
+    Children,
+    /// A net: its wires and vias as rectangles, with `within` only those that touch a box.
+    Shapes,
+}
+
+/// The parameters of `design.object`.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ObjectParams {
+    /// The object as a typed reference: `inst:`, `net:`, `pin:`, `port:` or `module:` and the
+    /// name. Without `ref`, `kind` and `id`, the top module.
+    #[serde(default, rename = "ref")]
+    pub reference: Option<String>,
+    /// The kind of the object, with `id`, instead of `ref`.
+    #[serde(default)]
+    pub kind: Option<KindParam>,
+    /// The row of the object, with `kind`.
+    #[serde(default)]
+    pub id: Option<u32>,
+    /// What to add to the properties, one or a list.
+    #[serde(default, deserialize_with = "one_or_many")]
+    pub include: Vec<IncludeParam>,
+    /// With `shapes`: only the rectangles that touch this box, `[x0, y0, x1, y1]` in DBU.
+    #[serde(default)]
+    pub within: Option<[i32; 4]>,
+    /// The cursor of the page of `connections`, `pins` or `children` (one of them); 0 for the first.
+    #[serde(default)]
+    pub after: u64,
+    /// The most rows in that page (100 without it); with only `shapes` the most rectangles
+    /// (50000 without it).
+    #[serde(default)]
+    pub limit: Option<u32>,
+    /// With `connections`: the most other endpoints listed per net; 32 without it, at most 256.
+    #[serde(default)]
+    pub nearest: Option<u32>,
+}
+
+/// One named field of an object.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct FieldOut {
+    /// The name of the field.
+    pub name: String,
+    /// Its value as text.
+    pub value: String,
+}
+
+/// One rectangle of the wiring of a net.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct ShapeOut {
+    /// The technology layer index (that of the cut for a via part).
+    pub layer: u16,
+    /// The name of the layer, `L<index>` when the library does not list it.
+    pub layer_name: String,
+    /// `wire`, `via_cut`, `via_below` or `via_above`; for special wiring `special_wires`,
+    /// `special_vias`, `special_via_below` or `special_via_above`.
+    pub kind: String,
+    /// True for special wiring.
+    pub special: bool,
+    /// `[x0, y0, x1, y1]` in DBU.
+    pub rect: [i32; 4],
+}
+
+/// The wiring of a net.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct ShapesOut {
+    /// The rectangles, segments first, then vias.
+    pub items: Vec<ShapeOut>,
+    /// True when more rectangles matched than `limit`.
+    pub cut: bool,
+    /// The limit the answer was made with.
+    pub limit: u32,
+    /// The box of the request, if it had one.
+    pub within: Option<[i32; 4]>,
+}
+
+/// The output of `design.object`.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct ObjectOut {
+    /// `module`, `instance`, `net`, `pin` or `port`.
+    pub kind: String,
+    /// The row.
+    pub id: u32,
+    /// The name.
+    pub name: String,
+    /// The typed reference.
+    #[serde(rename = "ref")]
+    pub reference: String,
+    /// `[x0, y0, x1, y1]` in DBU: the box of a placed instance with a library master.
+    pub rect: Option<[i32; 4]>,
+    /// The fields of the kind, in order (see the design field reference).
+    pub fields: Vec<FieldOut>,
+    /// With `connections`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub connections: Option<PageOut<ConnectionOut>>,
+    /// With `pins`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pins: Option<PageOut<PointOut>>,
+    /// With `children`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub children: Option<PageOut<EntryOut>>,
+    /// With `shapes`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shapes: Option<ShapesOut>,
+}
+
+/// The object a request names: `ref`, or `kind` and `id`, or the top module.
+fn target(ctx: &Ctx, d: &sc_db::Design, p: &ObjectParams) -> Result<(Kind, u32), Diagnostic> {
+    let found = match (&p.reference, p.kind, p.id) {
+        (Some(r), None, None) => {
+            let (kind, name) = model::parse_ref(r).map_err(|e| diag(&e))?;
+            Names::of(ctx, d)
+                .built(d)
+                .and_then(|b| b.get(kind, name))
+                .map(|id| (kind, id))
+        }
+        (None, Some(k), Some(id)) => Ok((Kind::from(k), id)),
+        (None, None, None) => d
+            .top
+            .map(|m| (Kind::Module, m.raw()))
+            .ok_or_else(|| super::not_found("the design has no top module")),
+        _ => Err(super::invalid(
+            "give `ref`, or `kind` and `id`, or none of them for the top module",
+        )),
+    };
+    found.map_err(|e| diag(&e))
+}
+
+fn wrong_kind(what: &str, kind: Kind) -> Diagnostic {
+    Diagnostic::new(
+        INSPECT_INVALID,
+        format!("`{what}` does not apply to a {}", kind.name()),
+    )
+}
+
+/// The wiring of net `id`: at most `cap` rectangles, the bound of the server without it.
+fn shapes_out(
+    ctx: &Ctx,
+    d: &sc_db::Design,
+    id: u32,
+    within: Option<[i32; 4]>,
+    cap: Option<u32>,
+    limits: &Limits,
+) -> Result<ShapesOut, Diagnostic> {
+    let limit = cap.map_or(limits.max_shapes, |n| {
+        usize::try_from(n).unwrap_or(usize::MAX)
+    });
+    let s = with_index(ctx, d, |index| {
+        net_shapes(d, index, id, within, limit, limits)
+    })
+    .map_err(|e| diag(&e))?;
+    Ok(ShapesOut {
+        items: s
+            .items
+            .iter()
+            .map(|r| ShapeOut {
+                layer: r.layer,
+                layer_name: r.layer_name.clone(),
+                kind: r.kind.to_owned(),
+                special: r.special,
+                rect: r.rect,
+            })
+            .collect(),
+        cut: s.cut,
+        limit: u32::try_from(limit).unwrap_or(u32::MAX),
+        within,
+    })
+}
+
+struct ObjectCmd;
+
+impl Command<Ctx> for ObjectCmd {
+    type Params = ObjectParams;
+    type Output = ObjectOut;
+
+    fn meta(&self) -> CommandMeta {
+        meta(
+            "design.object",
+            "Describe one object of the design with the parts you ask for",
+            "Gives the properties of one module, instance, net, pin or port: kind, row, name, typed reference, the box of a placed instance with a library master, and the fields of its kind (see the design field reference). The object is a typed reference `ref` (`inst:u0`, `net:clk`, `pin:u0/A`, `port:d[3]`, `module:top`), or `kind` and `id`, or the top module without any of them. An object that does not exist is `APP1416`.\n\n\
+            `include` adds parts, one or a list: `connections` (an instance: for each of its pins the net and the other endpoints of the net with places, nearest first, at most `nearest` of them, with `others_total`, `cut` and the box of the net), `pins` (a net: its pins and ports with place, direction and the box of the instance), `children` (a module or an instance of a module: the instances in it, each with `has_children`) and `shapes` (a net: its wires and vias as the rectangles of the tiles, with `within` only those that touch the box, `cut` when more matched than `limit`). A part that does not apply to the kind is `APP1415`.\n\n\
+            `connections`, `pins` and `children` are pages: `limit` rows (100 without it, at most 1000) from the cursor `after`, which must be 0 when more than one of them is asked. With only `shapes`, `limit` is the most rectangles (50000 without it). A request above a limit is `APP1415`, never clamped.\n\n\
+            The viewer server runs the command on a served checkpoint; it changes nothing.",
+        )
+        .with_examples(const { &[
+            example!("Describe the first instance", "design.object", "{ kind = \"instance\", id = 0 }"),
+            example!("Describe the top module with its children", "design.object", "{ include = \"children\", limit = 3 }"),
+        ] })
+        .with_see_also(&["design.find"])
+        .with_diagnostics(&["APP1415", "APP1416", "APP1418"])
+        .with_plain_strings(&["ref"])
+    }
+
+    fn run(&self, ctx: &mut Ctx, p: ObjectParams) -> Result<ObjectOut, Diagnostic> {
+        let snap = ctx.db.snapshot();
+        let d = &snap.design;
+        let limits = limits(ctx);
+        let (kind, id) = target(ctx, d, &p)?;
+        let props = super::properties(d, kind, id, &limits).map_err(|e| diag(&e))?;
+        let want = |i: IncludeParam| p.include.contains(&i);
+        let paged = [
+            IncludeParam::Connections,
+            IncludeParam::Pins,
+            IncludeParam::Children,
+        ]
+        .into_iter()
+        .filter(|i| want(*i))
+        .count();
+        if p.after != 0 && paged != 1 {
+            return Err(Diagnostic::new(
+                INSPECT_INVALID,
+                "`after` is the cursor of one page: ask for exactly one of `connections`, `pins` and `children`",
+            ));
+        }
+        let only_shapes = paged == 0 && want(IncludeParam::Shapes);
+        let size = if only_shapes {
+            DEFAULT_PAGE
+        } else {
+            p.limit.unwrap_or(DEFAULT_PAGE)
+        };
+        let size = usize::try_from(size).unwrap_or(usize::MAX);
+        let mut out = ObjectOut {
+            kind: kind.name().to_owned(),
+            id,
+            reference: ref_text(kind, &props.name),
+            name: props.name.clone(),
+            rect: props.rect,
+            fields: props
+                .fields
+                .iter()
+                .map(|(k, v)| FieldOut {
+                    name: (*k).to_owned(),
+                    value: v.clone(),
+                })
+                .collect(),
+            connections: None,
+            pins: None,
+            children: None,
+            shapes: None,
+        };
+        if want(IncludeParam::Connections) {
+            if kind != Kind::Instance {
+                return Err(wrong_kind("connections", kind));
+            }
+            let nearest = p
+                .nearest
+                .map_or(DEFAULT_NEAREST.min(limits.max_nearest), |n| {
+                    usize::try_from(n).unwrap_or(usize::MAX)
+                });
+            let page = with_index(ctx, d, |index| {
+                instance_connections(d, index, id, p.after, size, nearest, &limits)
+            })
+            .map_err(|e| diag(&e))?;
+            out.connections = Some(page_out(&page, connection_out));
+        }
+        if want(IncludeParam::Pins) {
+            if kind != Kind::Net {
+                return Err(wrong_kind("pins", kind));
+            }
+            let page = with_index(ctx, d, |index| {
+                net_points(d, index, id, p.after, size, &limits)
+            })
+            .map_err(|e| diag(&e))?;
+            out.pins = Some(page_out(&page, point_out));
+        }
+        if want(IncludeParam::Children) {
+            if !matches!(kind, Kind::Module | Kind::Instance) {
+                return Err(wrong_kind("children", kind));
+            }
+            let page =
+                hierarchy(d, Some((kind, id)), p.after, size, &limits).map_err(|e| diag(&e))?;
+            out.children = Some(page_out(&page, entry_out));
+        }
+        if want(IncludeParam::Shapes) {
+            if kind != Kind::Net {
+                return Err(wrong_kind("shapes", kind));
+            }
+            let cap = if only_shapes { p.limit } else { None };
+            out.shapes = Some(shapes_out(ctx, d, id, p.within, cap, &limits)?);
+        }
+        Ok(out)
+    }
+}

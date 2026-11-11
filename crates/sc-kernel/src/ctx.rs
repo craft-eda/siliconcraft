@@ -46,6 +46,14 @@ pub struct QueryLimits {
     pub max_page: usize,
     /// The most rows one request may walk to find the ones it filters for.
     pub max_scan: usize,
+    /// The longest name in an answer, in bytes; longer text is cut.
+    pub max_text: usize,
+    /// The most other pins listed for one net of an instance.
+    pub max_nearest: usize,
+    /// The most rectangles in one answer of net geometry.
+    pub max_shapes: usize,
+    /// The most rows a `design.find` may visit.
+    pub max_work: u64,
 }
 
 /// The environment of a command.
@@ -77,6 +85,14 @@ pub struct Env {
     /// The bounds the viewer server puts on a query command: the command refuses a request above
     /// them. A session leaves it `None`, so the command line has none.
     pub query_limits: Option<QueryLimits>,
+    /// The net index of a served view: an `Arc<sc_app::inspect::LazyNetIndex>`, built once by
+    /// the first query that starts from a net. A session leaves it `None` and a command builds
+    /// the index for its call. This crate cannot name the type.
+    pub net_index: Option<Arc<dyn Any + Send + Sync>>,
+    /// The name index of a served view: an `Arc<sc_app::inspect::ObjectIndex>`, built once by
+    /// the first query that needs a name. A session leaves it `None` and a command builds the
+    /// index for its call.
+    pub object_index: Option<Arc<dyn Any + Send + Sync>>,
     /// The step's folder for worker job directories. It exists while the step runs.
     pub scratch: Option<PathBuf>,
 }

@@ -208,7 +208,14 @@ fn command_accept_publishes_new_content_id() {
     assert_eq!(s0["readiness"], "ready");
     let cid0 = s0["content_id"].as_str().unwrap().to_owned();
     assert_eq!(cid0, server.cid);
-    let rect = |cid: &str| get(server, &format!("/v1/{cid}/object/instance/0")).1["rect"].clone();
+    let rect = |cid: &str| {
+        get(
+            server,
+            &format!("/v1/{cid}/cmd/design.object?kind=instance&id=0"),
+        )
+        .1["rect"]
+            .clone()
+    };
     assert_eq!(rect(&cid0), json!([100, 200, 200, 400]));
 
     let (code, r) = post(server, "/v1/command", &mv(&s0["key"], 2000, 200));
@@ -297,7 +304,11 @@ fn undo_redo_and_history_roundtrip() {
     assert_eq!(back["epoch"], 2, "{back}");
     assert_eq!(back["content_id"], cid0);
     assert_eq!(
-        get(server, &format!("/v1/{cid0}/object/instance/0")).1["rect"],
+        get(
+            server,
+            &format!("/v1/{cid0}/cmd/design.object?kind=instance&id=0")
+        )
+        .1["rect"],
         json!([100, 200, 200, 400])
     );
     let h = get(server, "/v1/history").1;
@@ -394,7 +405,14 @@ fn busy_command_is_409_not_queued() {
     }
     // Queries and the status keep working while it runs.
     assert_eq!(
-        get(server, &format!("/v1/{}/search?q=u", server.cid)).0,
+        get(
+            server,
+            &format!(
+                "/v1/{}/cmd/design.find?kind=%5B%22instance%22,%22net%22%5D&name=*u*",
+                server.cid
+            )
+        )
+        .0,
         200
     );
     // Cancel ends it; nothing was queued behind it.
@@ -559,7 +577,14 @@ fn read_only_checkpoint_refuses_mutation_403() {
     assert_eq!(get(&server, "/v1/history").1["records"], json!([]));
     assert_eq!(get(&server, "/v1/observations").1["items"], json!([]));
     assert_eq!(
-        get(&server, &format!("/v1/{}/search?q=u", server.cid)).0,
+        get(
+            &server,
+            &format!(
+                "/v1/{}/cmd/design.find?kind=%5B%22instance%22,%22net%22%5D&name=*u*",
+                server.cid
+            )
+        )
+        .0,
         200
     );
 }
@@ -668,7 +693,10 @@ fn a_panic_of_a_job_or_a_build_does_not_leave_the_server_stuck() {
     assert_eq!(
         get(
             server,
-            &format!("/v1/{}/search?q=u", s3["content_id"].as_str().unwrap())
+            &format!(
+                "/v1/{}/cmd/design.find?kind=%5B%22instance%22,%22net%22%5D&name=*u*",
+                s3["content_id"].as_str().unwrap()
+            )
         )
         .0,
         200

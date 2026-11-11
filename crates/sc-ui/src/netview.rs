@@ -878,6 +878,7 @@ mod tests {
     fn row(owner: &str, pin: &str, p: Option<[i32; 2]>, dir: &str) -> PointRow {
         PointRow {
             pin: PinRef {
+                kind: "pin".into(),
                 id: 1,
                 name: pin.into(),
             },
@@ -889,6 +890,7 @@ mod tests {
             x: p.map(|p| p[0]),
             y: p.map(|p| p[1]),
             dir: dir.into(),
+            rect: None,
         }
     }
 

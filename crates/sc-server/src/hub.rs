@@ -52,7 +52,9 @@ pub(crate) struct View {
     asked: Mutex<Clock>,
     /// The rows of each net, built by the first query that starts from a net. It lives and
     /// dies with the view, so a content id switch drops it.
-    pub(crate) net_index: sc_app::inspect::LazyNetIndex,
+    pub(crate) net_index: Arc<sc_app::inspect::LazyNetIndex>,
+    /// The names of the view, built by the first query that needs one.
+    pub(crate) object_index: Arc<sc_app::inspect::ObjectIndex>,
     /// The timer of this view, built on the first timing request. It dies with the view, and a
     /// build that is running is cancelled when the view stops being the current one.
     pub(crate) timing: crate::timing::ViewTiming,
@@ -75,7 +77,8 @@ impl View {
             changed,
             file,
             asked: Mutex::new(Clock::now()),
-            net_index: sc_app::inspect::LazyNetIndex::default(),
+            net_index: Arc::default(),
+            object_index: Arc::default(),
             timing: crate::timing::ViewTiming::new(epoch),
         }
     }

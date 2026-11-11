@@ -160,7 +160,10 @@ fn meta_tiles_and_inspection_on_a_small_checkpoint() {
     assert_eq!(get(&server, &format!("/v1/t/{cid}/p/0/0/zz")).status, 404);
 
     // Properties of a placed instance, with its geometry.
-    let r = get(&server, &format!("/v1/{cid}/object/instance/0"));
+    let r = get(
+        &server,
+        &format!("/v1/{cid}/cmd/design.object?kind=instance&id=0"),
+    );
     assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
     let v = json(&r);
     assert_eq!(v["name"], "u0");
@@ -169,42 +172,63 @@ fn meta_tiles_and_inspection_on_a_small_checkpoint() {
     assert_eq!(field(&v, "module"), "top");
     assert_eq!(field(&v, "status"), "placed");
     // An unplaced one has no rectangle.
-    let v = json(&get(&server, &format!("/v1/{cid}/object/instance/2")));
+    let v = json(&get(
+        &server,
+        &format!("/v1/{cid}/cmd/design.object?kind=instance&id=2"),
+    ));
     assert_eq!(v["name"], "sub0");
     assert_eq!(v["rect"], Value::Null);
 
     // Search: a page of one and the cursor of the next.
-    let first = json(&get(&server, &format!("/v1/{cid}/search?q=u&limit=1")));
+    let first = json(&get(
+        &server,
+        &format!("/v1/{cid}/cmd/design.find?kind=%5B%22instance%22,%22net%22%5D&name=*u*&limit=1"),
+    ));
     assert_eq!(first["items"].as_array().unwrap().len(), 1);
-    assert_eq!(first["items"][0]["name"], "u0");
-    let next = first["next"].as_u64().expect("a cursor");
+    // The order is the key order: the names in byte order.
+    assert_eq!(first["items"][0]["name"], "sub0");
+    let next = first["next"]
+        .as_str()
+        .expect("a cursor, the reference of the last row");
+    assert_eq!(next, "inst:sub0");
     let second = json(&get(
         &server,
-        &format!("/v1/{cid}/search?q=u&limit=1&after={next}"),
+        &format!(
+            "/v1/{cid}/cmd/design.find?kind=%5B%22instance%22,%22net%22%5D&name=*u*&limit=1&after={next}"
+        ),
     ));
-    assert_eq!(second["items"][0]["name"], "u1");
+    // The instance inside `sub0` has the full name of its path.
+    assert_eq!(second["items"][0]["name"], "sub0/leaf0");
     // The default page holds all matches (`sub0` has a `u`, too) and has no cursor.
-    let all = json(&get(&server, &format!("/v1/{cid}/search?q=u")));
+    let all = json(&get(
+        &server,
+        &format!("/v1/{cid}/cmd/design.find?kind=%5B%22instance%22,%22net%22%5D&name=*u*"),
+    ));
     let names: Vec<&str> = all["items"]
         .as_array()
         .unwrap()
         .iter()
         .map(|e| e["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names, ["u0", "u1", "sub0"]);
+    assert_eq!(names, ["sub0", "sub0/leaf0", "u0", "u1"]);
     assert_eq!(all["next"], Value::Null);
     // Percent escapes decode: `%75` is `u`, `+` is a space.
-    let r = json(&get(&server, &format!("/v1/{cid}/search?q=%75%31")));
+    let r = json(&get(
+        &server,
+        &format!("/v1/{cid}/cmd/design.find?kind=%5B%22instance%22,%22net%22%5D&name=*%75%31*"),
+    ));
     assert_eq!(r["items"][0]["name"], "u1");
 
-    // Hierarchy: the top, then its children in pages.
-    let top = json(&get(&server, &format!("/v1/{cid}/hierarchy")));
-    assert_eq!(top["items"][0]["name"], "top");
-    assert_eq!(top["items"][0]["kind"], "module");
+    // The top module is the object without a reference; its children come in pages.
+    let top = json(&get(&server, &format!("/v1/{cid}/cmd/design.object")));
+    assert_eq!(top["name"], "top");
+    assert_eq!(top["kind"], "module");
+    assert_eq!(top["ref"], "module:top");
     let kids = json(&get(
         &server,
-        &format!("/v1/{cid}/hierarchy?parent=module:0&limit=2"),
-    ));
+        &format!("/v1/{cid}/cmd/design.object?ref=module:top&include=children&limit=2"),
+    ))["children"]
+        .clone();
     let names: Vec<&str> = kids["items"]
         .as_array()
         .unwrap()
@@ -212,17 +236,34 @@ fn meta_tiles_and_inspection_on_a_small_checkpoint() {
         .map(|e| e["name"].as_str().unwrap())
         .collect();
     assert_eq!(names, ["u0", "u1"]);
+    assert_eq!(kids["items"][0]["ref"], "inst:u0");
     let cursor = kids["next"].as_u64().expect("a cursor");
     let rest = json(&get(
         &server,
-        &format!("/v1/{cid}/hierarchy?parent=module:0&limit=2&after={cursor}"),
-    ));
+        &format!(
+            "/v1/{cid}/cmd/design.object?kind=module&id=0&include=children&limit=2&after={cursor}"
+        ),
+    ))["children"]
+        .clone();
     assert_eq!(rest["items"][0]["name"], "sub0");
     assert_eq!(rest["items"][0]["has_children"], true);
+    // A reference by name finds the same object as a kind and a row.
+    let by_ref = json(&get(
+        &server,
+        &format!("/v1/{cid}/cmd/design.object?ref=inst:sub0"),
+    ));
+    assert_eq!(
+        (by_ref["name"].as_str(), by_ref["id"].as_u64()),
+        (Some("sub0"), Some(2))
+    );
 
-    // A net: its endpoints in pages, each with the box of its instance.
-    let page = json(&get(&server, &format!("/v1/{cid}/net/0?limit=1")));
-    assert_eq!(page["items"][0]["name"], "a");
+    // A net: its pins and ports in pages, each with the box of its instance.
+    let page = json(&get(
+        &server,
+        &format!("/v1/{cid}/cmd/design.object?ref=net:n0&include=pins&limit=1"),
+    ))["pins"]
+        .clone();
+    assert_eq!(page["items"][0]["pin"]["name"], "a");
     assert_eq!(page["items"][0]["owner"]["name"], "u0");
     assert_eq!(
         page["items"][0]["rect"],
@@ -231,8 +272,9 @@ fn meta_tiles_and_inspection_on_a_small_checkpoint() {
     let next = page["next"].as_u64().expect("a cursor");
     let page = json(&get(
         &server,
-        &format!("/v1/{cid}/net/0?limit=1&after={next}"),
-    ));
+        &format!("/v1/{cid}/cmd/design.object?ref=net:n0&include=pins&limit=1&after={next}"),
+    ))["pins"]
+        .clone();
     assert_eq!(page["items"][0]["owner"]["name"], "u1");
     assert_eq!(
         page["items"][0]["rect"],
@@ -274,76 +316,82 @@ fn bad_query_is_4xx_not_panic() {
         (status, v["error"]["code"].as_str().unwrap_or("").to_owned())
     };
     let base = format!("/v1/{cid}");
-    // A page size of 10^12, zero, and a cursor that is huge or not a number.
+    let search = format!("{base}/cmd/design.find");
+    // A page size of 10^12 or below zero does not decode, zero is above no limit but not a page,
+    // and a cursor that is past the end or does not decode is refused.
+    for (q, status, kind) in [
+        ("name=u&limit=1000000000000", 400, "invalid_params"),
+        ("name=u&limit=0", 400, "invalid_params"),
+        ("name=u&limit=1001", 400, "invalid_params"),
+        ("name=u&after=18446744073709551615", 400, "invalid_params"),
+        ("name=u&after=nonsense", 400, "invalid_params"),
+        (
+            "name=u&after=99999999999999999999999",
+            400,
+            "invalid_params",
+        ),
+        ("name=u&limit=-1", 400, "invalid_params"),
+        // Invalid UTF-8 and broken escapes never reach the command.
+        ("name=%FF", 400, "bad_request"),
+        ("name=%4", 400, "bad_request"),
+        ("name=%zz", 400, "bad_request"),
+        // Unknown and repeated parameters.
+        ("name=u&color=red", 400, "invalid_params"),
+        ("name=u&name=v", 400, "bad_request"),
+        ("name=", 400, "invalid_params"),
+    ] {
+        assert_eq!(code(&format!("{search}?{q}")), (status, kind.into()), "{q}");
+    }
+    // A reference without a kind, an object given twice, a part that does not apply, `after`
+    // for two pages.
+    for q in [
+        "ref=nope",
+        "ref=gate:u0",
+        "ref=inst:u0&kind=instance&id=0",
+        "kind=instance",
+        "kind=module&id=0&include=pins",
+        "kind=instance&id=0&include=children&limit=1&after=0&include=pins",
+        "kind=instance&id=0&include=%5B%22children%22,%22connections%22%5D&after=1",
+    ] {
+        let target = format!("{base}/cmd/design.object?{q}");
+        let (status, kind) = code(&target);
+        assert_eq!(status, 400, "{q}");
+        assert!(
+            kind == "invalid_params" || kind == "bad_request",
+            "{q}: {kind}"
+        );
+    }
     assert_eq!(
-        code(&format!("{base}/search?q=u&limit=1000000000000")),
+        code(&format!("{base}/cmd/design.object?ref=inst:nothing")),
+        (404, "not_found".into())
+    );
+    // Unknown kind, row, command, route and content id.
+    assert_eq!(
+        code(&format!("{base}/cmd/design.object?kind=gate&id=1")),
         (400, "invalid_params".into())
     );
     assert_eq!(
-        code(&format!("{base}/search?q=u&limit=0")),
-        (400, "invalid_params".into())
-    );
-    assert_eq!(
-        code(&format!("{base}/search?q=u&after=18446744073709551615")),
-        (400, "invalid_params".into())
-    );
-    assert_eq!(
-        code(&format!("{base}/search?q=u&after=99999999999999999999999")),
-        (400, "bad_request".into())
-    );
-    assert_eq!(
-        code(&format!("{base}/search?q=u&limit=-1")),
-        (400, "bad_request".into())
-    );
-    // Invalid UTF-8 and broken escapes.
-    assert_eq!(
-        code(&format!("{base}/search?q=%FF")),
-        (400, "bad_request".into())
-    );
-    assert_eq!(
-        code(&format!("{base}/search?q=%4")),
-        (400, "bad_request".into())
-    );
-    assert_eq!(
-        code(&format!("{base}/search?q=%zz")),
-        (400, "bad_request".into())
-    );
-    // Missing, unknown and repeated parameters.
-    assert_eq!(code(&format!("{base}/search")), (400, "bad_request".into()));
-    assert_eq!(
-        code(&format!("{base}/search?q=u&color=red")),
-        (400, "bad_request".into())
-    );
-    assert_eq!(
-        code(&format!("{base}/search?q=u&q=v")),
-        (400, "bad_request".into())
-    );
-    assert_eq!(
-        code(&format!("{base}/hierarchy?parent=nope")),
-        (400, "bad_request".into())
-    );
-    assert_eq!(
-        code(&format!("{base}/hierarchy?parent=gate:1")),
-        (400, "bad_request".into())
-    );
-    // Unknown kind, row, route and content id.
-    assert_eq!(
-        code(&format!("{base}/object/gate/1")),
+        code(&format!(
+            "{base}/cmd/design.object?kind=instance&id=4000000000"
+        )),
         (404, "not_found".into())
     );
     assert_eq!(
-        code(&format!("{base}/object/instance/4000000000")),
-        (404, "not_found".into())
+        code(&format!("{base}/cmd/design.object?kind=instance&id=x")),
+        (400, "invalid_params".into())
     );
     assert_eq!(
-        code(&format!("{base}/object/instance/x")),
-        (400, "bad_request".into())
+        code(&format!("{base}/cmd/design.nothing?id=1")),
+        (404, "not_found".into())
     );
     assert_eq!(code(&format!("{base}/nothing")), (404, "not_found".into()));
-    assert_eq!(code("/v1/00/search?q=u"), (404, "not_found".into()));
+    assert_eq!(
+        code("/v1/00/cmd/design.find?kind=%5B%22instance%22,%22net%22%5D&name=*u*"),
+        (404, "not_found".into())
+    );
     assert_eq!(code("/other"), (404, "not_found".into()));
     // A request target over the limit.
-    let long = format!("{base}/search?q={}", "a".repeat(9000));
+    let long = format!("{base}/cmd/design.find?name={}", "a".repeat(9000));
     assert_eq!(code(&long), (414, "uri_too_long".into()));
     // Only GET and POST: another method is 405, a POST to a route that has none is 404, and a
     // command to a server that was not started with --live is 403.
@@ -357,9 +405,17 @@ fn bad_query_is_4xx_not_panic() {
             .as_bytes(),
         )
     };
-    assert_eq!(send("PUT", &format!("{base}/search?q=u"), "").0, 405);
+    assert_eq!(
+        send(
+            "PUT",
+            &format!("{base}/cmd/design.find?kind=%5B%22instance%22,%22net%22%5D&name=*u*"),
+            ""
+        )
+        .0,
+        405
+    );
     assert_eq!(send("DELETE", "/v1/command", "").0, 405);
-    assert_eq!(send("POST", &format!("{base}/search?q=u"), "").0, 404);
+    assert_eq!(send("POST", &format!("{base}/nothing"), "").0, 404);
     let (status, body) = send("POST", "/v1/command", "{}");
     assert_eq!(status, 403, "{body}");
     assert!(body.contains("read_only"), "{body}");
@@ -371,7 +427,14 @@ fn bad_query_is_4xx_not_panic() {
         .write_all(b"\xff\xfe not http\r\n\r\n");
     // The server still answers.
     assert_eq!(get(&server, "/v1/meta").status, 200);
-    assert_eq!(get(&server, &format!("{base}/search?q=u")).status, 200);
+    assert_eq!(
+        get(
+            &server,
+            &format!("{base}/cmd/design.find?kind=%5B%22instance%22,%22net%22%5D&name=*u*")
+        )
+        .status,
+        200
+    );
 }
 
 #[test]
@@ -404,7 +467,11 @@ fn slow_client_does_not_block_another() {
         let r = conn.get(&format!("/v1/t/{cid}/p/0/0/0")).unwrap();
         assert_eq!(r.status, 200);
     }
-    let r = conn.get(&format!("/v1/{cid}/search?q=u")).unwrap();
+    let r = conn
+        .get(&format!(
+            "/v1/{cid}/cmd/design.find?kind=%5B%22instance%22,%22net%22%5D&name=*u*"
+        ))
+        .unwrap();
     assert_eq!(r.status, 200);
     assert!(
         start.elapsed() < Duration::from_secs(3),
@@ -427,6 +494,8 @@ fn wired() -> (tempfile::TempDir, Running) {
     (dir, server)
 }
 
+/// The answer of a `design.object` request for one part (`pins`, `shapes`, `connections`): the
+/// part itself, so the checks read the rows of the page.
 fn ok(server: &Running, path: &str) -> Value {
     let r = get(server, &format!("/v1/{}/{path}", server.cid));
     assert_eq!(
@@ -435,7 +504,16 @@ fn ok(server: &Running, path: &str) -> Value {
         "{path}: {}",
         String::from_utf8_lossy(&r.body)
     );
-    json(&r)
+    part(json(&r))
+}
+
+/// The part of a `design.object` answer that was asked for.
+fn part(v: Value) -> Value {
+    ["pins", "shapes", "connections"]
+        .into_iter()
+        .find_map(|k| v.get(k))
+        .cloned()
+        .unwrap_or(v)
 }
 
 fn error_code(server: &Running, path: &str, status: u16) -> String {
@@ -472,7 +550,7 @@ fn rows(v: &Value) -> Vec<String> {
 fn the_points_of_a_net_have_a_driver_and_loads_in_creation_order() {
     let (_dir, server) = wired();
     // n0: u0.z drives; u1.a and u2.a (flipped: x = 900 + 100 - 20 = 980) read.
-    let v = ok(&server, "net/1/points");
+    let v = ok(&server, "cmd/design.object?kind=net&id=1&include=pins");
     assert_eq!(
         rows(&v["items"]),
         [
@@ -483,10 +561,23 @@ fn the_points_of_a_net_have_a_driver_and_loads_in_creation_order() {
     );
     assert_eq!(v["next"], Value::Null);
     // The same bytes twice.
-    let again = get(&server, &format!("/v1/{}/net/1/points", server.cid));
+    let again = get(
+        &server,
+        &format!(
+            "/v1/{}/cmd/design.object?kind=net&id=1&include=pins",
+            server.cid
+        ),
+    );
     assert_eq!(
         again.body,
-        get(&server, &format!("/v1/{}/net/1/points", server.cid)).body
+        get(
+            &server,
+            &format!(
+                "/v1/{}/cmd/design.object?kind=net&id=1&include=pins",
+                server.cid
+            )
+        )
+        .body
     );
 }
 
@@ -494,14 +585,14 @@ fn the_points_of_a_net_have_a_driver_and_loads_in_creation_order() {
 fn a_port_is_a_driver_at_its_io_pin_and_pins_without_a_place_say_why() {
     let (_dir, server) = wired();
     // nin: u0.a reads, the input port pi drives from its I/O pin (0, 150).
-    let v = ok(&server, "net/0/points");
+    let v = ok(&server, "cmd/design.object?kind=net&id=0&include=pins");
     assert_eq!(
         rows(&v["items"]),
         ["u0/a 120,290 load null", "top/pi 0,150 driver null"]
     );
     assert_eq!(v["items"][1]["pin"]["kind"], "port");
     // nu: u2.n has no shapes and u9 is not placed.
-    let v = ok(&server, "net/3/points");
+    let v = ok(&server, "cmd/design.object?kind=net&id=3&include=pins");
     assert_eq!(
         rows(&v["items"]),
         [
@@ -514,27 +605,49 @@ fn a_port_is_a_driver_at_its_io_pin_and_pins_without_a_place_say_why() {
 #[test]
 fn points_are_paged_and_bounded() {
     let (_dir, server) = wired();
-    let first = ok(&server, "net/1/points?limit=2");
+    let first = ok(
+        &server,
+        "cmd/design.object?kind=net&id=1&include=pins&limit=2",
+    );
     assert_eq!(first["items"].as_array().unwrap().len(), 2);
     let next = first["next"].as_u64().unwrap();
-    let rest = ok(&server, &format!("net/1/points?limit=2&after={next}"));
+    let rest = ok(
+        &server,
+        &format!("cmd/design.object?kind=net&id=1&include=pins&limit=2&after={next}"),
+    );
     assert_eq!(rows(&rest["items"]), ["u2/a 980,290 load null"]);
     assert_eq!(rest["next"], Value::Null);
     assert_eq!(
-        error_code(&server, "net/1/points?limit=0", 400),
+        error_code(
+            &server,
+            "cmd/design.object?kind=net&id=1&include=pins&limit=0",
+            400
+        ),
         "invalid_params"
     );
     assert_eq!(
-        error_code(&server, "net/1/points?limit=1001", 400),
+        error_code(
+            &server,
+            "cmd/design.object?kind=net&id=1&include=pins&limit=1001",
+            400
+        ),
         "invalid_params"
     );
     assert_eq!(
-        error_code(&server, "net/1/points?after=99999", 400),
+        error_code(
+            &server,
+            "cmd/design.object?kind=net&id=1&include=pins&after=99999",
+            400
+        ),
         "invalid_params"
     );
     assert_eq!(
-        error_code(&server, "net/1/points?bogus=1", 400),
-        "bad_request"
+        error_code(
+            &server,
+            "cmd/design.object?kind=net&id=1&include=pins&bogus=1",
+            400
+        ),
+        "invalid_params"
     );
 }
 
@@ -542,22 +655,28 @@ fn points_are_paged_and_bounded() {
 fn unknown_ids_and_stale_content_ids_are_refused() {
     let (_dir, server) = wired();
     for path in [
-        "net/99/points",
-        "net/99/shapes",
-        "object/instance/99/connections",
+        "cmd/design.object?kind=net&id=99&include=pins",
+        "cmd/design.object?kind=net&id=99&include=shapes",
+        "cmd/design.object?kind=instance&id=99&include=connections",
     ] {
         assert_eq!(error_code(&server, path, 404), "not_found", "{path}");
     }
     for path in [
-        "net/x/points",
-        "net/x/shapes",
-        "object/instance/-1/connections",
+        "cmd/design.object?kind=net&id=x&include=pins",
+        "cmd/design.object?kind=net&id=x&include=shapes",
+        "cmd/design.object?kind=instance&id=-1&include=connections",
     ] {
-        assert_eq!(error_code(&server, path, 400), "bad_request", "{path}");
+        assert_eq!(error_code(&server, path, 400), "invalid_params", "{path}");
     }
-    let stale = get(&server, "/v1/0000/net/1/points");
+    let stale = get(
+        &server,
+        "/v1/0000/cmd/design.object?kind=net&id=1&include=pins",
+    );
     assert_eq!(stale.status, 404);
-    for path in ["net/1/shapes", "object/instance/1/connections"] {
+    for path in [
+        "cmd/design.object?kind=net&id=1&include=shapes",
+        "cmd/design.object?kind=instance&id=1&include=connections",
+    ] {
         assert_eq!(get(&server, &format!("/v1/0000/{path}")).status, 404);
     }
 }
@@ -565,7 +684,10 @@ fn unknown_ids_and_stale_content_ids_are_refused() {
 #[test]
 fn an_instance_lists_the_other_pins_of_each_net() {
     let (_dir, server) = wired();
-    let v = ok(&server, "object/instance/1/connections");
+    let v = ok(
+        &server,
+        "cmd/design.object?kind=instance&id=1&include=connections",
+    );
     let items = v["items"].as_array().unwrap();
     assert_eq!(items.len(), 2);
     // u1.a on n0: the others nearest first (u0.z is 340 away, u2.a 460).
@@ -589,7 +711,10 @@ fn an_instance_lists_the_other_pins_of_each_net() {
 #[test]
 fn a_net_above_the_fanout_limit_is_cut_to_the_nearest_with_a_total_and_a_box() {
     let (_dir, server) = wired();
-    let v = ok(&server, "object/instance/1/connections?nearest=2");
+    let v = ok(
+        &server,
+        "cmd/design.object?kind=instance&id=1&include=connections&nearest=2",
+    );
     let big = &v["items"][1];
     // From u1.z (580, 290): u3.a at 1320 and u4.a at 1720 are the nearest.
     assert_eq!(
@@ -605,15 +730,26 @@ fn a_net_above_the_fanout_limit_is_cut_to_the_nearest_with_a_total_and_a_box() {
     // The cut is the same on every call.
     let again = get(
         &server,
-        &format!("/v1/{}/object/instance/1/connections?nearest=2", server.cid),
+        &format!(
+            "/v1/{}/cmd/design.object?kind=instance&id=1&include=connections&nearest=2",
+            server.cid
+        ),
     );
-    assert_eq!(json(&again), v);
+    assert_eq!(part(json(&again)), v);
     assert_eq!(
-        error_code(&server, "object/instance/1/connections?nearest=0", 400),
+        error_code(
+            &server,
+            "cmd/design.object?kind=instance&id=1&include=connections&nearest=0",
+            400
+        ),
         "invalid_params"
     );
     assert_eq!(
-        error_code(&server, "object/instance/1/connections?nearest=257", 400),
+        error_code(
+            &server,
+            "cmd/design.object?kind=instance&id=1&include=connections&nearest=257",
+            400
+        ),
         "invalid_params"
     );
 }
@@ -621,18 +757,31 @@ fn a_net_above_the_fanout_limit_is_cut_to_the_nearest_with_a_total_and_a_box() {
 #[test]
 fn connections_are_paged_and_an_unplaced_instance_has_no_points() {
     let (_dir, server) = wired();
-    let first = ok(&server, "object/instance/1/connections?limit=1");
+    let first = ok(
+        &server,
+        "cmd/design.object?kind=instance&id=1&include=connections&limit=1",
+    );
     assert_eq!(first["items"].as_array().unwrap().len(), 1);
     assert_eq!(first["next"], 1);
-    let second = ok(&server, "object/instance/1/connections?limit=1&after=1");
+    let second = ok(
+        &server,
+        "cmd/design.object?kind=instance&id=1&include=connections&limit=1&after=1",
+    );
     assert_eq!(second["items"][0]["pin"]["pin"]["name"], "z");
     assert_eq!(second["next"], Value::Null);
     assert_eq!(
-        error_code(&server, "object/instance/1/connections?after=3", 400),
+        error_code(
+            &server,
+            "cmd/design.object?kind=instance&id=1&include=connections&after=3",
+            400
+        ),
         "invalid_params"
     );
     // u9: not placed. Its pin has no point; the other pin of nu has no shapes either.
-    let v = ok(&server, "object/instance/9/connections");
+    let v = ok(
+        &server,
+        "cmd/design.object?kind=instance&id=9&include=connections",
+    );
     let c = &v["items"][0];
     assert_eq!(c["pin"]["no_point"], "unplaced");
     assert_eq!(rows(&c["others"]), ["u2/n null,null load \"no_shapes\""]);
@@ -643,7 +792,7 @@ fn connections_are_paged_and_an_unplaced_instance_has_no_points() {
 #[test]
 fn the_shapes_of_a_net_are_its_wires_and_vias_as_in_the_tiles() {
     let (_dir, server) = wired();
-    let v = ok(&server, "net/1/shapes");
+    let v = ok(&server, "cmd/design.object?kind=net&id=1&include=shapes");
     let items = v["items"].as_array().unwrap();
     let got: Vec<String> = items
         .iter()
@@ -672,13 +821,13 @@ fn the_shapes_of_a_net_are_its_wires_and_vias_as_in_the_tiles() {
     assert_eq!(v["cut"], false);
     // nbig has its own wire; the unrouted net has none.
     assert_eq!(
-        ok(&server, "net/2/shapes")["items"]
+        ok(&server, "cmd/design.object?kind=net&id=2&include=shapes")["items"]
             .as_array()
             .unwrap()
             .len(),
         1
     );
-    let none = ok(&server, "net/0/shapes");
+    let none = ok(&server, "cmd/design.object?kind=net&id=0&include=shapes");
     assert_eq!(none["items"], serde_json::json!([]));
     assert_eq!(none["cut"], false);
 }
@@ -687,30 +836,45 @@ fn the_shapes_of_a_net_are_its_wires_and_vias_as_in_the_tiles() {
 fn shapes_are_bounded_to_the_box_and_to_a_limit() {
     let (_dir, server) = wired();
     // Only the special wire reaches this box.
-    let v = ok(&server, "net/1/shapes?bbox=400,400,800,600");
+    let v = ok(
+        &server,
+        "cmd/design.object?kind=net&id=1&include=shapes&within=%5B400,400,800,600%5D",
+    );
     assert_eq!(v["items"].as_array().unwrap().len(), 1);
     assert_eq!(v["items"][0]["special"], true);
-    assert_eq!(v["bbox"], serde_json::json!([400, 400, 800, 600]));
+    assert_eq!(v["within"], serde_json::json!([400, 400, 800, 600]));
     // A box that touches nothing.
-    let v = ok(&server, "net/1/shapes?bbox=5000,5000,6000,6000");
+    let v = ok(
+        &server,
+        "cmd/design.object?kind=net&id=1&include=shapes&within=%5B5000,5000,6000,6000%5D",
+    );
     assert_eq!(v["items"], serde_json::json!([]));
     assert_eq!(v["cut"], false);
     // A limit below the matches cuts, and says so.
-    let v = ok(&server, "net/1/shapes?limit=2");
+    let v = ok(
+        &server,
+        "cmd/design.object?kind=net&id=1&include=shapes&limit=2",
+    );
     assert_eq!(v["items"].as_array().unwrap().len(), 2);
     assert_eq!(v["cut"], true);
     // A limit that equals the matches does not.
-    let v = ok(&server, "net/1/shapes?limit=6");
+    let v = ok(
+        &server,
+        "cmd/design.object?kind=net&id=1&include=shapes&limit=6",
+    );
     assert_eq!(v["cut"], false);
     for bad in [
-        "net/1/shapes?limit=0",
-        "net/1/shapes?limit=50001",
-        "net/1/shapes?bbox=5,5,1,9",
+        "cmd/design.object?kind=net&id=1&include=shapes&limit=0",
+        "cmd/design.object?kind=net&id=1&include=shapes&limit=50001",
+        "cmd/design.object?kind=net&id=1&include=shapes&within=%5B5,5,1,9%5D",
     ] {
         assert_eq!(error_code(&server, bad, 400), "invalid_params", "{bad}");
     }
-    for bad in ["net/1/shapes?bbox=1,2,3", "net/1/shapes?bbox=a,b,c,d"] {
-        assert_eq!(error_code(&server, bad, 400), "bad_request", "{bad}");
+    for bad in [
+        "cmd/design.object?kind=net&id=1&include=shapes&within=1,2,3",
+        "cmd/design.object?kind=net&id=1&include=shapes&within=a,b,c,d",
+    ] {
+        assert_eq!(error_code(&server, bad, 400), "invalid_params", "{bad}");
     }
 }
 
@@ -881,13 +1045,13 @@ fn a_net_of_many_pins_is_cut_bounded_and_boxed() {
         v
     };
     // Points: a page of the pins, the driver first (row 0).
-    let v = ask("net/0/points?limit=5");
+    let v = ask("cmd/design.object?kind=net&id=0&include=pins&limit=5");
     assert_eq!(v["items"][0]["dir"], "driver");
     assert_eq!(v["items"].as_array().unwrap().len(), 5);
     assert_eq!(v["next"], 5);
     // Connections of u1.a: 20000 other pins, the nearest 3 listed; u0.z at (80, 90) is the
     // nearest to u1.a at (220, 90), then u2.a at (420, 90) and u3.a at (620, 90).
-    let v = ask("object/instance/1/connections?nearest=3");
+    let v = ask("cmd/design.object?kind=instance&id=1&include=connections&nearest=3");
     let c = &v["items"][0];
     assert_eq!(c["others_total"], BIG_LOADS);
     assert_eq!(c["cut"], true);
@@ -909,7 +1073,7 @@ fn a_net_of_many_pins_is_cut_bounded_and_boxed() {
         ])
     );
     // Shapes in a small box: u1's wire (x 10..30 around 200..220 + y 90.. of row 0) and via only.
-    let v = ask("net/0/shapes?bbox=205,80,235,100");
+    let v = ask("cmd/design.object?kind=net&id=0&include=shapes&within=%5B205,80,235,100%5D");
     let kinds: Vec<&str> = v["items"]
         .as_array()
         .unwrap()
@@ -919,7 +1083,7 @@ fn a_net_of_many_pins_is_cut_bounded_and_boxed() {
     assert_eq!(kinds, ["wire", "via_below", "via_cut", "via_above"]);
     assert_eq!(v["cut"], false);
     // The limit cuts the rest.
-    let v = ask("net/0/shapes?limit=7");
+    let v = ask("cmd/design.object?kind=net&id=0&include=shapes&limit=7");
     assert_eq!(v["items"].as_array().unwrap().len(), 7);
     assert_eq!(v["cut"], true);
 }

@@ -5,21 +5,27 @@
 //! not change. Row ids are creation order. Work per call is bounded by the page size and the
 //! rows scanned to fill it. Nothing here holds a lease, a catalog or a budget.
 
+mod commands;
 mod connect;
+mod find;
 mod hierarchy;
 mod index;
+pub mod model;
+mod names;
 mod net;
 mod properties;
-mod search;
 mod shapes;
 
+pub(crate) use commands::add_all;
+pub use commands::{KindParam, PageOut};
 pub use connect::{Connection, Dir, PinPoint, instance_connections, net_points};
+pub use find::{FindError, FindOut, FindQuery, Found, find};
 pub use hierarchy::hierarchy;
 pub use index::{LazyNetIndex, NetIndex};
+pub use names::{Built, ObjectIndex};
 pub use net::{Endpoint, net_endpoints, net_endpoints_in};
 pub(crate) use properties::instance_rect;
 pub use properties::{Properties, properties};
-pub use search::search;
 pub use shapes::{NetShapeRow, NetShapes, net_shapes};
 
 use sc_db::Design;
@@ -93,6 +99,8 @@ pub enum ErrorKind {
     InvalidParams,
     /// The object does not exist (or is deleted).
     NotFound,
+    /// Two objects have the name.
+    Ambiguous,
 }
 
 /// A failed inspection.

@@ -71,6 +71,15 @@ fn cts_report_gives_one_answer_for_a_content_id_with_and_without_the_served_time
 /// here fails the test, so none skips the agreement with a session.
 fn servable_params() -> Vec<(&'static str, Value)> {
     vec![
+        (
+            "design.find",
+            json!({"kind": ["instance", "net"], "name": "*u_f*"}),
+        ),
+        (
+            "design.object",
+            json!({"ref": "inst:u_f2", "include": ["connections"]}),
+        ),
+        ("design.object", json!({"include": "children"})),
         ("cts.report", json!({})),
         ("timing.clock_latency", json!({})),
         ("timing.clock_skew", json!({})),
@@ -87,6 +96,7 @@ fn every_servable_command_answers_what_a_session_answers() {
     let table = servable_params();
     let mut listed: Vec<&str> = table.iter().map(|(id, _)| *id).collect();
     listed.sort_unstable();
+    listed.dedup();
     let mut marked: Vec<&str> = reg
         .commands()
         .map(sc_api::command::ErasedCommand::meta)

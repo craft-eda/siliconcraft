@@ -230,6 +230,7 @@ fn generate(root: &Path, cli: &Command) -> Result<()> {
         ("config-files.md", config_page()),
         ("events.md", events_page()),
         ("metrics.md", metrics_page()),
+        ("design-fields.md", design_fields_page()),
         ("sarif.md", sarif_page()),
         ("run-directory.md", run_dir_page()),
         ("labels.md", labels_page(&read(".github/labels.tsv")?)?),
@@ -1051,6 +1052,46 @@ a Parquet file with one row group and no compression.\n\n\
             "| `{name}` | `{ty}` | {} |",
             if *nullable { "yes" } else { "no" }
         );
+    }
+    out
+}
+
+/// The fields of the objects of the design queries, from the object model of `sc_app::inspect`.
+fn design_fields_page() -> String {
+    use sc_app::inspect::model;
+    let mut out = header("Design object fields", "sc_app::inspect::model");
+    out.push_str(
+        "`design.find` and `design.object` read one object model. Every object has the base \
+properties below; `design.object` lists the fields of its kind under `fields`, each a name and a \
+text value. A field that does not apply to the object (a position of an unplaced instance) is \
+absent. A reference is the kind and the name, for example `inst:u0` (see [querying the \
+design](/guide/querying-the-design/)).\n\n## Base properties\n\n| Name | Type | Meaning |\n|---|---|---|\n",
+    );
+    for (name, ty, doc) in model::BASE {
+        let _ = writeln!(out, "| `{name}` | `{ty}` | {} |", escape(doc));
+    }
+    for kind in model::KINDS {
+        let _ = write!(
+            out,
+            "\n## {}\n\nReference prefix `{}:`.\n",
+            kind.name(),
+            model::prefix(kind)
+        );
+        let fields: Vec<_> = model::fields_of(kind).collect();
+        if fields.is_empty() {
+            out.push_str("\nNo fields besides the base properties.\n");
+            continue;
+        }
+        out.push_str("\n| Field | Type | Meaning |\n|---|---|---|\n");
+        for f in fields {
+            let _ = writeln!(
+                out,
+                "| `{}` | `{}` | {} |",
+                f.name,
+                f.ty.name(),
+                escape(f.doc)
+            );
+        }
     }
     out
 }
@@ -1961,6 +2002,21 @@ mod tests {
         assert!(page.contains("| `iter` | `u32` | yes |"));
         assert!(page.contains("| `value` | `f64` | no |"));
         assert!(page.contains("| `step` | `string` | no |"));
+    }
+
+    #[test]
+    fn the_design_field_page_lists_every_field_of_the_model() {
+        let page = design_fields_page();
+        for f in sc_app::inspect::model::FIELDS {
+            assert!(page.contains(&format!("| `{}` |", f.name)), "{}", f.name);
+        }
+        for kind in sc_app::inspect::model::KINDS {
+            assert!(
+                page.contains(&format!("## {}", kind.name())),
+                "{}",
+                kind.name()
+            );
+        }
     }
 
     #[test]

@@ -37,7 +37,9 @@ fn sc_serve_serves_a_checkpoint_and_stops_on_sigterm() {
     let meta = conn.get("/v1/meta").unwrap();
     assert_eq!(meta.status, 200);
     assert!(String::from_utf8_lossy(&meta.body).contains(&cid));
-    let found = conn.get(&format!("/v1/{cid}/search?q=u0")).unwrap();
+    let found = conn
+        .get(&format!("/v1/{cid}/cmd/design.find?name=u0"))
+        .unwrap();
     assert_eq!(
         found.status,
         200,

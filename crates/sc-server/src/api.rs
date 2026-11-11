@@ -6,7 +6,6 @@ use http_body_util::{BodyExt, Full, Limited};
 use hyper::body::{Bytes, Incoming};
 use hyper::header::{ALLOW, CACHE_CONTROL, CONTENT_TYPE, HeaderValue, IF_NONE_MATCH};
 use hyper::{Method, Request, Response, StatusCode};
-use sc_app::inspect::{self, Connection, Endpoint, Entry, Kind, Page, PinPoint, Properties};
 use sc_app::served_timing::TimerModel;
 
 use serde_json::{Value, json};
@@ -63,25 +62,6 @@ impl ApiError {
     }
 }
 
-impl From<inspect::Error> for ApiError {
-    fn from(e: inspect::Error) -> Self {
-        match e.kind {
-            inspect::ErrorKind::InvalidParams => Self {
-                status: StatusCode::BAD_REQUEST,
-                code: "invalid_params",
-                message: e.message,
-                extra: None,
-            },
-            inspect::ErrorKind::NotFound => Self {
-                status: StatusCode::NOT_FOUND,
-                code: "not_found",
-                message: e.message,
-                extra: None,
-            },
-        }
-    }
-}
-
 fn json_reply(status: StatusCode, body: &Value, immutable: bool) -> Response<Full<Bytes>> {
     json_text_reply(status, body.to_string(), immutable)
 }
@@ -108,185 +88,6 @@ fn error_reply(e: &ApiError) -> Response<Full<Bytes>> {
         body["error"]["diagnostic"] = extra.clone();
     }
     json_reply(e.status, &body, false)
-}
-
-fn entry_json(e: &Entry) -> Value {
-    json!({
-        "kind": e.kind.name(),
-        "id": e.id,
-        "name": e.name,
-        "module": e.module,
-        "has_children": e.has_children,
-    })
-}
-
-fn endpoint_json(e: &Endpoint) -> Value {
-    json!({
-        "kind": e.kind.name(),
-        "id": e.id,
-        "name": e.name,
-        "bit": e.bit,
-        "owner": {"kind": e.owner_kind.name(), "id": e.owner_id, "name": e.owner_name},
-        "rect": e.rect,
-    })
-}
-
-fn pin_point_json(p: &PinPoint) -> Value {
-    let e = &p.endpoint;
-    json!({
-        "pin": {"kind": e.kind.name(), "id": e.id, "name": e.name, "bit": e.bit},
-        "owner": {"kind": e.owner_kind.name(), "id": e.owner_id, "name": e.owner_name},
-        "x": p.point.map(|q| q[0]),
-        "y": p.point.map(|q| q[1]),
-        "no_point": p.no_point,
-        "dir": p.dir.name(),
-    })
-}
-
-fn connection_json(c: &Connection) -> Value {
-    json!({
-        "pin": pin_point_json(&c.pin),
-        "net": c.net.as_ref().map(|(id, name)| json!({"id": id, "name": name})),
-        "others": c.others.iter().map(pin_point_json).collect::<Vec<_>>(),
-        "others_total": c.others_total,
-        "cut": c.cut,
-        "bbox": c.bbox,
-    })
-}
-
-/// `x0,y0,x1,y1` of a `bbox` parameter.
-fn bbox(text: &str) -> Result<[i32; 4], ApiError> {
-    let numbers: Result<Vec<i32>, _> = text.split(',').map(str::parse::<i32>).collect();
-    match numbers.as_deref() {
-        Ok(&[x0, y0, x1, y1]) => Ok([x0, y0, x1, y1]),
-        Ok(_) => Err(ApiError::bad("`bbox` is `x0,y0,x1,y1`")),
-        Err(_) => Err(ApiError::bad(
-            "`bbox` has a value that is not a number in range",
-        )),
-    }
-}
-
-fn id_of(s: &str) -> Result<u32, ApiError> {
-    s.parse()
-        .map_err(|_| ApiError::bad("the id is not a number in range"))
-}
-
-fn properties_json(p: &Properties) -> Value {
-    json!({
-        "kind": p.kind.name(),
-        "id": p.id,
-        "name": p.name,
-        "rect": p.rect,
-        "fields": p.fields.iter().map(|(k, v)| json!({"name": k, "value": v})).collect::<Vec<_>>(),
-    })
-}
-
-fn page_json<T>(p: &Page<T>, item: impl Fn(&T) -> Value) -> Value {
-    json!({"items": p.items.iter().map(item).collect::<Vec<_>>(), "next": p.next})
-}
-
-/// `kind:id` of a `parent` parameter.
-fn parent(s: &str) -> Result<(Kind, u32), ApiError> {
-    let (k, id) = s
-        .split_once(':')
-        .ok_or_else(|| ApiError::bad("`parent` is `kind:id`"))?;
-    let kind = Kind::parse(k).ok_or_else(|| ApiError::bad("`parent` names an unknown kind"))?;
-    let id = id
-        .parse()
-        .map_err(|_| ApiError::bad("`parent` has an id that is not a number in range"))?;
-    Ok((kind, id))
-}
-
-/// Other pins listed per net of an instance when a request gives no `nearest`.
-const DEFAULT_NEAREST: usize = 32;
-
-/// One inspection request, run on the blocking pool.
-fn inspect_reply(
-    view: &View,
-    config: &Config,
-    rest: &[String],
-    query: &Query,
-) -> Result<Value, ApiError> {
-    let design = &view.snapshot.design;
-    let limits = &config.limits;
-    // Built by the first request that starts from a net; the others wait for that build.
-    let index = || view.net_index.get(design);
-    let page = query.number("limit", config.default_page)?;
-    let after: u64 = query.number("after", 0)?;
-    match rest {
-        [object, kind, id] if object == "object" => {
-            query.only(&[])?;
-            let kind = Kind::parse(kind).ok_or_else(|| ApiError::not_found("unknown kind"))?;
-            let id: u32 = id
-                .parse()
-                .map_err(|_| ApiError::bad("the id is not a number in range"))?;
-            Ok(properties_json(&inspect::properties(
-                design, kind, id, limits,
-            )?))
-        }
-        [search] if search == "search" => {
-            query.only(&["q", "after", "limit"])?;
-            let needle = query
-                .get("q")
-                .ok_or_else(|| ApiError::bad("`q` is required"))?;
-            let p = inspect::search(design, needle, after, page, limits)?;
-            Ok(page_json(&p, entry_json))
-        }
-        [hierarchy] if hierarchy == "hierarchy" => {
-            query.only(&["parent", "after", "limit"])?;
-            let parent = query.get("parent").map(parent).transpose()?;
-            let p = inspect::hierarchy(design, parent, after, page, limits)?;
-            Ok(page_json(&p, entry_json))
-        }
-        [net, id, points] if net == "net" && points == "points" => {
-            query.only(&["after", "limit"])?;
-            let p = inspect::net_points(design, index(), id_of(id)?, after, page, limits)?;
-            Ok(page_json(&p, pin_point_json))
-        }
-        [net, id, shapes] if net == "net" && shapes == "shapes" => {
-            query.only(&["bbox", "limit"])?;
-            let window = query.get("bbox").map(bbox).transpose()?;
-            let limit = query.number("limit", limits.max_shapes)?;
-            let s = inspect::net_shapes(design, index(), id_of(id)?, window, limit, limits)?;
-            Ok(json!({
-                "items": s.items.iter().map(|r| json!({
-                    "layer": r.layer,
-                    "layer_name": r.layer_name,
-                    "kind": r.kind,
-                    "special": r.special,
-                    "rect": r.rect,
-                })).collect::<Vec<_>>(),
-                "cut": s.cut,
-                "limit": limit,
-                "bbox": window,
-            }))
-        }
-        [object, kind, id, connections]
-            if object == "object" && kind == "instance" && connections == "connections" =>
-        {
-            query.only(&["after", "limit", "nearest"])?;
-            let nearest = query.number("nearest", DEFAULT_NEAREST.min(limits.max_nearest))?;
-            let p = inspect::instance_connections(
-                design,
-                index(),
-                id_of(id)?,
-                after,
-                page,
-                nearest,
-                limits,
-            )?;
-            Ok(page_json(&p, connection_json))
-        }
-        [net, id] if net == "net" => {
-            query.only(&["after", "limit"])?;
-            let id: u32 = id
-                .parse()
-                .map_err(|_| ApiError::bad("the id is not a number in range"))?;
-            let p = inspect::net_endpoints_in(design, index(), id, after, page, limits)?;
-            Ok(page_json(&p, endpoint_json))
-        }
-        _ => Err(ApiError::not_found("no such route")),
-    }
 }
 
 fn timing_state_reply(state: &Value, cid: &str) -> Response<Full<Bytes>> {
@@ -397,8 +198,14 @@ fn command_error(d: &sc_api::diag::Diagnostic) -> ApiError {
         QUERY_WALK_LIMIT,
         QUERY_SCAN_LIMIT,
     ];
-    let (status, kind) = if bad_request.contains(code) {
+    let (status, kind) = if bad_request.contains(code)
+        || *code == sc_app::codes::INSPECT_INVALID
+        || *code == sc_app::codes::INSPECT_BUDGET
+        || *code == sc_app::codes::INSPECT_AMBIGUOUS
+    {
         (StatusCode::BAD_REQUEST, "invalid_params")
+    } else if *code == sc_app::codes::INSPECT_NOT_FOUND {
+        (StatusCode::NOT_FOUND, "not_found")
     } else if *code == SERVED_TIMER_BUSY {
         (StatusCode::TOO_MANY_REQUESTS, "busy")
     } else {
@@ -468,7 +275,13 @@ async fn cmd_run(
     let limits = sc_kernel::QueryLimits {
         max_page: config.limits.max_page,
         max_scan: config.max_scan,
+        max_text: config.limits.max_text,
+        max_nearest: config.limits.max_nearest,
+        max_shapes: config.limits.max_shapes,
+        max_work: config.max_work,
     };
+    let net_index = Arc::clone(&view.net_index) as Arc<dyn std::any::Any + Send + Sync>;
+    let object_index = Arc::clone(&view.object_index) as Arc<dyn std::any::Any + Send + Sync>;
     let name = name.to_owned();
     let cid = view.cid.clone();
     let work = tokio::task::spawn_blocking(move || {
@@ -485,6 +298,8 @@ async fn cmd_run(
         ctx.env.knobs = knobs;
         ctx.env.timer = model.map(|m| m as Arc<dyn std::any::Any + Send + Sync>);
         ctx.env.query_limits = Some(limits);
+        ctx.env.net_index = Some(net_index);
+        ctx.env.object_index = Some(object_index);
         let cmd = registry
             .command(&name)
             .ok_or_else(|| ApiError::not_found("unknown command"))?;
@@ -739,24 +554,6 @@ pub(crate) async fn route(state: Arc<State>, req: Request<Incoming>) -> Response
         }
         ["", "v1", cid, "cmd", name] => cmd_run(&state, cid, name, Ok(query_params(&query))).await,
         ["", "v1", cid, "timing", rest @ ..] => timing_route(&state, cid, rest, &query),
-        ["", "v1", cid, rest @ ..] if !rest.is_empty() => {
-            let Some(view) = state.hub.view_for(cid) else {
-                return error_reply(&ApiError::not_found("unknown content id"));
-            };
-            let rest: Vec<String> = match rest.iter().map(|s| crate::query::decode(s)).collect() {
-                Ok(v) => v,
-                Err(e) => return error_reply(&e),
-            };
-            let st = Arc::clone(&state);
-            let work = tokio::task::spawn_blocking(move || {
-                inspect_reply(&view, &st.hub.config, &rest, &query)
-            });
-            match work.await {
-                Ok(Ok(v)) => json_reply(StatusCode::OK, &v, true),
-                Ok(Err(e)) => error_reply(&e),
-                Err(_) => error_reply(&ApiError::internal("the query did not finish")),
-            }
-        }
         _ => error_reply(&ApiError::not_found("no such route")),
     }
 }

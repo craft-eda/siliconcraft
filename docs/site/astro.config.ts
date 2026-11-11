@@ -116,6 +116,7 @@ export default defineConfig({
                 "design/tools-and-ui/native-workstation",
                 "design/tools-and-ui/view-tiles",
                 "design/tools-and-ui/view-server",
+                "design/tools-and-ui/design-queries",
                 "design/tools-and-ui/layer-colours",
                 "design/tools-and-ui/benchmark-charts",
                 "design/tools-and-ui/documentation",

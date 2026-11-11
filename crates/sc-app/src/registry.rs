@@ -164,6 +164,7 @@ impl Registry {
         crate::place::add_all(&mut reg);
         crate::route::add_all(&mut reg);
         crate::timing::add_all(&mut reg);
+        crate::inspect::add_all(&mut reg);
         crate::equiv::add_all(&mut reg);
         extra(&mut reg);
         reg.finish()
