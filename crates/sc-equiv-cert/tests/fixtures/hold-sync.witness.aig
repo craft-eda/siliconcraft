@@ -1,4 +1,4 @@
-aig 36 2 5 0 29 9
+aig 35 2 5 0 28 8
 0 1
 46 8
 48
@@ -12,11 +12,10 @@ aig 36 2 5 0 29 9
 66
 68
 70
-72
 	
 
 
-+/0.786=<:i0 i0
++/0.64;:8i0 i0
 i1 i1
 l0 l0
 l1 l1
@@ -28,9 +27,8 @@ b1 lemma0
 b2 lemma1
 b3 lemma2
 b4 lemma3
-b5 lemma4
-b6 reset0
-b7 reset2
-b8 reset4
+b5 reset0
+b6 reset2
+b7 reset4
 c
 sc-equiv-aig

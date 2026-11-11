@@ -1,4 +1,4 @@
-aig 31 3 3 0 25 6
+aig 30 3 3 0 24 5
 0 1
 36 10
 38
@@ -7,12 +7,11 @@ aig 31 3 3 0 25 6
 56
 58
 60
-62
 
 	
 
 
-%)*/032i0 i0
+%)*.10i0 i0
 i1 i1
 i2 i2
 l0 l0
@@ -21,8 +20,7 @@ l2 l2
 b0 y_o
 b1 lemma0
 b2 lemma1
-b3 lemma2
-b4 reset0
-b5 reset2
+b3 reset0
+b4 reset2
 c
 sc-equiv-aig

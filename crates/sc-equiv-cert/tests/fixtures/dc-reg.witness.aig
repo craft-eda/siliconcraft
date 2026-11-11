@@ -1,4 +1,4 @@
-aig 63 3 6 0 54 20
+aig 58 3 6 0 49 18
 0 1
 20
 50
@@ -17,18 +17,16 @@ aig 63 3 6 0 54 20
 0
 100
 102
-104
+106
+108
+110
 112
+114
 116
-118
-120
-122
-124
-126
 
 "!$5)9)=-A%E) I 
 !
-*S/(WVV_WZfhemnnnni0 i0
+*S/(WVV^[cddddi0 i0
 i1 i1
 i2 i2
 l0 l0
@@ -50,12 +48,10 @@ b9 y_x[3]
 b10 lemma0
 b11 lemma1
 b12 lemma2
-b13 lemma3
-b14 lemma4
-b15 reset0
-b16 reset1
-b17 reset2
-b18 reset3
-b19 reset4
+b13 reset0
+b14 reset1
+b15 reset2
+b16 reset3
+b17 reset4
 c
 sc-equiv-aig
