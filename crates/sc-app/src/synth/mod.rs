@@ -12,7 +12,7 @@ pub mod provider;
 mod remove_unread;
 mod rtl;
 mod scoped;
-mod tie;
+pub(crate) mod tie;
 
 /// Adds the synthesis commands to `reg`.
 pub(crate) fn add_all(reg: &mut Registry) {

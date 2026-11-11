@@ -30,6 +30,7 @@ mod place_macros;
 mod place_macros_re2map;
 mod place_resume;
 mod place_sky130;
+mod place_split_ties;
 mod query_steps;
 mod route_check;
 mod route_detailed;

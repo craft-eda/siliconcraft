@@ -687,7 +687,7 @@ fn plan(
 /// The instance and net names of each module of `modules`, in one pass over each table, so
 /// the cost does not grow with the number of modules times the design (a uniquified design has
 /// a copy per instance).
-fn used_names(d: &Design, modules: &BTreeSet<u32>) -> BTreeMap<u32, BTreeSet<String>> {
+pub(crate) fn used_names(d: &Design, modules: &BTreeSet<u32>) -> BTreeMap<u32, BTreeSet<String>> {
     let mut out: BTreeMap<u32, BTreeSet<String>> =
         modules.iter().map(|&m| (m, BTreeSet::new())).collect();
     for i in 0..d.insts.len() {

@@ -45,7 +45,7 @@ pub struct ChangedPlaced {
 
 /// One placed cell: where it was and where it is now.
 #[derive(Clone, Debug)]
-pub(super) struct Moved {
+pub(crate) struct Moved {
     pub inst: InstId,
     pub name: String,
     pub from: Point,
@@ -67,7 +67,7 @@ pub(super) fn manhattan(a: Point, b: Point) -> i64 {
 }
 
 /// The placement of a set of cells, before any note.
-pub(super) struct Placement {
+pub(crate) struct Placement {
     /// The changed cells in the order of the moves: by distance, then by object.
     pub cells: Vec<Moved>,
     /// The other cells that moved, in object order (the window scope).
@@ -81,7 +81,7 @@ pub(super) struct Placement {
 }
 
 /// The figures of the moves of `cells`, as the output gives them.
-pub(super) fn stats(dists: &[i64], neighbours_moved: u64, hpwl_dbu: f64) -> ChangedPlaced {
+pub(crate) fn stats(dists: &[i64], neighbours_moved: u64, hpwl_dbu: f64) -> ChangedPlaced {
     let mut d = dists.to_vec();
     d.sort_unstable();
     ChangedPlaced {
@@ -191,7 +191,7 @@ pub(super) fn require_legal(ctx: &Ctx) -> Result<(), Diagnostic> {
 /// Places the live cells of `changed` on free sites in one transaction (when one moved), with
 /// no note of the moves (the notes of the model build only with `build_notes`). Nothing is
 /// committed on an error.
-pub(super) fn place_cells(
+pub(crate) fn place_cells(
     ctx: &mut Ctx,
     changed: &BTreeSet<InstId>,
     build_notes: bool,

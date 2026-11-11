@@ -1,5 +1,5 @@
 //! The placement commands: `place.check`, `place.rudy`, `place.congestion`, `place.global`,
-//! `place.legalize`, `place.detailed` and `place.trial`.
+//! `place.legalize`, `place.detailed`, `place.split_ties` and `place.trial`.
 
 use crate::registry::Registry;
 
@@ -10,6 +10,7 @@ mod global;
 mod legalize;
 pub(crate) mod maps;
 mod rudy;
+mod split_ties;
 mod timing_weights;
 pub mod trial;
 
@@ -23,5 +24,6 @@ pub(crate) fn add_all(reg: &mut Registry) {
     global::add(reg);
     legalize::add(reg);
     detailed::add(reg);
+    split_ties::add(reg);
     trial::add(reg);
 }

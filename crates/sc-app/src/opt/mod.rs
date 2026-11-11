@@ -20,6 +20,7 @@ mod drc_view;
 mod place_changed;
 #[doc(hidden)]
 pub use place_changed::{ChangedPlaced, place_changed_cells};
+pub(crate) use place_changed::{Moved, place_cells, stats};
 mod recover;
 pub mod reference;
 mod remove;
