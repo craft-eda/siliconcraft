@@ -85,7 +85,25 @@ fn servable_params() -> Vec<(&'static str, Value)> {
         ),
         ("design.object", json!({"include": "children"})),
         ("cts.report", json!({})),
+        ("cts.report", json!({"tree": 0, "histogram_bins": 6})),
+        (
+            "cts.report",
+            json!({"tree": 0, "subtree": 1, "histogram_bins": 4}),
+        ),
+        (
+            "design.find",
+            json!({"kind": "ctree_node", "under": "ctree:0", "limit": 3, "fields": ["role", "pin", "level", "x"]}),
+        ),
+        (
+            "design.object",
+            json!({"ref": "ctree:0/1", "include": ["children", "path"]}),
+        ),
         ("timing.clock_latency", json!({})),
+        (
+            "timing.clock_latency",
+            json!({"pins": ["u_f2/CLK"], "network": true}),
+        ),
+        ("timing.clock_latency", json!({"network": true})),
         ("timing.clock_skew", json!({})),
         ("timing.paths", json!({"check": "setup", "count": 5})),
         ("timing.slack", json!({"pin": "u_f2/D"})),

@@ -319,6 +319,10 @@ pub const QUERY_PAGE_LIMIT: Code = Code::error("TIM0725");
 pub const QUERY_WALK_LIMIT: Code = Code::error("TIM0726");
 /// A path query would scan more paths than the scan limit to find the ones it filters for.
 pub const QUERY_SCAN_LIMIT: Code = Code::error("TIM0727");
+/// A list of pins in a query is above the limit.
+pub const QUERY_PINS_LIMIT: Code = Code::error("TIM0728");
+/// The clock of the pins asked for is ideal there.
+pub const QUERY_IDEAL_CLOCK: Code = Code::note("TIM0729");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -1556,6 +1560,16 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "`timing.paths` was asked for a page (`skip` above 0, `points` false or `detail` true) of more than 1000 paths. Ask for at most 1000 paths and walk on with `skip`. Severity: error.",
     },
     CodeInfo {
+        code: QUERY_PINS_LIMIT,
+        summary: "a list of pins is above the limit",
+        explanation: "`timing.clock_latency` was asked for more pins than a served view allows (1000): a list `pins` that long, or `network` without `pins` on a clock network with more pins. Ask for at most 1000 pins and walk on with the next list. Severity: error.",
+    },
+    CodeInfo {
+        code: QUERY_IDEAL_CLOCK,
+        summary: "the clock of the pins asked for is ideal",
+        explanation: "`timing.clock_latency` found a clock that is not propagated at a pin asked for: its latency is the latency of the constraints, the same for every pin, and `network` has no entry for a pin that no propagated clock reaches. Set the clock propagated (`set_propagated_clock`, or `timing.clocks = propagated`; `sc serve --set timing.clocks=propagated` for a served view). Severity: note.",
+    },
+    CodeInfo {
         code: QUERY_WALK_LIMIT,
         summary: "a path query walks too far",
         explanation: "`timing.paths` was asked to skip more than 1000000 paths. The paths before the first row are walked, not stored, so the offset is limited. Narrow the request with `through`, `endpoint`, `clock` or a slack range. Severity: error.",
@@ -1621,7 +1635,7 @@ mod tests {
                 "TIM0701", "TIM0702", "TIM0703", "TIM0704", "TIM0705", "TIM0706", "TIM0707",
                 "TIM0708", "TIM0709", "TIM0710", "TIM0711", "TIM0712", "TIM0713", "TIM0714",
                 "TIM0715", "TIM0716", "TIM0718", "TIM0719", "TIM0720", "TIM0721", "TIM0722",
-                "TIM0723", "TIM0724", "TIM0725", "TIM0726", "TIM0727"
+                "TIM0723", "TIM0724", "TIM0725", "TIM0726", "TIM0727", "TIM0728", "TIM0729"
             ]
         );
     }

@@ -123,6 +123,9 @@ fn instance(d: &Design, id: u32, limits: &Limits) -> Result<Properties, Error> {
 /// `NotFound` when the row does not exist, is deleted or has no live owner.
 pub fn properties(d: &Design, kind: Kind, id: u32, limits: &Limits) -> Result<Properties, Error> {
     match kind {
+        Kind::CtreeNode => Err(super::invalid(
+            "a clock tree node is asked for by its reference, `ctree:<tree>/<node>`",
+        )),
         Kind::Instance => instance(d, id, limits),
         Kind::Module => {
             if !module_live(d, id) {

@@ -72,6 +72,9 @@ pub fn kind_byte(kind: Kind) -> u8 {
 /// The kind of a key byte.
 #[must_use]
 pub fn kind_of_byte(b: u8) -> Option<Kind> {
+    if b == super::ctree::KEY {
+        return Some(Kind::CtreeNode);
+    }
     KINDS.get(usize::from(b.checked_sub(b'0')?)).copied()
 }
 
@@ -368,6 +371,8 @@ struct Entry {
 
 fn name_bytes(d: &Design, kind: Kind, row: u32, out: &mut Vec<u8>) {
     match kind {
+        // Not in the name index.
+        Kind::CtreeNode => {}
         Kind::Module => {
             out.extend_from_slice(d.names.get(d.modules.name.get(row).raw()).as_bytes());
         }
@@ -390,7 +395,7 @@ fn name_bytes(d: &Design, kind: Kind, row: u32, out: &mut Vec<u8>) {
 /// The module whose paths prefix the name of the object.
 fn scope(d: &Design, kind: Kind, row: u32) -> Option<u32> {
     Some(match kind {
-        Kind::Module => return None,
+        Kind::Module | Kind::CtreeNode => return None,
         Kind::Instance => d.insts.parent.get(row).raw(),
         Kind::Net => d.nets.parent.get(row).raw(),
         Kind::Port => d.ports.module.get(row).raw(),

@@ -54,6 +54,9 @@ pub enum KindParam {
     Pin,
     /// A port of a module.
     Port,
+    /// A node of a clock tree of the record: asked for by `ctree:<tree>/<node>`, listed with
+    /// `under`.
+    CtreeNode,
 }
 
 impl From<KindParam> for Kind {
@@ -64,6 +67,7 @@ impl From<KindParam> for Kind {
             KindParam::Net => Kind::Net,
             KindParam::Pin => Kind::Pin,
             KindParam::Port => Kind::Port,
+            KindParam::CtreeNode => Kind::CtreeNode,
         }
     }
 }
@@ -170,6 +174,9 @@ pub struct EntryOut {
     pub module: Option<String>,
     /// True for an instance of a module and for a module with instances.
     pub has_children: bool,
+    /// For a clock tree node: its fields.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub fields: Vec<FieldOut>,
 }
 
 /// A row of a page of children: an instance has the full name, the path of its parent (`prefix`,
@@ -187,6 +194,7 @@ fn entry_out(e: &Entry, prefix: &str) -> EntryOut {
         name,
         module: e.module.clone(),
         has_children: e.has_children,
+        fields: Vec::new(),
     }
 }
 
@@ -324,6 +332,34 @@ macro_rules! example {
     };
 }
 
+/// Examples that start from a placed netlist with its clock tree adopted.
+macro_rules! ctree_example {
+    ($title:literal, $id:literal, $params:literal) => {
+        Example::flow(
+            $title,
+            concat!(
+                "[knobs.diag.policy]\nTIM0304 = \"allow\"\nTIM0509 = \"allow\"\n\n",
+                "[[step]]\npath = \"load\"\ncommand = \"lib.load\"\n",
+                "params = { corner = \"tt\", sclib = [\"out/help/hd.sclib\"] }\n\n",
+                "[[step]]\npath = \"netlist\"\ncommand = \"io.read_verilog\"\n",
+                "params = { files = [\"crates/sc-app/help/data/clock_tree.v\"] }\n\n",
+                "[[step]]\npath = \"constraints\"\ncommand = \"io.read_sdc\"\n",
+                "params = { files = [\"crates/sc-app/help/data/clock_tree.sdc\"] }\n\n",
+                "[[step]]\npath = \"floorplan\"\ncommand = \"floorplan.init\"\n",
+                "params = { utilisation = 0.3, aspect_ratio = 1.0, core_margin_um = 2.0, site = \"unithd\", io_layers_horizontal = [\"met3\"], io_layers_vertical = [\"met2\"] }\n\n",
+                "[[step]]\npath = \"global\"\ncommand = \"place.global\"\nparams = { init = \"center\" }\n\n",
+                "[[step]]\npath = \"legalize\"\ncommand = \"place.legalize\"\nparams = { scope = \"all\" }\n\n",
+                "[[step]]\npath = \"adopt\"\ncommand = \"cts.adopt\"\nparams = {}\n\n",
+                "[[step]]\npath = \"query\"\ncommand = \"",
+                $id,
+                "\"\nparams = ",
+                $params,
+                "\n"
+            ),
+        )
+    };
+}
+
 /// The meta of a servable design query: no knobs, no file, no fact beyond the netlist.
 fn meta(id: &'static str, summary: &'static str, description: &'static str) -> CommandMeta {
     CommandMeta::new(
@@ -379,6 +415,15 @@ pub enum MatchParam {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct FindParams {
+    /// The scope of the kinds that live in a record and not in the name index: `ctree:<tree>` for
+    /// `ctree_node`, which lists the nodes of that tree in record order (parent before child). One
+    /// scope, so that a later scope (a module) is one more kind of reference, not a second parameter.
+    #[serde(default)]
+    pub under: Option<String>,
+    /// Fields of the kind to add to each item, by name from the field reference: a page of a table
+    /// asks for its columns in the same request. One name or a list.
+    #[serde(default, deserialize_with = "one_or_many")]
+    pub fields: Vec<String>,
     /// The kinds to look in, one or a list; all without it.
     #[serde(default, deserialize_with = "one_or_many")]
     pub kind: Vec<KindParam>,
@@ -450,6 +495,82 @@ pub struct ItemOut {
     /// `name` that matched, ascending.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub positions: Vec<u32>,
+    /// The fields asked for with `fields`, as in `design.object`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub fields: Vec<FieldOut>,
+}
+
+/// A field name of the request must belong to a kind asked for (any kind without `kind`).
+fn check_fields(kinds: &[Kind], fields: &[String]) -> Result<(), Diagnostic> {
+    if fields.len() > MAX_FIELDS {
+        return Err(Diagnostic::new(
+            INSPECT_INVALID,
+            format!(
+                "`fields` lists {} fields, at most {MAX_FIELDS}",
+                fields.len()
+            ),
+        ));
+    }
+    for name in fields {
+        // Without `kind` the kinds of the name index are asked; a node kind is asked for by name.
+        let asked: &[Kind] = if kinds.is_empty() {
+            &model::KINDS
+        } else {
+            kinds
+        };
+        let known = asked.iter().any(|k| model::has_field(*k, name));
+        if !known {
+            return Err(Diagnostic::new(
+                INSPECT_INVALID,
+                format!("no kind asked for has a field `{name}` (see the design field reference)"),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The most fields one request may ask for.
+const MAX_FIELDS: usize = 32;
+
+/// The fields `wanted` of a found object, in the order of the field table.
+fn item_fields(
+    d: &sc_db::Design,
+    f: &super::Found,
+    wanted: &[String],
+    limits: &Limits,
+) -> Vec<FieldOut> {
+    if wanted.is_empty() {
+        return Vec::new();
+    }
+    let all: Vec<(&'static str, String)> = if f.kind == Kind::CtreeNode {
+        node_fields(d, &f.name, wanted).unwrap_or_default()
+    } else {
+        super::properties(d, f.kind, f.id, limits)
+            .map(|p| p.fields)
+            .unwrap_or_default()
+    };
+    all.into_iter()
+        .filter(|(k, _)| wanted.iter().any(|w| w == k))
+        .map(|(k, v)| FieldOut {
+            name: k.to_owned(),
+            value: v,
+        })
+        .collect()
+}
+
+/// The fields of the node with the name `tree/node`.
+fn node_fields(
+    d: &sc_db::Design,
+    name: &str,
+    wanted: &[String],
+) -> Result<Vec<(&'static str, String)>, Error> {
+    let (tree, node) = super::ctree::parse(name)?;
+    let t = super::ctree::tree_of(super::ctree::record(d)?, tree)?;
+    let node = node.unwrap_or(0);
+    super::ctree::check(t, tree, node)?;
+    Ok(super::ctree::fields(d, t, tree, node, &|k| {
+        wanted.iter().any(|w| w == k)
+    }))
 }
 
 pub(super) struct FindCmd;
@@ -463,17 +584,18 @@ impl Command<Ctx> for FindCmd {
             "design.find",
             "Find objects of the design by kind and name pattern",
             "Lists the live modules, instances, nets, pins and ports whose full name matches a pattern, or counts them. `kind` is one kind or a list (all without it); `name` is an SDC pattern with `*` and `?` and `\\` as the escape. A name without a wildcard is one lookup in the name index of the design, `lsu*` walks only the names under that prefix, and `*lsu*` walks the whole index, in parallel by key range, under the work budget. The names are the full names of the netlist: a flat design stores `a/b/c` as one name, a hierarchical one gives the path of instance names from the top module; a pin is `instance/pin`.\n\n\
-            The order is by kind (module, instance, net, pin, port) and then by name in byte order. A page has at most 1000 items (100 without `limit`); `after` is the cursor of the previous page, the `next` of its answer, which is the reference of its last item, so it stays valid while the design does not change. `count` gives the number of matches and no items. A walk that needs more than `work` keys and transitions (or the bound of the server) is stopped with `APP1417`, never answered slowly. A whole name that two objects have is `APP1418` (a pattern lists both objects). A pattern whose automaton would be too large is `APP1415`; a design too large for the name index is `APP1419`. `fuzzy` takes neither a cursor nor `count`. A parameter above a limit is `APP1415`, never clamped. With `match` `fuzzy` the name is typed text: its characters in order anywhere in the full name, ignoring case unless it has an upper-case letter, scored with the matcher of the Helix editor (`nucleo-matcher`, which prefers matches at the start of a word and after a `/`); the answer is the best `limit` matches, best first, each with its `score` and the `positions` of the matched characters, and `cut` says that the work budget stopped the walk. The fields of each kind are in the design field reference.\n\n\
+            The order is by kind (module, instance, net, pin, port) and then by name in byte order. A page has at most 1000 items (100 without `limit`); `after` is the cursor of the previous page, the `next` of its answer, which is the reference of its last item, so it stays valid while the design does not change. `count` gives the number of matches and no items. A walk that needs more than `work` keys and transitions (or the bound of the server) is stopped with `APP1417`, never answered slowly. A whole name that two objects have is `APP1418` (a pattern lists both objects). A pattern whose automaton would be too large is `APP1415`; a design too large for the name index is `APP1419`. `fuzzy` takes neither a cursor nor `count`. A parameter above a limit is `APP1415`, never clamped. With `match` `fuzzy` the name is typed text: its characters in order anywhere in the full name, ignoring case unless it has an upper-case letter, scored with the matcher of the Helix editor (`nucleo-matcher`, which prefers matches at the start of a word and after a `/`); the answer is the best `limit` matches, best first, each with its `score` and the `positions` of the matched characters, and `cut` says that the work budget stopped the walk. The fields of each kind are in the design field reference. The kind `ctree_node` lists the nodes of one clock tree (`under` is `ctree:<tree>`) in the order of the record, a parent before its children, with the same pages and cursor; it needs `under`, takes no name pattern and no other kind. `fields` adds named fields of the kind to each item, so a page of a table asks for its columns in the same request. Arrivals are not here: the timer is asked with `timing.clock_latency` for the pins of a page.\n\n\
             The viewer server runs the command on a served checkpoint; it changes nothing.",
         )
         .with_examples(const { &[
             example!("Find the instances and nets whose name contains f0", "design.find", "{ kind = [\"instance\", \"net\"], name = \"*f0*\" }"),
             example!("Count the pins of the design", "design.find", "{ kind = \"pin\", count = true }"),
             example!("Find by typing a few characters of the name", "design.find", "{ kind = \"instance\", name = \"f0\", match = \"fuzzy\", limit = 3 }"),
+            ctree_example!("Page the nodes of a clock tree with their columns", "design.find", "{ kind = \"ctree_node\", under = \"ctree:0\", limit = 4, fields = [\"role\", \"pin\", \"level\"] }"),
         ] })
         .with_see_also(&["design.object"])
         .with_diagnostics(&["APP1415", "APP1417", "APP1418", "APP1419"])
-        .with_plain_strings(&["name", "after"])
+        .with_plain_strings(&["name", "after", "under", "fields"])
     }
 
     fn run(&self, ctx: &mut Ctx, p: FindParams) -> Result<FindOutput, Diagnostic> {
@@ -481,6 +603,7 @@ impl Command<Ctx> for FindCmd {
         let limits = limits(ctx);
         let bound = ctx.env.query_limits.map_or(DEFAULT_WORK, |q| q.max_work);
         let kinds: Vec<Kind> = p.kind.iter().map(|k| Kind::from(*k)).collect();
+        check_fields(&kinds, &p.fields)?;
         let q = FindQuery {
             mode: match p.match_mode {
                 MatchParam::Glob => Mode::Glob,
@@ -488,6 +611,7 @@ impl Command<Ctx> for FindCmd {
                 MatchParam::Fuzzy => Mode::Fuzzy,
             },
             kinds: &kinds,
+            under: p.under.as_deref(),
             name: p.name.as_deref(),
             after: p.after.as_deref(),
             limit: page_size(p.limit),
@@ -509,6 +633,7 @@ impl Command<Ctx> for FindCmd {
                 .items
                 .into_iter()
                 .map(|f| ItemOut {
+                    fields: item_fields(&snap.design, &f, &p.fields, &limits),
                     kind: f.kind.name().to_owned(),
                     id: f.id,
                     name: f.name,
@@ -535,8 +660,12 @@ pub enum IncludeParam {
     Connections,
     /// A net: its pins and ports with their places and directions.
     Pins,
-    /// A module or an instance of a module: the instances in it.
+    /// A module or an instance of a module: the instances in it; a clock tree node: the nodes
+    /// directly below it, with their fields.
     Children,
+    /// A clock tree node: the nodes from the root of its tree to it, root first, with their
+    /// fields; bounded by the depth of the tree.
+    Path,
     /// A net: its wires and vias as rectangles, with `within` only those that touch a box.
     Shapes,
 }
@@ -642,6 +771,9 @@ pub struct ObjectOut {
     /// With `shapes`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub shapes: Option<ShapesOut>,
+    /// With `path`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<Vec<EntryOut>>,
 }
 
 /// The object a request names: `ref`, or `kind` and `id`, or the top module; with the name the
@@ -655,11 +787,17 @@ fn target(
     let found = match (&p.reference, p.kind, p.id) {
         (Some(r), None, None) => {
             let (kind, name) = model::parse_ref(r).map_err(|e| diag(&e))?;
+            if kind == Kind::CtreeNode {
+                return ctree_target(d, name);
+            }
             Names::of(ctx, snap)
                 .built(d)
                 .and_then(|b| b.get(kind, name))
                 .map(|id| (kind, id, Some(name.to_owned())))
         }
+        (None, Some(KindParam::CtreeNode), Some(_)) => Err(super::invalid(
+            "a clock tree node is asked for by `ref`, `ctree:<tree>/<node>`, not by `kind` and `id`",
+        )),
         (None, Some(k), Some(id)) => Ok((Kind::from(k), id, None)),
         (None, None, None) => d
             .top
@@ -670,6 +808,122 @@ fn target(
         )),
     };
     found.map_err(|e| diag(&e))
+}
+
+/// The node a `ctree:` reference names: the tree itself is its root.
+fn ctree_target(d: &sc_db::Design, name: &str) -> Result<(Kind, u32, Option<String>), Diagnostic> {
+    let find = || -> Result<(u32, u32), Error> {
+        let (tree, node) = super::ctree::parse(name)?;
+        let t = super::ctree::tree_of(super::ctree::record(d)?, tree)?;
+        let node = node.unwrap_or(0);
+        super::ctree::check(t, tree, node)?;
+        Ok((tree, node))
+    };
+    let (tree, node) = find().map_err(|e| diag(&e))?;
+    Ok((Kind::CtreeNode, node, Some(super::ctree::name(tree, node))))
+}
+
+/// A row of a page of nodes: the node with its fields.
+fn node_entry(d: &sc_db::Design, t: &sc_ctree::Tree, tree: u32, node: u32) -> EntryOut {
+    let name = super::ctree::name(tree, node);
+    EntryOut {
+        kind: Kind::CtreeNode.name().to_owned(),
+        id: node,
+        reference: ref_text(Kind::CtreeNode, &name),
+        name,
+        module: None,
+        has_children: !t.children(node).is_empty(),
+        fields: super::ctree::fields(d, t, tree, node, &|_| true)
+            .into_iter()
+            .map(|(k, v)| FieldOut {
+                name: k.to_owned(),
+                value: v,
+            })
+            .collect(),
+    }
+}
+
+/// `design.object` of a clock tree node: its fields, and with `children` the nodes below it, with
+/// `path` the nodes from the root to it.
+fn ctree_object(
+    d: &sc_db::Design,
+    p: &ObjectParams,
+    node: u32,
+    asked: &str,
+    limits: &Limits,
+) -> Result<ObjectOut, Diagnostic> {
+    let (tree, _) = super::ctree::parse(asked).map_err(|e| diag(&e))?;
+    let t = super::ctree::tree_of(super::ctree::record(d).map_err(|e| diag(&e))?, tree)
+        .map_err(|e| diag(&e))?;
+    for part in &p.include {
+        if !matches!(part, IncludeParam::Children | IncludeParam::Path) {
+            return Err(wrong_kind(
+                match part {
+                    IncludeParam::Connections => "connections",
+                    IncludeParam::Pins => "pins",
+                    _ => "shapes",
+                },
+                Kind::CtreeNode,
+            ));
+        }
+    }
+    let want = |i: IncludeParam| p.include.contains(&i);
+    let entry = node_entry(d, t, tree, node);
+    let mut out = ObjectOut {
+        kind: entry.kind.clone(),
+        id: node,
+        reference: entry.reference.clone(),
+        name: entry.name.clone(),
+        has_children: entry.has_children,
+        rect: None,
+        fields: entry
+            .fields
+            .iter()
+            .map(|f| FieldOut {
+                name: f.name.clone(),
+                value: f.value.clone(),
+            })
+            .collect(),
+        connections: None,
+        pins: None,
+        children: None,
+        shapes: None,
+        path: None,
+    };
+    if want(IncludeParam::Children) {
+        let size = usize::try_from(p.limit.unwrap_or(DEFAULT_PAGE)).unwrap_or(usize::MAX);
+        let size = super::page_limit(size, limits).map_err(|e| diag(&e))?;
+        let kids = t.children(node);
+        // The cursor is the number of the next child; 0 is the first page.
+        let start = if p.after == 0 {
+            kids.start
+        } else {
+            let a = u32::try_from(p.after).unwrap_or(u32::MAX);
+            if !kids.contains(&a) {
+                return Err(Diagnostic::new(
+                    INSPECT_INVALID,
+                    "`after` is not a child of the node: pass the `next` of the previous page",
+                ));
+            }
+            a
+        };
+        let end = kids
+            .end
+            .min(start.saturating_add(u32::try_from(size).unwrap_or(u32::MAX)));
+        out.children = Some(PageOut {
+            items: (start..end).map(|c| node_entry(d, t, tree, c)).collect(),
+            next: (end < kids.end).then_some(u64::from(end)),
+        });
+    }
+    if want(IncludeParam::Path) {
+        out.path = Some(
+            super::ctree::path_to_root(t, node)
+                .into_iter()
+                .map(|n| node_entry(d, t, tree, n))
+                .collect(),
+        );
+    }
+    Ok(out)
 }
 
 fn wrong_kind(what: &str, kind: Kind) -> Diagnostic {
@@ -723,7 +977,7 @@ impl Command<Ctx> for ObjectCmd {
         meta(
             "design.object",
             "Describe one object of the design with the parts you ask for",
-            "Gives the properties of one module, instance, net, pin or port: kind, row, name, typed reference, the box of a placed instance with a library master, and the fields of its kind (see the design field reference). The object is a typed reference `ref` (`inst:u0`, `net:clk`, `pin:u0/A`, `port:d[3]`, `module:top`), or `kind` and `id`, or the top module without any of them. An object that does not exist is `APP1416`.\n\n\
+            "Gives the properties of one module, instance, net, pin or port: kind, row, name, typed reference, the box of a placed instance with a library master, and the fields of its kind (see the design field reference). The object is a typed reference `ref` (`inst:u0`, `net:clk`, `pin:u0/A`, `port:d[3]`, `module:top`), or `kind` and `id`, or the top module without any of them. An object that does not exist is `APP1416`. A clock tree node is `ctree:<tree>/<node>` (`ctree:<tree>` is its root): its fields are in the field reference, `children` gives the nodes below it (a page, each with its fields) and `path` the nodes from the root to it, bounded by the depth of the tree.\n\n\
             `include` adds parts, one or a list: `connections` (an instance: for each of its pins the net and the other endpoints of the net with places, nearest first, at most `nearest` of them, with `others_total`, `cut` and the box of the net), `pins` (a net: its pins and ports with place, direction and the box of the instance), `children` (a module or an instance of a module: the instances in it, each with `has_children`) and `shapes` (a net: its wires and vias as the rectangles of the tiles, with `within` only those that touch the box, `cut` when more matched than `limit`). A part that does not apply to the kind is `APP1415`.\n\n\
             `connections`, `pins` and `children` are pages: `limit` rows (100 without it, at most 1000) from the cursor `after`, which must be 0 when more than one of them is asked. With only `shapes`, `limit` is the most rectangles (50000 without it). A request above a limit is `APP1415`, never clamped.\n\n\
             The viewer server runs the command on a served checkpoint; it changes nothing.",
@@ -731,6 +985,7 @@ impl Command<Ctx> for ObjectCmd {
         .with_examples(const { &[
             example!("Describe the first instance", "design.object", "{ kind = \"instance\", id = 0 }"),
             example!("Describe the top module with its children", "design.object", "{ include = \"children\", limit = 3 }"),
+            ctree_example!("Describe a clock tree node with its children and its path to the root", "design.object", "{ ref = \"ctree:0/1\", include = [\"children\", \"path\"] }"),
         ] })
         .with_see_also(&["design.find"])
         .with_diagnostics(&["APP1415", "APP1416", "APP1418", "APP1419"])
@@ -746,6 +1001,9 @@ impl Command<Ctx> for ObjectCmd {
         let d = &snap.design;
         let limits = limits(ctx);
         let (kind, id, asked) = target(ctx, &snap, &p)?;
+        if kind == Kind::CtreeNode {
+            return ctree_object(d, &p, id, asked.as_deref().unwrap_or("0/0"), &limits);
+        }
         let props = super::properties(d, kind, id, &limits).map_err(|e| diag(&e))?;
         // The full name needs the index; when it cannot be built the answer is its error.
         let names = Names::of(ctx, &snap);
@@ -796,6 +1054,7 @@ impl Command<Ctx> for ObjectCmd {
             pins: None,
             children: None,
             shapes: None,
+            path: None,
         };
         if want(IncludeParam::Connections) {
             if kind != Kind::Instance {

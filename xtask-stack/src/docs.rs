@@ -1070,12 +1070,13 @@ design](/guide/querying-the-design/)).\n\n## Base properties\n\n| Name | Type | 
     for (name, ty, doc) in model::BASE {
         let _ = writeln!(out, "| `{name}` | `{ty}` | {} |", escape(doc));
     }
-    for kind in model::KINDS {
+    for kind in model::ALL_KINDS {
         let _ = write!(
             out,
-            "\n## {}\n\nReference prefix `{}:`.\n",
+            "\n## {}\n\nReference prefix `{}:`. Order of `design.find`: {}\n",
             kind.name(),
-            model::prefix(kind)
+            model::prefix(kind),
+            escape(model::order_of(kind))
         );
         let fields: Vec<_> = model::fields_of(kind).collect();
         if fields.is_empty() {
@@ -2010,7 +2011,7 @@ mod tests {
         for f in sc_app::inspect::model::FIELDS {
             assert!(page.contains(&format!("| `{}` |", f.name)), "{}", f.name);
         }
-        for kind in sc_app::inspect::model::KINDS {
+        for kind in sc_app::inspect::model::ALL_KINDS {
             assert!(
                 page.contains(&format!("## {}", kind.name())),
                 "{}",

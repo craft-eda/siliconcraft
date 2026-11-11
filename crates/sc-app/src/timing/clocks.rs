@@ -5,9 +5,9 @@ use sc_api::command::{Command, CommandKind, CommandMeta, Example, Registry as _,
 use sc_api::diag::Diagnostic;
 use sc_api::fact::Fact;
 use sc_kernel::Ctx;
-use sc_timing::codes::{QUERY_NO_CLOCK, QUERY_NO_PIN};
-use sc_timing::skew::{ClockSkew, GlobalSkew, PairSkew, SinkKind, SinkLatency};
-use sc_timing::{ClockId, El, Rf, Timer};
+use sc_timing::codes::{QUERY_IDEAL_CLOCK, QUERY_NO_CLOCK, QUERY_NO_PIN, QUERY_PINS_LIMIT};
+use sc_timing::skew::{ClockSkew, GlobalSkew, PairSkew, PinClockTimes, SinkKind, SinkLatency};
+use sc_timing::{ClockId, El, Rf, Timer, VertexId};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -127,8 +127,63 @@ pub(crate) fn sink_out(t: &Timer, s: &SinkLatency) -> SinkOut {
 pub struct LatencyParams {
     /// Only the clock of this name.
     pub clock: Option<String>,
-    /// Only the clock pin of this flat name.
-    pub pin: Option<String>,
+    /// Only these pins, a list of flat names (`instance/pin`, or a port name); at most 1000 on a
+    /// served view. All clock pins without it.
+    #[serde(default, deserialize_with = "pin_list")]
+    pub pins: Option<Vec<String>>,
+    /// Also give the clock at every pin of the clock network that is asked for (all of them
+    /// without `pins`), not only at register and clock gate pins: buffers, inverters and wires
+    /// included.
+    #[serde(default)]
+    pub network: bool,
+}
+
+/// A list of pin names; a single string is an error, so the renamed `pin` is not taken silently.
+fn pin_list<'de, D>(d: D) -> Result<Option<Vec<String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Either {
+        One(String),
+        Many(Vec<String>),
+    }
+    match Option::<Either>::deserialize(d)? {
+        None => Ok(None),
+        Some(Either::Many(v)) => Ok(Some(v)),
+        Some(Either::One(s)) => Err(serde::de::Error::custom(format!(
+            "`pins` is a list of pin names, not a string: write [\"{s}\"]"
+        ))),
+    }
+}
+
+/// The clock at one pin of the clock network, merged over the clocks that reach it.
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct NetworkPinOut {
+    /// The pin by its flat name.
+    pub pin: String,
+    /// The latency, source plus network, in ps, early and late for the rising and the falling
+    /// edge at the pin: the earliest early and the latest late value over the clocks.
+    pub latency: ByEdge,
+    /// The slew of the clock at the pin in ps, merged the same way.
+    pub slew: ByEdge,
+    /// The edges (`rise`, `fall`) at which a register or latch is clocked at the pin; none for
+    /// any other pin.
+    pub clocked: Vec<String>,
+}
+
+fn network_pin_out(t: &Timer, v: VertexId, p: &PinClockTimes) -> NetworkPinOut {
+    NetworkPinOut {
+        pin: t.name(v),
+        latency: by_edge(|el, rf| p.latency[el.idx()][rf.idx()]),
+        slew: by_edge(|el, rf| p.slew[el.idx()][rf.idx()]),
+        clocked: Rf::ALL
+            .into_iter()
+            .filter(|rf| p.active[rf.idx()])
+            .map(edge)
+            .collect(),
+    }
 }
 
 /// The output of `timing.clock_latency`.
@@ -136,6 +191,68 @@ pub struct LatencyParams {
 pub struct LatencyOut {
     /// The clock pins, in the order of the timing graph, each clock that reaches a pin once.
     pub sinks: Vec<SinkOut>,
+    /// With `network`: the pins of the clock network in the order of the timing graph, each
+    /// with the clock merged over the clocks that reach it; a pin no propagated clock reaches
+    /// is left out.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub network: Vec<NetworkPinOut>,
+}
+
+/// The entries of the clock pins and the clock merged at the pins of the network.
+pub(crate) type Latencies = (Vec<SinkLatency>, Vec<(VertexId, PinClockTimes)>);
+
+/// The clock at pins: the entries of the clock pins among `pins` (all without them), and with
+/// `network` the clock merged over the clocks at every pin of `pins` (all pins of the clock
+/// network without them). The one function behind `timing.clock_latency` and the latencies of
+/// `cts.report`. `pins` are ascending, each once.
+///
+/// # Errors
+/// The errors of the update; `KRN0002` or `KRN0003` from the job.
+pub(crate) fn latency_at(
+    t: &mut Timer,
+    pins: Option<&[VertexId]>,
+    network: bool,
+    job: &sc_kernel::Job,
+) -> Result<Latencies, Diagnostic> {
+    let sinks = match pins {
+        None => t.clock_latency(job)?,
+        Some(p) => t.clock_latency_at(p, job)?.concat(),
+    };
+    let nets = if network {
+        let all = if pins.is_none() {
+            t.clock_network_pins()
+        } else {
+            Vec::new()
+        };
+        let at = pins.unwrap_or(&all);
+        let times = t.clock_pin_times(at, job)?;
+        at.iter()
+            .zip(times)
+            .filter_map(|(&v, x)| x.map(|x| (v, x)))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    Ok((sinks, nets))
+}
+
+/// The vertices of the pins of a request, ascending and each once; a name that is no pin is
+/// `TIM0702`.
+fn pin_vertices(t: &Timer, names: &[String]) -> Result<Vec<VertexId>, Diagnostic> {
+    let mut out = names
+        .iter()
+        .map(|n| {
+            t.vertex(n).ok_or_else(|| {
+                Diagnostic::new(
+                    QUERY_NO_PIN,
+                    format!("the timing graph has no pin or port named `{n}`"),
+                )
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    out.sort_unstable();
+    out.dedup();
+    Ok(out)
 }
 
 struct LatencyCmd;
@@ -181,9 +298,9 @@ impl Command<Ctx> for LatencyCmd {
             &[],
         )
         .with_description(
-            "Returns, for every clock pin of a register, latch or clock gate and every clock that reaches it, the source latency, the network latency, their sum and the slew of the clock, early and late, for the rising and the falling edge at the pin, in ps.\n\n\
+            "Returns, for every clock pin of a register, latch or clock gate and every clock that reaches it, the source latency, the network latency, their sum and the slew of the clock, early and late, for the rising and the falling edge at the pin, in ps. With `network` it also gives, for each pin of the clock network, the latency and slew merged over the clocks that reach it (`network` in the output): buffers, inverters and gates too.\n\n\
             A propagated clock (`set_propagated_clock`, or `timing.clocks = propagated`) has the delay of its network as network latency: the delays of the clock buffers, inverters, gates and wires from its source, with the delay calculation of the timer; its slew is the propagated one. An ideal clock has the latency of the constraints and slew 0. A generated clock with a propagated master has the delay of the master to its pins as source latency.\n\n\
-            `clock` and `pin` keep only the clock pins that match. A name that is no pin is `TIM0702`, a name that is no clock `TIM0703`. The command builds the timer from the committed design and changes nothing.",
+            `clock` keeps only the clock pins of that clock (not the entries of `network`) and `pins`, a list of flat pin names, only those pins (all pins of the clock network for `network` without it, which a served view refuses above 1000 pins), so a page of a viewer asks for its own pins. With `network` and `pins` the answer also has the clock pin entries of the same pins. A clock that is not propagated at a pin is the note `TIM0729`: its latency is the constant of the constraints and `network` has no entry for the pin. A name that is no pin is `TIM0702`, a name that is no clock `TIM0703`, more than 1000 pins on a served view (a list, or the whole network) `TIM0728`. The cost is that of the pins asked for. The command builds the timer from the committed design and changes nothing.",
         )
         .with_examples(const { &[
             Example::flow(
@@ -192,13 +309,13 @@ impl Command<Ctx> for LatencyCmd {
 [[step]]
 path = "latency"
 command = "timing.clock_latency"
-params = { pin = "f0/CLK" }
+params = { pins = ["f0/CLK"] }
 "#),
             ),
         ]})
         .with_see_also(&["timing.clock_skew", "timing.report", "cts.report"])
-        .with_diagnostics(&["TIM0702", "TIM0703", "TIM0404", "TIM0286", "TIM0287", "TIM0288"])
-        .with_plain_strings(&["clock", "pin"])
+        .with_diagnostics(&["TIM0702", "TIM0703", "TIM0728", "TIM0729", "TIM0404", "TIM0286", "TIM0287", "TIM0288"])
+        .with_plain_strings(&["clock", "pins"])
         .with_phases(&["build", "update"])
         .with_serving(sc_api::command::Serving::WithTimer)
         .with_facts(&[Fact::Library, Fact::Netlist, Fact::Constraints], &[], &[])
@@ -207,24 +324,52 @@ params = { pin = "f0/CLK" }
     fn run(&self, ctx: &mut Ctx, p: LatencyParams) -> Result<LatencyOut, Diagnostic> {
         let mut t = timer(ctx)?;
         let clock = p.clock.as_deref().map(|n| clock_of(&t, n)).transpose()?;
-        let pin = p
-            .pin
-            .as_deref()
-            .map(|n| {
-                t.vertex(n).ok_or_else(|| {
-                    Diagnostic::new(
-                        QUERY_NO_PIN,
-                        format!("the timing graph has no pin or port named `{n}`"),
-                    )
-                })
-            })
-            .transpose()?;
-        let sinks = t.clock_latency(&ctx.env.job)?;
+        if let (Some(pins), Some(q)) = (&p.pins, ctx.env.query_limits)
+            && pins.len() > q.max_page
+        {
+            return Err(Diagnostic::new(
+                QUERY_PINS_LIMIT,
+                format!("{} pins are above the limit of {}", pins.len(), q.max_page),
+            ));
+        }
+        if p.network
+            && p.pins.is_none()
+            && let Some(q) = ctx.env.query_limits
+        {
+            let n = t.clock_network_pin_count();
+            if n > q.max_page {
+                return Err(Diagnostic::new(
+                    QUERY_PINS_LIMIT,
+                    format!(
+                        "{n} pins of the clock network are above the limit of {}; ask with `pins`",
+                        q.max_page
+                    ),
+                ));
+            }
+        }
+        let pins = p.pins.as_deref().map(|n| pin_vertices(&t, n)).transpose()?;
+        let (sinks, nets) = latency_at(&mut t, pins.as_deref(), p.network, &ctx.env.job)?;
+        let ideal = sinks
+            .iter()
+            .filter(|s| clock.is_none_or(|c| c == s.clock) && !s.propagated)
+            .count();
+        if ideal > 0 {
+            ctx.env.emit(Diagnostic::new(
+                QUERY_IDEAL_CLOCK,
+                format!(
+                    "{ideal} clock entries are ideal at the pins asked for: their latency is the constant of the constraints and `network` has no entry for them"
+                ),
+            ));
+        }
         Ok(LatencyOut {
             sinks: sinks
                 .iter()
-                .filter(|s| clock.is_none_or(|c| c == s.clock) && pin.is_none_or(|v| v == s.pin))
+                .filter(|s| clock.is_none_or(|c| c == s.clock))
                 .map(|s| sink_out(&t, s))
+                .collect(),
+            network: nets
+                .iter()
+                .map(|(v, x)| network_pin_out(&t, *v, x))
                 .collect(),
         })
     }

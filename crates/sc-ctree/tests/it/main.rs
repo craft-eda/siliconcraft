@@ -11,4 +11,5 @@ mod common;
 mod hook;
 mod record;
 mod remove;
+mod report;
 mod sample;

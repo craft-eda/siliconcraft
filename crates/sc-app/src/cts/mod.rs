@@ -250,11 +250,36 @@ impl Command<Ctx> for AdoptCmd {
 /// The parameters of `cts.report`.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct ReportParams {}
+pub struct ReportParams {
+    /// Only this tree, by its number in the record (`tree` of the trees `cts.report` lists); the
+    /// cost is that tree's nodes. All trees without it.
+    #[serde(default)]
+    pub tree: Option<u32>,
+    /// Only the subtree below this node of `tree` (its number in the record order of the tree):
+    /// the figures, the latency, the histogram and the worst sinks count that subtree's nodes and
+    /// sinks only, and the cost is the subtree. Needs `tree`.
+    #[serde(default)]
+    pub subtree: Option<u32>,
+    /// The number of bins (1 to 256) of the histogram of the sink arrivals; none without it.
+    #[serde(default)]
+    pub histogram_bins: Option<u32>,
+    /// Only the figures of the record (root, clocks, builder, levels, counts, wire): no latency,
+    /// no histogram, no Steiner wire, so the cost is the nodes and not the clock network, and the
+    /// timer is not read. Not with `histogram_bins`.
+    #[serde(default)]
+    pub figures_only: bool,
+}
 
 /// One tree of the report.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct TreeOut {
+    /// The number of the tree in the record.
+    pub tree: u32,
+    /// With `subtree`: the node the figures are scoped to.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subtree: Option<u32>,
+    /// The skew target in ps the tree was built to; `null` for an adopted tree.
+    pub target_skew_ps: Option<f64>,
     /// The root: the clock source, or the output of the gate of the tree above.
     pub root: String,
     /// The clocks of the tree.
@@ -286,12 +311,88 @@ pub struct TreeOut {
     /// The wire of the nets of the tree as Steiner trees over the places of their nodes (the
     /// driver and the loads of each net, Steiner points left out), in database units: one
     /// measure for every tree, built or adopted.
-    pub steiner_wire_dbu: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub steiner_wire_dbu: Option<i64>,
     /// The library area of the repeaters in um^2.
-    pub repeater_area_um2: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repeater_area_um2: Option<f64>,
     /// The latency of each clock of the tree over the register sinks of the tree, from the
     /// latencies of `timing.clock_latency`; empty when the timer is not available (`CTR0303`, `CTR0305`).
     pub latency: Vec<TreeLatency>,
+    /// With `histogram_bins` and propagated clocks: the distribution of the sink arrivals.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub histogram: Option<HistogramOut>,
+    /// A clock of the tree that has sinks is ideal at them: the latency of its sinks is the constant
+    /// of the constraints and they are not in the histogram (which is left out when no clock is
+    /// propagated).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<ReasonOut>,
+}
+
+/// A reason with its code, for a viewer that has no notes.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct ReasonOut {
+    /// The code of the note.
+    pub code: String,
+    /// What it says.
+    pub message: String,
+}
+
+/// The distribution of the arrivals of the register sinks of a tree over the clocks of the tree.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct HistogramOut {
+    /// The sinks that have an arrival.
+    pub sinks: u64,
+    /// The smallest early arrival in ps: the start of the axis the four counts share.
+    pub lo: f64,
+    /// The largest late arrival in ps: the end of the axis.
+    pub hi: f64,
+    /// Sinks per bin of the early arrival for the rising edge at the pin; `histogram_bins` bins
+    /// from `lo` to `hi`.
+    pub early_rise: Vec<u64>,
+    /// The same for the falling edge at the pin.
+    pub early_fall: Vec<u64>,
+    /// Sinks per bin of the late arrival for the rising edge at the pin.
+    pub late_rise: Vec<u64>,
+    /// The same for the falling edge at the pin.
+    pub late_fall: Vec<u64>,
+    /// The worst sink of each kind.
+    pub worst: WorstOut,
+    /// The skew per edge: the largest late minus the smallest early arrival, in ps.
+    pub skew: SkewOut,
+}
+
+/// The sink with the smallest early and the sink with the largest late arrival per edge.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct WorstOut {
+    /// The sink with the smallest early arrival of the rising edge; `null` when none has one.
+    pub early_rise: Option<WorstSink>,
+    /// The same for the falling edge.
+    pub early_fall: Option<WorstSink>,
+    /// The sink with the largest late arrival of the rising edge.
+    pub late_rise: Option<WorstSink>,
+    /// The same for the falling edge.
+    pub late_fall: Option<WorstSink>,
+}
+
+/// One worst sink.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct WorstSink {
+    /// The node in the tree (`ctree:<tree>/<node>`).
+    pub node: u32,
+    /// The clock pin by its flat name.
+    pub pin: String,
+    /// The arrival in ps.
+    pub arrival: f64,
+}
+
+/// The skew of the sink arrivals per edge at the pin.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct SkewOut {
+    /// The rising edge; `null` when no sink has an early and a late arrival.
+    pub rise: Option<f64>,
+    /// The falling edge.
+    pub fall: Option<f64>,
 }
 
 /// The nodes of one unit of the parallel passes of the report over the trees.
@@ -319,7 +420,7 @@ fn node_units(trees: &[Arc<sc_ctree::Tree>]) -> Vec<(u32, u32, u32)> {
 fn tree_extra(
     d: &sc_db::Design,
     t: &sc_ctree::Tree,
-    nodes: std::ops::Range<u32>,
+    nodes: impl Iterator<Item = u32>,
     knobs: &sc_steiner::SteinerKnobs,
     lut: &sc_steiner::Lut,
 ) -> (i64, Vec<f64>) {
@@ -361,11 +462,10 @@ fn tree_extra(
 /// The error of the parallel map.
 fn trees_extra(
     d: &sc_db::Design,
-    rec: &ClockTreeRecord,
+    trees: &[Arc<sc_ctree::Tree>],
     knobs: &sc_steiner::SteinerKnobs,
     lut: &sc_steiner::Lut,
 ) -> Result<Vec<(i64, f64)>, Diagnostic> {
-    let trees = rec.trees();
     let units = node_units(trees);
     let parts = sc_kernel::try_map(&units, |_, &(k, lo, hi)| {
         Ok(tree_extra(d, &trees[k as usize], lo..hi, knobs, lut))
@@ -379,6 +479,45 @@ fn trees_extra(
         }
     }
     Ok(out)
+}
+
+/// The Steiner wire and the repeater area of the nodes in `ranges` (a subtree by depth, see
+/// `sc_ctree::report::depth_ranges`) of `t`; the cost is the subtree. The nets whose driver is in
+/// the subtree are all inside it. The runs are cut into units of [`UNIT_NODES`] and the areas are
+/// summed in node order, so the sum does not depend on the threads.
+///
+/// # Errors
+/// The error of the parallel map.
+fn subtree_extra(
+    d: &sc_db::Design,
+    t: &sc_ctree::Tree,
+    ranges: &[std::ops::Range<u32>],
+    knobs: &sc_steiner::SteinerKnobs,
+    lut: &sc_steiner::Lut,
+) -> Result<(i64, f64), Diagnostic> {
+    let units = unit_ranges(ranges);
+    let parts = sc_kernel::try_map(&units, |_, u| Ok(tree_extra(d, t, u.clone(), knobs, lut)))?;
+    let mut wire = 0;
+    let mut area = 0.0;
+    for (w, a) in parts {
+        wire += w;
+        for x in a {
+            area += x;
+        }
+    }
+    Ok((wire, area))
+}
+
+/// The runs cut into units of [`UNIT_NODES`] nodes.
+fn unit_ranges(ranges: &[std::ops::Range<u32>]) -> Vec<std::ops::Range<u32>> {
+    ranges
+        .iter()
+        .flat_map(|r| {
+            (r.start..r.end)
+                .step_by(UNIT_NODES as usize)
+                .map(|lo| lo..r.end.min(lo.saturating_add(UNIT_NODES)))
+        })
+        .collect()
 }
 
 /// The latency of one clock over the sinks of one tree.
@@ -397,16 +536,31 @@ pub struct TreeLatency {
     pub fall: Option<crate::timing::clocks::GlobalOut>,
 }
 
-/// The latency of the clocks of each tree of `rec` over its sinks, by the timer of the
+/// What a report covers: a slice of the trees of the record and, for a subtree, its runs of nodes.
+pub(crate) struct Scope<'a> {
+    /// The trees, in tree order.
+    pub trees: &'a [Arc<sc_ctree::Tree>],
+    /// The runs of nodes of the one tree that count (a subtree by depth), or all.
+    pub ranges: Option<&'a [std::ops::Range<u32>]>,
+    /// Whether the scope is one tree: the timer is then asked for the pins of its sinks only.
+    pub scoped: bool,
+}
+
+/// The latency of each tree and its histogram.
+type Latencies = Vec<(Vec<TreeLatency>, Option<HistogramOut>)>;
+
+/// The latency of the clocks of each tree of the scope over its sinks, by the timer of the
 /// committed design; `None` when the design has no constraints (note `CTR0303`) or the timer
-/// cannot be built or updated (note `CTR0305`).
+/// cannot be built or updated (note `CTR0305`). On a served view with one tree the timer is asked
+/// for the clock pins of that tree only.
 ///
 /// # Errors
 /// The error of the parallel map over the trees.
 fn tree_latency(
     ctx: &mut Ctx,
-    rec: &ClockTreeRecord,
-) -> Result<Option<Vec<Vec<TreeLatency>>>, Diagnostic> {
+    scope: &Scope<'_>,
+    bins: Option<u32>,
+) -> Result<Option<Latencies>, Diagnostic> {
     let snap = ctx.db.snapshot();
     if snap.design.constraints.cmds.is_empty() {
         ctx.env.emit(Diagnostic::new(
@@ -424,8 +578,16 @@ fn tree_latency(
                 "the timer of the served view is in use by another request; ask again",
             ));
         };
-        let sinks = t.clock_latency(&ctx.env.job)?;
-        return tree_latencies(&*t, &sinks, rec.trees()).map(Some);
+        let pins = sink_pins(&*t, scope.trees, scope.ranges)?;
+        let sinks = if scope.scoped {
+            let mut vs: Vec<sc_timing::VertexId> = pins.iter().map(|p| p.1).collect();
+            vs.sort_unstable();
+            vs.dedup();
+            crate::timing::clocks::latency_at(&mut t, Some(&vs), false, &ctx.env.job)?.0
+        } else {
+            crate::timing::clocks::latency_at(&mut t, None, false, &ctx.env.job)?.0
+        };
+        return latencies_from(&*t, &pins, &sinks, scope.trees, bins).map(Some);
     }
     // The latency of real trees: a report never reads the buffered-net model.
     let mut t = match crate::timing::clock_network_timer(ctx) {
@@ -462,10 +624,11 @@ fn tree_latency(
     for n in t.notes() {
         ctx.env.emit(n);
     }
-    tree_latencies(&t, &sinks, rec.trees()).map(Some)
+    let pins = sink_pins(&t, scope.trees, scope.ranges)?;
+    latencies_from(&t, &pins, &sinks, scope.trees, bins).map(Some)
 }
 
-/// What [`tree_latencies`] reads of a timer: the clock network timer of `cts.report` or the
+/// What [`latencies_from`] reads of a timer: the clock network timer of `cts.report` or the
 /// full timer of the server. Both give the same values bit for bit.
 pub(crate) trait ClockQuery: Sync {
     /// The vertex of a pin of a cell or a port of the top module, by its ID.
@@ -525,53 +688,130 @@ impl ClockQuery for Timer {
     }
 }
 
-/// The latency of each clock of each tree of `rec` over the register sinks of the tree, from
-/// `sinks` (sorted by vertex, as `Timer::clock_latency` gives them), in tree order.
-///
-/// The work is split by cost, never by tree: the sink pins of all trees are found in the units
-/// of [`node_units`], sorted by (tree, vertex) in parallel, matched with `sinks` in units of
-/// [`UNIT_NODES`] pins (a binary search each), and the global skew of a tree and clock is a
-/// fixed-tree reduction over its sinks. What stays serial is the loop over the trees and their
-/// clocks, a few steps each. Memory: the sink pins and the matched sinks of all trees, at most
-/// the nodes of the record and the entries of `sinks`.
+/// The sink nodes of the trees as `(tree, vertex, node)`, sorted by (tree, vertex, node) with one
+/// node for each pin of a tree. `only` limits the first tree to those runs of nodes. The work is
+/// split by cost: units of [`UNIT_NODES`] nodes, never across a tree.
 ///
 /// # Errors
 /// The error of the parallel map.
-pub(crate) fn tree_latencies(
+pub(crate) fn sink_pins(
     t: &dyn ClockQuery,
-    sinks: &[sc_timing::skew::SinkLatency],
     trees: &[Arc<sc_ctree::Tree>],
-) -> Result<Vec<Vec<TreeLatency>>, Diagnostic> {
-    use sc_timing::skew::{SinkKind, SinkLatency};
-    let units = node_units(trees);
+    only: Option<&[std::ops::Range<u32>]>,
+) -> Result<Vec<(u32, sc_timing::VertexId, u32)>, Diagnostic> {
+    let units: Vec<(u32, u32, u32)> = match only {
+        None => node_units(trees),
+        Some(ranges) => unit_ranges(ranges)
+            .into_iter()
+            .map(|u| (0, u.start, u.end))
+            .collect(),
+    };
     let found = sc_kernel::try_map(&units, |_, &(k, lo, hi)| {
         let tree = &trees[k as usize];
         Ok((lo..hi)
             .filter(|&i| tree.role(i) == sc_ctree::record::Role::Sink)
-            .filter_map(|i| t.obj_vertex(tree.obj(i)).map(|v| (k, v)))
+            .filter_map(|i| t.obj_vertex(tree.obj(i)).map(|v| (k, v, i)))
             .collect::<Vec<_>>())
     })?;
-    let mut pins: Vec<(u32, sc_timing::VertexId)> = found.concat();
+    let mut pins: Vec<(u32, sc_timing::VertexId, u32)> = found.concat();
     sc_kernel::sort_by_key(&mut pins, |&p| p);
-    pins.dedup();
-    // The register sinks at each pin, as (tree, index in `sinks`): sorted by tree, and within
-    // a tree in the order of `sinks`, which is by vertex.
+    pins.dedup_by_key(|p| (p.0, p.1));
+    Ok(pins)
+}
+
+/// The arrival at one sink of a tree: for each edge at the pin, the earliest early and the latest
+/// late latency over the propagated register entries of the clocks of the tree; NaN where there
+/// is none.
+struct Arrival {
+    tree: u32,
+    early: [f64; 2],
+    late: [f64; 2],
+}
+
+/// The latency of each clock of each tree over the register sinks of the tree, from `sinks`
+/// (sorted by vertex, as `Timer::clock_latency` gives them, or the entries at the pins of `pins`),
+/// in tree order, and with `bins` the histogram of the sink arrivals of each tree. The extremes,
+/// the worst sinks and the skew of the histogram are those of `ClockQuery::skew_of` over the
+/// sinks of the tree (the one function behind the latency of each clock), so the two never
+/// differ; the histogram adds the counts.
+///
+/// The work is split by cost, never by tree: the sink pins come from [`sink_pins`], are matched
+/// with `sinks` in units of [`UNIT_NODES`] pins (a binary search each), and the global skew of a
+/// tree and clock and the counts are fixed-tree reductions over its sinks. What stays serial is
+/// the loop over the trees and their clocks, a few steps each. Memory: the sink pins and the
+/// matched sinks of all trees, at most the nodes of the record and the entries of `sinks`.
+///
+/// # Errors
+/// The error of the parallel map.
+#[allow(
+    clippy::too_many_lines,
+    clippy::many_single_char_names,
+    reason = "one pass over the matched sinks with short names, in order"
+)]
+pub(crate) fn latencies_from(
+    t: &dyn ClockQuery,
+    pins: &[(u32, sc_timing::VertexId, u32)],
+    sinks: &[sc_timing::skew::SinkLatency],
+    trees: &[Arc<sc_ctree::Tree>],
+    bins: Option<u32>,
+) -> Result<Latencies, Diagnostic> {
+    use sc_timing::skew::{SinkKind, SinkLatency};
+    let clock_ids: Vec<Vec<sc_timing::ClockId>> = trees
+        .iter()
+        .map(|tree| {
+            tree.meta()
+                .clocks
+                .iter()
+                .filter_map(|n| t.clock_id(n))
+                .collect()
+        })
+        .collect();
+    // The register sinks at each pin, as (tree, index in `sinks`) and the arrival at the pin:
+    // sorted by tree, and within a tree in the order of `sinks`, which is by vertex.
     let starts: Vec<usize> = (0..pins.len()).step_by(UNIT_NODES as usize).collect();
     let matched = sc_kernel::try_map(&starts, |_, &lo| {
         let hi = pins.len().min(lo + UNIT_NODES as usize);
         let mut out = Vec::new();
-        for &(k, v) in &pins[lo..hi] {
+        let mut arrivals = Vec::new();
+        for &(k, v, _) in &pins[lo..hi] {
             let a = sinks.partition_point(|s| s.pin < v);
             let b = sinks.partition_point(|s| s.pin <= v);
-            out.extend(
-                (a..b)
-                    .filter(|&i| sinks[i].kind == SinkKind::Register)
-                    .map(|i| (k, i)),
-            );
+            let mut early = [f64::INFINITY; 2];
+            let mut late = [f64::NEG_INFINITY; 2];
+            let mut any = false;
+            for i in (a..b).filter(|&i| sinks[i].kind == SinkKind::Register) {
+                out.push((k, i));
+                if bins.is_some()
+                    && sinks[i].propagated
+                    && clock_ids[k as usize].contains(&sinks[i].clock)
+                {
+                    any = true;
+                    for rf in sc_timing::Rf::ALL {
+                        let e = sinks[i].latency(sc_timing::El::Early, rf);
+                        let l = sinks[i].latency(sc_timing::El::Late, rf);
+                        // `f64::min` and `max` leave out a NaN: an edge without a value.
+                        early[rf.idx()] = early[rf.idx()].min(e);
+                        late[rf.idx()] = late[rf.idx()].max(l);
+                    }
+                }
+            }
+            if any {
+                let fin = |x: f64| if x.is_finite() { x } else { f64::NAN };
+                arrivals.push(Arrival {
+                    tree: k,
+                    early: early.map(fin),
+                    late: late.map(fin),
+                });
+            }
         }
-        Ok(out)
+        Ok((out, arrivals))
     })?;
-    let at: Vec<(u32, usize)> = matched.concat();
+    let mut at: Vec<(u32, usize)> = Vec::new();
+    let mut arrivals: Vec<Arrival> = Vec::new();
+    for (a, b) in matched {
+        at.extend(a);
+        arrivals.extend(b);
+    }
     let mut out = Vec::with_capacity(trees.len());
     for (k, tree) in (0_u32..).zip(trees) {
         let range = at.partition_point(|x| x.0 < k)..at.partition_point(|x| x.0 <= k);
@@ -610,9 +850,138 @@ pub(crate) fn tree_latencies(
                     .map(|x| crate::timing::clocks::global_out_named(&|v| t.vertex_name(v), x)),
             });
         }
-        out.push(per);
+        let hist = match bins {
+            Some(n) => {
+                let mine = &arrivals[arrivals.partition_point(|a| a.tree < k)
+                    ..arrivals.partition_point(|a| a.tree <= k)];
+                // The sinks of the histogram: the propagated entries of the clocks of the tree.
+                let starts: Vec<usize> = range.clone().step_by(UNIT_NODES as usize).collect();
+                let all: Vec<&SinkLatency> = sc_kernel::try_map(&starts, |_, &lo| {
+                    let hi = range.end.min(lo + UNIT_NODES as usize);
+                    Ok(at[lo..hi]
+                        .iter()
+                        .map(|&(_, i)| &sinks[i])
+                        .filter(|s| s.propagated && clock_ids[k as usize].contains(&s.clock))
+                        .collect::<Vec<_>>())
+                })?
+                .concat();
+                histogram(t, pins, k, mine, &t.skew_of(&all), n)
+            }
+            None => None,
+        };
+        out.push((per, hist));
     }
     Ok(out)
+}
+
+/// The histogram of the sink arrivals of tree `tree`: the four kinds share the axis from the
+/// smallest early to the largest late value of `g`, in `bins` bins; `None` without a sink
+/// arrival. The worst sinks and the skew are those of `g`, the global skew of the sinks. One
+/// reduction over fixed chunks of the sinks counts the bins, so the result does not depend on the
+/// thread count. Memory: four arrays of `bins` counts per chunk.
+#[allow(
+    clippy::many_single_char_names,
+    reason = "short names of a numeric function"
+)]
+fn histogram(
+    t: &dyn ClockQuery,
+    pins: &[(u32, sc_timing::VertexId, u32)],
+    tree: u32,
+    arrivals: &[Arrival],
+    g: &[Option<sc_timing::skew::GlobalSkew>; 2],
+    bins: u32,
+) -> Option<HistogramOut> {
+    const CHUNK: usize = UNIT_NODES as usize;
+    if arrivals.is_empty() {
+        return None;
+    }
+    let lo = g
+        .iter()
+        .flatten()
+        .map(|x| x.min.latency)
+        .fold(f64::INFINITY, f64::min);
+    let hi = g
+        .iter()
+        .flatten()
+        .map(|x| x.max.latency)
+        .fold(f64::NEG_INFINITY, f64::max);
+    if !(lo.is_finite() && hi.is_finite()) {
+        return None;
+    }
+    let n = bins as usize;
+    let bin_of = |x: f64| -> usize {
+        if hi > lo {
+            #[allow(
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                clippy::cast_precision_loss,
+                reason = "a value between lo and hi maps into 0..bins, at most 256"
+            )]
+            let b = (((x - lo) / (hi - lo)) * n as f64) as usize;
+            b.min(n - 1)
+        } else {
+            0
+        }
+    };
+    let counts = sc_kernel::tree_reduce(
+        arrivals,
+        CHUNK,
+        |chunk| {
+            let mut c = [vec![0u64; n], vec![0u64; n], vec![0u64; n], vec![0u64; n]];
+            for a in chunk {
+                for rf in 0..2 {
+                    if a.early[rf].is_finite() {
+                        c[rf][bin_of(a.early[rf])] += 1;
+                    }
+                    if a.late[rf].is_finite() {
+                        c[2 + rf][bin_of(a.late[rf])] += 1;
+                    }
+                }
+            }
+            c
+        },
+        |mut a, b| {
+            for (x, y) in a.iter_mut().zip(b) {
+                for (p, q) in x.iter_mut().zip(y) {
+                    *p += q;
+                }
+            }
+            a
+        },
+    )
+    .unwrap_or_default();
+    let [early_rise, early_fall, late_rise, late_fall] = counts;
+    let sink = |e: Option<sc_timing::skew::Extreme>| {
+        e.and_then(|e| {
+            let at = pins
+                .binary_search_by_key(&(tree, e.pin), |p| (p.0, p.1))
+                .ok()?;
+            Some(WorstSink {
+                node: pins[at].2,
+                pin: t.vertex_name(e.pin),
+                arrival: e.latency + 0.0,
+            })
+        })
+    };
+    Some(HistogramOut {
+        sinks: arrivals.len() as u64,
+        lo: lo + 0.0,
+        hi: hi + 0.0,
+        early_rise,
+        early_fall,
+        late_rise,
+        late_fall,
+        skew: SkewOut {
+            rise: g[0].as_ref().map(|x| x.skew() + 0.0),
+            fall: g[1].as_ref().map(|x| x.skew() + 0.0),
+        },
+        worst: WorstOut {
+            early_rise: sink(g[0].as_ref().map(|x| x.min)),
+            early_fall: sink(g[1].as_ref().map(|x| x.min)),
+            late_rise: sink(g[0].as_ref().map(|x| x.max)),
+            late_fall: sink(g[1].as_ref().map(|x| x.max)),
+        },
+    })
 }
 
 /// The output of `cts.report`.
@@ -645,35 +1014,146 @@ impl Command<Ctx> for ReportCmd {
         )
         .with_description(
             "Gives the figures of each tree of the clock tree record: its root, clocks and builder, the levels (the most repeaters and gates from the root to a leaf), the sinks, gates, buffers and inverters, the nets it drives, and its planned wire: the total, and the longest and shortest from the root to a leaf, each the rectilinear distance between the places of the nodes plus the detours. As a measure that does not depend on how the tree was made, the report also gives the wire of each net of the tree as a Steiner tree over the places of its driver and loads (`steiner_wire_dbu`, the trees of the timer's default settings) and the library area of the repeaters.\n\n\
-            For each clock of a tree it gives the smallest and largest latency over the register sinks of the tree and their difference, for the rising and the falling edge at the pins: the latencies of `timing.clock_latency` (propagated delays for a propagated clock, the latency of the constraints for an ideal one), from a timer built on the committed design with the `timing` and `wire` knobs. The values are those of a full timer. Its build is that of a full timer and gives the same notes, also on data nets and endpoints; only the Steiner wires and the update are scoped to the clock network: no wire on a data net and no data pass, so the notes of the update count the clock network only, and a pin on a data net with no location does not stop the report, while `timing.clock_skew` gives `TIM0401` for it. A pin on a net of the clock network with no location is `CTR0305`. Without constraints the report has no latency (note `CTR0303`); when the timer cannot be built or updated it has none either, and the note `CTR0305` gives the error of the timer. A design without a live record is `CTR0201`; a live record with no tree gives an empty list (note `CTR0306`). The metrics are `cts.report.trees`, `cts.report.levels` (the most of any tree), `cts.report.sinks` and `cts.report.wire_dbu`. `buffer_levels` is the largest `levels` of any tree, `insertion_delay_max_ps` the largest latency of any clock and edge over the register sinks of all trees (`null` without latency). It changes nothing.",
+            For each clock of a tree it gives the smallest and largest latency over the register sinks of the tree and their difference, for the rising and the falling edge at the pins: the latencies of `timing.clock_latency` (propagated delays for a propagated clock, the latency of the constraints for an ideal one), from a timer built on the committed design with the `timing` and `wire` knobs. The values are those of a full timer. Its build is that of a full timer and gives the same notes, also on data nets and endpoints; only the Steiner wires and the update are scoped to the clock network: no wire on a data net and no data pass, so the notes of the update count the clock network only, and a pin on a data net with no location does not stop the report, while `timing.clock_skew` gives `TIM0401` for it. A pin on a net of the clock network with no location is `CTR0305`. Without constraints the report has no latency (note `CTR0303`); when the timer cannot be built or updated it has none either, and the note `CTR0305` gives the error of the timer. A design without a live record is `CTR0201`; a live record with no tree gives an empty list (note `CTR0306`). The metrics are `cts.report.trees`, `cts.report.levels` (the most of any tree), `cts.report.sinks` and `cts.report.wire_dbu`. `tree` reports one tree and `subtree` the part of it below one node, at a cost of that tree or subtree (the latency pass reads only its clock pins from the served timer). `histogram_bins` adds the distribution of the sink arrivals of each tree: counts per bin for early and late, rising and falling edge at the pin, on one axis from the smallest early to the largest late arrival, the worst sink of each kind with its node, and the skew per edge. `figures_only` gives the figures of the record without the timer, the latency, the histogram and the Steiner wire, at the cost of the nodes. When a clock of a tree is ideal at its sinks the note `CTR0310` says so, the tree has a `reason` with that code and message, and its histogram is left out: the latency of an ideal clock is the constant of the constraints. A tree or node that does not exist is `CTR0307`; `histogram_bins` outside 1 to 256 is `CTR0308`; a `subtree` without `tree`, or `histogram_bins` with `figures_only`, is `CTR0309`. `buffer_levels` is the largest `levels` of any tree, `insertion_delay_max_ps` the largest latency of any clock and edge over the register sinks of all trees (`null` without latency). It changes nothing.",
         )
         .with_examples(const { &[Example::flow("Report the adopted clock tree", flow_then!("report", "cts.report"))] })
         .with_see_also(&["cts.adopt", "cts.remove", "timing.clock_latency", "timing.clock_skew"])
-        .with_diagnostics(&["CTR0201", "CTR0303", "CTR0305", "CTR0306"])
+        .with_diagnostics(&["CTR0201", "CTR0303", "CTR0305", "CTR0306", "CTR0307", "CTR0308", "CTR0309", "CTR0310"])
         .with_summary(&["cts.report.levels", "cts.report.sinks"])
         .with_optional_phases(&["build", "update"])
         .with_serving(sc_api::command::Serving::WithTimer)
         .with_facts(&[Fact::Netlist, Fact::ClockTree], &[], &[])
     }
 
-    fn run(&self, ctx: &mut Ctx, _: ReportParams) -> Result<ReportOut, Diagnostic> {
+    #[allow(
+        clippy::too_many_lines,
+        reason = "the scope, the figures, the latency and the output in order"
+    )]
+    fn run(&self, ctx: &mut Ctx, p: ReportParams) -> Result<ReportOut, Diagnostic> {
         let snap = ctx.db.snapshot();
         let rec = ClockTreeRecord::of(&snap.design)
             .cloned()
             .unwrap_or_default();
-        let reps = sc_ctree::report::report(&snap.design, &rec)?;
-        ctx.env.job.charge(rec.node_count())?;
+        if let Some(n) = p.histogram_bins
+            && !(1..=256).contains(&n)
+        {
+            return Err(Diagnostic::new(
+                sc_ctree::codes::REPORT_PARAM,
+                format!("`histogram_bins` is {n}, not from 1 to 256"),
+            ));
+        }
+        for (bad, why) in [
+            (
+                p.subtree.is_some() && p.tree.is_none(),
+                "`subtree` needs `tree`: the node is a node of that tree",
+            ),
+            (
+                p.figures_only && p.histogram_bins.is_some(),
+                "`histogram_bins` needs the latency that `figures_only` leaves out",
+            ),
+        ] {
+            if bad {
+                return Err(Diagnostic::new(sc_ctree::codes::REPORT_COMBO, why));
+            }
+        }
+        // The scope: all trees, one tree, or the subtree of a node (by depth runs of the record).
+        let (first, trees): (u32, &[Arc<sc_ctree::Tree>]) = match p.tree {
+            None => (0, rec.trees()),
+            Some(k) => {
+                if rec.is_live() {
+                    sc_ctree::report::scoped_tree(&rec, k)?;
+                }
+                let k = k as usize;
+                (
+                    u32::try_from(k).unwrap_or(0),
+                    rec.trees().get(k..=k).unwrap_or_default(),
+                )
+            }
+        };
+        let ranges: Option<Vec<std::ops::Range<u32>>> = match (p.tree, p.subtree) {
+            (Some(_), Some(n)) if rec.is_live() => {
+                let t = &trees[0];
+                if n >= t.len() {
+                    return Err(Diagnostic::new(
+                        sc_ctree::codes::REPORT_SCOPE,
+                        format!("tree {first} has {} nodes, no node {n}", t.len()),
+                    ));
+                }
+                Some(sc_ctree::report::depth_ranges(t, n))
+            }
+            _ => None,
+        };
+        let d = &snap.design;
+        let reps = match (&p.tree, &ranges) {
+            (Some(_), Some(r)) => vec![sc_ctree::report::report_ranges(d, &trees[0], r)?],
+            (Some(_), None) => {
+                sc_ctree::report::require_live(&rec)?;
+                vec![sc_ctree::report::report_ranges(
+                    d,
+                    &trees[0],
+                    &sc_ctree::report::depth_ranges(&trees[0], 0),
+                )?]
+            }
+            (None, _) => sc_ctree::report::report(d, &rec)?,
+        };
+        ctx.env.job.charge(match &ranges {
+            Some(r) => r.iter().map(|x| u64::from(x.end - x.start)).sum(),
+            None => trees.iter().map(|t| u64::from(t.len())).sum(),
+        })?;
         let lat = if reps.is_empty() {
             ctx.env.emit(Diagnostic::new(
                 sc_ctree::codes::REPORT_NO_TREES,
                 "the clock tree record holds no tree: the report has no latency or skew",
             ));
             None
+        } else if p.figures_only {
+            None
         } else {
-            tree_latency(ctx, &rec)?
+            let scope = Scope {
+                trees,
+                ranges: ranges.as_deref(),
+                scoped: p.tree.is_some(),
+            };
+            tree_latency(ctx, &scope, p.histogram_bins)?
         };
-        let latency: Vec<Vec<TreeLatency>> =
-            lat.unwrap_or_else(|| reps.iter().map(|_| Vec::new()).collect());
+        let (latency, hist): (Vec<_>, Vec<_>) = match lat {
+            Some(l) => l.into_iter().unzip(),
+            None => reps.iter().map(|_| (Vec::new(), None)).unzip(),
+        };
+        // A clock that is ideal at the sinks of a tree: the note, and the reason in the data.
+        // A clock with no register sink in the scope (a tree of gates only) says nothing about
+        // propagation, so only a clock with sinks that is not propagated is ideal.
+        let reasons: Vec<Option<ReasonOut>> = latency
+            .iter()
+            .zip(0..)
+            .map(|(l, k): (&Vec<TreeLatency>, u32)| {
+                let ideal: Vec<&str> = l
+                    .iter()
+                    .filter(|c| c.sinks > 0 && !c.propagated)
+                    .map(|c| c.clock.as_str())
+                    .collect();
+                let some_propagated = l.iter().any(|c| c.sinks > 0 && c.propagated);
+                (!ideal.is_empty()).then(|| ReasonOut {
+                    code: sc_ctree::codes::IDEAL_CLOCKS.as_str().to_owned(),
+                    message: format!(
+                        "the clock {} of tree {} is ideal at its sinks: its latency is the constant of the constraints, the same for every sink, and its sinks are {}; propagate it (set_propagated_clock, or timing.clocks = propagated)",
+                        ideal.join(", "),
+                        first + k,
+                        if some_propagated {
+                            "not in the histogram, which has the propagated clocks"
+                        } else {
+                            "not in a histogram, which is left out"
+                        }
+                    ),
+                })
+            })
+            .collect();
+        for r in reasons.iter().flatten() {
+            ctx.env.emit(Diagnostic::new(
+                sc_ctree::codes::IDEAL_CLOCKS,
+                r.message.clone(),
+            ));
+        }
         let levels = reps.iter().map(|r| r.levels).max().unwrap_or(0);
         let sinks: u64 = reps.iter().map(|r| r.sinks).sum();
         let wire: i64 = reps.iter().map(|r| r.wire_dbu).sum();
@@ -685,9 +1165,20 @@ impl Command<Ctx> for ReportCmd {
             ev.metric(None, "cts.report.sinks", sinks as f64);
             ev.metric(None, "cts.report.wire_dbu", wire as f64);
         }
-        let lut = sc_steiner::Lut::load()?;
-        let sk = sc_timing::wire::steiner_knobs(&TimingKnobs::default());
-        let extra = trees_extra(&snap.design, &rec, &sk, lut)?;
+        let extra: Vec<Option<(i64, f64)>> = if p.figures_only {
+            reps.iter().map(|_| None).collect()
+        } else {
+            let lut = sc_steiner::Lut::load()?;
+            let sk = sc_timing::wire::steiner_knobs(&TimingKnobs::default());
+            match &ranges {
+                // The Steiner wire of the nets inside the subtree.
+                Some(r) => vec![Some(subtree_extra(d, &trees[0], r, &sk, lut)?)],
+                None => trees_extra(d, trees, &sk, lut)?
+                    .into_iter()
+                    .map(Some)
+                    .collect(),
+            }
+        };
         // Serial: one step per tree and clock, not per node.
         let insertion_delay_max_ps = latency
             .iter()
@@ -697,13 +1188,19 @@ impl Command<Ctx> for ReportCmd {
             .map(|g| g.max_latency)
             .reduce(f64::max);
         let mut latency = latency.into_iter();
+        let mut hist = hist.into_iter();
+        let mut reasons = reasons.into_iter();
         Ok(ReportOut {
             buffer_levels: levels,
             insertion_delay_max_ps,
             trees: reps
                 .into_iter()
                 .zip(extra)
-                .map(|(r, (steiner_wire_dbu, repeater_area_um2))| TreeOut {
+                .zip(0..)
+                .map(|((r, extra), k)| TreeOut {
+                    tree: first + k,
+                    subtree: p.subtree,
+                    target_skew_ps: trees[k as usize].meta().target_skew_ps,
                     root: r.root,
                     clocks: r.clocks,
                     parent_gate: r.parent_gate,
@@ -718,9 +1215,11 @@ impl Command<Ctx> for ReportCmd {
                     wire_dbu: r.wire_dbu,
                     max_path_dbu: r.max_path_dbu,
                     min_path_dbu: r.min_path_dbu,
-                    steiner_wire_dbu,
-                    repeater_area_um2,
+                    steiner_wire_dbu: extra.map(|e| e.0),
+                    repeater_area_um2: extra.map(|e| e.1),
                     latency: latency.next().unwrap_or_default(),
+                    histogram: hist.next().flatten(),
+                    reason: reasons.next().flatten(),
                 })
                 .collect(),
         })

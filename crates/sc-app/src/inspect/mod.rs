@@ -7,6 +7,7 @@
 
 mod commands;
 mod connect;
+mod ctree;
 mod find;
 mod hierarchy;
 mod index;
@@ -63,6 +64,8 @@ pub enum Kind {
     Net,
     Pin,
     Port,
+    /// A node of a clock tree of the record; no row of a table (see `ctree.rs`).
+    CtreeNode,
 }
 
 impl Kind {
@@ -75,6 +78,7 @@ impl Kind {
             Kind::Net => "net",
             Kind::Pin => "pin",
             Kind::Port => "port",
+            Kind::CtreeNode => "ctree_node",
         }
     }
 
@@ -87,6 +91,7 @@ impl Kind {
             Kind::Net,
             Kind::Pin,
             Kind::Port,
+            Kind::CtreeNode,
         ]
         .into_iter()
         .find(|k| k.name() == name)

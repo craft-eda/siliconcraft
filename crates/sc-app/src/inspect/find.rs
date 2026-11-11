@@ -50,6 +50,7 @@ use regex_automata::util::syntax;
 use sc_db::Design;
 use sc_io::glob::{Pattern, push_regex_escaped};
 
+use super::ctree;
 use super::model::{KINDS, parse_ref, ref_text};
 use super::names::{AMBIGUOUS, Built, kind_byte, kind_of_byte};
 use super::{Error, ErrorKind, Kind, Limits, Page, invalid, page_limit, text};
@@ -70,6 +71,9 @@ pub struct FindQuery<'a> {
     pub kinds: &'a [Kind],
     /// The pattern of the full name (SDC `*` and `?`, `\` escapes); none matches every name.
     pub name: Option<&'a str>,
+    /// The scope of a kind that lives in a record, not in the name index: `ctree:<tree>` for
+    /// `ctree_node`. None for the kinds of the name index.
+    pub under: Option<&'a str>,
     /// The reference of the last item of the previous page; none for the first page.
     pub after: Option<&'a str>,
     /// The most items in the page.
@@ -142,7 +146,7 @@ impl From<Error> for FindError {
 /// The module name of an object for the item, when it has one.
 fn module_of(d: &Design, kind: Kind, id: u32, limits: &Limits) -> Option<String> {
     let m = match kind {
-        Kind::Module => return None,
+        Kind::Module | Kind::CtreeNode => return None,
         Kind::Instance => d.insts.parent.get(id).raw(),
         Kind::Net => d.nets.parent.get(id).raw(),
         Kind::Pin => d.insts.parent.get(d.pins.inst.get(id).raw()).raw(),
@@ -267,19 +271,19 @@ impl<A: Automaton> Automaton for Counted<'_, A> {
 }
 
 /// What takes the matches of a walk, in key order.
-trait Sink {
+pub(super) trait Sink {
     /// One match: its kind, full key (the kind byte first) and row. `false` ends the walk.
     fn push(&mut self, kind: Kind, key: &[u8], row: u32) -> bool;
 }
 
 /// One match kept by a sink.
-type Hit = (Kind, u32, Vec<u8>);
+pub(super) type Hit = (Kind, u32, Vec<u8>);
 
 /// The hits of a name-ordered answer: `want` of them, the other objects of the last key and the
 /// first hit after them.
-struct PageSink {
-    hits: Vec<Hit>,
-    want: usize,
+pub(super) struct PageSink {
+    pub(super) hits: Vec<Hit>,
+    pub(super) want: usize,
 }
 
 impl Sink for PageSink {
@@ -293,7 +297,7 @@ impl Sink for PageSink {
 }
 
 /// The number of matches.
-struct CountSink(u64);
+pub(super) struct CountSink(pub(super) u64);
 
 impl Sink for CountSink {
     fn push(&mut self, _: Kind, _: &[u8], _: u32) -> bool {
@@ -617,6 +621,14 @@ pub fn find(
     limits: &Limits,
 ) -> Result<FindOut, FindError> {
     let limit = page_limit(q.limit, limits)?;
+    if q.kinds.contains(&Kind::CtreeNode) {
+        return ctree_find(d, q, limit, limits);
+    }
+    if q.under.is_some() {
+        return Err(
+            invalid("`under` is the scope of `ctree_node`; the other kinds have none").into(),
+        );
+    }
     let text = match q.name {
         Some(n) if n.is_empty() || n.len() > limits.max_text => {
             return Err(invalid("the name is empty or too long").into());
@@ -730,6 +742,83 @@ pub fn find(
         at += size;
         round += 1;
     }
+    Ok(page_of(d, hits, limit, limits))
+}
+
+#[allow(
+    clippy::many_single_char_names,
+    reason = "short names of a long function"
+)]
+/// The nodes of one clock tree, the second source of the walk: a slice of the record order, into
+/// the same page logic as the name index. The cost is the page.
+fn ctree_find(
+    d: &Design,
+    q: &FindQuery<'_>,
+    limit: usize,
+    limits: &Limits,
+) -> Result<FindOut, FindError> {
+    let bad = |m: &str| FindError::Invalid(invalid(m));
+    if q.kinds.len() != 1 {
+        return Err(bad(
+            "`ctree_node` cannot be asked with other kinds: it has its own order, the record order",
+        ));
+    }
+    if q.name.is_some() || q.mode != Mode::Glob {
+        return Err(bad(
+            "`ctree_node` has no name pattern: page a tree with `under` and `after`",
+        ));
+    }
+    let Some(under) = q.under else {
+        return Err(bad("`ctree_node` needs `under`: `ctree:<tree>`"));
+    };
+    let tree_of_ref = |r: &str, what: &str| -> Result<(u32, Option<u32>), FindError> {
+        let (kind, name) = parse_ref(r)?;
+        if kind != Kind::CtreeNode {
+            return Err(bad(&format!(
+                "`{what}` is a `ctree:` reference for `ctree_node`"
+            )));
+        }
+        Ok(ctree::parse(name)?)
+    };
+    let (tree, node) = tree_of_ref(under, "under")?;
+    if node.is_some() {
+        return Err(bad("`under` is a tree, `ctree:<tree>`, not a node"));
+    }
+    let from = match q.after {
+        None => 0,
+        Some(a) => match tree_of_ref(a, "after")? {
+            (t, Some(n)) if t == tree => n.saturating_add(1),
+            _ => return Err(bad("`after` is a node of the tree of `under`")),
+        },
+    };
+    let walk = ctree::Walk {
+        tree,
+        from,
+        budget: q.budget,
+    };
+    if q.count {
+        let mut sink = CountSink(0);
+        if ctree::walk(d, &walk, &mut sink)? {
+            return Err(budget_error(q.budget));
+        }
+        return Ok(FindOut {
+            page: Page {
+                items: Vec::new(),
+                next: None,
+            },
+            next: None,
+            count: Some(sink.0),
+            cut: false,
+        });
+    }
+    let mut sink = PageSink {
+        hits: Vec::new(),
+        want: limit + 1,
+    };
+    if ctree::walk(d, &walk, &mut sink)? {
+        return Err(budget_error(q.budget));
+    }
+    let hits = sink.hits;
     Ok(page_of(d, hits, limit, limits))
 }
 

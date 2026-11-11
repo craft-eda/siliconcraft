@@ -488,6 +488,28 @@ impl Timer {
         })
     }
 
+    /// The number of pins of the clock network, counted over the entries without building the list.
+    #[must_use]
+    pub fn clock_network_pin_count(&self) -> usize {
+        let mut n = 0;
+        let mut last = None;
+        for r in &self.clk.reach {
+            if last != Some(r.0) {
+                n += 1;
+                last = Some(r.0);
+            }
+        }
+        n
+    }
+
+    /// The pins of the clock network (every pin a clock reaches), ascending, each once.
+    #[must_use]
+    pub fn clock_network_pins(&self) -> Vec<VertexId> {
+        let mut out: Vec<VertexId> = self.clk.reach.iter().map(|r| r.0).collect();
+        out.dedup();
+        out
+    }
+
     /// The propagated clock at each pin of `pins` (any pin of the clock network: a buffer
     /// input or output, a clock pin), in the order of `pins`. The latency of an entry (a clock
     /// and polarity at the pin) is its source latency plus its network latency, as

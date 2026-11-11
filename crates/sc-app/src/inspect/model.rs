@@ -26,6 +26,8 @@ pub enum FieldType {
     Dbu,
     /// `true` or `false`.
     Bool,
+    /// A whole number.
+    Int,
 }
 
 impl FieldType {
@@ -36,6 +38,7 @@ impl FieldType {
             FieldType::Text => "text",
             FieldType::Dbu => "dbu",
             FieldType::Bool => "bool",
+            FieldType::Int => "int",
         }
     }
 }
@@ -142,6 +145,90 @@ pub const FIELDS: &[FieldDef] = &[
         FieldType::Text,
         "The module that has the port.",
     ),
+    f(
+        Kind::CtreeNode,
+        "tree",
+        FieldType::Int,
+        "The number of the tree in the clock tree record.",
+    ),
+    f(
+        Kind::CtreeNode,
+        "node",
+        FieldType::Int,
+        "The number of the node in its tree, in record order: breadth-first from the root, a parent before its children.",
+    ),
+    f(
+        Kind::CtreeNode,
+        "parent",
+        FieldType::Int,
+        "The node above it; absent for the root.",
+    ),
+    f(
+        Kind::CtreeNode,
+        "role",
+        FieldType::Text,
+        "`root`, `buffer`, `inverter`, `gate`, `sink` or `steiner`.",
+    ),
+    f(
+        Kind::CtreeNode,
+        "pin",
+        FieldType::Text,
+        "The full name of the pin or port of the node; absent for a Steiner point.",
+    ),
+    f(
+        Kind::CtreeNode,
+        "pin_ref",
+        FieldType::Text,
+        "The typed reference of that pin or port (`pin:` or `port:`); absent for a Steiner point.",
+    ),
+    f(
+        Kind::CtreeNode,
+        "cell",
+        FieldType::Text,
+        "The library cell of the instance of the pin; absent for a port, a Steiner point and an instance of a module.",
+    ),
+    f(
+        Kind::CtreeNode,
+        "x",
+        FieldType::Dbu,
+        "The x of the place of the node.",
+    ),
+    f(
+        Kind::CtreeNode,
+        "y",
+        FieldType::Dbu,
+        "The y of the place of the node.",
+    ),
+    f(
+        Kind::CtreeNode,
+        "level",
+        FieldType::Int,
+        "The number of repeaters and gates from the root to the node, the node included; 0 for the root.",
+    ),
+    f(
+        Kind::CtreeNode,
+        "net",
+        FieldType::Text,
+        "The net the node drives; absent for a leaf.",
+    ),
+    f(
+        Kind::CtreeNode,
+        "wire",
+        FieldType::Dbu,
+        "The planned wire to the parent: the rectilinear distance plus the detour; 0 for the root.",
+    ),
+    f(
+        Kind::CtreeNode,
+        "detour",
+        FieldType::Dbu,
+        "The wire added to the wire to the parent for balance.",
+    ),
+    f(
+        Kind::CtreeNode,
+        "children",
+        FieldType::Int,
+        "The number of nodes directly below it.",
+    ),
 ];
 
 /// What every object has, whatever its kind: the base properties of `design.object` and the items
@@ -150,7 +237,7 @@ pub const BASE: &[(&str, &str, &str)] = &[
     (
         "kind",
         "text",
-        "`module`, `instance`, `net`, `pin` or `port`.",
+        "`module`, `instance`, `net`, `pin`, `port` or `ctree_node`.",
     ),
     (
         "id",
@@ -165,7 +252,7 @@ pub const BASE: &[(&str, &str, &str)] = &[
     (
         "ref",
         "text",
-        "The typed reference of the object: `inst:`, `net:`, `pin:`, `port:` or `module:` and the name.",
+        "The typed reference of the object: `inst:`, `net:`, `pin:`, `port:`, `module:` or `ctree:` and the name.",
     ),
     (
         "rect",
@@ -185,7 +272,8 @@ pub fn has_field(kind: Kind, name: &str) -> bool {
     fields_of(kind).any(|d| d.name == name)
 }
 
-/// The kinds in the order of a cursor over several kinds: the order of the enum.
+/// The kinds of the name index, in the order of a cursor over several kinds: the order of the
+/// enum. They are the rows of the tables of the design.
 pub const KINDS: [Kind; 5] = [
     Kind::Module,
     Kind::Instance,
@@ -193,6 +281,27 @@ pub const KINDS: [Kind; 5] = [
     Kind::Pin,
     Kind::Port,
 ];
+
+/// Every kind: those of the name index and the kinds that have their own record.
+pub const ALL_KINDS: [Kind; 6] = [
+    Kind::Module,
+    Kind::Instance,
+    Kind::Net,
+    Kind::Pin,
+    Kind::Port,
+    Kind::CtreeNode,
+];
+
+/// The order in which `design.find` lists the objects of a kind.
+#[must_use]
+pub fn order_of(kind: Kind) -> &'static str {
+    match kind {
+        Kind::CtreeNode => {
+            "In the order of the record of the tree: breadth-first from the root, a parent before its children, the children of a node in the order of their pins. `under` names the tree."
+        }
+        _ => "By full name in byte order.",
+    }
+}
 
 /// The prefix of a reference of this kind.
 #[must_use]
@@ -203,6 +312,7 @@ pub fn prefix(kind: Kind) -> &'static str {
         Kind::Net => "net",
         Kind::Pin => "pin",
         Kind::Port => "port",
+        Kind::CtreeNode => "ctree",
     }
 }
 
@@ -220,9 +330,14 @@ pub fn parse_ref(text: &str) -> Result<(Kind, &str), Error> {
     let (p, name) = text
         .split_once(':')
         .ok_or_else(|| invalid("a reference is `kind:name`, for example `inst:u0`"))?;
-    let kind = KINDS.into_iter().find(|k| prefix(*k) == p).ok_or_else(|| {
-        invalid("a reference starts with `module:`, `inst:`, `net:`, `pin:` or `port:`")
-    })?;
+    let kind = ALL_KINDS
+        .into_iter()
+        .find(|k| prefix(*k) == p)
+        .ok_or_else(|| {
+            invalid(
+                "a reference starts with `module:`, `inst:`, `net:`, `pin:`, `port:` or `ctree:`",
+            )
+        })?;
     if name.is_empty() {
         return Err(invalid("a reference has a name after the colon"));
     }
@@ -246,6 +361,8 @@ pub fn live(d: &Design, kind: Kind, id: u32) -> bool {
                 && *d.ports.alive.get(id)
                 && module_live(d, d.ports.module.get(id).raw())
         }
+        // A node is not a row of a table; see `ctree.rs`.
+        Kind::CtreeNode => false,
     }
 }
 
@@ -258,6 +375,7 @@ pub fn rows(d: &Design, kind: Kind) -> u32 {
         Kind::Net => d.nets.len(),
         Kind::Pin => d.pins.len(),
         Kind::Port => d.ports.len(),
+        Kind::CtreeNode => 0,
     }
 }
 
@@ -270,6 +388,7 @@ pub fn name_of(d: &Design, kind: Kind, id: u32) -> String {
         Kind::Net => net_name(d, NetId::new(id)),
         Kind::Pin => obj_name(d, Obj::Pin(PinId::new(id))),
         Kind::Port => obj_name(d, Obj::Port(PortId::new(id))),
+        Kind::CtreeNode => String::new(),
     }
 }
 

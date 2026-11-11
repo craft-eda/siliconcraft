@@ -55,6 +55,14 @@ pub const REPORT_NO_TREES: Code = Code::note("CTR0306");
 pub const BAD_GROUP: Code = Code::error("CTR0304");
 /// The report has no latency or skew: the timer cannot be built or updated.
 pub const NO_TIMER: Code = Code::note("CTR0305");
+/// The report is asked for a tree or a node that does not exist.
+pub const REPORT_SCOPE: Code = Code::error("CTR0307");
+/// A parameter of the report is out of range.
+pub const REPORT_PARAM: Code = Code::error("CTR0308");
+/// Parameters of the report that do not go together.
+pub const REPORT_COMBO: Code = Code::error("CTR0309");
+/// The clocks of a tree are ideal at its sinks.
+pub const IDEAL_CLOCKS: Code = Code::note("CTR0310");
 
 /// Every code of this crate, for the registry.
 pub const CODES: &[CodeInfo] = &[
@@ -172,6 +180,26 @@ pub const CODES: &[CodeInfo] = &[
         code: REPORT_NO_TREES,
         summary: "the report has no tree: the record holds none",
         explanation: "The clock tree record is live and holds no tree, because `cts.build` found no clock tree to build (`CTS0018`). `cts.report` gives an empty list of trees, with no latency or skew. Severity: note.",
+    },
+    CodeInfo {
+        code: REPORT_SCOPE,
+        summary: "the report is asked for a tree or node that does not exist",
+        explanation: "`cts.report` was given a `tree` that is past the last tree of the record, or a `subtree` that is past the last node of the tree. Ask for a tree number below the number of trees (`cts.report` without `tree` lists them) and a node number below the nodes of the tree. Severity: error.",
+    },
+    CodeInfo {
+        code: REPORT_PARAM,
+        summary: "a parameter of the report is out of range",
+        explanation: "`cts.report` was given `histogram_bins` outside 1 to 256. Ask for a count in that range. Severity: error.",
+    },
+    CodeInfo {
+        code: REPORT_COMBO,
+        summary: "parameters of the report do not go together",
+        explanation: "`cts.report` was given a `subtree` without a `tree` (the node is a node of that tree), or `histogram_bins` with `figures_only` (the histogram needs the latency that `figures_only` leaves out). Give `tree` with `subtree`, and one of the other two. Severity: error.",
+    },
+    CodeInfo {
+        code: IDEAL_CLOCKS,
+        summary: "the clocks of a tree are ideal at its sinks",
+        explanation: "A clock of the tree is not propagated at its sinks (the constraints do not set it propagated and `timing.clocks` is not `propagated`), so the latency of its sinks is the latency of the constraints, the same for every sink, and the histogram of arrivals is left out. Set the clock propagated (`set_propagated_clock`, or `timing.clocks = propagated`; `sc serve --set timing.clocks=propagated` for a served view) to see the delays of the network. Severity: note.",
     },
     CodeInfo {
         code: BAD_GROUP,

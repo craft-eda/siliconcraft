@@ -262,6 +262,7 @@ fn query<'a>(
     limit: usize,
 ) -> FindQuery<'a> {
     FindQuery {
+        under: None,
         mode: Mode::Glob,
         kinds,
         name,
@@ -359,6 +360,7 @@ fn named(names: &[&str]) -> Design {
 
 fn fuzzy(text: &str, limit: usize) -> FindQuery<'_> {
     FindQuery {
+        under: None,
         mode: Mode::Fuzzy,
         kinds: &[Kind::Instance],
         name: Some(text),
