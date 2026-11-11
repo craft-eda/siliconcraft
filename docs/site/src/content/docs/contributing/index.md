@@ -73,7 +73,7 @@ The workflow `bench-nightly.yml` runs the PULP corpus benchmark on a Compute Eng
 Create the App `siliconcraft-bot` and install it on this repository only. Permissions: Administration, Contents, Pull requests, Issues and Actions (write) and Checks (read). Generate a private key.
 
 - Repository secret `BOT_APP_KEY`: the private key (the whole PEM file).
-- Repository variable `BOT_APP_ID`: the App id.
+- Repository variable `BOT_CLIENT_ID`: the App's client ID (on the App's settings page).
 
 ### Google Cloud project
 
@@ -142,7 +142,7 @@ The provider name for the variable below is `projects/<NUM>/locations/global/wor
 
 | Variable | Value |
 | --- | --- |
-| `BOT_APP_ID` | the App id |
+| `BOT_CLIENT_ID` | the App's client ID |
 | `GCP_PROJECT` | `siliconcraft-ci` |
 | `GCP_ZONE` | `us-east1-b` |
 | `GCP_WIF_PROVIDER` | the provider name above |

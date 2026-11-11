@@ -52,7 +52,7 @@ With `GITHUB_OUTPUT` set it writes `run`, one `<subcommand>=true|false` per targ
 
 ### Start time
 
-07:17 UTC is 02:17 in New York in winter and 03:17 in summer: the hours of least demand in the region of the zone `us-east1-b`, when a spot VM is least likely to be reclaimed. The workflow has no `schedule` trigger: GitHub creates the scheduled runs of this repository 6 to 8 hours after their cron time, which would move the start into the region's working day. The systemd timer `siliconcraft-bench-nightly` on the NAS (part of the NAS's NixOS configuration, not of this repository) calls `gh workflow run bench-nightly.yml --ref main` at 07:17 UTC instead. A cold run takes 40 to 90 minutes, so it ends before the working day of the region starts.
+07:17 UTC is 02:17 in New York in winter and 03:17 in summer: the hours of least demand in the region of the zone `us-east1-b`, when a spot VM is least likely to be reclaimed. The workflow has no `schedule` trigger: GitHub creates the scheduled runs of this repository 6 to 8 hours after their cron time, which would move the start into the region's working day. The systemd timer `ci-dispatch-siliconcraft-bench-nightly` on the NAS (part of the NAS's NixOS configuration, not of this repository) calls `gh workflow run bench-nightly.yml --ref main` at 07:17 UTC instead. A cold run takes 40 to 90 minutes, so it ends before the working day of the region starts.
 
 ### Login
 
