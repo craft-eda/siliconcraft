@@ -928,7 +928,7 @@ fn row_line(row: &Row) -> String {
             r.slowest_call_us
         ),
         Row::Phase(p) => format!(
-            "{{\"row\":\"phase\",\"loop\":{},\"round\":{},\"reset\":{},\"kind\":\"{}\",\"group\":{},\"groups\":{},\"group_vars\":{},\"hyps\":{},\"calls\":{},\"sat\":{},\"exhausted\":{},\"drops\":{},\"retries\":{},\"refines\":{},\"merges\":{},\"ands\":{},\"swept\":{},\"ms\":{},\"slowest_call_us\":{}}}\n",
+            "{{\"row\":\"phase\",\"loop\":{},\"round\":{},\"reset\":{},\"kind\":\"{}\",\"group\":{},\"groups\":{},\"group_vars\":{},\"hyps\":{},\"calls\":{},\"sat\":{},\"exhausted\":{},\"unsat\":{},\"solver_vars_max\":{},\"drops\":{},\"retries\":{},\"refines\":{},\"merges\":{},\"ands\":{},\"swept\":{},\"ms\":{},\"slowest_call_us\":{}}}\n",
             p.loop_no,
             p.round,
             p.reset,
@@ -940,6 +940,8 @@ fn row_line(row: &Row) -> String {
             p.calls,
             p.sat,
             p.exhausted,
+            p.unsat,
+            p.solver_vars_max,
             p.drops,
             p.retries,
             p.refines,

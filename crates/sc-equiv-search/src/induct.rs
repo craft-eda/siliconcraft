@@ -490,6 +490,11 @@ pub struct PhaseProgress {
     pub sat: u64,
     /// Of those, the calls that ran out of conflicts (each drops its item or is made again).
     pub exhausted: u64,
+    /// Of those, the calls that proved the pair equal (rows `sweep_calls`, `sweep`, `cut` of
+    /// a sweep: `calls` is `unsat + sat + exhausted`).
+    pub unsat: u64,
+    /// The most variables the sweep solver held at the start of a call (rows of a sweep).
+    pub solver_vars_max: u64,
     /// The items dropped in the phase so far.
     pub drops: u64,
     /// The calls of the group that ran out and were made again.

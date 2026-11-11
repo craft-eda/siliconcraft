@@ -121,7 +121,7 @@ enum Leaf {
     In1(u32),
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum GNode {
     Zero,
     Leaf(Leaf),
@@ -224,11 +224,16 @@ impl Graph {
 /// The Tseitin encoding of nodes of a [`Graph`] in one solver, made on demand.
 struct Tseitin {
     lits: Vec<Option<SLit>>,
+    /// The nodes encoded as leaves, in the order they were encoded.
+    leaves: Vec<u32>,
 }
 
 impl Tseitin {
     fn new() -> Tseitin {
-        Tseitin { lits: Vec::new() }
+        Tseitin {
+            lits: Vec::new(),
+            leaves: Vec::new(),
+        }
     }
 
     fn get(&self, g: G) -> Option<SLit> {
@@ -256,7 +261,10 @@ impl Tseitin {
                     s.add_clause(&[!v]);
                     Some(v)
                 }
-                GNode::Leaf(_) => Some(SLit::pos(s.new_var())),
+                GNode::Leaf(_) => {
+                    self.leaves.push(u32::try_from(n).unwrap_or(NONE));
+                    Some(SLit::pos(s.new_var()))
+                }
                 GNode::And(a, b) => match (self.get(a), self.get(b)) {
                     (Some(sa), Some(sb)) => {
                         let v = SLit::pos(s.new_var());
@@ -288,6 +296,7 @@ impl Tseitin {
     }
 
     /// The value of `g` in `m`: a constant, or an encoded node; 0 for a node it lacks.
+    #[cfg(test)]
     fn value(&self, m: &Model, g: G) -> bool {
         if node(g) == 0 {
             return neg(g);
@@ -309,6 +318,12 @@ pub(super) struct SweepLog {
     pub conflicts: u64,
     /// The merges of a node into a mux of its guard (an equality where the guard is 0).
     pub guarded: u64,
+    /// The calls that proved the pair equal.
+    pub unsat: u64,
+    /// The calls that ran out of conflicts.
+    pub exhausted: u64,
+    /// The most variables the sweep solver held at the start of a call.
+    pub max_vars: u64,
 }
 
 /// The sweep of one model `r` into a swept copy `out`.
@@ -323,11 +338,36 @@ struct Sweep<'r> {
     class_of: Vec<u32>,
     /// The classes, members in increasing order.
     classes: Vec<Vec<u32>>,
-    /// The counterexamples not simulated yet: per node of `r`, one bit per counterexample (the
-    /// leaves' values).
-    pending: Vec<u64>,
+    /// The classes of two nodes or more that still hold a node not made (ids into `classes`,
+    /// in the order they were made). A class with all its nodes made is never read again.
+    live: Vec<u32>,
+    /// The node being made: the nodes below it are made.
+    cur: usize,
+    /// The leaves of `out` with the leaf of `r` they were made from, by increasing node of `out`.
+    leaf_r: Vec<(u32, u32)>,
+    /// The counterexamples not simulated yet: per leaf of `r` a call has seen, one bit per
+    /// counterexample that saw it and the value it had there. A leaf a counterexample did not
+    /// see takes the random bit of [`leaf_word`].
+    cex: HashMap<u32, (u64, u64)>,
     npending: u32,
     batches: usize,
+    /// The words of the counterexamples of the nodes simulated by [`Sweep::refine`], valid
+    /// where `stamp` is `epoch`.
+    sim: Vec<u64>,
+    stamp: Vec<u32>,
+    epoch: u32,
+    stack: Vec<u32>,
+    /// The nodes visited by the handling of counterexamples.
+    #[cfg(test)]
+    work: u64,
+    /// Whether to use the reference handling of counterexamples, which scans every node.
+    #[cfg(test)]
+    reference: bool,
+    /// The times the solver was made again.
+    #[cfg(test)]
+    recycles: u64,
+    #[cfg(test)]
+    pending_ref: Vec<u64>,
     solver: BatSolver,
     enc: Tseitin,
     since_recycle: u64,
@@ -406,9 +446,24 @@ impl<'r> Sweep<'r> {
             words,
             class_of: vec![NONE; n],
             classes: Vec::new(),
-            pending: vec![0; n],
+            live: Vec::new(),
+            cur: 0,
+            leaf_r: Vec::new(),
+            cex: HashMap::new(),
             npending: 0,
             batches: 0,
+            sim: vec![0; n],
+            stamp: vec![0; n],
+            epoch: 0,
+            stack: Vec::new(),
+            #[cfg(test)]
+            work: 0,
+            #[cfg(test)]
+            reference: false,
+            #[cfg(test)]
+            recycles: 0,
+            #[cfg(test)]
+            pending_ref: Vec::new(),
             solver: BatSolver::new(),
             enc: Tseitin::new(),
             since_recycle: 0,
@@ -434,7 +489,10 @@ impl<'r> Sweep<'r> {
             }
             s.classes[c as usize].push(u32::try_from(k).unwrap_or(NONE));
         }
+        // The classes of one node are never read.
+        s.classes.retain(|c| c.len() > 1);
         s.settle_classes();
+        s.live = (0..u32::try_from(s.classes.len()).unwrap_or(NONE)).collect();
         s
     }
 
@@ -456,17 +514,162 @@ impl<'r> Sweep<'r> {
         }
     }
 
-    /// Simulates the pending counterexamples and splits the classes by them.
+    /// The words of node `k0` under the pending counterexamples (bit `j` for counterexample
+    /// `j`), simulating the cone not simulated yet in this pass. Iterative, each node once.
+    fn value(&mut self, k0: usize) -> u64 {
+        let r = self.r;
+        self.stack.push(u32::try_from(k0).unwrap_or(NONE));
+        while let Some(&t) = self.stack.last() {
+            let k = t as usize;
+            if self.stamp[k] == self.epoch {
+                self.stack.pop();
+                continue;
+            }
+            let v = match r.nodes[k] {
+                GNode::Zero => 0,
+                GNode::Leaf(leaf) => {
+                    let (seen, val) = self.cex.get(&t).copied().unwrap_or((0, 0));
+                    (val & seen) | (leaf_word(leaf, RANDOM_WORDS + self.batches) & !seen)
+                }
+                GNode::And(a, b) => {
+                    let (na, nb) = (node(a), node(b));
+                    let (da, db) = (self.stamp[na] == self.epoch, self.stamp[nb] == self.epoch);
+                    if !da {
+                        self.stack.push(u32::try_from(na).unwrap_or(NONE));
+                    }
+                    if !db {
+                        self.stack.push(u32::try_from(nb).unwrap_or(NONE));
+                    }
+                    if !(da && db) {
+                        continue;
+                    }
+                    wlit(&self.sim, a) & wlit(&self.sim, b)
+                }
+            };
+            #[cfg(test)]
+            {
+                self.work += 1;
+            }
+            self.sim[k] = v;
+            self.stamp[k] = self.epoch;
+            self.stack.pop();
+        }
+        self.sim[k0]
+    }
+
+    /// Simulates the pending counterexamples and splits the classes by them. Only a class
+    /// that still holds a node not made is split, and only the cones of its members are
+    /// simulated, so the work is that of those classes, not of the model.
     fn refine(&mut self) {
+        #[cfg(test)]
+        if self.reference {
+            return self.refine_ref();
+        }
+        if self.npending == 0 {
+            return;
+        }
+        let mask = if self.npending >= 64 {
+            !0u64
+        } else {
+            (1u64 << self.npending) - 1
+        };
+        self.epoch += 1;
+        let live = std::mem::take(&mut self.live);
+        let mut next = Vec::with_capacity(live.len());
+        for c in live {
+            let ms = std::mem::take(&mut self.classes[c as usize]);
+            if ms.last().is_none_or(|&l| (l as usize) < self.cur) {
+                continue;
+            }
+            // The parts in the order of their first member.
+            let mut index: HashMap<u64, usize> = HashMap::new();
+            let mut parts: Vec<Vec<u32>> = Vec::new();
+            for m in ms {
+                let flip = if self.phase(m as usize) { !0u64 } else { 0 };
+                let v = (self.value(m as usize) ^ flip) & mask;
+                let p = *index.entry(v).or_insert_with(|| {
+                    parts.push(Vec::new());
+                    parts.len() - 1
+                });
+                parts[p].push(m);
+            }
+            let mut reuse = Some(c);
+            for part in parts {
+                if part.len() < 2 {
+                    for &m in &part {
+                        self.class_of[m as usize] = NONE;
+                    }
+                    continue;
+                }
+                let id = reuse.take().unwrap_or_else(|| {
+                    self.classes.push(Vec::new());
+                    u32::try_from(self.classes.len() - 1).unwrap_or(NONE)
+                });
+                for &m in &part {
+                    self.class_of[m as usize] = id;
+                }
+                if part.last().is_some_and(|&l| (l as usize) >= self.cur) {
+                    next.push(id);
+                    self.classes[id as usize] = part;
+                } else {
+                    // Made already, never read again.
+                    for &m in &part {
+                        self.class_of[m as usize] = NONE;
+                    }
+                }
+            }
+        }
+        self.live = next;
+        self.cex.clear();
+        self.npending = 0;
+        self.batches += 1;
+    }
+
+    /// Adds the leaf values of `m` (a model of the sweep solver) as a counterexample. A leaf
+    /// the solver does not hold takes a random value ([`Sweep::value`]); only the leaves the
+    /// solver holds are visited here.
+    fn add_cex(&mut self, m: &Model) {
+        #[cfg(test)]
+        if self.reference {
+            return self.add_cex_ref(m);
+        }
+        let bit = 1u64 << self.npending;
+        for &on in &self.enc.leaves {
+            let Ok(p) = self.leaf_r.binary_search_by_key(&on, |x| x.0) else {
+                continue;
+            };
+            let Some(s) = self.enc.lits[on as usize] else {
+                continue;
+            };
+            let e = self.cex.entry(self.leaf_r[p].1).or_insert((0, 0));
+            e.0 |= bit;
+            if m.lit_value(s) {
+                e.1 |= bit;
+            }
+            #[cfg(test)]
+            {
+                self.work += 1;
+            }
+        }
+        self.npending += 1;
+        if self.npending == 64 {
+            self.refine();
+        }
+    }
+
+    /// The reference of [`Sweep::refine`]: simulates the whole model and rebuilds every class.
+    #[cfg(test)]
+    fn refine_ref(&mut self) {
         if self.npending == 0 {
             return;
         }
         let n = self.r.nodes.len();
-        let mut col = std::mem::take(&mut self.pending);
+        let mut col = std::mem::take(&mut self.pending_ref);
         for k in 0..n {
             if let GNode::And(a, b) = self.r.nodes[k] {
                 let v = wlit(&col, a) & wlit(&col, b);
                 col[k] = v;
+                self.work += 1;
             }
         }
         let mask = if self.npending >= 64 {
@@ -479,7 +682,6 @@ impl<'r> Sweep<'r> {
             if ms.len() < 2 {
                 continue;
             }
-            // The parts in the order of their first member.
             let mut index: HashMap<u64, usize> = HashMap::new();
             let mut parts: Vec<Vec<u32>> = Vec::new();
             for m in ms {
@@ -495,16 +697,20 @@ impl<'r> Sweep<'r> {
         }
         self.class_of.fill(NONE);
         self.settle_classes();
-        self.pending = vec![0; n];
+        self.live = (0..u32::try_from(self.classes.len()).unwrap_or(NONE))
+            .filter(|&c| self.classes[c as usize].len() > 1)
+            .collect();
+        self.pending_ref = vec![0; n];
         self.npending = 0;
         self.batches += 1;
     }
 
-    /// Adds the leaf values of `m` (a model of the sweep solver) as a counterexample; a leaf
-    /// the call did not see takes a random value.
-    fn add_cex(&mut self, m: &Model) {
+    /// The reference of [`Sweep::add_cex`]: scans every node for a leaf.
+    #[cfg(test)]
+    fn add_cex_ref(&mut self, m: &Model) {
         let bit = 1u64 << self.npending;
         for k in 0..self.r.nodes.len() {
+            self.work += 1;
             let GNode::Leaf(leaf) = self.r.nodes[k] else {
                 continue;
             };
@@ -515,7 +721,7 @@ impl<'r> Sweep<'r> {
                 leaf_word(leaf, RANDOM_WORDS + self.batches) & bit != 0
             };
             if v {
-                self.pending[k] |= bit;
+                self.pending_ref[k] |= bit;
             }
         }
         self.npending += 1;
@@ -539,6 +745,10 @@ impl<'r> Sweep<'r> {
             self.solver = BatSolver::new();
             self.enc = Tseitin::new();
             self.since_recycle = 0;
+            #[cfg(test)]
+            {
+                self.recycles += 1;
+            }
         }
         self.since_recycle += 1;
         let sx = self.enc.lit(&self.out.nodes, &mut self.solver, x);
@@ -550,6 +760,7 @@ impl<'r> Sweep<'r> {
         let mut assume = vec![d];
         assume.extend(se.map(|v| !v));
         self.log.calls += 1;
+        self.log.max_vars = self.log.max_vars.max(u64::from(self.solver.num_vars()));
         let check = StepCheck::Each {
             conflicts,
             lanes: false,
@@ -557,6 +768,11 @@ impl<'r> Sweep<'r> {
         let c0 = self.solver.stats().conflicts;
         let r = run.solve_within(&mut self.solver, &assume, check)?;
         self.log.conflicts += self.solver.stats().conflicts - c0;
+        match r {
+            SatResult::Unsat(_) => self.log.unsat += 1,
+            SatResult::Sat(_) => self.log.cex += 1,
+            SatResult::Exhausted => self.log.exhausted += 1,
+        }
         if self.log.calls.is_multiple_of(SWEEP_ROW_CALLS) {
             self.row(run, "sweep_calls");
         }
@@ -565,7 +781,6 @@ impl<'r> Sweep<'r> {
         Ok(match r {
             SatResult::Unsat(_) => Some(true),
             SatResult::Sat(m) => {
-                self.log.cex += 1;
                 self.add_cex(&m);
                 Some(false)
             }
@@ -581,6 +796,9 @@ impl<'r> Sweep<'r> {
             kind,
             calls: self.log.calls,
             sat: self.log.cex,
+            unsat: self.log.unsat,
+            exhausted: self.log.exhausted,
+            solver_vars_max: self.log.max_vars,
             merges: self.log.merges + self.log.guarded,
             ands: self.out.nodes.len() as u64,
             swept: self.r.nodes.len() as u64,
@@ -594,9 +812,17 @@ impl<'r> Sweep<'r> {
     /// first node of its class when a call shows them equal.
     fn run(&mut self, run: &Run) -> Result<(), SearchStop> {
         for k in 1..self.r.nodes.len() {
+            self.cur = k;
             let g = match self.r.nodes[k] {
                 GNode::Zero => G0,
-                GNode::Leaf(leaf) => self.out.leaf(leaf),
+                GNode::Leaf(leaf) => {
+                    let g = self.out.leaf(leaf);
+                    self.leaf_r.push((
+                        u32::try_from(node(g)).unwrap_or(NONE),
+                        u32::try_from(k).unwrap_or(NONE),
+                    ));
+                    g
+                }
                 GNode::And(a, b) => {
                     let (ma, mb) = (self.tr(a), self.tr(b));
                     let own = self.out.and(ma, mb);
@@ -2089,6 +2315,177 @@ mod tests {
         );
         assert_eq!(r, Ok(()));
         (alive[0], log, out)
+    }
+
+    /// A random model: `leaves` leaves, then `wide` conjunctions of random subsets of them
+    /// (wide enough that the random words do not tell them apart, built in a random order so
+    /// that equal ones differ in structure) and some mixed nodes, then `extra` leaves nothing
+    /// reads. Before the conjunctions come `pairs` classes of two nodes: the same conjunction of
+    /// three leaves of their own, grouped two ways (the sweep proves them equal and they are
+    /// made before any counterexample).
+    fn random_model(seed: u64, leaves: u32, wide: usize, extra: u32, pairs: usize) -> Graph {
+        let mut state = seed;
+        let mut next = move |n: usize| {
+            state = mix(state.wrapping_add(0x9E37_79B9_7F4A_7C15));
+            usize::try_from(state % u64::try_from(n).unwrap_or(1)).unwrap_or(0)
+        };
+        let mut g = Graph::new();
+        let ls: Vec<G> = (0..leaves).map(|i| g.leaf(Leaf::Latch(i))).collect();
+        let mut early = seed ^ 0xA5A5_A5A5;
+        let mut done = std::collections::HashSet::new();
+        let pl: Vec<G> = (0..40).map(|i| g.leaf(Leaf::Latch(1000 + i))).collect();
+        while done.len() < pairs {
+            early = mix(early.wrapping_add(0x9E37_79B9_7F4A_7C15));
+            let (a, b, c) = (
+                usize::try_from(early % 40).unwrap_or(0),
+                usize::try_from((early >> 8) % 40).unwrap_or(0),
+                usize::try_from((early >> 16) % 40).unwrap_or(0),
+            );
+            let flips = u32::try_from((early >> 24) % 8).unwrap_or(0);
+            if a >= b || b >= c || !done.insert((a, b, c, flips)) {
+                continue;
+            }
+            let (x, y, z) = (
+                pl[a] ^ (flips & 1),
+                pl[b] ^ ((flips >> 1) & 1),
+                pl[c] ^ ((flips >> 2) & 1),
+            );
+            let xy = g.and(x, y);
+            g.and(xy, z);
+            let yz = g.and(y, z);
+            g.and(x, yz);
+        }
+        let mut subsets: Vec<Vec<G>> = Vec::new();
+        for i in 0..wide {
+            // Every fourth one repeats an earlier subset, or drops one leaf of it.
+            let mut sub: Vec<G> = if i % 4 == 3 && !subsets.is_empty() {
+                let mut e = subsets[next(subsets.len())].clone();
+                if next(2) == 0 {
+                    e.pop();
+                }
+                e
+            } else {
+                let size = 12 + next(5);
+                (0..size)
+                    .map(|_| ls[next(leaves as usize)] ^ u32::from(next(8) == 0))
+                    .collect()
+            };
+            subsets.push(sub.clone());
+            // A random order.
+            for j in (1..sub.len()).rev() {
+                sub.swap(j, next(j + 1));
+            }
+            let mut acc = sub[0];
+            for &x in &sub[1..] {
+                acc = g.and(acc, x);
+            }
+        }
+        for _ in 0..wide / 2 {
+            let n = g.nodes.len();
+            let a = lit_of(next(n)) ^ u32::from(next(2) == 0);
+            let b = lit_of(next(n)) ^ u32::from(next(2) == 0);
+            g.and(a, b);
+        }
+        for i in 0..extra {
+            g.leaf(Leaf::In1(i));
+        }
+        g
+    }
+
+    /// Sweeps `r`, with the reference handling of counterexamples or the real one.
+    fn sweep_of(r: &Graph, reference: bool) -> (Graph, Vec<G>, SweepLog, u64, u64) {
+        let run = Run::new(SearchBudget {
+            conflicts: None,
+            work: u64::MAX,
+            backstop: Duration::from_secs(600),
+            rounds: 100,
+        });
+        let n = r.nodes.len();
+        let mut s = Sweep::new(r, 1000, 1000, &vec![None; n], vec![NONE; n], vec![false; n]);
+        s.reference = reference;
+        s.pending_ref = vec![0; n];
+        assert_eq!(s.run(&run), Ok(()));
+        let log = s.log;
+        (
+            std::mem::replace(&mut s.out, Graph::new()),
+            s.map.clone(),
+            log,
+            s.work,
+            s.recycles,
+        )
+    }
+
+    fn assert_same(seed: u64, leaves: u32, wide: usize) -> SweepLog {
+        let r = random_model(seed, leaves, wide, 0, 0);
+        let (og, om, ol, _, _) = sweep_of(&r, true);
+        let (ng, nm, nl, _, recycles) = sweep_of(&r, false);
+        // The solver is made again (the leaves of its encoding start over) in the run.
+        assert!(recycles >= 1, "seed {seed}: {recycles}");
+        assert_eq!(ng.nodes, og.nodes, "output graph, seed {seed}");
+        assert_eq!(nm, om, "map, seed {seed}");
+        assert_eq!(
+            (nl.calls, nl.merges, nl.cex, nl.conflicts, nl.guarded),
+            (ol.calls, ol.merges, ol.cex, ol.conflicts, ol.guarded),
+            "counts, seed {seed}"
+        );
+        nl
+    }
+
+    #[test]
+    fn the_sweep_with_many_counterexamples_equals_the_reference() {
+        let mut most = 0;
+        let mut merged = 0;
+        for seed in 1..=6 {
+            let l = assert_same(seed, 24, 400);
+            most = most.max(l.cex);
+            merged += l.merges;
+        }
+        // The models must have many counterexamples (several refinement passes) and merges.
+        assert!(most >= 200, "{most}");
+        assert!(merged >= 50, "{merged}");
+    }
+
+    #[test]
+    fn the_work_of_a_counterexample_does_not_grow_with_nodes_nothing_reads() {
+        let (small, big) = (
+            random_model(7, 24, 400, 0, 0),
+            random_model(7, 24, 400, 20_000, 0),
+        );
+        let (_, _, l0, w0, _) = sweep_of(&small, false);
+        let (_, _, l1, w1, _) = sweep_of(&big, false);
+        assert!(l0.cex >= 200, "{}", l0.cex);
+        assert_eq!((l0.calls, l0.cex), (l1.calls, l1.cex));
+        assert_eq!(w0, w1);
+        // The reference scans every node: its work does grow (the test can fail).
+        let (_, _, _, r0, _) = sweep_of(&small, true);
+        let (_, _, _, r1, _) = sweep_of(&big, true);
+        assert!(r1 >= r0 + 20_000 * l0.cex, "{r0} {r1}");
+        assert!(w1 < r1 / 100, "{w1} {r1}");
+    }
+
+    #[test]
+    fn the_work_of_a_counterexample_does_not_grow_with_classes_already_made() {
+        let (plain, early) = (
+            random_model(7, 24, 400, 0, 0),
+            random_model(7, 24, 400, 0, 20_000),
+        );
+        let (_, _, l0, w0, _) = sweep_of(&plain, false);
+        let (_, _, l1, w1, _) = sweep_of(&early, false);
+        // The 20,000 classes of two nodes are made and merged before the first counterexample.
+        assert!(l1.merges >= l0.merges + 19_000, "{l0:?} {l1:?}");
+        assert!(l0.cex >= 200 && l1.cex >= 200, "{l0:?} {l1:?}");
+        // A class whose nodes are all made is not simulated again. The solver the early calls
+        // leave behind changes the counterexamples of the rest, so the work is about equal, not
+        // equal; simulating the early classes would add about 40,000 nodes to each pass.
+        assert!(w1 <= w0 + w0 / 2, "{w0} {w1}");
+    }
+
+    #[test]
+    fn the_sweep_counts_its_calls_by_answer() {
+        let r = random_model(3, 24, 300, 0, 0);
+        let (_, _, l, _, _) = sweep_of(&r, false);
+        assert_eq!(l.calls, l.unsat + l.cex + l.exhausted);
+        assert!(l.unsat > 0 && l.cex > 0 && l.max_vars > 0);
     }
 
     #[test]
