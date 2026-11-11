@@ -1289,8 +1289,18 @@ impl StageModel for Counting<'_> {
 #[ignore = "a measurement; prints a table"]
 #[allow(clippy::disallowed_methods, reason = "wall time of a measurement")]
 fn measure_build_net() {
-    println!("sinks | build_net s | buffers | sink evaluations per sink");
-    for n in [25_000_usize, 50_000, 100_000, 200_000, 400_000, 800_000] {
+    println!(
+        "sinks | wire fF per unit | build_net s | buffers | sink evaluations per sink | OPT0018"
+    );
+    for (n, wire) in [25_000_usize, 50_000, 100_000, 200_000, 400_000, 800_000]
+        .into_iter()
+        .map(|n| (n, 0.000_000_1))
+        .chain(
+            [4096, 8192, 16_384, 32_768]
+                .into_iter()
+                .flat_map(|n| [0.000_001, 0.000_01].into_iter().map(move |w| (n, w))),
+        )
+    {
         let s = star(n);
         let snap = s.w.db.snapshot();
         let libs = s.w.libs.clone();
@@ -1305,7 +1315,7 @@ fn measure_build_net() {
             .collect();
         let at = |i: usize| places[i];
         let m = Mock {
-            wire: 0.000_000_1,
+            wire,
             slew_per_ff: 0.0,
         };
         let counted = Counting {
@@ -1319,10 +1329,11 @@ fn measure_build_net() {
             .sink_evals
             .load(std::sync::atomic::Ordering::Relaxed);
         println!(
-            "{n} | {:.2} | {} | {:.1}",
+            "{n} | {wire} | {:.2} | {} | {:.1} | {}",
             t0.elapsed().as_secs_f64(),
             b.plan.buffers.len(),
-            evals as f64 / n as f64
+            evals as f64 / n as f64,
+            count("OPT0018", &b)
         );
     }
 }
