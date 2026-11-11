@@ -9,7 +9,7 @@ import {
   groupBars,
   likeLabel,
 } from "../src/lib/bench-compare.ts";
-import { type FlowChange, type Run, type Target, kitTargets } from "../src/lib/benchmarks.ts";
+import { type Run, type Target, kitTargets } from "../src/lib/benchmarks.ts";
 
 const group = (id: string) => {
   const g = COMPARE_GROUPS.find((x) => x.id === id);
@@ -93,33 +93,26 @@ test("a stage one flow does not have is absent in the cost bars", () => {
   assert.equal(cpu!.rows[0]!.value, 6);
 });
 
-test("trends need two runs, draw a line per flow and split at a change of their stages only", () => {
-  const changes: FlowChange[] = [
-    { subject: "r", commit: "c".repeat(40), date: "2026-11-08", text: "router", stages: ["routing"], known: true },
-  ];
+test("trends need two runs and draw a line per design and side", () => {
   const one = target([run("a", "h", columns({ value: -10 }, { value: 3 }))]);
-  assert.equal(compareTrendData(one, group("droute"), changes), undefined);
+  assert.equal(compareTrendData(one, group("droute")), undefined);
   const t = target([
     run("a", "h", columns({ value: -10 }, { value: 3 })),
     run("b", "h", columns({ absent: "gone" }, { value: 1 }), [0]),
   ]);
-  const droute = compareTrendData(t, group("droute"), changes)!;
+  const droute = compareTrendData(t, group("droute"))!;
   assert.deepEqual(droute.designs, ["ibex.minimal, ours", "ibex.minimal, ORFS"]);
   assert.deepEqual(droute.metrics.map((m) => m.label), ["violations, check_drc (same checker, ORFS iterates)"]);
   assert.deepEqual(droute.values["drt_check_drc"], [[3, 1], [0, 0]]);
-  assert.deepEqual(droute.flows, [0, 1]);
-  assert.deepEqual(droute.changes.map((c) => c.at), [1]);
   // An absent value is a gap, not a zero.
-  const timing = compareTrendData(t, group("timing"), changes)!;
+  const timing = compareTrendData(t, group("timing"))!;
   assert.deepEqual(timing.values["sta_wns"], [[-10, null], [-5, -5]]);
-  // The synthesis lines do not split at a change of routing.
-  assert.deepEqual(compareTrendData(t, group("synth"), changes)!.flows, [0, 0]);
 });
 
 test("the cost trend is the sum over the stages and takes the host of the target only", () => {
   const c = columns({ value: 1 }, { value: 1 });
   const t = target([run("a", "other", c), run("b", "h", c), run("c", "h", c)]);
-  const data = compareTrendData(t, undefined, [])!;
+  const data = compareTrendData(t, undefined)!;
   assert.deepEqual(data.metrics.map((m) => m.key), ["cost:wall_s", "cost:cpu_s"]);
   assert.deepEqual(data.values["cost:wall_s"], [[null, 3, 3], [null, 10, 10]]);
   assert.equal(data.first["cost:wall_s"], 1);

@@ -53,7 +53,7 @@ test("a metric with one run is bars and one with two runs is a trend", () => {
   assert.deepEqual(two.bars.map((m) => m.key), []);
 });
 
-test("a flow change of the stage splits the lines and marks its first run", () => {
+test("the flow changes of a stage are listed with the first run that contains each", () => {
   const stage = getStage("routing");
   const changes: FlowChange[] = [
     { subject: "a", commit: "a".repeat(40), date: "2026-11-07", text: "placement only", stages: ["placement"], known: true },
@@ -71,25 +71,9 @@ test("a flow change of the stage splits the lines and marks its first run", () =
   const t = target("h", runs);
   const listed = stageFlowChanges(stage, t, changes);
   assert.deepEqual(listed.map((c) => [c.change.text, c.first]), [["router", 1], ["later", undefined], ["gone", undefined]]);
-  const m = splitCharts(stage, t).trends.filter((x) => x.key === "route_vias");
-  const data = trendData(t, m, stage, changes);
-  // The placement change does not split a routing line; the router change does, before run 2.
-  assert.deepEqual(data.flows, [0, 1, 1]);
-  assert.deepEqual(data.changes, [{ at: 1, hash: "bbbbbbb", day: "2026-11-08", text: "router" }]);
-});
-
-test("a change that the first run already has needs no marker", () => {
-  const stage = getStage("routing");
-  const changes: FlowChange[] = [
-    { subject: "b", commit: "b".repeat(40), date: "2026-11-08", text: "router", stages: ["routing"], known: true },
-  ];
-  const runs = [run("r1", "h", [row("d", { route_vias: 5 })]), run("r2", "h", [row("d", { route_vias: 6 })])];
-  runs[0]!.flow_changes = [0];
-  runs[1]!.flow_changes = [0];
-  const t = target("h", runs);
-  const data = trendData(t, splitCharts(stage, t).trends, stage, changes);
-  assert.deepEqual(data.flows, [1, 1]);
-  assert.deepEqual(data.changes, []);
+  // A change of the flow does not split the trend: one series per design over every run.
+  const data = trendData(t, splitCharts(stage, t).trends.filter((x) => x.key === "route_vias"));
+  assert.deepEqual(data.values["route_vias"], [[5, 6, 7]]);
 });
 
 test("time follows the host of the target and a size takes every host", () => {

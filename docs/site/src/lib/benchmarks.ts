@@ -436,23 +436,10 @@ export function flowChangesOf(stages: string[], t: Target, changes: FlowChange[]
     });
 }
 
-/** The flow of each run of `t` for `stage`: how many of the stage's changes its commit contains. A
- *  trend line joins runs of one flow only. */
-export const stageFlows = (stage: Stage, t: Target, changes: FlowChange[]): number[] =>
-  flowsOf([stage.id], t, changes);
-
-/** The flow of each run of `t` for the changes that name any of `stages`. */
-export function flowsOf(stages: string[], t: Target, changes: FlowChange[]): number[] {
-  const mine = changes.map((c, i) => (c.stages.some((s) => stages.includes(s)) ? i : -1)).filter((i) => i >= 0);
-  return t.runs.map((r) => mine.filter((i) => r.flow_changes.includes(i)).length);
-}
-
 /** The data of the trend charts (`BenchTrends.tsx`): all runs of the target, the designs that any
  *  of them has, and per metric the value of each design in each run. A metric bound to a host has
- *  values from the host of the target only; `first` is the first run of a metric with a value.
- *  `flows` and `changes` come from the flow changes of `stage`: the flow of each run and a marker
- *  before the first run of each change that is not the first run of the target. */
-export function trendData(t: Target, metrics: Metric[], stage: Stage, flowChanges: FlowChange[]) {
+ *  values from the host of the target only; `first` is the first run of a metric with a value. */
+export function trendData(t: Target, metrics: Metric[]) {
   const runs = t.runs;
   const designs: string[] = [];
   for (const run of runs) {
@@ -484,10 +471,6 @@ export function trendData(t: Target, metrics: Metric[], stage: Stage, flowChange
     notProved: designs.map((d) =>
       runs.map((run) => find(run, d)?.marks.includes("not_proved_equivalent") ?? false),
     ),
-    flows: stageFlows(stage, t, flowChanges),
-    changes: stageFlowChanges(stage, t, flowChanges)
-      .filter((c) => c.first !== undefined && c.first > 0)
-      .map((c) => ({ at: c.first!, hash: shortHash(c.change.commit), day: c.change.date, text: c.change.text })),
   };
 }
 

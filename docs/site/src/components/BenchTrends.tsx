@@ -5,20 +5,20 @@
 //
 // A run that is off main or dirty is not part of a trend line: its points are hollow and stand
 // alone. A point of a row that is not proved equivalent is a diamond instead of a circle. Colours
-// come from `src/styles/benchmarks.css` (both themes): up to eight designs have a colour and a
-// legend each; with more, every line is the context colour and the design under the pointer or
-// picked in the picker is the accent, because more hues cannot be told apart. Nothing animates, so
-// reduced motion is respected by construction.
+// come from `src/styles/benchmarks.css` (both themes): every design has a colour of the eight
+// categorical slots (they repeat after eight, so only up to eight designs have a legend; the picker
+// and the tooltip name the design). While a point is under the pointer or pinned, every other
+// design turns to the grey context colour. Nothing animates, so reduced motion is respected by
+// construction.
 //
-// A flow change (a file of `bench/flow-changes/`) of the stage is a dashed vertical line before the first
-// run that contains it, and a line joins runs of one flow only, so rows that do not compare are not
-// joined. The page lists the changes in plain HTML too.
+// A line joins all clean runs on main of a design, across changes of the flow, so the trend over
+// time shows; the page lists the changes of the flow in plain HTML below the table.
 //
 // Data shapes: `values[metric][design][run]` is a number, or null when the design did not produce
 // the metric in that run. The page builds it from `benchmarks.json` (`trendData` of the page).
 
 import { useEffect, useId, useReducer, useRef, useState } from "react";
-import { CartesianGrid, Line, LineChart, ReferenceLine, ResponsiveContainer, XAxis, YAxis } from "recharts";
+import { CartesianGrid, Line, LineChart, ResponsiveContainer, XAxis, YAxis } from "recharts";
 import { selectionReducer, visibleRows, zoomRange, dragRange } from "../lib/bench-selection";
 
 export interface TrendRun {
@@ -45,18 +45,6 @@ export interface TrendData {
   first: Record<string, number>;
   /** `notProved[design][run]`. */
   notProved: boolean[][];
-  /** The flow of each run: a line joins runs of one flow. */
-  flows: number[];
-  /** The flow changes, each before the run `at`. */
-  changes: TrendChange[];
-}
-
-export interface TrendChange {
-  /** The first run of the target that contains the change. */
-  at: number;
-  hash: string;
-  day: string;
-  text: string;
 }
 
 const W = 760;
@@ -66,8 +54,9 @@ const MARGIN = { top: 10, right: 16, bottom: 4, left: 8 };
 /** The most designs that get a colour each; the palette has as many slots. */
 const MAX_COLOURS = 8;
 
-const lineColour = (designs: number, d: number, picked: boolean): string =>
-  designs > MAX_COLOURS ? (picked ? "var(--bench-accent)" : "var(--bench-context)") : `var(--bench-series-${d})`;
+/** The colour of design `d`: its slot, or the grey context colour while another design is hot. */
+const lineColour = (d: number, dimmed: boolean): string =>
+  dimmed ? "var(--bench-context)" : `var(--bench-series-${d % MAX_COLOURS})`;
 
 const compact = new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 2 });
 const full = new Intl.NumberFormat("en-US", { maximumFractionDigits: 2 });
@@ -180,7 +169,7 @@ function PointTip({ hot, data, metric, width }: { hot: Hot; data: TrendData; met
       }}
     >
       <strong>
-        <span className="bench-swatch" style={{ "--series": lineColour(data.designs.length, hot.d, true) } as React.CSSProperties} />
+        <span className="bench-swatch" style={{ "--series": lineColour(hot.d, false) } as React.CSSProperties} />
         {data.designs[hot.d]}
       </strong>
       <div>
@@ -206,15 +195,13 @@ function MetricChart({ data, metric, only }: { data: TrendData; metric: TrendMet
   const suppressClick = useRef(false);
   const [band, setBand] = useState<[number, number] | null>(null);
   const shown = data.designs.map((_, d) => d).filter((d) => only === null || d === only);
-  // One line per design and flow: the key `c<design>f<flow>`.
-  const flowsShown = [...new Set(data.flows)].sort((a, b) => a - b);
+  // One line per design: the key `c<design>`.
   const rows = data.runs.map((run, i) => {
     const row: Record<string, number | boolean | null> = { x: i };
-    const f = data.flows[i] ?? 0;
     for (const d of shown) {
       const v = series[d]?.[i] ?? null;
       const marked = run.marks.length > 0;
-      for (const g of flowsShown) row[`c${d}f${g}`] = !marked && g === f ? v : null;
+      row[`c${d}`] = marked ? null : v;
       row[`m${d}`] = marked ? v : null;
       row[`p${d}`] = data.notProved[d]?.[i] ?? false;
     }
@@ -224,7 +211,7 @@ function MetricChart({ data, metric, only }: { data: TrendData; metric: TrendMet
   const log =
     only === null &&
     rows.every((r) =>
-      shown.every((d) => flowsShown.every((g) => (r[`c${d}f${g}`] ?? 1) !== 0) && (r[`m${d}`] ?? 1) !== 0),
+      shown.every((d) => (r[`c${d}`] ?? 1) !== 0 && (r[`m${d}`] ?? 1) !== 0),
     );
   const title = `${metric.label}${metric.unit ? ` (${metric.unit})` : ""}`;
   const id = useId();
@@ -353,47 +340,35 @@ function MetricChart({ data, metric, only }: { data: TrendData; metric: TrendMet
             axisLine={false}
             className="bench-axis"
           />
-          {data.changes
-            .filter((c) => c.at >= lo && c.at <= hi)
-            .map((c) => (
-              <ReferenceLine
-                key={`f${c.at}${c.hash}`}
-                x={c.at - 0.5}
-                className="bench-flow-mark"
-                stroke="var(--bench-context)"
-                strokeDasharray="4 3"
-                ifOverflow="hidden"
-              />
-            ))}
-          {shown.flatMap((d) => flowsShown.map((g) => {
+          {shown.map((d) => {
             const picked = only === d || hot?.d === d;
             return (
               <Line
-                key={`c${d}f${g}`}
-                dataKey={`c${d}f${g}`}
+                key={`c${d}`}
+                dataKey={`c${d}`}
                 type="linear"
                 className={`bench-line bench-dd bench-d-${d}`}
                 style={{
-                  stroke: lineColour(data.designs.length, d, picked),
+                  stroke: lineColour(d, hot !== null && hot.d !== d),
                   strokeWidth: picked || data.designs.length <= MAX_COLOURS ? 2 : 1,
-                  opacity: hot && hot.d !== d ? 0.15 : 1,
+                  opacity: hot && hot.d !== d ? 0.4 : 1,
                 }}
                 connectNulls
                 isAnimationActive={false}
-                dot={makeDot(d, lineColour(data.designs.length, d, picked), false, pick, pin, clear, only !== null, selection.pinned, label)}
+                dot={makeDot(d, lineColour(d, hot !== null && hot.d !== d), false, pick, pin, clear, only !== null, selection.pinned, label)}
                 activeDot={false}
               />
             );
-          }))}
+          })}
           {shown.map((d) => (
             <Line
               key={`m${d}`}
               dataKey={`m${d}`}
               type="linear"
               stroke="none"
-              style={{ opacity: hot && hot.d !== d ? 0.15 : 1 }}
+              style={{ opacity: hot && hot.d !== d ? 0.4 : 1 }}
               isAnimationActive={false}
-              dot={makeDot(d, lineColour(data.designs.length, d, only === d || hot?.d === d), true, pick, pin, clear, only !== null, selection.pinned, label)}
+              dot={makeDot(d, lineColour(d, hot !== null && hot.d !== d), true, pick, pin, clear, only !== null, selection.pinned, label)}
               activeDot={false}
             />
           ))}
@@ -438,15 +413,14 @@ export default function BenchTrends({ data }: { data: TrendData }) {
         <ul className="bench-keys">
           {data.designs.map((name, d) => (
             <li key={name}>
-              <span className="bench-swatch" style={{ "--series": lineColour(data.designs.length, d, false) } as React.CSSProperties} />
+              <span className="bench-swatch" style={{ "--series": lineColour(d, false) } as React.CSSProperties} />
               {name}
             </li>
           ))}
         </ul>
       )}
       <p className="bench-legend">
-        Lines join clean runs on main of one flow. Hollow: off main or dirty. Diamond: not proved equivalent.
-        {data.changes.length > 0 ? " Dashed line: a change of the flow, listed below the table." : ""}
+        Lines join clean runs on main. Hollow: off main or dirty. Diamond: not proved equivalent.
       </p>
       {data.metrics.map((m) => (
         <MetricChart key={`${m.key}-${only}`} data={data} metric={m} only={only} />

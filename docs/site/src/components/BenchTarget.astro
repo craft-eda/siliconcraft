@@ -84,7 +84,7 @@ const columnHead = (label: string, unit: string) => (unit ? `${label} (${unit})`
   {
     trends.length > 0 ? (
       <>
-        <BenchTrends data={trendData(t, trends, stage, flowChanges)} client:only="react" />
+        <BenchTrends data={trendData(t, trends)} client:only="react" />
         <noscript><p>The trend lines need JavaScript. The table has the latest values.</p></noscript>
       </>
     ) : null

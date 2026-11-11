@@ -7,12 +7,9 @@ import type { TrendData } from "../components/BenchTrends.tsx";
 import {
   type BarChart,
   type BarRow,
-  type FlowChange,
   type Row,
   type Run,
   type Target,
-  flowChangesOf,
-  flowsOf,
   hostRuns,
   shortHash,
   stampText,
@@ -104,24 +101,22 @@ export const likeLabel = (key: string): string => {
   return label;
 };
 
-/** One section of the page: the rows of one part of the flow. `flowStages` are the stages of
- *  `bench/flow-changes/` whose changes split its trend lines. */
+/** One section of the page: the rows of one part of the flow. */
 export interface CompareGroup {
   id: string;
   title: string;
   keys: string[];
-  flowStages: string[];
 }
 
 export const ALL_STAGES = ["synth", "placement", "cts", "routing"];
 
 export const COMPARE_GROUPS: CompareGroup[] = [
-  { id: "synth", title: "Synthesis", keys: ["synth_cells", "synth_area"], flowStages: ["synth"] },
-  { id: "place", title: "Placement", keys: ["place_hpwl"], flowStages: ["placement"] },
-  { id: "cts", title: "Clock tree", keys: ["cts_latency_min", "cts_latency_max", "cts_pair_skew", "cts_buffers"], flowStages: ["cts"] },
-  { id: "groute", title: "Global route", keys: ["grt_wire", "grt_vias", "grt_overflow"], flowStages: ["routing"] },
-  { id: "droute", title: "Detailed route", keys: ["drt_wire", "drt_vias", "drt_check_drc"], flowStages: ["routing"] },
-  { id: "timing", title: "Timing", keys: ["sta_wns", "sta_tns", "sta_hold_wns", "rcx_wns", "rcx_tns", "rcx_hold_wns"], flowStages: ALL_STAGES },
+  { id: "synth", title: "Synthesis", keys: ["synth_cells", "synth_area"] },
+  { id: "place", title: "Placement", keys: ["place_hpwl"] },
+  { id: "cts", title: "Clock tree", keys: ["cts_latency_min", "cts_latency_max", "cts_pair_skew", "cts_buffers"] },
+  { id: "groute", title: "Global route", keys: ["grt_wire", "grt_vias", "grt_overflow"] },
+  { id: "droute", title: "Detailed route", keys: ["drt_wire", "drt_vias", "drt_check_drc"] },
+  { id: "timing", title: "Timing", keys: ["sta_wns", "sta_tns", "sta_hold_wns", "rcx_wns", "rcx_tns", "rcx_hold_wns"] },
 ];
 
 /** The cost metrics of a stage, per flow. */
@@ -204,9 +199,9 @@ function lineValue(row: Row, key: string, side: "ours" | "orfs"): number | null 
 }
 
 /** The trend data of a group (or of the total cost when `group` is undefined): one line per design
- *  and flow, one chart per row key that two runs or more have. A time has values from the host of
+ *  and side, one chart per row key that two runs or more have. A time has values from the host of
  *  the target only. `undefined` when no key has two runs. */
-export function compareTrendData(t: Target, group: CompareGroup | undefined, changes: FlowChange[]): TrendData | undefined {
+export function compareTrendData(t: Target, group: CompareGroup | undefined): TrendData | undefined {
   const runs = t.runs;
   const designs = [...new Set(runs.flatMap((r) => r.rows.map((x) => x.design_id)))].sort();
   const lines = designs.flatMap((d) => SIDES.map((s) => ({ d, side: s.id, name: `${d.replace(/^pulp\//, "")}, ${s.label}` })));
@@ -234,7 +229,6 @@ export function compareTrendData(t: Target, group: CompareGroup | undefined, cha
     return true;
   });
   if (kept.length === 0) return undefined;
-  const stages = group?.flowStages ?? ALL_STAGES;
   return {
     runs: runs.map((r) => ({ hash: shortHash(r.commit), day: r.date.slice(0, 10), text: stampText(r.date), marks: r.marks })),
     designs: lines.map((l) => l.name),
@@ -242,10 +236,6 @@ export function compareTrendData(t: Target, group: CompareGroup | undefined, cha
     values,
     first,
     notProved: lines.map(() => runs.map(() => false)),
-    flows: flowsOf(stages, t, changes),
-    changes: flowChangesOf(stages, t, changes)
-      .filter((c) => c.first !== undefined && c.first > 0)
-      .map((c) => ({ at: c.first!, hash: shortHash(c.change.commit), day: c.change.date, text: c.change.text })),
   };
 }
 

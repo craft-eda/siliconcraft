@@ -2,7 +2,8 @@
    Nothing here animates. */
 
 /* The categorical slots, in a fixed order validated for colour vision (adjacent pairs) on the
-   surface of each theme; the accent marks one design among many grey context lines. */
+   surface of each theme; the grey context colour marks the designs other than the one under the
+   pointer. */
 :root {
   --bench-series-0: #3987e5;
   --bench-series-1: #d95926;
@@ -12,7 +13,6 @@
   --bench-series-5: #008300;
   --bench-series-6: #9085e9;
   --bench-series-7: #e66767;
-  --bench-accent: #3987e5;
   --bench-context: #6b7a86;
   --bench-grid: #263744;
   --bench-bar: #3987e5;
@@ -28,7 +28,6 @@
   --bench-series-5: #008300;
   --bench-series-6: #6250d6;
   --bench-series-7: #e34948;
-  --bench-accent: #2a78d6;
   --bench-context: #b4b2a9;
   --bench-grid: #e1e0d9;
   --bench-bar: #2a78d6;
@@ -336,9 +335,6 @@
 }
 .bench-line {
   fill: none;
-}
-.bench-flow-mark line {
-  stroke-width: 1.5;
 }
 .bench-keys {
   list-style: none;

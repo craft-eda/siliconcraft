@@ -25,8 +25,8 @@ interface Props {
 const t = Astro.props.entry.target;
 const changes = loadBenchmarks().flow_changes;
 const latest = latestRows(t);
-const groups = COMPARE_GROUPS.map((g) => ({ g, bars: groupBars(t, g), trends: compareTrendData(t, g, changes) }));
-const costTrends = compareTrendData(t, undefined, changes);
+const groups = COMPARE_GROUPS.map((g) => ({ g, bars: groupBars(t, g), trends: compareTrendData(t, g) }));
+const costTrends = compareTrendData(t, undefined);
 const listed = flowChangesOf(ALL_STAGES, t, changes).filter((c) => c.first !== undefined && c.first > 0);
 const digits = (unit: string) => (unit === "ps" || unit === "um2" ? 1 : 0);
 ---
