@@ -450,6 +450,10 @@ pub enum Suite {
         /// A run with any is not recorded (`--record` refuses it).
         #[arg(long = "set", value_name = "NAME=VALUE")]
         set: Vec<String>,
+        /// Run the Yosys and ABC reference again and rewrite its cache entry
+        /// (`out/synth-compare-cache/`); else a reference with an unchanged key is reused.
+        #[arg(long)]
+        fresh: bool,
     },
     /// Our rule checker (`sc-drc`) against `OpenROAD`'s checker on the same routed DEF, both
     /// reading the same LEF files: matched, ours-only and theirs-only violations per rule
@@ -1202,6 +1206,7 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
             record,
             sweep,
             set,
+            fresh,
         } => {
             return crate::synth_compare::run(
                 root,
@@ -1218,6 +1223,7 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
                         .map(crate::synth_compare::sweep::parse_factors)
                         .transpose()?,
                     sets: set.clone(),
+                    fresh: *fresh,
                 },
             );
         }

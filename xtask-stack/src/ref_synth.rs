@@ -483,6 +483,21 @@ pub(crate) fn yosys(bin: &Path, args: &[&str]) -> Result<String> {
     Ok(text)
 }
 
+/// A script filled for one design, written to `dir/synth.ys` but not run.
+pub(crate) struct Prepared<'a> {
+    pub design: &'a Design,
+    pub lib_file: PathBuf,
+    /// The filled script text.
+    pub script: String,
+    pub script_file: PathBuf,
+    /// The source files the script reads.
+    pub sources: Vec<PathBuf>,
+    /// The text of the constraint file of `abc -constr` (written to `dir/constr.txt`).
+    pub constr: String,
+    /// The golden map file the script reads.
+    pub golden_map: PathBuf,
+}
+
 /// Runs the script `script_rel` for design `name` into `out` and returns the design and the
 /// path of its Liberty file.
 #[allow(clippy::too_many_arguments)]
@@ -496,6 +511,22 @@ pub(crate) fn run_script<'a>(
     dir: &Path,
     out: &Path,
 ) -> Result<(&'a Design, PathBuf)> {
+    let p = prepare_script(root, cfg, name, script_rel, lib_root, dir, out)?;
+    yosys(bin, &["-q", "-s", &p.script_file.display().to_string()])?;
+    Ok((p.design, p.lib_file))
+}
+
+/// Fills the script `script_rel` for design `name` (netlist to `out`) and writes it, and the
+/// constraint file, into `dir`.
+pub(crate) fn prepare_script<'a>(
+    root: &Path,
+    cfg: &'a Config,
+    name: &str,
+    script_rel: &str,
+    lib_root: &Path,
+    dir: &Path,
+    out: &Path,
+) -> Result<Prepared<'a>> {
     let design = cfg
         .design
         .get(name)
@@ -508,8 +539,9 @@ pub(crate) fn run_script<'a>(
     if !lib_file.is_file() {
         bail!("{} does not exist", lib_file.display());
     }
-    let constr = dir.join("constr.txt");
-    std::fs::write(&constr, constr_text(lib))?;
+    let constr_file = dir.join("constr.txt");
+    let constr = constr_text(lib);
+    std::fs::write(&constr_file, &constr)?;
     let Inputs { sources, options } = inputs(root, design, &env_dir, dir)?;
     let template = std::fs::read_to_string(root.join(script_rel))
         .with_context(|| format!("cannot read {script_rel}"))?;
@@ -522,15 +554,22 @@ pub(crate) fn run_script<'a>(
             sources: &sources,
             options: &options,
             lib: &lib_file,
-            constr_file: &constr,
+            constr_file: &constr_file,
             out,
             golden_map: &golden_map,
         },
     )?;
     let script_file = dir.join("synth.ys");
-    std::fs::write(&script_file, script)?;
-    yosys(bin, &["-q", "-s", &script_file.display().to_string()])?;
-    Ok((design, lib_file))
+    std::fs::write(&script_file, &script)?;
+    Ok(Prepared {
+        design,
+        lib_file,
+        script,
+        script_file,
+        sources,
+        constr,
+        golden_map,
+    })
 }
 
 /// Synthesises `design` into `out` and returns the cell count and the area of the netlist.

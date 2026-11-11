@@ -35,6 +35,7 @@ use crate::pulp::timing::{self, PathTiming, Reference, SdcUnits};
 use crate::ref_synth::{CONFIG, Config, SCRIPT};
 use crate::synth_area::{LibCells, design_totals, liberty_files_cells};
 
+pub(crate) mod cache;
 pub(crate) mod sweep;
 
 /// The version of the record layout.
@@ -97,6 +98,10 @@ pub(crate) struct Side {
     /// Wall time of the synthesis, seconds (see the caveats).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wall_s: Option<f64>,
+    /// The wall time (and the netlist, area and timing) are from the cache of the reference side,
+    /// not from this run.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub wall_cached: bool,
     /// CPU seconds of the `map_delay` step of our flow (absent: the step did not run, or the
     /// reference side).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -425,6 +430,8 @@ pub(crate) struct Options {
     /// `--set NAME=VALUE` of our corpus flow, as of `bench corpus synth`. A run with any is not
     /// recorded.
     pub sets: Vec<String>,
+    /// `--fresh`: run the reference again and rewrite its cache entry.
+    pub fresh: bool,
 }
 
 /// The tools and data every design shares.
@@ -506,6 +513,15 @@ pub(crate) fn table(rows: &[Row]) -> String {
         if let Some(sw) = &r.sweep {
             s.push('\n');
             s.push_str(&sweep::table(r.design_id.trim_start_matches("pulp/"), sw));
+        }
+    }
+    for r in rows {
+        if r.reference.wall_cached {
+            let _ = writeln!(
+                s,
+                "NOTE {}: the reference wall time (and netlist, area and timing) are cached from an earlier run",
+                r.design_id.trim_start_matches("pulp/")
+            );
         }
     }
     for f in side_failures(rows) {
@@ -660,6 +676,80 @@ fn ours_side(env: &Env, v: &Variant, period_ps: Option<u64>) -> Result<(Side, Ou
     Ok((side, row, netlist))
 }
 
+/// The configuration with the target of the script set to the period of the run, not the one of
+/// the file.
+fn cfg_at(env: &Env, id: &str, target_ps: u64) -> Result<Config> {
+    let mut cfg = env.cfg.clone();
+    cfg.design
+        .get_mut(id)
+        .with_context(|| format!("{CONFIG}: no design `{id}`"))?
+        .target_ps = target_ps;
+    Ok(cfg)
+}
+
+/// The reference side, measured: from the cache when its key is unchanged (and not `--fresh`),
+/// else the script of Yosys run and its netlist judged, and stored.
+fn cached_reference(
+    env: &Env,
+    v: &Variant,
+    judge: &Judge,
+    dir: &Path,
+    view: Option<&str>,
+    target_ps: u64,
+) -> Result<Side> {
+    std::fs::create_dir_all(dir)?;
+    let run = || -> Result<(Side, String)> {
+        let (mut side, netlist) = reference_side(env, v, dir, view, target_ps)?;
+        judge.measure(&mut side, &netlist, dir);
+        Ok((side, read(&netlist)?))
+    };
+    let cache_dir = env.root.join(cache::DIR);
+    let key = reference_key(env, v, judge, dir, view, target_ps);
+    let key = match key {
+        Ok(k) => k,
+        Err(e) => {
+            println!("note: reference cache not used: {e:#}");
+            return run().map(|(s, _)| s);
+        }
+    };
+    let (side, netlist, outcome) = cache::get_or_run(&cache_dir, &key, env.o.fresh, run)?;
+    if outcome == cache::Outcome::Hit {
+        println!("{}: reference reused from the cache", v.id);
+        std::fs::write(dir.join("netlist.v"), netlist)?;
+    }
+    Ok(side)
+}
+
+/// The key of the reference result of `v` at `target_ps`.
+fn reference_key(
+    env: &Env,
+    v: &Variant,
+    judge: &Judge,
+    dir: &Path,
+    view: Option<&str>,
+    target_ps: u64,
+) -> Result<cache::Key> {
+    let cfg = cfg_at(env, &v.id, target_ps)?;
+    let raw = dir.join("netlist-yosys.v");
+    let p = crate::ref_synth::prepare_script(env.root, &cfg, &v.id, SCRIPT, &env.hd, dir, &raw)?;
+    let mut libs = judge.libertys.clone();
+    libs.push(p.lib_file.clone());
+    let abc = env.yosys.with_file_name("yosys-abc");
+    let sdc = read(&judge.sdc)?;
+    let judged = format!(
+        "{sdc}\nsta={}\npaths={PATHS_PER_GROUP}\nview={view:?}\n",
+        cache::pin(&env.opensta)
+    );
+    Ok(cache::Key {
+        design: v.id.clone(),
+        target_ps,
+        yosys: format!("{} {}", cache::pin(&env.yosys), cache::pin(&abc)),
+        script: cache::script_hash(&p, env.root, dir)?,
+        liberty: cache::files_hash(&libs)?,
+        judge: crate::place_eval::sha256_hex(judged.as_bytes()),
+    })
+}
+
 /// The reference side: the script of Yosys, with the macros renamed to their view.
 fn reference_side(
     env: &Env,
@@ -675,12 +765,7 @@ fn reference_side(
         reason = "a recorded run time, not a result"
     )]
     let start = std::time::Instant::now();
-    // The target of the script is the period of the run, not the one of the file.
-    let mut cfg = env.cfg.clone();
-    cfg.design
-        .get_mut(&v.id)
-        .with_context(|| format!("{CONFIG}: no design `{}`", v.id))?
-        .target_ps = target_ps;
+    let cfg = cfg_at(env, &v.id, target_ps)?;
     crate::ref_synth::run_script(
         env.root, &env.yosys, &cfg, &v.id, SCRIPT, &env.hd, dir, &raw,
     )?;
@@ -795,11 +880,8 @@ fn point_sides(
     println!("{label}: Yosys and ABC reference");
     let rdir = dir.join("reference");
     let mut reference = Side::default();
-    match reference_side(env, v, &rdir, view, target_ps) {
-        Ok((side, netlist)) => {
-            reference = side;
-            judge.measure(&mut reference, &netlist, &rdir);
-        }
+    match cached_reference(env, v, judge, &rdir, view, target_ps) {
+        Ok(side) => reference = side,
         Err(e) => reference.failed.push(format!("synthesis: {e:#}")),
     }
     (ours, ours_row, reference)
@@ -1071,6 +1153,7 @@ mod tests {
             cpu_limit_s: 10,
             record: false,
             sweep: None,
+            fresh: false,
             sets: vec!["synth.dont_use=[\"b\"]".into(), "map.x=1".into()],
         };
         let f = ours_options(&o, "ibex.minimal", Some(9000), None).unwrap();
