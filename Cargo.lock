@@ -4787,8 +4787,8 @@ version = "0.0.0"
 dependencies = [
  "blake3",
  "fst",
- "nucleo-matcher",
  "nix",
+ "nucleo-matcher",
  "parquet",
  "postcard",
  "rayon",
