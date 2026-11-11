@@ -196,12 +196,10 @@ mod tests {
         assert_eq!(a, b);
     }
 
+    #[cfg(debug_assertions)]
     #[test]
     #[should_panic(expected = "is not one of the blocks a `serial` scope covers")]
     fn a_block_a_serial_scope_does_not_cover_is_refused_in_a_debug_build() {
-        if !cfg!(debug_assertions) {
-            panic!("is not one of the blocks a `serial` scope covers");
-        }
         serial(|| crate::exclusive_scan(&[1, 2, 3]));
     }
 

@@ -229,11 +229,11 @@ pub fn scatter(
     items: usize,
     f: impl Fn(usize) -> Option<(u32, u32)> + Sync,
 ) -> Vec<u32> {
+    use std::sync::atomic::{AtomicU32, Ordering};
     debug_assert!(
         !crate::pool::is_serial(),
         "`scatter` is not one of the blocks a `serial` scope covers"
     );
-    use std::sync::atomic::{AtomicU32, Ordering};
     let out: Vec<AtomicU32> = (0..len)
         .into_par_iter()
         .map(|_| AtomicU32::new(init))
@@ -271,11 +271,11 @@ pub fn min_into(
     items: usize,
     f: impl Fn(usize) -> Option<(u32, u32)> + Sync,
 ) -> Vec<u32> {
+    use std::sync::atomic::{AtomicU32, Ordering};
     debug_assert!(
         !crate::pool::is_serial(),
         "`min_into` is not one of the blocks a `serial` scope covers"
     );
-    use std::sync::atomic::{AtomicU32, Ordering};
     let out: Vec<AtomicU32> = map_range(len, |_| AtomicU32::new(init));
     (0..items.div_ceil(GRAIN)).into_par_iter().for_each(|b| {
         for i in b * GRAIN..((b + 1) * GRAIN).min(items) {
