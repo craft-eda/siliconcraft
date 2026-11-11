@@ -500,6 +500,8 @@ pub struct PhaseProgress {
     pub merges: u64,
     /// The AND nodes of the round's model (rows `model`, `sweep`, `hyps`).
     pub ands: u64,
+    /// The AND nodes the sweep covers: the cones of the violations (rows `model`, `sweep`).
+    pub swept: u64,
     /// The wall time of the phase so far in milliseconds (a measurement).
     pub ms: u64,
     /// The slowest solver call of the phase so far in microseconds (a measurement).
@@ -2429,6 +2431,41 @@ mod tests {
     }
 
     #[test]
+    fn the_sweep_covers_the_cones_of_the_violations_not_the_hypotheses() {
+        // `p == q & i` with `p' = i` and `q' = q`: the hypothesis (frame 0) shares nothing
+        // with the violation (frame 1) but its leaves.
+        let mut b = Aig::builder();
+        let f = b.latch("first", Init::One);
+        b.set_next(f, Lit::FALSE);
+        let first = b.latch_lit(f);
+        let i = b.input("i");
+        let p = b.latch("p", Init::Zero);
+        let q = b.latch("q", Init::Zero);
+        let (pl, ql) = (b.latch_lit(p), b.latch_lit(q));
+        let g = b.and(ql, i);
+        b.set_next(p, i);
+        b.set_next(q, ql);
+        b.bad("never", Lit::FALSE);
+        let aig = b.finish().unwrap_or_else(|e| panic!("{e}"));
+        let (_, rows) = progress_rows(&budget(), vec![Candidate::Equal(pl, g)], &aig, first);
+        let model: Vec<PhaseProgress> = rows
+            .iter()
+            .filter_map(|r| match r {
+                Row::Phase(p) if p.kind == "model" && !p.reset => Some(*p),
+                _ => None,
+            })
+            .collect();
+        assert!(model.len() >= 2, "{model:?}");
+        let m = model[0];
+        assert!(m.swept >= 1 && m.swept < m.ands, "{m:?}");
+        let sweep = rows.iter().find_map(|r| match r {
+            Row::Phase(p) if p.kind == "sweep" && !p.reset => Some(*p),
+            _ => None,
+        });
+        assert_eq!(sweep.map(|s| s.swept), Some(m.swept));
+    }
+
+    #[test]
     fn the_phases_of_each_round_are_reported_in_order() {
         type Seen<'a> = Option<(u32, bool, &'a str, u64, u64, u64, u64, u64)>;
         let (aig, first, cands) = two_round_design();
@@ -2457,7 +2494,7 @@ mod tests {
             Some((1, false, "groups", 0, 1, 1, 1, 2)),
             None,
             Some((2, false, "model", 0, 0, 0, 0, 3)),
-            Some((2, false, "sweep", 0, 0, 0, 0, 3)),
+            Some((2, false, "sweep", 0, 0, 0, 0, 1)),
             Some((2, false, "hyps", 0, 0, 0, 0, 3)),
             None,
         ];
@@ -3223,7 +3260,7 @@ mod tests {
 
     #[test]
     fn calls_that_run_out_are_made_again_in_the_solver_of_their_own_group() {
-        // Two copies with no variable in common and of different sizes: two groups, two solvers.
+        // Two copies of one size with no variable in common: two groups, two solvers.
         // A second call of the first group after the solver is replaced would read a literal
         // that is another query of the second solver, or none.
         let mut b = Aig::builder();
@@ -3231,7 +3268,7 @@ mod tests {
         b.set_next(f, Lit::FALSE);
         let first = b.latch_lit(f);
         let mut c = Vec::new();
-        for (copy, n) in [5usize, 4].into_iter().enumerate() {
+        for (copy, n) in [5usize, 5].into_iter().enumerate() {
             let mut reg = |name: &str, load: bool| -> Vec<Lit> {
                 (0..n)
                     .map(|i| {

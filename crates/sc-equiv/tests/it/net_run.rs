@@ -1373,6 +1373,7 @@ fn check_phase_rows(all: &[serde_json::Value], text: &str) {
             "refines",
             "merges",
             "ands",
+            "swept",
             "ms",
             "slowest_call_us",
             "reset",

@@ -368,14 +368,15 @@ struct Pair {
 
 impl<'r> Sweep<'r> {
     /// The sweep of `r`. `force` holds, per node, the value of an x latch leaf in the words
-    /// below [`XFREE_WORDS`] (the literal of the x rail 0 there); `own` the guard of a gold
-    /// value node, its x rail.
+    /// below [`XFREE_WORDS`] (the literal of the x rail 0 there); `guard` the guard of each
+    /// node ([`guards`]) and `own_rail` whether it is the node's own x rail.
     fn new(
         r: &'r Graph,
         conflicts: u64,
         item_conflicts: u64,
         force: &[Option<bool>],
-        own: &[G],
+        guard: Vec<G>,
+        own_rail: Vec<bool>,
     ) -> Sweep<'r> {
         let n = r.nodes.len();
         let mut words = vec![vec![0u64; n]; RANDOM_WORDS];
@@ -413,10 +414,8 @@ impl<'r> Sweep<'r> {
             since_recycle: 0,
             conflicts,
             log: SweepLog::default(),
-            guard: guards(r, own),
-            own_rail: (0..n)
-                .map(|k| own.get(k).is_some_and(|&e| e != NONE))
-                .collect(),
+            guard,
+            own_rail,
             item_conflicts,
             pairs: Vec::new(),
             at: SweepAt::default(),
@@ -584,6 +583,7 @@ impl<'r> Sweep<'r> {
             sat: self.log.cex,
             merges: self.log.merges + self.log.guarded,
             ands: self.out.nodes.len() as u64,
+            swept: self.r.nodes.len() as u64,
             ms: run.ms_since(self.at.start),
             slowest_call_us: run.group_slowest.get(),
             ..PhaseProgress::default()
@@ -778,6 +778,114 @@ fn guards(r: &Graph, own: &[G]) -> Vec<G> {
         }
     }
     out
+}
+
+/// The part of the model the sweep covers: the cones of the violations, with the cone of the
+/// guard of every node in it. The start set of a call is defined by this region (the
+/// hypotheses whose root is in it); a hypothesis that used to merge into a cone may now enter
+/// through the refinement. It is a graph of its own, in the order of the model, so
+/// every array of the sweep is sized by the region. A merge proved in the region is an
+/// equality of the logic alone, so it holds for the whole model; the classes of the sweep
+/// hold region nodes only.
+struct Region {
+    /// The region as a graph (no hash table: it is only read).
+    graph: Graph,
+    /// Per node of the region, its node in the model.
+    global: Vec<u32>,
+    /// Per node of the model, its node in the region (`NONE`: outside).
+    local: Vec<u32>,
+}
+
+impl Region {
+    /// The region of `roots` in `m`; `guard` is the guard per node of `m` ([`guards`]).
+    fn new(m: &Graph, roots: &[G], guard: &[G]) -> Region {
+        let n = m.nodes.len();
+        let mut mark = vec![false; n];
+        mark[0] = true;
+        let mut stack: Vec<usize> = Vec::new();
+        for &g in roots {
+            if !std::mem::replace(&mut mark[node(g)], true) {
+                stack.push(node(g));
+            }
+        }
+        while let Some(k) = stack.pop() {
+            let mut next = [None, None, None];
+            if let GNode::And(a, b) = m.nodes[k] {
+                next[0] = Some(node(a));
+                next[1] = Some(node(b));
+            }
+            if let Some(&e) = guard.get(k)
+                && e != NONE
+            {
+                next[2] = Some(node(e));
+            }
+            for c in next.into_iter().flatten() {
+                if !std::mem::replace(&mut mark[c], true) {
+                    stack.push(c);
+                }
+            }
+        }
+        let mut local = vec![NONE; n];
+        let mut graph = Graph {
+            nodes: Vec::new(),
+            strash: HashMap::new(),
+        };
+        let mut global = Vec::new();
+        for k in 0..n {
+            if !mark[k] {
+                continue;
+            }
+            local[k] = u32::try_from(graph.nodes.len()).unwrap_or(NONE);
+            global.push(u32::try_from(k).unwrap_or(NONE));
+            let tr = |g: G| (local[node(g)] << 1) | (g & 1);
+            graph.nodes.push(match m.nodes[k] {
+                GNode::And(a, b) => GNode::And(tr(a), tr(b)),
+                other => other,
+            });
+        }
+        Region {
+            graph,
+            global,
+            local,
+        }
+    }
+
+    /// A literal of the model as one of the region (its node must be inside).
+    fn lit(&self, g: G) -> G {
+        (self.local[node(g)] << 1) | (g & 1)
+    }
+}
+
+/// The literal in `out` of the literal `g` of the model `nodes`: `map` holds per node the
+/// literal of the nodes already made, and a node it lacks is copied as it is (raw, hashed),
+/// with its cone. Iterative, each node once.
+fn lift(out: &mut Graph, nodes: &[GNode], map: &mut [G], g: G) -> G {
+    let mut stack = vec![node(g)];
+    while let Some(&k) = stack.last() {
+        if map[k] != NONE {
+            stack.pop();
+            continue;
+        }
+        let made = match nodes[k] {
+            GNode::Zero => Some(G0),
+            GNode::Leaf(leaf) => Some(out.leaf(leaf)),
+            GNode::And(a, b) => {
+                let (ma, mb) = (map[node(a)], map[node(b)]);
+                if ma == NONE {
+                    stack.push(node(a));
+                }
+                if mb == NONE {
+                    stack.push(node(b));
+                }
+                (ma != NONE && mb != NONE).then(|| out.and(ma ^ (a & 1), mb ^ (b & 1)))
+            }
+        };
+        if let Some(v) = made {
+            map[k] = v;
+            stack.pop();
+        }
+    }
+    map[node(g)] ^ (g & 1)
 }
 
 /// A union-find with parity over the constant (0) and the latches (`1 + index`).
@@ -1275,34 +1383,56 @@ pub(super) fn run_round(
 
     let reset = matches!(mode, Mode::Reset);
     let round_no = u32::try_from(round).unwrap_or(u32::MAX);
+    // The sweep covers the cones of the violations only; the start sets are defined by that
+    // region. Every other hypothesis is copied unswept after the sweep and may enter a call
+    // through the refinement.
+    let guard_all = guards(&m.g, &m.own);
+    let viol_roots: Vec<G> = viol.iter().map(|&(_, v)| v).collect();
+    let region = Region::new(&m.g, &viol_roots, &guard_all);
     run.emit_phase(PhaseProgress {
         round: round_no,
         reset,
         kind: "model",
         ands: m.g.nodes.len() as u64,
+        swept: region.graph.nodes.len() as u64,
         ms: run.ms_since(started),
         ..PhaseProgress::default()
     });
     // The x latch leaves, 0 in the words of the sweep below `XFREE_WORDS`.
-    let mut force = vec![None; m.g.nodes.len()];
+    let mut force = vec![None; region.graph.nodes.len()];
     for &x in &cx.x_latches {
         let k = cx.latch_of[x.var() as usize] - 1;
         let (root, p) = m.classes.find(k + 1);
         if let Some(&leaf) = m.leaf_of.get(&root)
             && root != 0
             && matches!(m.g.nodes[node(leaf)], GNode::Leaf(_))
+            && region.local[node(leaf)] != NONE
         {
-            force[node(leaf)] = Some(neg(leaf) ^ p ^ x.is_negated());
+            force[region.local[node(leaf)] as usize] = Some(neg(leaf) ^ p ^ x.is_negated());
         }
     }
+    let guard_local: Vec<G> = region
+        .global
+        .iter()
+        .map(|&k| match guard_all[k as usize] {
+            NONE => NONE,
+            e => region.lit(e),
+        })
+        .collect();
+    let own_rail: Vec<bool> = region
+        .global
+        .iter()
+        .map(|&k| m.own.get(k as usize).is_some_and(|&e| e != NONE))
+        .collect();
     let sweep_start = run.start.elapsed();
     run.begin_group();
     let mut sweep = Sweep::new(
-        &m.g,
+        &region.graph,
         (conflicts / SWEEP_SHARE).max(1),
         conflicts,
         &force,
-        &m.own,
+        guard_local,
+        own_rail,
     );
     sweep.at = SweepAt {
         round: round_no,
@@ -1319,15 +1449,24 @@ pub(super) fn run_round(
     log.guarded += sweep.log.guarded;
     log.conflicts += sweep.log.conflicts;
     swept?;
+    // The swept nodes by their node in the model; every other node a hypothesis, a latch or
+    // an input reads is copied as it is (raw, with its cone), on top of the swept nodes: a
+    // merge is an equality of the logic alone, so a raw node over swept ones stays exact.
+    let mut to_out = vec![NONE; m.g.nodes.len()];
+    for (l, &k) in region.global.iter().enumerate() {
+        to_out[k as usize] = sweep.map[l];
+    }
+    let mut out_g = std::mem::replace(&mut sweep.out, Graph::new());
+    let mut lifted = |g: G| lift(&mut out_g, &m.g.nodes, &mut to_out, g);
     let hyps: Vec<G> = hyps
         .into_iter()
-        .map(|h| sweep.tr(h))
+        .map(&mut lifted)
         .filter(|&h| h != G1)
         .collect();
-    let viol: Vec<(usize, G)> = viol.into_iter().map(|(i, v)| (i, sweep.tr(v))).collect();
-    let latch_g: Vec<G> = latch_g.into_iter().map(|g| sweep.tr(g)).collect();
-    let input_g: Vec<G> = input_g.into_iter().map(|g| sweep.tr(g)).collect();
-    let g = &sweep.out;
+    let viol: Vec<(usize, G)> = viol.into_iter().map(|(i, v)| (i, lifted(v))).collect();
+    let latch_g: Vec<G> = latch_g.into_iter().map(&mut lifted).collect();
+    let input_g: Vec<G> = input_g.into_iter().map(&mut lifted).collect();
+    let g = &out_g;
 
     let nodes = g.nodes.len();
     run.emit_phase(PhaseProgress {
@@ -2103,5 +2242,70 @@ mod tests {
             assert!(matches!(a, Answer::Unsat), "{n}");
             assert_eq!((log.refines, log.calls), (n as u64, n as u64 + 1), "{n}");
         }
+    }
+
+    /// Leaves `a`, `b`, `c`; the violation `a & b`, the hypothesis `b & c` read by nobody.
+    fn region_graph() -> (Graph, G, G) {
+        let mut g = Graph::new();
+        let a = g.leaf(Leaf::Latch(0));
+        let b = g.leaf(Leaf::Latch(1));
+        let c = g.leaf(Leaf::Latch(2));
+        let viol = g.and(a, b);
+        let hyp = g.and(b, c);
+        (g, viol, hyp)
+    }
+
+    #[test]
+    fn the_region_leaves_out_a_node_that_only_a_hypothesis_reads() {
+        let (g, viol, hyp) = region_graph();
+        let r = Region::new(&g, &[viol], &vec![NONE; g.nodes.len()]);
+        // The constant, `a`, `b` and the violation: not `c`, not the hypothesis.
+        assert_eq!(r.graph.nodes.len(), 4);
+        assert_eq!(g.nodes.len(), 6);
+        assert_eq!(r.local[node(hyp)], NONE);
+        assert_eq!(r.local[node(viol)], 3);
+        // The hypothesis cone is inside the region when its root is in a violation cone.
+        let r = Region::new(&g, &[viol, hyp], &vec![NONE; g.nodes.len()]);
+        assert_eq!(r.graph.nodes.len(), 6);
+    }
+
+    #[test]
+    fn the_region_takes_the_cone_of_a_guard() {
+        let (g, viol, hyp) = region_graph();
+        let mut guard = vec![NONE; g.nodes.len()];
+        guard[node(viol)] = hyp;
+        let r = Region::new(&g, &[viol], &guard);
+        assert_eq!(r.graph.nodes.len(), 6);
+        assert_eq!(r.lit(hyp ^ 1), (r.local[node(hyp)] << 1) | 1);
+    }
+
+    #[test]
+    fn a_node_outside_the_region_is_copied_over_the_swept_ones() {
+        // A hypothesis `b & c` outside the region, reading `b` of the region. The sweep
+        // maps `b` to another literal; the copy must use it.
+        let (g, viol, hyp) = region_graph();
+        let r = Region::new(&g, &[viol], &vec![NONE; g.nodes.len()]);
+        let mut out = Graph::new();
+        let mut map = vec![NONE; g.nodes.len()];
+        map[0] = G0;
+        // The swept copy has `a` and `b` as the same node (a merge), `a & b` is `a`.
+        let a = out.leaf(Leaf::Latch(0));
+        map[node(lit_of(1))] = a;
+        map[node(lit_of(2))] = a;
+        map[node(viol)] = a;
+        assert_eq!(r.local[node(hyp)], NONE);
+        let h = lift(&mut out, &g.nodes, &mut map, hyp);
+        // `c` is a new leaf and the hypothesis is `a & c`.
+        let GNode::And(x, y) = out.nodes[node(h)] else {
+            panic!("not a gate");
+        };
+        assert_eq!(x.min(y), a);
+        assert!(matches!(
+            out.nodes[node(x.max(y))],
+            GNode::Leaf(Leaf::Latch(2))
+        ));
+        // Lifting twice gives the same node, a complemented literal its complement.
+        assert_eq!(lift(&mut out, &g.nodes, &mut map, hyp), h);
+        assert_eq!(lift(&mut out, &g.nodes, &mut map, hyp ^ 1), h ^ 1);
     }
 }
