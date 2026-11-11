@@ -74,15 +74,15 @@ eframe = { version = "0.37", default-features = false, features = [
   "persistence",
 ] }
 serde = { version = "1", features = ["derive"] }
-craft-ui = { git = "https://github.com/storytold/craft-libs", rev = "b4afa6d22ae41bd36524c32dbcab3ff257ae4cdd", features = [
+craft-ui = { git = "https://github.com/storytold/craft-libs", rev = "60ede99985ef1e5df87a2aca66ed538eb23dec99", features = [
   "serde",
   "native-windows",
 ] }
-craft-menu = { git = "https://github.com/storytold/craft-libs", rev = "b4afa6d22ae41bd36524c32dbcab3ff257ae4cdd" }
-craft-keymap = { git = "https://github.com/storytold/craft-libs", rev = "b4afa6d22ae41bd36524c32dbcab3ff257ae4cdd", features = [
+craft-menu = { git = "https://github.com/storytold/craft-libs", rev = "60ede99985ef1e5df87a2aca66ed538eb23dec99" }
+craft-keymap = { git = "https://github.com/storytold/craft-libs", rev = "60ede99985ef1e5df87a2aca66ed538eb23dec99", features = [
   "egui",
 ] }
-craft-window = { git = "https://github.com/storytold/craft-libs", rev = "b4afa6d22ae41bd36524c32dbcab3ff257ae4cdd", features = [
+craft-window = { git = "https://github.com/storytold/craft-libs", rev = "60ede99985ef1e5df87a2aca66ed538eb23dec99", features = [
   "egui",
 ] }
 
