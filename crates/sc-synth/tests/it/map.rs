@@ -99,7 +99,7 @@ fn dff(ir: &mut BitIr, m: BModuleId, clk: Lit, d: Lit, name: &str) -> Lit {
 
 /// A module with registers of the names the netlist must rewrite, a latch, a clock gate cell
 /// of the library, a tri-state port, an instance of another module and a constant output.
-fn design() -> BitIr {
+pub(super) fn design() -> BitIr {
     let mut ir = BitIr::new();
     let leaf = ir.add_module("leaf");
     let x = input(&mut ir, leaf, "x", 0);
@@ -146,7 +146,7 @@ fn design() -> BitIr {
 }
 
 /// A module that is only `o = a & b`, `p = !(a & b)`.
-fn and_design() -> BitIr {
+pub(super) fn and_design() -> BitIr {
     let mut ir = BitIr::new();
     let m = ir.add_module("top");
     let a = input(&mut ir, m, "a", 0);
@@ -613,7 +613,7 @@ fn two_ports_one_flop() -> BitIr {
 }
 
 /// Many modules of different sizes, each with its own flop and logic, all instantiated by `top`.
-fn many_modules() -> BitIr {
+pub(super) fn many_modules() -> BitIr {
     let mut ir = BitIr::new();
     let mut leaves = Vec::new();
     for k in 0..24u32 {

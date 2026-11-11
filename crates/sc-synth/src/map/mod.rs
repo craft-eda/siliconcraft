@@ -14,6 +14,7 @@ pub mod copies;
 pub mod cover;
 pub mod cuts;
 pub mod delay;
+pub mod dump;
 pub mod gates;
 pub mod import;
 pub mod multi;
@@ -34,6 +35,7 @@ pub use cuts::{
     enumerate_priced_nodes, enumerate_slot_nodes, enumerate_timed, enumerate_timed_slots,
 };
 pub use delay::{CellLine, FS_INF, Fs, Loads, MatchDelay, ModuleTimes, fs_of_ps};
+pub use dump::{CutDump, cut_aig, cut_dump, distinct};
 pub use gates::take_clock_gates;
 pub use import::{check_netlist, check_netlist_units, check_netlist_with, import};
 pub use netlist::{
@@ -204,15 +206,18 @@ pub fn map_design_timed(
     delay: Option<&DelayRun<'_>>,
     progress: &(dyn Fn(u64, u64) + Sync),
 ) -> Result<Mapped, Vec<Diagnostic>> {
-    let mut work = ir.clone();
-    let mut merged = SeqMap {
-        notes: take_clock_gates(&mut work, lib).map_err(|d| vec![d])?,
-        ..SeqMap::default()
-    };
     let modules = ir.modules();
     let steps = 2 * u64::try_from(modules.len()).unwrap_or(u64::MAX / 2);
-    progress(0, steps);
-    let (maps, early) = map_seq_windows(&mut work, &modules, lib, *opts, progress, steps)?;
+    let SeqStage {
+        work,
+        notes,
+        maps,
+        early,
+    } = seq_stage(ir, &modules, lib, *opts, progress, steps)?;
+    let mut merged = SeqMap {
+        notes,
+        ..SeqMap::default()
+    };
     // Cuts, demands and cover only read `work`. One task per module; the pool runs at most one
     // task per thread, so the node list, the cut sets and the cover tables of a module live
     // only while it runs. `BitIr::nodes_of` visits the rows of the module only.
@@ -400,14 +405,44 @@ fn area_cuts(
 /// # Errors
 /// The errors of the sequential mapping.
 pub fn seq_work(ir: &BitIr, lib: &MatchLib, opts: &MapOpts) -> Result<BitIr, Vec<Diagnostic>> {
-    let mut work = ir.clone();
-    take_clock_gates(&mut work, lib).map_err(|d| vec![d])?;
-    let modules = ir.modules();
-    let (_, early) = map_seq_windows(&mut work, &modules, lib, *opts, &|_, _| {}, 1)?;
-    if let Some(e) = early {
-        return Err(e);
+    let stage = seq_stage(ir, &ir.modules(), lib, *opts, &|_, _| {}, 1)?;
+    match stage.early {
+        Some(e) => Err(e),
+        None => Ok(stage.work),
     }
-    Ok(work)
+}
+
+/// What the passes before the cover make: the working copy of the Bit IR, the notes of the clock
+/// gates, the sequential map of each module (in module order) and the error that ended the
+/// sequential mapping, if any. The one place that runs this prefix: [`map_design_timed`],
+/// [`seq_work`] and [`dump::cut_dump`] call it, so they cover the same literals.
+pub(crate) struct SeqStage {
+    pub(crate) work: BitIr,
+    pub(crate) notes: Vec<Diagnostic>,
+    pub(crate) maps: Vec<SeqMap>,
+    pub(crate) early: Option<Vec<Diagnostic>>,
+}
+
+/// Runs [`take_clock_gates`] and the sequential mapping of `modules` (all modules of `ir`) on a
+/// copy of `ir`, reporting `progress(0, steps)` first.
+pub(crate) fn seq_stage(
+    ir: &BitIr,
+    modules: &[BModuleId],
+    lib: &MatchLib,
+    opts: MapOpts,
+    progress: &(dyn Fn(u64, u64) + Sync),
+    steps: u64,
+) -> Result<SeqStage, Vec<Diagnostic>> {
+    let mut work = ir.clone();
+    let notes = take_clock_gates(&mut work, lib).map_err(|d| vec![d])?;
+    progress(0, steps);
+    let (maps, early) = map_seq_windows(&mut work, modules, lib, opts, progress, steps)?;
+    Ok(SeqStage {
+        work,
+        notes,
+        maps,
+        early,
+    })
 }
 
 pub(crate) fn relax_note(ir: &BitIr, m: BModuleId, t: &CoverTiming) -> Option<Diagnostic> {

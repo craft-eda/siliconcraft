@@ -63,9 +63,9 @@ pub struct Opts {
 
 /// The time and memory limit of one external process.
 #[derive(Clone, Copy)]
-struct Limit {
-    timeout_s: u64,
-    mem_gib: u64,
+pub(crate) struct Limit {
+    pub(crate) timeout_s: u64,
+    pub(crate) mem_gib: u64,
 }
 
 /// `yosys-abc` on one AIG. Source of the three limits: the largest run of each class on
@@ -100,7 +100,7 @@ pub(crate) struct Runner {
 }
 
 impl Runner {
-    fn new(abc: PathBuf) -> Result<Runner> {
+    pub(crate) fn new(abc: PathBuf) -> Result<Runner> {
         Ok(Runner {
             exe: std::env::current_exe().context("the xtask binary")?,
             abc,
@@ -110,7 +110,7 @@ impl Runner {
 
     /// Runs `argv` in `work` as `name` of class `class`. A kill by a limit, a failed start or a
     /// non-zero exit is an error that names `what` and holds the tail of the log.
-    fn run(
+    pub(crate) fn run(
         &self,
         class: &'static str,
         lim: Limit,
@@ -153,6 +153,10 @@ impl Runner {
             );
         }
         Ok(())
+    }
+
+    pub(crate) fn abc(&self) -> &Path {
+        &self.abc
     }
 
     /// The largest wall time (s) and resident set (MiB) of each class so far.

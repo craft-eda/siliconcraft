@@ -7655,6 +7655,7 @@ dependencies = [
  "sc-route",
  "sc-sat",
  "sc-steiner",
+ "sc-synth",
  "sc-tiles",
  "sc-timing",
  "sc-word",

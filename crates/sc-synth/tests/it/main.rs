@@ -9,6 +9,7 @@ mod controls;
 mod cover;
 mod cuts;
 mod delay;
+mod dump;
 mod hold;
 mod import;
 mod keep;

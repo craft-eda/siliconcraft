@@ -8,6 +8,7 @@ mod benchmarks;
 mod brand;
 mod buffered;
 mod capabilities;
+mod cell_class;
 mod cite;
 mod codelinks;
 #[cfg(test)]
@@ -20,6 +21,7 @@ mod docs;
 mod drc_compare;
 mod drc_tiles;
 mod equiv;
+mod flat_map;
 mod flow_compare;
 mod footprint;
 mod frontend;

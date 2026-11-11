@@ -655,6 +655,26 @@ pub enum Suite {
         #[arg(long, value_name = "DIR")]
         out: Option<PathBuf>,
     },
+    /// Our mapper against the ABC mapper (`&nf`, plain and after `&dch -f`) on the identical cut,
+    /// at the map output: the cell classes (by Liberty function) with count, area and pins per
+    /// side, and what our inverters read. The cut is the literals that `synth.map` covers, written
+    /// as AIGER; ABC reads a Liberty file cut down to our usable cells. Needs `nix develop .#ref`;
+    /// run in a release build. Not part of CI.
+    FlatMap {
+        /// A corpus variant; repeatable (for example `ibex.full`, `cv32e40p.default`).
+        #[arg(long = "design", value_name = "ID")]
+        designs: Vec<String>,
+        /// The technology kit.
+        #[arg(long, value_enum, default_value = "sky130")]
+        kit: crate::pulp::kit::Kit,
+        /// `run.threads` of the flow and the workers of the per-module work.
+        #[arg(long, default_value_t = 16)]
+        threads: usize,
+        /// The folder of the cuts, the ABC netlists and the JSON rows (`target/bench/flat-map/`
+        /// when omitted).
+        #[arg(long, value_name = "DIR")]
+        out: Option<PathBuf>,
+    },
     /// The speed of the timer through its Rust API on the largest pinned design and a generated
     /// netlist of a million cells: the full updates, an edit trace through the incremental
     /// update, `Timer::evaluate` and the memory per pin, against the targets and the numbers
@@ -1539,6 +1559,22 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
             return crate::aig_stats::run(
                 root,
                 &crate::aig_stats::Opts {
+                    designs: designs.clone(),
+                    kit: *kit,
+                    threads: *threads,
+                    out: out.clone(),
+                },
+            );
+        }
+        Suite::FlatMap {
+            designs,
+            kit,
+            threads,
+            out,
+        } => {
+            return crate::flat_map::run(
+                root,
+                &crate::flat_map::Opts {
                     designs: designs.clone(),
                     kit: *kit,
                     threads: *threads,
