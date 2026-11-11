@@ -509,7 +509,7 @@ fn groups_of(
     parts_and_metal(kit, input, g, p, terms).0
 }
 
-/// [`groups_of`] and, per terminal, whether its part holds an item of the kept metal (a kept
+/// `groups_of` and, per terminal, whether its part holds an item of the kept metal (a kept
 /// wire or via, also one that only touches the window or ends at the terminal itself).
 fn parts_and_metal(
     kit: &Kit<'_>,
