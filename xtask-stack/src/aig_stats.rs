@@ -21,9 +21,9 @@
 //! `io.read_verilog`) are the routing volume; the pins are the pin rows of the `sc` database,
 //! comparable only between the two sides of this tool.
 //!
-//! The flow gets the `equiv.clock` and `equiv.resets` of `bench/corpus/pulp-equiv.toml` as knobs
-//! (`pulp::synth::equiv_sets`), as `bench corpus synth` passes them, so `synth.hold_constants`
-//! (default on) finds the clock and the resets.
+//! The flow is the one of `bench corpus pnr` (`pulp::pnr::run`), which gives it the
+//! `equiv.clock` and `equiv.resets` of `bench/corpus/pulp-equiv.toml`, so `synth.hold_constants`
+//! (default on) finds the clock and the resets; a variant without an entry gets the note SYN0903.
 //!
 //! The reference is the script `bench/reference/aig.ys` (the lines of `synth.ys`, with the `abc`
 //! call of Yosys 0.70 written out and `write_aiger` before and after ABC's own steps), its AIGs
@@ -666,23 +666,11 @@ pub fn run(root: &Path, o: &Opts) -> Result<()> {
             .with_context(|| format!("{}: no variant `{d}`", crate::pulp::manifest::MANIFEST))?
             .top;
         let keep: Vec<&str> = STEPS.iter().map(|s| s.1).collect();
-        // The clock and resets of the variant, as `bench corpus synth` passes them: without
-        // them `synth.hold_constants` has nothing to hold.
-        let table = crate::pulp::synth::equiv_table(&std::fs::read_to_string(
-            root.join(crate::pulp::synth::EQUIV_TABLE),
-        )?)?;
-        let entry = table.get(d).with_context(|| {
-            format!(
-                "{} has no clock and resets for {d}",
-                crate::pulp::synth::EQUIV_TABLE
-            )
-        })?;
-        let sets = crate::pulp::synth::equiv_sets(entry)?;
         let logs = crate::footprint::run_flow_to(
             root,
             &crate::footprint::FlowRun {
                 kit: o.kit,
-                sets: &sets,
+                sets: &[],
                 threads: o.threads,
                 stop: "verilog",
                 keep: &keep,
@@ -756,7 +744,7 @@ pub fn run(root: &Path, o: &Opts) -> Result<()> {
         rows.push(json!({"design": d, "side": "reference", "step": "netlist", "volume": rv}));
         let doc = json!({
             "design": d, "threads": o.threads, "load1_5_15": crate::pulp::elaborate::load_average(),
-            "flow_sets": sets, "top": top, "seen": runner.seen(),
+            "top": top, "seen": runner.seen(),
             "notes": [
                 "inlined: every instance copied into one module; the gates are those of the per-module flow, not a flat optimisation",
                 "recipe_b: &fraig -x; &dc2 of yosys-abc on the AIGER file",

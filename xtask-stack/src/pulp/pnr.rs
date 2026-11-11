@@ -68,7 +68,10 @@ use super::results::{DIRTY_ARGS, Machine, Skipped, Status, output_dir, utc_stamp
 use super::slang_args;
 use super::step_output::step_output;
 use super::summary;
-use super::synth::{DELAY_MAP_KNOBS, StepRow, WALL_FACTOR, first_error_of, resolve_mem_cap};
+use super::synth::{
+    DELAY_MAP_KNOBS, EQUIV_TABLE, EquivEntry, StepRow, WALL_FACTOR, equiv_sets, equiv_table,
+    first_error_of, resolve_mem_cap,
+};
 use super::timing;
 use crate::place_eval::RouteGrid;
 use crate::synth_area::{LibCells, design_totals, flow_text_with, liberty_files_cells};
@@ -1485,8 +1488,15 @@ fn back_steps_timed(
 }
 
 /// The `--set` arguments of a variant, without the thread count: the Slang options as knobs,
-/// the `dont_use` list and the stage C knobs of the kit (always full stage C).
-fn set_args(v: &Variant, dont_use: &[String], stage_c: &StageCKit) -> Result<Vec<String>> {
+/// the `dont_use` list, the stage C knobs of the kit (always full stage C) and the clock and
+/// resets of the variant from the table (`bench corpus synth` passes the same, so
+/// `synth.hold_constants` finds the reset). A variant without an entry gets none.
+fn set_args(
+    v: &Variant,
+    dont_use: &[String],
+    stage_c: &StageCKit,
+    table: &BTreeMap<String, EquivEntry>,
+) -> Result<Vec<String>> {
     let applied = slang_args::translate(&v.slang_args)?;
     let mut out = Vec::new();
     for (name, value) in &applied.knobs {
@@ -1499,6 +1509,12 @@ fn set_args(v: &Variant, dont_use: &[String], stage_c: &StageCKit) -> Result<Vec
         serde_json::to_string(dont_use)?
     ));
     out.extend(stage_c.sets()?);
+    if let Some(entry) = table.get(&v.id) {
+        for set in equiv_sets(entry)? {
+            out.push("--set".to_owned());
+            out.push(set);
+        }
+    }
     // No `timing.wire` here: a `--set` overrides the step knobs of `cts_report`. The design-rule
     // counts set `timing.wire = none` as step knobs ([`DRC_NO_WIRE_KNOBS`]).
     Ok(out)
@@ -1642,6 +1658,8 @@ struct Env<'a> {
     mem_cap_mib: u64,
     /// The `knobs = ...` line of the timed steps.
     timer_knobs: &'a str,
+    /// The clock and resets per variant ([`EQUIV_TABLE`]).
+    equiv: &'a BTreeMap<String, EquivEntry>,
 }
 
 /// The variant's folder, the shared flow file and the base `--set` arguments (without the
@@ -1739,7 +1757,7 @@ fn prepare(env: &Env, v: &Variant, sdc_period_ps: Option<u64>) -> Result<Prepare
     let flow_text = flow_text_with(&job, &sclibs, &back, black_boxes.as_ref())?;
     let flow = work.join("flow.toml");
     std::fs::write(&flow, flow_text)?;
-    let sets = set_args(v, env.dont_use, env.stage_c_kit)?;
+    let sets = set_args(v, env.dont_use, env.stage_c_kit, env.equiv)?;
     std::fs::write(work.join("sets.txt"), sets.join("\n"))?;
     let macros = fp.macro_flow();
     Ok(Prepared {
@@ -2531,8 +2549,14 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
     let exe = std::env::current_exe().context("the xtask binary")?;
     let machine = machine();
     let mem_cap_mib = resolve_mem_cap(machine.mem_total_mib, o.jobs, o.mem_cap_mib)?;
+    // A root without the table (a test folder) has no variant with a clock, as in `corpus synth`.
+    let equiv = match root.join(EQUIV_TABLE) {
+        t if t.is_file() => equiv_table(&read(&t)?)?,
+        _ => BTreeMap::new(),
+    };
     let env = Env {
         mem_cap_mib,
+        equiv: &equiv,
         root,
         exe: &exe,
         sc: &sc,
@@ -2914,6 +2938,37 @@ mod tests {
     }
 
     #[test]
+    fn the_flow_carries_the_clock_and_resets_of_a_variant_with_an_entry() {
+        let kit = crate::pulp::kit::StageCKit::new(
+            "sky130_hd",
+            &["sky130_fd_sc_hd__buf_2".to_owned()],
+            Some("unithd"),
+            crate::pulp::kit::IoLayers {
+                horizontal: vec!["met3".into()],
+                vertical: vec!["met2".into()],
+            },
+            crate::place_eval::kit_wire(&config_text(), Kit::Sky130).unwrap(),
+            Some(0.6),
+        )
+        .unwrap();
+        let table = equiv_table(
+            "[[variant]]\nid = \"a.b\"\nclock = [\"clk_i\", \"posedge\"]\n\
+             resets = { rst_ni = \"low\" }\n",
+        )
+        .unwrap();
+        let sets = set_args(&variant("a.b", 10, "S", &[], &["pnr"]), &[], &kit, &table).unwrap();
+        for want in [
+            "equiv.clock=[\"clk_i\",\"posedge\"]",
+            "equiv.resets={ \"rst_ni\" = \"low\" }",
+        ] {
+            assert!(sets.iter().any(|s| s == want), "{want} in {sets:?}");
+        }
+        // A variant without an entry gets neither, as in `bench corpus synth`.
+        let other = set_args(&variant("c.d", 10, "S", &[], &["pnr"]), &[], &kit, &table).unwrap();
+        assert!(other.iter().all(|s| !s.starts_with("equiv.")), "{other:?}");
+    }
+
+    #[test]
     fn timing_wire_is_a_step_knob_and_never_a_global_set() {
         let kit = crate::pulp::kit::StageCKit::new(
             "sky130_hd",
@@ -2928,7 +2983,7 @@ mod tests {
         )
         .unwrap();
         let v = variant("v", 10, "S", &[], &["pnr"]);
-        let sets = set_args(&v, &[], &kit).unwrap();
+        let sets = set_args(&v, &[], &kit, &BTreeMap::new()).unwrap();
         // The trial placement of `opt.buffer` takes the density of the global placements.
         assert!(
             sets.contains(&"place.global.target_density=0.6".to_owned()),
@@ -4443,6 +4498,7 @@ mod tests {
             budgets: &budget::Budgets::load().unwrap(),
             mem_cap_mib: 1024,
             timer_knobs: "",
+            equiv: &BTreeMap::new(),
         };
         let mut v = crate::pulp::manifest::Variant {
             id: "a.p".into(),
