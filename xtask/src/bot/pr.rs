@@ -73,6 +73,19 @@ fn body(summaries: &[String]) -> String {
         + "\n"
 }
 
+/// The git commands that start the branch of the pull request. It starts at the current `main`
+/// of the remote, not at the measured commit: GitHub compares the workflow files of a new branch
+/// with the default branch, so a branch on a `main` that has moved on since the measurement would
+/// look like a change of the workflows and be refused (the App has no `workflows` permission).
+/// The new result files are untracked, so they stay in the working tree across the checkout; each
+/// file records the measured commit itself.
+fn branch_commands(branch: &str) -> [Vec<&str>; 2] {
+    [
+        vec!["fetch", "origin", "main"],
+        vec!["checkout", "-b", branch, "FETCH_HEAD"],
+    ]
+}
+
 /// Runs the step.
 pub fn run(sha: &str, summary: &[PathBuf], name: &str, email: &str) -> Result<()> {
     check_summaries(summary)?;
@@ -92,7 +105,9 @@ pub fn run(sha: &str, summary: &[PathBuf], name: &str, email: &str) -> Result<()
     let date = cmd::output("date", &["-u", "+%Y%m%d-%H%M%S"])?;
     let branch = branch(date.trim());
     let title = subject(&ids, sha);
-    cmd::run("git", &["checkout", "-b", &branch])?;
+    for args in branch_commands(&branch) {
+        cmd::run("git", &args)?;
+    }
     cmd::run("git", &["add", "--", RESULTS_PREFIX])?;
     commit(name, email, &title)?;
     cmd::run("git", &["push", "origin", &branch])?;
@@ -161,6 +176,22 @@ fn commit(name: &str, email: &str, title: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_branch_starts_at_the_current_main_of_the_remote() {
+        assert_eq!(
+            branch_commands("bench/nightly-20261111-111015"),
+            [
+                vec!["fetch", "origin", "main"],
+                vec![
+                    "checkout",
+                    "-b",
+                    "bench/nightly-20261111-111015",
+                    "FETCH_HEAD"
+                ],
+            ]
+        );
+    }
 
     #[test]
     fn subject_exact() {
