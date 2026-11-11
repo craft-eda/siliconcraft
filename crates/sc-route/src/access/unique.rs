@@ -170,6 +170,11 @@ impl<'a> Prep<'a> {
                                 .max(q.rect.lo.x.abs())
                                 .max(q.rect.lo.y.abs());
                         }
+                        // The exit stub of the via: three widths of its top layer from the
+                        // origin (`points::Checker::check_exit`).
+                        if let Some(l) = input.layers.get(usize::from(v.top)) {
+                            extent = extent.max(l.width.saturating_mul(3));
+                        }
                     }
                     // A planar stub reaches one pitch from a point on the pin.
                     if s.layer >= input.min_layer && s.layer <= input.max_layer {

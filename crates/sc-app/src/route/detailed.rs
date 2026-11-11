@@ -31,7 +31,7 @@ use serde::{Deserialize, Serialize};
 
 use super::check::{RuleCount, check_design, layer_name, violations_text};
 use super::groute::{GROUTE, Groute};
-use super::pin_access::{Built, build};
+use super::pin_access::{Built, build, has_net, inst_name};
 use crate::registry::Registry;
 
 pub(super) fn add(reg: &mut Registry) {
@@ -103,6 +103,8 @@ pub struct RouteDetailedOut {
     pub opens: u64,
     /// The pins with a net and no access.
     pub pins_without_access: u64,
+    /// The pairs of chosen access points that conflict (`RTE0014`): above 0 the plan failed.
+    pub access_conflicts: u64,
     /// The violations of `sc-drc` over regular wiring.
     pub violations: u64,
     /// The violations the repair counted after each pass, by the number of the pass as a
@@ -632,6 +634,7 @@ params = { }
         let built = build(d, &libs, &first.name, &last.name)?;
         let options = AccessOptions {
             points: usize::try_from(k_access.points).unwrap_or(3),
+            candidates: usize::try_from(k_access.candidates).unwrap_or(3),
             patterns: usize::try_from(k_access.patterns).unwrap_or(3),
             alpha: k_access.alpha,
             selection: if k_access.selection == "dp" {
@@ -647,6 +650,24 @@ params = { }
             &ctx.env.job,
             &ctx.env.live,
         )?;
+        // A plan with a conflict left is a failed plan: every pair is a warning of its own.
+        let access_conflicts = access.stats.conflicts;
+        {
+            let name = |i: u32| inst_name(d, &built, i);
+            let connected = |i: u32, pin: u16| {
+                built
+                    .inst_of
+                    .get(i as usize)
+                    .copied()
+                    .flatten()
+                    .is_none_or(|id| has_net(d, &libs, id, pin))
+            };
+            for x in access.diagnostics(&built.input, &name, &connected) {
+                if x.code() == sc_route::codes::ACCESS_CONFLICT {
+                    ctx.env.emit(x);
+                }
+            }
+        }
         let (input, missing) = input_of(d, &libs, g, &built, &access)?;
         let (tech, notes) = Tech::new(
             libs.layers(),
@@ -836,6 +857,8 @@ params = { }
                 ("route.detailed.off_grid_alt", s.off_grid_alt),
                 ("route.detailed.opens", r.opens.len() as u64),
                 ("route.detailed.pins_without_access", missing),
+                ("route.detailed.access_conflicts", access_conflicts),
+                ("route.detailed.access_unsat", access.stats.sat_unsat),
                 ("route.detailed.violations", violations.len() as u64),
                 (
                     "route.detailed.repair.kept_iteration",
@@ -889,6 +912,7 @@ params = { }
             off_grid_alt: s.off_grid_alt,
             opens: r.opens.len() as u64,
             pins_without_access: missing,
+            access_conflicts,
             violations: violations.len() as u64,
             violations_per_pass,
             per_layer,

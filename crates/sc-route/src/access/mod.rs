@@ -164,7 +164,7 @@ pub fn analyse(
         job.check()?;
         let inst = &input.insts[rep as usize];
         let frame = Frame::new(&prep, inst);
-        let points = points::generate(&prep, &frame, options.points);
+        let points = points::generate(&prep, &frame, options.points.max(options.candidates));
         let conf = patterns::conflicts(&prep, &frame, &points);
         let patterns = if sat {
             patterns::Patterns::default()

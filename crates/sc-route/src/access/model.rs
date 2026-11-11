@@ -145,6 +145,9 @@ pub enum Selection {
 pub struct AccessOptions {
     /// The points a pin needs before the search for lower classes stops.
     pub points: usize,
+    /// The points the search looks for in all, past `points`: it goes on through the classes of
+    /// higher cost until a pin has this many (the larger of the two counts is the target).
+    pub candidates: usize,
     /// The patterns per unique instance.
     pub patterns: usize,
     /// The weight of y in the pin order `x + alpha * y`.

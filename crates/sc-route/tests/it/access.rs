@@ -189,6 +189,7 @@ fn input(cells: Vec<AccessCell>, insts: Vec<AccessInst>) -> AccessInput {
 fn options(selection: Selection) -> AccessOptions {
     AccessOptions {
         points: 3,
+        candidates: 3,
         patterns: 3,
         alpha: 0.3,
         selection,
@@ -305,6 +306,57 @@ fn the_search_stops_once_a_class_gives_k_points() {
             (50, 200, 0, 1)
         ]
     );
+}
+
+#[test]
+fn the_candidate_target_goes_on_to_the_enclosure_boundary_along_the_pin() {
+    // A bar on the track with room for three on-track points. With the published count alone the
+    // search stops there. With a target of 16 it goes on through the half-track points along y
+    // (type 1), no centre (the span touches tracks) and then the enclosure boundary along y
+    // (type 3): the via metal flush with the lower side of the bar at 40 (y 60) and with the
+    // upper side at 260 (y 240). Another point is no use to the route if it is not stored.
+    let i = input(
+        vec![cell("c", 100, vec![pin("A", M1, &[r(30, 40, 70, 260)])])],
+        vec![at(0, 0, 0)],
+    );
+    let mut o = options(Selection::Sat);
+    let few = analyse(&i, &rules(), &o, &Job::default()).unwrap();
+    assert!(
+        points(&few, 0, 0).iter().all(|p| p.3 == 0),
+        "{:?}",
+        points(&few, 0, 0)
+    );
+    o.candidates = 16;
+    let res = analyse(&i, &rules(), &o, &Job::default()).unwrap();
+    let got = points(&res, 0, 0);
+    assert_eq!(
+        got,
+        vec![
+            (50, 50, 0, 0),
+            (50, 150, 0, 0),
+            (50, 250, 0, 0),
+            (50, 100, 0, 1),
+            (50, 200, 0, 1),
+            (50, 60, 0, 3),
+            (50, 240, 0, 3),
+        ]
+    );
+    // The preferred point stays the cheapest.
+    let c = res.data.chosen(0, 0).unwrap();
+    assert_eq!((c.x, c.y), (50, 50));
+}
+
+#[test]
+fn the_candidates_of_a_pin_are_bounded_by_the_target() {
+    let i = input(
+        vec![cell("c", 100, vec![pin("A", M1, &[r(30, 40, 70, 260)])])],
+        vec![at(0, 0, 0)],
+    );
+    let mut o = options(Selection::Sat);
+    o.candidates = 5;
+    let res = analyse(&i, &rules(), &o, &Job::default()).unwrap();
+    // The search ends at the end of the first class that gives 5: the half tracks along y.
+    assert_eq!(points(&res, 0, 0).len(), 5);
 }
 
 #[test]
@@ -1078,4 +1130,77 @@ fn a_keep_out_of_the_technology_moves_a_point() {
     .unwrap();
     assert_eq!(res.stats.no_access, 0);
     assert!(res.stats.conflict_pairs > 3, "{}", res.stats.conflict_pairs);
+}
+
+#[test]
+fn a_component_without_a_clean_choice_takes_the_choice_with_the_fewest_conflicts() {
+    // Pin A has routes 0 and 1, pins B and C one route each (2 and 3). Route 2 conflicts with
+    // both routes of A, route 3 with route 0 only: no clean choice exists. The first routes
+    // (the old fallback) leave two conflicts; A on route 1 leaves one.
+    let s = select(
+        &problem(&[&[0, 1], &[2], &[3]], &[(0, 2), (1, 2), (0, 3)]),
+        &job(),
+    )
+    .unwrap();
+    assert_eq!(s.unsat_components, 1);
+    assert_eq!(s.choice, vec![1, 0, 0]);
+}
+
+#[test]
+fn four_pins_on_one_track_get_a_plan_with_no_conflict() {
+    // The shape of a four-pin cell: four narrow bars 100 apart, each two tracks tall. A via on
+    // the row y = 50 of every bar leaves 20 between the pads of neighbours (spacing 40), so a
+    // plan needs the rows to alternate. It exists, the solver finds it, and no pair of the
+    // chosen points conflicts.
+    let bar = |name: &str, x: i32| pin(name, M1, &[r(x - 10, 30, x + 10, 170)]);
+    let c = cell(
+        "quad",
+        500,
+        vec![bar("A", 100), bar("B", 200), bar("C", 300), bar("D", 400)],
+    );
+    let res = run(&input(vec![c], vec![at(0, 0, 0)]), Selection::Sat);
+    assert_eq!(res.stats.sat_unsat, 0);
+    assert_eq!(res.stats.conflicts, 0);
+    assert_eq!(res.stats.no_access, 0);
+    let ys: Vec<i32> = (0..4).map(|p| chosen_y(&res, 0, p)).collect();
+    for w in ys.windows(2) {
+        assert_ne!(w[0], w[1], "{ys:?}");
+    }
+}
+
+#[test]
+fn a_via_with_no_exit_in_any_direction_is_no_access_point() {
+    // The M2 pad at (150, 50) is the one clean point of the bar (the others have a fixed shape
+    // closer than 40). Fixed M2 shapes lie 40 from the pad on all four sides, so a wire of three
+    // widths leaving it in any direction shorts with one of them: the point is not valid and
+    // the pin has no access.
+    let bar = || pin("A", M1, &[r(140, 40, 160, 60)]);
+    let mut c = cell("boxed", 300, vec![bar()]);
+    for rect in [
+        r(230, 20, 260, 80),
+        r(40, 20, 70, 80),
+        r(120, 110, 180, 140),
+        r(120, -40, 180, -10),
+    ] {
+        c.obstructions.push(Piece { layer: M2, rect });
+    }
+    let res = run(&input(vec![c], vec![at(0, 0, 0)]), Selection::Sat);
+    assert_eq!(res.stats.no_access, 1);
+    let Reason::Rule { layer, .. } = res.no_access[0].reason else {
+        panic!("{:?}", res.no_access[0].reason);
+    };
+    assert_eq!(layer, M2);
+    // With one side open the same pad is a point.
+    let mut open = cell("open", 300, vec![bar()]);
+    for rect in [
+        r(230, 20, 260, 80),
+        r(40, 20, 70, 80),
+        r(120, 110, 180, 140),
+    ] {
+        open.obstructions.push(Piece { layer: M2, rect });
+    }
+    let res = run(&input(vec![open], vec![at(0, 0, 0)]), Selection::Sat);
+    assert_eq!(res.stats.no_access, 0);
+    let c = res.data.chosen(0, 0).unwrap();
+    assert_eq!((c.x, c.y), (150, 50));
 }

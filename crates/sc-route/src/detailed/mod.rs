@@ -251,7 +251,7 @@ pub struct DetailedStats {
     pub alt_rejected: u64,
     /// Pins that ended at a point other than the preferred one.
     pub alt_taken: u64,
-    /// Pins whose preferred point is off the graph (no crossing of a line and a coordinate),
+    /// Pins whose preferred point is off the tracks (not a track of its layer and of a neighbour),
     /// and of those the pins that ended at another point.
     pub off_grid_pins: u64,
     /// See `off_grid_pins`.
@@ -468,7 +468,6 @@ fn kit_of<'a>(
         ends,
         hops,
         ww: graph::WrongWay {
-            factor: options.wrong_way_factor,
             every: options.wrong_way_every.max(1),
             near: options.wrong_way_near,
         },
@@ -672,7 +671,8 @@ pub fn route(
             // the window and its halo, held while the window is routed.
             // The polygons a via at a point of the window can meet: the halo past the via.
             let reach = window::grown(w.rect, tech.max_halo().saturating_add(kit.extent));
-            let local = store.local_engine(reach)?;
+            let released = released_vias(input, &earlier);
+            let local = store.local_engine_without(reach, &released)?;
             let cx = Context {
                 store: &store,
                 local: &local,
@@ -819,6 +819,25 @@ pub fn route(
 /// Memory beyond the input: this second copy holds the terminals of every net (their count
 /// times the size of a `Terminal`, 16 bytes each, plus a header per net) until the end of the
 /// pass; the alternative points and the guides are not copied.
+/// The shapes the preferred vias of the pins that the `earlier` windows took to another point
+/// held, sorted: the reservation of a preferred via against other nets ends when its net is
+/// routed `[@tritonroute21, ms p. 8]`, so a later window reads none of them.
+fn released_vias(input: &DetailedInput, earlier: &[&window::WindowOut]) -> Vec<sc_drc::Shape> {
+    let mut released: Vec<sc_drc::Shape> = Vec::new();
+    for e in earlier {
+        for c in &e.chosen {
+            let net = &input.nets[c.net as usize];
+            let pref = net.terminals[c.pin as usize];
+            if pref != c.at {
+                released.extend(window::via_shapes(input, net.id, &pref));
+            }
+        }
+    }
+    released.sort_unstable();
+    released.dedup();
+    released
+}
+
 fn with_picks(
     input: &DetailedInput,
     picks: &[window::Pick],
@@ -1128,4 +1147,67 @@ fn connected(kit: &Kit<'_>, input: &DetailedInput, terminals: &[Terminal], r: &R
     }
     let root = find(&mut parent, t0 as u32);
     (t0..items.len()).all(|k| find(&mut parent, k as u32) == root)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::access::Piece;
+
+    fn pad(x: i32, y: i32) -> Terminal {
+        Terminal {
+            at: Point { x, y },
+            layer: 0,
+            via: Some(0),
+        }
+    }
+
+    #[test]
+    fn a_pin_taken_to_another_point_releases_its_preferred_via_and_a_pin_at_it_does_not() {
+        let rect = |x0: i32, y0: i32, x1: i32, y1: i32| sc_core::geom::Rect {
+            lo: Point { x: x0, y: y0 },
+            hi: Point { x: x1, y: y1 },
+        };
+        let net = |id: u32, t: Terminal| DetailedNet {
+            id,
+            terminals: vec![t],
+            alts: vec![Vec::new()],
+            wires: Vec::new(),
+            vias: Vec::new(),
+        };
+        let input = DetailedInput {
+            vias: vec![crate::access::AccessVia {
+                name: "v".to_owned(),
+                default: true,
+                bottom: 0,
+                cut: 1,
+                top: 2,
+                pieces: vec![Piece {
+                    layer: 0,
+                    rect: rect(-50, -50, 50, 50),
+                }],
+            }],
+            nets: vec![net(7, pad(300, 500)), net(9, pad(900, 500))],
+            ..DetailedInput::default()
+        };
+        let out = window::WindowOut {
+            chosen: vec![
+                window::Pick {
+                    net: 0,
+                    pin: 0,
+                    at: pad(300, 700),
+                },
+                window::Pick {
+                    net: 1,
+                    pin: 0,
+                    at: pad(900, 500),
+                },
+            ],
+            ..window::WindowOut::default()
+        };
+        let got = released_vias(&input, &[&out]);
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert_eq!(got[0].owner, sc_drc::Owner::Net(7));
+        assert_eq!(got[0].rect, rect(250, 450, 350, 550));
+    }
 }

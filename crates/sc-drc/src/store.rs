@@ -359,10 +359,20 @@ impl Store {
     /// # Errors
     /// The first error of the build (none today).
     pub fn local_engine(&self, q: Rect) -> Result<Engine, Diagnostic> {
+        self.local_engine_without(q, &[])
+    }
+
+    /// [`Store::local_engine`] without the shapes in `skip` (sorted): shapes that were reserved
+    /// and have been released.
+    ///
+    /// # Errors
+    /// The first error of the build (none today).
+    pub fn local_engine_without(&self, q: Rect, skip: &[Shape]) -> Result<Engine, Diagnostic> {
         let local: Vec<Shape> = self
             .gather(&[q])
             .into_iter()
             .map(|i| self.shapes[i as usize])
+            .filter(|s| skip.binary_search(s).is_err())
             .collect();
         let (mut e, _) = Engine::build_in(Arc::clone(&self.tech), local, self.scope, Some(q))?;
         e.set_cover(vec![q]);

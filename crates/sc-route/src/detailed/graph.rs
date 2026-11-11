@@ -7,11 +7,9 @@
 //! is kept when some net of the window has a guide (with the margin) in its `GCell` row or column
 //! on that layer, or a terminal needs it, so memory follows the tracks in use. A node is an index
 //! into a dense range local to the window, `base + line * coords + coord`; nothing is sized by
-//! the design. A point of a terminal that is not such a crossing is an *extra* node with an
-//! explicit edge list: on a line between two coordinates it connects along the line, off every
-//! line it connects by a wrong-way stub to the nearest lines above and below, and it connects by
-//! a via to the layers above and below when it lies on a line there. So off-track access points
-//! are ordinary nodes.
+//! the design. Every access point of a terminal adds its own lines (a line across the wires of
+//! its layer and its coordinate as a line of the layer above), so a point is always a crossing and
+//! there is no node outside the grids.
 //!
 //! **Marks.** Per step along a line and per via site, the owner of what is too close: nobody,
 //! one net (its own wires and pins are no conflict to it), or several. Short and spacing have one
@@ -36,9 +34,6 @@ use sc_drc::Tech;
 /// The most search states of a window: node indexes of a search stay below 2^31, and the arrays
 /// of a window stay small enough to allocate per thread.
 const MAX_STATES: u64 = 1 << 30;
-/// The price of a stub from an off-track point on a layer without wrong-way steps, on top of its
-/// length: two track pitches, in cost units.
-const STUB_PRICE: u32 = 32;
 /// No line or coordinate.
 pub(super) const NONE: u32 = u32::MAX;
 /// No owner.
@@ -84,8 +79,6 @@ pub(super) struct LayerInfo {
 /// The wrong-way wiring of a pass ([`Kit::ww`]).
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct WrongWay {
-    /// The length factor of a wrong-way step; 0 is off.
-    pub factor: u32,
     /// Steps at every this many coordinates on a track of the layer above.
     pub every: u32,
     /// Steps within this many coordinates and tracks of a terminal.
@@ -142,6 +135,10 @@ pub(super) struct Grid {
     pub cell_line: Vec<u16>,
     /// The `GCell` inside the window of each coordinate.
     pub cell_coord: Vec<u16>,
+    /// Per line: it is no track of the layer (a line made for an access point). A wire on it
+    /// costs the wrong-way factor on top of its length, so a run goes along a track and an
+    /// off-track line serves the last stretch to a pad.
+    pub off_track: Vec<bool>,
     /// Per coordinate the line of the layer above at it, or `NONE`.
     pub up_line: Vec<u32>,
     /// Per line the coordinate of the layer above at it, or `NONE`.
@@ -276,24 +273,6 @@ impl Grid {
     }
 }
 
-/// A node outside the grids.
-#[derive(Clone, Debug, Default)]
-pub(super) struct Extra {
-    /// The layer.
-    pub layer: u8,
-    /// The point.
-    pub at: Point,
-    /// The edges: other node and cost, sorted by node.
-    pub edges: Vec<(u32, u32)>,
-    /// True for a node made for an access point that a pin may end at and for the nodes made to
-    /// join it to the lines: a path enters it only as its end and leaves it only when it starts
-    /// there. Its edges carry no marks, so a path through it would cross other metal unpriced.
-    pub target_only: bool,
-    /// True for the node of the access point itself, false for the nodes that join it to the
-    /// lines (only with `target_only`).
-    pub point: bool,
-}
-
 /// Which mark of a pad a region sets ([`WindowGraph::mark_overlap`]).
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mark {
@@ -361,20 +340,10 @@ fn add(m: &mut u32, owner: u32) {
 pub(super) struct WindowGraph {
     /// Per layer.
     pub grids: Vec<Grid>,
-    /// The extra nodes, after every grid node.
-    pub extras: Vec<Extra>,
-    /// The extra of each point, by layer and point: the lookup of `make_extra`.
-    extra_at: std::collections::BTreeMap<(u8, i32, i32), u32>,
-    /// True while the nodes of an alternative access point are made.
-    building_alt: bool,
-    /// The first extra node.
-    pub first_extra: u32,
-    /// The first search state of the extra nodes.
-    pub first_extra_state: u32,
-    /// The grid nodes with extra neighbours, sorted, and the extra of each.
-    pub links: Vec<(u32, u32)>,
-    /// One bit per grid node: it has an entry in `links`.
-    pub linked: Vec<u64>,
+    /// The nodes of all grids.
+    pub n_nodes: u32,
+    /// The search states of all grids.
+    pub n_states: u32,
     /// Columns and rows of the window.
     pub size: (usize, usize),
     /// The conflict marks.
@@ -440,8 +409,13 @@ impl WindowGraph {
             lines.extend(u.forced.iter().copied());
             lines.sort_unstable();
             lines.dedup();
+            let off_track = lines
+                .iter()
+                .map(|t| info.tracks.binary_search(t).is_err())
+                .collect();
             grids.push(Grid {
                 lines,
+                off_track,
                 ..Grid::default()
             });
         }
@@ -581,13 +555,8 @@ impl WindowGraph {
         let nodes = base as usize;
         WindowGraph {
             grids,
-            extras: Vec::new(),
-            extra_at: std::collections::BTreeMap::new(),
-            building_alt: false,
-            first_extra: base as u32,
-            first_extra_state: state as u32,
-            links: Vec::new(),
-            linked: vec![0; nodes / 64 + 1],
+            n_nodes: base as u32,
+            n_states: state as u32,
             points: Vec::new(),
             size,
             too_large: false,
@@ -629,10 +598,6 @@ impl WindowGraph {
 
     /// The layer and point of any node.
     pub fn point_of(&self, kit: &Kit<'_>, node: u32) -> (u8, Point) {
-        if node >= self.first_extra {
-            let e = &self.extras[(node - self.first_extra) as usize];
-            return (e.layer, e.at);
-        }
         let l = self.layer_of(node);
         let (i, c) = self.split(l, node);
         let g = &self.grids[l];
@@ -643,40 +608,6 @@ impl WindowGraph {
             Point { x: a, y: b }
         };
         (l as u8, at)
-    }
-
-    fn make_extra(&mut self, layer: u8, at: Point) -> u32 {
-        // A repeat is found by its point; the lookup is a map, as a pin has several points.
-        if let Some(&n) = self.extra_at.get(&(layer, at.x, at.y)) {
-            if !self.building_alt {
-                self.extras[(n - self.first_extra) as usize].target_only = false;
-            }
-            return n;
-        }
-        self.extras.push(Extra {
-            layer,
-            at,
-            edges: Vec::new(),
-            target_only: self.building_alt,
-            point: false,
-        });
-        let n = self.first_extra + (self.extras.len() - 1) as u32;
-        self.extra_at.insert((layer, at.x, at.y), n);
-        n
-    }
-
-    fn link(&mut self, a: u32, b: u32, cost: u32) {
-        for (from, to) in [(a, b), (b, a)] {
-            if from >= self.first_extra {
-                let e = &mut self.extras[(from - self.first_extra) as usize];
-                if !e.edges.iter().any(|x| x.0 == to) {
-                    e.edges.push((to, cost));
-                }
-            } else {
-                self.linked[from as usize / 64] |= 1 << (from % 64);
-                self.links.push((from, to));
-            }
-        }
     }
 
     /// The grid node at `at` on layer `l`, when `at` is a crossing of a line and a coordinate.
@@ -692,117 +623,15 @@ impl WindowGraph {
         Some(g.node(i as u32, c as u32))
     }
 
-    /// The node of a point on a line of `l`: a crossing, an extra on the line, or `None` off
-    /// every line.
-    fn on_line(&mut self, kit: &Kit<'_>, l: usize, at: Point) -> Option<u32> {
-        let info = &kit.layers[l];
-        let (a, b) = if info.horizontal {
-            (at.y, at.x)
-        } else {
-            (at.x, at.y)
-        };
-        let g = &self.grids[l];
-        let i = g.lines.binary_search(&a).ok()? as u32;
-        match g.coords.binary_search(&b) {
-            Ok(c) => Some(g.node(i, c as u32)),
-            Err(c) => {
-                // Beyond the first or last coordinate (a shape past the edge) it has one neighbour.
-                let near: Vec<(u32, i32)> = [c.checked_sub(1), Some(c)]
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|k| Some((g.node(i, k as u32), *g.coords.get(k)?)))
-                    .collect();
-                let e = self.make_extra(l as u8, at);
-                let cost = |v: i32| (kit.pos(v) - kit.pos(b)).unsigned_abs() as u32;
-                for (n, v) in near {
-                    self.link(e, n, cost(v));
-                }
-                Some(e)
-            }
-        }
-    }
-
-    /// [`WindowGraph::terminal`] for an access point other than the preferred one: the nodes it
-    /// makes are [`Extra::target_only`].
-    pub fn terminal_alt(
-        &mut self,
-        kit: &Kit<'_>,
-        l: usize,
-        at: Point,
-        via_cost: u32,
-    ) -> Option<u32> {
-        self.building_alt = true;
-        let n = self.terminal(kit, l, at, via_cost);
-        self.building_alt = false;
-        if let Some(n) = n
-            && n >= self.first_extra
-        {
-            let e = &mut self.extras[(n - self.first_extra) as usize];
-            e.point = e.target_only;
-        }
-        n
-    }
-
-    /// The node of a point of a terminal, made when it is no crossing. `None` when the layer
-    /// has no line to connect it to.
-    pub fn terminal(&mut self, kit: &Kit<'_>, l: usize, at: Point, via_cost: u32) -> Option<u32> {
-        let info = &kit.layers[l];
+    /// The node of a point of a terminal: a crossing of its own lines (see
+    /// [`super::window::force_point`]); `None` when the layer has no line there.
+    pub fn terminal(&mut self, kit: &Kit<'_>, l: usize, at: Point) -> Option<u32> {
         self.points.push((l as u8, at));
-        let mut node = self.on_line(kit, l, at);
-        if node.is_none() {
-            // Off every line: a wrong-way stub to the nearest line on each side.
-            let (a, b) = if info.horizontal {
-                (at.y, at.x)
-            } else {
-                (at.x, at.y)
-            };
-            let lines = self.grids[l].lines.clone();
-            let k = lines.partition_point(|&t| t < a);
-            let e = self.make_extra(l as u8, at);
-            for t in [k.checked_sub(1), Some(k)].into_iter().flatten() {
-                let Some(&t) = lines.get(t) else { continue };
-                let p = if info.horizontal {
-                    Point { x: b, y: t }
-                } else {
-                    Point { x: t, y: b }
-                };
-                if let Some(n) = self.on_line(kit, l, p) {
-                    let d = (kit.pos(t) - kit.pos(a)).unsigned_abs() as u32;
-                    // A wrong-way wire on a layer with wrong-way steps, else the length and
-                    // the stub price.
-                    let c = if info.wrong_way {
-                        d.saturating_mul(kit.ww.factor)
-                    } else {
-                        d + STUB_PRICE
-                    };
-                    self.link(e, n, c);
-                }
-            }
-            node = Some(e);
-        }
-        let node = node?;
-        if node >= self.first_extra {
-            // A via to a line of the layers above and below.
-            for o in [l.checked_sub(1), Some(l + 1)].into_iter().flatten() {
-                if o >= self.grids.len() {
-                    continue;
-                }
-                if let Some(n) = self.on_line(kit, o, at) {
-                    self.link(node, n, via_cost);
-                }
-            }
-        }
-        Some(node)
+        self.grid_node(kit, l, at)
     }
 
-    /// Puts the links in their final order, once all terminals are in, and lays out the
-    /// wrong-way steps and their marks.
-    pub fn finish_links(&mut self, kit: &Kit<'_>) {
-        self.links.sort_unstable();
-        self.links.dedup();
-        for e in &mut self.extras {
-            e.edges.sort_unstable();
-        }
+    /// Lays out the wrong-way steps and their marks, once all terminals are in.
+    pub fn finish(&mut self, kit: &Kit<'_>) {
         self.build_ww(kit);
     }
 
@@ -829,8 +658,14 @@ impl WindowGraph {
             } else {
                 &g.up_line
             };
+            // Only the tracks of the layer above carry steps: a line made for an access point
+            // is no place to turn, or two lines a few DBU apart would be joined by a jog.
+            let above = &kit.layers[if g.up_line.is_empty() { l - 1 } else { l + 1 }].tracks;
             let elig: Vec<u32> = (0..g.coords.len() as u32)
-                .filter(|&c| on_track[c as usize] != NONE)
+                .filter(|&c| {
+                    on_track[c as usize] != NONE
+                        && above.binary_search(&g.coords[c as usize]).is_ok()
+                })
                 .collect();
             let near = kit.ww.near as usize;
             let every = kit.ww.every.max(1) as usize;
@@ -906,17 +741,6 @@ impl WindowGraph {
                 gap: vec![EMPTY; sites],
             };
         }
-    }
-
-    /// The entries of `links` of grid node `n`: (`n`, extra node).
-    #[inline]
-    pub fn links_of(&self, n: u32) -> &[(u32, u32)] {
-        if self.linked[n as usize / 64] & (1 << (n % 64)) == 0 {
-            return &[];
-        }
-        let s = self.links.partition_point(|x| x.0 < n);
-        let e = self.links.partition_point(|x| x.0 <= n);
-        &self.links[s..e]
     }
 
     /// Marks what metal `rect` on layer `l` of `owner` does to wires and vias around it.
@@ -1951,11 +1775,7 @@ mod tests {
             tech: &t,
             ends: false,
             hops: false,
-            ww: super::WrongWay {
-                factor: 3,
-                every,
-                near,
-            },
+            ww: super::WrongWay { every, near },
             extent: 0,
         };
         let uses: Vec<LayerUse> = (0..2)
@@ -1966,9 +1786,9 @@ mod tests {
             .collect();
         let mut g = WindowGraph::build(&kit, rect(0, 0, 2000, 2000), (0, 0), (1, 1), &uses);
         for &(x, y) in points {
-            g.terminal(&kit, 0, Point { x, y }, 32);
+            g.terminal(&kit, 0, Point { x, y });
         }
-        g.finish_links(&kit);
+        g.finish(&kit);
         f(&kit, g)
     }
 

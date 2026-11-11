@@ -118,7 +118,7 @@ use super::graph::{Kit, LayerUse, Marks, WindowGraph};
 use super::prep::{NetGuide, Piece, Window as PrepWindow, cell_of, gap};
 use super::window::{
     Context, Extra, FixedTerm, Own, PieceRoute, Prices, Router, Search, Term, WindowOut,
-    fix_min_area, force_near, grow_tree, grown, mark_engine, mark_route, moved, on_tracks, touches,
+    fix_min_area, force_point, grow_tree, grown, mark_engine, mark_route, moved, touches,
     use_cells, via_clean_in, via_pad, via_shapes as terminal_shapes,
 };
 use super::{DetailedInput, DetailedOptions, RoutedNet, RoutedVia, RoutedWire, Terminal};
@@ -1083,7 +1083,7 @@ fn add_sites(
 /// meets, so a crowd of violations costs as one (the marker cost of `TritonRoute` is an indicator
 /// in IEEE TCAD 2021).
 fn extra_of(kit: &Kit<'_>, g: &WindowGraph, markers: &[Marker]) -> Extra {
-    let nodes = g.first_extra as usize;
+    let nodes = g.n_nodes as usize;
     let mut e = Extra {
         wire: vec![0; nodes],
         via: vec![0; nodes],
@@ -1501,17 +1501,11 @@ fn route_plans(
     let sets: Vec<Vec<Vec<Terminal>>> = plans.iter().map(|p| offered(pins, w.rect, p)).collect();
     for (p, set) in plans.iter().zip(&sets) {
         for (k, &(l, at, pin)) in p.terms.iter().enumerate() {
-            force_near(kit, &mut uses, w.rect, usize::from(l), at);
-            if let Some(pin) = pin
-                && !set[k].is_empty()
-            {
-                // As in the first pass: a point is a node when it is a crossing, or when the one
-                // the pin is at is off the lines too.
-                let at_off = !on_tracks(kit, &pins.terminals(p.net)[pin as usize]);
+            force_point(kit, &mut uses, usize::from(l), at);
+            if pin.is_some() {
+                // Every other point of the pin is a grid line of its own, as in the first pass.
                 for a in &set[k] {
-                    if at_off || on_tracks(kit, a) {
-                        force_near(kit, &mut uses, w.rect, usize::from(a.layer), a.at);
-                    }
+                    force_point(kit, &mut uses, usize::from(a.layer), a.at);
                 }
             }
         }
@@ -1529,7 +1523,7 @@ fn route_plans(
         let mut v: Vec<Term> = Vec::new();
         let mut of: Vec<u32> = Vec::new();
         for (k, &(l, at, pin)) in p.terms.iter().enumerate() {
-            let at_node = graph.terminal(kit, usize::from(l), at, o.via_cost * 16);
+            let at_node = graph.terminal(kit, usize::from(l), at);
             let on_pad = pin.is_some_and(|k| now[k as usize].via.is_some());
             if let Some(i) = of.iter().position(|&x| x == p.groups[k]) {
                 v[i].pad = false;
@@ -1558,12 +1552,9 @@ fn route_plans(
                     let (mut idx, mut pads, mut pts) =
                         (vec![0u16], vec![cur.via.is_some()], vec![cur]);
                     for (a, alt) in set[k].iter().enumerate() {
-                        let n = if n0 >= graph.first_extra {
-                            graph.terminal_alt(kit, usize::from(alt.layer), alt.at, o.via_cost * 16)
-                        } else {
-                            graph.grid_node(kit, usize::from(alt.layer), alt.at)
+                        let Some(n) = graph.grid_node(kit, usize::from(alt.layer), alt.at) else {
+                            continue;
                         };
-                        let Some(n) = n else { continue };
                         if nodes.contains(&n) {
                             continue;
                         }
@@ -1591,10 +1582,10 @@ fn route_plans(
         }
         terms.push(v);
     }
-    graph.finish_links(kit);
+    graph.finish(kit);
     mark_engine(&mut graph, kit, engine, grown(w.rect, kit.tech.max_halo()));
-    let nodes = graph.first_extra as usize + graph.extras.len();
-    let states = graph.first_extra_state as usize + graph.extras.len();
+    let nodes = graph.n_nodes as usize;
+    let states = graph.n_states as usize;
     let mut search = Search::new(nodes, states, nl, size, 0);
     let base = graph.marks.clone();
     let mut router = Router {

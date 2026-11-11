@@ -320,8 +320,9 @@ fn joined(i: &DetailedInput, r: &DetailedResult, k: usize) -> bool {
 }
 
 #[test]
-fn an_off_track_point_reaches_a_track_by_a_stub() {
-    // Tracks at 100 + 200 k: y = 550 is on none.
+fn an_off_track_pin_reaches_the_row_of_the_other_pin_by_a_wrong_way_step() {
+    // Tracks at 100 + 200 k: y = 550 is on none. The point has its own row; the pins are on two
+    // rows, so a step on the layer joins them.
     let i = input(1, vec![net(7, vec![term(300, 550, 0), term(1500, 500, 0)])]);
     let e = store_of(tech(|_| {}), Vec::new());
     let r = pass(&i, &e, &options());
@@ -330,7 +331,7 @@ fn an_off_track_point_reaches_a_track_by_a_stub() {
         .wires
         .iter()
         .find(|w| w.a.x == w.b.x && w.a.x == 300);
-    let stub = stub.expect("a wrong-way stub at x = 300");
+    let stub = stub.expect("a wrong-way step at x = 300");
     assert_eq!(stub.a.y.min(stub.b.y), 500);
     assert_eq!(stub.a.y.max(stub.b.y), 550);
     assert!(joined(&i, &r, 0));
@@ -392,16 +393,17 @@ fn a_net_through_a_window_with_no_pin_in_it_stays_connected() {
 }
 
 #[test]
-fn a_terminal_with_no_track_in_reach_is_an_open() {
-    // No layer has a track: the check of the shapes reports it, it does not rest on the search.
+fn a_terminal_with_no_track_in_reach_routes_on_the_lines_of_its_own_point() {
+    // No layer has a track: every point is a line of the graph all the same (as in the
+    // published router), so the two pins join on the row they share.
     let mut i = input(1, vec![net(1, vec![term(100, 500, 0), term(1900, 500, 0)])]);
     for l in &mut i.layers {
         l.tracks.clear();
     }
     let e = store_of(tech(|_| {}), Vec::new());
     let r = pass(&i, &e, &options());
-    assert_eq!(r.opens, [0]);
-    assert!(!joined(&i, &r, 0));
+    assert_eq!(r.opens, Vec::<u32>::new());
+    assert!(joined(&i, &r, 0));
 }
 
 #[test]
@@ -930,17 +932,18 @@ fn without_a_price_the_pads_of_one_net_on_neighbouring_rows_leave_a_gap_under_th
 #[test]
 fn off_track_pins_route_with_the_gap_hops_on() {
     // The heuristic handed with every edge is checked against the graph in the debug build: this
-    // run takes the hop states, the stubs to off-track pins and the vias in one search.
-    let (t, i, r) = pins_at(64, [(310, 550), (1490, 750)]);
+    // run takes the hop states, the lines of off-track pins and the vias in one search. The
+    // pin at (310, 550) leaves along its own row, with no jog to a track.
+    let (t, i, r) = pins_at(64, [(310, 550), (1490, 950)]);
     assert!(
-        r.routes[0]
-            .wires
-            .iter()
-            .any(|w| w.a.x == 310 && w.b.x == 310),
+        r.routes[0].wires.iter().any(|w| w.layer == 0
+            && w.a.y == 550
+            && w.b.y == 550
+            && (w.a.x == 310 || w.b.x == 310)),
         "{:?}",
         r.routes[0]
     );
-    assert_eq!(rules_of(&t, &i, &r).len(), 0);
+    assert_eq!(rules_of(&t, &i, &r), []);
 }
 
 #[test]
@@ -1803,10 +1806,10 @@ fn a_root_pin_whose_near_point_is_banned_starts_at_its_far_point() {
 }
 
 #[test]
-fn an_off_grid_point_is_reached_through_the_nodes_that_join_it_to_the_line() {
-    // The preferred point (350, 550) and the other point (350, 650) are off the tracks of
-    // `m1` and `m2`; the stub of the second lands on row 700 between two crossings. The route
-    // from the pin on row 700 ends at it and takes its via.
+fn an_off_grid_point_is_a_crossing_of_its_own_lines_and_the_route_ends_at_it() {
+    // The preferred point (350, 550) and the other point (370, 650) are off the tracks of
+    // `m1` and `m2`; each has lines of its own. The route from the pin on row 700 ends at the
+    // second and takes its via.
     let nets = vec![pin_net(
         7,
         vec![
@@ -1984,6 +1987,29 @@ fn a_ripped_net_moves_its_pin_to_another_point_when_the_old_one_is_blocked() {
     assert_eq!(last.violations, 0, "{:?}", r.repair);
     assert_eq!(access_vias(&r.routes[0]), [at(300, 900), at(1500, 500)]);
     assert!(moved_pins(&r) >= 1);
+    assert_eq!(rules_with(&t, &i, &r, vec![pad_block(300, 500)]), []);
+}
+
+#[test]
+fn an_alternate_point_off_the_tracks_is_reachable_in_the_repair() {
+    // As above, with the other point of the pin off every track of `m1` and `m2` (310, 930). It
+    // has lines of its own in the graph, so the repair moves the pin there although the point
+    // it was at is a crossing, and the route leaves it along its own row.
+    let nets = vec![pin_net(
+        7,
+        vec![
+            (pad_at(300, 500), vec![pad_at(310, 930)]),
+            (pad_at(1500, 500), Vec::new()),
+        ],
+    )];
+    let i = input7(1, nets);
+    let t = tech7(|_| {});
+    let e = access_store_with(&t, &i, vec![pad_block(300, 500)]);
+    let r = pass(&i, &e, &repairing(true, 8));
+    assert_eq!(r.opens, Vec::<u32>::new());
+    let last = r.repair.iterations.last().unwrap();
+    assert_eq!(last.violations, 0, "{:?}", r.repair);
+    assert_eq!(access_vias(&r.routes[0]), [at(310, 930), at(1500, 500)]);
     assert_eq!(rules_with(&t, &i, &r, vec![pad_block(300, 500)]), []);
 }
 

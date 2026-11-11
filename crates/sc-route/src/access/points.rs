@@ -1,11 +1,14 @@
 //! Step 1: access points per pin `[@pao20, p. 3, Algorithm 1]`.
 //!
-//! For each pair of coordinate types in order of cost, all points of that pair on the pin are
-//! tried; a point is valid when a via (or a planar stub, on a layer in the routing range) can be
-//! dropped on it with no broken rule against the shapes of the frame. The search ends after the
-//! first pair at which the pin has `k` valid points, so a larger pin may get more than `k` and
-//! off-track points appear only when on-track ones are not enough. Pin layers are tried from the
-//! lowest. `POINT_CAP` bounds a pin with thousands of track crossings.
+//! For each pair of coordinate types in order of cost (the types of the second coordinate in the
+//! outer loop, four per axis: on-track, half-track, shape centre, enclosure boundary), all points
+//! of that pair on the pin are tried. A point is valid when a via has an exit: the via and a wire
+//! of three widths of its top layer leaving the pad in at least one of four directions break no
+//! rule against the shapes of the frame (the stub is a test of the point, not part of the pair
+//! check of two points), or when a planar stub on a layer in the routing range breaks none. The
+//! search ends after the first pair at which the pin has `k` valid points (the larger of the
+//! published count and the candidate count), so a larger pin may get more than `k`. Pin layers
+//! are tried from the lowest. `POINT_CAP` bounds a pin with thousands of track crossings.
 
 use std::collections::BTreeMap;
 
@@ -122,6 +125,39 @@ impl Checker<'_, '_> {
         self.prep.rules.first_violation(&self.items)
     }
 
+    /// The first broken rule when `via` is dropped at `(x, y)` for pin `owner` and a wire of the
+    /// default width of its top layer leaves the pad in `dir`, three widths long: the exit stub
+    /// that makes the via a point a route can use `[@tritonroute21, ms p. 5]`.
+    fn check_exit(&mut self, via: &AccessVia, x: Dbu, y: Dbu, dir: u8, owner: u32) -> Option<Hit> {
+        let top = via.top;
+        let width = self.prep.input.layers.get(usize::from(top))?.width;
+        let rect = stub_len(self.prep, top, x, y, dir, 3 * width);
+        self.items.clear();
+        for p in &via.pieces {
+            let r = shift(p.rect, x, y);
+            self.items.push(Item {
+                layer: p.layer,
+                owner,
+                rect: r,
+                routed: true,
+            });
+            let reach = self.prep.rules.reach(p.layer);
+            self.frame
+                .near(p.layer, r, reach, |_| true, &mut self.items);
+        }
+        self.items.push(Item {
+            layer: top,
+            owner,
+            rect,
+            routed: true,
+        });
+        let reach = self.prep.rules.reach(top);
+        self.frame.near(top, rect, reach, |_| true, &mut self.items);
+        self.items.sort_unstable();
+        self.items.dedup();
+        self.prep.rules.first_violation(&self.items)
+    }
+
     /// The first broken rule for a stub of the default width from `(x, y)` in `dir`.
     fn check_stub(&mut self, layer: u16, x: Dbu, y: Dbu, dir: u8, owner: u32) -> Option<Hit> {
         let rect = stub(self.prep, layer, x, y, dir);
@@ -153,6 +189,21 @@ pub(crate) fn stub(prep: &Prep<'_>, layer: u16, x: Dbu, y: Dbu, dir: u8) -> Rect
         .filter(|&s| s > 0)
         .min()
         .unwrap_or(l.width.max(1));
+    let (lx, ly, hx, hy) = match dir {
+        DIR_EAST => (x, y - half, x + len, y + half),
+        DIR_WEST => (x - len, y - half, x, y + half),
+        DIR_NORTH => (x - half, y, x + half, y + len),
+        _ => (x - half, y - len, x + half, y),
+    };
+    Rect::new(
+        sc_core::geom::Point { x: lx, y: ly },
+        sc_core::geom::Point { x: hx, y: hy },
+    )
+}
+
+/// The stub of `dir` from a point, `len` long: the default width of `layer`.
+pub(crate) fn stub_len(prep: &Prep<'_>, layer: u16, x: Dbu, y: Dbu, dir: u8, len: Dbu) -> Rect {
+    let half = prep.input.layers[usize::from(layer)].width / 2;
     let (lx, ly, hx, hy) = match dir {
         DIR_EAST => (x, y - half, x + len, y + half),
         DIR_WEST => (x - len, y - half, x, y + half),
@@ -261,7 +312,7 @@ fn pin_points(ck: &mut Checker<'_, '_>, i: usize, k: usize, out: &mut Vec<Access
         let x_info = &input.layers[usize::from(axes.x_src)];
         let y_info = &input.layers[usize::from(axes.y_src)];
         let mut seen: Vec<(Dbu, Dbu)> = Vec::new();
-        for t1 in 0u8..3 {
+        for t1 in 0u8..4 {
             for t0 in 0u8..4 {
                 let (tx, ty) = if axes.t0_is_y { (t1, t0) } else { (t0, t1) };
                 let mut cands: Vec<(Dbu, Dbu)> = Vec::new();
@@ -332,7 +383,18 @@ fn try_point(
     let prep = ck.prep;
     let (mut via, mut mask) = (NO_VIA, 0u32);
     for (bit, &v) in prep.via_lists[usize::from(layer)].iter().enumerate() {
-        match ck.check_via(&prep.input.vias[v as usize], x, y, owner) {
+        let def = &prep.input.vias[v as usize];
+        let mut broken = ck.check_via(def, x, y, owner);
+        if broken.is_none() {
+            // The point is valid when a wire can leave the pad in at least one direction.
+            for d in [DIR_EAST, DIR_WEST, DIR_NORTH, DIR_SOUTH] {
+                broken = ck.check_exit(def, x, y, d, owner);
+                if broken.is_none() {
+                    break;
+                }
+            }
+        }
+        match broken {
             None => {
                 mask |= 1u32 << bit;
                 if via == NO_VIA {

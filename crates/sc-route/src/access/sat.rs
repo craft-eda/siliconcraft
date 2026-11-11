@@ -27,7 +27,7 @@ pub struct Problem {
 pub struct Selected {
     /// Per pin the position of the chosen route among its routes; 0 for a pin without routes.
     pub choice: Vec<u32>,
-    /// The components no conflict-free choice exists for; their pins took their cheapest route.
+    /// The components no conflict-free choice exists for; their pins took the choice of fewest conflicts (by local search).
     pub unsat_components: u32,
     /// The components a solver ran on.
     pub solved_components: u32,
@@ -200,6 +200,7 @@ fn solve_one(
             SatResult::Unsat(core) => {
                 if core.is_empty() || assume.is_empty() {
                     out.unsat_components += 1;
+                    unsolved(&lists, edges, &var_of, pins, out);
                     return Ok(());
                 }
                 // Each pin of the core gets one more route, however many of its routes it names.
@@ -215,8 +216,83 @@ fn solve_one(
             }
             SatResult::Exhausted => {
                 out.unsat_components += 1;
+                unsolved(&lists, edges, &var_of, pins, out);
                 return Ok(());
             }
+        }
+    }
+}
+
+/// The answer for a component with no conflict-free choice: [`fewest`] conflicts.
+fn unsolved(
+    lists: &[Vec<Var>],
+    edges: &[(u32, u32, u32)],
+    var_of: &std::collections::BTreeMap<u32, Var>,
+    pins: &[(u32, u32)],
+    out: &mut Selected,
+) {
+    let mut pick = vec![0usize; lists.len()];
+    fewest(lists, edges, var_of, &mut pick);
+    for (k, &c) in pick.iter().enumerate() {
+        out.choice[pins[k].1 as usize] = u32::try_from(c).unwrap_or(0);
+    }
+}
+
+/// The choice with the fewest conflicting pairs that a component without a clean choice gets,
+/// by local search from the cheapest routes: each pin in turn takes the route with the fewest
+/// conflicts with the routes the others hold now, the cheaper route on a tie, until a round
+/// changes nothing (at most `ROUNDS`). The answer is a function of the problem alone. Our own
+/// step: the published method has none, and a component without a clean choice is an error
+/// the caller reports.
+fn fewest(
+    lists: &[Vec<Var>],
+    edges: &[(u32, u32, u32)],
+    var_of: &std::collections::BTreeMap<u32, Var>,
+    pick: &mut [usize],
+) {
+    const ROUNDS: usize = 16;
+    let mut pairs: Vec<(Var, Var)> = Vec::with_capacity(edges.len() * 2);
+    for &(_, a, b) in edges {
+        if let (Some(&x), Some(&y)) = (var_of.get(&a), var_of.get(&b)) {
+            pairs.push((x, y));
+            pairs.push((y, x));
+        }
+    }
+    pairs.sort_unstable();
+    let hits = |v: Var, on: &std::collections::BTreeSet<Var>| {
+        let from = pairs.partition_point(|p| p.0 < v);
+        pairs[from..]
+            .iter()
+            .take_while(|p| p.0 == v)
+            .filter(|p| on.contains(&p.1))
+            .count()
+    };
+    let mut on: std::collections::BTreeSet<Var> = lists
+        .iter()
+        .zip(pick.iter())
+        .filter_map(|(vars, &c)| vars.get(c).copied())
+        .collect();
+    for _ in 0..ROUNDS {
+        let mut moved = false;
+        for (k, vars) in lists.iter().enumerate() {
+            if vars.is_empty() {
+                continue;
+            }
+            let now = vars[pick[k]];
+            on.remove(&now);
+            let best = (0..vars.len())
+                .min_by_key(|&c| (hits(vars[c], &on), c))
+                .unwrap_or(pick[k]);
+            if hits(vars[best], &on) < hits(now, &on) {
+                pick[k] = best;
+                moved = true;
+                on.insert(vars[best]);
+            } else {
+                on.insert(now);
+            }
+        }
+        if !moved {
+            break;
         }
     }
 }

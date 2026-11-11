@@ -122,6 +122,14 @@ sc_api::knobs! {
     pub struct RoutePinAccessKnobs in "route.pin_access" {
         /// The access points a pin needs before the search for points of lower classes stops.
         points: i64 = 3, range(1, 64), literature("Kahng, Wang and Xu, DAC 2020, p. 3: k = 3"), experimental, semantic;
+        /// The points a pin gets in all: the search goes on past `points` through the coordinate
+        /// classes of higher cost (half-track, shape centre, enclosure boundary on either axis)
+        /// until a pin has this many, so the router can end where the published kinds allow. The
+        /// larger of `points` and `candidates` is the target; a value of 3 or less is the
+        /// published search alone. Every stored point is a line of the window graph, so the
+        /// nodes of a window grow with the square of the points: 16 points per pin took 8 GiB
+        /// and 8 times the first pass of 3, and left 2.3 times the violations (see the page).
+        candidates: i64 = 3, range(1, 64), proposed, experimental, semantic;
         /// The access patterns per unique instance.
         patterns: i64 = 3, range(1, 16), literature("Kahng, Wang and Xu, DAC 2020, p. 5, footnote 2: up to three"), experimental, semantic;
         /// The weight of y in the pin order `x + alpha * y` of the access pattern program.

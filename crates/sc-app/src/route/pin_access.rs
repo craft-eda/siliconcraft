@@ -416,7 +416,7 @@ pub(crate) fn build(
 }
 
 /// True when the pin of the master of `inst` has a net.
-fn has_net(d: &Design, libs: &LibSet, inst: InstId, pin: u16) -> bool {
+pub(super) fn has_net(d: &Design, libs: &LibSet, inst: InstId, pin: u16) -> bool {
     let MasterRef::LibCell(c) = *d.insts.master.get(inst.raw()) else {
         return false;
     };
@@ -429,7 +429,7 @@ fn has_net(d: &Design, libs: &LibSet, inst: InstId, pin: u16) -> bool {
     })
 }
 
-fn inst_name(d: &Design, b: &Built, k: u32) -> String {
+pub(super) fn inst_name(d: &Design, b: &Built, k: u32) -> String {
     match b.inst_of.get(k as usize).copied().flatten() {
         Some(id) => d.names.get(d.insts.name.get(id.raw()).raw()).to_string(),
         None => b.io_names.get(&k).cloned().unwrap_or_default(),
@@ -502,9 +502,9 @@ impl Command<Ctx> for RoutePinAccessCmd {
         ])
         .with_plain_strings(&["min_layer", "max_layer"])
         .with_description(
-            "Finds where the detailed router can end on every signal pin of the placed cells and of the I/O pins, and reads no routing. Instances with the same master, orientation, offsets to the tracks the analysis reads and fixed shapes spanning their window share one analysis (a unique instance). Per pin it tries coordinates in the published order: on-track, half-track, shape centre and enclosure boundary across the preferred direction, on-track, half-track and shape centre along it; a point is valid when a via to a layer of the routing range, or a planar stub on such a layer, breaks no rule against the shapes of the cell. It stops once the pin has `route.pin_access.points` points at the end of a coordinate class.\n\n\
+            "Finds where the detailed router can end on every signal pin of the placed cells and of the I/O pins, and reads no routing. Instances with the same master, orientation, offsets to the tracks the analysis reads and fixed shapes spanning their window share one analysis (a unique instance). Per pin it tries coordinates in the published order: on-track, half-track, shape centre and enclosure boundary across the preferred direction, on-track, half-track and shape centre along it; a point is valid when a via to a layer of the routing range has an exit (the via and a wire three widths long leaving its pad in at least one of four directions break no rule against the shapes of the cell), or a planar stub on such a layer breaks no rule. It stops once the pin has `route.pin_access.points` points at the end of a coordinate class.\n\n\
             Then it finds the conflicts between points of different pins of a cell and between points of neighbouring cells of a row, once per pair of unique instances and distance, and chooses one point per pin for each instance: by incremental SAT over the points of each pin (`route.pin_access.selection` `sat`), or by the program over `route.pin_access.patterns` access patterns of each cell along the cluster (`dp`). A fixed shape that ends near an instance (a via of a power stack) is checked per instance.\n\n\
-            A pin with a net and no access is the error `RTE0012`, one without a net the note `RTE0013`; both name the instance, the pin and the reason. A conflict left is the warning `RTE0014` and a chosen point blocked by a fixed shape the warning `RTE0016`. The rule checks are those of `route.check` (`sc-drc`) without minimum area and minimum enclosed area, which the detailed router meets, and the manufacturing grid, which the points meet when they are made; the rules of the technology it does not check are the note `DRC0101`. The metrics, each under `route.pin_access.`, are `unique_instances`, `access_points`, `patterns`, `conflict_pairs`, `clusters`, `pair_keys`, `pins`, `pins_with_net`, `pins_without_access`, `connected_without_access`, `conflicts`, `blocked`, `cost` and `sat_calls`.",
+            A pin with a net and no access is the error `RTE0012`, one without a net the note `RTE0013`; both name the instance, the pin and the reason. A component of the conflict graph with no choice free of conflicts takes the choice of fewest conflicts. A conflict left is the warning `RTE0014` and a chosen point blocked by a fixed shape the warning `RTE0016`. The rule checks are those of `route.check` (`sc-drc`) without minimum area and minimum enclosed area, which the detailed router meets, and the manufacturing grid, which the points meet when they are made; the rules of the technology it does not check are the note `DRC0101`. The metrics, each under `route.pin_access.`, are `unique_instances`, `access_points`, `patterns`, `conflict_pairs`, `clusters`, `pair_keys`, `pins`, `pins_with_net`, `pins_without_access`, `connected_without_access`, `conflicts`, `blocked`, `cost` and `sat_calls`.",
         )
         .with_examples(const { &[
             Example::flow(
@@ -558,6 +558,7 @@ params = { min_layer = "met1", max_layer = "met5" }
         let built = build(d, &libs, &p.min_layer, &p.max_layer)?;
         let options = AccessOptions {
             points: usize::try_from(k.points).unwrap_or(3),
+            candidates: usize::try_from(k.candidates).unwrap_or(3),
             patterns: usize::try_from(k.patterns).unwrap_or(3),
             alpha: k.alpha,
             selection: if k.selection == "dp" {

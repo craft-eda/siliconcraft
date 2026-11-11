@@ -33,10 +33,11 @@ const PENALTY: u64 = 1 << 20;
 /// The tries per wanted pattern: a try can repeat an earlier pattern.
 const TRIES_PER_PATTERN: usize = 3;
 
-/// The cost of a point: the costs of its two coordinate types `[@pao20, p. 2]`.
+/// The cost of a point: its two coordinate types, the one of the outer loop of the search
+/// weighted 4 `[@pao20, p. 2]`, as the published router's `typeL + 4 * typeH`.
 #[must_use]
 pub(crate) fn point_cost(p: &AccessPoint) -> u64 {
-    u64::from(p.t0) + u64::from(p.t1)
+    u64::from(p.t0) + 4 * u64::from(p.t1)
 }
 
 /// The conflicts of the points of one unique instance: a sorted neighbour list per point.
