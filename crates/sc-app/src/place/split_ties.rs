@@ -281,12 +281,8 @@ fn port_places(d: &Design, ports: &BTreeSet<u32>) -> BTreeMap<u32, Point> {
     out
 }
 
-/// Plans the split of the tie outputs of `d`. Nothing changes the design.
-fn plan(d: &Design) -> Result<Plan, Diagnostic> {
-    let mut plan = Plan::default();
-    let Some(libs) = d.libs.as_deref() else {
-        return Ok(plan);
-    };
+/// The outputs of the tie cells of `d` that drive a net, in instance then pin order.
+fn tie_outs(d: &Design, libs: &LibSet) -> Result<Vec<Out>, Diagnostic> {
     let tie_pins = tie_outputs(libs);
     let mut outs: Vec<Out> = Vec::new();
     for inst in tie_insts(d, &tie_pins)? {
@@ -311,13 +307,11 @@ fn plan(d: &Design) -> Result<Plan, Diagnostic> {
             }
         }
     }
-    if outs.is_empty() {
-        return Ok(plan);
-    }
-    let mut nets: Vec<u32> = outs.iter().map(|o| o.net.raw()).collect();
-    nets.sort_unstable();
-    nets.dedup();
-    let pins = pins_of_nets(d, &nets)?;
+    Ok(outs)
+}
+
+/// The ports on the nets `nets` (sorted), by net, and the place of the placed I/O pin of each.
+fn tie_ports(d: &Design, nets: &[u32]) -> (BTreeMap<u32, Vec<PortId>>, BTreeMap<u32, Point>) {
     let mut ports: BTreeMap<u32, Vec<PortId>> = BTreeMap::new();
     for i in 0..d.ports.len() {
         if *d.ports.alive.get(i)
@@ -329,6 +323,24 @@ fn plan(d: &Design) -> Result<Plan, Diagnostic> {
     }
     let wanted: BTreeSet<u32> = ports.values().flatten().map(|p| p.raw()).collect();
     let port_at = port_places(d, &wanted);
+    (ports, port_at)
+}
+
+/// Plans the split of the tie outputs of `d`. Nothing changes the design.
+fn plan(d: &Design) -> Result<Plan, Diagnostic> {
+    let mut plan = Plan::default();
+    let Some(libs) = d.libs.as_deref() else {
+        return Ok(plan);
+    };
+    let outs = tie_outs(d, libs)?;
+    if outs.is_empty() {
+        return Ok(plan);
+    }
+    let mut nets: Vec<u32> = outs.iter().map(|o| o.net.raw()).collect();
+    nets.sort_unstable();
+    nets.dedup();
+    let pins = pins_of_nets(d, &nets)?;
+    let (ports, port_at) = tie_ports(d, &nets);
     // Per tie instance: whether a load stays on it, and the nets it ends up with no load on.
     let mut stay: BTreeMap<u32, bool> = BTreeMap::new();
     let mut emptied: BTreeMap<u32, Vec<(PinId, NetId)>> = BTreeMap::new();
@@ -411,7 +423,19 @@ fn plan(d: &Design) -> Result<Plan, Diagnostic> {
             ));
         }
     }
-    for i in touched {
+    retire(&mut plan, &touched, &stay, &mut emptied);
+    Ok(plan)
+}
+
+/// What becomes of each tie cell that was split: it is deleted when nothing stays on it, else
+/// the pins of its emptied nets are disconnected. The emptied nets are deleted.
+fn retire(
+    plan: &mut Plan,
+    touched: &BTreeSet<u32>,
+    stay: &BTreeMap<u32, bool>,
+    emptied: &mut BTreeMap<u32, Vec<(PinId, NetId)>>,
+) {
+    for &i in touched {
         let empty = emptied.remove(&i).unwrap_or_default();
         if stay.get(&i).copied().unwrap_or(false) {
             plan.disconnect.extend(empty.iter().map(|e| e.0));
@@ -420,7 +444,6 @@ fn plan(d: &Design) -> Result<Plan, Diagnostic> {
         }
         plan.dead_nets.extend(empty.iter().map(|e| e.1));
     }
-    Ok(plan)
 }
 
 /// Adds the cells of `plan` to the transaction `t`. Returns the placed new cells and the count

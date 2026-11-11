@@ -5,6 +5,7 @@
 #![allow(
     clippy::unwrap_used,
     clippy::cast_possible_truncation,
+    clippy::many_single_char_names,
     clippy::cast_possible_wrap,
     reason = "test code"
 )]
