@@ -111,6 +111,10 @@ pub(crate) struct KitEntry {
     /// The capacity reserve of `route.global` (`route.estimate.reserve_*`).
     #[serde(default)]
     pub route_reserve: Option<crate::place_eval::ReserveKit>,
+    /// The target density of the global placements of `bench corpus pnr`
+    /// (`place.global.target_density`).
+    #[serde(default)]
+    pub place_density: Option<f64>,
     /// The wire RC of the routing layers (`lib.build` `layer_rc`), for a tech LEF without it.
     #[serde(default)]
     pub layer_rc: Vec<LayerRcRow>,
@@ -406,6 +410,28 @@ pub(crate) fn cts_kit(text: &str, kit: Kit) -> Result<Option<CtsKit>> {
         max_slew_ps: slew,
         wire: crate::place_eval::kit_wire(text, kit)?,
     }))
+}
+
+/// The target density of the global placements of `kit` in the text of the configuration
+/// (`place_density`). A kit without it, or with a value outside (0, 1], is an error.
+pub(crate) fn place_density(text: &str, kit: Kit) -> Result<f64> {
+    let (name, density) = match kit {
+        Kit::Sky130 => {
+            let cfg: Config = toml::from_str(text).with_context(|| format!("bad {CONFIG}"))?;
+            let l = cfg
+                .library
+                .get("sky130_hd")
+                .with_context(|| format!("{CONFIG}: no library `sky130_hd`"))?;
+            ("sky130_hd", l.place_density)
+        }
+        Kit::Asap7 => ("asap7", entry(text, "asap7")?.place_density),
+    };
+    let density =
+        density.with_context(|| format!("{CONFIG}: kit `{name}` has no `place_density`"))?;
+    if !(density > 0.0 && density <= 1.0) {
+        bail!("{CONFIG}: kit `{name}` has a `place_density` outside (0, 1]");
+    }
+    Ok(density)
 }
 
 /// The routing grid of `kit` in the text of the configuration (`route_tile_um`,

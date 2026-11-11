@@ -119,6 +119,15 @@ cts_max_slew_ps = 400.0
 route_tile_um = 6.9
 route_min_layer = "met1"
 route_max_layer = "met5"
+# The capacity reserve of the global router on this kit: 0.8 of the free tracks at every tile
+# (`route.estimate.reserve_max` and `reserve_min`) instead of the knob default 0.9. On ibex.minimal
+# at placement density 0.6 it takes the detailed router from 3 009 to 2 413 violations after 32
+# repair iterations for 0.4 % more global wire, with no overflow.
+route_reserve = { max = 0.8, min = 0.8 }
+# The target density of both global placements of `bench corpus pnr` (`place.global.target_density`;
+# the knob default is 1.0): 0.6, the value the reference flow uses on these designs. Against 0.7 it
+# takes ibex.minimal from 7 712 to 3 009 detailed-route violations after 32 repair iterations.
+place_density = 0.6
 # The estimate of a timing flow with a wire model (`cargo xtask bench place-eval`, stage C of
 # the corpus flows): the knobs
 # `wire.signal_r_kohm_per_um` and `wire.signal_c_ff_per_um`, and `wire.clock_r_kohm_per_um` and
@@ -174,6 +183,9 @@ fanout = 4
 # (BSD-3-Clause; `nix/asap7.nix`). The files are relative to SC_ASAP7; the five Liberty files are
 # built into one library (`lib.build` with `extra_liberty`) with the tech LEF and the cell LEF.
 [kit.asap7]
+# The target density of both global placements of `bench corpus pnr`: 0.7. On ibex.minimal 0.6
+# gave no fewer detailed-route violations at iteration 8 (690 against 682) for 6.2 % more HPWL.
+place_density = 0.7
 liberty = [
   "asap7sc7p5t_INVBUF_RVT_TT_nldm_220122.lib",
   "asap7sc7p5t_SIMPLE_RVT_TT_nldm_211120.lib",

@@ -141,7 +141,7 @@ On serial_link the port nets were 38 % of the HPWL with the even spread and are 
 
 ### First placement density
 
-The reference runs its first placement at its place density (0.60 on sky130, `PLACE_DENSITY` of the platform), ours at `place.global.target_density` 1. A first placement at 0.6 (step knob), one assignment: S1 230.0, S2 220.1, I1 386.1 (against 237.1, 222.9, 391.4 at 1); at 0.7: S1 225.2, S2 212.0, I1 389.4. It helps a single assignment, is a setting of global placement, and the second assignment gains more; the corpus flow keeps the knob default.
+The reference runs its first placement at its place density (0.60 on sky130, `PLACE_DENSITY` of the platform), ours at `place.global.target_density` 1. A first placement at 0.6 (step knob), one assignment: S1 230.0, S2 220.1, I1 386.1 (against 237.1, 222.9, 391.4 at 1); at 0.7: S1 225.2, S2 212.0, I1 389.4. It helps a single assignment, is a setting of global placement, and the second assignment gains more; the corpus flow places at the target density of the kit.
 
 ### First placement: stop and start of the second
 

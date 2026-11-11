@@ -217,14 +217,6 @@ const FIRST_PLACEMENT_KNOBS: [(&str, f64); 1] = [("place.global.overflow_stop", 
 /// them, without the pins. With it, the first placement ends after its macro legalisation and
 /// the second placement moves the macros again with the pins (measured on the pin assignment
 /// design page).
-/// The step knob of both global placements (`global_first` and `global`, with and without
-/// macros): a target density of 0.7 instead of the knob default 1.0. At 1.0 the large designs
-/// measured worse: the repair adds buffers with nowhere to go (ibex.full: a mean legalisation
-/// move of 75.6 um), the clock tree buffers land a median 166 um from their planned points on
-/// cva6 (8 um at 0.7), and the detailed router of the reference flow could not route our ibex
-/// sky130 placement. The reference flow uses 0.60 on these designs. A sweep may refine the value.
-const PLACEMENT_KNOBS: [(&str, f64); 1] = [("place.global.target_density", 0.7)];
-
 /// The step knob of the second global placement (`global`) that turns on cell inflation by the
 /// congestion of the routing grid of the kit, for a kit with routing data and a variant without
 /// memory macros ([`routability`]). With it ibex.full sky130 has 94 % less global routing
@@ -1151,6 +1143,9 @@ pub(crate) struct FloorplanRecord {
     pub aspect_ratio: f64,
     pub core_margin_um: f64,
     pub site: String,
+    /// The target density of both global placements (`place.global.target_density`), from the
+    /// kit (`place_density` in `bench/reference/synth.toml`).
+    pub place_density: f64,
     pub io_layers_horizontal: Vec<String>,
     pub io_layers_vertical: Vec<String>,
     /// The `--set` arguments of the run (`NAME=VALUE`), all knobs of the flow steps.
@@ -1205,6 +1200,7 @@ impl FloorplanRecord {
 impl FloorplanRecord {
     fn new(
         site: &str,
+        place_density: f64,
         io_layers: &crate::pulp::kit::IoLayers,
         extra_sets: &[String],
         tracks: &[crate::pulp::kit::TrackRow],
@@ -1214,6 +1210,7 @@ impl FloorplanRecord {
             aspect_ratio: FLOORPLAN_ASPECT_RATIO,
             core_margin_um: FLOORPLAN_CORE_MARGIN_UM,
             site: site.to_owned(),
+            place_density,
             io_layers_horizontal: io_layers.horizontal.clone(),
             io_layers_vertical: io_layers.vertical.clone(),
             extra_sets: extra_sets.to_vec(),
@@ -1408,7 +1405,8 @@ fn back_steps_timed(
                     &[]
                 };
             let timer_line = knobs;
-            let knobs: serde_json::Map<String, serde_json::Value> = PLACEMENT_KNOBS
+            let density = [("place.global.target_density", fp.place_density)];
+            let knobs: serde_json::Map<String, serde_json::Value> = density
                 .iter()
                 .chain(first)
                 .chain(macro_knobs)
@@ -1611,6 +1609,8 @@ struct Env<'a> {
     logs: &'a Path,
     dont_use: &'a [String],
     stage_c_kit: &'a StageCKit,
+    /// The target density of the global placements of the kit.
+    place_density: f64,
     tracks: &'a [crate::pulp::kit::TrackRow],
     tap: &'a TapKit,
     /// The clock tree data of the kit; none: the flow stops after placement.
@@ -1677,6 +1677,7 @@ fn prepare(env: &Env, v: &Variant, sdc_period_ps: Option<u64>) -> Result<Prepare
     std::fs::write(&sdc, text)?;
     let mut fp = FloorplanRecord::new(
         &env.stage_c_kit.site,
+        env.place_density,
         &env.stage_c_kit.io_layers,
         &env.o.extra_sets,
         env.tracks,
@@ -2589,6 +2590,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
     if cts.is_none() {
         println!("note: kit has no clock tree data (`cts_cells`): the flow stops after placement");
     }
+    let place_density = super::kit::place_density(&config, o.kit)?;
     let route = super::kit::route_kit(&config, o.kit)?;
     if route.is_none() {
         println!("note: kit has no routing data (`route_tile_um`): the flow does not route");
@@ -2621,6 +2623,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
         dont_use: &dont_use,
         timer_knobs: &timer_knobs,
         stage_c_kit: &kit.stage_c,
+        place_density,
         tracks: &tracks,
         tap: &tap,
         cts: cts.as_ref(),
@@ -2741,6 +2744,7 @@ mod tests {
     fn flow_steps(cts: Option<&CtsKit>, route: Option<&RouteGrid>) -> Vec<toml::Value> {
         let fp = FloorplanRecord::new(
             "unithd",
+            0.6,
             &crate::pulp::kit::IoLayers {
                 horizontal: vec!["met3".into()],
                 vertical: vec!["met2".into()],
@@ -2763,6 +2767,7 @@ mod tests {
             sc_app::Registry::standard(&sc_app::BuildId::from_parts("0", None, false)).unwrap();
         let fp = FloorplanRecord::new(
             "unithd",
+            0.6,
             &crate::pulp::kit::IoLayers {
                 horizontal: vec!["met3".into()],
                 vertical: vec!["met2".into()],
@@ -2810,6 +2815,7 @@ mod tests {
             Path::new("/x/s.sdc"),
             &FloorplanRecord::new(
                 "unithd",
+                0.6,
                 &crate::pulp::kit::IoLayers {
                     horizontal: vec!["met3".into()],
                     vertical: vec!["met2".into()],
@@ -2847,6 +2853,7 @@ mod tests {
             Path::new("/x/s.sdc"),
             &FloorplanRecord::new(
                 "unithd",
+                0.6,
                 &crate::pulp::kit::IoLayers {
                     horizontal: vec!["met3".into()],
                     vertical: vec!["met2".into()],
@@ -2882,8 +2889,8 @@ mod tests {
                 .get("place.global.target_density")
                 .cloned()
         };
-        assert_eq!(density("global_first"), Some(KnobValue::Float(0.7)));
-        assert_eq!(density("global"), Some(KnobValue::Float(0.7)));
+        assert_eq!(density("global_first"), Some(KnobValue::Float(0.6)));
+        assert_eq!(density("global"), Some(KnobValue::Float(0.6)));
         let steps = flow_steps(None, None);
         let init = |p: &str| {
             steps
@@ -2945,7 +2952,7 @@ mod tests {
             horizontal: vec!["M4".into()],
             vertical: vec!["M5".into()],
         };
-        let mut fp = FloorplanRecord::new("s", &io, &[], &[]);
+        let mut fp = FloorplanRecord::new("s", 0.6, &io, &[], &[]);
         fp.pdn = Some(k);
         let t = back_steps(Path::new("/x/s.sdc"), &fp, &tap(), None, None).unwrap();
         let at = |c: &str| t.find(&format!("command = \"{c}\"")).unwrap();
@@ -3239,6 +3246,7 @@ mod tests {
     fn taps_follow_the_floorplan_with_the_kit_cell_and_distance() {
         let fp = FloorplanRecord::new(
             "unithd",
+            0.6,
             &crate::pulp::kit::IoLayers {
                 horizontal: vec!["met3".into()],
                 vertical: vec!["met2".into()],
@@ -3276,6 +3284,7 @@ mod tests {
     fn a_variant_with_macros_blocks_the_halos_after_the_legalisation() {
         let mut fp = FloorplanRecord::new(
             "unithd",
+            0.6,
             &crate::pulp::kit::IoLayers {
                 horizontal: vec!["met3".into()],
                 vertical: vec!["met2".into()],
@@ -3323,8 +3332,8 @@ mod tests {
         assert_eq!(knob("global", mgp), Some(KnobValue::Float(0.1)));
         assert_eq!(knob("global", cgp), Some(KnobValue::Float(0.07)));
         let density = "place.global.target_density";
-        assert_eq!(knob("global_first", density), Some(KnobValue::Float(0.7)));
-        assert_eq!(knob("global", density), Some(KnobValue::Float(0.7)));
+        assert_eq!(knob("global_first", density), Some(KnobValue::Float(0.6)));
+        assert_eq!(knob("global", density), Some(KnobValue::Float(0.6)));
         assert!(step("global").contains(r#"init = "current""#), "{text}");
         assert!(step("legalize").contains(r#"scope = "all""#), "{text}");
         assert!(step("legalize_halo").contains(r#"scope = "all""#), "{text}");
@@ -3364,6 +3373,7 @@ mod tests {
     fn a_macro_def_fixes_the_macros_after_the_floorplan() {
         let mut fp = FloorplanRecord::new(
             "unithd",
+            0.6,
             &crate::pulp::kit::IoLayers {
                 horizontal: vec!["met3".into()],
                 vertical: vec!["met2".into()],
@@ -3454,6 +3464,7 @@ mod tests {
     fn a_macro_placer_places_the_macros_after_the_floorplan() {
         let mut fp = FloorplanRecord::new(
             "unithd",
+            0.6,
             &crate::pulp::kit::IoLayers {
                 horizontal: vec!["met3".into()],
                 vertical: vec!["met2".into()],
@@ -3510,6 +3521,7 @@ mod tests {
         let fp = |site: &str| {
             FloorplanRecord::new(
                 site,
+                0.6,
                 &crate::pulp::kit::IoLayers {
                     horizontal: vec!["h".into()],
                     vertical: vec!["v".into()],
@@ -3606,6 +3618,7 @@ mod tests {
     fn the_timing_steps_run_the_resize_rounds_with_the_timer_knobs() {
         let fp = FloorplanRecord::new(
             "unithd",
+            0.6,
             &crate::pulp::kit::IoLayers {
                 horizontal: vec!["met3".into()],
                 vertical: vec!["met2".into()],
@@ -3661,6 +3674,7 @@ mod tests {
         assert!(TIMED_STEPS.contains(&"io_latency"));
         let fp = FloorplanRecord::new(
             "unithd",
+            0.6,
             &crate::pulp::kit::IoLayers {
                 horizontal: vec!["met3".into()],
                 vertical: vec!["met2".into()],
@@ -3906,18 +3920,81 @@ mod tests {
     }
 
     #[test]
+    fn the_kit_has_a_placement_density_and_the_global_placements_take_it() {
+        let cfg = config_text();
+        let kit = |k| crate::pulp::kit::place_density(&cfg, k).unwrap();
+        assert_eq!(kit(Kit::Sky130), 0.6);
+        assert_eq!(kit(Kit::Asap7), 0.7);
+        // No entry is an error naming the key, for each kit.
+        let e =
+            crate::pulp::kit::place_density(&cfg.replace("place_density = 0.6", ""), Kit::Sky130)
+                .unwrap_err();
+        assert!(
+            format!("{e:#}").contains("kit `sky130_hd` has no `place_density`"),
+            "{e:#}"
+        );
+        let e =
+            crate::pulp::kit::place_density(&cfg.replace("place_density = 0.7", ""), Kit::Asap7)
+                .unwrap_err();
+        assert!(
+            format!("{e:#}").contains("kit `asap7` has no `place_density`"),
+            "{e:#}"
+        );
+        let e = crate::pulp::kit::place_density(
+            &cfg.replace("place_density = 0.7", "place_density = 1.5"),
+            Kit::Asap7,
+        )
+        .unwrap_err();
+        assert!(format!("{e:#}").contains("outside (0, 1]"), "{e:#}");
+        // The record decides the knob of both global placements.
+        let mut fp = FloorplanRecord::new(
+            "unithd",
+            0.7,
+            &crate::pulp::kit::IoLayers {
+                horizontal: vec!["met3".into()],
+                vertical: vec!["met2".into()],
+            },
+            &[],
+            &[],
+        );
+        let text = back_steps(Path::new("/x/s.sdc"), &fp, &tap(), None, None).unwrap();
+        let t: toml::Value = toml::from_str(&text).unwrap();
+        for p in ["global_first", "global"] {
+            let step = t["step"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|s| s["path"].as_str() == Some(p))
+                .unwrap();
+            assert_eq!(
+                step["knobs"]["place.global.target_density"].as_float(),
+                Some(0.7),
+                "{p}"
+            );
+        }
+        fp.place_density = 0.55;
+        let text = back_steps(Path::new("/x/s.sdc"), &fp, &tap(), None, None).unwrap();
+        assert!(text.contains("0.55"), "{text}");
+    }
+
+    #[test]
     fn the_kit_data_has_a_routing_grid_per_kit() {
         let cfg = config_text();
         let g = crate::pulp::kit::route_kit(&cfg, Kit::Sky130)
             .unwrap()
             .unwrap();
-        // The kit takes the published reserve of the tool: no entry, the knobs keep their defaults.
-        assert_eq!(g, grid());
+        // sky130 sets the reserve of the global router to 0.8; the rest is the plain grid.
+        let reserve = g.reserve.clone().unwrap();
+        assert_eq!((reserve.max, reserve.min), (Some(0.8), Some(0.8)));
+        assert_eq!((reserve.mid, reserve.slope), (None, None));
+        assert_eq!(reserve.layers.len(), 0);
+        assert_eq!(crate::place_eval::RouteGrid { reserve: None, ..g }, grid());
         let asap7 = crate::pulp::kit::route_kit(&cfg, Kit::Asap7)
             .unwrap()
             .unwrap();
         assert_eq!(asap7.min_layer, "M2");
         assert_eq!(asap7.max_layer, "M7");
+        assert!(asap7.reserve.is_none());
         let no_tile = cfg.replace("route_tile_um = 6.9", "route_tile_um_x = 6.9");
         assert!(crate::pulp::kit::route_kit(&no_tile, Kit::Sky130).is_err());
         let zero = cfg.replace("route_tile_um = 6.9", "route_tile_um = 0.0");
@@ -3979,6 +4056,7 @@ mod tests {
             Path::new("/x/default.sdc"),
             &FloorplanRecord::new(
                 "unithd",
+                0.6,
                 &crate::pulp::kit::IoLayers {
                     horizontal: vec!["met3".into()],
                     vertical: vec!["met2".into()],
@@ -4037,6 +4115,7 @@ mod tests {
     fn the_repair_runs_on_the_global_placement_with_the_timing_knobs() {
         let fp = FloorplanRecord::new(
             "unithd",
+            0.6,
             &crate::pulp::kit::IoLayers {
                 horizontal: vec!["met3".into()],
                 vertical: vec!["met2".into()],
@@ -4412,6 +4491,7 @@ mod tests {
             logs: &logs,
             dont_use: &[],
             stage_c_kit: &kit,
+            place_density: 0.6,
             tracks: &[],
             tap: &tap,
             cts: None,
@@ -4980,6 +5060,7 @@ mod tests {
     fn the_floorplan_record_is_what_floorplan_init_gets() {
         let mut fp = FloorplanRecord::new(
             "unithd",
+            0.6,
             &crate::pulp::kit::IoLayers {
                 horizontal: vec!["met3".into()],
                 vertical: vec!["met2".into()],

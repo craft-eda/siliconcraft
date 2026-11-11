@@ -91,6 +91,10 @@ pub struct Library {
     /// The capacity reserve of `route.global` (`route.estimate.reserve_*`).
     #[serde(default)]
     pub route_reserve: Option<crate::place_eval::ReserveKit>,
+    /// The target density of the global placements of `bench corpus pnr`
+    /// (`place.global.target_density`).
+    #[serde(default)]
+    pub place_density: Option<f64>,
     /// The cells that stand in for the driver and the load of a corpus constraint file.
     #[serde(default)]
     pub reference: Option<ReferenceCells>,

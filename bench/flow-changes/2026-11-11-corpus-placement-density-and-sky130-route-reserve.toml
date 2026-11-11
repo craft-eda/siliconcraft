@@ -1,0 +1,4 @@
+subject = "perf(place): corpus placement density per kit and sky130 global route reserve 0.8"
+date = "2026-11-11"
+text = "The corpus flow takes its placement target density from the kit (`place_density`: sky130 0.6 instead of 0.7, ASAP7 stays 0.7, as 0.6 gave no fewer violations there for +6.2 % HPWL) and the sky130 global router plans with a reserve of 0.8 instead of 0.9: ibex.minimal sky130 detailed route violations after 32 repair iterations 7 712 to 2 413 (density alone 3 009), route CPU 5 926 s to 3 059 s; ibex.full at iteration 8 275k to 79k (with wrong-way settings). Costs: HPWL +3 %, global route wire +3.1 % on ibex.minimal; setup WNS better on ibex.minimal (-1661 to -981 ps), worse on ibex.full (-11.3 to -12.4 ns) and cvfpu.fp32_fma (+96 ps to -733 ps)."
+stages = ["placement", "cts", "routing"]

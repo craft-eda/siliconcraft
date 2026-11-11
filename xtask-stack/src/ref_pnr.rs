@@ -2315,7 +2315,7 @@ mod tests {
         tmp
     }
 
-    const RECORD: &str = r#"{"utilisation":0.5,"aspect_ratio":1.0,"core_margin_um":5.0,"site":"unithd","io_layers_horizontal":["met3"],"io_layers_vertical":["met2"],"extra_sets":[]}"#;
+    const RECORD: &str = r#"{"utilisation":0.5,"aspect_ratio":1.0,"core_margin_um":5.0,"site":"unithd","place_density":0.6,"io_layers_horizontal":["met3"],"io_layers_vertical":["met2"],"extra_sets":[]}"#;
 
     /// The shape comes from the corpus run's record; no record, or a floorplan knob among its
     /// sets, is refused.
