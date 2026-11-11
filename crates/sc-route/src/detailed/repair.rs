@@ -1355,7 +1355,8 @@ pub(super) fn run_queue(
     else {
         return (none, 0, false, 0, 0);
     };
-    let before = local.check_region(w.rect);
+    let split = 8 * kit.tech.max_halo().max(1);
+    let before = local.check_region_split(w.rect, split);
     // Edits add index items that every query reads one by one: the index is built again once
     // they are a fraction of the built ones.
     let built = local.index.all().count();
@@ -1581,7 +1582,7 @@ pub(super) fn run_queue(
             }
         }
     }
-    if local.check_region(w.rect).len() >= before.len() {
+    if local.check_region_split(w.rect, split).len() >= before.len() {
         return (none, searches, true, failed, most(&tries));
     }
     let out: Vec<Routed> = current
@@ -1964,11 +1965,11 @@ impl Repair<'_> {
                 one_window_per_net(&mut plans, &mut claimed, k as usize);
                 // The rip-up, one edit per window in window order.
                 clock.serial("edit", || {
+                    let mut remove: Vec<u32> = Vec::new();
+                    let mut add: Vec<Shape> = Vec::new();
                     for (wi, ps) in mine.iter().zip(plans.iter_mut()) {
                         let rect = wins[*wi as usize].rect;
                         changed.extend(ps.iter().map(|p| p.net));
-                        let mut remove: Vec<u32> = Vec::new();
-                        let mut add: Vec<Shape> = Vec::new();
                         for p in ps.iter_mut() {
                             let g = &store[p.net as usize];
                             p.remove_wires.sort_unstable();
@@ -2006,11 +2007,14 @@ impl Repair<'_> {
                                 add.push(wire_shape(kit, w, id));
                             }
                         }
-                        let (new_ids, d, _) = engine.edit(&remove, &add);
-                        if let Some(d) = d {
-                            dirty.push(d);
-                        }
-                        let mut it = new_ids.into_iter();
+                        dirty.push(rect);
+                    }
+                    // One edit for the colour: the new shapes are numbered in window order, as
+                    // the edits one after the other number them.
+                    let (new_ids, d, _) = engine.edit_rects(&remove, &add);
+                    dirty.extend(d);
+                    let mut it = new_ids.into_iter();
+                    for ps in plans.iter() {
                         for p in ps.iter() {
                             let g = &mut store[p.net as usize];
                             for w in &p.keep {
@@ -2020,7 +2024,6 @@ impl Repair<'_> {
                                 }
                             }
                         }
-                        dirty.push(rect);
                     }
                 });
                 // The routes, in parallel.
@@ -2061,14 +2064,14 @@ impl Repair<'_> {
                 };
                 // The new metal, one edit per window in window order.
                 clock.serial("edit", || {
+                    let mut add: Vec<Shape> = Vec::new();
+                    let mut what: Vec<(u32, Vec<RoutedWire>, Vec<RoutedVia>)> = Vec::new();
                     for (ps, (routed, _, kept, failed, most)) in plans.iter().zip(&outs) {
                         if *kept {
                             stat.kept += 1;
                         }
                         stat.failed += failed;
                         stat.most_tries = stat.most_tries.max(*most);
-                        let mut add: Vec<Shape> = Vec::new();
-                        let mut what: Vec<(u32, Vec<RoutedWire>, Vec<RoutedVia>)> = Vec::new();
                         for (p, r) in ps.iter().zip(routed) {
                             if p.terms.is_empty() && p.inside.is_empty() && p.inside_vias.is_empty()
                             {
@@ -2092,29 +2095,28 @@ impl Repair<'_> {
                             }
                             what.push((p.net, wires, vias));
                         }
-                        let (new_ids, d, _) = engine.edit(&[], &add);
-                        if let Some(d) = d {
-                            dirty.push(d);
-                        }
-                        let mut it = new_ids.into_iter();
-                        for (net, wires, vias) in what {
-                            let g = &mut store[net as usize];
-                            for w in wires {
-                                if let Some(s) = it.next() {
-                                    wire_dbu += wire_len(&w);
-                                    g.wires.push((w, s));
-                                }
+                    }
+                    // One edit for the colour, the new shapes numbered in window order.
+                    let (new_ids, d, _) = engine.edit_rects(&[], &add);
+                    dirty.extend(d);
+                    let mut it = new_ids.into_iter();
+                    for (net, wires, vias) in what {
+                        let g = &mut store[net as usize];
+                        for w in wires {
+                            if let Some(s) = it.next() {
+                                wire_dbu += wire_len(&w);
+                                g.wires.push((w, s));
                             }
-                            for v in vias {
-                                let n = input.vias[v.via as usize].pieces.len();
-                                let first = it.next();
-                                for _ in 1..n {
-                                    it.next();
-                                }
-                                if let Some(s) = first {
-                                    n_vias += 1;
-                                    g.vias.push((v, s));
-                                }
+                        }
+                        for v in vias {
+                            let n = input.vias[v.via as usize].pieces.len();
+                            let first = it.next();
+                            for _ in 1..n {
+                                it.next();
+                            }
+                            if let Some(s) = first {
+                                n_vias += 1;
+                                g.vias.push((v, s));
                             }
                         }
                     }

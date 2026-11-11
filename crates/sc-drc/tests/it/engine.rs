@@ -212,3 +212,84 @@ fn a_window_engine_keeps_its_area_over_a_compaction() {
     e.compact().unwrap();
     assert_eq!(e.area, win, "the die-wide rail stretched the area");
 }
+
+#[test]
+fn the_check_in_sub_tiles_equals_the_check_of_the_region_at_any_thread_count() {
+    let t = full_tech();
+    let (e, _) = Engine::build(t, layout(900), Scope::Routed).unwrap();
+    let all = Rect {
+        lo: Point { x: 0, y: 0 },
+        hi: Point { x: 2000, y: 2000 },
+    };
+    let want = e.check_region(all);
+    assert!(want.len() > 50, "{}", want.len());
+    // The cuts of a 4 x 4 split lie at multiples of 500: violations owned on them stay once.
+    let on_cut = |v: &Violation| {
+        [v.rect.lo.x, v.rect.lo.y]
+            .iter()
+            .any(|c| *c > 0 && c % 500 == 0)
+    };
+    assert!(want.iter().any(on_cut), "no violation on a sub-tile edge");
+    for min_side in [1, 100, 500, 700, 5000] {
+        for n in [1, 2, 8] {
+            let got = sc_kernel::run_at(n, || e.check_region_split(all, min_side)).unwrap();
+            assert_eq!(got, want, "min_side {min_side} threads {n}");
+        }
+    }
+    // A region that does not start at zero and has odd sides.
+    let odd = Rect {
+        lo: Point { x: 37, y: 101 },
+        hi: Point { x: 1913, y: 1777 },
+    };
+    assert_eq!(e.check_region_split(odd, 100), e.check_region(odd));
+}
+
+#[test]
+fn one_edit_of_several_places_equals_the_edits_one_after_the_other() {
+    let t = full_tech();
+    let shapes = layout(300);
+    let n = shapes.len() as u32;
+    let (mut a, _) = Engine::build(t.clone(), shapes.clone(), Scope::Routed).unwrap();
+    let (mut b, _) = Engine::build(t, shapes, Scope::Routed).unwrap();
+    let edits: Vec<(Vec<u32>, Vec<Shape>)> = (0..4u32)
+        .map(|i| {
+            let x = 200 + 450 * i as i32;
+            (
+                (i * 20..i * 20 + 15).collect(),
+                vec![
+                    wire(0, i, x, 100, x + 400, 200),
+                    wire(2, i, x, 90, x + 100, 700),
+                ],
+            )
+        })
+        .collect();
+    let mut ids_a = Vec::new();
+    let mut dirty_a: Option<Rect> = None;
+    for (rm, add) in &edits {
+        let (ids, d, _) = a.edit(rm, add);
+        ids_a.extend(ids);
+        dirty_a = [dirty_a, d].into_iter().flatten().reduce(|p, q| p.union(&q));
+    }
+    let rm: Vec<u32> = edits.iter().flat_map(|e| e.0.iter().copied()).collect();
+    let add: Vec<Shape> = edits.iter().flat_map(|e| e.1.iter().copied()).collect();
+    let (ids_b, rects, _) = b.edit_rects(&rm, &add);
+    assert_eq!(ids_a, ids_b);
+    assert!(ids_b.first().is_some_and(|&i| i >= n));
+    // The rectangles are the changed region of the edits, as a list.
+    let hull = rects.iter().copied().reduce(|p, q| p.union(&q));
+    assert_eq!(hull, dirty_a);
+    let live = |e: &Engine| -> Vec<_> {
+        (0..e.shapes.len())
+            .filter(|&i| e.shape_alive[i])
+            .map(|i| (i, e.shapes[i].layer, e.shapes[i].rect, e.shapes[i].owner))
+            .collect()
+    };
+    assert_eq!(live(&a), live(&b));
+    let all = Rect {
+        lo: Point { x: -1000, y: -1000 },
+        hi: Point { x: 4000, y: 4000 },
+    };
+    let want = a.check_region(all);
+    assert!(!want.is_empty());
+    assert_eq!(want, b.check_region(all));
+}

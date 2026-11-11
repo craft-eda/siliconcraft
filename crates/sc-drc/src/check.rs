@@ -23,6 +23,9 @@ use crate::shape::Owner;
 use crate::violation::{Rule, Violation};
 use sc_db::library::LayerKind;
 
+/// The most sub-tiles per axis of [`Engine::check_region_split`].
+const SPLIT_AXIS: i64 = 4;
+
 /// A maximal rectangle with its polygon.
 #[derive(Clone, Copy)]
 struct Mr {
@@ -117,6 +120,43 @@ impl Engine {
     #[must_use]
     pub fn check_region(&self, region: Rect) -> Vec<Violation> {
         self.check_layers(region, |_| true)
+    }
+
+    /// [`Engine::check_region`] with the region cut into sub-tiles checked in parallel: at
+    /// most `SPLIT_AXIS` per axis, each at least `min_side` wide. Every violation has one
+    /// owning point and the sub-tiles tile the region half open, so the union in tile order,
+    /// sorted, equals the check of the region at any thread count. Called from inside a pool
+    /// task it adds tasks to the same pool (work stealing), so it neither oversubscribes nor
+    /// waits on a thread of its own.
+    #[must_use]
+    pub fn check_region_split(&self, region: Rect, min_side: i32) -> Vec<Violation> {
+        let cuts = |lo: i32, hi: i32| -> Vec<i32> {
+            let w = i64::from(hi) - i64::from(lo);
+            let n = (w / i64::from(min_side.max(1))).clamp(1, SPLIT_AXIS);
+            (0..=n)
+                .map(|i| i32::try_from(i64::from(lo) + w * i / n).unwrap_or(hi))
+                .collect()
+        };
+        let xs = cuts(region.lo.x, region.hi.x);
+        let ys = cuts(region.lo.y, region.hi.y);
+        let nx = xs.len() - 1;
+        let ny = ys.len() - 1;
+        if nx * ny <= 1 {
+            return self.check_region(region);
+        }
+        let lists = sc_kernel::rows::map_range(nx * ny, |t| {
+            let (i, j) = (t % nx, t / nx);
+            self.check_region(Rect {
+                lo: Point { x: xs[i], y: ys[j] },
+                hi: Point {
+                    x: xs[i + 1],
+                    y: ys[j + 1],
+                },
+            })
+        });
+        let mut out: Vec<Violation> = lists.into_iter().flatten().collect();
+        crate::violation::canonical(&mut out);
+        out
     }
 
     /// Every violation on the layers `keep` accepts whose owning point lies in `region` (half

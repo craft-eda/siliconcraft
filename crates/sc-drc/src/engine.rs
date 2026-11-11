@@ -595,16 +595,29 @@ impl Engine {
     }
 
     /// [`Engine::edit`], each warning with the number of its polygon.
-    #[allow(clippy::cast_possible_truncation, reason = "counts below 2^32")]
     pub fn edit_keyed(
         &mut self,
         remove: &[u32],
         add: &[Shape],
     ) -> (Vec<u32>, Option<Rect>, Vec<(u32, Diagnostic)>) {
-        let mut dirty: Option<Rect> = None;
-        let grow = |r: Rect, d: &mut Option<Rect>| {
-            *d = Some(d.map_or(r, |x| x.union(&r)));
-        };
+        let (ids, rects, warns) = self.edit_rects(remove, add);
+        let hull = rects.into_iter().reduce(|a, b| a.union(&b));
+        (ids, hull, warns)
+    }
+
+    /// [`Engine::edit_keyed`] with the changed region as the list of rectangles it is the hull
+    /// of (the removed and added shapes, the boxes of the old and new polygons). One call with
+    /// the edits of several places equals the calls one after the other in the shapes (the new
+    /// shapes are numbered in the order of `add`) and in the polygons (rebuilt whole from the
+    /// same shapes); only the numbers of the polygons may differ.
+    #[allow(clippy::cast_possible_truncation, reason = "counts below 2^32")]
+    pub fn edit_rects(
+        &mut self,
+        remove: &[u32],
+        add: &[Shape],
+    ) -> (Vec<u32>, Vec<Rect>, Vec<(u32, Diagnostic)>) {
+        let mut dirty: Vec<Rect> = Vec::new();
+        let grow = |r: Rect, d: &mut Vec<Rect>| d.push(r);
         let mut touched: BTreeSet<u32> = BTreeSet::new();
         for &s in remove {
             if self.shape_alive.get(s as usize) == Some(&true) {
