@@ -1886,6 +1886,12 @@ fn hold_rounds(v: &serde_json::Value, mut picked: serde_json::Value) -> serde_js
     picked
 }
 
+/// A `--set` of the `place.timing` namespace: it goes on the second global placement as a step
+/// knob, not on every step.
+fn is_timing_set(x: &str) -> bool {
+    x.starts_with("place.timing.")
+}
+
 /// Runs every step of the flow, in `run_dir`, at `threads` threads, with a fresh CPU and wall
 /// budget per stage of `plan`: a step gets what its stage has left, and a stage that spends more
 /// than its CPU budget (or [`WALL_FACTOR`] times it in wall time) fails the run at that step,
@@ -1894,12 +1900,6 @@ fn hold_rounds(v: &serde_json::Value, mut picked: serde_json::Value) -> serde_js
     clippy::too_many_lines,
     reason = "one run of the whole flow in one place, as `synth.rs`'s `run_steps`"
 )]
-/// A `--set` of the `place.timing` namespace: it goes on the second global placement as a step
-/// knob, not on every step.
-fn is_timing_set(x: &str) -> bool {
-    x.starts_with("place.timing.")
-}
-
 fn run_thread(
     env: &Env,
     v: &Variant,

@@ -579,7 +579,7 @@ pub(crate) fn descend_with(
                 hpwl_prev,
                 iters,
                 weights: weights.clone(),
-                weigher: weigher.as_deref().and_then(|w| w.save()),
+                weigher: weigher.as_deref().and_then(NetWeigher::save),
             });
             break;
         }
