@@ -187,6 +187,12 @@ impl Clock {
         Ok(out)
     }
 
+    /// A phase made of blocks that run in parallel inside: its wall time only (`busy` and `one`
+    /// are the wall time, the blocks report no more).
+    pub(crate) fn timed<R>(&mut self, name: &'static str, f: impl FnOnce() -> R) -> R {
+        self.serial(name, f)
+    }
+
     /// A serial phase.
     #[allow(
         clippy::disallowed_methods,

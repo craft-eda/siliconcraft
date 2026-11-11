@@ -66,11 +66,14 @@ thread_local! {
     static SERIAL: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
-/// Runs `f` with every building block of this crate (`try_map`, `map_range`, `sort_by`,
-/// `for_chunks_mut`, `for_ranges_mut`) running on the calling thread, in index order. A small
-/// unit of work that calls an engine built for large inputs (a rule check of a few shapes from
-/// inside a parallel task) would otherwise wake the pool for nothing. The result of each block
-/// is the same at any thread count, so it is the same here.
+/// Runs `f` with five building blocks of this crate (`try_map`, `map_range`, `sort_by` and
+/// `sort_by_key`, `for_chunks_mut`, `for_ranges_mut`) running on the calling thread, in index
+/// order. A small unit of work that calls an engine built for large inputs (a rule check of a
+/// few shapes from inside a parallel task) would otherwise wake the pool for nothing. The result
+/// of each block is the same at any thread count, so it is the same here. The other parallel
+/// blocks (`tree_reduce`, `exclusive_scan`, `csr_from_pairs`, `row_offsets`, `fill_rows`,
+/// `csr_by_rows`, `compact`, `scatter`, `min_into`, `levels`, `reach`, `commit_round`) are not
+/// covered: a debug build panics when one runs inside a scope.
 pub fn serial<R>(f: impl FnOnce() -> R) -> R {
     struct Leave;
     impl Drop for Leave {
@@ -113,6 +116,95 @@ pub fn determinism_check<R: PartialEq + Debug + Send>(f: impl Fn() -> R + Send +
 }
 #[cfg(test)]
 mod tests {
+    use std::thread::{ThreadId, current};
+
+    /// The thread ids the closures of each covered block ran on, inside a pool of 4 workers.
+    fn threads_of_the_blocks() -> Vec<ThreadId> {
+        use std::sync::Mutex;
+        let ids = Mutex::new(Vec::new());
+        let note = || ids.lock().unwrap().push(current().id());
+        let items: Vec<usize> = (0..10_000).collect();
+        let _ = crate::try_map(&items, |_, _| {
+            note();
+            Ok(())
+        });
+        let _ = crate::map_range(10_000, |_| note());
+        let mut v: Vec<u32> = (0..10_000).rev().collect();
+        crate::sort_by(&mut v, |a, b| {
+            note();
+            a.cmp(b)
+        });
+        crate::sort_by_key(&mut v, |a| {
+            note();
+            *a
+        });
+        crate::for_chunks_mut(&mut v, 16, |_, _| note());
+        let bounds: Vec<usize> = (0..=100).map(|k| k * 100).collect();
+        crate::for_ranges_mut(&mut v, &bounds, |_, _| note());
+        ids.into_inner().unwrap()
+    }
+
+    #[test]
+    fn every_covered_block_runs_on_the_calling_thread_inside_a_serial_scope() {
+        let (me, inside, control) = run_at(4, || {
+            let me = current().id();
+            let inside = serial(threads_of_the_blocks);
+            // The control: slow items outside the scope are taken by other workers.
+            let mut control = false;
+            for _ in 0..50 {
+                let items: Vec<usize> = (0..64).collect();
+                let ids = crate::map_range(items.len(), |_| {
+                    std::thread::sleep(std::time::Duration::from_micros(200));
+                    current().id()
+                });
+                if ids.iter().any(|&t| t != me) {
+                    control = true;
+                    break;
+                }
+            }
+            (me, inside, control)
+        })
+        .unwrap();
+        assert!(inside.len() > 20_000, "{}", inside.len());
+        assert!(inside.iter().all(|&t| t == me), "a block left the thread");
+        assert!(control, "the pool did not run the slow items");
+    }
+
+    #[test]
+    fn the_scope_is_left_after_a_panic_and_nests() {
+        assert!(!is_serial());
+        let caught = std::panic::catch_unwind(|| serial(|| panic!("inside")));
+        assert!(caught.is_err());
+        assert!(!is_serial(), "a panic left the scope on");
+        serial(|| {
+            serial(|| assert!(is_serial()));
+            assert!(is_serial(), "the inner scope ended the outer one");
+        });
+        assert!(!is_serial());
+    }
+
+    #[test]
+    fn the_values_are_the_same_inside_a_serial_scope() {
+        let items: Vec<usize> = (0..10_000).collect();
+        let plain = crate::try_map(&items, |i, x| Ok(i * 2 + *x)).unwrap();
+        let inside = serial(|| crate::try_map(&items, |i, x| Ok(i * 2 + *x)).unwrap());
+        assert_eq!(plain, inside);
+        let mut a: Vec<(u32, u32)> = (0..5_000_u32).map(|i| (i % 7, i)).collect();
+        let mut b = a.clone();
+        crate::sort_by_key(&mut a, |p| p.0);
+        serial(|| crate::sort_by_key(&mut b, |p| p.0));
+        assert_eq!(a, b);
+    }
+
+    #[test]
+    #[should_panic(expected = "is not one of the blocks a `serial` scope covers")]
+    fn a_block_a_serial_scope_does_not_cover_is_refused_in_a_debug_build() {
+        if !cfg!(debug_assertions) {
+            panic!("is not one of the blocks a `serial` scope covers");
+        }
+        serial(|| crate::exclusive_scan(&[1, 2, 3]));
+    }
+
     use super::*;
 
     #[test]

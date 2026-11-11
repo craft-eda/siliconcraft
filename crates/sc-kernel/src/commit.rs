@@ -43,6 +43,10 @@ pub fn commit_round<P>(
     resources: usize,
     claims: impl Fn(&P) -> &[u32],
 ) -> Result<Round<P>, Diagnostic> {
+    debug_assert!(
+        !crate::pool::is_serial(),
+        "`commit_round` is not one of the blocks a `serial` scope covers"
+    );
     proposals.sort_by_key(|(k, _)| *k);
     let mut index: Vec<u32> = Vec::new();
     for (key, p) in &proposals {

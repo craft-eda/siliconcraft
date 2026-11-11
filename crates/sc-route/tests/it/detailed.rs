@@ -1809,6 +1809,13 @@ fn the_first_pass_queue_refuses_a_set_of_points() {
     };
     let err = route(&i, e.clone(), &o, &Job::default()).unwrap_err();
     assert_eq!(err.code().as_str(), "RTE0039");
+    assert!(
+        err.message.contains("`route.detailed.first_inner` above 0")
+            && err.message.contains("`route.detailed.access_points` off")
+            && err.message.contains("one point per pin"),
+        "{}",
+        err.message
+    );
     // With one point per pin the queue runs.
     let one = DetailedOptions {
         access_points: false,

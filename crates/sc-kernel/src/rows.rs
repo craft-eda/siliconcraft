@@ -112,6 +112,10 @@ pub fn for_ranges_mut<T: Send>(
 /// sum (`rows + 1` entries). `None` when the total does not fit `u32`.
 #[must_use]
 pub fn row_offsets(rows: usize, len: impl Fn(usize) -> u32 + Sync) -> Option<Vec<u32>> {
+    debug_assert!(
+        !crate::pool::is_serial(),
+        "`row_offsets` is not one of the blocks a `serial` scope covers"
+    );
     // One item per row: rayon splits the rows however it likes, each count has one writer.
     exclusive_scan(&map_range(rows, len))
 }
@@ -125,6 +129,10 @@ pub fn fill_rows<T: Copy + Send + Sync>(
     init: T,
     fill: impl Fn(usize, &mut [T]) + Sync,
 ) -> Vec<T> {
+    debug_assert!(
+        !crate::pool::is_serial(),
+        "`fill_rows` is not one of the blocks a `serial` scope covers"
+    );
     let total = offsets.last().map_or(0, |&t| t as usize);
     let mut items = map_range(total, |_| init);
     let ranges = cost_ranges(offsets);
@@ -154,6 +162,10 @@ pub fn csr_by_rows<T: Copy + Send + Sync>(
     len: impl Fn(usize) -> u32 + Sync,
     fill: impl Fn(usize, &mut [T]) + Sync,
 ) -> Option<Csr<T>> {
+    debug_assert!(
+        !crate::pool::is_serial(),
+        "`csr_by_rows` is not one of the blocks a `serial` scope covers"
+    );
     let offsets = row_offsets(rows, len)?;
     let items = fill_rows(&offsets, init, fill);
     Some(Csr { offsets, items })
@@ -168,6 +180,10 @@ pub fn csr_by_rows<T: Copy + Send + Sync>(
 /// When `n` does not fit `u32`.
 #[must_use]
 pub fn compact(n: usize, keep: impl Fn(usize) -> bool + Sync) -> Vec<u32> {
+    debug_assert!(
+        !crate::pool::is_serial(),
+        "`compact` is not one of the blocks a `serial` scope covers"
+    );
     let blocks = n.div_ceil(GRAIN);
     let block = |b: usize| b * GRAIN..((b + 1) * GRAIN).min(n);
     let offsets = row_offsets(blocks, |b| {
@@ -213,6 +229,10 @@ pub fn scatter(
     items: usize,
     f: impl Fn(usize) -> Option<(u32, u32)> + Sync,
 ) -> Vec<u32> {
+    debug_assert!(
+        !crate::pool::is_serial(),
+        "`scatter` is not one of the blocks a `serial` scope covers"
+    );
     use std::sync::atomic::{AtomicU32, Ordering};
     let out: Vec<AtomicU32> = (0..len)
         .into_par_iter()
@@ -251,6 +271,10 @@ pub fn min_into(
     items: usize,
     f: impl Fn(usize) -> Option<(u32, u32)> + Sync,
 ) -> Vec<u32> {
+    debug_assert!(
+        !crate::pool::is_serial(),
+        "`min_into` is not one of the blocks a `serial` scope covers"
+    );
     use std::sync::atomic::{AtomicU32, Ordering};
     let out: Vec<AtomicU32> = map_range(len, |_| AtomicU32::new(init));
     (0..items.div_ceil(GRAIN)).into_par_iter().for_each(|b| {

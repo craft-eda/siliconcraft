@@ -1397,28 +1397,6 @@ pub(super) fn route_window(
     out.cross.sort_unstable_by_key(|x| x.0);
     out.cross.dedup_by_key(|x| x.0);
     if let Some(base) = base {
-        // The terminals the queue keeps are the points the pins ended at.
-        for (k, r) in routes.iter().enumerate() {
-            for &(pin, at) in &r.picked {
-                let Some(tm) = terms[k].iter().find(|x| x.pin == Some(pin)) else {
-                    continue;
-                };
-                let Some(q) = tm.pts.iter().position(|x| *x == at) else {
-                    continue;
-                };
-                if let Some(e) = fixed_terms[k].iter_mut().find(|e| e.2 == Some(pin)) {
-                    e.0 = at.layer;
-                    e.1 = at.at;
-                    e.3 = Term {
-                        nodes: vec![tm.nodes[q]],
-                        pad: tm.pads[q],
-                        free: None,
-                        price: vec![0],
-                        ..Term::default()
-                    };
-                }
-            }
-        }
         let failed: Vec<bool> = routes.iter().map(|r| r.failed).collect();
         super::repair::first_pass_queue(
             options,

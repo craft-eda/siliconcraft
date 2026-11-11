@@ -17,6 +17,10 @@ pub fn tree_reduce<T: Sync, R: Send>(
     leaf: impl Fn(&[T]) -> R + Sync,
     combine: impl Fn(R, R) -> R + Sync,
 ) -> Option<R> {
+    debug_assert!(
+        !crate::pool::is_serial(),
+        "`tree_reduce` is not one of the blocks a `serial` scope covers"
+    );
     let mut level: Vec<R> = items.par_chunks(grain.max(1)).map(&leaf).collect();
     while level.len() > 1 {
         let mut pairs = Vec::with_capacity(level.len().div_ceil(2));

@@ -56,6 +56,10 @@ pub fn levels(
     succ: &Csr<u32>,
     check: impl Fn() -> Result<(), Diagnostic>,
 ) -> Result<Levels, Diagnostic> {
+    debug_assert!(
+        !crate::pool::is_serial(),
+        "`levels` is not one of the blocks a `serial` scope covers"
+    );
     let indeg: Vec<AtomicU32> = map_range(n, |_| AtomicU32::new(0));
     succ.items.par_chunks(GRAIN).for_each(|c| {
         for &w in c {
@@ -126,6 +130,10 @@ pub fn reach(
     seeds: Vec<u32>,
     next: impl Fn(u32, &mut dyn FnMut(u32)) + Sync,
 ) -> Vec<u64> {
+    debug_assert!(
+        !crate::pool::is_serial(),
+        "`reach` is not one of the blocks a `serial` scope covers"
+    );
     let words: Vec<AtomicU64> = map_range(n.div_ceil(64), |_| AtomicU64::new(0));
     let claim = |v: u32| {
         let bit = 1_u64 << (v % 64);

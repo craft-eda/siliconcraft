@@ -13,6 +13,10 @@ use crate::reduce::GRAIN;
 /// thread count.
 #[must_use]
 pub fn exclusive_scan(counts: &[u32]) -> Option<Vec<u32>> {
+    debug_assert!(
+        !crate::pool::is_serial(),
+        "`exclusive_scan` is not one of the blocks a `serial` scope covers"
+    );
     let sums: Vec<u64> = counts
         .par_chunks(GRAIN)
         .map(|c| c.iter().map(|&x| u64::from(x)).sum::<u64>())

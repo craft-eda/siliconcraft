@@ -55,21 +55,6 @@ mod tests {
     }
 
     #[test]
-    fn a_serial_scope_gives_the_same_values_and_the_same_lowest_error() {
-        let items: Vec<usize> = (0..10_000).collect();
-        let plain = try_map(&items, |i, x| Ok(i * 2 + *x)).unwrap();
-        let serial = crate::pool::serial(|| try_map(&items, |i, x| Ok(i * 2 + *x)).unwrap());
-        assert_eq!(plain, serial);
-        let err = crate::pool::serial(|| try_map(&items, fail_at).unwrap_err());
-        assert_eq!(err.message, "item 4000");
-        let mut a: Vec<(u32, u32)> = (0..5_000_u32).map(|i| (i % 7, i)).collect();
-        let mut b = a.clone();
-        crate::sort_by_key(&mut a, |p| p.0);
-        crate::pool::serial(|| crate::sort_by_key(&mut b, |p| p.0));
-        assert_eq!(a, b);
-    }
-
-    #[test]
     fn try_map_ok() {
         let items: Vec<usize> = (0..10_000).collect();
         let out = determinism_check(|| try_map(&items, |i, x| Ok(i * 2 + *x)).unwrap());

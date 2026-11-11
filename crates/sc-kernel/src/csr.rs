@@ -25,6 +25,10 @@ pub fn csr_from_pairs<T: Copy + Send + Sync>(
     rows: usize,
     pairs: &[(u32, T)],
 ) -> Result<Csr<T>, Diagnostic> {
+    debug_assert!(
+        !crate::pool::is_serial(),
+        "`csr_from_pairs` is not one of the blocks a `serial` scope covers"
+    );
     if u32::try_from(pairs.len()).is_err() {
         return Err(Diagnostic::new(
             codes::LIMIT,

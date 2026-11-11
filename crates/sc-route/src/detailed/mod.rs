@@ -729,7 +729,7 @@ pub fn route(
     let chosen_input = if picks.is_empty() {
         None
     } else {
-        Some(with_picks(input, &picks)?)
+        Some(with_picks(input, &picks, &mut clock)?)
     };
     let orig = input;
     let input = chosen_input.as_ref().unwrap_or(input);
@@ -743,7 +743,7 @@ pub fn route(
         };
         // The repair checks on one engine of the fixed shapes and the routes.
         let mut fixed = store.into_shapes();
-        swap_access_vias(&mut fixed, orig, &picks);
+        swap_access_vias(&mut fixed, orig, &picks, &mut clock);
         let (kept, rep) = r.run(&tech_arc, fixed, routes, job, &mut clock)?;
         routes = kept;
         report = rep;
@@ -791,17 +791,34 @@ pub fn route(
 }
 
 /// The input of the steps after the windows: the nets with the terminal of each pin in `picks`
-/// at the point the route chose. The guides are not carried (the repair takes them apart), and
-/// the nets are made in parallel in chunks, from the picks sorted by net and pin.
-fn with_picks(input: &DetailedInput, picks: &[window::Pick]) -> Result<DetailedInput, Diagnostic> {
+/// at the point the route chose. The guides are not carried (the repair takes them apart).
+///
+/// Parallel: the picks are sorted by net and pin by the kernel's sort, and the nets are made in
+/// tasks cut by their terminal count (`cost_ranges`), so one large net does not stall a task.
+/// Memory beyond the input: this second copy holds the terminals of every net (their count
+/// times the size of a `Terminal`, 16 bytes each, plus a header per net) until the end of the
+/// pass; the alternative points and the guides are not copied.
+fn with_picks(
+    input: &DetailedInput,
+    picks: &[window::Pick],
+    clock: &mut crate::access::Clock,
+) -> Result<DetailedInput, Diagnostic> {
     let mut sorted = picks.to_vec();
-    sorted.sort_unstable_by_key(|p| (p.net, p.pin));
-    let ranges: Vec<(usize, usize)> = (0..input.nets.len())
-        .step_by(1 << 12)
-        .map(|s| (s, (s + (1 << 12)).min(input.nets.len())))
-        .collect();
-    let parts = sc_kernel::try_map(&ranges, |_, &(s, e)| {
-        Ok((s..e)
+    sc_kernel::sort_by_key(&mut sorted, |p| (p.net, p.pin));
+    // The terminals per net, as the cost of a net; a count that does not fit 32 bits is cut by
+    // net count instead.
+    let offsets = sc_kernel::row_offsets(input.nets.len(), |k| {
+        u32::try_from(input.nets[k].terminals.len()).unwrap_or(u32::MAX)
+    });
+    let ranges = match offsets {
+        Some(o) => sc_kernel::cost_ranges(&o),
+        None => (0..input.nets.len())
+            .step_by(1 << 12)
+            .map(|s| s..(s + (1 << 12)).min(input.nets.len()))
+            .collect(),
+    };
+    let parts = clock.map("picks", &ranges, |_, r| {
+        Ok(r.clone()
             .map(|k| {
                 let n = &input.nets[k];
                 let mut terminals = n.terminals.clone();
@@ -828,47 +845,103 @@ fn with_picks(input: &DetailedInput, picks: &[window::Pick]) -> Result<DetailedI
     })
 }
 
-/// The shapes of the via of a terminal of `net`, with their owner, as the store holds them.
-fn access_keys(input: &DetailedInput, net: u32, t: &Terminal, out: &mut Vec<(u16, Owner, Rect)>) {
-    let Some(v) = t.via.and_then(|v| input.vias.get(v as usize)) else {
-        return;
-    };
+/// A shape of a via as the store holds it: layer, owner, rectangle.
+type Key = (u16, Owner, Rect);
+
+/// The shapes of the via of terminal `t` of net `net`, with their owner, as the store holds them.
+fn access_keys(input: &DetailedInput, net: u32, t: &Terminal) -> impl Iterator<Item = Key> {
     let id = input.nets[net as usize].id;
-    for p in &v.pieces {
-        out.push((p.layer, Owner::Net(id), window::moved(p.rect, t.at)));
-    }
+    t.via
+        .and_then(|v| input.vias.get(v as usize))
+        .into_iter()
+        .flat_map(|v| v.pieces.iter())
+        .map(move |p| (p.layer, Owner::Net(id), window::moved(p.rect, t.at)))
+}
+
+/// The rows of the keys of a via per pick: `which` 0 the preferred via of the pin, 1 the via of
+/// the point it ended at.
+fn pick_keys(input: &DetailedInput, picks: &[window::Pick], which: u8) -> Vec<Key> {
+    let of = |p: &window::Pick| {
+        if which == 0 {
+            input.nets[p.net as usize].terminals[p.pin as usize]
+        } else {
+            p.at
+        }
+    };
+    let init = (
+        0,
+        Owner::FloatingPower,
+        Rect {
+            lo: Point { x: 0, y: 0 },
+            hi: Point { x: 0, y: 0 },
+        },
+    );
+    sc_kernel::csr_by_rows(
+        picks.len(),
+        init,
+        |k| {
+            let t = of(&picks[k]);
+            t.via
+                .and_then(|v| input.vias.get(v as usize))
+                .map_or(0, |v| u32::try_from(v.pieces.len()).unwrap_or(0))
+        },
+        |k, row| {
+            for (slot, key) in row
+                .iter_mut()
+                .zip(access_keys(input, picks[k].net, &of(&picks[k])))
+            {
+                *slot = key;
+            }
+        },
+    )
+    .map_or_else(Vec::new, |c| c.items)
 }
 
 /// Takes the shapes of the preferred access via of each pin of `picks` out of `fixed` and puts
 /// the shapes of the via of the point it ended at in. The store holds the preferred vias as
 /// obstacles while the windows route: a reservation of the point against other nets.
-fn swap_access_vias(fixed: &mut Vec<sc_drc::Shape>, input: &DetailedInput, picks: &[window::Pick]) {
+///
+/// Parallel: the keys come from `csr_by_rows`, they are sorted by the kernel's sort, and the
+/// shapes to keep are found by `compact` and gathered by `map_range`. Memory: the gathered
+/// copy of `fixed` exists next to the old one while it is made (two times the shapes, 40 bytes
+/// each), then the old one is dropped.
+fn swap_access_vias(
+    fixed: &mut Vec<sc_drc::Shape>,
+    input: &DetailedInput,
+    picks: &[window::Pick],
+    clock: &mut crate::access::Clock,
+) {
     if picks.is_empty() {
         return;
     }
-    let (mut out, mut add) = (Vec::new(), Vec::new());
-    for p in picks {
-        let net = &input.nets[p.net as usize];
-        access_keys(input, p.net, &net.terminals[p.pin as usize], &mut out);
-        access_keys(input, p.net, &p.at, &mut add);
-    }
-    out.sort_unstable();
-    out.dedup();
-    let before = fixed.len();
-    fixed.retain(|s| out.binary_search(&(s.layer, s.owner, s.rect)).is_err());
-    // Every preferred via of a pin that went elsewhere was in the store.
-    debug_assert!(
-        before - fixed.len() >= out.len(),
-        "the preferred via of a pin that took another point is not in the store"
-    );
-    add.sort_unstable();
-    add.dedup();
-    fixed.extend(add.into_iter().map(|(layer, owner, rect)| sc_drc::Shape {
-        layer,
-        owner,
-        rect,
-        class: sc_drc::Class::Routed,
-    }));
+    clock.timed("swap_access", || {
+        let mut out = pick_keys(input, picks, 0);
+        sc_kernel::sort_by_key(&mut out, |k| *k);
+        let firsts = sc_kernel::compact(out.len(), |i| i == 0 || out[i] != out[i - 1]);
+        let mut add = pick_keys(input, picks, 1);
+        sc_kernel::sort_by_key(&mut add, |k| *k);
+        let add_firsts = sc_kernel::compact(add.len(), |i| i == 0 || add[i] != add[i - 1]);
+        let keep = sc_kernel::compact(fixed.len(), |i| {
+            let s = &fixed[i];
+            out.binary_search(&(s.layer, s.owner, s.rect)).is_err()
+        });
+        // Every preferred via of a pin that went elsewhere was in the store.
+        debug_assert!(
+            fixed.len() - keep.len() >= firsts.len(),
+            "the preferred via of a pin that took another point is not in the store"
+        );
+        let mut kept = sc_kernel::map_range(keep.len(), |k| fixed[keep[k] as usize]);
+        kept.extend(add_firsts.iter().map(|&i| {
+            let (layer, owner, rect) = add[i as usize];
+            sc_drc::Shape {
+                layer,
+                owner,
+                rect,
+                class: sc_drc::Class::Routed,
+            }
+        }));
+        *fixed = kept;
+    });
 }
 
 /// True when the shapes of `r` connect all the terminals of `net`: per layer the rectangles
