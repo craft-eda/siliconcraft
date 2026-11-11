@@ -2014,8 +2014,8 @@ impl Repair<'_> {
                     let (new_ids, d, _) = engine.edit_rects(&remove, &add);
                     dirty.extend(d);
                     let mut it = new_ids.into_iter();
-                    for ps in plans.iter() {
-                        for p in ps.iter() {
+                    for ps in &plans {
+                        for p in ps {
                             let g = &mut store[p.net as usize];
                             for w in &p.keep {
                                 if let Some(s) = it.next() {

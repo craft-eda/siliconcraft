@@ -246,14 +246,14 @@ fn the_check_in_sub_tiles_equals_the_check_of_the_region_at_any_thread_count() {
 
 #[test]
 fn one_edit_of_several_places_equals_the_edits_one_after_the_other() {
-    let t = full_tech();
+    let tech = full_tech();
     let shapes = layout(300);
-    let n = shapes.len() as u32;
-    let (mut a, _) = Engine::build(t.clone(), shapes.clone(), Scope::Routed).unwrap();
-    let (mut b, _) = Engine::build(t, shapes, Scope::Routed).unwrap();
+    let first_new = u32::try_from(shapes.len()).unwrap();
+    let (mut seq, _) = Engine::build(tech.clone(), shapes.clone(), Scope::Routed).unwrap();
+    let (mut batch, _) = Engine::build(tech, shapes, Scope::Routed).unwrap();
     let edits: Vec<(Vec<u32>, Vec<Shape>)> = (0..4u32)
         .map(|i| {
-            let x = 200 + 450 * i as i32;
+            let x = 200 + 450 * i32::try_from(i).unwrap();
             (
                 (i * 20..i * 20 + 15).collect(),
                 vec![
@@ -266,17 +266,20 @@ fn one_edit_of_several_places_equals_the_edits_one_after_the_other() {
     let mut ids_a = Vec::new();
     let mut dirty_a: Option<Rect> = None;
     for (rm, add) in &edits {
-        let (ids, d, _) = a.edit(rm, add);
+        let (ids, d, _) = seq.edit(rm, add);
         ids_a.extend(ids);
-        dirty_a = [dirty_a, d].into_iter().flatten().reduce(|p, q| p.union(&q));
+        dirty_a = [dirty_a, d]
+            .into_iter()
+            .flatten()
+            .reduce(|lo, hi| lo.union(&hi));
     }
     let rm: Vec<u32> = edits.iter().flat_map(|e| e.0.iter().copied()).collect();
     let add: Vec<Shape> = edits.iter().flat_map(|e| e.1.iter().copied()).collect();
-    let (ids_b, rects, _) = b.edit_rects(&rm, &add);
+    let (ids_b, rects, _) = batch.edit_rects(&rm, &add);
     assert_eq!(ids_a, ids_b);
-    assert!(ids_b.first().is_some_and(|&i| i >= n));
-    // The rectangles are the changed region of the edits, as a list.
-    let hull = rects.iter().copied().reduce(|p, q| p.union(&q));
+    assert!(ids_b.first().is_some_and(|&i| i >= first_new));
+    // The rectangles are the changed region of the edits, as seq list.
+    let hull = rects.iter().copied().reduce(|lo, hi| lo.union(&hi));
     assert_eq!(hull, dirty_a);
     let live = |e: &Engine| -> Vec<_> {
         (0..e.shapes.len())
@@ -284,12 +287,12 @@ fn one_edit_of_several_places_equals_the_edits_one_after_the_other() {
             .map(|i| (i, e.shapes[i].layer, e.shapes[i].rect, e.shapes[i].owner))
             .collect()
     };
-    assert_eq!(live(&a), live(&b));
+    assert_eq!(live(&seq), live(&batch));
     let all = Rect {
         lo: Point { x: -1000, y: -1000 },
         hi: Point { x: 4000, y: 4000 },
     };
-    let want = a.check_region(all);
-    assert!(!want.is_empty());
-    assert_eq!(want, b.check_region(all));
+    let want = seq.check_region(all);
+    assert!(want.len() > 5, "{}", want.len());
+    assert_eq!(want, batch.check_region(all));
 }
