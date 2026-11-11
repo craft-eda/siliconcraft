@@ -900,6 +900,9 @@ pub(super) struct Term {
     pub pads: Vec<bool>,
     /// The point of each node.
     pub pts: Vec<Terminal>,
+    /// Per node the price of the markers over the shapes of the access via at its point (the
+    /// pad and cut pieces of its own via, off-grid points included); empty for none.
+    pub marked: Vec<u32>,
 }
 
 impl Router<'_> {
@@ -1781,9 +1784,12 @@ pub(super) fn grow_tree(
                         continue;
                     }
                     s.target[n as usize] = epoch;
-                    // A point of a pin set pays for the metal its pad would meet.
+                    // A point of a pin set pays for the metal its pad would meet, and for the
+                    // violations (and their history) over the shapes of its own access via.
                     let c = if x.pin.is_some() {
-                        let m = pad_marks(router, me, n).min(u64::from(u32::MAX));
+                        let m = (pad_marks(router, me, n)
+                            + u64::from(x.marked.get(q).copied().unwrap_or(0)))
+                        .min(u64::from(u32::MAX));
                         c.saturating_add(m as u32)
                     } else {
                         c
@@ -1978,7 +1984,7 @@ pub(super) fn grow_tree(
 
 /// True when the point of `t` lies on a track of its layer and on a track of a neighbouring layer
 /// (a crossing of the graph when those tracks are kept).
-fn on_tracks(kit: &Kit<'_>, t: &Terminal) -> bool {
+pub(super) fn on_tracks(kit: &Kit<'_>, t: &Terminal) -> bool {
     let l = usize::from(t.layer);
     let info = &kit.layers[l];
     let (across, along) = if info.horizontal {
@@ -1995,7 +2001,7 @@ fn on_tracks(kit: &Kit<'_>, t: &Terminal) -> bool {
 }
 
 /// The shapes of the via of access point `t` of net `owner`, as the check places them.
-fn via_shapes(input: &DetailedInput, owner: u32, t: &Terminal) -> Vec<Shape> {
+pub(super) fn via_shapes(input: &DetailedInput, owner: u32, t: &Terminal) -> Vec<Shape> {
     let Some(v) = t.via.and_then(|v| input.vias.get(v as usize)) else {
         return Vec::new();
     };
@@ -2082,11 +2088,42 @@ fn via_clean(
     pref: &Terminal,
     alt: &Terminal,
 ) -> bool {
+    let theirs = via_shapes(input, me, pref);
+    via_clean_in(
+        cx.local,
+        cx.store.tech(),
+        kit,
+        input,
+        me,
+        alt,
+        &Own::Covered(&theirs),
+    )
+}
+
+/// What a check of an access via does with the shapes of its own net in the engine.
+pub(super) enum Own<'a> {
+    /// The shapes inside a shape of the list (the preferred via of the same pin) go with it, the
+    /// others stay.
+    Covered(&'a [Shape]),
+    /// The routed shapes of the net are left out (they are ripped up with the net); the fixed
+    /// shapes stay, and the listed shapes (the access vias of its other pins) are added.
+    Ripped(&'a [Shape]),
+}
+
+/// The check of [`via_clean`] over the engine `local`.
+pub(super) fn via_clean_in(
+    local: &Engine,
+    tech: &Arc<sc_drc::Tech>,
+    kit: &Kit<'_>,
+    input: &DetailedInput,
+    me: u32,
+    alt: &Terminal,
+    own: &Own<'_>,
+) -> bool {
     if alt.via.and_then(|v| input.vias.get(v as usize)).is_none() {
         return true;
     }
     let mine = via_shapes(input, me, alt);
-    let theirs = via_shapes(input, me, pref);
     let mut shapes = mine.clone();
     let via_box = box_of(&mine);
     let mut layers: Vec<u16> = mine.iter().map(|x| x.layer).collect();
@@ -2096,19 +2133,23 @@ fn via_clean(
         let halo = kit.tech.halo(usize::from(layer));
         for m in mine.iter().filter(|x| x.layer == layer) {
             let q = grown(m.rect, halo);
-            for (poly, _, piece) in cx.local.maxrects(layer, q) {
-                let owner = cx.local.polys[poly as usize].owner;
-                // A shape of the preferred via of the pin goes with it.
-                if owner == Owner::Net(me)
-                    && theirs.iter().any(|t| {
-                        t.layer == layer
-                            && t.rect.lo.x <= piece.rect.lo.x
-                            && t.rect.lo.y <= piece.rect.lo.y
-                            && t.rect.hi.x >= piece.rect.hi.x
-                            && t.rect.hi.y >= piece.rect.hi.y
-                    })
-                {
-                    continue;
+            for (poly, _, piece) in local.maxrects(layer, q) {
+                let owner = local.polys[poly as usize].owner;
+                if owner == Owner::Net(me) {
+                    let skip = match own {
+                        // A shape of the preferred via of the pin goes with it.
+                        Own::Covered(theirs) => theirs.iter().any(|t| {
+                            t.layer == layer
+                                && t.rect.lo.x <= piece.rect.lo.x
+                                && t.rect.lo.y <= piece.rect.lo.y
+                                && t.rect.hi.x >= piece.rect.hi.x
+                                && t.rect.hi.y >= piece.rect.hi.y
+                        }),
+                        Own::Ripped(_) => !piece.fixed,
+                    };
+                    if skip {
+                        continue;
+                    }
                 }
                 shapes.push(Shape {
                     layer,
@@ -2123,13 +2164,17 @@ fn via_clean(
             }
         }
     }
+    if let Own::Ripped(others) = own {
+        let reach = grown(via_box, kit.tech.max_halo());
+        shapes.extend(others.iter().filter(|x| touches(reach, x.rect)).copied());
+    }
     // Nothing but the via itself: no engine is built.
     if shapes.len() == mine.len() {
         return true;
     }
     shapes.sort_unstable_by_key(|x| (x.layer, x.owner, x.rect));
     shapes.dedup();
-    clean(cx.store.tech(), shapes, me, via_box)
+    clean(tech, shapes, me, via_box)
 }
 
 /// The points that pins took other than their preferred ones, by place: a point looks only at

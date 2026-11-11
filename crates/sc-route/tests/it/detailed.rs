@@ -99,6 +99,7 @@ fn options() -> DetailedOptions {
         wrong_way_near: 2,
         access_points: true,
         access_cost: 0,
+        repair_access: false,
         line_ends: true,
         gap_hops: true,
         iterations: 0,
@@ -902,6 +903,7 @@ fn defaults() -> DetailedOptions {
         wrong_way_near: 4,
         access_points: true,
         access_cost: 0,
+        repair_access: false,
         ..options()
     }
 }
@@ -1409,7 +1411,12 @@ fn pin_net(id: u32, pins: Vec<(Terminal, Vec<Terminal>)>) -> DetailedNet {
 
 /// The store of the preferred access vias, as `route.detailed` fills it.
 fn access_store(t: &Tech, i: &DetailedInput) -> Store {
-    let mut shapes = Vec::new();
+    access_store_with(t, i, Vec::new())
+}
+
+/// [`access_store`] and the fixed shapes `fixed`.
+fn access_store_with(t: &Tech, i: &DetailedInput, fixed: Vec<Shape>) -> Store {
+    let mut shapes = fixed;
     for n in &i.nets {
         for tm in &n.terminals {
             for p in &i.vias[tm.via.unwrap() as usize].pieces {
@@ -1907,4 +1914,190 @@ fn the_repair_keeps_the_chosen_point_and_the_via_of_the_preferred_one_is_gone() 
     );
     // The point it took stays: the repair never moves it.
     assert_eq!(access_vias(&rep.routes[0]), [at(300, 700), at(1500, 700)]);
+}
+
+/// A blockage on `m1` over the point `(x, y)`: it shorts with a pad there.
+fn pad_block(x: i32, y: i32) -> Shape {
+    Shape {
+        layer: 2,
+        owner: Owner::Blockage(0),
+        rect: rect(x - 50, y - 60, x + 50, y + 60),
+        class: Class::Fixed,
+    }
+}
+
+/// Prices that leave the first pass at the preferred point whatever it meets, and a repair that
+/// may choose the points again.
+fn repairing(access: bool, iterations: u32) -> DetailedOptions {
+    DetailedOptions {
+        short_cost: 0,
+        spacing_cost: 0,
+        gap_cost: 0,
+        // A point other than the preferred one costs 100 pitches, so the first pass keeps the
+        // preferred points and the repair moves a pin only when the price of the violation at
+        // its via has grown past that.
+        access_cost: 100,
+        repair_access: access,
+        patience: 10,
+        ..cheap(iterations)
+    }
+}
+
+fn moved_pins(r: &DetailedResult) -> u64 {
+    r.repair.iterations.iter().map(|x| x.moved).sum()
+}
+
+#[test]
+fn a_ripped_net_moves_its_pin_to_another_point_when_the_old_one_is_blocked() {
+    // A blockage lies over the preferred point of the pin of net 7. The first pass keeps that
+    // point (no mark is priced), so the pad shorts with the blockage; the repair rips the net and
+    // offers the pin's set again: it ends at the point on row 900 and the old via is gone.
+    let nets = vec![pin_net(
+        7,
+        vec![
+            (pad_at(300, 500), vec![pad_at(300, 900)]),
+            (pad_at(1500, 500), Vec::new()),
+        ],
+    )];
+    let i = input7(1, nets);
+    let t = tech7(|_| {});
+    let e = access_store_with(&t, &i, vec![pad_block(300, 500)]);
+    let first = pass(&i, &e, &repairing(true, 0));
+    assert_eq!(access_vias(&first.routes[0]), [at(300, 500), at(1500, 500)]);
+    // One point per pin in the repair: the short stays.
+    let fixed = pass(&i, &e, &repairing(false, 8));
+    let last = fixed.repair.iterations.last().unwrap();
+    assert!(last.violations > 0, "{:?}", fixed.repair);
+    assert_eq!(access_vias(&fixed.routes[0]), [at(300, 500), at(1500, 500)]);
+    assert_eq!(moved_pins(&fixed), 0);
+    // The set offered again: the pin moves, the engine of the repair holds no via at the old
+    // point (a short with the blockage would be left), and the net is joined.
+    let r = pass(&i, &e, &repairing(true, 8));
+    assert_eq!(r.opens, Vec::<u32>::new());
+    let last = r.repair.iterations.last().unwrap();
+    assert_eq!(last.violations, 0, "{:?}", r.repair);
+    assert_eq!(access_vias(&r.routes[0]), [at(300, 900), at(1500, 500)]);
+    assert!(moved_pins(&r) >= 1);
+    assert_eq!(rules_with(&t, &i, &r, vec![pad_block(300, 500)]), []);
+}
+
+#[test]
+fn a_pin_that_is_not_ripped_keeps_its_point() {
+    // Net 9 has a set at each pin and no violation near it: the repair never touches it.
+    let nets = vec![
+        pin_net(
+            7,
+            vec![
+                (pad_at(300, 500), vec![pad_at(300, 900)]),
+                (pad_at(1500, 500), Vec::new()),
+            ],
+        ),
+        pin_net(
+            9,
+            vec![
+                (pad_at(300, 3300), vec![pad_at(300, 3500)]),
+                (pad_at(1500, 3300), vec![pad_at(1500, 3500)]),
+            ],
+        ),
+    ];
+    let i = input7(2, nets);
+    let t = tech7(|_| {});
+    let e = access_store_with(&t, &i, vec![pad_block(300, 500)]);
+    let first = pass(&i, &e, &repairing(true, 0));
+    let r = pass(&i, &e, &repairing(true, 8));
+    assert_eq!(r.opens, Vec::<u32>::new());
+    assert_eq!(access_vias(&r.routes[0]), [at(300, 900), at(1500, 500)]);
+    assert_eq!(access_vias(&r.routes[1]), access_vias(&first.routes[1]));
+    assert_eq!(r.routes[1], first.routes[1]);
+    assert_eq!(moved_pins(&r), 1);
+}
+
+/// 100 nets as in `scatter_points`, with a blockage over the first pin of each.
+fn scatter_blocked() -> (DetailedInput, Store) {
+    let (i, t) = scatter_points();
+    let block: Vec<Shape> = i
+        .nets
+        .iter()
+        .map(|n| pad_block(n.terminals[0].at.x, n.terminals[0].at.y))
+        .collect();
+    let e = access_store_with(&t, &i, block);
+    (i, e)
+}
+
+#[test]
+fn the_pins_the_repair_moves_are_the_same_at_any_thread_count() {
+    let (i, e) = scatter_blocked();
+    let o = DetailedOptions {
+        window_cost: 30,
+        window_min: 1,
+        repair_window: 2,
+        ..repairing(true, 6)
+    };
+    let at = |threads| {
+        sc_kernel::run_at(threads, || {
+            let x = pass(&i, &e, &o);
+            let moved = moved_pins(&x);
+            (x.routes, x.opens, moved, x.repair.iterations)
+        })
+        .unwrap()
+    };
+    let one = at(1);
+    assert!(one.2 > 0, "pins moved: {}", one.2);
+    assert_eq!(one.1, Vec::<u32>::new(), "open nets");
+    assert_eq!(one, at(2));
+    assert_eq!(one, at(8));
+}
+
+#[test]
+fn a_net_whose_only_metal_in_the_window_is_an_access_via_keeps_it() {
+    // A net of one pin has no wire and nothing to connect: its via is ripped with the net and
+    // added back, whatever violation it owns.
+    let nets = vec![pin_net(7, vec![(pad_at(300, 500), vec![pad_at(300, 900)])])];
+    let i = input7(1, nets);
+    let t = tech7(|_| {});
+    let e = access_store_with(&t, &i, vec![pad_block(300, 500)]);
+    let r = pass(&i, &e, &repairing(true, 4));
+    assert_eq!(r.opens, Vec::<u32>::new());
+    assert_eq!(access_vias(&r.routes[0]), [at(300, 500)]);
+    assert_eq!(moved_pins(&r), 0);
+    assert!(r.repair.iterations.last().unwrap().violations > 0);
+}
+
+#[test]
+fn a_point_whose_via_breaks_a_rule_is_not_taken_by_the_repair() {
+    // The preferred point of the pin is blocked (a short) and its other point has a fixed shape
+    // 30 DBU from where the pad would be, under the spacing of `m1`: the check of the via in the
+    // repair bans the point, so the pin stays where it is.
+    let nets = vec![pin_net(
+        7,
+        vec![
+            (pad_at(300, 500), vec![pad_at(300, 900)]),
+            (pad_at(1500, 500), Vec::new()),
+        ],
+    )];
+    let i = input7(1, nets);
+    let t = tech7(|r| {
+        r[2].spacing.push(sc_db::library::Spacing {
+            min: 100,
+            rule: sc_db::library::SpacingRule::Plain,
+        });
+    });
+    let near = Shape {
+        layer: 2,
+        owner: Owner::Blockage(1),
+        rect: rect(300, 980, 500, 1080),
+        class: Class::Fixed,
+    };
+    // Two shorts at the preferred point, so that a move to the other point (one spacing
+    // violation) would leave fewer violations: only the check of the via keeps the pin.
+    let under = Shape {
+        layer: 0,
+        owner: Owner::Blockage(2),
+        rect: rect(250, 440, 350, 560),
+        class: Class::Fixed,
+    };
+    let e = access_store_with(&t, &i, vec![pad_block(300, 500), under, near]);
+    let r = pass(&i, &e, &repairing(true, 8));
+    assert_eq!(moved_pins(&r), 0, "{:?}", r.repair);
+    assert_eq!(access_vias(&r.routes[0]), [at(300, 500), at(1500, 500)]);
 }

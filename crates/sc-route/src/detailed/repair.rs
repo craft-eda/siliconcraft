@@ -104,10 +104,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use super::graph::{Kit, LayerUse, Marks, WindowGraph};
 use super::prep::{NetGuide, Piece, Window as PrepWindow, cell_of, gap};
 use super::window::{
-    Context, Extra, FixedTerm, PieceRoute, Prices, Router, Search, Term, WindowOut, fix_min_area,
-    force_near, grow_tree, grown, mark_engine, mark_route, moved, touches, use_cells,
+    Context, Extra, FixedTerm, Own, PieceRoute, Prices, Router, Search, Term, WindowOut,
+    fix_min_area, force_near, grow_tree, grown, mark_engine, mark_route, moved, on_tracks, touches,
+    use_cells, via_clean_in, via_pad, via_shapes as terminal_shapes,
 };
-use super::{DetailedInput, DetailedOptions, RoutedNet, RoutedVia, RoutedWire};
+use super::{DetailedInput, DetailedOptions, RoutedNet, RoutedVia, RoutedWire, Terminal};
 use crate::access::Clock;
 
 /// The most price of one step or via site, in cost units: sums stay far below `u64::MAX`.
@@ -156,8 +157,11 @@ pub struct RepairIter {
     pub most_tries: u32,
     /// The wire length of the routes, centre lines, in DBU.
     pub wire_dbu: u64,
-    /// The vias of the routes, the access vias left out.
+    /// The vias of the routes; the access vias of the pins with a set of points are counted when
+    /// the repair chooses the point again (`repair_access`), the others are left out.
     pub vias: u64,
+    /// The pins the repair moved to another access point.
+    pub moved: u64,
 }
 
 /// Why the repair stopped.
@@ -195,6 +199,66 @@ pub(super) struct NetGeom {
     pub vias: Vec<(RoutedVia, u32)>,
 }
 
+/// The access points of the pins while the repair runs: the input after the windows (the points
+/// they chose), the input with the sets, and the points the repair moved pins to.
+#[derive(Clone, Copy)]
+pub(super) struct Pins<'a> {
+    /// The input after the windows.
+    base: &'a DetailedInput,
+    /// The input with the sets of points (`DetailedNet::alts`).
+    sets: &'a DetailedInput,
+    /// Per net its terminals now; empty while they are those of `base`.
+    cur: &'a [Vec<Terminal>],
+    /// The repair chooses the points again.
+    on: bool,
+}
+
+impl<'a> Pins<'a> {
+    /// No pin has a set: the terminals are those of `input`.
+    #[cfg(test)]
+    fn plain(input: &'a DetailedInput) -> Pins<'a> {
+        Pins {
+            base: input,
+            sets: input,
+            cur: &[],
+            on: false,
+        }
+    }
+
+    /// The terminals of net `net` now.
+    fn terminals(&self, net: u32) -> &'a [Terminal] {
+        terminals_now(self.cur, self.base, net as usize)
+    }
+
+    /// True when the repair may move pin `pin` of net `net`.
+    fn has_set(&self, net: u32, pin: u32) -> bool {
+        self.on && super::has_set(self.sets, net as usize, pin as usize)
+    }
+
+    /// The points of the set of a pin other than the one it is at.
+    fn others(&self, net: u32, pin: u32) -> Vec<Terminal> {
+        let n = &self.sets.nets[net as usize];
+        let now = self.terminals(net)[pin as usize];
+        std::iter::once(n.terminals[pin as usize])
+            .chain(n.alts[pin as usize].iter().copied())
+            .filter(|t| *t != now)
+            .collect()
+    }
+}
+
+/// The terminals of net `net` now: those of `cur` once a pin moved (it holds the whole list),
+/// else those of `base`.
+pub(super) fn terminals_now<'a>(
+    cur: &'a [Vec<Terminal>],
+    base: &'a DetailedInput,
+    net: usize,
+) -> &'a [Terminal] {
+    match cur.get(net) {
+        Some(c) if !c.is_empty() => c,
+        _ => &base.nets[net].terminals,
+    }
+}
+
 /// What a ripped net loses in a window and what it keeps.
 #[derive(Clone, Debug, Default)]
 struct RipPlan {
@@ -217,6 +281,11 @@ struct RipPlan {
     /// Per terminal its part of the kept metal: terminals of one part are joined outside the
     /// window already, so reaching one of them reaches all.
     groups: Vec<u32>,
+    /// Per terminal whether its part holds kept metal.
+    kept: Vec<bool>,
+    /// The pins with a set of points inside the window, at the points they are at: their access
+    /// vias are among the vias it loses.
+    access: Vec<(u32, Terminal)>,
 }
 
 /// Keeps each net in one window of `plans` (window order) that rips it and drops its plan from the
@@ -318,6 +387,7 @@ fn via_layer(kit: &Kit<'_>, input: &DetailedInput, v: &RoutedVia) -> Option<usiz
 fn plan_of(
     kit: &Kit<'_>,
     input: &DetailedInput,
+    pins: &Pins<'_>,
     g: &NetGeom,
     net: u32,
     r: Rect,
@@ -403,9 +473,12 @@ fn plan_of(
         })
     };
     let mut terms: Vec<(u8, Point, Option<u32>)> = Vec::new();
-    for (k, t) in input.nets[net as usize].terminals.iter().enumerate() {
+    for (k, t) in pins.terminals(net).iter().enumerate() {
         if inside(t.at) && lost(t.layer, t.at) {
             terms.push((t.layer, t.at, Some(k as u32)));
+        }
+        if inside(t.at) && pins.has_set(net, k as u32) {
+            p.access.push((k as u32, *t));
         }
     }
     for (l, q) in ends {
@@ -415,7 +488,7 @@ fn plan_of(
     }
     p.remove_wires.sort_unstable();
     p.remove_vias.sort_unstable();
-    p.groups = groups_of(kit, input, g, &p, &terms);
+    (p.groups, p.kept) = parts_and_metal(kit, input, g, &p, &terms);
     p.terms = terms;
     Some(p)
 }
@@ -425,6 +498,7 @@ fn plan_of(
 /// included. A terminal that touches none is a part of its own. Centre lines that meet are
 /// joined metal, so terminals of one part are joined; the other way round it may split a part
 /// whose metal only touches by its width, which costs a loop at most.
+#[cfg(test)]
 fn groups_of(
     kit: &Kit<'_>,
     input: &DetailedInput,
@@ -432,6 +506,18 @@ fn groups_of(
     p: &RipPlan,
     terms: &[(u8, Point, Option<u32>)],
 ) -> Vec<u32> {
+    parts_and_metal(kit, input, g, p, terms).0
+}
+
+/// [`groups_of`] and, per terminal, whether its part holds an item of the kept metal (a kept
+/// wire or via, also one that only touches the window or ends at the terminal itself).
+fn parts_and_metal(
+    kit: &Kit<'_>,
+    input: &DetailedInput,
+    g: &NetGeom,
+    p: &RipPlan,
+    terms: &[(u8, Point, Option<u32>)],
+) -> (Vec<u32>, Vec<bool>) {
     let seg = |l: u8, a: Point, b: Point| {
         (
             l,
@@ -495,6 +581,9 @@ fn groups_of(
     // items near it and not with every item that lies in its range along x. The roots are the
     // least item of a part, so the order of the unions does not matter.
     let (mut x0, mut y0, mut x1, mut y1) = (i64::MAX, i64::MAX, i64::MIN, i64::MIN);
+    if items.is_empty() {
+        return (Vec::new(), Vec::new());
+    }
     for (_, r) in &items {
         x0 = x0.min(i64::from(r.lo.x));
         y0 = y0.min(i64::from(r.lo.y));
@@ -534,9 +623,16 @@ fn groups_of(
         }
         s = e;
     }
-    (t0..items.len())
+    let mut metal: Vec<u32> = (0..t0).map(|k| find(&mut parent, k as u32)).collect();
+    metal.sort_unstable();
+    let roots: Vec<u32> = (t0..items.len())
         .map(|k| find(&mut parent, k as u32))
-        .collect()
+        .collect();
+    let kept = roots
+        .iter()
+        .map(|r| metal.binary_search(r).is_ok())
+        .collect();
+    (roots, kept)
 }
 
 /// The windows of iteration `k` over the violations `viols`, with their levels, in key order.
@@ -849,9 +945,9 @@ fn fill_extra(kit: &Kit<'_>, g: &WindowGraph, markers: &[Marker], e: &mut Extra)
     }
 }
 
-/// What the routing of one window gives per plan: the new wires and vias, or `None` to keep the
-/// old metal.
-pub(super) type Routed = Option<(Vec<RoutedWire>, Vec<RoutedVia>)>;
+/// What the routing of one window gives per plan: the new wires and vias and the points the pins
+/// with a set are at, or `None` to keep the old metal.
+pub(super) type Routed = Option<(Vec<RoutedWire>, Vec<RoutedVia>, Vec<(u32, Terminal)>)>;
 
 /// What a window gives: the routes, the searches, whether it kept the old metal, the failed
 /// searches and the most times one net was routed.
@@ -1150,6 +1246,7 @@ fn mark_more(kit: &Kit<'_>, g: &WindowGraph, extra: &mut Extra, ms: &[Marker]) {
 fn route_plans(
     kit: &Kit<'_>,
     input: &DetailedInput,
+    pins: &Pins<'_>,
     guides: &[NetGuide],
     o: &DetailedOptions,
     prices: Prices,
@@ -1188,9 +1285,23 @@ fn route_plans(
             o.margin as usize,
         );
     }
-    for p in plans {
-        for &(l, at, _) in &p.terms {
+    // The other points of the pins that may move: those inside the window, per plan and terminal.
+    let sets: Vec<Vec<Vec<Terminal>>> = plans.iter().map(|p| offered(pins, w.rect, p)).collect();
+    for (p, set) in plans.iter().zip(&sets) {
+        for (k, &(l, at, pin)) in p.terms.iter().enumerate() {
             force_near(kit, &mut uses, w.rect, usize::from(l), at);
+            if let Some(pin) = pin
+                && !set[k].is_empty()
+            {
+                // As in the first pass: a point is a node when it is a crossing, or when the one
+                // the pin is at is off the lines too.
+                let at_off = !on_tracks(kit, &pins.terminals(p.net)[pin as usize]);
+                for a in &set[k] {
+                    if at_off || on_tracks(kit, a) {
+                        force_near(kit, &mut uses, w.rect, usize::from(a.layer), a.at);
+                    }
+                }
+            }
         }
     }
     let mut graph = WindowGraph::build(kit, w.rect, w.lo, size, &uses);
@@ -1199,15 +1310,15 @@ fn route_plans(
     }
     drop(uses);
     let mut terms: Vec<Vec<Term>> = Vec::with_capacity(plans.len());
-    for p in plans {
-        let net = &input.nets[p.net as usize];
+    for (p, set) in plans.iter().zip(&sets) {
+        let now = pins.terminals(p.net);
         // One terminal per part of the kept metal: any of its points reaches it. A part of one
         // point keeps its pad; a part of several reaches the window through kept metal.
         let mut v: Vec<Term> = Vec::new();
         let mut of: Vec<u32> = Vec::new();
         for (k, &(l, at, pin)) in p.terms.iter().enumerate() {
             let at_node = graph.terminal(kit, usize::from(l), at, o.via_cost * 16);
-            let on_pad = pin.is_some_and(|k| net.terminals[k as usize].via.is_some());
+            let on_pad = pin.is_some_and(|k| now[k as usize].via.is_some());
             if let Some(i) = of.iter().position(|&x| x == p.groups[k]) {
                 v[i].pad = false;
                 if let Some(n) = at_node {
@@ -1218,13 +1329,52 @@ fn route_plans(
                 v[i].price.push(0);
             } else {
                 of.push(p.groups[k]);
-                v.push(Term {
+                let mut term = Term {
                     nodes: at_node.into_iter().collect(),
                     pad: on_pad,
                     free: None,
                     price: vec![0],
                     ..Term::default()
-                });
+                };
+                // A pin alone in its part, with other points in the window: the route ends at the
+                // best of them (the point it is at is the one of index 0).
+                if let (Some(n0), Some(pin)) = (at_node, pin)
+                    && !set[k].is_empty()
+                {
+                    let cur = now[pin as usize];
+                    let (mut nodes, mut price) = (vec![n0], vec![0u32]);
+                    let (mut idx, mut pads, mut pts) =
+                        (vec![0u16], vec![cur.via.is_some()], vec![cur]);
+                    for (a, alt) in set[k].iter().enumerate() {
+                        let n = if n0 >= graph.first_extra {
+                            graph.terminal_alt(kit, usize::from(alt.layer), alt.at, o.via_cost * 16)
+                        } else {
+                            graph.grid_node(kit, usize::from(alt.layer), alt.at)
+                        };
+                        let Some(n) = n else { continue };
+                        if nodes.contains(&n) {
+                            continue;
+                        }
+                        nodes.push(n);
+                        price.push(prices.access as u32);
+                        idx.push(a as u16 + 1);
+                        pads.push(alt.via.is_some());
+                        pts.push(*alt);
+                    }
+                    if nodes.len() > 1 {
+                        term.pin = Some(pin);
+                        term.nodes = nodes;
+                        term.price = price;
+                        term.idx = idx;
+                        term.pads = pads;
+                        term.marked = pts
+                            .iter()
+                            .map(|t| marked_at(input, markers, input.nets[p.net as usize].id, t))
+                            .collect();
+                        term.pts = pts;
+                    }
+                }
+                v.push(term);
             }
         }
         terms.push(v);
@@ -1262,6 +1412,10 @@ fn route_plans(
                 lo = (lo.0.min(cx), lo.1.min(cy));
                 hi = (hi.0.max(cx), hi.1.max(cy));
             }
+            if p.terms.is_empty() {
+                // Only an access via of the net lies in the window: nothing is searched.
+                (lo, hi) = (w.lo, w.lo);
+            }
             Member {
                 net: p.net,
                 cells: &guides[p.net as usize].cells,
@@ -1269,6 +1423,7 @@ fn route_plans(
                 points: p.terms.clone(),
                 wires: p.inside.clone(),
                 vias: p.inside_vias.clone(),
+                access: p.access.clone(),
                 lo,
                 hi,
                 margin: (o.repair_margin + w.level) as u16,
@@ -1294,6 +1449,75 @@ fn route_plans(
     )
 }
 
+/// Per terminal of `p` the other points of its pin that lie in the window `rect` (half open, as
+/// in the first pass); empty for a terminal that is no pin with a set, or whose part holds kept
+/// metal or other terminals (kept metal that ends at the pin would be left at an empty point, and
+/// the route reaches a joined pin through the others; only a pin reached where a path ends can
+/// move).
+fn offered(pins: &Pins<'_>, rect: Rect, p: &RipPlan) -> Vec<Vec<Terminal>> {
+    // The terminals per part, counted once.
+    let mut sorted = p.groups.clone();
+    sorted.sort_unstable();
+    let count = |g: u32| sorted.partition_point(|&x| x <= g) - sorted.partition_point(|&x| x < g);
+    p.terms
+        .iter()
+        .enumerate()
+        .map(|(k, &(_, _, pin))| {
+            let Some(pin) = pin else { return Vec::new() };
+            if !pins.has_set(p.net, pin) || p.kept[k] || count(p.groups[k]) != 1 {
+                return Vec::new();
+            }
+            pins.others(p.net, pin)
+                .into_iter()
+                .filter(|a| {
+                    a.at.x >= rect.lo.x
+                        && a.at.x < rect.hi.x
+                        && a.at.y >= rect.lo.y
+                        && a.at.y < rect.hi.y
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// The most the markers of a window price over the shapes of the access via of `t` (net `id`):
+/// the pad and cut pieces of the via itself at its point, so a violation at a pad prices its own
+/// point whatever the point's node (an off-grid point has none of the marks of the graph).
+fn marked_at(input: &DetailedInput, markers: &[Marker], id: u32, t: &Terminal) -> u32 {
+    if markers.is_empty() {
+        return 0;
+    }
+    let mut most = 0u64;
+    for sh in terminal_shapes(input, id, t) {
+        for &(layer, r, price) in markers {
+            if layer == sh.layer && touches(sh.rect, r) {
+                most = most.max(price);
+            }
+        }
+    }
+    most.min(u64::from(u32::MAX)) as u32
+}
+
+/// Makes the point each pin of `access` is at the one of index 0 of its terminal in `terms`
+/// (what a search does not report as a move), and gives the price of the old one to the point it
+/// left.
+fn at_current(terms: &mut [Term], access: &[(u32, Terminal)]) {
+    for t in terms {
+        let Some(pin) = t.pin else { continue };
+        let Some(cur) = access.iter().find(|e| e.0 == pin).map(|e| e.1) else {
+            continue;
+        };
+        if let (Some(z), Some(q)) = (
+            t.idx.iter().position(|&x| x == 0),
+            t.pts.iter().position(|x| *x == cur),
+        ) && z != q
+        {
+            t.idx.swap(z, q);
+            t.price.swap(z, q);
+        }
+    }
+}
+
 /// A net of a queue: what it is routed from and the metal it has.
 pub(super) struct Member<'a> {
     /// The net index.
@@ -1308,6 +1532,9 @@ pub(super) struct Member<'a> {
     pub wires: Vec<RoutedWire>,
     /// Its vias in the window now.
     pub vias: Vec<RoutedVia>,
+    /// The pins with a set of points inside the window and the points they are at: their access
+    /// vias are among `vias` and a result carries them.
+    pub access: Vec<(u32, Terminal)>,
     /// The box of `GCell`s a search of it starts from: the lowest column and row.
     pub lo: (u16, u16),
     /// The highest column and row.
@@ -1351,6 +1578,7 @@ pub(super) fn run_queue(
         .map(|p| input.nets[p.net as usize].id)
         .collect();
     let (tech, scope, mut shapes) = context;
+    let rules = Arc::clone(&tech);
     let mut mine: Vec<Vec<u32>> = Vec::with_capacity(members.len());
     for (p, &id) in members.iter().zip(&ids) {
         let first = shapes.len() as u32;
@@ -1429,8 +1657,14 @@ pub(super) fn run_queue(
     let mut tries = vec![0u32; members.len()];
     let mut current: Vec<(Vec<RoutedWire>, Vec<RoutedVia>)> = members
         .iter()
-        .map(|p| (p.wires.clone(), p.vias.clone()))
+        .map(|p| {
+            // The vias are kept sorted, so a new route compares without a copy.
+            let mut vias = p.vias.clone();
+            vias.sort_unstable();
+            (p.wires.clone(), vias)
+        })
         .collect();
+    let mut access: Vec<Vec<(u32, Terminal)>> = members.iter().map(|p| p.access.clone()).collect();
     let mut changed = vec![false; members.len()];
     let mut searches = 0u64;
     let mut failed = 0u64;
@@ -1485,29 +1719,71 @@ pub(super) fn run_queue(
                 ..PieceRoute::default()
             };
             mark_route(router, &part, ids[j]);
+            // The pad of an access via the other net holds at its point.
+            for (_, t) in &access[j] {
+                if let Some(v) = t.via
+                    && let Some(r) = via_pad(input, v, kit.layers[usize::from(t.layer)].lib, t.at)
+                    && touches(near, r)
+                {
+                    router
+                        .graph
+                        .mark_metal(kit, usize::from(t.layer), r, ids[j]);
+                }
+            }
         }
+        // The access vias of the pins it has a set for are part of its metal.
+        let access_vias = |now: &[(u32, Terminal)]| -> Vec<RoutedVia> {
+            now.iter()
+                .filter_map(|(_, t)| t.via.map(|v| RoutedVia { via: v, at: t.at }))
+                .collect()
+        };
+        let mut now = access[i].clone();
         // A net with fewer than two terminals in the window has nothing to connect: its metal
         // inside goes.
-        let (wires, vias) = if p.terms.len() < 2 {
-            (Vec::new(), Vec::new())
+        let (wires, mut vias) = if p.terms.len() < 2 {
+            (Vec::new(), access_vias(&now))
         } else {
+            // A point a search ends at must keep its via clean against the shapes of the window
+            // engine now, the routed metal of the net itself left out (it is ripped with it) and
+            // the access vias of its other pins in.
+            let pin_shapes: Vec<(u32, Vec<Shape>)> = access[i]
+                .iter()
+                .map(|x| (x.0, terminal_shapes(input, me, &x.1)))
+                .collect();
+            let valid = |pin: u32, alt: &Terminal| {
+                let others: Vec<Shape> = pin_shapes
+                    .iter()
+                    .filter(|x| x.0 != pin)
+                    .flat_map(|x| x.1.iter().copied())
+                    .collect();
+                via_clean_in(&local, &rules, kit, input, me, alt, &Own::Ripped(&others))
+            };
+            // The point of a pin now is the one of index 0: an earlier try of this net in the
+            // window may have moved it.
+            let moved_terms;
+            let terms: &[Term] = if access[i].is_empty() {
+                &p.terms
+            } else {
+                let mut t = p.terms.clone();
+                at_current(&mut t, &access[i]);
+                moved_terms = t;
+                &moved_terms
+            };
             let r = grow_tree(
-                router,
-                w.lo,
-                p.net,
-                p.cells,
-                bx,
-                &p.terms,
-                &extra,
-                search,
-                &|_, _| true,
+                router, w.lo, p.net, p.cells, bx, terms, &extra, search, &valid,
             );
             searches += r.searches;
             if r.failed {
                 failed += 1;
                 continue;
             }
-            let (mut wires, vias) = (r.wires, r.vias);
+            for &(pin, t) in &r.picked {
+                if let Some(e) = now.iter_mut().find(|e| e.0 == pin) {
+                    e.1 = t;
+                }
+            }
+            let (mut wires, mut vias) = (r.wires, r.vias);
+            vias.extend(access_vias(&now));
             let pins: Vec<u32> = p.points.iter().filter_map(|x| x.2).collect();
             let fixed: Vec<(u8, Point)> = p
                 .points
@@ -1519,13 +1795,14 @@ pub(super) fn run_queue(
                 router,
                 &input.nets[p.net as usize],
                 &pins,
-                &[],
+                &now,
                 &fixed,
                 &mut wires,
                 &vias,
             );
             (wires, vias)
         };
+        vias.sort_unstable();
         if wires == current[i].0 && vias == current[i].1 {
             continue;
         }
@@ -1572,6 +1849,7 @@ pub(super) fn run_queue(
         mark_more(kit, &router.graph, &mut extra, &fresh);
         if out.kept {
             current[i] = (wires, vias);
+            access[i] = now;
             changed[i] = true;
             others.sort_unstable();
             others.dedup();
@@ -1593,7 +1871,8 @@ pub(super) fn run_queue(
     let out: Vec<Routed> = current
         .into_iter()
         .zip(changed)
-        .map(|(c, ch)| ch.then_some(c))
+        .zip(access)
+        .map(|((c, ch), a)| ch.then_some((c.0, c.1, a)))
         .collect();
     (out, searches, false, failed, most(&tries))
 }
@@ -1661,6 +1940,7 @@ pub(super) fn first_pass_queue(
             points,
             wires: out.wires[w0..we].to_vec(),
             vias: out.vias[v0..ve].to_vec(),
+            access: Vec::new(),
             lo: p.lo,
             hi: p.hi,
             margin: o.margin as u16,
@@ -1722,7 +2002,7 @@ pub(super) fn first_pass_queue(
     let (mut wires, mut vias) = (Vec::with_capacity(out.wires.len()), Vec::new());
     let mut ends = Vec::with_capacity(out.ends.len());
     for (k, r) in news.into_iter().enumerate() {
-        if let Some((w, v)) = r {
+        if let Some((w, v, _)) = r {
             wires.extend(w);
             vias.extend(v);
         } else {
@@ -1790,14 +2070,19 @@ fn ripped_of(
 /// The state the repair works on.
 pub(super) struct Repair<'a> {
     pub kit: &'a Kit<'a>,
+    /// The input after the windows: the terminals at the points the first pass chose.
     pub input: &'a DetailedInput,
+    /// The input with the sets of points per pin (`DetailedNet::alts`).
+    pub sets: &'a DetailedInput,
     pub guides: &'a [NetGuide],
     pub options: &'a DetailedOptions,
 }
 
 impl Repair<'_> {
     /// Builds the engine over the fixed shapes of `fixed` and the routes, runs the iterations and
-    /// returns the routes kept and the report.
+    /// returns the routes kept, the terminals of the nets whose pins moved (empty for the others)
+    /// and the report. With `repair_access` the vias of the pins that have a set of points are in
+    /// `routes` and not in `fixed`.
     ///
     /// # Errors
     /// `KRN0003` when `job` is cancelled; the errors of the engine build.
@@ -1808,8 +2093,12 @@ impl Repair<'_> {
         routes: Vec<RoutedNet>,
         job: &Job,
         clock: &mut Clock,
-    ) -> Result<(Vec<RoutedNet>, RepairReport), Diagnostic> {
+    ) -> Result<Repaired, Diagnostic> {
         let (kit, input, o) = (self.kit, self.input, self.options);
+        let on = o.access_points && o.repair_access;
+        // The terminals of the nets whose pins moved, now and in the best state.
+        let mut cur_terms: Vec<Vec<Terminal>> = vec![Vec::new(); input.nets.len()];
+        let mut best_terms: Vec<Vec<Terminal>> = vec![Vec::new(); input.nets.len()];
         let mut report = RepairReport::default();
         // The engine of the fixed shapes and the routes.
         let mut shapes: Vec<Shape> = fixed;
@@ -1927,6 +2216,12 @@ impl Repair<'_> {
                 of_colour[win.colour as usize].push(w as u32);
             }
             for mine in of_colour {
+                let pins = Pins {
+                    base: input,
+                    sets: self.sets,
+                    cur: &cur_terms,
+                    on,
+                };
                 // The plans, in parallel.
                 let plans: Vec<Vec<RipPlan>> = {
                     let (e, st): (&Engine, &[NetGeom]) = (engine, &store);
@@ -1937,7 +2232,7 @@ impl Repair<'_> {
                         let mut v: Vec<RipPlan> = nets
                             .into_iter()
                             .filter_map(|(n, owns)| {
-                                plan_of(kit, input, &st[n as usize], n, w.rect)
+                                plan_of(kit, input, &pins, &st[n as usize], n, w.rect)
                                     .map(|p| RipPlan { owns, ..p })
                             })
                             .collect();
@@ -2052,6 +2347,7 @@ impl Repair<'_> {
                         Ok(route_plans(
                             kit,
                             input,
+                            &pins,
                             self.guides,
                             o,
                             prices,
@@ -2073,7 +2369,7 @@ impl Repair<'_> {
                     let per_window = EDIT_PER_WINDOW.load(Ordering::Relaxed);
                     let mut new_ids: Vec<u32> = Vec::new();
                     let mut add: Vec<Shape> = Vec::new();
-                    let mut what: Vec<(u32, Vec<RoutedWire>, Vec<RoutedVia>)> = Vec::new();
+                    let mut what: Vec<Landed> = Vec::new();
                     for (ps, (routed, _, kept, failed, most)) in plans.iter().zip(&outs) {
                         if *kept {
                             stat.kept += 1;
@@ -2086,13 +2382,13 @@ impl Repair<'_> {
                                 continue;
                             }
                             stat.ripped += 1;
-                            let (wires, vias) = if let Some((w, v)) = r {
-                                (w.clone(), v.clone())
+                            let (wires, vias, at) = if let Some((w, v, a)) = r {
+                                (w.clone(), v.clone(), a.clone())
                             } else {
                                 if *kept {
                                     stat.failed += 1;
                                 }
-                                (p.inside.clone(), p.inside_vias.clone())
+                                (p.inside.clone(), p.inside_vias.clone(), p.access.clone())
                             };
                             let id = input.nets[p.net as usize].id;
                             for w in &wires {
@@ -2101,7 +2397,7 @@ impl Repair<'_> {
                             for v in &vias {
                                 via_shapes(input, v, id, &mut add);
                             }
-                            what.push((p.net, wires, vias));
+                            what.push((p.net, wires, vias, at));
                         }
                         if per_window {
                             let (ids, d, _) = engine.edit_rects(&[], &add);
@@ -2115,7 +2411,19 @@ impl Repair<'_> {
                     new_ids.extend(ids);
                     dirty.extend(d);
                     let mut it = new_ids.into_iter();
-                    for (net, wires, vias) in what {
+                    for (net, wires, vias, at) in what {
+                        // The pins that went to another point.
+                        for (pin, t) in at {
+                            let now = terminals_now(&cur_terms, input, net as usize)[pin as usize];
+                            if now != t {
+                                if cur_terms[net as usize].is_empty() {
+                                    cur_terms[net as usize]
+                                        .clone_from(&input.nets[net as usize].terminals);
+                                }
+                                cur_terms[net as usize][pin as usize] = t;
+                                stat.moved += 1;
+                            }
+                        }
                         let g = &mut store[net as usize];
                         for w in wires {
                             if let Some(s) = it.next() {
@@ -2183,16 +2491,20 @@ impl Repair<'_> {
             it.failed = stat.failed;
             it.kept = stat.kept;
             it.most_tries = stat.most_tries;
+            it.moved = stat.moved;
             let total = it.violations;
             report.iterations.push(it);
             totals.push(i128::from(total));
             if total < best.0 {
                 best = (total, k);
                 clock.serial("best", || {
-                    for &n in &changed {
-                        best_routes[n as usize] = route_of(&store[n as usize]);
-                    }
-                    changed.clear();
+                    take_best(
+                        &mut changed,
+                        &store,
+                        &cur_terms,
+                        &mut best_routes,
+                        &mut best_terms,
+                    );
                 });
             }
             if total == 0 {
@@ -2209,9 +2521,15 @@ impl Repair<'_> {
             }
         }
         report.best = best.1;
-        Ok((best_routes, report))
+        Ok((best_routes, best_terms, report))
     }
 }
+
+/// What the repair gives back: the routes, the terminals of the nets whose pins moved and the report.
+type Repaired = (Vec<RoutedNet>, Vec<Vec<Terminal>>, RepairReport);
+
+/// What a window gave a net: the net, its wires, its vias and the points of its pins with a set.
+type Landed = (u32, Vec<RoutedWire>, Vec<RoutedVia>, Vec<(u32, Terminal)>);
 
 /// A new engine of the live shapes of `e`, in their order, and the new index of each old shape
 /// (`u32::MAX` for a removed one).
@@ -2323,6 +2641,24 @@ impl Violations {
         first.extend_from_slice(&self.since[at..]);
         (self.list, self.held, self.since) = (list, held, first);
     }
+}
+
+/// Copies the routes and the terminals of the nets in `changed` (the nets whose metal changed
+/// since the best state was last taken) to the best state, and empties `changed`. A net not in
+/// `changed` keeps what the best state holds, so its terminals and its routes never come from
+/// different rounds.
+fn take_best(
+    changed: &mut Vec<u32>,
+    store: &[NetGeom],
+    cur_terms: &[Vec<Terminal>],
+    best_routes: &mut [RoutedNet],
+    best_terms: &mut [Vec<Terminal>],
+) {
+    for &n in changed.iter() {
+        best_routes[n as usize] = route_of(&store[n as usize]);
+        best_terms[n as usize].clone_from(&cur_terms[n as usize]);
+    }
+    changed.clear();
 }
 
 /// The route of one net of the store, sorted.
@@ -2504,14 +2840,16 @@ mod tests {
 
     use super::super::graph::{Kit, LayerInfo, PairVia};
     use super::super::{
-        DetailedInput, DetailedNet, DetailedOptions, RoutedVia, RoutedWire, Terminal,
+        DetailedInput, DetailedNet, DetailedOptions, RoutedNet, RoutedVia, RoutedWire, Terminal,
     };
     use std::collections::BTreeMap;
 
+    use super::super::window::Term;
     use super::super::window::{grown, touches};
     use super::{
-        MarkKey, Marker, MarkerIndex, NetGeom, PRICE_CAP, RipPlan, TileIndex, Violations, cell_of,
-        groups_of, holds, merge_markers, one_window_per_net, plan_of, take_ids, windows_of,
+        MarkKey, Marker, MarkerIndex, NetGeom, PRICE_CAP, Pins, RipPlan, TileIndex, Violations,
+        cell_of, groups_of, holds, merge_markers, offered, one_window_per_net, plan_of, take_ids,
+        windows_of,
     };
     use crate::access::{AccessVia, Piece};
 
@@ -2596,6 +2934,236 @@ mod tests {
         RoutedWire { layer, a, b }
     }
 
+    /// Net 9 with two pins at 3100 and 9100 on row 500, each with an access via and two other
+    /// points, one beside it and one far off; its wire joins them and the vias are ids 50 and 53.
+    fn with_sets() -> (DetailedInput, NetGeom) {
+        let mut i = input();
+        let pad = |x, y| Terminal {
+            at: at(x, y),
+            layer: 0,
+            via: Some(0),
+        };
+        i.nets[0].terminals = vec![pad(3100, 500), pad(9100, 500)];
+        i.nets[0].alts = vec![vec![pad(3100, 700), pad(7100, 700)], vec![pad(9100, 700)]];
+        let g = NetGeom {
+            wires: vec![(wire(0, at(3100, 500), at(9100, 500)), 40)],
+            vias: vec![
+                (
+                    RoutedVia {
+                        via: 0,
+                        at: at(3100, 500),
+                    },
+                    50,
+                ),
+                (
+                    RoutedVia {
+                        via: 0,
+                        at: at(9100, 500),
+                    },
+                    53,
+                ),
+            ],
+        };
+        (i, g)
+    }
+
+    #[test]
+    fn only_a_pin_inside_the_window_loses_its_via_and_is_offered_its_points_inside_it() {
+        let (i, g) = with_sets();
+        let pins = Pins {
+            base: &i,
+            sets: &i,
+            cur: &[],
+            on: true,
+        };
+        let r = rect(2000, 0, 6000, 2000);
+        let p = with_kit(|k| plan_of(k, &i, &pins, &g, 0, r)).unwrap();
+        // The via of the pin inside goes with the net, the one of the pin outside stays.
+        assert_eq!(p.remove_vias, [50]);
+        assert_eq!(p.access, [(0, i.nets[0].terminals[0])]);
+        // Of the two other points of that pin, the one inside the window is offered.
+        let sets = offered(&pins, r, &p);
+        assert_eq!(sets[0], [i.nets[0].alts[0][0]], "{sets:?}");
+        // The end of the kept wire is no pin: nothing is offered there.
+        assert_eq!(sets.len(), p.terms.len());
+        assert!(sets[1..].iter().all(Vec::is_empty), "{sets:?}");
+        // With the repair not choosing points no pin is offered and no via is the net's.
+        let off = Pins { on: false, ..pins };
+        let q = with_kit(|k| plan_of(k, &i, &off, &g, 0, r)).unwrap();
+        assert_eq!(q.access, []);
+        assert!(offered(&off, r, &q).iter().all(Vec::is_empty));
+    }
+
+    #[test]
+    fn a_search_after_a_move_reports_a_move_only_to_a_point_other_than_where_the_pin_is() {
+        let t = |x| Terminal {
+            at: at(x, 500),
+            layer: 0,
+            via: Some(0),
+        };
+        let term = Term {
+            pin: Some(3),
+            nodes: vec![10, 11, 12],
+            idx: vec![0, 1, 2],
+            price: vec![0, 7, 7],
+            pts: vec![t(100), t(300), t(500)],
+            ..Term::default()
+        };
+        let mut v = vec![term];
+        // The pin moved to the point of index 2: that one is the point it is at now.
+        super::at_current(&mut v, &[(3, t(500))]);
+        assert_eq!(v[0].idx, [2, 1, 0]);
+        assert_eq!(v[0].price, [7, 7, 0]);
+        // Another pin's entry changes nothing, and the point it is at already does nothing.
+        super::at_current(&mut v, &[(4, t(100))]);
+        super::at_current(&mut v, &[(3, t(500))]);
+        assert_eq!(v[0].idx, [2, 1, 0]);
+    }
+
+    #[test]
+    fn a_pin_with_kept_metal_at_it_is_not_offered_its_other_points() {
+        // The wire reaches 1000 beyond the pin at 3100 and the window starts at the pin: the
+        // kept stub ends at the pin point, and a pin that moved would leave it at an empty point.
+        let (i, mut g) = with_sets();
+        g.wires = vec![(wire(0, at(1000, 500), at(9100, 500)), 40)];
+        let pins = Pins {
+            base: &i,
+            sets: &i,
+            cur: &[],
+            on: true,
+        };
+        let r = rect(3100, 0, 6000, 2000);
+        let p = with_kit(|k| plan_of(k, &i, &pins, &g, 0, r)).unwrap();
+        assert_eq!(p.terms[0].2, Some(0), "{:?}", p.terms);
+        assert!(p.kept[0], "{:?}", p.kept);
+        assert_eq!(offered(&pins, r, &p)[0], []);
+        // A kept wire that only touches the window at the pin (zero length inside) is the same.
+        let mut h = g.clone();
+        h.wires = vec![
+            (wire(0, at(1000, 500), at(3100, 500)), 40),
+            (wire(0, at(3100, 500), at(5000, 500)), 41),
+        ];
+        let q = with_kit(|k| plan_of(k, &i, &pins, &h, 0, rect(3100, 0, 3100, 2000)));
+        if let Some(q) = q {
+            for (k, o) in offered(&pins, rect(3100, 0, 3100, 2000), &q)
+                .iter()
+                .enumerate()
+            {
+                assert!(!q.kept[k] || o.is_empty(), "{:?}", q.kept);
+            }
+        }
+    }
+
+    #[test]
+    fn two_pins_in_one_part_are_not_offered_their_other_points() {
+        // Both pins at one point: their parts are one, the route reaches them together.
+        let (mut i, g) = with_sets();
+        i.nets[0].terminals[1] = i.nets[0].terminals[0];
+        i.nets[0].alts[1] = vec![Terminal {
+            at: at(3100, 900),
+            layer: 0,
+            via: Some(0),
+        }];
+        let g = NetGeom {
+            wires: vec![(wire(0, at(3100, 500), at(5000, 500)), 40)],
+            vias: g.vias,
+        };
+        let pins = Pins {
+            base: &i,
+            sets: &i,
+            cur: &[],
+            on: true,
+        };
+        let r = rect(2000, 0, 6000, 2000);
+        let p = with_kit(|k| plan_of(k, &i, &pins, &g, 0, r)).unwrap();
+        let sets = offered(&pins, r, &p);
+        assert_eq!(p.groups[0], p.groups[1], "{:?}", p.groups);
+        assert_eq!(sets[0], []);
+        assert_eq!(sets[1], []);
+    }
+
+    #[test]
+    fn the_offer_is_half_open_at_the_window_edge() {
+        let (mut i, g) = with_sets();
+        let pad = |x, y| Terminal {
+            at: at(x, y),
+            layer: 0,
+            via: Some(0),
+        };
+        i.nets[0].alts[0] = vec![
+            pad(3100, 700),
+            pad(5999, 700),
+            pad(6000, 700),
+            pad(3100, 2000),
+        ];
+        let pins = Pins {
+            base: &i,
+            sets: &i,
+            cur: &[],
+            on: true,
+        };
+        let r = rect(3100, 0, 6000, 2000);
+        let p = with_kit(|k| plan_of(k, &i, &pins, &g, 0, r)).unwrap();
+        let got = offered(&pins, r, &p)[0].clone();
+        assert_eq!(got, [pad(3100, 700), pad(5999, 700)]);
+    }
+
+    #[test]
+    fn the_best_state_takes_the_terminals_of_the_changed_nets_only() {
+        let (i, _) = with_sets();
+        let moved: Vec<Terminal> = i.nets[0].alts[0].iter().copied().collect();
+        let _ = moved;
+        let a = i.nets[0].terminals.clone();
+        let mut b = a.clone();
+        b[0] = i.nets[0].alts[0][0];
+        // Net 0 moved a pin and changed; net 1 moved a pin in a round after, not yet taken.
+        let cur = vec![b.clone(), b.clone()];
+        let store = vec![
+            NetGeom {
+                wires: vec![(wire(0, at(100, 500), at(900, 500)), 3)],
+                vias: Vec::new(),
+            },
+            NetGeom::default(),
+        ];
+        let mut best_routes = vec![RoutedNet::default(), RoutedNet::default()];
+        let mut best_terms: Vec<Vec<Terminal>> = vec![Vec::new(), Vec::new()];
+        let mut changed = vec![0u32];
+        super::take_best(
+            &mut changed,
+            &store,
+            &cur,
+            &mut best_routes,
+            &mut best_terms,
+        );
+        assert_eq!(changed, Vec::<u32>::new());
+        assert_eq!(best_terms[0], b);
+        assert_eq!(best_terms[1], Vec::<Terminal>::new());
+        assert_eq!(best_routes[0].wires, [wire(0, at(100, 500), at(900, 500))]);
+        // The terminals of the best state and its route are those of one round: a net not in
+        // the list keeps both.
+        assert_eq!(best_routes[1], RoutedNet::default());
+    }
+
+    #[test]
+    fn the_point_a_pin_was_moved_to_is_the_one_it_is_at_and_its_old_one_is_offered() {
+        let (i, _) = with_sets();
+        let mut moved = i.nets[0].terminals.clone();
+        moved[0] = i.nets[0].alts[0][0];
+        let cur = vec![moved];
+        let pins = Pins {
+            base: &i,
+            sets: &i,
+            cur: &cur,
+            on: true,
+        };
+        assert_eq!(pins.terminals(0)[0], i.nets[0].alts[0][0]);
+        assert_eq!(pins.terminals(0)[1], i.nets[0].terminals[1]);
+        assert_eq!(
+            pins.others(0, 0),
+            [i.nets[0].terminals[0], i.nets[0].alts[0][1]]
+        );
+    }
+
     #[test]
     fn a_wire_through_a_window_keeps_its_ends_and_meets_them_at_the_edges() {
         let i = input();
@@ -2603,7 +3171,8 @@ mod tests {
             wires: vec![(wire(0, at(100, 500), at(9900, 500)), 40)],
             vias: Vec::new(),
         };
-        let p = with_kit(|k| plan_of(k, &i, &g, 0, rect(4000, 0, 6000, 2000))).unwrap();
+        let p = with_kit(|k| plan_of(k, &i, &Pins::plain(&i), &g, 0, rect(4000, 0, 6000, 2000)))
+            .unwrap();
         assert_eq!(p.remove_wires, [40]);
         assert_eq!(
             p.keep,
@@ -2633,7 +3202,8 @@ mod tests {
                 8,
             )],
         };
-        let p = with_kit(|k| plan_of(k, &i, &g, 0, rect(2000, 0, 6000, 2000))).unwrap();
+        let p = with_kit(|k| plan_of(k, &i, &Pins::plain(&i), &g, 0, rect(2000, 0, 6000, 2000)))
+            .unwrap();
         assert_eq!(p.remove_wires, [7]);
         assert_eq!(p.remove_vias, [8]);
         assert_eq!(p.keep, []);
@@ -2659,13 +3229,15 @@ mod tests {
                 4,
             )],
         };
-        let p = with_kit(|k| plan_of(k, &i, &g, 0, rect(4000, 2000, 6000, 4000))).unwrap();
+        let p = with_kit(|k| plan_of(k, &i, &Pins::plain(&i), &g, 0, rect(4000, 2000, 6000, 4000)))
+            .unwrap();
         assert_eq!(p.remove_wires, [3]);
         assert_eq!(p.remove_vias, [4]);
         assert_eq!(p.keep, []);
         assert_eq!(p.terms, [(1, at(4100, 2000), None)]);
         // Metal that misses the window gives no plan.
-        let far = with_kit(|k| plan_of(k, &i, &g, 0, rect(8000, 8000, 9000, 9000)));
+        let far =
+            with_kit(|k| plan_of(k, &i, &Pins::plain(&i), &g, 0, rect(8000, 8000, 9000, 9000)));
         assert!(far.is_none());
     }
 
@@ -2698,7 +3270,8 @@ mod tests {
                 ),
             ],
         };
-        let p = with_kit(|k| plan_of(k, &i, &g, 0, rect(4000, 0, 6000, 2000))).unwrap();
+        let p = with_kit(|k| plan_of(k, &i, &Pins::plain(&i), &g, 0, rect(4000, 0, 6000, 2000)))
+            .unwrap();
         assert_eq!(
             p.terms,
             [
@@ -3118,6 +3691,7 @@ mod tests {
             wrong_way_near: 2,
             access_points: true,
             access_cost: 0,
+            repair_access: false,
             line_ends: true,
             gap_hops: false,
             iterations: 7,

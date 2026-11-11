@@ -194,6 +194,11 @@ sc_api::knobs! {
         /// The price of ending a pin at a point the analysis did not choose, in track pitches.
         /// The published form has no price per point (TritonRoute, TCAD 2021, p. 9, Eq. 2).
         access_cost: i64 = 0, range(0, 1000), literature("Kahng, Wang and Xu, TCAD 2021, p. 9, Eq. 2: no cost per access point"), experimental, semantic;
+        /// Let the repair choose the access point of a pin again when it rips a net in a window:
+        /// the pin's set is offered to the search of each ripped net for its terminals inside the
+        /// window, and the access via of the point is metal of the net, ripped and added with
+        /// it. Needs `access_points`; off keeps the point of the first pass fixed.
+        repair_access: bool = true, any, measured("ibex.minimal sky130 and ASAP7, docs/design/routing/detailed-routing"), experimental, semantic;
         /// Price wire steps and via pads in the regions beyond the line ends and corners of
         /// another owner's metal (end-of-line, end-of-line keep-out and corner spacing rules) as
         /// spacing conflicts, and pads whose own ends face it. Proposed: our own choice.

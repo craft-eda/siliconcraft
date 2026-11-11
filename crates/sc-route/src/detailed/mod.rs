@@ -139,6 +139,9 @@ pub struct DetailedOptions {
     pub access_points: bool,
     /// The price of ending a pin at a point other than the preferred one, in pitches.
     pub access_cost: u32,
+    /// Let the repair choose the point of a pin again when it rips a net in a window (needs
+    /// `access_points`).
+    pub repair_access: bool,
     /// Mark the line-end and corner regions of shapes as spacing conflicts.
     pub line_ends: bool,
     /// Price the vias at the ends of a short run inside a path.
@@ -734,18 +737,27 @@ pub fn route(
     let orig = input;
     let input = chosen_input.as_ref().unwrap_or(input);
     let mut report = repair::RepairReport::default();
+    // The terminals the repair ended at, per net; empty where the input's stand.
+    let mut final_terms: Vec<Vec<Terminal>> = Vec::new();
     if options.iterations > 0 {
+        let sets = options.access_points && options.repair_access;
         let r = repair::Repair {
             kit: &kit,
             input,
+            sets: orig,
             guides: &guides,
             options,
         };
         // The repair checks on one engine of the fixed shapes and the routes.
         let mut fixed = store.into_shapes();
-        swap_access_vias(&mut fixed, orig, &picks, &mut clock);
-        let (kept, rep) = r.run(&tech_arc, fixed, routes, job, &mut clock)?;
+        if sets {
+            access_into_routes(&mut fixed, orig, input, &mut routes, &mut clock);
+        } else {
+            swap_access_vias(&mut fixed, orig, &picks, &mut clock);
+        }
+        let (kept, terms, rep) = r.run(&tech_arc, fixed, routes, job, &mut clock)?;
         routes = kept;
+        final_terms = terms;
         report = rep;
     }
     drop(guides);
@@ -753,11 +765,13 @@ pub fn route(
     let net_ids: Vec<u32> = (0..input.nets.len() as u32).collect();
     let chunks: Vec<&[u32]> = net_ids.chunks(1 << 12).collect();
     let routes_ref: &[RoutedNet] = &routes;
+    let terms_ref: &[Vec<Terminal>] = &final_terms;
     let tidy = clock.map("tidy", &chunks, |_, c| {
         Ok(c.iter()
             .map(|&k| {
                 let mut r = routes_ref[k as usize].clone();
-                for t in &input.nets[k as usize].terminals {
+                let terminals = repair::terminals_now(terms_ref, input, k as usize);
+                for t in terminals {
                     if let Some(v) = t.via {
                         r.vias.push(RoutedVia { via: v, at: t.at });
                     }
@@ -766,7 +780,7 @@ pub fn route(
                 r.wires.dedup();
                 r.vias.sort_unstable();
                 r.vias.dedup();
-                let open = !connected(&kit, input, &input.nets[k as usize], &r);
+                let open = !connected(&kit, input, terminals, &r);
                 (r, open)
             })
             .collect::<Vec<_>>())
@@ -944,11 +958,94 @@ fn swap_access_vias(
     });
 }
 
+/// True when pin `pin` of net `net` has other points (`DetailedNet::alts`).
+#[must_use]
+pub(super) fn has_set(input: &DetailedInput, net: usize, pin: usize) -> bool {
+    input.nets[net].alts.get(pin).is_some_and(|a| !a.is_empty())
+}
+
+/// The shapes of the preferred access via of every pin that has a set of points, as the store
+/// holds them, in net order.
+fn set_keys(orig: &DetailedInput) -> Vec<Key> {
+    let init = (
+        0,
+        Owner::FloatingPower,
+        Rect {
+            lo: Point { x: 0, y: 0 },
+            hi: Point { x: 0, y: 0 },
+        },
+    );
+    let pins_of =
+        |k: usize| (0..orig.nets[k].terminals.len()).filter(move |&p| has_set(orig, k, p));
+    sc_kernel::csr_by_rows(
+        orig.nets.len(),
+        init,
+        |k| {
+            pins_of(k)
+                .map(|p| {
+                    orig.nets[k].terminals[p]
+                        .via
+                        .and_then(|v| orig.vias.get(v as usize))
+                        .map_or(0, |v| u32::try_from(v.pieces.len()).unwrap_or(0))
+                })
+                .sum()
+        },
+        |k, row| {
+            let keys =
+                pins_of(k).flat_map(|p| access_keys(orig, k as u32, &orig.nets[k].terminals[p]));
+            for (slot, key) in row.iter_mut().zip(keys) {
+                *slot = key;
+            }
+        },
+    )
+    .map_or_else(Vec::new, |c| c.items)
+}
+
+/// Makes the access via of every pin that has a set of points metal of its net for the repair:
+/// the shapes of the preferred via leave `fixed` (the store holds them as the reservation) and
+/// the via of the point the pin ended at (`input`, the terminals after the windows) joins the
+/// vias of the route, so the repair rips it with the net and adds the one of the next point.
+///
+/// Parallel: the keys come from `csr_by_rows` and are sorted by the kernel's sort, the shapes
+/// to keep are found by `compact` and gathered by `map_range`, the vias are added per chunk of
+/// nets. Memory: the gathered copy of `fixed` exists next to the old one while it is made (two
+/// times the shapes, 40 bytes each), then the old one is dropped.
+fn access_into_routes(
+    fixed: &mut Vec<sc_drc::Shape>,
+    orig: &DetailedInput,
+    input: &DetailedInput,
+    routes: &mut [RoutedNet],
+    clock: &mut crate::access::Clock,
+) {
+    clock.timed("swap_access", || {
+        let mut out = set_keys(orig);
+        sc_kernel::sort_by_key(&mut out, |k| *k);
+        let keep = sc_kernel::compact(fixed.len(), |i| {
+            let s = &fixed[i];
+            out.binary_search(&(s.layer, s.owner, s.rect)).is_err()
+        });
+        let kept = sc_kernel::map_range(keep.len(), |k| fixed[keep[k] as usize]);
+        *fixed = kept;
+        sc_kernel::for_chunks_mut(routes, 1 << 10, |start, chunk| {
+            for (j, r) in chunk.iter_mut().enumerate() {
+                let k = start + j;
+                for (p, t) in input.nets[k].terminals.iter().enumerate() {
+                    if has_set(orig, k, p)
+                        && let Some(v) = t.via
+                    {
+                        r.vias.push(RoutedVia { via: v, at: t.at });
+                    }
+                }
+            }
+        });
+    });
+}
+
 /// True when the shapes of `r` connect all the terminals of `net`: per layer the rectangles
 /// that touch are one, a via joins its two pads. Reads the routes only, none of the search.
 #[allow(clippy::cast_possible_truncation, reason = "shape counts of one net")]
-fn connected(kit: &Kit<'_>, input: &DetailedInput, net: &DetailedNet, r: &RoutedNet) -> bool {
-    if net.terminals.len() < 2 {
+fn connected(kit: &Kit<'_>, input: &DetailedInput, terminals: &[Terminal], r: &RoutedNet) -> bool {
+    if terminals.len() < 2 {
         return true;
     }
     // Items: (layer, rect).
@@ -988,7 +1085,7 @@ fn connected(kit: &Kit<'_>, input: &DetailedInput, net: &DetailedNet, r: &Routed
         }
     }
     let t0 = items.len();
-    for t in &net.terminals {
+    for t in terminals {
         items.push((t.layer, Rect { lo: t.at, hi: t.at }));
     }
     let mut parent: Vec<u32> = (0..items.len() as u32).collect();

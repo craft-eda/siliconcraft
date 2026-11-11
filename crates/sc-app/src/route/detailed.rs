@@ -596,6 +596,7 @@ params = { }
             wrong_way_near: clamp(knobs.wrong_way_near),
             access_points: knobs.access_points,
             access_cost: clamp(knobs.access_cost),
+            repair_access: knobs.repair_access,
             line_ends: knobs.line_ends,
             gap_hops: knobs.gap_hops,
             iterations: clamp(knobs.iterations),
