@@ -747,6 +747,35 @@ fn the_repair_is_the_same_at_any_thread_count() {
 }
 
 #[test]
+fn the_routes_returned_are_those_of_the_best_round_when_later_rounds_changed_more_nets() {
+    let (i, t) = scatter();
+    let e = store_of(t.clone(), Vec::new());
+    // Patience stops the repair rounds after the best one, which changed nets since: the best
+    // routes are the first pass with the nets that changed up to the best round replaced.
+    let o = DetailedOptions {
+        window_cost: 30,
+        window_min: 1,
+        repair_window: 2,
+        patience: 2,
+        stall_fraction: 0.0,
+        ..cheap(40)
+    };
+    let r = pass(&i, &e, &o);
+    let rep = &r.repair;
+    assert!(
+        (rep.best as usize) + 1 < rep.iterations.len(),
+        "the best round is before the last: {rep:?}"
+    );
+    assert!(rep.best > 0, "a repair round gave the best state: {rep:?}");
+    // The routes are checked by an engine of their own, not by the count of the repair.
+    assert_eq!(
+        rules_of(&t, &i, &r).len() as u64,
+        rep.iterations[rep.best as usize].violations,
+        "{rep:?}"
+    );
+}
+
+#[test]
 fn a_net_is_routed_again_up_to_inner_times_and_more_tries_leave_fewer_violations() {
     let (i, t) = scatter();
     let e = store_of(t.clone(), Vec::new());

@@ -54,22 +54,26 @@
 //! restored at the end.
 //!
 //! **Parallel.** Plans and routes per window of a colour, the check per region, the polygons of
-//! an edit per run, the sorts (violations, markers, new routes of the best state) and the age of
-//! each violation. Every other step costs in proportion to its own work, never to the design:
-//! the regions to check again come from a bin index of the regions by the dirty rectangles, the
-//! markers are one sorted merge of the new violations into the history (the history is the set
-//! of markers, so the merge is the output), the index of the markers holds the `GCell`s with a
-//! marker only, the colouring bins only the blocks of a window, the nets a colour rips are
-//! flagged in one array of the nets that is allocated once, and the best state copies the nets
-//! whose metal changed since it was last taken. The parts of a net that the plan joins are found
-//! on a grid of the items of the net, not by comparing items pairwise.
+//! an edit per run, the sorts (the changed violations, the markers) and the age and the price of
+//! each violation. The step between two iterations costs in proportion to its own work: the
+//! regions to check again come from a bin index of the regions queried by the dirty rectangles;
+//! the violation list, the count per rule and the age of each violation change by the lists of
+//! the regions checked again (one sort of that change and one block copy of the entries that
+//! stay); the colouring bins only the blocks of a window; the nets a colour rips are flagged in
+//! one array of the nets that is allocated once; the best state copies the nets whose metal
+//! changed since it was last taken; the parts of a net that a plan joins are found on a grid of
+//! the items of the net.
+//! The markers and their index grow with the history: every place that ever held a violation
+//! is a marker (its history price stays), so one merge of the new violations into the sorted
+//! history and one sort of the index per iteration cost in proportion to the places seen so
+//! far, at most the violations of all iterations. That is the output the windows read, it is
+//! sorted in parallel, and it stays small against the routing work of the iteration.
 //! The serial parts are the edits of the engine (in the shapes the iteration changes), the
 //! take-out of the shapes of a ripped net from its list (a search per shape and one move of the
-//! entries behind the first), the per-violation tally of the report, the windows and the greedy
-//! colours (in the windows), the queue of a window (inherently ordered: each net is routed among
-//! the results of the nets before it) and the copy of the best state. A plan walks the metal of
-//! its net once per window that rips it, so that part grows with the size of a net and not the
-//! design. The first improvement also sorts the routes of the first pass once, in parallel.
+//! entries behind the first), the windows and the greedy colours (in the windows), the queue of
+//! a window (inherently ordered: each net is routed among the results of the nets before it)
+//! and the copy of the best state (in the nets changed). A plan walks the metal of its net once
+//! per window that rips it, so that part grows with the size of a net and not the design.
 //! The result does not depend on the thread count: a window reads the engine as its colour began
 //! and the edits run in window order. Peak memory beyond the routes and the engine: the history,
 //! the routes of the best state (changed nets copied again), and threads times the largest
@@ -486,9 +490,9 @@ fn groups_of(
     }
     // Items that touch share a point, so they share the cell of the point: a grid of about as
     // many cells as items, each item listed in the cells of its extent (a line: one row of
-    // cells), and only the items of one cell are compared. A long wire is no longer compared with
-    // every item that lies in its range along x. The roots are the least item of a part, so the
-    // order of the unions does not matter.
+    // cells), and only the items of one cell are compared, so a long wire is compared with the
+    // items near it and not with every item that lies in its range along x. The roots are the
+    // least item of a part, so the order of the unions does not matter.
     let (mut x0, mut y0, mut x1, mut y1) = (i64::MAX, i64::MAX, i64::MIN, i64::MIN);
     for (_, r) in &items {
         x0 = x0.min(i64::from(r.lo.x));
@@ -1833,79 +1837,62 @@ impl Repair<'_> {
                 .ok()
                 .map(|i| ids[i].1)
         };
-        let count = |viols: &[Violation], k: u32, wire_dbu: u64, n_vias: u64| {
-            let mut per = [0u64; Rule::ALL.len()];
-            for v in viols {
-                per[Rule::ALL.iter().position(|r| *r == v.rule).unwrap_or(0)] += 1;
-            }
-            RepairIter {
-                iteration: k,
-                rules: Rule::ALL
-                    .iter()
-                    .zip(per)
-                    .filter(|x| x.1 > 0)
-                    .map(|(r, n)| (*r, n))
-                    .collect(),
-                violations: per.iter().sum(),
-                wire_dbu,
-                vias: n_vias,
-                ..RepairIter::default()
-            }
+        let count = |per: [u64; Rule::ALL.len()], k: u32, wire_dbu: u64, n_vias: u64| RepairIter {
+            iteration: k,
+            rules: Rule::ALL
+                .iter()
+                .zip(per)
+                .filter(|x| x.1 > 0)
+                .map(|(r, n)| (*r, n))
+                .collect(),
+            violations: per.iter().sum(),
+            wire_dbu,
+            vias: n_vias,
+            ..RepairIter::default()
         };
-        let mut cur: Vec<Violation> = all_of(&by_tile);
-        report.iterations.push(count(&cur, 0, wire_dbu, n_vias));
+        let mut cur = Violations::new(&by_tile, 1);
+        report
+            .iterations
+            .push(count(cur.per_rule, 0, wire_dbu, n_vias));
         let mut best = (report.iterations[0].violations, 0u32);
         // The routes of the best state; the first pass to begin with.
         let mut best_routes: Vec<RoutedNet> = routes;
-        // The history of every place that had a violation, and the violations of the last
-        // iteration with the iterations they were seen in a row, both sorted.
+        // The history of every place that had a violation, sorted by place.
         let mut history: Vec<(MarkKey, u64)> = Vec::new();
-        let mut seen: Vec<(Violation, u32)> = Vec::new();
         let tile_index = TileIndex::new(&tiles);
         // Flags per net for the plans of a colour; all false between colours.
         let mut claimed = vec![false; input.nets.len()];
-        // The nets whose metal changed since the best state was copied.
+        // The nets whose metal changed since the best state was copied, sorted and once each.
         let mut changed: Vec<u32> = Vec::new();
-        let mut best_sorted = false;
         let g = gap(kit);
         let halo = kit.tech.max_halo();
         let nx = kit.xs.len() - 1;
         let mut totals: Vec<i128> = vec![i128::from(best.0)];
         report.stop = RepairStop::Iterations;
         for k in 1..=o.iterations {
-            let viols: Vec<Violation> = std::mem::take(&mut cur);
+            let viols: &[Violation] = &cur.list;
             if viols.is_empty() {
                 report.stop = RepairStop::Clean;
                 break;
             }
-            // How long each violation has been there, and the levels.
-            let counts: Vec<u32> = {
-                let seen = &seen;
-                let vs = &viols;
-                sc_kernel::map_range(viols.len(), |i| {
-                    seen.binary_search_by(|x| x.0.cmp(&vs[i]))
-                        .map_or(0, |p| seen[p].1)
-                        + 1
-                })
+            // How long each violation has been there, and the levels: a violation seen in
+            // `stuck` iterations in a row lifts its window.
+            let stuck = o.stuck.max(1);
+            let levels: Vec<u32> = {
+                let since = &cur.since;
+                sc_kernel::map_range(viols.len(), |i| ((k - since[i]) / stuck).min(MAX_LEVEL))
             };
-            let levels: Vec<u32> = counts
-                .iter()
-                .map(|c| ((c - 1) / o.stuck.max(1)).min(MAX_LEVEL))
-                .collect();
-            seen = viols.iter().copied().zip(counts).collect();
             // The markers: the violations by group, then their history.
-            let adds: Vec<(MarkKey, u64)> = viols
-                .iter()
-                .map(|v| {
-                    let gi = group(v.rule);
-                    ((v.layer, v.rect), scheduled(o.marker[gi], o.growth[gi], k))
-                })
-                .collect();
+            let adds: Vec<(MarkKey, u64)> = sc_kernel::map_range(viols.len(), |i| {
+                let v = &viols[i];
+                let gi = group(v.rule);
+                ((v.layer, v.rect), scheduled(o.marker[gi], o.growth[gi], k))
+            });
             let markers = MarkerIndex::new(
                 kit,
                 merge_markers(&mut history, adds, u64::from(o.history_step) * 16),
             );
-            let mut wins = windows_of(kit, o, k, &viols, &levels);
+            let mut wins = windows_of(kit, o, k, viols, &levels);
             let colours = colour_windows(kit, &mut wins, g);
             let prices = prices_at(o, k);
             let mut stat = RepairIter {
@@ -1927,7 +1914,7 @@ impl Repair<'_> {
                     clock.map("rip", &mine, |_, &w| {
                         job.check()?;
                         let w = &wins[w as usize];
-                        let nets = ripped_of(kit, e, w, &viols, &index_of);
+                        let nets = ripped_of(kit, e, w, viols, &index_of);
                         let mut v: Vec<RipPlan> = nets
                             .into_iter()
                             .filter_map(|(n, owns)| {
@@ -2098,7 +2085,6 @@ impl Repair<'_> {
                         }
                         let mut it = new_ids.into_iter();
                         for (net, wires, vias) in what {
-                            changed.push(net);
                             let g = &mut store[net as usize];
                             for w in wires {
                                 if let Some(s) = it.next() {
@@ -2123,8 +2109,7 @@ impl Repair<'_> {
             }
             // The removed shapes and polygons stay in the engine until it is built again: once
             // they are as many as the live ones, build it from the live shapes and renumber.
-            let live = engine.shape_alive.iter().filter(|a| **a).count();
-            if engine.shapes.len() > 2 * live {
+            if engine.shapes.len() > 2 * engine.live_shapes {
                 let (e, map) = clock.serial("rebuild", || rebuild(engine))?;
                 *engine = e;
                 for g in &mut store {
@@ -2148,11 +2133,19 @@ impl Repair<'_> {
                     Ok(e.check_region(tiles[t as usize]))
                 })?
             };
+            // Only the lists of the regions checked again change: the violation list takes
+            // their old lists out and their new lists in.
+            cur.replace(
+                again.iter().flat_map(|&t| by_tile[t as usize].iter()),
+                fresh.iter().flatten(),
+                k + 1,
+            );
             for (t, v) in again.into_iter().zip(fresh) {
                 by_tile[t as usize] = v;
             }
-            cur = all_of(&by_tile);
-            let mut it = count(&cur, k, wire_dbu, n_vias);
+            changed.sort_unstable();
+            changed.dedup();
+            let mut it = count(cur.per_rule, k, wire_dbu, n_vias);
             it.windows = stat.windows;
             it.colours = stat.colours;
             it.escalated = stat.escalated;
@@ -2166,18 +2159,6 @@ impl Repair<'_> {
             if total < best.0 {
                 best = (total, k);
                 clock.serial("best", || {
-                    if !best_sorted {
-                        // The routes of the first pass, in the form of `route_of`.
-                        sc_kernel::for_chunks_mut(&mut best_routes, 256, |_, chunk| {
-                            for r in chunk {
-                                r.wires.sort_unstable();
-                                r.vias.sort_unstable();
-                            }
-                        });
-                        best_sorted = true;
-                    }
-                    changed.sort_unstable();
-                    changed.dedup();
                     for &n in &changed {
                         best_routes[n as usize] = route_of(&store[n as usize]);
                     }
@@ -2217,12 +2198,101 @@ fn rebuild(e: &Engine) -> Result<(Engine, Vec<u32>), Diagnostic> {
     Ok((n, map))
 }
 
-/// The violations of all regions in the canonical order, each once: a violation on the edge of
-/// two regions may come from both.
-fn all_of(by_tile: &[Vec<Violation>]) -> Vec<Violation> {
-    let mut v: Vec<Violation> = by_tile.iter().flatten().copied().collect();
-    sc_drc::violation::canonical(&mut v);
-    v
+/// The violations of all regions in the canonical order, each once, kept between iterations. A
+/// violation on the edge of two regions may come from both lists, so each entry counts the lists
+/// that hold it and goes when no list does. An iteration changes the lists of the regions it
+/// checked again only: `replace` sorts the violations of those lists (old ones taken out, new
+/// ones put in) and merges that delta into the list, which is one block copy of the entries
+/// that stay and a search per changed violation. The count per rule is kept with it, and each
+/// entry keeps the iteration since which it was in the list without a break.
+struct Violations {
+    list: Vec<Violation>,
+    /// The lists that hold each violation.
+    held: Vec<u32>,
+    /// The first iteration whose list had each violation, in an unbroken run.
+    since: Vec<u32>,
+    /// The violations per rule, by the index of the rule in `Rule::ALL`.
+    per_rule: [u64; Rule::ALL.len()],
+}
+
+impl Violations {
+    /// The violations of the lists of `by_tile`, first seen in iteration `since`.
+    fn new(by_tile: &[Vec<Violation>], since: u32) -> Violations {
+        let mut all: Vec<Violation> = by_tile.iter().flatten().copied().collect();
+        sc_kernel::sort_by_key(&mut all, |x| *x);
+        let mut out = Violations {
+            list: Vec::new(),
+            held: Vec::new(),
+            since: Vec::new(),
+            per_rule: [0; Rule::ALL.len()],
+        };
+        for v in all {
+            if out.list.last() == Some(&v) {
+                *out.held.last_mut().unwrap_or(&mut 0) += 1;
+            } else {
+                out.per_rule[v.rule as usize] += 1;
+                out.list.push(v);
+                out.held.push(1);
+                out.since.push(since);
+            }
+        }
+        out
+    }
+
+    /// Takes the violations of the lists `old` out and those of the lists `new` in; a violation
+    /// that enters is first seen in iteration `since`.
+    fn replace<'a>(
+        &mut self,
+        old: impl Iterator<Item = &'a Violation>,
+        new: impl Iterator<Item = &'a Violation>,
+        since: u32,
+    ) {
+        let mut delta: Vec<(Violation, i64)> = old.map(|v| (*v, -1)).collect();
+        delta.extend(new.map(|v| (*v, 1)));
+        sc_kernel::sort_by_key(&mut delta, |d| d.0);
+        let cap = self.list.len() + delta.len();
+        let (mut list, mut held, mut first) = (
+            Vec::with_capacity(cap),
+            Vec::with_capacity(cap),
+            Vec::with_capacity(cap),
+        );
+        let mut at = 0;
+        let mut d = 0;
+        while d < delta.len() {
+            let v = delta[d].0;
+            let mut by = 0i64;
+            while d < delta.len() && delta[d].0 == v {
+                by += delta[d].1;
+                d += 1;
+            }
+            let p = at + self.list[at..].partition_point(|x| *x < v);
+            list.extend_from_slice(&self.list[at..p]);
+            held.extend_from_slice(&self.held[at..p]);
+            first.extend_from_slice(&self.since[at..p]);
+            at = p;
+            let present = self.list.get(at) == Some(&v);
+            let now = by + if present { i64::from(self.held[at]) } else { 0 };
+            if present {
+                if now <= 0 {
+                    self.per_rule[v.rule as usize] -= 1;
+                } else {
+                    list.push(v);
+                    held.push(now as u32);
+                    first.push(self.since[at]);
+                }
+                at += 1;
+            } else if now > 0 {
+                self.per_rule[v.rule as usize] += 1;
+                list.push(v);
+                held.push(now as u32);
+                first.push(since);
+            }
+        }
+        list.extend_from_slice(&self.list[at..]);
+        held.extend_from_slice(&self.held[at..]);
+        first.extend_from_slice(&self.since[at..]);
+        (self.list, self.held, self.since) = (list, held, first);
+    }
 }
 
 /// The route of one net of the store, sorted.
@@ -2239,6 +2309,7 @@ fn route_of(g: &NetGeom) -> RoutedNet {
 /// Whether every id of `ids` (sorted) is the shape of an entry of `list` (in the order of the
 /// ids): one search per id.
 fn holds<T>(list: &[(T, u32)], ids: &[u32]) -> bool {
+    debug_assert!(list.windows(2).all(|w| w[0].1 < w[1].1), "ids ascend");
     ids.iter()
         .all(|id| list.binary_search_by_key(id, |x| x.1).is_ok())
 }
@@ -2246,11 +2317,13 @@ fn holds<T>(list: &[(T, u32)], ids: &[u32]) -> bool {
 /// Takes the entries of `list` (in the order of the ids) whose id is in `ids` out, in order,
 /// and calls `f` on each. The entries behind the first one that goes move once.
 fn take_ids<T>(list: &mut Vec<(T, u32)>, ids: &[u32], mut f: impl FnMut(&(T, u32))) {
-    let mut at: Vec<usize> = ids
+    debug_assert!(list.windows(2).all(|w| w[0].1 < w[1].1), "ids ascend");
+    debug_assert!(ids.windows(2).all(|w| w[0] < w[1]), "ids to take ascend");
+    // The ids ascend, so the places do.
+    let at: Vec<usize> = ids
         .iter()
         .filter_map(|id| list.binary_search_by_key(id, |x| x.1).ok())
         .collect();
-    at.sort_unstable();
     let Some(&first) = at.first() else { return };
     let mut gone = at.iter().peekable();
     let mut w = first;
@@ -2407,8 +2480,8 @@ mod tests {
 
     use super::super::window::{grown, touches};
     use super::{
-        MarkKey, Marker, NetGeom, PRICE_CAP, RipPlan, TileIndex, groups_of, holds, merge_markers,
-        one_window_per_net, plan_of, take_ids, windows_of,
+        MarkKey, Marker, MarkerIndex, NetGeom, PRICE_CAP, RipPlan, TileIndex, Violations, cell_of,
+        groups_of, holds, merge_markers, one_window_per_net, plan_of, take_ids, windows_of,
     };
     use crate::access::{AccessVia, Piece};
 
@@ -2687,6 +2760,117 @@ mod tests {
     }
 
     #[test]
+    fn the_index_of_a_rule_is_its_place_in_all() {
+        for (k, r) in Rule::ALL.iter().enumerate() {
+            assert_eq!(*r as usize, k, "{r:?}");
+        }
+    }
+
+    fn pool_violation(k: u64) -> Violation {
+        Violation {
+            layer: (k % 3) as u16,
+            rect: rect(k as i32 * 10, 0, k as i32 * 10 + 5, 5),
+            rule: Rule::ALL[(k as usize * 7) % Rule::ALL.len()],
+            owners: [None, None],
+        }
+    }
+
+    #[test]
+    fn the_violation_list_after_a_change_equals_the_list_made_again_with_the_ages_of_a_map() {
+        let mut st = 9u64;
+        // Regions that share violations (one on the edge of two), lists that change in rounds.
+        let mut by_tile: Vec<Vec<Violation>> = (0..8)
+            .map(|_| {
+                (0..lcg(&mut st, 12))
+                    .map(|_| pool_violation(lcg(&mut st, 20)))
+                    .collect()
+            })
+            .collect();
+        let mut cur = Violations::new(&by_tile, 1);
+        // The ages as a map of the last list keeps them: seen in a row, by iteration.
+        let mut seen: BTreeMap<Violation, u32> = BTreeMap::new();
+        for k in 1..=30u32 {
+            let again: Vec<usize> = (0..by_tile.len())
+                .filter(|_| lcg(&mut st, 3) == 0)
+                .collect();
+            let fresh: Vec<Vec<Violation>> = again
+                .iter()
+                .map(|_| {
+                    (0..lcg(&mut st, 12))
+                        .map(|_| pool_violation(lcg(&mut st, 20)))
+                        .collect()
+                })
+                .collect();
+            // The list of iteration `k` and the ages of the map.
+            let mut now: BTreeMap<Violation, u32> = BTreeMap::new();
+            for v in &cur.list {
+                now.insert(*v, seen.get(v).copied().unwrap_or(0) + 1);
+            }
+            seen = now;
+            // The ages in the list: iteration `k` less the count of the map, plus one.
+            for (v, since) in cur.list.iter().zip(&cur.since) {
+                assert_eq!(*since, k + 1 - seen[v], "iteration {k} {v:?}");
+            }
+            cur.replace(
+                again.iter().flat_map(|&t| by_tile[t].iter()),
+                fresh.iter().flatten(),
+                k + 1,
+            );
+            for (t, v) in again.into_iter().zip(fresh) {
+                by_tile[t] = v;
+            }
+            // Equal to the list made again from every region.
+            let whole = Violations::new(&by_tile, 0);
+            assert_eq!(cur.list, whole.list, "iteration {k}");
+            assert_eq!(cur.held, whole.held, "iteration {k}");
+            assert_eq!(cur.per_rule, whole.per_rule, "iteration {k}");
+        }
+    }
+
+    #[test]
+    fn the_sparse_marker_index_finds_the_markers_of_the_gcells_of_a_window() {
+        with_kit(|kit| {
+            let nx = kit.xs.len() - 1;
+            let mut st = 21u64;
+            let markers: Vec<Marker> = (0..60)
+                .map(|_| {
+                    let (x, y) = (lcg(&mut st, 20_000) as i32, lcg(&mut st, 20_000) as i32);
+                    let (w, h) = (lcg(&mut st, 5000) as i32, lcg(&mut st, 5000) as i32);
+                    (0, rect(x, y, (x + w).min(20_000), (y + h).min(20_000)), 7)
+                })
+                .collect();
+            let cells = |r: Rect| {
+                (
+                    usize::from(cell_of(kit.xs, r.lo.x)),
+                    usize::from(cell_of(kit.xs, r.hi.x)).min(nx - 1),
+                    usize::from(cell_of(kit.ys, r.lo.y)),
+                    usize::from(cell_of(kit.ys, r.hi.y)).min(nx - 1),
+                )
+            };
+            let ix = MarkerIndex::new(kit, markers.clone());
+            for _ in 0..100 {
+                let (a, b) = (lcg(&mut st, 10) as u16, lcg(&mut st, 10) as u16);
+                let (c, d) = (lcg(&mut st, 10) as u16, lcg(&mut st, 10) as u16);
+                let (lo, hi) = ((a.min(b), c.min(d)), (a.max(b), c.max(d)));
+                let want: Vec<u32> = (0..markers.len() as u32)
+                    .filter(|&k| {
+                        let (x0, x1, y0, y1) = cells(markers[k as usize].1);
+                        x0 <= usize::from(hi.0)
+                            && x1 >= usize::from(lo.0)
+                            && y0 <= usize::from(hi.1)
+                            && y1 >= usize::from(lo.1)
+                    })
+                    .collect();
+                assert_eq!(ix.of(nx, lo, hi), want, "{lo:?} {hi:?}");
+            }
+            assert_eq!(
+                MarkerIndex::new(kit, Vec::new()).of(nx, (0, 0), (9, 9)),
+                Vec::<u32>::new()
+            );
+        });
+    }
+
+    #[test]
     fn the_markers_of_the_merge_equal_the_maps_they_replace() {
         let mut st = 3u64;
         let mut history: Vec<(MarkKey, u64)> = Vec::new();
@@ -2798,9 +2982,14 @@ mod tests {
         let tech = Tech::new(&[], &[], 1000, 1).0;
         let (mut e, _) =
             Engine::build(tech, vec![s(0, 1), s(1000, 2), s(2000, 3)], Scope::Routed).unwrap();
-        let (added, _, _) = e.edit(&[1], &[s(3000, 4)]);
+        assert_eq!(e.live_shapes, 3);
+        let (added, _, _) = e.edit(&[1, 1], &[s(3000, 4)]);
         assert_eq!(added, [3]);
+        // Three built, one taken out (twice named) and one put in; the count is the live flags.
+        assert_eq!(e.live_shapes, 3);
+        assert_eq!(e.live_shapes, e.shape_alive.iter().filter(|a| **a).count());
         let (n, map) = super::rebuild(&e).unwrap();
+        assert_eq!(n.live_shapes, 3);
         assert_eq!(map, [0, u32::MAX, 1, 2]);
         assert_eq!(n.shapes, [s(0, 1), s(2000, 3), s(3000, 4)]);
         assert_eq!(

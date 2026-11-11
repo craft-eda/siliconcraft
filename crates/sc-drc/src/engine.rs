@@ -70,6 +70,8 @@ pub struct Engine {
     pub shapes: Vec<Shape>,
     /// False for removed shapes.
     pub shape_alive: Vec<bool>,
+    /// The number of shapes that are not removed: kept by `edit`.
+    pub live_shapes: usize,
     /// The polygon of each shape.
     pub shape_poly: Vec<u32>,
     /// Every polygon, replaced ones included.
@@ -513,6 +515,7 @@ impl Engine {
                 scope,
                 shapes,
                 shape_alive: vec![true; n],
+                live_shapes: n,
                 shape_poly,
                 polys,
                 index,
@@ -606,6 +609,7 @@ impl Engine {
         for &s in remove {
             if self.shape_alive.get(s as usize) == Some(&true) {
                 self.shape_alive[s as usize] = false;
+                self.live_shapes -= 1;
                 touched.insert(self.shape_poly[s as usize]);
                 grow(self.shapes[s as usize].rect, &mut dirty);
             }
@@ -624,6 +628,7 @@ impl Engine {
             let id = self.shapes.len() as u32;
             self.shapes.push(*sh);
             self.shape_alive.push(true);
+            self.live_shapes += 1;
             self.shape_poly.push(u32::MAX);
             new_ids.push(id);
             grow(sh.rect, &mut dirty);
