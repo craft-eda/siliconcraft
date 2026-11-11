@@ -1407,6 +1407,7 @@ fn back_steps_timed(
                 } else {
                     &[]
                 };
+            let timer_line = knobs;
             let knobs: serde_json::Map<String, serde_json::Value> = PLACEMENT_KNOBS
                 .iter()
                 .chain(first)
@@ -1420,6 +1421,16 @@ fn back_steps_timed(
                 && let Some(t) = knobs.as_table_mut()
             {
                 t.insert(ROUTABILITY_KNOB.to_owned(), toml::Value::Boolean(true));
+            }
+            // The timer of `place.timing` reads the wire model and the delay mode of the step: the
+            // same knobs as the steps that judge the placement, so its slacks are theirs.
+            if let Some(t) = knobs.as_table_mut()
+                && let Ok(v) = toml::from_str::<toml::Table>(timer_line)
+                && let Some(toml::Value::Table(k)) = v.get("knobs")
+            {
+                for (a, b) in k {
+                    t.insert(a.clone(), b.clone());
+                }
             }
             let _ = writeln!(one, "knobs = {knobs}");
         }
@@ -4050,6 +4061,8 @@ mod tests {
             [
                 ("drc_before", "none"),
                 ("drc_after", "none"),
+                ("global_first", "steiner"),
+                ("global", "steiner"),
                 ("repair", "steiner"),
                 ("timing_gp", "steiner"),
                 ("repair_legal", "steiner"),

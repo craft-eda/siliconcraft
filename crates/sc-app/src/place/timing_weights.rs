@@ -16,11 +16,12 @@ use std::sync::{Arc, PoisonError, RwLock};
 
 use sc_api::diag::Diagnostic;
 use sc_core::geom::{Dbu, Point};
+use sc_core::id::PortId;
 use sc_db::Snapshot;
 use sc_kernel::{Job, round_dbu};
 use sc_place::codes::{
-    TIMING_NEVER_RAN, TIMING_NO_CONSTRAINTS, TIMING_NO_ENDPOINT, TIMING_OVERFLOW_NOT_REACHED,
-    TIMING_WIRE_OVERRIDDEN,
+    TIMING_NEVER_RAN, TIMING_NO_CONSTRAINTS, TIMING_NO_ENDPOINT, TIMING_NO_NEGATIVE_SLACK,
+    TIMING_OVERFLOW_NOT_REACHED, TIMING_WIRE_OVERRIDDEN,
 };
 use sc_place::knobs::PlaceTimingKnobs;
 use sc_place::{MomentumWeights, NetWeigher, PinOrigin, PlaceModel, criticality};
@@ -95,6 +96,92 @@ pub(crate) fn require_constraints(snap: &Snapshot) -> Result<(), Diagnostic> {
     }
 }
 
+/// The ports that have no I/O pin yet (the pin steps come after a first global placement, so
+/// that the pin assignment sees where the cells are). The model leaves them out and the timer
+/// needs a place for every pin, so a port sits at the mean place of the other pins of its net
+/// (its wire is then the net without the port), at the centre of the region when no other pin
+/// of the net is placed. Built once; the places are read at every update.
+struct LoosePorts {
+    /// Per port: its source pin, and the source pins of the placed pins of its net.
+    ports: Vec<(u32, Vec<u32>)>,
+    /// The centre of the region.
+    centre: Point,
+}
+
+impl LoosePorts {
+    fn new(snap: &Snapshot, placed: &[Option<Point>], m: &PlaceModel) -> Self {
+        let d = &snap.design;
+        let pin_base = d.pins.len();
+        let mut by_net: std::collections::HashMap<u32, usize> = std::collections::HashMap::new();
+        let mut ports: Vec<(u32, Vec<u32>)> = Vec::new();
+        for p in 0..d.ports.len() {
+            let src = pin_base + p;
+            if placed.get(src as usize).copied().flatten().is_some() {
+                continue;
+            }
+            let Some(net) = d
+                .ports
+                .net_of(PortId::new(p))
+                .filter(|&n| d.nets.is_alive(n))
+            else {
+                continue;
+            };
+            by_net.insert(net.raw(), ports.len());
+            ports.push((src, Vec::new()));
+        }
+        if !ports.is_empty() {
+            for p in 0..d.pins.len() {
+                let inst = *d.pins.inst.get(p);
+                if !*d.pins.alive.get(p) || !d.insts.is_alive(inst) {
+                    continue;
+                }
+                let Some(net) = *d.pins.net.get(p) else {
+                    continue;
+                };
+                if let Some(&i) = by_net.get(&net.raw())
+                    && placed[p as usize].is_some()
+                {
+                    ports[i].1.push(p);
+                }
+            }
+        }
+        let r = m.region;
+        let mid = |a: Dbu, b: Dbu| {
+            Dbu::try_from((i64::from(a) + i64::from(b)).div_euclid(2)).unwrap_or(a)
+        };
+        Self {
+            ports,
+            centre: Point {
+                x: mid(r.lo.x, r.hi.x),
+                y: mid(r.lo.y, r.hi.y),
+            },
+        }
+    }
+
+    /// Gives every port of the list its place in `at`.
+    fn fill(&self, at: &mut [Option<Point>]) {
+        for (src, peers) in &self.ports {
+            let (mut sx, mut sy, mut n) = (0_i64, 0_i64, 0_i64);
+            for &q in peers {
+                if let Some(p) = at[q as usize] {
+                    sx += i64::from(p.x);
+                    sy += i64::from(p.y);
+                    n += 1;
+                }
+            }
+            at[*src as usize] = Some(if n == 0 {
+                self.centre
+            } else {
+                let f = |s: i64, c: Dbu| Dbu::try_from(s.div_euclid(n)).unwrap_or(c);
+                Point {
+                    x: f(sx, self.centre.x),
+                    y: f(sy, self.centre.y),
+                }
+            });
+        }
+    }
+}
+
 /// What one timing update saw.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct UpdateStat {
@@ -125,6 +212,8 @@ pub(crate) struct TimerWeigher {
     buf: Arc<PositionBuf>,
     /// Source pin number of each model pin slot.
     slot_pin: Vec<u32>,
+    /// The ports with no I/O pin yet.
+    loose: LoosePorts,
     /// Number of source pins (the length of the buffer).
     pins: usize,
     /// The graph vertices of the pins of each net, in net order (`net_off` has one more entry).
@@ -185,7 +274,10 @@ impl TimerWeigher {
             })
             .collect();
         let buf = Arc::new(PositionBuf::with_len(pins));
-        buf.replace(Self::locations(m, &m.objs.at, &slot_pin, pins));
+        let mut first = Self::locations(m, &m.objs.at, &slot_pin, pins);
+        let loose = LoosePorts::new(snap, &first, m);
+        loose.fill(&mut first);
+        buf.replace(first);
         let src = PlacedSource {
             inner,
             buf: Arc::clone(&buf),
@@ -233,6 +325,7 @@ impl TimerWeigher {
             snap: snap.clone(),
             buf,
             slot_pin,
+            loose,
             pins,
             net_off,
             net_vertex,
@@ -298,6 +391,9 @@ impl TimerWeigher {
         if let Some(n) = self.never_ran(phases) {
             env.emit(n);
         }
+        if let Some(n) = self.never_negative() {
+            env.emit(n);
+        }
         for u in &self.stats {
             let it = u32::try_from(u.iter).unwrap_or(u32::MAX);
             let base = format!(
@@ -317,6 +413,22 @@ impl TimerWeigher {
         #[allow(clippy::cast_precision_loss, reason = "work units far below 2^53")]
         env.events
             .metric(None, "place.timing.work", self.work as f64);
+    }
+
+    /// `PLC0806` when timing updates ran and none saw a negative worst slack, so no weight
+    /// changed.
+    fn never_negative(&self) -> Option<Diagnostic> {
+        let lowest = self.stats.iter().map(|u| u.wns).reduce(f64::min)?;
+        if lowest < 0.0 {
+            return None;
+        }
+        Some(Diagnostic::new(
+            TIMING_NO_NEGATIVE_SLACK,
+            format!(
+                "{} timing updates saw a worst setup slack of at least {lowest} ps, so no net was weighted; the timer times the placement with the timing and wire knobs of the step, which decide how much slack the nets lose to their wires",
+                self.stats.len()
+            ),
+        ))
     }
 
     /// `PLC0803` or `PLC0805` when no timing update ran in any phase of `phases`.
@@ -373,8 +485,9 @@ impl TimerWeigher {
                 y: round_dbu(y[i]).unwrap_or(p.y),
             })
             .collect();
-        self.buf
-            .replace(Self::locations(m, &at, &self.slot_pin, self.pins));
+        let mut placed = Self::locations(m, &at, &self.slot_pin, self.pins);
+        self.loose.fill(&mut placed);
+        self.buf.replace(placed);
         let before = job.progress().done;
         self.timer
             .locations_changed(&sc_db::DesignPlacement::new(&self.snap), &mut self.para)?;

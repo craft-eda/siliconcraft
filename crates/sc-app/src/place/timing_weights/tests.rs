@@ -485,9 +485,50 @@ fn enabled_with_no_violations_matches_off() {
             .all(|d| d.code().as_str() != "PLC0802" && d.code().as_str() != "PLC0803"),
         "{diags:?}"
     );
+    // A run that found no negative slack says so: no weight can change.
+    let none: Vec<_> = diags
+        .iter()
+        .filter(|d| d.code().as_str() == "PLC0806")
+        .collect();
+    assert_eq!(none.len(), 1, "{diags:?}");
+    assert!(
+        none[0]
+            .message
+            .starts_with(&format!("{} timing updates", b["iters"])),
+        "{}",
+        none[0].message
+    );
     // The knob changed the step: the weights are in the objective only when it is on.
     let (_, met_off) = events(&mut off);
     assert!(met_off.iter().all(|m| !m.name.starts_with("place.timing")));
+}
+
+#[test]
+fn ports_without_an_io_pin_are_timed_at_their_net() {
+    // Before `floorplan.place_pins` a port has no place; the timer still needs one for every
+    // pin (`TIM0401` otherwise), so the port sits at the mean place of the other pins of its
+    // net.
+    let reg = standard();
+    let dir = tempfile::tempdir().unwrap();
+    let text = std::fs::read_to_string(testdata("small.sdc")).unwrap();
+    let mut ctx = session(&reg, dir.path(), Some(&text));
+    run(
+        &reg,
+        "floorplan.remove_pins",
+        &mut ctx,
+        json!({"status": "all"}),
+    )
+    .unwrap();
+    let _ = events(&mut ctx);
+    timing_on(&mut ctx, 1, 5);
+    run(&reg, "place.global", &mut ctx, json!({"init": "center"})).unwrap();
+    let (_, met) = events(&mut ctx);
+    let wns: Vec<_> = met
+        .iter()
+        .filter(|m| m.name == "place.timing.wns")
+        .collect();
+    assert!(wns.len() > 1, "{} updates", wns.len());
+    assert!(wns.iter().all(|m| m.value.is_finite()));
 }
 
 #[test]

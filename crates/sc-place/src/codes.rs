@@ -135,6 +135,8 @@ pub const TIMING_WIRE_OVERRIDDEN: Code = Code::note("PLC0804");
 /// Global placement reached the first timing iteration but never the overflow of the first
 /// timing update.
 pub const TIMING_OVERFLOW_NOT_REACHED: Code = Code::warning("PLC0805");
+/// Every timing update of global placement saw a non-negative worst slack, so no net was weighted.
+pub const TIMING_NO_NEGATIVE_SLACK: Code = Code::warning("PLC0806");
 /// A net has a pin outside the tile grid.
 pub const PIN_OUTSIDE_TILES: Code = Code::error("PLC0904");
 /// The wire demand does not fit its fixed-point range.
@@ -420,7 +422,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: ROUTABILITY_UNSUPPORTED,
         summary: "routability-driven placement cannot run here",
-        explanation: "`place.routability.enabled` is on and the run cannot inflate cells by congestion: the design has a movable macro (mixed-size placement), net weights by timing criticality are on (`place.timing.enabled`), or the step gave no routing grid (`tile_um`, `min_layer`, `max_layer`). The message names the cause. Nothing is placed. Turn the knob off or change the step. Severity: error.",
+        explanation: "`place.routability.enabled` is on and the run cannot inflate cells by congestion: the design has a movable macro (mixed-size placement) or the step gave no routing grid (`tile_um`, `min_layer`, `max_layer`). The message names the cause. Nothing is placed. Turn the knob off or change the step. Severity: error.",
     },
     CodeInfo {
         code: RUDY_SCALE_NOTE,
@@ -511,6 +513,11 @@ pub const CODES: &[CodeInfo] = &[
         code: TIMING_OVERFLOW_NOT_REACHED,
         summary: "global placement never reached the overflow of the first timing update",
         explanation: "`place.timing.enabled` is set and a phase of global placement reached iteration `place.timing.start_iter`, but no iteration from there on started at a density overflow of at most `place.timing.start_overflow`, so no net was weighted and the run equals one with the knob off. A phase stops once its overflow is at most `place.global.overflow_stop` (`place.global.cgp_overflow_stop` in cGP), so a start overflow at or below the stop is never reached. The message gives the iterations each phase ran, `start_iter`, `start_overflow` and the lowest overflow an iteration from `start_iter` on started at. Raise `place.timing.start_overflow`. Severity: warning.",
+    },
+    CodeInfo {
+        code: TIMING_NO_NEGATIVE_SLACK,
+        summary: "timing-driven placement saw no negative slack",
+        explanation: "`place.timing.enabled` is set and every timing update of global placement found a worst setup slack of zero or more, so no net was weighted and the run equals one with the knob off. The timer times the placement with the `timing` and `wire` knobs of the step (the Steiner wire model whatever `timing.wire` says), so a step without the wire resistance and capacitance of the kit times the nets with a different wire than the later steps do. The message gives the number of updates and the lowest worst slack. Give the step the same `timing` and `wire` knobs as the steps that judge the placement. Severity: warning.",
     },
     CodeInfo {
         code: PIN_OUTSIDE_TILES,

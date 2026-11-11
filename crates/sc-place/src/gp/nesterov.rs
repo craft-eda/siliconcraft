@@ -227,8 +227,6 @@ fn inner(
     if route.is_some() {
         let why = if (0..n).any(|i| m.objs.movable[i] && m.objs.multi_row[i]) {
             Some("the design has a movable macro (mixed-size placement)")
-        } else if weigher.is_some() {
-            Some("net weights by timing criticality are on")
         } else {
             None
         };
@@ -416,13 +414,15 @@ pub(crate) struct Resume {
     lambda: f64,
     hpwl_prev: f64,
     iters: usize,
+    /// The net weights in force (the weigher keeps its own state).
+    weights: Option<Vec<f64>>,
 }
 
 /// [`descend`] that stops early at the overflow `pause` (above `phase.stop`) and returns the
 /// state it stopped in, and that goes on from such a state: with `resume` it skips the start and
 /// continues the iteration count (`Descent::iters` of a resumed run is the total, and the
 /// iterations of `phase.max_iters` count from the first run). A run without a pause and a run
-/// paused and resumed give the same bits. A net weigher is not supported across a pause.
+/// paused and resumed give the same bits, also with a net weigher: the weights in force are part of the state, and the weigher keeps its schedule.
 #[allow(
     clippy::too_many_lines,
     clippy::many_single_char_names,
@@ -443,7 +443,7 @@ pub(crate) fn descend_with(
     let names =
         ["hpwl", "overflow", "lambda", "backtracks"].map(|n| format!("{}.{n}", phase.prefix));
 
-    let mut weights: Option<Vec<f64>> = None;
+    let mut weights: Option<Vec<f64>>;
     let mut out = Descent {
         iters: 0,
         tau: 0.0,
@@ -457,6 +457,10 @@ pub(crate) fn descend_with(
     if let Some(r) = resume {
         (v, v_prev, g_v, g_prev, u, a) = (r.v, r.v_prev, r.g_v, r.g_prev, r.u, r.a);
         (tau, gam, lambda, hpwl_prev, iters) = (r.tau, r.gam, r.lambda, r.hpwl_prev, r.iters);
+        weights = r.weights;
+        if let Some(w) = weights.as_deref() {
+            s.apply_weights(w);
+        }
         s.put(&v);
     } else {
         // Iteration 0: the start, its gradient, lambda_0 and the first reference point z.
@@ -566,6 +570,7 @@ pub(crate) fn descend_with(
                 lambda,
                 hpwl_prev,
                 iters,
+                weights: weights.clone(),
             });
             break;
         }
@@ -814,7 +819,13 @@ impl<'a> Solver<'a> {
                 format!("net {net} has the weight {wt}, not finite and at least 1"),
             ));
         }
-        let sums = incident_weight(self.m, Some(&weights));
+        self.apply_weights(&weights);
+        Ok(Some(weights))
+    }
+
+    /// The sum of the weights of the nets of each variable, for the preconditioner.
+    fn apply_weights(&mut self, weights: &[f64]) {
+        let sums = incident_weight(self.m, Some(weights));
         let first_filler = self.st.fillers.start;
         self.deg_w = Some(
             self.live
@@ -822,7 +833,6 @@ impl<'a> Solver<'a> {
                 .map(|&i| if i < first_filler { sums[i] } else { 0.0 })
                 .collect(),
         );
-        Ok(Some(weights))
     }
 
     /// Charges the density model with the positions `v`, solves the field and keeps the

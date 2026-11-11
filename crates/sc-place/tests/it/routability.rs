@@ -473,7 +473,7 @@ fn a_knob_out_of_range_is_plc0409() {
 }
 
 #[test]
-fn a_macro_design_or_a_weigher_is_plc0410() {
+fn a_macro_design_is_plc0410() {
     let m = model(&design(&common::synthetic_mixed(200, 2, 5))).0;
     let map = flat(grid_of(&m, 16), 1000);
     let mut env = Env::default();
@@ -482,39 +482,104 @@ fn a_macro_design_or_a_weigher_is_plc0410() {
     assert!(e.message.contains("movable macro"), "{}", e.message);
 }
 
-/// Weights of 1 for every net.
-struct Ones;
+/// A weigher with a schedule and a state: every 10 iterations the weight of every net whose
+/// number is a multiple of 3 grows by one. It counts its updates and the phases it was told.
+#[derive(Default)]
+struct Steps {
+    calls: usize,
+    phases: usize,
+}
 
-impl NetWeigher for Ones {
+impl NetWeigher for Steps {
+    fn due(&mut self, iter: usize, _overflow: f64) -> bool {
+        iter.is_multiple_of(10)
+    }
+
+    fn phase(&mut self, _prefix: &str) {
+        self.phases += 1;
+    }
+
     fn weights(
         &mut self,
-        _iter: usize,
+        iter: usize,
         _x: &[f64],
         _y: &[f64],
         m: &PlaceModel,
         _job: &Job,
     ) -> Result<Vec<f64>, Diagnostic> {
-        Ok(vec![1.0; m.net_count()])
+        if iter > 0 {
+            self.calls += 1;
+        }
+        let up = 1.0 + self.calls as f64;
+        Ok((0..m.net_count())
+            .map(|n| if n % 3 == 0 { up } else { 1.0 })
+            .collect())
     }
 }
 
+fn weighted_bits(m: &PlaceModel, map: &RouteMap, k: &GlobalKnobs) -> (Vec<u64>, usize, usize) {
+    let mut env = Env {
+        step: "gp".into(),
+        seed: 3,
+        ..Env::default()
+    };
+    let mut w = Steps::default();
+    let r = global_routable(m, Init::Center, k, Some(&mut w), map, &mut env).unwrap();
+    let mut out: Vec<u64> = r.x.iter().chain(&r.y).map(|v| v.to_bits()).collect();
+    out.push(r.tau.to_bits());
+    (out, w.calls, w.phases)
+}
+
 #[test]
-fn a_weigher_is_plc0410() {
-    let m = synth(300);
-    let map = flat(grid_of(&m, 16), 1000);
-    let mut env = Env::default();
-    let mut w = Ones;
-    let e = global_routable(
-        &m,
-        Init::Center,
-        &rounds_knobs(),
-        Some(&mut w),
-        &map,
-        &mut env,
-    )
-    .unwrap_err();
-    assert_eq!(e.code().as_str(), "PLC0410");
-    assert!(e.message.contains("timing criticality"), "{}", e.message);
+fn a_weigher_runs_with_the_rounds() {
+    let m = synth(3000);
+    let map = calibrated(&m, 12, 0.8);
+    let k = rounds_knobs();
+    let (bits, calls, phases) = weighted_bits(&m, &map, &k);
+    // The first descent and every round start a phase, and each reaches an update.
+    assert!(phases >= 2, "{phases} phases");
+    assert!(calls >= 2, "{calls} updates");
+    // The weights change the placement.
+    let mut env = Env {
+        step: "gp".into(),
+        seed: 3,
+        ..Env::default()
+    };
+    let plain = global_routable(&m, Init::Center, &k, None, &map, &mut env).unwrap();
+    let plain: Vec<u64> = plain
+        .x
+        .iter()
+        .chain(&plain.y)
+        .map(|v| v.to_bits())
+        .collect();
+    assert!(bits[..plain.len()] != plain[..]);
+}
+
+#[test]
+fn a_run_with_a_weigher_that_needs_no_rounds_is_the_plain_weighted_run_bit_for_bit() {
+    // The pause and the resume keep the weights in force: the weighted run that pauses at the
+    // check overflow equals the weighted run that never pauses.
+    let m = synth(3000);
+    let map = calibrated(&m, 12, 0.8);
+    let mut k = rounds_knobs();
+    k.routability.target_rc = 1.0e6;
+    let off = GlobalKnobs {
+        routability: RoutabilityKnobs::default(),
+        ..k
+    };
+    let mut env = Env {
+        step: "gp".into(),
+        seed: 3,
+        ..Env::default()
+    };
+    let mut w = Steps::default();
+    let r = global(&m, Init::Center, &off, Some(&mut w), &mut env).unwrap();
+    let mut plain: Vec<u64> = r.x.iter().chain(&r.y).map(|v| v.to_bits()).collect();
+    plain.push(r.tau.to_bits());
+    let (bits, calls, _) = weighted_bits(&m, &map, &k);
+    assert!(calls > 0);
+    assert_eq!(calls, w.calls);
+    assert!(bits == plain);
 }
 
 #[test]
