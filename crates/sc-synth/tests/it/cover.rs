@@ -1411,3 +1411,46 @@ fn three_rounds_of_splice_and_cover_move_no_origin() {
     // The cover reads the origin of the root of the cut: the output cell has the top origin.
     assert!(first.contains(&5));
 }
+
+// ---- the two phases of a node chosen together -------------------------------------------------
+
+/// Library of the joint-phase tests: inv 3, nand3 6, nor3 5 and nothing else.
+fn nand3_nor3() -> LibSet {
+    libset(vec![
+        comb("inv_1", 3.0, 1, INV),
+        comb("nand3_1", 6.0, 3, 0x7F),
+        comb("nor3_1", 5.0, 3, 0x01),
+    ])
+}
+
+/// `x = a & b & c` needed as `x` and `!x`, and `!a`, `!b`, `!c` needed by other outputs.
+fn and3_both_phases() -> (BitIr, BModuleId) {
+    small(|ir, m, [a, b, c]| {
+        let ab = ir.and(m, a, b, None).unwrap();
+        let x = ir.and(m, ab, c, None).unwrap();
+        vec![x, x.not(), a.not(), b.not(), c.not()]
+    })
+}
+
+#[test]
+fn both_phases_of_a_node_swap_to_the_direct_cell_that_reads_phases_in_use() {
+    let libs = nand3_nor3();
+    let lib = MatchLib::new(&libs, &DontUse::none()).unwrap();
+    let (ir, m) = and3_both_phases();
+    let c = run(&ir, m, &lib);
+    // `!a`, `!b`, `!c` exist for their own outputs, so nor3(!a, !b, !c) is `x` for 5 and the
+    // inverter of it gives `!x` for 3: 5 + 3 + 9 = 17. The pair nand3 for `!x` and an inverter
+    // for `x` costs 6 + 3 + 9 = 18; the two cells together 5 + 6 + 9 = 20.
+    let mut got = names(&libs, &c);
+    got.sort();
+    assert_eq!(got, ["inv_1", "inv_1", "inv_1", "inv_1", "nor3_1"]);
+    assert_eq!(c.area, 17.0);
+    let nor = c
+        .gates
+        .iter()
+        .find(|g| libs.master(g.cell).name == "nor3_1")
+        .unwrap();
+    let inv = c.gates.iter().find(|g| g.inputs == [nor.root]).unwrap();
+    assert_eq!(inv.root, nor.root.not());
+    assert!(equivalent(&ir, m, &c, &libs));
+}

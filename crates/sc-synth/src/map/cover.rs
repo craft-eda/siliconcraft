@@ -9,6 +9,9 @@
 //!   (`Match::out_neg`), with an inverter on every leaf the match needs negated;
 //! - the other phase is that cell plus one inverter, whichever is cheaper than a cell of its
 //!   own. A node needed in both phases has one inverter, never two.
+//!   When both phases are used and one is the inverter of the other, the exact passes also try
+//!   the swap of the two (`State::swap`): the cell for the inverter phase and an inverter on it
+//!   for the other, priced together by reference counts.
 //!
 //! The cover is found in three passes. The first minimises area flow (the area of the cell plus
 //! the flow of its leaves divided by their estimated uses) from the inputs to the outputs
@@ -1095,6 +1098,70 @@ impl<'a> State<'a> {
             if let Some(gi) = decide {
                 self.decide(gi, None);
             }
+            if self.group_at[n] == NO_GROUP {
+                self.swap(n, None);
+            }
+        }
+    }
+
+    /// The joint move of the two phases of node `n` when one is a cell (or a wire) and the other
+    /// an inverter on it: the pair {direct `q`, inverter on it for `p`} against the pair now,
+    /// {direct `p`, inverter on it for `q`} (`q` is the phase that is the inverter now). The
+    /// single-phase moves cannot make it: `options` gives no inverter for `p` while `q` is an
+    /// inverter, and `q` alone as a cell adds a cell without freeing `p`. Both phases must be
+    /// read by something other than the inverter. Every candidate of `q` is priced with the
+    /// exact reference counts of the pair together (`set_imp` and `undo`, so a shared leaf or a
+    /// leaf phase that is already in use costs nothing again) and the cheapest is taken when it
+    /// saves more than 1e-9 um2. With a clock a state is a candidate only when `q` arrives by
+    /// the earlier of its required time and that of `p` less the inverter, which also holds `p`
+    /// through the inverter to its own (the checks of [`State::req_eff`]).
+    fn swap(&mut self, n: usize, mut clock: Option<&mut Clock<'_>>) {
+        let q = if self.imp[n][0] == Imp::Inv {
+            0
+        } else if self.imp[n][1] == Imp::Inv {
+            1
+        } else {
+            return;
+        };
+        let p = 1 - q;
+        // `p` is read by the inverter of `q` and by something else; `q` by something.
+        if n == 0 || self.refs[n][q] == 0 || self.refs[n][p] < 2 {
+            return;
+        }
+        // `p` must still meet what its other users ask of it, through the inverter now.
+        let mut limit = None;
+        if let Some(ck) = clock.as_deref() {
+            let Some(inv) = self.inv_delay(ck, n, p) else {
+                return;
+            };
+            limit = Some(sub(ck.req_own[n][p], inv).min(ck.req[n][q]));
+        }
+        let mut log = Vec::new();
+        let mut best: Option<(f64, Imp)> = None;
+        for opt in self.options(n, q) {
+            if matches!(opt, Imp::Inv | Imp::Source) {
+                continue;
+            }
+            if let (Some(ck), Some(limit)) = (clock.as_deref_mut(), limit) {
+                match self.arrival_of(ck, n, q, opt) {
+                    Some(at) if at <= limit => {}
+                    _ => continue,
+                }
+            }
+            let delta = self.set_imp(n, q, opt, &mut log) + self.set_imp(n, p, Imp::Inv, &mut log);
+            self.undo(&mut log, 0);
+            if delta < best.map_or(-1e-9, |prev| prev.0 - 1e-9) {
+                best = Some((delta, opt));
+            }
+        }
+        let Some((_, opt)) = best else {
+            return;
+        };
+        self.set_imp(n, q, opt, &mut log);
+        self.set_imp(n, p, Imp::Inv, &mut log);
+        if let Some(ck) = clock {
+            ck.arr[n][q] = self.arrival_of(ck, n, q, opt).unwrap_or(FS_INF);
+            ck.arr[n][p] = self.arrival_of(ck, n, p, Imp::Inv).unwrap_or(FS_INF);
         }
     }
 
@@ -1691,6 +1758,9 @@ struct Clock<'a> {
     src: Vec<Fs>,
     arr: Vec<[Fs; 2]>,
     req: Vec<[Fs; 2]>,
+    /// The required time of each phase from its users other than an inverter on it: `req`
+    /// without the part that comes through the inverter of the other phase.
+    req_own: Vec<[Fs; 2]>,
     /// The pins of each group of `State::groups`.
     gt: Vec<GroupPins>,
 }
@@ -1807,6 +1877,7 @@ impl<'a> Clock<'a> {
             src,
             arr: vec![[FS_INF; 2]; n],
             req: vec![[FS_INF; 2]; n],
+            req_own: vec![[FS_INF; 2]; n],
         }
     }
 }
@@ -2091,6 +2162,9 @@ impl State<'_> {
                 self.decide(gi, Some(&mut *t));
                 self.refresh(t, n);
             }
+            if self.group_at[n] == NO_GROUP {
+                self.swap(n, Some(&mut *t));
+            }
             for p in 0..2 {
                 if self.imp[n][p] == Imp::Inv {
                     t.arr[n][p] = self.arrival_of(t, n, p, Imp::Inv).unwrap_or(FS_INF);
@@ -2104,10 +2178,12 @@ impl State<'_> {
     /// delay)`, the inverter phase of a node before the phase it reads.
     fn backward(&mut self, t: &mut Clock<'_>, required: &[(Lit, Fs)]) {
         t.req.iter_mut().for_each(|r| *r = [FS_INF; 2]);
+        t.req_own.iter_mut().for_each(|r| *r = [FS_INF; 2]);
         for (d, r) in required {
             let x = self.loc(d.node().raw());
             let p = usize::from(d.is_compl());
             t.req[x][p] = t.req[x][p].min(*r);
+            t.req_own[x][p] = t.req_own[x][p].min(*r);
         }
         let nodes: Vec<usize> = (0..self.ids.len()).filter(|&n| !self.is_logic(n)).collect();
         let order: Vec<usize> = self.order.iter().rev().map(|&n| n as usize).collect();
@@ -2139,6 +2215,7 @@ impl State<'_> {
                                 .arc_delay(info.cell, pin, out, t.load[n][p])
                                 .unwrap_or(0);
                             t.req[x][q] = t.req[x][q].min(sub(r, d));
+                            t.req_own[x][q] = t.req_own[x][q].min(sub(r, d));
                         }
                     }
                     Imp::Inv => {
@@ -2153,6 +2230,7 @@ impl State<'_> {
                                 let x = self.loc(leaf);
                                 let q = p ^ usize::from(flip);
                                 t.req[x][q] = t.req[x][q].min(r);
+                                t.req_own[x][q] = t.req_own[x][q].min(r);
                             }
                             Kind::Gate { cell, .. } => {
                                 let r = sub(r, t.fo(n, p, cell));
@@ -2162,6 +2240,7 @@ impl State<'_> {
                                     let pin = t.pins[pk.cell as usize][slot];
                                     let d = t.model.pin_delay(cell, pin, t.load[n][p]).unwrap_or(0);
                                     t.req[x][q] = t.req[x][q].min(sub(r, d));
+                                    t.req_own[x][q] = t.req_own[x][q].min(sub(r, d));
                                 }
                             }
                         }

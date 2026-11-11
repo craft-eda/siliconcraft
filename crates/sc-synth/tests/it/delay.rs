@@ -1170,3 +1170,102 @@ fn an_estimate_of_each_phase_prices_the_cell_that_drives_that_phase() {
     let t = timed_with_wire(Some(&loads), &NoWire, true);
     assert_eq!(t.timing.as_ref().unwrap().worst[0], ps(55));
 }
+
+// ---- the two phases of a node chosen together, under required times ---------------------------
+
+/// At gain 4: INV 25 ps, NAND3 30 ps, NOR3 70 ps; areas 3, 6 and 5.
+fn lib_nand3_nor3() -> LibSet {
+    libset(vec![
+        comb("INV", 3.0, 1, INV, 0.0, &[(5.0, 5.0)]),
+        comb("NAND3", 6.0, 3, 0x7F, 0.0, &[(10.0, 5.0); 3]),
+        comb("NOR3", 5.0, 3, 0x01, 0.0, &[(30.0, 10.0); 3]),
+    ])
+}
+
+/// `x = a & b & c` needed as `x` and `!x`, and `!a`, `!b`, `!c` needed on their own.
+fn and3_both_phases() -> (BitIr, BModuleId, [Lit; 5]) {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let [a, b, c] = [0, 1, 2].map(|k| ir.add_input(m, "i", k).unwrap());
+    let ab = ir.and(m, a, b, None).unwrap();
+    let x = ir.and(m, ab, c, None).unwrap();
+    let outs = [x, x.not(), a.not(), b.not(), c.not()];
+    for (k, l) in outs.iter().enumerate() {
+        ir.add_output(m, "o", k as u32, *l).unwrap();
+    }
+    (ir, m, outs)
+}
+
+fn both_phases_with(x: Fs, not_x: Fs) -> (Cover, LibSet) {
+    let (ir, m, outs) = and3_both_phases();
+    let libs = lib_nand3_nor3();
+    let mut outputs = vec![
+        (outs[0], x),
+        (outs[1], not_x),
+        (outs[2], ps(25)),
+        (outs[3], ps(25)),
+        (outs[4], ps(25)),
+    ];
+    outputs.sort_by_key(|e| e.0.raw());
+    let times = ModuleTimes {
+        inputs: Vec::new(),
+        outputs,
+        missing: 0,
+        loads: Vec::new(),
+    };
+    let c = timed(&ir, m, &libs, &times, false).unwrap();
+    (c, libs)
+}
+
+#[test]
+fn the_phase_swap_is_taken_when_the_required_times_allow_it() {
+    // `x` as nor3 of the inverted inputs arrives at 25 + 70 = 95 ps and `!x` through the
+    // inverter at 120 ps; the nand3 pair gives `!x` at 30 ps and `x` at 55 ps for 1 um2 more.
+    let (c, libs) = both_phases_with(ps(200), ps(200));
+    assert_eq!(names(&libs, &c), ["INV", "INV", "INV", "INV", "NOR3"]);
+    assert_eq!(c.area, 17.0);
+    let t = c.timing.as_ref().unwrap();
+    assert_eq!(t.relaxed, 0);
+    assert!(t.arrival.iter().all(|(_, a)| *a <= ps(200)));
+}
+
+#[test]
+fn the_phase_swap_is_refused_when_it_would_break_a_required_time() {
+    // The same circuit with `x` and `!x` due at 60 ps: the swap would arrive at 95 ps and
+    // 120 ps, so the nand3 and its inverter (30 ps and 55 ps) stay.
+    let (c, libs) = both_phases_with(ps(60), ps(60));
+    assert_eq!(names(&libs, &c), ["INV", "INV", "INV", "INV", "NAND3"]);
+    assert_eq!(c.area, 18.0);
+    let t = c.timing.as_ref().unwrap();
+    assert_eq!(t.relaxed, 0);
+    assert!(t.arrival.iter().all(|(_, a)| *a <= ps(60)));
+    // `x` through the inverter arrives at 55 ps.
+    assert_eq!(t.arrival.iter().map(|e| e.1).max(), Some(ps(55)));
+}
+
+#[test]
+fn the_phase_swap_is_judged_on_what_the_other_users_ask_not_on_the_old_inverter() {
+    // `x` is due at 120 ps and `!x` at 200 ps. The cover before the swap has `!x` as the nand3
+    // and `x` through the inverter, so the required time of `!x` that the backward pass found
+    // is 120 - 25 = 95 ps, the inverter's own share. The swap gives `x` 95 ps (nor3) and `!x`
+    // 120 ps through the inverter: both fit, so it is taken (limit 175 ps, not 70).
+    let (c, libs) = both_phases_with(ps(120), ps(200));
+    assert_eq!(names(&libs, &c), ["INV", "INV", "INV", "INV", "NOR3"]);
+    assert_eq!(c.area, 17.0);
+    let t = c.timing.as_ref().unwrap();
+    assert_eq!(t.relaxed, 0);
+    assert_eq!(t.arrival.iter().map(|e| e.1).max(), Some(ps(120)));
+}
+
+#[test]
+fn the_phase_swap_is_refused_when_the_phase_behind_the_inverter_would_be_late() {
+    // `x` is due at 200 ps and `!x` at 100 ps: nor3 would give `x` at 95 ps, in time, but `!x`
+    // through the inverter at 120 ps, which is late. The `req[p] - inverter` term refuses it.
+    let (c, libs) = both_phases_with(ps(200), ps(100));
+    assert_eq!(names(&libs, &c), ["INV", "INV", "INV", "INV", "NAND3"]);
+    assert_eq!(c.area, 18.0);
+    let t = c.timing.as_ref().unwrap();
+    assert_eq!(t.relaxed, 0);
+    // `x` through the inverter at 55 ps, `!x` at 30 ps.
+    assert_eq!(t.arrival.iter().map(|e| e.1).max(), Some(ps(55)));
+}
