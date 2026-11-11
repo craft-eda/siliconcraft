@@ -66,6 +66,7 @@ use super::manifest::{MANIFEST, Manifest, Variant, generate};
 use super::proctree::{Killed, Measured};
 use super::results::{DIRTY_ARGS, Machine, Skipped, Status, output_dir, utc_stamp, write_new};
 use super::slang_args;
+use super::step_output::step_output;
 use super::summary;
 use super::synth::{DELAY_MAP_KNOBS, StepRow, WALL_FACTOR, first_error_of, resolve_mem_cap};
 use super::timing;
@@ -485,31 +486,6 @@ pub(crate) fn steps_timed(
         )
         .collect()
 }
-
-/// The steps that print their output (`sc run --print-output`), which the row reads.
-const OUTPUT_STEPS: [&str; 21] = [
-    "timing_gp",
-    "timing_legal",
-    "timing_cts",
-    "timing_hold",
-    "io_latency",
-    "drc_before",
-    "buffer",
-    "drc_after",
-    "global",
-    "repair",
-    "repair_legal",
-    "detailed",
-    "repair_last",
-    "repair_again",
-    "repair_third",
-    "repair_fourth",
-    "cts_report",
-    "place_check",
-    "drc",
-    "groute",
-    "droute",
-];
 
 /// The file of the post-synthesis Verilog in the variant's run folder, kept from the kept run
 /// for other commands (`bench ref-pnr --variant`): the netlist the placement steps read.
@@ -949,8 +925,8 @@ pub(crate) struct Row {
     /// The first routing pass of `droute`. Only when the flow routes and the step finished.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detailed: Option<DetailedRow>,
-    /// The summaries of the steps `repair`, `repair_legal`, `repair_last`, `repair_again`, `repair_third`, `repair_fourth` and `drc`
-    /// (`step_summary`), by step.
+    /// The `--print-output` JSON of every step that finished and printed one, by step (arrays
+    /// above 64 entries become their length; `step_output`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub outputs: BTreeMap<String, serde_json::Value>,
     /// One entry per run: 1 thread, and `--threads N` when `N` is more than 1.
@@ -1756,22 +1732,16 @@ struct ThreadOutcome {
     route: Option<RouteRow>,
     /// The first routing pass of `droute`.
     detailed: Option<DetailedRow>,
-    /// The summaries of `repair`, `repair_legal`, `repair_last`, `repair_again`, `repair_third`, `repair_fourth` and `drc`, by step.
+    /// The output of every step that finished and printed one, by step.
     outputs: BTreeMap<String, serde_json::Value>,
     /// The step of the deepest checkpoint this run wrote, when one step finished.
     last_ok: Option<String>,
 }
 
-/// Reads the `overflow` or `hpwl_dbu` field of a step's `--print-output` JSON, when the step
-/// prints one of those.
-fn read_output(step: &str, status: Status, log: &str) -> (Option<f64>, Option<f64>) {
-    if status != Status::Ok || !OUTPUT_STEPS.contains(&step) {
-        return (None, None);
-    }
-    let Ok(json) = timing::first_json(log) else {
-        return (None, None);
-    };
-    let Ok(v) = serde_json::from_str::<serde_json::Value>(json) else {
+/// Reads the `overflow` or `hpwl_dbu` field of a step's kept output, when the step has one of
+/// those.
+fn read_output(step: &str, output: Option<&serde_json::Value>) -> (Option<f64>, Option<f64>) {
+    let Some(v) = output else {
         return (None, None);
     };
     match step {
@@ -1782,114 +1752,16 @@ fn read_output(step: &str, status: Status, log: &str) -> (Option<f64>, Option<f6
 }
 
 /// The wirelength after `repair_legal` placed the cells it changed, the last step before the
-/// clock tree that moves cells, from its `--print-output` JSON (`legalized`). `None` for any
-/// other step and when the step did not finish.
-fn read_after_repair(step: &str, status: Status, log: &str) -> Option<f64> {
-    if status != Status::Ok || step != "repair_legal" {
+/// clock tree that moves cells, from its kept output (`legalized`). `None` for any other step
+/// and when the step has no output.
+fn read_after_repair(step: &str, output: Option<&serde_json::Value>) -> Option<f64> {
+    if step != "repair_legal" {
         return None;
     }
-    let json = timing::first_json(log).ok()?;
-    let v: serde_json::Value = serde_json::from_str(json).ok()?;
-    v.get("legalized")?
+    output?
+        .get("legalized")?
         .get("hpwl_dbu")
         .and_then(serde_json::Value::as_f64)
-}
-
-/// The summary of a step's `--print-output` JSON for the row: of `repair` the buffers, the trees taken out, the recovery and the violations before and
-/// after on the placement; of `drc` the counts per class (the list of violations stays in the
-/// log).
-fn step_summary(step: &str, status: Status, log: &str) -> Option<serde_json::Value> {
-    if status != Status::Ok
-        || !matches!(
-            step,
-            "timing_gp"
-                | "timing_legal"
-                | "timing_cts"
-                | "timing_hold"
-                | "io_latency"
-                | "repair"
-                | "repair_legal"
-                | "repair_last"
-                | "repair_again"
-                | "repair_third"
-                | "repair_fourth"
-                | "drc"
-        )
-    {
-        return None;
-    }
-    let v: serde_json::Value = serde_json::from_str(timing::first_json(log).ok()?).ok()?;
-    let pick = |keys: &[&str]| -> serde_json::Value {
-        keys.iter()
-            .filter_map(|k| v.get(*k).map(|x| ((*k).to_owned(), x.clone())))
-            .collect::<serde_json::Map<_, _>>()
-            .into()
-    };
-    Some(match step {
-        "io_latency" => pick(&["clocks"]),
-        "timing_gp" | "timing_legal" | "timing_cts" | "timing_hold" => hold_rounds(
-            &v,
-            pick(&[
-                "start",
-                "end",
-                "after_placement",
-                "kept_rounds",
-                "undone_rounds",
-                "upsized",
-                "downsized",
-                "area_delta_um2",
-                "stop",
-                "undone",
-                "legalized",
-                "placement_hold_endpoints",
-                "placement_hold_worst_ps",
-                "placement_kept_rounds",
-                "placements_tried",
-                "hold",
-            ]),
-        ),
-        "repair" | "repair_legal" | "repair_last" | "repair_again" | "repair_third"
-        | "repair_fourth" => pick(&[
-            "nets_selected",
-            "nets_buffered",
-            "buffers",
-            "by_cell",
-            "buffer_area_um2",
-            "drc_before",
-            "drc_after",
-            "removal",
-            "recovery",
-        ]),
-        _ => pick(&["transition", "capacitance", "fanout", "no_fanout_limit"]),
-    })
-}
-
-/// Adds `hold_rounds` to the picked fields of a timing step: for each round undone for hold, its
-/// index (from 1), the count of hold endpoints that caused it and the worst slack among them.
-fn hold_rounds(v: &serde_json::Value, mut picked: serde_json::Value) -> serde_json::Value {
-    let rows: Vec<serde_json::Value> = v
-        .get("rounds")
-        .and_then(serde_json::Value::as_array)
-        .map(|rs| {
-            rs.iter()
-                .enumerate()
-                .filter(|(_, r)| {
-                    r.get("hold_endpoints").and_then(serde_json::Value::as_u64) > Some(0)
-                })
-                .map(|(i, r)| {
-                    serde_json::json!({
-                        "round": i + 1,
-                        "hold_endpoints": r["hold_endpoints"],
-                        "hold_worst_ps": r["hold_worst_ps"],
-                    })
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    if let Some(m) = picked.as_object_mut() {
-        m.insert("hold_rounds".to_owned(), rows.into());
-    }
-    picked
 }
 
 /// A `--set` of the `place.timing` namespace: it goes on the second global placement as a step
@@ -1965,9 +1837,7 @@ fn run_thread(
         };
         let load = load_average();
         let mut argv = step_argv(env.sc, &p.flow, &all, i, &sets);
-        if OUTPUT_STEPS.contains(step) {
-            argv.push("--print-output".into());
-        }
+        argv.push("--print-output".into());
         let measured = measure(
             env.exe,
             run_dir,
@@ -1993,12 +1863,13 @@ fn run_thread(
         if status == Status::Ok && over.is_some() {
             status = Status::Timeout;
         }
-        let (step_overflow, step_hpwl) = read_output(step, status, &log);
+        let output = step_output(status, &log);
+        let (step_overflow, step_hpwl) = read_output(step, output.as_ref());
         overflow = overflow.or(step_overflow);
         hpwl_dbu = hpwl_dbu.or(step_hpwl);
-        hpwl_after_repair_dbu = hpwl_after_repair_dbu.or(read_after_repair(step, status, &log));
-        if let Some(s) = step_summary(step, status, &log) {
-            outputs.insert((*step).to_owned(), s);
+        hpwl_after_repair_dbu = hpwl_after_repair_dbu.or(read_after_repair(step, output.as_ref()));
+        if let Some(o) = output {
+            outputs.insert((*step).to_owned(), o);
         }
         // The clock tree figures are part of the result: a report that cannot give them fails
         // the step.
@@ -3750,7 +3621,7 @@ mod tests {
             "kept_rounds": 3, "undone_rounds": 1, "upsized": 20, "downsized": 4,
             "area_delta_um2": 12.5, "stop": "patience", "undone": false,
             "legalized": {"cells": 5, "moved": 5}}"#;
-        let s = step_summary("timing_gp", Status::Ok, log).unwrap();
+        let s = step_output(Status::Ok, log).unwrap();
         assert_eq!(s["start"]["setup_wns_ps"], -300.0);
         assert_eq!(s["end"]["violating"], 30);
         assert_eq!(s["end"]["hold_wns_ps"], 11.0);
@@ -3762,16 +3633,13 @@ mod tests {
         assert_eq!(s["stop"], "patience");
         assert_eq!(s["undone"], false);
         assert_eq!(s["legalized"]["moved"], 5);
-        assert!(s.get("rounds").is_none());
-        assert_eq!(s["hold_rounds"].as_array().unwrap().len(), 1);
-        assert_eq!(s["hold_rounds"][0]["round"], 2);
-        assert_eq!(s["hold_rounds"][0]["hold_endpoints"], 7);
-        assert_eq!(s["hold_rounds"][0]["hold_worst_ps"], -12.5);
+        assert_eq!(s["rounds"].as_array().unwrap().len(), 2);
+        assert_eq!(s["rounds"][1]["hold_endpoints"], 7);
+        assert_eq!(s["rounds"][1]["hold_worst_ps"], -12.5);
         assert_eq!(s["placement_hold_endpoints"], 0);
         assert_eq!(s["placement_kept_rounds"], 3);
         assert_eq!(s["placements_tried"], 1);
-        assert!(OUTPUT_STEPS.contains(&"timing_cts"));
-        assert_eq!(step_summary("timing_gp", Status::Error, log), None);
+        assert_eq!(step_output(Status::Error, log), None);
     }
 
     #[test]
@@ -4300,14 +4168,13 @@ mod tests {
     }
 
     #[test]
-    fn the_row_keeps_the_counts_of_the_check_and_not_its_list() {
+    fn the_row_keeps_the_counts_and_the_short_list_of_the_check() {
         let log = "noise\n{\n\"nets\": \"all\", \"transition\": {\"checked\": 9, \"violations\": 2}, \"capacitance\": {\"checked\": 3, \"violations\": 1}, \"fanout\": {\"checked\": 0, \"violations\": 0}, \"no_fanout_limit\": 3, \"violations\": [1, 2, 3]}\n";
-        let s = step_summary("drc", Status::Ok, log).unwrap();
+        let s = step_output(Status::Ok, log).unwrap();
         assert_eq!(s["transition"]["violations"], 2);
         assert_eq!(s["capacitance"]["violations"], 1);
-        assert!(s.get("violations").is_none(), "{s}");
-        assert!(step_summary("global", Status::Ok, log).is_none());
-        assert!(step_summary("drc", Status::Error, log).is_none());
+        assert_eq!(s["violations"].as_array().unwrap().len(), 3);
+        assert_eq!(step_output(Status::Error, log), None);
     }
 
     fn variant(id: &str, cells: u64, size: &str, macros: &[&str], targets: &[&str]) -> Variant {
@@ -4749,22 +4616,44 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_step_keeps_its_cost_and_has_no_output_in_the_row() {
+        let mut s = sweep();
+        let row = &mut s.rows[0];
+        row.runs[0].steps = vec![step("detailed", Status::Ok), step("droute", Status::Error)];
+        row.outputs.insert(
+            "detailed".into(),
+            step_output(Status::Ok, "{\n\"hpwl_dbu\": 7.0\n}\n").unwrap(),
+        );
+        let text = s.text().unwrap();
+        let back = Sweep::parse(&text).unwrap();
+        let row = &back.rows[0];
+        assert_eq!(row.outputs.keys().collect::<Vec<_>>(), ["detailed"]);
+        assert_eq!(row.outputs["detailed"]["hpwl_dbu"], 7.0);
+        let droute = &row.runs[0].steps[1];
+        assert_eq!(
+            (droute.step.as_str(), droute.status),
+            ("droute", Status::Error)
+        );
+        assert_eq!(
+            (droute.wall_s, droute.cpu_s, droute.max_rss_mib),
+            (1.5, 1.2, 100)
+        );
+    }
+
+    #[test]
     fn the_wire_after_the_repair_is_read_from_the_repair_on_the_legal_placement_only() {
         let log = "note: x\n{\n\"buffers\": 3,\n\"legalized\": {\"cells\": 3, \
                    \"hpwl_dbu\": 461534040.0}\n}\n";
+        let out = step_output(Status::Ok, log);
         assert_eq!(
-            read_after_repair("repair_legal", Status::Ok, log),
+            read_after_repair("repair_legal", out.as_ref()),
             Some(461_534_040.0)
         );
-        // The step prints its output, or the log has nothing to read.
-        assert!(OUTPUT_STEPS.contains(&"repair_legal"));
-        assert_eq!(read_after_repair("repair", Status::Ok, log), None);
-        assert_eq!(read_after_repair("repair_last", Status::Ok, log), None);
-        assert_eq!(read_after_repair("repair_legal", Status::Error, log), None);
-        assert_eq!(
-            read_after_repair("repair_legal", Status::Ok, "{\"legalized\": null}"),
-            None
-        );
+        assert_eq!(read_after_repair("repair", out.as_ref()), None);
+        assert_eq!(read_after_repair("repair_last", out.as_ref()), None);
+        assert_eq!(read_after_repair("repair_legal", None), None);
+        let none = step_output(Status::Ok, "{\"legalized\": null}");
+        assert_eq!(read_after_repair("repair_legal", none.as_ref()), None);
     }
 
     #[test]

@@ -22,6 +22,7 @@ pub(crate) mod signoff;
 pub(crate) mod slang_args;
 pub(crate) mod stage_c;
 pub(crate) mod stale;
+pub(crate) mod step_output;
 pub(crate) mod summary;
 pub(crate) mod synth;
 pub(crate) mod timing;

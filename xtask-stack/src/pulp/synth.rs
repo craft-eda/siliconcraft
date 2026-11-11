@@ -27,6 +27,7 @@ use super::proctree::{Killed, Measured};
 use super::results::{DIRTY_ARGS, Machine, Skipped, Status, output_dir, utc_stamp, write_new};
 use super::slang_args;
 use super::stage_c::{self, StageCRow};
+use super::step_output::step_output;
 use super::summary;
 use super::timing::{self, TimingOutcome, TimingRow};
 use crate::synth_area::{LibCells, Totals, design_totals, flow_text_with, liberty_files_cells};
@@ -202,7 +203,8 @@ const LEGACY_STEPS: [&str; 11] = [
     "verilog",
 ];
 
-/// The steps that print their output (`sc run --print-output`), which the row reads.
+/// The steps whose printed output is also kept as `<step>.output.json`, which the stage C
+/// columns read. Every step prints its output (`sc run --print-output`) for the row's `outputs`.
 const OUTPUT_STEPS: [&str; 3] = ["drc_before", "buffer", "drc_after"];
 
 /// True when the flow in `mode` runs a step whose least mode is `from`.
@@ -436,6 +438,10 @@ pub(crate) struct Row {
     pub clock_gates: Option<u64>,
     pub area_um2: Option<f64>,
     pub steps: Vec<StepRow>,
+    /// The `--print-output` JSON of every flow step that finished and printed one, by step
+    /// (arrays above 64 entries become their length; `step_output`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub outputs: BTreeMap<String, serde_json::Value>,
     /// The sums over the steps, and the largest peaks of any step.
     pub wall_s: f64,
     pub cpu_s: f64,
@@ -970,7 +976,12 @@ fn run_steps(
     v: &Variant,
     work: &Path,
     sets: &[String],
-) -> (Vec<StepRow>, Option<Failure>) {
+) -> (
+    Vec<StepRow>,
+    Option<Failure>,
+    BTreeMap<String, serde_json::Value>,
+) {
+    let mut outputs = BTreeMap::new();
     let cap_kib = env.mem_cap_mib * 1024;
     let wall_limit = env.o.cpu_limit_s * WALL_FACTOR;
     let mut steps: Vec<StepRow> = Vec::new();
@@ -981,18 +992,16 @@ fn run_steps(
             let why = format!("CPU limit of {} s spent before the step", env.o.cpu_limit_s);
             let (row, fail) = failed_step(step, Status::Timeout, why);
             steps.push(row);
-            return (steps, Some(fail));
+            return (steps, Some(fail), outputs);
         };
         let Some(wall_left) = seconds_left(wall_limit, wall_spent) else {
             let why = format!("wall limit of {wall_limit} s spent before the step");
             let (row, fail) = failed_step(step, Status::Timeout, why);
             steps.push(row);
-            return (steps, Some(fail));
+            return (steps, Some(fail), outputs);
         };
         let mut argv = step_argv(env.sc, &all, i, sets);
-        if OUTPUT_STEPS.contains(step) {
-            argv.push("--print-output".into());
-        }
+        argv.push("--print-output".into());
         let capture = env.o.profile.as_ref().and_then(|p| {
             start_capture(
                 p,
@@ -1024,13 +1033,16 @@ fn run_steps(
             Err(e) => {
                 let (row, fail) = failed_step(step, Status::Error, format!("{e:#}"));
                 steps.push(row);
-                return (steps, Some(fail));
+                return (steps, Some(fail), outputs);
             }
         };
         cpu_spent += got.cpu_s;
         wall_spent += got.wall_s;
         let status = step_status(&got, &log);
         keep_output(work, step, status, &log);
+        if let Some(o) = step_output(status, &log) {
+            outputs.insert((*step).to_owned(), o);
+        }
         let (first_error, code) = step_error(env, status, &got, &log);
         steps.push(StepRow {
             step: (*step).to_owned(),
@@ -1054,13 +1066,17 @@ fn run_steps(
             first_error.as_deref().unwrap_or("")
         );
         if status != Status::Ok {
-            return (steps, Some(((*step).to_owned(), status, first_error, code)));
+            return (
+                steps,
+                Some(((*step).to_owned(), status, first_error, code)),
+                outputs,
+            );
         }
         if env.o.to.as_deref() == Some(*step) {
             break;
         }
     }
-    (steps, None)
+    (steps, None, outputs)
 }
 
 /// One timing step of a variant.
@@ -1811,13 +1827,13 @@ fn run_variant(env: &Env, v: &Variant) -> Row {
         Err(e) => Err(anyhow::anyhow!("{e:#}")),
     };
     let period = period.ok().flatten();
-    let (steps, failed, totals, timing, stage) = match prepared {
+    let (steps, failed, totals, timing, stage, outputs) = match prepared {
         Err(e) => {
             let (row, fail) = failed_step("setup", Status::Error, format!("{e:#}"));
-            (vec![row], Some(fail), None, None, None)
+            (vec![row], Some(fail), None, None, None, BTreeMap::new())
         }
         Ok((_, sets, libs)) => {
-            let (mut steps, mut failed) = run_steps(env, v, &work, &sets);
+            let (mut steps, mut failed, outputs) = run_steps(env, v, &work, &sets);
             // The netlist exists when the flow got past its last synthesis step, also when the
             // netlist check after it failed.
             let written = env.o.to.is_none()
@@ -1871,9 +1887,9 @@ fn run_variant(env: &Env, v: &Variant) -> Row {
                     steps.extend(rows);
                     timing = Some(t);
                 }
-                (steps, failed, totals, timing, stage)
+                (steps, failed, totals, timing, stage, outputs)
             } else {
-                (steps, failed, None, None, None)
+                (steps, failed, None, None, None, outputs)
             }
         }
     };
@@ -1907,6 +1923,7 @@ fn run_variant(env: &Env, v: &Variant) -> Row {
         max_rss_mib: flow.clone().map(|s| s.max_rss_mib).max().unwrap_or(0),
         sampled_peak_mib: flow.map(|s| s.sampled_peak_mib).max().unwrap_or(0),
         steps,
+        outputs,
         loadavg_start: load_start,
         loadavg_end: load_average(),
         log_dir: work
@@ -2162,6 +2179,7 @@ mod tests {
             clock_gates: ok.then_some(0),
             area_um2: ok.then_some(5000.5),
             steps: vec![step("load", Status::Ok)],
+            outputs: BTreeMap::new(),
             wall_s: 3.0,
             cpu_s: 2.5,
             max_rss_mib: 100,
@@ -2175,6 +2193,19 @@ mod tests {
             clock_period_ps: None,
             period_source: None,
         }
+    }
+
+    #[test]
+    fn the_row_keeps_the_output_of_a_step_and_omits_an_empty_map() {
+        let mut r = row("ibex.minimal", None);
+        assert!(!serde_json::to_string(&r).unwrap().contains("\"outputs\""));
+        r.outputs.insert(
+            "buffer".into(),
+            step_output(Status::Ok, "{\n\"buffers\": 3\n}\n").unwrap(),
+        );
+        let back: Row = serde_json::from_str(&serde_json::to_string(&r).unwrap()).unwrap();
+        assert_eq!(back.outputs["buffer"]["buffers"], 3);
+        assert_eq!(back, r);
     }
 
     #[test]

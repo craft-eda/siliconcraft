@@ -1016,6 +1016,7 @@ fn empty_row(id: &str) -> OursRow {
         clock_gates: None,
         area_um2: None,
         steps: Vec::new(),
+        outputs: std::collections::BTreeMap::new(),
         wall_s: 0.0,
         cpu_s: 0.0,
         max_rss_mib: 0,
