@@ -750,6 +750,31 @@ fn the_repair_is_the_same_at_any_thread_count() {
 }
 
 #[test]
+fn one_engine_edit_per_colour_gives_the_routes_and_violations_of_one_edit_per_window() {
+    use std::sync::atomic::Ordering;
+    let (i, t) = scatter();
+    let e = store_of(t.clone(), Vec::new());
+    let o = DetailedOptions {
+        window_cost: 30,
+        window_min: 1,
+        repair_window: 2,
+        wrong_way_factor: 3,
+        ..cheap(6)
+    };
+    let run = || {
+        let x = pass(&i, &e, &o);
+        (x.routes, x.opens, x.repair.iterations)
+    };
+    // The switch is process-wide: nextest runs this test in a process of its own.
+    sc_route::detailed::repair::EDIT_PER_WINDOW.store(true, Ordering::Relaxed);
+    let per_window = run();
+    sc_route::detailed::repair::EDIT_PER_WINDOW.store(false, Ordering::Relaxed);
+    let per_colour = run();
+    assert!(per_colour.2.len() > 2 && per_colour.2[1].colours > 1 && per_colour.2[1].windows > 4);
+    assert_eq!(per_window, per_colour);
+}
+
+#[test]
 fn the_routes_returned_are_those_of_the_best_round_when_later_rounds_changed_more_nets() {
     let (i, t) = scatter();
     let e = store_of(t.clone(), Vec::new());

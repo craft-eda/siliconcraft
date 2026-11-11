@@ -617,14 +617,13 @@ impl Engine {
         add: &[Shape],
     ) -> (Vec<u32>, Vec<Rect>, Vec<(u32, Diagnostic)>) {
         let mut dirty: Vec<Rect> = Vec::new();
-        let grow = |r: Rect, d: &mut Vec<Rect>| d.push(r);
         let mut touched: BTreeSet<u32> = BTreeSet::new();
         for &s in remove {
             if self.shape_alive.get(s as usize) == Some(&true) {
                 self.shape_alive[s as usize] = false;
                 self.live_shapes -= 1;
                 touched.insert(self.shape_poly[s as usize]);
-                grow(self.shapes[s as usize].rect, &mut dirty);
+                dirty.push(self.shapes[s as usize].rect);
             }
         }
         let mut new_ids = Vec::with_capacity(add.len());
@@ -644,7 +643,7 @@ impl Engine {
             self.live_shapes += 1;
             self.shape_poly.push(u32::MAX);
             new_ids.push(id);
-            grow(sh.rect, &mut dirty);
+            dirty.push(sh.rect);
             self.index.add(Item {
                 layer: sh.layer,
                 rect: sh.rect,
@@ -657,7 +656,7 @@ impl Engine {
             q.alive = false;
             let b = q.bbox;
             pool.extend(q.shapes.iter().copied());
-            grow(b, &mut dirty);
+            dirty.push(b);
         }
         pool.retain(|&s| self.shape_alive[s as usize]);
         pool.sort_unstable_by_key(|&i| {
@@ -699,7 +698,7 @@ impl Engine {
                 for &s in &p.shapes {
                     self.shape_poly[s as usize] = id;
                 }
-                grow(p.bbox, &mut dirty);
+                dirty.push(p.bbox);
                 poly_items(&p, id, |it| self.index.add(it));
                 self.polys.push(p);
             }

@@ -19,8 +19,8 @@
 //! 2. The windows are coloured as those of the first pass (two windows closer than the reach of
 //!    a read and a write share no colour), greedily in key order. Per colour: the plans in
 //!    parallel (what each ripped net loses inside the window and where its kept metal meets
-//!    what it loses), one edit of the shapes per window in window order, the routes in parallel,
-//!    one edit per window again. A window reads the shapes of the engine, which do not change
+//!    what it loses), one edit of the shapes for the colour (the windows in order), the routes in
+//!    parallel, one edit for the colour again. A window reads the shapes of the engine, which do not change
 //!    while its colour runs, and its own nets.
 //! 3. A ripped net keeps its metal outside the window. Its terminals in the window are the
 //!    points where kept metal or a pin meets the metal it loses; terminals that the kept metal
@@ -99,6 +99,7 @@ use sc_db::library::LayerKind;
 use sc_drc::partition::{Partition, windows as check_tiles};
 use sc_drc::{Class, Engine, Owner, Rule, Shape, Tech, Violation};
 use sc_kernel::Job;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::graph::{Kit, LayerUse, Marks, WindowGraph};
 use super::prep::{NetGuide, Piece, Window as PrepWindow, cell_of, gap};
@@ -940,6 +941,11 @@ fn regions_of(rs: impl Iterator<Item = Rect>, m: i32, cell: i32) -> Vec<Rect> {
     out
 }
 
+/// Test switch: one engine edit per window instead of one per colour, to compare the two. A
+/// process-wide value; a test that sets it must run alone in its process.
+#[doc(hidden)]
+pub static EDIT_PER_WINDOW: AtomicBool = AtomicBool::new(false);
+
 /// A part of a check: a region and the one layer checked in it.
 type Part = (Rect, u16);
 
@@ -1355,8 +1361,7 @@ pub(super) fn run_queue(
     else {
         return (none, 0, false, 0, 0);
     };
-    let split = 8 * kit.tech.max_halo().max(1);
-    let before = local.check_region_split(w.rect, split);
+    let before = local.check_region(w.rect);
     // Edits add index items that every query reads one by one: the index is built again once
     // they are a fraction of the built ones.
     let built = local.index.all().count();
@@ -1582,7 +1587,7 @@ pub(super) fn run_queue(
             }
         }
     }
-    if local.check_region_split(w.rect, split).len() >= before.len() {
+    if local.check_region(w.rect).len() >= before.len() {
         return (none, searches, true, failed, most(&tries));
     }
     let out: Vec<Routed> = current
@@ -1963,8 +1968,10 @@ impl Repair<'_> {
                 // kept metal that the other one lost to join its terminals.
                 let mut plans = plans;
                 one_window_per_net(&mut plans, &mut claimed, k as usize);
-                // The rip-up, one edit per window in window order.
+                // The rip-up: one edit for the colour, the windows in order.
                 clock.serial("edit", || {
+                    let per_window = EDIT_PER_WINDOW.load(Ordering::Relaxed);
+                    let mut new_ids: Vec<u32> = Vec::new();
                     let mut remove: Vec<u32> = Vec::new();
                     let mut add: Vec<Shape> = Vec::new();
                     for (wi, ps) in mine.iter().zip(plans.iter_mut()) {
@@ -1978,18 +1985,9 @@ impl Repair<'_> {
                             // shape that goes, no pass over the net.
                             let live =
                                 holds(&g.wires, &p.remove_wires) && holds(&g.vias, &p.remove_vias);
-                            if !live {
-                                // An earlier window of the colour changed its metal: plan again.
-                                if let Some(q) = plan_of(kit, input, g, p.net, rect) {
-                                    *p = q;
-                                } else {
-                                    *p = RipPlan {
-                                        net: p.net,
-                                        ..RipPlan::default()
-                                    };
-                                    continue;
-                                }
-                            }
+                            // A net is in one window of a colour (`one_window_per_net`), so
+                            // no window of the colour changed its metal before.
+                            debug_assert!(live, "a plan reads the metal of its net as it is");
                             let id = input.nets[p.net as usize].id;
                             let g = &mut store[p.net as usize];
                             p.remove_wires.sort_unstable();
@@ -2008,10 +2006,18 @@ impl Repair<'_> {
                             }
                         }
                         dirty.push(rect);
+                        if per_window {
+                            let (ids, d, _) = engine.edit_rects(&remove, &add);
+                            new_ids.extend(ids);
+                            dirty.extend(d);
+                            remove.clear();
+                            add.clear();
+                        }
                     }
                     // One edit for the colour: the new shapes are numbered in window order, as
                     // the edits one after the other number them.
-                    let (new_ids, d, _) = engine.edit_rects(&remove, &add);
+                    let (ids, d, _) = engine.edit_rects(&remove, &add);
+                    new_ids.extend(ids);
                     dirty.extend(d);
                     let mut it = new_ids.into_iter();
                     for ps in &plans {
@@ -2062,8 +2068,10 @@ impl Repair<'_> {
                     }
                     slots.into_iter().flatten().collect()
                 };
-                // The new metal, one edit per window in window order.
+                // The new metal: one edit for the colour, the windows in order.
                 clock.serial("edit", || {
+                    let per_window = EDIT_PER_WINDOW.load(Ordering::Relaxed);
+                    let mut new_ids: Vec<u32> = Vec::new();
                     let mut add: Vec<Shape> = Vec::new();
                     let mut what: Vec<(u32, Vec<RoutedWire>, Vec<RoutedVia>)> = Vec::new();
                     for (ps, (routed, _, kept, failed, most)) in plans.iter().zip(&outs) {
@@ -2095,9 +2103,16 @@ impl Repair<'_> {
                             }
                             what.push((p.net, wires, vias));
                         }
+                        if per_window {
+                            let (ids, d, _) = engine.edit_rects(&[], &add);
+                            new_ids.extend(ids);
+                            dirty.extend(d);
+                            add.clear();
+                        }
                     }
                     // One edit for the colour, the new shapes numbered in window order.
-                    let (new_ids, d, _) = engine.edit_rects(&[], &add);
+                    let (ids, d, _) = engine.edit_rects(&[], &add);
+                    new_ids.extend(ids);
                     dirty.extend(d);
                     let mut it = new_ids.into_iter();
                     for (net, wires, vias) in what {

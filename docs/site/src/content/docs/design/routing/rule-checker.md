@@ -113,9 +113,9 @@ The serial parts are the split of the cost grid (at most 256 by 256 cells, a fix
 
 Efficiency is CPU over wall times threads; the share is of samples of the running threads, one per millisecond. The far wire (`--far`, 100 mm past the die) leaves the shapes in a corner of the area, as a design with a large empty region does. On the even Ibex the two tie, and uniform pays nothing for its windows; adaptive holds up when the density is not even, and costs 0.04 s of parallel work per run for its grid. Revisit when: a measured design shows adaptive losing, or the far case stops mattering for a design of many macros.
 
-## Check of a region in sub-tiles
+## Edit of several places
 
-`Engine::check_region_split` cuts a region into at most 4 x 4 sub-tiles of a given least side and runs `check_region` on each in parallel. The sub-tiles tile the region half open and every violation has one owning point, so the sorted union is the check of the region, whatever the cut and the thread count (`the_check_in_sub_tiles_equals_the_check_of_the_region_at_any_thread_count`, with violations owned on the sub-tile edges). A caller that is itself a task of the pool (a repair window) adds its sub-tiles to the same pool. `Engine::edit_rects` is `edit` with the changed region as a list of rectangles; one call for the edits of several places gives the shapes, their numbers and the polygons of the calls one after the other (`one_edit_of_several_places_equals_the_edits_one_after_the_other`).
+`Engine::edit_rects` is `edit` with the changed region as the list of its rectangles (the removed and added shapes, the boxes of the old and new polygons). One call for the edits of several places gives the shapes and their numbers (the new shapes in the order of `add`) and the polygons of the calls one after the other; only the polygon numbers may differ. A router that edits one colour of windows at once checks again only the regions near a rectangle, not those between the windows (`one_edit_of_several_places_equals_the_edits_one_after_the_other`: every violation that the edit changes lies in a rectangle grown by the halo, and a rectangle is smaller than the hull).
 
 ## Check by tiles
 

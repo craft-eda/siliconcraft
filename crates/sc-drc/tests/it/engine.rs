@@ -214,41 +214,9 @@ fn a_window_engine_keeps_its_area_over_a_compaction() {
 }
 
 #[test]
-fn the_check_in_sub_tiles_equals_the_check_of_the_region_at_any_thread_count() {
-    let t = full_tech();
-    let (e, _) = Engine::build(t, layout(900), Scope::Routed).unwrap();
-    let all = Rect {
-        lo: Point { x: 0, y: 0 },
-        hi: Point { x: 2000, y: 2000 },
-    };
-    let want = e.check_region(all);
-    assert!(want.len() > 50, "{}", want.len());
-    // The cuts of a 4 x 4 split lie at multiples of 500: violations owned on them stay once.
-    let on_cut = |v: &Violation| {
-        [v.rect.lo.x, v.rect.lo.y]
-            .iter()
-            .any(|c| *c > 0 && c % 500 == 0)
-    };
-    assert!(want.iter().any(on_cut), "no violation on a sub-tile edge");
-    for min_side in [1, 100, 500, 700, 5000] {
-        for n in [1, 2, 8] {
-            let got = sc_kernel::run_at(n, || e.check_region_split(all, min_side)).unwrap();
-            assert_eq!(got, want, "min_side {min_side} threads {n}");
-        }
-    }
-    // A region that does not start at zero and has odd sides.
-    let odd = Rect {
-        lo: Point { x: 37, y: 101 },
-        hi: Point { x: 1913, y: 1777 },
-    };
-    assert_eq!(e.check_region_split(odd, 100), e.check_region(odd));
-}
-
-#[test]
 fn one_edit_of_several_places_equals_the_edits_one_after_the_other() {
     let tech = full_tech();
     let shapes = layout(300);
-    let first_new = u32::try_from(shapes.len()).unwrap();
     let (mut seq, _) = Engine::build(tech.clone(), shapes.clone(), Scope::Routed).unwrap();
     let (mut batch, _) = Engine::build(tech, shapes, Scope::Routed).unwrap();
     let edits: Vec<(Vec<u32>, Vec<Shape>)> = (0..4u32)
@@ -275,12 +243,51 @@ fn one_edit_of_several_places_equals_the_edits_one_after_the_other() {
     }
     let rm: Vec<u32> = edits.iter().flat_map(|e| e.0.iter().copied()).collect();
     let add: Vec<Shape> = edits.iter().flat_map(|e| e.1.iter().copied()).collect();
+    let all = Rect {
+        lo: Point { x: -1000, y: -1000 },
+        hi: Point { x: 4000, y: 4000 },
+    };
+    let before = batch.check_region(all);
     let (ids_b, rects, _) = batch.edit_rects(&rm, &add);
     assert_eq!(ids_a, ids_b);
-    assert!(ids_b.first().is_some_and(|&i| i >= first_new));
-    // The rectangles are the changed region of the edits, as seq list.
+    // The rectangles are the changed region of the edits as a list: their hull is the hull
+    // of the edits one after the other, and a rectangle is smaller than it (the places are
+    // far apart).
     let hull = rects.iter().copied().reduce(|lo, hi| lo.union(&hi));
     assert_eq!(hull, dirty_a);
+    assert!(
+        rects
+            .iter()
+            .any(|r| Some(*r) != hull && r.area() < hull.unwrap().area()),
+        "{rects:?}"
+    );
+    // Every violation that the edit made or took away lies in a rectangle grown by the halo.
+    let halo = batch.tech.max_halo() + 1;
+    let after = batch.check_region(all);
+    let changed: Vec<&Violation> = before
+        .iter()
+        .filter(|v| !after.contains(v))
+        .chain(after.iter().filter(|v| !before.contains(v)))
+        .collect();
+    assert!(changed.len() > 3, "{}", changed.len());
+    for v in changed {
+        assert!(
+            rects.iter().any(|r| {
+                let grown = Rect {
+                    lo: Point {
+                        x: r.lo.x - halo,
+                        y: r.lo.y - halo,
+                    },
+                    hi: Point {
+                        x: r.hi.x + halo,
+                        y: r.hi.y + halo,
+                    },
+                };
+                grown.contains(v.rect.lo)
+            }),
+            "{v:?} outside {rects:?}"
+        );
+    }
     let live = |e: &Engine| -> Vec<_> {
         (0..e.shapes.len())
             .filter(|&i| e.shape_alive[i])
@@ -288,10 +295,6 @@ fn one_edit_of_several_places_equals_the_edits_one_after_the_other() {
             .collect()
     };
     assert_eq!(live(&seq), live(&batch));
-    let all = Rect {
-        lo: Point { x: -1000, y: -1000 },
-        hi: Point { x: 4000, y: 4000 },
-    };
     let want = seq.check_region(all);
     assert!(want.len() > 5, "{}", want.len());
     assert_eq!(want, batch.check_region(all));
