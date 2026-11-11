@@ -1219,3 +1219,44 @@ fn a_refused_redirect_removes_the_new_nodes() {
         }
     }
 }
+
+#[test]
+fn a_module_job_cuts_at_registers_and_keeps_every_sink() {
+    // q = reg(clk, a & b); y = q ^ a; the register data and the output port are the sinks.
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let clk = ir.add_input(m, "clk", 0).unwrap();
+    let a = ir.add_input(m, "a", 0).unwrap();
+    let b = ir.add_input(m, "b", 0).unwrap();
+    let ab = ir.and(m, a, b, None).unwrap();
+    let spec = DffSpec {
+        clk,
+        d: ab,
+        en: None,
+        async_ctrl: None,
+        sync_ctrl: None,
+    };
+    let (_, q) = ir.dff(m, spec, "r", None).unwrap();
+    let y = ir.xor(m, q, a, None).unwrap();
+    ir.add_output(m, "y", 0, y).unwrap();
+    // The same literal read twice and a constant output give one sink and none.
+    ir.add_output(m, "z", 0, y).unwrap();
+    ir.add_output(m, "k", 0, Lit::TRUE).unwrap();
+    let job = module_job(&ir, m).unwrap();
+    // clk, a, b and the register output.
+    assert_eq!(job.inputs.len(), 4);
+    // The clock, the data and the output literal.
+    assert_eq!(job.outputs.len(), 3);
+    let (aig, _) = export_job(&ir, &job).unwrap();
+    // One AND for a & b and three for the xor.
+    assert_eq!(aig.ands.len(), 4);
+    assert_eq!(aig.inputs.len(), 4);
+    assert_eq!(aig.outputs.len(), 3);
+    assert_eq!(
+        module_job(&ir, BModuleId::new(99))
+            .unwrap_err()
+            .code()
+            .as_str(),
+        "BIT0406"
+    );
+}

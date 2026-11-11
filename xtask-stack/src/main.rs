@@ -1,6 +1,7 @@
 //! The commands of `cargo xtask` that need the platform crates. The driver (package `xtask`)
 //! runs this binary on demand, so its own commands start without building the stack.
 
+mod aig_stats;
 mod bench;
 mod benchmarks;
 mod brand;

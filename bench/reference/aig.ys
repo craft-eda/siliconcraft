@@ -1,0 +1,24 @@
+# The reference script of `bench aig-stats`: synth.ys with the same read, hierarchy, synth and
+# dfflibmap lines, and an `abc` call that writes the AIG ABC holds before and after its own
+# steps. `bench aig-stats` fills every {field} from bench/reference/synth.toml as `bench
+# ref-synth` does, plus {aig_pre} and {aig_post}.
+#
+# The script of `abc` is the one `help abc` of Yosys 0.70 gives for `-liberty` with `-constr`,
+# with two `write_aiger` commands put in: {aig_pre} is the network after `strash`, before any
+# optimisation of ABC; {aig_post} is the AIG after `strash; &get -n; &fraig -x; &put; scorr;
+# dc2; dretime; retime -o {D}; strash`, the last step before ABC maps (with `-D`, `help abc`
+# replaces `dretime` by `dretime; retime -o {D}` in the default scripts; a custom script has to
+# write it out). Yosys replaces a comma of `-script +` by a blank. The flops are library cells (`dfflibmap` runs first), so ABC sees the logic between
+# them as one combinational network with the flop pins as inputs and outputs, as our AIGs cut
+# at registers. The rest of the script is the one of synth.ys; the netlist is written to {out}.
+read_liberty -overwrite -setattr liberty_cell -lib {lib}
+read_slang {sources} --top {top} {options}
+{blackbox_cmds}
+hierarchy -check -top {top}
+synth -flatten -booth -arith_tree -noabc -top {top}
+dfflibmap -liberty {lib} {dont_use_flags}
+abc -D {target_ps} -constr {constr_file} -liberty {lib} {dont_use_flags} -script +strash;write_aiger,{aig_pre};&get,-n;&fraig,-x;&put;scorr;dc2;dretime;retime,-o,{target_ps};strash;write_aiger,{aig_post};&get,-n;&dch,-f;&nf,{target_ps};&put;buffer;upsize,{target_ps};dnsize,{target_ps};stime,-p
+setundef -zero
+hilomap -singleton -hicell {tiehi_cell} {tiehi_pin} -locell {tielo_cell} {tielo_pin}
+opt_clean -purge
+write_verilog -noattr {out}

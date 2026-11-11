@@ -34,6 +34,32 @@ pub struct Opts {
 const STEPS: [&str; 5] = ["lower", "opt", "map", "ties", "global"];
 
 fn run_flow(root: &Path, o: &Opts, design: &str) -> Result<PathBuf> {
+    run_flow_to(
+        root,
+        &FlowRun {
+            kit: o.kit,
+            sets: &o.set,
+            threads: o.threads,
+            stop: o.stop.as_deref().unwrap_or("global"),
+            keep: &STEPS,
+        },
+        design,
+    )
+}
+
+/// What `bench corpus pnr` runs for a measurement: the kit, the knobs, the threads, the last step
+/// and the steps whose checkpoints stay.
+pub(crate) struct FlowRun<'a> {
+    pub kit: crate::pulp::kit::Kit,
+    pub sets: &'a [String],
+    pub threads: usize,
+    pub stop: &'a str,
+    pub keep: &'a [&'a str],
+}
+
+/// Runs the corpus flow of `design` up to `f.stop` (no result file) and returns the folder of
+/// its logs, which holds the kept checkpoints.
+pub(crate) fn run_flow_to(root: &Path, f: &FlowRun, design: &str) -> Result<PathBuf> {
     crate::pulp::pnr::run(
         root,
         &crate::pulp::pnr::Options {
@@ -45,18 +71,25 @@ fn run_flow(root: &Path, o: &Opts, design: &str) -> Result<PathBuf> {
             jobs: 1,
             dry: true,
             record: false,
-            kit: o.kit,
-            threads: u32::try_from(o.threads).unwrap_or(u32::MAX),
+            kit: f.kit,
+            threads: u32::try_from(f.threads).unwrap_or(u32::MAX),
             compare: false,
-            extra_sets: o.set.clone(),
+            extra_sets: f.sets.to_vec(),
             period_ps: None,
-            stop_after: Some(o.stop.clone().unwrap_or_else(|| "global".to_owned())),
-            keep_steps: STEPS.iter().map(|s| (*s).to_owned()).collect(),
+            stop_after: Some(f.stop.to_owned()),
+            keep_steps: f.keep.iter().map(|s| (*s).to_owned()).collect(),
             macro_def: None,
             macro_placer: None,
             timing_steps: Vec::new(),
         },
     )
+}
+
+/// The database of a checkpoint file, loaded from a copy under `scratch`.
+pub(crate) fn open_db(path: &Path, scratch: &Path) -> Result<Db> {
+    let reader = Reader::open_copy(path, scratch).map_err(|e| anyhow::anyhow!("{e:?}"))?;
+    Db::from_checkpoint(&reader, &sc_app::sections::section_registry())
+        .map_err(|e| anyhow::anyhow!("{e:?}"))
 }
 
 fn load_average() -> String {
@@ -251,7 +284,7 @@ fn measure(path: &Path, step: &str, no_flat: bool) -> Result<Value> {
 }
 
 /// The checkpoint of `step` under the flow folder `logs` for `variant`.
-fn find(logs: &Path, variant: &str, step: &str) -> Option<PathBuf> {
+pub(crate) fn find(logs: &Path, variant: &str, step: &str) -> Option<PathBuf> {
     let mut runs: Vec<PathBuf> = std::fs::read_dir(logs.join(variant))
         .ok()?
         .flatten()

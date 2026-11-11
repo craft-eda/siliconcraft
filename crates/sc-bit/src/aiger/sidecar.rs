@@ -174,6 +174,70 @@ pub fn export_job(ir: &BitIr, job: &JobSpec) -> Result<(Aig, Vec<u8>), Diagnosti
     Ok((aig, bytes))
 }
 
+/// The job of a whole module: every source that is not logic (input bits, register, cell and
+/// instance outputs) is an input, every literal that something other than a gate reads (output
+/// ports, register pins, cell and instance inputs, three-state pins) is an output. Constants
+/// and repeated literals are left out of the outputs. The AIG of [`export_job`] on it holds all
+/// the logic that those sinks read, with each `xor` as three ANDs.
+///
+/// # Errors
+/// `BIT0406` when `m` is not a live module.
+pub fn module_job(ir: &BitIr, m: BModuleId) -> Result<JobSpec, Diagnostic> {
+    if !ir.modules().contains(&m) {
+        return Err(not_exportable(format!("{m} is not a live module")));
+    }
+    let nodes = ir.nodes_of(m);
+    let mut inputs = Vec::new();
+    for &n in &nodes {
+        if !matches!(
+            ir.node_kind(n),
+            NodeKind::Const0 | NodeKind::And | NodeKind::Xor
+        ) {
+            inputs.push(Lit::new(n, false));
+        }
+    }
+    let mut sinks: Vec<Lit> = Vec::new();
+    for p in ir.ports_of(m) {
+        if ir.ports.dir.get(p.raw()) != &crate::kind::BitPortDir::In {
+            sinks.push(Lit::from_raw(*ir.ports.driver.get(p.raw())));
+        }
+    }
+    for &n in &nodes {
+        if let Some(s) = ir.seq_of(n) {
+            let i = ir.seq_info(s);
+            sinks.extend(
+                [i.clk, i.en, Some(i.data)]
+                    .into_iter()
+                    .flatten()
+                    .chain(i.async_ctrl.map(|c| c.0))
+                    .chain(i.sync_ctrl.map(|c| c.0)),
+            );
+        }
+    }
+    for c in ir.cells_of(m) {
+        sinks.extend(ir.cell_inputs(c));
+    }
+    for i in ir.insts_of(m) {
+        sinks.extend(ir.inst_inputs(i));
+    }
+    for t in ir.tris_of(m) {
+        sinks.push(ir.tri_en(t));
+        sinks.push(ir.tri_data(t));
+    }
+    // Membership only, never iterated.
+    let mut seen: HashSet<u32> = HashSet::new();
+    let outputs = sinks
+        .into_iter()
+        .filter(|l| l.raw() > 1 && seen.insert(l.raw()))
+        .collect();
+    Ok(JobSpec {
+        module: m,
+        region: None,
+        inputs,
+        outputs,
+    })
+}
+
 /// The `and` and `xor` nodes of module `m` between the literals `roots` and the nodes of
 /// `stop`, children before users.
 fn cone(ir: &BitIr, m: BModuleId, roots: &[Lit], stop: &[Lit]) -> Vec<NodeId> {

@@ -764,14 +764,9 @@ fn set_args(
         bail!("{EQUIV_TABLE} has no clock and resets for {}", v.id);
     }
     if let Some(entry) = entry {
-        for (name, value) in [
-            ("equiv.clock", serde_json::to_string(&entry.clock)?),
-            // `--set` reads a TOML value: the table is an inline table (`{ "a" = "low" }`),
-            // whose keys and strings are written as JSON strings, which TOML reads the same.
-            ("equiv.resets", toml_inline_table(&entry.resets)?),
-        ] {
+        for set in equiv_sets(entry)? {
             out.push("--set".to_owned());
-            out.push(format!("{name}={value}"));
+            out.push(set);
         }
     }
     if let Some(e) = equiv {
@@ -784,6 +779,17 @@ fn set_args(
         }
     }
     Ok(out)
+}
+
+/// The knobs `equiv.clock` and `equiv.resets` of a table entry as `NAME=VALUE` (the form of
+/// `--set`), which `synth.hold_constants` and the check read.
+pub(crate) fn equiv_sets(entry: &EquivEntry) -> Result<Vec<String>> {
+    // `--set` reads a TOML value: the table is an inline table (`{ "a" = "low" }`), whose keys
+    // and strings are written as JSON strings, which TOML reads the same.
+    Ok(vec![
+        format!("equiv.clock={}", serde_json::to_string(&entry.clock)?),
+        format!("equiv.resets={}", toml_inline_table(&entry.resets)?),
+    ])
 }
 
 /// A map of strings as a TOML inline table, the form `--set` reads.

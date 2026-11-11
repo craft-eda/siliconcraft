@@ -19,6 +19,6 @@ pub use sc_aiger::{
     read, write,
 };
 pub use sidecar::{
-    JobSpec, Prepared, SpliceStats, export_job, prepare_splice, splice_job, splice_job_lits,
-    splice_job_scoped, splice_prepared, tracked_nodes,
+    JobSpec, Prepared, SpliceStats, export_job, module_job, prepare_splice, splice_job,
+    splice_job_lits, splice_job_scoped, splice_prepared, tracked_nodes,
 };

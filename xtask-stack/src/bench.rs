@@ -636,6 +636,25 @@ pub enum Suite {
         #[arg(long, value_name = "DIR")]
         out: Option<PathBuf>,
     },
+    /// The AIG volume and depth (ANDs and logic levels) of our flow after `synth.lower`,
+    /// `synth.remove_unread`, `synth.logic_opt` and at the map input, per module and flat, each
+    /// plain and after recipe B (`&fraig -x; &dc2` of `yosys-abc`), against the AIGs of the
+    /// reference script `bench/reference/aig.ys`, with the nets and pins of both final netlists.
+    /// Needs `nix develop .#ref`; run in a release build. Not part of CI.
+    AigStats {
+        /// A corpus variant; repeatable. `cv32e40p.default` and `ibex.minimal` when none.
+        #[arg(long = "design", value_name = "ID")]
+        designs: Vec<String>,
+        /// The technology kit.
+        #[arg(long, value_enum, default_value = "sky130")]
+        kit: crate::pulp::kit::Kit,
+        /// `run.threads` of the flow and the workers of the per-module work.
+        #[arg(long, default_value_t = 16)]
+        threads: usize,
+        /// The folder of the JSON rows (`target/bench/aig-stats/` when omitted).
+        #[arg(long, value_name = "DIR")]
+        out: Option<PathBuf>,
+    },
     /// The speed of the timer through its Rust API on the largest pinned design and a generated
     /// netlist of a million cells: the full updates, an edit trace through the incremental
     /// update, `Timer::evaluate` and the memory per pin, against the targets and the numbers
@@ -1507,6 +1526,22 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
                     threads: *threads,
                     no_flat: *no_flat,
                     stop: stop.clone(),
+                    out: out.clone(),
+                },
+            );
+        }
+        Suite::AigStats {
+            designs,
+            kit,
+            threads,
+            out,
+        } => {
+            return crate::aig_stats::run(
+                root,
+                &crate::aig_stats::Opts {
+                    designs: designs.clone(),
+                    kit: *kit,
+                    threads: *threads,
                     out: out.clone(),
                 },
             );
