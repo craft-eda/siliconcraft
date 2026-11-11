@@ -8,11 +8,9 @@ name: bench-nightly
 # Setup (GCP project, the GitHub App, the variables and the secret) is on the contributing page.
 
 on:
-  # 07:17 UTC is 02:17 in New York in winter (03:17 in summer): the low-demand hours of the
-  # zone's region, when a spot VM is least likely to be preempted. Off the full hour, when
-  # GitHub's scheduler is busiest.
-  schedule:
-    - cron: "17 7 * * *"
+  # No `schedule`: GitHub creates scheduled runs of this repository hours late. A systemd
+  # timer on the NAS dispatches the workflow every day at 07:17 UTC, the low-demand hours of
+  # the zone's region, when a spot VM is least likely to be preempted.
   workflow_dispatch:
     inputs:
       force:
@@ -37,7 +35,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  # A scheduled run has no inputs; these are the defaults.
+  # The defaults when an input is empty.
   ATTEMPT: ${{ inputs.attempt || '1' }}
   PROVISIONING: ${{ inputs.provisioning || 'spot' }}
   FORCE: ${{ inputs.force && 'true' || '' }}

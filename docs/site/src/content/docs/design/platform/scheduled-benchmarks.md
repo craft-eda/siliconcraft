@@ -5,7 +5,7 @@ description: The PULP corpus benchmark on a Compute Engine spot VM, with results
 
 ## Decision
 
-The workflow `bench-nightly` starts every day at 07:17 UTC (`schedule`) and can be started by hand (`workflow_dispatch` with the inputs `force`, `provisioning` and `attempt`). When an input of the PULP corpus benchmark changed on `main`, the sweeps `sc-elaborate` and `sc-synth-sky130` run on a Compute Engine spot VM and record their result files. A pull request adds the files and merges when `ci` passes. A start with no changed input creates no VM and no pull request.
+The workflow `bench-nightly` is started with `workflow_dispatch` (inputs `force`, `provisioning` and `attempt`): every day at 07:17 UTC by a systemd timer on the NAS, or by hand. When an input of the PULP corpus benchmark changed on `main`, the sweeps `sc-elaborate` and `sc-synth-sky130` run on a Compute Engine spot VM and record their result files. A pull request adds the files and merges when `ci` passes. A start with no changed input creates no VM and no pull request.
 
 The VM is a just-in-time (JIT) self-hosted GitHub runner. It registers for one job and then shuts down, so GitHub shows the logs and a lost VM shows as a failed job. Three commands do one job each, and no command wraps the work of another:
 
@@ -19,7 +19,7 @@ The VM is a just-in-time (JIT) self-hosted GitHub runner. It registers for one j
 
 ```mermaid
 flowchart TD
-  cron["Daily at 07:17 UTC, or by hand"] --> stale["plan on home: bench corpus stale"]
+  cron["NAS timer at 07:17 UTC, or by hand"] --> stale["plan on home: bench corpus stale"]
   stale -->|"nothing stale"| green["Green, no VM"]
   stale -->|"stale targets"| jit["JIT runner config, label gce-spot-RUNID"]
   jit --> create["cloud vm create"]
@@ -52,7 +52,7 @@ With `GITHUB_OUTPUT` set it writes `run`, one `<subcommand>=true|false` per targ
 
 ### Start time
 
-07:17 UTC is 02:17 in New York in winter and 03:17 in summer: the hours of least demand in the region of the zone `us-east1-b`, when a spot VM is least likely to be reclaimed. A start off the full hour avoids the minutes when GitHub's scheduler is busiest and delays scheduled runs most. A cold run takes 40 to 90 minutes, so it ends before the working day of the region starts.
+07:17 UTC is 02:17 in New York in winter and 03:17 in summer: the hours of least demand in the region of the zone `us-east1-b`, when a spot VM is least likely to be reclaimed. The workflow has no `schedule` trigger: GitHub creates the scheduled runs of this repository 6 to 8 hours after their cron time, which would move the start into the region's working day. The systemd timer `siliconcraft-bench-nightly` on the NAS (part of the NAS's NixOS configuration, not of this repository) calls `gh workflow run bench-nightly.yml --ref main` at 07:17 UTC instead. A cold run takes 40 to 90 minutes, so it ends before the working day of the region starts.
 
 ### Login
 
@@ -108,6 +108,7 @@ A stockout shows on the finished insert operation, not on the call. `create` the
 
 - The repository is private on GitHub Free: no branch protection, rulesets or native auto-merge (`allow_auto_merge` is false and the protection API answers 403).
 - Bench pages are generated from `bench/results/**.json`, so a results-only pull request updates the docs with no page edit.
+- Scheduler delay: the 14 scheduled runs of `nightly` (cron `17 2 * * *`) from 2026-10-28 to 2026-11-10 were created between 08:29 and 09:58 UTC, all first attempts.
 - Start time: Google publishes no spot reclaim rate by hour; reclaims follow demand in the region. The one reclaim seen so far was at 15:11 UTC on 2026-11-10 (run 42833754829), a weekday morning in the region's time zone.
 - Runners: on 2026-11-10, with one host runner shared with `ci`, `cleanup` of run 42850313166 waited 55 minutes (17:45 to 18:40 UTC) to delete a VM that had finished.
 - The last recorded `sc-synth-sky130` sweep (2026-11-03) had 20 designs and about 3600 s of summed wall time on a 16-thread, 64 GB host, with step caps of 1800 s CPU, 7200 s wall and 12 GiB.
@@ -118,6 +119,7 @@ A stockout shows on the finished insert operation, not on the call. `create` the
 
 ## What would change it
 
+- GitHub creating scheduled runs on time: the NAS timer is replaced by a `schedule` trigger.
 - A paid GitHub plan with native auto-merge: the `bench-merge` workflow goes away.
 - Reclaims that cluster at another hour in the cause records of the runs: the start time moves.
 - A run longer than a spot VM usually survives: the first attempts use standard provisioning, or the sweep is split by target.
