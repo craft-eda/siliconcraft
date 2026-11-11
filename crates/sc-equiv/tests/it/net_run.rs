@@ -461,7 +461,9 @@ fn verdict_bytes_equal_at_1_and_16_jobs() {
 fn stats_hold_the_model_sizes_and_the_candidate_sources() {
     let d = tempfile::tempdir().unwrap();
     let rn = runner(d.path(), "accept");
-    let r = run_netlist(&clocked(d.path(), "net_ff", FF), &rn, &meter());
+    let (live, log) = common::phase_log();
+    let r =
+        sc_equiv::run::run_netlist_observed(&clocked(d.path(), "net_ff", FF), &rn, &meter(), &live);
     let count = |name: &str| {
         r.stats.counts.iter().find(|(n, _)| n == name).map_or_else(
             || panic!("no count {name}: {:?}", r.stats.counts),
@@ -479,18 +481,18 @@ fn stats_hold_the_model_sizes_and_the_candidate_sources() {
         count("candidates")
             <= count("candidates-names") + count("candidates-registers") + count("candidates-sim")
     );
-    let phases: Vec<&str> = r.stats.times.iter().map(|(n, _)| n.as_str()).collect();
+    let paths = log.paths();
     for p in [
-        "gold",
-        "impl",
+        "read/gold",
+        "read/impl",
         "read",
         "miter",
-        "candidates",
+        "induct/candidates",
         "induct",
-        "total",
     ] {
-        assert!(phases.contains(&p), "{p}: {phases:?}");
+        assert!(paths.iter().any(|x| x == p), "{p}: {paths:?}");
     }
+    assert!(!r.stats.to_json().contains("\"times\""));
 }
 
 #[test]
@@ -600,7 +602,8 @@ fn a_work_stop_and_a_guard_stop_are_reported_apart() {
 fn the_bounded_search_reports_its_parts() {
     let d = tempfile::tempdir().unwrap();
     let j = netlist_job(d.path(), "net_comb", &comb_mutant());
-    let r = run_netlist(&j, &no_runner(), &meter());
+    let (live, log) = common::phase_log();
+    let r = sc_equiv::run::run_netlist_observed(&j, &no_runner(), &meter(), &live);
     let count = |name: &str| {
         r.stats
             .counts
@@ -620,12 +623,14 @@ fn the_bounded_search_reports_its_parts() {
     );
     assert!(count("work-bmc").is_some_and(|n| n > 0));
     assert_eq!(count("claims-checked"), Some(0));
-    for t in ["bmc-search", "bmc-claims", "bmc", "cover-bmc-search"] {
-        assert!(
-            r.stats.times.iter().any(|(n, _)| n == t),
-            "{t}: {:?}",
-            r.stats.times
-        );
+    let paths = log.paths();
+    for t in [
+        "bmc",
+        "bmc/bmc-search",
+        "bmc/bmc-claims",
+        "cover/cover-bmc-search",
+    ] {
+        assert!(paths.iter().any(|x| x == t), "{t}: {paths:?}");
     }
     let on_disk = std::fs::read_to_string(d.path().join("equiv/stats.json")).unwrap();
     assert!(on_disk.contains("\"bmc-traces\""), "{on_disk}");
@@ -725,7 +730,6 @@ fn the_register_pairs_go_first() {
     assert!(count("candidates-sim").unwrap() > 0, "{:?}", r.stats.counts);
     assert_eq!(count("lemmas-paired"), Some(1), "{:?}", r.stats.counts);
     assert!(count("rounds-paired").is_some());
-    assert!(r.stats.times.iter().any(|(n, _)| n == "induct-paired"));
     assert_eq!(count("induct-all-1-calls"), None, "{:?}", r.stats.counts);
     // The step case checks every live item, with a call of its own or settled by the reduced
     // model: the last round of the loop drops nothing and checks each live item once (twice

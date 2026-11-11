@@ -5,13 +5,12 @@
 //! `sc_equiv::run::run_frontend`. It changes nothing in the design and succeeds only for the
 //! status `equivalent`.
 
-use std::cell::RefCell;
 use std::path::Path;
 
 use sc_api::command::{Command, CommandKind, CommandMeta, Example, Registry as _, Stability};
 use sc_api::diag::Diagnostic;
 use sc_api::fact::Fact;
-use sc_api::live::{Live, PhaseGuard};
+use sc_api::live::Live;
 use sc_equiv::budget::Meter;
 use sc_equiv::run::{FrontendJob, run_frontend_observed};
 use sc_equiv::runner::Runner;
@@ -126,7 +125,7 @@ params = { top = "sel_reg", out_dir = "out/help/equiv" }
         .with_outputs(&["out_dir"])
         .with_plain_strings(&["top"])
         .with_phases(&["read"])
-        .with_optional_phases(&["miter", "induct", "cert", "ric3", "bmc", "cover"])
+        .with_optional_phases(sc_equiv::run::OPTIONAL_PHASES)
         .with_progress(&[
             ("read", UNIT),
             ("miter", UNIT),
@@ -268,14 +267,7 @@ fn check(
         job: ctx.env.job.clone(),
         live: ctx.env.live.clone(),
     };
-    let slot: RefCell<Option<PhaseGuard>> = RefCell::new(None);
-    let live = ctx.env.live.clone();
-    let report = run_frontend_observed(job, runner, &meter, &|name| {
-        // The old phase ends before the next begins: phases are serial siblings.
-        *slot.borrow_mut() = None;
-        *slot.borrow_mut() = Some(live.phase(name));
-    });
-    drop(slot);
+    let report = run_frontend_observed(job, runner, &meter, &ctx.env.live);
     let counts = report.verdict.counts();
     #[allow(clippy::cast_precision_loss, reason = "the counts stay far below 2^52")]
     for (name, v) in [

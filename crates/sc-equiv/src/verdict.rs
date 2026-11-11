@@ -4,7 +4,8 @@
 //! errors and its refusals (`RunStatus::precedence`). A `Verdict` is built only by
 //! `Verdict::new`, which takes the bits as the search left them and writes their effective
 //! status. `verdict.json` holds no times, no memory, no floats and no absolute paths, so its
-//! bytes do not depend on the job count. Times and memory go to `stats.json` (`Stats`).
+//! bytes do not depend on the job count. Memory and counts go to `stats.json` (`Stats`); the
+//! times of the phases go to the `phases.json` of the run.
 
 use sc_api::diag::{Code, Diagnostic};
 use sc_api::json::canonical_bytes;
@@ -482,11 +483,9 @@ pub fn diagnostics(verdict: &Verdict, x_rate_limit: (u64, u64)) -> Vec<Diagnosti
     out
 }
 
-/// The run times and resource figures of a run. They go to `equiv/stats.json` only.
+/// The resource figures and counts of a run. They go to `equiv/stats.json` only.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Stats {
-    /// Named times in milliseconds, in the order they were measured.
-    pub times: Vec<(String, u64)>,
     /// Peak resident memory of the run, if known.
     pub peak_rss_bytes: Option<u64>,
     /// SAT calls of the search.
@@ -502,18 +501,12 @@ impl Stats {
     /// The canonical JSON of the stats.
     #[must_use]
     pub fn to_json(&self) -> String {
-        let times: Vec<Value> = self
-            .times
-            .iter()
-            .map(|(name, ms)| json!({"name": name, "ms": ms}))
-            .collect();
         let counts: Vec<Value> = self
             .counts
             .iter()
             .map(|(name, n)| json!({"name": name, "n": n}))
             .collect();
         let value = json!({
-            "times": times,
             "counts": counts,
             "peak_rss_bytes": self.peak_rss_bytes,
             "sat_calls": self.sat_calls,
@@ -908,9 +901,8 @@ mod tests {
     }
 
     #[test]
-    fn stats_json_holds_times() {
+    fn stats_json_holds_counts_and_resources() {
         let s = Stats {
-            times: vec![("elaborate".into(), 12)],
             peak_rss_bytes: None,
             sat_calls: 3,
             counts: vec![("lemmas".into(), 7)],
@@ -918,7 +910,7 @@ mod tests {
         };
         assert_eq!(
             s.to_json(),
-            r#"{"counts":[{"n":7,"name":"lemmas"}],"load_average":"0.50 0.40 0.30","peak_rss_bytes":null,"sat_calls":3,"times":[{"ms":12,"name":"elaborate"}]}"#
+            r#"{"counts":[{"n":7,"name":"lemmas"}],"load_average":"0.50 0.40 0.30","peak_rss_bytes":null,"sat_calls":3}"#
         );
     }
 }

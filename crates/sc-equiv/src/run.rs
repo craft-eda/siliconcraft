@@ -37,13 +37,15 @@
 //! # Determinism
 //!
 //! `verdict.json` holds no time, no memory and no path. Everything that varies with the host
-//! (times, peak memory, the load average) goes to `stats.json`.
+//! (peak memory, the load average) goes to `stats.json`.
 
+use std::cell::RefCell;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use sc_api::diag::Diagnostic;
+use sc_api::live::{Live, PhaseGuard};
 use sc_equiv_aig::aig::Node;
 use sc_equiv_aig::{
     Aig, Form, Init, LatchId, Lit, NameTable, RailMap, Side, Trace, eval, write_trace,
@@ -155,6 +157,45 @@ pub struct FrontendJob {
 /// `both`), `cert` again when rIC3 answers that every bad holds, `bmc` for the counterexample
 /// search, `cover` for the cover traces.
 pub const PHASES: &[&str] = &["read", "miter", "induct", "cert", "ric3", "bmc", "cover"];
+
+/// The phases a run opens only as far as it gets: every phase after `read`, then the steps
+/// inside them ([`SUB_PHASES`]).
+pub const OPTIONAL_PHASES: &[&str] = &[
+    "miter",
+    "induct",
+    "cert",
+    "ric3",
+    "bmc",
+    "cover",
+    "gold",
+    "impl",
+    "write",
+    "x-rate",
+    "prune",
+    "candidates",
+    "bmc-search",
+    "bmc-claims",
+    "cover-bmc-search",
+    "cover-induct",
+];
+
+/// The steps inside a phase, which a run opens nested in it when it reaches them: `gold` and
+/// `impl` (the two reads of a netlist run), `write` and `x-rate` (the models and the
+/// simulation before the proof), `prune` and `candidates` (of the induction), `bmc-search` and
+/// `bmc-claims` (of the counterexample search) and `cover-bmc-search` and `cover-induct` (of
+/// the cover traces).
+pub const SUB_PHASES: &[&str] = &[
+    "gold",
+    "impl",
+    "write",
+    "x-rate",
+    "prune",
+    "candidates",
+    "bmc-search",
+    "bmc-claims",
+    "cover-bmc-search",
+    "cover-induct",
+];
 
 /// The engine of the proof. The certificate check decides in every case.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -365,7 +406,7 @@ pub struct Report {
     pub diagnostics: Vec<Diagnostic>,
     /// The verdict.
     pub verdict: Verdict,
-    /// The times and resources of the run.
+    /// The resources and counts of the run.
     pub stats: Stats,
 }
 
@@ -390,7 +431,7 @@ pub fn run_frontend_with_rules(
         meter,
         *rules,
         None,
-        &|_| {},
+        &Live::none(),
         None,
     )
 }
@@ -416,19 +457,20 @@ pub fn run_netlist_with_rules(
         meter,
         *rules,
         None,
-        &|_| {},
+        &Live::none(),
         None,
     )
 }
 
-/// [`run_frontend`] that calls `begin` with the name of each phase (one of [`PHASES`]) as it
-/// begins, in the thread of the caller. A phase ends when the next begins or the run returns.
+/// [`run_frontend`] that opens each phase (one of [`PHASES`]) with `live` as it begins, in the
+/// thread of the caller. A phase ends when the next begins or the run returns. The steps of a
+/// phase (one of [`SUB_PHASES`]) open inside it.
 #[must_use]
 pub fn run_frontend_observed(
     job: &FrontendJob,
     runner: &dyn Runner,
     meter: &dyn Meter,
-    begin: &dyn Fn(&'static str),
+    live: &Live,
 ) -> Report {
     run(
         &Params::frontend(job),
@@ -436,19 +478,19 @@ pub fn run_frontend_observed(
         meter,
         Rules::exact(),
         None,
-        begin,
+        live,
         None,
     )
 }
 
-/// [`run_netlist`] that calls `begin` with the name of each phase (one of [`PHASES`]) as it
-/// begins, in the thread of the caller (see [`run_frontend_observed`]).
+/// [`run_netlist`] that opens each phase (one of [`PHASES`]) with `live` as it begins, in the
+/// thread of the caller (see [`run_frontend_observed`]).
 #[must_use]
 pub fn run_netlist_observed(
     job: &NetlistJob,
     runner: &dyn Runner,
     meter: &dyn Meter,
-    begin: &dyn Fn(&'static str),
+    live: &Live,
 ) -> Report {
     run(
         &Params::netlist(job),
@@ -456,7 +498,7 @@ pub fn run_netlist_observed(
         meter,
         Rules::exact(),
         None,
-        begin,
+        live,
         None,
     )
 }
@@ -478,7 +520,7 @@ pub fn run_frontend_corrupting_traces(
         meter,
         *rules,
         Some(corrupt),
-        &|_| {},
+        &Live::none(),
         None,
     )
 }
@@ -500,7 +542,7 @@ pub fn run_netlist_corrupting_traces(
         meter,
         *rules,
         Some(corrupt),
-        &|_| {},
+        &Live::none(),
         None,
     )
 }
@@ -526,7 +568,7 @@ pub fn run_frontend_forcing_zeros(
         meter,
         *rules,
         None,
-        &|_| {},
+        &Live::none(),
         Some(force),
     )
 }
@@ -605,7 +647,6 @@ struct State {
     input_hashes: Vec<(String, String)>,
     model_hashes: Vec<(String, String)>,
     tools: Vec<ToolIdentity>,
-    times: Vec<(String, u64)>,
     counts: Vec<(String, u64)>,
     sat_calls: u64,
     /// The gold start checks of the claims (`claim_refuted`): how many ran, the work units
@@ -649,11 +690,19 @@ struct Ctx<'a> {
     layout: Layout,
     clock: Clock,
     corrupt: Option<fn(String) -> String>,
-    begin: &'a dyn Fn(&'static str),
+    live: &'a Live,
+    /// The open phase of the run: it ends when the next begins or the run returns.
+    slot: RefCell<Option<PhaseGuard>>,
     force_zero: Option<ForceZero>,
 }
 
 impl Ctx<'_> {
+    /// Ends the open phase and opens `name`.
+    fn begin(&self, name: &'static str) {
+        *self.slot.borrow_mut() = None;
+        *self.slot.borrow_mut() = Some(self.live.phase(name));
+    }
+
     /// The step check of the inductions: one call per item with the conflicts of the budget,
     /// or [`STEP_CONFLICTS`].
     fn step_check(&self) -> StepCheck {
@@ -725,7 +774,7 @@ fn run(
     meter: &dyn Meter,
     rules: Rules,
     corrupt: Option<fn(String) -> String>,
-    begin: &dyn Fn(&'static str),
+    live: &Live,
     force_zero: Option<ForceZero>,
 ) -> Report {
     let load_average = load_average();
@@ -737,7 +786,8 @@ fn run(
         layout: Layout::new(job.run_dir),
         clock: Clock::start(),
         corrupt,
-        begin,
+        live,
+        slot: RefCell::new(None),
         force_zero,
     };
     let mut st = State::default();
@@ -759,8 +809,6 @@ fn run(
         execute(&cx, &mut st);
     }
 
-    let total = cx.clock.ms();
-    st.times.push(("total".to_owned(), total));
     let verdict = Verdict::new(
         std::mem::take(&mut st.bits),
         st.internal_errors,
@@ -780,7 +828,6 @@ fn run(
         diagnostics.extend(verdict_diagnostics(&verdict, job.x_rate_limit));
     }
     let stats = Stats {
-        times: st.times,
         peak_rss_bytes: peak_rss(),
         sat_calls: st.sat_calls,
         counts: st.counts,
@@ -853,10 +900,7 @@ fn load_average() -> String {
 /// each search and after each claim check, so the file is written a bounded number of times
 /// (the claims are bounded by the number of bits). Best effort: a failed write is ignored.
 fn flush_stats(cx: &Ctx<'_>, st: &State) {
-    let mut times = st.times.clone();
-    times.push(("elapsed".to_owned(), cx.clock.ms()));
     let stats = Stats {
-        times,
         peak_rss_bytes: peak_rss(),
         sat_calls: st.sat_calls,
         counts: st.counts.clone(),
@@ -951,13 +995,6 @@ fn report_text(diags: &[Diagnostic], verdict: &Verdict) -> String {
         c.undecided
     );
     out
-}
-
-/// Marks the end of a phase in the times.
-fn lap(cx: &Ctx<'_>, st: &mut State, name: &str, since: u64) {
-    st.times
-        .push((name.to_owned(), cx.clock.ms().saturating_sub(since)));
-    flush_stats(cx, st);
 }
 
 fn refuse(st: &mut State, diags: Vec<Diagnostic>) {
@@ -1123,10 +1160,11 @@ fn load(cx: &Ctx<'_>, st: &mut State) -> Option<(Model, Model)> {
             };
             let src = read_input(st, path)?;
             st.input_hashes.push(("netlist".to_owned(), hash(&src)));
-            let t = cx.clock.ms();
+            let p = cx.live.phase("gold");
             let gold = load_gold(cx, st, Some(&cells))?;
-            lap(cx, st, "gold", t);
-            let t = cx.clock.ms();
+            drop(p);
+            flush_stats(cx, st);
+            let p = cx.live.phase("impl");
             let imp = match sc_io::verilog::read(&src, &file_name(path)) {
                 Ok((nl, notes)) => {
                     st.diags.extend(notes);
@@ -1135,7 +1173,8 @@ fn load(cx: &Ctx<'_>, st: &mut State) -> Option<(Model, Model)> {
                 }
                 Err(ds) => Err(ds),
             };
-            lap(cx, st, "impl", t);
+            drop(p);
+            flush_stats(cx, st);
             match imp {
                 Ok(m) => Some((gold, m)),
                 Err(ds) => {
@@ -1375,8 +1414,7 @@ fn build_miters(
     imp: &Model,
 ) -> Option<(Miter, Option<Miter>)> {
     let job = cx.p;
-    (cx.begin)("miter");
-    let t = cx.clock.ms();
+    cx.begin("miter");
     let mut spec = MiterSpec {
         clock: job.clock.clone(),
         resets: job.resets.to_vec(),
@@ -1407,18 +1445,17 @@ fn build_miters(
         };
         unpaired = Some(std::mem::replace(&mut m, paired));
     }
-    lap(cx, st, "miter", t);
+    flush_stats(cx, st);
     Some((m, unpaired))
 }
 
 fn execute(cx: &Ctx<'_>, st: &mut State) {
     let job = cx.p;
-    (cx.begin)("read");
-    let t = cx.clock.ms();
+    cx.begin("read");
     let Some((gold, imp)) = load(cx, st) else {
         return;
     };
-    lap(cx, st, "read", t);
+    flush_stats(cx, st);
 
     let Some((m, unpaired)) = build_miters(cx, st, &gold, &imp) else {
         return;
@@ -1430,7 +1467,7 @@ fn execute(cx: &Ctx<'_>, st: &mut State) {
         return;
     }
     let size = u64::try_from(m.model.num_ands() + m.model.latches().len() + 1).unwrap_or(u64::MAX);
-    let t = cx.clock.ms();
+    let p = cx.live.phase("write");
     if !put_model(st, "model.aig", &cx.layout.model(), &m.model)
         || !put_model(st, "cover.aig", &cx.layout.cover(), &m.cover)
     {
@@ -1445,10 +1482,12 @@ fn execute(cx: &Ctx<'_>, st: &mut State) {
     // The bads an accepted certificate covers (`Proof::certified`), side-condition bads included.
     let mut certified: Vec<u32> = Vec::new();
     let mut cover: Vec<CoverStatus> = vec![CoverStatus::Open; n];
-    lap(cx, st, "write", t);
-    let t = cx.clock.ms();
+    drop(p);
+    flush_stats(cx, st);
+    let p = cx.live.phase("x-rate");
     let rates = x_rate(&m.cover, job.sim_rounds, SIM_STEPS, job.seed);
-    lap(cx, st, "x-rate", t);
+    drop(p);
+    flush_stats(cx, st);
 
     if spend(cx, st, size) {
         let unpaired = unpaired.as_ref().unwrap_or(&m);
@@ -1513,7 +1552,7 @@ fn execute(cx: &Ctx<'_>, st: &mut State) {
     st.bits = bits(&m, &rates, &different, &cover, &proved_bits);
 }
 
-/// Records the loops of a staged induction in the counts and times and returns the last one,
+/// Records the loops of a staged induction in the counts and returns the last one,
 /// with the rounds and drops of both.
 fn staged_counts(st: &mut State, staged: sc_equiv_search::induct::Staged) -> Induction {
     let mut ind = staged.last;
@@ -1524,8 +1563,6 @@ fn staged_counts(st: &mut State, staged: sc_equiv_search::induct::Staged) -> Ind
             .push(("lemmas-paired".to_owned(), one.lemmas.len() as u64));
         st.counts
             .push(("rounds-paired".to_owned(), u64::from(one.rounds)));
-        let ms: u64 = one.log.iter().map(|r| r.ms).sum();
-        st.times.push(("induct-paired".to_owned(), ms));
     }
     round_counts(st, "all", &ind);
     st.sat_calls += calls(&ind);
@@ -1538,8 +1575,6 @@ fn staged_counts(st: &mut State, staged: sc_equiv_search::induct::Staged) -> Ind
             .push((format!("lemmas-{stage}"), b.lemmas.len() as u64));
         st.counts
             .push((format!("proved-bads-{stage}"), b.proves.len() as u64));
-        let ms: u64 = b.log.iter().map(|r| r.ms).sum();
-        st.times.push((format!("induct-{stage}"), ms));
     }
     for (name, n) in [
         ("cover-batches", u64::from(staged.cover.batches)),
@@ -1838,12 +1873,13 @@ fn lemma_candidates(
     reason = "one pass: the induction, then the full or the partial certificate"
 )]
 fn prove(cx: &Ctx<'_>, st: &mut State, m: &Miter, paired_only: bool) -> Proof {
-    (cx.begin)("induct");
-    let t = cx.clock.ms();
+    cx.begin("induct");
+    let p = cx.live.phase("prune");
     let first = m.first.unwrap_or(Lit::FALSE);
     let red = search_model(cx, st, m);
-    lap(cx, st, "prune", t);
-    let t = cx.clock.ms();
+    drop(p);
+    flush_stats(cx, st);
+    let p = cx.live.phase("candidates");
     let facts = std::mem::take(&mut st.facts);
     let rtl = crate::facts::expand(m, &facts, &red);
     rtl_counts(st, &facts, &rtl);
@@ -1853,8 +1889,8 @@ fn prove(cx: &Ctx<'_>, st: &mut State, m: &Miter, paired_only: bool) -> Proof {
     if paired_only {
         simulated.clear();
     }
-    lap(cx, st, "candidates", t);
-    let t = cx.clock.ms();
+    drop(p);
+    flush_stats(cx, st);
     let n_cands = paired.len() + simulated.len();
     let budget = cx.search_budget(st, "induct", cx.p.budget.induct_work);
     // The name and register pairs go to a fixed point on their own first, then their lemmas
@@ -1908,7 +1944,7 @@ fn prove(cx: &Ctx<'_>, st: &mut State, m: &Miter, paired_only: bool) -> Proof {
     ] {
         st.counts.push((name.to_owned(), n as u64));
     }
-    lap(cx, st, "induct", t);
+    flush_stats(cx, st);
     let kept = rtl.kinds_of(&ind.lemmas);
     for (k, n) in FactKind::ALL.iter().zip(kept) {
         st.counts.push((format!("lemmas-rtl-{}", k.name()), n));
@@ -1944,8 +1980,7 @@ fn prove(cx: &Ctx<'_>, st: &mut State, m: &Miter, paired_only: bool) -> Proof {
         return none;
     }
 
-    (cx.begin)("cert");
-    let t = cx.clock.ms();
+    cx.begin("cert");
     // The lemmas in model literals, after the facts the search assumed: each zero latch is 0.
     let mut lemmas = red.zero_lemmas();
     lemmas.extend(ind.lemmas.iter().filter_map(|c| red.lemma_back(*c)));
@@ -2024,7 +2059,7 @@ fn prove(cx: &Ctx<'_>, st: &mut State, m: &Miter, paired_only: bool) -> Proof {
         return none;
     }
     let ok = certify(cx, st, &model_path, &witness_path, &log);
-    lap(cx, st, "cert", t);
+    flush_stats(cx, st);
     Proof {
         full: ok && full,
         certified: if ok { proves.clone() } else { Vec::new() },
@@ -2142,8 +2177,7 @@ fn ric3_stage(cx: &Ctx<'_>, st: &mut State, m: &Miter, unpaired: &Miter) -> Ric3
         accepted: false,
         different: vec![false; n],
     };
-    (cx.begin)("ric3");
-    let t = cx.clock.ms();
+    cx.begin("ric3");
     let tool = match cx.runner.identify(Tool::Ric3) {
         Ok(t) => t,
         Err(d) => {
@@ -2164,7 +2198,7 @@ fn ric3_stage(cx: &Ctx<'_>, st: &mut State, m: &Miter, unpaired: &Miter) -> Ric3
         &cx.layout.ric3_log(),
         &limits,
     );
-    lap(cx, st, "ric3", t);
+    flush_stats(cx, st);
     let run = match res {
         Ok(r) => r,
         Err(d) => {
@@ -2203,8 +2237,7 @@ fn ric3_stage(cx: &Ctx<'_>, st: &mut State, m: &Miter, unpaired: &Miter) -> Ric3
             };
             st.model_hashes
                 .push(("witness-ric3.aig".to_owned(), hash(&bytes)));
-            (cx.begin)("cert");
-            let t = cx.clock.ms();
+            cx.begin("cert");
             out.accepted = certify(
                 cx,
                 st,
@@ -2212,7 +2245,7 @@ fn ric3_stage(cx: &Ctx<'_>, st: &mut State, m: &Miter, unpaired: &Miter) -> Ric3
                 &cx.layout.ric3_witness(),
                 &cx.layout.ric3_checker_log(),
             );
-            lap(cx, st, "cert", t);
+            flush_stats(cx, st);
         }
         Answer::Sat => ric3_witness(cx, st, m, unpaired, file, &mut out),
     }
@@ -2335,8 +2368,7 @@ fn counterexamples(
     skip: &[u32],
     unpaired: &Miter,
 ) -> Vec<bool> {
-    (cx.begin)("bmc");
-    let t = cx.clock.ms();
+    cx.begin("bmc");
     let n = m.model.bads().len();
     let mut found = vec![false; n];
     let bytes = std::fs::read(cx.layout.model()).unwrap_or_default();
@@ -2346,11 +2378,12 @@ fn counterexamples(
         .collect();
     let sub = reduce(cx, &restrict_bads(&m.model, &unproved), m);
     let budget = cx.bmc_budget(st, "bmc");
-    let search_t = cx.clock.ms();
+    let p = cx.live.phase("bmc-search");
     let (results, work) = covers_observed(&sub.aig, cx.p.bmc_depth, &budget, &mut |p| {
         show_progress(cx, st, "bmc", p);
     });
-    lap(cx, st, "bmc-search", search_t);
+    drop(p);
+    flush_stats(cx, st);
     st.counts.push(("work-bmc".to_owned(), work));
     st.counts
         .push(("bmc-unproved".to_owned(), unproved.len() as u64));
@@ -2363,6 +2396,7 @@ fn counterexamples(
     ));
     report_stop(st, "bmc", "equiv.bmc_work", first_stop(&results));
     st.sat_calls += 1;
+    let claims = cx.live.phase("bmc-claims");
     for (k, r) in results {
         let Some(&target) = unproved.get(k as usize) else {
             continue;
@@ -2404,10 +2438,10 @@ fn counterexamples(
             }
         }
     }
+    drop(claims);
     flush_claims(cx, st);
     report_stop(st, "claims", "equiv.bmc_work", st.claims.first_stop);
-    st.times.push(("bmc-claims".to_owned(), st.claims.ms));
-    lap(cx, st, "bmc", t);
+    flush_stats(cx, st);
     found
 }
 
@@ -2791,18 +2825,18 @@ fn gold_start_query(m: &Miter, m0: &Miter, trace: &Trace, target: u32) -> Option
 
 /// Step 6: a checked trace for each cover target, or a proof that it is unreachable.
 fn covered(cx: &Ctx<'_>, st: &mut State, m: &Miter) -> Vec<CoverStatus> {
-    (cx.begin)("cover");
-    let t = cx.clock.ms();
+    cx.begin("cover");
     let n = m.cover.bads().len();
     let mut out = vec![CoverStatus::Open; n];
     let bytes = std::fs::read(cx.layout.cover()).unwrap_or_default();
     let red = reduce(cx, &m.cover, m);
     let budget = cx.bmc_budget(st, "cover-bmc");
-    let search_t = cx.clock.ms();
+    let p = cx.live.phase("cover-bmc-search");
     let (results, work) = covers_observed(&red.aig, cx.p.bmc_depth, &budget, &mut |p| {
         show_progress(cx, st, "cover-bmc", p);
     });
-    lap(cx, st, "cover-bmc-search", search_t);
+    drop(p);
+    flush_stats(cx, st);
     st.counts.push(("work-cover-bmc".to_owned(), work));
     report_stop(st, "cover-bmc", "equiv.bmc_work", first_stop(&results));
     st.sat_calls += 1;
@@ -2832,7 +2866,7 @@ fn covered(cx: &Ctx<'_>, st: &mut State, m: &Miter) -> Vec<CoverStatus> {
         let sub = reduce(cx, &restrict_bads(&m.cover, &open), m);
         let (cands, _, _) = lemma_candidates(cx.p, None, &sub, &[]);
         let budget = cx.search_budget(st, "cover-induct", cx.p.budget.induct_work);
-        let ci_t = cx.clock.ms();
+        let p = cx.live.phase("cover-induct");
         let ind = induct_with(
             &sub.aig,
             &sub.rails,
@@ -2843,7 +2877,8 @@ fn covered(cx: &Ctx<'_>, st: &mut State, m: &Miter) -> Vec<CoverStatus> {
         );
         st.sat_calls += calls(&ind);
         st.counts.push(("work-cover-induct".to_owned(), ind.work));
-        lap(cx, st, "cover-induct", ci_t);
+        drop(p);
+        flush_stats(cx, st);
         report_stop(st, "cover-induct", "equiv.induct_work", ind.stopped);
         if ind.stopped.is_none() {
             for k in ind.proves {
@@ -2853,7 +2888,7 @@ fn covered(cx: &Ctx<'_>, st: &mut State, m: &Miter) -> Vec<CoverStatus> {
             }
         }
     }
-    lap(cx, st, "cover", t);
+    flush_stats(cx, st);
     out
 }
 

@@ -265,21 +265,17 @@ fn verdict_bytes_equal_at_1_and_16_jobs() {
 }
 
 #[test]
-fn stats_hold_times() {
+fn stats_hold_counts_and_no_times() {
     let d = tempfile::tempdir().unwrap();
     let r = run_frontend(
         &job(d.path(), "run_mux", MUX),
         &runner(d.path(), "accept"),
         &meter(),
     );
-    let names: Vec<&str> = r.stats.times.iter().map(|(n, _)| n.as_str()).collect();
-    for n in ["read", "miter", "induct", "cert", "total"] {
-        assert!(names.contains(&n), "{names:?}");
-    }
     assert!(r.stats.sat_calls > 0);
     let s = std::fs::read_to_string(d.path().join("equiv/stats.json")).unwrap();
     assert!(
-        s.contains("\"times\"") && s.contains("\"load_average\""),
+        !s.contains("\"times\"") && s.contains("\"load_average\"") && s.contains("\"counts\""),
         "{s}"
     );
     let v = std::fs::read_to_string(d.path().join("equiv/verdict.json")).unwrap();
@@ -534,22 +530,38 @@ fn unroll_cap_of_the_job_reaches_the_mapping() {
 
 #[test]
 fn phases_begin_in_order() {
-    use std::cell::RefCell;
     let d = tempfile::tempdir().unwrap();
-    let seen = RefCell::new(Vec::new());
+    let (live, log) = common::phase_log();
     let rn = runner(d.path(), "accept");
     let r =
-        sc_equiv::run::run_frontend_observed(&job(d.path(), "run_mux", MUX), &rn, &meter(), &|p| {
-            seen.borrow_mut().push(p);
-        });
+        sc_equiv::run::run_frontend_observed(&job(d.path(), "run_mux", MUX), &rn, &meter(), &live);
     assert_eq!(r.verdict.status(), RunStatus::Equivalent);
+    // An equivalent run opens no bmc phase; its steps open inside the phase they belong to.
     assert_eq!(
-        *seen.borrow(),
-        ["read", "miter", "induct", "cert", "cover"],
-        "an equivalent run opens no bmc phase"
+        log.paths(),
+        [
+            "read",
+            "miter",
+            "miter/write",
+            "miter/x-rate",
+            "induct",
+            "induct/prune",
+            "induct/candidates",
+            "cert",
+            "cover",
+            "cover/cover-bmc-search",
+        ],
     );
-    for p in seen.borrow().iter() {
-        assert!(sc_equiv::run::PHASES.contains(p));
+    let top: Vec<String> = log
+        .paths()
+        .into_iter()
+        .filter(|p| !p.contains('/'))
+        .collect();
+    for p in &top {
+        assert!(sc_equiv::run::PHASES.contains(&p.as_str()), "{p}");
+    }
+    for p in log.paths().iter().filter_map(|p| p.split_once('/')) {
+        assert!(sc_equiv::run::SUB_PHASES.contains(&p.1), "{}", p.1);
     }
 }
 

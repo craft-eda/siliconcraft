@@ -3,7 +3,7 @@
 //! ```text
 //! equiv/.sc-equiv-run           the marker of a folder a run created
 //! equiv/verdict.json            the verdict (no times, no memory)
-//! equiv/stats.json              times, peak memory, SAT calls, load average
+//! equiv/stats.json              counts, peak memory, SAT calls, load average
 //! equiv/rounds.jsonl            one JSON line per round and phase of the induction loops, appended as they end
 //! equiv/report.txt              the diagnostics and the counts, for a reader
 //! equiv/cert/model.aig          the miter, every bad

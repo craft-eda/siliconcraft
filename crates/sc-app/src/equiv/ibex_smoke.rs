@@ -131,10 +131,6 @@ fn ibex_small_smoke() {
     let r = run_netlist(&job, runner.as_ref(), &JobMeter::new(Job::default()));
     let c = r.verdict.counts();
     eprintln!("load at start: {}", r.stats.load_average);
-    eprintln!("phase\tms");
-    for (name, ms) in &r.stats.times {
-        eprintln!("{name}\t{ms}");
-    }
     eprintln!(
         "peak rss: {} MiB",
         r.stats.peak_rss_bytes.map_or(0, |b| b >> 20)

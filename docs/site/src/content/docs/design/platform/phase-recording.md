@@ -5,7 +5,7 @@ description: How a run records the time of every step phase from the tracing spa
 
 ## Decision
 
-Phase cost comes from one mechanism. A command marks a phase only with `Live::phase(name)`, which opens a `phase` span inside the `step` span of the runner. `PhaseLayer` (`sc-app` `phases.rs`) is one more layer of the `tracing` registry that `trace.rs` builds, next to the text layer and the Tracy layer. Every `sc run` with a run directory installs it unless `--no-phases` is given, and writes `<run dir>/phases.json` when the run ends. The other layers see the same spans as before.
+Phase cost comes from one mechanism. A command marks a phase only with `Live::phase(name)` (pin access, detailed routing and the equivalence check too: their libraries take the `Live` of the step, and no library keeps a timer of its own), which opens a `phase` span inside the `step` span of the runner. `PhaseLayer` (`sc-app` `phases.rs`) is one more layer of the `tracing` registry that `trace.rs` builds, next to the text layer and the Tracy layer. Every `sc run` with a run directory installs it unless `--no-phases` is given, and writes `<run dir>/phases.json` when the run ends. The other layers see the same spans as before.
 
 A layer filter lets only the `step` and `phase` spans reach the layer, so no other span or event is enabled for it. With `--no-phases` the layer is not installed, and a run without a run directory records nothing.
 
