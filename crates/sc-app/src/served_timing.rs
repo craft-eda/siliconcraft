@@ -10,7 +10,7 @@
 //! Wire model: `timing.wire = steiner` when every instance is placed (the model needs a place for
 //! every pin, a partly placed design would be `TIM0401`), `none` otherwise (the checkpoint
 //! records no timing knobs and the timer has no routed parasitics), the other knobs at their
-//! defaults. [`TimerModel::knobs`] gives them, so a command run with them times what the timer
+//! defaults. [`knobs_for`] gives them, so a command run with them times what the timer
 //! timed.
 //!
 //! Sharing: the requests of a view use the timer one at a time. [`TimerModel::lease`] takes it
