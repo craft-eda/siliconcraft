@@ -20,7 +20,7 @@
 //! every path through that pin before it gives the first (the cone of the pin). Path walks are
 //! serial behind one mutex: a request that finds it taken is refused as busy, never queued.
 
-use std::sync::{Mutex, MutexGuard, PoisonError, TryLockError};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use sc_api::diag::Diagnostic;
 use sc_api::knob::{KnobValues, Knobs};
@@ -128,8 +128,41 @@ pub struct Summary {
 
 /// A built timer with its summary.
 pub struct TimerModel {
-    timer: Mutex<Timer>,
+    /// The timer, or `None` while a [`TimerLease`] holds it.
+    timer: Mutex<Option<Timer>>,
     summary: Summary,
+}
+
+/// The timer of a model, taken out of it for the life of the lease and put back when the lease
+/// is dropped (also on a panic). One lease at a time: a second `lease` finds the timer taken.
+/// `R` is `&TimerModel` or `Arc<TimerModel>`; the lease of an `Arc` can be held while the
+/// caller uses other things.
+pub struct TimerLease<R: std::ops::Deref<Target = TimerModel>> {
+    model: R,
+    timer: Option<Timer>,
+}
+
+impl<R: std::ops::Deref<Target = TimerModel>> std::ops::Deref for TimerLease<R> {
+    type Target = Timer;
+    fn deref(&self) -> &Timer {
+        self.timer
+            .as_ref()
+            .unwrap_or_else(|| unreachable!("a lease holds its timer"))
+    }
+}
+
+impl<R: std::ops::Deref<Target = TimerModel>> std::ops::DerefMut for TimerLease<R> {
+    fn deref_mut(&mut self) -> &mut Timer {
+        self.timer
+            .as_mut()
+            .unwrap_or_else(|| unreachable!("a lease holds its timer"))
+    }
+}
+
+impl<R: std::ops::Deref<Target = TimerModel>> Drop for TimerLease<R> {
+    fn drop(&mut self) {
+        *lock(&self.model.timer) = self.timer.take();
+    }
 }
 
 fn all_placed(d: &Design) -> bool {
@@ -231,7 +264,7 @@ pub fn build(snap: &Snapshot, job: &Job, step: &dyn Fn(&str)) -> Result<TimerMod
         .map_or_else(String::new, |l| l.corner.clone());
     let summary = summarise(&mut t, wire_model, corner).map_err(|d| classify(job, d))?;
     Ok(TimerModel {
-        timer: Mutex::new(t),
+        timer: Mutex::new(Some(t)),
         summary,
     })
 }
@@ -748,11 +781,34 @@ impl TimerModel {
         &self.summary
     }
 
-    /// Runs `f` with the timer mutex held. For tests of the busy answer.
+    /// Takes the timer for the life of the lease.
+    ///
+    /// # Errors
+    /// [`QueryError::Busy`] while another lease holds it; the caller asks again, never waits.
+    pub fn lease<R: std::ops::Deref<Target = TimerModel>>(
+        model: R,
+    ) -> Result<TimerLease<R>, QueryError> {
+        let taken = lock(&model.timer).take();
+        match taken {
+            Some(timer) => Ok(TimerLease {
+                model,
+                timer: Some(timer),
+            }),
+            None => Err(QueryError::Busy),
+        }
+    }
+
+    /// Runs `f` with the timer taken. For tests of the busy answer.
     #[doc(hidden)]
     pub fn while_locked<R>(&self, f: impl FnOnce() -> R) -> R {
-        let _g = lock(&self.timer);
-        f()
+        let held = TimerModel::lease(self);
+        f_after(held, f)
+    }
+
+    /// The knob values the served timer was built with.
+    #[must_use]
+    pub fn knobs(&self) -> KnobValues {
+        default_knobs(self.summary.wire_model)
     }
 
     /// The paths `skip` to `skip + take` of the order for `q`, each made by `make` from the
@@ -764,11 +820,7 @@ impl TimerModel {
         take: usize,
         make: &dyn Fn(&Timer, usize, &Path) -> T,
     ) -> Result<Walked<T>, QueryError> {
-        let mut guard = match self.timer.try_lock() {
-            Ok(g) => g,
-            Err(TryLockError::Poisoned(p)) => p.into_inner(),
-            Err(TryLockError::WouldBlock) => return Err(QueryError::Busy),
-        };
+        let mut guard = TimerModel::lease(self)?;
         let t: &mut Timer = &mut guard;
         let clock = match &q.clock {
             Some(name) => Some(
@@ -899,4 +951,14 @@ impl TimerModel {
 
 fn depth(p: &Path) -> u32 {
     u32::try_from(p.points.iter().filter(|x| x.kind == PointKind::Net).count()).unwrap_or(u32::MAX)
+}
+
+/// Runs `f` while `held` (a lease or the busy error) is alive.
+fn f_after<T, R: std::ops::Deref<Target = TimerModel>>(
+    held: Result<TimerLease<R>, QueryError>,
+    f: impl FnOnce() -> T,
+) -> T {
+    let out = f();
+    drop(held);
+    out
 }

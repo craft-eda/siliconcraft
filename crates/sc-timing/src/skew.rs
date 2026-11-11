@@ -424,31 +424,67 @@ impl Timer {
     fn sink_latencies(&self, job: &Job) -> Result<Vec<SinkLatency>, Diagnostic> {
         job.charge(self.clk.pins.len() as u64)?;
         let cv = self.clocks();
-        try_map(&self.clk.pins, |_, &(v, c, pol)| {
-            let kind = if self.is_launch_pin(v).is_some() {
-                SinkKind::Register
-            } else {
-                SinkKind::Gate
-            };
-            let mut s = SinkLatency {
-                pin: v,
-                clock: c,
-                pol,
-                kind,
-                propagated: cv.propagated(v, c, pol),
-                source: [[0.0; 2]; 2],
-                network: [[0.0; 2]; 2],
-                slew: [[0.0; 2]; 2],
-            };
-            for el in El::ALL {
-                for rf in Rf::ALL {
-                    let edge = if pol == Rf::Rise { rf } else { rf.flip() };
-                    s.source[el.idx()][rf.idx()] = cv.source_latency(c, edge, el);
-                    s.network[el.idx()][rf.idx()] = cv.network(Some(v), c, pol, rf, el);
-                    s.slew[el.idx()][rf.idx()] = cv.clock_slew(v, el, rf).0;
-                }
+        try_map(&self.clk.pins, |_, &entry| {
+            Ok(self.sink_latency_of(&cv, entry))
+        })
+    }
+
+    /// The latency of one entry (pin, clock, polarity) of the clock network.
+    fn sink_latency_of(
+        &self,
+        cv: &crate::prop::clock::ClockView<'_>,
+        (v, c, pol): (VertexId, ClockId, Rf),
+    ) -> SinkLatency {
+        let kind = if self.is_launch_pin(v).is_some() {
+            SinkKind::Register
+        } else {
+            SinkKind::Gate
+        };
+        let mut s = SinkLatency {
+            pin: v,
+            clock: c,
+            pol,
+            kind,
+            propagated: cv.propagated(v, c, pol),
+            source: [[0.0; 2]; 2],
+            network: [[0.0; 2]; 2],
+            slew: [[0.0; 2]; 2],
+        };
+        for el in El::ALL {
+            for rf in Rf::ALL {
+                let edge = if pol == Rf::Rise { rf } else { rf.flip() };
+                s.source[el.idx()][rf.idx()] = cv.source_latency(c, edge, el);
+                s.network[el.idx()][rf.idx()] = cv.network(Some(v), c, pol, rf, el);
+                s.slew[el.idx()][rf.idx()] = cv.clock_slew(v, el, rf).0;
             }
-            Ok(s)
+        }
+        s
+    }
+
+    /// The entries of [`Timer::clock_latency`] at the pins `pins` only, in the order of
+    /// `clock_latency` for these pins (by vertex, clock, polarity; a pin given twice gives
+    /// its entries twice). The values are those of `clock_latency` bit for bit. A pin that is
+    /// not a pin of the clock network gives none. Cost: a binary search per pin and the entries
+    /// found, in parallel per pin; the timer is brought up to date as far as arrivals go.
+    ///
+    /// # Errors
+    /// The errors of the update; `KRN0002` or `KRN0003` from the job.
+    pub fn clock_latency_at(
+        &mut self,
+        pins: &[VertexId],
+        job: &Job,
+    ) -> Result<Vec<Vec<SinkLatency>>, Diagnostic> {
+        self.forward_ready(job)?;
+        job.charge(pins.len() as u64)?;
+        let cv = self.clocks();
+        let all = &self.clk.pins;
+        try_map(pins, |_, &v| {
+            let lo = all.partition_point(|e| e.0 < v);
+            let hi = all.partition_point(|e| e.0 <= v);
+            Ok(all[lo..hi]
+                .iter()
+                .map(|&e| self.sink_latency_of(&cv, e))
+                .collect())
         })
     }
 

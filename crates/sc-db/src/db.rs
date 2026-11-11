@@ -355,6 +355,21 @@ impl Db {
         }
     }
 
+    /// A database that holds `snap` and nothing else: no name index and no history. The viewer
+    /// server runs query commands on a served view with it. Cost: the tables are shared (a
+    /// copy-on-write clone), so no table is copied and no index is built, in proportion to
+    /// nothing. It is for reading: a transaction on it would add names without the index of the
+    /// names that exist, so only query commands run on it (the server runs servable ones only,
+    /// which are queries by the registry check). A read view would need every query command
+    /// to take it instead of `Ctx`; this keeps the one command signature.
+    #[must_use]
+    pub fn from_snapshot(snap: &Snapshot) -> Db {
+        let mut db = Db::new();
+        db.names = snap.design.names.clone();
+        db.install_handle(snap.clone());
+        db
+    }
+
     /// The latest snapshot.
     #[must_use]
     pub fn snapshot(&self) -> Snapshot {

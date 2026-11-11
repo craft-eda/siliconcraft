@@ -7,6 +7,7 @@
 )]
 
 mod api;
+mod cmd;
 mod demo;
 mod fixture;
 mod live;

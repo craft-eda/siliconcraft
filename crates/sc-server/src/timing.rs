@@ -145,6 +145,14 @@ impl ViewTiming {
         self.found()
     }
 
+    /// The timer if it is ready; starts nothing.
+    pub(crate) fn peek(&self) -> Option<Arc<TimerModel>> {
+        match &*lock(&self.inner.slot) {
+            Slot::Ready { model, .. } => Some(Arc::clone(model)),
+            _ => None,
+        }
+    }
+
     fn found(&self) -> Found {
         let model = match &*lock(&self.inner.slot) {
             Slot::Ready { model, .. } => Some(Arc::clone(model)),

@@ -116,6 +116,8 @@ pub(crate) const PHASE_DUPLICATE: Code = Code::error("APP0031");
 pub(crate) const SUMMARY_DUPLICATE: Code = Code::error("APP0032");
 /// A command gives a progress unit to a phase it does not list.
 pub(crate) const PROGRESS_UNKNOWN_PHASE: Code = Code::error("APP0033");
+/// A command that is not a query is marked servable.
+pub(crate) const SERVABLE_MUTATION: Code = Code::error("APP0034");
 
 /// A flow file cannot be read.
 pub(crate) const FLOW_READ: Code = Code::error("APP0101");
@@ -226,6 +228,10 @@ pub const SERVE_REBUILD: Code = Code::error("APP1409");
 pub const SERVE_START: Code = Code::error("APP1410");
 /// The served checkpoint cannot be timed: no constraints, or constraints with no clock.
 pub const SERVED_TIMING_NO_CLOCK: Code = Code::error("APP1411");
+/// The timer of the served view is in use by another request.
+pub const SERVED_TIMER_BUSY: Code = Code::error("APP1412");
+/// A servable command ran on a served view whose timer is not ready.
+pub const SERVED_TIMER_NOT_READY: Code = Code::error("APP1413");
 
 /// The run directory is in use.
 pub(crate) const RUN_DIR_IN_USE: Code = Code::error("APP0501");
@@ -640,6 +646,11 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "The `progress` list of a command gives a unit to a phase that is in neither `phases` nor `optional_phases`, or gives one phase two units. Name a listed phase once. Severity: error.",
     },
     CodeInfo {
+        code: SERVABLE_MUTATION,
+        summary: "command is servable but is not a query",
+        explanation: "A command marked with `with_servable` has the kind `Mutation`. The viewer server runs servable commands on a served view without a session, so only a query can be servable. Mark the command a query, or remove `with_servable`. Severity: error.",
+    },
+    CodeInfo {
         code: FLOW_READ,
         summary: "flow file cannot be read",
         explanation: "The flow file has a TOML syntax error, does not match the flow schema (a missing or unknown field, or a value of the wrong type), or a hook has both or neither of `command` and `python`, or the params of a step or hook hold a TOML date, a time or a non-finite float (nan, inf). Dates and times are only allowed in knobs. Fix the file at the reported place. Severity: error.",
@@ -873,6 +884,16 @@ pub const CODES: &[CodeInfo] = &[
         code: SERVE_REBUILD,
         summary: "a live rebuild of the tile pyramid failed",
         explanation: "`sc serve --live` accepted a command and the pyramid of the new state could not be built, stored or published (a build error, a full disk, or a panic of the builder thread). The server goes on with the view it had; `GET /v1/status` shows the code, the message and the epoch of the view that stayed in `build_error` until a later rebuild succeeds. The message names the cause. Severity: error.",
+    },
+    CodeInfo {
+        code: SERVED_TIMER_BUSY,
+        summary: "the timer of the served view is in use",
+        explanation: "A command that reads the timer of a served view found the timer taken by another request. The timer is shared by the requests of the view and used by one at a time; the server answers `429`. Ask again. Severity: error.",
+    },
+    CodeInfo {
+        code: SERVED_TIMER_NOT_READY,
+        summary: "the timer of the served view is not ready",
+        explanation: "A command that reads the timer was run on a served view, but the environment holds no timer. The viewer server answers `202` or `409` with the state of the timer before it runs such a command, so this code is a programming error of the caller. Severity: error.",
     },
     CodeInfo {
         code: SERVED_TIMING_NO_CLOCK,

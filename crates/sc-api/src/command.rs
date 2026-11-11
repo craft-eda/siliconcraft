@@ -175,6 +175,12 @@ pub struct CommandMeta {
     /// The metrics shown on the result line of a step and in the status line, in order. A
     /// name twice is refused (`APP0032`).
     pub summary_metrics: &'static [&'static str],
+    /// True if the viewer server may run the command on a served view (`POST
+    /// /v1/{cid}/cmd/{id}`). Only a query can be servable (`APP0034`).
+    pub servable: bool,
+    /// True if a servable command reads the served timer; the server then answers `202` or
+    /// `409` with the timer state until the timer is ready.
+    pub needs_timer: bool,
 }
 
 impl CommandMeta {
@@ -225,7 +231,18 @@ impl CommandMeta {
             optional_phases: &[],
             progress: &[],
             summary_metrics: &[],
+            servable: false,
+            needs_timer: false,
         }
+    }
+
+    /// Marks the command as servable by the viewer server. `needs_timer` says that it reads the
+    /// served timer. See [`CommandMeta::servable`].
+    #[must_use]
+    pub const fn with_servable(mut self, needs_timer: bool) -> Self {
+        self.servable = true;
+        self.needs_timer = needs_timer;
+        self
     }
 
     /// Sets the description.

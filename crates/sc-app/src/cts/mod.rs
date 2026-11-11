@@ -295,15 +295,15 @@ pub struct TreeOut {
 }
 
 /// The nodes of one unit of the parallel passes of the report over the trees.
-const UNIT_NODES: u32 = 1024;
+pub(crate) const UNIT_NODES: u32 = 1024;
 
 /// The units of work of the passes over the nodes of the trees: `(tree, first node, end)`,
 /// at most [`UNIT_NODES`] nodes each and never across a tree, in tree and node order. A node
 /// is a pin of one net, so the cost of a unit follows its node count whatever the size of the
 /// tree: a large tree is many units and the threads share it.
-fn node_units(rec: &ClockTreeRecord) -> Vec<(u32, u32, u32)> {
+fn node_units(trees: &[Arc<sc_ctree::Tree>]) -> Vec<(u32, u32, u32)> {
     let mut out = Vec::new();
-    for (k, t) in (0_u32..).zip(rec.trees()) {
+    for (k, t) in (0_u32..).zip(trees) {
         let mut lo = 0;
         while lo < t.len() {
             let hi = t.len().min(lo.saturating_add(UNIT_NODES));
@@ -366,7 +366,7 @@ fn trees_extra(
     lut: &sc_steiner::Lut,
 ) -> Result<Vec<(i64, f64)>, Diagnostic> {
     let trees = rec.trees();
-    let units = node_units(rec);
+    let units = node_units(trees);
     let parts = sc_kernel::try_map(&units, |_, &(k, lo, hi)| {
         Ok(tree_extra(d, &trees[k as usize], lo..hi, knobs, lut))
     })?;
@@ -415,6 +415,21 @@ fn tree_latency(
         ));
         return Ok(None);
     }
+    // On a served view the latency comes from the served timer: its clock values are those of a
+    // clock network timer bit for bit (the same pre-pass), and nothing is built.
+    if let Some(model) = crate::timing::served_model(ctx) {
+        let mut t = match crate::served_timing::TimerModel::lease(model) {
+            Ok(t) => t,
+            Err(_) => {
+                return Err(Diagnostic::new(
+                    crate::codes::SERVED_TIMER_BUSY,
+                    "the timer of the served view is in use by another request; ask again",
+                ));
+            }
+        };
+        let sinks = t.clock_latency(&ctx.env.job)?;
+        return tree_latencies(&*t, &sinks, rec.trees()).map(Some);
+    }
     // The latency of real trees: a report never reads the buffered-net model.
     let mut t = match crate::timing::clock_network_timer(ctx) {
         Ok(t) => t,
@@ -450,18 +465,66 @@ fn tree_latency(
     for n in t.notes() {
         ctx.env.emit(n);
     }
-    tree_latencies(&t, &sinks, rec).map(Some)
+    tree_latencies(&t, &sinks, rec.trees()).map(Some)
 }
 
-/// The vertex of record object `obj`: a pin of a cell or a port of the top module, by its ID.
-fn obj_vertex(
-    t: &sc_timing::skew::ClockNetworkTimer,
-    obj: sc_ctree::Obj,
-) -> Option<sc_timing::VertexId> {
-    match obj {
-        sc_ctree::Obj::Pin(p) => t.pin_vertex(p),
-        sc_ctree::Obj::Port(p) => t.port_vertex(p),
-        sc_ctree::Obj::Point => None,
+/// What [`tree_latencies`] reads of a timer: the clock network timer of `cts.report` or the
+/// full timer of the server. Both give the same values bit for bit.
+pub(crate) trait ClockQuery: Sync {
+    /// The vertex of a pin of a cell or a port of the top module, by its ID.
+    fn obj_vertex(&self, obj: sc_ctree::Obj) -> Option<sc_timing::VertexId>;
+    /// The clock of the constraints with this name.
+    fn clock_id(&self, name: &str) -> Option<sc_timing::ClockId>;
+    /// The global skew over `sinks`.
+    fn skew_of(
+        &self,
+        sinks: &[&sc_timing::skew::SinkLatency],
+    ) -> [Option<sc_timing::skew::GlobalSkew>; 2];
+    /// The name of a vertex.
+    fn vertex_name(&self, v: sc_timing::VertexId) -> String;
+}
+
+impl ClockQuery for sc_timing::skew::ClockNetworkTimer {
+    fn obj_vertex(&self, obj: sc_ctree::Obj) -> Option<sc_timing::VertexId> {
+        match obj {
+            sc_ctree::Obj::Pin(p) => self.pin_vertex(p),
+            sc_ctree::Obj::Port(p) => self.port_vertex(p),
+            sc_ctree::Obj::Point => None,
+        }
+    }
+    fn clock_id(&self, name: &str) -> Option<sc_timing::ClockId> {
+        self.clock(name)
+    }
+    fn skew_of(
+        &self,
+        sinks: &[&sc_timing::skew::SinkLatency],
+    ) -> [Option<sc_timing::skew::GlobalSkew>; 2] {
+        self.global_skew(sinks)
+    }
+    fn vertex_name(&self, v: sc_timing::VertexId) -> String {
+        self.name(v)
+    }
+}
+
+impl ClockQuery for Timer {
+    fn obj_vertex(&self, obj: sc_ctree::Obj) -> Option<sc_timing::VertexId> {
+        match obj {
+            sc_ctree::Obj::Pin(p) => self.pin_vertex(p),
+            sc_ctree::Obj::Port(p) => self.port_vertex(p).map(sc_timing::VertexId),
+            sc_ctree::Obj::Point => None,
+        }
+    }
+    fn clock_id(&self, name: &str) -> Option<sc_timing::ClockId> {
+        crate::timing::clocks::clock_of(self, name).ok()
+    }
+    fn skew_of(
+        &self,
+        sinks: &[&sc_timing::skew::SinkLatency],
+    ) -> [Option<sc_timing::skew::GlobalSkew>; 2] {
+        self.global_skew(sinks)
+    }
+    fn vertex_name(&self, v: sc_timing::VertexId) -> String {
+        self.name(v)
     }
 }
 
@@ -477,19 +540,18 @@ fn obj_vertex(
 ///
 /// # Errors
 /// The error of the parallel map.
-fn tree_latencies(
-    t: &sc_timing::skew::ClockNetworkTimer,
+pub(crate) fn tree_latencies(
+    t: &dyn ClockQuery,
     sinks: &[sc_timing::skew::SinkLatency],
-    rec: &ClockTreeRecord,
+    trees: &[Arc<sc_ctree::Tree>],
 ) -> Result<Vec<Vec<TreeLatency>>, Diagnostic> {
     use sc_timing::skew::{SinkKind, SinkLatency};
-    let trees = rec.trees();
-    let units = node_units(rec);
+    let units = node_units(trees);
     let found = sc_kernel::try_map(&units, |_, &(k, lo, hi)| {
         let tree = &trees[k as usize];
         Ok((lo..hi)
             .filter(|&i| tree.role(i) == sc_ctree::record::Role::Sink)
-            .filter_map(|i| obj_vertex(t, tree.obj(i)).map(|v| (k, v)))
+            .filter_map(|i| t.obj_vertex(tree.obj(i)).map(|v| (k, v)))
             .collect::<Vec<_>>())
     })?;
     let mut pins: Vec<(u32, sc_timing::VertexId)> = found.concat();
@@ -518,7 +580,7 @@ fn tree_latencies(
         let range = at.partition_point(|x| x.0 < k)..at.partition_point(|x| x.0 <= k);
         let mut per = Vec::new();
         for name in &tree.meta().clocks {
-            let Some(c) = t.clock(name) else {
+            let Some(c) = t.clock_id(name) else {
                 continue;
             };
             let starts: Vec<usize> = range.clone().step_by(UNIT_NODES as usize).collect();
@@ -538,17 +600,17 @@ fn tree_latencies(
                 |a, b| a && b,
             )
             .unwrap_or(false);
-            let g = t.global_skew(&mine);
+            let g = t.skew_of(&mine);
             per.push(TreeLatency {
                 clock: name.clone(),
                 propagated,
                 sinks: mine.len() as u64,
                 rise: g[0]
                     .as_ref()
-                    .map(|x| crate::timing::clocks::global_out_named(&|v| t.name(v), x)),
+                    .map(|x| crate::timing::clocks::global_out_named(&|v| t.vertex_name(v), x)),
                 fall: g[1]
                     .as_ref()
-                    .map(|x| crate::timing::clocks::global_out_named(&|v| t.name(v), x)),
+                    .map(|x| crate::timing::clocks::global_out_named(&|v| t.vertex_name(v), x)),
             });
         }
         out.push(per);
@@ -587,6 +649,7 @@ impl Command<Ctx> for ReportCmd {
         .with_diagnostics(&["CTR0201", "CTR0303", "CTR0305", "CTR0306"])
         .with_summary(&["cts.report.levels", "cts.report.sinks"])
         .with_optional_phases(&["build", "update"])
+        .with_servable(false)
         .with_facts(&[Fact::Netlist, Fact::ClockTree], &[], &[])
     }
 

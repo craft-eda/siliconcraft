@@ -353,6 +353,12 @@ impl Registry {
         if let Some(d) = check_live_lists(id, &meta) {
             return Some(d);
         }
+        if meta.servable && meta.kind != CommandKind::Query {
+            return Some(err(
+                codes::SERVABLE_MUTATION,
+                format!("command `{id}` is servable but is not a query"),
+            ));
+        }
         for (i, other) in meta.see_also.iter().enumerate() {
             if *other == id {
                 return Some(err(
@@ -975,6 +981,17 @@ mod tests {
         let e = with(vec![both]).err().unwrap();
         assert_eq!(e.code().as_str(), "APP0031");
         assert!(e.message.contains("`solve`"), "{}", e.message);
+    }
+
+    #[test]
+    fn a_servable_command_must_be_a_query_app0034() {
+        let ok = meta("a.b").with_servable(true);
+        assert!(with(vec![ok]).is_ok());
+        let mut bad = meta("a.b").with_servable(false);
+        bad.kind = CommandKind::Mutation;
+        let e = with(vec![bad]).err().unwrap();
+        assert_eq!(e.code().as_str(), "APP0034");
+        assert!(e.message.contains("`a.b`"), "{}", e.message);
     }
 
     #[test]

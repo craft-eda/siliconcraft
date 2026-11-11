@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 
 use crate::fixture::{Running, options, run_dir, start, write_checkpoint};
 
-fn testdata(name: &str) -> String {
+pub(crate) fn testdata(name: &str) -> String {
     Path::new(&std::env::var("CARGO_MANIFEST_DIR").unwrap())
         .join("../sc-timing/testdata")
         .join(name)
@@ -23,7 +23,7 @@ fn testdata(name: &str) -> String {
         .to_string()
 }
 
-fn run(reg: &Registry, id: &str, ctx: &mut Ctx, p: Value) -> Value {
+pub(crate) fn run(reg: &Registry, id: &str, ctx: &mut Ctx, p: Value) -> Value {
     let out = reg
         .command(id)
         .unwrap()
@@ -36,7 +36,7 @@ fn run(reg: &Registry, id: &str, ctx: &mut Ctx, p: Value) -> Value {
 
 /// Which instances a fixture places.
 #[derive(Clone, Copy, PartialEq)]
-enum Place {
+pub(crate) enum Place {
     All,
     Half,
     Nothing,
@@ -44,11 +44,11 @@ enum Place {
 
 /// A session with sky130 loaded and `small.v` read, with `small.sdc` when `sdc` is true; every
 /// instance is placed on a row.
-fn session(dir: &Path, sdc: bool) -> (Registry, Ctx) {
+pub(crate) fn session(dir: &Path, sdc: bool) -> (Registry, Ctx) {
     session_placed(dir, sdc, Place::All)
 }
 
-fn session_placed(dir: &Path, sdc: bool, place: Place) -> (Registry, Ctx) {
+pub(crate) fn session_placed(dir: &Path, sdc: bool, place: Place) -> (Registry, Ctx) {
     let reg = Registry::standard(&BuildId::from_parts("0.0.0", None, false)).unwrap();
     let hd = PathBuf::from(std::env::var_os("SC_SKY130_HD").expect("run inside nix develop"));
     let mut cells: Vec<String> = std::fs::read_dir(hd.join("cells"))
@@ -139,7 +139,7 @@ fn session_placed(dir: &Path, sdc: bool, place: Place) -> (Registry, Ctx) {
     (reg, ctx)
 }
 
-fn checkpoint(ctx: &Ctx, dir: &Path) -> PathBuf {
+pub(crate) fn checkpoint(ctx: &Ctx, dir: &Path) -> PathBuf {
     let facts = sc_api::fact::FactSet::default();
     let hash = sc_db::checkpoint::state_seed(&ctx.db, facts).unwrap();
     let path = dir.join("timed.sckpt");
@@ -147,7 +147,7 @@ fn checkpoint(ctx: &Ctx, dir: &Path) -> PathBuf {
     path
 }
 
-fn serve_with(
+pub(crate) fn serve_with(
     dir: &Path,
     ck: &Path,
     name: &str,
@@ -158,11 +158,11 @@ fn serve_with(
     start(&o)
 }
 
-fn serve(dir: &Path, ck: &Path) -> Running {
+pub(crate) fn serve(dir: &Path, ck: &Path) -> Running {
     serve_with(dir, ck, "run", |_| {})
 }
 
-fn call(server: &Running, post: bool, path: &str) -> (u16, Value) {
+pub(crate) fn call(server: &Running, post: bool, path: &str) -> (u16, Value) {
     let mut c = Conn::connect(&Target::Unix(server.sock.clone())).unwrap();
     let r: Reply = if post {
         c.post(path, b"").unwrap()
@@ -174,15 +174,15 @@ fn call(server: &Running, post: bool, path: &str) -> (u16, Value) {
     (r.status, v)
 }
 
-fn get(server: &Running, path: &str) -> (u16, Value) {
+pub(crate) fn get(server: &Running, path: &str) -> (u16, Value) {
     call(server, false, path)
 }
 
-fn state_of(server: &Running) -> Value {
+pub(crate) fn state_of(server: &Running) -> Value {
     get(server, &format!("/v1/{}/timing/state", server.cid)).1
 }
 
-fn wait_for(server: &Running, want: &str) -> Vec<String> {
+pub(crate) fn wait_for(server: &Running, want: &str) -> Vec<String> {
     let t = Instant::now();
     let mut seen: Vec<String> = Vec::new();
     loop {
@@ -210,7 +210,7 @@ fn wait_reached(n: usize) {
 }
 
 /// Starts the build and waits for the timer.
-fn ready(server: &Running) {
+pub(crate) fn ready(server: &Running) {
     let (status, _) = get(server, &format!("/v1/{}/timing/summary", server.cid));
     assert!(status == 200 || status == 202, "{status}");
     wait_for(server, "ready");

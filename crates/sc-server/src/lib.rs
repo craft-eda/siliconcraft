@@ -101,6 +101,9 @@ pub struct State {
     /// Names this server process: random at start, in the status and in every key, so a client
     /// can tell a restarted server from the one it knew (epochs and keys start again).
     pub(crate) instance: String,
+    /// The commands the command route runs: the standard set, built by the first request. The
+    /// route runs servable queries only, which depend on no option of a session.
+    registry: std::sync::OnceLock<Option<Arc<sc_app::Registry>>>,
 }
 
 /// 16 hex digits that differ between processes and between servers of one process.
@@ -122,7 +125,18 @@ impl State {
             hub: Arc::new(hub::Hub::new(first, config)),
             live: None,
             instance: new_instance(),
+            registry: std::sync::OnceLock::new(),
         }
+    }
+
+    /// The commands of the command route.
+    pub(crate) fn registry(&self) -> Option<Arc<sc_app::Registry>> {
+        self.registry
+            .get_or_init(|| {
+                let build = sc_app::BuildId::from_parts(env!("CARGO_PKG_VERSION"), None, false);
+                sc_app::Registry::standard(&build).ok().map(Arc::new)
+            })
+            .clone()
     }
 
     /// The content id (hex) of the current view.

@@ -62,6 +62,9 @@ pub struct Env {
     /// The pinned workers. The app puts an `Arc<sc_worker::Workers>` here; this crate
     /// cannot name the type.
     pub workers: Option<Arc<dyn Any + Send + Sync>>,
+    /// The timer of a served view. The viewer server puts an `Arc<sc_app::served_timing::TimerModel>`
+    /// here; the timing commands use it instead of building one. This crate cannot name the type.
+    pub timer: Option<Arc<dyn Any + Send + Sync>>,
     /// The step's folder for worker job directories. It exists while the step runs.
     pub scratch: Option<PathBuf>,
 }

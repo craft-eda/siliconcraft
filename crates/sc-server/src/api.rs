@@ -544,6 +544,126 @@ async fn timing_route(
     timing_get(Arc::clone(state), view, rest, query).await
 }
 
+/// The JSON object of the query string of a `GET` command request: a value that reads as a
+/// number, a boolean, `null`, a list or an object is that, any other value is a string (a name
+/// that reads as a number is sent with `POST`).
+fn query_params(query: &Query) -> Value {
+    let mut map = serde_json::Map::new();
+    for (k, v) in query.pairs() {
+        let value = match serde_json::from_str::<Value>(v) {
+            Ok(
+                x @ (Value::Number(_)
+                | Value::Bool(_)
+                | Value::Null
+                | Value::Array(_)
+                | Value::Object(_)),
+            ) => x,
+            _ => Value::String(v.clone()),
+        };
+        map.insert(k.clone(), value);
+    }
+    Value::Object(map)
+}
+
+/// The status of a command error: bad parameters and unknown names are the caller's (`400`), a
+/// busy timer is `429`, any other error of the command is `422`.
+fn command_error(d: &sc_api::diag::Diagnostic) -> ApiError {
+    let code = d.code().as_str();
+    let message = format!("{code}: {}", d.message);
+    let (status, kind) = match code {
+        "API0001" | "TIM0702" | "TIM0703" => (StatusCode::BAD_REQUEST, "invalid_params"),
+        c if c == sc_app::codes::SERVED_TIMER_BUSY.as_str() => {
+            (StatusCode::TOO_MANY_REQUESTS, "busy")
+        }
+        _ => (StatusCode::UNPROCESSABLE_ENTITY, "command_failed"),
+    };
+    let mut e = ApiError::new(status, kind, &message);
+    e.extra = Some(json!({"code": code, "message": d.message}));
+    e
+}
+
+/// `GET|POST /v1/{cid}/cmd/{name}`: runs the servable query command `name` with `params` on the
+/// view `cid` and answers its JSON output with `content_id` added.
+///
+/// The command runs on the blocking pool in a `Ctx` over the snapshot of the view (read-only,
+/// `Db::from_snapshot`), with the registry defaults of the knobs and, for a command that reads
+/// the timer, the served timer of the view and its knobs. A command that needs the timer is
+/// answered with the timer state (`202` while it builds, `409` when it failed) until the timer is
+/// ready; one that does not never starts the build and gets the timer when it is ready. Nothing
+/// here is specific to a command.
+async fn cmd_run(
+    state: &Arc<State>,
+    cid: &str,
+    name: &str,
+    params: Result<Value, ApiError>,
+) -> Response<Full<Bytes>> {
+    let Some(view) = state.hub.view_for(cid) else {
+        return error_reply(&ApiError::not_found("unknown content id"));
+    };
+    let Some(registry) = state.registry() else {
+        return error_reply(&ApiError::internal("the commands are not available"));
+    };
+    let Some(meta) = registry.command(name).map(|c| c.meta()) else {
+        return error_reply(&ApiError::not_found("unknown command"));
+    };
+    if !meta.servable {
+        return error_reply(&ApiError::new(
+            StatusCode::FORBIDDEN,
+            "not_servable",
+            "the command is not servable",
+        ));
+    }
+    let mut params = match params {
+        Ok(p) => p,
+        Err(e) => return error_reply(&e),
+    };
+    if params.is_null() {
+        params = json!({});
+    }
+    let model = if meta.needs_timer {
+        match timer_or_state(&view) {
+            Ok(m) => Some(m),
+            Err(r) => return r,
+        }
+    } else {
+        view.timing.peek()
+    };
+    let config = &state.hub.config;
+    let name = name.to_owned();
+    let cid = view.cid.clone();
+    let work = tokio::task::spawn_blocking(move || {
+        let mut knobs = sc_api::knob::KnobValues::new();
+        for def in registry.knobs() {
+            knobs.insert(def.name.clone(), def.default.clone());
+        }
+        if let Some(m) = &model {
+            for (k, v) in m.knobs().iter() {
+                knobs.insert(k.clone(), v.clone());
+            }
+        }
+        let mut ctx = sc_kernel::Ctx::new(sc_db::Db::from_snapshot(&view.snapshot));
+        ctx.env.knobs = knobs;
+        ctx.env.timer = model.map(|m| m as Arc<dyn std::any::Any + Send + Sync>);
+        let cmd = registry
+            .command(&name)
+            .ok_or_else(|| ApiError::not_found("unknown command"))?;
+        cmd.run_json(&mut ctx, params)
+            .map_err(|d| command_error(&d))
+    });
+    match work.await {
+        Ok(Ok(mut out)) => {
+            if let Value::Object(map) = &mut out {
+                map.insert("content_id".to_owned(), json!(cid));
+            } else {
+                out = json!({"content_id": cid, "result": out});
+            }
+            capped_reply(config, &out)
+        }
+        Ok(Err(e)) => error_reply(&e),
+        Err(_) => error_reply(&ApiError::internal("the command did not finish")),
+    }
+}
+
 fn status_json(state: &State) -> Value {
     let hub = &state.hub;
     let (view, previous) = hub.pair();
@@ -707,6 +827,10 @@ pub(crate) async fn route(state: Arc<State>, req: Request<Incoming>) -> Response
     }
     let path = req.uri().path().to_owned();
     let parts: Vec<&str> = path.split('/').collect();
+    if is_post && let ["", "v1", cid, "cmd", name] = parts.as_slice() {
+        let params = body_json::<Value>(req, config.max_body).await;
+        return cmd_run(&state, cid, name, params).await;
+    }
     if is_post {
         return match post(&state, req, &parts).await {
             Ok(v) => json_reply(StatusCode::OK, &v, false),
@@ -761,6 +885,7 @@ pub(crate) async fn route(state: Arc<State>, req: Request<Incoming>) -> Response
                 None => error_reply(&ApiError::not_found("unknown content id")),
             }
         }
+        ["", "v1", cid, "cmd", name] => cmd_run(&state, cid, name, Ok(query_params(&query))).await,
         ["", "v1", cid, "timing", rest @ ..] => timing_route(&state, cid, rest, query).await,
         ["", "v1", cid, rest @ ..] if !rest.is_empty() => {
             let Some(view) = state.hub.view_for(cid) else {

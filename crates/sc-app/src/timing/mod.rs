@@ -5,6 +5,8 @@
 //! `timing.write_spef` builds the timer's wire model only and writes it. None changes the
 //! design. A timer that lives across steps comes with the incremental update.
 
+use std::sync::Arc;
+
 use sc_api::diag::Diagnostic;
 use sc_api::knob::Knobs;
 use sc_kernel::{Backend, Ctx};
@@ -50,7 +52,12 @@ pub(crate) fn add_all(reg: &mut Registry) {
 /// # Errors
 /// The errors of `Timer::new` (`TIM0404` for `timing.wire = steiner` on a design that is not
 /// placed, among others) and of the update.
-pub(crate) fn timer(ctx: &mut Ctx) -> Result<Timer, Diagnostic> {
+pub(crate) fn timer(ctx: &mut Ctx) -> Result<TimerRef, Diagnostic> {
+    if let Some(model) = served_model(ctx) {
+        return Ok(TimerRef::Served(
+            crate::served_timing::TimerModel::lease(model).map_err(busy)?,
+        ));
+    }
     let snap = ctx.db.snapshot();
     let knobs = TimingKnobs::from_values(&ctx.env.knobs)?;
     let wire = WireKnobs::from_values(&ctx.env.knobs)?;
@@ -63,7 +70,52 @@ pub(crate) fn timer(ctx: &mut Ctx) -> Result<Timer, Diagnostic> {
             ctx.env.emit(n.clone());
         }
     }
-    timer_with(ctx, model.as_ref().map(|m| &m.0))
+    timer_with(ctx, model.as_ref().map(|m| &m.0)).map(TimerRef::Own)
+}
+
+/// The timer a command works on: one it built for the committed design, or the timer of the
+/// served view, which the viewer server puts in `Env::timer`. A served timer is already
+/// updated and is shared by the requests of its view, so a command holds it for its run only.
+pub(crate) enum TimerRef {
+    /// Built for this command.
+    Own(Timer),
+    /// Leased from the served view.
+    Served(crate::served_timing::TimerLease<Arc<crate::served_timing::TimerModel>>),
+}
+
+impl std::ops::Deref for TimerRef {
+    type Target = Timer;
+    fn deref(&self) -> &Timer {
+        match self {
+            TimerRef::Own(t) => t,
+            TimerRef::Served(l) => l,
+        }
+    }
+}
+
+impl std::ops::DerefMut for TimerRef {
+    fn deref_mut(&mut self) -> &mut Timer {
+        match self {
+            TimerRef::Own(t) => t,
+            TimerRef::Served(l) => l,
+        }
+    }
+}
+
+/// The timer model of a served view in the environment, if the viewer server put one there.
+pub(crate) fn served_model(ctx: &Ctx) -> Option<Arc<crate::served_timing::TimerModel>> {
+    ctx.env.timer.as_ref().and_then(|t| {
+        Arc::clone(t)
+            .downcast::<crate::served_timing::TimerModel>()
+            .ok()
+    })
+}
+
+fn busy(_: crate::served_timing::QueryError) -> Diagnostic {
+    Diagnostic::new(
+        crate::codes::SERVED_TIMER_BUSY,
+        "the timer of the served view is in use by another request; ask again",
+    )
 }
 
 /// A timer of the clock network alone for the committed design, not updated, with the notes of
