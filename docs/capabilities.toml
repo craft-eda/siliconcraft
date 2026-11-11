@@ -547,7 +547,7 @@ need = "Short constant nets on a placed design"
 reference = "rsz repair_tie_fanout"
 status = "done"
 issues = [1260]
-note = "`place.split_ties`: one tie cell per driven instance or port, placed next to it on a legal placement"
+note = "`place.split_ties`: one tie cell per driven instance or port, on an unplaced or a placed design"
 
 [[capability]]
 area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"

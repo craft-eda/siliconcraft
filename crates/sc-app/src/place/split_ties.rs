@@ -63,7 +63,8 @@ struct NewTie {
     pin: String,
     sinks: Vec<PinId>,
     ports: Vec<PortId>,
-    at: Point,
+    /// Where the cell starts, or none to leave it unplaced.
+    at: Option<Point>,
     orient: Orient,
 }
 
@@ -76,8 +77,8 @@ struct Plan {
     nets_split: u64,
 }
 
-/// The ports of a net with a place, and the count of those without, by net.
-type PortLoads = BTreeMap<u32, (Vec<PortId>, usize)>;
+/// The ports of a net with a placed I/O pin, and those without, by net.
+type PortLoads = BTreeMap<u32, (Vec<PortId>, Vec<PortId>)>;
 
 /// The place of the I/O pin of each port that has one, and the ports of each net: those with a
 /// place (each gets a tie cell) and the count of those without.
@@ -101,7 +102,7 @@ fn port_loads(d: &Design) -> (BTreeMap<u32, Point>, PortLoads) {
             if port_at.contains_key(&i) {
                 e.0.push(PortId::new(i));
             } else {
-                e.1 += 1;
+                e.1.push(PortId::new(i));
             }
         }
     }
@@ -152,7 +153,13 @@ fn plan(d: &Design) -> Plan {
                         .push(s);
                 }
             }
-            let (ports, kept) = port_loads.get(&net.raw()).cloned().unwrap_or_default();
+            let (mut ports, mut rest) = port_loads.get(&net.raw()).cloned().unwrap_or_default();
+            // An unplaced tie cell gives its ports unplaced cells too; a placed one keeps the
+            // ports that have no placed I/O pin.
+            if *d.insts.status.get(i) == PlaceStatus::Unplaced {
+                ports.append(&mut rest);
+            }
+            let kept = rest.len();
             if by_inst.len() + ports.len() <= 1 {
                 leftover |= !by_inst.is_empty() || !ports.is_empty() || kept > 0;
                 continue;
@@ -168,10 +175,10 @@ fn plan(d: &Design) -> Plan {
                     pin: master.pins[p].name.clone(),
                     sinks,
                     ports: Vec::new(),
-                    at: Point {
+                    at: (*d.insts.status.get(sink_inst) != PlaceStatus::Unplaced).then(|| Point {
                         x: *d.insts.x.get(sink_inst),
                         y: *d.insts.y.get(sink_inst),
-                    },
+                    }),
                     orient: *d.insts.orient.get(i),
                 });
             }
@@ -182,7 +189,7 @@ fn plan(d: &Design) -> Plan {
                     pin: master.pins[p].name.clone(),
                     sinks: Vec::new(),
                     ports: vec![port],
-                    at: port_at[&port.raw()],
+                    at: port_at.get(&port.raw()).copied(),
                     orient: *d.insts.orient.get(i),
                 });
             }
@@ -211,8 +218,10 @@ impl Command<Ctx> for SplitTiesCmd {
             &[],
         )
         .with_description(
-            "Splits the tie cells that drive more than one load. `synth.insert_ties` makes one tie cell per constant value, so after placement one tie output can drive pins far apart, and the wire between them is long. This command gives every instance, and every port with a placed I/O pin, that a tie output drives a tie cell of its own: the same library cell with only that output used, put at the lower left corner of the instance (at the I/O pin for a port) and moved to the nearest free sites with the placement of changed cells (the cells around may move to make room; the repeaters and gates of a live clock tree are held). Pins of one instance that share a tie output stay together.\n\n\
-            A tie output with one such load is left as it is. Ports without a placed I/O pin stay on the old tie cell. A tie cell with nothing left on its outputs is deleted with its nets. The new cells are named `tie_split_<k>` in creation order, with the nets `tie_split_<k>_net`. Constants do not change, so the netlist stays equivalent. The placement must be legal and stays legal. The result is the same at any thread count. A design with no shared tie cell is left as it is.",
+            "Splits the tie cells that drive more than one load. `synth.insert_ties` makes one tie cell per constant value, so after placement one tie output can drive pins far apart, and the wire between them is long. This command gives every instance, and every port with a placed I/O pin, that a tie output drives a tie cell of its own: the same library cell with only that output used, put at the lower left corner of the instance (at the I/O pin for a port) and moved to the nearest free sites with the placement of changed cells (the cells around may move to make room; the repeaters and gates of a live clock tree are held). Pins of one instance that share a tie output stay together.
+
+            The design may be unplaced or placed. A new cell takes the place of its load, and is placed only when the load is (a load of an unplaced tie cell, a port included, gets an unplaced cell, and global placement places it). Placed new cells go to the nearest free sites; on a placement that is not legal the note `OPT0056` says they take free sites only.\n\n\
+            A tie output with one such load is left as it is. Ports without a placed I/O pin stay on a placed tie cell. A tie cell with nothing left on its outputs is deleted with its nets. The new cells are named `tie_split_<k>` in creation order, with the nets `tie_split_<k>_net`. Constants do not change, so the netlist stays equivalent. A legal placement stays legal. The result is the same at any thread count. A design with no shared tie cell is left as it is.",
         )
         .with_examples(const { &[Example::flow(
             "Split the tie cell of a legalised placement",
@@ -255,7 +264,7 @@ command = "place.split_ties"
         .with_undoable(true)
         .with_cancellable(true)
         .with_facts(
-            &[Fact::Library, Fact::Netlist, Fact::Floorplan, Fact::Legal],
+            &[Fact::Library, Fact::Netlist],
             &[],
             &[Fact::Parasitics, Fact::GlobalRouted],
         )
@@ -277,6 +286,7 @@ command = "place.split_ties"
         let mut counters: BTreeMap<u32, u32> = BTreeMap::new();
         let mut t = ctx.db.begin();
         let mut made: BTreeSet<InstId> = BTreeSet::new();
+        let mut added = 0u64;
         let applied = (|| {
             for tie in &plan.ties {
                 let names = used.entry(tie.module.raw()).or_default();
@@ -301,8 +311,11 @@ command = "place.split_ties"
                 for &port in &tie.ports {
                     t.connect_port(port, Some(net))?;
                 }
-                t.place(inst, tie.at, tie.orient, PlaceStatus::Placed)?;
-                made.insert(inst);
+                if let Some(at) = tie.at {
+                    t.place(inst, at, tie.orient, PlaceStatus::Placed)?;
+                    made.insert(inst);
+                }
+                added += 1;
             }
             for &i in &plan.dead_insts {
                 t.delete_inst(i)?;
@@ -314,13 +327,16 @@ command = "place.split_ties"
             return Err(Diagnostic::from(e));
         }
         let _ = t.commit("place.split_ties");
-        out.ties_added = made.len() as u64;
+        out.ties_added = added;
         out.ties_removed = plan.dead_insts.len() as u64;
         out.pins_moved = plan
             .ties
             .iter()
             .map(|t| (t.sinks.len() + t.ports.len()) as u64)
             .sum();
+        if made.is_empty() {
+            return Ok(finish(ctx, out));
+        }
         match place_cells(ctx, &made, false, "place split ties") {
             Ok(pl) => {
                 let dists: Vec<i64> = pl.cells.iter().map(Moved::dist).collect();
@@ -331,17 +347,22 @@ command = "place.split_ties"
                 return Err(e);
             }
         }
-        #[allow(clippy::cast_precision_loss, reason = "counts for metrics")]
-        for (name, v) in [
-            ("nets_split", out.nets_split),
-            ("ties_added", out.ties_added),
-            ("ties_removed", out.ties_removed),
-            ("pins_moved", out.pins_moved),
-        ] {
-            ctx.env
-                .events
-                .metric(None, &format!("place.split_ties.{name}"), v as f64);
-        }
-        Ok(out)
+        Ok(finish(ctx, out))
     }
+}
+
+/// Records the counts as metrics.
+fn finish(ctx: &mut Ctx, out: SplitTiesOut) -> SplitTiesOut {
+    #[allow(clippy::cast_precision_loss, reason = "counts for metrics")]
+    for (name, v) in [
+        ("nets_split", out.nets_split),
+        ("ties_added", out.ties_added),
+        ("ties_removed", out.ties_removed),
+        ("pins_moved", out.pins_moved),
+    ] {
+        ctx.env
+            .events
+            .metric(None, &format!("place.split_ties.{name}"), v as f64);
+    }
+    out
 }

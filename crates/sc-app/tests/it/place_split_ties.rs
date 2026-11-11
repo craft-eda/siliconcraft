@@ -261,3 +261,61 @@ fn a_port_with_a_pin_gets_a_tie_next_to_the_pin() {
     let far = dist(at(d, tie), pin_at);
     assert!(far <= 40_000, "tie is {far} dbu from its pin");
 }
+
+/// On a design with no placed instance a shared tie cell is split by load and the new cells of
+/// instances stay unplaced for global placement; a port with a placed I/O pin gets a placed tie.
+#[test]
+fn an_unplaced_design_is_split_by_load_and_the_new_ties_stay_unplaced() {
+    let (reg, mut c) = start();
+    let port = {
+        let snap = c.db.snapshot();
+        let d = &snap.design;
+        let cell = d.libs.as_deref().unwrap().cell(TIE).unwrap();
+        let top = d.top.unwrap();
+        let pins: Vec<PinId> = [3, 5].iter().map(|&k| d_pin(d, k)).collect();
+        let port = (0..d.ports.len())
+            .map(sc_core::id::PortId::new)
+            .find(|&p| *d.ports.dir.get(p.raw()) == sc_db::PortDir::Output)
+            .unwrap();
+        let mut t = c.db.begin();
+        for i in 0..d.insts.len() {
+            if d.insts.is_alive(InstId::new(i)) {
+                t.place(
+                    InstId::new(i),
+                    Point { x: 0, y: 0 },
+                    Orient::N,
+                    PlaceStatus::Unplaced,
+                )
+                .unwrap();
+            }
+        }
+        let net: NetId = t.add_net("tie_shared_net", top).unwrap();
+        let i = t
+            .add_inst("tie_shared", top, MasterRef::LibCell(cell))
+            .unwrap();
+        let hi = t.add_pin(i, "HI").unwrap();
+        t.connect(hi, Some(net)).unwrap();
+        for p in pins {
+            t.connect(p, Some(net)).unwrap();
+        }
+        t.connect_port(port, Some(net)).unwrap();
+        let _ = t.commit("unplaced shared tie");
+        port
+    };
+    let out = call(&reg, &mut c, "place.split_ties", json!({})).unwrap();
+    assert_eq!(out["ties_added"], 3, "{out}");
+    assert_eq!(out["ties_removed"], 1, "{out}");
+    // Only the port tie is placed: the port has an I/O pin.
+    assert_eq!(out["placed"]["cells"], 1, "{out}");
+    let snap = c.db.snapshot();
+    let d = &snap.design;
+    for (name, status) in [
+        ("tie_split_0", PlaceStatus::Unplaced),
+        ("tie_split_1", PlaceStatus::Unplaced),
+        ("tie_split_2", PlaceStatus::Placed),
+    ] {
+        let i = find(d, name);
+        assert_eq!(*d.insts.status.get(i.raw()), status, "{name}");
+    }
+    assert!(d.ports.net_of(port).is_some());
+}
