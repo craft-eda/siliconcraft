@@ -21,7 +21,7 @@ use sc_buffer::BuildKnobs;
 use sc_core::geom::Orient;
 use sc_core::id::{LibCellId, ModuleId};
 use sc_db::{LibSet, Snapshot};
-use sc_kernel::{Ctx, try_map};
+use sc_kernel::{Ctx, try_map_costed};
 use sc_opt::codes::{
     BUFFERED, LOGICAL, MODE_DRC, SKIP_CLOCK, SKIP_CONSTANT, SKIP_FIXED, SKIP_GUARDED, SKIP_IDEAL,
     SKIP_MULTI, SKIP_SHAPE, SKIP_TRISTATE, TRIAL_DEF_LOGICAL,
@@ -913,7 +913,9 @@ fn trees(
     let bknobs = t.knobs(tm.dbu_per_um(), true);
     let trees_phase = ctx.env.live.phase("trees");
     let ticks = Ticks::new(&ctx.env.live, jobs.len());
-    let builds = try_map(&jobs, |_, job| {
+    // The cost of a net is its terminals, so the largest nets start first and the many small
+    // ones fill the other threads behind them.
+    let builds = try_map_costed(&jobs, NetJob::terminals, |_, job| {
         let _tick = ticks.tick();
         let input = source.input(job, &bufs, &model, bknobs)?;
         build_net(&input)

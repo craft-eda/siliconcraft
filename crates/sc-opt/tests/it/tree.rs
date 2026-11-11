@@ -1244,6 +1244,43 @@ fn measure_order() {
     }
 }
 
+/// The time of `build_net` on one net of 25,000 to 800,000 sinks at random places (ignored;
+/// release build: `nix develop -c cargo nextest run -p sc-opt --release --run-ignored only
+/// measure_build_net --no-capture`).
+#[test]
+#[ignore = "a measurement; prints a table"]
+#[allow(clippy::disallowed_methods, reason = "wall time of a measurement")]
+fn measure_build_net() {
+    println!("sinks | build_net s | buffers");
+    for n in [25_000_usize, 50_000, 100_000, 200_000, 400_000, 800_000] {
+        let s = star(n);
+        let snap = s.w.db.snapshot();
+        let libs = s.w.libs.clone();
+        let hier = Hier::new(&snap.design, &libs).unwrap();
+        let segs = hier.segments(s.a).unwrap();
+        let mut rng = Lcg(20_261_111 + n as u64);
+        let places: Vec<Point> = (0..n)
+            .map(|_| Point {
+                x: rng.next(20_000_000),
+                y: rng.next(20_000_000),
+            })
+            .collect();
+        let at = |i: usize| places[i];
+        let m = Mock {
+            wire: 0.000_000_1,
+            slew_per_ff: 0.0,
+        };
+        let input = input_of(&s.w, &segs, &at, 1.0, Some(driver(30.0)), knobs(), &m);
+        let t0 = std::time::Instant::now();
+        let b = build_net(&input).unwrap();
+        println!(
+            "{n} | {:.2} | {}",
+            t0.elapsed().as_secs_f64(),
+            b.plan.buffers.len()
+        );
+    }
+}
+
 /// Twenty sinks of 1 fF at the driver (the origin); a new buffer has its output pin 10,000
 /// units and its input pin 5,000 units above its place, as a cell has its pins inside its box.
 /// A stage starts at the output pin and reaches each buffer input at its pin: from the place of

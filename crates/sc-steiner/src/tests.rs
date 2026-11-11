@@ -718,3 +718,60 @@ fn measure_flute_against_bi1s() {
         );
     }
 }
+
+/// Prints the wall time and the work count of the Prim-Dijkstra tree per net shape (random,
+/// grid, one column, one place, ring) and size. Run with `cargo nextest run --release -p
+/// sc-steiner --run-ignored only measure_shapes --no-capture`.
+#[test]
+#[ignore = "measurement"]
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::cast_precision_loss,
+    clippy::cast_sign_loss,
+    clippy::disallowed_methods,
+    reason = "a measurement of wall time on generated nets"
+)]
+fn measure_shapes() {
+    for n in [25_000_usize, 50_000, 100_000, 200_000] {
+        let side = (n as f64).sqrt() as usize;
+        let id = |i: usize| u32::try_from(i).unwrap();
+        let mut ring: Vec<(Point, u32)> = (0..n)
+            .map(|i| {
+                let a = i as f64 * std::f64::consts::TAU / n as f64;
+                (pt((1e6 * a.cos()) as i32, (1e6 * a.sin()) as i32), id(i))
+            })
+            .collect();
+        ring[0].0 = pt(0, 0);
+        let shapes: Vec<(&str, Vec<(Point, u32)>)> = vec![
+            ("random", random_net(5, n, 10_000_000)),
+            (
+                "grid",
+                (0..n)
+                    .map(|i| {
+                        (
+                            pt(((i % side) * 1000) as i32, ((i / side) * 1000) as i32),
+                            id(i),
+                        )
+                    })
+                    .collect(),
+            ),
+            (
+                "column",
+                (0..n).map(|i| (pt(0, (i * 100) as i32), id(i))).collect(),
+            ),
+            ("same", (0..n).map(|i| (pt(500, 500), id(i))).collect()),
+            ("ring", ring),
+        ];
+        for (name, pins) in shapes {
+            let t0 = std::time::Instant::now();
+            let (t, work) = steiner_counted(&pins, &knobs(), lut());
+            println!(
+                "{name:>7} n={n:>7} {:>8.2} s work/(n log n) {:>7.1} nodes {}",
+                t0.elapsed().as_secs_f64(),
+                work as f64 / (n as f64 * (n as f64).log2()),
+                t.nodes.len()
+            );
+        }
+    }
+}

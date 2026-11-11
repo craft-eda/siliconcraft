@@ -41,6 +41,18 @@ pub(super) struct NetJob {
     pub limits: NetLimits,
 }
 
+impl NetJob {
+    /// The terminals of the net over all its segments (leaf sinks, child pins and fixed ports):
+    /// the cost estimate that orders the builds, the largest first.
+    pub(super) fn terminals(&self) -> u64 {
+        self.segs
+            .segs
+            .iter()
+            .map(|s| (s.sinks.len() + s.pins.len() + s.ports.len()) as u64)
+            .sum()
+    }
+}
+
 /// The buffers that may be inserted, with what the timer knows of them.
 pub(super) struct Buf {
     pub cell: LibCellId,
