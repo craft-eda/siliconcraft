@@ -1,0 +1,46 @@
+---
+title: Phase recording
+description: How a run records the time of every step phase from the tracing spans, and what it costs.
+---
+
+## Decision
+
+Phase cost comes from one mechanism. A command marks a phase only with `Live::phase(name)`, which opens a `phase` span inside the `step` span of the runner. `PhaseLayer` (`sc-app` `phases.rs`) is one more layer of the `tracing` registry that `trace.rs` builds, next to the text layer and the Tracy layer. Every `sc run` with a run directory installs it unless `--no-phases` is given, and writes `<run dir>/phases.json` when the run ends. The other layers see the same spans as before.
+
+A layer filter lets only the `step` and `phase` spans reach the layer, so no other span or event is enabled for it. With `--no-phases` the layer is not installed, and a run without a run directory records nothing.
+
+Each entry is keyed by the step path and the phase path (the phase names from the outermost to the span, joined with `/`). The key is found by walking the parents of the span, never by thread, so a phase opened on a worker thread with the right parent lands under its step. A phase without a parent span takes the step that was opened last and its own name as the path.
+
+| Field | Meaning |
+| --- | --- |
+| `calls` | Spans opened for the key. |
+| `wall_s` | Wall seconds from the first enter to the last exit of the outermost open instance. Nested or concurrent instances of the same key count once. |
+| `cpu_s` | Process CPU seconds (user plus system, `getrusage` of the process) over the same time. It covers work the phase gave to other threads. |
+| `one_thread_s` | Seconds in which at most one thread of the process was running. Linux only; absent without `/proc`. |
+
+A sampler thread wakes every 10 ms while a phase is open. It counts the tasks of the process in state `R` (`/proc/self/task/*/stat`, its own task left out) and, when the count is at most one, adds the interval to every open entry. It starts with the run, stops when the run ends and holds no strong reference to the recorder, so it never keeps the process alive.
+
+File format (`schema_version` 1): `{"schema_version":1,"threads":N,"phases":[{"step","path","calls","wall_s","cpu_s","one_thread_s"?}]}`, rows in first-open order. The file is a measurement: floats are written as they are, `-0.0` as `0.0`, and nothing compares it byte for byte. `threads` is the size of the run's pool.
+
+Bounds. The table has one entry per distinct (step, phase path): the number of steps times the phases of their commands, whatever the design size or the call count. A phase enter and exit take one lock and one `getrusage` call, so phases are meant to be coarse (a pass, a round), not per net or per node. The sampler scans the entries every 10 ms, which is the same bounded table. The serial part is the sampler thread and the lock; both are edit-sized next to the work of a phase.
+
+The CPU time comes from the `nix` crate (feature `resource`, a safe `getrusage`). `rustix` 1.1 has no `getrusage`, and `libc` needs `unsafe`, which the workspace forbids. `nix` is in the lock file already for `xtask-stack`, with a licence that passes `cargo deny`.
+
+## Evidence
+
+Measured on the NAS (shared, 20 threads, `run.threads=20`) on 2026-11-11, with `ibex.minimal` of the sky130 corpus. Each step ran as the harness runs it: `sc run <flow> --from S --to S --input-run <previous step run>`, once with the layer on and once with `--no-phases`, back to back and in alternating order. The load average was 19 to 23 during the `global` runs and 13 to 21 during the `droute` runs, so the wall times carry the noise of other jobs. CPU is user plus system of the process.
+
+| Step | Runs per mode | Mode | Wall min / median | CPU min / median |
+| --- | --- | --- | --- | --- |
+| `global` | 11 | off | 0.50 s / 0.58 s | 3.56 s / 3.78 s |
+| `global` | 11 | on | 0.51 s / 0.67 s | 3.76 s / 3.90 s |
+| `droute` | 6 | off | 8.68 s / 11.77 s | 48.1 s / 62.0 s |
+| `droute` | 6 | on | 8.53 s / 8.93 s | 45.4 s / 49.5 s |
+
+On `global` the minimum wall time is the same (0.503 s and 0.508 s) and the median CPU is 3 % higher with the layer on, inside the spread of the runs (3.56 s to 4.08 s with the layer off). On `droute`, which opens no phase yet, the layer on is not slower in any statistic; the differences come from the load. The cost is below what the shared machine can resolve, so the layer is on by default.
+
+A phase span on `global` shows what the file holds: `global` has the phases `model`, `density`, `global` and `commit` and the phase `global` had 0.06 s of one-thread time in 0.42 s of wall time in one run.
+
+## What would change it
+
+The layer goes off by default, or the sampler is removed, if a measurement on a quiet machine shows a cost of more than 2 % of CPU or wall time on a step with many short phases. A command that opens phases in a hot loop is fixed in the command, not by thinning in the layer. `one_thread_s` is replaced if a published, cheaper source of the thread count appears; the 10 ms read of `/proc` is the part that scales with the thread count.

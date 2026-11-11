@@ -1,0 +1,507 @@
+//! Phase recording: the time of every step phase, from the `phase` spans.
+//!
+//! Phases are marked in one way only: `Live::phase` opens a `phase` span inside the `step`
+//! span of the runner. [`PhaseLayer`] is one more layer of the `tracing` registry (see
+//! `trace.rs`). It keeps, for every (step, phase path), the number of calls, the wall time,
+//! the process CPU time and the time with at most one thread busy, and a run writes them to
+//! `phases.json` ([`write_run`]). The file is a measurement: it carries times, is in no hash
+//! and no deterministic comparison.
+//!
+//! Bound: one entry per distinct (step path, phase path) of the run. The phase names come from
+//! the meta of the commands and their nesting is fixed in code, so the number is the number of
+//! steps times the phases of their commands, whatever the design size or the number of calls.
+//! A call only changes counters of its entry. The sampler thread keeps no history.
+//!
+//! The time of a key counts its outermost open instance once: while any instance of the key is
+//! open (also several, on different threads, or nested), the key has one start, and the wall and
+//! CPU time between the first enter and the last exit are added when the last instance closes.
+//! CPU is the process-wide user plus system time (`getrusage`), so it also covers work that the
+//! phase gave to other threads.
+//!
+//! A phase entered on a worker thread without a parent span takes the step that was opened
+//! last and its own name as the path.
+
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use sc_api::diag::Diagnostic;
+use serde::Serialize;
+use tracing::span::Attributes;
+use tracing_subscriber::Layer;
+use tracing_subscriber::layer::Context;
+use tracing_subscriber::registry::LookupSpan;
+
+use crate::sink::io_error;
+
+/// The name of the file in the run directory.
+pub const FILE: &str = "phases.json";
+
+/// The version of the file.
+pub const SCHEMA_VERSION: u32 = 1;
+
+/// How often the sampler looks at the running tasks.
+const SAMPLE_EVERY: Duration = Duration::from_millis(10);
+
+/// The number of tasks of this process that are running right now, or `None` if it cannot be
+/// told. The sampler calls it; a test can give another one.
+pub type Source = Box<dyn Fn() -> Option<usize> + Send + Sync>;
+
+/// The tasks of this process in state `R` (`/proc/self/task/*/stat`), the calling task not
+/// counted. `None` without `/proc`, so on other systems than Linux.
+#[must_use]
+pub fn proc_running_tasks() -> Option<usize> {
+    #[cfg(target_os = "linux")]
+    {
+        let me = std::fs::read_link("/proc/thread-self").ok()?;
+        let me = me.file_name()?.to_owned();
+        let mut running = 0;
+        for task in std::fs::read_dir("/proc/self/task").ok()?.flatten() {
+            if task.file_name() == me {
+                continue;
+            }
+            // A task can end between the listing and the read: it is not running then.
+            let Ok(stat) = std::fs::read_to_string(task.path().join("stat")) else {
+                continue;
+            };
+            // The name is in parentheses and may hold spaces: the state follows the last `)`.
+            let state = stat.rsplit_once(')').map(|(_, rest)| rest.trim_start());
+            if state.is_some_and(|s| s.starts_with('R')) {
+                running += 1;
+            }
+        }
+        Some(running)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        None
+    }
+}
+
+/// The user plus system CPU time of this process in seconds (0 if it cannot be read).
+fn cpu_now() -> f64 {
+    use nix::sys::resource::{UsageWho, getrusage};
+    use nix::sys::time::TimeValLike;
+    let Ok(u) = getrusage(UsageWho::RUSAGE_SELF) else {
+        return 0.0;
+    };
+    #[allow(
+        clippy::cast_precision_loss,
+        reason = "microseconds of a run: far below 2^53"
+    )]
+    {
+        (u.user_time().num_microseconds() + u.system_time().num_microseconds()) as f64 / 1e6
+    }
+}
+
+#[allow(
+    clippy::disallowed_methods,
+    reason = "phases.json is a measurement: it carries times and is in no deterministic output"
+)]
+fn now() -> Instant {
+    Instant::now()
+}
+
+/// `-0.0` written as `0.0`.
+fn nz(x: f64) -> f64 {
+    if x == 0.0 { 0.0 } else { x }
+}
+
+/// One entry of the table.
+struct Entry {
+    step: String,
+    path: String,
+    calls: u64,
+    wall_s: f64,
+    cpu_s: f64,
+    one_thread_s: Option<f64>,
+    /// Open instances; the times are added when this goes back to 0.
+    open: u32,
+    t0: Instant,
+    cpu0: f64,
+}
+
+#[derive(Default)]
+struct State {
+    /// Index of `entries` by (step, path). Never iterated: the output follows `entries`.
+    index: HashMap<(String, String), usize>,
+    /// In first-open order.
+    entries: Vec<Entry>,
+    /// The step span opened last.
+    step: String,
+    /// Whether a sampler runs, so every entry has a one-thread time.
+    sampling: bool,
+}
+
+impl State {
+    fn slot(&mut self, step: String, path: String) -> usize {
+        let key = (step, path);
+        if let Some(&i) = self.index.get(&key) {
+            return i;
+        }
+        let i = self.entries.len();
+        self.entries.push(Entry {
+            step: key.0.clone(),
+            path: key.1.clone(),
+            calls: 0,
+            wall_s: 0.0,
+            cpu_s: 0.0,
+            one_thread_s: self.sampling.then_some(0.0),
+            open: 0,
+            t0: now(),
+            cpu0: 0.0,
+        });
+        self.index.insert(key, i);
+        i
+    }
+}
+
+/// What the layer collects. One per run; [`global`] is the one of the process.
+pub struct Recorder {
+    state: Mutex<State>,
+    source: Option<Source>,
+    enabled: AtomicBool,
+    stop: AtomicBool,
+    sampler: Mutex<Option<JoinHandle<()>>>,
+    threads: AtomicUsize,
+}
+
+/// One row of [`Report`] and of `phases.json`.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct PhaseRow {
+    /// The path of the step.
+    pub step: String,
+    /// The phase names from the outermost to this one, joined with `/`.
+    pub path: String,
+    /// How many spans of this key were opened.
+    pub calls: u64,
+    /// Seconds from the first enter to the last exit of the outermost open instances.
+    pub wall_s: f64,
+    /// Process CPU seconds (user and system) in the same time.
+    pub cpu_s: f64,
+    /// Seconds in which at most one thread of the process was running; absent without a
+    /// sampler (no `/proc`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub one_thread_s: Option<f64>,
+}
+
+/// The table of a run.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Report {
+    /// The rows in first-open order.
+    pub phases: Vec<PhaseRow>,
+    /// The thread count of the run's pool (0 if none was noted).
+    pub threads: usize,
+}
+
+#[derive(Serialize)]
+struct File<'a> {
+    schema_version: u32,
+    threads: usize,
+    phases: &'a [PhaseRow],
+}
+
+impl Report {
+    /// Writes `phases.json` into `dir` with `threads` as the thread count.
+    ///
+    /// # Errors
+    /// `IO0002` if the file cannot be written.
+    pub fn write(&self, dir: &Path, threads: usize) -> Result<(), Diagnostic> {
+        let rows: Vec<PhaseRow> = self
+            .phases
+            .iter()
+            .map(|p| PhaseRow {
+                wall_s: nz(p.wall_s),
+                cpu_s: nz(p.cpu_s),
+                one_thread_s: p.one_thread_s.map(nz),
+                ..p.clone()
+            })
+            .collect();
+        let file = File {
+            schema_version: SCHEMA_VERSION,
+            threads,
+            phases: &rows,
+        };
+        let mut text = serde_json::to_string(&file).unwrap_or_default();
+        text.push('\n');
+        let path = dir.join(FILE);
+        std::fs::write(&path, text).map_err(|e| io_error("write", &path, &e))
+    }
+}
+
+impl Recorder {
+    /// A recorder with the sampler `source` (`None`: no sampler, no one-thread time).
+    #[must_use]
+    pub fn new(source: Option<Source>) -> Arc<Self> {
+        Arc::new(Self {
+            state: Mutex::new(State::default()),
+            source,
+            enabled: AtomicBool::new(true),
+            stop: AtomicBool::new(false),
+            sampler: Mutex::new(None),
+            threads: AtomicUsize::new(0),
+        })
+    }
+
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn enabled(&self) -> bool {
+        self.enabled.load(Ordering::Relaxed)
+    }
+
+    /// Clears the table and starts the sampler thread (if the source works). The thread holds
+    /// no strong reference, ends with [`Recorder::finish`] or when the recorder is dropped, and
+    /// never keeps the process alive.
+    pub fn start(self: &Arc<Self>) {
+        self.halt();
+        let sampling = self.source.as_ref().is_some_and(|s| s().is_some());
+        *self.lock() = State {
+            sampling,
+            ..State::default()
+        };
+        if !sampling {
+            return;
+        }
+        self.stop.store(false, Ordering::Release);
+        let weak = Arc::downgrade(self);
+        let handle = std::thread::Builder::new()
+            .name("phase-sampler".to_owned())
+            .spawn(move || sample_loop(&weak))
+            .ok();
+        *self.sampler.lock().unwrap_or_else(PoisonError::into_inner) = handle;
+    }
+
+    /// Stops the sampler thread and waits for it.
+    fn halt(&self) {
+        self.stop.store(true, Ordering::Release);
+        let handle = self
+            .sampler
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(h) = handle {
+            let _ = h.join();
+        }
+    }
+
+    /// Stops the sampler and returns the table.
+    pub fn finish(&self) -> Report {
+        self.halt();
+        let st = self.lock();
+        Report {
+            phases: st
+                .entries
+                .iter()
+                .map(|e| PhaseRow {
+                    step: e.step.clone(),
+                    path: e.path.clone(),
+                    calls: e.calls,
+                    wall_s: e.wall_s,
+                    cpu_s: e.cpu_s,
+                    one_thread_s: e.one_thread_s,
+                })
+                .collect(),
+            threads: self.threads.load(Ordering::Relaxed),
+        }
+    }
+}
+
+/// The sampler: every 10 ms, if a phase is open, adds the interval to every open entry when at
+/// most one task of the process was running.
+fn sample_loop(weak: &Weak<Recorder>) {
+    let mut last = now();
+    loop {
+        std::thread::sleep(SAMPLE_EVERY);
+        let Some(rec) = weak.upgrade() else { return };
+        if rec.stop.load(Ordering::Acquire) {
+            return;
+        }
+        let t = now();
+        let dt = t.duration_since(last).as_secs_f64();
+        last = t;
+        if !rec.lock().entries.iter().any(|e| e.open > 0) {
+            continue;
+        }
+        let Some(n) = rec.source.as_ref().and_then(|s| s()) else {
+            continue;
+        };
+        if n <= 1 {
+            for e in rec.lock().entries.iter_mut().filter(|e| e.open > 0) {
+                if let Some(x) = e.one_thread_s.as_mut() {
+                    *x += dt;
+                }
+            }
+        }
+    }
+}
+
+static GLOBAL: OnceLock<Arc<Recorder>> = OnceLock::new();
+
+/// The recorder of this process, with the `/proc` sampler.
+pub fn global() -> &'static Arc<Recorder> {
+    GLOBAL.get_or_init(|| Recorder::new(Some(Box::new(proc_running_tasks))))
+}
+
+/// Turns the recording of this process on (the default) or off (`--no-phases`). Off, the layer
+/// is not installed by `trace` and [`write_run`] writes no file.
+pub fn set_enabled(on: bool) {
+    global().enabled.store(on, Ordering::Relaxed);
+}
+
+/// Whether the recording of this process is on.
+#[must_use]
+pub fn enabled() -> bool {
+    global().enabled()
+}
+
+/// Notes the thread count of the run's pool, for `phases.json`.
+pub fn note_threads(n: usize) {
+    global().threads.store(n, Ordering::Relaxed);
+}
+
+/// Starts the recording of a run (clears the table, starts the sampler), if it is on.
+pub fn begin_run() {
+    if enabled() {
+        global().start();
+    }
+}
+
+/// Ends the recording of a run and writes `phases.json` into `dir`. Nothing is written when
+/// the recording is off or there is no run directory.
+///
+/// # Errors
+/// `IO0002` if the file cannot be written.
+pub fn write_run(dir: Option<&Path>) -> Result<(), Diagnostic> {
+    let rec = global();
+    if !rec.enabled() {
+        return Ok(());
+    }
+    let report = rec.finish();
+    match dir {
+        Some(dir) => report.write(dir, report.threads),
+        None => Ok(()),
+    }
+}
+
+/// The span names this layer wants; `trace` filters the layer with it, so the other spans and
+/// the events stay disabled.
+#[must_use]
+pub fn wants(meta: &tracing::Metadata<'_>) -> bool {
+    meta.is_span() && matches!(meta.name(), "step" | "phase")
+}
+
+/// The layer: records `phase` spans under their `step` span in a [`Recorder`].
+pub struct PhaseLayer {
+    rec: Arc<Recorder>,
+}
+
+impl PhaseLayer {
+    /// A layer that records into `rec`.
+    #[must_use]
+    pub fn new(rec: Arc<Recorder>) -> Self {
+        Self { rec }
+    }
+
+    /// The layer of the process: records into [`global`].
+    #[must_use]
+    pub fn global() -> Self {
+        Self::new(Arc::clone(global()))
+    }
+}
+
+/// The one string field of a span (`path` of a step, `name` of a phase).
+#[derive(Default)]
+struct Pick(String);
+
+impl tracing::field::Visit for Pick {
+    fn record_str(&mut self, _: &tracing::field::Field, value: &str) {
+        value.clone_into(&mut self.0);
+    }
+    fn record_debug(&mut self, _: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        if self.0.is_empty() {
+            self.0 = format!("{value:?}");
+        }
+    }
+}
+
+/// Kept on a step span.
+struct StepName(String);
+/// Kept on a phase span.
+struct PhaseName(String);
+/// The entry of a phase span.
+struct Slot(usize);
+
+impl<S: tracing::Subscriber + for<'a> LookupSpan<'a>> Layer<S> for PhaseLayer {
+    fn on_new_span(&self, attrs: &Attributes<'_>, id: &tracing::span::Id, ctx: Context<'_, S>) {
+        if !self.rec.enabled() {
+            return;
+        }
+        let name = attrs.metadata().name();
+        if name != "step" && name != "phase" {
+            return;
+        }
+        let Some(span) = ctx.span(id) else { return };
+        let mut pick = Pick::default();
+        attrs.record(&mut pick);
+        if name == "step" {
+            self.rec.lock().step.clone_from(&pick.0);
+            span.extensions_mut().insert(StepName(pick.0));
+            return;
+        }
+        let mut names = vec![pick.0.clone()];
+        let mut step = None;
+        for parent in span.scope().skip(1) {
+            let ext = parent.extensions();
+            if let Some(s) = ext.get::<StepName>() {
+                step = Some(s.0.clone());
+                break;
+            }
+            if let Some(p) = ext.get::<PhaseName>() {
+                names.push(p.0.clone());
+            }
+        }
+        names.reverse();
+        let path = names.join("/");
+        let mut st = self.rec.lock();
+        let step = step.unwrap_or_else(|| st.step.clone());
+        let i = st.slot(step, path);
+        st.entries[i].calls += 1;
+        drop(st);
+        let mut ext = span.extensions_mut();
+        ext.insert(PhaseName(pick.0));
+        ext.insert(Slot(i));
+    }
+
+    fn on_enter(&self, id: &tracing::span::Id, ctx: Context<'_, S>) {
+        let Some(span) = ctx.span(id) else { return };
+        let Some(i) = span.extensions().get::<Slot>().map(|s| s.0) else {
+            return;
+        };
+        let mut st = self.rec.lock();
+        let e = &mut st.entries[i];
+        e.open += 1;
+        if e.open == 1 {
+            e.t0 = now();
+            e.cpu0 = cpu_now();
+        }
+    }
+
+    fn on_exit(&self, id: &tracing::span::Id, ctx: Context<'_, S>) {
+        let Some(span) = ctx.span(id) else { return };
+        let Some(i) = span.extensions().get::<Slot>().map(|s| s.0) else {
+            return;
+        };
+        let mut st = self.rec.lock();
+        let e = &mut st.entries[i];
+        e.open = e.open.saturating_sub(1);
+        if e.open == 0 {
+            e.wall_s += e.t0.elapsed().as_secs_f64();
+            e.cpu_s += (cpu_now() - e.cpu0).max(0.0);
+        }
+    }
+}

@@ -285,10 +285,9 @@ impl RunCx {
                 "knob `run.threads` does not fit the thread count",
             )
         })?;
-        Ok(RunCx {
-            pool: sc_kernel::pool(threads)?,
-            hermetic,
-        })
+        let pool = sc_kernel::pool(threads)?;
+        crate::phases::note_threads(pool.install(sc_kernel::threads));
+        Ok(RunCx { pool, hermetic })
     }
 }
 

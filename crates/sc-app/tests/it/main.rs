@@ -25,6 +25,7 @@ mod opt_repair_timing;
 mod opt_signoff;
 mod opt_stores;
 mod pdn_sky130;
+mod phases;
 mod place_congestion;
 mod place_macros;
 mod place_macros_re2map;

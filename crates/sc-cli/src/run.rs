@@ -149,18 +149,28 @@ pub(crate) fn run_plain(
         Ok(o) => o,
         Err(d) => return io.fail(d),
     };
-    if let (Some(filter), Some(root)) = (trace, &root)
-        && let Err(d) =
+    // The phase layer is part of every registry that `trace` builds; a run with a run directory
+    // installs one even without a trace filter.
+    let installed = match (trace, &root) {
+        (Some(filter), Some(root)) => {
             sc_app::trace::init_subscriber(Some(filter), Some(&root.join("trace.log")), false)
-    {
+        }
+        (None, Some(_)) => sc_app::trace::init_subscriber(None, None, false),
+        _ => Ok(()),
+    };
+    if let Err(d) = installed {
         let _ = run.finish();
         return io.fail(d);
+    }
+    if root.is_some() {
+        sc_app::phases::begin_run();
     }
     let report = match run.take_checked() {
         Some(p) => session.run_in_prepared(&mut run, &flow, &p, &opts),
         None => session.run_in(&mut run, &flow, &opts),
     };
-    let finished = run.finish();
+    let phases = sc_app::phases::write_run(root.as_deref());
+    let finished = phases.and(run.finish());
     let report = match (report, finished) {
         (Ok(r), Ok(())) => r,
         (Err(d), _) | (Ok(_), Err(d)) => return io.fail(d),
@@ -220,6 +230,7 @@ pub(crate) fn run(
         Ok(w) => w,
         Err(d) => return io.fail(d),
     };
+    sc_app::phases::set_enabled(!flag("no_phases"));
     let set = match sets(m) {
         Ok(s) => s,
         Err(d) => return io.fail(d),

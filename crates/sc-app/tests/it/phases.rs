@@ -1,0 +1,228 @@
+//! The phase recording layer: keys, counts, times, order and the file. The layer is tested
+//! with `with_default`, so no test here installs the global subscriber.
+#![allow(
+    clippy::disallowed_methods,
+    reason = "the tests spin on a clock: the recorded times are measurements, not results"
+)]
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use sc_app::phases::{PhaseLayer, Recorder, Report, set_enabled, write_run};
+use tracing::info_span;
+use tracing_subscriber::layer::SubscriberExt as _;
+
+/// Runs `f` under a registry with only the phase layer, and returns what it recorded.
+fn record(rec: &Arc<Recorder>, f: impl FnOnce()) -> Report {
+    rec.start();
+    let sub = tracing_subscriber::registry().with(PhaseLayer::new(Arc::clone(rec)));
+    tracing::subscriber::with_default(sub, f);
+    rec.finish()
+}
+
+fn row<'a>(r: &'a Report, step: &str, path: &str) -> &'a sc_app::phases::PhaseRow {
+    r.phases
+        .iter()
+        .find(|p| p.step == step && p.path == path)
+        .unwrap_or_else(|| panic!("no row {step} {path}: {:?}", r.phases))
+}
+
+fn spin(d: Duration) {
+    let t = Instant::now();
+    while t.elapsed() < d {
+        std::hint::black_box(0_u64);
+    }
+}
+
+#[test]
+fn nested_phases_get_their_own_paths() {
+    let rec = Recorder::new(None);
+    let r = record(&rec, || {
+        let _s = info_span!("step", path = "s1").entered();
+        let _a = info_span!("phase", name = "a").entered();
+        for _ in 0..2 {
+            let _b = info_span!("phase", name = "b").entered();
+        }
+    });
+    assert_eq!(r.phases.len(), 2, "{:?}", r.phases);
+    assert_eq!(row(&r, "s1", "a").calls, 1);
+    assert_eq!(row(&r, "s1", "a/b").calls, 2);
+}
+
+#[test]
+fn wall_covers_the_children() {
+    let rec = Recorder::new(None);
+    let r = record(&rec, || {
+        let _s = info_span!("step", path = "s1").entered();
+        let _a = info_span!("phase", name = "a").entered();
+        std::thread::sleep(Duration::from_millis(30));
+        let _b = info_span!("phase", name = "b").entered();
+        std::thread::sleep(Duration::from_millis(20));
+    });
+    let (a, b) = (row(&r, "s1", "a"), row(&r, "s1", "a/b"));
+    assert!(b.wall_s >= 0.020 && b.wall_s < 0.045, "{}", b.wall_s);
+    assert!(a.wall_s >= 0.050 && a.wall_s < 0.080, "{}", a.wall_s);
+    assert!(a.wall_s >= b.wall_s);
+}
+
+#[test]
+fn first_open_order_is_kept() {
+    let rec = Recorder::new(None);
+    let r = record(&rec, || {
+        for step in ["s2", "s1"] {
+            let _s = info_span!("step", path = step).entered();
+            for name in ["z", "m", "a"] {
+                let _p = info_span!("phase", name).entered();
+            }
+        }
+        let _s = info_span!("step", path = "s2").entered();
+        let _p = info_span!("phase", name = "late").entered();
+    });
+    let keys: Vec<(&str, &str)> = r
+        .phases
+        .iter()
+        .map(|p| (p.step.as_str(), p.path.as_str()))
+        .collect();
+    assert_eq!(
+        keys,
+        [
+            ("s2", "z"),
+            ("s2", "m"),
+            ("s2", "a"),
+            ("s1", "z"),
+            ("s1", "m"),
+            ("s1", "a"),
+            ("s2", "late"),
+        ]
+    );
+}
+
+#[test]
+fn a_nested_instance_of_the_same_key_counts_once() {
+    let rec = Recorder::new(None);
+    let r = record(&rec, || {
+        let _s = info_span!("step", path = "s1").entered();
+        let outer = info_span!("phase", name = "a").entered();
+        std::thread::sleep(Duration::from_millis(20));
+        // A second instance of the same key, opened by a thread without the parent.
+        let inner = info_span!(parent: None, "phase", name = "a").entered();
+        std::thread::sleep(Duration::from_millis(20));
+        drop(inner);
+        drop(outer);
+    });
+    let a = row(&r, "s1", "a");
+    assert_eq!(a.calls, 2);
+    assert!(a.wall_s >= 0.040 && a.wall_s < 0.058, "{}", a.wall_s);
+}
+
+#[test]
+fn worker_threads_key_by_their_parents() {
+    let rec = Recorder::new(None);
+    let r = record(&rec, || {
+        let step = info_span!("step", path = "s1");
+        let _s = step.enter();
+        let outer = info_span!("phase", name = "a").entered();
+        let outer_id = outer.clone();
+        // The default dispatcher is per thread: a worker needs the one of the test.
+        let dispatch = tracing::dispatcher::get_default(Clone::clone);
+        std::thread::scope(|sc| {
+            sc.spawn(|| {
+                tracing::dispatcher::with_default(&dispatch, || {
+                    let _w = info_span!(parent: &outer_id, "phase", name = "w").entered();
+                });
+            });
+            // No parent at all: the step that is open takes it.
+            sc.spawn(|| {
+                tracing::dispatcher::with_default(&dispatch, || {
+                    let _w = info_span!(parent: None, "phase", name = "orphan").entered();
+                });
+            });
+        });
+    });
+    assert_eq!(row(&r, "s1", "a/w").calls, 1);
+    assert_eq!(row(&r, "s1", "orphan").calls, 1);
+}
+
+#[test]
+fn without_proc_the_one_thread_time_is_absent() {
+    let rec = Recorder::new(None);
+    let r = record(&rec, || {
+        let _s = info_span!("step", path = "s1").entered();
+        let _a = info_span!("phase", name = "a").entered();
+        std::thread::sleep(Duration::from_millis(30));
+    });
+    assert_eq!(row(&r, "s1", "a").one_thread_s, None);
+}
+
+#[test]
+fn an_injected_source_with_many_running_tasks_adds_nothing() {
+    let rec = Recorder::new(Some(Box::new(|| Some(4))));
+    let r = record(&rec, || {
+        let _s = info_span!("step", path = "s1").entered();
+        let _a = info_span!("phase", name = "a").entered();
+        std::thread::sleep(Duration::from_millis(60));
+    });
+    assert_eq!(row(&r, "s1", "a").one_thread_s, Some(0.0));
+}
+
+#[test]
+fn an_injected_source_with_one_running_task_adds_the_interval() {
+    let rec = Recorder::new(Some(Box::new(|| Some(1))));
+    let r = record(&rec, || {
+        let _s = info_span!("step", path = "s1").entered();
+        let _a = info_span!("phase", name = "a").entered();
+        std::thread::sleep(Duration::from_millis(100));
+    });
+    let a = row(&r, "s1", "a");
+    let share = a.one_thread_s.unwrap() / a.wall_s;
+    assert!((0.6..=1.05).contains(&share), "{share}");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_serial_phase_has_one_thread_share_near_one() {
+    let rec = Recorder::new(Some(Box::new(sc_app::phases::proc_running_tasks)));
+    let r = record(&rec, || {
+        let _s = info_span!("step", path = "s1").entered();
+        let _a = info_span!("phase", name = "spin").entered();
+        spin(Duration::from_millis(200));
+    });
+    let a = row(&r, "s1", "spin");
+    assert!(a.wall_s >= 0.2, "{}", a.wall_s);
+    assert!(a.cpu_s >= 0.15, "{}", a.cpu_s);
+    let share = a.one_thread_s.unwrap() / a.wall_s;
+    assert!(share >= 0.8, "{share}");
+}
+
+#[test]
+fn the_file_has_the_published_shape() {
+    let rec = Recorder::new(None);
+    let r = record(&rec, || {
+        let _s = info_span!("step", path = "s1").entered();
+        let _a = info_span!("phase", name = "a").entered();
+    });
+    let dir = tempfile::tempdir().unwrap();
+    r.write(dir.path(), 3).unwrap();
+    let text = std::fs::read_to_string(dir.path().join("phases.json")).unwrap();
+    let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(v["schema_version"], 1);
+    assert_eq!(v["threads"], 3);
+    let p = &v["phases"][0];
+    assert_eq!(p["step"], "s1");
+    assert_eq!(p["path"], "a");
+    assert_eq!(p["calls"], 1);
+    assert!(p["wall_s"].is_f64() && p["cpu_s"].is_f64());
+    assert!(p.get("one_thread_s").is_none(), "{p}");
+    assert_eq!(v["phases"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn no_phases_writes_no_file() {
+    let dir = tempfile::tempdir().unwrap();
+    set_enabled(false);
+    write_run(Some(dir.path())).unwrap();
+    assert!(!dir.path().join("phases.json").exists());
+    set_enabled(true);
+    write_run(Some(dir.path())).unwrap();
+    assert!(dir.path().join("phases.json").is_file());
+}

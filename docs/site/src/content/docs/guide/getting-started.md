@@ -144,6 +144,7 @@ config.lock
 events.jsonl
 live.jsonl
 metrics.parquet
+phases.json
 report
 work
 

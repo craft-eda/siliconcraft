@@ -84,6 +84,12 @@ fn run_command() -> Command {
                 .help("Print the output of the last step as JSON, like a single command does"),
         )
         .arg(
+            Arg::new("no_phases")
+                .long("no-phases")
+                .action(ArgAction::SetTrue)
+                .help("Do not record the time of the step phases in `phases.json`"),
+        )
+        .arg(
             Arg::new("input_run")
                 .long("input-run")
                 .value_name("DIR")

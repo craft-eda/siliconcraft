@@ -18,7 +18,7 @@ It holds no engine or command logic. A command is added to the registry in [sc-a
 
 ## Running a flow
 
-`sc run FLOW` runs a flow file and exits with its status. In a terminal the run is drawn live; with standard output redirected it prints one plain result line per step with its diagnostics. Every run writes a run directory, `--run-dir DIR` or the next number under `./.sc/runs/`. `--from`, `--to`, `--input-run` and `--print-output` select steps, resume and print the output of the last step.
+`sc run FLOW` runs a flow file and exits with its status. In a terminal the run is drawn live; with standard output redirected it prints one plain result line per step with its diagnostics. Every run writes a run directory, `--run-dir DIR` or the next number under `./.sc/runs/`. `--from`, `--to`, `--input-run` and `--print-output` select steps, resume and print the output of the last step. A run also writes `phases.json` with the time of every step phase; `--no-phases` leaves it out ([phase recording](/design/platform/phase-recording/)).
 
 ## The interactive session
 

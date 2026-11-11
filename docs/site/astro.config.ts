@@ -99,6 +99,7 @@ export default defineConfig({
                 "design/platform/command-recovery",
                 "design/platform/worker-processes",
                 "design/platform/sat-solving",
+                "design/platform/phase-recording",
                 "design/platform/scheduled-benchmarks",
               ],
             },

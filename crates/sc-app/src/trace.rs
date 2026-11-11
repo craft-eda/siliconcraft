@@ -14,10 +14,12 @@ use std::sync::Mutex;
 use sc_api::diag::Diagnostic;
 use tracing_subscriber::EnvFilter;
 use tracing_subscriber::Layer as _;
+use tracing_subscriber::filter::filter_fn;
 use tracing_subscriber::fmt::format::FmtSpan;
 use tracing_subscriber::layer::SubscriberExt;
 
 use crate::codes::{BAD_TRACE_FILTER, TRACE_ALREADY_SET};
+use crate::phases::PhaseLayer;
 use crate::sink::io_error;
 
 /// The environment variable with the filter when `--trace` is not given.
@@ -89,7 +91,14 @@ fn build(
     let tracy_layer = profile.then(tracy::layers);
     #[cfg(not(feature = "tracy"))]
     let _ = profile;
-    let registry = tracing_subscriber::registry().with(fmt).with(second);
+    // The phase layer sees only the step and phase spans, so no other span or event is enabled
+    // for it. Off (`--no-phases`), it is not installed.
+    let phases = crate::phases::enabled()
+        .then(|| PhaseLayer::global().with_filter(filter_fn(crate::phases::wants)));
+    let registry = tracing_subscriber::registry()
+        .with(fmt)
+        .with(second)
+        .with(phases);
     #[cfg(feature = "tracy")]
     let registry = registry.with(tracy_layer.map(|(zones, rest)| zones.and_then(rest)));
     Ok(registry)
@@ -361,6 +370,7 @@ pub mod tracy {
     use tracing_subscriber::{EnvFilter, Registry, reload};
 
     use super::{parse_filter, resolve_filter};
+    use crate::phases::PhaseLayer;
     use crate::sink::io_error;
     use tracing_subscriber::filter::filter_fn;
     use tracing_subscriber::layer::Context;
@@ -607,8 +617,10 @@ pub mod tracy {
             .with_span_events(FmtSpan::NEW)
             .with_filter(filter);
         let (zones, rest) = layers();
+        let phases = PhaseLayer::global().with_filter(filter_fn(crate::phases::wants));
         let registry = tracing_subscriber::registry()
             .with(text)
+            .with(phases)
             .with(zones.and_then(rest));
         if tracing::subscriber::set_global_default(registry).is_err() {
             return false;

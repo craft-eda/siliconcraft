@@ -4788,6 +4788,7 @@ dependencies = [
  "blake3",
  "fst",
  "nucleo-matcher",
+ "nix",
  "parquet",
  "postcard",
  "rayon",

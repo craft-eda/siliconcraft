@@ -784,11 +784,9 @@ fn session(req: Request, env: EngineEnv) {
         run_dir: root.as_ref().map(|p| p.display().to_string()),
         threads,
     });
-    if let (Some(filter), Some(root)) = (&req.trace, &root) {
+    if let Some(root) = &root {
         let also = trace.map(|t| Box::new(t) as Box<dyn Write + Send>);
-        let path = root.join("trace.log");
-        if let Err(d) = sc_app::trace::init_subscriber_with(Some(filter), Some(&path), false, also)
-        {
+        if let Err(d) = start_recording(root, req.trace.as_deref(), also) {
             let _ = engine.finish();
             return fail(&mut out, d);
         }
@@ -810,7 +808,8 @@ fn session(req: Request, env: EngineEnv) {
         {
             out.text(&format!("{pretty}\n"));
         }
-        if let Err(d) = engine.finish() {
+        let phases = sc_app::phases::write_run(root.as_deref());
+        if let Err(d) = phases.and(engine.finish()) {
             out.diag(d);
             code = 1;
         }
@@ -829,7 +828,8 @@ fn session(req: Request, env: EngineEnv) {
             EngineMsg::Quit => break,
         }
     }
-    let code = match engine.finish() {
+    let phases = sc_app::phases::write_run(root.as_deref());
+    let code = match phases.and(engine.finish()) {
         Ok(()) => 0,
         Err(d) => {
             out.diag(d);
@@ -837,6 +837,29 @@ fn session(req: Request, env: EngineEnv) {
         }
     };
     let _ = tx.send(UiMsg::Done(code));
+}
+
+/// Installs the subscriber of a run and starts the phase recording. The phase layer is part of
+/// every registry that `trace` builds, so a run with a run directory installs one even without
+/// a trace filter; with one, the text layer writes `trace.log` of `root` (and to `also`).
+fn start_recording(
+    root: &std::path::Path,
+    filter: Option<&str>,
+    also: Option<Box<dyn Write + Send>>,
+) -> Result<(), Diagnostic> {
+    match filter {
+        Some(f) => {
+            sc_app::trace::init_subscriber_with(
+                Some(f),
+                Some(&root.join("trace.log")),
+                false,
+                also,
+            )?;
+        }
+        None => sc_app::trace::init_subscriber(None, None, false)?,
+    }
+    sc_app::phases::begin_run();
+    Ok(())
 }
 
 /// Reads terminal events until `stop` is set, polling so it never blocks in a read.

@@ -1329,3 +1329,38 @@ fn a_single_command_prints_its_output_as_before() {
     let v: serde_json::Value = serde_json::from_str(&out).unwrap();
     assert_eq!(v["modules"], 0, "{out}");
 }
+
+/// A run with a run directory writes `phases.json` (the version, the thread count and the
+/// rows), and `--no-phases` leaves it out. Each run is a process of its own: the recorder and
+/// the subscriber are global.
+#[test]
+fn a_run_writes_phases_json_unless_no_phases_is_given() {
+    let d = tempfile::tempdir().unwrap();
+    let flow = write(d.path(), "f.toml", TWO_STATS);
+    let sc = |run: &str, extra: &[&str]| {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_sc"))
+            .args(["run", &flow, "--color", "never", "--run-dir", run])
+            .args(extra)
+            .current_dir(d.path())
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    let on = d.path().join("on");
+    sc(on.to_str().unwrap(), &[]);
+    let text = std::fs::read_to_string(on.join("phases.json")).unwrap();
+    let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(v["schema_version"], 1, "{text}");
+    assert!(v["threads"].as_u64().unwrap() >= 1, "{text}");
+    assert!(v["phases"].is_array(), "{text}");
+    let off = d.path().join("off");
+    sc(off.to_str().unwrap(), &["--no-phases"]);
+    assert!(off.join("config.lock").is_file());
+    assert!(!off.join("phases.json").exists());
+}

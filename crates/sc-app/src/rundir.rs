@@ -28,6 +28,10 @@ pub const LAYOUT: &[(&str, &str)] = &[
         "The live events of the run: phases, work samples and copies of metrics, with times. Not a result; `sc watch` follows it.",
     ),
     (
+        "phases.json",
+        "The time of every step phase: calls, wall time, CPU time and the time with one thread busy. Written by every run unless `--no-phases` is given. Not a result.",
+    ),
+    (
         "trace.log",
         "The debug trace, written when a trace filter is given by `--trace` or `SC_LOG`. Not a result.",
     ),
