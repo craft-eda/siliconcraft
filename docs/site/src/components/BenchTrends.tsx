@@ -389,11 +389,28 @@ function MetricChart({ data, metric, only }: { data: TrendData; metric: TrendMet
   );
 }
 
-export default function BenchTrends({ data }: { data: TrendData }) {
+/** `lazy`: the charts of a group inside a closed `details` are drawn when it opens, so a page with
+ *  hundreds of them stays light. */
+export default function BenchTrends({ data, lazy = false }: { data: TrendData; lazy?: boolean }) {
   const [only, setOnly] = useState<number | null>(null);
+  const [shown, setShown] = useState(!lazy);
+  const root = useRef<HTMLDivElement>(null);
   const selectId = useId();
+  useEffect(() => {
+    if (!lazy) return;
+    const details = root.current?.closest("details");
+    if (!details) {
+      setShown(true);
+      return;
+    }
+    const sync = () => setShown(details.open);
+    sync();
+    details.addEventListener("toggle", sync);
+    return () => details.removeEventListener("toggle", sync);
+  }, [lazy]);
+  if (!shown) return <div ref={root} />;
   return (
-    <div className="bench-trends">
+    <div className="bench-trends" ref={root}>
       <div className="bench-picker">
         <label htmlFor={selectId}>Design </label>
         <select

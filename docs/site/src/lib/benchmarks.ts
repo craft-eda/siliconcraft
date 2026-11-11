@@ -68,6 +68,9 @@ export interface Row {
   equiv?: string;
   /** Both flows of a flow-compare row (`bench-compare.ts`). */
   compare?: CompareColumns;
+  /** The numbers of the steps, by the key of the registry (`Benchmarks.metrics`); absent when the
+   *  row has none (old files have the `cost.*` keys only). */
+  metrics?: Record<string, number>;
   marks: string[];
 }
 
@@ -103,7 +106,9 @@ export interface FlowChange {
 
 export interface Change {
   design_id: string;
-  kind: "newly_ok" | "newly_failing" | "area" | "cpu" | "equiv";
+  kind: "newly_ok" | "newly_failing" | "area" | "cpu" | "equiv" | "metric";
+  /** The key of the registry, for the kind `metric`. */
+  key?: string;
   from_status?: string;
   to_status?: string;
   from?: number;
@@ -118,10 +123,26 @@ export interface Target {
   changed: { from?: string; to?: string; items: Change[] };
 }
 
+/** One entry of the metric registry (`bench/metrics.toml`) as the generator writes it. */
+export interface RegistryEntry {
+  key: string;
+  /** The page it is drawn on; absent for a key of no stage. */
+  stage?: "synth" | "placement" | "cts" | "routing";
+  label: string;
+  unit: string;
+  digits: number;
+  better: "lower" | "higher" | "none";
+  change?: { abs?: number; pct?: number };
+  host_bound: boolean;
+  stage_timing: boolean;
+}
+
 export interface Benchmarks {
   git: { available: boolean; main_ref: string; note?: string };
   thresholds: { area_pct: number; cpu_pct: number; quiet_load_per_core: number };
   flow_changes: FlowChange[];
+  /** The registry in file order, `cost.*` expanded once per step. */
+  metrics?: RegistryEntry[];
   suites: Record<string, { targets: Record<string, Target> }>;
 }
 
@@ -163,14 +184,46 @@ export type MetricKey = {
 }[keyof Row];
 
 export interface Metric {
-  key: MetricKey;
+  /** A column of the row (`MetricKey`), or a key of the registry (`Row.metrics`). */
+  key: string;
   label: string;
   unit: string;
   /** Digits in a table cell. */
   digits: number;
   /** The value depends on the host (time, memory), so only runs of one host compare. */
   hostBound?: boolean;
+  /** The direction of an improvement, for a metric of the registry. */
+  better?: RegistryEntry["better"];
 }
+
+/** The value of a metric in a row: its column, or its key in the `metrics` of the row. */
+export function rowValue(r: Row, key: string): number | undefined {
+  const v = r.metrics?.[key] ?? (r as unknown as Record<string, unknown>)[key];
+  return typeof v === "number" ? v : undefined;
+}
+
+const toMetric = (e: RegistryEntry): Metric => ({
+  key: e.key,
+  label: e.label,
+  unit: e.unit,
+  digits: e.digits,
+  better: e.better,
+  ...(e.host_bound ? { hostBound: true } : {}),
+});
+
+/** The registry metrics drawn on a stage, in registry order, without the stage timing. */
+export const registryMetrics = (data: Pick<Benchmarks, "metrics">, stage: Stage["id"]): Metric[] =>
+  (data.metrics ?? []).filter((e) => e.stage === stage && !e.stage_timing).map(toMetric);
+
+/** The setup and hold slack of a stage, shown at the top of its page. */
+export const stageTiming = (data: Pick<Benchmarks, "metrics">, stage: Stage["id"]): Metric[] =>
+  (data.metrics ?? []).filter((e) => e.stage === stage && e.stage_timing).map(toMetric);
+
+/** The step of a registry key: its first segment, or the one after `cost.`. */
+export const stepOf = (key: string): string => {
+  const parts = key.split(".");
+  return parts[0] === "cost" ? (parts[1] ?? "cost") : (parts[0] ?? key);
+};
 
 const M = {
   ops: { key: "ops", label: "Word operations", unit: "", digits: 0 },
@@ -387,26 +440,71 @@ export interface BarChart {
 /** The metrics of a stage on a target: `trends` have values in two runs or more and are drawn over
  *  the runs; `bars` have them in one run and are drawn per design. A metric without any value is in
  *  neither. */
-export function splitCharts(stage: Stage, t: Target): { trends: Metric[]; bars: Metric[] } {
+export function splitCharts(stage: Stage, t: Target, extra: Metric[] = []): { trends: Metric[]; bars: Metric[] } {
+  return splitMetrics(t, [...stage.charts, ...extra]);
+}
+
+/** The metrics of `metrics` on a target, split as `splitCharts` does. */
+export function splitMetrics(t: Target, metrics: Metric[]): { trends: Metric[]; bars: Metric[] } {
   const trends: Metric[] = [];
   const bars: Metric[] = [];
-  for (const m of stage.charts) {
-    const runs = metricRuns(t, m).filter((run) => run.rows.some((r) => r[m.key] !== undefined)).length;
+  for (const m of metrics) {
+    const runs = metricRuns(t, m).filter((run) => run.rows.some((r) => rowValue(r, m.key) !== undefined)).length;
     if (runs > 1) trends.push(m);
     else if (runs === 1) bars.push(m);
   }
   return { trends, bars };
 }
 
+/** The charts of one step of the flow. */
+export interface StepGroup {
+  step: string;
+  trends: Metric[];
+  bars: Metric[];
+}
+
+/** The registry metrics of a target grouped by step, the steps in the order of their first
+ *  metric in the registry; a metric without a value is left out and so is a step without any. */
+export function stageGroups(t: Target, metrics: Metric[]): StepGroup[] {
+  const steps: string[] = [];
+  for (const m of metrics) if (!steps.includes(stepOf(m.key))) steps.push(stepOf(m.key));
+  return steps
+    .map((step) => ({ step, ...splitMetrics(t, metrics.filter((m) => stepOf(m.key) === step)) }))
+    .filter((g) => g.trends.length + g.bars.length > 0);
+}
+
+/** The text of a change of the changed list. `registry` names and formats a change of kind `metric`. */
+export function changeText(c: Change, registry: RegistryEntry[] = []): string {
+  const pct = c.pct === undefined ? "" : ` (${c.pct >= 0 ? "+" : ""}${c.pct.toFixed(1)} %)`;
+  switch (c.kind) {
+    case "newly_ok":
+      return `now ok (was ${c.from_status ?? "absent"})`;
+    case "newly_failing":
+      return `now ${c.to_status ?? "failing"} (was ${c.from_status ?? "absent"})`;
+    case "area":
+      return `area ${num(c.from, 1)} to ${num(c.to, 1)} um^2${pct}`;
+    case "cpu":
+      return `CPU time ${num(c.from, 1)} to ${num(c.to, 1)} s${pct}`;
+    case "equiv":
+      return `equivalence ${c.from_status ?? "absent"} to ${c.to_status ?? "absent"}`;
+    case "metric": {
+      const e = registry.find((x) => x.key === c.key);
+      const digits = e?.digits ?? 1;
+      const unit = e?.unit ? ` ${e.unit}` : "";
+      return `${e?.label ?? c.key ?? "metric"} ${num(c.from, digits)} to ${num(c.to, digits)}${unit}${pct}`;
+    }
+  }
+}
+
 /** One metric of the latest run that has it, per design. */
 export function barChart(t: Target, m: Metric): BarChart {
-  const run = metricRuns(t, m).findLast((r) => r.rows.some((row) => row[m.key] !== undefined)) ?? latestRun(t);
+  const run = metricRuns(t, m).findLast((r) => r.rows.some((row) => rowValue(row, m.key) !== undefined)) ?? latestRun(t);
   const rows = [...run.rows].sort((a, b) => a.design_id.localeCompare(b.design_id));
   return {
     label: m.label,
     unit: m.unit,
     rows: rows.map((r) => {
-      const value = r[m.key];
+      const value = rowValue(r, m.key);
       if (value !== undefined) return { name: r.design_id, value };
       return r.status === "ok" ? { name: r.design_id } : { name: r.design_id, failed: failureText(r) };
     }),
@@ -452,7 +550,7 @@ export function trendData(t: Target, metrics: Metric[]) {
   for (const m of metrics) {
     const keep = metricRuns(t, m);
     const series = designs.map((d) =>
-      runs.map((run) => (keep.includes(run) ? (find(run, d)?.[m.key] ?? null) : null)),
+      runs.map((run) => (keep.includes(run) ? (rowValue(find(run, d) ?? ({} as Row), m.key) ?? null) : null)),
     );
     values[m.key] = series;
     first[m.key] = Math.max(0, runs.findIndex((_, i) => series.some((s) => s[i] !== null)));
@@ -501,14 +599,14 @@ export interface OverviewTile {
  *  compared with the latest run over the designs both have. */
 export function overviewTile(t: Target, o: OverviewMetric): OverviewTile | undefined {
   const { metric: m, agg } = o;
-  const runs = metricRuns(t, m).filter((run) => run.rows.some((r) => r[m.key] !== undefined));
+  const runs = metricRuns(t, m).filter((run) => run.rows.some((r) => rowValue(r, m.key) !== undefined));
   const latest = runs[runs.length - 1];
   if (!latest) return undefined;
   const combine = (xs: number[]) => (agg === "sum" ? xs.reduce((a, b) => a + b, 0) : Math.max(...xs));
   const valuesOf = (run: Run) => {
     const out = new Map<string, number>();
     for (const r of run.rows) {
-      const v = r[m.key];
+      const v = rowValue(r, m.key);
       if (v !== undefined) out.set(r.design_id, v);
     }
     return out;

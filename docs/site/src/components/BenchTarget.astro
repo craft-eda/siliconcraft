@@ -5,11 +5,11 @@
 import BenchBars from "./BenchBars.astro";
 import BenchTrends from "./BenchTrends.tsx";
 import {
-  type Change,
   type Run,
   type Stage,
   type StageTarget,
   barChart,
+  changeText,
   failureText,
   latestRun,
   loadBenchmarks,
@@ -17,9 +17,14 @@ import {
   num,
   otherHostRuns,
   reachedStage,
+  rowValue,
+  registryMetrics,
   shortHash,
   splitCharts,
+  splitMetrics,
   stageFlowChanges,
+  stageGroups,
+  stageTiming,
   stampText,
   trendData,
 } from "../lib/benchmarks.ts";
@@ -41,26 +46,15 @@ const runText = (id?: string): string => {
 const rel = (x?: number): string => (x === undefined ? "" : x.toExponential(2));
 const agree = (a?: boolean): string => (a === undefined ? "" : a ? "agrees" : "disagrees");
 
-const pct = (c: Change): string =>
-  c.pct === undefined ? "" : `${c.pct >= 0 ? "+" : ""}${c.pct.toFixed(1)} %`;
-function changeText(c: Change): string {
-  switch (c.kind) {
-    case "newly_ok":
-      return `now ok (was ${c.from_status ?? "absent"})`;
-    case "newly_failing":
-      return `now ${c.to_status ?? "failing"} (was ${c.from_status ?? "absent"})`;
-    case "area":
-      return `area ${num(c.from, 1)} to ${num(c.to, 1)} um^2 (${pct(c)})`;
-    case "cpu":
-      return `CPU time ${num(c.from, 1)} to ${num(c.to, 1)} s (${pct(c)})`;
-    case "equiv":
-      return `equivalence ${c.from_status ?? "absent"} to ${c.to_status ?? "absent"}`;
-  }
-}
 const others = otherHostRuns(t);
-const flowChanges = loadBenchmarks().flow_changes;
+const all = loadBenchmarks();
+const flowChanges = all.flow_changes;
 const stageChanges = stageFlowChanges(stage, t, flowChanges);
+// The hand-picked charts and the stage timing stay open; every other registry metric is under the
+// `details` of its step.
 const { trends, bars } = splitCharts(stage, t);
+const timing = splitMetrics(t, stageTiming(all, stage.id));
+const groups = stageGroups(t, registryMetrics(all, stage.id));
 const reached = rows.filter((r) => reachedStage(stage, r)).length;
 const failed = rows.filter((r) => r.status !== "ok");
 const columnHead = (label: string, unit: string) => (unit ? `${label} (${unit})` : label);
@@ -96,7 +90,39 @@ const columnHead = (label: string, unit: string) => (unit ? `${label} (${unit})`
       </div>
     ) : null
   }
-  {trends.length + bars.length === 0 ? <p>No design of this target has a value at this stage yet.</p> : null}
+  {trends.length + bars.length + timing.trends.length + timing.bars.length === 0 ? <p>No design of this target has a value at this stage yet.</p> : null}
+  {
+    timing.trends.length + timing.bars.length > 0 ? (
+      <>
+        <p class="bench-block"><strong>Stage timing</strong>: setup and hold slack at the end of the stage.</p>
+        {timing.trends.length > 0 ? <BenchTrends data={trendData(t, timing.trends)} client:only="react" /> : null}
+        {timing.bars.length > 0 ? (
+          <div class="bench-bar-grid">
+            {timing.bars.map((m) => <BenchBars chart={barChart(t, m)} />)}
+          </div>
+        ) : null}
+      </>
+    ) : null
+  }
+  {
+    groups.length > 0 ? (
+      <>
+        <p class="bench-block"><strong>Every step of the stage</strong>, one section per step in flow order. Open a step to see its charts.</p>
+        {groups.map((g) => (
+          <details class="bench-more bench-step">
+            <summary>{g.step} ({g.trends.length + g.bars.length} metrics)</summary>
+            {g.trends.length > 0 ? <BenchTrends data={trendData(t, g.trends)} lazy client:only="react" /> : null}
+            {g.bars.length > 0 ? (
+              <div class="bench-bar-grid">
+                {g.bars.map((m) => <BenchBars chart={barChart(t, m)} />)}
+              </div>
+            ) : null}
+          </details>
+        ))}
+        <noscript><p>The trend lines need JavaScript. The bars show the latest values.</p></noscript>
+      </>
+    ) : null
+  }
 
   <div class="bench-scroll">
     <table class="bench-table">
@@ -116,7 +142,7 @@ const columnHead = (label: string, unit: string) => (unit ? `${label} (${unit})`
               {r.status === "ok" ? "ok" : failureText(r)}
               {r.marks.includes("timing_failed") ? <span class="bench-bad"> &#9670; timing failed</span> : null}
             </td>
-            {stage.columns.map((c) => <td class="num">{num(r[c.key], c.digits)}</td>)}
+            {stage.columns.map((c) => <td class="num">{num(rowValue(r, c.key), c.digits)}</td>)}
             {synth ? (
               <td>
                 {r.marks.includes("not_proved_equivalent") ? (
@@ -186,7 +212,7 @@ const columnHead = (label: string, unit: string) => (unit ? `${label} (${unit})`
     stageChanges.length > 0 ? (
       <details class="bench-more" open>
         <summary>Changes of the flow at this stage</summary>
-        <p>Rows before and after a change do not compare; the trend lines break there.</p>
+        <p>Rows before and after a change do not compare; the trend lines run on across the change.</p>
         <ul class="bench-flow-changes">
           {stageChanges.map((c) => (
             <li>
@@ -210,7 +236,7 @@ const columnHead = (label: string, unit: string) => (unit ? `${label} (${unit})`
         <ul>
           {t.changed.items.map((c) => (
             <li>
-              <code>{c.design_id}</code>: {changeText(c)}
+              <code>{c.design_id}</code>: {changeText(c, all.metrics ?? [])}
             </li>
           ))}
         </ul>
