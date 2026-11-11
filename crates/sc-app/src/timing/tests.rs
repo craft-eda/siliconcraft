@@ -361,7 +361,7 @@ fn timing_report_meta_classifies_strings() {
     assert_eq!(s.kind, CommandKind::Query);
     assert_eq!(s.knobs, m.knobs);
     let p = reg.command("timing.paths").unwrap().meta();
-    assert_eq!(p.plain_strings, ["clock", "endpoint", "through"]);
+    assert_eq!(p.plain_strings, ["clock", "endpoint", "through", "from"]);
     assert_eq!(p.kind, CommandKind::Query);
     assert_eq!(p.requires, m.requires);
     // Every timing command is experimental.
@@ -2107,5 +2107,159 @@ fn the_source_latency_is_added_once_at_the_ports() {
     assert!(
         (launch["latency"].as_f64().unwrap() - (500.0 + net[1])).abs() < 1e-6,
         "{launch}"
+    );
+}
+
+/// The flags a viewer adds to `timing.paths` are off by default: the output of a plain call has
+/// none of their fields. With them a page is the window of the same order.
+#[test]
+fn timing_paths_flags_page_the_same_order_and_keep_the_plain_output() {
+    let reg = standard();
+    let dir = tempfile::tempdir().unwrap();
+    let mut ctx = session(&reg, dir.path());
+    let all = run(
+        &reg,
+        "timing.paths",
+        &mut ctx,
+        json!({"check": "setup", "count": 10}),
+    )
+    .unwrap();
+    let all_paths = all["paths"].as_array().unwrap().clone();
+    assert_eq!(all_paths.len(), 5);
+    for key in ["scanned", "truncated"] {
+        assert!(all.get(key).is_none(), "{key}");
+    }
+    for p in &all_paths {
+        assert!(p.get("depth").is_none());
+        assert!(p["launch"].get("propagated").is_none());
+        for q in p["points"].as_array().unwrap() {
+            assert!(q.get("x").is_none() && q.get("rect").is_none());
+        }
+    }
+    // A window from `skip` is the same paths of the order.
+    let page = run(
+        &reg,
+        "timing.paths",
+        &mut ctx,
+        json!({"check": "setup", "count": 2, "skip": 2}),
+    )
+    .unwrap();
+    assert_eq!(page["paths"], json!(all_paths[2..4]));
+    // Rows have no points and say how many nets the path crossed.
+    let rows = run(
+        &reg,
+        "timing.paths",
+        &mut ctx,
+        json!({"check": "setup", "count": 10, "points": false}),
+    )
+    .unwrap();
+    for (r, p) in rows["paths"].as_array().unwrap().iter().zip(&all_paths) {
+        assert_eq!(r["points"], json!([]));
+        let nets = p["points"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|q| q["kind"] == "net")
+            .count();
+        assert_eq!(r["depth"], nets);
+        assert_eq!(r["endpoint"], p["endpoint"]);
+    }
+    // The detail says whether the clock latency is propagated.
+    let d = run(
+        &reg,
+        "timing.paths",
+        &mut ctx,
+        json!({"check": "setup", "count": 1, "detail": true}),
+    )
+    .unwrap();
+    assert_eq!(d["paths"][0]["launch"]["propagated"], false);
+    assert_eq!(d["paths"][0]["capture"]["propagated"], false);
+    // A page has at most 1000 paths, the offset at most 1000000, each with its code.
+    let e = run(
+        &reg,
+        "timing.paths",
+        &mut ctx,
+        json!({"check": "setup", "count": 1001, "skip": 1}),
+    )
+    .unwrap_err();
+    assert_eq!(e.code().as_str(), "TIM0725");
+    let e = run(
+        &reg,
+        "timing.paths",
+        &mut ctx,
+        json!({"check": "setup", "count": 1, "skip": 1_000_001}),
+    )
+    .unwrap_err();
+    assert_eq!(e.code().as_str(), "TIM0726");
+    // A slack range: the paths below the bound, and none when it is below all of them.
+    let worst = all_paths[0]["slack"].as_f64().unwrap();
+    let range = run(
+        &reg,
+        "timing.paths",
+        &mut ctx,
+        json!({"check": "setup", "count": 10, "slack_max": worst + 1e-9}),
+    )
+    .unwrap();
+    assert_eq!(range["paths"].as_array().unwrap().len(), 1);
+    assert_eq!(range["scanned"].as_u64().unwrap() >= 1, true);
+}
+
+/// `timing.summary` gives the figures of the timer: the worst slack of the golden design is the
+/// smallest setup slack of its endpoints, to the bit, and the histogram holds each endpoint once.
+#[test]
+fn timing_summary_gives_the_figures_and_a_histogram_of_the_endpoint_slacks() {
+    let reg = standard();
+    let dir = tempfile::tempdir().unwrap();
+    let mut ctx = session(&reg, dir.path());
+    let s = run(&reg, "timing.summary", &mut ctx, json!({})).unwrap();
+    let wns = GOLDEN
+        .iter()
+        .flat_map(|g| g[..2].iter().map(|b| f64::from_bits(*b)))
+        .fold(f64::INFINITY, f64::min);
+    assert_eq!(s["clocks"][0]["name"], "clk");
+    assert_eq!(
+        s["clocks"][0]["setup"]["wns"].as_f64().unwrap().to_bits(),
+        wns.to_bits()
+    );
+    assert_eq!(s["clocks"][0]["setup"]["failing"], 1);
+    assert_eq!(s["endpoints"], 5);
+    assert_eq!(s["corner"], "tt");
+    assert_eq!(s["wire_model"], "none");
+    let counts: u64 = s["checks"][0]["histogram"]["counts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c.as_u64().unwrap())
+        .sum();
+    assert_eq!(counts, 5);
+    assert_eq!(s["checks"][1]["check"], "hold");
+}
+
+/// The commands a viewer may run on a served view, and only those.
+#[test]
+fn the_servable_commands_are_the_read_only_queries_a_viewer_asks() {
+    let reg = standard();
+    let servable: Vec<(&str, bool)> = reg
+        .commands()
+        .map(|c| c.meta())
+        .filter(|m| m.servable)
+        .map(|m| (m.id, m.needs_timer))
+        .collect();
+    assert_eq!(
+        servable,
+        [
+            ("cts.report", false),
+            ("timing.clock_latency", true),
+            ("timing.clock_skew", true),
+            ("timing.paths", true),
+            ("timing.slack", true),
+            ("timing.summary", true),
+        ]
+    );
+    assert!(
+        reg.commands()
+            .map(|c| c.meta())
+            .filter(|m| m.servable)
+            .all(|m| m.kind == CommandKind::Query)
     );
 }

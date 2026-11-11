@@ -34,6 +34,71 @@ pub fn histogram(check: Check, slacks: &[f64], edges: &[f64]) -> Histogram {
     }
 }
 
+/// The most bins of an [`auto_histogram`].
+pub const MAX_BINS: usize = 64;
+
+/// A slack histogram whose bin width is chosen from the data. Bin `i` is the slacks from
+/// `first + i * width` up to but not including `first + (i + 1) * width`; a slack on an edge is in
+/// the bin that starts there.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AutoHistogram {
+    /// The width of a bin in ps.
+    pub width: f64,
+    /// The lower edge of the first bin in ps.
+    pub first: f64,
+    /// The count of each bin; empty when there is no slack.
+    pub counts: Vec<u64>,
+}
+
+/// The histogram of `slacks` with the smallest width of 1, 2 or 5 times a power of ten in ps for
+/// which the bins from the one of the worst slack to the one of the best slack are at most
+/// [`MAX_BINS`]. `first` is a multiple of the width, so 0 is always an edge and no bin holds both
+/// failing and passing endpoints. `-0.0` is written `0.0`.
+#[must_use]
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss,
+    reason = "bin indices are small non-negative whole numbers"
+)]
+pub fn auto_histogram(slacks: &[f64]) -> AutoHistogram {
+    let (lo, hi) = slacks
+        .iter()
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), &s| {
+            (a.min(s), b.max(s))
+        });
+    if !lo.is_finite() {
+        return AutoHistogram {
+            width: 1.0,
+            first: 0.0,
+            counts: Vec::new(),
+        };
+    }
+    let mut width = 1.0;
+    'found: for k in -3..=15 {
+        for m in [1.0, 2.0, 5.0] {
+            let w = m * 10f64.powi(k);
+            let n = ((hi / w).floor() - (lo / w).floor()) + 1.0;
+            if n <= MAX_BINS as f64 {
+                width = w;
+                break 'found;
+            }
+        }
+    }
+    let first_ix = (lo / width).floor();
+    let bins = ((hi / width).floor() - first_ix) as usize + 1;
+    let mut counts = vec![0_u64; bins];
+    for &s in slacks {
+        let ix = (((s / width).floor() - first_ix) as usize).min(bins - 1);
+        counts[ix] += 1;
+    }
+    AutoHistogram {
+        width,
+        first: first_ix * width + 0.0,
+        counts,
+    }
+}
+
 impl Histogram {
     /// The label of bin `i`: `all`, `< e0`, `[e0, e1)` or `>= en`, with the edges rounded to
     /// `digits` decimals.

@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use crate::fixture::Running;
 use crate::timing::{call, checkpoint, get, ready, run, serve, session};
 
-fn post(server: &Running, name: &str, body: &Value) -> (u16, Value) {
+pub(crate) fn post(server: &Running, name: &str, body: &Value) -> (u16, Value) {
     let path = format!("/v1/{}/cmd/{name}", server.cid);
     let mut c =
         sc_tiles::http::Conn::connect(&sc_tiles::http::Target::Unix(server.sock.clone())).unwrap();

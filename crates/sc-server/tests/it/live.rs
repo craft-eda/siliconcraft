@@ -787,7 +787,7 @@ fn a_new_view_cancels_the_timer_build_of_the_old_one() {
     let cid0 = s0["content_id"].as_str().unwrap().to_owned();
     // The build of the first view is held at the gate, running.
     sc_server::gate::arm();
-    let (code, _) = get(server, &format!("/v1/{cid0}/timing/summary"));
+    let (code, _) = get(server, &format!("/v1/{cid0}/cmd/timing.summary"));
     assert_eq!(code, 202);
     let t = std::time::Instant::now();
     while sc_server::gate::reached() < 1 {
@@ -837,7 +837,7 @@ fn an_old_view_that_never_ran_a_timer_does_not_start_one() {
     let (_, s1) = get(server, "/v1/status?after_epoch=0");
     assert_eq!(s1["previous_content_id"], cid0);
     sc_server::gate::arm();
-    let (code, v) = get(server, &format!("/v1/{cid0}/timing/summary"));
+    let (code, v) = get(server, &format!("/v1/{cid0}/cmd/timing.summary"));
     assert_eq!(code, 409, "{v}");
     assert_eq!(v["state"]["short"], "superseded");
     std::thread::sleep(Duration::from_millis(300));

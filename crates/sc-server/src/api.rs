@@ -7,7 +7,7 @@ use hyper::body::{Bytes, Incoming};
 use hyper::header::{ALLOW, CACHE_CONTROL, CONTENT_TYPE, HeaderValue, IF_NONE_MATCH};
 use hyper::{Method, Request, Response, StatusCode};
 use sc_app::inspect::{self, Connection, Endpoint, Entry, Kind, Page, PinPoint, Properties};
-use sc_app::served_timing::{Check, PathQuery, QueryError, TimerModel};
+use sc_app::served_timing::TimerModel;
 
 use serde_json::{Value, json};
 
@@ -289,98 +289,6 @@ fn inspect_reply(
     }
 }
 
-/// The check a `check` parameter names.
-fn check_param(text: &str) -> Result<Check, ApiError> {
-    match text {
-        "setup" => Ok(Check::Setup),
-        "hold" => Ok(Check::Hold),
-        _ => Err(ApiError::bad("`check` is `setup` or `hold`")),
-    }
-}
-
-/// A name filter of `timing/paths`, no longer than the text limit.
-fn name_param(query: &Query, key: &str, config: &Config) -> Result<Option<String>, ApiError> {
-    match query.get(key) {
-        Some("") => Err(ApiError::bad(&format!("`{key}` is empty"))),
-        Some(v) if v.len() > config.limits.max_text => Err(ApiError::bad(&format!(
-            "`{key}` is longer than {} bytes",
-            config.limits.max_text
-        ))),
-        Some(v) => Ok(Some(v.to_owned())),
-        None => Ok(None),
-    }
-}
-
-/// A slack bound in ps: a finite number.
-fn slack_param(query: &Query, key: &str) -> Result<Option<f64>, ApiError> {
-    match query.get(key) {
-        None => Ok(None),
-        Some(v) => match v.parse::<f64>() {
-            Ok(x) if x.is_finite() => Ok(Some(x)),
-            _ => Err(ApiError::bad(&format!("`{key}` is not a finite number"))),
-        },
-    }
-}
-
-/// The paths request of `timing/paths`, checked against the limits (never clamped).
-fn path_query(query: &Query, config: &Config, list: bool) -> Result<PathQuery, ApiError> {
-    query.only(if list {
-        &[
-            "check",
-            "count",
-            "skip",
-            "from",
-            "through",
-            "to",
-            "clock",
-            "slack_min",
-            "slack_max",
-        ][..]
-    } else {
-        &[
-            "check",
-            "from",
-            "through",
-            "to",
-            "clock",
-            "slack_min",
-            "slack_max",
-        ][..]
-    })?;
-    let check = check_param(
-        query
-            .get("check")
-            .ok_or_else(|| ApiError::bad("`check` is required"))?,
-    )?;
-    let count: usize = if list {
-        query.number("count", config.default_page)?
-    } else {
-        1
-    };
-    if count == 0 || count > config.max_paths {
-        return Err(ApiError::bad("`count` is zero or above the limit"));
-    }
-    let skip: usize = if list { query.number("skip", 0)? } else { 0 };
-    if skip > config.max_path_walk {
-        return Err(ApiError::bad("`skip` is above the limit"));
-    }
-    let slack_min = slack_param(query, "slack_min")?;
-    let slack_max = slack_param(query, "slack_max")?;
-    Ok(PathQuery {
-        check,
-        count,
-        skip,
-        slack_min,
-        slack_max,
-        walk: config.max_path_walk,
-        from: name_param(query, "from", config)?,
-        through: name_param(query, "through", config)?,
-        to: name_param(query, "to", config)?,
-        clock: name_param(query, "clock", config)?,
-        scan: config.max_path_scan,
-    })
-}
-
 fn timing_state_reply(state: &Value, cid: &str) -> Response<Full<Bytes>> {
     let mut v = json!({"content_id": cid});
     if let (Some(map), Some(src)) = (v.as_object_mut(), state.as_object()) {
@@ -408,39 +316,6 @@ fn timer_or_state(view: &View) -> Result<Arc<TimerModel>, Response<Full<Bytes>>>
     }
 }
 
-/// The reply of a path request: the body, or the error of the query.
-fn timing_answer<T: serde::Serialize>(
-    config: &Config,
-    cid: &str,
-    work: Result<Result<Option<T>, QueryError>, tokio::task::JoinError>,
-) -> Response<Full<Bytes>> {
-    let query_error = |status, code, d: &sc_api::diag::Diagnostic| {
-        error_reply(&ApiError::new(
-            status,
-            code,
-            &format!("{}: {}", d.code().as_str(), d.message),
-        ))
-    };
-    match work {
-        Ok(Ok(Some(out))) => {
-            let mut body = serde_json::to_value(out).unwrap_or(Value::Null);
-            body["content_id"] = json!(cid);
-            capped_reply(config, &body)
-        }
-        Ok(Ok(None)) => error_reply(&ApiError::not_found("there is no such path")),
-        Ok(Err(QueryError::Name(d))) => query_error(StatusCode::BAD_REQUEST, "invalid_params", &d),
-        Ok(Err(QueryError::Timer(d))) => {
-            query_error(StatusCode::INTERNAL_SERVER_ERROR, "internal", &d)
-        }
-        Ok(Err(QueryError::Busy)) => error_reply(&ApiError::new(
-            StatusCode::TOO_MANY_REQUESTS,
-            "busy",
-            "another request is walking paths of this timer; ask again",
-        )),
-        Err(_) => error_reply(&ApiError::internal("the query did not finish")),
-    }
-}
-
 /// A timing body, refused with 413 when its text is over the limit of timing replies.
 fn capped_reply(config: &Config, body: &Value) -> Response<Full<Bytes>> {
     let text = body.to_string();
@@ -454,85 +329,24 @@ fn capped_reply(config: &Config, body: &Value) -> Response<Full<Bytes>> {
     json_text_reply(StatusCode::OK, text, false)
 }
 
-/// `GET /v1/{cid}/timing/...`: the state, the summary and the paths. Never waits for the build.
-async fn timing_get(
-    state: Arc<State>,
-    view: Arc<View>,
-    rest: Vec<String>,
-    query: Query,
-) -> Response<Full<Bytes>> {
-    let config = &state.hub.config;
-    match rest.as_slice() {
+/// `GET /v1/{cid}/timing/state`: the state of the timer of the view. Never waits for the build and
+/// never starts it. What the timer computes is asked with the commands (`cmd/{name}`).
+fn timing_get(view: &View, rest: &[String], query: &Query) -> Response<Full<Bytes>> {
+    match rest {
         [s] if s == "state" => match query.only(&[]) {
             Ok(()) => timing_state_reply(&view.timing.state(), &view.cid),
             Err(e) => error_reply(&e),
         },
-        [s] if s == "summary" => {
-            if let Err(e) = query.only(&["check"]) {
-                return error_reply(&e);
-            }
-            let only = match query.get("check").map(check_param).transpose() {
-                Ok(c) => c,
-                Err(e) => return error_reply(&e),
-            };
-            let model = match timer_or_state(&view) {
-                Ok(m) => m,
-                Err(r) => return r,
-            };
-            let mut body = serde_json::to_value(model.summary()).unwrap_or(Value::Null);
-            if let (Some(c), Some(list)) = (only, body["checks"].as_array_mut()) {
-                list.retain(|x| x["check"] == c.name());
-            }
-            body["content_id"] = json!(view.cid);
-            capped_reply(config, &body)
-        }
-        [s] if s == "paths" => {
-            let q = match path_query(&query, config, true) {
-                Ok(q) => q,
-                Err(e) => return error_reply(&e),
-            };
-            let model = match timer_or_state(&view) {
-                Ok(m) => m,
-                Err(r) => return r,
-            };
-            let work = tokio::task::spawn_blocking(move || model.paths(&q));
-            timing_answer(config, &view.cid, work.await.map(|r| r.map(Some)))
-        }
-        [s, n] if s == "path" => {
-            let n: usize = match n.parse() {
-                Ok(n) if n < config.max_path_walk => n,
-                _ => return error_reply(&ApiError::bad("`n` is not a number below the limit")),
-            };
-            let q = match path_query(&query, config, false) {
-                Ok(q) => q,
-                Err(e) => return error_reply(&e),
-            };
-            let model = match timer_or_state(&view) {
-                Ok(m) => m,
-                Err(r) => return r,
-            };
-            let cid = view.cid.clone();
-            let work = tokio::task::spawn_blocking(move || {
-                let index = view.net_index.get(&view.snapshot.design);
-                model.path(&view.snapshot.design, index, &q, n)
-            });
-            match work.await {
-                Ok(Ok(None)) => error_reply(&ApiError::not_found("there is no such path")),
-                Ok(Ok(Some(p))) => timing_answer(config, &cid, Ok(Ok(Some(p)))),
-                Ok(Err(e)) => timing_answer::<()>(config, &cid, Ok(Err(e))),
-                Err(_) => error_reply(&ApiError::internal("the query did not finish")),
-            }
-        }
         _ => error_reply(&ApiError::not_found("no such route")),
     }
 }
 
 /// Finds the view of `cid` and answers a timing route.
-async fn timing_route(
+fn timing_route(
     state: &Arc<State>,
     cid: &str,
     rest: &[&str],
-    query: Query,
+    query: &Query,
 ) -> Response<Full<Bytes>> {
     let Some(view) = state.hub.view_for(cid) else {
         return error_reply(&ApiError::not_found("unknown content id"));
@@ -541,7 +355,7 @@ async fn timing_route(
         Ok(v) => v,
         Err(e) => return error_reply(&e),
     };
-    timing_get(Arc::clone(state), view, rest, query).await
+    timing_get(&view, &rest, query)
 }
 
 /// The JSON object of the query string of a `GET` command request: a value that reads as a
@@ -886,7 +700,7 @@ pub(crate) async fn route(state: Arc<State>, req: Request<Incoming>) -> Response
             }
         }
         ["", "v1", cid, "cmd", name] => cmd_run(&state, cid, name, Ok(query_params(&query))).await,
-        ["", "v1", cid, "timing", rest @ ..] => timing_route(&state, cid, rest, query).await,
+        ["", "v1", cid, "timing", rest @ ..] => timing_route(&state, cid, rest, &query),
         ["", "v1", cid, rest @ ..] if !rest.is_empty() => {
             let Some(view) = state.hub.view_for(cid) else {
                 return error_reply(&ApiError::not_found("unknown content id"));

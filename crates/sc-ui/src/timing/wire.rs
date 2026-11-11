@@ -1,7 +1,7 @@
-//! The wire types of the timing routes of `sc serve` and the calls that fetch them. Blocking:
-//! they run on the job threads of the session, never on the UI thread.
-
-use std::fmt::Write as _;
+//! The wire types of the timing answers of `sc serve` and the calls that fetch them. The state is
+//! the timing route of the lifecycle; the figures and the paths are what the commands
+//! `timing.summary` and `timing.paths` answer on the command route, read into the types the panels
+//! use. Blocking: they run on the job threads of the session, never on the UI thread.
 
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -416,29 +416,6 @@ impl PathFilter {
             .filter(|s| !s.is_empty())
             .count()
     }
-
-    /// The query part (`&from=...`) for the set names, percent-encoded.
-    #[must_use]
-    pub fn query(&self) -> String {
-        let mut out = String::new();
-        for (k, v) in [
-            ("from", &self.from),
-            ("through", &self.through),
-            ("to", &self.to),
-            ("clock", &self.clock),
-        ] {
-            if !v.is_empty() {
-                out.push('&');
-                out.push_str(k);
-                out.push('=');
-                out.push_str(&crate::client::encode(v));
-            }
-        }
-        if let Some(r) = self.range {
-            let _ = write!(out, "&slack_min={}&slack_max={}", r.lo, r.hi);
-        }
-        out
-    }
 }
 
 /// `setup` or `hold`.
@@ -457,6 +434,280 @@ impl Check {
             Check::Setup => "setup",
             Check::Hold => "hold",
         }
+    }
+}
+
+/// The parameters of `timing.paths` for a window of the table (`full` false: rows without points)
+/// or one path with its points and places (`full` true), with the names and the slack range of
+/// the filter.
+pub(super) fn paths_params(
+    check: Check,
+    filter: &PathFilter,
+    skip: usize,
+    count: usize,
+    full: bool,
+) -> Value {
+    let mut p = json!({
+        "check": check.name(),
+        "skip": skip,
+        "count": count,
+        "points": full,
+        "detail": full,
+    });
+    for (k, v) in [
+        ("from", &filter.from),
+        ("through", &filter.through),
+        ("endpoint", &filter.to),
+        ("clock", &filter.clock),
+    ] {
+        if !v.is_empty() {
+            p[k] = json!(v);
+        }
+    }
+    if let Some(r) = filter.range {
+        p["slack_min"] = json!(r.lo);
+        p["slack_max"] = json!(r.hi);
+    }
+    p
+}
+
+/// The launch side as `timing.paths` gives it.
+#[derive(Deserialize)]
+struct LaunchRaw {
+    #[serde(default)]
+    clock: Option<String>,
+    #[serde(default)]
+    edge: String,
+    #[serde(default)]
+    kind: String,
+    #[serde(default)]
+    start: String,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    cell: Option<String>,
+    #[serde(default)]
+    clock_time: f64,
+    #[serde(default)]
+    latency: f64,
+    #[serde(default)]
+    ext_delay: Option<f64>,
+    #[serde(default)]
+    borrow: Option<f64>,
+    #[serde(default)]
+    propagated: Option<bool>,
+}
+
+/// The capture side as `timing.paths` gives it.
+#[derive(Deserialize)]
+struct CaptureRaw {
+    #[serde(default)]
+    clock: Option<String>,
+    #[serde(default)]
+    edge: String,
+    #[serde(default)]
+    kind: String,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    cell: Option<String>,
+    #[serde(default)]
+    check: String,
+    #[serde(default)]
+    edge_time: f64,
+    #[serde(default)]
+    latency: f64,
+    #[serde(default)]
+    check_delta: f64,
+    #[serde(default)]
+    uncertainty_delta: f64,
+    #[serde(default)]
+    propagated: Option<bool>,
+}
+
+/// A point as `timing.paths` gives it: `name` is the pin or the net, `cell` the library cell.
+#[derive(Deserialize)]
+struct PointRaw {
+    kind: String,
+    name: String,
+    #[serde(default)]
+    cell: Option<String>,
+    #[serde(default)]
+    fanout: Option<u32>,
+    #[serde(default)]
+    cap: Option<f64>,
+    #[serde(default)]
+    slew: Option<f64>,
+    #[serde(default)]
+    incr: f64,
+    #[serde(default)]
+    at: f64,
+    #[serde(default)]
+    edge: String,
+    #[serde(default)]
+    x: Option<i32>,
+    #[serde(default)]
+    y: Option<i32>,
+    #[serde(default)]
+    rect: Option<[i32; 4]>,
+}
+
+/// A path as `timing.paths` gives it.
+#[derive(Deserialize)]
+struct PathRaw {
+    #[serde(default)]
+    check: String,
+    endpoint: String,
+    #[serde(default)]
+    edge: String,
+    slack: f64,
+    arrival: f64,
+    required: f64,
+    launch: LaunchRaw,
+    #[serde(default)]
+    capture: Option<CaptureRaw>,
+    #[serde(default)]
+    points: Vec<PointRaw>,
+    #[serde(default)]
+    depth: Option<u32>,
+}
+
+/// The output of `timing.paths`.
+#[derive(Deserialize)]
+pub(super) struct PathsRaw {
+    #[serde(default)]
+    check: String,
+    paths: Vec<PathRaw>,
+    #[serde(default)]
+    scanned: Option<usize>,
+    #[serde(default)]
+    truncated: bool,
+}
+
+impl PathRaw {
+    /// The nets on the path: given for a row, counted in the points of a path.
+    fn depth(&self) -> u32 {
+        self.depth.unwrap_or_else(|| {
+            u32::try_from(self.points.iter().filter(|p| p.kind == "net").count())
+                .unwrap_or(u32::MAX)
+        })
+    }
+
+    /// The data delay: the arrival less the arrival of the launch clock at the start.
+    fn delay(&self) -> f64 {
+        self.arrival - (self.launch.clock_time + self.launch.latency)
+    }
+
+    fn row(&self, id: usize) -> PathRow {
+        PathRow {
+            id,
+            startpoint: self.launch.start.clone(),
+            endpoint: self.endpoint.clone(),
+            launch_clock: self.launch.clock.clone(),
+            capture_clock: self.capture.as_ref().and_then(|c| c.clock.clone()),
+            edge: self.edge.clone(),
+            slack: self.slack,
+            depth: self.depth(),
+            delay: self.delay(),
+        }
+    }
+
+    fn full(&self, id: usize, check: &str) -> PathFull {
+        let l = &self.launch;
+        PathFull {
+            id,
+            check: if self.check.is_empty() {
+                check.to_owned()
+            } else {
+                self.check.clone()
+            },
+            startpoint: l.start.clone(),
+            endpoint: self.endpoint.clone(),
+            launch_clock: l.clock.clone(),
+            capture_clock: self.capture.as_ref().and_then(|c| c.clock.clone()),
+            edge: self.edge.clone(),
+            slack: self.slack,
+            arrival: self.arrival,
+            required: self.required,
+            depth: self.depth(),
+            delay: self.delay(),
+            launch: Launch {
+                clock: l.clock.clone(),
+                edge: l.edge.clone(),
+                kind: l.kind.clone(),
+                name: l.name.clone(),
+                cell: l.cell.clone(),
+                edge_time: l.clock_time,
+                latency: l.latency,
+                propagated: l.propagated.unwrap_or(false),
+                ext_delay: l.ext_delay,
+                borrow: l.borrow,
+            },
+            capture: self.capture.as_ref().map(|c| Capture {
+                clock: c.clock.clone(),
+                edge: c.edge.clone(),
+                kind: c.kind.clone(),
+                name: c.name.clone(),
+                cell: c.cell.clone(),
+                edge_time: c.edge_time,
+                latency: c.latency,
+                propagated: c.propagated.unwrap_or(false),
+                // The timer does not remove it.
+                reconvergence_pessimism: None,
+                uncertainty: c.uncertainty_delta,
+                check: c.check.clone(),
+                check_delta: c.check_delta,
+            }),
+            points: self
+                .points
+                .iter()
+                .map(|p| {
+                    let pin = p.kind == "pin";
+                    Point {
+                        kind: p.kind.clone(),
+                        pin: p.name.clone(),
+                        // The instance of a cell pin: the flat name without the pin name.
+                        cell: p
+                            .cell
+                            .as_ref()
+                            .filter(|_| pin)
+                            .and_then(|_| p.name.rsplit_once('/').map(|(i, _)| i.to_owned())),
+                        master: p.cell.clone(),
+                        fanout: p.fanout,
+                        cap: p.cap,
+                        slew: p.slew,
+                        incr: p.incr,
+                        arrival: p.at,
+                        edge: p.edge.clone(),
+                        x: p.x,
+                        y: p.y,
+                        rect: p.rect,
+                    }
+                })
+                .collect(),
+        }
+    }
+}
+
+impl PathsRaw {
+    /// The rows of a window that starts at `skip`: the id is the place in the order.
+    pub(super) fn rows(&self, skip: usize) -> PathsReply {
+        PathsReply {
+            check: self.check.clone(),
+            paths: self
+                .paths
+                .iter()
+                .enumerate()
+                .map(|(i, p)| p.row(skip + i))
+                .collect(),
+            scanned: self.scanned,
+            truncated: self.truncated,
+        }
+    }
+
+    /// The path at place `n`, which a window of one path from `n` holds.
+    pub(super) fn full(&self, n: usize) -> Option<PathFull> {
+        self.paths.first().map(|p| p.full(n, &self.check))
     }
 }
 
@@ -558,8 +809,16 @@ fn state_of(v: &Value) -> StateWire {
 }
 
 impl Api {
-    fn timing_get<T: for<'de> Deserialize<'de>>(&self, path: &str) -> Result<Timed<T>, Fail> {
-        let (status, body) = self.call_raw("GET", path, None)?;
+    /// `POST /v1/{cid}/cmd/{name}`: the command `name` with `params`; the output, or the state of
+    /// the timer while it has none (202, 409).
+    fn timing_cmd<T: for<'de> Deserialize<'de>>(
+        &self,
+        cid: &str,
+        name: &str,
+        params: &Value,
+    ) -> Result<Timed<T>, Fail> {
+        let path = format!("/v1/{cid}/cmd/{name}");
+        let (status, body) = self.call_raw("POST", &path, Some(params))?;
         match status {
             200 => serde_json::from_slice(&body)
                 .map(Timed::Ready)
@@ -618,7 +877,7 @@ pub fn serve(api: &Api, ask: Ask) -> Answer {
             .timing_state(cid)
             .map_or_else(|e| reply_of_fail(&e), Reply::State),
         Ask::Summary { cid } => reply_of(
-            api.timing_get(&format!("/v1/{cid}/timing/summary")),
+            api.timing_cmd(cid, "timing.summary", &json!({})),
             Reply::Summary,
         ),
         Ask::Paths {
@@ -628,26 +887,29 @@ pub fn serve(api: &Api, ask: Ask) -> Answer {
             skip,
             count,
         } => reply_of(
-            api.timing_get(&format!(
-                "/v1/{cid}/timing/paths?check={}&skip={skip}&count={count}{}",
-                check.name(),
-                filter.query()
-            )),
-            Reply::Paths,
+            api.timing_cmd(
+                cid,
+                "timing.paths",
+                &paths_params(*check, filter, *skip, *count, false),
+            ),
+            |r: PathsRaw| Reply::Paths(r.rows(*skip)),
         ),
         Ask::Path {
             cid,
             check,
             filter,
             n,
-        } => reply_of(
-            api.timing_get(&format!(
-                "/v1/{cid}/timing/path/{n}?check={}{}",
-                check.name(),
-                filter.query()
-            )),
-            |p: PathFull| Reply::Path(Box::new(p)),
-        ),
+        } => match api.timing_cmd::<PathsRaw>(
+            cid,
+            "timing.paths",
+            &paths_params(*check, filter, *n, 1, true),
+        ) {
+            Ok(Timed::Ready(r)) => r
+                .full(*n)
+                .map_or(Reply::Missing, |p| Reply::Path(Box::new(p))),
+            Ok(Timed::Pending(s)) => Reply::Pending(s),
+            Err(e) => reply_of_fail(&e),
+        },
         Ask::Cancel { cid } => api
             .timing_post(cid, "cancel")
             .map_or_else(|e| reply_of_fail(&e), Reply::State),

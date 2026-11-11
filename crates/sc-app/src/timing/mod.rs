@@ -20,6 +20,7 @@ mod drc;
 mod io_latency;
 mod query;
 mod report;
+mod summary;
 mod write_spef;
 
 /// The knob namespaces every timing command reads. `opt`, `map` and `synth` are the values the
@@ -39,6 +40,7 @@ const KNOBS_NO_MODEL: &[&str] = &["timing", "wire", "kernel.backend.sta"];
 /// Adds the timing commands to `reg`.
 pub(crate) fn add_all(reg: &mut Registry) {
     report::add(reg);
+    summary::add(reg);
     drc::add(reg);
     query::add(reg);
     clocks::add(reg);
@@ -111,7 +113,7 @@ pub(crate) fn served_model(ctx: &Ctx) -> Option<Arc<crate::served_timing::TimerM
     })
 }
 
-fn busy(_: crate::served_timing::QueryError) -> Diagnostic {
+fn busy(_: crate::served_timing::Busy) -> Diagnostic {
     Diagnostic::new(
         crate::codes::SERVED_TIMER_BUSY,
         "the timer of the served view is in use by another request; ask again",

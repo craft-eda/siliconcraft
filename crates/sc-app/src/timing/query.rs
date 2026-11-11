@@ -6,10 +6,10 @@ use sc_api::fact::Fact;
 use sc_kernel::Ctx;
 use sc_timing::checks::EndKind;
 use sc_timing::checks::flop::CheckLabel;
-use sc_timing::codes::{QUERY_NO_CLOCK, QUERY_NO_PIN};
+use sc_timing::codes::{INVARIANT, QUERY_NO_PIN, QUERY_PAGE_LIMIT, QUERY_WALK_LIMIT};
 use sc_timing::cons::UNCLOCKED;
 use sc_timing::path::{PointKind, StartKind};
-use sc_timing::{ClockId, El, Path, PathFilter, Rf, Scenario, Timer};
+use sc_timing::{El, Path, PathFilter, Rf, Scenario, Timer};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -88,6 +88,18 @@ pub struct PointOut {
     pub at: f64,
     /// The edge at the pin, `rise` or `fall`.
     pub edge: String,
+    /// With `detail`: the x of the pin in DBU; absent for a net, an unplaced pin or a pin with
+    /// no shape.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub x: Option<i32>,
+    /// With `detail`: the y of the pin in DBU.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub y: Option<i32>,
+    /// With `detail`: the box `[x0, y0, x1, y1]` in DBU of the placed instance of a cell pin,
+    /// from its origin, orientation and the size of its master; absent for a port, a net, an
+    /// unplaced instance and a module instance.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rect: Option<[i32; 4]>,
 }
 
 /// The launch side of a path.
@@ -115,6 +127,10 @@ pub struct LaunchOut {
     pub ext_delay: Option<f64>,
     /// The time a latch borrowed after its opening edge in ps.
     pub borrow: Option<f64>,
+    /// With `detail`: whether the clock latency is the propagated delay of the clock (otherwise
+    /// the latency of the constraints).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub propagated: Option<bool>,
 }
 
 /// The capture side of a path.
@@ -143,6 +159,9 @@ pub struct CaptureOut {
     pub check_delta: f64,
     /// What the clock uncertainty adds to the required time in ps.
     pub uncertainty_delta: f64,
+    /// With `detail`: whether the clock latency is the propagated delay of the clock.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub propagated: Option<bool>,
 }
 
 /// A path.
@@ -172,16 +191,73 @@ pub struct PathOut {
     /// The abstract estimated cell views the path passes through, sorted. Their timing is a
     /// model estimate.
     pub estimated_macros: Vec<String>,
+    /// The number of nets the data crosses, given when `points` is false (a row has no points
+    /// to count them in).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub depth: Option<u32>,
 }
 
 /// The JSON form of `p`: exact values, `-0.0` written as `0.0`.
 pub(super) fn path_out(t: &Timer, check: CheckParam, p: &Path) -> PathOut {
+    path_out_with(t, check, p, None)
+}
+
+/// What `detail` reads: the design, for the places of the pins and the boxes of their cells.
+pub(super) struct Detail<'a> {
+    design: &'a sc_db::Design,
+    /// The place of each port met so far: a port costs one scan of the I/O pins.
+    ports: std::cell::RefCell<std::collections::BTreeMap<u32, Option<(i32, i32)>>>,
+}
+
+impl<'a> Detail<'a> {
+    pub(super) fn new(design: &'a sc_db::Design) -> Self {
+        Self {
+            design,
+            ports: std::cell::RefCell::default(),
+        }
+    }
+
+    /// The place, and the box of the cell, of the pin of vertex `v`.
+    fn at(&self, t: &Timer, v: sc_timing::VertexId) -> (Option<(i32, i32)>, Option<[i32; 4]>) {
+        let d = self.design;
+        let Some(src) = t.graph().vertex_src.get(v.0 as usize) else {
+            return (None, None);
+        };
+        let pins = d.pins.len();
+        if src.0 < pins {
+            let at = d
+                .pin_point(sc_core::id::PinId::new(src.0))
+                .ok()
+                .map(|p| (p.x, p.y));
+            let rect = crate::inspect::instance_rect(d, d.pins.inst.get(src.0).raw());
+            (at, rect)
+        } else {
+            let port = src.0 - pins;
+            let at = *self.ports.borrow_mut().entry(port).or_insert_with(|| {
+                d.port_point(sc_core::id::PortId::new(port))
+                    .ok()
+                    .map(|p| (p.x, p.y))
+            });
+            (at, None)
+        }
+    }
+}
+
+/// [`path_out`] with, for `Some(detail)`, the places of the points and the clock mode of the
+/// launch and capture sides.
+pub(super) fn path_out_with(
+    t: &Timer,
+    check: CheckParam,
+    p: &Path,
+    detail: Option<&Detail<'_>>,
+) -> PathOut {
     let l = &p.launch;
     PathOut {
         check: check.name().to_owned(),
         endpoint: p.endpoint_name.clone(),
         edge: edge(p.rf),
         estimated_macros: p.estimated.clone(),
+        depth: None,
         tag: p.tag.0,
         slack: z(p.slack),
         arrival: z(p.arrival),
@@ -203,6 +279,7 @@ pub(super) fn path_out(t: &Timer, check: CheckParam, p: &Path) -> PathOut {
             latency: z(l.latency),
             ext_delay: l.ext_delay.map(z),
             borrow: l.borrow.map(z),
+            propagated: detail.map(|_| l.propagated),
         },
         capture: p.capture.as_ref().map(|c| {
             let cap = &c.capture;
@@ -230,25 +307,35 @@ pub(super) fn path_out(t: &Timer, check: CheckParam, p: &Path) -> PathOut {
                 latency: z(cap.latency),
                 check_delta: z(cap.check_delta),
                 uncertainty_delta: z(cap.unc_delta),
+                propagated: detail.map(|_| c.propagated),
             }
         }),
         points: p
             .points
             .iter()
-            .map(|x| PointOut {
-                kind: match x.kind {
-                    PointKind::Pin => "pin",
-                    PointKind::Net => "net",
+            .map(|x| {
+                let (at, rect) = match detail {
+                    Some(d) if x.kind == PointKind::Pin => d.at(t, x.vertex),
+                    _ => (None, None),
+                };
+                PointOut {
+                    kind: match x.kind {
+                        PointKind::Pin => "pin",
+                        PointKind::Net => "net",
+                    }
+                    .to_owned(),
+                    name: x.name.clone(),
+                    cell: x.cell.clone(),
+                    fanout: x.fanout,
+                    cap: x.cap.map(z),
+                    slew: finite(x.slew),
+                    incr: z(x.incr),
+                    at: z(x.at),
+                    edge: edge(x.rf),
+                    x: at.map(|a| a.0),
+                    y: at.map(|a| a.1),
+                    rect,
                 }
-                .to_owned(),
-                name: x.name.clone(),
-                cell: x.cell.clone(),
-                fanout: x.fanout,
-                cap: x.cap.map(z),
-                slew: finite(x.slew),
-                incr: z(x.incr),
-                at: z(x.at),
-                edge: edge(x.rf),
             })
             .collect(),
     }
@@ -344,6 +431,7 @@ params = { pin = "f0/D" }
         .with_diagnostics(&["TIM0702", "TIM0404"])
         .with_plain_strings(&["pin"])
         .with_phases(&["build", "update"])
+        .with_servable(true)
         .with_facts(&[Fact::Library, Fact::Netlist, Fact::Constraints], &[], &[])
     }
 
@@ -379,7 +467,47 @@ pub struct PathsParams {
     pub endpoint: Option<String>,
     /// Only paths through the pin or port of this flat name.
     pub through: Option<String>,
+    /// The paths of the order to leave out before the first one returned: the offset of a page.
+    /// A page (`skip` above 0, `points` false or `detail` true) has at most 1000 paths
+    /// (`TIM0707`); `skip` is at most 1000000.
+    #[serde(default)]
+    pub skip: u32,
+    /// Only paths that start at this instance, port or clock pin, found among the first `scan`
+    /// paths that the other filters keep; the output says how many were walked (`scanned`) and
+    /// whether the limit ended the search (`truncated`).
+    #[serde(default)]
+    pub from: Option<String>,
+    /// The paths walked to find those that start at `from`; 2000 without it.
+    #[serde(default)]
+    pub scan: Option<u32>,
+    /// Only paths with a slack of at least this many ps. The paths before the range are walked
+    /// and left out, at most 1000000.
+    #[serde(default)]
+    pub slack_min: Option<f64>,
+    /// Only paths with a slack below this many ps. The order is by slack, so the walk ends at the
+    /// first path that is not below it.
+    #[serde(default)]
+    pub slack_max: Option<f64>,
+    /// Whether each path has its points. Without them a path is a row of a table.
+    #[serde(default = "yes")]
+    pub points: bool,
+    /// Adds what a viewer draws: the place of each pin and the box of its cell on the points
+    /// (`x`, `y`, `rect`, in DBU), and whether the clock latency of the launch and capture sides
+    /// is propagated (`propagated`).
+    #[serde(default)]
+    pub detail: bool,
 }
+
+fn yes() -> bool {
+    true
+}
+
+/// The most paths of a page.
+const MAX_PAGE: u32 = 1000;
+/// The most paths a request walks to reach its first row (`skip`, `slack_min`).
+const MAX_WALK: usize = 1_000_000;
+/// The paths walked to find those that start at `from`, without `scan`.
+const MAX_SCAN: usize = 2000;
 
 /// The output of `timing.paths`.
 #[derive(Debug, Serialize, JsonSchema)]
@@ -388,6 +516,13 @@ pub struct PathsOut {
     pub check: String,
     /// The paths, worst first.
     pub paths: Vec<PathOut>,
+    /// With `from` or a slack range: the number of paths walked.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scanned: Option<usize>,
+    /// True when `from` or a slack range was given and the walk limit was reached, so a matching
+    /// path may be missing.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub truncated: bool,
 }
 
 struct PathsCmd;
@@ -409,6 +544,7 @@ impl Command<Ctx> for PathsCmd {
             "Returns the worst setup or hold paths as structured data: for each path the endpoint, the edge, the slack, the launch and capture sides and every point with its cell, fanout, load, slew, delay and arrival. Values are exact, in ps and fF.\n\n\
             At most `count` paths come back, and at most `timing.paths_per_endpoint` for one endpoint. A path is the worst path of one launch clock, launch edge and data edge at its endpoint; with `through`, it is the worst path through that pin for each launch and edge at the pin (the walk back from the pin and then on to the endpoint that sets its required time). Paths are ordered by slack, then the source ID of the endpoint pin, then the edge (rise first), then the launch tag.\n\n\
             `clock` (the capture clock), `endpoint` and `through` keep only the paths that match; with `through` and `endpoint` it is the worst path from that pin to that endpoint, found by a search of its own. A name that is no pin is `TIM0702`, a name that is no clock `TIM0703`. Endpoints without a capture clock or without a launch have no path and are reported as notes (`TIM0501`, `TIM0505`). Fewer paths than `count` is a note (`TIM0706`). A path whose endpoint has no check of its own for its required time has no capture side (`TIM0705`).\n\n\
+            A viewer pages through the paths: `skip` leaves out the first paths of the order, `slack_min` and `slack_max` keep the paths in a slack range, `from` keeps the paths that start at an instance, a port or a clock pin (found among the first `scan` paths, 2000 without it, and `truncated` says when that limit ended the search), `points` false gives rows without points (with their `depth`, the number of nets) and `detail` adds the place of each pin and the box of its cell and whether the clock latency is propagated. A page has at most 1000 paths (`TIM0725`) and `skip` is at most 1000000 (`TIM0726`). Without these flags the output is the same as before.\n\n\
             The command builds the timer from the committed design and changes nothing.",
         )
         .with_examples(const { &[
@@ -441,48 +577,147 @@ params = { check = "setup", count = 1, endpoint = "f0/D" }
             ),
         ]})
         .with_see_also(&["timing.report", "timing.slack"])
-        .with_diagnostics(&["TIM0702", "TIM0703", "TIM0705", "TIM0706", "TIM0501", "TIM0505", "TIM0404"])
-        .with_plain_strings(&["clock", "endpoint", "through"])
+        .with_diagnostics(&["TIM0702", "TIM0703", "TIM0705", "TIM0706", "TIM0501", "TIM0505", "TIM0404", "TIM0725", "TIM0726"])
+        .with_plain_strings(&["clock", "endpoint", "through", "from"])
         .with_phases(&["build", "update"])
+        .with_servable(true)
         .with_facts(&[Fact::Library, Fact::Netlist, Fact::Constraints], &[], &[])
     }
 
     fn run(&self, ctx: &mut Ctx, p: PathsParams) -> Result<PathsOut, Diagnostic> {
+        let paged = p.skip > 0 || !p.points || p.detail;
+        if paged && p.count > MAX_PAGE {
+            return Err(Diagnostic::new(
+                QUERY_PAGE_LIMIT,
+                format!(
+                    "a page has at most {MAX_PAGE} paths, `count` is {}",
+                    p.count
+                ),
+            ));
+        }
+        if usize::try_from(p.skip).unwrap_or(usize::MAX) > MAX_WALK {
+            return Err(Diagnostic::new(
+                QUERY_WALK_LIMIT,
+                format!("`skip` is above the walk limit {MAX_WALK}"),
+            ));
+        }
         let mut t = timer(ctx)?;
-        let clock = match &p.clock {
-            Some(name) => Some(
-                t.resolved()
-                    .clocks
-                    .iter()
-                    .position(|c| &c.name == name)
-                    .and_then(|i| u32::try_from(i).ok())
-                    .map(ClockId)
-                    .ok_or_else(|| {
-                        Diagnostic::new(
-                            QUERY_NO_CLOCK,
-                            format!("the constraints define no clock named `{name}`"),
-                        )
-                    })?,
-            ),
-            None => None,
-        };
-        let endpoint = p.endpoint.as_deref().map(|n| pin_of(&t, n)).transpose()?;
-        let through = p.through.as_deref().map(|n| pin_of(&t, n)).transpose()?;
-        let f = PathFilter {
-            clock,
-            endpoint,
-            through,
-            tag: None,
-            el: p.check.el(),
-        };
-        let n = usize::try_from(p.count).unwrap_or(usize::MAX);
-        let paths = t.critical_paths(n, &f)?;
-        for note in t.path_notes() {
-            ctx.env.emit(note.clone());
+        let snap = ctx.db.snapshot();
+        let detail = Detail::new(&snap.design);
+        let walked = walk(&mut t, &p, &|t, path| {
+            let mut out = path_out_with(t, p.check, path, p.detail.then_some(&detail));
+            if !p.points {
+                out.depth = Some(
+                    u32::try_from(out.points.iter().filter(|x| x.kind == "net").count())
+                        .unwrap_or(u32::MAX),
+                );
+                out.points.clear();
+            }
+            out
+        })?;
+        if !walked.filtered {
+            for note in t.path_notes() {
+                ctx.env.emit(note.clone());
+            }
         }
         Ok(PathsOut {
             check: p.check.name().to_owned(),
-            paths: paths.iter().map(|x| path_out(&t, p.check, x)).collect(),
+            paths: walked.items,
+            scanned: walked.scanned,
+            truncated: walked.truncated,
         })
     }
+}
+
+/// What a walk gave.
+struct Walked {
+    items: Vec<PathOut>,
+    scanned: Option<usize>,
+    truncated: bool,
+    /// A slack range or `from` was given: the walk may end early, and the notes of the timer
+    /// are then empty.
+    filtered: bool,
+}
+
+/// The paths `skip` to `skip + count` of the order for `p`, each made by `make` from the timer
+/// and the path (the path is dropped after). The order is that of [`Timer::critical_paths`].
+///
+/// Cost: without a filter the walk is the walk of `critical_paths` up to `skip + count` paths,
+/// one path alive at a time, with no more memory than the answer. A slack range walks the paths
+/// before it too (in order, none kept, at most [`MAX_WALK`]); `from` walks up to `scan` ([`MAX_SCAN`] without it). With
+/// `through` the timer builds every path through that pin before it gives the first (the cone of
+/// the pin). The walk is serial, so there is no per-thread term.
+fn walk(
+    t: &mut Timer,
+    p: &PathsParams,
+    make: &dyn Fn(&Timer, &Path) -> PathOut,
+) -> Result<Walked, Diagnostic> {
+    let clock = p
+        .clock
+        .as_deref()
+        .map(|name| super::clocks::clock_of(t, name))
+        .transpose()?;
+    let endpoint = p.endpoint.as_deref().map(|n| pin_of(t, n)).transpose()?;
+    let through = p.through.as_deref().map(|n| pin_of(t, n)).transpose()?;
+    let f = PathFilter {
+        clock,
+        endpoint,
+        through,
+        tag: None,
+        el: p.check.el(),
+    };
+    let skip = usize::try_from(p.skip).unwrap_or(usize::MAX);
+    let count = usize::try_from(p.count).unwrap_or(usize::MAX);
+    let want = skip.saturating_add(count);
+    let filtered = p.from.is_some() || p.slack_min.is_some() || p.slack_max.is_some();
+    let fetch = if p.slack_min.is_some() {
+        MAX_WALK.max(want)
+    } else if p.from.is_some() {
+        p.scan
+            .map_or(MAX_SCAN, |n| usize::try_from(n).unwrap_or(usize::MAX))
+            .max(want)
+    } else {
+        want
+    };
+    let mut items = Vec::new();
+    let (mut walked, mut matched, mut done) = (0_usize, 0_usize, false);
+    let mut sink = |t: &Timer, path: Path| -> Result<(), Diagnostic> {
+        walked += 1;
+        let slack = z(path.slack);
+        if p.slack_max.is_some_and(|hi| slack >= hi) {
+            // Worst first: no later path is below the range.
+            done = true;
+            return Err(Diagnostic::new(INVARIANT, "past the range"));
+        }
+        let keep = p.slack_min.is_none_or(|lo| slack >= lo)
+            && p.from
+                .as_ref()
+                .is_none_or(|from| path.launch.name == *from || t.name(path.launch.start) == *from);
+        if keep {
+            if matched >= skip {
+                items.push(make(t, &path));
+            }
+            matched += 1;
+            if matched >= want {
+                done = true;
+                // Ends a walk that would go on: the walk gives no other way to stop.
+                if fetch > want {
+                    return Err(Diagnostic::new(INVARIANT, "enough paths"));
+                }
+            }
+        }
+        Ok(())
+    };
+    let ended = t.critical_paths_each(fetch, &f, &mut sink);
+    if let Err(d) = ended
+        && !done
+    {
+        return Err(d);
+    }
+    Ok(Walked {
+        items,
+        scanned: filtered.then_some(walked),
+        truncated: filtered && !done && walked >= fetch,
+        filtered,
+    })
 }

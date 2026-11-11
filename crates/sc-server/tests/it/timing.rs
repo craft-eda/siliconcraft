@@ -13,6 +13,7 @@ use sc_server::gate;
 use sc_tiles::http::{Conn, Reply, Target};
 use serde_json::{Value, json};
 
+use crate::cmd::post;
 use crate::fixture::{Running, options, run_dir, start, write_checkpoint};
 
 pub(crate) fn testdata(name: &str) -> String {
@@ -211,13 +212,30 @@ fn wait_reached(n: usize) {
 
 /// Starts the build and waits for the timer.
 pub(crate) fn ready(server: &Running) {
-    let (status, _) = get(server, &format!("/v1/{}/timing/summary", server.cid));
+    let (status, _) = get(server, &format!("/v1/{}/cmd/timing.summary", server.cid));
     assert!(status == 200 || status == 202, "{status}");
     wait_for(server, "ready");
 }
 
 fn rows(v: &Value) -> &Vec<Value> {
     v["paths"].as_array().unwrap()
+}
+
+/// `timing.paths` on the route.
+fn paths(server: &Running, params: Value) -> (u16, Value) {
+    post(server, "timing.paths", &params)
+}
+
+/// The data delay of a path of `timing.paths`: the arrival less the launch clock at the start.
+fn delay(p: &Value) -> f64 {
+    p["arrival"].as_f64().unwrap()
+        - p["launch"]["clock_time"].as_f64().unwrap()
+        - p["launch"]["latency"].as_f64().unwrap()
+}
+
+/// The error code of a refused request.
+fn code(v: &Value) -> Option<&str> {
+    v["error"]["code"].as_str()
 }
 
 #[test]
@@ -231,11 +249,14 @@ fn the_state_goes_from_not_run_through_running_to_ready() {
     assert_eq!(v["content_id"], cid);
     // The build is held at the gate, so `running` is seen for certain.
     gate::arm();
-    let (status, v) = get(&server, &format!("/v1/{cid}/timing/summary"));
+    let (status, v) = get(&server, &format!("/v1/{cid}/cmd/timing.summary"));
     assert_eq!(status, 202, "{v}");
     assert_eq!(v["state"]["state"], "running");
     wait_reached(1);
-    let (status, v) = get(&server, &format!("/v1/{cid}/timing/paths?check=setup"));
+    let (status, v) = get(
+        &server,
+        &format!("/v1/{cid}/cmd/timing.paths?check=setup&count=1"),
+    );
     assert_eq!(status, 202, "{v}");
     let v = state_of(&server);
     assert_eq!(v["state"], "running");
@@ -251,7 +272,7 @@ fn the_state_goes_from_not_run_through_running_to_ready() {
     assert_eq!(v["wire_model"], "steiner");
     assert!(v["age_secs"].as_f64().unwrap() >= 0.0);
     assert!(v["build_secs"].as_f64().unwrap() > 0.0);
-    let (status, v) = get(&server, &format!("/v1/{cid}/timing/summary"));
+    let (status, v) = get(&server, &format!("/v1/{cid}/cmd/timing.summary"));
     assert_eq!(status, 200);
     assert_eq!(v["endpoints"], 5);
     assert_eq!(v["wire_model"], "steiner");
@@ -270,7 +291,7 @@ fn a_cancelled_build_cannot_write_its_result() {
         (200, &json!(false), Some("not_run"))
     );
     gate::arm();
-    let _ = get(&server, &format!("/v1/{cid}/timing/summary"));
+    let _ = get(&server, &format!("/v1/{cid}/cmd/timing.summary"));
     wait_reached(1);
     let (_, v) = call(&server, true, &format!("/v1/{cid}/timing/cancel"));
     assert_eq!(v["cancelled"], true, "{v}");
@@ -287,7 +308,7 @@ fn a_cancelled_build_cannot_write_its_result() {
         (Some("failed"), Some("cancelled")),
         "{v}"
     );
-    let (status, v) = get(&server, &format!("/v1/{cid}/timing/summary"));
+    let (status, v) = get(&server, &format!("/v1/{cid}/cmd/timing.summary"));
     assert_eq!(
         (status, v["state"]["short"].as_str()),
         (409, Some("cancelled"))
@@ -302,7 +323,7 @@ fn a_rerun_after_a_cancel_waits_for_the_first_build_and_keeps_only_its_own_resul
     let server = serve(dir.path(), &checkpoint(&ctx, dir.path()));
     let cid = server.cid.clone();
     gate::arm();
-    let _ = get(&server, &format!("/v1/{cid}/timing/summary"));
+    let _ = get(&server, &format!("/v1/{cid}/cmd/timing.summary"));
     wait_reached(1);
     let _ = call(&server, true, &format!("/v1/{cid}/timing/cancel"));
     let (status, v) = call(&server, true, &format!("/v1/{cid}/timing/rerun"));
@@ -331,7 +352,7 @@ fn a_panic_of_the_build_is_a_failed_state() {
     let server = serve(dir.path(), &checkpoint(&ctx, dir.path()));
     let cid = server.cid.clone();
     gate::panic_next();
-    let _ = get(&server, &format!("/v1/{cid}/timing/summary"));
+    let _ = get(&server, &format!("/v1/{cid}/cmd/timing.summary"));
     wait_for(&server, "failed");
     let v = state_of(&server);
     assert_eq!(v["short"], "internal");
@@ -342,142 +363,109 @@ fn a_panic_of_the_build_is_a_failed_state() {
 }
 
 #[test]
-fn the_path_table_has_rows_and_path_n_is_the_full_path() {
+fn the_path_pages_are_what_a_session_gives_for_the_same_flags() {
     let dir = tempfile::tempdir().unwrap();
     let (reg, mut ctx) = session(dir.path(), true);
     let server = serve(dir.path(), &checkpoint(&ctx, dir.path()));
-    let cid = server.cid.clone();
     ready(&server);
     for check in ["setup", "hold"] {
-        let want = run(
+        let all = run(
             &reg,
             "timing.paths",
             &mut ctx,
             json!({"check": check, "count": 6}),
         );
-        let want = want["paths"].as_array().unwrap();
-        let (status, list) = get(
+        let all = rows(&all).clone();
+        assert!(all.len() >= 5);
+        // The default flags give the output of a plain session call, whole.
+        let (status, v) = paths(&server, json!({"check": check, "count": 6}));
+        assert_eq!(status, 200, "{v}");
+        assert_eq!(v["content_id"], server.cid);
+        assert_eq!(rows(&v), &all);
+        // Rows have no points.
+        let (status, v) = paths(
             &server,
-            &format!("/v1/{cid}/timing/paths?check={check}&count=6"),
+            json!({"check": check, "count": 6, "points": false}),
         );
-        assert_eq!(status, 200, "{list}");
-        let got = rows(&list);
-        assert_eq!(got.len(), want.len());
-        assert!(got.len() >= 5);
-        for (n, (r, w)) in got.iter().zip(want).enumerate() {
-            // A row has no points.
-            assert!(
-                r.get("points").is_none() && r.get("launch").is_none(),
-                "{r}"
-            );
-            assert_eq!(r["id"], n);
+        assert_eq!(status, 200, "{v}");
+        assert_eq!(rows(&v).len(), all.len());
+        for (r, w) in rows(&v).iter().zip(&all) {
+            assert_eq!(r["points"], json!([]), "{r}");
             assert_eq!(r["endpoint"], w["endpoint"]);
-            assert_eq!(r["startpoint"], w["launch"]["start"]);
             assert_eq!(r["slack"], w["slack"]);
-            assert_eq!(r["edge"], w["edge"]);
-            assert_eq!(r["launch_clock"], w["launch"]["clock"]);
-            assert_eq!(r["capture_clock"], w["capture"]["clock"]);
-            let (status, g) = get(&server, &format!("/v1/{cid}/timing/path/{n}?check={check}"));
-            assert_eq!(status, 200, "{g}");
-            assert_eq!(g["id"], n);
-            assert_eq!(g["check"], w["check"]);
-            assert_eq!(g["endpoint"], w["endpoint"]);
-            assert_eq!(g["startpoint"], w["launch"]["start"]);
-            assert_eq!(g["slack"], w["slack"]);
-            assert_eq!(g["arrival"], w["arrival"]);
-            assert_eq!(g["required"], w["required"]);
-            assert_eq!(g["edge"], w["edge"]);
-            assert_eq!(g["launch"]["latency"], w["launch"]["latency"]);
-            assert_eq!(g["launch"]["edge_time"], w["launch"]["clock_time"]);
-            assert_eq!(g["capture"]["latency"], w["capture"]["latency"]);
-            assert_eq!(g["capture"]["edge_time"], w["capture"]["edge_time"]);
-            assert_eq!(
-                g["capture"]["uncertainty"],
-                w["capture"]["uncertainty_delta"]
-            );
-            assert_eq!(g["capture"]["check_delta"], w["capture"]["check_delta"]);
-            assert_eq!(g["capture"]["check"], w["capture"]["check"]);
-            assert!(g["capture"]["reconvergence_pessimism"].is_null());
-            let (gp, wp) = (
-                g["points"].as_array().unwrap(),
-                w["points"].as_array().unwrap(),
-            );
-            assert_eq!(gp.len(), wp.len());
-            for (a, b) in gp.iter().zip(wp) {
-                assert_eq!(a["pin"], b["name"]);
-                assert_eq!(a["master"], b["cell"]);
-                assert_eq!(a["fanout"], b["fanout"]);
-                assert_eq!(a["cap"], b["cap"]);
-                assert_eq!(a["slew"], b["slew"]);
-                assert_eq!(a["incr"], b["incr"]);
-                assert_eq!(a["arrival"], b["at"]);
-                assert_eq!(a["edge"], b["edge"]);
-            }
-            // The delay is the arrival less the arrival of the launch clock; the row agrees.
-            let delay = g["arrival"].as_f64().unwrap()
-                - g["launch"]["edge_time"].as_f64().unwrap()
-                - g["launch"]["latency"].as_f64().unwrap();
-            assert!((g["delay"].as_f64().unwrap() - delay).abs() < 1e-9);
-            assert_eq!(g["delay"], r["delay"]);
-            let nets = gp.iter().filter(|p| p["kind"] == "net").count();
-            assert_eq!(g["depth"], nets);
-            assert_eq!(r["depth"], nets);
+            assert_eq!(r["launch"], w["launch"]);
         }
-        // One past the last is not found.
-        let (status, v) = get(
+        // A page of one path with the detail is what a session gives with the same flags.
+        for n in 0..all.len() {
+            let p = json!({"check": check, "skip": n, "count": 1, "detail": true});
+            let want = run(&reg, "timing.paths", &mut ctx, p.clone());
+            let (status, got) = paths(&server, p);
+            assert_eq!(status, 200, "{got}");
+            assert_eq!(rows(&got), rows(&want));
+            let g = &rows(&got)[0];
+            assert_eq!(g["endpoint"], all[n]["endpoint"]);
+            assert_eq!(g["slack"], all[n]["slack"]);
+            assert!(g["launch"]["propagated"].is_boolean());
+            assert!(delay(g).is_finite());
+            // The delay is the arrival less the arrival of the launch clock.
+            let nets = g["points"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|p| p["kind"] == "net")
+                .count();
+            assert!(nets > 0 || g["points"].as_array().unwrap().len() <= 2);
+        }
+        // Past the last path there is no row, not an error.
+        let (status, v) = paths(
             &server,
-            &format!("/v1/{cid}/timing/path/{}?check={check}", got.len() + 50),
+            json!({"check": check, "skip": all.len() + 50, "count": 5, "points": false}),
         );
-        assert_eq!(
-            (status, v["error"]["code"].as_str()),
-            (404, Some("not_found")),
-            "{v}"
-        );
+        assert_eq!((status, rows(&v).len()), (200, 0), "{v}");
     }
     // Worst first, and the first setup path is the failing one of the golden design.
-    let (_, got) = get(
+    let (_, v) = paths(
         &server,
-        &format!("/v1/{cid}/timing/paths?check=setup&count=6"),
+        json!({"check": "setup", "count": 6, "points": false}),
     );
-    let slacks: Vec<f64> = rows(&got)
+    let slacks: Vec<f64> = rows(&v)
         .iter()
         .map(|p| p["slack"].as_f64().unwrap())
         .collect();
     assert!(slacks.windows(2).all(|w| w[0] <= w[1]), "{slacks:?}");
-    assert_eq!(rows(&got)[0]["endpoint"], "u_f2/D");
+    assert_eq!(rows(&v)[0]["endpoint"], "u_f2/D");
     assert!(slacks[0] < 0.0);
 }
 
 #[test]
 fn the_wire_model_is_steiner_when_something_is_placed_and_none_otherwise() {
-    let delay_of = |place: Place| -> (String, f64, Value) {
+    let delay_of = |place: Place| -> (String, f64) {
         let dir = tempfile::tempdir().unwrap();
         let (_reg, ctx) = session_placed(dir.path(), true, place);
         let server = serve(dir.path(), &checkpoint(&ctx, dir.path()));
         ready(&server);
         let state = state_of(&server);
         assert_eq!(state["state"], "ready", "{state}");
-        let (status, v) = get(
+        let (status, v) = paths(
             &server,
-            &format!("/v1/{}/timing/path/0?check=setup&to=u_f2/D", server.cid),
+            json!({"check": "setup", "count": 1, "endpoint": "u_f2/D"}),
         );
         assert_eq!(status, 200, "{v}");
-        let (_, s) = get(&server, &format!("/v1/{}/timing/summary", server.cid));
+        let (_, s) = get(&server, &format!("/v1/{}/cmd/timing.summary", server.cid));
         assert_eq!(s["wire_model"], state["wire_model"]);
         (
             state["wire_model"].as_str().unwrap().to_owned(),
-            v["delay"].as_f64().unwrap(),
-            v,
+            delay(&rows(&v)[0]),
         )
     };
-    let (wire, placed, _) = delay_of(Place::All);
+    let (wire, placed) = delay_of(Place::All);
     assert_eq!(wire, "steiner");
-    let (wire, none, _) = delay_of(Place::Nothing);
+    let (wire, none) = delay_of(Place::Nothing);
     assert_eq!(wire, "none");
     // The wires add delay.
     assert!(placed > none, "{placed} {none}");
     // Some instances placed and the others not: no model that needs every place, and no error.
-    let (wire, _, _) = delay_of(Place::Half);
+    let (wire, _) = delay_of(Place::Half);
     assert_eq!(wire, "none");
 }
 
@@ -486,11 +474,23 @@ fn a_cell_pin_has_its_place() {
     let dir = tempfile::tempdir().unwrap();
     let (_reg, ctx) = session(dir.path(), true);
     let server = serve(dir.path(), &checkpoint(&ctx, dir.path()));
-    let cid = server.cid.clone();
     ready(&server);
-    let (_, path) = get(
+    let (_, v) = paths(
         &server,
-        &format!("/v1/{cid}/timing/path/0?check=setup&to=u_f2/D"),
+        json!({"check": "setup", "count": 1, "endpoint": "u_f2/D", "detail": true}),
+    );
+    let path = &rows(&v)[0];
+    // Without the detail a point has no place.
+    let (_, plain) = paths(
+        &server,
+        json!({"check": "setup", "count": 1, "endpoint": "u_f2/D"}),
+    );
+    assert!(
+        rows(&plain)[0]["points"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|p| p.get("x").is_none() && p.get("rect").is_none())
     );
     // Instances sit in slots of 20 000 DBU along x at y = 30 000; a pin lies inside its cell
     // (under 10 000 DBU wide and 3 000 high), so the pins of one instance share a slot.
@@ -499,8 +499,9 @@ fn a_cell_pin_has_its_place() {
     let mut boxes: std::collections::BTreeMap<String, Value> = std::collections::BTreeMap::new();
     for p in path["points"].as_array().unwrap() {
         if p["kind"] == "net" {
-            assert!(p["x"].is_null() && p["y"].is_null() && p["rect"].is_null());
-        } else if let Some(cell) = p["cell"].as_str() {
+            assert!(p.get("x").is_none() && p.get("y").is_none() && p.get("rect").is_none());
+        } else if p["cell"].is_string() {
+            let inst = p["name"].as_str().unwrap().rsplit_once('/').unwrap().0;
             // The box of the instance: its origin to its origin plus the size of the master,
             // the same for every pin of it, and it holds the pin.
             let r: Vec<i64> = p["rect"]
@@ -519,20 +520,14 @@ fn a_cell_pin_has_its_place() {
             assert_eq!(r[1], 30_000, "{r:?}");
             assert_eq!(
                 boxes
-                    .entry(cell.to_owned())
+                    .entry(inst.to_owned())
                     .or_insert_with(|| p["rect"].clone()),
                 &p["rect"]
             );
-            let (x, y) = (p["x"].as_i64().unwrap(), p["y"].as_i64().unwrap());
-            assert!(x >= 20_000 && (30_000..33_000).contains(&y), "{p}");
-            let slot = *slots.entry(cell.to_owned()).or_insert(x / 20_000);
-            assert_eq!(x / 20_000, slot, "{cell} {x}");
-            assert!(
-                p["master"]
-                    .as_str()
-                    .unwrap()
-                    .starts_with("sky130_fd_sc_hd__")
-            );
+            assert!(px >= 20_000 && (30_000..33_000).contains(&py), "{p}");
+            let slot = *slots.entry(inst.to_owned()).or_insert(px / 20_000);
+            assert_eq!(px / 20_000, slot, "{inst} {px}");
+            assert!(p["cell"].as_str().unwrap().starts_with("sky130_fd_sc_hd__"));
             placed += 1;
         }
     }
@@ -545,10 +540,14 @@ fn the_summary_has_wns_tns_failing_per_clock_and_a_histogram() {
     let dir = tempfile::tempdir().unwrap();
     let (reg, mut ctx) = session(dir.path(), true);
     let server = serve(dir.path(), &checkpoint(&ctx, dir.path()));
-    let cid = server.cid.clone();
     ready(&server);
-    let (status, v) = get(&server, &format!("/v1/{cid}/timing/summary"));
-    assert_eq!(status, 200);
+    let (status, v) = post(&server, "timing.summary", &json!({}));
+    assert_eq!(status, 200, "{v}");
+    // The summary of a session over the same design, to the bit.
+    let want = run(&reg, "timing.summary", &mut ctx, json!({}));
+    let mut bare = v.clone();
+    bare.as_object_mut().unwrap().remove("content_id");
+    assert_eq!(bare, want);
     assert_eq!(v["clocks"].as_array().unwrap().len(), 1);
     let clk = &v["clocks"][0];
     assert_eq!(clk["name"], "clk");
@@ -570,7 +569,6 @@ fn the_summary_has_wns_tns_failing_per_clock_and_a_histogram() {
     assert!((tns - wns).abs() < 1e-6, "{tns} {wns}");
     assert_eq!(clk["hold"]["failing"], 0);
     assert_eq!(clk["hold"]["tns"], 0.0);
-    // Both checks, then one.
     let setup = &v["checks"][0];
     assert_eq!(
         (setup["check"].as_str(), setup["timed"].as_u64()),
@@ -598,15 +596,12 @@ fn the_summary_has_wns_tns_failing_per_clock_and_a_histogram() {
         .map(|(_, c)| *c)
         .sum::<u64>();
     assert_eq!(n_neg, 1);
-    let (status, only) = get(&server, &format!("/v1/{cid}/timing/summary?check=hold"));
-    assert_eq!(status, 200);
-    assert_eq!(only["checks"].as_array().unwrap().len(), 1);
-    assert_eq!(only["checks"][0]["check"], "hold");
-    let (status, e) = get(&server, &format!("/v1/{cid}/timing/summary?check=late"));
-    assert_eq!(
-        (status, e["error"]["code"].as_str()),
-        (400, Some("bad_request"))
-    );
+    // The corner and the wire model of the timer.
+    assert_eq!(v["corner"], "tt");
+    assert_eq!(v["wire_model"], "steiner");
+    // A parameter the command does not have is refused with the code of the decoder.
+    let (status, e) = post(&server, "timing.summary", &json!({"check": "hold"}));
+    assert_eq!((status, code(&e)), (400, Some("invalid_params")), "{e}");
 }
 
 #[test]
@@ -614,164 +609,129 @@ fn limits_and_filters() {
     let dir = tempfile::tempdir().unwrap();
     let (_reg, ctx) = session(dir.path(), true);
     let server = serve(dir.path(), &checkpoint(&ctx, dir.path()));
-    let cid = server.cid.clone();
     ready(&server);
-    let p = |q: &str| get(&server, &format!("/v1/{cid}/timing/paths?{q}"));
-    let bad = |path: &str, code: &str, text: &str| {
-        let (status, v) = get(&server, &format!("/v1/{cid}/timing/{path}"));
-        assert_eq!(status, 400, "{path}: {v}");
-        assert_eq!(v["error"]["code"], code, "{path}: {v}");
+    let p = |params: Value| paths(&server, params);
+    let bad = |params: Value, status: u16, kind: &str, text: &str| {
+        let (s, v) = paths(&server, params.clone());
+        assert_eq!((s, code(&v)), (status, Some(kind)), "{params}: {v}");
         let m = v["error"]["message"].as_str().unwrap();
-        assert!(m.contains(text), "{path}: {m}");
+        assert!(m.contains(text), "{params}: {m}");
     };
-    bad("paths?count=3", "bad_request", "`check` is required");
+    bad(json!({"count": 3}), 400, "invalid_params", "API0001");
     bad(
-        "paths?check=late",
-        "bad_request",
-        "`check` is `setup` or `hold`",
+        json!({"check": "late", "count": 3}),
+        400,
+        "invalid_params",
+        "API0001",
     );
     bad(
-        "paths?check=setup&count=0",
-        "bad_request",
-        "zero or above the limit",
+        json!({"check": "setup", "count": "x"}),
+        400,
+        "invalid_params",
+        "API0001",
     );
     bad(
-        "paths?check=setup&count=1001",
-        "bad_request",
-        "zero or above the limit",
+        json!({"check": "setup", "count": 1, "sort": "slack"}),
+        400,
+        "invalid_params",
+        "API0001",
     );
-    bad("paths?check=setup&count=x", "bad_request", "not a number");
     bad(
-        "paths?check=setup&sort=slack",
-        "bad_request",
-        "unknown parameter `sort`",
-    );
-    bad("paths?check=setup&check=hold", "bad_request", "given twice");
-    bad("paths?check=setup&to=", "bad_request", "`to` is empty");
-    let long = "a".repeat(5000);
-    bad(
-        &format!("paths?check=setup&from={long}"),
-        "bad_request",
-        "longer than",
-    );
-    bad("paths?check=setup&to=nope/D", "invalid_params", "TIM0702");
-    bad(
-        "paths?check=setup&through=nope/Y",
+        json!({"check": "setup", "count": 1, "endpoint": "nope/D"}),
+        400,
         "invalid_params",
         "TIM0702",
     );
-    bad("paths?check=setup&clock=nope", "invalid_params", "TIM0703");
     bad(
-        "path/x?check=setup",
-        "bad_request",
-        "not a number below the limit",
+        json!({"check": "setup", "count": 1, "through": "nope/Y"}),
+        400,
+        "invalid_params",
+        "TIM0702",
     );
     bad(
-        "path/1000000?check=setup",
-        "bad_request",
-        "not a number below the limit",
+        json!({"check": "setup", "count": 1, "clock": "nope"}),
+        400,
+        "invalid_params",
+        "TIM0703",
+    );
+    // A page has at most 1000 paths, the offset at most 1 000 000.
+    bad(
+        json!({"check": "setup", "count": 1001, "points": false}),
+        422,
+        "command_failed",
+        "TIM0725",
     );
     bad(
-        "paths?check=setup&skip=1000001",
-        "bad_request",
-        "`skip` is above the limit",
+        json!({"check": "setup", "count": 1001, "skip": 1}),
+        422,
+        "command_failed",
+        "TIM0725",
     );
     bad(
-        "paths?check=setup&slack_min=x",
-        "bad_request",
-        "`slack_min` is not a finite number",
+        json!({"check": "setup", "count": 1, "skip": 1_000_001}),
+        422,
+        "command_failed",
+        "TIM0726",
     );
-    bad(
-        "paths?check=setup&slack_max=NaN",
-        "bad_request",
-        "`slack_max` is not a finite number",
-    );
-    bad(
-        "path/0?check=setup&skip=1",
-        "bad_request",
-        "unknown parameter `skip`",
-    );
-    bad(
-        "path/0?check=setup&count=2",
-        "bad_request",
-        "unknown parameter `count`",
-    );
-    bad("path/0", "bad_request", "`check` is required");
-    // The largest allowed table is rows and fits the reply limit.
-    let (status, v) = p("check=setup&count=1000");
+    // The largest page is rows and fits the reply limit.
+    let (status, v) = p(json!({"check": "setup", "count": 1000, "points": false}));
     assert_eq!(status, 200);
     assert!(rows(&v).len() >= 5);
     // The count bounds the answer.
-    let (_, v) = p("check=setup&count=2");
+    let (_, v) = p(json!({"check": "setup", "count": 2, "points": false}));
     assert_eq!(rows(&v).len(), 2);
-    // `to` keeps the paths of one endpoint.
-    let (_, v) = p("check=hold&count=20&to=u_f1/D");
+    // `endpoint` keeps the paths of one endpoint.
+    let (_, v) = p(json!({"check": "hold", "count": 20, "endpoint": "u_f1/D", "points": false}));
     assert!(!rows(&v).is_empty());
     assert!(rows(&v).iter().all(|x| x["endpoint"] == "u_f1/D"));
-    // `through` keeps the paths that pass the pin: path n is that path in full.
-    let (_, v) = p("check=setup&count=20&through=u_xor/X");
+    // `through` keeps the paths that pass the pin.
+    let (_, v) = p(json!({"check": "setup", "count": 20, "through": "u_xor/X"}));
     assert!(!rows(&v).is_empty());
-    for r in rows(&v) {
-        let (_, g) = get(
-            &server,
-            &format!(
-                "/v1/{cid}/timing/path/{}?check=setup&through=u_xor/X",
-                r["id"]
-            ),
-        );
-        assert_eq!(g["endpoint"], r["endpoint"]);
+    for g in rows(&v) {
         assert!(
             g["points"]
                 .as_array()
                 .unwrap()
                 .iter()
-                .any(|q| q["pin"] == "u_xor/X")
+                .any(|q| q["name"] == "u_xor/X")
         );
     }
     // `from` keeps the paths that start at an instance, a clock pin or a port.
     for from in ["u_f1", "u_f1/CLK"] {
-        let (_, v) = p(&format!("check=setup&count=20&from={from}"));
+        let (_, v) = p(json!({"check": "setup", "count": 20, "from": from, "points": false}));
         assert!(!rows(&v).is_empty(), "{from}: {v}");
         assert!(
-            rows(&v).iter().all(|x| x["startpoint"] == "u_f1/CLK"),
+            rows(&v).iter().all(|x| x["launch"]["start"] == "u_f1/CLK"),
             "{v}"
         );
-        assert_eq!(v["truncated"], false);
+        assert!(v.get("truncated").is_none());
         assert!(v["scanned"].as_u64().unwrap() >= rows(&v).len() as u64);
-        let (_, g) = get(
-            &server,
-            &format!("/v1/{cid}/timing/path/0?check=setup&from={from}"),
-        );
-        assert_eq!(g["launch"]["name"], "u_f1");
+        assert_eq!(rows(&v)[0]["launch"]["name"], "u_f1");
     }
-    let (_, v) = p("check=setup&count=20&from=a");
+    let (_, v) = p(json!({"check": "setup", "count": 20, "from": "a", "points": false}));
     assert!(!rows(&v).is_empty());
-    let (_, g) = get(
-        &server,
-        &format!("/v1/{cid}/timing/path/0?check=setup&from=a"),
-    );
     assert_eq!(
-        (g["launch"]["kind"].as_str(), g["launch"]["name"].as_str()),
+        (
+            rows(&v)[0]["launch"]["kind"].as_str(),
+            rows(&v)[0]["launch"]["name"].as_str()
+        ),
         (Some("input_port"), Some("a"))
     );
     // `clock` keeps the paths captured by that clock.
-    let (_, v) = p("check=setup&count=20&clock=clk");
-    assert!(rows(&v).iter().all(|x| x["capture_clock"] == "clk"));
+    let (_, v) = p(json!({"check": "setup", "count": 20, "clock": "clk", "points": false}));
+    assert!(rows(&v).iter().all(|x| x["capture"]["clock"] == "clk"));
 }
 
 #[test]
 fn the_scan_limit_of_from_is_reported() {
     let dir = tempfile::tempdir().unwrap();
     let (_reg, ctx) = session(dir.path(), true);
-    let server = serve_with(dir.path(), &checkpoint(&ctx, dir.path()), "run", |c| {
-        c.max_path_scan = 1
-    });
-    let cid = server.cid.clone();
+    let server = serve(dir.path(), &checkpoint(&ctx, dir.path()));
     ready(&server);
     // The worst path is not from u_f1, and the walk stops after one path.
-    let (_, v) = get(
+    let (_, v) = paths(
         &server,
-        &format!("/v1/{cid}/timing/paths?check=setup&count=1&from=u_f1"),
+        json!({"check": "setup", "count": 1, "from": "u_f1", "scan": 1, "points": false}),
     );
     assert!(rows(&v).is_empty(), "{v}");
     assert_eq!(
@@ -787,19 +747,20 @@ fn a_reply_over_the_byte_limit_is_413() {
     let server = serve_with(dir.path(), &checkpoint(&ctx, dir.path()), "run", |c| {
         c.max_timing_bytes = 1500
     });
-    let cid = server.cid.clone();
     ready(&server);
-    let (status, v) = get(&server, &format!("/v1/{cid}/timing/path/0?check=setup"));
-    assert_eq!(
-        (status, v["error"]["code"].as_str()),
-        (413, Some("too_large")),
-        "{v}"
-    );
-    // The state and the rows fit.
-    assert_eq!(get(&server, &format!("/v1/{cid}/timing/state")).0, 200);
-    let (status, v) = get(
+    let (status, v) = paths(
         &server,
-        &format!("/v1/{cid}/timing/paths?check=setup&count=2"),
+        json!({"check": "setup", "count": 1, "detail": true}),
+    );
+    assert_eq!((status, code(&v)), (413, Some("too_large")), "{v}");
+    // The state and a small page fit.
+    assert_eq!(
+        get(&server, &format!("/v1/{}/timing/state", server.cid)).0,
+        200
+    );
+    let (status, v) = paths(
+        &server,
+        json!({"check": "setup", "count": 1, "points": false}),
     );
     assert_eq!(status, 200, "{v}");
 }
@@ -809,29 +770,20 @@ fn a_request_that_finds_the_timer_busy_is_refused_and_asks_again() {
     let dir = tempfile::tempdir().unwrap();
     let (_reg, ctx) = session(dir.path(), true);
     let server = serve(dir.path(), &checkpoint(&ctx, dir.path()));
-    let cid = server.cid.clone();
     ready(&server);
     let hold = gate::hold_timer();
-    let (status, v) = get(&server, &format!("/v1/{cid}/timing/paths?check=setup"));
-    assert_eq!(
-        (status, v["error"]["code"].as_str()),
-        (429, Some("busy")),
-        "{v}"
-    );
-    let (status, v) = get(&server, &format!("/v1/{cid}/timing/path/0?check=setup"));
-    assert_eq!(
-        (status, v["error"]["code"].as_str()),
-        (429, Some("busy")),
-        "{v}"
-    );
-    // The summary and the state never wait for the timer.
-    assert_eq!(get(&server, &format!("/v1/{cid}/timing/summary")).0, 200);
+    for (name, params) in [
+        ("timing.paths", json!({"check": "setup", "count": 1})),
+        ("timing.summary", json!({})),
+    ] {
+        let (status, v) = post(&server, name, &params);
+        assert_eq!((status, code(&v)), (429, Some("busy")), "{name}: {v}");
+        assert_eq!(v["error"]["diagnostic"]["code"], "APP1412");
+    }
+    // The state never waits for the timer.
     assert_eq!(state_of(&server)["state"], "ready");
     drop(hold);
-    assert_eq!(
-        get(&server, &format!("/v1/{cid}/timing/paths?check=setup")).0,
-        200
-    );
+    assert_eq!(paths(&server, json!({"check": "setup", "count": 1})).0, 200);
 }
 
 #[test]
@@ -842,23 +794,28 @@ fn two_builds_of_one_checkpoint_give_the_same_answers() {
     let answers = |name: &str| {
         let server = serve_with(dir.path(), &ck, name, |_| {});
         ready(&server);
-        let c = server.cid.clone();
         (
-            get(&server, &format!("/v1/{c}/timing/summary")).1,
-            get(
+            post(&server, "timing.summary", &json!({})).1,
+            paths(
                 &server,
-                &format!("/v1/{c}/timing/paths?check=setup&count=50"),
+                json!({"check": "setup", "count": 50, "points": false}),
             )
             .1,
-            get(
+            paths(
                 &server,
-                &format!("/v1/{c}/timing/paths?check=hold&count=50"),
+                json!({"check": "hold", "count": 50, "points": false}),
             )
             .1,
-            get(&server, &format!("/v1/{c}/timing/path/1?check=hold")).1,
+            paths(
+                &server,
+                json!({"check": "hold", "skip": 1, "count": 1, "detail": true}),
+            )
+            .1,
         )
     };
-    assert_eq!(answers("run-a"), answers("run-b"));
+    let (a, b) = (answers("run-a"), answers("run-b"));
+    // The content id is that of the checkpoint, the same.
+    assert_eq!(a, b);
 }
 
 #[test]
@@ -867,7 +824,7 @@ fn a_design_without_constraints_is_unavailable_with_its_code() {
     let (_reg, ctx) = session(dir.path(), false);
     let server = serve(dir.path(), &checkpoint(&ctx, dir.path()));
     let cid = server.cid.clone();
-    let _ = get(&server, &format!("/v1/{cid}/timing/paths?check=setup"));
+    let _ = paths(&server, json!({"check": "setup", "count": 1}));
     wait_for(&server, "unavailable");
     let (status, v) = get(&server, &format!("/v1/{cid}/timing/state"));
     assert_eq!(status, 200);
@@ -877,7 +834,7 @@ fn a_design_without_constraints_is_unavailable_with_its_code() {
         v["line"].as_str().unwrap().contains("cannot be timed"),
         "{v}"
     );
-    let (status, v) = get(&server, &format!("/v1/{cid}/timing/summary"));
+    let (status, v) = get(&server, &format!("/v1/{cid}/cmd/timing.summary"));
     assert_eq!(
         (
             status,
@@ -912,7 +869,7 @@ fn a_design_without_a_library_set_is_unavailable_with_its_code() {
     sc_db::checkpoint::write(&db, hash, "test", facts, &ck).unwrap();
     let server = serve(dir.path(), &ck);
     let cid = server.cid.clone();
-    let _ = get(&server, &format!("/v1/{cid}/timing/summary"));
+    let _ = get(&server, &format!("/v1/{cid}/cmd/timing.summary"));
     wait_for(&server, "unavailable");
     let (_, v) = get(&server, &format!("/v1/{cid}/timing/state"));
     assert_eq!(v["code"], "TIM0108", "{v}");
@@ -924,79 +881,67 @@ fn a_stale_content_id_is_not_found() {
     let ck = write_checkpoint(dir.path());
     let server = serve(dir.path(), &ck);
     let other = "0".repeat(64);
-    for path in ["state", "summary", "paths?check=setup"] {
-        let (status, v) = get(&server, &format!("/v1/{other}/timing/{path}"));
-        assert_eq!(
-            (status, v["error"]["code"].as_str()),
-            (404, Some("not_found")),
-            "{path}"
-        );
+    for path in ["timing/state", "cmd/timing.summary"] {
+        let (status, v) = get(&server, &format!("/v1/{other}/{path}"));
+        assert_eq!((status, code(&v)), (404, Some("not_found")), "{path}");
     }
     let (status, _) = call(&server, true, &format!("/v1/{other}/timing/cancel"));
     assert_eq!(status, 404);
     let (status, v) = get(&server, &format!("/v1/{}/timing/nothing", server.cid));
-    assert_eq!(
-        (status, v["error"]["code"].as_str()),
-        (404, Some("not_found"))
-    );
+    assert_eq!((status, code(&v)), (404, Some("not_found")));
+    // The routes that gave the summary and the paths are gone: the commands give them.
+    for path in [
+        "timing/summary",
+        "timing/paths?check=setup",
+        "timing/path/0?check=setup",
+    ] {
+        let (status, v) = get(&server, &format!("/v1/{}/{path}", server.cid));
+        assert_eq!((status, code(&v)), (404, Some("not_found")), "{path}");
+    }
 }
 
 #[test]
-fn a_page_can_start_past_the_thousandth_path_and_path_n_reaches_it() {
+fn a_page_can_start_anywhere_in_the_order() {
     let dir = tempfile::tempdir().unwrap();
     let (_reg, ctx) = session(dir.path(), true);
     let server = serve(dir.path(), &checkpoint(&ctx, dir.path()));
-    let cid = server.cid.clone();
     ready(&server);
-    let (_, all) = get(
+    let (_, all) = paths(
         &server,
-        &format!("/v1/{cid}/timing/paths?check=setup&count=1000"),
+        json!({"check": "setup", "count": 1000, "points": false}),
     );
     let all = rows(&all).clone();
     assert!(all.len() >= 5);
-    // A page from `skip` is the same rows of the order, with their place as id.
-    let (status, page) = get(
+    // A page from `skip` is the same rows of the order.
+    let (status, page) = paths(
         &server,
-        &format!("/v1/{cid}/timing/paths?check=setup&skip=2&count=2"),
+        json!({"check": "setup", "skip": 2, "count": 2, "points": false}),
     );
     assert_eq!(status, 200, "{page}");
-    let got = rows(&page);
-    assert_eq!(got.len(), 2);
-    for (i, r) in got.iter().enumerate() {
-        assert_eq!(r["id"], 2 + i);
-        assert_eq!(r["endpoint"], all[2 + i]["endpoint"]);
-        assert_eq!(r["slack"], all[2 + i]["slack"]);
-    }
+    assert_eq!(rows(&page), &all[2..4]);
     // Past the end: no rows, not an error.
-    let (status, page) = get(
+    let (status, page) = paths(
         &server,
-        &format!("/v1/{cid}/timing/paths?check=setup&skip=5000&count=10"),
+        json!({"check": "setup", "skip": 5000, "count": 10, "points": false}),
     );
     assert_eq!((status, rows(&page).len()), (200, 0), "{page}");
-    // `path/{n}` takes any n under the walk limit: past the 1000 of a page it is 404 when
-    // there are fewer paths, not a bad request.
-    for n in [1000, 1500, 999_999] {
-        let (status, v) = get(&server, &format!("/v1/{cid}/timing/path/{n}?check=setup"));
-        assert_eq!(
-            (status, v["error"]["code"].as_str()),
-            (404, Some("not_found")),
-            "{n}: {v}"
-        );
-    }
-    let (status, g) = get(&server, &format!("/v1/{cid}/timing/path/3?check=setup"));
-    assert_eq!((status, &g["endpoint"]), (200, &all[3]["endpoint"]));
+    // One path in full, from the same place.
+    let (status, g) = paths(&server, json!({"check": "setup", "skip": 3, "count": 1}));
+    assert_eq!(
+        (status, &rows(&g)[0]["endpoint"]),
+        (200, &all[3]["endpoint"])
+    );
 }
 
 #[test]
-fn a_slack_range_keeps_only_the_paths_in_it_and_the_bounds_of_a_page() {
+fn a_slack_range_keeps_only_the_paths_in_it() {
     let dir = tempfile::tempdir().unwrap();
     let (_reg, ctx) = session(dir.path(), true);
     let server = serve(dir.path(), &checkpoint(&ctx, dir.path()));
-    let cid = server.cid.clone();
     ready(&server);
-    let (_, all) = get(
+    let (_, all) = paths(
         &server,
-        &format!("/v1/{cid}/timing/paths?check=setup&count=1000"),
+        json!({"check": "setup", "count": 1000, "points": false}),
     );
     let all = rows(&all).clone();
     let slacks: Vec<f64> = all.iter().map(|r| r["slack"].as_f64().unwrap()).collect();
@@ -1007,72 +952,40 @@ fn a_slack_range_keeps_only_the_paths_in_it_and_the_bounds_of_a_page() {
         .filter(|i| slacks[*i] >= lo && slacks[*i] < hi)
         .collect();
     assert!(!want.is_empty());
-    let (status, v) = get(
-        &server,
-        &format!("/v1/{cid}/timing/paths?check=setup&count=1000&slack_min={lo}&slack_max={hi}"),
-    );
+    let range = |extra: Value| {
+        let mut p = json!({"check": "setup", "count": 1000, "points": false});
+        for (k, v) in extra.as_object().unwrap() {
+            p[k] = v.clone();
+        }
+        paths(&server, p)
+    };
+    let (status, v) = range(json!({"slack_min": lo, "slack_max": hi}));
     assert_eq!(status, 200, "{v}");
     let got = rows(&v);
     assert_eq!(got.len(), want.len(), "{v}");
     for (k, r) in got.iter().enumerate() {
         let s = r["slack"].as_f64().unwrap();
         assert!(s >= lo && s < hi, "{s} outside [{lo}, {hi})");
-        // The id is the place among the paths of the range: `path/{id}` is the same path.
-        assert_eq!(r["id"], k);
         assert_eq!(r["endpoint"], all[want[k]]["endpoint"]);
-        let (_, g) = get(
-            &server,
-            &format!("/v1/{cid}/timing/path/{k}?check=setup&slack_min={lo}&slack_max={hi}"),
-        );
-        assert_eq!(g["endpoint"], r["endpoint"]);
-        assert_eq!(g["slack"], r["slack"]);
     }
     // Reported as a filtered walk.
     assert!(v["scanned"].as_u64().unwrap() >= got.len() as u64);
-    assert_eq!(v["truncated"], false);
+    assert!(v.get("truncated").is_none());
     // A lower bound only keeps the better paths, an upper bound only the worse ones.
-    let (_, v) = get(
-        &server,
-        &format!("/v1/{cid}/timing/paths?check=setup&count=1000&slack_min={lo}"),
-    );
+    let (_, v) = range(json!({"slack_min": lo}));
     assert_eq!(rows(&v).len(), slacks.iter().filter(|s| **s >= lo).count());
-    let (_, v) = get(
-        &server,
-        &format!("/v1/{cid}/timing/paths?check=setup&count=1000&slack_max={hi}"),
-    );
+    let (_, v) = range(json!({"slack_max": hi}));
     assert_eq!(rows(&v).len(), slacks.iter().filter(|s| **s < hi).count());
     // A page of the range: the count bounds it, `skip` moves it inside the range.
-    let (_, v) = get(
-        &server,
-        &format!(
-            "/v1/{cid}/timing/paths?check=setup&count=1&skip=1&slack_min={slacks_0}&slack_max=1e12",
-            slacks_0 = slacks[0]
-        ),
-    );
+    let (_, v) = range(json!({"count": 1, "skip": 1, "slack_min": slacks[0], "slack_max": 1e12}));
     assert_eq!(rows(&v).len(), 1);
-    assert_eq!(rows(&v)[0]["id"], 1);
     assert_eq!(rows(&v)[0]["endpoint"], all[1]["endpoint"]);
     // An empty range gives no rows and no error.
-    let (status, v) = get(
-        &server,
-        &format!("/v1/{cid}/timing/paths?check=setup&slack_min=1e11&slack_max=1e12"),
-    );
+    let (status, v) = range(json!({"slack_min": 1e11, "slack_max": 1e12}));
     assert_eq!((status, rows(&v).len()), (200, 0), "{v}");
-    // The walk before the range is bounded by the limit of the server and says so.
-    let small = serve_with(dir.path(), &checkpoint(&ctx, dir.path()), "run2", |c| {
-        c.max_path_walk = 2
-    });
-    let cid2 = small.cid.clone();
-    ready(&small);
-    let (_, v) = get(
-        &small,
-        &format!(
-            "/v1/{cid2}/timing/paths?check=setup&count=1&slack_min={}",
-            slacks[3]
-        ),
-    );
-    assert_eq!(v["truncated"], true, "{v}");
-    assert_eq!(v["scanned"], 2);
+    // A bound that is not a number is the decoder's error.
+    let (status, v) = range(json!({"slack_min": "x"}));
+    assert_eq!((status, code(&v)), (400, Some("invalid_params")), "{v}");
 }
 
 #[test]
@@ -1080,8 +993,7 @@ fn the_summary_names_the_corner_of_the_timer() {
     let dir = tempfile::tempdir().unwrap();
     let (_reg, ctx) = session(dir.path(), true);
     let server = serve(dir.path(), &checkpoint(&ctx, dir.path()));
-    let cid = server.cid.clone();
     ready(&server);
-    let (status, v) = get(&server, &format!("/v1/{cid}/timing/summary"));
+    let (status, v) = post(&server, "timing.summary", &json!({}));
     assert_eq!((status, v["corner"].as_str()), (200, Some("tt")), "{v}");
 }

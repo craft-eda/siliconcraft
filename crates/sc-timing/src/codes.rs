@@ -313,6 +313,10 @@ pub const IO_LATENCY_VIRTUAL: Code = Code::note("TIM0722");
 pub const IO_LATENCY_REAL: Code = Code::note("TIM0723");
 /// `timing.set_io_latency` found no propagated clock at a register pin.
 pub const IO_LATENCY_NONE: Code = Code::note("TIM0724");
+/// A page of paths is larger than the page limit.
+pub const QUERY_PAGE_LIMIT: Code = Code::error("TIM0725");
+/// A path query would walk more paths than the walk limit to reach its first row.
+pub const QUERY_WALK_LIMIT: Code = Code::error("TIM0726");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -1545,6 +1549,16 @@ pub const CODES: &[CodeInfo] = &[
                       Severity: note.",
     },
     CodeInfo {
+        code: QUERY_PAGE_LIMIT,
+        summary: "a page of paths is above the limit",
+        explanation: "`timing.paths` was asked for a page (`skip` above 0, `points` false or `detail` true) of more than 1000 paths. Ask for at most 1000 paths and walk on with `skip`. Severity: error.",
+    },
+    CodeInfo {
+        code: QUERY_WALK_LIMIT,
+        summary: "a path query walks too far",
+        explanation: "`timing.paths` was asked to skip more than 1000000 paths. The paths before the first row are walked, not stored, so the offset is limited. Narrow the request with `through`, `endpoint`, `clock` or a slack range. Severity: error.",
+    },
+    CodeInfo {
         code: IO_LATENCY_NONE,
         summary: "no propagated clock at a register pin, no latency at ports set",
         explanation: "`timing.set_io_latency` found no real clock that is propagated at a \
@@ -1600,7 +1614,7 @@ mod tests {
                 "TIM0701", "TIM0702", "TIM0703", "TIM0704", "TIM0705", "TIM0706", "TIM0707",
                 "TIM0708", "TIM0709", "TIM0710", "TIM0711", "TIM0712", "TIM0713", "TIM0714",
                 "TIM0715", "TIM0716", "TIM0718", "TIM0719", "TIM0720", "TIM0721", "TIM0722",
-                "TIM0723", "TIM0724"
+                "TIM0723", "TIM0724", "TIM0725", "TIM0726"
             ]
         );
     }

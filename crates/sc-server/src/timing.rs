@@ -223,7 +223,7 @@ impl ViewTiming {
                 gate::wait_point();
                 let next = match built {
                     Ok(Ok(model)) => {
-                        let wire_model = model.summary().wire_model;
+                        let wire_model = model.wire_model();
                         let model = Arc::new(model);
                         #[cfg(feature = "testing")]
                         gate::remember(&model);

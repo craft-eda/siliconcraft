@@ -14,7 +14,8 @@
 )]
 
 use super::path::{self, Layout, RowKind};
-use super::wire::{Capture, Figures, Launch, PathsReply, Point};
+use super::wire::{self, Capture, Check, Figures, Launch, PathsReply, Point};
+use serde_json::json;
 use std::sync::Arc;
 
 use super::*;
@@ -420,10 +421,10 @@ fn a_histogram_bin_filters_the_table_by_slack_range_on_the_server() {
         })
     );
     assert_eq!(filter.names(), 0, "the range is not a name");
-    assert!(
-        filter.query().ends_with("&slack_min=-500&slack_max=-250"),
-        "{}",
-        filter.query()
+    let sent = wire::paths_params(Check::Setup, filter, 0, 100, false);
+    assert_eq!(
+        (sent["slack_min"].as_f64(), sent["slack_max"].as_f64()),
+        (Some(-500.0), Some(-250.0))
     );
     t.apply(11.0, CID, paths_reply(&ask, 100, -500.0));
     assert_eq!(t.rows.len(), 100);
@@ -1061,15 +1062,92 @@ fn zoom_to_path_fits_the_placed_pins() {
 }
 
 #[test]
-fn the_path_filter_is_sent_encoded_and_only_when_set() {
+fn the_path_filter_is_sent_as_parameters_of_the_command_and_only_when_set() {
     let f = PathFilter {
         from: "a/b[3]".into(),
         to: "x y".into(),
         ..PathFilter::default()
     };
-    assert_eq!(f.query(), "&from=a%2Fb%5B3%5D&to=x%20y");
-    assert_eq!(PathFilter::default().query(), "");
+    // A window of the table: rows without points, from `skip`.
+    let sent = wire::paths_params(Check::Hold, &f, 200, 100, false);
+    assert_eq!(
+        sent,
+        json!({"check": "hold", "skip": 200, "count": 100, "points": false, "detail": false,
+               "from": "a/b[3]", "endpoint": "x y"})
+    );
+    // One path: the window of one, with the points and their places.
+    let sent = wire::paths_params(Check::Setup, &PathFilter::default(), 7, 1, true);
+    assert_eq!(
+        sent,
+        json!({"check": "setup", "skip": 7, "count": 1, "points": true, "detail": true})
+    );
     assert_eq!(f.names(), 2);
+}
+
+#[test]
+fn the_answer_of_timing_paths_is_read_into_the_rows_and_the_path_of_the_panels() {
+    // A row: no points, with the number of nets the command counted.
+    let raw: wire::PathsRaw = serde_json::from_value(json!({
+        "check": "setup",
+        "paths": [{
+            "check": "setup", "endpoint": "f0/D", "edge": "fall", "tag": 2, "slack": -12.5,
+            "arrival": 318.5, "required": 306.0,
+            "launch": {"clock": "clk", "edge": "rise", "kind": "register", "start": "f1/CLK",
+                       "name": "f1", "cell": "dff", "clock_time": 0.0, "latency": 18.5,
+                       "ext_delay": null, "borrow": null},
+            "capture": {"clock": "clk2", "edge": "rise", "kind": "flop", "name": "f0",
+                        "cell": "dff", "check": "lib_setup", "edge_time": 1000.0, "latency": 0.0,
+                        "check_delta": -117.2, "uncertainty_delta": -25.0},
+            "points": [], "estimated_macros": [], "depth": 3
+        }],
+        "scanned": 9, "truncated": true
+    }))
+    .unwrap();
+    let rows = raw.rows(40);
+    assert_eq!((rows.scanned, rows.truncated), (Some(9), true));
+    let r = &rows.paths[0];
+    assert_eq!((r.id, r.depth), (40, 3));
+    assert_eq!(r.startpoint, "f1/CLK");
+    assert_eq!(r.launch_clock.as_deref(), Some("clk"));
+    assert_eq!(r.capture_clock.as_deref(), Some("clk2"));
+    // The data delay is the arrival less the launch clock at the start.
+    assert_eq!(r.delay, 300.0);
+    // One path in full: the points give the depth, the instance of a pin comes from its name.
+    let raw: wire::PathsRaw = serde_json::from_value(json!({
+        "paths": [{
+            "endpoint": "f0/D", "slack": 1.0, "arrival": 10.0, "required": 11.0,
+            "launch": {"start": "a", "name": "a", "clock_time": 0.0, "latency": 0.0,
+                       "propagated": true},
+            "capture": {"name": "f0", "uncertainty_delta": -25.0, "propagated": false},
+            "points": [
+                {"kind": "pin", "name": "u1/X", "cell": "buf", "at": 5.0, "x": 10, "y": 20,
+                 "rect": [0, 0, 100, 200]},
+                {"kind": "net", "name": "n1", "at": 5.0},
+                {"kind": "pin", "name": "a", "cell": null, "at": 0.0}
+            ]
+        }]
+    }))
+    .unwrap();
+    let p = raw.full(7).unwrap();
+    assert_eq!((p.id, p.depth), (7, 1));
+    assert!(p.launch.propagated && !p.capture.as_ref().unwrap().propagated);
+    assert_eq!(p.capture.as_ref().unwrap().uncertainty, -25.0);
+    assert_eq!(p.capture.as_ref().unwrap().reconvergence_pessimism, None);
+    let q = &p.points[0];
+    assert_eq!(
+        (q.pin.as_str(), q.cell.as_deref(), q.master.as_deref()),
+        ("u1/X", Some("u1"), Some("buf"))
+    );
+    assert_eq!(
+        (q.x, q.y, q.rect),
+        (Some(10), Some(20), Some([0, 0, 100, 200]))
+    );
+    // A net and a port have no instance.
+    assert_eq!(p.points[1].cell, None);
+    assert_eq!(p.points[2].cell, None);
+    // An empty window is no path.
+    let none: wire::PathsRaw = serde_json::from_value(json!({"paths": []})).unwrap();
+    assert!(none.full(3).is_none());
 }
 
 /// A path the way the server gives it: the clock pin of the launch register first.

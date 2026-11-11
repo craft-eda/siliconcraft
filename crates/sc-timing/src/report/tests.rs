@@ -10,7 +10,7 @@
 )]
 
 use super::ReportOpts;
-use super::summary::{Histogram, SummaryView, histogram, summary_text};
+use super::summary::{Histogram, SummaryView, auto_histogram, histogram, summary_text};
 use super::text::{number, path_text, paths_text};
 use crate::path::{Check, PathClass, PathFilter, PathGroup, SummaryRow};
 use crate::timer::tests::{HEAD, IO, at, ckq_d, ckq_s, inv_d, inv_s, reg_to_reg, setup, timer};
@@ -368,6 +368,31 @@ fn histogram_bins_put_an_edge_value_in_the_bin_that_starts_there() {
     assert_eq!(all.label(0, 2), "all");
     // Nothing is lost: the counts add up to the number of slacks.
     assert_eq!(h.counts.iter().sum::<u64>(), 7);
+}
+
+/// The bins of the automatic histogram: the smallest width of 1, 2 or 5 times a power of ten with
+/// at most 64 bins, 0 on an edge, a slack on an edge in the bin that starts there.
+#[test]
+fn the_automatic_histogram_has_a_round_width_and_zero_on_an_edge() {
+    let none = auto_histogram(&[]);
+    assert_eq!((none.width, none.first, none.counts.len()), (1.0, 0.0, 0));
+    // 0 is an edge: no bin holds both signs.
+    let mut slacks = vec![-120.0, -5.0, 0.0, 7.0, 480.0];
+    let h = auto_histogram(&slacks);
+    assert_eq!(h.width, 10.0);
+    assert_eq!(h.first, -120.0);
+    assert_eq!(h.counts.len(), 61);
+    assert_eq!(h.counts[0], 1);
+    // -5.0 is in [-10, 0), 0.0 in [0, 10), 7.0 with it.
+    assert_eq!(h.counts[11], 1);
+    assert_eq!(h.counts[12], 2);
+    assert_eq!(h.counts[60], 1);
+    assert!((h.first / h.width).fract() == 0.0);
+    // The smallest width that fits: one more bin would be 65.
+    slacks.push(520.0);
+    assert_eq!(auto_histogram(&slacks).width, 20.0);
+    // A negative zero is written as zero.
+    assert!(auto_histogram(&[-0.0]).first.is_sign_positive());
 }
 
 #[test]
