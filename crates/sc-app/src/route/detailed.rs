@@ -620,6 +620,12 @@ params = { }
                 knobs.growth_shape,
             ],
             history_step: clamp(knobs.history_step),
+            endgame: knobs.endgame,
+            endgame_patience: clamp(knobs.endgame_patience),
+            endgame_fraction: knobs.endgame_fraction,
+            endgame_window: clamp(knobs.endgame_window),
+            endgame_inner: clamp(knobs.endgame_inner),
+            marker_decay: knobs.marker_decay,
             timed: p.times_out.is_some(),
         };
         let r = route(&input, store, &o, &ctx.env.job)?;

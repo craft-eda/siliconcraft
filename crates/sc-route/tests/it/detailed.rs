@@ -113,6 +113,12 @@ fn options() -> DetailedOptions {
         marker: [32, 16, 16, 8],
         growth: [1.25; 4],
         history_step: 8,
+        endgame: false,
+        endgame_patience: 2,
+        endgame_fraction: 0.10,
+        endgame_window: 3,
+        endgame_inner: 8,
+        marker_decay: 0.95,
         timed: false,
     }
 }
@@ -2100,4 +2106,97 @@ fn a_point_whose_via_breaks_a_rule_is_not_taken_by_the_repair() {
     let r = pass(&i, &e, &repairing(true, 8));
     assert_eq!(moved_pins(&r), 0, "{:?}", r.repair);
     assert_eq!(access_vias(&r.routes[0]), [at(300, 500), at(1500, 500)]);
+}
+
+/// Options that switch to the end game as soon as the trace is long enough to compare.
+fn endgame(o: DetailedOptions) -> DetailedOptions {
+    DetailedOptions {
+        endgame: true,
+        endgame_patience: 1,
+        endgame_fraction: 1.0,
+        endgame_window: 2,
+        endgame_inner: 2,
+        ..o
+    }
+}
+
+#[test]
+fn the_end_game_is_the_same_at_any_thread_count() {
+    let (i, t) = scatter();
+    let e = store_of(t.clone(), Vec::new());
+    let o = endgame(DetailedOptions {
+        window_cost: 30,
+        window_min: 1,
+        repair_window: 3,
+        wrong_way_factor: 3,
+        ..cheap(4)
+    });
+    let at = |threads| {
+        sc_kernel::run_at(threads, || {
+            let x = pass(&i, &e, &o);
+            (x.routes, x.opens, x.repair.iterations)
+        })
+        .unwrap()
+    };
+    let one = at(1);
+    let clash: Vec<_> = one.2.iter().filter(|x| x.clash).collect();
+    assert!(clash.len() >= 2, "{:?}", one.2);
+    assert!(
+        clash.iter().any(|x| x.windows > 1 && x.ripped > 0),
+        "{clash:?}"
+    );
+    assert!(!one.2[0].clash && !one.2[1].clash, "{:?}", one.2);
+    assert_eq!(one.1, Vec::<u32>::new());
+    assert_eq!(one, at(2));
+    assert_eq!(one, at(8));
+}
+
+#[test]
+fn the_end_game_returns_the_best_state_and_the_routes_have_what_it_counts() {
+    // The pin of net 1 lies under a blockage: no route clears it, so the end game keeps
+    // rerouting. What it returns is the best state of the run, never a later and worse one.
+    let block = Shape {
+        layer: 0,
+        owner: Owner::Blockage(0),
+        rect: rect(1750, 450, 1950, 550),
+        class: Class::Fixed,
+    };
+    let i = input(
+        1,
+        vec![
+            net(1, vec![term(100, 500, 0), term(1900, 500, 0)]),
+            net(2, vec![term(700, 500, 0), term(1300, 500, 0)]),
+        ],
+    );
+    let t = tech(|_| {});
+    let e = store_of(t.clone(), vec![block]);
+    let r = pass(&i, &e, &endgame(cheap(30)));
+    let rep = &r.repair;
+    assert!(rep.iterations.iter().any(|x| x.clash), "{rep:?}");
+    let least = rep.iterations.iter().map(|x| x.violations).min().unwrap();
+    assert!(least > 0);
+    assert_eq!(rep.iterations[rep.best as usize].violations, least);
+    assert_eq!(rules_with(&t, &i, &r, vec![block]).len() as u64, least);
+    assert_eq!(r.opens, Vec::<u32>::new());
+    // The end game never ends above the search alone.
+    let base = pass(&i, &e, &cheap(30)).repair;
+    let base_least = base.iterations.iter().map(|x| x.violations).min().unwrap();
+    assert!(least <= base_least, "{least} {base_least}");
+}
+
+#[test]
+fn the_end_game_clears_a_short_the_first_pass_left() {
+    let i = input(
+        1,
+        vec![
+            net(1, vec![term(100, 500, 0), term(1900, 500, 0)]),
+            net(2, vec![term(700, 500, 0), term(1300, 500, 0)]),
+        ],
+    );
+    let t = tech(|_| {});
+    let e = store_of(t.clone(), Vec::new());
+    let r = pass(&i, &e, &endgame(cheap(8)));
+    assert_eq!(r.opens, Vec::<u32>::new());
+    assert_eq!(rules_of(&t, &i, &r), []);
+    assert_eq!(r.repair.stop, RepairStop::Clean);
 }

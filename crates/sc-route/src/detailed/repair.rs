@@ -41,17 +41,28 @@
 //!    net itself when it owns one. A net is routed again at most `inner` times (`TritonRoute`
 //!    TCAD 2021, p. 9: `maxIter` 4). The window keeps its result when it owns fewer violations
 //!    than before, else its old metal. A net whose search fails keeps its old metal. Both checks
-//!    count only the violations owned inside the window. Departures from the algorithms: the
-//!    metal of a rejected reroute is dropped (WXL keeps every reroute), a reroute that is no worse
-//!    stays, the window ends with a full check, a net is ripped in one window per colour, and the
-//!    markers do not decay.
+//!    count only the violations owned inside the window. Departures from the algorithms in the
+//!    search phase: the metal of a rejected reroute is dropped (WXL keeps every reroute), a
+//!    reroute that is no worse stays, the window ends with a full check, a net is ripped in one
+//!    window per colour, and the markers do not decay.
+//!
+//!    **End game** (`endgame`). When the count stalls (`stalled` with `endgame_patience` and
+//!    `endgame_fraction`) the iterations take the phase `Phase::clash`: the windows are clips of
+//!    `endgame_window` `GCell`s centred on the clusters of violations (violations of one net in
+//!    the same or neighbouring `GCell`s; a wider cluster is cut into parts that fit), every net with metal in a clip is ripped (the
+//!    access points of the pins in the clip are offered as in the search, so both pins of a
+//!    clash are free), every reroute stays up to `endgame_inner` tries per net (WXL Alg. 11) and
+//!    the marker prices of the clip take the factor `marker_decay` after every reroute (WXL
+//!    Alg. 12). The clip keeps the best state it passed, which is at most as bad as its start,
+//!    and gives its old metal back when no state is below the start.
 //! 5. The regions of the check whose shapes changed are checked again; the others keep their
 //!    violations. Every violation adds `history_step` to the history of its place.
 //!
 //! **Stop.** No violation left; `iterations` done; `patience` iterations without a better state;
 //! or the least count fell by less than `stall_fraction` of itself over the last `patience`
-//! iterations (`stalled`). The state with the fewest violations is kept and
-//! restored at the end.
+//! iterations (`stalled`). With the end game the two rules count from the switch to it, so the
+//! first stall changes the phase and only a second one stops. The state with the fewest
+//! violations is kept and restored at the end.
 //!
 //! **Parallel.** Plans and routes per window of a colour, the check per region, the polygons of
 //! an edit per run, the sorts (the changed violations, the markers) and the age and the price of
@@ -77,8 +88,10 @@
 //! The result does not depend on the thread count: a window reads the engine as its colour began
 //! and the edits run in window order. Peak memory beyond the routes and the engine: the history,
 //! the routes of the best state (changed nets copied again), and threads times the largest
-//! window graph and window engine. The window engine keeps the dead shapes of its edits: up to
-//! `inner` times 2 times the metal of the plans of the window.
+//! window graph and window engine (an end-game clip adds one copy of its metal for its best
+//! state; the clips of a colour are sorted by the terminals of their plans, costly first). The
+//! window engine keeps the dead shapes of its edits: up to `inner` times 2 times the metal of the
+//! plans of the window.
 
 #![allow(
     clippy::many_single_char_names,
@@ -162,6 +175,8 @@ pub struct RepairIter {
     pub vias: u64,
     /// The pins the repair moved to another access point.
     pub moved: u64,
+    /// The iteration ran the end game (clash clips) and not the search.
+    pub clash: bool,
 }
 
 /// Why the repair stopped.
@@ -323,6 +338,68 @@ fn one_window_per_net(plans: &mut [Vec<RipPlan>], claimed: &mut [bool], start: u
     for ps in plans.iter() {
         for p in ps {
             claimed[p.net as usize] = false;
+        }
+    }
+}
+
+/// The nets a window rips.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Scope {
+    /// The owners of its violations, and at level 1 the nets next to one.
+    Owners,
+    /// Every net with metal in the window.
+    All,
+}
+
+/// Which reroute of a net a window keeps.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Accept {
+    /// One that leaves no more violations in the parts of its edit than the metal it replaces.
+    NoWorse,
+    /// Every one (`TritonRoute-WXL` Alg. 11); the window returns the best state it passed.
+    KeepBest,
+}
+
+/// How the iterations of the repair work: chosen from the count trace by [`stalled`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Phase {
+    /// The nets a window rips.
+    pub scope: Scope,
+    /// Which reroutes stay.
+    pub accept: Accept,
+    /// The side of a clip in `GCell`s (the search windows use `repair_window`).
+    pub side: u32,
+    /// Windows are centred on the clusters of violations, not on a shifted grid.
+    pub centred: bool,
+    /// The most times a net of a window is routed again.
+    pub inner: u32,
+    /// The factor of the marker prices of a window after every reroute (1 keeps them).
+    pub decay: f64,
+}
+
+impl Phase {
+    /// The search: shifted windows, owners ripped, no worse reroutes stay.
+    pub(super) fn search(o: &DetailedOptions) -> Phase {
+        Phase {
+            scope: Scope::Owners,
+            accept: Accept::NoWorse,
+            side: o.repair_window,
+            centred: false,
+            inner: o.inner,
+            decay: 1.0,
+        }
+    }
+
+    /// The end game: small clips on the clusters, every net with metal in a clip ripped, every
+    /// reroute kept, marker prices decaying.
+    pub(super) fn clash(o: &DetailedOptions) -> Phase {
+        Phase {
+            scope: Scope::All,
+            accept: Accept::KeepBest,
+            side: o.endgame_window.clamp(1, o.repair_window.max(1)),
+            centred: true,
+            inner: o.endgame_inner,
+            decay: o.marker_decay,
         }
     }
 }
@@ -692,6 +769,131 @@ fn windows_of(
     out
 }
 
+/// The box of the `GCell`s of the violations `list`: lowest column, highest column, lowest row,
+/// highest row.
+fn bbox(cells: &[(usize, usize)], list: &[u32]) -> (usize, usize, usize, usize) {
+    let (mut x0, mut x1, mut y0, mut y1) = (usize::MAX, 0, usize::MAX, 0);
+    for &i in list {
+        let (cx, cy) = cells[i as usize];
+        x0 = x0.min(cx);
+        x1 = x1.max(cx);
+        y0 = y0.min(cy);
+        y1 = y1.max(cy);
+    }
+    (x0, x1, y0, y1)
+}
+
+/// The clips of the end game over the violations `viols`: violations in one `GCell` or in
+/// neighbouring ones that share a net owner form a cluster; a cluster wider than `phase.side` is
+/// cut at the median of its longer side until the parts fit, and the clip of a part is a square
+/// of `phase.side` `GCell`s round the centre of its box. Sorted by `GCell` row and column.
+/// Serial in the violations, which are the work of the iteration.
+fn clash_windows(kit: &Kit<'_>, phase: &Phase, viols: &[Violation]) -> Vec<RWin> {
+    let (nx, ny) = (kit.xs.len() - 1, kit.ys.len() - 1);
+    let cells: Vec<(usize, usize)> = viols
+        .iter()
+        .map(|v| {
+            (
+                usize::from(cell_of(kit.xs, i32::midpoint(v.rect.lo.x, v.rect.hi.x))),
+                usize::from(cell_of(kit.ys, i32::midpoint(v.rect.lo.y, v.rect.hi.y))),
+            )
+        })
+        .collect();
+    let mut at: BTreeMap<(usize, usize), Vec<u32>> = BTreeMap::new();
+    for (i, &c) in cells.iter().enumerate() {
+        at.entry(c).or_default().push(i as u32);
+    }
+    let nets = |v: &Violation| -> Vec<u32> {
+        v.owners
+            .into_iter()
+            .flatten()
+            .filter_map(|o| if let Owner::Net(n) = o { Some(n) } else { None })
+            .collect()
+    };
+    let mut parent: Vec<u32> = (0..viols.len() as u32).collect();
+    fn find(p: &mut [u32], mut a: u32) -> u32 {
+        while p[a as usize] != a {
+            p[a as usize] = p[p[a as usize] as usize];
+            a = p[a as usize];
+        }
+        a
+    }
+    for (i, &(cx, cy)) in cells.iter().enumerate() {
+        let mine = nets(&viols[i]);
+        for y in cy.saturating_sub(1)..=(cy + 1).min(ny - 1) {
+            for x in cx.saturating_sub(1)..=(cx + 1).min(nx - 1) {
+                for &j in at.get(&(x, y)).map_or(&[][..], Vec::as_slice) {
+                    if (j as usize) <= i
+                        || !nets(&viols[j as usize]).iter().any(|n| mine.contains(n))
+                    {
+                        continue;
+                    }
+                    let (a, b) = (find(&mut parent, i as u32), find(&mut parent, j));
+                    // The lower index is the root, so a cluster is named by its first violation.
+                    parent[a.max(b) as usize] = a.min(b);
+                }
+            }
+        }
+    }
+    let mut clusters: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
+    for i in 0..viols.len() as u32 {
+        let r = find(&mut parent, i);
+        clusters.entry(r).or_default().push(i);
+    }
+    let side = phase.side.max(1) as usize;
+    // A cluster wider than a clip is cut at the median of its longer side until every part fits,
+    // so a clip has a bounded size and every violation lies in one.
+    let mut parts: Vec<Vec<u32>> = Vec::with_capacity(clusters.len());
+    let mut todo: Vec<Vec<u32>> = clusters.into_values().collect();
+    todo.reverse();
+    while let Some(mut list) = todo.pop() {
+        let (x0, x1, y0, y1) = bbox(&cells, &list);
+        let (wx, wy) = (x1 - x0 + 1, y1 - y0 + 1);
+        if wx <= side && wy <= side {
+            parts.push(list);
+            continue;
+        }
+        if wx >= wy {
+            list.sort_by_key(|&i| (cells[i as usize].0, i));
+        } else {
+            list.sort_by_key(|&i| (cells[i as usize].1, i));
+        }
+        let hi = list.split_off(list.len() / 2);
+        todo.push(hi);
+        todo.push(list);
+    }
+    let span = |lo: usize, hi: usize, n: usize| {
+        let w = (hi - lo + 1).max(side).min(n);
+        let mid = usize::midpoint(lo, hi);
+        let a = mid.saturating_sub((w - 1) / 2).min(n - w);
+        (a, a + w - 1)
+    };
+    let mut out: Vec<RWin> = Vec::with_capacity(parts.len());
+    for list in parts {
+        let (x0, x1, y0, y1) = bbox(&cells, &list);
+        let ((x0, x1), (y0, y1)) = (span(x0, x1, nx), span(y0, y1, ny));
+        out.push(RWin {
+            lo: (x0 as u16, y0 as u16),
+            hi: (x1 as u16, y1 as u16),
+            rect: Rect {
+                lo: Point {
+                    x: kit.xs[x0],
+                    y: kit.ys[y0],
+                },
+                hi: Point {
+                    x: kit.xs[x1 + 1],
+                    y: kit.ys[y1 + 1],
+                },
+            },
+            level: 0,
+            colour: 0,
+            viols: list,
+        });
+    }
+    out.sort_by_key(|w| (w.lo.1, w.lo.0, w.viols[0]));
+    out
+}
+
 fn gcd(a: usize, b: usize) -> usize {
     if b == 0 { a } else { gcd(b, a % b) }
 }
@@ -767,6 +969,14 @@ fn stalled(overflow: &[i128], window: u32, fraction: f64) -> bool {
     )]
     let f = i128::from((fraction * 1e6).round_ties_even() as i64);
     (before - now) * 1_000_000 < f * before
+}
+
+/// Whether the repair switches to the end game now: it is on, the search still runs and its count
+/// has stalled over the trace of the search (`totals` from `phase_at`).
+fn switches(o: &DetailedOptions, phase: &Phase, totals: &[i128], phase_at: usize) -> bool {
+    o.endgame
+        && phase.scope == Scope::Owners
+        && stalled(&totals[phase_at..], o.endgame_patience, o.endgame_fraction)
 }
 
 /// The price of group `g` in iteration `k`: `start * growth^(k - 1)` pitches, in cost units.
@@ -1181,7 +1391,7 @@ struct Tried {
 }
 
 /// Replaces the shapes `mine` of `local` by `news` and keeps them when the parts of the edit hold
-/// no more violations than before (`viol`, the violations owned inside `win`, is updated), else
+/// no more violations than before, or always with `keep_all` (`viol`, the violations owned inside `win`, is updated), else
 /// puts the shapes `old` back; `mine` holds the live shapes of the net afterwards. `compact` runs
 /// after every edit; `None` when it fails, the engine then is in a state to drop.
 #[allow(clippy::too_many_arguments, reason = "the state of one window")]
@@ -1193,6 +1403,7 @@ fn try_edit(
     viol: &mut Vec<Violation>,
     floor: i32,
     win: Rect,
+    keep_all: bool,
     compact: &impl Fn(&mut Engine) -> bool,
 ) -> Option<Tried> {
     let (new_ids, area) = edit_with_parts(local, mine, news, floor, win);
@@ -1202,7 +1413,7 @@ fn try_edit(
     // The violations the window held in these parts, and as it counts them now.
     let was = viol.iter().filter(|v| in_parts(&area, v)).count();
     let now = now_in(local, &area, win);
-    if now.len() <= was {
+    if keep_all || now.len() <= was {
         viol.retain(|v| !in_parts(&area, v));
         viol.extend(now.iter().copied());
         *mine = new_ids;
@@ -1255,6 +1466,7 @@ fn route_plans(
     plans: &[RipPlan],
     markers: &[Marker],
     k: u32,
+    phase: &Phase,
 ) -> Window {
     let none: Vec<Routed> = vec![None; plans.len()];
     if plans.is_empty() {
@@ -1445,7 +1657,8 @@ fn route_plans(
         markers,
         k,
         true,
-        o.inner.max(1),
+        phase.inner.max(1),
+        phase,
     )
 }
 
@@ -1543,6 +1756,50 @@ pub(super) struct Member<'a> {
     pub margin: u16,
 }
 
+/// The metal, the points and the changed flags of the members of a window at one moment.
+type Snap = (
+    Vec<(Vec<RoutedWire>, Vec<RoutedVia>)>,
+    Vec<Vec<(u32, Terminal)>>,
+    Vec<bool>,
+);
+
+/// The state with the fewest violations a keep-every window passed: the start counts, so a state
+/// is only kept when it is below it.
+struct Best<T> {
+    /// The fewest violations seen.
+    count: usize,
+    /// The state at that count; `None` while the start is the best.
+    snap: Option<T>,
+}
+
+impl<T> Best<T> {
+    fn new(start: usize) -> Best<T> {
+        Best {
+            count: start,
+            snap: None,
+        }
+    }
+
+    /// Takes the state `make` builds when `count` is below the fewest so far.
+    fn offer(&mut self, count: usize, make: impl FnOnce() -> T) {
+        if count < self.count {
+            self.count = count;
+            self.snap = Some(make());
+        }
+    }
+}
+
+/// Multiplies the marker prices of `e` by `f` (1 or more keeps them), rounding half to even.
+fn decay(e: &mut Extra, f: f64) {
+    if f >= 1.0 {
+        return;
+    }
+    let scale = |v: &mut u32| *v = (f64::from(*v) * f).round_ties_even() as u32;
+    e.wire.iter_mut().for_each(scale);
+    e.via.iter_mut().for_each(scale);
+    e.across.iter_mut().flatten().for_each(scale);
+}
+
 /// The per-net queue of a window; see [`route_plans`]. `members` are the nets with metal in the
 /// window, `live` says which of them a search may route again, `context` the shapes around the
 /// window (the engine holds the metal of the members besides), `markers` the places that cost
@@ -1568,7 +1825,9 @@ pub(super) fn run_queue(
     k: u32,
     all: bool,
     limit: u32,
+    phase: &Phase,
 ) -> Window {
+    let keep = phase.accept == Accept::KeepBest;
     let none: Vec<Routed> = vec![None; members.len()];
     let reach = gap(kit) + kit.tech.max_halo();
     let mut extra = extra_of(kit, &router.graph, markers);
@@ -1666,6 +1925,9 @@ pub(super) fn run_queue(
         .collect();
     let mut access: Vec<Vec<(u32, Terminal)>> = members.iter().map(|p| p.access.clone()).collect();
     let mut changed = vec![false; members.len()];
+    // The best state a keep-every window passed, when it is below the start: the metal, the
+    // points and which members changed.
+    let mut best: Best<Snap> = Best::new(before.len());
     let mut searches = 0u64;
     let mut failed = 0u64;
     while let Some(i) = queue.pop_front() {
@@ -1817,6 +2079,7 @@ pub(super) fn run_queue(
             &mut viol,
             floor,
             w.rect,
+            keep,
             &compact,
         ) else {
             // The engine is in an unknown state: the window gives no result.
@@ -1846,11 +2109,20 @@ pub(super) fn run_queue(
                 }
             }
         }
+        if keep {
+            // The prices of the clip decay after every reroute (`TritonRoute-WXL` Alg. 12).
+            decay(&mut extra, phase.decay);
+        }
         mark_more(kit, &router.graph, &mut extra, &fresh);
         if out.kept {
             current[i] = (wires, vias);
             access[i] = now;
             changed[i] = true;
+            if keep {
+                best.offer(viol.len(), || {
+                    (current.clone(), access.clone(), changed.clone())
+                });
+            }
             others.sort_unstable();
             others.dedup();
             for j in others {
@@ -1864,6 +2136,25 @@ pub(super) fn run_queue(
                 queue.push_back(i);
             }
         }
+    }
+    if keep {
+        let Some((bc, ba, bch)) = best.snap else {
+            return (none, searches, true, failed, most(&tries));
+        };
+        // The engine holds the last state: put the best one in before the check.
+        let floor = (kit.xs[1] - kit.xs[0]) / 4;
+        for i in 0..members.len() {
+            if bc[i] == current[i] {
+                continue;
+            }
+            let news = shapes_of(kit, input, ids[i], &bc[i].0, &bc[i].1);
+            let (n, _) = edit_with_parts(&mut local, &mine[i], &news, floor, w.rect);
+            mine[i] = n;
+            if !compact(&mut local) {
+                return (none, searches, true, failed, most(&tries));
+            }
+        }
+        (current, access, changed) = (bc, ba, bch);
     }
     if local.check_region(w.rect).len() >= before.len() {
         return (none, searches, true, failed, most(&tries));
@@ -1989,6 +2280,7 @@ pub(super) fn first_pass_queue(
         1,
         false,
         o.first_inner,
+        &Phase::search(o),
     );
     out.searches += searches;
     out.queue_searches += searches;
@@ -2024,6 +2316,7 @@ fn ripped_of(
     w: &RWin,
     viols: &[Violation],
     index_of: &impl Fn(u32) -> Option<u32>,
+    scope: Scope,
 ) -> Vec<(u32, bool)> {
     let mut nets: Vec<u32> = Vec::new();
     let add = |o: Owner, nets: &mut Vec<u32>| {
@@ -2042,6 +2335,14 @@ fn ripped_of(
     owners.sort_unstable();
     owners.dedup();
     let metal = |l: &super::graph::LayerInfo| l.lib;
+    if scope == Scope::All {
+        // Every net with metal in the window.
+        for info in &kit.layers {
+            for (p, _, _) in engine.maxrects(metal(info), w.rect) {
+                add(engine.polys[p as usize].owner, &mut nets);
+            }
+        }
+    }
     if w.level >= 1 {
         for &v in &w.viols {
             let x = viols[v as usize];
@@ -2176,8 +2477,16 @@ impl Repair<'_> {
         let halo = kit.tech.max_halo();
         let nx = kit.xs.len() - 1;
         let mut totals: Vec<i128> = vec![i128::from(best.0)];
+        // The phase and where in the trace it began: the stop rules count from there.
+        let mut phase = Phase::search(o);
+        let (mut phase_at, mut phase_k) = (0usize, 0u32);
         report.stop = RepairStop::Iterations;
         for k in 1..=o.iterations {
+            if switches(o, &phase, &totals, phase_at) {
+                phase = Phase::clash(o);
+                (phase_at, phase_k) = (totals.len() - 1, k - 1);
+            }
+            let clash = phase.centred;
             let viols: &[Violation] = &cur.list;
             if viols.is_empty() {
                 report.stop = RepairStop::Clean;
@@ -2200,13 +2509,18 @@ impl Repair<'_> {
                 kit,
                 merge_markers(&mut history, adds, u64::from(o.history_step) * 16),
             );
-            let mut wins = windows_of(kit, o, k, viols, &levels);
+            let mut wins = if clash {
+                clash_windows(kit, &phase, viols)
+            } else {
+                windows_of(kit, o, k, viols, &levels)
+            };
             let colours = colour_windows(kit, &mut wins, g);
             let prices = prices_at(o, k);
             let mut stat = RepairIter {
                 windows: wins.len() as u64,
                 colours: u64::from(colours),
                 escalated: wins.iter().filter(|w| w.level > 0).count() as u64,
+                clash,
                 ..RepairIter::default()
             };
             job.charge(wins.len() as u64)?;
@@ -2228,7 +2542,7 @@ impl Repair<'_> {
                     clock.map("rip", &mine, |_, &w| {
                         job.check()?;
                         let w = &wins[w as usize];
-                        let nets = ripped_of(kit, e, w, viols, &index_of);
+                        let nets = ripped_of(kit, e, w, viols, &index_of, phase.scope);
                         let mut v: Vec<RipPlan> = nets
                             .into_iter()
                             .filter_map(|(n, owns)| {
@@ -2334,7 +2648,13 @@ impl Repair<'_> {
                     // The costly windows (by the terminals of their plans) start first, so no
                     // large one is left for the end; the results go back to their slots.
                     let mut idx: Vec<usize> = (0..mine.len()).collect();
-                    let cost = |i: usize| pl[i].iter().map(|p| p.terms.len()).sum::<usize>();
+                    // A clip routes every net of its queue among the metal of all the others, so
+                    // its work grows with the nets times their terminals; the search window is
+                    // sized by its terminals.
+                    let cost = |i: usize| {
+                        let t = pl[i].iter().map(|p| p.terms.len()).sum::<usize>();
+                        if clash { t * pl[i].len().max(1) } else { t }
+                    };
                     idx.sort_by_key(|&i| (std::cmp::Reverse(cost(i)), i));
                     let got = clock.map("repair", &idx, |_, &i| {
                         job.check()?;
@@ -2356,6 +2676,7 @@ impl Repair<'_> {
                             &pl[i],
                             &ms,
                             k,
+                            &phase,
                         ))
                     })?;
                     let mut slots: Vec<Option<Window>> = (0..mine.len()).map(|_| None).collect();
@@ -2492,6 +2813,7 @@ impl Repair<'_> {
             it.kept = stat.kept;
             it.most_tries = stat.most_tries;
             it.moved = stat.moved;
+            it.clash = clash;
             let total = it.violations;
             report.iterations.push(it);
             totals.push(i128::from(total));
@@ -2511,11 +2833,11 @@ impl Repair<'_> {
                 report.stop = RepairStop::Clean;
                 break;
             }
-            if k - best.1 >= o.patience.max(1) {
+            if k - best.1.max(phase_k) >= o.patience.max(1) {
                 report.stop = RepairStop::Patience;
                 break;
             }
-            if stalled(&totals, o.patience, o.stall_fraction) {
+            if stalled(&totals[phase_at..], o.patience, o.stall_fraction) {
                 report.stop = RepairStop::Stalled;
                 break;
             }
@@ -2857,7 +3179,7 @@ mod tests {
         Point { x, y }
     }
 
-    fn rect(x0: i32, y0: i32, x1: i32, y1: i32) -> Rect {
+    pub(super) fn rect(x0: i32, y0: i32, x1: i32, y1: i32) -> Rect {
         Rect {
             lo: at(x0, y0),
             hi: at(x1, y1),
@@ -2905,7 +3227,7 @@ mod tests {
         }
     }
 
-    fn with_kit<R>(f: impl FnOnce(&Kit<'_>) -> R) -> R {
+    pub(super) fn with_kit<R>(f: impl FnOnce(&Kit<'_>) -> R) -> R {
         let tech = Tech::new(&[], &[], 1000, 1).0;
         let xs: Vec<i32> = (0..=10).map(|k| k * 2000).collect();
         let pair = PairVia {
@@ -3600,7 +3922,7 @@ mod tests {
         );
     }
 
-    fn short(x: i32, y: i32) -> Violation {
+    pub(super) fn short(x: i32, y: i32) -> Violation {
         Violation {
             layer: 0,
             rect: rect(x, y, x + 10, y + 10),
@@ -3703,6 +4025,12 @@ mod tests {
             marker: [1; 4],
             growth: [1.0; 4],
             history_step: 0,
+            endgame: false,
+            endgame_patience: 2,
+            endgame_fraction: 0.1,
+            endgame_window: 3,
+            endgame_inner: 8,
+            marker_decay: 0.95,
             timed: false,
         };
         let v = [short(10_100, 10_100)];
@@ -3884,6 +4212,29 @@ mod tests {
         }
 
         #[test]
+        fn a_worse_reroute_stays_in_keep_mode_and_the_list_follows_it() {
+            let t = tech();
+            let old = [wire(1, 0, 0, 1000, 100)];
+            let other = wire(2, 0, 300, 1000, 400);
+            let (mut e, _) = Engine::build(t.clone(), vec![old[0], other], Scope::Routed).unwrap();
+            let mut viol = e.check_region(WIN);
+            assert_eq!(viol, Vec::<Violation>::new());
+            let mut mine = vec![0u32];
+            let always = |_: &mut Engine| true;
+            // A wire that runs into the other net: a short, so worse; keep mode keeps it.
+            let bad = [wire(1, 0, 0, 1000, 350)];
+            let tried = try_edit(
+                &mut e, &mut mine, &bad, &old, &mut viol, 25, WIN, true, &always,
+            )
+            .unwrap();
+            assert!(tried.kept);
+            assert_eq!(viol.len(), 1);
+            assert_eq!(viol[0].rule, Rule::Short);
+            assert_eq!(live(&e, &mine), [bad[0].rect]);
+            assert_eq!(e.check_region(WIN), viol);
+        }
+
+        #[test]
         fn a_worse_edit_puts_the_old_shapes_back_and_a_better_one_stays() {
             let t = tech();
             let old = [wire(1, 0, 0, 1000, 100)];
@@ -3896,8 +4247,10 @@ mod tests {
             let always = |_: &mut Engine| true;
             // A wire that runs into the other net: a short, so worse.
             let bad = [wire(1, 0, 0, 1000, 350)];
-            let tried =
-                try_edit(&mut e, &mut mine, &bad, &old, &mut viol, 25, WIN, &always).unwrap();
+            let tried = try_edit(
+                &mut e, &mut mine, &bad, &old, &mut viol, 25, WIN, false, &always,
+            )
+            .unwrap();
             assert!(!tried.kept);
             assert_eq!(tried.now.len(), 1);
             assert_eq!(tried.now[0].rule, Rule::Short);
@@ -3909,8 +4262,10 @@ mod tests {
             mine = back;
             viol = e.check_region(WIN);
             assert_eq!(viol.len(), 1);
-            let tried =
-                try_edit(&mut e, &mut mine, &old, &bad, &mut viol, 25, WIN, &always).unwrap();
+            let tried = try_edit(
+                &mut e, &mut mine, &old, &bad, &mut viol, 25, WIN, false, &always,
+            )
+            .unwrap();
             assert!(tried.kept);
             assert_eq!(tried.now, Vec::<Violation>::new());
             assert_eq!(viol, Vec::<Violation>::new());
@@ -3918,8 +4273,196 @@ mod tests {
             assert_eq!(e.check_region(WIN), Vec::<Violation>::new());
             // A compaction that fails gives no result.
             let fail = |_: &mut Engine| false;
-            assert!(try_edit(&mut e, &mut mine, &bad, &old, &mut viol, 25, WIN, &fail).is_none());
+            assert!(
+                try_edit(
+                    &mut e, &mut mine, &bad, &old, &mut viol, 25, WIN, false, &fail
+                )
+                .is_none()
+            );
         }
+    }
+}
+
+#[cfg(test)]
+mod endgame_tests {
+    use super::tests::{short, with_kit};
+    use super::*;
+
+    fn options(endgame: bool) -> DetailedOptions {
+        DetailedOptions {
+            endgame,
+            endgame_patience: 2,
+            endgame_fraction: 0.10,
+            endgame_window: 3,
+            endgame_inner: 8,
+            marker_decay: 0.5,
+            repair_window: 7,
+            inner: 4,
+            patience: 3,
+            stall_fraction: 0.05,
+            window_cost: 1,
+            window_min: 1,
+            margin: 0,
+            via_cost: 1,
+            short_cost: 1,
+            spacing_cost: 1,
+            gap_cost: 1,
+            outside_guide: 0,
+            min_area_cost: 0,
+            wrong_way_factor: 0,
+            wrong_way_every: 10,
+            wrong_way_near: 2,
+            access_points: true,
+            access_cost: 0,
+            repair_access: false,
+            line_ends: true,
+            gap_hops: false,
+            iterations: 7,
+            repair_margin: 2,
+            first_inner: 0,
+            stuck: 1,
+            marker: [1; 4],
+            growth: [1.0; 4],
+            history_step: 0,
+            timed: false,
+        }
+    }
+
+    /// Runs the phase and stop rules over a trace the way the loop does: the iteration at which
+    /// the end game starts and the one at which the repair stops.
+    fn run(trace: &[i128], o: &DetailedOptions) -> (Option<usize>, Option<usize>) {
+        let mut phase = Phase::search(o);
+        let (mut at, mut switched) = (0usize, None);
+        for k in 1..trace.len() {
+            // Iteration `k` starts with the counts up to `k - 1`, and ends with that of `k`.
+            if switches(o, &phase, &trace[..k], at) {
+                phase = Phase::clash(o);
+                (at, switched) = (k - 1, Some(k));
+            }
+            if stalled(&trace[at..=k], o.patience, o.stall_fraction) {
+                return (switched, Some(k));
+            }
+        }
+        (switched, None)
+    }
+
+    #[test]
+    fn the_phase_changes_when_the_count_stalls_and_not_before() {
+        let o = options(true);
+        let ph = Phase::search(&o);
+        // 100 to 60 to 40 falls 33 % over two iterations: no stall.
+        assert!(!switches(&o, &ph, &[100, 60, 40], 0));
+        // 100 to 98 to 96 falls 4 %: a stall.
+        assert!(switches(&o, &ph, &[100, 98, 96], 0));
+        // Too short a trace is no stall.
+        assert!(!switches(&o, &ph, &[100, 99], 0));
+        // Off, or already in the end game, never switches.
+        assert!(!switches(&options(false), &ph, &[100, 99, 98], 0));
+        assert!(!switches(&o, &Phase::clash(&o), &[100, 99, 98], 0));
+        // The search and the clash differ in what the plan says.
+        let c = Phase::clash(&o);
+        assert_eq!(
+            (c.scope, c.accept, c.side, c.inner),
+            (Scope::All, Accept::KeepBest, 3, 8)
+        );
+        assert_eq!(
+            (ph.scope, ph.accept, ph.side, ph.inner),
+            (Scope::Owners, Accept::NoWorse, 7, 4)
+        );
+    }
+
+    #[test]
+    fn a_stall_first_changes_the_phase_and_the_second_stops() {
+        let o = options(true);
+        // Falls, flat from iteration 3 (the first stall at 5), the end game falls, flat again.
+        let trace = [100, 50, 40, 40, 40, 40, 30, 20, 15, 15, 15, 15];
+        let (switched, stopped) = run(&trace, &o);
+        assert_eq!(switched, Some(5));
+        let stop = stopped.unwrap();
+        assert!(stop > 5, "{stop}");
+        // The end game ran from iteration 6 and the second stall comes after it.
+        assert_eq!(stop, 11);
+        // With the end game off the first stall stops.
+        let (switched, stopped) = run(&trace, &options(false));
+        assert_eq!((switched, stopped), (None, Some(5)));
+    }
+
+    #[test]
+    fn clusters_join_violations_of_one_net_in_neighbouring_gcells_only() {
+        let o = options(true);
+        let ph = Phase::clash(&o);
+        with_kit(|kit| {
+            // GCells are 2000 wide. Two violations of nets 1 and 2 in neighbouring cells join; a
+            // third of the same nets four cells away does not.
+            let v = [
+                short(10_100, 10_100),
+                short(12_100, 10_100),
+                short(18_100, 10_100),
+            ];
+            let w = clash_windows(kit, &ph, &v);
+            assert_eq!(w.len(), 2, "{w:?}");
+            assert_eq!(w[0].viols, [0, 1]);
+            assert_eq!(w[1].viols, [2]);
+            // A neighbour of other nets stays apart.
+            let mut other = short(12_100, 10_100);
+            other.owners = [Some(Owner::Net(8)), Some(Owner::Net(9))];
+            let w = clash_windows(kit, &ph, &[short(10_100, 10_100), other]);
+            assert_eq!(w.len(), 2);
+            // The clip is centred and the side wide.
+            let w = clash_windows(kit, &ph, &[short(10_100, 10_100)]);
+            assert_eq!((w[0].lo, w[0].hi), ((4, 4), (6, 6)));
+            let wide = [
+                short(2_100, 10_100),
+                short(4_100, 10_100),
+                short(6_100, 10_100),
+                short(8_100, 10_100),
+                short(10_100, 10_100),
+                short(12_100, 10_100),
+                short(14_100, 10_100),
+                short(16_100, 10_100),
+            ];
+            // Eight violations in a row, a clip is three wide: the cluster is cut, every
+            // violation is in one clip and no clip is wider than three.
+            let w = clash_windows(kit, &ph, &wide);
+            assert!(w.len() >= 3, "{w:?}");
+            assert!(w.iter().all(|x| x.hi.0 - x.lo.0 + 1 == 3), "{w:?}");
+            let mut all: Vec<u32> = w.iter().flat_map(|x| x.viols.iter().copied()).collect();
+            all.sort_unstable();
+            assert_eq!(all, (0..8).collect::<Vec<u32>>());
+        });
+    }
+
+    #[test]
+    fn a_clip_that_keeps_every_reroute_returns_its_best_state_not_its_last() {
+        let mut best: Best<&str> = Best::new(6);
+        // Not below the start: nothing kept.
+        best.offer(6, || "equal");
+        assert_eq!(best.snap, None);
+        best.offer(5, || "five");
+        best.offer(7, || "seven");
+        best.offer(3, || "three");
+        best.offer(4, || "four");
+        best.offer(3, || "three again");
+        assert_eq!((best.count, best.snap), (3, Some("three")));
+    }
+
+    #[test]
+    fn a_price_decays_by_the_factor_and_one_keeps_it() {
+        let mut e = Extra {
+            wire: vec![100, 7, 0],
+            via: vec![9, 64],
+            across: vec![vec![10], Vec::new()],
+        };
+        decay(&mut e, 1.0);
+        assert_eq!(
+            (e.wire.clone(), e.via.clone()),
+            (vec![100, 7, 0], vec![9, 64])
+        );
+        decay(&mut e, 0.5);
+        // Half to even: 7 / 2 = 3.5 goes to 4, 9 / 2 = 4.5 goes to 4.
+        assert_eq!(e.wire, [50, 4, 0]);
+        assert_eq!(e.via, [4, 32]);
+        assert_eq!(e.across, [vec![5], Vec::<u32>::new()]);
     }
 }
 

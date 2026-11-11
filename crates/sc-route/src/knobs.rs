@@ -256,5 +256,25 @@ sc_api::knobs! {
         /// The history a violation adds to its place every iteration it is there, in pitches
         /// (the history term of PathFinder; it never decays). Proposed: our own value.
         history_step: i64 = 8, range(0, 100_000), proposed, experimental, semantic;
+        /// Switch the repair to its end game when the count stalls: clips of
+        /// `endgame_window` GCells centred on the clusters of violations, every net with metal
+        /// in a clip ripped with the access points of its pins free, every reroute kept up to
+        /// `endgame_inner` tries per net, the marker prices decaying by `marker_decay`, and the
+        /// clip's best state returned. The first stall switches, only a second stall stops.
+        endgame: bool = false, any, literature("Kahng, Wang and Xu, IEEE TCAD 2022, Alg. 11 and 12: every reroute kept, marker cost decay"), experimental, semantic;
+        /// The iterations the count is compared over for the switch to the end game.
+        /// Proposed: our own value.
+        endgame_patience: i64 = 2, range(1, 10_000), proposed, experimental, semantic;
+        /// The switch to the end game comes when the fewest violations fell by less than this
+        /// share of themselves over the last `endgame_patience` iterations. Proposed: our own
+        /// value.
+        endgame_fraction: f64 = 0.10, range(0.0, 1.0), proposed, experimental, semantic;
+        /// The side of an end-game clip in GCells: a cluster of violations wider than this is cut into
+        /// clips. Proposed: our own value.
+        endgame_window: i64 = 5, range(1, 1000), proposed, experimental, semantic;
+        /// The most times a net of an end-game clip is ripped up and routed again. Proposed: our own value.
+        endgame_inner: i64 = 8, range(1, 1000), proposed, experimental, semantic;
+        /// The factor the marker prices of an end-game clip take after every reroute.
+        marker_decay: f64 = 0.95, range(0.0, 1.0), literature("Kahng, Wang and Xu, IEEE TCAD 2022, Alg. 12"), experimental, semantic;
     }
 }

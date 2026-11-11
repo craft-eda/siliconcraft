@@ -170,6 +170,19 @@ pub struct DetailedOptions {
     pub growth: [f64; 4],
     /// The history a violation adds to its place per iteration, in pitches.
     pub history_step: u32,
+    /// Switch the repair to its end game (joint clash repair on small clips) when the count
+    /// stalls.
+    pub endgame: bool,
+    /// The iterations the count is compared over for the switch.
+    pub endgame_patience: u32,
+    /// The least share the fewest violations must fall by over `endgame_patience` iterations.
+    pub endgame_fraction: f64,
+    /// The side of an end-game clip, in `GCell`s.
+    pub endgame_window: u32,
+    /// The most times a net of an end-game clip is routed again.
+    pub endgame_inner: u32,
+    /// The factor the marker prices of a clip take after every reroute of the end game.
+    pub marker_decay: f64,
     /// Record phase times.
     pub timed: bool,
 }
