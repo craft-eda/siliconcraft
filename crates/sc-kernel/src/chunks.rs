@@ -14,6 +14,12 @@ use rayon::prelude::*;
 /// belong here; use `tree_reduce` with its fixed `GRAIN`, never a tunable grain.
 pub fn for_chunks_mut<T: Send>(out: &mut [T], grain: usize, f: impl Fn(usize, &mut [T]) + Sync) {
     let grain = grain.max(1);
+    if crate::pool::is_serial() {
+        for (i, chunk) in out.chunks_mut(grain).enumerate() {
+            f(i * grain, chunk);
+        }
+        return;
+    }
     out.par_chunks_mut(grain)
         .enumerate()
         .for_each(|(i, chunk)| f(i * grain, chunk));

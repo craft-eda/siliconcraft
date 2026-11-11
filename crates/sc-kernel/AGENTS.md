@@ -10,6 +10,7 @@ Layer 2, see `xtask/layers.toml`. Owns the compute kernels and their runtime: `J
 
 - The same input, semantic knobs, seed and identity tuple give bit-identical results at any thread count. Work is partitioned by data, never by thread count. `determinism_check` runs a kernel at several thread counts.
 - Engines use only the building blocks of this crate for parallel work.
+- `serial(f)` runs the building blocks (`try_map`, `map_range`, `sort_by`, `for_chunks_mut`, `for_ranges_mut`) on the calling thread inside `f`, in index order: a rule check of a few shapes from inside a parallel task would otherwise wake the pool for nothing (`a_serial_scope_gives_the_same_values_and_the_same_lowest_error`). Results are the same as outside it.
 - A split follows the cost of the items, not their count: `cost_ranges` cuts a prefix sum of the costs into tasks of about `TASK_COST` units, a data constant far below the work of a thread, so the pool balances them by stealing. An atomic is allowed only where the result does not depend on the order of the operations (integer counts, `fetch_min`, one claim of a bit or of a place that a later step puts in order).
 - `/clippy.toml` is workspace-wide. It bans the `rayon` and `std::thread` calls whose result depends on the split, the thread count or completion order (`sum`, `reduce`, `fold`, `spawn`, `scope`, `broadcast`, `available_parallelism` and the like), and `Instant::now` and `SystemTime::now`. Clippy rejects them in the gate.
 - Work is counted in work units with `Job::charge` at serial points, never in wall-clock time.

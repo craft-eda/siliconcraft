@@ -96,6 +96,12 @@ pub fn for_ranges_mut<T: Send>(
         rest = tail;
         at = w[1];
     }
+    if crate::pool::is_serial() {
+        for (k, s) in slices.into_iter().enumerate() {
+            f(k, s);
+        }
+        return;
+    }
     slices
         .into_par_iter()
         .enumerate()
@@ -186,6 +192,9 @@ pub fn compact(n: usize, keep: impl Fn(usize) -> bool + Sync) -> Vec<u32> {
 /// `f(i)` for every `i` in `0..n`, computed in parallel, in index order.
 #[must_use]
 pub fn map_range<R: Send>(n: usize, f: impl Fn(usize) -> R + Sync) -> Vec<R> {
+    if crate::pool::is_serial() {
+        return (0..n).map(&f).collect();
+    }
     (0..n).into_par_iter().map(&f).collect()
 }
 

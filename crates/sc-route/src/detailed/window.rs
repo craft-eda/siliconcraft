@@ -2051,7 +2051,9 @@ fn clean(tech: &Arc<sc_drc::Tech>, shapes: Vec<Shape>, owner: u32, via: Rect) ->
             },
         };
     }
-    let Ok((engine, _)) = Engine::build(Arc::clone(tech), shapes, Scope::Routed) else {
+    // A check of a few shapes: its building blocks run here and wake no worker.
+    let built = sc_kernel::serial(|| Engine::build(Arc::clone(tech), shapes, Scope::Routed));
+    let Ok((engine, _)) = built else {
         return false;
     };
     // Only what involves the new via counts: a violation of its owner at the via, and not one

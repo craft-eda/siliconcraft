@@ -7,12 +7,20 @@ use rayon::prelude::*;
 /// Sorts `v` with `cmp`. The sort is stable, so equal items keep their input order, and
 /// the result is the same at any thread count. Compare floats with `f64::total_cmp`.
 pub fn sort_by<T: Send>(v: &mut [T], cmp: impl Fn(&T, &T) -> Ordering + Sync) {
+    if crate::pool::is_serial() {
+        v.sort_by(cmp);
+        return;
+    }
     v.par_sort_by(cmp);
 }
 
 /// Sorts `v` by `key`. The sort is stable, so equal keys keep their input order, and
 /// the result is the same at any thread count. Use `f64::total_cmp` based keys for floats.
 pub fn sort_by_key<T: Send, K: Ord>(v: &mut [T], key: impl Fn(&T) -> K + Sync) {
+    if crate::pool::is_serial() {
+        v.sort_by(|a, b| key(a).cmp(&key(b)));
+        return;
+    }
     v.par_sort_by(|a, b| key(a).cmp(&key(b)));
 }
 

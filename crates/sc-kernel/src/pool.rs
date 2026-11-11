@@ -61,6 +61,33 @@ pub fn run_at<R: Send>(threads: usize, f: impl FnOnce() -> R + Send) -> Result<R
     Ok(pool(threads)?.install(f))
 }
 
+thread_local! {
+    /// How many `serial` scopes the calling thread is in.
+    static SERIAL: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// Runs `f` with every building block of this crate (`try_map`, `map_range`, `sort_by`,
+/// `for_chunks_mut`, `for_ranges_mut`) running on the calling thread, in index order. A small
+/// unit of work that calls an engine built for large inputs (a rule check of a few shapes from
+/// inside a parallel task) would otherwise wake the pool for nothing. The result of each block
+/// is the same at any thread count, so it is the same here.
+pub fn serial<R>(f: impl FnOnce() -> R) -> R {
+    struct Leave;
+    impl Drop for Leave {
+        fn drop(&mut self) {
+            SERIAL.with(|c| c.set(c.get() - 1));
+        }
+    }
+    SERIAL.with(|c| c.set(c.get() + 1));
+    let _leave = Leave;
+    f()
+}
+
+/// True inside [`serial`].
+pub(crate) fn is_serial() -> bool {
+    SERIAL.with(|c| c.get() > 0)
+}
+
 /// Runs `f` at 1, 2 and 8 threads and twice at 8, and returns the result.
 ///
 /// Engines use it in tests. Return `f64::to_bits` values for floats, because

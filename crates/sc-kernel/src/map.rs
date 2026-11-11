@@ -16,6 +16,9 @@ pub fn try_map<T: Sync, R: Send>(
     items: &[T],
     f: impl Fn(usize, &T) -> Result<R, Diagnostic> + Sync,
 ) -> Result<Vec<R>, Diagnostic> {
+    if crate::pool::is_serial() {
+        return items.iter().enumerate().map(|(i, x)| f(i, x)).collect();
+    }
     let results: Vec<Result<R, Diagnostic>> =
         items.par_iter().enumerate().map(|(i, x)| f(i, x)).collect();
     results.into_iter().collect()
@@ -49,6 +52,21 @@ mod tests {
             (e.code().as_str().to_owned(), e.message)
         });
         assert_eq!(err, ("KRN0006".to_owned(), "item 4000".to_owned()));
+    }
+
+    #[test]
+    fn a_serial_scope_gives_the_same_values_and_the_same_lowest_error() {
+        let items: Vec<usize> = (0..10_000).collect();
+        let plain = try_map(&items, |i, x| Ok(i * 2 + *x)).unwrap();
+        let serial = crate::pool::serial(|| try_map(&items, |i, x| Ok(i * 2 + *x)).unwrap());
+        assert_eq!(plain, serial);
+        let err = crate::pool::serial(|| try_map(&items, fail_at).unwrap_err());
+        assert_eq!(err.message, "item 4000");
+        let mut a: Vec<(u32, u32)> = (0..5_000_u32).map(|i| (i % 7, i)).collect();
+        let mut b = a.clone();
+        crate::sort_by_key(&mut a, |p| p.0);
+        crate::pool::serial(|| crate::sort_by_key(&mut b, |p| p.0));
+        assert_eq!(a, b);
     }
 
     #[test]
