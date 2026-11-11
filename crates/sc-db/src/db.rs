@@ -1,9 +1,10 @@
 //! The database: snapshots, epochs and the undo journal.
 
+use std::any::{Any, TypeId};
 use std::collections::VecDeque;
 use std::hash::BuildHasher as _;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, PoisonError, RwLock, Weak};
+use std::sync::{Arc, Mutex, PoisonError, RwLock, Weak};
 
 use sc_core::id::{Epoch, NameId};
 
@@ -188,6 +189,16 @@ impl NameIndex {
     }
 }
 
+/// One derived value: its type, the epoch it is for and the value.
+type Derived = (TypeId, Epoch, Arc<dyn Any + Send + Sync>);
+
+/// Values a reader derives from a snapshot and keeps with the database: one per type, valid for the
+/// epoch it was made for. It lives and dies with the database.
+#[derive(Debug, Default)]
+struct DerivedCache {
+    slots: Mutex<Vec<Derived>>,
+}
+
 /// The next [`Db::id`].
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
 
@@ -214,6 +225,7 @@ pub struct Db {
     /// The most epochs the log keeps.
     log_len: usize,
     id: u64,
+    derived: DerivedCache,
 }
 
 /// Private recovery owners, transferred only by the opaque command capability.
@@ -352,7 +364,34 @@ impl Db {
             log_floor: 0,
             log_len: CHANGE_LOG_LEN,
             id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
+            derived: DerivedCache::default(),
         }
+    }
+
+    /// The value of type `T` derived from the snapshot of `epoch` (an index, say): made by `build`
+    /// on the first call for that epoch and kept, one per type, until a call for another epoch
+    /// replaces it or the database is dropped. `build` runs outside the lock; two callers that race
+    /// both build and the later one's value is kept.
+    pub fn derived<T: Any + Send + Sync>(&self, epoch: Epoch, build: impl FnOnce() -> T) -> Arc<T> {
+        let id = TypeId::of::<T>();
+        let lock = || {
+            self.derived
+                .slots
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+        };
+        let hit = lock()
+            .iter()
+            .find(|(t, e, _)| *t == id && *e == epoch)
+            .map(|(_, _, v)| Arc::clone(v));
+        if let Some(Ok(v)) = hit.map(Arc::downcast::<T>) {
+            return v;
+        }
+        let value = Arc::new(build());
+        let mut slots = lock();
+        slots.retain(|(t, _, _)| *t != id);
+        slots.push((id, epoch, Arc::clone(&value) as Arc<dyn Any + Send + Sync>));
+        value
     }
 
     /// A database that holds `snap` and nothing else: no name index and no history. The viewer

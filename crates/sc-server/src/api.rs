@@ -124,7 +124,10 @@ fn capped_reply(config: &Config, body: &Value) -> Response<Full<Bytes>> {
         return error_reply(&ApiError::new(
             StatusCode::PAYLOAD_TOO_LARGE,
             "too_large",
-            "the reply is larger than the limit of a timing reply; ask for fewer paths",
+            &format!(
+                "the reply is larger than the limit of {} bytes; ask for fewer items (a smaller `limit`, fewer paths, or names that are shorter)",
+                config.max_timing_bytes
+            ),
         ));
     }
     json_text_reply(StatusCode::OK, text, false)

@@ -76,6 +76,10 @@ fn servable_params() -> Vec<(&'static str, Value)> {
             json!({"kind": ["instance", "net"], "name": "*u_f*"}),
         ),
         (
+            "design.find",
+            json!({"kind": "instance", "name": "uf2", "match": "fuzzy", "limit": 3}),
+        ),
+        (
             "design.object",
             json!({"ref": "inst:u_f2", "include": ["connections"]}),
         ),

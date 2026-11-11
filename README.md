@@ -21,6 +21,10 @@ into full place-and-route.
 - **Modern data formats.** No more grepping logs. Diagnostics carry stable codes, severities and
   object locations, metrics are written as Parquet, and every step writes a checkpoint you can
   reopen and compare. Runs are deterministic.
+- **Ask the design anything.** Query the design from the CLI, from flows and from the GUI
+  through one engine. A lookup by name is one step in an index of every module, instance, net,
+  pin and port name; a search by SDC pattern or by typing a few characters, fzf-style, walks that
+  index in parallel under a work budget.
 - **Real-world inputs.** Liberty, LEF, DEF, SDC, Verilog and SystemVerilog files are read
   unmodified. Every construct of a format's reference is classified as supported, ignored with
   a note, or an error, and that coverage is checked in CI.

@@ -257,6 +257,43 @@ fn meta_tiles_and_inspection_on_a_small_checkpoint() {
         (Some("sub0"), Some(2))
     );
 
+    // The names of an object are full names: the same by reference and by row, for an instance in
+    // a module, for the children of an instance and for a pin (`instance/pin`).
+    let leaf = json(&get(
+        &server,
+        &format!("/v1/{cid}/cmd/design.object?kind=instance&id=3"),
+    ));
+    assert_eq!(leaf["name"], "sub0/leaf0");
+    assert_eq!(leaf["ref"], "inst:sub0/leaf0");
+    let below = json(&get(
+        &server,
+        &format!("/v1/{cid}/cmd/design.object?ref=inst:sub0&include=children"),
+    ));
+    assert_eq!(below["has_children"], true);
+    assert_eq!(below["children"]["items"][0]["name"], "sub0/leaf0");
+    assert_eq!(below["children"]["items"][0]["ref"], "inst:sub0/leaf0");
+    let pin = json(&get(
+        &server,
+        &format!("/v1/{cid}/cmd/design.find?kind=pin&limit=1"),
+    ));
+    let (pin_name, pin_id) = (
+        pin["items"][0]["name"].as_str().unwrap().to_owned(),
+        pin["items"][0]["id"].as_u64().unwrap(),
+    );
+    assert!(pin_name.contains('/'), "a pin is instance/pin: {pin_name}");
+    let by_ref = json(&get(
+        &server,
+        &format!("/v1/{cid}/cmd/design.object?ref=pin:{pin_name}"),
+    ));
+    assert_eq!(by_ref["name"], pin_name.as_str());
+    assert_eq!(by_ref["ref"], format!("pin:{pin_name}").as_str());
+    let by_id = json(&get(
+        &server,
+        &format!("/v1/{cid}/cmd/design.object?kind=pin&id={pin_id}"),
+    ));
+    assert_eq!(by_id["ref"], by_ref["ref"]);
+    assert_eq!(by_id["has_children"], false);
+
     // A net: its pins and ports in pages, each with the box of its instance.
     let page = json(&get(
         &server,
@@ -281,6 +318,39 @@ fn meta_tiles_and_inspection_on_a_small_checkpoint() {
         serde_json::json!([500, 200, 600, 400])
     );
     assert_eq!(page["next"], Value::Null);
+}
+
+#[test]
+fn a_fuzzy_search_gives_the_best_matches_with_scores_and_positions_and_no_cursor() {
+    let (_dir, server) = setup();
+    let cid = server.cid.clone();
+    let path =
+        format!("/v1/{cid}/cmd/design.find?kind=%5B%22instance%22%5D&name=sb0&match=fuzzy&limit=5");
+    let v = json(&get(&server, &path));
+    let items = v["items"].as_array().unwrap();
+    // `sb0` is a subsequence of `sub0` and of `sub0/leaf0` (its prefix) and of nothing else; its
+    // characters are at 0 (s), 2 (b), 3 (0). Equal scores come in name order.
+    assert_eq!(items.len(), 2, "{v}");
+    assert_eq!(items[1]["name"], "sub0/leaf0");
+    assert_eq!(items[0]["name"], "sub0");
+    assert_eq!(items[0]["positions"], serde_json::json!([0, 2, 3]));
+    assert!(items[0]["score"].as_u64().unwrap() > 0);
+    assert_eq!(v["next"], Value::Null);
+    assert!(v.get("cut").is_none());
+    // A cursor is refused with a fuzzy search.
+    let r = get(&server, &format!("{path}&after=inst:u0"));
+    let body = String::from_utf8_lossy(&r.body).into_owned();
+    assert_eq!(r.status, 400, "{body}");
+    assert!(
+        body.contains("APP1415") && body.contains("no cursor"),
+        "{body}"
+    );
+    // `exact` reads the text as one name, `*` included.
+    let r = json(&get(
+        &server,
+        &format!("/v1/{cid}/cmd/design.find?kind=instance&name=*&match=exact"),
+    ));
+    assert!(r["items"].as_array().unwrap().is_empty());
 }
 
 /// One raw request on a fresh connection; returns the status line and the body.

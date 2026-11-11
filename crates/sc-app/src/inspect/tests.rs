@@ -97,6 +97,18 @@ fn limits() -> Limits {
     Limits::default()
 }
 
+/// `hierarchy` with the list of children of a freshly built index.
+fn hier(
+    d: &Design,
+    parent: Option<(Kind, u32)>,
+    after: u64,
+    limit: usize,
+    limits: &Limits,
+) -> Result<Page<Entry>, Error> {
+    let built = names::build(d).unwrap();
+    hierarchy(d, parent, after, limit, limits, built.children())
+}
+
 #[test]
 fn instance_properties_carry_master_status_and_the_oriented_box() {
     let d = design();
@@ -139,11 +151,11 @@ fn missing_and_dead_objects_are_not_found() {
 #[test]
 fn hierarchy_lists_the_top_then_children_with_a_cursor() {
     let d = design();
-    let top = hierarchy(&d, None, 0, 10, &limits()).unwrap();
+    let top = hier(&d, None, 0, 10, &limits()).unwrap();
     assert_eq!(top.items.len(), 1);
     assert_eq!(top.items[0].name, "top");
     assert_eq!(top.items[0].kind, Kind::Module);
-    let all = hierarchy(&d, Some((Kind::Module, top.items[0].id)), 0, 10, &limits()).unwrap();
+    let all = hier(&d, Some((Kind::Module, top.items[0].id)), 0, 10, &limits()).unwrap();
     assert_eq!(
         all.items
             .iter()
@@ -154,10 +166,10 @@ fn hierarchy_lists_the_top_then_children_with_a_cursor() {
     assert!(all.next.is_none());
     assert!(all.items[2].has_children && !all.items[0].has_children);
     // pages of two: the cursor resumes exactly
-    let first = hierarchy(&d, Some((Kind::Module, 0)), 0, 2, &limits()).unwrap();
+    let first = hier(&d, Some((Kind::Module, 0)), 0, 2, &limits()).unwrap();
     assert_eq!(first.items.len(), 2);
     let next = first.next.expect("more rows");
-    let second = hierarchy(&d, Some((Kind::Module, 0)), next, 2, &limits()).unwrap();
+    let second = hier(&d, Some((Kind::Module, 0)), next, 2, &limits()).unwrap();
     assert_eq!(
         second
             .items
@@ -168,7 +180,7 @@ fn hierarchy_lists_the_top_then_children_with_a_cursor() {
     );
     assert!(second.next.is_none());
     // children of a module instance are the instances of its module
-    let sub = hierarchy(&d, Some((Kind::Instance, 2)), 0, 10, &limits()).unwrap();
+    let sub = hier(&d, Some((Kind::Instance, 2)), 0, 10, &limits()).unwrap();
     assert_eq!(
         sub.items
             .iter()
@@ -178,7 +190,7 @@ fn hierarchy_lists_the_top_then_children_with_a_cursor() {
     );
     // a library cell has no children
     assert_eq!(
-        hierarchy(&d, Some((Kind::Instance, 0)), 0, 10, &limits())
+        hier(&d, Some((Kind::Instance, 0)), 0, 10, &limits())
             .unwrap()
             .items,
         []
@@ -196,11 +208,23 @@ fn hierarchy_rejects_bad_parents_cursors_and_page_sizes() {
         (Some((Kind::Module, 0)), 0, 1_000_000_000_000),
         (None, 5, 10),
     ] {
-        let e = hierarchy(&d, parent, after, limit, &limits()).unwrap_err();
+        let e = hier(&d, parent, after, limit, &limits()).unwrap_err();
         assert_eq!(
             e.kind,
             ErrorKind::InvalidParams,
             "{parent:?} {after} {limit}"
+        );
+        assert!(
+            [
+                "live module or instance",
+                "past the last row",
+                "page size",
+                "cursor does not belong"
+            ]
+            .iter()
+            .any(|m| e.message.contains(m)),
+            "{}",
+            e.message
         );
     }
 }
@@ -237,6 +261,7 @@ fn query<'a>(
     limit: usize,
 ) -> FindQuery<'a> {
     FindQuery {
+        mode: Mode::Glob,
         kinds,
         name,
         after,
@@ -316,6 +341,85 @@ fn find_lists_in_key_order_by_pattern_and_pages_by_the_last_reference() {
     );
 }
 
+/// Instances named like the places a fuzzy search is typed for.
+fn named(names: &[&str]) -> Design {
+    let mut db = Db::new();
+    let mut t = db.begin();
+    t.set_libs(one_cell_libs()).unwrap();
+    let top = t.add_module("top");
+    t.set_top(Some(top)).unwrap();
+    let cell = MasterRef::LibCell(sc_core::id::LibCellId::new(0));
+    for n in names {
+        t.add_inst(n, top, cell).unwrap();
+    }
+    let _ = t.commit("n");
+    db.snapshot().design
+}
+
+fn fuzzy(text: &str, limit: usize) -> FindQuery<'_> {
+    FindQuery {
+        mode: Mode::Fuzzy,
+        kinds: &[Kind::Instance],
+        name: Some(text),
+        after: None,
+        limit,
+        count: false,
+        budget: 1_000_000,
+    }
+}
+
+#[test]
+fn fuzzy_ranks_matches_best_first_with_smart_case_and_positions() {
+    let d = named(&["lsu_misc/x/web", "u_lsu/wb_q", "alu/x", "xlsuy", "xLSUy"]);
+    // The characters in order anywhere; the match at the start of a word and after a `/` wins.
+    let r = run(&d, &fuzzy("lsuwb", 5)).unwrap();
+    let names: Vec<&str> = r.page.items.iter().map(|f| f.name.as_str()).collect();
+    assert_eq!(names, ["u_lsu/wb_q", "lsu_misc/x/web"]);
+    assert!(r.page.items[0].score > r.page.items[1].score);
+    assert!(!r.cut);
+}
+
+#[test]
+fn fuzzy_positions_and_cases() {
+    let d = named(&["abc", "xlsuy", "xLSUy"]);
+    let r = run(&d, &fuzzy("ac", 5)).unwrap();
+    assert_eq!(r.page.items[0].name, "abc");
+    assert_eq!(r.page.items[0].positions, [0, 2]);
+    // A query without an upper-case letter ignores case; one with it does not.
+    let low = run(&d, &fuzzy("lsu", 5)).unwrap();
+    assert_eq!(low.page.items.len(), 2);
+    let up = run(&d, &fuzzy("LSU", 5)).unwrap();
+    assert_eq!(
+        up.page
+            .items
+            .iter()
+            .map(|f| f.name.as_str())
+            .collect::<Vec<_>>(),
+        ["xLSUy"]
+    );
+    // The bounded heap keeps the best `limit`.
+    assert_eq!(run(&d, &fuzzy("l", 1)).unwrap().page.items.len(), 1);
+    // A cursor is refused; a budget that cuts the walk is flagged, not an error.
+    let mut q = fuzzy("a", 5);
+    q.after = Some("inst:abc");
+    let Err(FindError::Invalid(e)) = run(&d, &q) else {
+        panic!("a fuzzy search with a cursor is refused");
+    };
+    assert_eq!(e.kind, ErrorKind::InvalidParams);
+    assert!(e.message.contains("no cursor"), "{}", e.message);
+    // `count` has no meaning for the best matches: refused, not ignored.
+    let mut q = fuzzy("a", 5);
+    q.count = true;
+    let Err(FindError::Invalid(e)) = run(&d, &q) else {
+        panic!("a fuzzy search with count is refused");
+    };
+    assert!(e.message.contains("no count"), "{}", e.message);
+    let mut q = fuzzy("lsu", 5);
+    q.budget = 4;
+    let cut = run(&d, &q).unwrap();
+    assert!(cut.cut);
+}
+
 #[test]
 fn find_counts_and_refuses_what_it_cannot_do() {
     let d = design();
@@ -327,16 +431,24 @@ fn find_counts_and_refuses_what_it_cannot_do() {
         assert!(matches!(
             run(&d, &query(&[], Some(name), None, 10)),
             Err(FindError::Invalid(e)) if e.kind == ErrorKind::InvalidParams
+                && e.message.contains("empty or too long")
         ));
     }
-    assert!(matches!(
-        run(&d, &query(&[], None, Some("bogus"), 10)),
-        Err(FindError::Invalid(_))
-    ));
-    assert!(matches!(
-        run(&d, &query(&[], None, None, 0)),
-        Err(FindError::Invalid(_))
-    ));
+    let Err(FindError::Invalid(e)) = run(&d, &query(&[], None, Some("bogus"), 10)) else {
+        panic!("a cursor that is not a reference is refused");
+    };
+    assert_eq!(e.kind, ErrorKind::InvalidParams);
+    assert!(e.message.contains("reference"), "{}", e.message);
+    let Err(FindError::Invalid(e)) = run(&d, &query(&[], None, None, 0)) else {
+        panic!("a page of zero is refused");
+    };
+    assert!(e.message.contains("page size"), "{}", e.message);
+    let mut tight = query(&[], Some("*0*"), None, 10);
+    tight.budget = 3;
+    let Err(FindError::Budget(m)) = run(&d, &tight) else {
+        panic!("the budget refuses a walk");
+    };
+    assert!(m.contains("more than 3 keys"), "{m}");
     // A pattern that starts with `*` walks the index: the work budget stops it.
     let mut q = query(&[], Some("*0*"), None, 10);
     q.budget = 3;
@@ -481,4 +593,288 @@ fn the_index_is_built_once_and_shared_by_concurrent_first_users() {
     let (nets, ports) = (d.nets.len() as usize, d.ports.len() as usize);
     assert_eq!(index.bytes(), 4 * (4 * (nets + 1) + (ports + 1) + 3));
     assert_eq!((nets, ports), (2, 0));
+}
+
+/// top holds `instA` (module `subA`); `subA` holds `c` (module `C`); `C` holds `x` (module `D`);
+/// `D` holds `y`. The module `U` is not instantiated and also holds an instance `c2` of `C`, and
+/// `top` holds `i1` and `i2`, two instances of module `M` with one instance `l`.
+fn shared() -> Design {
+    let mut db = Db::new();
+    let mut t = db.begin();
+    t.set_libs(one_cell_libs()).unwrap();
+    let top = t.add_module("top");
+    let sub_a = t.add_module("subA");
+    let c = t.add_module("C");
+    let dm = t.add_module("D");
+    let u = t.add_module("U");
+    let m = t.add_module("M");
+    t.set_top(Some(top)).unwrap();
+    let cell = MasterRef::LibCell(sc_core::id::LibCellId::new(0));
+    t.add_inst("instA", top, MasterRef::Module(sub_a)).unwrap();
+    t.add_inst("c", sub_a, MasterRef::Module(c)).unwrap();
+    t.add_inst("x", c, MasterRef::Module(dm)).unwrap();
+    t.add_inst("y", dm, cell).unwrap();
+    t.add_inst("c2", u, MasterRef::Module(c)).unwrap();
+    t.add_inst("i1", top, MasterRef::Module(m)).unwrap();
+    t.add_inst("i2", top, MasterRef::Module(m)).unwrap();
+    t.add_inst("l", m, cell).unwrap();
+    let _ = t.commit("s");
+    db.snapshot().design
+}
+
+#[test]
+fn a_module_with_a_parent_that_nothing_reaches_still_has_paths_below_it() {
+    let d = shared();
+    let idx = ObjectIndex::default();
+    let b = idx.get(&d).unwrap();
+    // `C` has a second parent, `U`, that the top module does not reach.
+    let y = b.get(Kind::Instance, "instA/c/x/y").unwrap();
+    assert_eq!(&**d.names.get(d.insts.name.get(y).raw()), "y");
+    assert_eq!(b.path_of(3), Some("instA/c/x/"));
+    assert_eq!(b.path_of(4), None, "U has no path");
+    // A module instantiated twice has two keys with the same row.
+    let l1 = b.get(Kind::Instance, "i1/l").unwrap();
+    assert_eq!(l1, b.get(Kind::Instance, "i2/l").unwrap());
+    // The canonical name of the row is the first path in byte order.
+    assert_eq!(b.full_name(&d, Kind::Instance, l1), "i1/l");
+    assert_eq!(b.full_name(&d, Kind::Instance, y), "instA/c/x/y");
+}
+
+#[test]
+fn a_full_name_has_the_path_and_a_pin_is_instance_slash_pin() {
+    let d = design();
+    let idx = ObjectIndex::default();
+    let b = idx.get(&d).unwrap();
+    let leaf = b.get(Kind::Instance, "sub0/leaf0").unwrap();
+    assert_eq!(b.full_name(&d, Kind::Instance, leaf), "sub0/leaf0");
+    assert_eq!(b.full_name(&d, Kind::Pin, 0), "u0/a");
+    assert_eq!(b.get(Kind::Pin, "u0/a").unwrap(), 0);
+    assert_eq!(b.full_name(&d, Kind::Net, 1), "n1");
+    assert_eq!(b.full_name(&d, Kind::Module, 1), "sub");
+    // The children of the top module are the rows of the list, in row order.
+    assert_eq!(b.children().of(0), &[0, 1, 2]);
+    assert_eq!(b.children().of(1), &[3]);
+    assert!(b.children().of(99).is_empty());
+}
+
+#[test]
+fn a_name_two_objects_have_is_listed_for_a_pattern_and_never_split_by_a_page() {
+    let c = hierarchical(true);
+    let all = run(&c, &query(&[Kind::Instance], Some("*leaf*"), None, 10)).unwrap();
+    assert_eq!(
+        refs(&all),
+        ["inst:instA/leaf", "inst:instA/leaf", "inst:instB/leaf"]
+    );
+    assert_ne!(all.page.items[0].id, all.page.items[1].id);
+    let mut q = query(&[Kind::Instance], Some("*leaf*"), None, 10);
+    q.count = true;
+    assert_eq!(run(&c, &q).unwrap().count, Some(3));
+    // A page of one holds both objects of the first key, and the cursor goes past them.
+    let one = run(&c, &query(&[Kind::Instance], Some("*leaf*"), None, 1)).unwrap();
+    assert_eq!(refs(&one), ["inst:instA/leaf", "inst:instA/leaf"]);
+    let rest = run(
+        &c,
+        &query(&[Kind::Instance], Some("*leaf*"), one.next.as_deref(), 1),
+    )
+    .unwrap();
+    assert_eq!(refs(&rest), ["inst:instB/leaf"]);
+    // The whole name alone is still an error: a lookup needs one object.
+    let Err(FindError::Invalid(e)) = run(&c, &query(&[], Some("instA/leaf"), None, 10)) else {
+        panic!("ambiguous");
+    };
+    assert_eq!(e.kind, ErrorKind::Ambiguous);
+    assert!(e.message.contains("instA/leaf"), "{}", e.message);
+    // A fuzzy search finds both too.
+    let f = run(&c, &fuzzy("leaf", 10)).unwrap();
+    assert_eq!(f.page.items.len(), 3);
+}
+
+#[test]
+fn a_pattern_that_needs_a_huge_automaton_is_refused_not_built() {
+    let d = design();
+    let mut name = String::from("*a");
+    name.push_str(&"?".repeat(40));
+    let Err(FindError::Invalid(e)) = run(&d, &query(&[], Some(&name), None, 10)) else {
+        panic!("the pattern is refused");
+    };
+    assert_eq!(e.kind, ErrorKind::InvalidParams);
+    assert!(e.message.contains("too complex"), "{}", e.message);
+}
+
+/// A database whose instance tree expands to 2^21 paths for one module, above the bound of 2^20.
+/// Module `m0` holds two instances of `m1`, which holds two of `m2`, and so on.
+fn deep_db() -> Db {
+    let mut db = Db::new();
+    let mut t = db.begin();
+    t.set_libs(one_cell_libs()).unwrap();
+    let mods: Vec<_> = (0..22).map(|i| t.add_module(&format!("m{i}"))).collect();
+    t.set_top(Some(mods[0])).unwrap();
+    for i in 0..21 {
+        for k in 0..2 {
+            t.add_inst(&format!("i{k}"), mods[i], MasterRef::Module(mods[i + 1]))
+                .unwrap();
+        }
+    }
+    let _ = t.commit("deep");
+    db
+}
+
+#[test]
+fn an_instance_tree_that_expands_beyond_the_bound_is_an_index_error() {
+    let d = deep_db().snapshot().design;
+    let e = names::build(&d).unwrap_err();
+    assert_eq!(e.kind, ErrorKind::Index);
+    assert!(e.message.contains("paths"), "{}", e.message);
+}
+
+#[test]
+fn the_commands_answer_an_index_that_cannot_be_built_with_its_code_and_cause() {
+    use commands::{FindCmd, ObjectCmd};
+    use sc_api::command::Command as _;
+    let mut ctx = sc_kernel::Ctx::new(deep_db());
+    for params in [
+        serde_json::json!({}),
+        serde_json::json!({"kind": "module", "id": 0, "include": "children"}),
+        serde_json::json!({"ref": "inst:i0"}),
+    ] {
+        let e = ObjectCmd
+            .run(&mut ctx, serde_json::from_value(params).unwrap())
+            .unwrap_err();
+        assert_eq!(e.code().as_str(), "APP1419");
+        assert!(e.message.contains("paths"), "{}", e.message);
+    }
+    let e = FindCmd
+        .run(
+            &mut ctx,
+            serde_json::from_value(serde_json::json!({"name": "i0"})).unwrap(),
+        )
+        .unwrap_err();
+    assert_eq!(e.code().as_str(), "APP1419");
+}
+
+#[test]
+fn fuzzy_positions_count_characters_not_graphemes() {
+    // `e` and a combining accent are two characters (one grapheme): the viewer counts characters.
+    let d = named(&["e\u{301}lsu_x", "\u{e9}lsu_y"]);
+    let r = run(&d, &fuzzy("lsu", 5)).unwrap();
+    let by_name = |n: &str| r.page.items.iter().find(|f| f.name == n).unwrap();
+    assert_eq!(by_name("e\u{301}lsu_x").positions, [2, 3, 4]);
+    assert_eq!(by_name("\u{e9}lsu_y").positions, [1, 2, 3]);
+}
+
+#[test]
+fn a_session_keeps_the_indexes_of_its_snapshot() {
+    let mut db = Db::new();
+    let mut t = db.begin();
+    t.set_libs(one_cell_libs()).unwrap();
+    let top = t.add_module("top");
+    t.set_top(Some(top)).unwrap();
+    t.add_inst(
+        "u0",
+        top,
+        MasterRef::LibCell(sc_core::id::LibCellId::new(0)),
+    )
+    .unwrap();
+    let _ = t.commit("a");
+    let snap = db.snapshot();
+    let a = session::names(&db, &snap);
+    let b = session::names(&db, &snap);
+    assert!(
+        std::sync::Arc::ptr_eq(&a, &b),
+        "built once for one snapshot"
+    );
+    let (n1, n2) = (session::nets(&db, &snap), session::nets(&db, &snap));
+    assert!(std::sync::Arc::ptr_eq(&n1, &n2));
+    // A change of the design is a new epoch: a new index, which sees the change.
+    let mut t = db.begin();
+    t.add_inst(
+        "u1",
+        top,
+        MasterRef::LibCell(sc_core::id::LibCellId::new(0)),
+    )
+    .unwrap();
+    let _ = t.commit("b");
+    let snap2 = db.snapshot();
+    let c = session::names(&db, &snap2);
+    assert!(!std::sync::Arc::ptr_eq(&a, &c));
+    assert!(
+        c.as_ref()
+            .as_ref()
+            .unwrap()
+            .get(Kind::Instance, "u1")
+            .is_ok()
+    );
+    // Another database does not take the slot's index.
+    let other = Db::new();
+    let osnap = other.snapshot();
+    assert!(!std::sync::Arc::ptr_eq(&c, &session::names(&other, &osnap)));
+}
+
+/// 40000 instances `n0` ... `n39999`: more keys than two ranges.
+fn big() -> Design {
+    let names: Vec<String> = (0..40_000).map(|i| format!("n{i}")).collect();
+    let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+    named(&refs)
+}
+
+#[test]
+fn the_answers_are_the_same_at_one_thread_and_at_many() {
+    let d = big();
+    let built = names::build(&d).unwrap();
+    assert!(built.splits() >= 2, "the index has several key ranges");
+    let lim = limits();
+    let asks: Vec<FindQuery<'_>> = vec![
+        query(&[Kind::Instance], Some("*7*"), None, 50),
+        query(&[Kind::Instance], Some("n1*9"), None, 1000),
+        FindQuery {
+            count: true,
+            ..query(&[Kind::Instance], Some("*99*"), None, 10)
+        },
+        fuzzy("n12", 20),
+        fuzzy("n3", 1000),
+        FindQuery {
+            budget: 20_000,
+            ..fuzzy("n3", 20)
+        },
+        FindQuery {
+            budget: 20_000,
+            count: true,
+            ..query(&[Kind::Instance], Some("*7*"), None, 50)
+        },
+    ];
+    for q in &asks {
+        let mut answers = Vec::new();
+        for threads in [1, 2, 7] {
+            let pool = rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .unwrap();
+            answers.push(pool.install(|| find(&d, &built, q, &lim)));
+        }
+        assert!(
+            answers.windows(2).all(|w| w[0] == w[1]),
+            "{:?} differs by thread count",
+            q.name
+        );
+    }
+    // The answers are right: the first page of `*7*` in key order, and the count of `*99*`.
+    let mut want: Vec<String> = (0..40_000).map(|i| format!("n{i}")).collect();
+    want.sort();
+    let sevens: Vec<&String> = want.iter().filter(|n| n.contains('7')).take(50).collect();
+    let r = find(&d, &built, &asks[0], &lim).unwrap();
+    assert_eq!(
+        r.page.items.iter().map(|f| &f.name).collect::<Vec<_>>(),
+        sevens
+    );
+    let counted = find(&d, &built, &asks[2], &lim).unwrap();
+    assert_eq!(
+        counted.count,
+        Some(want.iter().filter(|n| n.contains("99")).count() as u64)
+    );
+    // The budget cuts the fuzzy search and refuses the glob, at any thread count.
+    assert!(find(&d, &built, &asks[5], &lim).unwrap().cut);
+    assert!(matches!(
+        find(&d, &built, &asks[6], &lim),
+        Err(FindError::Budget(_))
+    ));
 }

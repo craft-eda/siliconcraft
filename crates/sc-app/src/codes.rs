@@ -248,6 +248,8 @@ pub const INSPECT_NOT_FOUND: Code = Code::error("APP1416");
 pub const INSPECT_BUDGET: Code = Code::error("APP1417");
 /// A reference by name matches two objects.
 pub const INSPECT_AMBIGUOUS: Code = Code::error("APP1418");
+/// The name index of the design cannot be built.
+pub const INSPECT_INDEX: Code = Code::error("APP1419");
 
 /// The run directory is in use.
 pub(crate) const RUN_DIR_IN_USE: Code = Code::error("APP0501");
@@ -911,17 +913,22 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: INSPECT_INVALID,
         summary: "a design query is asked for something it does not accept",
-        explanation: "A design query (`design.find` or `design.object`) got a page size of zero or above the limit, a cursor past the last row, an empty or too long name pattern, a box with a corner out of order, a reference that is not `kind:name`, an object given in more than one way, or a part (`connections`, `pins`, `children`, `shapes`) that does not apply to the kind of the object. The message names the parameter. Ask for something inside the limit; a request above a limit is refused, never clamped. Severity: error.",
+        explanation: "A design query (`design.find` or `design.object`) got a page size of zero or above the limit, a cursor past the last row or one that is not a reference, a cursor or `count` with a fuzzy search, a fuzzy search without a name, an empty or too long name pattern, a name pattern whose automaton would be too large or is not valid, a box with a corner out of order, a reference that is not `kind:name`, an object given in more than one way, or a part (`connections`, `pins`, `children`, `shapes`) that does not apply to the kind of the object. The message names the parameter. Ask for something inside the limit; a request above a limit is refused, never clamped. Severity: error.",
     },
     CodeInfo {
         code: INSPECT_BUDGET,
         summary: "a design query would do more work than its budget",
-        explanation: "`design.find` visits the rows of the tables of the kinds it was asked for, and a name pattern costs steps. The scan stopped because it would visit more rows than `work`, or than the bound of the server, or because one name needs more steps than the limit to match the pattern. Ask for fewer kinds, a later cursor or a cheaper pattern, or raise `work` up to the bound. Severity: error.",
+        explanation: "`design.find` walks the name index of the design, and every key and every transition of the pattern automaton it visits is counted. The walk stopped because it would visit more than `work`, or than the bound of the server. Ask for fewer kinds, a pattern with a longer literal start (`lsu*` walks only the names under it), a later cursor, or raise `work` up to the bound. Severity: error.",
     },
     CodeInfo {
         code: INSPECT_AMBIGUOUS,
         summary: "a name matches two objects",
-        explanation: "The full name of a design query belongs to two objects of the same kind: a name stored whole in the top module (a flat design stores `a/b/c` as one name) equals the path of instance names and the local name of another object. Ask for the object by `kind` and `id`, which `design.find` gives for each. Severity: error.",
+        explanation: "The whole name of a lookup (`design.object` by reference, or `design.find` with a name that has no wildcard) belongs to two objects of the same kind: a name stored whole in the top module (a flat design stores `a/b/c` as one name) equals the path of instance names and the local name of another object. Ask for the object by `kind` and `id`, which `design.find` gives for each; a pattern lists both. Severity: error.",
+    },
+    CodeInfo {
+        code: INSPECT_INDEX,
+        summary: "the name index of the design cannot be built",
+        explanation: "The name index that `design.find` and `design.object` read could not be built from the design: it has more names than the index takes (134 million), an instance tree that reaches a module by more than a million paths, or a chunk of rows with more than 4 GiB of name bytes, or the index builder failed. The message names the cause. The request is fine; the design is not for this index. Severity: error.",
     },
     CodeInfo {
         code: INSPECT_NOT_FOUND,

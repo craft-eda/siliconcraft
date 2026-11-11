@@ -101,6 +101,12 @@ pub struct Entry {
     /// True when there is something below it.
     #[serde(default)]
     pub has_children: bool,
+    /// The score of a fuzzy match.
+    #[serde(default)]
+    pub score: Option<u32>,
+    /// The indices of the characters of `name` that matched, for the highlight.
+    #[serde(default)]
+    pub positions: Vec<u32>,
 }
 
 /// One end of a net.
@@ -235,6 +241,8 @@ struct Object {
     id: u32,
     name: String,
     #[serde(default)]
+    has_children: bool,
+    #[serde(default)]
     pins: Option<Page<PointRow>>,
     #[serde(default)]
     children: Option<Page<Entry>>,
@@ -249,8 +257,9 @@ struct Object {
 pub struct SearchPage {
     /// The rows.
     pub items: Vec<Entry>,
-    /// The cursor of the next page, if there is one.
-    pub next: Option<String>,
+    /// The answer was cut by the work budget: a better match may be missing.
+    #[serde(default)]
+    pub cut: bool,
 }
 
 /// What is known about an object.
@@ -447,27 +456,18 @@ impl Api {
         self.cmd(cid, "design.object", &json!({"kind": kind, "id": id}))
     }
 
-    /// `design.find` for the instances and nets whose name contains `q`.
+    /// `design.find`: the instances and nets that fuzzy-match the text `q` (the best matches, with
+    /// the positions of the matched characters), or with `exact` the net named `q`.
     ///
     /// # Errors
     /// [`Fail`].
-    pub fn search(
-        &self,
-        cid: &str,
-        q: &str,
-        after: Option<&str>,
-        limit: u32,
-    ) -> Result<SearchPage, Fail> {
-        self.cmd(
-            cid,
-            "design.find",
-            &json!({
-                "kind": ["instance", "net"],
-                "name": format!("*{q}*"),
-                "after": after,
-                "limit": limit,
-            }),
-        )
+    pub fn search(&self, cid: &str, q: &str, exact: bool, limit: u32) -> Result<SearchPage, Fail> {
+        let params = if exact {
+            json!({"kind": ["net"], "name": q, "match": "exact", "limit": limit})
+        } else {
+            json!({"kind": ["instance", "net"], "name": q, "match": "fuzzy", "limit": limit})
+        };
+        self.cmd(cid, "design.find", &params)
     }
 
     /// `design.object` with `children`: the top module, or the instances in a module or in an
@@ -491,7 +491,9 @@ impl Api {
                     id: top.id,
                     name: top.name,
                     module: None,
-                    has_children: true,
+                    has_children: top.has_children,
+                    score: None,
+                    positions: Vec::new(),
                 }],
                 next: None,
             });

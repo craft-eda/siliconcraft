@@ -13,6 +13,12 @@ name = "arrayref"
 version = "=0.3.9"
 allow = ["BSD-2-Clause"]
 
+# The fuzzy scorer of the design queries: a weak copyleft licence per file, the crate used as it is.
+[[licenses.exceptions]]
+name = "nucleo-matcher"
+version = "=0.3.1"
+allow = ["MPL-2.0"]
+
 [[licenses.exceptions]]
 name = "epaint_default_fonts"
 version = "=0.37.0"

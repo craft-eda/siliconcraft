@@ -1,13 +1,14 @@
-//! The queries of the viewer as commands: `design.object`, `design.search`, `design.hierarchy`,
-//! `design.net`, `design.net_points`, `design.net_shapes` and `design.connections`. Each wraps the
-//! function of this module of the same name and gives its answer as data, so the command line, the
-//! viewer server (`POST /v1/{cid}/cmd/{name}`) and a script read the same numbers.
+//! The commands `design.find` (select objects by kind and name) and `design.object` (describe one
+//! object with the parts asked for). Each wraps the functions of this module and gives its answer
+//! as data, so the command line, the viewer server (`POST /v1/{cid}/cmd/{name}`) and a script read
+//! the same numbers.
 //!
-//! The commands that start from a net use the net index of the view when the server puts one in
-//! the environment (`Env::net_index`, built once per view); a session builds one for the call. The
-//! bounds are those of the server when it sets `Env::query_limits`, else the defaults of
-//! [`Limits`]. A request above a bound is refused (`APP1415`), never clamped, and an object that
-//! does not exist is `APP1416`.
+//! Both read the name index of the view (`Env::object_index`, built once per view); a session keeps
+//! the indexes of the last snapshot it read ([`super::session`]). The commands that start from a
+//! net use the net index the same way. The bounds are those of the server when it sets
+//! `Env::query_limits`, else the defaults of [`Limits`]. A request above a bound is refused
+//! (`APP1415`), never clamped, a walk above its work budget is `APP1417`, an index that cannot be
+//! built is `APP1419`, and an object that does not exist is `APP1416`.
 
 use sc_api::command::{
     Command, CommandKind, CommandMeta, Example, Registry as _, Serving, Stability,
@@ -21,10 +22,12 @@ use serde::{Deserialize, Serialize};
 use super::model::{self, ref_text};
 use super::{
     Connection, Endpoint, Entry, Error, ErrorKind, FindError, FindQuery, Kind, LazyNetIndex,
-    Limits, NetIndex, ObjectIndex, Page, PinPoint, find, hierarchy, instance_connections,
-    net_points, net_shapes,
+    Limits, Mode, NetIndex, ObjectIndex, Page, PinPoint, find, hierarchy, instance_connections,
+    net_points, net_shapes, session,
 };
-use crate::codes::{INSPECT_AMBIGUOUS, INSPECT_BUDGET, INSPECT_INVALID, INSPECT_NOT_FOUND};
+use crate::codes::{
+    INSPECT_AMBIGUOUS, INSPECT_BUDGET, INSPECT_INDEX, INSPECT_INVALID, INSPECT_NOT_FOUND,
+};
 use crate::registry::Registry;
 
 /// Rows in a page when `limit` is not given.
@@ -70,6 +73,7 @@ fn diag(e: &Error) -> Diagnostic {
         ErrorKind::InvalidParams => INSPECT_INVALID,
         ErrorKind::NotFound => INSPECT_NOT_FOUND,
         ErrorKind::Ambiguous => INSPECT_AMBIGUOUS,
+        ErrorKind::Index => INSPECT_INDEX,
     };
     Diagnostic::new(code, e.message.clone())
 }
@@ -90,9 +94,9 @@ fn page_size(limit: Option<u32>) -> usize {
     usize::try_from(limit.unwrap_or(DEFAULT_PAGE)).unwrap_or(usize::MAX)
 }
 
-/// Runs `f` with the net index of the view, or of the design when the environment has none. The
-/// build, when there is one, runs on the rayon pool and is never waited on from a pool thread: a
-/// command runs on a thread of its own (the blocking pool, or the session).
+/// Runs `f` with the net index of the view; a session has the net index of its last snapshot.
+/// The shared build runs on the rayon pool and is never waited on from a pool thread: a served
+/// command runs on a thread of its own (the blocking pool).
 fn with_index<R>(ctx: &Ctx, d: &sc_db::Design, f: impl FnOnce(&NetIndex) -> R) -> R {
     let lazy = ctx
         .env
@@ -101,20 +105,20 @@ fn with_index<R>(ctx: &Ctx, d: &sc_db::Design, f: impl FnOnce(&NetIndex) -> R) -
         .and_then(|a| std::sync::Arc::clone(a).downcast::<LazyNetIndex>().ok());
     match lazy {
         Some(l) => f(l.get(d)),
-        None => f(&NetIndex::build(d)),
+        None => f(&session::nets(&ctx.db, &ctx.db.snapshot())),
     }
 }
 
-/// The name index a command reads: the one of the view, built once by the first query, or one
-/// built for this call (a session). A session runs its commands on a pool thread, where waiting
-/// for a shared build is not allowed, so it builds its own without the shared cell.
+/// The name index a command reads: the one of the view, built once by the first query, or the
+/// one a session keeps for its snapshot (a session runs its commands on a pool thread, where
+/// waiting for a shared build is not allowed).
 enum Names {
     Shared(std::sync::Arc<ObjectIndex>),
-    Local(Box<Result<super::Built, Error>>),
+    Local(std::sync::Arc<Result<super::Built, Error>>),
 }
 
 impl Names {
-    fn of(ctx: &Ctx, d: &sc_db::Design) -> Names {
+    fn of(ctx: &Ctx, snap: &sc_db::Snapshot) -> Names {
         match ctx
             .env
             .object_index
@@ -122,7 +126,7 @@ impl Names {
             .and_then(|a| std::sync::Arc::clone(a).downcast::<ObjectIndex>().ok())
         {
             Some(l) => Names::Shared(l),
-            None => Names::Local(Box::new(super::names::build(d))),
+            None => Names::Local(session::names(&ctx.db, snap)),
         }
     }
 
@@ -137,7 +141,7 @@ impl Names {
 /// A page of rows and the cursor of the next, if there is more.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct PageOut<T> {
-    /// The rows, in creation order.
+    /// The rows, in creation order of the objects.
     pub items: Vec<T>,
     /// The cursor to pass as `after` for the next page; `null` after the last.
     pub next: Option<u64>,
@@ -157,7 +161,7 @@ pub struct EntryOut {
     pub kind: String,
     /// The row.
     pub id: u32,
-    /// The name.
+    /// The full name.
     pub name: String,
     /// The typed reference.
     #[serde(rename = "ref")]
@@ -168,12 +172,19 @@ pub struct EntryOut {
     pub has_children: bool,
 }
 
-fn entry_out(e: &Entry) -> EntryOut {
+/// A row of a page of children: an instance has the full name, the path of its parent (`prefix`,
+/// with the closing `/`) and its local name.
+fn entry_out(e: &Entry, prefix: &str) -> EntryOut {
+    let name = if e.kind == Kind::Instance {
+        format!("{prefix}{}", e.name)
+    } else {
+        e.name.clone()
+    };
     EntryOut {
         kind: e.kind.name().to_owned(),
         id: e.id,
-        name: e.name.clone(),
-        reference: ref_text(e.kind, &e.name),
+        reference: ref_text(e.kind, &name),
+        name,
         module: e.module.clone(),
         has_children: e.has_children,
     }
@@ -346,10 +357,23 @@ where
     })
 }
 
-/// Work a request may do when the environment sets no bound: rows visited.
+/// Work a request may do when the environment sets no bound: keys and transitions visited.
 const DEFAULT_WORK: u64 = 1_000_000_000;
 
 // design.find
+
+/// How `name` of `design.find` is read.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MatchParam {
+    /// An SDC pattern with `*` and `?`.
+    #[default]
+    Glob,
+    /// One name, the characters read as they are.
+    Exact,
+    /// The characters in order, anywhere in the name, the best matches first.
+    Fuzzy,
+}
 
 /// The parameters of `design.find`.
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -363,7 +387,15 @@ pub struct FindParams {
     /// the work budget). All names without it.
     #[serde(default)]
     pub name: Option<String>,
+    /// How `name` is read: `glob` (the default), `exact`, or `fuzzy`: the characters of `name` in
+    /// order anywhere in the full name, ignoring case unless `name` has an upper-case letter.
+    /// A fuzzy answer is the best `limit` matches by score, then name, each with its `score` and
+    /// the `positions` of the matched characters; it has no cursor and no `count`, and `cut` says
+    /// that the work budget stopped a walk, so a better match may be missing.
+    #[serde(default, rename = "match")]
+    pub match_mode: MatchParam,
     /// The cursor of the previous page: the `next` of its answer, the reference of its last item.
+    /// Not with `fuzzy`.
     #[serde(default)]
     pub after: Option<String>,
     /// The most items in the page; 100 without it.
@@ -372,7 +404,11 @@ pub struct FindParams {
     /// Count the matches instead of listing them.
     #[serde(default)]
     pub count: bool,
-    /// The most rows the request may visit; the limit of the server, or 1000000000, without it.
+    /// The most keys and transitions of the name index the request may visit; the bound of the
+    /// server, or 1000000000, without it. The budget is shared out evenly to the key ranges of the
+    /// request (one per 16384 names of the kinds asked, 135 on a design of 2.2 million names), so a
+    /// value below about 30000 per range, 4 million for that design, may refuse a walk that one range
+    /// would answer; the default is far above.
     #[serde(default)]
     pub work: Option<u64>,
 }
@@ -380,14 +416,17 @@ pub struct FindParams {
 /// The output of `design.find`.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct FindOutput {
-    /// The objects, in the order of the kinds (module, instance, net, pin, port) and then by row;
-    /// none with `count`.
+    /// The objects, by kind (module, instance, net, pin, port) and then by full name in byte
+    /// order (with `fuzzy`: best match first); none with `count`.
     pub items: Vec<ItemOut>,
     /// The cursor to pass as `after` for the next page; `null` after the last.
     pub next: Option<String>,
     /// The number of matches, with `count`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub count: Option<u64>,
+    /// With `fuzzy`: the work budget stopped the walk, so a better match may be missing.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub cut: bool,
 }
 
 /// One object found.
@@ -404,9 +443,16 @@ pub struct ItemOut {
     pub reference: String,
     /// The module that holds an instance, a net or a port, or the instance of a pin.
     pub module: Option<String>,
+    /// With `fuzzy`: the score of the match, higher is better.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub score: Option<u32>,
+    /// With `fuzzy`: the indices, in characters (Unicode scalar values), of the characters of
+    /// `name` that matched, ascending.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub positions: Vec<u32>,
 }
 
-struct FindCmd;
+pub(super) struct FindCmd;
 
 impl Command<Ctx> for FindCmd {
     type Params = FindParams;
@@ -416,16 +462,17 @@ impl Command<Ctx> for FindCmd {
         meta(
             "design.find",
             "Find objects of the design by kind and name pattern",
-            "Lists the live modules, instances, nets, pins and ports whose full name matches a pattern, or counts them. `kind` is one kind or a list (all without it); `name` is an SDC pattern with `*` and `?` and `\\` as the escape. A name without a wildcard is one lookup in the name index of the design, `lsu*` walks only the names under that prefix, and `*lsu*` walks the whole index under the work budget. The names are the full names of the netlist: a flat design stores `a/b/c` as one name, a hierarchical one gives the path of instance names from the top module; a pin is `instance/pin`.\n\n\
-            The order is by kind (module, instance, net, pin, port) and then by name in byte order. A page has at most 1000 items (100 without `limit`); `after` is the cursor of the previous page, the `next` of its answer, which is the reference of its last item, so it stays valid while the design does not change. `count` gives the number of matches and no items. A walk that needs more than `work` keys and transitions (or the bound of the server) is stopped with `APP1417`, never answered slowly. A name two objects have is `APP1418`. A parameter above a limit is `APP1415`, never clamped. The fields of each kind are in the design field reference.\n\n\
+            "Lists the live modules, instances, nets, pins and ports whose full name matches a pattern, or counts them. `kind` is one kind or a list (all without it); `name` is an SDC pattern with `*` and `?` and `\\` as the escape. A name without a wildcard is one lookup in the name index of the design, `lsu*` walks only the names under that prefix, and `*lsu*` walks the whole index, in parallel by key range, under the work budget. The names are the full names of the netlist: a flat design stores `a/b/c` as one name, a hierarchical one gives the path of instance names from the top module; a pin is `instance/pin`.\n\n\
+            The order is by kind (module, instance, net, pin, port) and then by name in byte order. A page has at most 1000 items (100 without `limit`); `after` is the cursor of the previous page, the `next` of its answer, which is the reference of its last item, so it stays valid while the design does not change. `count` gives the number of matches and no items. A walk that needs more than `work` keys and transitions (or the bound of the server) is stopped with `APP1417`, never answered slowly. A whole name that two objects have is `APP1418` (a pattern lists both objects). A pattern whose automaton would be too large is `APP1415`; a design too large for the name index is `APP1419`. `fuzzy` takes neither a cursor nor `count`. A parameter above a limit is `APP1415`, never clamped. With `match` `fuzzy` the name is typed text: its characters in order anywhere in the full name, ignoring case unless it has an upper-case letter, scored with the matcher of the Helix editor (`nucleo-matcher`, which prefers matches at the start of a word and after a `/`); the answer is the best `limit` matches, best first, each with its `score` and the `positions` of the matched characters, and `cut` says that the work budget stopped the walk. The fields of each kind are in the design field reference.\n\n\
             The viewer server runs the command on a served checkpoint; it changes nothing.",
         )
         .with_examples(const { &[
             example!("Find the instances and nets whose name contains f0", "design.find", "{ kind = [\"instance\", \"net\"], name = \"*f0*\" }"),
             example!("Count the pins of the design", "design.find", "{ kind = \"pin\", count = true }"),
+            example!("Find by typing a few characters of the name", "design.find", "{ kind = \"instance\", name = \"f0\", match = \"fuzzy\", limit = 3 }"),
         ] })
         .with_see_also(&["design.object"])
-        .with_diagnostics(&["APP1415", "APP1417", "APP1418"])
+        .with_diagnostics(&["APP1415", "APP1417", "APP1418", "APP1419"])
         .with_plain_strings(&["name", "after"])
     }
 
@@ -435,6 +482,11 @@ impl Command<Ctx> for FindCmd {
         let bound = ctx.env.query_limits.map_or(DEFAULT_WORK, |q| q.max_work);
         let kinds: Vec<Kind> = p.kind.iter().map(|k| Kind::from(*k)).collect();
         let q = FindQuery {
+            mode: match p.match_mode {
+                MatchParam::Glob => Mode::Glob,
+                MatchParam::Exact => Mode::Exact,
+                MatchParam::Fuzzy => Mode::Fuzzy,
+            },
             kinds: &kinds,
             name: p.name.as_deref(),
             after: p.after.as_deref(),
@@ -442,7 +494,7 @@ impl Command<Ctx> for FindCmd {
             count: p.count,
             budget: p.work.map_or(bound, |w| w.min(bound)),
         };
-        let names = Names::of(ctx, &snap.design);
+        let names = Names::of(ctx, &snap);
         let out = names
             .built(&snap.design)
             .map_err(FindError::Invalid)
@@ -462,10 +514,13 @@ impl Command<Ctx> for FindCmd {
                     name: f.name,
                     reference: f.reference,
                     module: f.module,
+                    score: f.score,
+                    positions: f.positions,
                 })
                 .collect(),
             next: out.next,
             count: out.count,
+            cut: out.cut,
         })
     }
 }
@@ -563,11 +618,14 @@ pub struct ObjectOut {
     pub kind: String,
     /// The row.
     pub id: u32,
-    /// The name.
+    /// The full name: the one `ref` asked for, or the canonical path (the first in byte order) and
+    /// the name of the object.
     pub name: String,
-    /// The typed reference.
+    /// The typed reference, with the full name.
     #[serde(rename = "ref")]
     pub reference: String,
+    /// True for a module with instances and for an instance of a module.
+    pub has_children: bool,
     /// `[x0, y0, x1, y1]` in DBU: the box of a placed instance with a library master.
     pub rect: Option<[i32; 4]>,
     /// The fields of the kind, in order (see the design field reference).
@@ -586,20 +644,26 @@ pub struct ObjectOut {
     pub shapes: Option<ShapesOut>,
 }
 
-/// The object a request names: `ref`, or `kind` and `id`, or the top module.
-fn target(ctx: &Ctx, d: &sc_db::Design, p: &ObjectParams) -> Result<(Kind, u32), Diagnostic> {
+/// The object a request names: `ref`, or `kind` and `id`, or the top module; with the name the
+/// request gave it, if it gave one.
+fn target(
+    ctx: &Ctx,
+    snap: &sc_db::Snapshot,
+    p: &ObjectParams,
+) -> Result<(Kind, u32, Option<String>), Diagnostic> {
+    let d = &snap.design;
     let found = match (&p.reference, p.kind, p.id) {
         (Some(r), None, None) => {
             let (kind, name) = model::parse_ref(r).map_err(|e| diag(&e))?;
-            Names::of(ctx, d)
+            Names::of(ctx, snap)
                 .built(d)
                 .and_then(|b| b.get(kind, name))
-                .map(|id| (kind, id))
+                .map(|id| (kind, id, Some(name.to_owned())))
         }
-        (None, Some(k), Some(id)) => Ok((Kind::from(k), id)),
+        (None, Some(k), Some(id)) => Ok((Kind::from(k), id, None)),
         (None, None, None) => d
             .top
-            .map(|m| (Kind::Module, m.raw()))
+            .map(|m| (Kind::Module, m.raw(), None))
             .ok_or_else(|| super::not_found("the design has no top module")),
         _ => Err(super::invalid(
             "give `ref`, or `kind` and `id`, or none of them for the top module",
@@ -649,7 +713,7 @@ fn shapes_out(
     })
 }
 
-struct ObjectCmd;
+pub(super) struct ObjectCmd;
 
 impl Command<Ctx> for ObjectCmd {
     type Params = ObjectParams;
@@ -669,16 +733,24 @@ impl Command<Ctx> for ObjectCmd {
             example!("Describe the top module with its children", "design.object", "{ include = \"children\", limit = 3 }"),
         ] })
         .with_see_also(&["design.find"])
-        .with_diagnostics(&["APP1415", "APP1416", "APP1418"])
+        .with_diagnostics(&["APP1415", "APP1416", "APP1418", "APP1419"])
         .with_plain_strings(&["ref"])
     }
 
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one function for the base object and each part that can be asked"
+    )]
     fn run(&self, ctx: &mut Ctx, p: ObjectParams) -> Result<ObjectOut, Diagnostic> {
         let snap = ctx.db.snapshot();
         let d = &snap.design;
         let limits = limits(ctx);
-        let (kind, id) = target(ctx, d, &p)?;
+        let (kind, id, asked) = target(ctx, &snap, &p)?;
         let props = super::properties(d, kind, id, &limits).map_err(|e| diag(&e))?;
+        // The full name needs the index; when it cannot be built the answer is its error.
+        let names = Names::of(ctx, &snap);
+        let built = names.built(d).map_err(|e| diag(&e))?;
+        let full = asked.unwrap_or_else(|| built.full_name(d, kind, id));
         let want = |i: IncludeParam| p.include.contains(&i);
         let paged = [
             IncludeParam::Connections,
@@ -704,8 +776,13 @@ impl Command<Ctx> for ObjectCmd {
         let mut out = ObjectOut {
             kind: kind.name().to_owned(),
             id,
-            reference: ref_text(kind, &props.name),
-            name: props.name.clone(),
+            reference: ref_text(kind, &full),
+            name: full.clone(),
+            has_children: match kind {
+                Kind::Module => !built.children().of(id).is_empty(),
+                Kind::Instance => matches!(*d.insts.master.get(id), sc_db::MasterRef::Module(_)),
+                _ => false,
+            },
             rect: props.rect,
             fields: props
                 .fields
@@ -749,9 +826,21 @@ impl Command<Ctx> for ObjectCmd {
             if !matches!(kind, Kind::Module | Kind::Instance) {
                 return Err(wrong_kind("children", kind));
             }
-            let page =
-                hierarchy(d, Some((kind, id)), p.after, size, &limits).map_err(|e| diag(&e))?;
-            out.children = Some(page_out(&page, entry_out));
+            let page = hierarchy(
+                d,
+                Some((kind, id)),
+                p.after,
+                size,
+                &limits,
+                built.children(),
+            )
+            .map_err(|e| diag(&e))?;
+            // The path of the children: that of the module, or the full name of the instance.
+            let prefix = match kind {
+                Kind::Instance => format!("{full}/"),
+                _ => built.path_of(id).unwrap_or_default().to_owned(),
+            };
+            out.children = Some(page_out(&page, |e| entry_out(e, &prefix)));
         }
         if want(IncludeParam::Shapes) {
             if kind != Kind::Net {

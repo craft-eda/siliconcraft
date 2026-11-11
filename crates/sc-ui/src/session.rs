@@ -77,8 +77,8 @@ pub enum Req {
         cid: String,
         /// The text.
         q: String,
-        /// The cursor: the reference of the last row of the page before.
-        after: Option<String>,
+        /// Look for the net of exactly this name, not for what the text fuzzy-matches.
+        exact: bool,
     },
     /// The children of a node (`None`: the top).
     Hierarchy {
@@ -148,10 +148,10 @@ pub enum Resp {
     Properties(Props),
     /// A search page.
     Search {
-        /// The rows.
+        /// The rows, best first.
         items: Vec<Entry>,
-        /// The next cursor.
-        next: Option<String>,
+        /// The work budget cut the walk: a better match may be missing.
+        cut: bool,
     },
     /// A hierarchy page.
     Hierarchy {
@@ -472,10 +472,10 @@ fn serve_job(api: &Api, shared: &Mutex<Shared>, req: Req) -> Resp {
             Ok(p) => Resp::Properties(p),
             Err(e) => fail(e),
         },
-        Req::Search { cid, q, after } => match api.search(&cid, &q, after.as_deref(), 100) {
+        Req::Search { cid, q, exact } => match api.search(&cid, &q, exact, 100) {
             Ok(p) => Resp::Search {
                 items: p.items,
-                next: p.next,
+                cut: p.cut,
             },
             Err(e) => fail(e),
         },

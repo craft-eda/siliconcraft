@@ -1,37 +1,71 @@
 //! `design.find`: which objects, by kind and name. The engine of the selection. It reads the name
 //! index of the view (`names.rs`), never the tables of the design.
 //!
-//! One function, [`walk`], walks the index. Its inputs are an `fst::Automaton`, the work budget and
-//! a [`Sink`] that takes the matches; nothing else reads the index. The automaton says what
-//! matches: `AlwaysMatch` (no pattern), `Str` (a name without a wildcard: the walk follows one
-//! path), or [`GlobDfa`] (a name with wildcards: the glob pattern as a DFA from `regex-automata`,
-//! so the traversal is cut wherever no key can match any more). A literal prefix therefore costs
-//! the keys under it. A pattern that starts with `*` keeps every branch alive and walks the whole
-//! index; that is a scan, bounded by the work budget (the keys and transitions visited), as the
-//! wildcard queries of a term dictionary are. The budget is counted in one place, [`Counted`],
-//! which wraps whatever automaton the mode gave, and [`walk`] reports a cut.
+//! One function, [`walk`], walks a key range of the index. Its inputs are an `fst::Automaton`, the
+//! work budget of the range and a [`Sink`] that takes the matches; nothing else reads the index
+//! except the lookup of one whole name, which is one `get`. The automaton says what matches:
+//! [`GlobDfa`] with no pattern (every name), or with the glob pattern as a DFA from
+//! `regex-automata`, so the traversal is cut wherever no key can match any more. A literal
+//! prefix therefore costs the keys under it (and only the key ranges that overlap it are walked).
+//! A pattern that starts with `*` keeps every branch alive and walks the whole index; that is a
+//! scan, bounded by the work budget (the keys and transitions visited), as the wildcard queries
+//! of a term dictionary are. The budget is counted in one place, [`Counted`], which wraps
+//! whatever automaton the mode gave.
+//!
+//! Parallel. The index has split keys (`Built::ranges`), so a kind is a list of key ranges of
+//! about 16384 keys, and the ranges are walked in parallel, each with its own automaton state,
+//! its own sink and a fixed share of the budget (the budget over the number of ranges of the
+//! request). A range that is walked to its end visits the same keys at any thread count, so a
+//! budget that is exceeded is exceeded at any thread count, and the answer does not depend on it:
+//! - a page walks batches of 1, 2, 4, ... up to 64 ranges, takes the hits of a batch in key
+//!   order and stops when the page is full (the first range alone for a selective prefix); at
+//!   most 64 ranges times `limit + 1` hits are alive at once;
+//! - a count sums the per-range counts;
+//! - a fuzzy search keeps the best `limit` matches per range in a bounded heap and merges the heaps
+//!   by (score, key), a total order, so the merge gives the same set in any order; memory is
+//!   `limit` candidates per live task.
+//!
+//! The three ways to ask are `glob` (the default), `exact` (the text is one name, no wildcards)
+//! and `fuzzy` (the text is typed to find: its characters in order, scored). They differ in the
+//! automaton and the sink only: fuzzy runs a case-insensitive subsequence DFA (smart case) and
+//! keeps the best matches scored by `nucleo-matcher`; when the budget cuts a range it answers what
+//! it has and says so, where the other ways refuse. A name without a wildcard is one `get`.
 //!
 //! A cursor is the reference of the last item returned (`inst:u0`): the next page starts after it
-//! in key order, so it stays valid while the design does not change. Memory: the page.
+//! in key order, so it stays valid while the design does not change. Objects that share a name
+//! (a stored name that equals a path) are listed one after the other and never split by a page.
 
 use std::cell::Cell;
+use std::cmp::Ordering;
+use std::collections::BinaryHeap;
 
-use fst::automaton::{AlwaysMatch, Str};
 use fst::{Automaton, IntoStreamer, Streamer};
+use nucleo_matcher::pattern::{Atom, AtomKind, CaseMatching, Normalization};
+use nucleo_matcher::{Config as MatcherConfig, Matcher, Utf32Str};
+use rayon::prelude::*;
 use regex_automata::Input;
 use regex_automata::dfa::Automaton as _;
 use regex_automata::dfa::dense::{Config, DFA};
 use regex_automata::util::syntax;
 use sc_db::Design;
-use sc_io::glob::Pattern;
+use sc_io::glob::{Pattern, push_regex_escaped};
 
 use super::model::{KINDS, parse_ref, ref_text};
 use super::names::{AMBIGUOUS, Built, kind_byte, kind_of_byte};
-use super::{Error, Kind, Limits, Page, invalid, page_limit, text};
+use super::{Error, ErrorKind, Kind, Limits, Page, invalid, page_limit, text};
+
+/// The most memory the automaton of a name pattern may take, in bytes, while it is built and as a
+/// result. A pattern above it is refused.
+const DFA_LIMIT: usize = 16 << 20;
+
+/// The most key ranges a batch of a page walks together.
+const MAX_BATCH: usize = 64;
 
 /// What `design.find` asks.
 #[derive(Clone, Debug)]
 pub struct FindQuery<'a> {
+    /// How `name` is read.
+    pub mode: Mode,
     /// The kinds to look in; none means all.
     pub kinds: &'a [Kind],
     /// The pattern of the full name (SDC `*` and `?`, `\` escapes); none matches every name.
@@ -44,6 +78,17 @@ pub struct FindQuery<'a> {
     pub count: bool,
     /// The most keys and transitions the request may visit.
     pub budget: u64,
+}
+
+/// How the name of a query is read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    /// An SDC pattern: `*` and `?`, `\\` escapes.
+    Glob,
+    /// One name, no wildcard.
+    Exact,
+    /// Characters typed to find: in order, anywhere, scored.
+    Fuzzy,
 }
 
 /// One object found.
@@ -59,6 +104,11 @@ pub struct Found {
     pub reference: String,
     /// The module that holds an instance, a net or a port; for a pin the module of its instance.
     pub module: Option<String>,
+    /// With `fuzzy`: the score of the match.
+    pub score: Option<u32>,
+    /// With `fuzzy`: the indices (in characters, Unicode scalar values, not graphemes) of the characters of
+    /// `name` that matched, ascending.
+    pub positions: Vec<u32>,
 }
 
 /// The answer: a page and the cursor of the next, or with `count` the number of matches.
@@ -70,6 +120,8 @@ pub struct FindOut {
     pub next: Option<String>,
     /// The number of matches, with `count`.
     pub count: Option<u64>,
+    /// With `fuzzy`: the budget cut the walk, so a better match may be missing.
+    pub cut: bool,
 }
 
 /// Why a request was refused.
@@ -99,30 +151,40 @@ fn module_of(d: &Design, kind: Kind, id: u32, limits: &Limits) -> Option<String>
     Some(text(d, d.modules.name.get(m).raw(), limits))
 }
 
-/// A glob pattern as an automaton over the name part of a key.
+/// A glob pattern as an automaton over the name part of a key; without a DFA every name matches.
 struct GlobDfa<'a> {
-    dfa: &'a DFA<Vec<u32>>,
+    dfa: Option<&'a DFA<Vec<u32>>>,
 }
 
 impl Automaton for GlobDfa<'_> {
     type State = Option<regex_automata::util::primitives::StateID>;
 
     fn start(&self) -> Self::State {
-        self.dfa
-            .start_state_forward(&Input::new("").anchored(regex_automata::Anchored::Yes))
-            .ok()
+        self.dfa.and_then(|dfa| {
+            dfa.start_state_forward(&Input::new("").anchored(regex_automata::Anchored::Yes))
+                .ok()
+        })
     }
 
     fn is_match(&self, state: &Self::State) -> bool {
-        state.is_some_and(|s| self.dfa.is_match_state(self.dfa.next_eoi_state(s)))
+        match self.dfa {
+            None => true,
+            Some(dfa) => state.is_some_and(|s| dfa.is_match_state(dfa.next_eoi_state(s))),
+        }
     }
 
     fn can_match(&self, state: &Self::State) -> bool {
-        state.is_some_and(|s| !self.dfa.is_dead_state(s) && !self.dfa.is_quit_state(s))
+        match self.dfa {
+            None => true,
+            Some(dfa) => state.is_some_and(|s| !dfa.is_dead_state(s) && !dfa.is_quit_state(s)),
+        }
     }
 
     fn accept(&self, state: &Self::State, byte: u8) -> Self::State {
-        state.map(|s| self.dfa.next_state(s, byte))
+        match self.dfa {
+            None => *state,
+            Some(dfa) => state.map(|s| dfa.next_state(s, byte)),
+        }
     }
 }
 
@@ -205,60 +267,153 @@ impl<A: Automaton> Automaton for Counted<'_, A> {
 }
 
 /// What takes the matches of a walk, in key order.
-pub trait Sink {
+trait Sink {
     /// One match: its kind, full key (the kind byte first) and row. `false` ends the walk.
     fn push(&mut self, kind: Kind, key: &[u8], row: u32) -> bool;
 }
 
-/// The page of a name-ordered answer, or its count.
+/// One match kept by a sink.
+type Hit = (Kind, u32, Vec<u8>);
+
+/// The hits of a name-ordered answer: `want` of them, the other objects of the last key and the
+/// first hit after them.
 struct PageSink {
-    hits: Vec<(Kind, u32, Vec<u8>)>,
-    total: u64,
-    count: bool,
+    hits: Vec<Hit>,
     want: usize,
 }
 
 impl Sink for PageSink {
     fn push(&mut self, kind: Kind, key: &[u8], row: u32) -> bool {
-        self.total += 1;
-        if !self.count {
-            self.hits.push((kind, row, key.to_vec()));
-        }
-        self.count || self.hits.len() < self.want
+        // The first key after the `want` hits is kept, to tell that there is more, and ends the
+        // walk; the other objects of the key before it are all kept.
+        let boundary = self.hits.len() >= self.want && self.hits.last().is_some_and(|h| h.2 != key);
+        self.hits.push((kind, row, key.to_vec()));
+        !boundary
     }
 }
 
-/// Walks the keys of `kind` that `auto` matches, in key order from after `from`, into `sink`.
-/// Every transition is counted against `budget`.
-///
-/// # Errors
-/// [`FindError::Budget`] when the walk needs more than `budget` transitions and keys.
-fn walk<A: Automaton>(
-    index: &Built,
+/// The number of matches.
+struct CountSink(u64);
+
+impl Sink for CountSink {
+    fn push(&mut self, _: Kind, _: &[u8], _: u32) -> bool {
+        self.0 += 1;
+        true
+    }
+}
+
+/// A scored candidate of the best-matches heap. The greatest is the worst: the lowest score, and
+/// among equal scores the largest key, then the largest row.
+struct Cand {
+    score: u32,
+    hit: Hit,
+}
+
+impl Ord for Cand {
+    fn cmp(&self, o: &Self) -> Ordering {
+        o.score
+            .cmp(&self.score)
+            .then_with(|| self.hit.2.cmp(&o.hit.2))
+            .then_with(|| self.hit.1.cmp(&o.hit.1))
+    }
+}
+
+impl PartialOrd for Cand {
+    fn partial_cmp(&self, o: &Self) -> Option<Ordering> {
+        Some(self.cmp(o))
+    }
+}
+
+impl PartialEq for Cand {
+    fn eq(&self, o: &Self) -> bool {
+        self.cmp(o) == Ordering::Equal
+    }
+}
+
+impl Eq for Cand {}
+
+/// Keeps the best `k` of `cands` in `heap`.
+fn keep_best(heap: &mut BinaryHeap<Cand>, k: usize, cand: Cand) {
+    if heap.len() < k {
+        heap.push(cand);
+    } else if heap.peek().is_some_and(|worst| cand < *worst) {
+        heap.pop();
+        heap.push(cand);
+    }
+}
+
+/// The best `k` matches by score, kept in a bounded heap: memory is `k` candidates, whatever the
+/// number of keys the walk offers.
+struct TopK<'a> {
+    k: usize,
+    heap: BinaryHeap<Cand>,
+    atom: &'a Atom,
+    matcher: Matcher,
+    buf: Vec<char>,
+}
+
+/// The text to score: the bytes of an ASCII name, else its characters (one per Unicode scalar
+/// value, which is what the positions count and what the viewer highlights).
+fn haystack<'a>(name: &'a str, buf: &'a mut Vec<char>) -> Utf32Str<'a> {
+    if name.is_ascii() {
+        Utf32Str::Ascii(name.as_bytes())
+    } else {
+        buf.clear();
+        buf.extend(name.chars());
+        Utf32Str::Unicode(buf)
+    }
+}
+
+impl Sink for TopK<'_> {
+    fn push(&mut self, kind: Kind, key: &[u8], row: u32) -> bool {
+        let name = String::from_utf8_lossy(&key[1..]);
+        let hay = haystack(&name, &mut self.buf);
+        let Some(score) = self.atom.score(hay, &mut self.matcher) else {
+            return true;
+        };
+        keep_best(
+            &mut self.heap,
+            self.k,
+            Cand {
+                score: u32::from(score),
+                hit: (kind, row, key.to_vec()),
+            },
+        );
+        true
+    }
+}
+
+/// One key range of one kind: the unit of parallel work.
+struct Job {
     kind: Kind,
-    from: Option<&[u8]>,
-    auto: A,
-    budget: u64,
-    visited: &Cell<u64>,
-    sink: &mut dyn Sink,
-) -> Result<(), FindError> {
+    /// First key of the range.
+    lo: Vec<u8>,
+    /// First key after the range.
+    hi: Vec<u8>,
+    /// Start after this key instead of at `lo` (the cursor).
+    from: Option<Vec<u8>>,
+}
+
+/// Walks the keys of `job` that `auto` matches, in key order, into `sink`. Every transition and
+/// every key is counted against `budget`. Returns whether the budget cut the walk.
+fn walk<A: Automaton>(index: &Built, job: &Job, auto: A, budget: u64, sink: &mut dyn Sink) -> bool {
+    let visited = Cell::new(0u64);
     let over = Cell::new(false);
-    let kb = kind_byte(kind);
     let auto = Counted {
         inner: KindKeys {
-            kind: kb,
+            kind: kind_byte(job.kind),
             inner: auto,
         },
-        visited,
+        visited: &visited,
         budget,
         over: &over,
     };
-    let (lo, hi) = (vec![kb], vec![kb + 1]);
     let b = index.map().search(auto);
-    let b = match from {
-        Some(f) => b.gt(f).lt(&hi),
-        None => b.ge(&lo).lt(&hi),
-    };
+    let b = match &job.from {
+        Some(f) => b.gt(f),
+        None => b.ge(&job.lo),
+    }
+    .lt(&job.hi);
     let mut s = b.into_stream();
     while let Some((key, v)) = s.next() {
         visited.set(visited.get() + 1);
@@ -266,36 +421,135 @@ fn walk<A: Automaton>(
             over.set(true);
             break;
         }
-        if v == AMBIGUOUS {
-            return Err(Error {
-                kind: super::ErrorKind::Ambiguous,
-                message: "two objects have this name; give `kind` and `id`".to_owned(),
-            }
-            .into());
+        let one = [v];
+        let vals: &[u64] = if v == AMBIGUOUS {
+            index.dups_of(key)
+        } else {
+            &one
+        };
+        let mut more = true;
+        for &val in vals {
+            more &= sink.push(job.kind, key, u32::try_from(val & 0xFFFF_FFFF).unwrap_or(0));
         }
-        if !sink.push(kind, key, u32::try_from(v & 0xFFFF_FFFF).unwrap_or(0)) {
+        if !more {
             break;
         }
     }
-    if over.get() {
-        return Err(FindError::Budget(format!(
-            "the request needs to visit more than {budget} keys and transitions"
-        )));
-    }
-    Ok(())
+    over.get()
 }
 
-/// The DFA of the name pattern, anchored at both ends.
-fn dfa_of(pattern: &Pattern) -> Result<DFA<Vec<u32>>, Error> {
+/// The DFA of a regular expression, anchored at both ends.
+fn dfa_of(regex: &str) -> Result<DFA<Vec<u32>>, Error> {
     DFA::builder()
-        .configure(Config::new().start_kind(regex_automata::dfa::StartKind::Anchored))
+        .configure(
+            Config::new()
+                .start_kind(regex_automata::dfa::StartKind::Anchored)
+                .dfa_size_limit(Some(DFA_LIMIT))
+                .determinize_size_limit(Some(DFA_LIMIT)),
+        )
         .syntax(syntax::Config::new().unicode(true).utf8(true))
-        .build(&pattern.regex())
-        .map_err(|_| invalid("the name pattern is too large"))
+        .build(regex)
+        .map_err(|e| {
+            if e.is_size_limit_exceeded() {
+                invalid(&format!(
+                    "the name pattern is too complex: its automaton needs more than {} MiB",
+                    DFA_LIMIT >> 20
+                ))
+            } else {
+                invalid(&format!("the name pattern is not valid: {e}"))
+            }
+        })
 }
 
-/// The items of the hits, in key order: one format for every way of asking.
-fn items(d: &Design, hits: Vec<(Kind, u32, Vec<u8>)>, limits: &Limits) -> Vec<Found> {
+/// The regular expression of a fuzzy query: its characters in order with anything between. The
+/// match ignores case unless the query has an upper-case letter (smart case, as in fzf). The
+/// `Subsequence` automaton of `fst` is not used because it is case sensitive.
+fn subsequence_regex(query: &str) -> String {
+    let insensitive = !query.chars().any(char::is_uppercase);
+    let mut out = String::from("(?s:.)*");
+    for c in query.chars() {
+        let lower: Vec<char> = c.to_lowercase().collect();
+        let upper: Vec<char> = c.to_uppercase().collect();
+        // The two cases of one character are a class, so the regex needs no case tables.
+        if insensitive && lower.len() == 1 && upper.len() == 1 && lower != upper {
+            out.push('[');
+            out.push(lower[0]);
+            out.push(upper[0]);
+            out.push(']');
+        } else {
+            push_regex_escaped(&mut out, c);
+        }
+        out.push_str("(?s:.)*");
+    }
+    out
+}
+
+/// The text with its wildcards made plain.
+fn escaped(text: &str) -> String {
+    let mut out = String::new();
+    for c in text.chars() {
+        if matches!(c, '*' | '?' | '\\') {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// The smallest byte string above every string that starts with `prefix`; none when there is
+/// no such string (the prefix is empty or all `0xFF`).
+fn prefix_end(prefix: &[u8]) -> Option<Vec<u8>> {
+    let mut end = prefix.to_vec();
+    while let Some(last) = end.pop() {
+        if last < 0xFF {
+            end.push(last + 1);
+            return Some(end);
+        }
+    }
+    None
+}
+
+/// The jobs of a request: the key ranges of the kinds asked for, cut to the literal prefix of
+/// the pattern and to what follows the cursor.
+fn jobs(
+    index: &Built,
+    kinds: &[Kind],
+    prefix: &[u8],
+    after: Option<&(usize, Vec<u8>)>,
+) -> Vec<Job> {
+    let mut out = Vec::new();
+    for (ki, kind) in KINDS.into_iter().enumerate() {
+        if !(kinds.is_empty() || kinds.contains(&kind)) {
+            continue;
+        }
+        let cursor = match after {
+            Some((ak, _)) if *ak > ki => continue,
+            Some((ak, key)) if *ak == ki => Some(key),
+            _ => None,
+        };
+        let kb = kind_byte(kind);
+        let mut plo = vec![kb];
+        plo.extend_from_slice(prefix);
+        let phi = prefix_end(&plo).unwrap_or_else(|| vec![kb + 1]);
+        for (lo, hi) in index.ranges(kind) {
+            if hi <= plo || lo >= phi {
+                continue;
+            }
+            let lo = lo.max(plo.clone());
+            let hi = hi.min(phi.clone());
+            let from = match cursor {
+                Some(c) if *c >= hi => continue,
+                Some(c) if *c >= lo => Some(c.clone()),
+                _ => None,
+            };
+            out.push(Job { kind, lo, hi, from });
+        }
+    }
+    out
+}
+
+/// The items of the hits, in the order given: one format for every way of asking.
+fn items(d: &Design, hits: Vec<Hit>, limits: &Limits) -> Vec<Found> {
     hits.into_iter()
         .map(|(kind, id, key)| {
             let name = String::from_utf8_lossy(&key[1..]).into_owned();
@@ -306,16 +560,52 @@ fn items(d: &Design, hits: Vec<(Kind, u32, Vec<u8>)>, limits: &Limits) -> Vec<Fo
                 reference: ref_text(kind, &name),
                 module: module_of(d, kind, id, limits),
                 name: super::cut(&name, limits.max_text).to_owned(),
+                score: None,
+                positions: Vec::new(),
             }
         })
         .collect()
 }
 
+/// The page of `hits` (in key order, at least `limit + 1` of them when there is more) and its
+/// cursor. The objects of one key are never split between pages.
+fn page_of(d: &Design, mut hits: Vec<Hit>, limit: usize, limits: &Limits) -> FindOut {
+    let mut n = limit.min(hits.len());
+    while n > 0 && n < hits.len() && hits[n].2 == hits[n - 1].2 {
+        n += 1;
+    }
+    let more = hits.len() > n;
+    hits.truncate(n);
+    let items = items(d, hits, limits);
+    let next = if more {
+        items.last().map(|f| f.reference.clone())
+    } else {
+        None
+    };
+    FindOut {
+        page: Page { items, next: None },
+        next,
+        count: None,
+        cut: false,
+    }
+}
+
+fn budget_error(budget: u64) -> FindError {
+    FindError::Budget(format!(
+        "the request needs to visit more than {budget} keys and transitions"
+    ))
+}
+
 /// The objects that match `q`.
 ///
 /// # Errors
-/// [`FindError::Invalid`] for a bad page size, an empty or too long pattern, a bad cursor, or a
-/// name two objects have; [`FindError::Budget`] when the walk visits more than `q.budget`.
+/// [`FindError::Invalid`] for a bad page size, an empty or too long text, a bad cursor, a cursor
+/// or `count` with `fuzzy`, a pattern the automaton cannot take, or a whole name two objects
+/// have; [`FindError::Budget`] when a `glob` or `exact` walk visits more than `q.budget`.
+#[allow(
+    clippy::too_many_lines,
+    reason = "one function for the three ways to ask"
+)]
 #[allow(
     clippy::many_single_char_names,
     reason = "short names of a long function"
@@ -327,13 +617,26 @@ pub fn find(
     limits: &Limits,
 ) -> Result<FindOut, FindError> {
     let limit = page_limit(q.limit, limits)?;
-    let pattern = match q.name {
+    let text = match q.name {
         Some(n) if n.is_empty() || n.len() > limits.max_text => {
-            return Err(invalid("the name pattern is empty or too long").into());
+            return Err(invalid("the name is empty or too long").into());
         }
-        Some(n) => Some(Pattern::parse(n)),
-        None => None,
+        other => other,
     };
+    if q.mode == Mode::Fuzzy {
+        if q.after.is_some() {
+            return Err(invalid(
+                "a fuzzy search has no cursor: it returns the best `limit` matches",
+            )
+            .into());
+        }
+        if q.count {
+            return Err(invalid("a fuzzy search has no count: it returns the best matches").into());
+        }
+        if text.is_none() {
+            return Err(invalid("a fuzzy search needs a name").into());
+        }
+    }
     let after: Option<(usize, Vec<u8>)> = match q.after {
         Some(a) => {
             let (k, n) = parse_ref(a)?;
@@ -343,57 +646,128 @@ pub fn find(
         }
         None => None,
     };
-    let literal = pattern.as_ref().and_then(Pattern::literal);
-    let dfa = match (&pattern, &literal) {
-        (Some(p), None) => Some(dfa_of(p)?),
+    // The mode gives the automaton and the sink; the walk is one function.
+    let pattern = match (q.mode, text) {
+        (Mode::Glob, Some(t)) => Some(Pattern::parse(t)),
+        (Mode::Exact, Some(t)) => Some(Pattern::parse(&escaped(t))),
         _ => None,
     };
-    let want = if q.count { usize::MAX } else { limit + 1 };
-    let mut sink = PageSink {
-        hits: Vec::new(),
-        total: 0,
-        count: q.count,
-        want,
+    if let Some(lit) = pattern.as_ref().and_then(Pattern::literal) {
+        return lookup(d, index, q, limit, limits, &lit, after.as_ref());
+    }
+    let dfa = match (&pattern, q.mode, text) {
+        (Some(p), _, _) => Some(dfa_of(&p.regex())?),
+        (None, Mode::Fuzzy, Some(t)) => Some(dfa_of(&subsequence_regex(t))?),
+        _ => None,
     };
-    let visited = Cell::new(0u64);
+    let prefix = pattern
+        .as_ref()
+        .map(Pattern::literal_prefix)
+        .unwrap_or_default();
+    let jobs = jobs(index, q.kinds, prefix.as_bytes(), after.as_ref());
+    let share = q.budget.div_ceil(jobs.len().max(1) as u64).max(1);
+    let auto = || GlobDfa { dfa: dfa.as_ref() };
+    if q.mode == Mode::Fuzzy {
+        return Ok(fuzzy(
+            d,
+            index,
+            limit,
+            limits,
+            text.unwrap_or_default(),
+            &jobs,
+            share,
+            dfa.as_ref(),
+        ));
+    }
+    if q.count {
+        let counts: Vec<(u64, bool)> = jobs
+            .par_iter()
+            .map(|j| {
+                let mut s = CountSink(0);
+                let over = walk(index, j, auto(), share, &mut s);
+                (s.0, over)
+            })
+            .collect();
+        if counts.iter().any(|c| c.1) {
+            return Err(budget_error(q.budget));
+        }
+        return Ok(FindOut {
+            page: Page {
+                items: Vec::new(),
+                next: None,
+            },
+            next: None,
+            count: Some(counts.iter().map(|c| c.0).sum()),
+            cut: false,
+        });
+    }
+    // A page: batches of ranges, taken in key order, until the page is full.
+    let want = limit + 1;
+    let mut hits: Vec<Hit> = Vec::new();
+    let (mut at, mut round) = (0usize, 0u32);
+    while at < jobs.len() && hits.len() < want {
+        let size = (1usize << round.min(6)).min(MAX_BATCH).min(jobs.len() - at);
+        let outs: Vec<(Vec<Hit>, bool)> = jobs[at..at + size]
+            .par_iter()
+            .map(|j| {
+                let mut s = PageSink {
+                    hits: Vec::new(),
+                    want,
+                };
+                let over = walk(index, j, auto(), share, &mut s);
+                (s.hits, over)
+            })
+            .collect();
+        for (h, over) in outs {
+            if over {
+                return Err(budget_error(q.budget));
+            }
+            hits.extend(h);
+            if hits.len() >= want {
+                break;
+            }
+        }
+        at += size;
+        round += 1;
+    }
+    Ok(page_of(d, hits, limit, limits))
+}
+
+/// A name without a wildcard: one `get` per kind.
+fn lookup(
+    d: &Design,
+    index: &Built,
+    q: &FindQuery<'_>,
+    limit: usize,
+    limits: &Limits,
+    name: &str,
+    after: Option<&(usize, Vec<u8>)>,
+) -> Result<FindOut, FindError> {
+    let mut hits: Vec<Hit> = Vec::new();
     for (ki, kind) in KINDS.into_iter().enumerate() {
-        if !(q.kinds.is_empty() || q.kinds.contains(&kind)) || sink.hits.len() >= want {
+        if !(q.kinds.is_empty() || q.kinds.contains(&kind)) {
             continue;
         }
-        let from = match &after {
+        let mut key = vec![kind_byte(kind)];
+        key.extend_from_slice(name.as_bytes());
+        match after {
             Some((ak, _)) if *ak > ki => continue,
-            Some((ak, key)) if *ak == ki => Some(key.as_slice()),
-            _ => None,
-        };
-        // The mode gives the automaton; the walk, the budget and the sink are the same.
-        match (&literal, &dfa) {
-            (Some(lit), _) => walk(
-                index,
-                kind,
-                from,
-                Str::new(lit),
-                q.budget,
-                &visited,
-                &mut sink,
-            )?,
-            (None, Some(dfa)) => walk(
-                index,
-                kind,
-                from,
-                GlobDfa { dfa },
-                q.budget,
-                &visited,
-                &mut sink,
-            )?,
-            (None, None) => walk(
-                index,
-                kind,
-                from,
-                AlwaysMatch,
-                q.budget,
-                &visited,
-                &mut sink,
-            )?,
+            Some((ak, c)) if *ak == ki && *c >= key => continue,
+            _ => {}
+        }
+        match index.map().get(&key) {
+            None => {}
+            Some(AMBIGUOUS) => {
+                return Err(Error {
+                    kind: ErrorKind::Ambiguous,
+                    message: format!(
+                        "two objects have the name `{}`; give `kind` and `id`",
+                        super::cut(name, limits.max_text)
+                    ),
+                }
+                .into());
+            }
+            Some(v) => hits.push((kind, u32::try_from(v & 0xFFFF_FFFF).unwrap_or(0), key)),
         }
     }
     if q.count {
@@ -403,20 +777,86 @@ pub fn find(
                 next: None,
             },
             next: None,
-            count: Some(sink.total),
+            count: Some(hits.len() as u64),
+            cut: false,
         });
     }
-    let more = sink.hits.len() > limit;
-    sink.hits.truncate(limit);
-    let items = items(d, sink.hits, limits);
-    let next = if more {
-        items.last().map(|f| f.reference.clone())
-    } else {
-        None
-    };
-    Ok(FindOut {
-        page: Page { items, next: None },
-        next,
+    Ok(page_of(d, hits, limit, limits))
+}
+
+/// The best `limit` matches of the fuzzy text: per range a bounded heap, merged by (score, key).
+#[allow(clippy::too_many_arguments, reason = "the inputs of one request")]
+#[allow(
+    clippy::disallowed_methods,
+    reason = "the merge keeps the best `limit` by a total order (score, key, row), so it is associative and commutative and the result does not depend on the thread count"
+)]
+fn fuzzy(
+    d: &Design,
+    index: &Built,
+    limit: usize,
+    limits: &Limits,
+    text: &str,
+    jobs: &[Job],
+    share: u64,
+    dfa: Option<&DFA<Vec<u32>>>,
+) -> FindOut {
+    let atom = Atom::new(
+        text,
+        CaseMatching::Smart,
+        Normalization::Never,
+        AtomKind::Fuzzy,
+        true,
+    );
+    let (heap, cut) = jobs
+        .par_iter()
+        .map(|j| {
+            let mut top = TopK {
+                k: limit,
+                heap: BinaryHeap::new(),
+                atom: &atom,
+                matcher: Matcher::new(MatcherConfig::DEFAULT.match_paths()),
+                buf: Vec::new(),
+            };
+            let over = walk(index, j, GlobDfa { dfa }, share, &mut top);
+            (top.heap, over)
+        })
+        .reduce(
+            || (BinaryHeap::new(), false),
+            |(mut a, ca), (b, cb)| {
+                for c in b {
+                    keep_best(&mut a, limit, c);
+                }
+                (a, ca || cb)
+            },
+        );
+    // Best first: score descending, then key.
+    let mut best: Vec<Cand> = heap.into_vec();
+    best.sort();
+    let mut matcher = Matcher::new(MatcherConfig::DEFAULT.match_paths());
+    let mut buf = Vec::new();
+    let mut found = Vec::with_capacity(best.len());
+    for c in best {
+        let full = String::from_utf8_lossy(&c.hit.2[1..]).into_owned();
+        let mut f = items(d, vec![c.hit], limits).remove(0);
+        let hay = haystack(&full, &mut buf);
+        let mut pos = Vec::new();
+        atom.indices(hay, &mut matcher, &mut pos);
+        pos.sort_unstable();
+        pos.dedup();
+        // The name of the item may be cut; positions are those of the same text.
+        let shown = u32::try_from(f.name.chars().count()).unwrap_or(u32::MAX);
+        pos.retain(|p| *p < shown);
+        f.score = Some(c.score);
+        f.positions = pos;
+        found.push(f);
+    }
+    FindOut {
+        page: Page {
+            items: found,
+            next: None,
+        },
+        next: None,
         count: None,
-    })
+        cut,
+    }
 }

@@ -14,15 +14,16 @@ pub mod model;
 mod names;
 mod net;
 mod properties;
+mod session;
 mod shapes;
 
 pub(crate) use commands::add_all;
 pub use commands::{KindParam, PageOut};
 pub use connect::{Connection, Dir, PinPoint, instance_connections, net_points};
-pub use find::{FindError, FindOut, FindQuery, Found, find};
+pub use find::{FindError, FindOut, FindQuery, Found, Mode, find};
 pub use hierarchy::hierarchy;
 pub use index::{LazyNetIndex, NetIndex};
-pub use names::{Built, ObjectIndex};
+pub use names::{Built, Children, ObjectIndex};
 pub use net::{Endpoint, net_endpoints, net_endpoints_in};
 pub(crate) use properties::instance_rect;
 pub use properties::{Properties, properties};
@@ -101,6 +102,8 @@ pub enum ErrorKind {
     NotFound,
     /// Two objects have the name.
     Ambiguous,
+    /// The name index of the design cannot be built.
+    Index,
 }
 
 /// A failed inspection.

@@ -1,5 +1,6 @@
 use sc_db::{Design, MasterRef};
 
+use super::names::Children;
 use super::{
     Entry, Error, Kind, Limits, Page, instance_live, invalid, module_live, not_found, page_limit,
     text,
@@ -20,7 +21,8 @@ fn instance_entry(d: &Design, raw: u32, limits: &Limits) -> Entry {
 }
 
 /// The top module, or the live child instances of a module or of an instance of a module, in
-/// creation order. `after` is the cursor of a previous page, 0 for the first.
+/// creation order, from the list of children of the name index (`kids`): a page costs the page.
+/// `after` is the cursor of a previous page (the row of its first instance), 0 for the first.
 ///
 /// # Errors
 /// `InvalidParams` for a bad page size, cursor or parent; `NotFound` when there is no top.
@@ -30,6 +32,7 @@ pub fn hierarchy(
     after: u64,
     limit: usize,
     limits: &Limits,
+    kids: &Children,
 ) -> Result<Page<Entry>, Error> {
     let limit = page_limit(limit, limits)?;
     let Some((kind, raw)) = parent else {
@@ -47,7 +50,7 @@ pub fn hierarchy(
                 id: top.raw(),
                 name,
                 module: None,
-                has_children: true,
+                has_children: !kids.of(top.raw()).is_empty(),
             }],
             next: None,
         });
@@ -66,25 +69,17 @@ pub fn hierarchy(
         },
         _ => return Err(invalid("the parent is not a live module or instance")),
     };
-    let rows = u64::from(d.insts.len());
-    if after > rows {
+    if after > u64::from(d.insts.len()) {
         return Err(invalid("cursor is past the last row"));
     }
-    let mut items = Vec::new();
-    let mut at = after;
-    while at < rows {
-        // A row is a candidate; the page is full once one more match is found.
-        let id = u32::try_from(at).map_err(|_| invalid("row id overflow"))?;
-        at += 1;
-        if instance_live(d, id) && d.insts.parent.get(id).raw() == module {
-            if items.len() == limit {
-                return Ok(Page {
-                    items,
-                    next: Some(at - 1),
-                });
-            }
-            items.push(instance_entry(d, id, limits));
-        }
-    }
-    Ok(Page { items, next: None })
+    let rows = kids.of(module);
+    let start = rows.partition_point(|r| u64::from(*r) < after);
+    let rest = &rows[start..];
+    let items = rest
+        .iter()
+        .take(limit)
+        .map(|&r| instance_entry(d, r, limits))
+        .collect();
+    let next = rest.get(limit).map(|&r| u64::from(r));
+    Ok(Page { items, next })
 }

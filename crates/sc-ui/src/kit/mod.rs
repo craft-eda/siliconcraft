@@ -6,6 +6,7 @@
 //! - `chip`: the state chip and the panel header.
 //! - `status_bar`: the status bar with its fixed slots.
 //! - `controls`: switch, segmented control, swatch, legend chip, tooltip.
+//! - `highlight`: text with the characters of a match marked.
 //! - `axis`: round steps, ticks and the text of a time.
 //! - `bars`: the bar list (a label, a bar and a value per row) and the profile bar.
 //! - `chart`: the bar chart of the slack histogram, linear or log.
@@ -22,6 +23,7 @@ pub mod bars;
 pub mod chart;
 pub mod chip;
 pub mod controls;
+pub mod highlight;
 pub mod motion;
 pub mod overlay;
 pub mod status_bar;

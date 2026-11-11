@@ -707,3 +707,29 @@ fn closing_the_session_ends_the_input_of_a_remote_server_before_any_signal() {
     );
     assert!(wait_dead(&pids));
 }
+
+#[test]
+fn clearing_the_search_box_clears_the_results_and_drops_the_answer_in_flight() {
+    use crate::client::Entry;
+    let mut search = crate::model::Search {
+        items: vec![Entry {
+            kind: "instance".to_owned(),
+            id: 1,
+            name: "u0".to_owned(),
+            module: None,
+            has_children: false,
+            score: Some(5),
+            positions: vec![0],
+        }],
+        cut: true,
+        loading: true,
+        error: Some("old".to_owned()),
+        ..Default::default()
+    };
+    let before = search.seq;
+    search.clear_results();
+    assert_eq!(search.items, []);
+    assert!(!search.cut && !search.loading && search.error.is_none());
+    // An answer for the text before carries the old sequence and is dropped on arrival.
+    assert_eq!(search.seq, before + 1);
+}

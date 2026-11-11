@@ -1636,7 +1636,7 @@ need = "Thin viewer on snapshots"
 reference = "gui in process"
 status = "in-progress"
 issues = [168, 64]
-note = "The viewer reads immutable snapshots through the HTTP service of `sc serve`; `cargo xtask view-bench` gates the responsiveness of the route over a slow link on a small design in CI and on the large design by hand; the commands marked servable run on a served view through one command route, so a viewer shows the numbers of the command line; the objects of the design are asked with two commands, `design.find` (kind, name pattern, count, pages) and `design.object` (properties and connections, pins, children or shapes of one object), described on the design queries page and in a guide page"
+note = "The viewer reads immutable snapshots through the HTTP service of `sc serve`; `cargo xtask view-bench` gates the responsiveness of the route over a slow link on a small design in CI and on the large design by hand; the commands marked servable run on a served view through one command route, so a viewer shows the numbers of the command line; the objects of the design are asked with two commands, `design.find` (kind, name pattern or typed text, count, pages) and `design.object` (properties and connections, pins, children or shapes of one object), described on the design queries page and in a guide page"
 
 [[capability]]
 area = "GUI and visualisation"

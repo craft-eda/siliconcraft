@@ -12,6 +12,14 @@
 //! takes one step from a budget the caller owns, so a crafted pattern against long names cannot
 //! run for ever.
 
+/// Appends `c` to a regular expression as the character itself.
+pub fn push_regex_escaped(out: &mut String, c: char) {
+    if "\\.+*?()|[]{}^$#&-~".contains(c) {
+        out.push('\\');
+    }
+    out.push(c);
+}
+
 /// One element of a compiled pattern.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Pat {
@@ -61,17 +69,21 @@ impl Pattern {
         let mut out = String::new();
         for p in &self.pat {
             match p {
-                Pat::Lit(c) => {
-                    if "\\.+*?()|[]{}^$#&-~".contains(*c) {
-                        out.push('\\');
-                    }
-                    out.push(*c);
-                }
+                Pat::Lit(c) => push_regex_escaped(&mut out, *c),
                 Pat::One => out.push_str("(?s:.)"),
                 Pat::Any => out.push_str("(?s:.)*"),
             }
         }
         out
+    }
+
+    /// The literal characters the pattern starts with, up to the first wildcard.
+    #[must_use]
+    pub fn literal_prefix(&self) -> String {
+        self.pat
+            .iter()
+            .map_while(|p| if let Pat::Lit(c) = p { Some(*c) } else { None })
+            .collect()
     }
 
     /// The pattern as it was written, for messages.

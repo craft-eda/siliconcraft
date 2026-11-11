@@ -442,6 +442,14 @@ fn technology_layers(ui: &mut egui::Ui, c: &mut Connected) {
     }
 }
 
+/// What follows the name of a result: its kind and its module.
+fn entry_suffix(e: &Entry) -> String {
+    match &e.module {
+        Some(m) => format!("  ({}, in {m})", e.kind),
+        None => format!("  ({})", e.kind),
+    }
+}
+
 fn entry_label(e: &Entry) -> String {
     match &e.module {
         Some(m) => format!("{}  ({}, in {m})", e.name, e.kind),
@@ -484,19 +492,35 @@ fn tree_level(ui: &mut egui::Ui, c: &mut Connected, parent: Option<(String, u32)
     }
 }
 
+/// How long the text of the search box must be still before the search runs, in seconds.
+const SEARCH_DEBOUNCE: f64 = 0.2;
+
 fn hierarchy(ui: &mut egui::Ui, c: &mut Connected) {
+    let now = ui.input(|i| i.time);
     ui.horizontal(|ui| {
         let r = ui.add(
             singleline(&mut c.search.text)
                 .hint_text("Search instances and nets")
                 .desired_width(ui.available_width() - 60.0),
         );
+        if r.changed() {
+            c.search.edited = Some(now);
+        }
         let go = ui.button("Find").clicked()
             || (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
         if go {
             c.run_search();
         }
     });
+    // A search runs once the text has been still for a moment, so typing is not a request per key.
+    if let Some(t) = c.search.edited {
+        if now - t >= SEARCH_DEBOUNCE {
+            c.run_search();
+        } else {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_secs_f64(SEARCH_DEBOUNCE));
+        }
+    }
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
         .show(ui, |ui| {
@@ -507,7 +531,13 @@ fn hierarchy(ui: &mut egui::Ui, c: &mut Connected) {
                 }
                 let items = c.search.items.clone();
                 for e in &items {
-                    if ui.selectable_label(false, entry_label(e)).clicked() {
+                    let job = crate::kit::highlight::matched_text(
+                        ui,
+                        &e.name,
+                        &e.positions,
+                        &entry_suffix(e),
+                    );
+                    if ui.selectable_label(false, job).clicked() {
                         if e.kind == "net" {
                             c.show_net(&e.name);
                         } else {
@@ -517,10 +547,10 @@ fn hierarchy(ui: &mut egui::Ui, c: &mut Connected) {
                 }
                 if c.search.loading {
                     ui.weak("searching...");
-                } else if c.search.next.is_some() && ui.small_button("more").clicked() {
-                    c.more_search();
                 } else if items.is_empty() {
                     ui.weak("nothing found");
+                } else if c.search.cut {
+                    ui.weak("The search was cut: a better match may be missing");
                 }
                 ui.separator();
             }

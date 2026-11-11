@@ -105,12 +105,30 @@ pub struct Search {
     pub asked: String,
     /// The rows.
     pub items: Vec<Entry>,
-    /// The cursor of the next page: the reference of the last row.
-    pub next: Option<String>,
-    /// True while a page is on its way.
+    /// The work budget cut the last search: a better match may be missing.
+    pub cut: bool,
+    /// The number of the last request; an older answer is dropped.
+    pub seq: u64,
+    /// When the text was last edited, in seconds of the frame clock: the search runs once the
+    /// text has been still for a moment.
+    pub edited: Option<f64>,
+    /// True while an answer is on its way.
     pub loading: bool,
     /// The last error.
     pub error: Option<String>,
+}
+
+impl Search {
+    /// The box was cleared: the results go, and an answer still in flight for the text before is
+    /// dropped when it arrives (its sequence is stale).
+    pub fn clear_results(&mut self) {
+        self.items.clear();
+        self.cut = false;
+        self.error = None;
+        self.asked.clear();
+        self.loading = false;
+        self.seq += 1;
+    }
 }
 
 /// What the user picked on the canvas or in a list.
@@ -127,7 +145,7 @@ pub struct Pick {
 /// What an answer is for.
 enum Wait {
     Props,
-    Search(bool),
+    Search(u64),
     Tree(Option<(String, u32)>),
     NetLookup(String),
     Net,
@@ -387,45 +405,28 @@ impl Connected {
         );
     }
 
-    /// Runs the search of the text in the box (from the first page).
+    /// Runs the search of the text in the box: the best matches, not pages.
     pub fn run_search(&mut self) {
+        self.search.edited = None;
         let q = self.search.text.trim().to_owned();
-        if q.is_empty() || self.search.loading {
+        if q.is_empty() {
+            self.search.clear_results();
             return;
         }
         self.search.items.clear();
-        self.search.next = None;
+        self.search.cut = false;
         self.search.error = None;
         self.search.asked.clone_from(&q);
         self.search.loading = true;
-        let cid = self.cid();
+        self.search.seq += 1;
+        let (cid, seq) = (self.cid(), self.search.seq);
         self.send(
             Req::Search {
                 cid,
                 q,
-                after: None,
+                exact: false,
             },
-            Wait::Search(true),
-        );
-    }
-
-    /// The next page of the search.
-    pub fn more_search(&mut self) {
-        let Some(after) = self.search.next.clone() else {
-            return;
-        };
-        if self.search.loading {
-            return;
-        }
-        self.search.loading = true;
-        let (cid, q) = (self.cid(), self.search.asked.clone());
-        self.send(
-            Req::Search {
-                cid,
-                q,
-                after: Some(after),
-            },
-            Wait::Search(false),
+            Wait::Search(seq),
         );
     }
 
@@ -565,7 +566,7 @@ impl Connected {
             Req::Search {
                 cid,
                 q: name.to_owned(),
-                after: None,
+                exact: true,
             },
             Wait::NetLookup(name.to_owned()),
         );
@@ -704,13 +705,13 @@ impl Connected {
                     self.props = Some(p);
                 }
             }
-            (Wait::Search(first), Resp::Search { items, next, .. }) => {
-                if first {
-                    self.search.items.clear();
+            (Wait::Search(seq), Resp::Search { items, cut }) => {
+                // An answer to an older request is dropped.
+                if seq == self.search.seq {
+                    self.search.items = items;
+                    self.search.cut = cut;
+                    self.search.loading = false;
                 }
-                self.search.items.extend(items);
-                self.search.next = next;
-                self.search.loading = false;
             }
             (Wait::Tree(parent), Resp::Hierarchy { items, next, .. }) => {
                 let node = self.tree.entry(parent).or_default();
@@ -784,9 +785,11 @@ impl Connected {
             (Wait::Console, Resp::Cancelled) => self.output.push("cancel requested".into()),
             (wait, Resp::Failed(e)) => match wait {
                 Wait::Console => self.output.push(e),
-                Wait::Search(_) => {
-                    self.search.loading = false;
-                    self.search.error = Some(e);
+                Wait::Search(seq) => {
+                    if seq == self.search.seq {
+                        self.search.loading = false;
+                        self.search.error = Some(e);
+                    }
                 }
                 Wait::Tree(parent) => {
                     if let Some(n) = self.tree.get_mut(&parent) {

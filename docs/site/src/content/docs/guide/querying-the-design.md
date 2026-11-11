@@ -32,6 +32,11 @@ command = "design.find"
 params = { kind = "instance", name = "f*", limit = 3 }
 
 [[step]]
+path = "fuzzy"
+command = "design.find"
+params = { kind = ["instance", "net"], name = "f1", match = "fuzzy", limit = 3 }
+
+[[step]]
 path = "count"
 command = "design.find"
 params = { kind = ["instance", "net"], name = "*f*", count = true }
@@ -110,6 +115,41 @@ target/debug/sc run out/query.toml --to find --print-output --run-dir out/q-find
 
 The route request is `{"kind": "instance", "name": "f*", "limit": 3}`.
 
+## Fuzzy search
+
+`match = "fuzzy"` is for a search box: `name` is typed text and its characters in order anywhere in the full name are a match. Case is ignored unless the text has an upper-case letter. The answer is the best `limit` matches, best first, each with its `score` and the `positions` of the matched characters, so a client can highlight them. A fuzzy answer has no cursor and no `count`; `cut` is true when the work budget stopped a walk, so a better match may be missing:
+
+```sh run
+target/debug/sc run out/query.toml --to fuzzy --print-output --run-dir out/q-fuzzy
+```
+
+```json out
+✓ load
+✓ netlist
+✓ place
+✓ find
+✓ fuzzy
+{
+  "items": [
+    {
+      "kind": "instance",
+      "id": 5,
+      "name": "f1",
+      "ref": "inst:f1",
+      "module": "top",
+      "score": 59,
+      "positions": [
+        0,
+        1
+      ]
+    }
+  ],
+  "next": null
+}
+```
+
+The route request is `{"kind": ["instance", "net"], "name": "f1", "match": "fuzzy", "limit": 3}`.
+
 ## Count and page
 
 `count = true` gives the number of matches and no items. A page has at most 1000 items. The cursor is the reference of the last item, so it stays valid while the design does not change. A walk that needs more than the work budget (`work`, or the bound of the server) in keys and transitions is stopped with its own code instead of being slow.
@@ -123,6 +163,7 @@ target/debug/sc run out/query.toml --to count --print-output --run-dir out/q-cou
 ✓ netlist
 ✓ place
 ✓ find
+✓ fuzzy
 ✓ count
 {
   "items": [],
@@ -142,6 +183,7 @@ target/debug/sc run out/query.toml --to page --print-output --run-dir out/q-page
 ✓ netlist
 ✓ place
 ✓ find
+✓ fuzzy
 ✓ count
 ✓ page
 {
@@ -178,6 +220,7 @@ target/debug/sc run out/query.toml --to instance --print-output --run-dir out/q-
 ✓ netlist
 ✓ place
 ✓ find
+✓ fuzzy
 ✓ count
 ✓ page
 ✓ instance
@@ -186,6 +229,7 @@ target/debug/sc run out/query.toml --to instance --print-output --run-dir out/q-
   "id": 4,
   "name": "f0",
   "ref": "inst:f0",
+  "has_children": false,
   "rect": [
     460,
     2720,
@@ -236,6 +280,7 @@ target/debug/sc run out/query.toml --to connections --print-output --run-dir out
 ✓ netlist
 ✓ place
 ✓ find
+✓ fuzzy
 ✓ count
 ✓ page
 ✓ instance
@@ -245,6 +290,7 @@ target/debug/sc run out/query.toml --to connections --print-output --run-dir out
   "id": 4,
   "name": "f0",
   "ref": "inst:f0",
+  "has_children": false,
   "rect": [
     460,
     2720,
@@ -465,6 +511,7 @@ target/debug/sc run out/query.toml --to children --print-output --run-dir out/q-
 ✓ netlist
 ✓ place
 ✓ find
+✓ fuzzy
 ✓ count
 ✓ page
 ✓ instance
@@ -475,6 +522,7 @@ target/debug/sc run out/query.toml --to children --print-output --run-dir out/q-
   "id": 0,
   "name": "top",
   "ref": "module:top",
+  "has_children": true,
   "rect": null,
   "fields": [
     {
@@ -527,6 +575,7 @@ target/debug/sc run out/query.toml --to pins --print-output --run-dir out/q-pins
 ✓ netlist
 ✓ place
 ✓ find
+✓ fuzzy
 ✓ count
 ✓ page
 ✓ instance
@@ -538,6 +587,7 @@ target/debug/sc run out/query.toml --to pins --print-output --run-dir out/q-pins
   "id": 0,
   "name": "clk",
   "ref": "net:clk",
+  "has_children": false,
   "rect": null,
   "fields": [
     {
@@ -633,6 +683,7 @@ target/debug/sc run out/query.toml --to shapes --print-output --run-dir out/q-sh
 ✓ netlist
 ✓ place
 ✓ find
+✓ fuzzy
 ✓ count
 ✓ page
 ✓ instance
@@ -645,6 +696,7 @@ target/debug/sc run out/query.toml --to shapes --print-output --run-dir out/q-sh
   "id": 0,
   "name": "clk",
   "ref": "net:clk",
+  "has_children": false,
   "rect": null,
   "fields": [
     {
