@@ -29,6 +29,7 @@ pub mod repair;
 pub(crate) mod window;
 
 use sc_api::diag::Diagnostic;
+use sc_api::live::Live;
 use sc_core::geom::{Point, Rect};
 use sc_drc::Tech;
 use sc_drc::rules::Side;
@@ -38,7 +39,7 @@ use sc_kernel::{Job, sort_by_key};
 use self::graph::{Kit, LayerInfo, PairVia};
 use self::prep::{Crossing, NetGuide, Piece};
 use self::window::{Context, WindowOut, route_window};
-use crate::access::{AccessVia, PhaseTime};
+use crate::access::{AccessVia, Phased};
 use crate::codes::{NO_LAYER_VIA, NOT_ALTERNATING, WRONG_WAY_OFF, WRONG_WAY_RULES};
 
 /// A wire of a guide: layer, row or column, first and last `GCell` along it.
@@ -183,8 +184,6 @@ pub struct DetailedOptions {
     pub endgame_inner: u32,
     /// The factor the marker prices of a clip take after every reroute of the end game.
     pub marker_decay: f64,
-    /// Record phase times.
-    pub timed: bool,
 }
 
 /// A routed wire, centre line, from `a` to `b`.
@@ -270,8 +269,6 @@ pub struct DetailedResult {
     pub opens: Vec<u32>,
     /// The counts.
     pub stats: DetailedStats,
-    /// The phase times, when asked for.
-    pub times: Vec<PhaseTime>,
     /// The repair, per iteration.
     pub repair: repair::RepairReport,
     /// The notes of the pass, in layer order.
@@ -531,6 +528,7 @@ pub fn route(
     store: Store,
     options: &DetailedOptions,
     job: &Job,
+    live: &Live,
 ) -> Result<DetailedResult, Diagnostic> {
     if options.access_points
         && options.first_inner > 0
@@ -548,10 +546,7 @@ pub fn route(
     let _release = window::release_at_end();
     let tech_arc = store.tech().clone();
     let tech: &Tech = &tech_arc;
-    let mut clock = crate::access::Clock {
-        on: options.timed,
-        times: Vec::new(),
-    };
+    let phases = Phased(live);
     let pairs = choose_vias(input, tech)?;
     let mut notes = Vec::new();
     let kit = kit_of(input, pairs, tech, options, &mut notes)?;
@@ -559,7 +554,7 @@ pub fn route(
         .step_by(1 << 10)
         .map(|s| (s, (s + (1 << 10)).min(input.nets.len())))
         .collect();
-    let guides: Vec<Vec<NetGuide>> = clock.map("guides", &ids, |_, &(s, e)| {
+    let guides: Vec<Vec<NetGuide>> = phases.map("guides", &ids, |_, &(s, e)| {
         Ok(input.nets[s..e]
             .iter()
             .map(|n| prep::guide_of(&kit, n))
@@ -567,7 +562,7 @@ pub fn route(
     })?;
     let guides: Vec<NetGuide> = guides.into_iter().flatten().collect();
     let cost = prep::cost_grid(&kit, &guides, &store)?;
-    let (mut windows, of) = clock.serial("windows", || {
+    let (mut windows, of) = phases.serial("windows", || {
         prep::split_windows(
             &kit,
             &cost,
@@ -578,7 +573,7 @@ pub fn route(
     drop(cost);
     let (neighbours, colours) = prep::colour(&kit, &mut windows, &of)?;
     // The pieces and the crossings of each net.
-    let parts = clock.map("pieces", &ids, |_, &(s, e)| {
+    let parts = phases.map("pieces", &ids, |_, &(s, e)| {
         job.check()?;
         Ok((s..e)
             .map(|k| prep::pieces_of(&kit, k as u32, &guides[k], &of))
@@ -663,7 +658,7 @@ pub fn route(
             .filter(|&k| windows[k as usize].colour == col)
             .collect();
         job.charge(mine.len() as u64)?;
-        let outs = clock.map("route", &mine, |_, &k| {
+        let outs = phases.map("route", &mine, |_, &k| {
             job.check()?;
             let w = windows[k as usize];
             let (s, e) = range[k as usize];
@@ -745,7 +740,7 @@ pub fn route(
     let chosen_input = if picks.is_empty() {
         None
     } else {
-        Some(with_picks(input, &picks, &mut clock)?)
+        Some(with_picks(input, &picks, &phases)?)
     };
     let orig = input;
     let input = chosen_input.as_ref().unwrap_or(input);
@@ -764,11 +759,11 @@ pub fn route(
         // The repair checks on one engine of the fixed shapes and the routes.
         let mut fixed = store.into_shapes();
         if sets {
-            access_into_routes(&mut fixed, orig, input, &mut routes, &mut clock);
+            access_into_routes(&mut fixed, orig, input, &mut routes, &phases);
         } else {
-            swap_access_vias(&mut fixed, orig, &picks, &mut clock);
+            swap_access_vias(&mut fixed, orig, &picks, &phases);
         }
-        let (kept, terms, rep) = r.run(&tech_arc, fixed, routes, job, &mut clock)?;
+        let (kept, terms, rep) = r.run(&tech_arc, fixed, routes, job, &phases)?;
         routes = kept;
         final_terms = terms;
         report = rep;
@@ -779,7 +774,7 @@ pub fn route(
     let chunks: Vec<&[u32]> = net_ids.chunks(1 << 12).collect();
     let routes_ref: &[RoutedNet] = &routes;
     let terms_ref: &[Vec<Terminal>] = &final_terms;
-    let tidy = clock.map("tidy", &chunks, |_, c| {
+    let tidy = phases.map("tidy", &chunks, |_, c| {
         Ok(c.iter()
             .map(|&k| {
                 let mut r = routes_ref[k as usize].clone();
@@ -811,7 +806,6 @@ pub fn route(
         routes,
         opens,
         stats,
-        times: clock.times,
         repair: report,
         notes,
     })
@@ -828,7 +822,7 @@ pub fn route(
 fn with_picks(
     input: &DetailedInput,
     picks: &[window::Pick],
-    clock: &mut crate::access::Clock,
+    phases: &crate::access::Phased,
 ) -> Result<DetailedInput, Diagnostic> {
     let mut sorted = picks.to_vec();
     sc_kernel::sort_by_key(&mut sorted, |p| (p.net, p.pin));
@@ -844,7 +838,7 @@ fn with_picks(
             .map(|s| s..(s + (1 << 12)).min(input.nets.len()))
             .collect(),
     };
-    let parts = clock.map("picks", &ranges, |_, r| {
+    let parts = phases.map("picks", &ranges, |_, r| {
         Ok(r.clone()
             .map(|k| {
                 let n = &input.nets[k];
@@ -936,12 +930,12 @@ fn swap_access_vias(
     fixed: &mut Vec<sc_drc::Shape>,
     input: &DetailedInput,
     picks: &[window::Pick],
-    clock: &mut crate::access::Clock,
+    phases: &crate::access::Phased,
 ) {
     if picks.is_empty() {
         return;
     }
-    clock.timed("swap_access", || {
+    phases.serial("swap_access", || {
         let mut out = pick_keys(input, picks, 0);
         sc_kernel::sort_by_key(&mut out, |k| *k);
         let firsts = sc_kernel::compact(out.len(), |i| i == 0 || out[i] != out[i - 1]);
@@ -1028,9 +1022,9 @@ fn access_into_routes(
     orig: &DetailedInput,
     input: &DetailedInput,
     routes: &mut [RoutedNet],
-    clock: &mut crate::access::Clock,
+    phases: &crate::access::Phased,
 ) {
-    clock.timed("swap_access", || {
+    phases.serial("swap_access", || {
         let mut out = set_keys(orig);
         sc_kernel::sort_by_key(&mut out, |k| *k);
         let keep = sc_kernel::compact(fixed.len(), |i| {

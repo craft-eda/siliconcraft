@@ -151,6 +151,4 @@ pub struct AccessOptions {
     pub alpha: f64,
     /// The selection of patterns.
     pub selection: Selection,
-    /// True to record the times of the parallel tasks in the result.
-    pub timed: bool,
 }

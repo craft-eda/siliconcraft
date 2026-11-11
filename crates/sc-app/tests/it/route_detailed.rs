@@ -9,7 +9,7 @@ use serde_json::json;
 
 use crate::timing_driven::{new_ctx, run, sclib, standard};
 
-fn placed() -> sc_kernel::Ctx {
+pub(crate) fn placed() -> sc_kernel::Ctx {
     let reg = standard();
     let mut ctx = new_ctx();
     for d in sc_route::RouteEstimateKnobs::defs()

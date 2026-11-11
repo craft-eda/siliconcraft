@@ -59,12 +59,6 @@ pub struct RoutePinAccessParams {
     /// postcard encoding. Nothing is written without it.
     #[serde(default)]
     pub access_out: Option<String>,
-    /// A tab-separated file of the times per phase in ms: wall time, the sum of the times of its
-    /// tasks and the wall time with at most one task running, and a last line `total` with the
-    /// wall time from the start of the command to the end of the analysis. A measurement: it
-    /// changes no result, and nothing is timed without it.
-    #[serde(default)]
-    pub times_out: Option<String>,
 }
 
 /// The output of `route.pin_access`.
@@ -501,7 +495,11 @@ impl Command<Ctx> for RoutePinAccessCmd {
             &["route.pin_access"],
             &[],
         )
-        .with_outputs(&["report_out", "access_out", "times_out"])
+        .with_outputs(&["report_out", "access_out"])
+        .with_phases(&[
+            "unique", "group", "points", "clusters", "pairs", "pair keys", "tables", "select",
+            "result",
+        ])
         .with_plain_strings(&["min_layer", "max_layer"])
         .with_description(
             "Finds where the detailed router can end on every signal pin of the placed cells and of the I/O pins, and reads no routing. Instances with the same master, orientation, offsets to the tracks the analysis reads and fixed shapes spanning their window share one analysis (a unique instance). Per pin it tries coordinates in the published order: on-track, half-track, shape centre and enclosure boundary across the preferred direction, on-track, half-track and shape centre along it; a point is valid when a via to a layer of the routing range, or a planar stub on such a layer, breaks no rule against the shapes of the cell. It stops once the pin has `route.pin_access.points` points at the end of a coordinate class.\n\n\
@@ -544,12 +542,7 @@ params = { min_layer = "met1", max_layer = "met5" }
         )
     }
 
-    #[allow(
-        clippy::disallowed_methods,
-        reason = "the clock is read only for `times_out`, a measurement, never in a result"
-    )]
     fn run(&self, ctx: &mut Ctx, p: RoutePinAccessParams) -> Result<RoutePinAccessOut, Diagnostic> {
-        let start = p.times_out.as_ref().map(|_| std::time::Instant::now());
         let k = RoutePinAccessKnobs::from_values(&ctx.env.knobs)?;
         let snap = ctx.db.snapshot();
         let d = &snap.design;
@@ -572,10 +565,14 @@ params = { min_layer = "met1", max_layer = "met5" }
             } else {
                 Selection::Sat
             },
-            timed: p.times_out.is_some(),
         };
-        let r = analyse(&built.input, &built.rules, &options, &ctx.env.job)?;
-        let analysed_ms = start.map(|t| t.elapsed().as_secs_f64() * 1e3);
+        let r = analyse(
+            &built.input,
+            &built.rules,
+            &options,
+            &ctx.env.job,
+            &ctx.env.live,
+        )?;
         for n in &built.notes {
             ctx.env.emit(n.clone());
         }
@@ -653,26 +650,6 @@ params = { min_layer = "met1", max_layer = "met5" }
             ] {
                 ev.metric(None, n, v as f64);
             }
-        }
-        if let Some(out) = &p.times_out {
-            let mut text = String::from("phase\twall_ms\tbusy_ms\tone_ms\n");
-            #[allow(clippy::cast_precision_loss, reason = "times for a report")]
-            for t in &r.times {
-                let ms = |v: u64| v as f64 / 1e6;
-                let _ = writeln!(
-                    text,
-                    "{}\t{:.3}\t{:.3}\t{:.3}",
-                    t.name,
-                    ms(t.wall_ns),
-                    ms(t.busy_ns),
-                    ms(t.one_ns)
-                );
-            }
-            if let Some(ms) = analysed_ms {
-                let _ = writeln!(text, "total\t{ms:.3}\t\t");
-            }
-            std::fs::write(out, text)
-                .map_err(|e| Diagnostic::new(IO0002, format!("cannot write {out}: {e}")))?;
         }
         Ok(RoutePinAccessOut {
             instances: s.insts,

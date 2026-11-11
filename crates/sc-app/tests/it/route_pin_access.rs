@@ -145,28 +145,3 @@ fn the_data_are_the_same_at_any_thread_count() {
         assert!(once(t) == base, "{t} threads");
     }
 }
-
-#[test]
-fn asking_for_the_times_writes_a_file_and_changes_no_result() {
-    let dir = tempfile::tempdir().unwrap();
-    let times = dir.path().join("times.tsv");
-    let mut ctx = placed("sat");
-    let a = access(&mut ctx, json!({"min_layer": "met1", "max_layer": "met5"}));
-    let b = access(
-        &mut ctx,
-        json!({
-            "min_layer": "met1",
-            "max_layer": "met5",
-            "times_out": times.display().to_string(),
-        }),
-    );
-    assert_eq!(a, b);
-    let text = std::fs::read_to_string(&times).unwrap();
-    assert!(
-        text.starts_with("phase\twall_ms\tbusy_ms\tone_ms\n"),
-        "{text}"
-    );
-    for phase in ["unique", "points", "tables", "select"] {
-        assert!(text.contains(&format!("{phase}\t")), "{phase}: {text}");
-    }
-}

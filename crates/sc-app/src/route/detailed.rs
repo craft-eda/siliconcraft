@@ -9,7 +9,6 @@
 )]
 
 use std::collections::BTreeMap;
-use std::fmt::Write as _;
 
 use sc_api::command::{Command, CommandKind, CommandMeta, Example, Registry as _, Stability};
 use sc_api::diag::Diagnostic;
@@ -47,11 +46,6 @@ pub struct RouteDetailedParams {
     /// A file for every violation after the pass, as `route.check` writes it.
     #[serde(default)]
     pub violations_out: Option<String>,
-    /// A tab-separated file of the times per phase in ms: wall time, the sum of the times of its
-    /// tasks and the wall time with at most one task running. A measurement: it changes no
-    /// result, and nothing is timed without it.
-    #[serde(default)]
-    pub times_out: Option<String>,
 }
 
 /// The output of `route.detailed`.
@@ -437,6 +431,39 @@ fn commit(
 
 struct RouteDetailedCmd;
 
+/// The phases of the pass, in the order they open: the pin access it runs, then the routing.
+const PHASES: &[&str] = &[
+    "unique",
+    "group",
+    "points",
+    "clusters",
+    "pairs",
+    "pair keys",
+    "tables",
+    "select",
+    "result",
+    "guides",
+    "windows",
+    "pieces",
+    "route",
+    "tidy",
+];
+
+/// The phases a pass opens only in some runs: the pins that end at another point, and the
+/// repair rounds.
+const OPTIONAL_PHASES: &[&str] = &[
+    "picks",
+    "swap_access",
+    "repair_build",
+    "check",
+    "rip",
+    "edit",
+    "repair",
+    "rebuild",
+    "compact",
+    "best",
+];
+
 impl Command<Ctx> for RouteDetailedCmd {
     type Params = RouteDetailedParams;
     type Output = RouteDetailedOut;
@@ -450,7 +477,9 @@ impl Command<Ctx> for RouteDetailedCmd {
             &["route.detailed", "route.pin_access"],
             &[],
         )
-        .with_outputs(&["violations_out", "times_out"])
+        .with_outputs(&["violations_out"])
+        .with_phases(PHASES)
+        .with_optional_phases(OPTIONAL_PHASES)
         .with_description(
             "Routes every net with a pin between its access points (from the analysis of `route.pin_access`, run here) along its stored global route, and stores the wires and vias as regular wiring. The layers and the grid are those of `route.global`. The design is cut into windows of GCells by estimated cost (`route.detailed.window_cost`, `route.detailed.window_min`), and each window routes the part of each net inside it on one sparse graph of its used tracks, with a price for what would short or come too close to another owner, for wire outside the guide and for a segment below the minimum area. Where a wire of the guide crosses a window edge the window of the earlier colour chooses the track and the other window ends at that point. The windows of one colour run in parallel, one colour after the other, and the output is the same at any thread count. Then, for at most `route.detailed.iterations` iterations, the violations of `sc-drc` choose windows on a shifted grid; the nets that own a violation are ripped up inside a window and routed again with a price on the places of the violations and their history, and a window keeps its best try or its old metal. The state with the fewest violations is stored. `sc-drc` counts what is left.\n\n\
             With no stored global route the step fails with `RTE0022`. A design with regular wiring is `RTE0025`; a pair of layers without a via `RTE0020`, layers in one direction `RTE0021`, a layer without tracks `RTE0024`. Nets left open give the warning `RTE0023`. The metrics, each under `route.detailed.`, are the fields of the output.",
@@ -551,9 +580,14 @@ params = { }
             } else {
                 Selection::Sat
             },
-            timed: false,
         };
-        let access = analyse(&built.input, &built.rules, &options, &ctx.env.job)?;
+        let access = analyse(
+            &built.input,
+            &built.rules,
+            &options,
+            &ctx.env.job,
+            &ctx.env.live,
+        )?;
         let (input, missing) = input_of(d, &libs, g, &built, &access)?;
         let (tech, notes) = Tech::new(
             libs.layers(),
@@ -626,9 +660,8 @@ params = { }
             endgame_window: clamp(knobs.endgame_window),
             endgame_inner: clamp(knobs.endgame_inner),
             marker_decay: knobs.marker_decay,
-            timed: p.times_out.is_some(),
         };
-        let r = route(&input, store, &o, &ctx.env.job)?;
+        let r = route(&input, store, &o, &ctx.env.job, &ctx.env.live)?;
         for n in &r.notes {
             ctx.env.emit(n.clone());
         }
@@ -755,23 +788,6 @@ params = { }
                     );
                 }
             }
-        }
-        if let Some(out) = &p.times_out {
-            let mut text = String::from("phase\twall_ms\tbusy_ms\tone_ms\n");
-            #[allow(clippy::cast_precision_loss, reason = "times for a report")]
-            for t in &r.times {
-                let ms = |v: u64| v as f64 / 1e6;
-                let _ = writeln!(
-                    text,
-                    "{}\t{:.3}\t{:.3}\t{:.3}",
-                    t.name,
-                    ms(t.wall_ns),
-                    ms(t.busy_ns),
-                    ms(t.one_ns)
-                );
-            }
-            std::fs::write(out, text)
-                .map_err(|e| Diagnostic::new(IO0002, format!("cannot write {out}: {e}")))?;
         }
         Ok(RouteDetailedOut {
             nets: input.nets.len() as u64,

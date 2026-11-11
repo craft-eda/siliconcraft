@@ -4,6 +4,7 @@
 //! Tracks every 100 DBU from 50 on M1 and M2 along x and y. Spacing 40 on metal and 60 between
 //! cuts; the via has an M1 metal of 40 by 40, a cut of 30 by 30 and an M2 metal of 80 by 40.
 
+use sc_api::live::Live;
 use sc_core::geom::{Orient, Point, Rect};
 use sc_db::library::{
     CutSpacing, Direction, EolKeepOut, Layer, LayerKind, LayerRules, Spacing, SpacingRule,
@@ -191,12 +192,18 @@ fn options(selection: Selection) -> AccessOptions {
         patterns: 3,
         alpha: 0.3,
         selection,
-        timed: false,
     }
 }
 
 fn run(input: &AccessInput, selection: Selection) -> AccessResult {
-    analyse(input, &rules(), &options(selection), &Job::default()).unwrap()
+    analyse(
+        input,
+        &rules(),
+        &options(selection),
+        &Job::default(),
+        &Live::none(),
+    )
+    .unwrap()
 }
 
 /// The points of pin `pin` of instance `inst`: x, y, the two coordinate types.
@@ -282,11 +289,11 @@ fn the_search_stops_once_a_class_gives_k_points() {
     );
     let mut o = options(Selection::Sat);
     o.points = 3;
-    let res = analyse(&i, &rules(), &o, &Job::default()).unwrap();
+    let res = analyse(&i, &rules(), &o, &Job::default(), &Live::none()).unwrap();
     let got = points(&res, 0, 0);
     assert_eq!(got, vec![(50, 50, 0, 0), (50, 150, 0, 0), (50, 250, 0, 0)]);
     o.points = 4;
-    let res = analyse(&i, &rules(), &o, &Job::default()).unwrap();
+    let res = analyse(&i, &rules(), &o, &Job::default(), &Live::none()).unwrap();
     let got = points(&res, 0, 0);
     assert_eq!(
         got,
@@ -309,7 +316,7 @@ fn a_span_that_touches_two_tracks_has_no_centre_point() {
     );
     let mut o = options(Selection::Sat);
     o.points = 64;
-    let res = analyse(&i, &rules(), &o, &Job::default()).unwrap();
+    let res = analyse(&i, &rules(), &o, &Job::default(), &Live::none()).unwrap();
     let got = points(&res, 0, 0);
     assert!(
         got.iter().any(|p| p.0 == 100 && p.2 == 1),
@@ -799,7 +806,7 @@ fn a_cancelled_job_stops_with_krn0003() {
     let i = crowded();
     let job = Job::default();
     job.cancel();
-    let e = analyse(&i, &rules(), &options(Selection::Sat), &job).unwrap_err();
+    let e = analyse(&i, &rules(), &options(Selection::Sat), &job, &Live::none()).unwrap_err();
     assert_eq!(e.code().as_str(), "KRN0003");
 }
 
@@ -1061,7 +1068,14 @@ fn a_keep_out_of_the_technology_moves_a_point() {
     };
     let i = input(vec![two_pins()], vec![at(0, 0, 0)]);
     let rs = with_rules(&[plain(40), cut_rule(60), keep, cut_rule(60), plain(40)]);
-    let res = analyse(&i, &rs, &options(Selection::Sat), &Job::default()).unwrap();
+    let res = analyse(
+        &i,
+        &rs,
+        &options(Selection::Sat),
+        &Job::default(),
+        &Live::none(),
+    )
+    .unwrap();
     assert_eq!(res.stats.no_access, 0);
     assert!(res.stats.conflict_pairs > 3, "{}", res.stats.conflict_pairs);
 }

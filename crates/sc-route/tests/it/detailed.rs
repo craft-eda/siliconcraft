@@ -7,6 +7,7 @@
     reason = "small numbers in test code"
 )]
 
+use sc_api::live::Live;
 use sc_core::geom::{Point, Rect};
 use sc_db::library::{Direction, Enclosure, Layer, LayerKind, LayerRules};
 use sc_drc::shape::rect;
@@ -119,7 +120,6 @@ fn options() -> DetailedOptions {
         endgame_window: 3,
         endgame_inner: 8,
         marker_decay: 0.95,
-        timed: false,
     }
 }
 
@@ -146,7 +146,7 @@ fn store_of(t: Tech, fixed: Vec<Shape>) -> Store {
 }
 
 fn pass(i: &DetailedInput, e: &Store, o: &DetailedOptions) -> DetailedResult {
-    route(i, e.clone(), o, &Job::default()).unwrap()
+    route(i, e.clone(), o, &Job::default(), &Live::none()).unwrap()
 }
 
 /// The shapes of a result.
@@ -589,7 +589,7 @@ fn a_pair_of_layers_without_a_via_is_an_error_that_names_them() {
     let mut i = input(1, vec![net(7, vec![term(100, 500, 0), term(900, 1500, 1)])]);
     i.vias.retain(|v| v.name != "v23");
     let e = store_of(tech(|_| {}), Vec::new());
-    let err = route(&i, e.clone(), &options(), &Job::default()).unwrap_err();
+    let err = route(&i, e.clone(), &options(), &Job::default(), &Live::none()).unwrap_err();
     assert_eq!(err.code().as_str(), "RTE0020");
     assert!(err.message.contains("layers 2 and 4"), "{}", err.message);
 }
@@ -599,7 +599,7 @@ fn neighbouring_layers_in_one_direction_are_an_error_that_names_them() {
     let mut i = input(1, Vec::new());
     i.layers[1].horizontal = true;
     let e = store_of(tech(|_| {}), Vec::new());
-    let err = route(&i, e.clone(), &options(), &Job::default()).unwrap_err();
+    let err = route(&i, e.clone(), &options(), &Job::default(), &Live::none()).unwrap_err();
     assert_eq!(err.code().as_str(), "RTE0021");
     assert!(err.message.contains("layers 0 and 2"), "{}", err.message);
 }
@@ -1845,7 +1845,7 @@ fn the_first_pass_queue_refuses_a_set_of_points() {
         first_inner: 1,
         ..options()
     };
-    let err = route(&i, e.clone(), &o, &Job::default()).unwrap_err();
+    let err = route(&i, e.clone(), &o, &Job::default(), &Live::none()).unwrap_err();
     assert_eq!(err.code().as_str(), "RTE0039");
     assert!(
         err.message.contains("`route.detailed.first_inner` above 0")
@@ -1859,7 +1859,7 @@ fn the_first_pass_queue_refuses_a_set_of_points() {
         access_points: false,
         ..o
     };
-    assert!(route(&i, e, &one, &Job::default()).is_ok());
+    assert!(route(&i, e, &one, &Job::default(), &Live::none()).is_ok());
 }
 
 #[test]

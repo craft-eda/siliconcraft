@@ -278,3 +278,74 @@ fn a_foreign_step_span_does_not_set_the_step() {
     });
     assert_eq!(row(&r, "s1", "orphan").calls, 1);
 }
+
+/// The phases of `route.detailed` (with the pin access it runs) opens, in first-open order. The
+/// small routed fixture of the route tests ends clean, so no repair round runs.
+const DROUTE_PHASES: &[&str] = &[
+    "unique",
+    "group",
+    "points",
+    "clusters",
+    "pairs",
+    "pair keys",
+    "tables",
+    "select",
+    "result",
+    "guides",
+    "windows",
+    "pieces",
+    "route",
+    "picks",
+    "swap_access",
+    "repair_build",
+    "check",
+    "tidy",
+];
+
+#[test]
+fn detailed_route_records_its_phases() {
+    let reg = crate::timing_driven::standard();
+    let mut ctx = crate::route_detailed::placed();
+    let meta = reg.command("route.detailed").unwrap().meta();
+    ctx.env.live = sc_api::live::Live::unlistened("droute".into(), meta.phases)
+        .with_optional(meta.optional_phases);
+    crate::timing_driven::run(
+        &reg,
+        "route.global",
+        &mut ctx,
+        serde_json::json!({"tile_um": 6.9, "min_layer": "met1", "max_layer": "met5"}),
+    )
+    .unwrap();
+    let rec = Recorder::new(None);
+    let r = record(&rec, || {
+        let _s = info_span!("step", path = "droute").entered();
+        crate::timing_driven::run(&reg, "route.detailed", &mut ctx, serde_json::json!({})).unwrap();
+    });
+    let paths: Vec<&str> = r.phases.iter().map(|p| p.path.as_str()).collect();
+    assert_eq!(paths, DROUTE_PHASES, "{:?}", r.phases);
+    for p in &r.phases {
+        assert_eq!(p.step, "droute");
+        assert!(p.calls >= 1 && p.wall_s >= 0.0, "{p:?}");
+    }
+}
+
+#[test]
+fn pin_access_records_its_phases() {
+    let reg = crate::timing_driven::standard();
+    let mut ctx = crate::route_detailed::placed();
+    let meta = reg.command("route.pin_access").unwrap().meta();
+    ctx.env.live = sc_api::live::Live::unlistened("access".into(), meta.phases);
+    let rec = Recorder::new(None);
+    let r = record(&rec, || {
+        let _s = info_span!("step", path = "access").entered();
+        crate::timing_driven::run(
+            &reg,
+            "route.pin_access",
+            &mut ctx,
+            serde_json::json!({"min_layer": "met1", "max_layer": "met5"}),
+        )
+        .unwrap();
+    });
+    let paths: Vec<&str> = r.phases.iter().map(|p| p.path.as_str()).collect();
+    assert_eq!(paths, &DROUTE_PHASES[..9], "{:?}", r.phases);
+}

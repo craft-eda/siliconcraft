@@ -122,7 +122,7 @@ use super::window::{
     use_cells, via_clean_in, via_pad, via_shapes as terminal_shapes,
 };
 use super::{DetailedInput, DetailedOptions, RoutedNet, RoutedVia, RoutedWire, Terminal};
-use crate::access::Clock;
+use crate::access::Phased;
 
 /// The most price of one step or via site, in cost units: sums stay far below `u64::MAX`.
 const PRICE_CAP: f64 = (1u64 << 26) as f64;
@@ -2393,7 +2393,7 @@ impl Repair<'_> {
         fixed: Vec<Shape>,
         routes: Vec<RoutedNet>,
         job: &Job,
-        clock: &mut Clock,
+        phases: &Phased,
     ) -> Result<Repaired, Diagnostic> {
         let (kit, input, o) = (self.kit, self.input, self.options);
         let on = o.access_points && o.repair_access;
@@ -2422,14 +2422,14 @@ impl Repair<'_> {
         }
         job.charge(shapes.len() as u64)?;
         let tech = Arc::clone(tech);
-        let (mut built, _) = clock.serial("repair_build", || {
+        let (mut built, _) = phases.serial("repair_build", || {
             Engine::build(tech, shapes, sc_drc::Scope::Routed)
         })?;
         let engine = &mut built;
         let tiles = check_tiles(engine, Partition::Adaptive)?;
         let mut by_tile: Vec<Vec<Violation>> = {
             let e: &Engine = engine;
-            clock.map("check", &tiles, |_, t| {
+            phases.map("check", &tiles, |_, t| {
                 job.check()?;
                 Ok(e.check_region(*t))
             })?
@@ -2539,7 +2539,7 @@ impl Repair<'_> {
                 // The plans, in parallel.
                 let plans: Vec<Vec<RipPlan>> = {
                     let (e, st): (&Engine, &[NetGeom]) = (engine, &store);
-                    clock.map("rip", &mine, |_, &w| {
+                    phases.map("rip", &mine, |_, &w| {
                         job.check()?;
                         let w = &wins[w as usize];
                         let nets = ripped_of(kit, e, w, viols, &index_of, phase.scope);
@@ -2578,7 +2578,7 @@ impl Repair<'_> {
                 let mut plans = plans;
                 one_window_per_net(&mut plans, &mut claimed, k as usize);
                 // The rip-up: one edit for the colour, the windows in order.
-                clock.serial("edit", || {
+                phases.serial("edit", || {
                     let per_window = EDIT_PER_WINDOW.load(Ordering::Relaxed);
                     let mut new_ids: Vec<u32> = Vec::new();
                     let mut remove: Vec<u32> = Vec::new();
@@ -2656,7 +2656,7 @@ impl Repair<'_> {
                         if clash { t * pl[i].len().max(1) } else { t }
                     };
                     idx.sort_by_key(|&i| (std::cmp::Reverse(cost(i)), i));
-                    let got = clock.map("repair", &idx, |_, &i| {
+                    let got = phases.map("repair", &idx, |_, &i| {
                         job.check()?;
                         let w = &wins[mine[i] as usize];
                         let ms: Vec<Marker> = markers
@@ -2686,7 +2686,7 @@ impl Repair<'_> {
                     slots.into_iter().flatten().collect()
                 };
                 // The new metal: one edit for the colour, the windows in order.
-                clock.serial("edit", || {
+                phases.serial("edit", || {
                     let per_window = EDIT_PER_WINDOW.load(Ordering::Relaxed);
                     let mut new_ids: Vec<u32> = Vec::new();
                     let mut add: Vec<Shape> = Vec::new();
@@ -2769,7 +2769,7 @@ impl Repair<'_> {
             // The removed shapes and polygons stay in the engine until it is built again: once
             // they are as many as the live ones, build it from the live shapes and renumber.
             if engine.shapes.len() > 2 * engine.live_shapes {
-                let (e, map) = clock.serial("rebuild", || rebuild(engine))?;
+                let (e, map) = phases.serial("rebuild", || rebuild(engine))?;
                 *engine = e;
                 for g in &mut store {
                     for w in &mut g.wires {
@@ -2780,14 +2780,14 @@ impl Repair<'_> {
                     }
                 }
             } else if engine.index.added() > engine.index.all().count() / 2 {
-                clock.serial("compact", || engine.compact())?;
+                phases.serial("compact", || engine.compact())?;
             }
             // The regions whose shapes changed, checked again.
             let reach = halo + 2;
             let again: Vec<u32> = tile_index.touched(&tiles, &dirty, reach);
             let fresh = {
                 let e: &Engine = engine;
-                clock.map("check", &again, |_, &t| {
+                phases.map("check", &again, |_, &t| {
                     job.check()?;
                     Ok(e.check_region(tiles[t as usize]))
                 })?
@@ -2819,7 +2819,7 @@ impl Repair<'_> {
             totals.push(i128::from(total));
             if total < best.0 {
                 best = (total, k);
-                clock.serial("best", || {
+                phases.serial("best", || {
                     take_best(
                         &mut changed,
                         &store,
@@ -4031,7 +4031,6 @@ mod tests {
             endgame_window: 3,
             endgame_inner: 8,
             marker_decay: 0.95,
-            timed: false,
         };
         let v = [short(10_100, 10_100)];
         let mut lows = Vec::new();
@@ -4324,7 +4323,6 @@ mod endgame_tests {
             marker: [1; 4],
             growth: [1.0; 4],
             history_step: 0,
-            timed: false,
         }
     }
 

@@ -49,9 +49,9 @@ pub use points::Reason;
 pub use rules::{AccessRules, DrcRules, Hit, Item};
 
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::time::Instant;
 
 use sc_api::diag::Diagnostic;
+use sc_api::live::Live;
 use sc_kernel::{Job, try_map};
 
 use crate::codes;
@@ -95,19 +95,6 @@ pub struct AccessStats {
     pub sat_unsat: u64,
 }
 
-/// The time of one phase, when asked for.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PhaseTime {
-    /// The phase.
-    pub name: &'static str,
-    /// The wall time in nanoseconds.
-    pub wall_ns: u64,
-    /// The sum of the times of its tasks in nanoseconds; the wall time for a serial phase.
-    pub busy_ns: u64,
-    /// The wall time with at most one task running, in nanoseconds.
-    pub one_ns: u64,
-}
-
 /// The result of the analysis.
 #[derive(Clone, Debug, Default)]
 pub struct AccessResult {
@@ -125,94 +112,28 @@ pub struct AccessResult {
     pub dirty: Vec<u32>,
     /// The counts.
     pub stats: AccessStats,
-    /// The phase times, when the options ask for them.
-    pub times: Vec<PhaseTime>,
 }
 
-/// Runs tasks and records their times when asked.
-pub(crate) struct Clock {
-    pub(crate) on: bool,
-    pub(crate) times: Vec<PhaseTime>,
-}
+/// Runs the phases of a pass: each one is a `Live::phase`, so the phase layer records its
+/// time. The phases open on the calling thread, outside the parallel tasks.
+pub(crate) struct Phased<'a>(pub(crate) &'a Live);
 
-impl Clock {
-    /// `try_map` over `items`, timed as phase `name`.
-    #[allow(
-        clippy::disallowed_methods,
-        clippy::cast_possible_truncation,
-        reason = "measurement only, never in a result; nanoseconds of one run fit 64 bits"
-    )]
+impl Phased<'_> {
+    /// `try_map` over `items`, as phase `name`.
     pub(crate) fn map<T: Sync, R: Send>(
-        &mut self,
+        &self,
         name: &'static str,
         items: &[T],
         f: impl Fn(usize, &T) -> Result<R, Diagnostic> + Sync,
     ) -> Result<Vec<R>, Diagnostic> {
-        if !self.on {
-            return try_map(items, f);
-        }
-        let t0 = Instant::now();
-        let rows = try_map(items, |i, x| {
-            let s = t0.elapsed().as_nanos() as u64;
-            let r = f(i, x)?;
-            Ok((r, s, t0.elapsed().as_nanos() as u64))
-        })?;
-        let wall_ns = t0.elapsed().as_nanos() as u64;
-        let mut events: Vec<(u64, i32)> = Vec::with_capacity(rows.len() * 2);
-        let mut busy_ns = 0;
-        let mut out = Vec::with_capacity(rows.len());
-        for (r, s, e) in rows {
-            events.push((s, 1));
-            events.push((e, -1));
-            busy_ns += e - s;
-            out.push(r);
-        }
-        events.sort_unstable();
-        // The time with at most one task running, from the start to the end of the phase.
-        let (mut running, mut last, mut one_ns) = (0, 0u64, 0u64);
-        for (t, d) in events {
-            if running <= 1 {
-                one_ns += t - last;
-            }
-            running += d;
-            last = t;
-        }
-        one_ns += wall_ns.saturating_sub(last);
-        self.times.push(PhaseTime {
-            name,
-            wall_ns,
-            busy_ns,
-            one_ns,
-        });
-        Ok(out)
+        let _p = self.0.phase(name);
+        try_map(items, f)
     }
 
-    /// A phase made of blocks that run in parallel inside: its wall time only (`busy` and `one`
-    /// are the wall time, the blocks report no more).
-    pub(crate) fn timed<R>(&mut self, name: &'static str, f: impl FnOnce() -> R) -> R {
-        self.serial(name, f)
-    }
-
-    /// A serial phase.
-    #[allow(
-        clippy::disallowed_methods,
-        clippy::cast_possible_truncation,
-        reason = "measurement only, never in a result; nanoseconds of one run fit 64 bits"
-    )]
-    pub(crate) fn serial<R>(&mut self, name: &'static str, f: impl FnOnce() -> R) -> R {
-        if !self.on {
-            return f();
-        }
-        let t0 = Instant::now();
-        let r = f();
-        let wall_ns = t0.elapsed().as_nanos() as u64;
-        self.times.push(PhaseTime {
-            name,
-            wall_ns,
-            busy_ns: wall_ns,
-            one_ns: wall_ns,
-        });
-        r
+    /// `f` as phase `name`: a serial step, or blocks that run in parallel inside.
+    pub(crate) fn serial<R>(&self, name: &'static str, f: impl FnOnce() -> R) -> R {
+        let _p = self.0.phase(name);
+        f()
     }
 }
 
@@ -226,22 +147,20 @@ pub fn analyse(
     rules: &dyn AccessRules,
     options: &AccessOptions,
     job: &Job,
+    live: &Live,
 ) -> Result<AccessResult, Diagnostic> {
-    let mut clock = Clock {
-        on: options.timed,
-        times: Vec::new(),
-    };
+    let phases = Phased(live);
     let prep = Prep::new(input, rules)?;
     let chunks = unique::key_chunks(input.insts.len());
-    let parts = clock.map("unique", &chunks, |_, &(s, e)| {
+    let parts = phases.map("unique", &chunks, |_, &(s, e)| {
         Ok(unique::keys(&prep, s, e))
     })?;
-    let groups = clock.serial("group", || group(&parts, input.insts.len()));
+    let groups = phases.serial("group", || group(&parts, input.insts.len()));
     job.charge(input.insts.len() as u64)?;
 
     // Steps 1 and 2: one task per unique instance.
     let sat = options.selection == Selection::Sat;
-    let units: Vec<Analysed> = clock.map("points", &groups.rep, |_, &rep| {
+    let units: Vec<Analysed> = phases.map("points", &groups.rep, |_, &rep| {
         job.check()?;
         let inst = &input.insts[rep as usize];
         let frame = Frame::new(&prep, inst);
@@ -277,18 +196,18 @@ pub fn analyse(
         .map(|&r| i64::from(prep.cell_margin[input.insts[r as usize].cell as usize]))
         .max()
         .unwrap_or(0);
-    let cl = clock.serial("clusters", || clusters(&prep, gap_limit))?;
+    let cl = phases.serial("clusters", || clusters(&prep, gap_limit))?;
     let chunks = chunk_by_cost(&cl, &groups.of_inst, &units);
-    let key_parts = clock.map("pairs", &chunks, |_, chunk| {
+    let key_parts = phases.map("pairs", &chunks, |_, chunk| {
         Ok(chunk_keys(&prep, &groups.of_inst, chunk, gap_limit))
     })?;
-    let keys = clock.serial("pair keys", || join_keys(&key_parts));
-    let tables = clock.map("tables", &keys, |_, &k| {
+    let keys = phases.serial("pair keys", || join_keys(&key_parts));
+    let tables = phases.map("tables", &keys, |_, &k| {
         job.check()?;
         Ok(table(&prep, &units, k))
     })?;
     job.charge(keys.len() as u64)?;
-    let parts: Vec<ChunkOut> = clock.map("select", &chunks, |_, chunk| {
+    let parts: Vec<ChunkOut> = phases.map("select", &chunks, |_, chunk| {
         solve_chunk(
             &prep,
             &units,
@@ -302,11 +221,10 @@ pub fn analyse(
         )
     })?;
 
-    let mut res = clock.serial("result", || {
+    let res = phases.serial("result", || {
         assemble(input, &prep, groups, units, &cl, parts, &keys)
     })?;
     job.charge(res.stats.pins)?;
-    res.times = clock.times;
     Ok(res)
 }
 
