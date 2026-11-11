@@ -61,7 +61,9 @@ use sc_equiv_model::seq::ClockSpec;
 use sc_equiv_model::verify::verify;
 use sc_equiv_search::bmc::{BmcProgress, BmcResult, bmc_counted, covers_observed};
 use sc_equiv_search::cover::{CoverParams, Simulation};
-use sc_equiv_search::induct::{Induction, StepCheck, induct_covered, induct_with};
+use sc_equiv_search::induct::{
+    Induction, Progress, RoundProgress, StepCheck, induct_covered, induct_with,
+};
 use sc_equiv_search::names::name_pairs;
 use sc_equiv_search::prune::{Reduced, zero_latches};
 use sc_equiv_search::regpair::{register_pairs, seeds_with};
@@ -863,6 +865,41 @@ fn flush_stats(cx: &Ctx<'_>, st: &State) {
         load_average: load_average(),
     };
     let _ = write_file(&cx.layout.stats(), stats.to_json().as_bytes());
+}
+
+/// One line of `rounds.jsonl` for a round of an induction loop. The counters come first and are
+/// the same at every thread count; the two times (`ms`, `slowest_call_us`) come last.
+fn round_line(r: &RoundProgress) -> String {
+    format!(
+        "{{\"loop\":{},\"round\":{},\"candidates\":{},\"sat_calls\":{},\"sweep_calls\":{},\"sat\":{},\"drops\":{},\"kept\":{},\"cut\":{},\"ms\":{},\"slowest_call_us\":{}}}\n",
+        r.loop_no,
+        r.round,
+        r.candidates,
+        r.sat_calls,
+        r.sweep_calls,
+        r.sat,
+        r.drops,
+        r.kept,
+        r.cut,
+        r.ms,
+        r.slowest_call_us
+    )
+}
+
+/// Appends the round to `rounds.jsonl`. One line per round, so the file is bounded by the
+/// rounds, not by the run time. Best effort, like `flush_stats`: a failed write is ignored.
+fn append_round(path: &Path, r: &RoundProgress) {
+    use std::io::Write;
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    {
+        let _ = f.write_all(round_line(r).as_bytes());
+    }
 }
 
 fn peak_rss() -> Option<u64> {
@@ -1804,6 +1841,8 @@ fn prove(cx: &Ctx<'_>, st: &mut State, m: &Miter, paired_only: bool) -> Proof {
         steps: SIM_STEPS,
         seed: cx.p.seed,
     });
+    let rounds_path = cx.layout.rounds();
+    let progress = Progress::new(move |r| append_round(&rounds_path, r));
     let staged = induct_covered(
         &red.aig,
         &red.rails,
@@ -1813,6 +1852,7 @@ fn prove(cx: &Ctx<'_>, st: &mut State, m: &Miter, paired_only: bool) -> Proof {
         &budget,
         cx.step_check(),
         &cover,
+        Some(&progress),
     );
     let stop = staged.stop;
     let mut loops: Vec<(String, &Induction)> = Vec::new();

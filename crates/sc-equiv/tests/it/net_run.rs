@@ -1294,6 +1294,91 @@ fn an_enum_fact_is_a_lemma_of_the_proof() {
     );
 }
 
+/// The induction loops append a line per round to `rounds.jsonl` as they go: the counters of
+/// the round (checked against the counts of the run) and the two times, in the order of the
+/// rounds, one loop after the other.
+#[test]
+fn the_rounds_of_the_loops_are_written_one_line_each() {
+    let d = tempfile::tempdir().unwrap();
+    let rn = runner(d.path(), "accept");
+    let r = run_netlist(
+        &clocked(d.path(), "net_facts_cast", common::NET_FACTS_CAST),
+        &rn,
+        &meter(),
+    );
+    assert_eq!(
+        r.verdict.status(),
+        RunStatus::Equivalent,
+        "{:?}",
+        r.diagnostics
+    );
+    let text = std::fs::read_to_string(d.path().join("equiv/rounds.jsonl")).unwrap();
+    let rows: Vec<serde_json::Value> = text
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert!(!rows.is_empty(), "no round written");
+    let keys: Vec<&str> = rows[0]
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    let mut want = vec![
+        "candidates",
+        "cut",
+        "drops",
+        "kept",
+        "loop",
+        "ms",
+        "round",
+        "sat",
+        "sat_calls",
+        "slowest_call_us",
+        "sweep_calls",
+    ];
+    want.sort_unstable();
+    let mut got = keys.clone();
+    got.sort_unstable();
+    assert_eq!(got, want);
+    // The first line is round 1 of loop 1 and the rounds count up within a loop.
+    assert_eq!(
+        (rows[0]["loop"].as_u64(), rows[0]["round"].as_u64()),
+        (Some(1), Some(1))
+    );
+    let mut prev = (0, 0);
+    for row in &rows {
+        let (l, n) = (
+            row["loop"].as_u64().unwrap(),
+            row["round"].as_u64().unwrap(),
+        );
+        assert!(
+            (l == prev.0 && n == prev.1 + 1) || (l > prev.0 && n == 1),
+            "{prev:?} then {l} {n}"
+        );
+        prev = (l, n);
+        assert_eq!(row["cut"], false);
+        assert_eq!(
+            row["kept"].as_u64().unwrap(),
+            row["candidates"].as_u64().unwrap() - row["drops"].as_u64().unwrap()
+        );
+    }
+    // The run drops the false enum clause: some round dropped something, and the first loop's
+    // rounds are those of `rounds-paired` (or of the single loop).
+    assert!(
+        rows.iter().any(|r| r["drops"].as_u64().unwrap() > 0),
+        "{text}"
+    );
+    let total = rows.iter().filter(|r| r["loop"] == 1).count() as u64;
+    let counted = r
+        .stats
+        .counts
+        .iter()
+        .find(|(n, _)| n == "rounds-paired")
+        .map_or_else(|| count_of(&r, "rounds"), |c| c.1);
+    assert_eq!(total, counted, "{text}");
+}
+
 /// The state of `net_facts_cast` is loaded through a cast and can be 3: the enum clause is
 /// false, the induction drops it and the run still proves the output (it does not need it).
 #[test]

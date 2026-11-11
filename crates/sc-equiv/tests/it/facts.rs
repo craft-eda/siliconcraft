@@ -166,6 +166,7 @@ fn the_enum_fact_is_what_proves_the_state_output() {
                 lanes: true,
             },
             &cover,
+            None,
         );
         (s.rtl, staged.last)
     };

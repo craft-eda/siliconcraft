@@ -58,13 +58,13 @@
 //! When a budget is used up the result holds no lemma and no proof: a half-done loop is not
 //! inductive.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{Sender, channel};
 use std::thread::JoinHandle;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use sc_equiv_aig::aig::Node;
 use sc_equiv_aig::{Aig, Init, Lit, RailMap};
@@ -413,7 +413,67 @@ impl Enc {
     }
 }
 
+/// What one step round did, handed to the [`Progress`] sink when the round ends, so a run
+/// that is cut off still leaves its rounds. Everything but the two times is a count of the
+/// search, the same at every thread count.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct RoundProgress {
+    /// The loop, from 1 in the order the loops start (the first loop, then its covering
+    /// batches, then the second loop of a staged run).
+    pub loop_no: u32,
+    /// The round of the loop, from 1.
+    pub round: u32,
+    /// The live candidates at the start of the round.
+    pub candidates: u64,
+    /// The step calls of the items.
+    pub sat_calls: u64,
+    /// The calls of the sweep of the reduced model.
+    pub sweep_calls: u64,
+    /// The step calls that gave a counterexample.
+    pub sat: u64,
+    /// The candidates the round dropped.
+    pub drops: u64,
+    /// The candidates still live at the end of the round.
+    pub kept: u64,
+    /// Whether the budget cut the round short.
+    pub cut: bool,
+    /// The wall time of the round in milliseconds (a measurement).
+    pub ms: u64,
+    /// The wall time of the slowest solver call of the round in microseconds (a
+    /// measurement).
+    pub slowest_call_us: u64,
+}
+
+/// Where the loops report each round ([`RoundProgress`]). The sink is called once per round
+/// on the thread of the loop, so a sink that appends a line to a file is bounded by the
+/// rounds.
+#[derive(Clone)]
+pub struct Progress {
+    sink: Arc<dyn Fn(&RoundProgress) + Send + Sync>,
+    loops: Arc<AtomicU32>,
+}
+
+impl Progress {
+    /// A sink that calls `f` after every round.
+    pub fn new(f: impl Fn(&RoundProgress) + Send + Sync + 'static) -> Progress {
+        Progress {
+            sink: Arc::new(f),
+            loops: Arc::new(AtomicU32::new(0)),
+        }
+    }
+}
+
+impl std::fmt::Debug for Progress {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Progress")
+    }
+}
+
 struct Run {
+    /// The sink and the number of this loop.
+    progress: Option<(Progress, u32)>,
+    /// The longest solver call since the last round started, in microseconds.
+    slowest: Cell<u64>,
     start: Instant,
     budget: SearchBudget,
     job: Job,
@@ -448,6 +508,8 @@ impl Run {
             })
             .ok();
         Run {
+            progress: None,
+            slowest: Cell::new(0),
             start: Instant::now(),
             budget,
             job,
@@ -474,16 +536,57 @@ impl Run {
     }
 
     fn solve(&self, s: &mut BatSolver, assume: &[SLit]) -> Result<SatResult, SearchStop> {
+        let t = self.start.elapsed();
         self.before_call()?;
         let b = self
             .budget
             .conflicts
             .map_or(Budget::UNLIMITED, Budget::conflicts);
-        match s.solve(assume, b, &self.job) {
+        let res = s.solve(assume, b, &self.job);
+        self.note_call(t);
+        match res {
             Ok(SatResult::Exhausted) => Err(SearchStop::Conflicts),
             Ok(r) => Ok(r),
             Err(_) => Err(self.stop_of()),
         }
+    }
+
+    /// Makes this run report its rounds to `progress`, as the next loop of it.
+    fn report_to(mut self, progress: Option<&Progress>) -> Run {
+        self.progress = progress.map(|p| (p.clone(), p.loops.fetch_add(1, Ordering::SeqCst) + 1));
+        self
+    }
+
+    /// Notes the time of a call that started at `since` (time of the run).
+    fn note_call(&self, since: Duration) {
+        let us = u64::try_from(self.start.elapsed().saturating_sub(since).as_micros())
+            .unwrap_or(u64::MAX);
+        self.slowest.set(self.slowest.get().max(us));
+    }
+
+    /// Starts the accounting of a round.
+    fn begin_round(&self) {
+        self.slowest.set(0);
+    }
+
+    /// Reports the round that ended with `log` to the sink, if there is one.
+    fn end_round(&self, round: u32, log: &RoundLog, cut: bool) {
+        let Some((p, loop_no)) = &self.progress else {
+            return;
+        };
+        (p.sink)(&RoundProgress {
+            loop_no: *loop_no,
+            round,
+            candidates: log.live,
+            sat_calls: log.calls,
+            sweep_calls: log.sweep_calls,
+            sat: log.sat,
+            drops: log.dropped,
+            kept: log.live.saturating_sub(log.dropped),
+            cut,
+            ms: log.ms,
+            slowest_call_us: self.slowest.get(),
+        });
     }
 
     /// The hang guard check before a call (and the test seam that slows a call down).
@@ -515,8 +618,11 @@ impl Run {
         let StepCheck::Each { conflicts, .. } = check else {
             return self.solve(s, assume);
         };
+        let t = self.start.elapsed();
         self.before_call()?;
-        match s.solve(assume, Budget::conflicts(conflicts), &self.job) {
+        let res = s.solve(assume, Budget::conflicts(conflicts), &self.job);
+        self.note_call(t);
+        match res {
             Ok(r) => Ok(r),
             Err(_) => Err(self.stop_of()),
         }
@@ -586,7 +692,9 @@ pub fn induct_staged(
     budget: &SearchBudget,
     check: StepCheck,
 ) -> Staged {
-    staged_loops(aig, rails, first, paired, simulated, budget, check, None)
+    staged_loops(
+        aig, rails, first, paired, simulated, budget, check, None, None,
+    )
 }
 
 fn merge_candidates(mut seeds: Vec<Candidate>, more: Vec<Candidate>) -> Vec<Candidate> {
@@ -608,12 +716,22 @@ fn staged_loops(
     budget: &SearchBudget,
     check: StepCheck,
     cover: Option<&CoverParams>,
+    progress: Option<&Progress>,
 ) -> Staged {
     let mut report = CoverReport::default();
     if paired.is_empty() || simulated.is_empty() {
         let all = merge_candidates(paired, simulated);
-        let (last, batches) =
-            covered_loop(aig, rails, first, &all, budget, check, cover, &mut report);
+        let (last, batches) = covered_loop(
+            aig,
+            rails,
+            first,
+            &all,
+            budget,
+            check,
+            cover,
+            &mut report,
+            progress,
+        );
         let stop = batches.iter().find_map(|b| b.stopped).or(last.stopped);
         return Staged {
             paired: None,
@@ -637,6 +755,7 @@ fn staged_loops(
         check,
         cover,
         &mut report,
+        progress,
     );
     // The first fixed point is inductive by itself: when it proves every bad there is nothing
     // for the second loop to add, and when the second loop stops its proofs still stand.
@@ -673,7 +792,7 @@ fn staged_loops(
         backstop: budget.backstop.saturating_sub(started.elapsed()),
         ..*budget
     };
-    let mut last = induct_rec(
+    let mut last = induct_run(
         aig,
         rails,
         first,
@@ -681,6 +800,7 @@ fn staged_loops(
         &rest,
         check,
         None,
+        progress,
     );
     // Each finished fixed point is inductive by itself: keep the one that proves more (the
     // second on a tie), and the first when the second stops.
@@ -719,10 +839,11 @@ fn covered_loop(
     check: StepCheck,
     cover: Option<&CoverParams>,
     report: &mut CoverReport,
+    progress: Option<&Progress>,
 ) -> (Induction, Vec<Induction>) {
     let Some(cover) = cover else {
         return (
-            induct_rec(aig, rails, first, cands, budget, check, None),
+            induct_run(aig, rails, first, cands, budget, check, None, progress),
             Vec::new(),
         );
     };
@@ -758,7 +879,7 @@ fn covered_loop(
         // recorded a CTI: its lemmas are not used, only the CTIs.
         let probe = !final_next && loops.len() + 1 < cover.max_batches;
         rec.borrow_mut().begin(probe);
-        let mut ind = induct_rec(aig, rails, first, &all, &rest, check, Some(&rec));
+        let mut ind = induct_run(aig, rails, first, &all, &rest, check, Some(&rec), progress);
         let (early, fresh) = {
             let r = rec.borrow();
             (r.probe_done(), r.fresh)
@@ -947,6 +1068,7 @@ pub fn induct_covered(
     budget: &SearchBudget,
     check: StepCheck,
     cover: &CoverParams,
+    progress: Option<&Progress>,
 ) -> Staged {
     staged_loops(
         aig,
@@ -957,6 +1079,7 @@ pub fn induct_covered(
         budget,
         check,
         Some(cover),
+        progress,
     )
 }
 
@@ -988,7 +1111,25 @@ fn induct_rec(
     check: StepCheck,
     rec: Option<&RefCell<Recorder>>,
 ) -> Induction {
-    let run = Run::new(*budget);
+    induct_run(aig, rails, first, candidates, budget, check, rec, None)
+}
+
+/// [`induct_rec`] that reports each round to `progress`.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the inputs of `induct_rec` and the sink"
+)]
+fn induct_run(
+    aig: &Aig,
+    rails: &RailMap,
+    first: Lit,
+    candidates: &[Candidate],
+    budget: &SearchBudget,
+    check: StepCheck,
+    rec: Option<&RefCell<Recorder>>,
+    progress: Option<&Progress>,
+) -> Induction {
+    let run = Run::new(*budget).report_to(progress);
     let mut out = Induction {
         lemmas: Vec::new(),
         proves: Vec::new(),
@@ -1086,6 +1227,7 @@ fn fixed_point(
         }
         out.rounds += 1;
         let round = u64::from(out.rounds);
+        run.begin_round();
         let started = run.start.elapsed();
         let before = alive.clone();
         let mut log = RoundLog {
@@ -1184,6 +1326,7 @@ fn fixed_point(
             .unwrap_or(u64::MAX);
         // A round cut short by the budget is logged too, so the stats show where it stopped.
         out.log.push(log);
+        run.end_round(out.rounds, &log, result.is_err());
         note_drops(out, &before, &alive, out.rounds, DropCause::Cti);
         result?;
         if log.dropped == 0 {
@@ -1220,6 +1363,7 @@ fn reduced_rounds(
         }
         out.rounds += 1;
         let round = u64::from(out.rounds);
+        run.begin_round();
         let started = run.start.elapsed();
         let mut log = RoundLog {
             live: alive.iter().filter(|&&a| a).count() as u64,
@@ -1260,6 +1404,7 @@ fn reduced_rounds(
         log.ms = u64::try_from(run.start.elapsed().saturating_sub(started).as_millis())
             .unwrap_or(u64::MAX);
         out.log.push(log);
+        run.end_round(out.rounds, &log, result.is_err());
         result?;
         // A probe ends at the first round that gave it a CTI.
         if rec.is_some_and(|r| r.borrow().probe_done()) {
@@ -2040,6 +2185,139 @@ mod tests {
         let aig = b.finish().unwrap_or_else(|e| panic!("{e}"));
         let e = witness(&aig, &[], &RailMap::new(), Lit::TRUE, &[]);
         assert_eq!(e.err(), Some(WitnessError::NoBads));
+    }
+
+    /// The design of `dropped_lemma_is_not_a_hypothesis_for_the_next_one` and its candidates
+    /// (`w == 1` and `u == 0`, both dropped, in two rounds).
+    fn two_round_design() -> (Aig, Lit, Vec<Candidate>) {
+        let mut b = Aig::builder();
+        let f = b.latch("first", Init::One);
+        b.set_next(f, Lit::FALSE);
+        let first = b.latch_lit(f);
+        let u = b.latch("u", Init::Zero);
+        let w = b.latch("w", Init::Zero);
+        let (ul, wl) = (b.latch_lit(u), b.latch_lit(w));
+        b.set_next(u, wl);
+        b.set_next(w, wl);
+        b.bad("never", Lit::FALSE);
+        let aig = b.finish().unwrap_or_else(|e| panic!("{e}"));
+        (
+            aig,
+            first,
+            vec![Candidate::Const(wl, true), Candidate::Const(ul, false)],
+        )
+    }
+
+    fn progress_of(
+        budget: &SearchBudget,
+        cands: Vec<Candidate>,
+        aig: &Aig,
+        first: Lit,
+    ) -> (Staged, Vec<RoundProgress>) {
+        let rows = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = Arc::clone(&rows);
+        let progress = Progress::new(move |r| sink.lock().unwrap().push(*r));
+        let cover = CoverParams::new(cover::Simulation {
+            rounds: 8,
+            steps: 16,
+            seed: 1,
+        });
+        let r = induct_covered(
+            aig,
+            &RailMap::new(),
+            first,
+            cands,
+            Vec::new(),
+            budget,
+            EACH,
+            &cover,
+            Some(&progress),
+        );
+        let rows = rows.lock().unwrap().clone();
+        (r, rows)
+    }
+
+    #[test]
+    fn every_round_reports_its_counters_as_the_loop_goes() {
+        let (aig, first, cands) = two_round_design();
+        crate::slowdown::set(Duration::from_millis(3));
+        let (r, rows) = progress_of(&budget(), cands, &aig, first);
+        crate::slowdown::set(Duration::ZERO);
+        // One row per round of every loop, in order; the counts are those of the log.
+        let logged: Vec<&RoundLog> = std::iter::once(&r.last)
+            .chain(&r.batches)
+            .flat_map(|l| l.log.iter())
+            .collect();
+        assert_eq!(rows.len(), logged.len(), "{rows:?} {:?}", r.batches);
+        assert!(rows.len() >= 2, "{rows:?}");
+        let first_row = rows[0];
+        assert_eq!((first_row.loop_no, first_row.round), (1, 1));
+        // The live set is the two candidates, the bad and the reset marker, and what the
+        // frame-0 guard holds. Round 1 calls two items; both fail, so the live set shrinks by
+        // two. Round 2 has nothing to drop and ends the loop.
+        assert_eq!(first_row.candidates, 6);
+        assert_eq!(first_row.sat_calls, 2, "{first_row:?}");
+        assert_eq!(first_row.sat, 2);
+        assert_eq!((first_row.drops, first_row.kept), (2, 4));
+        assert!(!first_row.cut);
+        let second = rows[1];
+        assert_eq!((second.loop_no, second.round), (1, 2));
+        assert_eq!((second.candidates, second.drops, second.kept), (4, 0, 4));
+        assert_eq!(second.sat_calls, 0);
+        for (row, log) in rows.iter().zip(logged.iter()) {
+            assert_eq!(
+                (row.sat_calls, row.sweep_calls, row.sat, row.drops),
+                (log.calls, log.sweep_calls, log.sat, log.dropped)
+            );
+            assert_eq!(row.candidates, log.live);
+        }
+        // Each call waited 3 ms: the slowest call of round 1 is at least that.
+        assert!(first_row.slowest_call_us >= 3000, "{first_row:?}");
+    }
+
+    #[test]
+    fn the_rounds_before_a_stop_are_reported_and_the_cut_round_is_marked() {
+        let (aig, first, cands) = two_round_design();
+        let one_round = SearchBudget {
+            rounds: 1,
+            ..budget()
+        };
+        let (r, rows) = progress_of(&one_round, cands, &aig, first);
+        assert_eq!(r.stop, Some(SearchStop::Rounds));
+        // Round 1 ran whole and the limit stopped the loop before round 2: one row, not cut.
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!((rows[0].loop_no, rows[0].round, rows[0].drops), (1, 1, 2));
+        // A work budget that runs out inside round 1 (after the base calls, before the round's
+        // calls are done) marks that round cut and reports no later one.
+        let cut: Vec<Vec<RoundProgress>> = (1..40)
+            .map(|work| {
+                let b = SearchBudget { work, ..budget() };
+                progress_of(&b, two_round_design().2, &aig, first).1
+            })
+            .filter(|rows| rows.last().is_some_and(|r| r.cut))
+            .collect();
+        assert!(!cut.is_empty(), "some budget cuts a round");
+        for rows in &cut {
+            assert_eq!(rows.iter().filter(|r| r.cut).count(), 1, "{rows:?}");
+            assert_eq!((rows[0].loop_no, rows[0].round), (1, 1));
+        }
+    }
+
+    #[test]
+    fn the_numbers_but_the_times_do_not_change_between_runs() {
+        let (aig, first, cands) = two_round_design();
+        let strip = |rows: Vec<RoundProgress>| -> Vec<RoundProgress> {
+            rows.into_iter()
+                .map(|r| RoundProgress {
+                    ms: 0,
+                    slowest_call_us: 0,
+                    ..r
+                })
+                .collect()
+        };
+        let a = strip(progress_of(&budget(), cands.clone(), &aig, first).1);
+        let b = strip(progress_of(&budget(), cands, &aig, first).1);
+        assert_eq!(a, b);
     }
 
     #[test]
@@ -3560,6 +3838,7 @@ mod tests {
             &budget(),
             EACH,
             p,
+            None,
         )
     }
 
@@ -3726,6 +4005,7 @@ mod tests {
                 &SearchBudget { work, ..budget() },
                 EACH,
                 &params(),
+                None,
             )
         };
         // The probe uses all the work: no second loop, and no lemma comes of the probe.
