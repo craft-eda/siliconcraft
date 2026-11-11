@@ -4,7 +4,7 @@
 //! equiv/.sc-equiv-run           the marker of a folder a run created
 //! equiv/verdict.json            the verdict (no times, no memory)
 //! equiv/stats.json              times, peak memory, SAT calls, load average
-//! equiv/rounds.jsonl           one line per round of the induction loops, written as they end
+//! equiv/rounds.jsonl            one JSON line per round and phase of the induction loops, appended as they end
 //! equiv/report.txt              the diagnostics and the counts, for a reader
 //! equiv/cert/model.aig          the miter, every bad
 //! equiv/cert/witness.aig        the witness of the lemmas
@@ -63,8 +63,8 @@ impl Layout {
         self.root.join("stats.json")
     }
 
-    /// `equiv/rounds.jsonl`: one JSON line per step round of the induction loops, appended when
-    /// the round ends, so a run that is cut off leaves its rounds (`run::round_line`).
+    /// `equiv/rounds.jsonl`: one JSON line per round and per phase of the induction loops,
+    /// appended when it ends, so a run that is cut off leaves its rows (`run::row_line`).
     #[must_use]
     pub fn rounds(&self) -> PathBuf {
         self.root.join("rounds.jsonl")

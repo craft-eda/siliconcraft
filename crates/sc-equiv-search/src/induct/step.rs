@@ -75,7 +75,10 @@ use sc_equiv_aig::aig::Node;
 use sc_equiv_aig::{Aig, Init, Lit, RailMap};
 use sc_sat::{BatSolver, Lit as SLit, Model, SatResult, SatSolver};
 
-use super::{Induction, Item, Lanes, Rel, RoundLog, Run, StepCheck};
+use super::{
+    Induction, Item, Lanes, PHASE_ROW_CALLS, PhaseProgress, Rel, RoundLog, Run, SWEEP_ROW_CALLS,
+    StepCheck,
+};
 use crate::SearchStop;
 
 /// A literal of a round's model: `2 * node + complement`. Node 0 is the constant 0.
@@ -336,6 +339,16 @@ struct Sweep<'r> {
     /// The pairs of the guarded search ([`Sweep::guarded_pairs`]), by their later node,
     /// descending, so the next one is last.
     pairs: Vec<Pair>,
+    /// The round, the mode and the start time of the sweep, for its progress rows.
+    at: SweepAt,
+}
+
+/// Where a sweep runs, for its progress rows.
+#[derive(Clone, Copy, Default)]
+struct SweepAt {
+    round: u32,
+    reset: bool,
+    start: std::time::Duration,
 }
 
 /// A pair of the guarded search: `later` and `earlier` (nodes of `r`) agree, complemented
@@ -403,6 +416,7 @@ impl<'r> Sweep<'r> {
                 .collect(),
             item_conflicts,
             pairs: Vec::new(),
+            at: SweepAt::default(),
         };
         s.pairs = s.guarded_pairs();
         s.map[0] = G0;
@@ -541,6 +555,9 @@ impl<'r> Sweep<'r> {
         let c0 = self.solver.stats().conflicts;
         let r = run.solve_within(&mut self.solver, &assume, check)?;
         self.log.conflicts += self.solver.stats().conflicts - c0;
+        if self.log.calls.is_multiple_of(SWEEP_ROW_CALLS) {
+            self.row(run, "sweep_calls");
+        }
         // The difference literal is used once.
         self.solver.add_clause(&[!d]);
         Ok(match r {
@@ -552,6 +569,22 @@ impl<'r> Sweep<'r> {
             }
             SatResult::Exhausted => None,
         })
+    }
+
+    /// Reports the sweep so far (`kind`: `sweep_calls`, `sweep` or `cut`).
+    fn row(&self, run: &Run, kind: &'static str) {
+        run.emit_phase(PhaseProgress {
+            round: self.at.round,
+            reset: self.at.reset,
+            kind,
+            calls: self.log.calls,
+            sat: self.log.cex,
+            merges: self.log.merges + self.log.guarded,
+            ands: self.out.nodes.len() as u64,
+            ms: run.ms_since(self.at.start),
+            slowest_call_us: run.group_slowest.get(),
+            ..PhaseProgress::default()
+        });
     }
 
     /// Makes `out` from `r`, node by node in topological order, each node merged into the
@@ -1247,6 +1280,16 @@ pub(super) fn run_round(
         .map(|(_, v)| m.lit(0, Lit::new(v, false)))
         .collect();
 
+    let reset = matches!(mode, Mode::Reset);
+    let round_no = u32::try_from(round).unwrap_or(u32::MAX);
+    run.emit_phase(PhaseProgress {
+        round: round_no,
+        reset,
+        kind: "model",
+        ands: m.g.nodes.len() as u64,
+        ms: run.ms_since(started),
+        ..PhaseProgress::default()
+    });
     // The x latch leaves, 0 in the words of the sweep below `XFREE_WORDS`.
     let mut force = vec![None; m.g.nodes.len()];
     for &x in &cx.x_latches {
@@ -1259,6 +1302,8 @@ pub(super) fn run_round(
             force[node(leaf)] = Some(neg(leaf) ^ p ^ x.is_negated());
         }
     }
+    let sweep_start = run.start.elapsed();
+    run.begin_group();
     let mut sweep = Sweep::new(
         &m.g,
         (conflicts / SWEEP_SHARE).max(1),
@@ -1266,7 +1311,14 @@ pub(super) fn run_round(
         &force,
         &m.own,
     );
+    sweep.at = SweepAt {
+        round: round_no,
+        reset,
+        start: sweep_start,
+    };
     let swept = sweep.run(run);
+    sweep.row(run, if swept.is_ok() { "sweep" } else { "cut" });
+    let sweep_end = run.start.elapsed();
     log.sweep_ms +=
         u64::try_from(run.start.elapsed().saturating_sub(started).as_millis()).unwrap_or(u64::MAX);
     log.sweep_calls += sweep.log.calls;
@@ -1313,6 +1365,15 @@ pub(super) fn run_round(
         by_comp.entry(r).or_default().push(h);
     }
 
+    run.emit_phase(PhaseProgress {
+        round: round_no,
+        reset,
+        kind: "comps",
+        hyps: hyps.len() as u64,
+        ands: nodes as u64,
+        ms: run.ms_since(sweep_end),
+        ..PhaseProgress::default()
+    });
     let check = StepCheck::Each {
         conflicts,
         lanes: false,
@@ -1338,6 +1399,14 @@ pub(super) fn run_round(
         latch_g: &latch_g,
         input_g: &input_g,
         round,
+    };
+    let mut grp = Group::start(run, log);
+    let mut small = Small::default();
+    let rows = Rows {
+        run,
+        round: round_no,
+        reset,
+        ands: nodes as u64,
     };
     for (i, v) in viol {
         if !alive[i] {
@@ -1375,13 +1444,16 @@ pub(super) fn run_round(
             seen[k] = false;
         }
         if used && (!shares || s.num_vars() > GROUP_VARS) {
-            retry_group(run, conflicts, &mut s, &t, &refute, &retry, alive, log, out)?;
+            let ended = retry_group(run, conflicts, &mut s, &t, &refute, &retry, alive, log, out);
+            rows.end_group(ended.is_ok(), &grp, s.num_vars(), log, &mut small);
+            ended?;
             retry.clear();
             s = BatSolver::new();
             t = Tseitin::new();
             for r in added_list.drain(..) {
                 added[r as usize] = false;
             }
+            grp = Group::start(run, log);
         }
         if !used || !shares || s.num_vars() == 0 {
             log.groups += 1;
@@ -1403,6 +1475,9 @@ pub(super) fn run_round(
         log.calls += 1;
         log.assumed += 1;
         log.conflicts += s.stats().conflicts - c0;
+        if res.is_err() {
+            rows.end_group(false, &grp, s.num_vars(), log, &mut small);
+        }
         match res? {
             SatResult::Unsat(_) => {}
             SatResult::Sat(model) => refute.drop_item(i, &t, &model, alive, log, out),
@@ -1418,8 +1493,127 @@ pub(super) fn run_round(
                 out.exhausted_now.push(i);
             }
         }
+        if (log.calls - grp.calls0).is_multiple_of(PHASE_ROW_CALLS) {
+            rows.group_row("calls", &grp, s.num_vars(), log);
+        }
     }
-    retry_group(run, conflicts, &mut s, &t, &refute, &retry, alive, log, out)
+    let ended = retry_group(run, conflicts, &mut s, &t, &refute, &retry, alive, log, out);
+    if used || ended.is_err() {
+        rows.end_group(ended.is_ok(), &grp, s.num_vars(), log, &mut small);
+    }
+    rows.flush_small(&mut small);
+    ended
+}
+
+/// The rows of the item calls of one round.
+struct Rows<'a> {
+    run: &'a Run,
+    round: u32,
+    reset: bool,
+    ands: u64,
+}
+
+impl Rows<'_> {
+    /// A row of the group `grp` (`calls`, `group` or `cut`), from its counters so far.
+    fn group_row(&self, kind: &'static str, grp: &Group, vars: u32, log: &RoundLog) {
+        self.run.emit_phase(PhaseProgress {
+            round: self.round,
+            reset: self.reset,
+            kind,
+            group: log.groups,
+            group_vars: u64::from(vars),
+            calls: log.calls - grp.calls0,
+            sat: log.sat - grp.sat0,
+            exhausted: log.exhausted - grp.exhausted0,
+            drops: log.dropped - grp.dropped0,
+            retries: log.retries - grp.retries0,
+            ands: self.ands,
+            ms: self.run.ms_since(grp.start),
+            slowest_call_us: self.run.group_slowest.get(),
+            ..PhaseProgress::default()
+        });
+    }
+
+    /// The end of a group. A group of at least [`PHASE_ROW_CALLS`] calls gets a `group` row,
+    /// a smaller one goes into `small` (one `groups` row per round), and a group a stop ended
+    /// gets a `cut` row after the `groups` row.
+    fn end_group(&self, ok: bool, grp: &Group, vars: u32, log: &RoundLog, small: &mut Small) {
+        if !ok {
+            self.flush_small(small);
+            self.group_row("cut", grp, vars, log);
+        } else if log.calls - grp.calls0 >= PHASE_ROW_CALLS {
+            self.group_row("group", grp, vars, log);
+        } else {
+            small.groups += 1;
+            small.calls += log.calls - grp.calls0;
+            small.sat += log.sat - grp.sat0;
+            small.exhausted += log.exhausted - grp.exhausted0;
+            small.drops += log.dropped - grp.dropped0;
+            small.retries += log.retries - grp.retries0;
+            small.ms += self.run.ms_since(grp.start);
+            small.slowest_call_us = small.slowest_call_us.max(self.run.group_slowest.get());
+        }
+    }
+
+    /// The `groups` row of the small groups so far, if there are any.
+    fn flush_small(&self, small: &mut Small) {
+        let s = std::mem::take(small);
+        if s.groups == 0 {
+            return;
+        }
+        self.run.emit_phase(PhaseProgress {
+            round: self.round,
+            reset: self.reset,
+            kind: "groups",
+            groups: s.groups,
+            calls: s.calls,
+            sat: s.sat,
+            exhausted: s.exhausted,
+            drops: s.drops,
+            retries: s.retries,
+            ands: self.ands,
+            ms: s.ms,
+            slowest_call_us: s.slowest_call_us,
+            ..PhaseProgress::default()
+        });
+    }
+}
+
+/// The groups of a round with fewer than [`PHASE_ROW_CALLS`] calls, summed for one row.
+#[derive(Default)]
+struct Small {
+    groups: u64,
+    calls: u64,
+    sat: u64,
+    exhausted: u64,
+    drops: u64,
+    retries: u64,
+    ms: u64,
+    slowest_call_us: u64,
+}
+
+/// The counters of a group of item calls at its start, for its rows.
+struct Group {
+    start: std::time::Duration,
+    calls0: u64,
+    sat0: u64,
+    dropped0: u64,
+    retries0: u64,
+    exhausted0: u64,
+}
+
+impl Group {
+    fn start(run: &Run, log: &RoundLog) -> Group {
+        run.begin_group();
+        Group {
+            start: run.start.elapsed(),
+            calls0: log.calls,
+            sat0: log.sat,
+            dropped0: log.dropped,
+            retries0: log.retries,
+            exhausted0: log.exhausted,
+        }
+    }
 }
 
 /// What a model of an item call drops: the item, and what the lanes around it refute.

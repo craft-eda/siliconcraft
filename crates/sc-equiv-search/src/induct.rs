@@ -444,18 +444,83 @@ pub struct RoundProgress {
     pub slowest_call_us: u64,
 }
 
-/// Where the loops report each round ([`RoundProgress`]). The sink is called once per round
-/// on the thread of the loop, so a sink that appends a line to a file is bounded by the
-/// rounds.
+/// The step calls between two rows of a phase ([`PhaseProgress`]): a phase gives at most one
+/// row per this many calls, plus one at its end, so the rows are bounded by the items.
+pub const PHASE_ROW_CALLS: u64 = 100;
+
+/// The sweep calls between two `sweep_calls` rows. A sweep makes hundreds of thousands of
+/// calls on a large design, so a stop inside it still leaves a record.
+pub const SWEEP_ROW_CALLS: u64 = 10_000;
+
+/// What one phase of a loop did, handed to the [`Progress`] sink when the phase ends (or, for
+/// the calls of the base case and of a group, every [`PHASE_ROW_CALLS`] calls). Everything but
+/// the two times is a count of the search, the same at every thread count.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct PhaseProgress {
+    /// The loop, as in [`RoundProgress::loop_no`].
+    pub loop_no: u32,
+    /// The round of the loop from 1; 0 for the base case.
+    pub round: u32,
+    /// Whether the row is of the reset step of round 1 (else of the step case).
+    pub reset: bool,
+    /// `base_calls` (the base case, every [`PHASE_ROW_CALLS`] calls), `base` (its end),
+    /// `model` (merge, reparam and the model of the round), `sweep_calls` (every
+    /// [`SWEEP_ROW_CALLS`] sweep calls), `sweep` (its end), `comps` (the hypothesis
+    /// components), `calls` (the item calls of a group, every [`PHASE_ROW_CALLS`]), `group`
+    /// (the end of a group of at least [`PHASE_ROW_CALLS`] calls, retries done), `groups` (the
+    /// smaller groups of the round in one row) or `cut` (the part a stop ended: the base case,
+    /// the sweep or a group).
+    pub kind: &'static str,
+    /// The group of the round, from 1 (rows `calls`, `group`, `cut` of a group; 0 in the
+    /// others, also in the `cut` of the base case and of the sweep).
+    pub group: u64,
+    /// The groups the row sums up (row `groups`).
+    pub groups: u64,
+    /// The hypothesis literals of the round (row `comps`).
+    pub hyps: u64,
+    /// The solver variables of the group at this row.
+    pub group_vars: u64,
+    /// The calls of the phase so far (of the group for `calls`, `group`, `cut`; of the sweep).
+    pub calls: u64,
+    /// Of those, the calls that gave a counterexample.
+    pub sat: u64,
+    /// Of those, the calls that ran out of conflicts (each drops its item or is made again).
+    pub exhausted: u64,
+    /// The items dropped in the phase so far.
+    pub drops: u64,
+    /// The calls of the group that ran out and were made again.
+    pub retries: u64,
+    /// The nodes the sweep merged.
+    pub merges: u64,
+    /// The AND nodes of the round's model (rows `model`, `sweep`, `comps`).
+    pub ands: u64,
+    /// The wall time of the phase so far in milliseconds (a measurement).
+    pub ms: u64,
+    /// The slowest solver call of the phase so far in microseconds (a measurement).
+    pub slowest_call_us: u64,
+}
+
+/// One row handed to the sink of [`Progress`].
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Row {
+    /// A round ended.
+    Round(RoundProgress),
+    /// A phase of a round (or of the base case) ended.
+    Phase(PhaseProgress),
+}
+
+/// Where the loops report their rounds and phases ([`Row`]). The sink is called on the thread
+/// of the loop, once per round and per phase and every [`PHASE_ROW_CALLS`] calls, so a sink
+/// that appends a line to a file is bounded by the rounds and the items.
 #[derive(Clone)]
 pub struct Progress {
-    sink: Arc<dyn Fn(&RoundProgress) + Send + Sync>,
+    sink: Arc<dyn Fn(&Row) + Send + Sync>,
     loops: Arc<AtomicU32>,
 }
 
 impl Progress {
-    /// A sink that calls `f` after every round.
-    pub fn new(f: impl Fn(&RoundProgress) + Send + Sync + 'static) -> Progress {
+    /// A sink that calls `f` for every row.
+    pub fn new(f: impl Fn(&Row) + Send + Sync + 'static) -> Progress {
         Progress {
             sink: Arc::new(f),
             loops: Arc::new(AtomicU32::new(0)),
@@ -474,6 +539,8 @@ struct Run {
     progress: Option<(Progress, u32)>,
     /// The longest solver call since the last round started, in microseconds.
     slowest: Cell<u64>,
+    /// The longest solver call since `begin_group`, in microseconds.
+    group_slowest: Cell<u64>,
     start: Instant,
     budget: SearchBudget,
     job: Job,
@@ -510,6 +577,7 @@ impl Run {
         Run {
             progress: None,
             slowest: Cell::new(0),
+            group_slowest: Cell::new(0),
             start: Instant::now(),
             budget,
             job,
@@ -562,6 +630,26 @@ impl Run {
         let us = u64::try_from(self.start.elapsed().saturating_sub(since).as_micros())
             .unwrap_or(u64::MAX);
         self.slowest.set(self.slowest.get().max(us));
+        self.group_slowest.set(self.group_slowest.get().max(us));
+    }
+
+    /// Starts the accounting of a group of calls (or of the base case).
+    fn begin_group(&self) {
+        self.group_slowest.set(0);
+    }
+
+    /// The milliseconds since `since` (time of the run).
+    fn ms_since(&self, since: Duration) -> u64 {
+        u64::try_from(self.start.elapsed().saturating_sub(since).as_millis()).unwrap_or(u64::MAX)
+    }
+
+    /// Reports a phase to the sink, if there is one. `row.loop_no` is filled in.
+    fn emit_phase(&self, mut row: PhaseProgress) {
+        let Some((p, loop_no)) = &self.progress else {
+            return;
+        };
+        row.loop_no = *loop_no;
+        (p.sink)(&Row::Phase(row));
     }
 
     /// Starts the accounting of a round.
@@ -574,7 +662,7 @@ impl Run {
         let Some((p, loop_no)) = &self.progress else {
             return;
         };
-        (p.sink)(&RoundProgress {
+        (p.sink)(&Row::Round(RoundProgress {
             loop_no: *loop_no,
             round,
             candidates: log.live,
@@ -586,7 +674,7 @@ impl Run {
             cut,
             ms: log.ms,
             slowest_call_us: self.slowest.get(),
-        });
+        }));
     }
 
     /// The hang guard check before a call (and the test seam that slows a call down).
@@ -1192,19 +1280,51 @@ fn fixed_point(
         && first == Lit::FALSE;
     // Base case: every item holds in the reset state.
     let mut base = Cnf::new(aig, true, BatSolver::new());
+    run.begin_group();
+    let base_start = run.start.elapsed();
+    let (mut base_calls, mut base_sat, mut base_out) = (0u64, 0u64, 0u64);
+    let base_row = |kind: &'static str, calls: u64, sat: u64, exhausted: u64| {
+        run.emit_phase(PhaseProgress {
+            kind,
+            calls,
+            sat,
+            exhausted,
+            drops: sat + exhausted,
+            ms: run.ms_since(base_start),
+            slowest_call_us: run.group_slowest.get(),
+            ..PhaseProgress::default()
+        });
+    };
     for (i, item) in items.iter().enumerate() {
         if latch_free_reduced {
             break;
         }
         let enc = encode(&mut base, 0, item);
         let v = enc.violation(base.solver_mut());
-        match run.solve_within(base.solver_mut(), &[v], check)? {
-            SatResult::Unsat(_) => {}
-            SatResult::Sat(_) | SatResult::Exhausted => {
+        let res = run.solve_within(base.solver_mut(), &[v], check);
+        base_calls += 1;
+        match res {
+            Err(e) => {
+                base_row("cut", base_calls, base_sat, base_out);
+                return Err(e);
+            }
+            Ok(SatResult::Unsat(_)) => {}
+            Ok(r @ (SatResult::Sat(_) | SatResult::Exhausted)) => {
                 alive[i] = false;
+                if matches!(r, SatResult::Sat(_)) {
+                    base_sat += 1;
+                } else {
+                    base_out += 1;
+                }
                 out.raw_drops.push((0, DropCause::Base, i));
             }
         }
+        if base_calls.is_multiple_of(PHASE_ROW_CALLS) {
+            base_row("base_calls", base_calls, base_sat, base_out);
+        }
+    }
+    if !latch_free_reduced {
+        base_row("base", base_calls, base_sat, base_out);
     }
 
     // Step case: hypotheses at frame 0, a violation of a live item at frame 1.
@@ -2214,6 +2334,33 @@ mod tests {
         aig: &Aig,
         first: Lit,
     ) -> (Staged, Vec<RoundProgress>) {
+        let (r, rows) = progress_rows(budget, cands, aig, first);
+        let rounds = rows
+            .into_iter()
+            .filter_map(|r| match r {
+                Row::Round(r) => Some(r),
+                Row::Phase(_) => None,
+            })
+            .collect();
+        (r, rounds)
+    }
+
+    fn progress_rows(
+        budget: &SearchBudget,
+        cands: Vec<Candidate>,
+        aig: &Aig,
+        first: Lit,
+    ) -> (Staged, Vec<Row>) {
+        progress_rows_with(budget, cands, aig, first, EACH)
+    }
+
+    fn progress_rows_with(
+        budget: &SearchBudget,
+        cands: Vec<Candidate>,
+        aig: &Aig,
+        first: Lit,
+        check: StepCheck,
+    ) -> (Staged, Vec<Row>) {
         let rows = Arc::new(std::sync::Mutex::new(Vec::new()));
         let sink = Arc::clone(&rows);
         let progress = Progress::new(move |r| sink.lock().unwrap().push(*r));
@@ -2229,7 +2376,7 @@ mod tests {
             cands,
             Vec::new(),
             budget,
-            EACH,
+            check,
             &cover,
             Some(&progress),
         );
@@ -2276,6 +2423,251 @@ mod tests {
     }
 
     #[test]
+    fn the_phases_of_each_round_are_reported_in_order() {
+        type Seen<'a> = Option<(u32, bool, &'a str, u64, u64, u64, u64, u64)>;
+        let (aig, first, cands) = two_round_design();
+        let (_, rows) = progress_rows(&budget(), cands, &aig, first);
+        // (round, reset, kind, group, calls, sat, drops, ands) of each phase row, `None` for a
+        // round row: the base case, then per round the model, the sweep, the components and
+        // the group of calls (the reset step first in round 1).
+        let seen: Vec<Seen<'_>> = rows
+            .iter()
+            .map(|r| match r {
+                Row::Phase(p) => Some((
+                    p.round, p.reset, p.kind, p.group, p.calls, p.sat, p.drops, p.ands,
+                )),
+                Row::Round(_) => None,
+            })
+            .collect();
+        let want = vec![
+            Some((0, false, "base", 0, 6, 0, 0, 0)),
+            Some((1, true, "model", 0, 0, 0, 0, 1)),
+            Some((1, true, "sweep", 0, 0, 0, 0, 1)),
+            Some((1, true, "comps", 0, 0, 0, 0, 1)),
+            Some((1, true, "groups", 0, 1, 1, 1, 1)),
+            Some((1, false, "model", 0, 0, 0, 0, 2)),
+            Some((1, false, "sweep", 0, 0, 0, 0, 2)),
+            Some((1, false, "comps", 0, 0, 0, 0, 2)),
+            Some((1, false, "groups", 0, 1, 1, 1, 2)),
+            None,
+            Some((2, false, "model", 0, 0, 0, 0, 3)),
+            Some((2, false, "sweep", 0, 0, 0, 0, 3)),
+            Some((2, false, "comps", 0, 0, 0, 0, 3)),
+            None,
+        ];
+        assert_eq!(seen, want, "{rows:?}");
+        // The two groups of one call each are summed in the `groups` row of their step.
+        let sums: Vec<(u64, u64)> = phases(&rows)
+            .iter()
+            .filter(|p| p.kind == "groups")
+            .map(|p| (p.groups, p.retries))
+            .collect();
+        assert_eq!(sums, vec![(1, 0), (1, 0)]);
+    }
+
+    /// `n` latches `a_i` that start at 0 and become `x & p & y_i` for inputs `x`, `y_i` and a
+    /// latch `p` that is 0 at reset and 1 after, and the candidates `a_i == 0`: each holds in
+    /// the reset step and fails in the step case, with a call of its own. With `shared` every
+    /// cone holds `x & p`, so the calls of one round share a solver; otherwise `p` is one latch
+    /// per item and no two cones meet.
+    fn many_items(n: usize, shared: bool) -> (Aig, Lit, Vec<Candidate>) {
+        let mut b = Aig::builder();
+        let f = b.latch("first", Init::One);
+        b.set_next(f, Lit::FALSE);
+        let first = b.latch_lit(f);
+        let x = b.input("x");
+        let mut p_shared = None;
+        if shared {
+            let p = b.latch("p", Init::Zero);
+            b.set_next(p, Lit::TRUE);
+            p_shared = Some(b.latch_lit(p));
+        }
+        let mut cands = Vec::new();
+        for i in 0..n {
+            let y = b.input(format!("y{i}"));
+            let a = b.latch(format!("a{i}"), Init::Zero);
+            let al = b.latch_lit(a);
+            let cone = if let Some(p) = p_shared {
+                let xp = b.and(x, p);
+                b.and(xp, y)
+            } else {
+                let p = b.latch(format!("p{i}"), Init::Zero);
+                b.set_next(p, Lit::TRUE);
+                let pl = b.latch_lit(p);
+                b.and(y, pl)
+            };
+            b.set_next(a, cone);
+            cands.push(Candidate::Const(al, false));
+        }
+        b.bad("never", Lit::FALSE);
+        let aig = b.finish().unwrap_or_else(|e| panic!("{e}"));
+        (aig, first, cands)
+    }
+
+    const EACH_ONE_BY_ONE: StepCheck = StepCheck::Each {
+        conflicts: 10_000,
+        lanes: false,
+    };
+
+    fn phases(rows: &[Row]) -> Vec<PhaseProgress> {
+        rows.iter()
+            .filter_map(|r| match r {
+                Row::Phase(p) => Some(*p),
+                Row::Round(_) => None,
+            })
+            .collect()
+    }
+
+    fn kinds(rows: &[Row], kind: &str, reset: bool) -> Vec<PhaseProgress> {
+        phases(rows)
+            .into_iter()
+            .filter(|p| p.kind == kind && p.reset == reset)
+            .collect()
+    }
+
+    fn base_rows(rows: &[Row]) -> Vec<(&'static str, u64)> {
+        phases(rows)
+            .iter()
+            .filter(|p| p.round == 0)
+            .map(|p| (p.kind, p.calls))
+            .collect()
+    }
+
+    #[test]
+    fn a_group_of_shared_cone_items_gets_a_calls_row_every_hundred_calls() {
+        let (aig, first, cands) = many_items(150, true);
+        let (_, rows) = progress_rows_with(&budget(), cands, &aig, first, EACH_ONE_BY_ONE);
+        // 150 calls in one group: one `calls` row at 100 (the call's result included), the
+        // `group` row at its end, and no `groups` row.
+        let calls = kinds(&rows, "calls", false);
+        assert_eq!(calls.len(), 1, "{calls:?}");
+        let c = calls[0];
+        assert_eq!(
+            (c.round, c.group, c.calls, c.sat, c.drops),
+            (1, 1, 100, 100, 100)
+        );
+        let group = kinds(&rows, "group", false);
+        assert_eq!(group.len(), 1, "{group:?}");
+        let g = group[0];
+        assert_eq!(
+            (g.round, g.group, g.calls, g.sat, g.exhausted),
+            (1, 1, 150, 150, 0)
+        );
+        assert_eq!((g.drops, g.retries), (150, 0));
+        assert!(g.group_vars > 0);
+        assert_eq!(kinds(&rows, "groups", false), Vec::new());
+        // The base case: 303 calls (the items), a row at each hundred and one at its end.
+        assert_eq!(
+            base_rows(&rows),
+            vec![
+                ("base_calls", 100),
+                ("base_calls", 200),
+                ("base_calls", 300),
+                ("base", 303)
+            ]
+        );
+    }
+
+    #[test]
+    fn fewer_than_a_hundred_base_calls_give_no_intermediate_row() {
+        let (aig, first, cands) = two_round_design();
+        let (_, rows) = progress_rows(&budget(), cands, &aig, first);
+        assert_eq!(base_rows(&rows), vec![("base", 6)]);
+    }
+
+    #[test]
+    fn many_groups_of_one_call_give_one_groups_row() {
+        let (aig, first, cands) = many_items(150, false);
+        let (_, rows) = progress_rows_with(&budget(), cands, &aig, first, EACH_ONE_BY_ONE);
+        let groups = kinds(&rows, "groups", false);
+        assert_eq!(groups.len(), 1, "{groups:?}");
+        let g = groups[0];
+        assert_eq!(
+            (g.round, g.groups, g.calls, g.sat, g.exhausted),
+            (1, 150, 150, 150, 0)
+        );
+        assert_eq!((g.drops, g.retries, g.group), (150, 0, 0));
+        // No row per group or per hundred calls: the cones are disjoint.
+        assert_eq!(kinds(&rows, "group", false), Vec::new());
+        assert_eq!(kinds(&rows, "calls", false), Vec::new());
+    }
+
+    /// The last two rows of a run that stopped on `work`: the `cut` phase row and the cut round
+    /// row.
+    fn stopped(
+        work: u64,
+        aig: &Aig,
+        first: Lit,
+        c: &[Candidate],
+    ) -> (PhaseProgress, RoundProgress) {
+        let b = SearchBudget { work, ..budget() };
+        let (r, rows) = progress_rows_with(&b, c.to_vec(), aig, first, EACH_ONE_BY_ONE);
+        assert_eq!(r.stop, Some(SearchStop::Work));
+        let n = rows.len();
+        let (Row::Phase(p), Row::Round(r)) = (rows[n - 2], rows[n - 1]) else {
+            panic!("a cut phase row, then the cut round row: {rows:?}");
+        };
+        (p, r)
+    }
+
+    #[test]
+    fn a_stop_writes_a_cut_row_for_the_part_it_ended() {
+        let (aig, first, cands) = two_round_design();
+        // The base case: the sixth call of six has no work left; no round has started.
+        let b = SearchBudget {
+            work: 5,
+            ..budget()
+        };
+        let (r, rows) = progress_rows_with(&b, cands.clone(), &aig, first, EACH_ONE_BY_ONE);
+        assert_eq!(r.stop, Some(SearchStop::Work));
+        let Some(Row::Phase(p)) = rows.last().copied() else {
+            panic!("{rows:?}");
+        };
+        assert_eq!((p.kind, p.round, p.group, p.calls), ("cut", 0, 0, 6));
+        assert!(!rows.iter().any(|r| matches!(r, Row::Round(_))));
+        // A call of the reset step, the first of group 1.
+        let (p, r) = stopped(6, &aig, first, &cands);
+        assert_eq!(
+            (p.kind, p.round, p.reset, p.group, p.calls),
+            ("cut", 1, true, 1, 1)
+        );
+        assert!(r.cut);
+        // A call of the step case: group 2 of the round.
+        let (p, r) = stopped(7, &aig, first, &cands);
+        assert_eq!(
+            (p.kind, p.round, p.reset, p.group, p.calls),
+            ("cut", 1, false, 2, 1)
+        );
+        assert!(r.cut);
+    }
+
+    #[test]
+    fn a_stop_inside_the_sweep_writes_a_cut_row() {
+        let d = two_counters(false, false);
+        let mut c = good(&d);
+        c.push(Candidate::Equal(d.lits[0], d.lits[3]));
+        // Group 0 and the calls of the sweep so far: the sweep of the step case of round 1
+        // made one call, then the work ran out.
+        let (p, r) = stopped(10, &d.aig, d.first, &c);
+        assert_eq!(
+            (p.kind, p.round, p.reset, p.group, p.calls),
+            ("cut", 1, false, 0, 1)
+        );
+        assert!(r.cut);
+        let (p, _) = stopped(15, &d.aig, d.first, &c);
+        assert_eq!(
+            (p.kind, p.round, p.reset, p.group, p.calls),
+            ("cut", 1, false, 0, 2)
+        );
+        // Round 2 too.
+        let (p, _) = stopped(20, &d.aig, d.first, &c);
+        assert_eq!(
+            (p.kind, p.round, p.reset, p.group, p.calls),
+            ("cut", 2, false, 0, 1)
+        );
+    }
+
+    #[test]
     fn the_rounds_before_a_stop_are_reported_and_the_cut_round_is_marked() {
         let (aig, first, cands) = two_round_design();
         let one_round = SearchBudget {
@@ -2305,19 +2697,34 @@ mod tests {
 
     #[test]
     fn the_numbers_but_the_times_do_not_change_between_runs() {
-        let (aig, first, cands) = two_round_design();
-        let strip = |rows: Vec<RoundProgress>| -> Vec<RoundProgress> {
+        let strip = |rows: Vec<Row>| -> Vec<Row> {
             rows.into_iter()
-                .map(|r| RoundProgress {
-                    ms: 0,
-                    slowest_call_us: 0,
-                    ..r
+                .map(|r| match r {
+                    Row::Round(r) => Row::Round(RoundProgress {
+                        ms: 0,
+                        slowest_call_us: 0,
+                        ..r
+                    }),
+                    Row::Phase(p) => Row::Phase(PhaseProgress {
+                        ms: 0,
+                        slowest_call_us: 0,
+                        ..p
+                    }),
                 })
                 .collect()
         };
-        let a = strip(progress_of(&budget(), cands.clone(), &aig, first).1);
-        let b = strip(progress_of(&budget(), cands, &aig, first).1);
+        let (aig, first, cands) = two_round_design();
+        let a = strip(progress_rows(&budget(), cands.clone(), &aig, first).1);
+        let b = strip(progress_rows(&budget(), cands, &aig, first).1);
         assert_eq!(a, b);
+        assert!(a.iter().any(|r| matches!(r, Row::Phase(_))));
+        // Also a group of calls and the rows of the base case.
+        let (aig, first, cands) = many_items(150, true);
+        let run = || {
+            let rows = progress_rows_with(&budget(), cands.clone(), &aig, first, EACH_ONE_BY_ONE).1;
+            strip(rows)
+        };
+        assert_eq!(run(), run());
     }
 
     #[test]

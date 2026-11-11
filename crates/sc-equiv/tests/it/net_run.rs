@@ -1294,6 +1294,41 @@ fn an_enum_fact_is_a_lemma_of_the_proof() {
     );
 }
 
+/// The phase rows of `rounds.jsonl`: the base case first, then the model, sweep and
+/// components of a round, and a group row.
+fn check_phase_rows(all: &[serde_json::Value], text: &str) {
+    let phases: Vec<&serde_json::Value> = all.iter().filter(|r| r["row"] == "phase").collect();
+    assert_eq!(phases[0]["kind"], "base", "{text}");
+    assert_eq!(phases[0]["round"], 0);
+    let kinds: Vec<&str> = phases[1..]
+        .iter()
+        .take(3)
+        .map(|r| r["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(kinds, ["model", "sweep", "comps"], "{text}");
+    for p in &phases {
+        for key in [
+            "group",
+            "groups",
+            "group_vars",
+            "hyps",
+            "calls",
+            "sat",
+            "exhausted",
+            "drops",
+            "retries",
+            "merges",
+            "ands",
+            "ms",
+            "slowest_call_us",
+            "reset",
+        ] {
+            assert!(p.get(key).is_some(), "{key} missing in {p}");
+        }
+    }
+    assert!(phases.iter().any(|p| p["kind"] == "groups"), "{text}");
+}
+
 /// The induction loops append a line per round to `rounds.jsonl` as they go: the counters of
 /// the round (checked against the counts of the run) and the two times, in the order of the
 /// rounds, one loop after the other.
@@ -1313,9 +1348,15 @@ fn the_rounds_of_the_loops_are_written_one_line_each() {
         r.diagnostics
     );
     let text = std::fs::read_to_string(d.path().join("equiv/rounds.jsonl")).unwrap();
-    let rows: Vec<serde_json::Value> = text
+    let all: Vec<serde_json::Value> = text
         .lines()
         .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    check_phase_rows(&all, &text);
+    let rows: Vec<serde_json::Value> = all
+        .iter()
+        .filter(|r| r["row"] == "round")
+        .cloned()
         .collect();
     assert!(!rows.is_empty(), "no round written");
     let keys: Vec<&str> = rows[0]
@@ -1325,6 +1366,7 @@ fn the_rounds_of_the_loops_are_written_one_line_each() {
         .map(String::as_str)
         .collect();
     let mut want = vec![
+        "row",
         "candidates",
         "cut",
         "drops",
