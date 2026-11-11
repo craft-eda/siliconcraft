@@ -1041,6 +1041,55 @@ fn an_output_bit_left_out_of_a_bus_pin_drives_nothing() {
     assert_eq!(bbmem_differences(&text), ["q_o[5].en", "q_o[5]"]);
 }
 
+/// `BBMEM` with the bit 5 of the output bus `q` of `wide` open the way `io.write_verilog`
+/// writes it: a wire of its own in the concatenation of the bus pin.
+fn bbmem_open_output(bit: &str, decl: &str) -> String {
+    BBMEM
+        .replace("  MEM8 wide", &format!("{decl}  MEM8 wide"))
+        .replace(".q(q_o)", &format!(".q({{q_o[7:6], {bit}, q_o[4:0]}})"))
+}
+
+#[test]
+fn an_open_output_bit_written_as_its_own_wire_drives_nothing() {
+    let text = bbmem_open_output("sc_open_0", "  wire sc_open_0;\n");
+    // The bit and its known-value companion, as for a bit left out of the pins.
+    assert_eq!(bbmem_differences(&text), ["q_o[5].en", "q_o[5]"]);
+}
+
+#[test]
+fn an_open_output_bit_written_as_z_is_eqv0411() {
+    let text = bbmem_open_output("1'bz", "");
+    let msg = bbmem_refusal(&text, "EQV0411");
+    assert!(
+        msg.contains("an output pin is connected to a constant"),
+        "{msg}"
+    );
+}
+
+#[test]
+fn an_open_input_bit_written_as_z_is_eqv0311() {
+    // The writer never writes it: an open input bit is a wire of its own as well.
+    let text = BBMEM.replace(".d(d_i)", ".d({d_i[7:4], 1'bz, d_i[2:0]})");
+    let d = tempfile::tempdir().unwrap();
+    let r = run_netlist(&bbmem_job(d.path(), &text), &no_runner(), &meter());
+    assert_eq!(r.verdict.status(), RunStatus::Refused);
+    assert!(
+        r.diagnostics
+            .iter()
+            .any(|d| d.code().as_str() == "EQV0311" && d.message.contains("may be z")),
+        "{:?}",
+        r.diagnostics
+    );
+}
+
+#[test]
+fn an_open_input_bit_written_as_its_own_wire_is_undriven() {
+    let text = BBMEM
+        .replace("  MEM8 wide", "  wire sc_open_0;\n  MEM8 wide")
+        .replace(".d(d_i)", ".d({d_i[7:4], sc_open_0, d_i[2:0]})");
+    assert_eq!(bbmem_differences(&text), ["inst:wide.d[3]"]);
+}
+
 #[test]
 fn a_bus_bit_past_the_bus_is_eqv0414() {
     let text =

@@ -18,9 +18,15 @@
 //!   down).
 //! - A run of pin bits that is a slice of one bus in the order of its range is a bit select, a
 //!   part select or the bare name; any other connection is a concatenation.
+//! - The pins of a bus port of a library cell (`din0[0]` to `din0[31]`) are one connection of
+//!   the bus name, `.din0({..})`, most significant bit first in the order of `Master::buses`
+//!   (a LEF-only cell without a declared bus: the numbers from the highest down); an open bit is
+//!   a declared wire `sc_open_<k>` that nothing else uses.
+//!   `OpenSTA` matches a bus of the Liberty file only in this form.
 //! - A name that is no simple identifier, or is a keyword of the construct table, is an
 //!   escaped identifier: a backslash, the text and a space.
 
+use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 
@@ -474,8 +480,13 @@ fn master_name(d: &Design, m: MasterRef) -> Res<String> {
 }
 
 fn lib_cell_name(d: &Design, c: LibCellId) -> Res<String> {
+    ident(&lib_master(d, c)?.name)
+}
+
+/// The master of a library cell of the design, or `VLG0204`.
+fn lib_master(d: &Design, c: LibCellId) -> Res<&sc_db::library::Master> {
     match &d.libs {
-        Some(l) if c.raw() < l.cell_count() => ident(&l.master(c).name),
+        Some(l) if c.raw() < l.cell_count() => Ok(l.master(c)),
         Some(_) => Err(Diagnostic::new(
             VLG0204,
             format!(
@@ -597,9 +608,28 @@ fn write_module(d: &Design, all: &[Rows], m: ModuleId, rows: &Rows, out: &mut St
             };
         }
     }
+    let mut buses = LibBuses::new();
+    let mut used: HashSet<String> = HashSet::new();
+    used.extend(
+        rows.nets
+            .iter()
+            .map(|&i| d.name(*d.nets.name.get(i)).to_owned()),
+    );
+    used.extend(v.ports.iter().map(|g| g.name.to_owned()));
+    used.extend(
+        rows.insts
+            .iter()
+            .map(|&i| d.name(*d.insts.name.get(i)).to_owned()),
+    );
+    let mut opens = Opens::new(used);
+    let mut insts = String::new();
     for &i in &rows.insts {
-        write_inst(&v, all, InstId::new(i), out)?;
+        write_inst(&v, all, InstId::new(i), &mut buses, &mut opens, &mut insts)?;
     }
+    for name in &opens.made {
+        let _ = writeln!(out, "  wire {name};");
+    }
+    out.push_str(&insts);
     out.push_str("endmodule\n");
     Ok(())
 }
@@ -629,12 +659,113 @@ fn ascending(d: &Design, rows: &[Rows], master: MasterRef, port: &str) -> bool {
     matches!(bits[..], [first, second, ..] if first < second)
 }
 
+/// The bus ports of library cells: per cell, each bus name with its pins, most significant bit
+/// first. A bus declared by the cell (Liberty `type` group) keeps that order. A cell without
+/// Liberty (made from LEF alone) also has the pins `name[n]` that no declared bus holds as a
+/// bus when the numbers are a whole range and the cell has no pin `name`, counted down like
+/// the loader reads them. The pins `A[0]`, `A[1]` of a Liberty cell with no bus group stay bit
+/// pins: the Liberty file names them, not a bus.
+struct LibBuses(HashMap<LibCellId, Vec<(String, Vec<String>)>>);
+
+impl LibBuses {
+    fn new() -> Self {
+        Self(HashMap::new())
+    }
+
+    fn of(&mut self, design: &Design, cell: LibCellId) -> Res<&[(String, Vec<String>)]> {
+        let buses = match self.0.entry(cell) {
+            Entry::Occupied(e) => e.into_mut(),
+            Entry::Vacant(e) => e.insert(Self::build(lib_master(design, cell)?)),
+        };
+        Ok(buses.as_slice())
+    }
+
+    fn build(master: &sc_db::library::Master) -> Vec<(String, Vec<String>)> {
+        let pin = |ix: usize| master.pins[ix].name.clone();
+        let mut out: Vec<(String, Vec<String>)> = Vec::new();
+        let mut held: HashSet<usize> = HashSet::new();
+        for bus in &master.buses {
+            let pins: Vec<usize> = bus.pins.iter().map(|&ix| usize::from(ix)).collect();
+            held.extend(pins.iter().copied());
+            out.push((bus.name.clone(), pins.into_iter().map(pin).collect()));
+        }
+        if master.has_liberty {
+            return out;
+        }
+        let mut inferred: Vec<(&str, Vec<(u32, usize)>)> = Vec::new();
+        for (i, p) in master.pins.iter().enumerate() {
+            if held.contains(&i) {
+                continue;
+            }
+            let Some((base, num)) = p
+                .name
+                .strip_suffix(']')
+                .and_then(|rest| rest.rsplit_once('['))
+                .and_then(|(stem, digits)| Some((stem, digits.parse::<u32>().ok()?)))
+            else {
+                continue;
+            };
+            match inferred.iter_mut().find(|(stem, _)| *stem == base) {
+                Some((_, bits)) => bits.push((num, i)),
+                None => inferred.push((base, vec![(num, i)])),
+            }
+        }
+        for (base, mut bits) in inferred {
+            bits.sort_unstable_by_key(|p| std::cmp::Reverse(p.0));
+            let whole = bits.windows(2).all(|w| w[0].0 == w[1].0 + 1);
+            let plain = master.pins.iter().any(|p| p.name == base);
+            if whole && !plain && !out.iter().any(|(name, _)| name == base) {
+                out.push((base.to_owned(), bits.iter().map(|p| pin(p.1)).collect()));
+            }
+        }
+        out
+    }
+}
+
+/// The wires that stand in for the open bits of bus pins of library cells in a module. `1'bz` is
+/// no legal connection of an output pin (IEEE Std 1800-2023, 23.3.3: a net lvalue). Names are
+/// `sc_open_<k>`, skipping every name the module already has, so they cannot collide.
+struct Opens {
+    used: HashSet<String>,
+    next: u32,
+    /// The wires made for the instances written so far, to declare before them.
+    made: Vec<String>,
+}
+
+impl Opens {
+    fn new(used: HashSet<String>) -> Self {
+        Self {
+            used,
+            next: 0,
+            made: Vec::new(),
+        }
+    }
+
+    fn fresh(&mut self) -> String {
+        loop {
+            let name = format!("sc_open_{}", self.next);
+            self.next += 1;
+            if self.used.insert(name.clone()) {
+                self.made.push(name.clone());
+                return name;
+            }
+        }
+    }
+}
+
 /// The pins of one port of an instance with their bits.
 type Group<'g> = (&'g str, Vec<(Option<i32>, Elem<'g>)>);
 
 /// Writes an instance. The bits of one vector port are ordered by bit number, most significant
 /// first as the range of the port of the master counts, whatever the order of the pins.
-fn write_inst(v: &ModView<'_>, rows: &[Rows], inst: InstId, out: &mut String) -> Res<()> {
+fn write_inst(
+    v: &ModView<'_>,
+    rows: &[Rows],
+    inst: InstId,
+    lib_buses: &mut LibBuses,
+    opens: &mut Opens,
+    out: &mut String,
+) -> Res<()> {
     let d = v.d;
     let mref = *d.insts.master.get(inst.raw());
     let master = master_name(d, mref)?;
@@ -653,6 +784,41 @@ fn write_inst(v: &ModView<'_>, rows: &[Rows], inst: InstId, out: &mut String) ->
         }
     }
     let mut conns = Vec::new();
+    if let MasterRef::LibCell(c) = mref {
+        // A bus port of a library cell is one connection, the way the Liberty file declares it.
+        // An open bit is a wire of its own: `1'bz` is no connection of an output pin, and the
+        // equivalence check refuses it on an input.
+        for (bus, pins) in lib_buses.of(d, c)? {
+            let mut taken: Vec<Elem<'_>> = Vec::with_capacity(pins.len());
+            for pin in pins {
+                let at = groups.iter().position(|(n, _)| *n == pin.as_str());
+                taken.push(match at {
+                    Some(at) => groups.remove(at).1[0].1,
+                    None => Elem::Open,
+                });
+            }
+            if taken.iter().all(|e| matches!(e, Elem::Open)) {
+                continue;
+            }
+            let wires: Vec<Option<String>> = taken
+                .iter()
+                .map(|e| matches!(e, Elem::Open).then(|| opens.fresh()))
+                .collect();
+            let elems: Vec<Elem<'_>> = taken
+                .iter()
+                .zip(&wires)
+                .map(|(e, w)| match w {
+                    Some(name) => Elem::Net {
+                        name,
+                        bit: None,
+                        range: None,
+                    },
+                    None => *e,
+                })
+                .collect();
+            conns.push(format!("    .{}({})", ident(bus)?, ModView::expr(&elems)?));
+        }
+    }
     for (port, bits) in &mut groups {
         if bits.iter().all(|(_, e)| matches!(e, Elem::Open)) {
             continue;
@@ -747,6 +913,60 @@ endmodule
         assert!(n >= 2);
     }
 
+    /// The bus pins of a library cell are written as one bus connection, in the order of the
+    /// bus, whether the cell declares the bus (XBUS) or only has the pins `D[n]` (BUS2).
+    #[test]
+    fn library_bus_pins_are_written_as_a_bus() {
+        let src = "module m (input [1:0] a, input c, output y, output z, output w);
+  BUS2 u (.D(a), .Q(y));
+  XBUS x (.D(a), .Q(z));
+  BUS2 p (.\\D[1] (c), .Q(w));
+endmodule";
+        let d = load_src(src);
+        let text = write(&d).unwrap();
+        assert!(text.contains("BUS2 u (\n    .D(a),"), "{text}");
+        assert!(text.contains("XBUS x (\n    .D(a),"), "{text}");
+        assert!(text.contains("BUS2 p (\n    .D({c, sc_open_0}),"), "{text}");
+        assert!(text.contains("  wire sc_open_0;\n"), "{text}");
+        assert!(!text.contains("\\D["), "bit pins written:\n{text}");
+        assert!(!text.contains("1'bz"), "{text}");
+        let d2 = load_src(&text);
+        assert_eq!(write(&d2).unwrap(), text, "not a fixed point");
+    }
+
+    /// An open bit of an output bus is a wire of its own (`1'bz` is no output connection); the
+    /// bit pins of a cell whose numbers are not a whole range, or of a Liberty cell with no bus
+    /// group, stay bit pins.
+    #[test]
+    fn open_output_bit_is_a_wire_and_non_buses_stay_bit_pins() {
+        let src = "module m (input c, output y, output z);
+  wire sc_open_0;
+  OBUS o (.A(c), .\\Q[1] (y));
+  SPARSE s (.\\D[0] (c), .\\D[2] (c), .Q(z));
+  LIBBIT l (.\\A[0] (c), .\\A[1] (c), .Y(sc_open_0));
+endmodule";
+        let d = load_src(src);
+        let text = write(&d).unwrap();
+        // `sc_open_0` is taken by the module, so the made wire is the next one.
+        assert!(text.contains("  wire sc_open_1;\n"), "{text}");
+        assert!(
+            text.contains("    .Q({y, sc_open_1}),\n    .A(c)"),
+            "{text}"
+        );
+        assert!(!text.contains("1'bz"), "{text}");
+        assert!(
+            text.contains(".\\D[0] (c)") && text.contains(".\\D[2] (c)"),
+            "{text}"
+        );
+        assert!(
+            text.contains(".\\A[0] (c)") && text.contains(".\\A[1] (c)"),
+            "{text}"
+        );
+        assert!(!text.contains(".D(") && !text.contains(".A({"), "{text}");
+        let d2 = load_src(&text);
+        assert_eq!(write(&d2).unwrap(), text, "not a fixed point");
+    }
+
     #[test]
     fn write_is_stable() {
         let d = load_src(SRC);
@@ -766,7 +986,7 @@ endmodule
             "\\x[0] ",
             "\\u1/u2/x ",
             "\\9lives ",
-            "\\D[0] (",
+            ".D({io, w[0]}),",
             "i[3:2]",
             "w[2:3]",
             "1'bz",

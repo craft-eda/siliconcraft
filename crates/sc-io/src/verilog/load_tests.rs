@@ -37,12 +37,16 @@ fn pin(name: &str, dir: PinDirection) -> MasterPin {
 
 /// A library with `BUS2(D[0], D[1], Q)`, `INV(A, Y)`, `NAND2(A, B, Y)`, `TIEH(Y)` and
 /// `XBUS(D[0], D[1], Q)`, whose bus `D` has an ascending Liberty type: `D[0]` is the most
-/// significant bit.
+/// significant bit. `OBUS(A, Q[0], Q[1])` and `SPARSE(D[0], D[2], Q)` have no Liberty and
+/// `LIBBIT(A[0], A[1], Y)` has Liberty and no bus group.
 pub(crate) fn libset() -> LibSet {
-    let cells: [(&str, &[&str]); 5] = [
+    let cells: [(&str, &[&str]); 8] = [
         ("BUS2", &["D[0]", "D[1]", "Q"]),
         ("INV", &["A", "Y"]),
+        ("LIBBIT", &["A[0]", "A[1]", "Y"]),
         ("NAND2", &["A", "B", "Y"]),
+        ("OBUS", &["A", "Q[0]", "Q[1]"]),
+        ("SPARSE", &["D[0]", "D[2]", "Q"]),
         ("TIEH", &["Y"]),
         ("XBUS", &["D[0]", "D[1]", "Q"]),
     ];
@@ -57,7 +61,7 @@ pub(crate) fn libset() -> LibSet {
             area_um2: None,
             dont_use: false,
             special: Vec::new(),
-            has_liberty: false,
+            has_liberty: *n == "LIBBIT",
             liberty_footprint: None,
             estimated: false,
             buses: if *n == "XBUS" {
@@ -70,7 +74,7 @@ pub(crate) fn libset() -> LibSet {
             },
             pins: pins
                 .iter()
-                .map(|p| pin(p, if *p == "Y" || *p == "Q" { PinDirection::Output } else { PinDirection::Input }))
+                .map(|p| pin(p, if *p == "Y" || p.starts_with('Q') { PinDirection::Output } else { PinDirection::Input }))
                 .collect(),
             obstructions: vec![],
             seq: None,
@@ -100,7 +104,7 @@ pub(crate) fn libset() -> LibSet {
         masters,
         families: vec![],
         footprints: vec![Footprint {
-            members: (0..5).map(LibCellId::new).collect(),
+            members: (0..8).map(LibCellId::new).collect(),
         }],
     };
     LibSet::from_libraries(
