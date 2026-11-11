@@ -301,6 +301,62 @@ pub fn seeds(
     seeds_with(aig, names, rails, sim, scope, &[])
 }
 
+/// The simulation constants of the gold register bits that no name or register pair covers,
+/// and of their x latches (see [`Seeds::holds`]). `O(names + simulated)`.
+fn holds_of(
+    aig: &Aig,
+    names: &NameTable,
+    rails: &RailMap,
+    by_name: &[Candidate],
+    regs: &RegPairs,
+    simulated: &[Candidate],
+) -> Vec<Candidate> {
+    // A gold register bit that no name or register pair covers is, in the case this targets, a
+    // register whose flop synthesis replaced by the constant it holds (an ambiguous or
+    // unreadable name gives the same). The pairs that read it are inductive only together with that constant,
+    // so it joins the paired loop: left to the second loop, the pairs fail first and the loop
+    // that runs on every simulation candidate has to do the whole proof. Its x latch joins too.
+    let paired_gold: std::collections::HashSet<u32> = regs
+        .candidates
+        .iter()
+        .filter_map(|c| match *c {
+            Candidate::Equal(g, _) | Candidate::Inverse(g, _) => Some(g.var()),
+            Candidate::Const(..)
+            | Candidate::EqualWhen(..)
+            | Candidate::Or2(..)
+            | Candidate::Or3(..) => None,
+        })
+        .chain(by_name.iter().filter_map(|c| match *c {
+            Candidate::Equal(g, _) => Some(g.var()),
+            _ => None,
+        }))
+        .collect();
+    let mut alone: std::collections::HashSet<u32> = std::collections::HashSet::new();
+    for (id, side, _) in names.iter() {
+        if side != Side::Gold {
+            continue;
+        }
+        let Some(lit) = aig.latch_lit(id) else {
+            continue;
+        };
+        if paired_gold.contains(&lit.var()) {
+            continue;
+        }
+        alone.insert(lit.var());
+        if let Some(x) = rails.get(lit)
+            && matches!(aig.node(x.var()), Some(Node::Latch(_)))
+        {
+            alone.insert(x.var());
+        }
+    }
+    let holds: Vec<Candidate> = simulated
+        .iter()
+        .copied()
+        .filter(|c| matches!(*c, Candidate::Const(l, _) if alone.contains(&l.var())))
+        .collect();
+    holds
+}
+
 /// The most candidates from the RTL ([`crate::rtl`]) the paired loop takes, in their order.
 pub const MAX_RTL_CANDIDATES: usize = 4096;
 
@@ -371,49 +427,7 @@ pub fn seeds_with(
     // is 1, and a pair may be inductive only together with that.
     let found = crate::excused::excused_search(aig, names, rails, sim.0, sim.1, sim.2);
     let (excused, excused_bits_cut) = (found.candidates, found.bits_cut);
-    // A gold register bit that no name or register pair covers is, in the case this targets, a
-    // register whose flop synthesis replaced by the constant it holds (an ambiguous or
-    // unreadable name gives the same). The pairs that read it are inductive only together with that constant,
-    // so it joins the paired loop: left to the second loop, the pairs fail first and the loop
-    // that runs on every simulation candidate has to do the whole proof. Its x latch joins too.
-    let paired_gold: std::collections::HashSet<u32> = regs
-        .candidates
-        .iter()
-        .filter_map(|c| match *c {
-            Candidate::Equal(g, _) | Candidate::Inverse(g, _) => Some(g.var()),
-            Candidate::Const(..)
-            | Candidate::EqualWhen(..)
-            | Candidate::Or2(..)
-            | Candidate::Or3(..) => None,
-        })
-        .chain(by_name.iter().filter_map(|c| match *c {
-            Candidate::Equal(g, _) => Some(g.var()),
-            _ => None,
-        }))
-        .collect();
-    let mut alone: std::collections::HashSet<u32> = std::collections::HashSet::new();
-    for (id, side, _) in names.iter() {
-        if side != Side::Gold {
-            continue;
-        }
-        let Some(lit) = aig.latch_lit(id) else {
-            continue;
-        };
-        if paired_gold.contains(&lit.var()) {
-            continue;
-        }
-        alone.insert(lit.var());
-        if let Some(x) = rails.get(lit)
-            && matches!(aig.node(x.var()), Some(Node::Latch(_)))
-        {
-            alone.insert(x.var());
-        }
-    }
-    let holds: Vec<Candidate> = simulated
-        .iter()
-        .copied()
-        .filter(|c| matches!(*c, Candidate::Const(l, _) if alone.contains(&l.var())))
-        .collect();
+    let holds = holds_of(aig, names, rails, &by_name, &regs, &simulated);
     let n_holds = holds.len();
     let (n_x_zeros, n_reg_classes) = (x_zeros.len(), reg_classes.len());
     let mut seen = std::collections::HashSet::new();
@@ -1135,6 +1149,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::many_single_char_names, reason = "a small design")]
     fn the_paired_loop_proves_a_pair_that_reads_a_held_gold_register() {
         // Gold `a` loads `d | h`, where the gold register `h` holds 0 and has no flop; the flop
         // `a_reg` loads `d`. The pair is inductive only with `h == 0`.
