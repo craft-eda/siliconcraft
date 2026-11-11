@@ -84,7 +84,8 @@ pub(crate) struct Output {
     /// index.
     flow_changes: Vec<FlowChange>,
     /// The registry of the metrics (`bench/metrics.toml`) in file order, without the ignored
-    /// entries; a row's `metrics` are keyed by the keys of its entries, with `*` expanded.
+    /// entries; a row's `metrics` are keyed by the keys of its entries, with `*` expanded. An
+    /// entry `cost.*.<measure>` is listed once for every step of the rows, with its stage.
     metrics: Vec<Metric>,
     suites: BTreeMap<String, Suite>,
 }
@@ -1209,7 +1210,21 @@ pub(crate) fn build(
         (&a.stamp, &a.target, &a.run.file).cmp(&(&b.stamp, &b.target, &b.run.file))
     });
     let mut suites: BTreeMap<String, BTreeMap<String, (&'static str, Vec<Run>)>> = BTreeMap::new();
+    // The steps whose cost the rows carry: the entries `cost.*.<measure>` are listed for them.
+    let mut cost_steps = BTreeSet::new();
     for mut p in parsed {
+        cost_steps.extend(
+            p.run
+                .rows
+                .iter()
+                .flat_map(|r| r.metrics.keys())
+                .filter_map(|k| {
+                    k.strip_prefix("cost.")?
+                        .split('.')
+                        .next()
+                        .map(str::to_owned)
+                }),
+        );
         p.run.on_main = on_main(&p.run.commit);
         if p.run.on_main == Some(false) {
             p.run.marks.insert(0, MARK_OFF_MAIN);
@@ -1244,6 +1259,7 @@ pub(crate) fn build(
             (name, Suite { targets })
         })
         .collect();
+    let metrics = registry.listed(&cost_steps)?;
     Ok(Output {
         git: GitInfo {
             available: git_note.is_none(),
@@ -1256,7 +1272,7 @@ pub(crate) fn build(
             quiet_load_per_core: QUIET_LOAD_PER_CORE,
         },
         flow_changes: Vec::new(),
-        metrics: registry.metrics().to_vec(),
+        metrics,
         suites,
     })
 }

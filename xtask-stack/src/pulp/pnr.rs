@@ -446,7 +446,12 @@ pub(crate) fn stage_of(step: &str) -> Option<&'static str> {
     let named = |l: &[(&str, &str)]| l.iter().any(|(p, _)| *p == step);
     if named(&ROUTE_STEPS) {
         Some("routing")
-    } else if FRONT_STEPS.contains(&step) || named(&SYNTH_STEPS) {
+    } else if FRONT_STEPS.contains(&step)
+        || named(&SYNTH_STEPS)
+        || timing::SYNTH_TIMING_STEPS.contains(&step)
+        // The step of the files from before the flow steps had their own names.
+        || step == "setup"
+    {
         Some("synth")
     } else if named(&CTS_STEPS)
         || named(&LAST_REPAIR_STEPS)

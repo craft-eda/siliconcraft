@@ -260,19 +260,39 @@ pub(crate) struct TimingOutcome {
     pub error_code: Option<String>,
 }
 
+/// The timing steps of a synthesis row, in the order the first failure is looked for.
+pub(crate) const SYNTH_TIMING_STEPS: [&str; 7] = [
+    "timing",
+    "timing_estimate",
+    "timing_estimate_design",
+    "timing_correlate",
+    "timing_correlate_design",
+    "timing_opensta",
+    "timing_cross",
+];
+
 impl TimingRow {
+    /// The setup check of our timer at the design period as the printed output of a step, the
+    /// `outputs` entry `timing_correlate` of the row (the timing steps print text, not JSON):
+    /// `period_ps`, `setup_wns_ps`, `setup_tns_ps` and `violating`. `None` when the timer
+    /// did not run or the variant has no period.
+    pub(crate) fn correlate_output(&self) -> Option<serde_json::Value> {
+        let d = self.correlate.as_ref()?.at_design_period.as_ref()?;
+        let ps = |ns: f64| {
+            let v = ns * 1000.0;
+            if v == 0.0 { 0.0 } else { v }
+        };
+        Some(serde_json::json!({
+            "period_ps": ps(d.period_ns),
+            "setup_wns_ps": ps(d.wns_ns),
+            "setup_tns_ps": ps(d.tns_ns),
+            "violating": d.violating_endpoints,
+        }))
+    }
+
     /// The first timing step that did not end well, in step order, with its outcome.
     pub(crate) fn first_failure(&self) -> Option<(&str, &TimingOutcome)> {
-        let order = [
-            "timing",
-            "timing_estimate",
-            "timing_estimate_design",
-            "timing_correlate",
-            "timing_correlate_design",
-            "timing_opensta",
-            "timing_cross",
-        ];
-        order
+        SYNTH_TIMING_STEPS
             .iter()
             .filter_map(|n| self.steps.get_key_value(*n))
             .map(|(k, v)| (k.as_str(), v))

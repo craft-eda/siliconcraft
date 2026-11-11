@@ -5,7 +5,9 @@
 # key          `<step>.<path of the leaf in the step output>`, or `cost.<step>.<measure>` with the
 #              measure `wall_s`, `cpu_s`, `max_rss_mib`, `efficiency` or `speedup`. A `*` segment
 #              matches one segment; a last `*` matches the rest of the key.
-# stage        `synth`, `placement`, `cts` or `routing`: the page the metric is drawn on.
+# stage        `synth`, `placement`, `cts` or `routing`: the page the metric is drawn on. An entry
+#              `cost.*.<measure>` has none: the stage of a cost key is that of its step
+#              (`pnr::stage_of`).
 # label, unit, digits   how the page shows it.
 # better       `lower`, `higher` or `none`. A direction needs `change`; `none` has none.
 # change       `{ abs = x }` (in the unit) or `{ pct = x }` (percent of the value before): the move
@@ -13,7 +15,13 @@
 # host_bound   a number of the host (time, memory, efficiency): compared only when both runs
 #              started on a quiet host.
 # stage_timing the setup and hold slack of the stage, shown at the top of its page.
+# An array of objects is flattened when each element has a string in `name`, `rule`, `layer`,
+# `clock` or `step`: the element is keyed by it (`droute.rules.*.count`).
 # ignore       a leaf that is not a metric (coordinates, per-cell histograms): only `key`.
+
+[[metric]]
+key = "timing_correlate.period_ps"
+ignore = true
 
 [[metric]]
 key = "read.sources"
@@ -244,106 +252,6 @@ digits = 0
 better = "none"
 
 [[metric]]
-key = "cost.load.wall_s"
-stage = "synth"
-label = "load: wall time"
-unit = "s"
-digits = 2
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.load.cpu_s"
-stage = "synth"
-label = "load: CPU time"
-unit = "s"
-digits = 2
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.load.max_rss_mib"
-stage = "synth"
-label = "load: peak memory"
-unit = "MiB"
-digits = 0
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.load.efficiency"
-stage = "synth"
-label = "load: parallel efficiency"
-unit = ""
-digits = 2
-better = "higher"
-change = { abs = 0.05 }
-host_bound = true
-
-[[metric]]
-key = "cost.load.speedup"
-stage = "synth"
-label = "load: speedup"
-unit = ""
-digits = 2
-better = "higher"
-change = { abs = 0.05 }
-host_bound = true
-
-[[metric]]
-key = "cost.read.wall_s"
-stage = "synth"
-label = "read: wall time"
-unit = "s"
-digits = 2
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.read.cpu_s"
-stage = "synth"
-label = "read: CPU time"
-unit = "s"
-digits = 2
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.read.max_rss_mib"
-stage = "synth"
-label = "read: peak memory"
-unit = "MiB"
-digits = 0
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.read.efficiency"
-stage = "synth"
-label = "read: parallel efficiency"
-unit = ""
-digits = 2
-better = "higher"
-change = { abs = 0.05 }
-host_bound = true
-
-[[metric]]
-key = "cost.read.speedup"
-stage = "synth"
-label = "read: speedup"
-unit = ""
-digits = 2
-better = "higher"
-change = { abs = 0.05 }
-host_bound = true
-
-[[metric]]
 key = "elaborate.modules"
 stage = "synth"
 label = "elaborate: modules"
@@ -358,56 +266,6 @@ label = "elaborate: ops"
 unit = ""
 digits = 0
 better = "none"
-
-[[metric]]
-key = "cost.elaborate.wall_s"
-stage = "synth"
-label = "elaborate: wall time"
-unit = "s"
-digits = 2
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.elaborate.cpu_s"
-stage = "synth"
-label = "elaborate: CPU time"
-unit = "s"
-digits = 2
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.elaborate.max_rss_mib"
-stage = "synth"
-label = "elaborate: peak memory"
-unit = "MiB"
-digits = 0
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.elaborate.efficiency"
-stage = "synth"
-label = "elaborate: parallel efficiency"
-unit = ""
-digits = 2
-better = "higher"
-change = { abs = 0.05 }
-host_bound = true
-
-[[metric]]
-key = "cost.elaborate.speedup"
-stage = "synth"
-label = "elaborate: speedup"
-unit = ""
-digits = 2
-better = "higher"
-change = { abs = 0.05 }
-host_bound = true
 
 [[metric]]
 key = "lower.modules"
@@ -482,56 +340,6 @@ digits = 0
 better = "none"
 
 [[metric]]
-key = "cost.lower.wall_s"
-stage = "synth"
-label = "lower: wall time"
-unit = "s"
-digits = 2
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.lower.cpu_s"
-stage = "synth"
-label = "lower: CPU time"
-unit = "s"
-digits = 2
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.lower.max_rss_mib"
-stage = "synth"
-label = "lower: peak memory"
-unit = "MiB"
-digits = 0
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.lower.efficiency"
-stage = "synth"
-label = "lower: parallel efficiency"
-unit = ""
-digits = 2
-better = "higher"
-change = { abs = 0.05 }
-host_bound = true
-
-[[metric]]
-key = "cost.lower.speedup"
-stage = "synth"
-label = "lower: speedup"
-unit = ""
-digits = 2
-better = "higher"
-change = { abs = 0.05 }
-host_bound = true
-
-[[metric]]
 key = "sweep.modules"
 stage = "synth"
 label = "sweep: modules"
@@ -570,56 +378,6 @@ label = "sweep: registers after"
 unit = ""
 digits = 0
 better = "none"
-
-[[metric]]
-key = "cost.sweep.wall_s"
-stage = "synth"
-label = "sweep: wall time"
-unit = "s"
-digits = 2
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.sweep.cpu_s"
-stage = "synth"
-label = "sweep: CPU time"
-unit = "s"
-digits = 2
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.sweep.max_rss_mib"
-stage = "synth"
-label = "sweep: peak memory"
-unit = "MiB"
-digits = 0
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.sweep.efficiency"
-stage = "synth"
-label = "sweep: parallel efficiency"
-unit = ""
-digits = 2
-better = "higher"
-change = { abs = 0.05 }
-host_bound = true
-
-[[metric]]
-key = "cost.sweep.speedup"
-stage = "synth"
-label = "sweep: speedup"
-unit = ""
-digits = 2
-better = "higher"
-change = { abs = 0.05 }
-host_bound = true
 
 [[metric]]
 key = "opt.jobs"
@@ -720,56 +478,6 @@ better = "lower"
 change = { pct = 0.5 }
 
 [[metric]]
-key = "cost.opt.wall_s"
-stage = "synth"
-label = "opt: wall time"
-unit = "s"
-digits = 2
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.opt.cpu_s"
-stage = "synth"
-label = "opt: CPU time"
-unit = "s"
-digits = 2
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.opt.max_rss_mib"
-stage = "synth"
-label = "opt: peak memory"
-unit = "MiB"
-digits = 0
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.opt.efficiency"
-stage = "synth"
-label = "opt: parallel efficiency"
-unit = ""
-digits = 2
-better = "higher"
-change = { abs = 0.05 }
-host_bound = true
-
-[[metric]]
-key = "cost.opt.speedup"
-stage = "synth"
-label = "opt: speedup"
-unit = ""
-digits = 2
-better = "higher"
-change = { abs = 0.05 }
-host_bound = true
-
-[[metric]]
 key = "constraints.commands"
 stage = "synth"
 label = "constraints: commands"
@@ -792,56 +500,6 @@ label = "constraints: warned"
 unit = ""
 digits = 0
 better = "none"
-
-[[metric]]
-key = "cost.constraints.wall_s"
-stage = "synth"
-label = "constraints: wall time"
-unit = "s"
-digits = 2
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.constraints.cpu_s"
-stage = "synth"
-label = "constraints: CPU time"
-unit = "s"
-digits = 2
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.constraints.max_rss_mib"
-stage = "synth"
-label = "constraints: peak memory"
-unit = "MiB"
-digits = 0
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.constraints.efficiency"
-stage = "synth"
-label = "constraints: parallel efficiency"
-unit = ""
-digits = 2
-better = "higher"
-change = { abs = 0.05 }
-host_bound = true
-
-[[metric]]
-key = "cost.constraints.speedup"
-stage = "synth"
-label = "constraints: speedup"
-unit = ""
-digits = 2
-better = "higher"
-change = { abs = 0.05 }
-host_bound = true
 
 [[metric]]
 key = "map.modules"
@@ -934,112 +592,12 @@ digits = 0
 better = "none"
 
 [[metric]]
-key = "cost.map.wall_s"
-stage = "synth"
-label = "map: wall time"
-unit = "s"
-digits = 2
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.map.cpu_s"
-stage = "synth"
-label = "map: CPU time"
-unit = "s"
-digits = 2
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.map.max_rss_mib"
-stage = "synth"
-label = "map: peak memory"
-unit = "MiB"
-digits = 0
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.map.efficiency"
-stage = "synth"
-label = "map: parallel efficiency"
-unit = ""
-digits = 2
-better = "higher"
-change = { abs = 0.05 }
-host_bound = true
-
-[[metric]]
-key = "cost.map.speedup"
-stage = "synth"
-label = "map: speedup"
-unit = ""
-digits = 2
-better = "higher"
-change = { abs = 0.05 }
-host_bound = true
-
-[[metric]]
 key = "uniquify.copies"
 stage = "synth"
 label = "uniquify: copies"
 unit = ""
 digits = 0
 better = "none"
-
-[[metric]]
-key = "cost.uniquify.wall_s"
-stage = "synth"
-label = "uniquify: wall time"
-unit = "s"
-digits = 2
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.uniquify.cpu_s"
-stage = "synth"
-label = "uniquify: CPU time"
-unit = "s"
-digits = 2
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.uniquify.max_rss_mib"
-stage = "synth"
-label = "uniquify: peak memory"
-unit = "MiB"
-digits = 0
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.uniquify.efficiency"
-stage = "synth"
-label = "uniquify: parallel efficiency"
-unit = ""
-digits = 2
-better = "higher"
-change = { abs = 0.05 }
-host_bound = true
-
-[[metric]]
-key = "cost.uniquify.speedup"
-stage = "synth"
-label = "uniquify: speedup"
-unit = ""
-digits = 2
-better = "higher"
-change = { abs = 0.05 }
-host_bound = true
 
 [[metric]]
 key = "map_delay.modules"
@@ -1148,56 +706,6 @@ digits = 1
 better = "none"
 
 [[metric]]
-key = "cost.map_delay.wall_s"
-stage = "synth"
-label = "map_delay: wall time"
-unit = "s"
-digits = 2
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.map_delay.cpu_s"
-stage = "synth"
-label = "map_delay: CPU time"
-unit = "s"
-digits = 2
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.map_delay.max_rss_mib"
-stage = "synth"
-label = "map_delay: peak memory"
-unit = "MiB"
-digits = 0
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.map_delay.efficiency"
-stage = "synth"
-label = "map_delay: parallel efficiency"
-unit = ""
-digits = 2
-better = "higher"
-change = { abs = 0.05 }
-host_bound = true
-
-[[metric]]
-key = "cost.map_delay.speedup"
-stage = "synth"
-label = "map_delay: speedup"
-unit = ""
-digits = 2
-better = "higher"
-change = { abs = 0.05 }
-host_bound = true
-
-[[metric]]
 key = "ties.ties_low"
 stage = "synth"
 label = "ties: ties low"
@@ -1228,56 +736,6 @@ label = "ties: loads"
 unit = ""
 digits = 0
 better = "none"
-
-[[metric]]
-key = "cost.ties.wall_s"
-stage = "synth"
-label = "ties: wall time"
-unit = "s"
-digits = 2
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.ties.cpu_s"
-stage = "synth"
-label = "ties: CPU time"
-unit = "s"
-digits = 2
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.ties.max_rss_mib"
-stage = "synth"
-label = "ties: peak memory"
-unit = "MiB"
-digits = 0
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.ties.efficiency"
-stage = "synth"
-label = "ties: parallel efficiency"
-unit = ""
-digits = 2
-better = "higher"
-change = { abs = 0.05 }
-host_bound = true
-
-[[metric]]
-key = "cost.ties.speedup"
-stage = "synth"
-label = "ties: speedup"
-unit = ""
-digits = 2
-better = "higher"
-change = { abs = 0.05 }
-host_bound = true
 
 [[metric]]
 key = "drc_before.transition.checked"
@@ -1395,56 +853,6 @@ unit = ""
 digits = 0
 better = "lower"
 change = { pct = 5 }
-
-[[metric]]
-key = "cost.drc_before.wall_s"
-stage = "synth"
-label = "drc_before: wall time"
-unit = "s"
-digits = 2
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.drc_before.cpu_s"
-stage = "synth"
-label = "drc_before: CPU time"
-unit = "s"
-digits = 2
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.drc_before.max_rss_mib"
-stage = "synth"
-label = "drc_before: peak memory"
-unit = "MiB"
-digits = 0
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.drc_before.efficiency"
-stage = "synth"
-label = "drc_before: parallel efficiency"
-unit = ""
-digits = 2
-better = "higher"
-change = { abs = 0.05 }
-host_bound = true
-
-[[metric]]
-key = "cost.drc_before.speedup"
-stage = "synth"
-label = "drc_before: speedup"
-unit = ""
-digits = 2
-better = "higher"
-change = { abs = 0.05 }
-host_bound = true
 
 [[metric]]
 key = "buffer.nets_selected"
@@ -1674,56 +1082,6 @@ digits = 0
 better = "none"
 
 [[metric]]
-key = "cost.buffer.wall_s"
-stage = "synth"
-label = "buffer: wall time"
-unit = "s"
-digits = 2
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.buffer.cpu_s"
-stage = "synth"
-label = "buffer: CPU time"
-unit = "s"
-digits = 2
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.buffer.max_rss_mib"
-stage = "synth"
-label = "buffer: peak memory"
-unit = "MiB"
-digits = 0
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.buffer.efficiency"
-stage = "synth"
-label = "buffer: parallel efficiency"
-unit = ""
-digits = 2
-better = "higher"
-change = { abs = 0.05 }
-host_bound = true
-
-[[metric]]
-key = "cost.buffer.speedup"
-stage = "synth"
-label = "buffer: speedup"
-unit = ""
-digits = 2
-better = "higher"
-change = { abs = 0.05 }
-host_bound = true
-
-[[metric]]
 key = "drc_after.transition.checked"
 stage = "synth"
 label = "drc_after: transition checked"
@@ -1832,56 +1190,6 @@ digits = 0
 better = "none"
 
 [[metric]]
-key = "cost.drc_after.wall_s"
-stage = "synth"
-label = "drc_after: wall time"
-unit = "s"
-digits = 2
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.drc_after.cpu_s"
-stage = "synth"
-label = "drc_after: CPU time"
-unit = "s"
-digits = 2
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.drc_after.max_rss_mib"
-stage = "synth"
-label = "drc_after: peak memory"
-unit = "MiB"
-digits = 0
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.drc_after.efficiency"
-stage = "synth"
-label = "drc_after: parallel efficiency"
-unit = ""
-digits = 2
-better = "higher"
-change = { abs = 0.05 }
-host_bound = true
-
-[[metric]]
-key = "cost.drc_after.speedup"
-stage = "synth"
-label = "drc_after: speedup"
-unit = ""
-digits = 2
-better = "higher"
-change = { abs = 0.05 }
-host_bound = true
-
-[[metric]]
 key = "check.modules"
 stage = "synth"
 label = "check: modules"
@@ -1924,56 +1232,6 @@ better = "lower"
 change = { pct = 5 }
 
 [[metric]]
-key = "cost.check.wall_s"
-stage = "synth"
-label = "check: wall time"
-unit = "s"
-digits = 2
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.check.cpu_s"
-stage = "synth"
-label = "check: CPU time"
-unit = "s"
-digits = 2
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.check.max_rss_mib"
-stage = "synth"
-label = "check: peak memory"
-unit = "MiB"
-digits = 0
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.check.efficiency"
-stage = "synth"
-label = "check: parallel efficiency"
-unit = ""
-digits = 2
-better = "higher"
-change = { abs = 0.05 }
-host_bound = true
-
-[[metric]]
-key = "cost.check.speedup"
-stage = "synth"
-label = "check: speedup"
-unit = ""
-digits = 2
-better = "higher"
-change = { abs = 0.05 }
-host_bound = true
-
-[[metric]]
 key = "verilog.modules"
 stage = "synth"
 label = "verilog: modules"
@@ -1982,454 +1240,34 @@ digits = 0
 better = "none"
 
 [[metric]]
-key = "cost.verilog.wall_s"
+key = "timing_correlate.setup_wns_ps"
 stage = "synth"
-label = "verilog: wall time"
-unit = "s"
-digits = 2
-better = "lower"
-change = { pct = 10 }
-host_bound = true
+label = "timing_correlate: setup wns"
+unit = "ps"
+digits = 1
+better = "higher"
+change = { abs = 20 }
+stage_timing = true
 
 [[metric]]
-key = "cost.verilog.cpu_s"
+key = "timing_correlate.setup_tns_ps"
 stage = "synth"
-label = "verilog: CPU time"
-unit = "s"
-digits = 2
-better = "lower"
-change = { pct = 10 }
-host_bound = true
+label = "timing_correlate: setup tns"
+unit = "ps"
+digits = 0
+better = "higher"
+change = { pct = 5 }
+stage_timing = true
 
 [[metric]]
-key = "cost.verilog.max_rss_mib"
+key = "timing_correlate.violating"
 stage = "synth"
-label = "verilog: peak memory"
-unit = "MiB"
+label = "timing_correlate: violating"
+unit = ""
 digits = 0
 better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.verilog.efficiency"
-stage = "synth"
-label = "verilog: parallel efficiency"
-unit = ""
-digits = 2
-better = "higher"
-change = { abs = 0.05 }
-host_bound = true
-
-[[metric]]
-key = "cost.verilog.speedup"
-stage = "synth"
-label = "verilog: speedup"
-unit = ""
-digits = 2
-better = "higher"
-change = { abs = 0.05 }
-host_bound = true
-
-[[metric]]
-key = "cost.setup.wall_s"
-stage = "synth"
-label = "setup: wall time"
-unit = "s"
-digits = 2
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.setup.cpu_s"
-stage = "synth"
-label = "setup: CPU time"
-unit = "s"
-digits = 2
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.setup.max_rss_mib"
-stage = "synth"
-label = "setup: peak memory"
-unit = "MiB"
-digits = 0
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.setup.efficiency"
-stage = "synth"
-label = "setup: parallel efficiency"
-unit = ""
-digits = 2
-better = "higher"
-change = { abs = 0.05 }
-host_bound = true
-
-[[metric]]
-key = "cost.setup.speedup"
-stage = "synth"
-label = "setup: speedup"
-unit = ""
-digits = 2
-better = "higher"
-change = { abs = 0.05 }
-host_bound = true
-
-[[metric]]
-key = "cost.timing.wall_s"
-stage = "synth"
-label = "timing: wall time"
-unit = "s"
-digits = 2
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.timing.cpu_s"
-stage = "synth"
-label = "timing: CPU time"
-unit = "s"
-digits = 2
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.timing.max_rss_mib"
-stage = "synth"
-label = "timing: peak memory"
-unit = "MiB"
-digits = 0
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.timing.efficiency"
-stage = "synth"
-label = "timing: parallel efficiency"
-unit = ""
-digits = 2
-better = "higher"
-change = { abs = 0.05 }
-host_bound = true
-
-[[metric]]
-key = "cost.timing.speedup"
-stage = "synth"
-label = "timing: speedup"
-unit = ""
-digits = 2
-better = "higher"
-change = { abs = 0.05 }
-host_bound = true
-
-[[metric]]
-key = "cost.timing_estimate.wall_s"
-stage = "synth"
-label = "timing_estimate: wall time"
-unit = "s"
-digits = 2
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.timing_estimate.cpu_s"
-stage = "synth"
-label = "timing_estimate: CPU time"
-unit = "s"
-digits = 2
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.timing_estimate.max_rss_mib"
-stage = "synth"
-label = "timing_estimate: peak memory"
-unit = "MiB"
-digits = 0
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.timing_estimate.efficiency"
-stage = "synth"
-label = "timing_estimate: parallel efficiency"
-unit = ""
-digits = 2
-better = "higher"
-change = { abs = 0.05 }
-host_bound = true
-
-[[metric]]
-key = "cost.timing_estimate.speedup"
-stage = "synth"
-label = "timing_estimate: speedup"
-unit = ""
-digits = 2
-better = "higher"
-change = { abs = 0.05 }
-host_bound = true
-
-[[metric]]
-key = "cost.timing_estimate_design.wall_s"
-stage = "synth"
-label = "timing_estimate_design: wall time"
-unit = "s"
-digits = 2
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.timing_estimate_design.cpu_s"
-stage = "synth"
-label = "timing_estimate_design: CPU time"
-unit = "s"
-digits = 2
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.timing_estimate_design.max_rss_mib"
-stage = "synth"
-label = "timing_estimate_design: peak memory"
-unit = "MiB"
-digits = 0
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.timing_estimate_design.efficiency"
-stage = "synth"
-label = "timing_estimate_design: parallel efficiency"
-unit = ""
-digits = 2
-better = "higher"
-change = { abs = 0.05 }
-host_bound = true
-
-[[metric]]
-key = "cost.timing_estimate_design.speedup"
-stage = "synth"
-label = "timing_estimate_design: speedup"
-unit = ""
-digits = 2
-better = "higher"
-change = { abs = 0.05 }
-host_bound = true
-
-[[metric]]
-key = "cost.timing_correlate.wall_s"
-stage = "synth"
-label = "timing_correlate: wall time"
-unit = "s"
-digits = 2
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.timing_correlate.cpu_s"
-stage = "synth"
-label = "timing_correlate: CPU time"
-unit = "s"
-digits = 2
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.timing_correlate.max_rss_mib"
-stage = "synth"
-label = "timing_correlate: peak memory"
-unit = "MiB"
-digits = 0
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.timing_correlate.efficiency"
-stage = "synth"
-label = "timing_correlate: parallel efficiency"
-unit = ""
-digits = 2
-better = "higher"
-change = { abs = 0.05 }
-host_bound = true
-
-[[metric]]
-key = "cost.timing_correlate.speedup"
-stage = "synth"
-label = "timing_correlate: speedup"
-unit = ""
-digits = 2
-better = "higher"
-change = { abs = 0.05 }
-host_bound = true
-
-[[metric]]
-key = "cost.timing_correlate_design.wall_s"
-stage = "synth"
-label = "timing_correlate_design: wall time"
-unit = "s"
-digits = 2
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.timing_correlate_design.cpu_s"
-stage = "synth"
-label = "timing_correlate_design: CPU time"
-unit = "s"
-digits = 2
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.timing_correlate_design.max_rss_mib"
-stage = "synth"
-label = "timing_correlate_design: peak memory"
-unit = "MiB"
-digits = 0
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.timing_correlate_design.efficiency"
-stage = "synth"
-label = "timing_correlate_design: parallel efficiency"
-unit = ""
-digits = 2
-better = "higher"
-change = { abs = 0.05 }
-host_bound = true
-
-[[metric]]
-key = "cost.timing_correlate_design.speedup"
-stage = "synth"
-label = "timing_correlate_design: speedup"
-unit = ""
-digits = 2
-better = "higher"
-change = { abs = 0.05 }
-host_bound = true
-
-[[metric]]
-key = "cost.timing_opensta.wall_s"
-stage = "synth"
-label = "timing_opensta: wall time"
-unit = "s"
-digits = 2
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.timing_opensta.cpu_s"
-stage = "synth"
-label = "timing_opensta: CPU time"
-unit = "s"
-digits = 2
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.timing_opensta.max_rss_mib"
-stage = "synth"
-label = "timing_opensta: peak memory"
-unit = "MiB"
-digits = 0
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.timing_opensta.efficiency"
-stage = "synth"
-label = "timing_opensta: parallel efficiency"
-unit = ""
-digits = 2
-better = "higher"
-change = { abs = 0.05 }
-host_bound = true
-
-[[metric]]
-key = "cost.timing_opensta.speedup"
-stage = "synth"
-label = "timing_opensta: speedup"
-unit = ""
-digits = 2
-better = "higher"
-change = { abs = 0.05 }
-host_bound = true
-
-[[metric]]
-key = "cost.timing_cross.wall_s"
-stage = "synth"
-label = "timing_cross: wall time"
-unit = "s"
-digits = 2
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.timing_cross.cpu_s"
-stage = "synth"
-label = "timing_cross: CPU time"
-unit = "s"
-digits = 2
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.timing_cross.max_rss_mib"
-stage = "synth"
-label = "timing_cross: peak memory"
-unit = "MiB"
-digits = 0
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.timing_cross.efficiency"
-stage = "synth"
-label = "timing_cross: parallel efficiency"
-unit = ""
-digits = 2
-better = "higher"
-change = { abs = 0.05 }
-host_bound = true
-
-[[metric]]
-key = "cost.timing_cross.speedup"
-stage = "synth"
-label = "timing_cross: speedup"
-unit = ""
-digits = 2
-better = "higher"
-change = { abs = 0.05 }
-host_bound = true
+change = { pct = 5 }
+stage_timing = true
 
 [[metric]]
 key = "flatten.scopes"
@@ -2478,56 +1316,6 @@ label = "flatten: merged nets"
 unit = ""
 digits = 0
 better = "none"
-
-[[metric]]
-key = "cost.flatten.wall_s"
-stage = "placement"
-label = "flatten: wall time"
-unit = "s"
-digits = 2
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.flatten.cpu_s"
-stage = "placement"
-label = "flatten: CPU time"
-unit = "s"
-digits = 2
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.flatten.max_rss_mib"
-stage = "placement"
-label = "flatten: peak memory"
-unit = "MiB"
-digits = 0
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.flatten.efficiency"
-stage = "placement"
-label = "flatten: parallel efficiency"
-unit = ""
-digits = 2
-better = "higher"
-change = { abs = 0.05 }
-host_bound = true
-
-[[metric]]
-key = "cost.flatten.speedup"
-stage = "placement"
-label = "flatten: speedup"
-unit = ""
-digits = 2
-better = "higher"
-change = { abs = 0.05 }
-host_bound = true
 
 [[metric]]
 key = "floorplan.rows"
@@ -2603,156 +1391,6 @@ digits = 3
 better = "none"
 
 [[metric]]
-key = "cost.floorplan.wall_s"
-stage = "placement"
-label = "floorplan: wall time"
-unit = "s"
-digits = 2
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.floorplan.cpu_s"
-stage = "placement"
-label = "floorplan: CPU time"
-unit = "s"
-digits = 2
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.floorplan.max_rss_mib"
-stage = "placement"
-label = "floorplan: peak memory"
-unit = "MiB"
-digits = 0
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.floorplan.efficiency"
-stage = "placement"
-label = "floorplan: parallel efficiency"
-unit = ""
-digits = 2
-better = "higher"
-change = { abs = 0.05 }
-host_bound = true
-
-[[metric]]
-key = "cost.floorplan.speedup"
-stage = "placement"
-label = "floorplan: speedup"
-unit = ""
-digits = 2
-better = "higher"
-change = { abs = 0.05 }
-host_bound = true
-
-[[metric]]
-key = "cost.place_macros.wall_s"
-stage = "placement"
-label = "place_macros: wall time"
-unit = "s"
-digits = 2
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.place_macros.cpu_s"
-stage = "placement"
-label = "place_macros: CPU time"
-unit = "s"
-digits = 2
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.place_macros.max_rss_mib"
-stage = "placement"
-label = "place_macros: peak memory"
-unit = "MiB"
-digits = 0
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.place_macros.efficiency"
-stage = "placement"
-label = "place_macros: parallel efficiency"
-unit = ""
-digits = 2
-better = "higher"
-change = { abs = 0.05 }
-host_bound = true
-
-[[metric]]
-key = "cost.place_macros.speedup"
-stage = "placement"
-label = "place_macros: speedup"
-unit = ""
-digits = 2
-better = "higher"
-change = { abs = 0.05 }
-host_bound = true
-
-[[metric]]
-key = "cost.halos.wall_s"
-stage = "placement"
-label = "halos: wall time"
-unit = "s"
-digits = 2
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.halos.cpu_s"
-stage = "placement"
-label = "halos: CPU time"
-unit = "s"
-digits = 2
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.halos.max_rss_mib"
-stage = "placement"
-label = "halos: peak memory"
-unit = "MiB"
-digits = 0
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.halos.efficiency"
-stage = "placement"
-label = "halos: parallel efficiency"
-unit = ""
-digits = 2
-better = "higher"
-change = { abs = 0.05 }
-host_bound = true
-
-[[metric]]
-key = "cost.halos.speedup"
-stage = "placement"
-label = "halos: speedup"
-unit = ""
-digits = 2
-better = "higher"
-change = { abs = 0.05 }
-host_bound = true
-
-[[metric]]
 key = "taps.taps"
 stage = "placement"
 label = "taps: taps"
@@ -2777,56 +1415,6 @@ digits = 0
 better = "none"
 
 [[metric]]
-key = "cost.taps.wall_s"
-stage = "placement"
-label = "taps: wall time"
-unit = "s"
-digits = 2
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.taps.cpu_s"
-stage = "placement"
-label = "taps: CPU time"
-unit = "s"
-digits = 2
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.taps.max_rss_mib"
-stage = "placement"
-label = "taps: peak memory"
-unit = "MiB"
-digits = 0
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.taps.efficiency"
-stage = "placement"
-label = "taps: parallel efficiency"
-unit = ""
-digits = 2
-better = "higher"
-change = { abs = 0.05 }
-host_bound = true
-
-[[metric]]
-key = "cost.taps.speedup"
-stage = "placement"
-label = "taps: speedup"
-unit = ""
-digits = 2
-better = "higher"
-change = { abs = 0.05 }
-host_bound = true
-
-[[metric]]
 key = "supply.connected_pins"
 stage = "placement"
 label = "supply: connected pins"
@@ -2844,154 +1432,20 @@ better = "lower"
 change = { pct = 5 }
 
 [[metric]]
-key = "cost.supply.wall_s"
+key = "pdn.built.*.segments"
 stage = "placement"
-label = "supply: wall time"
-unit = "s"
-digits = 2
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.supply.cpu_s"
-stage = "placement"
-label = "supply: CPU time"
-unit = "s"
-digits = 2
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.supply.max_rss_mib"
-stage = "placement"
-label = "supply: peak memory"
-unit = "MiB"
+label = "pdn: built segments"
+unit = ""
 digits = 0
-better = "lower"
-change = { pct = 10 }
-host_bound = true
+better = "none"
 
 [[metric]]
-key = "cost.supply.efficiency"
+key = "pdn.built.*.vias"
 stage = "placement"
-label = "supply: parallel efficiency"
+label = "pdn: built vias"
 unit = ""
-digits = 2
-better = "higher"
-change = { abs = 0.05 }
-host_bound = true
-
-[[metric]]
-key = "cost.supply.speedup"
-stage = "placement"
-label = "supply: speedup"
-unit = ""
-digits = 2
-better = "higher"
-change = { abs = 0.05 }
-host_bound = true
-
-[[metric]]
-key = "cost.pdn_plan.wall_s"
-stage = "placement"
-label = "pdn_plan: wall time"
-unit = "s"
-digits = 2
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.pdn_plan.cpu_s"
-stage = "placement"
-label = "pdn_plan: CPU time"
-unit = "s"
-digits = 2
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.pdn_plan.max_rss_mib"
-stage = "placement"
-label = "pdn_plan: peak memory"
-unit = "MiB"
 digits = 0
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.pdn_plan.efficiency"
-stage = "placement"
-label = "pdn_plan: parallel efficiency"
-unit = ""
-digits = 2
-better = "higher"
-change = { abs = 0.05 }
-host_bound = true
-
-[[metric]]
-key = "cost.pdn_plan.speedup"
-stage = "placement"
-label = "pdn_plan: speedup"
-unit = ""
-digits = 2
-better = "higher"
-change = { abs = 0.05 }
-host_bound = true
-
-[[metric]]
-key = "cost.pdn.wall_s"
-stage = "placement"
-label = "pdn: wall time"
-unit = "s"
-digits = 2
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.pdn.cpu_s"
-stage = "placement"
-label = "pdn: CPU time"
-unit = "s"
-digits = 2
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.pdn.max_rss_mib"
-stage = "placement"
-label = "pdn: peak memory"
-unit = "MiB"
-digits = 0
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.pdn.efficiency"
-stage = "placement"
-label = "pdn: parallel efficiency"
-unit = ""
-digits = 2
-better = "higher"
-change = { abs = 0.05 }
-host_bound = true
-
-[[metric]]
-key = "cost.pdn.speedup"
-stage = "placement"
-label = "pdn: speedup"
-unit = ""
-digits = 2
-better = "higher"
-change = { abs = 0.05 }
-host_bound = true
+better = "none"
 
 [[metric]]
 key = "pdn_check.pins"
@@ -3072,56 +1526,6 @@ better = "lower"
 change = { pct = 5 }
 
 [[metric]]
-key = "cost.pdn_check.wall_s"
-stage = "placement"
-label = "pdn_check: wall time"
-unit = "s"
-digits = 2
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.pdn_check.cpu_s"
-stage = "placement"
-label = "pdn_check: CPU time"
-unit = "s"
-digits = 2
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.pdn_check.max_rss_mib"
-stage = "placement"
-label = "pdn_check: peak memory"
-unit = "MiB"
-digits = 0
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.pdn_check.efficiency"
-stage = "placement"
-label = "pdn_check: parallel efficiency"
-unit = ""
-digits = 2
-better = "higher"
-change = { abs = 0.05 }
-host_bound = true
-
-[[metric]]
-key = "cost.pdn_check.speedup"
-stage = "placement"
-label = "pdn_check: speedup"
-unit = ""
-digits = 2
-better = "higher"
-change = { abs = 0.05 }
-host_bound = true
-
-[[metric]]
 key = "split_ties.nets_split"
 stage = "placement"
 label = "split_ties: nets split"
@@ -3160,56 +1564,6 @@ label = "split_ties: nets skipped"
 unit = ""
 digits = 0
 better = "none"
-
-[[metric]]
-key = "cost.split_ties.wall_s"
-stage = "placement"
-label = "split_ties: wall time"
-unit = "s"
-digits = 2
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.split_ties.cpu_s"
-stage = "placement"
-label = "split_ties: CPU time"
-unit = "s"
-digits = 2
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.split_ties.max_rss_mib"
-stage = "placement"
-label = "split_ties: peak memory"
-unit = "MiB"
-digits = 0
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.split_ties.efficiency"
-stage = "placement"
-label = "split_ties: parallel efficiency"
-unit = ""
-digits = 2
-better = "higher"
-change = { abs = 0.05 }
-host_bound = true
-
-[[metric]]
-key = "cost.split_ties.speedup"
-stage = "placement"
-label = "split_ties: speedup"
-unit = ""
-digits = 2
-better = "higher"
-change = { abs = 0.05 }
-host_bound = true
 
 [[metric]]
 key = "global_first.cells"
@@ -3253,56 +1607,6 @@ better = "lower"
 change = { pct = 1 }
 
 [[metric]]
-key = "cost.global_first.wall_s"
-stage = "placement"
-label = "global_first: wall time"
-unit = "s"
-digits = 2
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.global_first.cpu_s"
-stage = "placement"
-label = "global_first: CPU time"
-unit = "s"
-digits = 2
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.global_first.max_rss_mib"
-stage = "placement"
-label = "global_first: peak memory"
-unit = "MiB"
-digits = 0
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.global_first.efficiency"
-stage = "placement"
-label = "global_first: parallel efficiency"
-unit = ""
-digits = 2
-better = "higher"
-change = { abs = 0.05 }
-host_bound = true
-
-[[metric]]
-key = "cost.global_first.speedup"
-stage = "placement"
-label = "global_first: speedup"
-unit = ""
-digits = 2
-better = "higher"
-change = { abs = 0.05 }
-host_bound = true
-
-[[metric]]
 key = "pins.placed"
 stage = "placement"
 label = "pins: placed"
@@ -3334,56 +1638,6 @@ unit = "dbu"
 digits = 0
 better = "lower"
 change = { pct = 1 }
-
-[[metric]]
-key = "cost.pins.wall_s"
-stage = "placement"
-label = "pins: wall time"
-unit = "s"
-digits = 2
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.pins.cpu_s"
-stage = "placement"
-label = "pins: CPU time"
-unit = "s"
-digits = 2
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.pins.max_rss_mib"
-stage = "placement"
-label = "pins: peak memory"
-unit = "MiB"
-digits = 0
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.pins.efficiency"
-stage = "placement"
-label = "pins: parallel efficiency"
-unit = ""
-digits = 2
-better = "higher"
-change = { abs = 0.05 }
-host_bound = true
-
-[[metric]]
-key = "cost.pins.speedup"
-stage = "placement"
-label = "pins: speedup"
-unit = ""
-digits = 2
-better = "higher"
-change = { abs = 0.05 }
-host_bound = true
 
 [[metric]]
 key = "global.cells"
@@ -3427,56 +1681,6 @@ better = "lower"
 change = { pct = 1 }
 
 [[metric]]
-key = "cost.global.wall_s"
-stage = "placement"
-label = "global: wall time"
-unit = "s"
-digits = 2
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.global.cpu_s"
-stage = "placement"
-label = "global: CPU time"
-unit = "s"
-digits = 2
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.global.max_rss_mib"
-stage = "placement"
-label = "global: peak memory"
-unit = "MiB"
-digits = 0
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.global.efficiency"
-stage = "placement"
-label = "global: parallel efficiency"
-unit = ""
-digits = 2
-better = "higher"
-change = { abs = 0.05 }
-host_bound = true
-
-[[metric]]
-key = "cost.global.speedup"
-stage = "placement"
-label = "global: speedup"
-unit = ""
-digits = 2
-better = "higher"
-change = { abs = 0.05 }
-host_bound = true
-
-[[metric]]
 key = "pins_again.placed"
 stage = "placement"
 label = "pins_again: placed"
@@ -3508,56 +1712,6 @@ unit = "dbu"
 digits = 0
 better = "lower"
 change = { pct = 1 }
-
-[[metric]]
-key = "cost.pins_again.wall_s"
-stage = "placement"
-label = "pins_again: wall time"
-unit = "s"
-digits = 2
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.pins_again.cpu_s"
-stage = "placement"
-label = "pins_again: CPU time"
-unit = "s"
-digits = 2
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.pins_again.max_rss_mib"
-stage = "placement"
-label = "pins_again: peak memory"
-unit = "MiB"
-digits = 0
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.pins_again.efficiency"
-stage = "placement"
-label = "pins_again: parallel efficiency"
-unit = ""
-digits = 2
-better = "higher"
-change = { abs = 0.05 }
-host_bound = true
-
-[[metric]]
-key = "cost.pins_again.speedup"
-stage = "placement"
-label = "pins_again: speedup"
-unit = ""
-digits = 2
-better = "higher"
-change = { abs = 0.05 }
-host_bound = true
 
 [[metric]]
 key = "repair.nets_selected"
@@ -3868,56 +2022,6 @@ digits = 0
 better = "none"
 
 [[metric]]
-key = "cost.repair.wall_s"
-stage = "placement"
-label = "repair: wall time"
-unit = "s"
-digits = 2
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.repair.cpu_s"
-stage = "placement"
-label = "repair: CPU time"
-unit = "s"
-digits = 2
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.repair.max_rss_mib"
-stage = "placement"
-label = "repair: peak memory"
-unit = "MiB"
-digits = 0
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.repair.efficiency"
-stage = "placement"
-label = "repair: parallel efficiency"
-unit = ""
-digits = 2
-better = "higher"
-change = { abs = 0.05 }
-host_bound = true
-
-[[metric]]
-key = "cost.repair.speedup"
-stage = "placement"
-label = "repair: speedup"
-unit = ""
-digits = 2
-better = "higher"
-change = { abs = 0.05 }
-host_bound = true
-
-[[metric]]
 key = "timing_gp.start.setup_wns_ps"
 stage = "placement"
 label = "timing_gp: start setup wns"
@@ -4082,56 +2186,6 @@ digits = 0
 better = "none"
 
 [[metric]]
-key = "cost.timing_gp.wall_s"
-stage = "placement"
-label = "timing_gp: wall time"
-unit = "s"
-digits = 2
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.timing_gp.cpu_s"
-stage = "placement"
-label = "timing_gp: CPU time"
-unit = "s"
-digits = 2
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.timing_gp.max_rss_mib"
-stage = "placement"
-label = "timing_gp: peak memory"
-unit = "MiB"
-digits = 0
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.timing_gp.efficiency"
-stage = "placement"
-label = "timing_gp: parallel efficiency"
-unit = ""
-digits = 2
-better = "higher"
-change = { abs = 0.05 }
-host_bound = true
-
-[[metric]]
-key = "cost.timing_gp.speedup"
-stage = "placement"
-label = "timing_gp: speedup"
-unit = ""
-digits = 2
-better = "higher"
-change = { abs = 0.05 }
-host_bound = true
-
-[[metric]]
 key = "legalize.cells"
 stage = "placement"
 label = "legalize: cells"
@@ -4183,106 +2237,6 @@ better = "lower"
 change = { pct = 1 }
 
 [[metric]]
-key = "cost.legalize.wall_s"
-stage = "placement"
-label = "legalize: wall time"
-unit = "s"
-digits = 2
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.legalize.cpu_s"
-stage = "placement"
-label = "legalize: CPU time"
-unit = "s"
-digits = 2
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.legalize.max_rss_mib"
-stage = "placement"
-label = "legalize: peak memory"
-unit = "MiB"
-digits = 0
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.legalize.efficiency"
-stage = "placement"
-label = "legalize: parallel efficiency"
-unit = ""
-digits = 2
-better = "higher"
-change = { abs = 0.05 }
-host_bound = true
-
-[[metric]]
-key = "cost.legalize.speedup"
-stage = "placement"
-label = "legalize: speedup"
-unit = ""
-digits = 2
-better = "higher"
-change = { abs = 0.05 }
-host_bound = true
-
-[[metric]]
-key = "cost.legalize_halo.wall_s"
-stage = "placement"
-label = "legalize_halo: wall time"
-unit = "s"
-digits = 2
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.legalize_halo.cpu_s"
-stage = "placement"
-label = "legalize_halo: CPU time"
-unit = "s"
-digits = 2
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.legalize_halo.max_rss_mib"
-stage = "placement"
-label = "legalize_halo: peak memory"
-unit = "MiB"
-digits = 0
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.legalize_halo.efficiency"
-stage = "placement"
-label = "legalize_halo: parallel efficiency"
-unit = ""
-digits = 2
-better = "higher"
-change = { abs = 0.05 }
-host_bound = true
-
-[[metric]]
-key = "cost.legalize_halo.speedup"
-stage = "placement"
-label = "legalize_halo: speedup"
-unit = ""
-digits = 2
-better = "higher"
-change = { abs = 0.05 }
-host_bound = true
-
-[[metric]]
 key = "detailed.rounds"
 stage = "placement"
 label = "detailed: rounds"
@@ -4314,56 +2268,6 @@ unit = "dbu"
 digits = 0
 better = "lower"
 change = { pct = 1 }
-
-[[metric]]
-key = "cost.detailed.wall_s"
-stage = "placement"
-label = "detailed: wall time"
-unit = "s"
-digits = 2
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.detailed.cpu_s"
-stage = "placement"
-label = "detailed: CPU time"
-unit = "s"
-digits = 2
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.detailed.max_rss_mib"
-stage = "placement"
-label = "detailed: peak memory"
-unit = "MiB"
-digits = 0
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.detailed.efficiency"
-stage = "placement"
-label = "detailed: parallel efficiency"
-unit = ""
-digits = 2
-better = "higher"
-change = { abs = 0.05 }
-host_bound = true
-
-[[metric]]
-key = "cost.detailed.speedup"
-stage = "placement"
-label = "detailed: speedup"
-unit = ""
-digits = 2
-better = "higher"
-change = { abs = 0.05 }
-host_bound = true
 
 [[metric]]
 key = "repair_legal.nets_selected"
@@ -4675,56 +2579,6 @@ unit = "dbu"
 digits = 0
 better = "lower"
 change = { pct = 1 }
-
-[[metric]]
-key = "cost.repair_legal.wall_s"
-stage = "placement"
-label = "repair_legal: wall time"
-unit = "s"
-digits = 2
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.repair_legal.cpu_s"
-stage = "placement"
-label = "repair_legal: CPU time"
-unit = "s"
-digits = 2
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.repair_legal.max_rss_mib"
-stage = "placement"
-label = "repair_legal: peak memory"
-unit = "MiB"
-digits = 0
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.repair_legal.efficiency"
-stage = "placement"
-label = "repair_legal: parallel efficiency"
-unit = ""
-digits = 2
-better = "higher"
-change = { abs = 0.05 }
-host_bound = true
-
-[[metric]]
-key = "cost.repair_legal.speedup"
-stage = "placement"
-label = "repair_legal: speedup"
-unit = ""
-digits = 2
-better = "higher"
-change = { abs = 0.05 }
-host_bound = true
 
 [[metric]]
 key = "timing_legal.start.setup_wns_ps"
@@ -5104,56 +2958,6 @@ digits = 0
 better = "none"
 
 [[metric]]
-key = "cost.timing_legal.wall_s"
-stage = "placement"
-label = "timing_legal: wall time"
-unit = "s"
-digits = 2
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.timing_legal.cpu_s"
-stage = "placement"
-label = "timing_legal: CPU time"
-unit = "s"
-digits = 2
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.timing_legal.max_rss_mib"
-stage = "placement"
-label = "timing_legal: peak memory"
-unit = "MiB"
-digits = 0
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.timing_legal.efficiency"
-stage = "placement"
-label = "timing_legal: parallel efficiency"
-unit = ""
-digits = 2
-better = "higher"
-change = { abs = 0.05 }
-host_bound = true
-
-[[metric]]
-key = "cost.timing_legal.speedup"
-stage = "placement"
-label = "timing_legal: speedup"
-unit = ""
-digits = 2
-better = "higher"
-change = { abs = 0.05 }
-host_bound = true
-
-[[metric]]
 key = "legalize_new.cells"
 stage = "placement"
 label = "legalize_new: cells"
@@ -5205,56 +3009,6 @@ better = "lower"
 change = { pct = 1 }
 
 [[metric]]
-key = "cost.legalize_new.wall_s"
-stage = "placement"
-label = "legalize_new: wall time"
-unit = "s"
-digits = 2
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.legalize_new.cpu_s"
-stage = "placement"
-label = "legalize_new: CPU time"
-unit = "s"
-digits = 2
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.legalize_new.max_rss_mib"
-stage = "placement"
-label = "legalize_new: peak memory"
-unit = "MiB"
-digits = 0
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.legalize_new.efficiency"
-stage = "placement"
-label = "legalize_new: parallel efficiency"
-unit = ""
-digits = 2
-better = "higher"
-change = { abs = 0.05 }
-host_bound = true
-
-[[metric]]
-key = "cost.legalize_new.speedup"
-stage = "placement"
-label = "legalize_new: speedup"
-unit = ""
-digits = 2
-better = "higher"
-change = { abs = 0.05 }
-host_bound = true
-
-[[metric]]
 key = "cts_check.trees"
 stage = "cts"
 label = "cts_check: trees"
@@ -5295,56 +3049,6 @@ unit = ""
 digits = 0
 better = "lower"
 change = { pct = 5 }
-
-[[metric]]
-key = "cost.cts_check.wall_s"
-stage = "cts"
-label = "cts_check: wall time"
-unit = "s"
-digits = 2
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.cts_check.cpu_s"
-stage = "cts"
-label = "cts_check: CPU time"
-unit = "s"
-digits = 2
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.cts_check.max_rss_mib"
-stage = "cts"
-label = "cts_check: peak memory"
-unit = "MiB"
-digits = 0
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.cts_check.efficiency"
-stage = "cts"
-label = "cts_check: parallel efficiency"
-unit = ""
-digits = 2
-better = "higher"
-change = { abs = 0.05 }
-host_bound = true
-
-[[metric]]
-key = "cost.cts_check.speedup"
-stage = "cts"
-label = "cts_check: speedup"
-unit = ""
-digits = 2
-better = "higher"
-change = { abs = 0.05 }
-host_bound = true
 
 [[metric]]
 key = "cts.trees"
@@ -5448,56 +3152,6 @@ unit = "dbu"
 digits = 0
 better = "lower"
 change = { pct = 5 }
-
-[[metric]]
-key = "cost.cts.wall_s"
-stage = "cts"
-label = "cts: wall time"
-unit = "s"
-digits = 2
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.cts.cpu_s"
-stage = "cts"
-label = "cts: CPU time"
-unit = "s"
-digits = 2
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.cts.max_rss_mib"
-stage = "cts"
-label = "cts: peak memory"
-unit = "MiB"
-digits = 0
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.cts.efficiency"
-stage = "cts"
-label = "cts: parallel efficiency"
-unit = ""
-digits = 2
-better = "higher"
-change = { abs = 0.05 }
-host_bound = true
-
-[[metric]]
-key = "cost.cts.speedup"
-stage = "cts"
-label = "cts: speedup"
-unit = ""
-digits = 2
-better = "higher"
-change = { abs = 0.05 }
-host_bound = true
 
 [[metric]]
 key = "cts_refine.before.latency_max_ps"
@@ -5658,104 +3312,20 @@ digits = 0
 better = "none"
 
 [[metric]]
-key = "cost.cts_refine.wall_s"
+key = "io_latency.clocks.*.sinks"
 stage = "cts"
-label = "cts_refine: wall time"
-unit = "s"
-digits = 2
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.cts_refine.cpu_s"
-stage = "cts"
-label = "cts_refine: CPU time"
-unit = "s"
-digits = 2
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.cts_refine.max_rss_mib"
-stage = "cts"
-label = "cts_refine: peak memory"
-unit = "MiB"
+label = "io_latency: clock sinks"
+unit = ""
 digits = 0
-better = "lower"
-change = { pct = 10 }
-host_bound = true
+better = "none"
 
 [[metric]]
-key = "cost.cts_refine.efficiency"
+key = "io_latency.clocks.*.median_ps"
 stage = "cts"
-label = "cts_refine: parallel efficiency"
-unit = ""
-digits = 2
-better = "higher"
-change = { abs = 0.05 }
-host_bound = true
-
-[[metric]]
-key = "cost.cts_refine.speedup"
-stage = "cts"
-label = "cts_refine: speedup"
-unit = ""
-digits = 2
-better = "higher"
-change = { abs = 0.05 }
-host_bound = true
-
-[[metric]]
-key = "cost.io_latency.wall_s"
-stage = "cts"
-label = "io_latency: wall time"
-unit = "s"
-digits = 2
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.io_latency.cpu_s"
-stage = "cts"
-label = "io_latency: CPU time"
-unit = "s"
-digits = 2
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.io_latency.max_rss_mib"
-stage = "cts"
-label = "io_latency: peak memory"
-unit = "MiB"
-digits = 0
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.io_latency.efficiency"
-stage = "cts"
-label = "io_latency: parallel efficiency"
-unit = ""
-digits = 2
-better = "higher"
-change = { abs = 0.05 }
-host_bound = true
-
-[[metric]]
-key = "cost.io_latency.speedup"
-stage = "cts"
-label = "io_latency: speedup"
-unit = ""
-digits = 2
-better = "higher"
-change = { abs = 0.05 }
-host_bound = true
+label = "io_latency: clock median latency"
+unit = "ps"
+digits = 1
+better = "none"
 
 [[metric]]
 key = "timing_cts.start.setup_wns_ps"
@@ -5920,56 +3490,6 @@ label = "timing_cts: placements tried"
 unit = ""
 digits = 0
 better = "none"
-
-[[metric]]
-key = "cost.timing_cts.wall_s"
-stage = "cts"
-label = "timing_cts: wall time"
-unit = "s"
-digits = 2
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.timing_cts.cpu_s"
-stage = "cts"
-label = "timing_cts: CPU time"
-unit = "s"
-digits = 2
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.timing_cts.max_rss_mib"
-stage = "cts"
-label = "timing_cts: peak memory"
-unit = "MiB"
-digits = 0
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.timing_cts.efficiency"
-stage = "cts"
-label = "timing_cts: parallel efficiency"
-unit = ""
-digits = 2
-better = "higher"
-change = { abs = 0.05 }
-host_bound = true
-
-[[metric]]
-key = "cost.timing_cts.speedup"
-stage = "cts"
-label = "timing_cts: speedup"
-unit = ""
-digits = 2
-better = "higher"
-change = { abs = 0.05 }
-host_bound = true
 
 [[metric]]
 key = "timing_hold.start.setup_wns_ps"
@@ -6205,56 +3725,6 @@ label = "timing_hold: hold hold endpoints left"
 unit = ""
 digits = 0
 better = "none"
-
-[[metric]]
-key = "cost.timing_hold.wall_s"
-stage = "cts"
-label = "timing_hold: wall time"
-unit = "s"
-digits = 2
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.timing_hold.cpu_s"
-stage = "cts"
-label = "timing_hold: CPU time"
-unit = "s"
-digits = 2
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.timing_hold.max_rss_mib"
-stage = "cts"
-label = "timing_hold: peak memory"
-unit = "MiB"
-digits = 0
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.timing_hold.efficiency"
-stage = "cts"
-label = "timing_hold: parallel efficiency"
-unit = ""
-digits = 2
-better = "higher"
-change = { abs = 0.05 }
-host_bound = true
-
-[[metric]]
-key = "cost.timing_hold.speedup"
-stage = "cts"
-label = "timing_hold: speedup"
-unit = ""
-digits = 2
-better = "higher"
-change = { abs = 0.05 }
-host_bound = true
 
 [[metric]]
 key = "repair_last.nets_selected"
@@ -6568,56 +4038,6 @@ better = "lower"
 change = { pct = 1 }
 
 [[metric]]
-key = "cost.repair_last.wall_s"
-stage = "cts"
-label = "repair_last: wall time"
-unit = "s"
-digits = 2
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.repair_last.cpu_s"
-stage = "cts"
-label = "repair_last: CPU time"
-unit = "s"
-digits = 2
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.repair_last.max_rss_mib"
-stage = "cts"
-label = "repair_last: peak memory"
-unit = "MiB"
-digits = 0
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.repair_last.efficiency"
-stage = "cts"
-label = "repair_last: parallel efficiency"
-unit = ""
-digits = 2
-better = "higher"
-change = { abs = 0.05 }
-host_bound = true
-
-[[metric]]
-key = "cost.repair_last.speedup"
-stage = "cts"
-label = "repair_last: speedup"
-unit = ""
-digits = 2
-better = "higher"
-change = { abs = 0.05 }
-host_bound = true
-
-[[metric]]
 key = "repair_again.nets_selected"
 stage = "cts"
 label = "repair_again: nets selected"
@@ -6927,56 +4347,6 @@ unit = "dbu"
 digits = 0
 better = "lower"
 change = { pct = 1 }
-
-[[metric]]
-key = "cost.repair_again.wall_s"
-stage = "cts"
-label = "repair_again: wall time"
-unit = "s"
-digits = 2
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.repair_again.cpu_s"
-stage = "cts"
-label = "repair_again: CPU time"
-unit = "s"
-digits = 2
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.repair_again.max_rss_mib"
-stage = "cts"
-label = "repair_again: peak memory"
-unit = "MiB"
-digits = 0
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.repair_again.efficiency"
-stage = "cts"
-label = "repair_again: parallel efficiency"
-unit = ""
-digits = 2
-better = "higher"
-change = { abs = 0.05 }
-host_bound = true
-
-[[metric]]
-key = "cost.repair_again.speedup"
-stage = "cts"
-label = "repair_again: speedup"
-unit = ""
-digits = 2
-better = "higher"
-change = { abs = 0.05 }
-host_bound = true
 
 [[metric]]
 key = "repair_third.nets_selected"
@@ -7290,56 +4660,6 @@ better = "lower"
 change = { pct = 1 }
 
 [[metric]]
-key = "cost.repair_third.wall_s"
-stage = "cts"
-label = "repair_third: wall time"
-unit = "s"
-digits = 2
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.repair_third.cpu_s"
-stage = "cts"
-label = "repair_third: CPU time"
-unit = "s"
-digits = 2
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.repair_third.max_rss_mib"
-stage = "cts"
-label = "repair_third: peak memory"
-unit = "MiB"
-digits = 0
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.repair_third.efficiency"
-stage = "cts"
-label = "repair_third: parallel efficiency"
-unit = ""
-digits = 2
-better = "higher"
-change = { abs = 0.05 }
-host_bound = true
-
-[[metric]]
-key = "cost.repair_third.speedup"
-stage = "cts"
-label = "repair_third: speedup"
-unit = ""
-digits = 2
-better = "higher"
-change = { abs = 0.05 }
-host_bound = true
-
-[[metric]]
 key = "repair_fourth.nets_selected"
 stage = "cts"
 label = "repair_fourth: nets selected"
@@ -7651,106 +4971,6 @@ better = "lower"
 change = { pct = 1 }
 
 [[metric]]
-key = "cost.repair_fourth.wall_s"
-stage = "cts"
-label = "repair_fourth: wall time"
-unit = "s"
-digits = 2
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.repair_fourth.cpu_s"
-stage = "cts"
-label = "repair_fourth: CPU time"
-unit = "s"
-digits = 2
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.repair_fourth.max_rss_mib"
-stage = "cts"
-label = "repair_fourth: peak memory"
-unit = "MiB"
-digits = 0
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.repair_fourth.efficiency"
-stage = "cts"
-label = "repair_fourth: parallel efficiency"
-unit = ""
-digits = 2
-better = "higher"
-change = { abs = 0.05 }
-host_bound = true
-
-[[metric]]
-key = "cost.repair_fourth.speedup"
-stage = "cts"
-label = "repair_fourth: speedup"
-unit = ""
-digits = 2
-better = "higher"
-change = { abs = 0.05 }
-host_bound = true
-
-[[metric]]
-key = "cost.cts_report.wall_s"
-stage = "cts"
-label = "cts_report: wall time"
-unit = "s"
-digits = 2
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.cts_report.cpu_s"
-stage = "cts"
-label = "cts_report: CPU time"
-unit = "s"
-digits = 2
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.cts_report.max_rss_mib"
-stage = "cts"
-label = "cts_report: peak memory"
-unit = "MiB"
-digits = 0
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.cts_report.efficiency"
-stage = "cts"
-label = "cts_report: parallel efficiency"
-unit = ""
-digits = 2
-better = "higher"
-change = { abs = 0.05 }
-host_bound = true
-
-[[metric]]
-key = "cost.cts_report.speedup"
-stage = "cts"
-label = "cts_report: speedup"
-unit = ""
-digits = 2
-better = "higher"
-change = { abs = 0.05 }
-host_bound = true
-
-[[metric]]
 key = "place_check.hpwl_dbu"
 stage = "cts"
 label = "place_check: hpwl"
@@ -7774,56 +4994,6 @@ label = "place_check: nets"
 unit = ""
 digits = 0
 better = "none"
-
-[[metric]]
-key = "cost.place_check.wall_s"
-stage = "cts"
-label = "place_check: wall time"
-unit = "s"
-digits = 2
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.place_check.cpu_s"
-stage = "cts"
-label = "place_check: CPU time"
-unit = "s"
-digits = 2
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.place_check.max_rss_mib"
-stage = "cts"
-label = "place_check: peak memory"
-unit = "MiB"
-digits = 0
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.place_check.efficiency"
-stage = "cts"
-label = "place_check: parallel efficiency"
-unit = ""
-digits = 2
-better = "higher"
-change = { abs = 0.05 }
-host_bound = true
-
-[[metric]]
-key = "cost.place_check.speedup"
-stage = "cts"
-label = "place_check: speedup"
-unit = ""
-digits = 2
-better = "higher"
-change = { abs = 0.05 }
-host_bound = true
 
 [[metric]]
 key = "drc.transition.checked"
@@ -7932,106 +5102,6 @@ label = "drc: assumed fanout loads"
 unit = ""
 digits = 0
 better = "none"
-
-[[metric]]
-key = "cost.drc.wall_s"
-stage = "cts"
-label = "drc: wall time"
-unit = "s"
-digits = 2
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.drc.cpu_s"
-stage = "cts"
-label = "drc: CPU time"
-unit = "s"
-digits = 2
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.drc.max_rss_mib"
-stage = "cts"
-label = "drc: peak memory"
-unit = "MiB"
-digits = 0
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.drc.efficiency"
-stage = "cts"
-label = "drc: parallel efficiency"
-unit = ""
-digits = 2
-better = "higher"
-change = { abs = 0.05 }
-host_bound = true
-
-[[metric]]
-key = "cost.drc.speedup"
-stage = "cts"
-label = "drc: speedup"
-unit = ""
-digits = 2
-better = "higher"
-change = { abs = 0.05 }
-host_bound = true
-
-[[metric]]
-key = "cost.def.wall_s"
-stage = "cts"
-label = "def: wall time"
-unit = "s"
-digits = 2
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.def.cpu_s"
-stage = "cts"
-label = "def: CPU time"
-unit = "s"
-digits = 2
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.def.max_rss_mib"
-stage = "cts"
-label = "def: peak memory"
-unit = "MiB"
-digits = 0
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.def.efficiency"
-stage = "cts"
-label = "def: parallel efficiency"
-unit = ""
-digits = 2
-better = "higher"
-change = { abs = 0.05 }
-host_bound = true
-
-[[metric]]
-key = "cost.def.speedup"
-stage = "cts"
-label = "def: speedup"
-unit = ""
-digits = 2
-better = "higher"
-change = { abs = 0.05 }
-host_bound = true
 
 [[metric]]
 key = "groute.nets_routed"
@@ -8179,54 +5249,47 @@ digits = 0
 better = "none"
 
 [[metric]]
-key = "cost.groute.wall_s"
+key = "groute.layers.*.wirelength_um"
 stage = "routing"
-label = "groute: wall time"
-unit = "s"
-digits = 2
+label = "groute: layer wirelength"
+unit = "um"
+digits = 1
 better = "lower"
-change = { pct = 10 }
-host_bound = true
+change = { pct = 1 }
 
 [[metric]]
-key = "cost.groute.cpu_s"
+key = "groute.layers.*.demand_um"
 stage = "routing"
-label = "groute: CPU time"
-unit = "s"
-digits = 2
-better = "lower"
-change = { pct = 10 }
-host_bound = true
+label = "groute: layer demand"
+unit = "um"
+digits = 1
+better = "none"
 
 [[metric]]
-key = "cost.groute.max_rss_mib"
+key = "groute.layers.*.capacity_um"
 stage = "routing"
-label = "groute: peak memory"
-unit = "MiB"
+label = "groute: layer capacity"
+unit = "um"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "groute.layers.*.overflow_um"
+stage = "routing"
+label = "groute: layer overflow"
+unit = "um"
+digits = 1
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "groute.layers.*.overflow_gcells"
+stage = "routing"
+label = "groute: layer overflow gcells"
+unit = ""
 digits = 0
 better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.groute.efficiency"
-stage = "routing"
-label = "groute: parallel efficiency"
-unit = ""
-digits = 2
-better = "higher"
-change = { abs = 0.05 }
-host_bound = true
-
-[[metric]]
-key = "cost.groute.speedup"
-stage = "routing"
-label = "groute: speedup"
-unit = ""
-digits = 2
-better = "higher"
-change = { abs = 0.05 }
-host_bound = true
+change = { pct = 5 }
 
 [[metric]]
 key = "guides.nets"
@@ -8243,56 +5306,6 @@ label = "guides: rects"
 unit = ""
 digits = 0
 better = "none"
-
-[[metric]]
-key = "cost.guides.wall_s"
-stage = "routing"
-label = "guides: wall time"
-unit = "s"
-digits = 2
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.guides.cpu_s"
-stage = "routing"
-label = "guides: CPU time"
-unit = "s"
-digits = 2
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.guides.max_rss_mib"
-stage = "routing"
-label = "guides: peak memory"
-unit = "MiB"
-digits = 0
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.guides.efficiency"
-stage = "routing"
-label = "guides: parallel efficiency"
-unit = ""
-digits = 2
-better = "higher"
-change = { abs = 0.05 }
-host_bound = true
-
-[[metric]]
-key = "cost.guides.speedup"
-stage = "routing"
-label = "guides: speedup"
-unit = ""
-digits = 2
-better = "higher"
-change = { abs = 0.05 }
-host_bound = true
 
 [[metric]]
 key = "droute.nets"
@@ -8381,9 +5394,26 @@ better = "lower"
 change = { pct = 5 }
 
 [[metric]]
-key = "cost.droute.wall_s"
+key = "droute.rules.*.count"
 stage = "routing"
-label = "droute: wall time"
+label = "droute: violations by rule"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "droute.rules.*.layers.*"
+stage = "routing"
+label = "droute: violations by rule and layer"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "cost.*.wall_s"
+label = "wall time"
 unit = "s"
 digits = 2
 better = "lower"
@@ -8391,9 +5421,8 @@ change = { pct = 10 }
 host_bound = true
 
 [[metric]]
-key = "cost.droute.cpu_s"
-stage = "routing"
-label = "droute: CPU time"
+key = "cost.*.cpu_s"
+label = "CPU time"
 unit = "s"
 digits = 2
 better = "lower"
@@ -8401,9 +5430,8 @@ change = { pct = 10 }
 host_bound = true
 
 [[metric]]
-key = "cost.droute.max_rss_mib"
-stage = "routing"
-label = "droute: peak memory"
+key = "cost.*.max_rss_mib"
+label = "peak memory"
 unit = "MiB"
 digits = 0
 better = "lower"
@@ -8411,9 +5439,8 @@ change = { pct = 10 }
 host_bound = true
 
 [[metric]]
-key = "cost.droute.efficiency"
-stage = "routing"
-label = "droute: parallel efficiency"
+key = "cost.*.efficiency"
+label = "parallel efficiency"
 unit = ""
 digits = 2
 better = "higher"
@@ -8421,59 +5448,8 @@ change = { abs = 0.05 }
 host_bound = true
 
 [[metric]]
-key = "cost.droute.speedup"
-stage = "routing"
-label = "droute: speedup"
-unit = ""
-digits = 2
-better = "higher"
-change = { abs = 0.05 }
-host_bound = true
-
-[[metric]]
-key = "cost.routed_def.wall_s"
-stage = "routing"
-label = "routed_def: wall time"
-unit = "s"
-digits = 2
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.routed_def.cpu_s"
-stage = "routing"
-label = "routed_def: CPU time"
-unit = "s"
-digits = 2
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.routed_def.max_rss_mib"
-stage = "routing"
-label = "routed_def: peak memory"
-unit = "MiB"
-digits = 0
-better = "lower"
-change = { pct = 10 }
-host_bound = true
-
-[[metric]]
-key = "cost.routed_def.efficiency"
-stage = "routing"
-label = "routed_def: parallel efficiency"
-unit = ""
-digits = 2
-better = "higher"
-change = { abs = 0.05 }
-host_bound = true
-
-[[metric]]
-key = "cost.routed_def.speedup"
-stage = "routing"
-label = "routed_def: speedup"
+key = "cost.*.speedup"
+label = "speedup"
 unit = ""
 digits = 2
 better = "higher"

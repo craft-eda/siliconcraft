@@ -9,15 +9,22 @@
 //! When several entries match a key, the one with the fewest `*` wins, then the first in the
 //! file.
 //!
-//! Only JSON numbers are leaves. Arrays, strings, booleans and nulls are not flattened. A
-//! number that replaced a long array (`step_output`) is a leaf like any other. A leaf with no
-//! entry is an error that names its key, so a number a step starts to print cannot go unseen.
+//! Only JSON numbers are leaves. Strings, booleans and nulls are not flattened. An array is
+//! flattened only when every element is an object with a string in one of the key fields
+//! ([`KEY_FIELDS`], the first one present): the element is keyed by that string, as a map key
+//! (`droute.rules.short.count`). Any other array is not a leaf. A number that replaced a long
+//! array (`step_output`) is a leaf like any other. A leaf with no entry is an error that names
+//! its key, so a number a step starts to print cannot go unseen.
+//!
+//! A cost entry `cost.*.<measure>` has no stage of its own: the stage of a key is that of its
+//! step ([`pnr::stage_of`]), and a step the flow does not know is an error that names it.
+//! [`Registry::listed`] writes such an entry once for every step of the rows.
 //!
 //! The cost of a step comes from the runs of the row: `wall_s`, `cpu_s` and `max_rss_mib` of
 //! the run at the largest thread count, the efficiency `cpu_s / (wall_s * threads)` of that run
 //! and the speedup `wall_s` at 1 thread over `wall_s` at that count, when both runs exist.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
@@ -31,6 +38,9 @@ pub(crate) const REGISTRY_FILE: &str = "bench/metrics.toml";
 
 /// The stages of the benchmark pages that own metrics.
 const STAGES: [&str; 4] = ["synth", "placement", "cts", "routing"];
+
+/// The fields that name an element of an array of objects, the first present wins.
+const KEY_FIELDS: [&str; 5] = ["name", "rule", "layer", "clock", "step"];
 
 /// The measures of the cost of a step.
 const COST_MEASURES: [&str; 5] = ["wall_s", "cpu_s", "max_rss_mib", "efficiency", "speedup"];
@@ -58,7 +68,9 @@ pub(crate) enum Limit {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub(crate) struct Metric {
     pub key: String,
-    pub stage: String,
+    /// Absent in an entry `cost.*.<measure>`: the stage of its step.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stage: Option<String>,
     pub label: String,
     pub unit: String,
     pub digits: u8,
@@ -145,7 +157,7 @@ impl Registry {
     pub(crate) fn parse(text: &str) -> Result<Registry> {
         let file: File = toml::from_str(text).context("not a metric registry")?;
         let mut reg = Registry::default();
-        let mut seen = std::collections::BTreeSet::new();
+        let mut seen = BTreeSet::new();
         for raw in file.metric {
             if !seen.insert(raw.key.clone()) {
                 bail!("the key {} is there twice", raw.key);
@@ -180,8 +192,37 @@ impl Registry {
     }
 
     /// The metrics of the registry in file order (the ignored entries are left out).
+    #[cfg(test)]
     pub(crate) fn metrics(&self) -> &[Metric] {
         &self.metrics
+    }
+
+    /// The metrics as the pages list them: the entries in file order, an entry
+    /// `cost.*.<measure>` once for every step of `steps` (in order) with the stage of the step
+    /// and the step in its label.
+    pub(crate) fn listed(&self, steps: &BTreeSet<String>) -> Result<Vec<Metric>> {
+        let mut out = Vec::new();
+        for m in &self.metrics {
+            if m.stage.is_some() {
+                out.push(m.clone());
+                continue;
+            }
+            for step in steps {
+                let stage = pnr::stage_of(step).with_context(|| {
+                    format!(
+                        "the step {step} of {} is not a step of the flow: it has no stage",
+                        m.key
+                    )
+                })?;
+                out.push(Metric {
+                    key: m.key.replacen('*', step, 1),
+                    stage: Some(stage.to_owned()),
+                    label: format!("{step}: {}", m.label),
+                    ..m.clone()
+                });
+            }
+        }
+        Ok(out)
     }
 
     /// What `key` is registered as; `None` when it has no entry.
@@ -241,6 +282,18 @@ impl Registry {
                     self.leaves(step, &format!("{key}.{k}"), x, out)?;
                 }
             }
+            Value::Array(items) => {
+                let Some(names) = element_names(items) else {
+                    return Ok(());
+                };
+                let mut seen = std::collections::BTreeSet::new();
+                for (name, item) in names.iter().zip(items) {
+                    if !seen.insert(*name) {
+                        bail!("the array {key} of step {step} has the key {name} twice");
+                    }
+                    self.leaves(step, &format!("{key}.{name}"), item, out)?;
+                }
+            }
             _ => {}
         }
         Ok(())
@@ -250,7 +303,10 @@ impl Registry {
         match self.hit(key) {
             None => bail!("the output leaf {key} of step {step} has no entry in {REGISTRY_FILE}"),
             Some(Hit::Ignored) => {}
-            Some(Hit::Metric(_)) => {
+            Some(Hit::Metric(i)) => {
+                if self.metrics[i].stage.is_none() && pnr::stage_of(step).is_none() {
+                    bail!("the step {step} of {key} is not a step of the flow: it has no stage");
+                }
                 out.insert(key.to_owned(), if v == 0.0 { 0.0 } else { v });
             }
         }
@@ -266,7 +322,7 @@ impl Raw {
         };
         Ok(Full {
             key: self.key.clone(),
-            stage: need(&self.stage, "stage")?,
+            stage: self.stage.clone(),
             label: need(&self.label, "label")?,
             unit: need(&self.unit, "unit")?,
             digits: self
@@ -284,7 +340,7 @@ impl Raw {
 
 struct Full {
     key: String,
-    stage: String,
+    stage: Option<String>,
     label: String,
     unit: String,
     digits: u8,
@@ -295,8 +351,17 @@ struct Full {
 }
 
 fn metric(f: Full) -> Result<Metric> {
-    if !STAGES.contains(&f.stage.as_str()) {
-        bail!("{}: the stage {} is not one of {STAGES:?}", f.key, f.stage);
+    let segs: Vec<&str> = f.key.split('.').collect();
+    let cost_wildcard = segs[0] == "cost" && segs.get(1) == Some(&"*");
+    match &f.stage {
+        Some(_) if cost_wildcard => {
+            bail!("{}: the stage of a cost entry comes from its step", f.key)
+        }
+        Some(stage) if !STAGES.contains(&stage.as_str()) => {
+            bail!("{}: the stage {stage} is not one of {STAGES:?}", f.key)
+        }
+        None if !cost_wildcard => bail!("{}: stage is missing", f.key),
+        _ => {}
     }
     match (f.better, f.change) {
         (Better::None, Some(_)) => bail!("{}: a metric with better = none has no change", f.key),
@@ -310,7 +375,6 @@ fn metric(f: Full) -> Result<Metric> {
     {
         bail!("{}: the change must be above 0", f.key);
     }
-    let segs: Vec<&str> = f.key.split('.').collect();
     // A step with a stage of its own must agree with the stage of the entry.
     let step = if segs[0] == "cost" {
         segs.get(1).copied()
@@ -320,12 +384,12 @@ fn metric(f: Full) -> Result<Metric> {
     if let Some(step) = step
         && step != "*"
         && let Some(stage) = pnr::stage_of(step)
-        && stage != f.stage
+        && f.stage.as_deref().is_some_and(|s| s != stage)
     {
         bail!(
             "{}: the step {step} is in the stage {stage}, not {}",
             f.key,
-            f.stage
+            f.stage.as_deref().unwrap_or_default()
         );
     }
     Ok(Metric {
@@ -358,6 +422,23 @@ fn check_key(segs: &[String]) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// The names of the elements of an array of objects: the first of [`KEY_FIELDS`] each one has,
+/// which must be a string. `None` for an empty array and for one with an element that has no
+/// such field.
+fn element_names(items: &[Value]) -> Option<Vec<&str>> {
+    if items.is_empty() {
+        return None;
+    }
+    items
+        .iter()
+        .map(|item| {
+            let m = item.as_object()?;
+            let field = KEY_FIELDS.iter().find(|f| m.contains_key(**f))?;
+            m[*field].as_str()
+        })
+        .collect()
 }
 
 /// Whether the pattern matches the key: a `*` matches one segment, a last `*` the rest.
@@ -423,7 +504,6 @@ ignore = true
 
 [[metric]]
 key = "cost.*.wall_s"
-stage = "placement"
 label = "Wall time"
 unit = "s"
 digits = 2
@@ -553,12 +633,12 @@ host_bound = true
     #[test]
     fn an_unregistered_cost_names_its_key() {
         let e = reg()
-            .flatten(&BTreeMap::new(), &[cost("other", 1, 1.0, 1.0)], 1)
+            .flatten(&BTreeMap::new(), &[cost("droute", 1, 1.0, 1.0)], 1)
             .unwrap_err();
         // The leaves are checked in key order of the measures: wall, CPU, memory, efficiency.
         assert_eq!(
             e.to_string(),
-            "the output leaf cost.other.efficiency of step other has no entry in bench/metrics.toml"
+            "the output leaf cost.droute.efficiency of step droute has no entry in bench/metrics.toml"
         );
     }
 
@@ -644,6 +724,179 @@ ignore = true
     }
 
     #[test]
+    fn an_array_of_named_objects_is_keyed_by_name() {
+        let r = Registry::parse(
+            r#"
+[[metric]]
+key = "droute.rules.*.count"
+stage = "routing"
+label = "Violations"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "droute.rules.*.layers.*"
+stage = "routing"
+label = "By layer"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "groute.layers.*.demand_um"
+stage = "routing"
+label = "Demand"
+unit = "um"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "io_latency.clocks.*.median_ps"
+stage = "cts"
+label = "Median"
+unit = "ps"
+digits = 1
+better = "none"
+"#,
+        )
+        .unwrap();
+        let m = r
+            .flatten(
+                &outs(json!({
+                    "droute": {"rules": [
+                        {"code": "DRC0001", "rule": "short", "count": 11,
+                            "layers": {"met1": 7, "met2": 4}},
+                        {"code": "DRC0002", "rule": "spacing", "count": 2, "layers": {"met1": 2}}
+                    ]},
+                    "groute": {"layers": [
+                        {"name": "met1", "direction": "horizontal", "demand_um": 1.5},
+                        {"name": "met2", "direction": "vertical", "demand_um": 2.5}
+                    ]},
+                    "io_latency": {"clocks": [{"clock": "clk", "median_ps": 1413.5, "old_ps": null}]}
+                })),
+                &[],
+                4,
+            )
+            .unwrap();
+        assert_eq!(
+            m.into_iter().collect::<Vec<_>>(),
+            [
+                ("droute.rules.short.count".to_owned(), 11.0),
+                ("droute.rules.short.layers.met1".to_owned(), 7.0),
+                ("droute.rules.short.layers.met2".to_owned(), 4.0),
+                ("droute.rules.spacing.count".to_owned(), 2.0),
+                ("droute.rules.spacing.layers.met1".to_owned(), 2.0),
+                ("groute.layers.met1.demand_um".to_owned(), 1.5),
+                ("groute.layers.met2.demand_um".to_owned(), 2.5),
+                ("io_latency.clocks.clk.median_ps".to_owned(), 1413.5),
+            ]
+        );
+        // The first key field present names the element: `name` before `layer`.
+        let r = Registry::parse("[[metric]]\nkey = \"x.a.*.n\"\nignore = true\n").unwrap();
+        let e = r
+            .flatten(
+                &outs(json!({"x": {"a": [{"layer": "l1", "name": "b", "n": 1},
+                    {"name": "b", "n": 2}]}})),
+                &[],
+                1,
+            )
+            .unwrap_err();
+        assert_eq!(e.to_string(), "the array x.a of step x has the key b twice");
+    }
+
+    #[test]
+    fn an_array_without_a_key_field_is_not_a_leaf() {
+        let m = reg()
+            .flatten(
+                &outs(json!({"droute": {
+                    "nets": 1,
+                    "plain": [1, 2, 3],
+                    "objects": [{"count": 4}, {"count": 5}],
+                    "partly": [{"name": "a", "count": 4}, {"count": 5}],
+                    "numeric_name": [{"name": 3, "count": 4}],
+                    "empty": []
+                }})),
+                &[],
+                4,
+            )
+            .unwrap();
+        assert_eq!(
+            m.into_iter().collect::<Vec<_>>(),
+            [("droute.nets".to_owned(), 1.0)]
+        );
+    }
+
+    #[test]
+    fn a_cost_wildcard_takes_the_stage_of_its_step() {
+        let r = reg();
+        let steps = [
+            cost("global", 0, 40.0, 40.0),
+            cost("droute", 0, 8.0, 8.0),
+            cost("timing_correlate", 0, 1.0, 1.0),
+        ];
+        let m = r.flatten(&BTreeMap::new(), &steps, 0).unwrap();
+        assert_eq!(m["cost.droute.wall_s"], 8.0);
+        let Some(Registered::Metric(w)) = r.lookup("cost.droute.wall_s") else {
+            panic!("a metric");
+        };
+        assert_eq!(
+            (w.key.as_str(), w.stage.as_deref()),
+            ("cost.*.wall_s", None)
+        );
+        let names: BTreeSet<String> = ["droute", "global", "timing_correlate"]
+            .iter()
+            .map(|s| (*s).to_owned())
+            .collect();
+        let listed: Vec<(String, Option<String>, String)> = r
+            .listed(&names)
+            .unwrap()
+            .into_iter()
+            .filter(|m| m.key.ends_with(".wall_s"))
+            .map(|m| (m.key, m.stage, m.label))
+            .collect();
+        let want = |k: &str, st: &str, l: &str| (k.to_owned(), Some(st.to_owned()), l.to_owned());
+        assert_eq!(
+            listed,
+            [
+                want("cost.droute.wall_s", "routing", "droute: Wall time"),
+                want("cost.global.wall_s", "placement", "global: Wall time"),
+                want(
+                    "cost.timing_correlate.wall_s",
+                    "synth",
+                    "timing_correlate: Wall time"
+                ),
+            ]
+        );
+        // A step the flow does not have is an error that names it.
+        let e = r
+            .flatten(&BTreeMap::new(), &[cost("nonesuch", 0, 1.0, 1.0)], 0)
+            .unwrap_err();
+        assert_eq!(
+            e.to_string(),
+            "the step nonesuch of cost.nonesuch.wall_s is not a step of the flow: it has no stage"
+        );
+        let names: BTreeSet<String> = ["nonesuch".to_owned()].into();
+        let e = r.listed(&names).unwrap_err();
+        assert!(
+            e.to_string()
+                .starts_with("the step nonesuch of cost.*.wall_s"),
+            "{e}"
+        );
+        // A cost entry with a stage of its own is refused.
+        let e = Registry::parse(
+            "[[metric]]\nkey = \"cost.*.wall_s\"\nstage = \"cts\"\nlabel = \"L\"\nunit = \"\"\ndigits = 0\nbetter = \"none\"\n",
+        )
+        .unwrap_err();
+        assert_eq!(
+            format!("{e:#}"),
+            "cost.*.wall_s: the stage of a cost entry comes from its step"
+        );
+    }
+
+    #[test]
     fn the_registry_of_the_repository_has_the_cost_of_every_step() {
         let reg = Registry::load(&crate::workspace_root()).unwrap();
         let mut steps: Vec<&str> = Vec::new();
@@ -662,13 +915,14 @@ ignore = true
             "timing_opensta",
         ]);
         for step in steps {
-            let stage = pnr::stage_of(step).unwrap_or("synth");
+            assert!(pnr::stage_of(step).is_some(), "{step}");
             for m in COST_MEASURES {
                 let key = format!("cost.{step}.{m}");
                 let Some(Registered::Metric(found)) = reg.lookup(&key) else {
                     panic!("{key} is not a metric");
                 };
-                assert_eq!(found.stage, stage, "{key}");
+                assert_eq!(found.key, format!("cost.*.{m}"));
+                assert_eq!(found.stage, None, "{key}");
                 assert!(found.host_bound, "{key}");
             }
         }
@@ -681,9 +935,12 @@ ignore = true
             .metrics()
             .iter()
             .filter(|m| m.stage_timing)
-            .map(|m| (m.stage.as_str(), m.key.as_str()))
+            .map(|m| (m.stage.as_deref().unwrap_or_default(), m.key.as_str()))
             .collect();
-        let mut want = Vec::new();
+        let mut want: Vec<(String, String)> = ["setup_wns_ps", "setup_tns_ps", "violating"]
+            .iter()
+            .map(|l| ("synth".to_owned(), format!("timing_correlate.{l}")))
+            .collect();
         for (stage, step) in [("placement", "timing_legal"), ("cts", "timing_hold")] {
             for leaf in [
                 "setup_wns_ps",

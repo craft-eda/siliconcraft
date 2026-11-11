@@ -1893,6 +1893,10 @@ fn run_variant(env: &Env, v: &Variant) -> Row {
             }
         }
     };
+    let mut outputs = outputs;
+    if let Some(o) = timing.as_ref().and_then(TimingRow::correlate_output) {
+        outputs.insert("timing_correlate".to_owned(), o);
+    }
     let equiv = read_equiv(env, &work);
     if env.o.signoff {
         keep_signoff(env, v, &work);
@@ -3406,6 +3410,42 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             async_worst: None,
             at_design_period: None,
         }
+    }
+
+    #[test]
+    fn the_correlate_timing_is_an_output_in_ps() {
+        let mut t = TimingRow {
+            clock_period_ns: 2.5,
+            constraints: "c".into(),
+            ..TimingRow::default()
+        };
+        // Not measured, or no period: no output.
+        assert_eq!(t.correlate_output(), None);
+        t.correlate = Some(mode());
+        assert_eq!(t.correlate_output(), None);
+        t.correlate.as_mut().unwrap().at_design_period = Some(timing::DesignPeriod {
+            period_ns: 2.5,
+            tns_ns: -1.25,
+            wns_ns: -0.5,
+            violating_endpoints: 7,
+        });
+        assert_eq!(
+            t.correlate_output(),
+            Some(serde_json::json!({
+                "period_ps": 2500.0, "setup_wns_ps": -500.0,
+                "setup_tns_ps": -1250.0, "violating": 7
+            }))
+        );
+        // A met period has zero slack sums, written as 0.
+        t.correlate.as_mut().unwrap().at_design_period = Some(timing::DesignPeriod {
+            period_ns: 2.5,
+            tns_ns: -0.0,
+            wns_ns: 0.25,
+            violating_endpoints: 0,
+        });
+        let o = t.correlate_output().unwrap();
+        assert!(o["setup_tns_ps"].as_f64().unwrap().is_sign_positive());
+        assert_eq!(o["setup_wns_ps"], 250.0);
     }
 
     #[test]
