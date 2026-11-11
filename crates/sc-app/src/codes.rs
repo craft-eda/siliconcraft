@@ -291,6 +291,8 @@ pub(crate) const TIE_UNPLACED: Code = Code::note("APP0904");
 pub(crate) const TIE_CELL_FLAGGED: Code = Code::note("APP0905");
 /// The tie cell named by the `cell` parameter is excluded by `synth.dont_use`.
 pub(crate) const TIE_CELL_EXCLUDED: Code = Code::error("APP0906");
+/// `place.split_ties` left a tie net as it is.
+pub(crate) const TIE_SPLIT_SKIPPED: Code = Code::note("APP0907");
 
 /// `equiv.clock` has no value.
 pub(crate) const EQUIV_CLOCK_MISSING: Code = Code::error("APP1001");
@@ -992,6 +994,11 @@ pub const CODES: &[CodeInfo] = &[
         code: TIE_CELL_EXCLUDED,
         summary: "the tie.cell choice is excluded by synth.dont_use",
         explanation: "The `tie.cell` knob of `synth.insert_ties` names a cell that a pattern of the knob `synth.dont_use` matches. Both knobs are the user's own choice and they contradict each other, so neither wins. Remove the cell from one of them. The message names the cell. Severity: error.",
+    },
+    CodeInfo {
+        code: TIE_SPLIT_SKIPPED,
+        summary: "a tie net was not split",
+        explanation: "`place.split_ties` found a tie net it must not change: another output or a bidirectional pin drives it, an input or bidirectional port is on it, a pin on it is of an instance of a module (its direction is not known), or the tie cell is fixed. Splitting would move a load away from a second driver or change a cell the user fixed, so the net is left as it is. The message names the net and the reason. Severity: note.",
     },
     CodeInfo {
         code: EQUIV_CLOCK_MISSING,

@@ -542,7 +542,7 @@ note = "`synth.insert_ties`"
 
 [[capability]]
 area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
-name = "Tie cell splitting by sink after placement"
+name = "Tie cell splitting by load, before or after placement"
 need = "Short constant nets on a placed design"
 reference = "rsz repair_tie_fanout"
 status = "done"

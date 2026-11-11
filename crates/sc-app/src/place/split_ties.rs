@@ -1,18 +1,21 @@
-//! `place.split_ties`: one tie cell for each instance that a shared tie cell drives.
+//! `place.split_ties`: one tie cell for each load of a shared tie cell.
 //!
-//! `synth.insert_ties` makes one tie cell per constant value, so on the flat placed design one
-//! tie output can drive pins and ports all over the die. This command gives each instance and
-//! each port with a placed I/O pin that a tie output drives a tie cell of its own (the same
-//! library cell, with only the output of that net used), puts the new cell at the lower left
-//! corner of the instance, or at the I/O pin, it serves and places the new cells on free sites
-//! with the placement of changed cells. A tie output with one such load is left as it is, and
-//! so are ports without a placed I/O pin. A tie cell with nothing left on its outputs, and its
-//! nets, are deleted.
+//! `synth.insert_ties` makes one tie cell per constant value, so on a flat design one tie
+//! output can drive pins and ports all over the die. This command gives each instance, and each
+//! port, that a tie output drives a tie cell of its own (the same library cell, with only the
+//! output of that net used). A new cell starts at the lower left corner of its instance, or at
+//! the I/O pin of its port, when the old tie cell is placed and that load is placed; otherwise
+//! it is left unplaced for global placement. Placed new cells are put on free sites with the
+//! placement of changed cells. A tie output with one load is left as it is, and so are the
+//! nets that another driver also drives (`APP0907`).
 //!
-//! The plan is one serial pass over the tie outputs and the pins of their nets: it is as large
-//! as the edit (the pins that move), so it is not parallel. Names are `tie_split_<k>` in
-//! creation order (ascending tie instance, output pin, sink instance). The placement is the
-//! one of `opt.repair_design` with `legalize_changed`.
+//! Cost is proportional to the tie edit. The tie instances come from a parallel scan of the
+//! instance rows (the tie function of each library cell is computed once); the pins of the tie
+//! nets come from a parallel scan of the pin rows that keeps only those nets (no index of the
+//! whole design is built); the names in use are found by a parallel scan for the prefix
+//! `tie_split_` (a clash is rare). Planning and applying the edit are serial, as large as the
+//! edit. Names are `tie_split_<k>` in creation order (ascending tie instance, output pin, sink
+//! instance, then ports), so the result does not depend on the thread count.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -20,17 +23,24 @@ use sc_api::command::{Command, CommandKind, CommandMeta, Example, Registry as _,
 use sc_api::diag::Diagnostic;
 use sc_api::fact::Fact;
 use sc_core::geom::{Orient, Point};
-use sc_core::id::{InstId, LibCellId, ModuleId, NetId, PinId, PortId};
+use sc_core::id::{InstId, IoPinId, LibCellId, ModuleId, NetId, PinId, PortId};
 use sc_core::names::NameLookup;
-use sc_db::{Design, MasterRef, PlaceStatus};
-use sc_kernel::Ctx;
+use sc_db::library::PinDirection;
+use sc_db::{Design, LibSet, MasterRef, PlaceStatus, PortDir};
+use sc_kernel::{Ctx, try_map};
 use sc_synth::tie_output;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::opt::{ChangedPlaced, Moved, place_cells, stats};
+use crate::codes::TIE_SPLIT_SKIPPED;
+use crate::opt::{ChangedPlaced, Moved, place_cells, stats, undo_commits};
 use crate::registry::Registry;
-use crate::synth::tie::used_names;
+
+/// Rows of a table per unit of the parallel scans.
+const BLOCK: u32 = 1 << 16;
+
+/// The prefix of the names of the new cells and nets.
+const PREFIX: &str = "tie_split_";
 
 pub(super) fn add(reg: &mut Registry) {
     reg.add(Box::new(SplitTiesCmd));
@@ -46,21 +56,25 @@ pub struct SplitTiesParams {}
 pub struct SplitTiesOut {
     /// The tie outputs that drove more than one load and were split.
     pub nets_split: u64,
-    /// The tie cells added, one for each instance that was moved.
+    /// The tie cells added, one for each instance or port that was moved.
     pub ties_added: u64,
     /// The tie cells deleted because nothing was left on their outputs.
     pub ties_removed: u64,
     /// The instance pins and ports moved to a new tie cell.
     pub pins_moved: u64,
-    /// The placement of the new cells (absent when nothing was split).
+    /// The tie nets left as they are (`APP0907`).
+    pub nets_skipped: u64,
+    /// The placement of the new cells (absent when none was placed).
     pub placed: Option<ChangedPlaced>,
 }
 
-/// One new tie cell: a copy of `cell` with output `pin` that drives `sinks` of one instance.
+/// One new tie cell: a copy of `cell` with output pin `pin` that drives `sinks` of one instance
+/// or one port.
 struct NewTie {
     module: ModuleId,
     cell: LibCellId,
-    pin: String,
+    /// The index of the output pin in the master.
+    pin: usize,
     sinks: Vec<PinId>,
     ports: Vec<PortId>,
     /// Where the cell starts, or none to leave it unplaced.
@@ -68,138 +82,394 @@ struct NewTie {
     orient: Orient,
 }
 
-/// The edit: the new cells, and the old cells and nets that end up with no load.
+/// The edit: the new cells, the old cells and nets that end up with no load and the output pins
+/// of old cells that are left with an empty net.
 #[derive(Default)]
 struct Plan {
     ties: Vec<NewTie>,
     dead_insts: Vec<InstId>,
     dead_nets: Vec<NetId>,
+    disconnect: Vec<PinId>,
     nets_split: u64,
+    skipped: Vec<Diagnostic>,
 }
 
-/// The ports of a net with a placed I/O pin, and those without, by net.
-type PortLoads = BTreeMap<u32, (Vec<PortId>, Vec<PortId>)>;
+/// One output of a tie cell that drives a net.
+struct Out {
+    inst: InstId,
+    pin: PinId,
+    /// The index of the output pin in the master.
+    idx: usize,
+    net: NetId,
+}
 
-/// The place of the I/O pin of each port that has one, and the ports of each net: those with a
-/// place (each gets a tie cell) and the count of those without.
-fn port_loads(d: &Design) -> (BTreeMap<u32, Point>, PortLoads) {
-    let mut port_at: BTreeMap<u32, Point> = BTreeMap::new();
+/// The output pins that make each library cell a tie cell (empty for any other cell). Computed
+/// once for the library, not per instance.
+fn tie_outputs(libs: &LibSet) -> Vec<Vec<usize>> {
+    (0..libs.cell_count())
+        .map(|c| {
+            let m = libs.master(LibCellId::new(c));
+            let mut v: Vec<usize> = [false, true]
+                .into_iter()
+                .filter_map(|value| tie_output(m, value))
+                .collect();
+            v.sort_unstable();
+            v.dedup();
+            v
+        })
+        .collect()
+}
+
+/// The live instances that are tie cells, ascending, by a parallel scan of the instance rows.
+fn tie_insts(d: &Design, ties: &[Vec<usize>]) -> Result<Vec<InstId>, Diagnostic> {
+    let blocks: Vec<u32> = (0..d.insts.len().div_ceil(BLOCK)).collect();
+    let parts = try_map(&blocks, |_, &b| {
+        let lo = b * BLOCK;
+        let hi = lo.saturating_add(BLOCK).min(d.insts.len());
+        Ok((lo..hi)
+            .filter(|&i| {
+                *d.insts.alive.get(i)
+                    && matches!(*d.insts.master.get(i), MasterRef::LibCell(c)
+                        if !ties[c.raw() as usize].is_empty())
+            })
+            .map(InstId::new)
+            .collect::<Vec<_>>())
+    })?;
+    Ok(parts.into_iter().flatten().collect())
+}
+
+/// The live pins on the nets of `nets` (sorted), by net, in pin order, by a parallel scan of the
+/// pin rows that keeps only those nets.
+fn pins_of_nets(d: &Design, nets: &[u32]) -> Result<BTreeMap<u32, Vec<PinId>>, Diagnostic> {
+    let blocks: Vec<u32> = (0..d.pins.len().div_ceil(BLOCK)).collect();
+    let parts = try_map(&blocks, |_, &b| {
+        let lo = b * BLOCK;
+        let hi = lo.saturating_add(BLOCK).min(d.pins.len());
+        Ok((lo..hi)
+            .filter(|&p| *d.pins.alive.get(p))
+            .filter_map(|p| {
+                let n = d.pins.net.get(p).as_ref()?.raw();
+                nets.binary_search(&n).ok().map(|_| (n, PinId::new(p)))
+            })
+            .collect::<Vec<_>>())
+    })?;
+    let mut out: BTreeMap<u32, Vec<PinId>> = BTreeMap::new();
+    for (n, p) in parts.into_iter().flatten() {
+        out.entry(n).or_default().push(p);
+    }
+    Ok(out)
+}
+
+/// The names of the instances and nets that start with [`PREFIX`], as `(module, name)`, by a
+/// parallel scan of both tables.
+fn used_names(d: &Design) -> Result<BTreeSet<(u32, String)>, Diagnostic> {
+    let scan = |len: u32,
+                alive: &(dyn Fn(u32) -> bool + Sync),
+                row: &(dyn Fn(u32) -> (u32, sc_core::id::NameId) + Sync)|
+     -> Result<Vec<(u32, String)>, Diagnostic> {
+        let blocks: Vec<u32> = (0..len.div_ceil(BLOCK)).collect();
+        let parts = try_map(&blocks, |_, &b| {
+            let lo = b * BLOCK;
+            let hi = lo.saturating_add(BLOCK).min(len);
+            Ok((lo..hi)
+                .filter(|&i| alive(i))
+                .filter_map(|i| {
+                    let (m, n) = row(i);
+                    let text = d.name(n);
+                    text.starts_with(PREFIX).then(|| (m, text.to_owned()))
+                })
+                .collect::<Vec<_>>())
+        })?;
+        Ok(parts.into_iter().flatten().collect())
+    };
+    let mut out: BTreeSet<(u32, String)> = scan(d.insts.len(), &|i| *d.insts.alive.get(i), &|i| {
+        (d.insts.parent.get(i).raw(), *d.insts.name.get(i))
+    })?
+    .into_iter()
+    .collect();
+    out.extend(scan(d.nets.len(), &|i| *d.nets.alive.get(i), &|i| {
+        (d.nets.parent.get(i).raw(), *d.nets.name.get(i))
+    })?);
+    Ok(out)
+}
+
+/// The direction of `pin` of a library cell instance, or none for an instance of a module.
+fn pin_direction(d: &Design, libs: &LibSet, pin: PinId) -> Option<PinDirection> {
+    let inst = d.pins.inst.get(pin.raw()).raw();
+    let MasterRef::LibCell(c) = *d.insts.master.get(inst) else {
+        return None;
+    };
+    let name = d.name(*d.pins.port.get(pin.raw()));
+    libs.master(c)
+        .pins
+        .iter()
+        .find(|p| p.name == name)
+        .map(|p| p.direction)
+}
+
+/// The loads of one tie output, or the reason it is left alone.
+struct Loads {
+    /// The sink pins by instance, ascending.
+    by_inst: BTreeMap<u32, Vec<PinId>>,
+    /// The ports with a placed I/O pin, then the ports without one.
+    ports: Vec<PortId>,
+    unplaced_ports: Vec<PortId>,
+}
+
+/// Sorts the other pins and ports of the net of `out` into loads. Returns the reason when the
+/// net has another driver or a pin whose direction is not known.
+fn loads_of(
+    d: &Design,
+    libs: &LibSet,
+    out: &Out,
+    pins: &[PinId],
+    ports: &[PortId],
+    port_at: &BTreeMap<u32, Point>,
+) -> Result<Loads, String> {
+    let mut by_inst: BTreeMap<u32, Vec<PinId>> = BTreeMap::new();
+    for &s in pins {
+        if s == out.pin {
+            continue;
+        }
+        let inst = d.pins.inst.get(s.raw()).raw();
+        let who = || {
+            format!(
+                "`{}` of `{}`",
+                d.name(*d.pins.port.get(s.raw())),
+                d.name(*d.insts.name.get(inst))
+            )
+        };
+        match pin_direction(d, libs, s) {
+            Some(PinDirection::Input) => by_inst.entry(inst).or_default().push(s),
+            Some(_) => return Err(format!("pin {} drives it too", who())),
+            None => return Err(format!("pin {} is of an instance of a module", who())),
+        }
+    }
+    let (mut placed, mut unplaced) = (Vec::new(), Vec::new());
+    for &p in ports {
+        if *d.ports.dir.get(p.raw()) != PortDir::Output {
+            return Err(format!(
+                "port `{}` is an input or bidirectional port",
+                d.name(*d.ports.name.get(p.raw()))
+            ));
+        }
+        if port_at.contains_key(&p.raw()) {
+            placed.push(p);
+        } else {
+            unplaced.push(p);
+        }
+    }
+    Ok(Loads {
+        by_inst,
+        ports: placed,
+        unplaced_ports: unplaced,
+    })
+}
+
+/// The place of the I/O pin of each port in `ports` that has a placed one.
+fn port_places(d: &Design, ports: &BTreeSet<u32>) -> BTreeMap<u32, Point> {
+    let mut out = BTreeMap::new();
     for i in 0..d.io_pins.len() {
-        if d.io_pins.is_alive(sc_core::id::IoPinId::new(i))
+        let port = d.io_pins.port.get(i).raw();
+        if ports.contains(&port)
+            && d.io_pins.is_alive(IoPinId::new(i))
             && *d.io_pins.status.get(i) != PlaceStatus::Unplaced
         {
-            port_at
-                .entry(d.io_pins.port.get(i).raw())
-                .or_insert(*d.io_pins.at.get(i));
-        }
-    }
-    let mut port_loads: PortLoads = BTreeMap::new();
-    for i in 0..d.ports.len() {
-        if *d.ports.alive.get(i)
-            && let Some(n) = d.ports.net_of(PortId::new(i))
-        {
-            let e = port_loads.entry(n.raw()).or_default();
-            if port_at.contains_key(&i) {
-                e.0.push(PortId::new(i));
-            } else {
-                e.1.push(PortId::new(i));
-            }
-        }
-    }
-    (port_at, port_loads)
-}
-
-/// Plans the split of the tie outputs of `d`. Nothing changes the design.
-fn plan(d: &Design) -> Plan {
-    let mut out = Plan::default();
-    let Some(libs) = d.libs.as_deref() else {
-        return out;
-    };
-    let net_pins = d.net_pins();
-    let (port_at, port_loads) = port_loads(d);
-    for i in 0..d.insts.len() {
-        let inst = InstId::new(i);
-        if !*d.insts.alive.get(i) {
-            continue;
-        }
-        let MasterRef::LibCell(cell) = *d.insts.master.get(i) else {
-            continue;
-        };
-        let master = libs.master(cell);
-        let tie_pins: BTreeSet<usize> = [false, true]
-            .into_iter()
-            .filter_map(|v| tie_output(master, v))
-            .collect();
-        if tie_pins.is_empty() {
-            continue;
-        }
-        let mut leftover = false;
-        let mut touched = false;
-        let mut nets: Vec<NetId> = Vec::new();
-        for pin in d.pins_of(inst) {
-            let name = d.name(*d.pins.port.get(pin.raw()));
-            let Some(&p) = tie_pins.iter().find(|&&p| master.pins[p].name == name) else {
-                continue;
-            };
-            let Some(net) = *d.pins.net.get(pin.raw()) else {
-                continue;
-            };
-            let mut by_inst: BTreeMap<u32, Vec<PinId>> = BTreeMap::new();
-            for &s in net_pins.row(net.raw() as usize) {
-                if s != pin {
-                    by_inst
-                        .entry(d.pins.inst.get(s.raw()).raw())
-                        .or_default()
-                        .push(s);
-                }
-            }
-            let (mut ports, mut rest) = port_loads.get(&net.raw()).cloned().unwrap_or_default();
-            // An unplaced tie cell gives its ports unplaced cells too; a placed one keeps the
-            // ports that have no placed I/O pin.
-            if *d.insts.status.get(i) == PlaceStatus::Unplaced {
-                ports.append(&mut rest);
-            }
-            let kept = rest.len();
-            if by_inst.len() + ports.len() <= 1 {
-                leftover |= !by_inst.is_empty() || !ports.is_empty() || kept > 0;
-                continue;
-            }
-            out.nets_split += 1;
-            touched = true;
-            leftover |= kept > 0;
-            nets.push(net);
-            for (sink_inst, sinks) in by_inst {
-                out.ties.push(NewTie {
-                    module: *d.insts.parent.get(i),
-                    cell,
-                    pin: master.pins[p].name.clone(),
-                    sinks,
-                    ports: Vec::new(),
-                    at: (*d.insts.status.get(sink_inst) != PlaceStatus::Unplaced).then(|| Point {
-                        x: *d.insts.x.get(sink_inst),
-                        y: *d.insts.y.get(sink_inst),
-                    }),
-                    orient: *d.insts.orient.get(i),
-                });
-            }
-            for port in ports {
-                out.ties.push(NewTie {
-                    module: *d.insts.parent.get(i),
-                    cell,
-                    pin: master.pins[p].name.clone(),
-                    sinks: Vec::new(),
-                    ports: vec![port],
-                    at: port_at.get(&port.raw()).copied(),
-                    orient: *d.insts.orient.get(i),
-                });
-            }
-        }
-        if touched && !leftover {
-            out.dead_insts.push(inst);
-            out.dead_nets.extend(nets);
+            out.entry(port).or_insert(*d.io_pins.at.get(i));
         }
     }
     out
+}
+
+/// Plans the split of the tie outputs of `d`. Nothing changes the design.
+fn plan(d: &Design) -> Result<Plan, Diagnostic> {
+    let mut plan = Plan::default();
+    let Some(libs) = d.libs.as_deref() else {
+        return Ok(plan);
+    };
+    let tie_pins = tie_outputs(libs);
+    let mut outs: Vec<Out> = Vec::new();
+    for inst in tie_insts(d, &tie_pins)? {
+        let MasterRef::LibCell(c) = *d.insts.master.get(inst.raw()) else {
+            continue;
+        };
+        for pin in d.pins_of(inst) {
+            let name = d.name(*d.pins.port.get(pin.raw()));
+            let Some(&idx) = tie_pins[c.raw() as usize]
+                .iter()
+                .find(|&&p| libs.master(c).pins[p].name == name)
+            else {
+                continue;
+            };
+            if let Some(net) = *d.pins.net.get(pin.raw()) {
+                outs.push(Out {
+                    inst,
+                    pin,
+                    idx,
+                    net,
+                });
+            }
+        }
+    }
+    if outs.is_empty() {
+        return Ok(plan);
+    }
+    let mut nets: Vec<u32> = outs.iter().map(|o| o.net.raw()).collect();
+    nets.sort_unstable();
+    nets.dedup();
+    let pins = pins_of_nets(d, &nets)?;
+    let mut ports: BTreeMap<u32, Vec<PortId>> = BTreeMap::new();
+    for i in 0..d.ports.len() {
+        if *d.ports.alive.get(i)
+            && let Some(n) = d.ports.net_of(PortId::new(i))
+            && nets.binary_search(&n.raw()).is_ok()
+        {
+            ports.entry(n.raw()).or_default().push(PortId::new(i));
+        }
+    }
+    let wanted: BTreeSet<u32> = ports.values().flatten().map(|p| p.raw()).collect();
+    let port_at = port_places(d, &wanted);
+    // Per tie instance: whether a load stays on it, and the nets it ends up with no load on.
+    let mut stay: BTreeMap<u32, bool> = BTreeMap::new();
+    let mut emptied: BTreeMap<u32, Vec<(PinId, NetId)>> = BTreeMap::new();
+    let mut touched: BTreeSet<u32> = BTreeSet::new();
+    for out in &outs {
+        let i = out.inst.raw();
+        let row =
+            |m: &BTreeMap<u32, Vec<PinId>>| m.get(&out.net.raw()).cloned().unwrap_or_default();
+        let net_name = d.name(*d.nets.name.get(out.net.raw()));
+        let skip = if *d.insts.status.get(i) == PlaceStatus::Fixed {
+            Some("the tie cell is fixed".to_owned())
+        } else {
+            None
+        };
+        let loads = match skip {
+            Some(why) => Err(why),
+            None => loads_of(
+                d,
+                libs,
+                out,
+                &row(&pins),
+                ports.get(&out.net.raw()).map_or(&[][..], Vec::as_slice),
+                &port_at,
+            ),
+        };
+        let mut loads = match loads {
+            Ok(l) => l,
+            Err(why) => {
+                *stay.entry(i).or_default() = true;
+                plan.skipped.push(Diagnostic::new(
+                    TIE_SPLIT_SKIPPED,
+                    format!("tie net `{net_name}` is left as it is: {why}"),
+                ));
+                continue;
+            }
+        };
+        let old_unplaced = *d.insts.status.get(i) == PlaceStatus::Unplaced;
+        // An unplaced tie cell gives its ports unplaced cells too; a placed one keeps the ports
+        // that have no placed I/O pin.
+        if old_unplaced {
+            loads.ports.append(&mut loads.unplaced_ports);
+        }
+        let kept = loads.unplaced_ports.len();
+        if loads.by_inst.len() + loads.ports.len() <= 1 {
+            let any = !loads.by_inst.is_empty() || !loads.ports.is_empty() || kept > 0;
+            *stay.entry(i).or_default() |= any;
+            continue;
+        }
+        plan.nets_split += 1;
+        touched.insert(i);
+        *stay.entry(i).or_default() |= kept > 0;
+        if kept == 0 {
+            emptied.entry(i).or_default().push((out.pin, out.net));
+        }
+        let (module, orient) = (*d.insts.parent.get(i), *d.insts.orient.get(i));
+        let make = |sinks: Vec<PinId>, ports: Vec<PortId>, at: Option<Point>| NewTie {
+            module,
+            cell: match *d.insts.master.get(i) {
+                MasterRef::LibCell(c) => c,
+                MasterRef::Module(_) => unreachable!("a tie cell is a library cell"),
+            },
+            pin: out.idx,
+            sinks,
+            ports,
+            at: at.filter(|_| !old_unplaced),
+            orient,
+        };
+        for (sink_inst, sinks) in loads.by_inst {
+            let at = (*d.insts.status.get(sink_inst) != PlaceStatus::Unplaced).then(|| Point {
+                x: *d.insts.x.get(sink_inst),
+                y: *d.insts.y.get(sink_inst),
+            });
+            plan.ties.push(make(sinks, Vec::new(), at));
+        }
+        for port in loads.ports {
+            plan.ties.push(make(
+                Vec::new(),
+                vec![port],
+                port_at.get(&port.raw()).copied(),
+            ));
+        }
+    }
+    for i in touched {
+        let empty = emptied.remove(&i).unwrap_or_default();
+        if stay.get(&i).copied().unwrap_or(false) {
+            plan.disconnect.extend(empty.iter().map(|e| e.0));
+        } else {
+            plan.dead_insts.push(InstId::new(i));
+        }
+        plan.dead_nets.extend(empty.iter().map(|e| e.1));
+    }
+    Ok(plan)
+}
+
+/// Adds the cells of `plan` to the transaction `t`. Returns the placed new cells and the count
+/// of all new cells.
+fn apply(
+    t: &mut sc_db::Txn<'_>,
+    d: &Design,
+    libs: &LibSet,
+    plan: &Plan,
+) -> Result<(BTreeSet<InstId>, u64), sc_db::DbError> {
+    let used = used_names(d).unwrap_or_default();
+    let mut counters: BTreeMap<u32, u32> = BTreeMap::new();
+    let mut made: BTreeSet<InstId> = BTreeSet::new();
+    let mut added = 0u64;
+    for tie in &plan.ties {
+        let k = counters.entry(tie.module.raw()).or_insert(0);
+        let (name, net_name) = loop {
+            let name = format!("{PREFIX}{k}");
+            let net_name = format!("{name}_net");
+            *k += 1;
+            let m = tie.module.raw();
+            if !used.contains(&(m, name.clone())) && !used.contains(&(m, net_name.clone())) {
+                break (name, net_name);
+            }
+        };
+        let inst = t.add_inst(&name, tie.module, MasterRef::LibCell(tie.cell))?;
+        let pin = t.add_pin(inst, &libs.master(tie.cell).pins[tie.pin].name)?;
+        let net = t.add_net(&net_name, tie.module)?;
+        t.connect(pin, Some(net))?;
+        for &s in &tie.sinks {
+            t.connect(s, Some(net))?;
+        }
+        for &port in &tie.ports {
+            t.connect_port(port, Some(net))?;
+        }
+        if let Some(at) = tie.at {
+            t.place(inst, at, tie.orient, PlaceStatus::Placed)?;
+            made.insert(inst);
+        }
+        added += 1;
+    }
+    for &p in &plan.disconnect {
+        t.connect(p, None)?;
+    }
+    for &i in &plan.dead_insts {
+        t.delete_inst(i)?;
+    }
+    t.delete_nets(&plan.dead_nets)?;
+    Ok((made, added))
 }
 
 struct SplitTiesCmd;
@@ -211,17 +481,16 @@ impl Command<Ctx> for SplitTiesCmd {
     fn meta(&self) -> CommandMeta {
         CommandMeta::new(
             "place.split_ties",
-            "Give each instance that a shared tie cell drives a tie cell of its own",
+            "Give each load of a shared tie cell a tie cell of its own",
             CommandKind::Mutation,
             Stability::Experimental,
             &[],
             &[],
         )
         .with_description(
-            "Splits the tie cells that drive more than one load. `synth.insert_ties` makes one tie cell per constant value, so after placement one tie output can drive pins far apart, and the wire between them is long. This command gives every instance, and every port with a placed I/O pin, that a tie output drives a tie cell of its own: the same library cell with only that output used, put at the lower left corner of the instance (at the I/O pin for a port) and moved to the nearest free sites with the placement of changed cells (the cells around may move to make room; the repeaters and gates of a live clock tree are held). Pins of one instance that share a tie output stay together.
-
-            The design may be unplaced or placed. A new cell takes the place of its load, and is placed only when the load is (a load of an unplaced tie cell, a port included, gets an unplaced cell, and global placement places it). Placed new cells go to the nearest free sites; on a placement that is not legal the note `OPT0056` says they take free sites only.\n\n\
-            A tie output with one such load is left as it is. Ports without a placed I/O pin stay on a placed tie cell. A tie cell with nothing left on its outputs is deleted with its nets. The new cells are named `tie_split_<k>` in creation order, with the nets `tie_split_<k>_net`. Constants do not change, so the netlist stays equivalent. A legal placement stays legal. The result is the same at any thread count. A design with no shared tie cell is left as it is.",
+            "Splits the tie cells that drive more than one load. `synth.insert_ties` makes one tie cell per constant value, so one tie output can drive pins far apart, and the wire between them is long. This command gives every instance, and every port, that a tie output drives a tie cell of its own: the same library cell with only that output used. Pins of one instance that share a tie output stay together. A tie output with one load is left as it is.\n\n\
+            The design may be unplaced or placed. When the old tie cell is placed, a new cell starts at the lower left corner of its instance (at the I/O pin for a port) if that load is placed, and is moved to the nearest free sites with the placement of changed cells (the cells around may move to make room; the repeaters and gates of a live clock tree are held; on a placement that is not legal the note `OPT0056` says they take free sites only). When the old tie cell is unplaced, or the load is not placed, the new cell is left unplaced and global placement places it; a new unplaced cell in a placed design means the placement is no longer complete. A port without a placed I/O pin stays on a placed old tie cell.\n\n\
+            A tie net is left as it is, with a note (`APP0907`), when another output or a bidirectional pin drives it, an input or bidirectional port is on it, a pin on it is of an instance of a module, or the tie cell is fixed. A tie cell with nothing left on its outputs is deleted with its nets; when only one output of a cell is split, its pin is disconnected and its empty net is deleted. The new cells are named `tie_split_<k>` in creation order, with the nets `tie_split_<k>_net`; a name in use is skipped. Constants do not change, so the netlist stays equivalent. The result is the same at any thread count. A design with no shared tie cell is left as it is, and a failed placement undoes the edit.",
         )
         .with_examples(const { &[Example::flow(
             "Split the tie cell of a legalised placement",
@@ -260,73 +529,46 @@ command = "place.split_ties"
 "#,
         )] })
         .with_see_also(&["synth.insert_ties", "place.legalize"])
-        .with_diagnostics(&["KRN0002", "KRN0003"])
+        .with_diagnostics(&["APP0907", "OPT0056", "KRN0002", "KRN0003"])
         .with_undoable(true)
         .with_cancellable(true)
         .with_facts(
             &[Fact::Library, Fact::Netlist],
             &[],
-            &[Fact::Parasitics, Fact::GlobalRouted],
+            &[
+                Fact::Placed,
+                Fact::Legal,
+                Fact::Parasitics,
+                Fact::GlobalRouted,
+            ],
         )
     }
 
     fn run(&self, ctx: &mut Ctx, _: SplitTiesParams) -> Result<SplitTiesOut, Diagnostic> {
         let snap = ctx.db.snapshot();
         let d = &snap.design;
-        let plan = plan(d);
+        let mut plan = plan(d)?;
+        let nets_skipped = plan.skipped.len() as u64;
+        for n in plan.skipped.drain(..) {
+            ctx.env.emit(n);
+        }
         let mut out = SplitTiesOut {
             nets_split: plan.nets_split,
+            nets_skipped,
             ..SplitTiesOut::default()
         };
-        if plan.ties.is_empty() {
-            return Ok(out);
-        }
-        let modules: BTreeSet<u32> = plan.ties.iter().map(|t| t.module.raw()).collect();
-        let mut used = used_names(d, &modules);
-        let mut counters: BTreeMap<u32, u32> = BTreeMap::new();
+        let Some(libs) = d.libs.as_deref().filter(|_| !plan.ties.is_empty()) else {
+            return Ok(finish(ctx, out));
+        };
         let mut t = ctx.db.begin();
-        let mut made: BTreeSet<InstId> = BTreeSet::new();
-        let mut added = 0u64;
-        let applied = (|| {
-            for tie in &plan.ties {
-                let names = used.entry(tie.module.raw()).or_default();
-                let k = counters.entry(tie.module.raw()).or_insert(0);
-                let (name, net_name) = loop {
-                    let name = format!("tie_split_{k}");
-                    let net_name = format!("{name}_net");
-                    *k += 1;
-                    if !names.contains(&name) && !names.contains(&net_name) {
-                        break (name, net_name);
-                    }
-                };
-                names.insert(name.clone());
-                names.insert(net_name.clone());
-                let inst = t.add_inst(&name, tie.module, MasterRef::LibCell(tie.cell))?;
-                let pin = t.add_pin(inst, &tie.pin)?;
-                let net = t.add_net(&net_name, tie.module)?;
-                t.connect(pin, Some(net))?;
-                for &s in &tie.sinks {
-                    t.connect(s, Some(net))?;
-                }
-                for &port in &tie.ports {
-                    t.connect_port(port, Some(net))?;
-                }
-                if let Some(at) = tie.at {
-                    t.place(inst, at, tie.orient, PlaceStatus::Placed)?;
-                    made.insert(inst);
-                }
-                added += 1;
+        let (made, added) = match apply(&mut t, d, libs, &plan) {
+            Ok(r) => r,
+            Err(e) => {
+                drop(t);
+                return Err(Diagnostic::from(e));
             }
-            for &i in &plan.dead_insts {
-                t.delete_inst(i)?;
-            }
-            t.delete_nets(&plan.dead_nets)
-        })();
-        if let Err(e) = applied {
-            drop(t);
-            return Err(Diagnostic::from(e));
-        }
-        let _ = t.commit("place.split_ties");
+        };
+        drop(t.commit("place.split_ties"));
         out.ties_added = added;
         out.ties_removed = plan.dead_insts.len() as u64;
         out.pins_moved = plan
@@ -334,17 +576,13 @@ command = "place.split_ties"
             .iter()
             .map(|t| (t.sinks.len() + t.ports.len()) as u64)
             .sum();
-        if made.is_empty() {
-            return Ok(finish(ctx, out));
-        }
-        match place_cells(ctx, &made, false, "place split ties") {
-            Ok(pl) => {
-                let dists: Vec<i64> = pl.cells.iter().map(Moved::dist).collect();
-                out.placed = Some(stats(&dists, pl.neighbours.len() as u64, pl.hpwl_dbu));
-            }
-            Err(e) => {
-                let _ = ctx.db.undo();
-                return Err(e);
+        if !made.is_empty() {
+            match place_cells(ctx, &made, false, "place split ties") {
+                Ok(pl) => {
+                    let dists: Vec<i64> = pl.cells.iter().map(Moved::dist).collect();
+                    out.placed = Some(stats(&dists, pl.neighbours.len() as u64, pl.hpwl_dbu));
+                }
+                Err(e) => return Err(undo_commits(ctx, 1, e)),
             }
         }
         Ok(finish(ctx, out))
@@ -356,6 +594,7 @@ fn finish(ctx: &mut Ctx, out: SplitTiesOut) -> SplitTiesOut {
     #[allow(clippy::cast_precision_loss, reason = "counts for metrics")]
     for (name, v) in [
         ("nets_split", out.nets_split),
+        ("nets_skipped", out.nets_skipped),
         ("ties_added", out.ties_added),
         ("ties_removed", out.ties_removed),
         ("pins_moved", out.pins_moved),

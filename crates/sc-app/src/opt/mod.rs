@@ -12,7 +12,7 @@ use crate::registry::Registry;
 
 mod buffer;
 
-pub(crate) use buffer::buffer_trial;
+pub(crate) use buffer::{buffer_trial, undo_commits};
 
 #[doc(hidden)]
 pub use buffer::{repair_design_timer_per_round, run_timer_per_round};
