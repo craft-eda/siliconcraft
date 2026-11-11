@@ -1655,6 +1655,10 @@ fn segments(kit: &Kit<'_>, pts: &[(u8, Point)]) -> (Vec<RoutedWire>, Vec<RoutedV
         }
     };
     let mut start = 0usize;
+    // The direction of the run since `start`: true for along y (a column). A run is one wire
+    // while its steps keep one direction, so a step out and back stays in its wire and a turn
+    // starts a new one.
+    let mut axis: Option<bool> = None;
     for k in 1..pts.len() {
         let (a, b) = (pts[k - 1], pts[k]);
         if a.0 != b.0 {
@@ -1665,13 +1669,22 @@ fn segments(kit: &Kit<'_>, pts: &[(u8, Point)]) -> (Vec<RoutedWire>, Vec<RoutedV
                 at: b.1,
             });
             start = k;
+            axis = None;
             continue;
         }
-        // A turn on one layer: a stub from an off-track point.
-        let first = pts[start].1;
-        if k - 1 > start && (first.x == a.1.x) != (a.1.x == b.1.x) {
-            run(&mut wires, &pts[start..k]);
-            start = k - 1;
+        if a.1 == b.1 {
+            continue;
+        }
+        let column = a.1.x == b.1.x;
+        match axis {
+            None => axis = Some(column),
+            Some(c) if c == column => {}
+            Some(_) => {
+                // A turn on one layer: a stub from an off-track point.
+                run(&mut wires, &pts[start..k]);
+                start = k - 1;
+                axis = Some(column);
+            }
         }
     }
     run(&mut wires, &pts[start..]);
@@ -2032,6 +2045,38 @@ mod tests {
                 b: Point { x: 900, y: 5 },
             }]
         );
+    }
+
+    #[test]
+    fn a_step_out_and_back_before_a_turn_is_a_wire_of_its_own_and_no_diagonal() {
+        // From a pad at (310, 100) the path steps 20 along the row and back for the minimum
+        // area, then goes up the column: two straight wires, never one that spans both.
+        let tech = Tech::new(&[], &[], 1000, 1).0;
+        let kit = Kit {
+            layers: Vec::new(),
+            pairs: Vec::new(),
+            xs: &[],
+            ys: &[],
+            pitch: 1,
+            tech: &tech,
+            ends: false,
+            hops: true,
+            ww: crate::detailed::graph::WrongWay::default(),
+            extent: 0,
+        };
+        let pts = [
+            at(310, 100),
+            at(290, 100),
+            at(310, 100),
+            at(310, 440),
+            at(850, 440),
+        ];
+        let (wires, vias) = segments(&kit, &pts);
+        assert_eq!(vias, []);
+        for w in &wires {
+            assert!(w.a.x == w.b.x || w.a.y == w.b.y, "{w:?}");
+        }
+        assert_eq!(wires.len(), 3, "{wires:?}");
     }
 
     #[test]
