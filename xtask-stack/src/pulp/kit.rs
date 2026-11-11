@@ -494,6 +494,10 @@ pub(crate) struct StageCKit {
     pub io_layers: IoLayers,
     /// The unit RC of the signal and clock wires, the knobs `wire.*`.
     pub wire: crate::place_eval::WireRc,
+    /// The target density of the trial placement (`place.global.target_density`): that of the
+    /// global placements of the corpus flow (`place_density`), so the trial models the
+    /// placement it predicts.
+    pub place_density: f64,
     /// The tap cells of the trial floorplan (`synth.wire.tap_*`), those of the corpus
     /// placement flow; none places no tap cells.
     pub tap: Option<TapKit>,
@@ -510,16 +514,22 @@ impl StageCKit {
         site: Option<&str>,
         io_layers: IoLayers,
         wire: crate::place_eval::WireRc,
+        place_density: Option<f64>,
     ) -> Result<StageCKit> {
         let miss = |what: &str| anyhow::anyhow!("{CONFIG}: kit `{kit}` has no {what} for stage C");
         if buffers.is_empty() {
             return Err(miss("`buffers`"));
+        }
+        let place_density = place_density.ok_or_else(|| miss("`place_density`"))?;
+        if !(place_density > 0.0 && place_density <= 1.0) {
+            bail!("{CONFIG}: kit `{kit}` has a `place_density` outside (0, 1]");
         }
         Ok(StageCKit {
             buffers: buffers.to_vec(),
             site: site.ok_or_else(|| miss("`site`"))?.to_owned(),
             io_layers,
             wire,
+            place_density,
             tap: None,
             reference: None,
         })
@@ -534,8 +544,20 @@ impl StageCKit {
         }
     }
 
-    /// The `--set` arguments of the knobs.
+    /// The `--set` arguments of the knobs, with the target density of the trial placement.
     pub(crate) fn sets(&self) -> Result<Vec<String>> {
+        let mut out = self.sets_without_density()?;
+        out.extend([
+            "--set".to_owned(),
+            format!("place.global.target_density={:?}", self.place_density),
+        ]);
+        Ok(out)
+    }
+
+    /// The `--set` arguments of the knobs without the density. A `--set` of the density also
+    /// reaches the global placements of a flow that has them, so a flow whose own placement is
+    /// a pinned input (`bench synth-area`, `view-bench`) takes this form.
+    pub(crate) fn sets_without_density(&self) -> Result<Vec<String>> {
         let one = |name: &str, v: String| ["--set".to_owned(), format!("{name}={v}")];
         let mut out = Vec::new();
         out.extend(one("opt.buffers", serde_json::to_string(&self.buffers)?));
@@ -638,6 +660,7 @@ pub(crate) fn prepare(root: &Path, kit: Kit, sc: &Path) -> Result<KitFiles> {
                             &lib.io_layers_vertical,
                         )?,
                         crate::place_eval::kit_wire(&text, kit)?,
+                        lib.place_density,
                     )?
                 },
             })
@@ -676,6 +699,7 @@ pub(crate) fn prepare(root: &Path, kit: Kit, sc: &Path) -> Result<KitFiles> {
                         e.site.as_deref(),
                         IoLayers::of("asap7", &e.io_layers_horizontal, &e.io_layers_vertical)?,
                         crate::place_eval::WireRc::of("kit `asap7`", e.wire_signal, e.wire_clock)?,
+                        e.place_density,
                     )?
                 },
                 dont_use: e.dont_use,
@@ -846,6 +870,7 @@ mod tests {
             )
             .unwrap(),
             crate::place_eval::kit_wire(&text, Kit::Sky130).unwrap(),
+            lib.place_density,
         )
         .unwrap();
         // The reference layers (`IO_PLACER_H = met3`, `IO_PLACER_V = met2`) and met4, free of the
@@ -868,12 +893,20 @@ mod tests {
             r#"opt.buffers=["sky130_fd_sc_hd__buf_1","sky130_fd_sc_hd__buf_2","sky130_fd_sc_hd__buf_4","sky130_fd_sc_hd__buf_6","sky130_fd_sc_hd__buf_8","sky130_fd_sc_hd__buf_12","sky130_fd_sc_hd__buf_16"]"#
         );
         assert_eq!(sets[3], r#"synth.wire.site=["unithd"]"#);
+        assert_eq!(c.place_density, 0.6);
+        let plain = c.sets_without_density().unwrap();
+        assert!(
+            plain.iter().all(|a| !a.contains("target_density")),
+            "{plain:?}"
+        );
+        assert_eq!(sets[..plain.len()], plain[..]);
+        assert_eq!(sets.last().unwrap(), "place.global.target_density=0.6");
         assert_eq!(sets[5], r#"synth.wire.io_layers_horizontal=["met3"]"#);
         assert_eq!(sets[7], r#"synth.wire.io_layers_vertical=["met2","met4"]"#);
         // The wire RC of the sign-off timers: the setRC of the reference platform (met1 for
         // signal nets, met3 for the clock), never the mean of the tech LEF.
         assert_eq!(
-            &sets[8..],
+            &sets[8..16],
             [
                 "--set",
                 "wire.signal_r_kohm_per_um=0.00120565",
@@ -889,7 +922,7 @@ mod tests {
             sets.iter()
                 .all(|s| !s.starts_with("wire.signal_layer_range"))
         );
-        assert_eq!(sets.len(), 16, "{sets:?}");
+        assert_eq!(sets.len(), 18, "{sets:?}");
         // With the tap cells of the kit the trial floorplan has them too, as in the corpus
         // placement flow; sky130 has no end cap.
         let c = StageCKit {
@@ -898,7 +931,7 @@ mod tests {
         };
         let sets = c.sets().unwrap();
         assert_eq!(
-            &sets[16..],
+            &sets[16..20],
             [
                 "--set",
                 r#"synth.wire.tap_master=["sky130_fd_sc_hd__tapvpwrvgnd_1"]"#,
@@ -913,7 +946,7 @@ mod tests {
         };
         let sets = a.sets().unwrap();
         assert_eq!(
-            &sets[18..],
+            &sets[18..22],
             [
                 "--set",
                 "synth.wire.tap_distance_um=25.0",
@@ -931,10 +964,17 @@ mod tests {
             capacitance_ff_per_um: 0.2,
         };
         let w = || crate::place_eval::WireRc::of("kit `k`", Some(row), Some(row)).unwrap();
-        let err = StageCKit::new("k", &[], Some("s"), l(), w()).unwrap_err();
+        let err = StageCKit::new("k", &[], Some("s"), l(), w(), Some(0.5)).unwrap_err();
         assert!(format!("{err}").contains("no `buffers`"), "{err}");
-        let err = StageCKit::new("k", &["b".into()], None, l(), w()).unwrap_err();
+        let err = StageCKit::new("k", &["b".into()], None, l(), w(), Some(0.5)).unwrap_err();
         assert!(format!("{err}").contains("no `site`"), "{err}");
+        let err = StageCKit::new("k", &["b".into()], Some("s"), l(), w(), None).unwrap_err();
+        assert!(format!("{err}").contains("no `place_density`"), "{err}");
+        let err = StageCKit::new("k", &["b".into()], Some("s"), l(), w(), Some(1.5)).unwrap_err();
+        assert!(
+            format!("{err}").contains("`place_density` outside (0, 1]"),
+            "{err}"
+        );
         let err = crate::place_eval::WireRc::of("kit `k`", None, Some(row)).unwrap_err();
         assert!(
             format!("{err}").contains("kit `k` has no `wire_signal`"),
@@ -989,6 +1029,7 @@ mod tests {
             e.site.as_deref(),
             IoLayers::of("asap7", &e.io_layers_horizontal, &e.io_layers_vertical).unwrap(),
             crate::place_eval::kit_wire(&text, Kit::Asap7).unwrap(),
+            e.place_density,
         )
         .unwrap();
         // The reference layers (`IO_PLACER_H = M4`, `IO_PLACER_V = M5`) and M7, free of the
@@ -1022,10 +1063,15 @@ mod tests {
         assert_eq!(e.layer_rc[8].capacitance_ff_per_um, 9.28446E-02);
         assert_eq!(e.via_rc.len(), 9);
         assert_eq!(e.via_rc[8].resistance_kohm, 6.30E-03);
+        assert_eq!(c.place_density, 0.7);
+        assert_eq!(
+            c.sets().unwrap().last().unwrap(),
+            "place.global.target_density=0.7"
+        );
         // Stage C takes the `set_wire_rc` estimate of the same file, as the sign-off timers do.
         let sets = c.sets().unwrap();
         assert_eq!(
-            &sets[8..],
+            &sets[8..16],
             [
                 "--set",
                 "wire.signal_r_kohm_per_um=0.0265684",

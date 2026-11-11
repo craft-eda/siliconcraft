@@ -88,9 +88,12 @@ pub(crate) fn plan(root: &Path, listed: &Pinned, cfg: &Config) -> Result<Plan> {
                     lib.wire_signal,
                     lib.wire_clock,
                 )?,
+                lib.place_density,
             )?
         }
-        .sets()?,
+        // The flow places the design itself with the knob defaults: a pinned input of the
+        // viewer gates, so the density of the corpus kit is not set.
+        .sets_without_density()?,
     })
 }
 

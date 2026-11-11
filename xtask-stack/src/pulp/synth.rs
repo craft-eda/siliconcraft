@@ -2601,6 +2601,7 @@ mod tests {
                 wire: crate::place_eval::WireRc::default(),
                 tap: None,
                 reference: None,
+                place_density: 0.6,
             },
             areas: &areas,
             o: &o,
@@ -2694,6 +2695,7 @@ mod tests {
             wire: crate::place_eval::WireRc::default(),
             tap: None,
             reference: None,
+            place_density: 0.6,
         };
         let mke = |o| Env {
             root: tmp.path(),
@@ -2794,6 +2796,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
                 wire: crate::place_eval::WireRc::default(),
                 tap: None,
                 reference: None,
+                place_density: 0.6,
             },
             areas: &areas,
             o: &o,
@@ -3144,6 +3147,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             wire: crate::place_eval::WireRc::default(),
             tap: None,
             reference: None,
+            place_density: 0.6,
         };
         let sets = set_args(
             &broken_variant("a.b"),
@@ -3158,6 +3162,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             r#"synth.wire.site=["s"]"#,
             r#"synth.wire.io_layers_horizontal=["h"]"#,
             r#"synth.wire.io_layers_vertical=["v"]"#,
+            "place.global.target_density=0.6",
         ] {
             assert!(sets.contains(&k.to_owned()), "{k}: {sets:?}");
         }
@@ -3572,6 +3577,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
                 wire: crate::place_eval::WireRc::default(),
                 tap: None,
                 reference: None,
+                place_density: 0.6,
             },
             areas: &areas,
             o: &o,

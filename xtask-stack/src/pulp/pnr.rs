@@ -2924,10 +2924,16 @@ mod tests {
                 vertical: vec!["met2".into()],
             },
             crate::place_eval::kit_wire(&config_text(), Kit::Sky130).unwrap(),
+            Some(0.6),
         )
         .unwrap();
         let v = variant("v", 10, "S", &[], &["pnr"]);
         let sets = set_args(&v, &[], &kit).unwrap();
+        // The trial placement of `opt.buffer` takes the density of the global placements.
+        assert!(
+            sets.contains(&"place.global.target_density=0.6".to_owned()),
+            "{sets:?}"
+        );
         assert!(
             !sets.iter().any(|s| s.contains("timing.wire")),
             "a global --set overrides the knobs of cts_report: {sets:?}"
@@ -4388,6 +4394,7 @@ mod tests {
             wire: crate::place_eval::WireRc::default(),
             tap: None,
             reference: None,
+            place_density: 0.6,
         };
         let tap = TapKit {
             master: "t".into(),
