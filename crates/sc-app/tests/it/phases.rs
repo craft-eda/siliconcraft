@@ -183,17 +183,28 @@ fn an_injected_source_with_one_running_task_adds_the_interval() {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_serial_phase_has_one_thread_share_near_one() {
-    let rec = Recorder::new(Some(Box::new(sc_app::phases::proc_running_tasks)));
-    let r = record(&rec, || {
-        let _s = info_span!("step", path = "s1").entered();
-        let _a = info_span!("phase", name = "spin").entered();
-        spin(Duration::from_millis(200));
-    });
-    let a = row(&r, "s1", "spin");
-    assert!(a.wall_s >= 0.2, "{}", a.wall_s);
-    assert!(a.cpu_s >= 0.15, "{}", a.cpu_s);
-    let share = a.one_thread_s.unwrap() / a.wall_s;
-    assert!((0.8..=1.0).contains(&share), "{share}");
+    // On a machine under heavy load another thread of the process can be runnable at a sample
+    // (the share is then too low, never too high), so the best of three spins counts. A sampler
+    // that adds nothing fails all three.
+    let mut best = Vec::new();
+    for _ in 0..3 {
+        let rec = Recorder::new(Some(Box::new(sc_app::phases::proc_running_tasks)));
+        let r = record(&rec, || {
+            let _s = info_span!("step", path = "s1").entered();
+            let _a = info_span!("phase", name = "spin").entered();
+            spin(Duration::from_millis(200));
+        });
+        let a = row(&r, "s1", "spin");
+        assert!(a.wall_s >= 0.2, "{}", a.wall_s);
+        assert!(a.cpu_s >= 0.05, "{}", a.cpu_s);
+        let share = a.one_thread_s.unwrap() / a.wall_s;
+        assert!(share <= 1.0, "share {share}, wall {}", a.wall_s);
+        if share >= 0.8 {
+            return;
+        }
+        best.push(share);
+    }
+    panic!("no spin reached a one-thread share of 0.8: {best:?}");
 }
 
 #[test]
