@@ -1244,6 +1244,44 @@ fn measure_order() {
     }
 }
 
+/// A stage model that counts the sinks of every stage it is asked about.
+struct Counting<'a> {
+    inner: &'a Mock,
+    sink_evals: std::sync::atomic::AtomicU64,
+}
+
+impl StageModel for Counting<'_> {
+    fn wire_rc(&self) -> (f64, f64) {
+        self.inner.wire_rc()
+    }
+
+    fn driver_stage_detail(
+        &self,
+        cell: LibCellId,
+        out_pin: u16,
+        driver: u32,
+        at: Point,
+        sinks: &[StageSink],
+    ) -> Result<StageDetail, Diagnostic> {
+        self.sink_evals
+            .fetch_add(sinks.len() as u64, std::sync::atomic::Ordering::Relaxed);
+        self.inner
+            .driver_stage_detail(cell, out_pin, driver, at, sinks)
+    }
+
+    fn stage_detail(
+        &self,
+        cell: LibCellId,
+        at: Point,
+        sinks: &[StageSink],
+        in_slew_ps: f64,
+    ) -> Result<StageDetail, Diagnostic> {
+        self.sink_evals
+            .fetch_add(sinks.len() as u64, std::sync::atomic::Ordering::Relaxed);
+        self.inner.stage_detail(cell, at, sinks, in_slew_ps)
+    }
+}
+
 /// The time of `build_net` on one net of 25,000 to 800,000 sinks at random places (ignored;
 /// release build: `nix develop -c cargo nextest run -p sc-opt --release --run-ignored only
 /// measure_build_net --no-capture`).
@@ -1251,7 +1289,7 @@ fn measure_order() {
 #[ignore = "a measurement; prints a table"]
 #[allow(clippy::disallowed_methods, reason = "wall time of a measurement")]
 fn measure_build_net() {
-    println!("sinks | build_net s | buffers");
+    println!("sinks | build_net s | buffers | sink evaluations per sink");
     for n in [25_000_usize, 50_000, 100_000, 200_000, 400_000, 800_000] {
         let s = star(n);
         let snap = s.w.db.snapshot();
@@ -1270,13 +1308,21 @@ fn measure_build_net() {
             wire: 0.000_000_1,
             slew_per_ff: 0.0,
         };
-        let input = input_of(&s.w, &segs, &at, 1.0, Some(driver(30.0)), knobs(), &m);
+        let counted = Counting {
+            inner: &m,
+            sink_evals: std::sync::atomic::AtomicU64::new(0),
+        };
+        let input = input_of(&s.w, &segs, &at, 1.0, Some(driver(30.0)), knobs(), &counted);
         let t0 = std::time::Instant::now();
         let b = build_net(&input).unwrap();
+        let evals = counted
+            .sink_evals
+            .load(std::sync::atomic::Ordering::Relaxed);
         println!(
-            "{n} | {:.2} | {}",
+            "{n} | {:.2} | {} | {:.1}",
             t0.elapsed().as_secs_f64(),
-            b.plan.buffers.len()
+            b.plan.buffers.len(),
+            evals as f64 / n as f64
         );
     }
 }

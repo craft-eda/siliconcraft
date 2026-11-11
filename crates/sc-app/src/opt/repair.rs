@@ -28,7 +28,7 @@ use sc_buffer::{BuildKnobs, Sizes};
 use sc_core::geom::Orient;
 use sc_core::id::{Epoch, InstId, LibCellId, ModuleId, PinId, PortId};
 use sc_db::{Design, LibSet, PlacementOverlay};
-use sc_kernel::{CommitKey, Ctx, commit_round, try_map};
+use sc_kernel::{CommitKey, Ctx, commit_round, try_map_costed};
 use sc_opt::codes::{
     BUFFERED, LEFT_CAPACITANCE, LEFT_FANOUT, LEFT_GAIN, LEFT_NO_MOVE, LEFT_TRANSITION, NO_MOVE,
     PORT_BUFFER, ROUND_LIMIT,
@@ -1092,7 +1092,13 @@ pub(super) fn repair(
         };
         let propose_phase = ctx.env.live.phase("propose");
         // At the round limit the proposals are dry: they only name the nets with no move.
-        let props = try_map(&work, |_, (v, job)| propose(&env, v, job, at_limit))?;
+        // A proposal may build a tree, whose cost is the terminals of its net: the largest start
+        // first.
+        let props = try_map_costed(
+            &work,
+            |(_, job)| job.terminals(),
+            |_, (v, job)| propose(&env, v, job, at_limit),
+        )?;
         drop(propose_phase);
         if at_limit {
             out.stop = Stop::RoundLimit;
