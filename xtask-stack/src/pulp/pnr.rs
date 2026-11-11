@@ -112,7 +112,8 @@ const DRC_NO_WIRE_KNOBS: &str =
 /// of the large nets together and the repair then adds them all back (measured on the sizing and
 /// buffering design page). The design rules are repaired on the second placement
 /// (`opt.repair_design`, which takes out the inserted trees that violate), legalisation places the
-/// new buffers, detailed placement shortens the wires, and the rules are repaired again on that
+/// new buffers, `split_ties` gives each instance that a shared tie cell drives a tie cell of its
+/// own next to it, detailed placement shortens the wires, and the rules are repaired again on that
 /// placement (`repair_legal`: the moves of legalisation and of detailed placement break some
 /// stages again, and detailed placement does not see the rules), which puts the cells it inserted
 /// or resized on free sites and moves no other cell (`legalize_changed`; measured on the sizing
@@ -120,7 +121,7 @@ const DRC_NO_WIRE_KNOBS: &str =
 /// `cts.build` requires: the contract of `opt.repair_design` is static and invalidates it, and
 /// on the placement `repair_legal` leaves it places nothing. The clock tree adds buffers, so the
 /// last repair comes after it ([`LAST_REPAIR_STEPS`]).
-const PLACE_STEPS: [(&str, &str); 12] = [
+const PLACE_STEPS: [(&str, &str); 13] = [
     ("flatten", "design.flatten"),
     ("floorplan", "floorplan.init"),
     ("taps", "floorplan.tapcells"),
@@ -130,6 +131,7 @@ const PLACE_STEPS: [(&str, &str); 12] = [
     ("pins_again", "floorplan.place_pins"),
     ("repair", "opt.repair_design"),
     ("legalize", "place.legalize"),
+    ("split_ties", "place.split_ties"),
     ("detailed", "place.detailed"),
     ("repair_legal", "opt.repair_design"),
     ("legalize_new", "place.legalize"),
@@ -3347,7 +3349,8 @@ mod tests {
         assert_eq!(at("legalize_halo"), at("taps") + 1);
         assert_eq!(all.iter().filter(|s| **s == "taps").count(), 1);
         // The second repair sees the macros fixed, the halos blocked and the tap cells.
-        assert_eq!(at("detailed"), at("legalize_halo") + 1);
+        assert_eq!(at("split_ties"), at("legalize_halo") + 1);
+        assert_eq!(at("detailed"), at("split_ties") + 1);
         assert_eq!(at("repair_legal"), at("detailed") + 1);
         assert_eq!(at("timing_legal"), at("repair_legal") + 1);
         assert_eq!(at("legalize_new"), at("timing_legal") + 1);
@@ -3777,6 +3780,7 @@ mod tests {
                 "repair",
                 "timing_gp",
                 "legalize",
+                "split_ties",
                 "detailed",
                 "repair_legal",
                 "timing_legal",

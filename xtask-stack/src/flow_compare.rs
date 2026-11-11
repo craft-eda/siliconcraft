@@ -480,8 +480,9 @@ fn our_stage(step: &str) -> Option<&'static str> {
         | "verilog" => "synth",
         "flatten" | "floorplan" | "place_macros" | "taps" | "supply" | "pdn_plan" | "pdn"
         | "pdn_check" | "halos" | "legalize_halo" => "floorplan",
-        "global_first" | "pins" | "global" | "pins_again" | "repair" | "legalize" | "detailed"
-        | "repair_legal" | "legalize_new" | "timing_gp" | "timing_legal" => "place",
+        "global_first" | "pins" | "global" | "pins_again" | "repair" | "legalize"
+        | "split_ties" | "detailed" | "repair_legal" | "legalize_new" | "timing_gp"
+        | "timing_legal" => "place",
         "cts_check" | "cts" | "cts_refine" | "io_latency" | "timing_cts" | "timing_hold"
         | "repair_last" | "legalize_last" | "repair_again" | "legalize_again" | "repair_third"
         | "legalize_third" | "repair_fourth" | "legalize_fourth" | "cts_report" => "cts",
