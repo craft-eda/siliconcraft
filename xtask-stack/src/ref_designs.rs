@@ -881,8 +881,9 @@ fn sec_job(c: &SecCtx, name: &str, netlist: &Path, work: &Path) -> Result<crate:
     let (resets, clocks) = sec_ports(c.cfg, c.listed, name)?;
     let scratch = work.join("rtl");
     std::fs::create_dir_all(&scratch)?;
-    let crate::ref_synth::Inputs { sources, options } =
-        crate::ref_synth::inputs(c.root, design, &crate::ref_synth::env_dir, &scratch)?;
+    let crate::ref_synth::Inputs {
+        sources, options, ..
+    } = crate::ref_synth::inputs(c.root, design, &crate::ref_synth::env_dir, &scratch)?;
     let files: Vec<String> = sources.iter().map(|p| p.display().to_string()).collect();
     let gold_read = format!(
         "read_slang {} --top {} {}",

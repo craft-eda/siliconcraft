@@ -715,9 +715,31 @@ fn cached_reference(
     let (side, netlist, outcome) = cache::get_or_run(&cache_dir, &key, env.o.fresh, run)?;
     if outcome == cache::Outcome::Hit {
         println!("{}: reference reused from the cache", v.id);
-        std::fs::write(dir.join("netlist.v"), netlist)?;
+        // The file is for a reader of the run folder; the side does not need it.
+        if let Err(e) = std::fs::write(dir.join("netlist.v"), netlist) {
+            println!(
+                "note: {}: netlist.v of the cached reference not written: {e}",
+                v.id
+            );
+        }
     }
     Ok(side)
+}
+
+/// The files the filled script reads: sources, headers and the golden map.
+fn read_files(p: &crate::ref_synth::Prepared) -> Vec<PathBuf> {
+    let mut files = p.sources.clone();
+    files.extend(p.headers.iter().cloned());
+    files.push(p.golden_map.clone());
+    files
+}
+
+/// What judges a reference netlist, as text for the key: the constraint text, the text of the
+/// timer script (with placeholder paths; it holds the report path limit), the timer pin and the
+/// macro view name.
+fn judge_text(sdc: &str, top: &str, sta_pin: &str, view: Option<&str>) -> String {
+    let script = delay_script(&[], Path::new("<netlist>"), top, Path::new("<sdc>"));
+    format!("{sdc}\n{script}\nsta={sta_pin}\npaths={PATHS_PER_GROUP}\nview={view:?}\n")
 }
 
 /// The key of the reference result of `v` at `target_ps`.
@@ -736,15 +758,12 @@ fn reference_key(
     libs.push(p.lib_file.clone());
     let abc = env.yosys.with_file_name("yosys-abc");
     let sdc = read(&judge.sdc)?;
-    let judged = format!(
-        "{sdc}\nsta={}\npaths={PATHS_PER_GROUP}\nview={view:?}\n",
-        cache::pin(&env.opensta)
-    );
+    let judged = judge_text(&sdc, &v.top, &cache::pin(&env.opensta), view);
     Ok(cache::Key {
         design: v.id.clone(),
         target_ps,
         yosys: format!("{} {}", cache::pin(&env.yosys), cache::pin(&abc)),
-        script: cache::script_hash(&p, env.root, dir)?,
+        script: cache::script_hash(&p.script, &p.constr, &read_files(&p), env.root, dir)?,
         liberty: cache::files_hash(&libs)?,
         judge: crate::place_eval::sha256_hex(judged.as_bytes()),
     })
@@ -1299,6 +1318,24 @@ SC_PATHS_END\n";
             "{s}"
         );
         assert!(s.contains("-unique_paths_to_endpoint"), "{s}");
+    }
+
+    #[test]
+    fn the_judge_text_follows_the_script_the_constraints_the_timer_and_the_view() {
+        let base = judge_text("sdc", "top", "/nix/store/sta", Some("v"));
+        assert!(base.contains("report_checks -path_delay max"), "{base}");
+        assert!(
+            base.contains(&format!("-group_path_count {PATHS_PER_GROUP}")),
+            "{base}"
+        );
+        for other in [
+            judge_text("sdc2", "top", "/nix/store/sta", Some("v")),
+            judge_text("sdc", "top2", "/nix/store/sta", Some("v")),
+            judge_text("sdc", "top", "/nix/store/sta2", Some("v")),
+            judge_text("sdc", "top", "/nix/store/sta", None),
+        ] {
+            assert_ne!(base, other);
+        }
     }
 
     #[test]

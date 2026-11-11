@@ -5,8 +5,10 @@
 //! script (with the run folder and the repository root replaced, so the same inputs give the
 //! same hash anywhere) together with the contents of every file the script reads (sources,
 //! constraint file, golden map), a hash of the Liberty files and a hash of what judges the
-//! netlist (constraint text, `OpenSTA` pin, [`VERSION`]). A corrupt, foreign or oversized entry
-//! is a miss with a printed note. An entry is written to a temporary file and renamed.
+//! netlist (constraint text, the timer script, the `OpenSTA` pin, the report path limit). The key
+//! text also holds [`VERSION`]. A corrupt, foreign or oversized entry is a miss with a printed
+//! note. An entry is written to a temporary file and renamed. A run that fails removes the entry
+//! of its key.
 
 use std::path::{Path, PathBuf};
 
@@ -108,6 +110,16 @@ fn store(dir: &Path, key: &Key, entry: &Entry) -> Result<()> {
     Ok(())
 }
 
+/// Removes the entry of `key`, if any.
+fn remove(dir: &Path, key: &Key) {
+    let path = path_of(dir, key);
+    if let Err(e) = std::fs::remove_file(&path)
+        && e.kind() != std::io::ErrorKind::NotFound
+    {
+        println!("note: cannot remove {}: {e}", path.display());
+    }
+}
+
 /// The reference result of `key`: the entry when there is one (and `fresh` is off), else the
 /// result of `run` (a side that measured without a failure and its netlist text), which is
 /// stored. A hit marks the wall time as cached. A cache that cannot be read or written never
@@ -132,8 +144,14 @@ pub(crate) fn get_or_run(
             Err(e) => println!("note: reference cache entry ignored, running again: {e:#}"),
         }
     }
-    let (side, netlist) = run()?;
-    // A side that failed is not worth keeping.
+    let (side, netlist) = match run() {
+        Ok(x) => x,
+        Err(e) => {
+            remove(dir, key);
+            return Err(e);
+        }
+    };
+    // A side that failed is not worth keeping, and it replaces the entry of an earlier run.
     if side.failed.is_empty() {
         let entry = Entry {
             key: key.text(),
@@ -143,6 +161,8 @@ pub(crate) fn get_or_run(
         if let Err(e) = store(dir, key, &entry) {
             println!("note: reference cache entry not written: {e:#}");
         }
+    } else {
+        remove(dir, key);
     }
     let outcome = if fresh { Outcome::Fresh } else { Outcome::Miss };
     Ok((side, netlist, outcome))
@@ -162,24 +182,24 @@ pub(crate) fn files_hash(files: &[PathBuf]) -> Result<String> {
     Ok(sha256_hex(all.as_bytes()))
 }
 
-/// Hash of the filled script and of every file it reads. The run folder and the root are
-/// replaced in the text, so the hash does not depend on where the run is.
+/// Hash of the filled script text, the constraint text and the contents of every file the script
+/// reads. The run folder and the root are replaced in the script text, so the hash does not
+/// depend on where the run is.
 ///
 /// # Errors
-/// A source file that cannot be read.
+/// A file that cannot be read.
 pub(crate) fn script_hash(
-    p: &crate::ref_synth::Prepared,
+    script: &str,
+    constr: &str,
+    files: &[PathBuf],
     root: &Path,
     dir: &Path,
 ) -> Result<String> {
-    let text = p
-        .script
+    let text = script
         .replace(&dir.display().to_string(), "<dir>")
         .replace(&root.display().to_string(), "<root>");
-    let mut files = p.sources.clone();
-    files.push(p.golden_map.clone());
     Ok(sha256_hex(
-        format!("{text}\n{}\n{}", p.constr, files_hash(&files)?).as_bytes(),
+        format!("{text}\n{constr}\n{}", files_hash(files)?).as_bytes(),
     ))
 }
 
@@ -327,6 +347,107 @@ mod tests {
             .unwrap();
         }
         assert_eq!(runs.get(), 2);
+    }
+
+    #[test]
+    fn a_failed_run_removes_the_old_entry_also_with_fresh() {
+        let d = tempfile::tempdir().unwrap();
+        let runs = Cell::new(0);
+        go(d.path(), &key(), false, &runs);
+        assert!(path_of(d.path(), &key()).is_file());
+        get_or_run(d.path(), &key(), true, || {
+            let mut s = side(1.0);
+            s.failed.push("timing: x".into());
+            Ok((s, String::new()))
+        })
+        .unwrap();
+        assert!(!path_of(d.path(), &key()).exists());
+        go(d.path(), &key(), false, &runs);
+        assert!(get_or_run(d.path(), &key(), true, || anyhow::bail!("no")).is_err());
+        assert!(!path_of(d.path(), &key()).exists());
+        assert_eq!(go(d.path(), &key(), false, &runs).2, Outcome::Miss);
+    }
+
+    #[test]
+    fn the_entry_layout_is_pinned_to_the_version() {
+        // Adding a field to a side changes this list, and so fails until VERSION is bumped
+        // (and the list updated). The literal has no `..`, so a new field fails to compile.
+        let full = Side {
+            area_um2: Some(1.0),
+            cells: Some(1),
+            flops: Some(1),
+            critical_path_ns: Some(1.0),
+            startpoint: Some("a".into()),
+            endpoint: Some("b".into()),
+            wall_s: Some(1.0),
+            wall_cached: true,
+            map_delay_cpu_s: Some(1.0),
+            map_delay_rss_mib: Some(1),
+            opensta_warnings: vec!["w".into()],
+            notes: vec!["n".into()],
+            failed: vec!["f".into()],
+        };
+        let entry = Entry {
+            key: "k".into(),
+            side: full,
+            netlist: "n".into(),
+        };
+        let v = serde_json::to_value(&entry).unwrap();
+        let mut keys: Vec<String> = v.as_object().unwrap().keys().cloned().collect();
+        keys.extend(
+            v["side"]
+                .as_object()
+                .unwrap()
+                .keys()
+                .map(|k| format!("side.{k}")),
+        );
+        keys.sort();
+        assert_eq!(
+            (VERSION, keys.join(",")),
+            (
+                1,
+                "key,netlist,side,side.area_um2,side.cells,side.critical_path_ns,side.endpoint,\
+                 side.failed,side.flops,side.map_delay_cpu_s,side.map_delay_rss_mib,side.notes,\
+                 side.opensta_warnings,side.startpoint,side.wall_cached,side.wall_s"
+                    .to_owned()
+            ),
+            "the layout of an entry changed: bump cache::VERSION and update this list"
+        );
+    }
+
+    #[test]
+    fn the_script_hash_moves_with_what_the_script_reads_and_not_with_where_it_runs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("root");
+        let (d1, d2) = (root.join("run1"), root.join("run2"));
+        std::fs::create_dir_all(&root).unwrap();
+        let src = root.join("a.sv");
+        let hdr = root.join("h.svh");
+        std::fs::write(&src, "module a; endmodule").unwrap();
+        std::fs::write(&hdr, "`define X 1").unwrap();
+        let script = |dir: &Path, period: u32| {
+            format!(
+                "read_slang {}\nabc -D {period} -constr {}/constr.txt\nwrite_verilog {}/out.v\n",
+                src.display(),
+                dir.display(),
+                dir.display()
+            )
+        };
+        let files = [src.clone(), hdr.clone()];
+        let h = |dir: &Path, period: u32, constr: &str| {
+            script_hash(&script(dir, period), constr, &files, &root, dir).unwrap()
+        };
+        let base = h(&d1, 9000, "set_load 1\n");
+        // The same inputs in another run folder.
+        assert_eq!(base, h(&d2, 9000, "set_load 1\n"));
+        // A changed abc -D, constraint text, source byte or header byte.
+        assert_ne!(base, h(&d1, 9001, "set_load 1\n"));
+        assert_ne!(base, h(&d1, 9000, "set_load 2\n"));
+        std::fs::write(&src, "module b; endmodule").unwrap();
+        let after_src = h(&d1, 9000, "set_load 1\n");
+        assert_ne!(base, after_src);
+        std::fs::write(&hdr, "`define X 2").unwrap();
+        assert_ne!(after_src, h(&d1, 9000, "set_load 1\n"));
     }
 
     #[test]

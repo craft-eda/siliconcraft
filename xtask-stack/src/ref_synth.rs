@@ -235,6 +235,8 @@ pub fn constr_text(lib: &Library) -> String {
 pub struct Inputs {
     pub sources: Vec<PathBuf>,
     pub options: Vec<String>,
+    /// The headers the sources reach by `include` (only a PULP corpus list has them found).
+    pub headers: Vec<PathBuf>,
 }
 
 /// The directory of the nix input named by environment variable `var`.
@@ -338,7 +340,11 @@ pub fn inputs(
         std::fs::write(&copy, text)?;
         sources.push(copy);
     }
-    Ok(Inputs { sources, options })
+    Ok(Inputs {
+        sources,
+        options,
+        headers: Vec::new(),
+    })
 }
 
 /// The sources and options of the PULP corpus variant `id`: the files of its list (a source the
@@ -381,9 +387,11 @@ fn pulp_inputs(root: &Path, id: &str) -> Result<Inputs> {
             .map(|d| format!("-I {}", d.display())),
     );
     options.extend(list.defines.iter().map(|d| format!("-D {d}")));
+    let headers = filelist::headers(&list)?;
     Ok(Inputs {
         sources: list.sources,
         options,
+        headers,
     })
 }
 
@@ -492,6 +500,8 @@ pub(crate) struct Prepared<'a> {
     pub script_file: PathBuf,
     /// The source files the script reads.
     pub sources: Vec<PathBuf>,
+    /// The headers the sources reach.
+    pub headers: Vec<PathBuf>,
     /// The text of the constraint file of `abc -constr` (written to `dir/constr.txt`).
     pub constr: String,
     /// The golden map file the script reads.
@@ -542,7 +552,11 @@ pub(crate) fn prepare_script<'a>(
     let constr_file = dir.join("constr.txt");
     let constr = constr_text(lib);
     std::fs::write(&constr_file, &constr)?;
-    let Inputs { sources, options } = inputs(root, design, &env_dir, dir)?;
+    let Inputs {
+        sources,
+        options,
+        headers,
+    } = inputs(root, design, &env_dir, dir)?;
     let template = std::fs::read_to_string(root.join(script_rel))
         .with_context(|| format!("cannot read {script_rel}"))?;
     let golden_map = root.join(GOLDEN_MAP);
@@ -567,6 +581,7 @@ pub(crate) fn prepare_script<'a>(
         script,
         script_file,
         sources,
+        headers,
         constr,
         golden_map,
     })
