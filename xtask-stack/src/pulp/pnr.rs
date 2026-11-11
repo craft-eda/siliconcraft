@@ -2977,6 +2977,13 @@ mod tests {
         assert!(pos("taps") < pos("pdn"));
         assert!(pos("pdn_check") < pos("legalize_halo"));
         assert!(pos("legalize_halo") < pos("repair_legal"));
+        // Without macros the order is the tap cells, the grid, `split_ties`, then the first
+        // global placement.
+        let all = steps_with(false, false, MacroFlow::None, true);
+        let pos = |s: &str| all.iter().position(|x| *x == s).unwrap();
+        assert!(pos("taps") < pos("pdn"));
+        assert!(pos("pdn_check") < pos("split_ties"));
+        assert_eq!(pos("global_first"), pos("split_ties") + 1);
         assert!(t.contains("VIA23_1_3_36_36"), "{t}");
         assert!(t.contains(r#"require = "clean""#), "{t}");
         // Without grid data no grid step runs.
