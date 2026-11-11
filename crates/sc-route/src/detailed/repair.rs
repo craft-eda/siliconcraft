@@ -3111,8 +3111,6 @@ mod tests {
     #[test]
     fn the_best_state_takes_the_terminals_of_the_changed_nets_only() {
         let (i, _) = with_sets();
-        let moved: Vec<Terminal> = i.nets[0].alts[0].iter().copied().collect();
-        let _ = moved;
         let a = i.nets[0].terminals.clone();
         let mut b = a.clone();
         b[0] = i.nets[0].alts[0][0];
