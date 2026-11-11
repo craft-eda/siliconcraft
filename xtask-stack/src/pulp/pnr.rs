@@ -108,12 +108,13 @@ const DRC_NO_WIRE_KNOBS: &str =
 /// `place_pins` between the two `place.global` steps, the order of the reference flow), and the
 /// pins once more by the cells of the second placement (`pins_again`, measured on the pin
 /// assignment design page).
+/// `split_ties` runs before the first global placement: each load of a shared tie cell gets a tie
+/// cell of its own, and the placer puts each next to its load.
 /// The buffers of stage C stay through global placement: without them the placer pulls the sinks
 /// of the large nets together and the repair then adds them all back (measured on the sizing and
 /// buffering design page). The design rules are repaired on the second placement
 /// (`opt.repair_design`, which takes out the inserted trees that violate), legalisation places the
-/// new buffers, `split_ties` gives each instance that a shared tie cell drives a tie cell of its
-/// own next to it, detailed placement shortens the wires, and the rules are repaired again on that
+/// new buffers, detailed placement shortens the wires, and the rules are repaired again on that
 /// placement (`repair_legal`: the moves of legalisation and of detailed placement break some
 /// stages again, and detailed placement does not see the rules), which puts the cells it inserted
 /// or resized on free sites and moves no other cell (`legalize_changed`; measured on the sizing
@@ -125,13 +126,13 @@ const PLACE_STEPS: [(&str, &str); 13] = [
     ("flatten", "design.flatten"),
     ("floorplan", "floorplan.init"),
     ("taps", "floorplan.tapcells"),
+    ("split_ties", "place.split_ties"),
     ("global_first", "place.global"),
     ("pins", "floorplan.place_pins"),
     ("global", "place.global"),
     ("pins_again", "floorplan.place_pins"),
     ("repair", "opt.repair_design"),
     ("legalize", "place.legalize"),
-    ("split_ties", "place.split_ties"),
     ("detailed", "place.detailed"),
     ("repair_legal", "opt.repair_design"),
     ("legalize_new", "place.legalize"),
@@ -3343,14 +3344,14 @@ mod tests {
         let all = steps_with(true, true, MacroFlow::Mixed, false);
         let at = |p: &str| all.iter().position(|s| *s == p).unwrap();
         // No tap step between the floorplan and the first global placement.
-        assert_eq!(at("global_first"), at("floorplan") + 1);
+        assert_eq!(at("split_ties"), at("floorplan") + 1);
+        assert_eq!(at("global_first"), at("split_ties") + 1);
         assert_eq!(at("halos"), at("legalize") + 1);
         assert_eq!(at("taps"), at("halos") + 1);
         assert_eq!(at("legalize_halo"), at("taps") + 1);
         assert_eq!(all.iter().filter(|s| **s == "taps").count(), 1);
         // The second repair sees the macros fixed, the halos blocked and the tap cells.
-        assert_eq!(at("split_ties"), at("legalize_halo") + 1);
-        assert_eq!(at("detailed"), at("split_ties") + 1);
+        assert_eq!(at("detailed"), at("legalize_halo") + 1);
         assert_eq!(at("repair_legal"), at("detailed") + 1);
         assert_eq!(at("timing_legal"), at("repair_legal") + 1);
         assert_eq!(at("legalize_new"), at("timing_legal") + 1);
@@ -3417,7 +3418,8 @@ mod tests {
         assert_eq!(at("place_macros"), at("floorplan") + 1);
         assert_eq!(at("halos"), at("place_macros") + 1);
         assert_eq!(at("taps"), at("halos") + 1);
-        assert_eq!(at("global_first"), at("taps") + 1);
+        assert_eq!(at("split_ties"), at("taps") + 1);
+        assert_eq!(at("global_first"), at("split_ties") + 1);
         assert!(!all.contains(&"legalize_halo"));
         assert_eq!(all.iter().filter(|s| **s == "halos").count(), 1);
     }
@@ -3773,6 +3775,7 @@ mod tests {
                 "flatten",
                 "floorplan",
                 "taps",
+                "split_ties",
                 "global_first",
                 "pins",
                 "global",
@@ -3780,7 +3783,6 @@ mod tests {
                 "repair",
                 "timing_gp",
                 "legalize",
-                "split_ties",
                 "detailed",
                 "repair_legal",
                 "timing_legal",
