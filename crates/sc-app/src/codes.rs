@@ -238,6 +238,8 @@ pub const SERVE_START: Code = Code::error("APP1410");
 pub const SERVED_TIMING_NO_CLOCK: Code = Code::error("APP1411");
 /// The timer of the served view is in use by another request.
 pub const SERVED_TIMER_BUSY: Code = Code::error("APP1412");
+/// A request panicked while it held the timer of the served view.
+pub const SERVED_TIMER_LOST: Code = Code::error("APP1414");
 
 /// The run directory is in use.
 pub(crate) const RUN_DIR_IN_USE: Code = Code::error("APP0501");
@@ -895,6 +897,11 @@ pub const CODES: &[CodeInfo] = &[
         code: SERVE_REBUILD,
         summary: "a live rebuild of the tile pyramid failed",
         explanation: "`sc serve --live` accepted a command and the pyramid of the new state could not be built, stored or published (a build error, a full disk, or a panic of the builder thread). The server goes on with the view it had; `GET /v1/status` shows the code, the message and the epoch of the view that stayed in `build_error` until a later rebuild succeeds. The message names the cause. Severity: error.",
+    },
+    CodeInfo {
+        code: SERVED_TIMER_LOST,
+        summary: "the timer of the served view was lost in a panic",
+        explanation: "A request panicked while it used the timer of the served view, which may have left the timer half updated, so the timer is dropped and the state of the timer is `failed`. Every timing request answers with that state until the timer is built again (`POST /v1/{cid}/timing/rerun`). Severity: error.",
     },
     CodeInfo {
         code: SERVED_TIMER_BUSY,

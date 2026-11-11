@@ -51,6 +51,9 @@ pub struct TimerModel {
     /// The output of `timing.summary`, made once after the update: the timer never changes after
     /// the build (a `rerun` makes a new model), so the figures stay exact.
     summary: SummaryOut,
+    /// A panic ended a lease: the timer was left out of its slot, half updated. The state of the
+    /// view says `failed` (`APP1414`) and a `rerun` makes a new model.
+    poisoned: std::sync::atomic::AtomicBool,
 }
 
 /// The timer of a model, taken out of it for the life of the lease and put back when the lease
@@ -84,6 +87,9 @@ impl<R: std::ops::Deref<Target = TimerModel>> Drop for TimerLease<R> {
         // A panic in the middle of a lazy update may leave the timer half updated: the slot stays
         // empty, so every later request is refused as busy until a `rerun` makes a new model.
         if std::thread::panicking() {
+            self.model
+                .poisoned
+                .store(true, std::sync::atomic::Ordering::SeqCst);
             return;
         }
         *lock(&self.model.timer) = self.timer.take();
@@ -193,6 +199,7 @@ pub fn build(snap: &Snapshot, job: &Job, step: &dyn Fn(&str)) -> Result<TimerMod
         timer: Mutex::new(Some(t)),
         wire_model,
         summary,
+        poisoned: std::sync::atomic::AtomicBool::new(false),
     })
 }
 
@@ -201,6 +208,12 @@ impl TimerModel {
     #[must_use]
     pub fn wire_model(&self) -> &'static str {
         self.wire_model
+    }
+
+    /// Whether a panic ended a lease, so the timer is gone (`APP1414`).
+    #[must_use]
+    pub fn poisoned(&self) -> bool {
+        self.poisoned.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// The output of `timing.summary`, made once by the build.

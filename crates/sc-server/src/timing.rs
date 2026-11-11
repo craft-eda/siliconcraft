@@ -94,6 +94,12 @@ impl ViewTiming {
     /// The state as the viewer shows it.
     pub(crate) fn state(&self) -> Value {
         match &*lock(&self.inner.slot) {
+            Slot::Ready { model, .. } if model.poisoned() => json!({
+                "state": "failed",
+                "code": sc_app::codes::SERVED_TIMER_LOST.as_str(),
+                "short": "lost",
+                "line": "a request panicked while it used the timer, so the timer was dropped; run it again",
+            }),
             Slot::NotRun if self.inner.retired.load(Ordering::SeqCst) => json!({
                 "state": "failed",
                 "code": null,
@@ -148,14 +154,14 @@ impl ViewTiming {
     /// The timer if it is ready; starts nothing.
     pub(crate) fn peek(&self) -> Option<Arc<TimerModel>> {
         match &*lock(&self.inner.slot) {
-            Slot::Ready { model, .. } => Some(Arc::clone(model)),
+            Slot::Ready { model, .. } if !model.poisoned() => Some(Arc::clone(model)),
             _ => None,
         }
     }
 
     fn found(&self) -> Found {
         let model = match &*lock(&self.inner.slot) {
-            Slot::Ready { model, .. } => Some(Arc::clone(model)),
+            Slot::Ready { model, .. } if !model.poisoned() => Some(Arc::clone(model)),
             _ => None,
         };
         if let Some(m) = model {
@@ -176,6 +182,7 @@ impl ViewTiming {
             let startable = match &*slot {
                 Slot::NotRun => true,
                 Slot::Failed { .. } => retry,
+                Slot::Ready { model, .. } => retry && model.poisoned(),
                 _ => false,
             };
             if !startable {
@@ -363,6 +370,16 @@ pub mod gate {
 
     pub(super) fn remember(m: &Arc<TimerModel>) {
         *crate::hub::lock(&MODEL) = Some(Arc::clone(m));
+    }
+
+    /// A request panics while it holds the timer of the last finished build.
+    pub fn panic_while_leased() {
+        let model = crate::hub::lock(&MODEL).clone().expect("a finished timer");
+        let _ = std::thread::Builder::new()
+            .name("timing-panic".into())
+            .spawn(move || model.while_locked(|| panic!("injected panic in a lease")))
+            .expect("the thread starts")
+            .join();
     }
 
     /// The timer mutex of the last finished build, held until dropped.

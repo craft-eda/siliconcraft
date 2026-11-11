@@ -355,6 +355,38 @@ fn a_rerun_after_a_cancel_waits_for_the_first_build_and_keeps_only_its_own_resul
 }
 
 #[test]
+fn a_panic_while_a_request_holds_the_timer_is_a_failed_state_until_a_rerun() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_reg, ctx) = session(dir.path(), true);
+    let server = serve(dir.path(), &checkpoint(&ctx, dir.path()));
+    let cid = server.cid.clone();
+    ready(&server);
+    gate::panic_while_leased();
+    // The timer is gone: the state says so, with its code, and the requests are told the same
+    // (409), not refused as busy for ever.
+    let v = state_of(&server);
+    assert_eq!(
+        (v["state"].as_str(), v["code"].as_str(), v["short"].as_str()),
+        (Some("failed"), Some("APP1414"), Some("lost")),
+        "{v}"
+    );
+    let (status, v) = paths(&server, json!({"check": "setup", "count": 1}));
+    assert_eq!(
+        (
+            status,
+            v["state"]["state"].as_str(),
+            v["state"]["code"].as_str()
+        ),
+        (409, Some("failed"), Some("APP1414")),
+        "{v}"
+    );
+    // A rerun builds a new timer and the requests work again.
+    let _ = call(&server, true, &format!("/v1/{cid}/timing/rerun"));
+    wait_for(&server, "ready");
+    assert_eq!(paths(&server, json!({"check": "setup", "count": 1})).0, 200);
+}
+
+#[test]
 fn a_panic_of_the_build_is_a_failed_state() {
     let dir = tempfile::tempdir().unwrap();
     let (_reg, ctx) = session(dir.path(), true);
