@@ -373,6 +373,9 @@ pub mod gate {
     }
 
     /// A request panics while it holds the timer of the last finished build.
+    ///
+    /// # Panics
+    /// When no build has finished.
     pub fn panic_while_leased() {
         let model = crate::hub::lock(&MODEL).clone().expect("a finished timer");
         let _ = std::thread::Builder::new()
