@@ -440,6 +440,36 @@ fn place_steps(
 /// `rtl.read`, `synth.elaborate`).
 const FRONT_STEPS: [&str; 3] = ["load", "read", "elaborate"];
 
+/// The stage of the benchmark pages a step of the flow belongs to (`synth`, `placement`, `cts` or
+/// `routing`; `bench/metrics.toml`), or `None` for a step the flow does not have.
+pub(crate) fn stage_of(step: &str) -> Option<&'static str> {
+    let named = |l: &[(&str, &str)]| l.iter().any(|(p, _)| *p == step);
+    if named(&ROUTE_STEPS) {
+        Some("routing")
+    } else if FRONT_STEPS.contains(&step) || named(&SYNTH_STEPS) {
+        Some("synth")
+    } else if named(&CTS_STEPS)
+        || named(&LAST_REPAIR_STEPS)
+        || named(&FINAL_STEPS)
+        || step == IO_LATENCY.0
+        || step == "timing_cts"
+        || step == "timing_hold"
+    {
+        Some("cts")
+    } else if named(&PLACE_STEPS)
+        || named(&PDN_STEPS)
+        || named(&HALO_STEPS)
+        || named(&MANUAL_MACRO_STEPS)
+        || named(&AUTO_MACRO_STEPS)
+        || step == "timing_gp"
+        || step == "timing_legal"
+    {
+        Some("placement")
+    } else {
+        None
+    }
+}
+
 /// The steps of the flow in order without macro halos; `cts`: with the clock tree steps,
 /// `route`: with the routing steps.
 #[cfg(test)]

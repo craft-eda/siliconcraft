@@ -3,6 +3,7 @@
 
 mod aig_stats;
 mod bench;
+mod bench_metrics;
 mod benchmarks;
 mod brand;
 mod buffered;

@@ -1,0 +1,8481 @@
+# The metrics of the benchmark pages: every number a flow step prints (`sc run --print-output`,
+# kept in the `outputs` of a corpus row) and the cost of every step. Read by `cargo xtask docs`
+# (`xtask-stack/src/bench_metrics.rs`), which fails on a numeric leaf that has no entry here.
+#
+# key          `<step>.<path of the leaf in the step output>`, or `cost.<step>.<measure>` with the
+#              measure `wall_s`, `cpu_s`, `max_rss_mib`, `efficiency` or `speedup`. A `*` segment
+#              matches one segment; a last `*` matches the rest of the key.
+# stage        `synth`, `placement`, `cts` or `routing`: the page the metric is drawn on.
+# label, unit, digits   how the page shows it.
+# better       `lower`, `higher` or `none`. A direction needs `change`; `none` has none.
+# change       `{ abs = x }` (in the unit) or `{ pct = x }` (percent of the value before): the move
+#              in the worse direction between two comparable runs that the changed list shows.
+# host_bound   a number of the host (time, memory, efficiency): compared only when both runs
+#              started on a quiet host.
+# stage_timing the setup and hold slack of the stage, shown at the top of its page.
+# ignore       a leaf that is not a metric (coordinates, per-cell histograms): only `key`.
+
+[[metric]]
+key = "read.sources"
+ignore = true
+
+[[metric]]
+key = "read.headers"
+ignore = true
+
+[[metric]]
+key = "read.bytes"
+ignore = true
+
+[[metric]]
+key = "*.by_cell.*"
+ignore = true
+
+[[metric]]
+key = "*.area_by_cell.*"
+ignore = true
+
+[[metric]]
+key = "buffer.vg_work"
+ignore = true
+
+[[metric]]
+key = "buffer.vg_candidates"
+ignore = true
+
+[[metric]]
+key = "*.skipped.*"
+ignore = true
+
+[[metric]]
+key = "*.repair.by_cell.*"
+ignore = true
+
+[[metric]]
+key = "floorplan.die.x0"
+ignore = true
+
+[[metric]]
+key = "floorplan.die.y0"
+ignore = true
+
+[[metric]]
+key = "floorplan.die.x1"
+ignore = true
+
+[[metric]]
+key = "floorplan.die.y1"
+ignore = true
+
+[[metric]]
+key = "floorplan.core.x0"
+ignore = true
+
+[[metric]]
+key = "floorplan.core.y0"
+ignore = true
+
+[[metric]]
+key = "floorplan.core.x1"
+ignore = true
+
+[[metric]]
+key = "floorplan.core.y1"
+ignore = true
+
+[[metric]]
+key = "pdn.via_defs"
+ignore = true
+
+[[metric]]
+key = "pins.sections"
+ignore = true
+
+[[metric]]
+key = "pins_again.sections"
+ignore = true
+
+[[metric]]
+key = "repair.vg_work"
+ignore = true
+
+[[metric]]
+key = "repair.vg_candidates"
+ignore = true
+
+[[metric]]
+key = "*.left_out.*"
+ignore = true
+
+[[metric]]
+key = "repair_legal.vg_work"
+ignore = true
+
+[[metric]]
+key = "repair_legal.vg_candidates"
+ignore = true
+
+[[metric]]
+key = "cts_check.max_slew_ps"
+ignore = true
+
+[[metric]]
+key = "cts_refine.max_skew_ps"
+ignore = true
+
+[[metric]]
+key = "cts_refine.max_slew_ps"
+ignore = true
+
+[[metric]]
+key = "repair_last.vg_work"
+ignore = true
+
+[[metric]]
+key = "repair_last.vg_candidates"
+ignore = true
+
+[[metric]]
+key = "repair_again.vg_work"
+ignore = true
+
+[[metric]]
+key = "repair_again.vg_candidates"
+ignore = true
+
+[[metric]]
+key = "repair_third.vg_work"
+ignore = true
+
+[[metric]]
+key = "repair_third.vg_candidates"
+ignore = true
+
+[[metric]]
+key = "repair_fourth.vg_work"
+ignore = true
+
+[[metric]]
+key = "repair_fourth.vg_candidates"
+ignore = true
+
+[[metric]]
+key = "place_check.hpwl_um"
+ignore = true
+
+[[metric]]
+key = "groute.gcell_dbu"
+ignore = true
+
+[[metric]]
+key = "groute.columns"
+ignore = true
+
+[[metric]]
+key = "groute.rows"
+ignore = true
+
+[[metric]]
+key = "groute.peak_utilisation_tile.column"
+ignore = true
+
+[[metric]]
+key = "groute.peak_utilisation_tile.row"
+ignore = true
+
+[[metric]]
+key = "groute.peak_utilisation_tile.x_um"
+ignore = true
+
+[[metric]]
+key = "groute.peak_utilisation_tile.y_um"
+ignore = true
+
+[[metric]]
+key = "droute.windows"
+ignore = true
+
+[[metric]]
+key = "droute.colours"
+ignore = true
+
+[[metric]]
+key = "droute.pieces"
+ignore = true
+
+[[metric]]
+key = "droute.searches"
+ignore = true
+
+[[metric]]
+key = "droute.crossings"
+ignore = true
+
+[[metric]]
+key = "droute.max_nodes"
+ignore = true
+
+[[metric]]
+key = "droute.max_states"
+ignore = true
+
+[[metric]]
+key = "droute.extended"
+ignore = true
+
+[[metric]]
+key = "droute.alt_points"
+ignore = true
+
+[[metric]]
+key = "droute.alt_rejected"
+ignore = true
+
+[[metric]]
+key = "droute.alt_taken"
+ignore = true
+
+[[metric]]
+key = "load.cells"
+stage = "synth"
+label = "load: cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "cost.load.wall_s"
+stage = "synth"
+label = "load: wall time"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.load.cpu_s"
+stage = "synth"
+label = "load: CPU time"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.load.max_rss_mib"
+stage = "synth"
+label = "load: peak memory"
+unit = "MiB"
+digits = 0
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.load.efficiency"
+stage = "synth"
+label = "load: parallel efficiency"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+host_bound = true
+
+[[metric]]
+key = "cost.load.speedup"
+stage = "synth"
+label = "load: speedup"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+host_bound = true
+
+[[metric]]
+key = "cost.read.wall_s"
+stage = "synth"
+label = "read: wall time"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.read.cpu_s"
+stage = "synth"
+label = "read: CPU time"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.read.max_rss_mib"
+stage = "synth"
+label = "read: peak memory"
+unit = "MiB"
+digits = 0
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.read.efficiency"
+stage = "synth"
+label = "read: parallel efficiency"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+host_bound = true
+
+[[metric]]
+key = "cost.read.speedup"
+stage = "synth"
+label = "read: speedup"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+host_bound = true
+
+[[metric]]
+key = "elaborate.modules"
+stage = "synth"
+label = "elaborate: modules"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "elaborate.ops"
+stage = "synth"
+label = "elaborate: ops"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "cost.elaborate.wall_s"
+stage = "synth"
+label = "elaborate: wall time"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.elaborate.cpu_s"
+stage = "synth"
+label = "elaborate: CPU time"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.elaborate.max_rss_mib"
+stage = "synth"
+label = "elaborate: peak memory"
+unit = "MiB"
+digits = 0
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.elaborate.efficiency"
+stage = "synth"
+label = "elaborate: parallel efficiency"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+host_bound = true
+
+[[metric]]
+key = "cost.elaborate.speedup"
+stage = "synth"
+label = "elaborate: speedup"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+host_bound = true
+
+[[metric]]
+key = "lower.modules"
+stage = "synth"
+label = "lower: modules"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "lower.and_nodes"
+stage = "synth"
+label = "lower: and nodes"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "lower.xor_nodes"
+stage = "synth"
+label = "lower: xor nodes"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "lower.flops"
+stage = "synth"
+label = "lower: flops"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "lower.latches"
+stage = "synth"
+label = "lower: latches"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "lower.clock_gates"
+stage = "synth"
+label = "lower: clock gates"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "lower.cells"
+stage = "synth"
+label = "lower: cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "lower.instances"
+stage = "synth"
+label = "lower: instances"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "lower.tri_ports"
+stage = "synth"
+label = "lower: tri ports"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "cost.lower.wall_s"
+stage = "synth"
+label = "lower: wall time"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.lower.cpu_s"
+stage = "synth"
+label = "lower: CPU time"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.lower.max_rss_mib"
+stage = "synth"
+label = "lower: peak memory"
+unit = "MiB"
+digits = 0
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.lower.efficiency"
+stage = "synth"
+label = "lower: parallel efficiency"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+host_bound = true
+
+[[metric]]
+key = "cost.lower.speedup"
+stage = "synth"
+label = "lower: speedup"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+host_bound = true
+
+[[metric]]
+key = "sweep.modules"
+stage = "synth"
+label = "sweep: modules"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "sweep.registers_removed"
+stage = "synth"
+label = "sweep: registers removed"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "sweep.gates_removed"
+stage = "synth"
+label = "sweep: gates removed"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "sweep.registers_before"
+stage = "synth"
+label = "sweep: registers before"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "sweep.registers_after"
+stage = "synth"
+label = "sweep: registers after"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "cost.sweep.wall_s"
+stage = "synth"
+label = "sweep: wall time"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.sweep.cpu_s"
+stage = "synth"
+label = "sweep: CPU time"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.sweep.max_rss_mib"
+stage = "synth"
+label = "sweep: peak memory"
+unit = "MiB"
+digits = 0
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.sweep.efficiency"
+stage = "synth"
+label = "sweep: parallel efficiency"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+host_bound = true
+
+[[metric]]
+key = "cost.sweep.speedup"
+stage = "synth"
+label = "sweep: speedup"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+host_bound = true
+
+[[metric]]
+key = "opt.jobs"
+stage = "synth"
+label = "opt: jobs"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "opt.accepted"
+stage = "synth"
+label = "opt: accepted"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "opt.below_gain"
+stage = "synth"
+label = "opt: below gain"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "opt.refused"
+stage = "synth"
+label = "opt: refused"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "opt.aig_ands_before"
+stage = "synth"
+label = "opt: aig ands before"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "opt.aig_ands_after"
+stage = "synth"
+label = "opt: aig ands after"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "opt.and_before"
+stage = "synth"
+label = "opt: and before"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "opt.xor_before"
+stage = "synth"
+label = "opt: xor before"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "opt.and_after"
+stage = "synth"
+label = "opt: and after"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "opt.xor_after"
+stage = "synth"
+label = "opt: xor after"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "opt.area_before_um2"
+stage = "synth"
+label = "opt: area before"
+unit = "um2"
+digits = 1
+better = "lower"
+change = { pct = 0.5 }
+
+[[metric]]
+key = "opt.area_after_um2"
+stage = "synth"
+label = "opt: area after"
+unit = "um2"
+digits = 1
+better = "lower"
+change = { pct = 0.5 }
+
+[[metric]]
+key = "cost.opt.wall_s"
+stage = "synth"
+label = "opt: wall time"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.opt.cpu_s"
+stage = "synth"
+label = "opt: CPU time"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.opt.max_rss_mib"
+stage = "synth"
+label = "opt: peak memory"
+unit = "MiB"
+digits = 0
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.opt.efficiency"
+stage = "synth"
+label = "opt: parallel efficiency"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+host_bound = true
+
+[[metric]]
+key = "cost.opt.speedup"
+stage = "synth"
+label = "opt: speedup"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+host_bound = true
+
+[[metric]]
+key = "constraints.commands"
+stage = "synth"
+label = "constraints: commands"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "constraints.ignored"
+stage = "synth"
+label = "constraints: ignored"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "constraints.warned"
+stage = "synth"
+label = "constraints: warned"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "cost.constraints.wall_s"
+stage = "synth"
+label = "constraints: wall time"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.constraints.cpu_s"
+stage = "synth"
+label = "constraints: CPU time"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.constraints.max_rss_mib"
+stage = "synth"
+label = "constraints: peak memory"
+unit = "MiB"
+digits = 0
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.constraints.efficiency"
+stage = "synth"
+label = "constraints: parallel efficiency"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+host_bound = true
+
+[[metric]]
+key = "cost.constraints.speedup"
+stage = "synth"
+label = "constraints: speedup"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+host_bound = true
+
+[[metric]]
+key = "map.modules"
+stage = "synth"
+label = "map: modules"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "map.cells"
+stage = "synth"
+label = "map: cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "map.area_um2"
+stage = "synth"
+label = "map: area"
+unit = "um2"
+digits = 1
+better = "lower"
+change = { pct = 0.5 }
+
+[[metric]]
+key = "map.seq_area_um2"
+stage = "synth"
+label = "map: seq area"
+unit = "um2"
+digits = 1
+better = "lower"
+change = { pct = 0.5 }
+
+[[metric]]
+key = "map.gates"
+stage = "synth"
+label = "map: gates"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "map.flops"
+stage = "synth"
+label = "map: flops"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "map.latches"
+stage = "synth"
+label = "map: latches"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "map.clock_gates"
+stage = "synth"
+label = "map: clock gates"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "map.fixed_cells"
+stage = "synth"
+label = "map: fixed cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "map.tri_cells"
+stage = "synth"
+label = "map: tri cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "map.instances"
+stage = "synth"
+label = "map: instances"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "cost.map.wall_s"
+stage = "synth"
+label = "map: wall time"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.map.cpu_s"
+stage = "synth"
+label = "map: CPU time"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.map.max_rss_mib"
+stage = "synth"
+label = "map: peak memory"
+unit = "MiB"
+digits = 0
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.map.efficiency"
+stage = "synth"
+label = "map: parallel efficiency"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+host_bound = true
+
+[[metric]]
+key = "cost.map.speedup"
+stage = "synth"
+label = "map: speedup"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+host_bound = true
+
+[[metric]]
+key = "uniquify.copies"
+stage = "synth"
+label = "uniquify: copies"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "cost.uniquify.wall_s"
+stage = "synth"
+label = "uniquify: wall time"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.uniquify.cpu_s"
+stage = "synth"
+label = "uniquify: CPU time"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.uniquify.max_rss_mib"
+stage = "synth"
+label = "uniquify: peak memory"
+unit = "MiB"
+digits = 0
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.uniquify.efficiency"
+stage = "synth"
+label = "uniquify: parallel efficiency"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+host_bound = true
+
+[[metric]]
+key = "cost.uniquify.speedup"
+stage = "synth"
+label = "uniquify: speedup"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+host_bound = true
+
+[[metric]]
+key = "map_delay.modules"
+stage = "synth"
+label = "map_delay: modules"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "map_delay.cells"
+stage = "synth"
+label = "map_delay: cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "map_delay.area_um2"
+stage = "synth"
+label = "map_delay: area"
+unit = "um2"
+digits = 1
+better = "lower"
+change = { pct = 0.5 }
+
+[[metric]]
+key = "map_delay.seq_area_um2"
+stage = "synth"
+label = "map_delay: seq area"
+unit = "um2"
+digits = 1
+better = "lower"
+change = { pct = 0.5 }
+
+[[metric]]
+key = "map_delay.gates"
+stage = "synth"
+label = "map_delay: gates"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "map_delay.flops"
+stage = "synth"
+label = "map_delay: flops"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "map_delay.latches"
+stage = "synth"
+label = "map_delay: latches"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "map_delay.clock_gates"
+stage = "synth"
+label = "map_delay: clock gates"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "map_delay.fixed_cells"
+stage = "synth"
+label = "map_delay: fixed cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "map_delay.tri_cells"
+stage = "synth"
+label = "map_delay: tri cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "map_delay.instances"
+stage = "synth"
+label = "map_delay: instances"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "map_delay.relaxed"
+stage = "synth"
+label = "map_delay: relaxed"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "map_delay.worst_arrival_ps"
+stage = "synth"
+label = "map_delay: worst arrival"
+unit = "ps"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "cost.map_delay.wall_s"
+stage = "synth"
+label = "map_delay: wall time"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.map_delay.cpu_s"
+stage = "synth"
+label = "map_delay: CPU time"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.map_delay.max_rss_mib"
+stage = "synth"
+label = "map_delay: peak memory"
+unit = "MiB"
+digits = 0
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.map_delay.efficiency"
+stage = "synth"
+label = "map_delay: parallel efficiency"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+host_bound = true
+
+[[metric]]
+key = "cost.map_delay.speedup"
+stage = "synth"
+label = "map_delay: speedup"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+host_bound = true
+
+[[metric]]
+key = "ties.ties_low"
+stage = "synth"
+label = "ties: ties low"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "ties.ties_high"
+stage = "synth"
+label = "ties: ties high"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "ties.ties_both"
+stage = "synth"
+label = "ties: ties both"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "ties.loads"
+stage = "synth"
+label = "ties: loads"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "cost.ties.wall_s"
+stage = "synth"
+label = "ties: wall time"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.ties.cpu_s"
+stage = "synth"
+label = "ties: CPU time"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.ties.max_rss_mib"
+stage = "synth"
+label = "ties: peak memory"
+unit = "MiB"
+digits = 0
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.ties.efficiency"
+stage = "synth"
+label = "ties: parallel efficiency"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+host_bound = true
+
+[[metric]]
+key = "cost.ties.speedup"
+stage = "synth"
+label = "ties: speedup"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+host_bound = true
+
+[[metric]]
+key = "drc_before.transition.checked"
+stage = "synth"
+label = "drc_before: transition checked"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "drc_before.transition.violations"
+stage = "synth"
+label = "drc_before: transition violations"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "drc_before.capacitance.checked"
+stage = "synth"
+label = "drc_before: capacitance checked"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "drc_before.capacitance.violations"
+stage = "synth"
+label = "drc_before: capacitance violations"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "drc_before.fanout.checked"
+stage = "synth"
+label = "drc_before: fanout checked"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "drc_before.fanout.violations"
+stage = "synth"
+label = "drc_before: fanout violations"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "drc_before.no_fanout_limit"
+stage = "synth"
+label = "drc_before: no fanout limit"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "drc_before.ideal_nets"
+stage = "synth"
+label = "drc_before: ideal nets"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "drc_before.constant_nets"
+stage = "synth"
+label = "drc_before: constant nets"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "drc_before.clock_nets"
+stage = "synth"
+label = "drc_before: clock nets"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "drc_before.no_slew"
+stage = "synth"
+label = "drc_before: no slew"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "drc_before.untimed_slew"
+stage = "synth"
+label = "drc_before: untimed slew"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "drc_before.assumed_fanout_loads"
+stage = "synth"
+label = "drc_before: assumed fanout loads"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "drc_before.violations"
+stage = "synth"
+label = "drc_before: violations"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "cost.drc_before.wall_s"
+stage = "synth"
+label = "drc_before: wall time"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.drc_before.cpu_s"
+stage = "synth"
+label = "drc_before: CPU time"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.drc_before.max_rss_mib"
+stage = "synth"
+label = "drc_before: peak memory"
+unit = "MiB"
+digits = 0
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.drc_before.efficiency"
+stage = "synth"
+label = "drc_before: parallel efficiency"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+host_bound = true
+
+[[metric]]
+key = "cost.drc_before.speedup"
+stage = "synth"
+label = "drc_before: speedup"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+host_bound = true
+
+[[metric]]
+key = "buffer.nets_selected"
+stage = "synth"
+label = "buffer: nets selected"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "buffer.nets_buffered"
+stage = "synth"
+label = "buffer: nets buffered"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "buffer.buffers"
+stage = "synth"
+label = "buffer: buffers"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "buffer.buffer_area_um2"
+stage = "synth"
+label = "buffer: buffer area"
+unit = "um2"
+digits = 1
+better = "lower"
+change = { pct = 0.5 }
+
+[[metric]]
+key = "buffer.max_levels"
+stage = "synth"
+label = "buffer: max levels"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "buffer.max_root_load_ff"
+stage = "synth"
+label = "buffer: max root load ff"
+unit = ""
+digits = 3
+better = "none"
+
+[[metric]]
+key = "buffer.drc_before.transition"
+stage = "synth"
+label = "buffer: drc before transition"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "buffer.drc_before.capacitance"
+stage = "synth"
+label = "buffer: drc before capacitance"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "buffer.drc_before.fanout"
+stage = "synth"
+label = "buffer: drc before fanout"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "buffer.drc_trees.transition"
+stage = "synth"
+label = "buffer: drc trees transition"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "buffer.drc_trees.capacitance"
+stage = "synth"
+label = "buffer: drc trees capacitance"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "buffer.drc_trees.fanout"
+stage = "synth"
+label = "buffer: drc trees fanout"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "buffer.drc_after.transition"
+stage = "synth"
+label = "buffer: drc after transition"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "buffer.drc_after.capacitance"
+stage = "synth"
+label = "buffer: drc after capacitance"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "buffer.drc_after.fanout"
+stage = "synth"
+label = "buffer: drc after fanout"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "buffer.repair.start.transition"
+stage = "synth"
+label = "buffer: repair start transition"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "buffer.repair.start.capacitance"
+stage = "synth"
+label = "buffer: repair start capacitance"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "buffer.repair.start.fanout"
+stage = "synth"
+label = "buffer: repair start fanout"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "buffer.repair.left.transition"
+stage = "synth"
+label = "buffer: repair left transition"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "buffer.repair.left.capacitance"
+stage = "synth"
+label = "buffer: repair left capacitance"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "buffer.repair.left.fanout"
+stage = "synth"
+label = "buffer: repair left fanout"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "buffer.repair.upsized"
+stage = "synth"
+label = "buffer: repair upsized"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "buffer.repair.buffered_nets"
+stage = "synth"
+label = "buffer: repair buffered nets"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "buffer.repair.buffers"
+stage = "synth"
+label = "buffer: repair buffers"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "buffer.repair.buffer_area_um2"
+stage = "synth"
+label = "buffer: repair buffer area"
+unit = "um2"
+digits = 1
+better = "lower"
+change = { pct = 0.5 }
+
+[[metric]]
+key = "buffer.repair.gain_overloads"
+stage = "synth"
+label = "buffer: repair gain overloads"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "cost.buffer.wall_s"
+stage = "synth"
+label = "buffer: wall time"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.buffer.cpu_s"
+stage = "synth"
+label = "buffer: CPU time"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.buffer.max_rss_mib"
+stage = "synth"
+label = "buffer: peak memory"
+unit = "MiB"
+digits = 0
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.buffer.efficiency"
+stage = "synth"
+label = "buffer: parallel efficiency"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+host_bound = true
+
+[[metric]]
+key = "cost.buffer.speedup"
+stage = "synth"
+label = "buffer: speedup"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+host_bound = true
+
+[[metric]]
+key = "drc_after.transition.checked"
+stage = "synth"
+label = "drc_after: transition checked"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "drc_after.transition.violations"
+stage = "synth"
+label = "drc_after: transition violations"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "drc_after.capacitance.checked"
+stage = "synth"
+label = "drc_after: capacitance checked"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "drc_after.capacitance.violations"
+stage = "synth"
+label = "drc_after: capacitance violations"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "drc_after.fanout.checked"
+stage = "synth"
+label = "drc_after: fanout checked"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "drc_after.fanout.violations"
+stage = "synth"
+label = "drc_after: fanout violations"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "drc_after.no_fanout_limit"
+stage = "synth"
+label = "drc_after: no fanout limit"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "drc_after.ideal_nets"
+stage = "synth"
+label = "drc_after: ideal nets"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "drc_after.constant_nets"
+stage = "synth"
+label = "drc_after: constant nets"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "drc_after.clock_nets"
+stage = "synth"
+label = "drc_after: clock nets"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "drc_after.no_slew"
+stage = "synth"
+label = "drc_after: no slew"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "drc_after.untimed_slew"
+stage = "synth"
+label = "drc_after: untimed slew"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "drc_after.assumed_fanout_loads"
+stage = "synth"
+label = "drc_after: assumed fanout loads"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "cost.drc_after.wall_s"
+stage = "synth"
+label = "drc_after: wall time"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.drc_after.cpu_s"
+stage = "synth"
+label = "drc_after: CPU time"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.drc_after.max_rss_mib"
+stage = "synth"
+label = "drc_after: peak memory"
+unit = "MiB"
+digits = 0
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.drc_after.efficiency"
+stage = "synth"
+label = "drc_after: parallel efficiency"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+host_bound = true
+
+[[metric]]
+key = "cost.drc_after.speedup"
+stage = "synth"
+label = "drc_after: speedup"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+host_bound = true
+
+[[metric]]
+key = "check.modules"
+stage = "synth"
+label = "check: modules"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "check.registers"
+stage = "synth"
+label = "check: registers"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "check.outputs"
+stage = "synth"
+label = "check: outputs"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "check.unread_registers"
+stage = "synth"
+label = "check: unread registers"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "check.held_registers"
+stage = "synth"
+label = "check: held registers"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "cost.check.wall_s"
+stage = "synth"
+label = "check: wall time"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.check.cpu_s"
+stage = "synth"
+label = "check: CPU time"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.check.max_rss_mib"
+stage = "synth"
+label = "check: peak memory"
+unit = "MiB"
+digits = 0
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.check.efficiency"
+stage = "synth"
+label = "check: parallel efficiency"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+host_bound = true
+
+[[metric]]
+key = "cost.check.speedup"
+stage = "synth"
+label = "check: speedup"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+host_bound = true
+
+[[metric]]
+key = "verilog.modules"
+stage = "synth"
+label = "verilog: modules"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "cost.verilog.wall_s"
+stage = "synth"
+label = "verilog: wall time"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.verilog.cpu_s"
+stage = "synth"
+label = "verilog: CPU time"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.verilog.max_rss_mib"
+stage = "synth"
+label = "verilog: peak memory"
+unit = "MiB"
+digits = 0
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.verilog.efficiency"
+stage = "synth"
+label = "verilog: parallel efficiency"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+host_bound = true
+
+[[metric]]
+key = "cost.verilog.speedup"
+stage = "synth"
+label = "verilog: speedup"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+host_bound = true
+
+[[metric]]
+key = "cost.setup.wall_s"
+stage = "synth"
+label = "setup: wall time"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.setup.cpu_s"
+stage = "synth"
+label = "setup: CPU time"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.setup.max_rss_mib"
+stage = "synth"
+label = "setup: peak memory"
+unit = "MiB"
+digits = 0
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.setup.efficiency"
+stage = "synth"
+label = "setup: parallel efficiency"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+host_bound = true
+
+[[metric]]
+key = "cost.setup.speedup"
+stage = "synth"
+label = "setup: speedup"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+host_bound = true
+
+[[metric]]
+key = "cost.timing.wall_s"
+stage = "synth"
+label = "timing: wall time"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.timing.cpu_s"
+stage = "synth"
+label = "timing: CPU time"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.timing.max_rss_mib"
+stage = "synth"
+label = "timing: peak memory"
+unit = "MiB"
+digits = 0
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.timing.efficiency"
+stage = "synth"
+label = "timing: parallel efficiency"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+host_bound = true
+
+[[metric]]
+key = "cost.timing.speedup"
+stage = "synth"
+label = "timing: speedup"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+host_bound = true
+
+[[metric]]
+key = "cost.timing_estimate.wall_s"
+stage = "synth"
+label = "timing_estimate: wall time"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.timing_estimate.cpu_s"
+stage = "synth"
+label = "timing_estimate: CPU time"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.timing_estimate.max_rss_mib"
+stage = "synth"
+label = "timing_estimate: peak memory"
+unit = "MiB"
+digits = 0
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.timing_estimate.efficiency"
+stage = "synth"
+label = "timing_estimate: parallel efficiency"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+host_bound = true
+
+[[metric]]
+key = "cost.timing_estimate.speedup"
+stage = "synth"
+label = "timing_estimate: speedup"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+host_bound = true
+
+[[metric]]
+key = "cost.timing_estimate_design.wall_s"
+stage = "synth"
+label = "timing_estimate_design: wall time"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.timing_estimate_design.cpu_s"
+stage = "synth"
+label = "timing_estimate_design: CPU time"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.timing_estimate_design.max_rss_mib"
+stage = "synth"
+label = "timing_estimate_design: peak memory"
+unit = "MiB"
+digits = 0
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.timing_estimate_design.efficiency"
+stage = "synth"
+label = "timing_estimate_design: parallel efficiency"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+host_bound = true
+
+[[metric]]
+key = "cost.timing_estimate_design.speedup"
+stage = "synth"
+label = "timing_estimate_design: speedup"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+host_bound = true
+
+[[metric]]
+key = "cost.timing_correlate.wall_s"
+stage = "synth"
+label = "timing_correlate: wall time"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.timing_correlate.cpu_s"
+stage = "synth"
+label = "timing_correlate: CPU time"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.timing_correlate.max_rss_mib"
+stage = "synth"
+label = "timing_correlate: peak memory"
+unit = "MiB"
+digits = 0
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.timing_correlate.efficiency"
+stage = "synth"
+label = "timing_correlate: parallel efficiency"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+host_bound = true
+
+[[metric]]
+key = "cost.timing_correlate.speedup"
+stage = "synth"
+label = "timing_correlate: speedup"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+host_bound = true
+
+[[metric]]
+key = "cost.timing_correlate_design.wall_s"
+stage = "synth"
+label = "timing_correlate_design: wall time"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.timing_correlate_design.cpu_s"
+stage = "synth"
+label = "timing_correlate_design: CPU time"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.timing_correlate_design.max_rss_mib"
+stage = "synth"
+label = "timing_correlate_design: peak memory"
+unit = "MiB"
+digits = 0
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.timing_correlate_design.efficiency"
+stage = "synth"
+label = "timing_correlate_design: parallel efficiency"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+host_bound = true
+
+[[metric]]
+key = "cost.timing_correlate_design.speedup"
+stage = "synth"
+label = "timing_correlate_design: speedup"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+host_bound = true
+
+[[metric]]
+key = "cost.timing_opensta.wall_s"
+stage = "synth"
+label = "timing_opensta: wall time"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.timing_opensta.cpu_s"
+stage = "synth"
+label = "timing_opensta: CPU time"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.timing_opensta.max_rss_mib"
+stage = "synth"
+label = "timing_opensta: peak memory"
+unit = "MiB"
+digits = 0
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.timing_opensta.efficiency"
+stage = "synth"
+label = "timing_opensta: parallel efficiency"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+host_bound = true
+
+[[metric]]
+key = "cost.timing_opensta.speedup"
+stage = "synth"
+label = "timing_opensta: speedup"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+host_bound = true
+
+[[metric]]
+key = "cost.timing_cross.wall_s"
+stage = "synth"
+label = "timing_cross: wall time"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.timing_cross.cpu_s"
+stage = "synth"
+label = "timing_cross: CPU time"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.timing_cross.max_rss_mib"
+stage = "synth"
+label = "timing_cross: peak memory"
+unit = "MiB"
+digits = 0
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.timing_cross.efficiency"
+stage = "synth"
+label = "timing_cross: parallel efficiency"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+host_bound = true
+
+[[metric]]
+key = "cost.timing_cross.speedup"
+stage = "synth"
+label = "timing_cross: speedup"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+host_bound = true
+
+[[metric]]
+key = "flatten.scopes"
+stage = "placement"
+label = "flatten: scopes"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "flatten.cells"
+stage = "placement"
+label = "flatten: cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "flatten.nets"
+stage = "placement"
+label = "flatten: nets"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "flatten.kept"
+stage = "placement"
+label = "flatten: kept"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "flatten.modules"
+stage = "placement"
+label = "flatten: modules"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "flatten.merged_nets"
+stage = "placement"
+label = "flatten: merged nets"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "cost.flatten.wall_s"
+stage = "placement"
+label = "flatten: wall time"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.flatten.cpu_s"
+stage = "placement"
+label = "flatten: CPU time"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.flatten.max_rss_mib"
+stage = "placement"
+label = "flatten: peak memory"
+unit = "MiB"
+digits = 0
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.flatten.efficiency"
+stage = "placement"
+label = "flatten: parallel efficiency"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+host_bound = true
+
+[[metric]]
+key = "cost.flatten.speedup"
+stage = "placement"
+label = "flatten: speedup"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+host_bound = true
+
+[[metric]]
+key = "floorplan.rows"
+stage = "placement"
+label = "floorplan: rows"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "floorplan.sites_per_row"
+stage = "placement"
+label = "floorplan: sites per row"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "floorplan.io_pins"
+stage = "placement"
+label = "floorplan: io pins"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "floorplan.fixed_pins"
+stage = "placement"
+label = "floorplan: fixed pins"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "floorplan.track_patterns"
+stage = "placement"
+label = "floorplan: track patterns"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "floorplan.cell_area_um2"
+stage = "placement"
+label = "floorplan: cell area"
+unit = "um2"
+digits = 1
+better = "lower"
+change = { pct = 0.5 }
+
+[[metric]]
+key = "floorplan.macros"
+stage = "placement"
+label = "floorplan: macros"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "floorplan.macro_area_um2"
+stage = "placement"
+label = "floorplan: macro area"
+unit = "um2"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "floorplan.utilisation"
+stage = "placement"
+label = "floorplan: utilisation"
+unit = ""
+digits = 3
+better = "none"
+
+[[metric]]
+key = "cost.floorplan.wall_s"
+stage = "placement"
+label = "floorplan: wall time"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.floorplan.cpu_s"
+stage = "placement"
+label = "floorplan: CPU time"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.floorplan.max_rss_mib"
+stage = "placement"
+label = "floorplan: peak memory"
+unit = "MiB"
+digits = 0
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.floorplan.efficiency"
+stage = "placement"
+label = "floorplan: parallel efficiency"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+host_bound = true
+
+[[metric]]
+key = "cost.floorplan.speedup"
+stage = "placement"
+label = "floorplan: speedup"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+host_bound = true
+
+[[metric]]
+key = "cost.place_macros.wall_s"
+stage = "placement"
+label = "place_macros: wall time"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.place_macros.cpu_s"
+stage = "placement"
+label = "place_macros: CPU time"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.place_macros.max_rss_mib"
+stage = "placement"
+label = "place_macros: peak memory"
+unit = "MiB"
+digits = 0
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.place_macros.efficiency"
+stage = "placement"
+label = "place_macros: parallel efficiency"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+host_bound = true
+
+[[metric]]
+key = "cost.place_macros.speedup"
+stage = "placement"
+label = "place_macros: speedup"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+host_bound = true
+
+[[metric]]
+key = "cost.halos.wall_s"
+stage = "placement"
+label = "halos: wall time"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.halos.cpu_s"
+stage = "placement"
+label = "halos: CPU time"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.halos.max_rss_mib"
+stage = "placement"
+label = "halos: peak memory"
+unit = "MiB"
+digits = 0
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.halos.efficiency"
+stage = "placement"
+label = "halos: parallel efficiency"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+host_bound = true
+
+[[metric]]
+key = "cost.halos.speedup"
+stage = "placement"
+label = "halos: speedup"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+host_bound = true
+
+[[metric]]
+key = "taps.taps"
+stage = "placement"
+label = "taps: taps"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "taps.endcaps"
+stage = "placement"
+label = "taps: endcaps"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "taps.endcaps_skipped"
+stage = "placement"
+label = "taps: endcaps skipped"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "cost.taps.wall_s"
+stage = "placement"
+label = "taps: wall time"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.taps.cpu_s"
+stage = "placement"
+label = "taps: CPU time"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.taps.max_rss_mib"
+stage = "placement"
+label = "taps: peak memory"
+unit = "MiB"
+digits = 0
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.taps.efficiency"
+stage = "placement"
+label = "taps: parallel efficiency"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+host_bound = true
+
+[[metric]]
+key = "cost.taps.speedup"
+stage = "placement"
+label = "taps: speedup"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+host_bound = true
+
+[[metric]]
+key = "supply.connected_pins"
+stage = "placement"
+label = "supply: connected pins"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "supply.unconnected_pins"
+stage = "placement"
+label = "supply: unconnected pins"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "cost.supply.wall_s"
+stage = "placement"
+label = "supply: wall time"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.supply.cpu_s"
+stage = "placement"
+label = "supply: CPU time"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.supply.max_rss_mib"
+stage = "placement"
+label = "supply: peak memory"
+unit = "MiB"
+digits = 0
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.supply.efficiency"
+stage = "placement"
+label = "supply: parallel efficiency"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+host_bound = true
+
+[[metric]]
+key = "cost.supply.speedup"
+stage = "placement"
+label = "supply: speedup"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+host_bound = true
+
+[[metric]]
+key = "cost.pdn_plan.wall_s"
+stage = "placement"
+label = "pdn_plan: wall time"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.pdn_plan.cpu_s"
+stage = "placement"
+label = "pdn_plan: CPU time"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.pdn_plan.max_rss_mib"
+stage = "placement"
+label = "pdn_plan: peak memory"
+unit = "MiB"
+digits = 0
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.pdn_plan.efficiency"
+stage = "placement"
+label = "pdn_plan: parallel efficiency"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+host_bound = true
+
+[[metric]]
+key = "cost.pdn_plan.speedup"
+stage = "placement"
+label = "pdn_plan: speedup"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+host_bound = true
+
+[[metric]]
+key = "cost.pdn.wall_s"
+stage = "placement"
+label = "pdn: wall time"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.pdn.cpu_s"
+stage = "placement"
+label = "pdn: CPU time"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.pdn.max_rss_mib"
+stage = "placement"
+label = "pdn: peak memory"
+unit = "MiB"
+digits = 0
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.pdn.efficiency"
+stage = "placement"
+label = "pdn: parallel efficiency"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+host_bound = true
+
+[[metric]]
+key = "cost.pdn.speedup"
+stage = "placement"
+label = "pdn: speedup"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+host_bound = true
+
+[[metric]]
+key = "pdn_check.pins"
+stage = "placement"
+label = "pdn_check: pins"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "pdn_check.unreached_pins"
+stage = "placement"
+label = "pdn_check: unreached pins"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "pdn_check.macro_pins"
+stage = "placement"
+label = "pdn_check: macro pins"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "pdn_check.crossings"
+stage = "placement"
+label = "pdn_check: crossings"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "pdn_check.missing_vias"
+stage = "placement"
+label = "pdn_check: missing vias"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "pdn_check.blocked_crossings"
+stage = "placement"
+label = "pdn_check: blocked crossings"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "pdn_check.floating_shapes"
+stage = "placement"
+label = "pdn_check: floating shapes"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "pdn_check.vias"
+stage = "placement"
+label = "pdn_check: vias"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 1 }
+
+[[metric]]
+key = "pdn_check.unconnected_vias"
+stage = "placement"
+label = "pdn_check: unconnected vias"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "cost.pdn_check.wall_s"
+stage = "placement"
+label = "pdn_check: wall time"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.pdn_check.cpu_s"
+stage = "placement"
+label = "pdn_check: CPU time"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.pdn_check.max_rss_mib"
+stage = "placement"
+label = "pdn_check: peak memory"
+unit = "MiB"
+digits = 0
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.pdn_check.efficiency"
+stage = "placement"
+label = "pdn_check: parallel efficiency"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+host_bound = true
+
+[[metric]]
+key = "cost.pdn_check.speedup"
+stage = "placement"
+label = "pdn_check: speedup"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+host_bound = true
+
+[[metric]]
+key = "split_ties.nets_split"
+stage = "placement"
+label = "split_ties: nets split"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "split_ties.ties_added"
+stage = "placement"
+label = "split_ties: ties added"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "split_ties.ties_removed"
+stage = "placement"
+label = "split_ties: ties removed"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "split_ties.pins_moved"
+stage = "placement"
+label = "split_ties: pins moved"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "split_ties.nets_skipped"
+stage = "placement"
+label = "split_ties: nets skipped"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "cost.split_ties.wall_s"
+stage = "placement"
+label = "split_ties: wall time"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.split_ties.cpu_s"
+stage = "placement"
+label = "split_ties: CPU time"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.split_ties.max_rss_mib"
+stage = "placement"
+label = "split_ties: peak memory"
+unit = "MiB"
+digits = 0
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.split_ties.efficiency"
+stage = "placement"
+label = "split_ties: parallel efficiency"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+host_bound = true
+
+[[metric]]
+key = "cost.split_ties.speedup"
+stage = "placement"
+label = "split_ties: speedup"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+host_bound = true
+
+[[metric]]
+key = "global_first.cells"
+stage = "placement"
+label = "global_first: cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "global_first.macros"
+stage = "placement"
+label = "global_first: macros"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "global_first.iters"
+stage = "placement"
+label = "global_first: iters"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "global_first.overflow"
+stage = "placement"
+label = "global_first: overflow"
+unit = ""
+digits = 3
+better = "none"
+
+[[metric]]
+key = "global_first.hpwl_dbu"
+stage = "placement"
+label = "global_first: hpwl"
+unit = "dbu"
+digits = 0
+better = "lower"
+change = { pct = 1 }
+
+[[metric]]
+key = "cost.global_first.wall_s"
+stage = "placement"
+label = "global_first: wall time"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.global_first.cpu_s"
+stage = "placement"
+label = "global_first: CPU time"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.global_first.max_rss_mib"
+stage = "placement"
+label = "global_first: peak memory"
+unit = "MiB"
+digits = 0
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.global_first.efficiency"
+stage = "placement"
+label = "global_first: parallel efficiency"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+host_bound = true
+
+[[metric]]
+key = "cost.global_first.speedup"
+stage = "placement"
+label = "global_first: speedup"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+host_bound = true
+
+[[metric]]
+key = "pins.placed"
+stage = "placement"
+label = "pins: placed"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "pins.fixed"
+stage = "placement"
+label = "pins: fixed"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "pins.removed"
+stage = "placement"
+label = "pins: removed"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "pins.cost_dbu"
+stage = "placement"
+label = "pins: cost"
+unit = "dbu"
+digits = 0
+better = "lower"
+change = { pct = 1 }
+
+[[metric]]
+key = "cost.pins.wall_s"
+stage = "placement"
+label = "pins: wall time"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.pins.cpu_s"
+stage = "placement"
+label = "pins: CPU time"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.pins.max_rss_mib"
+stage = "placement"
+label = "pins: peak memory"
+unit = "MiB"
+digits = 0
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.pins.efficiency"
+stage = "placement"
+label = "pins: parallel efficiency"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+host_bound = true
+
+[[metric]]
+key = "cost.pins.speedup"
+stage = "placement"
+label = "pins: speedup"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+host_bound = true
+
+[[metric]]
+key = "global.cells"
+stage = "placement"
+label = "global: cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "global.macros"
+stage = "placement"
+label = "global: macros"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "global.iters"
+stage = "placement"
+label = "global: iters"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "global.overflow"
+stage = "placement"
+label = "global: overflow"
+unit = ""
+digits = 3
+better = "none"
+
+[[metric]]
+key = "global.hpwl_dbu"
+stage = "placement"
+label = "global: hpwl"
+unit = "dbu"
+digits = 0
+better = "lower"
+change = { pct = 1 }
+
+[[metric]]
+key = "cost.global.wall_s"
+stage = "placement"
+label = "global: wall time"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.global.cpu_s"
+stage = "placement"
+label = "global: CPU time"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.global.max_rss_mib"
+stage = "placement"
+label = "global: peak memory"
+unit = "MiB"
+digits = 0
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.global.efficiency"
+stage = "placement"
+label = "global: parallel efficiency"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+host_bound = true
+
+[[metric]]
+key = "cost.global.speedup"
+stage = "placement"
+label = "global: speedup"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+host_bound = true
+
+[[metric]]
+key = "pins_again.placed"
+stage = "placement"
+label = "pins_again: placed"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "pins_again.fixed"
+stage = "placement"
+label = "pins_again: fixed"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "pins_again.removed"
+stage = "placement"
+label = "pins_again: removed"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "pins_again.cost_dbu"
+stage = "placement"
+label = "pins_again: cost"
+unit = "dbu"
+digits = 0
+better = "lower"
+change = { pct = 1 }
+
+[[metric]]
+key = "cost.pins_again.wall_s"
+stage = "placement"
+label = "pins_again: wall time"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.pins_again.cpu_s"
+stage = "placement"
+label = "pins_again: CPU time"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.pins_again.max_rss_mib"
+stage = "placement"
+label = "pins_again: peak memory"
+unit = "MiB"
+digits = 0
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.pins_again.efficiency"
+stage = "placement"
+label = "pins_again: parallel efficiency"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+host_bound = true
+
+[[metric]]
+key = "cost.pins_again.speedup"
+stage = "placement"
+label = "pins_again: speedup"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+host_bound = true
+
+[[metric]]
+key = "repair.nets_selected"
+stage = "placement"
+label = "repair: nets selected"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair.nets_buffered"
+stage = "placement"
+label = "repair: nets buffered"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair.buffers"
+stage = "placement"
+label = "repair: buffers"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair.buffer_area_um2"
+stage = "placement"
+label = "repair: buffer area"
+unit = "um2"
+digits = 1
+better = "lower"
+change = { pct = 0.5 }
+
+[[metric]]
+key = "repair.max_levels"
+stage = "placement"
+label = "repair: max levels"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair.max_root_load_ff"
+stage = "placement"
+label = "repair: max root load ff"
+unit = ""
+digits = 3
+better = "none"
+
+[[metric]]
+key = "repair.drc_before.transition"
+stage = "placement"
+label = "repair: drc before transition"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair.drc_before.capacitance"
+stage = "placement"
+label = "repair: drc before capacitance"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair.drc_before.fanout"
+stage = "placement"
+label = "repair: drc before fanout"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair.drc_trees.transition"
+stage = "placement"
+label = "repair: drc trees transition"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair.drc_trees.capacitance"
+stage = "placement"
+label = "repair: drc trees capacitance"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair.drc_trees.fanout"
+stage = "placement"
+label = "repair: drc trees fanout"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair.drc_after.transition"
+stage = "placement"
+label = "repair: drc after transition"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair.drc_after.capacitance"
+stage = "placement"
+label = "repair: drc after capacitance"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair.drc_after.fanout"
+stage = "placement"
+label = "repair: drc after fanout"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair.repair.start.transition"
+stage = "placement"
+label = "repair: repair start transition"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair.repair.start.capacitance"
+stage = "placement"
+label = "repair: repair start capacitance"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair.repair.start.fanout"
+stage = "placement"
+label = "repair: repair start fanout"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair.repair.left.transition"
+stage = "placement"
+label = "repair: repair left transition"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair.repair.left.capacitance"
+stage = "placement"
+label = "repair: repair left capacitance"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair.repair.left.fanout"
+stage = "placement"
+label = "repair: repair left fanout"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair.repair.upsized"
+stage = "placement"
+label = "repair: repair upsized"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair.repair.buffered_nets"
+stage = "placement"
+label = "repair: repair buffered nets"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair.repair.buffers"
+stage = "placement"
+label = "repair: repair buffers"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair.repair.buffer_area_um2"
+stage = "placement"
+label = "repair: repair buffer area"
+unit = "um2"
+digits = 1
+better = "lower"
+change = { pct = 0.5 }
+
+[[metric]]
+key = "repair.repair.gain_overloads"
+stage = "placement"
+label = "repair: repair gain overloads"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair.removal.inserted"
+stage = "placement"
+label = "repair: removal inserted"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair.removal.trees"
+stage = "placement"
+label = "repair: removal trees"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair.removal.buffers"
+stage = "placement"
+label = "repair: removal buffers"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair.removal.moved"
+stage = "placement"
+label = "repair: removal moved"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair.recovery.passes"
+stage = "placement"
+label = "repair: recovery passes"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair.recovery.inserted"
+stage = "placement"
+label = "repair: recovery inserted"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair.recovery.candidates"
+stage = "placement"
+label = "repair: recovery candidates"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair.recovery.tries"
+stage = "placement"
+label = "repair: recovery tries"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair.recovery.measures"
+stage = "placement"
+label = "repair: recovery measures"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair.recovery.removed"
+stage = "placement"
+label = "repair: recovery removed"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "cost.repair.wall_s"
+stage = "placement"
+label = "repair: wall time"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.repair.cpu_s"
+stage = "placement"
+label = "repair: CPU time"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.repair.max_rss_mib"
+stage = "placement"
+label = "repair: peak memory"
+unit = "MiB"
+digits = 0
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.repair.efficiency"
+stage = "placement"
+label = "repair: parallel efficiency"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+host_bound = true
+
+[[metric]]
+key = "cost.repair.speedup"
+stage = "placement"
+label = "repair: speedup"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+host_bound = true
+
+[[metric]]
+key = "timing_gp.start.setup_wns_ps"
+stage = "placement"
+label = "timing_gp: start setup wns"
+unit = "ps"
+digits = 1
+better = "higher"
+change = { abs = 20 }
+
+[[metric]]
+key = "timing_gp.start.setup_tns_ps"
+stage = "placement"
+label = "timing_gp: start setup tns"
+unit = "ps"
+digits = 0
+better = "higher"
+change = { pct = 5 }
+
+[[metric]]
+key = "timing_gp.start.violating"
+stage = "placement"
+label = "timing_gp: start violating"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "timing_gp.start.hold_wns_ps"
+stage = "placement"
+label = "timing_gp: start hold wns"
+unit = "ps"
+digits = 1
+better = "higher"
+change = { abs = 20 }
+
+[[metric]]
+key = "timing_gp.start.hold_tns_ps"
+stage = "placement"
+label = "timing_gp: start hold tns"
+unit = "ps"
+digits = 0
+better = "higher"
+change = { pct = 5 }
+
+[[metric]]
+key = "timing_gp.end.setup_wns_ps"
+stage = "placement"
+label = "timing_gp: end setup wns"
+unit = "ps"
+digits = 1
+better = "higher"
+change = { abs = 20 }
+
+[[metric]]
+key = "timing_gp.end.setup_tns_ps"
+stage = "placement"
+label = "timing_gp: end setup tns"
+unit = "ps"
+digits = 0
+better = "higher"
+change = { pct = 5 }
+
+[[metric]]
+key = "timing_gp.end.violating"
+stage = "placement"
+label = "timing_gp: end violating"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "timing_gp.end.hold_wns_ps"
+stage = "placement"
+label = "timing_gp: end hold wns"
+unit = "ps"
+digits = 1
+better = "higher"
+change = { abs = 20 }
+
+[[metric]]
+key = "timing_gp.end.hold_tns_ps"
+stage = "placement"
+label = "timing_gp: end hold tns"
+unit = "ps"
+digits = 0
+better = "higher"
+change = { pct = 5 }
+
+[[metric]]
+key = "timing_gp.kept_rounds"
+stage = "placement"
+label = "timing_gp: kept rounds"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_gp.undone_rounds"
+stage = "placement"
+label = "timing_gp: undone rounds"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_gp.upsized"
+stage = "placement"
+label = "timing_gp: upsized"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_gp.downsized"
+stage = "placement"
+label = "timing_gp: downsized"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_gp.area_delta_um2"
+stage = "placement"
+label = "timing_gp: area delta"
+unit = "um2"
+digits = 1
+better = "lower"
+change = { pct = 0.5 }
+
+[[metric]]
+key = "timing_gp.placement_loss_tns_ps"
+stage = "placement"
+label = "timing_gp: placement loss tns"
+unit = "ps"
+digits = 0
+better = "higher"
+change = { pct = 5 }
+
+[[metric]]
+key = "timing_gp.reverted"
+stage = "placement"
+label = "timing_gp: reverted"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_gp.placement_hold_endpoints"
+stage = "placement"
+label = "timing_gp: placement hold endpoints"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_gp.placements_tried"
+stage = "placement"
+label = "timing_gp: placements tried"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "cost.timing_gp.wall_s"
+stage = "placement"
+label = "timing_gp: wall time"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.timing_gp.cpu_s"
+stage = "placement"
+label = "timing_gp: CPU time"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.timing_gp.max_rss_mib"
+stage = "placement"
+label = "timing_gp: peak memory"
+unit = "MiB"
+digits = 0
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.timing_gp.efficiency"
+stage = "placement"
+label = "timing_gp: parallel efficiency"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+host_bound = true
+
+[[metric]]
+key = "cost.timing_gp.speedup"
+stage = "placement"
+label = "timing_gp: speedup"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+host_bound = true
+
+[[metric]]
+key = "legalize.cells"
+stage = "placement"
+label = "legalize: cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "legalize.grown"
+stage = "placement"
+label = "legalize: grown"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "legalize.fallbacks"
+stage = "placement"
+label = "legalize: fallbacks"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "legalize.mean_disp_dbu"
+stage = "placement"
+label = "legalize: mean disp"
+unit = "dbu"
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "legalize.max_disp_dbu"
+stage = "placement"
+label = "legalize: max disp"
+unit = "dbu"
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "legalize.hpwl_dbu"
+stage = "placement"
+label = "legalize: hpwl"
+unit = "dbu"
+digits = 0
+better = "lower"
+change = { pct = 1 }
+
+[[metric]]
+key = "cost.legalize.wall_s"
+stage = "placement"
+label = "legalize: wall time"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.legalize.cpu_s"
+stage = "placement"
+label = "legalize: CPU time"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.legalize.max_rss_mib"
+stage = "placement"
+label = "legalize: peak memory"
+unit = "MiB"
+digits = 0
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.legalize.efficiency"
+stage = "placement"
+label = "legalize: parallel efficiency"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+host_bound = true
+
+[[metric]]
+key = "cost.legalize.speedup"
+stage = "placement"
+label = "legalize: speedup"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+host_bound = true
+
+[[metric]]
+key = "cost.legalize_halo.wall_s"
+stage = "placement"
+label = "legalize_halo: wall time"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.legalize_halo.cpu_s"
+stage = "placement"
+label = "legalize_halo: CPU time"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.legalize_halo.max_rss_mib"
+stage = "placement"
+label = "legalize_halo: peak memory"
+unit = "MiB"
+digits = 0
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.legalize_halo.efficiency"
+stage = "placement"
+label = "legalize_halo: parallel efficiency"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+host_bound = true
+
+[[metric]]
+key = "cost.legalize_halo.speedup"
+stage = "placement"
+label = "legalize_halo: speedup"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+host_bound = true
+
+[[metric]]
+key = "detailed.rounds"
+stage = "placement"
+label = "detailed: rounds"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "detailed.moves"
+stage = "placement"
+label = "detailed: moves"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "detailed.gain_dbu"
+stage = "placement"
+label = "detailed: gain"
+unit = "dbu"
+digits = 0
+better = "none"
+
+[[metric]]
+key = "detailed.hpwl_dbu"
+stage = "placement"
+label = "detailed: hpwl"
+unit = "dbu"
+digits = 0
+better = "lower"
+change = { pct = 1 }
+
+[[metric]]
+key = "cost.detailed.wall_s"
+stage = "placement"
+label = "detailed: wall time"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.detailed.cpu_s"
+stage = "placement"
+label = "detailed: CPU time"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.detailed.max_rss_mib"
+stage = "placement"
+label = "detailed: peak memory"
+unit = "MiB"
+digits = 0
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.detailed.efficiency"
+stage = "placement"
+label = "detailed: parallel efficiency"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+host_bound = true
+
+[[metric]]
+key = "cost.detailed.speedup"
+stage = "placement"
+label = "detailed: speedup"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+host_bound = true
+
+[[metric]]
+key = "repair_legal.nets_selected"
+stage = "placement"
+label = "repair_legal: nets selected"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_legal.nets_buffered"
+stage = "placement"
+label = "repair_legal: nets buffered"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_legal.buffers"
+stage = "placement"
+label = "repair_legal: buffers"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_legal.buffer_area_um2"
+stage = "placement"
+label = "repair_legal: buffer area"
+unit = "um2"
+digits = 1
+better = "lower"
+change = { pct = 0.5 }
+
+[[metric]]
+key = "repair_legal.max_levels"
+stage = "placement"
+label = "repair_legal: max levels"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_legal.max_root_load_ff"
+stage = "placement"
+label = "repair_legal: max root load ff"
+unit = ""
+digits = 3
+better = "none"
+
+[[metric]]
+key = "repair_legal.drc_before.transition"
+stage = "placement"
+label = "repair_legal: drc before transition"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_legal.drc_before.capacitance"
+stage = "placement"
+label = "repair_legal: drc before capacitance"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_legal.drc_before.fanout"
+stage = "placement"
+label = "repair_legal: drc before fanout"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_legal.drc_trees.transition"
+stage = "placement"
+label = "repair_legal: drc trees transition"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_legal.drc_trees.capacitance"
+stage = "placement"
+label = "repair_legal: drc trees capacitance"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_legal.drc_trees.fanout"
+stage = "placement"
+label = "repair_legal: drc trees fanout"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_legal.drc_after.transition"
+stage = "placement"
+label = "repair_legal: drc after transition"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_legal.drc_after.capacitance"
+stage = "placement"
+label = "repair_legal: drc after capacitance"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_legal.drc_after.fanout"
+stage = "placement"
+label = "repair_legal: drc after fanout"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_legal.repair.start.transition"
+stage = "placement"
+label = "repair_legal: repair start transition"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_legal.repair.start.capacitance"
+stage = "placement"
+label = "repair_legal: repair start capacitance"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_legal.repair.start.fanout"
+stage = "placement"
+label = "repair_legal: repair start fanout"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_legal.repair.left.transition"
+stage = "placement"
+label = "repair_legal: repair left transition"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_legal.repair.left.capacitance"
+stage = "placement"
+label = "repair_legal: repair left capacitance"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_legal.repair.left.fanout"
+stage = "placement"
+label = "repair_legal: repair left fanout"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_legal.repair.upsized"
+stage = "placement"
+label = "repair_legal: repair upsized"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_legal.repair.buffered_nets"
+stage = "placement"
+label = "repair_legal: repair buffered nets"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_legal.repair.buffers"
+stage = "placement"
+label = "repair_legal: repair buffers"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_legal.repair.buffer_area_um2"
+stage = "placement"
+label = "repair_legal: repair buffer area"
+unit = "um2"
+digits = 1
+better = "lower"
+change = { pct = 0.5 }
+
+[[metric]]
+key = "repair_legal.repair.gain_overloads"
+stage = "placement"
+label = "repair_legal: repair gain overloads"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_legal.removal.inserted"
+stage = "placement"
+label = "repair_legal: removal inserted"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_legal.removal.trees"
+stage = "placement"
+label = "repair_legal: removal trees"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_legal.removal.buffers"
+stage = "placement"
+label = "repair_legal: removal buffers"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_legal.removal.moved"
+stage = "placement"
+label = "repair_legal: removal moved"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_legal.legalized.cells"
+stage = "placement"
+label = "repair_legal: legalized cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_legal.legalized.moved"
+stage = "placement"
+label = "repair_legal: legalized moved"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_legal.legalized.neighbours_moved"
+stage = "placement"
+label = "repair_legal: legalized neighbours moved"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_legal.legalized.median_move_dbu"
+stage = "placement"
+label = "repair_legal: legalized median move"
+unit = "dbu"
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_legal.legalized.max_move_dbu"
+stage = "placement"
+label = "repair_legal: legalized max move"
+unit = "dbu"
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_legal.legalized.hpwl_dbu"
+stage = "placement"
+label = "repair_legal: legalized hpwl"
+unit = "dbu"
+digits = 0
+better = "lower"
+change = { pct = 1 }
+
+[[metric]]
+key = "cost.repair_legal.wall_s"
+stage = "placement"
+label = "repair_legal: wall time"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.repair_legal.cpu_s"
+stage = "placement"
+label = "repair_legal: CPU time"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.repair_legal.max_rss_mib"
+stage = "placement"
+label = "repair_legal: peak memory"
+unit = "MiB"
+digits = 0
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.repair_legal.efficiency"
+stage = "placement"
+label = "repair_legal: parallel efficiency"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+host_bound = true
+
+[[metric]]
+key = "cost.repair_legal.speedup"
+stage = "placement"
+label = "repair_legal: speedup"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+host_bound = true
+
+[[metric]]
+key = "timing_legal.start.setup_wns_ps"
+stage = "placement"
+label = "timing_legal: start setup wns"
+unit = "ps"
+digits = 1
+better = "higher"
+change = { abs = 20 }
+
+[[metric]]
+key = "timing_legal.start.setup_tns_ps"
+stage = "placement"
+label = "timing_legal: start setup tns"
+unit = "ps"
+digits = 0
+better = "higher"
+change = { pct = 5 }
+
+[[metric]]
+key = "timing_legal.start.violating"
+stage = "placement"
+label = "timing_legal: start violating"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "timing_legal.start.hold_wns_ps"
+stage = "placement"
+label = "timing_legal: start hold wns"
+unit = "ps"
+digits = 1
+better = "higher"
+change = { abs = 20 }
+
+[[metric]]
+key = "timing_legal.start.hold_tns_ps"
+stage = "placement"
+label = "timing_legal: start hold tns"
+unit = "ps"
+digits = 0
+better = "higher"
+change = { pct = 5 }
+
+[[metric]]
+key = "timing_legal.end.setup_wns_ps"
+stage = "placement"
+label = "timing_legal: end setup wns"
+unit = "ps"
+digits = 1
+better = "higher"
+change = { abs = 20 }
+stage_timing = true
+
+[[metric]]
+key = "timing_legal.end.setup_tns_ps"
+stage = "placement"
+label = "timing_legal: end setup tns"
+unit = "ps"
+digits = 0
+better = "higher"
+change = { pct = 5 }
+stage_timing = true
+
+[[metric]]
+key = "timing_legal.end.violating"
+stage = "placement"
+label = "timing_legal: end violating"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+stage_timing = true
+
+[[metric]]
+key = "timing_legal.end.hold_wns_ps"
+stage = "placement"
+label = "timing_legal: end hold wns"
+unit = "ps"
+digits = 1
+better = "higher"
+change = { abs = 20 }
+stage_timing = true
+
+[[metric]]
+key = "timing_legal.end.hold_tns_ps"
+stage = "placement"
+label = "timing_legal: end hold tns"
+unit = "ps"
+digits = 0
+better = "higher"
+change = { pct = 5 }
+stage_timing = true
+
+[[metric]]
+key = "timing_legal.after_placement.setup_wns_ps"
+stage = "placement"
+label = "timing_legal: after placement setup wns"
+unit = "ps"
+digits = 1
+better = "higher"
+change = { abs = 20 }
+
+[[metric]]
+key = "timing_legal.after_placement.setup_tns_ps"
+stage = "placement"
+label = "timing_legal: after placement setup tns"
+unit = "ps"
+digits = 0
+better = "higher"
+change = { pct = 5 }
+
+[[metric]]
+key = "timing_legal.after_placement.violating"
+stage = "placement"
+label = "timing_legal: after placement violating"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "timing_legal.after_placement.hold_wns_ps"
+stage = "placement"
+label = "timing_legal: after placement hold wns"
+unit = "ps"
+digits = 1
+better = "higher"
+change = { abs = 20 }
+
+[[metric]]
+key = "timing_legal.after_placement.hold_tns_ps"
+stage = "placement"
+label = "timing_legal: after placement hold tns"
+unit = "ps"
+digits = 0
+better = "higher"
+change = { pct = 5 }
+
+[[metric]]
+key = "timing_legal.kept_rounds"
+stage = "placement"
+label = "timing_legal: kept rounds"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_legal.undone_rounds"
+stage = "placement"
+label = "timing_legal: undone rounds"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_legal.upsized"
+stage = "placement"
+label = "timing_legal: upsized"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_legal.downsized"
+stage = "placement"
+label = "timing_legal: downsized"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_legal.area_delta_um2"
+stage = "placement"
+label = "timing_legal: area delta"
+unit = "um2"
+digits = 1
+better = "lower"
+change = { pct = 0.5 }
+
+[[metric]]
+key = "timing_legal.legalized.cells"
+stage = "placement"
+label = "timing_legal: legalized cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_legal.legalized.moved"
+stage = "placement"
+label = "timing_legal: legalized moved"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_legal.legalized.neighbours_moved"
+stage = "placement"
+label = "timing_legal: legalized neighbours moved"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_legal.legalized.median_move_dbu"
+stage = "placement"
+label = "timing_legal: legalized median move"
+unit = "dbu"
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "timing_legal.legalized.max_move_dbu"
+stage = "placement"
+label = "timing_legal: legalized max move"
+unit = "dbu"
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "timing_legal.legalized.hpwl_dbu"
+stage = "placement"
+label = "timing_legal: legalized hpwl"
+unit = "dbu"
+digits = 0
+better = "lower"
+change = { pct = 1 }
+
+[[metric]]
+key = "timing_legal.placed_first.cells"
+stage = "placement"
+label = "timing_legal: placed first cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_legal.placed_first.moved"
+stage = "placement"
+label = "timing_legal: placed first moved"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_legal.placed_first.neighbours_moved"
+stage = "placement"
+label = "timing_legal: placed first neighbours moved"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_legal.placed_first.median_move_dbu"
+stage = "placement"
+label = "timing_legal: placed first median move"
+unit = "dbu"
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "timing_legal.placed_first.max_move_dbu"
+stage = "placement"
+label = "timing_legal: placed first max move"
+unit = "dbu"
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "timing_legal.placed_first.hpwl_dbu"
+stage = "placement"
+label = "timing_legal: placed first hpwl"
+unit = "dbu"
+digits = 0
+better = "lower"
+change = { pct = 1 }
+
+[[metric]]
+key = "timing_legal.after_rounds.setup_wns_ps"
+stage = "placement"
+label = "timing_legal: after rounds setup wns"
+unit = "ps"
+digits = 1
+better = "higher"
+change = { abs = 20 }
+
+[[metric]]
+key = "timing_legal.after_rounds.setup_tns_ps"
+stage = "placement"
+label = "timing_legal: after rounds setup tns"
+unit = "ps"
+digits = 0
+better = "higher"
+change = { pct = 5 }
+
+[[metric]]
+key = "timing_legal.after_rounds.violating"
+stage = "placement"
+label = "timing_legal: after rounds violating"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "timing_legal.after_rounds.hold_wns_ps"
+stage = "placement"
+label = "timing_legal: after rounds hold wns"
+unit = "ps"
+digits = 1
+better = "higher"
+change = { abs = 20 }
+
+[[metric]]
+key = "timing_legal.after_rounds.hold_tns_ps"
+stage = "placement"
+label = "timing_legal: after rounds hold tns"
+unit = "ps"
+digits = 0
+better = "higher"
+change = { pct = 5 }
+
+[[metric]]
+key = "timing_legal.placement_loss_wns_ps"
+stage = "placement"
+label = "timing_legal: placement loss wns"
+unit = "ps"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "timing_legal.placement_loss_tns_ps"
+stage = "placement"
+label = "timing_legal: placement loss tns"
+unit = "ps"
+digits = 0
+better = "higher"
+change = { pct = 5 }
+
+[[metric]]
+key = "timing_legal.reverted"
+stage = "placement"
+label = "timing_legal: reverted"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_legal.placement_hold_endpoints"
+stage = "placement"
+label = "timing_legal: placement hold endpoints"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_legal.placement_kept_rounds"
+stage = "placement"
+label = "timing_legal: placement kept rounds"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_legal.placements_tried"
+stage = "placement"
+label = "timing_legal: placements tried"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "cost.timing_legal.wall_s"
+stage = "placement"
+label = "timing_legal: wall time"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.timing_legal.cpu_s"
+stage = "placement"
+label = "timing_legal: CPU time"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.timing_legal.max_rss_mib"
+stage = "placement"
+label = "timing_legal: peak memory"
+unit = "MiB"
+digits = 0
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.timing_legal.efficiency"
+stage = "placement"
+label = "timing_legal: parallel efficiency"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+host_bound = true
+
+[[metric]]
+key = "cost.timing_legal.speedup"
+stage = "placement"
+label = "timing_legal: speedup"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+host_bound = true
+
+[[metric]]
+key = "legalize_new.cells"
+stage = "placement"
+label = "legalize_new: cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "legalize_new.grown"
+stage = "placement"
+label = "legalize_new: grown"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "legalize_new.fallbacks"
+stage = "placement"
+label = "legalize_new: fallbacks"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "legalize_new.mean_disp_dbu"
+stage = "placement"
+label = "legalize_new: mean disp"
+unit = "dbu"
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "legalize_new.max_disp_dbu"
+stage = "placement"
+label = "legalize_new: max disp"
+unit = "dbu"
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "legalize_new.hpwl_dbu"
+stage = "placement"
+label = "legalize_new: hpwl"
+unit = "dbu"
+digits = 0
+better = "lower"
+change = { pct = 1 }
+
+[[metric]]
+key = "cost.legalize_new.wall_s"
+stage = "placement"
+label = "legalize_new: wall time"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.legalize_new.cpu_s"
+stage = "placement"
+label = "legalize_new: CPU time"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.legalize_new.max_rss_mib"
+stage = "placement"
+label = "legalize_new: peak memory"
+unit = "MiB"
+digits = 0
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.legalize_new.efficiency"
+stage = "placement"
+label = "legalize_new: parallel efficiency"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+host_bound = true
+
+[[metric]]
+key = "cost.legalize_new.speedup"
+stage = "placement"
+label = "legalize_new: speedup"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+host_bound = true
+
+[[metric]]
+key = "cts_check.trees"
+stage = "cts"
+label = "cts_check: trees"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "cts_check.sinks"
+stage = "cts"
+label = "cts_check: sinks"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "cts_check.repeaters"
+stage = "cts"
+label = "cts_check: repeaters"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "cts_check.unclocked"
+stage = "cts"
+label = "cts_check: unclocked"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "cts_check.errors"
+stage = "cts"
+label = "cts_check: errors"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "cost.cts_check.wall_s"
+stage = "cts"
+label = "cts_check: wall time"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.cts_check.cpu_s"
+stage = "cts"
+label = "cts_check: CPU time"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.cts_check.max_rss_mib"
+stage = "cts"
+label = "cts_check: peak memory"
+unit = "MiB"
+digits = 0
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.cts_check.efficiency"
+stage = "cts"
+label = "cts_check: parallel efficiency"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+host_bound = true
+
+[[metric]]
+key = "cost.cts_check.speedup"
+stage = "cts"
+label = "cts_check: speedup"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+host_bound = true
+
+[[metric]]
+key = "cts.trees"
+stage = "cts"
+label = "cts: trees"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "cts.sinks"
+stage = "cts"
+label = "cts: sinks"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "cts.buffers"
+stage = "cts"
+label = "cts: buffers"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "cts.removed"
+stage = "cts"
+label = "cts: removed"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "cts.clusters"
+stage = "cts"
+label = "cts: clusters"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "cts.area_um2"
+stage = "cts"
+label = "cts: area"
+unit = "um2"
+digits = 1
+better = "lower"
+change = { pct = 0.5 }
+
+[[metric]]
+key = "cts.wire_dbu"
+stage = "cts"
+label = "cts: wire"
+unit = "dbu"
+digits = 0
+better = "lower"
+change = { pct = 1 }
+
+[[metric]]
+key = "cts.detour_dbu"
+stage = "cts"
+label = "cts: detour"
+unit = "dbu"
+digits = 0
+better = "lower"
+change = { pct = 1 }
+
+[[metric]]
+key = "cts.model_latency_max_ps"
+stage = "cts"
+label = "cts: model latency max"
+unit = "ps"
+digits = 1
+better = "lower"
+change = { abs = 20 }
+
+[[metric]]
+key = "cts.model_latency_min_ps"
+stage = "cts"
+label = "cts: model latency min"
+unit = "ps"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "cts.model_skew_ps"
+stage = "cts"
+label = "cts: model skew"
+unit = "ps"
+digits = 1
+better = "lower"
+change = { abs = 20 }
+
+[[metric]]
+key = "cts.legal_max_disp_dbu"
+stage = "cts"
+label = "cts: legal max disp"
+unit = "dbu"
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "cost.cts.wall_s"
+stage = "cts"
+label = "cts: wall time"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.cts.cpu_s"
+stage = "cts"
+label = "cts: CPU time"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.cts.max_rss_mib"
+stage = "cts"
+label = "cts: peak memory"
+unit = "MiB"
+digits = 0
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.cts.efficiency"
+stage = "cts"
+label = "cts: parallel efficiency"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+host_bound = true
+
+[[metric]]
+key = "cost.cts.speedup"
+stage = "cts"
+label = "cts: speedup"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+host_bound = true
+
+[[metric]]
+key = "cts_refine.before.latency_max_ps"
+stage = "cts"
+label = "cts_refine: before latency max"
+unit = "ps"
+digits = 1
+better = "lower"
+change = { abs = 20 }
+
+[[metric]]
+key = "cts_refine.before.skew_ps"
+stage = "cts"
+label = "cts_refine: before skew"
+unit = "ps"
+digits = 1
+better = "lower"
+change = { abs = 20 }
+
+[[metric]]
+key = "cts_refine.before.slew_max_ps"
+stage = "cts"
+label = "cts_refine: before slew max"
+unit = "ps"
+digits = 1
+better = "lower"
+change = { abs = 20 }
+
+[[metric]]
+key = "cts_refine.before.buffers"
+stage = "cts"
+label = "cts_refine: before buffers"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "cts_refine.before.area_um2"
+stage = "cts"
+label = "cts_refine: before area"
+unit = "um2"
+digits = 1
+better = "lower"
+change = { pct = 0.5 }
+
+[[metric]]
+key = "cts_refine.before.track_worst_ps"
+stage = "cts"
+label = "cts_refine: before track worst"
+unit = "ps"
+digits = 1
+better = "lower"
+change = { abs = 20 }
+
+[[metric]]
+key = "cts_refine.before.track_p95_ps"
+stage = "cts"
+label = "cts_refine: before track p95"
+unit = "ps"
+digits = 1
+better = "lower"
+change = { abs = 20 }
+
+[[metric]]
+key = "cts_refine.after.latency_max_ps"
+stage = "cts"
+label = "cts_refine: after latency max"
+unit = "ps"
+digits = 1
+better = "lower"
+change = { abs = 20 }
+
+[[metric]]
+key = "cts_refine.after.skew_ps"
+stage = "cts"
+label = "cts_refine: after skew"
+unit = "ps"
+digits = 1
+better = "lower"
+change = { abs = 20 }
+
+[[metric]]
+key = "cts_refine.after.slew_max_ps"
+stage = "cts"
+label = "cts_refine: after slew max"
+unit = "ps"
+digits = 1
+better = "lower"
+change = { abs = 20 }
+
+[[metric]]
+key = "cts_refine.after.buffers"
+stage = "cts"
+label = "cts_refine: after buffers"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "cts_refine.after.area_um2"
+stage = "cts"
+label = "cts_refine: after area"
+unit = "um2"
+digits = 1
+better = "lower"
+change = { pct = 0.5 }
+
+[[metric]]
+key = "cts_refine.after.track_worst_ps"
+stage = "cts"
+label = "cts_refine: after track worst"
+unit = "ps"
+digits = 1
+better = "lower"
+change = { abs = 20 }
+
+[[metric]]
+key = "cts_refine.after.track_p95_ps"
+stage = "cts"
+label = "cts_refine: after track p95"
+unit = "ps"
+digits = 1
+better = "lower"
+change = { abs = 20 }
+
+[[metric]]
+key = "cts_refine.detour_removed_dbu"
+stage = "cts"
+label = "cts_refine: detour removed"
+unit = "dbu"
+digits = 0
+better = "none"
+
+[[metric]]
+key = "cts_refine.timer_rebuilds"
+stage = "cts"
+label = "cts_refine: timer rebuilds"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "cts_refine.timer_rebuilds_clock_network"
+stage = "cts"
+label = "cts_refine: timer rebuilds clock network"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "cts_refine.timer_clock_passes"
+stage = "cts"
+label = "cts_refine: timer clock passes"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "cost.cts_refine.wall_s"
+stage = "cts"
+label = "cts_refine: wall time"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.cts_refine.cpu_s"
+stage = "cts"
+label = "cts_refine: CPU time"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.cts_refine.max_rss_mib"
+stage = "cts"
+label = "cts_refine: peak memory"
+unit = "MiB"
+digits = 0
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.cts_refine.efficiency"
+stage = "cts"
+label = "cts_refine: parallel efficiency"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+host_bound = true
+
+[[metric]]
+key = "cost.cts_refine.speedup"
+stage = "cts"
+label = "cts_refine: speedup"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+host_bound = true
+
+[[metric]]
+key = "cost.io_latency.wall_s"
+stage = "cts"
+label = "io_latency: wall time"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.io_latency.cpu_s"
+stage = "cts"
+label = "io_latency: CPU time"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.io_latency.max_rss_mib"
+stage = "cts"
+label = "io_latency: peak memory"
+unit = "MiB"
+digits = 0
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.io_latency.efficiency"
+stage = "cts"
+label = "io_latency: parallel efficiency"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+host_bound = true
+
+[[metric]]
+key = "cost.io_latency.speedup"
+stage = "cts"
+label = "io_latency: speedup"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+host_bound = true
+
+[[metric]]
+key = "timing_cts.start.setup_wns_ps"
+stage = "cts"
+label = "timing_cts: start setup wns"
+unit = "ps"
+digits = 1
+better = "higher"
+change = { abs = 20 }
+
+[[metric]]
+key = "timing_cts.start.setup_tns_ps"
+stage = "cts"
+label = "timing_cts: start setup tns"
+unit = "ps"
+digits = 0
+better = "higher"
+change = { pct = 5 }
+
+[[metric]]
+key = "timing_cts.start.violating"
+stage = "cts"
+label = "timing_cts: start violating"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "timing_cts.start.hold_wns_ps"
+stage = "cts"
+label = "timing_cts: start hold wns"
+unit = "ps"
+digits = 1
+better = "higher"
+change = { abs = 20 }
+
+[[metric]]
+key = "timing_cts.start.hold_tns_ps"
+stage = "cts"
+label = "timing_cts: start hold tns"
+unit = "ps"
+digits = 0
+better = "higher"
+change = { pct = 5 }
+
+[[metric]]
+key = "timing_cts.end.setup_wns_ps"
+stage = "cts"
+label = "timing_cts: end setup wns"
+unit = "ps"
+digits = 1
+better = "higher"
+change = { abs = 20 }
+
+[[metric]]
+key = "timing_cts.end.setup_tns_ps"
+stage = "cts"
+label = "timing_cts: end setup tns"
+unit = "ps"
+digits = 0
+better = "higher"
+change = { pct = 5 }
+
+[[metric]]
+key = "timing_cts.end.violating"
+stage = "cts"
+label = "timing_cts: end violating"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "timing_cts.end.hold_wns_ps"
+stage = "cts"
+label = "timing_cts: end hold wns"
+unit = "ps"
+digits = 1
+better = "higher"
+change = { abs = 20 }
+
+[[metric]]
+key = "timing_cts.end.hold_tns_ps"
+stage = "cts"
+label = "timing_cts: end hold tns"
+unit = "ps"
+digits = 0
+better = "higher"
+change = { pct = 5 }
+
+[[metric]]
+key = "timing_cts.kept_rounds"
+stage = "cts"
+label = "timing_cts: kept rounds"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_cts.undone_rounds"
+stage = "cts"
+label = "timing_cts: undone rounds"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_cts.upsized"
+stage = "cts"
+label = "timing_cts: upsized"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_cts.downsized"
+stage = "cts"
+label = "timing_cts: downsized"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_cts.area_delta_um2"
+stage = "cts"
+label = "timing_cts: area delta"
+unit = "um2"
+digits = 1
+better = "lower"
+change = { pct = 0.5 }
+
+[[metric]]
+key = "timing_cts.placement_loss_tns_ps"
+stage = "cts"
+label = "timing_cts: placement loss tns"
+unit = "ps"
+digits = 0
+better = "higher"
+change = { pct = 5 }
+
+[[metric]]
+key = "timing_cts.reverted"
+stage = "cts"
+label = "timing_cts: reverted"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_cts.placement_hold_endpoints"
+stage = "cts"
+label = "timing_cts: placement hold endpoints"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_cts.placements_tried"
+stage = "cts"
+label = "timing_cts: placements tried"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "cost.timing_cts.wall_s"
+stage = "cts"
+label = "timing_cts: wall time"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.timing_cts.cpu_s"
+stage = "cts"
+label = "timing_cts: CPU time"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.timing_cts.max_rss_mib"
+stage = "cts"
+label = "timing_cts: peak memory"
+unit = "MiB"
+digits = 0
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.timing_cts.efficiency"
+stage = "cts"
+label = "timing_cts: parallel efficiency"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+host_bound = true
+
+[[metric]]
+key = "cost.timing_cts.speedup"
+stage = "cts"
+label = "timing_cts: speedup"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+host_bound = true
+
+[[metric]]
+key = "timing_hold.start.setup_wns_ps"
+stage = "cts"
+label = "timing_hold: start setup wns"
+unit = "ps"
+digits = 1
+better = "higher"
+change = { abs = 20 }
+
+[[metric]]
+key = "timing_hold.start.setup_tns_ps"
+stage = "cts"
+label = "timing_hold: start setup tns"
+unit = "ps"
+digits = 0
+better = "higher"
+change = { pct = 5 }
+
+[[metric]]
+key = "timing_hold.start.violating"
+stage = "cts"
+label = "timing_hold: start violating"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "timing_hold.start.hold_wns_ps"
+stage = "cts"
+label = "timing_hold: start hold wns"
+unit = "ps"
+digits = 1
+better = "higher"
+change = { abs = 20 }
+
+[[metric]]
+key = "timing_hold.start.hold_tns_ps"
+stage = "cts"
+label = "timing_hold: start hold tns"
+unit = "ps"
+digits = 0
+better = "higher"
+change = { pct = 5 }
+
+[[metric]]
+key = "timing_hold.end.setup_wns_ps"
+stage = "cts"
+label = "timing_hold: end setup wns"
+unit = "ps"
+digits = 1
+better = "higher"
+change = { abs = 20 }
+stage_timing = true
+
+[[metric]]
+key = "timing_hold.end.setup_tns_ps"
+stage = "cts"
+label = "timing_hold: end setup tns"
+unit = "ps"
+digits = 0
+better = "higher"
+change = { pct = 5 }
+stage_timing = true
+
+[[metric]]
+key = "timing_hold.end.violating"
+stage = "cts"
+label = "timing_hold: end violating"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+stage_timing = true
+
+[[metric]]
+key = "timing_hold.end.hold_wns_ps"
+stage = "cts"
+label = "timing_hold: end hold wns"
+unit = "ps"
+digits = 1
+better = "higher"
+change = { abs = 20 }
+stage_timing = true
+
+[[metric]]
+key = "timing_hold.end.hold_tns_ps"
+stage = "cts"
+label = "timing_hold: end hold tns"
+unit = "ps"
+digits = 0
+better = "higher"
+change = { pct = 5 }
+stage_timing = true
+
+[[metric]]
+key = "timing_hold.kept_rounds"
+stage = "cts"
+label = "timing_hold: kept rounds"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_hold.undone_rounds"
+stage = "cts"
+label = "timing_hold: undone rounds"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_hold.upsized"
+stage = "cts"
+label = "timing_hold: upsized"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_hold.downsized"
+stage = "cts"
+label = "timing_hold: downsized"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_hold.area_delta_um2"
+stage = "cts"
+label = "timing_hold: area delta"
+unit = "um2"
+digits = 1
+better = "lower"
+change = { pct = 0.5 }
+
+[[metric]]
+key = "timing_hold.placement_loss_tns_ps"
+stage = "cts"
+label = "timing_hold: placement loss tns"
+unit = "ps"
+digits = 0
+better = "higher"
+change = { pct = 5 }
+
+[[metric]]
+key = "timing_hold.reverted"
+stage = "cts"
+label = "timing_hold: reverted"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_hold.placement_hold_endpoints"
+stage = "cts"
+label = "timing_hold: placement hold endpoints"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_hold.placements_tried"
+stage = "cts"
+label = "timing_hold: placements tried"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_hold.hold.buffers_inserted"
+stage = "cts"
+label = "timing_hold: hold buffers inserted"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "timing_hold.hold.buffers_removed"
+stage = "cts"
+label = "timing_hold: hold buffers removed"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_hold.hold.cells_resized"
+stage = "cts"
+label = "timing_hold: hold cells resized"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_hold.hold.area_added_um2"
+stage = "cts"
+label = "timing_hold: hold area added"
+unit = "um2"
+digits = 1
+better = "lower"
+change = { pct = 0.5 }
+
+[[metric]]
+key = "timing_hold.hold.placement_setup_endpoints"
+stage = "cts"
+label = "timing_hold: hold placement setup endpoints"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_hold.hold.setup_blocked"
+stage = "cts"
+label = "timing_hold: hold setup blocked"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_hold.hold.harm_blocked"
+stage = "cts"
+label = "timing_hold: hold harm blocked"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_hold.hold.hold_endpoints_left"
+stage = "cts"
+label = "timing_hold: hold hold endpoints left"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "cost.timing_hold.wall_s"
+stage = "cts"
+label = "timing_hold: wall time"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.timing_hold.cpu_s"
+stage = "cts"
+label = "timing_hold: CPU time"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.timing_hold.max_rss_mib"
+stage = "cts"
+label = "timing_hold: peak memory"
+unit = "MiB"
+digits = 0
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.timing_hold.efficiency"
+stage = "cts"
+label = "timing_hold: parallel efficiency"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+host_bound = true
+
+[[metric]]
+key = "cost.timing_hold.speedup"
+stage = "cts"
+label = "timing_hold: speedup"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+host_bound = true
+
+[[metric]]
+key = "repair_last.nets_selected"
+stage = "cts"
+label = "repair_last: nets selected"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_last.nets_buffered"
+stage = "cts"
+label = "repair_last: nets buffered"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_last.buffers"
+stage = "cts"
+label = "repair_last: buffers"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_last.buffer_area_um2"
+stage = "cts"
+label = "repair_last: buffer area"
+unit = "um2"
+digits = 1
+better = "lower"
+change = { pct = 0.5 }
+
+[[metric]]
+key = "repair_last.max_levels"
+stage = "cts"
+label = "repair_last: max levels"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_last.max_root_load_ff"
+stage = "cts"
+label = "repair_last: max root load ff"
+unit = ""
+digits = 3
+better = "none"
+
+[[metric]]
+key = "repair_last.drc_before.transition"
+stage = "cts"
+label = "repair_last: drc before transition"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_last.drc_before.capacitance"
+stage = "cts"
+label = "repair_last: drc before capacitance"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_last.drc_before.fanout"
+stage = "cts"
+label = "repair_last: drc before fanout"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_last.drc_trees.transition"
+stage = "cts"
+label = "repair_last: drc trees transition"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_last.drc_trees.capacitance"
+stage = "cts"
+label = "repair_last: drc trees capacitance"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_last.drc_trees.fanout"
+stage = "cts"
+label = "repair_last: drc trees fanout"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_last.drc_after.transition"
+stage = "cts"
+label = "repair_last: drc after transition"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_last.drc_after.capacitance"
+stage = "cts"
+label = "repair_last: drc after capacitance"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_last.drc_after.fanout"
+stage = "cts"
+label = "repair_last: drc after fanout"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_last.repair.start.transition"
+stage = "cts"
+label = "repair_last: repair start transition"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_last.repair.start.capacitance"
+stage = "cts"
+label = "repair_last: repair start capacitance"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_last.repair.start.fanout"
+stage = "cts"
+label = "repair_last: repair start fanout"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_last.repair.left.transition"
+stage = "cts"
+label = "repair_last: repair left transition"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_last.repair.left.capacitance"
+stage = "cts"
+label = "repair_last: repair left capacitance"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_last.repair.left.fanout"
+stage = "cts"
+label = "repair_last: repair left fanout"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_last.repair.upsized"
+stage = "cts"
+label = "repair_last: repair upsized"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_last.repair.buffered_nets"
+stage = "cts"
+label = "repair_last: repair buffered nets"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_last.repair.buffers"
+stage = "cts"
+label = "repair_last: repair buffers"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_last.repair.buffer_area_um2"
+stage = "cts"
+label = "repair_last: repair buffer area"
+unit = "um2"
+digits = 1
+better = "lower"
+change = { pct = 0.5 }
+
+[[metric]]
+key = "repair_last.repair.gain_overloads"
+stage = "cts"
+label = "repair_last: repair gain overloads"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_last.removal.inserted"
+stage = "cts"
+label = "repair_last: removal inserted"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_last.removal.trees"
+stage = "cts"
+label = "repair_last: removal trees"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_last.removal.buffers"
+stage = "cts"
+label = "repair_last: removal buffers"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_last.removal.moved"
+stage = "cts"
+label = "repair_last: removal moved"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_last.legalized.cells"
+stage = "cts"
+label = "repair_last: legalized cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_last.legalized.moved"
+stage = "cts"
+label = "repair_last: legalized moved"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_last.legalized.neighbours_moved"
+stage = "cts"
+label = "repair_last: legalized neighbours moved"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_last.legalized.median_move_dbu"
+stage = "cts"
+label = "repair_last: legalized median move"
+unit = "dbu"
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_last.legalized.max_move_dbu"
+stage = "cts"
+label = "repair_last: legalized max move"
+unit = "dbu"
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_last.legalized.hpwl_dbu"
+stage = "cts"
+label = "repair_last: legalized hpwl"
+unit = "dbu"
+digits = 0
+better = "lower"
+change = { pct = 1 }
+
+[[metric]]
+key = "cost.repair_last.wall_s"
+stage = "cts"
+label = "repair_last: wall time"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.repair_last.cpu_s"
+stage = "cts"
+label = "repair_last: CPU time"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.repair_last.max_rss_mib"
+stage = "cts"
+label = "repair_last: peak memory"
+unit = "MiB"
+digits = 0
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.repair_last.efficiency"
+stage = "cts"
+label = "repair_last: parallel efficiency"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+host_bound = true
+
+[[metric]]
+key = "cost.repair_last.speedup"
+stage = "cts"
+label = "repair_last: speedup"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+host_bound = true
+
+[[metric]]
+key = "repair_again.nets_selected"
+stage = "cts"
+label = "repair_again: nets selected"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_again.nets_buffered"
+stage = "cts"
+label = "repair_again: nets buffered"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_again.buffers"
+stage = "cts"
+label = "repair_again: buffers"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_again.buffer_area_um2"
+stage = "cts"
+label = "repair_again: buffer area"
+unit = "um2"
+digits = 1
+better = "lower"
+change = { pct = 0.5 }
+
+[[metric]]
+key = "repair_again.max_levels"
+stage = "cts"
+label = "repair_again: max levels"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_again.max_root_load_ff"
+stage = "cts"
+label = "repair_again: max root load ff"
+unit = ""
+digits = 3
+better = "none"
+
+[[metric]]
+key = "repair_again.drc_before.transition"
+stage = "cts"
+label = "repair_again: drc before transition"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_again.drc_before.capacitance"
+stage = "cts"
+label = "repair_again: drc before capacitance"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_again.drc_before.fanout"
+stage = "cts"
+label = "repair_again: drc before fanout"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_again.drc_trees.transition"
+stage = "cts"
+label = "repair_again: drc trees transition"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_again.drc_trees.capacitance"
+stage = "cts"
+label = "repair_again: drc trees capacitance"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_again.drc_trees.fanout"
+stage = "cts"
+label = "repair_again: drc trees fanout"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_again.drc_after.transition"
+stage = "cts"
+label = "repair_again: drc after transition"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_again.drc_after.capacitance"
+stage = "cts"
+label = "repair_again: drc after capacitance"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_again.drc_after.fanout"
+stage = "cts"
+label = "repair_again: drc after fanout"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_again.repair.start.transition"
+stage = "cts"
+label = "repair_again: repair start transition"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_again.repair.start.capacitance"
+stage = "cts"
+label = "repair_again: repair start capacitance"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_again.repair.start.fanout"
+stage = "cts"
+label = "repair_again: repair start fanout"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_again.repair.left.transition"
+stage = "cts"
+label = "repair_again: repair left transition"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_again.repair.left.capacitance"
+stage = "cts"
+label = "repair_again: repair left capacitance"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_again.repair.left.fanout"
+stage = "cts"
+label = "repair_again: repair left fanout"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_again.repair.upsized"
+stage = "cts"
+label = "repair_again: repair upsized"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_again.repair.buffered_nets"
+stage = "cts"
+label = "repair_again: repair buffered nets"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_again.repair.buffers"
+stage = "cts"
+label = "repair_again: repair buffers"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_again.repair.buffer_area_um2"
+stage = "cts"
+label = "repair_again: repair buffer area"
+unit = "um2"
+digits = 1
+better = "lower"
+change = { pct = 0.5 }
+
+[[metric]]
+key = "repair_again.repair.gain_overloads"
+stage = "cts"
+label = "repair_again: repair gain overloads"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_again.removal.inserted"
+stage = "cts"
+label = "repair_again: removal inserted"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_again.removal.trees"
+stage = "cts"
+label = "repair_again: removal trees"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_again.removal.buffers"
+stage = "cts"
+label = "repair_again: removal buffers"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_again.removal.moved"
+stage = "cts"
+label = "repair_again: removal moved"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_again.legalized.cells"
+stage = "cts"
+label = "repair_again: legalized cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_again.legalized.moved"
+stage = "cts"
+label = "repair_again: legalized moved"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_again.legalized.neighbours_moved"
+stage = "cts"
+label = "repair_again: legalized neighbours moved"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_again.legalized.median_move_dbu"
+stage = "cts"
+label = "repair_again: legalized median move"
+unit = "dbu"
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_again.legalized.max_move_dbu"
+stage = "cts"
+label = "repair_again: legalized max move"
+unit = "dbu"
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_again.legalized.hpwl_dbu"
+stage = "cts"
+label = "repair_again: legalized hpwl"
+unit = "dbu"
+digits = 0
+better = "lower"
+change = { pct = 1 }
+
+[[metric]]
+key = "cost.repair_again.wall_s"
+stage = "cts"
+label = "repair_again: wall time"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.repair_again.cpu_s"
+stage = "cts"
+label = "repair_again: CPU time"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.repair_again.max_rss_mib"
+stage = "cts"
+label = "repair_again: peak memory"
+unit = "MiB"
+digits = 0
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.repair_again.efficiency"
+stage = "cts"
+label = "repair_again: parallel efficiency"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+host_bound = true
+
+[[metric]]
+key = "cost.repair_again.speedup"
+stage = "cts"
+label = "repair_again: speedup"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+host_bound = true
+
+[[metric]]
+key = "repair_third.nets_selected"
+stage = "cts"
+label = "repair_third: nets selected"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_third.nets_buffered"
+stage = "cts"
+label = "repair_third: nets buffered"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_third.buffers"
+stage = "cts"
+label = "repair_third: buffers"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_third.buffer_area_um2"
+stage = "cts"
+label = "repair_third: buffer area"
+unit = "um2"
+digits = 1
+better = "lower"
+change = { pct = 0.5 }
+
+[[metric]]
+key = "repair_third.max_levels"
+stage = "cts"
+label = "repair_third: max levels"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_third.max_root_load_ff"
+stage = "cts"
+label = "repair_third: max root load ff"
+unit = ""
+digits = 3
+better = "none"
+
+[[metric]]
+key = "repair_third.drc_before.transition"
+stage = "cts"
+label = "repair_third: drc before transition"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_third.drc_before.capacitance"
+stage = "cts"
+label = "repair_third: drc before capacitance"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_third.drc_before.fanout"
+stage = "cts"
+label = "repair_third: drc before fanout"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_third.drc_trees.transition"
+stage = "cts"
+label = "repair_third: drc trees transition"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_third.drc_trees.capacitance"
+stage = "cts"
+label = "repair_third: drc trees capacitance"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_third.drc_trees.fanout"
+stage = "cts"
+label = "repair_third: drc trees fanout"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_third.drc_after.transition"
+stage = "cts"
+label = "repair_third: drc after transition"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_third.drc_after.capacitance"
+stage = "cts"
+label = "repair_third: drc after capacitance"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_third.drc_after.fanout"
+stage = "cts"
+label = "repair_third: drc after fanout"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_third.repair.start.transition"
+stage = "cts"
+label = "repair_third: repair start transition"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_third.repair.start.capacitance"
+stage = "cts"
+label = "repair_third: repair start capacitance"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_third.repair.start.fanout"
+stage = "cts"
+label = "repair_third: repair start fanout"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_third.repair.left.transition"
+stage = "cts"
+label = "repair_third: repair left transition"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_third.repair.left.capacitance"
+stage = "cts"
+label = "repair_third: repair left capacitance"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_third.repair.left.fanout"
+stage = "cts"
+label = "repair_third: repair left fanout"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_third.repair.upsized"
+stage = "cts"
+label = "repair_third: repair upsized"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_third.repair.buffered_nets"
+stage = "cts"
+label = "repair_third: repair buffered nets"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_third.repair.buffers"
+stage = "cts"
+label = "repair_third: repair buffers"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_third.repair.buffer_area_um2"
+stage = "cts"
+label = "repair_third: repair buffer area"
+unit = "um2"
+digits = 1
+better = "lower"
+change = { pct = 0.5 }
+
+[[metric]]
+key = "repair_third.repair.gain_overloads"
+stage = "cts"
+label = "repair_third: repair gain overloads"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_third.removal.inserted"
+stage = "cts"
+label = "repair_third: removal inserted"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_third.removal.trees"
+stage = "cts"
+label = "repair_third: removal trees"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_third.removal.buffers"
+stage = "cts"
+label = "repair_third: removal buffers"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_third.removal.moved"
+stage = "cts"
+label = "repair_third: removal moved"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_third.legalized.cells"
+stage = "cts"
+label = "repair_third: legalized cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_third.legalized.moved"
+stage = "cts"
+label = "repair_third: legalized moved"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_third.legalized.neighbours_moved"
+stage = "cts"
+label = "repair_third: legalized neighbours moved"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_third.legalized.median_move_dbu"
+stage = "cts"
+label = "repair_third: legalized median move"
+unit = "dbu"
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_third.legalized.max_move_dbu"
+stage = "cts"
+label = "repair_third: legalized max move"
+unit = "dbu"
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_third.legalized.hpwl_dbu"
+stage = "cts"
+label = "repair_third: legalized hpwl"
+unit = "dbu"
+digits = 0
+better = "lower"
+change = { pct = 1 }
+
+[[metric]]
+key = "cost.repair_third.wall_s"
+stage = "cts"
+label = "repair_third: wall time"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.repair_third.cpu_s"
+stage = "cts"
+label = "repair_third: CPU time"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.repair_third.max_rss_mib"
+stage = "cts"
+label = "repair_third: peak memory"
+unit = "MiB"
+digits = 0
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.repair_third.efficiency"
+stage = "cts"
+label = "repair_third: parallel efficiency"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+host_bound = true
+
+[[metric]]
+key = "cost.repair_third.speedup"
+stage = "cts"
+label = "repair_third: speedup"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+host_bound = true
+
+[[metric]]
+key = "repair_fourth.nets_selected"
+stage = "cts"
+label = "repair_fourth: nets selected"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_fourth.nets_buffered"
+stage = "cts"
+label = "repair_fourth: nets buffered"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_fourth.buffers"
+stage = "cts"
+label = "repair_fourth: buffers"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_fourth.buffer_area_um2"
+stage = "cts"
+label = "repair_fourth: buffer area"
+unit = "um2"
+digits = 1
+better = "lower"
+change = { pct = 0.5 }
+
+[[metric]]
+key = "repair_fourth.max_levels"
+stage = "cts"
+label = "repair_fourth: max levels"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_fourth.max_root_load_ff"
+stage = "cts"
+label = "repair_fourth: max root load ff"
+unit = ""
+digits = 3
+better = "none"
+
+[[metric]]
+key = "repair_fourth.drc_before.transition"
+stage = "cts"
+label = "repair_fourth: drc before transition"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_fourth.drc_before.capacitance"
+stage = "cts"
+label = "repair_fourth: drc before capacitance"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_fourth.drc_before.fanout"
+stage = "cts"
+label = "repair_fourth: drc before fanout"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_fourth.drc_trees.transition"
+stage = "cts"
+label = "repair_fourth: drc trees transition"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_fourth.drc_trees.capacitance"
+stage = "cts"
+label = "repair_fourth: drc trees capacitance"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_fourth.drc_trees.fanout"
+stage = "cts"
+label = "repair_fourth: drc trees fanout"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_fourth.drc_after.transition"
+stage = "cts"
+label = "repair_fourth: drc after transition"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_fourth.drc_after.capacitance"
+stage = "cts"
+label = "repair_fourth: drc after capacitance"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_fourth.drc_after.fanout"
+stage = "cts"
+label = "repair_fourth: drc after fanout"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_fourth.repair.start.transition"
+stage = "cts"
+label = "repair_fourth: repair start transition"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_fourth.repair.start.capacitance"
+stage = "cts"
+label = "repair_fourth: repair start capacitance"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_fourth.repair.start.fanout"
+stage = "cts"
+label = "repair_fourth: repair start fanout"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_fourth.repair.left.transition"
+stage = "cts"
+label = "repair_fourth: repair left transition"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_fourth.repair.left.capacitance"
+stage = "cts"
+label = "repair_fourth: repair left capacitance"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_fourth.repair.left.fanout"
+stage = "cts"
+label = "repair_fourth: repair left fanout"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_fourth.repair.upsized"
+stage = "cts"
+label = "repair_fourth: repair upsized"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_fourth.repair.buffered_nets"
+stage = "cts"
+label = "repair_fourth: repair buffered nets"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_fourth.repair.buffers"
+stage = "cts"
+label = "repair_fourth: repair buffers"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_fourth.repair.buffer_area_um2"
+stage = "cts"
+label = "repair_fourth: repair buffer area"
+unit = "um2"
+digits = 1
+better = "lower"
+change = { pct = 0.5 }
+
+[[metric]]
+key = "repair_fourth.repair.gain_overloads"
+stage = "cts"
+label = "repair_fourth: repair gain overloads"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_fourth.removal.inserted"
+stage = "cts"
+label = "repair_fourth: removal inserted"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_fourth.removal.trees"
+stage = "cts"
+label = "repair_fourth: removal trees"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_fourth.removal.buffers"
+stage = "cts"
+label = "repair_fourth: removal buffers"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_fourth.removal.moved"
+stage = "cts"
+label = "repair_fourth: removal moved"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_fourth.legalized.cells"
+stage = "cts"
+label = "repair_fourth: legalized cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_fourth.legalized.moved"
+stage = "cts"
+label = "repair_fourth: legalized moved"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_fourth.legalized.neighbours_moved"
+stage = "cts"
+label = "repair_fourth: legalized neighbours moved"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_fourth.legalized.median_move_dbu"
+stage = "cts"
+label = "repair_fourth: legalized median move"
+unit = "dbu"
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_fourth.legalized.max_move_dbu"
+stage = "cts"
+label = "repair_fourth: legalized max move"
+unit = "dbu"
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_fourth.legalized.hpwl_dbu"
+stage = "cts"
+label = "repair_fourth: legalized hpwl"
+unit = "dbu"
+digits = 0
+better = "lower"
+change = { pct = 1 }
+
+[[metric]]
+key = "cost.repair_fourth.wall_s"
+stage = "cts"
+label = "repair_fourth: wall time"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.repair_fourth.cpu_s"
+stage = "cts"
+label = "repair_fourth: CPU time"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.repair_fourth.max_rss_mib"
+stage = "cts"
+label = "repair_fourth: peak memory"
+unit = "MiB"
+digits = 0
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.repair_fourth.efficiency"
+stage = "cts"
+label = "repair_fourth: parallel efficiency"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+host_bound = true
+
+[[metric]]
+key = "cost.repair_fourth.speedup"
+stage = "cts"
+label = "repair_fourth: speedup"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+host_bound = true
+
+[[metric]]
+key = "cost.cts_report.wall_s"
+stage = "cts"
+label = "cts_report: wall time"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.cts_report.cpu_s"
+stage = "cts"
+label = "cts_report: CPU time"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.cts_report.max_rss_mib"
+stage = "cts"
+label = "cts_report: peak memory"
+unit = "MiB"
+digits = 0
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.cts_report.efficiency"
+stage = "cts"
+label = "cts_report: parallel efficiency"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+host_bound = true
+
+[[metric]]
+key = "cost.cts_report.speedup"
+stage = "cts"
+label = "cts_report: speedup"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+host_bound = true
+
+[[metric]]
+key = "place_check.hpwl_dbu"
+stage = "cts"
+label = "place_check: hpwl"
+unit = "dbu"
+digits = 0
+better = "lower"
+change = { pct = 1 }
+
+[[metric]]
+key = "place_check.objects"
+stage = "cts"
+label = "place_check: objects"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "place_check.nets"
+stage = "cts"
+label = "place_check: nets"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "cost.place_check.wall_s"
+stage = "cts"
+label = "place_check: wall time"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.place_check.cpu_s"
+stage = "cts"
+label = "place_check: CPU time"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.place_check.max_rss_mib"
+stage = "cts"
+label = "place_check: peak memory"
+unit = "MiB"
+digits = 0
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.place_check.efficiency"
+stage = "cts"
+label = "place_check: parallel efficiency"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+host_bound = true
+
+[[metric]]
+key = "cost.place_check.speedup"
+stage = "cts"
+label = "place_check: speedup"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+host_bound = true
+
+[[metric]]
+key = "drc.transition.checked"
+stage = "cts"
+label = "drc: transition checked"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "drc.transition.violations"
+stage = "cts"
+label = "drc: transition violations"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "drc.capacitance.checked"
+stage = "cts"
+label = "drc: capacitance checked"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "drc.capacitance.violations"
+stage = "cts"
+label = "drc: capacitance violations"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "drc.fanout.checked"
+stage = "cts"
+label = "drc: fanout checked"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "drc.fanout.violations"
+stage = "cts"
+label = "drc: fanout violations"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "drc.no_fanout_limit"
+stage = "cts"
+label = "drc: no fanout limit"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "drc.ideal_nets"
+stage = "cts"
+label = "drc: ideal nets"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "drc.constant_nets"
+stage = "cts"
+label = "drc: constant nets"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "drc.clock_nets"
+stage = "cts"
+label = "drc: clock nets"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "drc.no_slew"
+stage = "cts"
+label = "drc: no slew"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "drc.untimed_slew"
+stage = "cts"
+label = "drc: untimed slew"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "drc.assumed_fanout_loads"
+stage = "cts"
+label = "drc: assumed fanout loads"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "cost.drc.wall_s"
+stage = "cts"
+label = "drc: wall time"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.drc.cpu_s"
+stage = "cts"
+label = "drc: CPU time"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.drc.max_rss_mib"
+stage = "cts"
+label = "drc: peak memory"
+unit = "MiB"
+digits = 0
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.drc.efficiency"
+stage = "cts"
+label = "drc: parallel efficiency"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+host_bound = true
+
+[[metric]]
+key = "cost.drc.speedup"
+stage = "cts"
+label = "drc: speedup"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+host_bound = true
+
+[[metric]]
+key = "cost.def.wall_s"
+stage = "cts"
+label = "def: wall time"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.def.cpu_s"
+stage = "cts"
+label = "def: CPU time"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.def.max_rss_mib"
+stage = "cts"
+label = "def: peak memory"
+unit = "MiB"
+digits = 0
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.def.efficiency"
+stage = "cts"
+label = "def: parallel efficiency"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+host_bound = true
+
+[[metric]]
+key = "cost.def.speedup"
+stage = "cts"
+label = "def: speedup"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+host_bound = true
+
+[[metric]]
+key = "groute.nets_routed"
+stage = "routing"
+label = "groute: nets routed"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "groute.tree_edges"
+stage = "routing"
+label = "groute: tree edges"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "groute.nets_ripped"
+stage = "routing"
+label = "groute: nets ripped"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "groute.wirelength_um"
+stage = "routing"
+label = "groute: wirelength"
+unit = "um"
+digits = 1
+better = "lower"
+change = { pct = 1 }
+
+[[metric]]
+key = "groute.grid_wirelength_um"
+stage = "routing"
+label = "groute: grid wirelength"
+unit = "um"
+digits = 1
+better = "lower"
+change = { pct = 1 }
+
+[[metric]]
+key = "groute.runs"
+stage = "routing"
+label = "groute: runs"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "groute.run_wirelength_um"
+stage = "routing"
+label = "groute: run wirelength"
+unit = "um"
+digits = 1
+better = "lower"
+change = { pct = 1 }
+
+[[metric]]
+key = "groute.vias"
+stage = "routing"
+label = "groute: vias"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 1 }
+
+[[metric]]
+key = "groute.demand_um"
+stage = "routing"
+label = "groute: demand"
+unit = "um"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "groute.capacity_um"
+stage = "routing"
+label = "groute: capacity"
+unit = "um"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "groute.overflow_um"
+stage = "routing"
+label = "groute: overflow"
+unit = "um"
+digits = 1
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "groute.overflow_gcell_layers"
+stage = "routing"
+label = "groute: overflow gcell layers"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "groute.overflow_2d_um"
+stage = "routing"
+label = "groute: overflow 2d"
+unit = "um"
+digits = 1
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "groute.overflow_2d_gcells"
+stage = "routing"
+label = "groute: overflow 2d gcells"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "groute.peak_utilisation"
+stage = "routing"
+label = "groute: peak utilisation"
+unit = ""
+digits = 3
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "groute.kept_iteration"
+stage = "routing"
+label = "groute: kept iteration"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "groute.nets_maze"
+stage = "routing"
+label = "groute: nets maze"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "cost.groute.wall_s"
+stage = "routing"
+label = "groute: wall time"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.groute.cpu_s"
+stage = "routing"
+label = "groute: CPU time"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.groute.max_rss_mib"
+stage = "routing"
+label = "groute: peak memory"
+unit = "MiB"
+digits = 0
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.groute.efficiency"
+stage = "routing"
+label = "groute: parallel efficiency"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+host_bound = true
+
+[[metric]]
+key = "cost.groute.speedup"
+stage = "routing"
+label = "groute: speedup"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+host_bound = true
+
+[[metric]]
+key = "guides.nets"
+stage = "routing"
+label = "guides: nets"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "guides.rects"
+stage = "routing"
+label = "guides: rects"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "cost.guides.wall_s"
+stage = "routing"
+label = "guides: wall time"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.guides.cpu_s"
+stage = "routing"
+label = "guides: CPU time"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.guides.max_rss_mib"
+stage = "routing"
+label = "guides: peak memory"
+unit = "MiB"
+digits = 0
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.guides.efficiency"
+stage = "routing"
+label = "guides: parallel efficiency"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+host_bound = true
+
+[[metric]]
+key = "cost.guides.speedup"
+stage = "routing"
+label = "guides: speedup"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+host_bound = true
+
+[[metric]]
+key = "droute.nets"
+stage = "routing"
+label = "droute: nets"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "droute.wires"
+stage = "routing"
+label = "droute: wires"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 1 }
+
+[[metric]]
+key = "droute.vias"
+stage = "routing"
+label = "droute: vias"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 1 }
+
+[[metric]]
+key = "droute.wire_dbu"
+stage = "routing"
+label = "droute: wire"
+unit = "dbu"
+digits = 0
+better = "lower"
+change = { pct = 1 }
+
+[[metric]]
+key = "droute.off_grid_pins"
+stage = "routing"
+label = "droute: off grid pins"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "droute.off_grid_moved"
+stage = "routing"
+label = "droute: off grid moved"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "droute.off_grid_alt"
+stage = "routing"
+label = "droute: off grid alt"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "droute.opens"
+stage = "routing"
+label = "droute: opens"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "droute.pins_without_access"
+stage = "routing"
+label = "droute: pins without access"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "droute.violations"
+stage = "routing"
+label = "droute: violations"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "cost.droute.wall_s"
+stage = "routing"
+label = "droute: wall time"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.droute.cpu_s"
+stage = "routing"
+label = "droute: CPU time"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.droute.max_rss_mib"
+stage = "routing"
+label = "droute: peak memory"
+unit = "MiB"
+digits = 0
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.droute.efficiency"
+stage = "routing"
+label = "droute: parallel efficiency"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+host_bound = true
+
+[[metric]]
+key = "cost.droute.speedup"
+stage = "routing"
+label = "droute: speedup"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+host_bound = true
+
+[[metric]]
+key = "cost.routed_def.wall_s"
+stage = "routing"
+label = "routed_def: wall time"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.routed_def.cpu_s"
+stage = "routing"
+label = "routed_def: CPU time"
+unit = "s"
+digits = 2
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.routed_def.max_rss_mib"
+stage = "routing"
+label = "routed_def: peak memory"
+unit = "MiB"
+digits = 0
+better = "lower"
+change = { pct = 10 }
+host_bound = true
+
+[[metric]]
+key = "cost.routed_def.efficiency"
+stage = "routing"
+label = "routed_def: parallel efficiency"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+host_bound = true
+
+[[metric]]
+key = "cost.routed_def.speedup"
+stage = "routing"
+label = "routed_def: speedup"
+unit = ""
+digits = 2
+better = "higher"
+change = { abs = 0.05 }
+host_bound = true
