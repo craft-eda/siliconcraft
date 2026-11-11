@@ -1120,10 +1120,16 @@ mod tests {
         let paired = &s.candidates[..s.paired];
         let l = |k: usize| d.aig.latch_lit(d.ids[k]).unwrap_or_else(|| panic!("latch"));
         assert!(paired.contains(&eq(&d, 0, 1)), "{paired:?}");
-        assert!(paired.contains(&Candidate::Const(l(2), false)), "{paired:?}");
+        assert!(
+            paired.contains(&Candidate::Const(l(2), false)),
+            "{paired:?}"
+        );
         assert!(paired.contains(&Candidate::Const(l(4), true)), "{paired:?}");
         // The constant of a latch that is no gold register stays with the simulation.
-        assert!(!paired.contains(&Candidate::Const(l(3), false)), "{paired:?}");
+        assert!(
+            !paired.contains(&Candidate::Const(l(3), false)),
+            "{paired:?}"
+        );
         assert!(s.simulated.contains(&Candidate::Const(l(3), false)));
         assert_eq!(s.holds, 2);
     }
@@ -1187,17 +1193,32 @@ mod tests {
         let d = design(&[false; 6]);
         let t = table(
             &d,
-            &[(0, G, "a"), (1, I, "a_reg"), (2, G, "b"), (4, G, "q\\x"), (5, I, "q\\x")],
+            &[
+                (0, G, "a"),
+                (1, I, "a_reg"),
+                (2, G, "b"),
+                (4, G, "q\\x"),
+                (5, I, "q\\x"),
+            ],
         );
         let l = |k: usize| d.aig.latch_lit(d.ids[k]).unwrap_or_else(|| panic!("latch"));
         let mut rails = RailMap::new();
         rails.insert(l(2), l(3));
         let s = seeds(&d.aig, &t, &rails, (4, 8, 7), SimScope::Cones);
         let paired = &s.candidates[..s.paired];
-        assert!(paired.contains(&Candidate::Const(l(2), false)), "{paired:?}");
-        assert!(paired.contains(&Candidate::Const(l(3), false)), "{paired:?}");
+        assert!(
+            paired.contains(&Candidate::Const(l(2), false)),
+            "{paired:?}"
+        );
+        assert!(
+            paired.contains(&Candidate::Const(l(3), false)),
+            "{paired:?}"
+        );
         // The name pair is covered: its constants stay with the simulation.
-        assert!(!paired.contains(&Candidate::Const(l(4), false)), "{paired:?}");
+        assert!(
+            !paired.contains(&Candidate::Const(l(4), false)),
+            "{paired:?}"
+        );
         assert_eq!(s.holds, 2);
     }
 
