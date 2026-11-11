@@ -3,10 +3,13 @@
 use sc_api::command::{Command, CommandKind, CommandMeta, Example, Registry as _, Stability};
 use sc_api::diag::Diagnostic;
 use sc_api::fact::Fact;
+use sc_core::names::NameLookup;
 use sc_kernel::Ctx;
 use sc_timing::checks::EndKind;
 use sc_timing::checks::flop::CheckLabel;
-use sc_timing::codes::{INVARIANT, QUERY_NO_PIN, QUERY_PAGE_LIMIT, QUERY_WALK_LIMIT};
+use sc_timing::codes::{
+    INVARIANT, QUERY_NO_PIN, QUERY_PAGE_LIMIT, QUERY_SCAN_LIMIT, QUERY_WALK_LIMIT,
+};
 use sc_timing::cons::UNCLOCKED;
 use sc_timing::path::{PointKind, StartKind};
 use sc_timing::{El, Path, PathFilter, Rf, Scenario, Timer};
@@ -88,6 +91,9 @@ pub struct PointOut {
     pub at: f64,
     /// The edge at the pin, `rise` or `fall`.
     pub edge: String,
+    /// With `detail`: the instance of a cell pin, by its flat name; absent for a port and a net.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub inst: Option<String>,
     /// With `detail`: the x of the pin in DBU; absent for a net, an unplaced pin or a pin with
     /// no shape.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -191,10 +197,14 @@ pub struct PathOut {
     /// The abstract estimated cell views the path passes through, sorted. Their timing is a
     /// model estimate.
     pub estimated_macros: Vec<String>,
-    /// The number of nets the data crosses, given when `points` is false (a row has no points
-    /// to count them in).
+    /// The number of nets the data crosses; given with `detail` and when `points` is false (a
+    /// row has no points to count them in).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub depth: Option<u32>,
+    /// The data path delay in ps: the arrival at the endpoint less the arrival of the launch
+    /// clock at the start; given with `detail` and when `points` is false.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub delay: Option<f64>,
 }
 
 /// The JSON form of `p`: exact values, `-0.0` written as `0.0`.
@@ -217,11 +227,11 @@ impl<'a> Detail<'a> {
         }
     }
 
-    /// The place, and the box of the cell, of the pin of vertex `v`.
-    fn at(&self, t: &Timer, v: sc_timing::VertexId) -> (Option<(i32, i32)>, Option<[i32; 4]>) {
+    /// The place, the box of the cell and the instance of the pin of vertex `v`.
+    fn at(&self, t: &Timer, v: sc_timing::VertexId) -> DetailAt {
         let d = self.design;
         let Some(src) = t.graph().vertex_src.get(v.0 as usize) else {
-            return (None, None);
+            return DetailAt::default();
         };
         let pins = d.pins.len();
         if src.0 < pins {
@@ -229,8 +239,12 @@ impl<'a> Detail<'a> {
                 .pin_point(sc_core::id::PinId::new(src.0))
                 .ok()
                 .map(|p| (p.x, p.y));
-            let rect = crate::inspect::instance_rect(d, d.pins.inst.get(src.0).raw());
-            (at, rect)
+            let inst = d.pins.inst.get(src.0).raw();
+            DetailAt {
+                at,
+                rect: crate::inspect::instance_rect(d, inst),
+                inst: Some(d.name(*d.insts.name.get(inst)).to_owned()),
+            }
         } else {
             let port = src.0 - pins;
             let at = *self.ports.borrow_mut().entry(port).or_insert_with(|| {
@@ -238,9 +252,20 @@ impl<'a> Detail<'a> {
                     .ok()
                     .map(|p| (p.x, p.y))
             });
-            (at, None)
+            DetailAt {
+                at,
+                ..DetailAt::default()
+            }
         }
     }
+}
+
+/// What `detail` finds at a pin.
+#[derive(Default)]
+struct DetailAt {
+    at: Option<(i32, i32)>,
+    rect: Option<[i32; 4]>,
+    inst: Option<String>,
 }
 
 /// [`path_out`] with, for `Some(detail)`, the places of the points and the clock mode of the
@@ -258,6 +283,7 @@ pub(super) fn path_out_with(
         edge: edge(p.rf),
         estimated_macros: p.estimated.clone(),
         depth: None,
+        delay: None,
         tag: p.tag.0,
         slack: z(p.slack),
         arrival: z(p.arrival),
@@ -314,9 +340,9 @@ pub(super) fn path_out_with(
             .points
             .iter()
             .map(|x| {
-                let (at, rect) = match detail {
+                let found = match detail {
                     Some(d) if x.kind == PointKind::Pin => d.at(t, x.vertex),
-                    _ => (None, None),
+                    _ => DetailAt::default(),
                 };
                 PointOut {
                     kind: match x.kind {
@@ -332,9 +358,10 @@ pub(super) fn path_out_with(
                     incr: z(x.incr),
                     at: z(x.at),
                     edge: edge(x.rf),
-                    x: at.map(|a| a.0),
-                    y: at.map(|a| a.1),
-                    rect,
+                    inst: found.inst,
+                    x: found.at.map(|a| a.0),
+                    y: found.at.map(|a| a.1),
+                    rect: found.rect,
                 }
             })
             .collect(),
@@ -431,7 +458,7 @@ params = { pin = "f0/D" }
         .with_diagnostics(&["TIM0702", "TIM0404"])
         .with_plain_strings(&["pin"])
         .with_phases(&["build", "update"])
-        .with_servable(true)
+        .with_serving(sc_api::command::Serving::WithTimer)
         .with_facts(&[Fact::Library, Fact::Netlist, Fact::Constraints], &[], &[])
     }
 
@@ -468,8 +495,8 @@ pub struct PathsParams {
     /// Only paths through the pin or port of this flat name.
     pub through: Option<String>,
     /// The paths of the order to leave out before the first one returned: the offset of a page.
-    /// A page (`skip` above 0, `points` false or `detail` true) has at most 1000 paths
-    /// (`TIM0707`); `skip` is at most 1000000.
+    /// `skip` is at most 1000000 (`TIM0726`). A page (`skip` above 0, `points` false or
+    /// `detail` true) has at most 1000 paths (`TIM0725`).
     #[serde(default)]
     pub skip: u32,
     /// Only paths that start at this instance, port or clock pin, found among the first `scan`
@@ -492,8 +519,8 @@ pub struct PathsParams {
     #[serde(default = "yes")]
     pub points: bool,
     /// Adds what a viewer draws: the place of each pin and the box of its cell on the points
-    /// (`x`, `y`, `rect`, in DBU), and whether the clock latency of the launch and capture sides
-    /// is propagated (`propagated`).
+    /// (`inst`, `x`, `y`, `rect`, in DBU), whether the clock latency of the launch and capture
+    /// sides is propagated (`propagated`), and the `depth` and `delay` of the path.
     #[serde(default)]
     pub detail: bool,
 }
@@ -503,7 +530,7 @@ fn yes() -> bool {
 }
 
 /// The most paths of a page.
-const MAX_PAGE: u32 = 1000;
+const MAX_PAGE: usize = 1000;
 /// The most paths a request walks to reach its first row (`skip`, `slack_min`).
 const MAX_WALK: usize = 1_000_000;
 /// The paths walked to find those that start at `from`, without `scan`.
@@ -544,7 +571,7 @@ impl Command<Ctx> for PathsCmd {
             "Returns the worst setup or hold paths as structured data: for each path the endpoint, the edge, the slack, the launch and capture sides and every point with its cell, fanout, load, slew, delay and arrival. Values are exact, in ps and fF.\n\n\
             At most `count` paths come back, and at most `timing.paths_per_endpoint` for one endpoint. A path is the worst path of one launch clock, launch edge and data edge at its endpoint; with `through`, it is the worst path through that pin for each launch and edge at the pin (the walk back from the pin and then on to the endpoint that sets its required time). Paths are ordered by slack, then the source ID of the endpoint pin, then the edge (rise first), then the launch tag.\n\n\
             `clock` (the capture clock), `endpoint` and `through` keep only the paths that match; with `through` and `endpoint` it is the worst path from that pin to that endpoint, found by a search of its own. A name that is no pin is `TIM0702`, a name that is no clock `TIM0703`. Endpoints without a capture clock or without a launch have no path and are reported as notes (`TIM0501`, `TIM0505`). Fewer paths than `count` is a note (`TIM0706`). A path whose endpoint has no check of its own for its required time has no capture side (`TIM0705`).\n\n\
-            A viewer pages through the paths: `skip` leaves out the first paths of the order, `slack_min` and `slack_max` keep the paths in a slack range, `from` keeps the paths that start at an instance, a port or a clock pin (found among the first `scan` paths, 2000 without it, and `truncated` says when that limit ended the search), `points` false gives rows without points (with their `depth`, the number of nets) and `detail` adds the place of each pin and the box of its cell and whether the clock latency is propagated. A page has at most 1000 paths (`TIM0725`) and `skip` is at most 1000000 (`TIM0726`). Without these flags the output is the same as before.\n\n\
+            A viewer pages through the paths: `skip` leaves out the first paths of the order, `slack_min` and `slack_max` keep the paths in a slack range, `from` keeps the paths that start at an instance, a port or a clock pin (found among the first `scan` paths, 2000 without it, and `truncated` says when that limit ended the search), `points` false gives rows without points and `detail` adds the place of each pin, the box and the instance of its cell and whether the clock latency is propagated; both give the `depth` (the number of nets) and the `delay` of each path. A page has at most 1000 paths (`TIM0725`), `skip` is at most 1000000 (`TIM0726`), and a server that runs the command bounds `count` and `scan` for every request (`TIM0725`, `TIM0727`).\n\n\
             The command builds the timer from the committed design and changes nothing.",
         )
         .with_examples(const { &[
@@ -577,22 +604,38 @@ params = { check = "setup", count = 1, endpoint = "f0/D" }
             ),
         ]})
         .with_see_also(&["timing.report", "timing.slack"])
-        .with_diagnostics(&["TIM0702", "TIM0703", "TIM0705", "TIM0706", "TIM0501", "TIM0505", "TIM0404", "TIM0725", "TIM0726"])
+        .with_diagnostics(&["TIM0702", "TIM0703", "TIM0705", "TIM0706", "TIM0501", "TIM0505", "TIM0404", "TIM0725", "TIM0726", "TIM0727"])
         .with_plain_strings(&["clock", "endpoint", "through", "from"])
         .with_phases(&["build", "update"])
-        .with_servable(true)
+        .with_serving(sc_api::command::Serving::WithTimer)
         .with_facts(&[Fact::Library, Fact::Netlist, Fact::Constraints], &[], &[])
     }
 
     fn run(&self, ctx: &mut Ctx, p: PathsParams) -> Result<PathsOut, Diagnostic> {
-        let paged = p.skip > 0 || !p.points || p.detail;
-        if paged && p.count > MAX_PAGE {
+        // Page and scan bounds: the server sets them in the environment and they hold for every
+        // request; a session has none, and the page bound holds only for a page.
+        let limits = ctx.env.query_limits;
+        let page_cap = match limits {
+            Some(l) => Some(l.max_page),
+            None if p.skip > 0 || !p.points || p.detail => Some(MAX_PAGE),
+            None => None,
+        };
+        if let Some(cap) = page_cap
+            && usize::try_from(p.count).unwrap_or(usize::MAX) > cap
+        {
             return Err(Diagnostic::new(
                 QUERY_PAGE_LIMIT,
-                format!(
-                    "a page has at most {MAX_PAGE} paths, `count` is {}",
-                    p.count
-                ),
+                format!("a page has at most {cap} paths, `count` is {}", p.count),
+            ));
+        }
+        if let Some(l) = limits
+            && p.scan
+                .map_or(MAX_SCAN, |n| usize::try_from(n).unwrap_or(usize::MAX))
+                > l.max_scan
+        {
+            return Err(Diagnostic::new(
+                QUERY_SCAN_LIMIT,
+                format!("`scan` is above the scan limit {}", l.max_scan),
             ));
         }
         if usize::try_from(p.skip).unwrap_or(usize::MAX) > MAX_WALK {
@@ -606,11 +649,14 @@ params = { check = "setup", count = 1, endpoint = "f0/D" }
         let detail = Detail::new(&snap.design);
         let walked = walk(&mut t, &p, &|t, path| {
             let mut out = path_out_with(t, p.check, path, p.detail.then_some(&detail));
-            if !p.points {
+            if p.detail || !p.points {
                 out.depth = Some(
                     u32::try_from(out.points.iter().filter(|x| x.kind == "net").count())
                         .unwrap_or(u32::MAX),
                 );
+                out.delay = Some(z(out.arrival - (out.launch.clock_time + out.launch.latency)));
+            }
+            if !p.points {
                 out.points.clear();
             }
             out

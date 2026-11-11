@@ -200,7 +200,7 @@ params = { pin = "f0/CLK" }
         .with_diagnostics(&["TIM0702", "TIM0703", "TIM0404", "TIM0286", "TIM0287", "TIM0288"])
         .with_plain_strings(&["clock", "pin"])
         .with_phases(&["build", "update"])
-        .with_servable(true)
+        .with_serving(sc_api::command::Serving::WithTimer)
         .with_facts(&[Fact::Library, Fact::Netlist, Fact::Constraints], &[], &[])
     }
 
@@ -376,7 +376,7 @@ params = {}
         .with_plain_strings(&["clock"])
         .with_summary(&["timing.clock_skew.global", "timing.clock_skew.setup"])
         .with_phases(&["build", "update"])
-        .with_servable(true)
+        .with_serving(sc_api::command::Serving::WithTimer)
         .with_facts(&[Fact::Library, Fact::Netlist, Fact::Constraints], &[], &[])
     }
 

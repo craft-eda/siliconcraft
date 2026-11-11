@@ -22,34 +22,101 @@ fn bare(mut v: Value) -> Value {
     v
 }
 
+/// A session over the golden design with a propagated clock and its clock tree adopted: the
+/// latencies of the sinks are real delays of the network (wires of the Steiner model), not the
+/// values of the constraints.
 fn adopted(dir: &std::path::Path) -> (sc_app::Registry, sc_kernel::Ctx, Running) {
     let (reg, mut ctx) = session(dir, true);
+    let prop = dir.join("propagated.sdc");
+    std::fs::write(&prop, "set_propagated_clock [get_clocks clk]\n").unwrap();
+    run(&reg, "io.read_sdc", &mut ctx, json!({"files": [prop]}));
     run(&reg, "cts.adopt", &mut ctx, json!({}));
     let server = serve(dir, &checkpoint(&ctx, dir));
     (reg, ctx, server)
 }
 
 #[test]
-fn a_servable_query_gives_what_a_session_gives_with_and_without_the_served_timer() {
+fn cts_report_gives_one_answer_for_a_content_id_with_and_without_the_served_timer() {
     let dir = tempfile::tempdir().unwrap();
     let (reg, mut ctx, server) = adopted(dir.path());
     let want = run(&reg, "cts.report", &mut ctx, json!({}));
     assert_eq!(want["trees"][0]["sinks"], 3);
-    assert_eq!(want["trees"][0]["latency"].as_array().unwrap().len(), 1);
-    // No timer yet: the command builds what it needs, as a session does.
+    // The clock is propagated and the sinks differ: the test sees the wire model and the path of
+    // the served timer. With ideal clocks every latency is a constant of the constraints.
+    let lat = &want["trees"][0]["latency"][0];
+    assert_eq!(lat["propagated"], true, "{lat}");
+    let rise = &lat["rise"];
+    assert!(
+        rise["max_latency"].as_f64().unwrap() > rise["min_latency"].as_f64().unwrap(),
+        "{rise}"
+    );
+    assert!(rise["min_latency"].as_f64().unwrap() > 0.0, "{rise}");
+    // The command reads the timer: the first request starts the build and gets the state.
     let (status, got) = post(&server, "cts.report", &json!({}));
-    assert_eq!(status, 200, "{got}");
-    assert_eq!(got["content_id"], server.cid);
-    assert_eq!(bare(got).to_string(), want.to_string());
-    // With the served timer in the environment the numbers are the same, to the bit.
+    assert_eq!(status, 202, "{got}");
+    assert_eq!(got["state"]["state"], "running");
+    // With the served timer in the environment the numbers are those of the session, to the bit.
     ready(&server);
     let (status, got) = post(&server, "cts.report", &json!({}));
     assert_eq!(status, 200, "{got}");
+    assert_eq!(got["content_id"], server.cid);
     assert_eq!(bare(got).to_string(), want.to_string());
     // GET takes the same parameters from the query string.
     let (status, got) = get(&server, &format!("/v1/{}/cmd/cts.report", server.cid));
     assert_eq!(status, 200, "{got}");
     assert_eq!(bare(got).to_string(), want.to_string());
+}
+
+/// The parameters each servable command is asked with. A command marked servable and not listed
+/// here fails the test, so none skips the agreement with a session.
+fn servable_params() -> Vec<(&'static str, Value)> {
+    vec![
+        ("cts.report", json!({})),
+        ("timing.clock_latency", json!({})),
+        ("timing.clock_skew", json!({})),
+        ("timing.paths", json!({"check": "setup", "count": 5})),
+        ("timing.slack", json!({"pin": "u_f2/D"})),
+        ("timing.summary", json!({})),
+    ]
+}
+
+#[test]
+fn every_servable_command_answers_what_a_session_answers() {
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut ctx, server) = adopted(dir.path());
+    let table = servable_params();
+    let mut listed: Vec<&str> = table.iter().map(|(id, _)| *id).collect();
+    listed.sort_unstable();
+    let mut marked: Vec<&str> = reg
+        .commands()
+        .map(sc_api::command::ErasedCommand::meta)
+        .filter(sc_api::command::CommandMeta::servable)
+        .map(|m| m.id)
+        .collect();
+    marked.sort_unstable();
+    assert_eq!(
+        listed, marked,
+        "every servable command has its parameters here"
+    );
+    let mut gate_ready = false;
+    for (id, params) in table {
+        let want = run(&reg, id, &mut ctx, params.clone());
+        // Before the timer is built a command that needs it answers with the state, and the rest
+        // answers at once; after, every one answers what the session answers.
+        let needs = reg.command(id).unwrap().meta().needs_timer();
+        let (status, got) = post(&server, id, &params);
+        if needs && !gate_ready {
+            assert_eq!(status, 202, "{id}: {got}");
+        } else {
+            assert_eq!(status, 200, "{id}: {got}");
+            assert_eq!(bare(got).to_string(), want.to_string(), "{id} before");
+        }
+        ready(&server);
+        gate_ready = true;
+        let (status, got) = post(&server, id, &params);
+        assert_eq!(status, 200, "{id}: {got}");
+        assert_eq!(bare(got).to_string(), want.to_string(), "{id} after");
+    }
 }
 
 #[test]
@@ -73,6 +140,7 @@ fn unknown_names_a_mutation_and_bad_parameters_are_refused_with_their_codes() {
         (403, Some("not_servable")),
         "{v}"
     );
+    // Parameters that do not decode are refused whatever the state of the timer.
     let (status, v) = post(&server, "cts.report", &json!({"bogus": 1}));
     assert_eq!(
         (status, v["error"]["code"].as_str()),
@@ -98,6 +166,7 @@ fn an_error_of_the_command_is_422_with_its_code_and_message() {
     let (_reg, ctx) = session(dir.path(), true);
     // No clock tree record: `cts.report` says so with `CTR0201`.
     let server = serve(dir.path(), &checkpoint(&ctx, dir.path()));
+    ready(&server);
     let (status, v) = post(&server, "cts.report", &json!({}));
     assert_eq!(
         (status, v["error"]["code"].as_str()),

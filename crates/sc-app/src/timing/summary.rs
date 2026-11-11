@@ -4,6 +4,7 @@
 use sc_api::command::{Command, CommandKind, CommandMeta, Example, Registry as _, Stability};
 use sc_api::diag::Diagnostic;
 use sc_api::fact::Fact;
+use sc_api::knob::Knobs;
 use sc_kernel::Ctx;
 use sc_timing::path::{Check, PathClass, PathGroup};
 use sc_timing::report::summary::auto_histogram;
@@ -128,7 +129,11 @@ fn check_name(c: Check) -> &'static str {
 
 /// The summary of an updated timer: the rows of [`Timer::summary`] (the table of `timing.report`)
 /// and the histogram of the endpoint slacks of each check.
-fn summarise(t: &mut Timer, wire_model: String, corner: String) -> Result<SummaryOut, Diagnostic> {
+pub(crate) fn summarise(
+    t: &mut Timer,
+    wire_model: String,
+    corner: String,
+) -> Result<SummaryOut, Diagnostic> {
     let rows = t.summary(SC)?;
     let mut clocks: Vec<ClockRow> = t
         .resolved()
@@ -240,15 +245,17 @@ params = {}
         .with_see_also(&["timing.report", "timing.paths"])
         .with_diagnostics(&["TIM0404"])
         .with_phases(&["build", "update"])
-        .with_servable(true)
+        .with_serving(sc_api::command::Serving::WithTimer)
         .with_facts(&[Fact::Library, Fact::Netlist, Fact::Constraints], &[], &[])
     }
 
     fn run(&self, ctx: &mut Ctx, _: SummaryParams) -> Result<SummaryOut, Diagnostic> {
-        let wire = match ctx.env.knobs.get("timing.wire") {
-            Some(sc_api::knob::KnobValue::Str(s)) => s.clone(),
-            _ => String::new(),
-        };
+        // On a served view the summary was made once when the timer was built, by this function,
+        // and the timer never changes after: it is returned without taking the timer.
+        if let Some(model) = super::served_model(ctx) {
+            return Ok(model.summary().clone());
+        }
+        let wire = sc_timing::TimingKnobs::from_values(&ctx.env.knobs)?.wire;
         let corner = ctx
             .db
             .snapshot()

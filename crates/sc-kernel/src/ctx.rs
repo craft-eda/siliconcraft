@@ -39,6 +39,15 @@ impl Ctx {
     }
 }
 
+/// The bounds of a query command run by the viewer server.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct QueryLimits {
+    /// The most rows (paths) one request may ask for.
+    pub max_page: usize,
+    /// The most rows one request may walk to find the ones it filters for.
+    pub max_scan: usize,
+}
+
 /// The environment of a command.
 #[derive(Debug, Default)]
 pub struct Env {
@@ -65,6 +74,9 @@ pub struct Env {
     /// The timer of a served view. The viewer server puts an `Arc<sc_app::served_timing::TimerModel>`
     /// here; the timing commands use it instead of building one. This crate cannot name the type.
     pub timer: Option<Arc<dyn Any + Send + Sync>>,
+    /// The bounds the viewer server puts on a query command: the command refuses a request above
+    /// them. A session leaves it `None`, so the command line has none.
+    pub query_limits: Option<QueryLimits>,
     /// The step's folder for worker job directories. It exists while the step runs.
     pub scratch: Option<PathBuf>,
 }

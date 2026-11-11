@@ -21,6 +21,8 @@ mod io_latency;
 mod query;
 mod report;
 mod summary;
+
+pub(crate) use summary::{SummaryOut, summarise};
 mod write_spef;
 
 /// The knob namespaces every timing command reads. `opt`, `map` and `synth` are the values the

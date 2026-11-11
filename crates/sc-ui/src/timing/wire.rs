@@ -471,111 +471,81 @@ pub(super) fn paths_params(
     p
 }
 
-/// The launch side as `timing.paths` gives it.
+/// The launch side as `timing.paths` gives it. What the command always gives is required: a
+/// missing field is an error, never a zero.
 #[derive(Deserialize)]
 struct LaunchRaw {
-    #[serde(default)]
     clock: Option<String>,
-    #[serde(default)]
     edge: String,
-    #[serde(default)]
     kind: String,
-    #[serde(default)]
     start: String,
-    #[serde(default)]
     name: String,
-    #[serde(default)]
     cell: Option<String>,
-    #[serde(default)]
     clock_time: f64,
-    #[serde(default)]
     latency: f64,
-    #[serde(default)]
     ext_delay: Option<f64>,
-    #[serde(default)]
     borrow: Option<f64>,
-    #[serde(default)]
+    /// With `detail` only.
     propagated: Option<bool>,
 }
 
 /// The capture side as `timing.paths` gives it.
 #[derive(Deserialize)]
 struct CaptureRaw {
-    #[serde(default)]
     clock: Option<String>,
-    #[serde(default)]
     edge: String,
-    #[serde(default)]
     kind: String,
-    #[serde(default)]
     name: String,
-    #[serde(default)]
     cell: Option<String>,
-    #[serde(default)]
     check: String,
-    #[serde(default)]
     edge_time: f64,
-    #[serde(default)]
     latency: f64,
-    #[serde(default)]
     check_delta: f64,
-    #[serde(default)]
     uncertainty_delta: f64,
-    #[serde(default)]
+    /// With `detail` only.
     propagated: Option<bool>,
 }
 
-/// A point as `timing.paths` gives it: `name` is the pin or the net, `cell` the library cell.
+/// A point as `timing.paths` gives it: `name` is the pin or the net, `cell` the library cell and
+/// `inst` the instance of a cell pin.
 #[derive(Deserialize)]
 struct PointRaw {
     kind: String,
     name: String,
-    #[serde(default)]
     cell: Option<String>,
-    #[serde(default)]
     fanout: Option<u32>,
-    #[serde(default)]
     cap: Option<f64>,
-    #[serde(default)]
     slew: Option<f64>,
-    #[serde(default)]
     incr: f64,
-    #[serde(default)]
     at: f64,
-    #[serde(default)]
     edge: String,
-    #[serde(default)]
+    inst: Option<String>,
     x: Option<i32>,
-    #[serde(default)]
     y: Option<i32>,
-    #[serde(default)]
     rect: Option<[i32; 4]>,
 }
 
-/// A path as `timing.paths` gives it.
+/// A path as `timing.paths` gives it, with `depth` and `delay` (asked with `points` false or
+/// `detail`).
 #[derive(Deserialize)]
 struct PathRaw {
-    #[serde(default)]
     check: String,
     endpoint: String,
-    #[serde(default)]
     edge: String,
     slack: f64,
     arrival: f64,
     required: f64,
     launch: LaunchRaw,
-    #[serde(default)]
     capture: Option<CaptureRaw>,
     #[serde(default)]
     points: Vec<PointRaw>,
-    #[serde(default)]
-    depth: Option<u32>,
+    depth: u32,
+    delay: f64,
 }
 
 /// The output of `timing.paths`.
 #[derive(Deserialize)]
 pub(super) struct PathsRaw {
-    #[serde(default)]
     check: String,
     paths: Vec<PathRaw>,
     #[serde(default)]
@@ -585,19 +555,6 @@ pub(super) struct PathsRaw {
 }
 
 impl PathRaw {
-    /// The nets on the path: given for a row, counted in the points of a path.
-    fn depth(&self) -> u32 {
-        self.depth.unwrap_or_else(|| {
-            u32::try_from(self.points.iter().filter(|p| p.kind == "net").count())
-                .unwrap_or(u32::MAX)
-        })
-    }
-
-    /// The data delay: the arrival less the arrival of the launch clock at the start.
-    fn delay(&self) -> f64 {
-        self.arrival - (self.launch.clock_time + self.launch.latency)
-    }
-
     fn row(&self, id: usize) -> PathRow {
         PathRow {
             id,
@@ -607,20 +564,16 @@ impl PathRaw {
             capture_clock: self.capture.as_ref().and_then(|c| c.clock.clone()),
             edge: self.edge.clone(),
             slack: self.slack,
-            depth: self.depth(),
-            delay: self.delay(),
+            depth: self.depth,
+            delay: self.delay,
         }
     }
 
-    fn full(&self, id: usize, check: &str) -> PathFull {
+    fn full(&self, id: usize) -> PathFull {
         let l = &self.launch;
         PathFull {
             id,
-            check: if self.check.is_empty() {
-                check.to_owned()
-            } else {
-                self.check.clone()
-            },
+            check: self.check.clone(),
             startpoint: l.start.clone(),
             endpoint: self.endpoint.clone(),
             launch_clock: l.clock.clone(),
@@ -629,8 +582,8 @@ impl PathRaw {
             slack: self.slack,
             arrival: self.arrival,
             required: self.required,
-            depth: self.depth(),
-            delay: self.delay(),
+            depth: self.depth,
+            delay: self.delay,
             launch: Launch {
                 clock: l.clock.clone(),
                 edge: l.edge.clone(),
@@ -661,28 +614,20 @@ impl PathRaw {
             points: self
                 .points
                 .iter()
-                .map(|p| {
-                    let pin = p.kind == "pin";
-                    Point {
-                        kind: p.kind.clone(),
-                        pin: p.name.clone(),
-                        // The instance of a cell pin: the flat name without the pin name.
-                        cell: p
-                            .cell
-                            .as_ref()
-                            .filter(|_| pin)
-                            .and_then(|_| p.name.rsplit_once('/').map(|(i, _)| i.to_owned())),
-                        master: p.cell.clone(),
-                        fanout: p.fanout,
-                        cap: p.cap,
-                        slew: p.slew,
-                        incr: p.incr,
-                        arrival: p.at,
-                        edge: p.edge.clone(),
-                        x: p.x,
-                        y: p.y,
-                        rect: p.rect,
-                    }
+                .map(|p| Point {
+                    kind: p.kind.clone(),
+                    pin: p.name.clone(),
+                    cell: p.inst.clone(),
+                    master: p.cell.clone(),
+                    fanout: p.fanout,
+                    cap: p.cap,
+                    slew: p.slew,
+                    incr: p.incr,
+                    arrival: p.at,
+                    edge: p.edge.clone(),
+                    x: p.x,
+                    y: p.y,
+                    rect: p.rect,
                 })
                 .collect(),
         }
@@ -707,7 +652,7 @@ impl PathsRaw {
 
     /// The path at place `n`, which a window of one path from `n` holds.
     pub(super) fn full(&self, n: usize) -> Option<PathFull> {
-        self.paths.first().map(|p| p.full(n, &self.check))
+        self.paths.first().map(|p| p.full(n))
     }
 }
 

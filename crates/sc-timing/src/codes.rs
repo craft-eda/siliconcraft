@@ -317,6 +317,8 @@ pub const IO_LATENCY_NONE: Code = Code::note("TIM0724");
 pub const QUERY_PAGE_LIMIT: Code = Code::error("TIM0725");
 /// A path query would walk more paths than the walk limit to reach its first row.
 pub const QUERY_WALK_LIMIT: Code = Code::error("TIM0726");
+/// A path query would scan more paths than the scan limit to find the ones it filters for.
+pub const QUERY_SCAN_LIMIT: Code = Code::error("TIM0727");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -1559,6 +1561,11 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "`timing.paths` was asked to skip more than 1000000 paths. The paths before the first row are walked, not stored, so the offset is limited. Narrow the request with `through`, `endpoint`, `clock` or a slack range. Severity: error.",
     },
     CodeInfo {
+        code: QUERY_SCAN_LIMIT,
+        summary: "a path query scans too far",
+        explanation: "`timing.paths` was asked to scan more paths for `from` than the limit of the server it runs on. Ask for a smaller `scan`, or narrow the request with `through`, `endpoint` or `clock`. Severity: error.",
+    },
+    CodeInfo {
         code: IO_LATENCY_NONE,
         summary: "no propagated clock at a register pin, no latency at ports set",
         explanation: "`timing.set_io_latency` found no real clock that is propagated at a \
@@ -1614,7 +1621,7 @@ mod tests {
                 "TIM0701", "TIM0702", "TIM0703", "TIM0704", "TIM0705", "TIM0706", "TIM0707",
                 "TIM0708", "TIM0709", "TIM0710", "TIM0711", "TIM0712", "TIM0713", "TIM0714",
                 "TIM0715", "TIM0716", "TIM0718", "TIM0719", "TIM0720", "TIM0721", "TIM0722",
-                "TIM0723", "TIM0724", "TIM0725", "TIM0726"
+                "TIM0723", "TIM0724", "TIM0725", "TIM0726", "TIM0727"
             ]
         );
     }

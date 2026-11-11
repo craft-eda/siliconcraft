@@ -2251,7 +2251,7 @@ fn the_servable_commands_are_the_read_only_queries_a_viewer_asks() {
     assert_eq!(
         servable,
         [
-            ("cts.report", false),
+            ("cts.report", true),
             ("timing.clock_latency", true),
             ("timing.clock_skew", true),
             ("timing.paths", true),

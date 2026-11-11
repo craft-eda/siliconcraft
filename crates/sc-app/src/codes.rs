@@ -2,6 +2,12 @@
 
 use sc_api::diag::{Code, CodeInfo};
 
+/// The codes of the timing commands that a bad request of the viewer raises: a request the caller
+/// can change (a name that is no pin or clock, a page or a walk above the limit).
+pub use sc_timing::codes::{
+    QUERY_NO_CLOCK, QUERY_NO_PIN, QUERY_PAGE_LIMIT, QUERY_SCAN_LIMIT, QUERY_WALK_LIMIT,
+};
+
 /// The selected store does not support recovery baselines.
 pub const RECOVERY_UNSUPPORTED: Code = Code::error("APP1101");
 /// A recovery baseline identity is not owned by this store.
@@ -118,6 +124,8 @@ pub(crate) const SUMMARY_DUPLICATE: Code = Code::error("APP0032");
 pub(crate) const PROGRESS_UNKNOWN_PHASE: Code = Code::error("APP0033");
 /// A command that is not a query is marked servable.
 pub(crate) const SERVABLE_MUTATION: Code = Code::error("APP0034");
+/// A command that writes files is marked servable.
+pub(crate) const SERVABLE_WRITES: Code = Code::error("APP0035");
 
 /// A flow file cannot be read.
 pub(crate) const FLOW_READ: Code = Code::error("APP0101");
@@ -230,8 +238,6 @@ pub const SERVE_START: Code = Code::error("APP1410");
 pub const SERVED_TIMING_NO_CLOCK: Code = Code::error("APP1411");
 /// The timer of the served view is in use by another request.
 pub const SERVED_TIMER_BUSY: Code = Code::error("APP1412");
-/// A servable command ran on a served view whose timer is not ready.
-pub const SERVED_TIMER_NOT_READY: Code = Code::error("APP1413");
 
 /// The run directory is in use.
 pub(crate) const RUN_DIR_IN_USE: Code = Code::error("APP0501");
@@ -651,6 +657,11 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "A command marked with `with_servable` has the kind `Mutation`. The viewer server runs servable commands on a served view without a session, so only a query can be servable. Mark the command a query, or remove `with_servable`. Severity: error.",
     },
     CodeInfo {
+        code: SERVABLE_WRITES,
+        summary: "command is servable but writes files",
+        explanation: "A command marked servable lists files in `outputs`. The viewer server runs servable commands on a served view and must not write files, so a command that writes is not servable. Remove `with_serving`, or give the data without a file. Severity: error.",
+    },
+    CodeInfo {
         code: FLOW_READ,
         summary: "flow file cannot be read",
         explanation: "The flow file has a TOML syntax error, does not match the flow schema (a missing or unknown field, or a value of the wrong type), or a hook has both or neither of `command` and `python`, or the params of a step or hook hold a TOML date, a time or a non-finite float (nan, inf). Dates and times are only allowed in knobs. Fix the file at the reported place. Severity: error.",
@@ -889,11 +900,6 @@ pub const CODES: &[CodeInfo] = &[
         code: SERVED_TIMER_BUSY,
         summary: "the timer of the served view is in use",
         explanation: "A command that reads the timer of a served view found the timer taken by another request. The timer is shared by the requests of the view and used by one at a time; the server answers `429`. Ask again. Severity: error.",
-    },
-    CodeInfo {
-        code: SERVED_TIMER_NOT_READY,
-        summary: "the timer of the served view is not ready",
-        explanation: "A command that reads the timer was run on a served view, but the environment holds no timer. The viewer server answers `202` or `409` with the state of the timer before it runs such a command, so this code is a programming error of the caller. Severity: error.",
     },
     CodeInfo {
         code: SERVED_TIMING_NO_CLOCK,

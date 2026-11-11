@@ -379,20 +379,33 @@ fn query_params(query: &Query) -> Value {
     Value::Object(map)
 }
 
-/// The status of a command error: bad parameters and unknown names are the caller's (`400`), a
-/// busy timer is `429`, any other error of the command is `422`.
+/// The status of a command error: a request the caller can change (parameters that do not decode,
+/// an unknown name, a page, scan or walk above the limit) is `400`, a busy timer is `429`, any
+/// other error of the command is `422`.
 fn command_error(d: &sc_api::diag::Diagnostic) -> ApiError {
-    let code = d.code().as_str();
-    let message = format!("{code}: {}", d.message);
-    let (status, kind) = match code {
-        "API0001" | "TIM0702" | "TIM0703" => (StatusCode::BAD_REQUEST, "invalid_params"),
-        c if c == sc_app::codes::SERVED_TIMER_BUSY.as_str() => {
-            (StatusCode::TOO_MANY_REQUESTS, "busy")
-        }
-        _ => (StatusCode::UNPROCESSABLE_ENTITY, "command_failed"),
+    use sc_app::codes::{
+        QUERY_NO_CLOCK, QUERY_NO_PIN, QUERY_PAGE_LIMIT, QUERY_SCAN_LIMIT, QUERY_WALK_LIMIT,
+        SERVED_TIMER_BUSY,
+    };
+    let code = d.code();
+    let message = format!("{}: {}", code.as_str(), d.message);
+    let bad_request = [
+        sc_api::diag::API0001,
+        QUERY_NO_PIN,
+        QUERY_NO_CLOCK,
+        QUERY_PAGE_LIMIT,
+        QUERY_WALK_LIMIT,
+        QUERY_SCAN_LIMIT,
+    ];
+    let (status, kind) = if bad_request.contains(code) {
+        (StatusCode::BAD_REQUEST, "invalid_params")
+    } else if *code == SERVED_TIMER_BUSY {
+        (StatusCode::TOO_MANY_REQUESTS, "busy")
+    } else {
+        (StatusCode::UNPROCESSABLE_ENTITY, "command_failed")
     };
     let mut e = ApiError::new(status, kind, &message);
-    e.extra = Some(json!({"code": code, "message": d.message}));
+    e.extra = Some(json!({"code": code.as_str(), "message": d.message}));
     e
 }
 
@@ -437,6 +450,12 @@ async fn cmd_run(
     if params.is_null() {
         params = json!({});
     }
+    // Parameters that do not decode are the caller's, whatever the state of the timer.
+    if let Some(cmd) = registry.command(name)
+        && let Err(d) = cmd.validate_json(&params)
+    {
+        return error_reply(&command_error(&d));
+    }
     let model = if meta.needs_timer() {
         match timer_or_state(&view) {
             Ok(m) => Some(m),
@@ -446,6 +465,10 @@ async fn cmd_run(
         view.timing.peek()
     };
     let config = &state.hub.config;
+    let limits = sc_kernel::QueryLimits {
+        max_page: config.limits.max_page,
+        max_scan: config.max_scan,
+    };
     let name = name.to_owned();
     let cid = view.cid.clone();
     let work = tokio::task::spawn_blocking(move || {
@@ -453,14 +476,15 @@ async fn cmd_run(
         for def in registry.knobs() {
             knobs.insert(def.name.clone(), def.default.clone());
         }
-        if let Some(m) = &model {
-            for (k, v) in m.knobs().iter() {
-                knobs.insert(k.clone(), v.clone());
-            }
+        // The knobs of the served timer, from the snapshot, so a command gives one answer for a
+        // content id whether or not the timer is built.
+        for (k, v) in sc_app::served_timing::knobs_for(&view.snapshot).iter() {
+            knobs.insert(k.clone(), v.clone());
         }
         let mut ctx = sc_kernel::Ctx::new(sc_db::Db::from_snapshot(&view.snapshot));
         ctx.env.knobs = knobs;
         ctx.env.timer = model.map(|m| m as Arc<dyn std::any::Any + Send + Sync>);
+        ctx.env.query_limits = Some(limits);
         let cmd = registry
             .command(&name)
             .ok_or_else(|| ApiError::not_found("unknown command"))?;

@@ -233,6 +233,15 @@ fn delay(p: &Value) -> f64 {
         - p["launch"]["latency"].as_f64().unwrap()
 }
 
+/// The depth of row `n` of the table.
+fn rows_depth(server: &Running, check: &str, n: usize) -> Value {
+    let (_, v) = paths(
+        server,
+        json!({"check": check, "skip": n, "count": 1, "points": false}),
+    );
+    rows(&v)[0]["depth"].clone()
+}
+
 /// The error code of a refused request.
 fn code(v: &Value) -> Option<&str> {
     v["error"]["code"].as_str()
@@ -414,7 +423,10 @@ fn the_path_pages_are_what_a_session_gives_for_the_same_flags() {
                 .iter()
                 .filter(|p| p["kind"] == "net")
                 .count();
-            assert!(nets > 0 || g["points"].as_array().unwrap().len() <= 2);
+            assert_eq!(g["depth"], nets);
+            assert!((g["delay"].as_f64().unwrap() - delay(g)).abs() < 1e-9);
+            // A row has the same depth and delay as the path in full.
+            assert_eq!(rows_depth(&server, check, n), g["depth"]);
         }
         // Past the last path there is no row, not an error.
         let (status, v) = paths(
@@ -501,7 +513,7 @@ fn a_cell_pin_has_its_place() {
         if p["kind"] == "net" {
             assert!(p.get("x").is_none() && p.get("y").is_none() && p.get("rect").is_none());
         } else if p["cell"].is_string() {
-            let inst = p["name"].as_str().unwrap().rsplit_once('/').unwrap().0;
+            let inst = p["inst"].as_str().unwrap();
             // The box of the instance: its origin to its origin plus the size of the master,
             // the same for every pin of it, and it holds the pin.
             let r: Vec<i64> = p["rect"]
@@ -657,21 +669,41 @@ fn limits_and_filters() {
     // A page has at most 1000 paths, the offset at most 1 000 000.
     bad(
         json!({"check": "setup", "count": 1001, "points": false}),
-        422,
-        "command_failed",
+        400,
+        "invalid_params",
         "TIM0725",
     );
     bad(
         json!({"check": "setup", "count": 1001, "skip": 1}),
-        422,
-        "command_failed",
+        400,
+        "invalid_params",
         "TIM0725",
     );
     bad(
         json!({"check": "setup", "count": 1, "skip": 1_000_001}),
-        422,
-        "command_failed",
+        400,
+        "invalid_params",
         "TIM0726",
+    );
+    // The bounds of the server hold for every request: a count or a scan above them is refused
+    // before any path is walked, with or without the flags of a page.
+    bad(
+        json!({"check": "setup", "count": 4_000_000_000_u64}),
+        400,
+        "invalid_params",
+        "TIM0725",
+    );
+    bad(
+        json!({"check": "setup", "count": 1001}),
+        400,
+        "invalid_params",
+        "TIM0725",
+    );
+    bad(
+        json!({"check": "setup", "count": 1, "from": "u_f1", "scan": 4_000_000_000_u64}),
+        400,
+        "invalid_params",
+        "TIM0727",
     );
     // The largest page is rows and fits the reply limit.
     let (status, v) = p(json!({"check": "setup", "count": 1000, "points": false}));
@@ -774,12 +806,15 @@ fn a_request_that_finds_the_timer_busy_is_refused_and_asks_again() {
     let hold = gate::hold_timer();
     for (name, params) in [
         ("timing.paths", json!({"check": "setup", "count": 1})),
-        ("timing.summary", json!({})),
+        ("timing.slack", json!({"pin": "u_f2/D"})),
     ] {
         let (status, v) = post(&server, name, &params);
         assert_eq!((status, code(&v)), (429, Some("busy")), "{name}: {v}");
         assert_eq!(v["error"]["diagnostic"]["code"], "APP1412");
     }
+    // The summary was made when the timer was built: it never takes the timer.
+    let (status, v) = post(&server, "timing.summary", &json!({}));
+    assert_eq!(status, 200, "{v}");
     // The state never waits for the timer.
     assert_eq!(state_of(&server)["state"], "ready");
     drop(hold);

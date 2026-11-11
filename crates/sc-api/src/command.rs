@@ -244,15 +244,10 @@ impl CommandMeta {
         }
     }
 
-    /// Marks the command as servable by the viewer server. `needs_timer` says that it reads the
-    /// served timer. See [`CommandMeta::servable`].
+    /// Sets how the viewer server may run the command. See [`CommandMeta::serving`].
     #[must_use]
-    pub const fn with_servable(mut self, needs_timer: bool) -> Self {
-        self.serving = if needs_timer {
-            Serving::WithTimer
-        } else {
-            Serving::Yes
-        };
+    pub const fn with_serving(mut self, serving: Serving) -> Self {
+        self.serving = serving;
         self
     }
 

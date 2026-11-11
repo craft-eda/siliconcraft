@@ -353,11 +353,8 @@ impl Registry {
         if let Some(d) = check_live_lists(id, &meta) {
             return Some(d);
         }
-        if meta.servable() && meta.kind != CommandKind::Query {
-            return Some(err(
-                codes::SERVABLE_MUTATION,
-                format!("command `{id}` is servable but is not a query"),
-            ));
+        if let Some(d) = check_serving(id, &meta) {
+            return Some(d);
         }
         for (i, other) in meta.see_also.iter().enumerate() {
             if *other == id {
@@ -492,6 +489,23 @@ impl sc_api::command::Registry<Ctx> for Registry {
 
 fn err(code: sc_api::diag::Code, message: String) -> Diagnostic {
     Diagnostic::new(code, message)
+}
+
+/// Checks that a servable command is a query that writes no file.
+fn check_serving(id: &str, meta: &CommandMeta) -> Option<Diagnostic> {
+    if meta.servable() && meta.kind != CommandKind::Query {
+        return Some(err(
+            codes::SERVABLE_MUTATION,
+            format!("command `{id}` is servable but is not a query"),
+        ));
+    }
+    if meta.servable() && !meta.outputs.is_empty() {
+        return Some(err(
+            codes::SERVABLE_WRITES,
+            format!("command `{id}` is servable but writes files"),
+        ));
+    }
+    None
 }
 
 /// Checks the fact lists of one command.
@@ -985,12 +999,21 @@ mod tests {
 
     #[test]
     fn a_servable_command_must_be_a_query_app0034() {
-        let ok = meta("a.b").with_servable(true);
+        let ok = meta("a.b").with_serving(sc_api::command::Serving::WithTimer);
         assert!(with(vec![ok]).is_ok());
-        let mut bad = meta("a.b").with_servable(false);
+        let mut bad = meta("a.b").with_serving(sc_api::command::Serving::Yes);
         bad.kind = CommandKind::Mutation;
         let e = with(vec![bad]).err().unwrap();
         assert_eq!(e.code().as_str(), "APP0034");
+        assert!(e.message.contains("`a.b`"), "{}", e.message);
+    }
+
+    #[test]
+    fn a_servable_command_must_write_no_file_app0035() {
+        let mut bad = meta("a.b").with_serving(sc_api::command::Serving::Yes);
+        bad.outputs = &["file"];
+        let e = with(vec![bad]).err().unwrap();
+        assert_eq!(e.code().as_str(), "APP0035");
         assert!(e.message.contains("`a.b`"), "{}", e.message);
     }
 

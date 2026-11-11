@@ -1086,7 +1086,7 @@ fn the_path_filter_is_sent_as_parameters_of_the_command_and_only_when_set() {
 
 #[test]
 fn the_answer_of_timing_paths_is_read_into_the_rows_and_the_path_of_the_panels() {
-    // A row: no points, with the number of nets the command counted.
+    // A row: no points; the number of nets and the delay are the command's.
     let raw: wire::PathsRaw = serde_json::from_value(json!({
         "check": "setup",
         "paths": [{
@@ -1098,7 +1098,7 @@ fn the_answer_of_timing_paths_is_read_into_the_rows_and_the_path_of_the_panels()
             "capture": {"clock": "clk2", "edge": "rise", "kind": "flop", "name": "f0",
                         "cell": "dff", "check": "lib_setup", "edge_time": 1000.0, "latency": 0.0,
                         "check_delta": -117.2, "uncertainty_delta": -25.0},
-            "points": [], "estimated_macros": [], "depth": 3
+            "points": [], "estimated_macros": [], "depth": 3, "delay": 300.0
         }],
         "scanned": 9, "truncated": true
     }))
@@ -1106,30 +1106,34 @@ fn the_answer_of_timing_paths_is_read_into_the_rows_and_the_path_of_the_panels()
     let rows = raw.rows(40);
     assert_eq!((rows.scanned, rows.truncated), (Some(9), true));
     let r = &rows.paths[0];
-    assert_eq!((r.id, r.depth), (40, 3));
+    assert_eq!((r.id, r.depth, r.delay), (40, 3, 300.0));
     assert_eq!(r.startpoint, "f1/CLK");
     assert_eq!(r.launch_clock.as_deref(), Some("clk"));
     assert_eq!(r.capture_clock.as_deref(), Some("clk2"));
-    // The data delay is the arrival less the launch clock at the start.
-    assert_eq!(r.delay, 300.0);
-    // One path in full: the points give the depth, the instance of a pin comes from its name.
+    // One path in full: the instance of a pin is the `inst` of the point.
     let raw: wire::PathsRaw = serde_json::from_value(json!({
+        "check": "setup",
         "paths": [{
-            "endpoint": "f0/D", "slack": 1.0, "arrival": 10.0, "required": 11.0,
-            "launch": {"start": "a", "name": "a", "clock_time": 0.0, "latency": 0.0,
-                       "propagated": true},
-            "capture": {"name": "f0", "uncertainty_delta": -25.0, "propagated": false},
+            "check": "setup", "endpoint": "f0/D", "edge": "rise", "slack": 1.0, "arrival": 10.0,
+            "required": 11.0, "depth": 1, "delay": 10.0,
+            "launch": {"clock": null, "edge": "rise", "kind": "input_port", "start": "a",
+                       "name": "a", "cell": null, "clock_time": 0.0, "latency": 0.0,
+                       "ext_delay": null, "borrow": null, "propagated": true},
+            "capture": {"clock": null, "edge": "rise", "kind": "flop", "name": "f0", "cell": null,
+                        "check": "lib_setup", "edge_time": 0.0, "latency": 0.0,
+                        "check_delta": 0.0, "uncertainty_delta": -25.0, "propagated": false},
             "points": [
-                {"kind": "pin", "name": "u1/X", "cell": "buf", "at": 5.0, "x": 10, "y": 20,
-                 "rect": [0, 0, 100, 200]},
-                {"kind": "net", "name": "n1", "at": 5.0},
-                {"kind": "pin", "name": "a", "cell": null, "at": 0.0}
+                {"kind": "pin", "name": "u1/X", "cell": "buf", "fanout": null, "cap": null,
+                 "slew": null, "incr": 0.0, "at": 5.0, "edge": "rise", "inst": "u1", "x": 10,
+                 "y": 20, "rect": [0, 0, 100, 200]},
+                {"kind": "net", "name": "n1", "cell": null, "fanout": 1, "cap": 1.0,
+                 "slew": 2.0, "incr": 0.0, "at": 5.0, "edge": "rise"}
             ]
         }]
     }))
     .unwrap();
     let p = raw.full(7).unwrap();
-    assert_eq!((p.id, p.depth), (7, 1));
+    assert_eq!((p.id, p.depth, p.delay), (7, 1, 10.0));
     assert!(p.launch.propagated && !p.capture.as_ref().unwrap().propagated);
     assert_eq!(p.capture.as_ref().unwrap().uncertainty, -25.0);
     assert_eq!(p.capture.as_ref().unwrap().reconvergence_pessimism, None);
@@ -1142,12 +1146,51 @@ fn the_answer_of_timing_paths_is_read_into_the_rows_and_the_path_of_the_panels()
         (q.x, q.y, q.rect),
         (Some(10), Some(20), Some([0, 0, 100, 200]))
     );
-    // A net and a port have no instance.
     assert_eq!(p.points[1].cell, None);
-    assert_eq!(p.points[2].cell, None);
     // An empty window is no path.
-    let none: wire::PathsRaw = serde_json::from_value(json!({"paths": []})).unwrap();
+    let none: wire::PathsRaw =
+        serde_json::from_value(json!({"check": "setup", "paths": []})).unwrap();
     assert!(none.full(3).is_none());
+    // A field the command always gives is not made up when it is missing.
+    let missing = serde_json::from_value::<wire::PathsRaw>(json!({"check": "setup", "paths": [{
+        "check": "setup", "endpoint": "e", "edge": "rise", "slack": 1.0, "arrival": 1.0,
+        "required": 1.0, "depth": 0,
+        "launch": {"clock": null, "edge": "rise", "kind": "register", "start": "s", "name": "s",
+                   "cell": null, "clock_time": 0.0, "latency": 0.0, "ext_delay": null,
+                   "borrow": null}
+    }]}));
+    assert!(missing.is_err(), "no delay is an error");
+}
+
+#[test]
+fn a_busy_server_gives_the_summary_again_after_a_wait() {
+    let mut t = Timing::new(CID);
+    t.touch(0.0);
+    let asks = t.tick(0.0);
+    t.apply(0.0, CID, answer(asks[0].clone(), Reply::State(ready())));
+    let asks = t.tick(1.5);
+    assert_eq!(asks, vec![Ask::Summary { cid: CID.into() }]);
+    // A refusal shows nothing and is not an error.
+    t.apply(1.5, CID, answer(asks[0].clone(), Reply::Busy));
+    assert!(t.error.is_none());
+    t.touch(2.0);
+    assert!(
+        t.tick(2.0)
+            .iter()
+            .all(|a| !matches!(a, Ask::Summary { .. })),
+        "the summary waits"
+    );
+    assert!(t.needs_wake(2.0), "a frame must come to ask again");
+    // After the wait it is asked again, and the answer is shown.
+    t.touch(4.0);
+    let asks: Vec<Ask> = t
+        .tick(4.0)
+        .into_iter()
+        .filter(|a| matches!(a, Ask::Summary { .. }))
+        .collect();
+    assert_eq!(asks, vec![Ask::Summary { cid: CID.into() }]);
+    t.apply(4.0, CID, answer(asks[0].clone(), Reply::Summary(summary())));
+    assert!(t.summary.is_some());
 }
 
 /// A path the way the server gives it: the clock pin of the launch register first.

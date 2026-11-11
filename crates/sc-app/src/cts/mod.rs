@@ -646,7 +646,7 @@ impl Command<Ctx> for ReportCmd {
         .with_diagnostics(&["CTR0201", "CTR0303", "CTR0305", "CTR0306"])
         .with_summary(&["cts.report.levels", "cts.report.sinks"])
         .with_optional_phases(&["build", "update"])
-        .with_servable(false)
+        .with_serving(sc_api::command::Serving::WithTimer)
         .with_facts(&[Fact::Netlist, Fact::ClockTree], &[], &[])
     }
 

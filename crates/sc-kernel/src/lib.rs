@@ -51,7 +51,7 @@ pub use chunks::for_chunks_mut;
 pub use codes::CODES;
 pub use commit::{CommitKey, Round, commit_round};
 pub use csr::csr_from_pairs;
-pub use ctx::{Ctx, Env};
+pub use ctx::{Ctx, Env, QueryLimits};
 pub use fixed::{FixedAccum, FixedScale, fixed_add, round_dbu};
 pub use job::{Job, JobChargeError, Progress, guard};
 pub use levels::{Levels, levels, reach};
