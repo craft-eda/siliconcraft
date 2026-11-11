@@ -884,7 +884,7 @@ fn row_line(row: &Row) -> String {
             r.slowest_call_us
         ),
         Row::Phase(p) => format!(
-            "{{\"row\":\"phase\",\"loop\":{},\"round\":{},\"reset\":{},\"kind\":\"{}\",\"group\":{},\"groups\":{},\"group_vars\":{},\"hyps\":{},\"calls\":{},\"sat\":{},\"exhausted\":{},\"drops\":{},\"retries\":{},\"merges\":{},\"ands\":{},\"ms\":{},\"slowest_call_us\":{}}}\n",
+            "{{\"row\":\"phase\",\"loop\":{},\"round\":{},\"reset\":{},\"kind\":\"{}\",\"group\":{},\"groups\":{},\"group_vars\":{},\"hyps\":{},\"calls\":{},\"sat\":{},\"exhausted\":{},\"drops\":{},\"retries\":{},\"refines\":{},\"merges\":{},\"ands\":{},\"ms\":{},\"slowest_call_us\":{}}}\n",
             p.loop_no,
             p.round,
             p.reset,
@@ -898,6 +898,7 @@ fn row_line(row: &Row) -> String {
             p.exhausted,
             p.drops,
             p.retries,
+            p.refines,
             p.merges,
             p.ands,
             p.ms,
@@ -1592,6 +1593,7 @@ fn round_counts(st: &mut State, stage: &str, ind: &Induction) {
             ("sweep-ms", r.sweep_ms),
             ("retries", r.retries),
             ("retried", r.retried),
+            ("refines", r.refines),
         ] {
             st.counts
                 .push((format!("induct-{stage}-{}-{field}", k + 1), v));

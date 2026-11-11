@@ -1354,7 +1354,7 @@ fn check_phase_rows(all: &[serde_json::Value], text: &str) {
         .take(3)
         .map(|r| r["kind"].as_str().unwrap())
         .collect();
-    assert_eq!(kinds, ["model", "sweep", "comps"], "{text}");
+    assert_eq!(kinds, ["model", "sweep", "hyps"], "{text}");
     for p in &phases {
         for key in [
             "group",
@@ -1366,6 +1366,7 @@ fn check_phase_rows(all: &[serde_json::Value], text: &str) {
             "exhausted",
             "drops",
             "retries",
+            "refines",
             "merges",
             "ands",
             "ms",

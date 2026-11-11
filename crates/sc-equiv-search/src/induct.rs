@@ -242,6 +242,10 @@ pub struct RoundLog {
     pub retries: u64,
     /// The calls made again that were unsatisfiable: their items stay.
     pub retried: u64,
+    /// The passes of the refinement of the step calls: a model that violates a hypothesis
+    /// outside the start set of its call adds it and the call is made again
+    /// (`induct/step.rs`).
+    pub refines: u64,
 }
 
 /// How the step case looks for a counterexample to induction.
@@ -465,8 +469,8 @@ pub struct PhaseProgress {
     pub reset: bool,
     /// `base_calls` (the base case, every [`PHASE_ROW_CALLS`] calls), `base` (its end),
     /// `model` (merge, reparam and the model of the round), `sweep_calls` (every
-    /// [`SWEEP_ROW_CALLS`] sweep calls), `sweep` (its end), `comps` (the hypothesis
-    /// components), `calls` (the item calls of a group, every [`PHASE_ROW_CALLS`]), `group`
+    /// [`SWEEP_ROW_CALLS`] sweep calls), `sweep` (its end), `hyps` (the hypotheses of
+    /// the round), `calls` (the item calls of a group, every [`PHASE_ROW_CALLS`]), `group`
     /// (the end of a group of at least [`PHASE_ROW_CALLS`] calls, retries done), `groups` (the
     /// smaller groups of the round in one row) or `cut` (the part a stop ended: the base case,
     /// the sweep or a group).
@@ -476,7 +480,7 @@ pub struct PhaseProgress {
     pub group: u64,
     /// The groups the row sums up (row `groups`).
     pub groups: u64,
-    /// The hypothesis literals of the round (row `comps`).
+    /// The hypothesis literals of the round (row `hyps`).
     pub hyps: u64,
     /// The solver variables of the group at this row.
     pub group_vars: u64,
@@ -490,9 +494,11 @@ pub struct PhaseProgress {
     pub drops: u64,
     /// The calls of the group that ran out and were made again.
     pub retries: u64,
+    /// The refinement passes of the calls of the group (a hypothesis added after a model).
+    pub refines: u64,
     /// The nodes the sweep merged.
     pub merges: u64,
-    /// The AND nodes of the round's model (rows `model`, `sweep`, `comps`).
+    /// The AND nodes of the round's model (rows `model`, `sweep`, `hyps`).
     pub ands: u64,
     /// The wall time of the phase so far in milliseconds (a measurement).
     pub ms: u64,
@@ -2428,7 +2434,7 @@ mod tests {
         let (aig, first, cands) = two_round_design();
         let (_, rows) = progress_rows(&budget(), cands, &aig, first);
         // (round, reset, kind, group, calls, sat, drops, ands) of each phase row, `None` for a
-        // round row: the base case, then per round the model, the sweep, the components and
+        // round row: the base case, then per round the model, the sweep, the hypotheses and
         // the group of calls (the reset step first in round 1).
         let seen: Vec<Seen<'_>> = rows
             .iter()
@@ -2443,16 +2449,16 @@ mod tests {
             Some((0, false, "base", 0, 6, 0, 0, 0)),
             Some((1, true, "model", 0, 0, 0, 0, 1)),
             Some((1, true, "sweep", 0, 0, 0, 0, 1)),
-            Some((1, true, "comps", 0, 0, 0, 0, 1)),
+            Some((1, true, "hyps", 0, 0, 0, 0, 1)),
             Some((1, true, "groups", 0, 1, 1, 1, 1)),
             Some((1, false, "model", 0, 0, 0, 0, 2)),
             Some((1, false, "sweep", 0, 0, 0, 0, 2)),
-            Some((1, false, "comps", 0, 0, 0, 0, 2)),
+            Some((1, false, "hyps", 0, 0, 0, 0, 2)),
             Some((1, false, "groups", 0, 1, 1, 1, 2)),
             None,
             Some((2, false, "model", 0, 0, 0, 0, 3)),
             Some((2, false, "sweep", 0, 0, 0, 0, 3)),
-            Some((2, false, "comps", 0, 0, 0, 0, 3)),
+            Some((2, false, "hyps", 0, 0, 0, 0, 3)),
             None,
         ];
         assert_eq!(seen, want, "{rows:?}");
@@ -3622,7 +3628,7 @@ mod tests {
 
     #[test]
     fn the_reduced_model_reaches_the_plain_fixed_point() {
-        let (mut differ, mut kept) = (Vec::new(), 0usize);
+        let (mut differ, mut kept, mut refines) = (Vec::new(), 0usize, 0u64);
         for seed in 0..400 {
             let (aig, first, rails, c) = random_design(seed);
             let plain = induct_plain(&aig, &rails, first, &c, UNLIMITED);
@@ -3632,6 +3638,7 @@ mod tests {
                 differ.push(seed);
             }
             kept += red.lemmas.len();
+            refines += red.log.iter().map(|l| l.refines).sum::<u64>();
             if red.proves.len() == aig.bads().len() {
                 assert!(is_inductive(&wit(&aig, &red, &rails, first)), "seed {seed}");
             }
@@ -3639,6 +3646,8 @@ mod tests {
         assert_eq!(differ, Vec::<u64>::new());
         // The designs keep lemmas, so the comparison is not between empty sets.
         assert!(kept > 400, "{kept}");
+        // The refinement runs in these designs: the comparison does not pass without it.
+        assert!(refines > 0, "{refines}");
     }
 
     #[test]

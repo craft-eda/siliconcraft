@@ -28,11 +28,13 @@
 //!    the logic alone. A register pair whose next-state cones agree after the merges has
 //!    the violation literal 0 and needs no call.
 //! 3. One call per live item whose violation at frame 1 is not the constant 0: the cone of
-//!    the violation and the frame-0 hypotheses that share a model variable with it
-//!    (transitively). Consecutive items whose cones meet share a solver (up to
-//!    [`GROUP_VARS`] variables), so learned clauses serve the group; a learned clause
-//!    follows from the clauses, and every component added is a set of true hypotheses, so
-//!    a model still extends to all hypotheses. The call costs the cone, not the design.
+//!    the violation and the frame-0 hypotheses whose cone lies inside it (the start set, no
+//!    new variable). A model is completed to a frame-0 state and every hypothesis the solver
+//!    does not hold is evaluated in it (on its cone only); the ones it violates are added and the call is made
+//!    again, until the state satisfies all of them ([`Hyps`]). Consecutive items whose cones
+//!    meet share a solver (up to [`GROUP_VARS`] variables), so learned clauses serve the
+//!    group; a learned clause follows from the clauses, and every hypothesis added is a true
+//!    hypothesis. The call costs the cone and the hypotheses the refinement needs.
 //! 4. A step call that runs out is called once more when its group ends, in the same solver,
 //!    if another call ran there after it ([`retry_group`]); otherwise its item is dropped.
 //!
@@ -49,10 +51,10 @@
 //!
 //! The fixed point is the one of the plain encoding, but for items whose call runs out for
 //! good, which only weakens the set. Every other drop is a real counterexample to induction:
-//! a model of a call extends to all hypotheses, because the hypotheses outside the
-//! call share no variable with it and all of them hold together in every state one step after
-//! reset (the reset check dropped every item that does not hold there, and `first` is 0
-//! there). A call that is unsatisfiable on fewer hypotheses is unsatisfiable on all of them.
+//! the model of the call, with every leaf it does not encode 0, is a full frame-0 state that
+//! satisfies all hypotheses of the round (the refinement checked each one), and the item fails
+//! at frame 1 in it. A call that is unsatisfiable on fewer hypotheses is unsatisfiable on all
+//! of them. The refinement ends: each pass adds a hypothesis the solver does not hold.
 //! A merge of the sweep is a true equality, so it changes no answer; a structural
 //! hypothesis gives the same frame-0 states as the asserted one.
 //!
@@ -60,7 +62,8 @@
 //! and simulating it `O(C)`, the substitution `O(n)` per pass (a pass per guard level), each
 //! 64 sweep counterexamples `O(C)` to simulate and split the classes, each sweep call the
 //! cones it adds to a solver of at most [`RECYCLE_VARS`] variables (plus one cone), each item
-//! call `O(cone + its hypotheses)` to encode, the guarded pairs `O(C)` per rail for at most
+//! call `O(cone + its start set)` to encode, `O(model + hypotheses)` to evaluate a model and
+//! once more per refinement pass, the guarded pairs `O(C)` per rail for at most
 //! [`GUARD_PASSES`] rails, and a call per pair (a pair under its own rail at the item
 //! limit). Memory `O(C)` words.
 
@@ -1073,16 +1076,6 @@ impl Model2<'_, '_> {
     }
 }
 
-/// The root of `x` in the union-find `comp` (path halving).
-fn root(comp: &mut [u32], mut x: u32) -> u32 {
-    while comp[x as usize] != x {
-        let p = comp[x as usize];
-        comp[x as usize] = comp[p as usize];
-        x = p;
-    }
-    x
-}
-
 /// The merges of the step case: every live item that equates latches (or a latch and a
 /// constant) with no excuse left at frame 0. Returns per item whether it is settled at frame
 /// 0 (merged, or excused there for good).
@@ -1336,44 +1329,17 @@ pub(super) fn run_round(
     let input_g: Vec<G> = input_g.into_iter().map(|g| sweep.tr(g)).collect();
     let g = &sweep.out;
 
-    // The hypotheses by component: nodes joined through the cones of the hypotheses.
     let nodes = g.nodes.len();
-    let id = |x: usize| u32::try_from(x).unwrap_or(u32::MAX);
-    let mut comp: Vec<u32> = (0..id(nodes)).collect();
-    let mut in_hyp = vec![false; nodes];
-    for &h in &hyps {
-        let mut stack = vec![node(h)];
-        while let Some(k) = stack.pop() {
-            if in_hyp[k] {
-                continue;
-            }
-            in_hyp[k] = true;
-            if let GNode::And(a, b) = g.nodes[k] {
-                for c in [node(a), node(b)] {
-                    let (rk, rc) = (root(&mut comp, id(k)), root(&mut comp, id(c)));
-                    if rk != rc {
-                        comp[rk.max(rc) as usize] = rk.min(rc);
-                    }
-                    stack.push(c);
-                }
-            }
-        }
-    }
-    let mut by_comp: HashMap<u32, Vec<G>> = HashMap::new();
-    for &h in &hyps {
-        let r = root(&mut comp, id(node(h)));
-        by_comp.entry(r).or_default().push(h);
-    }
-
     run.emit_phase(PhaseProgress {
         round: round_no,
         reset,
-        kind: "comps",
+        kind: "hyps",
         hyps: hyps.len() as u64,
         ands: nodes as u64,
         ms: run.ms_since(sweep_end),
         ..PhaseProgress::default()
     });
+    let mut hy = Hyps::new(&g.nodes, &hyps);
     let check = StepCheck::Each {
         conflicts,
         lanes: false,
@@ -1386,8 +1352,6 @@ pub(super) fn run_round(
     let mut seen = vec![false; nodes];
     let mut s = BatSolver::new();
     let mut t = Tseitin::new();
-    let mut added = vec![false; nodes];
-    let mut added_list: Vec<u32> = Vec::new();
     let mut used = false;
     // The items of the group whose step call ran out: item, solver literal, the calls made
     // before the end of that call.
@@ -1416,8 +1380,7 @@ pub(super) fn run_round(
             log.settled += 1;
             continue;
         }
-        // The components the cone of the violation touches.
-        let mut roots: Vec<u32> = Vec::new();
+        // The cone of the violation.
         let mut stack = vec![node(v)];
         let mut visited = Vec::new();
         while let Some(k) = stack.pop() {
@@ -1426,12 +1389,6 @@ pub(super) fn run_round(
             }
             seen[k] = true;
             visited.push(k);
-            if in_hyp[k] {
-                let r = root(&mut comp, id(k));
-                if !roots.contains(&r) {
-                    roots.push(r);
-                }
-            }
             if let GNode::And(a, b) = g.nodes[k] {
                 stack.push(node(a));
                 stack.push(node(b));
@@ -1440,53 +1397,41 @@ pub(super) fn run_round(
         let shares = visited
             .iter()
             .any(|&k| t.lits.get(k).is_some_and(Option::is_some));
-        for k in visited {
+        for &k in &visited {
             seen[k] = false;
         }
         if used && (!shares || s.num_vars() > GROUP_VARS) {
-            let ended = retry_group(run, conflicts, &mut s, &t, &refute, &retry, alive, log, out);
+            let ended = retry_group(
+                run, conflicts, &mut s, &mut t, &mut hy, &refute, &retry, alive, log, out,
+            );
             rows.end_group(ended.is_ok(), &grp, s.num_vars(), log, &mut small);
             ended?;
             retry.clear();
             s = BatSolver::new();
             t = Tseitin::new();
-            for r in added_list.drain(..) {
-                added[r as usize] = false;
-            }
+            hy.reset();
             grp = Group::start(run, log);
         }
         if !used || !shares || s.num_vars() == 0 {
             log.groups += 1;
         }
         used = true;
-        for &r in &roots {
-            if std::mem::replace(&mut added[r as usize], true) {
-                continue;
-            }
-            added_list.push(r);
-            for &h in by_comp.get(&r).map_or(&[][..], Vec::as_slice) {
-                let sh = t.lit(&g.nodes, &mut s, h);
-                s.add_clause(&[sh]);
-            }
-        }
         let sv = t.lit(&g.nodes, &mut s, v);
-        let c0 = s.stats().conflicts;
-        let res = run.solve_within(&mut s, &[sv], check);
-        log.calls += 1;
-        log.assumed += 1;
-        log.conflicts += s.stats().conflicts - c0;
-        if res.is_err() {
+        // The start set: the hypotheses whose cone lies in the cone of the violation.
+        hy.assert_inside(&visited, &mut t, &mut s);
+        let answer = hy.solve(run, check, &mut s, &mut t, sv, log);
+        if answer.is_err() {
             rows.end_group(false, &grp, s.num_vars(), log, &mut small);
         }
-        match res? {
-            SatResult::Unsat(_) => {}
-            SatResult::Sat(model) => refute.drop_item(i, &t, &model, alive, log, out),
-            SatResult::Exhausted if matches!(mode, Mode::Step) => {
+        match answer? {
+            Answer::Unsat => {}
+            Answer::Cti => refute.drop_item(i, &mut hy, &t, alive, log, out),
+            Answer::Exhausted if matches!(mode, Mode::Step) => {
                 retry.push((i, sv, log.calls));
             }
             // A call of the reset round has no hypothesis, and no design has needed a second
             // call there: the item goes.
-            SatResult::Exhausted => {
+            Answer::Exhausted => {
                 log.exhausted += 1;
                 log.dropped += 1;
                 alive[i] = false;
@@ -1497,7 +1442,9 @@ pub(super) fn run_round(
             rows.group_row("calls", &grp, s.num_vars(), log);
         }
     }
-    let ended = retry_group(run, conflicts, &mut s, &t, &refute, &retry, alive, log, out);
+    let ended = retry_group(
+        run, conflicts, &mut s, &mut t, &mut hy, &refute, &retry, alive, log, out,
+    );
     if used || ended.is_err() {
         rows.end_group(ended.is_ok(), &grp, s.num_vars(), log, &mut small);
     }
@@ -1527,6 +1474,7 @@ impl Rows<'_> {
             exhausted: log.exhausted - grp.exhausted0,
             drops: log.dropped - grp.dropped0,
             retries: log.retries - grp.retries0,
+            refines: log.refines - grp.refines0,
             ands: self.ands,
             ms: self.run.ms_since(grp.start),
             slowest_call_us: self.run.group_slowest.get(),
@@ -1550,6 +1498,7 @@ impl Rows<'_> {
             small.exhausted += log.exhausted - grp.exhausted0;
             small.drops += log.dropped - grp.dropped0;
             small.retries += log.retries - grp.retries0;
+            small.refines += log.refines - grp.refines0;
             small.ms += self.run.ms_since(grp.start);
             small.slowest_call_us = small.slowest_call_us.max(self.run.group_slowest.get());
         }
@@ -1571,6 +1520,7 @@ impl Rows<'_> {
             exhausted: s.exhausted,
             drops: s.drops,
             retries: s.retries,
+            refines: s.refines,
             ands: self.ands,
             ms: s.ms,
             slowest_call_us: s.slowest_call_us,
@@ -1588,6 +1538,7 @@ struct Small {
     exhausted: u64,
     drops: u64,
     retries: u64,
+    refines: u64,
     ms: u64,
     slowest_call_us: u64,
 }
@@ -1599,6 +1550,7 @@ struct Group {
     sat0: u64,
     dropped0: u64,
     retries0: u64,
+    refines0: u64,
     exhausted0: u64,
 }
 
@@ -1611,7 +1563,206 @@ impl Group {
             sat0: log.sat,
             dropped0: log.dropped,
             retries0: log.retries,
+            refines0: log.refines,
             exhausted0: log.exhausted,
+        }
+    }
+}
+
+/// The answer of a step call after the refinement of [`Hyps::solve`].
+enum Answer {
+    Unsat,
+    /// A counterexample to induction: the model of the call, completed by [`Hyps::point`], is
+    /// a frame-0 state where all hypotheses of the round hold and the item fails at frame 1.
+    Cti,
+    Exhausted,
+}
+
+/// The frame-0 hypotheses of a round (literals of the swept model) and which of them the
+/// solver of the current group holds.
+///
+/// A call starts with the hypotheses whose cone lies in the cone of its violation (the root of
+/// the hypothesis is a node of that cone): they add no variable. A model of it is completed to
+/// a frame-0 state (the values of its leaves, every leaf the call does not encode 0, every
+/// node by its gate) and every hypothesis the solver does not hold is evaluated in it. Those
+/// that fail are added with their cones and the call is made again, until the state satisfies
+/// all of them. Only then is the model a counterexample to induction of the plain encoding:
+/// the state satisfies every hypothesis, so every item of the round start, and the item fails
+/// at frame 1. Each pass adds at least one hypothesis the solver does not hold, so it ends
+/// after at most as many passes as there are hypotheses; the worst case is the closure of the
+/// earlier encoding. An unsatisfiable answer on a subset is unsatisfiable on all.
+///
+/// Work: a model is evaluated only on the cones of the hypotheses not yet held (and, for a
+/// counterexample, of the latches and inputs the lanes read), each node once per model
+/// (`val` is memoised, the touched nodes are cleared at the next model), so a pass costs the
+/// cones it evaluates and not the model. The two arrays `val` and `touched` are the only
+/// ones sized by the model, once per round.
+struct Hyps<'g> {
+    nodes: &'g [GNode],
+    lits: Vec<G>,
+    /// The hypotheses by the node of their literal.
+    at: HashMap<usize, Vec<u32>>,
+    asserted: Vec<bool>,
+    asserted_list: Vec<u32>,
+    /// The last model and the values of the nodes evaluated in it: 0 not yet, 1 false, 2 true.
+    model: Option<Model>,
+    val: Vec<u8>,
+    touched: Vec<u32>,
+    /// The nodes evaluated so far (a counter of the work).
+    evals: u64,
+    /// Off, a model is taken as it is (a test of what the refinement is for).
+    refine: bool,
+}
+
+impl<'g> Hyps<'g> {
+    fn new(nodes: &'g [GNode], lits: &[G]) -> Hyps<'g> {
+        let mut at: HashMap<usize, Vec<u32>> = HashMap::new();
+        for (i, &h) in lits.iter().enumerate() {
+            at.entry(node(h))
+                .or_default()
+                .push(u32::try_from(i).unwrap_or(u32::MAX));
+        }
+        Hyps {
+            nodes,
+            lits: lits.to_vec(),
+            at,
+            asserted: vec![false; lits.len()],
+            asserted_list: Vec::new(),
+            model: None,
+            val: vec![0; nodes.len()],
+            touched: Vec::new(),
+            evals: 0,
+            refine: true,
+        }
+    }
+
+    /// The same without the refinement.
+    #[cfg(test)]
+    fn without_refinement(mut self) -> Hyps<'g> {
+        self.refine = false;
+        self
+    }
+
+    /// The solver is made again: it holds no hypothesis.
+    fn reset(&mut self) {
+        for i in self.asserted_list.drain(..) {
+            self.asserted[i as usize] = false;
+        }
+    }
+
+    fn assert(&mut self, i: u32, t: &mut Tseitin, s: &mut BatSolver) {
+        if std::mem::replace(&mut self.asserted[i as usize], true) {
+            return;
+        }
+        self.asserted_list.push(i);
+        let sh = t.lit(self.nodes, s, self.lits[i as usize]);
+        s.add_clause(&[sh]);
+    }
+
+    /// Adds the hypotheses whose literal is a node of `cone` (a cone `t` has encoded, so they
+    /// add no variable) and the constant ones.
+    fn assert_inside(&mut self, cone: &[usize], t: &mut Tseitin, s: &mut BatSolver) {
+        let mut found: Vec<u32> = self.at.get(&0).cloned().unwrap_or_default();
+        for k in cone {
+            if let Some(v) = self.at.get(k) {
+                found.extend_from_slice(v);
+            }
+        }
+        for i in found {
+            self.assert(i, t, s);
+        }
+    }
+
+    /// A new model: forgets the values of the last one.
+    fn set_model(&mut self, model: Model) {
+        for k in self.touched.drain(..) {
+            self.val[k as usize] = 0;
+        }
+        self.model = Some(model);
+    }
+
+    /// The value of `g` in the frame-0 state of the last model: an encoded leaf as the model
+    /// has it, any other leaf 0, a gate by its inputs. Visits only the nodes of the cone of
+    /// `g` that no earlier call of this model visited.
+    fn point(&mut self, t: &Tseitin, g: G) -> bool {
+        let Some(model) = self.model.take() else {
+            return neg(g);
+        };
+        let mut stack = vec![node(g)];
+        while let Some(&n) = stack.last() {
+            if self.val[n] != 0 {
+                stack.pop();
+                continue;
+            }
+            let v = match self.nodes[n] {
+                GNode::Zero => Some(false),
+                GNode::Leaf(_) => Some(
+                    t.lits
+                        .get(n)
+                        .copied()
+                        .flatten()
+                        .is_some_and(|l| model.lit_value(l)),
+                ),
+                GNode::And(a, b) => {
+                    let (ka, kb) = (self.val[node(a)], self.val[node(b)]);
+                    if ka == 0 {
+                        stack.push(node(a));
+                    }
+                    if kb == 0 {
+                        stack.push(node(b));
+                    }
+                    (ka != 0 && kb != 0).then(|| ((ka == 2) ^ neg(a)) && ((kb == 2) ^ neg(b)))
+                }
+            };
+            if let Some(v) = v {
+                self.val[n] = if v { 2 } else { 1 };
+                self.touched.push(u32::try_from(n).unwrap_or(u32::MAX));
+                self.evals += 1;
+                stack.pop();
+            }
+        }
+        self.model = Some(model);
+        (self.val[node(g)] == 2) ^ neg(g)
+    }
+
+    /// The call `sv` with the refinement; counts its calls and passes in `log`.
+    fn solve(
+        &mut self,
+        run: &Run,
+        check: StepCheck,
+        s: &mut BatSolver,
+        t: &mut Tseitin,
+        sv: SLit,
+        log: &mut RoundLog,
+    ) -> Result<Answer, SearchStop> {
+        loop {
+            let c0 = s.stats().conflicts;
+            let res = run.solve_within(s, &[sv], check);
+            log.calls += 1;
+            log.assumed += 1;
+            log.conflicts += s.stats().conflicts - c0;
+            match res? {
+                SatResult::Unsat(_) => return Ok(Answer::Unsat),
+                SatResult::Exhausted => return Ok(Answer::Exhausted),
+                SatResult::Sat(model) => {
+                    self.set_model(model);
+                    let mut failing: Vec<u32> = Vec::new();
+                    if self.refine {
+                        for i in 0..self.lits.len() {
+                            if !self.asserted[i] && !self.point(t, self.lits[i]) {
+                                failing.push(u32::try_from(i).unwrap_or(u32::MAX));
+                            }
+                        }
+                    }
+                    if failing.is_empty() {
+                        return Ok(Answer::Cti);
+                    }
+                    for i in failing {
+                        self.assert(i, t, s);
+                    }
+                    log.refines += 1;
+                }
+            }
         }
     }
 }
@@ -1628,13 +1779,14 @@ struct Refute<'r, 'a> {
 }
 
 impl Refute<'_, '_> {
-    /// Drops item `i`, violated in `model` (a model of a call encoded by `t`), and every item
-    /// the lanes around the model refute, and records the CTI of an x claim.
+    /// Drops item `i`, violated at frame 1 in the frame-0 state of the last model of `hy`
+    /// (which satisfies all hypotheses of the round), and every item the lanes around the
+    /// state refute, and records the CTI of an x claim.
     fn drop_item(
         &self,
         i: usize,
+        hy: &mut Hyps<'_>,
         t: &Tseitin,
-        model: &Model,
         alive: &mut [bool],
         log: &mut RoundLog,
         out: &mut Induction,
@@ -1651,8 +1803,8 @@ impl Refute<'_, '_> {
         };
         let wanted = rec.is_some_and(|r| r.borrow().wants(i));
         if self.lanes.on || wanted {
-            let state: Vec<bool> = self.latch_g.iter().map(|&l| t.value(model, l)).collect();
-            let ins: Vec<bool> = self.input_g.iter().map(|&l| t.value(model, l)).collect();
+            let state: Vec<bool> = self.latch_g.iter().map(|&l| hy.point(t, l)).collect();
+            let ins: Vec<bool> = self.input_g.iter().map(|&l| hy.point(t, l)).collect();
             if let (true, Some(r)) = (wanted, rec) {
                 r.borrow_mut().record(self.aig, i, &state, &ins);
             }
@@ -1680,9 +1832,9 @@ impl Refute<'_, '_> {
 /// otherwise, and when it runs out again, the item is dropped, which only weakens the set. A
 /// learned clause follows from the clauses, and the solver now also holds hypotheses of later
 /// calls, all true of the same frame-0 states: an answer of the second call is the answer of
-/// the plain encoding, and a model extends to all hypotheses as for any call. An item spends
-/// the limit of a call at most twice per round. It runs inside the serial loop of the round's
-/// calls and costs its calls.
+/// the plain encoding, and a model is refined to satisfy all hypotheses as for any call. An
+/// item spends the limit of a call at most twice per round. It runs inside the serial loop of
+/// the round's calls and costs its calls.
 #[allow(
     clippy::too_many_arguments,
     reason = "the solver of the group, the items and the results of the round"
@@ -1691,7 +1843,8 @@ fn retry_group(
     run: &Run,
     conflicts: u64,
     s: &mut BatSolver,
-    t: &Tseitin,
+    t: &mut Tseitin,
+    hy: &mut Hyps<'_>,
     refute: &Refute<'_, '_>,
     retry: &[(usize, SLit, u64)],
     alive: &mut [bool],
@@ -1708,20 +1861,15 @@ fn retry_group(
             continue;
         }
         let res = if log.calls > calls {
-            let c0 = s.stats().conflicts;
-            let r = run.solve_within(s, &[sv], check);
             log.retries += 1;
-            log.calls += 1;
-            log.assumed += 1;
-            log.conflicts += s.stats().conflicts - c0;
-            Some(r?)
+            Some(hy.solve(run, check, s, t, sv, log)?)
         } else {
             None
         };
         match res {
-            Some(SatResult::Unsat(_)) => log.retried += 1,
-            Some(SatResult::Sat(model)) => refute.drop_item(i, t, &model, alive, log, out),
-            Some(SatResult::Exhausted) | None => {
+            Some(Answer::Unsat) => log.retried += 1,
+            Some(Answer::Cti) => refute.drop_item(i, hy, t, alive, log, out),
+            Some(Answer::Exhausted) | None => {
                 log.exhausted += 1;
                 log.dropped += 1;
                 alive[i] = false;
@@ -1787,12 +1935,13 @@ mod tests {
             raw_drops: Vec::new(),
             exhausted_now: Vec::new(),
         };
-        let t = Tseitin::new();
+        let mut t = Tseitin::new();
         let r = retry_group(
             &run,
             conflicts,
             s,
-            &t,
+            &mut t,
+            &mut Hyps::new(&[], &[]),
             &refute,
             &[(0, sv, 0)],
             &mut alive,
@@ -1867,5 +2016,92 @@ mod tests {
         assert!(!alive);
         assert_eq!((log.retries, log.exhausted), (0, 1));
         assert_eq!(out.exhausted_now, vec![0]);
+    }
+
+    /// A chain `y1 == y2`, `y2 == y3`, ..., `y(n-1) == yn`, `!yn` of `n` hypotheses and the
+    /// query `y1`: unsatisfiable under all of them, satisfiable under any `n - 1`. No root of
+    /// a hypothesis is in the cone of the query, so the start set is empty.
+    fn chain(n: usize, refine: bool) -> (Answer, RoundLog) {
+        let (a, log, _) = chain_padded(n, refine, 0);
+        (a, log)
+    }
+
+    /// [`chain`] in a model with `pad` more nodes that no hypothesis or query reads; also
+    /// the nodes the refinement evaluated.
+    fn chain_padded(n: usize, refine: bool, pad: usize) -> (Answer, RoundLog, u64) {
+        let mut g = Graph::new();
+        let y: Vec<G> = (0..n)
+            .map(|k| g.leaf(Leaf::Latch(u32::try_from(k).unwrap_or(0))))
+            .collect();
+        let mut junk = g.leaf(Leaf::In1(0));
+        for k in 0..pad {
+            let leaf = g.leaf(Leaf::In0(u32::try_from(k).unwrap_or(0)));
+            junk = g.and(junk, leaf);
+        }
+        let mut hyps: Vec<G> = (0..n - 1).map(|k| g.eq(y[k], y[k + 1])).collect();
+        hyps.push(y[n - 1] ^ 1);
+        let run = Run::new(SearchBudget {
+            conflicts: None,
+            work: u64::MAX,
+            backstop: Duration::from_secs(60),
+            rounds: 100,
+        });
+        let mut hy = Hyps::new(&g.nodes, &hyps);
+        if !refine {
+            hy = hy.without_refinement();
+        }
+        let (mut s, mut t, mut log) = (BatSolver::new(), Tseitin::new(), RoundLog::default());
+        let sv = t.lit(&g.nodes, &mut s, y[0]);
+        hy.assert_inside(&[node(y[0])], &mut t, &mut s);
+        let check = StepCheck::Each {
+            conflicts: 1000,
+            lanes: false,
+        };
+        let a = hy
+            .solve(&run, check, &mut s, &mut t, sv, &mut log)
+            .unwrap_or_else(|e| panic!("{e:?}"));
+        let _ = junk;
+        (a, log, hy.evals)
+    }
+
+    #[test]
+    fn the_work_of_the_refinement_is_bounded_by_the_cones_not_by_the_model() {
+        let n = 8;
+        let (a, log, small) = chain_padded(n, true, 0);
+        let (b, _, padded) = chain_padded(n, true, 20_000);
+        assert!(matches!(a, Answer::Unsat) && matches!(b, Answer::Unsat));
+        // The cones of the hypotheses: n leaves, n - 1 equalities of three gates each. Each
+        // pass evaluates the cones of the hypotheses not held yet, each node once per model.
+        let cones = (n + 3 * (n - 1)) as u64;
+        assert!(
+            small <= log.refines * cones,
+            "{small} > {} * {cones}",
+            log.refines
+        );
+        // 20,000 more nodes in the model change nothing.
+        assert_eq!(small, padded);
+    }
+
+    #[test]
+    fn a_hypothesis_outside_the_cone_of_the_item_keeps_it() {
+        let (a, log) = chain(2, true);
+        assert!(matches!(a, Answer::Unsat));
+        assert_eq!((log.refines, log.calls), (2, 3));
+    }
+
+    #[test]
+    fn without_the_refinement_that_item_is_dropped_wrongly() {
+        let (a, log) = chain(2, false);
+        assert!(matches!(a, Answer::Cti));
+        assert_eq!((log.refines, log.calls), (0, 1));
+    }
+
+    #[test]
+    fn the_refinement_ends_and_counts_one_pass_per_hypothesis_added() {
+        for n in [3, 8, 40] {
+            let (a, log) = chain(n, true);
+            assert!(matches!(a, Answer::Unsat), "{n}");
+            assert_eq!((log.refines, log.calls), (n as u64, n as u64 + 1), "{n}");
+        }
     }
 }
