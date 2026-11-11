@@ -26,7 +26,7 @@ The list is the set of rules that the reference router's checker turns into cons
 | Antenna (`ANTENNAMODEL`, ratios, PWL tables) | no | every layer | no (antenna checker) | `antenna` |
 | `NONDEFAULTRULE` | no | no | yes | `RouteRules::non_default_rules` |
 
-The ISPD 2018 sample technology LEF of the reference router's tests uses only classic statements, all of which the library holds. The ISPD 2019 LEFs are not held locally, so their `LEF58_*` subset is not checked here.
+The ISPD 2018 sample technology LEF of the reference router's tests uses only classic statements, all of which the library holds. The two ISPD 2019 technology LEFs (the 2000 DBU technology with `LEF58_CORNERSPACING` and the 1000 DBU technology without `LEF58_*`; sources in `crates/sc-io/testdata/lef/ispd19/sources.toml`) read with no lost layer rule: they use only the classic statements, cut `ADJACENTCUTS` spacing and `LEF58_CORNERSPACING` with `EXCEPTEOL`, all held. Their notes are global settings, the property declaration, `FOREIGN` and the pin `SHAPE` of the cells, and the obsolete `TOPOFSTACKONLY` of a via (a keyword without `;`).
 
 A rule the library does not model drops its statement with a "rule lost" note (`LEF0003`) that names the clause: on the two kits this happens for no layer rule. Properties outside the list (routing-layer `LEF58_SPACINGTABLE`, `LEF58_MINSTEP`, `LEF58_AREA` and others), and clauses the checker itself skips (`EXCEPTEXACTWIDTH`, `FILLCONCAVECORNER`, `WITHCUT`, `SAMEMASK` of a cut table, ...), are noted the same way.
 

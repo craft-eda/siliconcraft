@@ -169,7 +169,7 @@ need = "Every routing rule the reference checker enforces on sky130, ASAP7 and t
 reference = "odb lefin (LEF58 parsers), drt io"
 status = "in-progress"
 issues = [1073]
-note = "LEF58_SPACING end of line, LEF58_EOLKEEPOUT, LEF58_CORNERSPACING, LEF58_WIDTHTABLE, LEF58_PITCH, LEF58_RIGHTWAYONGRIDONLY, LEF58_RECTONLY, LEF58_TYPE, cut LEF58_CUTCLASS, LEF58_SPACINGTABLE and LEF58_ENCLOSURE, MINSIZE, MINIMUMCUT, layer antenna rules and NONDEFAULTRULE are in .sclib; other LEF58 properties and clauses are noted as lost. The ASAP7 and sky130 tech LEFs read with no lost layer rule. Routing layer LEF58_SPACINGTABLE, LEF58_MINSTEP, LEF58_AREA and pin antenna areas are not read"
+note = "LEF58_SPACING end of line, LEF58_EOLKEEPOUT, LEF58_CORNERSPACING, LEF58_WIDTHTABLE, LEF58_PITCH, LEF58_RIGHTWAYONGRIDONLY, LEF58_RECTONLY, LEF58_TYPE, cut LEF58_CUTCLASS, LEF58_SPACINGTABLE and LEF58_ENCLOSURE, MINSIZE, MINIMUMCUT, layer antenna rules and NONDEFAULTRULE are in .sclib; other LEF58 properties and clauses are noted as lost. The ASAP7, sky130 and ISPD 2019 tech LEFs read with no lost layer rule. Routing layer LEF58_SPACINGTABLE, LEF58_MINSTEP, LEF58_AREA and pin antenna areas are not read"
 
 [[capability]]
 area = "Formats"

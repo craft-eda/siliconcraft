@@ -9,7 +9,8 @@
 
 use sc_api::diag::{Diagnostic, Severity};
 use sc_db::library::{
-    ConvexOnly, CornerKind, CutEnclosureKind, EnclosureSide, LayerRules, SpacingTable,
+    ConvexOnly, CornerKind, CutEnclosureKind, CutSpacing, EnclosureSide, LayerRules, SpacingRule,
+    SpacingTable,
 };
 use sc_io::lef::{Lef, read};
 
@@ -245,4 +246,131 @@ fn sky130_antenna_rules_are_read() {
     let mcon = rules(&lef, "mcon");
     assert_eq!(mcon.antenna[0].oxide, 1);
     assert!(mcon.antenna[0].diff_area_ratio.is_some());
+}
+
+fn ispd19(name: &str) -> (Lef, Vec<Diagnostic>) {
+    let path = std::path::Path::new(crate::manifest_dir())
+        .join("testdata/lef/ispd19")
+        .join(format!("{name}.lef"));
+    tech(&path)
+}
+
+/// The first technology of the ISPD 2019 contest (database unit 2000, `LEF58_CORNERSPACING`).
+fn ispd19_a() -> (Lef, Vec<Diagnostic>) {
+    ispd19("ispd19_sample4")
+}
+
+/// The second technology (database unit 1000, no `LEF58` properties).
+fn ispd19_b() -> (Lef, Vec<Diagnostic>) {
+    ispd19("ispd19_test4")
+}
+
+#[test]
+fn ispd19_tech_lefs_lose_no_rule() {
+    // Only statements that carry no rule of the reference checker are noted: the global
+    // settings, the property declaration, the link of a cell to its layout, the pin shape kind
+    // and the obsolete via keyword.
+    let (_, diags) = ispd19_a();
+    assert!(
+        diags.iter().all(|d| d.severity() != Severity::Error),
+        "{diags:?}"
+    );
+    assert_eq!(
+        folded(&diags),
+        [
+            "LEF0003 MACRO: FOREIGN",
+            "LEF0003 PIN: SHAPE",
+            "LEF0003 top: CLEARANCEMEASURE",
+            "LEF0003 top: PROPERTYDEFINITIONS",
+            "LEF0003 top: USEMINSPACING",
+        ],
+        "{diags:#?}"
+    );
+    let (_, diags) = ispd19_b();
+    assert!(
+        diags.iter().all(|d| d.severity() != Severity::Error),
+        "{diags:?}"
+    );
+    assert_eq!(
+        folded(&diags),
+        [
+            "LEF0003 MACRO: FOREIGN",
+            "LEF0003 VIA: TOPOFSTACKONLY",
+            "LEF0003 top: CLEARANCEMEASURE",
+            "LEF0003 top: NAMESCASESENSITIVE",
+            "LEF0003 top: USEMINSPACING",
+        ],
+        "{diags:#?}"
+    );
+}
+
+#[test]
+fn ispd19_second_technology_reads_obsolete_via_keyword() {
+    let (lef, diags) = ispd19_b();
+    // Six vias carry the keyword, which stands alone without a `;`: each keeps its three layers.
+    let note = diags
+        .iter()
+        .find(|d| d.payload["construct"] == "TOPOFSTACKONLY")
+        .unwrap();
+    assert_eq!(note.payload["count"], 6);
+    assert!(note.message.contains("(6 times)"), "{}", note.message);
+    let stack = lef.vias.iter().find(|v| v.name == "VIA23_stack_N").unwrap();
+    assert!(stack.default);
+    let layers: Vec<&str> = stack.layers.iter().map(|l| l.name.as_str()).collect();
+    assert_eq!(layers, ["metal2", "via2", "metal3"]);
+    assert_eq!(stack.layers[0].rects, [[-0.05, -0.09, 0.05, 0.43]]);
+}
+
+#[test]
+fn ispd19_first_technology_rules_are_read() {
+    let (lef, _) = ispd19_a();
+    // Metal2: two end-of-line spacings, the second with a parallel edge.
+    let m2 = rules(&lef, "Metal2");
+    let eols: Vec<_> = m2
+        .spacing
+        .iter()
+        .filter_map(|s| match &s.rule {
+            SpacingRule::EndOfLine {
+                width,
+                within,
+                parallel,
+            } => Some((s.min, *width, *within, parallel.as_ref())),
+            _ => None,
+        })
+        .collect();
+    let [(s1, w1, d1, p1), (s2, _, _, p2)] = &eols[..] else {
+        panic!("{eols:?}")
+    };
+    assert_eq!((*s1, *w1, *d1), (0.08, 0.08, 0.025));
+    assert!(p1.is_none());
+    let pe = p2.unwrap();
+    assert_eq!((*s2, pe.space, pe.within), (0.10, 0.10, 0.025));
+    // LEF58_CORNERSPACING "CORNERSPACING CONVEXCORNER EXCEPTEOL 0.08 WIDTH 0.00 SPACING 0.10 ..."
+    let [cs] = &m2.corner_spacing[..] else {
+        panic!()
+    };
+    let CornerKind::Convex {
+        only: None,
+        except_eol: Some(x),
+        ..
+    } = &cs.corner
+    else {
+        panic!("{:?}", cs.corner)
+    };
+    assert_eq!(
+        (x.eol_width, x.jog_length, x.edge_length, x.include_l_shape),
+        (0.08, None, None, false)
+    );
+    let rows: Vec<_> = cs.rows.iter().map(|r| (r.width, r.spacing)).collect();
+    assert_eq!(rows, [(0.0, 0.10), (0.20, 0.20), (0.50, 0.30)]);
+    // Via2: SPACING 0.155 ADJACENTCUTS 3 WITHIN 0.200.
+    let v2 = rules(&lef, "Via2");
+    assert!(v2.spacing.iter().any(|s| s.min == 0.155
+        && matches!(
+            s.rule,
+            SpacingRule::Cut {
+                kind: CutSpacing::AdjacentCuts { cuts: 3, within, except_same_pg: false },
+                ..
+            } if within == 0.2
+        )));
 }

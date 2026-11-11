@@ -423,6 +423,14 @@ impl<'a> Reader<'a> {
         } else {
             ctx
         };
+        // `TOPOFSTACKONLY` is a lone keyword without `;` (Si2 lef.y, rule via_other_option).
+        if ctx == "VIA"
+            && kw == "TOPOFSTACKONLY"
+            && let Some(row) = constructs::find(ctx, kw)
+        {
+            self.tally.ignored(LEF0003, ctx, kw, k.span(), row.note);
+            return Ok(());
+        }
         match constructs::find(ctx, kw) {
             Some(row) => match row.support {
                 Support::Supported => {
@@ -1816,6 +1824,28 @@ END met1
             "{}",
             diags[0].message
         );
+    }
+
+    #[test]
+    fn via_top_of_stack_only_has_no_semicolon_and_is_noted() {
+        // The keyword stands alone (Si2 lef.y rule via_other_option): the layer that follows is
+        // not swallowed by it, on the header line or on its own.
+        for head in ["VIA v DEFAULT TOPOFSTACKONLY", "VIA v\n TOPOFSTACKONLY\n"] {
+            let src = format!(
+                "{head}\n LAYER m1 ;\n RECT 0 0 1 1 ;\n LAYER v1 ;\n RECT 0 0 1 1 ;\nEND v\n"
+            );
+            let (lef, diags) = read(src.as_bytes(), "t.lef").unwrap();
+            assert_eq!(lef.vias[0].layers.len(), 2, "{head}");
+            assert_eq!(diags.len(), 1, "{diags:?}");
+            assert_eq!(diags[0].code(), LEF0003);
+            assert_eq!(diags[0].payload["construct"], "TOPOFSTACKONLY");
+            assert_eq!(diags[0].payload["context"], "VIA");
+            assert!(
+                diags[0].message.contains("obsolete"),
+                "{}",
+                diags[0].message
+            );
+        }
     }
 
     #[test]

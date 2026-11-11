@@ -114,6 +114,7 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
         "ROWCOL", "ORIGIN", "OFFSET", "PATTERN", "RESISTANCE", "LAYER", "RECT", "POLYGON");
     Error("VIA", "multi-patterning masks are not supported"; "RECT MASK", "POLYGON MASK");
     Ignored("VIA", "custom properties are lost"; "PROPERTY");
+    Ignored("VIA", "obsolete since 5.6, no meaning for the library"; "TOPOFSTACKONLY");
     Supported("VIARULE", ""; "LAYER", "VIA");
     Ignored("VIARULE", "custom properties are lost"; "PROPERTY");
     Supported("VIARULE LAYER", ""; "DIRECTION", "WIDTH");
