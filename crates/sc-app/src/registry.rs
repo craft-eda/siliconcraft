@@ -353,7 +353,7 @@ impl Registry {
         if let Some(d) = check_live_lists(id, &meta) {
             return Some(d);
         }
-        if meta.servable && meta.kind != CommandKind::Query {
+        if meta.servable() && meta.kind != CommandKind::Query {
             return Some(err(
                 codes::SERVABLE_MUTATION,
                 format!("command `{id}` is servable but is not a query"),

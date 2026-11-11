@@ -418,14 +418,11 @@ fn tree_latency(
     // On a served view the latency comes from the served timer: its clock values are those of a
     // clock network timer bit for bit (the same pre-pass), and nothing is built.
     if let Some(model) = crate::timing::served_model(ctx) {
-        let mut t = match crate::served_timing::TimerModel::lease(model) {
-            Ok(t) => t,
-            Err(_) => {
-                return Err(Diagnostic::new(
-                    crate::codes::SERVED_TIMER_BUSY,
-                    "the timer of the served view is in use by another request; ask again",
-                ));
-            }
+        let Ok(mut t) = crate::served_timing::TimerModel::lease(model) else {
+            return Err(Diagnostic::new(
+                crate::codes::SERVED_TIMER_BUSY,
+                "the timer of the served view is in use by another request; ask again",
+            ));
         };
         let sinks = t.clock_latency(&ctx.env.job)?;
         return tree_latencies(&*t, &sinks, rec.trees()).map(Some);

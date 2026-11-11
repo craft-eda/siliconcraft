@@ -396,15 +396,15 @@ fn the_path_pages_are_what_a_session_gives_for_the_same_flags() {
             assert_eq!(r["launch"], w["launch"]);
         }
         // A page of one path with the detail is what a session gives with the same flags.
-        for n in 0..all.len() {
+        for (n, w) in all.iter().enumerate() {
             let p = json!({"check": check, "skip": n, "count": 1, "detail": true});
             let want = run(&reg, "timing.paths", &mut ctx, p.clone());
             let (status, got) = paths(&server, p);
             assert_eq!(status, 200, "{got}");
             assert_eq!(rows(&got), rows(&want));
             let g = &rows(&got)[0];
-            assert_eq!(g["endpoint"], all[n]["endpoint"]);
-            assert_eq!(g["slack"], all[n]["slack"]);
+            assert_eq!(g["endpoint"], w["endpoint"]);
+            assert_eq!(g["slack"], w["slack"]);
             assert!(g["launch"]["propagated"].is_boolean());
             assert!(delay(g).is_finite());
             // The delay is the arrival less the arrival of the launch clock.

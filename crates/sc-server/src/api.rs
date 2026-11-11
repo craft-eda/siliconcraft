@@ -417,10 +417,13 @@ async fn cmd_run(
     let Some(registry) = state.registry() else {
         return error_reply(&ApiError::internal("the commands are not available"));
     };
-    let Some(meta) = registry.command(name).map(|c| c.meta()) else {
+    let Some(meta) = registry
+        .command(name)
+        .map(sc_api::command::ErasedCommand::meta)
+    else {
         return error_reply(&ApiError::not_found("unknown command"));
     };
-    if !meta.servable {
+    if !meta.servable() {
         return error_reply(&ApiError::new(
             StatusCode::FORBIDDEN,
             "not_servable",
@@ -434,7 +437,7 @@ async fn cmd_run(
     if params.is_null() {
         params = json!({});
     }
-    let model = if meta.needs_timer {
+    let model = if meta.needs_timer() {
         match timer_or_state(&view) {
             Ok(m) => Some(m),
             Err(r) => return r,
@@ -476,6 +479,17 @@ async fn cmd_run(
         Ok(Err(e)) => error_reply(&e),
         Err(_) => error_reply(&ApiError::internal("the command did not finish")),
     }
+}
+
+/// `POST /v1/{cid}/cmd/{name}`: the parameters are the JSON body.
+async fn cmd_post(
+    state: &Arc<State>,
+    req: Request<Incoming>,
+    cid: &str,
+    name: &str,
+) -> Response<Full<Bytes>> {
+    let params = body_json::<Value>(req, state.hub.config.max_body).await;
+    cmd_run(state, cid, name, params).await
 }
 
 fn status_json(state: &State) -> Value {
@@ -618,6 +632,7 @@ async fn post(state: &State, req: Request<Incoming>, parts: &[&str]) -> Result<V
 
 /// Routes one request. Tiles and metadata are answered inline (a slice of the memory map);
 /// queries go to the blocking pool; commands go to the session thread.
+#[allow(clippy::too_many_lines, reason = "one arm per route")]
 pub(crate) async fn route(state: Arc<State>, req: Request<Incoming>) -> Response<Full<Bytes>> {
     let is_post = req.method() == Method::POST;
     if req.method() != Method::GET && !is_post {
@@ -642,8 +657,7 @@ pub(crate) async fn route(state: Arc<State>, req: Request<Incoming>) -> Response
     let path = req.uri().path().to_owned();
     let parts: Vec<&str> = path.split('/').collect();
     if is_post && let ["", "v1", cid, "cmd", name] = parts.as_slice() {
-        let params = body_json::<Value>(req, config.max_body).await;
-        return cmd_run(&state, cid, name, params).await;
+        return cmd_post(&state, req, cid, name).await;
     }
     if is_post {
         return match post(&state, req, &parts).await {

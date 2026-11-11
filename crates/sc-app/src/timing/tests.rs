@@ -2201,7 +2201,7 @@ fn timing_paths_flags_page_the_same_order_and_keep_the_plain_output() {
     )
     .unwrap();
     assert_eq!(range["paths"].as_array().unwrap().len(), 1);
-    assert_eq!(range["scanned"].as_u64().unwrap() >= 1, true);
+    assert!(range["scanned"].as_u64().unwrap() >= 1);
 }
 
 /// `timing.summary` gives the figures of the timer: the worst slack of the golden design is the
@@ -2239,11 +2239,14 @@ fn timing_summary_gives_the_figures_and_a_histogram_of_the_endpoint_slacks() {
 #[test]
 fn the_servable_commands_are_the_read_only_queries_a_viewer_asks() {
     let reg = standard();
-    let servable: Vec<(&str, bool)> = reg
+    let metas: Vec<_> = reg
         .commands()
-        .map(|c| c.meta())
-        .filter(|m| m.servable)
-        .map(|m| (m.id, m.needs_timer))
+        .map(sc_api::command::ErasedCommand::meta)
+        .collect();
+    let servable: Vec<(&str, bool)> = metas
+        .iter()
+        .filter(|m| m.servable())
+        .map(|m| (m.id, m.needs_timer()))
         .collect();
     assert_eq!(
         servable,
@@ -2257,9 +2260,9 @@ fn the_servable_commands_are_the_read_only_queries_a_viewer_asks() {
         ]
     );
     assert!(
-        reg.commands()
-            .map(|c| c.meta())
-            .filter(|m| m.servable)
+        metas
+            .iter()
+            .filter(|m| m.servable())
             .all(|m| m.kind == CommandKind::Query)
     );
 }

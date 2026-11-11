@@ -387,7 +387,7 @@ fn the_automatic_histogram_has_a_round_width_and_zero_on_an_edge() {
     assert_eq!(h.counts[11], 1);
     assert_eq!(h.counts[12], 2);
     assert_eq!(h.counts[60], 1);
-    assert!((h.first / h.width).fract() == 0.0);
+    assert_eq!((h.first / h.width).fract(), 0.0);
     // The smallest width that fits: one more bin would be 65.
     slacks.push(520.0);
     assert_eq!(auto_histogram(&slacks).width, 20.0);
