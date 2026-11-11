@@ -113,6 +113,9 @@ pub(super) struct Kit<'a> {
     pub hops: bool,
     /// Wrong-way wiring.
     pub ww: WrongWay,
+    /// The reach of a via of the input from its origin: the access vias that a window chooses
+    /// extend this far beyond its edge.
+    pub extent: i32,
 }
 
 impl Kit<'_> {
@@ -282,6 +285,13 @@ pub(super) struct Extra {
     pub at: Point,
     /// The edges: other node and cost, sorted by node.
     pub edges: Vec<(u32, u32)>,
+    /// True for a node made for an access point that a pin may end at and for the nodes made to
+    /// join it to the lines: a path enters it only as its end and leaves it only when it starts
+    /// there. Its edges carry no marks, so a path through it would cross other metal unpriced.
+    pub target_only: bool,
+    /// True for the node of the access point itself, false for the nodes that join it to the
+    /// lines (only with `target_only`).
+    pub point: bool,
 }
 
 /// Which mark of a pad a region sets ([`WindowGraph::mark_overlap`]).
@@ -353,6 +363,10 @@ pub(super) struct WindowGraph {
     pub grids: Vec<Grid>,
     /// The extra nodes, after every grid node.
     pub extras: Vec<Extra>,
+    /// The extra of each point, by layer and point: the lookup of `make_extra`.
+    extra_at: std::collections::BTreeMap<(u8, i32, i32), u32>,
+    /// True while the nodes of an alternative access point are made.
+    building_alt: bool,
     /// The first extra node.
     pub first_extra: u32,
     /// The first search state of the extra nodes.
@@ -568,6 +582,8 @@ impl WindowGraph {
         WindowGraph {
             grids,
             extras: Vec::new(),
+            extra_at: std::collections::BTreeMap::new(),
+            building_alt: false,
             first_extra: base as u32,
             first_extra_state: state as u32,
             links: Vec::new(),
@@ -630,20 +646,23 @@ impl WindowGraph {
     }
 
     fn make_extra(&mut self, layer: u8, at: Point) -> u32 {
-        // Extras of one window are few; a repeat is found among those of its point.
-        if let Some(k) = self
-            .extras
-            .iter()
-            .position(|e| e.layer == layer && e.at == at)
-        {
-            return self.first_extra + k as u32;
+        // A repeat is found by its point; the lookup is a map, as a pin has several points.
+        if let Some(&n) = self.extra_at.get(&(layer, at.x, at.y)) {
+            if !self.building_alt {
+                self.extras[(n - self.first_extra) as usize].target_only = false;
+            }
+            return n;
         }
         self.extras.push(Extra {
             layer,
             at,
             edges: Vec::new(),
+            target_only: self.building_alt,
+            point: false,
         });
-        self.first_extra + (self.extras.len() - 1) as u32
+        let n = self.first_extra + (self.extras.len() - 1) as u32;
+        self.extra_at.insert((layer, at.x, at.y), n);
+        n
     }
 
     fn link(&mut self, a: u32, b: u32, cost: u32) {
@@ -701,6 +720,27 @@ impl WindowGraph {
                 Some(e)
             }
         }
+    }
+
+    /// [`WindowGraph::terminal`] for an access point other than the preferred one: the nodes it
+    /// makes are [`Extra::target_only`].
+    pub fn terminal_alt(
+        &mut self,
+        kit: &Kit<'_>,
+        l: usize,
+        at: Point,
+        via_cost: u32,
+    ) -> Option<u32> {
+        self.building_alt = true;
+        let n = self.terminal(kit, l, at, via_cost);
+        self.building_alt = false;
+        if let Some(n) = n
+            && n >= self.first_extra
+        {
+            let e = &mut self.extras[(n - self.first_extra) as usize];
+            e.point = e.target_only;
+        }
+        n
     }
 
     /// The node of a point of a terminal, made when it is no crossing. `None` when the layer
@@ -1760,6 +1800,7 @@ mod tests {
                 ends,
                 hops: true,
                 ww: super::WrongWay::default(),
+                extent: 0,
             };
             let uses: Vec<LayerUse> = (0..2)
                 .map(|_| LayerUse {
@@ -1843,6 +1884,7 @@ mod tests {
             ends: false,
             hops: false,
             ww: super::WrongWay::default(),
+            extent: 0,
         };
         let uses: Vec<LayerUse> = (0..2)
             .map(|_| LayerUse {
@@ -1914,6 +1956,7 @@ mod tests {
                 every,
                 near,
             },
+            extent: 0,
         };
         let uses: Vec<LayerUse> = (0..2)
             .map(|_| LayerUse {
@@ -2127,6 +2170,7 @@ mod tests {
             ends: true,
             hops: false,
             ww: super::WrongWay::default(),
+            extent: 0,
         };
         let uses: Vec<LayerUse> = (0..2)
             .map(|_| LayerUse {

@@ -31,14 +31,16 @@
 )]
 
 use sc_core::geom::{Point, Rect};
-use sc_drc::{Engine, Owner, Store};
+use std::sync::Arc;
+
+use sc_drc::{Class, Engine, Owner, Rule, Scope, Shape, Store};
 
 use super::graph::{
     CLS_DOWN, CLS_HI, CLS_LO, CLS_START, CLS_UP, EMPTY, END_DOWN, END_UP, END_WIRE, Kit, LayerUse,
     MANY, NONE, WindowGraph, gap_strip, gap_violates,
 };
 use super::prep::{Crossing, Piece, Window};
-use super::{DetailedInput, DetailedOptions, RoutedVia, RoutedWire};
+use super::{DetailedInput, DetailedOptions, RoutedVia, RoutedWire, Terminal};
 use crate::search::{MAX_BACK, SearchGraph, SearchWork, ring_for};
 
 /// The tree nodes that start a search are those whose heuristic is within this many track
@@ -57,6 +59,8 @@ pub(super) struct Prices {
     pub outside: u64,
     /// The length factor of a wrong-way step.
     pub across: u64,
+    /// The price of ending a pin at a point other than the preferred one.
+    pub access: u64,
 }
 
 impl Prices {
@@ -69,6 +73,7 @@ impl Prices {
             min_area: u64::from(o.min_area_cost) * 16,
             outside: u64::from(o.outside_guide),
             across: u64::from(o.wrong_way_factor),
+            access: u64::from(o.access_cost) * 16,
         }
     }
 }
@@ -104,6 +109,27 @@ pub(super) struct WindowOut {
     pub queue_changed: u64,
     /// The most times one piece was routed in the loop.
     pub queue_most_tries: u32,
+    /// The pins that ended at a point other than the preferred one, in piece order.
+    pub chosen: Vec<Pick>,
+    /// Alternative points offered, and left out.
+    pub alt_points: u64,
+    /// See `DetailedStats::alt_rejected`.
+    pub alt_rejected: u64,
+    /// The pins (net, pin) whose preferred point is off the graph, sorted.
+    pub off_grid: Vec<(u32, u32)>,
+    /// Of those, the pins that have at least one other point on the graph.
+    pub off_grid_alt: u64,
+}
+
+/// A pin that ended at one of its other access points.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Pick {
+    /// The net, an index into the input.
+    pub net: u32,
+    /// The pin, an index into the terminals of the net.
+    pub pin: u32,
+    /// The point it ended at.
+    pub at: Terminal,
 }
 
 /// The box of an aim in cost positions, and its layer: x, x, y, y, layer.
@@ -134,6 +160,8 @@ struct NetView<'a> {
     guide: &'a [bool],
     /// Per node the epoch at which it is an unconnected terminal.
     target: &'a [u32],
+    /// Per node the epoch at which it is a start of the search.
+    source: &'a [u32],
     epoch: u32,
     /// Per node: true when stopping there needs the minimum-area price (an access via pad).
     pad: &'a [bool],
@@ -480,6 +508,38 @@ impl NetView<'_> {
     }
 }
 
+impl NetView<'_> {
+    /// True when the point or joint `to` (an extra node) may be entered from a line.
+    fn open(&self, to: u32) -> bool {
+        let e = &self.g.extras[(to - self.g.first_extra) as usize];
+        if !e.target_only {
+            return true;
+        }
+        if e.point {
+            return self.target[to as usize] == self.epoch;
+        }
+        e.edges.iter().any(|&(m, _)| {
+            m >= self.g.first_extra
+                && self.g.extras[(m - self.g.first_extra) as usize].point
+                && self.target[m as usize] == self.epoch
+        })
+    }
+
+    /// True when the extra node `n` is a target or a start of this search.
+    fn is_end(&self, n: u32) -> bool {
+        self.target[n as usize] == self.epoch || self.source[n as usize] == self.epoch
+    }
+
+    /// True when a point beside the joint `e` is a start of this search.
+    fn beside_start(&self, e: &super::graph::Extra) -> bool {
+        e.edges.iter().any(|&(m, _)| {
+            m >= self.g.first_extra
+                && self.g.extras[(m - self.g.first_extra) as usize].point
+                && self.source[m as usize] == self.epoch
+        })
+    }
+}
+
 impl SearchGraph for NetView<'_> {
     fn nodes(&self) -> usize {
         self.states
@@ -555,11 +615,33 @@ impl SearchGraph for NetView<'_> {
     fn edges(&self, v: u32, back: &[u32], mut f: impl FnMut(u32, u64, u64)) {
         let Some((l, i, c, k, cls)) = self.decode_cls(v) else {
             let e = &self.g.extras[(v - self.g.first_extra_state) as usize];
+            // The node of an access point is left only by a search that starts there; a node that
+            // joins it to the lines is no way across: it leads to a point that is a target or a
+            // start, and to the lines only behind a start.
+            let first_extra = self.g.first_extra;
+            let from_source =
+                self.source[(v - self.g.first_extra_state + first_extra) as usize] == self.epoch;
+            if e.target_only && e.point && !from_source {
+                return;
+            }
+            let joint = e.target_only && !e.point;
+            let behind_start = joint && self.beside_start(e);
             for &(to, cost) in &e.edges {
-                if to >= self.g.first_extra {
-                    let s = self.g.first_extra_state + (to - self.g.first_extra);
+                if to >= first_extra {
+                    let t = &self.g.extras[(to - first_extra) as usize];
+                    if joint {
+                        if !(t.point && self.is_end(to)) {
+                            continue;
+                        }
+                    } else if t.target_only && !(self.open(to) || (from_source && !t.point)) {
+                        continue;
+                    }
+                    let s = self.g.first_extra_state + (to - first_extra);
                     f(s, u64::from(cost), self.heuristic(s));
                 } else {
+                    if joint && !behind_start {
+                        continue;
+                    }
                     let tl = self.g.layer_of(to);
                     let g = &self.g.grids[tl];
                     let (ti, tc) = self.g.split(tl, to);
@@ -771,6 +853,11 @@ impl SearchGraph for NetView<'_> {
         // Links to extra nodes.
         for &(_, to) in self.g.links_of(g.node(i, c)) {
             let e = &self.g.extras[(to - self.g.first_extra) as usize];
+            // A node made for an access point is entered only as the end of a path, and a node
+            // that joins it to the lines only in front of a point that is a target.
+            if !self.open(to) {
+                continue;
+            }
             let Ok(k) = e.edges.binary_search_by_key(&g.node(i, c), |x| x.0) else {
                 continue;
             };
@@ -804,6 +891,15 @@ pub(super) struct Term {
     /// What a free crossing costs per node: the distance from where the pins of the net are, so
     /// that the windows of a long wire choose one track without knowing each other.
     pub price: Vec<u32>,
+    /// The pin (an index into the terminals of the net) when the nodes are its access points
+    /// and the route ends at one of them; the other fields below are per node.
+    pub pin: Option<u32>,
+    /// The index of the point of each node: 0 is the preferred one.
+    pub idx: Vec<u16>,
+    /// Stopping at the node takes the area price.
+    pub pads: Vec<bool>,
+    /// The point of each node.
+    pub pts: Vec<Terminal>,
 }
 
 impl Router<'_> {
@@ -926,6 +1022,36 @@ pub(super) fn route_window(
         usize::from(w.hi.0 - w.lo.0) + 1,
         usize::from(w.hi.1 - w.lo.1) + 1,
     );
+    // The other access points of each pin of each piece that lie in the window.
+    let mut alt_points = 0u64;
+    let cands: Vec<Vec<Vec<Terminal>>> = pieces
+        .iter()
+        .map(|p| {
+            let net = &input.nets[p.net as usize];
+            p.pins
+                .iter()
+                .map(|&ti| {
+                    let mut out = Vec::new();
+                    if options.access_points
+                        && let Some(alts) = net.alts.get(ti as usize)
+                    {
+                        for a in alts {
+                            let r = w.rect;
+                            if a.at.x < r.lo.x
+                                || a.at.x >= r.hi.x
+                                || a.at.y < r.lo.y
+                                || a.at.y >= r.hi.y
+                            {
+                                continue;
+                            }
+                            out.push(*a);
+                        }
+                    }
+                    out
+                })
+                .collect()
+        })
+        .collect();
     // What the nets use.
     let mut uses: Vec<LayerUse> = kit
         .layers
@@ -945,11 +1071,19 @@ pub(super) fn route_window(
             options.margin as usize,
         );
     }
-    for p in pieces {
+    for (k, p) in pieces.iter().enumerate() {
         let net = &input.nets[p.net as usize];
-        for &t in &p.pins {
+        for (pi, &t) in p.pins.iter().enumerate() {
             let t = &net.terminals[t as usize];
             force_near(kit, &mut uses, w.rect, usize::from(t.layer), t.at);
+            // Another point is a node when it is a crossing, or when the preferred one is off the
+            // lines too: only those keep their lines.
+            let pref_off = !on_tracks(kit, t);
+            for a in &cands[k][pi] {
+                if pref_off || on_tracks(kit, a) {
+                    force_near(kit, &mut uses, w.rect, usize::from(a.layer), a.at);
+                }
+            }
         }
         for &c in &p.crosses {
             if let Some((l, at)) = fixed_cross(cx, c) {
@@ -976,24 +1110,69 @@ pub(super) fn route_window(
     let mut terms: Vec<Vec<Term>> = Vec::with_capacity(pieces.len());
     // The terminals with a fixed point, for the queue of the window.
     let mut fixed_terms: Vec<Vec<FixedTerm>> = Vec::new();
-    for p in pieces {
+    let prices = Prices::of(options);
+    let mut off_grid: Vec<(u32, u32)> = Vec::new();
+    let mut off_grid_alt = 0u64;
+    for (k, p) in pieces.iter().enumerate() {
         let net = &input.nets[p.net as usize];
         let mut v: Vec<Term> = Vec::with_capacity(p.pins.len() + p.crosses.len());
         let mut fx: Vec<(u8, Point, Option<u32>, Term)> = Vec::new();
-        for &ti in &p.pins {
+        for (pi, &ti) in p.pins.iter().enumerate() {
             let term_index = ti;
             let t = &net.terminals[ti as usize];
             if let Some(node) =
                 graph.terminal(kit, usize::from(t.layer), t.at, options.via_cost * 16)
             {
-                let term = Term {
+                if node >= graph.first_extra {
+                    off_grid.push((p.net, ti));
+                }
+                let mut term = Term {
                     nodes: vec![node],
                     pad: t.via.is_some(),
                     free: None,
                     price: vec![0],
+                    ..Term::default()
                 };
                 if queue_on {
                     fx.push((t.layer, t.at, Some(term_index), term.clone()));
+                }
+                // The other points of the pin: the route ends at the best of the set.
+                let alts = &cands[k][pi];
+                if !alts.is_empty() {
+                    term.pin = Some(term_index);
+                    term.idx = vec![0];
+                    term.pads = vec![t.via.is_some()];
+                    term.pts = vec![*t];
+                    for (a, alt) in alts.iter().enumerate() {
+                        // A crossing of the graph. A point off the lines needs a stub and an
+                        // extra node whose edges carry no marks, so it is a node only of a pin
+                        // whose preferred point is off the lines as well, and only as the end
+                        // of a path.
+                        let Some(n) = (if node >= graph.first_extra {
+                            graph.terminal_alt(
+                                kit,
+                                usize::from(alt.layer),
+                                alt.at,
+                                options.via_cost * 16,
+                            )
+                        } else {
+                            graph.grid_node(kit, usize::from(alt.layer), alt.at)
+                        }) else {
+                            continue;
+                        };
+                        if term.nodes.contains(&n) {
+                            continue;
+                        }
+                        alt_points += 1;
+                        term.nodes.push(n);
+                        term.price.push(prices.access as u32);
+                        term.idx.push(a as u16 + 1);
+                        term.pads.push(alt.via.is_some());
+                        term.pts.push(*alt);
+                    }
+                }
+                if node >= graph.first_extra && term.nodes.len() > 1 {
+                    off_grid_alt += 1;
                 }
                 v.push(term);
             }
@@ -1006,6 +1185,7 @@ pub(super) fn route_window(
                         pad: false,
                         free: None,
                         price: vec![0],
+                        ..Term::default()
                     };
                     if queue_on {
                         fx.push((l, at, None, term.clone()));
@@ -1041,6 +1221,7 @@ pub(super) fn route_window(
                 pad: false,
                 free: Some(c),
                 price,
+                ..Term::default()
             });
         }
         terms.push(v);
@@ -1096,8 +1277,26 @@ pub(super) fn route_window(
             wire = we as usize;
             via = ve as usize;
         }
+        // The pads of the access vias an earlier window chose at other points.
+        for c in &e.chosen {
+            if let Some(v) = c.at.via
+                && let Some(r) = via_pad(input, v, kit.layers[usize::from(c.at.layer)].lib, c.at.at)
+                && touches(q, r)
+            {
+                graph.mark_metal(
+                    kit,
+                    usize::from(c.at.layer),
+                    r,
+                    input.nets[c.net as usize].id,
+                );
+            }
+        }
     }
+    off_grid.sort_unstable();
     let mut out = WindowOut {
+        off_grid,
+        off_grid_alt,
+        alt_points,
         nodes: u64::from(graph.first_extra) + graph.extras.len() as u64,
         states: u64::from(graph.first_extra_state) + graph.extras.len() as u64,
         ..WindowOut::default()
@@ -1116,6 +1315,12 @@ pub(super) fn route_window(
     };
     let mut routes: Vec<PieceRoute> = Vec::with_capacity(pieces.len());
     let none = Extra::default();
+    // The access vias other pins took at points other than their preferred ones: this window's
+    // and those of the earlier windows within reach.
+    let mut taken = Taken::new(kit, input);
+    for c in cx.earlier.iter().flat_map(|e| e.chosen.iter()) {
+        taken.push(input.nets[c.net as usize].id, c.at);
+    }
     for (k, p) in pieces.iter().enumerate() {
         // The box of the piece and the window.
         let m = search.margin;
@@ -1138,7 +1343,24 @@ pub(super) fn route_window(
             &terms[k],
             &none,
             &mut search,
+            &|pin, alt| {
+                let net = &input.nets[p.net as usize];
+                via_clean(cx, kit, input, net.id, &net.terminals[pin as usize], alt)
+                    && !clashes(cx, kit, input, net.id, &taken, alt)
+            },
         ));
+        let id = input.nets[p.net as usize].id;
+        if let Some(r) = routes.last() {
+            out.alt_rejected += r.rejected;
+            for &(pin, at) in &r.picked {
+                taken.push(id, at);
+                out.chosen.push(Pick {
+                    net: p.net,
+                    pin,
+                    at,
+                });
+            }
+        }
     }
     // The minimum area, then the output in the order of the pieces.
     for (k, p) in pieces.iter().enumerate() {
@@ -1156,7 +1378,15 @@ pub(super) fn route_window(
                 fixed.push(x);
             }
         }
-        out.extended += fix_min_area(&mut router, net, &p.pins, &fixed, &mut r.wires, &r.vias);
+        out.extended += fix_min_area(
+            &mut router,
+            net,
+            &p.pins,
+            &r.picked,
+            &fixed,
+            &mut r.wires,
+            &r.vias,
+        );
         out.cross.extend(r.cross.iter().copied());
         out.wires.extend_from_slice(&r.wires);
         out.vias.extend_from_slice(&r.vias);
@@ -1167,6 +1397,28 @@ pub(super) fn route_window(
     out.cross.sort_unstable_by_key(|x| x.0);
     out.cross.dedup_by_key(|x| x.0);
     if let Some(base) = base {
+        // The terminals the queue keeps are the points the pins ended at.
+        for (k, r) in routes.iter().enumerate() {
+            for &(pin, at) in &r.picked {
+                let Some(tm) = terms[k].iter().find(|x| x.pin == Some(pin)) else {
+                    continue;
+                };
+                let Some(q) = tm.pts.iter().position(|x| *x == at) else {
+                    continue;
+                };
+                if let Some(e) = fixed_terms[k].iter_mut().find(|e| e.2 == Some(pin)) {
+                    e.0 = at.layer;
+                    e.1 = at.at;
+                    e.3 = Term {
+                        nodes: vec![tm.nodes[q]],
+                        pad: tm.pads[q],
+                        free: None,
+                        price: vec![0],
+                        ..Term::default()
+                    };
+                }
+            }
+        }
         let failed: Vec<bool> = routes.iter().map(|r| r.failed).collect();
         super::repair::first_pass_queue(
             options,
@@ -1288,6 +1540,10 @@ pub(super) struct PieceRoute {
     pub cross: Vec<(u32, u8, Point)>,
     /// The searches.
     pub searches: u64,
+    /// The points other than the preferred one the pins ended at: pin, point.
+    pub picked: Vec<(u32, Terminal)>,
+    /// The points a search ended at whose via broke a rule against the shapes around it.
+    pub rejected: u64,
 }
 
 /// The search memories not in use. A window takes one and gives it back when its `Search` is
@@ -1358,6 +1614,8 @@ impl Drop for Search {
 pub(super) struct Search {
     work: SearchWork,
     target: Vec<u32>,
+    /// Per node the epoch of the search it starts.
+    source: Vec<u32>,
     /// Per node what stopping there costs, when the target epoch is current.
     price: Vec<u32>,
     pad: Vec<bool>,
@@ -1385,6 +1643,7 @@ impl Search {
         Search {
             work: POOL.take(),
             target: vec![0; nodes],
+            source: vec![0; nodes],
             price: vec![0; nodes],
             pad: vec![false; nodes],
             guide: vec![false; layers * size.0 * size.1],
@@ -1430,6 +1689,7 @@ pub(super) fn grow_tree(
     t: &[Term],
     extra: &Extra,
     s: &mut Search,
+    valid: &dyn Fn(u32, &Terminal) -> bool,
 ) -> PieceRoute {
     let kit = router.kit;
     let me = router.input.nets[net as usize].id;
@@ -1469,10 +1729,13 @@ pub(super) fn grow_tree(
         // The root: a pin or a fixed crossing if the piece has one. A free root is a set of start
         // nodes, and the one the first path leaves from is its point. A terminal that is not free
         // and has several nodes is a set of points joined already: all of them are the tree.
-        let root = t.iter().position(|x| x.free.is_none()).unwrap_or(0);
+        // A pin with several access points is a set like a free crossing: the root starts at all
+        // of them and keeps the one its first path leaves from.
+        let fixed = |x: &Term| x.free.is_none() && x.pin.is_none();
+        let root = t.iter().position(fixed).unwrap_or(0);
         s.tree.clear();
         done[root] = true;
-        if t[root].free.is_none() {
+        if fixed(&t[root]) {
             for &n in &t[root].nodes {
                 if s.in_tree[n as usize] != tree_epoch {
                     s.tree.push(n);
@@ -1481,13 +1744,19 @@ pub(super) fn grow_tree(
             }
         }
         for x in t {
-            if x.free.is_none() {
+            if x.pin.is_some() {
+                for (&n, &p) in x.nodes.iter().zip(&x.pads) {
+                    s.pad[n as usize] = p;
+                }
+            } else if x.free.is_none() {
                 s.pad[x.nodes[0] as usize] = x.pad;
             }
         }
         let root_pad = t[root].pad;
         let mut last = t[root].nodes[0];
         let mut first = true;
+        // Points of a pin whose via broke a rule where the search ended at them.
+        let mut banned: Vec<(usize, usize)> = Vec::new();
         let ring = ring_for(16 + router.prices.via + router.prices.short);
         loop {
             s.epoch += 1;
@@ -1495,6 +1764,11 @@ pub(super) fn grow_tree(
             // Terminals the tree reached already.
             for (k, x) in t.iter().enumerate() {
                 if done[k] {
+                    continue;
+                }
+                // A pin with several points is reached where a path ends, never where one passes
+                // (it is picked when the path is accepted).
+                if x.pin.is_some() {
                     continue;
                 }
                 if let Some(&n) = x
@@ -1524,8 +1798,18 @@ pub(super) fn grow_tree(
                     continue;
                 }
                 let mut b = (i64::MAX, i64::MIN, i64::MAX, i64::MIN, 0);
-                for (&n, &c) in x.nodes.iter().zip(&x.price) {
+                for (q, (&n, &c)) in x.nodes.iter().zip(&x.price).enumerate() {
+                    if banned.contains(&(k, q)) {
+                        continue;
+                    }
                     s.target[n as usize] = epoch;
+                    // A point of a pin set pays for the metal its pad would meet.
+                    let c = if x.pin.is_some() {
+                        let m = pad_marks(router, me, n).min(u64::from(u32::MAX));
+                        c.saturating_add(m as u32)
+                    } else {
+                        c
+                    };
                     s.price[n as usize] = c;
                     let (ax, ay, al) = point_pos(router, n);
                     b = (b.0.min(ax), b.1.max(ax), b.2.min(ay), b.3.max(ay), al);
@@ -1539,6 +1823,15 @@ pub(super) fn grow_tree(
             let Some((_, aim_box)) = aim else {
                 break;
             };
+            // Every start of the search: the tree, or the points of a free or pin root.
+            let starts_now: &[u32] = if s.tree.is_empty() {
+                &t[root].nodes
+            } else {
+                &s.tree
+            };
+            for &n in starts_now {
+                s.source[n as usize] = epoch;
+            }
             let view = NetView {
                 kit,
                 g: &router.graph,
@@ -1548,6 +1841,7 @@ pub(super) fn grow_tree(
                 region: &s.region,
                 guide: &s.guide,
                 target: &s.target,
+                source: &s.source,
                 epoch,
                 pad: &s.pad,
                 price: &s.price,
@@ -1560,14 +1854,27 @@ pub(super) fn grow_tree(
             let h_of = |n: u32| view.heuristic(view.state_of_node(n, 0));
             let free_root = s.tree.is_empty();
             let starts: &[u32] = if free_root { &t[root].nodes } else { &s.tree };
-            let hmin = starts.iter().map(|&n| h_of(n)).min().unwrap_or(0);
+            // A banned point of the root is no start, and does not set the least heuristic.
+            let usable = |k: usize| !(free_root && banned.contains(&(root, k)));
+            let hmin = starts
+                .iter()
+                .enumerate()
+                .filter(|&(k, _)| usable(k))
+                .map(|(_, &n)| h_of(n))
+                .min()
+                .unwrap_or(0);
             let reach = SOURCE_SLACK * 16;
             let sources: Vec<(u32, u64)> = starts
                 .iter()
                 .enumerate()
-                .filter(|&(_, &n)| h_of(n) <= hmin + reach)
+                .filter(|&(k, &n)| h_of(n) <= hmin + reach && usable(k))
                 .map(|(k, &n)| {
-                    let state = if first && root_pad { 0 } else { u32::MAX };
+                    let pad_here = if free_root && t[root].pin.is_some() {
+                        t[root].pads[k]
+                    } else {
+                        root_pad
+                    };
+                    let state = if first && pad_here { 0 } else { u32::MAX };
                     let c = if free_root {
                         u64::from(t[root].price[k])
                     } else {
@@ -1576,6 +1883,7 @@ pub(super) fn grow_tree(
                     (view.state_of_node(n, state), c)
                 })
                 .collect();
+            let was_first = first;
             first = false;
             out.searches += 1;
             let Some(found) = s.work.run(&view, sources) else {
@@ -1593,11 +1901,46 @@ pub(super) fn grow_tree(
                 }
             }
             let reached = view.node_of_state(found.node);
+            // A point of a pin set where the path starts or ends keeps its via: the via must
+            // break no rule against the shapes around it.
+            let mut bad: Vec<(usize, usize)> = Vec::new();
+            for n in [
+                Some(reached),
+                s.tree.is_empty().then(|| s.path.last().copied()).flatten(),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                for (ti, x) in t.iter().enumerate() {
+                    let Some(pin) = x.pin else { continue };
+                    // A point banned before that the search reaches again is taken as it is: it
+                    // belongs to another terminal too.
+                    if let Some(q) = x.nodes.iter().position(|&m| m == n)
+                        && x.idx[q] > 0
+                        && !banned.contains(&(ti, q))
+                        && !valid(pin, &x.pts[q])
+                    {
+                        bad.push((ti, q));
+                    }
+                }
+            }
+            if !bad.is_empty() {
+                out.rejected += bad.len() as u64;
+                banned.extend(bad);
+                first = was_first;
+                continue;
+            }
             if s.tree.is_empty()
                 && let (Some(c), Some(&n)) = (t[root].free, s.path.last())
             {
                 let (l, at) = router.graph.point_of(kit, n);
                 out.cross.push((c, l, at));
+            }
+            if s.tree.is_empty()
+                && let (Some(pin), Some(&n)) = (t[root].pin, s.path.last())
+                && let Some(q) = t[root].nodes.iter().position(|&m| m == n)
+            {
+                pick(router, &mut out, me, pin, &t[root], q);
             }
             for k in 0..s.path.len() {
                 let n = s.path[k];
@@ -1607,6 +1950,20 @@ pub(super) fn grow_tree(
                 }
             }
             last = reached;
+            // A pin whose point the path ends at is reached there, and takes that point: there
+            // is a via at the point it ends at only, never at one a path passes or one banned.
+            for (k, x) in t.iter().enumerate() {
+                if done[k] {
+                    continue;
+                }
+                if let Some(pin) = x.pin
+                    && let Some(q) = x.nodes.iter().position(|&m| m == reached)
+                    && !banned.contains(&(k, q))
+                {
+                    done[k] = true;
+                    pick(router, &mut out, me, pin, x, q);
+                }
+            }
             // The steps into wires and vias.
             let pts: Vec<(u8, Point)> = s
                 .path
@@ -1624,7 +1981,11 @@ pub(super) fn grow_tree(
             out.vias.extend(part.vias);
         }
         for x in t {
-            if x.free.is_none() {
+            if x.pin.is_some() {
+                for &n in &x.nodes {
+                    s.pad[n as usize] = false;
+                }
+            } else if x.free.is_none() {
                 s.pad[x.nodes[0] as usize] = false;
             }
         }
@@ -1635,6 +1996,329 @@ pub(super) fn grow_tree(
         }
     }
     out
+}
+
+/// True when the point of `t` lies on a track of its layer and on a track of a neighbouring layer
+/// (a crossing of the graph when those tracks are kept).
+fn on_tracks(kit: &Kit<'_>, t: &Terminal) -> bool {
+    let l = usize::from(t.layer);
+    let info = &kit.layers[l];
+    let (across, along) = if info.horizontal {
+        (t.at.y, t.at.x)
+    } else {
+        (t.at.x, t.at.y)
+    };
+    info.tracks.binary_search(&across).is_ok()
+        && [l.checked_sub(1), Some(l + 1)]
+            .into_iter()
+            .flatten()
+            .filter_map(|o| kit.layers.get(o))
+            .any(|o| o.tracks.binary_search(&along).is_ok())
+}
+
+/// The shapes of the via of access point `t` of net `owner`, as the check places them.
+fn via_shapes(input: &DetailedInput, owner: u32, t: &Terminal) -> Vec<Shape> {
+    let Some(v) = t.via.and_then(|v| input.vias.get(v as usize)) else {
+        return Vec::new();
+    };
+    v.pieces
+        .iter()
+        .map(|p| Shape {
+            layer: p.layer,
+            owner: Owner::Net(owner),
+            rect: moved(p.rect, t.at),
+            class: Class::Routed,
+        })
+        .collect()
+}
+
+/// True when `shapes` hold no violation that involves a routed shape (area, enclosed area and
+/// grid rules left out, as in pin access): the rule queries of pin access, `AccessRules`.
+fn clean(tech: &Arc<sc_drc::Tech>, shapes: Vec<Shape>, owner: u32, via: Rect) -> bool {
+    let Some(first) = shapes.first() else {
+        return true;
+    };
+    let mut area = first.rect;
+    for x in &shapes {
+        area = Rect {
+            lo: Point {
+                x: area.lo.x.min(x.rect.lo.x),
+                y: area.lo.y.min(x.rect.lo.y),
+            },
+            hi: Point {
+                x: area.hi.x.max(x.rect.hi.x),
+                y: area.hi.y.max(x.rect.hi.y),
+            },
+        };
+    }
+    let Ok((engine, _)) = Engine::build(Arc::clone(tech), shapes, Scope::Routed) else {
+        return false;
+    };
+    // Only what involves the new via counts: a violation of its owner at the via, and not one
+    // the shapes around it have between them.
+    let near = grown(via, 1);
+    engine.check_region(grown(area, 1)).iter().all(|v| {
+        matches!(
+            v.rule,
+            Rule::MinArea | Rule::MinEnclosedArea | Rule::OffGrid
+        ) || !(v.owners.contains(&Some(Owner::Net(owner))) && touches(near, v.rect))
+    })
+}
+
+/// The box of `shapes`.
+fn box_of(shapes: &[Shape]) -> Rect {
+    let mut it = shapes.iter();
+    let mut b = it.next().map_or(
+        Rect {
+            lo: Point { x: 0, y: 0 },
+            hi: Point { x: 0, y: 0 },
+        },
+        |s| s.rect,
+    );
+    for x in it {
+        b = Rect {
+            lo: Point {
+                x: b.lo.x.min(x.rect.lo.x),
+                y: b.lo.y.min(x.rect.lo.y),
+            },
+            hi: Point {
+                x: b.hi.x.max(x.rect.hi.x),
+                y: b.hi.y.max(x.rect.hi.y),
+            },
+        };
+    }
+    b
+}
+
+/// True when the via of access point `alt` of net `me` breaks no rule against the fixed shapes
+/// and the vias of the store around it (a pair check of pin access with the via placed, after
+/// `[@fastpass24, p. 1570]`). The shapes of the preferred via `pref` of the same pin are left
+/// out: only one of the points of a pin keeps its via.
+fn via_clean(
+    cx: &Context<'_>,
+    kit: &Kit<'_>,
+    input: &DetailedInput,
+    me: u32,
+    pref: &Terminal,
+    alt: &Terminal,
+) -> bool {
+    if alt.via.and_then(|v| input.vias.get(v as usize)).is_none() {
+        return true;
+    }
+    let mine = via_shapes(input, me, alt);
+    let theirs = via_shapes(input, me, pref);
+    let mut shapes = mine.clone();
+    let via_box = box_of(&mine);
+    let mut layers: Vec<u16> = mine.iter().map(|x| x.layer).collect();
+    layers.sort_unstable();
+    layers.dedup();
+    for &layer in &layers {
+        let halo = kit.tech.halo(usize::from(layer));
+        for m in mine.iter().filter(|x| x.layer == layer) {
+            let q = grown(m.rect, halo);
+            for (poly, _, piece) in cx.local.maxrects(layer, q) {
+                let owner = cx.local.polys[poly as usize].owner;
+                // A shape of the preferred via of the pin goes with it.
+                if owner == Owner::Net(me)
+                    && theirs.iter().any(|t| {
+                        t.layer == layer
+                            && t.rect.lo.x <= piece.rect.lo.x
+                            && t.rect.lo.y <= piece.rect.lo.y
+                            && t.rect.hi.x >= piece.rect.hi.x
+                            && t.rect.hi.y >= piece.rect.hi.y
+                    })
+                {
+                    continue;
+                }
+                shapes.push(Shape {
+                    layer,
+                    owner,
+                    rect: piece.rect,
+                    class: if piece.fixed {
+                        Class::Fixed
+                    } else {
+                        Class::Routed
+                    },
+                });
+            }
+        }
+    }
+    // Nothing but the via itself: no engine is built.
+    if shapes.len() == mine.len() {
+        return true;
+    }
+    shapes.sort_unstable_by_key(|x| (x.layer, x.owner, x.rect));
+    shapes.dedup();
+    clean(cx.store.tech(), shapes, me, via_box)
+}
+
+/// The points that pins took other than their preferred ones, by place: a point looks only at
+/// the buckets around it. Looked up, never iterated in an order that reaches a result.
+struct Taken {
+    cell: i32,
+    reach: i32,
+    map: std::collections::BTreeMap<(i32, i32), Vec<(u32, Terminal)>>,
+    len: usize,
+}
+
+impl Taken {
+    fn new(kit: &Kit<'_>, input: &DetailedInput) -> Taken {
+        // Two vias interact when their centres are closer than the halo plus both extents.
+        let extent = input
+            .vias
+            .iter()
+            .flat_map(|v| v.pieces.iter())
+            .map(|p| {
+                p.rect
+                    .lo
+                    .x
+                    .abs()
+                    .max(p.rect.hi.x.abs())
+                    .max(p.rect.lo.y.abs())
+                    .max(p.rect.hi.y.abs())
+            })
+            .max()
+            .unwrap_or(0);
+        let reach = kit
+            .tech
+            .max_halo()
+            .saturating_add(2 * extent)
+            .saturating_add(2);
+        Taken {
+            cell: reach.max(1),
+            reach,
+            map: std::collections::BTreeMap::new(),
+            len: 0,
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    fn key(&self, at: Point) -> (i32, i32) {
+        (at.x.div_euclid(self.cell), at.y.div_euclid(self.cell))
+    }
+
+    fn push(&mut self, id: u32, at: Terminal) {
+        let k = self.key(at.at);
+        self.map.entry(k).or_default().push((id, at));
+        self.len += 1;
+    }
+
+    /// The points that can interact with a via at `at`.
+    fn near(&self, at: Point) -> impl Iterator<Item = &(u32, Terminal)> {
+        let lo = self.key(Point {
+            x: at.x.saturating_sub(self.reach),
+            y: at.y.saturating_sub(self.reach),
+        });
+        let hi = self.key(Point {
+            x: at.x.saturating_add(self.reach),
+            y: at.y.saturating_add(self.reach),
+        });
+        (lo.0..=hi.0)
+            .flat_map(move |x| (lo.1..=hi.1).map(move |y| (x, y)))
+            .filter_map(|k| self.map.get(&k))
+            .flatten()
+    }
+}
+
+/// True when the via of access point `alt` of net `me` breaks a rule with the via of a point
+/// of another net in `taken` (a pin that went to a point other than its preferred one).
+fn clashes(
+    cx: &Context<'_>,
+    kit: &Kit<'_>,
+    input: &DetailedInput,
+    me: u32,
+    taken: &Taken,
+    alt: &Terminal,
+) -> bool {
+    if taken.is_empty() {
+        return false;
+    }
+    let halo = kit.tech.max_halo();
+    let bbox = |t: &Terminal| -> Option<Rect> {
+        let v = t.via.and_then(|v| input.vias.get(v as usize))?;
+        v.pieces
+            .iter()
+            .map(|p| moved(p.rect, t.at))
+            .reduce(|a, b| Rect {
+                lo: Point {
+                    x: a.lo.x.min(b.lo.x),
+                    y: a.lo.y.min(b.lo.y),
+                },
+                hi: Point {
+                    x: a.hi.x.max(b.hi.x),
+                    y: a.hi.y.max(b.hi.y),
+                },
+            })
+    };
+    let Some(b) = bbox(alt) else { return false };
+    let reach = grown(b, halo);
+    let mine = via_shapes(input, me, alt);
+    taken.near(alt.at).any(|(id, o)| {
+        *id != me && bbox(o).is_some_and(|ob| touches(reach, ob)) && {
+            let mut shapes = mine.clone();
+            shapes.extend(via_shapes(input, *id, o));
+            !clean(cx.store.tech(), shapes, me, b)
+        }
+    })
+}
+
+/// What the pad of an access point at node `n` meets: the price of the marks of the two wire
+/// steps that meet at the node (metal of other owners that the wire there would touch or come
+/// close to) and of the via pad at the node (metal of other owners it would touch or come close
+/// to, and metal of its own net it would face across a gap under the spacing). An extra node
+/// has none.
+fn pad_marks(router: &Router<'_>, me: u32, n: u32) -> u64 {
+    if n >= router.graph.first_extra {
+        return 0;
+    }
+    let g = &router.graph;
+    let l = g.layer_of(n);
+    let (i, c) = g.split(l, n);
+    let grid = &g.grids[l];
+    let node = grid.node(i, c) as usize;
+    let marks = &g.marks;
+    let mut worst = 0;
+    let mut one = |at: usize| {
+        let cost = |m: u32, price: u64| if m == EMPTY || m == me { 0 } else { price };
+        worst = worst.max(
+            cost(marks.wire_short[at], router.prices.short)
+                + cost(marks.wire_space[at], router.prices.space),
+        );
+    };
+    one(node);
+    if c > 0 {
+        one(node - 1);
+    }
+    // The pad is a via pad at the node: its short, spacing and same-net gap marks.
+    let cost = |m: u32, price: u64| if m == EMPTY || m == me { 0 } else { price };
+    worst
+        + cost(marks.via_short[node], router.prices.short)
+        + cost(marks.via_space[node], router.prices.space)
+        + if marks.via_gap[node] == me || marks.via_gap[node] == MANY {
+            router.prices.gap
+        } else {
+            0
+        }
+}
+
+/// Records that the route of pin `pin` ended at node `q` of its terminal `x`: the point other
+/// than the preferred one marks its pad as metal of the net, and is reported.
+fn pick(router: &mut Router<'_>, out: &mut PieceRoute, me: u32, pin: u32, x: &Term, q: usize) {
+    if x.idx[q] == 0 {
+        return;
+    }
+    let t = x.pts[q];
+    out.picked.push((pin, t));
+    let lib = router.kit.layers[usize::from(t.layer)].lib;
+    if let Some(v) = t.via
+        && let Some(r) = via_pad(router.input, v, lib, t.at)
+    {
+        let kit = router.kit;
+        router.graph.mark_metal(kit, usize::from(t.layer), r, me);
+    }
 }
 
 /// The wires and vias of a path of points: straight runs on one layer are one wire. A search may
@@ -1710,6 +2394,7 @@ pub(super) fn fix_min_area(
     router: &mut Router<'_>,
     net: &super::DetailedNet,
     pins: &[u32],
+    picked: &[(u32, Terminal)],
     fixed_points: &[(u8, Point)],
     wires: &mut Vec<RoutedWire>,
     vias: &[RoutedVia],
@@ -1741,7 +2426,10 @@ pub(super) fn fix_min_area(
         // Access vias land their pad here too.
         let mut fixed: Vec<Rect> = Vec::new();
         for &pin in pins {
-            let tm = &net.terminals[pin as usize];
+            let tm = picked
+                .iter()
+                .find(|x| x.0 == pin)
+                .map_or(&net.terminals[pin as usize], |x| &x.1);
             if usize::from(tm.layer) != l {
                 continue;
             }
@@ -2032,6 +2720,7 @@ mod tests {
             ends: false,
             hops: true,
             ww: crate::detailed::graph::WrongWay::default(),
+            extent: 0,
         };
         // Along the line to x = 900 and back: the wire reaches 900, which a later path may join.
         let pts = [at(100, 5), at(300, 5), at(900, 5), at(300, 5)];
@@ -2092,6 +2781,7 @@ mod tests {
             ends: false,
             hops: true,
             ww: crate::detailed::graph::WrongWay::default(),
+            extent: 0,
         };
         let (wires, _) = segments(&kit, &[at(100, 5), at(100, 50), at(400, 50)]);
         assert_eq!(wires.len(), 2);
@@ -2208,6 +2898,7 @@ mod tests {
                 ends: true,
                 hops: false,
                 ww: crate::detailed::graph::WrongWay::default(),
+                extent: 0,
             }
         }
     }
@@ -2275,11 +2966,13 @@ mod tests {
                 min_area: 128,
                 outside: 1,
                 across: 3,
+                access: 0,
             },
             aim: (x, x, y, y, l as i64),
             region: &region,
             guide: &[true; 2],
             target: &targets,
+            source: &targets,
             epoch: 1,
             pad: &vec![false; nodes],
             price: &vec![0; nodes],
@@ -2695,6 +3388,7 @@ mod tests {
             }],
             wires: Vec::new(),
             vias: Vec::new(),
+            alts: Vec::new(),
         };
         let mut router = Router {
             kit: &kit,
@@ -2708,6 +3402,7 @@ mod tests {
                 min_area: 8,
                 outside: 1,
                 across: 3,
+                access: 0,
             },
             rect: rect(0, 0, 2000, 2000),
         };
@@ -2721,7 +3416,7 @@ mod tests {
             via: 0,
             at: Point { x: 300, y: 700 },
         }];
-        let grown = fix_min_area(&mut router, &net, &[0], &[], &mut wires, &vias);
+        let grown = fix_min_area(&mut router, &net, &[0], &[], &[], &mut wires, &vias);
         assert_eq!(grown, 1, "{wires:?}");
         assert_eq!(wires.len(), 2, "{wires:?}");
         let added = wires[1];

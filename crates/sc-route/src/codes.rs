@@ -1,7 +1,7 @@
 //! The diagnostic codes of this crate. Range: `RTE0001` to `RTE0008` the routing estimate
 //! (`RTE0006` is retired and never reused), `RTE0009` to `RTE0011` rip-up and reroute,
 //! `RTE0012` to `RTE0018` pin access (`RTE0019` is retired and never reused), `RTE0020` to
-//! `RTE0025` detailed routing, `RTE0026` to `RTE0032` reading route guides, `RTE0033` the cost of a layer, `RTE0034` to `RTE0036` the capacity reserve, `RTE0037` and `RTE0038` wrong-way wiring.
+//! `RTE0025` detailed routing, `RTE0026` to `RTE0032` reading route guides, `RTE0033` the cost of a layer, `RTE0034` to `RTE0036` the capacity reserve, `RTE0037` and `RTE0038` wrong-way wiring, `RTE0039` the first-pass queue with access point sets.
 
 use sc_api::diag::{Code, CodeInfo};
 
@@ -80,6 +80,8 @@ pub const RESERVE_ORDER: Code = Code::error("RTE0036");
 pub const WRONG_WAY_OFF: Code = Code::note("RTE0037");
 /// Wrong-way wiring is off on a layer with rules for wires against its direction.
 pub const WRONG_WAY_RULES: Code = Code::note("RTE0038");
+/// The check and reroute of the first pass needs one access point per pin.
+pub const ACCESS_QUEUE: Code = Code::error("RTE0039");
 
 /// Every code of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -132,6 +134,11 @@ pub const CODES: &[CodeInfo] = &[
         code: WRONG_WAY_RULES,
         summary: "wrong-way wiring off on a layer with rules for wires against its direction",
         explanation: "`route.detailed.wrong_way_factor` is above 0 and a routing layer has a `LEF58_WIDTHTABLE` with `WRONGDIRECTION` or a `LEF58_SPACING` with `WRONGDIRECTION`, which set widths and spacings for wires against the direction of the layer. Neither the rule checker nor the marks of the search check them, so a step there could break them unseen. Wires on the layer keep to its direction. The message names the layer. Set `wrong_way_factor` to 0 to silence the note. Severity: note.",
+    },
+    CodeInfo {
+        code: ACCESS_QUEUE,
+        summary: "first-pass check and reroute with a set of access points per pin",
+        explanation: "`route.detailed.first_inner` is above 0 while `route.detailed.access_points` is on and the pins have more than one access point. The check and reroute of the first pass keeps the point each pin had when the windows began, so it would check shapes that are not the routes. Set `route.detailed.access_points` to false or `route.detailed.first_inner` to 0. Severity: error.",
     },
     CodeInfo {
         code: LAYER_NO_R,

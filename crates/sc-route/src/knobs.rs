@@ -184,6 +184,16 @@ sc_api::knobs! {
         /// many coordinates and tracks of a terminal (Dr. CU grows the access box by 2 tracks).
         /// Our own value, measured.
         wrong_way_near: i64 = 4, range(0, 1000), measured("ibex.minimal sky130, docs/design/routing/detailed-routing"), experimental, semantic;
+        /// Give each pin all the access points the analysis stored, and let the route choose the
+        /// point and with it the via; off keeps the one point per pin that the analysis chose.
+        /// The preferred point's via of every pin stays reserved against other nets until all windows are done.
+        /// A point off the routing graph is offered only to a pin whose chosen point is off it
+        /// too. The published form is several points per pin with the choice left to the search
+        /// (TritonRoute, TCAD 2021, p. 9); the default is measured.
+        access_points: bool = true, any, measured("ibex.minimal and ibex.full sky130, ibex.minimal ASAP7, docs/design/routing/detailed-routing"), experimental, semantic;
+        /// The price of ending a pin at a point the analysis did not choose, in track pitches.
+        /// The published form has no price per point (TritonRoute, TCAD 2021, p. 9, Eq. 2).
+        access_cost: i64 = 0, range(0, 1000), literature("Kahng, Wang and Xu, TCAD 2021, p. 9, Eq. 2: no cost per access point"), experimental, semantic;
         /// Price wire steps and via pads in the regions beyond the line ends and corners of
         /// another owner's metal (end-of-line, end-of-line keep-out and corner spacing rules) as
         /// spacing conflicts, and pads whose own ends face it. Proposed: our own choice.

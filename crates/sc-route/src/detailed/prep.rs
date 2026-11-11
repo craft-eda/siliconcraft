@@ -298,8 +298,9 @@ pub(super) fn split_windows(
 }
 
 /// The least distance between two windows of one colour. A window writes metal up to the
-/// `overhang` past its edge (a via pad, the end of a wire) and reads up to the largest halo of a
-/// rule past that: `w >= 2 * overhang + halo`, where the halo is at least the largest spacing.
+/// `overhang` past its edge (a via pad, the end of a wire, an access via a pin takes) and reads up
+/// to the largest halo of a rule past that: `w >= 2 * overhang + halo`, where the halo is at least
+/// the largest spacing.
 pub(super) fn gap(kit: &Kit<'_>) -> i32 {
     let overhang = kit
         .pairs
@@ -317,7 +318,8 @@ pub(super) fn gap(kit: &Kit<'_>) -> i32 {
             ]
         })
         .max()
-        .unwrap_or(0);
+        .unwrap_or(0)
+        .max(kit.extent);
     2 * overhang + kit.tech.max_halo()
 }
 

@@ -1217,6 +1217,7 @@ fn route_plans(
                     pad: on_pad,
                     free: None,
                     price: vec![0],
+                    ..Term::default()
                 });
             }
         }
@@ -1484,7 +1485,17 @@ pub(super) fn run_queue(
         let (wires, vias) = if p.terms.len() < 2 {
             (Vec::new(), Vec::new())
         } else {
-            let r = grow_tree(router, w.lo, p.net, p.cells, bx, &p.terms, &extra, search);
+            let r = grow_tree(
+                router,
+                w.lo,
+                p.net,
+                p.cells,
+                bx,
+                &p.terms,
+                &extra,
+                search,
+                &|_, _| true,
+            );
             searches += r.searches;
             if r.failed {
                 failed += 1;
@@ -1502,6 +1513,7 @@ pub(super) fn run_queue(
                 router,
                 &input.nets[p.net as usize],
                 &pins,
+                &[],
                 &fixed,
                 &mut wires,
                 &vias,
@@ -1626,6 +1638,7 @@ pub(super) fn first_pass_queue(
                         pad: false,
                         free: None,
                         price: vec![0],
+                        ..Term::default()
                     });
                     points.push((l, at, None));
                 } else {
@@ -2557,6 +2570,7 @@ mod tests {
             ends: false,
             hops: true,
             ww: crate::detailed::graph::WrongWay::default(),
+            extent: 0,
         };
         f(&kit)
     }
@@ -3085,6 +3099,8 @@ mod tests {
             wrong_way_factor: 0,
             wrong_way_every: 10,
             wrong_way_near: 2,
+            access_points: true,
+            access_cost: 0,
             line_ends: true,
             gap_hops: false,
             iterations: 7,

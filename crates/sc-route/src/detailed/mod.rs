@@ -30,9 +30,9 @@ pub(crate) mod window;
 
 use sc_api::diag::Diagnostic;
 use sc_core::geom::{Point, Rect};
-use sc_drc::Store;
 use sc_drc::Tech;
 use sc_drc::rules::Side;
+use sc_drc::{Owner, Store};
 use sc_kernel::{Job, sort_by_key};
 
 use self::graph::{Kit, LayerInfo, PairVia};
@@ -76,8 +76,12 @@ pub struct Terminal {
 pub struct DetailedNet {
     /// The owner of its shapes: the net row.
     pub id: u32,
-    /// Its pins. A pin with no access is not here.
+    /// Its pins, each at its preferred access point. A pin with no access is not here.
     pub terminals: Vec<Terminal>,
+    /// The other access points of each pin, parallel to `terminals`, best first; the route may
+    /// end a pin at any of them (`DetailedOptions::access_points`). Empty, or shorter than
+    /// `terminals`, for pins with one point.
+    pub alts: Vec<Vec<Terminal>>,
     /// The wires of its guide.
     pub wires: Vec<GWire>,
     /// The vias of its guide.
@@ -100,6 +104,10 @@ pub struct DetailedInput {
 }
 
 /// The knobs of a pass; see `RouteDetailedKnobs`.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "one switch per knob of the pass"
+)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DetailedOptions {
     /// The cost a window may hold before it is split.
@@ -127,6 +135,10 @@ pub struct DetailedOptions {
     pub wrong_way_every: u32,
     /// Wrong-way steps at every coordinate within this many coordinates and tracks of a terminal.
     pub wrong_way_near: u32,
+    /// Let the route end a pin at any of its access points (`DetailedNet::alts`).
+    pub access_points: bool,
+    /// The price of ending a pin at a point other than the preferred one, in pitches.
+    pub access_cost: u32,
     /// Mark the line-end and corner regions of shapes as spacing conflicts.
     pub line_ends: bool,
     /// Price the vias at the ends of a short run inside a path.
@@ -217,6 +229,20 @@ pub struct DetailedStats {
     pub queue_changed: u64,
     /// The most times one piece was routed in the loop (at most `first_inner`).
     pub queue_most_tries: u32,
+    /// Alternative access points offered to the searches (valid against the fixed shapes).
+    pub alt_points: u64,
+    /// Alternative access points left out: their via breaks a rule against the fixed shapes or
+    /// a via an earlier pin took.
+    pub alt_rejected: u64,
+    /// Pins that ended at a point other than the preferred one.
+    pub alt_taken: u64,
+    /// Pins whose preferred point is off the graph (no crossing of a line and a coordinate),
+    /// and of those the pins that ended at another point.
+    pub off_grid_pins: u64,
+    /// See `off_grid_pins`.
+    pub off_grid_moved: u64,
+    /// Of the off-grid pins, those with another point on the graph to end at.
+    pub off_grid_alt: u64,
 }
 
 /// What a pass gives.
@@ -414,6 +440,21 @@ fn kit_of<'a>(
             every: options.wrong_way_every.max(1),
             near: options.wrong_way_near,
         },
+        extent: input
+            .vias
+            .iter()
+            .flat_map(|v| v.pieces.iter())
+            .map(|p| {
+                p.rect
+                    .lo
+                    .x
+                    .abs()
+                    .max(p.rect.hi.x.abs())
+                    .max(p.rect.lo.y.abs())
+                    .max(p.rect.hi.y.abs())
+            })
+            .max()
+            .unwrap_or(0),
     })
 }
 
@@ -470,6 +511,18 @@ pub fn route(
     options: &DetailedOptions,
     job: &Job,
 ) -> Result<DetailedResult, Diagnostic> {
+    if options.access_points
+        && options.first_inner > 0
+        && input
+            .nets
+            .iter()
+            .any(|n| n.alts.iter().any(|a| !a.is_empty()))
+    {
+        return Err(Diagnostic::new(
+            crate::codes::ACCESS_QUEUE,
+            "`route.detailed.first_inner` above 0 needs `route.detailed.access_points` off: the check and reroute of the first pass keeps one point per pin",
+        ));
+    }
     // The search memories of the windows are freed when the step ends, however it ends.
     let _release = window::release_at_end();
     let tech_arc = store.tech().clone();
@@ -601,7 +654,8 @@ pub fn route(
             // The shapes around the window, whole polygons, in an engine of their own: the
             // marks equal those of one engine of every shape. Memory: the polygons that meet
             // the window and its halo, held while the window is routed.
-            let reach = window::grown(w.rect, tech.max_halo());
+            // The polygons a via at a point of the window can meet: the halo past the via.
+            let reach = window::grown(w.rect, tech.max_halo().saturating_add(kit.extent));
             let local = store.local_engine(reach)?;
             let cx = Context {
                 store: &store,
@@ -632,6 +686,7 @@ pub fn route(
         ..DetailedStats::default()
     };
     let mut routes: Vec<RoutedNet> = vec![RoutedNet::default(); input.nets.len()];
+    let mut picks: Vec<window::Pick> = Vec::new();
     for r in &results {
         stats.searches += r.searches;
         stats.pops += r.pops;
@@ -642,6 +697,17 @@ pub fn route(
         stats.queue_searches += r.queue_searches;
         stats.queue_changed += r.queue_changed;
         stats.queue_most_tries = stats.queue_most_tries.max(r.queue_most_tries);
+        stats.alt_points += r.alt_points;
+        stats.alt_rejected += r.alt_rejected;
+        stats.alt_taken += r.chosen.len() as u64;
+        stats.off_grid_pins += r.off_grid.len() as u64;
+        stats.off_grid_alt += r.off_grid_alt;
+        stats.off_grid_moved += r
+            .chosen
+            .iter()
+            .filter(|c| r.off_grid.binary_search(&(c.net, c.pin)).is_ok())
+            .count() as u64;
+        picks.extend_from_slice(&r.chosen);
         let (mut wf, mut vf) = (0usize, 0usize);
         for (k, &net) in r.nets.iter().enumerate() {
             let (we, ve) = r.ends[k];
@@ -653,6 +719,15 @@ pub fn route(
         }
     }
     drop(results);
+    // The pins that ended at another point: from here on their terminal is that point, and the
+    // store holds its via instead of the preferred one.
+    let chosen_input = if picks.is_empty() {
+        None
+    } else {
+        Some(with_picks(input, &picks)?)
+    };
+    let orig = input;
+    let input = chosen_input.as_ref().unwrap_or(input);
     let mut report = repair::RepairReport::default();
     if options.iterations > 0 {
         let r = repair::Repair {
@@ -662,7 +737,8 @@ pub fn route(
             options,
         };
         // The repair checks on one engine of the fixed shapes and the routes.
-        let fixed = store.into_shapes();
+        let mut fixed = store.into_shapes();
+        swap_access_vias(&mut fixed, orig, &picks);
         let (kept, rep) = r.run(&tech_arc, fixed, routes, job, &mut clock)?;
         routes = kept;
         report = rep;
@@ -707,6 +783,87 @@ pub fn route(
         repair: report,
         notes,
     })
+}
+
+/// The input of the steps after the windows: the nets with the terminal of each pin in `picks`
+/// at the point the route chose. The guides are not carried (the repair takes them apart), and
+/// the nets are made in parallel in chunks, from the picks sorted by net and pin.
+fn with_picks(input: &DetailedInput, picks: &[window::Pick]) -> Result<DetailedInput, Diagnostic> {
+    let mut sorted = picks.to_vec();
+    sorted.sort_unstable_by_key(|p| (p.net, p.pin));
+    let ranges: Vec<(usize, usize)> = (0..input.nets.len())
+        .step_by(1 << 12)
+        .map(|s| (s, (s + (1 << 12)).min(input.nets.len())))
+        .collect();
+    let parts = sc_kernel::try_map(&ranges, |_, &(s, e)| {
+        Ok((s..e)
+            .map(|k| {
+                let n = &input.nets[k];
+                let mut terminals = n.terminals.clone();
+                let from = sorted.partition_point(|p| (p.net as usize) < k);
+                for p in sorted[from..].iter().take_while(|p| p.net as usize == k) {
+                    terminals[p.pin as usize] = p.at;
+                }
+                DetailedNet {
+                    id: n.id,
+                    terminals,
+                    alts: Vec::new(),
+                    wires: Vec::new(),
+                    vias: Vec::new(),
+                }
+            })
+            .collect::<Vec<_>>())
+    })?;
+    Ok(DetailedInput {
+        xs: input.xs.clone(),
+        ys: input.ys.clone(),
+        layers: input.layers.clone(),
+        vias: input.vias.clone(),
+        nets: parts.into_iter().flatten().collect(),
+    })
+}
+
+/// The shapes of the via of a terminal of `net`, with their owner, as the store holds them.
+fn access_keys(input: &DetailedInput, net: u32, t: &Terminal, out: &mut Vec<(u16, Owner, Rect)>) {
+    let Some(v) = t.via.and_then(|v| input.vias.get(v as usize)) else {
+        return;
+    };
+    let id = input.nets[net as usize].id;
+    for p in &v.pieces {
+        out.push((p.layer, Owner::Net(id), window::moved(p.rect, t.at)));
+    }
+}
+
+/// Takes the shapes of the preferred access via of each pin of `picks` out of `fixed` and puts
+/// the shapes of the via of the point it ended at in. The store holds the preferred vias as
+/// obstacles while the windows route: a reservation of the point against other nets.
+fn swap_access_vias(fixed: &mut Vec<sc_drc::Shape>, input: &DetailedInput, picks: &[window::Pick]) {
+    if picks.is_empty() {
+        return;
+    }
+    let (mut out, mut add) = (Vec::new(), Vec::new());
+    for p in picks {
+        let net = &input.nets[p.net as usize];
+        access_keys(input, p.net, &net.terminals[p.pin as usize], &mut out);
+        access_keys(input, p.net, &p.at, &mut add);
+    }
+    out.sort_unstable();
+    out.dedup();
+    let before = fixed.len();
+    fixed.retain(|s| out.binary_search(&(s.layer, s.owner, s.rect)).is_err());
+    // Every preferred via of a pin that went elsewhere was in the store.
+    debug_assert!(
+        before - fixed.len() >= out.len(),
+        "the preferred via of a pin that took another point is not in the store"
+    );
+    add.sort_unstable();
+    add.dedup();
+    fixed.extend(add.into_iter().map(|(layer, owner, rect)| sc_drc::Shape {
+        layer,
+        owner,
+        rect,
+        class: sc_drc::Class::Routed,
+    }));
 }
 
 /// True when the shapes of `r` connect all the terminals of `net`: per layer the rectangles

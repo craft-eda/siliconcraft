@@ -16,7 +16,7 @@ use sc_route::access::{AccessVia, Piece};
 use sc_route::detailed::repair::RepairStop;
 use sc_route::detailed::{
     DetailedInput, DetailedLayer, DetailedNet, DetailedOptions, DetailedResult, RoutedNet,
-    Terminal, route, window_plan,
+    RoutedWire, Terminal, route, window_plan,
 };
 
 /// `m1` (horizontal), `m2` (vertical) and `m3` (horizontal) with cuts between, width 100, 1000 DBU
@@ -97,6 +97,8 @@ fn options() -> DetailedOptions {
         wrong_way_factor: 0,
         wrong_way_every: 10,
         wrong_way_near: 2,
+        access_points: true,
+        access_cost: 0,
         line_ends: true,
         gap_hops: true,
         iterations: 0,
@@ -126,6 +128,7 @@ fn net(id: u32, terminals: Vec<Terminal>) -> DetailedNet {
     DetailedNet {
         id,
         terminals,
+        alts: Vec::new(),
         wires: Vec::new(),
         vias: Vec::new(),
     }
@@ -872,6 +875,8 @@ fn defaults() -> DetailedOptions {
         wrong_way_factor: 12,
         wrong_way_every: 5,
         wrong_way_near: 4,
+        access_points: true,
+        access_cost: 0,
         ..options()
     }
 }
@@ -1311,4 +1316,563 @@ fn a_layer_with_rect_only_and_other_rules_raises_no_note() {
     });
     assert_eq!(notes, []);
     assert_eq!(wrong_way_wires(&i, &r.routes[0]), 0, "{:?}", r.routes[0]);
+}
+
+// Access point sets: the pins sit on `li` (below the range) and the route ends at one of the
+// points of a pin through an `mcon` via to `m1`.
+
+/// `li` (vertical), `mcon`, `m1` (horizontal), `v1`, `m2`, `v2`, `m3`: library indexes 0 to 6.
+fn tech7(f: impl FnOnce(&mut [LayerRules])) -> Tech {
+    let l = |name: &str, kind, direction| Layer {
+        name: name.to_owned(),
+        kind,
+        direction,
+        pitch: Point { x: 200, y: 200 },
+        offset: Point { x: 0, y: 0 },
+        width: 100,
+        r_kohm_per_um: None,
+        c_ff_per_um: None,
+        via_r_kohm: None,
+    };
+    let layers = vec![
+        l("li", LayerKind::Routing, Some(Direction::Vertical)),
+        l("mcon", LayerKind::Cut, None),
+        l("m1", LayerKind::Routing, Some(Direction::Horizontal)),
+        l("v1", LayerKind::Cut, None),
+        l("m2", LayerKind::Routing, Some(Direction::Vertical)),
+        l("v2", LayerKind::Cut, None),
+        l("m3", LayerKind::Routing, Some(Direction::Horizontal)),
+    ];
+    let mut rules = vec![LayerRules::default(); 7];
+    f(&mut rules);
+    Tech::new(&layers, &rules, 1000, 1).0
+}
+
+/// A die of `side` GCells with the range `m1` to `m3`; via 0 is the access via `li` to `m1`.
+fn input7(side: i32, nets: Vec<DetailedNet>) -> DetailedInput {
+    let mut i = input(side, nets);
+    for (k, l) in i.layers.iter_mut().enumerate() {
+        l.lib = 2 + 2 * k as u16;
+    }
+    i.vias = vec![
+        via("mcon", 0, 1, 2),
+        via("v12", 2, 3, 4),
+        via("v23", 4, 5, 6),
+    ];
+    i
+}
+
+/// A pin end: the top of the access via on `m1`.
+fn pad_at(x: i32, y: i32) -> Terminal {
+    Terminal {
+        at: Point { x, y },
+        layer: 0,
+        via: Some(0),
+    }
+}
+
+fn pin_net(id: u32, pins: Vec<(Terminal, Vec<Terminal>)>) -> DetailedNet {
+    let (terminals, alts) = pins.into_iter().unzip();
+    DetailedNet {
+        id,
+        terminals,
+        alts,
+        wires: Vec::new(),
+        vias: Vec::new(),
+    }
+}
+
+/// The store of the preferred access vias, as `route.detailed` fills it.
+fn access_store(t: &Tech, i: &DetailedInput) -> Store {
+    let mut shapes = Vec::new();
+    for n in &i.nets {
+        for tm in &n.terminals {
+            for p in &i.vias[tm.via.unwrap() as usize].pieces {
+                shapes.push(Shape {
+                    layer: p.layer,
+                    owner: Owner::Net(n.id),
+                    rect: Rect {
+                        lo: Point {
+                            x: p.rect.lo.x + tm.at.x,
+                            y: p.rect.lo.y + tm.at.y,
+                        },
+                        hi: Point {
+                            x: p.rect.hi.x + tm.at.x,
+                            y: p.rect.hi.y + tm.at.y,
+                        },
+                    },
+                    class: Class::Routed,
+                });
+            }
+        }
+    }
+    store_of(t.clone(), shapes)
+}
+
+fn access_vias(r: &RoutedNet) -> Vec<Point> {
+    r.vias.iter().filter(|v| v.via == 0).map(|v| v.at).collect()
+}
+
+fn at(x: i32, y: i32) -> Point {
+    Point { x, y }
+}
+
+#[test]
+fn a_pin_takes_the_point_on_the_row_of_the_other_pin() {
+    // Pin A prefers row 500, pin B sits on row 700 and A has a point there too: one straight
+    // wire on `m1`, no routing via. Wrong-way wiring is off, so a jog is no way out.
+    let nets = vec![pin_net(
+        7,
+        vec![
+            (pad_at(300, 500), vec![pad_at(300, 700)]),
+            (pad_at(1500, 700), Vec::new()),
+        ],
+    )];
+    let i = input7(1, nets);
+    let t = tech7(|_| {});
+    let e = access_store(&t, &i);
+    let r = pass(&i, &e, &options());
+    assert_eq!(r.opens, Vec::<u32>::new());
+    let route = &r.routes[0];
+    assert_eq!(
+        route.wires,
+        [RoutedWire {
+            layer: 0,
+            a: at(300, 700),
+            b: at(1500, 700)
+        }],
+        "{route:?}"
+    );
+    assert_eq!(access_vias(route), [at(300, 700), at(1500, 700)]);
+    assert_eq!(route.vias.len(), 2, "no routing via: {route:?}");
+    assert_eq!(r.stats.alt_taken, 1);
+    assert_eq!(rules_of(&t, &i, &r), []);
+    // With one point per pin the same net needs two more vias and a stub of m2.
+    let one = pass(
+        &i,
+        &e,
+        &DetailedOptions {
+            access_points: false,
+            ..options()
+        },
+    );
+    assert!(one.routes[0].vias.len() > 2, "{:?}", one.routes[0]);
+    assert_eq!(one.stats.alt_points, 0);
+    assert_eq!(one.stats.alt_taken, 0);
+}
+
+#[test]
+fn only_the_chosen_point_of_a_pin_gets_a_via() {
+    let col = |x: i32, y: i32| (pad_at(x, y), vec![pad_at(x, y + 200), pad_at(x, y + 400)]);
+    let nets = vec![pin_net(7, vec![col(300, 500), col(1500, 500)])];
+    let i = input7(1, nets);
+    let t = tech7(|_| {});
+    let e = access_store(&t, &i);
+    let r = pass(&i, &e, &options());
+    assert_eq!(r.opens, Vec::<u32>::new());
+    let vias = access_vias(&r.routes[0]);
+    assert_eq!(vias.len(), 2, "{vias:?}");
+    assert_eq!(vias.iter().filter(|p| p.x == 300).count(), 1);
+    assert_eq!(vias.iter().filter(|p| p.x == 1500).count(), 1);
+    assert_eq!(rules_of(&t, &i, &r), []);
+}
+
+#[test]
+fn the_root_pin_keeps_one_point() {
+    // The pin the tree starts from has points on both sides of the other pins; the route keeps
+    // the one its first path leaves from, and the net is joined.
+    let nets = vec![pin_net(
+        7,
+        vec![
+            (pad_at(300, 900), vec![pad_at(300, 500), pad_at(300, 1300)]),
+            (pad_at(1500, 500), Vec::new()),
+            (pad_at(1500, 1300), Vec::new()),
+        ],
+    )];
+    let i = input7(1, nets);
+    let t = tech7(|_| {});
+    let e = access_store(&t, &i);
+    let r = pass(&i, &e, &options());
+    assert_eq!(r.opens, Vec::<u32>::new());
+    let vias = access_vias(&r.routes[0]);
+    assert_eq!(vias.len(), 3, "{vias:?}");
+    assert_eq!(vias.iter().filter(|p| p.x == 300).count(), 1, "{vias:?}");
+    assert_eq!(rules_of(&t, &i, &r), []);
+}
+
+#[test]
+fn the_preferred_via_of_a_pin_is_an_obstacle_for_the_nets_that_pass() {
+    // Net 2 runs straight over the preferred point of net 1's pin on row 500 unless the via is
+    // there; net 1 keeps its point and the pass leaves no short.
+    let nets = vec![
+        pin_net(
+            1,
+            vec![
+                (pad_at(700, 500), vec![pad_at(700, 900)]),
+                (pad_at(700, 1700), Vec::new()),
+            ],
+        ),
+        pin_net(
+            2,
+            vec![
+                (pad_at(100, 500), Vec::new()),
+                (pad_at(1300, 500), Vec::new()),
+            ],
+        ),
+    ];
+    let i = input7(1, nets);
+    let t = tech7(|_| {});
+    let e = access_store(&t, &i);
+    let r = pass(&i, &e, &options());
+    assert_eq!(r.opens, Vec::<u32>::new());
+    assert_eq!(rules_of(&t, &i, &r), []);
+    assert!(
+        r.routes[1].vias.len() > 2,
+        "net 2 goes around the pad of the point net 1 may still take: {:?}",
+        r.routes[1]
+    );
+    // Without that via in the store net 2 runs straight.
+    let bare = pass(&i, &store_of(t.clone(), Vec::new()), &options());
+    assert_eq!(bare.routes[1].wires.len(), 1, "{:?}", bare.routes[1]);
+}
+
+#[test]
+fn two_pins_never_take_points_whose_access_vias_clash() {
+    // The cuts of the two points on rows 900 and 1100 in one column are closer than the cut
+    // spacing. Each point is clean alone; only one of the two nets may take its point.
+    let cut_spacing = |r: &mut [LayerRules]| {
+        r[1].spacing.push(sc_db::library::Spacing {
+            min: 300,
+            rule: sc_db::library::SpacingRule::Cut {
+                center_to_center: false,
+                same_net: false,
+                kind: sc_db::library::CutSpacing::Plain,
+            },
+        });
+    };
+    let nets = vec![
+        pin_net(
+            1,
+            vec![
+                (pad_at(300, 500), vec![pad_at(700, 900)]),
+                (pad_at(1500, 900), Vec::new()),
+            ],
+        ),
+        pin_net(
+            2,
+            vec![
+                (pad_at(300, 1500), vec![pad_at(700, 1100)]),
+                (pad_at(1900, 1100), Vec::new()),
+            ],
+        ),
+    ];
+    let i = input7(1, nets);
+    let t = tech7(cut_spacing);
+    let e = access_store(&t, &i);
+    let r = pass(&i, &e, &options());
+    assert_eq!(r.opens, Vec::<u32>::new());
+    let bad: Vec<_> = rules_of(&t, &i, &r)
+        .into_iter()
+        .filter(|b| b.1 == 1)
+        .collect();
+    assert_eq!(bad, [], "cut spacing: {:?}", r.routes);
+    let both = access_vias(&r.routes[0]).contains(&at(700, 900))
+        && access_vias(&r.routes[1]).contains(&at(700, 1100));
+    assert!(!both, "{:?}", r.routes);
+    assert!(
+        access_vias(&r.routes[0]).contains(&at(700, 900))
+            || access_vias(&r.routes[1]).contains(&at(700, 1100)),
+        "one of them still takes its point: {:?}",
+        r.routes
+    );
+    assert_eq!(r.stats.alt_taken, 1);
+    assert!(r.stats.alt_rejected >= 1, "{:?}", r.stats);
+}
+
+#[test]
+fn a_point_whose_via_breaks_a_rule_with_a_fixed_shape_is_not_taken() {
+    // A fixed shape of another owner on `m1` beside the point on row 700 leaves it no room: the
+    // search ends at it, its via is checked, and the pin keeps its preferred point.
+    let nets = vec![pin_net(
+        7,
+        vec![
+            (pad_at(300, 500), vec![pad_at(300, 700)]),
+            (pad_at(1500, 700), Vec::new()),
+        ],
+    )];
+    let i = input7(1, nets);
+    let t = tech7(|r| {
+        r[2].spacing.push(sc_db::library::Spacing {
+            min: 100,
+            rule: sc_db::library::SpacingRule::Plain,
+        });
+    });
+    let block = Shape {
+        layer: 2,
+        owner: Owner::Blockage(0),
+        rect: rect(300, 780, 500, 880),
+        class: Class::Fixed,
+    };
+    let mut shapes = vec![block];
+    for tm in &i.nets[0].terminals {
+        for p in &i.vias[0].pieces {
+            shapes.push(Shape {
+                layer: p.layer,
+                owner: Owner::Net(7),
+                rect: rect(
+                    p.rect.lo.x + tm.at.x,
+                    p.rect.lo.y + tm.at.y,
+                    p.rect.hi.x + tm.at.x,
+                    p.rect.hi.y + tm.at.y,
+                ),
+                class: Class::Routed,
+            });
+        }
+    }
+    let e = store_of(t.clone(), shapes);
+    // The marks of the search are free here, so only the check of the via keeps the point out.
+    let free = DetailedOptions {
+        short_cost: 0,
+        spacing_cost: 0,
+        gap_cost: 0,
+        ..options()
+    };
+    let r = pass(&i, &e, &free);
+    assert_eq!(r.stats.alt_points, 1, "{:?} {:?}", r.stats, r.routes);
+    assert_eq!(r.stats.alt_rejected, 1, "{:?} {:?}", r.stats, r.routes);
+    assert_eq!(r.stats.alt_taken, 0);
+    assert_eq!(r.opens, Vec::<u32>::new());
+    assert_eq!(access_vias(&r.routes[0]), [at(300, 500), at(1500, 700)]);
+}
+
+/// 100 nets of two pins with two other points each, on `li` below a die of 8 by 8 GCells. The
+/// pins are 400 apart in a row and the nets 800 and 600 apart, so no two pads meet.
+fn scatter_points() -> (DetailedInput, Tech) {
+    let mut nets = Vec::new();
+    for k in 0..100 {
+        let (x, y) = (300 + 800 * (k % 18), 300 + 600 * (k / 18));
+        let pin = |x: i32, y: i32| (pad_at(x, y), vec![pad_at(x, y + 200), pad_at(x, y - 200)]);
+        nets.push(pin_net(k as u32, vec![pin(x, y), pin(x + 400, y + 400)]));
+    }
+    // The guide: the row of each pin and the column of the second.
+    for n in &mut nets {
+        let cell = |v: i32| (v / 2000) as u16;
+        let (a, b) = (n.terminals[0].at, n.terminals[1].at);
+        n.wires = vec![
+            (
+                0,
+                cell(a.y),
+                cell(a.x).min(cell(b.x)),
+                cell(a.x).max(cell(b.x)),
+            ),
+            (
+                1,
+                cell(b.x),
+                cell(a.y).min(cell(b.y)),
+                cell(a.y).max(cell(b.y)),
+            ),
+            (0, cell(b.y), cell(b.x), cell(b.x)),
+        ];
+        n.vias = vec![(0, cell(b.x), cell(a.y)), (0, cell(b.x), cell(b.y))];
+    }
+    let i = input7(8, nets);
+    (i, tech7(|_| {}))
+}
+
+#[test]
+fn the_points_chosen_are_the_same_at_any_thread_count() {
+    let (i, t) = scatter_points();
+    let e = access_store(&t, &i);
+    let o = DetailedOptions {
+        window_cost: 30,
+        window_min: 1,
+        repair_window: 2,
+        ..cheap(3)
+    };
+    let at = |threads| {
+        sc_kernel::run_at(threads, || {
+            let x = pass(&i, &e, &o);
+            (x.routes, x.opens, x.stats.alt_taken, x.stats.alt_points)
+        })
+        .unwrap()
+    };
+    let one = at(1);
+    assert!(
+        one.2 > 0 && one.3 > one.2,
+        "points taken: {} of {}",
+        one.2,
+        one.3
+    );
+    assert_eq!(one, at(2));
+    assert_eq!(one, at(8));
+}
+
+#[test]
+fn a_root_pin_whose_near_point_is_banned_starts_at_its_far_point() {
+    // The pin the tree starts from has a point beside the other pin that breaks a rule against a
+    // fixed shape and its preferred point is ten pitches further: the banned point neither
+    // starts the search nor sets the distance the other starts are measured from.
+    let nets = vec![pin_net(
+        7,
+        vec![
+            (pad_at(300, 2500), vec![pad_at(300, 500)]),
+            (pad_at(1500, 500), vec![pad_at(1500, 700)]),
+        ],
+    )];
+    let i = input7(2, nets);
+    let t = tech7(|r| {
+        r[2].spacing.push(sc_db::library::Spacing {
+            min: 100,
+            rule: sc_db::library::SpacingRule::Plain,
+        });
+    });
+    let mut shapes = vec![Shape {
+        layer: 2,
+        owner: Owner::Blockage(0),
+        rect: rect(300, 580, 500, 680),
+        class: Class::Fixed,
+    }];
+    for tm in &i.nets[0].terminals {
+        for p in &i.vias[0].pieces {
+            shapes.push(Shape {
+                layer: p.layer,
+                owner: Owner::Net(7),
+                rect: rect(
+                    p.rect.lo.x + tm.at.x,
+                    p.rect.lo.y + tm.at.y,
+                    p.rect.hi.x + tm.at.x,
+                    p.rect.hi.y + tm.at.y,
+                ),
+                class: Class::Routed,
+            });
+        }
+    }
+    let e = store_of(t.clone(), shapes);
+    let free = DetailedOptions {
+        short_cost: 0,
+        spacing_cost: 0,
+        gap_cost: 0,
+        ..options()
+    };
+    let r = pass(&i, &e, &free);
+    assert_eq!(r.opens, Vec::<u32>::new(), "{:?} {:?}", r.stats, r.routes);
+    assert!(
+        access_vias(&r.routes[0]).contains(&at(300, 2500)),
+        "{:?}",
+        r.routes
+    );
+    assert!(r.stats.alt_rejected >= 1, "{:?}", r.stats);
+}
+
+#[test]
+fn an_off_grid_point_is_reached_through_the_nodes_that_join_it_to_the_line() {
+    // The preferred point (350, 550) and the other point (350, 650) are off the tracks of
+    // `m1` and `m2`; the stub of the second lands on row 700 between two crossings. The route
+    // from the pin on row 700 ends at it and takes its via.
+    let nets = vec![pin_net(
+        7,
+        vec![
+            (pad_at(350, 550), vec![pad_at(370, 650)]),
+            (pad_at(1500, 700), Vec::new()),
+        ],
+    )];
+    let i = input7(1, nets);
+    let t = tech7(|_| {});
+    let e = access_store(&t, &i);
+    let r = pass(&i, &e, &options());
+    assert_eq!(r.opens, Vec::<u32>::new());
+    assert_eq!(r.stats.alt_taken, 1, "{:?} {:?}", r.stats, r.routes);
+    assert!(
+        access_vias(&r.routes[0]).contains(&at(370, 650)),
+        "{:?}",
+        r.routes
+    );
+    assert_eq!(r.stats.off_grid_pins, 1);
+    assert_eq!(r.stats.off_grid_moved, 1);
+}
+
+#[test]
+fn the_first_pass_queue_refuses_a_set_of_points() {
+    let nets = vec![pin_net(
+        7,
+        vec![
+            (pad_at(300, 500), vec![pad_at(300, 700)]),
+            (pad_at(1500, 700), Vec::new()),
+        ],
+    )];
+    let i = input7(1, nets);
+    let t = tech7(|_| {});
+    let e = access_store(&t, &i);
+    let o = DetailedOptions {
+        first_inner: 1,
+        ..options()
+    };
+    let err = route(&i, e.clone(), &o, &Job::default()).unwrap_err();
+    assert_eq!(err.code().as_str(), "RTE0039");
+    // With one point per pin the queue runs.
+    let one = DetailedOptions {
+        access_points: false,
+        ..o
+    };
+    assert!(route(&i, e, &one, &Job::default()).is_ok());
+}
+
+#[test]
+fn the_repair_keeps_the_chosen_point_and_the_via_of_the_preferred_one_is_gone() {
+    // Net 7 takes its point on row 700. Net 2 runs along row 300, within the spacing of the
+    // pad of the preferred point of net 7 on row 500 that is not used. The repair counts the
+    // violations of the routes it starts from as the check of the result does: the pad of
+    // the point that is not used is no shape of the result.
+    let nets = vec![
+        pin_net(
+            7,
+            vec![
+                (pad_at(300, 500), vec![pad_at(300, 700)]),
+                (pad_at(1500, 700), Vec::new()),
+            ],
+        ),
+        pin_net(
+            2,
+            vec![
+                (pad_at(100, 300), Vec::new()),
+                (pad_at(500, 300), Vec::new()),
+            ],
+        ),
+    ];
+    let i = input7(1, nets);
+    let t = tech7(|r| {
+        r[2].spacing.push(sc_db::library::Spacing {
+            min: 150,
+            rule: sc_db::library::SpacingRule::Plain,
+        });
+    });
+    let e = access_store(&t, &i);
+    let free = DetailedOptions {
+        short_cost: 0,
+        spacing_cost: 0,
+        gap_cost: 0,
+        ..options()
+    };
+    let first = pass(&i, &e, &free);
+    assert_eq!(access_vias(&first.routes[0]), [at(300, 700), at(1500, 700)]);
+    let expect = rules_of(&t, &i, &first).len() as u64;
+    let rep = pass(
+        &i,
+        &e,
+        &DetailedOptions {
+            iterations: 1,
+            patience: 4,
+            ..free
+        },
+    );
+    assert_eq!(
+        rep.repair.iterations[0].violations,
+        expect,
+        "{:?} {:?} {:?}",
+        rep.repair,
+        first.routes,
+        rules_of(&t, &i, &first)
+    );
+    // The point it took stays: the repair never moves it.
+    assert_eq!(access_vias(&rep.routes[0]), [at(300, 700), at(1500, 700)]);
 }

@@ -81,6 +81,19 @@ pub struct RouteDetailedOut {
     pub wire_dbu: u64,
     /// The wire ends extended for the minimum area.
     pub extended: u64,
+    /// The access points other than the preferred one that the searches were offered.
+    pub alt_points: u64,
+    /// The access points left out because their via breaks a rule.
+    pub alt_rejected: u64,
+    /// The pins that ended at a point other than the preferred one.
+    pub alt_taken: u64,
+    /// The pins whose preferred access point is off the routing graph (not a crossing of a track
+    /// of its layer and of the layer above).
+    pub off_grid_pins: u64,
+    /// The off-grid pins that the route ended at another point.
+    pub off_grid_moved: u64,
+    /// The off-grid pins that have another point on the graph to end at.
+    pub off_grid_alt: u64,
     /// The nets not connected.
     pub opens: u64,
     /// The pins with a net and no access.
@@ -154,8 +167,7 @@ fn input_of(
     for (k, r) in g.routes().enumerate() {
         route_at.insert(r.net, (k, 0));
     }
-    let terminal = |k: u32, pin: u16| -> Option<Terminal> {
-        let c = access.data.chosen(k, pin)?;
+    let as_terminal = |c: &sc_route::access::PlacedPoint| -> Option<Terminal> {
         let at = sc_core::geom::Point { x: c.x, y: c.y };
         if let Some(&layer) = route_of.get(&c.point.layer) {
             return Some(Terminal {
@@ -174,6 +186,21 @@ fn input_of(
             layer,
             via: Some(u32::from(c.point.via)),
         })
+    };
+    let terminal = |k: u32, pin: u16| -> Option<(Terminal, Vec<Terminal>)> {
+        let c = access.data.chosen(k, pin)?;
+        let first = as_terminal(&c)?;
+        // The other points of the pin, best first: the route may end at any of them.
+        let mut alts: Vec<Terminal> = Vec::new();
+        for q in access.data.points_of(k, pin) {
+            if let Some(t) = as_terminal(&q)
+                && t != first
+                && !alts.contains(&t)
+            {
+                alts.push(t);
+            }
+        }
+        Some((first, alts))
     };
     let net_pins = d.net_pins();
     let mut io_of_net: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
@@ -194,7 +221,7 @@ fn input_of(
         })
         .count() as u64;
     for row in 0..d.nets.len() {
-        let mut terminals = Vec::new();
+        let mut terminals: Vec<(Terminal, Vec<Terminal>)> = Vec::new();
         for &p in net_pins.row(row as usize) {
             let q = p.raw();
             let i: InstId = *d.pins.inst.get(q);
@@ -233,8 +260,9 @@ fn input_of(
         if terminals.is_empty() {
             continue;
         }
-        terminals.sort_by_key(|t: &Terminal| (t.layer, t.at.x, t.at.y));
-        terminals.dedup();
+        terminals.sort_by_key(|t| (t.0.layer, t.0.at.x, t.0.at.y));
+        terminals.dedup_by(|b, a| a.0 == b.0);
+        let (terminals, alts): (Vec<Terminal>, Vec<Vec<Terminal>>) = terminals.into_iter().unzip();
         let (wires, vias) = match route_at.get(&row) {
             Some(&(k, _)) => (routes[k].wires.to_vec(), routes[k].vias.to_vec()),
             None => (Vec::new(), Vec::new()),
@@ -242,6 +270,7 @@ fn input_of(
         nets.push(DetailedNet {
             id: row,
             terminals,
+            alts,
             wires,
             vias,
         });
@@ -453,7 +482,7 @@ params = { }
         .with_diagnostics(&[
             "GRD0001", "GRD0002", "GRD0014", "GRD0017", "RTE0012", "RTE0013", "RTE0014",
             "RTE0015", "RTE0016", "RTE0017", "RTE0018", "RTE0020", "RTE0021",
-            "RTE0022", "RTE0023", "RTE0024", "RTE0025", "PLC0001", "IO0002", "KRN0002", "KRN0003",
+            "RTE0022", "RTE0023", "RTE0024", "RTE0025", "RTE0039", "PLC0001", "IO0002", "KRN0002", "KRN0003",
             "DRC0090", "DRC0101", "DRC0102", "DRC0103", "DRC0104", "DRC0105",
         ])
         .with_summary(&[
@@ -565,6 +594,8 @@ params = { }
             wrong_way_factor: clamp(knobs.wrong_way_factor),
             wrong_way_every: clamp(knobs.wrong_way_every),
             wrong_way_near: clamp(knobs.wrong_way_near),
+            access_points: knobs.access_points,
+            access_cost: clamp(knobs.access_cost),
             line_ends: knobs.line_ends,
             gap_hops: knobs.gap_hops,
             iterations: clamp(knobs.iterations),
@@ -678,6 +709,12 @@ params = { }
                 ("route.detailed.vias", n_vias),
                 ("route.detailed.wire_dbu", length),
                 ("route.detailed.extended", s.extended),
+                ("route.detailed.alt_points", s.alt_points),
+                ("route.detailed.alt_rejected", s.alt_rejected),
+                ("route.detailed.alt_taken", s.alt_taken),
+                ("route.detailed.off_grid_pins", s.off_grid_pins),
+                ("route.detailed.off_grid_moved", s.off_grid_moved),
+                ("route.detailed.off_grid_alt", s.off_grid_alt),
                 ("route.detailed.opens", r.opens.len() as u64),
                 ("route.detailed.pins_without_access", missing),
                 ("route.detailed.violations", violations.len() as u64),
@@ -742,6 +779,12 @@ params = { }
             vias: n_vias,
             wire_dbu: length,
             extended: s.extended,
+            alt_points: s.alt_points,
+            alt_rejected: s.alt_rejected,
+            alt_taken: s.alt_taken,
+            off_grid_pins: s.off_grid_pins,
+            off_grid_moved: s.off_grid_moved,
+            off_grid_alt: s.off_grid_alt,
             opens: r.opens.len() as u64,
             pins_without_access: missing,
             violations: violations.len() as u64,
