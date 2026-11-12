@@ -745,10 +745,10 @@ pub fn route(
         }
     }
     drop(results);
-    // A net with fewer than two terminals is not routed: the stub a window grew for the minimum
-    // area of its lone pad goes, as the pad does.
+    // A net whose only terminal is an access via is not routed: the stub a window grew for the
+    // minimum area of its lone pad goes, as the pad does.
     for (r, n) in routes.iter_mut().zip(&input.nets) {
-        if n.terminals.len() < 2 {
+        if lone_pad(&n.terminals) {
             *r = RoutedNet::default();
         }
     }
@@ -796,8 +796,8 @@ pub fn route(
             .map(|&k| {
                 let mut r = routes_ref[k as usize].clone();
                 let terminals = repair::terminals_now(terms_ref, input, k as usize);
-                // A net with one terminal is not routed and gets no access via.
-                if terminals.len() >= 2 {
+                // A net whose only terminal is an access via gets none.
+                if !lone_pad(terminals) {
                     for t in terminals {
                         if let Some(v) = t.via {
                             r.vias.push(RoutedVia { via: v, at: t.at });
@@ -1103,7 +1103,7 @@ fn access_into_routes(
         sc_kernel::for_chunks_mut(routes, 1 << 10, |start, chunk| {
             for (j, r) in chunk.iter_mut().enumerate() {
                 let k = start + j;
-                if input.nets[k].terminals.len() < 2 {
+                if lone_pad(&input.nets[k].terminals) {
                     continue;
                 }
                 for (p, t) in input.nets[k].terminals.iter().enumerate() {
@@ -1116,6 +1116,13 @@ fn access_into_routes(
             }
         });
     });
+}
+
+/// True when the only terminal of a net is a pin with an access via: nothing is routed for it and
+/// its lone pad would be below the minimum area. A net whose one terminal is a pin on a routing
+/// layer keeps its metal.
+pub(super) fn lone_pad(terminals: &[Terminal]) -> bool {
+    terminals.len() < 2 && terminals.iter().any(|t| t.via.is_some())
 }
 
 /// True when the shapes of `r` connect all the terminals of `net`: per layer the rectangles

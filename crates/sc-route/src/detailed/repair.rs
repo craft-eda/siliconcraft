@@ -483,8 +483,8 @@ fn plan_of(
     net: u32,
     r: Rect,
 ) -> Option<RipPlan> {
-    // A net of one terminal is not routed: nothing of it is ripped.
-    if input.nets[net as usize].terminals.len() < 2 {
+    // A net whose only terminal is an access via is not routed: nothing of it is ripped.
+    if super::lone_pad(&input.nets[net as usize].terminals) {
         return None;
     }
     let mut p = RipPlan {
