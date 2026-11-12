@@ -133,15 +133,23 @@ fn refuse_copies(nets: &LitNets) -> Result<(), Diagnostic> {
     let Some(e) = nets.modules.iter().find(|e| e.has_copies()) else {
         return Ok(());
     };
+    // A literal with several nets: a gate with copies, or a source with a buffer tree.
     let l = e
-        .gates
+        .nets
         .windows(2)
         .find(|w| w[0].0 == w[1].0)
-        .map_or(0, |w| w[0].0.raw());
+        .map(|w| w[0].0.raw())
+        .or_else(|| {
+            e.gates
+                .windows(2)
+                .find(|w| w[0].0 == w[1].0)
+                .map(|w| w[0].0.raw())
+        })
+        .unwrap_or(0);
     Err(Diagnostic::new(
         sc_synth::codes::SYN0537,
         format!(
-            "module {}: literal {l} has several gates in the literal table",
+            "module {}: literal {l} has several nets or gates in the literal table (copies of a gate, or a buffer tree on a source)",
             e.module.raw()
         ),
     ))
@@ -671,10 +679,23 @@ mod tests {
         };
         let err = refuse_copies(&bad).unwrap_err();
         assert_eq!(err.code().as_str(), "SYN0537");
-        assert_eq!(
-            err.message,
-            "module 7: literal 4 has several gates in the literal table"
-        );
+        let text = "module 7: literal 4 has several nets or gates in the literal table (copies of a gate, or a buffer tree on a source)";
+        assert_eq!(err.message, text);
+        // A source with one buffer: two nets, one gate. The literal comes from the nets.
+        let tree = LitNets {
+            modules: vec![ModuleNets {
+                bit: BModuleId::new(0),
+                module: ModuleId::new(7),
+                nets: vec![
+                    (Lit::from_raw(4), sc_core::id::NetId::new(1)),
+                    (Lit::from_raw(4), sc_core::id::NetId::new(2)),
+                ],
+                gates: vec![(Lit::from_raw(4), InstId::new(1))],
+            }],
+        };
+        let err = refuse_copies(&tree).unwrap_err();
+        assert_eq!(err.code().as_str(), "SYN0537");
+        assert_eq!(err.message, text);
     }
 
     #[test]

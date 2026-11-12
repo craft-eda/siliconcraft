@@ -224,7 +224,7 @@ pub fn map_design_timed(
 
 /// [`map_design_with`] that covers each module with the gain-based mapper
 /// ([`GainEngine`], `map.cost_model = gain`): the cuts are ranked by
-/// area, the cover is Hu's, under the times of `gain` and the library's wire-load model. The
+/// arrival under the class delays, the cover is Hu's, under the times of `gain` and the library's wire-load model. The
 /// notes of the mapper (`SYN0438`, `SYN0439`, `SYN0441`) come after those of the sequential
 /// mapping, module by module.
 ///

@@ -559,6 +559,15 @@ pub fn forward(lib: &GainLib, nodes: &[GainNode], c2pin_ff: f64) -> Result<Front
 // - Hu writes `R' = R - D(s)`. A solution's `D` is an arrival, so a fanin held to `R - D(s)`
 //   would be required before it can arrive; `R'` is `R` less the delay of the class of the
 //   selected cell (`d(c)`, the term `D` adds at that gate). A source drive has no fanins.
+// - A buffer or inverter solution (`Origin::Single`) reads the other phase of its own node.
+//   Hu picks each fanin as the solution of the largest max load within `R'`; here that can be
+//   a solution that reads this one, and the node then has no solution. The fanin of such a
+//   solution is held to the arrival of the solution as well as to `R'`: the forward phase
+//   built it from a fanin of a smaller arrival, so this never excludes the derivation, and
+//   no loop forms. It can pick a weaker fanin than Hu's largest max load when `R'` is later
+//   than the arrival of the solution.
+// - A source is copy 0 of its node phase: a buffer tree on it (a `Single` solution on a
+//   source) has its gates as copies 1 up in the cover (`gain_time.rs`).
 // - The criticality of an output is its slack: the required time less the smallest `D` among
 //   the solutions whose max load exceeds the load of the output. The most critical comes first,
 //   ties by the order of the outputs. The required time is the later of the given one and that

@@ -875,14 +875,17 @@ impl Mw<'_> {
                 .enumerate()
                 .position(|(i, &c)| usize::from(c) != i + first)
             {
-                return Err(self.err(
-                    SYN0538,
-                    &format!(
+                let why = if source {
+                    format!(
+                        "the gates of the source literal {root} are copies {copies:?}: copy 0 is the source itself, so its gates start at copy 1 and none is there twice"
+                    )
+                } else {
+                    format!(
                         "the copies of literal {root} are {copies:?}: copy {} is missing or copy {} is there twice",
-                        i + first,
-                        copies[i]
-                    ),
-                ));
+                        i, copies[i]
+                    )
+                };
+                return Err(self.err(SYN0538, &why));
             }
         }
         Ok(())

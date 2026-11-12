@@ -372,12 +372,15 @@ pub struct ModuleNets {
     /// The net of each literal that has one, ascending by literal, a literal with copies of
     /// its gate once for each copy in copy order (copy 0 first): the signals of the module
     /// (ports, register and instance outputs, roots of gates) and every wire of the cover, on
-    /// the net of its driver. Constants have none.
+    /// the net of its driver. Constants have none. A source with a buffer tree has its own net
+    /// first and one more for each gate of the tree, so it has one row more than `gates`.
     pub nets: Vec<(Lit, NetId)>,
     /// The gate of each cover root, ascending by literal: the instance whose output drives the
     /// net of the literal. One row per root, not per instance: a cell with several outputs
     /// (a full or half adder) has a row for each root it drives, all with the same instance. A
-    /// root with copies of its gate has a row for each copy, in copy order. Code that counts
+    /// root with copies of its gate has a row for each copy, in copy order; a source with a
+    /// buffer tree has a row for each gate of the tree, which are the last rows of its
+    /// literal in `nets`. Code that counts
     /// or visits gates by instance uses [`ModuleNets::units`].
     pub gates: Vec<(Lit, InstId)>,
 }
@@ -390,7 +393,8 @@ impl ModuleNets {
     }
 
     /// The rows of literal `l` in `nets`: one per copy of its gate, in copy order; one for a
-    /// signal without copies, none without a net.
+    /// signal without copies, none without a net; for a source with a buffer tree the net of
+    /// the source and then one for each gate.
     #[must_use]
     pub fn nets_of(&self, l: Lit) -> &[(Lit, NetId)] {
         rows_of(&self.nets, l)

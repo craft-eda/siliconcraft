@@ -212,6 +212,8 @@ pub const SYN0454: Code = Code::note("SYN0454");
 pub const SYN0455: Code = Code::error("SYN0455");
 /// The `wire_load_selection` groups of the library are ignored by the gain model.
 pub const SYN0456: Code = Code::note("SYN0456");
+/// A source of the gain map is weaker than its readers need and is raised to drive them.
+pub const SYN0457: Code = Code::note("SYN0457");
 
 /// A literal that a cell pin or a port reads has no driver in the cover.
 pub const SYN0501: Code = Code::error("SYN0501");
@@ -890,6 +892,11 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN0456,
         summary: "wire_load_selection groups of the library are ignored",
         explanation: "The gain model takes the capacitance of a two-pin wire from the `default_wire_load` model of the library. A `wire_load_selection` group picks a model by the area of the design, which is not known at the map, so it is ignored. The message names the library and the number of groups. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN0457,
+        summary: "a source of the gain map is raised to drive its readers",
+        explanation: "The gain-based mapper gives each source (an input, a register output) the max load that its driving cell or its flop can drive (Hu, DAC 2003, p. 575: the designer sets it for a primary input). A reader of the source needs a max load above the input capacitance of its smallest matching cell plus the wire; when the source can drive less, that reader has no solution and the map would stop. Hu assumes that a solution exists (p. 577), so the source is taken to drive what the readers need and no more. The buffers and copies of the later phases still see the real loads on it. The message names the module and each source with its max load before and after. Severity: note.",
     },
     CodeInfo {
         code: SYN0501,

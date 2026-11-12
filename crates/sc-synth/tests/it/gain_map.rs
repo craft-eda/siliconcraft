@@ -17,7 +17,8 @@ use sc_core::id::LibCellId;
 use sc_synth::matchlib::dont_use::DontUse;
 use sc_synth::matchlib::gain::GainExclude;
 use sc_synth::{
-    CostKind, GainModel, GainRun, MapOpts, MatchLib, ModuleTimes, map_design, map_design_gain,
+    CostKind, Cover, GainModel, GainRun, Gate, MapOpts, MatchLib, ModuleTimes, SeqMap, map_design,
+    map_design_gain, write,
 };
 
 use super::common::netlist_sim;
@@ -470,4 +471,225 @@ fn a_design_maps_with_one_and_two_cuts_per_node_and_the_netlist_is_proved() {
         let _ = t.commit("map");
         check(&ir, &db, &mapped.stats);
     }
+}
+
+#[test]
+fn a_source_weaker_than_the_smallest_reader_is_raised_and_the_map_goes_on() {
+    // On `sky130_fd_sc_hd` the flop `dfxtp_1` has e = 12.24 ps and C_clk = 1.794 fF, so at
+    // G = 1.6 it drives 8.55 fF, and the smallest reader needs 1.277 + 0.330 = 1.607 fF: a flop
+    // never starves the readers there. The classes here have their input capacitances taken
+    // ten times larger, so the smallest reader needs 13.1 fF and the flop cannot drive it.
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let clk = ir.add_input(m, "clk", 0).unwrap();
+    let d = ir.add_input(m, "d", 0).unwrap();
+    let spec = DffSpec {
+        clk,
+        d,
+        en: None,
+        async_ctrl: None,
+        sync_ctrl: None,
+    };
+    let q = ir.dff(m, spec, "q", None).unwrap().1;
+    let xs: Vec<Lit> = (0..3).map(|i| ir.add_input(m, "x", i).unwrap()).collect();
+    for (i, x) in xs.iter().enumerate() {
+        let g = ir.and(m, q, *x, None).unwrap();
+        ir.add_output(m, "o", i as u32, g).unwrap();
+    }
+    let lib = MatchLib::new(libs(), &DontUse::none()).unwrap();
+    let mut model = model(1.6);
+    for c in &mut model.classes.classes {
+        c.c_in_ff.iter_mut().for_each(|v| *v *= 10.0);
+        c.members.iter_mut().for_each(|v| v.c_in_ff *= 10.0);
+    }
+    let min_reader = 12.77 + model.c2pin_ff; // the smallest class (an inverter), scaled
+    let flop = libs().cell("sky130_fd_sc_hd__dfxtp_1").unwrap();
+    let master = libs().master(flop);
+    let out = master.pins.iter().position(|p| p.name == "Q").unwrap() as u16;
+    let from = model.classes.drive_load_ff(flop, master, out).unwrap();
+    assert!(from < min_reader, "{from} fF against {min_reader} fF");
+    let mut db = new_db();
+    let mut t = db.begin();
+    let mapped = map_design_gain(
+        &ir,
+        &lib,
+        libs(),
+        &gain_opts(),
+        &mut t,
+        &GainRun {
+            model: &model,
+            times: &[],
+            drives: &[],
+        },
+        &|_, _| {},
+    )
+    .unwrap_or_else(|d| panic!("{d:#?}"));
+    let _ = t.commit("map");
+    let note: Vec<&str> = mapped
+        .notes
+        .iter()
+        .filter(|n| n.code().as_str() == "SYN0457")
+        .map(|n| n.message.as_str())
+        .collect();
+    assert_eq!(note.len(), 1, "{:?}", mapped.notes);
+    let q_node = q.node().raw();
+    assert!(
+        note[0].starts_with(&format!(
+            "module `top`: the max load of a source is below what its readers need (the input capacitance of their smallest matching cell plus the wire), so it is raised to drive them: node {q_node} from {from} fF to "
+        )),
+        "{}",
+        note[0]
+    );
+    check(&ir, &db, &mapped.stats);
+}
+
+#[test]
+fn a_driving_cell_without_a_fit_is_an_ideal_driver_with_a_note() {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let a = ir.add_input(m, "a", 0).unwrap();
+    let b = ir.add_input(m, "b", 0).unwrap();
+    let g = ir.and(m, a, b, None).unwrap();
+    ir.add_output(m, "o", 0, g).unwrap();
+    let tie = libs().cell("sky130_fd_sc_hd__conb_1").unwrap();
+    let hi = libs()
+        .master(tie)
+        .pins
+        .iter()
+        .position(|p| p.name == "HI")
+        .unwrap() as u16;
+    let (_, mapped) = try_run(&ir, 2.0, &[], &[(m, vec![(a, tie, hi)])]).unwrap();
+    let notes: Vec<&str> = mapped
+        .notes
+        .iter()
+        .filter(|n| n.code().as_str() == "SYN0454")
+        .map(|n| n.message.as_str())
+        .collect();
+    assert_eq!(
+        notes,
+        [format!(
+            "module `top`: the driving cell or flop of source node(s) {} has no usable fit in the gain model; the source drives as an ideal driver",
+            a.node().raw()
+        )]
+    );
+}
+
+#[test]
+fn the_weaker_of_two_driving_cells_holds() {
+    // Both edges name a cell: the input takes the weaker one, so the result is the same as
+    // with the weak cell alone and differs from the strong cell alone.
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let a = ir.add_input(m, "a", 0).unwrap();
+    let ins: Vec<Lit> = (0..12).map(|i| ir.add_input(m, "i", i).unwrap()).collect();
+    let mut loads = Vec::new();
+    for (k, i) in ins.iter().enumerate() {
+        let g = ir.and(m, a, *i, None).unwrap();
+        ir.add_output(m, "o", k as u32, g).unwrap();
+        loads.push((g, 60.0));
+    }
+    loads.sort_by_key(|e| e.0.raw());
+    let times = vec![(
+        m,
+        ModuleTimes {
+            loads,
+            ..ModuleTimes::default()
+        },
+    )];
+    let cell = |name: &str, pin: &str| {
+        let c = libs().cell(name).unwrap();
+        let p = libs()
+            .master(c)
+            .pins
+            .iter()
+            .position(|x| x.name == pin)
+            .unwrap() as u16;
+        (c, p)
+    };
+    let (weak, wp) = cell("sky130_fd_sc_hd__inv_1", "Y");
+    let (strong, sp) = cell("sky130_fd_sc_hd__buf_8", "X");
+    let area = |drives: Vec<(Lit, LibCellId, u16)>| {
+        try_run(&ir, 2.0, &times, &[(m, drives)])
+            .unwrap()
+            .1
+            .stats
+            .area_um2
+            .to_bits()
+    };
+    let both = {
+        let mut v = vec![(a, weak, wp), (a, strong, sp)];
+        v.sort_by_key(|e| (e.0.raw(), e.1.raw()));
+        v
+    };
+    assert_eq!(area(both), area(vec![(a, weak, wp)]));
+    assert_ne!(area(vec![(a, strong, sp)]), area(vec![(a, weak, wp)]));
+}
+
+#[test]
+fn a_gate_at_copy_0_of_a_source_is_refused_by_the_writer_with_its_message() {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let a = ir.add_input(m, "a", 0).unwrap();
+    let b = ir.add_input(m, "b", 0).unwrap();
+    ir.add_output(m, "o", 0, a).unwrap();
+    ir.add_output(m, "p", 0, b).unwrap();
+    let inv = libs().cell("sky130_fd_sc_hd__inv_1").unwrap();
+    // A gate rooted at the input `a` that is copy 0: the input is copy 0 itself.
+    let cover = Cover {
+        gates: vec![Gate::single(a, inv, vec![b])],
+        wires: Vec::new(),
+        area: 0.0,
+        objective_passes: Vec::new(),
+        timing: None,
+    };
+    let mut db = new_db();
+    let mut t = db.begin();
+    let err = write(&ir, &[(m, cover)], &SeqMap::default(), libs(), &mut t).unwrap_err();
+    assert_eq!(err.code().as_str(), "SYN0538");
+    assert_eq!(
+        err.message,
+        format!(
+            "module top: the gates of the source literal {} are copies [0]: copy 0 is the source itself, so its gates start at copy 1 and none is there twice",
+            a.raw()
+        )
+    );
+}
+
+#[test]
+fn ignored_wire_load_selection_groups_are_noted() {
+    use sc_db::library::{WireLoadRange, WireLoadSelection};
+    let base = |selections: Vec<WireLoadSelection>| {
+        let mut library = (*libs().libs[0].library).clone();
+        library.wire_loads.selections = selections;
+        let lib = sc_db::LoadedLib {
+            path: "sky130".to_owned(),
+            digest: [0; 32],
+            library: std::sync::Arc::new(library),
+        };
+        let set = sc_db::LibSet::from_libraries("tt", vec![lib]).unwrap();
+        GainModel::new(&set, &DontUse::none(), &GainExclude::none(), 2.0).unwrap()
+    };
+    let notes = |m: &GainModel| -> Vec<String> {
+        m.notes
+            .iter()
+            .filter(|n| n.code().as_str() == "SYN0456")
+            .map(|n| n.message.clone())
+            .collect()
+    };
+    assert_eq!(notes(&base(Vec::new())), Vec::<String>::new());
+    let one = base(vec![WireLoadSelection {
+        name: "sel".into(),
+        ranges: vec![WireLoadRange {
+            min: 0.0,
+            max: 1.0,
+            model: "Small".into(),
+        }],
+    }]);
+    let name = libs().libs[0].library.name.clone();
+    assert_eq!(
+        notes(&one),
+        [format!(
+            "library `{name}` has 1 `wire_load_selection` group(s), which are ignored: the design area is not known at the map, so the default wire-load model gives `C_2pin`"
+        )]
+    );
 }

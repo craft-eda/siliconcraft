@@ -29,9 +29,10 @@
 //! the Liberty area, the copies and the notes of the selection and of the passes.
 //!
 //! The cuts are ranked by arrival under the class delays (`ClassDelay`, the class delay `d` of
-//! each cell, no wire, no fanout term) with the area slot, as the plan's departure 1 says:
-//! the matches are cut matches, so the ranking of the cuts takes the place of the tree
-//! patterns of Hu. A cut that is a wire or a constant gives no match; a library without a
+//! each cell, no wire, no fanout term) with the area slot: Hu enumerates all tree matches
+//! (p. 576), our matches are cut matches and the priority-cut limit keeps only some of them,
+//! so the ranking by arrival keeps the fast ones, which the selection needs under a required
+//! time (Mishchenko et al., ICCAD 2007, rank by arrival for delay). A cut that is a wire or a constant gives no match; a library without a
 //! wire-load model has `C_2pin` 0 with the note `SYN0426`.
 //!
 //! Serial and parallel: one cover is the ordered backward phase of Hu (see `gain.rs`), the
@@ -59,7 +60,7 @@ use super::gain::{
 use super::gain_time::{Net, TimeError, per_pin};
 use crate::codes::{
     SYN0426, SYN0438, SYN0443, SYN0444, SYN0445, SYN0446, SYN0447, SYN0448, SYN0449, SYN0453,
-    SYN0454, SYN0456,
+    SYN0454, SYN0456, SYN0457,
 };
 use crate::matchlib::dont_use::DontUse;
 use crate::matchlib::gain::{GainExclude, GainLib};
@@ -366,36 +367,39 @@ impl CoverEngine for GainEngine<'_> {
             .collect();
         let mut nodes: Vec<GainNode> = Vec::with_capacity(raw.len());
         let mut unfit: Vec<u32> = Vec::new();
+        let mut lifted: Vec<(u32, f64, f64)> = Vec::new();
         for &n in raw.iter().take(sources) {
             let lit = Lit::new(NodeId::new(n), false);
             let arrival = self.module.times.and_then(|t| t.arrival(lit)).unwrap_or(0);
-            // The cell that drives the source: the flop of a register output, else the
-            // driving cell of an input port; none is an ideal driver.
-            let cell = self
-                .module
-                .regs
-                .binary_search_by_key(&n, |r| r.0)
-                .ok()
-                .map(|i| (self.module.regs[i].1, self.module.regs[i].2))
-                .or_else(|| {
-                    self.module
+            // The cells that drive the source: the flop of a register output, else the driving
+            // cells of an input port (one for each edge the constraints name); none is an ideal
+            // driver. With several cells the weakest holds.
+            let cells: Vec<(LibCellId, u16)> =
+                if let Ok(i) = self.module.regs.binary_search_by_key(&n, |r| r.0) {
+                    vec![(self.module.regs[i].1, self.module.regs[i].2)]
+                } else {
+                    let lo = self
+                        .module
                         .drives
-                        .binary_search_by_key(&lit.raw(), |d| d.0.raw())
-                        .ok()
-                        .map(|i| (self.module.drives[i].1, self.module.drives[i].2))
-                });
-            let max_load_ff = match cell {
-                None => IDEAL_LOAD_FF,
-                Some((c, out)) => {
-                    let master = model.library.masters.get(c.index());
-                    master
-                        .and_then(|m| model.classes.drive_load_ff(c, m, out))
-                        .unwrap_or_else(|| {
-                            unfit.push(n);
-                            IDEAL_LOAD_FF
-                        })
+                        .partition_point(|d| d.0.raw() < lit.raw());
+                    self.module.drives[lo..]
+                        .iter()
+                        .take_while(|d| d.0 == lit)
+                        .map(|d| (d.1, d.2))
+                        .collect()
+                };
+            let mut max_load_ff = IDEAL_LOAD_FF;
+            for (c, out) in cells {
+                let load = model
+                    .library
+                    .masters
+                    .get(c.index())
+                    .and_then(|m| model.classes.drive_load_ff(c, m, out));
+                match load {
+                    Some(l) => max_load_ff = max_load_ff.min(l),
+                    None => unfit.push(n),
                 }
-            };
+            }
             let drive = Drive {
                 arrival_ps: fs_to_ps(arrival),
                 max_load_ff,
@@ -476,6 +480,54 @@ impl CoverEngine for GainEngine<'_> {
                 inputs: [None, None],
                 matches,
             });
+        }
+        // A reader that reads the source directly needs it to drive its smallest matching cell
+        // (EQ5: the max load above that cell's input capacitance plus the wire). Hu assumes a
+        // solution exists (p. 577), so a source weaker than what the readers of a node need is
+        // raised to the least that gives each such node one direct match (all leaves read in
+        // their own phase), and the note names it. A match that reads a leaf through an
+        // inverter is not counted: it needs the max load of that inverter as well.
+        let need = {
+            let mut need: BTreeMap<u32, f64> = BTreeMap::new();
+            for n in nodes.iter().skip(sources) {
+                let mut per: BTreeMap<u32, f64> = BTreeMap::new();
+                for m in n
+                    .matches
+                    .iter()
+                    .filter(|m| m.leaves.iter().all(|l| l.phase == 0))
+                {
+                    let cin = model
+                        .classes
+                        .classes
+                        .get(m.class as usize)
+                        .and_then(|c| c.c_in_ff.first().copied())
+                        .unwrap_or(0.0)
+                        + model.c2pin_ff;
+                    for l in &m.leaves {
+                        if (l.node as usize) < sources {
+                            let e = per.entry(l.node).or_insert(f64::INFINITY);
+                            *e = e.min(cin);
+                        }
+                    }
+                }
+                for (s, v) in per {
+                    let e = need.entry(s).or_insert(0.0);
+                    *e = e.max(v);
+                }
+            }
+            need
+        };
+        for (s, v) in need {
+            if let Some(d) = nodes[s as usize].inputs[0].as_mut()
+                && d.max_load_ff <= v
+            {
+                let to = v * (1.0 + 1e-6);
+                lifted.push((raw[s as usize], d.max_load_ff, to));
+                d.max_load_ff = to;
+                if let Some(d1) = nodes[s as usize].inputs[1].as_mut() {
+                    d1.max_load_ff = to;
+                }
+            }
         }
         let fronts: Fronts = forward(&model.classes, &nodes, model.c2pin_ff)
             .map_err(|e| gain_diagnostic(&e, name, |d| raw[d as usize]))?;
@@ -563,6 +615,22 @@ impl CoverEngine for GainEngine<'_> {
                 }
             })
             .collect();
+        if !lifted.is_empty() {
+            raised.insert(
+                0,
+                Diagnostic::new(
+                    SYN0457,
+                    format!(
+                        "module `{name}`: the max load of a source is below what its readers need (the input capacitance of their smallest matching cell plus the wire), so it is raised to drive them: {}",
+                        lifted
+                            .iter()
+                            .map(|(n, from, to)| format!("node {n} from {from} fF to {to} fF"))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ),
+                ),
+            );
+        }
         if !unfit.is_empty() {
             raised.insert(
                 0,

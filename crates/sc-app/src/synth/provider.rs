@@ -720,12 +720,16 @@ impl TimingProvider for NetlistTiming {
                 } else {
                     self.arrival(driver)?
                 });
-                if driver != NONE
-                    && let Some((cell, pin)) = [Rf::Rise, Rf::Fall]
+                if driver != NONE {
+                    // The driving cell of each edge; two different cells are both listed and
+                    // the mapper takes the weaker.
+                    let mut found: Vec<(sc_core::id::LibCellId, u16)> = [Rf::Rise, Rf::Fall]
                         .into_iter()
-                        .find_map(|rf| self.timer.driving_cell(VertexId(driver), rf))
-                {
-                    cells.push((lit, cell, pin));
+                        .filter_map(|rf| self.timer.driving_cell(VertexId(driver), rf))
+                        .collect();
+                    found.sort_unstable_by_key(|c| (c.0.raw(), c.1));
+                    found.dedup();
+                    cells.extend(found.into_iter().map(|(c, p)| (lit, c, p)));
                 }
                 continue;
             }
@@ -989,12 +993,16 @@ impl NetlistTiming {
         let (mut required, mut load) = (Vec::new(), Vec::new());
         for &l in outputs {
             job.check()?;
-            // The copy of the gate that is in the region.
+            // The copy of the gate that is in the region. The nets of a literal are the net of
+            // a source first (when the gates are a buffer tree on it) and then one for each
+            // gate.
+            let rows = e.nets_of(l);
+            let skip = rows.len().saturating_sub(e.gates_of(l).len());
             let in_region = e
                 .gates_of(l)
                 .iter()
                 .position(|g| region.contains(&g.1.raw()))
-                .and_then(|k| e.nets_of(l).get(k))
+                .and_then(|k| rows.get(skip + k))
                 .map(|r| r.1);
             let Some(net) = in_region.or_else(|| e.net(l)) else {
                 required.push(f64::INFINITY);

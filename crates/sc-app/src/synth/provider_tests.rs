@@ -282,6 +282,13 @@ fn leaf(t: &mut Txn<'_>, top: ModuleId, name: &str, cell: &str, pins: &[(&str, N
 /// `a` 1, `b` 2, `clk` 3, `u1` 4, `u2` 5, `f1/Q` 6, `u3` 7. Region 0 holds `u1` and `u2`,
 /// region 1 holds `u3`.
 fn fixture(extra_sdc: &str) -> Fixture {
+    fixture_with(extra_sdc, false)
+}
+
+/// [`fixture`], and with `buffer_q` the register output `q` (literal 6) read through a gate `bq`
+/// that is a buffer tree on the source: `u3` reads `nq`, the table lists the net of `q` and the
+/// net `nq` for literal 6 and the gate `bq` as its only gate.
+fn fixture_with(extra_sdc: &str, buffer_q: bool) -> Fixture {
     let mut db = Db::new();
     let mut t = db.begin();
     t.set_libs(libs()).unwrap();
@@ -311,7 +318,15 @@ fn fixture(extra_sdc: &str) -> Fixture {
         "DFF",
         &[("CK", clk), ("D", n2), ("Q", q)],
     );
-    let u3 = leaf(&mut t, top, "u3", "INV", &[("A", q), ("Y", y)]);
+    let nq = net(&mut t, "nq", None);
+    let bq = buffer_q.then(|| leaf(&mut t, top, "bq", "INV", &[("A", q), ("Y", nq)]));
+    let u3 = leaf(
+        &mut t,
+        top,
+        "u3",
+        "INV",
+        &[("A", if buffer_q { nq } else { q }), ("Y", y)],
+    );
     let r0 = t.add_dp_region("r0");
     let r1 = t.add_dp_region("r1");
     for (i, r) in [(u1, r0), (u2, r0), (u3, r1)] {
@@ -325,16 +340,28 @@ fn fixture(extra_sdc: &str) -> Fixture {
         modules: vec![ModuleNets {
             bit: BModuleId::new(0),
             module: top,
-            nets: vec![
-                (lit(1), a),
-                (lit(2), b),
-                (lit(3), clk),
-                (lit(4), n1),
-                (lit(5), n2),
-                (lit(6), q),
-                (lit(7), y),
-            ],
-            gates: vec![(lit(4), u1), (lit(5), u2), (lit(7), u3)],
+            nets: {
+                let mut v = vec![
+                    (lit(1), a),
+                    (lit(2), b),
+                    (lit(3), clk),
+                    (lit(4), n1),
+                    (lit(5), n2),
+                    (lit(6), q),
+                    (lit(7), y),
+                ];
+                if buffer_q {
+                    v.insert(6, (lit(6), nq));
+                }
+                v
+            },
+            gates: {
+                let mut v = vec![(lit(4), u1), (lit(5), u2), (lit(7), u3)];
+                if let Some(b) = bq {
+                    v.insert(2, (lit(6), b));
+                }
+                v
+            },
         }],
     };
     Fixture {
@@ -840,4 +867,32 @@ fn the_copies_of_a_literal_have_their_own_slack_load_and_the_least_required_time
     let t = p.times(m, &[u3], &[lit(6)], &[lit(5)], &job).unwrap();
     assert_eq!(bits(&t.required), bits(&[800.0]));
     assert_eq!(bits(&t.load), bits(&[20.0]));
+}
+
+#[test]
+fn a_buffer_tree_on_a_source_keeps_the_source_an_input_and_its_net_internal() {
+    let plain = fixture("");
+    let tree = fixture_with("", true);
+    let job = Job::new(None);
+    let m = BModuleId::new(0);
+    let b0 = provider(&plain, DelayMode::Nldm)
+        .unwrap()
+        .bounds(m, &job)
+        .unwrap();
+    let mut p = provider(&tree, DelayMode::Nldm).unwrap();
+    let b1 = p.bounds(m, &job).unwrap();
+    // The register output is an input of the logic once, with the arrival it has without the
+    // buffer; the net of the gate that buffers it feeds a gate only, so it is no output.
+    assert_eq!(b1.inputs.iter().filter(|l| **l == lit(6)).count(), 1);
+    let at = |b: &sc_synth::timing::Bounds| {
+        let i = b.inputs.iter().position(|l| *l == lit(6)).unwrap();
+        b.arrival[i].to_bits()
+    };
+    assert_eq!(at(&b1), at(&b0));
+    assert_eq!(b1.outputs.iter().filter(|l| **l == lit(6)).count(), 0);
+    // The slack of copy 0 (the source net) and of copy 1 (the net of the gate), by hand
+    // order: the source net first.
+    let slack = p.slack(m, &[lit(6), lit(6)], &job).unwrap();
+    assert_eq!(slack.len(), 2);
+    assert!(slack[0].is_finite() && slack[1].is_finite(), "{slack:?}");
 }

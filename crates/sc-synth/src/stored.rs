@@ -36,7 +36,7 @@ pub static LIT_NETS: ExtensionDef = ExtensionDef {
         sd(
             "lit_nets.gates.lit",
             ElemKind::U32,
-            "The literal of each cover root; ascending within a module, a literal once for each copy of its gate.",
+            "The literal of each cover root; ascending within a module, a literal once for each copy of its gate (a buffer tree on a source: once for each gate).",
         ),
         sd(
             "lit_nets.modules.bit",
@@ -61,7 +61,7 @@ pub static LIT_NETS: ExtensionDef = ExtensionDef {
         sd(
             "lit_nets.nets.lit",
             ElemKind::U32,
-            "The literal of each net row; ascending within a module, a literal once for each copy of its gate.",
+            "The literal of each net row; ascending within a module, a literal once for each copy of its gate (a source with a buffer tree: once for the source and once for each gate).",
         ),
         sd(
             "lit_nets.nets.net",

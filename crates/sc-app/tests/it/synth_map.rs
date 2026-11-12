@@ -1562,6 +1562,60 @@ fn a_gain_map_with_copies_is_followed_by_a_full_delay_map() {
     assert!(out["gates"].as_u64().unwrap() > 0, "{out}");
 }
 
+/// An input `a` that feeds 12 gates, each an output with a heavy load; `extra` is added to the
+/// SDC. Gives the context and the literal of `a`.
+fn weak_input_ctx(reg: &Registry, extra: &str) -> (Ctx, sc_bit::Lit) {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let a = ir.add_input(m, "a", 0).unwrap();
+    let cs: Vec<_> = (0..12).map(|i| ir.add_input(m, "c", i).unwrap()).collect();
+    for (i, c) in cs.iter().enumerate() {
+        let g = ir.and(m, a, *c, None).unwrap();
+        ir.add_output(m, "y", u32::try_from(i).unwrap(), g).unwrap();
+    }
+    let mut c = ctx(reg, true, Some(ir));
+    let sdc = format!(
+        "set_units -time ps -capacitance fF\ncreate_clock -name clk -period 1000 -waveform {{0 500}}\nset_input_delay 0 -clock clk [get_ports {{a c*}}]\nset_output_delay 0 -clock clk [get_ports y*]\nset_load 60 [get_ports y*]\n{extra}"
+    );
+    let (cmds, _) = sc_io::sdc::read(sdc.as_bytes(), "t.sdc").unwrap();
+    let mut t = c.db.begin();
+    t.add_constraints("t.sdc", cmds).unwrap();
+    let _ = t.commit("sdc");
+    (c, a)
+}
+
+/// Whether the stored literal table has a signal with several nets or gates, and the gates that
+/// are copies.
+fn copies_of(c: &Ctx) -> (bool, usize) {
+    let snap = c.db.snapshot();
+    let table = snap
+        .design
+        .ext::<sc_synth::StoredLitNets>(&sc_synth::LIT_NETS)
+        .unwrap()
+        .lit_nets();
+    let m = &table.modules[0];
+    let extra = m.gates.windows(2).filter(|w| w[0].0 == w[1].0).count();
+    (m.has_copies(), extra)
+}
+
+#[test]
+fn the_driving_cell_of_an_input_reaches_the_gain_map_through_the_provider() {
+    let reg = registry();
+    let run = |extra: &str| {
+        let (mut c, _) = weak_input_ctx(&reg, extra);
+        call(&reg, &mut c).unwrap();
+        let _ = emitted(&mut c);
+        gain(&mut c, Some(2.0));
+        call(&reg, &mut c).unwrap();
+        copies_of(&c)
+    };
+    // The only difference between the two runs is the driving cell of `a`: a small inverter
+    // cannot drive the 12 readers, and the map copies gates; an ideal input needs no copy.
+    assert_eq!(run(""), (false, 0));
+    let (has, extra) = run("set_driving_cell -lib_cell sky130_fd_sc_hd__inv_1 [get_ports a]\n");
+    assert!(has && extra > 0, "{has} {extra}");
+}
+
 #[test]
 fn a_buffer_tree_on_a_register_output_is_written_and_followed_by_a_full_delay_map() {
     let reg = registry();
