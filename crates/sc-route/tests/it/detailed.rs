@@ -246,6 +246,24 @@ fn a_net_with_one_terminal_gets_no_access_via() {
 }
 
 #[test]
+fn a_net_with_one_pin_on_a_higher_layer_keeps_its_access_via() {
+    // The pin of an I/O port: its shape alone can be under the minimum area, so the via and the
+    // stub stay.
+    let mut t = term(900, 500, 1);
+    t.via = Some(1);
+    let i = input(1, vec![net(7, vec![t])]);
+    let e = store_of(tech(|_| {}), Vec::new());
+    let r = pass(&i, &e, &options());
+    assert_eq!(
+        r.routes[0].vias,
+        [sc_route::detailed::RoutedVia {
+            via: 1,
+            at: sc_core::geom::Point { x: 900, y: 500 }
+        }]
+    );
+}
+
+#[test]
 fn two_pins_on_crossing_tracks_turn_through_a_via() {
     let i = input(1, vec![net(7, vec![term(100, 500, 0), term(900, 1500, 1)])]);
     let e = store_of(tech(|_| {}), Vec::new());

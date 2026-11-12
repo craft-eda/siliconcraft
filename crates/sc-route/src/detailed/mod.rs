@@ -1118,11 +1118,12 @@ fn access_into_routes(
     });
 }
 
-/// True when the only terminal of a net is a pin with an access via: nothing is routed for it and
-/// its lone pad would be below the minimum area. A net whose one terminal is a pin on a routing
-/// layer keeps its metal.
+/// True when the only terminal of a net is a cell pin with an access via (a terminal on the lowest
+/// layer): nothing is routed for it, and its lone pad would be below the minimum area of the layer
+/// above. The terminal of an I/O pin is on a higher layer and keeps its via and its metal, since
+/// the pin shape alone can be under the minimum area.
 pub(super) fn lone_pad(terminals: &[Terminal]) -> bool {
-    terminals.len() < 2 && terminals.iter().any(|t| t.via.is_some())
+    terminals.len() < 2 && terminals.iter().any(|t| t.layer == 0 && t.via.is_some())
 }
 
 /// True when the shapes of `r` connect all the terminals of `net`: per layer the rectangles
