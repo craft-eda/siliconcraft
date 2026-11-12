@@ -6,7 +6,7 @@
 )]
 #![allow(clippy::unwrap_used, reason = "test code")]
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use sc_app::phases::{PhaseLayer, Recorder, Report, set_enabled, write_run};
@@ -26,13 +26,6 @@ fn row<'a>(r: &'a Report, step: &str, path: &str) -> &'a sc_app::phases::PhaseRo
         .iter()
         .find(|p| p.step == step && p.path == path)
         .unwrap_or_else(|| panic!("no row {step} {path}: {:?}", r.phases))
-}
-
-fn spin(d: Duration) {
-    let t = Instant::now();
-    while t.elapsed() < d {
-        std::hint::black_box(0_u64);
-    }
 }
 
 #[test]
@@ -198,35 +191,59 @@ fn an_injected_source_with_one_running_task_adds_the_interval() {
     assert!((0.3..=1.0).contains(&share), "{share}");
 }
 
+#[test]
+fn a_serial_phase_counts_every_interval_between_its_samples() {
+    // The sampler is a fake that sees one running task and notes when it was called. The counted
+    // intervals are contiguous, so their sum is at least the span from the first call to the
+    // one before the last, however loaded the machine is, and never more than the wall time.
+    let calls: Arc<Mutex<Vec<Instant>>> = Arc::default();
+    let seen = Arc::clone(&calls);
+    let rec = Recorder::new(Some(Box::new(move || {
+        seen.lock().unwrap().push(Instant::now());
+        Some(1)
+    })));
+    let r = record(&rec, || {
+        let _s = info_span!("step", path = "s1").entered();
+        let _a = info_span!("phase", name = "serial").entered();
+        // Stay open until the sampler has looked a dozen times.
+        while calls.lock().unwrap().len() < 12 {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    });
+    let a = row(&r, "s1", "serial");
+    let calls = calls.lock().unwrap();
+    let span = calls[calls.len() - 2]
+        .duration_since(calls[0])
+        .as_secs_f64();
+    let one = a.one_thread_s.unwrap();
+    assert!(one >= span, "one thread {one}, counted span {span}");
+    assert!(one <= a.wall_s, "one thread {one}, wall {}", a.wall_s);
+}
+
 #[cfg(target_os = "linux")]
 #[test]
-fn a_serial_phase_has_one_thread_share_near_one() {
-    // On a machine under heavy load another thread of the process can be runnable at a sample
-    // (the share is then too low, never too high), so the best of up to six spins counts. A sampler
-    // that adds nothing fails all of them.
-    let mut best = Vec::new();
-    for _ in 0..6 {
-        let rec = Recorder::new(Some(Box::new(sc_app::phases::proc_running_tasks)));
-        let r = record(&rec, || {
-            let _s = info_span!("step", path = "s1").entered();
-            let _a = info_span!("phase", name = "spin").entered();
-            spin(Duration::from_millis(200));
+fn the_proc_sampler_counts_a_running_thread_of_the_process() {
+    // Smoke test of the real source: it answers, and a spinning thread is a running task (the
+    // caller itself is not counted). A runnable thread is in state R even when it is starved.
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let stop = AtomicBool::new(false);
+    std::thread::scope(|sc| {
+        sc.spawn(|| {
+            while !stop.load(Ordering::Relaxed) {
+                std::hint::black_box(0_u64);
+            }
         });
-        let a = row(&r, "s1", "spin");
-        assert!(a.wall_s >= 0.2, "{}", a.wall_s);
-        // A spin that got little CPU was starved by other jobs: it says nothing.
-        if a.cpu_s < 0.1 {
-            best.push(-1.0);
-            continue;
-        }
-        let share = a.one_thread_s.unwrap() / a.wall_s;
-        assert!(share <= 1.0, "share {share}, wall {}", a.wall_s);
-        if share >= 0.8 {
-            return;
-        }
-        best.push(share);
-    }
-    panic!("no spin reached a one-thread share of 0.8: {best:?}");
+        let n = loop {
+            let n = sc_app::phases::proc_running_tasks();
+            assert!(n.is_some(), "no /proc task listing");
+            if n >= Some(1) {
+                break n;
+            }
+            std::thread::yield_now();
+        };
+        stop.store(true, Ordering::Relaxed);
+        assert!(n >= Some(1));
+    });
 }
 
 #[test]
