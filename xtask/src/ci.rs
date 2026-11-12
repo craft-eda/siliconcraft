@@ -203,7 +203,8 @@ fn view_bench() -> Result<()> {
 /// The cargo steps: lint, build checks, rustdoc, unused dependencies and tests.
 fn cargo_checks(root: &Path, sel: &Selection, scope: &Scope, cache: bool) -> Result<()> {
     let has = |c: &str| sel.crates.contains(c);
-    let seed = [("PROPTEST_RNG_SEED", PROPTEST_SEED)];
+    // `CI` makes a test that needs an adapter (the render test of `sc-ui`) fail without one.
+    let seed = [("PROPTEST_RNG_SEED", PROPTEST_SEED), ("CI", "1")];
     if scope.is_empty() {
         skip("clippy, rustdoc and tests", "no crate is affected");
     } else {
@@ -315,7 +316,7 @@ fn sc_cli_without_tui(root: &Path, cache: bool) -> Result<()> {
         ],
     )?;
     let scope = ["-p".to_owned(), "sc-cli".to_owned()];
-    let seed = [("PROPTEST_RNG_SEED", PROPTEST_SEED)];
+    let seed = [("PROPTEST_RNG_SEED", PROPTEST_SEED), ("CI", "1")];
     testcache::nextest(root, &scope, &["--no-default-features"], &seed, cache)
 }
 
