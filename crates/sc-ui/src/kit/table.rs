@@ -87,6 +87,12 @@ pub struct Opts<'a> {
     pub passive: bool,
 }
 
+/// The fill of the selected row of every table: a tint of the text colour, no accent.
+#[must_use]
+pub fn selected_fill(t: &tokens_theme::Tokens) -> egui::Color32 {
+    t.text_dim.gamma_multiply(0.22)
+}
+
 /// The fill of every second row of every table: a step towards the dark panel, so a row of a
 /// long table can be followed across its columns.
 #[must_use]
@@ -135,6 +141,7 @@ pub fn table_with(
 ) -> Out {
     let t = tokens(ui.ctx());
     let mut out = Out::default();
+    let spacing = ui.spacing().item_spacing.y;
     let mut builder = TableBuilder::new(ui)
         .id_salt(id)
         .striped(false)
@@ -143,9 +150,12 @@ pub fn table_with(
         .auto_shrink([false, opts.fit_rows.is_some()])
         .cell_layout(Layout::left_to_right(Align::Center));
     if let Some(n) = opts.fit_rows {
+        // The rows and the space between them: a table that is as high as its rows shows all of
+        // them, nothing is cut at the end.
+        let each = row_height + spacing;
         builder = builder
             .min_scrolled_height(0.0)
-            .max_scroll_height(row_height * n as f32);
+            .max_scroll_height(each * n as f32 + 2.0);
     }
     for c in cols {
         builder = builder.column(match c.width {
@@ -182,7 +192,8 @@ pub fn table_with(
         .body(|body| {
             body.rows(row_height, rows, |mut row| {
                 let i = row.index();
-                row.set_selected(selected == Some(i));
+                // The selected row is shaded below, in the one subtle style of every table.
+                let is_selected = selected == Some(i);
                 let is_band = opts.band.is_some_and(|b| b(i));
                 let mut band_slot = None;
                 for (ci, col) in cols.iter().enumerate() {
@@ -192,7 +203,7 @@ pub fn table_with(
                         ui.style_mut().interaction.selectable_labels = false;
                         // The shape under the cells: the band of a header row, or the zebra of
                         // every second row, set once the row is as wide as it gets.
-                        if (is_band || i % 2 == 1) && ci == 0 {
+                        if (is_band || is_selected || i % 2 == 1) && ci == 0 {
                             // Under the cells of the row; the band itself is set below, once
                             // the row is as wide as it gets.
                             let p = ui.painter().clone();
@@ -215,7 +226,13 @@ pub fn table_with(
                         egui::Shape::rect_filled(
                             r.rect.expand2(Vec2::new(4.0, 0.0)),
                             0.0,
-                            if is_band { t.panel_darker } else { zebra(&t) },
+                            if is_band {
+                                t.panel_darker
+                            } else if is_selected {
+                                selected_fill(&t)
+                            } else {
+                                zebra(&t)
+                            },
                         ),
                     );
                 }
@@ -604,7 +621,7 @@ mod tests {
         assert!(fit3 > ROW_HEIGHT + 3.0 * DENSE_ROW_HEIGHT - 1.0, "{fit3}");
         // Past the maximum it scrolls and stops growing.
         assert!(
-            fit10 < ROW_HEIGHT + 6.0 * DENSE_ROW_HEIGHT + 12.0,
+            fit10 < ROW_HEIGHT + 6.0 * (DENSE_ROW_HEIGHT + 4.0) + 12.0,
             "{fit10}"
         );
         assert!(fit10 > fit3);
@@ -657,6 +674,45 @@ mod tests {
             fills.iter().filter(|f| **f == zebra(&t)).count(),
             2,
             "{fills:?}"
+        );
+    }
+
+    /// The selected row is shaded with the tint of every table, not with an accent, and a table
+    /// of key and value rows is as high as all its rows: nothing is cut at the end.
+    #[test]
+    fn the_selected_row_is_subtle_and_a_key_value_table_shows_all_its_rows() {
+        fn fills(s: &egui::Shape, out: &mut Vec<egui::Color32>) {
+            match s {
+                egui::Shape::Rect(r) => out.push(r.fill),
+                egui::Shape::Vec(v) => v.iter().for_each(|x| fills(x, out)),
+                _ => {}
+            }
+        }
+        let ctx = egui::Context::default();
+        let t = tokens(&ctx);
+        let mut used = 0.0;
+        let mut full = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(300.0, 400.0))),
+                ..egui::RawInput::default()
+            },
+            |ui| {
+                let start = ui.cursor().top();
+                let rows: Vec<(&str, &str)> = (0..9).map(|_| ("k", "v")).collect();
+                let _ = key_values(ui, "kv-high", &rows, Some(2));
+                used = ui.min_rect().bottom() - start;
+            },
+        );
+        full.textures_delta.clear();
+        let mut all = Vec::new();
+        for c in &full.shapes {
+            fills(&c.shape, &mut all);
+        }
+        assert!(all.contains(&selected_fill(&t)), "{all:?}");
+        assert!(!all.contains(&t.accent) && !all.contains(&t.row_selected));
+        assert!(
+            used >= 9.0 * DENSE_ROW_HEIGHT,
+            "{used}: all nine rows are in the height"
         );
     }
 }

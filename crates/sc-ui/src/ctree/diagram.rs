@@ -245,6 +245,34 @@ pub fn plural(n: u64, noun: &str) -> String {
     }
 }
 
+/// A boxed label beside the glyph at `c`: right and above first, then right and below, then the
+/// same on the left, so a label at the edge of the diagram still finds its place; none when
+/// there is none.
+fn boxed_label(
+    ov: &Overlay<'_>,
+    painter: &egui::Painter,
+    placer: &mut Placer,
+    c: Pos2,
+    text: &str,
+    color: Color32,
+    gap: f32,
+) {
+    let w = painter
+        .layout_no_wrap(text.to_owned(), crate::kit::mono(10.0), color)
+        .size()
+        .x
+        + 8.0;
+    for (dx, dy) in [(gap, -8.0), (gap, 8.0), (-gap - w, -8.0), (-gap - w, 8.0)] {
+        let at = c + Vec2::new(dx, dy);
+        let r = Rect::from_min_size(at, Vec2::new(w, 14.0));
+        if placer.free(r) {
+            let _ = ov.label(at, text, Some(color));
+            placer.take(r);
+            return;
+        }
+    }
+}
+
 /// A text waiting for its place: where it belongs, and a box that becomes an obstacle once the
 /// texts of its slot are placed.
 struct Pending {
@@ -253,7 +281,8 @@ struct Pending {
     s: String,
     size: f32,
     color: Color32,
-    after: Option<Rect>,
+    /// The box of the slot the text is in: an obstacle for the others, not for this text.
+    own: Option<Rect>,
 }
 
 /// Places labels so that none meets another or an obstacle (the boxes, glyphs and bands that are
@@ -280,7 +309,25 @@ impl Placer {
     }
 
     fn free(&self, r: Rect) -> bool {
-        self.area.contains_rect(r) && !self.taken.iter().any(|t| t.shrink(0.5).intersects(r))
+        self.free_except(r, None)
+    }
+
+    /// Whether `r` is inside the area and meets nothing taken but `own`.
+    fn free_except(&self, r: Rect, own: Option<Rect>) -> bool {
+        self.area.contains_rect(r)
+            && !self
+                .taken
+                .iter()
+                .any(|t| Some(*t) != own && t.shrink(0.5).intersects(r))
+    }
+
+    /// The lowest edge of what is taken: the labels that find no room beside what they name go
+    /// under all of it.
+    fn floor(&self) -> f32 {
+        self.taken
+            .iter()
+            .map(Rect::bottom)
+            .fold(self.area.top(), f32::max)
     }
 
     /// Draws `s` at `at` (aligned by `align`) when its box is free; false when it was dropped.
@@ -293,9 +340,27 @@ impl Placer {
         size: f32,
         color: Color32,
     ) -> bool {
+        self.text_in(painter, at, align, s, size, color, None)
+    }
+
+    /// [`Placer::text`] for a text inside the box `own`, which is no obstacle for it.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "a text with its place, look and box"
+    )]
+    fn text_in(
+        &mut self,
+        painter: &egui::Painter,
+        at: Pos2,
+        align: Align2,
+        s: &str,
+        size: f32,
+        color: Color32,
+        own: Option<Rect>,
+    ) -> bool {
         let galley = painter.layout_no_wrap(s.to_owned(), FontId::proportional(size), color);
         let r = align.anchor_size(at, galley.size());
-        if !self.free(r) {
+        if !self.free_except(r, own) {
             return false;
         }
         painter.galley(r.min, galley, color);
@@ -612,7 +677,7 @@ pub fn show(ui: &mut Ui, ct: &mut ClockTree, style: &OverlayStyle) -> Output {
                 s: "clock gate".to_owned(),
                 size: 9.5,
                 color: tok.text_dim,
-                after: None,
+                own: None,
             });
         }
         // The glyph and its chevron are obstacles for the labels.
@@ -686,7 +751,7 @@ pub fn show(ui: &mut Ui, ct: &mut ClockTree, style: &OverlayStyle) -> Output {
                     s: plural(s.agg.sinks, "sink"),
                     size: 10.0,
                     color: tok.text,
-                    after: None,
+                    own: None,
                 });
                 if wide >= SECOND_LINE_PX {
                     let reps = s.agg.buffers + s.agg.inverters;
@@ -696,7 +761,7 @@ pub fn show(ui: &mut Ui, ct: &mut ClockTree, style: &OverlayStyle) -> Output {
                         s: plural(reps, "buffer"),
                         size: 10.0,
                         color: tok.text_dim,
-                        after: None,
+                        own: None,
                     });
                     pending.push(Pending {
                         at: Pos2::new(mid + 9.0, f32::midpoint(f.y(mn), f.y(mx))),
@@ -704,11 +769,13 @@ pub fn show(ui: &mut Ui, ct: &mut ClockTree, style: &OverlayStyle) -> Output {
                         s: axis::ns(mx - mn),
                         size: 9.5,
                         color: tok.text,
-                        after: None,
+                        own: None,
                     });
                 }
-                if let Some(last) = pending.last_mut() {
-                    last.after = Some(r);
+                // The box is an obstacle for the labels placed first; the texts of the slot are in it.
+                placer.take(r);
+                for p in pending.iter_mut().rev().take_while(|p| p.own.is_none()) {
+                    p.own = Some(r);
                 }
             }
         } else if let Some(tk) = &s.ticks {
@@ -778,13 +845,15 @@ pub fn show(ui: &mut Ui, ct: &mut ClockTree, style: &OverlayStyle) -> Output {
         let c = Pos2::new(f.x(n.x), f.y(t));
         ov.selection(Rect::from_center_size(c, Vec2::splat(20.0)), 0.0);
         let name = short_name(sel);
-        let at = c + Vec2::new(13.0, -8.0);
-        let w = ov.label(
-            at,
+        boxed_label(
+            &ov,
+            &painter,
+            &mut placer,
+            c,
             &format!("{name}  {}", axis::ns(t)),
-            Some(style.selection),
+            style.selection,
+            13.0,
         );
-        placer.take(Rect::from_min_size(at, Vec2::new(w, 14.0)));
     }
     if mode != Mode::Both
         && let Some(r) = root.filter(|r| ct.sel != Some(r.node))
@@ -796,25 +865,24 @@ pub fn show(ui: &mut Ui, ct: &mut ClockTree, style: &OverlayStyle) -> Output {
         && let Some(t) = n.at(key_side)
     {
         let c = Pos2::new(f.x(n.x), f.y(t));
-        let at = c + Vec2::new(12.0, -8.0);
-        let w = ov.label(
-            at,
+        boxed_label(
+            &ov,
+            &painter,
+            &mut placer,
+            c,
             &format!("{} root  {}", short_name(r), axis::ns(t)),
-            Some(tok.text_dim),
+            tok.text_dim,
+            12.0,
         );
-        placer.take(Rect::from_min_size(at, Vec2::new(w, 14.0)));
     }
-    // The texts of the slots first, then the earliest and the latest sink, which give way.
-    for p in pending {
-        let _ = placer.text(&painter, p.at, p.align, &p.s, p.size, p.color);
-        if let Some(b) = p.after {
-            placer.take(b);
-        }
-    }
+    // The earliest and the latest sink come first, then the texts of the slots, which give way.
     if mode != Mode::Both
         && let Some(h) = hist
     {
         worst_labels(&painter, &mut placer, &f, &l, h, key_side, edge, &tok);
+    }
+    for p in pending {
+        let _ = placer.text_in(&painter, p.at, p.align, &p.s, p.size, p.color, p.own);
     }
     histogram(&strip_painter, &f, ct, hist, late_c, &tok);
     // Hover and clicks.
@@ -987,36 +1055,45 @@ fn worst_labels(
         })
     };
     let mid = f32::midpoint(f.x0(), f.x1());
-    // The earliest sink: its label above its tick with the pin above the label, away from the
-    // middle first; the pin is cut to its tail to fit the room, or left out.
+    // The earliest and the latest sink come first. Each tries the places beside its tick (above
+    // or below, away from the middle first), and then under everything that is drawn; the pin
+    // is cut to its tail to fit, or left out.
+    let floor = placer.floor() + 8.0;
     if let Some(w) = first
         && let Some(x) = at(w.arrival, false)
     {
-        let right = x > mid;
         let y = f.y(w.arrival);
-        let sides = if right {
-            [
-                (x + 30.0, Align2::RIGHT_BOTTOM),
-                (x - 30.0, Align2::LEFT_BOTTOM),
-            ]
+        let label = format!("earliest {}", axis::ns(w.arrival));
+        let (near, far) = if x > mid {
+            (-30.0, 30.0)
         } else {
-            [
-                (x - 30.0, Align2::LEFT_BOTTOM),
-                (x + 30.0, Align2::RIGHT_BOTTOM),
-            ]
+            (30.0, -30.0)
         };
-        for (ex, al) in sides {
-            if placer.text(
-                painter,
-                Pos2::new(ex, y - 8.0),
-                al,
-                &format!("earliest {}", axis::ns(w.arrival)),
-                10.0,
-                tok.text,
-            ) {
+        let side = |dx: f32| {
+            if dx < 0.0 {
+                Align2::RIGHT_BOTTOM
+            } else {
+                Align2::LEFT_BOTTOM
+            }
+        };
+        // (anchor of the label, alignment, step of the pin from it)
+        let mut spots: Vec<(Pos2, Align2, f32)> = Vec::new();
+        for dx in [near, far] {
+            // Above the tick, then below it.
+            spots.push((Pos2::new(x + dx, y - 8.0), side(dx), -13.0));
+            let al = if dx < 0.0 {
+                Align2::RIGHT_TOP
+            } else {
+                Align2::LEFT_TOP
+            };
+            spots.push((Pos2::new(x + dx, y + 8.0), al, 13.0));
+        }
+        spots.push((Pos2::new(x, floor + 12.0), Align2::CENTER_BOTTOM, 13.0));
+        for (at, al, step) in spots {
+            if placer.text(painter, at, al, &label, 10.0, tok.text) {
                 let _ = placer.text_any(
                     painter,
-                    Pos2::new(ex, y - 21.0),
+                    Pos2::new(at.x, at.y + step),
                     al,
                     &pin_candidates(&w.pin),
                     9.5,
@@ -1026,27 +1103,30 @@ fn worst_labels(
             }
         }
     }
-    // The latest sink: its label under its tick with the pin under the label.
     if let Some(w) = last
         && let Some(x) = at(w.arrival, true)
     {
         let y = f.y(w.arrival);
-        if placer.text(
-            painter,
-            Pos2::new(x, y + 16.0),
-            Align2::CENTER_CENTER,
-            &format!("latest {}", axis::ns(w.arrival)),
-            10.0,
-            tok.text,
-        ) {
-            let _ = placer.text_any(
-                painter,
-                Pos2::new(x, y + 29.0),
-                Align2::CENTER_CENTER,
-                &pin_candidates(&w.pin),
-                9.5,
-                tok.text_dim,
-            );
+        let label = format!("latest {}", axis::ns(w.arrival));
+        let floor = placer.floor() + 8.0;
+        // Under the tick, above it, then under everything.
+        let spots = [
+            (Pos2::new(x, y + 16.0), Align2::CENTER_CENTER, 13.0),
+            (Pos2::new(x, y - 16.0), Align2::CENTER_CENTER, -13.0),
+            (Pos2::new(x, floor + 12.0), Align2::CENTER_CENTER, 13.0),
+        ];
+        for (at, al, step) in spots {
+            if placer.text(painter, at, al, &label, 10.0, tok.text) {
+                let _ = placer.text_any(
+                    painter,
+                    Pos2::new(at.x, at.y + step),
+                    al,
+                    &pin_candidates(&w.pin),
+                    9.5,
+                    tok.text_dim,
+                );
+                break;
+            }
         }
     }
 }
@@ -1524,6 +1604,58 @@ mod tests {
     }
 
     #[test]
+    fn a_boxed_label_at_the_right_edge_goes_to_the_left_of_its_glyph() {
+        let ctx = egui::Context::default();
+        let style = crate::view_style::overlay_style(&ctx);
+        let area = Rect::from_min_size(Pos2::ZERO, Vec2::new(300.0, 200.0));
+        let mut full = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let painter = ui.painter().clone();
+            let ov = Overlay::new(&painter, style);
+            let tok = tokens(ui.ctx());
+            // At the right edge there is no room on the right: the label is on the left.
+            let mut p = Placer::new(area);
+            let c = Pos2::new(290.0, 100.0);
+            boxed_label(
+                &ov,
+                &painter,
+                &mut p,
+                c,
+                "clk_i root  0.000",
+                tok.text_dim,
+                12.0,
+            );
+            let r = *p.taken.last().expect("placed");
+            assert!(r.right() < c.x && area.contains_rect(r), "{r:?}");
+            // In the middle it is on the right.
+            let mut p = Placer::new(area);
+            let c = Pos2::new(100.0, 100.0);
+            boxed_label(
+                &ov,
+                &painter,
+                &mut p,
+                c,
+                "clk_i root  0.000",
+                tok.text_dim,
+                12.0,
+            );
+            assert!(p.taken.last().unwrap().left() > c.x);
+            // With no room anywhere it is left out.
+            let mut p = Placer::new(Rect::from_min_size(Pos2::ZERO, Vec2::new(40.0, 40.0)));
+            boxed_label(
+                &ov,
+                &painter,
+                &mut p,
+                Pos2::new(20.0, 20.0),
+                "clk_i root  0.000",
+                tok.text_dim,
+                12.0,
+            );
+            assert_eq!(p.taken.len(), 0);
+        });
+        full.textures_delta.clear();
+    }
+
+    #[test]
     fn a_count_says_one_in_the_singular() {
         assert_eq!(plural(1, "sink"), "1 sink");
         assert_eq!(plural(0, "sink"), "0 sinks");
@@ -1707,6 +1839,7 @@ mod tests {
         for s in [
             "target 0.150",
             "skew 0.070 ns",
+            "earliest 0.370",
             "latest 0.420",
             "8 sinks",
             "1 buffer",
