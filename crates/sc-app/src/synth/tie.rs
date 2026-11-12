@@ -21,6 +21,7 @@ use sc_synth::{DontUse, best_tie, tie_cell, tie_output};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use super::stats::{NetlistStats, netlist_stats};
 use crate::builtin::fail;
 use crate::codes::{
     TIE_CELL_CHOICE, TIE_CELL_EXCLUDED, TIE_CELL_FLAGGED, TIE_CONSTANT_DRIVEN, TIE_NO_CELL,
@@ -67,6 +68,9 @@ pub struct TiesInserted {
     pub cell_low: Option<String>,
     /// The tie cell used for constant 1, if any was added.
     pub cell_high: Option<String>,
+    /// The statistics of the netlist after the command.
+    #[serde(flatten)]
+    pub stats: NetlistStats,
 }
 
 struct InsertTiesCmd;
@@ -87,7 +91,7 @@ impl Command<Ctx> for InsertTiesCmd {
         .with_description(
             "Moves the loads of each constant net onto the output of a tie cell of the loaded library. The cell is chosen by function: a usable cell with no signal input and an output that is constant 0 or constant 1, the smallest area first. A cell is usable when its Liberty `dont_use` flag is off and no pattern of `synth.dont_use` matches its name. The knob `tie.cell` names cells instead; a named cell wins over the Liberty `dont_use` flag (a note), but a cell excluded by a pattern of `synth.dont_use` and named is an error.\n\n\
             Each constant value of each module gets one tie cell. One cell serves both values of a module when the chosen cell gives both from two outputs. A new cell starts where the sum of the load pin capacitances would pass `max_capacitance` of the tie output, or where `tie.max_fanout` loads are reached.\n\n\
-            New cells are unplaced. Names are `tie_lo_<k>` and `tie_hi_<k>` per module, and `tie_both_<k>` for a cell that serves both values, with the nets `tie_both_<k>_lo_net` and `tie_both_<k>_hi_net`. A constant net with a driver is an error, and so is a missing tie cell. Running it again changes nothing.",
+            New cells are unplaced. Names are `tie_lo_<k>` and `tie_hi_<k>` per module, and `tie_both_<k>` for a cell that serves both values, with the nets `tie_both_<k>_lo_net` and `tie_both_<k>_hi_net`. A constant net with a driver is an error, and so is a missing tie cell. Running it again changes nothing. The statistics in the output count every module instance, and `logic_depth` is the largest depth of one module: paths that cross a module boundary are not followed.",
         )
         .with_examples(const { &[
             Example::flow(
@@ -137,7 +141,7 @@ command = "synth.insert_ties"
         for note in plan.notes.drain(..) {
             ctx.env.emit(note);
         }
-        let out = TiesInserted {
+        let mut out = TiesInserted {
             ties_low: plan.count(false),
             ties_high: plan.count(true),
             ties_both: plan.shared(),
@@ -146,10 +150,12 @@ command = "synth.insert_ties"
             }),
             cell_low: plan.cell_name(design, false),
             cell_high: plan.cell_name(design, true),
+            stats: NetlistStats::default(),
         };
         // Groups exist only when the plan found a library.
         let libs = design.libs.as_deref().filter(|_| !plan.groups.is_empty());
         let Some(libs) = libs else {
+            out.stats = netlist_stats(&ctx.db);
             return Ok(out);
         };
         let mut t = ctx.db.begin();
@@ -158,6 +164,7 @@ command = "synth.insert_ties"
             return Err(Diagnostic::from(e));
         }
         let _ = t.commit("synth.insert_ties");
+        out.stats = netlist_stats(&ctx.db);
         let placed = (0..design.insts.len()).any(|i| {
             *design.insts.alive.get(i) && *design.insts.status.get(i) != PlaceStatus::Unplaced
         });

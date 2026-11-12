@@ -1100,7 +1100,7 @@ fn elaborate_is_deterministic() {
     // The step output is in the report.
     assert_eq!(
         a.outputs[1].1,
-        json!({"modules": 1, "ops": 7, "tops": ["ff"]})
+        json!({"modules": 1, "ops": 7, "instances": 0, "tops": ["ff"]})
     );
     assert_eq!(a.outputs[0].1["sources"], 1);
 }

@@ -67,6 +67,8 @@ pub struct Elaborated {
     pub modules: u32,
     /// The number of ops in all Word modules.
     pub ops: u32,
+    /// The number of module instances in all Word modules.
+    pub instances: u32,
     /// The names of the Word modules of the top modules.
     pub tops: Vec<String>,
 }
@@ -168,6 +170,19 @@ params = { top = ["mac4"] }
     }
 }
 
+/// The number of module instances in `modules`.
+fn instance_ops(ir: &sc_word::WordIr, modules: &[sc_word::WModuleId]) -> usize {
+    modules
+        .iter()
+        .map(|m| {
+            ir.ops_of(*m)
+                .into_iter()
+                .filter(|o| ir.op_kind(*o) == sc_word::OpKind::Inst)
+                .count()
+        })
+        .sum()
+}
+
 /// Lowers and verifies the exchange of `done` and sets the `word` extension. `check` is the
 /// cancellation of the job: it runs before the lowering, before each module and before the
 /// commit, and a failed check returns its diagnostic and commits nothing.
@@ -253,6 +268,7 @@ fn finish(
     let ir = subject.ir;
     let modules = ir.modules();
     let op_total: usize = modules.iter().map(|m| ir.ops_of(*m).len()).sum();
+    let instance_total = instance_ops(&ir, &modules);
     let top_ids: Vec<u32> = lowered.tops.iter().map(|m| m.raw()).collect();
     let tops = lowered
         .tops
@@ -262,6 +278,7 @@ fn finish(
     let out = Elaborated {
         modules: u32::try_from(modules.len()).unwrap_or(u32::MAX),
         ops: u32::try_from(op_total).unwrap_or(u32::MAX),
+        instances: u32::try_from(instance_total).unwrap_or(u32::MAX),
         tops,
     };
     // The frozen copy shares the columns of the working value. This is the only place that

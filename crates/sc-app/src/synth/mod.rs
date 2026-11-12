@@ -12,6 +12,7 @@ pub mod provider;
 mod remove_unread;
 mod rtl;
 mod scoped;
+pub mod stats;
 pub(crate) mod tie;
 
 /// Adds the synthesis commands to `reg`.

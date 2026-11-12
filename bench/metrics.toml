@@ -268,6 +268,14 @@ digits = 0
 better = "none"
 
 [[metric]]
+key = "elaborate.instances"
+stage = "synth"
+label = "elaborate: instances"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
 key = "lower.modules"
 stage = "synth"
 label = "lower: modules"
@@ -1238,6 +1246,693 @@ label = "verilog: modules"
 unit = ""
 digits = 0
 better = "none"
+
+[[metric]]
+key = "map.instance_pins"
+stage = "synth"
+label = "map: instance pins"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "map.ports"
+stage = "synth"
+label = "map: ports"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "map.nets"
+stage = "synth"
+label = "map: nets"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "map.logic_depth"
+stage = "synth"
+label = "map: logic depth"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "map.largest_fanout"
+stage = "synth"
+label = "map: largest fanout"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "map.cell_mix.inverters"
+stage = "synth"
+label = "map: inverters"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "map.cell_mix.buffers"
+stage = "synth"
+label = "map: buffers in the mix"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "map.cell_mix.flops"
+stage = "synth"
+label = "map: flops in the mix"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "map.cell_mix.other"
+stage = "synth"
+label = "map: other cells in the mix"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "map.flop_area_share"
+stage = "synth"
+label = "map: flop area share"
+unit = ""
+digits = 3
+better = "lower"
+change = { abs = 0.01 }
+
+[[metric]]
+key = "map_delay.instance_pins"
+stage = "synth"
+label = "map_delay: instance pins"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "map_delay.ports"
+stage = "synth"
+label = "map_delay: ports"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "map_delay.nets"
+stage = "synth"
+label = "map_delay: nets"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "map_delay.logic_depth"
+stage = "synth"
+label = "map_delay: logic depth"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "map_delay.largest_fanout"
+stage = "synth"
+label = "map_delay: largest fanout"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "map_delay.cell_mix.inverters"
+stage = "synth"
+label = "map_delay: inverters"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "map_delay.cell_mix.buffers"
+stage = "synth"
+label = "map_delay: buffers in the mix"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "map_delay.cell_mix.flops"
+stage = "synth"
+label = "map_delay: flops in the mix"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "map_delay.cell_mix.other"
+stage = "synth"
+label = "map_delay: other cells in the mix"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "map_delay.flop_area_share"
+stage = "synth"
+label = "map_delay: flop area share"
+unit = ""
+digits = 3
+better = "lower"
+change = { abs = 0.01 }
+
+[[metric]]
+key = "uniquify.cells"
+stage = "synth"
+label = "uniquify: cells"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "uniquify.flops"
+stage = "synth"
+label = "uniquify: flops"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "uniquify.latches"
+stage = "synth"
+label = "uniquify: latches"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "uniquify.clock_gates"
+stage = "synth"
+label = "uniquify: clock gates"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "uniquify.area_um2"
+stage = "synth"
+label = "uniquify: area"
+unit = "um2"
+digits = 1
+better = "lower"
+change = { pct = 0.5 }
+
+[[metric]]
+key = "uniquify.instance_pins"
+stage = "synth"
+label = "uniquify: instance pins"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "uniquify.ports"
+stage = "synth"
+label = "uniquify: ports"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "uniquify.nets"
+stage = "synth"
+label = "uniquify: nets"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "uniquify.logic_depth"
+stage = "synth"
+label = "uniquify: logic depth"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "uniquify.largest_fanout"
+stage = "synth"
+label = "uniquify: largest fanout"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "uniquify.cell_mix.inverters"
+stage = "synth"
+label = "uniquify: inverters"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "uniquify.cell_mix.buffers"
+stage = "synth"
+label = "uniquify: buffers in the mix"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "uniquify.cell_mix.flops"
+stage = "synth"
+label = "uniquify: flops in the mix"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "uniquify.cell_mix.other"
+stage = "synth"
+label = "uniquify: other cells in the mix"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "uniquify.flop_area_share"
+stage = "synth"
+label = "uniquify: flop area share"
+unit = ""
+digits = 3
+better = "lower"
+change = { abs = 0.01 }
+
+[[metric]]
+key = "ties.cells"
+stage = "synth"
+label = "ties: cells"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "ties.flops"
+stage = "synth"
+label = "ties: flops"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "ties.latches"
+stage = "synth"
+label = "ties: latches"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "ties.clock_gates"
+stage = "synth"
+label = "ties: clock gates"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "ties.area_um2"
+stage = "synth"
+label = "ties: area"
+unit = "um2"
+digits = 1
+better = "lower"
+change = { pct = 0.5 }
+
+[[metric]]
+key = "ties.instance_pins"
+stage = "synth"
+label = "ties: instance pins"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "ties.ports"
+stage = "synth"
+label = "ties: ports"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "ties.nets"
+stage = "synth"
+label = "ties: nets"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "ties.logic_depth"
+stage = "synth"
+label = "ties: logic depth"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "ties.largest_fanout"
+stage = "synth"
+label = "ties: largest fanout"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "ties.cell_mix.inverters"
+stage = "synth"
+label = "ties: inverters"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "ties.cell_mix.buffers"
+stage = "synth"
+label = "ties: buffers in the mix"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "ties.cell_mix.flops"
+stage = "synth"
+label = "ties: flops in the mix"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "ties.cell_mix.other"
+stage = "synth"
+label = "ties: other cells in the mix"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "ties.flop_area_share"
+stage = "synth"
+label = "ties: flop area share"
+unit = ""
+digits = 3
+better = "lower"
+change = { abs = 0.01 }
+
+[[metric]]
+key = "buffer.cells"
+stage = "synth"
+label = "buffer: cells"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "buffer.flops"
+stage = "synth"
+label = "buffer: flops"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "buffer.latches"
+stage = "synth"
+label = "buffer: latches"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "buffer.clock_gates"
+stage = "synth"
+label = "buffer: clock gates"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "buffer.area_um2"
+stage = "synth"
+label = "buffer: area"
+unit = "um2"
+digits = 1
+better = "lower"
+change = { pct = 0.5 }
+
+[[metric]]
+key = "buffer.instance_pins"
+stage = "synth"
+label = "buffer: instance pins"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "buffer.ports"
+stage = "synth"
+label = "buffer: ports"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "buffer.nets"
+stage = "synth"
+label = "buffer: nets"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "buffer.logic_depth"
+stage = "synth"
+label = "buffer: logic depth"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "buffer.largest_fanout"
+stage = "synth"
+label = "buffer: largest fanout"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "buffer.cell_mix.inverters"
+stage = "synth"
+label = "buffer: inverters"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "buffer.cell_mix.buffers"
+stage = "synth"
+label = "buffer: buffers in the mix"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "buffer.cell_mix.flops"
+stage = "synth"
+label = "buffer: flops in the mix"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "buffer.cell_mix.other"
+stage = "synth"
+label = "buffer: other cells in the mix"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "buffer.flop_area_share"
+stage = "synth"
+label = "buffer: flop area share"
+unit = ""
+digits = 3
+better = "lower"
+change = { abs = 0.01 }
+
+[[metric]]
+key = "verilog.cells"
+stage = "synth"
+label = "verilog: cells"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "verilog.flops"
+stage = "synth"
+label = "verilog: flops"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "verilog.latches"
+stage = "synth"
+label = "verilog: latches"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "verilog.clock_gates"
+stage = "synth"
+label = "verilog: clock gates"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "verilog.area_um2"
+stage = "synth"
+label = "verilog: area"
+unit = "um2"
+digits = 1
+better = "lower"
+change = { pct = 0.5 }
+
+[[metric]]
+key = "verilog.instance_pins"
+stage = "synth"
+label = "verilog: instance pins"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "verilog.ports"
+stage = "synth"
+label = "verilog: ports"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "verilog.nets"
+stage = "synth"
+label = "verilog: nets"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "verilog.logic_depth"
+stage = "synth"
+label = "verilog: logic depth"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "verilog.largest_fanout"
+stage = "synth"
+label = "verilog: largest fanout"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "verilog.cell_mix.inverters"
+stage = "synth"
+label = "verilog: inverters"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "verilog.cell_mix.buffers"
+stage = "synth"
+label = "verilog: buffers in the mix"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "verilog.cell_mix.flops"
+stage = "synth"
+label = "verilog: flops in the mix"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "verilog.cell_mix.other"
+stage = "synth"
+label = "verilog: other cells in the mix"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "verilog.flop_area_share"
+stage = "synth"
+label = "verilog: flop area share"
+unit = ""
+digits = 3
+better = "lower"
+change = { abs = 0.01 }
+
+[[metric]]
+key = "verilog.netlist_bytes"
+stage = "synth"
+label = "verilog: netlist bytes"
+unit = "B"
+digits = 0
+better = "lower"
+change = { pct = 5 }
 
 [[metric]]
 key = "timing_correlate.setup_wns_ps"

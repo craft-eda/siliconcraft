@@ -117,6 +117,9 @@ pub struct DesignUniquifyParams {}
 pub struct DesignUniquified {
     /// The number of module copies made.
     pub copies: u32,
+    /// The statistics of the netlist after the command.
+    #[serde(flatten)]
+    pub stats: crate::synth::stats::NetlistStats,
 }
 
 struct UniquifyCmd;
@@ -137,7 +140,7 @@ impl Command<Ctx> for UniquifyCmd {
         .with_description(
             "Copies each module that is instantiated more than once, so that every module reached from the top has exactly one instance. The instance with the lowest ID keeps the original module. The other instances get a copy named `<name>_<k>`.\n\n\
             Use it before a step that needs a flat, unique netlist, such as timing. A design in which every module already has one instance is not changed, and the command reports zero copies.\n\n\
-            The command can be undone. It invalidates `placed`, `legal` and `parasitics`, because the copies are new objects.",
+            The command can be undone. It invalidates `placed`, `legal` and `parasitics`, because the copies are new objects. The statistics in the output count every module instance, and `logic_depth` is the largest depth of one module: paths that cross a module boundary are not followed.",
         )
         .with_examples(const { &[
             Example::flow(
@@ -174,7 +177,10 @@ command = "design.uniquify"
         if copies > 0 {
             let _ = t.commit("design.uniquify");
         }
-        Ok(DesignUniquified { copies })
+        Ok(DesignUniquified {
+            copies,
+            stats: crate::synth::stats::netlist_stats(&ctx.db),
+        })
     }
 }
 

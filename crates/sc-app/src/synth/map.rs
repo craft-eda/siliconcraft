@@ -29,6 +29,7 @@ use serde::{Deserialize, Serialize};
 
 use super::rtl::contract;
 use super::scoped;
+use super::stats::{NetlistShape, netlist_stats};
 use crate::builtin::fail;
 use crate::registry::Registry;
 
@@ -89,6 +90,10 @@ pub struct Mapping {
     /// them.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scope: Option<ScopeOut>,
+    /// The pins, ports, nets, logic depth, fanout and cell mix of the netlist. The counts above
+    /// count each module once; these count every module instance, as the later steps do.
+    #[serde(flatten)]
+    pub shape: NetlistShape,
 }
 
 /// What a scoped map did.
@@ -365,6 +370,7 @@ fn netlist_counts(d: &sc_db::Design, record: &MapRecord) -> Mapping {
         relaxed: None,
         worst_arrival_ps: None,
         scope: None,
+        shape: NetlistShape::default(),
     };
     out.modules = u32::try_from(
         (0..d.modules.len())
@@ -433,6 +439,7 @@ fn run_scoped(
                 worst_slack_before_ps: rep.worst_slack_before_ps,
                 worst_slack_after_ps: rep.worst_slack_before_ps,
             });
+            out.shape = netlist_stats(&ctx.db).shape;
             record(ctx, &out);
             record_scope(ctx, &rep, rep.worst_slack_before_ps);
             return Ok(out);
@@ -492,6 +499,7 @@ fn run_scoped(
         worst_slack_before_ps: report.worst_slack_before_ps,
         worst_slack_after_ps: worst_after,
     });
+    out.shape = netlist_stats(&ctx.db).shape;
     record(ctx, &out);
     record_scope(ctx, &report, worst_after);
     Ok(out)
@@ -581,7 +589,7 @@ impl Command<Ctx> for MapCmd {
             With `synth.self_check` on, which is the default, the netlist is read back as a Bit IR, from the Liberty function and sequential data of each cell and from the instance names, and compared with the Bit IR it was written from on `check.sim_words` words of 64 random patterns and then by SAT within `sat.inproc_conflicts` conflicts a call, paired by name (`sc_bit::name_key`). An output that this budget leaves undecided is asked again in rounds, with the budget doubled in each round, within `check.escalation_conflicts` conflicts per module. Before SAT, a node of the netlist is matched to a node of the other side by its truth table over points already proved equal (`check.local_match`). A register is compared by its next-state value. A difference is `CHK0001` naming `synth.map`; the netlist is not committed. A netlist that cannot be read back is `SYN0514` to `SYN0525`; a cell kept as it is, an instance or the ports of a module that differ from the Bit IR are `SYN0526` to `SYN0528`. An output the solver does not decide within these budgets is `SYN0529`: the netlist is not committed. This is a check of our own work; sign-off is the external checker.\n\n\
             With `map.objective = delay` the command maps again over the netlist of an earlier area map (`SYN0412` without one). It times that netlist with the timing provider (`synth.provider.delay`, `synth.provider.wire` and the timer knobs) and reads the arrival at the inputs and the required time at the outputs of each module. Each cover then chooses per node the cell of least arrival, with the delay of each pin of a cell as its fitted line at the target gain `map.gain` and, with `map.fanout_term`, the delay of an ideal buffer tree on a node whose structural load exceeds that gain; outputs that miss their required time are held to their delay-optimal arrival (note `SYN0410`), or with `map.relax = worst` every output of the module is held to at least the latest delay-optimal arrival of the module when one output misses. The area-flow pass and the two exact-area passes then choose only cells that keep every node within its required time, checked after each pass (`SYN0411`). The new netlist replaces the old one in one transaction, with the same names for the same signals, and is copied by `design.uniquify` in the same transaction, so a module that the old netlist had copied keeps its copies, each with the cover of its module; the counts of the output are those of the netlist before the copies, one module each. The output adds the relaxed outputs and the latest arrival under the mapper's model.\n\n\
             With `map.scope = critical` or `noncritical` the command remaps part of the netlist of an earlier map in place (`SYN0415` without its literal table and map record). It times the netlist with the timing provider and takes the slack of each gate at its output. The selector `map.critical` picks the critical gates: `slack` those below `map.critical_slack` ps, `wns_range` those within `map.critical_range` times the worst slack of it, `percent_cells` the `map.critical_percent` percent with the worst slack. `critical` remaps those gates plus `map.scope_halo` levels of the gates that feed them; `noncritical` remaps the other gates. A gate that another step changed is never remapped: one whose master differs from the cell the map placed, one the map did not place, a buffer and a gate on the net of a buffer. The region is the logic those gates cover; it is covered for delay and then for area under the arrival at its inputs and the required time at its outputs from the provider, and spliced in one transaction: its gates are deleted, the nets read outside keep their IDs, new gates continue the names `g<k>` of the module, and every other instance keeps its ID and name. A scope with no gate changes nothing, keeps the epoch and says so in the note `SYN0414`. The self-check reads the whole netlist back. The output adds the gates replaced and made and the worst gate slack before and after; the counts of flops, latches, clock gates, fixed and tri-state cells are absent, as the splice does not change them.\n\n\
-            The command fails on any error and leaves the design as it was. It does not change the Bit IR.",
+            The command fails on any error and leaves the design as it was. It does not change the Bit IR. The statistics in the output count every module instance, and `logic_depth` is the largest depth of one module: paths that cross a module boundary are not followed.",
         )
         .with_examples(const { &[
             Example::flow(
@@ -827,7 +835,7 @@ command = "synth.map"
         }
         drop(check_phase);
         let s = &mapped.stats;
-        let out = Mapping {
+        let mut out = Mapping {
             modules: s.modules,
             cells: s.cells(),
             area_um2: s.area_um2,
@@ -857,6 +865,7 @@ command = "synth.map"
                     / 1000.0
             }),
             scope: None,
+            shape: NetlistShape::default(),
         };
         // The literal table, for the hints of `synth.check` and later readers.
         let commit = ctx.env.live.phase("commit");
@@ -869,6 +878,7 @@ command = "synth.map"
         }
         let _ = t.commit("synth.map");
         drop(commit);
+        out.shape = netlist_stats(&ctx.db).shape;
         record(ctx, &out);
         if opts.multi_output {
             let p = &mapped.pairs;

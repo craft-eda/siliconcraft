@@ -180,6 +180,11 @@ pub struct VerilogWritten {
     /// The top module of the design. Pass it as `top` to `io.read_verilog` to get the same top
     /// back.
     pub top: String,
+    /// The size of the file written, in bytes.
+    pub netlist_bytes: u64,
+    /// The statistics of the netlist written.
+    #[serde(flatten)]
+    pub stats: crate::synth::stats::NetlistStats,
 }
 
 struct WriteVerilogCmd;
@@ -201,7 +206,7 @@ impl Command<Ctx> for WriteVerilogCmd {
             "Writes the netlist of the design as structural Verilog. Reading the file again with the same libraries gives an equal netlist.\n\n\
             The result names the top module. Pass it as `top` to `io.read_verilog` to get the same top back.\n\n\
             `hierarchy` has no default: `stored` writes the modules the database has. With `hierarchy = \"recorded\"`, a design that was flattened is written with its logical hierarchy: one module for each module of the recorded tree, the cells and nets of the flat design as they are now, and the modules of kept definitions. Instances of one module that were changed apart are written as separate modules named `<module>_<k>`.\n\n\
-            It changes no design state. A name that cannot be written as a Verilog identifier, or a cell that is not in the library set, is an error.",
+            It changes no design state. A name that cannot be written as a Verilog identifier, or a cell that is not in the library set, is an error. The statistics in the output count every module instance, and `logic_depth` is the largest depth of one module: paths that cross a module boundary are not followed.",
         )
         .with_examples(const { &[
             Example::flow(
@@ -251,6 +256,8 @@ params = { out = "out/help/flat.v", hierarchy = "stored" }
             out: p.out,
             modules,
             top,
+            netlist_bytes: text.len() as u64,
+            stats: crate::synth::stats::design_stats(design),
         })
     }
 }

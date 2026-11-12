@@ -46,6 +46,7 @@ use super::trial_def;
 use crate::builtin::fail;
 use crate::place::trial::trial_placement;
 use crate::registry::Registry;
+use crate::synth::stats::{NetlistStats, netlist_stats};
 use sc_timing::stage::StageWire;
 
 pub(super) fn add(reg: &mut Registry) {
@@ -127,6 +128,9 @@ pub struct BufferOut {
     /// The placement of the changed cells on free sites (`opt.repair_design` with
     /// `legalize_changed` only).
     pub legalized: Option<ChangedPlaced>,
+    /// The statistics of the netlist after the command. Absent for `opt.repair_design`.
+    #[serde(flatten)]
+    pub stats: Option<NetlistStats>,
 }
 
 struct BufferCmd;
@@ -162,7 +166,7 @@ impl Command<Ctx> for BufferCmd {
             With `opt.buffer.builder = vg`, a net that is one plain segment with at most `opt.buffer.dp_sinks` sinks is solved by dynamic programming over its Steiner tree with candidate buffer positions every `opt.buffer.dp_step_um`: the least buffer area that meets the limits, or with `opt.buffer.mode = full` the largest required time at the driver. Larger nets are `OPT0017` and go to the clustering; a net with no solution within the limits is `OPT0031`. In mode `full` the clustering keeps the sinks with a slack below `opt.critical_slack` out of the clusters.\n\n\
             Nets of the clock network, ideal nets, constant nets, nets with several drivers, a fixed driver or a three-state driver, and nets with a segment in a module of a multiply instantiated block are left out and counted (`OPT0010` to `OPT0013`, `OPT0021` to `OPT0023`, `OPT0028`). The buffers are the cells of `opt.buffers`, or every buffer of the library set that `synth.dont_use` and the Liberty `dont_use` flag do not exclude. New cells are named `g<k>` and new nets `sc_hfn<k>`; both are unplaced.\n\n\
             Trees of buffers that a design-rule step inserted before (marked `Repair` in the database) are taken out first where a net they drive violates a design rule on the trial placement (`OPT0039` for a tree that stays, `OPT0040` for the check of that edit), so a second run builds instead of stacking. All trees are checked by an independent check of the edit (`OPT0004`) and committed in one transaction in net ID order. The result is the same at any thread count. Then the design rules are repaired in rounds, at most `opt.buffer.rounds`. One timer serves the command: each round brings it up to date with the moves of the round before (it is built again only for an edit it cannot patch, such as a new port), checks the design on the trial placement and handles the nets that violate, per net in the order capacitance, transition, fanout: the driver goes to the first strictly larger cell of its family that meets the limits, else the net gets a tree once, else the driver goes to the first larger cell that fixes the first violating class. Moves that touch the same driver, net or input net are decided by the lowest class and net (`sc_kernel::commit_round`); the rest of the moves of a round are checked by the independent check of the edit and committed in one transaction. The loop stops when nothing violates, when a round changes nothing (`OPT0019`: every move is strictly monotone, so they run out) or at the round limit (`OPT0009`). Each violation that is left is reported (`OPT0006` transition, `OPT0007` capacitance, `OPT0008` fanout), a violating net with no move left and no note of its tree gets the reason (`OPT0034`), and the drivers of data nets whose load is left above the gain range of the delay fit of one of their arcs, where estimate mode clamps the delay and slew, are counted (`opt.buffer.repair.total.gain_overloads`, `repair.gain_overloads`) and reported in one warning with the ten worst (`OPT0033`). The timer of the command reads the delays and slews from the Liberty tables whatever `timing.delay_calc` says: estimate mode caps the slew of a driver above the gain range of its fit, so a check in that mode cannot see its transition. The stage estimates of the trees and of the repair read the same tables, the estimate of a driver with the slew the timer has at each of its input pins, else the transition limit the check applies there. The wire RC is that of the knobs `wire.*`. The timer builds no wire for a constant net, and gives a net with at least `timing.hfn.threshold` load terminals the strip bound of its wire instead of a Steiner tree (`TIM0419`): a length and load at or above those of the minimum tree, at a cost linear in the pins. The fanout limit is `set_max_fanout`, else the Liberty limit, else `opt.max_fanout`. The result lists the counts per class before the trees, after them and after the repair, and the moves of each round. A failed run leaves the design as it was.\n\n\
-            With `def_out` the command writes the trial placement it ends on, the one of the last count, as DEF 5.8: the flat design (every module instance expanded, cells named by the path of instance names joined with `/` and the local name) with the trial die, rows and I/O pins and every cell, the new buffers included, `PLACED` at its trial position. The positions are not legal and not on the rows or sites. The routing tracks are those of `floorplan.init` without track rules on the trial die (note `FLP0045`). The notes of the track rules and of the DEF writer are reported. It needs `opt.buffer.topology = placed` (`OPT0036`) and a design without a floorplan or placement (`OPT0037`); a cell without a trial place (`OPT0038`) or a design the DEF writer refuses takes the changes of the command back. The file changes nothing else: the design, the result and the metrics are those of the run without it.",
+            With `def_out` the command writes the trial placement it ends on, the one of the last count, as DEF 5.8: the flat design (every module instance expanded, cells named by the path of instance names joined with `/` and the local name) with the trial die, rows and I/O pins and every cell, the new buffers included, `PLACED` at its trial position. The positions are not legal and not on the rows or sites. The routing tracks are those of `floorplan.init` without track rules on the trial die (note `FLP0045`). The notes of the track rules and of the DEF writer are reported. It needs `opt.buffer.topology = placed` (`OPT0036`) and a design without a floorplan or placement (`OPT0037`); a cell without a trial place (`OPT0038`) or a design the DEF writer refuses takes the changes of the command back. The file changes nothing else: the design, the result and the metrics are those of the run without it. The statistics in the output count every module instance, and `logic_depth` is the largest depth of one module: paths that cross a module boundary are not followed.",
         )
         .with_examples(const { &[Example::flow(
             "Buffer the nets of two or more sinks of a small netlist",
@@ -510,6 +514,7 @@ fn run_inner(
         removal: None,
         recovery: None,
         legalized: None,
+        stats: None,
     };
     let drc_mode = bk.mode == "drc";
     if drc_mode {
@@ -725,6 +730,9 @@ fn run_inner(
     out.drc_trees = Some(rep.start);
     out.drc_after = Some(rep.left);
     out.repair = Some(rep);
+    if !committed {
+        out.stats = Some(netlist_stats(&ctx.db));
+    }
     record(ctx, &out);
     Ok(out)
 }
