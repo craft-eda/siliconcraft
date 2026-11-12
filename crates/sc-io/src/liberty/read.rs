@@ -1749,7 +1749,7 @@ library (tiny) {
         }
         let src = "library (w) { default_wire_load_mode : flat; }";
         let e = wire_load_read(src).unwrap_err();
-        let errors: Vec<_> = e.iter().filter(|d| d.code() == &LIB0014).collect();
+        let errors: Vec<_> = e.iter().filter(|d| d.code() == LIB0014).collect();
         let [d] = &errors[..] else { panic!("{e:?}") };
         assert_eq!(
             d.message,

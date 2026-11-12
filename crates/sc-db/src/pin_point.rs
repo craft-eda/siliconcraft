@@ -216,7 +216,7 @@ mod tests {
             ref_slew: None,
             thresholds: Thresholds::default(),
             design_rules: DesignRules::default(),
-            wire_loads: WireLoads::default(),
+            wire_loads: crate::library::WireLoads::default(),
             source_units: None,
             inputs: Vec::new(),
             layers: vec![Layer {

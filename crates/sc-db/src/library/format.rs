@@ -2573,6 +2573,7 @@ mod tests {
     #[test]
     fn wire_loads_round_trip_and_are_validated() {
         use crate::library::{WireLoad, WireLoadRange, WireLoadSelection, WireLoads};
+        type Mutation = fn(&mut WireLoads);
         let model = WireLoad {
             name: "Small".into(),
             area: None,
@@ -2601,7 +2602,6 @@ mod tests {
         l.validate().unwrap();
         let bytes = encode(&l, [7; 32], &meta()).unwrap();
         assert_eq!(decode(&bytes).unwrap().0.wire_loads, good);
-        type Mutation = fn(&mut WireLoads);
         let cases: [(&str, Mutation); 5] = [
             (
                 "wire_loads.Small.fanout_length fanouts do not increase",

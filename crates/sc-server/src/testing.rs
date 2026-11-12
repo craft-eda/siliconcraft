@@ -64,7 +64,7 @@ fn libset_of(dir: &Path, master: Master, layers: Vec<Layer>) -> LibSet {
         ref_slew: None,
         thresholds: Thresholds::default(),
         design_rules: DesignRules::default(),
-        wire_loads: WireLoads::default(),
+        wire_loads: sc_db::library::WireLoads::default(),
         source_units: None,
         inputs: Vec::new(),
         layers,
@@ -482,7 +482,7 @@ pub fn write_demo_checkpoint(dir: &Path, rows: i32, width: i32) -> PathBuf {
         ref_slew: None,
         thresholds: Thresholds::default(),
         design_rules: DesignRules::default(),
-        wire_loads: WireLoads::default(),
+        wire_loads: sc_db::library::WireLoads::default(),
         source_units: None,
         inputs: Vec::new(),
         layers: vec![TechLayer {
