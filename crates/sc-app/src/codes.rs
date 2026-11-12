@@ -252,6 +252,8 @@ pub const INSPECT_BUDGET: Code = Code::error("APP1417");
 pub const INSPECT_AMBIGUOUS: Code = Code::error("APP1418");
 /// The name index of the design cannot be built.
 pub const INSPECT_INDEX: Code = Code::error("APP1419");
+/// A `--set` knob of `sc serve` that no servable command and not the timer reads.
+pub const SERVE_KNOB_UNREAD: Code = Code::note("APP1420");
 
 /// The run directory is in use.
 pub(crate) const RUN_DIR_IN_USE: Code = Code::error("APP0501");
@@ -961,6 +963,11 @@ pub const CODES: &[CodeInfo] = &[
         code: SERVE_START,
         summary: "the server cannot start a thread or catch signals",
         explanation: "`sc serve` could not start one of its threads (the session worker, the pyramid builder or the signal watcher) or register the handlers for SIGINT and SIGTERM, so it stops before it serves. The message holds the operating system error. Severity: error.",
+    },
+    CodeInfo {
+        code: SERVE_KNOB_UNREAD,
+        summary: "a --set knob of sc serve is read by nothing the view runs",
+        explanation: "`sc serve --set` gives one set of knob values to the timer of the view and to every command of the view that the server may run. The knob exists, but no servable command lists it (or its namespace) in its knobs and the timer does not read it, so it changes nothing that the view answers. The message names the knob. With `--live` the knob still reaches the commands of the session. Severity: note.",
     },
     CodeInfo {
         code: SERVE_PYRAMID,

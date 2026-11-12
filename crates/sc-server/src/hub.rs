@@ -58,6 +58,8 @@ pub(crate) struct View {
     /// The timer of this view, built on the first timing request. It dies with the view, and a
     /// build that is running is cancelled when the view stops being the current one.
     pub(crate) timing: crate::timing::ViewTiming,
+    /// The knobs of the view: its timer is built with them and its commands run with them.
+    pub(crate) knobs: Arc<sc_api::knob::KnobValues>,
 }
 
 impl View {
@@ -67,8 +69,10 @@ impl View {
         epoch: u64,
         changed: Option<Vec<TileId>>,
         file: Option<Arc<OwnedFile>>,
+        set: &sc_api::knob::KnobValues,
     ) -> Self {
         let cid = sc_tiles::hex(&archive.meta().content_id);
+        let knobs = Arc::new(sc_app::served_timing::knobs_for(&snapshot, set));
         Self {
             snapshot,
             archive,
@@ -79,7 +83,8 @@ impl View {
             asked: Mutex::new(Clock::now()),
             net_index: Arc::default(),
             object_index: Arc::default(),
-            timing: crate::timing::ViewTiming::new(epoch),
+            timing: crate::timing::ViewTiming::new(epoch, Arc::clone(&knobs)),
+            knobs,
         }
     }
 
@@ -226,7 +231,14 @@ impl Hub {
             &archive,
             self.config.max_changed_tiles,
         );
-        let next = Arc::new(View::new(snapshot, archive, epoch, changed, file));
+        let next = Arc::new(View::new(
+            snapshot,
+            archive,
+            epoch,
+            changed,
+            file,
+            &self.config.knobs,
+        ));
         let old = std::mem::replace(&mut views.current, next);
         old.touch();
         // The content id switched: a build for the old one is not wanted any more.

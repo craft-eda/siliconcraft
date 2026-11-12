@@ -7,11 +7,11 @@
 //! build is cancelled through its [`Job`]. The build uses the rayon pool, so it must not be
 //! called from a pool thread that something waits on.
 //!
-//! Wire model: `timing.wire = steiner` when every instance is placed (the model needs a place for
-//! every pin, a partly placed design would be `TIM0401`), `none` otherwise (the checkpoint
-//! records no timing knobs and the timer has no routed parasitics), the other knobs at their
-//! defaults. [`knobs_for`] gives them, so a command run with them times what the timer
-//! timed.
+//! Knobs: the checkpoint records no timing knobs, so a view has the defaults, `timing.wire =
+//! steiner` when every instance is placed (the model needs a place for every pin, a partly placed
+//! design would be `TIM0401`) and `none` otherwise (the timer has no routed parasitics), and the
+//! values of `sc serve --set` on top. [`knobs_for`] gives them, so a command run with them times
+//! what the timer timed.
 //!
 //! Sharing: the requests of a view use the timer one at a time. [`TimerModel::lease`] takes it
 //! and a request that finds it taken is refused as busy, never queued.
@@ -19,13 +19,14 @@
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use sc_api::diag::Diagnostic;
-use sc_api::knob::{KnobValues, Knobs};
+use sc_api::knob::{KnobValue, KnobValues, Knobs};
 use sc_db::{Design, PlaceStatus, Snapshot};
 use sc_kernel::Job;
 use sc_timing::codes::NO_LIBRARY;
 use sc_timing::{HfnKnobs, Timer, TimingKnobs, WireKnobs};
 
 use crate::codes::SERVED_TIMING_NO_CLOCK;
+use crate::registry::Registry;
 use crate::timing::SummaryOut;
 
 /// Why there is no timer.
@@ -47,7 +48,10 @@ pub struct Busy;
 pub struct TimerModel {
     /// The timer, or `None` while a [`TimerLease`] holds it.
     timer: Mutex<Option<Timer>>,
-    wire_model: &'static str,
+    wire_model: String,
+    /// The knobs the timer was built with: the defaults for the checkpoint, and the `sc serve --set` values on
+    /// top. The commands of the view run with the same values, so they cannot disagree with the timer.
+    knobs: KnobValues,
     /// The output of `timing.summary`, made once after the update: the timer never changes after
     /// the build (a `rerun` makes a new model), so the figures stay exact.
     summary: SummaryOut,
@@ -114,12 +118,48 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// The knob values the served timer of `snap` is built with: the defaults of the timing knobs and
-/// the wire model that fits the placement. A command on a served view runs with them, so it
-/// times what the timer times, whether or not the timer is built yet.
+/// The knob values of a served view: the defaults of the timing knobs, the wire model that fits
+/// the placement, and the `sc serve --set` values `set` on top (the checkpoint records none). The
+/// served timer is built with them and a command on the view runs with them, so a command times
+/// what the timer times, whether or not the timer is built yet.
 #[must_use]
-pub fn knobs_for(snap: &Snapshot) -> KnobValues {
-    default_knobs(wire_model_of(&snap.design))
+pub fn knobs_for(snap: &Snapshot, set: &KnobValues) -> KnobValues {
+    let mut v = default_knobs(wire_model_of(&snap.design));
+    for (k, x) in set.iter() {
+        v.insert(k.clone(), x.clone());
+    }
+    v
+}
+
+/// The names among `names` that nothing a view answers reads: no servable command of `reg` lists
+/// them (or their namespace) in its knobs, and the timer does not read them (the timing, wire and
+/// fanout knobs). Such a knob is accepted by `sc serve --set` and changes nothing.
+#[must_use]
+pub fn unread_knobs<'a>(reg: &Registry, names: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+    let metas: Vec<_> = reg
+        .commands()
+        .map(sc_api::command::ErasedCommand::meta)
+        .filter(sc_api::command::CommandMeta::servable)
+        .collect();
+    let timer = default_knobs("none");
+    names
+        .into_iter()
+        .filter(|n| {
+            timer.get(n).is_none()
+                && !metas
+                    .iter()
+                    .any(|m| m.knobs.iter().any(|ns| crate::help::in_namespace(n, ns)))
+        })
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The name of the wire model among `knobs`.
+fn wire_name(knobs: &KnobValues) -> String {
+    match knobs.get("timing.wire") {
+        Some(KnobValue::Str(s)) => s.clone(),
+        _ => "none".to_owned(),
+    }
 }
 
 fn wire_model_of(d: &Design) -> &'static str {
@@ -152,14 +192,19 @@ fn classify(job: &Job, d: Diagnostic) -> BuildError {
     }
 }
 
-/// Builds the timer of `snap` and runs one full update. `step` is told the name of each phase
-/// before it starts. The knobs are their defaults.
+/// Builds the timer of `snap` with `knobs` (from [`knobs_for`]) and runs one full update. `step` is
+/// told the name of each phase before it starts.
 ///
 /// # Errors
 /// [`BuildError::Unavailable`] without a library set or without constraints (no clock gives
 /// no endpoint a capture clock), [`BuildError::Cancelled`] after `job.cancel()`, else
 /// [`BuildError::Failed`] with the diagnostic of the timer.
-pub fn build(snap: &Snapshot, job: &Job, step: &dyn Fn(&str)) -> Result<TimerModel, BuildError> {
+pub fn build(
+    snap: &Snapshot,
+    knobs: &KnobValues,
+    job: &Job,
+    step: &dyn Fn(&str),
+) -> Result<TimerModel, BuildError> {
     if snap.design.libs.is_none() {
         return Err(BuildError::Unavailable(Diagnostic::new(
             NO_LIBRARY,
@@ -172,13 +217,12 @@ pub fn build(snap: &Snapshot, job: &Job, step: &dyn Fn(&str)) -> Result<TimerMod
             "the checkpoint has no timing constraints, so the design cannot be timed",
         )));
     }
-    let wire_model = wire_model_of(&snap.design);
-    let values = default_knobs(wire_model);
-    let knobs = TimingKnobs::from_values(&values).map_err(BuildError::Failed)?;
-    let wire = WireKnobs::from_values(&values).map_err(BuildError::Failed)?;
+    let wire_model = wire_name(knobs);
+    let timing = TimingKnobs::from_values(knobs).map_err(BuildError::Failed)?;
+    let wire = WireKnobs::from_values(knobs).map_err(BuildError::Failed)?;
     step("Building the timing graph");
     let (mut t, _notes) =
-        Timer::new_buffered(snap, &knobs, &wire, None, job).map_err(|d| classify(job, d))?;
+        Timer::new_buffered(snap, &timing, &wire, None, job).map_err(|d| classify(job, d))?;
     if t.resolved().clocks.is_empty() {
         return Err(BuildError::Unavailable(Diagnostic::new(
             SERVED_TIMING_NO_CLOCK,
@@ -193,11 +237,12 @@ pub fn build(snap: &Snapshot, job: &Job, step: &dyn Fn(&str)) -> Result<TimerMod
         .libs
         .as_ref()
         .map_or_else(String::new, |l| l.corner.clone());
-    let summary = crate::timing::summarise(&mut t, wire_model.to_owned(), corner)
+    let summary = crate::timing::summarise(&mut t, wire_model.clone(), corner)
         .map_err(|d| classify(job, d))?;
     Ok(TimerModel {
         timer: Mutex::new(Some(t)),
         wire_model,
+        knobs: knobs.clone(),
         summary,
         poisoned: std::sync::atomic::AtomicBool::new(false),
     })
@@ -206,8 +251,14 @@ pub fn build(snap: &Snapshot, job: &Job, step: &dyn Fn(&str)) -> Result<TimerMod
 impl TimerModel {
     /// The wire model of the timer: `steiner` or `none`.
     #[must_use]
-    pub fn wire_model(&self) -> &'static str {
-        self.wire_model
+    pub fn wire_model(&self) -> &str {
+        &self.wire_model
+    }
+
+    /// The knobs the timer was built with.
+    #[must_use]
+    pub fn knobs(&self) -> &KnobValues {
+        &self.knobs
     }
 
     /// Whether a panic ended a lease, so the timer is gone (`APP1414`).

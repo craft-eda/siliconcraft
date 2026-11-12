@@ -296,3 +296,84 @@ fn sc_serve_live_says_how_many_commands_its_history_keeps() {
         );
     }
 }
+
+/// A knob of `sc serve --set` is checked as `sc run --set` checks it: an unknown one and a value
+/// that does not fit are errors at start, with the codes of `sc run`, and the server does not start.
+#[test]
+fn sc_serve_refuses_an_unknown_knob_and_a_bad_value_at_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let checkpoint = sc_server::testing::write_checkpoint(dir.path());
+    for (n, (set, code, text)) in [
+        ("no.such.knob=1", "APP0201", "unknown knob `no.such.knob`"),
+        ("timing.clocks=sideways", "API0004", "timing.clocks"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let run = sc_server::testing::run_dir(dir.path(), &format!("refused{n}"));
+        let out = Command::new(env!("CARGO_BIN_EXE_sc"))
+            .args(["serve", "--run"])
+            .arg(&run)
+            .arg(&checkpoint)
+            .args(["--set", set])
+            .current_dir(dir.path())
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        let text_out = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(!out.status.success(), "{set}: {text_out}");
+        assert!(text_out.contains(code), "{set}: {text_out}");
+        assert!(text_out.contains(text), "{set}: {text_out}");
+        assert!(!run.join("session.sock").exists(), "{set}: it started");
+    }
+}
+
+/// A known knob that no command of the view and not the timer reads is said at start (APP1420),
+/// one that the timer reads is not, and the server still starts.
+#[test]
+fn sc_serve_says_a_knob_that_nothing_of_the_view_reads() {
+    use std::io::Read;
+    let dir = tempfile::tempdir().unwrap();
+    let checkpoint = sc_server::testing::write_checkpoint(dir.path());
+    let run = sc_server::testing::run_dir(dir.path(), "run");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_sc"))
+        .args(["serve", "--run"])
+        .arg(&run)
+        .arg(&checkpoint)
+        .args(["--set", "place.global.max_iters=7"])
+        .args(["--set", "timing.clocks=ideal"])
+        .current_dir(dir.path())
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    BufReader::new(child.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    if line.is_empty() {
+        let mut e = String::new();
+        child.stderr.take().unwrap().read_to_string(&mut e).unwrap();
+        panic!("no ready line: {e}");
+    }
+    child.kill().unwrap();
+    child.wait().unwrap();
+    let mut err = String::new();
+    child
+        .stderr
+        .take()
+        .unwrap()
+        .read_to_string(&mut err)
+        .unwrap();
+    assert!(err.contains("APP1420"), "{err}");
+    assert!(
+        err.contains("knob `place.global.max_iters` of `--set` is read by no command of the view"),
+        "{err}"
+    );
+    assert!(!err.contains("timing.clocks"), "{err}");
+}

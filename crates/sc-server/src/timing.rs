@@ -40,7 +40,7 @@ enum Slot {
         model: Arc<TimerModel>,
         made: Clock,
         build_secs: f64,
-        wire_model: &'static str,
+        wire_model: String,
     },
     Failed {
         code: Option<String>,
@@ -62,6 +62,8 @@ struct Inner {
     last: Mutex<Option<JoinHandle<()>>>,
     /// The view is not the current one any more.
     retired: AtomicBool,
+    /// The knobs the timer of the view is built with.
+    knobs: Arc<sc_api::knob::KnobValues>,
 }
 
 /// The timer of one view and its state.
@@ -79,13 +81,14 @@ pub(crate) enum Found {
 }
 
 impl ViewTiming {
-    pub(crate) fn new(version: u64) -> Self {
+    pub(crate) fn new(version: u64, knobs: Arc<sc_api::knob::KnobValues>) -> Self {
         Self {
             inner: Arc::new(Inner {
                 slot: Mutex::new(Slot::NotRun),
                 generation: Mutex::new(0),
                 last: Mutex::new(None),
                 retired: AtomicBool::new(false),
+                knobs,
             }),
             version,
         }
@@ -128,10 +131,11 @@ impl ViewTiming {
                 made,
                 build_secs,
                 wire_model,
-                ..
+                model,
             } => json!({
                 "state": "ready",
                 "wire_model": wire_model,
+                "knobs": model.knobs(),
                 "version": self.version,
                 "age_secs": made.elapsed().as_secs_f64(),
                 "build_secs": build_secs,
@@ -224,13 +228,13 @@ impl ViewTiming {
                 let built = catch_unwind(AssertUnwindSafe(|| {
                     #[cfg(feature = "testing")]
                     gate::maybe_panic();
-                    served_timing::build(&snap, &job, &step)
+                    served_timing::build(&snap, &inner.knobs, &job, &step)
                 }));
                 #[cfg(feature = "testing")]
                 gate::wait_point();
                 let next = match built {
                     Ok(Ok(model)) => {
-                        let wire_model = model.wire_model();
+                        let wire_model = model.wire_model().to_owned();
                         let model = Arc::new(model);
                         #[cfg(feature = "testing")]
                         gate::remember(&model);

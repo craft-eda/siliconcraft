@@ -4,7 +4,7 @@
 use serde_json::{Value, json};
 
 use crate::fixture::Running;
-use crate::timing::{call, checkpoint, get, ready, run, serve, session};
+use crate::timing::{call, checkpoint, get, ready, run, serve, serve_with, session};
 
 pub(crate) fn post(server: &Running, name: &str, body: &Value) -> (u16, Value) {
     let path = format!("/v1/{}/cmd/{name}", server.cid);
@@ -194,4 +194,77 @@ fn an_error_of_the_command_is_422_with_its_code_and_message() {
             .unwrap()
             .starts_with("CTR0201: ")
     );
+}
+
+/// The golden design with its clock tree adopted and ideal clocks (no `set_propagated_clock`),
+/// served with `knobs` as the `--set` values of the server; the session next to it runs with the
+/// same knobs when it is given them.
+fn ideal(
+    dir: &std::path::Path,
+    server_knobs: &[(&str, &str)],
+    session_knobs: &[(&str, &str)],
+) -> (sc_app::Registry, sc_kernel::Ctx, Running) {
+    let (reg, mut ctx) = session(dir, true);
+    run(&reg, "cts.adopt", &mut ctx, json!({}));
+    let ck = checkpoint(&ctx, dir);
+    let str_knob = |v: &str| sc_api::knob::KnobValue::Str(v.to_owned());
+    for (k, v) in session_knobs {
+        ctx.env.knobs.insert((*k).to_owned(), str_knob(v));
+    }
+    let server = serve_with(dir, &ck, "run", |c| {
+        for (k, v) in server_knobs {
+            c.knobs.insert((*k).to_owned(), str_knob(v));
+        }
+    });
+    (reg, ctx, server)
+}
+
+/// The commands the knob changes: the report of the trees, the latency of the clock pins and the skew.
+fn knob_sensitive() -> Vec<(&'static str, Value)> {
+    vec![
+        ("cts.report", json!({})),
+        ("timing.clock_latency", json!({})),
+        ("timing.clock_skew", json!({})),
+    ]
+}
+
+/// A knob given to the server (`sc serve --set`) reaches the timer and the commands of its view:
+/// they answer what a session with the same knob answers, as JSON text, and the state of the
+/// timer names the knobs it was built with.
+#[test]
+fn a_knob_of_the_server_reaches_the_timer_and_the_commands() {
+    let dir = tempfile::tempdir().unwrap();
+    let both = [("timing.clocks", "propagated")];
+    let (reg, mut ctx, server) = ideal(dir.path(), &both, &both);
+    ready(&server);
+    let state = get(&server, &format!("/v1/{}/timing/state", server.cid)).1;
+    assert_eq!(state["knobs"]["timing.clocks"], "propagated", "{state}");
+    for (id, params) in knob_sensitive() {
+        let want = run(&reg, id, &mut ctx, params.clone());
+        let (status, got) = post(&server, id, &params);
+        assert_eq!(status, 200, "{id}: {got}");
+        assert_eq!(bare(got).to_string(), want.to_string(), "{id}");
+    }
+    // The clocks are propagated: the latency of the tree is a delay, not a constant.
+    let rep = run(&reg, "cts.report", &mut ctx, json!({}));
+    assert_eq!(rep["trees"][0]["latency"][0]["propagated"], true);
+}
+
+/// The agreement above would fail if the server ignored the knob: a server without it answers
+/// what a session without it answers, and that is not what a session with the knob answers.
+#[test]
+fn an_ignored_knob_fails_the_agreement_with_a_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut ctx, server) = ideal(dir.path(), &[], &[("timing.clocks", "propagated")]);
+    ready(&server);
+    let state = get(&server, &format!("/v1/{}/timing/state", server.cid)).1;
+    assert_eq!(state["knobs"]["timing.clocks"], "sdc", "{state}");
+    let mut differ = 0;
+    for (id, params) in knob_sensitive() {
+        let want = run(&reg, id, &mut ctx, params.clone());
+        let (status, got) = post(&server, id, &params);
+        assert_eq!(status, 200, "{id}: {got}");
+        differ += usize::from(bare(got) != want);
+    }
+    assert!(differ >= 2, "the knob changes {differ} of the answers");
 }
