@@ -233,9 +233,58 @@ pub(crate) fn needed_error(context: &str, name: &str, loc: Location) -> Diagnost
 ///
 /// A record that an expression of kind `unsupported` points to is needed as a value, so an
 /// ignored row is an error there.
-fn classify(ex: &Exchange) -> Vec<Diagnostic> {
+fn classify(ex: &Exchange, black_boxes: &[BlackBox]) -> Vec<Diagnostic> {
+    // The body of a black box is never lowered, and neither is a module that only a black box
+    // instantiates: it is not part of the design, so its constructs do not matter. A module is
+    // a black box by the rule of the lowering (`entry_matches`); the modules of the design are
+    // those that a top reaches through modules that are not black boxes. A record belongs to a
+    // module when its span is inside the span of the definition; a definition that has a set
+    // in the design keeps its records.
+    let bb: Vec<bool> = ex
+        .modules
+        .iter()
+        .map(|m| black_boxes.iter().any(|b| module::entry_matches(m, b)))
+        .collect();
+    let mut live = vec![false; ex.modules.len()];
+    let mut todo: Vec<usize> = ex
+        .top
+        .iter()
+        .filter_map(|t| usize::try_from(*t).ok())
+        .collect();
+    if todo.is_empty() {
+        // No top is named: every module that is not a black box is in the design.
+        todo = (0..ex.modules.len()).filter(|i| !bb[*i]).collect();
+    }
+    while let Some(i) = todo.pop() {
+        if i >= live.len() || live[i] {
+            continue;
+        }
+        live[i] = true;
+        if !bb[i] {
+            todo.extend(
+                ex.modules[i]
+                    .insts
+                    .iter()
+                    .filter_map(|n| n.module.and_then(|m| usize::try_from(m).ok())),
+            );
+        }
+    }
+    // Without black boxes every module is lowered, as before.
+    let in_design = |i: usize| black_boxes.is_empty() || (live[i] && !bb[i]);
+    let lowered_spans: Vec<Span> = (0..ex.modules.len())
+        .filter(|i| in_design(*i))
+        .map(|i| ex.modules[i].span)
+        .collect();
+    let outside_spans: Vec<Span> = (0..ex.modules.len())
+        .filter(|i| !in_design(*i))
+        .map(|i| ex.modules[i].span)
+        .collect();
+    let inside = |s: &Span, o: &Span| s.file == o.file && o.start <= s.start && s.end <= o.end;
+    let in_black_body = |s: &Span| {
+        outside_spans.iter().any(|b| inside(s, b)) && !lowered_spans.iter().any(|l| inside(s, l))
+    };
     let mut needed = BTreeSet::new();
-    for m in &ex.modules {
+    for (_, m) in ex.modules.iter().enumerate().filter(|(i, _)| in_design(*i)) {
         for e in &m.exprs {
             if let Expr::Unsupported { use_, .. } = e {
                 needed.insert(*use_);
@@ -245,6 +294,9 @@ fn classify(ex: &Exchange) -> Vec<Diagnostic> {
     let mut fold = Fold::default();
     let mut out = Vec::new();
     for (i, u) in ex.constructs.iter().enumerate() {
+        if in_black_body(&u.span) {
+            continue;
+        }
         let loc = location(ex, &u.span);
         let c = match row(&u.context, &u.name, &loc) {
             Ok(c) => c,
@@ -310,7 +362,7 @@ pub fn lower_black_boxes(
     check: &dyn Fn() -> Result<(), Diagnostic>,
 ) -> Result<Lowered, Vec<Diagnostic>> {
     check().map_err(|d| vec![d])?;
-    let mut diags = classify(ex);
+    let mut diags = classify(ex, black_boxes);
     if diags.iter().any(|d| d.severity() == Severity::Error) {
         return Err(diags);
     }

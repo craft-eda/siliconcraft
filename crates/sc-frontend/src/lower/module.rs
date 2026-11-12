@@ -265,6 +265,25 @@ fn param_text(params: &[(String, String)]) -> String {
         .join(", ")
 }
 
+/// Whether the black-box entry `b` matches module `md`: the same definition, and exact: every
+/// parameter of the module that the entry does not leave out is listed with its value, and the
+/// entry lists no parameter the module does not have. The one rule that decides what a black
+/// box is, for the lowering and for the construct check.
+pub(crate) fn entry_matches(md: &Module, b: &BlackBox) -> bool {
+    if b.module != md.def {
+        return false;
+    }
+    let kept = md
+        .params
+        .iter()
+        .filter(|p| !b.ignore.contains(&p.name))
+        .count();
+    kept == b.parameters.len()
+        && b.parameters.iter().all(|(n, v)| {
+            !b.ignore.contains(n) && md.params.iter().any(|p| p.name == *n && p.value == *v)
+        })
+}
+
 /// The cell of the black-box entry that matches module `md`: `None` when no entry names its
 /// definition, an error when entries name it but none or several cells match, or when it is a
 /// top. Marks the entries that match in `used`.
@@ -279,19 +298,7 @@ fn black_box_of<'b>(
         return Ok(None);
     }
     let at = location(ex, &md.span);
-    // Exact: every parameter of the module that the entry does not leave out is listed with
-    // its value, and the entry lists no parameter the module does not have.
-    let matches = |b: &BlackBox| {
-        let kept = md
-            .params
-            .iter()
-            .filter(|p| !b.ignore.contains(&p.name))
-            .count();
-        kept == b.parameters.len()
-            && b.parameters.iter().all(|(n, v)| {
-                !b.ignore.contains(n) && md.params.iter().any(|p| p.name == *n && p.value == *v)
-            })
-    };
+    let matches = |b: &BlackBox| entry_matches(md, b);
     let mut cells: Vec<&str> = Vec::new();
     for (k, b) in black_boxes.iter().enumerate() {
         if b.module == md.def && matches(b) {

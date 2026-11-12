@@ -2696,6 +2696,62 @@ fn a_black_box_is_an_instance_of_its_cell() {
     assert!(text(&plain).contains("module \"mem\""), "{}", text(&plain));
 }
 
+/// `mem_top` with a construct that no Word IR holds (`inout` of a port, a record of the table
+/// that is an error) inside the definition of every `mem`.
+fn mem_top_with_construct(ns: &[&str]) -> Exchange {
+    use crate::exchange::model::{ConstructUse, Span};
+    let mut ex = mem_top(ns);
+    for m in &mut ex.modules[..ns.len()] {
+        m.span = Span {
+            file: 0,
+            start: 100,
+            end: 200,
+        };
+    }
+    ex.constructs.push(ConstructUse {
+        context: "hierarchy".to_owned(),
+        name: "inout".to_owned(),
+        span: Span {
+            file: 0,
+            start: 120,
+            end: 130,
+        },
+    });
+    ex
+}
+
+#[test]
+fn a_construct_in_the_body_of_a_black_box_is_no_error_and_stays_one_without() {
+    let ex = mem_top_with_construct(&["4", "4"]);
+    // Without black boxes the module is lowered, so its construct is an error.
+    let e = lower_bb(&ex, &[]).unwrap_err();
+    assert!(e.iter().all(|d| d.code().as_str() == "RTL0302"), "{e:?}");
+    assert!(
+        e[0].message.contains("`inout` in `hierarchy`"),
+        "{}",
+        e[0].message
+    );
+    // As a black box its body is not part of the design: no error, and the cell is used.
+    let l = lower_bb(&ex, &[bb("mem", &[("N", "4")], "MEM")]).unwrap_or_else(|d| panic!("{d:#?}"));
+    assert_eq!(text(&l), MEM_TEXT);
+}
+
+#[test]
+fn a_definition_with_a_set_that_is_lowered_keeps_its_constructs() {
+    // `mem` with N = 4 is a black box and `mem` with N = 8 is not: the records of the definition
+    // belong to the set that is lowered too, so they are errors (before the RTL0266 of the
+    // set that no entry matches).
+    let ex = mem_top_with_construct(&["4", "8"]);
+    let e = lower_bb(&ex, &[bb("mem", &[("N", "4")], "MEM")]).unwrap_err();
+    assert_eq!(e[0].code().as_str(), "RTL0302", "{e:?}");
+    // A record outside the black box is an error as before.
+    let mut out = mem_top_with_construct(&["4"]);
+    out.constructs[0].span.start = 300;
+    out.constructs[0].span.end = 310;
+    let e = lower_bb(&out, &[bb("mem", &[("N", "4")], "MEM")]).unwrap_err();
+    assert_eq!(e[0].code().as_str(), "RTL0302", "{e:?}");
+}
+
 #[test]
 fn a_black_box_without_a_matching_entry_is_rtl0266() {
     let ex = mem_top(&["4", "8"]);
@@ -2949,4 +3005,47 @@ fn a_black_box_port_of_an_unpacked_type_is_refused_even_with_one_leaf() {
             );
         }
     }
+}
+
+/// A module that only a black box instantiates is not in the design either: its constructs are
+/// no error, while the same module under a top that is lowered would be one.
+#[test]
+fn a_construct_in_a_module_that_only_a_black_box_instantiates_is_no_error() {
+    use crate::exchange::model::{ConstructUse, Span};
+    let mut ex = mem_top(&["4"]);
+    // `mem` (module 0) instantiates a helper module that is appended after `top`.
+    let mut b = ExBuilder::new();
+    let t1 = b.bits(1, false, false);
+    let mut m = b.module("helper");
+    m.input("x", t1);
+    m.done();
+    let helper = b.finish(&[0]).modules.remove(0);
+    ex.modules.push(helper);
+    let hi = u32::try_from(ex.modules.len() - 1).unwrap();
+    let proto = ex.modules[1].insts[0].clone();
+    ex.modules[0].insts.push(crate::exchange::model::Inst {
+        name: "h".to_owned(),
+        module: Some(hi),
+        conns: vec![None],
+        ..proto
+    });
+    ex.modules[hi as usize].span = Span {
+        file: 0,
+        start: 300,
+        end: 400,
+    };
+    ex.constructs.push(ConstructUse {
+        context: "hierarchy".to_owned(),
+        name: "inout".to_owned(),
+        span: Span {
+            file: 0,
+            start: 310,
+            end: 320,
+        },
+    });
+    // Reached through the black box only: no error.
+    assert!(lower_bb(&ex, &[bb("mem", &[("N", "4")], "MEM")]).is_ok());
+    // Without the black box the helper is reached and its construct is an error.
+    let e = lower_bb(&ex, &[]).unwrap_err();
+    assert_eq!(e[0].code().as_str(), "RTL0302", "{e:?}");
 }
