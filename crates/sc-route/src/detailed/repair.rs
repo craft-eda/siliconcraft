@@ -883,7 +883,7 @@ fn clash_windows(kit: &Kit<'_>, phase: &Phase, viols: &[Violation]) -> Vec<RWin>
     // so no two clips of a round rip the same nets for the same area. The cells a clip covers
     // find the clips to join; every violation is in one part, so the work stays in the violations.
     let parts = {
-        let mut groups: Vec<(Vec<u32>, (usize, usize, usize, usize))> = Vec::new();
+        let mut groups: Vec<(Vec<u32>, Box4)> = Vec::new();
         let mut forward: Vec<usize> = Vec::new();
         let mut at_cell: BTreeMap<(usize, usize), usize> = BTreeMap::new();
         fn root(f: &[usize], mut g: usize) -> usize {
@@ -898,7 +898,7 @@ fn clash_windows(kit: &Kit<'_>, phase: &Phase, viols: &[Violation]) -> Vec<RWin>
             let me = groups.len();
             groups.push((Vec::new(), bb));
             forward.push(me);
-            let covered = |bb: (usize, usize, usize, usize)| {
+            let covered = |bb: Box4| {
                 let ((x0, x1), (y0, y1)) = (span(bb.0, bb.1, nx), span(bb.2, bb.3, ny));
                 (x0, x1, y0, y1)
             };
@@ -1141,6 +1141,9 @@ fn bound_plans(plans: &mut Vec<RipPlan>, at: &[Rect], cap: usize) {
     let owners = plans.iter().filter(|p| p.owns).count();
     plans.truncate(cap.max(owners));
 }
+
+/// A box of `GCell`s: first and last column, first and last row.
+type Box4 = (usize, usize, usize, usize);
 
 /// The nets per violation of an end-game clip after `stale` iterations without a new fewest:
 /// `base`, doubled each time, up to 8 times `base`.
