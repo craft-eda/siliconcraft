@@ -427,10 +427,14 @@ mod tests {
         let scratch = dir.path().join("scratch");
         std::fs::create_dir(&scratch).unwrap();
         let file = dir.path().join("stderr");
-        // The cut falls 4 bytes before the end of `<scratch>/`.
+        // The cut to 4096 bytes falls 4 bytes before the end of `<scratch>/`. The read window
+        // starts `z - len - 4` bytes into the file (len is the scratch path length), so a
+        // first line of `len + 10` bytes makes the window start inside it for any path
+        // length: it is partial and dropped, and the whole path is inside the window.
+        let z = scratch.as_os_str().len() + 10;
         let text = format!(
             "{}\n{}/{}",
-            "z".repeat(50),
+            "z".repeat(z),
             scratch.display(),
             "a".repeat(STDERR_TAIL - 4)
         );
