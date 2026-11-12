@@ -353,13 +353,7 @@ impl Registry {
         Ok((out.values, out.order))
     }
 
-    fn leaves(
-        &self,
-        step: &str,
-        key: &str,
-        v: &Value,
-        out: &mut Flat,
-    ) -> Result<()> {
+    fn leaves(&self, step: &str, key: &str, v: &Value, out: &mut Flat) -> Result<()> {
         match v {
             Value::Number(n) => {
                 if let Some(f) = n.as_f64() {
@@ -1255,8 +1249,16 @@ better = "none"
                     "droute: violations after pass (10)",
                     "routing"
                 ),
-                want("groute.layers.zz.vias", "groute: layer vias (zz)", "routing"),
-                want("groute.layers.aa.vias", "groute: layer vias (aa)", "routing"),
+                want(
+                    "groute.layers.zz.vias",
+                    "groute: layer vias (zz)",
+                    "routing"
+                ),
+                want(
+                    "groute.layers.aa.vias",
+                    "groute: layer vias (aa)",
+                    "routing"
+                ),
             ]
         );
     }

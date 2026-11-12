@@ -3092,8 +3092,8 @@ stages = ["routing"]
 
     #[test]
     fn every_step_has_a_row_and_the_time_outside_its_phases_is_a_part() {
-        let step = |name: &str, wall_s: f64, cpu_s: f64, phases: &[(&str, f64, f64)]| {
-            synth::StepRow {
+        let step =
+            |name: &str, wall_s: f64, cpu_s: f64, phases: &[(&str, f64, f64)]| synth::StepRow {
                 step: name.into(),
                 status: results::Status::Ok,
                 wall_s,
@@ -3115,8 +3115,7 @@ stages = ["routing"]
                     })
                     .collect(),
                 output_bytes: None,
-            }
-        };
+            };
         let rows: Vec<(String, String, f64, f64)> = step_phases(&[
             step("load", 0.5, 0.75, &[]),
             // The nested phase is inside its parent: only `trial` is taken off the step.
@@ -3124,7 +3123,11 @@ stages = ["routing"]
                 "buffer",
                 4.0,
                 8.0,
-                &[("trial", 2.0, 5.0), ("trial/global", 1.5, 4.0), ("build", 1.0, 1.0)],
+                &[
+                    ("trial", 2.0, 5.0),
+                    ("trial/global", 1.5, 4.0),
+                    ("build", 1.0, 1.0),
+                ],
             ),
         ])
         .into_iter()
