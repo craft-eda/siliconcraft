@@ -1,10 +1,11 @@
 ---
-// The overview of the benchmark pages: per flow stage one card per kit, side by side, with the key
+// The overview of the benchmark pages for one flow stage (the page has the heading): one card per kit, side by side, with the key
 // values of the latest run and a small trend of each. A value is a sum or a largest value over the
 // designs; its trend compares each run with the latest over the designs both have, so a change of
 // the design set is not a step in the line. Plain HTML and SVG; no script.
 import {
   STAGES,
+  type Stage,
   type OverviewPoint,
   checkTargetsHaveStage,
   compact,
@@ -16,6 +17,10 @@ import {
   stageTargets,
 } from "../lib/benchmarks.ts";
 
+interface Props {
+  stage: Stage["id"];
+}
+const only = Astro.props.stage;
 const data = loadBenchmarks();
 checkTargetsHaveStage();
 
@@ -39,7 +44,7 @@ const deltaText = (d: number): string => {
   if (Number(t) === 0) return "0.0 %";
   return `${d > 0 ? "+" : ""}${t} %`;
 };
-const sections = STAGES.map((stage) => ({
+const sections = STAGES.filter((s) => s.id === only).map((stage) => ({
   stage,
   cards: stageTargets(stage).flatMap((entry) => {
     const tiles = stage.overview.flatMap((o) => overviewTile(entry.target, o) ?? []);
@@ -58,11 +63,11 @@ const sections = STAGES.map((stage) => ({
 }));
 ---
 
-{data.git.available ? null : <p class="bench-bad">origin/main was not available when the data was generated: runs are not checked against main{data.git.note ? ` (${data.git.note})` : ""}.</p>}
+{data.git.available || only !== STAGES[0]?.id ? null : <p class="bench-bad">origin/main was not available when the data was generated: runs are not checked against main{data.git.note ? ` (${data.git.note})` : ""}.</p>}
 {
   sections.map(({ stage, cards }) => (
     <>
-      <h2 id={stage.id}><a href={stage.href}>{stage.title}</a></h2>
+      <p><a href={stage.href}>The {stage.title.toLowerCase()} page</a></p>
       {cards.length === 0 ? <p>No design has a value at this stage yet.</p> : null}
       <ul class="bench-cards">
         {cards.map((c) => (

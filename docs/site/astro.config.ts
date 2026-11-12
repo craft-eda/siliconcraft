@@ -36,6 +36,7 @@ export default defineConfig({
       logo: { src: "../../assets/app-icon/siliconcraft.svg", replacesTitle: false },
       // Fails the build on a broken internal link or anchor.
       plugins: [starlightLinksValidator()],
+      routeMiddleware: "./src/route-data.ts",
       customCss: ["katex/dist/katex-swap.min.css", "./src/styles/coverage.css", "./src/styles/site.css", "./src/styles/atlas.css", "./src/styles/benchmarks.css"],
       components: {
         Footer: "./src/components/BuildFooter.astro",

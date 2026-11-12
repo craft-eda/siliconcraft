@@ -1,57 +1,26 @@
 ---
-// One flow stage of the corpus, or with `compare` the comparison of our flow with ORFS: one tab per
-// kit in the data, the first ASAP7 (`kitTargets`), so a new kit appears without a new page. The selection is shared between the pages (`syncKey`), and a
-// link with `#kit-<kit>` opens that kit. Without JavaScript the tab bar is gone and all panels
-// show in order, each under its name.
-import { Tabs, TabItem } from "@astrojs/starlight/components";
+// One section of a flow stage page, or with `compare` of the comparison of our flow with ORFS: the
+// heading is in the MDX of the page (so the table of contents has it) and `BenchKitTabs` draws the
+// section for every kit in the data, so a new kit appears without a new page. The sections are in
+// `bench-sections.ts`.
 import BenchCompare from "./BenchCompare.astro";
+import BenchKitTabs from "./BenchKitTabs.astro";
 import BenchTarget from "./BenchTarget.astro";
 import { COMPARE_TARGET, type Stage, getStage, kitTargets, stageTargets } from "../lib/benchmarks.ts";
+import { COMPARE_SECTIONS, STAGE_SECTIONS } from "../lib/bench-sections.ts";
 
-type Props = { stage: Stage["id"]; compare?: undefined } | { compare: true; stage?: undefined };
+type Props = { stage: Stage["id"]; section: string; compare?: undefined } | { compare: true; section: string; stage?: undefined };
+const { section } = Astro.props;
 const stage = Astro.props.stage === undefined ? undefined : getStage(Astro.props.stage);
+const known = (stage ? STAGE_SECTIONS : COMPARE_SECTIONS).map((s) => s.id);
+if (!known.includes(section)) throw new Error(`unknown section "${section}"; known: ${known.join(", ")}`);
 const entries = stage ? stageTargets(stage) : kitTargets(COMPARE_TARGET);
-const tabs = entries.some((e) => e.kit !== "");
 ---
 
-{entries.length === 0 ? <p>No run {stage ? "of this stage " : ""}is recorded yet.</p> : null}
-{
-  tabs ? (
-    <>
-      <noscript>
-        <style is:inline>
-          .bench-tabs [role="tablist"] { display: none; }
-          .bench-tabs [role="tabpanel"][hidden] { display: block; }
-          .bench-tabs .bench-kit-name { display: block; }
-        </style>
-      </noscript>
-      <div class="bench-tabs">
-        <Tabs syncKey="bench-kit">
-          {entries.map((entry) => (
-            <TabItem label={entry.label}>
-              <div id={`kit-${entry.kit}`}>
-                <p class="bench-kit-name">{entry.label}</p>
-                {stage ? <BenchTarget stage={stage} entry={entry} /> : <BenchCompare entry={entry} />}
-              </div>
-            </TabItem>
-          ))}
-        </Tabs>
-      </div>
-      <script is:inline>
-        (() => {
-          const open = () => {
-            const hash = decodeURIComponent(location.hash);
-            if (!hash.startsWith("#kit-")) return;
-            const panel = document.getElementById(hash.slice(1))?.closest('[role="tabpanel"]');
-            const tab = panel && document.querySelector('[role="tab"][href="#' + panel.id + '"]');
-            if (tab) { tab.click(); panel.scrollIntoView(); }
-          };
-          addEventListener("hashchange", open);
-          addEventListener("DOMContentLoaded", open);
-        })();
-      </script>
-    </>
-  ) : (
-    entries.map((entry) => (stage ? <BenchTarget stage={stage} entry={entry} /> : <BenchCompare entry={entry} />))
-  )
-}
+{entries.length === 0 && section === "status" ? <p>No run {stage ? "of this stage " : ""}is recorded yet.</p> : null}
+<BenchKitTabs
+  entries={entries}
+  component={stage ? BenchTarget : BenchCompare}
+  props={stage ? { stage, section } : { section }}
+  anchor={section === "status"}
+/>

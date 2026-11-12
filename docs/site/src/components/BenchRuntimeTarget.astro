@@ -1,6 +1,6 @@
 ---
-// The phases of one benchmark target (a kit of the place-and-route or synthesis corpus), per
-// design: a heatmap of the wall time of every step and phase (a step with no phase is one row, the time outside the phases of a step is the row `(other)`) against the median of the runs before
+// One section (`RUNTIME_SECTIONS`) of the phases of one benchmark target (a kit of the place-and-route
+// or synthesis corpus), per design: a heatmap of the wall time of every step and phase (a step with no phase is one row, the time outside the phases of a step is the row `(other)`) against the median of the runs before
 // it, the latest run as a bar per step, a scatter of wall time against efficiency, and the table of
 // the latest run. The heatmap, the bars and the table are plain HTML and read without JavaScript;
 // the numbers of a heatmap cell are in its tooltip (`title`) and its accessible name. The scatter
@@ -18,8 +18,9 @@ import {
 
 interface Props {
   entry: StageTarget;
+  section: string;
 }
-const { entry } = Astro.props;
+const { entry, section } = Astro.props;
 const t = entry.target;
 const designs = designsWithPhases(t);
 const pct = (v?: number) => (v === undefined ? "n/a" : `${(v * 100).toFixed(0)} %`);
@@ -42,7 +43,8 @@ const sec = (v: number) => (v >= 10 ? v.toFixed(1) : v >= 0.1 ? v.toFixed(2) : v
     const stepStart = (i: number) => i === 0 || table.keys[i - 1]?.step !== table.keys[i]?.step;
     return (
       <section class="bench-rt">
-        <h3>{design.replace(/^pulp\//, "")}</h3>
+        <h4>{design.replace(/^pulp\//, "")}</h4>
+        {section === "heatmap" ? (<>
         <p class="bench-meta">
           {table.runs.length} {table.runs.length === 1 ? "run" : "runs"} with phases on host <code>{t.host_id}</code>, latest{" "}
           <code>{lastRun?.hash}</code> ({lastRun?.day}, {threads > 0 ? `${threads} threads` : "threads not recorded"}).
@@ -80,8 +82,10 @@ const sec = (v: number) => (v >= 10 ? v.toFixed(1) : v >= 0.1 ? v.toFixed(2) : v
           </table>
         </div>
         <p class="bench-legend">A cell shows the ratio to the median, or the wall time in seconds where there is no ratio yet.</p>
+        </>) : null}
 
-        <p class="bench-block"><strong>Latest run per step</strong>: the wall time of the step, one segment for each top-level phase and one for the time outside them (<code>(other)</code>). The longest part is named.</p>
+        {section === "latest-run-by-step" ? (<>
+        <p class="bench-block">The wall time of the step, one segment for each top-level phase and one for the time outside them (<code>(other)</code>). The longest part is named.</p>
         <ul class="bench-rt-bars">
           {bars.map((b) => {
             const top = [...b.parts].sort((x, y) => y.wall - x.wall)[0];
@@ -98,16 +102,20 @@ const sec = (v: number) => (v >= 10 ? v.toFixed(1) : v >= 0.1 ? v.toFixed(2) : v
             );
           })}
         </ul>
+        </>) : null}
 
         {
+          section === "wall-time-against-efficiency" ? (
           points.length > 0 ? (
             <>
               <BenchRuntime points={points} threads={threads} client:only="react" />
               <noscript><p>The scatter needs JavaScript. The table has the same numbers.</p></noscript>
             </>
+          ) : <p>No phase of this design has a wall time and an efficiency.</p>
           ) : null
         }
 
+        {section === "table" ? (<>
         <details class="bench-more">
           <summary>Table of the latest run ({latest.length} phases)</summary>
           <div class="bench-scroll">
@@ -140,6 +148,7 @@ const sec = (v: number) => (v >= 10 ? v.toFixed(1) : v >= 0.1 ? v.toFixed(2) : v
           </div>
         </details>
         {lastRun ? <p class="bench-legend">Efficiency: CPU time over wall time times threads. One thread: share of the wall time with at most one thread busy; it is meaningful on a quiet host only, and not measured without <code>/proc</code>.</p> : null}
+        </>) : null}
       </section>
     );
   })

@@ -1,5 +1,6 @@
 ---
-// Our flow against ORFS on one kit (`src/lib/bench-compare.ts`): per part of the flow, the bars of
+// One section of our flow against ORFS on one kit (`src/lib/bench-compare.ts`, the sections in
+// `bench-sections.ts`; the page has the headings): per part of the flow, the bars of
 // the latest run (ours and ORFS per row, with the short like-for-like label and the full note as
 // its tooltip) and, from two runs on, the trend lines with the flow changes; then the cost of each
 // stage. The bars and the tables are plain HTML; the trend lines are an enhancement
@@ -18,20 +19,25 @@ import {
   latestRows,
   likeLabel,
 } from "../lib/bench-compare.ts";
+import { COMPARE_SECTIONS } from "../lib/bench-sections.ts";
 
 interface Props {
   entry: StageTarget;
+  section: string;
 }
+const { section } = Astro.props;
 const t = Astro.props.entry.target;
 const changes = loadBenchmarks().flow_changes;
 const latest = latestRows(t);
-const groups = COMPARE_GROUPS.map((g) => ({ g, bars: groupBars(t, g), trends: compareTrendData(t, g) }));
-const costTrends = compareTrendData(t, undefined);
+const part = COMPARE_SECTIONS.find((s) => s.id === section)?.group;
+const groups = COMPARE_GROUPS.filter((g) => g.id === part).map((g) => ({ g, bars: groupBars(t, g), trends: compareTrendData(t, g) }));
+const costTrends = section === "cost-per-stage" ? compareTrendData(t, undefined) : undefined;
 const listed = flowChangesOf(ALL_STAGES, t, changes).filter((c) => c.first !== undefined && c.first > 0);
 const digits = (unit: string) => (unit === "ps" || unit === "um2" ? 1 : 0);
 ---
 
 <section class="bench-target">
+  {section === "status" ? (<>
   {
     latest.map(({ run, row }) => (
       <p class="bench-meta">
@@ -51,11 +57,11 @@ const digits = (unit: string) => (unit === "ps" || unit === "um2" ? 1 : 0);
   <ul class="bench-keys">
     {SIDES.map((s, i) => <li><span class="bench-swatch" style={`--series:var(--bench-series-${i})`} />{s.label}</li>)}
   </ul>
+  </>) : null}
 
   {
     groups.map(({ g, bars, trends }) => (
       <>
-        <h3 id={`${Astro.props.entry.kit}-${g.id}`}>{g.title}</h3>
         {bars.length > 0 ? (
           <div class="bench-bar-grid">{bars.map((c) => <BenchBars chart={c} />)}</div>
         ) : (
@@ -71,14 +77,13 @@ const digits = (unit: string) => (unit === "ps" || unit === "um2" ? 1 : 0);
     ))
   }
 
-  <h3 id={`${Astro.props.entry.kit}-cost`}>Cost per stage</h3>
-  <div class="bench-bar-grid">{costBars(t).map((c) => <BenchBars chart={c} />)}</div>
+  {section === "cost-per-stage" ? <div class="bench-bar-grid">{costBars(t).map((c) => <BenchBars chart={c} />)}</div> : null}
   {costTrends ? <BenchTrends data={costTrends} client:only="react" /> : null}
 
   {
-    listed.length > 0 ? (
-      <details class="bench-more" open>
-        <summary>Changes of the flow</summary>
+    section === "changes-and-the-rest" && listed.length > 0 ? (
+      <details class="bench-more">
+        <summary>Changes of the flow ({listed.length})</summary>
         <ul class="bench-flow-changes">
           {listed.map((c) => (
             <li>
@@ -91,7 +96,7 @@ const digits = (unit: string) => (unit === "ps" || unit === "um2" ? 1 : 0);
   }
 
   {
-    latest.map(({ row }) => (
+    section === "changes-and-the-rest" && latest.map(({ row }) => (
       <details class="bench-more">
         <summary>Every row of <code>{row.design_id}</code></summary>
         <div class="bench-scroll">

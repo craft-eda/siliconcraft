@@ -1,0 +1,73 @@
+---
+// One section of a result page for every kit: one tab per kit, the first ASAP7. The tab groups of
+// a page and of all pages share the selection (`syncKey`). A link with `#kit-<kit>` opens that kit
+// in every group, and a link to an element inside a hidden panel (a step of a stage page) opens
+// its kit and the step. Without JavaScript the tab bar is gone and all panels show in order, each
+// under its name. The section is drawn by `component`, which gets the entry of the kit.
+import { Tabs, TabItem } from "@astrojs/starlight/components";
+import type { StageTarget } from "../lib/benchmarks.ts";
+
+interface Props {
+  entries: StageTarget[];
+  component: (props: any) => unknown;
+  props?: Record<string, unknown>;
+  /** The group that carries the `#kit-<kit>` ids: the first one of the page. */
+  anchor?: boolean;
+}
+const { entries, component: Section, props = {}, anchor = false } = Astro.props;
+const tabs = entries.some((e) => e.kit !== "");
+---
+
+{
+  tabs ? (
+    <>
+      <noscript>
+        <style is:inline>
+          .bench-tabs [role="tablist"] { display: none; }
+          .bench-tabs [role="tabpanel"][hidden] { display: block; }
+          .bench-tabs .bench-kit-name { display: block; }
+        </style>
+      </noscript>
+      <div class="bench-tabs">
+        <Tabs syncKey="bench-kit">
+          {entries.map((entry) => (
+            <TabItem label={entry.label}>
+              <div id={anchor ? `kit-${entry.kit}` : undefined} data-kit={entry.kit}>
+                <p class="bench-kit-name">{entry.label}</p>
+                <Section {...props} entry={entry} />
+              </div>
+            </TabItem>
+          ))}
+        </Tabs>
+      </div>
+    </>
+  ) : (
+    entries.map((entry) => <Section {...props} entry={entry} />)
+  )
+}
+
+<script>
+  const show = (el: Element) => {
+    for (let d = el.closest("details"); d; d = d.parentElement?.closest("details") ?? null) d.open = true;
+    const panel = el.closest('[role="tabpanel"]');
+    const tab = panel && document.querySelector('[role="tab"][href="#' + panel.id + '"]');
+    if (tab instanceof HTMLElement && panel.hasAttribute("hidden")) tab.click();
+  };
+  const open = () => {
+    const id = decodeURIComponent(location.hash).slice(1);
+    if (id === "") return;
+    if (id.startsWith("kit-")) {
+      const groups = [...document.querySelectorAll("[data-kit]")].filter((e) => e.getAttribute("data-kit") === id.slice(4));
+      groups.forEach(show);
+      groups[0]?.scrollIntoView();
+      return;
+    }
+    const el = document.getElementById(id);
+    if (el?.closest('[role="tabpanel"]')) {
+      show(el);
+      el.scrollIntoView();
+    }
+  };
+  addEventListener("hashchange", open);
+  addEventListener("DOMContentLoaded", open);
+</script>

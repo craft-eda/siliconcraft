@@ -1,25 +1,23 @@
 ---
-// The run-time page: the place-and-route targets and then the synthesis targets of the corpus, one
-// section per kit in the data that has recorded phases (ASAP7 first, `kitTargets`), so a new kit appears without a new page.
+// One section of one group of the run-time page (place and route or synthesis, `RUNTIME_GROUPS`)
+// for every kit in the data that has recorded phases (ASAP7 first, `kitTargets`), in kit tabs. The
+// headings are in the MDX of the page, so the table of contents has them.
+import BenchKitTabs from "./BenchKitTabs.astro";
 import BenchRuntimeTarget from "./BenchRuntimeTarget.astro";
 import { kitTargets } from "../lib/benchmarks.ts";
 import { designsWithPhases } from "../lib/bench-runtime.ts";
+import { RUNTIME_GROUPS, RUNTIME_SECTIONS } from "../lib/bench-sections.ts";
 
-const groups = [
-  { title: "Place and route", entries: kitTargets("sc-pnr").filter((e) => designsWithPhases(e.target).length > 0) },
-  { title: "Synthesis", entries: kitTargets("sc-synth").filter((e) => designsWithPhases(e.target).length > 0) },
-];
-const any = groups.some((g) => g.entries.length > 0);
+interface Props {
+  group: (typeof RUNTIME_GROUPS)[number]["id"];
+  section: string;
+}
+const { group, section } = Astro.props;
+const g = RUNTIME_GROUPS.find((x) => x.id === group);
+if (!g) throw new Error(`unknown group "${group}"`);
+if (!RUNTIME_SECTIONS.some((s) => s.id === section)) throw new Error(`unknown section "${section}"`);
+const entries = kitTargets(g.target).filter((e) => designsWithPhases(e.target).length > 0);
 ---
 
-{any ? null : <p>No run has recorded phases yet.</p>}
-{
-  groups.flatMap((g) =>
-    g.entries.map((entry) => (
-      <>
-        <h2 id={`${g.title.toLowerCase().replaceAll(" ", "-")}${entry.kit ? `-${entry.kit}` : ""}`}>{g.title}{entry.label ? `, ${entry.label}` : ""}</h2>
-        <BenchRuntimeTarget entry={entry} />
-      </>
-    )),
-  )
-}
+{entries.length === 0 ? <p>No run has recorded phases yet.</p> : null}
+<BenchKitTabs entries={entries} component={BenchRuntimeTarget} props={{ section }} anchor={group === "pnr" && section === RUNTIME_SECTIONS[0]!.id} />
