@@ -711,6 +711,10 @@ impl Net {
 /// The cut of `net` for `p`: `vis` is [`visible`] of its shape and `p`, and `r` holds what the
 /// timer and the design say of its nodes.
 #[must_use]
+#[allow(
+    clippy::many_single_char_names,
+    reason = "p the params, v a visible node, t its tree, n its node, g its number, a its aggregate"
+)]
 pub fn cut(net: &Net, p: &CutParams, vis: &Visible, r: &Reads) -> CutOut {
     let sh = &net.sh;
     let over_budget = vis.over_budget;

@@ -147,6 +147,10 @@ impl Networks {
     /// The levels from the source to the deepest node of tree `k`: the repeaters and gates on the
     /// path of each gate above it, then its own levels.
     #[must_use]
+    #[allow(
+        clippy::many_single_char_names,
+        reason = "k the tree, p the tree above, g its gate, t that tree, n and i nodes"
+    )]
     pub fn depth(&self, rec: &ClockTreeRecord, k: u32, own_levels: u32) -> u32 {
         let mut total = own_levels;
         let mut at = k;

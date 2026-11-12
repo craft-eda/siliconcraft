@@ -611,22 +611,19 @@ pub(crate) struct NetScope {
     pub ranges: Vec<Option<Vec<std::ops::Range<u32>>>>,
 }
 
+/// The sink pins of a scope and the trees whose clocks the latency is taken for.
+type ScopePins<'a> = (
+    Vec<(u32, sc_timing::VertexId, u32)>,
+    &'a [Arc<sc_ctree::Tree>],
+);
+
 /// The sink pins of a scope as `(group or tree, vertex, node)` and the trees whose clocks the
 /// latency is taken for: the trees themselves, or for networks the root of each group, with the
 /// nodes numbered over the network.
 ///
 /// # Errors
 /// The error of the parallel map.
-fn scope_pins<'a>(
-    t: &dyn ClockQuery,
-    scope: &'a Scope<'a>,
-) -> Result<
-    (
-        Vec<(u32, sc_timing::VertexId, u32)>,
-        &'a [Arc<sc_ctree::Tree>],
-    ),
-    Diagnostic,
-> {
+fn scope_pins<'a>(t: &dyn ClockQuery, scope: &'a Scope<'a>) -> Result<ScopePins<'a>, Diagnostic> {
     let Some(n) = &scope.net else {
         return Ok((sink_pins(t, scope.trees, scope.ranges)?, scope.trees));
     };
@@ -1527,8 +1524,8 @@ fn network_report(
             })
             .max()
             .unwrap_or(0);
-        let refs: Vec<&sc_ctree::report::TreeReport> = per.iter().collect();
-        reps.push(merge_reps(&refs, levels));
+        let parts: Vec<&sc_ctree::report::TreeReport> = per.iter().collect();
+        reps.push(merge_reps(&parts, levels));
     }
     ctx.env.job.charge(
         groups

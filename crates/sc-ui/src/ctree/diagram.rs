@@ -1328,7 +1328,8 @@ mod tests {
         full.textures_delta.clear();
         assert!(placed.iter().all(|p| p.1), "{placed:?}");
         let r: Vec<Rect> = placed.iter().filter_map(|p| p.2).collect();
-        assert!(r[0].center().y != r[1].center().y && r[1].center().y != r[2].center().y);
+        assert!((r[0].center().y - r[1].center().y).abs() > 1.0);
+        assert!((r[1].center().y - r[2].center().y).abs() > 1.0);
     }
 
     #[test]

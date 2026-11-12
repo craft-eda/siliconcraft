@@ -1691,7 +1691,7 @@ fn an_open_node_keeps_its_sinks_and_what_was_opened_stays_open() {
         json!({"tree": top, "cut": {"budget": 2}}),
     )
     .unwrap();
-    assert!(!tight["cut"]["nodes"].as_array().unwrap().is_empty());
+    assert_ne!(tight["cut"]["nodes"].as_array().unwrap().len(), 0);
     assert_eq!(tight["cut"]["over_budget"], false, "{tight}");
     // The gate is below it; ask for the gate with a budget of one: the gate and its ancestors open
     // whatever the budget, and the reply says the budget could not hold them.
@@ -1929,7 +1929,7 @@ fn a_network_joins_the_trees_at_the_gates() {
         &reg,
         "cts.report",
         &mut ctx,
-        json!({"tree": top, "network": true, "cut": {"expand": [100000]}}),
+        json!({"tree": top, "network": true, "cut": {"expand": [100_000]}}),
     )
     .unwrap_err();
     assert_eq!(err.code().as_str(), "CTR0307");
@@ -1946,5 +1946,5 @@ fn a_network_joins_the_trees_at_the_gates() {
         st["sinks"].as_u64().unwrap(),
         gate["agg"]["sinks"].as_u64().unwrap()
     );
-    assert!(!st["runs"].as_array().unwrap().is_empty());
+    assert_ne!(st["runs"].as_array().unwrap().len(), 0);
 }

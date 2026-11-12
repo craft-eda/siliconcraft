@@ -181,8 +181,8 @@ fn render(with_layer: bool, hidden_tree0: bool) -> Option<Vec<u8>> {
         view: [SIZE as f32; 2],
         vis: Visibility {
             mask: [true; SLOTS],
-            tech_on: Default::default(),
-            tech_off: Default::default(),
+            tech_on: std::collections::BTreeSet::default(),
+            tech_off: std::collections::BTreeSet::default(),
             signal: true,
             power: true,
             obstructions: false,
