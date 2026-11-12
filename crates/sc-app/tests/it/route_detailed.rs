@@ -141,6 +141,24 @@ fn the_output_has_the_violations_of_each_pass_and_the_wiring_of_each_layer() {
     for (iter, n) in &counted {
         assert_eq!(per_pass[&(iter + 1).to_string()], *n, "pass {}", iter + 1);
     }
+    // The step keeps the best pass, which need not be the last: its count is `violations`, and
+    // no pass has fewer.
+    let kept = metrics
+        .iter()
+        .find(|m| m.name == "route.detailed.repair.kept_iteration")
+        .unwrap()
+        .value as u64;
+    assert_eq!(
+        per_pass[&(kept + 1).to_string()],
+        out["violations"],
+        "{per_pass:?}"
+    );
+    let least = per_pass
+        .values()
+        .map(|v| v.as_u64().unwrap())
+        .min()
+        .unwrap();
+    assert_eq!(out["violations"].as_u64().unwrap(), least, "{per_pass:?}");
     // The wiring in the design, by layer.
     let snap = ctx.db.snapshot();
     let d = &snap.design;

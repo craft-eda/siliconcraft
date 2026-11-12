@@ -662,7 +662,7 @@ pub struct StrategyOut {
 pub struct PdnOut {
     /// Per strategy built, in plan order.
     pub built: Vec<StrategyOut>,
-    /// The special segments of all strategies, rails and straps.
+    /// The special segments of all strategies: the rails included, not only the straps.
     pub straps: u32,
     /// The vias of all strategies.
     pub vias: u32,

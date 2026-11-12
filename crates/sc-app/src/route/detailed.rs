@@ -355,6 +355,61 @@ fn grid_patterns(v: &[i32]) -> Vec<(i32, u32, i32)> {
     out
 }
 
+/// The violations after each pass by the 1-based number of the pass: the repair iterations (0 is
+/// the first pass), or the first pass alone with the final count `last` when the repair did not
+/// run.
+fn per_pass(
+    iterations: &[sc_route::detailed::repair::RepairIter],
+    last: u64,
+) -> BTreeMap<String, u64> {
+    let mut out: BTreeMap<String, u64> = iterations
+        .iter()
+        .map(|it| ((it.iteration + 1).to_string(), it.violations))
+        .collect();
+    if out.is_empty() {
+        out.insert("1".to_owned(), last);
+    }
+    out
+}
+
+#[cfg(test)]
+mod pass_tests {
+    use sc_route::detailed::repair::RepairIter;
+
+    use super::per_pass;
+
+    fn it(iteration: u32, violations: u64) -> RepairIter {
+        RepairIter {
+            iteration,
+            violations,
+            ..RepairIter::default()
+        }
+    }
+
+    /// The best pass is the second of three: the passes keep their own counts, so the count of
+    /// the kept pass (30) is `violations` while the last pass has more (40).
+    #[test]
+    fn a_kept_pass_that_is_not_the_last_keeps_its_own_count() {
+        let m = per_pass(&[it(0, 50), it(1, 30), it(2, 40)], 30);
+        assert_eq!(
+            m.into_iter().collect::<Vec<_>>(),
+            [
+                ("1".to_owned(), 50),
+                ("2".to_owned(), 30),
+                ("3".to_owned(), 40)
+            ]
+        );
+    }
+
+    #[test]
+    fn without_the_repair_the_first_pass_has_the_final_count() {
+        assert_eq!(
+            per_pass(&[], 7).into_iter().collect::<Vec<_>>(),
+            [("1".to_owned(), 7)]
+        );
+    }
+}
+
 /// What the commit stored.
 struct Committed {
     wires: u64,
@@ -773,15 +828,7 @@ params = { }
                 ),
             ));
         }
-        let mut violations_per_pass: BTreeMap<String, u64> = r
-            .repair
-            .iterations
-            .iter()
-            .map(|it| ((it.iteration + 1).to_string(), it.violations))
-            .collect();
-        if violations_per_pass.is_empty() {
-            violations_per_pass.insert("1".to_owned(), violations.len() as u64);
-        }
+        let violations_per_pass = per_pass(&r.repair.iterations, violations.len() as u64);
         let dbu_per_um = f64::from(libs.dbu_per_micron());
         #[allow(clippy::cast_precision_loss, reason = "a length for reporting")]
         let per_layer: BTreeMap<String, DetailedLayerOut> = layer_totals

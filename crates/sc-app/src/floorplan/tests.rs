@@ -365,7 +365,9 @@ fn the_default_plan_is_a_note_and_the_grid_undoes() {
         out["vias"],
         live(&snap.design.vias.alive, snap.design.vias.len())
     );
-    assert!(out["straps"].as_u64().unwrap() > 0 && out["vias"].as_u64().unwrap() > 0);
+    // Rails 8 segments and no via, one vertical strap with 12 vias and one horizontal strap
+    // with 1 via: 10 segments and 13 vias.
+    assert_eq!((&out["straps"], &out["vias"]), (&json!(10), &json!(13)));
     assert_ne!(before.epoch, ctx.db.snapshot().epoch);
     ctx.db.undo().unwrap();
     assert!(before.design.content_eq(&ctx.db.snapshot().design));

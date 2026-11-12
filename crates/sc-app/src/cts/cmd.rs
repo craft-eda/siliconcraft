@@ -314,7 +314,7 @@ pub struct BuildOut {
     pub model_skew_ps: f64,
     /// The largest move of a buffer onto a free site in database units; no other cell moves.
     pub legal_max_disp_dbu: f64,
-    /// The most repeaters and gates from a root to a leaf over all trees of the record.
+    /// The most repeaters and gates from a root to a leaf over all trees of the record (a gate counts as a level, as a buffer does).
     pub buffer_levels: u32,
     /// Per tree, in record order.
     pub per_tree: Vec<TreeBuilt>,

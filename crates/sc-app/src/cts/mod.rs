@@ -620,7 +620,8 @@ pub(crate) fn tree_latencies(
 pub struct ReportOut {
     /// The trees in record order: roots on pins by pin ID, then roots on ports.
     pub trees: Vec<TreeOut>,
-    /// The most repeaters and gates from a root to a leaf over all trees: the largest `levels`.
+    /// The most repeaters and gates from a root to a leaf over all trees: the largest `levels`
+    /// (a gate counts as a level, as a buffer does).
     pub buffer_levels: u32,
     /// The largest latency over the register sinks of all trees, clocks and both edges, in ps
     /// (the insertion delay); `null` when no tree has a latency (`CTR0303`, `CTR0305`).
