@@ -4,6 +4,7 @@
     clippy::disallowed_methods,
     reason = "the tests spin on a clock: the recorded times are measurements, not results"
 )]
+#![allow(clippy::unwrap_used, reason = "test code")]
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -348,4 +349,148 @@ fn pin_access_records_its_phases() {
     });
     let paths: Vec<&str> = r.phases.iter().map(|p| p.path.as_str()).collect();
     assert_eq!(paths, &DROUTE_PHASES[..9], "{:?}", r.phases);
+}
+
+/// A placed, legal design with its clock tree built and its global route, one command at a time
+/// like a flow. The phases of each command, as `(path, calls)` in first-open order.
+struct Pnr {
+    reg: sc_app::Registry,
+    ctx: sc_kernel::Ctx,
+    dir: tempfile::TempDir,
+}
+
+impl Pnr {
+    fn new() -> Self {
+        let reg = crate::timing_driven::standard();
+        let mut ctx = crate::timing_driven::new_ctx();
+        for d in reg.knobs() {
+            ctx.env.knobs.insert(d.name.clone(), d.default.clone());
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let (v, c) = (dir.path().join("d.v"), dir.path().join("d.sdc"));
+        std::fs::write(&v, crate::timing_driven::generated::verilog(1500, 742)).unwrap();
+        std::fs::write(&c, crate::timing_driven::generated::sdc(2000)).unwrap();
+        let mut p = Self { reg, ctx, dir };
+        let sclib = crate::timing_driven::sclib(&p.reg);
+        p.plain(
+            "lib.load",
+            serde_json::json!({"corner": "tt", "sclib": [sclib]}),
+        );
+        p.plain("io.read_verilog", serde_json::json!({"files": [v]}));
+        p.plain("io.read_sdc", serde_json::json!({"files": [c]}));
+        p.plain(
+            "floorplan.init",
+            serde_json::json!({
+                "utilisation": 0.5, "aspect_ratio": 1.0, "core_margin_um": 2.0,
+                "site": "unithd", "io_layers_horizontal": ["met3"], "io_layers_vertical": ["met2"],
+            }),
+        );
+        p.plain(
+            "floorplan.supply_nets",
+            serde_json::json!({"nets": [
+                {"name": "VPWR", "use": "power", "pins": ["VPWR", "VPB"]},
+                {"name": "VGND", "use": "ground", "pins": ["VGND", "VNB"]},
+            ]}),
+        );
+        p.plain("floorplan.pdn_plan", serde_json::json!({}));
+        p
+    }
+
+    fn plain(&mut self, id: &str, params: serde_json::Value) {
+        crate::timing_driven::run(&self.reg, id, &mut self.ctx, params).unwrap();
+    }
+
+    /// Runs `id` as step `step` and returns the `(path, calls)` of its phases.
+    fn phases(&mut self, step: &str, id: &str, params: serde_json::Value) -> Vec<(String, u64)> {
+        let meta = self.reg.command(id).unwrap().meta();
+        self.ctx.env.step = step.into();
+        self.ctx.env.live = sc_api::live::Live::unlistened(step.into(), meta.phases)
+            .with_optional(meta.optional_phases)
+            .with_units(meta.progress);
+        let rec = Recorder::new(None);
+        let r = record(&rec, || {
+            let _s = info_span!("step", path = step).entered();
+            crate::timing_driven::run(&self.reg, id, &mut self.ctx, params).unwrap();
+        });
+        let _ = &self.dir;
+        r.phases
+            .iter()
+            .inspect(|p| assert_eq!(p.step, step))
+            .map(|p| (p.path.clone(), p.calls))
+            .collect()
+    }
+}
+
+fn paths(rows: &[(String, u64)]) -> Vec<&str> {
+    rows.iter().map(|(p, _)| p.as_str()).collect()
+}
+
+#[test]
+fn place_route_cts_and_pdn_steps_record_their_phases() {
+    let mut s = Pnr::new();
+    let pdn = s.phases("pdn", "floorplan.pdn", serde_json::json!({}));
+    // The default plan has a rail strategy and strap strategies: one `straps` and one `vias`
+    // phase per strategy.
+    let strategies = pdn.iter().find(|(p, _)| p == "straps").unwrap().1;
+    assert!(strategies >= 2, "{pdn:?}");
+    assert_eq!(paths(&pdn), ["plan", "straps", "vias", "commit"], "{pdn:?}");
+    assert_eq!(pdn[2].1, strategies, "{pdn:?}");
+
+    let global = s.phases(
+        "global",
+        "place.global",
+        serde_json::json!({"init": "center"}),
+    );
+    assert_eq!(
+        paths(&global),
+        ["model", "density", "global", "commit"],
+        "{global:?}"
+    );
+
+    let legal = s.phases(
+        "legalize",
+        "place.legalize",
+        serde_json::json!({"scope": "all"}),
+    );
+    assert_eq!(paths(&legal), ["model", "legalize", "commit"], "{legal:?}");
+
+    let detailed = s.phases("detailed", "place.detailed", serde_json::json!({}));
+    assert_eq!(
+        paths(&detailed),
+        ["model", "detailed", "commit"],
+        "{detailed:?}"
+    );
+
+    s.ctx.env.knobs.insert(
+        "cts.cells".into(),
+        sc_api::knob::KnobValue::List(
+            ["clkbuf_4", "clkbuf_8", "clkbuf_16"]
+                .map(|c| format!("sky130_fd_sc_hd__{c}"))
+                .to_vec(),
+        ),
+    );
+    s.ctx.env.knobs.insert(
+        "cts.max_slew_ps".into(),
+        sc_api::knob::KnobValue::Float(400.0),
+    );
+    let cts = s.phases("cts", "cts.build", serde_json::json!({}));
+    assert_eq!(
+        paths(&cts),
+        ["check", "build", "build/level", "commit", "legalize"],
+        "{cts:?}"
+    );
+
+    let groute = s.phases(
+        "groute",
+        "route.global",
+        serde_json::json!({"tile_um": 6.9, "min_layer": "met1", "max_layer": "met5"}),
+    );
+    let p = paths(&groute);
+    assert_eq!(
+        &p[..3],
+        ["iteration", "iteration/rip_up", "iteration/maze"],
+        "{groute:?}"
+    );
+    assert_eq!(p.len(), 3, "{groute:?}");
+    assert!(groute[0].1 >= 1 && groute[1].1 == groute[0].1 && groute[2].1 == groute[0].1);
 }

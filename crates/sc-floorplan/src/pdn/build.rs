@@ -18,6 +18,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use rayon::prelude::*;
 use sc_api::diag::Diagnostic;
+use sc_api::live::Live;
 use sc_core::geom::{Dbu, Orient, Point, Rect};
 use sc_core::id::{LayerId, NetId, ViaDefId};
 use sc_core::names::NameLookup;
@@ -690,12 +691,22 @@ pub(crate) fn via_layers(d: &Design, libs: &LibSet, v: ViaRef) -> Option<(u32, u
 /// `FLP0009`, `FLP0010`, `FLP0023` without a plan, `FLP0025` for a strategy that cannot be
 /// built, `FLP0036` without rows, `FLP0026` for rails the cells do not define, `FLP0027` for a
 /// crossing without a via.
+pub fn build(snap: &Snapshot, names: &[String]) -> Result<BuildPlan, Diagnostic> {
+    build_with(snap, names, &Live::none())
+}
+
+/// [`build`] that opens the phases `plan` (the checks and the shapes of the design), then per
+/// strategy `straps` (its wires) and `vias` (the crossings and their vias) on `live`.
+///
+/// # Errors
+/// As [`build`].
 #[allow(
     clippy::too_many_lines,
     clippy::many_single_char_names,
     reason = "the steps of one strategy; coordinates"
 )]
-pub fn build(snap: &Snapshot, names: &[String]) -> Result<BuildPlan, Diagnostic> {
+pub fn build_with(snap: &Snapshot, names: &[String], live: &Live) -> Result<BuildPlan, Diagnostic> {
+    let plan_phase = live.phase("plan");
     let (d, libs, top) = super::context(snap)?;
     let mut data = super::data_of(d)
         .filter(|x| !x.strategies.is_empty())
@@ -785,7 +796,9 @@ pub fn build(snap: &Snapshot, names: &[String]) -> Result<BuildPlan, Diagnostic>
     let mut misfit_count = 0u64;
     let mut misfit: Option<String> = None;
 
+    drop(plan_phase);
     for si in selected {
+        let straps_phase = live.phase("straps");
         let s = data.strategies[si].clone();
         let Some(pattern) = data.pattern_of(&s).cloned() else {
             return Err(strategy_error(format!(
@@ -870,6 +883,8 @@ pub fn build(snap: &Snapshot, names: &[String]) -> Result<BuildPlan, Diagnostic>
                 s.name
             )));
         }
+        drop(straps_phase);
+        let vias_phase = live.phase("vias");
         let use_ = match pattern.kind {
             PatternKind::Rails { .. } => RouteShape::FollowPin,
             PatternKind::Straps { .. } => RouteShape::Stripe,
@@ -1121,6 +1136,7 @@ pub fn build(snap: &Snapshot, names: &[String]) -> Result<BuildPlan, Diagnostic>
                 }
             }
         }
+        drop(vias_phase);
         for (net_ix, seg) in &made {
             if let Some(rect) = seg_rect(seg) {
                 store.push(Shape {

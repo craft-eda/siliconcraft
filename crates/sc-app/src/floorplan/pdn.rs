@@ -12,7 +12,7 @@ use sc_api::fact::Fact;
 use sc_api::knob::Knobs;
 use sc_db::{RouteKind, RouteStatus, Via, ViaRef};
 use sc_floorplan::codes::{CHECK_REPORT, DEFAULT_PLAN};
-use sc_floorplan::pdn::build::{DefRef, build};
+use sc_floorplan::pdn::build::{DefRef, build_with};
 use sc_floorplan::pdn::check::check;
 use sc_floorplan::pdn::data::{Axis, Supply, SupplyUse};
 use sc_floorplan::pdn::plan::{
@@ -719,6 +719,7 @@ params = {}
 "#)]})
         .with_see_also(&["floorplan.pdn_plan", "floorplan.pdn_check", "floorplan.pdn_remove"])
         .with_diagnostics(&["FLP0025", "FLP0026", "FLP0027", "FLP0036", "FLP0037", "FLP0039", "FLP0040", "FLP0042", "FLP0055"])
+        .with_phases(&["plan", "straps", "vias", "commit"])
         .with_undoable(true)
         .with_plain_strings(&["strategies"])
         .with_facts(&[Fact::Library, Fact::Netlist, Fact::Floorplan], &[], &[Fact::Parasitics, Fact::GlobalRouted])
@@ -726,7 +727,8 @@ params = {}
 
     fn run(&self, ctx: &mut Ctx, p: PdnParams) -> Result<PdnOut, Diagnostic> {
         let snap = ctx.db.snapshot();
-        let plan = build(&snap, &p.strategies)?;
+        let plan = build_with(&snap, &p.strategies, &ctx.env.live)?;
+        let commit = ctx.env.live.phase("commit");
         let mut t = ctx.db.begin();
         let applied = (|| {
             let mut ids = Vec::with_capacity(plan.new_defs.len());
@@ -766,6 +768,7 @@ params = {}
             return Err(Diagnostic::from(e));
         }
         let _ = t.commit("floorplan.pdn");
+        drop(commit);
         for n in plan.notes {
             ctx.env.emit(n);
         }
