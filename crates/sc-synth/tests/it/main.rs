@@ -11,6 +11,7 @@ mod cuts;
 mod delay;
 mod dump;
 mod gain;
+mod gain_forward;
 mod hold;
 mod import;
 mod keep;
