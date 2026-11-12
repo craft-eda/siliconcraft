@@ -339,6 +339,41 @@ fn non_negative(v: Option<f64>, field: Arguments<'_>) -> Result<(), LibraryError
     }
 }
 
+/// The wire-load models: finite non-negative values, strictly increasing fanouts, ordered area
+/// ranges.
+fn check_wire_loads(w: &crate::library::WireLoads) -> Result<(), LibraryError> {
+    for m in &w.models {
+        let f = format_args!("wire_loads.{}", m.name);
+        for (v, name) in [
+            (m.area, "area"),
+            (m.capacitance_ff, "capacitance_ff"),
+            (m.resistance, "resistance"),
+            (m.slope, "slope"),
+        ] {
+            non_negative(v, format_args!("{f}.{name}"))?;
+        }
+        for &(_, len) in &m.fanout_length {
+            non_negative(Some(len), format_args!("{f}.fanout_length"))?;
+        }
+        if m.fanout_length.windows(2).any(|p| p[0].0 >= p[1].0) {
+            return Err(invalid(format!(
+                "{f}.fanout_length fanouts do not increase"
+            )));
+        }
+    }
+    for s in &w.selections {
+        for r in &s.ranges {
+            if !(r.min.is_finite() && r.max.is_finite() && r.min <= r.max) {
+                return Err(invalid(format!(
+                    "wire_load_selection {} has an empty or non-finite area range",
+                    s.name
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn check_table(t: &Table, field: Arguments<'_>) -> Result<(), LibraryError> {
     for (axis, name) in [(&t.index_1, "index_1"), (&t.index_2, "index_2")] {
         for v in axis {
@@ -923,6 +958,7 @@ impl Library {
         ] {
             non_negative(v, format_args!("design_rules.{name}"))?;
         }
+        check_wire_loads(&self.wire_loads)?;
         if let Some(u) = &self.source_units {
             for (v, name) in [(u.time_ps, "time_ps"), (u.cap_ff, "cap_ff")] {
                 num(v, format_args!("source_units.{name}"))?;
@@ -1317,6 +1353,7 @@ mod tests {
                 ..Thresholds::default()
             },
             design_rules: crate::library::DesignRules::default(),
+            wire_loads: crate::library::WireLoads::default(),
             source_units: Some(SourceUnits {
                 time_ps: 1000.0,
                 cap_ff: 1000.0,
@@ -2529,16 +2566,86 @@ mod tests {
     }
 
     #[test]
+    fn wire_loads_round_trip_and_are_validated() {
+        use crate::library::{WireLoad, WireLoadRange, WireLoadSelection, WireLoads};
+        let model = WireLoad {
+            name: "Small".into(),
+            area: None,
+            capacitance_ff: Some(0.0142),
+            resistance: Some(0.0745),
+            slope: Some(8.3631),
+            // Not monotone in the length: only the fanouts must increase.
+            fanout_length: vec![(1, 23.2746), (5, 86.2649), (6, 84.2649)],
+        };
+        let good = WireLoads {
+            models: vec![model.clone()],
+            default: Some("Small".into()),
+            default_mode: Some("top".into()),
+            selections: vec![WireLoadSelection {
+                name: "s".into(),
+                ranges: vec![WireLoadRange {
+                    min: 0.0,
+                    max: 10.0,
+                    model: "Small".into(),
+                }],
+            }],
+        };
+        let mut l = lib();
+        l.wire_loads = good.clone();
+        l.validate().unwrap();
+        let bytes = encode(&l, [7; 32], &meta()).unwrap();
+        assert_eq!(decode(&bytes).unwrap().0.wire_loads, good);
+        type Mutation = fn(&mut WireLoads);
+        let cases: [(&str, Mutation); 5] = [
+            (
+                "wire_loads.Small.fanout_length fanouts do not increase",
+                |w| {
+                    w.models[0].fanout_length = vec![(3, 1.0), (2, 2.0)];
+                },
+            ),
+            (
+                "wire_loads.Small.fanout_length fanouts do not increase",
+                |w| {
+                    w.models[0].fanout_length = vec![(3, 1.0), (3, 2.0)];
+                },
+            ),
+            ("wire_loads.Small.slope is negative or not finite", |w| {
+                w.models[0].slope = Some(-1.0);
+            }),
+            (
+                "wire_loads.Small.fanout_length is negative or not finite",
+                |w| {
+                    w.models[0].fanout_length[0].1 = f64::NAN;
+                },
+            ),
+            (
+                "wire_load_selection s has an empty or non-finite area range",
+                |w| {
+                    w.selections[0].ranges[0].min = 11.0;
+                },
+            ),
+        ];
+        for (want, mutate) in cases {
+            let mut w = good.clone();
+            mutate(&mut w);
+            let mut l = lib();
+            l.wire_loads = w;
+            let e = l.validate().unwrap_err();
+            assert!(e.to_string().contains(want), "{want}: {e}");
+        }
+    }
+
+    #[test]
     fn golden_bytes() {
         let bytes = encode(&lib(), [7; 32], &meta()).unwrap();
         let body = &bytes[bytes.len() - body_len(&bytes)..];
         assert_eq!(
             blake3::hash(body).to_hex().as_str(),
-            "78a30999c455d2dae74c95a5abbbd5bf091f5909264f463df6605bc7c1526e5e"
+            "9f12724e4910aae6fb5965f4ae1eb2e51734e864d115102f4c71f7abe6d2626e"
         );
         assert_eq!(
             blake3::hash(&bytes).to_hex().as_str(),
-            "e0b3850aaf6d926cdf415c402ce1da56b66d2694d0d0c3189236a41d148f3c58"
+            "f8ac90367ad911be03e56239d5d124a9b06a70439bc09b5a17157b8ed97a0e1b"
         );
     }
 

@@ -32,8 +32,59 @@ pub struct Library {
     pub types: Vec<BusType>,
     /// The cells.
     pub cells: Vec<Cell>,
+    /// The `wire_load` groups, in file order.
+    pub wire_loads: Vec<WireLoad>,
+    /// `default_wire_load`: the name of the model that applies when nothing selects one.
+    pub default_wire_load: Option<Spanned<String>>,
+    /// `default_wire_load_mode`, as written.
+    pub default_wire_load_mode: Option<Spanned<String>>,
+    /// The `wire_load_selection` groups, in file order.
+    pub wire_load_selections: Vec<WireLoadSelection>,
     /// The `library` group.
     pub span: Span,
+}
+
+/// A `wire_load` group (Reference Manual R-2020.09, p94 to 96). Lengths and capacitances are in
+/// the file's own units; a value the group does not give is `None`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WireLoad {
+    /// The model name.
+    pub name: String,
+    /// `area`: the area per unit length of wire.
+    pub area: Option<Num>,
+    /// `capacitance`: the capacitance per unit length of wire.
+    pub capacitance: Option<Num>,
+    /// `resistance`: the resistance per unit length of wire.
+    pub resistance: Option<Num>,
+    /// `slope`: the length added per fanout beyond the last `fanout_length`.
+    pub slope: Option<Num>,
+    /// The `fanout_length` pairs `(fanout, length)`, in file order. The fanouts increase
+    /// (`LIB0013`); the lengths are kept as written, so they need not.
+    pub fanout_length: Vec<(u32, Num)>,
+    /// The group.
+    pub span: Span,
+}
+
+/// A `wire_load_selection` group: which model applies to which design area.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WireLoadSelection {
+    /// The group name.
+    pub name: String,
+    /// The `wire_load_from_area` entries, in file order.
+    pub ranges: Vec<WireLoadRange>,
+    /// The group.
+    pub span: Span,
+}
+
+/// One `wire_load_from_area (min, max, model)` entry.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WireLoadRange {
+    /// The lower bound of the area.
+    pub min: Num,
+    /// The upper bound of the area.
+    pub max: Num,
+    /// The name of the `wire_load` model.
+    pub model: String,
 }
 
 /// The library-level threshold attributes, in percent of the supply swing, and

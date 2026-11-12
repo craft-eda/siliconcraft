@@ -11,7 +11,7 @@ use sc_api::diag::{Code, Diagnostic};
 use sc_db::library::{
     ArcKind, ClockGate, DesignRules, FnVar, Function, GateEdge, GateTest, Master, MasterPin, Nldm,
     PinDirection, PinThresholds, PinUse, Sense, SeqKind, Sequential, SpecialRole, Table, TableVar,
-    Thresholds, TimingArc,
+    Thresholds, TimingArc, WireLoad, WireLoadRange, WireLoadSelection, WireLoads,
 };
 use sc_io::liberty::{Cell, Library, Pin, SeqKind as LibSeqKind, TableKind, Timing};
 use sc_io::liberty::{Table as LibTable, Template, expr};
@@ -21,7 +21,7 @@ use sc_io::{Span, Spanned};
 use crate::codes::{
     LB0007, LB0008, LB0010, LB0015, LB0016, LB0017, LB0018, LB0019, LB0020, LB0021, LB0022, LB0023,
     LB0024, LB0025, LB0026, LB0030, LB0039, LB0040, LB0041, LB0044, LB0045, LB0046, LB0047, LB0048,
-    LB0049, LB0051, LB0052, LB0053, LB0080, LB0081, LB0082,
+    LB0049, LB0051, LB0052, LB0053, LB0080, LB0081, LB0082, LB0086,
 };
 use crate::ctx::Ctx;
 use crate::function::{self, Unate};
@@ -154,6 +154,65 @@ pub(crate) fn design_rules(
         ),
         max_fanout: get(&lib.default_max_fanout, 0, "default_max_fanout"),
         fanout_load: get(&lib.default_fanout_load, 0, "default_fanout_load"),
+    }
+}
+
+/// The wire-load models of `lib`: the `wire_load` groups with the capacitance in fF, the default
+/// model, its mode and the selection groups. A `default_wire_load` that names no group is
+/// `LB0086` and gives no default.
+pub(crate) fn wire_loads(
+    lib: &Library,
+    file: &str,
+    units: LibertyUnits,
+    ctx: &mut Ctx,
+) -> WireLoads {
+    let models = lib
+        .wire_loads
+        .iter()
+        .map(|w| WireLoad {
+            name: w.name.clone(),
+            area: w.area.as_ref().map(|n| n.value),
+            capacitance_ff: w.capacitance.as_ref().map(|n| n.scaled(units.cap_exp10)),
+            resistance: w.resistance.as_ref().map(|n| n.value),
+            slope: w.slope.as_ref().map(|n| n.value),
+            fanout_length: w.fanout_length.iter().map(|(f, l)| (*f, l.value)).collect(),
+        })
+        .collect::<Vec<_>>();
+    let default = lib.default_wire_load.as_ref().and_then(|d| {
+        if models.iter().any(|m| m.name == d.value) {
+            Some(d.value.clone())
+        } else {
+            ctx.emit(
+                LB0086,
+                format!(
+                    "{file}: `default_wire_load` names `{}`, which the file does not define",
+                    d.value
+                ),
+                Some(d.span.loc(file)),
+            );
+            None
+        }
+    });
+    WireLoads {
+        models,
+        default,
+        default_mode: lib.default_wire_load_mode.as_ref().map(|m| m.value.clone()),
+        selections: lib
+            .wire_load_selections
+            .iter()
+            .map(|s| WireLoadSelection {
+                name: s.name.clone(),
+                ranges: s
+                    .ranges
+                    .iter()
+                    .map(|r| WireLoadRange {
+                        min: r.min.value,
+                        max: r.max.value,
+                        model: r.model.clone(),
+                    })
+                    .collect(),
+            })
+            .collect(),
     }
 }
 
@@ -1448,6 +1507,53 @@ pub(crate) mod tests {
 
     fn codes(d: &[Diagnostic]) -> Vec<&str> {
         d.iter().map(|d| d.code().as_str()).collect()
+    }
+
+    fn wire_loads_of(extra: &str) -> (WireLoads, Vec<Diagnostic>) {
+        let src = format!("library (t) {{\n{NS_PF}\n{extra}\n}}\n");
+        let lib = sc_io::liberty::read(src.as_bytes(), "t.lib").unwrap().0;
+        let mut ctx = Ctx::new();
+        let un = units::from_liberty(&lib, "t.lib", &mut ctx).unwrap();
+        let w = wire_loads(&lib, "t.lib", un, &mut ctx);
+        (w, ctx.finish())
+    }
+
+    #[test]
+    fn wire_loads_keep_the_published_values_and_convert_the_capacitance_to_ff() {
+        let (w, diags) = wire_loads_of(
+            "wire_load (Small) { capacitance : 1.42e-05; resistance : 0.0745; slope : 8.3631;\n\
+             fanout_length (1, 23.2746); fanout_length (5, 86.2649); fanout_length (6, 84.2649); }\n\
+             wire_load_selection (s) { wire_load_from_area (0, 10, Small); }\n\
+             default_wire_load : \"Small\"; default_wire_load_mode : top;",
+        );
+        assert!(diags.is_empty(), "{diags:?}");
+        let m = w.default_model().unwrap();
+        assert_eq!(m.name, "Small");
+        // 1.42e-05 pF is 0.0142 fF.
+        assert_eq!(m.capacitance_ff, Some(0.0142));
+        assert_eq!(
+            (m.resistance, m.slope, m.area),
+            (Some(0.0745), Some(8.3631), None)
+        );
+        assert_eq!(m.fanout_length, [(1, 23.2746), (5, 86.2649), (6, 84.2649)]);
+        assert_eq!(w.default_mode.as_deref(), Some("top"));
+        assert_eq!(w.selections[0].ranges[0].model, "Small");
+    }
+
+    #[test]
+    fn a_default_wire_load_without_a_group_is_lb0086_and_no_default() {
+        let (w, diags) =
+            wire_loads_of("wire_load (a) { capacitance : 1; }\ndefault_wire_load : \"b\";");
+        assert_eq!(codes(&diags), ["LB0086"]);
+        assert!(
+            diags[0]
+                .message
+                .contains("`default_wire_load` names `b`, which the file does not define"),
+            "{:?}",
+            diags[0]
+        );
+        assert_eq!(w.default, None);
+        assert_eq!(w.models.len(), 1);
     }
 
     #[test]

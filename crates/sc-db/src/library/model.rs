@@ -46,6 +46,78 @@ pub struct Library {
     pub route: super::route::RouteRules,
     /// The default design-rule limits of the Liberty source.
     pub design_rules: DesignRules,
+    /// The wire-load models of the Liberty source. Empty for a library without any.
+    pub wire_loads: WireLoads,
+}
+
+/// The wire-load models of a library (`wire_load` groups, `default_wire_load`,
+/// `default_wire_load_mode` and `wire_load_selection` groups; Liberty Reference Manual R-2020.09,
+/// pp94 to 97).
+#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, Default, PartialEq)]
+pub struct WireLoads {
+    /// The models, in file order.
+    pub models: Vec<WireLoad>,
+    /// `default_wire_load`: the name of the model that applies when nothing selects one.
+    pub default: Option<String>,
+    /// `default_wire_load_mode`, as written.
+    pub default_mode: Option<String>,
+    /// The `wire_load_selection` groups, in file order.
+    pub selections: Vec<WireLoadSelection>,
+}
+
+impl WireLoads {
+    /// The model named `name`: the first of that name.
+    #[must_use]
+    pub fn model(&self, name: &str) -> Option<&WireLoad> {
+        self.models.iter().find(|m| m.name == name)
+    }
+
+    /// The model `default_wire_load` names, or `None` when there is no default or no model of
+    /// that name.
+    #[must_use]
+    pub fn default_model(&self) -> Option<&WireLoad> {
+        self.model(self.default.as_deref()?)
+    }
+}
+
+/// One `wire_load` group. Lengths are in the distance unit of the file, which the library does
+/// not convert; a value the group does not give is `None`.
+#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, PartialEq)]
+pub struct WireLoad {
+    /// The model name.
+    pub name: String,
+    /// `area`: the area per unit length of wire, as written.
+    pub area: Option<f64>,
+    /// `capacitance`: the capacitance in fF per unit length of wire.
+    pub capacitance_ff: Option<f64>,
+    /// `resistance`: the resistance per unit length of wire, as written (the reference gives
+    /// the group no unit for it).
+    pub resistance: Option<f64>,
+    /// `slope`: the length added per fanout beyond the last `fanout_length`.
+    pub slope: Option<f64>,
+    /// The `(fanout, length)` pairs, with strictly increasing fanouts. The lengths are as
+    /// published and need not increase.
+    pub fanout_length: Vec<(u32, f64)>,
+}
+
+/// A `wire_load_selection` group.
+#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, PartialEq)]
+pub struct WireLoadSelection {
+    /// The group name.
+    pub name: String,
+    /// The `wire_load_from_area (min, max, model)` entries, in file order.
+    pub ranges: Vec<WireLoadRange>,
+}
+
+/// One `wire_load_from_area (min, max, model)` entry.
+#[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, PartialEq)]
+pub struct WireLoadRange {
+    /// The lower bound of the area.
+    pub min: f64,
+    /// The upper bound of the area, not below `min`.
+    pub max: f64,
+    /// The name of the model.
+    pub model: String,
 }
 
 /// The default design-rule limits of a library: `default_max_transition` (ps),

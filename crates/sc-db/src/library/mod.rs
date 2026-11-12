@@ -17,7 +17,8 @@ pub use model::{
     Line, MAX_TREE_STAGES, Master, MasterBus, MasterClass, MasterPin, Nldm, PinDirection,
     PinThresholds, PinUse, RefSlew, RefSlewSource, Repeater, RepeaterPins, Sense, SeqKind,
     Sequential, Shape, Site, SiteClass, SlewFit, SourceUnits, SpecialRole, Symmetry, Table,
-    TableVar, Thresholds, TimingArc, ideal_tree_stages,
+    TableVar, Thresholds, TimingArc, WireLoad, WireLoadRange, WireLoadSelection, WireLoads,
+    ideal_tree_stages,
 };
 pub use route::{
     CutSpacing, Enclosure, EnclosureSide, LayerRules, MAX_VIA_CUTS, MinEnclosedArea, MinStep,

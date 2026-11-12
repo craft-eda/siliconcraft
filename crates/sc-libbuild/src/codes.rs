@@ -280,6 +280,9 @@ pub const LB0084: Code = Code::note("LB0084");
 /// A layer of a non-default rule has the wrong kind.
 pub const LB0085: Code = Code::error("LB0085");
 
+/// `default_wire_load` names no `wire_load` group.
+pub const LB0086: Code = Code::warning("LB0086");
+
 /// The codes of the lib build.
 pub const CODES: &[CodeInfo] = &[
     CodeInfo {
@@ -969,6 +972,14 @@ pub const CODES: &[CodeInfo] = &[
                       (LEF/DEF 6.0 p76). The message names the rule and the layer. Severity: \
                       error.",
     },
+    CodeInfo {
+        code: LB0086,
+        summary: "default wire load names no wire_load group",
+        explanation: "The `default_wire_load` attribute of the Liberty file names a model for \
+                      which the file has no `wire_load` group. The library keeps its models and \
+                      no default, so a consumer finds no default wire-load model. The message \
+                      names the model and the file. Severity: warning.",
+    },
 ];
 
 #[cfg(test)]
@@ -985,7 +996,7 @@ mod tests {
             assert!(!c.summary.is_empty() && !c.explanation.is_empty());
         }
         // LB0001 to LB0083 with no gap.
-        assert_eq!(CODES.len(), 85);
+        assert_eq!(CODES.len(), 86);
         for n in 1..=83 {
             assert!(
                 seen.contains(&format!("LB{n:04}")),

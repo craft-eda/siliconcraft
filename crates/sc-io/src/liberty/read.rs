@@ -3,13 +3,13 @@
 use sc_api::diag::{Code, Diagnostic};
 
 use crate::codes::{
-    LIB0001, LIB0004, LIB0005, LIB0006, LIB0007, LIB0009, LIB0010, LIB0011, LIB0012,
+    LIB0001, LIB0004, LIB0005, LIB0006, LIB0007, LIB0009, LIB0010, LIB0011, LIB0012, LIB0013,
 };
 use crate::coverage::{Support, Tally};
 use crate::liberty::constructs;
 use crate::liberty::model::{
     Bus, BusKind, BusType, Cell, Library, PgPin, Pin, PinThresholds, Seq, SeqKind, Table,
-    TableKind, Template, Thresholds, Timing,
+    TableKind, Template, Thresholds, Timing, WireLoad, WireLoadRange, WireLoadSelection,
 };
 use crate::liberty::scan::{Event, Scanner, Value, ValueKind};
 use crate::num::Num;
@@ -30,6 +30,8 @@ enum Frame {
     Seq(Seq),
     Timing(Timing),
     Table(TableKind, Table),
+    WireLoad(WireLoad),
+    WireLoadSelection(WireLoadSelection),
 }
 
 impl Frame {
@@ -52,6 +54,8 @@ impl Frame {
             },
             Frame::Timing(_) => "timing",
             Frame::Table(..) => "table",
+            Frame::WireLoad(_) => "wire_load",
+            Frame::WireLoadSelection(_) => "wire_load_selection",
         }
     }
 
@@ -67,6 +71,8 @@ impl Frame {
             Frame::Seq(x) => &mut x.span,
             Frame::Timing(x) => &mut x.span,
             Frame::Table(_, x) => &mut x.span,
+            Frame::WireLoad(x) => &mut x.span,
+            Frame::WireLoadSelection(x) => &mut x.span,
         };
         span.end = end;
     }
@@ -230,6 +236,8 @@ fn library_attr(l: &mut Library, name: &str, stmt: &Stmt<'_, '_>, span: Span) ->
         "default_max_capacitance" => l.default_max_capacitance = Some(num_at(stmt, span)?),
         "default_max_fanout" => l.default_max_fanout = Some(num_at(stmt, span)?),
         "default_fanout_load" => l.default_fanout_load = Some(num_at(stmt, span)?),
+        "default_wire_load" => l.default_wire_load = Some(spanned(simple(stmt)?)?),
+        "default_wire_load_mode" => l.default_wire_load_mode = Some(spanned(simple(stmt)?)?),
         "delay_model" => {
             let m = spanned(simple(stmt)?)?;
             let ok = m.value == "table_lookup";
@@ -240,6 +248,84 @@ fn library_attr(l: &mut Library, name: &str, stmt: &Stmt<'_, '_>, span: Span) ->
                     why: "only `delay_model : table_lookup` is supported".to_owned(),
                 });
             }
+        }
+        _ => return Err(Problem::bad("unexpected statement shape")),
+    }
+    Ok(())
+}
+
+/// The value of `n` as a `u32` when it is a whole number in range.
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "the range and the fraction are checked first"
+)]
+fn whole(n: &Num) -> Option<u32> {
+    (n.value >= 0.0 && n.value.fract() == 0.0 && n.value <= f64::from(u32::MAX))
+        .then_some(n.value as u32)
+}
+
+/// The attributes of a `wire_load` group. `fanout_length` takes the fanout and the length, and
+/// may carry the three statistics of the reference (average capacitance, standard deviation,
+/// number of nets), which the model does not use.
+fn wire_load_attr(w: &mut WireLoad, name: &str, stmt: &Stmt<'_, '_>) -> Res<()> {
+    match name {
+        "area" => w.area = Some(num(simple(stmt)?)?),
+        "capacitance" => w.capacitance = Some(num(simple(stmt)?)?),
+        "resistance" => w.resistance = Some(num(simple(stmt)?)?),
+        "slope" => w.slope = Some(num(simple(stmt)?)?),
+        "fanout_length" => {
+            let args = complex(stmt)?;
+            if !(2..=5).contains(&args.len()) {
+                return Err(Problem::bad(
+                    "expected `(fanout, length)` and at most three statistics",
+                ));
+            }
+            let f = num(&args[0])?;
+            let fanout = whole(&f).ok_or_else(|| {
+                Problem::bad(format!("fanout `{}` is not a whole number", f.text))
+            })?;
+            let length = num(&args[1])?;
+            for a in &args[2..] {
+                num(a)?;
+            }
+            if let Some(&(prev, _)) = w.fanout_length.last()
+                && fanout <= prev
+            {
+                return Err(Problem {
+                    code: LIB0013,
+                    why: format!(
+                        "fanout {fanout} of wire load `{}` follows {prev}; the fanouts must increase",
+                        w.name
+                    ),
+                });
+            }
+            w.fanout_length.push((fanout, length));
+        }
+        _ => return Err(Problem::bad("unexpected statement shape")),
+    }
+    Ok(())
+}
+
+/// The attributes of a `wire_load_selection` group.
+fn wire_load_selection_attr(w: &mut WireLoadSelection, name: &str, stmt: &Stmt<'_, '_>) -> Res<()> {
+    match name {
+        "wire_load_from_area" => {
+            let [min, max, model] = complex(stmt)? else {
+                return Err(Problem::bad("expected `(min, max, model)`"));
+            };
+            let (min, max) = (num(min)?, num(max)?);
+            if min.value > max.value {
+                return Err(Problem::bad(format!(
+                    "the area range `{}` to `{}` is empty",
+                    min.text, max.text
+                )));
+            }
+            w.ranges.push(WireLoadRange {
+                min,
+                max,
+                model: text(model)?,
+            });
         }
         _ => return Err(Problem::bad("unexpected statement shape")),
     }
@@ -395,6 +481,8 @@ fn attr(f: &mut Frame, name: &str, stmt: &Stmt<'_, '_>, span: Span) -> Res<()> {
         Frame::Seq(x) => seq_attr(x, name, stmt),
         Frame::Timing(x) => timing_attr(x, name, stmt),
         Frame::Table(_, x) => table_attr(x, name, stmt),
+        Frame::WireLoad(x) => wire_load_attr(x, name, stmt),
+        Frame::WireLoadSelection(x) => wire_load_selection_attr(x, name, stmt),
         Frame::PgPin(x) => match name {
             "pg_type" => {
                 x.pg_type = text(simple(stmt)?)?;
@@ -469,6 +557,20 @@ fn open(context: &str, name: &str, args: &[Value<'_>], span: Span) -> Res<Frame>
             name: one_arg(args)?,
             variables: Vec::new(),
             index: Vec::new(),
+            span,
+        }),
+        ("library", "wire_load") => Frame::WireLoad(WireLoad {
+            name: one_arg(args)?,
+            area: None,
+            capacitance: None,
+            resistance: None,
+            slope: None,
+            fanout_length: Vec::new(),
+            span,
+        }),
+        ("library", "wire_load_selection") => Frame::WireLoadSelection(WireLoadSelection {
+            name: one_arg(args)?,
+            ranges: Vec::new(),
             span,
         }),
         ("library", "cell") => Frame::Cell(Cell {
@@ -612,6 +714,10 @@ impl<'f> Reader<'f> {
                         bus_naming_style: None,
                         types: Vec::new(),
                         cells: Vec::new(),
+                        wire_loads: Vec::new(),
+                        default_wire_load: None,
+                        default_wire_load_mode: None,
+                        wire_load_selections: Vec::new(),
                         span,
                     })),
                     Err(p) => {
@@ -698,6 +804,8 @@ impl<'f> Reader<'f> {
             (Frame::Bus(b), Frame::Pin(p)) => b.pins.push(p),
             (Frame::Bus(b), Frame::Timing(t)) => b.attrs.timing.push(t),
             (Frame::Library(l), Frame::Cell(c)) => l.cells.push(c),
+            (Frame::Library(l), Frame::WireLoad(w)) => l.wire_loads.push(w),
+            (Frame::Library(l), Frame::WireLoadSelection(w)) => l.wire_load_selections.push(w),
             (Frame::Cell(c), Frame::Pin(p)) => c.pins.push(p),
             (Frame::Cell(c), Frame::PgPin(p)) => c.pg_pins.push(p),
             (Frame::Cell(c), Frame::Seq(s)) => {
@@ -1497,5 +1605,170 @@ library (tiny) {
             .unwrap();
         let a = inv.pins.iter().find(|p| p.name == "A").unwrap();
         assert_eq!(&*a.capacitance.as_ref().unwrap().text, "0.0023020000");
+    }
+
+    /// The `Small` group of the sky130 hd library, as published.
+    const SKY130_WIRE_LOAD: &str = r#"library (w) {
+  delay_model : table_lookup;
+  wire_load("Small") {
+    capacitance : 1.42e-05;
+    resistance : 0.0745;
+    slope : 8.3631;
+    fanout_length( 1, 23.2746);
+    fanout_length( 2, 32.1136);
+    fanout_length( 3, 48.4862);
+    fanout_length( 4, 64.0974);
+    fanout_length( 5, 86.2649);
+    fanout_length( 6, 84.2649);
+  }
+  default_wire_load : "Small" ;
+  default_wire_load_mode : top;
+}"#;
+
+    fn wire_load_read(src: &str) -> Result<(Library, Vec<Diagnostic>), Vec<Diagnostic>> {
+        read(src.as_bytes(), "w.lib")
+    }
+
+    #[test]
+    fn reads_the_sky130_wire_load_exactly() {
+        let (lib, diags) = wire_load_read(SKY130_WIRE_LOAD).unwrap();
+        assert!(
+            diags.iter().all(|d| d.code() == LIB0011),
+            "no diagnostic for a wire load: {diags:?}"
+        );
+        let [w] = &lib.wire_loads[..] else {
+            panic!("one group")
+        };
+        assert_eq!(w.name, "Small");
+        let t = |n: &Option<Num>| n.as_ref().map(|n| (n.value, n.text.to_string()));
+        assert_eq!(t(&w.capacitance), Some((1.42e-5, "1.42e-05".to_owned())));
+        assert_eq!(t(&w.resistance), Some((0.0745, "0.0745".to_owned())));
+        assert_eq!(t(&w.slope), Some((8.3631, "8.3631".to_owned())));
+        assert_eq!(t(&w.area), None);
+        let got: Vec<(u32, f64)> = w.fanout_length.iter().map(|(f, l)| (*f, l.value)).collect();
+        // The table is not monotone in the length: 86.2649 at 5, then 84.2649 at 6.
+        assert_eq!(
+            got,
+            [
+                (1, 23.2746),
+                (2, 32.1136),
+                (3, 48.4862),
+                (4, 64.0974),
+                (5, 86.2649),
+                (6, 84.2649)
+            ]
+        );
+        assert_eq!(lib.default_wire_load.as_ref().unwrap().value, "Small");
+        assert_eq!(lib.default_wire_load_mode.as_ref().unwrap().value, "top");
+    }
+
+    #[test]
+    fn the_sky130_file_has_four_wire_loads_and_no_diagnostic_for_them() {
+        let path = crate::testdata::sky130_hd().join("sky130_fd_sc_hd__tt_025C_1v80.lib");
+        let src = std::fs::read(path).unwrap();
+        let (lib, diags) = read(&src, "sky130.lib").unwrap();
+        let names: Vec<&str> = lib.wire_loads.iter().map(|w| w.name.as_str()).collect();
+        assert_eq!(names, ["Small", "Medium", "Large", "Huge"]);
+        assert_eq!(lib.wire_loads[3].fanout_length[5].1.value, 84.2649);
+        assert!(
+            diags
+                .iter()
+                .all(|d| !d.message.contains("wire_load") || d.code() != LIB0005),
+            "{diags:?}"
+        );
+    }
+
+    #[test]
+    fn fanouts_out_of_order_are_lib0013() {
+        for (second, first) in [("2", "3"), ("3", "3")] {
+            let src = format!(
+                "library (w) {{ delay_model : table_lookup;\n wire_load (m) {{\n \
+                 fanout_length ({first}, 1.0);\n fanout_length ({second}, 2.0);\n }} }}"
+            );
+            let e = wire_load_read(&src).unwrap_err();
+            let [d] = &e[..] else { panic!("{e:?}") };
+            assert_eq!(d.code(), &LIB0013, "{second} after {first}");
+            assert_eq!(
+                d.message,
+                format!(
+                    "`fanout_length`: fanout {second} of wire load `m` follows {first}; the \
+                     fanouts must increase"
+                ),
+            );
+        }
+    }
+
+    #[test]
+    fn a_bad_wire_load_value_is_lib0007() {
+        for (stmt, why) in [
+            (
+                "fanout_length (1.5, 1.0);",
+                "fanout `1.5` is not a whole number",
+            ),
+            (
+                "fanout_length (-1, 1.0);",
+                "fanout `-1` is not a whole number",
+            ),
+            ("fanout_length (1);", "expected `(fanout, length)`"),
+            ("fanout_length (1, x);", "`x` is not a number"),
+            ("capacitance : high;", "`high` is not a number"),
+        ] {
+            let src = format!("library (w) {{ wire_load (m) {{ {stmt} }} }}");
+            let e = wire_load_read(&src).unwrap_err();
+            assert_eq!(e[0].code(), LIB0007, "{stmt}");
+            assert!(e[0].message.contains(why), "{stmt}: {:?}", e[0]);
+        }
+    }
+
+    #[test]
+    fn reads_a_wire_load_selection() {
+        let src = "library (w) { delay_model : table_lookup;\n \
+            wire_load_selection (sel) {\n wire_load_from_area (0, 100, small);\n \
+            wire_load_from_area (100, 1e3, \"big\");\n } }";
+        let (lib, _) = wire_load_read(src).unwrap();
+        let [s] = &lib.wire_load_selections[..] else {
+            panic!("one group")
+        };
+        assert_eq!(s.name, "sel");
+        let r: Vec<(f64, f64, &str)> = s
+            .ranges
+            .iter()
+            .map(|r| (r.min.value, r.max.value, r.model.as_str()))
+            .collect();
+        assert_eq!(r, [(0.0, 100.0, "small"), (100.0, 1000.0, "big")]);
+        let bad = "library (w) { wire_load_selection (sel) { wire_load_from_area (5, 1, m); } }";
+        let e = wire_load_read(bad).unwrap_err();
+        assert_eq!(e[0].code(), LIB0007);
+        assert!(e[0].message.contains("the area range `5` to `1` is empty"));
+    }
+
+    #[test]
+    fn wire_load_table_interconnect_delay_and_wire_factors_are_noted_once_each() {
+        let src = "library (w) { delay_model : table_lookup;\n \
+            wire_load_table (t) { fanout_length (1, 0.2); }\n \
+            k_process_wire_cap : 1.0;\n k_volt_wire_cap : 1.0;\n \
+            wire_load (m) { interconnect_delay (d) { values (\"1\"); } } }";
+        let (_, diags) = wire_load_read(src).unwrap();
+        let notes: Vec<String> = diags
+            .iter()
+            .filter(|d| d.code() == LIB0005)
+            .map(|d| d.message.clone())
+            .collect();
+        for (name, lost) in [
+            ("wire_load_table", "wire load table data lost"),
+            (
+                "k_process_wire_cap",
+                "wire capacitance and resistance scale factors lost",
+            ),
+            (
+                "k_volt_wire_cap",
+                "wire capacitance and resistance scale factors lost",
+            ),
+            ("interconnect_delay", "interconnect delay data lost"),
+        ] {
+            let m: Vec<_> = notes.iter().filter(|n| n.contains(name)).collect();
+            assert_eq!(m.len(), 1, "{name}: {notes:?}");
+            assert!(m[0].contains(lost), "{name}: {m:?}");
+        }
     }
 }

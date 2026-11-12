@@ -746,6 +746,7 @@ fn tiny_library(path: &std::path::Path) {
         }],
         thresholds: Thresholds::default(),
         design_rules: sc_db::library::DesignRules::default(),
+        wire_loads: sc_db::library::WireLoads::default(),
         source_units: None,
     };
     let bytes = sc_db::library::encode(

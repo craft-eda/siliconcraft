@@ -306,6 +306,8 @@ pub const LIB0010: Code = Code::error("LIB0010");
 pub const LIB0011: Code = Code::note("LIB0011");
 /// A Liberty `delay_model` other than `table_lookup` (error).
 pub const LIB0012: Code = Code::error("LIB0012");
+/// The `fanout_length` fanouts of a Liberty `wire_load` group do not increase (error).
+pub const LIB0013: Code = Code::error("LIB0013");
 
 /// SDC syntax error: an unclosed brace, quote or bracket.
 pub const SDC0001: Code = Code::error("SDC0001");
@@ -1424,6 +1426,16 @@ pub const CODES: &[CodeInfo] = &[
                       reader rejects the library instead of dropping it. Severity: error.",
     },
     CodeInfo {
+        code: LIB0013,
+        summary: "Liberty wire load fanouts are out of order",
+        explanation: "The `fanout_length` statements of a `wire_load` group do not have strictly \
+                      increasing fanouts: a fanout equals or is below the one before it. The \
+                      table is read by fanout, with the `slope` beyond the last one, so an \
+                      unordered table has no meaning. The lengths may fall as the fanout grows; \
+                      only the fanouts must increase. The message names the group, the fanout \
+                      and the one before it. Severity: error.",
+    },
+    CodeInfo {
         code: SDC0001,
         summary: "SDC syntax error",
         explanation: "The SDC text breaks the syntax: an unclosed brace, quote or bracket, \
@@ -1959,6 +1971,6 @@ mod tests {
             assert!(!c.summary.is_empty() && !c.explanation.is_empty());
             assert!(c.explanation.contains("Severity: "), "{s}");
         }
-        assert_eq!(CODES.len(), 215);
+        assert_eq!(CODES.len(), 216);
     }
 }

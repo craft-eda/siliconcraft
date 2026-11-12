@@ -1260,6 +1260,7 @@ pub(in crate::def) mod tests {
             ref_slew: None,
             thresholds: sc_db::library::Thresholds::default(),
             design_rules: sc_db::library::DesignRules::default(),
+            wire_loads: sc_db::library::WireLoads::default(),
             source_units: None,
             inputs: vec![],
             layers: vec![

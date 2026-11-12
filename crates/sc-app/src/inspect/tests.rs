@@ -43,6 +43,7 @@ fn one_cell_libs() -> sc_db::LibSet {
         ref_slew: None,
         thresholds: Thresholds::default(),
         design_rules: DesignRules::default(),
+        wire_loads: WireLoads::default(),
         source_units: None,
         inputs: Vec::new(),
         layers: Vec::new(),

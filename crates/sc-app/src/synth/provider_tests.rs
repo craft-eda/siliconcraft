@@ -236,6 +236,7 @@ fn libs() -> LibSet {
         footprints: vec![Footprint { members }],
         thresholds: Thresholds::default(),
         design_rules: sc_db::library::DesignRules::default(),
+        wire_loads: sc_db::library::WireLoads::default(),
         source_units: None,
     };
     LibSet::from_libraries(

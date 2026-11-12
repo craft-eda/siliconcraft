@@ -29,6 +29,19 @@ library (tiny) {
   default_max_capacitance : 0.5;
   default_max_fanout : 8;
   default_fanout_load : 1;
+  wire_load (small) {
+    area : 0.5;
+    capacitance : 1.2;
+    resistance : 0.001;
+    slope : 0.186;
+    fanout_length (1, 1.68);
+    fanout_length (2, 2.5);
+  }
+  wire_load_selection (sel) {
+    wire_load_from_area (0, 100, small);
+  }
+  default_wire_load : "small";
+  default_wire_load_mode : top;
   lu_table_template (tmpl_2x2) {
     variable_1 : input_net_transition;
     variable_2 : total_output_net_capacitance;

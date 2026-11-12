@@ -414,6 +414,7 @@ fn import(
     let u = units::from_liberty(liberty, lib_path, ctx)?;
     let thresholds = units::thresholds(liberty, lib_path, ctx)?;
     let design_rules = electrical::design_rules(liberty, lib_path, u, &thresholds, ctx);
+    let wire_loads = electrical::wire_loads(liberty, lib_path, u, ctx);
     for (i, &(path, lib)) in libs.iter().enumerate() {
         let (lu, lt) = if i == 0 {
             (u, thresholds)
@@ -463,6 +464,7 @@ fn import(
         ref_slew: None,
         thresholds,
         design_rules,
+        wire_loads,
         source_units: Some(units::source_units(u)?),
         inputs: Vec::new(),
         layers,

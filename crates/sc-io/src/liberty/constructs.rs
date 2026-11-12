@@ -72,9 +72,14 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Ignored("library", "current model lost"; "current_unit", "output_current_template");
     Ignored("library", "power data lost"; "leakage_power_unit", "switching_power_split_model",
         "power_lut_template", "pg_current_template", "power_model");
-    Ignored("library", "wire load data lost"; "wire_load", "wire_load_selection",
-        "default_wire_load", "default_wire_load_mode", "wire_load_table", "k_process_wire_cap",
-        "k_temp_rise_wire_resistance", "k_temp_wire_cap", "k_volt_wire_cap");
+    Supported("library", ""; "wire_load", "wire_load_selection", "default_wire_load",
+        "default_wire_load_mode");
+    Supported("wire_load", ""; "area", "capacitance", "resistance", "slope", "fanout_length");
+    Supported("wire_load_selection", ""; "wire_load_from_area");
+    Ignored("library", "wire load table data lost"; "wire_load_table");
+    Ignored("library", "wire capacitance and resistance scale factors lost";
+        "k_process_wire_cap", "k_temp_rise_wire_resistance", "k_temp_wire_cap",
+        "k_volt_wire_cap");
     Ignored("library", "variation data lost"; "ocv_table_template",
         "ocv_derate", "ocv_arc_depth", "va_parameters");
     Ignored("cell", "cell attribute lost"; "statetable", "dont_touch",
@@ -223,9 +228,6 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Ignored("sensitization", "data of a dropped group lost"; "pin_names", "vector");
     Ignored("user_parameters", "data of a dropped group lost"; "parameteri");
     Ignored("voltage_state_range_list", "operating point data lost"; "voltage_state_range");
-    Ignored("wire_load", "data of a dropped group lost"; "area", "capacitance", "resistance",
-        "slope", "fanout_length");
-    Ignored("wire_load_selection", "wire load data lost"; "wire_load_from_area");
     Ignored("wire_load_table", "data of a dropped group lost"; "fanout_area",
         "fanout_capacitance", "fanout_length", "fanout_resistance", "library");
     Ignored("cell", "electromigration data lost"; "em_temp_degradation_factor");
@@ -526,7 +528,7 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Error("library", "scaled_cell groups hold derated cell timing, which would be lost; write a cell group";
         "scaled_cell");
     Error("cell", "include files are not supported"; "include_file");
-    Ignored("wire_load", "wire load data lost"; "interconnect_delay");
+    Ignored("wire_load", "interconnect delay data lost"; "interconnect_delay");
     Ignored("interconnect_delay", "data of a dropped group lost"; "values");
     Ignored("cell", "cell attribute lost"; "vhdl_name", "is_decap_cell", "is_filler_cell",
         "is_tap_cell", "short");

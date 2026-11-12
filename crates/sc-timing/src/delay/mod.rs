@@ -434,6 +434,7 @@ pub(crate) mod testlib {
             footprints: vec![Footprint { members }],
             thresholds,
             design_rules: sc_db::library::DesignRules::default(),
+            wire_loads: sc_db::library::WireLoads::default(),
             source_units: None,
         }
     }

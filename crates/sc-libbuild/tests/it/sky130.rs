@@ -89,7 +89,7 @@ fn sky130_diagnostics() {
         ("LB0043", Note, 1),
         ("LEF0003", Note, 12),
         ("LEF0011", Note, 1),
-        ("LIB0005", Note, 57),
+        ("LIB0005", Note, 54),
     ]
     .map(|(c, s, n)| (c.to_owned(), s, n))
     .to_vec();
@@ -102,6 +102,32 @@ fn sky130_diagnostics() {
         .map(|d| d.payload["count"].as_u64().unwrap())
         .sum();
     assert_eq!(total, 3559);
+}
+
+/// The four wire-load groups of the library, as published: the capacitance is converted from pF
+/// to fF, the lengths are as written, and the table is not monotone at fanout 6.
+#[test]
+fn sky130_wire_loads_are_read() {
+    let w = &built().library.wire_loads;
+    let names: Vec<&str> = w.models.iter().map(|m| m.name.as_str()).collect();
+    assert_eq!(names, ["Small", "Medium", "Large", "Huge"]);
+    let m = w.default_model().expect("default model");
+    assert_eq!(m.name, "Small");
+    assert_eq!(w.default_mode.as_deref(), Some("top"));
+    assert_eq!(m.capacitance_ff, Some(0.0142));
+    assert_eq!((m.resistance, m.slope), (Some(0.0745), Some(8.3631)));
+    assert_eq!(
+        m.fanout_length,
+        [
+            (1, 23.2746),
+            (2, 32.1136),
+            (3, 48.4862),
+            (4, 64.0974),
+            (5, 86.2649),
+            (6, 84.2649)
+        ]
+    );
+    assert!(built().diags.iter().all(|d| d.code().as_str() != "LB0086"));
 }
 
 /// The R0 routing data: the 25 vias and 25 generate rules of the tech LEF, their resistance
@@ -417,7 +443,7 @@ fn sky130_thresholds_and_units_are_read() {
 /// The body digest for the default knobs and the tool version `test`. It changes when the
 /// fits, the readers or the model change in any bit, including a different `ln` or `pow` on
 /// another host. Update it only after checking why the output changed.
-const SKY130_BODY_DIGEST: &str = "284695db4305567350c27f003450b821aef81669b0d92e9603baf8ef436e2012";
+const SKY130_BODY_DIGEST: &str = "00adce409db8c59995b17494352f02b254acd955f18279056e7af4f7554ee4b3";
 
 #[test]
 fn sky130_body_digest_is_pinned() {
