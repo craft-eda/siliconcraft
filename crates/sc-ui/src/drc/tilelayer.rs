@@ -243,6 +243,15 @@ pub fn hud(
     let tok = crate::kit::tokens(ui.ctx());
     let dbu = dbu_of(c);
     let bins = bins_shown(c.cam.scale, dbu);
+    // The scale bar at the bottom left, at every zoom.
+    let _ = crate::kit::hud::scale_bar(
+        ui.painter(),
+        Pos2::new(rect.left() + 18.0, rect.bottom() - 24.0),
+        c.cam.scale * dbu,
+        90.0,
+        tok.text,
+        style.back,
+    );
     if bins {
         let max = max_bin(c, z);
         let stops = [
@@ -252,7 +261,7 @@ pub fn hud(
         ];
         let _ = crate::kit::hud::scale_legend(
             ui.painter(),
-            Pos2::new(rect.left() + 140.0, rect.bottom() - 24.0),
+            Pos2::new(rect.left() + 190.0, rect.bottom() - 24.0),
             "Markers per bin",
             "1",
             &crate::kit::axis::group(max),

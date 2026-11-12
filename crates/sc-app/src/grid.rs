@@ -6,7 +6,7 @@
 //! The items are sorted by the cell of their point on a grid of about 32 items per cell (at most
 //! 256 cells on a side). An item whose reach is at most [`SHORT`] cells is found through its
 //! cell: a query reads the cells that overlap it widened by that many cells. The few longer items
-//! are a list every query reads. The grid is made in parallel: the box in units of [`UNIT`]
+//! are a list every query reads. The grid is made in parallel: the box in units of 1024
 //! items, the cells of the items the same way, one stable sort, and the starts by binary search
 //! per cell. A query reads its rows of cells in parallel and merges them in row order, so the
 //! result does not depend on the thread count.

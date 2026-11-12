@@ -9,7 +9,7 @@
 //! - an item grid of the rectangles (`crate::grid`) for a box, and the bins of [`BIN_UM`] µm with
 //!   the count of each rule kind, for the coarse levels of the tile layer.
 //!
-//! Every index is made in parallel in units of [`UNIT`] markers and merged in unit order, so it
+//! Every index is made in parallel in units of 4096 markers and merged in unit order, so it
 //! does not depend on the thread count. Memory: the violations (48 bytes each), two `u32` per
 //! marker for the rule lists and the grid, two to four per owner entry, and one entry per
 //! non-empty bin.

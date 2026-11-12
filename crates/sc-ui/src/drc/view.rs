@@ -350,6 +350,9 @@ fn owner_field(ui: &mut Ui, c: &mut Connected) {
             .hint_text("net or instance")
             .font(mono(11.0)),
     );
+    // The filter icon before the field (the layout runs right to left).
+    let (icon, _) = ui.allocate_exact_size(Vec2::splat(12.0), Sense::hover());
+    sc_craft_adapter::icons::paint(ui, "funnel", icon, t.icon);
     let mut picked: Option<Hit> = None;
     let text = c.drc.owner_text.trim().to_owned();
     if !text.is_empty() && c.drc.hits.0 == text && !c.drc.hits.1.is_empty() {

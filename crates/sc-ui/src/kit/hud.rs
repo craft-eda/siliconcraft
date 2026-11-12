@@ -74,3 +74,86 @@ pub fn scale_legend(
     text(unit, &small, dim, &mut x);
     plate
 }
+
+/// The length of a scale bar: the largest of 1, 2 and 5 times a power of ten (in µm) that is at
+/// most `max_um`; at least 0.001 µm.
+#[must_use]
+pub fn nice_um(max_um: f64) -> f64 {
+    if !max_um.is_finite() || max_um <= 0.001 {
+        return 0.001;
+    }
+    let p = 10f64.powf(max_um.log10().floor());
+    [5.0, 2.0, 1.0]
+        .into_iter()
+        .map(|m| m * p)
+        .find(|v| *v <= max_um)
+        .unwrap_or(p)
+}
+
+/// The text of a length in µm for a scale bar: `200 µm`, `5 µm`, `0.5 µm`.
+#[must_use]
+pub fn um_text(v: f64) -> String {
+    let t = format!("{v:.3}");
+    let t = t.trim_end_matches('0').trim_end_matches('.');
+    format!("{t} µm")
+}
+
+/// The scale bar of the canvas: a bar of a round length in µm of at most `max_px` points, with
+/// its end ticks and its length, on a plate of `back`, with the left of its middle line at `at`.
+/// `points_per_um` is the scale of the canvas.
+#[must_use]
+#[allow(clippy::cast_possible_truncation, reason = "points on screen")]
+pub fn scale_bar(
+    painter: &Painter,
+    at: Pos2,
+    points_per_um: f64,
+    max_px: f32,
+    ink: Color32,
+    back: Color32,
+) -> Rect {
+    let um = nice_um(f64::from(max_px) / points_per_um.max(1e-12));
+    let len = (um * points_per_um) as f32;
+    let text = um_text(um);
+    let mono = crate::kit::mono(11.0);
+    let tw = painter
+        .layout_no_wrap(text.clone(), mono.clone(), ink)
+        .size()
+        .x;
+    let plate = Rect::from_min_size(
+        Pos2::new(at.x - 8.0, at.y - 11.0),
+        Vec2::new(len + 8.0 + tw + 16.0, 22.0),
+    );
+    painter.rect_filled(plate, 4.0, back.gamma_multiply(0.8));
+    let stroke = egui::Stroke::new(1.0, ink);
+    let (x0, x1) = (at.x, at.x + len);
+    painter.line_segment([Pos2::new(x0, at.y), Pos2::new(x1, at.y)], stroke);
+    for x in [x0, x1] {
+        painter.line_segment([Pos2::new(x, at.y - 3.0), Pos2::new(x, at.y + 3.0)], stroke);
+    }
+    painter.text(
+        Pos2::new(x1 + 8.0, at.y),
+        Align2::LEFT_CENTER,
+        text,
+        mono,
+        ink,
+    );
+    plate
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_scale_bar_is_a_round_length_that_fits() {
+        assert!((nice_um(70.0) - 50.0).abs() < 1e-9);
+        assert!((nice_um(250.0) - 200.0).abs() < 1e-9);
+        assert!((nice_um(9.9) - 5.0).abs() < 1e-9);
+        assert!((nice_um(1.0) - 1.0).abs() < 1e-9);
+        assert!((nice_um(0.3) - 0.2).abs() < 1e-9);
+        assert!((nice_um(0.0) - 0.001).abs() < 1e-12);
+        assert_eq!(um_text(200.0), "200 µm");
+        assert_eq!(um_text(0.5), "0.5 µm");
+        assert_eq!(um_text(5.0), "5 µm");
+    }
+}
