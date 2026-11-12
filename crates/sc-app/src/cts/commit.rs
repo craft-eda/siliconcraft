@@ -8,6 +8,7 @@
 use std::collections::BTreeMap;
 
 use sc_api::diag::Diagnostic;
+use sc_api::live::Live;
 use sc_core::geom::Point;
 use sc_core::id::{ModuleId, NetId, PinId, PortId};
 use sc_ctree::{Adopted, NodeData, Obj, Role, Tree};
@@ -163,6 +164,7 @@ pub(super) fn build_all(
     lib: &PackedLib,
     job: &sc_kernel::Job,
     level_builder: bool,
+    live: &Live,
 ) -> Result<Vec<Made>, Diagnostic> {
     let trees = a.record.trees();
     // The tree below each gate input pin.
@@ -174,6 +176,9 @@ pub(super) fn build_all(
     let mut made: Vec<Option<Made>> = (0..trees.len()).map(|_| None).collect();
     let deepest = depth.iter().copied().max().unwrap_or(0);
     for level in (0..=deepest).rev() {
+        // One phase per level of gates, opened on the thread of the step; the trees of the
+        // level are built in parallel inside it.
+        let _level = live.phase("level");
         let ids: Vec<usize> = (0..todo.len()).filter(|&i| depth[i] == level).collect();
         for &i in &ids {
             let mut offsets = Vec::new();

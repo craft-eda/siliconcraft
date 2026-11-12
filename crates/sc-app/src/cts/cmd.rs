@@ -366,6 +366,7 @@ impl Command<Ctx> for BuildCmd {
         .with_undoable(true)
         .with_cancellable(true)
         .with_phases(&["check", "build", "commit", "legalize"])
+        .with_optional_phases(&["level"])
         .with_summary(&["cts.build.buffers", "cts.build.model_skew_ps"])
         .with_facts(
             &[Fact::Library, Fact::Netlist, Fact::Constraints, Fact::Floorplan, Fact::Legal],
@@ -440,6 +441,7 @@ impl Command<Ctx> for BuildCmd {
                 &packed,
                 &ctx.env.job,
                 k.builder == "level_cluster",
+                &ctx.env.live,
             )?
         };
         let mut out = BuildOut {
