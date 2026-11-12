@@ -278,19 +278,20 @@ const FINAL_STEPS: [(&str, &str); 3] = [
 
 /// The routing steps, after the final steps (so the placed DEF is written whether or not a
 /// router finishes), for a kit with routing data (`RouteGrid`): `route.global`, the route guides
-/// it stored, `route.detailed` on that route and the routed DEF. `route.detailed` takes its layers
+/// it stored, `route.detailed` on that route, the routed DEF and the timing report of the routed
+/// design (the DEF first, so a failing report keeps it). `route.detailed` takes its layers
 /// and grid from the stored route, and its knobs keep their registered defaults but the repair,
 /// which is off ([`DETAILED_ROUTE_KNOBS`]); rule violations and open nets are results, not
 /// failures. `timing_route` (`timing.report`, with the step knobs of the timing repairs and
-/// propagated clocks on a kit with a clock tree) times the routed design after `route.detailed`.
+/// propagated clocks on a kit with a clock tree) times the routed design after `routed_def`.
 /// The timer has no wires extracted from the routed shapes, so it estimates the wires of the
 /// design as every timing step does; its setup and hold figures are the timing of the stage.
 const ROUTE_STEPS: [(&str, &str); 5] = [
     ("groute", "route.global"),
     ("guides", "io.write_guides"),
     ("droute", "route.detailed"),
-    ("timing_route", "timing.report"),
     ("routed_def", "io.write_def"),
+    ("timing_route", "timing.report"),
 ];
 
 /// The macro halo steps, after the legalisation, for a variant with memory macros:
@@ -3890,8 +3891,8 @@ mod tests {
                 "groute",
                 "guides",
                 "droute",
-                "timing_route",
                 "routed_def",
+                "timing_route",
             ]
         );
         assert_eq!(steps(true, false).last(), Some(&"def"));
@@ -3913,8 +3914,9 @@ mod tests {
         assert_eq!(at("groute"), at("def") + 1);
         assert_eq!(at("guides"), at("groute") + 1);
         assert_eq!(at("droute"), at("guides") + 1);
-        assert_eq!(at("timing_route"), at("droute") + 1);
-        assert_eq!(at("routed_def"), at("timing_route") + 1);
+        // The routed DEF is written before the timing report: a failing report keeps it.
+        assert_eq!(at("routed_def"), at("droute") + 1);
+        assert_eq!(at("timing_route"), at("routed_def") + 1);
         let g = grid();
         let steps = flow_steps(Some(&cts_data()), Some(&g));
         let by = |p: &str| {
