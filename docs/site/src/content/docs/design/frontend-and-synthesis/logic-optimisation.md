@@ -66,7 +66,7 @@ A window whose canonical form and context equal those of a window already optimi
 
 ### Measurements, reuse off and on
 
-`cargo xtask bench corpus synth --kit sky130 --threads 8`, `logic_opt.reuse` off and on back to back on one tree, host load average 53 to 144 (a shared host: the wall times are not comparable between runs, the CPU time and the counts are). `--stage-c off`, except the first row pair of ibex.full, which ran the full flow with `--signoff`. The windows are the jobs of the planner of a module body (`logic_opt.windows` off) unless marked. The hit rate is the share of windows that did not run the worker.
+`cargo xtask bench corpus synth --kit sky130 --threads 8`, `logic_opt.reuse` off and on back to back on one tree, host load average 53 to 144 (a shared host: the wall times are not comparable between runs, the CPU time and the counts are). `--buffering off`, except the first row pair of ibex.full, which ran the full flow with `--signoff`. The windows are the jobs of the planner of a module body (`logic_opt.windows` off) unless marked. The hit rate is the share of windows that did not run the worker.
 
 | Design | Windows | Distinct keys | Worker runs on | Hit rate | Opt CPU off / on (s) | Opt peak RSS off / on (MiB) |
 |---|---|---|---|---|---|---|
@@ -144,7 +144,7 @@ Input: the Bit IR of `ibex.minimal` after `synth.lower` (`nix develop .#synth`, 
 
 The cost of a window of `g` gates (`and` and `xor` nodes) is `g * (g / 1000)^(e - 1)` with `e` = 1.3 (`COST_EXPONENT`), and the unit is 1000 gates (`COST_UNIT_GATES`). It stands for the work of recipe A and of the self-check of one job, is a fixed function of the gate count and is never timed at run time. `window_cost` fixes the largest window by inverting it: 20000 gives windows of about 10000 gates.
 
-Fit: the time of the worker plus the self-check of each job (`worker` and `self_check` spans) against the gates of the job, in log-log, for the jobs of at least 2000 gates of the two designs below (`sky130`, `--stage-c off`, 8 threads, runs with the knob on and off; the runs used the exponent 1.5 for their windows; load average 19 to 117 at the starts, so the times are orders of magnitude). Each group alone is linear: 1.0 for the 404 jobs of the windows (2000 to about 10000 gates) and 1.0 for the 42 whole-module jobs (up to 60000 gates). The groups differ in time at 1000 gates (0.06 s and 0.19 s) and were run at different loads, so the pooled exponent of 1.30 is a weak argument. The self-check alone is steeper, 1.5 to 1.7 (one whole-module job spent 25 s in the check and 2 s in the worker), and it is the part that a bigger window makes worse. The value 1.3 sits between the total and the self-check. The worker has a fixed cost of about 0.07 s per job (the process), which dominates below 500 gates.
+Fit: the time of the worker plus the self-check of each job (`worker` and `self_check` spans) against the gates of the job, in log-log, for the jobs of at least 2000 gates of the two designs below (`sky130`, `--buffering off`, 8 threads, runs with the knob on and off; the runs used the exponent 1.5 for their windows; load average 19 to 117 at the starts, so the times are orders of magnitude). Each group alone is linear: 1.0 for the 404 jobs of the windows (2000 to about 10000 gates) and 1.0 for the 42 whole-module jobs (up to 60000 gates). The groups differ in time at 1000 gates (0.06 s and 0.19 s) and were run at different loads, so the pooled exponent of 1.30 is a weak argument. The self-check alone is steeper, 1.5 to 1.7 (one whole-module job spent 25 s in the check and 2 s in the worker), and it is the part that a bigger window makes worse. The value 1.3 sits between the total and the self-check. The worker has a fixed cost of about 0.07 s per job (the process), which dominates below 500 gates.
 
 | Design | `window_cost` | Cells | Area (um2) | Opt wall (s) | Opt CPU (s) |
 |---|---|---|---|---|---|
@@ -157,7 +157,7 @@ The default is 20000: ibex.full is within 0.2 % at both values and cvfpu.full is
 
 ### Serial parts and their measured share
 
-Measured on ibex.full and cvfpu.full, sky130, 8 threads, `--stage-c off`, `window_cost` 20000, load average 13 to 26 at the starts; the share is of the wall time of the `opt` step. The METIS columns are the time under the lock (wait plus call) summed over all calls.
+Measured on ibex.full and cvfpu.full, sky130, 8 threads, `--buffering off`, `window_cost` 20000, load average 13 to 26 at the starts; the share is of the wall time of the `opt` step. The METIS columns are the time under the lock (wait plus call) summed over all calls.
 
 | Design | Opt wall (s) | METIS calls | METIS lock wait + call (s) | Share | Cut jobs (s) | Splice (s) | Share of splice | Samples with at most one busy thread |
 |---|---|---|---|---|---|---|---|---|
@@ -174,7 +174,7 @@ At `window_cost` 5000 the METIS share is 4.2 % (ibex.full, 117 calls, 0.69 s) an
 
 The wall and CPU times in the two tables above come from before the splice by readers and are to be measured again on a quiet host (load below the thread count).
 
-`--stage-c full` for ibex.full; for cvfpu.full `--stage-c off`, because `synth.check` fails there after the buffer step with the knob off as well as on. Cells, area and the slack at the design period are of the netlist after the flow, the timing is the estimate and the correlate timer of the corpus harness (no wires); WNS is the slack at the design period of the row. Loads at the starts: 20 to 48 (ibex.full), 13 to 29 (cvfpu.full), so CPU times are not comparable to better than tens of percent.
+`--buffering full` for ibex.full; for cvfpu.full `--buffering off`, because `synth.check` fails there after the buffer step with the knob off as well as on. Cells, area and the slack at the design period are of the netlist after the flow, the timing is the estimate and the correlate timer of the corpus harness (no wires); WNS is the slack at the design period of the row. Loads at the starts: 20 to 48 (ibex.full), 13 to 29 (cvfpu.full), so CPU times are not comparable to better than tens of percent.
 
 | Design | Knob | Cells | Area (um2) | WNS estimate (ns) | WNS correlate (ns) | Opt wall (s) | Opt CPU (s) | Peak RSS of the flow (MiB) |
 |---|---|---|---|---|---|---|---|---|
@@ -185,7 +185,7 @@ The wall and CPU times in the two tables above come from before the splice by re
 | cvfpu.full | on, 8 threads | 277786 | 1659041 | 6.88 | -24.95 | 18.4 | 49.3 | 392 |
 | cvfpu.full | on, 1 thread | 277786 | 1659041 | 6.88 | -24.95 | 65.8 | 59.5 | 255 |
 
-The netlist (`io.write_verilog` after `map` and `insert_ties`, `--stage-c off`) of ibex.full and of cvfpu.full has the same SHA-256 with the knob on at 1, 8 and 16 threads and at 8 threads on the build before the splice by readers; with the knob off it is the same at 8 threads on both builds. The test `windows_run_splice_and_give_the_same_module_at_any_thread_count` checks the module itself.
+The netlist (`io.write_verilog` after `map` and `insert_ties`, `--buffering off`) of ibex.full and of cvfpu.full has the same SHA-256 with the knob on at 1, 8 and 16 threads and at 8 threads on the build before the splice by readers; with the knob off it is the same at 8 threads on both builds. The test `windows_run_splice_and_give_the_same_module_at_any_thread_count` checks the module itself.
 
 ### Revisit the cost function when
 
@@ -207,7 +207,7 @@ A corpus design larger than `ibex.minimal` shows METIS cutting clearly more nets
 - **Cost of keeping.** The data and select logic of a shape is optimised up to the shape and not across it. The scan is a linear read of the module by blocks of gates, in parallel, with a serial choice among overlapping shapes that is as long as the number of shapes.
 - **Not kept.** A shape whose interior gates are read elsewhere stays in the jobs and is rebuilt by the worker.
 
-**Measurements** (`bench corpus synth`, sky130 HD, stage C on, one run each with `--set logic_opt.keep_mux=false` and `=true` on the same tree, load average 60 to 250 on a shared host, so wall times are not comparable; `synth.check` passes in every run). The `mux4` count is the instances of a `mux4` cell in the written netlist. WNS is that of the correlate timer, no wires, at the design period; positive is met.
+**Measurements** (`bench corpus synth`, sky130 HD, buffering on, one run each with `--set logic_opt.keep_mux=false` and `=true` on the same tree, load average 60 to 250 on a shared host, so wall times are not comparable; `synth.check` passes in every run). The `mux4` count is the instances of a `mux4` cell in the written netlist. WNS is that of the correlate timer, no wires, at the design period; positive is met.
 
 | Design | `mux4` | cells | area (um2) | correlate WNS (ns) |
 | --- | --- | --- | --- | --- |

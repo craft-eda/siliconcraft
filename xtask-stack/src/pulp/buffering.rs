@@ -1,4 +1,4 @@
-//! The stage C columns of a synthesis row: the design-rule violations before and after
+//! The buffering columns of a synthesis row: the design-rule violations before and after
 //! `opt.buffer` in both wire views, the buffers and their area, and the size of the netlist
 //! that `design.uniquify` makes.
 //!
@@ -33,11 +33,11 @@ pub(crate) struct DrcViews {
     pub trial: Option<Violations>,
 }
 
-/// The stage C columns of one row.
+/// The buffering columns of one row.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct StageCRow {
-    /// `full`, `uniquify` or `off` (the size of the netlist only).
+pub(crate) struct BufferingRow {
+    /// `full`, `delay-map` or `off` (the size of the netlist only).
     pub mode: String,
     pub drc_before: DrcViews,
     pub drc_after: DrcViews,
@@ -162,8 +162,8 @@ pub(crate) fn assemble(
     parts: &Parts,
     area_um2: Option<f64>,
     shape: Option<(u64, u64)>,
-) -> Result<StageCRow> {
-    let mut row = StageCRow {
+) -> Result<BufferingRow> {
+    let mut row = BufferingRow {
         mode: mode.to_owned(),
         drc_before: DrcViews::default(),
         drc_after: DrcViews::default(),
@@ -249,7 +249,7 @@ mod tests {
         assert_eq!(r.codes["OPT0024"], 1);
         assert_eq!((r.netlist_bytes, r.netlist_modules), (Some(100), Some(4)));
         // It survives the file.
-        let back: StageCRow = serde_json::from_str(&serde_json::to_string(&r).unwrap()).unwrap();
+        let back: BufferingRow = serde_json::from_str(&serde_json::to_string(&r).unwrap()).unwrap();
         assert_eq!(back, r);
     }
 

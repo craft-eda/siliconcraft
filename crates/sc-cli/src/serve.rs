@@ -14,6 +14,10 @@ use serde_json::json;
 
 use crate::{Io, required};
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "the checks, the options, the start and the stop of one command in order"
+)]
 pub(super) fn serve(
     reg: sc_app::Registry,
     args: &ArgMatches,
@@ -26,12 +30,36 @@ pub(super) fn serve(
         Err(d) => return io.fail(d),
     };
     let hermetic = args.get_flag("hermetic");
+    // The `--set` values are checked as `sc run` checks them: an unknown knob or a bad value is an
+    // error here, not a value that is ignored.
+    let set = match crate::run::sets(args) {
+        Ok(s) => s,
+        Err(d) => return io.fail(d),
+    };
+    let mut knobs = sc_api::knob::KnobValues::new();
+    match sc_app::resolve::check_set(&reg, &set) {
+        Ok(checked) => {
+            for (k, v) in checked {
+                knobs.insert(k, v);
+            }
+        }
+        Err(d) => return io.fail(d),
+    }
+    // A known knob that nothing the view runs reads is said, not dropped.
+    for name in sc_app::served_timing::unread_knobs(&reg, knobs.iter().map(|(k, _)| k.as_str())) {
+        io.print(Diagnostic::new(
+            sc_app::codes::SERVE_KNOB_UNREAD,
+            format!(
+                "knob `{name}` of `--set` is read by no command of the view and not by the timer"
+            ),
+        ));
+    }
     let live = args.get_flag("live").then(|| sc_server::LiveOptions {
         registry: Arc::new(reg),
         options: sc_app::prepare::RunOptions {
             from: None,
             to: None,
-            set: Vec::new(),
+            set: set.clone(),
             hermetic,
             python: false,
             build: build.clone(),
@@ -50,7 +78,10 @@ pub(super) fn serve(
         tool_version: sc_app::store::tool_version(build, &workers),
         hermetic,
         build_threads: args.get_one::<usize>("threads").copied().unwrap_or(0),
-        config: sc_server::Config::default(),
+        config: sc_server::Config {
+            knobs,
+            ..sc_server::Config::default()
+        },
         live,
     };
     // The value in use is said, whether it was given or is the default.

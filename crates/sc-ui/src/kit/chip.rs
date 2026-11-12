@@ -86,37 +86,167 @@ fn lead_width(kind: ChipKind) -> f32 {
     if kind == ChipKind::Na { 0.0 } else { 10.0 }
 }
 
-/// Draws a chip: lead glyph, name, text and a bar. `hover` is the text of the tooltip. The
-/// response senses clicks (a click on a status bar chip opens its panel).
-pub fn chip(ui: &mut Ui, name: Option<&str>, view: &ChipView, hover: Option<&str>) -> Response {
+/// The largest prefix of `text` that fits with an ellipsis after it: `fits` says whether a text
+/// fits (a longer prefix never fits when a shorter one does not). The text itself when it fits,
+/// and just the ellipsis when no prefix does. One call of `fits` per step of a binary search on
+/// the number of characters, so a layout per step and not per character. A space before the
+/// ellipsis is left out.
+#[must_use]
+pub fn ellipsize(text: &str, fits: impl Fn(&str) -> bool) -> String {
+    if fits(text) {
+        return text.to_owned();
+    }
+    let starts: Vec<usize> = text.char_indices().map(|(at, _)| at).collect();
+    let with_cut = |n: usize| {
+        let end = starts.get(n).copied().unwrap_or(text.len());
+        format!("{}\u{2026}", text[..end].trim_end())
+    };
+    // The prefix of `lo` characters fits (0 is the bare ellipsis), the one of `hi` does not.
+    let (mut lo, mut hi) = (0, starts.len());
+    while hi - lo > 1 {
+        let mid = lo + (hi - lo) / 2;
+        if fits(&with_cut(mid)) {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    with_cut(lo)
+}
+
+/// The tooltip of a chip whose text was cut: the name and all of the text, then `hover`.
+fn cut_tooltip(name: Option<&str>, text: &str, hover: Option<&str>) -> String {
+    let head = match name {
+        Some(n) => format!("{n} {text}"),
+        None => text.to_owned(),
+    };
+    match hover {
+        Some(h) => format!("{head}\n{h}"),
+        None => head,
+    }
+}
+
+/// What a chip is made of, laid out for a width.
+struct Measured {
+    name_galley: Option<std::sync::Arc<egui::Galley>>,
+    text_galley: std::sync::Arc<egui::Galley>,
+    has_bar: bool,
+    lead: f32,
+    width: f32,
+    /// The text was cut to fit `max_w`.
+    cut: bool,
+}
+
+const GAP: f32 = 6.0;
+
+fn measure(ui: &Ui, name: Option<&str>, view: &ChipView, max_w: f32) -> Measured {
     let tok = tokens(ui.ctx());
-    let bad = crate::view_style::alert_color(ui.ctx());
-    let ink = |colour: Color32| colour;
     let name_galley = name.map(|label| {
         ui.painter()
-            .layout_no_wrap(label.to_owned(), font(), ink(tok.text_dim))
+            .layout_no_wrap(label.to_owned(), font(), tok.text_dim)
     });
     let text_color = if view.kind == ChipKind::NotRun || view.kind == ChipKind::Na {
         tok.text_dim
     } else {
         tok.text
     };
-    let text_galley = ui
-        .painter()
-        .layout_no_wrap(view.text.clone(), font(), text_color);
+    let layout = |t: &str| {
+        ui.painter()
+            .layout_no_wrap(t.to_owned(), font(), text_color)
+    };
     let has_bar = view.fraction.is_some() || view.kind == ChipKind::Indeterminate;
     let lead = lead_width(view.kind);
-    let mut width = 14.0 + text_galley.size().x;
-    let gap = 6.0;
+    // Everything but the text.
+    let mut rest = 14.0;
     if lead > 0.0 {
-        width += lead + gap;
+        rest += lead + GAP;
     }
     if let Some(galley) = &name_galley {
-        width += galley.size().x + gap;
+        rest += galley.size().x + GAP;
     }
     if has_bar {
-        width += BAR_WIDTH + gap;
+        rest += BAR_WIDTH + GAP;
     }
+    let text_galley = layout(&view.text);
+    if rest + text_galley.size().x <= max_w {
+        return Measured {
+            name_galley,
+            width: rest + text_galley.size().x,
+            text_galley,
+            has_bar,
+            lead,
+            cut: false,
+        };
+    }
+    // Cut on purpose: the text ends with an ellipsis and the tooltip has all of it.
+    let room = (max_w - rest).max(0.0);
+    let shown = ellipsize(&view.text, |t| layout(t).size().x <= room);
+    let text_galley = layout(&shown);
+    if text_galley.size().x > room {
+        // Not even the ellipsis fits: only the lead glyph is left, never wider than the slot.
+        return Measured {
+            name_galley: None,
+            text_galley: layout(""),
+            has_bar: false,
+            lead,
+            width: (14.0 + lead).min(max_w),
+            cut: true,
+        };
+    }
+    Measured {
+        name_galley,
+        width: rest + text_galley.size().x,
+        text_galley,
+        has_bar,
+        lead,
+        cut: true,
+    }
+}
+
+/// The width a chip asks for: its lead glyph, name, text and bar.
+#[must_use]
+pub fn width_of(ui: &Ui, name: Option<&str>, view: &ChipView) -> f32 {
+    measure(ui, name, view, f32::INFINITY).width
+}
+
+/// Draws a chip: lead glyph, name, text and a bar. `hover` is the text of the tooltip. The
+/// response senses clicks (a click on a status bar chip opens its panel). The chip is as wide as
+/// its parts.
+pub fn chip(ui: &mut Ui, name: Option<&str>, view: &ChipView, hover: Option<&str>) -> Response {
+    chip_in(ui, name, view, hover, f32::INFINITY)
+}
+
+/// [`chip`] in at most `max_w` points: when the parts do not fit, the text is cut with an
+/// ellipsis and the tooltip says all of it.
+pub fn chip_in(
+    ui: &mut Ui,
+    name: Option<&str>,
+    view: &ChipView,
+    hover: Option<&str>,
+    max_w: f32,
+) -> Response {
+    let tok = tokens(ui.ctx());
+    let bad = crate::view_style::alert_color(ui.ctx());
+    let Measured {
+        name_galley,
+        text_galley,
+        has_bar,
+        lead,
+        width,
+        cut,
+    } = measure(ui, name, view, max_w);
+    let text_color = if view.kind == ChipKind::NotRun || view.kind == ChipKind::Na {
+        tok.text_dim
+    } else {
+        tok.text
+    };
+    let gap = GAP;
+    let hover: Option<String> = if cut {
+        Some(cut_tooltip(name, &view.text, hover))
+    } else {
+        hover.map(str::to_owned)
+    };
+    let hover = hover.as_deref();
     let (rect, mut resp) = ui.allocate_exact_size(Vec2::new(width, CHIP_HEIGHT), Sense::click());
     if let Some(tip) = hover {
         resp = resp.on_hover_text(tip);
@@ -298,6 +428,71 @@ mod tests {
             assert!(((*p - c).length() - 4.0).abs() < 1e-4);
         }
         assert!((pts[0].x - 14.0).abs() < 1e-4 && (pts[8].x - 6.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn a_text_is_cut_with_an_ellipsis_only_when_it_does_not_fit() {
+        let fits = |n: usize| move |t: &str| t.chars().count() <= n;
+        assert_eq!(ellipsize("Timing v0", fits(20)), "Timing v0");
+        assert_eq!(
+            ellipsize("v0 \u{b7} 6 h ago", fits(8)),
+            "v0 \u{b7} 6\u{2026}"
+        );
+        assert_eq!(ellipsize("abc", fits(0)), "\u{2026}");
+        // A multi-byte character is never split.
+        assert_eq!(
+            ellipsize("\u{b7}\u{b7}\u{b7}\u{b7}", fits(3)),
+            "\u{b7}\u{b7}\u{2026}"
+        );
+    }
+
+    #[test]
+    fn ellipsize_lays_out_a_logarithmic_number_of_times() {
+        let text = "x".repeat(200);
+        let calls = std::cell::Cell::new(0);
+        let shown = ellipsize(&text, |t| {
+            calls.set(calls.get() + 1);
+            t.chars().count() <= 100
+        });
+        assert_eq!(shown.chars().count(), 100);
+        assert!(calls.get() <= 10, "{} calls", calls.get());
+    }
+
+    #[test]
+    fn the_tooltip_of_a_cut_chip_has_all_the_text() {
+        assert_eq!(
+            cut_tooltip(Some("Timing"), "v0 6 h ago", None),
+            "Timing v0 6 h ago"
+        );
+        assert_eq!(cut_tooltip(None, "v0 6 h ago", None), "v0 6 h ago");
+        assert_eq!(
+            cut_tooltip(Some("Timing"), "v0", Some("details")),
+            "Timing v0\ndetails"
+        );
+    }
+
+    #[test]
+    fn a_chip_never_exceeds_its_slot_even_when_the_ellipsis_does_not_fit() {
+        let ctx = egui::Context::default();
+        let mut got = Vec::new();
+        let out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let view = ChipView {
+                kind: ChipKind::Run,
+                text: "a long text".into(),
+                fraction: Some(0.5),
+            };
+            for max_w in [300.0, 130.0, 25.0, 12.0] {
+                let r = chip_in(ui, Some("Timing"), &view, None, max_w);
+                got.push((max_w, r.rect.width()));
+            }
+        });
+        out.drop_without_applying_deltas();
+        for (max_w, w) in &got {
+            assert!(*w <= *max_w + 0.01, "{got:?}");
+        }
+        // The slot of 25 holds only the lead glyph and the padding: no text, no name, no bar.
+        assert!((got[2].1 - 24.0).abs() < 0.01, "{got:?}");
+        assert!(got[1].1 > got[2].1, "{got:?}");
     }
 
     #[test]

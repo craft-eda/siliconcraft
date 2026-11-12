@@ -486,7 +486,7 @@ fn knob_class_text(c: KnobClass) -> &'static str {
 }
 
 /// Whether knob `name` is read by a command that declares namespace `ns`.
-fn in_namespace(name: &str, ns: &str) -> bool {
+pub(crate) fn in_namespace(name: &str, ns: &str) -> bool {
     name == ns || (name.starts_with(ns) && name.as_bytes().get(ns.len()) == Some(&b'.'))
 }
 

@@ -173,6 +173,28 @@ pub struct Resolution {
     global: KnobValues,
 }
 
+/// The `--set` values checked against the knobs of the registry, by name: what `sc run` and
+/// `sc serve` both do with them.
+///
+/// # Errors
+/// `APP0201` for a name that is no knob, and `API0004` if a value does not fit its knob.
+pub fn check_set(
+    reg: &Registry,
+    set: &[(String, KnobValue)],
+) -> Result<BTreeMap<String, KnobValue>, Diagnostic> {
+    let mut chosen = BTreeMap::new();
+    for (name, v) in set {
+        let Some(def) = reg.knob(name) else {
+            return Err(Diagnostic::new(
+                codes::KNOB_UNKNOWN,
+                format!("unknown knob `{name}` in `--set`; see the knobs reference page"),
+            ));
+        };
+        chosen.insert(name.clone(), def.check(v)?);
+    }
+    Ok(chosen)
+}
+
 /// Resolves the knobs of a flow with the `--set` values. Two `--set` values for one
 /// knob: the later one wins.
 ///
@@ -227,16 +249,7 @@ pub fn resolve(
         }
         steps.push(table);
     }
-    let mut chosen = BTreeMap::new();
-    for (name, v) in set {
-        let Some(def) = reg.knob(name) else {
-            return Err(Diagnostic::new(
-                codes::KNOB_UNKNOWN,
-                format!("unknown knob `{name}` in `--set`; see the knobs reference page"),
-            ));
-        };
-        chosen.insert(name.clone(), def.check(v)?);
-    }
+    let chosen = check_set(reg, set)?;
     let mut global = base.clone();
     for (k, v) in &chosen {
         global.insert(k.clone(), v.clone());

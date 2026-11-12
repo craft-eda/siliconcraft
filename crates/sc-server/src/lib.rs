@@ -37,7 +37,7 @@ use sc_tiles::Archive;
 use tokio::sync::{Notify, Semaphore};
 
 /// Every limit of the server, resolved once.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Config {
     /// Page and text limits of the inspection queries.
     pub limits: Limits,
@@ -67,6 +67,9 @@ pub struct Config {
     pub max_work: u64,
     /// The largest body of a command reply in bytes; a bigger one is a 413.
     pub max_timing_bytes: usize,
+    /// The knob values of `sc serve --set`, checked by the caller: on top of the defaults of a
+    /// view, for its timer and its commands.
+    pub knobs: sc_api::knob::KnobValues,
 }
 
 impl Default for Config {
@@ -86,6 +89,7 @@ impl Default for Config {
             max_scan: 2000,
             max_work: 200_000_000,
             max_timing_bytes: 4 << 20,
+            knobs: sc_api::knob::KnobValues::new(),
         }
     }
 }
@@ -116,7 +120,7 @@ impl State {
     /// A state that serves `snapshot` and `archive` and runs no commands.
     #[must_use]
     pub fn new(snapshot: Arc<Snapshot>, archive: Arc<Archive>, config: Config) -> Self {
-        let first = hub::View::new(snapshot, archive, 0, None, None);
+        let first = hub::View::new(snapshot, archive, 0, None, None, &config.knobs);
         Self {
             hub: Arc::new(hub::Hub::new(first, config)),
             live: None,

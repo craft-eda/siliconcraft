@@ -67,10 +67,10 @@ pub(crate) struct KitEntry {
     pub tech_lef: String,
     pub cell_lefs: Vec<String>,
     pub dont_use: Vec<String>,
-    /// The buffers of stage C (`opt.buffers`).
+    /// The buffers of `opt.buffer` (`opt.buffers`).
     #[serde(default)]
     pub buffers: Vec<String>,
-    /// The row site of the trial placement of stage C (`synth.wire.site`).
+    /// The row site of the trial placement of `opt.buffer` (`synth.wire.site`).
     #[serde(default)]
     pub site: Option<String>,
     /// The I/O pin layers of the left and right edges of that trial placement
@@ -484,11 +484,11 @@ pub(crate) fn route_kit(text: &str, kit: Kit) -> Result<Option<crate::place_eval
     }))
 }
 
-/// The knobs of stage C that depend on the kit: the buffers it may insert, the site and the
+/// The buffering knobs that depend on the kit: the buffers it may insert, the site and the
 /// I/O pin layers of its trial placement, and the wire estimate (`wire_signal`, `wire_clock`:
 /// the setRC values of the reference platform, the estimate of the sign-off timers).
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct StageCKit {
+pub(crate) struct BufferingKit {
     pub buffers: Vec<String>,
     pub site: String,
     pub io_layers: IoLayers,
@@ -506,7 +506,7 @@ pub(crate) struct StageCKit {
     pub reference: Option<Reference>,
 }
 
-impl StageCKit {
+impl BufferingKit {
     /// The kit data of the configuration; a missing field is an error (no silent default).
     pub(crate) fn new(
         kit: &str,
@@ -515,8 +515,9 @@ impl StageCKit {
         io_layers: IoLayers,
         wire: crate::place_eval::WireRc,
         place_density: Option<f64>,
-    ) -> Result<StageCKit> {
-        let miss = |what: &str| anyhow::anyhow!("{CONFIG}: kit `{kit}` has no {what} for stage C");
+    ) -> Result<BufferingKit> {
+        let miss =
+            |what: &str| anyhow::anyhow!("{CONFIG}: kit `{kit}` has no {what} for `opt.buffer`");
         if buffers.is_empty() {
             return Err(miss("`buffers`"));
         }
@@ -524,7 +525,7 @@ impl StageCKit {
         if !(place_density > 0.0 && place_density <= 1.0) {
             bail!("{CONFIG}: kit `{kit}` has a `place_density` outside (0, 1]");
         }
-        Ok(StageCKit {
+        Ok(BufferingKit {
             buffers: buffers.to_vec(),
             site: site.ok_or_else(|| miss("`site`"))?.to_owned(),
             io_layers,
@@ -604,7 +605,7 @@ pub(crate) struct KitFiles {
     /// `+`.
     pub library: String,
     pub dont_use: Vec<String>,
-    pub stage_c: StageCKit,
+    pub buffering: BufferingKit,
 }
 
 fn env_dir(var: &str) -> Result<PathBuf> {
@@ -647,10 +648,10 @@ pub(crate) fn prepare(root: &Path, kit: Kit, sc: &Path) -> Result<KitFiles> {
                 libertys: vec![liberty.clone()],
                 sclibs: vec![sclib],
                 dont_use: lib.dont_use.clone(),
-                stage_c: StageCKit {
+                buffering: BufferingKit {
                     reference: Some(reference(&liberty, lib, kit.cap_unit_pf())?),
                     tap: Some(tap_kit(&text, kit)?),
-                    ..StageCKit::new(
+                    ..BufferingKit::new(
                         "sky130_hd",
                         &lib.buffers,
                         lib.site.as_deref(),
@@ -691,9 +692,9 @@ pub(crate) fn prepare(root: &Path, kit: Kit, sc: &Path) -> Result<KitFiles> {
                     .join("+"),
                 libertys,
                 sclibs,
-                stage_c: StageCKit {
+                buffering: BufferingKit {
                     tap: Some(tap_kit(&text, kit)?),
-                    ..StageCKit::new(
+                    ..BufferingKit::new(
                         "asap7",
                         &e.buffers,
                         e.site.as_deref(),
@@ -855,11 +856,11 @@ mod tests {
     }
 
     #[test]
-    fn the_sky130_library_has_its_stage_c_knobs() {
+    fn the_sky130_library_has_its_buffering_knobs() {
         let text = std::fs::read_to_string(crate::xtask_dir().join("..").join(CONFIG)).unwrap();
         let cfg: Config = toml::from_str(&text).unwrap();
         let lib = &cfg.library["sky130_hd"];
-        let c = StageCKit::new(
+        let c = BufferingKit::new(
             "sky130_hd",
             &lib.buffers,
             lib.site.as_deref(),
@@ -925,7 +926,7 @@ mod tests {
         assert_eq!(sets.len(), 18, "{sets:?}");
         // With the tap cells of the kit the trial floorplan has them too, as in the corpus
         // placement flow; sky130 has no end cap.
-        let c = StageCKit {
+        let c = BufferingKit {
             tap: Some(tap_kit(&text, Kit::Sky130).unwrap()),
             ..c
         };
@@ -940,7 +941,7 @@ mod tests {
             ]
         );
         let text_a = text.clone();
-        let a = StageCKit {
+        let a = BufferingKit {
             tap: Some(tap_kit(&text_a, Kit::Asap7).unwrap()),
             ..c
         };
@@ -957,20 +958,21 @@ mod tests {
     }
 
     #[test]
-    fn a_kit_without_stage_c_data_is_refused() {
+    fn a_kit_without_buffering_data_is_refused() {
         let l = || IoLayers::of("k", &["h".into()], &["v".into()]).unwrap();
         let row = WireRcRow {
             resistance_kohm_per_um: 0.001,
             capacitance_ff_per_um: 0.2,
         };
         let w = || crate::place_eval::WireRc::of("kit `k`", Some(row), Some(row)).unwrap();
-        let err = StageCKit::new("k", &[], Some("s"), l(), w(), Some(0.5)).unwrap_err();
+        let err = BufferingKit::new("k", &[], Some("s"), l(), w(), Some(0.5)).unwrap_err();
         assert!(format!("{err}").contains("no `buffers`"), "{err}");
-        let err = StageCKit::new("k", &["b".into()], None, l(), w(), Some(0.5)).unwrap_err();
+        let err = BufferingKit::new("k", &["b".into()], None, l(), w(), Some(0.5)).unwrap_err();
         assert!(format!("{err}").contains("no `site`"), "{err}");
-        let err = StageCKit::new("k", &["b".into()], Some("s"), l(), w(), None).unwrap_err();
+        let err = BufferingKit::new("k", &["b".into()], Some("s"), l(), w(), None).unwrap_err();
         assert!(format!("{err}").contains("no `place_density`"), "{err}");
-        let err = StageCKit::new("k", &["b".into()], Some("s"), l(), w(), Some(1.5)).unwrap_err();
+        let err =
+            BufferingKit::new("k", &["b".into()], Some("s"), l(), w(), Some(1.5)).unwrap_err();
         assert!(
             format!("{err}").contains("`place_density` outside (0, 1]"),
             "{err}"
@@ -1023,7 +1025,7 @@ mod tests {
         // The integrated clock gates stay usable: no pattern names them.
         assert!(e.dont_use.iter().all(|p| !p.starts_with("ICG")));
         assert!(entry(&text, "gt2n").is_err());
-        let c = StageCKit::new(
+        let c = BufferingKit::new(
             "asap7",
             &e.buffers,
             e.site.as_deref(),
@@ -1068,7 +1070,7 @@ mod tests {
             c.sets().unwrap().last().unwrap(),
             "place.global.target_density=0.7"
         );
-        // Stage C takes the `set_wire_rc` estimate of the same file, as the sign-off timers do.
+        // `opt.buffer` takes the `set_wire_rc` estimate of the same file, as the sign-off timers do.
         let sets = c.sets().unwrap();
         assert_eq!(
             &sets[8..16],

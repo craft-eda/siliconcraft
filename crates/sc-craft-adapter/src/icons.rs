@@ -37,6 +37,12 @@ const ICONS: &[(&str, &[u8])] = &[
         include_bytes!("../assets/icons/chart-column.svg"),
     ),
     ("history", include_bytes!("../assets/icons/history.svg")),
+    (
+        "chart-no-axes-column",
+        include_bytes!("../assets/icons/chart-no-axes-column.svg"),
+    ),
+    ("route", include_bytes!("../assets/icons/route.svg")),
+    ("clock", include_bytes!("../assets/icons/clock.svg")),
     ("settings", include_bytes!("../assets/icons/settings.svg")),
     ("info", include_bytes!("../assets/icons/info.svg")),
     ("map", include_bytes!("../assets/icons/map.svg")),
@@ -107,6 +113,13 @@ fn catalog() -> &'static SvgIconSet {
 
 pub fn install(ctx: &egui::Context) {
     egui_extras::install_image_loaders(ctx);
+}
+
+/// Whether the set has an icon of this name.
+#[cfg(test)]
+#[must_use]
+pub(crate) fn exists(name: &str) -> bool {
+    ICONS.iter().any(|(n, _)| *n == name)
 }
 
 #[must_use]

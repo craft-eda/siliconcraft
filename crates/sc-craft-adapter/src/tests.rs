@@ -281,3 +281,22 @@ fn menu_decoding_rejects_parameters_and_unknown_commands() {
     );
     assert_eq!(menu::decode(&CommandRef::new("engine.place")), None);
 }
+
+/// Every panel has an icon of its own, so no two tabs look alike, and each icon is in the set.
+#[test]
+fn no_two_panels_share_an_icon() {
+    let mut seen = std::collections::BTreeMap::new();
+    for panel in Panel::ALL {
+        let name = panel.icon_name();
+        if let Some(other) = seen.insert(name, panel) {
+            panic!("{other:?} and {panel:?} both use the icon {name}");
+        }
+    }
+    for panel in Panel::ALL {
+        assert!(
+            crate::icons::exists(panel.icon_name()),
+            "{panel:?} has no icon {} in the set",
+            panel.icon_name()
+        );
+    }
+}

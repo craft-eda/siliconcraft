@@ -1368,6 +1368,8 @@ fn check_phase_rows(all: &[serde_json::Value], text: &str) {
             "calls",
             "sat",
             "exhausted",
+            "unsat",
+            "solver_vars_max",
             "drops",
             "retries",
             "refines",
@@ -1380,6 +1382,10 @@ fn check_phase_rows(all: &[serde_json::Value], text: &str) {
         ] {
             assert!(p.get(key).is_some(), "{key} missing in {p}");
         }
+    }
+    for p in phases.iter().filter(|p| p["kind"] == "sweep") {
+        let n = |k: &str| p[k].as_u64().unwrap();
+        assert_eq!(n("calls"), n("unsat") + n("sat") + n("exhausted"), "{p}");
     }
     assert!(phases.iter().any(|p| p["kind"] == "groups"), "{text}");
 }

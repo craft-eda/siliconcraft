@@ -17,7 +17,7 @@ use std::time::Instant;
 use anyhow::{Context, Result, bail};
 
 use crate::corpus::{Job, Manifest, manifest_jobs, root_name, step_text};
-use crate::pulp::kit::StageCKit;
+use crate::pulp::kit::BufferingKit;
 use crate::ref_designs::{Pinned, Timing, parse_summary, pinned_designs, sc_binary, timing_notes};
 use crate::ref_synth::{CONFIG, Config};
 use crate::sec::SecRow;
@@ -30,8 +30,8 @@ pub(crate) struct Plan {
     pub(crate) job: Job,
     pub(crate) sdc: PathBuf,
     pub(crate) dont_use: Vec<String>,
-    /// The `--set` arguments of the knobs of stage C.
-    pub(crate) stage_c: Vec<String>,
+    /// The `--set` arguments of the buffering knobs.
+    pub(crate) buffering: Vec<String>,
 }
 
 /// The job of the frontend entry of `listed`, its SDC and the `dont_use` list of its library.
@@ -67,14 +67,14 @@ pub(crate) fn plan(root: &Path, listed: &Pinned, cfg: &Config) -> Result<Plan> {
         job,
         sdc: root.join(&listed.sdc),
         dont_use: lib.dont_use.clone(),
-        stage_c: StageCKit {
+        buffering: BufferingKit {
             tap: Some(crate::pulp::kit::TapKit::of(
                 &design.library,
                 lib.tap_master.as_deref(),
                 lib.tap_distance_um,
                 lib.tap_endcap_master.as_deref(),
             )?),
-            ..StageCKit::new(
+            ..BufferingKit::new(
                 &design.library,
                 &lib.buffers,
                 lib.site.as_deref(),
@@ -637,7 +637,7 @@ fn design(root: &Path, sc: &Path, sclib: &Path, areas: &LibCells, name: &str) ->
         &flow,
         &setup.sdc,
         &setup.dont_use,
-        &setup.stage_c,
+        &setup.buffering,
         &dir.join("run0"),
         true,
     )?;
@@ -646,7 +646,7 @@ fn design(root: &Path, sc: &Path, sclib: &Path, areas: &LibCells, name: &str) ->
         &flow,
         &setup.sdc,
         &setup.dont_use,
-        &setup.stage_c,
+        &setup.buffering,
         &dir.join("run1"),
         false,
     )?;

@@ -1376,6 +1376,78 @@ digits = 3
 better = "none"
 
 [[metric]]
+key = "map.relaxed"
+stage = "synth"
+label = "map: relaxed"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "map.scope.copies"
+stage = "synth"
+label = "map: scope copies"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "map.scope.created"
+stage = "synth"
+label = "map: scope created"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "map.scope.excluded"
+stage = "synth"
+label = "map: scope excluded"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "map.scope.regions"
+stage = "synth"
+label = "map: scope regions"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "map.scope.replaced"
+stage = "synth"
+label = "map: scope replaced"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "map.scope.worst_slack_after_ps"
+stage = "synth"
+label = "map: scope worst slack after"
+unit = "ps"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "map.scope.worst_slack_before_ps"
+stage = "synth"
+label = "map: scope worst slack before"
+unit = "ps"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "map.worst_arrival_ps"
+stage = "synth"
+label = "map: worst arrival"
+unit = "ps"
+digits = 1
+better = "none"
+
+[[metric]]
 key = "map_delay.netlist.cells"
 stage = "synth"
 label = "map_delay netlist: cells"
@@ -1499,6 +1571,62 @@ stage = "synth"
 label = "map_delay netlist: flop area share"
 unit = ""
 digits = 3
+better = "none"
+
+[[metric]]
+key = "map_delay.scope.copies"
+stage = "synth"
+label = "map_delay: scope copies"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "map_delay.scope.created"
+stage = "synth"
+label = "map_delay: scope created"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "map_delay.scope.excluded"
+stage = "synth"
+label = "map_delay: scope excluded"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "map_delay.scope.regions"
+stage = "synth"
+label = "map_delay: scope regions"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "map_delay.scope.replaced"
+stage = "synth"
+label = "map_delay: scope replaced"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "map_delay.scope.worst_slack_after_ps"
+stage = "synth"
+label = "map_delay: scope worst slack after"
+unit = "ps"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "map_delay.scope.worst_slack_before_ps"
+stage = "synth"
+label = "map_delay: scope worst slack before"
+unit = "ps"
+digits = 1
 better = "none"
 
 [[metric]]
@@ -1877,6 +2005,146 @@ stage = "synth"
 label = "buffer netlist: flop area share"
 unit = ""
 digits = 3
+better = "none"
+
+[[metric]]
+key = "buffer.legalized.cells"
+stage = "synth"
+label = "buffer: legalized cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "buffer.legalized.hpwl_dbu"
+stage = "synth"
+label = "buffer: legalized hpwl"
+unit = "dbu"
+digits = 0
+better = "lower"
+change = { pct = 1 }
+
+[[metric]]
+key = "buffer.legalized.max_move_dbu"
+stage = "synth"
+label = "buffer: legalized max move"
+unit = "dbu"
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "buffer.legalized.median_move_dbu"
+stage = "synth"
+label = "buffer: legalized median move"
+unit = "dbu"
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "buffer.legalized.moved"
+stage = "synth"
+label = "buffer: legalized moved"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "buffer.legalized.neighbours_moved"
+stage = "synth"
+label = "buffer: legalized neighbours moved"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "buffer.recovery.candidates"
+stage = "synth"
+label = "buffer: recovery candidates"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "buffer.recovery.inserted"
+stage = "synth"
+label = "buffer: recovery inserted"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "buffer.recovery.measures"
+stage = "synth"
+label = "buffer: recovery measures"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "buffer.recovery.passes"
+stage = "synth"
+label = "buffer: recovery passes"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "buffer.recovery.removed"
+stage = "synth"
+label = "buffer: recovery removed"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "buffer.recovery.tries"
+stage = "synth"
+label = "buffer: recovery tries"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "buffer.removal.buffers"
+stage = "synth"
+label = "buffer: removal buffers"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "buffer.removal.inserted"
+stage = "synth"
+label = "buffer: removal inserted"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "buffer.removal.kept.*"
+stage = "synth"
+label = "buffer: kept trees"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "buffer.removal.moved"
+stage = "synth"
+label = "buffer: removal moved"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "buffer.removal.trees"
+stage = "synth"
+label = "buffer: removal trees"
+unit = ""
+digits = 0
 better = "none"
 
 [[metric]]
@@ -2383,6 +2651,57 @@ digits = 0
 better = "none"
 
 [[metric]]
+key = "split_ties.placed.cells"
+stage = "placement"
+label = "split_ties: placed cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "split_ties.placed.hpwl_dbu"
+stage = "placement"
+label = "split_ties: placed hpwl"
+unit = "dbu"
+digits = 0
+better = "lower"
+change = { pct = 1 }
+
+[[metric]]
+key = "split_ties.placed.max_move_dbu"
+stage = "placement"
+label = "split_ties: placed max move"
+unit = "dbu"
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "split_ties.placed.median_move_dbu"
+stage = "placement"
+label = "split_ties: placed median move"
+unit = "dbu"
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "split_ties.placed.moved"
+stage = "placement"
+label = "split_ties: placed moved"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "split_ties.placed.neighbours_moved"
+stage = "placement"
+label = "split_ties: placed neighbours moved"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
 key = "global_first.cells"
 stage = "placement"
 label = "global_first: cells"
@@ -2875,6 +3194,191 @@ digits = 0
 better = "none"
 
 [[metric]]
+key = "repair.legalized.cells"
+stage = "placement"
+label = "repair: legalized cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair.legalized.hpwl_dbu"
+stage = "placement"
+label = "repair: legalized hpwl"
+unit = "dbu"
+digits = 0
+better = "lower"
+change = { pct = 1 }
+
+[[metric]]
+key = "repair.legalized.max_move_dbu"
+stage = "placement"
+label = "repair: legalized max move"
+unit = "dbu"
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair.legalized.median_move_dbu"
+stage = "placement"
+label = "repair: legalized median move"
+unit = "dbu"
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair.legalized.moved"
+stage = "placement"
+label = "repair: legalized moved"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair.legalized.neighbours_moved"
+stage = "placement"
+label = "repair: legalized neighbours moved"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair.netlist.area_um2"
+stage = "placement"
+label = "repair netlist: area"
+unit = "um2"
+digits = 1
+better = "lower"
+change = { pct = 0.5 }
+
+[[metric]]
+key = "repair.netlist.cell_mix.buffers"
+stage = "placement"
+label = "repair netlist: buffers in the mix"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair.netlist.cell_mix.flops"
+stage = "placement"
+label = "repair netlist: flops in the mix"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair.netlist.cell_mix.inverters"
+stage = "placement"
+label = "repair netlist: inverters"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair.netlist.cell_mix.other"
+stage = "placement"
+label = "repair netlist: other cells in the mix"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair.netlist.cells"
+stage = "placement"
+label = "repair netlist: cells"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair.netlist.clock_gates"
+stage = "placement"
+label = "repair netlist: clock gates"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair.netlist.flop_area_share"
+stage = "placement"
+label = "repair netlist: flop area share"
+unit = ""
+digits = 3
+better = "none"
+
+[[metric]]
+key = "repair.netlist.flops"
+stage = "placement"
+label = "repair netlist: flops"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair.netlist.instance_pins"
+stage = "placement"
+label = "repair netlist: instance pins"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair.netlist.largest_fanout"
+stage = "placement"
+label = "repair netlist: largest fanout"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair.netlist.latches"
+stage = "placement"
+label = "repair netlist: latches"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair.netlist.logic_depth"
+stage = "placement"
+label = "repair netlist: logic depth"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair.netlist.nets"
+stage = "placement"
+label = "repair netlist: nets"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair.netlist.ports"
+stage = "placement"
+label = "repair netlist: ports"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair.removal.kept.*"
+stage = "placement"
+label = "repair: kept trees"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
 key = "timing_gp.start.setup_wns_ps"
 stage = "placement"
 label = "timing_gp: start setup wns"
@@ -3036,6 +3540,296 @@ stage = "placement"
 label = "timing_gp: placements tried"
 unit = ""
 digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_gp.after_placement.hold_tns_ps"
+stage = "placement"
+label = "timing_gp: after placement hold tns"
+unit = "ps"
+digits = 0
+better = "higher"
+change = { pct = 5 }
+
+[[metric]]
+key = "timing_gp.after_placement.hold_wns_ps"
+stage = "placement"
+label = "timing_gp: after placement hold wns"
+unit = "ps"
+digits = 1
+better = "higher"
+change = { abs = 20 }
+
+[[metric]]
+key = "timing_gp.after_placement.setup_tns_ps"
+stage = "placement"
+label = "timing_gp: after placement setup tns"
+unit = "ps"
+digits = 0
+better = "higher"
+change = { pct = 5 }
+
+[[metric]]
+key = "timing_gp.after_placement.setup_wns_ps"
+stage = "placement"
+label = "timing_gp: after placement setup wns"
+unit = "ps"
+digits = 1
+better = "higher"
+change = { abs = 20 }
+
+[[metric]]
+key = "timing_gp.after_placement.violating"
+stage = "placement"
+label = "timing_gp: after placement violating"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "timing_gp.after_rounds.hold_tns_ps"
+stage = "placement"
+label = "timing_gp: after rounds hold tns"
+unit = "ps"
+digits = 0
+better = "higher"
+change = { pct = 5 }
+
+[[metric]]
+key = "timing_gp.after_rounds.hold_wns_ps"
+stage = "placement"
+label = "timing_gp: after rounds hold wns"
+unit = "ps"
+digits = 1
+better = "higher"
+change = { abs = 20 }
+
+[[metric]]
+key = "timing_gp.after_rounds.setup_tns_ps"
+stage = "placement"
+label = "timing_gp: after rounds setup tns"
+unit = "ps"
+digits = 0
+better = "higher"
+change = { pct = 5 }
+
+[[metric]]
+key = "timing_gp.after_rounds.setup_wns_ps"
+stage = "placement"
+label = "timing_gp: after rounds setup wns"
+unit = "ps"
+digits = 1
+better = "higher"
+change = { abs = 20 }
+
+[[metric]]
+key = "timing_gp.after_rounds.violating"
+stage = "placement"
+label = "timing_gp: after rounds violating"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "timing_gp.hold.area_added_um2"
+stage = "placement"
+label = "timing_gp: hold area added"
+unit = "um2"
+digits = 1
+better = "lower"
+change = { pct = 0.5 }
+
+[[metric]]
+key = "timing_gp.hold.buffers_inserted"
+stage = "placement"
+label = "timing_gp: hold buffers inserted"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "timing_gp.hold.buffers_removed"
+stage = "placement"
+label = "timing_gp: hold buffers removed"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_gp.hold.cells_resized"
+stage = "placement"
+label = "timing_gp: hold cells resized"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_gp.hold.harm_blocked"
+stage = "placement"
+label = "timing_gp: hold harm blocked"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_gp.hold.hold_endpoints_left"
+stage = "placement"
+label = "timing_gp: hold hold endpoints left"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_gp.hold.placement_setup_endpoints"
+stage = "placement"
+label = "timing_gp: hold placement setup endpoints"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_gp.hold.placement_setup_worst_ps"
+stage = "placement"
+label = "timing_gp: placement setup worst"
+unit = "ps"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "timing_gp.hold.setup_blocked"
+stage = "placement"
+label = "timing_gp: hold setup blocked"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_gp.legalized.cells"
+stage = "placement"
+label = "timing_gp: legalized cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_gp.legalized.hpwl_dbu"
+stage = "placement"
+label = "timing_gp: legalized hpwl"
+unit = "dbu"
+digits = 0
+better = "lower"
+change = { pct = 1 }
+
+[[metric]]
+key = "timing_gp.legalized.max_move_dbu"
+stage = "placement"
+label = "timing_gp: legalized max move"
+unit = "dbu"
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "timing_gp.legalized.median_move_dbu"
+stage = "placement"
+label = "timing_gp: legalized median move"
+unit = "dbu"
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "timing_gp.legalized.moved"
+stage = "placement"
+label = "timing_gp: legalized moved"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_gp.legalized.neighbours_moved"
+stage = "placement"
+label = "timing_gp: legalized neighbours moved"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_gp.placed_first.cells"
+stage = "placement"
+label = "timing_gp: placed first cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_gp.placed_first.hpwl_dbu"
+stage = "placement"
+label = "timing_gp: placed first hpwl"
+unit = "dbu"
+digits = 0
+better = "lower"
+change = { pct = 1 }
+
+[[metric]]
+key = "timing_gp.placed_first.max_move_dbu"
+stage = "placement"
+label = "timing_gp: placed first max move"
+unit = "dbu"
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "timing_gp.placed_first.median_move_dbu"
+stage = "placement"
+label = "timing_gp: placed first median move"
+unit = "dbu"
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "timing_gp.placed_first.moved"
+stage = "placement"
+label = "timing_gp: placed first moved"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_gp.placed_first.neighbours_moved"
+stage = "placement"
+label = "timing_gp: placed first neighbours moved"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_gp.placement_hold_worst_ps"
+stage = "placement"
+label = "timing_gp: placement hold worst"
+unit = "ps"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "timing_gp.placement_kept_rounds"
+stage = "placement"
+label = "timing_gp: placement kept rounds"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_gp.placement_loss_wns_ps"
+stage = "placement"
+label = "timing_gp: placement loss wns"
+unit = "ps"
+digits = 1
 better = "none"
 
 [[metric]]
@@ -3470,6 +4264,188 @@ better = "lower"
 change = { pct = 1 }
 
 [[metric]]
+key = "repair_legal.netlist.area_um2"
+stage = "placement"
+label = "repair_legal netlist: area"
+unit = "um2"
+digits = 1
+better = "lower"
+change = { pct = 0.5 }
+
+[[metric]]
+key = "repair_legal.netlist.cell_mix.buffers"
+stage = "placement"
+label = "repair_legal netlist: buffers in the mix"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_legal.netlist.cell_mix.flops"
+stage = "placement"
+label = "repair_legal netlist: flops in the mix"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_legal.netlist.cell_mix.inverters"
+stage = "placement"
+label = "repair_legal netlist: inverters"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_legal.netlist.cell_mix.other"
+stage = "placement"
+label = "repair_legal netlist: other cells in the mix"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_legal.netlist.cells"
+stage = "placement"
+label = "repair_legal netlist: cells"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_legal.netlist.clock_gates"
+stage = "placement"
+label = "repair_legal netlist: clock gates"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_legal.netlist.flop_area_share"
+stage = "placement"
+label = "repair_legal netlist: flop area share"
+unit = ""
+digits = 3
+better = "none"
+
+[[metric]]
+key = "repair_legal.netlist.flops"
+stage = "placement"
+label = "repair_legal netlist: flops"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_legal.netlist.instance_pins"
+stage = "placement"
+label = "repair_legal netlist: instance pins"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_legal.netlist.largest_fanout"
+stage = "placement"
+label = "repair_legal netlist: largest fanout"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_legal.netlist.latches"
+stage = "placement"
+label = "repair_legal netlist: latches"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_legal.netlist.logic_depth"
+stage = "placement"
+label = "repair_legal netlist: logic depth"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_legal.netlist.nets"
+stage = "placement"
+label = "repair_legal netlist: nets"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_legal.netlist.ports"
+stage = "placement"
+label = "repair_legal netlist: ports"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_legal.recovery.candidates"
+stage = "placement"
+label = "repair_legal: recovery candidates"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_legal.recovery.inserted"
+stage = "placement"
+label = "repair_legal: recovery inserted"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_legal.recovery.measures"
+stage = "placement"
+label = "repair_legal: recovery measures"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_legal.recovery.passes"
+stage = "placement"
+label = "repair_legal: recovery passes"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_legal.recovery.removed"
+stage = "placement"
+label = "repair_legal: recovery removed"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_legal.recovery.tries"
+stage = "placement"
+label = "repair_legal: recovery tries"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_legal.removal.kept.*"
+stage = "placement"
+label = "repair_legal: kept trees"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
 key = "timing_legal.start.setup_wns_ps"
 stage = "placement"
 label = "timing_legal: start setup wns"
@@ -3844,6 +4820,88 @@ stage = "placement"
 label = "timing_legal: placements tried"
 unit = ""
 digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_legal.hold.area_added_um2"
+stage = "placement"
+label = "timing_legal: hold area added"
+unit = "um2"
+digits = 1
+better = "lower"
+change = { pct = 0.5 }
+
+[[metric]]
+key = "timing_legal.hold.buffers_inserted"
+stage = "placement"
+label = "timing_legal: hold buffers inserted"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "timing_legal.hold.buffers_removed"
+stage = "placement"
+label = "timing_legal: hold buffers removed"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_legal.hold.cells_resized"
+stage = "placement"
+label = "timing_legal: hold cells resized"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_legal.hold.harm_blocked"
+stage = "placement"
+label = "timing_legal: hold harm blocked"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_legal.hold.hold_endpoints_left"
+stage = "placement"
+label = "timing_legal: hold hold endpoints left"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_legal.hold.placement_setup_endpoints"
+stage = "placement"
+label = "timing_legal: hold placement setup endpoints"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_legal.hold.placement_setup_worst_ps"
+stage = "placement"
+label = "timing_legal: placement setup worst"
+unit = "ps"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "timing_legal.hold.setup_blocked"
+stage = "placement"
+label = "timing_legal: hold setup blocked"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_legal.placement_hold_worst_ps"
+stage = "placement"
+label = "timing_legal: placement hold worst"
+unit = "ps"
+digits = 1
 better = "none"
 
 [[metric]]
@@ -4417,6 +5475,296 @@ digits = 0
 better = "none"
 
 [[metric]]
+key = "timing_cts.after_placement.hold_tns_ps"
+stage = "cts"
+label = "timing_cts: after placement hold tns"
+unit = "ps"
+digits = 0
+better = "higher"
+change = { pct = 5 }
+
+[[metric]]
+key = "timing_cts.after_placement.hold_wns_ps"
+stage = "cts"
+label = "timing_cts: after placement hold wns"
+unit = "ps"
+digits = 1
+better = "higher"
+change = { abs = 20 }
+
+[[metric]]
+key = "timing_cts.after_placement.setup_tns_ps"
+stage = "cts"
+label = "timing_cts: after placement setup tns"
+unit = "ps"
+digits = 0
+better = "higher"
+change = { pct = 5 }
+
+[[metric]]
+key = "timing_cts.after_placement.setup_wns_ps"
+stage = "cts"
+label = "timing_cts: after placement setup wns"
+unit = "ps"
+digits = 1
+better = "higher"
+change = { abs = 20 }
+
+[[metric]]
+key = "timing_cts.after_placement.violating"
+stage = "cts"
+label = "timing_cts: after placement violating"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "timing_cts.after_rounds.hold_tns_ps"
+stage = "cts"
+label = "timing_cts: after rounds hold tns"
+unit = "ps"
+digits = 0
+better = "higher"
+change = { pct = 5 }
+
+[[metric]]
+key = "timing_cts.after_rounds.hold_wns_ps"
+stage = "cts"
+label = "timing_cts: after rounds hold wns"
+unit = "ps"
+digits = 1
+better = "higher"
+change = { abs = 20 }
+
+[[metric]]
+key = "timing_cts.after_rounds.setup_tns_ps"
+stage = "cts"
+label = "timing_cts: after rounds setup tns"
+unit = "ps"
+digits = 0
+better = "higher"
+change = { pct = 5 }
+
+[[metric]]
+key = "timing_cts.after_rounds.setup_wns_ps"
+stage = "cts"
+label = "timing_cts: after rounds setup wns"
+unit = "ps"
+digits = 1
+better = "higher"
+change = { abs = 20 }
+
+[[metric]]
+key = "timing_cts.after_rounds.violating"
+stage = "cts"
+label = "timing_cts: after rounds violating"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "timing_cts.hold.area_added_um2"
+stage = "cts"
+label = "timing_cts: hold area added"
+unit = "um2"
+digits = 1
+better = "lower"
+change = { pct = 0.5 }
+
+[[metric]]
+key = "timing_cts.hold.buffers_inserted"
+stage = "cts"
+label = "timing_cts: hold buffers inserted"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "timing_cts.hold.buffers_removed"
+stage = "cts"
+label = "timing_cts: hold buffers removed"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_cts.hold.cells_resized"
+stage = "cts"
+label = "timing_cts: hold cells resized"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_cts.hold.harm_blocked"
+stage = "cts"
+label = "timing_cts: hold harm blocked"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_cts.hold.hold_endpoints_left"
+stage = "cts"
+label = "timing_cts: hold hold endpoints left"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_cts.hold.placement_setup_endpoints"
+stage = "cts"
+label = "timing_cts: hold placement setup endpoints"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_cts.hold.placement_setup_worst_ps"
+stage = "cts"
+label = "timing_cts: placement setup worst"
+unit = "ps"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "timing_cts.hold.setup_blocked"
+stage = "cts"
+label = "timing_cts: hold setup blocked"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_cts.legalized.cells"
+stage = "cts"
+label = "timing_cts: legalized cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_cts.legalized.hpwl_dbu"
+stage = "cts"
+label = "timing_cts: legalized hpwl"
+unit = "dbu"
+digits = 0
+better = "lower"
+change = { pct = 1 }
+
+[[metric]]
+key = "timing_cts.legalized.max_move_dbu"
+stage = "cts"
+label = "timing_cts: legalized max move"
+unit = "dbu"
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "timing_cts.legalized.median_move_dbu"
+stage = "cts"
+label = "timing_cts: legalized median move"
+unit = "dbu"
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "timing_cts.legalized.moved"
+stage = "cts"
+label = "timing_cts: legalized moved"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_cts.legalized.neighbours_moved"
+stage = "cts"
+label = "timing_cts: legalized neighbours moved"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_cts.placed_first.cells"
+stage = "cts"
+label = "timing_cts: placed first cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_cts.placed_first.hpwl_dbu"
+stage = "cts"
+label = "timing_cts: placed first hpwl"
+unit = "dbu"
+digits = 0
+better = "lower"
+change = { pct = 1 }
+
+[[metric]]
+key = "timing_cts.placed_first.max_move_dbu"
+stage = "cts"
+label = "timing_cts: placed first max move"
+unit = "dbu"
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "timing_cts.placed_first.median_move_dbu"
+stage = "cts"
+label = "timing_cts: placed first median move"
+unit = "dbu"
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "timing_cts.placed_first.moved"
+stage = "cts"
+label = "timing_cts: placed first moved"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_cts.placed_first.neighbours_moved"
+stage = "cts"
+label = "timing_cts: placed first neighbours moved"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_cts.placement_hold_worst_ps"
+stage = "cts"
+label = "timing_cts: placement hold worst"
+unit = "ps"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "timing_cts.placement_kept_rounds"
+stage = "cts"
+label = "timing_cts: placement kept rounds"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_cts.placement_loss_wns_ps"
+stage = "cts"
+label = "timing_cts: placement loss wns"
+unit = "ps"
+digits = 1
+better = "none"
+
+[[metric]]
 key = "timing_hold.start.setup_wns_ps"
 stage = "cts"
 label = "timing_hold: start setup wns"
@@ -4649,6 +5997,230 @@ stage = "cts"
 label = "timing_hold: hold hold endpoints left"
 unit = ""
 digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_hold.after_placement.hold_tns_ps"
+stage = "cts"
+label = "timing_hold: after placement hold tns"
+unit = "ps"
+digits = 0
+better = "higher"
+change = { pct = 5 }
+
+[[metric]]
+key = "timing_hold.after_placement.hold_wns_ps"
+stage = "cts"
+label = "timing_hold: after placement hold wns"
+unit = "ps"
+digits = 1
+better = "higher"
+change = { abs = 20 }
+
+[[metric]]
+key = "timing_hold.after_placement.setup_tns_ps"
+stage = "cts"
+label = "timing_hold: after placement setup tns"
+unit = "ps"
+digits = 0
+better = "higher"
+change = { pct = 5 }
+
+[[metric]]
+key = "timing_hold.after_placement.setup_wns_ps"
+stage = "cts"
+label = "timing_hold: after placement setup wns"
+unit = "ps"
+digits = 1
+better = "higher"
+change = { abs = 20 }
+
+[[metric]]
+key = "timing_hold.after_placement.violating"
+stage = "cts"
+label = "timing_hold: after placement violating"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "timing_hold.after_rounds.hold_tns_ps"
+stage = "cts"
+label = "timing_hold: after rounds hold tns"
+unit = "ps"
+digits = 0
+better = "higher"
+change = { pct = 5 }
+
+[[metric]]
+key = "timing_hold.after_rounds.hold_wns_ps"
+stage = "cts"
+label = "timing_hold: after rounds hold wns"
+unit = "ps"
+digits = 1
+better = "higher"
+change = { abs = 20 }
+
+[[metric]]
+key = "timing_hold.after_rounds.setup_tns_ps"
+stage = "cts"
+label = "timing_hold: after rounds setup tns"
+unit = "ps"
+digits = 0
+better = "higher"
+change = { pct = 5 }
+
+[[metric]]
+key = "timing_hold.after_rounds.setup_wns_ps"
+stage = "cts"
+label = "timing_hold: after rounds setup wns"
+unit = "ps"
+digits = 1
+better = "higher"
+change = { abs = 20 }
+
+[[metric]]
+key = "timing_hold.after_rounds.violating"
+stage = "cts"
+label = "timing_hold: after rounds violating"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "timing_hold.hold.placement_setup_worst_ps"
+stage = "cts"
+label = "timing_hold: placement setup worst"
+unit = "ps"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "timing_hold.legalized.cells"
+stage = "cts"
+label = "timing_hold: legalized cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_hold.legalized.hpwl_dbu"
+stage = "cts"
+label = "timing_hold: legalized hpwl"
+unit = "dbu"
+digits = 0
+better = "lower"
+change = { pct = 1 }
+
+[[metric]]
+key = "timing_hold.legalized.max_move_dbu"
+stage = "cts"
+label = "timing_hold: legalized max move"
+unit = "dbu"
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "timing_hold.legalized.median_move_dbu"
+stage = "cts"
+label = "timing_hold: legalized median move"
+unit = "dbu"
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "timing_hold.legalized.moved"
+stage = "cts"
+label = "timing_hold: legalized moved"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_hold.legalized.neighbours_moved"
+stage = "cts"
+label = "timing_hold: legalized neighbours moved"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_hold.placed_first.cells"
+stage = "cts"
+label = "timing_hold: placed first cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_hold.placed_first.hpwl_dbu"
+stage = "cts"
+label = "timing_hold: placed first hpwl"
+unit = "dbu"
+digits = 0
+better = "lower"
+change = { pct = 1 }
+
+[[metric]]
+key = "timing_hold.placed_first.max_move_dbu"
+stage = "cts"
+label = "timing_hold: placed first max move"
+unit = "dbu"
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "timing_hold.placed_first.median_move_dbu"
+stage = "cts"
+label = "timing_hold: placed first median move"
+unit = "dbu"
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "timing_hold.placed_first.moved"
+stage = "cts"
+label = "timing_hold: placed first moved"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_hold.placed_first.neighbours_moved"
+stage = "cts"
+label = "timing_hold: placed first neighbours moved"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_hold.placement_hold_worst_ps"
+stage = "cts"
+label = "timing_hold: placement hold worst"
+unit = "ps"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "timing_hold.placement_kept_rounds"
+stage = "cts"
+label = "timing_hold: placement kept rounds"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_hold.placement_loss_wns_ps"
+stage = "cts"
+label = "timing_hold: placement loss wns"
+unit = "ps"
+digits = 1
 better = "none"
 
 [[metric]]
@@ -4963,6 +6535,188 @@ better = "lower"
 change = { pct = 1 }
 
 [[metric]]
+key = "repair_last.netlist.area_um2"
+stage = "cts"
+label = "repair_last netlist: area"
+unit = "um2"
+digits = 1
+better = "lower"
+change = { pct = 0.5 }
+
+[[metric]]
+key = "repair_last.netlist.cell_mix.buffers"
+stage = "cts"
+label = "repair_last netlist: buffers in the mix"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_last.netlist.cell_mix.flops"
+stage = "cts"
+label = "repair_last netlist: flops in the mix"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_last.netlist.cell_mix.inverters"
+stage = "cts"
+label = "repair_last netlist: inverters"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_last.netlist.cell_mix.other"
+stage = "cts"
+label = "repair_last netlist: other cells in the mix"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_last.netlist.cells"
+stage = "cts"
+label = "repair_last netlist: cells"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_last.netlist.clock_gates"
+stage = "cts"
+label = "repair_last netlist: clock gates"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_last.netlist.flop_area_share"
+stage = "cts"
+label = "repair_last netlist: flop area share"
+unit = ""
+digits = 3
+better = "none"
+
+[[metric]]
+key = "repair_last.netlist.flops"
+stage = "cts"
+label = "repair_last netlist: flops"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_last.netlist.instance_pins"
+stage = "cts"
+label = "repair_last netlist: instance pins"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_last.netlist.largest_fanout"
+stage = "cts"
+label = "repair_last netlist: largest fanout"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_last.netlist.latches"
+stage = "cts"
+label = "repair_last netlist: latches"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_last.netlist.logic_depth"
+stage = "cts"
+label = "repair_last netlist: logic depth"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_last.netlist.nets"
+stage = "cts"
+label = "repair_last netlist: nets"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_last.netlist.ports"
+stage = "cts"
+label = "repair_last netlist: ports"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_last.recovery.candidates"
+stage = "cts"
+label = "repair_last: recovery candidates"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_last.recovery.inserted"
+stage = "cts"
+label = "repair_last: recovery inserted"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_last.recovery.measures"
+stage = "cts"
+label = "repair_last: recovery measures"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_last.recovery.passes"
+stage = "cts"
+label = "repair_last: recovery passes"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_last.recovery.removed"
+stage = "cts"
+label = "repair_last: recovery removed"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_last.recovery.tries"
+stage = "cts"
+label = "repair_last: recovery tries"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_last.removal.kept.*"
+stage = "cts"
+label = "repair_last: kept trees"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
 key = "repair_again.nets_selected"
 stage = "cts"
 label = "repair_again: nets selected"
@@ -5272,6 +7026,188 @@ unit = "dbu"
 digits = 0
 better = "lower"
 change = { pct = 1 }
+
+[[metric]]
+key = "repair_again.netlist.area_um2"
+stage = "cts"
+label = "repair_again netlist: area"
+unit = "um2"
+digits = 1
+better = "lower"
+change = { pct = 0.5 }
+
+[[metric]]
+key = "repair_again.netlist.cell_mix.buffers"
+stage = "cts"
+label = "repair_again netlist: buffers in the mix"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_again.netlist.cell_mix.flops"
+stage = "cts"
+label = "repair_again netlist: flops in the mix"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_again.netlist.cell_mix.inverters"
+stage = "cts"
+label = "repair_again netlist: inverters"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_again.netlist.cell_mix.other"
+stage = "cts"
+label = "repair_again netlist: other cells in the mix"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_again.netlist.cells"
+stage = "cts"
+label = "repair_again netlist: cells"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_again.netlist.clock_gates"
+stage = "cts"
+label = "repair_again netlist: clock gates"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_again.netlist.flop_area_share"
+stage = "cts"
+label = "repair_again netlist: flop area share"
+unit = ""
+digits = 3
+better = "none"
+
+[[metric]]
+key = "repair_again.netlist.flops"
+stage = "cts"
+label = "repair_again netlist: flops"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_again.netlist.instance_pins"
+stage = "cts"
+label = "repair_again netlist: instance pins"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_again.netlist.largest_fanout"
+stage = "cts"
+label = "repair_again netlist: largest fanout"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_again.netlist.latches"
+stage = "cts"
+label = "repair_again netlist: latches"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_again.netlist.logic_depth"
+stage = "cts"
+label = "repair_again netlist: logic depth"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_again.netlist.nets"
+stage = "cts"
+label = "repair_again netlist: nets"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_again.netlist.ports"
+stage = "cts"
+label = "repair_again netlist: ports"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_again.recovery.candidates"
+stage = "cts"
+label = "repair_again: recovery candidates"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_again.recovery.inserted"
+stage = "cts"
+label = "repair_again: recovery inserted"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_again.recovery.measures"
+stage = "cts"
+label = "repair_again: recovery measures"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_again.recovery.passes"
+stage = "cts"
+label = "repair_again: recovery passes"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_again.recovery.removed"
+stage = "cts"
+label = "repair_again: recovery removed"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_again.recovery.tries"
+stage = "cts"
+label = "repair_again: recovery tries"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_again.removal.kept.*"
+stage = "cts"
+label = "repair_again: kept trees"
+unit = ""
+digits = 0
+better = "none"
 
 [[metric]]
 key = "repair_third.nets_selected"
@@ -5585,6 +7521,188 @@ better = "lower"
 change = { pct = 1 }
 
 [[metric]]
+key = "repair_third.netlist.area_um2"
+stage = "cts"
+label = "repair_third netlist: area"
+unit = "um2"
+digits = 1
+better = "lower"
+change = { pct = 0.5 }
+
+[[metric]]
+key = "repair_third.netlist.cell_mix.buffers"
+stage = "cts"
+label = "repair_third netlist: buffers in the mix"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_third.netlist.cell_mix.flops"
+stage = "cts"
+label = "repair_third netlist: flops in the mix"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_third.netlist.cell_mix.inverters"
+stage = "cts"
+label = "repair_third netlist: inverters"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_third.netlist.cell_mix.other"
+stage = "cts"
+label = "repair_third netlist: other cells in the mix"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_third.netlist.cells"
+stage = "cts"
+label = "repair_third netlist: cells"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_third.netlist.clock_gates"
+stage = "cts"
+label = "repair_third netlist: clock gates"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_third.netlist.flop_area_share"
+stage = "cts"
+label = "repair_third netlist: flop area share"
+unit = ""
+digits = 3
+better = "none"
+
+[[metric]]
+key = "repair_third.netlist.flops"
+stage = "cts"
+label = "repair_third netlist: flops"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_third.netlist.instance_pins"
+stage = "cts"
+label = "repair_third netlist: instance pins"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_third.netlist.largest_fanout"
+stage = "cts"
+label = "repair_third netlist: largest fanout"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_third.netlist.latches"
+stage = "cts"
+label = "repair_third netlist: latches"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_third.netlist.logic_depth"
+stage = "cts"
+label = "repair_third netlist: logic depth"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_third.netlist.nets"
+stage = "cts"
+label = "repair_third netlist: nets"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_third.netlist.ports"
+stage = "cts"
+label = "repair_third netlist: ports"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_third.recovery.candidates"
+stage = "cts"
+label = "repair_third: recovery candidates"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_third.recovery.inserted"
+stage = "cts"
+label = "repair_third: recovery inserted"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_third.recovery.measures"
+stage = "cts"
+label = "repair_third: recovery measures"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_third.recovery.passes"
+stage = "cts"
+label = "repair_third: recovery passes"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_third.recovery.removed"
+stage = "cts"
+label = "repair_third: recovery removed"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_third.recovery.tries"
+stage = "cts"
+label = "repair_third: recovery tries"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_third.removal.kept.*"
+stage = "cts"
+label = "repair_third: kept trees"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
 key = "repair_fourth.nets_selected"
 stage = "cts"
 label = "repair_fourth: nets selected"
@@ -5894,6 +8012,188 @@ unit = "dbu"
 digits = 0
 better = "lower"
 change = { pct = 1 }
+
+[[metric]]
+key = "repair_fourth.netlist.area_um2"
+stage = "cts"
+label = "repair_fourth netlist: area"
+unit = "um2"
+digits = 1
+better = "lower"
+change = { pct = 0.5 }
+
+[[metric]]
+key = "repair_fourth.netlist.cell_mix.buffers"
+stage = "cts"
+label = "repair_fourth netlist: buffers in the mix"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_fourth.netlist.cell_mix.flops"
+stage = "cts"
+label = "repair_fourth netlist: flops in the mix"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_fourth.netlist.cell_mix.inverters"
+stage = "cts"
+label = "repair_fourth netlist: inverters"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_fourth.netlist.cell_mix.other"
+stage = "cts"
+label = "repair_fourth netlist: other cells in the mix"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_fourth.netlist.cells"
+stage = "cts"
+label = "repair_fourth netlist: cells"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_fourth.netlist.clock_gates"
+stage = "cts"
+label = "repair_fourth netlist: clock gates"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_fourth.netlist.flop_area_share"
+stage = "cts"
+label = "repair_fourth netlist: flop area share"
+unit = ""
+digits = 3
+better = "none"
+
+[[metric]]
+key = "repair_fourth.netlist.flops"
+stage = "cts"
+label = "repair_fourth netlist: flops"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_fourth.netlist.instance_pins"
+stage = "cts"
+label = "repair_fourth netlist: instance pins"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_fourth.netlist.largest_fanout"
+stage = "cts"
+label = "repair_fourth netlist: largest fanout"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_fourth.netlist.latches"
+stage = "cts"
+label = "repair_fourth netlist: latches"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_fourth.netlist.logic_depth"
+stage = "cts"
+label = "repair_fourth netlist: logic depth"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_fourth.netlist.nets"
+stage = "cts"
+label = "repair_fourth netlist: nets"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_fourth.netlist.ports"
+stage = "cts"
+label = "repair_fourth netlist: ports"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_fourth.recovery.candidates"
+stage = "cts"
+label = "repair_fourth: recovery candidates"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_fourth.recovery.inserted"
+stage = "cts"
+label = "repair_fourth: recovery inserted"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_fourth.recovery.measures"
+stage = "cts"
+label = "repair_fourth: recovery measures"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_fourth.recovery.passes"
+stage = "cts"
+label = "repair_fourth: recovery passes"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_fourth.recovery.removed"
+stage = "cts"
+label = "repair_fourth: recovery removed"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_fourth.recovery.tries"
+stage = "cts"
+label = "repair_fourth: recovery tries"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_fourth.removal.kept.*"
+stage = "cts"
+label = "repair_fourth: kept trees"
+unit = ""
+digits = 0
+better = "none"
 
 [[metric]]
 key = "place_check.hpwl_dbu"
@@ -6547,6 +8847,15 @@ key = "droute.rules"
 ignore = true
 
 [[metric]]
+key = "droute.access_conflicts"
+stage = "routing"
+label = "droute: access conflicts"
+unit = ""
+digits = 0
+better = "lower"
+change = { abs = 1 }
+
+[[metric]]
 key = "elaborate.tops"
 ignore = true
 
@@ -6577,6 +8886,14 @@ ignore = true
 [[metric]]
 key = "io_latency.clocks"
 ignore = true
+
+[[metric]]
+key = "io_latency.clocks.*.old_ps"
+stage = "cts"
+label = "io_latency: clock old latency"
+unit = "ps"
+digits = 1
+better = "none"
 
 [[metric]]
 key = "load.libraries"
@@ -6621,6 +8938,114 @@ ignore = true
 [[metric]]
 key = "timing_route.files"
 ignore = true
+
+[[metric]]
+key = "halos.blockages"
+stage = "placement"
+label = "halos: blockages"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "halos.fixed"
+stage = "placement"
+label = "halos: fixed"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "halos.macros"
+stage = "placement"
+label = "halos: macros"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "legalize_halo.cells"
+stage = "placement"
+label = "legalize_halo: cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "legalize_halo.cells_moved"
+stage = "placement"
+label = "legalize_halo: cells moved"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "legalize_halo.fallbacks"
+stage = "placement"
+label = "legalize_halo: fallbacks"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "legalize_halo.grown"
+stage = "placement"
+label = "legalize_halo: grown"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "legalize_halo.hpwl_dbu"
+stage = "placement"
+label = "legalize_halo: hpwl"
+unit = "dbu"
+digits = 0
+better = "lower"
+change = { pct = 1 }
+
+[[metric]]
+key = "legalize_halo.max_disp_dbu"
+stage = "placement"
+label = "legalize_halo: max disp"
+unit = "dbu"
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "legalize_halo.mean_disp_dbu"
+stage = "placement"
+label = "legalize_halo: mean disp"
+unit = "dbu"
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "place_macros.placed"
+stage = "placement"
+label = "place_macros: placed"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "place_macros.replaced"
+stage = "placement"
+label = "place_macros: replaced"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "place_macros.skipped"
+stage = "placement"
+label = "place_macros: skipped"
+unit = ""
+digits = 0
+better = "none"
 
 [[metric]]
 key = "cost.*.wall_s"

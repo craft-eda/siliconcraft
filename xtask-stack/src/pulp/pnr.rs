@@ -7,7 +7,7 @@
 //! each black box is an instance of its view, `floorplan.init` takes the macros as movable
 //! blocks, and `floorplan.place_macros` with the placer of the macro data places and fixes them
 //! right after it (`--macro-placer mixed`: the mixed-size global placement does). Each variant runs the synthesis steps of `bench corpus synth` (full
-//! stage C, one `sc run --from S --to S` per step, resuming from the run of the step before),
+//! buffering, one `sc run --from S --to S` per step, resuming from the run of the step before),
 //! then `design.flatten` (`floorplan.init` refuses a design with a module instance),
 //! `floorplan.init` (`pins = "none"`), `floorplan.tapcells` (the tap cell, distance and end cap of
 //! the kit, as the reference platform sets them), the power grid steps of the kit
@@ -47,7 +47,7 @@
 //! (`set_args`), the per-step process measurement (`measure`) and the small helpers around
 //! them are written again here in reduced form, because `synth.rs` keeps them private to its
 //! own module. The step list itself (paths and commands) is the one piece that must read the
-//! same as `synth.rs`'s `BACK_STEPS` in full stage C mode, since the whole point is to continue
+//! same as `synth.rs`'s `BACK_STEPS` in full buffering mode, since the whole point is to continue
 //! the same synthesis flow into placement.
 
 use std::collections::BTreeMap;
@@ -61,7 +61,7 @@ use serde::{Deserialize, Serialize};
 use super::budget::{self, Plan, StageRow};
 use super::elaborate::{git, load_average, machine, read, select, sha256_hex};
 use super::filelist;
-use super::kit::{CtsKit, Kit, PdnKit, StageCKit, TapKit};
+use super::kit::{BufferingKit, CtsKit, Kit, PdnKit, TapKit};
 use super::manifest::{MANIFEST, Manifest, Variant, generate};
 use super::phases;
 use super::proctree::{Killed, Measured};
@@ -80,7 +80,7 @@ use crate::synth_area::{LibCells, design_totals, flow_text_with, liberty_files_c
 /// The version of the row layout of a pnr sweep.
 pub(crate) const SCHEMA_VERSION: u32 = 1;
 
-/// The synthesis steps, as `bench corpus synth` runs them in full stage C mode (`synth.rs`,
+/// The synthesis steps, as `bench corpus synth` runs them in full buffering mode (`synth.rs`,
 /// `BACK_STEPS`). Duplicated here: see the module doc for why.
 const SYNTH_STEPS: [(&str, &str); 13] = [
     ("lower", "synth.lower"),
@@ -116,7 +116,7 @@ const DRC_NO_WIRE_KNOBS: &str =
 /// assignment design page).
 /// `split_ties` runs before the first global placement: each load of a shared tie cell gets a tie
 /// cell of its own, and the placer puts each next to its load.
-/// The buffers of stage C stay through global placement: without them the placer pulls the sinks
+/// The buffers of `opt.buffer` stay through global placement: without them the placer pulls the sinks
 /// of the large nets together and the repair then adds them all back (measured on the sizing and
 /// buffering design page). The design rules are repaired on the second placement
 /// (`opt.repair_design`, which takes out the inserted trees that violate), legalisation places the
@@ -1533,13 +1533,13 @@ fn back_steps_timed(
 }
 
 /// The `--set` arguments of a variant, without the thread count: the Slang options as knobs,
-/// the `dont_use` list, the stage C knobs of the kit (always full stage C) and the clock and
+/// the `dont_use` list, the buffering knobs of the kit (always full buffering) and the clock and
 /// resets of the variant from the table (`bench corpus synth` passes the same, so
 /// `synth.hold_constants` finds the reset). A variant without an entry gets none.
 fn set_args(
     v: &Variant,
     dont_use: &[String],
-    stage_c: &StageCKit,
+    buffering: &BufferingKit,
     table: &BTreeMap<String, EquivEntry>,
 ) -> Result<Vec<String>> {
     let applied = slang_args::translate(&v.slang_args)?;
@@ -1553,7 +1553,7 @@ fn set_args(
         "synth.dont_use={}",
         serde_json::to_string(dont_use)?
     ));
-    out.extend(stage_c.sets()?);
+    out.extend(buffering.sets()?);
     if let Some(entry) = table.get(&v.id) {
         for set in equiv_sets(entry)? {
             out.push("--set".to_owned());
@@ -1687,7 +1687,7 @@ struct Env<'a> {
     pkg: &'a Path,
     logs: &'a Path,
     dont_use: &'a [String],
-    stage_c_kit: &'a StageCKit,
+    buffering_kit: &'a BufferingKit,
     /// The target density of the global placements of the kit.
     place_density: f64,
     tracks: &'a [crate::pulp::kit::TrackRow],
@@ -1751,15 +1751,15 @@ fn prepare(env: &Env, v: &Variant, sdc_period_ps: Option<u64>) -> Result<Prepare
     // constraint file with the reference driving cell and load and the units of the kit.
     let text = timing::kit_sdc(
         &read(&sdc)?,
-        &env.stage_c_kit.sdc_units(env.o.kit),
+        &env.buffering_kit.sdc_units(env.o.kit),
         sdc_period_ps,
     )?;
     let sdc = work.join(KEPT_SDC);
     std::fs::write(&sdc, text)?;
     let mut fp = FloorplanRecord::new(
-        &env.stage_c_kit.site,
+        &env.buffering_kit.site,
         env.place_density,
-        &env.stage_c_kit.io_layers,
+        &env.buffering_kit.io_layers,
         &env.o.extra_sets,
         env.tracks,
     );
@@ -1804,7 +1804,7 @@ fn prepare(env: &Env, v: &Variant, sdc_period_ps: Option<u64>) -> Result<Prepare
     let flow_text = flow_text_with(&job, &sclibs, &back, black_boxes.as_ref())?;
     let flow = work.join("flow.toml");
     std::fs::write(&flow, flow_text)?;
-    let sets = set_args(v, env.dont_use, env.stage_c_kit, env.equiv)?;
+    let sets = set_args(v, env.dont_use, env.buffering_kit, env.equiv)?;
     std::fs::write(work.join("sets.txt"), sets.join("\n"))?;
     let macros = fp.macro_flow();
     Ok(Prepared {
@@ -2614,7 +2614,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
         logs: &logs,
         dont_use: &dont_use,
         timer_knobs: &timer_knobs,
-        stage_c_kit: &kit.stage_c,
+        buffering_kit: &kit.buffering,
         place_density,
         tracks: &tracks,
         tap: &tap,
@@ -2988,7 +2988,7 @@ mod tests {
 
     #[test]
     fn the_flow_carries_the_clock_and_resets_of_a_variant_with_an_entry() {
-        let kit = crate::pulp::kit::StageCKit::new(
+        let kit = crate::pulp::kit::BufferingKit::new(
             "sky130_hd",
             &["sky130_fd_sc_hd__buf_2".to_owned()],
             Some("unithd"),
@@ -3019,7 +3019,7 @@ mod tests {
 
     #[test]
     fn timing_wire_is_a_step_knob_and_never_a_global_set() {
-        let kit = crate::pulp::kit::StageCKit::new(
+        let kit = crate::pulp::kit::BufferingKit::new(
             "sky130_hd",
             &["sky130_fd_sc_hd__buf_2".to_owned()],
             Some("unithd"),
@@ -4231,7 +4231,7 @@ mod tests {
         )
         .unwrap();
         let at = |c: &str| text.find(&format!("command = \"{c}\"")).unwrap();
-        // The buffers of stage C stay through global placement.
+        // The buffers of `opt.buffer` stay through global placement.
         assert!(!text.contains("opt.remove_buffers"), "{text}");
         assert!(at("floorplan.tapcells") < at("place.global"), "{text}");
         assert!(at("place.global") < at("opt.repair_design"), "{text}");
@@ -4545,7 +4545,7 @@ mod tests {
         )
         .unwrap();
         let logs = tmp.path().join("logs");
-        let kit = StageCKit {
+        let kit = BufferingKit {
             buffers: vec![],
             site: String::new(),
             io_layers: crate::pulp::kit::IoLayers::default(),
@@ -4589,7 +4589,7 @@ mod tests {
             pkg: &pkg,
             logs: &logs,
             dont_use: &[],
-            stage_c_kit: &kit,
+            buffering_kit: &kit,
             place_density: 0.6,
             tracks: &[],
             tap: &tap,

@@ -55,7 +55,7 @@ tielo = { cell = "sky130_fd_sc_hd__conb_1", pin = "LO" }
 # outputs in fF. Proposed placeholders until a design SDC exists.
 driving_cell = "sky130_fd_sc_hd__buf_2"
 load_ff = 10.0
-# Stage C (`opt.buffer`) in the corpus flow of `bench corpus synth`: the buffers it may insert
+# `opt.buffer` in the corpus flow of `bench corpus synth`: the buffers it may insert
 # (`opt.buffers`: the plain buffer cells `buf_<n>`; no clock buffers, no delay cells), the row
 # site and the I/O pin layers of its trial placement (`synth.wire.site`,
 # `synth.wire.io_layers_horizontal`, `synth.wire.io_layers_vertical`), also the pin layers of
@@ -128,7 +128,7 @@ route_reserve = { max = 0.8, min = 0.8 }
 # the knob default is 1.0): 0.6, the value the reference flow uses on these designs. Against 0.7 it
 # takes ibex.minimal from 7 712 to 3 009 detailed-route violations after 32 repair iterations.
 place_density = 0.6
-# The estimate of a timing flow with a wire model (`cargo xtask bench place-eval`, stage C of
+# The estimate of a timing flow with a wire model (`cargo xtask bench place-eval`, `opt.buffer` of
 # the corpus flows): the knobs
 # `wire.signal_r_kohm_per_um` and `wire.signal_c_ff_per_um`, and `wire.clock_r_kohm_per_um` and
 # `wire.clock_c_ff_per_um`, in kOhm and fF per um. flow/platforms/sky130hd/setRC.tcl of
@@ -201,7 +201,7 @@ cell_lefs = ["asap7sc7p5t_28_R_1x_220121a.lef"]
 # `ICG*`, so that synthesis maps clock gates to the integrated clock-gate cells of the kit (an
 # owner decision). The scan flops (`SDF*`) stay out, as in that list.
 dont_use = ["*x1p*_ASAP7*", "*xp*_ASAP7*", "SDF*"]
-# Stage C (`opt.buffer`) in the corpus flow: the buffers it may insert (the `BUF` cells of the
+# `opt.buffer` in the corpus flow: the buffers it may insert (the `BUF` cells of the
 # INVBUF library file; the `x1p` and `xp` cells are out by `dont_use`), the only CORE site of the
 # cell LEF and the layer of the I/O pins of the trial placement (a routing layer of the tech
 # LEF).
@@ -320,7 +320,7 @@ via_rc = [
 # 12 (`set_wire_rc -clock -resistance 2.14161E-02 -capacitance 1.45426E-01`) of the same file at
 # the same commit, the values the OpenROAD reference flow reads. With
 # these values set, no layer range (`wire.signal_layer_range`, `wire.clock_layer_range`) is used
-# or needed. `bench place-eval`, `bench cts-compare` and stage C of the corpus flows pass them.
+# or needed. `bench place-eval`, `bench cts-compare` and `opt.buffer` of the corpus flows pass them.
 wire_signal = { resistance_kohm_per_um = 2.65684E-02, capacitance_ff_per_um = 1.65790E-01 }
 wire_clock = { resistance_kohm_per_um = 2.14161E-02, capacitance_ff_per_um = 1.45426E-01 }
 

@@ -8,6 +8,7 @@
 pub(crate) mod budget;
 pub(crate) mod elaborate;
 pub(crate) use elaborate::{load_average, physical_cores};
+pub(crate) mod buffering;
 pub(crate) mod endpoints;
 pub(crate) mod filelist;
 pub(crate) mod kit;
@@ -21,7 +22,6 @@ mod profile;
 pub(crate) mod results;
 pub(crate) mod signoff;
 pub(crate) mod slang_args;
-pub(crate) mod stage_c;
 pub(crate) mod stale;
 pub(crate) mod step_output;
 pub(crate) mod summary;
@@ -141,11 +141,11 @@ pub enum Action {
         #[arg(long, value_enum, default_value = "sky130")]
         kit: kit::Kit,
         /// What the flow does between the technology map and the check: `full` (default)
-        /// uniquifies the design and runs `opt.buffer` with a design-rule count before and
-        /// after, `uniquify` only the copies, `off` neither (the flow as it was before stage
-        /// C, the baseline of the cost of the copies).
+        /// uniquifies the design, maps for delay and runs `opt.buffer` with a design-rule count
+        /// before and after, `delay-map` only the copies and the delay map, `off` neither (the
+        /// baseline of the cost of the copies).
         #[arg(long, value_enum, default_value = "full")]
-        stage_c: synth::StageC,
+        buffering: synth::Buffering,
         /// `run.threads` of every `sc run` of the flow. Default: the physical cores of the host
         /// (the distinct core ids of `/sys/devices/system/cpu`; the logical count when the
         /// topology cannot be read). The sweep file records it. A `--set run.threads=N` is
@@ -163,7 +163,7 @@ pub enum Action {
         period_ps: Option<u64>,
         /// Keep the sign-off files of each variant in `signoff/` of its folder: the trial
         /// placement `opt.buffer` ends on as DEF (`def_out`), the netlist and the constraint
-        /// file the flow read. Needs `--stage-c full`; refused with `--record`, because the file
+        /// file the flow read. Needs `--buffering full`; refused with `--record`, because the file
         /// is written inside the measured buffer step.
         #[arg(long)]
         signoff: bool,
@@ -181,7 +181,7 @@ pub enum Action {
         main: String,
     },
     /// Takes each `pnr` variant (an SDC and no memory macro) through the synthesis flow of
-    /// `synth` (full stage C), then `floorplan.init` (utilisation 0.5, the corpus value),
+    /// `synth` (full buffering), then `floorplan.init` (utilisation 0.5, the corpus value),
     /// `place.global`, `place.legalize`, `place.detailed` and `place.check` (`require =
     /// "legal"`), and writes a result file (tracking only). The flow runs once, at
     /// `--threads N`; the row holds cells, HPWL, overflow, wall time, CPU time and peak memory,
@@ -446,7 +446,7 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
             equiv_time,
             equiv_engine,
             kit,
-            stage_c,
+            buffering,
             threads,
             set,
             period_ps,
@@ -477,7 +477,7 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
                     None
                 },
                 kit: *kit,
-                stage_c: *stage_c,
+                buffering: *buffering,
                 threads: threads.map_or_else(elaborate::physical_cores, |t| t.max(1)),
                 extra_sets: set.clone(),
                 period_ps: *period_ps,

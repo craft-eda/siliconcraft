@@ -85,9 +85,11 @@ impl Panel {
             Self::Properties => "eda-cell",
             Self::Diagnostics => "info",
             Self::History => "history",
-            Self::Metrics | Self::SlackHistogram => "chart-column",
+            Self::Metrics => "chart-column",
+            Self::SlackHistogram => "chart-no-axes-column",
             Self::Console => "square-dashed",
-            Self::TimingPaths | Self::PathInspector => "eda-timing-path",
+            Self::TimingPaths => "eda-timing-path",
+            Self::PathInspector => "route",
         }
     }
 }

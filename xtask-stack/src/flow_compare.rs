@@ -128,7 +128,7 @@ struct Spec {
     note: &'static str,
 }
 
-const N_SYNTH: &str = "Both from the written netlist with the Liberty areas of the kit. Ours includes the buffer trees of stage C (opt.buffer) and ties; ORFS is Yosys and ABC with no buffering. Not like for like: each tool's own synthesis.";
+const N_SYNTH: &str = "Both from the written netlist with the Liberty areas of the kit. Ours includes the buffer trees of opt.buffer and ties; ORFS is Yosys and ABC with no buffering. Not like for like: each tool's own synthesis.";
 const N_PLACE: &str = "Half perimeter over the signal and clock nets, same definition, after detailed placement and before the clock tree. ORFS placement is timing and routability driven at the platform density 0.60 with its repair and sizing inside; ours is wirelength driven at target density 1.0 with design rule repair and no gate sizing.";
 const N_CTS_STA: &str = "OpenSTA inside OpenROAD on each post-CTS DEF: propagated clocks, the same placement wire estimate with the platform RC. Same measure; ORFS trees also went through repair_timing (hold buffers and sizing); ours went through the timing and hold steps of the flow, which come after the clock tree.";
 const N_CTS_SLACK: &str = "OpenSTA inside OpenROAD on each post-CTS DEF, same script on both sides: propagated real clock, the same placement wire estimate with the platform RC, and the I/O delays moved by the median late rising arrival of the register clock pins of their clock (the rule of timing.set_io_latency, written in Tcl for both sides, so ours is not read from our timer; the clock groups and other clock constraints of the SDC stay). Same measure on different netlists; ORFS ran repair_timing at CTS, ours the flow steps after the tree.";

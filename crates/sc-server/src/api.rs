@@ -292,9 +292,9 @@ async fn cmd_run(
         for def in registry.knobs() {
             knobs.insert(def.name.clone(), def.default.clone());
         }
-        // The knobs of the served timer, from the snapshot, so a command gives one answer for a
-        // content id whether or not the timer is built.
-        for (k, v) in sc_app::served_timing::knobs_for(&view.snapshot).iter() {
+        // The knobs of the view: the ones its timer is built with, so a command gives one answer
+        // for a content id whether or not the timer is built.
+        for (k, v) in view.knobs.iter() {
             knobs.insert(k.clone(), v.clone());
         }
         let mut ctx = sc_kernel::Ctx::new(sc_db::Db::from_snapshot(&view.snapshot));
