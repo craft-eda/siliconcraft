@@ -28,7 +28,7 @@ use super::proctree::{Killed, Measured};
 use super::results::{DIRTY_ARGS, Machine, Skipped, Status, output_dir, utc_stamp, write_new};
 use super::slang_args;
 use super::stage_c::{self, StageCRow};
-use super::step_output::step_output;
+use super::step_output::{checkpoint_bytes, step_output};
 use super::summary;
 use super::timing::{self, TimingOutcome, TimingRow};
 use crate::synth_area::{LibCells, Totals, design_totals, flow_text_with, liberty_files_cells};
@@ -415,6 +415,10 @@ pub(crate) struct StepRow {
     /// The phases of the step, from `phases.json` of its run directory; empty when it wrote none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub phases: Vec<PhaseRow>,
+    /// The size in bytes of the checkpoint the step wrote in its run directory, read right
+    /// after the step; absent when it wrote none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_bytes: Option<u64>,
 }
 
 /// One variant through the flow.
@@ -925,6 +929,7 @@ fn failed_step(step: &str, status: Status, why: String) -> (StepRow, Failure) {
         first_error: Some(why.clone()),
         loadavg: None,
         phases: Vec::new(),
+        output_bytes: None,
     };
     (row, (step.to_owned(), status, Some(why), None))
 }
@@ -1061,6 +1066,7 @@ fn run_steps(
             first_error: first_error.clone(),
             loadavg: None,
             phases: phases::read(&work.join(format!("run-{step}"))),
+            output_bytes: checkpoint_bytes(&work.join(format!("run-{step}")), step),
         });
         println!(
             "{}: {step} {} {:.1} s wall {:.1} s CPU {} MiB {}",
@@ -1539,6 +1545,7 @@ fn run_timing(
             first_error: why.clone(),
             loadavg: None,
             phases: Vec::new(),
+            output_bytes: None,
         });
     }
     result.steps = outcomes(&rows, &codes);
@@ -2173,6 +2180,7 @@ mod tests {
             first_error: None,
             loadavg: None,
             phases: Vec::new(),
+            output_bytes: None,
         }
     }
 

@@ -67,7 +67,7 @@ use super::phases;
 use super::proctree::{Killed, Measured};
 use super::results::{DIRTY_ARGS, Machine, Skipped, Status, output_dir, utc_stamp, write_new};
 use super::slang_args;
-use super::step_output::step_output;
+use super::step_output::{checkpoint_bytes, step_output};
 use super::summary;
 use super::synth::{
     DELAY_MAP_KNOBS, EQUIV_TABLE, EquivEntry, StepRow, WALL_FACTOR, equiv_sets, equiv_table,
@@ -1629,6 +1629,7 @@ fn failed_step(step: &str, status: Status, why: String) -> (StepRow, Failure) {
         first_error: Some(why.clone()),
         loadavg: None,
         phases: Vec::new(),
+        output_bytes: None,
     };
     (row, (step.to_owned(), status, Some(why), None))
 }
@@ -2018,6 +2019,7 @@ fn run_thread(
             first_error: first_error.clone(),
             loadavg: Some(load),
             phases: phases::read(&run_dir.join(format!("run-{step}"))),
+            output_bytes: checkpoint_bytes(&run_dir.join(format!("run-{step}")), step),
         });
         if status != Status::Ok {
             failure = Some(((*step).to_owned(), status, first_error, code));
@@ -4545,6 +4547,7 @@ mod tests {
             first_error: None,
             loadavg: None,
             phases: Vec::new(),
+            output_bytes: None,
         }
     }
 

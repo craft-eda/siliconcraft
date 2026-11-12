@@ -3,7 +3,7 @@
 # (`xtask-stack/src/bench_metrics.rs`), which fails on a numeric leaf that has no entry here.
 #
 # key          `<step>.<path of the leaf in the step output>`, or `cost.<step>.<measure>` with the
-#              measure `wall_s`, `cpu_s`, `max_rss_mib`, `efficiency` or `speedup`. A `*` segment
+#              measure `wall_s`, `cpu_s`, `max_rss_mib`, `output_bytes`, `efficiency` or `speedup`. A `*` segment
 #              matches one segment; a last `*` matches the rest of the key.
 # stage        `synth`, `placement`, `cts` or `routing`: the page the metric is drawn on. An entry
 #              `cost.*.<measure>` has none: the stage of a cost key is that of its step
@@ -2164,6 +2164,32 @@ digits = 3
 better = "none"
 
 [[metric]]
+key = "floorplan.die_area_um2"
+stage = "placement"
+label = "floorplan: die area"
+unit = "um2"
+digits = 0
+better = "lower"
+change = { pct = 0.5 }
+
+[[metric]]
+key = "floorplan.core_area_um2"
+stage = "placement"
+label = "floorplan: core area"
+unit = "um2"
+digits = 0
+better = "lower"
+change = { pct = 0.5 }
+
+[[metric]]
+key = "floorplan.sites"
+stage = "placement"
+label = "floorplan: sites"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
 key = "taps.taps"
 stage = "placement"
 label = "taps: taps"
@@ -2216,6 +2242,22 @@ better = "none"
 key = "pdn.built.*.vias"
 stage = "placement"
 label = "pdn: built vias"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "pdn.straps"
+stage = "placement"
+label = "pdn: straps"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "pdn.vias"
+stage = "placement"
+label = "pdn: vias"
 unit = ""
 digits = 0
 better = "none"
@@ -2380,6 +2422,24 @@ better = "lower"
 change = { pct = 1 }
 
 [[metric]]
+key = "global_first.peak_density"
+stage = "placement"
+label = "global_first: peak density"
+unit = ""
+digits = 3
+better = "lower"
+change = { abs = 0.01 }
+
+[[metric]]
+key = "global_first.congestion_overflow"
+stage = "placement"
+label = "global_first: congestion overflow"
+unit = "um"
+digits = 1
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
 key = "pins.placed"
 stage = "placement"
 label = "pins: placed"
@@ -2452,6 +2512,24 @@ unit = "dbu"
 digits = 0
 better = "lower"
 change = { pct = 1 }
+
+[[metric]]
+key = "global.peak_density"
+stage = "placement"
+label = "global: peak density"
+unit = ""
+digits = 3
+better = "lower"
+change = { abs = 0.01 }
+
+[[metric]]
+key = "global.congestion_overflow"
+stage = "placement"
+label = "global: congestion overflow"
+unit = "um"
+digits = 1
+better = "lower"
+change = { pct = 5 }
 
 [[metric]]
 key = "pins_again.placed"
@@ -2967,6 +3045,15 @@ digits = 0
 better = "none"
 
 [[metric]]
+key = "legalize.cells_moved"
+stage = "placement"
+label = "legalize: cells moved"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
 key = "legalize.grown"
 stage = "placement"
 label = "legalize: grown"
@@ -3024,6 +3111,33 @@ label = "detailed: moves"
 unit = ""
 digits = 0
 better = "none"
+
+[[metric]]
+key = "detailed.cells_moved"
+stage = "placement"
+label = "detailed: cells moved"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "detailed.mean_disp_dbu"
+stage = "placement"
+label = "detailed: mean disp"
+unit = "dbu"
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "detailed.max_disp_dbu"
+stage = "placement"
+label = "detailed: max disp"
+unit = "dbu"
+digits = 0
+better = "lower"
+change = { pct = 5 }
 
 [[metric]]
 key = "detailed.gain_dbu"
@@ -3739,6 +3853,15 @@ digits = 0
 better = "none"
 
 [[metric]]
+key = "legalize_new.cells_moved"
+stage = "placement"
+label = "legalize_new: cells moved"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
 key = "legalize_new.grown"
 stage = "placement"
 label = "legalize_new: grown"
@@ -3849,6 +3972,15 @@ better = "lower"
 change = { pct = 5 }
 
 [[metric]]
+key = "cts.buffer_levels"
+stage = "cts"
+label = "cts: buffer levels"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
 key = "cts.removed"
 stage = "cts"
 label = "cts: removed"
@@ -3925,6 +4057,24 @@ unit = "dbu"
 digits = 0
 better = "lower"
 change = { pct = 5 }
+
+[[metric]]
+key = "cts_report.buffer_levels"
+stage = "cts"
+label = "cts_report: buffer levels"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "cts_report.insertion_delay_max_ps"
+stage = "cts"
+label = "cts_report: insertion delay max"
+unit = "ps"
+digits = 1
+better = "lower"
+change = { abs = 20 }
 
 [[metric]]
 key = "cts_refine.before.latency_max_ps"
@@ -6031,6 +6181,15 @@ better = "lower"
 change = { pct = 1 }
 
 [[metric]]
+key = "groute.layers.*.vias"
+stage = "routing"
+label = "groute: layer vias"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
 key = "groute.layers.*.demand_um"
 stage = "routing"
 label = "groute: layer demand"
@@ -6167,6 +6326,33 @@ better = "lower"
 change = { pct = 5 }
 
 [[metric]]
+key = "droute.violations_per_pass.*"
+stage = "routing"
+label = "droute: violations per pass"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "droute.per_layer.*.wire_um"
+stage = "routing"
+label = "droute: layer wirelength"
+unit = "um"
+digits = 1
+better = "lower"
+change = { pct = 1 }
+
+[[metric]]
+key = "droute.per_layer.*.vias"
+stage = "routing"
+label = "droute: layer vias"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
 key = "droute.rules.*.count"
 stage = "routing"
 label = "droute: violations by rule"
@@ -6210,6 +6396,14 @@ digits = 0
 better = "lower"
 change = { pct = 10 }
 host_bound = true
+
+[[metric]]
+key = "cost.*.output_bytes"
+label = "checkpoint size"
+unit = "B"
+digits = 0
+better = "lower"
+change = { pct = 5 }
 
 [[metric]]
 key = "cost.*.efficiency"

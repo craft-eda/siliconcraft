@@ -920,6 +920,11 @@ fn step_cost(s: &synth::StepRow, threads: u32) -> StepCost {
         wall_s: s.wall_s,
         cpu_s: s.cpu_s,
         max_rss_mib: f64::from(u32::try_from(s.max_rss_mib).unwrap_or(u32::MAX)),
+        #[allow(
+            clippy::cast_precision_loss,
+            reason = "a size in bytes, far below 2^53"
+        )]
+        output_bytes: s.output_bytes.map(|b| b as f64),
     }
 }
 
@@ -3023,6 +3028,7 @@ stages = ["routing"]
                 cpu_s: 2.0 * wall_s,
                 one_thread_s: Some(0.25),
             }],
+            output_bytes: None,
         };
         let p = step_phases(&[step(1.5)]);
         let v = serde_json::to_value(&p).unwrap();

@@ -1,4 +1,7 @@
-//! The printed output of a flow step (`sc run --print-output`) as the corpus rows keep it.
+//! The printed output of a flow step (`sc run --print-output`) and the size of its checkpoint,
+//! as the corpus rows keep them.
+
+use std::path::Path;
 
 use serde_json::Value;
 
@@ -22,6 +25,16 @@ pub(crate) fn step_output(status: Status, log: &str) -> Option<Value> {
     Some(shorten(value))
 }
 
+/// The size in bytes of the checkpoint `<step>.sckpt` that the step wrote in `run_dir`
+/// (`run-<step>`), read right after the step. `None` when there is none: the step did not
+/// write one, or only the small alias of a query step in a multi-step run.
+pub(crate) fn checkpoint_bytes(run_dir: &Path, step: &str) -> Option<u64> {
+    std::fs::metadata(run_dir.join("checkpoints").join(format!("{step}.sckpt")))
+        .ok()
+        .filter(std::fs::Metadata::is_file)
+        .map(|m| m.len())
+}
+
 fn shorten(v: Value) -> Value {
     match v {
         Value::Array(a) if a.len() > MAX_ARRAY => Value::from(a.len()),
@@ -35,6 +48,25 @@ fn shorten(v: Value) -> Value {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn the_checkpoint_size_is_that_of_the_step_file_only() {
+        let dir = std::env::temp_dir().join(format!("sc-ckpt-{}", std::process::id()));
+        let cps = dir.join("checkpoints");
+        std::fs::create_dir_all(&cps).unwrap();
+        assert_eq!(checkpoint_bytes(&dir, "global"), None);
+        std::fs::write(cps.join("global.alias"), b"xx").unwrap();
+        std::fs::write(cps.join("legalize.sckpt"), vec![0u8; 7]).unwrap();
+        assert_eq!(
+            checkpoint_bytes(&dir, "global"),
+            None,
+            "an alias is not a checkpoint"
+        );
+        assert_eq!(checkpoint_bytes(&dir, "legalize"), Some(7));
+        std::fs::write(cps.join("global.sckpt"), vec![0u8; 1234]).unwrap();
+        assert_eq!(checkpoint_bytes(&dir, "global"), Some(1234));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn keeps_the_whole_json() {

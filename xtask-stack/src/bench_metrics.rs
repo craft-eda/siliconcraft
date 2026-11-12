@@ -21,7 +21,8 @@
 //! [`Registry::listed`] writes such an entry once for every step of the rows.
 //!
 //! The cost of a step comes from the runs of the row: `wall_s`, `cpu_s` and `max_rss_mib` of
-//! the run at the largest thread count, the efficiency `cpu_s / (wall_s * threads)` of that run
+//! the run at the largest thread count, `output_bytes` (the size of its checkpoint, when the
+//! run kept it), the efficiency `cpu_s / (wall_s * threads)` of that run
 //! and the speedup `wall_s` at 1 thread over `wall_s` at that count, when both runs exist.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -43,7 +44,14 @@ const STAGES: [&str; 4] = ["synth", "placement", "cts", "routing"];
 const KEY_FIELDS: [&str; 5] = ["name", "rule", "layer", "clock", "step"];
 
 /// The measures of the cost of a step.
-const COST_MEASURES: [&str; 5] = ["wall_s", "cpu_s", "max_rss_mib", "efficiency", "speedup"];
+const COST_MEASURES: [&str; 6] = [
+    "wall_s",
+    "cpu_s",
+    "max_rss_mib",
+    "output_bytes",
+    "efficiency",
+    "speedup",
+];
 
 /// Which direction of a metric is the good one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -131,6 +139,8 @@ pub(crate) struct StepCost {
     pub wall_s: f64,
     pub cpu_s: f64,
     pub max_rss_mib: f64,
+    /// The size of the checkpoint of the step in bytes, when the run kept it.
+    pub output_bytes: Option<f64>,
 }
 
 /// The registry: the metrics in file order, and every pattern (also the ignored ones) in lookup
@@ -460,6 +470,9 @@ fn cost_values(steps: &[StepCost], threads: u32) -> Vec<(String, String, f64)> {
         out.push((s.step.clone(), key("wall_s"), s.wall_s));
         out.push((s.step.clone(), key("cpu_s"), s.cpu_s));
         out.push((s.step.clone(), key("max_rss_mib"), s.max_rss_mib));
+        if let Some(b) = s.output_bytes {
+            out.push((s.step.clone(), key("output_bytes"), b));
+        }
         if threads > 0 && s.wall_s > 0.0 {
             out.push((
                 s.step.clone(),
@@ -520,6 +533,14 @@ key = "cost.*.max_rss_mib"
 ignore = true
 
 [[metric]]
+key = "cost.*.output_bytes"
+label = "Checkpoint size"
+unit = "B"
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
 key = "cost.global.efficiency"
 stage = "placement"
 label = "Efficiency"
@@ -555,6 +576,7 @@ host_bound = true
             wall_s,
             cpu_s,
             max_rss_mib: 10.0,
+            output_bytes: Some(2048.0),
         }
     }
 
@@ -628,6 +650,16 @@ host_bound = true
         let m = reg().flatten(&BTreeMap::new(), &steps[1..], 4).unwrap();
         assert!(!m.contains_key("cost.global.speedup"));
         assert_eq!(m["cost.global.efficiency"], 0.75);
+    }
+
+    #[test]
+    fn the_checkpoint_size_is_a_cost_when_the_run_kept_it() {
+        let mut c = cost("global", 4, 10.0, 30.0);
+        let m = reg().flatten(&BTreeMap::new(), &[c.clone()], 4).unwrap();
+        assert_eq!(m["cost.global.output_bytes"], 2048.0);
+        c.output_bytes = None;
+        let m = reg().flatten(&BTreeMap::new(), &[c], 4).unwrap();
+        assert!(!m.contains_key("cost.global.output_bytes"));
     }
 
     #[test]
@@ -923,7 +955,8 @@ better = "none"
                 };
                 assert_eq!(found.key, format!("cost.*.{m}"));
                 assert_eq!(found.stage, None, "{key}");
-                assert!(found.host_bound, "{key}");
+                // A size in bytes belongs to the design, not to the host.
+                assert_eq!(found.host_bound, m != "output_bytes", "{key}");
             }
         }
     }
