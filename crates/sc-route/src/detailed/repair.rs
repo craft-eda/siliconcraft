@@ -57,13 +57,14 @@
 //!    points of the pins in the clip are offered as in the search, so both pins of a clash are
 //!    free. Every reroute stays up to `endgame_inner` tries per net (WXL Alg. 11) and the marker
 //!    prices of the clip take the factor `marker_decay` after every reroute (WXL Alg. 12). The
-//!    clip keeps the best state it passed, which is below its start, and gives its old metal back when there is none. A clip starts
-//!    empty as the rounds of the reference detailed router that rip every net near a marker do:
-//!    the ripped nets have no metal in the marks until each is
-//!    routed, the pad of the preferred access via of each of their pins stays reserved, and the
-//!    owners of the violations are routed first. The prices start again from their base in each
-//!    end game; a marker costs four times the price of the shape it marks. The clips of a colour
-//!    do not overlap and run in parallel.
+//!    clip keeps the best state it passed and is written back when it has no more violations than
+//!    it started with, counted over the clip grown by the gap between clips of one colour. A clip
+//!    starts empty, as the rounds of the reference detailed router that rip every net near a
+//!    marker do: the live nets have no metal in the marks or in the clip's checker until each is
+//!    routed, their whole preferred access vias stay reserved in the marks, and the owners of the
+//!    violations are routed first. The prices start again from their base in each end game; a
+//!    marker costs four times the scheduled price of the shape it marks. The clips of a colour do
+//!    not overlap and run in parallel.
 //! 5. The regions of the check whose shapes changed are checked again; the others keep their
 //!    violations. Every violation adds `history_step` to the history of its place.
 //!
@@ -397,8 +398,9 @@ pub(super) struct Phase {
     /// the marks), and a state is a candidate for the clip's best only when every member is in.
     /// A marker costs a multiple of the scheduled shape price (`marker_at`).
     pub empty: bool,
-    /// A clip with no more violations than it started with is written back too (and a state of
-    /// the queue as good as the start is the best); else only a clip with fewer.
+    /// A clip with no more violations than it started with is written back too, and a state of
+    /// the queue as good as the start can be its best, as in the reference (it writes a clip back
+    /// unless it is worse); else only a clip with fewer.
     pub ties: bool,
 }
 
@@ -430,7 +432,7 @@ impl Phase {
             decay: o.marker_decay,
             nets: o.endgame_nets,
             empty: true,
-            ties: ties_wanted(),
+            ties: true,
         }
     }
 }
@@ -1191,10 +1193,6 @@ fn prices_at(o: &DetailedOptions, k: u32, endgame: bool) -> Prices {
         p.gap = scheduled(o.gap_cost, o.growth[1], k);
     }
     p
-}
-
-fn ties_wanted() -> bool {
-    std::env::var("SC_TIES").ok().as_deref() != Some("0")
 }
 
 /// The times the marker price of an end-game clip is the price of the shape it marks: the
