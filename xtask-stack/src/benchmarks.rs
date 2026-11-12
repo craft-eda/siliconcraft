@@ -715,6 +715,10 @@ pub(crate) struct Row {
     /// and the cost of every step, by key. Absent for what the run did not measure.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     metrics: BTreeMap<String, f64>,
+    /// The keys of `metrics` in the order of the outputs; the pages list an entry with a `*` in
+    /// it.
+    #[serde(skip)]
+    metric_order: Vec<String>,
     /// The phases of every step of the run (the one at `--threads` for a pnr row), in flow order;
     /// absent when the run recorded none.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -842,8 +846,8 @@ fn pnr_row(r: &pnr::Row, registry: &Registry) -> Result<Row> {
         .iter()
         .flat_map(|run| run.steps.iter().map(|s| step_cost(s, run.threads)))
         .collect();
-    let metrics = registry
-        .flatten(&r.outputs, &steps, last.map_or(0, |x| x.threads))
+    let (metrics, metric_order) = registry
+        .flatten_ordered(&r.outputs, &steps, last.map_or(0, |x| x.threads))
         .with_context(|| format!("the row {}", r.design_id))?;
     Ok(Row {
         design_id: r.design_id.clone(),
@@ -876,6 +880,7 @@ fn pnr_row(r: &pnr::Row, registry: &Registry) -> Result<Row> {
         cpu_s: last.map(|x| norm(x.cpu_s)),
         max_rss_mib: last.map_or(0, |x| x.max_rss_mib),
         metrics,
+        metric_order,
         phases: last.map_or_else(Vec::new, |x| step_phases(&x.steps)),
         threads: last.map(|x| x.threads).filter(|&n| n > 0),
         ..Row::default()
@@ -1042,8 +1047,8 @@ fn synth_row(r: &synth::Row, sky130: bool, threads: u32, registry: &Registry) ->
         marks.push(MARK_TIMING_FAILED);
     }
     let steps: Vec<StepCost> = r.steps.iter().map(|s| step_cost(s, threads)).collect();
-    let metrics = registry
-        .flatten(&r.outputs, &steps, threads)
+    let (metrics, metric_order) = registry
+        .flatten_ordered(&r.outputs, &steps, threads)
         .with_context(|| format!("the row {}", r.design_id))?;
     Ok(Row {
         design_id: r.design_id.clone(),
@@ -1060,6 +1065,7 @@ fn synth_row(r: &synth::Row, sky130: bool, threads: u32, registry: &Registry) ->
         cpu_s: Some(norm(r.cpu_s)),
         max_rss_mib: r.max_rss_mib,
         metrics,
+        metric_order,
         phases: step_phases(&r.steps),
         threads: Some(threads).filter(|&n| n > 0),
         equiv: r.equiv.as_ref().map(|e| e.status.clone()),
@@ -1275,7 +1281,15 @@ pub(crate) fn build(
     let mut suites: BTreeMap<String, BTreeMap<String, (&'static str, Vec<Run>)>> = BTreeMap::new();
     // The steps whose cost the rows carry: the entries `cost.*.<measure>` are listed for them.
     let mut cost_steps = BTreeSet::new();
+    // The keys of all rows, in the order they were first recorded.
+    let mut row_keys: Vec<String> = Vec::new();
+    let mut seen_keys: BTreeSet<String> = BTreeSet::new();
     for mut p in parsed {
+        for k in p.run.rows.iter().flat_map(|r| &r.metric_order) {
+            if seen_keys.insert(k.clone()) {
+                row_keys.push(k.clone());
+            }
+        }
         cost_steps.extend(
             p.run
                 .rows
@@ -1322,7 +1336,7 @@ pub(crate) fn build(
             (name, Suite { targets })
         })
         .collect();
-    let metrics = registry.listed(&cost_steps)?;
+    let metrics = registry.listed(&cost_steps, &row_keys)?;
     Ok(Output {
         git: GitInfo {
             available: git_note.is_none(),

@@ -4,7 +4,9 @@
 #
 # key          `<step>.<path of the leaf in the step output>`, or `cost.<step>.<measure>` with the
 #              measure `wall_s`, `cpu_s`, `max_rss_mib`, `output_bytes`, `efficiency` or `speedup`. A `*` segment
-#              matches one segment; a last `*` matches the rest of the key.
+#              matches one segment (a name with dots only when no entry
+#              matches it that way); a last `*` matches the rest of the key. The pages list an entry
+#              with a `*` once for every key the rows have, with the matched part in the label.
 # stage        `synth`, `placement`, `cts` or `routing`: the page the metric is drawn on. An entry
 #              `cost.*.<measure>` has none: the stage of a cost key is that of its step
 #              (`pnr::stage_of`).

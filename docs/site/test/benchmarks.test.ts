@@ -243,3 +243,17 @@ test("the table of a block has the latest value of each design and leaves out a 
     ],
   );
 });
+
+test("the expanded keys of a starred entry are drawn, one trend per key, in the listed order", () => {
+  const keys = ["droute.violations_per_pass.1", "droute.violations_per_pass.2", "groute.layers.met1.vias"];
+  const listed = keys.map((k) => entry(k, "routing", { label: `label of ${k}` }));
+  const extra = registryMetrics({ metrics: listed }, "routing");
+  assert.deepEqual(extra.map((m) => m.key), keys);
+  const t = target("h", [
+    run("a", "h", [row("d", { metrics: { [keys[0]!]: 9, [keys[1]!]: 4, [keys[2]!]: 7 } })]),
+    run("b", "h", [row("d", { metrics: { [keys[0]!]: 8, [keys[1]!]: 3, [keys[2]!]: 7 } })]),
+  ]);
+  const groups = stageGroups(t, extra);
+  assert.deepEqual(groups.map((g) => g.step), ["droute", "groute"]);
+  assert.deepEqual(trendData(t, extra).values[keys[1]!], [[4, 3]]);
+});

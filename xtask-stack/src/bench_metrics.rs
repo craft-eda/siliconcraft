@@ -4,7 +4,8 @@
 //! A registry entry names a number by a key, `<step>.<json path>` for a leaf of the printed
 //! output of a flow step (`pulp/step_output.rs`) or `cost.<step>.<measure>` for the cost of a
 //! step. A `*` segment matches one segment of the key; as the last segment it matches the rest
-//! of the key (the keys of a map, which may hold dots). An entry with `ignore = true` names
+//! of the key (the keys of a map, which may hold dots). A key that no entry matches that way
+//! may have a name with dots in the place of a `*` (a clock `clk.core`). An entry with `ignore = true` names
 //! leaves that are not metrics (coordinates, per-cell histograms); it needs no more fields.
 //! When several entries match a key, the one with the fewest `*` wins, then the first in the
 //! file.
@@ -115,6 +116,13 @@ struct File {
     metric: Vec<Raw>,
 }
 
+/// The numbers of a row and their keys in recorded order.
+#[derive(Default)]
+struct Flat {
+    values: BTreeMap<String, f64>,
+    order: Vec<String>,
+}
+
 /// What a key is registered as.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Hit {
@@ -209,12 +217,20 @@ impl Registry {
 
     /// The metrics as the pages list them: the entries in file order, an entry
     /// `cost.*.<measure>` once for every step of `steps` (in order) with the stage of the step
-    /// and the step in its label.
-    pub(crate) fn listed(&self, steps: &BTreeSet<String>) -> Result<Vec<Metric>> {
+    /// and the step in its label, and any other entry with a `*` once for every key of `keys`
+    /// (the keys of the rows, in the order they were recorded) that it matches, with the matched
+    /// parts in its label. The keys of one entry go by their numeric parts as numbers and by
+    /// their named parts in the order they were first recorded. An entry no key matches is left
+    /// out.
+    pub(crate) fn listed(&self, steps: &BTreeSet<String>, keys: &[String]) -> Result<Vec<Metric>> {
         let mut out = Vec::new();
         for m in &self.metrics {
-            if m.stage.is_some() {
+            if m.stage.is_some() && !m.key.contains('*') {
                 out.push(m.clone());
+                continue;
+            }
+            if m.stage.is_some() {
+                out.extend(self.expanded(m, keys));
                 continue;
             }
             for step in steps {
@@ -235,6 +251,54 @@ impl Registry {
         Ok(out)
     }
 
+    /// The entry `m` (a key with a `*`) once for every key of `keys` it is the entry of.
+    fn expanded(&self, m: &Metric, keys: &[String]) -> Vec<Metric> {
+        let pattern: Vec<String> = m.key.split('.').map(str::to_owned).collect();
+        let mut found: Vec<(&String, Vec<String>)> = Vec::new();
+        for k in keys {
+            let segs: Vec<&str> = k.split('.').collect();
+            let Some(parts) = capture_any(&pattern, &segs) else {
+                continue;
+            };
+            // Only the keys this entry is the entry of: a more specific entry takes the others.
+            if self.lookup(k) != Some(Registered::Metric(m)) {
+                continue;
+            }
+            found.push((k, parts));
+        }
+        // The named parts by the order they first appear, per position.
+        let mut names: Vec<Vec<String>> = Vec::new();
+        for (_, parts) in &found {
+            for (i, p) in parts.iter().enumerate() {
+                if names.len() <= i {
+                    names.push(Vec::new());
+                }
+                if !names[i].contains(p) {
+                    names[i].push(p.clone());
+                }
+            }
+        }
+        let rank = |parts: &[String]| -> Vec<(u8, u64)> {
+            parts
+                .iter()
+                .enumerate()
+                .map(|(i, p)| match p.parse::<u64>() {
+                    Ok(n) => (0, n),
+                    Err(_) => (1, names[i].iter().position(|x| x == p).unwrap_or(0) as u64),
+                })
+                .collect()
+        };
+        found.sort_by_key(|(_, parts)| rank(parts));
+        found
+            .into_iter()
+            .map(|(k, parts)| Metric {
+                key: k.clone(),
+                label: format!("{} ({})", m.label, parts.join(", ")),
+                ..m.clone()
+            })
+            .collect()
+    }
+
     /// What `key` is registered as; `None` when it has no entry.
     pub(crate) fn lookup(&self, key: &str) -> Option<Registered<'_>> {
         Some(match self.hit(key)? {
@@ -248,30 +312,45 @@ impl Registry {
             return Some(*h);
         }
         let segs: Vec<&str> = key.split('.').collect();
-        self.globs
-            .iter()
-            .filter(|(p, _, _)| glob(p, &segs))
-            .min_by_key(|(_, stars, _)| *stars)
-            .map(|(_, _, h)| *h)
+        // A `*` is one segment; only a key no entry matches that way may have a name with dots.
+        [false, true].into_iter().find_map(|multi| {
+            self.globs
+                .iter()
+                .filter(|(p, _, _)| capture(p, &segs, multi).is_some())
+                .min_by_key(|(_, stars, _)| *stars)
+                .map(|(_, _, h)| *h)
+        })
     }
 
     /// The numbers of a row: every numeric leaf of `outputs` (by step), and the cost of
     /// `steps`. `threads` is the thread count of the run the cost columns are of (0: not
     /// known, no efficiency and no speedup).
+    #[cfg(test)]
     pub(crate) fn flatten(
         &self,
         outputs: &BTreeMap<String, Value>,
         steps: &[StepCost],
         threads: u32,
     ) -> Result<BTreeMap<String, f64>> {
-        let mut out = BTreeMap::new();
+        Ok(self.flatten_ordered(outputs, steps, threads)?.0)
+    }
+
+    /// The numbers of a row (as `flatten`, which tests use) and the keys in the order the outputs have them (an array in its
+    /// order, the steps by name), the cost last.
+    pub(crate) fn flatten_ordered(
+        &self,
+        outputs: &BTreeMap<String, Value>,
+        steps: &[StepCost],
+        threads: u32,
+    ) -> Result<(BTreeMap<String, f64>, Vec<String>)> {
+        let mut out = Flat::default();
         for (step, value) in outputs {
             self.leaves(step, step, value, &mut out)?;
         }
         for (step, key, v) in cost_values(steps, threads) {
             self.put(&step, &key, v, &mut out)?;
         }
-        Ok(out)
+        Ok((out.values, out.order))
     }
 
     fn leaves(
@@ -279,7 +358,7 @@ impl Registry {
         step: &str,
         key: &str,
         v: &Value,
-        out: &mut BTreeMap<String, f64>,
+        out: &mut Flat,
     ) -> Result<()> {
         match v {
             Value::Number(n) => {
@@ -309,7 +388,7 @@ impl Registry {
         Ok(())
     }
 
-    fn put(&self, step: &str, key: &str, v: f64, out: &mut BTreeMap<String, f64>) -> Result<()> {
+    fn put(&self, step: &str, key: &str, v: f64, out: &mut Flat) -> Result<()> {
         match self.hit(key) {
             None => bail!("the output leaf {key} of step {step} has no entry in {REGISTRY_FILE}"),
             Some(Hit::Ignored) => {}
@@ -317,7 +396,13 @@ impl Registry {
                 if self.metrics[i].stage.is_none() && pnr::stage_of(step).is_none() {
                     bail!("the step {step} of {key} is not a step of the flow: it has no stage");
                 }
-                out.insert(key.to_owned(), if v == 0.0 { 0.0 } else { v });
+                if out
+                    .values
+                    .insert(key.to_owned(), if v == 0.0 { 0.0 } else { v })
+                    .is_none()
+                {
+                    out.order.push(key.to_owned());
+                }
             }
         }
         Ok(())
@@ -451,17 +536,37 @@ fn element_names(items: &[Value]) -> Option<Vec<&str>> {
         .collect()
 }
 
-/// Whether the pattern matches the key: a `*` matches one segment, a last `*` the rest.
-fn glob(pattern: &[String], key: &[&str]) -> bool {
+/// The parts of the key that the `*` of the pattern match, in order: a `*` matches one segment
+/// (`multi` false) or one segment or more (a name with dots), a last `*` the rest of the key.
+fn capture(pattern: &[String], key: &[&str], multi: bool) -> Option<Vec<String>> {
     match (pattern.split_first(), key.split_first()) {
-        (None, None) => true,
-        (Some((p, [])), Some(_)) if p == "*" => true,
-        (Some((p, ps)), Some((k, ks))) => (p == "*" || p == k) && glob(ps, ks),
-        _ => false,
+        (None, None) => Some(Vec::new()),
+        (Some((p, [])), Some(_)) if p == "*" => Some(vec![key.join(".")]),
+        (Some((p, ps)), Some(_)) if p == "*" => {
+            let longest = if multi { key.len() } else { 1 };
+            (1..=longest).find_map(|n| {
+                let mut rest = capture(ps, &key[n.min(key.len())..], multi)?;
+                rest.insert(0, key[..n].join("."));
+                Some(rest)
+            })
+        }
+        (Some((p, ps)), Some((k, ks))) => {
+            if p == k {
+                capture(ps, ks, multi)
+            } else {
+                None
+            }
+        }
+        _ => None,
     }
 }
 
-/// The cost keys and values of a row: `(step, key, value)` in key order.
+/// [`capture`] the way [`Registry::lookup`] matches: one segment per `*` first, a name with
+/// dots only when that finds nothing.
+fn capture_any(pattern: &[String], key: &[&str]) -> Option<Vec<String>> {
+    capture(pattern, key, false).or_else(|| capture(pattern, key, true))
+}
+
 fn cost_values(steps: &[StepCost], threads: u32) -> Vec<(String, String, f64)> {
     let mut out = Vec::new();
     let at = |t: u32| steps.iter().filter(move |s| s.threads == t);
@@ -883,7 +988,7 @@ better = "none"
             .map(|s| (*s).to_owned())
             .collect();
         let listed: Vec<(String, Option<String>, String)> = r
-            .listed(&names)
+            .listed(&names, &[])
             .unwrap()
             .into_iter()
             .filter(|m| m.key.ends_with(".wall_s"))
@@ -911,7 +1016,7 @@ better = "none"
             "the step nonesuch of cost.nonesuch.wall_s is not a step of the flow: it has no stage"
         );
         let names: BTreeSet<String> = ["nonesuch".to_owned()].into();
-        let e = r.listed(&names).unwrap_err();
+        let e = r.listed(&names, &[]).unwrap_err();
         assert!(
             e.to_string()
                 .starts_with("the step nonesuch of cost.*.wall_s"),
@@ -1080,5 +1185,127 @@ better = "none"
             "arrays without an entry in {REGISTRY_FILE}:\n{}",
             missing.join("\n")
         );
+    }
+
+    const STARS: &str = r#"
+[[metric]]
+key = "droute.violations_per_pass.*"
+stage = "routing"
+label = "droute: violations after pass"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "groute.layers.*.vias"
+stage = "routing"
+label = "groute: layer vias"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "io_latency.clocks.*.median_ps"
+stage = "cts"
+label = "io_latency: clock median latency"
+unit = "ps"
+digits = 1
+better = "none"
+"#;
+
+    fn keys(k: &[&str]) -> Vec<String> {
+        k.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    #[test]
+    fn a_starred_entry_is_listed_once_per_key_of_the_rows() {
+        let r = Registry::parse(STARS).unwrap();
+        // Passes in string order, layers in the order of the first row.
+        let k = keys(&[
+            "droute.violations_per_pass.1",
+            "droute.violations_per_pass.10",
+            "droute.violations_per_pass.2",
+            "groute.layers.zz.vias",
+            "groute.layers.aa.vias",
+            "groute.layers.zz.other",
+        ]);
+        let got: Vec<(String, String, Option<String>)> = r
+            .listed(&BTreeSet::new(), &k)
+            .unwrap()
+            .into_iter()
+            .map(|m| (m.key, m.label, m.stage))
+            .collect();
+        let want = |k: &str, l: &str, s: &str| (k.to_owned(), l.to_owned(), Some(s.to_owned()));
+        assert_eq!(
+            got,
+            [
+                want(
+                    "droute.violations_per_pass.1",
+                    "droute: violations after pass (1)",
+                    "routing"
+                ),
+                want(
+                    "droute.violations_per_pass.2",
+                    "droute: violations after pass (2)",
+                    "routing"
+                ),
+                want(
+                    "droute.violations_per_pass.10",
+                    "droute: violations after pass (10)",
+                    "routing"
+                ),
+                want("groute.layers.zz.vias", "groute: layer vias (zz)", "routing"),
+                want("groute.layers.aa.vias", "groute: layer vias (aa)", "routing"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_dotted_name_matches_a_star_in_the_middle() {
+        let r = Registry::parse(STARS).unwrap();
+        let m = r
+            .flatten(
+                &outs(json!({"io_latency": {"clocks": [
+                    {"clock": "clk.core", "median_ps": 12.5},
+                    {"clock": "clk", "median_ps": 7.0}
+                ]}})),
+                &[],
+                0,
+            )
+            .unwrap();
+        assert_eq!(m["io_latency.clocks.clk.core.median_ps"], 12.5);
+        assert_eq!(m["io_latency.clocks.clk.median_ps"], 7.0);
+        let k: Vec<String> = m.keys().cloned().collect();
+        let got: Vec<String> = r
+            .listed(&BTreeSet::new(), &k)
+            .unwrap()
+            .into_iter()
+            .map(|m| m.label)
+            .collect();
+        assert_eq!(
+            got,
+            [
+                "io_latency: clock median latency (clk.core)",
+                "io_latency: clock median latency (clk)"
+            ]
+        );
+    }
+
+    #[test]
+    fn the_keys_of_a_row_keep_the_order_of_the_output() {
+        let r = Registry::parse(STARS).unwrap();
+        let (m, order) = r
+            .flatten_ordered(
+                &outs(json!({"groute": {"layers": [
+                    {"layer": "zz", "vias": 1},
+                    {"layer": "aa", "vias": 2}
+                ]}})),
+                &[],
+                0,
+            )
+            .unwrap();
+        assert_eq!(m.len(), 2);
+        assert_eq!(order, ["groute.layers.zz.vias", "groute.layers.aa.vias"]);
     }
 }
