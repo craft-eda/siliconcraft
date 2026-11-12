@@ -117,8 +117,9 @@ pub struct DesignUniquifyParams {}
 pub struct DesignUniquified {
     /// The number of module copies made.
     pub copies: u32,
-    /// The statistics of the netlist after the command: `netlist.*` counts every module instance, a module instantiated `n` times counts `n` times; `netlist.ports` are the ports of the top module and `netlist.instance_pins` leave out power and ground pins.
-    pub netlist: crate::synth::stats::NetlistStats,
+    /// The statistics of the netlist after the command: `netlist.*` counts every module instance, a module instantiated `n` times counts `n` times; `netlist.ports` are the ports of the top module and `netlist.instance_pins` leave out power and ground pins. Absent when no library is loaded.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub netlist: Option<crate::synth::stats::NetlistStats>,
 }
 
 struct UniquifyCmd;

@@ -128,7 +128,7 @@ pub struct BufferOut {
     /// The placement of the changed cells on free sites (`opt.repair_design` with
     /// `legalize_changed` only).
     pub legalized: Option<ChangedPlaced>,
-    /// The statistics of the netlist after the command: `netlist.*` counts every module instance, a module instantiated `n` times counts `n` times; `netlist.ports` are the ports of the top module and `netlist.instance_pins` leave out power and ground pins. Absent for `opt.repair_design`.
+    /// The statistics of the netlist after the command: `netlist.*` counts every module instance, a module instantiated `n` times counts `n` times; `netlist.ports` are the ports of the top module and `netlist.instance_pins` leave out power and ground pins. Absent for `opt.repair_design`. Absent when no library is loaded.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub netlist: Option<NetlistStats>,
 }
@@ -731,7 +731,7 @@ fn run_inner(
     out.drc_after = Some(rep.left);
     out.repair = Some(rep);
     if !committed {
-        out.netlist = Some(netlist_stats(&ctx.db));
+        out.netlist = netlist_stats(&ctx.db);
     }
     record(ctx, &out);
     Ok(out)

@@ -90,8 +90,9 @@ pub struct Mapping {
     /// them.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scope: Option<ScopeOut>,
-    /// The statistics of the netlist: `netlist.*` counts every module instance, a module instantiated `n` times counts `n` times, as the later steps do, while the top-level counts above count each module once. `netlist.ports` are the ports of the top module and `netlist.instance_pins` leave out power and ground pins.
-    pub netlist: NetlistStats,
+    /// The statistics of the netlist: `netlist.*` counts every module instance, a module instantiated `n` times counts `n` times, as the later steps do, while the top-level counts above count each module once. `netlist.ports` are the ports of the top module and `netlist.instance_pins` leave out power and ground pins. Absent when no library is loaded.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub netlist: Option<NetlistStats>,
 }
 
 /// What a scoped map did.
@@ -368,7 +369,7 @@ fn netlist_counts(d: &sc_db::Design, record: &MapRecord) -> Mapping {
         relaxed: None,
         worst_arrival_ps: None,
         scope: None,
-        netlist: NetlistStats::default(),
+        netlist: None,
     };
     out.modules = u32::try_from(
         (0..d.modules.len())
@@ -863,7 +864,7 @@ command = "synth.map"
                     / 1000.0
             }),
             scope: None,
-            netlist: NetlistStats::default(),
+            netlist: None,
         };
         // The literal table, for the hints of `synth.check` and later readers.
         let commit = ctx.env.live.phase("commit");

@@ -46,7 +46,9 @@ pub struct NetlistShape {
     /// The nets of all modules. A module that is instantiated `n` times counts `n` times.
     pub nets: u64,
     /// The largest number of library cells on a path between ports and registers inside one
-    /// module (the largest over the modules). Paths do not cross a module boundary.
+    /// module (the largest over the modules). Paths do not cross a module boundary. A cell on a
+    /// combinational loop and the cells it feeds have no depth and are left out; a net with two
+    /// combinational drivers counts as driven by the last of them in instance order.
     pub logic_depth: u32,
     /// The most loads on one net (input pins of cells and instances, and output ports), the
     /// largest over the modules.
@@ -161,23 +163,23 @@ struct ModuleStats {
     children: Vec<(u32, u64)>,
 }
 
-/// The statistics of the netlist in `db`.
+/// The statistics of the netlist in `db`, `None` when no library is loaded.
 #[must_use]
-pub fn netlist_stats(db: &Db) -> NetlistStats {
+pub fn netlist_stats(db: &Db) -> Option<NetlistStats> {
     design_stats(&db.snapshot().design)
 }
 
-/// The statistics of the netlist in `d`, see [`netlist_stats`].
+/// The statistics of the netlist in `d`, see [`netlist_stats`]; `None` without a library.
 ///
 /// The cost is a few milliseconds per step on a design of 17,000 cells, small against the step
 /// (edit-sized), so no 1-thread against N-thread measurement was made.
 #[must_use]
-pub fn design_stats(d: &Design) -> NetlistStats {
+pub fn design_stats(d: &Design) -> Option<NetlistStats> {
+    // Without a library there are no cells to classify: no statistics, not zeros.
+    let libs = d.libs.as_deref()?;
     let modules = d.modules.len() as usize;
-    let cells: Vec<Cell> = d.libs.as_deref().map_or_else(Vec::new, |libs| {
-        sc_kernel::map_range(libs.cell_count() as usize, |i| {
-            classify(libs.master(LibCellId::new(u32::try_from(i).unwrap_or(u32::MAX))))
-        })
+    let cells: Vec<Cell> = sc_kernel::map_range(libs.cell_count() as usize, |i| {
+        classify(libs.master(LibCellId::new(u32::try_from(i).unwrap_or(u32::MAX))))
     });
     let by = Grouped::new(d);
     let per: Vec<ModuleStats> = sc_kernel::map_range(modules, |m| module_stats(d, &cells, &by, m));
@@ -221,7 +223,7 @@ pub fn design_stats(d: &Design) -> NetlistStats {
         0.0
     };
     out.shape.ports = d.top.map_or(0, |t| by.ports.row(t.index()).len() as u64);
-    out
+    Some(out)
 }
 
 /// The live instances, nets and ports of each module, in row order, and the direction of each
@@ -427,8 +429,9 @@ fn module_stats(d: &Design, cells: &[Cell], by: &Grouped, module: usize) -> Modu
 /// The most combinational cells on a path inside a module. Cell `c` reads `in_nets` between
 /// `in_start[c]` and `in_start[c + 1]` and writes `out_nets` the same way. The inputs of a
 /// register and the nets of ports and module instances start a path, so only a net driven by
-/// another combinational cell makes a cell deeper. Cells on a loop have no depth and are left
-/// out.
+/// another combinational cell makes a cell deeper. Cells on a loop and the cells they feed have
+/// no depth and are left out. A net with two combinational drivers is driven by the last one
+/// in instance order: the readers of the net wait for that driver only.
 fn depth(
     nets: usize,
     in_start: &[u32],
@@ -630,7 +633,7 @@ endmodule
     fn netlist_stats_of_a_small_netlist() {
         let dir = tempfile::tempdir().unwrap();
         let (_, ctx) = session(dir.path(), SMALL);
-        let s = netlist_stats(&ctx.db);
+        let s = netlist_stats(&ctx.db).unwrap();
         assert_eq!((s.cells, s.flops, s.latches, s.clock_gates), (6, 2, 0, 0));
         // 3 inverters and the NAND2 at 3.7536, 2 flops at 20.0192 (the Liberty areas).
         near(s.area_um2, 3.0 * 3.7536 + 3.7536 + 2.0 * 20.0192);
@@ -654,10 +657,8 @@ endmodule
         near(sh.flop_area_share, 2.0 * 20.0192 / s.area_um2);
     }
 
-    /// A module that the top instantiates twice counts twice; the depth is that of one module.
-    #[test]
-    fn instances_of_a_module_count_every_time() {
-        let text = "module stage (a, y);
+    /// Two instances of a module.
+    const HIER: &str = "module stage (a, y);
   input a;
   output y;
   wire n;
@@ -672,9 +673,13 @@ module top (a, y);
   stage s1 (.a(n0), .y(y));
 endmodule
 ";
+
+    /// A module that the top instantiates twice counts twice; the depth is that of one module.
+    #[test]
+    fn instances_of_a_module_count_every_time() {
         let dir = tempfile::tempdir().unwrap();
-        let (_, ctx) = session(dir.path(), text);
-        let s = netlist_stats(&ctx.db);
+        let (_, ctx) = session(dir.path(), HIER);
+        let s = netlist_stats(&ctx.db).unwrap();
         assert_eq!((s.cells, s.flops), (4, 0));
         near(s.area_um2, 4.0 * 3.7536);
         let sh = &s.shape;
@@ -691,22 +696,114 @@ endmodule
         assert_eq!(sh.cell_mix.other, 0);
     }
 
-    /// The result is the same at any thread count.
+    /// The whole result is the same at 1, 2 and 8 threads, on a design of two modules.
     #[test]
     fn stats_do_not_depend_on_the_thread_count() {
         let dir = tempfile::tempdir().unwrap();
-        let (_, ctx) = session(dir.path(), SMALL);
+        let (_, ctx) = session(dir.path(), HIER);
         let snap = ctx.db.snapshot();
-        let first = sc_kernel::determinism_check(|| {
-            let s = design_stats(&snap.design);
+        let (stats, area, share) = sc_kernel::determinism_check(|| {
+            let s = design_stats(&snap.design).unwrap();
+            let (area, share) = (s.area_um2.to_bits(), s.shape.flop_area_share.to_bits());
             (
-                s.cells,
-                s.area_um2.to_bits(),
-                s.shape.flop_area_share.to_bits(),
-                s.shape.nets,
+                NetlistStats {
+                    area_um2: 0.0,
+                    shape: NetlistShape {
+                        flop_area_share: 0.0,
+                        ..s.shape.clone()
+                    },
+                    ..s
+                },
+                area,
+                share,
             )
         });
-        assert_eq!(first.0, 6);
+        assert_eq!(
+            stats,
+            NetlistStats {
+                cells: 4,
+                flops: 0,
+                latches: 0,
+                clock_gates: 0,
+                area_um2: 0.0,
+                shape: NetlistShape {
+                    instance_pins: 12,
+                    ports: 2,
+                    nets: 9,
+                    logic_depth: 2,
+                    largest_fanout: 1,
+                    cell_mix: CellMix {
+                        inverters: 4,
+                        buffers: 0,
+                        flops: 0,
+                        other: 0
+                    },
+                    flop_area_share: 0.0,
+                },
+            }
+        );
+        assert_eq!(area, (4.0_f64 * 3.7536).to_bits());
+        assert_eq!(share, 0.0_f64.to_bits());
+    }
+
+    /// A loop of two inverters has no depth, nor has the inverter it feeds; the chain of two
+    /// inverters beside it has depth 2 and the count ends.
+    #[test]
+    fn logic_depth_ends_on_a_combinational_loop() {
+        let text = "module top (a, y, z);
+  input a;
+  output y;
+  output z;
+  wire n1, n2, n3;
+  sky130_fd_sc_hd__inv_1 i1 (.A(n2), .Y(n1));
+  sky130_fd_sc_hd__inv_1 i2 (.A(n1), .Y(n2));
+  sky130_fd_sc_hd__inv_1 i5 (.A(n1), .Y(z));
+  sky130_fd_sc_hd__inv_1 i3 (.A(a), .Y(n3));
+  sky130_fd_sc_hd__inv_1 i4 (.A(n3), .Y(y));
+endmodule
+";
+        let dir = tempfile::tempdir().unwrap();
+        let (_, ctx) = session(dir.path(), text);
+        let s = netlist_stats(&ctx.db).unwrap();
+        assert_eq!(s.cells, 5);
+        assert_eq!(s.shape.logic_depth, 2);
+        // `n1` is read by `i2` and `i5`.
+        assert_eq!(s.shape.largest_fanout, 2);
+    }
+
+    /// A net with two combinational drivers is driven by the last one in instance order: `k`
+    /// waits for `j2` (after `j1`), so the depth is 3, not the 2 of `i1` then `k`.
+    #[test]
+    fn a_net_with_two_drivers_takes_the_last() {
+        let text = "module top (a, b, y);
+  input a;
+  input b;
+  output y;
+  wire n, m;
+  sky130_fd_sc_hd__inv_1 i1 (.A(a), .Y(n));
+  sky130_fd_sc_hd__inv_1 j1 (.A(b), .Y(m));
+  sky130_fd_sc_hd__inv_1 j2 (.A(m), .Y(n));
+  sky130_fd_sc_hd__inv_1 k (.A(n), .Y(y));
+endmodule
+";
+        let dir = tempfile::tempdir().unwrap();
+        let (_, ctx) = session(dir.path(), text);
+        let s = netlist_stats(&ctx.db).unwrap();
+        assert_eq!(s.cells, 4);
+        assert_eq!(s.shape.logic_depth, 3);
+        assert_eq!(s.shape.nets, 5);
+    }
+
+    /// Without a library there are no cells to count: no statistics, not zeros.
+    #[test]
+    fn no_library_means_no_statistics() {
+        assert_eq!(netlist_stats(&Db::new()), None);
+        // The output of a step leaves the object out.
+        let out = crate::builtin::DesignUniquified {
+            copies: 0,
+            netlist: netlist_stats(&Db::new()),
+        };
+        assert_eq!(serde_json::to_value(&out).unwrap(), json!({"copies": 0}));
     }
 
     /// The output of the commands carries the statistics.

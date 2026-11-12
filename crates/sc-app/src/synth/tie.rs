@@ -68,8 +68,9 @@ pub struct TiesInserted {
     pub cell_low: Option<String>,
     /// The tie cell used for constant 1, if any was added.
     pub cell_high: Option<String>,
-    /// The statistics of the netlist after the command: `netlist.*` counts every module instance, a module instantiated `n` times counts `n` times; `netlist.ports` are the ports of the top module and `netlist.instance_pins` leave out power and ground pins.
-    pub netlist: NetlistStats,
+    /// The statistics of the netlist after the command: `netlist.*` counts every module instance, a module instantiated `n` times counts `n` times; `netlist.ports` are the ports of the top module and `netlist.instance_pins` leave out power and ground pins. Absent when no library is loaded.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub netlist: Option<NetlistStats>,
 }
 
 struct InsertTiesCmd;
@@ -149,7 +150,7 @@ command = "synth.insert_ties"
             }),
             cell_low: plan.cell_name(design, false),
             cell_high: plan.cell_name(design, true),
-            netlist: NetlistStats::default(),
+            netlist: None,
         };
         // Groups exist only when the plan found a library.
         let libs = design.libs.as_deref().filter(|_| !plan.groups.is_empty());

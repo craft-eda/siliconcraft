@@ -180,7 +180,7 @@ pub struct VerilogWritten {
     /// The top module of the design. Pass it as `top` to `io.read_verilog` to get the same top
     /// back.
     pub top: String,
-    /// The size of the file and the statistics of the netlist written: `netlist.*` counts every module instance, a module instantiated `n` times counts `n` times; `netlist.ports` are the ports of the top module and `netlist.instance_pins` leave out power and ground pins.
+    /// The size of the file and the statistics of the netlist written: `netlist.*` counts every module instance, a module instantiated `n` times counts `n` times; `netlist.ports` are the ports of the top module and `netlist.instance_pins` leave out power and ground pins. Absent when no library is loaded.
     pub netlist: VerilogNetlist,
 }
 
@@ -191,7 +191,7 @@ pub struct VerilogNetlist {
     pub netlist_bytes: u64,
     /// The statistics of the netlist written.
     #[serde(flatten)]
-    pub stats: crate::synth::stats::NetlistStats,
+    pub stats: Option<crate::synth::stats::NetlistStats>,
 }
 
 struct WriteVerilogCmd;
