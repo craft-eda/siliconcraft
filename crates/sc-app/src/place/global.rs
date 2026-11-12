@@ -261,25 +261,7 @@ params = { init = "center" }
             w.report(&mut ctx.env, &weighted_phases(&r));
         }
         let work = ctx.env.job.progress().done - work0;
-        let mut pos = model.objs.at.clone();
-        let mut cells = 0_u64;
-        for (i, at) in pos.iter_mut().enumerate() {
-            if !model.objs.movable[i] {
-                continue;
-            }
-            // `global` clamps every position into the region, whose corners are DBU, and stops
-            // with PLC0403 on any non-finite state, so every position rounds.
-            let (x, y) = (round_dbu(r.x[i]), round_dbu(r.y[i]));
-            debug_assert!(
-                x.is_some() && y.is_some(),
-                "a clamped finite position rounds"
-            );
-            *at = Point {
-                x: x.unwrap_or(at.x),
-                y: y.unwrap_or(at.y),
-            };
-            cells += 1;
-        }
+        let (pos, cells) = rounded(&model, &r);
         let wire = hpwl(&model, &pos, &model.objs.orient);
         let congestion_overflow = match &capacity {
             Some((grid, cap)) if tiles_given => {
@@ -289,20 +271,7 @@ params = { init = "center" }
         };
 
         if cells > 0 {
-            let _p = ctx.env.live.phase("commit");
-            let mut t = ctx.db.begin();
-            let applied = (|| {
-                sc_ctree::drop_for_placement(&mut t, "place.global")?; // the sinks move
-                for (i, src) in model.objs.src.iter().enumerate() {
-                    if let (ObjSrc::Inst(inst), true) = (src, model.objs.movable[i]) {
-                        t.place(*inst, pos[i], model.objs.orient[i], PlaceStatus::Placed)?;
-                    }
-                }
-                Ok::<(), sc_db::DbError>(())
-            })();
-            // On an error the transaction is dropped unpublished.
-            applied.map_err(Diagnostic::from)?;
-            let _ = t.commit("place.global");
+            commit(ctx, &model, &pos)?;
         }
         #[allow(
             clippy::cast_precision_loss,
@@ -325,6 +294,49 @@ params = { init = "center" }
             congestion_overflow,
         })
     }
+}
+
+/// The positions of the model with the movable objects at the rounded result `r`, and their count.
+fn rounded(model: &PlaceModel, r: &GpResult) -> (Vec<Point>, u64) {
+    let mut pos = model.objs.at.clone();
+    let mut cells = 0_u64;
+    for (i, at) in pos.iter_mut().enumerate() {
+        if !model.objs.movable[i] {
+            continue;
+        }
+        // `global` clamps every position into the region, whose corners are DBU, and stops
+        // with PLC0403 on any non-finite state, so every position rounds.
+        let (x, y) = (round_dbu(r.x[i]), round_dbu(r.y[i]));
+        debug_assert!(
+            x.is_some() && y.is_some(),
+            "a clamped finite position rounds"
+        );
+        *at = Point {
+            x: x.unwrap_or(at.x),
+            y: y.unwrap_or(at.y),
+        };
+        cells += 1;
+    }
+    (pos, cells)
+}
+
+/// Commits the positions of the movable objects with status `Placed`; the clock trees go, their
+/// sinks move. One transaction, dropped unpublished on an error.
+fn commit(ctx: &mut Ctx, model: &PlaceModel, pos: &[Point]) -> Result<(), Diagnostic> {
+    let _p = ctx.env.live.phase("commit");
+    let mut t = ctx.db.begin();
+    let applied = (|| {
+        sc_ctree::drop_for_placement(&mut t, "place.global")?;
+        for (i, src) in model.objs.src.iter().enumerate() {
+            if let (ObjSrc::Inst(inst), true) = (src, model.objs.movable[i]) {
+                t.place(*inst, pos[i], model.objs.orient[i], PlaceStatus::Placed)?;
+            }
+        }
+        Ok::<(), sc_db::DbError>(())
+    })();
+    applied.map_err(Diagnostic::from)?;
+    let _ = t.commit("place.global");
+    Ok(())
 }
 
 /// The RUDY demand above the capacity of the placement `pos`, summed over the tiles, in um (the

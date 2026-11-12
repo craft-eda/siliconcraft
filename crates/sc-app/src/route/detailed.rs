@@ -372,44 +372,6 @@ fn per_pass(
     out
 }
 
-#[cfg(test)]
-mod pass_tests {
-    use sc_route::detailed::repair::RepairIter;
-
-    use super::per_pass;
-
-    fn it(iteration: u32, violations: u64) -> RepairIter {
-        RepairIter {
-            iteration,
-            violations,
-            ..RepairIter::default()
-        }
-    }
-
-    /// The best pass is the second of three: the passes keep their own counts, so the count of
-    /// the kept pass (30) is `violations` while the last pass has more (40).
-    #[test]
-    fn a_kept_pass_that_is_not_the_last_keeps_its_own_count() {
-        let m = per_pass(&[it(0, 50), it(1, 30), it(2, 40)], 30);
-        assert_eq!(
-            m.into_iter().collect::<Vec<_>>(),
-            [
-                ("1".to_owned(), 50),
-                ("2".to_owned(), 30),
-                ("3".to_owned(), 40)
-            ]
-        );
-    }
-
-    #[test]
-    fn without_the_repair_the_first_pass_has_the_final_count() {
-        assert_eq!(
-            per_pass(&[], 7).into_iter().collect::<Vec<_>>(),
-            [("1".to_owned(), 7)]
-        );
-    }
-}
-
 /// What the commit stored.
 struct Committed {
     wires: u64,
@@ -932,5 +894,43 @@ params = { }
             per_layer,
             rules,
         })
+    }
+}
+
+#[cfg(test)]
+mod pass_tests {
+    use sc_route::detailed::repair::RepairIter;
+
+    use super::per_pass;
+
+    fn it(iteration: u32, violations: u64) -> RepairIter {
+        RepairIter {
+            iteration,
+            violations,
+            ..RepairIter::default()
+        }
+    }
+
+    /// The best pass is the second of three: the passes keep their own counts, so the count of
+    /// the kept pass (30) is `violations` while the last pass has more (40).
+    #[test]
+    fn a_kept_pass_that_is_not_the_last_keeps_its_own_count() {
+        let m = per_pass(&[it(0, 50), it(1, 30), it(2, 40)], 30);
+        assert_eq!(
+            m.into_iter().collect::<Vec<_>>(),
+            [
+                ("1".to_owned(), 50),
+                ("2".to_owned(), 30),
+                ("3".to_owned(), 40)
+            ]
+        );
+    }
+
+    #[test]
+    fn without_the_repair_the_first_pass_has_the_final_count() {
+        assert_eq!(
+            per_pass(&[], 7).into_iter().collect::<Vec<_>>(),
+            [("1".to_owned(), 7)]
+        );
     }
 }
