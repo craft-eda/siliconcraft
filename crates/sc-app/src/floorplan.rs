@@ -155,6 +155,12 @@ pub struct Floorplan {
     pub rows: u32,
     /// The number of sites in each row.
     pub sites_per_row: u32,
+    /// The number of sites of all rows.
+    pub sites: u64,
+    /// The area of the die in square microns.
+    pub die_area_um2: f64,
+    /// The area of the core in square microns.
+    pub core_area_um2: f64,
     /// The number of I/O pins placed: one per top port without a fixed pin, or none with
     /// `pins = "none"`.
     pub io_pins: u32,
@@ -327,6 +333,11 @@ params = { utilisation = 0.5, aspect_ratio = 1.0, core_margin_um = 2.0, site = "
             reason = "an f64 keeps 53 bits: a relative error of 2^-53 in a ratio"
         )]
         let macro_dbu2 = plan.macro_area_dbu2 as f64;
+        #[allow(
+            clippy::cast_precision_loss,
+            reason = "an f64 keeps 53 bits: a relative error of 2^-53 in an area"
+        )]
+        let die_dbu2 = plan.die.area() as f64;
         Ok(Floorplan {
             die: plan.die.into(),
             core: plan.core.into(),
@@ -337,6 +348,9 @@ params = { utilisation = 0.5, aspect_ratio = 1.0, core_margin_um = 2.0, site = "
                 .unwrap_or_default(),
             rows: u32::try_from(plan.rows.len()).unwrap_or(u32::MAX),
             sites_per_row: plan.rows.first().map_or(0, |r| r.count),
+            sites: plan.rows.iter().map(|r| u64::from(r.count)).sum(),
+            die_area_um2: die_dbu2 / per_um2,
+            core_area_um2: core_dbu2 / per_um2,
             io_pins: u32::try_from(plan.io.len()).unwrap_or(u32::MAX),
             fixed_pins: plan.fixed_pins,
             track_patterns: u32::try_from(plan.tracks.len()).unwrap_or(u32::MAX),

@@ -662,6 +662,10 @@ pub struct StrategyOut {
 pub struct PdnOut {
     /// Per strategy built, in plan order.
     pub built: Vec<StrategyOut>,
+    /// The special segments of all strategies, rails and straps.
+    pub straps: u32,
+    /// The vias of all strategies.
+    pub vias: u32,
     /// The via definitions added.
     pub via_defs: u32,
 }
@@ -785,6 +789,8 @@ params = {}
             .events
             .metric(None, "floorplan.pdn.vias", f64::from(vias));
         Ok(PdnOut {
+            straps: segs,
+            vias,
             built: plan
                 .counts
                 .into_iter()

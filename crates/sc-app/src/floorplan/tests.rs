@@ -160,6 +160,7 @@ fn undo_restores() {
 }
 
 #[test]
+#[allow(clippy::cast_precision_loss, reason = "areas of a small test design")]
 fn sky130_flat_netlist_gets_a_floorplan() {
     let reg = standard();
     let dir = tempfile::tempdir().unwrap();
@@ -198,6 +199,26 @@ fn sky130_flat_netlist_gets_a_floorplan() {
     // within one site and one row of it.
     let util = out["utilisation"].as_f64().unwrap();
     assert!(util <= 0.5 && util > 0.4, "{util}");
+    // The sites are those of the rows in the design, the areas those of the boxes (1000 DBU to
+    // the micron: 10^6 DBU^2 to the square micron).
+    let sites: u64 = rows.iter().map(|&r| u64::from(*d.rows.count.get(r))).sum();
+    assert_eq!(out["sites"], sites);
+    assert_eq!(
+        sites,
+        rows.len() as u64 * out["sites_per_row"].as_u64().unwrap()
+    );
+    let area = |b: &serde_json::Value| {
+        (b["x1"].as_i64().unwrap() - b["x0"].as_i64().unwrap()) as f64
+            * (b["y1"].as_i64().unwrap() - b["y0"].as_i64().unwrap()) as f64
+            / 1.0e6
+    };
+    assert_eq!(out["die_area_um2"].as_f64().unwrap(), area(&out["die"]));
+    assert_eq!(out["core_area_um2"].as_f64().unwrap(), area(&out["core"]));
+    assert_eq!(
+        out["core_area_um2"].as_f64().unwrap(),
+        (sites * 460 * 2720) as f64 / 1.0e6
+    );
+    assert!(out["core_area_um2"].as_f64().unwrap() < out["die_area_um2"].as_f64().unwrap());
 
     // Ten pins in port order on the die edge, placed: met2 (vertical tracks, pitch 460 from
     // 230) on the bottom and top edges, met3 (horizontal tracks, pitch 680 from 340) on the
@@ -322,6 +343,29 @@ fn the_default_plan_is_a_note_and_the_grid_undoes() {
     let before = ctx.db.snapshot();
     let out = run(&reg, "floorplan.pdn", &mut ctx, json!({})).unwrap();
     assert_eq!(out["built"][0]["name"], json!("rails"));
+    // The totals are the sums over the strategies and the counts of the design.
+    let sum = |k: &str| -> u64 {
+        out["built"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|b| b[k].as_u64().unwrap())
+            .sum()
+    };
+    let snap = ctx.db.snapshot();
+    let live =
+        |alive: &sc_db::Column<bool>, n: u32| (0..n).filter(|&i| *alive.get(i)).count() as u64;
+    assert_eq!(out["straps"], sum("segments"));
+    assert_eq!(out["vias"], sum("vias"));
+    assert_eq!(
+        out["straps"],
+        live(&snap.design.segs.alive, snap.design.segs.len())
+    );
+    assert_eq!(
+        out["vias"],
+        live(&snap.design.vias.alive, snap.design.vias.len())
+    );
+    assert!(out["straps"].as_u64().unwrap() > 0 && out["vias"].as_u64().unwrap() > 0);
     assert_ne!(before.epoch, ctx.db.snapshot().epoch);
     ctx.db.undo().unwrap();
     assert!(before.design.content_eq(&ctx.db.snapshot().design));
