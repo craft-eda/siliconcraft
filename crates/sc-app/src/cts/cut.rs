@@ -418,8 +418,14 @@ impl Shape {
     /// The tree `k` alone.
     #[must_use]
     pub fn single(rec: &ClockTreeRecord, k: u32) -> Shape {
+        Shape::of(std::sync::Arc::clone(&rec.trees()[k as usize]), k)
+    }
+
+    /// The tree `tree`, which is tree `k` of its record.
+    #[must_use]
+    pub fn of(tree: std::sync::Arc<Tree>, k: u32) -> Shape {
         Shape {
-            trees: vec![std::sync::Arc::clone(&rec.trees()[k as usize])],
+            trees: vec![tree],
             ids: vec![k],
             off: vec![0],
             below: std::collections::BTreeMap::new(),
@@ -970,6 +976,16 @@ pub(super) fn net_cache(ctx: &Ctx) -> Result<std::sync::Arc<super::network::NetC
     }
 }
 
+/// The error of an `expand` that opens more than [`MAX_BUDGET`] nodes.
+pub(super) fn refusal() -> Diagnostic {
+    Diagnostic::new(
+        sc_ctree::codes::REPORT_PARAM,
+        format!(
+            "`expand` opens more than {MAX_BUDGET} nodes: open fewer, or close nodes with `collapse`"
+        ),
+    )
+}
+
 /// `cts.report` with `cut`: the cut of tree `k`, or of its network.
 ///
 /// # Errors
@@ -1011,12 +1027,7 @@ pub(super) fn run(
     };
     let vis = visible(&net.sh, p);
     if vis.refused {
-        return Err(Diagnostic::new(
-            sc_ctree::codes::REPORT_PARAM,
-            format!(
-                "`expand` opens more than {MAX_BUDGET} nodes: open fewer, or close nodes with `collapse`"
-            ),
-        ));
+        return Err(refusal());
     }
     ctx.env.job.charge(vis.nodes.len() as u64)?;
     let objs: Vec<Obj> = vis

@@ -2160,3 +2160,69 @@ fn the_aggregates_do_not_depend_on_the_thread_count_over_several_units() {
     assert_eq!(one, four);
     assert!(one.len() > 1000);
 }
+
+/// An `expand` that opens more nodes than a reply holds is refused, and the walk stops at the
+/// bound instead of opening them all: a made-up tree of a root with 2100 repeaters, one sink
+/// each, and the expand of one of them (which opens the root, and the root has 2100 children).
+#[test]
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "small indices of a made-up tree"
+)]
+fn an_expand_that_opens_more_than_the_bound_is_refused() {
+    use super::cut::{CutParams, MAX_BUDGET, Shape, visible};
+    use sc_core::geom::Point;
+    use sc_core::id::{NetId, PinId, PortId};
+    use sc_ctree::Obj;
+    use sc_ctree::record::{NONE, NodeData, Role, TreeMeta};
+    let node = |role, parent, pin: u32| NodeData {
+        role,
+        obj: if pin == 0 {
+            Obj::Port(PortId::new(0))
+        } else {
+            Obj::Pin(PinId::new(pin))
+        },
+        owned: role != Role::Sink && pin != 0,
+        net: (role != Role::Sink).then(|| NetId::new(pin)),
+        parent,
+        at: Point { x: 0, y: 0 },
+        rule: 0,
+        detour: 0,
+    };
+    let n = 2100u32;
+    let mut nodes = vec![node(Role::Root, NONE, 0)];
+    for i in 0..n {
+        nodes.push(node(Role::Buffer, 0, 1 + i));
+    }
+    for i in 0..n {
+        nodes.push(node(Role::Sink, 1 + i, 1 + n + i));
+    }
+    let tree =
+        sc_ctree::Tree::new(TreeMeta::adopted(vec!["clk".to_owned()], None), &nodes).unwrap();
+    assert!(tree.len() > 2 * MAX_BUDGET);
+    let sh = Shape::of(std::sync::Arc::new(tree), 0);
+    let params = |expand: Vec<u32>| CutParams {
+        budget: Some(10),
+        expand,
+        collapse: Vec::new(),
+        ticks: None,
+    };
+    // Opening a repeater opens the root: 2100 nodes by the request alone.
+    let big = visible(&sh, &params(vec![5]));
+    assert!(big.refused, "more than {MAX_BUDGET} opened by the request");
+    assert!(big.over_budget);
+    assert!(
+        big.nodes.len() <= 2 * MAX_BUDGET as usize,
+        "the walk stopped: {}",
+        big.nodes.len()
+    );
+    // Nothing opened, or a few: not refused.
+    assert!(!visible(&sh, &params(Vec::new())).refused);
+    let err = super::cut::refusal();
+    assert_eq!(err.code().as_str(), "CTR0308");
+    assert!(
+        err.message.contains("`expand` opens more than 2000 nodes"),
+        "{}",
+        err.message
+    );
+}
