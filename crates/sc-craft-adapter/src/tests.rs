@@ -300,3 +300,90 @@ fn no_two_panels_share_an_icon() {
         );
     }
 }
+
+/// Takes the DRC panel out of every list.
+fn strip(v: &mut serde_json::Value) {
+    match v {
+        serde_json::Value::Array(a) => {
+            a.retain(|x| x != "Drc");
+            a.iter_mut().for_each(strip);
+        }
+        serde_json::Value::Object(o) => o.values_mut().for_each(strip),
+        _ => {}
+    }
+}
+
+/// The group of the DRC panel without it, with Diagnostics active.
+fn edit(v: &mut serde_json::Value) {
+    match v {
+        serde_json::Value::Object(o) => {
+            if let Some(serde_json::Value::Array(p)) = o.get_mut("panels")
+                && p.iter().any(|x| x == "Drc")
+            {
+                p.retain(|x| x != "Drc");
+                let d = p.iter().position(|x| x == "Diagnostics").unwrap();
+                o.insert("active".into(), serde_json::json!(d));
+                return;
+            }
+            o.values_mut().for_each(edit);
+        }
+        serde_json::Value::Array(a) => a.iter_mut().for_each(edit),
+        _ => {}
+    }
+}
+
+/// The group of the DRC panel and its active tab.
+fn find(v: &serde_json::Value) -> Option<(Vec<String>, usize)> {
+    match v {
+        serde_json::Value::Object(o) => {
+            if let Some(serde_json::Value::Array(p)) = o.get("panels")
+                && p.iter().any(|x| x == "Drc")
+            {
+                let names = p.iter().map(|x| x.as_str().unwrap().to_owned()).collect();
+                return Some((
+                    names,
+                    usize::try_from(o["active"].as_u64().unwrap()).unwrap(),
+                ));
+            }
+            o.values().find_map(find)
+        }
+        serde_json::Value::Array(a) => a.iter().find_map(find),
+        _ => None,
+    }
+}
+
+/// A workspace saved before a panel existed loads with the panel in its default group, next to
+/// its neighbour there, and the active tab of the group unchanged; no error.
+#[test]
+fn a_saved_workspace_without_a_new_panel_gets_it_at_its_default_place() {
+    let saved = Workspace::default().to_json().unwrap();
+    let mut old: serde_json::Value = serde_json::from_str(&saved).unwrap();
+    // Take the DRC panel out of every list of the saved layout, as a file of an older build.
+    strip(&mut old["layout"]);
+    assert!(!old.to_string().contains("\"Drc\""));
+    let loaded = Workspace::from_json(&old.to_string()).expect("an older layout loads");
+    assert!(loaded.layout().contains(&Panel::Drc));
+    // In the bottom tabs, after the Clock Tree, where the default has it.
+    let lists = super::docking::panel_lists_for_test(loaded.layout());
+    let bottom = lists
+        .iter()
+        .find(|l| l.contains(&Panel::Drc))
+        .expect("a group holds it");
+    let i = bottom.iter().position(|p| *p == Panel::Drc).unwrap();
+    assert_eq!(bottom[i - 1], Panel::ClockTree);
+    // Saved again, it is the default layout.
+    assert_eq!(loaded.to_json().unwrap(), saved);
+}
+
+/// A new panel inserted before the active tab of its group keeps that tab active.
+#[test]
+fn a_joined_panel_keeps_the_active_tab_of_its_group() {
+    let saved = Workspace::default().to_json().unwrap();
+    let mut old: serde_json::Value = serde_json::from_str(&saved).unwrap();
+    // The bottom group with the Diagnostics tab active and no DRC panel.
+    edit(&mut old["layout"]);
+    let loaded = Workspace::from_json(&old.to_string()).unwrap();
+    let json: serde_json::Value = serde_json::from_str(&loaded.to_json().unwrap()).unwrap();
+    let (names, active) = find(&json["layout"]).unwrap();
+    assert_eq!(names[active], "Diagnostics", "{names:?}");
+}

@@ -234,9 +234,52 @@ impl Workspace {
         let encoded = serde_json::to_value(&raw)
             .map_err(|error| format!("workspace JSON encode: {error}"))?;
         check_roundtrip_fields(&value, &encoded, "workspace")?;
-        let workspace = Self(raw);
+        let mut workspace = Self(raw);
+        workspace.join_new_panels();
         workspace.validate()?;
         Ok(workspace)
+    }
+
+    /// Places the panels a saved workspace does not know (a panel added after it was saved) where
+    /// the default layout has them: in the tab group of the nearest panel before it in its
+    /// default group (else after it) that the saved layout has, next to that panel, and not
+    /// active. A panel whose default group has no panel in the saved layout goes to the group of
+    /// the canvas's bottom tabs if it can, else to the group that holds the canvas.
+    fn join_new_panels(&mut self) {
+        let defaults = panel_lists(default_layout().root.as_ref());
+        for panel in Panel::ALL {
+            let known = self.0.layout.contains(&panel)
+                || self.0.hidden.iter().any(|(hidden, _)| *hidden == panel);
+            if known {
+                continue;
+            }
+            let Some(group) = defaults.iter().find(|g| g.contains(&panel)) else {
+                continue;
+            };
+            let at = group.iter().position(|p| *p == panel).unwrap_or(0);
+            // The neighbours in the default group, the nearest first: those before, then after.
+            let before = group[..at].iter().rev().map(|p| (*p, true));
+            let after = group[at + 1..].iter().map(|p| (*p, false));
+            let mut placed = false;
+            for (n, insert_after) in before.chain(after) {
+                if let Some((list, active)) = list_with(self.0.layout.root.as_mut(), n) {
+                    let i = list.iter().position(|p| *p == n).unwrap_or(0);
+                    let at = if insert_after { i + 1 } else { i };
+                    list.insert(at, panel);
+                    // The tab that was active stays active.
+                    if at <= *active {
+                        *active += 1;
+                    }
+                    placed = true;
+                    break;
+                }
+            }
+            if !placed
+                && let Some((list, _)) = list_with(self.0.layout.root.as_mut(), Panel::Canvas)
+            {
+                list.push(panel);
+            }
+        }
     }
 
     fn validate(&self) -> Result<(), String> {
@@ -320,6 +363,67 @@ fn check_fields(value: &serde_json::Value, name: &str, allowed: &[&str]) -> Resu
         }
     }
     Ok(())
+}
+
+/// The panel lists of the tab groups of `layout`, for the tests.
+#[cfg(test)]
+pub(crate) fn panel_lists_for_test(layout: &Layout<Panel>) -> Vec<Vec<Panel>> {
+    panel_lists(layout.root.as_ref())
+}
+
+/// The panel lists of the tab groups of a layout (tabs and dock groups), in tree order.
+fn panel_lists(root: Option<&Node<Panel>>) -> Vec<Vec<Panel>> {
+    let mut out = Vec::new();
+    let mut pending: Vec<&Node<Panel>> = root.into_iter().collect();
+    while let Some(node) = pending.pop() {
+        match node {
+            Node::Split { first, second, .. } => {
+                pending.push(second);
+                pending.push(first);
+            }
+            Node::Tabs { panels, .. } => out.push(panels.clone()),
+            Node::Dock { columns, .. } => {
+                out.extend(
+                    columns
+                        .iter()
+                        .flat_map(|c| &c.groups)
+                        .map(|g| g.panels.clone()),
+                );
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// The panel list and the active tab of the tab group (tabs or a dock group) that holds `target`.
+fn list_with(
+    root: Option<&mut Node<Panel>>,
+    target: Panel,
+) -> Option<(&mut Vec<Panel>, &mut usize)> {
+    let mut pending: Vec<&mut Node<Panel>> = root.into_iter().collect();
+    while let Some(node) = pending.pop() {
+        match node {
+            Node::Split { first, second, .. } => {
+                pending.push(second);
+                pending.push(first);
+            }
+            Node::Tabs { panels, active } => {
+                if panels.contains(&target) {
+                    return Some((panels, active));
+                }
+            }
+            Node::Dock { columns, .. } => {
+                for g in columns.iter_mut().flat_map(|c| c.groups.iter_mut()) {
+                    if g.panels.contains(&target) {
+                        return Some((&mut g.panels, &mut g.active));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 fn node_contains(root: &Node<Panel>, target: Panel) -> bool {
