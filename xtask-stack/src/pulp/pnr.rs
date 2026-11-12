@@ -192,12 +192,13 @@ const TIMING_COMMAND: &str = "opt.repair_timing";
 
 /// The steps that take the timing knobs of `bench place-eval` as step knobs: the repairs and the
 /// check of their result see the same wires.
-const TIMED_STEPS: [&str; 12] = [
+const TIMED_STEPS: [&str; 13] = [
     "timing_gp",
     "timing_legal",
     "timing_cts",
     "timing_hold",
     "io_latency",
+    "timing_route",
     "repair",
     "repair_legal",
     "repair_last",
@@ -280,11 +281,15 @@ const FINAL_STEPS: [(&str, &str); 3] = [
 /// it stored, `route.detailed` on that route and the routed DEF. `route.detailed` takes its layers
 /// and grid from the stored route, and its knobs keep their registered defaults but the repair,
 /// which is off ([`DETAILED_ROUTE_KNOBS`]); rule violations and open nets are results, not
-/// failures.
-const ROUTE_STEPS: [(&str, &str); 4] = [
+/// failures. `timing_route` (`timing.report`, with the step knobs of the timing repairs and
+/// propagated clocks on a kit with a clock tree) times the routed design after `route.detailed`.
+/// The timer has no wires extracted from the routed shapes, so it estimates the wires of the
+/// design as every timing step does; its setup and hold figures are the timing of the stage.
+const ROUTE_STEPS: [(&str, &str); 5] = [
     ("groute", "route.global"),
     ("guides", "io.write_guides"),
     ("droute", "route.detailed"),
+    ("timing_route", "timing.report"),
     ("routed_def", "io.write_def"),
 ];
 
@@ -1358,6 +1363,14 @@ fn back_steps_timed(
             "place.legalize" if path == "legalize_new" => serde_json::json!({"scope": "illegal"}),
             "place.legalize" => serde_json::json!({"scope": "all"}),
             "timing.drc" => serde_json::json!({"nets": "all"}),
+            // The figures are in the printed output: no path is walked, no file but the
+            // summary is written.
+            "timing.report" => serde_json::json!({
+                "out_dir": "out/timing_route", "summary": true, "paths_txt": false,
+                "paths_json": false, "paths": 0, "paths_per_endpoint": 1,
+                "points": false, "digits": 4, "fanout": false, "cap": false,
+                "nets": false, "endpoint_slacks": "none", "slack_bins": []
+            }),
             "floorplan.place_macro" => serde_json::json!({
                 "def": fp.macros.as_ref().and_then(|m| m.placement.as_ref())
                     .map(|p| p.to_string_lossy().into_owned()),
@@ -1397,6 +1410,10 @@ fn back_steps_timed(
             let extra = match path {
                 "repair_legal" => "\"opt.buffer.recover\" = false, ".to_owned(),
                 "timing_cts" | "timing_hold" | "io_latency" => {
+                    "\"timing.clocks\" = \"propagated\", ".to_owned()
+                }
+                // With a clock tree only: without one the clocks are ideal.
+                "timing_route" if cts.is_some() => {
                     "\"timing.clocks\" = \"propagated\", ".to_owned()
                 }
                 p if LAST_REPAIRS.contains(&p) => format!(
@@ -2860,7 +2877,7 @@ mod tests {
     #[test]
     fn the_clock_tree_steps_follow_detailed_placement_and_precede_the_final_check() {
         let with = steps(true, true);
-        assert_eq!(with.len(), steps(true, false).len() + 4);
+        assert_eq!(with.len(), steps(true, false).len() + 5);
         let at = |n: &str| with.iter().position(|s| *s == n).unwrap();
         assert_eq!(at("cts_check"), at("legalize_new") + 1);
         assert_eq!(at("cts"), at("cts_check") + 1);
@@ -3589,7 +3606,15 @@ mod tests {
             }
         }
         let none = steps_timed(true, true, MacroFlow::None, false, &[]);
-        assert!(!none.iter().any(|s| s.starts_with("timing_")), "{none:?}");
+        // The timing of the routed design is a step of the routing, not a repair of the timing
+        // steps.
+        assert!(
+            !none
+                .iter()
+                .any(|s| s.starts_with("timing_") && *s != "timing_route"),
+            "{none:?}"
+        );
+        assert!(none.contains(&"timing_route"), "{none:?}");
         assert_eq!(none.len() + 4, steps(true, true).len());
         // A kit without clock tree data has the two placement steps only.
         let no_cts = steps_timed(false, false, MacroFlow::None, false, &TIMING_STEPS);
@@ -3709,6 +3734,49 @@ mod tests {
     }
 
     #[test]
+    fn the_route_timing_step_reports_with_the_timer_knobs_and_propagated_clocks() {
+        assert!(TIMED_STEPS.contains(&"timing_route"));
+        let fp = FloorplanRecord::new(
+            "unithd",
+            0.6,
+            &crate::pulp::kit::IoLayers {
+                horizontal: vec!["met3".into()],
+                vertical: vec!["met2".into()],
+            },
+            &[],
+            &[],
+        );
+        let knobs =
+            "knobs = { \"timing.wire\" = \"steiner\", \"timing.delay_calc\" = \"correlate\" }\n";
+        let cts = cts_data();
+        let g = grid();
+        for (with_cts, clocks) in [(Some(&cts), Some("propagated")), (None, None)] {
+            let text = back_steps_timed(
+                Path::new("/x/s.sdc"),
+                &fp,
+                &tap(),
+                with_cts,
+                Some(&g),
+                knobs,
+                &[],
+            )
+            .unwrap();
+            let t: toml::Value = toml::from_str(&text).unwrap();
+            let steps = t["step"].as_array().unwrap();
+            let s = steps
+                .iter()
+                .find(|s| s["path"].as_str() == Some("timing_route"))
+                .unwrap_or_else(|| panic!("{text}"));
+            assert_eq!(s["command"].as_str(), Some("timing.report"));
+            assert_eq!(s["params"]["out_dir"].as_str(), Some("out/timing_route"));
+            let k = &s["knobs"];
+            assert_eq!(k["timing.wire"].as_str(), Some("steiner"));
+            assert_eq!(k["timing.delay_calc"].as_str(), Some("correlate"));
+            assert_eq!(k.get("timing.clocks").and_then(toml::Value::as_str), clocks);
+        }
+    }
+
+    #[test]
     fn the_timing_step_row_holds_the_figures_and_the_counts() {
         let log = r#"{
 "start": {"setup_wns_ps": -300.0, "setup_tns_ps": -9000.0, "violating": 40,
@@ -3796,6 +3864,7 @@ mod tests {
                 "groute",
                 "guides",
                 "droute",
+                "timing_route",
                 "routed_def",
             ]
         );
@@ -3818,7 +3887,8 @@ mod tests {
         assert_eq!(at("groute"), at("def") + 1);
         assert_eq!(at("guides"), at("groute") + 1);
         assert_eq!(at("droute"), at("guides") + 1);
-        assert_eq!(at("routed_def"), at("droute") + 1);
+        assert_eq!(at("timing_route"), at("droute") + 1);
+        assert_eq!(at("routed_def"), at("timing_route") + 1);
         let g = grid();
         let steps = flow_steps(Some(&cts_data()), Some(&g));
         let by = |p: &str| {

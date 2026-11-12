@@ -985,6 +985,16 @@ better = "none"
                 want.push((stage.to_owned(), format!("{step}.end.{leaf}")));
             }
         }
+        for leaf in [
+            "setup_wns_ps",
+            "setup_tns_ps",
+            "violating",
+            "hold_wns_ps",
+            "hold_tns_ps",
+        ] {
+            // The step prints the figures of the design, not a start and an end.
+            want.push(("routing".to_owned(), format!("timing_route.{leaf}")));
+        }
         let got: Vec<(String, String)> = shown
             .iter()
             .map(|(a, b)| ((*a).to_owned(), (*b).to_owned()))

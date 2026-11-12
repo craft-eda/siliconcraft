@@ -488,7 +488,7 @@ fn our_stage(step: &str) -> Option<&'static str> {
         | "legalize_third" | "repair_fourth" | "legalize_fourth" | "cts_report" => "cts",
         "place_check" | "drc" | "def" => "checks",
         "groute" | "guides" => "groute",
-        "droute" | "routed_def" => "droute",
+        "droute" | "timing_route" | "routed_def" => "droute",
         _ => return None,
     })
 }

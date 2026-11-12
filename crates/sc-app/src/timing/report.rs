@@ -110,6 +110,17 @@ pub struct Reported {
     /// selected, 0, or 2 (the worst path of each check) when estimate mode found a gain above
     /// the fit range.
     pub walks: u64,
+    /// The worst setup slack of the design in ps, `null` without a timed endpoint (the metric
+    /// `timing.wns.setup`).
+    pub setup_wns_ps: Option<f64>,
+    /// The total negative setup slack of the design in ps.
+    pub setup_tns_ps: f64,
+    /// The setup endpoints with a negative slack.
+    pub violating: u64,
+    /// The worst hold slack of the design in ps, `null` without a timed endpoint.
+    pub hold_wns_ps: Option<f64>,
+    /// The total negative hold slack of the design in ps.
+    pub hold_tns_ps: f64,
 }
 
 /// A count for a metric. Metrics are `f64`; the counts are far below 2^53.
@@ -689,6 +700,22 @@ params = { out_dir = "out/help/timing", paths = 2, digits = 3, fanout = true, ca
             )
         });
         let files = out.commit(summary.as_deref())?;
+        // The figures of the design: the row of every endpoint once, for all classes.
+        let total = |check: Check| {
+            rows.iter()
+                .find(|r| {
+                    r.check == check && r.class == PathClass::All && r.group == PathGroup::Total
+                })
+                .map_or((None, 0.0, 0), |r| {
+                    (
+                        r.wns.is_finite().then_some(r.wns + 0.0),
+                        r.tns + 0.0,
+                        r.violators,
+                    )
+                })
+        };
+        let (setup_wns_ps, setup_tns_ps, violating) = total(Check::Setup);
+        let late = total(Check::Hold);
         Ok(Reported {
             out_dir: p.out_dir,
             files,
@@ -699,6 +726,11 @@ params = { out_dir = "out/help/timing", paths = 2, digits = 3, fanout = true, ca
             hold_paths: hold as u64,
             points: t.points_built(),
             walks: t.walks(),
+            setup_wns_ps,
+            setup_tns_ps,
+            violating: u64::from(violating),
+            hold_wns_ps: late.0,
+            hold_tns_ps: late.1,
         })
     }
 }

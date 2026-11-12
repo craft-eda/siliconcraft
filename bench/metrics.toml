@@ -6371,6 +6371,96 @@ better = "lower"
 change = { pct = 5 }
 
 [[metric]]
+key = "timing_route.endpoints"
+stage = "routing"
+label = "timing_route: endpoints, routing stage, estimated wires"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_route.timed_setup"
+stage = "routing"
+label = "timing_route: timed setup endpoints, routing stage, estimated wires"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_route.timed_hold"
+stage = "routing"
+label = "timing_route: timed hold endpoints, routing stage, estimated wires"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "timing_route.setup_paths"
+ignore = true
+
+[[metric]]
+key = "timing_route.hold_paths"
+ignore = true
+
+[[metric]]
+key = "timing_route.points"
+ignore = true
+
+[[metric]]
+key = "timing_route.walks"
+ignore = true
+
+[[metric]]
+key = "timing_route.setup_wns_ps"
+stage = "routing"
+label = "timing_route: setup wns, routing stage, estimated wires"
+unit = "ps"
+digits = 1
+better = "higher"
+change = { abs = 20 }
+stage_timing = true
+
+[[metric]]
+key = "timing_route.setup_tns_ps"
+stage = "routing"
+label = "timing_route: setup tns, routing stage, estimated wires"
+unit = "ps"
+digits = 0
+better = "higher"
+change = { pct = 5 }
+stage_timing = true
+
+[[metric]]
+key = "timing_route.violating"
+stage = "routing"
+label = "timing_route: violating, routing stage, estimated wires"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+stage_timing = true
+
+[[metric]]
+key = "timing_route.hold_wns_ps"
+stage = "routing"
+label = "timing_route: hold wns, routing stage, estimated wires"
+unit = "ps"
+digits = 1
+better = "higher"
+change = { abs = 20 }
+stage_timing = true
+
+[[metric]]
+key = "timing_route.hold_tns_ps"
+stage = "routing"
+label = "timing_route: hold tns, routing stage, estimated wires"
+unit = "ps"
+digits = 0
+better = "higher"
+change = { pct = 5 }
+stage_timing = true
+
+[[metric]]
 key = "cost.*.wall_s"
 label = "wall time"
 unit = "s"

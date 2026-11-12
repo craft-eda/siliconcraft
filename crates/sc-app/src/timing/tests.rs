@@ -218,6 +218,24 @@ fn timing_report_writes_files_and_metrics() {
     ] {
         assert_eq!(metric(&m, name).to_bits(), want.to_bits(), "{name}");
     }
+    // The printed output has the figures of the whole design in ps, as opt.repair_timing has them.
+    assert_eq!(
+        out["setup_wns_ps"].as_f64().unwrap().to_bits(),
+        wns.to_bits()
+    );
+    assert_eq!(
+        out["setup_tns_ps"].as_f64().unwrap().to_bits(),
+        metric(&m, "timing.tns.setup").to_bits()
+    );
+    assert_eq!(out["violating"], 1);
+    assert_eq!(
+        out["hold_wns_ps"].as_f64().unwrap().to_bits(),
+        hold_wns.to_bits()
+    );
+    assert_eq!(
+        out["hold_tns_ps"].as_f64().unwrap().to_bits(),
+        0.0_f64.to_bits()
+    );
     assert_eq!(metric(&m, "timing.not_timed.setup"), 0.0);
     assert_eq!(metric(&m, "timing.not_timed.hold"), 0.0);
     // The histogram: bins below 0, 0 to 100, 100 to 300 and from 300.
