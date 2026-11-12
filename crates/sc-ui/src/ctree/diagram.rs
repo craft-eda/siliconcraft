@@ -1,0 +1,1163 @@
+//! The clock tree timing diagram: time runs down, nodes sit at their arrival, sinks are ticks at
+//! their own arrival, and the skew band spans the earliest to the latest sink. The histogram of
+//! the sink arrivals shares the time axis at the right.
+//!
+//! The geometry (`Frame`: time and slot to pixels, fit, hit test) is pure and tested; `show`
+//! paints it and takes the clicks. Colours come from the chrome tokens and the arrival scale of
+//! `view_style`; the diagram holds no colour literal.
+
+#![allow(
+    clippy::many_single_char_names,
+    clippy::similar_names,
+    reason = "the geometry and the paint pass use the short names of the picture: f the frame, l the layout, n a node, a and b the two ends of a span"
+)]
+
+use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Shape, Stroke, Ui, Vec2};
+
+use crate::kit::overlay::Overlay;
+use crate::kit::{axis, tokens};
+use crate::view_style::{OverlayStyle, arrival_color};
+
+use super::layout::{self, LNode, Layout};
+use super::wire::{Cut, CutNode, Edge, Hist, Side};
+use super::{Camera, ClockTree, Mode};
+
+/// The top margin of the axis, in points.
+pub const TOP: f32 = 26.0;
+/// The room left under the axis end, in points.
+pub const BOTTOM: f32 = 62.0;
+/// The room for the time labels at the left.
+pub const LEFT: f32 = 44.0;
+/// The width of the histogram strip.
+pub const STRIP: f32 = 118.0;
+/// How near the pointer must be to a glyph to pick it, in points.
+pub const PICK: f32 = 11.0;
+/// The opacity of the nodes outside the selected subtree.
+pub const DIMMED: f32 = 0.2;
+/// The opacity of a collapsed subtree's glyph and edge.
+pub const COLLAPSED: f32 = 0.32;
+
+/// The mapping of the diagram to the screen.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Frame {
+    /// The area of the diagram.
+    pub rect: Rect,
+    /// The camera.
+    pub lens: Camera,
+}
+
+impl Frame {
+    /// The left end of the slots.
+    #[must_use]
+    pub fn x0(&self) -> f32 {
+        self.rect.left() + LEFT
+    }
+
+    /// The right end of the slots (the left of the histogram strip).
+    #[must_use]
+    pub fn x1(&self) -> f32 {
+        (self.rect.right() - STRIP - 12.0).max(self.x0() + 10.0)
+    }
+
+    /// The y of time `t` in ps.
+    #[must_use]
+    pub fn y(&self, t_ps: f64) -> f32 {
+        #[allow(clippy::cast_possible_truncation, reason = "a screen position")]
+        let ns = (t_ps / 1000.0) as f32;
+        self.rect.top() + self.lens.y_off + ns * self.lens.y_scale
+    }
+
+    /// The time in ps at screen y.
+    #[cfg(test)]
+    #[must_use]
+    pub fn t_at(&self, y: f32) -> f64 {
+        f64::from((y - self.rect.top() - self.lens.y_off) / self.lens.y_scale) * 1000.0
+    }
+
+    /// The x of a position in slots.
+    #[must_use]
+    pub fn x(&self, slot: f32) -> f32 {
+        self.x0() + self.lens.x_off + slot * self.lens.x_scale
+    }
+
+    /// The camera that shows all of `l`: the time axis from its top to the bottom margin, the
+    /// slots across the room between the labels and the strip.
+    #[must_use]
+    pub fn fit(rect: Rect, l: &Layout) -> Camera {
+        let probe = Frame {
+            rect,
+            lens: Camera::default(),
+        };
+        #[allow(clippy::cast_possible_truncation, reason = "a screen size")]
+        let ns = (l.t_end / 1000.0).max(1e-6) as f32;
+        let h = (rect.height() - TOP - BOTTOM).max(40.0);
+        let w = (probe.x1() - probe.x0() - 20.0).max(40.0);
+        Camera {
+            y_scale: h / ns,
+            y_off: TOP,
+            x_scale: w / l.width.max(1.0),
+            x_off: 10.0,
+            fit: false,
+        }
+    }
+
+    /// The camera after a zoom by `factor` about the screen point `at`: the point under the
+    /// pointer stays under it.
+    #[must_use]
+    pub fn zoomed(&self, factor: f32, at: Pos2) -> Camera {
+        let f = factor.clamp(0.25, 4.0);
+        let mut c = self.lens;
+        let t_ns = (at.y - self.rect.top() - c.y_off) / c.y_scale;
+        c.y_scale = (c.y_scale * f).clamp(10.0, 200_000.0);
+        c.y_off = at.y - self.rect.top() - t_ns * c.y_scale;
+        let slot = (at.x - self.x0() - c.x_off) / c.x_scale;
+        c.x_scale = (c.x_scale * f).clamp(2.0, 4000.0);
+        c.x_off = at.x - self.x0() - slot * c.x_scale;
+        c.fit = false;
+        c
+    }
+
+    /// The camera after a drag by `d` points.
+    #[must_use]
+    pub fn panned(&self, d: Vec2) -> Camera {
+        let mut c = self.lens;
+        c.x_off += d.x;
+        c.y_off += d.y;
+        c.fit = false;
+        c
+    }
+}
+
+/// What a click or a hover found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hit {
+    /// A node.
+    Node(u32),
+    /// The slot of a node: a collapsed subtree or the sinks of a driver.
+    Slot(u32),
+}
+
+/// The glyph positions of a node for the sides drawn: at the arrival of each side.
+fn glyphs(f: &Frame, n: &LNode, mode: Mode) -> Vec<Pos2> {
+    mode.sides()
+        .iter()
+        .filter_map(|s| n.at(*s))
+        .map(|t| Pos2::new(f.x(n.x), f.y(t)))
+        .collect()
+}
+
+/// The node or slot at `p`: the nearest glyph within [`PICK`] points; a slot when `p` is in the
+/// box of a collapsed subtree or among the ticks of a driver.
+#[must_use]
+pub fn hit_test(f: &Frame, l: &Layout, mode: Mode, edge: Edge, p: Pos2) -> Option<Hit> {
+    let mut best: Option<(f32, Hit)> = None;
+    for n in &l.nodes {
+        for g in glyphs(f, n, mode) {
+            let d = g.distance(p);
+            if d <= PICK && best.is_none_or(|b| d < b.0) {
+                best = Some((d, Hit::Node(n.node)));
+            }
+        }
+    }
+    if best.is_some() {
+        return best.map(|b| b.1);
+    }
+    for s in &l.slots {
+        // The sinks of an open node are ticks only; the box of its subtree is not a target.
+        if l.node(s.node).is_some_and(|n| n.state == "open") {
+            continue;
+        }
+        let (a, b) = (f.x(s.x0), f.x(s.x1));
+        let side = *mode.sides().last().unwrap_or(&Side::Late);
+        let (lo, hi) = range_of(&s.agg, side, edge).unwrap_or((0.0, 0.0));
+        let parent = l.node(s.node).and_then(|n| n.at(side)).unwrap_or(0.0);
+        let rect = Rect::from_min_max(
+            Pos2::new(a, f.y(parent.min(lo))),
+            Pos2::new(b, f.y(hi) + 3.0),
+        );
+        if rect.contains(p) {
+            return Some(Hit::Slot(s.node));
+        }
+    }
+    None
+}
+
+/// The smallest and largest sink arrival of a subtree for `side` and `edge`.
+#[must_use]
+pub fn range_of(a: &super::wire::Agg, side: Side, edge: Edge) -> Option<(f64, f64)> {
+    Some((a.min.get(side, edge)?, a.max.get(side, edge)?))
+}
+
+/// The position of the slot ticks of a driver: `k` ticks spread over 72% of the slot.
+#[must_use]
+pub fn tick_x(f: &Frame, x0: f32, x1: f32, i: usize, k: usize) -> f32 {
+    let (a, b) = (f.x(x0), f.x(x1));
+    let w = b - a;
+    if k <= 1 {
+        return f32::midpoint(a, b);
+    }
+    #[allow(clippy::cast_precision_loss, reason = "a tick index is small")]
+    let u = i as f32 / (k - 1) as f32;
+    a + w * 0.14 + u * w * 0.72
+}
+
+/// The path of a bus edge from a parent at `p` down to a child at `c`: down, across at a bus 9
+/// points under the parent, down to the child.
+#[must_use]
+pub fn bus(p: Pos2, c: Pos2) -> [Pos2; 4] {
+    let y = p.y + 9.0;
+    [
+        Pos2::new(p.x, p.y + 5.0),
+        Pos2::new(p.x, y),
+        Pos2::new(c.x, y),
+        Pos2::new(c.x, c.y - 6.0),
+    ]
+}
+
+/// What the diagram reports.
+#[derive(Debug, Default)]
+pub struct Output {
+    /// The user clicked: `picked` is the node under the click, none for an empty place.
+    pub clicked: bool,
+    /// The node under the click.
+    pub picked: Option<u32>,
+    /// The user double-clicked a collapsed subtree: open it.
+    pub open: Option<u32>,
+}
+
+fn text(painter: &egui::Painter, at: Pos2, align: Align2, s: &str, size: f32, color: Color32) {
+    painter.text(at, align, s, FontId::proportional(size), color);
+}
+
+fn dashed(painter: &egui::Painter, pts: &[Pos2], stroke: Stroke) {
+    painter.extend(Shape::dashed_line(pts, stroke, 3.0, 2.0));
+}
+
+/// The scale of the arrival colours: 0 to the latest sink arrival of the tree (at least 1 ps).
+fn scale_max(cut: &Cut, edge: Edge) -> f64 {
+    cut.nodes
+        .first()
+        .and_then(|r| r.agg.max.get(Side::Late, edge))
+        .unwrap_or(1.0)
+        .max(1.0)
+}
+
+/// Paints the diagram of `ct` into `ui` and takes the clicks, drags and scrolls.
+#[allow(
+    clippy::too_many_lines,
+    reason = "one paint pass in the order of the layers of the picture"
+)]
+pub fn show(ui: &mut Ui, ct: &mut ClockTree, style: &OverlayStyle) -> Output {
+    let tok = tokens(ui.ctx());
+    let size = ui.available_size_before_wrap().max(Vec2::new(200.0, 160.0));
+    let (resp, painter) = ui.allocate_painter(size, Sense::click_and_drag());
+    let rect = resp.rect;
+    let mut out = Output::default();
+    let (Some(cut), mode, edge) = (ct.cut.as_ref(), ct.mode, ct.edge) else {
+        text(
+            &painter,
+            rect.center(),
+            Align2::CENTER_CENTER,
+            "No clock tree yet",
+            12.0,
+            tok.text_dim,
+        );
+        return out;
+    };
+    let l = layout::layout(cut, edge);
+    if ct.camera.fit {
+        ct.camera = Frame::fit(rect, &l);
+    }
+    let mut f = Frame {
+        rect,
+        lens: ct.camera,
+    };
+    // Zoom and pan.
+    if resp.hovered() {
+        let (scroll, zoom) = ui.input(|i| (i.smooth_scroll_delta.y, i.zoom_delta()));
+        let factor = zoom * (scroll * 0.0025).exp();
+        if (factor - 1.0).abs() > 1e-4
+            && let Some(p) = resp.hover_pos()
+        {
+            ct.camera = f.zoomed(factor, p);
+            f.lens = ct.camera;
+        }
+    }
+    if resp.dragged() {
+        ct.camera = f.panned(resp.drag_delta());
+        f.lens = ct.camera;
+    }
+    let painter = painter.with_clip_rect(rect);
+    let stops = style.series.arrival;
+    let smax = scale_max(cut, edge);
+    #[allow(clippy::cast_possible_truncation, reason = "a ratio for a colour")]
+    let col = |t: f64| arrival_color(&stops, (t / smax) as f32);
+    let late_c = stops[2];
+    let ov = Overlay::new(&painter, *style);
+    let (x0, x1) = (f.x0(), f.x1());
+    // The time axis.
+    let step = l.t_step;
+    for t in axis::tick_positions(l.t_end, step) {
+        let y = f.y(t);
+        painter.line_segment(
+            [Pos2::new(x0 - 6.0, y), Pos2::new(rect.right() - 12.0, y)],
+            Stroke::new(1.0, tok.divider),
+        );
+        text(
+            &painter,
+            Pos2::new(x0 - 10.0, y),
+            Align2::RIGHT_CENTER,
+            &axis::ns_short(t),
+            10.0,
+            tok.text_dim,
+        );
+    }
+    text(
+        &painter,
+        Pos2::new(x0 - 10.0, rect.top() + 14.0),
+        Align2::RIGHT_CENTER,
+        "ns",
+        10.0,
+        tok.text_dim,
+    );
+    // Bands.
+    let root = cut.nodes.first();
+    let hist = ct.detail.as_ref().and_then(|d| d.histogram.as_ref());
+    let skew_of = |side: Side, lo: f64, hi: f64| -> f64 {
+        hist.and_then(|h| match side {
+            Side::Early => h.skew.early.get(edge),
+            Side::Late => h.skew.late.get(edge),
+        })
+        .unwrap_or(hi - lo)
+    };
+    let target = ct.detail.as_ref().and_then(|d| d.target_skew_ps);
+    if let Some(r) = root {
+        if mode == Mode::Both {
+            if let Some((lo, hi)) = range_of(&r.agg, Side::Early, edge) {
+                let b = Rect::from_min_max(Pos2::new(x0, f.y(lo)), Pos2::new(x1, f.y(hi)));
+                painter.rect_filled(b, 0.0, tok.text.gamma_multiply(0.04));
+                dashed(
+                    &painter,
+                    &[
+                        b.left_top(),
+                        b.right_top(),
+                        b.right_bottom(),
+                        b.left_bottom(),
+                        b.left_top(),
+                    ],
+                    Stroke::new(0.8, tok.text_dim),
+                );
+                text(
+                    &painter,
+                    Pos2::new(x1 - 4.0, f.y(lo) - 4.0),
+                    Align2::RIGHT_BOTTOM,
+                    &format!("early skew {}", axis::ns(skew_of(Side::Early, lo, hi))),
+                    10.0,
+                    tok.text_dim,
+                );
+            }
+            if let Some((lo, hi)) = range_of(&r.agg, Side::Late, edge) {
+                let b = Rect::from_min_max(Pos2::new(x0, f.y(lo)), Pos2::new(x1, f.y(hi)));
+                painter.rect_filled(b, 0.0, late_c.gamma_multiply(0.08));
+                text(
+                    &painter,
+                    Pos2::new(x1 - 4.0, f.y(hi) + 12.0),
+                    Align2::RIGHT_CENTER,
+                    &format!("late skew {}", axis::ns(skew_of(Side::Late, lo, hi))),
+                    10.0,
+                    late_c,
+                );
+            }
+        } else {
+            let side = mode.sides()[0];
+            if let Some((lo, hi)) = range_of(&r.agg, side, edge) {
+                let b = Rect::from_min_max(Pos2::new(x0, f.y(lo)), Pos2::new(x1, f.y(hi)));
+                painter.rect_filled(b, 0.0, late_c.gamma_multiply(0.08));
+                for y in [f.y(lo), f.y(hi)] {
+                    painter.line_segment(
+                        [Pos2::new(x0, y), Pos2::new(x1, y)],
+                        Stroke::new(0.8, late_c.gamma_multiply(0.5)),
+                    );
+                }
+                if let Some(t) = target {
+                    let tb = Rect::from_min_max(
+                        Pos2::new(x1 - 12.0, f.y(lo)),
+                        Pos2::new(x1 - 7.0, f.y(lo + t)),
+                    );
+                    painter.rect_filled(tb, 0.0, tok.text.gamma_multiply(0.55));
+                    text(
+                        &painter,
+                        Pos2::new(x1 - 16.0, f.y(lo + t) + 11.0),
+                        Align2::RIGHT_CENTER,
+                        &format!("target {}", axis::ns(t)),
+                        10.0,
+                        tok.text,
+                    );
+                }
+                text(
+                    &painter,
+                    Pos2::new(x0 + 4.0, f.y(hi) + 13.0),
+                    Align2::LEFT_CENTER,
+                    &format!("skew {} ns", axis::ns(skew_of(side, lo, hi))),
+                    10.5,
+                    late_c,
+                );
+            }
+        }
+    }
+    // The selected subtree.
+    let inside: std::collections::HashSet<u32> = ct
+        .sel
+        .map(|s| layout::subtree(cut, s).into_iter().collect())
+        .unwrap_or_default();
+    let vis = |n: u32| -> f32 {
+        if mode == Mode::Both || ct.sel.is_none() || inside.contains(&n) {
+            1.0
+        } else {
+            DIMMED
+        }
+    };
+    let key_side = if mode == Mode::Early {
+        Side::Early
+    } else {
+        Side::Late
+    };
+    // Edges.
+    for n in &l.nodes {
+        let Some(pn) = n.parent.and_then(|p| l.node(p)) else {
+            continue;
+        };
+        let (Some(tp), Some(tc)) = (pn.at(key_side), n.at(key_side)) else {
+            continue;
+        };
+        let collapsed = n.state == "collapsed";
+        let op = if collapsed && mode != Mode::Both {
+            COLLAPSED
+        } else {
+            vis(n.node)
+        };
+        let on = mode != Mode::Both && ct.sel.is_some() && inside.contains(&n.node);
+        let pts = bus(Pos2::new(f.x(pn.x), f.y(tp)), Pos2::new(f.x(n.x), f.y(tc)));
+        painter.add(Shape::line(
+            pts.to_vec(),
+            Stroke::new(if on { 2.0 } else { 1.2 }, col(tc).gamma_multiply(op)),
+        ));
+    }
+    // Nodes.
+    for n in &l.nodes {
+        let collapsed = n.state == "collapsed";
+        let op = if collapsed && mode != Mode::Both {
+            COLLAPSED
+        } else {
+            vis(n.node)
+        };
+        if mode == Mode::Both {
+            if let Some(t) = n.early {
+                ov.tree_node_styled(n.kind, Pos2::new(f.x(n.x), f.y(t)), col(t), true, 1.0);
+            }
+            if let Some(t) = n.late {
+                ov.tree_node_styled(n.kind, Pos2::new(f.x(n.x), f.y(t)), col(t), false, 1.0);
+            }
+        } else if let Some(t) = n.at(key_side) {
+            ov.tree_node_styled(n.kind, Pos2::new(f.x(n.x), f.y(t)), col(t), false, op);
+        }
+    }
+    // Slots: a collapsed subtree as a summary box and bar, the sinks of a driver as ticks.
+    for s in &l.slots {
+        let Some(n) = l.node(s.node) else { continue };
+        let op = if mode == Mode::Both { 1.0 } else { vis(s.node) };
+        if s.collapsed {
+            let side = key_side;
+            let Some((mn, mx)) = range_of(&s.agg, side, edge) else {
+                continue;
+            };
+            let ny = n.at(side).map_or(f.y(mn) - 20.0, |t| f.y(t));
+            let (a, b) = (f.x(s.x0) + 6.0, f.x(s.x1) - 6.0);
+            let r = Rect::from_min_max(
+                Pos2::new(a, ny + 12.0),
+                Pos2::new(b, f.y(mx).max(ny + 14.0)),
+            );
+            dashed(
+                &painter,
+                &[
+                    r.left_top(),
+                    r.right_top(),
+                    r.right_bottom(),
+                    r.left_bottom(),
+                    r.left_top(),
+                ],
+                Stroke::new(1.0, tok.input_border),
+            );
+            let mid = f32::midpoint(a, b);
+            let bar =
+                Rect::from_min_max(Pos2::new(mid - 5.0, f.y(mn)), Pos2::new(mid + 5.0, f.y(mx)));
+            painter.rect_filled(bar, 1.0, col(f64::midpoint(mn, mx)).gamma_multiply(0.8));
+            let cx = f.x(n.x);
+            text(
+                &painter,
+                Pos2::new(cx, ny + 30.0),
+                Align2::CENTER_CENTER,
+                &format!("{} sinks", axis::group(s.agg.sinks)),
+                10.0,
+                tok.text,
+            );
+            let reps = s.agg.buffers + s.agg.inverters;
+            text(
+                &painter,
+                Pos2::new(cx, ny + 44.0),
+                Align2::CENTER_CENTER,
+                &format!("{} buffers", axis::group(reps)),
+                10.0,
+                tok.text_dim,
+            );
+            text(
+                &painter,
+                Pos2::new(mid + 9.0, f32::midpoint(f.y(mn), f.y(mx))),
+                Align2::LEFT_CENTER,
+                &axis::ns(mx - mn),
+                9.5,
+                tok.text,
+            );
+        } else if let Some(tk) = &s.ticks {
+            // One stub for the driver: the late side in Both, as the design draws it.
+            for (side, c_op) in mode.sides().iter().map(|s| (*s, 1.0_f32)) {
+                let vals = tk.get(side, edge);
+                let (Some(&first), Some(t0)) = (vals.first(), n.at(side)) else {
+                    continue;
+                };
+                // A driver's sinks hang under it; an open node's own sinks are in a slot of
+                // their own to the right of its children, reached by a bus.
+                let sx = if n.state == "open" {
+                    f32::midpoint(f.x(s.x0), f.x(s.x1))
+                } else {
+                    f.x(n.x)
+                };
+                let top = Pos2::new(f.x(n.x), f.y(t0) + 6.0);
+                let stub = Stroke::new(1.0, col(t0 + 100.0).gamma_multiply(0.5 * op * c_op));
+                if mode == Mode::Both && side == Side::Early {
+                    // The stub of the driver is drawn once.
+                } else if (sx - top.x).abs() > 0.5 {
+                    dashed(
+                        &painter,
+                        &[
+                            top,
+                            Pos2::new(top.x, top.y + 3.0),
+                            Pos2::new(sx, top.y + 3.0),
+                            Pos2::new(sx, f.y(first) - 3.0),
+                        ],
+                        stub,
+                    );
+                } else {
+                    dashed(&painter, &[top, Pos2::new(sx, f.y(first) - 3.0)], stub);
+                }
+                for (i, v) in vals.iter().enumerate() {
+                    let x = tick_x(&f, s.x0, s.x1, i, vals.len());
+                    let y = f.y(*v);
+                    let c = if mode == Mode::Both {
+                        if side == Side::Late {
+                            late_c
+                        } else {
+                            tok.text_dim
+                        }
+                    } else {
+                        col(*v)
+                    };
+                    painter.line_segment(
+                        [Pos2::new(x, y - 3.0), Pos2::new(x, y + 3.0)],
+                        Stroke::new(1.1, c.gamma_multiply(op)),
+                    );
+                }
+            }
+        }
+    }
+    // The selected node: outline and label; the root: its name.
+    if mode != Mode::Both
+        && let Some(sel) = ct.selected()
+        && let Some(n) = l.node(sel.node)
+        && let Some(t) = n.at(key_side)
+    {
+        let c = Pos2::new(f.x(n.x), f.y(t));
+        ov.selection(Rect::from_center_size(c, Vec2::splat(20.0)), 0.0);
+        let name = short_name(sel);
+        let _ = ov.label(
+            c + Vec2::new(13.0, -8.0),
+            &format!("{name}  {}", axis::ns(t)),
+            Some(style.selection),
+        );
+    }
+    if mode != Mode::Both
+        && let Some(r) = root.filter(|r| ct.sel != Some(r.node))
+        // The root is named at its one buffer, as the design has it, else at itself.
+        && let Some(n) = {
+            let kids: Vec<&LNode> = l.nodes.iter().filter(|n| n.parent == Some(r.node)).collect();
+            if kids.len() == 1 { kids.first().copied() } else { l.node(r.node) }
+        }
+        && let Some(t) = n.at(key_side)
+    {
+        let c = Pos2::new(f.x(n.x), f.y(t));
+        let _ = ov.label(
+            c + Vec2::new(12.0, -8.0),
+            &format!("{} root  {}", short_name(r), axis::ns(t)),
+            Some(tok.text_dim),
+        );
+    }
+    // The earliest and the latest sink of the spread of the side drawn.
+    if mode != Mode::Both
+        && let Some(h) = hist
+    {
+        worst_labels(&painter, &f, &l, h, key_side, edge, &tok);
+    }
+    histogram(&painter, &f, ct, hist, late_c, &tok);
+    // Hover and clicks.
+    let hit = resp
+        .hover_pos()
+        .and_then(|p| hit_test(&f, &l, mode, edge, p));
+    let now = ui.input(|i| i.time);
+    let hovered = match hit {
+        Some(Hit::Node(n)) => Some(n),
+        _ => None,
+    };
+    // A dashed box marks the glyph under the pointer.
+    if let Some(Hit::Node(h)) = hit
+        && let Some(n) = l.node(h)
+    {
+        for t in mode.sides().iter().filter_map(|s| n.at(*s)) {
+            let c = Pos2::new(f.x(n.x), f.y(t));
+            let r = Rect::from_center_size(c, Vec2::splat(18.0));
+            dashed(
+                &painter,
+                &[
+                    r.left_top(),
+                    r.right_top(),
+                    r.right_bottom(),
+                    r.left_bottom(),
+                    r.left_top(),
+                ],
+                Stroke::new(1.0, tok.text_dim),
+            );
+        }
+    }
+    if let Some(h) = hit {
+        let id = match h {
+            Hit::Node(n) | Hit::Slot(n) => n,
+        };
+        if let Some(n) = cut.nodes.iter().find(|n| n.node == id) {
+            let rows = tooltip_rows(n, ct, key_side, edge);
+            let refs: Vec<(&str, &str)> =
+                rows.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
+            let _ = crate::kit::controls::tooltip(resp.clone(), &refs);
+        }
+    }
+    if resp.clicked() {
+        out.clicked = true;
+        out.picked = match hit {
+            Some(Hit::Node(n) | Hit::Slot(n)) => Some(n),
+            None => None,
+        };
+    }
+    if resp.double_clicked()
+        && let Some(Hit::Slot(n) | Hit::Node(n)) = hit
+        && cut
+            .nodes
+            .iter()
+            .any(|c| c.node == n && c.state == "collapsed")
+    {
+        out.open = Some(n);
+    }
+    ct.set_hover(hovered, now);
+    out
+}
+
+/// The name of a node: its instance (the pin without its last part) or its pin.
+#[must_use]
+pub fn short_name(n: &CutNode) -> String {
+    n.instance()
+        .map(|i| i.rsplit('/').next().unwrap_or(i).to_owned())
+        .or_else(|| n.pin.clone())
+        .unwrap_or_else(|| format!("node {}", n.node))
+}
+
+/// The rows of the tooltip of a node or slot.
+#[must_use]
+pub fn tooltip_rows(n: &CutNode, ct: &ClockTree, side: Side, edge: Edge) -> Vec<(String, String)> {
+    let mut rows = Vec::new();
+    let kind = match n.role.as_str() {
+        "gate" => "Clock gate",
+        "inverter" => "Clock inverter",
+        "root" => "Clock root",
+        _ => "Clock buffer",
+    };
+    rows.push((kind.to_owned(), n.cell.clone().unwrap_or_default()));
+    if let Some(i) = n.instance() {
+        rows.push((String::new(), trim_path(i, 2)));
+    } else if let Some(p) = &n.pin {
+        rows.push((String::new(), p.clone()));
+    }
+    if n.role == "gate"
+        && let Some(Some(e)) = ct.enables.get(&n.node)
+        && let Some(net) = &e.net
+    {
+        rows.push(("Enable".to_owned(), trim_path(net, 2)));
+    }
+    if let Some(t) = n.arrival.as_ref().and_then(|a| a.get(side, edge)) {
+        rows.push((
+            "Arrival".to_owned(),
+            format!("{} ns · {} sinks", axis::ns(t), axis::group(n.agg.sinks)),
+        ));
+    }
+    if n.state == "driver" {
+        rows.push((String::new(), "ticks are quantiles of the sinks".to_owned()));
+    }
+    rows
+}
+
+fn worst_labels(
+    painter: &egui::Painter,
+    f: &Frame,
+    l: &Layout,
+    h: &Hist,
+    side: Side,
+    edge: Edge,
+    tok: &sc_craft_adapter::theme::Tokens,
+) {
+    let (first, last) = h.ends(side, edge);
+    let at = |value: f64, is_max: bool| -> Option<f32> {
+        l.slots.iter().find_map(|s| {
+            let (lo, hi) = range_of(&s.agg, side, edge)?;
+            #[allow(clippy::cast_possible_truncation, reason = "the aggregates are f32")]
+            #[allow(
+                clippy::float_cmp,
+                reason = "both are the same f32 value from the aggregates, not computed"
+            )]
+            let hit = ((if is_max { hi } else { lo }) as f32) == (value as f32);
+            hit.then(|| f.x(f32::midpoint(s.x0, s.x1)))
+        })
+    };
+    let mid = f32::midpoint(f.x0(), f.x1());
+    if let Some(w) = first
+        && let Some(x) = at(w.arrival, false)
+    {
+        let right = x > mid;
+        let ex = if right {
+            (x + 30.0).min(f.x1() - 20.0)
+        } else {
+            (x - 30.0).max(f.x0() + 4.0)
+        };
+        let al = if right {
+            Align2::RIGHT_BOTTOM
+        } else {
+            Align2::LEFT_BOTTOM
+        };
+        let y = f.y(w.arrival);
+        text(
+            painter,
+            Pos2::new(ex, y - 8.0),
+            al,
+            &format!("earliest {}", axis::ns(w.arrival)),
+            10.0,
+            tok.text,
+        );
+        text(
+            painter,
+            Pos2::new(ex, y - 20.0),
+            al,
+            &trim_pin(&w.pin),
+            9.5,
+            tok.text_dim,
+        );
+    }
+    if let Some(w) = last
+        && let Some(x) = at(w.arrival, true)
+    {
+        let y = f.y(w.arrival);
+        text(
+            painter,
+            Pos2::new(x, y + 16.0),
+            Align2::CENTER_CENTER,
+            &format!("latest {}", axis::ns(w.arrival)),
+            10.0,
+            tok.text,
+        );
+        text(
+            painter,
+            Pos2::new(x, y + 29.0),
+            Align2::CENTER_CENTER,
+            &trim_pin(&w.pin),
+            9.5,
+            tok.text_dim,
+        );
+    }
+}
+
+/// A path cut to its last `keep` parts with an ellipsis in front.
+#[must_use]
+pub fn trim_path(p: &str, keep: usize) -> String {
+    let parts: Vec<&str> = p.split('/').collect();
+    if parts.len() <= keep {
+        p.to_owned()
+    } else {
+        format!("…/{}", parts[parts.len() - keep..].join("/"))
+    }
+}
+
+/// A pin name cut to its last three path parts with an ellipsis in front.
+#[must_use]
+pub fn trim_pin(p: &str) -> String {
+    let parts: Vec<&str> = p.split('/').collect();
+    if parts.len() <= 3 {
+        p.to_owned()
+    } else {
+        format!("…/{}", parts[parts.len() - 3..].join("/"))
+    }
+}
+
+/// The bin width of the histogram in ps.
+#[must_use]
+pub fn bin_width(h: &Hist) -> f64 {
+    let n = h.early_rise.len().max(1);
+    #[allow(clippy::cast_precision_loss, reason = "a bin count is small")]
+    let n = n as f64;
+    (h.hi - h.lo) / n
+}
+
+fn histogram(
+    painter: &egui::Painter,
+    f: &Frame,
+    ct: &ClockTree,
+    hist: Option<&Hist>,
+    late_c: Color32,
+    tok: &sc_craft_adapter::theme::Tokens,
+) {
+    let (hx0, hx1) = (f.rect.right() - STRIP, f.rect.right() - 12.0);
+    painter.line_segment(
+        [
+            Pos2::new(hx0, f.rect.top() + TOP),
+            Pos2::new(hx0, f.rect.bottom() - BOTTOM + 20.0),
+        ],
+        Stroke::new(1.0, tok.divider),
+    );
+    text(
+        painter,
+        Pos2::new(hx0 + 4.0, f.rect.top() + 14.0),
+        Align2::LEFT_CENTER,
+        "sinks",
+        10.0,
+        tok.text_dim,
+    );
+    let Some(h) = hist else {
+        if let Some(r) = ct.detail.as_ref().and_then(|d| d.reason.as_ref()) {
+            text(
+                painter,
+                Pos2::new(hx0 + 4.0, f.rect.top() + TOP + 12.0),
+                Align2::LEFT_CENTER,
+                &format!("no histogram: {}", r.code),
+                9.5,
+                tok.text_dim,
+            );
+        }
+        return;
+    };
+    let n = h.early_rise.len();
+    if n == 0 {
+        return;
+    }
+    let bw = bin_width(h);
+    let draw = |counts: &[u64], color: Color32| {
+        let mx = counts.iter().copied().max().unwrap_or(0).max(1);
+        for (i, &c) in counts.iter().enumerate() {
+            if c == 0 {
+                continue;
+            }
+            #[allow(clippy::cast_precision_loss, reason = "a bin index is small")]
+            let (a, b) = (h.lo + i as f64 * bw, h.lo + (i + 1) as f64 * bw);
+            let (y0, y1) = (f.y(a), f.y(b));
+            #[allow(clippy::cast_precision_loss, reason = "a count for a width")]
+            let w = (c as f32 / mx as f32) * (hx1 - hx0);
+            painter.rect_filled(
+                Rect::from_min_max(
+                    Pos2::new(hx0, y0 + 0.3),
+                    Pos2::new(hx0 + w, (y1 - 0.3).max(y0 + 0.6)),
+                ),
+                0.0,
+                color,
+            );
+        }
+    };
+    if ct.mode == Mode::Both {
+        draw(
+            h.counts(Side::Early, ct.edge),
+            tok.text_dim.gamma_multiply(0.6),
+        );
+        draw(h.counts(Side::Late, ct.edge), late_c.gamma_multiply(0.7));
+    } else {
+        let side = ct.mode.sides()[0];
+        draw(h.counts(side, ct.edge), late_c.gamma_multiply(0.75));
+    }
+    text(
+        painter,
+        Pos2::new(hx1, f.rect.bottom() - BOTTOM + 34.0),
+        Align2::RIGHT_CENTER,
+        &format!("per {bw:.1} ps"),
+        9.5,
+        tok.text_dim,
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ctree::layout::layout;
+    use serde_json::json;
+
+    fn frame() -> Frame {
+        Frame {
+            rect: Rect::from_min_size(Pos2::new(100.0, 50.0), Vec2::new(900.0, 500.0)),
+            lens: Camera::default(),
+        }
+    }
+
+    fn cut() -> Cut {
+        let n = |n: u32, parent: Option<u32>, role: &str, state: &str, late: f64| {
+            json!({"node": n, "parent": parent, "role": role, "level": 0, "pin": format!("u/{role}{n}/CLK"),
+                   "cell": "sky130_fd_sc_hd__clkbuf_4", "state": state, "children": 0,
+                   "arrival": {"early_rise": late - 20.0, "late_rise": late, "early_fall": late - 15.0, "late_fall": late + 5.0},
+                   "agg": {"sinks": 8, "buffers": 1, "inverters": 0, "gates": 0,
+                           "min": {"early_rise": late + 30.0, "late_rise": late + 50.0, "early_fall": late + 35.0, "late_fall": late + 55.0},
+                           "max": {"early_rise": late + 80.0, "late_rise": late + 100.0, "early_fall": late + 85.0, "late_fall": late + 105.0}, "bbox": [0, 0, 1, 1]},
+                   "ticks": null})
+        };
+        serde_json::from_value(json!({"total": 4, "nodes": [
+            n(0, None, "root", "open", 0.0), n(1, Some(0), "buffer", "open", 100.0),
+            n(2, Some(1), "buffer", "driver", 300.0), n(3, Some(1), "gate", "collapsed", 320.0)]}))
+        .unwrap()
+    }
+
+    #[test]
+    fn time_and_slot_map_to_pixels_and_back() {
+        let f = frame();
+        let y = f.y(500.0);
+        assert!((f.t_at(y) - 500.0).abs() < 1e-3);
+        assert!(f.y(1000.0) - f.y(0.0) - f.lens.y_scale < 1e-3);
+        assert!(f.x(1.0) - f.x(0.0) - f.lens.x_scale < 1e-3);
+        assert!(f.x0() < f.x1());
+    }
+
+    #[test]
+    fn fit_puts_the_axis_end_above_the_bottom_margin_and_the_last_slot_inside() {
+        let l = layout(&cut(), Edge::Rise);
+        let f = Frame {
+            rect: frame().rect,
+            lens: Frame::fit(frame().rect, &l),
+        };
+        assert!(f.y(l.t_end) <= f.rect.bottom() - BOTTOM + 0.5);
+        assert!(f.y(0.0) >= f.rect.top() + TOP - 0.5);
+        assert!(f.x(l.width) <= f.x1() + 0.5);
+        assert!(!f.lens.fit);
+    }
+
+    #[test]
+    fn zoom_keeps_the_point_under_the_pointer_and_pan_moves_the_offsets() {
+        let f = frame();
+        let at = Pos2::new(400.0, 300.0);
+        let t = f.t_at(at.y);
+        let z = Frame {
+            lens: f.zoomed(2.0, at),
+            ..f
+        };
+        assert!((z.t_at(at.y) - t).abs() < 1e-3);
+        assert!((z.lens.y_scale - 2.0 * f.lens.y_scale).abs() < 1e-3);
+        let slot = (at.x - f.x0() - f.lens.x_off) / f.lens.x_scale;
+        assert!(((at.x - z.x0() - z.lens.x_off) / z.lens.x_scale - slot).abs() < 1e-3);
+        let p = f.panned(Vec2::new(5.0, -7.0));
+        assert_eq!(
+            (p.x_off - f.lens.x_off, p.y_off - f.lens.y_off),
+            (5.0, -7.0)
+        );
+        // A huge wheel step is clamped.
+        assert!(f.zoomed(1e6, at).y_scale <= f.lens.y_scale * 4.0 + 1e-3);
+    }
+
+    #[test]
+    fn a_click_finds_the_nearest_glyph_or_the_slot_box_and_misses_empty_space() {
+        let c = cut();
+        let l = layout(&c, Edge::Rise);
+        let f = Frame {
+            rect: frame().rect,
+            lens: Frame::fit(frame().rect, &l),
+        };
+        let n1 = l.node(1).unwrap();
+        let g = Pos2::new(f.x(n1.x), f.y(n1.late.unwrap()));
+        assert_eq!(
+            hit_test(&f, &l, Mode::Late, Edge::Rise, g + Vec2::new(3.0, 2.0)),
+            Some(Hit::Node(1))
+        );
+        assert_eq!(
+            hit_test(&f, &l, Mode::Late, Edge::Rise, g + Vec2::new(40.0, 0.0)),
+            None
+        );
+        // The collapsed subtree: inside its box.
+        let s = l.slot(3).unwrap();
+        let (lo, hi) = range_of(&s.agg, Side::Late, Edge::Rise).unwrap();
+        let p = Pos2::new(
+            f32::midpoint(f.x(s.x0), f.x(s.x1)) + 4.0,
+            f32::midpoint(f.y(lo), f.y(hi)),
+        );
+        assert_eq!(
+            hit_test(&f, &l, Mode::Late, Edge::Rise, p),
+            Some(Hit::Slot(3))
+        );
+        // Both: the early glyph is a target too.
+        let ge = Pos2::new(f.x(n1.x), f.y(n1.early.unwrap()));
+        assert_eq!(
+            hit_test(&f, &l, Mode::Both, Edge::Rise, ge),
+            Some(Hit::Node(1))
+        );
+        assert_eq!(hit_test(&f, &l, Mode::Late, Edge::Rise, ge), None);
+    }
+
+    #[test]
+    fn ticks_spread_over_most_of_the_slot_and_a_single_tick_sits_in_the_middle() {
+        let f = frame();
+        let (a, b) = (f.x(2.0), f.x(3.0));
+        let xs: Vec<f32> = (0..14).map(|i| tick_x(&f, 2.0, 3.0, i, 14)).collect();
+        assert!(xs.windows(2).all(|w| w[0] < w[1]));
+        assert!(xs[0] > a && xs[13] < b);
+        assert!((xs[0] - a - 0.14 * (b - a)).abs() < 1e-3);
+        assert!((tick_x(&f, 2.0, 3.0, 0, 1) - f32::midpoint(a, b)).abs() < 1e-4);
+    }
+
+    #[test]
+    fn a_bus_edge_runs_down_across_and_down() {
+        let b = bus(Pos2::new(100.0, 50.0), Pos2::new(160.0, 120.0));
+        assert_eq!(b[0], Pos2::new(100.0, 55.0));
+        assert_eq!(b[1], Pos2::new(100.0, 59.0));
+        assert_eq!(b[2], Pos2::new(160.0, 59.0));
+        assert_eq!(b[3], Pos2::new(160.0, 114.0));
+    }
+
+    #[test]
+    fn names_and_pins_are_short() {
+        let c = cut();
+        assert_eq!(short_name(&c.nodes[1]), "buffer1");
+        assert_eq!(trim_pin("a/b/c/d/e/CLK"), "…/d/e/CLK");
+        assert_eq!(trim_pin("a/CLK"), "a/CLK");
+    }
+
+    fn model(mode: Mode, edge: Edge, selected: Option<u32>) -> ClockTree {
+        let mut ct = ClockTree::new("c");
+        ct.cut = Some(cut());
+        ct.mode = mode;
+        ct.edge = edge;
+        ct.sel = selected;
+        ct.detail = Some(
+            serde_json::from_value(json!({
+                "tree": 0, "root": "clk", "clocks": ["clk"], "levels": 2, "sinks": 8, "gates": 1,
+                "buffers": 2, "inverters": 0, "target_skew_ps": 150.0,
+                "histogram": {"sinks": 8, "lo": 100.0, "hi": 400.0,
+                    "early_rise": [1, 3, 0, 4], "early_fall": [], "late_rise": [0, 2, 5, 1], "late_fall": [],
+                    "worst": {"early_rise": {"node": 5, "pin": "a/b/c/d/CLK", "arrival": 130.0},
+                              "early_fall": null, "late_rise": {"node": 6, "pin": "e/f/g/CLK", "arrival": 420.0},
+                              "late_first_rise": {"node": 7, "pin": "h/CLK", "arrival": 370.0},
+                              "early_last_rise": {"node": 8, "pin": "i/CLK", "arrival": 380.0}},
+                    "skew": {"rise": 290.0, "fall": null, "early": {"rise": 250.0}, "late": {"rise": 70.0}}}
+            }))
+            .unwrap(),
+        );
+        ct
+    }
+
+    fn run_once(ct: &mut ClockTree) -> (Output, usize) {
+        let ctx = egui::Context::default();
+        let style = crate::view_style::overlay_style(&ctx);
+        let mut out = Output::default();
+        let mut full = ctx.run_ui(egui::RawInput::default(), |ui| {
+            out = show(ui, ct, &style);
+        });
+        full.textures_delta.clear();
+        (out, full.shapes.len())
+    }
+
+    /// Every mode and edge paints without a panic, with the selection and without it, and a
+    /// diagram with no cut says so.
+    #[test]
+    fn the_diagram_paints_every_mode_and_edge() {
+        let mut counts = Vec::new();
+        for mode in [Mode::Early, Mode::Late, Mode::Both] {
+            for edge in [Edge::Rise, Edge::Fall] {
+                for sel in [None, Some(1), Some(3)] {
+                    let mut ct = model(mode, edge, sel);
+                    let (out, shapes) = run_once(&mut ct);
+                    assert!(!out.clicked && out.picked.is_none() && out.open.is_none());
+                    assert!(shapes > 10, "{mode:?} {edge:?} {sel:?}: {shapes}");
+                    assert!(!ct.camera.fit, "the first draw fits");
+                    counts.push((mode, edge, sel, shapes));
+                }
+            }
+        }
+        // Both draws more than one side: two glyphs and two bands.
+        let n = |m: Mode| {
+            counts
+                .iter()
+                .find(|c| c.0 == m && c.1 == Edge::Rise && c.2.is_none())
+                .unwrap()
+                .3
+        };
+        assert!(n(Mode::Both) > n(Mode::Late), "{counts:?}");
+        let mut empty = ClockTree::new("c");
+        let (_, shapes) = run_once(&mut empty);
+        assert!(shapes >= 1);
+    }
+
+    fn texts(ct: &mut ClockTree) -> Vec<String> {
+        fn walk(s: &egui::Shape, out: &mut Vec<String>) {
+            match s {
+                egui::Shape::Text(t) => out.push(t.galley.job.text.clone()),
+                egui::Shape::Vec(v) => v.iter().for_each(|x| walk(x, out)),
+                _ => {}
+            }
+        }
+        let ctx = egui::Context::default();
+        let style = crate::view_style::overlay_style(&ctx);
+        let mut full = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let _ = show(ui, ct, &style);
+        });
+        full.textures_delta.clear();
+        let mut out = Vec::new();
+        for c in &full.shapes {
+            walk(&c.shape, &mut out);
+        }
+        out
+    }
+
+    /// The labels of the design are on the picture: the skew and target bands, the earliest and
+    /// latest sinks, the counts of a collapsed subtree, and in Both the two skews.
+    #[test]
+    fn the_diagram_has_the_labels_of_the_design() {
+        let has = |t: &[String], s: &str| t.iter().any(|x| x == s);
+        let late = texts(&mut model(Mode::Late, Edge::Rise, None));
+        for s in [
+            "target 0.150",
+            "skew 0.070 ns",
+            "earliest 0.370",
+            "latest 0.420",
+            "8 sinks",
+            "1 buffers",
+            "ns",
+            "sinks",
+        ] {
+            assert!(has(&late, s), "{s}: {late:?}");
+        }
+        assert!(
+            late.iter()
+                .any(|x| x.starts_with("per ") && x.ends_with(" ps")),
+            "{late:?}"
+        );
+        assert!(!late.iter().any(|x| x.starts_with("early skew")));
+        let both = texts(&mut model(Mode::Both, Edge::Rise, None));
+        assert!(
+            has(&both, "early skew 0.250") && has(&both, "late skew 0.070"),
+            "{both:?}"
+        );
+        assert!(!both.iter().any(|x| x.starts_with("target")));
+    }
+}

@@ -113,6 +113,17 @@ impl<K: Hash + Eq + Copy, V> ByteLru<K, V> {
         self.map.get(key).map(|e| e.1)
     }
 
+    /// Drops `key`; true when it was held. Its pair in the age queue goes stale.
+    pub fn remove(&mut self, key: &K) -> bool {
+        match self.map.remove(key) {
+            Some((_, b, _)) => {
+                self.used -= b;
+                true
+            }
+            None => false,
+        }
+    }
+
     /// The keys held, in no order.
     pub fn keys(&self) -> impl Iterator<Item = &K> {
         self.map.keys()

@@ -703,7 +703,14 @@ pub fn show(
     // Tiles.
     let now = ctx.input(|i| i.time);
     c.core.poll(now);
-    let shown = shown_groups(&c.tech_on, &c.core.meta().groups);
+    let mut shown = shown_groups(&c.tech_on, &c.core.meta().groups);
+    // The clock tree layer is one more group of the same pipeline.
+    let overlay_style = crate::view_style::overlay_style(&ctx);
+    let ctree = crate::ctree::tilelayer::draw_params(&c.ctree, &overlay_style);
+    c.core.set_ctree_build(c.ctree.build());
+    if ctree.is_some() {
+        shown.push(crate::tiles::CTREE_GROUP);
+    }
     c.core.set_groups(&shown);
     let plan = c.core.plan(&c.cam, view_px, ppp, now);
 
@@ -792,6 +799,7 @@ pub fn show(
                 sizes: c.core.meta().sizes.clone(),
                 ppp: ppp as f32,
                 hatch: st.obstruction_alpha,
+                ctree,
             },
         ),
     ));
@@ -820,9 +828,9 @@ pub fn show(
         crate::netdraw::view_box(a, b)
     };
     c.want_window(view);
-    let overlay_style = crate::view_style::overlay_style(&ctx);
     crate::netdraw::under(&painter, rect, c, &overlay_style);
     crate::timing::view::under(&painter, rect, c, &overlay_style);
+    crate::ctree::tilelayer::under(&painter, rect, c, &overlay_style);
     // The net overlay and the selection.
     if let Some(h) = &c.highlight {
         for r in &h.rects {
@@ -850,6 +858,7 @@ pub fn show(
             egui::StrokeKind::Outside,
         );
     }
+    crate::ctree::tilelayer::over(&painter, rect, c, overlay_style);
     crate::netdraw::over(&painter, rect, c, overlay_style);
     crate::timing::view::over(&painter, rect, c, overlay_style);
     let instance_names = c.labels && labels_active(plan.z, world.zmax, plan.sharp);

@@ -3,6 +3,7 @@
 mod app;
 mod canvas;
 mod client;
+mod ctree;
 mod highlight;
 pub mod kit;
 mod model;

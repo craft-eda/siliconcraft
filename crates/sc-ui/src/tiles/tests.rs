@@ -74,6 +74,9 @@ struct Script {
     down: AtomicBool,
     /// Every message that asked for several groups of a tile at once: the tile and its groups.
     batches: Mutex<Vec<(TileId, Vec<u16>)>>,
+    /// The clock tree blobs by content id, group name and tile, and the requests for them.
+    ctree: Mutex<HashMap<(String, String, TileId), Vec<u8>>>,
+    named: Mutex<Vec<(String, TileId)>>,
 }
 
 const P: u16 = sc_tiles::PLACEMENT;
@@ -110,6 +113,19 @@ impl Script {
 }
 
 impl TileSource for Script {
+    fn get_named(&self, cid: &str, group: &str, t: TileId) -> Result<Option<Vec<u8>>, String> {
+        self.named.lock().unwrap().push((group.to_owned(), t));
+        // The blob stored for the content id and group answers every tile.
+        let _ = t;
+        Ok(self
+            .ctree
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(k, _)| k.0 == cid && k.1 == group)
+            .map(|(_, v)| v.clone()))
+    }
+
     fn get_many(
         &self,
         cid: &str,
@@ -1446,6 +1462,7 @@ fn a_pyramid_that_is_being_fetched_pins_its_own_blobs() {
             group: P,
             id: t.1,
             tile: blob(t.1),
+            ctree: None,
         });
         staging.put(*t, Entry::Loaded(l), false);
     }
@@ -1455,6 +1472,7 @@ fn a_pyramid_that_is_being_fetched_pins_its_own_blobs() {
             group: P,
             id: t,
             tile: blob(t),
+            ctree: None,
         });
         staging.put((P, t), Entry::Loaded(l), false);
     }
@@ -1533,4 +1551,89 @@ fn the_cache_keeps_its_order_through_touches_and_kept_entries() {
     assert_eq!(c.insert(7, (), 10, &none), vec![1]);
     assert_eq!(c.used(), 30);
     assert_eq!(c.bytes_of(&5), Some(10));
+}
+
+/// The clock tree layer is a group of the core: fetched on the fetch pool through the named
+/// route with the build in the name, planned like any group, cached with the layout tiles,
+/// handed to the GPU, and dropped with the GPU's copy when the build changes.
+#[test]
+fn the_clock_tree_group_goes_through_the_core_like_a_layout_group() {
+    use sc_tiles::ctree::{CtreeTile, Segment};
+    let src = Arc::new(Script::default());
+    let root = TileId { z: 0, x: 0, y: 0 };
+    let blob = sc_tiles::ctree::encode(&CtreeTile {
+        id: Some(root),
+        segments: vec![Segment {
+            tree: 0,
+            node: 4,
+            at: [0, 0, 10, 10],
+            arrival: [1.0; 4],
+        }],
+        points: vec![],
+    });
+    src.ctree
+        .lock()
+        .unwrap()
+        .insert(("c".into(), "ctree-5".into(), root), blob);
+    let mut c = Core::new(src.clone(), meta("c"), 1, 1 << 24, Arc::new(|| {}));
+    c.set_groups(&[P, CTREE_GROUP]);
+    c.set_ctree_build(Some(5));
+    let cam = Camera {
+        center: [500.0, 500.0],
+        scale: 0.1,
+    };
+    let wait = |c: &mut Core, at: TileId| {
+        for t in 0..500 {
+            c.poll(f64::from(t));
+            let _ = c.plan(&cam, [100.0, 100.0], 1.0, f64::from(t));
+            if c.loaded(CTREE_GROUP, at).is_some() {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(4));
+        }
+        false
+    };
+    let planned = c.plan(&cam, [100.0, 100.0], 1.0, 0.0).needed;
+    assert!(wait(&mut c, planned[0]), "the clock tree tile arrives");
+    assert!(src.named.lock().unwrap().iter().all(|n| n.0 == "ctree-5"));
+    let l = c.loaded(CTREE_GROUP, planned[0]).unwrap();
+    assert_eq!(l.ctree.as_ref().unwrap().segments[0].node, 4);
+    // The plan draws it, and the GPU is told to upload it.
+    let plan = c.plan(&cam, [100.0, 100.0], 1.0, 600.0);
+    assert!(
+        plan.draws.iter().any(|d| d.group == CTREE_GROUP),
+        "{:?}",
+        plan.needed
+    );
+    let work = c.take_gpu_work();
+    assert!(
+        work.ops
+            .iter()
+            .any(|o| matches!(o, GpuOp::Upload(l) if l.group == CTREE_GROUP))
+    );
+    // Another build drops the blob and the GPU's copy; the same build again changes nothing.
+    c.set_ctree_build(Some(5));
+    assert!(c.loaded(CTREE_GROUP, planned[0]).is_some());
+    c.set_ctree_build(Some(6));
+    assert!(c.loaded(CTREE_GROUP, planned[0]).is_none());
+    let work = c.take_gpu_work();
+    assert!(
+        work.ops
+            .iter()
+            .any(|o| matches!(o, GpuOp::Evict((g, _)) if *g == CTREE_GROUP))
+    );
+    // With no build the layer asks for nothing.
+    c.set_ctree_build(None);
+    let before = src.named.lock().unwrap().len();
+    for t in 700..720 {
+        c.poll(f64::from(t));
+        let _ = c.plan(&cam, [100.0, 100.0], 1.0, f64::from(t));
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(c.loaded(CTREE_GROUP, planned[0]).is_none());
+    assert_eq!(
+        src.named.lock().unwrap().len(),
+        before,
+        "no build, no request"
+    );
 }

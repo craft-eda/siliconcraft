@@ -17,6 +17,7 @@ struct U {
     offset_lo: vec2<f32>, // what the rounding of `offset` left out, DBU
     ext_px: f32,         // how far a raster quad reaches past its tile, px
     outline_px: f32,     // width of the outline of a rectangle, px
+    runs: array<vec4<u32>, 16>, // clock tree: node-number runs [start, end) of the selected subtree, two per entry
 };
 
 @group(0) @binding(0) var<uniform> u: U;
@@ -160,4 +161,77 @@ fn fs_raster(in: VOut) -> @location(0) vec4<f32> {
     let edge = select(0.0, clamp(drop, 0.0, 1.0), (u.flags & 2u) != 0u);
     let a = max(clamp(cov * u.boost, 0.0, 1.0), edge) * u.stroke.a;
     return vec4<f32>(u.stroke.rgb * a, a);
+}
+
+// The clock tree layer: instanced segments and points. An edge is two instances (a horizontal
+// and a vertical rectangle of no thickness), a sink one. The colour is the arrival of the
+// instance on the scale of three stops (`stroke`, `fill`, `pcolor`), which of the four arrivals
+// is `pattern`, the end of the scale is `boost`. `flags`: bit 0 sinks shown, bit 1 a selection,
+// bits 8 to 15 the tree of the selection; `tier` is a mask of the trees that are hidden,
+// `outline_px` the opacity of what is not in the selection, `ext_px` the line width in px.
+struct CtOut {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) color: vec4<f32>,
+};
+
+fn scale_color(t: f32) -> vec3<f32> {
+    let x = clamp(t, 0.0, 1.0);
+    return select(mix(u.stroke.rgb, u.fill.rgb, x * 2.0), mix(u.fill.rgb, u.pcolor.rgb, (x - 0.5) * 2.0), x > 0.5);
+}
+
+fn in_runs(node: u32) -> bool {
+    for (var i = 0u; i < 16u; i = i + 1u) {
+        let r = u.runs[i];
+        if ((node >= r.x && node < r.y) || (node >= r.z && node < r.w)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+@vertex
+fn vs_ct(
+    @builtin(vertex_index) vi: u32,
+    @location(0) rect: vec4<f32>,
+    @location(1) arr: vec4<f32>,
+    @location(2) ids: vec2<u32>,
+) -> CtOut {
+    let tree = ids.y & 0xffffu;
+    let sink = ((ids.y >> 16u) & 1u) == 1u;
+    var arrival = arr.x;
+    switch u.pattern {
+        case 1u: { arrival = arr.y; }
+        case 2u: { arrival = arr.z; }
+        case 3u: { arrival = arr.w; }
+        default: {}
+    }
+    let hidden = (((u.tier >> min(tree, 31u)) & 1u) == 1u)
+        || (sink && ((u.flags & 1u) == 0u))
+        || arrival < -1.0e29;
+    var o: CtOut;
+    if (hidden) {
+        // Off the screen, all six vertices at one point: nothing is drawn.
+        o.pos = vec4<f32>(2.0, 2.0, 2.0, 1.0);
+        o.color = vec4<f32>(0.0);
+        return o;
+    }
+    let c = corner(vi);
+    let thick = select(u.ext_px, u.ext_px * 3.0, sink);
+    let half_px = max(rect.zw * u.scale, vec2<f32>(thick, thick)) * 0.5;
+    let centre = rect.xy + rect.zw * 0.5;
+    o.pos = to_clip(centre, (c * 2.0 - 1.0) * half_px);
+    var alpha = 1.0;
+    if ((u.flags & 2u) != 0u) {
+        let sel_tree = (u.flags >> 8u) & 0xffu;
+        if (tree != sel_tree || !in_runs(ids.x)) {
+            alpha = u.outline_px;
+        }
+    }
+    o.color = vec4<f32>(scale_color(arrival / u.boost) * alpha, alpha);
+    return o;
+}
+
+@fragment
+fn fs_ct(in: CtOut) -> @location(0) vec4<f32> {
+    return in.color;
 }

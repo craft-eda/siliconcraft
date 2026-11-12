@@ -91,6 +91,7 @@ impl PanelContent<Panel> for Panels<'_> {
             Panel::TimingPaths => crate::timing::view::paths_panel(ui, c),
             Panel::PathInspector => crate::timing::view::inspector_panel(ui, c),
             Panel::SlackHistogram => crate::timing::view::histogram_panel(ui, c),
+            Panel::ClockTree => crate::ctree::view::panel(ui, c),
         }
     }
 }
@@ -203,13 +204,14 @@ fn layers(ui: &mut egui::Ui, c: &mut Connected) {
     ui.checkbox(&mut c.labels, "Instance names at the finest level");
     ui.checkbox(&mut c.macro_labels, "Macro names");
     analysis_overlays(ui, c);
+    crate::ctree::view::layer_rows(ui, c);
     technology_layers(ui, c);
 }
 
 /// The overlays of the selection, with visibility only: the wiring of the selected net on every
 /// layer and the fly-lines.
 fn analysis_overlays(ui: &mut egui::Ui, c: &mut Connected) {
-    use crate::kit::controls::{Swatch, swatch};
+    use crate::kit::controls::Swatch;
     let style = crate::view_style::overlay_style(ui.ctx());
     ui.separator();
     ui.strong("Analysis overlays");
@@ -225,17 +227,27 @@ fn analysis_overlays(ui: &mut egui::Ui, c: &mut Connected) {
             "Fly-lines",
         ),
     ] {
-        ui.allocate_ui_with_layout(
-            egui::vec2(ui.available_width(), 24.0),
-            egui::Layout::left_to_right(egui::Align::Center),
-            |ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                ui.checkbox(on, "");
-                swatch(ui, &kind);
-                ui.label(label);
-            },
-        );
+        swatch_row(ui, on, &kind, label);
     }
+}
+
+/// A row of the Layers panel: a switch, a swatch and a label.
+pub(crate) fn swatch_row(
+    ui: &mut egui::Ui,
+    on: &mut bool,
+    kind: &crate::kit::controls::Swatch,
+    label: &str,
+) {
+    ui.allocate_ui_with_layout(
+        egui::vec2(ui.available_width(), 24.0),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            ui.checkbox(on, "");
+            crate::kit::controls::swatch(ui, kind);
+            ui.label(label);
+        },
+    );
 }
 
 /// A number key of a routing layer: the key toggles the layer and the cut layer just above it.
@@ -565,6 +577,10 @@ fn properties(ui: &mut egui::Ui, c: &mut Connected) {
         (None, None) => "Nothing selected".to_owned(),
     };
     header(ui, "Properties", None, &[info]);
+    // A selected clock tree node is shown first.
+    if crate::ctree::view::properties(ui, c) {
+        return;
+    }
     let Some(p) = c.props.clone() else {
         match &c.pick {
             Some(k) => ui.weak(format!("{} {}: loading...", k.kind, k.id)),

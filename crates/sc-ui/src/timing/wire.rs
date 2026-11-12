@@ -27,6 +27,9 @@ pub struct StateWire {
     /// The build accepts a cancel.
     #[serde(default)]
     pub cancellable: Option<bool>,
+    /// The build of a ready timer, which names the layers made from it.
+    #[serde(default)]
+    pub build: Option<u64>,
     /// The version (epoch of the view) of a ready timer.
     #[serde(default)]
     pub version: Option<u64>,
@@ -739,7 +742,7 @@ pub struct Answer {
 
 /// A body that is either the result (200) or the state of a timer that has none (202, 409).
 #[allow(clippy::large_enum_variant, reason = "one value per request")]
-enum Timed<T> {
+pub(crate) enum Timed<T> {
     Ready(T),
     Pending(StateWire),
 }
@@ -756,7 +759,7 @@ fn state_of(v: &Value) -> StateWire {
 impl Api {
     /// `POST /v1/{cid}/cmd/{name}`: the command `name` with `params`; the output, or the state of
     /// the timer while it has none (202, 409).
-    fn timing_cmd<T: for<'de> Deserialize<'de>>(
+    pub(crate) fn timing_cmd<T: for<'de> Deserialize<'de>>(
         &self,
         cid: &str,
         name: &str,

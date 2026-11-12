@@ -293,6 +293,117 @@ struct Uniform {
     ext_px: f32,
     /// The width of the outline of a rectangle in physical pixels.
     outline_px: f32,
+    /// Clock tree layer: the runs of node numbers of the selected subtree, two to an entry.
+    runs: [[u32; 4]; 16],
+}
+
+/// One instance of the clock tree layer: a rectangle of no thickness (an elbow is two) or a sink,
+/// the four arrivals of its node (early rise, early fall, late rise, late fall in ps, or a value
+/// below -1e29 for none) and its node and tree.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
+pub struct CtInst {
+    /// `[x, y, w, h]` relative to the tile origin.
+    pub rect: [f32; 4],
+    /// The arrivals.
+    pub arr: [f32; 4],
+    /// The node, and the tree with bit 16 set for a sink.
+    pub meta: [u32; 2],
+}
+
+/// The instances of a clock tree tile: two for an edge (along the row of the parent, then along
+/// the column of the node, as the diagram draws an elbow) and one for a sink.
+#[must_use]
+pub fn ct_instances(t: &sc_tiles::ctree::CtreeTile, origin: [i64; 2]) -> Vec<CtInst> {
+    let none = -1.0e30_f32;
+    let arr = |a: [f32; 4]| a.map(|v| if v.is_finite() { v } else { none });
+    let rel = |x: i32, y: i32| {
+        [
+            (i64::from(x) - origin[0]) as f32,
+            (i64::from(y) - origin[1]) as f32,
+        ]
+    };
+    let mut out = Vec::with_capacity(2 * t.segments.len() + t.points.len());
+    for s in &t.segments {
+        let meta = [s.node, s.tree & 0xffff];
+        let (a, b) = (rel(s.at[0], s.at[1]), rel(s.at[2], s.at[3]));
+        out.push(CtInst {
+            rect: [a[0].min(b[0]), a[1], (a[0] - b[0]).abs(), 0.0],
+            arr: arr(s.arrival),
+            meta,
+        });
+        out.push(CtInst {
+            rect: [b[0], a[1].min(b[1]), 0.0, (a[1] - b[1]).abs()],
+            arr: arr(s.arrival),
+            meta,
+        });
+    }
+    for p in &t.points {
+        let at = rel(p.at[0], p.at[1]);
+        out.push(CtInst {
+            rect: [at[0], at[1], 0.0, 0.0],
+            arr: arr(p.arrival),
+            meta: [p.node, (p.tree & 0xffff) | (1 << 16)],
+        });
+    }
+    out
+}
+
+/// What the clock tree layer is drawn with in a frame.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CtreeDraw {
+    /// The three stops of the arrival scale, straight RGBA.
+    pub stops: [[f32; 4]; 3],
+    /// The arrival at the end of the scale, ps.
+    pub max_ps: f32,
+    /// Which arrival: 0 early rise, 1 early fall, 2 late rise, 3 late fall.
+    pub kind: u32,
+    /// The opacity of what is outside the selected subtree.
+    pub dim: f32,
+    /// The tree and the runs `[start, end)` of node numbers of the selected subtree, if any. More
+    /// than 32 runs are merged at the end into one that covers the rest.
+    pub selection: Option<(u32, Vec<[u32; 2]>)>,
+    /// The trees whose layer is off, as a mask over the first 32 trees.
+    pub hidden: u32,
+    /// The sinks are drawn.
+    pub sinks: bool,
+    /// The width of an edge in physical pixels.
+    pub line_px: f32,
+}
+
+impl CtreeDraw {
+    /// The uniform of a draw.
+    fn uniform(&self, base: &Uniform) -> Uniform {
+        let mut runs = [[0u32; 4]; 16];
+        if let Some((_, r)) = &self.selection {
+            let mut flat: Vec<[u32; 2]> = r.iter().take(32).copied().collect();
+            if r.len() > 32 {
+                // The rest is covered by one run from the first node of the 32nd to the end.
+                let last = r.last().map_or(0, |x| x[1]);
+                if let Some(x) = flat.last_mut() {
+                    x[1] = last;
+                }
+            }
+            for (i, x) in flat.iter().enumerate() {
+                runs[i / 2][(i % 2) * 2] = x[0];
+                runs[i / 2][(i % 2) * 2 + 1] = x[1];
+            }
+        }
+        let tree = self.selection.as_ref().map_or(0, |s| s.0.min(254));
+        Uniform {
+            stroke: self.stops[0],
+            fill: self.stops[1],
+            pcolor: self.stops[2],
+            boost: self.max_ps.max(1.0),
+            pattern: self.kind.min(3),
+            flags: u32::from(self.sinks) | (u32::from(self.selection.is_some()) << 1) | (tree << 8),
+            tier: self.hidden,
+            outline_px: self.dim,
+            ext_px: self.line_px,
+            runs,
+            ..*base
+        }
+    }
 }
 
 struct GpuLayer {
@@ -304,10 +415,13 @@ struct GpuLayer {
 
 struct GpuTile {
     layers: Vec<GpuLayer>,
+    /// The instances of the clock tree layer and their number.
+    ct: Option<(wgpu::Buffer, u32)>,
 }
 
 #[derive(Clone, Copy)]
 struct Prepared {
+    ct: bool,
     group: u16,
     source: TileId,
     layer: usize,
@@ -319,6 +433,7 @@ struct Prepared {
 /// Everything the callbacks share, stored in the egui-wgpu callback resources.
 pub struct GpuState {
     vector: wgpu::RenderPipeline,
+    ctree: wgpu::RenderPipeline,
     raster: wgpu::RenderPipeline,
     ubuf: wgpu::Buffer,
     ubuf_size: u64,
@@ -467,6 +582,17 @@ impl GpuState {
                 attributes: &wgpu::vertex_attr_array![0 => Float32x4],
             })],
         );
+        let ctree = pipeline(
+            "clock tree",
+            &vector_layout,
+            "vs_ct",
+            "fs_ct",
+            &[Some(wgpu::VertexBufferLayout {
+                array_stride: std::mem::size_of::<CtInst>() as u64,
+                step_mode: wgpu::VertexStepMode::Instance,
+                attributes: &wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Uint32x2],
+            })],
+        );
         let raster = pipeline("tile rasters", &raster_layout, "vs_tile", "fs_raster", &[]);
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("tile sampler"),
@@ -481,6 +607,7 @@ impl GpuState {
         let (ubuf, ubind) = make_ubuf(device, &ulayout, ubuf_size);
         GpuState {
             vector,
+            ctree,
             raster,
             ubuf,
             ubuf_size,
@@ -505,6 +632,21 @@ impl GpuState {
     ) -> GpuTile {
         let b = l.id.bounds(world);
         let origin = [b[0], b[1]];
+        if let Some(ct) = &l.ctree {
+            let data = ct_instances(ct, origin);
+            let buf = (!data.is_empty()).then(|| {
+                let buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("clock tree instances"),
+                    contents: bytemuck::cast_slice(&data),
+                    usage: wgpu::BufferUsages::VERTEX,
+                });
+                (buf, data.len() as u32)
+            });
+            return GpuTile {
+                layers: Vec::new(),
+                ct: buf,
+            };
+        }
         let mut layers = Vec::new();
         for slot in PAINT {
             let kind = &ORDER[slot];
@@ -576,7 +718,7 @@ impl GpuState {
                 raster,
             });
         }
-        GpuTile { layers }
+        GpuTile { layers, ct: None }
     }
 }
 
@@ -610,6 +752,8 @@ pub struct TileCallback {
     /// The typical size in DBU of the rectangles of each layer, as the entries (technology layer
     /// or `Layer::NONE`, kind, size), from the metadata.
     pub sizes: Vec<(u16, Kind, [u32; 2])>,
+    /// The clock tree layer of this frame, if it is on.
+    pub ctree: Option<CtreeDraw>,
     /// The camera centre in DBU (f64, for the pattern phase).
     pub center: [f64; 2],
     /// The top left of the canvas in physical pixels of the window, as the viewport has it.
@@ -721,6 +865,47 @@ impl CallbackTrait for TileCallback {
             let Some(tile) = state.res.tiles.get(&(d.group, d.source)) else {
                 continue;
             };
+            if d.group == super::CTREE_GROUP {
+                let (Some(cd), Some((_, n))) = (&self.ctree, &tile.ct) else {
+                    continue;
+                };
+                if *n == 0 {
+                    continue;
+                }
+                let base = Uniform {
+                    offset: d.offset,
+                    view: self.view,
+                    scale: self.scale,
+                    tile_size: d.tile_size,
+                    phase: [0.0; 2],
+                    stroke: [0.0; 4],
+                    fill: [0.0; 4],
+                    pcolor: [0.0; 4],
+                    boost: 1.0,
+                    pattern: 0,
+                    flags: 0,
+                    tier: 0,
+                    offset_lo: d.offset_lo,
+                    ext_px: 1.0,
+                    outline_px: 1.0,
+                    runs: [[0; 4]; 16],
+                };
+                let u = cd.uniform(&base);
+                let at = bytes.len();
+                bytes.extend_from_slice(bytemuck::bytes_of(&u));
+                bytes.resize(at + align, 0);
+                state.frame.push(Prepared {
+                    ct: true,
+                    group: d.group,
+                    source: d.source,
+                    layer: 0,
+                    raster: false,
+                    uoffset: at as u32,
+                    clip: d.clip,
+                });
+                count += 1;
+                continue;
+            }
             for (li, gl) in tile.layers.iter().enumerate() {
                 if !self.vis.shows(d.group, ORDER[gl.slot]) {
                     continue;
@@ -761,11 +946,13 @@ impl CallbackTrait for TileCallback {
                         offset_lo: d.offset_lo,
                         ext_px: RASTER_EXT_PX,
                         outline_px: st.outline_px(self.ppp),
+                        runs: [[0; 4]; 16],
                     };
                     let at = bytes.len();
                     bytes.extend_from_slice(bytemuck::bytes_of(&u));
                     bytes.resize(at + align, 0);
                     state.frame.push(Prepared {
+                        ct: false,
                         group: d.group,
                         source: d.source,
                         layer: li,
@@ -806,9 +993,6 @@ impl CallbackTrait for TileCallback {
             let Some(tile) = state.res.tiles.get(&(p.group, p.source)) else {
                 continue;
             };
-            let Some(gl) = tile.layers.get(p.layer) else {
-                continue;
-            };
             let x0 = (vp.left_px + p.clip[0]).max(clip.left_px);
             let y0 = (vp.top_px + p.clip[1]).max(clip.top_px);
             let x1 = (vp.left_px + p.clip[2]).min(clip.left_px + clip.width_px);
@@ -818,6 +1002,17 @@ impl CallbackTrait for TileCallback {
             }
             pass.set_scissor_rect(x0 as u32, y0 as u32, (x1 - x0) as u32, (y1 - y0) as u32);
             pass.set_bind_group(0, &state.ubind, &[p.uoffset]);
+            if p.ct {
+                if let Some((buf, n)) = &tile.ct {
+                    pass.set_pipeline(&state.ctree);
+                    pass.set_vertex_buffer(0, buf.slice(..));
+                    pass.draw(0..6, 0..*n);
+                }
+                continue;
+            }
+            let Some(gl) = tile.layers.get(p.layer) else {
+                continue;
+            };
             if p.raster {
                 if let Some(bg) = &gl.raster {
                     pass.set_pipeline(&state.raster);
@@ -844,6 +1039,103 @@ impl CallbackTrait for TileCallback {
 mod tests {
     use super::*;
     use sc_render::{FillPattern, GeometryStyle};
+
+    #[test]
+    #[allow(clippy::float_cmp, reason = "exact small values")]
+    fn an_edge_is_two_instances_along_the_parent_row_and_the_node_column_and_a_sink_one() {
+        use sc_tiles::ctree::{CtreeTile, Point, Segment};
+        let t = CtreeTile {
+            id: None,
+            segments: vec![Segment {
+                tree: 2,
+                node: 9,
+                at: [100, 50, 40, 90],
+                arrival: [1.0, f32::NAN, 3.0, 4.0],
+            }],
+            points: vec![Point {
+                tree: 2,
+                node: 11,
+                at: [60, 70],
+                arrival: [1.0; 4],
+            }],
+        };
+        let i = ct_instances(&t, [10, 10]);
+        assert_eq!(i.len(), 3);
+        // The horizontal run along the row of the parent, from the node's x to the parent's.
+        assert_eq!(i[0].rect, [30.0, 40.0, 60.0, 0.0]);
+        // The vertical run in the column of the node, from the parent's row to the node's.
+        assert_eq!(i[1].rect, [30.0, 40.0, 0.0, 40.0]);
+        assert_eq!((i[0].meta, i[1].meta), ([9, 2], [9, 2]));
+        // An arrival that is missing is the value the shader hides.
+        assert!(i[0].arr[1] < -1.0e29 && i[0].arr[0] == 1.0 && i[0].arr[3] == 4.0);
+        assert_eq!(
+            (i[2].rect, i[2].meta),
+            ([50.0, 60.0, 0.0, 0.0], [11, 2 | (1 << 16)])
+        );
+        assert_eq!(std::mem::size_of::<CtInst>(), 40);
+    }
+
+    /// The shader parses and validates, and has the entry points the pipelines name.
+    #[test]
+    fn the_shader_validates_and_has_the_clock_tree_entry_points() {
+        let src = include_str!("shader.wgsl");
+        let module = wgpu::naga::front::wgsl::parse_str(src).expect("the shader parses");
+        let mut v = wgpu::naga::valid::Validator::new(
+            wgpu::naga::valid::ValidationFlags::all(),
+            wgpu::naga::valid::Capabilities::all(),
+        );
+        v.validate(&module).expect("the shader validates");
+        let names: Vec<&str> = module
+            .entry_points
+            .iter()
+            .map(|e| e.name.as_str())
+            .collect();
+        for n in [
+            "vs_rect",
+            "fs_rect",
+            "vs_tile",
+            "fs_raster",
+            "vs_ct",
+            "fs_ct",
+        ] {
+            assert!(names.contains(&n), "{n}: {names:?}");
+        }
+    }
+
+    #[test]
+    fn the_uniform_of_the_layer_carries_the_scale_the_selection_and_the_switches() {
+        let base = Uniform::zeroed();
+        let d = CtreeDraw {
+            stops: [[0.1; 4], [0.2; 4], [0.3; 4]],
+            max_ps: 934.0,
+            kind: 3,
+            dim: 0.28,
+            selection: Some((4, vec![[5, 6], [11, 14]])),
+            hidden: 0b100,
+            sinks: true,
+            line_px: 1.0,
+        };
+        let u = d.uniform(&base);
+        assert_eq!((u.stroke[0], u.fill[0], u.pcolor[0]), (0.1, 0.2, 0.3));
+        assert_eq!((u.boost, u.pattern, u.tier), (934.0, 3, 0b100));
+        assert_eq!(u.flags, 1 | 2 | (4 << 8));
+        assert_eq!((u.outline_px, u.ext_px), (0.28, 1.0));
+        assert_eq!(u.runs[0], [5, 6, 11, 14]);
+        // No selection: bit 1 clear. More than 32 runs: the last one covers the rest.
+        let none = CtreeDraw {
+            selection: None,
+            ..d.clone()
+        }
+        .uniform(&base);
+        assert_eq!(none.flags & 2, 0);
+        let many: Vec<[u32; 2]> = (0..40).map(|i| [i * 10, i * 10 + 1]).collect();
+        let u = CtreeDraw {
+            selection: Some((0, many)),
+            ..d
+        }
+        .uniform(&base);
+        assert_eq!(u.runs[15], [300, 301, 310, 391]);
+    }
 
     /// The alpha of the hatch in the tests.
     const H: f32 = crate::view_style::OBSTRUCTION_HATCH_ALPHA_DARK;
@@ -1159,8 +1451,8 @@ mod tests {
         )
         .validate(&module)
         .unwrap();
-        // The uniform is 112 bytes: the struct of the shader and the one of the CPU agree.
-        assert_eq!(std::mem::size_of::<Uniform>(), 112);
+        // The uniform is 368 bytes (112 and the 16 runs of the clock tree layer): the struct of the shader and the one of the CPU agree.
+        assert_eq!(std::mem::size_of::<Uniform>(), 368);
         assert_eq!(std::mem::offset_of!(Uniform, offset_lo), 96);
         assert_eq!(std::mem::offset_of!(Uniform, ext_px), 104);
         // The offsets of the vectors and of the trailing scalars are those of the shader struct.
@@ -1170,6 +1462,7 @@ mod tests {
         assert_eq!(std::mem::offset_of!(Uniform, pcolor), 64);
         assert_eq!(std::mem::offset_of!(Uniform, boost), 80);
         assert_eq!(std::mem::offset_of!(Uniform, tier), 92);
+        assert_eq!(std::mem::offset_of!(Uniform, runs), 112);
     }
 
     /// The world pixel of the fragment at window pixel `f`, reduced by the common period.

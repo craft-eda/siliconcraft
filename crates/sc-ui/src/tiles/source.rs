@@ -32,6 +32,16 @@ pub trait TileSource: Send + Sync {
         groups.iter().map(|g| self.get(cid, *g, id)).collect()
     }
 
+    /// The compressed blob of the group `group` of tile `id`, for a group that is named by a text
+    /// and built on request (`ctree-<build>`): the same route as the layout groups, so its cache
+    /// headers and limits are theirs. `Ok(None)` for an empty tile.
+    ///
+    /// # Errors
+    /// The reason the source cannot answer, as text; a source that has no such groups says so.
+    fn get_named(&self, _cid: &str, _group: &str, _id: TileId) -> Result<Option<Vec<u8>>, String> {
+        Err("this source has no groups built on request".to_owned())
+    }
+
     /// Forgets a stored copy of a blob that did not decode, so that the next `get` asks the
     /// origin again. A source that stores nothing has nothing to forget.
     fn forget(&self, _cid: &str, _group: u16, _id: TileId) {}
@@ -129,6 +139,27 @@ impl TileSource for HttpSource {
             // Another content id than the server serves: not cached, asked again after the
             // next status.
             (404, _) => Err("unknown content id".to_owned()),
+            (s, _) => Err(format!("status {s}")),
+        }
+    }
+
+    fn get_named(&self, cid: &str, group: &str, id: TileId) -> Result<Option<Vec<u8>>, String> {
+        if !valid_cid(cid) {
+            return Err("not a content id".into());
+        }
+        if group.is_empty()
+            || !group
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        {
+            return Err("not a group name".into());
+        }
+        let path = format!("/v1/t/{cid}/{group}/{}/{}/{}", id.z, id.x, id.y);
+        match self.fetch(&path)? {
+            (200, body) => Ok(Some(body)),
+            (204, _) => Ok(None),
+            // The build of the timer is gone or another content id is served: not stored.
+            (404, _) => Err("unknown group or content id".to_owned()),
             (s, _) => Err(format!("status {s}")),
         }
     }
@@ -327,6 +358,12 @@ impl<S: TileSource> CachedSource<S> {
 }
 
 impl<S: TileSource> TileSource for CachedSource<S> {
+    fn get_named(&self, cid: &str, group: &str, id: TileId) -> Result<Option<Vec<u8>>, String> {
+        // A group built on request is named by its build and lives in the memory of the layer:
+        // the disk keeps the layout tiles only.
+        self.inner.get_named(cid, group, id)
+    }
+
     fn get(&self, cid: &str, group: u16, id: TileId) -> Result<Option<Vec<u8>>, String> {
         if let Some(hit) = self.disk.read(cid, group, id) {
             return Ok(hit);

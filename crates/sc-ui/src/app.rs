@@ -176,6 +176,9 @@ fn selection_text(model: &Model) -> String {
     let Some(c) = &model.conn else {
         return String::new();
     };
+    if let Some(t) = crate::ctree::view::selection_text(&c.ctree) {
+        return t;
+    }
     match (&c.props, &c.pick) {
         (Some(p), _) => format!("{} {}", p.kind, p.name),
         (None, Some(k)) => format!("{} {}", k.kind, k.id),
@@ -435,9 +438,14 @@ impl eframe::App for Workstation {
             if let Some(panel) = c.timing.take_raise() {
                 actions.push(menu::Action::ShowPanel(panel));
             }
+            // "Zoom to subtree" of the Clock Tree panel moves the canvas.
+            if let Some(b) = c.ctree.take_zoom() {
+                let target = crate::ctree::view::camera_for(b, c.canvas_px);
+                c.zoom_to(&ctx, target);
+            }
             // A running timer is polled and a waiting request is sent when its time comes:
             // a frame at least every half second until then, and none after.
-            if c.timing.needs_wake(c.clock) {
+            if c.timing.needs_wake(c.clock) || c.ctree.needs_wake(c.clock) {
                 ctx.request_repaint_after(std::time::Duration::from_millis(500));
             }
         }
@@ -558,12 +566,18 @@ impl eframe::App for Workstation {
         let selection = selection_text(&self.model);
         let mode = connection_text(&self.model);
         let timing_state = self.model.conn.as_ref().map(crate::timing::view::status);
+        let cts_state = self.model.conn.as_ref().map(crate::ctree::view::status);
         let status_chips: Vec<crate::kit::status_bar::StatusChip<'_>> = timing_state
             .iter()
             .map(|state| crate::kit::status_bar::StatusChip {
                 name: "Timing",
                 state,
             })
+            .chain(
+                cts_state
+                    .iter()
+                    .map(|state| crate::kit::status_bar::StatusChip { name: "CTS", state }),
+            )
             .collect();
         egui::Panel::bottom("status")
             .exact_size(crate::kit::status_bar::HEIGHT)
@@ -583,6 +597,8 @@ impl eframe::App for Workstation {
                 );
                 if out.chip_clicked == Some(0) {
                     actions.push(menu::Action::ShowPanel(Panel::TimingPaths));
+                } else if out.chip_clicked == Some(1) {
+                    actions.push(menu::Action::ShowPanel(Panel::ClockTree));
                 }
                 egui::Popup::menu(&out.zoom).show(|ui| {
                     if ui.button("Fit view").clicked() {

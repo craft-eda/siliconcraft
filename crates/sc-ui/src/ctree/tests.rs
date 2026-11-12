@@ -1,0 +1,415 @@
+//! The model of the Clock Tree panel without a window: what it asks and when, what it drops, and
+//! how it follows the selection.
+
+#![allow(
+    clippy::assert_is_empty,
+    reason = "a model asked again: an empty list of asks is the assertion"
+)]
+
+use serde_json::json;
+
+use super::wire::{Answer, Ask, Reply, Report};
+use super::{BUSY_SECS, ClockTree, Mode};
+
+const CID: &str = "cid-a";
+
+fn tree_json(tree: u32) -> serde_json::Value {
+    json!({"tree": tree, "root": "clk_i", "clocks": ["clk_i"], "levels": 3, "sinks": 10,
+           "gates": 1, "buffers": 4, "inverters": 0})
+}
+
+fn report(v: serde_json::Value) -> Reply {
+    Reply::Report(Box::new(serde_json::from_value::<Report>(v).unwrap()))
+}
+
+fn cut_json(sel_state: &str) -> serde_json::Value {
+    let node = |n: u32, parent: Option<u32>, role: &str, state: &str, pin: &str| {
+        json!({"node": n, "parent": parent, "role": role, "level": 0, "at": [10 * n, 20 * n],
+               "pin": pin, "cell": "c", "state": state, "children": 2,
+               "arrival": {"late_rise": 100.0}, "slew": null,
+               "agg": {"bbox": [1, 2, 3, 4], "sinks": 7, "buffers": 1, "inverters": 0, "gates": 0,
+                       "min": {}, "max": {"late_rise": 200.0}},
+               "ticks": null})
+    };
+    json!({"trees": [], "cut": {"total": 5, "nodes": [
+        node(0, None, "root", "open", "clk_i"),
+        node(1, Some(0), "buffer", sel_state, "u/b1/A"),
+        node(2, Some(0), "gate", "driver", "u/g2/CLK")]}})
+}
+
+/// A model that is on screen, with the timer of build 3 ready.
+fn ready() -> ClockTree {
+    let mut ct = ClockTree::new(CID);
+    ct.sync_build(Some(3));
+    ct.touch(10.0);
+    ct
+}
+
+fn answer(ct: &mut ClockTree, now: f64, ask: Ask, reply: Reply) {
+    ct.apply(now, CID, Answer { ask, reply });
+}
+
+fn trees_ask() -> Ask {
+    Ask::Trees {
+        cid: CID.into(),
+        build: 3,
+    }
+}
+
+#[test]
+fn nothing_is_asked_before_the_timer_is_ready_or_while_the_panel_is_hidden() {
+    let mut ct = ClockTree::new(CID);
+    ct.touch(10.0);
+    assert!(ct.tick(10.0, true).is_empty(), "no build yet");
+    ct.sync_build(Some(3));
+    assert!(ct.tick(10.0, false).is_empty(), "timer not ready");
+    // Not drawn for two seconds: nothing.
+    assert!(ct.tick(12.6, true).is_empty());
+    assert_eq!(ct.tick(10.5, true), vec![trees_ask()]);
+    // One request of a kind at a time.
+    assert!(ct.tick(10.6, true).is_empty());
+}
+
+#[test]
+fn the_trees_then_the_tree_and_its_cut_are_asked_in_turn() {
+    let mut ct = ready();
+    assert_eq!(ct.tick(10.0, true), vec![trees_ask()]);
+    answer(
+        &mut ct,
+        10.1,
+        trees_ask(),
+        report(json!({"trees": [tree_json(0), tree_json(1)]})),
+    );
+    let asks = ct.tick(10.2, true);
+    assert_eq!(
+        asks,
+        vec![
+            Ask::Tree {
+                cid: CID.into(),
+                build: 3,
+                tree: 0
+            },
+            Ask::Cut {
+                cid: CID.into(),
+                build: 3,
+                tree: 0,
+                expand: vec![],
+                collapse: vec![]
+            },
+        ]
+    );
+    answer(
+        &mut ct,
+        10.3,
+        asks[1].clone(),
+        report(cut_json("collapsed")),
+    );
+    assert_eq!(ct.cut.as_ref().unwrap().nodes.len(), 3);
+    // The cut is not asked again while nothing changed.
+    assert!(
+        ct.tick(10.4, true)
+            .iter()
+            .all(|a| !matches!(a, Ask::Cut { .. }))
+    );
+    // Opening a node asks for a cut with it, and the old cut stays on screen meanwhile.
+    ct.expand(1);
+    let asks = ct.tick(10.5, true);
+    assert!(asks.contains(&Ask::Cut {
+        cid: CID.into(),
+        build: 3,
+        tree: 0,
+        expand: vec![1],
+        collapse: vec![]
+    }));
+    assert!(ct.cut.is_some());
+    // Closing it takes it from the opened and puts it in the closed.
+    ct.collapse(1);
+    assert!(ct.expanded.is_empty() && ct.collapsed.contains(&1));
+}
+
+#[test]
+fn an_answer_of_another_content_id_or_build_or_tree_is_dropped() {
+    let mut ct = ready();
+    let _ = ct.tick(10.0, true);
+    ct.apply(
+        10.1,
+        "cid-b",
+        Answer {
+            ask: trees_ask(),
+            reply: report(json!({"trees": [tree_json(0)]})),
+        },
+    );
+    assert!(ct.trees.is_none(), "another content id on screen");
+    let other_build = Ask::Trees {
+        cid: CID.into(),
+        build: 4,
+    };
+    answer(
+        &mut ct,
+        10.1,
+        other_build,
+        report(json!({"trees": [tree_json(0)]})),
+    );
+    assert!(ct.trees.is_none(), "another build");
+    answer(
+        &mut ct,
+        10.2,
+        trees_ask(),
+        report(json!({"trees": [tree_json(0), tree_json(1)]})),
+    );
+    assert_eq!(ct.trees.as_ref().unwrap().len(), 2);
+    // A cut for the tree that was selected before is not the cut wanted now.
+    let stale = Ask::Cut {
+        cid: CID.into(),
+        build: 3,
+        tree: 0,
+        expand: vec![],
+        collapse: vec![],
+    };
+    ct.select_tree(1);
+    answer(&mut ct, 10.3, stale, report(cut_json("open")));
+    assert!(ct.cut.is_none());
+}
+
+#[test]
+fn a_new_build_clears_what_was_loaded_and_asks_again() {
+    let mut ct = ready();
+    let _ = ct.tick(10.0, true);
+    answer(
+        &mut ct,
+        10.1,
+        trees_ask(),
+        report(json!({"trees": [tree_json(0)]})),
+    );
+    assert!(ct.trees.is_some());
+    ct.sync_build(Some(4));
+    assert!(ct.trees.is_none() && ct.cut.is_none() && ct.detail.is_none());
+    assert_eq!(
+        ct.tick(10.2, true),
+        vec![Ask::Trees {
+            cid: CID.into(),
+            build: 4
+        }]
+    );
+    // The same build again changes nothing.
+    answer(
+        &mut ct,
+        10.3,
+        Ask::Trees {
+            cid: CID.into(),
+            build: 4,
+        },
+        report(json!({"trees": [tree_json(0)]})),
+    );
+    ct.sync_build(Some(4));
+    assert!(ct.trees.is_some());
+    // Another content id starts over but keeps the switches.
+    ct.mode = Mode::Both;
+    ct.sync_cid("cid-b");
+    assert!(ct.trees.is_none());
+    assert_eq!(ct.mode, Mode::Both);
+}
+
+#[test]
+fn a_busy_server_is_asked_again_after_a_growing_pause_and_a_failure_after_a_longer_one() {
+    // The pauses double up to four times the base.
+    let mut ct = ready();
+    let mut pauses = Vec::new();
+    let mut t = 10.0;
+    for _ in 0..5 {
+        let _ = ct.tick(t, true);
+        answer(&mut ct, t, trees_ask(), Reply::Busy);
+        let mut u = t;
+        ct.touch(u);
+        while ct.tick(u, true).is_empty() {
+            u += 0.01;
+            // The panel is drawn every frame while it waits.
+            ct.touch(u);
+        }
+        pauses.push(u - t);
+        // `tick` marked it in flight; the next answer frees it.
+        t = u;
+    }
+    let near = |a: f64, b: f64| (a - b).abs() < 0.05;
+    assert!(
+        near(pauses[0], BUSY_SECS) && near(pauses[1], 2.0 * BUSY_SECS),
+        "{pauses:?}"
+    );
+    assert!(
+        near(pauses[2], 4.0 * BUSY_SECS) && near(pauses[3], 4.0 * BUSY_SECS),
+        "{pauses:?}"
+    );
+    // A failure keeps its message and waits longer than a busy answer.
+    let mut ct = ready();
+    let _ = ct.tick(10.0, true);
+    answer(&mut ct, 10.0, trees_ask(), Reply::Failed("boom".into()));
+    assert_eq!(ct.error.as_deref(), Some("boom"));
+    ct.touch(12.0);
+    assert!(ct.tick(12.0, true).is_empty());
+    ct.touch(13.5);
+    assert!(!ct.tick(13.5, true).is_empty());
+    // The next good answer clears it.
+    answer(
+        &mut ct,
+        13.6,
+        trees_ask(),
+        report(json!({"trees": [tree_json(0)]})),
+    );
+    assert!(ct.error.is_none());
+}
+
+#[test]
+fn the_selection_asks_for_its_subtree_and_a_gate_for_its_enable_and_drops_them_with_it() {
+    let mut ct = ready();
+    let _ = ct.tick(10.0, true);
+    answer(
+        &mut ct,
+        10.1,
+        trees_ask(),
+        report(json!({"trees": [tree_json(0)]})),
+    );
+    let asks = ct.tick(10.2, true);
+    let cut = asks
+        .iter()
+        .find(|a| matches!(a, Ask::Cut { .. }))
+        .unwrap()
+        .clone();
+    answer(&mut ct, 10.3, cut, report(cut_json("open")));
+    // A buffer: the subtree only.
+    ct.select(Some(1));
+    let asks = ct.tick(10.4, true);
+    assert!(asks.contains(&Ask::Sub {
+        cid: CID.into(),
+        build: 3,
+        tree: 0,
+        node: 1
+    }));
+    assert!(asks.iter().all(|a| !matches!(a, Ask::Gate { .. })));
+    // A gate: the subtree and its enable.
+    ct.select(Some(2));
+    assert!(ct.sub.is_none());
+    let gate = Ask::Gate {
+        cid: CID.into(),
+        build: 3,
+        tree: 0,
+        node: 2,
+    };
+    let asks = ct.tick(10.5, true);
+    assert!(asks.contains(&gate));
+    // The answer is kept for the node it names, whatever is selected now.
+    ct.select(Some(1));
+    let enable = super::wire::Enable {
+        pin: "GATE".into(),
+        net: Some("en".into()),
+        test_pin: None,
+        test_net: None,
+    };
+    answer(
+        &mut ct,
+        10.7,
+        gate.clone(),
+        Reply::Enable(Some(enable.clone())),
+    );
+    assert_eq!(ct.enables.get(&2), Some(&Some(enable)));
+    // It is not asked again.
+    ct.select(Some(2));
+    assert!(
+        ct.tick(10.8, true)
+            .iter()
+            .all(|a| !matches!(a, Ask::Gate { .. }))
+    );
+}
+
+#[test]
+fn the_gate_under_the_pointer_is_asked_for_after_a_dwell_and_shown_over_the_selection() {
+    let mut ct = ready();
+    let _ = ct.tick(10.0, true);
+    answer(
+        &mut ct,
+        10.1,
+        trees_ask(),
+        report(json!({"trees": [tree_json(0)]})),
+    );
+    let cut = ct
+        .tick(10.2, true)
+        .into_iter()
+        .find(|a| matches!(a, Ask::Cut { .. }))
+        .unwrap();
+    answer(&mut ct, 10.3, cut, report(cut_json("open")));
+    // Node 1 is a buffer: hovering it asks nothing. Node 2 is the gate.
+    ct.set_hover(Some(1), 10.4);
+    assert!(
+        ct.tick(10.6, true)
+            .iter()
+            .all(|a| !matches!(a, Ask::Gate { .. }))
+    );
+    assert!(ct.gate_shown().is_none());
+    ct.set_hover(Some(2), 10.7);
+    // Not before the pointer rested.
+    assert!(
+        ct.tick(10.75, true)
+            .iter()
+            .all(|a| !matches!(a, Ask::Gate { .. }))
+    );
+    assert_eq!(ct.gate_shown().map(|n| n.node), Some(2));
+    let asks = ct.tick(10.9, true);
+    assert!(asks.contains(&Ask::Gate {
+        cid: CID.into(),
+        build: 3,
+        tree: 0,
+        node: 2
+    }));
+    // Leaving the node lets the selection show again; with none, no card.
+    ct.set_hover(None, 11.0);
+    assert!(ct.gate_shown().is_none());
+    ct.select(Some(2));
+    assert_eq!(ct.gate_shown().map(|n| n.node), Some(2));
+    ct.set_hover(Some(1), 11.1);
+    assert_eq!(
+        ct.gate_shown().map(|n| n.node),
+        Some(2),
+        "a hovered buffer keeps the selected gate"
+    );
+}
+
+#[test]
+fn zoom_to_the_subtree_gives_its_box_once_and_selecting_another_tree_starts_the_view_over() {
+    let mut ct = ready();
+    let _ = ct.tick(10.0, true);
+    answer(
+        &mut ct,
+        10.1,
+        trees_ask(),
+        report(json!({"trees": [tree_json(0), tree_json(1)]})),
+    );
+    let asks = ct.tick(10.2, true);
+    let cut = asks
+        .iter()
+        .find(|a| matches!(a, Ask::Cut { .. }))
+        .unwrap()
+        .clone();
+    answer(&mut ct, 10.3, cut, report(cut_json("open")));
+    ct.zoom_to_selection();
+    assert_eq!(ct.take_zoom(), None, "nothing selected");
+    ct.select(Some(1));
+    ct.zoom_to_selection();
+    assert_eq!(ct.take_zoom(), Some([1, 2, 3, 4]));
+    assert_eq!(ct.take_zoom(), None);
+    ct.camera.fit = false;
+    ct.expand(1);
+    ct.select_tree(1);
+    assert!(ct.camera.fit && ct.sel.is_none() && ct.expanded.is_empty() && ct.cut.is_none());
+    // The same tree again changes nothing.
+    ct.camera.fit = false;
+    ct.select_tree(1);
+    assert!(!ct.camera.fit);
+}
+
+#[test]
+fn the_modes_say_which_sides_are_drawn_and_round_trip_through_the_control() {
+    assert_eq!(Mode::Both.sides().len(), 2);
+    assert_eq!(Mode::Early.sides(), &[super::Side::Early]);
+    for m in [Mode::Early, Mode::Late, Mode::Both] {
+        assert_eq!(Mode::of_index(m.index()), m);
+    }
+}

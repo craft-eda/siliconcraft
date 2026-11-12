@@ -215,6 +215,11 @@ pub fn reduced_note(plan: &Plan) -> Option<String> {
     })
 }
 
+/// The group of the clock tree layer. It is not a group of the archive: the tile route builds it
+/// on request under the name `ctree-<build>`, and the core fetches, caches and draws it with the
+/// groups of the layout. No archive has a layer with this index (`Layer::NONE` is one more).
+pub const CTREE_GROUP: u16 = u16::MAX - 1;
+
 /// The paint order of a group: the placement layers first, then the technology layers from the
 /// bottom.
 #[must_use]
@@ -224,6 +229,17 @@ pub fn group_rank(group: u16) -> u32 {
     } else {
         1 + u32::from(group)
     }
+}
+
+/// The bytes of a loaded blob for the cache: the layout tile, or the clock tree tile (an edge is
+/// two instances of 40 bytes, a sink one) on the GPU as well.
+#[must_use]
+pub fn loaded_size(l: &Loaded) -> usize {
+    let ct = l
+        .ctree
+        .as_ref()
+        .map_or(0, |c| 2 * (c.segments.len() * 80 + c.points.len() * 40));
+    loaded_bytes(&l.tile) + ct
 }
 
 /// A tile of the offscreen cache accounting: bytes of decoded data plus the same again on the GPU.
@@ -326,11 +342,26 @@ impl Pyramid {
         }
     }
 
+    /// Drops the blobs of `group` and tells the GPU to free them.
+    fn drop_group(&mut self, group: u16) {
+        let keys: Vec<Key> = self
+            .cache
+            .keys()
+            .filter(|k| k.0 == group)
+            .copied()
+            .collect();
+        for k in keys {
+            self.cache.remove(&k);
+            self.pending.push(GpuOp::Evict(k));
+        }
+        self.failed.retain(|k, _| k.0 != group);
+    }
+
     fn put(&mut self, id: Key, entry: Entry, upload: bool) {
         let (entry_bytes, new, raster) = match &entry {
             Entry::Empty => (64, None, false),
             Entry::Loaded(l) => (
-                loaded_bytes(&l.tile),
+                loaded_size(l),
                 upload.then(|| Arc::clone(l)),
                 !l.tile.rasters.is_empty(),
             ),
@@ -403,7 +434,9 @@ impl Pyramid {
         let groups: Vec<u16> = groups
             .iter()
             .copied()
-            .filter(|g| *g == sc_tiles::PLACEMENT || self.meta.groups.contains(g))
+            .filter(|g| {
+                *g == sc_tiles::PLACEMENT || *g == CTREE_GROUP || self.meta.groups.contains(g)
+            })
             .collect();
         let groups = groups.as_slice();
         let pxd = cam.scale * ppp;
@@ -639,6 +672,8 @@ pub struct Core {
     /// first carried them.
     outbox: Vec<(GpuOp, Option<u64>)>,
     gpu_cid: Arc<str>,
+    /// The build of the timer the clock tree group is for (0: none).
+    ctree_build: u64,
     gpu_seq: u64,
     gpu_ack: Arc<AtomicU64>,
     /// Switches finished.
@@ -658,6 +693,7 @@ impl Core {
         let fetcher = Fetcher::new(&source, &meta.cid, workers, &repaint);
         Core {
             gpu_cid: Arc::from(meta.cid.as_str()),
+            ctree_build: 0,
             active: Pyramid::new(meta, fetcher, cap),
             staging: None,
             groups: vec![sc_tiles::PLACEMENT],
@@ -669,6 +705,21 @@ impl Core {
             gpu_seq: 0,
             gpu_ack: Arc::new(AtomicU64::new(0)),
             switches: 0,
+        }
+    }
+
+    /// Names the build of the timer the clock tree group is asked for. Another build than the one
+    /// held drops every clock tree blob of both pyramids (and the GPU frees them), so a tile of an
+    /// older build is never drawn.
+    pub fn set_ctree_build(&mut self, build: Option<u64>) {
+        let b = build.unwrap_or(0);
+        if b == self.ctree_build {
+            return;
+        }
+        self.ctree_build = b;
+        for p in std::iter::once(&mut self.active).chain(self.staging.as_mut()) {
+            p.fetcher.set_ctree_build(b);
+            p.drop_group(CTREE_GROUP);
         }
     }
 
@@ -740,6 +791,7 @@ impl Core {
         }
         let same_grid = meta.world == self.active.meta.world;
         let fetcher = Fetcher::new(&self.source, &meta.cid, self.workers, &self.repaint);
+        fetcher.set_ctree_build(self.ctree_build);
         let mut staging = Pyramid::new(meta, fetcher, self.cap);
         if let (true, Some(changed)) = (same_grid, changed) {
             let changed: HashSet<TileId> = changed.iter().copied().collect();
@@ -775,7 +827,12 @@ impl Core {
         match tile {
             None => self.active.put((group, id), Entry::Empty, false),
             Some(tile) => {
-                let l = Arc::new(Loaded { group, id, tile });
+                let l = Arc::new(Loaded {
+                    group,
+                    id,
+                    tile,
+                    ctree: None,
+                });
                 self.active.put((group, id), Entry::Loaded(l), true);
             }
         }

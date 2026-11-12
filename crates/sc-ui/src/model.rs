@@ -164,6 +164,7 @@ enum Wait {
     },
     Console,
     Timing,
+    Ctree,
 }
 
 /// An open design: the session, the tiles and the state of the panels.
@@ -216,6 +217,8 @@ pub struct Connected {
     pub links: crate::netview::NetView,
     /// The timing views: state, summary, paths and the path on the canvas.
     pub timing: crate::timing::Timing,
+    /// The clock tree panel: the trees, the cut, the selection.
+    pub ctree: crate::ctree::ClockTree,
     /// The size of the canvas in points, as of the last frame (for "zoom to").
     pub canvas_px: [f32; 2],
     /// The hierarchy, by parent.
@@ -320,6 +323,7 @@ impl Connected {
             highlight: None,
             links: crate::netview::NetView::default(),
             timing: crate::timing::Timing::new(&meta.cid),
+            ctree: crate::ctree::ClockTree::new(&meta.cid),
             canvas_px: [0.0, 0.0],
             tree: HashMap::new(),
             search: Search::default(),
@@ -364,6 +368,11 @@ impl Connected {
     /// Sends a request of the timing views to the session threads.
     pub fn send_timing(&mut self, ask: crate::timing::Ask) {
         self.send(Req::Timing(ask), Wait::Timing);
+    }
+
+    /// Sends a request of the clock tree panel to the session threads.
+    pub fn send_ctree(&mut self, ask: crate::ctree::Ask) {
+        self.send(Req::Ctree(ask), Wait::Ctree);
     }
 
     /// Asks for the children of `parent` (`None`: the top), from the first page.
@@ -676,6 +685,7 @@ impl Connected {
         }
         let active = self.cid();
         self.timing.sync_cid(&active);
+        self.ctree.sync_cid(&active);
         let now = self.now();
         let again = self.links.retry(now);
         self.send_wants(again);
@@ -687,6 +697,21 @@ impl Connected {
         }
         for ask in self.timing.tick(now) {
             self.send_timing(ask);
+        }
+        let ready = self
+            .timing
+            .state
+            .as_ref()
+            .is_some_and(|s| s.state == "ready");
+        self.ctree.sync_build(
+            self.timing
+                .state
+                .as_ref()
+                .and_then(|s| s.build)
+                .filter(|_| ready),
+        );
+        for ask in self.ctree.tick(now, ready) {
+            self.send_ctree(ask);
         }
     }
 
@@ -781,6 +806,10 @@ impl Connected {
             (Wait::Timing, Resp::Timing(ans)) => {
                 let (now, active) = (self.now(), self.cid());
                 self.timing.apply(now, &active, ans);
+            }
+            (Wait::Ctree, Resp::Ctree(ans)) => {
+                let (now, active) = (self.now(), self.cid());
+                self.ctree.apply(now, &active, ans);
             }
             (Wait::Console, Resp::Cancelled) => self.output.push("cancel requested".into()),
             (wait, Resp::Failed(e)) => match wait {

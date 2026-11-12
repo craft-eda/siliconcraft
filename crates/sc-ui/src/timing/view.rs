@@ -977,7 +977,7 @@ pub fn histogram_panel(ui: &mut Ui, c: &mut Connected) {
 // ---- the canvas ----
 
 /// The selected path, when it is shown.
-fn drawn(c: &Connected) -> Option<&super::PathFull> {
+pub(crate) fn drawn(c: &Connected) -> Option<&super::PathFull> {
     c.timing.path.as_ref().filter(|_| c.timing.show)
 }
 

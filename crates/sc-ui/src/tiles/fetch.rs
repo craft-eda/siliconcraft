@@ -20,8 +20,10 @@ pub struct Loaded {
     pub group: u16,
     /// Where it is.
     pub id: TileId,
-    /// The content.
+    /// The content of a layout group; empty for the clock tree group.
     pub tile: Tile,
+    /// The content of the clock tree group ([`super::CTREE_GROUP`]).
+    pub ctree: Option<sc_tiles::ctree::CtreeTile>,
 }
 
 /// A finished request.
@@ -116,6 +118,8 @@ struct Shared {
     cv: Condvar,
     stop: AtomicBool,
     wire: AtomicU64,
+    /// The build of the timer the clock tree group is asked for (0: none).
+    ctree_build: AtomicU64,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -144,6 +148,7 @@ impl Fetcher {
             cv: Condvar::new(),
             stop: AtomicBool::new(false),
             wire: AtomicU64::new(0),
+            ctree_build: AtomicU64::new(0),
         });
         let (tx, rx) = channel();
         for n in 0..workers {
@@ -163,6 +168,11 @@ impl Fetcher {
             rx,
             _tx: tx,
         }
+    }
+
+    /// Names the build of the timer the clock tree group is asked for (0: none).
+    pub fn set_ctree_build(&self, build: u64) {
+        self.shared.ctree_build.store(build, Ordering::SeqCst);
     }
 
     /// Queues several requests at once, so that a worker takes the groups of a tile together.
@@ -232,7 +242,14 @@ fn load(
         let Some(bytes) = &body else { return Ok(None) };
         shared.wire.fetch_add(bytes.len() as u64, Ordering::Relaxed);
         match decode(bytes, &Limits::default()) {
-            Ok(tile) => return Ok(Some(Loaded { group, id, tile })),
+            Ok(tile) => {
+                return Ok(Some(Loaded {
+                    group,
+                    id,
+                    tile,
+                    ctree: None,
+                }));
+            }
             Err(e) => {
                 last = e.to_string();
                 source.forget(cid, group, id);
@@ -242,8 +259,64 @@ fn load(
     Err(last)
 }
 
-/// The blobs of `groups` of a tile, asked for in one message.
+/// The clock tree blob of a tile: the group `ctree-<build>` of the same tile route, decoded here.
+/// A blob that is for another build than the one asked for by now is an error, so it is not kept.
+fn load_ctree(
+    shared: &Shared,
+    source: &dyn TileSource,
+    cid: &str,
+    id: TileId,
+) -> Result<Option<Loaded>, String> {
+    let build = shared.ctree_build.load(Ordering::SeqCst);
+    if build == 0 {
+        return Err("no build of the timer".to_owned());
+    }
+    let body = source.get_named(cid, &format!("ctree-{build}"), id)?;
+    if shared.ctree_build.load(Ordering::SeqCst) != build {
+        return Err("the build changed".to_owned());
+    }
+    let Some(bytes) = body else { return Ok(None) };
+    shared.wire.fetch_add(bytes.len() as u64, Ordering::Relaxed);
+    let tile = sc_tiles::ctree::decode(&bytes, &Limits::default()).map_err(|e| e.to_string())?;
+    Ok(Some(Loaded {
+        group: super::CTREE_GROUP,
+        id,
+        tile: Tile {
+            id,
+            vectors: Vec::new(),
+            rasters: Vec::new(),
+            labels: Vec::new(),
+        },
+        ctree: Some(tile),
+    }))
+}
+
+/// The blobs of `groups` of a tile, asked for in one message; the clock tree group by its own
+/// name on the same route.
 fn fetch_batch(
+    shared: &Shared,
+    source: &dyn TileSource,
+    cid: &str,
+    id: TileId,
+    groups: &[u16],
+) -> Vec<(Key, Result<Option<Loaded>, String>)> {
+    let (ct, plain): (Vec<u16>, Vec<u16>) = groups.iter().partition(|g| **g == super::CTREE_GROUP);
+    let mut out = if plain.is_empty() {
+        Vec::new()
+    } else {
+        fetch_plain(shared, source, cid, id, &plain)
+    };
+    if !ct.is_empty() {
+        out.push((
+            (super::CTREE_GROUP, id),
+            load_ctree(shared, source, cid, id),
+        ));
+    }
+    out
+}
+
+/// The blobs of the layout `groups` of a tile, asked for in one message.
+fn fetch_plain(
     shared: &Shared,
     source: &dyn TileSource,
     cid: &str,
