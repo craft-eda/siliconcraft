@@ -43,9 +43,6 @@ pub struct Cell {
 pub struct Library {
     pub liberty: String,
     pub dont_use: Vec<String>,
-    /// The cells that the gain-based classes of the mapper leave out (`map.gain_exclude`).
-    #[serde(default)]
-    pub gain_exclude: Vec<String>,
     pub tiehi: Cell,
     pub tielo: Cell,
     pub driving_cell: String,
