@@ -1818,6 +1818,382 @@ note[TIM0303]: 16 delay queries lay outside the fit range of their arc: the gain
 }
 ```
 
+## Rule check markers
+
+The violations of the rule check (`route.check`) are objects too: a marker is the reference `marker:<scope>/<n>`, the `n`-th violation of the check of a scope (`routed`, `wiring` or `all`), and `design.find` lists the markers of one check with `kind` `marker` and `under` set to `drc:<scope>`, in the order of the check (by layer, then rectangle, rule kind and owners). The filters `rule` (the short name of a rule kind, as `route.check` gives it), `layer`, `owner` (a `net:` or `inst:` reference) and `within` (a box in DBU) apply to markers only; `count` counts them, and with `after` the markers after one. `design.object` of a marker gives its rectangle, the rule kind, the layer, what was measured with the value the rule requires (in DBU, DBU squared for an area) and the owners with their references. A session checks the design for each call; a served view checks it once, as the job `drc:<scope>` of the view. This flow reads a routed DEF and checks every shape of it (`scope` `all`, the pins and obstructions of the cells too):
+
+```toml write title="out/drc.toml"
+[[step]]
+path = "load"
+command = "lib.load"
+params = { corner = "tt", sclib = ["out/hd.sclib"] }
+
+[[step]]
+path = "place"
+command = "io.read_placed_def"
+params = { def = "bench/reference/routed-def/routed.def" }
+
+[[step]]
+path = "check"
+command = "route.check"
+params = { require = "report", scope = "all" }
+
+[[step]]
+path = "markers"
+command = "design.find"
+params = { kind = "marker", under = "drc:all", limit = 2, fields = ["rule", "layer", "rect", "owners", "measure", "required", "value"] }
+
+[[step]]
+path = "shorts"
+command = "design.find"
+params = { kind = "marker", under = "drc:all", rule = "short", layer = "met1", count = true }
+
+[[step]]
+path = "marker"
+command = "design.object"
+params = { ref = "marker:all/0" }
+```
+
+The counts of the check, by rule kind and by layer:
+
+```sh run
+target/debug/sc run out/drc.toml --to check --print-output --run-dir out/d-check
+```
+
+```json out
+✓ load
+✓ place
+note[DEF0003]: ignored `USE` in `SPECIALNETS` (2 times): special net data is lost; the connections are not read
+    ,-[ bench/reference/routed-def/routed.def:94:24 ]
+    |
+ 94 |     - VDD ( * VPWR ) + USE POWER
+    |                        ^^^^|^^^^  
+    |                            `------ here
+----'
+note[DEF0013]: a via without OFFSET has the offsets 0 0 0 0 (LEF/DEF 6.0, Vias) (3 times)
+    ,-[ bench/reference/routed-def/routed.def:36:7 ]
+    |
+ 36 |     - via2_3_1600_480_1_5_320_320 + VIARULE M1M2_PR + CUTSIZE 150 150  + LAYERS met1 via met2  + CUTSPACING 170 170  + ENCLOSURE 85 165 55 85  + ROWCOL 1 5  ;
+    |       ^^^^^^^^^^^^^|^^^^^^^^^^^^^  
+    |                    `--------------- here
+----'
+note[DEF0013]: a via without ORIGIN has the origin 0 0 (LEF/DEF 6.0, Vias) (3 times)
+    ,-[ bench/reference/routed-def/routed.def:36:7 ]
+    |
+ 36 |     - via2_3_1600_480_1_5_320_320 + VIARULE M1M2_PR + CUTSIZE 150 150  + LAYERS met1 via met2  + CUTSPACING 170 170  + ENCLOSURE 85 165 55 85  + ROWCOL 1 5  ;
+    |       ^^^^^^^^^^^^^|^^^^^^^^^^^^^  
+    |                    `--------------- here
+----'
+✓ check
+note[DRC0101]: layer `li1`: the rule `antenna` is not checked
+note[DRC0101]: layer `mcon`: the rule `antenna` is not checked
+note[DRC0101]: layer `met1`: the rule `antenna` is not checked
+note[DRC0101]: layer `met1`: the rule `MAXIMUMDENSITY or MINIMUMDENSITY` is not checked
+note[DRC0101]: layer `via`: the rule `antenna` is not checked
+note[DRC0101]: layer `met2`: the rule `antenna` is not checked
+note[DRC0101]: layer `met2`: the rule `MAXIMUMDENSITY or MINIMUMDENSITY` is not checked
+note[DRC0101]: layer `via2`: the rule `antenna` is not checked
+note[DRC0101]: layer `met3`: the rule `antenna` is not checked
+note[DRC0101]: layer `met3`: the rule `MAXIMUMDENSITY or MINIMUMDENSITY` is not checked
+note[DRC0101]: layer `via3`: the rule `antenna` is not checked
+note[DRC0101]: layer `met4`: the rule `antenna` is not checked
+note[DRC0101]: layer `met4`: the rule `MAXIMUMDENSITY or MINIMUMDENSITY` is not checked
+note[DRC0101]: layer `via4`: the rule `antenna` is not checked
+note[DRC0101]: layer `met5`: the rule `antenna` is not checked
+note[DRC0090]: 34 rule violations: 18 short, 16 ns_metal
+{
+  "shapes": 3201,
+  "polygons": 1263,
+  "windows": 8,
+  "violations": 34,
+  "rules": [
+    {
+      "code": "DRC0001",
+      "rule": "short",
+      "title": "Short",
+      "count": 18,
+      "layers": {
+        "met1": 18
+      }
+    },
+    {
+      "code": "DRC0012",
+      "rule": "ns_metal",
+      "title": "NsMetal",
+      "count": 16,
+      "layers": {
+        "li1": 16
+      }
+    }
+  ],
+  "layers": [
+    {
+      "layer": "li1",
+      "kind": "routing",
+      "count": 16
+    },
+    {
+      "layer": "met1",
+      "kind": "routing",
+      "count": 18
+    }
+  ]
+}
+```
+
+The first two markers with the columns of a list, and the markers of one rule kind:
+
+```sh run
+target/debug/sc run out/drc.toml --to markers --print-output --run-dir out/d-markers
+```
+
+```json out
+✓ load
+✓ place
+note[DEF0003]: ignored `USE` in `SPECIALNETS` (2 times): special net data is lost; the connections are not read
+    ,-[ bench/reference/routed-def/routed.def:94:24 ]
+    |
+ 94 |     - VDD ( * VPWR ) + USE POWER
+    |                        ^^^^|^^^^  
+    |                            `------ here
+----'
+note[DEF0013]: a via without OFFSET has the offsets 0 0 0 0 (LEF/DEF 6.0, Vias) (3 times)
+    ,-[ bench/reference/routed-def/routed.def:36:7 ]
+    |
+ 36 |     - via2_3_1600_480_1_5_320_320 + VIARULE M1M2_PR + CUTSIZE 150 150  + LAYERS met1 via met2  + CUTSPACING 170 170  + ENCLOSURE 85 165 55 85  + ROWCOL 1 5  ;
+    |       ^^^^^^^^^^^^^|^^^^^^^^^^^^^  
+    |                    `--------------- here
+----'
+note[DEF0013]: a via without ORIGIN has the origin 0 0 (LEF/DEF 6.0, Vias) (3 times)
+    ,-[ bench/reference/routed-def/routed.def:36:7 ]
+    |
+ 36 |     - via2_3_1600_480_1_5_320_320 + VIARULE M1M2_PR + CUTSIZE 150 150  + LAYERS met1 via met2  + CUTSPACING 170 170  + ENCLOSURE 85 165 55 85  + ROWCOL 1 5  ;
+    |       ^^^^^^^^^^^^^|^^^^^^^^^^^^^  
+    |                    `--------------- here
+----'
+✓ check
+note[DRC0101]: layer `li1`: the rule `antenna` is not checked
+note[DRC0101]: layer `mcon`: the rule `antenna` is not checked
+note[DRC0101]: layer `met1`: the rule `antenna` is not checked
+note[DRC0101]: layer `met1`: the rule `MAXIMUMDENSITY or MINIMUMDENSITY` is not checked
+note[DRC0101]: layer `via`: the rule `antenna` is not checked
+note[DRC0101]: layer `met2`: the rule `antenna` is not checked
+note[DRC0101]: layer `met2`: the rule `MAXIMUMDENSITY or MINIMUMDENSITY` is not checked
+note[DRC0101]: layer `via2`: the rule `antenna` is not checked
+note[DRC0101]: layer `met3`: the rule `antenna` is not checked
+note[DRC0101]: layer `met3`: the rule `MAXIMUMDENSITY or MINIMUMDENSITY` is not checked
+note[DRC0101]: layer `via3`: the rule `antenna` is not checked
+note[DRC0101]: layer `met4`: the rule `antenna` is not checked
+note[DRC0101]: layer `met4`: the rule `MAXIMUMDENSITY or MINIMUMDENSITY` is not checked
+note[DRC0101]: layer `via4`: the rule `antenna` is not checked
+note[DRC0101]: layer `met5`: the rule `antenna` is not checked
+note[DRC0090]: 34 rule violations: 18 short, 16 ns_metal
+✓ markers
+{
+  "items": [
+    {
+      "kind": "marker",
+      "id": 0,
+      "name": "all/0",
+      "ref": "marker:all/0",
+      "module": null,
+      "fields": [
+        {
+          "name": "rule",
+          "value": "NsMetal"
+        },
+        {
+          "name": "layer",
+          "value": "li1"
+        },
+        {
+          "name": "rect",
+          "value": "9405 20535 9515 20615"
+        },
+        {
+          "name": "owners",
+          "value": "q1"
+        }
+      ]
+    },
+    {
+      "kind": "marker",
+      "id": 1,
+      "name": "all/1",
+      "ref": "marker:all/1",
+      "module": null,
+      "fields": [
+        {
+          "name": "rule",
+          "value": "NsMetal"
+        },
+        {
+          "name": "layer",
+          "value": "li1"
+        },
+        {
+          "name": "rect",
+          "value": "9405 31415 9515 31495"
+        },
+        {
+          "name": "owners",
+          "value": "q2"
+        }
+      ]
+    }
+  ],
+  "next": "marker:all/1"
+}
+```
+
+```sh run
+target/debug/sc run out/drc.toml --to shorts --print-output --run-dir out/d-shorts
+```
+
+```json out
+✓ load
+✓ place
+note[DEF0003]: ignored `USE` in `SPECIALNETS` (2 times): special net data is lost; the connections are not read
+    ,-[ bench/reference/routed-def/routed.def:94:24 ]
+    |
+ 94 |     - VDD ( * VPWR ) + USE POWER
+    |                        ^^^^|^^^^  
+    |                            `------ here
+----'
+note[DEF0013]: a via without OFFSET has the offsets 0 0 0 0 (LEF/DEF 6.0, Vias) (3 times)
+    ,-[ bench/reference/routed-def/routed.def:36:7 ]
+    |
+ 36 |     - via2_3_1600_480_1_5_320_320 + VIARULE M1M2_PR + CUTSIZE 150 150  + LAYERS met1 via met2  + CUTSPACING 170 170  + ENCLOSURE 85 165 55 85  + ROWCOL 1 5  ;
+    |       ^^^^^^^^^^^^^|^^^^^^^^^^^^^  
+    |                    `--------------- here
+----'
+note[DEF0013]: a via without ORIGIN has the origin 0 0 (LEF/DEF 6.0, Vias) (3 times)
+    ,-[ bench/reference/routed-def/routed.def:36:7 ]
+    |
+ 36 |     - via2_3_1600_480_1_5_320_320 + VIARULE M1M2_PR + CUTSIZE 150 150  + LAYERS met1 via met2  + CUTSPACING 170 170  + ENCLOSURE 85 165 55 85  + ROWCOL 1 5  ;
+    |       ^^^^^^^^^^^^^|^^^^^^^^^^^^^  
+    |                    `--------------- here
+----'
+✓ check
+note[DRC0101]: layer `li1`: the rule `antenna` is not checked
+note[DRC0101]: layer `mcon`: the rule `antenna` is not checked
+note[DRC0101]: layer `met1`: the rule `antenna` is not checked
+note[DRC0101]: layer `met1`: the rule `MAXIMUMDENSITY or MINIMUMDENSITY` is not checked
+note[DRC0101]: layer `via`: the rule `antenna` is not checked
+note[DRC0101]: layer `met2`: the rule `antenna` is not checked
+note[DRC0101]: layer `met2`: the rule `MAXIMUMDENSITY or MINIMUMDENSITY` is not checked
+note[DRC0101]: layer `via2`: the rule `antenna` is not checked
+note[DRC0101]: layer `met3`: the rule `antenna` is not checked
+note[DRC0101]: layer `met3`: the rule `MAXIMUMDENSITY or MINIMUMDENSITY` is not checked
+note[DRC0101]: layer `via3`: the rule `antenna` is not checked
+note[DRC0101]: layer `met4`: the rule `antenna` is not checked
+note[DRC0101]: layer `met4`: the rule `MAXIMUMDENSITY or MINIMUMDENSITY` is not checked
+note[DRC0101]: layer `via4`: the rule `antenna` is not checked
+note[DRC0101]: layer `met5`: the rule `antenna` is not checked
+note[DRC0090]: 34 rule violations: 18 short, 16 ns_metal
+✓ markers
+✓ shorts
+{
+  "items": [],
+  "next": null,
+  "count": 18
+}
+```
+
+One marker with its owners:
+
+```sh run
+target/debug/sc run out/drc.toml --to marker --print-output --run-dir out/d-marker
+```
+
+```json out
+✓ load
+✓ place
+note[DEF0003]: ignored `USE` in `SPECIALNETS` (2 times): special net data is lost; the connections are not read
+    ,-[ bench/reference/routed-def/routed.def:94:24 ]
+    |
+ 94 |     - VDD ( * VPWR ) + USE POWER
+    |                        ^^^^|^^^^  
+    |                            `------ here
+----'
+note[DEF0013]: a via without OFFSET has the offsets 0 0 0 0 (LEF/DEF 6.0, Vias) (3 times)
+    ,-[ bench/reference/routed-def/routed.def:36:7 ]
+    |
+ 36 |     - via2_3_1600_480_1_5_320_320 + VIARULE M1M2_PR + CUTSIZE 150 150  + LAYERS met1 via met2  + CUTSPACING 170 170  + ENCLOSURE 85 165 55 85  + ROWCOL 1 5  ;
+    |       ^^^^^^^^^^^^^|^^^^^^^^^^^^^  
+    |                    `--------------- here
+----'
+note[DEF0013]: a via without ORIGIN has the origin 0 0 (LEF/DEF 6.0, Vias) (3 times)
+    ,-[ bench/reference/routed-def/routed.def:36:7 ]
+    |
+ 36 |     - via2_3_1600_480_1_5_320_320 + VIARULE M1M2_PR + CUTSIZE 150 150  + LAYERS met1 via met2  + CUTSPACING 170 170  + ENCLOSURE 85 165 55 85  + ROWCOL 1 5  ;
+    |       ^^^^^^^^^^^^^|^^^^^^^^^^^^^  
+    |                    `--------------- here
+----'
+✓ check
+note[DRC0101]: layer `li1`: the rule `antenna` is not checked
+note[DRC0101]: layer `mcon`: the rule `antenna` is not checked
+note[DRC0101]: layer `met1`: the rule `antenna` is not checked
+note[DRC0101]: layer `met1`: the rule `MAXIMUMDENSITY or MINIMUMDENSITY` is not checked
+note[DRC0101]: layer `via`: the rule `antenna` is not checked
+note[DRC0101]: layer `met2`: the rule `antenna` is not checked
+note[DRC0101]: layer `met2`: the rule `MAXIMUMDENSITY or MINIMUMDENSITY` is not checked
+note[DRC0101]: layer `via2`: the rule `antenna` is not checked
+note[DRC0101]: layer `met3`: the rule `antenna` is not checked
+note[DRC0101]: layer `met3`: the rule `MAXIMUMDENSITY or MINIMUMDENSITY` is not checked
+note[DRC0101]: layer `via3`: the rule `antenna` is not checked
+note[DRC0101]: layer `met4`: the rule `antenna` is not checked
+note[DRC0101]: layer `met4`: the rule `MAXIMUMDENSITY or MINIMUMDENSITY` is not checked
+note[DRC0101]: layer `via4`: the rule `antenna` is not checked
+note[DRC0101]: layer `met5`: the rule `antenna` is not checked
+note[DRC0090]: 34 rule violations: 18 short, 16 ns_metal
+✓ markers
+✓ shorts
+✓ marker
+{
+  "kind": "marker",
+  "id": 0,
+  "name": "all/0",
+  "ref": "marker:all/0",
+  "has_children": false,
+  "rect": [
+    9405,
+    20535,
+    9515,
+    20615
+  ],
+  "fields": [
+    {
+      "name": "rule",
+      "value": "NsMetal"
+    },
+    {
+      "name": "code",
+      "value": "DRC0012"
+    },
+    {
+      "name": "layer",
+      "value": "li1"
+    },
+    {
+      "name": "rect",
+      "value": "9405 20535 9515 20615"
+    },
+    {
+      "name": "owners",
+      "value": "q1"
+    }
+  ],
+  "owners": [
+    {
+      "kind": "net",
+      "ref": "net:q1",
+      "name": "q1"
+    }
+  ]
+}
+```
+
 ## Errors
 
 A parameter outside what a command accepts (a page above 1000, a cursor past the end, an empty pattern, a part that does not apply to the kind) is `APP1415`. An object that does not exist is `APP1416`. A walk above the work budget is `APP1417`, and a name that two objects have is `APP1418`. On the route they are the statuses 400, 404 and 400 with the code in the message; `sc explain APP1415` says more.

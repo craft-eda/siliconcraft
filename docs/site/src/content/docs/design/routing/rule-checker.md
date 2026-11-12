@@ -22,7 +22,7 @@ flowchart LR
   router --> edit
 ```
 
-`route.check` is the query on top of it. `require` is `clean` or `report`, `scope` is `routed`, `wiring` or `all`, neither has a default, and `violations_out` writes every violation with its code, rule, layer, rectangle and owners.
+`route.check` is the query on top of it. `require` is `clean` or `report`, `scope` is `routed`, `wiring` or `all`, neither has a default, and `violations_out` writes every violation with its code, rule, layer, rectangle and owners. A violation also carries what the check compared, when its rule kind compares one number with a limit (`Measure`): the spacing along one axis, the distance between two corners as its `dx` and `dy`, a width, or an area, each with the value the rule requires, in whole DBU (DBU squared for an area), so a violation stays exact and ordered. Metal spacing, end-of-line spacing (not when it applies by a short parallel run length), edge-to-edge cut spacing, corner spacing, minimum width, minimum area and minimum enclosed area have one; a short, a cut short, an enclosure, a step, the grid, rect only, a cut table, minimum cut, keep-out, non-sufficient metal and centre-to-centre cut spacing (its distance is in half units) have none. The values are those the check already computes, so they cost 16 bytes a violation and no work. The canonical list keeps one violation per layer, rectangle, rule kind and owners, the one with the largest requirement. A served view runs `route.check` on a job of the view and lists its violations as the markers of `design.find` (see [DRC markers](/design/tools-and-ui/drc-markers/)).
 
 ## Rules
 
