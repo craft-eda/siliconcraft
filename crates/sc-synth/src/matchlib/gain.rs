@@ -557,6 +557,22 @@ impl GainLib {
         })
     }
 
+    /// The number of distinct `C_L` values over all classes. A front of the forward phase
+    /// (`map/gain.rs`) has `L` strictly ascending, each a `C_L` value of a class (or an input
+    /// drive), so this bounds the cell solutions of any node phase. It is a bound over all
+    /// classes of the library, not per node.
+    #[must_use]
+    pub fn front_bound(&self) -> usize {
+        let mut v: Vec<f64> = self
+            .classes
+            .iter()
+            .flat_map(|c| c.c_l_ff.iter().copied())
+            .collect();
+        v.sort_by(f64::total_cmp);
+        v.dedup_by(|a, b| a.to_bits() == b.to_bits());
+        v.len()
+    }
+
     /// The class of a cell, or `None` when it is in none.
     #[must_use]
     pub fn class_of(&self, cell: LibCellId) -> Option<&GainClass> {

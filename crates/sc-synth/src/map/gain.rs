@@ -13,6 +13,11 @@
 //! Departure from Hu: the matches are the cut matches of our cut enumeration (NPN classes),
 //! not tree patterns; [`GainMatch::from_cut_match`] turns a `matchlib::Match` into one.
 //!
+//! Departure from Hu (our reading, not Hu's): Hu builds buffer solutions from buffer cells
+//! (p. 577). Here an inverter pair also acts as a buffer: the inverter classes give a phase from
+//! the other phase and the step repeats, so two inverters in a row appear when they are
+//! non-inferior.
+//!
 //! - A match is evaluated by folding its leaves one at a time. The partial state is the pair
 //!   (largest `D`, smallest `L`) and only the non-inferior partial pairs are kept, so the product
 //!   of the leaf fronts is never built. This is exact: `D` of the match grows with the largest leaf
@@ -33,14 +38,16 @@
 //! maximum load, taken from the SDC and the driving cells by the caller (J6). The constant
 //! `C_2pin`, the capacitance of a two-pin wire, is a parameter; the wire-load model gives it.
 //!
-//! Size of a front: the `L` values are strictly ascending and each comes from a `C_L` list of
-//! a class or from an input drive, so a front has at most [`GainLib::front_bound`] plus the
-//! input drive of its phase (at most 1) solutions. The bound is derived from the data;
+//! Size of a front: the `L` values are strictly ascending and each is a `C_L` value of a class
+//! the node can use (a matched class or an inverter or buffer class) or the input drive of
+//! its phase, so a front has at most that many solutions. [`GainLib::front_bound`] counts the
+//! distinct `C_L` values over all classes of the library and so bounds every node, plus 1 for the
+//! drive; it is a bound over all classes, not per node. The bound is derived from the data;
 //! nothing is capped. A partial pair of a match has `L` among the leaf `L` values, so a partial
 //! front has at most the sum of the leaf front sizes.
 //!
 //! Parallel by level: a node's level is one more than the highest level of its leaves, and the
-//! nodes of a level run in parallel (`sc_kernel::try_map_costed`, cost by leaf count), each
+//! nodes of a level run in parallel (`sc_kernel::map_range`, costliest node first by leaf count), each
 //! reading only fronts of lower levels. Results are written back per level in node order, so
 //! the fronts are identical at any thread count. The serial parts are the level scan (linear in
 //! the nodes and leaves) and the write-back (one move per node). Memory: the fronts of the
@@ -128,7 +135,7 @@ impl GainMatch {
             let node = *leaves.get(usize::from(*m.perm.get(i)?))?;
             out.push(Leaf {
                 node,
-                phase: m.in_neg >> i & 1,
+                phase: (m.in_neg >> i) & 1,
             });
         }
         Some(GainMatch {
@@ -215,8 +222,12 @@ pub enum GainError {
         /// The leaf.
         leaf: u32,
     },
-    /// The parallel worker failed.
-    Worker(String),
+    /// A class with a delay that is not finite and above 0: the buffer and inverter step
+    /// would not end.
+    BadClass {
+        /// Index into `GainLib::classes`.
+        class: u32,
+    },
 }
 
 /// The fronts of every node phase.
@@ -255,22 +266,6 @@ impl Fronts {
             .flat_map(|f| f.iter().map(Vec::len))
             .max()
             .unwrap_or(0)
-    }
-}
-
-impl GainLib {
-    /// The number of distinct `C_L` values over all classes: a front has at most this many
-    /// solutions from cells, because its `L` values are strictly ascending (see the module doc).
-    #[must_use]
-    pub fn front_bound(&self) -> usize {
-        let mut v: Vec<f64> = self
-            .classes
-            .iter()
-            .flat_map(|c| c.c_l_ff.iter().copied())
-            .collect();
-        v.sort_by(f64::total_cmp);
-        v.dedup_by(|a, b| a.to_bits() == b.to_bits());
-        v.len()
     }
 }
 
@@ -372,6 +367,31 @@ fn match_solutions(
         .collect()
 }
 
+/// A solution made through a single-input class names the solution it read as `(D, L)`. That
+/// solution can be dropped later from the front (a better one arrived with the same `D`), so
+/// after the last round each `from` goes to the first solution of its front with the same `D`
+/// and an `L` at least as large: the one that replaced it, which gives the same member.
+#[allow(
+    clippy::float_cmp,
+    reason = "`from` is a copy of a value of the front, so equal D is exact"
+)]
+fn repoint(own: &mut [Vec<Solution>; 2]) {
+    let fronts = own.clone();
+    for p in 0..2 {
+        for s in &mut own[p] {
+            if let Origin::Single {
+                from_phase, from, ..
+            } = &mut s.origin
+            {
+                let src = &fronts[usize::from(*from_phase)];
+                if let Some(t) = src.iter().find(|t| t.d_ps == from.0 && t.l_ff >= from.1) {
+                    *from = (t.d_ps, t.l_ff);
+                }
+            }
+        }
+    }
+}
+
 fn node_fronts(
     lib: &GainLib,
     singles: &[(u32, bool)],
@@ -424,6 +444,7 @@ fn node_fronts(
             }
         }
         if !changed {
+            repoint(&mut own);
             return own;
         }
     }
@@ -437,6 +458,13 @@ fn node_fronts(
 pub fn forward(lib: &GainLib, nodes: &[GainNode], c2pin_ff: f64) -> Result<Fronts, GainError> {
     if !(c2pin_ff.is_finite() && c2pin_ff >= 0.0) {
         return Err(GainError::BadWireCap(c2pin_ff));
+    }
+    for (i, c) in lib.classes.iter().enumerate() {
+        if !(c.delay_ps.is_finite() && c.delay_ps > 0.0) {
+            return Err(GainError::BadClass {
+                class: u32::try_from(i).unwrap_or(u32::MAX),
+            });
+        }
     }
     let mut level = vec![0u32; nodes.len()];
     for (n, node) in nodes.iter().enumerate() {
@@ -480,28 +508,25 @@ pub fn forward(lib: &GainLib, nodes: &[GainNode], c2pin_ff: f64) -> Result<Front
     let singles = singles(lib);
     let mut fronts: Vec<[Vec<Solution>; 2]> = vec![[Vec::new(), Vec::new()]; nodes.len()];
     for ids in &by_level {
-        let done = &fronts;
-        let out = sc_kernel::try_map_costed(
-            ids,
-            |&n| {
-                nodes[n as usize]
+        // Costliest first, so no thread is left with a long node behind short ones; the
+        // results are written back by node, so the order does not matter for the output.
+        let mut order: Vec<(u64, u32)> = ids
+            .iter()
+            .map(|&n| {
+                let cost: u64 = nodes[n as usize]
                     .matches
                     .iter()
                     .map(|m| m.leaves.len() as u64 + 1)
-                    .sum()
-            },
-            |_, &n| {
-                Ok(node_fronts(
-                    lib,
-                    &singles,
-                    &nodes[n as usize],
-                    c2pin_ff,
-                    done,
-                ))
-            },
-        )
-        .map_err(|d| GainError::Worker(d.message))?;
-        for (&n, f) in ids.iter().zip(out) {
+                    .sum();
+                (cost, n)
+            })
+            .collect();
+        order.sort_unstable_by_key(|&(c, n)| (std::cmp::Reverse(c), n));
+        let done = &fronts;
+        let out = sc_kernel::map_range(order.len(), |i| {
+            node_fronts(lib, &singles, &nodes[order[i].1 as usize], c2pin_ff, done)
+        });
+        for (&(_, n), f) in order.iter().zip(out) {
             fronts[n as usize] = f;
         }
     }

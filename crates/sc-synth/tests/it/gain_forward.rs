@@ -370,15 +370,102 @@ fn the_fronts_are_identical_at_any_thread_count() {
     };
     let out = sc_kernel::determinism_check(|| bits(&forward(&l, &nodes, 1.0).unwrap()));
     let f = forward(&l, &nodes, 1.0).unwrap();
-    eprintln!(
-        "gain forward: {} nodes, longest front {}, bound {}",
-        nodes.len(),
-        f.max_len(),
-        l.front_bound()
-    );
     assert!(
         out.iter().any(|v| v.len() > 1),
         "a front with several solutions"
     );
     assert!(f.max_len() <= l.front_bound() + 1);
+}
+
+#[test]
+fn a_class_with_no_positive_delay_is_refused() {
+    for bad in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+        let mut b = buf();
+        b.delay_ps = bad;
+        let l = lib(vec![nand2(), b]);
+        assert_eq!(
+            forward(&l, &[pi(0.0, 5.0)], 1.0).map(|_| ()),
+            Err(GainError::BadClass { class: 1 }),
+            "delay {bad}"
+        );
+    }
+}
+
+#[test]
+fn a_single_solution_points_at_the_solution_that_replaced_its_source() {
+    // Phase 0 has (0, 3) from the drive and (20, 5) from a match on a loaded input. C_2pin = 1.
+    // The inverter pair turns (20, 5) into (20, 8): phase 1 gets (10, 4) and (30, 8), and the
+    // inverter on (10, 4) gives (20, 8), which drops (20, 5). The buffer had already made
+    // (40, 15) from (20, 5); it has to name (20, 8) in the end, which is in the front.
+    let pair = class(2, 0b0111, 20.0, 5.0, &[(60, 1.0)]); // (20, 5)
+    let small_inv = class(1, 0b01, 10.0, 4.0, &[(30, 1.0), (31, 2.0)]); // C_L 4, 8
+    let library = lib(vec![pair, small_inv, buf()]);
+    let mut top = node(vec![gate(0, &[0, 1])]);
+    top.inputs[0] = Some(Drive {
+        arrival_ps: 0.0,
+        max_load_ff: 3.0,
+    });
+    let nodes = vec![pi(0.0, 100.0), pi(0.0, 100.0), top];
+    let f = forward(&library, &nodes, 1.0).unwrap();
+    assert_eq!(dl(&f, 2, 0), vec![(0.0, 3.0), (20.0, 8.0), (40.0, 15.0)]);
+    // The buffer on (30, 8) adds (50, 15) to phase 1.
+    assert_eq!(dl(&f, 2, 1), vec![(10.0, 4.0), (30.0, 8.0), (50.0, 15.0)]);
+    match &f.front(2, 0)[2].origin {
+        Origin::Single {
+            class: 2,
+            from_phase: 0,
+            from,
+            ..
+        } => assert_eq!(*from, (20.0, 8.0)),
+        o => panic!("{o:?}"),
+    }
+}
+
+#[test]
+fn a_buffer_chain_keeps_two_stages_when_each_has_more_load() {
+    // Buffer C_IN 1, 3, 10, gain 5: C_L 5, 15, 50. C_2pin = 1.
+    let b = class(1, 0b10, 20.0, 5.0, &[(20, 1.0), (21, 3.0), (22, 10.0)]);
+    let l = lib(vec![b]);
+    let f = forward(&l, &[pi(0.0, 5.0)], 1.0).unwrap();
+    // (0, 5): 2 < 5, 4 < 5, 11 < 5 no: j = 1, (20, 15). Then 11 < 15: j = 2, (40, 50).
+    // A third stage gives (60, 50): dominated.
+    assert_eq!(dl(&f, 0, 0), vec![(0.0, 5.0), (20.0, 15.0), (40.0, 50.0)]);
+    assert!(matches!(
+        &f.front(0, 0)[2].origin,
+        Origin::Single { j: 2, from: (d, l), .. } if *d == 20.0 && *l == 15.0
+    ));
+    assert!(matches!(
+        &f.front(0, 0)[1].origin,
+        Origin::Single { j: 1, from: (d, l), .. } if *d == 0.0 && *l == 5.0
+    ));
+}
+
+#[test]
+fn a_leaf_read_in_phase_1_and_an_output_in_phase_1_use_those_fronts() {
+    // Inverter C_L 4, 8, 16 (delay 10), NAND2 delay 15, C_L 3, 6. C_2pin = 1.
+    let l = lib(vec![nand2(), inv()]);
+    // a: (0, 10) in phase 0, so phase 1 is (10, 16) and phase 0 gains (20, 16).
+    // b: (5, 20) in phase 0, phase 1 is (15, 16); phase 0 stays (5, 20).
+    let mut c = node(Vec::new());
+    c.matches.push(GainMatch {
+        class: 0,
+        phase: 1,
+        leaves: vec![Leaf { node: 0, phase: 1 }, Leaf { node: 1, phase: 0 }],
+    });
+    let nodes = vec![pi(0.0, 10.0), pi(5.0, 20.0), c];
+    let f = forward(&l, &nodes, 1.0).unwrap();
+    assert_eq!(dl(&f, 0, 0), vec![(0.0, 10.0), (20.0, 16.0)]);
+    assert_eq!(dl(&f, 0, 1), vec![(10.0, 16.0)]);
+    assert_eq!(dl(&f, 1, 0), vec![(5.0, 20.0)]);
+    // The match reads a in phase 1 (10, 16) and b in phase 0 (5, 20): D = 10 + 15, min L = 16,
+    // 1 + 1 < 16 and 2 + 1 < 16, j = 1, L = 6. It gives phase 1 of c.
+    // The inverter on (25, 6): 1 + 1, 2 + 1 and 4 + 1 are all below 6, so j = 2, L = 16, D = 35:
+    // phase 0. The inverter on that gives (45, 16) in phase 1, which keeps it for its larger L.
+    // The inverter on (45, 16) gives (55, 16) in phase 0: dominated by (35, 16).
+    assert_eq!(dl(&f, 2, 1), vec![(25.0, 6.0), (45.0, 16.0)]);
+    assert_eq!(dl(&f, 2, 0), vec![(35.0, 16.0)]);
+    assert!(matches!(
+        &f.front(2, 1)[0].origin,
+        Origin::Match { index: 0, j: 1, picks, .. } if **picks == [0, 0]
+    ));
 }
