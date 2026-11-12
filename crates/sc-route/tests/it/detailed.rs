@@ -2282,3 +2282,79 @@ fn the_end_game_clears_a_short_the_first_pass_left() {
     assert_eq!(rules_of(&t, &i, &r), []);
     assert_eq!(r.repair.stop, RepairStop::Clean);
 }
+
+#[test]
+fn a_bound_that_cuts_rips_fewer_nets_gives_no_open_and_is_the_same_at_any_thread_count() {
+    let (i, t) = scatter();
+    let e = store_of(t.clone(), Vec::new());
+    let base = endgame(DetailedOptions {
+        window_cost: 30,
+        window_min: 1,
+        repair_window: 3,
+        wrong_way_factor: 3,
+        ..cheap(4)
+    });
+    let ripped = |o: &DetailedOptions| -> u64 {
+        pass(&i, &e, o)
+            .repair
+            .iterations
+            .iter()
+            .filter(|x| x.clash)
+            .map(|x| x.ripped)
+            .sum()
+    };
+    let wide = DetailedOptions {
+        endgame_nets: 1000,
+        ..base
+    };
+    let tight = DetailedOptions {
+        endgame_nets: 1,
+        ..base
+    };
+    let (many, few) = (ripped(&wide), ripped(&tight));
+    assert!(few > 0 && few < many, "{few} {many}");
+    let at = |threads| {
+        sc_kernel::run_at(threads, || {
+            let x = pass(&i, &e, &tight);
+            (x.routes, x.opens, x.repair.iterations)
+        })
+        .unwrap()
+    };
+    let one = at(1);
+    assert_eq!(one.1, Vec::<u32>::new());
+    assert_eq!(one, at(2));
+    assert_eq!(one, at(8));
+}
+
+#[test]
+fn the_end_game_that_finds_nothing_new_stops_after_its_rounds_with_the_faded_reason() {
+    // The pin of net 1 lies under a blockage: no route clears it, so the count is flat. The
+    // end game runs `endgame_rounds` iterations and the repair stops with `Faded`.
+    let block = Shape {
+        layer: 0,
+        owner: Owner::Blockage(0),
+        rect: rect(1750, 450, 1950, 550),
+        class: Class::Fixed,
+    };
+    let i = input(
+        1,
+        vec![
+            net(1, vec![term(100, 500, 0), term(1900, 500, 0)]),
+            net(2, vec![term(700, 500, 0), term(1300, 500, 0)]),
+        ],
+    );
+    let t = tech(|_| {});
+    let e = store_of(t.clone(), vec![block]);
+    for rounds in [2, 3] {
+        let o = DetailedOptions {
+            endgame_rounds: rounds,
+            patience: 100,
+            stall_fraction: 0.0,
+            ..endgame(cheap(30))
+        };
+        let rep = pass(&i, &e, &o).repair;
+        let clash = rep.iterations.iter().filter(|x| x.clash).count();
+        assert_eq!(rep.stop, RepairStop::Faded, "{rep:?}");
+        assert_eq!(clash, rounds as usize, "{rep:?}");
+    }
+}

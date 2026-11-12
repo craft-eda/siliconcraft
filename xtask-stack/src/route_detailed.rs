@@ -274,6 +274,42 @@ fn step_wall_ms(path: &Path) -> f64 {
     end - before
 }
 
+/// The repair rounds of the detailed step from `phases.json` (the recorder of `Live::phase`):
+/// CPU time over wall time times threads, and the share of the wall time with one thread busy.
+/// The whole-run efficiency is the other column; the phases are the ones the repair opens.
+fn repair_phases(run: &Path, threads: u32) -> (f64, f64) {
+    const REPAIR: [&str; 9] = [
+        "rip",
+        "edit",
+        "repair",
+        "check",
+        "best",
+        "clips",
+        "rebuild",
+        "compact",
+        "repair_build",
+    ];
+    let Ok(text) = std::fs::read_to_string(run.join("phases.json")) else {
+        return (0.0, 0.0);
+    };
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return (0.0, 0.0);
+    };
+    let (mut wall, mut cpu, mut one) = (0.0, 0.0, 0.0);
+    for p in v["phases"].as_array().map_or(&[][..], Vec::as_slice) {
+        let path = p["path"].as_str().unwrap_or("");
+        if p["step"] == "detailed" && REPAIR.contains(&path) {
+            wall += p["wall_s"].as_f64().unwrap_or(0.0);
+            cpu += p["cpu_s"].as_f64().unwrap_or(0.0);
+            one += p["one_thread_s"].as_f64().unwrap_or(0.0);
+        }
+    }
+    (
+        cpu / (wall.max(1e-9) * f64::from(threads)),
+        one / wall.max(1e-9),
+    )
+}
+
 /// Runs the comparison.
 ///
 /// # Errors
@@ -344,8 +380,9 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<()> {
             }
             let get = |n: &str| mx.iter().find(|x| x.0 == n).map_or(0.0, |x| x.2);
             let step_ms = step_wall_ms(&work.join(format!("run-{t}")).join("live.jsonl"));
+            let (rep_eff, rep_one) = repair_phases(&work.join(format!("run-{t}")), t);
             let detail = format!(
-                "detailed_ms={step_ms:.0} opens={} ours={} wire_um={:.0} vias={} windows={} colours={} efficiency={:.2}",
+                "detailed_ms={step_ms:.0} opens={} ours={} wire_um={:.0} vias={} windows={} colours={} run_efficiency={:.2} repair_efficiency={:.2} repair_one_busy={:.2}",
                 get("route.detailed.opens"),
                 get("route.detailed.violations"),
                 get("route.detailed.wire_dbu") / 1000.0,
@@ -353,6 +390,8 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<()> {
                 get("route.detailed.windows"),
                 get("route.detailed.colours"),
                 m.cpu_s / (m.wall_s.max(1e-9) * f64::from(t)),
+                rep_eff,
+                rep_one,
             );
             let _ = writeln!(
                 report,

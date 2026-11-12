@@ -200,6 +200,9 @@ pub enum RepairStop {
     Patience,
     /// The least count stalled.
     Stalled,
+    /// The end game's count faded: no new fewest over `endgame_rounds` iterations, or a fall
+    /// under `endgame_fade` over them.
+    Faded,
 }
 
 /// The report of the repair.
@@ -885,7 +888,7 @@ fn clash_windows(kit: &Kit<'_>, phase: &Phase, viols: &[Violation]) -> Vec<RWin>
     let parts = {
         let mut groups: Vec<(Vec<u32>, Box4)> = Vec::new();
         let mut forward: Vec<usize> = Vec::new();
-        let mut at_cell: BTreeMap<(usize, usize), usize> = BTreeMap::new();
+        let mut at_cell: BTreeMap<(usize, usize), Vec<usize>> = BTreeMap::new();
         fn root(f: &[usize], mut g: usize) -> usize {
             while f[g] != g {
                 g = f[g];
@@ -906,7 +909,7 @@ fn clash_windows(kit: &Kit<'_>, phase: &Phase, viols: &[Violation]) -> Vec<RWin>
             let mut near: Vec<usize> = Vec::new();
             for y in y0..=y1 {
                 for x in x0..=x1 {
-                    if let Some(&g) = at_cell.get(&(x, y)) {
+                    for &g in at_cell.get(&(x, y)).map_or(&[][..], Vec::as_slice) {
                         near.push(root(&forward, g));
                     }
                 }
@@ -934,7 +937,8 @@ fn clash_windows(kit: &Kit<'_>, phase: &Phase, viols: &[Violation]) -> Vec<RWin>
             let (x0, x1, y0, y1) = covered(bb);
             for y in y0..=y1 {
                 for x in x0..=x1 {
-                    at_cell.insert((x, y), me);
+                    // A group that was refused keeps its cells: a later part still finds it.
+                    at_cell.entry((x, y)).or_default().push(me);
                 }
             }
         }
@@ -1096,54 +1100,57 @@ fn next_step(
         return Next::Go;
     }
     let rounds = o.endgame_rounds.max(1);
-    if k - best_k.max(phase_k) >= rounds {
-        return Next::Stop(RepairStop::Patience);
-    }
-    if stalled(&totals[phase_at..], rounds, o.endgame_fade) {
-        return Next::Stop(RepairStop::Stalled);
+    // The end game starts from the last state of the search, which can lie above the best the
+    // search saw: only its own states count for its stop.
+    if k - phase_best(totals, phase_at) >= rounds
+        || stalled(&totals[phase_at..], rounds, o.endgame_fade)
+    {
+        return Next::Stop(RepairStop::Faded);
     }
     Next::Go
 }
 
-/// The distance of the metal of a plan to the nearest of the rectangles `at`; 0 for a net that
-/// owns a violation.
-fn plan_distance(p: &RipPlan, at: &[Rect]) -> i64 {
-    if p.owns {
-        return 0;
-    }
-    let rects = p
-        .inside
-        .iter()
-        .map(line_of)
-        .chain(p.inside_vias.iter().map(|v| Rect { lo: v.at, hi: v.at }))
-        .chain(p.terms.iter().map(|t| Rect { lo: t.1, hi: t.1 }));
-    let Some(me) = hull(rects, 0) else {
-        return i64::MAX;
-    };
-    at.iter()
-        .map(|r| {
-            let dx = i64::from(r.lo.x.max(me.lo.x)) - i64::from(r.hi.x.min(me.hi.x));
-            let dy = i64::from(r.lo.y.max(me.lo.y)) - i64::from(r.hi.y.min(me.hi.y));
-            dx.max(dy).max(0)
-        })
-        .min()
-        .unwrap_or(i64::MAX)
+/// The distance between two rectangles, 0 when they meet.
+fn rect_gap(a: Rect, b: Rect) -> i64 {
+    let dx = i64::from(a.lo.x.max(b.lo.x)) - i64::from(a.hi.x.min(b.hi.x));
+    let dy = i64::from(a.lo.y.max(b.lo.y)) - i64::from(a.hi.y.min(b.hi.y));
+    dx.max(dy).max(0)
 }
 
-/// Cuts the plans of a clip to the `cap` nets that own a violation or lie nearest to one of the
-/// rectangles `at` (ties by net), so the work of a clip is bounded by the violations in it. The
-/// owners stay even when they are more than `cap`.
-fn bound_plans(plans: &mut Vec<RipPlan>, at: &[Rect], cap: usize) {
-    if plans.len() <= cap {
+/// Cuts the candidates `(net, owns, distance)` of a clip to the `cap` that own a violation or lie
+/// nearest to one (ties by net), so the work of a clip is bounded by the violations in it. The
+/// owners stay even when they are more than `cap`. A cap of 0 cuts nothing.
+fn cut_nets(cands: &mut Vec<(u32, bool, i64)>, cap: usize) {
+    if cap == 0 || cands.len() <= cap {
         return;
     }
-    plans.sort_by_key(|p| (plan_distance(p, at), p.net));
-    let owners = plans.iter().filter(|p| p.owns).count();
-    plans.truncate(cap.max(owners));
+    cands.sort_by_key(|&(n, owns, d)| (!owns, d, n));
+    let owners = cands.iter().filter(|c| c.1).count();
+    cands.truncate(cap.max(owners));
 }
 
 /// A box of `GCell`s: first and last column, first and last row.
 type Box4 = (usize, usize, usize, usize);
+
+/// The iteration of the fewest violations of the phase that began at `phase_at` (the first of
+/// equal counts); `totals` is indexed by iteration. States before the phase never count.
+fn phase_best(totals: &[i128], phase_at: usize) -> u32 {
+    let mut best = phase_at;
+    for i in phase_at..totals.len() {
+        if totals[i] < totals[best] {
+            best = i;
+        }
+    }
+    best as u32
+}
+
+/// The nets per violation of the clips of iteration `k` of the end game that began at `phase_at`
+/// (`totals` holds the counts up to `k - 1`): doubled for each iteration since the end game's own
+/// fewest.
+fn nets_in_round(o: &DetailedOptions, totals: &[i128], phase_at: usize, k: u32) -> u32 {
+    let stale = (k - 1).saturating_sub(phase_best(totals, phase_at));
+    nets_at(o.endgame_nets, stale)
+}
 
 /// The nets per violation of an end-game clip after `stale` iterations without a new fewest:
 /// `base`, doubled each time, up to 8 times `base`.
@@ -2497,6 +2504,7 @@ fn ripped_of(
     viols: &[Violation],
     index_of: &impl Fn(u32) -> Option<u32>,
     scope: Scope,
+    cap: usize,
 ) -> Vec<(u32, bool)> {
     let mut nets: Vec<u32> = Vec::new();
     let add = |o: Owner, nets: &mut Vec<u32>| {
@@ -2516,12 +2524,37 @@ fn ripped_of(
     owners.dedup();
     let metal = |l: &super::graph::LayerInfo| l.lib;
     if scope == Scope::All {
-        // Every net with metal in the window.
+        // Every net with metal in the window, cut to the nearest `cap` before any plan walks
+        // its metal, so a net with a long wire list costs only when it is kept.
+        let here: Vec<Rect> = w.viols.iter().map(|&v| viols[v as usize].rect).collect();
+        let mut near: BTreeMap<u32, i64> = BTreeMap::new();
         for info in &kit.layers {
-            for (p, _, _) in engine.maxrects(metal(info), w.rect) {
-                add(engine.polys[p as usize].owner, &mut nets);
+            for (p, _, piece) in engine.maxrects(metal(info), w.rect) {
+                if let Owner::Net(id) = engine.polys[p as usize].owner
+                    && let Some(k) = index_of(id)
+                {
+                    let d = here
+                        .iter()
+                        .map(|r| rect_gap(*r, piece.rect))
+                        .min()
+                        .unwrap_or(0);
+                    let e = near.entry(k).or_insert(d);
+                    *e = (*e).min(d);
+                }
             }
         }
+        let mut cands: Vec<(u32, bool, i64)> = near
+            .into_iter()
+            .map(|(n, d)| (n, owners.binary_search(&n).is_ok(), d))
+            .collect();
+        // Owners always count, wherever their metal lies.
+        for &n in &owners {
+            if !cands.iter().any(|c| c.0 == n) {
+                cands.push((n, true, 0));
+            }
+        }
+        cut_nets(&mut cands, cap);
+        nets.extend(cands.into_iter().map(|c| c.0));
     }
     if w.level >= 1 {
         for &v in &w.viols {
@@ -2667,8 +2700,7 @@ impl Repair<'_> {
                 // The share of nets a clip rips grows with the iterations that gave no new
                 // fewest, so a state the bound froze gets wider clips (still in proportion to the
                 // violations) before the end game fades out.
-                let stale = (k - 1).saturating_sub(best.1.max(phase_k));
-                phase.nets = nets_at(o.endgame_nets, stale);
+                phase.nets = nets_in_round(o, &totals, phase_at, k);
             }
             let viols: &[Violation] = &cur.list;
             if viols.is_empty() {
@@ -2693,7 +2725,7 @@ impl Repair<'_> {
                 merge_markers(&mut history, adds, u64::from(o.history_step) * 16),
             );
             let mut wins = if clash {
-                clash_windows(kit, &phase, viols)
+                phases.serial("clips", || clash_windows(kit, &phase, viols))
             } else {
                 windows_of(kit, o, k, viols, &levels)
             };
@@ -2725,7 +2757,8 @@ impl Repair<'_> {
                     phases.map("rip", &mine, |_, &w| {
                         job.check()?;
                         let w = &wins[w as usize];
-                        let nets = ripped_of(kit, e, w, viols, &index_of, phase.scope);
+                        let cap = phase.nets as usize * w.viols.len();
+                        let nets = ripped_of(kit, e, w, viols, &index_of, phase.scope, cap);
                         let mut v: Vec<RipPlan> = nets
                             .into_iter()
                             .filter_map(|(n, owns)| {
@@ -2733,11 +2766,6 @@ impl Repair<'_> {
                                     .map(|p| RipPlan { owns, ..p })
                             })
                             .collect();
-                        if phase.nets > 0 {
-                            let here: Vec<Rect> =
-                                w.viols.iter().map(|&i| viols[i as usize].rect).collect();
-                            bound_plans(&mut v, &here, phase.nets as usize * here.len());
-                        }
                         let hp = |p: &RipPlan| {
                             let xs = p.terms.iter().map(|t| t.1.x);
                             let ys = p.terms.iter().map(|t| t.1.y);
@@ -4593,6 +4621,62 @@ mod endgame_tests {
     }
 
     #[test]
+    fn clips_that_overlap_but_do_not_fit_one_clip_stay_two() {
+        let o = options(true);
+        let ph = Phase::clash(&o);
+        with_kit(|kit| {
+            // Net pairs (1, 2) in cells 5 and 6 form one cluster, (8, 9) in cells 7 and 8
+            // another; their clips (three wide) overlap in cell 6, but the four cells of both
+            // do not fit one clip, so they stay two and every violation is in one of them.
+            let at = |x: i32, a: u32, b: u32| {
+                let mut v = short(x, 10_100);
+                v.owners = [Some(Owner::Net(a)), Some(Owner::Net(b))];
+                v
+            };
+            let v = [
+                at(10_100, 1, 2),
+                at(12_100, 1, 2),
+                at(14_100, 8, 9),
+                at(16_100, 8, 9),
+            ];
+            let w = clash_windows(kit, &ph, &v);
+            assert_eq!(w.len(), 2, "{w:?}");
+            assert_eq!(
+                (w[0].viols.clone(), w[1].viols.clone()),
+                (vec![0, 1], vec![2, 3])
+            );
+            assert!(w[0].hi.0 >= w[1].lo.0, "the clips overlap: {w:?}");
+        });
+    }
+
+    #[test]
+    fn the_end_game_counts_its_own_fewest_and_not_the_best_of_the_search() {
+        let mut o = options(true);
+        o.endgame_rounds = 4;
+        let c = Phase::clash(&o);
+        // The search had 100 at iteration 1, rose to 130 and switched at iteration 3; the end
+        // game falls 120, 110, 101 and is not stale although it is above 100.
+        let t = [200, 100, 130, 130, 120, 110, 101];
+        assert_eq!(phase_best(&t, 3), 6);
+        assert_eq!(next_step(&o, &c, &t, 3, 1, 3, 6), Next::Go);
+        // Its stale count (iterations since its own fewest) starts again at every new fewest.
+        assert_eq!(6u32.saturating_sub(phase_best(&t, 3)), 0);
+        let flat = [200, 100, 130, 130, 120, 120, 120, 120, 120];
+        assert_eq!(phase_best(&flat, 3), 4);
+        assert_eq!(
+            next_step(&o, &c, &flat, 3, 1, 3, 8),
+            Next::Stop(RepairStop::Faded)
+        );
+        assert_eq!(next_step(&o, &c, &flat[..8], 3, 1, 3, 7), Next::Go);
+        // The first of equal counts, and never a state before the phase.
+        assert_eq!(phase_best(&[5, 9, 9, 9], 1), 1);
+        // The bound of the next iteration follows the end game's own fewest.
+        assert_eq!(nets_in_round(&o, &t, 3, 7), o.endgame_nets);
+        assert_eq!(nets_in_round(&o, &flat, 3, 9), 8 * o.endgame_nets);
+        assert_eq!(nets_in_round(&o, &flat[..5], 3, 5), o.endgame_nets);
+    }
+
+    #[test]
     fn the_search_stall_of_the_stop_rules_switches_when_the_end_game_is_on() {
         // The rules of the stop fire before the switch rule (a fraction of 0 never switches), and
         // with the end game on they still only change the phase.
@@ -4612,52 +4696,32 @@ mod endgame_tests {
         assert_eq!(next_step(&o, &c, &[100, 90, 80, 70], 0, 3, 0, 3), Next::Go);
         assert_eq!(
             next_step(&o, &c, &[100, 90, 80, 80, 80, 80, 80], 0, 2, 0, 6),
-            Next::Stop(RepairStop::Patience)
-        );
-    }
-
-    fn plan(net: u32, owns: bool, x: i32) -> RipPlan {
-        RipPlan {
-            net,
-            owns,
-            terms: vec![(0, Point { x, y: 0 }, None)],
-            ..RipPlan::default()
-        }
-    }
-
-    #[test]
-    fn the_bound_of_a_clip_doubles_with_each_iteration_without_a_new_fewest_up_to_eight_times() {
-        assert_eq!(
-            (0..6).map(|s| nets_at(10, s)).collect::<Vec<_>>(),
-            [10, 20, 40, 80, 80, 80]
+            Next::Stop(RepairStop::Faded)
         );
     }
 
     #[test]
     fn a_clip_rips_the_owners_and_the_nearest_nets_up_to_its_bound() {
-        let at = [Rect {
-            lo: Point { x: 0, y: 0 },
-            hi: Point { x: 10, y: 10 },
-        }];
         let mut v = vec![
-            plan(1, false, 900),
-            plan(2, false, 100),
-            plan(3, true, 5_000),
-            plan(4, false, 300),
-            plan(5, false, 100),
+            (1, false, 900),
+            (2, false, 100),
+            (3, true, 5_000),
+            (4, false, 300),
+            (5, false, 100),
         ];
-        bound_plans(&mut v, &at, 3);
+        cut_nets(&mut v, 3);
         // The owner first, then the nearest, ties by net; the far ones are not ripped.
-        let nets: Vec<u32> = v.iter().map(|p| p.net).collect();
-        assert_eq!(nets, [3, 2, 5]);
+        assert_eq!(v.iter().map(|c| c.0).collect::<Vec<_>>(), [3, 2, 5]);
         // Owners are never cut, even above the bound.
-        let mut v = vec![plan(1, true, 0), plan(2, true, 50), plan(3, false, 20)];
-        bound_plans(&mut v, &at, 1);
-        assert_eq!(v.iter().map(|p| p.net).collect::<Vec<_>>(), [1, 2]);
-        // Under the bound nothing changes, order included.
-        let mut v = vec![plan(9, false, 500), plan(8, false, 100)];
-        bound_plans(&mut v, &at, 5);
-        assert_eq!(v.iter().map(|p| p.net).collect::<Vec<_>>(), [9, 8]);
+        let mut v = vec![(1, true, 0), (2, true, 50), (3, false, 20)];
+        cut_nets(&mut v, 1);
+        assert_eq!(v.iter().map(|c| c.0).collect::<Vec<_>>(), [1, 2]);
+        // Under the bound, or with no bound, nothing changes, order included.
+        let mut v = vec![(9, false, 500), (8, false, 100)];
+        cut_nets(&mut v, 5);
+        assert_eq!(v.iter().map(|c| c.0).collect::<Vec<_>>(), [9, 8]);
+        cut_nets(&mut v, 0);
+        assert_eq!(v.iter().map(|c| c.0).collect::<Vec<_>>(), [9, 8]);
     }
 
     #[test]

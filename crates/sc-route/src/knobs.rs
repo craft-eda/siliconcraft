@@ -217,11 +217,13 @@ sc_api::knobs! {
         /// The most iterations of the repair after the first pass; 0 runs the first pass only.
         /// Proposed: our own value.
         iterations: i64 = 16, range(0, 10_000), proposed, experimental, semantic;
-        /// The iterations without fewer violations than the best state before the repair stops,
-        /// also the span of the stall test. Proposed: our own value.
+        /// The iterations without fewer violations than the best state before the search stops
+        /// (with `endgame` on, before it switches to the end game), also the span of the stall
+        /// test. Proposed: our own value.
         patience: i64 = 3, range(1, 10_000), proposed, experimental, semantic;
-        /// The repair stops when the fewest violations fell by less than this share of
-        /// themselves over the last `patience` iterations. Proposed: our own value.
+        /// The search stops (with `endgame` on, switches to the end game) when the fewest
+        /// violations fell by less than this share of themselves over the last `patience`
+        /// iterations. Proposed: our own value.
         stall_fraction: f64 = 0.05, range(0.0, 1.0), proposed, experimental, semantic;
         /// The side of a repair window in GCells.
         repair_window: i64 = 7, range(1, 1000), literature("Kahng, Wang and Xu, IEEE TCAD 2021: clips of 7 by 7 GCells"), experimental, semantic;
