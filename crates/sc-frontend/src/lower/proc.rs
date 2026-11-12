@@ -28,7 +28,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use sc_api::diag::Diagnostic;
-use sc_word::{Bits, OpKind, OpSpec, Reset, ResetKind, ValueId, ValueRank};
+use sc_word::{Bits, OpKind, OpSpec, Reset, ResetKind, ValueId, ValueRank, WordIr};
 
 use super::Cx;
 use super::driver::{DriverKind, Drivers};
@@ -916,6 +916,10 @@ fn folded<'a>(
 /// assignment drives is the value of that assignment (`Drivers::assigned_value`), also through
 /// a chain of such reads. `cache` holds the bits of each such read already followed in the
 /// module, so the readers of one constant table fold it once.
+#[allow(
+    clippy::too_many_lines,
+    reason = "one loop over the ops that fold, one arm for each"
+)]
 fn fold_bits(
     cx: &Cx<'_>,
     d: &Drivers<'_>,
@@ -960,6 +964,12 @@ fn fold_bits(
                         steps.push(Step::Exit(x));
                         steps.extend(ir.op_args(o).into_iter().map(Step::Enter));
                     }
+                    // An op of arithmetic or logic of values that fold: the value of the op,
+                    // which the Word IR evaluator gives (`eval_const`).
+                    k if is_nary(k) => {
+                        steps.push(Step::Exit(x));
+                        steps.extend(ir.op_args(o).into_iter().map(Step::Enter));
+                    }
                     // A select between two arms that are the same constant is that constant,
                     // whatever the select is; the select itself is not looked at.
                     OpKind::Mux | OpKind::OnehotMux => {
@@ -1001,6 +1011,13 @@ fn fold_bits(
                         }
                         first
                     }
+                    k if is_nary(k) => {
+                        let mut ins = Vec::with_capacity(args.len());
+                        for i in 0..args.len() {
+                            ins.push(get(i)?.clone());
+                        }
+                        bits_of(&eval_const(k, &ins, w)?)
+                    }
                     OpKind::Replicate => {
                         let one = bits_of(get(0)?);
                         (0..attr[0]).flat_map(|_| one.clone()).collect()
@@ -1027,6 +1044,51 @@ fn fold_bits(
         }
     }
     folded(&vals, cache, v).cloned()
+}
+
+/// Whether `k` is an op of arithmetic or logic on a plain list of operands (`OpSpec::Nary`).
+fn is_nary(k: OpKind) -> bool {
+    matches!(
+        k,
+        OpKind::Add
+            | OpKind::Sub
+            | OpKind::Mul
+            | OpKind::DivU
+            | OpKind::DivS
+            | OpKind::ModU
+            | OpKind::ModS
+            | OpKind::Neg
+            | OpKind::And
+            | OpKind::Or
+            | OpKind::Xor
+            | OpKind::Not
+            | OpKind::AndR
+            | OpKind::OrR
+            | OpKind::XorR
+            | OpKind::Shl
+            | OpKind::ShrU
+            | OpKind::ShrS
+    )
+}
+
+/// The value of the op `kind` on the constants `ins`, by the Word IR evaluator in a module of its
+/// own: one interpreter for the ops, so a folded reset value is what the evaluator gives. `None`
+/// when the op does not evaluate (a division by zero) or its value has an unknown bit.
+fn eval_const(kind: OpKind, ins: &[Bits], width: u32) -> Option<Bits> {
+    let mut ir = WordIr::new();
+    let m = ir.add_module("fold").ok()?;
+    let mut args = Vec::with_capacity(ins.len());
+    for b in ins {
+        let op = ir.add_op(m, OpSpec::Const(b), None, None).ok()?;
+        args.push(ValueId::new(ir.op_results(op).start));
+    }
+    let op = ir
+        .add_op(m, OpSpec::Nary { kind, args: &args }, None, None)
+        .ok()?;
+    let out = ValueId::new(ir.op_results(op).start);
+    let vals = sc_word::eval_comb(&ir, m, &[]).ok()?;
+    let (_, v) = vals.into_iter().find(|(id, _)| *id == out)?;
+    (v.is_known() && v.bits.width() == width).then_some(v.bits)
 }
 
 /// `Bits` from bits, least significant first.

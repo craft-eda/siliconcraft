@@ -1,0 +1,16 @@
+sc.word 1
+module "ff_reset_net_op" {
+  %0 = input "clk" : i1 loc "ff_reset_net_op.sv" 331..334
+  %1 = input "rst_n" : i1 loc "ff_reset_net_op.sv" 359..364
+  %2 = input "d" : i4 loc "ff_reset_net_op.sv" 389..390
+  %3 = not %1 : i1 loc "ff_reset_net_op.sv" 521..739
+  %4 = const 0xa : i4 loc "ff_reset_net_op.sv" 521..739
+  %5 = reg "inv_q[3:0]" %0, %2 rst async %3, %4 : i4 loc "ff_reset_net_op.sv" 521..739
+  %6 = const 0x8 : i4 loc "ff_reset_net_op.sv" 521..739
+  %7 = reg "sum_q[3:0]" %0, %2 rst async %3, %6 : i4 loc "ff_reset_net_op.sv" 521..739
+  %8 = const 0x5 : i4 loc "ff_reset_net_op.sv" 521..739
+  %9 = reg "net_q[3:0]" %0, %2 rst async %3, %8 : i4 loc "ff_reset_net_op.sv" 521..739
+  output "inv_q" %5 loc "ff_reset_net_op.sv" 415..420
+  output "sum_q" %7 loc "ff_reset_net_op.sv" 445..450
+  output "net_q" %9 loc "ff_reset_net_op.sv" 475..480
+}

@@ -22,7 +22,7 @@ use sc_frontend::lower::{LowerOptions, lower};
 use sc_word::{VerifyOptions, print, verify};
 
 /// The recorded cases: the files of `tests/exchange`, which `cargo xtask frontend record` writes.
-const RECORDED: [&str; 185] = [
+const RECORDED: [&str; 186] = [
     "arrays",
     "case_full_four_state",
     "case_inside_value_range",
@@ -53,6 +53,7 @@ const RECORDED: [&str; 185] = [
     "ff_reset_if_same",
     "ff_reset_if_signal",
     "ff_reset_nested",
+    "ff_reset_net_op",
     "ff_reset_partial_hold",
     "ff_reset_partial_signal",
     "ff_reset_read_nba",
@@ -852,6 +853,41 @@ fn simulation_time_is_refused_and_a_plain_delay_is_not() {
     // The delay of `ignored_blocks` lowers: notes only, no error.
     let ok = lower(&recorded("ignored_blocks"), &LowerOptions::defaults(), None).unwrap();
     assert!(ok.diags.iter().all(|d| d.code().as_str() == "RTL0301"));
+}
+
+/// An asynchronous reset value that an operator makes of a net that a constant drives is a
+/// constant: the registers reset to `~v`, `v + 3` and `v` of `v = 4'h5`. A reset value that is
+/// not constant is still `RTL0206` (`ff_reset_var_signal`, `ff_reset_if_signal`).
+#[test]
+fn a_reset_value_through_a_constant_net_and_an_operator_is_folded() {
+    let l = lower(
+        &recorded("ff_reset_net_op"),
+        &LowerOptions::defaults(),
+        None,
+    )
+    .unwrap();
+    let text = sc_word::print(&l.ir, &sc_db::Design::new());
+    for (reg, value) in [("inv_q", "0xa"), ("sum_q", "0x8"), ("net_q", "0x5")] {
+        let line = text
+            .lines()
+            .find(|l| l.contains(&format!("reg \"{reg}[3:0]\"")))
+            .unwrap_or_else(|| panic!("no register {reg} in {text}"));
+        let reset = line
+            .split("rst async ")
+            .nth(1)
+            .unwrap_or_else(|| panic!("{line}"));
+        let konst = reset
+            .split(", ")
+            .nth(1)
+            .and_then(|r| r.split(" :").next())
+            .unwrap();
+        let id = konst.trim();
+        let def = text
+            .lines()
+            .find(|l| l.trim_start().starts_with(&format!("{id} = const ")))
+            .unwrap_or_else(|| panic!("{id} is no constant in {text}"));
+        assert!(def.contains(&format!("const {value} : i4")), "{reg}: {def}");
+    }
 }
 
 #[test]
