@@ -173,6 +173,8 @@ pub const SYN0436: Code = Code::note("SYN0436");
 pub const SYN0426: Code = Code::note("SYN0426");
 /// The default wire-load model of the library lacks a value the wire-load wire model needs.
 pub const SYN0427: Code = Code::error("SYN0427");
+/// The library has a wire-load resistance and no `pulling_resistance_unit` to read it in.
+pub const SYN0428: Code = Code::error("SYN0428");
 
 /// A literal that a cell pin or a port reads has no driver in the cover.
 pub const SYN0501: Code = Code::error("SYN0501");
@@ -746,6 +748,11 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN0427,
         summary: "the default wire-load model lacks a value",
         explanation: "The wire-load wire model needs the `capacitance`, the `resistance`, the `slope` and at least one `fanout_length` of the default `wire_load` group of the library, and the group lacks some of them. No value is filled in. The message names the model and the missing values. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0428,
+        summary: "the wire-load resistance has no unit",
+        explanation: "The default wire-load model has a `resistance` and the library gives no usable `pulling_resistance_unit`. The reference gives the `resistance` of a `wire_load` group no unit and states no default for the library unit, so the wire-load wire model reads it in the `pulling_resistance_unit` (our reading) and cannot without one. No unit is assumed. The message names the model. Severity: error.",
     },
     CodeInfo {
         code: SYN0501,

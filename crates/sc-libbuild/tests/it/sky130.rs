@@ -89,7 +89,7 @@ fn sky130_diagnostics() {
         ("LB0043", Note, 1),
         ("LEF0003", Note, 12),
         ("LEF0011", Note, 1),
-        ("LIB0005", Note, 54),
+        ("LIB0005", Note, 53),
     ]
     .map(|(c, s, n)| (c.to_owned(), s, n))
     .to_vec();
@@ -114,6 +114,7 @@ fn sky130_wire_loads_are_read() {
     let m = w.default_model().expect("default model");
     assert_eq!(m.name, "Small");
     assert_eq!(w.default_mode.as_deref(), Some("top"));
+    assert_eq!(w.resistance_unit_ohm, Some(1000.0));
     assert_eq!(m.capacitance_ff, Some(0.0142));
     assert_eq!((m.resistance, m.slope), (Some(0.0745), Some(8.3631)));
     assert_eq!(
@@ -443,7 +444,7 @@ fn sky130_thresholds_and_units_are_read() {
 /// The body digest for the default knobs and the tool version `test`. It changes when the
 /// fits, the readers or the model change in any bit, including a different `ln` or `pow` on
 /// another host. Update it only after checking why the output changed.
-const SKY130_BODY_DIGEST: &str = "00adce409db8c59995b17494352f02b254acd955f18279056e7af4f7554ee4b3";
+const SKY130_BODY_DIGEST: &str = "1f33c68c22f11dc4c7dd138a4a208d6090e7cff20ea301ab375a9f622a8610f1";
 
 #[test]
 fn sky130_body_digest_is_pinned() {

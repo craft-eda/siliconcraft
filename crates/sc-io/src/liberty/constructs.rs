@@ -51,7 +51,7 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Error("library", "model groups hold cell data, which would be lost; write a cell group";
         "model");
     Error("table", "three-dimensional tables are not supported"; "index_3");
-    Ignored("library", "library setting lost"; "technology", "define", "pulling_resistance_unit",
+    Ignored("library", "library setting lost"; "technology", "define",
         "driver_model", "min_pulse_width_mode", "revision", "normalized_driver_waveform",
         "library_features", "in_place_swap_mode", "simulation", "default_*",
         "comment", "date", "distance_unit", "dist_conversion_factor", "critical_area_lut_template",
@@ -73,7 +73,7 @@ pub const CONSTRUCTS: &[Construct] = construct_table! {
     Ignored("library", "power data lost"; "leakage_power_unit", "switching_power_split_model",
         "power_lut_template", "pg_current_template", "power_model");
     Supported("library", ""; "wire_load", "wire_load_selection", "default_wire_load",
-        "default_wire_load_mode");
+        "default_wire_load_mode", "pulling_resistance_unit");
     Supported("wire_load", ""; "area", "capacitance", "resistance", "slope", "fanout_length");
     Supported("wire_load_selection", ""; "wire_load_from_area");
     Ignored("library", "wire load table data lost"; "wire_load_table");

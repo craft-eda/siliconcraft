@@ -42,6 +42,7 @@ library (tiny) {
   }
   default_wire_load : "small";
   default_wire_load_mode : top;
+  pulling_resistance_unit : "1kohm";
   lu_table_template (tmpl_2x2) {
     variable_1 : input_net_transition;
     variable_2 : total_output_net_capacitance;

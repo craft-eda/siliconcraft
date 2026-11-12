@@ -20,7 +20,7 @@ use sc_db::Db;
 use sc_db::library::WireLoads;
 use sc_kernel::Job;
 
-use crate::codes::{SYN0426, SYN0427};
+use crate::codes::{SYN0426, SYN0427, SYN0428};
 
 /// How the provider computes the delay of an arc.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -214,20 +214,26 @@ impl WireModel for TrialWire {
 /// The wire model `wlm`: the wire of a net from the default wire-load model of the library
 /// (Liberty `default_wire_load`).
 ///
-/// The length of a net comes from its fanout, the number of sinks: the `fanout_length` table
-/// gives the lengths, and a fanout beyond its last entry adds the `slope` per fanout to the last
-/// length. A fanout between two entries is interpolated linearly, and one below the first entry
-/// takes the first length. The table is used as published, so a length may fall as the fanout
-/// grows. The capacitance and the resistance are the model's values per unit length times the
-/// length: the capacitance in fF, the resistance as written (kOhm). A net with no sink has no
-/// wire.
+/// The length of a net comes from its fanout, the number of sinks. The `fanout_length` table
+/// gives the lengths as published, so a length may fall as the fanout grows. The `slope` gives
+/// the linear fanout length beyond the longest length of the table (Liberty Reference Manual
+/// R-2020.09, p95; User Guide Volume 1, p53): a fanout above the last entry has the longest
+/// length plus the `slope` per fanout above the fanout of that entry. Two readings are ours, the
+/// references say nothing on them: a fanout between two entries is interpolated linearly, and a
+/// fanout below the first entry takes the first length. The capacitance and the resistance are
+/// the model's values per unit length times the length: the capacitance in fF, and the
+/// resistance converted from the `pulling_resistance_unit` of the library to kOhm (also our
+/// reading, since the reference gives the `resistance` of a `wire_load` group no unit). A net
+/// with no sink has no wire.
 #[derive(Clone, Debug, PartialEq)]
 pub struct WlmWire {
     model: String,
     cap_ff_per_len: f64,
-    res_per_len: f64,
+    res_kohm_per_len: f64,
     slope: f64,
     table: Vec<(u32, f64)>,
+    /// The first entry with the longest length.
+    longest: (u32, f64),
 }
 
 impl WlmWire {
@@ -236,7 +242,8 @@ impl WlmWire {
     /// # Errors
     /// The note `SYN0426` when there is no default model (the library has no `wire_load` group,
     /// or no default that names one), and the error `SYN0427` when the model lacks its
-    /// capacitance, resistance, slope or table.
+    /// capacitance, resistance, slope or table, and the error `SYN0428` when the library has no
+    /// `pulling_resistance_unit` to read the resistance in.
     pub fn new(wire_loads: &WireLoads) -> Result<WlmWire, Diagnostic> {
         let Some(m) = wire_loads.default_model() else {
             let why = match (&wire_loads.default, wire_loads.models.is_empty()) {
@@ -268,12 +275,29 @@ impl WlmWire {
                 format!("wire load `{}` has no {}", m.name, missing.join(", no ")),
             ));
         }
+        let Some(unit_ohm) = wire_loads.resistance_unit_ohm else {
+            return Err(Diagnostic::new(
+                SYN0428,
+                format!(
+                    "wire load `{}` has a resistance and the library has no usable \
+                     `pulling_resistance_unit` to read it in",
+                    m.name
+                ),
+            ));
+        };
+        let longest = m
+            .fanout_length
+            .iter()
+            .copied()
+            .reduce(|a, b| if b.1 > a.1 { b } else { a })
+            .unwrap_or_default();
         Ok(WlmWire {
             model: m.name.clone(),
             cap_ff_per_len: m.capacitance_ff.unwrap_or_default(),
-            res_per_len: m.resistance.unwrap_or_default(),
+            res_kohm_per_len: m.resistance.unwrap_or_default() * unit_ohm / 1000.0,
             slope: m.slope.unwrap_or_default(),
             table: m.fanout_length.clone(),
+            longest,
         })
     }
 
@@ -295,9 +319,10 @@ impl WlmWire {
         if fanout <= first {
             return first_len;
         }
-        let (last, last_len) = t[t.len() - 1];
-        if fanout >= last {
-            return last_len + f64::from(fanout - last) * self.slope;
+        let last = t[t.len() - 1].0;
+        if fanout > last {
+            let (at, len) = self.longest;
+            return len + f64::from(fanout - at) * self.slope;
         }
         // Between two entries: the last entry not above `fanout` and the one after it.
         let hi = t.partition_point(|&(f, _)| f <= fanout);
@@ -322,7 +347,7 @@ impl WireModel for WlmWire {
         let len = self.length(net.sinks);
         Some(NetWire {
             cap_ff: self.cap_ff_per_len * len,
-            res_kohm: self.res_per_len * len,
+            res_kohm: self.res_kohm_per_len * len,
         })
     }
 }
@@ -560,6 +585,7 @@ mod tests {
             }],
             default: Some("Small".into()),
             default_mode: Some("top".into()),
+            resistance_unit_ohm: Some(1000.0),
             selections: Vec::new(),
         }
     }
@@ -586,16 +612,18 @@ mod tests {
     #[test]
     fn wlm_beyond_the_table_adds_the_slope_per_fanout() {
         let w = WlmWire::new(&sky130_wire_loads()).unwrap();
+        // The longest length is 86.2649 at fanout 5, not the last entry (84.2649 at fanout 6).
         assert_eq!(w.length(6), 84.2649);
-        assert_eq!(w.length(7), 84.2649 + 8.3631);
-        assert_eq!(w.length(10), 84.2649 + 4.0 * 8.3631);
+        assert_eq!(w.length(7), 86.2649 + 2.0 * 8.3631);
+        assert!((w.length(7) - 102.9911).abs() < 1e-9);
+        assert_eq!(w.length(10), 86.2649 + 5.0 * 8.3631);
         let got = w
             .net(&NetShape {
                 sinks: 10,
                 pin_cap_ff: 1.0,
             })
             .unwrap();
-        assert_eq!(got.cap_ff, 0.0142 * (84.2649 + 4.0 * 8.3631));
+        assert_eq!(got.cap_ff, 0.0142 * (86.2649 + 5.0 * 8.3631));
     }
 
     #[test]
@@ -638,6 +666,38 @@ mod tests {
                 format!("{why}: the wire model `wlm` gives no wire")
             );
         }
+    }
+
+    #[test]
+    fn wlm_reads_the_resistance_in_the_library_unit() {
+        let net = NetShape {
+            sinks: 1,
+            pin_cap_ff: 1.0,
+        };
+        for (unit, kohm_per_len) in [
+            (1000.0, 0.0745),
+            (1.0, 0.0745 / 1000.0),
+            (10.0, 0.0745 / 100.0),
+        ] {
+            let mut wl = sky130_wire_loads();
+            wl.resistance_unit_ohm = Some(unit);
+            let w = WlmWire::new(&wl).unwrap();
+            let got = w.net(&net).unwrap().res_kohm;
+            assert!(
+                (got - kohm_per_len * 23.2746).abs() < 1e-12,
+                "{unit} ohm: {got}"
+            );
+        }
+        let mut wl = sky130_wire_loads();
+        wl.resistance_unit_ohm = None;
+        let d = WlmWire::new(&wl).unwrap_err();
+        assert_eq!(d.code(), &SYN0428);
+        assert_eq!(d.severity(), sc_api::diag::Severity::Error);
+        assert_eq!(
+            d.message,
+            "wire load `Small` has a resistance and the library has no usable \
+             `pulling_resistance_unit` to read it in"
+        );
     }
 
     #[test]

@@ -61,6 +61,10 @@ pub struct WireLoads {
     pub default: Option<String>,
     /// `default_wire_load_mode`, as written.
     pub default_mode: Option<String>,
+    /// `pulling_resistance_unit` in ohm: our reading of the unit of the `resistance` of a
+    /// model, since the reference gives that attribute no unit. `None` when the library gives
+    /// none (the reference states no default).
+    pub resistance_unit_ohm: Option<f64>,
     /// The `wire_load_selection` groups, in file order.
     pub selections: Vec<WireLoadSelection>,
 }
@@ -90,8 +94,8 @@ pub struct WireLoad {
     pub area: Option<f64>,
     /// `capacitance`: the capacitance in fF per unit length of wire.
     pub capacitance_ff: Option<f64>,
-    /// `resistance`: the resistance per unit length of wire, as written (the reference gives
-    /// the group no unit for it).
+    /// `resistance`: the resistance per unit length of wire, as written, in
+    /// [`WireLoads::resistance_unit_ohm`].
     pub resistance: Option<f64>,
     /// `slope`: the length added per fanout beyond the last `fanout_length`.
     pub slope: Option<f64>,

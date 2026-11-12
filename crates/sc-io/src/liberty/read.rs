@@ -4,6 +4,7 @@ use sc_api::diag::{Code, Diagnostic};
 
 use crate::codes::{
     LIB0001, LIB0004, LIB0005, LIB0006, LIB0007, LIB0009, LIB0010, LIB0011, LIB0012, LIB0013,
+    LIB0014,
 };
 use crate::coverage::{Support, Tally};
 use crate::liberty::constructs;
@@ -237,7 +238,17 @@ fn library_attr(l: &mut Library, name: &str, stmt: &Stmt<'_, '_>, span: Span) ->
         "default_max_fanout" => l.default_max_fanout = Some(num_at(stmt, span)?),
         "default_fanout_load" => l.default_fanout_load = Some(num_at(stmt, span)?),
         "default_wire_load" => l.default_wire_load = Some(spanned(simple(stmt)?)?),
-        "default_wire_load_mode" => l.default_wire_load_mode = Some(spanned(simple(stmt)?)?),
+        "default_wire_load_mode" => {
+            let m = spanned(simple(stmt)?)?;
+            if !matches!(m.value.as_str(), "top" | "segmented" | "enclosed") {
+                return Err(Problem {
+                    code: LIB0014,
+                    why: format!("`{}` is not `top`, `segmented` or `enclosed`", m.value),
+                });
+            }
+            l.default_wire_load_mode = Some(m);
+        }
+        "pulling_resistance_unit" => l.pulling_resistance_unit = Some(spanned(simple(stmt)?)?),
         "delay_model" => {
             let m = spanned(simple(stmt)?)?;
             let ok = m.value == "table_lookup";
@@ -718,6 +729,7 @@ impl<'f> Reader<'f> {
                         default_wire_load: None,
                         default_wire_load_mode: None,
                         wire_load_selections: Vec::new(),
+                        pulling_resistance_unit: None,
                         span,
                     })),
                     Err(p) => {
@@ -1718,6 +1730,27 @@ library (tiny) {
             assert_eq!(e[0].code(), LIB0007, "{stmt}");
             assert!(e[0].message.contains(why), "{stmt}: {:?}", e[0]);
         }
+    }
+
+    #[test]
+    fn default_wire_load_mode_takes_the_three_published_values() {
+        for mode in ["top", "segmented", "enclosed"] {
+            let src = format!(
+                "library (w) {{ delay_model : table_lookup; default_wire_load_mode : {mode}; \
+                 pulling_resistance_unit : \"1ohm\"; }}"
+            );
+            let (lib, _) = wire_load_read(&src).unwrap();
+            assert_eq!(lib.default_wire_load_mode.unwrap().value, mode);
+            assert_eq!(lib.pulling_resistance_unit.unwrap().value, "1ohm");
+        }
+        let src = "library (w) { default_wire_load_mode : flat; }";
+        let e = wire_load_read(src).unwrap_err();
+        let errors: Vec<_> = e.iter().filter(|d| d.code() == &LIB0014).collect();
+        let [d] = &errors[..] else { panic!("{e:?}") };
+        assert_eq!(
+            d.message,
+            "`default_wire_load_mode`: `flat` is not `top`, `segmented` or `enclosed`"
+        );
     }
 
     #[test]

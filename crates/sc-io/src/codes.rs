@@ -308,6 +308,8 @@ pub const LIB0011: Code = Code::note("LIB0011");
 pub const LIB0012: Code = Code::error("LIB0012");
 /// The `fanout_length` fanouts of a Liberty `wire_load` group do not increase (error).
 pub const LIB0013: Code = Code::error("LIB0013");
+/// A Liberty `default_wire_load_mode` that is not `top`, `segmented` or `enclosed` (error).
+pub const LIB0014: Code = Code::error("LIB0014");
 
 /// SDC syntax error: an unclosed brace, quote or bracket.
 pub const SDC0001: Code = Code::error("SDC0001");
@@ -1436,6 +1438,15 @@ pub const CODES: &[CodeInfo] = &[
                       and the one before it. Severity: error.",
     },
     CodeInfo {
+        code: LIB0014,
+        summary: "Liberty default_wire_load_mode is not a published value",
+        explanation: "The `default_wire_load_mode` attribute has a value other than `top`, \
+                      `segmented` or `enclosed`, the three values of the Liberty Reference \
+                      Manual (R-2020.09, p17). The mode says how a wire load model is chosen \
+                      for the nets of a hierarchy, so an unknown value has no meaning. The \
+                      message names the value. Severity: error.",
+    },
+    CodeInfo {
         code: SDC0001,
         summary: "SDC syntax error",
         explanation: "The SDC text breaks the syntax: an unclosed brace, quote or bracket, \
@@ -1971,6 +1982,6 @@ mod tests {
             assert!(!c.summary.is_empty() && !c.explanation.is_empty());
             assert!(c.explanation.contains("Severity: "), "{s}");
         }
-        assert_eq!(CODES.len(), 216);
+        assert_eq!(CODES.len(), 217);
     }
 }

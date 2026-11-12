@@ -342,6 +342,11 @@ fn non_negative(v: Option<f64>, field: Arguments<'_>) -> Result<(), LibraryError
 /// The wire-load models: finite non-negative values, strictly increasing fanouts, ordered area
 /// ranges.
 fn check_wire_loads(w: &crate::library::WireLoads) -> Result<(), LibraryError> {
+    if let Some(u) = w.resistance_unit_ohm
+        && !(u.is_finite() && u > 0.0)
+    {
+        return Err(invalid("wire_loads.resistance_unit_ohm is not positive"));
+    }
     for m in &w.models {
         let f = format_args!("wire_loads.{}", m.name);
         for (v, name) in [
@@ -2581,6 +2586,7 @@ mod tests {
             models: vec![model.clone()],
             default: Some("Small".into()),
             default_mode: Some("top".into()),
+            resistance_unit_ohm: Some(1000.0),
             selections: vec![WireLoadSelection {
                 name: "s".into(),
                 ranges: vec![WireLoadRange {
@@ -2641,11 +2647,11 @@ mod tests {
         let body = &bytes[bytes.len() - body_len(&bytes)..];
         assert_eq!(
             blake3::hash(body).to_hex().as_str(),
-            "9f12724e4910aae6fb5965f4ae1eb2e51734e864d115102f4c71f7abe6d2626e"
+            "2bf7e3b60f1deded02fc4086a9eceda4e5b175f332853b911e12015cf84461dd"
         );
         assert_eq!(
             blake3::hash(&bytes).to_hex().as_str(),
-            "f8ac90367ad911be03e56239d5d124a9b06a70439bc09b5a17157b8ed97a0e1b"
+            "f1fd66825a94a7f8f5f17bf6a2f5151356dbb0384789631b2eddf4b69b217804"
         );
     }
 

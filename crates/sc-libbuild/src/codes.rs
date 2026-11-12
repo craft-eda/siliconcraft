@@ -283,6 +283,9 @@ pub const LB0085: Code = Code::error("LB0085");
 /// `default_wire_load` names no `wire_load` group.
 pub const LB0086: Code = Code::warning("LB0086");
 
+/// `pulling_resistance_unit` is not `1ohm`, `10ohm`, `100ohm` or `1kohm`.
+pub const LB0087: Code = Code::warning("LB0087");
+
 /// The codes of the lib build.
 pub const CODES: &[CodeInfo] = &[
     CodeInfo {
@@ -980,6 +983,15 @@ pub const CODES: &[CodeInfo] = &[
                       no default, so a consumer finds no default wire-load model. The message \
                       names the model and the file. Severity: warning.",
     },
+    CodeInfo {
+        code: LB0087,
+        summary: "pulling_resistance_unit is not a published value",
+        explanation: "The `pulling_resistance_unit` attribute of the Liberty file is not one \
+                      of `1ohm`, `10ohm`, `100ohm` or `1kohm` (Liberty Reference Manual \
+                      R-2020.09, p30). The library stores no resistance unit, so the wire-load \
+                      resistance has none. The message names the value and the file. Severity: \
+                      warning.",
+    },
 ];
 
 #[cfg(test)]
@@ -996,7 +1008,7 @@ mod tests {
             assert!(!c.summary.is_empty() && !c.explanation.is_empty());
         }
         // LB0001 to LB0083 with no gap.
-        assert_eq!(CODES.len(), 86);
+        assert_eq!(CODES.len(), 87);
         for n in 1..=83 {
             assert!(
                 seen.contains(&format!("LB{n:04}")),

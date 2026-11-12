@@ -40,6 +40,8 @@ pub struct Library {
     pub default_wire_load_mode: Option<Spanned<String>>,
     /// The `wire_load_selection` groups, in file order.
     pub wire_load_selections: Vec<WireLoadSelection>,
+    /// `pulling_resistance_unit`, as written (`1ohm`, `10ohm`, `100ohm` or `1kohm`).
+    pub pulling_resistance_unit: Option<Spanned<String>>,
     /// The `library` group.
     pub span: Span,
 }

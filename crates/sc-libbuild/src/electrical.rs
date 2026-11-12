@@ -21,7 +21,7 @@ use sc_io::{Span, Spanned};
 use crate::codes::{
     LB0007, LB0008, LB0010, LB0015, LB0016, LB0017, LB0018, LB0019, LB0020, LB0021, LB0022, LB0023,
     LB0024, LB0025, LB0026, LB0030, LB0039, LB0040, LB0041, LB0044, LB0045, LB0046, LB0047, LB0048,
-    LB0049, LB0051, LB0052, LB0053, LB0080, LB0081, LB0082, LB0086,
+    LB0049, LB0051, LB0052, LB0053, LB0080, LB0081, LB0082, LB0086, LB0087,
 };
 use crate::ctx::Ctx;
 use crate::function::{self, Unate};
@@ -193,8 +193,29 @@ pub(crate) fn wire_loads(
             None
         }
     });
+    let resistance_unit_ohm = lib.pulling_resistance_unit.as_ref().and_then(|u| {
+        let ohm = match u.value.as_str() {
+            "1ohm" => Some(1.0),
+            "10ohm" => Some(10.0),
+            "100ohm" => Some(100.0),
+            "1kohm" => Some(1000.0),
+            _ => None,
+        };
+        if ohm.is_none() {
+            ctx.emit(
+                LB0087,
+                format!(
+                    "{file}: `pulling_resistance_unit` is `{}`, not `1ohm`, `10ohm`, `100ohm` or `1kohm`",
+                    u.value
+                ),
+                Some(u.span.loc(file)),
+            );
+        }
+        ohm
+    });
     WireLoads {
         models,
+        resistance_unit_ohm,
         default,
         default_mode: lib.default_wire_load_mode.as_ref().map(|m| m.value.clone()),
         selections: lib
@@ -1538,6 +1559,33 @@ pub(crate) mod tests {
         assert_eq!(m.fanout_length, [(1, 23.2746), (5, 86.2649), (6, 84.2649)]);
         assert_eq!(w.default_mode.as_deref(), Some("top"));
         assert_eq!(w.selections[0].ranges[0].model, "Small");
+    }
+
+    #[test]
+    fn the_pulling_resistance_unit_reaches_the_wire_loads() {
+        for (unit, ohm) in [
+            ("1ohm", 1.0),
+            ("10ohm", 10.0),
+            ("100ohm", 100.0),
+            ("1kohm", 1000.0),
+        ] {
+            let (w, diags) = wire_loads_of(&format!("pulling_resistance_unit : \"{unit}\";"));
+            assert!(diags.is_empty(), "{diags:?}");
+            assert_eq!(w.resistance_unit_ohm, Some(ohm), "{unit}");
+        }
+        let (w, diags) = wire_loads_of("");
+        assert!(diags.is_empty(), "{diags:?}");
+        assert_eq!(w.resistance_unit_ohm, None);
+        let (w, diags) = wire_loads_of("pulling_resistance_unit : \"2ohm\";");
+        assert_eq!(codes(&diags), ["LB0087"]);
+        assert!(
+            diags[0].message.contains(
+                "`pulling_resistance_unit` is `2ohm`, not `1ohm`, `10ohm`, `100ohm` or `1kohm`"
+            ),
+            "{:?}",
+            diags[0]
+        );
+        assert_eq!(w.resistance_unit_ohm, None);
     }
 
     #[test]
