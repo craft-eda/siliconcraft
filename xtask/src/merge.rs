@@ -678,18 +678,40 @@ fn main_checkout(from: &Path) -> Result<PathBuf> {
         .context("no worktree listed")
 }
 
-/// The real CI step: `cargo xtask ci --base origin/main` in the merge worktree.
+/// The command of the CI step: `cargo xtask ci --base origin/main` in the dev shell of the merge
+/// worktree (`nix develop <worktree>`), so that the merged tree is tested as it will be used: its
+/// flake, not that of the checkout that started the merge, gives the tools and the environment
+/// (a change of the flake is tested by the merge that lands it).
+fn ci_command(dir: &Path) -> (String, Vec<String>) {
+    let args = [
+        "develop",
+        &dir.display().to_string(),
+        "-c",
+        "cargo",
+        "xtask",
+        "ci",
+        "--base",
+        "origin/main",
+    ];
+    (
+        "nix".to_owned(),
+        args.iter().map(|s| (*s).to_owned()).collect(),
+    )
+}
+
+/// The real CI step: `cargo xtask ci --base origin/main` in the dev shell of the merge worktree.
 fn real_ci(dir: &Path) -> Result<bool> {
     // A stale `target/doc` once made rustdoc grow past 11 GB and get killed.
     let doc = dir.join("target").join("doc");
     if doc.is_dir() {
         std::fs::remove_dir_all(&doc).context("cannot remove target/doc")?;
     }
-    let s = Command::new("cargo")
-        .args(["xtask", "ci", "--base", "origin/main"])
+    let (program, args) = ci_command(dir);
+    let s = Command::new(&program)
+        .args(&args)
         .current_dir(dir)
         .status()
-        .context("cannot start cargo")?;
+        .context("cannot start the CI command")?;
     Ok(s.success())
 }
 
@@ -758,6 +780,15 @@ pub fn run(
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;
+    /// The CI of a merge runs in the dev shell of the merge worktree, not of the checkout that
+    /// started the merge.
+    #[test]
+    fn the_merge_ci_runs_in_the_dev_shell_of_the_merged_tree() {
+        let (program, args) = super::ci_command(Path::new("/w/merge"));
+        assert_eq!(program, "nix");
+        assert_eq!(&args[..4], ["develop", "/w/merge", "-c", "cargo"]);
+        assert_eq!(&args[4..], ["xtask", "ci", "--base", "origin/main"]);
+    }
 
     use super::*;
 
