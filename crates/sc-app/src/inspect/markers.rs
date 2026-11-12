@@ -225,14 +225,6 @@ pub(super) fn find(
     };
     let scope = scope_of_under(under)?;
     let model = model_for(ctx, scope)?;
-    if count_only {
-        return Ok(MarkerPage {
-            items: Vec::new(),
-            next: None,
-            count: Some(count(d, built, &model, f)?),
-            model,
-        });
-    }
     let from = match after {
         None => 0,
         Some(a) => {
@@ -248,6 +240,22 @@ pub(super) fn find(
             i.saturating_add(1)
         }
     };
+    if count_only {
+        // With `after`, the matches after the cursor: a viewer finds the place of a marker in a
+        // list as the count less this.
+        let n = if after.is_some() {
+            let ids = source(d, built, &model, f)?;
+            (ids.len() - ids.partition_point(|&i| i < from)) as u64
+        } else {
+            count(d, built, &model, f)?
+        };
+        return Ok(MarkerPage {
+            items: Vec::new(),
+            next: None,
+            count: Some(n),
+            model,
+        });
+    }
     let ids = source(d, built, &model, f)?;
     let a = ids.partition_point(|&i| i < from);
     let page: Vec<u32> = ids[a..].iter().take(limit + 1).copied().collect();

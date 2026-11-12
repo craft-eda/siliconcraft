@@ -24,6 +24,30 @@ use crate::TileId;
 use crate::decode::{DecodeError, Limits, Reader, inflate};
 use crate::encode::{put_varint, zigzag};
 
+/// The short names of the rule kinds by their number in a tile: the order of the rule kinds of
+/// the checker (`sc_drc::Rule::ALL`, checked against it where both are seen).
+pub const RULES: [&str; 19] = [
+    "short",
+    "cut_short",
+    "min_width",
+    "metal_spacing",
+    "eol_spacing",
+    "cut_spacing",
+    "enclosure",
+    "min_area",
+    "min_enclosed_area",
+    "min_step",
+    "off_grid",
+    "ns_metal",
+    "lef58_eol",
+    "eol_keepout",
+    "corner_spacing",
+    "rect_only",
+    "cut_class_spacing",
+    "cut_class_enclosure",
+    "minimum_cut",
+];
+
 /// The version of the rule check tile format.
 pub const DRC_VERSION: u8 = 1;
 

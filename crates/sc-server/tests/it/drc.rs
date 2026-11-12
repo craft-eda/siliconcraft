@@ -128,6 +128,7 @@ fn the_markers_of_a_served_check_are_those_of_a_session() {
         json!({"kind": "marker", "under": "drc:all", "limit": 2, "fields": ["rule", "code", "layer", "rect", "owners", "measure", "required", "value"]}),
         json!({"kind": "marker", "under": "drc:all", "limit": 2, "after": first["next"]}),
         json!({"kind": "marker", "under": "drc:all", "count": true}),
+        json!({"kind": "marker", "under": "drc:all", "count": true, "after": first["next"]}),
         json!({"kind": "marker", "under": "drc:all", "rule": rule, "count": true}),
         json!({"kind": "marker", "under": "drc:all", "layer": layer, "limit": 4}),
         json!({"kind": "marker", "under": "drc:all", "rule": rule, "layer": layer, "count": true}),
@@ -148,6 +149,15 @@ fn the_markers_of_a_served_check_are_those_of_a_session() {
         json!({"kind": "marker", "under": "drc:all", "rule": rule, "count": true}),
     );
     assert_eq!(n["count"], want["rules"][0]["count"]);
+    // The count after a marker is the count of those after it: the place of marker 1 (the
+    // second) in the whole list is 2.
+    let after = run(
+        &reg,
+        "design.find",
+        &mut ctx,
+        json!({"kind": "marker", "under": "drc:all", "count": true, "after": "marker:all/1"}),
+    );
+    assert_eq!(after["count"].as_u64(), Some(total - 2));
     let obj = json!({"ref": first["items"][0]["ref"]});
     let want = run(&reg, "design.object", &mut ctx, obj.clone());
     let (status, got) = post(&server, "design.object", &obj);

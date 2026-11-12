@@ -551,10 +551,7 @@ mod tests {
         quarters.dedup();
         assert_eq!(quarters, root.bins);
         // A tile far from every marker has no bin.
-        assert_eq!(
-            m.bin_tile(&world, TileId { z: 6, x: 63, y: 63 }).bins,
-            []
-        );
+        assert_eq!(m.bin_tile(&world, TileId { z: 6, x: 63, y: 63 }).bins, []);
         // A marker tile of the whole die has every marker.
         assert_eq!(
             m.marker_tile(&world, TileId { z: 0, x: 0, y: 0 })
@@ -563,6 +560,15 @@ mod tests {
                 .len(),
             5000
         );
+    }
+
+    #[test]
+    fn the_rule_numbers_of_a_tile_are_the_rule_kinds_of_the_checker() {
+        let names: Vec<&str> = Rule::ALL.iter().map(|r| r.name()).collect();
+        assert_eq!(names, sc_tiles::drc::RULES);
+        for (i, r) in Rule::ALL.iter().enumerate() {
+            assert_eq!(usize::from(super::rule_index(*r)), i);
+        }
     }
 
     #[test]
