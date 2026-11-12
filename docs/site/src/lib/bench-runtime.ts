@@ -151,13 +151,14 @@ export function latestPhases(table: RuntimeTable): LatestPhase[] {
 
 export interface StepBar {
   step: string;
-  /** The wall time of the step's top-level phases: the length of the bar. */
+  /** The wall time of the step (its top-level phases and the part `(other)`): the length of the bar. */
   wall: number;
   parts: { path: string; wall: number }[];
 }
 
-/** The top-level phases of each step as one bar, in flow order. A nested phase (its path has a
- *  slash) is inside its parent's time and is not a part of its own. */
+/** The top-level parts of each step as one bar, in flow order: its top-level phases and the part
+ *  `(other)` (a step with no phase has one part, named as the step). A nested phase (its path has
+ *  a slash) is inside its parent's time and is not a part of its own. */
 export function stepBars(phases: LatestPhase[]): StepBar[] {
   const bars: StepBar[] = [];
   for (const p of phases) {

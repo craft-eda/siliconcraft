@@ -900,21 +900,48 @@ pub(crate) struct StepPhase {
     one_thread_s: Option<f64>,
 }
 
-/// The phases of the steps of a run, in step order.
+/// The path of the part of a step with no phase of its own: the time of the step outside its
+/// phases.
+const OTHER_PHASE: &str = "(other)";
+
+/// The rows of the run-time page for the steps of a run, in step order. A step with no phase has
+/// one row named as the step, with its wall and CPU time. A step with phases has its phases and
+/// a row `(other)` with the time outside its top-level phases (a path without a slash; the
+/// nested ones are inside their parent), negative parts clamped to 0.
 fn step_phases(steps: &[synth::StepRow]) -> Vec<StepPhase> {
-    steps
-        .iter()
-        .flat_map(|s| {
-            s.phases.iter().map(|p| StepPhase {
+    let mut out = Vec::new();
+    for s in steps {
+        if s.phases.is_empty() {
+            out.push(StepPhase {
                 step: s.step.clone(),
-                path: p.path.clone(),
-                calls: p.calls,
-                wall_s: norm(p.wall_s),
-                cpu_s: norm(p.cpu_s),
-                one_thread_s: p.one_thread_s.map(norm),
-            })
-        })
-        .collect()
+                path: s.step.clone(),
+                calls: 1,
+                wall_s: norm(s.wall_s),
+                cpu_s: norm(s.cpu_s),
+                one_thread_s: None,
+            });
+            continue;
+        }
+        let top = s.phases.iter().filter(|p| !p.path.contains('/'));
+        let (wall, cpu) = top.fold((0.0, 0.0), |(w, c), p| (w + p.wall_s, c + p.cpu_s));
+        out.extend(s.phases.iter().map(|p| StepPhase {
+            step: s.step.clone(),
+            path: p.path.clone(),
+            calls: p.calls,
+            wall_s: norm(p.wall_s),
+            cpu_s: norm(p.cpu_s),
+            one_thread_s: p.one_thread_s.map(norm),
+        }));
+        out.push(StepPhase {
+            step: s.step.clone(),
+            path: OTHER_PHASE.to_owned(),
+            calls: 1,
+            wall_s: norm((s.wall_s - wall).max(0.0)),
+            cpu_s: norm((s.cpu_s - cpu).max(0.0)),
+            one_thread_s: None,
+        });
+    }
+    out
 }
 
 /// The cost of one step of a run.
@@ -3036,7 +3063,7 @@ stages = ["routing"]
             first_error: None,
             loadavg: None,
             phases: vec![crate::pulp::phases::PhaseRow {
-                path: "global/solve".into(),
+                path: "solve".into(),
                 calls: 3,
                 wall_s,
                 cpu_s: 2.0 * wall_s,
@@ -3048,12 +3075,72 @@ stages = ["routing"]
         let v = serde_json::to_value(&p).unwrap();
         assert_eq!(
             v,
-            serde_json::json!([{
-                "step": "global", "path": "global/solve", "calls": 3,
-                "wall_s": 1.5, "cpu_s": 3.0, "one_thread_s": 0.25
-            }])
+            serde_json::json!([
+                {
+                    "step": "global", "path": "solve", "calls": 3,
+                    "wall_s": 1.5, "cpu_s": 3.0, "one_thread_s": 0.25
+                },
+                // The step's CPU time (1.5 s) is below its phases' (3 s): clamped to 0.
+                {
+                    "step": "global", "path": "(other)", "calls": 1,
+                    "wall_s": 0.0, "cpu_s": 0.0
+                }
+            ])
         );
         assert_eq!(step_phases(&[]), Vec::new());
+    }
+
+    #[test]
+    fn every_step_has_a_row_and_the_time_outside_its_phases_is_a_part() {
+        let step = |name: &str, wall_s: f64, cpu_s: f64, phases: &[(&str, f64, f64)]| {
+            synth::StepRow {
+                step: name.into(),
+                status: results::Status::Ok,
+                wall_s,
+                cpu_s,
+                max_rss_mib: 0,
+                sampled_peak_mib: 0,
+                exit_code: Some(0),
+                signal: None,
+                first_error: None,
+                loadavg: None,
+                phases: phases
+                    .iter()
+                    .map(|&(path, wall_s, cpu_s)| crate::pulp::phases::PhaseRow {
+                        path: path.into(),
+                        calls: 2,
+                        wall_s,
+                        cpu_s,
+                        one_thread_s: None,
+                    })
+                    .collect(),
+                output_bytes: None,
+            }
+        };
+        let rows: Vec<(String, String, f64, f64)> = step_phases(&[
+            step("load", 0.5, 0.75, &[]),
+            // The nested phase is inside its parent: only `trial` is taken off the step.
+            step(
+                "buffer",
+                4.0,
+                8.0,
+                &[("trial", 2.0, 5.0), ("trial/global", 1.5, 4.0), ("build", 1.0, 1.0)],
+            ),
+        ])
+        .into_iter()
+        .map(|p| (p.step, p.path, p.wall_s, p.cpu_s))
+        .collect();
+        let want = |s: &str, p: &str, w: f64, c: f64| (s.to_owned(), p.to_owned(), w, c);
+        assert_eq!(
+            rows,
+            [
+                want("load", "load", 0.5, 0.75),
+                want("buffer", "trial", 2.0, 5.0),
+                want("buffer", "trial/global", 1.5, 4.0),
+                want("buffer", "build", 1.0, 1.0),
+                want("buffer", "(other)", 1.0, 2.0),
+            ]
+        );
     }
 
     #[test]

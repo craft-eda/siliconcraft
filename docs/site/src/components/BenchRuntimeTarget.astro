@@ -1,6 +1,6 @@
 ---
 // The phases of one benchmark target (a kit of the place-and-route or synthesis corpus), per
-// design: a heatmap of the wall time of every step and phase against the median of the runs before
+// design: a heatmap of the wall time of every step and phase (a step with no phase is one row, the time outside the phases of a step is the row `(other)`) against the median of the runs before
 // it, the latest run as a bar per step, a scatter of wall time against efficiency, and the table of
 // the latest run. The heatmap, the bars and the table are plain HTML and read without JavaScript;
 // the numbers of a heatmap cell are in its tooltip (`title`) and its accessible name. The scatter
@@ -81,7 +81,7 @@ const sec = (v: number) => (v >= 10 ? v.toFixed(1) : v >= 0.1 ? v.toFixed(2) : v
         </div>
         <p class="bench-legend">A cell shows the ratio to the median, or the wall time in seconds where there is no ratio yet.</p>
 
-        <p class="bench-block"><strong>Latest run per step</strong>: the wall time of its top-level phases, one segment each. The longest phase is named.</p>
+        <p class="bench-block"><strong>Latest run per step</strong>: the wall time of the step, one segment for each top-level phase and one for the time outside them (<code>(other)</code>). The longest part is named.</p>
         <ul class="bench-rt-bars">
           {bars.map((b) => {
             const top = [...b.parts].sort((x, y) => y.wall - x.wall)[0];

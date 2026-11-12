@@ -113,3 +113,15 @@ test("latestPhases and stepBars take the latest column and count top-level phase
     ["lower", ["lower"], 0.05],
   ]);
 });
+
+test("a step with no phase is a bar of its own and the part (other) is a part of its step", () => {
+  const t = target([
+    run("r1", "h", [phase("def", "def", 0.4), phase("buffer", "build", 1), phase("buffer", "(other)", 0.5)]),
+    run("r2", "h", [phase("def", "def", 0.4), phase("buffer", "build", 1), phase("buffer", "(other)", 0.5)]),
+  ]);
+  const bars = stepBars(latestPhases(runtimeTable(t, "pulp/d", short)));
+  assert.deepEqual(bars.map((b) => [b.step, b.parts.map((p) => p.path), b.wall]), [
+    ["def", ["def"], 0.4],
+    ["buffer", ["build", "(other)"], 1.5],
+  ]);
+});
