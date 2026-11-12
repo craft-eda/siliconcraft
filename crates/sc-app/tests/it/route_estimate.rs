@@ -75,6 +75,10 @@ fn the_estimate_routes_every_net_and_reports_its_layers() {
     assert!(wl >= hp - 1e-9 && wl < 2.0 * hp, "{wl} against {hp}");
     assert!(out["demand_um"].as_f64().unwrap() <= wl);
     assert!(out["vias"].as_u64().unwrap() > 0);
+    let by_layer: u64 = layers.iter().map(|l| l["vias"].as_u64().unwrap()).sum();
+    assert_eq!(by_layer, out["vias"].as_u64().unwrap());
+    // Every net has a pin stack up to met1 (the pins are on li1), the lowest layer.
+    assert!(layers[0]["vias"].as_u64().unwrap() >= out["nets_routed"].as_u64().unwrap());
     assert!(out["nets_routed"].as_u64().unwrap() > 0);
     // The pins sit on `li1`, one layer under `met1`.
     let (diags, metrics) = ctx.env.events.take_sorted();

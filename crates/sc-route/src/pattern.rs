@@ -383,6 +383,9 @@ pub struct NetLengths {
     pub runs: u64,
     /// The via levels ([`net_vias`]).
     pub vias: u64,
+    /// The via levels per layer: a level between layer `k - 1` and layer `k` (the pin layer
+    /// below layer 0 included) belongs to layer `k`, so the sum is `vias`.
+    pub via_layers: Vec<u64>,
 }
 
 impl NetLengths {
@@ -390,6 +393,16 @@ impl NetLengths {
     #[must_use]
     pub fn grid_length(&self) -> u64 {
         self.grid.iter().sum()
+    }
+}
+
+/// Adds one via level to each layer from `lo + 1` to `hi` in `per_layer` (a level between layer
+/// `k - 1` and layer `k` belongs to layer `k`; a layer below 0 has no entry).
+pub(crate) fn add_via_levels(per_layer: &mut [u64], lo: i32, hi: i32) {
+    for l in (lo + 1).max(0)..=hi {
+        if let Some(c) = usize::try_from(l).ok().and_then(|l| per_layer.get_mut(l)) {
+            *c += 1;
+        }
     }
 }
 
@@ -421,6 +434,8 @@ pub fn net_lengths(
     out.grid.resize(nl, 0);
     out.runs = 0;
     out.vias = net_vias(net, recs, pin_layer);
+    out.via_layers.clear();
+    out.via_layers.resize(nl, 0);
     merged_legs(grid, net, recs, &mut w.legs);
     for leg in &w.legs {
         out.length[usize::from(leg.layer)] += (leg.hi - leg.lo).unsigned_abs();
@@ -452,6 +467,10 @@ pub fn net_lengths(
             w.lo[v] = w.lo[v].min(i32::from(l));
             w.hi[v] = w.hi[v].max(i32::from(l));
         }
+        for k in 1..3 {
+            let (a, b) = (i32::from(r.layers[k - 1]), i32::from(r.layers[k]));
+            add_via_levels(&mut out.via_layers, a.min(b), a.max(b));
+        }
         let legs = match r.kind {
             L_HV | L_VH => 2,
             Z_HVH | Z_VHV => 3,
@@ -471,6 +490,7 @@ pub fn net_lengths(
     for v in 0..n {
         if w.lo[v] < w.hi[v] {
             push_splits(grid, &mut w.splits, net.cells[v], w.lo[v], w.hi[v]);
+            add_via_levels(&mut out.via_layers, w.lo[v], w.hi[v]);
         }
     }
     out.runs = union_runs(grid, &mut w.runs, &mut w.splits, &mut out.grid);

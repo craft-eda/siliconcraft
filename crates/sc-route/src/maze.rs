@@ -51,7 +51,9 @@ use std::cell::Cell;
 
 use crate::cost::CostModel;
 use crate::grid::{GIdx, Leg, RouteGrid};
-use crate::pattern::{DpCtx, GridRun, LengthWork, NetLengths, push_splits, union_runs};
+use crate::pattern::{
+    DpCtx, GridRun, LengthWork, NetLengths, add_via_levels, push_splits, union_runs,
+};
 use crate::search::{RING_MAX, SearchGraph, SearchWork};
 
 /// A via of a route between routing layers: from `layer` to `layer + 1` in `GCell` `(x, y)`.
@@ -722,10 +724,13 @@ pub fn wire_lengths(
     out.grid.clear();
     out.grid.resize(nl, 0);
     out.vias = vias.len() as u64;
+    out.via_layers.clear();
+    out.via_layers.resize(nl, 0);
     w.splits.clear();
     for v in vias {
         let l = i32::from(v.layer);
         push_splits(grid, &mut w.splits, (v.x, v.y), l, l + 1);
+        add_via_levels(&mut out.via_layers, l, l + 1);
     }
     let mut seen: Vec<(GIdx, GIdx)> = pins.to_vec();
     seen.sort_unstable();
@@ -737,6 +742,7 @@ pub fn wire_lengths(
                 if top > pin_layer {
                     out.vias += u64::from((top - pin_layer).unsigned_abs());
                     push_splits(grid, &mut w.splits, c, pin_layer, top);
+                    add_via_levels(&mut out.via_layers, pin_layer, top);
                 }
             }
         }

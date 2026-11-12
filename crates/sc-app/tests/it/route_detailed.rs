@@ -114,6 +114,106 @@ fn the_kept_iteration_of_the_repair_counts_what_the_step_reports() {
     }
 }
 
+/// The violations after each pass are the ones the repair counted, keyed by the number of the
+/// pass; the wire and vias of each layer are those of the stored wiring.
+#[test]
+#[allow(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "counts and lengths of a small test design"
+)]
+fn the_output_has_the_violations_of_each_pass_and_the_wiring_of_each_layer() {
+    use std::collections::BTreeMap;
+
+    use sc_db::ViaRef;
+    let (mut ctx, out) = routed();
+    let (_, metrics) = ctx.env.events.take_sorted();
+    let counted: Vec<(u32, u64)> = metrics
+        .iter()
+        .filter(|m| m.name == "route.detailed.repair.violations")
+        .map(|m| (m.iter.unwrap(), m.value as u64))
+        .collect();
+    // The repair ran (its iterations are metrics): one count per pass.
+    assert_ne!(counted.len(), 0);
+    let per_pass = out["violations_per_pass"].as_object().unwrap();
+    assert_eq!(per_pass.len(), counted.len(), "{per_pass:?}");
+    for (iter, n) in &counted {
+        assert_eq!(per_pass[&(iter + 1).to_string()], *n, "pass {}", iter + 1);
+    }
+    // The wiring in the design, by layer.
+    let snap = ctx.db.snapshot();
+    let d = &snap.design;
+    let libs = d.libs.as_deref().unwrap();
+    let name = |l: sc_core::id::LayerId| libs.layers()[l.index()].name.clone();
+    let mut wire: BTreeMap<String, u64> = BTreeMap::new();
+    for r in 0..d.segs.len() {
+        if *d.segs.alive.get(r) && *d.segs.kind.get(r) == RouteKind::Regular {
+            let s = d.segs.row(sc_core::id::SegId::new(r));
+            let len = (s.a.x - s.b.x).unsigned_abs() + (s.a.y - s.b.y).unsigned_abs();
+            *wire.entry(name(s.layer)).or_default() += u64::from(len);
+        }
+    }
+    let mut vias: BTreeMap<String, u64> = BTreeMap::new();
+    for r in 0..d.vias.len() {
+        if *d.vias.alive.get(r) && *d.vias.kind.get(r) == RouteKind::Regular {
+            let top = match d.vias.row(sc_core::id::ViaId::new(r)).via {
+                ViaRef::Lib(i) => libs.vias()[i as usize].top,
+                ViaRef::Design(def) => *d.via_defs.top.get(def.raw()),
+            };
+            *vias.entry(name(top)).or_default() += 1;
+        }
+    }
+    let per_layer = out["per_layer"].as_object().unwrap();
+    assert!(per_layer.len() >= 2, "{per_layer:?}");
+    for (layer, v) in per_layer {
+        let want = wire.get(layer).copied().unwrap_or(0);
+        assert_eq!(
+            v["wire_um"].as_f64().unwrap(),
+            want as f64 / 1000.0,
+            "{layer}"
+        );
+        assert_eq!(
+            v["vias"].as_u64().unwrap(),
+            vias.get(layer).copied().unwrap_or(0),
+            "{layer}"
+        );
+    }
+    for layer in wire.keys().chain(vias.keys()) {
+        assert!(per_layer.contains_key(layer), "{layer} has no entry");
+    }
+    let total: u64 = per_layer
+        .values()
+        .map(|v| v["vias"].as_u64().unwrap())
+        .sum();
+    assert_eq!(total, out["vias"].as_u64().unwrap());
+    // The lowest routing layer takes the access vias of the pins, so it has vias.
+    assert!(per_layer["met1"]["vias"].as_u64().unwrap() > 0);
+}
+
+/// Without the repair the first pass is the only one, and its count is the final one.
+#[test]
+fn without_the_repair_pass_one_has_the_final_count() {
+    let reg = standard();
+    let mut ctx = placed();
+    ctx.env.knobs.insert(
+        "route.detailed.iterations".to_owned(),
+        sc_api::knob::KnobValue::Int(0),
+    );
+    run(
+        &reg,
+        "route.global",
+        &mut ctx,
+        json!({"tile_um": 6.9, "min_layer": "met1", "max_layer": "met5"}),
+    )
+    .unwrap();
+    let out = run(&reg, "route.detailed", &mut ctx, json!({})).unwrap();
+    assert_eq!(
+        out["violations_per_pass"],
+        json!({"1": out["violations"].clone()})
+    );
+}
+
 #[test]
 fn the_rule_engine_sees_what_the_step_reports() {
     let reg = standard();

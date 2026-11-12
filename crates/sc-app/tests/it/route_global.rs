@@ -57,6 +57,11 @@ fn global_routing_stores_its_routes_and_writes_guides() {
     assert!(ov(&its[kept]) < ov(&its[0]), "{its:?}");
     assert!((ov(&its[kept]) - out["overflow_um"].as_f64().unwrap()).abs() < 1e-6);
     assert!(out["nets_maze"].as_u64().unwrap() > 0);
+    // The via levels of the layers (maze routes among them) add up to the total.
+    let layers = out["layers"].as_array().unwrap();
+    let by_layer: u64 = layers.iter().map(|l| l["vias"].as_u64().unwrap()).sum();
+    assert_eq!(by_layer, out["vias"].as_u64().unwrap());
+    assert!(layers[0]["vias"].as_u64().unwrap() > 0);
     let (diags, metrics) = ctx.env.events.take_sorted();
     let codes: Vec<&str> = diags.iter().map(|d| d.2.code().as_str()).collect();
     assert!(codes.contains(&"RTE0011"), "{codes:?}");

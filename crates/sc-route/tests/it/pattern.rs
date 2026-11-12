@@ -401,6 +401,9 @@ fn a_piece_two_tree_edges_share_counts_once() {
     // Stacks: node 0 from -1 to 0 (1), node 1 from -1 to 1 (2), node 2 from -1 to 0 (1); the
     // bend 1.
     assert_eq!(l.vias, 5);
+    // A via level belongs to the layer it reaches from below: layer 0 has the three stacks'
+    // first levels, layer 1 the second level of node 1's stack and the bend.
+    assert_eq!(l.via_layers, vec![3, 2]);
     // The tree edges one by one count row 0 twice.
     let mut sum = vec![0; 2];
     for (e, r) in net.edges.iter().zip(&recs) {
@@ -443,4 +446,7 @@ fn a_run_is_split_where_a_via_of_the_net_meets_its_layer() {
     let net = Owned::new(&g, vec![pt(50, 50), pt(250, 250)], vec![[0, 1]], 2);
     let l = lengths(&g, &net, &[rec(L_HV, [0, 1, 1], 0)], 0);
     assert_eq!((l.runs, l.vias), (2, 2));
+    // Pins on layer 0: the stack at node 1 is empty, the bend and the stack at node 1 are the
+    // levels to layer 1, and node 0 has none: one level each on layer 1.
+    assert_eq!(l.via_layers, vec![0, 2]);
 }

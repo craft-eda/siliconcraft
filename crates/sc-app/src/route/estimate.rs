@@ -66,6 +66,9 @@ pub struct EstimateLayer {
     pub direction: String,
     /// The wire length on the layer in um.
     pub wirelength_um: f64,
+    /// The via levels that reach the layer from below (the pin layer under the lowest routing
+    /// layer counts as a layer): the sum over the layers is `vias` of the output.
+    pub vias: u64,
     /// The wire demand of the edges on the layer in um: one grid cell length per crossed edge
     /// (wire inside one grid cell crosses no edge and is not demand).
     pub demand_um: f64,
@@ -643,6 +646,7 @@ pub(super) fn summarize(
             }
             .to_owned(),
             wirelength_um: um(i128::from(totals.length[l]), 0, dbu),
+            vias: totals.via_layers[l],
             demand_um: um(dem, 0, dbu),
             capacity_um: um(cap.free_total(l), TRACK_FRAC_BITS, dbu),
             overflow_um: um(over, TRACK_FRAC_BITS, dbu),

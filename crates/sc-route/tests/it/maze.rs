@@ -126,6 +126,8 @@ fn a_two_pin_net_in_one_row_takes_the_lowest_horizontal_layer() {
     assert_eq!(l.length, vec![400, 0]);
     // One via from the pin layer at each end.
     assert_eq!((l.vias, l.runs), (2, 1));
+    // Both pin stacks end on layer 0.
+    assert_eq!(l.via_layers, vec![2, 0]);
 }
 
 #[test]

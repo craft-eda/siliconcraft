@@ -48,6 +48,17 @@ pub struct RouteDetailedParams {
     pub violations_out: Option<String>,
 }
 
+/// What `route.detailed` stored on one routing layer.
+#[derive(Debug, Default, Serialize, JsonSchema)]
+pub struct DetailedLayerOut {
+    /// The length of the wires on the layer in um, centre lines.
+    pub wire_um: f64,
+    /// The vias that reach the layer from below: the top layer of the via is this layer (the
+    /// access vias from the pin layer count on the lowest routing layer). The sum over the
+    /// layers is `vias` of the output.
+    pub vias: u64,
+}
+
 /// The output of `route.detailed`.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct RouteDetailedOut {
@@ -94,6 +105,13 @@ pub struct RouteDetailedOut {
     pub pins_without_access: u64,
     /// The violations of `sc-drc` over regular wiring.
     pub violations: u64,
+    /// The violations the repair counted after each pass, by the number of the pass as a
+    /// string: pass 1 is the first routing pass, the others are the repair iterations. Without
+    /// the repair (`route.detailed.iterations` 0) there is pass 1 only, with the final count.
+    /// The count of the kept pass is `violations`.
+    pub violations_per_pass: BTreeMap<String, u64>,
+    /// The wire and vias by layer name, every layer of the global route.
+    pub per_layer: BTreeMap<String, DetailedLayerOut>,
     /// The rule kinds with violations, in code order.
     pub rules: Vec<RuleCount>,
 }
@@ -337,14 +355,25 @@ fn grid_patterns(v: &[i32]) -> Vec<(i32, u32, i32)> {
     out
 }
 
+/// What the commit stored.
+struct Committed {
+    wires: u64,
+    vias: u64,
+    /// The length of the wires in DBU.
+    length: u64,
+    /// Per library layer index: the wire length in DBU and the vias that end on it.
+    layers: BTreeMap<u32, (u64, u64)>,
+}
+
 /// Stores the routes as regular wiring. Vias the library lacks (from a generate rule) become via
-/// definitions of the design. One pass over the routes; the table write is serial.
+/// definitions of the design. One pass over the routes; the table write is serial, and the
+/// totals per layer are one more step per wire and via of that pass.
 fn commit(
     ctx: &mut Ctx,
     libs: &LibSet,
     input: &DetailedInput,
     r: &DetailedResult,
-) -> Result<(u64, u64, u64), Diagnostic> {
+) -> Result<Committed, Diagnostic> {
     let via_lib: BTreeMap<&str, u32> = libs
         .vias()
         .iter()
@@ -359,6 +388,11 @@ fn commit(
     let mut t = ctx.db.begin();
     let mut refs: Vec<Option<ViaRef>> = vec![None; input.vias.len()];
     let (mut n_wires, mut n_vias, mut length) = (0u64, 0u64, 0u64);
+    let mut layers: BTreeMap<u32, (u64, u64)> = input
+        .layers
+        .iter()
+        .map(|l| (u32::from(l.lib), (0, 0)))
+        .collect();
     for (n, route) in input.nets.iter().zip(&r.routes) {
         let net = NetId::new(n.id);
         for w in &route.wires {
@@ -372,7 +406,9 @@ fn commit(
             ))
             .map_err(Diagnostic::from)?;
             n_wires += 1;
-            length += u64::from((w.a.x - w.b.x).unsigned_abs() + (w.a.y - w.b.y).unsigned_abs());
+            let len = u64::from((w.a.x - w.b.x).unsigned_abs() + (w.a.y - w.b.y).unsigned_abs());
+            length += len;
+            layers.entry(u32::from(l.lib)).or_default().0 += len;
         }
         for v in &route.vias {
             let k = v.via as usize;
@@ -414,6 +450,7 @@ fn commit(
             })
             .map_err(Diagnostic::from)?;
             n_vias += 1;
+            layers.entry(u32::from(input.vias[k].top)).or_default().1 += 1;
         }
     }
     // The grid of the route, which a reader of the wiring needs, when the design has none.
@@ -426,7 +463,12 @@ fn commit(
         }
     }
     let _ = t.commit("route.detailed");
-    Ok((n_wires, n_vias, length))
+    Ok(Committed {
+        wires: n_wires,
+        vias: n_vias,
+        length,
+        layers,
+    })
 }
 
 struct RouteDetailedCmd;
@@ -685,7 +727,12 @@ params = { }
                 ),
             ));
         }
-        let (n_wires, n_vias, length) = commit(ctx, &libs, &input, &r)?;
+        let Committed {
+            wires: n_wires,
+            vias: n_vias,
+            length,
+            layers: layer_totals,
+        } = commit(ctx, &libs, &input, &r)?;
         // What the rule engine says of the result.
         let (_, _, _, violations) = check_design(ctx, Scope::Routed)?;
         let snap = ctx.db.snapshot();
@@ -726,6 +773,29 @@ params = { }
                 ),
             ));
         }
+        let mut violations_per_pass: BTreeMap<String, u64> = r
+            .repair
+            .iterations
+            .iter()
+            .map(|it| ((it.iteration + 1).to_string(), it.violations))
+            .collect();
+        if violations_per_pass.is_empty() {
+            violations_per_pass.insert("1".to_owned(), violations.len() as u64);
+        }
+        let dbu_per_um = f64::from(libs.dbu_per_micron());
+        #[allow(clippy::cast_precision_loss, reason = "a length for reporting")]
+        let per_layer: BTreeMap<String, DetailedLayerOut> = layer_totals
+            .iter()
+            .map(|(&l, &(wire, vias))| {
+                (
+                    layer_name(&libs, u16::try_from(l).unwrap_or(u16::MAX)),
+                    DetailedLayerOut {
+                        wire_um: wire as f64 / dbu_per_um,
+                        vias,
+                    },
+                )
+            })
+            .collect();
         #[allow(clippy::cast_precision_loss, reason = "counts")]
         {
             let ev = &mut ctx.env.events;
@@ -811,6 +881,8 @@ params = { }
             opens: r.opens.len() as u64,
             pins_without_access: missing,
             violations: violations.len() as u64,
+            violations_per_pass,
+            per_layer,
             rules,
         })
     }

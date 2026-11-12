@@ -98,6 +98,9 @@ fn the_rip_up_pass_moves_a_net_off_an_overflowed_row() {
     // Two runs per L.
     assert_eq!(t.runs, 4);
     assert_eq!((t.vias, t.edges, t.routed), (8, 2, 2));
+    // Each L has the stack at one pin from the pin layer to its first layer, the bend and the
+    // stack at the other pin: 2 levels on each layer per net.
+    assert_eq!(t.via_layers, vec![4, 4]);
     // One net alone fills the one track exactly: no overflow, nothing to rip up.
     let one = full(&g, &Nets(vec![view.0[0].clone()]), WINDOW);
     assert_eq!(one.first_demand().get(0, 1), 100);
@@ -391,7 +394,10 @@ fn measured(r: &PatternRouter, g: &RouteGrid) -> (i128, u64, u64) {
             over += i128::from(o.max(0));
         }
     }
-    (over, demand, r.totals().unwrap().vias)
+    let t = r.totals().unwrap();
+    // Pattern and maze routes alike: the levels per layer add up to the levels.
+    assert_eq!(t.via_layers.iter().sum::<u64>(), t.vias);
+    (over, demand, t.vias)
 }
 
 #[test]

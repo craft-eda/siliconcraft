@@ -265,6 +265,8 @@ pub struct Totals {
     pub runs: u64,
     /// Via levels.
     pub vias: u64,
+    /// Via levels per layer ([`NetLengths::via_layers`]); the sum is `vias`.
+    pub via_layers: Vec<u64>,
     /// Tree edges.
     pub edges: u64,
     /// Nets with at least one tree edge.
@@ -742,6 +744,7 @@ impl PatternRouter {
                 grid_length: 0,
                 runs: 0,
                 vias: 0,
+                via_layers: vec![0; nl],
                 edges: 0,
                 routed: 0,
             };
@@ -761,6 +764,9 @@ impl PatternRouter {
                     t.grid_length += l.grid_length();
                     t.runs += l.runs;
                     t.vias += l.vias;
+                    for (a, b) in t.via_layers.iter_mut().zip(&l.via_layers) {
+                        *a += b;
+                    }
                     t.edges += edges as u64;
                     t.routed += 1;
                 }
@@ -772,6 +778,7 @@ impl PatternRouter {
             grid_length: 0,
             runs: 0,
             vias: 0,
+            via_layers: vec![0; nl],
             edges: 0,
             routed: 0,
         };
@@ -782,6 +789,9 @@ impl PatternRouter {
             out.grid_length += t.grid_length;
             out.runs += t.runs;
             out.vias += t.vias;
+            for (a, b) in out.via_layers.iter_mut().zip(&t.via_layers) {
+                *a += b;
+            }
             out.edges += t.edges;
             out.routed += t.routed;
         }
