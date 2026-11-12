@@ -374,6 +374,74 @@ fn keep(keys: &[Key], dom: Dominance) -> Vec<usize> {
     kept
 }
 
+/// The most distance in database units that the search of [`critical_len`] tries, so that every
+/// coordinate stays inside the range of a point.
+const CRITICAL_MAX: i64 = 1 << 28;
+
+/// The critical length of the buffers: the longest wire, in database units, that the weakest of
+/// them drives within its limits (`limit_share` times its capacitance and transition limits)
+/// to the input pin of a buffer of its own kind, by the stage model. `None` when the wire has no
+/// cost (a lumped model) or a buffer meets its limits at the largest distance tried (2^28 database units); 0 for a buffer that
+/// breaks a limit at distance 1.
+///
+/// The candidate positions of the dynamic program are placed by a fraction of this length, the
+/// wire segmenting of Alpert and Devgan (DAC 1997, `alpert97` in `docs/references.toml`), whose length for the delay objective is
+/// that of the delay-optimal spacing of the repeaters; the objective here is the area under
+/// the limits, so the length is the one the limits set. Ours. Cost: for each buffer about
+/// 2 log2 of the length stage estimates; the caller asks once per net.
+///
+/// # Errors
+/// What the stage model reports.
+pub fn critical_len(
+    model: &dyn StageModel,
+    buffers: &[BufferCell],
+    share: f64,
+) -> Result<Option<i64>, Diagnostic> {
+    let mut weakest: Option<i64> = None;
+    for b in buffers {
+        let out = b.out_at(Point { x: 0, y: 0 });
+        let fits =
+            |len: i64| -> Result<bool, Diagnostic> {
+                let at = Point {
+                    x: i32::try_from(len).unwrap_or(i32::MAX),
+                    y: 0,
+                };
+                let sink = [StageSink {
+                    at: Point {
+                        x: out.x.saturating_add(at.x),
+                        y: out.y,
+                    },
+                    cap_ff: b.in_cap_ff,
+                }];
+                let est = model.estimate(b.cell, out, &sink, Vg::in_slew(b))?;
+                Ok(est.load_ff <= share * b.out_max_cap
+                    && est.worst_slew_ps <= share * b.out_max_trans)
+            };
+        if !fits(1)? {
+            return Ok(Some(0));
+        }
+        // Doubling to the first distance that breaks a limit, then bisection.
+        let (mut ok, mut bad) = (1_i64, 2_i64);
+        while bad <= CRITICAL_MAX && fits(bad)? {
+            ok = bad;
+            bad *= 2;
+        }
+        if bad > CRITICAL_MAX {
+            continue;
+        }
+        while bad - ok > 1 {
+            let mid = ok + (bad - ok) / 2;
+            if fits(mid)? {
+                ok = mid;
+            } else {
+                bad = mid;
+            }
+        }
+        weakest = Some(weakest.map_or(ok, |w| w.min(ok)));
+    }
+    Ok(weakest)
+}
+
 /// The dynamic program.
 pub struct Vg<'a> {
     /// The stage model.

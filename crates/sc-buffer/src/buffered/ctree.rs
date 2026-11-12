@@ -202,6 +202,7 @@ impl Characterised {
             vg: false,
             dp_sinks: 0,
             step_dbu: 0,
+            segments: 0,
             punch: false,
             curve_terms: self.knobs.curve_terms,
         }

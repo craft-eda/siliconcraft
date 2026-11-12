@@ -399,6 +399,7 @@ fn split_knobs() -> BuildKnobs {
         vg: true,
         dp_sinks: usize::MAX,
         step_dbu: 20_000,
+        segments: 0,
         punch: false,
         curve_terms: usize::MAX,
     }

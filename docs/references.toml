@@ -2704,3 +2704,11 @@ volume = "15"
 pages = "1291-1298"
 year = 2009
 doi = "10.1109/TVCG.2009.113"
+
+[alpert97]
+authors = ["Charles J. Alpert", "Anirudh Devgan"]
+title = "Wire Segmenting for Improved Buffer Insertion"
+venue = "DAC 1997"
+pages = "588-593"
+year = 1997
+doi = "10.1145/266021.266291"

@@ -84,6 +84,7 @@ fn knobs(gain: f64) -> BuildKnobs {
         punch: true,
         curve_terms: 8192,
         step_dbu: 1000,
+        segments: 0,
     }
 }
 

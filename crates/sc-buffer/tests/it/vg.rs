@@ -90,6 +90,7 @@ fn knobs(full: bool, step: i64) -> BuildKnobs {
         punch: true,
         curve_terms: 8192,
         step_dbu: step,
+        segments: 0,
     }
 }
 

@@ -1040,6 +1040,7 @@ fn the_cluster_tree_has_the_level_cut_of_opt_buffer() {
         vg: false,
         dp_sinks: 0,
         step_dbu: 0,
+        segments: 0,
         punch: false,
         curve_terms: k.curve_terms,
     };

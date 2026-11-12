@@ -853,6 +853,7 @@ impl Command<Ctx> for RefineCmd {
             vg: true,
             dp_sinks: usize::MAX,
             step_dbu: step,
+            segments: 0,
             punch: false,
             curve_terms: usize::MAX,
         };

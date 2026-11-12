@@ -352,6 +352,10 @@ pub struct BuildKnobs {
     /// The step between candidates in database units (`opt.buffer.dp_step_um`), 0 when the
     /// timer has no wire model (no repeaters, no dynamic program).
     pub step_dbu: i64,
+    /// The candidate spacing of the dynamic program is the longest wire that the weakest buffer
+    /// drives within its limits (`vg::critical_len`) over this number, but not below `step_dbu`
+    /// (`opt.buffer.dp_segments`); 0 keeps `step_dbu` alone.
+    pub segments: i64,
     /// `opt.buffer.punch`: fixed port boundaries beyond one stage get a new port.
     pub punch: bool,
     /// The most terminals of a level ordered along their Steiner tree; more are ordered along

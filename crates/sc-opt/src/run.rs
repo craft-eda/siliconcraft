@@ -57,8 +57,8 @@ use std::sync::Arc;
 use sc_api::diag::Diagnostic;
 use sc_buffer::choose::{Stage, by_area, largest, pick};
 use sc_buffer::cluster::{Cx, centroid};
-use sc_buffer::vg::{Extra, Node, Out, Shape, Solution, Source, Vg};
-use sc_buffer::{DriverIn, Q_FREE, Src, StageSink, Term};
+use sc_buffer::vg::{Extra, Node, Out, Shape, Solution, Source, Vg, critical_len};
+use sc_buffer::{BuildKnobs, DriverIn, Q_FREE, Src, StageSink, Term};
 use sc_core::geom::Point;
 use sc_core::id::{LibCellId, ModuleId};
 use sc_steiner::Lut;
@@ -206,6 +206,8 @@ struct Builder<'a> {
     root_load: f64,
     vg_work: u64,
     vg_candidates: u64,
+    /// The candidate spacing of the dynamic program of this net, set at its first use.
+    step: std::cell::OnceCell<i64>,
 }
 
 /// Builds the tree of one flat net. The plan is empty when the net needs nothing.
@@ -235,6 +237,7 @@ pub fn build_net(input: &NetInput<'_>) -> Result<NetBuild, Diagnostic> {
         root_load: 0.0,
         vg_work: 0,
         vg_candidates: 0,
+        step: std::cell::OnceCell::new(),
     };
     for &s in &input.segs.post {
         b.segment(s as usize)?;
@@ -491,6 +494,24 @@ impl Builder<'_> {
         (top, deepest)
     }
 
+    /// The distance between the candidate positions of the dynamic program: `dp_step_um`, or a
+    /// fraction of the critical length of the buffers when that is longer (`dp_segments`).
+    fn candidate_step(&self) -> Result<i64, Diagnostic> {
+        let k = &self.input.knobs;
+        if let Some(s) = self.step.get() {
+            return Ok(*s);
+        }
+        let step = if k.segments > 0 && k.step_dbu > 0 {
+            match critical_len(self.input.model, &self.input.buffers, k.share)? {
+                Some(l) => k.step_dbu.max(l / k.segments),
+                None => k.step_dbu,
+            }
+        } else {
+            k.step_dbu
+        };
+        Ok(*self.step.get_or_init(|| step))
+    }
+
     /// Runs the dynamic program on `terms` entered at `entry`.
     fn run_vg(
         &mut self,
@@ -500,11 +521,16 @@ impl Builder<'_> {
         extra: &Extra,
     ) -> Result<Out, Diagnostic> {
         let input = self.input;
-        let shape = Shape::new(entry, terms, &input.knobs, self.cx.lut);
+        let step = self.candidate_step()?;
+        let knobs = BuildKnobs {
+            step_dbu: step,
+            ..input.knobs
+        };
+        let shape = Shape::new(entry, terms, &knobs, self.cx.lut);
         let vg = Vg {
             model: input.model,
             buffers: &input.buffers,
-            knobs: &input.knobs,
+            knobs: &knobs,
             prune_by_cost: true,
         };
         let out = vg.solve(source, &shape, terms, extra)?;

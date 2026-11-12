@@ -108,6 +108,7 @@ pub(crate) fn knobs() -> BuildKnobs {
         punch: true,
         curve_terms: 8192,
         step_dbu: 1000,
+        segments: 0,
     }
 }
 
@@ -1280,6 +1281,93 @@ impl StageModel for Counting<'_> {
             .fetch_add(sinks.len() as u64, std::sync::atomic::Ordering::Relaxed);
         self.inner.stage_detail(cell, at, sinks, in_slew_ps)
     }
+}
+
+/// The critical length is the longest wire that the weakest buffer drives to the input of a
+/// buffer of its kind within its limits: `BUF1` carries 4 fF, the sink is 1 fF, so 3 fF of wire,
+/// 3,000 units at 0.001 fF a unit. A lumped model (no wire cost) has none.
+#[test]
+fn the_critical_length_is_the_longest_wire_the_weakest_buffer_drives() {
+    let w = star(1).w;
+    let bufs = buffers(&w);
+    let wired = Mock {
+        wire: 0.001,
+        slew_per_ff: 0.0,
+    };
+    let l = sc_buffer::vg::critical_len(&wired, &bufs, 1.0)
+        .unwrap()
+        .unwrap();
+    assert!((2999..=3001).contains(&l), "{l}");
+    // The share of the limit scales it.
+    let half = sc_buffer::vg::critical_len(&wired, &bufs, 0.5)
+        .unwrap()
+        .unwrap();
+    assert!((999..=1001).contains(&half), "{half}");
+    let lumped = Mock {
+        wire: 0.0,
+        slew_per_ff: 0.0,
+    };
+    assert_eq!(
+        sc_buffer::vg::critical_len(&lumped, &bufs, 1.0).unwrap(),
+        None
+    );
+}
+
+/// A net of `n` sinks at random places over a square of 20 mm whose wire load makes the stages
+/// wire-dominated, built with the candidate spacing of `segments` (see
+/// `BuildKnobs::segments`): the candidate positions and the work of its dynamic programs, and
+/// the notes `OPT0018`.
+fn wire_dominated(n: usize, segments: i64) -> (u64, u64, usize) {
+    let s = star(n);
+    let snap = s.w.db.snapshot();
+    let libs = s.w.libs.clone();
+    let hier = Hier::new(&snap.design, &libs).unwrap();
+    let segs = hier.segments(s.a).unwrap();
+    let mut rng = Lcg(20_261_112 + n as u64);
+    let places: Vec<Point> = (0..n)
+        .map(|_| Point {
+            x: rng.next(20_000_000),
+            y: rng.next(20_000_000),
+        })
+        .collect();
+    let at = |i: usize| places[i];
+    let m = Mock {
+        wire: 0.000_01,
+        slew_per_ff: 0.0,
+    };
+    let kn = BuildKnobs {
+        segments,
+        ..knobs()
+    };
+    let input = input_of(&s.w, &segs, &at, 1.0, Some(driver(30.0)), kn, &m);
+    let b = build_net(&input).unwrap();
+    (b.vg_candidates, b.vg_work, count("OPT0018", &b))
+}
+
+/// The candidate positions of the repeater runs follow the critical length of the buffers, not a
+/// fixed step: on a net of wire-dominated stages the dynamic programs try at most a constant
+/// number of candidates per terminal (`dp_segments` = 4), and fewer than a fifth of what the
+/// fixed step of 1,000 units tries, with no more `OPT0018`.
+#[test]
+fn the_candidates_of_wire_dominated_runs_are_bounded_by_the_terminals() {
+    let n = 1024;
+    let (old_cands, old_work, old_fail) = wire_dominated(n, 0);
+    let (new_cands, new_work, new_fail) = wire_dominated(n, 4);
+    println!(
+        "candidates {old_cands} -> {new_cands}, work {old_work} -> {new_work}, failed {old_fail} -> {new_fail}"
+    );
+    assert!(
+        new_cands <= 100 * n as u64,
+        "{new_cands} candidates for {n} terminals"
+    );
+    assert!(
+        new_cands * 5 < old_cands && new_work * 5 < old_work,
+        "candidates {new_cands} against {old_cands}, work {new_work} against {old_work}"
+    );
+    assert!(
+        new_fail <= old_fail,
+        "{new_fail} against {old_fail} failed levels"
+    );
 }
 
 /// The time of `build_net` on one net of 25,000 to 800,000 sinks at random places (ignored;
