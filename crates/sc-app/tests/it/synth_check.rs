@@ -541,5 +541,5 @@ fn synth_steps_send_their_summaries_and_phases() {
             .collect()
     };
     assert_eq!(phases("synth.logic_opt"), ["optimise", "verify"]);
-    assert_eq!(phases("synth.map"), ["map", "check"]);
+    assert_eq!(phases("synth.map"), ["map", "check", "commit"]);
 }

@@ -631,7 +631,7 @@ command = "synth.map"
         ])
         .with_undoable(true)
         .with_cancellable(true)
-        .with_phases(&["map", "check"])
+        .with_phases(&["map", "check", "commit"])
         .with_optional_phases(&[
             "bounds",
             "calibrate",
@@ -782,7 +782,7 @@ command = "synth.map"
             }
             return Err(Diagnostic::from(e));
         }
-        let _check = ctx.env.live.phase("check");
+        let check_phase = ctx.env.live.phase("check");
         if synth.self_check {
             let words = u32::try_from(check.sim_words).unwrap_or(u32::MAX);
             let opts = CheckOpts {
@@ -825,6 +825,7 @@ command = "synth.map"
                 "pass synth.map was not compared with its input",
             ));
         }
+        drop(check_phase);
         let s = &mapped.stats;
         let out = Mapping {
             modules: s.modules,
@@ -858,6 +859,7 @@ command = "synth.map"
             scope: None,
         };
         // The literal table, for the hints of `synth.check` and later readers.
+        let commit = ctx.env.live.phase("commit");
         if let Err(e) = t
             .set_extension(Arc::new(StoredLitNets::new(&s.lit_nets)))
             .and_then(|()| t.set_extension(Arc::new(MapRecord::new(&s.record))))
@@ -866,6 +868,7 @@ command = "synth.map"
             return Err(Diagnostic::from(e));
         }
         let _ = t.commit("synth.map");
+        drop(commit);
         record(ctx, &out);
         if opts.multi_output {
             let p = &mapped.pairs;
