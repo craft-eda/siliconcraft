@@ -150,6 +150,22 @@ pub const SYN0423: Code = Code::note("SYN0423");
 pub const SYN0424: Code = Code::note("SYN0424");
 /// `map.timer_rounds` is above 0 and the map ignores it: it works on the delay map of the whole design.
 pub const SYN0425: Code = Code::note("SYN0425");
+/// The library has no reference slew, so the delay fits of the gain model have no slew axis.
+pub const SYN0426: Code = Code::error("SYN0426");
+/// The gain model has no usable inverter, so it has no target slew.
+pub const SYN0427: Code = Code::error("SYN0427");
+/// An inverter of the gain model lacks the slew fit of an edge it has a delay fit for.
+pub const SYN0428: Code = Code::error("SYN0428");
+/// A cell is left out of the gain classes because its effort delay is not positive.
+pub const SYN0429: Code = Code::note("SYN0429");
+/// A cell is left out of the gain classes because none of its combinational arcs has a delay fit.
+pub const SYN0430: Code = Code::note("SYN0430");
+/// An entry of `map.gain_exclude` is not a valid pattern.
+pub const SYN0431: Code = Code::error("SYN0431");
+/// The global gain of the gain model is not a positive finite number.
+pub const SYN0432: Code = Code::error("SYN0432");
+/// A cell is left out of the gain classes because the input pin of its worst arc has no capacitance.
+pub const SYN0433: Code = Code::note("SYN0433");
 
 /// A literal that a cell pin or a port reads has no driver in the cover.
 pub const SYN0501: Code = Code::error("SYN0501");
@@ -669,6 +685,46 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN0425,
         summary: "map.timer_rounds is above 0 and ignored by this map",
         explanation: "The knob `map.timer_rounds` makes the delay map time the netlist of each trial map with the NLDM timer and take the error of the model off the required times of the next map. It acts on the delay map of the whole design: with `map.objective = area`, or with `map.scope` other than `all`, the map runs as if the knob were 0. The message names the setting that causes it. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN0426,
+        summary: "the library has no reference slew, so the gain model cannot read its fits",
+        explanation: "The gain-based cell classes read the delay fit of each arc at a target input slew. A library without a reference slew has delay tables with no slew axis (or no table delays), so its fits carry no slew term and no target slew can be read from them. The message names the library. Load a Liberty library with delay tables that have an input-slew axis. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0427,
+        summary: "the gain model has no usable inverter",
+        explanation: "The target slew of the gain-based cell classes is the slew that the inverters of the library produce at the global gain, so the model needs at least one inverter that is usable, is not excluded by `map.gain_exclude` and has a cell class (a positive effort delay and a delay fit). The message names the library. A pattern of `synth.dont_use` or `map.gain_exclude` that is too wide can cause this. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0428,
+        summary: "an inverter lacks the slew fit of an edge",
+        explanation: "The target slew of the gain-based cell classes is read from the output-slew line of the inverters, for each output edge that the inverter has a delay fit for. The message names the inverter and the edge that has a delay fit but no slew fit (the transition table is missing or unusable). The model does not guess a slew. Fix the library or exclude the cell with `map.gain_exclude` or `synth.dont_use`. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0429,
+        summary: "a cell is left out of the gain classes: its effort delay is not positive",
+        explanation: "The gain-based cell classes divide by the effort delay `e` of a cell (the slope of its delay in the stage gain, the worst over its arcs and both output edges, at the target slew). A cell whose worst effort delay is zero, negative or not a number has no target gain, so it is left out of every class. The message names the cell and the value. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN0430,
+        summary: "a cell is left out of the gain classes: no arc has a delay fit",
+        explanation: "A usable combinational cell with one output has no combinational arc with a fitted delay line (a library with table delays that could not be fitted, or with a fixed delay), so it has no effort delay and no parasitic delay and is left out of every gain-based class. The message names the cell. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN0431,
+        summary: "a gain_exclude pattern is not valid",
+        explanation: "An entry of `map.gain_exclude` is empty or ends in a lone backslash. A pattern is a cell name pattern that matches the whole name: `*` stands for any run of characters, `?` for one character and a backslash makes the next character plain. The message names the position of the entry and its text. Fix the entry. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0432,
+        summary: "the global gain is not a positive finite number",
+        explanation: "The target gain of a gain-based cell class is the global gain times the effort delay of the inverter class over the effort delay of the cell, so the global gain must be a positive finite number. The message gives the value. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0433,
+        summary: "a cell is left out of the gain classes: its worst input pin has no capacitance",
+        explanation: "The input capacitance of a cell in a gain-based class is the capacitance that the stage gain of its worst arc is defined with. When that pin has no positive capacitance the maximum load of the cell cannot be found, so the cell is left out of every class. The message names the cell and the pin. Severity: note.",
     },
     CodeInfo {
         code: SYN0501,

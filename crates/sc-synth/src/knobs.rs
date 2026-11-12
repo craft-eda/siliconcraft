@@ -140,6 +140,11 @@ sc_api::knobs! {
         cut_size: i64 = 6, range(2, 6), proposed, experimental, semantic;
         /// The most cuts kept per node.
         priority_cuts: i64 = 8, range(1, 64), proposed, experimental, semantic;
+        /// Cell name patterns (the whole name; `*`, `?` and `\` as in `synth.dont_use`) of the
+        /// cells that the gain-based cell classes leave out, such as clock and delay cells whose
+        /// effort and parasitic delay differ from the rest of their type. The default is none;
+        /// a kit sets its own.
+        gain_exclude: Vec<String> = Vec::<String>::new(), any, literature("Hu, Watanabe, Kondratyev and Marek-Sadowska, Gain-based technology mapping for discrete-size cell libraries, DAC 2003, section 2.3 (classes of cells with similar e and p)"), experimental, semantic;
         /// Whether the map keeps the small cuts that the ranking drops and finds the
         /// nodes that a cell with several outputs (a full or half adder) computes together:
         /// `off` or `on`. The area cover takes the groups when they save area; the delay cover when

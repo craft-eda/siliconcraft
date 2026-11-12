@@ -10,6 +10,7 @@ mod cover;
 mod cuts;
 mod delay;
 mod dump;
+mod gain;
 mod hold;
 mod import;
 mod keep;
