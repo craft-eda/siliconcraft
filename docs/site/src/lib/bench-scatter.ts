@@ -53,14 +53,17 @@ export interface Split<T> {
   small: number;
   /** Phases with no efficiency. */
   unmeasured: number;
+  /** Measurement gaps: their efficiency is not drawn. */
+  gaps: number;
 }
 
 /** Splits the phases of the latest run into the ones to draw and the counts of the others. */
-export function splitPhases<T extends { wall: number; efficiency?: number }>(phases: T[]): Split<T> {
-  const out: Split<T> = { shown: [], zeroWall: 0, small: 0, unmeasured: 0 };
+export function splitPhases<T extends { wall: number; efficiency?: number; gap?: boolean }>(phases: T[]): Split<T> {
+  const out: Split<T> = { shown: [], zeroWall: 0, small: 0, unmeasured: 0, gaps: 0 };
   for (const p of phases) {
     if (!(p.wall > 0)) out.zeroWall++;
     else if (p.wall < MIN_WALL_S) out.small++;
+    else if (p.gap) out.gaps++;
     else if (p.efficiency === undefined) out.unmeasured++;
     else out.shown.push(p);
   }

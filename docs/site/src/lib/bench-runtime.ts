@@ -31,9 +31,10 @@ export function heatmapCells(walls: (number | undefined)[]): (number | null)[] {
   });
 }
 
-/** CPU time over wall time times threads: 1 when every thread is busy the whole time. */
+/** CPU time over wall time times threads: 1 when every thread is busy the whole time. Undefined for a
+ *  measurement gap (`measurement_gap`), which has no efficiency. */
 export const efficiency = (p: StepPhase, threads: number): number | undefined =>
-  p.wall_s > 0 && threads > 0 ? p.cpu_s / (p.wall_s * threads) : undefined;
+  p.wall_s > 0 && threads > 0 && !p.measurement_gap ? p.cpu_s / (p.wall_s * threads) : undefined;
 
 /** The share of the wall time with at most one thread busy; undefined without the measurement. */
 export const singleShare = (p: StepPhase): number | undefined =>
@@ -82,7 +83,9 @@ export interface RuntimeCell {
   calls: number;
   /** Wall time over the median of the runs before; null with too few runs before. */
   ratio: number | null;
-  /** Undefined without `threads`. */
+  /** The row is a measurement gap: its CPU time is above its wall time times the threads. */
+  gap?: boolean;
+  /** Undefined without `threads`, and for a gap. */
   efficiency?: number;
   singleShare?: number;
 }
@@ -118,6 +121,7 @@ export function runtimeTable(t: Target, design: string, shortHash: (c: string) =
         cpu: p.cpu_s,
         calls: p.calls,
         ratio: ratios[i] ?? null,
+        gap: p.measurement_gap === true,
         efficiency: efficiency(p, threads),
         singleShare: singleShare(p),
       };

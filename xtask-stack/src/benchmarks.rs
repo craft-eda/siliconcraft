@@ -881,7 +881,7 @@ fn pnr_row(r: &pnr::Row, registry: &Registry) -> Result<Row> {
         max_rss_mib: last.map_or(0, |x| x.max_rss_mib),
         metrics,
         metric_order,
-        phases: last.map_or_else(Vec::new, |x| step_phases(&x.steps)),
+        phases: last.map_or_else(Vec::new, |x| step_phases(&x.steps, x.threads)),
         threads: last.map(|x| x.threads).filter(|&n| n > 0),
         ..Row::default()
     })
@@ -898,7 +898,16 @@ pub(crate) struct StepPhase {
     cpu_s: f64,
     #[serde(skip_serializing_if = "Option::is_none")]
     one_thread_s: Option<f64>,
+    /// Set on a row whose CPU time exceeds its wall time times the threads of the run (plus
+    /// `GAP_TOLERANCE`): the two were not measured over the same work, so the page draws no
+    /// efficiency for it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    measurement_gap: bool,
 }
+
+/// The part of the product of wall time and threads that the CPU time of a row may exceed
+/// before the row is a measurement gap.
+const GAP_TOLERANCE: f64 = 0.05;
 
 /// The path of the part of a step with no phase of its own: the time of the step outside its
 /// phases.
@@ -907,8 +916,10 @@ const OTHER_PHASE: &str = "(other)";
 /// The rows of the run-time page for the steps of a run, in step order. A step with no phase has
 /// one row named as the step, with its wall and CPU time. A step with phases has its phases and
 /// a row `(other)` with the time outside its top-level phases (a path without a slash; the
-/// nested ones are inside their parent), negative parts clamped to 0.
-fn step_phases(steps: &[synth::StepRow]) -> Vec<StepPhase> {
+/// nested ones are inside their parent), negative parts clamped to 0. The row `(other)` is a
+/// measurement gap when its CPU time is above its wall time times `threads` plus `GAP_TOLERANCE`
+/// (it is the difference of two separate measurements); `threads` 0 sets no gap.
+fn step_phases(steps: &[synth::StepRow], threads: u32) -> Vec<StepPhase> {
     let mut out = Vec::new();
     for s in steps {
         if s.phases.is_empty() {
@@ -919,6 +930,7 @@ fn step_phases(steps: &[synth::StepRow]) -> Vec<StepPhase> {
                 wall_s: norm(s.wall_s),
                 cpu_s: norm(s.cpu_s),
                 one_thread_s: None,
+                measurement_gap: false,
             });
             continue;
         }
@@ -931,14 +943,18 @@ fn step_phases(steps: &[synth::StepRow]) -> Vec<StepPhase> {
             wall_s: norm(p.wall_s),
             cpu_s: norm(p.cpu_s),
             one_thread_s: p.one_thread_s.map(norm),
+            measurement_gap: false,
         }));
+        let (other_wall, other_cpu) = ((s.wall_s - wall).max(0.0), (s.cpu_s - cpu).max(0.0));
         out.push(StepPhase {
             step: s.step.clone(),
             path: OTHER_PHASE.to_owned(),
             calls: 1,
-            wall_s: norm((s.wall_s - wall).max(0.0)),
-            cpu_s: norm((s.cpu_s - cpu).max(0.0)),
+            wall_s: norm(other_wall),
+            cpu_s: norm(other_cpu),
             one_thread_s: None,
+            measurement_gap: threads > 0
+                && other_cpu > other_wall * f64::from(threads) * (1.0 + GAP_TOLERANCE),
         });
     }
     out
@@ -1093,7 +1109,7 @@ fn synth_row(r: &synth::Row, sky130: bool, threads: u32, registry: &Registry) ->
         max_rss_mib: r.max_rss_mib,
         metrics,
         metric_order,
-        phases: step_phases(&r.steps),
+        phases: step_phases(&r.steps, threads),
         threads: Some(threads).filter(|&n| n > 0),
         equiv: r.equiv.as_ref().map(|e| e.status.clone()),
         marks,
@@ -2977,6 +2993,7 @@ stages = ["routing"]
             wall_s,
             cpu_s: wall_s,
             one_thread_s: None,
+            measurement_gap: false,
         }];
         run(load, 16, vec![r])
     }
@@ -3071,7 +3088,7 @@ stages = ["routing"]
             }],
             output_bytes: None,
         };
-        let p = step_phases(&[step(1.5)]);
+        let p = step_phases(&[step(1.5)], 0);
         let v = serde_json::to_value(&p).unwrap();
         assert_eq!(
             v,
@@ -3087,7 +3104,50 @@ stages = ["routing"]
                 }
             ])
         );
-        assert_eq!(step_phases(&[]), Vec::new());
+        assert_eq!(step_phases(&[], 8), Vec::new());
+    }
+
+    #[test]
+    fn an_other_row_above_the_threads_is_a_measurement_gap() {
+        let step = |wall_s: f64, cpu_s: f64| synth::StepRow {
+            step: "opt".into(),
+            status: results::Status::Ok,
+            wall_s,
+            cpu_s,
+            max_rss_mib: 0,
+            sampled_peak_mib: 0,
+            exit_code: Some(0),
+            signal: None,
+            first_error: None,
+            loadavg: None,
+            phases: vec![crate::pulp::phases::PhaseRow {
+                path: "p".into(),
+                calls: 1,
+                wall_s: 9.0,
+                cpu_s: 10.0,
+                one_thread_s: None,
+            }],
+            output_bytes: None,
+        };
+        let other = |wall_s: f64, cpu_s: f64, threads: u32| {
+            step_phases(&[step(wall_s, cpu_s)], threads)
+                .into_iter()
+                .find(|p| p.path == OTHER_PHASE)
+                .unwrap()
+        };
+        // 1 s wall and 60 s CPU left over on 8 threads: 750 %.
+        let o = other(10.0, 70.0, 8);
+        assert!(o.measurement_gap, "{o:?}");
+        let v = serde_json::to_value(&o).unwrap();
+        assert_eq!(v["measurement_gap"], true);
+        // Exactly the threads, and the tolerance of 5 %: no gap. Above the tolerance: gap.
+        assert!(!other(10.0, 10.0 + 8.0, 8).measurement_gap);
+        assert!(!other(10.0, 10.0 + 8.0 * 1.04, 8).measurement_gap);
+        assert!(other(10.0, 10.0 + 8.0 * 1.06, 8).measurement_gap);
+        // Threads not recorded: no judgement; a normal row has no field at all.
+        assert!(!other(10.0, 70.0, 0).measurement_gap);
+        let ok = serde_json::to_value(other(10.0, 12.0, 8)).unwrap();
+        assert!(ok.get("measurement_gap").is_none(), "{ok}");
     }
 
     #[test]
@@ -3116,20 +3176,23 @@ stages = ["routing"]
                     .collect(),
                 output_bytes: None,
             };
-        let rows: Vec<(String, String, f64, f64)> = step_phases(&[
-            step("load", 0.5, 0.75, &[]),
-            // The nested phase is inside its parent: only `trial` is taken off the step.
-            step(
-                "buffer",
-                4.0,
-                8.0,
-                &[
-                    ("trial", 2.0, 5.0),
-                    ("trial/global", 1.5, 4.0),
-                    ("build", 1.0, 1.0),
-                ],
-            ),
-        ])
+        let rows: Vec<(String, String, f64, f64)> = step_phases(
+            &[
+                step("load", 0.5, 0.75, &[]),
+                // The nested phase is inside its parent: only `trial` is taken off the step.
+                step(
+                    "buffer",
+                    4.0,
+                    8.0,
+                    &[
+                        ("trial", 2.0, 5.0),
+                        ("trial/global", 1.5, 4.0),
+                        ("build", 1.0, 1.0),
+                    ],
+                ),
+            ],
+            0,
+        )
         .into_iter()
         .map(|p| (p.step, p.path, p.wall_s, p.cpu_s))
         .collect();

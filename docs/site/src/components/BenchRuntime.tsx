@@ -25,6 +25,7 @@ export interface Left {
   zeroWall: number;
   small: number;
   unmeasured: number;
+  gaps: number;
 }
 
 const H = 320;
@@ -72,6 +73,7 @@ function captionLeft(left: Left, shown: number): string {
   const parts: string[] = [];
   if (left.small > 0) parts.push(`${left.small} under ${MIN_WALL_S} s`);
   if (left.zeroWall > 0) parts.push(`${left.zeroWall} with no wall time (not on a log axis)`);
+  if (left.gaps > 0) parts.push(`${left.gaps} measurement ${left.gaps === 1 ? "gap" : "gaps"}`);
   if (left.unmeasured > 0) parts.push(`${left.unmeasured} with no efficiency`);
   return `${shown} of ${left.total} phases are drawn; left out: ${parts.length ? parts.join(", ") : "none"}. The table has every phase.`;
 }

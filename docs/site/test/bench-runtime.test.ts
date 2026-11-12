@@ -36,6 +36,8 @@ test("efficiency is CPU over wall times threads and the single-thread share need
   assert.equal(efficiency(p, 0), undefined);
   assert.equal(efficiency({ ...p, wall_s: 0 }, 20), undefined);
   assert.equal(singleShare(p), 0.25);
+  // A measurement gap has no efficiency, whatever its CPU time.
+  assert.equal(efficiency({ ...p, cpu_s: 40, measurement_gap: true }, 20), undefined);
   assert.equal(singleShare({ ...p, one_thread_s: undefined }), undefined);
 });
 
@@ -89,6 +91,7 @@ test("runtimeTable has a column per run of the host with phases and a ratio agai
   const optimise = table.cells[0] ?? [];
   assert.deepEqual(optimise.map((c) => c?.ratio), [null, null, 1.5, 1.5]);
   assert.equal(optimise[0]?.efficiency, 1 / 2);
+  assert.equal(optimise[0]?.gap, false);
   assert.equal(table.cells[1]?.[0], null);
   assert.equal(table.cells[1]?.[2]?.wall, 1);
   assert.equal(table.cells[2]?.[3], null);
@@ -168,7 +171,31 @@ test("splitPhases drops a phase with no wall time, a short one and one with no e
   ];
   const s = splitPhases(ph);
   assert.deepEqual(s.shown, [ph[2], ph[4]]);
-  assert.deepEqual([s.zeroWall, s.small, s.unmeasured], [1, 1, 1]);
+  assert.deepEqual([s.zeroWall, s.small, s.unmeasured, s.gaps], [1, 1, 1, 0]);
+});
+
+test("splitPhases does not draw a measurement gap and counts it; the axis stays at 100 % plus the tolerance", () => {
+  // The efficiency of a gap is undefined (see `efficiency`), but even a stray value is not drawn.
+  const ph = [
+    { wall: 2, efficiency: 7.54, gap: true },
+    { wall: 2, efficiency: 1.04 },
+    { wall: 3, efficiency: 0.5 },
+  ];
+  const s = splitPhases(ph);
+  assert.deepEqual(s.shown, [ph[1], ph[2]]);
+  assert.equal(s.gaps, 1);
+  assert.equal(s.unmeasured, 0);
+  assert.deepEqual(percentAxis(Math.max(1, ...s.shown.map((p) => p.efficiency))).domain, [0, 1.25]);
+});
+
+test("a gap row of the data reaches the cell without an efficiency", () => {
+  const gap: StepPhase = { step: "opt", path: "(other)", calls: 1, wall_s: 0.98, cpu_s: 58.9, measurement_gap: true };
+  const t = target([
+    { ...run("r1", "h", []), rows: [{ design_id: "pulp/d", status: "ok", wall_s: 1, max_rss_mib: 1, marks: [], phases: [gap], threads: 8 } satisfies Row] },
+  ]);
+  const cell = runtimeTable(t, "pulp/d", short).cells[0]?.[0];
+  assert.equal(cell?.gap, true);
+  assert.equal(cell?.efficiency, undefined);
 });
 
 test("dotRadius grows with the square root of the CPU time and is capped", () => {

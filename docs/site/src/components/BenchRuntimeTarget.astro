@@ -38,7 +38,7 @@ const sec = (v: number) => (v >= 10 ? v.toFixed(1) : v >= 0.1 ? v.toFixed(2) : v
     const threads = lastRun?.threads ?? 0;
     const split = splitPhases(latest);
     const points = split.shown.map((p) => ({ step: p.step, path: p.path, wall: p.wall, cpu: p.cpu, efficiency: p.efficiency!, singleShare: p.singleShare }));
-    const left = { total: latest.length, zeroWall: split.zeroWall, small: split.small, unmeasured: split.unmeasured };
+    const left = { total: latest.length, zeroWall: split.zeroWall, small: split.small, unmeasured: split.unmeasured, gaps: split.gaps };
     const stepStart = (i: number) => i === 0 || table.keys[i - 1]?.step !== table.keys[i]?.step;
     return (
       <section class="bench-rt">
@@ -67,7 +67,7 @@ const sec = (v: number) => (v >= 10 ? v.toFixed(1) : v >= 0.1 ? v.toFixed(2) : v
                     {(table.cells[i] ?? []).map((c, j) => {
                       if (!c) return <td class="bench-hm-none" title="no such phase in this run">-</td>;
                       const h = heatStyle(c.ratio);
-                      const text = `${k.step} / ${k.path}, ${table.runs[j]?.hash}\nWall ${sec(c.wall)} s over ${c.calls} ${c.calls === 1 ? "call" : "calls"}\nCPU ${sec(c.cpu)} s\nEfficiency ${pct(c.efficiency)}\nOne-thread share ${pct(c.singleShare)}\nRatio to median ${c.ratio === null ? "n/a" : c.ratio.toFixed(2)}`;
+                      const text = `${k.step} / ${k.path}, ${table.runs[j]?.hash}\nWall ${sec(c.wall)} s over ${c.calls} ${c.calls === 1 ? "call" : "calls"}\nCPU ${sec(c.cpu)} s\nEfficiency ${c.gap ? "measurement gap" : pct(c.efficiency)}\nOne-thread share ${pct(c.singleShare)}\nRatio to median ${c.ratio === null ? "n/a" : c.ratio.toFixed(2)}`;
                       return (
                         <td class:list={["bench-hm-cell", `bench-hm-${h.dir}`]} style={`--t:${h.percent}%`} title={text} aria-label={text.replaceAll("\n", ", ")} tabindex="0">
                           {c.ratio === null ? sec(c.wall) : c.ratio.toFixed(1)}
@@ -138,7 +138,7 @@ const sec = (v: number) => (v >= 10 ? v.toFixed(1) : v >= 0.1 ? v.toFixed(2) : v
                     <td class="num">{p.calls}</td>
                     <td class="num">{num(p.wall, 3)}</td>
                     <td class="num">{num(p.cpu, 3)}</td>
-                    <td class="num">{pct(p.efficiency)}</td>
+                    <td class="num">{p.gap ? "measurement gap" : pct(p.efficiency)}</td>
                     <td class="num">{pct(p.singleShare)}</td>
                   </tr>
                 ))}
@@ -146,7 +146,7 @@ const sec = (v: number) => (v >= 10 ? v.toFixed(1) : v >= 0.1 ? v.toFixed(2) : v
             </table>
           </div>
         </details>
-        {lastRun ? <p class="bench-legend">Efficiency: CPU time over wall time times threads. One thread: share of the wall time with at most one thread busy; it is meaningful on a quiet host only, and not measured without <code>/proc</code>.</p> : null}
+        {lastRun ? <p class="bench-legend">Efficiency: CPU time over wall time times threads; a row whose CPU time is above its wall time times the threads (plus 5 %) is a measurement gap and has none. One thread: share of the wall time with at most one thread busy; it is meaningful on a quiet host only, and not measured without <code>/proc</code>.</p> : null}
         </>) : null}
       </section>
     );

@@ -16,6 +16,9 @@ export interface StepPhase {
   cpu_s: number;
   /** The time with at most one thread busy; absent where the host has no `/proc`. */
   one_thread_s?: number;
+  /** Set where the CPU time is above the wall time times the threads (plus 5 %): the two were not
+   *  measured over the same work, so there is no efficiency. */
+  measurement_gap?: boolean;
 }
 
 export interface Row {
