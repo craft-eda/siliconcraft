@@ -23,6 +23,9 @@ use super::{ClockTree, Mode};
 
 /// The opacity of what is outside the selected subtree.
 pub const DIMMED: f32 = 0.28;
+/// The width of an edge in points (a physical pixel is thinner than the eye picks out on a
+/// screen with a high pixel density).
+pub const LINE_POINTS: f32 = 1.5;
 /// How much the layout under the layer is dimmed.
 pub const LAYOUT_DIM: f32 = 0.5;
 
@@ -77,7 +80,7 @@ pub fn color_of(stops: &[egui::Color32; 3], v: f32, max: f32) -> egui::Color32 {
 
 /// The parameters of the frame for the GPU, or none while the layer is off.
 #[must_use]
-pub fn draw_params(ct: &ClockTree, style: &OverlayStyle) -> Option<CtreeDraw> {
+pub fn draw_params(ct: &ClockTree, style: &OverlayStyle, ppp: f32) -> Option<CtreeDraw> {
     if !layer_on(ct) {
         return None;
     }
@@ -107,17 +110,9 @@ pub fn draw_params(ct: &ClockTree, style: &OverlayStyle) -> Option<CtreeDraw> {
         selection,
         hidden,
         sinks: ct.show_sinks,
-        line_px: 1.0,
+        line_px: LINE_POINTS * ppp,
+        layout_dim: rgba(style.back.gamma_multiply(LAYOUT_DIM)),
     })
-}
-
-/// Under the cell outlines: the layout dims while the layer is on (the timing path dims it
-/// already when it is shown).
-pub fn under(painter: &Painter, rect: Rect, c: &Connected, style: &OverlayStyle) {
-    if !layer_on(&c.ctree) || crate::timing::view::drawn(c).is_some() {
-        return;
-    }
-    Overlay::new(painter, *style).dim(rect, LAYOUT_DIM);
 }
 
 /// Over the layout: the nodes of the cut with their glyph, the selected one outlined and named,
@@ -246,12 +241,12 @@ mod tests {
         let style = crate::view_style::overlay_style(&egui::Context::default());
         let mut ct = model();
         // Everything off but nothing hidden at first: the layer is on once the trees are known.
-        assert!(draw_params(&ct, &style).is_some());
+        assert!(draw_params(&ct, &style, 1.0).is_some());
         assert!(
-            draw_params(&ClockTree::new("c"), &style).is_none(),
+            draw_params(&ClockTree::new("c"), &style, 1.0).is_none(),
             "no build, no layer"
         );
-        let a = draw_params(&ct, &style).unwrap();
+        let a = draw_params(&ct, &style, 1.0).unwrap();
         assert_eq!(
             (a.kind, a.hidden, a.sinks, a.selection.clone()),
             (2, 0, true, None)
@@ -261,21 +256,21 @@ mod tests {
         ct.edge = Edge::Fall;
         ct.show_sinks = false;
         ct.hidden.insert(1);
-        let b = draw_params(&ct, &style).unwrap();
+        let b = draw_params(&ct, &style, 1.0).unwrap();
         assert_eq!((b.kind, b.hidden, b.sinks), (1, 0b10, false));
         // All trees off: no layer.
         ct.hidden.insert(0);
-        assert!(draw_params(&ct, &style).is_none());
+        assert!(draw_params(&ct, &style, 1.0).is_none());
         ct.hidden.clear();
         // A selection is its tree and the runs of its subtree; until the subtree arrives, itself.
         ct.sel = Some(7);
         assert_eq!(
-            draw_params(&ct, &style).unwrap().selection,
+            draw_params(&ct, &style, 1.0).unwrap().selection,
             Some((0, vec![[7, 8]]))
         );
         ct.sub = Some((7, serde_json::from_value(json!({"tree": 0, "root": "a", "clocks": [], "levels": 1, "sinks": 1, "gates": 0, "buffers": 0, "inverters": 0, "runs": [[7, 8], [20, 25]]})).unwrap()));
         assert_eq!(
-            draw_params(&ct, &style).unwrap().selection,
+            draw_params(&ct, &style, 1.0).unwrap().selection,
             Some((0, vec![[7, 8], [20, 25]]))
         );
         // The scale ends at the latest sink of the tree, at least one ps.

@@ -1052,4 +1052,6 @@ pub fn pick(tile: &Tile, p: [f64; 2], tol: f64, shows: &dyn Fn(Kind) -> bool) ->
 }
 
 #[cfg(test)]
+mod render;
+#[cfg(test)]
 mod tests;

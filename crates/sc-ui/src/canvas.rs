@@ -706,7 +706,7 @@ pub fn show(
     let mut shown = shown_groups(&c.tech_on, &c.core.meta().groups);
     // The clock tree layer is one more group of the same pipeline.
     let overlay_style = crate::view_style::overlay_style(&ctx);
-    let ctree = crate::ctree::tilelayer::draw_params(&c.ctree, &overlay_style);
+    let ctree = crate::ctree::tilelayer::draw_params(&c.ctree, &overlay_style, ppp as f32);
     c.core.set_ctree_build(c.ctree.build());
     if ctree.is_some() {
         shown.push(crate::tiles::CTREE_GROUP);
@@ -830,7 +830,6 @@ pub fn show(
     c.want_window(view);
     crate::netdraw::under(&painter, rect, c, &overlay_style);
     crate::timing::view::under(&painter, rect, c, &overlay_style);
-    crate::ctree::tilelayer::under(&painter, rect, c, &overlay_style);
     // The net overlay and the selection.
     if let Some(h) = &c.highlight {
         for r in &h.rects {

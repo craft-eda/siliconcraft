@@ -1,0 +1,339 @@
+//! The clock tree layer through the real pipeline on a software adapter: the core plans, fetches
+//! and caches the layout tile and the clock tree tile, the paint callback uploads them and draws
+//! them in the order of the plan into a texture, and the pixels are read back. A machine without
+//! an adapter (no Vulkan or Metal) skips the test, so it runs where a software adapter exists
+//! (`VK_ICD_FILENAMES` pointing at lavapipe).
+
+use std::future::Future;
+use std::pin::pin;
+use std::sync::Arc;
+use std::task::{Context, Poll, Waker};
+
+use egui_wgpu::wgpu;
+use egui_wgpu::{CallbackResources, CallbackTrait, ScreenDescriptor};
+use sc_tiles::ctree::{CtreeTile, Point, Segment};
+use sc_tiles::{Feature, Kind, Layer, Tile, TileId, World};
+
+use super::gpu::{CtreeDraw, GpuState, LayerStyle, SLOTS, TileCallback};
+use super::source::TileSource;
+use super::{CTREE_GROUP, ClientMeta, Core, Visibility};
+
+const SIZE: u32 = 256;
+const CID: &str = "cc";
+
+fn block_on<F: Future>(f: F) -> F::Output {
+    let mut f = pin!(f);
+    let mut cx = Context::from_waker(Waker::noop());
+    loop {
+        if let Poll::Ready(v) = f.as_mut().poll(&mut cx) {
+            return v;
+        }
+        std::thread::yield_now();
+    }
+}
+
+fn device() -> Option<(wgpu::Device, wgpu::Queue)> {
+    let instance = wgpu::Instance::default();
+    let adapter =
+        block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).ok()?;
+    block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).ok()
+}
+
+struct Src {
+    layout: Vec<u8>,
+    ct: Vec<u8>,
+}
+
+impl TileSource for Src {
+    fn get(&self, _: &str, _: u16, _: TileId) -> Result<Option<Vec<u8>>, String> {
+        Ok(Some(self.layout.clone()))
+    }
+    fn get_named(&self, _: &str, group: &str, _: TileId) -> Result<Option<Vec<u8>>, String> {
+        assert_eq!(group, "ctree-1");
+        Ok(Some(self.ct.clone()))
+    }
+}
+
+fn style(fill: [f32; 4], stroke: [f32; 4]) -> LayerStyle {
+    LayerStyle {
+        stroke,
+        fill,
+        pattern_color: stroke,
+        pattern: 7,
+        cut: false,
+        tier: 1,
+        boost: 1.0,
+        outline: 0.0,
+    }
+}
+
+fn pixel(px: &[u8], x: u32, y: u32) -> [u8; 4] {
+    let i = ((y * SIZE + x) * 4) as usize;
+    [px[i], px[i + 1], px[i + 2], px[i + 3]]
+}
+
+/// Renders the scene and returns the pixels (row 0 at the top).
+fn render(with_layer: bool, hidden_tree0: bool) -> Option<Vec<u8>> {
+    let (device, queue) = device()?;
+    let world = World {
+        origin: [0, 0],
+        log2_side: 20,
+        zmax: 6,
+    };
+    // The layout: one big instance across the view. The clock tree: an elbow and a sink.
+    let object = (2u64 << 56) | 1;
+    let layout = sc_tiles::encode(&Tile {
+        id: TileId { z: 0, x: 0, y: 0 },
+        vectors: vec![(
+            Layer {
+                kind: Kind::Instances,
+                tech: Layer::NONE,
+            },
+            vec![Feature {
+                layer: Layer {
+                    kind: Kind::Instances,
+                    tech: Layer::NONE,
+                },
+                object,
+                rect: [100_000, 100_000, 400_000, 400_000],
+            }],
+        )],
+        rasters: vec![],
+        labels: vec![],
+    });
+    let ct = sc_tiles::ctree::encode(&CtreeTile {
+        id: None,
+        segments: vec![Segment {
+            tree: 0,
+            node: 1,
+            at: [200_000, 300_000, 300_000, 200_000],
+            arrival: [100.0; 4],
+        }],
+        points: vec![Point {
+            tree: 0,
+            node: 2,
+            at: [300_000, 200_000],
+            arrival: [100.0; 4],
+        }],
+    });
+    let meta = ClientMeta {
+        dbu_per_micron: None,
+        cid: CID.into(),
+        world,
+        die: None,
+        groups: vec![sc_tiles::PLACEMENT],
+        tech: Vec::new(),
+        tech_cut: Vec::new(),
+        tech_dir: Vec::new(),
+        tech_routing: Vec::new(),
+        tech_kinds: Vec::new(),
+        sizes: Vec::new(),
+    };
+    let mut core = Core::new(
+        Arc::new(Src { layout, ct }),
+        meta,
+        2,
+        1 << 26,
+        Arc::new(|| {}),
+    );
+    core.set_groups(&[sc_tiles::PLACEMENT, CTREE_GROUP]);
+    core.set_ctree_build(Some(1));
+    // 1 px = 1000 DBU: the view is 256 000 DBU across, centred on the elbow.
+    let cam = super::Camera {
+        center: [250_000.0, 250_000.0],
+        scale: 0.001,
+    };
+    let view = [f64::from(SIZE); 2];
+    let mut plan = core.plan(&cam, view, 1.0, 0.0);
+    for t in 1..2000 {
+        core.poll(f64::from(t));
+        plan = core.plan(&cam, view, 1.0, f64::from(t));
+        let mut has = |g: u16| {
+            plan.draws
+                .iter()
+                .any(|d| d.group == g && core.loaded(g, d.source).is_some())
+        };
+        if has(sc_tiles::PLACEMENT) && has(CTREE_GROUP) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    assert!(
+        plan.draws.iter().any(|d| d.group == CTREE_GROUP),
+        "the plan draws the clock tree"
+    );
+    let work = core.take_gpu_work();
+    let dark = [0.0, 0.0, 0.0, 1.0];
+    let mut placement = [style(dark, [0.5, 0.0, 0.5, 1.0]); SLOTS];
+    for p in &mut placement {
+        p.pattern = 0;
+    }
+    if !with_layer {
+        placement = [style([0.0; 4], [0.0; 4]); SLOTS];
+    }
+    let cb = TileCallback {
+        world,
+        work,
+        draws: plan.draws.clone(),
+        scale: 0.001,
+        ppp: 1.0,
+        hatch: 0.3,
+        view: [SIZE as f32; 2],
+        vis: Visibility {
+            mask: [true; SLOTS],
+            tech_on: Default::default(),
+            tech_off: Default::default(),
+            signal: true,
+            power: true,
+            obstructions: false,
+        },
+        placement,
+        tech: Vec::new(),
+        unknown: sc_render::GeometryStyle::outline(egui::Color32::WHITE),
+        routing: Vec::new(),
+        sizes: Vec::new(),
+        ctree: Some(CtreeDraw {
+            stops: [
+                [1.0, 0.0, 0.0, 1.0],
+                [0.0, 1.0, 0.0, 1.0],
+                [0.0, 0.0, 1.0, 1.0],
+            ],
+            max_ps: 100.0,
+            kind: 2,
+            dim: 0.28,
+            selection: None,
+            hidden: u32::from(hidden_tree0),
+            sinks: true,
+            line_px: 2.0,
+            layout_dim: [0.5, 0.5, 0.5, 0.5],
+        }),
+        center: cam.center,
+        origin_px: [0.0, 0.0],
+    };
+    let format = wgpu::TextureFormat::Rgba8Unorm;
+    let mut resources = CallbackResources::default();
+    resources.insert(GpuState::new(&device, format));
+    let tex = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("target"),
+        size: wgpu::Extent3d {
+            width: SIZE,
+            height: SIZE,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let view_t = tex.create_view(&wgpu::TextureViewDescriptor::default());
+    let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+    let screen = ScreenDescriptor {
+        size_in_pixels: [SIZE, SIZE],
+        pixels_per_point: 1.0,
+    };
+    let _ = cb.prepare(&device, &queue, &screen, &mut enc, &mut resources);
+    {
+        let mut pass = enc
+            .begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("frame"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view_t,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color {
+                            r: 0.5,
+                            g: 0.5,
+                            b: 0.5,
+                            a: 1.0,
+                        }),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            })
+            .forget_lifetime();
+        let rect =
+            egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(SIZE as f32, SIZE as f32));
+        let info = egui::PaintCallbackInfo {
+            viewport: rect,
+            clip_rect: rect,
+            pixels_per_point: 1.0,
+            screen_size_px: [SIZE, SIZE],
+        };
+        cb.paint(info, &mut pass, &resources);
+    }
+    let bytes_per_row = SIZE * 4;
+    let buf = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("readback"),
+        size: u64::from(bytes_per_row * SIZE),
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    enc.copy_texture_to_buffer(
+        tex.as_image_copy(),
+        wgpu::TexelCopyBufferInfo {
+            buffer: &buf,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(bytes_per_row),
+                rows_per_image: Some(SIZE),
+            },
+        },
+        wgpu::Extent3d {
+            width: SIZE,
+            height: SIZE,
+            depth_or_array_layers: 1,
+        },
+    );
+    queue.submit([enc.finish()]);
+    let slice = buf.slice(..);
+    slice.map_async(wgpu::MapMode::Read, |r| r.expect("map"));
+    let _ = device.poll(wgpu::PollType::wait_indefinitely());
+    let data = slice.get_mapped_range().expect("mapped").to_vec();
+    Some(data)
+}
+
+/// The sink sits at (300000, 200000): x = 128 + 50, y = 128 + 50 on the screen.
+#[test]
+fn the_clock_tree_is_drawn_over_the_layout() {
+    let Some(px) = render(true, false) else {
+        eprintln!("no adapter: skipped");
+        return;
+    };
+    // The layout fills the area under the sink black; the sink glyph is on top of it.
+    let sink = pixel(&px, 178, 178);
+    assert!(
+        sink[0] > 100 || sink[1] > 100 || sink[2] > 100,
+        "sink drawn over the layout: {sink:?} (grey is {:?})",
+        pixel(&px, 5, 5)
+    );
+    // The row of the edge, along y of the parent (300000 -> y = 128 - 50 = 78).
+    let edge = pixel(&px, 150, 78);
+    assert!(
+        edge[0] > 100 || edge[1] > 100 || edge[2] > 100,
+        "edge drawn over the layout: {edge:?}"
+    );
+    // A pixel of the layout without the tree is dimmed: black under half grey.
+    let under = pixel(&px, 120, 160);
+    assert!(
+        under[..3].iter().all(|v| (60..=68).contains(v)),
+        "{under:?}"
+    );
+    // The tree is not under the dim: its colour is the full stop, not half of it.
+    assert!(sink[2] >= 250, "{sink:?}");
+}
+
+#[test]
+fn a_hidden_tree_is_not_drawn() {
+    let Some(px) = render(true, true) else {
+        return;
+    };
+    let sink = pixel(&px, 178, 178);
+    assert!(sink[..3].iter().all(|v| (60..=68).contains(v)), "{sink:?}");
+}

@@ -369,6 +369,10 @@ pub struct CtreeDraw {
     pub sinks: bool,
     /// The width of an edge in physical pixels.
     pub line_px: f32,
+    /// The canvas colour at the strength the layout is dimmed with (straight RGBA): a quad of it
+    /// is drawn over the layout and under the layer, in the same pass, so the layer is never
+    /// under it. A zero alpha draws none.
+    pub layout_dim: [f32; 4],
 }
 
 impl CtreeDraw {
@@ -421,6 +425,8 @@ struct GpuTile {
 
 #[derive(Clone, Copy)]
 struct Prepared {
+    /// The dimming quad of the layout under the clock tree layer.
+    dim: bool,
     ct: bool,
     group: u16,
     source: TileId,
@@ -435,6 +441,8 @@ pub struct GpuState {
     vector: wgpu::RenderPipeline,
     ctree: wgpu::RenderPipeline,
     raster: wgpu::RenderPipeline,
+    /// One rectangle far larger than any view, in coordinates from the camera centre.
+    dim: wgpu::Buffer,
     ubuf: wgpu::Buffer,
     ubuf_size: u64,
     ubind: wgpu::BindGroup,
@@ -625,6 +633,11 @@ impl GpuState {
             vector,
             ctree,
             raster,
+            dim: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("layout dim"),
+                contents: bytemuck::cast_slice(&[[-1.0e8_f32, -1.0e8, 2.0e8, 2.0e8]]),
+                usage: wgpu::BufferUsages::VERTEX,
+            }),
             ubuf,
             ubuf_size,
             ubind,
@@ -877,6 +890,7 @@ impl CallbackTrait for TileCallback {
         let mut bytes: Vec<u8> = Vec::new();
         let align = state.align as usize;
         let mut count = 0u32;
+        let mut dimmed = false;
         for d in &self.draws {
             let Some(tile) = state.res.tiles.get(&(d.group, d.source)) else {
                 continue;
@@ -885,6 +899,42 @@ impl CallbackTrait for TileCallback {
                 let (Some(cd), Some((_, n))) = (&self.ctree, &tile.ct) else {
                     continue;
                 };
+                if !dimmed && cd.layout_dim[3] > 0.0 {
+                    // Once, after the layout and before the first piece of the layer.
+                    dimmed = true;
+                    let base = Uniform {
+                        offset: [0.0; 2],
+                        view: self.view,
+                        scale: self.scale,
+                        tile_size: 0.0,
+                        phase: [0.0; 2],
+                        stroke: [0.0; 4],
+                        fill: cd.layout_dim,
+                        pcolor: [0.0; 4],
+                        boost: 1.0,
+                        pattern: 0,
+                        flags: 0,
+                        tier: 0,
+                        offset_lo: [0.0; 2],
+                        ext_px: 1.0,
+                        outline_px: 0.0,
+                        runs: [[0; 4]; 16],
+                    };
+                    let at = bytes.len();
+                    bytes.extend_from_slice(bytemuck::bytes_of(&base));
+                    bytes.resize(at + align, 0);
+                    state.frame.push(Prepared {
+                        dim: true,
+                        ct: false,
+                        group: d.group,
+                        source: d.source,
+                        layer: 0,
+                        raster: false,
+                        uoffset: at as u32,
+                        clip: [0, 0, self.view[0] as i32, self.view[1] as i32],
+                    });
+                    count += 1;
+                }
                 if *n == 0 {
                     continue;
                 }
@@ -911,6 +961,7 @@ impl CallbackTrait for TileCallback {
                 bytes.extend_from_slice(bytemuck::bytes_of(&u));
                 bytes.resize(at + align, 0);
                 state.frame.push(Prepared {
+                    dim: false,
                     ct: true,
                     group: d.group,
                     source: d.source,
@@ -968,6 +1019,7 @@ impl CallbackTrait for TileCallback {
                     bytes.extend_from_slice(bytemuck::bytes_of(&u));
                     bytes.resize(at + align, 0);
                     state.frame.push(Prepared {
+                        dim: false,
                         ct: false,
                         group: d.group,
                         source: d.source,
@@ -1006,6 +1058,19 @@ impl CallbackTrait for TileCallback {
         let vp = info.viewport_in_pixels();
         let clip = info.clip_rect_in_pixels();
         for p in &state.frame {
+            if p.dim {
+                let (x0, y0) = (vp.left_px.max(clip.left_px), vp.top_px.max(clip.top_px));
+                let x1 = (vp.left_px + p.clip[2]).min(clip.left_px + clip.width_px);
+                let y1 = (vp.top_px + p.clip[3]).min(clip.top_px + clip.height_px);
+                if x1 > x0 && y1 > y0 {
+                    pass.set_scissor_rect(x0 as u32, y0 as u32, (x1 - x0) as u32, (y1 - y0) as u32);
+                    pass.set_bind_group(0, &state.ubind, &[p.uoffset]);
+                    pass.set_pipeline(&state.vector);
+                    pass.set_vertex_buffer(0, state.dim.slice(..));
+                    pass.draw(0..6, 0..1);
+                }
+                continue;
+            }
             let Some(tile) = state.res.tiles.get(&(p.group, p.source)) else {
                 continue;
             };
@@ -1148,6 +1213,7 @@ mod tests {
             hidden: 0b100,
             sinks: true,
             line_px: 1.0,
+            layout_dim: [0.0; 4],
         };
         let u = d.uniform(&base);
         assert_eq!((u.stroke[0], u.fill[0], u.pcolor[0]), (0.1, 0.2, 0.3));
