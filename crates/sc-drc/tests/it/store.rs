@@ -293,3 +293,39 @@ fn a_local_engine_gives_the_pieces_of_the_engine_of_every_shape() {
     }
     assert!(seen > 200, "{seen}");
 }
+
+#[test]
+fn a_local_engine_without_a_shape_does_not_see_it_and_sees_every_other() {
+    // Two shapes of different owners 50 apart on layer 0 (spacing 100): the engine of both
+    // holds the violation; the engine without the second shape (the one whole `Shape` value in
+    // the sorted skip list: layer, owner, rectangle and class all count) holds none. A shape that
+    // differs in any field, such as the same rectangle of another owner, stays.
+    let a = Shape {
+        layer: 0,
+        owner: Owner::Net(1),
+        rect: rect(0, 0, 400, 100),
+        class: Class::Routed,
+    };
+    let b = Shape {
+        layer: 0,
+        owner: Owner::Net(2),
+        rect: rect(450, 0, 850, 100),
+        class: Class::Routed,
+    };
+    let s = Store::build(rules(), vec![a, b], Scope::Routed).unwrap();
+    let q = rect(-500, -500, 1500, 500);
+    let both = s.local_engine(q).unwrap();
+    assert_ne!(both.check_region(q).len(), 0);
+    let none: &[Shape] = &[];
+    let held = s.local_engine_without(q, none).unwrap();
+    assert_ne!(held.check_region(q).len(), 0);
+    let without = s.local_engine_without(q, &[b]).unwrap();
+    assert_eq!(without.check_region(q).len(), 0);
+    // The same rectangle with another owner is another shape: not skipped.
+    let other = Shape {
+        owner: Owner::Net(3),
+        ..b
+    };
+    let held = s.local_engine_without(q, &[other]).unwrap();
+    assert_ne!(held.check_region(q).len(), 0);
+}

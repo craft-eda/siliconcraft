@@ -27,7 +27,8 @@ pub struct Problem {
 pub struct Selected {
     /// Per pin the position of the chosen route among its routes; 0 for a pin without routes.
     pub choice: Vec<u32>,
-    /// The components no conflict-free choice exists for; their pins took the choice of fewest conflicts (by local search).
+    /// The components no conflict-free choice exists for; their pins took the choice of fewest
+    /// conflicts (by local search).
     pub unsat_components: u32,
     /// The components a solver ran on.
     pub solved_components: u32,

@@ -127,8 +127,7 @@ sc_api::knobs! {
         /// until a pin has this many, so the router can end where the published kinds allow. The
         /// larger of `points` and `candidates` is the target; a value of 3 or less is the
         /// published search alone. Every stored point is a line of the window graph, so the
-        /// nodes of a window grow with the square of the points: 16 points per pin took 8 GiB
-        /// and 8 times the first pass of 3, and left 2.3 times the violations (see the page).
+        /// nodes of a window grow with the square of the points.
         candidates: i64 = 3, range(1, 64), proposed, experimental, semantic;
         /// The access patterns per unique instance.
         patterns: i64 = 3, range(1, 16), literature("Kahng, Wang and Xu, DAC 2020, p. 5, footnote 2: up to three"), experimental, semantic;

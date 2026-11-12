@@ -320,20 +320,20 @@ fn joined(i: &DetailedInput, r: &DetailedResult, k: usize) -> bool {
 }
 
 #[test]
-fn an_off_track_pin_reaches_the_row_of_the_other_pin_by_a_wrong_way_step() {
-    // Tracks at 100 + 200 k: y = 550 is on none. The point has its own row; the pins are on two
-    // rows, so a step on the layer joins them.
+fn an_off_track_pin_leaves_along_its_own_row_and_is_joined_to_the_other_pin() {
+    // Tracks at 100 + 200 k: y = 550 is on none. The point has its own row and leaves along it.
     let i = input(1, vec![net(7, vec![term(300, 550, 0), term(1500, 500, 0)])]);
     let e = store_of(tech(|_| {}), Vec::new());
     let r = pass(&i, &e, &options());
     assert_eq!(r.opens, Vec::<u32>::new());
-    let stub = r.routes[0]
-        .wires
-        .iter()
-        .find(|w| w.a.x == w.b.x && w.a.x == 300);
-    let stub = stub.expect("a wrong-way step at x = 300");
-    assert_eq!(stub.a.y.min(stub.b.y), 500);
-    assert_eq!(stub.a.y.max(stub.b.y), 550);
+    assert!(
+        r.routes[0].wires.iter().any(|w| w.layer == 0
+            && w.a.y == 550
+            && w.b.y == 550
+            && (w.a.x == 300 || w.b.x == 300)),
+        "{:?}",
+        r.routes[0]
+    );
     assert!(joined(&i, &r, 0));
 }
 
@@ -346,6 +346,28 @@ fn a_pin_on_the_top_layer_off_every_track_is_joined() {
     let r = pass(&i, &e, &options());
     assert_eq!(r.opens, Vec::<u32>::new());
     assert!(joined(&i, &r, 0));
+}
+
+#[test]
+fn a_planar_point_off_the_tracks_gets_no_via_of_its_own_when_a_way_on_tracks_exists() {
+    // Two pins on `m1` with no via of their own and no other point, both off every track along
+    // x (x = 450). A via at the point would put a pad on the pin that no rule check of the access
+    // analysis saw, so it costs a short: the route leaves along the row to the track and joins
+    // there. Without the price the stack at x = 450 is cheaper.
+    let mut i = input(1, vec![net(7, vec![term(450, 550, 0), term(450, 750, 0)])]);
+    // `m2` has one track, 650 away, so the way on tracks costs more than a stack at x = 450 and
+    // less than the price of the two vias.
+    i.layers[1].tracks = vec![1100];
+    let e = store_of(tech(|_| {}), Vec::new());
+    let o = DetailedOptions {
+        wrong_way_factor: 12,
+        ..options()
+    };
+    let r = pass(&i, &e, &o);
+    assert_eq!(r.opens, Vec::<u32>::new());
+    assert!(joined(&i, &r, 0));
+    let at450: Vec<_> = r.routes[0].vias.iter().filter(|v| v.at.x == 450).collect();
+    assert!(at450.is_empty(), "{:?}", r.routes[0]);
 }
 
 #[test]
@@ -379,6 +401,26 @@ fn pieces_in_two_windows_meet_at_one_point_on_the_edge() {
     // The window with the earlier colour chose the track of the pins: one straight line.
     assert_eq!(r.routes[0].vias, []);
     assert_eq!(length(&r.routes[0]), 7800);
+}
+
+#[test]
+fn a_net_with_pins_off_the_tracks_is_joined_across_two_windows_without_wrong_way_steps() {
+    // `m1` has no wrong-way steps (factor 0). Both pins are on the row 520, which is no track; the
+    // crossing between the windows is on a track, and each window joins its pin to it.
+    let mut n = net(1, vec![term(100, 520, 0), term(7900, 520, 0)]);
+    n.wires.push((0, 0, 0, 3));
+    let i = input(4, vec![n]);
+    let e = store_of(tech(|_| {}), Vec::new());
+    let o = DetailedOptions {
+        window_cost: 1,
+        window_min: 1,
+        ..options()
+    };
+    let r = pass(&i, &e, &o);
+    assert!(r.stats.windows > 1, "{:?}", r.stats);
+    assert!(r.stats.crossings > 0, "{:?}", r.stats);
+    assert_eq!(r.opens, Vec::<u32>::new());
+    assert!(joined(&i, &r, 0), "{:?}", r.routes[0]);
 }
 
 #[test]

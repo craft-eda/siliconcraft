@@ -236,6 +236,9 @@ pub struct DetailedStats {
     pub max_states: u64,
     /// Pieces whose search found no path.
     pub failed_pieces: u64,
+    /// The windows of the first pass that needed more search states than a window may hold
+    /// (`RTE0040`); their nets are open.
+    pub too_large_windows: u64,
     /// Wire ends extended for the minimum area.
     pub extended: u64,
     /// Searches of the check and reroute loop of the first pass (also in `searches`).
@@ -709,6 +712,7 @@ pub fn route(
         stats.max_nodes = stats.max_nodes.max(r.nodes);
         stats.max_states = stats.max_states.max(r.states);
         stats.failed_pieces += r.failed.len() as u64;
+        stats.too_large_windows += u64::from(r.too_large);
         stats.extended += r.extended;
         stats.queue_searches += r.queue_searches;
         stats.queue_changed += r.queue_changed;
@@ -802,6 +806,15 @@ pub fn route(
             opens.push(k as u32);
         }
     }
+    if stats.too_large_windows > 0 {
+        notes.push(Diagnostic::new(
+            crate::codes::WINDOW_TOO_LARGE,
+            format!(
+                "{} windows of the first pass need more search states than a window may hold; their nets are open",
+                stats.too_large_windows
+            ),
+        ));
+    }
     Ok(DetailedResult {
         routes,
         opens,
@@ -809,6 +822,44 @@ pub fn route(
         repair: report,
         notes,
     })
+}
+
+/// The shapes the preferred vias of the pins that the `earlier` windows took to another point
+/// held, sorted: the reservation of a preferred via against other nets ends when its net is
+/// routed `[@tritonroute21, ms p. 8]`, so a later window reads none of them.
+fn released_vias(input: &DetailedInput, earlier: &[&window::WindowOut]) -> Vec<sc_drc::Shape> {
+    let mut released: Vec<sc_drc::Shape> = Vec::new();
+    let mut moved: Vec<(u32, u32)> = Vec::new();
+    for e in earlier {
+        for c in &e.chosen {
+            let net = &input.nets[c.net as usize];
+            let pref = net.terminals[c.pin as usize];
+            if pref != c.at {
+                released.extend(window::via_shapes(input, net.id, &pref));
+                moved.push((c.net, c.pin));
+            }
+        }
+    }
+    // A shape that a pin of the same net that stays still holds (two pins of a net on one pad) is
+    // not released.
+    let mut kept: Vec<sc_drc::Shape> = Vec::new();
+    for net in moved
+        .iter()
+        .map(|m| m.0)
+        .collect::<std::collections::BTreeSet<_>>()
+    {
+        let n = &input.nets[net as usize];
+        for (pin, t) in n.terminals.iter().enumerate() {
+            if !moved.contains(&(net, pin as u32)) {
+                kept.extend(window::via_shapes(input, n.id, t));
+            }
+        }
+    }
+    kept.sort_unstable();
+    released.retain(|s| kept.binary_search(s).is_err());
+    released.sort_unstable();
+    released.dedup();
+    released
 }
 
 /// The input of the steps after the windows: the nets with the terminal of each pin in `picks`
@@ -819,25 +870,6 @@ pub fn route(
 /// Memory beyond the input: this second copy holds the terminals of every net (their count
 /// times the size of a `Terminal`, 16 bytes each, plus a header per net) until the end of the
 /// pass; the alternative points and the guides are not copied.
-/// The shapes the preferred vias of the pins that the `earlier` windows took to another point
-/// held, sorted: the reservation of a preferred via against other nets ends when its net is
-/// routed `[@tritonroute21, ms p. 8]`, so a later window reads none of them.
-fn released_vias(input: &DetailedInput, earlier: &[&window::WindowOut]) -> Vec<sc_drc::Shape> {
-    let mut released: Vec<sc_drc::Shape> = Vec::new();
-    for e in earlier {
-        for c in &e.chosen {
-            let net = &input.nets[c.net as usize];
-            let pref = net.terminals[c.pin as usize];
-            if pref != c.at {
-                released.extend(window::via_shapes(input, net.id, &pref));
-            }
-        }
-    }
-    released.sort_unstable();
-    released.dedup();
-    released
-}
-
 fn with_picks(
     input: &DetailedInput,
     picks: &[window::Pick],
@@ -1209,5 +1241,44 @@ mod tests {
         assert_eq!(got.len(), 1, "{got:?}");
         assert_eq!(got[0].owner, sc_drc::Owner::Net(7));
         assert_eq!(got[0].rect, rect(250, 450, 350, 550));
+    }
+
+    #[test]
+    fn a_pad_that_another_pin_of_the_net_still_holds_is_not_released() {
+        // Two pins of net 7 on one pad (300, 500); the first moves, the second stays: the pad is
+        // still the second's.
+        let input = DetailedInput {
+            vias: vec![crate::access::AccessVia {
+                name: "v".to_owned(),
+                default: true,
+                bottom: 0,
+                cut: 1,
+                top: 2,
+                pieces: vec![Piece {
+                    layer: 0,
+                    rect: sc_core::geom::Rect {
+                        lo: Point { x: -50, y: -50 },
+                        hi: Point { x: 50, y: 50 },
+                    },
+                }],
+            }],
+            nets: vec![DetailedNet {
+                id: 7,
+                terminals: vec![pad(300, 500), pad(300, 500)],
+                alts: vec![Vec::new(), Vec::new()],
+                wires: Vec::new(),
+                vias: Vec::new(),
+            }],
+            ..DetailedInput::default()
+        };
+        let out = window::WindowOut {
+            chosen: vec![window::Pick {
+                net: 0,
+                pin: 0,
+                at: pad(300, 700),
+            }],
+            ..window::WindowOut::default()
+        };
+        assert_eq!(released_vias(&input, &[&out]).len(), 0);
     }
 }

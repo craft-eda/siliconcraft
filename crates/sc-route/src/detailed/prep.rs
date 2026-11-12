@@ -49,6 +49,14 @@ use super::{DetailedNet, GWire};
 /// The cost of a terminal in guide cells: a pin costs about a short search more than a guide
 /// cell.
 pub(super) const PIN_COST: u32 = 4;
+/// The cost of another access point of a terminal that is off the tracks, in guide cells. Such a
+/// point adds a line of its own on its layer and its coordinate on the one next to it, so the
+/// nodes of a window grow with the square of its points: a window of cost `window_cost` holds at
+/// most `window_cost / POINT_COST` of them, hence at most that many lines more than the tracks,
+/// and the split sees them (`window_min` bounds a side, not the points: a window of the
+/// smallest side with more points than that cannot be cut and reports `RTE0040` if it is too
+/// large).
+pub(super) const POINT_COST: u32 = 2;
 /// Nets per task of the passes over nets.
 const NET_GRAIN: usize = 1 << 10;
 
@@ -74,6 +82,9 @@ pub(super) struct NetGuide {
     pub cells: Vec<(u8, u16, u16)>,
     /// The `GCell` of each terminal.
     pub term_cell: Vec<(u16, u16)>,
+    /// The other stored access points of each terminal that are off the tracks: each is a line of
+    /// the window graph.
+    pub term_alts: Vec<u32>,
     /// The mean of the terminals.
     pub wish: Point,
 }
@@ -177,10 +188,21 @@ pub(super) fn guide_of(kit: &Kit<'_>, net: &DetailedNet) -> NetGuide {
             .sum::<i64>()
             / n) as i32
     };
+    // Only a point off the tracks adds a line; one on a track adds none.
+    let term_alts = (0..net.terminals.len())
+        .map(|k| {
+            net.alts.get(k).map_or(0, |a| {
+                a.iter()
+                    .filter(|t| !super::window::on_tracks(kit, t))
+                    .count() as u32
+            })
+        })
+        .collect();
     NetGuide {
         wires: merged,
         cells,
         term_cell,
+        term_alts,
         wish: Point {
             x: sum(|p| p.x),
             y: sum(|p| p.y),
@@ -209,8 +231,8 @@ pub(super) fn cost_grid(
             for &(_, x, y) in &g.cells {
                 add(x, y, 1);
             }
-            for &(x, y) in &g.term_cell {
-                add(x, y, PIN_COST);
+            for (&(x, y), &alts) in g.term_cell.iter().zip(&g.term_alts) {
+                add(x, y, PIN_COST + POINT_COST * alts);
             }
         }
         Ok(())

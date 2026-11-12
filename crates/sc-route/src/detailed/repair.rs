@@ -118,7 +118,7 @@ use super::graph::{Kit, LayerUse, Marks, WindowGraph};
 use super::prep::{NetGuide, Piece, Window as PrepWindow, cell_of, gap};
 use super::window::{
     Context, Extra, FixedTerm, Own, PieceRoute, Prices, Router, Search, Term, WindowOut,
-    fix_min_area, force_point, grow_tree, grown, mark_engine, mark_route, moved, on_tracks,
+    fix_min_area, forbid_planar, force_point, grow_tree, grown, mark_engine, mark_route, moved,
     touches, use_cells, via_clean_in, via_pad, via_shapes as terminal_shapes,
 };
 use super::{DetailedInput, DetailedOptions, RoutedNet, RoutedVia, RoutedWire, Terminal};
@@ -1485,6 +1485,7 @@ fn route_plans(
         .map(|i| LayerUse {
             used: vec![false; if i.horizontal { size.1 } else { size.0 }],
             forced: Vec::new(),
+            coords: Vec::new(),
         })
         .collect();
     for p in plans {
@@ -1512,7 +1513,9 @@ fn route_plans(
     }
     let mut graph = WindowGraph::build(kit, w.rect, w.lo, size, &uses);
     if graph.too_large {
-        return (none, 0, false, 0, 0);
+        // The old metal stays and every plan counts as failed in the iteration (`RTE0040` is
+        // raised by the first pass; the repair windows are cut to `repair_window` GCells).
+        return (none, 0, false, plans.len() as u64, 0);
     }
     drop(uses);
     let mut terms: Vec<Vec<Term>> = Vec::with_capacity(plans.len());
@@ -1524,6 +1527,9 @@ fn route_plans(
         let mut of: Vec<u32> = Vec::new();
         for (k, &(l, at, pin)) in p.terms.iter().enumerate() {
             let at_node = graph.terminal(kit, usize::from(l), at);
+            if let Some(pin) = pin {
+                forbid_planar(&mut graph, kit, &now[pin as usize]);
+            }
             let on_pad = pin.is_some_and(|k| now[k as usize].via.is_some());
             if let Some(i) = of.iter().position(|&x| x == p.groups[k]) {
                 v[i].pad = false;
@@ -1558,9 +1564,7 @@ fn route_plans(
                         if nodes.contains(&n) {
                             continue;
                         }
-                        if alt.via.is_none() && !on_tracks(kit, alt) {
-                            graph.forbid_via(n);
-                        }
+                        forbid_planar(&mut graph, kit, alt);
                         nodes.push(n);
                         price.push(prices.access as u32);
                         idx.push(a as u16 + 1);

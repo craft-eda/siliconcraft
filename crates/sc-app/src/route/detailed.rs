@@ -31,7 +31,7 @@ use serde::{Deserialize, Serialize};
 
 use super::check::{RuleCount, check_design, layer_name, violations_text};
 use super::groute::{GROUTE, Groute};
-use super::pin_access::{Built, build, has_net, inst_name};
+use super::pin_access::{Built, build, inst_name};
 use crate::registry::Registry;
 
 pub(super) fn add(reg: &mut Registry) {
@@ -652,21 +652,8 @@ params = { }
         )?;
         // A plan with a conflict left is a failed plan: every pair is a warning of its own.
         let access_conflicts = access.stats.conflicts;
-        {
-            let name = |i: u32| inst_name(d, &built, i);
-            let connected = |i: u32, pin: u16| {
-                built
-                    .inst_of
-                    .get(i as usize)
-                    .copied()
-                    .flatten()
-                    .is_none_or(|id| has_net(d, &libs, id, pin))
-            };
-            for x in access.diagnostics(&built.input, &name, &connected) {
-                if x.code() == sc_route::codes::ACCESS_CONFLICT {
-                    ctx.env.emit(x);
-                }
-            }
+        for x in access.conflict_diagnostics(&built.input, &|i| inst_name(d, &built, i)) {
+            ctx.env.emit(x);
         }
         let (input, missing) = input_of(d, &libs, g, &built, &access)?;
         let (tech, notes) = Tech::new(
@@ -858,7 +845,6 @@ params = { }
                 ("route.detailed.opens", r.opens.len() as u64),
                 ("route.detailed.pins_without_access", missing),
                 ("route.detailed.access_conflicts", access_conflicts),
-                ("route.detailed.access_unsat", access.stats.sat_unsat),
                 ("route.detailed.violations", violations.len() as u64),
                 (
                     "route.detailed.repair.kept_iteration",

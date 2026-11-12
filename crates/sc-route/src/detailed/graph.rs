@@ -140,10 +140,10 @@ pub(super) struct Grid {
     /// off-track line serves the last stretch to a pad.
     pub off_track: Vec<bool>,
     /// Per line: a wire may use it. A track is always usable. On a layer without wrong-way steps a
-    /// line that is no track is usable when it is the own line of an access point (the row a
-    /// wire leaves the pad on); a line made only for the coordinate of a point along the wires
-    /// is no place to run or change layer: it gave stairs of 18 DBU jogs between lines of
-    /// neighbouring points. On a layer with wrong-way steps every line is usable.
+    /// line that is no track is usable when it is the own line of a terminal (the row a wire
+    /// leaves the pad on); the lines of other points are no place to run or change layer, or a
+    /// path would stair between the lines of neighbouring points. On a layer with wrong-way
+    /// steps every line is usable.
     pub usable: Vec<bool>,
     /// Per coordinate the line of the layer above at it, or `NONE`.
     pub up_line: Vec<u32>,
@@ -371,6 +371,10 @@ pub(super) struct LayerUse {
     pub used: Vec<bool>,
     /// Tracks that must stay.
     pub forced: Vec<i32>,
+    /// Coordinates along the wires that must be coordinates of the layer, without a line of the
+    /// layer next to it there: a node is made for the crossing with each line of the layer,
+    /// none for the coordinate itself.
+    pub coords: Vec<i32>,
 }
 
 fn nearest(sorted: &[i32], v: i32) -> u32 {
@@ -443,6 +447,7 @@ impl WindowGraph {
                 (rect.lo.y, rect.hi.y)
             };
             let mut coords = vec![lo, hi];
+            coords.extend(uses[l].coords.iter().copied());
             if l > 0 {
                 coords.extend(grids[l - 1].lines.iter().copied());
             }
@@ -648,6 +653,18 @@ impl WindowGraph {
         // lost to the rule on lines.
         self.own_point(kit, l, at);
         self.grid_node(kit, l, at)
+    }
+
+    /// Prices every via at the point `at` of layer `l`: the one up to the layer above (the site is
+    /// the node on `l`) and the one down to the layer below (the site is the node on `l - 1`).
+    pub fn forbid_vias_at(&mut self, kit: &Kit<'_>, l: usize, at: Point) {
+        for o in [Some(l), l.checked_sub(1)].into_iter().flatten() {
+            if o < self.grids.len()
+                && let Some(n) = self.grid_node(kit, o, at)
+            {
+                self.forbid_via(n);
+            }
+        }
     }
 
     /// Forbids a via at grid node `n`.
@@ -1671,6 +1688,7 @@ mod tests {
                 .map(|_| LayerUse {
                     used: vec![true],
                     forced: Vec::new(),
+                    coords: Vec::new(),
                 })
                 .collect();
             let mut g = WindowGraph::build(&kit, rect(0, 0, 2000, 2000), (0, 0), (1, 1), &uses);
@@ -1755,6 +1773,7 @@ mod tests {
             .map(|_| LayerUse {
                 used: vec![true],
                 forced: Vec::new(),
+                coords: Vec::new(),
             })
             .collect();
         let mut g = WindowGraph::build(&kit, rect(0, 0, 2000, 2000), (0, 0), (1, 1), &uses);
@@ -1823,6 +1842,7 @@ mod tests {
             .map(|_| LayerUse {
                 used: vec![true],
                 forced: Vec::new(),
+                coords: Vec::new(),
             })
             .collect();
         let mut g = WindowGraph::build(&kit, rect(0, 0, 2000, 2000), (0, 0), (1, 1), &uses);
@@ -1872,10 +1892,12 @@ mod tests {
             LayerUse {
                 used: vec![true],
                 forced: vec![550],
+                coords: Vec::new(),
             },
             LayerUse {
                 used: vec![true],
                 forced: vec![350],
+                coords: Vec::new(),
             },
         ];
         let mut g = WindowGraph::build(&kit, rect(0, 0, 2000, 2000), (0, 0), (1, 1), &uses);
@@ -1889,9 +1911,12 @@ mod tests {
         assert!(!g.grids[1].usable[col]);
         // The point is a crossing, and a via at it can be forbidden.
         assert_eq!(g.point_of(&kit, n), (0, Point { x: 350, y: 550 }));
-        assert!(g.via_ok(n as usize));
-        g.forbid_via(n);
-        assert!(!g.via_ok(n as usize));
+        let up = g.grid_node(&kit, 1, Point { x: 350, y: 550 }).unwrap();
+        assert!(g.via_ok(n as usize) && g.via_ok(up as usize));
+        // A point on layer 1 prices the via up (the site on layer 1) and the via down (the site
+        // on layer 0).
+        g.forbid_vias_at(&kit, 1, Point { x: 350, y: 550 });
+        assert!(!g.via_ok(n as usize) && !g.via_ok(up as usize));
     }
 
     /// The mark of the wrong-way step of `m1` at `x` from track `y` to the next kept track.
@@ -2098,6 +2123,7 @@ mod tests {
             .map(|_| LayerUse {
                 used: vec![true],
                 forced: Vec::new(),
+                coords: Vec::new(),
             })
             .collect();
         // The sides of the pad at (700, 500) for a wire of owner 5 on the track y = 500.

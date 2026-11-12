@@ -1136,7 +1136,7 @@ fn a_keep_out_of_the_technology_moves_a_point() {
 fn a_component_without_a_clean_choice_takes_the_choice_with_the_fewest_conflicts() {
     // Pin A has routes 0 and 1, pins B and C one route each (2 and 3). Route 2 conflicts with
     // both routes of A, route 3 with route 0 only: no clean choice exists. The first routes
-    // (the old fallback) leave two conflicts; A on route 1 leaves one.
+    // leave two conflicts; A on route 1 leaves one.
     let s = select(
         &problem(&[&[0, 1], &[2], &[3]], &[(0, 2), (1, 2), (0, 3)]),
         &job(),

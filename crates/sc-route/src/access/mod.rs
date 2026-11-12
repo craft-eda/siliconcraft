@@ -351,6 +351,39 @@ fn assemble(
 }
 
 impl AccessResult {
+    /// One warning (`RTE0014`) per pair of chosen points that conflict, in the order of the pairs.
+    #[must_use]
+    pub fn conflict_diagnostics(
+        &self,
+        input: &AccessInput,
+        inst_name: &dyn Fn(u32) -> String,
+    ) -> Vec<Diagnostic> {
+        let pin_name = |inst: u32, pin: u16| -> (&str, &str) {
+            let cell = &input.cells[input.insts[inst as usize].cell as usize];
+            (
+                cell.name.as_str(),
+                cell.pins
+                    .get(usize::from(pin))
+                    .map_or("?", |p| p.name.as_str()),
+            )
+        };
+        self.conflicts
+            .iter()
+            .map(|c| {
+                let (ca, pa) = pin_name(c.inst_a, c.pin_a);
+                let (cb, pb) = pin_name(c.inst_b, c.pin_b);
+                Diagnostic::new(
+                    codes::ACCESS_CONFLICT,
+                    format!(
+                        "the chosen points of pin `{pa}` of `{}` (master `{ca}`) and pin `{pb}` of `{}` (master `{cb}`) conflict",
+                        inst_name(c.inst_a),
+                        inst_name(c.inst_b)
+                    ),
+                )
+            })
+            .collect()
+    }
+
     /// The diagnostics of the run: per instance pin with no access an error when it has a net
     /// and a note when it has none, per conflict left a warning, and notes for the pins with
     /// only off-track points and the cells without a clean pattern.
@@ -410,18 +443,7 @@ impl AccessResult {
                 ),
             ));
         }
-        for c in &self.conflicts {
-            let (ca, pa) = pin_name(c.inst_a, c.pin_a);
-            let (cb, pb) = pin_name(c.inst_b, c.pin_b);
-            out.push(Diagnostic::new(
-                codes::ACCESS_CONFLICT,
-                format!(
-                    "the chosen points of pin `{pa}` of `{}` (master `{ca}`) and pin `{pb}` of `{}` (master `{cb}`) conflict",
-                    inst_name(c.inst_a),
-                    inst_name(c.inst_b)
-                ),
-            ));
-        }
+        out.extend(self.conflict_diagnostics(input, inst_name));
         for &(i, pin) in &self.blocked {
             let (cell, p) = pin_name(i, pin);
             out.push(Diagnostic::new(

@@ -119,6 +119,8 @@ pub(super) struct WindowOut {
     pub off_grid: Vec<(u32, u32)>,
     /// Of those, the pins that have at least one other point on the graph.
     pub off_grid_alt: u64,
+    /// True when the window needed more search states than a window may have and was not routed.
+    pub too_large: bool,
 }
 
 /// A pin that ended at one of its other access points.
@@ -361,9 +363,9 @@ impl NetView<'_> {
         let mut start = c;
         let mut k = 0;
         while k < back.len() {
-            match Some(self.decode(back[k])) {
-                Some((bl, bi, bc, _)) if bl == l && bi == i => start = bc,
-                Some((bl, ..)) if bl != l => {
+            match self.decode(back[k]) {
+                (bl, bi, bc, _) if bl == l && bi == i => start = bc,
+                (bl, ..) if bl != l => {
                     // A stack that goes up and comes back to the same node leaves the run as it
                     // was; otherwise the run began at this via.
                     let back_here = back[k + 1..].iter().position(|&q| {
@@ -556,7 +558,7 @@ impl SearchGraph for NetView<'_> {
 
     #[allow(
         clippy::too_many_lines,
-        reason = "the steps, the two vias and the links in order"
+        reason = "the steps, the two vias and the wrong-way steps in order"
     )]
     fn edges(&self, v: u32, back: &[u32], mut f: impl FnMut(u32, u64, u64)) {
         let (l, i, c, k, cls) = self.decode_cls(v);
@@ -960,6 +962,7 @@ pub(super) fn route_window(
         .map(|i| LayerUse {
             used: vec![false; if i.horizontal { size.1 } else { size.0 }],
             forced: Vec::new(),
+            coords: Vec::new(),
         })
         .collect();
     for p in pieces {
@@ -999,6 +1002,7 @@ pub(super) fn route_window(
             nets: pieces.iter().map(|p| p.net).collect(),
             ends: vec![(0, 0); pieces.len()],
             failed: pieces.iter().map(|p| p.net).collect(),
+            too_large: true,
             ..WindowOut::default()
         };
     }
@@ -1018,6 +1022,7 @@ pub(super) fn route_window(
             let term_index = ti;
             let t = &net.terminals[ti as usize];
             if let Some(node) = graph.terminal(kit, usize::from(t.layer), t.at) {
+                forbid_planar(&mut graph, kit, t);
                 if !on_tracks(kit, t) {
                     off_grid.push((p.net, ti));
                 }
@@ -1046,9 +1051,7 @@ pub(super) fn route_window(
                         if term.nodes.contains(&n) {
                             continue;
                         }
-                        if alt.via.is_none() && !on_tracks(kit, alt) {
-                            graph.forbid_via(n);
-                        }
+                        forbid_planar(&mut graph, kit, alt);
                         alt_points += 1;
                         term.nodes.push(n);
                         term.price.push(prices.access as u32);
@@ -1080,7 +1083,9 @@ pub(super) fn route_window(
                 }
                 continue;
             }
-            // The tracks of the panel at the edge are all stops.
+            // The tracks of the panel at the edge are all stops, and no other line: a line made
+            // for the access point of a pin is that pin's, and a crossing that ends on it would
+            // hand the line to the next window.
             let x = cx.crossings[c as usize];
             let l = usize::from(x.layer);
             let horizontal = kit.layers[l].horizontal;
@@ -1089,19 +1094,20 @@ pub(super) fn route_window(
             } else {
                 (kit.ys[usize::from(x.at) + 1], kit.xs)
             };
-            let g = &graph.grids[l];
             let (lo, hi) = (panel[usize::from(x.line)], panel[usize::from(x.line) + 1]);
-            let mut nodes = Vec::new();
-            if let Ok(e) = g.coords.binary_search(&edge) {
-                let i0 = g.lines.partition_point(|&t| t < lo);
-                let i1 = g.lines.partition_point(|&t| t < hi);
-                nodes.extend((i0..i1).map(|i| g.node(i as u32, e as u32)));
-            }
             let wish = if horizontal { p.wish.y } else { p.wish.x };
-            let i0 = g.lines.partition_point(|&t| t < lo);
-            let price = (0..nodes.len())
-                .map(|k| (kit.pos(g.lines[i0 + k]) - kit.pos(wish)).unsigned_abs() as u32)
+            // The lines of the net's own terminals on the layer are stops too.
+            let own: Vec<i32> = p
+                .pins
+                .iter()
+                .flat_map(|&ti| {
+                    let t = &net.terminals[ti as usize];
+                    std::iter::once(t).chain(net.alts.get(ti as usize).into_iter().flatten())
+                })
+                .filter(|t| usize::from(t.layer) == l)
+                .map(|t| if horizontal { t.at.y } else { t.at.x })
                 .collect();
+            let (nodes, price) = crossing_stops(kit, &graph, l, (edge, lo, hi), wish, &own);
             v.push(Term {
                 nodes,
                 pad: false,
@@ -1361,6 +1367,34 @@ pub(super) fn use_cells(
     }
 }
 
+/// The stops of a free crossing at `edge` of layer `l`, for the panel `lo..hi`: the tracks of the
+/// panel and the lines `own` of the net's own terminals, no other line, each with the distance of
+/// its line from `wish` as its price. A line made for the access point of another net's pin is
+/// that pin's, and a crossing that ended on it would hand the line to the next window.
+fn crossing_stops(
+    kit: &Kit<'_>,
+    graph: &WindowGraph,
+    l: usize,
+    (edge, lo, hi): (i32, i32, i32),
+    wish: i32,
+    own: &[i32],
+) -> (Vec<u32>, Vec<u32>) {
+    let g = &graph.grids[l];
+    let (mut nodes, mut price) = (Vec::new(), Vec::new());
+    if let Ok(e) = g.coords.binary_search(&edge) {
+        let i0 = g.lines.partition_point(|&t| t < lo);
+        let i1 = g.lines.partition_point(|&t| t < hi);
+        for i in i0..i1 {
+            if kit.layers[l].tracks.binary_search(&g.lines[i]).is_ok() || own.contains(&g.lines[i])
+            {
+                nodes.push(g.node(i as u32, e as u32));
+                price.push((kit.pos(g.lines[i]) - kit.pos(wish)).unsigned_abs() as u32);
+            }
+        }
+    }
+    (nodes, price)
+}
+
 /// Keeps the lines of an access point `at` of layer `l` in the window `rect`, as
 /// `initTrackCoords_pin` does `[@tritonroute21]`: the point's own line across the wires of its
 /// layer (the track or not), its coordinate along them as a line of the layer above, and its
@@ -1373,11 +1407,20 @@ pub(super) fn force_point(kit: &Kit<'_>, uses: &mut [LayerUse], l: usize, at: Po
         (at.x, at.y)
     };
     uses[l].forced.push(a);
-    if l + 1 < kit.layers.len() {
-        uses[l + 1].forced.push(b);
-    } else if let Some(o) = l.checked_sub(1) {
-        // The top layer has none above: the layer below holds the coordinate.
-        uses[o].forced.push(b);
+    // The layer that holds the coordinate along the wires as a line: the one above, at the top the
+    // one below. On a layer without wrong-way steps that line is no way across, so it is not
+    // built: the point keeps the coordinate on its own layer only.
+    let next = if l + 1 < kit.layers.len() {
+        Some(l + 1)
+    } else {
+        l.checked_sub(1)
+    };
+    if let Some(o) = next {
+        if kit.layers[o].wrong_way {
+            uses[o].forced.push(b);
+        } else {
+            uses[l].coords.push(b);
+        }
     }
     if let Some(o) = l.checked_sub(1)
         && kit.layers[o].tracks.binary_search(&b).is_ok()
@@ -1855,6 +1898,16 @@ pub(super) fn grow_tree(
     out
 }
 
+/// A planar access point (no via from the pin) off the tracks has no valid via: its pad would break
+/// a rule with the pin, so a path that ends the run there with a via of its own pays a short. The
+/// price covers both vias at the point, up and down, whatever the point is: the preferred one, an
+/// alternate, the point a pin is at in the repair, with or without other points.
+pub(super) fn forbid_planar(graph: &mut WindowGraph, kit: &Kit<'_>, t: &Terminal) {
+    if t.via.is_none() && !on_tracks(kit, t) {
+        graph.forbid_vias_at(kit, usize::from(t.layer), t.at);
+    }
+}
+
 /// True when the point of `t` lies on a track of its layer and on a track of a neighbouring layer.
 /// Any other point is off the grid of the tracks; its lines are in the graph all the same
 /// ([`force_point`]).
@@ -2245,7 +2298,7 @@ fn segments(kit: &Kit<'_>, pts: &[(u8, Point)]) -> (Vec<RoutedWire>, Vec<RoutedV
             None => axis = Some(column),
             Some(c) if c == column => {}
             Some(_) => {
-                // A turn on one layer: a stub from an off-track point.
+                // A turn on one layer: the path leaves the line it ran on.
                 run(&mut wires, &pts[start..k]);
                 start = k - 1;
                 axis = Some(column);
@@ -2789,6 +2842,7 @@ mod tests {
             .map(|_| LayerUse {
                 used: vec![true],
                 forced: Vec::new(),
+                coords: Vec::new(),
             })
             .collect();
         WindowGraph::build(kit, rect(0, 0, 2000, 2000), (0, 0), (1, 1), &uses)
@@ -3038,6 +3092,56 @@ mod tests {
             }
         });
         out
+    }
+
+    #[test]
+    fn a_crossing_has_the_tracks_of_the_panel_as_stops_and_no_line_made_for_a_point() {
+        let fix = wrong_way_fix();
+        let kit = wrong_way_kit(&fix);
+        // `m1` rows: the tracks 100, 300, ... and the row 580 made for a point.
+        let uses: Vec<LayerUse> = (0..2)
+            .map(|l| LayerUse {
+                used: vec![true],
+                forced: if l == 0 { vec![580] } else { Vec::new() },
+                coords: Vec::new(),
+            })
+            .collect();
+        let g = WindowGraph::build(&kit, rect(0, 0, 2000, 2000), (0, 0), (1, 1), &uses);
+        assert!(g.grids[0].lines.contains(&580));
+        let (nodes, price) = super::crossing_stops(&kit, &g, 0, (2000, 400, 800), 580, &[]);
+        let rows: Vec<i32> = nodes.iter().map(|&n| g.point_of(&kit, n).1.y).collect();
+        assert_eq!(rows, [500, 700]);
+        // The net's own line is a stop.
+        let (nodes, _) = super::crossing_stops(&kit, &g, 0, (2000, 400, 800), 580, &[580]);
+        let rows: Vec<i32> = nodes.iter().map(|&n| g.point_of(&kit, n).1.y).collect();
+        assert_eq!(rows, [500, 580, 700]);
+        // The distance of each row from the wish, in cost positions.
+        let d = |y: i32| kit.pos(y).abs_diff(kit.pos(580)) as u32;
+        assert_eq!(price, [d(500), d(700)]);
+    }
+
+    #[test]
+    fn the_coordinate_of_a_point_is_a_line_of_the_next_layer_only_where_that_layer_has_steps() {
+        let fix = wrong_way_fix();
+        let at = Point { x: 350, y: 550 };
+        let mut kit = fix.kit();
+        assert!(kit.layers[0].horizontal);
+        let uses = |kit: &Kit<'_>| {
+            let mut u: Vec<LayerUse> = kit.layers.iter().map(|_| LayerUse::default()).collect();
+            super::force_point(kit, &mut u, 0, at);
+            u
+        };
+        // Without steps on the layer above: no line there, the coordinate stays on the layer.
+        kit.layers[1].wrong_way = false;
+        let u = uses(&kit);
+        assert_eq!(u[0].forced, [550]);
+        assert!(u[1].forced.is_empty(), "{:?}", u[1].forced);
+        assert_eq!(u[0].coords, [350]);
+        // With steps: the line is built, as every line may be used.
+        kit.layers[1].wrong_way = true;
+        let u = uses(&kit);
+        assert_eq!(u[1].forced, [350]);
+        assert_eq!(u[0].coords, Vec::<i32>::new());
     }
 
     #[test]
