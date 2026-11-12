@@ -255,8 +255,8 @@ impl SearchWork {
         let mut found = None;
         while let Some((_, e)) = self.queue.pop() {
             if e & STOP != 0 {
-                // The queue may have raised the key of a stop below the cost it is at; the cost
-                // is that of the path and the price of stopping.
+                // The key may be clamped up to the current bucket, so the cost is computed again
+                // from the cost of the path and the price of stopping.
                 let node = e & !STOP;
                 let (back, nback) = self.ancestors(graph, node);
                 found = Some(Found {
@@ -478,6 +478,43 @@ mod tests {
                 .expect("a start");
             assert_eq!(cost + start, f.cost, "case {case}");
         }
+    }
+
+    /// A graph whose price of stopping at node 3 depends on the node before it: 10 more after
+    /// node 1. The route by 1 is cheaper to reach, the route by 2 cheaper to stop.
+    struct Back;
+
+    impl SearchGraph for Back {
+        fn nodes(&self) -> usize {
+            4
+        }
+        fn ring(&self) -> usize {
+            16
+        }
+        fn heuristic(&self, _v: u32) -> u64 {
+            0
+        }
+        fn lookback(&self, v: u32) -> usize {
+            usize::from(v == 3)
+        }
+        fn stop(&self, v: u32, back: &[u32]) -> Option<u64> {
+            (v == 3).then(|| if back.first() == Some(&1) { 10 } else { 0 })
+        }
+        fn edges(&self, v: u32, _back: &[u32], mut f: impl FnMut(u32, u64, u64)) {
+            let adj: [&[(u32, u64)]; 4] = [&[(1, 1), (2, 1)], &[(3, 5)], &[(3, 6)], &[]];
+            for &(u, c) in adj[v as usize] {
+                f(u, c, 0);
+            }
+        }
+    }
+
+    #[test]
+    fn the_price_of_a_stop_reads_the_path_found_to_its_node() {
+        let mut w = SearchWork::default();
+        let found = w.run(&Back, [(0, 0)]).unwrap();
+        // The node keeps the path by 1 (cost 6 against 7); its stop reads that path.
+        assert_eq!(w.parent(found.node), Some(1));
+        assert_eq!(found.cost, 6 + 10);
     }
 
     #[test]

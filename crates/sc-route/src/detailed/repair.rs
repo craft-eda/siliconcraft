@@ -1169,7 +1169,7 @@ fn prices_at(o: &DetailedOptions, k: u32) -> Prices {
     let mut p = Prices::of(o);
     p.short = scheduled(o.short_cost, o.growth[0], k);
     p.space = scheduled(o.spacing_cost, o.growth[1], k);
-    p.hop = Prices::hop_of(o, p.space);
+    p.hop = Prices::hop_of(p.space);
     p
 }
 
@@ -4303,11 +4303,8 @@ mod tests {
         assert_eq!(prices_at(&o, 1).hop, 2 * prices_at(&o, 1).space);
         assert_eq!(prices_at(&o, 5).hop, 2 * prices_at(&o, 5).space);
         assert!(prices_at(&o, 5).hop > prices_at(&o, 1).hop * 2);
-        // The same price in a first pass (`Prices::of`), and none without a price on gaps.
+        // The same price in a first pass (`Prices::of`).
         assert_eq!(Prices::of(&o).hop, prices_at(&o, 1).hop);
-        let none = DetailedOptions { gap_cost: 0, ..o };
-        assert_eq!(prices_at(&none, 5).hop, 0);
-        assert_eq!(Prices::of(&none).hop, 0);
     }
 
     #[test]

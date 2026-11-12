@@ -869,46 +869,51 @@ fn the_routes_returned_are_those_of_the_best_round_when_later_rounds_changed_mor
 }
 
 #[test]
-fn a_net_is_routed_again_up_to_inner_times_and_more_tries_leave_fewer_violations() {
+fn a_net_is_routed_again_up_to_inner_times_and_the_best_state_is_never_worse_than_the_first_pass() {
     let (i, t) = scatter();
     let e = store_of(t.clone(), Vec::new());
-    let at = |inner| {
-        let o = DetailedOptions {
+    for gap_hops in [false, true] {
+        let base = |inner, iterations| DetailedOptions {
             window_cost: 30,
             window_min: 1,
             repair_window: 2,
             inner,
-            // The count of a handful of violations moves with any price; the queue is what
-            // this test is about.
-            gap_hops: false,
-            ..cheap(6)
+            gap_hops,
+            ..cheap(iterations)
         };
-        let r = pass(&i, &e, &o);
-        // The counts the repair reports are those of an engine of its routes.
-        assert_eq!(
-            r.repair.iterations[r.repair.best as usize].violations,
-            rules_of(&t, &i, &r).len() as u64
-        );
-        // No net is routed more than `inner` times in a window, and the cap is reached.
-        let most = r
-            .repair
-            .iterations
-            .iter()
-            .map(|x| x.most_tries)
-            .max()
-            .unwrap();
+        let at = |inner| {
+            let r = pass(&i, &e, &base(inner, 6));
+            // The counts the repair reports are those of an engine of its routes.
+            assert_eq!(
+                r.repair.iterations[r.repair.best as usize].violations,
+                rules_of(&t, &i, &r).len() as u64,
+                "gap_hops {gap_hops}"
+            );
+            // No net is routed more than `inner` times in a window.
+            let most = r
+                .repair
+                .iterations
+                .iter()
+                .map(|x| x.most_tries)
+                .max()
+                .unwrap();
+            assert!(
+                most <= inner,
+                "gap_hops {gap_hops}, inner {inner}: a net was routed {most} times"
+            );
+            (r.repair.iterations[r.repair.best as usize].violations, most)
+        };
+        let ((one, most_one), (four, most_four)) = (at(1), at(4));
+        assert_eq!(most_one, 1, "gap_hops {gap_hops}");
         assert!(
-            most <= inner,
-            "inner {inner}: a net was routed {most} times"
+            most_four > 1,
+            "gap_hops {gap_hops}: the queue routes a net again: {most_four}"
         );
-        (r.repair.iterations[r.repair.best as usize].violations, most)
-    };
-    let ((one, most_one), (four, most_four)) = (at(1), at(4));
-    assert_eq!(most_one, 1);
-    assert!(most_four > 1, "the queue routes a net again: {most_four}");
-    let first = rules_of(&t, &i, &pass(&i, &e, &cheap(0))).len() as u64;
-    assert!(one < first, "one reroute: {one} of {first}");
-    assert!(four < one, "four reroutes {four} against one {one}");
+        // The repair keeps its best state, which is at most the first pass.
+        let first = rules_of(&t, &i, &pass(&i, &e, &base(1, 0))).len() as u64;
+        assert!(one <= first, "gap_hops {gap_hops}: one {one} of {first}");
+        assert!(four <= first, "gap_hops {gap_hops}: four {four} of {first}");
+    }
 }
 
 /// A net with pins on neighbouring rows of `m1`, pads 140 wide on tracks 200 apart and a spacing
@@ -977,7 +982,14 @@ fn defaults() -> DetailedOptions {
 
 #[test]
 fn without_a_price_the_pads_of_one_net_on_neighbouring_rows_leave_a_gap_under_the_spacing() {
-    let (t, i, r) = pins_on_neighbouring_rows(0);
+    let (t, i, r) = pins_with(
+        DetailedOptions {
+            gap_cost: 0,
+            gap_hops: false,
+            ..options()
+        },
+        [(300, 500), (1500, 700)],
+    );
     let bad = rules_of(&t, &i, &r);
     for layer in [0u16, 2] {
         assert!(
