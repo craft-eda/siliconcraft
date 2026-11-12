@@ -6,6 +6,7 @@
 // the numbers of a heatmap cell are in its tooltip (`title`) and its accessible name. The scatter
 // is the only script (`BenchRuntime.tsx`).
 import BenchRuntime from "./BenchRuntime.tsx";
+import { splitPhases } from "../lib/bench-scatter.ts";
 import { type StageTarget, num, shortHash } from "../lib/benchmarks.ts";
 import {
   MEDIAN_RUNS,
@@ -35,11 +36,9 @@ const sec = (v: number) => (v >= 10 ? v.toFixed(1) : v >= 0.1 ? v.toFixed(2) : v
     const longest = Math.max(0, ...bars.map((b) => b.wall));
     const lastRun = table.runs[table.runs.length - 1];
     const threads = lastRun?.threads ?? 0;
-    const points = latest.flatMap((p) =>
-      p.wall > 0 && p.efficiency !== undefined
-        ? [{ step: p.step, path: p.path, wall: p.wall, cpu: p.cpu, efficiency: p.efficiency, singleShare: p.singleShare }]
-        : [],
-    );
+    const split = splitPhases(latest);
+    const points = split.shown.map((p) => ({ step: p.step, path: p.path, wall: p.wall, cpu: p.cpu, efficiency: p.efficiency!, singleShare: p.singleShare }));
+    const left = { total: latest.length, zeroWall: split.zeroWall, small: split.small, unmeasured: split.unmeasured };
     const stepStart = (i: number) => i === 0 || table.keys[i - 1]?.step !== table.keys[i]?.step;
     return (
       <section class="bench-rt">
@@ -108,7 +107,7 @@ const sec = (v: number) => (v >= 10 ? v.toFixed(1) : v >= 0.1 ? v.toFixed(2) : v
           section === "wall-time-against-efficiency" ? (
           points.length > 0 ? (
             <>
-              <BenchRuntime points={points} threads={threads} client:only="react" />
+              <BenchRuntime points={points} threads={threads} left={left} client:only="react" />
               <noscript><p>The scatter needs JavaScript. The table has the same numbers.</p></noscript>
             </>
           ) : <p>No phase of this design has a wall time and an efficiency.</p>

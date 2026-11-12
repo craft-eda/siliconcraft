@@ -511,11 +511,26 @@
   color: var(--sl-color-gray-2);
 }
 .bench-rt-dot {
-  fill: var(--bench-series-0);
+  fill-opacity: 0.8;
   stroke: var(--sl-color-bg);
-  stroke-width: 2;
+  stroke-width: 1.5;
 }
+.bench-rt-label {
+  font-size: 0.7rem;
+  fill: var(--sl-color-text);
+  stroke: var(--sl-color-bg);
+  stroke-width: 3px;
+  paint-order: stroke;
+  pointer-events: none;
+}
+/* Recharts places the wrapper; the box inside takes the width of its text, not the width of the
+   (empty) wrapper. */
 .bench-rt-tip {
-  width: auto;
-  max-width: 22rem;
+  position: static;
+  width: max-content;
+  max-width: min(22rem, 90vw);
+  white-space: nowrap;
+}
+.bench-rt-tip strong {
+  white-space: normal;
 }

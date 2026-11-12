@@ -125,3 +125,69 @@ test("a step with no phase is a bar of its own and the part (other) is a part of
     ["buffer", ["build", "(other)"], 1.5],
   ]);
 });
+
+import {
+  LABELLED,
+  MAX_RADIUS,
+  MIN_RADIUS,
+  costliest,
+  decadeAxis,
+  dotRadius,
+  percentAxis,
+  splitPhases,
+  stepSlots,
+} from "../src/lib/bench-scatter.ts";
+
+test("decadeAxis ticks the powers of ten from the decade below the smallest to the decade above the largest", () => {
+  assert.deepEqual(decadeAxis([0.37, 2.5, 41]), { ticks: [0.1, 1, 10, 100], domain: [0.1, 100] });
+  // A value on a power of ten gets a decade on each side.
+  assert.deepEqual(decadeAxis([1, 10]), { ticks: [0.1, 1, 10, 100], domain: [0.1, 100] });
+  // Zero and negative values do not count; nothing left is the default.
+  assert.deepEqual(decadeAxis([0, 3]), { ticks: [1, 10], domain: [1, 10] });
+  assert.deepEqual(decadeAxis([0]), { ticks: [0.1, 1, 10], domain: [0.1, 10] });
+  // Every tick is exactly a power of ten, with no float drift.
+  assert.deepEqual(decadeAxis([0.0004, 5]).ticks, [0.0001, 0.001, 0.01, 0.1, 1, 10]);
+});
+
+test("percentAxis ticks 0 to 100 % in quarters, always reaches 100 % and rounds the top up to a tick", () => {
+  assert.deepEqual(percentAxis(0.4), { ticks: [0, 0.25, 0.5, 0.75, 1], domain: [0, 1] });
+  assert.deepEqual(percentAxis(1), { ticks: [0, 0.25, 0.5, 0.75, 1], domain: [0, 1] });
+  assert.deepEqual(percentAxis(1.3), { ticks: [0, 0.25, 0.5, 0.75, 1, 1.25, 1.5], domain: [0, 1.5] });
+  assert.deepEqual(percentAxis(3.1), { ticks: [0, 0.25, 0.5, 0.75, 1, 1.5, 2, 2.5, 3, 3.5], domain: [0, 3.5] });
+  assert.equal(percentAxis(7.2).domain[1], 8);
+  assert.deepEqual(percentAxis(Number.NaN).domain, [0, 1]);
+});
+
+test("splitPhases drops a phase with no wall time, a short one and one with no efficiency, and counts each", () => {
+  const ph = [
+    { wall: 0, efficiency: 1 },
+    { wall: 0.05, efficiency: 1 },
+    { wall: 0.1, efficiency: 0.5 },
+    { wall: 2, efficiency: undefined },
+    { wall: 3, efficiency: 0.2 },
+  ];
+  const s = splitPhases(ph);
+  assert.deepEqual(s.shown, [ph[2], ph[4]]);
+  assert.deepEqual([s.zeroWall, s.small, s.unmeasured], [1, 1, 1]);
+});
+
+test("dotRadius grows with the square root of the CPU time and is capped", () => {
+  assert.equal(dotRadius(0, 10), MIN_RADIUS);
+  assert.equal(dotRadius(10, 10), MAX_RADIUS);
+  assert.equal(dotRadius(1000, 10), MAX_RADIUS);
+  assert.equal(dotRadius(2.5, 10), MIN_RADIUS + (MAX_RADIUS - MIN_RADIUS) * Math.sqrt(0.25));
+  assert.equal(dotRadius(5, 0), MIN_RADIUS);
+});
+
+test("costliest takes the points with the most CPU time, largest first, ties in input order", () => {
+  const pts = [{ id: "a", cpu: 1 }, { id: "b", cpu: 9 }, { id: "c", cpu: 5 }, { id: "d", cpu: 9 }, { id: "e", cpu: 2 }, { id: "f", cpu: 3 }, { id: "g", cpu: 4 }];
+  assert.deepEqual(costliest(pts).map((p) => p.id), ["b", "d", "c", "g", "f"]);
+  assert.equal(LABELLED, 5);
+  assert.deepEqual(costliest(pts, 2).map((p) => p.id), ["b", "d"]);
+  assert.deepEqual(costliest([], 5), []);
+});
+
+test("stepSlots numbers the steps in order of first appearance and repeats the palette after its size", () => {
+  const m = stepSlots(["a", "b", "a", "c", "d"], 3);
+  assert.deepEqual([...m], [["a", 0], ["b", 1], ["c", 2], ["d", 0]]);
+});
