@@ -14,7 +14,7 @@
 )]
 
 use sc_core::id::LibCellId;
-use sc_synth::codes::{SYN0439, SYN0440};
+use sc_synth::codes::{SYN0439, SYN0440, SYN0441};
 use sc_synth::map::gain_time::{GateId, Net, TimeError, per_pin};
 use sc_synth::matchlib::gain::{GainCell, GainClass, GainLib, Spread};
 
@@ -53,14 +53,18 @@ fn lib() -> GainLib {
         global_gain: 4.0,
         target_slew_ps: 10.0,
         e_inv: 1.0,
-        classes: vec![class(2, 0b1000, 4.0, &[(10, 1.0), (11, 2.0)])],
+        classes: vec![
+            class(2, 0b1000, 4.0, &[(10, 1.0), (11, 2.0)]),
+            // The same function with one size: a violation cannot be sized away.
+            class(2, 0b1000, 4.0, &[(12, 1.0)]),
+        ],
         notes: Vec::new(),
     }
 }
 
 fn area(c: LibCellId) -> f64 {
     match c.raw() {
-        10 => 4.0,
+        10 | 12 => 4.0,
         11 => 8.0,
         _ => 1.0,
     }
@@ -69,6 +73,11 @@ fn area(c: LibCellId) -> f64 {
 /// A source `(node, 0)` with arrival 0 and a large drive.
 fn src(net: &mut Net<'_>, node: u32) -> GateId {
     net.add_source((node, 0), 0.0, 100.0).unwrap()
+}
+
+/// A gate of the class with one size (class 1).
+fn solo(net: &mut Net<'_>, node: u32, a: GateId, b: GateId) -> GateId {
+    net.add_cell((node, 0), 1, 0, &[a, b]).unwrap()
 }
 
 fn and(net: &mut Net<'_>, node: u32, member: u32, a: GateId, b: GateId) -> GateId {
@@ -137,8 +146,8 @@ fn the_timer_equals_a_hand_computation_on_three_gates() {
 fn fan3(net: &mut Net<'_>, out_load: f64, required: f64) -> (GateId, [GateId; 3]) {
     let a = src(net, 0);
     let b = src(net, 1);
-    let x = and(net, 2, 0, a, b);
-    let ys = [3, 4, 5].map(|n| and(net, n, 0, x, a));
+    let x = solo(net, 2, a, b);
+    let ys = [3, 4, 5].map(|n| solo(net, n, x, a));
     for y in ys {
         net.add_output(y, out_load, required).unwrap();
     }
@@ -150,7 +159,7 @@ fn a_violated_max_load_off_the_critical_path_is_not_duplicated() {
     net!(net, l, w);
     let (x, _) = fan3(&mut net, 1.0, 100.0);
     assert_eq!(net.load_of(x), 4.5);
-    let (copies, _) = net.duplicate_pass().unwrap();
+    let (copies, _) = net.duplicate_pass();
     assert_eq!(copies, 0);
     assert_eq!(net.gates_of((2, 0)).len(), 1);
 }
@@ -162,7 +171,7 @@ fn a_violated_max_load_on_the_critical_path_is_duplicated_and_the_readers_are_sp
     // 10 - 4.9 = 5.1, D(x) = 5, so S(x) = 0.1; the extra delay at load 4.5 is 5.5 - 5 = 0.5, which
     // S does not cover; the real arrival 5.5 is past 5.1: critical.
     let (x, [y1, y2, y3]) = fan3(&mut net, 3.9, 10.0);
-    let (copies, _) = net.duplicate_pass().unwrap();
+    let (copies, _) = net.duplicate_pass();
     assert_eq!(copies, 1);
     let g = net.gates_of((2, 0));
     assert_eq!(g.len(), 2);
@@ -184,7 +193,7 @@ fn the_outputs_stay_on_the_original_copy_and_count_in_its_load() {
     // so it takes one reader pin (2 + 1.5 = 3.5 < 4) and the copy the other two (3.0).
     let (x, [y1, y2, y3]) = fan3(&mut net, 3.9, 10.0);
     net.add_output(x, 2.0, 100.0).unwrap();
-    assert_eq!(net.duplicate_pass().unwrap().0, 1);
+    assert_eq!(net.duplicate_pass().0, 1);
     let g = net.gates_of((2, 0));
     assert_eq!(net.readers_of(g[0]), vec![(y1, 0)]);
     assert_eq!(net.readers_of(g[1]), vec![(y2, 0), (y3, 0)]);
@@ -203,11 +212,11 @@ fn a_violation_that_the_partial_slack_tolerates_is_not_duplicated_even_on_the_cr
     let a = src(&mut net, 0);
     let b = src(&mut net, 1);
     let c = src(&mut net, 2);
-    let f = and(&mut net, 3, 0, a, b);
-    let x = and(&mut net, 4, 0, f, c);
-    let p1 = and(&mut net, 5, 0, f, c);
-    let p2 = and(&mut net, 6, 0, f, c);
-    let ys = [7, 8, 9].map(|n| and(&mut net, n, 0, x, c));
+    let f = solo(&mut net, 3, a, b);
+    let x = solo(&mut net, 4, f, c);
+    let p1 = solo(&mut net, 5, f, c);
+    let p2 = solo(&mut net, 6, f, c);
+    let ys = [7, 8, 9].map(|n| solo(&mut net, n, x, c));
     for y in ys {
         net.add_output(y, 3.2, 15.0).unwrap();
     }
@@ -216,7 +225,7 @@ fn a_violation_that_the_partial_slack_tolerates_is_not_duplicated_even_on_the_cr
     let t = net.time();
     assert_eq!((t.load[f as usize], t.load[x as usize]), (4.5, 4.5));
     assert_eq!((t.arrival[f as usize], t.arrival[x as usize]), (5.5, 11.0));
-    let (copies, _) = net.duplicate_pass().unwrap();
+    let (copies, _) = net.duplicate_pass();
     assert_eq!(copies, 1);
     assert_eq!(net.gates_of((4, 0)).len(), 1, "x is tolerated");
     let g = net.gates_of((3, 0));
@@ -236,15 +245,15 @@ fn a_violation_that_the_partial_slack_does_not_cover_is_left_when_the_real_slack
     let a = src(&mut net, 0);
     let b = src(&mut net, 1);
     let c = src(&mut net, 2);
-    let f = and(&mut net, 3, 0, a, b);
-    let x = and(&mut net, 4, 0, f, c);
+    let f = solo(&mut net, 3, a, b);
+    let x = solo(&mut net, 4, f, c);
     for n in [5, 6, 7] {
-        let y = and(&mut net, n, 0, x, c);
+        let y = solo(&mut net, n, x, c);
         net.add_output(y, 3.9, 15.0).unwrap();
     }
     let t = net.time();
     assert_eq!((t.arrival[x as usize], t.required[x as usize]), (8.0, 10.1));
-    assert_eq!(net.duplicate_pass().unwrap().0, 0);
+    assert_eq!(net.duplicate_pass().0, 0);
     assert_eq!(net.gates_of((4, 0)).len(), 1);
 }
 
@@ -254,7 +263,7 @@ fn single_x(required: f64) -> (u32, u32) {
     let b = src(&mut net, 1);
     let x = and(&mut net, 2, 1, a, b);
     net.add_output(x, 6.0, required).unwrap();
-    let (_, sized) = net.duplicate_pass().unwrap();
+    let (_, sized) = net.duplicate_pass();
     (sized, net.member_of(x).unwrap())
 }
 
@@ -355,7 +364,7 @@ fn down_sizing_keeps_a_cell_that_the_real_slack_does_not_allow_to_be_smaller() {
 fn finish_runs_the_three_passes_and_reports_the_final_timing() {
     net!(net, l, w);
     let (_, ys) = fan3(&mut net, 3.9, 10.0);
-    let r = net.finish().unwrap();
+    let r = net.finish();
     assert_eq!((r.copies, r.merged), (1, 0));
     assert_eq!(net.gates_of((2, 0)).len(), 2);
     let t = net.time();
@@ -378,7 +387,7 @@ fn a_malformed_network_is_refused_with_its_code() {
 }
 
 #[test]
-fn more_copies_than_a_copy_number_names_is_an_error_with_its_code() {
+fn a_gate_at_the_copy_limit_stops_duplicating_with_a_note() {
     // The class of a tiny gain: `C_L` 0.5, so every reader pin (1.5) needs a copy of its own.
     let l = GainLib {
         classes: vec![class(2, 0b1000, 0.5, &[(10, 1.0)])],
@@ -393,8 +402,134 @@ fn more_copies_than_a_copy_number_names_is_an_error_with_its_code() {
         let y = and(&mut net, 3 + i, 0, x, a);
         net.add_output(y, 0.1, 0.0).unwrap();
     }
-    let e = net.duplicate_pass().unwrap_err();
-    assert_eq!(e, TimeError::Copies { node: 2, phase: 0 });
-    assert_eq!(*e.diagnostic().code(), SYN0439);
-    assert!(e.diagnostic().message.contains("node 2"));
+    let r = net.finish();
+    // 65536 copies in all (copy numbers 0 to 65535); the last takes the pins that are left.
+    assert_eq!(net.gates_of((2, 0)).len(), 65_536);
+    assert_eq!(r.total_copies, 65_535);
+    let last = *net.gates_of((2, 0)).last().unwrap();
+    assert_eq!(net.readers_of(last).len(), 70_000 - 65_535);
+    let codes: Vec<_> = r.notes.iter().map(|n| n.code().clone()).collect();
+    assert_eq!(codes, vec![SYN0439, SYN0441]);
+    assert!(r.notes[0].message.contains("node 2 phase 0"));
+    assert!(r.notes[1].message.contains("65535 gate copies"));
+}
+
+#[test]
+fn the_report_counts_the_copies_of_the_network() {
+    net!(net, l, w);
+    fan3(&mut net, 3.9, 10.0);
+    let r = net.finish();
+    assert_eq!(r.total_copies, 1);
+    assert_eq!(r.notes.len(), 1);
+    assert_eq!(*r.notes[0].code(), SYN0441);
+    // No copies, no note.
+    net!(plain, l2, w2);
+    fan3(&mut plain, 1.0, 100.0);
+    let r = plain.finish();
+    assert_eq!((r.total_copies, r.notes.len()), (0, 0));
+}
+
+#[test]
+fn a_larger_member_that_meets_the_partial_slack_avoids_a_duplication() {
+    net!(net, l, w);
+    // As the critical case, but x is of the class with two sizes. Member 0 has the extra delay
+    // 0.5 at load 4.5, over S = 0.1; member 1 (`C_IN` 2) drives it in 4.5 / 2 + 1 = 3.25, under
+    // the class delay: it meets S, so x is sized up and not copied.
+    let a = src(&mut net, 0);
+    let b = src(&mut net, 1);
+    let x = and(&mut net, 2, 0, a, b);
+    for n in [3, 4, 5] {
+        let y = and(&mut net, n, 0, x, a);
+        net.add_output(y, 3.9, 10.0).unwrap();
+    }
+    let (copies, sized) = net.duplicate_pass();
+    assert_eq!((copies, sized), (0, 1));
+    assert_eq!(net.member_of(x), Some(1));
+    assert_eq!(net.gates_of((2, 0)).len(), 1);
+}
+
+fn node_lits(n: u32) -> Vec<sc_bit::Lit> {
+    (0..n)
+        .map(|i| sc_bit::Lit::new(sc_bit::NodeId::new(i), false))
+        .collect()
+}
+
+#[test]
+fn the_gate_that_holds_the_outputs_is_copy_zero_after_a_merge_that_is_not_the_original() {
+    net!(net, l, w);
+    // Copies g (original, with an output), c1 and c2 of node 2; c2 has the largest max load.
+    // c2 takes g in; c1 stays because its reader y1 is required early. The outputs went to c2,
+    // so c2 is copy 0 and c1 copy 1.
+    let a = src(&mut net, 0);
+    let b = src(&mut net, 1);
+    let g = and(&mut net, 2, 0, a, b);
+    let c1 = and(&mut net, 2, 0, a, b);
+    let c2 = and(&mut net, 2, 1, a, b);
+    let yg = and(&mut net, 3, 0, g, a);
+    let y1 = and(&mut net, 4, 0, c1, a);
+    let y2 = and(&mut net, 5, 0, c2, a);
+    net.add_output(g, 1.0, 100.0).unwrap();
+    net.add_output(yg, 1.0, 100.0).unwrap();
+    net.add_output(y1, 1.0, 4.0).unwrap();
+    net.add_output(y2, 1.0, 100.0).unwrap();
+    assert_eq!(net.merge_pass(), 1);
+    assert_eq!(net.gates_of((2, 0)), vec![c1, c2]);
+    assert_eq!(net.fanin_of(yg)[0], c2);
+    let gates = net.gates(&node_lits(6)).unwrap();
+    let at = |node: u32| -> Vec<_> {
+        gates
+            .iter()
+            .filter(|x| x.root == sc_bit::Lit::new(sc_bit::NodeId::new(node), false))
+            .collect()
+    };
+    let x = at(2);
+    assert_eq!(x.iter().map(|g| g.copy).collect::<Vec<_>>(), vec![0, 1]);
+    // Copy 0 is c2's cell (member 1, cell 11); the readers of c2 read copy 0, y1 reads copy 1.
+    assert_eq!(x[0].cell, LibCellId::new(11));
+    assert_eq!(x[1].cell, LibCellId::new(10));
+    assert_eq!((at(3)[0].input_copy(0), at(5)[0].input_copy(0)), (0, 0));
+    assert_eq!(at(4)[0].input_copy(0), 1);
+}
+
+#[test]
+fn outputs_on_two_copies_of_a_gate_are_refused_with_the_malformed_code() {
+    net!(net, l, w);
+    let a = src(&mut net, 0);
+    let b = src(&mut net, 1);
+    let x0 = and(&mut net, 2, 0, a, b);
+    let x1 = and(&mut net, 2, 0, a, b);
+    net.add_output(x0, 1.0, 100.0).unwrap();
+    net.add_output(x1, 1.0, 100.0).unwrap();
+    let e = net.gates(&node_lits(3)).unwrap_err();
+    assert_eq!(*e.diagnostic().code(), SYN0440);
+    assert!(
+        e.diagnostic()
+            .message
+            .contains("outputs on more than one copy"),
+        "{}",
+        e.diagnostic().message
+    );
+}
+
+#[test]
+fn the_merge_search_costs_a_tree_walk_per_copy_not_a_scan_of_the_hosts() {
+    // 2000 copies of one node phase, each with one reader that is required so early that no copy
+    // can take another's reader. Each copy asks the tree for a host with room (host 0 always
+    // has it) and fails the timing test once: about log2(k) + 1 steps a copy. A scan of the
+    // hosts would take k * (k - 1) / 2 = 2 million tests.
+    net!(net, l, w);
+    let a = src(&mut net, 0);
+    let b = src(&mut net, 1);
+    let k = 2000u32;
+    let xs: Vec<GateId> = (0..k).map(|_| and(&mut net, 2, 1, a, b)).collect();
+    for (i, &x) in xs.iter().enumerate() {
+        let y = and(&mut net, 3 + u32::try_from(i).unwrap(), 0, x, a);
+        // x alone: 1.5 / 2 + 1 = 1.75 within 4 - 2; with a second reader: 3 / 2 + 1 = 2.5 is not.
+        net.add_output(y, 1.0, 4.0).unwrap();
+    }
+    assert_eq!(net.merge_pass(), 0);
+    assert_eq!(net.gates_of((2, 0)).len(), k as usize);
+    let steps = net.merge_work();
+    assert!(steps >= u64::from(k), "{steps}");
+    assert!(steps < u64::from(k) * 16, "{steps} steps for {k} copies");
 }

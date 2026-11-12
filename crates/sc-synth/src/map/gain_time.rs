@@ -34,7 +34,9 @@
 //! 1. `max_load(s) > load`: nothing to duplicate (Hu: "if max-load of s is larger than its
 //!    fanout load, we skip").
 //! 2. Otherwise the violation is tolerated, and `s` skipped, when the partial slack
-//!    `S(s) = R' - D(s)` (EQ7) covers the extra delay: `d(real load) - d(class) <= S(s)`.
+//!    `S(s) = R' - D(s)` (EQ7) covers the extra delay of some member of its class (sizing is
+//!    interleaved with duplication, so a larger member that drives the load within `S` avoids
+//!    the copy): `d(member, real load) - d(class) <= S(s)`.
 //!    `D(s)` is the arrival of the solution under the class delays (computed here from the
 //!    fanins: the latest `D` of a fanin plus the class delay), because the cone of `s` has not
 //!    been visited yet.
@@ -72,14 +74,29 @@
 //! every copy of a node phase to the same moment (a reader of one copy that sits above another
 //! copy through a chain of the other phase), the copies are left alone.
 //!
+//! The host search is first fit by capacity through a max tree over the remaining capacity of
+//! the hosts: the leftmost host whose remaining capacity is above the load the copy adds, in
+//! `O(log k)`; that one host is then tested for max load and timing, and a copy it cannot join
+//! becomes a host (our reading: one candidate per copy, so a group of `k` copies costs
+//! `O(k log k)`). The test is exact; the capacity filter assumes a wire model that does not
+//! decrease with the pins. The gate that holds the outputs is copy 0 of its node phase in
+//! [`Net::gates`], so after a merge the host that took them is copy 0.
+//!
+//! # The copy limit
+//!
+//! A copy number has 16 bits. A gate that has reached 65536 copies stops duplicating: the
+//! reader pins that no further copy can take stay on the last copy, and the note `SYN0439` is
+//! given. [`Report::total_copies`] counts the copies of the network and `SYN0441` says so.
+//!
 //! # Down-sizing after merging (3.2.4)
 //!
 //! One more pass from the outputs with the real arrivals (a fresh timer run) and the real
 //! required times: a gate takes the member of smallest Liberty area, below its own, whose
 //! arrival `max(fanin arrival) + d(load)` is within its required time and whose input
-//! capacitance is not above the current one (so no fanin gets later). The arrivals are the ones
-//! of the start of the pass: a smaller member only lowers the load of the fanins, so an
-//! arrival can only fall and the check is safe.
+//! capacitance is not above the current one. The arrivals are the ones of the start of the
+//! pass. An arrival can rise later in the pass, when a fanin (visited after the gate) is
+//! down-sized; that is safe because the fanin takes its smaller member only if its own arrival
+//! meets its required time, which already holds the delay of every reader as it is then.
 //!
 //! # Order, cost, memory, parallelism
 //!
@@ -91,8 +108,8 @@
 //!
 //! Cost: one pass costs the gates plus the reader pins (a reader count per gate and a heap
 //! of the ready gates), plus for a gate that is duplicated a sort of its reader pins, plus for
-//! each gate the members of its class. A merge group of `k` copies costs `O(k * hosts)` tests of
-//! constant time each (running sums per host) and the moves of the pins it merges. No pass
+//! each gate the members of its class. A merge group of `k` copies costs `O(k log k)`: a tree search and one
+//! constant-time test per copy (running sums per host) and the moves of the pins it merges. No pass
 //! walks the network per gate and no timer run is made per gate; the timer runs once at the
 //! start of each of the three passes and once at the end. A removed reader stays in the reader
 //! lists of its fanins until the end of the pass (it is skipped by its dead flag), so no list is
@@ -109,7 +126,7 @@ use sc_core::id::LibCellId;
 
 use super::cover::{Cover, Gate};
 use super::gain::{InstRef, Problem, Selection, le};
-use crate::codes::{SYN0439, SYN0440};
+use crate::codes::{SYN0439, SYN0440, SYN0441};
 use crate::matchlib::gain::{GainClass, GainLib};
 
 /// The index of a gate of a [`Net`]. Gates are made in topological order, copies after the
@@ -133,13 +150,6 @@ pub type Key = (u32, u8);
 pub enum TimeError {
     /// The network is malformed (`SYN0440`).
     Malformed(String),
-    /// A gate would need more copies than a copy number can name (`SYN0439`).
-    Copies {
-        /// The node.
-        node: u32,
-        /// The phase.
-        phase: u8,
-    },
 }
 
 impl TimeError {
@@ -151,14 +161,6 @@ impl TimeError {
                 SYN0440,
                 format!("the mapped network of the gain mapper is malformed: {m}"),
             ),
-            TimeError::Copies { node, phase } => Diagnostic::new(
-                SYN0439,
-                format!(
-                    "node {node} phase {phase} would need more than {} copies",
-                    u16::MAX
-                ),
-            )
-            .with_payload(serde_json::json!({ "node": node, "phase": phase })),
         }
     }
 }
@@ -226,6 +228,11 @@ pub struct Report {
     pub downsized: u32,
     /// The timer on the final network.
     pub timing: Timing,
+    /// The copies in the final network: its gates beyond one per node phase.
+    pub total_copies: u32,
+    /// The notes: `SYN0439` for each gate that reached the copy limit, and `SYN0441` with the
+    /// number of copies when there are any.
+    pub notes: Vec<Diagnostic>,
 }
 
 /// The mapped network: sources and cells, with copies.
@@ -237,6 +244,54 @@ pub struct Net<'a> {
     outs: Vec<NetOut>,
     /// The live gates of each node phase.
     copies: BTreeMap<Key, u32>,
+    notes: Vec<Diagnostic>,
+    /// Steps of the merge host search (tree nodes visited and host tests), for the cost bound.
+    merge_steps: u64,
+}
+
+/// The most copies of one node phase: copy numbers are 16 bits.
+const MAX_COPIES: u32 = 1 << 16;
+
+/// A max tree over the remaining capacity of the hosts of a merge group: the leftmost host
+/// whose remaining capacity is above a need, in `O(log k)`.
+struct MaxTree {
+    size: usize,
+    t: Vec<f64>,
+}
+
+impl MaxTree {
+    fn new(n: usize) -> MaxTree {
+        let size = n.next_power_of_two().max(1);
+        MaxTree {
+            size,
+            t: vec![f64::NEG_INFINITY; 2 * size],
+        }
+    }
+
+    fn set(&mut self, i: usize, v: f64) {
+        let mut p = i + self.size;
+        self.t[p] = v;
+        while p > 1 {
+            p /= 2;
+            self.t[p] = self.t[2 * p].max(self.t[2 * p + 1]);
+        }
+    }
+
+    fn first_above(&self, need: f64, steps: &mut u64) -> Option<usize> {
+        if self.t[1] <= need {
+            return None;
+        }
+        let mut p = 1;
+        while p < self.size {
+            *steps += 1;
+            p = if self.t[2 * p] > need {
+                2 * p
+            } else {
+                2 * p + 1
+            };
+        }
+        Some(p - self.size)
+    }
 }
 
 /// A copy that absorbs others in a merge group, with the running sums of its readers.
@@ -274,6 +329,8 @@ impl<'a> Net<'a> {
             gates: Vec::new(),
             outs: Vec::new(),
             copies: BTreeMap::new(),
+            notes: Vec::new(),
+            merge_steps: 0,
         }
     }
 
@@ -715,7 +772,7 @@ impl<'a> Net<'a> {
 
     /// The reader pins of `g` split over copies (see the module documentation, point 4).
     /// Returns the copies, `g` first.
-    fn split(&mut self, st: &mut Sweep, g: usize) -> Result<Vec<usize>, TimeError> {
+    fn split(&mut self, st: &mut Sweep, g: usize) -> Vec<usize> {
         let max = self.max_load(g);
         let mut pins: Vec<(f64, GateId, u32)> = self
             .live_readers(g)
@@ -739,17 +796,29 @@ impl<'a> Net<'a> {
             }
         }
         if groups.len() == 1 {
-            return Ok(vec![g]);
+            return vec![g];
         }
         let key = self.gates[g].key;
-        let have = self.copies.get(&key).copied().unwrap_or(1);
-        let made = u32::try_from(groups.len() - 1).unwrap_or(u32::MAX);
-        let total = have.saturating_add(made);
-        if u16::try_from(total).is_err() {
-            return Err(TimeError::Copies {
-                node: key.0,
-                phase: key.1,
-            });
+        // At the copy limit the gate stops duplicating: the pins of the groups that no copy
+        // can take stay on the last copy that may be made.
+        let room = (MAX_COPIES as usize)
+            .saturating_sub(self.copies.get(&key).copied().unwrap_or(1) as usize);
+        if groups.len() - 1 > room {
+            let rest: Vec<(GateId, u32)> = groups.drain(room + 1..).flatten().collect();
+            groups[room].extend(rest);
+            self.notes.push(
+                Diagnostic::new(
+                    SYN0439,
+                    format!(
+                        "node {} phase {} reached {MAX_COPIES} copies and is not duplicated further",
+                        key.0, key.1
+                    ),
+                )
+                .with_payload(serde_json::json!({ "node": key.0, "phase": key.1 })),
+            );
+            if room == 0 {
+                return vec![g];
+            }
         }
         let mut out = vec![g];
         let first = groups.remove(0);
@@ -766,8 +835,9 @@ impl<'a> Net<'a> {
                 base: src.base,
                 model: src.model,
             };
-            let id32 = self.push(copy)?;
+            let Ok(id32) = self.push(copy) else { break };
             debug_assert_eq!(id32 as usize, id);
+            self.grow(st);
             for &(r, pin) in &group {
                 self.gates[r as usize].fanin[pin as usize] = id32;
             }
@@ -775,14 +845,12 @@ impl<'a> Net<'a> {
             for (pin, f) in fanin.into_iter().enumerate() {
                 let pin = u32::try_from(pin).unwrap_or(u32::MAX);
                 self.gates[f as usize].readers.push((id32, pin));
-                self.grow(st);
                 st.pending[f as usize] += 1;
             }
-            self.grow(st);
             out.push(id);
         }
         self.gates[g].readers = first;
-        Ok(out)
+        out
     }
 
     /// The smallest member whose delay at the load, less the class delay, is within the partial
@@ -824,9 +892,7 @@ impl<'a> Net<'a> {
     /// Duplication with sizing under partial slack (3.2.2, 3.2.4). Returns the copies made and
     /// the gates whose member changed.
     ///
-    /// # Errors
-    /// [`TimeError::Copies`] when a gate would need more copies than a copy number names.
-    pub fn duplicate_pass(&mut self) -> Result<(u32, u32), TimeError> {
+    pub fn duplicate_pass(&mut self) -> (u32, u32) {
         let timing = self.time();
         let mut st = self.sweep();
         let (mut copies, mut sized) = (0u32, 0u32);
@@ -841,18 +907,28 @@ impl<'a> Net<'a> {
             let load = self.load(g);
             let mut list = vec![g];
             if self.max_load(g) <= load {
-                let (class, _) = self.class_of(g).unwrap_or_else(|| unreachable!());
-                let extra = self.delay_at(g, load) - class.delay_ps;
+                // Sizing is interleaved with duplication (Hu 3.2.2): the violation is
+                // tolerated when some member of the class, which `size_partial` then picks,
+                // meets the partial slack at this load.
                 let partial = req - self.gates[g].model;
-                let tolerated = le(extra, partial);
+                let tolerated = self.class_of(g).is_some_and(|(class, _)| {
+                    (0..class.members.len())
+                        .any(|m| le(Self::delay_of(class, m, load) - class.delay_ps, partial))
+                });
                 let critical = le(req, timing.arrival[g]);
                 if !tolerated && critical {
-                    list = self.split(&mut st, g)?;
+                    list = self.split(&mut st, g);
                     copies += u32::try_from(list.len() - 1).unwrap_or(u32::MAX);
                 }
             }
+            let split = list.len() > 1;
             for c in list {
-                let r = self.req_of(&st, c);
+                // The readers of the original changed when it was split.
+                let r = if c == g && !split {
+                    req
+                } else {
+                    self.req_of(&st, c)
+                };
                 st.req[c] = r;
                 if self.size_partial(c, r) {
                     sized += 1;
@@ -861,7 +937,7 @@ impl<'a> Net<'a> {
             }
         }
         self.compact();
-        Ok((copies, sized))
+        (copies, sized)
     }
 
     // ---- merging (3.2.5) -----------------------------------------------------------------
@@ -918,19 +994,27 @@ impl<'a> Net<'a> {
             (caps, n, net.ext_load(g), net.req_of(st, g))
         };
         let mut hosts: Vec<Host> = Vec::new();
+        let mut tree = MaxTree::new(members.len());
         let mut absorbed: Vec<(usize, usize)> = Vec::new();
         for &y in &members {
             let (caps, n, ext, req) = sums(self, st, y);
+            // First fit by capacity: the leftmost host whose remaining capacity is above the
+            // load this copy adds (a wire model that does not decrease with the pins makes
+            // that necessary). That one host is then tested exactly; a copy it cannot join
+            // becomes a host.
+            let cand = tree.first_above(caps + ext, &mut self.merge_steps);
             let mut taken = false;
-            for h in &mut hosts {
-                let (c, k, e) = (h.caps + caps, h.n + n, h.ext + ext);
-                let load = c + (self.wire)(k) + e;
+            if let Some(i) = cand {
+                self.merge_steps += 1;
+                let h = &mut hosts[i];
+                let (hc, hn, he) = (h.caps + caps, h.n + n, h.ext + ext);
+                let load = hc + (self.wire)(hn) + he;
                 let req = h.req.min(req);
                 if load < h.max && le(h.a_in + self.delay_at(h.id, load), req) {
-                    (h.caps, h.n, h.ext, h.req) = (c, k, e, req);
+                    (h.caps, h.n, h.ext, h.req) = (hc, hn, he, req);
+                    tree.set(i, h.max - load);
                     absorbed.push((h.id, y));
                     taken = true;
-                    break;
                 }
             }
             if !taken {
@@ -939,6 +1023,8 @@ impl<'a> Net<'a> {
                     .iter()
                     .map(|&f| timing.arrival[f as usize])
                     .fold(0.0, f64::max);
+                let max = self.max_load(y);
+                tree.set(hosts.len(), max - (caps + (self.wire)(n) + ext));
                 hosts.push(Host {
                     id: y,
                     caps,
@@ -946,7 +1032,7 @@ impl<'a> Net<'a> {
                     ext,
                     req,
                     a_in,
-                    max: self.max_load(y),
+                    max,
                 });
             }
         }
@@ -1021,19 +1107,41 @@ impl<'a> Net<'a> {
 
     /// The three passes in Hu's order: duplication with sizing, merging, down-sizing.
     ///
-    /// # Errors
-    /// [`TimeError::Copies`] from the duplication.
-    pub fn finish(&mut self) -> Result<Report, TimeError> {
-        let (copies, sized) = self.duplicate_pass()?;
+    pub fn finish(&mut self) -> Report {
+        let (copies, sized) = self.duplicate_pass();
         let merged = self.merge_pass();
         let downsized = self.downsize_pass();
-        Ok(Report {
+        let total_copies = u32::try_from(self.len() - self.copies.len()).unwrap_or(u32::MAX);
+        let mut notes = std::mem::take(&mut self.notes);
+        if total_copies > 0 {
+            notes.push(
+                Diagnostic::new(
+                    SYN0441,
+                    format!(
+                        "the gain mapper made {total_copies} gate copies ({copies} by duplication, {merged} taken back by merging)"
+                    ),
+                )
+                .with_payload(serde_json::json!({
+                    "copies": total_copies, "duplicated": copies, "merged": merged
+                })),
+            );
+        }
+        Report {
             copies,
             sized,
             merged,
             downsized,
             timing: self.time(),
-        })
+            total_copies,
+            notes,
+        }
+    }
+
+    /// The steps of the merge host searches so far (tree nodes visited and exact host tests):
+    /// at most about `log k + 1` per copy of a group of `k`.
+    #[must_use]
+    pub fn merge_work(&self) -> u64 {
+        self.merge_steps
     }
 
     // ---- the cover -----------------------------------------------------------------------
@@ -1042,18 +1150,43 @@ impl<'a> Net<'a> {
     /// the literal of each dense node; phase 1 is its complement. Copies of a node phase are
     /// numbered from 0 in creation order, so the numbering has no gap; a source is no gate and
     /// is read as copy 0.
-    #[must_use]
-    pub fn gates(&self, node_lit: &[Lit]) -> Vec<Gate> {
+    ///
+    /// The gate that holds the outputs of a node phase is copy 0 (the writer ties ports,
+    /// registers and the caller's wires to copy 0), whichever copy of the selection or of the
+    /// duplication it was.
+    ///
+    /// # Errors
+    /// [`TimeError::Malformed`] (`SYN0440`) when the outputs of a node phase are on more than
+    /// one gate: a port can read only copy 0.
+    pub fn gates(&self, node_lit: &[Lit]) -> Result<Vec<Gate>, TimeError> {
         let lit = |k: Key| {
             let l = node_lit[k.0 as usize];
             if k.1 == 1 { l.not() } else { l }
         };
         let mut rank = vec![0u16; self.gates.len()];
-        let mut seen: BTreeMap<Key, u16> = BTreeMap::new();
-        for (r, x) in rank.iter_mut().zip(&self.gates) {
-            if x.alive {
-                let n = seen.entry(x.key).or_insert(0);
-                *r = *n;
+        let mut holder: BTreeMap<Key, usize> = BTreeMap::new();
+        for (g, x) in self.gates.iter().enumerate() {
+            if x.alive && !x.outs.is_empty() && holder.insert(x.key, g).is_some() {
+                return Err(TimeError::Malformed(format!(
+                    "node {} phase {} has outputs on more than one copy",
+                    x.key.0, x.key.1
+                )));
+            }
+        }
+        // Copy 0 is the holder of the outputs, else the first; the others follow in creation
+        // order.
+        let mut next: BTreeMap<Key, u16> = BTreeMap::new();
+        for (g, x) in self.gates.iter().enumerate() {
+            if !x.alive {
+                continue;
+            }
+            if holder.get(&x.key) == Some(&g) {
+                rank[g] = 0;
+            } else {
+                let n = next
+                    .entry(x.key)
+                    .or_insert_with(|| u16::from(holder.contains_key(&x.key)));
+                rank[g] = *n;
                 *n = n.saturating_add(1);
             }
         }
@@ -1086,19 +1219,21 @@ impl<'a> Net<'a> {
             out.push(gate);
         }
         out.sort_by_key(|g| (g.root, g.copy));
-        out
+        Ok(out)
     }
 
     /// The cover of the network: the gates of [`Net::gates`], the wires the caller found, and
     /// the Liberty area of the cells.
-    #[must_use]
-    pub fn cover(&self, node_lit: &[Lit], wires: Vec<(Lit, Lit)>) -> Cover {
-        Cover {
-            gates: self.gates(node_lit),
+    ///
+    /// # Errors
+    /// As [`Net::gates`].
+    pub fn cover(&self, node_lit: &[Lit], wires: Vec<(Lit, Lit)>) -> Result<Cover, TimeError> {
+        Ok(Cover {
+            gates: self.gates(node_lit)?,
             wires,
             area: self.area(),
             objective_passes: Vec::new(),
             timing: None,
-        }
+        })
     }
 }

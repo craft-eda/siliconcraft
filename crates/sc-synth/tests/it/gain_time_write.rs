@@ -62,11 +62,19 @@ fn a_selection_with_copies_is_written_and_proved() {
             p_max: 1.0,
         },
     };
+    // The class of `x` has the small member only: a larger one would size the violation away
+    // (Hu interleaves sizing with duplication) and `x` would not be copied.
+    let solo = GainClass {
+        members: vec![member(and2_1, 1.0)],
+        c_in_ff: vec![1.0],
+        c_l_ff: vec![4.0],
+        ..class.clone()
+    };
     let l = GainLib {
         global_gain: 4.0,
         target_slew_ps: 10.0,
         e_inv: 1.0,
-        classes: vec![class],
+        classes: vec![class, solo],
         notes: Vec::new(),
     };
     let area = |cell| if cell == and2_1 { 4.0 } else { 8.0 };
@@ -97,10 +105,10 @@ fn a_selection_with_copies_is_written_and_proved() {
         ],
         matches: Vec::new(),
     };
-    let gate = |a: u32, b: u32| GainNode {
+    let gate = |class: u32, a: u32, b: u32| GainNode {
         inputs: [None, None],
         matches: vec![GainMatch {
-            class: 0,
+            class,
             phase: 0,
             leaves: vec![Leaf { node: a, phase: 0 }, Leaf { node: b, phase: 0 }],
         }],
@@ -108,9 +116,9 @@ fn a_selection_with_copies_is_written_and_proved() {
     let mut nodes: Vec<GainNode> = (0..5)
         .map(|i| pi(if i < 2 { 3.0 } else { 100.0 }))
         .collect();
-    nodes.push(gate(0, 1));
+    nodes.push(gate(1, 0, 1));
     for i in 2..5 {
-        nodes.push(gate(5, i));
+        nodes.push(gate(0, 5, i));
     }
     let fronts = forward(&l, &nodes, 0.5).unwrap();
     let outputs: Vec<Output> = (6..9)
@@ -138,10 +146,10 @@ fn a_selection_with_copies_is_written_and_proved() {
         assert!((net.load_of(g) - i.load_ff).abs() < 1e-12, "{i:?}");
     }
     assert_eq!(net.gates_of((5, 0)).len(), 1);
-    let r = net.finish().unwrap();
+    let r = net.finish();
     assert_eq!((r.copies, r.merged), (1, 0));
     assert_eq!(net.gates_of((5, 0)).len(), 2);
-    let cover = net.cover(&node_lit, Vec::new());
+    let cover = net.cover(&node_lit, Vec::new()).unwrap();
     assert_eq!(cover.gates.len(), 5);
     let copies: Vec<u16> = cover
         .gates
@@ -184,4 +192,150 @@ fn a_selection_with_copies_is_written_and_proved() {
         &|_, _| {},
     )
     .unwrap_or_else(|e| panic!("{e:#?}"));
+}
+
+// ---- outputs on the copies of a selection ---------------------------------------------------------
+
+mod copies_of_a_selection {
+    use sc_bit::{Lit, NodeId};
+    use sc_core::id::LibCellId;
+    use sc_synth::codes::SYN0440;
+    use sc_synth::map::gain::{Drive, GainMatch, GainNode, Leaf, Output, Problem, forward, select};
+    use sc_synth::map::gain_time::{Net, per_pin};
+    use sc_synth::matchlib::gain::{GainCell, GainClass, GainLib, Spread};
+
+    fn cls(inputs: u8, bits: u64, delay: f64, gain: f64, cell: u32) -> GainClass {
+        GainClass {
+            inputs,
+            bits,
+            footprint: None,
+            e: 1.0,
+            p: 1.0,
+            gain,
+            delay_ps: delay,
+            members: vec![GainCell {
+                cell: LibCellId::new(cell),
+                e: 1.0,
+                p: 1.0,
+                c_in_ff: 1.0,
+            }],
+            c_in_ff: vec![1.0],
+            c_l_ff: vec![gain],
+            spread: Spread {
+                e_min: 1.0,
+                e_max: 1.0,
+                p_min: 1.0,
+                p_max: 1.0,
+            },
+        }
+    }
+
+    /// Node 2 has two solutions, `(10, 4)` (cell 10) and `(11, 5)` (cell 20); node 3 is an
+    /// inverter on node 2 (cell 30).
+    fn fixture() -> (GainLib, Vec<GainNode>) {
+        let lib = GainLib {
+            global_gain: 4.0,
+            target_slew_ps: 10.0,
+            e_inv: 1.0,
+            classes: vec![
+                cls(2, 0b0111, 10.0, 4.0, 10),
+                cls(2, 0b0111, 11.0, 5.0, 20),
+                cls(1, 0b01, 5.0, 3.0, 30),
+            ],
+            notes: Vec::new(),
+        };
+        let pi = || GainNode {
+            inputs: [
+                Some(Drive {
+                    arrival_ps: 0.0,
+                    max_load_ff: 100.0,
+                }),
+                None,
+            ],
+            matches: Vec::new(),
+        };
+        let m = |class: u32, leaves: &[u32]| GainMatch {
+            class,
+            phase: 0,
+            leaves: leaves.iter().map(|&n| Leaf { node: n, phase: 0 }).collect(),
+        };
+        let nodes = vec![
+            pi(),
+            pi(),
+            GainNode {
+                inputs: [None, None],
+                matches: vec![m(0, &[0, 1]), m(1, &[0, 1])],
+            },
+            GainNode {
+                inputs: [None, None],
+                matches: vec![m(2, &[2])],
+            },
+        ];
+        (lib, nodes)
+    }
+
+    fn out(node: u32, load_ff: f64, required: f64) -> Output {
+        Output {
+            node,
+            phase: 0,
+            load_ff,
+            required_ps: Some(required),
+        }
+    }
+
+    fn lits() -> Vec<Lit> {
+        (0..4).map(|i| Lit::new(NodeId::new(i), false)).collect()
+    }
+
+    #[test]
+    fn an_output_on_the_second_copy_makes_that_copy_zero_in_the_cover() {
+        let (lib, nodes) = fixture();
+        let fronts = forward(&lib, &nodes, 0.5).unwrap();
+        // The inverter output (critical) takes copy 0 of node 2 with the cell 10; the output
+        // on node 2 itself needs a load of 4.5, which only (11, 5) drives: copy 1 with the cell 20.
+        let outs = [out(3, 1.0, 15.0), out(2, 4.5, 100.0)];
+        let p = Problem {
+            lib: &lib,
+            nodes: &nodes,
+            fronts: &fronts,
+            c2pin_ff: 0.5,
+            outputs: &outs,
+            area: &|_| 1.0,
+        };
+        let sel = select(&p).unwrap();
+        let wire = per_pin(0.5);
+        let net = Net::from_selection(&p, &sel, &wire).unwrap();
+        assert_eq!(net.gates_of((2, 0)).len(), 2);
+        let gates = net.gates(&lits()).unwrap();
+        let x: Vec<_> = gates.iter().filter(|g| g.root == lits()[2]).collect();
+        // The output is on the cell 20, which is copy 0; the inverter reads the cell 10, copy 1.
+        assert_eq!(
+            x.iter().map(|g| (g.copy, g.cell)).collect::<Vec<_>>(),
+            vec![(0, LibCellId::new(20)), (1, LibCellId::new(10))]
+        );
+        let inv = gates.iter().find(|g| g.root == lits()[3]).unwrap();
+        assert_eq!(inv.input_copy(0), 1);
+    }
+
+    #[test]
+    fn outputs_on_both_copies_of_a_selection_are_refused() {
+        let (lib, nodes) = fixture();
+        let fronts = forward(&lib, &nodes, 0.5).unwrap();
+        // Load 2 on the critical output takes (10, 4); load 4.5 needs the second copy.
+        let outs = [out(2, 2.0, 10.0), out(2, 4.5, 100.0)];
+        let p = Problem {
+            lib: &lib,
+            nodes: &nodes,
+            fronts: &fronts,
+            c2pin_ff: 0.5,
+            outputs: &outs,
+            area: &|_| 1.0,
+        };
+        let sel = select(&p).unwrap();
+        let wire = per_pin(0.5);
+        let net = Net::from_selection(&p, &sel, &wire).unwrap();
+        assert_eq!(net.gates_of((2, 0)).len(), 2);
+        let e = net.gates(&lits()).unwrap_err();
+        assert_eq!(*e.diagnostic().code(), SYN0440);
+    }
 }

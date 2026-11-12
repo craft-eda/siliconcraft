@@ -176,10 +176,12 @@ pub const SYN0427: Code = Code::error("SYN0427");
 pub const SYN0437: Code = Code::error("SYN0437");
 /// A required time of an output is earlier than the smallest arrival the gain forward phase found for it.
 pub const SYN0438: Code = Code::note("SYN0438");
-/// Duplication of a gate of the gain mapper would give it more copies than a copy number can name.
-pub const SYN0439: Code = Code::error("SYN0439");
+/// A gate of the gain mapper reached the largest number of copies and is not duplicated further.
+pub const SYN0439: Code = Code::note("SYN0439");
 /// The mapped network that the timer of the gain mapper reads is malformed.
 pub const SYN0440: Code = Code::error("SYN0440");
+/// The number of gate copies that the gain mapper made in a module.
+pub const SYN0441: Code = Code::note("SYN0441");
 
 /// A literal that a cell pin or a port reads has no driver in the cover.
 pub const SYN0501: Code = Code::error("SYN0501");
@@ -771,13 +773,18 @@ pub const CODES: &[CodeInfo] = &[
     },
     CodeInfo {
         code: SYN0439,
-        summary: "a gate of the gain mapper would have too many copies",
-        explanation: "The duplication of the gain-based mapper (Hu, DAC 2003, section 3.2.2) splits the readers of a gate whose max load is violated between copies of it, and a copy is named by a number of 16 bits (`Gate::copy`). A gate that would need more copies than that cannot be written. The message names the node and the phase. The cover is not made. Severity: error.",
+        summary: "a gate of the gain mapper reached the copy limit",
+        explanation: "The duplication of the gain-based mapper (Hu, DAC 2003, section 3.2.2) splits the readers of a gate whose max load is violated between copies of it, and a copy is named by a number of 16 bits (`Gate::copy`), so a node phase has at most 65536 copies. A gate that reached that number is not duplicated further: the reader pins that no copy can take stay on the last copy, which may still violate its max load. The message names the node and the phase. Severity: note.",
     },
     CodeInfo {
         code: SYN0440,
         summary: "the mapped network of the gain mapper is malformed",
-        explanation: "The timer and the sizing of the gain-based mapper read a network of cells with their fanins and their output loads. It refuses a class or member that the gain library lacks, a number of fanins other than the inputs of the class, a fanin that is not an earlier gate, and an output on a gate that does not exist. The network comes from a selection, so this is a fault of the caller. The message names the gate and the reason. Severity: error.",
+        explanation: "The timer and the sizing of the gain-based mapper read a network of cells with their fanins and their output loads. It refuses a class or member that the gain library lacks, a number of fanins other than the inputs of the class, a fanin that is not an earlier gate, an output on a gate that does not exist, and outputs on more than one copy of a node phase (a port, a register or a demand can read only copy 0 of a gate). The network comes from a selection, so this is a fault of the caller. The message names the gate and the reason. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0441,
+        summary: "the gain mapper made copies of gates",
+        explanation: "After duplication, sizing and merging (Hu, DAC 2003, sections 3.2.2 to 3.2.5) the mapped network of a module holds copies of some gates: gates beyond one for each node phase. The message gives the number of copies, how many duplication made and how many merging took back. Severity: note.",
     },
     CodeInfo {
         code: SYN0501,
