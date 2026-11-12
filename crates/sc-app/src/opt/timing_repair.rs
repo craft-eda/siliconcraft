@@ -433,7 +433,7 @@ params = {}
         ])
         .with_phases(&["repair"])
         .with_optional_phases(&[
-            "timing", "paths", "stages", "resolve", "edit", "sync", "undo", "legalize",
+            "timing", "update", "paths", "stages", "resolve", "edit", "sync", "undo", "legalize",
         ])
         .with_progress(&[("repair", "rounds")])
         .with_cancellable(true)
@@ -1312,8 +1312,10 @@ fn body(
         let snap = ctx.db.snapshot();
         let committed = DesignPlacement::of(ctx.db.id(), &snap);
         let timing = ctx.env.live.phase("timing");
+        let update = ctx.env.live.phase("update");
         let (tm, notes) = timers.get(&ctx.db, &committed, &cfg, &ctx.env.job)?;
         let tr = tm.timing_ready()?;
+        drop(update);
         let (f0, below) = read_figures(tr, inp.margin)?;
         drop(timing);
         if round == 1 {
@@ -1407,8 +1409,10 @@ fn body(
         let sync = ctx.env.live.phase("sync");
         let snap1 = ctx.db.snapshot();
         let committed1 = DesignPlacement::of(ctx.db.id(), &snap1);
+        let update = ctx.env.live.phase("update");
         let (tm, _) = timers.get(&ctx.db, &committed1, &cfg, &ctx.env.job)?;
         let tr1 = tm.timing_ready()?;
+        drop(update);
         let (f1, _) = read_figures(tr1, inp.margin)?;
         let harm = hold_harm(&hold0, &tr1.violating_endpoints(El::Early), ripple);
         drop(sync);

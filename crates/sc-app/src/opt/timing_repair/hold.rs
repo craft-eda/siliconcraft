@@ -1217,8 +1217,10 @@ pub(super) fn body(
         let snap = ctx.db.snapshot();
         let committed = DesignPlacement::of(ctx.db.id(), &snap);
         let timing = ctx.env.live.phase("timing");
+        let update = ctx.env.live.phase("update");
         let (tm, notes) = timers.get(&ctx.db, &committed, &cfg, &ctx.env.job)?;
         let tr = tm.timing_ready()?;
+        drop(update);
         let (f0, _) = read_figures(tr, 0.0)?;
         let mut hv = tr.violating_endpoints(El::Early);
         drop(timing);
@@ -1362,8 +1364,10 @@ pub(super) fn body(
             let sync = ctx.env.live.phase("sync");
             let snap1 = ctx.db.snapshot();
             let committed1 = DesignPlacement::of(ctx.db.id(), &snap1);
+            let update = ctx.env.live.phase("update");
             let (tm, _) = timers.get(&ctx.db, &committed1, &cfg, &ctx.env.job)?;
             let tr1 = tm.timing_ready()?;
+            drop(update);
             let (f1, _) = read_figures(tr1, 0.0)?;
             let (hold_now, setup_now) = (violators(tr1, El::Early), violators(tr1, El::Late));
             let hold_harm_now = hold_harm(&hold0, &hold_now, ripple);

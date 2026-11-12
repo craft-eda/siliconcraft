@@ -461,6 +461,21 @@ fn place_route_cts_and_pdn_steps_record_their_phases() {
         "{detailed:?}"
     );
 
+    // The timer update is its own phase inside the repair round and inside the timer sync.
+    let timing = s.phases("timing_legal", "opt.repair_timing", serde_json::json!({}));
+    let at = |p: &str| timing.iter().find(|(q, _)| q == p).map(|r| r.1);
+    let rounds = at("repair").unwrap();
+    assert_eq!(at("repair/timing/update"), Some(rounds), "{timing:?}");
+    let syncs = at("repair/sync").unwrap();
+    assert_eq!(at("repair/sync/update"), Some(syncs), "{timing:?}");
+
+    let report = s.phases("summary", "timing.summary", serde_json::json!({}));
+    assert_eq!(
+        report,
+        [("build".into(), 1), ("update".into(), 1)],
+        "{report:?}"
+    );
+
     s.ctx.env.knobs.insert(
         "cts.cells".into(),
         sc_api::knob::KnobValue::List(
