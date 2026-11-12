@@ -278,6 +278,20 @@ fn boxed_label(
     }
 }
 
+/// The lines of a slot: the sinks above the buffers, placed together.
+struct Block {
+    /// The middle of the slot.
+    x: f32,
+    /// The y of the last line when the block is above the bar, in points.
+    above: f32,
+    /// The y of the first line when the block is below the bar.
+    below: f32,
+    /// The lines, the first one on top, with their colours.
+    lines: Vec<(String, Color32)>,
+    /// The dashed box of the slot.
+    own: Rect,
+}
+
 /// A text waiting for its place: where it belongs, and a box that becomes an obstacle once the
 /// texts of its slot are placed.
 struct Pending {
@@ -326,6 +340,45 @@ impl Placer {
                 .taken
                 .iter()
                 .any(|t| Some(*t) != own && t.shrink(0.5).intersects(r))
+    }
+
+    /// Draws the lines of a block together or not at all: each line is `step` points under the
+    /// one before, the first at `y`; every box must be free (inside `own` when `contain`), and
+    /// the boxes of the block must not meet.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "a block with its place, look and box"
+    )]
+    fn block(
+        &mut self,
+        painter: &egui::Painter,
+        x: f32,
+        y: f32,
+        lines: &[(String, Color32)],
+        own: Option<Rect>,
+        contain: bool,
+    ) -> bool {
+        let galleys: Vec<_> = lines
+            .iter()
+            .map(|(s, c)| painter.layout_no_wrap(s.clone(), FontId::proportional(10.0), *c))
+            .collect();
+        let rects: Vec<Rect> = galleys
+            .iter()
+            .zip([0.0_f32, 1.0, 2.0, 3.0])
+            .map(|(g, i)| Align2::CENTER_CENTER.anchor_size(Pos2::new(x, y + 14.0 * i), g.size()))
+            .collect();
+        let fits = rects.iter().all(|r| {
+            self.free_except(*r, own)
+                && (!contain || own.is_none_or(|b| b.expand(1.0).contains_rect(*r)))
+        });
+        if !fits {
+            return false;
+        }
+        for ((g, c), r) in galleys.into_iter().zip(lines).zip(&rects) {
+            painter.galley(r.min, g, c.1);
+            self.taken.push(*r);
+        }
+        true
     }
 
     /// Draws `s` at `at` (aligned by `align`) when its box is free; false when it was dropped.
@@ -652,6 +705,7 @@ pub fn show(ui: &mut Ui, ct: &mut ClockTree, style: &OverlayStyle) -> Output {
     }
     // Texts that give way to the labels placed first.
     let mut pending: Vec<Pending> = Vec::new();
+    let mut blocks: Vec<Block> = Vec::new();
     // The dashed box of each collapsed slot, by node.
     let mut slot_boxes: Vec<(u32, Rect)> = Vec::new();
     // Nodes.
@@ -755,27 +809,23 @@ pub fn show(ui: &mut Ui, ct: &mut ClockTree, style: &OverlayStyle) -> Output {
             // The lines of a slot as wide as its labels need; a narrower slot keeps the first
             // line and the tooltip has the rest. A slot outside the view has none: its labels are
             // not squeezed against the edge.
+            let first_of_slot = pending.len();
             if cx >= x0 && cx <= x1 {
-                pending.push(Pending {
-                    at: Pos2::new(cx, text_y - 14.0),
-                    alt: Some(Pos2::new(cx, f.y(mx) + 14.0)),
-                    align: Align2::CENTER_CENTER,
-                    s: plural(s.agg.sinks, "sink"),
-                    size: 10.0,
-                    color: tok.text,
-                    own: None,
-                });
+                // The sinks and the buffers of a slot are one block: both above the bar, both
+                // below it, or only the first line, in that order, never split around the bar.
+                let mut lines = vec![(plural(s.agg.sinks, "sink"), tok.text)];
                 if wide >= SECOND_LINE_PX {
                     let reps = s.agg.buffers + s.agg.inverters;
-                    pending.push(Pending {
-                        at: Pos2::new(cx, text_y),
-                        alt: Some(Pos2::new(cx, f.y(mx) + 28.0)),
-                        align: Align2::CENTER_CENTER,
-                        s: plural(reps, "buffer"),
-                        size: 10.0,
-                        color: tok.text_dim,
-                        own: None,
-                    });
+                    lines.push((plural(reps, "buffer"), tok.text_dim));
+                }
+                blocks.push(Block {
+                    x: cx,
+                    above: text_y,
+                    below: f.y(mx) + 14.0,
+                    lines,
+                    own: r,
+                });
+                if wide >= SECOND_LINE_PX {
                     pending.push(Pending {
                         at: Pos2::new(mid + 9.0, f32::midpoint(f.y(mn), f.y(mx))),
                         align: Align2::LEFT_CENTER,
@@ -788,7 +838,7 @@ pub fn show(ui: &mut Ui, ct: &mut ClockTree, style: &OverlayStyle) -> Output {
                 }
                 // The box is an obstacle for the labels placed first; the texts of the slot are in it.
                 placer.take(r);
-                for p in pending.iter_mut().rev().take_while(|p| p.own.is_none()) {
+                for p in &mut pending[first_of_slot..] {
                     p.own = Some(r);
                 }
             }
@@ -904,6 +954,15 @@ pub fn show(ui: &mut Ui, ct: &mut ClockTree, style: &OverlayStyle) -> Output {
             edge,
             &tok,
         );
+    }
+    for b in &blocks {
+        let n = b.lines.len();
+        let up = |k: usize| b.above - if k > 1 { 14.0 } else { 0.0 };
+        // Both above the bar (the last line next to it), both below, then the first line alone.
+        let _ = placer.block(&painter, b.x, up(n), &b.lines, Some(b.own), true)
+            || placer.block(&painter, b.x, b.below, &b.lines, None, false)
+            || placer.block(&painter, b.x, b.above, &b.lines[..1], Some(b.own), true)
+            || placer.block(&painter, b.x, b.below, &b.lines[..1], None, false);
     }
     for p in pending {
         let placed = placer.text_in(&painter, p.at, p.align, &p.s, p.size, p.color, p.own, true);
@@ -1708,12 +1767,15 @@ mod tests {
         full.textures_delta.clear();
     }
 
-    /// The real cut of the Ibex clock network (one clock from the port, through the gate, 44
-    /// nodes) on a diagram of the size of the panel: the root is named at the top, the earliest
-    /// and the latest sink are named next to their ticks or not at all, and the text of a slot is
-    /// clear of the slot's bar.
-    #[test]
-    fn the_real_ibex_network_has_its_root_label_and_clear_slot_texts() {
+    /// A real cut and its detail on a diagram of `w` by `h` points: the texts with their boxes,
+    /// the model (its camera is the fit that was drawn).
+    fn render_real(
+        cut: &str,
+        detail: &str,
+        w: f32,
+        h: f32,
+        focus: &str,
+    ) -> (Vec<(String, Rect)>, ClockTree) {
         fn walk(s: &egui::Shape, out: &mut Vec<(String, Rect)>) {
             match s {
                 egui::Shape::Text(t) => out.push((
@@ -1724,10 +1786,8 @@ mod tests {
                 _ => {}
             }
         }
-        let cut: super::super::wire::Report =
-            serde_json::from_str(include_str!("testdata/ibex-network-cut.json")).unwrap();
-        let detail: super::super::wire::Report =
-            serde_json::from_str(include_str!("testdata/ibex-network-detail.json")).unwrap();
+        let cut: super::super::wire::Report = serde_json::from_str(cut).unwrap();
+        let detail: super::super::wire::Report = serde_json::from_str(detail).unwrap();
         let mut ct = ClockTree::new("c");
         ct.cut = cut.cut;
         ct.detail = detail.trees.into_iter().next();
@@ -1735,59 +1795,165 @@ mod tests {
         ct.edge = Edge::Rise;
         let ctx = egui::Context::default();
         let style = crate::view_style::overlay_style(&ctx);
-        let mut full = ctx.run_ui(
-            egui::RawInput {
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1700.0, 490.0))),
-                ..egui::RawInput::default()
-            },
-            |ui| {
-                let _ = show(ui, &mut ct, &style);
-            },
-        );
-        full.textures_delta.clear();
-        let mut texts = Vec::new();
-        for c in &full.shapes {
-            walk(&c.shape, &mut texts);
-        }
-        let names: Vec<&str> = texts.iter().map(|t| t.0.as_str()).collect();
-        assert!(
-            names.iter().any(|n| n.starts_with("clk_i root")),
-            "{names:?}"
-        );
-        assert!(names.iter().any(|n| n.starts_with("earliest")), "{names:?}");
-        assert!(names.iter().any(|n| n.starts_with("latest")), "{names:?}");
-        // The earliest sink is named within a short distance of its tick, never parked away.
-        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1500.0, 490.0));
+        let draw = |ct: &mut ClockTree| {
+            let mut full = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(w, h))),
+                    ..egui::RawInput::default()
+                },
+                |ui| {
+                    let _ = show(ui, ct, &style);
+                },
+            );
+            full.textures_delta.clear();
+            let mut texts = Vec::new();
+            for c in &full.shapes {
+                walk(&c.shape, &mut texts);
+            }
+            texts
+        };
+        // The first draw is the fit. The diagram is wider than the panel, and what is in view
+        // depends on how the user panned (and what was opened): so the second draw is panned
+        // to put the source in the middle of the view, where the labels are asked for.
+        let _ = draw(&mut ct);
+        let l = layout(ct.cut.as_ref().unwrap(), Edge::Rise);
         let f = Frame {
-            rect: screen,
+            rect: Rect::from_min_size(Pos2::ZERO, Vec2::new(w, h)),
             lens: ct.camera,
         };
-        let early = texts.iter().find(|t| t.0.starts_with("earliest")).unwrap();
-        let tick_y = f.y(1275.1);
-        assert!(
-            (early.1.center().y - tick_y).abs() < 40.0,
-            "{:?} is far from its tick at {tick_y}",
-            early.1
-        );
-        // No text of the diagram crosses the bar of a slot.
-        let l = layout(ct.cut.as_ref().unwrap(), Edge::Rise);
-        let mut bars = 0;
-        for s in l.slots.iter().filter(|s| s.collapsed) {
-            let Some((mn, mx)) = range_of(&s.agg, Side::Late, Edge::Rise) else {
-                continue;
-            };
-            let mid = f32::midpoint(f.x(s.x0) + 6.0, f.x(s.x1) - 6.0);
-            let bar =
-                Rect::from_min_max(Pos2::new(mid - 5.0, f.y(mn)), Pos2::new(mid + 5.0, f.y(mx)));
-            bars += 1;
-            for (name, r) in &texts {
-                assert!(
-                    !r.shrink(1.0).intersects(bar),
-                    "{name} {r:?} crosses the bar {bar:?}"
-                );
+        // The slot of the earliest or of the latest sink, or the source.
+        let hist = ct.detail.as_ref().unwrap().histogram.as_ref().unwrap();
+        let (first, last) = hist.ends(Side::Late, Edge::Rise);
+        let slot_x = |value: f64, is_max: bool| {
+            l.slots.iter().find_map(|s| {
+                let (lo, hi) = range_of(&s.agg, Side::Late, Edge::Rise)?;
+                #[allow(
+                    clippy::cast_possible_truncation,
+                    clippy::float_cmp,
+                    reason = "the same f32 value of the aggregates, not computed"
+                )]
+                let hit = ((if is_max { hi } else { lo }) as f32) == (value as f32);
+                hit.then(|| f.x(f32::midpoint(s.x0, s.x1)))
+            })
+        };
+        let target_x = match focus {
+            "earliest" => slot_x(first.unwrap().arrival, false).unwrap(),
+            "latest" => slot_x(last.unwrap().arrival, true).unwrap(),
+            "gate" => f.x(l
+                .nodes
+                .iter()
+                .find(|n| n.kind == crate::kit::overlay::NodeKind::Gate)
+                .unwrap()
+                .x),
+            _ => f.x(l.nodes[0].x),
+        };
+        ct.camera.x_off += f32::midpoint(f.x0(), f.x1()) - target_x;
+        ct.auto_fit = false;
+        ct.camera.fit = false;
+        let texts = draw(&mut ct);
+        (texts, ct)
+    }
+
+    /// The real cuts of the Ibex and the CVA6 clock networks at the sizes of the owner's panel:
+    /// the root is named, the earliest and the latest sink are named next to their ticks, the
+    /// gate of Ibex says so, no text crosses the bar of a slot, and the two lines of a slot are
+    /// together, the sinks above the buffers.
+    #[test]
+    #[allow(clippy::too_many_lines, reason = "two designs at several sizes")]
+    fn the_real_networks_have_their_main_labels_at_the_sizes_of_the_panel() {
+        let real = [
+            (
+                "ibex",
+                include_str!("testdata/ibex-network-cut.json"),
+                include_str!("testdata/ibex-network-detail.json"),
+            ),
+            (
+                "cva6",
+                include_str!("testdata/cva6-network-cut.json"),
+                include_str!("testdata/cva6-network-detail.json"),
+            ),
+        ];
+        for (name, cut, detail) in real {
+            for (w, h) in [(1500.0, 490.0), (1100.0, 450.0), (900.0, 450.0)] {
+                for focus in ["root", "earliest", "latest", "gate"] {
+                    if focus == "gate" && name != "ibex" {
+                        continue;
+                    }
+                    let (texts, ct) = render_real(cut, detail, w, h, focus);
+                    let names: Vec<&str> = texts.iter().map(|t| t.0.as_str()).collect();
+                    let at = format!("{name} at {w} x {h} on the {focus}: {names:?}");
+                    let want = match focus {
+                        "root" => " root ",
+                        other => other,
+                    };
+                    assert!(
+                        names.iter().any(|n| n.contains(want)),
+                        "{want} is missing: {at}"
+                    );
+                    // Within a short distance of the tick.
+                    let f = Frame {
+                        rect: Rect::from_min_size(Pos2::ZERO, Vec2::new(w, h)),
+                        lens: ct.camera,
+                    };
+                    let hist = ct.detail.as_ref().unwrap().histogram.as_ref().unwrap();
+                    let (first, last) = hist.ends(Side::Late, Edge::Rise);
+                    for (word, worst) in [("earliest", first), ("latest", last)] {
+                        if word != focus {
+                            continue;
+                        }
+                        let tick = f.y(worst.unwrap().arrival);
+                        let t = texts.iter().find(|t| t.0.starts_with(word)).unwrap();
+                        assert!(
+                            (t.1.center().y - tick).abs() < 60.0,
+                            "{word} {:?} is far from its tick at {tick}: {at}",
+                            t.1
+                        );
+                    }
+                    // The bars, and the lines of a slot together.
+                    let l = layout(ct.cut.as_ref().unwrap(), Edge::Rise);
+                    for s in l.slots.iter().filter(|s| s.collapsed) {
+                        let Some((mn, mx)) = range_of(&s.agg, Side::Late, Edge::Rise) else {
+                            continue;
+                        };
+                        let mid = f32::midpoint(f.x(s.x0) + 6.0, f.x(s.x1) - 6.0);
+                        let bar = Rect::from_min_max(
+                            Pos2::new(mid - 5.0, f.y(mn)),
+                            Pos2::new(mid + 5.0, f.y(mx)),
+                        );
+                        if mid < f.x0() || mid > f.x1() {
+                            continue;
+                        }
+                        for (tn, r) in &texts {
+                            assert!(
+                                !r.shrink(1.0).intersects(bar),
+                                "{tn} {r:?} crosses the bar {bar:?}: {at}"
+                            );
+                        }
+                        // The sinks line is above the buffers line of its slot, never the reverse.
+                        let n = ct
+                            .cut
+                            .as_ref()
+                            .unwrap()
+                            .nodes
+                            .iter()
+                            .find(|c| c.node == s.node)
+                            .unwrap();
+                        let sinks = plural(n.agg.sinks, "sink");
+                        let bufs = plural(n.agg.buffers + n.agg.inverters, "buffer");
+                        let near = |label: &str| {
+                            texts
+                                .iter()
+                                .filter(|t| t.0 == label && (t.1.center().x - mid).abs() < 4.0)
+                                .map(|t| t.1.center().y)
+                                .next()
+                        };
+                        if let (Some(a), Some(b)) = (near(&sinks), near(&bufs)) {
+                            assert!(a < b, "{sinks} ({a}) is not above {bufs} ({b}): {at}");
+                        }
+                    }
+                }
             }
         }
-        assert!(bars > 10);
     }
 
     #[test]

@@ -308,13 +308,13 @@ fn hierarchy(ui: &mut Ui, ct: &mut ClockTree) {
         |i, c, ui| {
             let (node, depth) = &nodes[i];
             if c == 1 {
-                if node.state == "collapsed" || node.state == "driver" {
-                    ui.label(
-                        RichText::new(axis::group(node.agg.sinks))
-                            .font(mono(10.5))
-                            .color(tok.text_dim),
-                    );
-                }
+                // The second column is the sinks below the node, for every row: the rows are
+                // two columns, never one with an empty block beside it.
+                ui.label(
+                    RichText::new(axis::group(node.agg.sinks))
+                        .font(mono(10.5))
+                        .color(tok.text_dim),
+                );
                 return;
             }
             ui.add_space(f32::from(u8::try_from(*depth).unwrap_or(u8::MAX)) * 10.0);
