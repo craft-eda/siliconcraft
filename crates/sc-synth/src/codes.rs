@@ -168,6 +168,11 @@ pub const SYN0434: Code = Code::error("SYN0434");
 pub const SYN0435: Code = Code::note("SYN0435");
 /// A cell has no Liberty cell footprint, so it is a gain class of its own.
 pub const SYN0436: Code = Code::note("SYN0436");
+||||||| parent of 1f752a1e4 (feat(synth): WlmWire, the wire model of the default wire-load model of the library)
+/// The library has no default wire-load model: the wire-load wire model has no wire.
+pub const SYN0426: Code = Code::note("SYN0426");
+/// The default wire-load model of the library lacks a value the wire-load wire model needs.
+pub const SYN0427: Code = Code::error("SYN0427");
 
 /// A literal that a cell pin or a port reads has no driver in the cover.
 pub const SYN0501: Code = Code::error("SYN0501");
@@ -732,6 +737,15 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN0436,
         summary: "a cell has no footprint and is a gain class of its own",
         explanation: "The gain-based cell classes group cells of one function by their Liberty `cell_footprint`, because cells of the same function can differ in structure (a two-stage inverter next to a plain one) and so in effort and parasitic delay. A cell without a footprint cannot be grouped, so it forms a class of its own and no other cell joins it. The message names the cell. Severity: note.",
+||||||| parent of 1f752a1e4 (feat(synth): WlmWire, the wire model of the default wire-load model of the library)
+        code: SYN0426,
+        summary: "the library has no default wire-load model",
+        explanation: "The wire-load wire model takes the wire of a net from the `default_wire_load` model of the library (the length by fanout, the capacitance and the resistance per length). The library has no `wire_load` group, or its `default_wire_load` is missing or names no group, so there is no model to take. The wire model gives no wire: a net is its pin capacitances plus `set_load`. The message says which case it is. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN0427,
+        summary: "the default wire-load model lacks a value",
+        explanation: "The wire-load wire model needs the `capacitance`, the `resistance`, the `slope` and at least one `fanout_length` of the default `wire_load` group of the library, and the group lacks some of them. No value is filled in. The message names the model and the missing values. Severity: error.",
     },
     CodeInfo {
         code: SYN0501,

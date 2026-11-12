@@ -17,7 +17,10 @@ use sc_bit::{BModuleId, Lit};
 use sc_buffer::buffered::{BufNetIn, BufOut, BufSink, BufWire, BufferedModel, SinkEst};
 use sc_core::id::{DpRegionId, InstId, ModuleId, NetId, PinId};
 use sc_db::Db;
+use sc_db::library::WireLoads;
 use sc_kernel::Job;
+
+use crate::codes::{SYN0426, SYN0427};
 
 /// How the provider computes the delay of an arc.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -205,6 +208,122 @@ impl WireModel for TrialWire {
 
     fn placed(&self) -> Option<PlacedWire> {
         Some(PlacedWire::Steiner)
+    }
+}
+
+/// The wire model `wlm`: the wire of a net from the default wire-load model of the library
+/// (Liberty `default_wire_load`).
+///
+/// The length of a net comes from its fanout, the number of sinks: the `fanout_length` table
+/// gives the lengths, and a fanout beyond its last entry adds the `slope` per fanout to the last
+/// length. A fanout between two entries is interpolated linearly, and one below the first entry
+/// takes the first length. The table is used as published, so a length may fall as the fanout
+/// grows. The capacitance and the resistance are the model's values per unit length times the
+/// length: the capacitance in fF, the resistance as written (kOhm). A net with no sink has no
+/// wire.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WlmWire {
+    model: String,
+    cap_ff_per_len: f64,
+    res_per_len: f64,
+    slope: f64,
+    table: Vec<(u32, f64)>,
+}
+
+impl WlmWire {
+    /// The wire model of the default model of `wire_loads`.
+    ///
+    /// # Errors
+    /// The note `SYN0426` when there is no default model (the library has no `wire_load` group,
+    /// or no default that names one), and the error `SYN0427` when the model lacks its
+    /// capacitance, resistance, slope or table.
+    pub fn new(wire_loads: &WireLoads) -> Result<WlmWire, Diagnostic> {
+        let Some(m) = wire_loads.default_model() else {
+            let why = match (&wire_loads.default, wire_loads.models.is_empty()) {
+                (_, true) => "the library has no `wire_load` group",
+                (None, false) => "the library has no `default_wire_load`",
+                (Some(_), false) => "the library's `default_wire_load` names no group",
+            };
+            return Err(Diagnostic::new(
+                SYN0426,
+                format!("{why}: the wire model `wlm` gives no wire"),
+            ));
+        };
+        let mut missing = Vec::new();
+        for (v, name) in [
+            (m.capacitance_ff, "capacitance"),
+            (m.resistance, "resistance"),
+            (m.slope, "slope"),
+        ] {
+            if v.is_none() {
+                missing.push(name);
+            }
+        }
+        if m.fanout_length.is_empty() {
+            missing.push("fanout_length");
+        }
+        if !missing.is_empty() {
+            return Err(Diagnostic::new(
+                SYN0427,
+                format!("wire load `{}` has no {}", m.name, missing.join(", no ")),
+            ));
+        }
+        Ok(WlmWire {
+            model: m.name.clone(),
+            cap_ff_per_len: m.capacitance_ff.unwrap_or_default(),
+            res_per_len: m.resistance.unwrap_or_default(),
+            slope: m.slope.unwrap_or_default(),
+            table: m.fanout_length.clone(),
+        })
+    }
+
+    /// The name of the wire-load model in use.
+    #[must_use]
+    pub fn model(&self) -> &str {
+        &self.model
+    }
+
+    /// The length of a net of `fanout` sinks, in the distance unit of the library. Zero for no
+    /// sink.
+    #[must_use]
+    pub fn length(&self, fanout: u32) -> f64 {
+        let t = &self.table;
+        if fanout == 0 {
+            return 0.0;
+        }
+        let (first, first_len) = t[0];
+        if fanout <= first {
+            return first_len;
+        }
+        let (last, last_len) = t[t.len() - 1];
+        if fanout >= last {
+            return last_len + f64::from(fanout - last) * self.slope;
+        }
+        // Between two entries: the last entry not above `fanout` and the one after it.
+        let hi = t.partition_point(|&(f, _)| f <= fanout);
+        let (fa, la) = t[hi - 1];
+        if fa == fanout {
+            return la;
+        }
+        let (fb, lb) = t[hi];
+        la + (lb - la) * f64::from(fanout - fa) / f64::from(fb - fa)
+    }
+}
+
+impl WireModel for WlmWire {
+    fn name(&self) -> &'static str {
+        "wlm"
+    }
+
+    fn net(&self, net: &NetShape) -> Option<NetWire> {
+        if net.sinks == 0 {
+            return None;
+        }
+        let len = self.length(net.sinks);
+        Some(NetWire {
+            cap_ff: self.cap_ff_per_len * len,
+            res_kohm: self.res_per_len * len,
+        })
     }
 }
 
@@ -418,6 +537,122 @@ mod tests {
         assert_eq!(on.placed(), Some(PlacedWire::Steiner));
         assert!(on.buffered().is_some());
         assert!(wire_model("wlm").is_none());
+    }
+
+    /// The default model `Small` of the sky130 hd library, as published.
+    fn sky130_wire_loads() -> WireLoads {
+        use sc_db::library::WireLoad;
+        WireLoads {
+            models: vec![WireLoad {
+                name: "Small".into(),
+                area: None,
+                capacitance_ff: Some(0.0142),
+                resistance: Some(0.0745),
+                slope: Some(8.3631),
+                fanout_length: vec![
+                    (1, 23.2746),
+                    (2, 32.1136),
+                    (3, 48.4862),
+                    (4, 64.0974),
+                    (5, 86.2649),
+                    (6, 84.2649),
+                ],
+            }],
+            default: Some("Small".into()),
+            default_mode: Some("top".into()),
+            selections: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn wlm_gives_the_sky130_wire_at_fanout_1_and_4() {
+        let w = WlmWire::new(&sky130_wire_loads()).unwrap();
+        assert_eq!((w.name(), w.model()), ("wlm", "Small"));
+        for (sinks, len) in [(1, 23.2746), (4, 64.0974)] {
+            let got = w
+                .net(&NetShape {
+                    sinks,
+                    pin_cap_ff: 1.0,
+                })
+                .unwrap();
+            assert_eq!(w.length(sinks), len);
+            assert_eq!(got.cap_ff, 0.0142 * len, "fanout {sinks}");
+            assert_eq!(got.res_kohm, 0.0745 * len, "fanout {sinks}");
+        }
+        // The table is not monotone: fanout 6 is shorter than fanout 5, as published.
+        assert!(w.length(6) < w.length(5));
+    }
+
+    #[test]
+    fn wlm_beyond_the_table_adds_the_slope_per_fanout() {
+        let w = WlmWire::new(&sky130_wire_loads()).unwrap();
+        assert_eq!(w.length(6), 84.2649);
+        assert_eq!(w.length(7), 84.2649 + 8.3631);
+        assert_eq!(w.length(10), 84.2649 + 4.0 * 8.3631);
+        let got = w
+            .net(&NetShape {
+                sinks: 10,
+                pin_cap_ff: 1.0,
+            })
+            .unwrap();
+        assert_eq!(got.cap_ff, 0.0142 * (84.2649 + 4.0 * 8.3631));
+    }
+
+    #[test]
+    fn wlm_interpolates_between_entries_and_has_no_wire_without_sinks() {
+        let mut wl = sky130_wire_loads();
+        wl.models[0].fanout_length = vec![(2, 10.0), (4, 30.0)];
+        let w = WlmWire::new(&wl).unwrap();
+        assert_eq!(w.length(3), 20.0);
+        // Below the first entry the first length applies.
+        assert_eq!(w.length(1), 10.0);
+        assert_eq!(w.length(0), 0.0);
+        assert_eq!(
+            w.net(&NetShape {
+                sinks: 0,
+                pin_cap_ff: 0.0
+            }),
+            None
+        );
+    }
+
+    #[test]
+    fn wlm_without_a_default_model_is_the_note_syn0426() {
+        let mut named_none = sky130_wire_loads();
+        named_none.default = Some("Gone".into());
+        let mut no_default = sky130_wire_loads();
+        no_default.default = None;
+        for (wl, why) in [
+            (WireLoads::default(), "the library has no `wire_load` group"),
+            (no_default, "the library has no `default_wire_load`"),
+            (
+                named_none,
+                "the library's `default_wire_load` names no group",
+            ),
+        ] {
+            let d = WlmWire::new(&wl).unwrap_err();
+            assert_eq!(d.code(), &SYN0426, "{why}");
+            assert_eq!(d.severity(), sc_api::diag::Severity::Note);
+            assert_eq!(
+                d.message,
+                format!("{why}: the wire model `wlm` gives no wire")
+            );
+        }
+    }
+
+    #[test]
+    fn wlm_with_an_incomplete_model_is_the_error_syn0427() {
+        let mut wl = sky130_wire_loads();
+        wl.models[0].slope = None;
+        wl.models[0].resistance = None;
+        let d = WlmWire::new(&wl).unwrap_err();
+        assert_eq!(d.code(), &SYN0427);
+        assert_eq!(d.severity(), sc_api::diag::Severity::Error);
+        assert_eq!(d.message, "wire load `Small` has no resistance, no slope");
+        let mut wl = sky130_wire_loads();
+        wl.models[0].fanout_length.clear();
+        let d = WlmWire::new(&wl).unwrap_err();
+        assert_eq!(d.message, "wire load `Small` has no fanout_length");
     }
 
     #[test]

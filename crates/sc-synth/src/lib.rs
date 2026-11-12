@@ -82,7 +82,7 @@ pub use stored::{LIT_NETS, MAP_RECORD, MapRecord, StoredLitNets};
 pub use sweep::{BitRefinement, BitSubject, ModuleRemoval, RemoveUnread};
 pub use timing::{
     Bounds, DelayMode, LitNets, ModuleNets, NetShape, NetWire, NoWire, PlacedWire, RegionBounds,
-    TimingProvider, TrialWire, WireModel, wire_model,
+    TimingProvider, TrialWire, WireModel, WlmWire, wire_model,
 };
 pub use tops::{TOPS, Tops, applied_in, kept_in, word_ids_of};
 pub use word::{WordRefinement, WordSubject};
