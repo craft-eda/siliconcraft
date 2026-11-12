@@ -1693,9 +1693,17 @@ note[TIM0303]: 16 delay queries lay outside the fit range of their arc: the gain
   "insertion_delay_max_ps": null,
   "cut": {
     "total": 8,
+    "trees": [
+      {
+        "tree": 0,
+        "offset": 0
+      }
+    ],
     "nodes": [
       {
         "node": 0,
+        "tree": 0,
+        "local": 0,
         "parent": null,
         "role": "root",
         "level": 0,
@@ -1747,6 +1755,8 @@ note[TIM0303]: 16 delay queries lay outside the fit range of their arc: the gain
       },
       {
         "node": 1,
+        "tree": 0,
+        "local": 1,
         "parent": 0,
         "role": "buffer",
         "level": 1,
