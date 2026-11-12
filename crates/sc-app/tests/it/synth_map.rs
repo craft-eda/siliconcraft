@@ -1514,12 +1514,23 @@ fn the_delay_map_scoped_maps_and_multi_output_ignore_the_gain_model_with_their_n
     clippy::many_single_char_names,
     reason = "a, b, c are circuit inputs, x and g its signals"
 )]
-fn fanout_ctx(reg: &Registry) -> Ctx {
+fn fanout_ctx(reg: &Registry, flop: bool) -> Ctx {
     let mut ir = BitIr::new();
     let m = ir.add_module("top");
     let a = ir.add_input(m, "a", 0).unwrap();
     let b = ir.add_input(m, "b", 0).unwrap();
-    let x = ir.and(m, a, b, None).unwrap();
+    let mut x = ir.and(m, a, b, None).unwrap();
+    if flop {
+        let clk = ir.add_input(m, "clk", 0).unwrap();
+        let spec = DffSpec {
+            clk,
+            d: x,
+            en: None,
+            async_ctrl: None,
+            sync_ctrl: None,
+        };
+        x = ir.dff(m, spec, "q", None).unwrap().1;
+    }
     let cs: Vec<_> = (0..24).map(|i| ir.add_input(m, "c", i).unwrap()).collect();
     for (i, c) in cs.iter().enumerate() {
         let g = ir.and(m, x, *c, None).unwrap();
@@ -1537,7 +1548,7 @@ fn fanout_ctx(reg: &Registry) -> Ctx {
 #[test]
 fn a_gain_map_with_copies_is_followed_by_a_full_delay_map() {
     let reg = registry();
-    let mut c = fanout_ctx(&reg);
+    let mut c = fanout_ctx(&reg, false);
     call(&reg, &mut c).unwrap();
     let _ = emitted(&mut c);
     gain(&mut c, Some(2.0));
@@ -1548,6 +1559,29 @@ fn a_gain_map_with_copies_is_followed_by_a_full_delay_map() {
     objective(&mut c, "delay");
     let out = call(&reg, &mut c).unwrap();
     assert_eq!(live_modules(&c), 1);
+    assert!(out["gates"].as_u64().unwrap() > 0, "{out}");
+}
+
+#[test]
+fn a_buffer_tree_on_a_register_output_is_written_and_followed_by_a_full_delay_map() {
+    let reg = registry();
+    let mut c = fanout_ctx(&reg, true);
+    call(&reg, &mut c).unwrap();
+    let _ = emitted(&mut c);
+    gain(&mut c, Some(2.0));
+    call(&reg, &mut c).unwrap();
+    let snap = c.db.snapshot();
+    let table = snap
+        .design
+        .ext::<sc_synth::StoredLitNets>(&sc_synth::LIT_NETS)
+        .unwrap()
+        .lit_nets();
+    assert!(
+        table.modules[0].has_copies(),
+        "the flop output has buffers: its literal has several nets"
+    );
+    objective(&mut c, "delay");
+    let out = call(&reg, &mut c).unwrap();
     assert!(out["gates"].as_u64().unwrap() > 0, "{out}");
 }
 

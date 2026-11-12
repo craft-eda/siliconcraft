@@ -690,11 +690,20 @@ impl TimingProvider for NetlistTiming {
         let gates: BTreeSet<u32> = e.gates.iter().map(|g| g.1.raw()).collect();
         // The nets that a gate of the module drives: a literal on one of them (a gate root or
         // a wire of the cover to one) is an output of the logic, never an input.
+        // A literal has a net for each copy of its gate, copy 0 first; the net of a source comes
+        // first and is no gate net, so only the last `gates_of(l)` rows are.
         let gate_nets: BTreeSet<u32> = e
             .nets
             .iter()
-            .filter(|(l, _)| e.is_gate(*l))
-            .map(|(_, n)| n.raw())
+            .map(|(l, _)| *l)
+            .filter(|l| e.is_gate(*l))
+            .collect::<BTreeSet<Lit>>()
+            .into_iter()
+            .flat_map(|l| {
+                let rows = e.nets_of(l);
+                let skip = rows.len().saturating_sub(e.gates_of(l).len());
+                rows[skip..].iter().map(|r| r.1.raw()).collect::<Vec<_>>()
+            })
             .collect();
         let (mut inputs, mut arrival) = (Vec::new(), Vec::new());
         let (mut outputs, mut required, mut load) = (Vec::new(), Vec::new(), Vec::new());

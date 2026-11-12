@@ -1175,17 +1175,24 @@ impl<'a> Net<'a> {
         }
         // Copy 0 is the holder of the outputs, else the first; the others follow in creation
         // order.
+        // A source is copy 0 of its node phase: the gates on it (a buffer tree) are copies 1 up.
+        let source_keys: std::collections::BTreeSet<Key> = self
+            .gates
+            .iter()
+            .filter(|x| x.alive && matches!(x.kind, Kind::Source { .. }))
+            .map(|x| x.key)
+            .collect();
         let mut next: BTreeMap<Key, u16> = BTreeMap::new();
         for (g, x) in self.gates.iter().enumerate() {
             if !x.alive {
                 continue;
             }
-            if holder.get(&x.key) == Some(&g) {
+            if holder.get(&x.key) == Some(&g) || matches!(x.kind, Kind::Source { .. }) {
                 rank[g] = 0;
             } else {
-                let n = next
-                    .entry(x.key)
-                    .or_insert_with(|| u16::from(holder.contains_key(&x.key)));
+                let n = next.entry(x.key).or_insert_with(|| {
+                    u16::from(holder.contains_key(&x.key) || source_keys.contains(&x.key))
+                });
                 rank[g] = *n;
                 *n = n.saturating_add(1);
             }

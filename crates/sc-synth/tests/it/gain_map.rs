@@ -202,7 +202,9 @@ fn a_required_time_reaches_the_selection() {
         .collect();
     assert!(!notes.is_empty(), "{:?}", tight.notes);
     assert!(
-        notes[0].message.contains("required"),
+        notes[0]
+            .message
+            .starts_with("module `top`: the required time 0.001 ps of node "),
         "{}",
         notes[0].message
     );
@@ -261,7 +263,6 @@ fn the_drive_of_an_input_reaches_the_forward_phase() {
             ..ModuleTimes::default()
         },
     )];
-    let ideal = try_run(&ir, 2.0, &times, &[]).unwrap().1;
     let inv = libs().cell("sky130_fd_sc_hd__inv_1").unwrap();
     let y = libs()
         .master(inv)
@@ -269,22 +270,135 @@ fn the_drive_of_an_input_reaches_the_forward_phase() {
         .iter()
         .position(|p| p.name == "Y")
         .unwrap() as u16;
-    let driven = try_run(&ir, 2.0, &times, &[(m, vec![(a, inv, y)])]);
-    match driven {
-        // A weak driver makes the forward phase put buffers on the input, which the cover
-        // data model cannot write (`SYN0538`); that is reported, not worked around.
-        Err(d) => assert!(
-            ["SYN0449", "SYN0538"].contains(&d[0].code().as_str()),
-            "{d:?}"
+    let ideal = try_run(&ir, 2.0, &times, &[]).unwrap().1;
+    let (db, driven) = try_run(&ir, 2.0, &times, &[(m, vec![(a, inv, y)])]).unwrap();
+    // The weak driver gets buffers on the input; the netlist with them is proved.
+    assert_ne!(
+        (
+            driven.stats.by_cell.clone(),
+            driven.stats.area_um2.to_bits()
         ),
-        Ok((_, mapped)) => assert_ne!(
-            (
-                mapped.stats.by_cell.clone(),
-                mapped.stats.area_um2.to_bits()
-            ),
-            (ideal.stats.by_cell.clone(), ideal.stats.area_um2.to_bits()),
-            "a driver with a small max load changes the cover"
-        ),
+        (ideal.stats.by_cell.clone(), ideal.stats.area_um2.to_bits()),
+        "a driver with a small max load changes the cover"
+    );
+    assert!(driven.stats.lit_nets.module(m).unwrap().has_copies());
+    check(&ir, &db, &driven.stats);
+}
+
+#[test]
+fn the_drive_of_a_flop_output_reaches_the_forward_phase() {
+    // A register output feeds many gates with heavy loads: its flop has a small max load, so
+    // the cover puts buffers on it (copies of its literal). The same fanout from an input,
+    // an ideal driver, gets none.
+    let build = |flop: bool| {
+        let mut ir = BitIr::new();
+        let m = ir.add_module("top");
+        let clk = ir.add_input(m, "clk", 0).unwrap();
+        let d = ir.add_input(m, "d", 0).unwrap();
+        let src = if flop {
+            let spec = DffSpec {
+                clk,
+                d,
+                en: None,
+                async_ctrl: None,
+                sync_ctrl: None,
+            };
+            ir.dff(m, spec, "q", None).unwrap().1
+        } else {
+            ir.add_input(m, "q", 0).unwrap()
+        };
+        let ins: Vec<Lit> = (0..12).map(|i| ir.add_input(m, "i", i).unwrap()).collect();
+        let mut loads = Vec::new();
+        for (k, i) in ins.iter().enumerate() {
+            let g = ir.and(m, src, *i, None).unwrap();
+            ir.add_output(m, "o", k as u32, g).unwrap();
+            loads.push((g, 80.0));
+        }
+        loads.sort_by_key(|e| e.0.raw());
+        let times = vec![(
+            m,
+            ModuleTimes {
+                loads,
+                ..ModuleTimes::default()
+            },
+        )];
+        (ir, m, times)
+    };
+    let (ir, m, times) = build(true);
+    let (db, flop) = try_run(&ir, 2.0, &times, &[]).unwrap();
+    assert!(flop.stats.lit_nets.module(m).unwrap().has_copies());
+    check(&ir, &db, &flop.stats);
+    let (ir, m, times) = build(false);
+    let ideal = try_run(&ir, 2.0, &times, &[]).unwrap().1;
+    assert!(!ideal.stats.lit_nets.module(m).unwrap().has_copies());
+}
+
+/// A random network over ten inputs with 90 gates and every tenth signal an output.
+fn network(seed: u64) -> BitIr {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let mut sig: Vec<Lit> = (0..10).map(|i| ir.add_input(m, "a", i).unwrap()).collect();
+    let mut s = seed;
+    let mut next = move || {
+        s ^= s << 13;
+        s ^= s >> 7;
+        s ^= s << 17;
+        s
+    };
+    for _ in 0..90 {
+        let a = sig[(next() % sig.len() as u64) as usize];
+        let b = sig[(next() % sig.len() as u64) as usize];
+        let (a, b) = (
+            if next() & 1 == 1 { a.not() } else { a },
+            if next() & 1 == 1 { b.not() } else { b },
+        );
+        let n = if next() % 3 == 0 {
+            ir.xor(m, a, b, None).unwrap()
+        } else {
+            ir.and(m, a, b, None).unwrap()
+        };
+        sig.push(n);
+    }
+    for (k, o) in sig.iter().skip(10).step_by(10).enumerate() {
+        ir.add_output(m, "y", k as u32, *o).unwrap();
+    }
+    ir
+}
+
+#[test]
+fn the_cuts_are_ranked_by_arrival_under_the_class_delays() {
+    // With two cuts kept per node the ranking decides which cuts the cover sees. The areas are
+    // pinned for the arrival ranking (sky130 `hd`, `G` 2); the ranking by area flow gives
+    // 256.496 and 265.254 um2 on the same networks.
+    let lib = MatchLib::new(libs(), &DontUse::none()).unwrap();
+    let m = model(2.0);
+    for (seed, area) in [(4u64, 266.5056), (10, 242.7328)] {
+        let ir = network(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
+        let mut db = new_db();
+        let mut t = db.begin();
+        let opts = MapOpts {
+            priority_cuts: 2,
+            ..gain_opts()
+        };
+        let mapped = map_design_gain(
+            &ir,
+            &lib,
+            libs(),
+            &opts,
+            &mut t,
+            &GainRun {
+                model: &m,
+                times: &[],
+                drives: &[],
+            },
+            &|_, _| {},
+        )
+        .unwrap();
+        assert!(
+            (mapped.stats.area_um2 - area).abs() < 1e-3,
+            "seed {seed}: {}",
+            mapped.stats.area_um2
+        );
     }
 }
 

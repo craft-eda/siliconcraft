@@ -842,7 +842,9 @@ impl Mw<'_> {
     }
 
     /// The copies of each root are 0, 1, 2 and so on, none twice, and `input_copies` is empty or
-    /// has one entry for each input.
+    /// has one entry for each input. The root of a source (the true phase of an input, a
+    /// register output) has copy 0 in the source itself, so its gates are copy 1, 2 and so on:
+    /// a buffer tree on a source.
     fn check_copies(&self) -> Result<(), Diagnostic> {
         let mut by_root: BTreeMap<u32, Vec<u16>> = BTreeMap::new();
         for (k, g) in self.cover.gates.iter().enumerate() {
@@ -864,15 +866,20 @@ impl Mw<'_> {
         }
         for (root, mut copies) in by_root {
             copies.sort_unstable();
+            let lit = Lit::from_raw(root);
+            let source = !lit.is_compl()
+                && !matches!(self.ir.node_kind(lit.node()), NodeKind::And | NodeKind::Xor);
+            let first = usize::from(source);
             if let Some(i) = copies
                 .iter()
                 .enumerate()
-                .position(|(i, &c)| usize::from(c) != i)
+                .position(|(i, &c)| usize::from(c) != i + first)
             {
                 return Err(self.err(
                     SYN0538,
                     &format!(
-                        "the copies of literal {root} are {copies:?}: copy {i} is missing or copy {} is there twice",
+                        "the copies of literal {root} are {copies:?}: copy {} is missing or copy {} is there twice",
+                        i + first,
                         copies[i]
                     ),
                 ));

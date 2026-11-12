@@ -402,10 +402,13 @@ impl ModuleNets {
         rows_of(&self.gates, l)
     }
 
-    /// Whether a root has more than one gate: a literal is on two rows of `gates`.
+    /// Whether a signal has more than one net: a literal is on two rows of `nets`. That is a
+    /// root with copies of its gate, or a source with a buffer tree (copy 0 is the source's
+    /// own net, the gates are copies 1 up and are the last rows of `gates_of`).
     #[must_use]
     pub fn has_copies(&self) -> bool {
-        self.gates.windows(2).any(|w| w[0].0 == w[1].0)
+        self.nets.windows(2).any(|w| w[0].0 == w[1].0)
+            || self.gates.windows(2).any(|w| w[0].0 == w[1].0)
     }
 
     /// The gate instances as units: for each row of `gates` the position of its unit, and the

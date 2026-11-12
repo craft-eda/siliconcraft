@@ -58,8 +58,8 @@ use super::gain::{
 };
 use super::gain_time::{Net, TimeError, per_pin};
 use crate::codes::{
-    SYN0426, SYN0443, SYN0444, SYN0445, SYN0446, SYN0447, SYN0448, SYN0449, SYN0453, SYN0454,
-    SYN0456,
+    SYN0426, SYN0438, SYN0443, SYN0444, SYN0445, SYN0446, SYN0447, SYN0448, SYN0449, SYN0453,
+    SYN0454, SYN0456,
 };
 use crate::matchlib::dont_use::DontUse;
 use crate::matchlib::gain::{GainExclude, GainLib};
@@ -535,7 +535,34 @@ impl CoverEngine for GainEngine<'_> {
         };
         let chosen =
             select_refined(&p).map_err(|e| select_diagnostic(&e, name, |d| raw[d as usize]))?;
-        let mut raised: Vec<Diagnostic> = chosen.notes().to_vec();
+        // The notes of the selection name dense nodes: name the module and the node of the
+        // design, as the errors do.
+        let mut raised: Vec<Diagnostic> = chosen
+            .notes()
+            .iter()
+            .map(|d| {
+                let field = |k: &str| d.payload.get(k).and_then(serde_json::Value::as_f64);
+                let int = |k: &str| d.payload.get(k).and_then(serde_json::Value::as_u64);
+                match (
+                    int("node").and_then(|n| usize::try_from(n).ok()),
+                    int("phase"), field("required_ps"), field("minimum_ps")) {
+                    (Some(node), Some(phase), Some(r), Some(min)) if *d.code() == SYN0438 => {
+                        let design_node = raw[node];
+                        Diagnostic::new(
+                            SYN0438,
+                            format!(
+                                "module `{name}`: the required time {r} ps of node {design_node} phase {phase} is earlier than the smallest arrival {min} ps of its solutions; the output takes {min} ps"
+                            ),
+                        )
+                        .with_payload(serde_json::json!({
+                            "module": name, "node": design_node, "phase": phase,
+                            "required_ps": r, "minimum_ps": min
+                        }))
+                    }
+                    _ => d.clone(),
+                }
+            })
+            .collect();
         if !unfit.is_empty() {
             raised.insert(
                 0,
