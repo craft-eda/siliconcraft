@@ -10,6 +10,7 @@ mod build;
 mod container;
 mod content_id;
 mod ctree_tile;
+mod drc_tile;
 mod fuzz;
 mod grid;
 mod layers;

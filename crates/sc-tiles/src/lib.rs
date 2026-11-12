@@ -6,6 +6,7 @@ pub mod codes;
 mod container;
 pub mod ctree;
 mod decode;
+pub mod drc;
 mod encode;
 pub mod frames;
 #[cfg(feature = "build")]
