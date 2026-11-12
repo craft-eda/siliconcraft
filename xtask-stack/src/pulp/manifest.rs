@@ -12,7 +12,6 @@
 //! package and the nix file pins it.
 
 use std::collections::BTreeMap;
-use std::fmt::Write as _;
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
@@ -577,21 +576,25 @@ fn add_derived(
 pub(crate) fn run(root: &Path, pkg: &Path, check: bool) -> Result<()> {
     let text = generate(pkg)?.text()?;
     Manifest::parse(&text)?;
-    let path = root.join(MANIFEST);
+    write_or_check(root, MANIFEST, &text, check)
+}
+
+/// Writes `text` to the manifest `rel` under `root`, or with `check` fails when the file is not
+/// `text`. Shared by the manifests of the corpora.
+pub(crate) fn write_or_check(root: &Path, rel: &str, text: &str, check: bool) -> Result<()> {
+    let path = root.join(rel);
     if check {
         let have = read(&path)?;
         if have != text {
-            bail!("{MANIFEST} differs from the package; run `cargo xtask bench corpus manifest`");
+            bail!("{rel} differs from the package; run `cargo xtask bench corpus manifest`");
         }
-        println!("{MANIFEST} matches the package");
+        println!("{rel} matches the package");
     } else {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        std::fs::write(&path, &text).with_context(|| format!("cannot write {MANIFEST}"))?;
-        let mut s = String::new();
-        let _ = write!(s, "wrote {MANIFEST}");
-        println!("{s}");
+        std::fs::write(&path, text).with_context(|| format!("cannot write {rel}"))?;
+        println!("wrote {rel}");
     }
     Ok(())
 }

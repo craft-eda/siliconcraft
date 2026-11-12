@@ -20,6 +20,8 @@ pub(crate) mod pnr;
 pub(crate) mod proctree;
 mod profile;
 pub(crate) mod results;
+pub(crate) mod rtl_bench;
+pub(crate) mod set;
 pub(crate) mod signoff;
 pub(crate) mod slang_args;
 pub(crate) mod stale;
@@ -30,25 +32,36 @@ pub(crate) mod timing;
 
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use clap::{Subcommand, ValueEnum};
 
 pub use elaborate::Tool;
+pub use set::Corpus;
 
 /// The actions of `bench corpus`.
 #[derive(Subcommand)]
 pub enum Action {
-    /// Write `bench/corpus/pulp.toml` from the package (`SC_PULP_BENCH`), or with `--check`
+    /// Write the manifest of a corpus (`bench/corpus/pulp.toml` from `SC_PULP_BENCH`,
+    /// `bench/corpus/rtl-bench.toml` from `SC_RTL_BENCH`) from its package, or with `--check`
     /// fail if the file differs from what the package gives.
     Manifest {
         #[arg(long)]
         check: bool,
+        /// The corpus.
+        #[arg(long, value_enum, default_value_t = Corpus::Pulp)]
+        corpus: Corpus,
+        /// Every corpus, one after the other (instead of `--corpus`).
+        #[arg(long, conflicts_with = "corpus")]
+        all_corpora: bool,
     },
     /// Elaborate the variants of the manifest and write a result file (tracking only). `sc`
     /// runs `rtl.read` and `synth.elaborate` with the pinned slang worker (`nix develop
     /// .#synth`); `yosys` runs the package's own `make elaborate` with `SC_YOSYS` (`nix develop
     /// .#ref`) in a writable copy of the package under `out/corpus/`.
     Elaborate {
+        /// The corpus.
+        #[arg(long, value_enum, default_value_t = Corpus::Pulp)]
+        corpus: Corpus,
         /// The tool that elaborates.
         #[arg(long, value_enum, default_value_t = Tool::Sc)]
         tool: Tool,
@@ -351,6 +364,8 @@ pub enum Action {
     /// One variant through our frontend, for `elaborate`: writes its outcome as JSON.
     #[command(hide = true)]
     ElaborateOne {
+        #[arg(long, value_enum, default_value_t = Corpus::Pulp)]
+        corpus: Corpus,
         #[arg(long)]
         variant: String,
         #[arg(long)]
@@ -392,9 +407,7 @@ fn parse_timing_steps(list: &str, record: bool) -> Result<Vec<String>> {
 
 /// The package directory.
 pub(crate) fn package() -> Result<PathBuf> {
-    std::env::var_os("SC_PULP_BENCH")
-        .map(PathBuf::from)
-        .context("SC_PULP_BENCH is not set; run inside `nix develop .#synth` or `.#ref`")
+    Corpus::Pulp.package()
 }
 
 /// Runs an action.
@@ -407,8 +420,26 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
         proctree::ensure_supported()?;
     }
     match action {
-        Action::Manifest { check } => manifest::run(root, &package()?, *check),
+        Action::Manifest {
+            check,
+            corpus,
+            all_corpora,
+        } => {
+            let all = [*corpus];
+            for c in if *all_corpora {
+                &Corpus::ALL[..]
+            } else {
+                &all[..]
+            } {
+                match c {
+                    Corpus::Pulp => manifest::run(root, &c.package()?, *check)?,
+                    Corpus::RtlBench => rtl_bench::run(root, &c.package()?, *check)?,
+                }
+            }
+            Ok(())
+        }
         Action::Elaborate {
+            corpus,
             tool,
             variants,
             max_size,
@@ -421,6 +452,7 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
         } => elaborate::run(
             root,
             &elaborate::Options {
+                corpus: *corpus,
                 tool: *tool,
                 variants: variants.clone(),
                 max_cells: manifest::parse_cells(max_size)?,
@@ -575,10 +607,11 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
             alloc,
         } => profile::run(root, variant, to, *cpu_limit, *alloc),
         Action::ElaborateOne {
+            corpus,
             variant,
             out,
             no_slang_options,
-        } => elaborate::one(root, variant, out, !*no_slang_options),
+        } => elaborate::one(root, *corpus, variant, out, !*no_slang_options),
         Action::Measure {
             timeout,
             cap_kib,
@@ -614,6 +647,7 @@ mod platform_tests {
     #[test]
     fn elaborate_refuses_before_reading_inputs_or_starting_tools() {
         let action = Action::Elaborate {
+            corpus: Corpus::Pulp,
             tool: Tool::Sc,
             variants: Vec::new(),
             max_size: "5M".to_owned(),

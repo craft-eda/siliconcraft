@@ -1,4 +1,12 @@
-exclude = [".claude/**", "target/**", "**/node_modules/**", ".scratch/**", "out/**"]
+# `bench/corpus/rtl-bench.toml` is generated (long include lists on one line), not formatted.
+exclude = [
+  ".claude/**",
+  "target/**",
+  "**/node_modules/**",
+  ".scratch/**",
+  "out/**",
+  "bench/corpus/rtl-bench.toml",
+]
 
 [formatting]
 align_entries = false

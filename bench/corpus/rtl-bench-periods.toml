@@ -1,0 +1,12 @@
+# The clock periods of the rtl-bench variants for sky130 and ASAP7, by hand, read by
+# `cargo xtask bench corpus manifest --corpus rtl-bench`. A row is one variant:
+#
+#   [[period]]
+#   variant = "design.variant"
+#   sky130_period_ps = 10000      # and/or asap7_period_ps
+#   source = "rtl-bench v0.1.0 design.toml, period_ps of <clock>: <its source>"
+#
+# A row starts from the `period_ps` of the package (value copied, its `source` cited). The package
+# v0.1.0 sets no `period_ps` in any variant, so there are no rows; a variant without a row has no
+# period and the flows that need one stop with that reason. A published frequency of
+# `[[variant.clock.reference]]` (wally.rv64gc) is for another process and is not a period here.

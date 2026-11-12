@@ -65,3 +65,5 @@ jobs:
       # The certificate check with the real certifaiger, CaDiCaL and lrat-trim.
       - run: nix develop .#synth -c cargo xtask equiv cert-real
       - run: nix develop .#synth -c cargo xtask frontend corpus
+      # The manifests of both corpora match their packages.
+      - run: nix develop .#synth -c cargo xtask bench corpus manifest --check --all-corpora

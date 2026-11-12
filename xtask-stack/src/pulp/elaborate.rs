@@ -1,15 +1,16 @@
-//! `bench corpus elaborate`: one elaboration target over the PULP variants.
+//! `bench corpus elaborate`: one elaboration target over the variants of a corpus (PULP or
+//! rtl-bench).
 //!
 //! Each variant runs in its own process, so a crash, a hang or a memory peak stays with that
 //! variant. The harness reads `/proc` every 100 ms: the resident sets of the process and all
 //! its descendants (the slang worker runs in its own process group) are summed, and the
 //! largest sum is the peak. At the time limit or above the memory cap every process of the
 //! tree is killed. Our frontend runs as `xtask bench corpus elaborate-one`, which writes its
-//! outcome as JSON; Yosys runs as the package's `make elaborate`, whose log gives the outcome.
+//! outcome as JSON. Yosys runs as the package's `make elaborate` for PULP; for rtl-bench it
+//! runs a generated script with `read_slang` on the same file list, defines, include
+//! directories and top. The log gives the outcome.
 
-#[cfg(test)]
-use std::collections::BTreeMap;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -24,11 +25,13 @@ use super::manifest::{MANIFEST, Manifest, Variant, generate};
 use super::proctree::{Killed, Measured};
 use super::results::{
     DIRTY_ARGS, Machine, Outcome, Row, SCHEMA_VERSION, Skipped, Status, Sweep, WordSize,
-    output_dir, utc_stamp,
+    output_dir_of, utc_stamp,
 };
+use super::rtl_bench;
+use super::set::Corpus;
 use super::slang_args;
 use super::summary;
-use crate::corpus::{Runner, unsupported_constructs};
+use crate::corpus::{Job, Runner, unsupported_constructs};
 
 /// The tool of an elaboration target.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
@@ -50,6 +53,7 @@ impl Tool {
 
 /// The options of a sweep.
 pub(crate) struct Options {
+    pub corpus: Corpus,
     pub tool: Tool,
     pub variants: Vec<String>,
     pub max_cells: u64,
@@ -120,10 +124,59 @@ fn outcome_of(run: &crate::corpus::Run) -> Outcome {
     o
 }
 
-/// The child: elaborates `id` and writes the outcome to `out`.
-/// With `with_slang_args` false the variant is read without any of the Slang options.
-pub(crate) fn one(root: &Path, id: &str, out: &Path, with_slang_args: bool) -> Result<()> {
-    let pkg = super::package()?;
+/// A variant of a corpus as the sweep sees it.
+pub(crate) trait Entry {
+    fn id(&self) -> &str;
+    /// The cell count estimate as written, for the log and the skip reason.
+    fn size(&self) -> &str;
+    /// The cell count estimate as a number; 0 when the package has none.
+    fn cells(&self) -> u64;
+    /// The slang options of the variant, as the package writes them.
+    fn slang_args(&self) -> &[String];
+    /// Whether the elaborate target applies.
+    fn elaborates(&self) -> bool;
+}
+
+impl Entry for Variant {
+    fn id(&self) -> &str {
+        &self.id
+    }
+    fn size(&self) -> &str {
+        &self.size
+    }
+    fn cells(&self) -> u64 {
+        self.cells
+    }
+    fn slang_args(&self) -> &[String] {
+        &self.slang_args
+    }
+    fn elaborates(&self) -> bool {
+        self.targets.iter().any(|t| t == "elaborate")
+    }
+}
+
+impl Entry for rtl_bench::Variant {
+    fn id(&self) -> &str {
+        &self.id
+    }
+    fn size(&self) -> &'static str {
+        "none"
+    }
+    fn cells(&self) -> u64 {
+        0
+    }
+    fn slang_args(&self) -> &[String] {
+        &self.slang_flags
+    }
+    fn elaborates(&self) -> bool {
+        true
+    }
+}
+
+/// The job of a PULP variant and the log of its options. With `with_slang_args` false the
+/// variant is read without any of the Slang options.
+fn pulp_job(root: &Path, id: &str, with_slang_args: bool) -> Result<Job> {
+    let pkg = Corpus::Pulp.package()?;
     let m = Manifest::parse(&read(&root.join(MANIFEST))?)?;
     let v = m
         .variant
@@ -135,13 +188,7 @@ pub(crate) fn one(root: &Path, id: &str, out: &Path, with_slang_args: bool) -> R
     let mut job = filelist::job(&pkg, &list, &v.top)?;
     slang_args::check_package_args(&read(&pkg.join("common/yosys.tcl"))?)?;
     let applied = slang_args::translate(&v.slang_args)?;
-    eprintln!(
-        "{id}: {} sources, {} headers, {} include dirs, {} defines",
-        job.sources.len(),
-        job.headers.len(),
-        job.include_dirs.len(),
-        job.defines.len(),
-    );
+    log_sources(id, &job);
     if with_slang_args {
         job.knobs.clone_from(&applied.knobs);
         eprintln!("Slang options of the package and the variant, as knobs:");
@@ -154,6 +201,66 @@ pub(crate) fn one(root: &Path, id: &str, out: &Path, with_slang_args: bool) -> R
     } else {
         eprintln!("Slang options: none (--no-slang-options)");
     }
+    Ok(job)
+}
+
+/// The job of an rtl-bench variant: the file list as the package gives it, one compilation
+/// unit when `single_unit` is set (else one per file, as slang reads files by default), and the
+/// `slang_flags` of the design as knobs.
+fn rtl_bench_job(root: &Path, id: &str, with_slang_args: bool) -> Result<Job> {
+    let pkg = Corpus::RtlBench.package()?;
+    let manifest = Corpus::RtlBench.manifest();
+    let m = rtl_bench::Manifest::parse(&read(&root.join(&manifest))?)?;
+    let v = m
+        .variant
+        .iter()
+        .find(|v| v.id == id)
+        .with_context(|| format!("{id} is not in {manifest}"))?;
+    let list = v.file_list(&pkg)?;
+    let mut job = filelist::job_of("RTL_BENCH", &pkg, &list, &v.top)?;
+    (if v.single_unit { "single" } else { "per_file" }).clone_into(&mut job.unit);
+    job.parameters = v
+        .parameters
+        .iter()
+        .map(|(k, val)| format!("{k}={val}"))
+        .collect();
+    log_sources(id, &job);
+    if with_slang_args {
+        job.knobs = rtl_bench::knobs(&v.slang_flags)?;
+        eprintln!("Slang options of the variant, as knobs:");
+        for (name, value) in &job.knobs {
+            eprintln!("  knob {name} = {value:?}");
+        }
+    } else {
+        eprintln!("Slang options: none (--no-slang-options)");
+    }
+    eprintln!("compilation unit: {}", job.unit);
+    Ok(job)
+}
+
+fn log_sources(id: &str, job: &Job) {
+    eprintln!(
+        "{id}: {} sources, {} headers, {} include dirs, {} defines",
+        job.sources.len(),
+        job.headers.len(),
+        job.include_dirs.len(),
+        job.defines.len(),
+    );
+}
+
+/// The child: elaborates `id` of `corpus` and writes the outcome to `out`.
+/// With `with_slang_args` false the variant is read without any of the Slang options.
+pub(crate) fn one(
+    root: &Path,
+    corpus: Corpus,
+    id: &str,
+    out: &Path,
+    with_slang_args: bool,
+) -> Result<()> {
+    let job = match corpus {
+        Corpus::Pulp => pulp_job(root, id, with_slang_args)?,
+        Corpus::RtlBench => rtl_bench_job(root, id, with_slang_args)?,
+    };
     let runner = Runner::new()?;
     let run = runner.run(&job)?;
     for d in &run.diags {
@@ -208,6 +315,21 @@ pub(crate) fn is_slang_error(line: &str) -> bool {
     digits(col) && digits(row) && !file.is_empty() && !file.contains(char::is_whitespace)
 }
 
+/// Whether `line` is a diagnostic of severity error as the slang frontend of Yosys prints it:
+/// `<file>:<line>: ERROR: <message>`, from the first column.
+pub(crate) fn is_yosys_slang_error(line: &str) -> bool {
+    let Some((loc, _)) = line.split_once(": ERROR: ") else {
+        return false;
+    };
+    let Some((file, row)) = loc.rsplit_once(':') else {
+        return false;
+    };
+    !row.is_empty()
+        && row.bytes().all(|b| b.is_ascii_digit())
+        && !file.is_empty()
+        && !file.contains(char::is_whitespace)
+}
+
 /// Whether `line` is a Yosys error: `ERROR: ` from the first column, as `log_error` prints it.
 pub(crate) fn is_yosys_error(line: &str) -> bool {
     line.starts_with("ERROR: ")
@@ -220,7 +342,7 @@ pub(crate) fn yosys_outcome(log: &str, exit_ok: bool) -> Outcome {
     for line in log.lines() {
         let kind = if is_yosys_error(line) {
             Some("yosys")
-        } else if is_slang_error(line) {
+        } else if is_slang_error(line) || is_yosys_slang_error(line) {
             Some("slang")
         } else {
             None
@@ -375,39 +497,51 @@ pub(crate) fn machine() -> Machine {
     }
 }
 
-/// The variants to run and the ones skipped, with the reason printed.
-pub(crate) fn select<'a>(
-    m: &'a Manifest,
+/// The variants to run and the ones skipped, with the reason printed. `manifest` and `corpus`
+/// name the corpus in messages and ids.
+pub(crate) fn select_in<'a, V: Entry>(
+    variants: &'a [V],
+    corpus: Corpus,
     ids: &[String],
     max_cells: u64,
     max_size: &str,
-) -> Result<(Vec<&'a Variant>, Vec<Skipped>)> {
-    let known: BTreeSet<&str> = m.variant.iter().map(|v| v.id.as_str()).collect();
+) -> Result<(Vec<&'a V>, Vec<Skipped>)> {
+    let known: BTreeSet<&str> = variants.iter().map(Entry::id).collect();
     if let Some(bad) = ids.iter().find(|i| !known.contains(i.as_str())) {
-        bail!("{bad} is not a variant of {MANIFEST}");
+        bail!("{bad} is not a variant of {}", corpus.manifest());
     }
     let mut run = Vec::new();
     let mut skipped = Vec::new();
-    for v in &m.variant {
-        if !ids.is_empty() && !ids.contains(&v.id) {
+    for v in variants {
+        if !ids.is_empty() && !ids.iter().any(|i| i == v.id()) {
             continue;
         }
-        let reason = if !v.targets.iter().any(|t| t == "elaborate") {
+        let reason = if !v.elaborates() {
             Some("the elaborate target does not apply".to_owned())
-        } else if v.cells > max_cells {
-            Some(format!("{} cells is above --max-size {max_size}", v.size))
+        } else if v.cells() > max_cells {
+            Some(format!("{} cells is above --max-size {max_size}", v.size()))
         } else {
             None
         };
         match reason {
             Some(reason) => skipped.push(Skipped {
-                design_id: format!("pulp/{}", v.id),
+                design_id: corpus.design_id(v.id()),
                 reason,
             }),
             None => run.push(v),
         }
     }
     Ok((run, skipped))
+}
+
+/// [`select_in`] over the variants of the PULP manifest.
+pub(crate) fn select<'a>(
+    m: &'a Manifest,
+    ids: &[String],
+    max_cells: u64,
+    max_size: &str,
+) -> Result<(Vec<&'a Variant>, Vec<Skipped>)> {
+    select_in(&m.variant, Corpus::Pulp, ids, max_cells, max_size)
 }
 
 /// A writable copy of the package under `out/corpus/`, for the logs of `make elaborate`.
@@ -435,40 +569,102 @@ fn writable_copy(root: &Path, pkg: &Path, version: &str) -> Result<PathBuf> {
     Ok(dst)
 }
 
-/// The command that runs `v`: our `elaborate-one` writing `json`, or the package's `make`.
+/// The command that runs `id`: our `elaborate-one` writing `json`, or the package's `make`
+/// (PULP) with `yosys_dir`. For rtl-bench `yosys_dir` is the Yosys binary and the script that
+/// [`yosys_script`] wrote.
 fn variant_argv(
     o: &Options,
-    v: &Variant,
+    id: &str,
     exe: &Path,
     json: &Path,
     yosys_dir: Option<&(String, PathBuf)>,
 ) -> Vec<String> {
-    match yosys_dir {
-        None => {
+    match (yosys_dir, o.corpus) {
+        (None, corpus) => {
             let mut argv = vec![
                 exe.to_string_lossy().into_owned(),
                 "bench".into(),
                 "corpus".into(),
                 "elaborate-one".into(),
                 "--variant".into(),
-                v.id.clone(),
+                id.to_owned(),
                 "--out".into(),
                 json.to_string_lossy().into_owned(),
             ];
+            if corpus != Corpus::Pulp {
+                argv.push("--corpus".into());
+                argv.push(corpus.name().into());
+            }
             if !o.with_slang_args {
                 argv.push("--no-slang-options".into());
             }
             argv
         }
-        Some((bin, copy)) => vec![
+        (Some((bin, script)), Corpus::RtlBench) => vec![
+            bin.clone(),
+            "-c".into(),
+            script.to_string_lossy().into_owned(),
+        ],
+        (Some((bin, copy)), Corpus::Pulp) => vec![
             "make".into(),
             "-C".into(),
             copy.to_string_lossy().into_owned(),
             "elaborate".into(),
-            format!("DESIGN={}", v.id),
+            format!("DESIGN={id}"),
             format!("YOSYS_COMMAND={bin}"),
         ],
     }
+}
+
+/// `s` as one Tcl word: a brace-quoted string when it has no brace, backslash or quote that
+/// could break it.
+fn tcl_word(s: &str) -> Result<String> {
+    if s.contains(['{', '}', '\\', '\n']) {
+        bail!("{s:?} cannot be passed to Yosys as one word");
+    }
+    Ok(format!("{{{s}}}"))
+}
+
+/// The Yosys script of an rtl-bench variant: `read_slang` with the top, the compilation unit,
+/// the language level, the `slang_flags`, the include directories, defines and parameters and
+/// the files of the list, in order, then `hierarchy -check` and `stat`, as the PULP flow ends.
+/// Paths are absolute, so the script runs from any directory.
+pub(crate) fn yosys_script(v: &rtl_bench::Variant, pkg: &Path) -> Result<String> {
+    let list = v.file_list(pkg)?;
+    let mut args: Vec<String> = vec!["--top".into(), v.top.clone(), "--error-limit=10000".into()];
+    if v.single_unit {
+        args.push("--single-unit".into());
+    }
+    if v.language == "sv-2017" {
+        args.push("--std=1800-2017".into());
+    }
+    args.extend(v.slang_flags.iter().cloned());
+    for d in &list.include_dirs {
+        args.push("-I".into());
+        args.push(d.to_string_lossy().into_owned());
+    }
+    for d in &list.defines {
+        args.push("-D".into());
+        args.push(d.clone());
+    }
+    for (k, val) in &v.parameters {
+        args.push("-G".into());
+        args.push(format!("{k}={val}"));
+    }
+    args.extend(
+        list.sources
+            .iter()
+            .map(|p| p.to_string_lossy().into_owned()),
+    );
+    let words = args
+        .iter()
+        .map(|a| tcl_word(a))
+        .collect::<Result<Vec<_>>>()?
+        .join(" ");
+    Ok(format!(
+        "yosys read_slang {words}\nyosys hierarchy -check -top {}\nyosys stat -tech cmos\n",
+        tcl_word(&v.top)?
+    ))
 }
 
 /// Runs one variant within the limits and makes its row. The command runs under the hidden
@@ -476,18 +672,16 @@ fn variant_argv(
 fn run_variant(
     root: &Path,
     o: &Options,
-    v: &Variant,
+    v: &dyn Entry,
     logs: &Path,
     exe: &Path,
-    yosys_dir: Option<&(String, PathBuf)>,
+    argv: &[String],
 ) -> Result<Row> {
-    // An option without a meaning for our frontend stops the sweep, not the variant.
-    slang_args::translate(&v.slang_args).with_context(|| v.id.clone())?;
-    let log = logs.join(format!("{}.log", v.id));
-    let json = logs.join(format!("{}.json", v.id));
-    let measured = logs.join(format!("{}.measure.json", v.id));
-    let argv = variant_argv(o, v, exe, &json, yosys_dir);
-    println!("run {} ({} cells)", v.id, v.size);
+    let id = v.id();
+    let log = logs.join(format!("{id}.log"));
+    let json = logs.join(format!("{id}.json"));
+    let measured = logs.join(format!("{id}.measure.json"));
+    println!("run {id} (cell estimate: {})", v.size());
     let load_start = load_average();
     let st = Command::new(exe)
         .args(["bench", "corpus", "measure", "--timeout"])
@@ -499,7 +693,7 @@ fn run_variant(
         .arg("--out")
         .arg(&measured)
         .arg("--")
-        .args(&argv)
+        .args(argv)
         .current_dir(root)
         .status()
         .context("cannot start `bench corpus measure`")?;
@@ -534,10 +728,10 @@ fn run_variant(
         });
     }
     let row = Row {
-        design_id: format!("pulp/{}", v.id),
-        cells_estimate: v.cells,
+        design_id: o.corpus.design_id(id),
+        cells_estimate: v.cells(),
         status,
-        slang_args: v.slang_args.clone(),
+        slang_args: v.slang_args().to_vec(),
         slang_args_applied: o.tool == Tool::Yosys || o.with_slang_args,
         outcome,
         exit_code: got.exit_code,
@@ -569,15 +763,64 @@ fn run_variant(
     clippy::disallowed_methods,
     reason = "the sweep id is the UTC start time"
 )]
+#[allow(
+    clippy::too_many_lines,
+    reason = "one sequence: load the corpus, set up the tool, run the variants, write the file"
+)]
 pub(crate) fn run(root: &Path, o: &Options) -> Result<()> {
-    let pkg = super::package()?;
-    let m = Manifest::parse(&read(&root.join(MANIFEST))?)?;
-    if generate(&pkg)? != m {
-        bail!("{MANIFEST} differs from the package; run `cargo xtask bench corpus manifest`");
-    }
+    let pkg = o.corpus.package()?;
+    let manifest = o.corpus.manifest();
+    let text = read(&root.join(&manifest))?;
+    // The variants to run, the ones skipped, and for rtl-bench and Yosys the script of each.
+    let pulp;
+    let rtl;
+    let mut scripts: BTreeMap<String, String> = BTreeMap::new();
+    let (variants, skipped): (Vec<&dyn Entry>, Vec<Skipped>) = match o.corpus {
+        Corpus::Pulp => {
+            pulp = Manifest::parse(&text)?;
+            if generate(&pkg)? != pulp {
+                bail!(
+                    "{manifest} differs from the package; run `cargo xtask bench corpus manifest`"
+                );
+            }
+            let (run, skipped) = select_in(
+                &pulp.variant,
+                o.corpus,
+                &o.variants,
+                o.max_cells,
+                &o.max_size,
+            )?;
+            // An option without a meaning for our frontend stops the sweep, not the variant.
+            for v in &run {
+                slang_args::translate(&v.slang_args).with_context(|| v.id.clone())?;
+            }
+            (run.into_iter().map(|v| v as &dyn Entry).collect(), skipped)
+        }
+        Corpus::RtlBench => {
+            rtl = rtl_bench::Manifest::parse(&text)?;
+            if rtl_bench::generate(&pkg)? != rtl {
+                bail!(
+                    "{manifest} differs from the package; run `cargo xtask bench corpus manifest --corpus rtl-bench`"
+                );
+            }
+            let (run, skipped) = select_in(
+                &rtl.variant,
+                o.corpus,
+                &o.variants,
+                o.max_cells,
+                &o.max_size,
+            )?;
+            for v in &run {
+                rtl_bench::knobs(&v.slang_flags).with_context(|| v.id.clone())?;
+                if o.tool == Tool::Yosys {
+                    scripts.insert(v.id.clone(), yosys_script(v, &pkg)?);
+                }
+            }
+            (run.into_iter().map(|v| v as &dyn Entry).collect(), skipped)
+        }
+    };
     // Checked before the sweep, which takes long.
-    let out_dir = output_dir(root, o.dry, o.record)?;
-    let (variants, skipped) = select(&m, &o.variants, o.max_cells, &o.max_size)?;
+    let out_dir = output_dir_of(root, o.corpus, o.dry, o.record)?;
     for s in &skipped {
         println!("skip {}: {}", s.design_id, s.reason);
     }
@@ -593,7 +836,10 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<()> {
                 .context("SC_YOSYS is not set; run inside `nix develop .#ref`")?;
             let bin = format!("{y}/bin/yosys");
             let v = Command::new(&bin).arg("-V").output().context("yosys -V")?;
-            let copy = writable_copy(root, &pkg, &version)?;
+            let copy = match o.corpus {
+                Corpus::Pulp => writable_copy(root, &pkg, &version)?,
+                Corpus::RtlBench => PathBuf::new(),
+            };
             (
                 String::from_utf8_lossy(&v.stdout).trim().to_owned(),
                 Some((bin, copy)),
@@ -607,12 +853,22 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<()> {
     let dirty = !git(root, &DIRTY_ARGS).is_empty();
     let commit = git(root, &["rev-parse", "HEAD"]);
     let sweep_id = format!("{}-{}", utc_stamp(secs), o.tool.target_id());
-    let logs = root.join("out/corpus/pulp").join(&sweep_id);
+    let logs = root.join(o.corpus.logs_dir()).join(&sweep_id);
     std::fs::create_dir_all(&logs)?;
     let exe = std::env::current_exe().context("the xtask binary")?;
     let mut rows = Vec::new();
     for v in variants {
-        rows.push(run_variant(root, o, v, &logs, &exe, yosys_dir.as_ref())?);
+        let json = logs.join(format!("{}.json", v.id()));
+        let argv = match (&yosys_dir, scripts.get(v.id())) {
+            (Some((bin, _)), Some(script)) => {
+                let path = logs.join(format!("{}.tcl", v.id()));
+                std::fs::write(&path, script)
+                    .with_context(|| format!("cannot write {}", path.display()))?;
+                variant_argv(o, v.id(), &exe, &json, Some(&(bin.clone(), path)))
+            }
+            (yosys, _) => variant_argv(o, v.id(), &exe, &json, yosys.as_ref()),
+        };
+        rows.push(run_variant(root, o, v, &logs, &exe, &argv)?);
     }
     let sweep = Sweep {
         schema_version: SCHEMA_VERSION,
@@ -678,6 +934,13 @@ mod tests {
         assert!(!is_slang_error("a.sv:3: error: no column"));
         assert!(!is_slang_error("a.sv:x:5: error: not a line"));
         assert!(!is_slang_error("a.sv:3:5: warning: only a warning"));
+        assert!(is_yosys_slang_error(
+            "../p/a.sv:107: ERROR: expected a declaration name"
+        ));
+        assert!(!is_yosys_slang_error("ERROR: Design elaboration failed"));
+        assert!(!is_yosys_slang_error("  ../p/a.sv:107: ERROR: indented"));
+        assert!(!is_yosys_slang_error("a.sv:x: ERROR: not a line"));
+        assert!(!is_yosys_slang_error("a.sv:7: Warning: only a warning"));
         assert!(is_yosys_error("ERROR: Module `x' not found!"));
         assert!(!is_yosys_error("  ERROR: printed by a $display"));
         assert!(!is_yosys_error("Info: ERROR: in a message"));
@@ -686,6 +949,19 @@ mod tests {
         assert_eq!(o.status, Some(Status::Ok));
         assert_eq!(o.error_codes, BTreeMap::new());
         assert_eq!(o.reference_cells, Some(12));
+    }
+
+    #[test]
+    fn yosys_slang_errors_come_first_with_their_file_and_line() {
+        let log = "../p/a.sv:107: ERROR: expected a declaration name\nERROR: Design elaboration failed; see full log for details\n";
+        let o = yosys_outcome(log, false);
+        assert_eq!(o.status, Some(Status::Error));
+        assert_eq!(o.error_codes.get("slang"), Some(&1));
+        assert_eq!(o.error_codes.get("yosys"), Some(&1));
+        assert_eq!(
+            o.first_error.as_deref(),
+            Some("../p/a.sv:107: ERROR: expected a declaration name")
+        );
     }
 
     #[test]
@@ -742,6 +1018,7 @@ mod tests {
 
     fn options(with_slang_args: bool) -> Options {
         Options {
+            corpus: Corpus::Pulp,
             tool: Tool::Sc,
             variants: vec![],
             max_cells: 0,
@@ -759,7 +1036,7 @@ mod tests {
     fn the_child_gets_no_slang_options_flag_only_for_the_baseline() {
         let v = variant("a.x", "20k", 20_000, &["elaborate"]);
         let (exe, json) = (Path::new("xtask"), Path::new("a.json"));
-        let with = variant_argv(&options(true), &v, exe, json, None);
+        let with = variant_argv(&options(true), &v.id, exe, json, None);
         assert_eq!(
             with,
             [
@@ -773,7 +1050,7 @@ mod tests {
                 "a.json"
             ]
         );
-        let without = variant_argv(&options(false), &v, exe, json, None);
+        let without = variant_argv(&options(false), &v.id, exe, json, None);
         assert_eq!(
             without.last().map(String::as_str),
             Some("--no-slang-options")
@@ -815,6 +1092,80 @@ mod tests {
         assert_eq!(
             e.to_string(),
             "q.q is not a variant of bench/corpus/pulp.toml"
+        );
+    }
+
+    fn rtl_variant() -> rtl_bench::Variant {
+        rtl_bench::Variant {
+            id: "d.v".into(),
+            design: "d".into(),
+            name: "D".into(),
+            description: "d".into(),
+            licence: "MIT".into(),
+            top: "top".into(),
+            language: "sv-2017".into(),
+            files: "designs/d/synth.f".into(),
+            include_dirs: vec!["designs/d/inc".into()],
+            defines: std::collections::BTreeMap::from([
+                ("SYNTHESIS".to_owned(), String::new()),
+                ("W".to_owned(), "8".to_owned()),
+            ]),
+            single_unit: true,
+            slang_flags: vec!["--timescale=1ns/1ps".into()],
+            parameters: std::collections::BTreeMap::from([("P".to_owned(), "3".to_owned())]),
+            macros: vec![],
+            clocks: vec![],
+            resets: vec![],
+            sky130_period_ps: None,
+            asap7_period_ps: None,
+            period_source: None,
+        }
+    }
+
+    #[test]
+    fn the_yosys_script_of_an_rtl_bench_variant_has_every_input_in_order() {
+        let dir = std::env::temp_dir().join(format!("rtlb-ys-{}", std::process::id()));
+        let v = rtl_variant();
+        std::fs::create_dir_all(dir.join("designs/d")).unwrap();
+        std::fs::write(dir.join(&v.files), "a.sv\nb.sv\na.sv\n").unwrap();
+        let script = yosys_script(&v, &dir).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        let d = dir.display();
+        let want = format!(
+            "yosys read_slang {{--top}} {{top}} {{--error-limit=10000}} {{--single-unit}} \
+             {{--std=1800-2017}} {{--timescale=1ns/1ps}} {{-I}} {{{d}/designs/d/inc}} {{-D}} \
+             {{SYNTHESIS}} {{-D}} {{W=8}} {{-G}} {{P=3}} {{{d}/designs/d/a.sv}} \
+             {{{d}/designs/d/b.sv}} {{{d}/designs/d/a.sv}}\n\
+             yosys hierarchy -check -top {{top}}\nyosys stat -tech cmos\n"
+        );
+        // A duplicate entry of the list stays: the list is read as it is.
+        assert_eq!(script, want);
+        assert!(tcl_word("a{b").is_err());
+        assert!(tcl_word("a\\b").is_err());
+    }
+
+    #[test]
+    fn rtl_bench_runs_say_their_corpus_and_the_yosys_command_runs_the_script() {
+        let mut o = options(true);
+        o.corpus = Corpus::RtlBench;
+        let (exe, json) = (Path::new("xtask"), Path::new("a.json"));
+        let argv = variant_argv(&o, "d.v", exe, json, None);
+        assert_eq!(
+            argv[argv.len() - 2..],
+            ["--corpus".to_owned(), "rtl-bench".to_owned()]
+        );
+        let y = ("yosys".to_owned(), PathBuf::from("a.tcl"));
+        assert_eq!(
+            variant_argv(&o, "d.v", exe, json, Some(&y)),
+            ["yosys", "-c", "a.tcl"]
+        );
+        let vs = [rtl_variant()];
+        let (run, skipped) = select_in(&vs, Corpus::RtlBench, &[], 1, "1").unwrap();
+        assert_eq!((run.len(), skipped.len()), (1, 0));
+        let e = select_in(&vs, Corpus::RtlBench, &["x.y".into()], 1, "1").unwrap_err();
+        assert_eq!(
+            e.to_string(),
+            "x.y is not a variant of bench/corpus/rtl-bench.toml"
         );
     }
 }

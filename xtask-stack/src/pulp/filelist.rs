@@ -237,12 +237,17 @@ pub(crate) fn headers(list: &FileList) -> Result<Vec<PathBuf>> {
 /// The `rtl.read` and `synth.elaborate` job of a variant: its files under the root `PULP` (the
 /// package `pkg`), one compilation unit, the top of the manifest.
 pub(crate) fn job(pkg: &Path, list: &FileList, top: &str) -> Result<Job> {
+    job_of("PULP", pkg, list, top)
+}
+
+/// [`job`] with the files under the root `root_name` (the package `pkg`).
+pub(crate) fn job_of(root_name: &str, pkg: &Path, list: &FileList, top: &str) -> Result<Job> {
     Ok(Job {
         sources: list.sources.clone(),
         headers: headers(list)?,
         include_dirs: list.include_dirs.clone(),
         defines: list.defines.clone(),
-        roots: vec![format!("PULP={}", pkg.display())],
+        roots: vec![format!("{root_name}={}", pkg.display())],
         unit: "single".to_owned(),
         top: vec![top.to_owned()],
         parameters: Vec::new(),
