@@ -18,8 +18,35 @@ pub const VIEW_W: f32 = 330.0;
 pub const COORD_W: f32 = 210.0;
 /// What the chips and the selection keep when the three fixed slots have to shrink.
 const FLEX_MIN: f32 = 160.0;
-/// The room one chip asks for (name, text and bar), for the split of the free width.
-pub const CHIP_W: f32 = 130.0;
+/// The space between two chips.
+const CHIP_GAP: f32 = 6.0;
+/// The padding of a slot on each side.
+const SLOT_PAD: f32 = 10.0;
+
+/// The widths the chips get in `available` points: what each asks for (`natural`) when they all
+/// fit with `gap` between them; when they do not, the small ones keep their width and the big ones
+/// share what is left equally (water filling), so the cut falls on the longest texts.
+#[must_use]
+pub fn fit_widths(natural: &[f32], available: f32, gap: f32) -> Vec<f32> {
+    let n = natural.len();
+    if n == 0 {
+        return Vec::new();
+    }
+    let budget = (available - gap * (n - 1) as f32).max(0.0);
+    if natural.iter().sum::<f32>() <= budget {
+        return natural.to_vec();
+    }
+    let mut order: Vec<usize> = (0..n).collect();
+    order.sort_by(|a, b| natural[*a].total_cmp(&natural[*b]));
+    let mut out = vec![0.0; n];
+    let mut left = budget;
+    for (k, &i) in order.iter().enumerate() {
+        let share = left / (n - k) as f32;
+        out[i] = natural[i].min(share);
+        left -= out[i];
+    }
+    out
+}
 
 /// The five slots of the bar, left to right; together they cover the bar exactly.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -99,7 +126,7 @@ pub struct Out {
 fn slot_ui(ui: &mut Ui, slot: Rect, layout: Layout) -> Ui {
     let mut child = ui.new_child(
         UiBuilder::new()
-            .max_rect(slot.shrink2(Vec2::new(10.0, 0.0)))
+            .max_rect(slot.shrink2(Vec2::new(SLOT_PAD, 0.0)))
             .layout(layout),
     );
     child.set_clip_rect(ui.clip_rect().intersect(slot));
@@ -107,6 +134,10 @@ fn slot_ui(ui: &mut Ui, slot: Rect, layout: Layout) -> Ui {
 }
 
 /// Draws the bar into the area the panel gives it.
+#[allow(
+    clippy::too_many_lines,
+    reason = "one function for the five slots of the bar, left to right"
+)]
 pub fn show(ui: &mut Ui, content: &Content<'_>) -> Out {
     let tok = tokens(ui.ctx());
     let bar = ui.available_rect_before_wrap();
@@ -127,7 +158,25 @@ pub fn show(ui: &mut Ui, content: &Content<'_>) -> Out {
             .x
             + 20.0
     };
-    let slots = layout(bar, sel_w, content.chips.len() as f32 * CHIP_W);
+    // The chips ask for the width of their parts, so none is cut while there is room.
+    let views: Vec<_> = content.chips.iter().map(|c| c.state.chip()).collect();
+    let natural: Vec<f32> = content
+        .chips
+        .iter()
+        .zip(&views)
+        .map(|(c, v)| chip::width_of(ui, Some(c.name), v))
+        .collect();
+    let chips_w = if natural.is_empty() {
+        0.0
+    } else {
+        natural.iter().sum::<f32>() + CHIP_GAP * (natural.len() - 1) as f32 + 2.0 * SLOT_PAD
+    };
+    let slots = layout(bar, sel_w, chips_w);
+    let chip_widths = fit_widths(
+        &natural,
+        (slots.chips.width() - 2.0 * SLOT_PAD).max(0.0),
+        CHIP_GAP,
+    );
     for x in [slots.hint.right(), slots.view.right()] {
         ui.painter()
             .vline(x, bar.y_range().shrink(4.0), Stroke::new(1.0, tok.divider));
@@ -175,15 +224,15 @@ pub fn show(ui: &mut Ui, content: &Content<'_>) -> Out {
     );
     // Analysis chips.
     let mut chips_ui = slot_ui(ui, slots.chips, left);
-    chips_ui.spacing_mut().item_spacing.x = 6.0;
+    chips_ui.spacing_mut().item_spacing.x = CHIP_GAP;
     let mut chip_clicked = None;
-    for (i, sc) in content.chips.iter().enumerate() {
-        let view = sc.state.chip();
-        if chip::chip(
+    for (i, (sc, view)) in content.chips.iter().zip(&views).enumerate() {
+        if chip::chip_in(
             &mut chips_ui,
             Some(sc.name),
-            &view,
+            view,
             sc.state.hover().as_deref(),
+            chip_widths[i],
         )
         .clicked()
         {
@@ -214,6 +263,9 @@ pub fn show(ui: &mut Ui, content: &Content<'_>) -> Out {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The room a chip is given in the tests of the layout.
+    const CHIP_W: f32 = 130.0;
 
     fn bar(w: f32) -> Rect {
         Rect::from_min_size(Pos2::new(5.0, 100.0), Vec2::new(w, HEIGHT))
@@ -376,5 +428,125 @@ mod tests {
         assert!(find("x 1 y 2 DBU").left() >= 1200.0 - COORD_W);
         assert!(find("Click to select").right() <= HINT_W);
         out.drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn chips_that_fit_keep_their_width_and_the_longest_are_cut_first() {
+        assert_eq!(fit_widths(&[], 100.0, 6.0), Vec::<f32>::new());
+        assert_eq!(fit_widths(&[50.0, 80.0], 200.0, 6.0), [50.0, 80.0]);
+        // Too little room: the short chip keeps its width, the long ones share the rest.
+        let w = fit_widths(&[40.0, 150.0, 150.0], 200.0, 6.0);
+        assert!((w[0] - 40.0).abs() < 1e-4, "{w:?}");
+        assert!(
+            (w[1] - w[2]).abs() < 1e-4 && (w[1] - 74.0).abs() < 1e-4,
+            "{w:?}"
+        );
+        assert!((w.iter().sum::<f32>() + 12.0 - 200.0).abs() < 1e-3, "{w:?}");
+        // No room at all.
+        assert_eq!(fit_widths(&[40.0, 40.0], 3.0, 6.0), [0.0, 0.0]);
+    }
+
+    /// Every text of the shapes with its whole width and the width left after the clip.
+    fn walk_widths(s: &egui::Shape, clip: Rect, out: &mut Vec<(String, f32, f32)>) {
+        match s {
+            egui::Shape::Text(t) => {
+                let r = t.galley.rect.translate(t.pos.to_vec2());
+                out.push((
+                    t.galley.job.text.clone(),
+                    r.width(),
+                    r.intersect(clip).width().max(0.0),
+                ));
+            }
+            egui::Shape::Vec(v) => v.iter().for_each(|s| walk_widths(s, clip, out)),
+            _ => {}
+        }
+    }
+
+    /// The texts a bar of `width` draws for `chips`, each with its whole and its visible width.
+    fn draw(width: f32, chips: &[StatusChip<'_>]) -> Vec<(String, f32, f32)> {
+        let ctx = egui::Context::default();
+        let c = Content {
+            hint: "Click to select",
+            zoom: "412%",
+            tool: "Select",
+            mode: "Live",
+            chips,
+            selection: "",
+            coordinates: "x 1 y 2 DBU",
+        };
+        let out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 24.0))),
+                ..Default::default()
+            },
+            |ui| {
+                let _ = show(ui, &c);
+            },
+        );
+        let mut texts = Vec::new();
+        for s in &out.shapes {
+            walk_widths(&s.shape, s.clip_rect, &mut texts);
+        }
+        out.drop_without_applying_deltas();
+        texts
+    }
+
+    #[test]
+    fn a_long_chip_text_is_drawn_whole_when_there_is_room() {
+        let timing = AnalysisState::Ready {
+            version: 0,
+            age_secs: 6.0 * 3600.0,
+        };
+        let cts = AnalysisState::NotRun;
+        let chips = [
+            StatusChip {
+                name: "Timing",
+                state: &timing,
+            },
+            StatusChip {
+                name: "CTS",
+                state: &cts,
+            },
+        ];
+        let whole = timing.chip().text;
+        assert!(whole.contains("6 h"), "{whole}");
+        let texts = draw(1400.0, &chips);
+        let found: Vec<_> = texts.iter().filter(|(t, _, _)| *t == whole).collect();
+        assert_eq!(found.len(), 1, "the whole text {whole:?} in {texts:?}");
+        // Nothing of it is clipped by the slot.
+        assert!(
+            (found[0].1 - found[0].2).abs() < 0.01 && found[0].2 > 10.0,
+            "{found:?}"
+        );
+    }
+
+    #[test]
+    fn when_the_room_runs_out_the_text_ends_with_an_ellipsis_and_stays_in_the_slot() {
+        let timing = AnalysisState::Ready {
+            version: 0,
+            age_secs: 6.0 * 3600.0,
+        };
+        let chips = [StatusChip {
+            name: "Timing",
+            state: &timing,
+        }];
+        let whole = timing.chip().text;
+        // A bar so narrow that the fixed slots are gone and the chip has 100 points.
+        let texts = draw(120.0, &chips);
+        assert!(
+            !texts.iter().any(|(t, _, _)| *t == whole),
+            "{whole:?} was not cut in {texts:?}"
+        );
+        let cut: Vec<_> = texts
+            .iter()
+            .filter(|(t, _, _)| t.ends_with('\u{2026}') && whole.starts_with(&t[..t.len() - 3]))
+            .collect();
+        assert_eq!(cut.len(), 1, "{texts:?}");
+        assert!(
+            cut[0].0.chars().count() > 3,
+            "some of the text stays: {cut:?}"
+        );
+        // The cut text is all visible in its slot.
+        assert!((cut[0].1 - cut[0].2).abs() < 0.01, "{cut:?}");
     }
 }
