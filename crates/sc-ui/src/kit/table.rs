@@ -611,4 +611,52 @@ mod tests {
         // Without the option it takes the room it has.
         assert!(free > fit10, "{free}");
     }
+
+    /// Every table shades every second row with the one zebra colour, and a key and value table
+    /// has its keys and values as text, a row each, and no header.
+    #[test]
+    fn a_key_value_table_is_zebra_shaded_and_the_rows_are_shared_with_data_tables() {
+        fn collect(s: &egui::Shape, texts: &mut Vec<String>, fills: &mut Vec<egui::Color32>) {
+            match s {
+                egui::Shape::Text(t) => texts.push(t.galley.job.text.clone()),
+                egui::Shape::Rect(r) => fills.push(r.fill),
+                egui::Shape::Vec(v) => v.iter().for_each(|x| collect(x, texts, fills)),
+                _ => {}
+            }
+        }
+        let ctx = egui::Context::default();
+        let t = tokens(&ctx);
+        let (mut texts, mut fills) = (Vec::new(), Vec::new());
+        let mut full = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(300.0, 300.0))),
+                ..egui::RawInput::default()
+            },
+            |ui| {
+                let rows = [
+                    ("Sinks", "1 968"),
+                    ("Levels", "5"),
+                    ("Root pin", "a/b/c"),
+                    ("Skew", "0.334"),
+                ];
+                let out = key_values(ui, "kv", &rows, None);
+                assert_eq!(out, Out::default(), "figures are not click targets");
+            },
+        );
+        full.textures_delta.clear();
+        for c in &full.shapes {
+            collect(&c.shape, &mut texts, &mut fills);
+        }
+        for s in [
+            "Sinks", "1 968", "Levels", "5", "Root pin", "a/b/c", "Skew", "0.334",
+        ] {
+            assert!(texts.iter().any(|x| x == s), "{s}: {texts:?}");
+        }
+        // Rows 1 and 3 (every second) are shaded, with the colour of every table.
+        assert_eq!(
+            fills.iter().filter(|f| **f == zebra(&t)).count(),
+            2,
+            "{fills:?}"
+        );
+    }
 }
