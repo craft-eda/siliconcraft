@@ -389,6 +389,11 @@ impl Pyramid {
         let done = self.fetcher.poll();
         let n = done.len();
         for d in done {
+            // A clock tree blob of a build that is not the one asked for now was in flight when
+            // the build changed (after the group was dropped): it must not come into the cache.
+            if d.key.0 == CTREE_GROUP && d.build != self.fetcher.ctree_build() {
+                continue;
+            }
             match d.result {
                 Ok(None) => self.put(d.key, Entry::Empty, false),
                 Ok(Some(l)) => {

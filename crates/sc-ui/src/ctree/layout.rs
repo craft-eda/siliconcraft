@@ -147,6 +147,39 @@ fn arrival(n: &CutNode, side: Side, edge: Edge) -> Option<f64> {
     n.arrival.as_ref().and_then(|a| a.get(side, edge))
 }
 
+/// The aggregate a slot stands for. A collapsed subtree is its subtree. The sinks of a node that
+/// is not collapsed (a driver, or an open node that drives sinks of its own next to its
+/// children) are only its direct sinks: their range is the first and the last of their ticks (the
+/// extremes by construction), not that of the subtree below the node, which would put the
+/// earliest and the latest sink of the whole tree on the first open node that has sinks.
+fn slot_agg(n: &CutNode) -> Agg {
+    let Some(t) = n.ticks.as_ref().filter(|_| n.state != "collapsed") else {
+        return n.agg.clone();
+    };
+    let ends = |v: &[f64]| (v.first().copied(), v.last().copied());
+    let (e_rise, e_fall) = (ends(&t.early_rise), ends(&t.early_fall));
+    let (l_rise, l_fall) = (ends(&t.late_rise), ends(&t.late_fall));
+    Agg {
+        bbox: n.agg.bbox,
+        sinks: t.sinks,
+        buffers: 0,
+        inverters: 0,
+        gates: 0,
+        min: super::wire::Arr {
+            early_rise: e_rise.0,
+            early_fall: e_fall.0,
+            late_rise: l_rise.0,
+            late_fall: l_fall.0,
+        },
+        max: super::wire::Arr {
+            early_rise: e_rise.1,
+            early_fall: e_fall.1,
+            late_rise: l_rise.1,
+            late_fall: l_fall.1,
+        },
+    }
+}
+
 /// The layout of `cut` for `edge`.
 #[must_use]
 pub fn layout(cut: &Cut, edge: Edge) -> Layout {
@@ -241,7 +274,7 @@ pub fn layout(cut: &Cut, edge: Edge) -> Layout {
                 x0,
                 x1,
                 collapsed: n.state == "collapsed",
-                agg: n.agg.clone(),
+                agg: slot_agg(n),
                 ticks: n.ticks.clone(),
             });
         }
@@ -329,5 +362,33 @@ mod tests {
         assert_eq!(path(&c, 9), Vec::<u32>::new());
         assert_eq!(subtree(&c, 1), vec![1, 3, 4]);
         assert_eq!(subtree(&c, 2), vec![2]);
+    }
+
+    /// A node that is open and drives sinks of its own: the slot of those sinks has the range of
+    /// its ticks, not of the subtree below the node.
+    #[test]
+    fn the_sink_slot_of_an_open_node_has_the_range_of_its_own_sinks() {
+        let c: Cut = serde_json::from_value(json!({"nodes": [
+            {"node": 0, "parent": null, "role": "root", "level": 0, "pin": null, "cell": null,
+             "state": "open", "children": 2, "arrival": {"late_rise": 100.0}, "slew": null,
+             "agg": {"sinks": 12, "buffers": 1, "inverters": 0, "gates": 0,
+                     "min": {"late_rise": 200.0}, "max": {"late_rise": 900.0}},
+             "ticks": {"sinks": 2, "early_rise": [300.0, 400.0], "early_fall": [], "late_rise": [300.0, 400.0], "late_fall": []}},
+            {"node": 1, "parent": 0, "role": "buffer", "level": 1, "pin": null, "cell": null,
+             "state": "collapsed", "children": 1, "arrival": {"late_rise": 150.0}, "slew": null,
+             "agg": {"sinks": 10, "buffers": 1, "inverters": 0, "gates": 0,
+                     "min": {"late_rise": 200.0}, "max": {"late_rise": 900.0}},
+             "ticks": null}
+        ]})).unwrap();
+        let l = layout(&c, Edge::Rise);
+        // The own sinks of the root: 300 to 400, not the 200 to 900 of everything below it.
+        let own = l.slot(0).unwrap();
+        assert_eq!(own.agg.sinks, 2);
+        assert_eq!(own.agg.min.late_rise, Some(300.0));
+        assert_eq!(own.agg.max.late_rise, Some(400.0));
+        // The collapsed subtree keeps the range of its subtree, which holds the extremes.
+        let sub = l.slot(1).unwrap();
+        assert_eq!(sub.agg.min.late_rise, Some(200.0));
+        assert_eq!(sub.agg.max.late_rise, Some(900.0));
     }
 }

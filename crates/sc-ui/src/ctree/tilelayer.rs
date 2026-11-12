@@ -96,11 +96,8 @@ pub fn draw_params(ct: &ClockTree, style: &OverlayStyle, ppp: f32) -> Option<Ctr
             .map_or_else(|| vec![[sel, sel + 1]], |s| s.1.runs.clone());
         (ct.tree, runs)
     });
-    let hidden = ct
-        .hidden
-        .iter()
-        .filter(|&&t| t < 32)
-        .fold(0u32, |m, &t| m | (1 << t));
+    // The trees that are off, ascending (a `BTreeSet` is): any number of them.
+    let hidden: Vec<u32> = ct.hidden.iter().copied().collect();
     #[allow(clippy::cast_possible_truncation, reason = "ps at f32 precision")]
     Some(CtreeDraw {
         stops: style.series.arrival.map(rgba),
@@ -249,7 +246,7 @@ mod tests {
         let a = draw_params(&ct, &style, 1.0).unwrap();
         assert_eq!(
             (a.kind, a.hidden, a.sinks, a.selection.clone()),
-            (2, 0, true, None)
+            (2, Vec::new(), true, None)
         );
         // The mode, the edge, the sinks and the trees are fields of the frame.
         ct.mode = Mode::Early;
@@ -257,10 +254,15 @@ mod tests {
         ct.show_sinks = false;
         ct.hidden.insert(1);
         let b = draw_params(&ct, &style, 1.0).unwrap();
-        assert_eq!((b.kind, b.hidden, b.sinks), (1, 0b10, false));
+        assert_eq!((b.kind, b.hidden.clone(), b.sinks), (1, vec![1], false));
         // All trees off: no layer.
         ct.hidden.insert(0);
         assert!(draw_params(&ct, &style, 1.0).is_none());
+        ct.hidden.clear();
+        // The hidden trees are whole numbers: a root far up the record (the record numbers trees
+        // bottom-up) is not clamped, and root 300 is not root 31.
+        ct.hidden.extend([31, 300]);
+        assert_eq!(draw_params(&ct, &style, 1.0).unwrap().hidden, vec![31, 300]);
         ct.hidden.clear();
         // A selection is its tree and the runs of its subtree; until the subtree arrives, itself.
         ct.sel = Some(7);

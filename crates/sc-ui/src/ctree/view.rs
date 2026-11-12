@@ -530,6 +530,10 @@ pub fn panel(ui: &mut Ui, c: &mut Connected) {
 /// The text of the selection in the status bar: `Subtree · 2 914 sinks`.
 #[must_use]
 pub fn selection_text(ct: &ClockTree) -> Option<String> {
+    // The last thing selected owns the status text as it owns the Properties dock.
+    if !ct.owns_props {
+        return None;
+    }
     let n = ct.selected()?;
     Some(format!("Subtree · {} sinks", axis::group(n.agg.sinks)))
 }
@@ -831,7 +835,7 @@ mod tests {
     fn cut_model() -> ClockTree {
         let node = |n: u32, parent: Option<u32>, state: &str, sinks: u64| {
             json!({"node": n, "parent": parent, "role": "buffer", "level": 0, "at": [0, 0],
-                   "pin": format!("u/n{n}/A"), "cell": null, "state": state, "children": 2,
+                   "pin": format!("u/n{n}/A"), "instance": format!("u/n{n}"), "cell": null, "state": state, "children": 2,
                    "arrival": null, "slew": null,
                    "agg": {"sinks": sinks, "buffers": 0, "inverters": 0, "gates": 0, "min": {}, "max": {}},
                    "ticks": null})
@@ -862,9 +866,12 @@ mod tests {
     fn the_status_text_names_the_subtree_and_its_sinks() {
         let mut ct = cut_model();
         assert_eq!(selection_text(&ct), None);
-        ct.sel = Some(2);
+        ct.select(Some(2));
         assert_eq!(selection_text(&ct).as_deref(), Some("Subtree · 4 sinks"));
-        ct.sel = Some(99);
+        // An object picked on the canvas takes the selection over.
+        ct.owns_props = false;
+        assert_eq!(selection_text(&ct), None);
+        ct.select(Some(99));
         assert_eq!(selection_text(&ct), None);
     }
 

@@ -1595,7 +1595,7 @@ fn the_last_selection_owns_the_properties_dock() {
     let (mut c, _dir, _running) = connected();
     let node = |n: u32, parent: Option<u32>| {
         serde_json::json!({"node": n, "tree": 0, "local": n, "parent": parent, "role": "buffer",
-            "level": 1, "at": [0, 0], "pin": format!("u/b{n}/A"), "cell": "c", "state": "driver",
+            "level": 1, "at": [0, 0], "pin": format!("u/b{n}/A"), "instance": format!("u/b{n}"), "cell": "c", "state": "driver",
             "children": 0, "arrival": null, "slew": null,
             "agg": {"bbox": [0, 0, 1, 1], "sinks": 1, "buffers": 1, "inverters": 0, "gates": 0,
                     "min": {}, "max": {}}, "ticks": null})

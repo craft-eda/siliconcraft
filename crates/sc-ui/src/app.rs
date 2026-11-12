@@ -292,7 +292,11 @@ impl Workstation {
         icons::install(&cc.egui_ctx);
         if let Some(render_state) = cc.wgpu_render_state.as_ref() {
             render_state.renderer.write().callback_resources.insert(
-                crate::tiles::gpu::GpuState::new(&render_state.device, render_state.target_format),
+                crate::tiles::gpu::GpuState::new(
+                    &render_state.device,
+                    &render_state.queue,
+                    render_state.target_format,
+                ),
             );
         }
         let ctx = cc.egui_ctx.clone();

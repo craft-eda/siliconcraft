@@ -25,7 +25,7 @@ fn report(v: serde_json::Value) -> Reply {
 fn cut_json(sel_state: &str) -> serde_json::Value {
     let node = |n: u32, parent: Option<u32>, role: &str, state: &str, pin: &str| {
         json!({"node": n, "tree": 0, "local": n, "parent": parent, "role": role, "level": 0, "at": [10 * n, 20 * n],
-               "pin": pin, "cell": "c", "state": state, "children": 2,
+               "pin": pin, "instance": pin.rsplit_once('/').map(|x| x.0), "cell": "c", "state": state, "children": 2,
                "arrival": {"late_rise": 100.0}, "slew": null,
                "agg": {"bbox": [1, 2, 3, 4], "sinks": 7, "buffers": 1, "inverters": 0, "gates": 0,
                        "min": {}, "max": {"late_rise": 200.0}},
@@ -425,7 +425,7 @@ fn one_state_opens_and_closes_a_node_from_every_place() {
     assert!(!asks.is_empty());
     let node = |n: u32, parent: Option<u32>, state: &str| {
         json!({"node": n, "tree": 0, "local": n, "parent": parent, "role": "buffer", "level": 0,
-               "at": [0, 0], "pin": format!("u/b{n}/A"), "cell": "c", "state": state, "children": 1,
+               "at": [0, 0], "pin": format!("u/b{n}/A"), "instance": format!("u/b{n}"), "cell": "c", "state": state, "children": 1,
                "arrival": {"late_rise": 100.0}, "slew": null,
                "agg": {"bbox": [0, 0, 1, 1], "sinks": 4, "buffers": 1, "inverters": 0, "gates": 0,
                        "min": {}, "max": {}},

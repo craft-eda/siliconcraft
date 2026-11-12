@@ -166,9 +166,12 @@ fn fs_raster(in: VOut) -> @location(0) vec4<f32> {
 // The clock tree layer: instanced segments and points. An edge is two instances (a horizontal
 // and a vertical rectangle of no thickness), a sink one. The colour is the arrival of the
 // instance on the scale of three stops (`stroke`, `fill`, `pcolor`), which of the four arrivals
-// is `pattern`, the end of the scale is `boost`. `flags`: bit 0 sinks shown, bit 1 a selection,
-// bits 8 to 15 the tree of the selection; `tier` is a mask of the trees that are hidden,
-// `outline_px` the opacity of what is not in the selection, `ext_px` the line width in px.
+// is `pattern`, the end of the scale is `boost`. `flags`: bit 0 sinks shown, bit 1 a selection;
+// `tier` is the tree of the selection, whole; the trees that are hidden are a byte each in the
+// texture `hidden_tex` (rows of 4096 trees); `outline_px` the opacity of what is not in the
+// selection, `ext_px` the line width in px. The first word of the ids is the node, with bit 31
+// set for a sink; the second is the tree, a whole u32.
+@group(1) @binding(2) var hidden_tex: texture_2d<u32>;
 struct CtOut {
     @builtin(position) pos: vec4<f32>,
     @location(0) color: vec4<f32>,
@@ -196,8 +199,10 @@ fn vs_ct(
     @location(1) arr: vec4<f32>,
     @location(2) ids: vec2<u32>,
 ) -> CtOut {
-    let tree = ids.y & 0xffffu;
-    let sink = ((ids.y >> 16u) & 1u) == 1u;
+    let tree = ids.y;
+    let sink = (ids.x >> 31u) == 1u;
+    let node = ids.x & 0x7fffffffu;
+    let off = textureLoad(hidden_tex, vec2<i32>(i32(tree % 4096u), i32(tree / 4096u)), 0).r;
     var arrival = arr.x;
     switch u.pattern {
         case 1u: { arrival = arr.y; }
@@ -205,7 +210,7 @@ fn vs_ct(
         case 3u: { arrival = arr.w; }
         default: {}
     }
-    let hidden = (((u.tier >> min(tree, 31u)) & 1u) == 1u)
+    let hidden = (off != 0u)
         || (sink && ((u.flags & 1u) == 0u))
         || arrival < -1.0e29;
     var o: CtOut;
@@ -222,8 +227,7 @@ fn vs_ct(
     o.pos = to_clip(centre, (c * 2.0 - 1.0) * half_px);
     var alpha = 1.0;
     if ((u.flags & 2u) != 0u) {
-        let sel_tree = (u.flags >> 8u) & 0xffu;
-        if (tree != sel_tree || !in_runs(ids.x)) {
+        if (tree != u.tier || !in_runs(node)) {
             alpha = u.outline_px;
         }
     }

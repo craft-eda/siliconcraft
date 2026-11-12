@@ -297,6 +297,14 @@ struct Uniform {
     runs: [[u32; 4]; 16],
 }
 
+/// The bit of the first meta word that marks a sink; the rest of it is the node.
+pub const SINK_BIT: u32 = 1 << 31;
+/// The bits of the first meta word that are the node.
+pub const NODE_MASK: u32 = !SINK_BIT;
+
+/// How many trees one row of the texture of hidden trees holds.
+pub const HIDDEN_ROW: u32 = 4096;
+
 /// One instance of the clock tree layer: a rectangle of no thickness (an elbow is two) or a sink,
 /// the four arrivals of its node (early rise, early fall, late rise, late fall in ps, or a value
 /// below -1e29 for none) and its node and tree.
@@ -325,7 +333,7 @@ pub fn ct_instances(t: &sc_tiles::ctree::CtreeTile, origin: [i64; 2]) -> Vec<CtI
     };
     let mut out = Vec::with_capacity(2 * t.segments.len() + t.points.len());
     for s in &t.segments {
-        let meta = [s.node, s.tree & 0xffff];
+        let meta = [s.node & NODE_MASK, s.tree];
         let (a, b) = (rel(s.at[0], s.at[1]), rel(s.at[2], s.at[3]));
         out.push(CtInst {
             rect: [a[0].min(b[0]), a[1], (a[0] - b[0]).abs(), 0.0],
@@ -343,7 +351,7 @@ pub fn ct_instances(t: &sc_tiles::ctree::CtreeTile, origin: [i64; 2]) -> Vec<CtI
         out.push(CtInst {
             rect: [at[0], at[1], 0.0, 0.0],
             arr: arr(p.arrival),
-            meta: [p.node, (p.tree & 0xffff) | (1 << 16)],
+            meta: [(p.node & NODE_MASK) | SINK_BIT, p.tree],
         });
     }
     out
@@ -363,8 +371,9 @@ pub struct CtreeDraw {
     /// The tree and the runs `[start, end)` of node numbers of the selected subtree, if any. More
     /// than 32 runs are merged at the end into one that covers the rest.
     pub selection: Option<(u32, Vec<[u32; 2]>)>,
-    /// The trees whose layer is off, as a mask over the first 32 trees.
-    pub hidden: u32,
+    /// The trees whose layer is off, ascending: any number of them (a texture holds a byte for
+    /// each tree up to the largest, so there is no mask and no limit of 32).
+    pub hidden: Vec<u32>,
     /// The sinks are drawn.
     pub sinks: bool,
     /// The width of an edge in physical pixels.
@@ -393,15 +402,16 @@ impl CtreeDraw {
                 runs[i / 2][(i % 2) * 2 + 1] = x[1];
             }
         }
-        let tree = self.selection.as_ref().map_or(0, |s| s.0.min(254));
+        let tree = self.selection.as_ref().map_or(0, |s| s.0);
         Uniform {
             stroke: self.stops[0],
             fill: self.stops[1],
             pcolor: self.stops[2],
             boost: self.max_ps.max(1.0),
             pattern: self.kind.min(3),
-            flags: u32::from(self.sinks) | (u32::from(self.selection.is_some()) << 1) | (tree << 8),
-            tier: self.hidden,
+            flags: u32::from(self.sinks) | (u32::from(self.selection.is_some()) << 1),
+            // The tree of the selection, whole: the field is not used by this layer otherwise.
+            tier: tree,
             outline_px: self.dim,
             ext_px: self.line_px,
             runs,
@@ -443,6 +453,9 @@ pub struct GpuState {
     raster: wgpu::RenderPipeline,
     /// One rectangle far larger than any view, in coordinates from the camera centre.
     dim: wgpu::Buffer,
+    /// The trees that are off, a byte each in a texture, and what it holds now.
+    hidden_layout: wgpu::BindGroupLayout,
+    hidden: HiddenTrees,
     ubuf: wgpu::Buffer,
     ubuf_size: u64,
     ubind: wgpu::BindGroup,
@@ -454,6 +467,74 @@ pub struct GpuState {
     frame: Vec<Prepared>,
     /// Tiles resident on the GPU.
     pub resident: usize,
+}
+
+/// The texture of the trees that are off: a byte for each tree, `HIDDEN_ROW` to a row, and the
+/// trees it was made from (to see when it is out of date).
+struct HiddenTrees {
+    ids: Vec<u32>,
+    bind: wgpu::BindGroup,
+}
+
+/// The size of the texture of hidden trees for the largest hidden tree: whole rows, one at least.
+#[must_use]
+pub fn hidden_extent(ids: &[u32]) -> [u32; 2] {
+    let rows = ids.last().map_or(1, |&m| m / HIDDEN_ROW + 1);
+    [HIDDEN_ROW, rows]
+}
+
+fn hidden_trees(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    layout: &wgpu::BindGroupLayout,
+    ids: &[u32],
+) -> HiddenTrees {
+    let [w, h] = hidden_extent(ids);
+    let tex = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("hidden trees"),
+        size: wgpu::Extent3d {
+            width: w,
+            height: h,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::R8Uint,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    let mut bytes = vec![0u8; (w * h) as usize];
+    for &t in ids {
+        bytes[t as usize] = 1;
+    }
+    queue.write_texture(
+        tex.as_image_copy(),
+        &bytes,
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(w),
+            rows_per_image: Some(h),
+        },
+        wgpu::Extent3d {
+            width: w,
+            height: h,
+            depth_or_array_layers: 1,
+        },
+    );
+    let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
+    let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("hidden trees"),
+        layout,
+        entries: &[wgpu::BindGroupEntry {
+            binding: 2,
+            resource: wgpu::BindingResource::TextureView(&view),
+        }],
+    });
+    HiddenTrees {
+        ids: ids.to_vec(),
+        bind,
+    }
 }
 
 const UNIFORM: u64 = std::mem::size_of::<Uniform>() as u64;
@@ -500,7 +581,11 @@ fn make_ubuf(
 impl GpuState {
     /// Creates the pipelines for a target format.
     #[must_use]
-    pub fn new(device: &wgpu::Device, target: wgpu::TextureFormat) -> GpuState {
+    pub fn new(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        target: wgpu::TextureFormat,
+    ) -> GpuState {
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("tiles"),
             source: wgpu::ShaderSource::Wgsl(include_str!("shader.wgsl").into()),
@@ -603,9 +688,27 @@ impl GpuState {
                 attributes: &wgpu::vertex_attr_array![0 => Float32x4],
             })],
         );
+        let hidden_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("hidden trees layout"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 2,
+                visibility: wgpu::ShaderStages::VERTEX,
+                ty: wgpu::BindingType::Texture {
+                    multisampled: false,
+                    sample_type: wgpu::TextureSampleType::Uint,
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                },
+                count: None,
+            }],
+        });
+        let ctree_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("clock tree layout"),
+            bind_group_layouts: &[Some(&ulayout), Some(&hidden_layout)],
+            immediate_size: 0,
+        });
         let ctree = pipeline(
             "clock tree",
-            &vector_layout,
+            &ctree_layout,
             "vs_ct",
             "fs_ct",
             &[Some(wgpu::VertexBufferLayout {
@@ -633,6 +736,8 @@ impl GpuState {
             vector,
             ctree,
             raster,
+            hidden: hidden_trees(device, queue, &hidden_layout, &[]),
+            hidden_layout,
             dim: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("layout dim"),
                 contents: bytemuck::cast_slice(&[[-1.0e8_f32, -1.0e8, 2.0e8, 2.0e8]]),
@@ -881,6 +986,11 @@ impl CallbackTrait for TileCallback {
         let Some(state) = resources.get_mut::<GpuState>() else {
             return Vec::new();
         };
+        if let Some(cd) = &self.ctree
+            && cd.hidden != state.hidden.ids
+        {
+            state.hidden = hidden_trees(device, queue, &state.hidden_layout, &cd.hidden);
+        }
         let (tex_layout, sampler) = (&state.tex_layout, &state.sampler);
         state.res.apply(&self.work, |l| {
             GpuState::build(device, queue, tex_layout, sampler, &self.world, l)
@@ -1086,6 +1196,7 @@ impl CallbackTrait for TileCallback {
             if p.ct {
                 if let Some((buf, n)) = &tile.ct {
                     pass.set_pipeline(&state.ctree);
+                    pass.set_bind_group(1, &state.hidden.bind, &[]);
                     pass.set_vertex_buffer(0, buf.slice(..));
                     pass.draw(0..6, 0..*n);
                 }
@@ -1169,7 +1280,7 @@ mod tests {
         assert!(i[0].arr[1] < -1.0e29 && i[0].arr[0] == 1.0 && i[0].arr[3] == 4.0);
         assert_eq!(
             (i[2].rect, i[2].meta),
-            ([50.0, 60.0, 0.0, 0.0], [11, 2 | (1 << 16)])
+            ([50.0, 60.0, 0.0, 0.0], [0x0b | SINK_BIT, 2])
         );
         assert_eq!(std::mem::size_of::<CtInst>(), 40);
     }
@@ -1210,15 +1321,16 @@ mod tests {
             kind: 3,
             dim: 0.28,
             selection: Some((4, vec![[5, 6], [11, 14]])),
-            hidden: 0b100,
+            hidden: vec![2],
             sinks: true,
             line_px: 1.0,
             layout_dim: [0.0; 4],
         };
         let u = d.uniform(&base);
         assert_eq!((u.stroke[0], u.fill[0], u.pcolor[0]), (0.1, 0.2, 0.3));
-        assert_eq!((u.boost, u.pattern, u.tier), (934.0, 3, 0b100));
-        assert_eq!(u.flags, 1 | 2 | (4 << 8));
+        // The selected tree is whole in `tier`; the hidden trees are not in the uniform.
+        assert_eq!((u.boost, u.pattern, u.tier), (934.0, 3, 4));
+        assert_eq!(u.flags, 1 | 2);
         assert_eq!((u.outline_px, u.ext_px), (0.28, 1.0));
         assert_eq!(u.runs[0], [5, 6, 11, 14]);
         // No selection: bit 1 clear. More than 32 runs: the last one covers the rest.

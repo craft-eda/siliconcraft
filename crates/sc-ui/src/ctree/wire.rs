@@ -133,6 +133,9 @@ pub struct CutNode {
     pub out_arrival: Option<Arr>,
     /// The library cell.
     pub cell: Option<String>,
+    /// The name of its instance, whole, from the server.
+    #[serde(default)]
+    pub instance: Option<String>,
     /// `open`, `collapsed`, `driver` or `leaf`.
     pub state: String,
     /// The nodes directly below it.
@@ -148,11 +151,10 @@ pub struct CutNode {
 }
 
 impl CutNode {
-    /// The name of the instance of the pin: the pin without its last part.
+    /// The name of the instance, as the server gives it.
     #[must_use]
     pub fn instance(&self) -> Option<&str> {
-        let pin = self.pin.as_deref()?;
-        pin.rsplit_once('/').map(|(i, _)| i)
+        self.instance.as_deref()
     }
 }
 
@@ -600,7 +602,7 @@ mod tests {
     #[test]
     fn a_cut_node_reads_its_instance_from_its_pin() {
         let n: CutNode = serde_json::from_value(json!({
-            "node": 3, "parent": 1, "role": "gate", "level": 2, "pin": "a/b/g/CLK", "cell": null,
+            "node": 3, "parent": 1, "role": "gate", "level": 2, "pin": "a/b/g/CLK", "instance": "a/b/g", "cell": null,
             "state": "open", "children": 2, "arrival": null, "slew": null,
             "agg": {"sinks": 4, "buffers": 1, "inverters": 0, "gates": 1,
                     "min": {}, "max": {}}, "ticks": null

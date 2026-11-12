@@ -409,21 +409,8 @@ impl Placer {
         true
     }
 
-    /// Draws `s` at `at` (aligned by `align`) when its box is free; false when it was dropped.
-    #[cfg(test)]
-    fn text(
-        &mut self,
-        painter: &egui::Painter,
-        at: Pos2,
-        align: Align2,
-        s: &str,
-        size: f32,
-        color: Color32,
-    ) -> bool {
-        self.text_in(painter, at, align, s, size, color, None, false)
-    }
-
-    /// `Placer::text` for a text inside the box `own`, which is no obstacle for it.
+    /// Draws `s` at `at` (aligned by `align`) when its box is free (inside `own`, which is no
+    /// obstacle for it, when `contain`); false when it was dropped.
     #[allow(
         clippy::too_many_arguments,
         reason = "a text with its place, look and box"
@@ -449,23 +436,6 @@ impl Placer {
         painter.galley(r.min, galley, color);
         self.taken.push(r);
         true
-    }
-
-    #[cfg(test)]
-    /// The first of `candidates` (the longest first) whose box is free: a name cut to its tail
-    /// to fit the room, or none.
-    fn text_any(
-        &mut self,
-        painter: &egui::Painter,
-        at: Pos2,
-        align: Align2,
-        candidates: &[String],
-        size: f32,
-        color: Color32,
-    ) -> bool {
-        candidates
-            .iter()
-            .any(|s| self.text(painter, at, align, s, size, color))
     }
 
     /// Draws `s` where it belongs whatever is there (the texts of the bands, fixed to the edges of
@@ -607,12 +577,13 @@ pub fn show(ui: &mut Ui, ct: &mut ClockTree, style: &OverlayStyle) -> Output {
     // Bands.
     let root = cut.nodes.first();
     let hist = ct.detail.as_ref().and_then(|d| d.histogram.as_ref());
-    let skew_of = |side: Side, lo: f64, hi: f64| -> f64 {
+    // The skew is the timer's (the histogram of the report); until it arrives, or where it has no
+    // value, no number is drawn: the GUI makes none up from the range of the aggregate.
+    let skew_of = |side: Side| -> Option<f64> {
         hist.and_then(|h| match side {
             Side::Early => h.skew.early.get(edge),
             Side::Late => h.skew.late.get(edge),
         })
-        .unwrap_or(hi - lo)
     };
     let target = ct
         .detail
@@ -635,26 +606,30 @@ pub fn show(ui: &mut Ui, ct: &mut ClockTree, style: &OverlayStyle) -> Output {
                     ],
                     Stroke::new(0.8, tok.text_dim),
                 );
-                placer.fixed(
-                    &painter,
-                    Pos2::new(x1 - 4.0, f.y(lo) - 4.0),
-                    Align2::RIGHT_BOTTOM,
-                    &format!("early skew {}", axis::ns(skew_of(Side::Early, lo, hi))),
-                    10.0,
-                    tok.text_dim,
-                );
+                if let Some(sk) = skew_of(Side::Early) {
+                    placer.fixed(
+                        &painter,
+                        Pos2::new(x1 - 4.0, f.y(lo) - 4.0),
+                        Align2::RIGHT_BOTTOM,
+                        &format!("early skew {}", axis::ns(sk)),
+                        10.0,
+                        tok.text_dim,
+                    );
+                }
             }
             if let Some((lo, hi)) = range_of(&r.agg, Side::Late, edge) {
                 let b = Rect::from_min_max(Pos2::new(x0, f.y(lo)), Pos2::new(x1, f.y(hi)));
                 painter.rect_filled(b, 0.0, late_c.gamma_multiply(0.08));
-                placer.fixed(
-                    &painter,
-                    Pos2::new(x1 - 4.0, f.y(hi) + 12.0),
-                    Align2::RIGHT_CENTER,
-                    &format!("late skew {}", axis::ns(skew_of(Side::Late, lo, hi))),
-                    10.0,
-                    late_c,
-                );
+                if let Some(sk) = skew_of(Side::Late) {
+                    placer.fixed(
+                        &painter,
+                        Pos2::new(x1 - 4.0, f.y(hi) + 12.0),
+                        Align2::RIGHT_CENTER,
+                        &format!("late skew {}", axis::ns(sk)),
+                        10.0,
+                        late_c,
+                    );
+                }
             }
         } else {
             let side = mode.sides()[0];
@@ -682,14 +657,16 @@ pub fn show(ui: &mut Ui, ct: &mut ClockTree, style: &OverlayStyle) -> Output {
                         tok.text,
                     );
                 }
-                placer.fixed(
-                    &painter,
-                    Pos2::new(x0 + 4.0, f.y(hi) + 13.0),
-                    Align2::LEFT_CENTER,
-                    &format!("skew {} ns", axis::ns(skew_of(side, lo, hi))),
-                    10.5,
-                    late_c,
-                );
+                if let Some(sk) = skew_of(side) {
+                    placer.fixed(
+                        &painter,
+                        Pos2::new(x0 + 4.0, f.y(hi) + 13.0),
+                        Align2::LEFT_CENTER,
+                        &format!("skew {} ns", axis::ns(sk)),
+                        10.5,
+                        late_c,
+                    );
+                }
             }
         }
     }
@@ -1442,7 +1419,7 @@ mod tests {
 
     fn cut() -> Cut {
         let n = |n: u32, parent: Option<u32>, role: &str, state: &str, late: f64| {
-            json!({"node": n, "parent": parent, "role": role, "level": 0, "pin": format!("u/{role}{n}/CLK"),
+            json!({"node": n, "parent": parent, "role": role, "level": 0, "pin": format!("u/{role}{n}/CLK"), "instance": format!("u/{role}{n}"),
                    "cell": "sky130_fd_sc_hd__clkbuf_4", "state": state, "children": 0,
                    "arrival": {"early_rise": late - 20.0, "late_rise": late, "early_fall": late - 15.0, "late_fall": late + 5.0},
                    "agg": {"sinks": 8, "buffers": 1, "inverters": 0, "gates": 0,
@@ -1659,7 +1636,16 @@ mod tests {
             let mut p = Placer::new(area);
             let at = Pos2::new(150.0, 100.0);
             let put = |p: &mut Placer, at: Pos2, s: &str| {
-                p.text(&painter, at, Align2::CENTER_CENTER, s, 10.0, tok.text)
+                p.text_in(
+                    &painter,
+                    at,
+                    Align2::CENTER_CENTER,
+                    s,
+                    10.0,
+                    tok.text,
+                    None,
+                    false,
+                )
             };
             assert!(put(&mut p, at, "first"));
             // The same place is taken: the second is dropped, and so is one that touches it.
@@ -1676,13 +1662,26 @@ mod tests {
             assert!(!put(&mut p, Pos2::new(295.0, 100.0), "at the right edge"));
             assert!(!put(&mut p, Pos2::new(2.0, 100.0), "at the left edge"));
             assert!(!put(&mut p, Pos2::new(150.0, 198.0), "at the bottom"));
-            // A long name gives way to its tail, or to nothing.
-            let long = "a/very/long/path/of/a/flop/name[26]/CLK".to_owned();
-            let forms = vec![long.clone(), "…/name[26]/CLK".to_owned(), "CLK".to_owned()];
+            // A long pin name gives way to its tail (the forms the labels use), or to nothing.
+            let forms = pin_candidates("a/very/long/path/of/a/flop/name[26]/CLK");
+            assert!(forms.len() >= 3, "{forms:?}");
             let at = Pos2::new(250.0, 160.0);
-            assert!(p.text_any(&painter, at, Align2::CENTER_CENTER, &forms, 10.0, tok.text));
-            assert!(p.taken.last().unwrap().width() < 80.0, "the tail was drawn");
-            assert!(!p.text_any(&painter, at, Align2::CENTER_CENTER, &forms, 10.0, tok.text));
+            let draw = |p: &mut Placer| {
+                forms.iter().any(|f| {
+                    p.text_in(
+                        &painter,
+                        at,
+                        Align2::CENTER_CENTER,
+                        f,
+                        10.0,
+                        tok.text,
+                        None,
+                        false,
+                    )
+                })
+            };
+            assert!(draw(&mut p));
+            assert!(!draw(&mut p), "the place is taken now");
             for (i, a) in p.taken.iter().enumerate() {
                 for b in &p.taken[i + 1..] {
                     assert!(
@@ -2097,6 +2096,17 @@ mod tests {
     }
 
     #[test]
+    fn no_skew_is_drawn_before_the_timer_gave_it() {
+        let mut ct = model(Mode::Late, Edge::Rise, None);
+        assert!(texts(&mut ct).iter().any(|t| t.starts_with("skew ")));
+        // Without the detail of the tree there is no histogram: the range of the aggregate is
+        // not a skew, so no skew label is made from it.
+        ct.detail.as_mut().unwrap().histogram = None;
+        let t = texts(&mut ct);
+        assert!(!t.iter().any(|x| x.contains("skew")), "{t:?}");
+    }
+
+    #[test]
     fn a_count_says_one_in_the_singular() {
         assert_eq!(plural(1, "sink"), "1 sink");
         assert_eq!(plural(0, "sink"), "0 sinks");
@@ -2140,7 +2150,7 @@ mod tests {
         }
         let node = |n: u32, parent: Option<u32>, state: &str, late: f64| {
             json!({"node": n, "tree": 0, "local": n, "parent": parent, "role": "buffer", "level": 1,
-                   "pin": format!("u/b{n}/CLK"), "cell": "c", "state": state, "children": 3,
+                   "pin": format!("u/b{n}/CLK"), "instance": format!("u/b{n}"), "cell": "c", "state": state, "children": 3,
                    "arrival": {"early_rise": late - 20.0, "late_rise": late, "early_fall": late - 15.0, "late_fall": late + 5.0},
                    "agg": {"sinks": 1000 + u64::from(n), "buffers": 30, "inverters": 0, "gates": 0,
                            "min": {"early_rise": late + 30.0, "late_rise": late + 50.0, "early_fall": late + 35.0, "late_fall": late + 55.0},

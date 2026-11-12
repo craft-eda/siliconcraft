@@ -36,7 +36,25 @@ fn device() -> Option<(wgpu::Device, wgpu::Queue)> {
     let instance = wgpu::Instance::default();
     let adapter =
         block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).ok()?;
-    block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).ok()
+    // The strict default limits, as the window asks for them: a uniform offset must be a multiple
+    // of 256, so a stride that is not (the panic of a real device) fails here too.
+    block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        required_limits: wgpu::Limits::default(),
+        ..wgpu::DeviceDescriptor::default()
+    }))
+    .ok()
+}
+
+/// The device, or none where there is no adapter: a skip on a developer machine. Where `CI` is
+/// set (the dev shell of `cargo xtask ci` has a software Vulkan adapter) a missing adapter is a
+/// failure, so the test can never pass without checking anything there.
+fn device_or_skip() -> Option<(wgpu::Device, wgpu::Queue)> {
+    let d = device();
+    assert!(
+        d.is_some() || std::env::var_os("CI").is_none(),
+        "no wgpu adapter in CI: the render test would check nothing"
+    );
+    d
 }
 
 struct Src {
@@ -73,8 +91,12 @@ fn pixel(px: &[u8], x: u32, y: u32) -> [u8; 4] {
 }
 
 /// Renders the scene and returns the pixels (row 0 at the top).
-fn render(with_layer: bool, hidden_tree0: bool) -> Option<Vec<u8>> {
-    let (device, queue) = device()?;
+fn render(
+    with_layer: bool,
+    hidden: &[u32],
+    selection: Option<(u32, Vec<[u32; 2]>)>,
+) -> Option<Vec<u8>> {
+    let (device, queue) = device_or_skip()?;
     let world = World {
         origin: [0, 0],
         log2_side: 20,
@@ -103,18 +125,36 @@ fn render(with_layer: bool, hidden_tree0: bool) -> Option<Vec<u8>> {
     });
     let ct = sc_tiles::ctree::encode(&CtreeTile {
         id: None,
-        segments: vec![Segment {
-            tree: 0,
-            node: 1,
-            at: [200_000, 300_000, 300_000, 200_000],
-            arrival: [100.0; 4],
-        }],
-        points: vec![Point {
-            tree: 0,
-            node: 2,
-            at: [300_000, 200_000],
-            arrival: [100.0; 4],
-        }],
+        // Two networks with roots 299 and 300: a record numbers its trees bottom-up, so the root
+        // of a clock can be far up the numbers, past the 32 of a mask and the 254 of a byte.
+        segments: vec![
+            Segment {
+                tree: 299,
+                node: 1,
+                at: [200_000, 300_000, 300_000, 200_000],
+                arrival: [100.0; 4],
+            },
+            Segment {
+                tree: 300,
+                node: 1,
+                at: [150_000, 260_000, 200_000, 220_000],
+                arrival: [100.0; 4],
+            },
+        ],
+        points: vec![
+            Point {
+                tree: 299,
+                node: 2,
+                at: [300_000, 200_000],
+                arrival: [100.0; 4],
+            },
+            Point {
+                tree: 300,
+                node: 2,
+                at: [200_000, 220_000],
+                arrival: [100.0; 4],
+            },
+        ],
     });
     let meta = ClientMeta {
         dbu_per_micron: None,
@@ -201,8 +241,8 @@ fn render(with_layer: bool, hidden_tree0: bool) -> Option<Vec<u8>> {
             max_ps: 100.0,
             kind: 2,
             dim: 0.28,
-            selection: None,
-            hidden: u32::from(hidden_tree0),
+            selection,
+            hidden: hidden.to_vec(),
             sinks: true,
             line_px: 2.0,
             layout_dim: [0.5, 0.5, 0.5, 0.5],
@@ -212,7 +252,7 @@ fn render(with_layer: bool, hidden_tree0: bool) -> Option<Vec<u8>> {
     };
     let format = wgpu::TextureFormat::Rgba8Unorm;
     let mut resources = CallbackResources::default();
-    resources.insert(GpuState::new(&device, format));
+    resources.insert(GpuState::new(&device, &queue, format));
     let tex = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("target"),
         size: wgpu::Extent3d {
@@ -299,41 +339,81 @@ fn render(with_layer: bool, hidden_tree0: bool) -> Option<Vec<u8>> {
     Some(data)
 }
 
-/// The sink sits at (300000, 200000): x = 128 + 50, y = 128 + 50 on the screen.
+/// The sink of tree 299 sits at (300000, 200000): x = 128 + 50, y = 128 + 50 on the screen; the
+/// sink of tree 300 at (200000, 220000): x = 78, y = 158.
+const SINK_299: (u32, u32) = (178, 178);
+const SINK_300: (u32, u32) = (78, 158);
+
+fn lit(p: [u8; 4]) -> bool {
+    p[0] > 100 || p[1] > 100 || p[2] > 100
+}
+
+fn dimmed_layout(p: [u8; 4]) -> bool {
+    p[..3].iter().all(|v| (60..=68).contains(v))
+}
+
 #[test]
 fn the_clock_tree_is_drawn_over_the_layout() {
-    let Some(px) = render(true, false) else {
+    let Some(px) = render(true, &[], None) else {
         eprintln!("no adapter: skipped");
         return;
     };
     // The layout fills the area under the sink black; the sink glyph is on top of it.
-    let sink = pixel(&px, 178, 178);
+    let sink = pixel(&px, SINK_299.0, SINK_299.1);
     assert!(
-        sink[0] > 100 || sink[1] > 100 || sink[2] > 100,
+        lit(sink),
         "sink drawn over the layout: {sink:?} (grey is {:?})",
         pixel(&px, 5, 5)
     );
+    assert!(lit(pixel(&px, SINK_300.0, SINK_300.1)));
     // The row of the edge, along y of the parent (300000 -> y = 128 - 50 = 78).
     let edge = pixel(&px, 150, 78);
-    assert!(
-        edge[0] > 100 || edge[1] > 100 || edge[2] > 100,
-        "edge drawn over the layout: {edge:?}"
-    );
+    assert!(lit(edge), "edge drawn over the layout: {edge:?}");
     // A pixel of the layout without the tree is dimmed: black under half grey.
     let under = pixel(&px, 120, 160);
-    assert!(
-        under[..3].iter().all(|v| (60..=68).contains(v)),
-        "{under:?}"
-    );
+    assert!(dimmed_layout(under), "{under:?}");
     // The tree is not under the dim: its colour is the full stop, not half of it.
     assert!(sink[2] >= 250, "{sink:?}");
 }
 
+/// A hidden tree is a byte of a texture, so there is no limit of trees: tree 300 is off while
+/// tree 299 and tree 31 are not, and hiding 31 hides neither of them.
 #[test]
-fn a_hidden_tree_is_not_drawn() {
-    let Some(px) = render(true, true) else {
+fn a_hidden_tree_is_not_drawn_whatever_its_number() {
+    let Some(px) = render(true, &[300], None) else {
         return;
     };
-    let sink = pixel(&px, 178, 178);
-    assert!(sink[..3].iter().all(|v| (60..=68).contains(v)), "{sink:?}");
+    assert!(
+        dimmed_layout(pixel(&px, SINK_300.0, SINK_300.1)),
+        "tree 300 is off"
+    );
+    assert!(lit(pixel(&px, SINK_299.0, SINK_299.1)), "tree 299 is on");
+    let Some(px) = render(true, &[31], None) else {
+        return;
+    };
+    assert!(
+        lit(pixel(&px, SINK_300.0, SINK_300.1)),
+        "hiding 31 does not hide 300"
+    );
+    assert!(lit(pixel(&px, SINK_299.0, SINK_299.1)), "nor 299");
+}
+
+/// The selected tree is a whole number: selecting a subtree of network 300 dims the other
+/// network, and keeps its own nodes at full colour.
+#[test]
+fn a_selection_in_tree_300_keeps_its_nodes_and_dims_the_rest() {
+    let Some(px) = render(true, &[], Some((300, vec![[1, 3]]))) else {
+        return;
+    };
+    let own = pixel(&px, SINK_300.0, SINK_300.1);
+    let other = pixel(&px, SINK_299.0, SINK_299.1);
+    assert!(
+        own[2] >= 250,
+        "the selected network is at full colour: {own:?}"
+    );
+    assert!(
+        other[2] < 200 && lit(other) || dimmed_layout(other),
+        "the other is dimmed: {other:?}"
+    );
+    assert!(other[2] < own[2], "{other:?} {own:?}");
 }

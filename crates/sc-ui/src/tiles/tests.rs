@@ -1637,3 +1637,56 @@ fn the_clock_tree_group_goes_through_the_core_like_a_layout_group() {
         "no build, no request"
     );
 }
+
+/// A clock tree blob that was in flight when the build changed does not come into the cache: the
+/// group is dropped at the change, and the late result of the old build is dropped at the poll.
+#[test]
+fn a_blob_of_an_old_build_is_not_cached_after_the_build_changed() {
+    use sc_tiles::ctree::{CtreeTile, Segment};
+    let src = Arc::new(Script::default());
+    let root = TileId { z: 0, x: 0, y: 0 };
+    let blob = sc_tiles::ctree::encode(&CtreeTile {
+        id: Some(root),
+        segments: vec![Segment {
+            tree: 0,
+            node: 4,
+            at: [0, 0, 10, 10],
+            arrival: [1.0; 4],
+        }],
+        points: vec![],
+    });
+    src.ctree
+        .lock()
+        .unwrap()
+        .insert(("c".into(), "ctree-5".into(), root), blob);
+    let mut c = Core::new(src.clone(), meta("c"), 1, 1 << 24, Arc::new(|| {}));
+    c.set_groups(&[P, CTREE_GROUP]);
+    c.set_ctree_build(Some(5));
+    let cam = Camera {
+        center: [500.0, 500.0],
+        scale: 0.1,
+    };
+    let planned = c.plan(&cam, [100.0, 100.0], 1.0, 0.0).needed;
+    // The worker answers, and nobody polls yet.
+    for _ in 0..500 {
+        if !src.named.lock().unwrap().is_empty() && c.pyramid().fetcher.counts() == (0, 0) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(4));
+    }
+    std::thread::sleep(Duration::from_millis(50));
+    // The build changes, then the late result of build 5 is polled.
+    c.set_ctree_build(Some(6));
+    c.poll(1.0);
+    assert!(
+        c.loaded(CTREE_GROUP, planned[0]).is_none(),
+        "the old blob is not cached"
+    );
+    assert!(
+        !c.take_gpu_work()
+            .ops
+            .iter()
+            .any(|o| matches!(o, GpuOp::Upload(l) if l.group == CTREE_GROUP)),
+        "and not uploaded"
+    );
+}

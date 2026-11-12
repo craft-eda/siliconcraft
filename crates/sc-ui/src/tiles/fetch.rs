@@ -32,6 +32,9 @@ pub struct Done {
     pub key: Key,
     /// `Ok(None)` for an empty tile.
     pub result: Result<Option<Loaded>, String>,
+    /// The build of the timer the clock tree group was asked for under (0 for a layout blob): a
+    /// result of another build than the core's now is dropped, not cached.
+    pub build: u64,
 }
 
 /// The requests not yet sent and those in flight.
@@ -168,6 +171,12 @@ impl Fetcher {
             rx,
             _tx: tx,
         }
+    }
+
+    /// The build the clock tree group is asked for now.
+    #[must_use]
+    pub fn ctree_build(&self) -> u64 {
+        self.shared.ctree_build.load(Ordering::SeqCst)
     }
 
     /// Names the build of the timer the clock tree group is asked for (0: none).
@@ -365,10 +374,16 @@ fn worker(
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
             }
         };
+        let build = shared.ctree_build.load(Ordering::SeqCst);
         let results = fetch_batch(shared, source, cid, id, &groups);
         for (key, result) in results {
             lock(&shared.queue).finish(key);
-            if tx.send(Done { key, result }).is_err() {
+            let build = if key.0 == super::CTREE_GROUP {
+                build
+            } else {
+                0
+            };
+            if tx.send(Done { key, result, build }).is_err() {
                 return;
             }
         }

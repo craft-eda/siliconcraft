@@ -1902,7 +1902,12 @@ fn a_network_joins_the_trees_at_the_gates() {
     assert_ne!(gate["pin"], gate["out_pin"]);
     // The instance comes from the server, whole.
     assert!(gate["instance"].is_string(), "{gate}");
-    assert!(gate["pin"].as_str().unwrap().starts_with(gate["instance"].as_str().unwrap()));
+    assert!(
+        gate["pin"]
+            .as_str()
+            .unwrap()
+            .starts_with(gate["instance"].as_str().unwrap())
+    );
     assert!(gate["out_arrival"]["late_rise"].is_number(), "{gate}");
     let under: Vec<&serde_json::Value> = nodes
         .iter()
@@ -2083,6 +2088,8 @@ fn the_caps_of_a_tile_thin_all_trees_alike() {
 #[test]
 #[allow(
     clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::cast_precision_loss,
     reason = "small indices of a made-up tree"
 )]
 fn the_aggregates_do_not_depend_on_the_thread_count_over_several_units() {

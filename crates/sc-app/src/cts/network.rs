@@ -211,13 +211,13 @@ impl NetCache {
         {
             return Ok(std::sync::Arc::clone(n));
         }
-        let made = std::sync::Arc::new(make()?);
+        let fresh = std::sync::Arc::new(make()?);
         self.built.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let mut m = self
             .nets
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        Ok(std::sync::Arc::clone(m.entry(root).or_insert(made)))
+        Ok(std::sync::Arc::clone(m.entry(root).or_insert(fresh)))
     }
 
     /// The scans and compositions made so far.
