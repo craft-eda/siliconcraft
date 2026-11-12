@@ -8843,6 +8843,62 @@ key = "cts_report.trees.*.latency"
 ignore = true
 
 [[metric]]
+key = "cts_report.cut.nodes"
+ignore = true
+
+[[metric]]
+key = "cts_report.cut.nodes.*.agg.bbox"
+ignore = true
+
+[[metric]]
+key = "cts_report.cut.nodes.*.at"
+ignore = true
+
+[[metric]]
+key = "cts_report.cut.nodes.*.ticks.early_fall"
+ignore = true
+
+[[metric]]
+key = "cts_report.cut.nodes.*.ticks.early_rise"
+ignore = true
+
+[[metric]]
+key = "cts_report.cut.nodes.*.ticks.late_fall"
+ignore = true
+
+[[metric]]
+key = "cts_report.cut.nodes.*.ticks.late_rise"
+ignore = true
+
+[[metric]]
+key = "cts_report.cut.total"
+ignore = true
+
+[[metric]]
+key = "cts_report.trees.*.histogram.early_fall"
+ignore = true
+
+[[metric]]
+key = "cts_report.trees.*.histogram.early_rise"
+ignore = true
+
+[[metric]]
+key = "cts_report.trees.*.histogram.late_fall"
+ignore = true
+
+[[metric]]
+key = "cts_report.trees.*.histogram.late_rise"
+ignore = true
+
+[[metric]]
+key = "cts_report.trees.*.runs"
+ignore = true
+
+[[metric]]
+key = "cts_report.trees.*.runs.*"
+ignore = true
+
+[[metric]]
 key = "droute.rules"
 ignore = true
 

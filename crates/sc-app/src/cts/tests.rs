@@ -431,6 +431,7 @@ fn bits(v: &Value) -> u64 {
 /// One tree and one subtree are reported on their own, with the figures of the whole report, and
 /// a histogram of the sink arrivals whose counts, extremes and skew are those of the latencies.
 #[test]
+#[allow(clippy::too_many_lines, reason = "one scenario, in order")]
 fn the_report_is_scoped_to_a_tree_or_a_subtree_and_has_a_histogram() {
     let reg = standard();
     let dir = tempfile::tempdir().unwrap();
@@ -476,6 +477,22 @@ fn the_report_is_scoped_to_a_tree_or_a_subtree_and_has_a_histogram() {
         bits(&l["min_latency"])
     );
     assert_eq!(h["worst"]["late_rise"]["pin"], l["max_pin"]);
+    // The other ends of the two spreads: the last early sink is never earlier than the first,
+    // the first late sink never later than the last.
+    let arr = |k: &str| h["worst"][k]["arrival"].as_f64().unwrap();
+    assert!(arr("early_last_rise") >= arr("early_rise"));
+    assert!(arr("late_first_rise") <= arr("late_rise"));
+    assert!(
+        (h["skew"]["late"]["rise"].as_f64().unwrap() - (arr("late_rise") - arr("late_first_rise")))
+            .abs()
+            < 1e-9
+    );
+    assert!(
+        (h["skew"]["early"]["rise"].as_f64().unwrap()
+            - (arr("early_last_rise") - arr("early_rise")))
+        .abs()
+            < 1e-9
+    );
     assert!(h["lo"].as_f64().unwrap() <= h["hi"].as_f64().unwrap());
     // The subtree of the root is the tree; the subtree of a buffer below it has fewer sinks.
     let snap = ctx.db.snapshot();
@@ -520,6 +537,26 @@ fn the_report_is_scoped_to_a_tree_or_a_subtree_and_has_a_histogram() {
     )
     .unwrap();
     let s = &sub["trees"][0];
+    // The runs hold exactly the nodes of the subtree, one run for each depth.
+    let runs: Vec<(u64, u64)> = s["runs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| (r[0].as_u64().unwrap(), r[1].as_u64().unwrap()))
+        .collect();
+    let member = |n: u32| {
+        runs.iter()
+            .any(|r| r.0 <= u64::from(n) && u64::from(n) < r.1)
+    };
+    let want: Vec<u32> = sc_ctree::report::depth_ranges(tree, buffer)
+        .into_iter()
+        .flatten()
+        .collect();
+    assert_eq!(
+        (0..tree.len()).filter(|&n| member(n)).collect::<Vec<_>>(),
+        want
+    );
+    assert!(all["trees"][0].get("runs").is_none());
     assert_eq!(s["sinks"], sub_sinks);
     assert_eq!(s["histogram"]["sinks"], sub_sinks);
     assert_eq!(s["latency"][0]["sinks"], sub_sinks);
@@ -1137,6 +1174,7 @@ fn ideal_clock_pins_are_a_note_with_their_count() {
 /// the report uses: the root's aggregates are the figures and the latency of the whole tree, and
 /// the aggregates of a node are those of the report scoped to its subtree.
 #[test]
+#[allow(clippy::too_many_lines, reason = "one scenario, in order")]
 fn the_cut_agrees_with_the_report_of_the_tree_and_of_its_subtrees() {
     let reg = standard();
     let dir = tempfile::tempdir().unwrap();
@@ -1171,6 +1209,23 @@ fn the_cut_agrees_with_the_report_of_the_tree_and_of_its_subtrees() {
     assert_eq!(root["parent"], Value::Null);
     assert_eq!(root["role"], "root");
     assert_eq!(root["level"], 0);
+    // The box of the root is the box of every node of the tree.
+    {
+        let snap = ctx.db.snapshot();
+        let rec = sc_ctree::ClockTreeRecord::of(&snap.design).unwrap();
+        let tr = rec.tree(0).unwrap();
+        let xs: Vec<i32> = (0..tr.len()).map(|i| tr.at(i).x).collect();
+        let ys: Vec<i32> = (0..tr.len()).map(|i| tr.at(i).y).collect();
+        assert_eq!(
+            root["agg"]["bbox"],
+            json!([
+                xs.iter().min().unwrap(),
+                ys.iter().min().unwrap(),
+                xs.iter().max().unwrap(),
+                ys.iter().max().unwrap()
+            ])
+        );
+    }
     assert_eq!(root["agg"]["sinks"], t["sinks"]);
     assert_eq!(root["agg"]["buffers"], t["buffers"]);
     assert_eq!(root["agg"]["inverters"], t["inverters"]);
@@ -1233,6 +1288,11 @@ fn the_cut_agrees_with_the_report_of_the_tree_and_of_its_subtrees() {
 /// The budget, `expand` and `collapse` decide the visible nodes; a driver gives quantile ticks,
 /// never its sinks; the combinations that make no sense are refused with their code.
 #[test]
+#[allow(
+    clippy::too_many_lines,
+    clippy::cast_possible_truncation,
+    reason = "one scenario, in order; the aggregates are f32"
+)]
 fn the_cut_follows_the_budget_expand_and_collapse() {
     let reg = standard();
     let dir = tempfile::tempdir().unwrap();
@@ -1301,6 +1361,27 @@ fn the_cut_follows_the_budget_expand_and_collapse() {
         .iter()
         .find(|n| n["node"] == driver["node"])
         .unwrap();
+    // The extreme sinks are ticks: with two ticks they are exactly the smallest and the largest
+    // sink arrival of the aggregate, for every kind.
+    for (kind, lo, hi) in [
+        ("early_rise", "min", "max"),
+        ("early_fall", "min", "max"),
+        ("late_rise", "min", "max"),
+        ("late_fall", "min", "max"),
+    ] {
+        let t = d2["ticks"][kind].as_array().unwrap();
+        let (a, b) = (&d2["agg"][lo][kind], &d2["agg"][hi][kind]);
+        assert_eq!(
+            t.first().unwrap().as_f64().unwrap() as f32,
+            a.as_f64().unwrap() as f32,
+            "{kind}"
+        );
+        assert_eq!(
+            t.last().unwrap().as_f64().unwrap() as f32,
+            b.as_f64().unwrap() as f32,
+            "{kind}"
+        );
+    }
     let late = d2["ticks"]["late_rise"].as_array().unwrap();
     assert!(late.len() <= 2, "{late:?}");
     let v: Vec<f64> = late.iter().map(|x| x.as_f64().unwrap()).collect();
@@ -1326,4 +1407,357 @@ fn the_cut_follows_the_budget_expand_and_collapse() {
         let e = err_of(&reg, "cts.report", &mut ctx, p.clone());
         assert_eq!(e.code().as_str(), code, "{p}");
     }
+}
+
+/// The clock tree layer of a tile: every edge of the tree is in each tile it crosses with the
+/// arrival of its node, each sink in the one tile that holds it, and the bytes are the same at one
+/// thread and at several.
+#[test]
+#[allow(
+    clippy::too_many_lines,
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::cast_sign_loss,
+    clippy::cast_lossless,
+    reason = "one scenario, in order; coordinates of a small fixture"
+)]
+fn the_tile_layer_has_each_edge_where_it_crosses_and_each_sink_once() {
+    use sc_tiles::ctree::decode;
+    use sc_tiles::{Limits, TileId, World};
+    let reg = standard();
+    let dir = tempfile::tempdir().unwrap();
+    let mut ctx = propagated(&reg, dir.path());
+    let snap = ctx.db.snapshot();
+    let rec = sc_ctree::ClockTreeRecord::of(&snap.design).unwrap().clone();
+    let tree = std::sync::Arc::clone(rec.tree(0).unwrap());
+    let mut t = crate::timing::timer(&mut ctx).unwrap();
+    let agg = std::sync::Arc::new(super::cut::build_agg(&mut t, &tree, &ctx.env.job).unwrap());
+    drop(t);
+    let grid = std::sync::Arc::new(super::tiles::NodeGrid::new(&tree).unwrap());
+    let pts: Vec<[i64; 2]> = (0..tree.len())
+        .map(|i| [i64::from(tree.at(i).x), i64::from(tree.at(i).y)])
+        .collect();
+    let lo = [
+        pts.iter().map(|p| p[0]).min().unwrap(),
+        pts.iter().map(|p| p[1]).min().unwrap(),
+    ];
+    let span = pts
+        .iter()
+        .map(|p| (p[0] - lo[0]).max(p[1] - lo[1]))
+        .max()
+        .unwrap()
+        + 1;
+    let log2 = 64 - (span as u64).leading_zeros() as u8;
+    let world = World {
+        origin: [lo[0] as i32, lo[1] as i32],
+        log2_side: log2,
+        zmax: 2,
+    };
+    let (aggs, grids) = (vec![agg.clone()], vec![grid]);
+    let sinks: Vec<u32> = (0..tree.len())
+        .filter(|&i| tree.role(i) == sc_ctree::record::Role::Sink)
+        .collect();
+    assert_ne!(sinks.len(), 0);
+    // The whole world at level 0: every edge once, every sink once, with the arrival of the
+    // aggregates.
+    // An edge shorter than half a pixel at the level is left out (a sink's edge never is).
+    let shown = |i: u32, z: u8| {
+        let (a, c) = (tree.at(tree.parent(i).unwrap()), tree.at(i));
+        let len = f64::from((a.x - c.x).abs() + (a.y - c.y).abs());
+        tree.role(i) == sc_ctree::record::Role::Sink || len * world.px_per_dbu(z) >= 0.5
+    };
+    let whole =
+        super::tiles::render(&rec, &aggs, &grids, &world, TileId { z: 0, x: 0, y: 0 }).unwrap();
+    assert_eq!(
+        whole.segments.iter().map(|s| s.node).collect::<Vec<_>>(),
+        (1..tree.len()).filter(|&i| shown(i, 0)).collect::<Vec<_>>()
+    );
+    assert_eq!(whole.points.len(), sinks.len());
+    for s in &whole.segments {
+        let a = agg.arrival(&tree, s.node);
+        assert_eq!(
+            s.arrival.map(f32::to_bits),
+            a.map(f32::to_bits),
+            "node {}",
+            s.node
+        );
+        let p = tree.parent(s.node).unwrap();
+        assert_eq!(
+            s.at,
+            [
+                tree.at(p).x,
+                tree.at(p).y,
+                tree.at(s.node).x,
+                tree.at(s.node).y
+            ]
+        );
+    }
+    // The four tiles of level 1: a sink is in the one tile that holds it, an edge in each tile
+    // its box meets.
+    let mut seen_sinks = Vec::new();
+    for (x, y) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+        let id = TileId { z: 1, x, y };
+        let b = id.bounds(&world);
+        let tile = super::tiles::render(&rec, &aggs, &grids, &world, id).unwrap();
+        seen_sinks.extend(tile.points.iter().map(|p| p.node));
+        for p in &tile.points {
+            assert!(i64::from(p.at[0]) >= b[0] && i64::from(p.at[0]) < b[2]);
+            assert!(i64::from(p.at[1]) >= b[1] && i64::from(p.at[1]) < b[3]);
+        }
+        let want: Vec<u32> = (1..tree.len())
+            .filter(|&i| shown(i, 1))
+            .filter(|&i| {
+                let (a, c) = (tree.at(tree.parent(i).unwrap()), tree.at(i));
+                let (ax, ay, cx, cy) = (
+                    i64::from(a.x),
+                    i64::from(a.y),
+                    i64::from(c.x),
+                    i64::from(c.y),
+                );
+                ax.min(cx) < b[2] && ax.max(cx) >= b[0] && ay.min(cy) < b[3] && ay.max(cy) >= b[1]
+            })
+            .collect();
+        let got: Vec<u32> = tile.segments.iter().map(|s| s.node).collect();
+        assert_eq!(got, want, "tile {x},{y}");
+        // The blob decodes to the tile.
+        let back = decode(&sc_tiles::ctree::encode(&tile), &Limits::default()).unwrap();
+        assert_eq!(back.segments.len(), tile.segments.len());
+    }
+    seen_sinks.sort_unstable();
+    assert_eq!(seen_sinks, sinks);
+    // A tile over its caps is thinned, not cut: a few sinks stay and the edges to the rest go.
+    let capped = super::tiles::render_capped(
+        &rec,
+        &aggs,
+        &grids,
+        &world,
+        TileId { z: 0, x: 0, y: 0 },
+        (1, 1),
+    )
+    .unwrap();
+    assert!(
+        capped.points.len() < whole.points.len() && !capped.points.is_empty()
+            || whole.points.len() == 1
+    );
+    assert!(capped.segments.len() < whole.segments.len());
+    // The aggregates are the same at one thread and at four.
+    let mut build = |threads: usize| {
+        sc_kernel::pool::run_at(threads, || {
+            let mut t = crate::timing::timer(&mut ctx).unwrap();
+            format!(
+                "{:?}",
+                super::cut::build_agg(&mut t, &tree, &ctx.env.job).unwrap()
+            )
+        })
+        .unwrap()
+    };
+    assert_eq!(build(1), build(4));
+    // The same bytes at one thread and at four.
+    let bytes = |threads: usize| {
+        sc_kernel::pool::run_at(threads, || {
+            let g = super::tiles::NodeGrid::new(&tree).unwrap();
+            let t = super::tiles::render(
+                &rec,
+                &aggs,
+                &[std::sync::Arc::new(g)],
+                &world,
+                TileId { z: 1, x: 0, y: 0 },
+            )
+            .unwrap();
+            sc_tiles::ctree::encode_raw(&t)
+        })
+    };
+    assert_eq!(bytes(1).unwrap(), bytes(4).unwrap());
+}
+
+/// The thinning keeps a tile under its cap whatever the count, with a stride that is one while it
+/// fits.
+#[test]
+fn the_tile_thinning_stride_follows_the_count() {
+    use super::tiles::{SINK_CAP, thin_stride};
+    assert_eq!(thin_stride(0, SINK_CAP), 1);
+    assert_eq!(thin_stride(SINK_CAP, SINK_CAP), 1);
+    assert_eq!(thin_stride(SINK_CAP + 1, SINK_CAP), 2);
+    assert_eq!(thin_stride(10 * SINK_CAP, SINK_CAP), 10);
+}
+
+/// The ticks of many sinks are k values at i / (k - 1) of the sorted arrivals: the first is the
+/// smallest, the last the largest, and a driver with k sinks or fewer gives all of them.
+#[test]
+#[allow(clippy::cast_precision_loss, reason = "small test values")]
+fn ticks_include_the_extreme_sinks() {
+    let v: Vec<f32> = (0..100).map(|i| ((i * 37) % 100) as f32).collect();
+    let t = super::cut::quantiles_for_test(v, 5);
+    assert_eq!(t, vec![0.0, 24.0, 49.0, 74.0, 99.0]);
+    assert_eq!(
+        super::cut::quantiles_for_test(vec![3.0, 1.0, f32::NAN, 2.0], 5),
+        vec![1.0, 2.0, 3.0]
+    );
+    assert_eq!(super::cut::quantiles_for_test(vec![], 5), Vec::<f64>::new());
+}
+
+/// A node that drives a buffer and registers keeps its registers as ticks; a node the user opened
+/// stays open with its ancestors whatever the budget, and the reply says so; out-of-range values
+/// are refused with their codes.
+#[test]
+#[allow(clippy::too_many_lines, reason = "one fixture, many checks")]
+fn an_open_node_keeps_its_sinks_and_what_was_opened_stays_open() {
+    use sc_api::knob::KnobValue;
+    let reg = standard();
+    let dir = tempfile::tempdir().unwrap();
+    let (v, s) = write_gated(dir.path());
+    let mut ctx = session_with(&reg, dir.path(), &v, &s);
+    run(&reg, "cts.adopt", &mut ctx, json!({})).unwrap();
+    ctx.env.knobs.insert(
+        "timing.clocks".to_owned(),
+        KnobValue::Str("propagated".to_owned()),
+    );
+    // The tree of the clock port: the root buffer cb0 drives the gate cg and the registers f0, f1.
+    let rep = run(&reg, "cts.report", &mut ctx, json!({"figures_only": true})).unwrap();
+    let top = rep["trees"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["parent_gate"].is_null())
+        .unwrap()["tree"]
+        .as_u64()
+        .unwrap();
+    let full = run(
+        &reg,
+        "cts.report",
+        &mut ctx,
+        json!({"tree": top, "cut": {"budget": 100}}),
+    )
+    .unwrap();
+    let nodes = full["cut"]["nodes"].as_array().unwrap();
+    let mixed = nodes
+        .iter()
+        .find(|n| n["state"] == "open" && !n["ticks"].is_null())
+        .expect("an open node with sinks");
+    assert_eq!(mixed["ticks"]["sinks"], 2);
+    assert_eq!(full["cut"]["over_budget"], false);
+    // The gate is below it; ask for the gate with a budget of one: the gate and its ancestors open
+    // whatever the budget, and the reply says the budget could not hold them.
+    let gate = nodes
+        .iter()
+        .find(|n| n["role"] == "gate")
+        .expect("the gate")
+        .clone();
+    let forced = run(
+        &reg,
+        "cts.report",
+        &mut ctx,
+        json!({"tree": top, "cut": {"budget": 1, "expand": [mixed["node"]]}}),
+    )
+    .unwrap();
+    let got = forced["cut"]["nodes"].as_array().unwrap();
+    assert!(got.iter().any(|n| n["node"] == gate["node"]), "{forced}");
+    assert_eq!(got[0]["state"], "open");
+    assert_eq!(forced["cut"]["over_budget"], true);
+    // A collapse of an ancestor of an opened node does not close it.
+    let both = run(
+        &reg,
+        "cts.report",
+        &mut ctx,
+        json!({"tree": top, "cut": {"expand": [mixed["node"]], "collapse": [0]}}),
+    )
+    .unwrap();
+    assert!(both["cut"]["nodes"].as_array().unwrap().len() > 1);
+    for (p, code) in [
+        (json!({"tree": top, "cut": {"budget": 0}}), "CTR0308"),
+        (json!({"tree": top, "cut": {"budget": 5001}}), "CTR0308"),
+        (json!({"tree": top, "cut": {"ticks": 1}}), "CTR0308"),
+        (json!({"tree": top, "cut": {"ticks": 65}}), "CTR0308"),
+        (json!({"tree": top, "cut": {"expand": [99999]}}), "CTR0307"),
+        (
+            json!({"tree": top, "cut": {"collapse": [99999]}}),
+            "CTR0307",
+        ),
+    ] {
+        let e = err_of(&reg, "cts.report", &mut ctx, p.clone());
+        assert_eq!(e.code().as_str(), code, "{p}");
+    }
+}
+
+/// The enable pin of a clock gate is the one the library marks, for a cell with a test enable as
+/// well as for one without.
+#[test]
+fn a_clock_gate_names_its_enable_and_test_pins_from_the_library() {
+    let reg = standard();
+    let dir = tempfile::tempdir().unwrap();
+    let v = dir.path().join("g2.v");
+    std::fs::write(
+        &v,
+        "module g2 (clk, en, te, d, q);\n input clk, en, te;\n input [1:0] d;\n output [1:0] q;\n wire g, h;\n\
+         sky130_fd_sc_hd__dlclkp_1 a (.CLK(clk), .GATE(en), .GCLK(g));\n\
+         sky130_fd_sc_hd__sdlclkp_1 b (.CLK(clk), .GATE(en), .SCE(te), .GCLK(h));\n\
+         sky130_fd_sc_hd__dfxtp_1 f0 (.D(d[0]), .CLK(g), .Q(q[0]));\n\
+         sky130_fd_sc_hd__dfxtp_1 f1 (.D(d[1]), .CLK(h), .Q(q[1]));\n endmodule\n",
+    )
+    .unwrap();
+    let sdc = dir.path().join("g2.sdc");
+    std::fs::write(
+        &sdc,
+        "set_units -time ns -capacitance pF\ncreate_clock -name clk -period 2 [get_ports clk]\n",
+    )
+    .unwrap();
+    let mut ctx = session_with(
+        &reg,
+        dir.path(),
+        &v.display().to_string(),
+        &sdc.display().to_string(),
+    );
+    let adopted = run(&reg, "cts.adopt", &mut ctx, json!({})).unwrap();
+    assert_eq!(adopted["gates"], 2);
+    let snap = ctx.db.snapshot();
+    let rec = sc_ctree::ClockTreeRecord::of(&snap.design).unwrap();
+    let mut seen = Vec::new();
+    let gates: Vec<(u32, u32)> = (0..u32::try_from(rec.trees().len()).unwrap())
+        .flat_map(|k| (0..rec.tree(k).unwrap().len()).map(move |n| (k, n)))
+        .filter(|&(k, n)| rec.tree(k).unwrap().role(n) == sc_ctree::record::Role::Gate)
+        .collect();
+    for (k, n) in gates {
+        let o = run(
+            &reg,
+            "design.object",
+            &mut ctx,
+            json!({"ref": format!("ctree:{k}/{n}")}),
+        )
+        .unwrap();
+        let field = |k: &str| {
+            o["fields"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|f| f["name"] == k)
+                .map(|f| f["value"].as_str().unwrap().to_owned())
+        };
+        seen.push((
+            field("cell").unwrap(),
+            field("enable_pin"),
+            field("enable_net"),
+            field("test_pin"),
+            field("test_net"),
+        ));
+    }
+    seen.sort();
+    assert_eq!(
+        seen,
+        vec![
+            (
+                "sky130_fd_sc_hd__dlclkp_1".to_owned(),
+                Some("GATE".to_owned()),
+                Some("en".to_owned()),
+                None,
+                None
+            ),
+            (
+                "sky130_fd_sc_hd__sdlclkp_1".to_owned(),
+                Some("GATE".to_owned()),
+                Some("en".to_owned()),
+                Some("SCE".to_owned()),
+                Some("te".to_owned())
+            ),
+        ]
+    );
 }

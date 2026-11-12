@@ -189,7 +189,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: REPORT_PARAM,
         summary: "a parameter of the report is out of range",
-        explanation: "`cts.report` was given `histogram_bins` outside 1 to 256. Ask for a count in that range. Severity: error.",
+        explanation: "`cts.report` was given `histogram_bins` outside 1 to 256, a `cut` with `budget` outside 1 to 5000 or `ticks` outside 2 to 64. Ask for a count in that range. Severity: error.",
     },
     CodeInfo {
         code: REPORT_COMBO,

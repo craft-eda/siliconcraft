@@ -229,6 +229,30 @@ pub const FIELDS: &[FieldDef] = &[
         FieldType::Int,
         "The number of nodes directly below it.",
     ),
+    f(
+        Kind::CtreeNode,
+        "enable_pin",
+        FieldType::Text,
+        "For a clock-gating cell: the pin its Liberty `clock_gate_enable_pin` names.",
+    ),
+    f(
+        Kind::CtreeNode,
+        "enable_net",
+        FieldType::Text,
+        "For a clock-gating cell: the net on the enable pin; absent when the pin is not connected.",
+    ),
+    f(
+        Kind::CtreeNode,
+        "test_pin",
+        FieldType::Text,
+        "For a clock-gating cell with a test enable: the pin its Liberty `clock_gate_test_pin` names.",
+    ),
+    f(
+        Kind::CtreeNode,
+        "test_net",
+        FieldType::Text,
+        "For a clock-gating cell with a test enable: the net on the test pin; absent when it is not connected.",
+    ),
 ];
 
 /// What every object has, whatever its kind: the base properties of `design.object` and the items
