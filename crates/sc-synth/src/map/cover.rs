@@ -39,16 +39,19 @@
 )]
 
 use std::collections::BTreeMap;
+use std::rc::Rc;
 
 use sc_api::diag::Diagnostic;
 use sc_bit::{BModuleId, BitIr, Lit, NodeId};
 use sc_check::comb_cut;
 use sc_core::id::LibCellId;
 
+use super::cost::{CostModel, MinArea, Site};
 use super::cuts::{Cut, Cuts};
 use super::delay::{
     FS_INF, Fs, Loads, MatchDelay, ModuleTimes, add, node_load, sink_pins, sinks_of, sub,
 };
+use super::engine::{AreaFlowEngine, CoverEngine, CoverInput};
 use super::multi::Group;
 use crate::codes::{SYN0401, SYN0405, SYN0407, SYN0408, SYN0411, SYN0413};
 use crate::matchlib::{Excluded, Match, MatchLib, Reason};
@@ -291,8 +294,37 @@ pub fn cover_groups_counted(
     demands: &[Lit],
     groups: &[Group],
 ) -> Result<(Cover, u64), Diagnostic> {
-    let mut st = State::new(ir, cuts, lib, demands, groups);
-    st.flow(&st.estimate(ir, demands));
+    let input = CoverInput {
+        ir,
+        module: m,
+        cuts,
+        lib,
+        demands,
+        groups,
+        exact,
+        timed: None,
+    };
+    AreaFlowEngine.cover(&input, &MinArea::new(lib))
+}
+
+/// The area cover of the engine ([`AreaFlowEngine`]) with the prices of `cost`.
+pub(super) fn area_cover(
+    input: &CoverInput<'_>,
+    cost: &dyn CostModel,
+) -> Result<(Cover, u64), Diagnostic> {
+    let CoverInput {
+        ir,
+        module: m,
+        cuts,
+        lib,
+        demands,
+        groups,
+        exact,
+        ..
+    } = *input;
+    let mut st = State::new(ir, cuts, lib, demands, groups, cost);
+    let est = Rc::clone(&st.uses);
+    st.flow(&est);
     if let Some(d) = demands
         .iter()
         .find(|d| !st.ok[st.loc(d.node().raw())][usize::from(d.is_compl())])
@@ -380,8 +412,39 @@ pub fn cover_timed_groups(
     timed: &Timed<'_>,
     groups: &[Group],
 ) -> Result<Cover, Diagnostic> {
-    let mut st = State::new(ir, cuts, lib, demands, groups);
-    let est = st.estimate(ir, demands);
+    let input = CoverInput {
+        ir,
+        module: m,
+        cuts,
+        lib,
+        demands,
+        groups,
+        exact,
+        timed: Some(timed),
+    };
+    AreaFlowEngine
+        .cover(&input, &MinArea::new(lib))
+        .map(|c| c.0)
+}
+
+/// The delay cover of the engine ([`AreaFlowEngine`]) with the prices of `cost`.
+pub(super) fn timed_cover(
+    input: &CoverInput<'_>,
+    timed: &Timed<'_>,
+    cost: &dyn CostModel,
+) -> Result<(Cover, u64), Diagnostic> {
+    let CoverInput {
+        ir,
+        module: m,
+        cuts,
+        lib,
+        demands,
+        groups,
+        exact,
+        ..
+    } = *input;
+    let mut st = State::new(ir, cuts, lib, demands, groups, cost);
+    let est = Rc::clone(&st.uses);
     let mut t = Clock::new(&st, ir, lib, demands, timed);
     st.flow_timed(&est, &mut t, true);
     if let Some(d) = demands
@@ -439,7 +502,7 @@ pub fn cover_timed_groups(
         .iter()
         .map(|d| (*d, t.arr[st.loc(d.node().raw())][usize::from(d.is_compl())]))
         .collect();
-    Ok(Cover {
+    let cover = Cover {
         gates,
         wires,
         area: st.area(),
@@ -451,7 +514,8 @@ pub fn cover_timed_groups(
             latest_miss,
             worst,
         }),
-    })
+    };
+    Ok((cover, st.ties))
 }
 
 // ---- candidates -------------------------------------------------------------------------------
@@ -470,7 +534,6 @@ enum Kind {
 #[derive(Clone, Copy, Debug)]
 struct Cand {
     kind: Kind,
-    area: f64,
     len: u8,
     /// The literals that feed the cell, in master pin order. For a wire, the leaf.
     ins: [Lit; 6],
@@ -554,7 +617,10 @@ fn reduce(c: &Cut) -> (Vec<usize>, u64) {
 /// order is the order of the node IDs. The candidates of all nodes are in one list.
 struct State<'a> {
     inv_cell: LibCellId,
-    inv_area: f64,
+    /// The price of every cell, inverter and group, and the tie tolerance.
+    cost: &'a dyn CostModel,
+    /// The estimated number of uses of each node, fixed for the run (`State::estimate`).
+    uses: Rc<[f64]>,
     /// The cuts the candidates were made from.
     cuts: &'a Cuts,
     /// The cells that the candidates name, with their areas, in the order first seen.
@@ -603,7 +669,6 @@ struct GRoot {
 #[derive(Clone, Copy, Debug)]
 struct GInfo {
     cell: LibCellId,
-    area: f64,
     len: u8,
     ins: [Lit; 6],
     roots: [GRoot; 2],
@@ -620,16 +685,18 @@ impl<'a> State<'a> {
         lib: &MatchLib,
         demands: &[Lit],
         groups: &[Group],
+        cost: &'a dyn CostModel,
     ) -> State<'a> {
         let mut ids: Vec<u32> = cuts.known().to_vec();
         ids.extend(demands.iter().map(|d| d.node().raw()));
         ids.sort_unstable();
         ids.dedup();
         let n_nodes = ids.len();
-        let (inv_cell, inv_area) = lib.inverter();
+        let inv_cell = lib.inverter().0;
         let mut st = State {
             inv_cell,
-            inv_area,
+            cost,
+            uses: Rc::from(Vec::new()),
             cuts,
             cells: Vec::new(),
             ids,
@@ -684,6 +751,7 @@ impl<'a> State<'a> {
         st.cands.shrink_to_fit();
         st.cells = cells;
         st.add_groups(lib, groups);
+        st.uses = st.estimate(ir, demands).into();
         st
     }
 
@@ -739,7 +807,6 @@ impl<'a> State<'a> {
             }
             self.groups.push(GInfo {
                 cell: g.cell,
-                area: g.area,
                 len: g.size,
                 ins,
                 roots,
@@ -773,7 +840,6 @@ impl<'a> State<'a> {
                     leaf: leaf.raw(),
                     flip: neg,
                 },
-                area: 0.0,
                 len: 1,
                 ins,
             };
@@ -782,10 +848,9 @@ impl<'a> State<'a> {
         for (slot, x) in ins.iter_mut().enumerate().take(usize::from(len)) {
             *x = Lit::new(leaf(slot), p.ins >> (4 * slot + 3) & 1 == 1);
         }
-        let (cell, area) = self.cells[p.cell as usize];
+        let cell = self.cells[p.cell as usize].0;
         Cand {
             kind: Kind::Gate { cell, out_neg: neg },
-            area,
             len,
             ins,
         }
@@ -827,13 +892,36 @@ impl<'a> State<'a> {
         uses.into_iter().map(|u| f64::from(u.max(1))).collect()
     }
 
+    /// The site of a price at node `n` (local index) for the phase `phase`.
+    fn site<'s>(&self, n: usize, phase: u8, leaves: &'s [Lit]) -> Site<'s> {
+        Site {
+            node: self.ids[n],
+            phase,
+            leaves,
+            est_uses: self.uses[n],
+        }
+    }
+
+    /// The own price of the inverter of phase `p` of node `n`, which reads the other phase.
+    fn inv_price(&self, n: usize, p: usize) -> f64 {
+        let leaf = [Lit::new(self.node(n), p == 0)];
+        self.cost.inverter(self.site(n, p as u8, &leaf))
+    }
+
+    /// The own price of the cell of group `g`, asked at its deciding root.
+    fn group_price(&self, g: &GInfo) -> f64 {
+        let r = &g.roots[usize::from(g.late)];
+        let at = self.site(r.node as usize, r.phase, &g.ins[..usize::from(g.len)]);
+        self.cost.group(g.cell, at)
+    }
+
     // ---- the area-flow pass ----
 
     /// Sets `af`, `ok` and `imp` of a node from the cost of its best implementation of each
     /// phase: the direct ones, then the other phase plus an inverter.
     fn settle(&mut self, n: usize, direct: [(f64, Imp); 2]) {
         for p in 0..2 {
-            let alt = direct[1 - p].0 + self.inv_area;
+            let alt = direct[1 - p].0 + self.inv_price(n, p);
             let (cost, imp) = if direct[p].0 <= alt && direct[p].0.is_finite() {
                 direct[p]
             } else if alt.is_finite() {
@@ -866,12 +954,12 @@ impl<'a> State<'a> {
                         if !self.ok[x][*ph] {
                             return None;
                         }
-                        s += self.af[x][*ph] / est[x];
+                        s += self.cost.share(self.af[x][*ph], est[x]);
                     }
                     Some(s)
                 };
                 match c.kind {
-                    Kind::Gate { out_neg, .. } => {
+                    Kind::Gate { cell, out_neg } => {
                         let lits: Vec<(Lit, usize)> = c
                             .inputs()
                             .iter()
@@ -879,7 +967,10 @@ impl<'a> State<'a> {
                             .collect();
                         let p = usize::from(out_neg);
                         if let Some(s) = spread(&lits) {
-                            let cost = c.area + s;
+                            let cost = self
+                                .cost
+                                .cell(cell, self.site(n, out_neg.into(), c.inputs()))
+                                + s;
                             if cost < direct[p].0 {
                                 direct[p] = (cost, Imp::Cand(ci as u32));
                             }
@@ -916,20 +1007,24 @@ impl<'a> State<'a> {
             return None;
         }
         let g = &self.groups[gi as usize];
-        let mut total = g.area;
+        let mut total = self.group_price(g);
         for l in &g.ins[..usize::from(g.len)] {
             let x = self.loc(l.node().raw());
             let ph = usize::from(l.is_compl());
             if !self.ok[x][ph] {
                 return None;
             }
-            total += self.af[x][ph] / est[x];
+            total += self.cost.share(self.af[x][ph], est[x]);
         }
         let uses = |r: &GRoot| est[r.node as usize];
         let sum = uses(&g.roots[0]) + uses(&g.roots[1]);
         // `group_at` is set at the two roots only, so `n` is one of them.
         let me = &g.roots[usize::from(g.roots[0].node as usize != n)];
-        Some((gi, usize::from(me.phase), total * uses(me) / sum))
+        Some((
+            gi,
+            usize::from(me.phase),
+            self.cost.group_share(total, uses(me), sum),
+        ))
     }
 
     // ---- reference counting ----
@@ -971,7 +1066,7 @@ impl<'a> State<'a> {
                     continue;
                 }
             }
-            total += self.own_of(n, self.imp[n][p]);
+            total += self.own_of(n, p, self.imp[n][p]);
             if let Imp::Group(g) = self.imp[n][p] {
                 total += self.group_ref(g as usize, up, &mut stack);
             }
@@ -1000,7 +1095,7 @@ impl<'a> State<'a> {
         for l in &info.ins[..usize::from(info.len)] {
             stack.push((self.loc(l.node().raw()), usize::from(l.is_compl())));
         }
-        info.area
+        self.group_price(&info)
     }
 
     /// Adds or removes one use of group `g` with all that follows from it: the area that this
@@ -1029,13 +1124,13 @@ impl<'a> State<'a> {
         for n in 0..self.refs.len() {
             for p in 0..2 {
                 if self.refs[n][p] > 0 {
-                    a += self.own_of(n, self.imp[n][p]);
+                    a += self.own_of(n, p, self.imp[n][p]);
                 }
             }
         }
         for (g, info) in self.groups.iter().enumerate() {
             if self.grefs[g] > 0 {
-                a += info.area;
+                a += self.group_price(info);
             }
         }
         a
@@ -1088,7 +1183,7 @@ impl<'a> State<'a> {
                         continue;
                     }
                     let a = self.trial(n, p, opt);
-                    if a < best.0 - 1e-9 {
+                    if a < best.0 - self.cost.tie() {
                         best = (a, opt);
                     }
                 }
@@ -1150,7 +1245,7 @@ impl<'a> State<'a> {
             }
             let delta = self.set_imp(n, q, opt, &mut log) + self.set_imp(n, p, Imp::Inv, &mut log);
             self.undo(&mut log, 0);
-            if delta < best.map_or(-1e-9, |prev| prev.0 - 1e-9) {
+            if delta < best.map_or(-self.cost.tie(), |prev| prev.0 - self.cost.tie()) {
                 best = Some((delta, opt));
             }
         }
@@ -1239,18 +1334,18 @@ impl<'a> State<'a> {
             })
             .flatten();
         if let (Some(d), Some(t)) = (drop, take)
-            && (d - t).abs() <= 1e-9
+            && (d - t).abs() <= self.cost.tie()
         {
             self.ties += 1;
         }
         let mut best = (0.0, 0);
         if let Some(d) = drop
-            && d < best.0 - 1e-9
+            && d < best.0 - self.cost.tie()
         {
             best = (d, 1);
         }
         if let Some(t) = take
-            && t < best.0 - 1e-9
+            && t < best.0 - self.cost.tie()
         {
             best = (t, 2);
         }
@@ -1358,7 +1453,7 @@ impl<'a> State<'a> {
         }
         let mark = log.len();
         let d = self.set_imp(n, q, Imp::Inv, log);
-        if d < -1e-9 {
+        if d < -self.cost.tie() {
             d
         } else {
             self.undo(log, mark);
@@ -1406,7 +1501,7 @@ impl<'a> State<'a> {
             });
             self.undo(log, mark);
             if let Some(d) = swapped
-                && best.is_none_or(|b| d < b.0 - 1e-9)
+                && best.is_none_or(|b| d < b.0 - self.cost.tie())
             {
                 best = Some((d, true));
             }
@@ -1440,7 +1535,7 @@ impl<'a> State<'a> {
                 continue;
             }
             let a = self.trial(n, p, opt);
-            if best.is_none_or(|b| a < b.0 - 1e-9) {
+            if best.is_none_or(|b| a < b.0 - self.cost.tie()) {
                 best = Some((a, opt));
             }
         }
@@ -1480,7 +1575,7 @@ impl<'a> State<'a> {
         if let Imp::Group(g) = imp {
             return self.group_apply(g as usize, false);
         }
-        let own = self.own_of(n, imp);
+        let own = self.own_of(n, p, imp);
         let kids = self.children(n, p, imp);
         own + kids
             .into_iter()
@@ -1495,7 +1590,7 @@ impl<'a> State<'a> {
             return self.group_apply(g as usize, true);
         }
         let kids = self.children(n, p, imp);
-        let mut a = self.own_of(n, imp);
+        let mut a = self.own_of(n, p, imp);
         for (c, q) in kids {
             a += self.bump(c, q, true);
         }
@@ -1515,17 +1610,18 @@ impl<'a> State<'a> {
         a
     }
 
-    /// The area of the cell of `imp` for phase `p` of node `n`, not counting what it uses.
-    fn own_of(&self, n: usize, imp: Imp) -> f64 {
+    /// The own price of the cell of `imp` for phase `p` of node `n`, not counting what it uses.
+    fn own_of(&self, n: usize, p: usize, imp: Imp) -> f64 {
         match imp {
             Imp::None | Imp::Source | Imp::Group(_) => 0.0,
-            Imp::Inv => self.inv_area,
+            Imp::Inv => self.inv_price(n, p),
             Imp::Cand(i) => {
-                let c = self.cands[self.cand_at[n] + i as usize];
-                if c.flags & Packed::WIRE == 0 {
-                    self.cells[c.cell as usize].1
-                } else {
-                    0.0
+                let c = self.cand(n, i as usize);
+                match c.kind {
+                    Kind::Gate { cell, out_neg } => self
+                        .cost
+                        .cell(cell, self.site(n, out_neg.into(), c.inputs())),
+                    Kind::Alias { .. } => 0.0,
                 }
             }
         }
@@ -1998,7 +2094,11 @@ impl State<'_> {
             let alt = match inv[p] {
                 Some(d) if o.0.is_finite() && n != 0 => {
                     let a = add(o.1, d);
-                    (by_arrival || a <= t.req[n][p]).then_some((o.0 + self.inv_area, a, Imp::Inv))
+                    (by_arrival || a <= t.req[n][p]).then_some((
+                        o.0 + self.inv_price(n, p),
+                        a,
+                        Imp::Inv,
+                    ))
                 }
                 _ => None,
             };
@@ -2067,15 +2167,18 @@ impl State<'_> {
                         if !self.ok[x][ph] {
                             return None;
                         }
-                        s += self.af[x][ph] / est[x];
+                        s += self.cost.share(self.af[x][ph], est[x]);
                     }
                     Some(s)
                 };
                 let phases: Vec<(usize, f64)> = match c.kind {
-                    Kind::Gate { out_neg, .. } => {
+                    Kind::Gate { cell, out_neg } => {
                         let mut it = c.inputs().iter().map(|l| (*l, usize::from(l.is_compl())));
                         spread(&mut it)
-                            .map(|s| (usize::from(out_neg), c.area + s))
+                            .map(|s| {
+                                let at = self.site(n, out_neg.into(), c.inputs());
+                                (usize::from(out_neg), self.cost.cell(cell, at) + s)
+                            })
                             .into_iter()
                             .collect()
                     }
@@ -2148,7 +2251,7 @@ impl State<'_> {
                         _ => continue,
                     }
                     let a = self.trial(n, p, opt);
-                    if a < best.0 - 1e-9 {
+                    if a < best.0 - self.cost.tie() {
                         best = (a, opt);
                     }
                 }

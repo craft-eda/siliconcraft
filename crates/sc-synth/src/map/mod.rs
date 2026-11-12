@@ -11,10 +11,12 @@ use sc_kernel::try_map;
 
 pub mod budget;
 pub mod copies;
+pub mod cost;
 pub mod cover;
 pub mod cuts;
 pub mod delay;
 pub mod dump;
+pub mod engine;
 pub mod gates;
 pub mod import;
 pub mod multi;
@@ -26,16 +28,20 @@ pub mod units;
 pub use copies::{
     ModIndex, copies_by_origin, copy_nets, copy_nets_by_name, copy_origins, same_structure,
 };
+pub use cost::{CostKind, CostModel, MinArea, Site};
 pub use cover::{
     Cover, CoverTiming, Gate, Relax, Timed, cover, cover_demands, cover_groups,
     cover_groups_counted, cover_passes, cover_timed, cover_timed_groups,
 };
 pub use cuts::{
     Cut, CutMatcher, CutRank, CutTimes, Cuts, cut_matches, enumerate, enumerate_priced,
-    enumerate_priced_nodes, enumerate_slot_nodes, enumerate_timed, enumerate_timed_slots,
+    enumerate_priced_nodes, enumerate_priced_nodes_with, enumerate_priced_with,
+    enumerate_slot_nodes, enumerate_slot_nodes_with, enumerate_timed, enumerate_timed_slots,
+    enumerate_timed_slots_with,
 };
 pub use delay::{CellLine, FS_INF, Fs, Loads, MatchDelay, ModuleTimes, fs_of_ps};
 pub use dump::{CutDump, cut_aig, cut_dump, distinct};
+pub use engine::{AreaFlowEngine, CoverEngine, CoverInput};
 pub use gates::take_clock_gates;
 pub use import::{check_netlist, check_netlist_units, check_netlist_with, import};
 pub use netlist::{
@@ -108,6 +114,8 @@ pub struct MapOpts {
     /// several outputs computes together (`map.multi_output`), and let the cover take them.
     /// With the area objective only.
     pub multi_output: bool,
+    /// The price of the cover and of the cut ranking (`map.cost_model`).
+    pub cost_model: CostKind,
 }
 
 impl Default for MapOpts {
@@ -117,6 +125,7 @@ impl Default for MapOpts {
             priority_cuts: 8,
             node_limit: MAX_NODES,
             multi_output: false,
+            cost_model: CostKind::default(),
         }
     }
 }
@@ -296,13 +305,15 @@ fn delay_cover(
     let none = ModuleTimes::default();
     let bounds = run.of(m).unwrap_or(&none);
     let caps = netlist::demand_caps(ir, m, map, libs, bounds, run.model.c_ref_ff());
-    let cuts = enumerate_timed_slots(
+    let cost = opts.cost_model.model(lib);
+    let cuts = enumerate_timed_slots_with(
         ir,
         m,
         &ir.nodes_of(m),
         opts.cut_size,
         opts.priority_cuts,
         lib,
+        &*cost,
         &CutTimes {
             model: run.model,
             wire: run.wire,
@@ -326,7 +337,17 @@ fn delay_cover(
         loads: None,
         relax: run.relax,
     };
-    let mut cover = cover_timed_groups(ir, m, &cuts, lib, 2, demands, &timed, &groups)?;
+    let input = CoverInput {
+        ir,
+        module: m,
+        cuts: &cuts,
+        lib,
+        demands,
+        groups: &groups,
+        exact: 2,
+        timed: Some(&timed),
+    };
+    let mut cover = AreaFlowEngine.cover(&input, &*cost)?.0;
     if let Some(l) = run.load {
         // Each round reads the loads of the cover before it. The cuts and groups stay.
         for _ in 0..l.rounds {
@@ -337,7 +358,11 @@ fn delay_cover(
                 loads: Some(&loads),
                 ..timed
             };
-            cover = cover_timed_groups(ir, m, &cuts, lib, 2, demands, &timed, &groups)?;
+            let input = CoverInput {
+                timed: Some(&timed),
+                ..input
+            };
+            cover = AreaFlowEngine.cover(&input, &*cost)?.0;
         }
     }
     count_taken(&mut stats, &cover, lib);
@@ -353,8 +378,19 @@ fn area_cover(
     lib: &MatchLib,
     demands: &[sc_bit::Lit],
 ) -> Result<(Cover, multi::PairStats), Diagnostic> {
-    let (cuts, mut stats, groups) = area_cuts(ir, m, opts, lib);
-    let (cover, ties) = cover_groups_counted(ir, m, &cuts, lib, 2, demands, &groups)?;
+    let cost = opts.cost_model.model(lib);
+    let (cuts, mut stats, groups) = area_cuts(ir, m, opts, lib, &*cost);
+    let input = CoverInput {
+        ir,
+        module: m,
+        cuts: &cuts,
+        lib,
+        demands,
+        groups: &groups,
+        exact: 2,
+        timed: None,
+    };
+    let (cover, ties) = AreaFlowEngine.cover(&input, &*cost)?;
     stats.ties = ties;
     count_taken(&mut stats, &cover, lib);
     Ok((cover, stats))
@@ -378,20 +414,21 @@ fn area_cuts(
     m: BModuleId,
     opts: MapOpts,
     lib: &MatchLib,
+    cost: &dyn CostModel,
 ) -> (Cuts, multi::PairStats, Vec<multi::Group>) {
     if opts.multi_output {
-        let cuts = enumerate_slot_nodes(
+        let cuts = enumerate_slot_nodes_with(
             ir,
             m,
             &ir.nodes_of(m),
             opts.cut_size,
             opts.priority_cuts,
-            lib,
+            cost,
         );
         let (groups, stats) = multi::find(ir, &cuts, lib);
         (cuts, stats, groups)
     } else {
-        let cuts = enumerate_priced(ir, m, opts.cut_size, opts.priority_cuts, lib);
+        let cuts = enumerate_priced_with(ir, m, opts.cut_size, opts.priority_cuts, cost);
         (cuts, multi::PairStats::default(), Vec::new())
     }
 }

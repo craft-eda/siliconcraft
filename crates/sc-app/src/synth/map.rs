@@ -20,9 +20,9 @@ use sc_sat::{Budget, SatKnobs};
 use sc_synth::codes::{SYN0005, SYN0412, SYN0423, SYN0424, SYN0425, SYN0506, SYN0507};
 use sc_synth::timing::{BufferedWire, wire_model};
 use sc_synth::{
-    CellLine, CutRank, DelayMode, DelayRun, DontUse, HierKnobs, LIT_NETS, LoadRounds, MAP_RECORD,
-    MapKnobs, MapOpts, MapRecord, MatchLib, ModuleTimes, ProviderKnobs, Relax, StoredLitNets,
-    SynthKnobs, TimingProvider, WireModel, check_netlist_with, map_design_timed,
+    CellLine, CostKind, CutRank, DelayMode, DelayRun, DontUse, HierKnobs, LIT_NETS, LoadRounds,
+    MAP_RECORD, MapKnobs, MapOpts, MapRecord, MatchLib, ModuleTimes, ProviderKnobs, Relax,
+    StoredLitNets, SynthKnobs, TimingProvider, WireModel, check_netlist_with, map_design_timed,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -700,7 +700,7 @@ command = "synth.map"
         ctx.env.job.charge(u64::from(bit.node_count()).max(1))?;
         #[allow(
             clippy::expect_used,
-            reason = "the knob registry keeps map.cut_size in 2..=6 and map.priority_cuts in 1..=64"
+            reason = "the knob registry keeps map.cut_size in 2..=6, map.priority_cuts in 1..=64 and map.cost_model in its one_of list"
         )]
         let opts = MapOpts {
             cut_size: u8::try_from(map.cut_size).expect("map.cut_size is in 2..=6"),
@@ -708,6 +708,8 @@ command = "synth.map"
                 .expect("map.priority_cuts is in 1..=64"),
             node_limit: MAX_NODES,
             multi_output: map.multi_output == "on",
+            cost_model: CostKind::parse(&map.cost_model)
+                .expect("the knob registry keeps map.cost_model in its one_of list"),
         };
         let mut opts = opts;
         if opts.multi_output && map.scope != "all" {

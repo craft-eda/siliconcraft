@@ -54,10 +54,11 @@ pub use logic_opt::{
 };
 pub use lower::{LowerOpts, Lowered, ValueMap, lower, lower_with};
 pub use map::{
-    BuildCounts, CellLine, Cover, CoverTiming, Critical, Cut, CutDump, CutMatcher, CutRank,
-    CutTimes, Cuts, DFF_NODES, DelayRun, FS_INF, Fs, GATE_NODES, Gate, LoadRounds, Loads, MapOpts,
-    Mapped, MatchDelay, ModIndex, ModuleTimes, NetlistStats, PinBind, Priced, Region, RegionCover,
-    RegionRun, Relax, SeqBinding, SeqMap, SeqPending, Spliced, Timed, carriers, check_netlist,
+    AreaFlowEngine, BuildCounts, CellLine, CostKind, CostModel, Cover, CoverEngine, CoverInput,
+    CoverTiming, Critical, Cut, CutDump, CutMatcher, CutRank, CutTimes, Cuts, DFF_NODES, DelayRun,
+    FS_INF, Fs, GATE_NODES, Gate, LoadRounds, Loads, MapOpts, Mapped, MatchDelay, MinArea,
+    ModIndex, ModuleTimes, NetlistStats, PinBind, Priced, Region, RegionCover, RegionRun, Relax,
+    SeqBinding, SeqMap, SeqPending, Site, Spliced, Timed, carriers, check_netlist,
     check_netlist_units, check_netlist_with, copies_by_origin, copy_nets, copy_nets_by_name,
     copy_origins, cover, cover_demands, cover_groups, cover_loads, cover_passes, cover_region,
     cover_timed, cover_timed_groups, cut_aig, cut_dump, cut_matches, distinct, enumerate,

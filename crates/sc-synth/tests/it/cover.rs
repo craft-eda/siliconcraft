@@ -1454,3 +1454,28 @@ fn both_phases_of_a_node_swap_to_the_direct_cell_that_reads_phases_in_use() {
     assert_eq!(inv.root, nor.root.not());
     assert!(equivalent(&ir, m, &c, &libs));
 }
+
+/// As [`nand3_nor3`], with the nor3 cheaper than the nand3 by 5e-10 um2, half the tie tolerance.
+fn nand3_nor3_near_tie() -> LibSet {
+    libset(vec![
+        comb("inv_1", 3.0, 1, INV),
+        comb("nand3_1", 5.0, 3, 0x7F),
+        comb("nor3_1", 5.0 - 5e-10, 3, 0x01),
+    ])
+}
+
+#[test]
+fn a_swap_that_saves_less_than_the_tie_tolerance_is_not_taken() {
+    let libs = nand3_nor3_near_tie();
+    let lib = MatchLib::new(&libs, &DontUse::none()).unwrap();
+    let (ir, m) = and3_both_phases();
+    let c = run(&ir, m, &lib);
+    let mut got = names(&libs, &c);
+    got.sort();
+    // The nor3 route (nor3 for `x`, an inverter for `!x`) is cheaper than the nand3 route by
+    // 5e-10 um2, below the tolerance 1e-9: the cover keeps the nand3 route and its area is
+    // exactly 5 + 4 * 3.
+    assert_eq!(got, ["inv_1", "inv_1", "inv_1", "inv_1", "nand3_1"]);
+    assert_eq!(c.area, 17.0);
+    assert!(equivalent(&ir, m, &c, &libs));
+}

@@ -19,6 +19,7 @@ use std::collections::BTreeMap;
 use sc_bit::{BModuleId, BitIr, BitPortDir, Lit, NodeId, NodeKind, is_cut_point};
 use sc_core::id::LibCellId;
 
+use super::cost::{CostModel, CutCache, MinArea};
 use super::delay::{FS_INF, Fs, MatchDelay, ModuleTimes, add, node_load, sinks_of};
 use crate::matchlib::{Match, MatchLib};
 use crate::timing::WireModel;
@@ -270,9 +271,11 @@ impl Cuts {
     }
 }
 
-/// How a cut is priced: the area of the cell that implements its function.
+/// How a cut is priced: the cost of the cell that implements its function, and the share of a
+/// leaf's flow that a cut takes.
 trait Price {
     fn area(&mut self, tt: u64, k: usize) -> f64;
+    fn share(&self, flow: f64, uses: f64) -> f64;
 }
 
 /// Every cut costs one unit, as for a LUT mapper.
@@ -282,24 +285,19 @@ impl Price for Unit {
     fn area(&mut self, _tt: u64, _k: usize) -> f64 {
         1.0
     }
+
+    fn share(&self, flow: f64, uses: f64) -> f64 {
+        flow / uses
+    }
 }
 
-/// The smallest area of a match of the function, cached by truth table. A function without a
-/// cell costs `k - 1` two-input gates.
-struct Priced<'a> {
-    lib: &'a MatchLib,
-    cache: BTreeMap<(u8, u64), f64>,
-    gate: f64,
-}
-
-impl Price for Priced<'_> {
+impl Price for CutCache<'_> {
     fn area(&mut self, tt: u64, k: usize) -> f64 {
-        let (lib, gate) = (self.lib, self.gate);
-        *self.cache.entry((k as u8, tt)).or_insert_with(|| {
-            lib.matches(tt, k as u8)
-                .first()
-                .map_or(gate * k.saturating_sub(1).max(1) as f64, |m| m.area)
-        })
+        self.cut(tt, k as u8)
+    }
+
+    fn share(&self, flow: f64, uses: f64) -> f64 {
+        self.cost.share(flow, uses)
     }
 }
 
@@ -319,6 +317,18 @@ pub fn enumerate_priced(ir: &BitIr, m: BModuleId, k: u8, keep: u16, lib: &MatchL
     enumerate_priced_nodes(ir, m, &ir.nodes_of(m), k, keep, lib)
 }
 
+/// As [`enumerate_priced`], with the cuts priced by `cost` ([`CostModel::cut`]).
+#[must_use]
+pub fn enumerate_priced_with(
+    ir: &BitIr,
+    m: BModuleId,
+    k: u8,
+    keep: u16,
+    cost: &dyn CostModel,
+) -> Cuts {
+    priced(ir, m, &ir.nodes_of(m), (k, keep, false), cost)
+}
+
 /// As [`enumerate_priced`], with the nodes of `m` given (`ir.nodes_of(m)`, ascending).
 #[must_use]
 pub fn enumerate_priced_nodes(
@@ -329,7 +339,20 @@ pub fn enumerate_priced_nodes(
     keep: u16,
     lib: &MatchLib,
 ) -> Cuts {
-    priced(ir, m, nodes, (k, keep, false), lib)
+    priced(ir, m, nodes, (k, keep, false), &MinArea::new(lib))
+}
+
+/// As [`enumerate_priced_nodes`], with the cuts priced by `cost`.
+#[must_use]
+pub fn enumerate_priced_nodes_with(
+    ir: &BitIr,
+    m: BModuleId,
+    nodes: &[NodeId],
+    k: u8,
+    keep: u16,
+    cost: &dyn CostModel,
+) -> Cuts {
+    priced(ir, m, nodes, (k, keep, false), cost)
 }
 
 /// As [`enumerate_priced_nodes`] with the small-cut slot of multi-output matching: every cut
@@ -348,7 +371,20 @@ pub fn enumerate_slot_nodes(
     keep: u16,
     lib: &MatchLib,
 ) -> Cuts {
-    priced(ir, m, nodes, (k, keep, true), lib)
+    priced(ir, m, nodes, (k, keep, true), &MinArea::new(lib))
+}
+
+/// As [`enumerate_slot_nodes`], with the cuts priced by `cost`.
+#[must_use]
+pub fn enumerate_slot_nodes_with(
+    ir: &BitIr,
+    m: BModuleId,
+    nodes: &[NodeId],
+    k: u8,
+    keep: u16,
+    cost: &dyn CostModel,
+) -> Cuts {
+    priced(ir, m, nodes, (k, keep, true), cost)
 }
 
 fn priced(
@@ -356,26 +392,9 @@ fn priced(
     m: BModuleId,
     nodes: &[NodeId],
     limits: (u8, u16, bool),
-    lib: &MatchLib,
+    cost: &dyn CostModel,
 ) -> Cuts {
-    let est = lib.estimate();
-    let gate = est
-        .and2_um2
-        .into_iter()
-        .chain(est.xor2_um2)
-        .fold(lib.inverter().1, f64::max);
-    run(
-        ir,
-        m,
-        nodes,
-        limits,
-        &mut Priced {
-            lib,
-            cache: BTreeMap::new(),
-            gate,
-        },
-        None,
-    )
+    run(ir, m, nodes, limits, &mut CutCache::new(cost), None)
 }
 
 /// As [`enumerate_priced_nodes`], with the cuts of each node ranked as `t.rank` says.
@@ -427,17 +446,27 @@ pub fn enumerate_timed_slots(
     t: &CutTimes<'_>,
     slot: bool,
 ) -> Cuts {
-    let est = lib.estimate();
-    let gate = est
-        .and2_um2
-        .into_iter()
-        .chain(est.xor2_um2)
-        .fold(lib.inverter().1, f64::max);
-    let mut price = Priced {
-        lib,
-        cache: BTreeMap::new(),
-        gate,
-    };
+    enumerate_timed_slots_with(ir, m, nodes, k, keep, lib, &MinArea::new(lib), t, slot)
+}
+
+/// As [`enumerate_timed_slots`], with the area part of the ranking priced by `cost`.
+#[must_use]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the arguments of enumerate_timed_slots and the cost model"
+)]
+pub fn enumerate_timed_slots_with(
+    ir: &BitIr,
+    m: BModuleId,
+    nodes: &[NodeId],
+    k: u8,
+    keep: u16,
+    lib: &MatchLib,
+    cost: &dyn CostModel,
+    t: &CutTimes<'_>,
+    slot: bool,
+) -> Cuts {
+    let mut price = CutCache::new(cost);
     match t.rank {
         CutRank::Area => run(ir, m, nodes, (k, keep, slot), &mut price, None),
         CutRank::Arrival { area_slot } => {
@@ -871,7 +900,7 @@ fn node_cuts(
         let spread: f64 = c
             .leaves()
             .iter()
-            .map(|l| cuts.flow(*l) / f64::from(cuts.fanout(*l)))
+            .map(|l| price.share(cuts.flow(*l), f64::from(cuts.fanout(*l))))
             .sum();
         c.flow = price.area(c.tt, usize::from(c.len)) + spread;
         if let Some(t) = clock.as_deref_mut() {

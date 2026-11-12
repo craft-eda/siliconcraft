@@ -150,6 +150,9 @@ pub struct MatchLib {
     /// The signatures (`npn::signature`) of the classes, so a function of no class is known
     /// without its canonical form.
     signatures: BTreeSet<(u8, u128)>,
+    /// The area of every cell of the libraries that has one, by `LibCellId::index`; NaN for
+    /// a cell without.
+    areas: Vec<f64>,
     /// The cells with several outputs, indexed or left out.
     multi: MultiIndex,
 }
@@ -445,6 +448,7 @@ impl MatchLib {
     pub fn new(libs: &LibSet, d: &DontUse) -> Result<MatchLib, Vec<Diagnostic>> {
         let mut f = Found::default();
         let mut multi = Vec::new();
+        let mut areas = vec![f64::NAN; libs.cell_count() as usize];
         for i in 0..libs.cell_count() {
             let id = LibCellId::new(i);
             let m = libs.master(id);
@@ -460,6 +464,7 @@ impl MatchLib {
             if !m.has_liberty {
                 continue;
             }
+            areas[id.index()] = area;
             let lib = &libs.libs[libs.lib_of(id).0].library;
             match unusable_reason(m, d) {
                 None => f.add(id, m, lib, area, d),
@@ -509,6 +514,7 @@ impl MatchLib {
             .collect();
         Ok(MatchLib {
             signatures,
+            areas,
             multi: MultiIndex::new(multi),
             classes: f.classes,
             inverter,
@@ -696,6 +702,16 @@ impl MatchLib {
     #[must_use]
     pub fn multi_matches(&self, tt: u64, k: u8) -> Vec<MultiMatch> {
         self.multi.matches(tt, k)
+    }
+
+    /// The area in square microns of a cell of the libraries that has a Liberty area; `None`
+    /// for any other cell.
+    #[must_use]
+    pub fn cell_area(&self, cell: LibCellId) -> Option<f64> {
+        self.areas
+            .get(cell.index())
+            .copied()
+            .filter(|a| !a.is_nan())
     }
 
     /// The smallest inverter (area, then `LibCellId`) and its area.

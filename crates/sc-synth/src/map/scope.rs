@@ -18,9 +18,10 @@ use sc_db::library::{Master, Repeater};
 use sc_db::{Design, LibSet, MasterRef, Txn};
 
 use super::MapOpts;
-use super::cover::{CoverTiming, Gate, Relax, Timed, cover_timed};
-use super::cuts::{CutRank, CutTimes, enumerate_timed};
+use super::cover::{CoverTiming, Gate, Relax, Timed};
+use super::cuts::{CutRank, CutTimes, enumerate_timed_slots_with};
 use super::delay::{FS_INF, Fs, MatchDelay, ModuleTimes};
+use super::engine::{AreaFlowEngine, CoverEngine, CoverInput};
 use super::netlist::{check_outputs, gate_pins};
 use crate::codes::{SYN0416, SYN0534};
 use crate::matchlib::MatchLib;
@@ -284,7 +285,7 @@ pub struct RegionCover {
 /// the required time and outside load of each output.
 ///
 /// # Errors
-/// The errors of [`cover_timed`]; `SYN0416` when an output is a wire or a constant of the
+/// The errors of [`CoverEngine::cover`]; `SYN0416` when an output is a wire or a constant of the
 /// region cover, so no new gate drives its net.
 #[allow(
     clippy::too_many_arguments,
@@ -384,13 +385,15 @@ pub fn cover_region(
     st.loads.sort_by_key(|e| e.0.raw());
     st.loads.dedup_by_key(|e| e.0.raw());
     let nodes = sub.nodes_of(sm);
-    let cuts = enumerate_timed(
+    let cost = opts.cost_model.model(lib);
+    let cuts = enumerate_timed_slots_with(
         &sub,
         sm,
         &nodes,
         opts.cut_size,
         opts.priority_cuts,
         lib,
+        &*cost,
         &CutTimes {
             model: run.model,
             wire: run.wire,
@@ -399,6 +402,7 @@ pub fn cover_region(
             sink_caps: Some(&caps),
             rank: run.rank,
         },
+        false,
     );
     let timed = Timed {
         model: run.model,
@@ -408,10 +412,23 @@ pub fn cover_region(
         loads: None,
         relax: run.relax,
     };
-    let cover = cover_timed(&sub, sm, &cuts, lib, 2, &demands, &timed).map_err(|mut d| {
-        d.message = format!("region of module `{}`: {}", ir.module_name(m), d.message);
-        d
-    })?;
+    let input = CoverInput {
+        ir: &sub,
+        module: sm,
+        cuts: &cuts,
+        lib,
+        demands: &demands,
+        groups: &[],
+        exact: 2,
+        timed: Some(&timed),
+    };
+    let cover = AreaFlowEngine
+        .cover(&input, &*cost)
+        .map(|c| c.0)
+        .map_err(|mut d| {
+            d.message = format!("region of module `{}`: {}", ir.module_name(m), d.message);
+            d
+        })?;
     let t = |x: Lit| {
         let b = back[x.node().index()];
         if x.is_compl() { b.not() } else { b }

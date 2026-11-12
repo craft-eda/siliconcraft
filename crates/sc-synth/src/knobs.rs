@@ -145,6 +145,9 @@ sc_api::knobs! {
         /// `off` or `on`. The area cover takes the groups when they save area; the delay cover when
         /// they arrive no later (pass D) or meet the required times (area recovery).
         multi_output: String = "off", one_of("off", "on"), proposed, experimental, semantic;
+        /// The price the cover and the cut ranking minimise: `area` the Liberty area of each cell,
+        /// with the area flow of the leaves shared among their uses and ties within 1e-9 um2.
+        cost_model: String = "area", one_of("area"), proposed, experimental, semantic;
         /// What the cover minimises: `area` the cell area; `delay` the arrival under the
         /// timing provider's boundary times of the netlist of an earlier area map, then the
         /// area under the required times.
