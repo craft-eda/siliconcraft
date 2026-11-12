@@ -342,7 +342,7 @@ impl Placer {
         self.text_in(painter, at, align, s, size, color, None, false)
     }
 
-    /// [`Placer::text`] for a text inside the box `own`, which is no obstacle for it.
+    /// `Placer::text` for a text inside the box `own`, which is no obstacle for it.
     #[allow(
         clippy::too_many_arguments,
         reason = "a text with its place, look and box"
