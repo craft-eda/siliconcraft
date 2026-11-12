@@ -1,7 +1,7 @@
 //! The gain mapper as a cover engine (`CostKind::Gain`, `map_design_gain`): a small design maps
-//! through the whole pass, the written netlist is simulated against the Bit IR and proved by
-//! `check_netlist_with`, the result does not depend on the thread count, and a map without
-//! the engine data stays the area map.
+//! through the whole pass, the written netlist is proved by `check_netlist_with`, the result
+//! does not depend on the thread count, the times of the constraints and the drives of the
+//! sources reach the selection, and `CostKind::Gain` without the engine data is an error.
 
 #![allow(
     clippy::unwrap_used,
@@ -11,8 +11,9 @@
     reason = "tests; one random fixture"
 )]
 
-use sc_bit::{BitIr, DffSpec, Lit};
-use sc_synth::codes::{SYN0426, SYN0442, SYN0449, SYN0453};
+use sc_api::diag::Diagnostic;
+use sc_bit::{BModuleId, BitIr, DffSpec, Lit};
+use sc_core::id::LibCellId;
 use sc_synth::matchlib::dont_use::DontUse;
 use sc_synth::matchlib::gain::GainExclude;
 use sc_synth::{
@@ -23,8 +24,9 @@ use super::common::netlist_sim;
 use super::map::{libs, new_db};
 
 /// A random network over eight inputs: ANDs and XORs on random signals and phases, a register
-/// on the first output and six outputs, some of which read the same signal.
-fn design() -> BitIr {
+/// on the last signal and six outputs, some of which read the same signal. Gives the network and
+/// the literals of its outputs.
+fn design() -> (BitIr, Vec<Lit>) {
     let mut ir = BitIr::new();
     let m = ir.add_module("top");
     let clk = ir.add_input(m, "clk", 0).unwrap();
@@ -60,12 +62,14 @@ fn design() -> BitIr {
     };
     let (_, q) = ir.dff(m, spec, "q", None).unwrap();
     ir.add_output(m, "q", 0, q).unwrap();
+    let mut outs = vec![sig[last]];
     for k in 0..6 {
         let o = sig[last - k * 3];
         let o = if k % 2 == 1 { o.not() } else { o };
         ir.add_output(m, "o", k as u32, o).unwrap();
+        outs.push(o);
     }
-    ir
+    (ir, outs)
 }
 
 fn model(g: f64) -> GainModel {
@@ -100,11 +104,14 @@ fn gain_opts() -> MapOpts {
     }
 }
 
-fn run(
+type Drives = [(BModuleId, Vec<(Lit, LibCellId, u16)>)];
+
+fn try_run(
     ir: &BitIr,
     g: f64,
-    times: &[(sc_bit::BModuleId, ModuleTimes)],
-) -> (sc_db::Db, sc_synth::Mapped) {
+    times: &[(BModuleId, ModuleTimes)],
+    drives: &Drives,
+) -> Result<(sc_db::Db, sc_synth::Mapped), Vec<Diagnostic>> {
     let lib = MatchLib::new(libs(), &DontUse::none()).unwrap();
     let m = model(g);
     let mut db = new_db();
@@ -115,29 +122,45 @@ fn run(
         libs(),
         &gain_opts(),
         &mut t,
-        &GainRun { model: &m, times },
+        &GainRun {
+            model: &m,
+            times,
+            drives,
+        },
         &|_, _| {},
-    )
-    .unwrap_or_else(|d| panic!("{d:#?}"));
+    )?;
     let _ = t.commit("map");
-    (db, mapped)
+    Ok((db, mapped))
+}
+
+fn run(ir: &BitIr, g: f64) -> (sc_db::Db, sc_synth::Mapped) {
+    try_run(ir, g, &[], &[]).unwrap_or_else(|d| panic!("{d:#?}"))
+}
+
+fn codes(m: &sc_synth::Mapped) -> Vec<&str> {
+    m.notes.iter().map(|n| n.code().as_str()).collect()
 }
 
 #[test]
 fn a_design_maps_with_the_gain_engine_and_the_netlist_is_proved() {
-    let ir = design();
+    let (ir, _) = design();
     for g in [1.6, 2.5] {
-        let (db, mapped) = run(&ir, g, &[]);
+        let (db, mapped) = run(&ir, g);
         assert!(mapped.stats.gates > 0, "g = {g}");
+        assert!(
+            !codes(&mapped).contains(&"SYN0454"),
+            "the flop of the register has a fit: {:?}",
+            mapped.notes
+        );
         check(&ir, &db, &mapped.stats);
     }
 }
 
 #[test]
 fn the_gain_map_is_the_same_at_one_and_eight_threads() {
-    let ir = design();
+    let (ir, _) = design();
     let key = |ir: &BitIr| {
-        let (db, mapped) = run(ir, 2.0, &[]);
+        let (db, mapped) = run(ir, 2.0);
         let snap = db.snapshot();
         (
             mapped.stats.by_cell.clone(),
@@ -157,25 +180,138 @@ fn the_gain_map_is_the_same_at_one_and_eight_threads() {
 }
 
 #[test]
-fn a_gain_map_differs_from_the_area_map_and_the_area_map_is_untouched() {
-    let ir = design();
+fn a_required_time_reaches_the_selection() {
+    // Every output is due 1 fs after the start: no solution is that fast, so each output takes
+    // the forward minimum with the note SYN0438. Without the times the same map has none.
+    let (ir, outs) = design();
+    let m = ir.modules()[0];
+    let (_, loose) = run(&ir, 2.0);
+    assert!(!codes(&loose).contains(&"SYN0438"));
+    let mut sorted: Vec<(Lit, i64)> = outs.iter().map(|&o| (o, 1)).collect();
+    sorted.sort_by_key(|e| e.0.raw());
+    sorted.dedup_by_key(|e| e.0.raw());
+    let times = ModuleTimes {
+        outputs: sorted,
+        ..ModuleTimes::default()
+    };
+    let (_, tight) = try_run(&ir, 2.0, &[(m, times)], &[]).unwrap();
+    let notes: Vec<&Diagnostic> = tight
+        .notes
+        .iter()
+        .filter(|n| n.code().as_str() == "SYN0438")
+        .collect();
+    assert!(!notes.is_empty(), "{:?}", tight.notes);
+    assert!(
+        notes[0].message.contains("required"),
+        "{}",
+        notes[0].message
+    );
+}
+
+#[test]
+fn the_required_time_of_demands_that_share_a_wire_is_the_earliest() {
+    // `y = x & (x | c)` is a wire to `x`: both outputs are one signal. `x` is due late, `y`
+    // 1 fs after the start, so the signal takes the earlier time and the note is raised.
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let a = ir.add_input(m, "a", 0).unwrap();
+    let b = ir.add_input(m, "b", 0).unwrap();
+    let c = ir.add_input(m, "c", 0).unwrap();
+    let x = ir.and(m, a, b, None).unwrap();
+    let or = ir.and(m, x.not(), c.not(), None).unwrap().not();
+    let y = ir.and(m, x, or, None).unwrap();
+    ir.add_output(m, "o", 0, x).unwrap();
+    ir.add_output(m, "o", 1, y).unwrap();
+    let mut outputs = vec![(x, 1_000_000_000), (y, 1)];
+    outputs.sort_by_key(|e| e.0.raw());
+    let times = ModuleTimes {
+        outputs,
+        ..ModuleTimes::default()
+    };
+    let (db, mapped) = try_run(&ir, 2.0, &[(m, times)], &[]).unwrap();
+    assert_eq!(mapped.stats.gates, 1, "y is a wire to x: one gate");
+    assert!(
+        codes(&mapped).contains(&"SYN0438"),
+        "the earlier time of the two demands holds: {:?}",
+        mapped.notes
+    );
+    check(&ir, &db, &mapped.stats);
+}
+
+#[test]
+fn the_drive_of_an_input_reaches_the_forward_phase() {
+    // `a` feeds many gates and is driven by a small inverter: its max load is that of the
+    // cell, and no solution drives all its readers, or the cover changes.
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let a = ir.add_input(m, "a", 0).unwrap();
+    let ins: Vec<Lit> = (0..12).map(|i| ir.add_input(m, "i", i).unwrap()).collect();
+    let mut loads = Vec::new();
+    for (k, i) in ins.iter().enumerate() {
+        let g = ir.and(m, a, *i, None).unwrap();
+        ir.add_output(m, "o", k as u32, g).unwrap();
+        // A heavy load outside the module: only a large member drives it.
+        loads.push((g, 60.0));
+    }
+    loads.sort_by_key(|e| e.0.raw());
+    let times = vec![(
+        m,
+        ModuleTimes {
+            loads,
+            ..ModuleTimes::default()
+        },
+    )];
+    let ideal = try_run(&ir, 2.0, &times, &[]).unwrap().1;
+    let inv = libs().cell("sky130_fd_sc_hd__inv_1").unwrap();
+    let y = libs()
+        .master(inv)
+        .pins
+        .iter()
+        .position(|p| p.name == "Y")
+        .unwrap() as u16;
+    let driven = try_run(&ir, 2.0, &times, &[(m, vec![(a, inv, y)])]);
+    match driven {
+        // A weak driver makes the forward phase put buffers on the input, which the cover
+        // data model cannot write (`SYN0538`); that is reported, not worked around.
+        Err(d) => assert!(
+            ["SYN0449", "SYN0538"].contains(&d[0].code().as_str()),
+            "{d:?}"
+        ),
+        Ok((_, mapped)) => assert_ne!(
+            (
+                mapped.stats.by_cell.clone(),
+                mapped.stats.area_um2.to_bits()
+            ),
+            (ideal.stats.by_cell.clone(), ideal.stats.area_um2.to_bits()),
+            "a driver with a small max load changes the cover"
+        ),
+    }
+}
+
+#[test]
+fn the_gain_kind_without_the_engine_data_is_an_error_and_the_area_map_is_untouched() {
+    let (ir, _) = design();
     let lib = MatchLib::new(libs(), &DontUse::none()).unwrap();
-    let map_area = |opts: &MapOpts| {
+    let map_with = |opts: &MapOpts| {
         let mut db = new_db();
         let mut t = db.begin();
-        let m = map_design(&ir, &lib, libs(), opts, &mut t).unwrap();
+        let m = map_design(&ir, &lib, libs(), opts, &mut t);
         let _ = t.commit("map");
-        m.stats.by_cell
+        m
     };
-    let default = map_area(&MapOpts::default());
-    let explicit = map_area(&MapOpts {
+    let default = map_with(&MapOpts::default()).unwrap().stats.by_cell;
+    let explicit = map_with(&MapOpts {
         cost_model: CostKind::Area,
         ..MapOpts::default()
-    });
+    })
+    .unwrap()
+    .stats
+    .by_cell;
     assert_eq!(default, explicit);
-    // `map_design` with the gain kind and no engine data is the area map, never a gain map.
-    assert_eq!(map_area(&gain_opts()), default);
-    let (_, gain) = run(&ir, 2.0, &[]);
+    // The gain kind through the area entry point is never the area map.
+    let err = map_with(&gain_opts()).unwrap_err();
+    assert_eq!(err[0].code().as_str(), "SYN0455", "{err:?}");
+    let (_, gain) = run(&ir, 2.0);
     assert_ne!(
         gain.stats.by_cell, default,
         "the gain cover is another cover"
@@ -186,8 +322,4 @@ fn a_gain_map_differs_from_the_area_map_and_the_area_map_is_untouched() {
 fn a_global_gain_that_is_not_valid_is_refused_by_the_model() {
     let e = GainModel::new(libs(), &DontUse::none(), &GainExclude::none(), 0.0).unwrap_err();
     assert_eq!(e[0].code().as_str(), "SYN0434");
-    // The codes of the engine are registered.
-    for c in [SYN0426, SYN0442, SYN0449, SYN0453] {
-        assert!(sc_synth::codes::CODES.iter().any(|i| i.code == c), "{c:?}");
-    }
 }

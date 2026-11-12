@@ -1,7 +1,7 @@
 //! The forward and backward phases of the gain-based mapper (Hu, Watanabe, Kondratyev and
 //! Marek-Sadowska, "Gain-based technology mapping for discrete-size cell libraries", DAC 2003,
-//! section 3.1 p. 576 to 577, sections 3.2.1 and 3.2.3 p. 577 to 578; key `hu03`). Not wired
-//! into a flow yet. The backward phase is the last part of this file.
+//! section 3.1 p. 576 to 577, sections 3.2.1 and 3.2.3 p. 577 to 578; key `hu03`). The backward
+//! phase is the last part of this file.
 //!
 //! Every node phase keeps the set of non-inferior solutions `(D, L)`: the arrival `D` in ps and
 //! the maximum load `L` in fF that the driver of the solution can take at that arrival. A match
@@ -36,7 +36,8 @@
 //! - No area is recorded (Hu p. 576).
 //!
 //! Primary inputs and register outputs come as [`Drive`] values per phase: arrival and
-//! maximum load, taken from the SDC and the driving cells by the caller (J6). The constant
+//! maximum load: the engine (`gain_engine.rs`) takes the arrival from the module times and the max
+//! load from the driving cell of the input or the flop of the register. The constant
 //! `C_2pin`, the capacitance of a two-pin wire, is a parameter; the wire-load model gives it.
 //!
 //! Size of a front: the `L` values are strictly ascending and each is a `C_L` value of a class

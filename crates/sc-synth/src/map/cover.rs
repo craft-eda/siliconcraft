@@ -335,7 +335,7 @@ pub fn cover_groups_counted(
         exact,
         timed: None,
     };
-    let r = CostKind::Area.mapper(lib, None).cover(&input)?;
+    let r = CostKind::Area.mapper(lib, None)?.cover(&input)?;
     Ok((r.cover, r.stats.ties))
 }
 
@@ -464,7 +464,7 @@ pub fn cover_timed_groups(
         exact,
         timed: Some(timed),
     };
-    Ok(CostKind::Area.mapper(lib, None).cover(&input)?.cover)
+    Ok(CostKind::Area.mapper(lib, None)?.cover(&input)?.cover)
 }
 
 /// The delay cover of the engine (`AreaFlowEngine`) with the prices of `cost`.

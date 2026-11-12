@@ -1,7 +1,7 @@
 //! Gain-based cell classes (Hu, Watanabe, Kondratyev and Marek-Sadowska, "Gain-based technology
 //! mapping for discrete-size cell libraries", DAC 2003, sections 2.1 to 2.3, p. 575; key `hu03`).
 //!
-//! Not wired into a flow yet. A [`GainLib`] reads one [`Library`] and gives, for each cell type,
+//! A [`GainLib`] reads one [`Library`] and gives, for each cell type,
 //! one [`GainClass`]:
 //!
 //! - Section 2.1: the delay of a cell is `d = e*g + p` (EQ1, after Sutherland and Sproull), with
@@ -378,12 +378,20 @@ pub fn target_slew_ps(
 
 /// `e`, `p` and `C_in` of a cell at the target slew, or the note that leaves it out.
 fn characterise(m: &Master, y: u16, slew_ps: f64) -> Result<GainCell, Diagnostic> {
+    characterise_arcs(m, y, slew_ps, false)
+}
+
+/// [`characterise`] that also reads the clock-to-output arcs of a cell when `edge` is set, for
+/// the output of a register.
+fn characterise_arcs(m: &Master, y: u16, slew_ps: f64, edge: bool) -> Result<GainCell, Diagnostic> {
     let mut e: Option<f64> = None;
     let mut p: Option<f64> = None;
     // The smallest pin capacitance over the arcs, or the first pin that has none.
     let mut cap: Option<(f64, u16)> = None;
     for a in &m.arcs {
-        if a.kind != ArcKind::Combinational || a.to != y {
+        let kind_ok = a.kind == ArcKind::Combinational
+            || (edge && matches!(a.kind, ArcKind::RisingEdge | ArcKind::FallingEdge));
+        if !kind_ok || a.to != y {
             continue;
         }
         let Some(fit) = a.fit.as_deref() else {
@@ -571,6 +579,24 @@ impl GainLib {
         v.sort_by(f64::total_cmp);
         v.dedup_by(|a, b| a.to_bits() == b.to_bits());
         v.len()
+    }
+
+    /// The largest load in fF that output `out` of `cell` (master `m`) can drive at the global
+    /// gain (EQ3 and EQ4, Hu p. 575), for the source of a network: a member of a class
+    /// takes the `C_L` of its class; another cell (a register, whose clock-to-output arcs
+    /// count, or a cell left out of the classes) takes its own `e` and the capacitance of the
+    /// pin its arc starts at. `None` when the cell has no usable fit.
+    #[must_use]
+    pub fn drive_load_ff(&self, cell: LibCellId, m: &Master, out: u16) -> Option<f64> {
+        if let Some(c) = self.class_of(cell) {
+            let j = c.members.iter().position(|x| x.cell == cell)?;
+            return c.c_l_ff.get(j).copied();
+        }
+        let g = characterise_arcs(m, out, self.target_slew_ps, true).ok()?;
+        Some(max_load_ff(
+            g.c_in_ff,
+            target_gain(self.global_gain, self.e_inv, g.e),
+        ))
     }
 
     /// The class of a cell, or `None` when it is in none.

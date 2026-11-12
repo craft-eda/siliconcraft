@@ -264,15 +264,45 @@ fn gain_cover(
     let none = ModuleTimes::default();
     let times = run.of(m);
     let caps = netlist::demand_caps(ir, m, map, libs, times.unwrap_or(&none), run.model.c_ref_ff);
+    let nodes = ir.nodes_of(m);
+    let mut regs: Vec<(u32, sc_core::id::LibCellId, u16)> = nodes
+        .iter()
+        .filter_map(|&n| {
+            let b = map.binding(ir.seq_of(n)?)?;
+            Some((n.raw(), b.cell, b.q))
+        })
+        .collect();
+    regs.sort_unstable_by_key(|r| r.0);
     let mapper = opts.cost_model.mapper(
         lib,
         Some(GainModule {
             model: run.model,
             times,
             caps: &caps,
+            drives: run.drives_of(m),
+            regs: &regs,
         }),
+    )?;
+    // The cuts are ranked by arrival under the class delays, with the area slot.
+    let class_delay = gain_engine::ClassDelay { model: run.model };
+    let cuts = enumerate_timed_slots_with(
+        ir,
+        m,
+        &nodes,
+        opts.cut_size,
+        opts.priority_cuts,
+        lib,
+        mapper.cost(),
+        &CutTimes {
+            model: &class_delay,
+            wire: &crate::timing::NoWire,
+            times: times.unwrap_or(&none),
+            demands,
+            sink_caps: Some(&caps),
+            rank: CutRank::Arrival { area_slot: true },
+        },
+        false,
     );
-    let cuts = enumerate_priced_with(ir, m, opts.cut_size, opts.priority_cuts, mapper.cost());
     let input = CoverInput {
         ir,
         module: m,
@@ -400,7 +430,7 @@ fn delay_cover(
     let none = ModuleTimes::default();
     let bounds = run.of(m).unwrap_or(&none);
     let caps = netlist::demand_caps(ir, m, map, libs, bounds, run.model.c_ref_ff());
-    let mapper = opts.cost_model.mapper(lib, None);
+    let mapper = opts.cost_model.mapper(lib, None)?;
     let cuts = enumerate_timed_slots_with(
         ir,
         m,
@@ -473,7 +503,7 @@ fn area_cover(
     lib: &MatchLib,
     demands: &[sc_bit::Lit],
 ) -> Result<(Cover, multi::PairStats), Diagnostic> {
-    let mapper = opts.cost_model.mapper(lib, None);
+    let mapper = opts.cost_model.mapper(lib, None)?;
     let (cuts, mut stats, groups) = area_cuts(ir, m, opts, lib, mapper.cost());
     let input = CoverInput {
         ir,
@@ -650,7 +680,7 @@ fn map_seq_windows(
                 .filter(|(_, (p, _))| p.has_registers())
                 .map(|(k, (p, n))| (modules[start + k], p, n.as_slice()))
                 .collect();
-            let mapper = opts.cost_model.mapper(lib, None);
+            let mapper = CostKind::Area.mapper(lib, None).map_err(|d| vec![d])?;
             let mut done = try_map(&items, |_, &(m, p, nodes)| {
                 Ok::<_, Diagnostic>(p.price(
                     work_ref,

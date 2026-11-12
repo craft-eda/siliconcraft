@@ -1394,6 +1394,15 @@ fn codes(c: &mut Ctx) -> Vec<String> {
         .collect()
 }
 
+/// The messages of the diagnostics with `code` that the command emitted.
+fn messages(c: &mut Ctx, code: &str) -> Vec<String> {
+    emitted(c)
+        .into_iter()
+        .filter(|d| d.code().as_str() == code)
+        .map(|d| d.message)
+        .collect()
+}
+
 #[test]
 fn the_global_gain_has_no_default() {
     let reg = registry();
@@ -1415,6 +1424,10 @@ fn the_gain_model_without_a_global_gain_is_syn0442_and_changes_nothing() {
     let before = c.db.snapshot().epoch;
     let err = call(&reg, &mut c).unwrap_err();
     assert_eq!(err.code().as_str(), "SYN0442");
+    assert_eq!(
+        err.message,
+        "map.cost_model = gain needs a value for map.global_gain (Hu's global gain G, swept from 1.6 to 2.5 in the paper); set it in the knob file of the kit or the design"
+    );
     assert_eq!(c.db.snapshot().epoch, before);
     assert_eq!(live_modules(&c), 0);
 }
@@ -1458,7 +1471,7 @@ fn a_gain_map_after_a_map_reads_the_times_and_replaces_the_netlist() {
 }
 
 #[test]
-fn the_delay_map_and_multi_output_ignore_the_gain_model_with_their_notes() {
+fn the_delay_map_scoped_maps_and_multi_output_ignore_the_gain_model_with_their_notes() {
     let reg = registry();
     let mut c = timed_ctx(&reg, 1000);
     call(&reg, &mut c).unwrap();
@@ -1467,14 +1480,75 @@ fn the_delay_map_and_multi_output_ignore_the_gain_model_with_their_notes() {
     objective(&mut c, "delay");
     // The delay map is unchanged: no global gain is asked for, the note says why.
     call(&reg, &mut c).unwrap();
-    assert!(codes(&mut c).contains(&"SYN0451".to_owned()));
+    assert_eq!(
+        messages(&mut c, "SYN0451"),
+        [
+            "`map.cost_model` is `gain` and ignored: `map.objective` is `delay`; the delay map covers with the area-flow engine"
+        ]
+    );
+    // A scoped map runs the area-flow engine too.
+    scoped(&mut c, &reg, "critical", "slack").unwrap();
+    assert_eq!(
+        messages(&mut c, "SYN0451"),
+        [
+            "`map.cost_model` is `gain` and ignored: `map.scope` is not `all`; the scoped map covers with the area-flow engine"
+        ]
+    );
+    knob(&mut c, "map.scope", KnobValue::Str("all".into()));
     objective(&mut c, "area");
     c.db.undo().unwrap();
     c.db.undo().unwrap();
     gain(&mut c, Some(2.0));
     knob(&mut c, "map.multi_output", KnobValue::Str("on".into()));
     call(&reg, &mut c).unwrap();
-    assert!(codes(&mut c).contains(&"SYN0452".to_owned()));
+    assert_eq!(
+        messages(&mut c, "SYN0452"),
+        [
+            "`map.multi_output` is on and ignored: `map.cost_model` is `gain`; the gain mapper has cells with one output only"
+        ]
+    );
+}
+
+/// `x = a & b` read by 24 gates, each an output: a node with many readers and a tight clock.
+#[allow(
+    clippy::many_single_char_names,
+    reason = "a, b, c are circuit inputs, x and g its signals"
+)]
+fn fanout_ctx(reg: &Registry) -> Ctx {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let a = ir.add_input(m, "a", 0).unwrap();
+    let b = ir.add_input(m, "b", 0).unwrap();
+    let x = ir.and(m, a, b, None).unwrap();
+    let cs: Vec<_> = (0..24).map(|i| ir.add_input(m, "c", i).unwrap()).collect();
+    for (i, c) in cs.iter().enumerate() {
+        let g = ir.and(m, x, *c, None).unwrap();
+        ir.add_output(m, "y", u32::try_from(i).unwrap(), g).unwrap();
+    }
+    let mut c = ctx(reg, true, Some(ir));
+    let sdc = "set_units -time ps -capacitance fF\ncreate_clock -name clk -period 10 -waveform {0 5}\nset_input_delay 0 -clock clk [get_ports {a b c*}]\nset_output_delay 0 -clock clk [get_ports y*]\nset_load 100 [get_ports y*]\n";
+    let (cmds, _) = sc_io::sdc::read(sdc.as_bytes(), "t.sdc").unwrap();
+    let mut t = c.db.begin();
+    t.add_constraints("t.sdc", cmds).unwrap();
+    let _ = t.commit("sdc");
+    c
+}
+
+#[test]
+fn a_gain_map_with_copies_is_followed_by_a_full_delay_map() {
+    let reg = registry();
+    let mut c = fanout_ctx(&reg);
+    call(&reg, &mut c).unwrap();
+    let _ = emitted(&mut c);
+    gain(&mut c, Some(2.0));
+    call(&reg, &mut c).unwrap();
+    let copies = messages(&mut c, "SYN0441");
+    assert!(!copies.is_empty(), "the fixture makes gate copies");
+    // The full delay map (no scope) reads the netlist with the copies and replaces it.
+    objective(&mut c, "delay");
+    let out = call(&reg, &mut c).unwrap();
+    assert_eq!(live_modules(&c), 1);
+    assert!(out["gates"].as_u64().unwrap() > 0, "{out}");
 }
 
 #[test]

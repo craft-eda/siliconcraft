@@ -206,6 +206,12 @@ pub const SYN0451: Code = Code::note("SYN0451");
 pub const SYN0452: Code = Code::note("SYN0452");
 /// The gain model reads one library.
 pub const SYN0453: Code = Code::error("SYN0453");
+/// The driving cell or flop of a source has no usable fit in the gain model.
+pub const SYN0454: Code = Code::note("SYN0454");
+/// A map asked for the gain model without the data of the gain engine.
+pub const SYN0455: Code = Code::error("SYN0455");
+/// The `wire_load_selection` groups of the library are ignored by the gain model.
+pub const SYN0456: Code = Code::note("SYN0456");
 
 /// A literal that a cell pin or a port reads has no driver in the cover.
 pub const SYN0501: Code = Code::error("SYN0501");
@@ -853,7 +859,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN0450,
         summary: "the gain map has no times from an earlier netlist",
-        explanation: "The gain-based mapper holds each output to the required time of the timing provider and starts each input at its arrival. The provider times a netlist, so the times exist only after an earlier map. Without one every input arrives at 0 and no output has a required time: each output takes the target delay of its forward phase (Hu, DAC 2003, p. 578). Run `synth.map` once before to give the gain map the times of the constraints. Severity: note.",
+        explanation: "The gain-based mapper holds each output to the required time of the timing provider and starts each input at its arrival. The provider times a netlist, so the times exist only after an earlier map. Without one every input arrives at 0 and no output has a required time: each output takes the target delay of its forward phase (Hu, DAC 2003, p. 578). Run `synth.map` once before to give the gain map the times of the constraints; a design with a shared module needs `design.uniquify` before that map, as the delay map does. Severity: note.",
     },
     CodeInfo {
         code: SYN0451,
@@ -869,6 +875,21 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN0453,
         summary: "the gain model reads one library",
         explanation: "The gain classes name cells by their number in a library, so the gain-based mapper reads a set with exactly one library. The message gives the number of libraries in the set. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0454,
+        summary: "a source of the gain map has no usable drive fit",
+        explanation: "The gain-based mapper gives each input port with `set_driving_cell` the max load of that cell, and each register output the max load of its flop (EQ3 and EQ4 of Hu, DAC 2003, p. 575, on the clock-to-output arc). A cell with no delay fit, no effort delay above 0 or no pin capacitance has no such value, so the source drives as an ideal driver. The message names the module and the nodes. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN0455,
+        summary: "the gain model is asked for by a map that does not run it",
+        explanation: "`CostKind::Gain` selects the gain engine, which needs the gain model and the times of the module (`GainRun`). A cover that is asked for through another entry point (the area map, the delay map or a scoped map of the library interface) cannot run it, and it is never replaced by the area cover without saying so. `synth.map` runs the delay map and the scoped maps with `map.cost_model = area` and the note `SYN0451`. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0456,
+        summary: "wire_load_selection groups of the library are ignored",
+        explanation: "The gain model takes the capacitance of a two-pin wire from the `default_wire_load` model of the library. A `wire_load_selection` group picks a model by the area of the design, which is not known at the map, so it is ignored. The message names the library and the number of groups. Severity: note.",
     },
     CodeInfo {
         code: SYN0501,

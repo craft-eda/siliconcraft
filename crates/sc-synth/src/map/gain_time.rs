@@ -1,6 +1,6 @@
 //! Duplication, sizing and merging of the gain-based mapper (Hu, Watanabe, Kondratyev and
 //! Marek-Sadowska, DAC 2003, sections 3.2.2, 3.2.4 and 3.2.5, p. 577 to 578; key `hu03`), and
-//! the timer they read (departure 3.8 of the plan). Not wired into a flow yet.
+//! the timer they read (departure 3.8 of the plan).
 //!
 //! The input is the selected network of [`Selection`] (cells with their fanins and the loads
 //! of the outputs), taken over as a [`Net`]: gates in topological order, each reading the gate

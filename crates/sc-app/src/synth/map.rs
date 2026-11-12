@@ -151,7 +151,7 @@ fn delay_inputs(
             "map.objective = delay needs the netlist and literal table of an area map: run synth.map with map.objective = area first",
         ));
     };
-    let (times, wire_map, notes) = boundary_times(ctx, snap, bit, libs, stored)?;
+    let (times, wire_map, notes, _) = boundary_times(ctx, snap, bit, libs, stored)?;
     let model = CellLine::new(libs, lib, map.gain, map.fanout_term);
     let load_model = (map.load_rounds > 0).then(|| model.clone().load_aware(libs, lib));
     Ok(DelayInputs {
@@ -199,18 +199,22 @@ fn boundary_times(
     // model gives none); the boundary times below include the Steiner wires of the trial.
     let mut prov = super::provider::build_provider(&mut ctx.env, snap, nets, delay, wire)?;
     let mut times = Vec::with_capacity(modules.len());
+    let mut drives = Vec::with_capacity(modules.len());
     for m in modules {
         let b = prov.bounds(m, &ctx.env.job)?;
         times.push((m, ModuleTimes::from_bounds(&b)));
+        drives.push((m, b.drives.clone()));
     }
-    Ok((times, wire_map, prov.notes().to_vec()))
+    Ok((times, wire_map, prov.notes().to_vec(), drives))
 }
 
-/// The times of the modules, the wire model of the map and the notes of the provider.
+/// The times of the modules, the wire model of the map, the notes of the provider and the
+/// driving cells of the inputs.
 type BoundaryTimes = (
     Vec<(BModuleId, ModuleTimes)>,
     Box<dyn WireModel>,
     Vec<Diagnostic>,
+    Vec<(BModuleId, Vec<(sc_bit::Lit, sc_core::id::LibCellId, u16)>)>,
 );
 
 /// The delay run of `map` over `times`.
@@ -656,7 +660,7 @@ command = "synth.map"
         .with_see_also(&["synth.logic_opt", "synth.insert_ties", "io.read_sdc"])
         .with_diagnostics(&[
             "SYN0301", "SYN0304", "SYN0401", "SYN0402", "SYN0403", "SYN0404", "SYN0405",
-            "SYN0406", "SYN0407", "SYN0408", "SYN0409", "SYN0410", "SYN0411", "SYN0412", "SYN0426", "SYN0438", "SYN0439", "SYN0440", "SYN0441", "SYN0442", "SYN0443", "SYN0444", "SYN0445", "SYN0446", "SYN0447", "SYN0448", "SYN0449", "SYN0450", "SYN0451", "SYN0452", "SYN0453", "SYN0414", "SYN0415", "SYN0416", "SYN0417", "SYN0418", "SYN0501", "SYN0537", "SYN0538", "SYN0502", "SYN0503", "SYN0504", "SYN0505",
+            "SYN0406", "SYN0407", "SYN0408", "SYN0409", "SYN0410", "SYN0411", "SYN0412", "SYN0426", "SYN0438", "SYN0439", "SYN0440", "SYN0441", "SYN0442", "SYN0443", "SYN0444", "SYN0445", "SYN0446", "SYN0447", "SYN0448", "SYN0449", "SYN0450", "SYN0451", "SYN0452", "SYN0453", "SYN0454", "SYN0455", "SYN0456", "SYN0414", "SYN0415", "SYN0416", "SYN0417", "SYN0418", "SYN0501", "SYN0537", "SYN0538", "SYN0502", "SYN0503", "SYN0504", "SYN0505",
             "SYN0005", "SYN0506", "SYN0507", "SYN0508", "SYN0509", "SYN0510", "SYN0511", "SYN0512",
             "SYN0513", "SYN0514", "SYN0515", "SYN0516", "SYN0517", "SYN0518", "SYN0519",
             "SYN0520", "SYN0521", "SYN0522", "SYN0523", "SYN0524", "SYN0525", "SYN0526",
@@ -817,16 +821,18 @@ command = "synth.map"
         // The times of the constraints come from the timer on the netlist of an earlier map.
         let mut gain_notes: Vec<Diagnostic> = Vec::new();
         let mut gain_times: Option<Vec<(BModuleId, ModuleTimes)>> = None;
+        let mut gain_drives = Vec::new();
         if gain_model.is_some() {
             if let Some(stored) = snap.design.ext::<StoredLitNets>(&LIT_NETS) {
                 let _bounds = ctx.env.live.phase("bounds");
-                let (times, _, notes) = boundary_times(ctx, &snap, bit, libs, stored)?;
+                let (times, _, notes, drives) = boundary_times(ctx, &snap, bit, libs, stored)?;
                 gain_notes = notes;
+                gain_drives = drives;
                 gain_times = Some(times);
             } else {
                 ctx.env.emit(Diagnostic::new(
                     SYN0450,
-                    "the gain map has no times: every input arrives at 0 and no output has a required time; run `synth.map` before it to give it the times of the constraints",
+                    "the gain map has no times: every input arrives at 0 and no output has a required time; run `synth.map` before it (after `design.uniquify` when a module is shared) to give it the times of the constraints",
                 ));
             }
         }
@@ -859,6 +865,7 @@ command = "synth.map"
                 let g = GainRun {
                     model,
                     times: gain_times.as_deref().unwrap_or(&[]),
+                    drives: &gain_drives,
                 };
                 map_design_gain(bit, &lib, libs, &opts, &mut t, &g, &progress)
             }

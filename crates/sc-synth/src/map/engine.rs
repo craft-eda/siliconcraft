@@ -13,6 +13,7 @@ use super::cover::{Cover, Timed, area_cover, timed_cover};
 use super::cuts::Cuts;
 use super::gain_engine::{GainEngine, GainModule};
 use super::multi::Group;
+use crate::codes::SYN0455;
 use crate::matchlib::MatchLib;
 
 /// What every engine reads, made once per module.
@@ -123,15 +124,27 @@ impl CostKind {
     /// model, which is what the delay map and the scoped maps run whatever `map.cost_model`
     /// says. The model of the gain engine is the area model: it ranks the cuts and the flop
     /// builds, and the engine reads cell areas directly.
-    #[must_use]
-    pub fn mapper<'a>(self, lib: &'a MatchLib, gain: Option<GainModule<'a>>) -> Mapper<'a> {
+    ///
+    /// # Errors
+    /// `SYN0455` for the `Gain` kind without `gain`: it is never the area engine.
+    pub fn mapper<'a>(
+        self,
+        lib: &'a MatchLib,
+        gain: Option<GainModule<'a>>,
+    ) -> Result<Mapper<'a>, Diagnostic> {
         let engine: Box<dyn CoverEngine + 'a> = match (self, gain) {
             (CostKind::Gain, Some(g)) => Box::new(GainEngine::new(g)),
-            _ => Box::new(AreaFlowEngine),
+            (CostKind::Gain, None) => {
+                return Err(Diagnostic::new(
+                    SYN0455,
+                    "`CostKind::Gain` needs the gain model and the times of the module: this entry point does not run it",
+                ));
+            }
+            (CostKind::Area, _) => Box::new(AreaFlowEngine),
         };
-        Mapper {
+        Ok(Mapper {
             engine,
             cost: Box::new(MinArea::new(lib)),
-        }
+        })
     }
 }

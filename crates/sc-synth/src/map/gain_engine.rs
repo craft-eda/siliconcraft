@@ -14,9 +14,12 @@
 //!   its priority cuts (`MatchLib::matches_all`) that lie in a gain class, one per (class, phase,
 //!   leaves);
 //! - the arrival of each source from the module times (the provider's boundary times of an
-//!   earlier netlist; 0 without them) and its drive: an ideal driver, `IDEAL_LOAD_FF` as max
-//!   load. Hu leaves the drives to the designer (p. 575); the SDC drive of an input
-//!   (`set_driving_cell`) and the class of a register's flop are not read yet (departure);
+//!   earlier netlist; 0 without them) and its drive (the designer's in Hu, p. 575): a register
+//!   output has the max load of its flop (EQ3 and EQ4 on the clock-to-output arc of the cell
+//!   of the binding), an input port with `set_driving_cell` the max load of that cell (its
+//!   class, else its own fit), an input without one is an ideal driver by the semantics of the
+//!   constraints (`IDEAL_LOAD_FF`); a cell with no usable fit leaves the source ideal with the
+//!   note `SYN0454`;
 //! - the outputs: each demanded literal that a gate has to drive, with the load of its sinks
 //!   (`netlist::demand_caps` plus `C_2pin` for each sink, the wire of a pin as for a cell
 //!   reader) and the required time of the module times, if it has one.
@@ -25,10 +28,11 @@
 //! lists its inputs in the variable order of its truth table, the cover in pin order), no wires,
 //! the Liberty area, the copies and the notes of the selection and of the passes.
 //!
-//! Departures (ours, where the paper has none): the cuts are ranked by area as for the area
-//! cover, not by arrival under the class delays; a cut that is a wire or a constant gives no
-//! match; the sources have ideal drives (above); a library without a wire-load model has
-//! `C_2pin` 0 with the note `SYN0426`.
+//! The cuts are ranked by arrival under the class delays (`ClassDelay`, the class delay `d` of
+//! each cell, no wire, no fanout term) with the area slot, as the plan's departure 1 says:
+//! the matches are cut matches, so the ranking of the cuts takes the place of the tree
+//! patterns of Hu. A cut that is a wire or a constant gives no match; a library without a
+//! wire-load model has `C_2pin` 0 with the note `SYN0426`.
 //!
 //! Serial and parallel: one cover is the ordered backward phase of Hu (see `gain.rs`), the
 //! forward phase is parallel per level, and modules run in parallel as for every cover. The
@@ -36,15 +40,17 @@
 //! and fronts, and the selected network.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use sc_api::diag::Diagnostic;
 use sc_bit::{BModuleId, Lit, NodeId};
+use sc_core::id::LibCellId;
 use sc_db::LibSet;
 use sc_db::library::Library;
 
 use super::cost::CostModel;
 use super::cover::{reduce, topological};
-use super::delay::{FS_INF, ModuleTimes};
+use super::delay::{FS_INF, Fs, MatchDelay, ModuleTimes, fs_of_ps};
 use super::engine::{CoverEngine, CoverInput, CoverResult, EngineStats};
 use super::gain::{
     ClassIndex, Drive, Fronts, GainError, GainMatch, GainNode, Leaf, Output, Problem, SelectError,
@@ -52,7 +58,8 @@ use super::gain::{
 };
 use super::gain_time::{Net, TimeError, per_pin};
 use crate::codes::{
-    SYN0426, SYN0443, SYN0444, SYN0445, SYN0446, SYN0447, SYN0448, SYN0449, SYN0453,
+    SYN0426, SYN0443, SYN0444, SYN0445, SYN0446, SYN0447, SYN0448, SYN0449, SYN0453, SYN0454,
+    SYN0456,
 };
 use crate::matchlib::dont_use::DontUse;
 use crate::matchlib::gain::{GainExclude, GainLib};
@@ -74,8 +81,10 @@ pub struct GainModel {
     /// The capacitance in fF of a sink that has no pin of its own: the input of the smallest
     /// inverter class member.
     pub c_ref_ff: f64,
-    /// The notes of the build: the cells left out of the classes and a missing wire-load model
-    /// (`SYN0426`).
+    /// The library the classes name cells of.
+    pub library: Arc<Library>,
+    /// The notes of the build: the cells left out of the classes, a missing wire-load model
+    /// (`SYN0426`) and ignored `wire_load_selection` groups (`SYN0456`).
     pub notes: Vec<Diagnostic>,
 }
 
@@ -116,6 +125,16 @@ impl GainModel {
             }
             Err(d) => return Err(vec![d]),
         };
+        if !library.wire_loads.selections.is_empty() {
+            notes.push(Diagnostic::new(
+                SYN0456,
+                format!(
+                    "library `{}` has {} `wire_load_selection` group(s), which are ignored: the design area is not known at the map, so the default wire-load model gives `C_2pin`",
+                    library.name,
+                    library.wire_loads.selections.len()
+                ),
+            ));
+        }
         let c_ref_ff = classes
             .classes
             .iter()
@@ -128,10 +147,14 @@ impl GainModel {
             index,
             c2pin_ff,
             c_ref_ff,
+            library: Arc::clone(&one.library),
             notes,
         })
     }
 }
+
+/// The driving cells of the inputs of one module: module, then input literal, cell and output pin.
+pub type InputDrives = (BModuleId, Vec<(Lit, LibCellId, u16)>);
 
 /// What a gain map reads: the model and the times of the modules.
 #[derive(Clone, Copy)]
@@ -141,9 +164,20 @@ pub struct GainRun<'a> {
     /// The times of the modules, ascending by module; a module without an entry has inputs at 0
     /// and unconstrained outputs. Empty without an earlier netlist.
     pub times: &'a [(BModuleId, ModuleTimes)],
+    /// The cell that drives each input port with `set_driving_cell` and its output pin, per
+    /// module ascending, each list ascending by literal.
+    pub drives: &'a [InputDrives],
 }
 
 impl GainRun<'_> {
+    /// The driving cells of the inputs of module `m`.
+    #[must_use]
+    pub fn drives_of(&self, m: BModuleId) -> &[(Lit, LibCellId, u16)] {
+        self.drives
+            .binary_search_by_key(&m.raw(), |e| e.0.raw())
+            .map_or(&[], |i| self.drives[i].1.as_slice())
+    }
+
     /// The times of module `m`.
     #[must_use]
     pub fn of(&self, m: BModuleId) -> Option<&ModuleTimes> {
@@ -163,6 +197,38 @@ pub struct GainModule<'a> {
     pub times: Option<&'a ModuleTimes>,
     /// The capacitance of the sink of each demand, by position (`netlist::demand_caps`).
     pub caps: &'a [f64],
+    /// The driving cell and output pin of the inputs with `set_driving_cell`, ascending by
+    /// literal.
+    pub drives: &'a [(Lit, LibCellId, u16)],
+    /// The register outputs: node, cell and output pin of the binding, ascending by node.
+    pub regs: &'a [(u32, LibCellId, u16)],
+}
+
+/// The delay of a match under the gain classes: the class delay `d` of the cell, in fs; a cell
+/// in no class is no candidate. No wire and no fanout term: `d` is Hu's delay of a stage at its
+/// target gain. It ranks the cuts of the gain engine.
+pub struct ClassDelay<'a> {
+    /// The model.
+    pub model: &'a GainModel,
+}
+
+impl MatchDelay for ClassDelay<'_> {
+    fn name(&self) -> &'static str {
+        "gain classes"
+    }
+
+    fn pin_delay(&self, cell: LibCellId, _pin: u16, _load_ff: f64) -> Option<Fs> {
+        let c = self.model.index.class_of(cell)?;
+        fs_of_ps(self.model.classes.classes.get(c as usize)?.delay_ps)
+    }
+
+    fn fanout_delay(&self, _load_ff: f64, _cell: LibCellId) -> Fs {
+        0
+    }
+
+    fn c_ref_ff(&self) -> f64 {
+        self.model.c_ref_ff
+    }
 }
 
 /// The gain-based mapper.
@@ -178,31 +244,42 @@ impl<'a> GainEngine<'a> {
     }
 }
 
-/// The diagnostic of a forward-phase error.
+/// The diagnostic of a forward-phase error in module `module`; `raw` gives the node of the
+/// design for a dense index.
 #[must_use]
-pub fn gain_diagnostic(e: &GainError) -> Diagnostic {
+pub fn gain_diagnostic(e: &GainError, module: &str, raw: impl Fn(u32) -> u32) -> Diagnostic {
     match e {
         GainError::BadWireCap(c) => Diagnostic::new(
             SYN0443,
-            format!("the wire capacitance of the gain mapper is {c} fF"),
+            format!("module `{module}`: the wire capacitance of the gain mapper is {c} fF"),
         ),
         GainError::BadDrive { node } => Diagnostic::new(
             SYN0444,
-            format!("the source node {node} of the gain mapper has an invalid drive"),
+            format!(
+                "module `{module}`: the source node {} of the gain mapper has an invalid drive",
+                raw(*node)
+            ),
         ),
         GainError::BadMatch { node, index } => Diagnostic::new(
             SYN0445,
-            format!("match {index} of node {node} of the gain mapper is malformed"),
+            format!(
+                "module `{module}`: match {index} of node {} of the gain mapper is malformed",
+                raw(*node)
+            ),
         ),
         GainError::NotTopological { node, leaf } => Diagnostic::new(
             SYN0446,
             format!(
-                "node {node} of the gain mapper has the leaf {leaf}, which is not an earlier node"
+                "module `{module}`: node {} of the gain mapper has the leaf {}, which is not an earlier node",
+                raw(*node),
+                raw(*leaf)
             ),
         ),
         GainError::BadClass { class } => Diagnostic::new(
             SYN0447,
-            format!("gain class {class} has a delay that is not finite and above 0"),
+            format!(
+                "module `{module}`: gain class {class} has a delay that is not finite and above 0"
+            ),
         ),
     }
 }
@@ -288,14 +365,42 @@ impl CoverEngine for GainEngine<'_> {
             .map(|(d, &n)| (n, u32::try_from(d).unwrap_or(u32::MAX)))
             .collect();
         let mut nodes: Vec<GainNode> = Vec::with_capacity(raw.len());
+        let mut unfit: Vec<u32> = Vec::new();
         for &n in raw.iter().take(sources) {
             let lit = Lit::new(NodeId::new(n), false);
             let arrival = self.module.times.and_then(|t| t.arrival(lit)).unwrap_or(0);
+            // The cell that drives the source: the flop of a register output, else the
+            // driving cell of an input port; none is an ideal driver.
+            let cell = self
+                .module
+                .regs
+                .binary_search_by_key(&n, |r| r.0)
+                .ok()
+                .map(|i| (self.module.regs[i].1, self.module.regs[i].2))
+                .or_else(|| {
+                    self.module
+                        .drives
+                        .binary_search_by_key(&lit.raw(), |d| d.0.raw())
+                        .ok()
+                        .map(|i| (self.module.drives[i].1, self.module.drives[i].2))
+                });
+            let max_load_ff = match cell {
+                None => IDEAL_LOAD_FF,
+                Some((c, out)) => {
+                    let master = model.library.masters.get(c.index());
+                    master
+                        .and_then(|m| model.classes.drive_load_ff(c, m, out))
+                        .unwrap_or_else(|| {
+                            unfit.push(n);
+                            IDEAL_LOAD_FF
+                        })
+                }
+            };
             nodes.push(GainNode {
                 inputs: [
                     Some(Drive {
                         arrival_ps: fs_to_ps(arrival),
-                        max_load_ff: IDEAL_LOAD_FF,
+                        max_load_ff,
                     }),
                     None,
                 ],
@@ -372,8 +477,8 @@ impl CoverEngine for GainEngine<'_> {
                 matches,
             });
         }
-        let fronts: Fronts =
-            forward(&model.classes, &nodes, model.c2pin_ff).map_err(|e| gain_diagnostic(&e))?;
+        let fronts: Fronts = forward(&model.classes, &nodes, model.c2pin_ff)
+            .map_err(|e| gain_diagnostic(&e, name, |d| raw[d as usize]))?;
         // The outputs: one per demanded signal that a gate has to drive, in the order of the
         // first demand. A demand on a wire reads the signal the wire leads to; a constant and
         // the true phase of a source need no gate.
@@ -383,7 +488,7 @@ impl CoverEngine for GainEngine<'_> {
         for (i, d) in input.demands.iter().enumerate() {
             let (r, f) = resolve(d.node().raw(), d.is_compl());
             let target = Lit::new(NodeId::new(r), f);
-            if target != *d && !wires.iter().any(|w| w.0 == *d) {
+            if target != *d {
                 wires.push((*d, target));
             }
             let Some(&dense) = dense_of.get(&r) else {
@@ -393,17 +498,23 @@ impl CoverEngine for GainEngine<'_> {
                 continue;
             }
             let cap = self.module.caps.get(i).copied().unwrap_or(model.c_ref_ff) + model.c2pin_ff;
-            if let Some(&o) = at.get(&target.raw()) {
-                outputs[o].load_ff += cap;
-                continue;
-            }
-            at.insert(target.raw(), outputs.len());
+            // The demands that lead to one signal (a wire and its target) share an output:
+            // the loads add and the earliest required time holds.
             let required_ps = self
                 .module
                 .times
                 .map(|t| t.required(*d))
                 .filter(|&r| r != FS_INF)
                 .map(fs_to_ps);
+            if let Some(&o) = at.get(&target.raw()) {
+                outputs[o].load_ff += cap;
+                outputs[o].required_ps = match (outputs[o].required_ps, required_ps) {
+                    (Some(a), Some(b)) => Some(a.min(b)),
+                    (a, b) => a.or(b),
+                };
+                continue;
+            }
+            at.insert(target.raw(), outputs.len());
             outputs.push(Output {
                 node: dense,
                 phase: u8::from(f),
@@ -412,6 +523,7 @@ impl CoverEngine for GainEngine<'_> {
             });
         }
         wires.sort_by_key(|w| w.0.raw());
+        wires.dedup_by_key(|w| w.0.raw());
         let area = |c| lib.cell_area(c).unwrap_or(0.0);
         let p = Problem {
             lib: &model.classes,
@@ -424,6 +536,22 @@ impl CoverEngine for GainEngine<'_> {
         let chosen =
             select_refined(&p).map_err(|e| select_diagnostic(&e, name, |d| raw[d as usize]))?;
         let mut raised: Vec<Diagnostic> = chosen.notes().to_vec();
+        if !unfit.is_empty() {
+            raised.insert(
+                0,
+                Diagnostic::new(
+                    SYN0454,
+                    format!(
+                        "module `{name}`: the driving cell or flop of source node(s) {} has no usable fit in the gain model; the source drives as an ideal driver",
+                        unfit
+                            .iter()
+                            .map(u32::to_string)
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ),
+                ),
+            );
+        }
         let wire = per_pin(model.c2pin_ff);
         let mut net =
             Net::from_selection(&p, &chosen, &wire).map_err(|e: TimeError| e.diagnostic())?;

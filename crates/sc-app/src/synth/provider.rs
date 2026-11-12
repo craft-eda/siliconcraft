@@ -698,6 +698,7 @@ impl TimingProvider for NetlistTiming {
             .collect();
         let (mut inputs, mut arrival) = (Vec::new(), Vec::new());
         let (mut outputs, mut required, mut load) = (Vec::new(), Vec::new(), Vec::new());
+        let mut cells = Vec::new();
         let mut partial = 0u64;
         for &(lit, net) in &e.nets {
             job.check()?;
@@ -710,6 +711,13 @@ impl TimingProvider for NetlistTiming {
                 } else {
                     self.arrival(driver)?
                 });
+                if driver != NONE
+                    && let Some((cell, pin)) = [Rf::Rise, Rf::Fall]
+                        .into_iter()
+                        .find_map(|rf| self.timer.driving_cell(VertexId(driver), rf))
+                {
+                    cells.push((lit, cell, pin));
+                }
                 continue;
             }
             let (sinks, outside) = self.cut_sinks(&e, &gates, net, f, driver);
@@ -764,6 +772,7 @@ impl TimingProvider for NetlistTiming {
             outputs,
             required,
             load,
+            drives: cells,
         })
     }
 
@@ -1000,6 +1009,7 @@ impl NetlistTiming {
             outputs: outputs.to_vec(),
             required,
             load,
+            drives: Vec::new(),
         })
     }
 }
