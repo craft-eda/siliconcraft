@@ -3,7 +3,7 @@
 use sc_core::geom::{Point, Rect};
 use sc_db::library::{Direction, Layer, LayerKind, LayerRules};
 use sc_drc::shape::rect;
-use sc_drc::{Class, Engine, Owner, Partition, Rule, Scope, Shape, Tech};
+use sc_drc::{Class, Engine, Measure, Owner, Partition, Rule, Scope, Shape, Tech};
 
 /// `m1` (horizontal), `v1` (cut) and `m2` (vertical), all 100 wide, 1000 DBU per micron.
 pub fn layers() -> Vec<Layer> {
@@ -45,6 +45,16 @@ pub fn wire(layer: u16, net: u32, x0: i32, y0: i32, x1: i32, y1: i32) -> Shape {
 /// The violations of a full check: rule, layer and rectangle.
 pub fn check(t: &Tech, shapes: &[Shape]) -> Vec<(Rule, u16, Rect)> {
     check_in(t, shapes, Scope::Routed)
+}
+
+/// The violations of a full check: rule and measure.
+pub fn measures(t: &Tech, shapes: &[Shape]) -> Vec<(Rule, Option<Measure>)> {
+    let (e, _) = Engine::build(t.clone(), shapes.to_vec(), Scope::Routed).unwrap();
+    sc_drc::check_full(&e, Partition::Adaptive)
+        .unwrap()
+        .into_iter()
+        .map(|v| (v.rule, v.measure))
+        .collect()
 }
 
 /// [`check`] in a scope.

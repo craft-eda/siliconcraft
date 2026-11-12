@@ -20,7 +20,7 @@ use crate::engine::{Engine, Poly};
 use crate::poly::{self, Dir, Edge, Piece};
 use crate::rules::Side;
 use crate::shape::Owner;
-use crate::violation::{Rule, Violation};
+use crate::violation::{Measure, Rule, Violation};
 use sc_db::library::LayerKind;
 
 /// A maximal rectangle with its polygon.
@@ -346,6 +346,7 @@ impl Engine {
                     rect: marker,
                     rule: Rule::NsMetal,
                     owners: [Some(a.owner), None],
+                    measure: None,
                 });
             }
             return Some(Violation {
@@ -353,6 +354,7 @@ impl Engine {
                 rect: marker,
                 rule: Rule::Short,
                 owners: pair((a.owner, b.owner)),
+                measure: None,
             });
         }
         let prl = px.max(py);
@@ -374,6 +376,7 @@ impl Engine {
             rect: marker,
             rule: Rule::MetalSpacing,
             owners: pair((a.owner, b.owner)),
+            measure: Some(Measure::gap(req, dx, dy)),
         })
     }
 
@@ -423,23 +426,40 @@ impl Engine {
         let l = p.layer as usize;
         let t = &self.tech.layers[l];
         let one = [Some(p.owner), None];
-        let mut push = |rule: Rule, rect: Rect| {
+        let mut push = |rule: Rule, rect: Rect, measure: Option<Measure>| {
             out.push(Violation {
                 layer: p.layer,
                 rect,
                 rule,
                 owners: one,
+                measure,
             });
         };
         if let Some(mw) = t.min_width.map(i64::from) {
             for s in &p.geom.slices_h {
                 if s.rect.width() < mw && !s.fixed {
-                    push(Rule::MinWidth, s.rect);
+                    let value = s.rect.width();
+                    push(
+                        Rule::MinWidth,
+                        s.rect,
+                        Some(Measure::Width {
+                            required: mw,
+                            value,
+                        }),
+                    );
                 }
             }
             for s in &p.geom.slices_v {
                 if s.rect.height() < mw && !s.fixed {
-                    push(Rule::MinWidth, s.rect);
+                    let value = s.rect.height();
+                    push(
+                        Rule::MinWidth,
+                        s.rect,
+                        Some(Measure::Width {
+                            required: mw,
+                            value,
+                        }),
+                    );
                 }
             }
         }
@@ -448,19 +468,33 @@ impl Engine {
             && p.geom.area < a
             && !fixed_edge
         {
-            push(Rule::MinArea, p.bbox);
+            push(
+                Rule::MinArea,
+                p.bbox,
+                Some(Measure::Area {
+                    required: a,
+                    value: p.geom.area,
+                }),
+            );
         }
         for &req in &t.min_enclosed_area {
             for h in &p.geom.holes {
                 if h.area < req {
-                    push(Rule::MinEnclosedArea, h.bbox);
+                    push(
+                        Rule::MinEnclosedArea,
+                        h.bbox,
+                        Some(Measure::Area {
+                            required: req,
+                            value: h.area,
+                        }),
+                    );
                 }
             }
         }
         for ms in &t.min_step {
             for lp in &p.geom.loops {
                 min_step(lp, i64::from(ms.length), ms.max_edges, &mut |r| {
-                    push(Rule::MinStep, r);
+                    push(Rule::MinStep, r, None);
                 });
             }
         }
@@ -469,7 +503,7 @@ impl Engine {
             for m in &p.geom.maxrects {
                 let r = m.rect;
                 if !m.fixed && [r.lo.x, r.lo.y, r.hi.x, r.hi.y].iter().any(|v| v % g != 0) {
-                    push(Rule::OffGrid, r);
+                    push(Rule::OffGrid, r, None);
                 }
             }
         }
@@ -508,6 +542,7 @@ impl Engine {
                     rect: marker,
                     rule: Rule::CutShort,
                     owners: pair((a.owner, b.owner)),
+                    measure: None,
                 });
                 return;
             }
@@ -530,6 +565,8 @@ impl Engine {
                         rect: marker,
                         rule: Rule::CutSpacing,
                         owners: pair((a.owner, b.owner)),
+                        // A centre to centre distance is in half units; it has no measure.
+                        measure: (!r.center_to_center).then(|| Measure::gap(s, dx, dy)),
                     });
                 }
             }
@@ -539,6 +576,7 @@ impl Engine {
                     rect: marker,
                     rule: Rule::CutClassSpacing,
                     owners: pair((a.owner, b.owner)),
+                    measure: None,
                 });
             }
         });
@@ -582,6 +620,7 @@ impl Engine {
                     rect: cut,
                     rule: Rule::Enclosure,
                     owners: [Some(c.owner), None],
+                    measure: None,
                 });
             }
         }

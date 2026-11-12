@@ -12,5 +12,6 @@ mod common;
 mod engine;
 mod index;
 mod lef58;
+mod measure;
 mod rules;
 mod store;

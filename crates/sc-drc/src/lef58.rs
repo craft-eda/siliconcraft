@@ -18,7 +18,7 @@ use crate::engine::{Engine, Poly};
 use crate::poly::{self, Dir, Edge};
 use crate::rules::Eol;
 use crate::shape::Owner;
-use crate::violation::{Rule, Violation};
+use crate::violation::{Measure, Rule, Violation};
 
 /// A rectangle from two points in any order.
 fn span(a: Point, b: Point) -> Rect {
@@ -63,6 +63,16 @@ fn sliver(e: &Edge) -> Rect {
 
 /// True when an edge of this direction runs across a layer of `horizontal` preferred direction:
 /// the side of a wire, whose end of line is in the wrong direction.
+/// Whether an end-of-line rule applies to a line end and the edge it faces.
+enum EolHit {
+    /// It does not.
+    No,
+    /// By a short parallel run length beyond the space: there is no distance to show.
+    RunLength,
+    /// The gap is below the space.
+    Gap(Measure),
+}
+
 fn wrong_dir(d: Dir, horizontal: bool) -> bool {
     matches!(d, Dir::E | Dir::W) == horizontal
 }
@@ -348,9 +358,14 @@ impl Engine {
             {
                 has_route = self.active_in(layer, owner, c);
             }
-            if !has_route || !Self::eol_applies(&e, &o, r, horizontal) {
+            if !has_route {
                 continue;
             }
+            let measure = match Self::eol_applies(&e, &o, r, horizontal) {
+                EolHit::No => continue,
+                EolHit::RunLength => None,
+                EolHit::Gap(m) => Some(m),
+            };
             // The space between the line end and the edge it faces.
             let marker = between(sliver(&e), sliver(&o));
             let mut probe = marker;
@@ -369,13 +384,19 @@ impl Engine {
                 rect: marker,
                 rule,
                 owners: pair((poly.owner, owner)),
+                measure,
             });
         }
     }
 
     /// The distance test of the reference checker between a line end and the edge it faces.
-    fn eol_applies(e: &Edge, o: &Edge, r: &Eol, horizontal: bool) -> bool {
+    fn eol_applies(e: &Edge, o: &Edge, r: &Eol, horizontal: bool) -> EolHit {
         let along = matches!(e.dir, Dir::E | Dir::W);
+        let gap = if along {
+            (i64::from(e.a.y) - i64::from(o.a.y)).abs()
+        } else {
+            (i64::from(e.a.x) - i64::from(o.a.x)).abs()
+        };
         if let Some((_, end_prl)) = r.end_prl {
             let (a, b) = (e.a, o.a);
             let across = if along {
@@ -395,11 +416,18 @@ impl Engine {
                 } else {
                     i64::from(eh.y.min(oh.y)) - i64::from(el.y.max(ol.y))
                 };
-                return prl > 0 && prl <= i64::from(end_prl);
+                return if prl > 0 && prl <= i64::from(end_prl) {
+                    EolHit::RunLength
+                } else {
+                    EolHit::No
+                };
             }
         }
         if !r.lef58 {
-            return true;
+            return EolHit::Gap(Measure::Spacing {
+                required: i64::from(r.space),
+                value: gap,
+            });
         }
         let mut space = i64::from(
             r.wrong_dir_space
@@ -423,10 +451,13 @@ impl Engine {
         }
         let (dx, px) = axis(r1.lo.x, r1.hi.x, r2.lo.x, r2.hi.x);
         let (dy, py) = axis(r1.lo.y, r1.hi.y, r2.lo.y, r2.hi.y);
-        if (dx == 0 && dy == 0) || px.max(py) <= 0 {
-            return false;
+        if (dx == 0 && dy == 0) || px.max(py) <= 0 || dx.max(dy) >= space {
+            return EolHit::No;
         }
-        dx.max(dy) < space
+        EolHit::Gap(Measure::Spacing {
+            required: space,
+            value: dx.max(dy),
+        })
     }
 
     /// `LEF58_EOLKEEPOUT` of a line end.
@@ -582,6 +613,7 @@ impl Engine {
                 rect: between(edge, part),
                 rule: Rule::EolKeepOut,
                 owners: pair((poly.owner, owner)),
+                measure: None,
             });
         };
         if r.corner_only {
@@ -733,6 +765,14 @@ impl Engine {
                         rect: marker,
                         rule: Rule::CornerSpacing,
                         owners: pair((owner, other)),
+                        measure: Some(if matches!(only, Some(ConvexOnly::CornerToCorner)) {
+                            Measure::gap(req, marker.width(), marker.height())
+                        } else {
+                            Measure::Spacing {
+                                required: req,
+                                value: long,
+                            }
+                        }),
                     });
                     break;
                 }
@@ -797,6 +837,7 @@ impl Engine {
                         rect: m.rect,
                         rule: Rule::RectOnly,
                         owners: [Some(p.owner), None],
+                        measure: None,
                     });
                 }
             }
@@ -869,6 +910,7 @@ impl Engine {
                             rect: marker,
                             rule: Rule::MinimumCut,
                             owners: [Some(owner), None],
+                            measure: None,
                         });
                     }
                 }
@@ -1072,6 +1114,7 @@ impl Engine {
                     rect: c,
                     rule: Rule::CutClassEnclosure,
                     owners: [Some(owner), None],
+                    measure: None,
                 });
             }
         }

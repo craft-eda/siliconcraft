@@ -48,7 +48,7 @@ pub use partition::Partition;
 pub use rules::Tech;
 pub use shape::{Class, Owner, Scope, Shape};
 pub use store::{Store, Tiled, check_tiled};
-pub use violation::{Rule, Violation};
+pub use violation::{Measure, Rule, Violation};
 
 use sc_api::diag::Diagnostic;
 use sc_core::geom::Rect;

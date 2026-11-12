@@ -4167,6 +4167,7 @@ mod tests {
             rect: rect(k as i32 * 10, 0, k as i32 * 10 + 5, 5),
             rule: Rule::ALL[(k as usize * 7) % Rule::ALL.len()],
             owners: [None, None],
+            measure: None,
         }
     }
 
@@ -4399,6 +4400,7 @@ mod tests {
             rect: rect(x, y, x + 10, y + 10),
             rule: Rule::Short,
             owners: [Some(Owner::Net(1)), Some(Owner::Net(2))],
+            measure: None,
         }
     }
 

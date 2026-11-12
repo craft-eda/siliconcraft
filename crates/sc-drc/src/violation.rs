@@ -99,6 +99,32 @@ impl Rule {
         }
     }
 
+    /// The name a viewer shows: the name of the kind in upper camel case, `MetalSpacing`.
+    #[must_use]
+    pub fn title(self) -> &'static str {
+        match self {
+            Rule::Short => "Short",
+            Rule::CutShort => "CutShort",
+            Rule::MinWidth => "MinWidth",
+            Rule::MetalSpacing => "MetalSpacing",
+            Rule::EolSpacing => "EolSpacing",
+            Rule::CutSpacing => "CutSpacing",
+            Rule::Enclosure => "Enclosure",
+            Rule::MinArea => "MinArea",
+            Rule::MinEnclosedArea => "MinEnclosedArea",
+            Rule::MinStep => "MinStep",
+            Rule::OffGrid => "OffGrid",
+            Rule::NsMetal => "NsMetal",
+            Rule::Lef58Eol => "Lef58Eol",
+            Rule::EolKeepOut => "EolKeepOut",
+            Rule::CornerSpacing => "CornerSpacing",
+            Rule::RectOnly => "RectOnly",
+            Rule::CutClassSpacing => "CutClassSpacing",
+            Rule::CutClassEnclosure => "CutClassEnclosure",
+            Rule::MinimumCut => "MinimumCut",
+        }
+    }
+
     /// A short name.
     #[must_use]
     pub fn name(self) -> &'static str {
@@ -126,6 +152,59 @@ impl Rule {
     }
 }
 
+/// What a check measured and what the rule requires, in whole database units so a violation
+/// stays exact and ordered. The required value comes first in each kind, so of two violations
+/// that differ only here the larger requirement sorts last.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Measure {
+    /// A distance along one axis, in DBU.
+    Spacing {
+        /// The rule's distance.
+        required: i64,
+        /// The distance found.
+        value: i64,
+    },
+    /// A distance between corners: the found distance is `hypot(dx, dy)`, in DBU.
+    Diagonal {
+        /// The rule's distance.
+        required: i64,
+        /// The distance found along x.
+        dx: i64,
+        /// The distance found along y.
+        dy: i64,
+    },
+    /// A width, in DBU.
+    Width {
+        /// The rule's width.
+        required: i64,
+        /// The width found.
+        value: i64,
+    },
+    /// An area, in DBU squared.
+    Area {
+        /// The rule's area.
+        required: i64,
+        /// The area found.
+        value: i64,
+    },
+}
+
+impl Measure {
+    /// The spacing between two rectangles `dx` and `dy` apart: along one axis when one of them
+    /// is zero, else between corners.
+    #[must_use]
+    pub fn gap(required: i64, dx: i64, dy: i64) -> Measure {
+        if dx == 0 || dy == 0 {
+            Measure::Spacing {
+                required,
+                value: dx.max(dy),
+            }
+        } else {
+            Measure::Diagonal { required, dx, dy }
+        }
+    }
+}
+
 /// One violation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Violation {
@@ -137,10 +216,22 @@ pub struct Violation {
     pub rule: Rule,
     /// The owners: one for a shape rule, two (in order) for a pair rule.
     pub owners: [Option<Owner>; 2],
+    /// The measured and the required value, for the rules that compare one number with a
+    /// limit: metal spacing, end-of-line spacing, edge-to-edge cut spacing, corner spacing,
+    /// minimum width, minimum area and minimum enclosed area. `None` for the others.
+    pub measure: Option<Measure>,
 }
 
-/// Sorts `v` and drops repeats of one (rule, layer, rectangle, owners).
+/// Sorts `v` and keeps one violation per (layer, rectangle, rule, owners): the one with the
+/// largest requirement.
 pub fn canonical(v: &mut Vec<Violation>) {
     sc_kernel::sort_by_key(v, |x| *x);
-    v.dedup();
+    v.dedup_by(|later, kept| {
+        let same = (later.layer, later.rect, later.rule, later.owners)
+            == (kept.layer, kept.rect, kept.rule, kept.owners);
+        if same {
+            *kept = *later;
+        }
+        same
+    });
 }
