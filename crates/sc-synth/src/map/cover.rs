@@ -61,6 +61,12 @@ use crate::timing::WireModel;
 /// A cell has one output, or several (a full or half adder): each output that a signal reads is
 /// a root, and the outputs are the output pins of the master in pin order, counted from 0
 /// (`out`). An output that nothing reads is not a root and stays unconnected in the netlist.
+///
+/// A literal may be driven by several copies of a gate (a duplicated gate: each copy has the
+/// same cell and function and its own readers). A copy is named by its root literal and its
+/// `copy` number, counted from 0; the cover lists the gates ascending by (root, copy). A
+/// consumer that names no copy reads copy 0: output ports, registers, tri-state cells and the
+/// demands of the cover. A gate reads copy 0 of an input unless `input_copies` says otherwise.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Gate {
     /// The literal that the first connected output of the cell carries: `Lit::new(n, false)` is
@@ -78,6 +84,14 @@ pub struct Gate {
     /// The other connected outputs: position among the output pins of the master (ascending,
     /// each above `root_out`) and the literal. Empty for a cell with one output; no allocation.
     pub partners: Vec<(u8, Lit)>,
+    /// The copy of the root that this gate is, counted from 0. All outputs of a cell with
+    /// several outputs are of this copy.
+    pub copy: u16,
+    /// The copy of the driver of each input, one per input: input `i` reads copy
+    /// `input_copies[i]` of the gate that drives `inputs[i]`. Empty: every input reads copy 0
+    /// (a cover without copies, no allocation). A copy of a literal that no gate drives
+    /// is a source: only copy 0 exists.
+    pub input_copies: Vec<u16>,
 }
 
 impl Gate {
@@ -90,6 +104,21 @@ impl Gate {
             inputs,
             root_out: 0,
             partners: Vec::new(),
+            copy: 0,
+            input_copies: Vec::new(),
+        }
+    }
+
+    /// The copy of the driver of input `i` that this gate reads: 0 without `input_copies`.
+    /// With `input_copies` of another length than `inputs` the writer refuses the gate
+    /// (`SYN0538`); a position past the end names copy `u16::MAX`, which no gate drives, so a
+    /// lookup fails and never reads copy 0 by mistake.
+    #[must_use]
+    pub fn input_copy(&self, i: usize) -> u16 {
+        if self.input_copies.is_empty() {
+            0
+        } else {
+            self.input_copies.get(i).copied().unwrap_or(u16::MAX)
         }
     }
 
@@ -128,8 +157,9 @@ impl Gate {
 /// `synth.insert_ties` after mapping.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Cover {
-    /// The cells, ascending by `root` (a cell with several outputs stands at its first root).
-    /// A root appears once, in all cells together.
+    /// The cells, ascending by (`root`, `copy`) (a cell with several outputs stands at its
+    /// first root). A root appears once for each of its copies, in all cells together; a
+    /// mapper that makes no copies has copy 0 only.
     pub gates: Vec<Gate>,
     /// The wires: a literal of a node that is implemented by a plain connection, and the
     /// literal of the signal it is connected to. Ascending by the first literal. See
@@ -1772,6 +1802,8 @@ impl<'a> State<'a> {
                     .collect(),
                 root_out: o[0].0,
                 partners: o[1..].to_vec(),
+                copy: 0,
+                input_copies: Vec::new(),
             });
         }
         gates.sort_by_key(|g| g.root.raw());

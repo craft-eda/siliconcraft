@@ -451,6 +451,8 @@ pub fn cover_region(
                 inputs: g.inputs.iter().map(|&x| t(x)).collect(),
                 root_out: g.root_out,
                 partners: g.partners.iter().map(|&(p, x)| (p, t(x))).collect(),
+                copy: g.copy,
+                input_copies: g.input_copies.clone(),
             })
             .collect(),
         wires: cover.wires.iter().map(|&(x, y)| (t(x), t(y))).collect(),
@@ -586,6 +588,16 @@ pub fn splice(
             };
             new_net.insert(root.raw(), n);
         }
+    }
+    if let Some(g) = cover
+        .gates
+        .iter()
+        .find(|g| g.copy != 0 || g.input_copies.iter().any(|&c| c != 0))
+    {
+        return Err(err(format!(
+            "the region cover has a copy of the gate of literal {}, which a splice does not take",
+            g.root.raw()
+        )));
     }
     let mut created = Vec::with_capacity(cover.gates.len());
     for g in &cover.gates {

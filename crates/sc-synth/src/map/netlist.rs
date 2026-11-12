@@ -34,7 +34,7 @@ use super::delay::{Loads, ModuleTimes};
 use super::seq::{DemandSink, SeqMap};
 use crate::codes::{
     SYN0501, SYN0502, SYN0503, SYN0504, SYN0505, SYN0508, SYN0509, SYN0510, SYN0511, SYN0512,
-    SYN0513, SYN0534,
+    SYN0513, SYN0534, SYN0538,
 };
 use crate::matchlib::{comb_outputs, comb_pins};
 use crate::timing::{LitNets, ModuleNets};
@@ -237,7 +237,8 @@ pub fn demand_caps(
 /// the pins of the cells that read it (the master pins of `gate_pins`, at their library
 /// capacitance) plus the capacitance of the sink of each demand (`caps`, as [`demand_caps`], in
 /// the order of `demands`; a demand is read from the signal that drives it; one `c_ref` without
-/// `caps`).
+/// `caps`). The copies of a gate count as one net here: the mapper sees nodes. See
+/// [`cover_copy_loads`] for the load of each copy.
 #[must_use]
 pub fn cover_loads(
     cover: &Cover,
@@ -246,22 +247,42 @@ pub fn cover_loads(
     caps: Option<&[f64]>,
     c_ref: f64,
 ) -> Loads {
-    let mut sinks: Vec<(Lit, f64)> = Vec::new();
+    Loads::from_sinks(
+        cover_copy_loads(cover, libs, demands, caps, c_ref)
+            .into_iter()
+            .map(|(l, _, c)| (l, c)),
+    )
+}
+
+/// The load in fF of each net of `cover` by literal and copy, ascending by (literal, copy): the
+/// pins that read copy `c` of a literal (a gate reads the copy its `input_copies` name, a
+/// demand reads copy 0) and nothing else. One row for each net that has a reader.
+#[must_use]
+pub fn cover_copy_loads(
+    cover: &Cover,
+    libs: &LibSet,
+    demands: &[Lit],
+    caps: Option<&[f64]>,
+    c_ref: f64,
+) -> Vec<(Lit, u16, f64)> {
+    let mut by: BTreeMap<(u32, u16), f64> = BTreeMap::new();
     for g in &cover.gates {
         let m = libs.master(g.cell);
         let Some((ins, _)) = gate_pins(m) else {
             continue;
         };
-        for (pin, lit) in ins.iter().zip(&g.inputs) {
+        for (i, (pin, lit)) in ins.iter().zip(&g.inputs).enumerate() {
             let c = m.pins.get(usize::from(*pin)).map_or(c_ref, |p| p.cap_ff);
-            sinks.push((*lit, c));
+            *by.entry((lit.raw(), g.input_copy(i))).or_insert(0.0) += c;
         }
     }
     for (i, d) in demands.iter().enumerate() {
         let c = caps.and_then(|c| c.get(i)).copied().unwrap_or(c_ref);
-        sinks.push((cover.driver(*d), c));
+        *by.entry((cover.driver(*d).raw(), 0)).or_insert(0.0) += c;
     }
-    Loads::from_sinks(sinks)
+    by.into_iter()
+        .map(|((l, k), c)| (Lit::from_raw(l), k, c))
+        .collect()
 }
 
 fn tri_of(ir: &BitIr, m: BModuleId, t: TriId, libs: &LibSet) -> Result<TriShape, Diagnostic> {
@@ -377,6 +398,7 @@ pub fn write(
             dm: ids[&m.raw()],
             ids: &ids,
             nets: BTreeMap::new(),
+            copy_nets: BTreeMap::new(),
             tri_nets: BTreeMap::new(),
             callees: BTreeMap::new(),
             roots: cover
@@ -400,14 +422,24 @@ pub fn write(
                 nets.entry(x.raw()).or_insert(n);
             }
         }
+        // The nets of the copies of a gate follow the net of copy 0 of their literal, in copy
+        // order; a wire carries copy 0.
+        let mut rows: Vec<(u32, u16, NetId)> = nets.iter().map(|(&l, &n)| (l, 0, n)).collect();
+        if !w.copy_nets.is_empty() {
+            rows.extend(w.copy_nets.iter().map(|(&(l, c), &n)| (l, c, n)));
+            rows.sort_by_key(|r| (r.0, r.1));
+        }
         stats.lit_nets.modules.push(ModuleNets {
             bit: m,
             module: w.dm,
-            nets: nets.iter().map(|(&l, &n)| (Lit::from_raw(l), n)).collect(),
+            nets: rows
+                .into_iter()
+                .map(|(l, _, n)| (Lit::from_raw(l), n))
+                .collect(),
             gates: {
                 let mut rows = std::mem::take(&mut w.gate_insts);
-                rows.sort_by_key(|r| r.0.raw());
-                rows
+                rows.sort_by_key(|r| (r.0.raw(), r.1));
+                rows.into_iter().map(|(l, _, i)| (l, i)).collect()
             },
         });
         stats.modules += 1;
@@ -502,8 +534,12 @@ struct Mw<'a> {
     m: BModuleId,
     dm: ModuleId,
     ids: &'a BTreeMap<u32, ModuleId>,
-    /// The net of each signal, by the raw literal.
+    /// The net of each signal, by the raw literal; of a root with copies of its gate, the net
+    /// of copy 0.
     nets: BTreeMap<u32, NetId>,
+    /// The nets of the copies of a gate above copy 0, by the raw literal of the root and the
+    /// copy.
+    copy_nets: BTreeMap<(u32, u16), NetId>,
     /// The net of each tri-state port bit, by the row.
     tri_nets: BTreeMap<u32, NetId>,
     /// The ports of each module that is instantiated here: inputs, then outputs.
@@ -517,9 +553,9 @@ struct Mw<'a> {
     names: Names,
     scalar: BTreeSet<String>,
     module: String,
-    /// The gate of each cover root, one row per root (a cell with several outputs has a row for
-    /// each), sorted ascending by literal before it is stored.
-    gate_insts: Vec<(Lit, InstId)>,
+    /// The gate of each cover root and its copy, one row per root (a cell with several outputs
+    /// has a row for each), sorted ascending by literal and copy before it is stored.
+    gate_insts: Vec<(Lit, u16, InstId)>,
 }
 
 /// Puts the bits of each vector from its highest to its lowest bit, the vectors in the order of
@@ -580,6 +616,7 @@ impl Mw<'_> {
         self.port_nets(txn, &rows)?;
         self.output_nets(txn, &rows)?;
         self.source_nets(txn)?;
+        self.check_copies()?;
         self.gate_nets(txn)?;
         self.module_insts(txn, stats)?;
         self.fixed_cells(txn, stats)?;
@@ -804,13 +841,58 @@ impl Mw<'_> {
         Ok(())
     }
 
+    /// The copies of each root are 0, 1, 2 and so on, none twice, and `input_copies` is empty or
+    /// has one entry for each input.
+    fn check_copies(&self) -> Result<(), Diagnostic> {
+        let mut by_root: BTreeMap<u32, Vec<u16>> = BTreeMap::new();
+        for (k, g) in self.cover.gates.iter().enumerate() {
+            if !g.input_copies.is_empty() && g.input_copies.len() != g.inputs.len() {
+                return Err(self.err(
+                    SYN0538,
+                    &format!(
+                        "gate {k} has {} inputs and {} input copies",
+                        g.inputs.len(),
+                        g.input_copies.len()
+                    ),
+                ));
+            }
+            // A root listed twice by one gate is `SYN0534`, not a second copy.
+            let own: BTreeSet<u32> = g.roots().map(Lit::raw).collect();
+            for root in own {
+                by_root.entry(root).or_default().push(g.copy);
+            }
+        }
+        for (root, mut copies) in by_root {
+            copies.sort_unstable();
+            if let Some(i) = copies
+                .iter()
+                .enumerate()
+                .position(|(i, &c)| usize::from(c) != i)
+            {
+                return Err(self.err(
+                    SYN0538,
+                    &format!(
+                        "the copies of literal {root} are {copies:?}: copy {i} is missing or copy {} is there twice",
+                        copies[i]
+                    ),
+                ));
+            }
+        }
+        Ok(())
+    }
+
     fn gate_nets(&mut self, txn: &mut Txn<'_>) -> Result<(), Diagnostic> {
         let cover = self.cover;
         for (k, g) in cover.gates.iter().enumerate() {
             let master = self.libs.master(g.cell);
             let outs = gate_pins(master).map(|p| p.1).unwrap_or_default();
             for (j, (pos, root)) in g.outputs().enumerate() {
-                if self.nets.contains_key(&root.raw()) {
+                let taken = if g.copy == 0 {
+                    self.nets.contains_key(&root.raw())
+                } else {
+                    self.copy_nets.contains_key(&(root.raw(), g.copy))
+                };
+                if taken {
                     continue;
                 }
                 // `n<k>` for the first connected output, `n<k>_<pin>` for the others.
@@ -824,10 +906,42 @@ impl Mw<'_> {
                     format!("n{k}_{pin}")
                 };
                 let net = self.make_net(txn, &name)?;
-                self.nets.insert(root.raw(), net);
+                if g.copy == 0 {
+                    self.nets.insert(root.raw(), net);
+                } else {
+                    self.copy_nets.insert((root.raw(), g.copy), net);
+                }
             }
         }
         Ok(())
+    }
+
+    /// The net of copy `copy` of the gate that drives `lit`: as [`Mw::net`] for copy 0.
+    fn net_copy(
+        &self,
+        txn: &mut Txn<'_>,
+        lit: Lit,
+        copy: u16,
+        what: &str,
+    ) -> Result<NetId, Diagnostic> {
+        if copy == 0 {
+            return self.net(txn, lit, what);
+        }
+        self.copy_nets
+            .get(&(lit.raw(), copy))
+            .copied()
+            .ok_or_else(|| {
+                Diagnostic::new(
+                    SYN0501,
+                    format!(
+                        "module {}: {what} reads copy {copy} of literal {} (node {}{}), which nothing in the cover drives",
+                        self.module,
+                        lit.raw(),
+                        lit.node().raw(),
+                        if lit.is_compl() { ", complemented" } else { "" }
+                    ),
+                )
+            })
     }
 
     /// The net that carries `lit`: a constant net, or the net of its signal.
@@ -1025,17 +1139,17 @@ impl Mw<'_> {
             let region = self.ir.node_dp_region(g.deciding_root().node());
             let inst = self.add_cell(txn, &format!("g{k}"), false, g.cell, region, stats)?;
             for root in g.roots() {
-                self.gate_insts.push((root, inst));
+                self.gate_insts.push((root, g.copy, inst));
             }
             stats.record.push((inst, g.cell));
             stats.gates += 1;
-            for (pin, lit) in ins.iter().zip(&g.inputs) {
+            for (i, (pin, lit)) in ins.iter().zip(&g.inputs).enumerate() {
                 let what = format!("gate g{k} pin {pin}");
-                let net = self.net(txn, cover.driver(*lit), &what)?;
+                let net = self.net_copy(txn, cover.driver(*lit), g.input_copy(i), &what)?;
                 self.pin(txn, inst, master, *pin, net)?;
             }
             for (pos, root_lit) in g.outputs() {
-                let root = self.net(txn, root_lit, &format!("gate g{k}"))?;
+                let root = self.net_copy(txn, root_lit, g.copy, &format!("gate g{k}"))?;
                 self.pin(txn, inst, master, outs[usize::from(pos)], root)?;
             }
         }

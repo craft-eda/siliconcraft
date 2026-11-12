@@ -29,7 +29,7 @@
 //! region) are built once per snapshot in one pass over each table; a query costs its module or
 //! region and the sinks of its nets, never the design.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use sc_api::diag::Diagnostic;
@@ -728,6 +728,23 @@ impl TimingProvider for NetlistTiming {
             required.push(req);
             load.push(self.timer.sinks_load_ff(&outside));
         }
+        // The copies of a gate are rows of one literal: each keeps the load of its own net, and
+        // all take the least required time of the copies, so a literal has one time.
+        let mut k = 0;
+        while k < outputs.len() {
+            let n = outputs[k..]
+                .iter()
+                .take_while(|l| **l == outputs[k])
+                .count();
+            if n > 1 {
+                let least = required[k..k + n]
+                    .iter()
+                    .copied()
+                    .fold(f64::INFINITY, f64::min);
+                required[k..k + n].fill(least);
+            }
+            k += n;
+        }
         if partial > 0 && self.noted.insert(e.module.raw()) {
             self.notes.push(Diagnostic::new(
                 SYN0701,
@@ -898,9 +915,16 @@ impl NetlistTiming {
         job: &Job,
     ) -> Result<Vec<f64>, Diagnostic> {
         let mut out = Vec::with_capacity(lits.len());
+        // The k-th time `l` is asked for is the k-th copy of its gate (a literal asked once
+        // per row of the table has each copy once); more asks than copies read the last one.
+        let mut seen: BTreeMap<u32, usize> = BTreeMap::new();
         for &l in lits {
             job.check()?;
-            let Some(net) = e.net(l) else {
+            let k = seen.entry(l.raw()).or_insert(0);
+            let rows = e.nets_of(l);
+            let net = rows.get(*k).or(rows.last()).map(|r| r.1);
+            *k += 1;
+            let Some(net) = net else {
                 out.push(f64::NAN);
                 continue;
             };
@@ -947,7 +971,14 @@ impl NetlistTiming {
         let (mut required, mut load) = (Vec::new(), Vec::new());
         for &l in outputs {
             job.check()?;
-            let Some(net) = e.net(l) else {
+            // The copy of the gate that is in the region.
+            let in_region = e
+                .gates_of(l)
+                .iter()
+                .position(|g| region.contains(&g.1.raw()))
+                .and_then(|k| e.nets_of(l).get(k))
+                .map(|r| r.1);
+            let Some(net) = in_region.or_else(|| e.net(l)) else {
                 required.push(f64::INFINITY);
                 load.push(0.0);
                 continue;

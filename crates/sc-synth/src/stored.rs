@@ -36,7 +36,7 @@ pub static LIT_NETS: ExtensionDef = ExtensionDef {
         sd(
             "lit_nets.gates.lit",
             ElemKind::U32,
-            "The literal of each cover root; ascending within a module.",
+            "The literal of each cover root; ascending within a module, a literal once for each copy of its gate.",
         ),
         sd(
             "lit_nets.modules.bit",
@@ -61,7 +61,7 @@ pub static LIT_NETS: ExtensionDef = ExtensionDef {
         sd(
             "lit_nets.nets.lit",
             ElemKind::U32,
-            "The literal of each net row; ascending within a module.",
+            "The literal of each net row; ascending within a module, a literal once for each copy of its gate.",
         ),
         sd(
             "lit_nets.nets.net",
@@ -144,7 +144,7 @@ impl StoredLitNets {
 }
 
 /// Whether `ranges` follow each other from row 0 to `len`, and the literals of each range in
-/// `lits` ascend strictly.
+/// `lits` do not descend (a root with copies of its gate has a row for each copy).
 fn ranges_ok(ranges: &Column<[u32; 2]>, lits: &Column<u32>, len: u32) -> bool {
     let mut next = 0u64;
     for r in ranges.iter() {
@@ -157,7 +157,7 @@ fn ranges_ok(ranges: &Column<[u32; 2]>, lits: &Column<u32>, len: u32) -> bool {
             return false;
         }
         let (a, b) = (r[0], r[0] + r[1]);
-        if (a + 1..b).any(|i| lits.get(i - 1) >= lits.get(i)) {
+        if (a + 1..b).any(|i| lits.get(i - 1) > lits.get(i)) {
             return false;
         }
     }
@@ -195,13 +195,13 @@ fn load(r: &ExtReader<'_>) -> Result<Arc<dyn Extension>, CheckpointError> {
     if !ranges_ok(&s.modules_nets, &s.nets_lit, n_nets) {
         return Err(r.malformed(
             "lit_nets.modules.nets",
-            "the ranges do not cover the net rows in order, or the literals of a module do not ascend strictly",
+            "the ranges do not cover the net rows in order, or the literals of a module descend",
         ));
     }
     if !ranges_ok(&s.modules_gates, &s.gates_lit, n_gates) {
         return Err(r.malformed(
             "lit_nets.modules.gates",
-            "the ranges do not cover the gate rows in order, or the literals of a module do not ascend strictly",
+            "the ranges do not cover the gate rows in order, or the literals of a module descend",
         ));
     }
     Ok(Arc::new(s))

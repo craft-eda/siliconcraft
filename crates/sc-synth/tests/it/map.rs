@@ -1895,6 +1895,8 @@ fn group(cell: LibCellId, outs: &[(&str, Lit)], inputs: Vec<Lit>) -> sc_synth::G
         inputs,
         root_out: o[0].0,
         partners: o[1..].to_vec(),
+        copy: 0,
+        input_copies: Vec::new(),
     }
 }
 
@@ -2232,5 +2234,203 @@ fn the_table_of_a_copy_maps_both_rows_of_a_cell_with_two_outputs() {
     assert_eq!(
         got.gates.iter().map(|g| g.0).collect::<Vec<_>>(),
         vec![c, s]
+    );
+}
+
+// ---- copies of a gate ----------------------------------------------------------------------------
+
+/// The adder cover with a second copy of the full adder; the AND gate reads the sum of copy 1,
+/// the carry port reads copy 0.
+fn copied_adder_cover(ad: &Adder) -> Cover {
+    let mut c = adder_cover(ad, false);
+    let fa = c.gates.iter().position(|g| g.partners.len() == 1).unwrap();
+    let mut copy = c.gates[fa].clone();
+    copy.copy = 1;
+    c.gates.insert(fa + 1, copy);
+    let and = c.gates.len() - 1;
+    c.gates[and].input_copies = vec![1, 0];
+    c
+}
+
+#[test]
+fn two_copies_of_a_gate_write_two_nets_with_split_readers() {
+    let ad = adder(true, false);
+    let (db, stats) = write_adder(&ad, copied_adder_cover(&ad)).unwrap();
+    verify(&db, &ad.ir, &SeqMap::default());
+    let snap = db.snapshot();
+    let d = &snap.design;
+    let inst = instances(d);
+    assert_eq!(inst["top/g0"], "sky130_fd_sc_hd__fa_1");
+    assert_eq!(inst["top/g1"], "sky130_fd_sc_hd__fa_1");
+    assert_eq!(inst["top/g2"], "sky130_fd_sc_hd__and2_1");
+    assert_eq!((stats.gates, stats.record.len()), (3, 3));
+    let conn = connections(d);
+    let at = |i: &str, pin: &str| conn[&(format!("top/{i}"), pin.to_owned())].clone();
+    // Copy 0 drives the port and its own sum net; copy 1 drives nets of its own.
+    assert_eq!(at("g0", "COUT"), "carry");
+    assert_eq!(at("g0", "SUM"), "n0_SUM");
+    assert_eq!(at("g1", "COUT"), "n1");
+    assert_eq!(at("g1", "SUM"), "n1_SUM");
+    // The readers are split: the AND gate reads copy 1.
+    assert_eq!(at("g2", "A"), "n1_SUM");
+    // The table names both copies, in copy order.
+    let e = stats.lit_nets.module(ad.m).unwrap();
+    assert!(e.has_copies());
+    for l in [ad.s, ad.co] {
+        let g = e.gates_of(l);
+        assert_eq!(g.len(), 2, "{:?}", e.gates);
+        assert_ne!(g[0].1, g[1].1);
+        let n = e.nets_of(l);
+        assert_eq!(n.len(), 2);
+        assert_ne!(n[0].1, n[1].1);
+        assert_eq!(e.net(l), Some(n[0].1), "net() is copy 0");
+    }
+    assert_eq!(e.units().1.len(), 3);
+    // The Bit IR comparison proves the netlist, with the table as hints.
+    let opts = sc_check::CheckOpts {
+        sim_words: 4,
+        budget: sc_sat::Budget::conflicts(200_000),
+        escalation: 0,
+        members: 1,
+        local: false,
+        seed: 7,
+    };
+    sc_synth::check_netlist_with(
+        &ad.ir,
+        d,
+        Some(&stats.lit_nets),
+        &opts,
+        &sc_kernel::Job::default(),
+        &|_, _| {},
+    )
+    .unwrap_or_else(|e| panic!("{e:#?}"));
+}
+
+#[test]
+fn a_cover_without_copies_writes_the_same_table_as_before() {
+    let ad = adder(true, false);
+    let (_, stats) = write_adder(&ad, adder_cover(&ad, false)).unwrap();
+    let e = stats.lit_nets.module(ad.m).unwrap();
+    assert!(!e.has_copies());
+    assert_eq!(e.gates.len(), 3);
+    for w in e.nets.windows(2) {
+        assert!(w[0].0.raw() < w[1].0.raw());
+    }
+}
+
+#[test]
+fn a_gate_that_reads_a_copy_nothing_drives_is_a_fault() {
+    let ad = adder(true, false);
+    let mut c = adder_cover(&ad, false);
+    let and = c.gates.len() - 1;
+    c.gates[and].input_copies = vec![1, 0];
+    let e = write_adder(&ad, c).unwrap_err();
+    assert_eq!(*e.code(), SYN0501, "{e:?}");
+    assert!(e.message.contains("copy 1"), "{}", e.message);
+}
+
+#[test]
+fn a_cover_with_a_copy_is_refused_by_a_splice() {
+    let (ir, m, _cover, [a, b, c, s]) = half_adder();
+    let single = Cover {
+        gates: vec![
+            sc_synth::Gate::single(c, cell("and2_1"), vec![a, b]),
+            sc_synth::Gate::single(s, cell("xor2_1"), vec![a, b]),
+        ],
+        wires: Vec::new(),
+        area: 0.0,
+        objective_passes: Vec::new(),
+        timing: None,
+    };
+    let mut db = new_db();
+    let mut t = db.begin();
+    let stats = write(&ir, &[(m, single)], &SeqMap::default(), libs(), &mut t).unwrap();
+    let _ = t.commit("map");
+    let e = stats.lit_nets.module(m).unwrap().clone();
+    let region = sc_synth::region(&ir, m, &e, &e.gates.clone(), 0, &|_| false);
+    let mut copy = sc_synth::Gate::single(c, cell("and2_1"), vec![a, b]);
+    copy.copy = 1;
+    let rc = sc_synth::RegionCover {
+        gates: vec![copy, sc_synth::Gate::single(s, cell("xor2_1"), vec![a, b])],
+        wires: Vec::new(),
+        area: 0.0,
+        timing: None,
+    };
+    let mut next = 5;
+    let mut t = db.begin();
+    let err =
+        sc_synth::splice(&ir, &mut t, libs(), &e, &region, &[c, s], &rc, &mut next).unwrap_err();
+    assert_eq!(*err.code(), sc_synth::codes::SYN0416, "{err:?}");
+    assert!(
+        err.message.contains("copy of the gate of literal"),
+        "{}",
+        err.message
+    );
+}
+
+#[test]
+fn copies_that_are_not_numbered_from_zero_without_a_gap_are_refused() {
+    let ad = adder(true, false);
+    let bad = |f: &dyn Fn(&mut Cover)| {
+        let mut c = copied_adder_cover(&ad);
+        f(&mut c);
+        let e = write_adder(&ad, c).unwrap_err();
+        assert_eq!(*e.code(), sc_synth::codes::SYN0538, "{e:?}");
+        e.message
+    };
+    // A gap: copies 0 and 2.
+    let m = bad(&|c| c.gates[1].copy = 2);
+    assert!(m.contains("copy 1 is missing"), "{m}");
+    // A duplicate: copies 0 and 0.
+    let m = bad(&|c| c.gates[1].copy = 0);
+    assert!(m.contains("there twice"), "{m}");
+    // The first copy is 1.
+    let m = bad(&|c| c.gates[0].copy = 1);
+    assert!(m.contains("copy 0 is missing"), "{m}");
+}
+
+#[test]
+fn input_copies_of_another_length_than_the_inputs_are_refused() {
+    let ad = adder(true, false);
+    let mut c = copied_adder_cover(&ad);
+    let and = c.gates.len() - 1;
+    c.gates[and].input_copies = vec![1];
+    let e = write_adder(&ad, c).unwrap_err();
+    assert_eq!(*e.code(), sc_synth::codes::SYN0538, "{e:?}");
+    assert!(
+        e.message.contains("2 inputs and 1 input copies"),
+        "{}",
+        e.message
+    );
+    // The helper does not fall back to copy 0 for a short list.
+    let g = sc_synth::Gate {
+        input_copies: vec![1],
+        ..sc_synth::Gate::single(ad.z.unwrap(), cell("and2_1"), vec![ad.s, ad.a])
+    };
+    assert_eq!((g.input_copy(0), g.input_copy(1)), (1, u16::MAX));
+}
+
+#[test]
+fn the_load_of_each_copy_is_its_own_readers() {
+    let ad = adder(true, false);
+    let c = copied_adder_cover(&ad);
+    let cap = libs()
+        .master(cell("and2_1"))
+        .pins
+        .iter()
+        .find(|p| p.name == "A")
+        .unwrap()
+        .cap_ff;
+    let loads = sc_synth::cover_copy_loads(&c, libs(), &[], None, 1.0);
+    // The AND gate reads copy 1 of the sum: only that copy has a reader.
+    let sum = loads.iter().filter(|l| l.0 == ad.s).collect::<Vec<_>>();
+    assert_eq!(sum.len(), 1, "{loads:?}");
+    assert_eq!(sum[0].1, 1, "only copy 1 of the sum has a reader");
+    assert_eq!(sum[0].2, cap);
+    // The node-level view adds the copies.
+    let node = sc_synth::cover_loads(&c, libs(), &[], None, 1.0);
+    assert_eq!(
+        node.of(ad.s.node().raw()).unwrap()[usize::from(ad.s.is_compl())],
+        cap
     );
 }

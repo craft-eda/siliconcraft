@@ -369,25 +369,43 @@ pub struct ModuleNets {
     pub bit: BModuleId,
     /// The module of the netlist.
     pub module: ModuleId,
-    /// The net of each literal that has one, ascending by literal: the signals of the module
+    /// The net of each literal that has one, ascending by literal, a literal with copies of
+    /// its gate once for each copy in copy order (copy 0 first): the signals of the module
     /// (ports, register and instance outputs, roots of gates) and every wire of the cover, on
     /// the net of its driver. Constants have none.
     pub nets: Vec<(Lit, NetId)>,
     /// The gate of each cover root, ascending by literal: the instance whose output drives the
     /// net of the literal. One row per root, not per instance: a cell with several outputs
-    /// (a full or half adder) has a row for each root it drives, all with the same instance.
-    /// Code that counts or visits gates by instance uses [`ModuleNets::units`].
+    /// (a full or half adder) has a row for each root it drives, all with the same instance. A
+    /// root with copies of its gate has a row for each copy, in copy order. Code that counts
+    /// or visits gates by instance uses [`ModuleNets::units`].
     pub gates: Vec<(Lit, InstId)>,
 }
 
 impl ModuleNets {
-    /// The net of literal `l`.
+    /// The net of literal `l`: of its first copy.
     #[must_use]
     pub fn net(&self, l: Lit) -> Option<NetId> {
-        self.nets
-            .binary_search_by_key(&l.raw(), |e| e.0.raw())
-            .ok()
-            .map(|i| self.nets[i].1)
+        self.nets_of(l).first().map(|e| e.1)
+    }
+
+    /// The rows of literal `l` in `nets`: one per copy of its gate, in copy order; one for a
+    /// signal without copies, none without a net.
+    #[must_use]
+    pub fn nets_of(&self, l: Lit) -> &[(Lit, NetId)] {
+        rows_of(&self.nets, l)
+    }
+
+    /// The rows of literal `l` in `gates`: one per copy of its gate, in copy order.
+    #[must_use]
+    pub fn gates_of(&self, l: Lit) -> &[(Lit, InstId)] {
+        rows_of(&self.gates, l)
+    }
+
+    /// Whether a root has more than one gate: a literal is on two rows of `gates`.
+    #[must_use]
+    pub fn has_copies(&self) -> bool {
+        self.gates.windows(2).any(|w| w[0].0 == w[1].0)
     }
 
     /// The gate instances as units: for each row of `gates` the position of its unit, and the
@@ -413,10 +431,15 @@ impl ModuleNets {
     /// Whether literal `l` is the root of a gate.
     #[must_use]
     pub fn is_gate(&self, l: Lit) -> bool {
-        self.gates
-            .binary_search_by_key(&l.raw(), |e| e.0.raw())
-            .is_ok()
+        !self.gates_of(l).is_empty()
     }
+}
+
+/// The rows of `rows` (ascending by literal) of literal `l`.
+fn rows_of<T>(rows: &[(Lit, T)], l: Lit) -> &[(Lit, T)] {
+    let lo = rows.partition_point(|e| e.0.raw() < l.raw());
+    let n = rows[lo..].partition_point(|e| e.0.raw() == l.raw());
+    &rows[lo..lo + n]
 }
 
 /// The table from literals to nets of a mapped netlist, one entry per module in Bit IR module

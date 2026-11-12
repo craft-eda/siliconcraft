@@ -807,3 +807,37 @@ fn the_timer_and_the_mapper_read_one_model() {
     assert_eq!(load.to_bits(), e.driver_load_ff[0].to_bits());
     assert_eq!(hop.to_bits(), f64::from(r[0].delay0_ps).to_bits());
 }
+
+/// The fixture with `y` and `u3` as a second copy of literal 5 (`n2` and `u2` are copy 0).
+fn copy_fixture() -> Fixture {
+    let mut f = fixture("");
+    let e = &mut f.nets.modules[0];
+    let y = e.net(lit(7)).unwrap();
+    let u3 = e.gates_of(lit(7))[0].1;
+    e.nets.retain(|r| r.0 != lit(7));
+    e.nets.insert(5, (lit(5), y));
+    e.gates.retain(|r| r.0 != lit(7));
+    e.gates.push((lit(5), u3));
+    f
+}
+
+#[test]
+fn the_copies_of_a_literal_have_their_own_slack_load_and_the_least_required_time() {
+    let f = copy_fixture();
+    let job = Job::new(None);
+    let m = BModuleId::new(0);
+    let mut p = provider(&f, DelayMode::Nldm).unwrap();
+    let b = p.bounds(m, &job).unwrap();
+    // A row for each copy: the load of each net, the least required time on both.
+    assert_eq!(b.outputs, vec![lit(5), lit(5)]);
+    assert_eq!(bits(&b.required), bits(&[800.0, 800.0]));
+    assert_eq!(bits(&b.load), bits(&[0.0, 20.0]));
+    // The first ask for the literal is copy 0, the second copy 1.
+    let slack = p.slack(m, &[lit(5), lit(5)], &job).unwrap();
+    assert_eq!(bits(&slack), bits(&[871.0, 738.0]));
+    // A region of `u3` reads the net of its copy.
+    let u3 = f.nets.modules[0].gates_of(lit(5))[1].1;
+    let t = p.times(m, &[u3], &[lit(6)], &[lit(5)], &job).unwrap();
+    assert_eq!(bits(&t.required), bits(&[800.0]));
+    assert_eq!(bits(&t.load), bits(&[20.0]));
+}

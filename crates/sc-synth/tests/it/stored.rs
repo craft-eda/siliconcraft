@@ -162,3 +162,42 @@ fn a_damaged_table_is_refused_and_never_panics() {
         assert!(text.contains("lit_nets.modules"), "{what}: {text}");
     }
 }
+
+/// A table with copies of a gate: a literal on two rows of the nets and of the gates.
+fn table_with_copies() -> LitNets {
+    LitNets {
+        modules: vec![ModuleNets {
+            bit: BModuleId::new(0),
+            module: ModuleId::new(10),
+            nets: vec![
+                (Lit::from_raw(4), NetId::new(1)),
+                (Lit::from_raw(6), NetId::new(2)),
+                (Lit::from_raw(6), NetId::new(3)),
+            ],
+            gates: vec![
+                (Lit::from_raw(6), InstId::new(5)),
+                (Lit::from_raw(6), InstId::new(6)),
+            ],
+        }],
+    }
+}
+
+#[test]
+fn a_checkpoint_keeps_a_table_with_copies() {
+    let t = table_with_copies();
+    assert_eq!(StoredLitNets::new(&t).lit_nets(), t);
+    let mut db = Db::new();
+    let mut txn = db.begin();
+    txn.set_extension(Arc::new(StoredLitNets::new(&t))).unwrap();
+    let _ = txn.commit("map");
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("t.sckpt");
+    let w = write(&db, CheckpointHash::root(b"t"), "t", FactSet::new(), &file).unwrap();
+    let mut reg = SectionRegistry::core();
+    reg.register(&LIT_NETS).unwrap();
+    let (back, _) = read_owned(&w.file, &reg).unwrap();
+    let design = back.snapshot().design;
+    let got = design.ext::<StoredLitNets>(&LIT_NETS).unwrap().lit_nets();
+    assert_eq!(got, t);
+    assert!(got.modules[0].has_copies());
+}

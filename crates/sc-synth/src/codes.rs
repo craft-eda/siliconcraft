@@ -247,6 +247,10 @@ pub const SYN0534: Code = Code::error("SYN0534");
 pub const SYN0535: Code = Code::error("SYN0535");
 /// `synth.check` proved registers that the netlist lacks to hold their reset value.
 pub const SYN0536: Code = Code::note("SYN0536");
+/// A scoped map reads a netlist that has copies of a gate.
+pub const SYN0537: Code = Code::error("SYN0537");
+/// The copies of a gate in a cover are not valid.
+pub const SYN0538: Code = Code::error("SYN0538");
 /// Register bits that nothing reads were removed from a module.
 pub const SYN0601: Code = Code::note("SYN0601");
 /// The design has no Bit IR to remove unread registers from.
@@ -933,6 +937,16 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN0536,
         summary: "synth.check proved registers that the netlist lacks to hold their reset value",
         explanation: "`synth.check` with `equiv.resets` set found registers of the frozen Word IR that the netlist lacks and that pass the base of the prover (a listed reset port at its active level, for a synchronous reset the top clock and a step-0 cone that step 0 overrides; the claimed value is the reset value). They were proved to hold that value with the shared prover of `synth.hold_constants` (SAT within `sat.inproc_conflicts` conflicts a query, Houdini rounds), replaced by their constant on the Word IR side and the constants propagated across the modules with the checked propagation; the comparison then runs as before. The message names the module, the number of register bits and the Houdini rounds of the run; the payload has the same. One note for each module with such registers. A register that is not proved stays `SYN0530`. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN0537,
+        summary: "a scoped map reads a netlist that has copies of a gate",
+        explanation: "The literal table of the netlist has more than one gate for a literal (the mapper duplicated a gate, each copy with its own readers). A scoped map picks, covers and splices the gates of a region by their root literal, so it cannot tell the copies apart and does not run on such a netlist. The message names the module and the literal. The design is as it was. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0538,
+        summary: "the copies of a gate in a cover are not valid",
+        explanation: "A cover may hold several copies of the gate of a literal, each with its own readers. The copies of a root must be numbered 0, 1, 2 and so on with no number twice, and a gate that lists the copy each of its inputs reads (`input_copies`) must list one for every input. One of these does not hold, so the writer cannot tell which net a pin reads. This is a fault of the caller. The message names the module, the gate and the literal. The design is as it was. Severity: error.",
     },
     CodeInfo {
         code: SYN0601,

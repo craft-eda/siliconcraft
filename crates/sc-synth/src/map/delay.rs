@@ -521,6 +521,20 @@ impl ModuleTimes {
         inputs.sort_by_key(|e| e.0.raw());
         outputs.sort_by_key(|e| e.0.raw());
         loads.sort_by_key(|e| e.0.raw());
+        // A literal with copies of its gate has a row for each copy: the largest load, and the
+        // least required time (the bounds hold it on every row already).
+        outputs.dedup_by(|b, a| {
+            a.0 == b.0 && {
+                a.1 = a.1.min(b.1);
+                true
+            }
+        });
+        loads.dedup_by(|b, a| {
+            a.0 == b.0 && {
+                a.1 = a.1.max(b.1);
+                true
+            }
+        });
         ModuleTimes {
             inputs,
             outputs,

@@ -128,6 +128,25 @@ pub(super) fn groups(
     Ok(out)
 }
 
+/// `SYN0537` for a table with copies of a gate: a scoped map cannot tell them apart.
+fn refuse_copies(nets: &LitNets) -> Result<(), Diagnostic> {
+    let Some(e) = nets.modules.iter().find(|e| e.has_copies()) else {
+        return Ok(());
+    };
+    let l = e
+        .gates
+        .windows(2)
+        .find(|w| w[0].0 == w[1].0)
+        .map_or(0, |w| w[0].0.raw());
+    Err(Diagnostic::new(
+        sc_synth::codes::SYN0537,
+        format!(
+            "module {}: literal {l} has several gates in the literal table",
+            e.module.raw()
+        ),
+    ))
+}
+
 /// The slack of each gate of the module of `g` (gate order): the least over its copies.
 fn group_slack(
     prov: &mut NetlistTiming,
@@ -377,6 +396,7 @@ pub(super) fn plan(
     )
     .expect("a selector of the knob");
     let nets = stored.lit_nets();
+    refuse_copies(&nets).map_err(one)?;
     let work = seq_work(bit, lib, &opts)?;
     let mut prov = provider(env, snap, nets.clone()).map_err(one)?;
     let job = &env.job;
@@ -629,6 +649,32 @@ pub(super) fn store(
 mod tests {
     use super::*;
     use sc_core::id::{ModuleId, NetId};
+
+    #[test]
+    fn a_table_with_copies_of_a_gate_is_refused_with_syn0537() {
+        let e = |gates: Vec<(Lit, InstId)>| ModuleNets {
+            bit: BModuleId::new(0),
+            module: ModuleId::new(7),
+            nets: Vec::new(),
+            gates,
+        };
+        let ok = LitNets {
+            modules: vec![e(vec![(Lit::from_raw(4), InstId::new(1))])],
+        };
+        assert!(refuse_copies(&ok).is_ok());
+        let bad = LitNets {
+            modules: vec![e(vec![
+                (Lit::from_raw(4), InstId::new(1)),
+                (Lit::from_raw(4), InstId::new(2)),
+            ])],
+        };
+        let err = refuse_copies(&bad).unwrap_err();
+        assert_eq!(err.code().as_str(), "SYN0537");
+        assert_eq!(
+            err.message,
+            "module 7: literal 4 has several gates in the literal table"
+        );
+    }
 
     #[test]
     fn a_cell_with_two_outputs_is_one_gate_with_the_least_slack_of_its_roots() {
