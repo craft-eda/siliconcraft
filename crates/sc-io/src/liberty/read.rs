@@ -20,6 +20,10 @@ use crate::{ReadResult, Span, Spanned};
 const NO_PRODUCT: usize = usize::MAX;
 
 /// A group under construction.
+#[allow(
+    clippy::large_enum_variant,
+    reason = "one frame per open group, a few deep; the library frame is the largest and a box would only move the fields"
+)]
 enum Frame {
     Library(Library),
     Template(Template),
