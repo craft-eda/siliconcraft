@@ -21,6 +21,155 @@ use super::filelist::{self, FileList};
 /// this file only.
 const PERIODS_TOML: &str = include_str!("../../../bench/corpus/rtl-bench-periods.toml");
 
+/// The overlay file, read at build time for the same reason.
+const OVERLAY_TOML: &str = include_str!("../../../bench/corpus/rtl-bench-overlay.toml");
+
+/// The overlay: what we add to the variants of the package, by hand, with a reason per row.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Overlay {
+    #[serde(default)]
+    pub define: Vec<OverlayDefine>,
+    #[serde(default, rename = "macro")]
+    pub macros: Vec<OverlayMacro>,
+}
+
+/// A define of the analysis of one variant.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct OverlayDefine {
+    pub variant: String,
+    pub name: String,
+    /// Empty: a macro without a value.
+    #[serde(default)]
+    pub value: String,
+    pub reason: String,
+    /// The release of the package that makes the row redundant, when one will.
+    pub redundant_in: Option<String>,
+}
+
+/// A module that the variant keeps as a macro (a black box of the flow) and the package does not
+/// list.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct OverlayMacro {
+    pub variant: String,
+    pub module: String,
+    pub reason: String,
+    /// The release of the package that makes the row redundant, when one will.
+    pub redundant_in: Option<String>,
+}
+
+impl Overlay {
+    /// The overlay of the repository.
+    pub(crate) fn builtin() -> Result<Overlay> {
+        Overlay::parse(OVERLAY_TOML)
+    }
+
+    /// Parses the overlay: every row has a reason, a row is listed once.
+    pub(crate) fn parse(text: &str) -> Result<Overlay> {
+        let o: Overlay =
+            toml::from_str(text).context("parsing bench/corpus/rtl-bench-overlay.toml")?;
+        let mut seen = BTreeSet::new();
+        for d in &o.define {
+            if d.reason.trim().is_empty() {
+                bail!(
+                    "rtl-bench-overlay.toml: define {} of {} has no reason",
+                    d.name,
+                    d.variant
+                );
+            }
+            if d.redundant_in
+                .as_deref()
+                .is_some_and(|r| r.trim().is_empty())
+            {
+                bail!(
+                    "rtl-bench-overlay.toml: define {} of {} has an empty redundant_in",
+                    d.name,
+                    d.variant
+                );
+            }
+            if !seen.insert((d.variant.as_str(), d.name.as_str())) {
+                bail!(
+                    "rtl-bench-overlay.toml: define {} of {} is listed twice",
+                    d.name,
+                    d.variant
+                );
+            }
+        }
+        let mut seen = BTreeSet::new();
+        for m in &o.macros {
+            if m.reason.trim().is_empty() {
+                bail!(
+                    "rtl-bench-overlay.toml: macro {} of {} has no reason",
+                    m.module,
+                    m.variant
+                );
+            }
+            if m.redundant_in
+                .as_deref()
+                .is_some_and(|r| r.trim().is_empty())
+            {
+                bail!(
+                    "rtl-bench-overlay.toml: macro {} of {} has an empty redundant_in",
+                    m.module,
+                    m.variant
+                );
+            }
+            if !seen.insert((m.variant.as_str(), m.module.as_str())) {
+                bail!(
+                    "rtl-bench-overlay.toml: macro {} of {} is listed twice",
+                    m.module,
+                    m.variant
+                );
+            }
+        }
+        Ok(o)
+    }
+
+    /// Adds the rows to `variants`.
+    ///
+    /// # Errors
+    /// A row names a variant that is not there, or repeats what the package already has.
+    pub(crate) fn apply(&self, variants: &mut [Variant]) -> Result<()> {
+        let find = |variants: &mut [Variant], id: &str| {
+            variants.iter().position(|v| v.id == id).with_context(|| {
+                format!("rtl-bench-overlay.toml: {id} is not a variant of the package")
+            })
+        };
+        for d in &self.define {
+            let i = find(variants, &d.variant)?;
+            if variants[i]
+                .defines
+                .insert(d.name.clone(), d.value.clone())
+                .is_some()
+            {
+                bail!(
+                    "rtl-bench-overlay.toml: the package already defines {} for {}",
+                    d.name,
+                    d.variant
+                );
+            }
+        }
+        for m in &self.macros {
+            let i = find(variants, &m.variant)?;
+            if variants[i].macros.iter().any(|x| x.module == m.module) {
+                bail!(
+                    "rtl-bench-overlay.toml: the package already lists the macro {} for {}",
+                    m.module,
+                    m.variant
+                );
+            }
+            variants[i].macros.push(Macro {
+                module: m.module.clone(),
+                model: None,
+                reason: Some(m.reason.clone()),
+            });
+        }
+        Ok(())
+    }
+}
+
 /// The periods file: one entry per variant that has a period.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -83,8 +232,12 @@ pub(crate) struct Manifest {
 #[serde(deny_unknown_fields)]
 pub(crate) struct Macro {
     pub module: String,
-    /// Relative to the package root.
-    pub model: String,
+    /// The behavioural model, relative to the package root. Absent for a macro of the overlay.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// Why the overlay lists the module; present exactly when `model` is absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 /// A clock input.
@@ -210,7 +363,7 @@ impl Manifest {
              # do not edit. Paths are relative to the package root; the lines of the file list are\n\
              # relative to `designs/<design>/`. `single_unit`, `slang_flags` and `parameters` come\n\
              # from `designs/<design>/design.toml`, the rest from `MANIFEST.toml`. The periods and\n\
-             # their source come from bench/corpus/rtl-bench-periods.toml, not from the package.\n\n{body}"
+             # their source come from bench/corpus/rtl-bench-periods.toml, and the rows of\n             # bench/corpus/rtl-bench-overlay.toml (defines, macros without a `model`) are added; none\n             # of them is in the package.\n\n{body}"
         ))
     }
 }
@@ -277,6 +430,7 @@ fn parameter_text(design: &str, key: &str, v: &toml::Value) -> Result<String> {
 /// The manifest of the package at `pkg`.
 pub(crate) fn generate(pkg: &Path) -> Result<Manifest> {
     let periods = Periods::builtin()?;
+    let overlay = Overlay::builtin()?;
     let text = super::elaborate::read(&pkg.join("MANIFEST.toml"))?;
     let pm: PackageManifest = toml::from_str(&text).context("parsing MANIFEST.toml")?;
     let mut designs: BTreeMap<String, DesignFile> = BTreeMap::new();
@@ -326,6 +480,7 @@ pub(crate) fn generate(pkg: &Path) -> Result<Manifest> {
             period_source: p.map(|e| e.source.clone()),
         });
     }
+    overlay.apply(&mut variants)?;
     if let Some(e) = periods
         .period
         .iter()
@@ -392,7 +547,8 @@ mod tests {
             parameters: BTreeMap::new(),
             macros: vec![Macro {
                 module: "m".into(),
-                model: "designs/a/src/m.sv".into(),
+                model: Some("designs/a/src/m.sv".into()),
+                reason: None,
             }],
             clocks: vec![Clock {
                 name: "clk".into(),
@@ -489,6 +645,50 @@ mod tests {
         );
         assert!(Periods::parse(&t.replace("source", "src")).is_err());
         assert!(Periods::builtin().is_ok());
+    }
+
+    #[test]
+    fn the_overlay_adds_defines_and_macros_and_refuses_repeats() {
+        let t = "[[define]]\nvariant = \"a.v\"\nname = \"YOSYS\"\nreason = \"r\"\n\
+                 [[macro]]\nvariant = \"a.v\"\nmodule = \"ram\"\nreason = \"r2\"\n";
+        let o = Overlay::parse(t).unwrap();
+        let mut vs = vec![variant("a.v")];
+        o.apply(&mut vs).unwrap();
+        assert_eq!(vs[0].defines["YOSYS"], "");
+        let m = vs[0].macros.last().unwrap();
+        assert_eq!(
+            (m.module.as_str(), m.model.as_deref(), m.reason.as_deref()),
+            ("ram", None, Some("r2"))
+        );
+        // The package already has it.
+        let e = o.apply(&mut vs).unwrap_err().to_string();
+        assert_eq!(
+            e,
+            "rtl-bench-overlay.toml: the package already defines YOSYS for a.v"
+        );
+        let t2 = "[[macro]]\nvariant = \"a.v\"\nmodule = \"m\"\nreason = \"r\"\n";
+        let e = Overlay::parse(t2)
+            .unwrap()
+            .apply(&mut [variant("a.v")])
+            .unwrap_err()
+            .to_string();
+        assert_eq!(
+            e,
+            "rtl-bench-overlay.toml: the package already lists the macro m for a.v"
+        );
+        let e = o.apply(&mut [variant("b.v")]).unwrap_err().to_string();
+        assert_eq!(
+            e,
+            "rtl-bench-overlay.toml: a.v is not a variant of the package"
+        );
+        assert_eq!(
+            Overlay::parse(&t.replace("\"r\"", "\" \""))
+                .unwrap_err()
+                .to_string(),
+            "rtl-bench-overlay.toml: define YOSYS of a.v has no reason"
+        );
+        assert!(Overlay::parse(&format!("{t}{t}")).is_err());
+        assert!(Overlay::builtin().is_ok());
     }
 
     #[test]

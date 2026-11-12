@@ -1,0 +1,53 @@
+# What we add to the variants of the rtl-bench package, by hand, read by
+# `cargo xtask bench corpus manifest --corpus rtl-bench` (merged into the manifest, so `--check`
+# covers it). One row per fact, each with a reason. `redundant_in` names the release of the
+# package that is expected to make the row unnecessary; a row without it stays.
+#
+# `[[define]]`: a macro defined at analysis for one variant (a `rtl.read` define and a `-D` of the
+# reference run). `[[macro]]`: a module that the variant keeps as a macro and the package does not
+# list.
+
+[[define]]
+variant = "blackparrot.unicore"
+name = "YOSYS"
+reason = """basejump bsg_defines.sv:97-111: with SYNTHESIS set, BSG_VIVADO_SYNTH_FAILS expands to an \
+identifier (a syntax error where it is used) unless one of DC, CDS_TOOL_DEFINE, SURELOG or YOSYS is \
+defined. The tools define SYNTHESIS, so one of the four is needed. YOSYS also selects the pipelined \
+FMA (bp_be_pipe_fma.sv:122-128), so no retiming is needed."""
+redundant_in = "rtl-bench v0.1.1 (the synthesis defines of the variant)"
+
+[[macro]]
+variant = "wally.rv64gc"
+module = "ram1p1rwe"
+reason = "memory model of generic/mem; the package lists no macro for wally"
+redundant_in = "rtl-bench v0.1.1"
+
+[[macro]]
+variant = "wally.rv64gc"
+module = "ram1p1rwbe"
+reason = "memory model of generic/mem; the package lists no macro for wally"
+redundant_in = "rtl-bench v0.1.1"
+
+[[macro]]
+variant = "wally.rv64gc"
+module = "ram2p1r1wbe"
+reason = "memory model of generic/mem; the package lists no macro for wally"
+redundant_in = "rtl-bench v0.1.1"
+
+[[macro]]
+variant = "opentitan.earlgrey"
+module = "prim_usb_diff_rx"
+reason = "analog receiver of the USB pad, a model with a drive strength; the package lists the other pad and analog blocks (prim_pad_wrapper, ast) but not this one"
+redundant_in = "rtl-bench v0.1.1"
+
+[[macro]]
+variant = "boom.smallv3"
+module = "GenericDigitalInIOCell"
+reason = "IO pad cell model of the chipyard generated files; the package lists the memories only"
+redundant_in = "rtl-bench v0.1.1"
+
+[[macro]]
+variant = "boom.smallv3"
+module = "GenericDigitalOutIOCell"
+reason = "IO pad cell model of the chipyard generated files; the package lists the memories only"
+redundant_in = "rtl-bench v0.1.1"

@@ -3,7 +3,9 @@
 # do not edit. Paths are relative to the package root; the lines of the file list are
 # relative to `designs/<design>/`. `single_unit`, `slang_flags` and `parameters` come
 # from `designs/<design>/design.toml`, the rest from `MANIFEST.toml`. The periods and
-# their source come from bench/corpus/rtl-bench-periods.toml, not from the package.
+# their source come from bench/corpus/rtl-bench-periods.toml, and the rows of
+             # bench/corpus/rtl-bench-overlay.toml (defines, macros without a `model`) are added; none
+             # of them is in the package.
 
 [[variant]]
 id = "blackparrot.unicore"
@@ -21,6 +23,7 @@ resets = ["reset_i"]
 
 [variant.defines]
 BP_CFG_FLOWVAR = "e_bp_unicore_cfg"
+YOSYS = ""
 
 [variant.parameters]
 
@@ -155,6 +158,14 @@ model = "designs/boom/src/generated/chipyard.harness.TestHarness.SmallBoomV3Conf
 module = "mem_ext"
 model = "designs/boom/src/generated/chipyard.harness.TestHarness.SmallBoomV3Config.top.mems.v"
 
+[[variant.macros]]
+module = "GenericDigitalInIOCell"
+reason = "IO pad cell model of the chipyard generated files; the package lists the memories only"
+
+[[variant.macros]]
+module = "GenericDigitalOutIOCell"
+reason = "IO pad cell model of the chipyard generated files; the package lists the memories only"
+
 [[variant.clocks]]
 name = "uncore_clk"
 port = "clock_uncore"
@@ -218,6 +229,10 @@ model = "designs/opentitan/src/hw/ip/prim_generic/rtl/prim_generic_pad_wrapper.s
 [[variant.macros]]
 module = "ast"
 model = "designs/opentitan/src/hw/top_earlgrey/ip/ast/rtl/ast.sv"
+
+[[variant.macros]]
+module = "prim_usb_diff_rx"
+reason = "analog receiver of the USB pad, a model with a drive strength; the package lists the other pad and analog blocks (prim_pad_wrapper, ast) but not this one"
 
 [[variant.clocks]]
 name = "MAIN_CLK"
@@ -297,12 +312,23 @@ files = "designs/wally/variants/rv64gc/synth.f"
 include_dirs = ["designs/wally/src/config/shared", "designs/wally/src/config/rv64gc"]
 single_unit = false
 slang_flags = []
-macros = []
 resets = ["reset"]
 
 [variant.defines]
 
 [variant.parameters]
+
+[[variant.macros]]
+module = "ram1p1rwe"
+reason = "memory model of generic/mem; the package lists no macro for wally"
+
+[[variant.macros]]
+module = "ram1p1rwbe"
+reason = "memory model of generic/mem; the package lists no macro for wally"
+
+[[variant.macros]]
+module = "ram2p1r1wbe"
+reason = "memory model of generic/mem; the package lists no macro for wally"
 
 [[variant.clocks]]
 name = "clk"
