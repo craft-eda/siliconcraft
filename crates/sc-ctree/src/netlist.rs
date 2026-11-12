@@ -71,6 +71,19 @@ pub fn obj_name(d: &Design, obj: Obj) -> String {
     }
 }
 
+/// The name of the instance of a pin: the name of the cell the pin is on, whole (an escaped
+/// name with a `/` in it is not cut); none for a port or a point.
+#[must_use]
+pub fn instance_name(d: &Design, obj: Obj) -> Option<String> {
+    match obj {
+        Obj::Pin(p) if p.raw() < d.pins.len() => {
+            let inst = *d.pins.inst.get(p.raw());
+            Some(d.name(*d.insts.name.get(inst.raw())).to_owned())
+        }
+        _ => None,
+    }
+}
+
 /// The pins and ports of the top module that `names` name: `instance/pin` for a pin of a
 /// cell, the name of a port bit (`clk`, `d[0]`) for a port. One pass over the ports of the top
 /// module, and one over the instances when a name is not a port. Names that name nothing are

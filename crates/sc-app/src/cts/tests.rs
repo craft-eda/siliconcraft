@@ -1301,7 +1301,7 @@ fn the_cut_follows_the_budget_expand_and_collapse() {
         &reg,
         "cts.report",
         &mut ctx,
-        json!({"tree": 0, "cut": {"budget": 5000}}),
+        json!({"tree": 0, "cut": {"budget": 2000}}),
     )
     .unwrap();
     let nodes = all["cut"]["nodes"].as_array().unwrap().clone();
@@ -1335,7 +1335,7 @@ fn the_cut_follows_the_budget_expand_and_collapse() {
             &reg,
             "cts.report",
             &mut ctx,
-            json!({"tree": 0, "cut": {"budget": 5000, "collapse": [0]}}),
+            json!({"tree": 0, "cut": {"budget": 2000, "collapse": [0]}}),
         )
         .unwrap();
         assert_eq!(closed["cut"]["nodes"].as_array().unwrap().len(), 1);
@@ -1352,7 +1352,7 @@ fn the_cut_follows_the_budget_expand_and_collapse() {
         &reg,
         "cts.report",
         &mut ctx,
-        json!({"tree": 0, "cut": {"budget": 5000, "ticks": 2}}),
+        json!({"tree": 0, "cut": {"budget": 2000, "ticks": 2}}),
     )
     .unwrap();
     let d2 = few["cut"]["nodes"]
@@ -1722,7 +1722,7 @@ fn an_open_node_keeps_its_sinks_and_what_was_opened_stays_open() {
     assert!(both["cut"]["nodes"].as_array().unwrap().len() > 1);
     for (p, code) in [
         (json!({"tree": top, "cut": {"budget": 0}}), "CTR0308"),
-        (json!({"tree": top, "cut": {"budget": 5001}}), "CTR0308"),
+        (json!({"tree": top, "cut": {"budget": 2001}}), "CTR0308"),
         (json!({"tree": top, "cut": {"ticks": 1}}), "CTR0308"),
         (json!({"tree": top, "cut": {"ticks": 65}}), "CTR0308"),
         (json!({"tree": top, "cut": {"expand": [99999]}}), "CTR0307"),
@@ -1900,6 +1900,9 @@ fn a_network_joins_the_trees_at_the_gates() {
         "{gate}"
     );
     assert_ne!(gate["pin"], gate["out_pin"]);
+    // The instance comes from the server, whole.
+    assert!(gate["instance"].is_string(), "{gate}");
+    assert!(gate["pin"].as_str().unwrap().starts_with(gate["instance"].as_str().unwrap()));
     assert!(gate["out_arrival"]["late_rise"].is_number(), "{gate}");
     let under: Vec<&serde_json::Value> = nodes
         .iter()
@@ -1915,6 +1918,18 @@ fn a_network_joins_the_trees_at_the_gates() {
     assert_eq!(nodes[0]["role"], "root");
     assert_eq!(nodes[0]["agg"]["sinks"].as_u64().unwrap(), sum("sinks"));
     assert_eq!(nodes[0]["agg"]["gates"].as_u64().unwrap(), sum("gates"));
+    // The composed arrival range is that of the sinks of the whole clock: the extremes of the
+    // network histogram, which the timer's one skew function gives over all the sinks.
+    let worst = &nets[0]["histogram"]["worst"];
+    // (the aggregates are kept at f32, the histogram at f64)
+    for (agg, key, kind) in [
+        ("max", "late_rise", "late_rise"),
+        ("min", "early_rise", "early_rise"),
+    ] {
+        let a = nodes[0]["agg"][agg][key].as_f64().unwrap();
+        let b = worst[kind]["arrival"].as_f64().unwrap();
+        assert!((a - b).abs() < 1e-3, "{agg} {a} {b}: {net}");
+    }
     // A node of the tree below the gate, opened by its number, opens its ancestors in both trees.
     let below = under
         .iter()
@@ -1957,4 +1972,184 @@ fn a_network_joins_the_trees_at_the_gates() {
         gate["agg"]["sinks"].as_u64().unwrap()
     );
     assert_ne!(st["runs"].as_array().unwrap().len(), 0);
+}
+
+/// The networks of a record and the composed net of a network are made once and kept: a second
+/// request finds them, and does no composition work.
+#[test]
+fn the_networks_and_their_composition_are_made_once() {
+    use super::cut::{Net, Shape, TreeAgg};
+    use super::network::NetCache;
+    let reg = standard();
+    let dir = tempfile::tempdir().unwrap();
+    let (v, s) = write_gated(dir.path());
+    let mut ctx = session_with(&reg, dir.path(), &v, &s);
+    run(&reg, "cts.adopt", &mut ctx, json!({})).unwrap();
+    let snap = ctx.db.snapshot();
+    let rec = sc_ctree::ClockTreeRecord::of(&snap.design).unwrap().clone();
+    let cache = NetCache::default();
+    let nets = cache.networks(&rec);
+    let again = cache.networks(&rec);
+    assert!(std::sync::Arc::ptr_eq(&nets, &again));
+    assert_eq!(cache.built(), 1, "the scan of the record is made once");
+    let root = nets.root_of(0);
+    let make = || {
+        let aggs: Vec<_> = nets
+            .trees_of(root)
+            .iter()
+            .map(|&k| std::sync::Arc::new(TreeAgg::build(&rec.trees()[k as usize], Vec::new())))
+            .collect();
+        Ok(Net::new(Shape::network(&rec, &nets, root), aggs))
+    };
+    let first = cache.net(root, make).unwrap();
+    assert_eq!(cache.built(), 2);
+    // A second request does not compose again: `make` is not called.
+    let second = cache
+        .net(root, || -> Result<Net, sc_api::diag::Diagnostic> {
+            panic!("the composition was made again")
+        })
+        .unwrap();
+    assert!(std::sync::Arc::ptr_eq(&first, &second));
+    assert_eq!(cache.built(), 2);
+}
+
+/// The caps of a tile are those of the tile over all its trees: with two trees and caps that
+/// thin, both keep features (one stride from the totals), and no whole tree is cut off.
+#[test]
+fn the_caps_of_a_tile_thin_all_trees_alike() {
+    use super::cut::TreeAgg;
+    use super::tiles::{NodeGrid, render_capped};
+    use sc_tiles::{TileId, World};
+    let reg = standard();
+    let dir = tempfile::tempdir().unwrap();
+    let (v, s) = write_gated(dir.path());
+    let mut ctx = session_with(&reg, dir.path(), &v, &s);
+    run(&reg, "cts.adopt", &mut ctx, json!({})).unwrap();
+    let snap = ctx.db.snapshot();
+    let rec = sc_ctree::ClockTreeRecord::of(&snap.design).unwrap().clone();
+    let nets = super::network::Networks::of(&rec);
+    let aggs: Vec<_> = rec
+        .trees()
+        .iter()
+        .map(|t| std::sync::Arc::new(TreeAgg::build(t, Vec::new())))
+        .collect();
+    let grids: Vec<_> = rec
+        .trees()
+        .iter()
+        .map(|t| std::sync::Arc::new(NodeGrid::new(t).unwrap()))
+        .collect();
+    assert_eq!(rec.trees().len(), 2);
+    let world = World {
+        origin: [0, 0],
+        log2_side: 16,
+        zmax: 4,
+    };
+    let id = TileId { z: 0, x: 0, y: 0 };
+    let off = nets.offset[1].max(nets.offset[0]);
+    let all = render_capped(&rec, &aggs, &grids, &nets, &world, id, (1 << 20, 1 << 20)).unwrap();
+    let both = |t: &sc_tiles::ctree::CtreeTile| {
+        let first = t.segments.iter().any(|s| s.node < off);
+        let second = t.segments.iter().any(|s| s.node >= off);
+        first && second
+    };
+    assert!(both(&all), "without thinning both trees are in the tile");
+    // Caps below the totals: the thinning keeps features of both trees, and the same stride is
+    // used in each (the kept nodes of a tree are those whose number hashes to zero).
+    let sinks_total = all.points.len();
+    let thin = render_capped(
+        &rec,
+        &aggs,
+        &grids,
+        &nets,
+        &world,
+        id,
+        (sinks_total / 2, 1 << 20),
+    )
+    .unwrap();
+    assert!(
+        thin.points.len() < all.points.len(),
+        "the sinks were thinned"
+    );
+    assert!(
+        both(&thin),
+        "{} of {} segments",
+        thin.segments.len(),
+        all.segments.len()
+    );
+}
+
+/// The aggregates are the same at 1 and at 4 threads on a tree of several units of work (a unit is
+/// 1024 nodes: a small fixture is one unit, and no thread count splits it).
+#[test]
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "small indices of a made-up tree"
+)]
+fn the_aggregates_do_not_depend_on_the_thread_count_over_several_units() {
+    use sc_core::geom::Point;
+    use sc_core::id::{NetId, PinId, PortId};
+    use sc_ctree::Obj;
+    use sc_ctree::record::{NONE, NodeData, Role, TreeMeta};
+    let node = |role, parent, pin: u32| NodeData {
+        role,
+        obj: if pin == 0 {
+            Obj::Port(PortId::new(0))
+        } else {
+            Obj::Pin(PinId::new(pin))
+        },
+        owned: role != Role::Sink && pin != 0,
+        net: (role != Role::Sink).then(|| NetId::new(pin)),
+        parent,
+        at: Point {
+            x: (pin * 7 % 1000) as i32,
+            y: (pin * 13 % 1000) as i32,
+        },
+        rule: 0,
+        detour: 0,
+    };
+    // The root, 8 repeaters, 64 leaf drivers of 40 sinks: 2633 nodes, three units.
+    let mut nodes = vec![node(Role::Root, NONE, 0)];
+    let mut pin = 0;
+    for k in 0..8 {
+        pin += 1;
+        nodes.push(node(Role::Buffer, 0, pin));
+        let _ = k;
+    }
+    for k in 0..64 {
+        pin += 1;
+        nodes.push(node(Role::Buffer, 1 + k / 8, pin));
+    }
+    for k in 0..64 {
+        for _ in 0..40 {
+            pin += 1;
+            nodes.push(node(Role::Sink, 9 + k, pin));
+        }
+    }
+    let tree =
+        sc_ctree::Tree::new(TreeMeta::adopted(vec!["clk".to_owned()], None), &nodes).unwrap();
+    assert!(tree.len() > 2048);
+    let arrivals: Vec<(u32, [f32; 4])> = (0..tree.len())
+        .filter(|&i| tree.role(i) == Role::Sink)
+        .map(|i| {
+            (
+                i,
+                [
+                    i as f32 * 0.5,
+                    i as f32 * 0.5 + 1.0,
+                    i as f32 * 0.75,
+                    i as f32 * 0.75 + 2.0,
+                ],
+            )
+        })
+        .collect();
+    let one = sc_kernel::pool::run_at(1, || {
+        format!("{:?}", super::cut::TreeAgg::build(&tree, arrivals.clone()))
+    })
+    .unwrap();
+    let four = sc_kernel::pool::run_at(4, || {
+        format!("{:?}", super::cut::TreeAgg::build(&tree, arrivals.clone()))
+    })
+    .unwrap();
+    assert_eq!(one, four);
+    assert!(one.len() > 1000);
 }

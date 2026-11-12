@@ -1414,7 +1414,7 @@ fn network_report(
 ) -> Result<ReportOut, Diagnostic> {
     let snap = ctx.db.snapshot();
     let d = &snap.design;
-    let nets = network::Networks::of(rec);
+    let nets = cut::net_cache(ctx)?.networks(rec);
     let roots: Vec<u32> = match p.tree {
         None => nets.members.keys().copied().collect(),
         Some(k) => {
@@ -1484,19 +1484,18 @@ fn network_report(
                 ranges: Some(rs),
             })
             .collect();
-    } else if p.subtree.is_some() {
-        return Err(Diagnostic::new(
-            sc_ctree::codes::REPORT_COMBO,
-            "`subtree` needs `tree`: the node is a node of that network",
-        ));
     }
     // The figures of each tree of the scope, summed by network.
-    let all_reps = if p.subtree.is_none() {
+    // All the trees at once for the list of the networks; only the trees of the network for one.
+    let all_reps = if p.subtree.is_none() && p.tree.is_none() {
         sc_ctree::report::require_live(rec)?;
         Some(sc_ctree::report::report(d, rec)?)
     } else {
         None
     };
+    if p.subtree.is_none() && p.tree.is_some() {
+        sc_ctree::report::require_live(rec)?;
+    }
     let mut reps = Vec::new();
     for g in &groups {
         let mut per = Vec::new();

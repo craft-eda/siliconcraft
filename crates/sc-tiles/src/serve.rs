@@ -116,6 +116,14 @@ pub fn tile_reply_with(
         let Some(id) = id else {
             return reply(StatusCode::NOT_FOUND, "bad tile address\n");
         };
+        // An address outside the pyramid is refused as the archive path does, before a group
+        // that is made on request computes the bounds of a tile that is not there.
+        if id.z > archive.meta().world.zmax
+            || id.x >= 1u32 << id.z.min(31)
+            || id.y >= 1u32 << id.z.min(31)
+        {
+            return reply(StatusCode::NOT_FOUND, "bad tile address\n");
+        }
         return match lazy(g, id) {
             Lazy::Unknown => reply(StatusCode::NOT_FOUND, "bad tile address\n"),
             Lazy::Empty => empty_reply(),

@@ -19,8 +19,11 @@
 //! tile is left out. A tile with more sinks than [`SINK_CAP`] keeps those whose node number hashes
 //! to zero modulo a stride that brings the count under the cap; the edges to the sinks that
 //! are dropped go too, and edges longer than 32 pixels always stay. The same rule bounds the other
-//! edges at [`EDGE_CAP`]. A blob stays under the 4 MiB of the route: at most 2^17 of each kind at
-//! about 40 bytes. Memory per request: the candidates of one tile.
+//! edges at [`EDGE_CAP`]. The caps are those of the tile: one stride per kind comes from the totals
+//! over all its trees and applies in each of them, so the thinning is uniform and no tree is
+//! dropped for coming late in the record. A blob has at most 2^17 segments of 40 bytes and 2^17
+//! points of 32 bytes before the compression, about 9 MB (the route has no cap of its own, the
+//! client allows 64 MiB). Memory per request: the candidates of the trees of one tile.
 
 use std::sync::Arc;
 
@@ -247,8 +250,12 @@ pub(crate) fn render_capped(
         id: Some(id),
         ..CtreeTile::default()
     };
-    for (k, ((tree, agg), grid)) in rec.trees().iter().zip(aggs).zip(grids).enumerate() {
-        let k = u32::try_from(k).unwrap_or(u32::MAX);
+    // The candidates of every tree first: the caps are those of the tile, so one stride per kind
+    // is derived from the totals over all trees and applied in each of them. The thinning is
+    // uniform, and no tree is dropped whole for being late in the record.
+    let mut per: Vec<Vec<u32>> = Vec::with_capacity(rec.trees().len());
+    let (mut sinks, mut edges) = (0usize, 0usize);
+    for (tree, grid) in rec.trees().iter().zip(grids) {
         let cand = grid.candidates(b)?;
         let hits = |i: u32| -> bool {
             let (a, c) = (pos(tree, tree.parent(i).unwrap_or(0)), pos(tree, i));
@@ -275,18 +282,27 @@ pub(crate) fn render_capped(
         let mut cand: Vec<u32> = kept.concat();
         sc_kernel::sort_by_key(&mut cand, |&i| i);
         cand.dedup();
+        let chunks: Vec<&[u32]> = cand.chunks(CHUNK).collect();
+        let counts = sc_kernel::try_map(&chunks, |_, ch| {
+            Ok(ch.iter().filter(|&&i| tree.role(i) == Role::Sink).count())
+        })?;
+        let n: usize = counts.iter().sum();
+        sinks += n;
+        edges += cand.len() - n;
+        per.push(cand);
+    }
+    let (sink_stride, edge_stride) = (thin_stride(sinks, sink_cap), thin_stride(edges, edge_cap));
+    for (k, ((tree, agg), cand)) in rec.trees().iter().zip(aggs).zip(&per).enumerate() {
+        let k = u32::try_from(k).unwrap_or(u32::MAX);
+        let long_px = |i: u32| -> f64 {
+            let (a, c) = (pos(tree, tree.parent(i).unwrap_or(0)), pos(tree, i));
+            ((a[0] - c[0]).abs() + (a[1] - c[1]).abs()) as f64 * ppd
+        };
         let inside = |i: u32| -> bool {
             let p = pos(tree, i);
             p[0] >= b[0] && p[0] < b[2] && p[1] >= b[1] && p[1] < b[3]
         };
         let chunks: Vec<&[u32]> = cand.chunks(CHUNK).collect();
-        let counts = sc_kernel::try_map(&chunks, |_, ch| {
-            Ok(ch.iter().filter(|&&i| tree.role(i) == Role::Sink).count())
-        })?;
-        let sinks: usize = counts.iter().sum();
-        let edges = cand.len() - sinks;
-        let (sink_stride, edge_stride) =
-            (thin_stride(sinks, sink_cap), thin_stride(edges, edge_cap));
         let rows = sc_kernel::try_map(&chunks, |_, ch| {
             let mut segs = Vec::new();
             let mut pts = Vec::new();

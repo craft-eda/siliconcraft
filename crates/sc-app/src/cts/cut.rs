@@ -32,7 +32,7 @@ use serde::{Deserialize, Serialize};
 /// The default number of visible nodes of a cut.
 pub const DEFAULT_BUDGET: u32 = 200;
 /// The most visible nodes of a cut.
-pub const MAX_BUDGET: u32 = 5000;
+pub const MAX_BUDGET: u32 = 2000;
 /// The default number of ticks per kind.
 pub const DEFAULT_TICKS: u32 = 14;
 /// The most ticks per kind.
@@ -344,6 +344,8 @@ pub struct CutNode {
     pub out_arrival: Option<ArrOut>,
     /// The library cell of its instance.
     pub cell: Option<String>,
+    /// The name of its instance (a clock gate: the gate), whole.
+    pub instance: Option<String>,
     /// `open` (its children are in the cut), `collapsed` (it has children that are not), `driver`
     /// (its children are sinks, given as `ticks`) or `leaf` (it has none).
     pub state: String,
@@ -432,10 +434,13 @@ impl Shape {
         let at = |t: u32| ids.iter().position(|&x| x == t);
         let mut below = std::collections::BTreeMap::new();
         let mut above = vec![None; ids.len()];
-        for (&(p, g), &c) in &nets.below {
-            if let (Some(pi), Some(ci)) = (at(p), at(c)) {
-                below.insert((pi, g), ci);
-                above[ci] = Some((pi, g));
+        // Only the gates of the trees of this network, not of the record.
+        for (pi, &p) in ids.iter().enumerate() {
+            for (&(_, g), &c) in nets.below.range((p, 0)..=(p, u32::MAX)) {
+                if let Some(ci) = at(c) {
+                    below.insert((pi, g), ci);
+                    above[ci] = Some((pi, g));
+                }
             }
         }
         Shape {
@@ -520,6 +525,9 @@ pub struct Visible {
     pub nodes: Vec<VNode>,
     /// The nodes the request asked to open, with their ancestors, are more than the budget.
     pub over_budget: bool,
+    /// The nodes the request asked to open are more than [`MAX_BUDGET`]: the walk stopped, and
+    /// the cut is refused (a reply of that many nodes does not fit the limit of a reply).
+    pub refused: bool,
 }
 
 /// The nodes of the cut `p` of `sh`. The cut opens level by level: a level opens as a whole while
@@ -550,6 +558,7 @@ pub fn visible(sh: &Shape, p: &CutParams) -> Visible {
     // The nodes visible because the request opened a node: the root and the children of every
     // forced node. Only these count for `over_budget`; the nodes that open by themselves never do.
     let mut forced_visible = 1usize;
+    let mut refused = false;
     let mut auto = true;
     let mut frontier: Vec<usize> = vec![0];
     while !frontier.is_empty() {
@@ -590,6 +599,10 @@ pub fn visible(sh: &Shape, p: &CutParams) -> Visible {
             out[i].open = true;
             if is_forced {
                 forced_visible += b.len();
+                if forced_visible > MAX_BUDGET as usize {
+                    refused = true;
+                    break;
+                }
             }
             for &(tj, c) in b {
                 out.push(VNode {
@@ -601,11 +614,15 @@ pub fn visible(sh: &Shape, p: &CutParams) -> Visible {
                 next.push(out.len() - 1);
             }
         }
+        if refused {
+            break;
+        }
         frontier = next;
     }
     Visible {
         nodes: out,
         over_budget: forced_visible > budget,
+        refused,
     }
 }
 
@@ -637,6 +654,8 @@ pub struct Reads {
     pub name: Vec<Option<String>>,
     /// The library cell of the pin's instance.
     pub cell: Vec<Option<String>>,
+    /// The name of the instance of the pin.
+    pub instance: Vec<Option<String>>,
     /// For a clock gate, the output pin (the root of the tree below it) by name.
     pub out_name: Vec<Option<String>>,
     /// For a clock gate, the clock at its output pin.
@@ -647,7 +666,8 @@ pub struct Reads {
 /// aggregate of a node counts the trees below the gates under it. Each tree has its own
 /// aggregates (made once per timer); a gate adds the aggregate of the root of the tree below it to
 /// itself and to every node above it in its tree (a walk up from each gate, the depth of the
-/// tree), children before parents, so nothing is walked twice.
+/// tree): the nodes above the gates of a tree are visited once, from the highest number down, so
+/// the cost is the nodes above the gates and not their number times the depth.
 pub struct Net {
     /// The trees.
     pub sh: Shape,
@@ -682,28 +702,22 @@ impl Net {
             extra: Vec::new(),
         };
         for ti in order {
-            let gates: Vec<(u32, usize)> = net
-                .sh
-                .below
-                .range((ti, 0)..=(ti, u32::MAX))
-                .map(|(&(_, g), &tj)| (g, tj))
-                .collect();
-            for (g, tj) in gates {
-                let add = {
-                    let mut a = *net.aggs[tj].agg(0);
-                    if let Some(e) = extra[tj].get(&0) {
-                        a.merge(e);
-                    }
-                    a
-                };
-                let mut at = Some(g);
-                while let Some(x) = at {
-                    extra[ti]
-                        .entry(x)
-                        .and_modify(|e| e.merge(&add))
-                        .or_insert(add);
-                    at = net.sh.trees[ti].parent(x);
+            // What hangs below each gate of this tree, then one pass over the nodes above the
+            // gates from the highest node number down (a child has a higher number than its
+            // parent): every node above a gate is visited once, whatever the number of gates.
+            let mut work: std::collections::BTreeMap<u32, Agg> = std::collections::BTreeMap::new();
+            for (&(_, g), &tj) in net.sh.below.range((ti, 0)..=(ti, u32::MAX)) {
+                let mut add = *net.aggs[tj].agg(0);
+                if let Some(e) = extra[tj].get(&0) {
+                    add.merge(e);
                 }
+                work.entry(g).and_modify(|e| e.merge(&add)).or_insert(add);
+            }
+            while let Some((x, a)) = work.pop_last() {
+                if let Some(p) = net.sh.trees[ti].parent(x) {
+                    work.entry(p).and_modify(|e| e.merge(&a)).or_insert(a);
+                }
+                extra[ti].insert(x, a);
             }
         }
         net.extra = extra;
@@ -796,6 +810,7 @@ pub fn cut(net: &Net, p: &CutParams, vis: &Visible, r: &Reads) -> CutOut {
                 .as_ref()
                 .map(|x| by_kind(&|el, rf| x.latency[el.idx()][rf.idx()])),
             cell: r.cell[i].clone(),
+            instance: r.instance[i].clone(),
             state: state.to_owned(),
             children: u32::try_from(ek.len()).unwrap_or(u32::MAX),
             arrival: pin_times
@@ -907,7 +922,7 @@ fn aggregates(
 /// Refuses a request that has a value out of range instead of changing it: `budget` outside
 /// 1 to [`MAX_BUDGET`] and `ticks` outside 2 to [`MAX_TICKS`] are `CTR0308`, a node of `expand`
 /// or `collapse` that the tree or network does not have is `CTR0307`.
-fn validate(sh: &Shape, k: u32, p: &CutParams, network: bool) -> Result<(), Diagnostic> {
+fn validate(total: u32, k: u32, p: &CutParams, network: bool) -> Result<(), Diagnostic> {
     if let Some(b) = p.budget
         && !(1..=MAX_BUDGET).contains(&b)
     {
@@ -925,7 +940,7 @@ fn validate(sh: &Shape, k: u32, p: &CutParams, network: bool) -> Result<(), Diag
         ));
     }
     for (what, list) in [("expand", &p.expand), ("collapse", &p.collapse)] {
-        if let Some(n) = list.iter().find(|&&n| sh.locate(n).is_none()) {
+        if let Some(n) = list.iter().find(|&&n| n >= total) {
             return Err(Diagnostic::new(
                 sc_ctree::codes::REPORT_SCOPE,
                 format!(
@@ -935,12 +950,24 @@ fn validate(sh: &Shape, k: u32, p: &CutParams, network: bool) -> Result<(), Diag
                     } else {
                         "tree"
                     },
-                    sh.total()
+                    total
                 ),
             ));
         }
     }
     Ok(())
+}
+
+/// The cache of the networks: the one of the served view, kept in its timer model, or one for the
+/// call.
+///
+/// # Errors
+/// The error of the cache of the model.
+pub(super) fn net_cache(ctx: &Ctx) -> Result<std::sync::Arc<super::network::NetCache>, Diagnostic> {
+    match crate::timing::served_model(ctx) {
+        Some(m) => m.cached("ctree-netcache", || Ok(super::network::NetCache::default())),
+        None => Ok(std::sync::Arc::new(super::network::NetCache::default())),
+    }
 }
 
 /// `cts.report` with `cut`: the cut of tree `k`, or of its network.
@@ -959,20 +986,38 @@ pub(super) fn run(
         sc_ctree::report::scoped_tree(rec, k)?;
     }
     sc_ctree::report::require_live(rec)?;
-    let sh = if network {
-        Shape::network(rec, &super::network::Networks::of(rec), k)
-    } else {
-        Shape::single(rec, k)
+    let cache = net_cache(ctx)?;
+    let nets = network.then(|| cache.networks(rec));
+    let (total, ids) = match &nets {
+        Some(n) => (n.total(rec, k), n.trees_of(k).to_vec()),
+        None => (rec.trees()[k as usize].len(), vec![k]),
     };
-    validate(&sh, k, p, network)?;
+    validate(total, k, p, network)?;
     let snap = ctx.db.snapshot();
     let mut t = crate::timing::timer(ctx)?;
-    let mut aggs = Vec::with_capacity(sh.trees.len());
-    for &id in &sh.ids {
-        aggs.push(aggregates(ctx, &mut t, rec, id)?);
-    }
-    let net = Net::new(sh, aggs);
+    let net = match &nets {
+        // The composed net of the network is made once per timer.
+        Some(n) => cache.net(n.root_of(k), || {
+            let mut aggs = Vec::with_capacity(ids.len());
+            for &id in &ids {
+                aggs.push(aggregates(ctx, &mut t, rec, id)?);
+            }
+            Ok(Net::new(Shape::network(rec, n, k), aggs))
+        })?,
+        None => std::sync::Arc::new(Net::new(
+            Shape::single(rec, k),
+            vec![aggregates(ctx, &mut t, rec, k)?],
+        )),
+    };
     let vis = visible(&net.sh, p);
+    if vis.refused {
+        return Err(Diagnostic::new(
+            sc_ctree::codes::REPORT_PARAM,
+            format!(
+                "`expand` opens more than {MAX_BUDGET} nodes: open fewer, or close nodes with `collapse`"
+            ),
+        ));
+    }
     ctx.env.job.charge(vis.nodes.len() as u64)?;
     let objs: Vec<Obj> = vis
         .nodes
@@ -1012,6 +1057,10 @@ pub(super) fn run(
         .iter()
         .map(|v| v.and_then(|_| out_got.next()).flatten())
         .collect();
+    let instance = objs
+        .iter()
+        .map(|&o| sc_ctree::netlist::instance_name(&snap.design, o))
+        .collect();
     let out_name = out_verts.iter().map(|v| v.map(|v| t.name(v))).collect();
     let cell = objs
         .iter()
@@ -1025,6 +1074,7 @@ pub(super) fn run(
             times,
             name,
             cell,
+            instance,
             out_name,
             out_times,
         },

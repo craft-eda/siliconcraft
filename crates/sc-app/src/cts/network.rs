@@ -171,3 +171,59 @@ impl Networks {
         total
     }
 }
+
+/// What a served view keeps of its networks, so a request does not find them again: the networks
+/// of the record (one scan of the roles of its nodes) and, for each network, the composed
+/// aggregates of its trees. It lives in the timer model (`TimerModel::cached`), so it lives and
+/// dies with the timer and the record it was made from. A session without a served view makes
+/// one for the call.
+#[derive(Default)]
+pub struct NetCache {
+    networks: std::sync::OnceLock<std::sync::Arc<Networks>>,
+    nets: std::sync::Mutex<std::collections::HashMap<u32, std::sync::Arc<super::cut::Net>>>,
+    /// How many times a scan or a composition was made; a test reads it.
+    built: std::sync::atomic::AtomicUsize,
+}
+
+impl NetCache {
+    /// The networks of `rec`, found once.
+    pub fn networks(&self, rec: &ClockTreeRecord) -> std::sync::Arc<Networks> {
+        std::sync::Arc::clone(self.networks.get_or_init(|| {
+            self.built.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            std::sync::Arc::new(Networks::of(rec))
+        }))
+    }
+
+    /// The composed net of the network with root tree `root`, made by `make` the first time.
+    ///
+    /// # Errors
+    /// The error of `make`.
+    pub fn net(
+        &self,
+        root: u32,
+        make: impl FnOnce() -> Result<super::cut::Net, sc_api::diag::Diagnostic>,
+    ) -> Result<std::sync::Arc<super::cut::Net>, sc_api::diag::Diagnostic> {
+        if let Some(n) = self
+            .nets
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&root)
+        {
+            return Ok(std::sync::Arc::clone(n));
+        }
+        let made = std::sync::Arc::new(make()?);
+        self.built.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let mut m = self
+            .nets
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        Ok(std::sync::Arc::clone(m.entry(root).or_insert(made)))
+    }
+
+    /// The scans and compositions made so far.
+    #[cfg(test)]
+    #[must_use]
+    pub fn built(&self) -> usize {
+        self.built.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}

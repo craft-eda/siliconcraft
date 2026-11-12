@@ -1109,6 +1109,12 @@ fn the_clock_tree_layer_is_a_group_of_the_tile_route_named_by_the_build() {
     assert_eq!(tile(&format!("ctree-{}", build + 1), 0, 0, 0).0, 404);
     assert_eq!(tile("ctree-x", 0, 0, 0).0, 404);
     assert_eq!(tile(&format!("ctree-0{build}"), 0, 0, 0).0, 404);
+    // An address outside the pyramid is a 404 before the tile is made: a column past the grid of
+    // its level, and a level past the finest.
+    assert_eq!(tile(&group, 0, 1, 0).0, 404);
+    assert_eq!(tile(&group, 1, 0, 2).0, 404);
+    assert_eq!(tile(&group, 40, 0, 0).0, 404);
+    assert_eq!(tile(&group, 2, 4_000_000_000, 0).0, 404);
     // The layout groups are unchanged.
     assert!(matches!(tile("p", 0, 0, 0).0, 200 | 204));
     // A timer that is lost and made again is another build: the old name stops, the new one

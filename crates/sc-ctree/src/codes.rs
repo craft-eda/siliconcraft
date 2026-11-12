@@ -55,7 +55,8 @@ pub const REPORT_NO_TREES: Code = Code::note("CTR0306");
 pub const BAD_GROUP: Code = Code::error("CTR0304");
 /// The report has no latency or skew: the timer cannot be built or updated.
 pub const NO_TIMER: Code = Code::note("CTR0305");
-/// The report is asked for a tree or a node that does not exist.
+/// The report is asked for a tree, a node of a tree or of a network (also one named by `expand`
+/// or `collapse` of a cut), that does not exist.
 pub const REPORT_SCOPE: Code = Code::error("CTR0307");
 /// A parameter of the report is out of range.
 pub const REPORT_PARAM: Code = Code::error("CTR0308");
