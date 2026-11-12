@@ -2000,6 +2000,10 @@ note[DRC0090]: 34 rule violations: 18 short, 16 ns_metal
       "fields": [
         {
           "name": "rule",
+          "value": "ns_metal"
+        },
+        {
+          "name": "title",
           "value": "NsMetal"
         },
         {
@@ -2009,10 +2013,13 @@ note[DRC0090]: 34 rule violations: 18 short, 16 ns_metal
         {
           "name": "rect",
           "value": "9405 20535 9515 20615"
-        },
+        }
+      ],
+      "owners": [
         {
-          "name": "owners",
-          "value": "q1"
+          "kind": "net",
+          "ref": "net:q1",
+          "name": "q1"
         }
       ]
     },
@@ -2025,6 +2032,10 @@ note[DRC0090]: 34 rule violations: 18 short, 16 ns_metal
       "fields": [
         {
           "name": "rule",
+          "value": "ns_metal"
+        },
+        {
+          "name": "title",
           "value": "NsMetal"
         },
         {
@@ -2034,10 +2045,13 @@ note[DRC0090]: 34 rule violations: 18 short, 16 ns_metal
         {
           "name": "rect",
           "value": "9405 31415 9515 31495"
-        },
+        }
+      ],
+      "owners": [
         {
-          "name": "owners",
-          "value": "q2"
+          "kind": "net",
+          "ref": "net:q2",
+          "name": "q2"
         }
       ]
     }
@@ -2165,6 +2179,10 @@ note[DRC0090]: 34 rule violations: 18 short, 16 ns_metal
   "fields": [
     {
       "name": "rule",
+      "value": "ns_metal"
+    },
+    {
+      "name": "title",
       "value": "NsMetal"
     },
     {
@@ -2178,10 +2196,6 @@ note[DRC0090]: 34 rule violations: 18 short, 16 ns_metal
     {
       "name": "rect",
       "value": "9405 20535 9515 20615"
-    },
-    {
-      "name": "owners",
-      "value": "q1"
     }
   ],
   "owners": [
