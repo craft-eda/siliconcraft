@@ -285,7 +285,7 @@ pub struct RegionCover {
 /// the required time and outside load of each output.
 ///
 /// # Errors
-/// The errors of [`CoverEngine::cover`]; `SYN0416` when an output is a wire or a constant of the
+/// The errors of `CoverEngine::cover`; `SYN0416` when an output is a wire or a constant of the
 /// region cover, so no new gate drives its net.
 #[allow(
     clippy::too_many_arguments,

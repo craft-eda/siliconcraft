@@ -309,7 +309,7 @@ pub fn cover_groups_counted(
     Ok((r.cover, r.stats.ties))
 }
 
-/// The area cover of the engine ([`AreaFlowEngine`]) with the prices of `cost`.
+/// The area cover of the engine (`AreaFlowEngine`) with the prices of `cost`.
 pub(super) fn area_cover(
     input: &CoverInput<'_>,
     cost: &dyn CostModel,
@@ -433,7 +433,7 @@ pub fn cover_timed_groups(
     Ok(CostKind::Area.mapper(lib).cover(&input)?.cover)
 }
 
-/// The delay cover of the engine ([`AreaFlowEngine`]) with the prices of `cost`.
+/// The delay cover of the engine (`AreaFlowEngine`) with the prices of `cost`.
 pub(super) fn timed_cover(
     input: &CoverInput<'_>,
     timed: &Timed<'_>,
