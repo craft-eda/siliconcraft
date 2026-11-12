@@ -219,6 +219,17 @@ pub fn reduced_note(plan: &Plan) -> Option<String> {
 /// on request under the name `ctree-<build>`, and the core fetches, caches and draws it with the
 /// groups of the layout. No archive has a layer with this index (`Layer::NONE` is one more).
 pub const CTREE_GROUP: u16 = u16::MAX - 1;
+/// The group of the markers of the rule check layer, `drc-<scope>-<build>` on the tile route.
+pub const DRC_GROUP: u16 = u16::MAX - 2;
+/// The group of the bins of the rule check layer, `drcbin-<scope>-<build>`.
+pub const DRC_BIN_GROUP: u16 = u16::MAX - 3;
+
+/// Whether `group` is built on request by the server (a name on the tile route), not a group of
+/// the archive.
+#[must_use]
+pub fn is_lazy(group: u16) -> bool {
+    matches!(group, CTREE_GROUP | DRC_GROUP | DRC_BIN_GROUP)
+}
 
 /// The paint order of a group: the placement layers first, then the technology layers from the
 /// bottom.
@@ -226,6 +237,9 @@ pub const CTREE_GROUP: u16 = u16::MAX - 1;
 pub fn group_rank(group: u16) -> u32 {
     if group == sc_tiles::PLACEMENT {
         0
+    } else if group == DRC_GROUP || group == DRC_BIN_GROUP {
+        // The markers lie over every other layer, the clock tree included.
+        u32::from(u16::MAX) + 1
     } else {
         1 + u32::from(group)
     }
@@ -239,7 +253,12 @@ pub fn loaded_size(l: &Loaded) -> usize {
         .ctree
         .as_ref()
         .map_or(0, |c| 2 * (c.segments.len() * 80 + c.points.len() * 40));
-    loaded_bytes(&l.tile) + ct
+    // A marker or a bin is one instance of 24 bytes; the bins keep their counts besides.
+    let drc = l.drc.as_ref().map_or(0, |d| {
+        2 * (d.markers.len() + d.bins.len()) * 24
+            + d.bins.iter().map(|b| b.counts.len() * 8).sum::<usize>()
+    });
+    loaded_bytes(&l.tile) + ct + drc
 }
 
 /// A tile of the offscreen cache accounting: bytes of decoded data plus the same again on the GPU.
@@ -391,7 +410,7 @@ impl Pyramid {
         for d in done {
             // A clock tree blob of a build that is not the one asked for now was in flight when
             // the build changed (after the group was dropped): it must not come into the cache.
-            if d.key.0 == CTREE_GROUP && d.build != self.fetcher.ctree_build() {
+            if is_lazy(d.key.0) && d.name != self.fetcher.lazy_name(d.key.0) {
                 continue;
             }
             match d.result {
@@ -439,9 +458,7 @@ impl Pyramid {
         let groups: Vec<u16> = groups
             .iter()
             .copied()
-            .filter(|g| {
-                *g == sc_tiles::PLACEMENT || *g == CTREE_GROUP || self.meta.groups.contains(g)
-            })
+            .filter(|g| *g == sc_tiles::PLACEMENT || is_lazy(*g) || self.meta.groups.contains(g))
             .collect();
         let groups = groups.as_slice();
         let pxd = cam.scale * ppp;
@@ -677,8 +694,8 @@ pub struct Core {
     /// first carried them.
     outbox: Vec<(GpuOp, Option<u64>)>,
     gpu_cid: Arc<str>,
-    /// The build of the timer the clock tree group is for (0: none).
-    ctree_build: u64,
+    /// The name each group built on request is asked for under.
+    lazy: std::collections::BTreeMap<u16, String>,
     gpu_seq: u64,
     gpu_ack: Arc<AtomicU64>,
     /// Switches finished.
@@ -698,7 +715,7 @@ impl Core {
         let fetcher = Fetcher::new(&source, &meta.cid, workers, &repaint);
         Core {
             gpu_cid: Arc::from(meta.cid.as_str()),
-            ctree_build: 0,
+            lazy: std::collections::BTreeMap::new(),
             active: Pyramid::new(meta, fetcher, cap),
             staging: None,
             groups: vec![sc_tiles::PLACEMENT],
@@ -717,15 +734,43 @@ impl Core {
     /// held drops every clock tree blob of both pyramids (and the GPU frees them), so a tile of an
     /// older build is never drawn.
     pub fn set_ctree_build(&mut self, build: Option<u64>) {
-        let b = build.unwrap_or(0);
-        if b == self.ctree_build {
+        self.set_lazy(CTREE_GROUP, build.map(|b| format!("ctree-{b}")).as_deref());
+    }
+
+    /// Names what a group built on request is asked for under (none: it is not asked for).
+    /// Another name than the one held drops every blob of the group of both pyramids (and the
+    /// GPU frees them), so a tile of another build or scope is never drawn.
+    pub fn set_lazy(&mut self, group: u16, name: Option<&str>) {
+        if self.lazy.get(&group).map(String::as_str) == name {
             return;
         }
-        self.ctree_build = b;
-        for p in std::iter::once(&mut self.active).chain(self.staging.as_mut()) {
-            p.fetcher.set_ctree_build(b);
-            p.drop_group(CTREE_GROUP);
+        match name {
+            Some(n) => {
+                self.lazy.insert(group, n.to_owned());
+            }
+            None => {
+                self.lazy.remove(&group);
+            }
         }
+        for p in std::iter::once(&mut self.active).chain(self.staging.as_mut()) {
+            p.fetcher.set_lazy(group, name.map(str::to_owned));
+            p.drop_group(group);
+        }
+    }
+
+    /// The decoded blobs of `group` in the cache on screen at level `z`, without marking them
+    /// used (the legend of the bins reads the counts of the loaded tiles of a level).
+    #[must_use]
+    pub fn loaded_at(&self, group: u16, z: u8) -> Vec<Arc<Loaded>> {
+        self.active
+            .cache
+            .keys()
+            .filter(|k| k.0 == group && k.1.z == z)
+            .filter_map(|k| match self.active.cache.peek(k) {
+                Some(Entry::Loaded(l)) => Some(Arc::clone(l)),
+                _ => None,
+            })
+            .collect()
     }
 
     /// Chooses the groups that are shown: the placement layers and the technology layers in
@@ -796,7 +841,9 @@ impl Core {
         }
         let same_grid = meta.world == self.active.meta.world;
         let fetcher = Fetcher::new(&self.source, &meta.cid, self.workers, &self.repaint);
-        fetcher.set_ctree_build(self.ctree_build);
+        for (g, n) in &self.lazy {
+            fetcher.set_lazy(*g, Some(n.clone()));
+        }
         let mut staging = Pyramid::new(meta, fetcher, self.cap);
         if let (true, Some(changed)) = (same_grid, changed) {
             let changed: HashSet<TileId> = changed.iter().copied().collect();
@@ -837,6 +884,7 @@ impl Core {
                     id,
                     tile,
                     ctree: None,
+                    drc: None,
                 });
                 self.active.put((group, id), Entry::Loaded(l), true);
             }

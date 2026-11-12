@@ -1,0 +1,537 @@
+//! The model of the DRC panel without a window: what it asks, when, and what it keeps.
+
+use super::wire::{CheckOut, Filter, Hit, LayerCount, Marker, Row, RuleCount, Scope};
+use super::{Answer, Ask, Drc, Reply};
+use crate::timing::wire::StateWire;
+
+fn ready(build: u64) -> StateWire {
+    StateWire {
+        state: "ready".into(),
+        build: Some(build),
+        version: Some(14),
+        age_secs: Some(120.0),
+        build_secs: Some(41.8),
+        markers: Some(1284),
+        scope: Some("all".into()),
+        ..StateWire::default()
+    }
+}
+
+fn state(kind: &str) -> StateWire {
+    StateWire {
+        state: kind.into(),
+        ..StateWire::default()
+    }
+}
+
+fn check() -> CheckOut {
+    CheckOut {
+        violations: 1284,
+        rules: vec![
+            RuleCount {
+                code: "DRC0004".into(),
+                rule: "metal_spacing".into(),
+                title: "MetalSpacing".into(),
+                count: 586,
+            },
+            RuleCount {
+                code: "DRC0001".into(),
+                rule: "short".into(),
+                title: "Short".into(),
+                count: 212,
+            },
+        ],
+        layers: vec![LayerCount {
+            layer: "met2".into(),
+            kind: "routing".into(),
+            count: 412,
+        }],
+    }
+}
+
+fn answer(ask: &Ask, reply: Reply) -> Answer {
+    Answer {
+        ask: ask.clone(),
+        reply,
+    }
+}
+
+/// A model whose check of scope all is ready with build 3, its counts in, and the requests of the
+/// list it sent and that are not answered yet.
+fn loaded_with() -> (Drc, Vec<Ask>) {
+    let mut d = Drc::new("c");
+    let asks = d.tick(0.0);
+    assert_eq!(
+        asks,
+        [Ask::State {
+            cid: "c".into(),
+            scope: Scope::All
+        }]
+    );
+    d.apply(0.0, "c", answer(&asks[0], Reply::State(ready(3))));
+    let asks = d.tick(0.1);
+    let chk = asks
+        .iter()
+        .find(|a| matches!(a, Ask::Check { .. }))
+        .unwrap()
+        .clone();
+    d.apply(0.1, "c", answer(&chk, Reply::Check(check())));
+    let rest = asks
+        .into_iter()
+        .filter(|a| !matches!(a, Ask::Check { .. }))
+        .collect();
+    (d, rest)
+}
+
+/// [`loaded_with`] with the requests of the list answered as empty.
+fn loaded() -> Drc {
+    let (mut d, asks) = loaded_with();
+    for a in asks {
+        let r = match a {
+            Ask::Page { .. } => Reply::Page(Vec::new(), None),
+            Ask::Count { .. } => Reply::Count(0),
+            _ => continue,
+        };
+        d.apply(0.2, "c", answer(&a, r));
+    }
+    d
+}
+
+#[test]
+fn a_check_that_has_not_run_is_started_by_the_button_and_polled_while_it_runs() {
+    let mut d = Drc::new("c");
+    let asks = d.tick(0.0);
+    d.apply(0.0, "c", answer(&asks[0], Reply::State(state("not_run"))));
+    // Not run: nothing more is asked by itself; the check is the user's to start.
+    assert_eq!(d.tick(5.0), []);
+    assert_eq!(d.analysis(5.0), crate::kit::analysis::AnalysisState::NotRun);
+    d.run();
+    let asks = d.tick(5.0);
+    assert_eq!(
+        asks,
+        [Ask::Check {
+            cid: "c".into(),
+            scope: Scope::All
+        }]
+    );
+    // The command answers with the state of the job it started.
+    d.apply(5.0, "c", answer(&asks[0], Reply::Pending(state("running"))));
+    assert!(d.running());
+    assert!(d.needs_wake(5.0));
+    let asks = d.tick(6.1);
+    assert_eq!(
+        asks,
+        [Ask::State {
+            cid: "c".into(),
+            scope: Scope::All
+        }]
+    );
+    // Ready: the counts, the first page and the count of the list are asked under the build.
+    d.apply(6.1, "c", answer(&asks[0], Reply::State(ready(7))));
+    let asks = d.tick(7.2);
+    assert!(asks.iter().any(|a| matches!(a, Ask::Check { .. })));
+    assert!(asks.iter().any(
+        |a| matches!(a, Ask::Page { build: 7, after: None, filter, .. } if *filter == Filter::default())
+    ));
+    assert!(asks.iter().any(|a| matches!(
+        a,
+        Ask::Count {
+            build: 7,
+            after: None,
+            ..
+        }
+    )));
+    // A ready check is run again by the button.
+    d.run();
+    assert!(d.tick(8.0).iter().any(|a| matches!(
+        a,
+        Ask::Rerun {
+            scope: Scope::All,
+            ..
+        }
+    )));
+}
+
+#[test]
+fn the_header_says_the_scope_the_markers_and_the_time_from_the_data() {
+    let d = loaded();
+    assert_eq!(
+        d.info().as_deref(),
+        Some("scope all · 1 284 markers · 41.8 s")
+    );
+    assert_eq!(Drc::new("c").info(), None);
+}
+
+#[test]
+fn a_filter_starts_the_list_over_and_a_click_on_the_same_row_takes_it_off() {
+    let (mut d, asks) = loaded_with();
+    let count = asks
+        .iter()
+        .find(|a| matches!(a, Ask::Count { .. }))
+        .unwrap()
+        .clone();
+    d.apply(0.5, "c", answer(&count, Reply::Count(1284)));
+    let page = asks
+        .into_iter()
+        .find(|a| matches!(a, Ask::Page { .. }))
+        .unwrap();
+    let row = |id: u32| Row {
+        id,
+        rule: "MetalSpacing".into(),
+        layer: "met2".into(),
+        rect: [0, 0, 10, 10],
+        owners: "a".into(),
+    };
+    d.apply(
+        1.0,
+        "c",
+        answer(
+            &page,
+            Reply::Page(vec![row(1), row(2)], Some("marker:all/2".into())),
+        ),
+    );
+    d.next_page();
+    assert_eq!(d.first_index(), 51);
+    let asks = d.tick(2.0);
+    assert!(
+        asks.iter()
+            .any(|a| matches!(a, Ask::Page { after: Some(x), .. } if x == "marker:all/2"))
+    );
+    d.filter_layer(Some("met2"));
+    assert_eq!(d.filter.layer.as_deref(), Some("met2"));
+    assert_eq!(d.first_index(), 1, "a filter starts at the first page");
+    let asks = d.tick(3.0);
+    assert!(asks.iter().any(
+        |a| matches!(a, Ask::Count { filter, after: None, .. } if filter.layer.as_deref() == Some("met2"))
+    ));
+    d.filter_layer(Some("met2"));
+    assert_eq!(d.filter.layer, None, "the same row takes the filter off");
+    d.filter_rule(Some("short"));
+    d.filter_within(Some([0, 0, 40_000, 40_000]));
+    assert_eq!(
+        d.filter,
+        Filter {
+            rule: Some("short".into()),
+            layer: None,
+            owner: None,
+            within: Some([0, 0, 40_000, 40_000])
+        }
+    );
+    // An owner from the offers: the field is cleared and its name shown on the chip.
+    let hit = Hit {
+        kind: "net".into(),
+        reference: "net:alu_result[17]".into(),
+        name: "alu_result[17]".into(),
+    };
+    d.owner_text = "alu17".into();
+    d.filter_owner(Some(&hit));
+    assert_eq!(d.filter.owner.as_deref(), Some("net:alu_result[17]"));
+    assert_eq!(d.owner_name.as_deref(), Some("alu_result[17]"));
+    assert_eq!(d.owner_text, "");
+}
+
+#[test]
+fn the_owner_field_asks_for_offers_once_per_text() {
+    let mut d = Drc::new("c");
+    let _ = d.tick(0.0);
+    d.owner_text = "alu".into();
+    let asks = d.tick(0.0);
+    let s = asks
+        .iter()
+        .find(|a| matches!(a, Ask::Suggest { .. }))
+        .unwrap()
+        .clone();
+    assert_eq!(
+        s,
+        Ask::Suggest {
+            cid: "c".into(),
+            text: "alu".into()
+        }
+    );
+    d.apply(0.1, "c", answer(&s, Reply::Hits(Vec::new())));
+    assert!(!d.tick(0.2).iter().any(|a| matches!(a, Ask::Suggest { .. })));
+}
+
+#[test]
+fn a_pick_asks_for_the_marker_and_its_place_and_the_label_has_the_values_in_um() {
+    let (mut d, asks) = loaded_with();
+    for a in asks {
+        if let Ask::Count { after: None, .. } = a {
+            d.apply(1.0, "c", answer(&a, Reply::Count(412)));
+        }
+    }
+    d.pick(17, None, None);
+    let asks = d.tick(2.0);
+    let obj = asks
+        .iter()
+        .find(|a| matches!(a, Ask::Object { id: 17, .. }))
+        .unwrap()
+        .clone();
+    let pos = asks
+        .iter()
+        .find(|a| matches!(a, Ask::Count { after: Some(_), .. }))
+        .unwrap()
+        .clone();
+    assert!(matches!(&pos, Ask::Count { after: Some(x), .. } if x == "marker:all/17"));
+    // 409 markers come after it: it is the third.
+    d.apply(2.0, "c", answer(&pos, Reply::Count(409)));
+    assert_eq!(d.pick.as_ref().unwrap().index, Some(3));
+    let m = Marker {
+        id: 17,
+        rule: "MetalSpacing".into(),
+        layer: "met2".into(),
+        rect: [1_284_215, 902_180, 1_284_355, 902_910],
+        measure: Some("spacing".into()),
+        required: Some(140),
+        value: Some(118),
+        ..Marker::default()
+    };
+    d.apply(2.0, "c", answer(&obj, Reply::Object(Box::new(m))));
+    assert_eq!(
+        d.label(1000.0).as_deref(),
+        Some("MetalSpacing · met2 · 0.118 < 0.140")
+    );
+    // A marker of a rule kind with no number is named without values.
+    let mut short = d.pick.clone().unwrap().marker.unwrap();
+    short.measure = None;
+    d.pick.as_mut().unwrap().marker = Some(short);
+    assert_eq!(d.label(1000.0).as_deref(), Some("MetalSpacing · met2"));
+    // A diagonal is the distance between the corners; an area is in µm².
+    let diag = Marker {
+        measure: Some("diagonal".into()),
+        required: Some(100),
+        dxy: Some((30, 40)),
+        ..Marker::default()
+    };
+    assert_eq!(
+        super::measured(&diag, 1000.0),
+        Some(("0.050".into(), "0.100".into()))
+    );
+    let area = Marker {
+        measure: Some("area".into()),
+        required: Some(50_000),
+        value: Some(40_000),
+        ..Marker::default()
+    };
+    assert_eq!(
+        super::measured(&area, 1000.0),
+        Some(("0.040".into(), "0.050".into()))
+    );
+}
+
+#[test]
+fn an_answer_of_another_build_scope_or_content_id_is_dropped() {
+    let mut d = loaded();
+    let old = Ask::Page {
+        cid: "c".into(),
+        scope: Scope::All,
+        build: 2,
+        filter: Filter::default(),
+        after: None,
+    };
+    let rows = |d: &Drc| d.page.as_ref().map(|p| p.0.len());
+    d.apply(
+        1.0,
+        "c",
+        answer(&old, Reply::Page(vec![Row::default()], None)),
+    );
+    assert_eq!(rows(&d), Some(0));
+    let other = Ask::Page {
+        cid: "c".into(),
+        scope: Scope::Routed,
+        build: 3,
+        filter: Filter::default(),
+        after: None,
+    };
+    d.apply(
+        1.0,
+        "c",
+        answer(&other, Reply::Page(vec![Row::default()], None)),
+    );
+    assert_eq!(rows(&d), Some(0));
+    let wrong_cid = Ask::Page {
+        cid: "x".into(),
+        scope: Scope::All,
+        build: 3,
+        filter: Filter::default(),
+        after: None,
+    };
+    d.apply(
+        1.0,
+        "c",
+        answer(&wrong_cid, Reply::Page(vec![Row::default()], None)),
+    );
+    assert_eq!(rows(&d), Some(0));
+    // A new build clears what was loaded.
+    assert!(d.check.is_some());
+    let st = Ask::State {
+        cid: "c".into(),
+        scope: Scope::All,
+    };
+    d.apply(2.0, "c", answer(&st, Reply::State(ready(4))));
+    assert!(d.check.is_none());
+    // Another scope is another job: its state is asked for, the check of all is not shown.
+    d.set_scope(Scope::Routed);
+    assert_eq!(d.state(), None);
+    assert!(d.tick(3.0).iter().any(|a| matches!(
+        a,
+        Ask::State {
+            scope: Scope::Routed,
+            ..
+        }
+    )));
+}
+
+#[test]
+fn the_hud_steps_through_the_markers_in_view_and_wraps() {
+    let mut d = loaded();
+    d.view = Some([0, 0, 1000, 1000]);
+    let asks = d.tick(1.0);
+    let iv = asks
+        .iter()
+        .find(|a| matches!(a, Ask::InView { .. }))
+        .unwrap()
+        .clone();
+    d.apply(1.0, "c", answer(&iv, Reply::InView(14, vec![4, 9, 30])));
+    assert_eq!(d.in_view.as_ref().unwrap().count, 14);
+    d.step(1);
+    assert_eq!(d.pick.as_ref().unwrap().id, 4);
+    d.step(1);
+    d.step(1);
+    assert_eq!(d.pick.as_ref().unwrap().id, 30);
+    d.step(1);
+    assert_eq!(d.pick.as_ref().unwrap().id, 4, "wraps");
+    d.step(-1);
+    assert_eq!(d.pick.as_ref().unwrap().id, 30);
+    // The same view is not asked again.
+    assert!(!d.tick(2.0).iter().any(|a| matches!(a, Ask::InView { .. })));
+}
+
+#[test]
+fn a_busy_server_is_asked_again_after_a_backoff() {
+    let (mut d, asks) = loaded_with();
+    let page = asks
+        .into_iter()
+        .find(|a| matches!(a, Ask::Page { .. }))
+        .unwrap();
+    d.apply(1.0, "c", answer(&page, Reply::Busy));
+    assert!(!d.tick(1.5).iter().any(|a| matches!(a, Ask::Page { .. })));
+    assert!(d.tick(2.1).iter().any(|a| matches!(a, Ask::Page { .. })));
+}
+
+// The files of `testdata/` are replies of a served view (`sc serve ibex-routed-cur.sckpt`, release
+// build of this branch, made on 2026-11-12 from the routed Ibex of the flow): `ibex-check.json` is
+// `route.check` with `{"scope": "all", "require": "report"}`, `ibex-page-met2.json` the first page
+// of `design.find` with `{"kind": "marker", "under": "drc:all", "layer": "met2", "limit": 50,
+// "fields": ["rule", "layer", "rect", "owners"]}` and `ibex-marker.json` `design.object` of the
+// first metal spacing marker on met2.
+
+/// The texts of one frame of the DRC panel at `w` by `h` points, with their boxes.
+fn panel_texts(c: &mut crate::model::Connected, w: f32, h: f32) -> Vec<(String, egui::Rect)> {
+    fn walk(s: &egui::Shape, out: &mut Vec<(String, egui::Rect)>) {
+        match s {
+            egui::Shape::Text(t) => out.push((
+                t.galley.job.text.clone(),
+                t.galley.rect.translate(t.pos.to_vec2()),
+            )),
+            egui::Shape::Vec(v) => v.iter().for_each(|x| walk(x, out)),
+            _ => {}
+        }
+    }
+    let ctx = egui::Context::default();
+    let mut texts = Vec::new();
+    // A few frames: the tables size their columns on the first.
+    for _ in 0..3 {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(w, h),
+            )),
+            ..egui::RawInput::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| {
+            super::view::panel(ui, c);
+        });
+        out.textures_delta.clear();
+        texts.clear();
+        for s in &out.shapes {
+            walk(&s.shape, &mut texts);
+        }
+    }
+    texts
+}
+
+/// The real check of the routed Ibex at the sizes of the owner's panel: every part of the design
+/// is drawn and inside the panel, the header, both tables with their rows, the filter chip with
+/// its count, the list with its columns and the pager.
+#[test]
+fn the_panel_lays_out_every_part_at_the_sizes_of_the_owners_panel() {
+    let check: CheckOut = serde_json::from_str(include_str!("testdata/ibex-check.json")).unwrap();
+    let page: serde_json::Value =
+        serde_json::from_str(include_str!("testdata/ibex-page-met2.json")).unwrap();
+    let rows: Vec<Row> = page["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(super::wire::row_of)
+        .collect();
+    let met2 = check
+        .layers
+        .iter()
+        .find(|l| l.layer == "met2")
+        .unwrap()
+        .count;
+    let (mut c, _dir, _running) = crate::timing::tests::connected();
+    for (w, h) in [(1100.0, 450.0), (900.0, 450.0)] {
+        c.drc.set_state(Scope::All, ready(1), c.clock);
+        c.drc.check = Some((1, check.clone()));
+        c.drc.filter.layer = Some("met2".into());
+        c.drc.page = Some((rows.clone(), page["next"].as_str().map(str::to_owned)));
+        c.drc.count = Some(met2);
+        let texts = panel_texts(&mut c, w, h);
+        let area = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w, h));
+        let find = |want: &str| texts.iter().find(|t| t.0 == want).map(|t| t.1);
+        let at = format!("at {w} x {h}");
+        let mut want: Vec<String> = [
+            "DRC",
+            "Run DRC",
+            "Scope",
+            "Routed",
+            "Wiring",
+            "All",
+            "By rule",
+            "By layer",
+            "All rules",
+            "#",
+            "Rule",
+            "Layer",
+            "Location (µm)",
+            "Owners",
+            "Previous",
+            "Next 50",
+            "layer met2",
+            "scope all · 338 425 markers · 41.8 s",
+        ]
+        .iter()
+        .map(|s| (*s).to_owned())
+        .collect();
+        want.push(format!("{} markers", crate::kit::axis::group(met2)));
+        want.extend(check.rules.iter().map(|r| r.title.clone()));
+        want.extend(check.layers.iter().map(|l| l.layer.clone()));
+        for t in &want {
+            let r = find(t).unwrap_or_else(|| panic!("`{t}` is not drawn {at}"));
+            assert!(
+                area.expand(0.5).contains_rect(r),
+                "`{t}` {r:?} is outside the panel {at}"
+            );
+        }
+        // The rows of the list: the first marker's place and the pager's range.
+        assert!(find("1–50").is_some(), "the pager {at}");
+        assert!(
+            texts
+                .iter()
+                .any(|t| t.0.contains(", ") && t.0.contains('.')),
+            "a location in µm {at}"
+        );
+    }
+}

@@ -1,0 +1,421 @@
+//! The rule check layer on the canvas. Its tiles are the groups `drc-<scope>-<build>` (markers)
+//! and `drcbin-<scope>-<build>` (bins with counts per rule kind) of the tile route, and they go
+//! through the pipeline of the layout tiles: `tiles::Core` fetches, caches and plans them, and the
+//! GPU draws them as instances (`tiles/gpu.rs`, `vs_drc`): a marker at least [`MARKER_MIN`]
+//! points across in the hue of its rule, a bin in the alert hue by its count. The rule kinds that
+//! are off and the largest bin are uniforms of a frame, never a new upload.
+//!
+//! Below [`RASTER_BELOW_PX_PER_UM`] points per µm the bins are drawn instead of the markers, so
+//! the viewer never fetches every marker of a design. The largest bin of the legend is the
+//! largest count of the loaded bin tiles of the level drawn, so the colours hold while the view
+//! pans within a level.
+//!
+//! This file has what the canvas needs around it: the parameters of a frame, the picked marker
+//! outlined and named, the HUD with the markers in view, the legend and the card of a bin.
+
+#![allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_precision_loss,
+    clippy::many_single_char_names,
+    reason = "screen points and DBU for display; c the connection, d the model, p a point"
+)]
+
+use egui::{Pos2, Rect, Ui};
+
+use crate::kit::overlay::{MARKER_MIN, Overlay};
+use crate::model::Connected;
+use crate::tiles::gpu::DrcDraw;
+use crate::view_style::OverlayStyle;
+
+use super::Drc;
+use super::view::{dbu_of, rule_color, um};
+
+/// Below this many points per µm the layer is the density raster of bins.
+pub const RASTER_BELOW_PX_PER_UM: f64 = 2.0;
+/// The width of the outline and the cross of a marker in points.
+pub const LINE_POINTS: f32 = 1.4;
+
+/// Whether the layer is drawn: a check is ready and the layer is on.
+#[must_use]
+pub fn layer_on(d: &Drc) -> bool {
+    d.layer_on && d.build().is_some()
+}
+
+/// Whether the canvas at `points_per_dbu` with `dbu` per µm shows the bins.
+#[must_use]
+pub fn bins_shown(points_per_dbu: f64, dbu: f64) -> bool {
+    points_per_dbu * dbu < RASTER_BELOW_PX_PER_UM
+}
+
+/// The names of the two groups of the check on screen: markers and bins.
+#[must_use]
+pub fn group_names(d: &Drc) -> Option<(String, String)> {
+    let b = d.build()?;
+    let s = d.scope.name();
+    Some((format!("drc-{s}-{b}"), format!("drcbin-{s}-{b}")))
+}
+
+/// The largest bin of the loaded bin tiles of level `z`.
+#[must_use]
+pub fn max_bin(c: &Connected, z: u8) -> u64 {
+    c.core
+        .loaded_at(crate::tiles::DRC_BIN_GROUP, z)
+        .iter()
+        .filter_map(|l| l.drc.as_ref())
+        .flat_map(|t| t.bins.iter().map(sc_tiles::drc::Bin::total))
+        .max()
+        .unwrap_or(1)
+}
+
+/// The parameters of the frame for the GPU, or none while the layer is off.
+#[must_use]
+pub fn draw_params(d: &Drc, style: &OverlayStyle, ppp: f32, max_bin: u64) -> Option<DrcDraw> {
+    if !layer_on(d) {
+        return None;
+    }
+    let rgba = |c: egui::Color32| {
+        let [r, g, b, a] = c.to_srgba_unmultiplied();
+        [r, g, b, a].map(|v| f32::from(v) / 255.0)
+    };
+    let mut hidden = 0u32;
+    for (i, r) in sc_tiles::drc::RULES.iter().enumerate() {
+        if d.hidden.contains(*r) {
+            hidden |= 1 << i;
+        }
+    }
+    Some(DrcDraw {
+        colors: sc_tiles::drc::RULES
+            .iter()
+            .map(|r| rgba(rule_color(style, r)))
+            .collect(),
+        hidden,
+        alert: rgba(style.alert),
+        max_bin: max_bin as f32,
+        min_px: MARKER_MIN * ppp,
+        line_px: LINE_POINTS * ppp,
+    })
+}
+
+/// The marker of the loaded marker tiles under `p` (a box at least [`MARKER_MIN`] points across),
+/// the smallest when several are.
+#[must_use]
+pub fn marker_at(
+    c: &mut Connected,
+    rect: Rect,
+    p: Pos2,
+    draws: &[crate::tiles::Draw],
+) -> Option<(u32, sc_tiles::drc::Marker)> {
+    let hidden = c.drc.hidden.clone();
+    let mut best: Option<(f32, u32, sc_tiles::drc::Marker)> = None;
+    for dr in draws.iter().filter(|x| x.group == crate::tiles::DRC_GROUP) {
+        let Some(l) = c.core.loaded(dr.group, dr.source) else {
+            continue;
+        };
+        let Some(t) = &l.drc else { continue };
+        for m in &t.markers {
+            if hidden.contains(sc_tiles::drc::RULES[usize::from(m.rule).min(18)]) {
+                continue;
+            }
+            let Some(b) = crate::canvas::rect_of(rect, &c.cam, m.rect) else {
+                continue;
+            };
+            let b = crate::kit::overlay::marker_rect(b);
+            if b.contains(p) {
+                let area = b.area();
+                if best.as_ref().is_none_or(|x| area < x.0) {
+                    best = Some((area, m.id, *m));
+                }
+            }
+        }
+    }
+    best.map(|b| (b.1, b.2))
+}
+
+/// The bin of the loaded bin tiles under `p`: its box in DBU and its counts.
+#[must_use]
+pub fn bin_at(
+    c: &mut Connected,
+    w: [f64; 2],
+    draws: &[crate::tiles::Draw],
+) -> Option<([i32; 4], sc_tiles::drc::Bin)> {
+    for dr in draws
+        .iter()
+        .filter(|x| x.group == crate::tiles::DRC_BIN_GROUP)
+    {
+        let Some(l) = c.core.loaded(dr.group, dr.source) else {
+            continue;
+        };
+        let Some(t) = &l.drc else { continue };
+        let s = f64::from(t.bin.max(1));
+        let at = [(w[0] / s).floor() as i32, (w[1] / s).floor() as i32];
+        if let Some(b) = t.bins.iter().find(|b| b.at == at) {
+            let e = i64::from(t.bin);
+            let r = [
+                i64::from(at[0]) * e,
+                i64::from(at[1]) * e,
+                i64::from(at[0] + 1) * e,
+                i64::from(at[1] + 1) * e,
+            ]
+            .map(|v| i32::try_from(v).unwrap_or(i32::MAX));
+            return Some((r, b.clone()));
+        }
+    }
+    None
+}
+
+/// The text of the card of a bin: `x 1 240–1 280, y 880–920 µm`, and `31 markers, 22
+/// MetalSpacing, 6 EolSpacing, 3 Short` (rule kinds by count, the most first).
+#[must_use]
+pub fn bin_text(d: &Drc, r: [i32; 4], b: &sc_tiles::drc::Bin, dbu: f64) -> (String, String) {
+    let whole = |v: i32| um(i64::from(v), dbu).trim_end_matches(".000").to_owned();
+    let place = format!(
+        "x {}–{}, y {}–{} µm",
+        whole(r[0]),
+        whole(r[2]),
+        whole(r[1]),
+        whole(r[3])
+    );
+    let mut counts = b.counts.clone();
+    counts.sort_by(|x, y| y.1.cmp(&x.1).then(x.0.cmp(&y.0)));
+    let title = |k: u8| {
+        let name = sc_tiles::drc::RULES[usize::from(k).min(18)];
+        d.check
+            .as_ref()
+            .and_then(|c| c.1.rules.iter().find(|r| r.rule == name))
+            .map_or_else(|| name.to_owned(), |r| r.title.clone())
+    };
+    let mut parts = vec![format!("{} markers", crate::kit::axis::group(b.total()))];
+    parts.extend(counts.iter().map(|(k, n)| format!("{n} {}", title(*k))));
+    (place, parts.join(", "))
+}
+
+/// Over the layout: the picked marker outlined in the selection style and named with its rule,
+/// layer and values.
+pub fn over(painter: &egui::Painter, rect: Rect, c: &Connected, style: OverlayStyle) {
+    let d = &c.drc;
+    if !layer_on(d) {
+        return;
+    }
+    let ov = Overlay::new(painter, style);
+    let Some(p) = &d.pick else { return };
+    let r = p
+        .marker
+        .as_ref()
+        .map(|m| m.rect)
+        .or_else(|| p.row.as_ref().map(|x| x.rect));
+    let Some(b) = r.and_then(|r| crate::canvas::rect_of(rect, &c.cam, r)) else {
+        return;
+    };
+    let m = crate::kit::overlay::marker_rect(b);
+    ov.selection(m, 4.0);
+    let rule = p
+        .marker
+        .as_ref()
+        .map(|x| super::view::rule_of_title(d, &x.rule));
+    let color = rule.map(|r| rule_color(&style, &r));
+    if let Some(text) = d.label(dbu_of(c)) {
+        let _ = ov.label(Pos2::new(m.right() + 8.0, m.top() - 4.0), &text, color);
+    }
+}
+
+/// What the HUD of the layer did.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HudOut {
+    /// The card of a bin is under the pointer (it holds the card open).
+    pub card_hovered: bool,
+}
+
+/// The HUD of the layer: at fine zoom the markers in view with Previous and Next; at far zoom the
+/// legend of the bins and the card of the bin under the pointer with its filter button. `hover`
+/// is the bin under the pointer, `z` the level drawn.
+pub fn hud(
+    ui: &mut Ui,
+    rect: Rect,
+    c: &mut Connected,
+    style: OverlayStyle,
+    hover: Option<([i32; 4], sc_tiles::drc::Bin)>,
+    z: u8,
+) -> HudOut {
+    let mut out = HudOut::default();
+    if !layer_on(&c.drc) {
+        return out;
+    }
+    let tok = crate::kit::tokens(ui.ctx());
+    let dbu = dbu_of(c);
+    let bins = bins_shown(c.cam.scale, dbu);
+    if bins {
+        let max = max_bin(c, z);
+        let stops = [
+            style.alert.gamma_multiply(0.1),
+            style.alert.gamma_multiply(0.55),
+            style.alert,
+        ];
+        let _ = crate::kit::hud::scale_legend(
+            ui.painter(),
+            Pos2::new(rect.left() + 140.0, rect.bottom() - 24.0),
+            "Markers per bin",
+            "1",
+            &crate::kit::axis::group(max),
+            "",
+            &stops,
+            tok.text,
+            tok.text_dim,
+            style.back,
+        );
+        if let Some((r, b)) = hover {
+            let (place, counts) = bin_text(&c.drc, r, &b, dbu);
+            let at = crate::canvas::rect_of(rect, &c.cam, r)
+                .map_or(rect.center(), |x| Pos2::new(x.right() + 8.0, x.top()));
+            #[expect(deprecated, reason = "Area identity must remain stable between frames")]
+            let id = egui::Id::new("drc-bin-card");
+            let resp = egui::Area::new(id)
+                .fixed_pos(at)
+                .order(egui::Order::Foreground)
+                .show(ui.ctx(), |ui| {
+                    egui::Frame::popup(ui.style()).show(ui, |ui| {
+                        ui.set_max_width(260.0);
+                        ui.label(
+                            egui::RichText::new(&place)
+                                .font(crate::kit::mono(11.0))
+                                .color(tok.text_strong),
+                        );
+                        ui.label(egui::RichText::new(&counts).size(11.5).color(tok.text));
+                        if ui.small_button("Filter list to this bin").clicked() {
+                            c.drc.filter_within(Some(r));
+                            c.drc.want_raise();
+                        }
+                    });
+                });
+            out.card_hovered = resp.response.hovered();
+        }
+        return out;
+    }
+    // Fine zoom: the markers in view and the steps through them, at the top right.
+    let n = c.drc.in_view.as_ref().map(|v| v.count);
+    #[expect(deprecated, reason = "Area identity must remain stable between frames")]
+    let id = egui::Id::new("drc-in-view");
+    egui::Area::new(id)
+        .fixed_pos(Pos2::new(rect.right() - 250.0, rect.top() + 10.0))
+        .order(egui::Order::Foreground)
+        .show(ui.ctx(), |ui| {
+            egui::Frame::popup(ui.style())
+                .inner_margin(egui::Margin::symmetric(8, 4))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        ui.label(
+                            egui::RichText::new("Markers in view")
+                                .size(11.5)
+                                .color(tok.text_dim),
+                        );
+                        ui.label(
+                            egui::RichText::new(
+                                n.map_or_else(|| "…".to_owned(), crate::kit::axis::group),
+                            )
+                            .font(crate::kit::mono(11.0))
+                            .color(tok.text_strong),
+                        );
+                        let some = n.is_some_and(|n| n > 0);
+                        if ui
+                            .add_enabled(some, egui::Button::new("Previous").small())
+                            .clicked()
+                        {
+                            c.drc.step(-1);
+                        }
+                        if ui
+                            .add_enabled(some, egui::Button::new("Next").small())
+                            .clicked()
+                        {
+                            c.drc.step(1);
+                        }
+                    });
+                });
+        });
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::drc::wire::{CheckOut, RuleCount};
+
+    #[test]
+    fn the_bins_are_drawn_below_two_points_per_um() {
+        assert!(bins_shown(0.0019, 1000.0));
+        assert!(!bins_shown(0.002, 1000.0));
+        assert!(!bins_shown(1.0, 1000.0));
+    }
+
+    #[test]
+    fn the_card_of_a_bin_says_its_place_and_its_rules_by_count() {
+        let mut d = Drc::new("c");
+        d.check = Some((
+            1,
+            CheckOut {
+                violations: 31,
+                rules: vec![
+                    RuleCount {
+                        code: "DRC0004".into(),
+                        rule: "metal_spacing".into(),
+                        title: "MetalSpacing".into(),
+                        count: 22,
+                    },
+                    RuleCount {
+                        code: "DRC0005".into(),
+                        rule: "eol_spacing".into(),
+                        title: "EolSpacing".into(),
+                        count: 6,
+                    },
+                    RuleCount {
+                        code: "DRC0001".into(),
+                        rule: "short".into(),
+                        title: "Short".into(),
+                        count: 3,
+                    },
+                ],
+                layers: Vec::new(),
+            },
+        ));
+        let b = sc_tiles::drc::Bin {
+            at: [31, 22],
+            counts: vec![(0, 3), (3, 22), (4, 6)],
+        };
+        let (place, counts) = bin_text(&d, [1_240_000, 880_000, 1_280_000, 920_000], &b, 1000.0);
+        assert_eq!(place, "x 1 240–1 280, y 880–920 µm");
+        assert_eq!(counts, "31 markers, 22 MetalSpacing, 6 EolSpacing, 3 Short");
+    }
+
+    #[test]
+    fn the_frame_parameters_follow_the_model() {
+        let style = crate::view_style::overlay_style(&egui::Context::default());
+        let mut d = Drc::new("c");
+        assert!(
+            draw_params(&d, &style, 2.0, 38).is_none(),
+            "no check, no layer"
+        );
+        d.states[2] = Some((
+            crate::timing::wire::StateWire {
+                state: "ready".into(),
+                build: Some(4),
+                ..Default::default()
+            },
+            0.0,
+        ));
+        let p = draw_params(&d, &style, 2.0, 38).unwrap();
+        assert_eq!(p.colors.len(), 19);
+        assert_eq!((p.hidden, p.max_bin), (0, 38.0));
+        assert!(
+            (p.min_px - 20.0).abs() < f32::EPSILON,
+            "10 points at 2 pixels a point"
+        );
+        d.hidden.insert("metal_spacing".into());
+        d.hidden.insert("short".into());
+        assert_eq!(draw_params(&d, &style, 2.0, 1).unwrap().hidden, 0b1001);
+        assert_eq!(
+            group_names(&d),
+            Some(("drc-all-4".to_owned(), "drcbin-all-4".to_owned()))
+        );
+        d.layer_on = false;
+        assert!(draw_params(&d, &style, 2.0, 1).is_none());
+    }
+}

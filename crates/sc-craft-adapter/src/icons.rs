@@ -94,6 +94,13 @@ const ICONS: &[(&str, &[u8])] = &[
     ("eye", include_bytes!("../assets/icons/eye.svg")),
     ("copy", include_bytes!("../assets/icons/copy.svg")),
     ("rotate-cw", include_bytes!("../assets/icons/rotate-cw.svg")),
+    ("play", include_bytes!("../assets/icons/play.svg")),
+    ("locate", include_bytes!("../assets/icons/locate.svg")),
+    ("funnel", include_bytes!("../assets/icons/funnel.svg")),
+    (
+        "octagon-alert",
+        include_bytes!("../assets/icons/octagon-alert.svg"),
+    ),
 ];
 
 fn catalog() -> &'static SvgIconSet {
@@ -162,6 +169,13 @@ mod tests {
             "copy",
             "rotate-cw",
         ] {
+            assert!(catalog().contains(name), "missing {name}");
+        }
+    }
+
+    #[test]
+    fn the_drc_panel_has_its_icons() {
+        for name in ["play", "locate", "funnel", "octagon-alert"] {
             assert!(catalog().contains(name), "missing {name}");
         }
     }

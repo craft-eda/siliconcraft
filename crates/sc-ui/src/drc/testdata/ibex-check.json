@@ -1,0 +1,155 @@
+{
+    "shapes": 1580714,
+    "polygons": 766975,
+    "windows": 91,
+    "violations": 338425,
+    "rules": [
+        {
+            "code": "DRC0001",
+            "rule": "short",
+            "title": "Short",
+            "count": 7807,
+            "layers": {
+                "met1": 3260,
+                "met2": 2718,
+                "met3": 553,
+                "met4": 1124,
+                "met5": 152
+            }
+        },
+        {
+            "code": "DRC0002",
+            "rule": "cut_short",
+            "title": "CutShort",
+            "count": 73404,
+            "layers": {
+                "mcon": 73197,
+                "via": 118,
+                "via2": 66,
+                "via3": 11,
+                "via4": 12
+            }
+        },
+        {
+            "code": "DRC0004",
+            "rule": "metal_spacing",
+            "title": "MetalSpacing",
+            "count": 17301,
+            "layers": {
+                "met1": 9012,
+                "met2": 5889,
+                "met3": 1122,
+                "met4": 1174,
+                "met5": 104
+            }
+        },
+        {
+            "code": "DRC0006",
+            "rule": "cut_spacing",
+            "title": "CutSpacing",
+            "count": 190,
+            "layers": {
+                "via": 82,
+                "via2": 82,
+                "via3": 7,
+                "via4": 19
+            }
+        },
+        {
+            "code": "DRC0007",
+            "rule": "enclosure",
+            "title": "Enclosure",
+            "count": 239588,
+            "layers": {
+                "met1": 239588
+            }
+        },
+        {
+            "code": "DRC0008",
+            "rule": "min_area",
+            "title": "MinArea",
+            "count": 6,
+            "layers": {
+                "met3": 5,
+                "met4": 1
+            }
+        },
+        {
+            "code": "DRC0009",
+            "rule": "min_enclosed_area",
+            "title": "MinEnclosedArea",
+            "count": 21,
+            "layers": {
+                "met1": 9,
+                "met2": 12
+            }
+        },
+        {
+            "code": "DRC0012",
+            "rule": "ns_metal",
+            "title": "NsMetal",
+            "count": 108,
+            "layers": {
+                "li1": 108
+            }
+        }
+    ],
+    "layers": [
+        {
+            "layer": "li1",
+            "kind": "routing",
+            "count": 108
+        },
+        {
+            "layer": "mcon",
+            "kind": "cut",
+            "count": 73197
+        },
+        {
+            "layer": "met1",
+            "kind": "routing",
+            "count": 251869
+        },
+        {
+            "layer": "via",
+            "kind": "cut",
+            "count": 200
+        },
+        {
+            "layer": "met2",
+            "kind": "routing",
+            "count": 8619
+        },
+        {
+            "layer": "via2",
+            "kind": "cut",
+            "count": 148
+        },
+        {
+            "layer": "met3",
+            "kind": "routing",
+            "count": 1680
+        },
+        {
+            "layer": "via3",
+            "kind": "cut",
+            "count": 18
+        },
+        {
+            "layer": "met4",
+            "kind": "routing",
+            "count": 2299
+        },
+        {
+            "layer": "via4",
+            "kind": "cut",
+            "count": 31
+        },
+        {
+            "layer": "met5",
+            "kind": "routing",
+            "count": 256
+        }
+    ],
+    "content_id": "376c15144efa9b1a9fa7865b0ff16ac6faf243417ef249736791465781e521af"
+}

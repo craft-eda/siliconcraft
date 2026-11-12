@@ -257,12 +257,50 @@ fn sort_marker(ui: &mut Ui, color: egui::Color32) {
     ));
 }
 
+/// The value of a row of a key and value table: text, text after a swatch, or a value that is
+/// out of its limit (in the alert colour) and the text after it.
+#[derive(Clone, Debug, PartialEq)]
+pub enum KvValue {
+    /// Text in the data font.
+    Text(String),
+    /// A swatch and text.
+    Swatch(super::controls::Swatch, String),
+    /// A value out of its limit and the rest of the line: `0.118` `of 0.140 µm required`.
+    Bad(String, String),
+}
+
+impl KvValue {
+    /// The whole text, for the tooltip.
+    #[must_use]
+    pub fn text(&self) -> String {
+        match self {
+            KvValue::Text(t) | KvValue::Swatch(_, t) => t.clone(),
+            KvValue::Bad(a, b) => format!("{a} {b}"),
+        }
+    }
+}
+
 /// A table of key and value rows: the key in a column of its own, the value right aligned in the
 /// data font and cut with its whole text in the tooltip, every second row shaded as in every
 /// table. `selected` marks a row the way a selected row of a data table is marked. One component
 /// for the cards, the subtree rows and the Properties dock.
 pub fn key_values(ui: &mut Ui, id: &str, rows: &[(&str, &str)], selected: Option<usize>) -> Out {
+    let rich: Vec<(&str, KvValue)> = rows
+        .iter()
+        .map(|(k, v)| (*k, KvValue::Text((*v).to_owned())))
+        .collect();
+    key_values_rich(ui, id, &rich, selected)
+}
+
+/// [`key_values`] with values that carry a swatch or a value out of its limit.
+pub fn key_values_rich(
+    ui: &mut Ui,
+    id: &str,
+    rows: &[(&str, KvValue)],
+    selected: Option<usize>,
+) -> Out {
     let t = tokens(ui.ctx());
+    let alert = crate::view_style::overlay_style(ui.ctx()).alert;
     let cols = [
         Col::new("", Width::Fixed(KEY_WIDTH)),
         Col::new("", Width::Rest).right(),
@@ -282,14 +320,36 @@ pub fn key_values(ui: &mut Ui, id: &str, rows: &[(&str, &str)], selected: Option
             passive: true,
         },
         |i, c, ui| {
-            let (k, v) = rows[i];
+            let (k, v) = &rows[i];
             if c == 0 {
-                ui.add(egui::Label::new(RichText::new(k).size(11.5).color(t.text_dim)).truncate());
-            } else {
-                ui.add(
-                    egui::Label::new(RichText::new(v).font(mono(11.0)).color(t.text)).truncate(),
-                )
-                .on_hover_text(v);
+                ui.add(egui::Label::new(RichText::new(*k).size(11.5).color(t.text_dim)).truncate());
+                return;
+            }
+            // The cell lays out right to left: the last part first.
+            match v {
+                KvValue::Text(x) => {
+                    ui.add(
+                        egui::Label::new(RichText::new(x).font(mono(11.0)).color(t.text))
+                            .truncate(),
+                    )
+                    .on_hover_text(x);
+                }
+                KvValue::Swatch(sw, x) => {
+                    ui.add(
+                        egui::Label::new(RichText::new(x).font(mono(11.0)).color(t.text))
+                            .truncate(),
+                    )
+                    .on_hover_text(x);
+                    let _ = super::controls::swatch(ui, sw);
+                }
+                KvValue::Bad(bad, rest) => {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    ui.add(
+                        egui::Label::new(RichText::new(rest).font(mono(11.0)).color(t.text))
+                            .truncate(),
+                    );
+                    ui.label(RichText::new(bad).font(mono(11.0)).color(alert));
+                }
             }
         },
     )

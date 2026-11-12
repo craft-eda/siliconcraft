@@ -527,11 +527,11 @@ pub fn panel(ui: &mut Ui, c: &mut Connected) {
     ui.allocate_rect(avail, Sense::hover());
 }
 
-/// The text of the selection in the status bar: `Subtree · 2 914 sinks`.
+/// The text of the selection in the status bar: `Subtree · 2 914 sinks`. The caller asks only
+/// when the node is the last thing selected.
 #[must_use]
 pub fn selection_text(ct: &ClockTree) -> Option<String> {
-    // The last thing selected owns the status text as it owns the Properties dock.
-    if !ct.owns_props {
+    if ct.selected_at == 0 {
         return None;
     }
     let n = ct.selected()?;
@@ -869,7 +869,7 @@ mod tests {
         ct.select(Some(2));
         assert_eq!(selection_text(&ct).as_deref(), Some("Subtree · 4 sinks"));
         // An object picked on the canvas takes the selection over.
-        ct.owns_props = false;
+        ct.selected_at = 0;
         assert_eq!(selection_text(&ct), None);
         ct.select(Some(99));
         assert_eq!(selection_text(&ct), None);

@@ -1408,7 +1408,7 @@ fn the_canvas_plan_has_the_line_the_cell_boxes_and_the_labels() {
     );
 }
 
-fn connected() -> (Connected, tempfile::TempDir, sc_server::testing::Running) {
+pub(crate) fn connected() -> (Connected, tempfile::TempDir, sc_server::testing::Running) {
     use sc_server::testing::{options, run_dir, start, write_checkpoint};
     let dir = tempfile::tempdir().unwrap();
     let ck = write_checkpoint(dir.path());
@@ -1610,12 +1610,26 @@ fn the_last_selection_owns_the_properties_dock() {
     );
     // A node of the diagram is selected: the dock shows the node.
     c.ctree.select(Some(1));
-    assert!(c.ctree.owns_props);
+    assert_eq!(c.props_owner(), crate::model::PropsOwner::ClockTree);
     assert!(crate::panels::properties_info(&c).starts_with("clock buffer"));
     // An instance is selected on the canvas afterwards: it owns the dock, and the node does not.
     c.select("instance", 45312);
-    assert!(!c.ctree.owns_props);
+    assert_eq!(c.props_owner(), crate::model::PropsOwner::Canvas);
     assert_eq!(crate::panels::properties_info(&c), "instance #45312");
+    // A marker picked in the DRC panel takes the dock over, and the node again after it.
+    c.drc.pick(
+        17,
+        Some(crate::drc::wire::Row {
+            id: 17,
+            rule: "MetalSpacing".into(),
+            layer: "met2".into(),
+            ..Default::default()
+        }),
+        None,
+    );
+    assert_eq!(c.props_owner(), crate::model::PropsOwner::Marker);
+    assert_eq!(crate::panels::properties_info(&c), "Marker · MetalSpacing");
+    c.drc.unpick();
     // The node again, and then the canvas is clicked on nothing.
     c.ctree.select(Some(1));
     assert!(crate::panels::properties_info(&c).starts_with("clock buffer"));

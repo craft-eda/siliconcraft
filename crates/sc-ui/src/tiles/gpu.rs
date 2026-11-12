@@ -357,6 +357,82 @@ pub fn ct_instances(t: &sc_tiles::ctree::CtreeTile, origin: [i64; 2]) -> Vec<CtI
     out
 }
 
+/// The bit of the first meta word of a rule check instance that marks a bin; the low byte is the
+/// rule kind of a marker.
+pub const BIN_BIT: u32 = 1 << 31;
+
+/// One instance of the rule check layer: a marker (its rectangle, drawn at least `min_px` across
+/// with an outline, a faint fill and a cross in the hue of its rule) or a bin of the density
+/// raster (its rectangle filled in the alert hue, stronger with its count).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
+pub struct DrcInst {
+    /// `[x, y, w, h]` relative to the tile origin.
+    pub rect: [f32; 4],
+    /// The rule kind of a marker, or [`BIN_BIT`] for a bin; and the count of a bin.
+    pub meta: [u32; 2],
+}
+
+/// The instances of a rule check tile: one per marker and one per bin.
+#[must_use]
+pub fn drc_instances(t: &sc_tiles::drc::DrcTile, origin: [i64; 2]) -> Vec<DrcInst> {
+    let mut out = Vec::with_capacity(t.markers.len() + t.bins.len());
+    for m in &t.markers {
+        out.push(DrcInst {
+            rect: instance_rect(m.rect, origin),
+            meta: [u32::from(m.rule), 0],
+        });
+    }
+    let bin = i64::from(t.bin);
+    for b in &t.bins {
+        let x = i64::from(b.at[0]) * bin;
+        let y = i64::from(b.at[1]) * bin;
+        let r = [x, y, x + bin, y + bin].map(|v| i32::try_from(v).unwrap_or(i32::MAX));
+        out.push(DrcInst {
+            rect: instance_rect(r, origin),
+            meta: [BIN_BIT, u32::try_from(b.total()).unwrap_or(u32::MAX)],
+        });
+    }
+    out
+}
+
+/// What the rule check layer is drawn with in a frame.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DrcDraw {
+    /// The hue of each rule kind (`sc_drc::Rule::ALL` order), straight RGBA.
+    pub colors: Vec<[f32; 4]>,
+    /// The rule kinds whose markers are off, a bit each.
+    pub hidden: u32,
+    /// The hue of the bins, straight RGBA.
+    pub alert: [f32; 4],
+    /// The count of a bin at full strength: the largest bin of the loaded tiles of the level.
+    pub max_bin: f32,
+    /// The least size of a marker on screen, in physical pixels.
+    pub min_px: f32,
+    /// The width of the outline and the cross of a marker, in physical pixels.
+    pub line_px: f32,
+}
+
+impl DrcDraw {
+    /// The uniform of a draw: the hues packed as RGBA8 in the runs, four to an entry.
+    fn uniform(&self, base: &Uniform) -> Uniform {
+        let mut runs = [[0u32; 4]; 16];
+        for (i, c) in self.colors.iter().take(64).enumerate() {
+            let b = c.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u32);
+            runs[i / 4][i % 4] = b[0] | (b[1] << 8) | (b[2] << 16) | (b[3] << 24);
+        }
+        Uniform {
+            stroke: self.alert,
+            boost: self.max_bin.max(1.0),
+            tier: self.hidden,
+            ext_px: self.min_px,
+            outline_px: self.line_px,
+            runs,
+            ..*base
+        }
+    }
+}
+
 /// What the clock tree layer is drawn with in a frame.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CtreeDraw {
@@ -431,13 +507,20 @@ struct GpuTile {
     layers: Vec<GpuLayer>,
     /// The instances of the clock tree layer and their number.
     ct: Option<(wgpu::Buffer, u32)>,
+    /// The instances of the rule check layer and their number.
+    drc: Option<(wgpu::Buffer, u32)>,
 }
 
 #[derive(Clone, Copy)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "what a prepared draw is: the dim quad, a layer built on request, or a layout layer"
+)]
 struct Prepared {
     /// The dimming quad of the layout under the clock tree layer.
     dim: bool,
     ct: bool,
+    drc: bool,
     group: u16,
     source: TileId,
     layer: usize,
@@ -450,6 +533,7 @@ struct Prepared {
 pub struct GpuState {
     vector: wgpu::RenderPipeline,
     ctree: wgpu::RenderPipeline,
+    drc: wgpu::RenderPipeline,
     raster: wgpu::RenderPipeline,
     /// One rectangle far larger than any view, in coordinates from the camera centre.
     dim: wgpu::Buffer,
@@ -717,6 +801,17 @@ impl GpuState {
                 attributes: &wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Uint32x2],
             })],
         );
+        let drc = pipeline(
+            "rule check",
+            &vector_layout,
+            "vs_drc",
+            "fs_drc",
+            &[Some(wgpu::VertexBufferLayout {
+                array_stride: std::mem::size_of::<DrcInst>() as u64,
+                step_mode: wgpu::VertexStepMode::Instance,
+                attributes: &wgpu::vertex_attr_array![0 => Float32x4, 1 => Uint32x2],
+            })],
+        );
         let raster = pipeline("tile rasters", &raster_layout, "vs_tile", "fs_raster", &[]);
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("tile sampler"),
@@ -735,6 +830,7 @@ impl GpuState {
         GpuState {
             vector,
             ctree,
+            drc,
             raster,
             hidden: hidden_trees(device, queue, &hidden_layout, &[]),
             hidden_layout,
@@ -779,6 +875,23 @@ impl GpuState {
             return GpuTile {
                 layers: Vec::new(),
                 ct: buf,
+                drc: None,
+            };
+        }
+        if let Some(t) = &l.drc {
+            let data = drc_instances(t, origin);
+            let buf = (!data.is_empty()).then(|| {
+                let buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("rule check instances"),
+                    contents: bytemuck::cast_slice(&data),
+                    usage: wgpu::BufferUsages::VERTEX,
+                });
+                (buf, data.len() as u32)
+            });
+            return GpuTile {
+                layers: Vec::new(),
+                ct: None,
+                drc: buf,
             };
         }
         let mut layers = Vec::new();
@@ -852,7 +965,11 @@ impl GpuState {
                 raster,
             });
         }
-        GpuTile { layers, ct: None }
+        GpuTile {
+            layers,
+            ct: None,
+            drc: None,
+        }
     }
 }
 
@@ -888,6 +1005,8 @@ pub struct TileCallback {
     pub sizes: Vec<(u16, Kind, [u32; 2])>,
     /// The clock tree layer of this frame, if it is on.
     pub ctree: Option<CtreeDraw>,
+    /// The rule check layer of this frame, if it is on.
+    pub drc: Option<DrcDraw>,
     /// The camera centre in DBU (f64, for the pattern phase).
     pub center: [f64; 2],
     /// The top left of the canvas in physical pixels of the window, as the viewport has it.
@@ -1036,6 +1155,7 @@ impl CallbackTrait for TileCallback {
                     state.frame.push(Prepared {
                         dim: true,
                         ct: false,
+                        drc: false,
                         group: d.group,
                         source: d.source,
                         layer: 0,
@@ -1073,6 +1193,47 @@ impl CallbackTrait for TileCallback {
                 state.frame.push(Prepared {
                     dim: false,
                     ct: true,
+                    drc: false,
+                    group: d.group,
+                    source: d.source,
+                    layer: 0,
+                    raster: false,
+                    uoffset: at as u32,
+                    clip: d.clip,
+                });
+                count += 1;
+                continue;
+            }
+            if d.group == super::DRC_GROUP || d.group == super::DRC_BIN_GROUP {
+                let (Some(dd), Some(_)) = (&self.drc, &tile.drc) else {
+                    continue;
+                };
+                let base = Uniform {
+                    offset: d.offset,
+                    view: self.view,
+                    scale: self.scale,
+                    tile_size: d.tile_size,
+                    phase: [0.0; 2],
+                    stroke: [0.0; 4],
+                    fill: [0.0; 4],
+                    pcolor: [0.0; 4],
+                    boost: 1.0,
+                    pattern: 0,
+                    flags: 0,
+                    tier: 0,
+                    offset_lo: d.offset_lo,
+                    ext_px: 1.0,
+                    outline_px: 1.0,
+                    runs: [[0; 4]; 16],
+                };
+                let u = dd.uniform(&base);
+                let at = bytes.len();
+                bytes.extend_from_slice(bytemuck::bytes_of(&u));
+                bytes.resize(at + align, 0);
+                state.frame.push(Prepared {
+                    dim: false,
+                    ct: false,
+                    drc: true,
                     group: d.group,
                     source: d.source,
                     layer: 0,
@@ -1131,6 +1292,7 @@ impl CallbackTrait for TileCallback {
                     state.frame.push(Prepared {
                         dim: false,
                         ct: false,
+                        drc: false,
                         group: d.group,
                         source: d.source,
                         layer: li,
@@ -1193,6 +1355,14 @@ impl CallbackTrait for TileCallback {
             }
             pass.set_scissor_rect(x0 as u32, y0 as u32, (x1 - x0) as u32, (y1 - y0) as u32);
             pass.set_bind_group(0, &state.ubind, &[p.uoffset]);
+            if p.drc {
+                if let Some((buf, n)) = &tile.drc {
+                    pass.set_pipeline(&state.drc);
+                    pass.set_vertex_buffer(0, buf.slice(..));
+                    pass.draw(0..6, 0..*n);
+                }
+                continue;
+            }
             if p.ct {
                 if let Some((buf, n)) = &tile.ct {
                     pass.set_pipeline(&state.ctree);
@@ -1248,6 +1418,47 @@ mod tests {
         assert_eq!(uniform_stride(UNIFORM, 64), 384);
         assert_eq!(uniform_stride(256, 256), 256, "a size that fits stays");
         assert_eq!(uniform_stride(100, 0), 100, "no alignment is no padding");
+    }
+
+    #[test]
+    #[allow(clippy::float_cmp, reason = "exact small values")]
+    fn a_marker_is_one_instance_with_its_rule_and_a_bin_one_with_its_count() {
+        use sc_tiles::drc::{Bin, DrcTile, Marker};
+        let t = DrcTile {
+            id: None,
+            markers: vec![Marker {
+                id: 7,
+                rule: 4,
+                layer: 1,
+                rect: [1010, 2020, 1030, 2620],
+            }],
+            bin: 40_000,
+            bins: vec![Bin {
+                at: [1, 0],
+                counts: vec![(0, 3), (3, 28)],
+            }],
+        };
+        let v = drc_instances(&t, [1000, 2000]);
+        assert_eq!(v.len(), 2);
+        assert_eq!(v[0].rect, [10.0, 20.0, 20.0, 600.0]);
+        assert_eq!(v[0].meta, [4, 0]);
+        assert_eq!(v[1].rect, [39_000.0, -2000.0, 40_000.0, 40_000.0]);
+        assert_eq!(v[1].meta, [BIN_BIT, 31]);
+        assert_eq!(std::mem::size_of::<DrcInst>(), 24);
+        // The hues pack as RGBA8, four to an entry, in the order of the rule kinds.
+        let d = DrcDraw {
+            colors: vec![[1.0, 0.0, 0.0, 1.0], [0.0, 0.0, 1.0, 0.5]],
+            hidden: 0b10,
+            alert: [1.0; 4],
+            max_bin: 38.0,
+            min_px: 20.0,
+            line_px: 2.8,
+        };
+        let base = Uniform::zeroed();
+        let u = d.uniform(&base);
+        assert_eq!(u.runs[0][0], 0xff00_00ff);
+        assert_eq!(u.runs[0][1], 0x80ff_0000);
+        assert_eq!((u.tier, u.boost, u.ext_px), (0b10, 38.0, 20.0));
     }
 
     #[test]

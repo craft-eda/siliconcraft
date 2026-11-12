@@ -14,6 +14,8 @@
 
 use std::collections::BTreeSet;
 
+use crate::slot::Slot;
+
 pub mod diagram;
 pub mod layout;
 pub mod tilelayer;
@@ -71,32 +73,6 @@ impl Mode {
             1 => Mode::Late,
             _ => Mode::Both,
         }
-    }
-}
-
-/// One kind of request: at most one is on its way, and the next waits for a time.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-struct Slot {
-    inflight: bool,
-    not_before: f64,
-    streak: u32,
-}
-
-impl Slot {
-    fn ready(&self, now: f64) -> bool {
-        !self.inflight && now >= self.not_before
-    }
-
-    fn ok(&mut self) {
-        self.inflight = false;
-        self.streak = 0;
-    }
-
-    fn fail(&mut self, now: f64, base: f64, max: f64) {
-        self.inflight = false;
-        self.streak = self.streak.saturating_add(1);
-        let wait = base * f64::from(1_u32 << (self.streak - 1).min(3));
-        self.not_before = now + wait.min(max);
     }
 }
 
@@ -173,9 +149,10 @@ pub struct ClockTree {
     pub collapsed: BTreeSet<u32>,
     /// The camera of the diagram.
     pub camera: Camera,
-    /// The selected node owns the Properties dock: the last thing selected, a node here or an
-    /// object of the canvas, shows its properties. A selection on the canvas clears it.
-    pub owns_props: bool,
+    /// The number of the selection of the node (`crate::slot::next_selection`), 0 for none: the
+    /// last thing selected, a node here, a marker or an object of the canvas, owns the Properties
+    /// dock.
+    pub selected_at: u64,
     /// The camera follows the size of the area and the extent of the cut until the user zooms or
     /// pans, so the time axis always spans the whole height.
     pub auto_fit: bool,
@@ -218,7 +195,7 @@ impl ClockTree {
             expanded: BTreeSet::new(),
             collapsed: BTreeSet::new(),
             camera: Camera::default(),
-            owns_props: false,
+            selected_at: 0,
             auto_fit: true,
             fit_key: [0.0; 4],
             show_sinks: true,
@@ -355,7 +332,11 @@ impl ClockTree {
     /// Selects node `n` (or none).
     pub fn select(&mut self, n: Option<u32>) {
         // Selecting a node, also the one that is selected, makes it the last selection.
-        self.owns_props = n.is_some();
+        self.selected_at = if n.is_some() {
+            crate::slot::next_selection()
+        } else {
+            0
+        };
         if self.sel == n {
             return;
         }

@@ -809,4 +809,4 @@ fn bin_window_of(s: &CheckSummary, bin: usize) -> Option<BinWindow> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

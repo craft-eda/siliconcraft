@@ -1,0 +1,60 @@
+{
+    "kind": "marker",
+    "id": 325378,
+    "name": "all/325378",
+    "ref": "marker:all/325378",
+    "has_children": false,
+    "rect": [
+        20800,
+        158430,
+        21050,
+        158450
+    ],
+    "fields": [
+        {
+            "name": "rule",
+            "value": "MetalSpacing"
+        },
+        {
+            "name": "code",
+            "value": "DRC0004"
+        },
+        {
+            "name": "layer",
+            "value": "met2"
+        },
+        {
+            "name": "rect",
+            "value": "20800 158430 21050 158450"
+        },
+        {
+            "name": "owners",
+            "value": "i_ibex/i_ibex_top/u_ibex_core/if_stage_i/gen_prefetch_buffer.prefetch_buffer_i/n82, sc_hfn32"
+        },
+        {
+            "name": "measure",
+            "value": "spacing"
+        },
+        {
+            "name": "required",
+            "value": "140"
+        },
+        {
+            "name": "value",
+            "value": "20"
+        }
+    ],
+    "owners": [
+        {
+            "kind": "net",
+            "ref": "net:i_ibex/i_ibex_top/u_ibex_core/if_stage_i/gen_prefetch_buffer.prefetch_buffer_i/n82",
+            "name": "i_ibex/i_ibex_top/u_ibex_core/if_stage_i/gen_prefetch_buffer.prefetch_buffer_i/n82"
+        },
+        {
+            "kind": "net",
+            "ref": "net:sc_hfn32",
+            "name": "sc_hfn32"
+        }
+    ],
+    "content_id": "376c15144efa9b1a9fa7865b0ff16ac6faf243417ef249736791465781e521af"
+}

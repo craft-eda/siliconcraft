@@ -711,8 +711,45 @@ pub fn show(
     if ctree.is_some() {
         shown.push(crate::tiles::CTREE_GROUP);
     }
+    // The rule check layer is two more: the markers at fine zoom, the bins below it.
+    let drc_names = crate::drc::tilelayer::group_names(&c.drc);
+    c.core.set_lazy(
+        crate::tiles::DRC_GROUP,
+        drc_names.as_ref().map(|n| n.0.as_str()),
+    );
+    c.core.set_lazy(
+        crate::tiles::DRC_BIN_GROUP,
+        drc_names.as_ref().map(|n| n.1.as_str()),
+    );
+    let drc_bins = crate::drc::tilelayer::bins_shown(c.cam.scale, crate::drc::view::dbu_of(c));
+    let drc_on = drc_names.is_some() && crate::drc::tilelayer::layer_on(&c.drc);
+    if drc_on {
+        shown.push(if drc_bins {
+            crate::tiles::DRC_BIN_GROUP
+        } else {
+            crate::tiles::DRC_GROUP
+        });
+    }
     c.core.set_groups(&shown);
     let plan = c.core.plan(&c.cam, view_px, ppp, now);
+    // The markers in view are counted while they are drawn one by one.
+    c.drc.view = (drc_on && !drc_bins).then(|| {
+        let a = to_world(rect, &c.cam, rect.left_top());
+        let b = to_world(rect, &c.cam, rect.right_bottom());
+        let r = |v: f64| v.round().clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i32;
+        [
+            r(a[0].min(b[0])),
+            r(a[1].min(b[1])),
+            r(a[0].max(b[0])),
+            r(a[1].max(b[1])),
+        ]
+    });
+    let drc = crate::drc::tilelayer::draw_params(
+        &c.drc,
+        &overlay_style,
+        ppp as f32,
+        crate::drc::tilelayer::max_bin(c, plan.z),
+    );
 
     // The ruler tool: a click starts a ruler, which follows the pointer (also while the middle
     // button pans the view under it) and snaps to the drawn features near the pointer, not with
@@ -800,6 +837,7 @@ pub fn show(
                 ppp: ppp as f32,
                 hatch: st.obstruction_alpha,
                 ctree,
+                drc,
             },
         ),
     ));
@@ -858,6 +896,15 @@ pub fn show(
         );
     }
     crate::ctree::tilelayer::over(&painter, rect, c, overlay_style);
+    crate::drc::tilelayer::over(&painter, rect, c, overlay_style);
+    let bin_hover = if drc_on && drc_bins {
+        resp.hover_pos()
+            .map(|p| to_world(rect, &c.cam, p))
+            .and_then(|w| crate::drc::tilelayer::bin_at(c, w, &plan.draws))
+    } else {
+        None
+    };
+    let _ = crate::drc::tilelayer::hud(ui, rect, c, overlay_style, bin_hover, plan.z);
     crate::netdraw::over(&painter, rect, c, overlay_style);
     crate::timing::view::over(&painter, rect, c, overlay_style);
     let instance_names = c.labels && labels_active(plan.z, world.zmax, plan.sharp);
@@ -1291,6 +1338,44 @@ fn do_pick(c: &mut Connected, rect: Rect, p: Pos2, ppp: f64, plan: &Plan) {
     if crate::timing::view::pick(c, rect, p) {
         return;
     }
+    // The rule check layer is on top: a bin filters the list to its markers, a marker is picked.
+    if crate::drc::tilelayer::layer_on(&c.drc) {
+        let w = to_world(rect, &c.cam, p);
+        if crate::drc::tilelayer::bins_shown(c.cam.scale, crate::drc::view::dbu_of(c)) {
+            if let Some((r, _)) = crate::drc::tilelayer::bin_at(c, w, &plan.draws) {
+                c.drc.filter_within(Some(r));
+                c.drc.want_raise();
+                return;
+            }
+        } else if let Some((id, m)) = crate::drc::tilelayer::marker_at(c, rect, p, &plan.draws) {
+            let rule = sc_tiles::drc::RULES[usize::from(m.rule).min(18)];
+            let title = c
+                .drc
+                .check
+                .as_ref()
+                .and_then(|x| x.1.rules.iter().find(|r| r.rule == rule))
+                .map_or_else(|| rule.to_owned(), |r| r.title.clone());
+            let layer = c
+                .core
+                .meta()
+                .tech
+                .get(usize::from(m.layer))
+                .cloned()
+                .unwrap_or_default();
+            c.drc.pick(
+                id,
+                Some(crate::drc::wire::Row {
+                    id,
+                    rule: title,
+                    layer,
+                    rect: m.rect,
+                    owners: String::new(),
+                }),
+                None,
+            );
+            return;
+        }
+    }
     let w = to_world(rect, &c.cam, p);
     let world = c.core.world();
     let tol = 3.0 / (c.cam.scale * ppp);
@@ -1310,7 +1395,8 @@ fn do_pick(c: &mut Connected, rect: Rect, p: Pos2, ppp: f64, plan: &Plan) {
         }
     }
     c.pick = None;
-    c.ctree.owns_props = false;
+    c.canvas_at = crate::slot::next_selection();
+    c.drc.unpick();
     c.props = None;
     c.highlight = None;
     c.links.clear();

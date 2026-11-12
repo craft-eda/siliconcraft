@@ -137,6 +137,8 @@ pub enum Req {
     Timing(crate::timing::Ask),
     /// A request of the clock tree panel.
     Ctree(crate::ctree::Ask),
+    /// A request of the DRC panel.
+    Drc(crate::drc::Ask),
 }
 
 /// The answer to a [`Req`].
@@ -212,6 +214,8 @@ pub enum Resp {
     Timing(crate::timing::Answer),
     /// The answer to a clock tree request.
     Ctree(crate::ctree::Answer),
+    /// The answer to a DRC request.
+    Drc(crate::drc::Answer),
     /// The request failed.
     Failed(String),
 }
@@ -632,6 +636,7 @@ fn serve_job(api: &Api, shared: &Mutex<Shared>, req: Req) -> Resp {
         }
         Req::Timing(ask) => Resp::Timing(crate::timing::serve(api, ask)),
         Req::Ctree(ask) => Resp::Ctree(crate::ctree::wire::serve(api, ask)),
+        Req::Drc(ask) => Resp::Drc(crate::drc::wire::serve(api, ask)),
         Req::Cancel => match api.cancel() {
             Ok(_) => Resp::Cancelled,
             Err(e) => fail(e),

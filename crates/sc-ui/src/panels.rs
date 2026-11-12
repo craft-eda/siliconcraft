@@ -92,6 +92,7 @@ impl PanelContent<Panel> for Panels<'_> {
             Panel::PathInspector => crate::timing::view::inspector_panel(ui, c),
             Panel::SlackHistogram => crate::timing::view::histogram_panel(ui, c),
             Panel::ClockTree => crate::ctree::view::panel(ui, c),
+            Panel::Drc => crate::drc::view::panel(ui, c),
         }
     }
 }
@@ -205,6 +206,7 @@ fn layers(ui: &mut egui::Ui, c: &mut Connected) {
     ui.checkbox(&mut c.macro_labels, "Macro names");
     analysis_overlays(ui, c);
     crate::ctree::view::layer_rows(ui, c);
+    crate::drc::view::layer_rows(ui, c);
     technology_layers(ui, c);
 }
 
@@ -570,16 +572,19 @@ fn hierarchy(ui: &mut egui::Ui, c: &mut Connected) {
         });
 }
 
-/// What the header of the Properties dock says: the last thing selected, a clock tree node or an
-/// object of the canvas.
+/// What the header of the Properties dock says: the last thing selected, a clock tree node, a
+/// marker or an object of the canvas.
 #[must_use]
 pub(crate) fn properties_info(c: &Connected) -> String {
-    let node = c
-        .ctree
-        .owns_props
-        .then(|| c.ctree.selected())
-        .flatten()
-        .map(|n| format!("clock {} {}", n.role, crate::ctree::diagram::short_name(n)));
+    use crate::model::PropsOwner;
+    let node = match c.props_owner() {
+        PropsOwner::ClockTree => c
+            .ctree
+            .selected()
+            .map(|n| format!("clock {} {}", n.role, crate::ctree::diagram::short_name(n))),
+        PropsOwner::Marker => crate::drc::view::selection_text(&c.drc),
+        PropsOwner::Canvas => None,
+    };
     match (&node, &c.props, &c.pick) {
         (Some(n), _, _) => n.clone(),
         (None, Some(p), _) => format!("{} #{}", p.kind, p.id),
@@ -591,9 +596,12 @@ pub(crate) fn properties_info(c: &Connected) -> String {
 fn properties(ui: &mut egui::Ui, c: &mut Connected) {
     let info = properties_info(c);
     header(ui, "Properties", None, &[info]);
-    // The last thing selected owns the dock: a clock tree node, or an object of the canvas.
-    if c.ctree.owns_props && crate::ctree::view::properties(ui, c) {
-        return;
+    // The last thing selected owns the dock: a clock tree node, a marker, or an object of the
+    // canvas.
+    match c.props_owner() {
+        crate::model::PropsOwner::ClockTree if crate::ctree::view::properties(ui, c) => return,
+        crate::model::PropsOwner::Marker if crate::drc::view::properties(ui, c) => return,
+        _ => {}
     }
     let Some(p) = c.props.clone() else {
         match &c.pick {

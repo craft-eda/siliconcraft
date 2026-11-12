@@ -246,3 +246,87 @@ fn vs_ct(
 fn fs_ct(in: CtOut) -> @location(0) vec4<f32> {
     return in.color;
 }
+
+// The rule check layer: instanced markers and bins. A marker is its rectangle drawn at least
+// `ext_px` pixels across, centred on it, with a faint fill, an outline of `outline_px` and a cross
+// in the hue of its rule; the hues are RGBA8 in `runs`, four to an entry, by the rule kind in the
+// low byte of the first id word. `tier` has a bit per rule kind that is off. A bin (bit 31 of the
+// first word) is its rectangle in the alert hue `stroke`, its alpha 0.08 + 0.85 * count / `boost`,
+// with a half-pixel gap to its neighbours.
+struct DrcOut {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+    @location(1) size_px: vec2<f32>,
+    @location(2) color: vec4<f32>,
+    @location(3) @interpolate(flat) bin: u32,
+};
+
+fn rule_color(rule: u32) -> vec4<f32> {
+    let e = u.runs[rule / 4u];
+    var w = e.x;
+    switch rule % 4u {
+        case 1u: { w = e.y; }
+        case 2u: { w = e.z; }
+        case 3u: { w = e.w; }
+        default: {}
+    }
+    return unpack4x8unorm(w);
+}
+
+@vertex
+fn vs_drc(
+    @builtin(vertex_index) vi: u32,
+    @location(0) rect: vec4<f32>,
+    @location(1) ids: vec2<u32>,
+) -> DrcOut {
+    let bin = (ids.x >> 31u) == 1u;
+    let rule = ids.x & 0xffu;
+    var o: DrcOut;
+    if (!bin && rule < 32u && ((u.tier >> rule) & 1u) == 1u) {
+        o.pos = vec4<f32>(2.0, 2.0, 2.0, 1.0);
+        o.color = vec4<f32>(0.0);
+        o.bin = 0u;
+        return o;
+    }
+    let c = corner(vi);
+    var half_px = rect.zw * u.scale * 0.5;
+    if (!bin) {
+        half_px = max(rect.zw * u.scale, vec2<f32>(u.ext_px, u.ext_px)) * 0.5;
+    }
+    let centre = rect.xy + rect.zw * 0.5;
+    o.pos = to_clip(centre, (c * 2.0 - 1.0) * half_px);
+    o.uv = c;
+    o.size_px = half_px * 2.0;
+    if (bin) {
+        let a = 0.08 + min(1.0, f32(ids.y) / u.boost) * 0.85;
+        o.color = vec4<f32>(u.stroke.rgb, a);
+        o.bin = 1u;
+    } else {
+        o.color = rule_color(rule);
+        o.bin = 0u;
+    }
+    return o;
+}
+
+@fragment
+fn fs_drc(in: DrcOut) -> @location(0) vec4<f32> {
+    let p = in.uv * in.size_px;
+    let d = min(min(p.x, in.size_px.x - p.x), min(p.y, in.size_px.y - p.y));
+    if (in.bin == 1u) {
+        if (d < 0.5) {
+            return vec4<f32>(0.0);
+        }
+        return vec4<f32>(in.color.rgb * in.color.a, in.color.a);
+    }
+    var col = vec4<f32>(0.0);
+    col = over(col, in.color.rgb, 0.14);
+    let len = length(in.size_px);
+    let d1 = abs(p.x * in.size_px.y - p.y * in.size_px.x) / len;
+    let d2 = abs((in.size_px.x - p.x) * in.size_px.y - p.y * in.size_px.x) / len;
+    let cross = clamp(u.outline_px * 0.5 + 0.5 - min(d1, d2), 0.0, 1.0);
+    col = over(col, in.color.rgb, cross);
+    if (d < u.outline_px) {
+        col = over(col, in.color.rgb, 1.0);
+    }
+    return col;
+}

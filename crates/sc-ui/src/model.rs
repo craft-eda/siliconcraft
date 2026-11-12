@@ -165,6 +165,21 @@ enum Wait {
     Console,
     Timing,
     Ctree,
+    Drc,
+    /// An object asked for by its reference: its kind and full name.
+    RefLookup(String, String),
+}
+
+/// What owns the Properties dock and the selection slot of the status bar: the last thing
+/// selected.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PropsOwner {
+    /// An object of the canvas, the hierarchy or the search.
+    Canvas,
+    /// A node of the clock tree.
+    ClockTree,
+    /// A marker of the rule check.
+    Marker,
 }
 
 /// An open design: the session, the tiles and the state of the panels.
@@ -219,6 +234,10 @@ pub struct Connected {
     pub timing: crate::timing::Timing,
     /// The clock tree panel: the trees, the cut, the selection.
     pub ctree: crate::ctree::ClockTree,
+    /// The DRC panel: the check, the list, the picked marker.
+    pub drc: crate::drc::Drc,
+    /// The number of the last selection on the canvas (`crate::slot::next_selection`).
+    pub canvas_at: u64,
     /// The size of the canvas in points, as of the last frame (for "zoom to").
     pub canvas_px: [f32; 2],
     /// The hierarchy, by parent.
@@ -324,6 +343,8 @@ impl Connected {
             links: crate::netview::NetView::default(),
             timing: crate::timing::Timing::new(&meta.cid),
             ctree: crate::ctree::ClockTree::new(&meta.cid),
+            drc: crate::drc::Drc::new(&meta.cid),
+            canvas_at: 0,
             canvas_px: [0.0, 0.0],
             tree: HashMap::new(),
             search: Search::default(),
@@ -373,6 +394,58 @@ impl Connected {
     /// Sends a request of the clock tree panel to the session threads.
     pub fn send_ctree(&mut self, ask: crate::ctree::Ask) {
         self.send(Req::Ctree(ask), Wait::Ctree);
+    }
+
+    /// Sends a request of the DRC panel to the session threads.
+    pub fn send_drc(&mut self, ask: crate::drc::Ask) {
+        self.send(Req::Drc(ask), Wait::Drc);
+    }
+
+    /// What owns the Properties dock: the last thing selected.
+    #[must_use]
+    pub fn props_owner(&self) -> PropsOwner {
+        let ct = if self.ctree.selected().is_some() {
+            self.ctree.selected_at
+        } else {
+            0
+        };
+        let mk = if self.drc.pick.is_some() {
+            self.drc.selected_at
+        } else {
+            0
+        };
+        if mk > ct.max(self.canvas_at) {
+            PropsOwner::Marker
+        } else if ct > self.canvas_at {
+            PropsOwner::ClockTree
+        } else {
+            PropsOwner::Canvas
+        }
+    }
+
+    /// Selects the object of a typed reference (`net:a`, `inst:u0/b`): its row is looked up by
+    /// its full name, then it is selected as a click selects it.
+    pub fn select_ref(&mut self, reference: &str) {
+        let Some((prefix, name)) = reference.split_once(':') else {
+            return;
+        };
+        let kind = match prefix {
+            "inst" => "instance",
+            "net" => "net",
+            "pin" => "pin",
+            "port" => "port",
+            "module" => "module",
+            _ => return,
+        };
+        let cid = self.cid();
+        self.send(
+            Req::Search {
+                cid,
+                q: name.to_owned(),
+                exact: true,
+            },
+            Wait::RefLookup(kind.to_owned(), name.to_owned()),
+        );
     }
 
     /// Asks for the children of `parent` (`None`: the top), from the first page.
@@ -441,7 +514,7 @@ impl Connected {
 
     /// Selects an object: its properties arrive and, for a placed instance, its box.
     pub fn select(&mut self, kind: &str, id: u32) {
-        self.ctree.owns_props = false;
+        self.canvas_at = crate::slot::next_selection();
         self.pick = Some(Pick {
             kind: kind.to_owned(),
             id,
@@ -553,7 +626,7 @@ impl Connected {
             "Instance" => "instance",
             "Pin" => "pin",
             _ => {
-                self.ctree.owns_props = false;
+                self.canvas_at = crate::slot::next_selection();
                 self.pick = Some(Pick {
                     kind: kind.to_lowercase(),
                     id,
@@ -688,6 +761,7 @@ impl Connected {
         let active = self.cid();
         self.timing.sync_cid(&active);
         self.ctree.sync_cid(&active);
+        self.drc.sync_cid(&active);
         let now = self.now();
         let again = self.links.retry(now);
         self.send_wants(again);
@@ -714,6 +788,9 @@ impl Connected {
         );
         for ask in self.ctree.tick(now, ready) {
             self.send_ctree(ask);
+        }
+        for ask in self.drc.tick(now) {
+            self.send_drc(ask);
         }
     }
 
@@ -812,6 +889,18 @@ impl Connected {
             (Wait::Ctree, Resp::Ctree(ans)) => {
                 let (now, active) = (self.now(), self.cid());
                 self.ctree.apply(now, &active, ans);
+            }
+            (Wait::Drc, Resp::Drc(ans)) => {
+                let (now, active) = (self.now(), self.cid());
+                self.drc.apply(now, &active, ans);
+            }
+            (Wait::RefLookup(kind, name), Resp::Search { items, .. }) => {
+                if let Some(e) = items.iter().find(|e| e.kind == kind && e.name == name) {
+                    let id = e.id;
+                    self.select(&kind, id);
+                } else {
+                    self.errors.push(format!("{kind} {name} was not found"));
+                }
             }
             (Wait::Console, Resp::Cancelled) => self.output.push("cancel requested".into()),
             (wait, Resp::Failed(e)) => match wait {

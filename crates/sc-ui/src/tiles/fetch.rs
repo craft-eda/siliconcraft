@@ -1,7 +1,7 @@
 //! Tile fetching: a priority queue and a pool of workers over a [`TileSource`]. Workers also
 //! decode, so the UI thread only uploads. A request is for one blob: a group of a tile.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -20,10 +20,12 @@ pub struct Loaded {
     pub group: u16,
     /// Where it is.
     pub id: TileId,
-    /// The content of a layout group; empty for the clock tree group.
+    /// The content of a layout group; empty for a group built on request.
     pub tile: Tile,
     /// The content of the clock tree group ([`super::CTREE_GROUP`]).
     pub ctree: Option<sc_tiles::ctree::CtreeTile>,
+    /// The content of a rule check group ([`super::DRC_GROUP`], [`super::DRC_BIN_GROUP`]).
+    pub drc: Option<sc_tiles::drc::DrcTile>,
 }
 
 /// A finished request.
@@ -32,9 +34,9 @@ pub struct Done {
     pub key: Key,
     /// `Ok(None)` for an empty tile.
     pub result: Result<Option<Loaded>, String>,
-    /// The build of the timer the clock tree group was asked for under (0 for a layout blob): a
-    /// result of another build than the core's now is dropped, not cached.
-    pub build: u64,
+    /// The name a group built on request was asked for under (none for a layout blob): a result
+    /// of another name than the core's now is dropped, not cached.
+    pub name: Option<String>,
 }
 
 /// The requests not yet sent and those in flight.
@@ -121,8 +123,9 @@ struct Shared {
     cv: Condvar,
     stop: AtomicBool,
     wire: AtomicU64,
-    /// The build of the timer the clock tree group is asked for (0: none).
-    ctree_build: AtomicU64,
+    /// The groups built on request and the name each is asked for now (`ctree-<build>`,
+    /// `drc-<scope>-<build>`); a group that is not here is not asked for.
+    lazy: Mutex<BTreeMap<u16, String>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -151,7 +154,7 @@ impl Fetcher {
             cv: Condvar::new(),
             stop: AtomicBool::new(false),
             wire: AtomicU64::new(0),
-            ctree_build: AtomicU64::new(0),
+            lazy: Mutex::new(BTreeMap::new()),
         });
         let (tx, rx) = channel();
         for n in 0..workers {
@@ -173,15 +176,23 @@ impl Fetcher {
         }
     }
 
-    /// The build the clock tree group is asked for now.
+    /// The name a group built on request is asked for now.
     #[must_use]
-    pub fn ctree_build(&self) -> u64 {
-        self.shared.ctree_build.load(Ordering::SeqCst)
+    pub fn lazy_name(&self, group: u16) -> Option<String> {
+        lock(&self.shared.lazy).get(&group).cloned()
     }
 
-    /// Names the build of the timer the clock tree group is asked for (0: none).
-    pub fn set_ctree_build(&self, build: u64) {
-        self.shared.ctree_build.store(build, Ordering::SeqCst);
+    /// Names what a group built on request is asked for under (none: it is not asked for).
+    pub fn set_lazy(&self, group: u16, name: Option<String>) {
+        let mut l = lock(&self.shared.lazy);
+        match name {
+            Some(n) => {
+                l.insert(group, n);
+            }
+            None => {
+                l.remove(&group);
+            }
+        }
     }
 
     /// Queues several requests at once, so that a worker takes the groups of a tile together.
@@ -257,6 +268,7 @@ fn load(
                     id,
                     tile,
                     ctree: None,
+                    drc: None,
                 }));
             }
             Err(e) => {
@@ -268,39 +280,48 @@ fn load(
     Err(last)
 }
 
-/// The clock tree blob of a tile: the group `ctree-<build>` of the same tile route, decoded here.
-/// A blob that is for another build than the one asked for by now is an error, so it is not kept.
-fn load_ctree(
+/// The blob of a group built on request: its name on the same tile route (`ctree-<build>`,
+/// `drc-<scope>-<build>`), decoded here by the format of the group. A blob that is for another
+/// name than the one asked for by now is an error, so it is not kept.
+fn load_lazy(
     shared: &Shared,
     source: &dyn TileSource,
     cid: &str,
+    group: u16,
     id: TileId,
 ) -> Result<Option<Loaded>, String> {
-    let build = shared.ctree_build.load(Ordering::SeqCst);
-    if build == 0 {
-        return Err("no build of the timer".to_owned());
-    }
-    let body = source.get_named(cid, &format!("ctree-{build}"), id)?;
-    if shared.ctree_build.load(Ordering::SeqCst) != build {
-        return Err("the build changed".to_owned());
+    let Some(name) = lock(&shared.lazy).get(&group).cloned() else {
+        return Err("the group is not asked for".to_owned());
+    };
+    let body = source.get_named(cid, &name, id)?;
+    if lock(&shared.lazy).get(&group) != Some(&name) {
+        return Err("the name of the group changed".to_owned());
     }
     let Some(bytes) = body else { return Ok(None) };
     shared.wire.fetch_add(bytes.len() as u64, Ordering::Relaxed);
-    let tile = sc_tiles::ctree::decode(&bytes, &Limits::default()).map_err(|e| e.to_string())?;
-    Ok(Some(Loaded {
-        group: super::CTREE_GROUP,
+    let empty = Tile {
         id,
-        tile: Tile {
-            id,
-            vectors: Vec::new(),
-            rasters: Vec::new(),
-            labels: Vec::new(),
-        },
-        ctree: Some(tile),
+        vectors: Vec::new(),
+        rasters: Vec::new(),
+        labels: Vec::new(),
+    };
+    let (ctree, drc) = if group == super::CTREE_GROUP {
+        let t = sc_tiles::ctree::decode(&bytes, &Limits::default()).map_err(|e| e.to_string())?;
+        (Some(t), None)
+    } else {
+        let t = sc_tiles::drc::decode(&bytes, &Limits::default()).map_err(|e| e.to_string())?;
+        (None, Some(t))
+    };
+    Ok(Some(Loaded {
+        group,
+        id,
+        tile: empty,
+        ctree,
+        drc,
     }))
 }
 
-/// The blobs of `groups` of a tile, asked for in one message; the clock tree group by its own
+/// The blobs of `groups` of a tile, asked for in one message; a group built on request by its own
 /// name on the same route.
 fn fetch_batch(
     shared: &Shared,
@@ -309,17 +330,14 @@ fn fetch_batch(
     id: TileId,
     groups: &[u16],
 ) -> Vec<(Key, Result<Option<Loaded>, String>)> {
-    let (ct, plain): (Vec<u16>, Vec<u16>) = groups.iter().partition(|g| **g == super::CTREE_GROUP);
+    let (lazy, plain): (Vec<u16>, Vec<u16>) = groups.iter().partition(|g| super::is_lazy(**g));
     let mut out = if plain.is_empty() {
         Vec::new()
     } else {
         fetch_plain(shared, source, cid, id, &plain)
     };
-    if !ct.is_empty() {
-        out.push((
-            (super::CTREE_GROUP, id),
-            load_ctree(shared, source, cid, id),
-        ));
+    for g in lazy {
+        out.push(((g, id), load_lazy(shared, source, cid, g, id)));
     }
     out
 }
@@ -374,16 +392,12 @@ fn worker(
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
             }
         };
-        let build = shared.ctree_build.load(Ordering::SeqCst);
+        let names = lock(&shared.lazy).clone();
         let results = fetch_batch(shared, source, cid, id, &groups);
         for (key, result) in results {
             lock(&shared.queue).finish(key);
-            let build = if key.0 == super::CTREE_GROUP {
-                build
-            } else {
-                0
-            };
-            if tx.send(Done { key, result, build }).is_err() {
+            let name = names.get(&key.0).cloned();
+            if tx.send(Done { key, result, name }).is_err() {
                 return;
             }
         }

@@ -176,8 +176,18 @@ fn selection_text(model: &Model) -> String {
     let Some(c) = &model.conn else {
         return String::new();
     };
-    if let Some(t) = crate::ctree::view::selection_text(&c.ctree) {
-        return t;
+    match c.props_owner() {
+        crate::model::PropsOwner::ClockTree => {
+            if let Some(t) = crate::ctree::view::selection_text(&c.ctree) {
+                return t;
+            }
+        }
+        crate::model::PropsOwner::Marker => {
+            if let Some(t) = crate::drc::view::selection_text(&c.drc) {
+                return t;
+            }
+        }
+        crate::model::PropsOwner::Canvas => {}
     }
     match (&c.props, &c.pick) {
         (Some(p), _) => format!("{} {}", p.kind, p.name),
@@ -447,9 +457,23 @@ impl eframe::App for Workstation {
                 let target = crate::ctree::view::camera_for(b, c.canvas_px);
                 c.zoom_to(&ctx, target);
             }
+            // "Zoom to marker" and the target of a row of the DRC panel move the canvas; a marker
+            // is framed with room around it, at most at the fit of the die times 2000.
+            if let Some(b) = c.drc.take_zoom() {
+                let pad = (b[2] - b[0]).max(b[3] - b[1]).max(2000);
+                let framed = [b[0] - pad, b[1] - pad, b[2] + pad, b[3] + pad];
+                let target = crate::ctree::view::camera_for(framed, c.canvas_px);
+                c.zoom_to(&ctx, target);
+            }
+            if c.drc.take_raise() {
+                actions.push(menu::Action::ShowPanel(Panel::Drc));
+            }
             // A running timer is polled and a waiting request is sent when its time comes:
             // a frame at least every half second until then, and none after.
-            if c.timing.needs_wake(c.clock) || c.ctree.needs_wake(c.clock) {
+            if c.timing.needs_wake(c.clock)
+                || c.ctree.needs_wake(c.clock)
+                || c.drc.needs_wake(c.clock)
+            {
                 ctx.request_repaint_after(std::time::Duration::from_millis(500));
             }
         }
@@ -571,6 +595,7 @@ impl eframe::App for Workstation {
         let mode = connection_text(&self.model);
         let timing_state = self.model.conn.as_ref().map(crate::timing::view::status);
         let cts_state = self.model.conn.as_ref().map(crate::ctree::view::status);
+        let drc_state = self.model.conn.as_ref().map(crate::drc::view::status);
         let status_chips: Vec<crate::kit::status_bar::StatusChip<'_>> = timing_state
             .iter()
             .map(|state| crate::kit::status_bar::StatusChip {
@@ -581,6 +606,11 @@ impl eframe::App for Workstation {
                 cts_state
                     .iter()
                     .map(|state| crate::kit::status_bar::StatusChip { name: "CTS", state }),
+            )
+            .chain(
+                drc_state
+                    .iter()
+                    .map(|state| crate::kit::status_bar::StatusChip { name: "DRC", state }),
             )
             .collect();
         egui::Panel::bottom("status")
@@ -603,6 +633,8 @@ impl eframe::App for Workstation {
                     actions.push(menu::Action::ShowPanel(Panel::TimingPaths));
                 } else if out.chip_clicked == Some(1) {
                     actions.push(menu::Action::ShowPanel(Panel::ClockTree));
+                } else if out.chip_clicked == Some(2) {
+                    actions.push(menu::Action::ShowPanel(Panel::Drc));
                 }
                 egui::Popup::menu(&out.zoom).show(|ui| {
                     if ui.button("Fit view").clicked() {

@@ -14,9 +14,9 @@ use egui_wgpu::{CallbackResources, CallbackTrait, ScreenDescriptor};
 use sc_tiles::ctree::{CtreeTile, Point, Segment};
 use sc_tiles::{Feature, Kind, Layer, Tile, TileId, World};
 
-use super::gpu::{CtreeDraw, GpuState, LayerStyle, SLOTS, TileCallback};
+use super::gpu::{CtreeDraw, DrcDraw, GpuState, LayerStyle, SLOTS, TileCallback};
 use super::source::TileSource;
-use super::{CTREE_GROUP, ClientMeta, Core, Visibility};
+use super::{CTREE_GROUP, ClientMeta, Core, DRC_GROUP, Visibility};
 
 const SIZE: u32 = 256;
 const CID: &str = "cc";
@@ -60,6 +60,7 @@ fn device_or_skip() -> Option<(wgpu::Device, wgpu::Queue)> {
 struct Src {
     layout: Vec<u8>,
     ct: Vec<u8>,
+    drc: Vec<u8>,
 }
 
 impl TileSource for Src {
@@ -67,8 +68,11 @@ impl TileSource for Src {
         Ok(Some(self.layout.clone()))
     }
     fn get_named(&self, _: &str, group: &str, _: TileId) -> Result<Option<Vec<u8>>, String> {
-        assert_eq!(group, "ctree-1");
-        Ok(Some(self.ct.clone()))
+        match group {
+            "ctree-1" => Ok(Some(self.ct.clone())),
+            "drc-all-1" => Ok(Some(self.drc.clone())),
+            other => panic!("no group {other}"),
+        }
     }
 }
 
@@ -95,6 +99,17 @@ fn render(
     with_layer: bool,
     hidden: &[u32],
     selection: Option<(u32, Vec<[u32; 2]>)>,
+) -> Option<Vec<u8>> {
+    render_with(with_layer, hidden, selection, None)
+}
+
+/// [`render`] with the rule check layer: the bytes of its marker tile and its draw.
+#[allow(clippy::too_many_lines, reason = "one scene, set up in order")]
+fn render_with(
+    with_layer: bool,
+    hidden: &[u32],
+    selection: Option<(u32, Vec<[u32; 2]>)>,
+    drc: Option<(Vec<u8>, DrcDraw)>,
 ) -> Option<Vec<u8>> {
     let (device, queue) = device_or_skip()?;
     let world = World {
@@ -169,14 +184,24 @@ fn render(
         tech_kinds: Vec::new(),
         sizes: Vec::new(),
     };
+    let (drc_bytes, drc_draw) = drc.unzip();
     let mut core = Core::new(
-        Arc::new(Src { layout, ct }),
+        Arc::new(Src {
+            layout,
+            ct,
+            drc: drc_bytes.unwrap_or_default(),
+        }),
         meta,
         2,
         1 << 26,
         Arc::new(|| {}),
     );
-    core.set_groups(&[sc_tiles::PLACEMENT, CTREE_GROUP]);
+    if drc_draw.is_some() {
+        core.set_groups(&[sc_tiles::PLACEMENT, CTREE_GROUP, DRC_GROUP]);
+        core.set_lazy(DRC_GROUP, Some("drc-all-1"));
+    } else {
+        core.set_groups(&[sc_tiles::PLACEMENT, CTREE_GROUP]);
+    }
     core.set_ctree_build(Some(1));
     // 1 px = 1000 DBU: the view is 256 000 DBU across, centred on the elbow.
     let cam = super::Camera {
@@ -193,7 +218,7 @@ fn render(
                 .iter()
                 .any(|d| d.group == g && core.loaded(g, d.source).is_some())
         };
-        if has(sc_tiles::PLACEMENT) && has(CTREE_GROUP) {
+        if has(sc_tiles::PLACEMENT) && has(CTREE_GROUP) && (drc_draw.is_none() || has(DRC_GROUP)) {
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(2));
@@ -247,6 +272,7 @@ fn render(
             line_px: 2.0,
             layout_dim: [0.5, 0.5, 0.5, 0.5],
         }),
+        drc: drc_draw,
         center: cam.center,
         origin_px: [0.0, 0.0],
     };
@@ -416,4 +442,69 @@ fn a_selection_in_tree_300_keeps_its_nodes_and_dims_the_rest() {
         "the other is dimmed: {other:?}"
     );
     assert!(other[2] < own[2], "{other:?} {own:?}");
+}
+
+/// The rule check layer: a marker of one DBU (a thousandth of a pixel here) is drawn as a box of
+/// the least size with its outline and cross in the hue of its rule, over the clock tree; a rule
+/// kind that is off draws nothing.
+#[test]
+fn a_tiny_marker_is_drawn_at_the_least_size_in_the_hue_of_its_rule() {
+    use sc_tiles::drc::{DrcTile, Marker};
+    let tile = sc_tiles::drc::encode(&DrcTile {
+        id: None,
+        markers: vec![Marker {
+            id: 0,
+            rule: 3,
+            layer: 2,
+            rect: [200_000, 200_000, 200_001, 200_001],
+        }],
+        bin: 0,
+        bins: vec![],
+    });
+    let draw = |hidden: u32| DrcDraw {
+        colors: vec![[1.0, 1.0, 0.0, 1.0]; 19],
+        hidden,
+        alert: [1.0, 0.0, 0.0, 1.0],
+        max_bin: 1.0,
+        min_px: 12.0,
+        line_px: 2.0,
+    };
+    let Some(px) = render_with(true, &[], None, Some((tile.clone(), draw(0)))) else {
+        return;
+    };
+    // The view is centred on (250 000, 250 000) at 1 px per 1000 DBU: the marker is 50 px left
+    // of and below the centre, at (78, 178) with row 0 at the top.
+    let yellow = |p: [u8; 4]| p[0] > 200 && p[1] > 200 && p[2] < 80;
+    let (cx, cy) = (78, 178);
+    // The outline at the edge of the 12 px box and the cross through its centre.
+    assert!(
+        yellow(pixel(&px, cx - 5, cy)),
+        "{:?}",
+        pixel(&px, cx - 5, cy)
+    );
+    assert!(
+        yellow(pixel(&px, cx + 5, cy)),
+        "{:?}",
+        pixel(&px, cx + 5, cy)
+    );
+    assert!(
+        yellow(pixel(&px, cx, cy)),
+        "the cross: {:?}",
+        pixel(&px, cx, cy)
+    );
+    // Nothing beyond the box.
+    assert!(
+        !yellow(pixel(&px, cx + 9, cy)),
+        "{:?}",
+        pixel(&px, cx + 9, cy)
+    );
+    // The rule kind off: nothing.
+    let Some(off) = render_with(true, &[], None, Some((tile, draw(1 << 3)))) else {
+        return;
+    };
+    assert!(
+        !yellow(pixel(&off, cx - 5, cy)),
+        "{:?}",
+        pixel(&off, cx - 5, cy)
+    );
 }

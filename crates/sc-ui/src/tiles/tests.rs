@@ -1463,6 +1463,7 @@ fn a_pyramid_that_is_being_fetched_pins_its_own_blobs() {
             id: t.1,
             tile: blob(t.1),
             ctree: None,
+            drc: None,
         });
         staging.put(*t, Entry::Loaded(l), false);
     }
@@ -1473,6 +1474,7 @@ fn a_pyramid_that_is_being_fetched_pins_its_own_blobs() {
             id: t,
             tile: blob(t),
             ctree: None,
+            drc: None,
         });
         staging.put((P, t), Entry::Loaded(l), false);
     }
@@ -1688,5 +1690,90 @@ fn a_blob_of_an_old_build_is_not_cached_after_the_build_changed() {
             .iter()
             .any(|o| matches!(o, GpuOp::Upload(l) if l.group == CTREE_GROUP)),
         "and not uploaded"
+    );
+}
+
+/// The rule check layer is two groups of the core built on request, named by the scope and the
+/// build: fetched through the named route, decoded with the rule check format, and dropped with
+/// the GPU's copy when the name changes. The markers and the bins are kept apart.
+#[test]
+fn the_rule_check_groups_go_through_the_core_under_their_names() {
+    use sc_tiles::drc::{Bin, DrcTile, Marker};
+    let src = Arc::new(Script::default());
+    let root = TileId { z: 0, x: 0, y: 0 };
+    let markers = sc_tiles::drc::encode(&DrcTile {
+        id: Some(root),
+        markers: vec![Marker {
+            id: 9,
+            rule: 3,
+            layer: 2,
+            rect: [100, 100, 120, 400],
+        }],
+        bin: 0,
+        bins: vec![],
+    });
+    let bins = sc_tiles::drc::encode(&DrcTile {
+        id: Some(root),
+        markers: vec![],
+        bin: 40_000,
+        bins: vec![Bin {
+            at: [0, 0],
+            counts: vec![(3, 31)],
+        }],
+    });
+    {
+        let mut m = src.ctree.lock().unwrap();
+        m.insert(("c".into(), "drc-all-3".into(), root), markers);
+        m.insert(("c".into(), "drcbin-all-3".into(), root), bins);
+    }
+    let mut c = Core::new(src.clone(), meta("c"), 1, 1 << 24, Arc::new(|| {}));
+    c.set_groups(&[P, DRC_GROUP, DRC_BIN_GROUP]);
+    c.set_lazy(DRC_GROUP, Some("drc-all-3"));
+    c.set_lazy(DRC_BIN_GROUP, Some("drcbin-all-3"));
+    let cam = Camera {
+        center: [500.0, 500.0],
+        scale: 0.1,
+    };
+    let planned = c.plan(&cam, [100.0, 100.0], 1.0, 0.0).needed;
+    let at = planned[0];
+    let mut got = false;
+    for t in 0..500 {
+        c.poll(f64::from(t));
+        let _ = c.plan(&cam, [100.0, 100.0], 1.0, f64::from(t));
+        if c.loaded(DRC_GROUP, at).is_some() && c.loaded(DRC_BIN_GROUP, at).is_some() {
+            got = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(4));
+    }
+    assert!(got, "both groups arrive");
+    let m = c.loaded(DRC_GROUP, at).unwrap();
+    assert_eq!(m.drc.as_ref().unwrap().markers[0].id, 9);
+    assert!(m.ctree.is_none());
+    let b = c.loaded(DRC_BIN_GROUP, at).unwrap();
+    assert_eq!(b.drc.as_ref().unwrap().bins[0].total(), 31);
+    assert_eq!(c.loaded_at(DRC_BIN_GROUP, at.z).len(), 1);
+    let named: Vec<String> = src
+        .named
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|n| n.0.clone())
+        .collect();
+    assert!(
+        named
+            .iter()
+            .all(|n| n == "drc-all-3" || n == "drcbin-all-3"),
+        "{named:?}"
+    );
+    // Another scope or build is another name: the blobs of that group go, the other stays.
+    c.set_lazy(DRC_GROUP, Some("drc-routed-3"));
+    assert!(c.loaded(DRC_GROUP, at).is_none());
+    assert!(c.loaded(DRC_BIN_GROUP, at).is_some());
+    let work = c.take_gpu_work();
+    assert!(
+        work.ops
+            .iter()
+            .any(|o| matches!(o, GpuOp::Evict((g, _)) if *g == DRC_GROUP))
     );
 }

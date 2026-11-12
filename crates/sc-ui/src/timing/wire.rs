@@ -39,6 +39,15 @@ pub struct StateWire {
     /// `steiner` or `none`.
     #[serde(default)]
     pub wire_model: Option<String>,
+    /// Seconds the build of a ready result took.
+    #[serde(default)]
+    pub build_secs: Option<f64>,
+    /// The scope of a ready rule check.
+    #[serde(default)]
+    pub scope: Option<String>,
+    /// The markers of a ready rule check.
+    #[serde(default)]
+    pub markers: Option<u64>,
     /// The diagnostic code of a failed or unavailable timer.
     #[serde(default)]
     pub code: Option<String>,
@@ -747,7 +756,7 @@ pub(crate) enum Timed<T> {
     Pending(StateWire),
 }
 
-fn state_of(v: &Value) -> StateWire {
+pub(crate) fn state_of(v: &Value) -> StateWire {
     serde_json::from_value(v.clone()).unwrap_or_else(|_| StateWire {
         state: "failed".into(),
         short: Some("bad state".into()),
@@ -780,21 +789,37 @@ impl Api {
         }
     }
 
-    /// `GET /v1/{cid}/job/timing/state`.
+    /// `GET /v1/{cid}/job/{key}/state`: the state of a job of the view (`timing`, `drc:all`).
+    ///
+    /// # Errors
+    /// [`Fail`].
+    pub fn job_state(&self, cid: &str, key: &str) -> Result<StateWire, Fail> {
+        self.json("GET", &format!("/v1/{cid}/job/{key}/state"), None)
+    }
+
+    /// `POST /v1/{cid}/job/{key}/{action}`: `cancel` or `rerun`; the state after it.
+    ///
+    /// # Errors
+    /// [`Fail`].
+    pub fn job_post(&self, cid: &str, key: &str, action: &str) -> Result<StateWire, Fail> {
+        let v: Value = self.json(
+            "POST",
+            &format!("/v1/{cid}/job/{key}/{action}"),
+            Some(&json!({})),
+        )?;
+        Ok(state_of(&v["state"]))
+    }
+
+    /// The state of the timer.
     ///
     /// # Errors
     /// [`Fail`].
     pub fn timing_state(&self, cid: &str) -> Result<StateWire, Fail> {
-        self.json("GET", &format!("/v1/{cid}/job/timing/state"), None)
+        self.job_state(cid, "timing")
     }
 
     fn timing_post(&self, cid: &str, action: &str) -> Result<StateWire, Fail> {
-        let v: Value = self.json(
-            "POST",
-            &format!("/v1/{cid}/job/timing/{action}"),
-            Some(&json!({})),
-        )?;
-        Ok(state_of(&v["state"]))
+        self.job_post(cid, "timing", action)
     }
 }
 
