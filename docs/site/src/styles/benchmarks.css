@@ -406,3 +406,116 @@
   margin-top: 1rem;
   font-size: var(--sl-text-sm);
 }
+
+/* Run-time page: the phase heatmap, the bars of the latest run and the scatter. The heatmap is a
+   diverging scale on the two first categorical hues with a neutral midpoint: blue is faster than
+   the median of the runs before, orange slower; the full colour is at half or twice the median
+   (`--t` is the share of it). Cells carry their number, so colour is never the only code. */
+:root {
+  --bench-div-fast: var(--bench-series-0);
+  --bench-div-slow: var(--bench-series-1);
+  --bench-div-mid: var(--sl-color-gray-6);
+}
+.bench-rt h3 {
+  margin-top: 1.5rem;
+}
+.bench-rt-scroll {
+  max-height: 36rem;
+  overflow: auto;
+}
+.bench-hm {
+  border-collapse: separate;
+  border-spacing: 2px;
+  font-size: var(--sl-text-xs);
+  font-variant-numeric: tabular-nums;
+}
+.bench-hm th,
+.bench-hm td {
+  padding: 0.1rem 0.35rem;
+  text-align: center;
+  white-space: nowrap;
+}
+.bench-hm thead th {
+  position: sticky;
+  top: 0;
+  background: var(--sl-color-bg);
+  font-weight: 500;
+  z-index: 1;
+}
+.bench-hm .bench-hm-path {
+  text-align: start;
+  font-weight: 400;
+  position: sticky;
+  left: 0;
+  background: var(--sl-color-bg);
+}
+.bench-hm .bench-hm-step th {
+  text-align: start;
+  font-weight: 600;
+  padding-top: 0.5rem;
+}
+.bench-hm-cell {
+  min-width: 2.6rem;
+  border-radius: 2px;
+  background: var(--bench-div-mid);
+  color: var(--sl-color-text);
+}
+.bench-hm-slow {
+  background: color-mix(in srgb, var(--bench-div-slow) var(--t), var(--bench-div-mid));
+}
+.bench-hm-fast {
+  background: color-mix(in srgb, var(--bench-div-fast) var(--t), var(--bench-div-mid));
+}
+.bench-hm-none {
+  color: var(--sl-color-gray-3);
+}
+.bench-hm-cell:focus-visible {
+  outline: 2px solid var(--sl-color-text);
+  outline-offset: 1px;
+}
+.bench-rt-bars {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  font-size: var(--sl-text-xs);
+}
+.bench-rt-bars li {
+  display: grid;
+  grid-template-columns: 7rem minmax(6rem, 1fr) minmax(8rem, 16rem);
+  align-items: center;
+  gap: 0.6rem;
+  margin: 0.1rem 0;
+}
+.bench-rt-step {
+  overflow-wrap: anywhere;
+}
+.bench-rt-track {
+  display: block;
+  height: 0.7rem;
+}
+.bench-rt-bar {
+  display: flex;
+  gap: 2px;
+  height: 100%;
+  min-width: 2px;
+}
+.bench-rt-seg {
+  min-width: 1px;
+  background: var(--bench-bar);
+  border-radius: 0 2px 2px 0;
+}
+.bench-rt-total {
+  font-variant-numeric: tabular-nums;
+}
+.bench-rt-top {
+  color: var(--sl-color-gray-2);
+}
+.bench-rt-dot {
+  fill: var(--bench-series-0);
+  stroke: var(--sl-color-bg);
+  stroke-width: 2;
+}
+.bench-rt-tip {
+  width: auto;
+  max-width: 22rem;
+}

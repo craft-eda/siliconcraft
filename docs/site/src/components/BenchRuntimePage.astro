@@ -1,0 +1,25 @@
+---
+// The run-time page: the place-and-route targets and then the synthesis targets of the corpus, one
+// section per kit in the data that has recorded phases (ASAP7 first, `kitTargets`), so a new kit appears without a new page.
+import BenchRuntimeTarget from "./BenchRuntimeTarget.astro";
+import { kitTargets } from "../lib/benchmarks.ts";
+import { designsWithPhases } from "../lib/bench-runtime.ts";
+
+const groups = [
+  { title: "Place and route", entries: kitTargets("sc-pnr").filter((e) => designsWithPhases(e.target).length > 0) },
+  { title: "Synthesis", entries: kitTargets("sc-synth").filter((e) => designsWithPhases(e.target).length > 0) },
+];
+const any = groups.some((g) => g.entries.length > 0);
+---
+
+{any ? null : <p>No run has recorded phases yet.</p>}
+{
+  groups.flatMap((g) =>
+    g.entries.map((entry) => (
+      <>
+        <h2 id={`${g.title.toLowerCase().replaceAll(" ", "-")}${entry.kit ? `-${entry.kit}` : ""}`}>{g.title}{entry.label ? `, ${entry.label}` : ""}</h2>
+        <BenchRuntimeTarget entry={entry} />
+      </>
+    )),
+  )
+}

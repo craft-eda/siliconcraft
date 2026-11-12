@@ -6,6 +6,18 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { CompareColumns } from "./bench-compare.ts";
 
+/** One phase of a flow step (`phases.json` of the step; `design/platform/phase-recording`). */
+export interface StepPhase {
+  /** The flow step the phase ran in. */
+  step: string;
+  path: string;
+  calls: number;
+  wall_s: number;
+  cpu_s: number;
+  /** The time with at most one thread busy; absent where the host has no `/proc`. */
+  one_thread_s?: number;
+}
+
 export interface Row {
   design_id: string;
   status: string;
@@ -71,6 +83,11 @@ export interface Row {
   /** The numbers of the steps, by the key of the registry (`Benchmarks.metrics`); absent when the
    *  row has none (old files have the `cost.*` keys only). */
   metrics?: Record<string, number>;
+  /** The phases of every step of the run, in flow order (a pnr row: the run at `threads`); absent
+   *  when the run recorded none. */
+  phases?: StepPhase[];
+  /** The thread count of the run the times are from; absent in old files. */
+  threads?: number;
   marks: string[];
 }
 
@@ -106,9 +123,12 @@ export interface FlowChange {
 
 export interface Change {
   design_id: string;
-  kind: "newly_ok" | "newly_failing" | "area" | "cpu" | "equiv" | "metric";
+  kind: "newly_ok" | "newly_failing" | "area" | "cpu" | "equiv" | "metric" | "phase";
   /** The key of the registry, for the kind `metric`. */
   key?: string;
+  /** The flow step and the phase path, for the kind `phase`. */
+  step?: string;
+  path?: string;
   from_status?: string;
   to_status?: string;
   from?: number;
@@ -518,6 +538,8 @@ export function changeText(c: Change, registry: RegistryEntry[] = []): string {
       const unit = e?.unit ? ` ${e.unit}` : "";
       return `${e?.label ?? c.key ?? "metric"} ${num(c.from, digits)} to ${num(c.to, digits)}${unit}${pct}`;
     }
+    case "phase":
+      return `phase ${c.step ?? "?"} / ${c.path ?? "?"} wall time ${num(c.from, 1)} s (median of the runs before) to ${num(c.to, 1)} s${pct}`;
   }
 }
 

@@ -1,0 +1,147 @@
+---
+// The phases of one benchmark target (a kit of the place-and-route or synthesis corpus), per
+// design: a heatmap of the wall time of every step and phase against the median of the runs before
+// it, the latest run as a bar per step, a scatter of wall time against efficiency, and the table of
+// the latest run. The heatmap, the bars and the table are plain HTML and read without JavaScript;
+// the numbers of a heatmap cell are in its tooltip (`title`) and its accessible name. The scatter
+// is the only script (`BenchRuntime.tsx`).
+import BenchRuntime from "./BenchRuntime.tsx";
+import { type StageTarget, num, shortHash } from "../lib/benchmarks.ts";
+import {
+  MEDIAN_RUNS,
+  designsWithPhases,
+  heatStyle,
+  latestPhases,
+  runtimeTable,
+  stepBars,
+} from "../lib/bench-runtime.ts";
+
+interface Props {
+  entry: StageTarget;
+}
+const { entry } = Astro.props;
+const t = entry.target;
+const designs = designsWithPhases(t);
+const pct = (v?: number) => (v === undefined ? "n/a" : `${(v * 100).toFixed(0)} %`);
+const sec = (v: number) => (v >= 10 ? v.toFixed(1) : v >= 0.1 ? v.toFixed(2) : v.toFixed(3));
+---
+
+{
+  designs.map((design) => {
+    const table = runtimeTable(t, design, shortHash);
+    const latest = latestPhases(table);
+    const bars = stepBars(latest);
+    const longest = Math.max(0, ...bars.map((b) => b.wall));
+    const lastRun = table.runs[table.runs.length - 1];
+    const threads = lastRun?.threads ?? 0;
+    const points = latest.flatMap((p) =>
+      p.wall > 0 && p.efficiency !== undefined
+        ? [{ step: p.step, path: p.path, wall: p.wall, cpu: p.cpu, efficiency: p.efficiency, singleShare: p.singleShare }]
+        : [],
+    );
+    const stepStart = (i: number) => i === 0 || table.keys[i - 1]?.step !== table.keys[i]?.step;
+    return (
+      <section class="bench-rt">
+        <h3>{design.replace(/^pulp\//, "")}</h3>
+        <p class="bench-meta">
+          {table.runs.length} {table.runs.length === 1 ? "run" : "runs"} with phases on host <code>{t.host_id}</code>, latest{" "}
+          <code>{lastRun?.hash}</code> ({lastRun?.day}, {threads > 0 ? `${threads} threads` : "threads not recorded"}).
+        </p>
+
+        <p class="bench-block"><strong>Wall time against the median of the runs before</strong>, per step and phase in flow order. Blue: faster, orange: slower, full colour at half or twice the median of the latest {MEDIAN_RUNS} runs before. Grey: fewer than two runs before. Hover a cell for wall time, CPU time, efficiency and the share of the time with one thread busy.</p>
+        <div class="bench-scroll bench-rt-scroll">
+          <table class="bench-hm">
+            <thead>
+              <tr>
+                <th scope="col">Phase</th>
+                {table.runs.map((r) => <th scope="col" class:list={["bench-hm-run", r.marked ? "bench-tick-marked" : null]}>{r.hash}<br />{r.day.slice(5)}</th>)}
+              </tr>
+            </thead>
+            <tbody>
+              {table.keys.map((k, i) => (
+                <>
+                  {stepStart(i) ? <tr class="bench-hm-step"><th scope="colgroup" colspan={table.runs.length + 1}>{k.step}</th></tr> : null}
+                  <tr>
+                    <th scope="row" class="bench-hm-path">{k.path}</th>
+                    {(table.cells[i] ?? []).map((c, j) => {
+                      if (!c) return <td class="bench-hm-none" title="no such phase in this run">-</td>;
+                      const h = heatStyle(c.ratio);
+                      const text = `${k.step} / ${k.path}, ${table.runs[j]?.hash}\nWall ${sec(c.wall)} s over ${c.calls} ${c.calls === 1 ? "call" : "calls"}\nCPU ${sec(c.cpu)} s\nEfficiency ${pct(c.efficiency)}\nOne-thread share ${pct(c.singleShare)}\nRatio to median ${c.ratio === null ? "n/a" : c.ratio.toFixed(2)}`;
+                      return (
+                        <td class:list={["bench-hm-cell", `bench-hm-${h.dir}`]} style={`--t:${h.percent}%`} title={text} aria-label={text.replaceAll("\n", ", ")} tabindex="0">
+                          {c.ratio === null ? sec(c.wall) : c.ratio.toFixed(1)}
+                        </td>
+                      );
+                    })}
+                  </tr>
+                </>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        <p class="bench-legend">A cell shows the ratio to the median, or the wall time in seconds where there is no ratio yet.</p>
+
+        <p class="bench-block"><strong>Latest run per step</strong>: the wall time of its top-level phases, one segment each. The longest phase is named.</p>
+        <ul class="bench-rt-bars">
+          {bars.map((b) => {
+            const top = [...b.parts].sort((x, y) => y.wall - x.wall)[0];
+            return (
+              <li>
+                <span class="bench-rt-step">{b.step}</span>
+                <span class="bench-rt-track">
+                  <span class="bench-rt-bar" style={`width:${longest > 0 ? ((b.wall / longest) * 100).toFixed(2) : 0}%`}>
+                    {b.parts.map((p) => <span class="bench-rt-seg" style={`flex:${p.wall} 1 0`} title={`${b.step} / ${p.path}: ${sec(p.wall)} s`} />)}
+                  </span>
+                </span>
+                <span class="bench-rt-total">{sec(b.wall)} s{top ? <span class="bench-rt-top"> {top.path} {sec(top.wall)} s</span> : null}</span>
+              </li>
+            );
+          })}
+        </ul>
+
+        {
+          points.length > 0 ? (
+            <>
+              <BenchRuntime points={points} threads={threads} client:only="react" />
+              <noscript><p>The scatter needs JavaScript. The table has the same numbers.</p></noscript>
+            </>
+          ) : null
+        }
+
+        <details class="bench-more">
+          <summary>Table of the latest run ({latest.length} phases)</summary>
+          <div class="bench-scroll">
+            <table class="bench-table">
+              <thead>
+                <tr>
+                  <th scope="col">Step</th>
+                  <th scope="col">Phase</th>
+                  <th scope="col" class="num">Calls</th>
+                  <th scope="col" class="num">Wall (s)</th>
+                  <th scope="col" class="num">CPU (s)</th>
+                  <th scope="col" class="num">Efficiency</th>
+                  <th scope="col" class="num">One thread</th>
+                </tr>
+              </thead>
+              <tbody>
+                {latest.map((p) => (
+                  <tr>
+                    <td><code>{p.step}</code></td>
+                    <td><code>{p.path}</code></td>
+                    <td class="num">{p.calls}</td>
+                    <td class="num">{num(p.wall, 3)}</td>
+                    <td class="num">{num(p.cpu, 3)}</td>
+                    <td class="num">{pct(p.efficiency)}</td>
+                    <td class="num">{pct(p.singleShare)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </details>
+        {lastRun ? <p class="bench-legend">Efficiency: CPU time over wall time times threads. One thread: share of the wall time with at most one thread busy; it is meaningful on a quiet host only, and not measured without <code>/proc</code>.</p> : null}
+      </section>
+    );
+  })
+}
+{designs.length === 0 ? <p>No run of this target has recorded phases yet.</p> : null}

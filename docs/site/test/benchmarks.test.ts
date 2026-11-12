@@ -222,6 +222,11 @@ test("a change of a registry metric shows its label and both values", () => {
   assert.equal(changeText({ design_id: "d", kind: "cpu", from: 1, to: 2, pct: 100 }, []), "CPU time 1.0 to 2.0 s (+100.0 %)");
 });
 
+test("a slow phase shows its step, its path, the median and the new wall time", () => {
+  const change: Change = { design_id: "d", kind: "phase", step: "global", path: "global/solve", from: 2, to: 3.5, pct: 75 };
+  assert.equal(changeText(change), "phase global / global/solve wall time 2.0 s (median of the runs before) to 3.5 s (+75.0 %)");
+});
+
 test("the table of a block has the latest value of each design and leaves out a metric without one", () => {
   const extra = registryMetrics({ metrics: registry }, "placement");
   const t = target("h", [
