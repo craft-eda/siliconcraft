@@ -517,7 +517,6 @@ pub fn properties(ui: &mut Ui, c: &mut Connected) -> bool {
     let total = c.ctree.detail.as_ref().map_or(0, |d| d.levels);
     let kind = match n.role.as_str() {
         "gate" => "Clock gate",
-        "gate_out" => "Clock gate output",
         "inverter" => "Clock inverter",
         "root" => "Clock root",
         _ => "Clock buffer",

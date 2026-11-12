@@ -173,6 +173,11 @@ pub struct ClockTree {
     pub collapsed: BTreeSet<u32>,
     /// The camera of the diagram.
     pub camera: Camera,
+    /// The camera follows the size of the area and the extent of the cut until the user zooms or
+    /// pans, so the time axis always spans the whole height.
+    pub auto_fit: bool,
+    /// What the last fit was for: the width and height of the area, the slots and the end of time.
+    pub fit_key: [f32; 4],
     /// The sinks are drawn on the canvas.
     pub show_sinks: bool,
     /// Trees whose layer on the canvas is off.
@@ -210,6 +215,8 @@ impl ClockTree {
             expanded: BTreeSet::new(),
             collapsed: BTreeSet::new(),
             camera: Camera::default(),
+            auto_fit: true,
+            fit_key: [0.0; 4],
             show_sinks: true,
             hidden: BTreeSet::new(),
             zoom: None,

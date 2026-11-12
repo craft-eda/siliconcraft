@@ -116,15 +116,21 @@ pub struct CutNode {
     pub local: u32,
     /// The visible node above it.
     pub parent: Option<u32>,
-    /// `root`, `buffer`, `inverter` or `gate`; `gate_out` for the root of the tree below a gate.
+    /// `root`, `buffer`, `inverter` or `gate`.
     pub role: String,
     /// Repeaters and gates from the root, itself included.
     pub level: u32,
     /// Its place `[x, y]` in DBU.
     #[serde(default)]
     pub at: [i32; 2],
-    /// The clock pin by its flat name.
+    /// The clock pin by its flat name; for a clock gate the input pin.
     pub pin: Option<String>,
+    /// For a clock gate, its output pin (the root of the tree below it): a gate is one node.
+    #[serde(default)]
+    pub out_pin: Option<String>,
+    /// The arrival at the output pin of a clock gate.
+    #[serde(default)]
+    pub out_arrival: Option<Arr>,
     /// The library cell.
     pub cell: Option<String>,
     /// `open`, `collapsed`, `driver` or `leaf`.

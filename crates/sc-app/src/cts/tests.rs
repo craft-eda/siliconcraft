@@ -1892,22 +1892,32 @@ fn a_network_joins_the_trees_at_the_gates() {
         .iter()
         .find(|n| n["role"] == "gate")
         .unwrap_or_else(|| panic!("the gate: {cut}"));
-    let out = nodes
+    // The gate is one node with two pins: the root of the tree below it is not a node of the
+    // cut, the nodes under that root hang from the gate.
+    assert!(nodes.iter().all(|n| n["role"] != "gate_out"), "{cut}");
+    assert!(
+        gate["pin"].is_string() && gate["out_pin"].is_string(),
+        "{gate}"
+    );
+    assert_ne!(gate["pin"], gate["out_pin"]);
+    assert!(gate["out_arrival"]["late_rise"].is_number(), "{gate}");
+    let under: Vec<&serde_json::Value> = nodes
         .iter()
-        .find(|n| n["role"] == "gate_out")
-        .expect("the root of the tree below the gate");
-    assert_eq!(out["parent"], gate["node"]);
-    assert_ne!(out["tree"], gate["tree"]);
-    assert_eq!(out["local"], 0);
-    // The gate counts the tree below it; the source counts every sink of the network.
-    assert!(gate["agg"]["sinks"].as_u64().unwrap() >= out["agg"]["sinks"].as_u64().unwrap());
+        .filter(|n| n["parent"] == gate["node"])
+        .collect();
+    assert_ne!(
+        under.len(),
+        0,
+        "the tree below the gate hangs from it: {cut}"
+    );
+    assert!(under.iter().all(|n| n["tree"] != gate["tree"]));
+    // The source counts every sink of the network.
     assert_eq!(nodes[0]["role"], "root");
     assert_eq!(nodes[0]["agg"]["sinks"].as_u64().unwrap(), sum("sinks"));
     assert_eq!(nodes[0]["agg"]["gates"].as_u64().unwrap(), sum("gates"));
     // A node of the tree below the gate, opened by its number, opens its ancestors in both trees.
-    let below = nodes
+    let below = under
         .iter()
-        .filter(|n| n["tree"] == out["tree"])
         .map(|n| n["node"].as_u64().unwrap())
         .max()
         .unwrap();
@@ -1923,7 +1933,7 @@ fn a_network_joins_the_trees_at_the_gates() {
         got.iter().any(|n| n["node"].as_u64() == Some(below)),
         "{forced}"
     );
-    assert!(got.iter().any(|n| n["role"] == "gate_out"), "{forced}");
+    assert!(got.iter().any(|n| n["role"] == "gate"), "{forced}");
     // A number outside the network is refused.
     let err = run(
         &reg,

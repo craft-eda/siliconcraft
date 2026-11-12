@@ -235,8 +235,32 @@ fn text(painter: &egui::Painter, at: Pos2, align: Align2, s: &str, size: f32, co
     painter.text(at, align, s, FontId::proportional(size), color);
 }
 
-/// Places texts so that no two overlap: a text that meets one placed before it moves up or down
-/// by its height (a few times), and is left out when it still meets one or leaves the area.
+/// `1 sink`, `2 sinks`: a count with its noun in the singular for one.
+#[must_use]
+pub fn plural(n: u64, noun: &str) -> String {
+    if n == 1 {
+        format!("1 {noun}")
+    } else {
+        format!("{} {noun}s", axis::group(n))
+    }
+}
+
+/// A text waiting for its place: where it belongs, and a box that becomes an obstacle once the
+/// texts of its slot are placed.
+struct Pending {
+    at: Pos2,
+    align: Align2,
+    s: String,
+    size: f32,
+    color: Color32,
+    after: Option<Rect>,
+}
+
+/// Places labels so that none meets another or an obstacle (the boxes, glyphs and bands that are
+/// drawn already): a label is drawn where its anchor puts it, or not at all. It is never moved
+/// to somewhere else, because a label away from the thing it names is worse than none, and the
+/// tooltip has what a dropped label said. A label that leaves the area (the diagram, not the
+/// strip of the histogram) is dropped too, not squeezed against the edge.
 struct Placer {
     taken: Vec<Rect>,
     area: Rect,
@@ -250,17 +274,16 @@ impl Placer {
         }
     }
 
-    /// Marks a box that is drawn already.
+    /// Marks a box that is drawn already: an obstacle for every label placed after it.
     fn take(&mut self, r: Rect) {
         self.taken.push(r);
     }
 
-    /// Draws `s` at `at` (aligned by `align`), moved by `step` points a time (up when negative)
-    /// until it is free; false when it was left out.
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "a text with its place, look and the direction it gives way in"
-    )]
+    fn free(&self, r: Rect) -> bool {
+        self.area.contains_rect(r) && !self.taken.iter().any(|t| t.shrink(0.5).intersects(r))
+    }
+
+    /// Draws `s` at `at` (aligned by `align`) when its box is free; false when it was dropped.
     fn text(
         &mut self,
         painter: &egui::Painter,
@@ -269,27 +292,48 @@ impl Placer {
         s: &str,
         size: f32,
         color: Color32,
-        step: f32,
     ) -> bool {
         let galley = painter.layout_no_wrap(s.to_owned(), FontId::proportional(size), color);
-        let sz = galley.size();
-        let mut r = align.anchor_size(at, sz);
-        // Inside the area sideways.
-        let dx = (self.area.left() + 2.0 - r.left()).max(0.0)
-            - (r.right() - self.area.right() + 2.0).max(0.0);
-        r = r.translate(Vec2::new(dx, 0.0));
-        for _ in 0..8 {
-            if !self.taken.iter().any(|t| t.expand(1.0).intersects(r)) {
-                if r.top() < self.area.top() || r.bottom() > self.area.bottom() {
-                    return false;
-                }
-                painter.galley(r.min, galley, color);
-                self.taken.push(r);
-                return true;
-            }
-            r = r.translate(Vec2::new(0.0, step.signum() * (sz.y + 1.0)));
+        let r = align.anchor_size(at, galley.size());
+        if !self.free(r) {
+            return false;
         }
-        false
+        painter.galley(r.min, galley, color);
+        self.taken.push(r);
+        true
+    }
+
+    /// The first of `candidates` (the longest first) whose box is free: a name cut to its tail
+    /// to fit the room, or none.
+    fn text_any(
+        &mut self,
+        painter: &egui::Painter,
+        at: Pos2,
+        align: Align2,
+        candidates: &[String],
+        size: f32,
+        color: Color32,
+    ) -> bool {
+        candidates
+            .iter()
+            .any(|s| self.text(painter, at, align, s, size, color))
+    }
+
+    /// Draws `s` where it belongs whatever is there (the texts of the bands, fixed to the edges of
+    /// their band) and keeps its box from the labels placed after it.
+    fn fixed(
+        &mut self,
+        painter: &egui::Painter,
+        at: Pos2,
+        align: Align2,
+        s: &str,
+        size: f32,
+        color: Color32,
+    ) {
+        let galley = painter.layout_no_wrap(s.to_owned(), FontId::proportional(size), color);
+        let r = align.anchor_size(at, galley.size());
+        painter.galley(r.min, galley, color);
+        self.taken.push(r);
     }
 }
 
@@ -329,8 +373,13 @@ pub fn show(ui: &mut Ui, ct: &mut ClockTree, style: &OverlayStyle) -> Output {
         return out;
     };
     let l = layout::layout(cut, edge);
-    if ct.camera.fit {
+    // The fit follows the area and the cut until the user moves the camera, so the axis spans
+    // the whole height, also after the panel was resized.
+    let key = [rect.width(), rect.height(), l.width, l.t_end as f32];
+    if ct.camera.fit || (ct.auto_fit && ct.fit_key != key) {
         ct.camera = Frame::fit(rect, &l);
+        ct.auto_fit = true;
+        ct.fit_key = key;
     }
     let mut f = Frame {
         rect,
@@ -344,11 +393,13 @@ pub fn show(ui: &mut Ui, ct: &mut ClockTree, style: &OverlayStyle) -> Output {
             && let Some(p) = resp.hover_pos()
         {
             ct.camera = f.zoomed(factor, p);
+            ct.auto_fit = false;
             f.lens = ct.camera;
         }
     }
     if resp.dragged() {
         ct.camera = f.panned(resp.drag_delta());
+        ct.auto_fit = false;
         f.lens = ct.camera;
     }
     let painter = painter.with_clip_rect(rect);
@@ -357,7 +408,6 @@ pub fn show(ui: &mut Ui, ct: &mut ClockTree, style: &OverlayStyle) -> Output {
     #[allow(clippy::cast_possible_truncation, reason = "a ratio for a colour")]
     let col = |t: f64| arrival_color(&stops, (t / smax) as f32);
     let late_c = stops[2];
-    let ov = Overlay::new(&painter, *style);
     let (x0, x1) = (f.x0(), f.x1());
     // The time axis.
     let step = l.t_step;
@@ -384,6 +434,18 @@ pub fn show(ui: &mut Ui, ct: &mut ClockTree, style: &OverlayStyle) -> Output {
         10.0,
         tok.text_dim,
     );
+    // The diagram stops at its own right edge: the histogram strip is a region of its own, and
+    // what pans past the edge is hidden there, not drawn over the bars.
+    let strip_painter = painter.clone();
+    let painter = painter.with_clip_rect(Rect::from_min_max(
+        rect.min,
+        Pos2::new(x1 + 6.0, rect.bottom()),
+    ));
+    let ov = Overlay::new(&painter, *style);
+    let mut placer = Placer::new(Rect::from_min_max(
+        Pos2::new(x0, rect.top() + 4.0),
+        Pos2::new(x1, rect.bottom() - 4.0),
+    ));
     // Bands.
     let root = cut.nodes.first();
     let hist = ct.detail.as_ref().and_then(|d| d.histogram.as_ref());
@@ -415,7 +477,7 @@ pub fn show(ui: &mut Ui, ct: &mut ClockTree, style: &OverlayStyle) -> Output {
                     ],
                     Stroke::new(0.8, tok.text_dim),
                 );
-                text(
+                placer.fixed(
                     &painter,
                     Pos2::new(x1 - 4.0, f.y(lo) - 4.0),
                     Align2::RIGHT_BOTTOM,
@@ -427,7 +489,7 @@ pub fn show(ui: &mut Ui, ct: &mut ClockTree, style: &OverlayStyle) -> Output {
             if let Some((lo, hi)) = range_of(&r.agg, Side::Late, edge) {
                 let b = Rect::from_min_max(Pos2::new(x0, f.y(lo)), Pos2::new(x1, f.y(hi)));
                 painter.rect_filled(b, 0.0, late_c.gamma_multiply(0.08));
-                text(
+                placer.fixed(
                     &painter,
                     Pos2::new(x1 - 4.0, f.y(hi) + 12.0),
                     Align2::RIGHT_CENTER,
@@ -453,7 +515,7 @@ pub fn show(ui: &mut Ui, ct: &mut ClockTree, style: &OverlayStyle) -> Output {
                         Pos2::new(x1 - 7.0, f.y(lo + t)),
                     );
                     painter.rect_filled(tb, 0.0, tok.text.gamma_multiply(0.55));
-                    text(
+                    placer.fixed(
                         &painter,
                         Pos2::new(x1 - 16.0, f.y(lo + t) + 11.0),
                         Align2::RIGHT_CENTER,
@@ -462,7 +524,7 @@ pub fn show(ui: &mut Ui, ct: &mut ClockTree, style: &OverlayStyle) -> Output {
                         tok.text,
                     );
                 }
-                text(
+                placer.fixed(
                     &painter,
                     Pos2::new(x0 + 4.0, f.y(hi) + 13.0),
                     Align2::LEFT_CENTER,
@@ -511,6 +573,8 @@ pub fn show(ui: &mut Ui, ct: &mut ClockTree, style: &OverlayStyle) -> Output {
             Stroke::new(if on { 2.0 } else { 1.2 }, col(tc).gamma_multiply(op)),
         ));
     }
+    // Texts that give way to the labels placed first.
+    let mut pending: Vec<Pending> = Vec::new();
     // Nodes.
     for n in &l.nodes {
         let collapsed = n.state == "collapsed";
@@ -529,6 +593,27 @@ pub fn show(ui: &mut Ui, ct: &mut ClockTree, style: &OverlayStyle) -> Output {
         } else if let Some(t) = n.at(key_side) {
             ov.tree_node_styled(n.kind, Pos2::new(f.x(n.x), f.y(t)), col(t), false, op);
         }
+        // Where the tree of the port hands over to the tree below a gate, the gate says so.
+        if n.kind == crate::kit::overlay::NodeKind::Gate
+            && let Some(t) = n.at(key_side).or(n.late)
+        {
+            pending.push(Pending {
+                at: Pos2::new(f.x(n.x) + 10.0, f.y(t)),
+                align: Align2::LEFT_CENTER,
+                s: "clock gate".to_owned(),
+                size: 9.5,
+                color: tok.text_dim,
+                after: None,
+            });
+        }
+        // The glyph and its chevron are obstacles for the labels.
+        if let Some(t) = n.at(key_side).or(n.late) {
+            let c = Pos2::new(f.x(n.x), f.y(t));
+            placer.take(Rect::from_min_max(
+                c - Vec2::new(16.0, 9.0),
+                c + Vec2::new(9.0, 9.0),
+            ));
+        }
         // A chevron on a node that has nodes below it: pointing down while it is open. A click on
         // the glyph (or the chevron) opens or closes it.
         if n.state == "open"
@@ -543,8 +628,6 @@ pub fn show(ui: &mut Ui, ct: &mut ClockTree, style: &OverlayStyle) -> Output {
             ));
         }
     }
-    // Texts that give way to the labels placed first.
-    let mut pending: Vec<(Pos2, Align2, String, f32, Color32)> = Vec::new();
     // Slots: a collapsed subtree as a summary box and bar, the sinks of a driver as ticks.
     for s in &l.slots {
         let Some(n) = l.node(s.node) else { continue };
@@ -585,30 +668,39 @@ pub fn show(ui: &mut Ui, ct: &mut ClockTree, style: &OverlayStyle) -> Output {
             painter.rect_filled(bar, 1.0, col(f64::midpoint(mn, mx)).gamma_multiply(0.8));
             let cx = f.x(n.x);
             // The lines of a slot as wide as its labels need; a narrower slot keeps the first
-            // line and the tooltip has the rest.
-            pending.push((
-                Pos2::new(cx, ny + 30.0),
-                Align2::CENTER_CENTER,
-                format!("{} sinks", axis::group(s.agg.sinks)),
-                10.0,
-                tok.text,
-            ));
-            if wide >= SECOND_LINE_PX {
-                let reps = s.agg.buffers + s.agg.inverters;
-                pending.push((
-                    Pos2::new(cx, ny + 44.0),
-                    Align2::CENTER_CENTER,
-                    format!("{} buffers", axis::group(reps)),
-                    10.0,
-                    tok.text_dim,
-                ));
-                pending.push((
-                    Pos2::new(mid + 9.0, f32::midpoint(f.y(mn), f.y(mx))),
-                    Align2::LEFT_CENTER,
-                    axis::ns(mx - mn),
-                    9.5,
-                    tok.text,
-                ));
+            // line and the tooltip has the rest. A slot outside the view has none: its labels are
+            // not squeezed against the edge.
+            if cx >= x0 && cx <= x1 {
+                pending.push(Pending {
+                    at: Pos2::new(cx, ny + 30.0),
+                    align: Align2::CENTER_CENTER,
+                    s: plural(s.agg.sinks, "sink"),
+                    size: 10.0,
+                    color: tok.text,
+                    after: None,
+                });
+                if wide >= SECOND_LINE_PX {
+                    let reps = s.agg.buffers + s.agg.inverters;
+                    pending.push(Pending {
+                        at: Pos2::new(cx, ny + 44.0),
+                        align: Align2::CENTER_CENTER,
+                        s: plural(reps, "buffer"),
+                        size: 10.0,
+                        color: tok.text_dim,
+                        after: None,
+                    });
+                    pending.push(Pending {
+                        at: Pos2::new(mid + 9.0, f32::midpoint(f.y(mn), f.y(mx))),
+                        align: Align2::LEFT_CENTER,
+                        s: axis::ns(mx - mn),
+                        size: 9.5,
+                        color: tok.text,
+                        after: None,
+                    });
+                }
+                if let Some(last) = pending.last_mut() {
+                    last.after = Some(r);
+                }
             }
         } else if let Some(tk) = &s.ticks {
             // One stub for the driver: the late side in Both, as the design draws it.
@@ -642,6 +734,12 @@ pub fn show(ui: &mut Ui, ct: &mut ClockTree, style: &OverlayStyle) -> Output {
                 } else {
                     dashed(&painter, &[top, Pos2::new(sx, f.y(first) - 3.0)], stub);
                 }
+                if let (Some(&lo), Some(&hi)) = (vals.first(), vals.last()) {
+                    placer.take(Rect::from_min_max(
+                        Pos2::new(f.x(s.x0), f.y(lo) - 4.0),
+                        Pos2::new(f.x(s.x1), f.y(hi) + 4.0),
+                    ));
+                }
                 for (i, v) in vals.iter().enumerate() {
                     let x = tick_x(&f, s.x0, s.x1, i, vals.len());
                     let y = f.y(*v);
@@ -662,10 +760,6 @@ pub fn show(ui: &mut Ui, ct: &mut ClockTree, style: &OverlayStyle) -> Output {
             }
         }
     }
-    let mut placer = Placer::new(Rect::from_min_max(
-        Pos2::new(f.x0(), rect.top() + 4.0),
-        Pos2::new(rect.right() - 6.0, rect.bottom() - 4.0),
-    ));
     // The selected node: outline and label; the root: its name.
     if mode != Mode::Both
         && let Some(sel) = ct.selected()
@@ -701,16 +795,19 @@ pub fn show(ui: &mut Ui, ct: &mut ClockTree, style: &OverlayStyle) -> Output {
         );
         placer.take(Rect::from_min_size(at, Vec2::new(w, 14.0)));
     }
-    // The earliest and the latest sink of the spread of the side drawn.
+    // The texts of the slots first, then the earliest and the latest sink, which give way.
+    for p in pending {
+        let _ = placer.text(&painter, p.at, p.align, &p.s, p.size, p.color);
+        if let Some(b) = p.after {
+            placer.take(b);
+        }
+    }
     if mode != Mode::Both
         && let Some(h) = hist
     {
         worst_labels(&painter, &mut placer, &f, &l, h, key_side, edge, &tok);
     }
-    for (at, align, s, size, color) in pending {
-        let _ = placer.text(&painter, at, align, &s, size, color, 1.0);
-    }
-    histogram(&painter, &f, ct, hist, late_c, &tok);
+    histogram(&strip_painter, &f, ct, hist, late_c, &tok);
     // Hover and clicks.
     let hit = resp
         .hover_pos()
@@ -789,7 +886,6 @@ pub fn tooltip_rows(n: &CutNode, ct: &ClockTree, side: Side, edge: Edge) -> Vec<
     let mut rows = Vec::new();
     let kind = match n.role.as_str() {
         "gate" => "Clock gate",
-        "gate_out" => "Clock gate output",
         "inverter" => "Clock inverter",
         "root" => "Clock root",
         _ => "Clock buffer",
@@ -799,6 +895,14 @@ pub fn tooltip_rows(n: &CutNode, ct: &ClockTree, side: Side, edge: Edge) -> Vec<
         rows.push((String::new(), trim_path(i, 2)));
     } else if let Some(p) = &n.pin {
         rows.push((String::new(), p.clone()));
+    }
+    if let Some(out) = &n.out_pin {
+        let at = n
+            .out_arrival
+            .as_ref()
+            .and_then(|a| a.get(side, edge))
+            .map_or_else(String::new, |t| format!(" · {} ns", axis::ns(t)));
+        rows.push(("Output".to_owned(), format!("{}{at}", trim_path(out, 2))));
     }
     if n.role == "gate"
         && let Some(Some(e)) = ct.enables.get(&n.node)
@@ -875,37 +979,42 @@ fn worst_labels(
     };
     let mid = f32::midpoint(f.x0(), f.x1());
     // The earliest sink: its label above its tick with the pin above the label, away from the
-    // middle so it does not cover the tree.
+    // middle first; the pin is cut to its tail to fit the room, or left out.
     if let Some(w) = first
         && let Some(x) = at(w.arrival, false)
     {
         let right = x > mid;
-        let al = if right {
-            Align2::RIGHT_BOTTOM
-        } else {
-            Align2::LEFT_BOTTOM
-        };
         let y = f.y(w.arrival);
-        let ex = if right { x + 30.0 } else { x - 30.0 };
-        let shown = placer.text(
-            painter,
-            Pos2::new(ex, y - 8.0),
-            al,
-            &format!("earliest {}", axis::ns(w.arrival)),
-            10.0,
-            tok.text,
-            -1.0,
-        );
-        if shown {
-            let _ = placer.text(
+        let sides = if right {
+            [
+                (x + 30.0, Align2::RIGHT_BOTTOM),
+                (x - 30.0, Align2::LEFT_BOTTOM),
+            ]
+        } else {
+            [
+                (x - 30.0, Align2::LEFT_BOTTOM),
+                (x + 30.0, Align2::RIGHT_BOTTOM),
+            ]
+        };
+        for (ex, al) in sides {
+            if placer.text(
                 painter,
-                Pos2::new(ex, y - 21.0),
+                Pos2::new(ex, y - 8.0),
                 al,
-                &trim_pin(&w.pin),
-                9.5,
-                tok.text_dim,
-                -1.0,
-            );
+                &format!("earliest {}", axis::ns(w.arrival)),
+                10.0,
+                tok.text,
+            ) {
+                let _ = placer.text_any(
+                    painter,
+                    Pos2::new(ex, y - 21.0),
+                    al,
+                    &pin_candidates(&w.pin),
+                    9.5,
+                    tok.text_dim,
+                );
+                break;
+            }
         }
     }
     // The latest sink: its label under its tick with the pin under the label.
@@ -913,27 +1022,37 @@ fn worst_labels(
         && let Some(x) = at(w.arrival, true)
     {
         let y = f.y(w.arrival);
-        let shown = placer.text(
+        if placer.text(
             painter,
             Pos2::new(x, y + 16.0),
             Align2::CENTER_CENTER,
             &format!("latest {}", axis::ns(w.arrival)),
             10.0,
             tok.text,
-            1.0,
-        );
-        if shown {
-            let _ = placer.text(
+        ) {
+            let _ = placer.text_any(
                 painter,
                 Pos2::new(x, y + 29.0),
                 Align2::CENTER_CENTER,
-                &trim_pin(&w.pin),
+                &pin_candidates(&w.pin),
                 9.5,
                 tok.text_dim,
-                1.0,
             );
         }
     }
+}
+
+/// A pin name from the longest to the shortest form that is worth drawing: the last three parts
+/// of its path, the last two, the last one. The tooltip has the whole.
+fn pin_candidates(pin: &str) -> Vec<String> {
+    let mut v = vec![trim_pin(pin)];
+    for keep in [2, 1] {
+        let c = trim_path(pin, keep);
+        if v.last() != Some(&c) {
+            v.push(c);
+        }
+    }
+    v
 }
 
 /// A path cut to its last `keep` parts with an ellipsis in front.
@@ -1273,63 +1392,50 @@ mod tests {
     }
 
     #[test]
-    fn labels_that_meet_give_way_and_one_that_cannot_is_left_out() {
+    fn a_label_is_placed_where_it_belongs_or_dropped_never_moved() {
         let ctx = egui::Context::default();
         let area = Rect::from_min_size(Pos2::new(0.0, 0.0), Vec2::new(300.0, 200.0));
-        let mut placed = Vec::new();
         let mut full = ctx.run_ui(egui::RawInput::default(), |ui| {
             let painter = ui.painter().clone();
+            let tok = tokens(ui.ctx());
             let mut p = Placer::new(area);
             let at = Pos2::new(150.0, 100.0);
-            let tok = tokens(ui.ctx());
-            for i in 0..3 {
-                let r = p.text(
-                    &painter,
-                    at,
-                    Align2::CENTER_CENTER,
-                    "same place",
-                    10.0,
-                    tok.text,
-                    1.0,
-                );
-                placed.push((i, r, p.taken.last().copied()));
-            }
-            // Many more cannot all fit: some are left out, and none overlaps another.
-            for _ in 0..20 {
-                let _ = p.text(
-                    &painter,
-                    at,
-                    Align2::CENTER_CENTER,
-                    "same place",
-                    10.0,
-                    tok.text,
-                    1.0,
-                );
-            }
+            let put = |p: &mut Placer, at: Pos2, s: &str| {
+                p.text(&painter, at, Align2::CENTER_CENTER, s, 10.0, tok.text)
+            };
+            assert!(put(&mut p, at, "first"));
+            // The same place is taken: the second is dropped, and so is one that touches it.
+            assert!(!put(&mut p, at, "second"));
+            assert!(!put(&mut p, at + Vec2::new(4.0, 3.0), "third"));
+            // An obstacle drawn before keeps a label off it.
+            p.take(Rect::from_min_size(
+                Pos2::new(20.0, 20.0),
+                Vec2::new(60.0, 30.0),
+            ));
+            assert!(!put(&mut p, Pos2::new(50.0, 35.0), "over a box"));
+            assert!(put(&mut p, Pos2::new(50.0, 70.0), "beside the box"));
+            // Outside the area is dropped, not pulled in to the edge.
+            assert!(!put(&mut p, Pos2::new(295.0, 100.0), "at the right edge"));
+            assert!(!put(&mut p, Pos2::new(2.0, 100.0), "at the left edge"));
+            assert!(!put(&mut p, Pos2::new(150.0, 198.0), "at the bottom"));
+            // A long name gives way to its tail, or to nothing.
+            let long = "a/very/long/path/of/a/flop/name[26]/CLK".to_owned();
+            let forms = vec![long.clone(), "…/name[26]/CLK".to_owned(), "CLK".to_owned()];
+            let at = Pos2::new(250.0, 160.0);
+            assert!(p.text_any(&painter, at, Align2::CENTER_CENTER, &forms, 10.0, tok.text));
+            assert!(p.taken.last().unwrap().width() < 80.0, "the tail was drawn");
+            assert!(!p.text_any(&painter, at, Align2::CENTER_CENTER, &forms, 10.0, tok.text));
             for (i, a) in p.taken.iter().enumerate() {
-                assert!(area.contains_rect(*a), "{a:?} leaves the area");
                 for b in &p.taken[i + 1..] {
-                    assert!(!a.intersects(*b), "{a:?} meets {b:?}");
+                    assert!(
+                        a.shrink(0.5).intersects(b.shrink(0.5)) == (*a == *b)
+                            || !a.shrink(0.5).intersects(b.shrink(0.5)),
+                        "{a:?} {b:?}"
+                    );
                 }
             }
-            assert!(p.taken.len() < 21, "labels beyond what fits are left out");
-            // A text the area cannot hold is left out.
-            let big = Rect::from_min_size(Pos2::ZERO, Vec2::new(300.0, 4.0));
-            assert!(!Placer::new(big).text(
-                &painter,
-                Pos2::new(10.0, 2.0),
-                Align2::LEFT_CENTER,
-                "x",
-                10.0,
-                tok.text,
-                1.0
-            ));
         });
         full.textures_delta.clear();
-        assert!(placed.iter().all(|p| p.1), "{placed:?}");
-        let r: Vec<Rect> = placed.iter().filter_map(|p| p.2).collect();
-        assert!((r[0].center().y - r[1].center().y).abs() > 1.0);
-        assert!((r[1].center().y - r[2].center().y).abs() > 1.0);
     }
 
     #[test]
@@ -1345,7 +1451,7 @@ mod tests {
         // The slots keep their widths for their labels when the diagram fits, and give up the
         // second line (the tooltip has it) when the view is made narrow.
         let wide = texts(&mut model(Mode::Late, Edge::Rise, None));
-        assert!(has(&wide, "8 sinks") && has(&wide, "1 buffers"), "{wide:?}");
+        assert!(has(&wide, "8 sinks") && has(&wide, "1 buffer"), "{wide:?}");
         let mut ct = model(Mode::Late, Edge::Rise, None);
         ct.camera = Camera {
             y_scale: 400.0,
@@ -1354,9 +1460,10 @@ mod tests {
             x_off: 10.0,
             fit: false,
         };
+        ct.auto_fit = false;
         let narrow = texts(&mut ct);
         assert!(has(&narrow, "8 sinks"), "{narrow:?}");
-        assert!(!has(&narrow, "1 buffers"), "{narrow:?}");
+        assert!(!has(&narrow, "1 buffer"), "{narrow:?}");
     }
 
     #[test]
@@ -1370,6 +1477,192 @@ mod tests {
         // A wide area spreads the slots further than the least.
         let wide = Rect::from_min_size(Pos2::ZERO, Vec2::new(3000.0, 400.0));
         assert!(Frame::fit(wide, &l).x_scale > cam.x_scale);
+    }
+
+    #[test]
+    fn the_axis_spans_the_whole_height_also_after_a_resize_until_the_user_moves_it() {
+        let ctx = egui::Context::default();
+        let style = crate::view_style::overlay_style(&ctx);
+        let mut ct = model(Mode::Late, Edge::Rise, None);
+        let height = |ct: &mut ClockTree, h: f32| {
+            let mut full = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, h))),
+                    ..egui::RawInput::default()
+                },
+                |ui| {
+                    let _ = show(ui, ct, &style);
+                },
+            );
+            full.textures_delta.clear();
+            let l = layout(ct.cut.as_ref().unwrap(), Edge::Rise);
+            // The end of the axis, as pixels from the top of the area.
+            ct.camera.y_off + (l.t_end / 1000.0) as f32 * ct.camera.y_scale
+        };
+        let small = height(&mut ct, 300.0);
+        let big = height(&mut ct, 700.0);
+        assert!(
+            big > small + 300.0,
+            "{small} {big}: the axis follows the area"
+        );
+        // After the user zoomed, a resize leaves the camera alone.
+        ct.auto_fit = false;
+        let kept = ct.camera;
+        let _ = height(&mut ct, 500.0);
+        assert_eq!(ct.camera, kept);
+    }
+
+    #[test]
+    fn a_count_says_one_in_the_singular() {
+        assert_eq!(plural(1, "sink"), "1 sink");
+        assert_eq!(plural(0, "sink"), "0 sinks");
+        assert_eq!(
+            plural(12_345, "buffer"),
+            format!("{} buffers", axis::group(12_345))
+        );
+    }
+
+    #[test]
+    fn a_clock_gate_is_drawn_with_the_gate_glyph() {
+        let c = cut();
+        let l = layout(&c, Edge::Rise);
+        for n in &c.nodes {
+            let want = match n.role.as_str() {
+                "gate" => crate::kit::overlay::NodeKind::Gate,
+                _ => l.node(n.node).unwrap().kind,
+            };
+            assert_eq!(l.node(n.node).unwrap().kind, want);
+        }
+        assert_eq!(
+            super::super::layout::kind_of("gate"),
+            crate::kit::overlay::NodeKind::Gate
+        );
+    }
+
+    /// Many slots side by side: every text of the diagram stays out of the histogram strip, and
+    /// no two texts meet.
+    #[test]
+    fn a_dense_diagram_keeps_its_labels_apart_and_inside_its_region() {
+        fn walk(s: &egui::Shape, out: &mut Vec<Rect>) {
+            match s {
+                egui::Shape::Text(t) => {
+                    let r = t.galley.rect.translate(t.pos.to_vec2());
+                    out.push(r);
+                }
+                egui::Shape::Vec(v) => v.iter().for_each(|x| walk(x, out)),
+                _ => {}
+            }
+        }
+        let node = |n: u32, parent: Option<u32>, state: &str, late: f64| {
+            json!({"node": n, "tree": 0, "local": n, "parent": parent, "role": "buffer", "level": 1,
+                   "pin": format!("u/b{n}/CLK"), "cell": "c", "state": state, "children": 3,
+                   "arrival": {"early_rise": late - 20.0, "late_rise": late, "early_fall": late - 15.0, "late_fall": late + 5.0},
+                   "agg": {"sinks": 1000 + u64::from(n), "buffers": 30, "inverters": 0, "gates": 0,
+                           "min": {"early_rise": late + 30.0, "late_rise": late + 50.0, "early_fall": late + 35.0, "late_fall": late + 55.0},
+                           "max": {"early_rise": late + 80.0, "late_rise": late + 90.0, "early_fall": late + 85.0, "late_fall": late + 95.0}},
+                   "ticks": null})
+        };
+        let mut nodes = vec![node(0, None, "open", 0.0)];
+        for i in 1..=40 {
+            nodes.push(node(
+                i,
+                Some(0),
+                "collapsed",
+                100.0 + f64::from(i % 3) * 5.0,
+            ));
+        }
+        let mut ct = model(Mode::Late, Edge::Rise, None);
+        ct.cut = Some(
+            serde_json::from_value::<super::super::wire::Report>(
+                json!({"cut": {"total": 41, "nodes": nodes}}),
+            )
+            .unwrap()
+            .cut
+            .unwrap(),
+        );
+        // A narrow view, so the slots reach past the strip unless they are clipped and placed.
+        ct.camera = Camera {
+            y_scale: 400.0,
+            y_off: 26.0,
+            x_scale: 23.0,
+            x_off: 10.0,
+            fit: false,
+        };
+        ct.auto_fit = false;
+        let ctx = egui::Context::default();
+        let style = crate::view_style::overlay_style(&ctx);
+        let mut full = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let _ = show(ui, &mut ct, &style);
+        });
+        full.textures_delta.clear();
+        let mut rects = Vec::new();
+        for c in &full.shapes {
+            walk(&c.shape, &mut rects);
+        }
+        // The region of the diagram: from the labels of the axis to the strip.
+        let screen = egui::Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0));
+        let f = Frame {
+            rect: screen,
+            lens: ct.camera,
+        };
+        // Nothing straddles the left edge of the diagram: a slot scrolled out of view has no label
+        // squeezed against it (the axis labels end left of it).
+        for r in &rects {
+            assert!(
+                r.left() >= f.x0() - 1.0 || r.right() <= f.x0() - 8.0,
+                "{r:?} straddles the left edge {}",
+                f.x0()
+            );
+        }
+        // A text meets a box of a slot only inside its own: the boxes are obstacles for the others.
+        let layout = layout(ct.cut.as_ref().unwrap(), Edge::Rise);
+        let boxes: Vec<Rect> = layout
+            .slots
+            .iter()
+            .filter(|s| s.collapsed)
+            .filter_map(|s| {
+                let n = layout.node(s.node)?;
+                let (mn, mx) = range_of(&s.agg, Side::Late, Edge::Rise)?;
+                let ny = n.at(Side::Late).map_or(f.y(mn) - 20.0, |t| f.y(t));
+                Some(Rect::from_min_max(
+                    Pos2::new(f.x(s.x0) + 6.0, ny + 12.0),
+                    Pos2::new(f.x(s.x1) - 6.0, f.y(mx).max(ny + 14.0)),
+                ))
+            })
+            .collect();
+        assert!(boxes.len() > 10);
+        for r in rects
+            .iter()
+            .filter(|r| r.left() >= f.x0() && r.right() <= f.x1())
+        {
+            for b in &boxes {
+                assert!(
+                    !r.shrink(2.0).intersects(*b) || b.expand(1.0).contains_rect(*r),
+                    "{r:?} runs across the box {b:?}"
+                );
+            }
+        }
+        let inside: Vec<Rect> = rects
+            .iter()
+            .copied()
+            .filter(|r| r.left() >= f.x0() && r.left() < f.x1())
+            .collect();
+        assert!(inside.len() > 10, "{}", inside.len());
+        for (i, a) in inside.iter().enumerate() {
+            assert!(
+                a.right() <= f.x1() + 8.0,
+                "{a:?} reaches the strip at {}",
+                f.x1()
+            );
+            for b in &inside[i + 1..] {
+                // The texts of the bands are fixed to the edges and may touch a label; the
+                // labels of the slots and the sinks never meet.
+                assert!(
+                    !a.shrink(0.5).intersects(b.shrink(0.5)),
+                    "{a:?} meets {b:?}"
+                );
+            }
+        }
     }
 
     fn texts(ct: &mut ClockTree) -> Vec<String> {
@@ -1402,10 +1695,9 @@ mod tests {
         for s in [
             "target 0.150",
             "skew 0.070 ns",
-            "earliest 0.370",
             "latest 0.420",
             "8 sinks",
-            "1 buffers",
+            "1 buffer",
             "ns",
             "sinks",
         ] {

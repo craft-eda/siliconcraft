@@ -330,15 +330,18 @@ pub struct CutNode {
     pub local: u32,
     /// The visible node above it; none for the root.
     pub parent: Option<u32>,
-    /// `root`, `buffer`, `inverter` or `gate`; `gate_out` for the root of a tree below a gate (the
-    /// output pin of the gate, a child of the gate node in a network).
+    /// `root`, `buffer`, `inverter` or `gate`.
     pub role: String,
     /// The repeaters and gates from the root to it, itself included.
     pub level: u32,
     /// Its place [x, y] in DBU.
     pub at: [i32; 2],
-    /// The clock pin or port by its flat name.
+    /// The clock pin or port by its flat name; for a clock gate the input pin.
     pub pin: Option<String>,
+    /// For a clock gate, its output pin: the root of the tree below it (the gate is one node).
+    pub out_pin: Option<String>,
+    /// For a clock gate, the arrival at its output pin.
+    pub out_arrival: Option<ArrOut>,
     /// The library cell of its instance.
     pub cell: Option<String>,
     /// `open` (its children are in the cut), `collapsed` (it has children that are not), `driver`
@@ -470,17 +473,22 @@ impl Shape {
         (n < self.trees[ti].len()).then_some((ti, n))
     }
 
-    /// The nodes directly below a node, through Steiner points; a gate that holds a tree has the
-    /// root of that tree below it.
+    /// The nodes directly below a node, through Steiner points. A clock gate is one node: the
+    /// nodes below the root of the tree under it (its output pin) are below the gate.
     fn kids(&self, ti: usize, n: u32) -> Vec<(usize, u32)> {
         let mut out: Vec<(usize, u32)> = kids(&self.trees[ti], n)
             .into_iter()
             .map(|c| (ti, c))
             .collect();
         if let Some(&tj) = self.below.get(&(ti, n)) {
-            out.push((tj, 0));
+            out.extend(kids(&self.trees[tj], 0).into_iter().map(|c| (tj, c)));
         }
         out
+    }
+
+    /// The tree below the gate node `(ti, n)` and its root, the output pin of the gate.
+    fn gate_out(&self, ti: usize, n: u32) -> Option<(usize, u32)> {
+        self.below.get(&(ti, n)).map(|&tj| (tj, 0))
     }
 
     /// The node above, Steiner points included; the root of a tree below a gate has the gate.
@@ -629,6 +637,10 @@ pub struct Reads {
     pub name: Vec<Option<String>>,
     /// The library cell of the pin's instance.
     pub cell: Vec<Option<String>>,
+    /// For a clock gate, the output pin (the root of the tree below it) by name.
+    pub out_name: Vec<Option<String>>,
+    /// For a clock gate, the clock at its output pin.
+    pub out_times: Vec<Option<PinClockTimes>>,
 }
 
 /// The shape of a cut with the aggregates of its trees, composed through the gates: the
@@ -733,10 +745,10 @@ pub fn cut(net: &Net, p: &CutParams, vis: &Visible, r: &Reads) -> CutOut {
         level.insert(g, lv);
         let pin_times = r.times[i];
         let ek = sh.kids(ti, n);
-        let direct: Vec<u32> = ek
+        let direct: Vec<(usize, u32)> = ek
             .iter()
-            .filter(|&&(tj, c)| tj == ti && t.role(c) == Role::Sink)
-            .map(|&(_, c)| c)
+            .copied()
+            .filter(|&(tj, c)| sh.trees[tj].role(c) == Role::Sink)
             .collect();
         let state = if v.open {
             "open"
@@ -751,7 +763,7 @@ pub fn cut(net: &Net, p: &CutParams, vis: &Visible, r: &Reads) -> CutOut {
             let col = |k: usize| -> Vec<f32> {
                 direct
                     .iter()
-                    .map(|&c| net.aggs[ti].arr[c as usize][k])
+                    .map(|&(tj, c)| net.aggs[tj].arr[c as usize][k])
                     .collect()
             };
             TicksOut {
@@ -769,11 +781,7 @@ pub fn cut(net: &Net, p: &CutParams, vis: &Visible, r: &Reads) -> CutOut {
             late_rise: Some(f(El::Late, Rf::Rise)).filter(|x| x.is_finite()),
             late_fall: Some(f(El::Late, Rf::Fall)).filter(|x| x.is_finite()),
         };
-        let role = if n == 0 && sh.above[ti].is_some() {
-            "gate_out"
-        } else {
-            t.role(n).name()
-        };
+        let role = t.role(n).name();
         nodes.push(CutNode {
             node: g,
             tree: sh.ids[ti],
@@ -783,6 +791,10 @@ pub fn cut(net: &Net, p: &CutParams, vis: &Visible, r: &Reads) -> CutOut {
             level: lv,
             at: [t.at(n).x, t.at(n).y],
             pin: r.name[i].clone(),
+            out_pin: r.out_name[i].clone(),
+            out_arrival: r.out_times[i]
+                .as_ref()
+                .map(|x| by_kind(&|el, rf| x.latency[el.idx()][rf.idx()])),
             cell: r.cell[i].clone(),
             state: state.to_owned(),
             children: u32::try_from(ek.len()).unwrap_or(u32::MAX),
@@ -979,9 +991,42 @@ pub(super) fn run(
         .map(|v| v.and_then(|_| got.next()).flatten())
         .collect();
     let name = verts.iter().map(|v| v.map(|v| t.name(v))).collect();
+    // A clock gate is one node with two pins: the output is the root of the tree below it.
+    let outs: Vec<Option<Obj>> = vis
+        .nodes
+        .iter()
+        .map(|v| {
+            net.sh
+                .gate_out(v.ti, v.node)
+                .map(|(tj, c)| net.sh.trees[tj].obj(c))
+        })
+        .collect();
+    let out_verts: Vec<Option<VertexId>> = outs
+        .iter()
+        .map(|o| o.and_then(|o| super::ClockQuery::obj_vertex(&*t, o)))
+        .collect();
+    let out_asked: Vec<VertexId> = out_verts.iter().flatten().copied().collect();
+    let out_got = t.clock_pin_times(&out_asked, &ctx.env.job)?;
+    let mut out_got = out_got.into_iter();
+    let out_times: Vec<Option<PinClockTimes>> = out_verts
+        .iter()
+        .map(|v| v.and_then(|_| out_got.next()).flatten())
+        .collect();
+    let out_name = out_verts.iter().map(|v| v.map(|v| t.name(v))).collect();
     let cell = objs
         .iter()
         .map(|&o| crate::inspect::ctree::cell_of(&snap.design, o))
         .collect();
-    Ok(cut(&net, p, &vis, &Reads { times, name, cell }))
+    Ok(cut(
+        &net,
+        p,
+        &vis,
+        &Reads {
+            times,
+            name,
+            cell,
+            out_name,
+            out_times,
+        },
+    ))
 }
