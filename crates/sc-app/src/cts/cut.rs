@@ -18,7 +18,7 @@
 //! the timer for their pins), plus the direct sinks of the drivers it shows; with the cached
 //! aggregates it never visits the tree.
 
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::BTreeSet;
 
 use sc_api::diag::Diagnostic;
 use sc_ctree::record::{Role, Tree};
@@ -322,11 +322,16 @@ pub struct TicksOut {
 /// One node of the cut.
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct CutNode {
-    /// The number of the node in the tree.
+    /// The number of the node in the network (the number in its tree for a cut of one tree).
     pub node: u32,
+    /// The tree of the record the node is in.
+    pub tree: u32,
+    /// The number of the node in that tree.
+    pub local: u32,
     /// The visible node above it; none for the root.
     pub parent: Option<u32>,
-    /// `root`, `buffer`, `inverter` or `gate`.
+    /// `root`, `buffer`, `inverter` or `gate`; `gate_out` for the root of a tree below a gate (the
+    /// output pin of the gate, a child of the gate node in a network).
     pub role: String,
     /// The repeaters and gates from the root to it, itself included.
     pub level: u32,
@@ -351,11 +356,22 @@ pub struct CutNode {
     pub ticks: Option<TicksOut>,
 }
 
-/// The cut of a tree.
+/// A tree of a cut and where its nodes start.
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct CutTree {
+    /// The tree in the record.
+    pub tree: u32,
+    /// The network number of its node 0.
+    pub offset: u32,
+}
+
+/// The cut of a tree or of a network.
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct CutOut {
-    /// The nodes of the tree, Steiner points and sinks included.
+    /// The nodes of the tree or network, Steiner points and sinks included.
     pub total: u32,
+    /// The trees of the cut in node order, each with the number of its node 0.
+    pub trees: Vec<CutTree>,
     /// The visible nodes, parent before child.
     pub nodes: Vec<CutNode>,
     /// The nodes the request opened (`expand` and their ancestors) are more than `budget`: they are
@@ -377,58 +393,211 @@ fn kids(t: &Tree, n: u32) -> Vec<u32> {
     out
 }
 
+/// The trees of a cut and how they hang together: one tree, or the trees of a network (see
+/// `network`). A node of a cut is `(tree index in the shape, node in the tree)`; its number in the
+/// cut is the offset of its tree plus its node.
+pub struct Shape {
+    /// The trees, in network order.
+    pub trees: Vec<std::sync::Arc<Tree>>,
+    /// The record number of each tree.
+    pub ids: Vec<u32>,
+    /// The cut number of node 0 of each tree.
+    pub off: Vec<u32>,
+    /// The tree below the gate node `(tree, node)`.
+    below: std::collections::BTreeMap<(usize, u32), usize>,
+    /// The gate node above each tree.
+    above: Vec<Option<(usize, u32)>>,
+}
+
+impl Shape {
+    /// The tree `k` alone.
+    #[must_use]
+    pub fn single(rec: &ClockTreeRecord, k: u32) -> Shape {
+        Shape {
+            trees: vec![std::sync::Arc::clone(&rec.trees()[k as usize])],
+            ids: vec![k],
+            off: vec![0],
+            below: std::collections::BTreeMap::new(),
+            above: vec![None],
+        }
+    }
+
+    /// The network of tree `k`.
+    #[must_use]
+    pub fn network(rec: &ClockTreeRecord, nets: &super::network::Networks, k: u32) -> Shape {
+        let ids: Vec<u32> = nets.trees_of(k).to_vec();
+        let at = |t: u32| ids.iter().position(|&x| x == t);
+        let mut below = std::collections::BTreeMap::new();
+        let mut above = vec![None; ids.len()];
+        for (&(p, g), &c) in &nets.below {
+            if let (Some(pi), Some(ci)) = (at(p), at(c)) {
+                below.insert((pi, g), ci);
+                above[ci] = Some((pi, g));
+            }
+        }
+        Shape {
+            trees: ids
+                .iter()
+                .map(|&t| std::sync::Arc::clone(&rec.trees()[t as usize]))
+                .collect(),
+            off: ids.iter().map(|&t| nets.offset[t as usize]).collect(),
+            ids,
+            below,
+            above,
+        }
+    }
+
+    /// The nodes of the cut.
+    #[must_use]
+    pub fn total(&self) -> u32 {
+        self.trees
+            .iter()
+            .map(|t| t.len())
+            .fold(0, u32::saturating_add)
+    }
+
+    /// The number of node `n` of tree `ti` in the cut.
+    #[must_use]
+    pub fn gid(&self, ti: usize, n: u32) -> u32 {
+        self.off[ti] + n
+    }
+
+    /// The tree index and node of the cut number `g`.
+    #[must_use]
+    pub fn locate(&self, g: u32) -> Option<(usize, u32)> {
+        let ti = self.off.partition_point(|&o| o <= g).checked_sub(1)?;
+        let n = g - self.off[ti];
+        (n < self.trees[ti].len()).then_some((ti, n))
+    }
+
+    /// The nodes directly below a node, through Steiner points; a gate that holds a tree has the
+    /// root of that tree below it.
+    fn kids(&self, ti: usize, n: u32) -> Vec<(usize, u32)> {
+        let mut out: Vec<(usize, u32)> = kids(&self.trees[ti], n)
+            .into_iter()
+            .map(|c| (ti, c))
+            .collect();
+        if let Some(&tj) = self.below.get(&(ti, n)) {
+            out.push((tj, 0));
+        }
+        out
+    }
+
+    /// The node above, Steiner points included; the root of a tree below a gate has the gate.
+    fn parent(&self, ti: usize, n: u32) -> Option<(usize, u32)> {
+        if n == 0 {
+            self.above[ti]
+        } else {
+            self.trees[ti].parent(n).map(|p| (ti, p))
+        }
+    }
+}
+
+/// A visible node of a cut.
+#[derive(Clone, Copy, Debug)]
+pub struct VNode {
+    /// The tree (index in the shape) and the node in it.
+    pub ti: usize,
+    /// The node in its tree.
+    pub node: u32,
+    /// The visible node above it, by cut number.
+    pub parent: Option<u32>,
+    /// Its children are in the cut.
+    pub open: bool,
+}
+
 /// The visible nodes of a cut.
 pub struct Visible {
-    /// `(node, visible parent, open)` in breadth-first order.
-    pub nodes: Vec<(u32, Option<u32>, bool)>,
+    /// The nodes, level by level, parent before child.
+    pub nodes: Vec<VNode>,
     /// The nodes the request asked to open, with their ancestors, are more than the budget.
     pub over_budget: bool,
 }
 
-/// The nodes of the cut `p` of `t`, in order, with the parent of each (a node of the cut) and
-/// whether it is open. A node of `expand` and every ancestor of it is open whatever the budget
-/// (what the user opened stays reachable); the budget trims only the nodes that open by
-/// themselves, and a node of `collapse` that is not such an ancestor stays closed.
+/// The nodes of the cut `p` of `sh`. The cut opens level by level: a level opens as a whole while
+/// the nodes visible then are no more than the budget, so the same depth is open everywhere
+/// and no node is open for being early in a queue. A node of `expand` and every ancestor of it is
+/// open whatever the budget (what the user opened stays reachable); the budget trims only what
+/// opens by itself, and a node of `collapse` that is not such an ancestor stays closed.
 #[must_use]
-pub fn visible(t: &Tree, p: &CutParams) -> Visible {
+pub fn visible(sh: &Shape, p: &CutParams) -> Visible {
     let budget = p.budget.unwrap_or(DEFAULT_BUDGET).clamp(1, MAX_BUDGET) as usize;
     let collapse: BTreeSet<u32> = p.collapse.iter().copied().collect();
     let mut forced: BTreeSet<u32> = BTreeSet::new();
     for &e in &p.expand {
-        let mut at = Some(e);
-        while let Some(n) = at {
-            if !forced.insert(n) {
+        let mut at = sh.locate(e);
+        while let Some((ti, n)) = at {
+            if !forced.insert(sh.gid(ti, n)) {
                 break;
             }
-            at = t.parent(n);
+            at = sh.parent(ti, n);
         }
     }
-    let mut out: Vec<(u32, Option<u32>, bool)> = vec![(0, None, false)];
-    let mut queue: VecDeque<usize> = VecDeque::from([0]);
-    while let Some(at) = queue.pop_front() {
-        let n = out[at].0;
+    let mut out = vec![VNode {
+        ti: 0,
+        node: 0,
+        parent: None,
+        open: false,
+    }];
+    // The nodes visible because the request opened a node: the root and the children of every
+    // forced node. Only these count for `over_budget`; the nodes that open by themselves never do.
+    let mut forced_visible = 1usize;
+    let mut auto = true;
+    let mut frontier: Vec<usize> = vec![0];
+    while !frontier.is_empty() {
         // Sinks are never nodes of the diagram; a node with only sinks is a driver.
-        let below: Vec<u32> = kids(t, n)
-            .into_iter()
-            .filter(|&c| t.role(c) != Role::Sink)
+        let below: Vec<Vec<(usize, u32)>> = frontier
+            .iter()
+            .map(|&i| {
+                sh.kids(out[i].ti, out[i].node)
+                    .into_iter()
+                    .filter(|&(tj, c)| sh.trees[tj].role(c) != Role::Sink)
+                    .collect()
+            })
             .collect();
-        if below.is_empty() {
-            continue;
+        let gids: Vec<u32> = frontier
+            .iter()
+            .map(|&i| sh.gid(out[i].ti, out[i].node))
+            .collect();
+        let (mut by_force, mut by_budget) = (0usize, 0usize);
+        for (g, b) in gids.iter().zip(&below) {
+            if forced.contains(g) {
+                by_force += b.len();
+            } else if !collapse.contains(g) {
+                by_budget += b.len();
+            }
         }
-        let open = forced.contains(&n) || (!collapse.contains(&n) && out.len() < budget);
-        if !open {
-            continue;
+        if auto && out.len() + by_force + by_budget > budget {
+            auto = false;
         }
-        out[at].2 = true;
-        for c in below {
-            out.push((c, Some(n), false));
-            queue.push_back(out.len() - 1);
+        let mut next = Vec::new();
+        for ((&i, &g), b) in frontier.iter().zip(&gids).zip(&below) {
+            if b.is_empty() {
+                continue;
+            }
+            let is_forced = forced.contains(&g);
+            if !(is_forced || (auto && !collapse.contains(&g))) {
+                continue;
+            }
+            out[i].open = true;
+            if is_forced {
+                forced_visible += b.len();
+            }
+            for &(tj, c) in b {
+                out.push(VNode {
+                    ti: tj,
+                    node: c,
+                    parent: Some(g),
+                    open: false,
+                });
+                next.push(out.len() - 1);
+            }
         }
+        frontier = next;
     }
-    let over_budget = out.len() > budget;
     Visible {
         nodes: out,
-        over_budget,
+        over_budget: forced_visible > budget,
     }
 }
 
@@ -462,30 +631,110 @@ pub struct Reads {
     pub cell: Vec<Option<String>>,
 }
 
-/// The cut of `t` for `p` from the aggregates `agg`: `vis` is [`visible`] of `t` and `p`, and `r`
-/// holds what the timer and the design say of its nodes.
+/// The shape of a cut with the aggregates of its trees, composed through the gates: the
+/// aggregate of a node counts the trees below the gates under it. Each tree has its own
+/// aggregates (made once per timer); a gate adds the aggregate of the root of the tree below it to
+/// itself and to every node above it in its tree (a walk up from each gate, the depth of the
+/// tree), children before parents, so nothing is walked twice.
+pub struct Net {
+    /// The trees.
+    pub sh: Shape,
+    aggs: Vec<std::sync::Arc<TreeAgg>>,
+    extra: Vec<std::collections::HashMap<u32, Agg>>,
+}
+
+impl Net {
+    /// The net of `sh` over the aggregates of its trees.
+    #[must_use]
+    pub fn new(sh: Shape, aggs: Vec<std::sync::Arc<TreeAgg>>) -> Net {
+        let n = sh.trees.len();
+        let mut extra: Vec<std::collections::HashMap<u32, Agg>> =
+            (0..n).map(|_| std::collections::HashMap::new()).collect();
+        // Depth of each tree below the root: the deepest first.
+        let depth = |mut t: usize| {
+            let mut d = 0;
+            while let Some((p, _)) = sh.above[t] {
+                d += 1;
+                t = p;
+                if d > n {
+                    break;
+                }
+            }
+            d
+        };
+        let mut order: Vec<usize> = (0..n).collect();
+        order.sort_by_key(|&t| std::cmp::Reverse(depth(t)));
+        let mut net = Net {
+            sh,
+            aggs,
+            extra: Vec::new(),
+        };
+        for ti in order {
+            let gates: Vec<(u32, usize)> = net
+                .sh
+                .below
+                .range((ti, 0)..=(ti, u32::MAX))
+                .map(|(&(_, g), &tj)| (g, tj))
+                .collect();
+            for (g, tj) in gates {
+                let add = {
+                    let mut a = *net.aggs[tj].agg(0);
+                    if let Some(e) = extra[tj].get(&0) {
+                        a.merge(e);
+                    }
+                    a
+                };
+                let mut at = Some(g);
+                while let Some(x) = at {
+                    extra[ti]
+                        .entry(x)
+                        .and_modify(|e| e.merge(&add))
+                        .or_insert(add);
+                    at = net.sh.trees[ti].parent(x);
+                }
+            }
+        }
+        net.extra = extra;
+        net
+    }
+
+    /// The aggregate of node `n` of tree `ti` with the trees below its gates.
+    fn agg_at(&self, ti: usize, n: u32) -> Agg {
+        let mut a = *self.aggs[ti].agg(n);
+        if let Some(e) = self.extra[ti].get(&n) {
+            a.merge(e);
+        }
+        a
+    }
+}
+
+/// The cut of `net` for `p`: `vis` is [`visible`] of its shape and `p`, and `r` holds what the
+/// timer and the design say of its nodes.
 #[must_use]
-pub fn cut(t: &Tree, agg: &TreeAgg, p: &CutParams, vis: &Visible, r: &Reads) -> CutOut {
+pub fn cut(net: &Net, p: &CutParams, vis: &Visible, r: &Reads) -> CutOut {
+    let sh = &net.sh;
     let over_budget = vis.over_budget;
-    let vis = &vis.nodes;
     let ticks = p.ticks.unwrap_or(DEFAULT_TICKS).clamp(2, MAX_TICKS) as usize;
     let mut level: std::collections::BTreeMap<u32, u32> = std::collections::BTreeMap::new();
-    let mut nodes = Vec::with_capacity(vis.len());
-    for (i, &(n, parent, open)) in vis.iter().enumerate() {
+    let mut nodes = Vec::with_capacity(vis.nodes.len());
+    for (i, v) in vis.nodes.iter().enumerate() {
+        let (ti, n) = (v.ti, v.node);
+        let t = &sh.trees[ti];
+        let g = sh.gid(ti, n);
         let own = u32::from(matches!(
             t.role(n),
             Role::Buffer | Role::Inverter | Role::Gate
         ));
-        let lv = parent.map_or(0, |p| level[&p]) + own;
-        level.insert(n, lv);
+        let lv = v.parent.map_or(0, |p| level[&p]) + own;
+        level.insert(g, lv);
         let pin_times = r.times[i];
-        let ek = kids(t, n);
+        let ek = sh.kids(ti, n);
         let direct: Vec<u32> = ek
             .iter()
-            .copied()
-            .filter(|&c| t.role(c) == Role::Sink)
+            .filter(|&&(tj, c)| tj == ti && t.role(c) == Role::Sink)
+            .map(|&(_, c)| c)
             .collect();
-        let state = if open {
+        let state = if v.open {
             "open"
         } else if ek.is_empty() {
             "leaf"
@@ -495,8 +744,12 @@ pub fn cut(t: &Tree, agg: &TreeAgg, p: &CutParams, vis: &Visible, r: &Reads) -> 
             "collapsed"
         };
         let tk = (!direct.is_empty()).then(|| {
-            let col =
-                |k: usize| -> Vec<f32> { direct.iter().map(|&c| agg.arr[c as usize][k]).collect() };
+            let col = |k: usize| -> Vec<f32> {
+                direct
+                    .iter()
+                    .map(|&c| net.aggs[ti].arr[c as usize][k])
+                    .collect()
+            };
             TicksOut {
                 sinks: u32::try_from(direct.len()).unwrap_or(u32::MAX),
                 early_rise: quantiles(col(0), ticks),
@@ -505,17 +758,24 @@ pub fn cut(t: &Tree, agg: &TreeAgg, p: &CutParams, vis: &Visible, r: &Reads) -> 
                 late_fall: quantiles(col(3), ticks),
             }
         });
-        let a = agg.agg(n);
+        let a = net.agg_at(ti, n);
         let by_kind = |f: &dyn Fn(El, Rf) -> f64| ArrOut {
             early_rise: Some(f(El::Early, Rf::Rise)).filter(|x| x.is_finite()),
             early_fall: Some(f(El::Early, Rf::Fall)).filter(|x| x.is_finite()),
             late_rise: Some(f(El::Late, Rf::Rise)).filter(|x| x.is_finite()),
             late_fall: Some(f(El::Late, Rf::Fall)).filter(|x| x.is_finite()),
         };
+        let role = if n == 0 && sh.above[ti].is_some() {
+            "gate_out"
+        } else {
+            t.role(n).name()
+        };
         nodes.push(CutNode {
-            node: n,
-            parent,
-            role: t.role(n).name().to_owned(),
+            node: g,
+            tree: sh.ids[ti],
+            local: n,
+            parent: v.parent,
+            role: role.to_owned(),
             level: lv,
             at: [t.at(n).x, t.at(n).y],
             pin: r.name[i].clone(),
@@ -541,7 +801,13 @@ pub fn cut(t: &Tree, agg: &TreeAgg, p: &CutParams, vis: &Visible, r: &Reads) -> 
         });
     }
     CutOut {
-        total: t.len(),
+        total: sh.total(),
+        trees: sh
+            .ids
+            .iter()
+            .zip(&sh.off)
+            .map(|(&tree, &offset)| CutTree { tree, offset })
+            .collect(),
         nodes,
         over_budget,
     }
@@ -624,8 +890,8 @@ fn aggregates(
 
 /// Refuses a request that has a value out of range instead of changing it: `budget` outside
 /// 1 to [`MAX_BUDGET`] and `ticks` outside 2 to [`MAX_TICKS`] are `CTR0308`, a node of `expand`
-/// or `collapse` that the tree does not have is `CTR0307`.
-fn validate(t: &Tree, k: u32, p: &CutParams) -> Result<(), Diagnostic> {
+/// or `collapse` that the tree or network does not have is `CTR0307`.
+fn validate(sh: &Shape, k: u32, p: &CutParams, network: bool) -> Result<(), Diagnostic> {
     if let Some(b) = p.budget
         && !(1..=MAX_BUDGET).contains(&b)
     {
@@ -643,17 +909,25 @@ fn validate(t: &Tree, k: u32, p: &CutParams) -> Result<(), Diagnostic> {
         ));
     }
     for (what, list) in [("expand", &p.expand), ("collapse", &p.collapse)] {
-        if let Some(n) = list.iter().find(|&&n| n >= t.len()) {
+        if let Some(n) = list.iter().find(|&&n| sh.locate(n).is_none()) {
             return Err(Diagnostic::new(
                 sc_ctree::codes::REPORT_SCOPE,
-                format!("`{what}` has node {n}, but tree {k} has {} nodes", t.len()),
+                format!(
+                    "`{what}` has node {n}, but {} {k} has {} nodes",
+                    if network {
+                        "the network of tree"
+                    } else {
+                        "tree"
+                    },
+                    sh.total()
+                ),
             ));
         }
     }
     Ok(())
 }
 
-/// `cts.report` with `cut`: the cut of tree `k`.
+/// `cts.report` with `cut`: the cut of tree `k`, or of its network.
 ///
 /// # Errors
 /// `CTR0201` without a live record, `CTR0307` for a tree that is not there, and the errors of the
@@ -663,19 +937,32 @@ pub(super) fn run(
     rec: &ClockTreeRecord,
     k: u32,
     p: &CutParams,
+    network: bool,
 ) -> Result<CutOut, Diagnostic> {
     if rec.is_live() {
         sc_ctree::report::scoped_tree(rec, k)?;
     }
     sc_ctree::report::require_live(rec)?;
-    let tree = std::sync::Arc::clone(&rec.trees()[k as usize]);
-    validate(&tree, k, p)?;
+    let sh = if network {
+        Shape::network(rec, &super::network::Networks::of(rec), k)
+    } else {
+        Shape::single(rec, k)
+    };
+    validate(&sh, k, p, network)?;
     let snap = ctx.db.snapshot();
     let mut t = crate::timing::timer(ctx)?;
-    let agg = aggregates(ctx, &mut t, rec, k)?;
-    let vis = visible(&tree, p);
+    let mut aggs = Vec::with_capacity(sh.trees.len());
+    for &id in &sh.ids {
+        aggs.push(aggregates(ctx, &mut t, rec, id)?);
+    }
+    let net = Net::new(sh, aggs);
+    let vis = visible(&net.sh, p);
     ctx.env.job.charge(vis.nodes.len() as u64)?;
-    let objs: Vec<Obj> = vis.nodes.iter().map(|v| tree.obj(v.0)).collect();
+    let objs: Vec<Obj> = vis
+        .nodes
+        .iter()
+        .map(|v| net.sh.trees[v.ti].obj(v.node))
+        .collect();
     let verts: Vec<Option<VertexId>> = objs
         .iter()
         .map(|&o| super::ClockQuery::obj_vertex(&*t, o))
@@ -692,5 +979,5 @@ pub(super) fn run(
         .iter()
         .map(|&o| crate::inspect::ctree::cell_of(&snap.design, o))
         .collect();
-    Ok(cut(&tree, &agg, p, &vis, &Reads { times, name, cell }))
+    Ok(cut(&net, p, &vis, &Reads { times, name, cell }))
 }

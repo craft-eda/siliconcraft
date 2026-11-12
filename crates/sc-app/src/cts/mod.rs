@@ -21,6 +21,7 @@ mod build;
 mod cmd;
 mod commit;
 mod cut;
+mod network;
 mod refine;
 #[cfg(test)]
 mod tests;
@@ -270,6 +271,15 @@ pub struct ReportParams {
     /// timer is not read. Not with `histogram_bins`.
     #[serde(default)]
     pub figures_only: bool,
+    /// Report the clock network of the tree (or of every tree without `tree`) instead of the
+    /// tree: the trees of one clock from its source, joined at the clock gates. An entry of the
+    /// output is then one network, named by its root tree, with the figures summed over its trees,
+    /// the levels from the source, and the latency, skew and histogram over all the sinks of the
+    /// clock (the one skew function over the union of the sinks). The nodes are numbered over the
+    /// network (the number of a node in its tree plus the offset of the tree, `network_trees` of
+    /// the entry), and `subtree` and `cut` take such numbers.
+    #[serde(default)]
+    pub network: bool,
     /// The cut of `tree` for the clock tree diagram, in `cut` of the output: the visible nodes
     /// with their arrivals, and aggregates for the rest. Needs `tree`; the cost is the visible
     /// nodes, and the figures, latency and histogram are not made. Not with `subtree`,
@@ -321,6 +331,9 @@ pub struct TreeOut {
     pub max_path_dbu: i64,
     /// The shortest planned wire from the root to a leaf, in database units.
     pub min_path_dbu: i64,
+    /// With `network`: the trees of the network in node order, each with the number of its node 0.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub network_trees: Vec<cut::CutTree>,
     /// The wire of the nets of the tree as Steiner trees over the places of their nodes (the
     /// driver and the loads of each net, Steiner points left out), in database units: one
     /// measure for every tree, built or adopted.
@@ -580,6 +593,54 @@ pub(crate) struct Scope<'a> {
     pub ranges: Option<&'a [std::ops::Range<u32>]>,
     /// Whether the scope is one tree: the timer is then asked for the pins of its sinks only.
     pub scoped: bool,
+    /// The trees are grouped into networks: see [`NetScope`].
+    pub net: Option<NetScope>,
+}
+
+/// How the trees of a scope are grouped into networks. A group is reported as one: its sinks are
+/// the union of the sinks of its trees, so the skew of a clock is that of the one timer function
+/// over all of them.
+pub(crate) struct NetScope {
+    /// The root tree of each group (the clocks of a group are its root's).
+    pub roots: Vec<Arc<sc_ctree::Tree>>,
+    /// The group of each tree of the scope.
+    pub group: Vec<u32>,
+    /// The network number of node 0 of each tree.
+    pub offset: Vec<u32>,
+    /// The runs of nodes of each tree that count (a subtree), or all.
+    pub ranges: Vec<Option<Vec<std::ops::Range<u32>>>>,
+}
+
+/// The sink pins of a scope as `(group or tree, vertex, node)` and the trees whose clocks the
+/// latency is taken for: the trees themselves, or for networks the root of each group, with the
+/// nodes numbered over the network.
+///
+/// # Errors
+/// The error of the parallel map.
+fn scope_pins<'a>(
+    t: &dyn ClockQuery,
+    scope: &'a Scope<'a>,
+) -> Result<
+    (
+        Vec<(u32, sc_timing::VertexId, u32)>,
+        &'a [Arc<sc_ctree::Tree>],
+    ),
+    Diagnostic,
+> {
+    let Some(n) = &scope.net else {
+        return Ok((sink_pins(t, scope.trees, scope.ranges)?, scope.trees));
+    };
+    let mut pins = Vec::new();
+    for (i, tree) in scope.trees.iter().enumerate() {
+        let part = sink_pins(t, std::slice::from_ref(tree), n.ranges[i].as_deref())?;
+        pins.extend(
+            part.into_iter()
+                .map(|(_, v, node)| (n.group[i], v, node + n.offset[i])),
+        );
+    }
+    sc_kernel::sort_by_key(&mut pins, |&p| p);
+    pins.dedup_by_key(|p| (p.0, p.1));
+    Ok((pins, &n.roots))
 }
 
 /// The latency of each tree and its histogram.
@@ -614,7 +675,7 @@ fn tree_latency(
                 "the timer of the served view is in use by another request; ask again",
             ));
         };
-        let pins = sink_pins(&*t, scope.trees, scope.ranges)?;
+        let (pins, lat_trees) = scope_pins(&*t, scope)?;
         let sinks = if scope.scoped {
             let mut vs: Vec<sc_timing::VertexId> = pins.iter().map(|p| p.1).collect();
             vs.sort_unstable();
@@ -623,7 +684,7 @@ fn tree_latency(
         } else {
             crate::timing::clocks::latency_at(&mut t, None, false, &ctx.env.job)?.0
         };
-        return latencies_from(&*t, &pins, &sinks, scope.trees, bins).map(Some);
+        return latencies_from(&*t, &pins, &sinks, lat_trees, bins).map(Some);
     }
     // The latency of real trees: a report never reads the buffered-net model.
     let mut t = match crate::timing::clock_network_timer(ctx) {
@@ -660,8 +721,8 @@ fn tree_latency(
     for n in t.notes() {
         ctx.env.emit(n);
     }
-    let pins = sink_pins(&t, scope.trees, scope.ranges)?;
-    latencies_from(&t, &pins, &sinks, scope.trees, bins).map(Some)
+    let (pins, lat_trees) = scope_pins(&t, scope)?;
+    latencies_from(&t, &pins, &sinks, lat_trees, bins).map(Some)
 }
 
 /// What [`latencies_from`] reads of a timer: the clock network timer of `cts.report` or the
@@ -1069,7 +1130,7 @@ impl Command<Ctx> for ReportCmd {
         )
         .with_description(
             "Gives the figures of each tree of the clock tree record: its root, clocks and builder, the levels (the most repeaters and gates from the root to a leaf), the sinks, gates, buffers and inverters, the nets it drives, and its planned wire: the total, and the longest and shortest from the root to a leaf, each the rectilinear distance between the places of the nodes plus the detours. As a measure that does not depend on how the tree was made, the report also gives the wire of each net of the tree as a Steiner tree over the places of its driver and loads (`steiner_wire_dbu`, the trees of the timer's default settings) and the library area of the repeaters.\n\n\
-            For each clock of a tree it gives the smallest and largest latency over the register sinks of the tree and their difference, for the rising and the falling edge at the pins: the latencies of `timing.clock_latency` (propagated delays for a propagated clock, the latency of the constraints for an ideal one), from a timer built on the committed design with the `timing` and `wire` knobs. The values are those of a full timer. Its build is that of a full timer and gives the same notes, also on data nets and endpoints; only the Steiner wires and the update are scoped to the clock network: no wire on a data net and no data pass, so the notes of the update count the clock network only, and a pin on a data net with no location does not stop the report, while `timing.clock_skew` gives `TIM0401` for it. A pin on a net of the clock network with no location is `CTR0305`. Without constraints the report has no latency (note `CTR0303`); when the timer cannot be built or updated it has none either, and the note `CTR0305` gives the error of the timer. A design without a live record is `CTR0201`; a live record with no tree gives an empty list (note `CTR0306`). The metrics are `cts.report.trees`, `cts.report.levels` (the most of any tree), `cts.report.sinks` and `cts.report.wire_dbu`. `tree` reports one tree and `subtree` the part of it below one node, at a cost of that tree or subtree (the latency pass reads only its clock pins from the served timer). `histogram_bins` adds the distribution of the sink arrivals of each tree: counts per bin for early and late, rising and falling edge at the pin, on one axis from the smallest early to the largest late arrival, the worst sink of each kind with its node, and the skew per edge. `figures_only` gives the figures of the record without the timer, the latency, the histogram and the Steiner wire, at the cost of the nodes. When a clock of a tree is ideal at its sinks the note `CTR0310` says so, the tree has a `reason` with that code and message, and its histogram is left out: the latency of an ideal clock is the constant of the constraints. A tree or node that does not exist is `CTR0307`; `histogram_bins` outside 1 to 256 is `CTR0308`; a `subtree` without `tree`, `histogram_bins` with `figures_only`, or `cut` without `tree` or with `subtree`, `histogram_bins` or `figures_only`, is `CTR0309`. `cut` gives the cut of `tree` for the clock tree diagram in `cut` and nothing else, at the cost of its visible nodes: the nodes are opened breadth-first until `budget` (200, 1 to 5000) are visible, `expand` opens a node and every ancestor of it whatever the budget (`over_budget` says when the opened nodes alone are more than the budget) and `collapse` keeps a node closed unless it is such an ancestor; each node has its arrival and slew at the pin (early and late, rise and fall), its level, and the aggregates of its subtree (sinks, buffers, inverters, gates, and the smallest and largest sink arrival of each kind); a node whose children are sinks is a `driver`, and any node that drives sinks gives `ticks`, quantiles (14 per kind, 2 to 64) of its sinks' arrivals taken at i / (k - 1), so the first is the earliest sink and the last the latest, never the sinks themselves. A `budget` or `ticks` out of range is `CTR0308`, a node of `expand` or `collapse` that the tree does not have is `CTR0307`. The aggregates are made once per timer, bottom-up and in parallel by depth, and kept by a served view; arrivals are kept at f32. `skew.early` and `skew.late` of the histogram give the spread of the early and of the late arrivals. `buffer_levels` is the largest `levels` of any tree, `insertion_delay_max_ps` the largest latency of any clock and edge over the register sinks of all trees (`null` without latency). It changes nothing.",
+            For each clock of a tree it gives the smallest and largest latency over the register sinks of the tree and their difference, for the rising and the falling edge at the pins: the latencies of `timing.clock_latency` (propagated delays for a propagated clock, the latency of the constraints for an ideal one), from a timer built on the committed design with the `timing` and `wire` knobs. The values are those of a full timer. Its build is that of a full timer and gives the same notes, also on data nets and endpoints; only the Steiner wires and the update are scoped to the clock network: no wire on a data net and no data pass, so the notes of the update count the clock network only, and a pin on a data net with no location does not stop the report, while `timing.clock_skew` gives `TIM0401` for it. A pin on a net of the clock network with no location is `CTR0305`. Without constraints the report has no latency (note `CTR0303`); when the timer cannot be built or updated it has none either, and the note `CTR0305` gives the error of the timer. A design without a live record is `CTR0201`; a live record with no tree gives an empty list (note `CTR0306`). The metrics are `cts.report.trees`, `cts.report.levels` (the most of any tree), `cts.report.sinks` and `cts.report.wire_dbu`. `tree` reports one tree and `subtree` the part of it below one node, at a cost of that tree or subtree (the latency pass reads only its clock pins from the served timer). `histogram_bins` adds the distribution of the sink arrivals of each tree: counts per bin for early and late, rising and falling edge at the pin, on one axis from the smallest early to the largest late arrival, the worst sink of each kind with its node, and the skew per edge. `figures_only` gives the figures of the record without the timer, the latency, the histogram and the Steiner wire, at the cost of the nodes. When a clock of a tree is ideal at its sinks the note `CTR0310` says so, the tree has a `reason` with that code and message, and its histogram is left out: the latency of an ideal clock is the constant of the constraints. A tree or node that does not exist is `CTR0307`; `histogram_bins` outside 1 to 256 is `CTR0308`; a `subtree` without `tree`, `histogram_bins` with `figures_only`, or `cut` without `tree` or with `subtree`, `histogram_bins` or `figures_only`, is `CTR0309`. `cut` gives the cut of `tree` for the clock tree diagram in `cut` and nothing else, at the cost of its visible nodes: the nodes are opened level by level, a level as a whole while the nodes visible then are no more than `budget` (200, 1 to 5000), so the same depth is open everywhere; `expand` opens a node and every ancestor of it whatever the budget (`over_budget` says when the nodes visible because of `expand` alone are more than the budget) and `collapse` keeps a node closed unless it is such an ancestor; each node has its arrival and slew at the pin (early and late, rise and fall), its level, and the aggregates of its subtree (sinks, buffers, inverters, gates, and the smallest and largest sink arrival of each kind); a node whose children are sinks is a `driver`, and any node that drives sinks gives `ticks`, quantiles (14 per kind, 2 to 64) of its sinks' arrivals taken at i / (k - 1), so the first is the earliest sink and the last the latest, never the sinks themselves. A `budget` or `ticks` out of range is `CTR0308`, a node of `expand` or `collapse` that the tree does not have is `CTR0307`. The aggregates are made once per timer, bottom-up and in parallel by depth, and kept by a served view; arrivals are kept at f32. `skew.early` and `skew.late` of the histogram give the spread of the early and of the late arrivals. `buffer_levels` is the largest `levels` of any tree, `insertion_delay_max_ps` the largest latency of any clock and edge over the register sinks of all trees (`null` without latency). `network` reports the clock network of the tree instead of the tree: the trees of one clock from its source, joined at the clock gates (the tree below a gate has the gate output as its root, named by `parent_gate`). An entry is one network, named by its root tree, with the figures summed over its trees, `levels` from the source, `network_trees` (the trees with the number of their node 0), and the latency, the skew and the histogram over all the sinks of the clock by the one skew function; the nodes are numbered over the network (the root tree first, a node of a tree is its number plus the offset of the tree), and `subtree` (with the trees below its gates) and `cut` take such numbers: in a cut a gate holds the root of the tree below it as a `gate_out` node, and counts everything below it. The tile layer of a served view numbers its nodes the same way. It changes nothing.",
         )
         .with_examples(const { &[Example::flow("Report the adopted clock tree", flow_then!("report", "cts.report"))] })
         .with_see_also(&["cts.adopt", "cts.remove", "timing.clock_latency", "timing.clock_skew"])
@@ -1121,13 +1182,16 @@ impl Command<Ctx> for ReportCmd {
             }
         }
         if let (Some(c), Some(k)) = (&p.cut, p.tree) {
-            let cut = cut::run(ctx, &rec, k, c)?;
+            let cut = cut::run(ctx, &rec, k, c, p.network)?;
             return Ok(ReportOut {
                 trees: Vec::new(),
                 buffer_levels: 0,
                 insertion_delay_max_ps: None,
                 cut: Some(cut),
             });
+        }
+        if p.network {
+            return network_report(ctx, &rec, &p);
         }
         // The scope: all trees, one tree, or the subtree of a node (by depth runs of the record).
         let (first, trees): (u32, &[Arc<sc_ctree::Tree>]) = match p.tree {
@@ -1186,6 +1250,7 @@ impl Command<Ctx> for ReportCmd {
                 trees,
                 ranges: ranges.as_deref(),
                 scoped: p.tree.is_some(),
+                net: None,
             };
             tree_latency(ctx, &scope, p.histogram_bins)?
         };
@@ -1277,6 +1342,7 @@ impl Command<Ctx> for ReportCmd {
                     runs: ranges
                         .as_ref()
                         .map(|r| r.iter().map(|x| [x.start, x.end]).collect()),
+                    network_trees: Vec::new(),
                     target_skew_ps: trees[k as usize].meta().target_skew_ps,
                     root: r.root,
                     clocks: r.clocks,
@@ -1301,6 +1367,326 @@ impl Command<Ctx> for ReportCmd {
                 .collect(),
         })
     }
+}
+
+/// The sum of the figures of the trees of a network.
+fn merge_reps(reps: &[&sc_ctree::report::TreeReport], levels: u32) -> sc_ctree::report::TreeReport {
+    let first = reps[0];
+    let mut out = first.clone();
+    out.parent_gate = None;
+    out.levels = levels;
+    for r in &reps[1..] {
+        out.sinks += r.sinks;
+        out.gates += r.gates;
+        out.buffers += r.buffers;
+        out.inverters += r.inverters;
+        out.owned += r.owned;
+        out.nets += r.nets;
+        out.wire_dbu += r.wire_dbu;
+        out.max_path_dbu = out.max_path_dbu.max(r.max_path_dbu);
+        out.min_path_dbu = out.min_path_dbu.min(r.min_path_dbu);
+    }
+    out
+}
+
+/// A tree of a network and the runs of its nodes that count.
+struct Member {
+    tree: u32,
+    offset: u32,
+    ranges: Option<Vec<std::ops::Range<u32>>>,
+}
+
+/// `cts.report` with `network`: one entry for each network (or the one of `tree`), with the
+/// figures summed over its trees, the levels from the source, and the latency, skew and histogram
+/// over all the sinks of its clock. With `subtree` the entry covers the nodes below a node of the
+/// network, the trees below its gates included.
+///
+/// Cost: the trees of the networks (the scope), in the units of the single-tree report; the
+/// grouping reads the networks of the record once (see `network`).
+///
+/// # Errors
+/// The errors of the single-tree report.
+#[allow(
+    clippy::too_many_lines,
+    reason = "the scope, the figures, the latency and the output in order"
+)]
+fn network_report(
+    ctx: &mut Ctx,
+    rec: &ClockTreeRecord,
+    p: &ReportParams,
+) -> Result<ReportOut, Diagnostic> {
+    let snap = ctx.db.snapshot();
+    let d = &snap.design;
+    let nets = network::Networks::of(rec);
+    let roots: Vec<u32> = match p.tree {
+        None => nets.members.keys().copied().collect(),
+        Some(k) => {
+            if rec.is_live() {
+                sc_ctree::report::scoped_tree(rec, k)?;
+            }
+            vec![nets.root_of(k)]
+        }
+    };
+    let mut groups: Vec<Vec<Member>> = roots
+        .iter()
+        .map(|r| {
+            nets.members[r]
+                .iter()
+                .map(|&t| Member {
+                    tree: t,
+                    offset: nets.offset[t as usize],
+                    ranges: None,
+                })
+                .collect()
+        })
+        .collect();
+    let mut runs: Option<Vec<[u32; 2]>> = None;
+    if let (Some(k), Some(g)) = (p.tree, p.subtree) {
+        sc_ctree::report::require_live(rec)?;
+        let Some((t0, local)) = nets.locate(rec, k, g) else {
+            return Err(Diagnostic::new(
+                sc_ctree::codes::REPORT_SCOPE,
+                format!(
+                    "the network of tree {k} has {} nodes, no node {g}",
+                    nets.total(rec, k)
+                ),
+            ));
+        };
+        // The runs below the node, and below every gate in them the whole tree under the gate.
+        let mut by_tree: std::collections::BTreeMap<u32, Vec<std::ops::Range<u32>>> =
+            std::collections::BTreeMap::new();
+        let mut queue = vec![(
+            t0,
+            sc_ctree::report::depth_ranges(&rec.trees()[t0 as usize], local),
+        )];
+        while let Some((t, rs)) = queue.pop() {
+            for (&(_, gate), &c) in nets.below.range((t, 0)..=(t, u32::MAX)) {
+                if rs.iter().any(|r| r.contains(&gate)) {
+                    queue.push((
+                        c,
+                        sc_ctree::report::depth_ranges(&rec.trees()[c as usize], 0),
+                    ));
+                }
+            }
+            by_tree.entry(t).or_default().extend(rs);
+        }
+        let mut all: Vec<[u32; 2]> = by_tree
+            .iter()
+            .flat_map(|(&t, rs)| {
+                let off = nets.offset[t as usize];
+                rs.iter().map(move |r| [r.start + off, r.end + off])
+            })
+            .collect();
+        all.sort_unstable();
+        runs = Some(all);
+        groups[0] = by_tree
+            .into_iter()
+            .map(|(t, rs)| Member {
+                tree: t,
+                offset: nets.offset[t as usize],
+                ranges: Some(rs),
+            })
+            .collect();
+    } else if p.subtree.is_some() {
+        return Err(Diagnostic::new(
+            sc_ctree::codes::REPORT_COMBO,
+            "`subtree` needs `tree`: the node is a node of that network",
+        ));
+    }
+    // The figures of each tree of the scope, summed by network.
+    let all_reps = if p.subtree.is_none() {
+        sc_ctree::report::require_live(rec)?;
+        Some(sc_ctree::report::report(d, rec)?)
+    } else {
+        None
+    };
+    let mut reps = Vec::new();
+    for g in &groups {
+        let mut per = Vec::new();
+        for m in g {
+            let tree = &rec.trees()[m.tree as usize];
+            per.push(match (&m.ranges, &all_reps) {
+                (Some(r), _) => sc_ctree::report::report_ranges(d, tree, r)?,
+                (None, Some(all)) => all[m.tree as usize].clone(),
+                (None, None) => sc_ctree::report::report_ranges(
+                    d,
+                    tree,
+                    &sc_ctree::report::depth_ranges(tree, 0),
+                )?,
+            });
+        }
+        let levels = g
+            .iter()
+            .zip(&per)
+            .map(|(m, r)| {
+                if m.ranges.is_some() {
+                    r.levels
+                } else {
+                    nets.depth(rec, m.tree, r.levels)
+                }
+            })
+            .max()
+            .unwrap_or(0);
+        let refs: Vec<&sc_ctree::report::TreeReport> = per.iter().collect();
+        reps.push(merge_reps(&refs, levels));
+    }
+    ctx.env.job.charge(
+        groups
+            .iter()
+            .flatten()
+            .map(|m| match &m.ranges {
+                Some(r) => r.iter().map(|x| u64::from(x.end - x.start)).sum(),
+                None => u64::from(rec.trees()[m.tree as usize].len()),
+            })
+            .sum(),
+    )?;
+    let flat: Vec<Arc<sc_ctree::Tree>> = groups
+        .iter()
+        .flatten()
+        .map(|m| Arc::clone(&rec.trees()[m.tree as usize]))
+        .collect();
+    let lat = if reps.is_empty() {
+        ctx.env.emit(Diagnostic::new(
+            sc_ctree::codes::REPORT_NO_TREES,
+            "the clock tree record holds no tree: the report has no latency or skew",
+        ));
+        None
+    } else if p.figures_only {
+        None
+    } else {
+        let scope = Scope {
+            trees: &flat,
+            ranges: None,
+            scoped: p.tree.is_some(),
+            net: Some(NetScope {
+                roots: roots
+                    .iter()
+                    .map(|&r| Arc::clone(&rec.trees()[r as usize]))
+                    .collect(),
+                group: groups
+                    .iter()
+                    .zip(0..)
+                    .flat_map(|(g, i): (&Vec<Member>, u32)| g.iter().map(move |_| i))
+                    .collect(),
+                offset: groups.iter().flatten().map(|m| m.offset).collect(),
+                ranges: groups.iter().flatten().map(|m| m.ranges.clone()).collect(),
+            }),
+        };
+        tree_latency(ctx, &scope, p.histogram_bins)?
+    };
+    let (latency, hist): (Vec<_>, Vec<_>) = match lat {
+        Some(l) => l.into_iter().unzip(),
+        None => reps.iter().map(|_| (Vec::new(), None)).unzip(),
+    };
+    let reasons: Vec<Option<ReasonOut>> = latency
+        .iter()
+        .zip(&roots)
+        .map(|(l, &root): (&Vec<TreeLatency>, &u32)| {
+            let ideal: Vec<&str> = l
+                .iter()
+                .filter(|c| c.sinks > 0 && !c.propagated)
+                .map(|c| c.clock.as_str())
+                .collect();
+            let some_propagated = l.iter().any(|c| c.sinks > 0 && c.propagated);
+            (!ideal.is_empty()).then(|| ReasonOut {
+                code: sc_ctree::codes::IDEAL_CLOCKS.as_str().to_owned(),
+                message: format!(
+                    "the clock {} of the network of tree {root} is ideal at its sinks: its latency is the constant of the constraints, the same for every sink, and its sinks are {}; propagate it (set_propagated_clock, or timing.clocks = propagated)",
+                    ideal.join(", "),
+                    if some_propagated {
+                        "not in the histogram, which has the propagated clocks"
+                    } else {
+                        "not in a histogram, which is left out"
+                    }
+                ),
+            })
+        })
+        .collect();
+    for r in reasons.iter().flatten() {
+        ctx.env.emit(Diagnostic::new(
+            sc_ctree::codes::IDEAL_CLOCKS,
+            r.message.clone(),
+        ));
+    }
+    let levels = reps.iter().map(|r| r.levels).max().unwrap_or(0);
+    // The Steiner wire and the repeater area, summed over the trees of each network.
+    let extra: Vec<Option<(i64, f64)>> = if p.figures_only {
+        reps.iter().map(|_| None).collect()
+    } else {
+        let lut = sc_steiner::Lut::load()?;
+        let sk = sc_timing::wire::steiner_knobs(&TimingKnobs::default());
+        let mut out = Vec::new();
+        for g in &groups {
+            let mut sum = (0_i64, 0.0_f64);
+            for m in g {
+                let tree = &rec.trees()[m.tree as usize];
+                let e = match &m.ranges {
+                    Some(r) => subtree_extra(d, tree, r, &sk, lut)?,
+                    None => trees_extra(d, std::slice::from_ref(&Arc::clone(tree)), &sk, lut)?[0],
+                };
+                sum.0 += e.0;
+                sum.1 += e.1;
+            }
+            out.push(Some(sum));
+        }
+        out
+    };
+    let insertion_delay_max_ps = latency
+        .iter()
+        .flatten()
+        .flat_map(|l| [&l.rise, &l.fall])
+        .flatten()
+        .map(|g| g.max_latency)
+        .reduce(f64::max);
+    let mut latency = latency.into_iter();
+    let mut hist = hist.into_iter();
+    let mut reasons = reasons.into_iter();
+    let mut extra = extra.into_iter();
+    Ok(ReportOut {
+        buffer_levels: levels,
+        insertion_delay_max_ps,
+        cut: None,
+        trees: reps
+            .into_iter()
+            .zip(&roots)
+            .zip(&groups)
+            .map(|((r, &root), g)| {
+                let extra = extra.next().flatten();
+                TreeOut {
+                    tree: root,
+                    subtree: p.subtree,
+                    runs: runs.clone(),
+                    network_trees: g
+                        .iter()
+                        .map(|m| cut::CutTree {
+                            tree: m.tree,
+                            offset: m.offset,
+                        })
+                        .collect(),
+                    target_skew_ps: rec.trees()[root as usize].meta().target_skew_ps,
+                    root: r.root,
+                    clocks: r.clocks,
+                    parent_gate: None,
+                    builder: r.builder,
+                    levels: r.levels,
+                    sinks: r.sinks,
+                    gates: r.gates,
+                    buffers: r.buffers,
+                    inverters: r.inverters,
+                    owned: r.owned,
+                    nets: r.nets,
+                    wire_dbu: r.wire_dbu,
+                    max_path_dbu: r.max_path_dbu,
+                    min_path_dbu: r.min_path_dbu,
+                    steiner_wire_dbu: extra.map(|e| e.0),
+                    repeater_area_um2: extra.map(|e| e.1),
+                    latency: latency.next().unwrap_or_default(),
+                    histogram: hist.next().flatten(),
+                    reason: reasons.next().flatten(),
+                }
+            })
+            .collect(),
+    })
 }
 
 /// The parameters of `cts.remove`.

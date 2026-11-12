@@ -1466,8 +1466,40 @@ fn the_tile_layer_has_each_edge_where_it_crosses_and_each_sink_once() {
         let len = f64::from((a.x - c.x).abs() + (a.y - c.y).abs());
         tree.role(i) == sc_ctree::record::Role::Sink || len * world.px_per_dbu(z) >= 0.5
     };
-    let whole =
-        super::tiles::render(&rec, &aggs, &grids, &world, TileId { z: 0, x: 0, y: 0 }).unwrap();
+    let whole = super::tiles::render(
+        &rec,
+        &aggs,
+        &grids,
+        &[0],
+        &world,
+        TileId { z: 0, x: 0, y: 0 },
+    )
+    .unwrap();
+    // The nodes of a tile are numbered over the network: the offset of the tree is added.
+    let shifted = super::tiles::render(
+        &rec,
+        &aggs,
+        &grids,
+        &[7],
+        &world,
+        TileId { z: 0, x: 0, y: 0 },
+    )
+    .unwrap();
+    assert_eq!(shifted.segments.len(), whole.segments.len());
+    assert!(
+        shifted
+            .segments
+            .iter()
+            .zip(&whole.segments)
+            .all(|(a, b)| a.node == b.node + 7)
+    );
+    assert!(
+        shifted
+            .points
+            .iter()
+            .zip(&whole.points)
+            .all(|(a, b)| a.node == b.node + 7)
+    );
     assert_eq!(
         whole.segments.iter().map(|s| s.node).collect::<Vec<_>>(),
         (1..tree.len()).filter(|&i| shown(i, 0)).collect::<Vec<_>>()
@@ -1498,7 +1530,7 @@ fn the_tile_layer_has_each_edge_where_it_crosses_and_each_sink_once() {
     for (x, y) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
         let id = TileId { z: 1, x, y };
         let b = id.bounds(&world);
-        let tile = super::tiles::render(&rec, &aggs, &grids, &world, id).unwrap();
+        let tile = super::tiles::render(&rec, &aggs, &grids, &[0], &world, id).unwrap();
         seen_sinks.extend(tile.points.iter().map(|p| p.node));
         for p in &tile.points {
             assert!(i64::from(p.at[0]) >= b[0] && i64::from(p.at[0]) < b[2]);
@@ -1530,6 +1562,7 @@ fn the_tile_layer_has_each_edge_where_it_crosses_and_each_sink_once() {
         &rec,
         &aggs,
         &grids,
+        &[0],
         &world,
         TileId { z: 0, x: 0, y: 0 },
         (1, 1),
@@ -1560,6 +1593,7 @@ fn the_tile_layer_has_each_edge_where_it_crosses_and_each_sink_once() {
                 &rec,
                 &aggs,
                 &[std::sync::Arc::new(g)],
+                &[0],
                 &world,
                 TileId { z: 1, x: 0, y: 0 },
             )
@@ -1636,6 +1670,16 @@ fn an_open_node_keeps_its_sinks_and_what_was_opened_stays_open() {
         .expect("an open node with sinks");
     assert_eq!(mixed["ticks"]["sinks"], 2);
     assert_eq!(full["cut"]["over_budget"], false);
+    // A budget the tree outgrows by itself is no overrun: nothing was opened by the request.
+    let tight = run(
+        &reg,
+        "cts.report",
+        &mut ctx,
+        json!({"tree": top, "cut": {"budget": 2}}),
+    )
+    .unwrap();
+    assert!(!tight["cut"]["nodes"].as_array().unwrap().is_empty());
+    assert_eq!(tight["cut"]["over_budget"], false, "{tight}");
     // The gate is below it; ask for the gate with a budget of one: the gate and its ancestors open
     // whatever the budget, and the reply says the budget could not hold them.
     let gate = nodes
@@ -1760,4 +1804,134 @@ fn a_clock_gate_names_its_enable_and_test_pins_from_the_library() {
             ),
         ]
     );
+}
+
+/// The clock network joins the tree of the port and the tree below its gate: the gate holds the
+/// root of the tree below it, counts everything below, the nodes are numbered over the network,
+/// the report of the network sums its trees, and what is opened stays open by that number.
+#[test]
+#[allow(clippy::too_many_lines, reason = "one fixture, many checks")]
+fn a_network_joins_the_trees_at_the_gates() {
+    use sc_api::knob::KnobValue;
+    let reg = standard();
+    let dir = tempfile::tempdir().unwrap();
+    let (v, s) = write_gated(dir.path());
+    let mut ctx = session_with(&reg, dir.path(), &v, &s);
+    run(&reg, "cts.adopt", &mut ctx, json!({})).unwrap();
+    ctx.env.knobs.insert(
+        "timing.clocks".to_owned(),
+        KnobValue::Str("propagated".to_owned()),
+    );
+    let per_tree = run(&reg, "cts.report", &mut ctx, json!({"histogram_bins": 4})).unwrap();
+    let trees = per_tree["trees"].as_array().unwrap();
+    assert_eq!(trees.len(), 2, "the port tree and the tree below the gate");
+    let top = trees.iter().find(|t| t["parent_gate"].is_null()).unwrap()["tree"]
+        .as_u64()
+        .unwrap();
+    let sum = |key: &str| trees.iter().map(|t| t[key].as_u64().unwrap()).sum::<u64>();
+    // The network report is one entry, with the figures summed.
+    let net = run(
+        &reg,
+        "cts.report",
+        &mut ctx,
+        json!({"network": true, "histogram_bins": 4}),
+    )
+    .unwrap();
+    let nets = net["trees"].as_array().unwrap();
+    assert_eq!(nets.len(), 1, "{net}");
+    assert_eq!(nets[0]["tree"], top);
+    assert_eq!(nets[0]["sinks"].as_u64().unwrap(), sum("sinks"));
+    assert_eq!(nets[0]["buffers"].as_u64().unwrap(), sum("buffers"));
+    assert_eq!(nets[0]["gates"].as_u64().unwrap(), sum("gates"));
+    assert_eq!(nets[0]["network_trees"].as_array().unwrap().len(), 2);
+    assert!(nets[0]["parent_gate"].is_null());
+    // The levels count from the source: more than the port tree alone.
+    let own = trees
+        .iter()
+        .map(|t| t["levels"].as_u64().unwrap())
+        .max()
+        .unwrap();
+    assert!(nets[0]["levels"].as_u64().unwrap() > own, "{net}");
+    // Its histogram is over the sinks of both trees.
+    assert_eq!(
+        nets[0]["histogram"]["sinks"].as_u64().unwrap(),
+        sum("sinks"),
+        "{net}"
+    );
+    // The cut of the network: the gate has the root of the tree below it, and counts it.
+    let cut = run(
+        &reg,
+        "cts.report",
+        &mut ctx,
+        json!({"tree": top, "network": true, "cut": {"budget": 100}}),
+    )
+    .unwrap();
+    let nodes = cut["cut"]["nodes"].as_array().unwrap();
+    assert_eq!(cut["cut"]["trees"].as_array().unwrap().len(), 2);
+    let ids: std::collections::BTreeSet<u64> =
+        nodes.iter().map(|n| n["node"].as_u64().unwrap()).collect();
+    assert_eq!(
+        ids.len(),
+        nodes.len(),
+        "numbers are unique over the network"
+    );
+    let gate = nodes
+        .iter()
+        .find(|n| n["role"] == "gate")
+        .unwrap_or_else(|| panic!("the gate: {cut}"));
+    let out = nodes
+        .iter()
+        .find(|n| n["role"] == "gate_out")
+        .expect("the root of the tree below the gate");
+    assert_eq!(out["parent"], gate["node"]);
+    assert_ne!(out["tree"], gate["tree"]);
+    assert_eq!(out["local"], 0);
+    // The gate counts the tree below it; the source counts every sink of the network.
+    assert!(gate["agg"]["sinks"].as_u64().unwrap() >= out["agg"]["sinks"].as_u64().unwrap());
+    assert_eq!(nodes[0]["role"], "root");
+    assert_eq!(nodes[0]["agg"]["sinks"].as_u64().unwrap(), sum("sinks"));
+    assert_eq!(nodes[0]["agg"]["gates"].as_u64().unwrap(), sum("gates"));
+    // A node of the tree below the gate, opened by its number, opens its ancestors in both trees.
+    let below = nodes
+        .iter()
+        .filter(|n| n["tree"] == out["tree"])
+        .map(|n| n["node"].as_u64().unwrap())
+        .max()
+        .unwrap();
+    let forced = run(
+        &reg,
+        "cts.report",
+        &mut ctx,
+        json!({"tree": top, "network": true, "cut": {"budget": 1, "expand": [below]}}),
+    )
+    .unwrap();
+    let got = forced["cut"]["nodes"].as_array().unwrap();
+    assert!(
+        got.iter().any(|n| n["node"].as_u64() == Some(below)),
+        "{forced}"
+    );
+    assert!(got.iter().any(|n| n["role"] == "gate_out"), "{forced}");
+    // A number outside the network is refused.
+    let err = run(
+        &reg,
+        "cts.report",
+        &mut ctx,
+        json!({"tree": top, "network": true, "cut": {"expand": [100000]}}),
+    )
+    .unwrap_err();
+    assert_eq!(err.code().as_str(), "CTR0307");
+    // The subtree of the gate covers the tree below it.
+    let sub = run(
+        &reg,
+        "cts.report",
+        &mut ctx,
+        json!({"tree": top, "network": true, "subtree": gate["node"]}),
+    )
+    .unwrap();
+    let st = &sub["trees"][0];
+    assert_eq!(
+        st["sinks"].as_u64().unwrap(),
+        gate["agg"]["sinks"].as_u64().unwrap()
+    );
+    assert!(!st["runs"].as_array().unwrap().is_empty());
 }
