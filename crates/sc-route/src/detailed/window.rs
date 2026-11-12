@@ -453,6 +453,62 @@ impl NetView<'_> {
         price
     }
 
+    /// The price of a wrong-way step from line `i` to line `j` at coordinate `c` for the way the
+    /// path came here (`arrival`, as for [`NetView::hop`]): a turn a short run after a via
+    /// leaves the pad of the via and the step under the same-owner spacing across a notch the
+    /// wire between them does not fill (the forbidden range of a turn after a via, from the
+    /// spacing rule of the layer). The notch is at the side the step goes to; when the pad is
+    /// wider than the step it faces it over the length of the step.
+    fn turn(&self, l: usize, i: u32, j: u32, c: u32, arrival: Option<(usize, u32)>) -> u64 {
+        let g = &self.g.grids[l];
+        let Some((from, start)) = arrival else {
+            return 0;
+        };
+        if start == c || (g.coords[c as usize] - g.coords[start as usize]).abs() >= g.reach {
+            return 0;
+        }
+        let kit = self.kit;
+        let line = |k: u32| g.lines[k as usize];
+        let (u, w) = (g.coords[c as usize], g.coords[start as usize]);
+        let horizontal = kit.layers[l].horizontal;
+        let pt = |b: i32, a: i32| {
+            if horizontal {
+                Point { x: b, y: a }
+            } else {
+                Point { x: a, y: b }
+            }
+        };
+        let hw = kit.layers[l].width / 2;
+        let pair = &kit.pairs[from.min(l)];
+        let pad = moved(
+            if from < l { pair.top } else { pair.bottom },
+            pt(w, line(i)),
+        );
+        let boxed = |p: Point, q: Point| Rect {
+            lo: Point {
+                x: p.x.min(q.x) - hw,
+                y: p.y.min(q.y) - hw,
+            },
+            hi: Point {
+                x: p.x.max(q.x) + hw,
+                y: p.y.max(q.y) + hw,
+            },
+        };
+        let step = boxed(pt(u, line(i)), pt(u, line(j)));
+        let wire = boxed(pt(w, line(i)), pt(u, line(i)));
+        let lib = usize::from(kit.layers[l].lib);
+        let filled = |r: Rect| {
+            [pad, step, wire].iter().any(|q| {
+                q.lo.x <= r.lo.x && q.lo.y <= r.lo.y && q.hi.x >= r.hi.x && q.hi.y >= r.hi.y
+            })
+        };
+        if gap_violates(kit.tech, lib, pad, step) && !gap_strip(pad, step).is_some_and(filled) {
+            self.prices.gap
+        } else {
+            0
+        }
+    }
+
     #[inline]
     fn conflict(&self, m: u32, price: u64) -> u64 {
         if m == EMPTY || m == self.me { 0 } else { price }
@@ -734,8 +790,10 @@ impl SearchGraph for NetView<'_> {
         if let Some(k0) = g.ww_at.get(c as usize).copied().filter(|&k| k != NONE) {
             let nww = g.ww.len();
             let wm = &marks.ww[l];
+            // A step at the coordinate of a terminal is for the nets that have one there.
+            let taken = g.ww_priv[k0 as usize] && g.ww_own.binary_search(&(k0, self.me)).is_err();
             let mut across = |j: u32, site: usize| {
-                if !g.ww_has(site) || !usable(g, j) {
+                if taken || !g.ww_has(site) || !usable(g, j) {
                     return;
                 }
                 let len = (g.pos_line[j as usize] - g.pos_line[i as usize]).unsigned_abs();
@@ -747,6 +805,7 @@ impl SearchGraph for NetView<'_> {
                 cost += self.conflict(wm.space[site], self.prices.space);
                 cost += self.gap(wm.gap[site]);
                 cost += self.extra.across(l, site);
+                cost += self.turn(l, i, j, c, arrived);
                 // The metal goes on, so the step counts to the minimum area.
                 let tk = if last_area == 0 {
                     0
@@ -1021,7 +1080,7 @@ pub(super) fn route_window(
         for (pi, &ti) in p.pins.iter().enumerate() {
             let term_index = ti;
             let t = &net.terminals[ti as usize];
-            if let Some(node) = graph.terminal(kit, usize::from(t.layer), t.at) {
+            if let Some(node) = graph.terminal(kit, usize::from(t.layer), t.at, net.id) {
                 forbid_planar(&mut graph, kit, t);
                 if !on_tracks(kit, t) {
                     off_grid.push((p.net, ti));
@@ -1068,7 +1127,7 @@ pub(super) fn route_window(
         }
         for &c in &p.crosses {
             if let Some((l, at)) = fixed_cross(cx, c) {
-                if let Some(node) = graph.terminal(kit, usize::from(l), at) {
+                if let Some(node) = graph.terminal(kit, usize::from(l), at, net.id) {
                     let term = Term {
                         nodes: vec![node],
                         pad: false,
@@ -1123,9 +1182,9 @@ pub(super) fn route_window(
         let net = &input.nets[p.net as usize];
         for (pi, &ti) in p.pins.iter().enumerate() {
             let t = &net.terminals[ti as usize];
-            graph.own_point(kit, usize::from(t.layer), t.at);
+            graph.own_point(kit, usize::from(t.layer), t.at, net.id);
             for a in &cands[k][pi] {
-                graph.own_point(kit, usize::from(a.layer), a.at);
+                graph.own_point(kit, usize::from(a.layer), a.at, net.id);
             }
         }
     }
@@ -3427,5 +3486,75 @@ mod tests {
         assert_eq!(added.layer, 0);
         assert_eq!(added.a.y, added.b.y, "along the layer: {added:?}");
         assert_eq!((added.a.y - 100) % 200, 0, "on a track: {added:?}");
+    }
+
+    /// `m1` over `m2` with plain spacing 20, pads `half` wide on both sides of a via, hops on.
+    fn turn_price(half: i32, start: i32, at: i32) -> u64 {
+        let l = |name: &str, kind, direction| Layer {
+            name: name.to_owned(),
+            kind,
+            direction,
+            pitch: Point { x: 200, y: 200 },
+            offset: Point { x: 0, y: 0 },
+            width: 100,
+            r_kohm_per_um: None,
+            c_ff_per_um: None,
+            via_r_kohm: None,
+        };
+        let layers = vec![
+            l(
+                "m1",
+                LayerKind::Routing,
+                Some(sc_db::library::Direction::Horizontal),
+            ),
+            l("v1", LayerKind::Cut, None),
+            l(
+                "m2",
+                LayerKind::Routing,
+                Some(sc_db::library::Direction::Vertical),
+            ),
+        ];
+        let mut rules = vec![LayerRules::default(); 3];
+        rules[0].spacing.push(sc_db::library::Spacing {
+            min: 20,
+            rule: sc_db::library::SpacingRule::Plain,
+        });
+        rules[2].spacing.push(sc_db::library::Spacing {
+            min: 20,
+            rule: sc_db::library::SpacingRule::Plain,
+        });
+        let fix = Fix {
+            tech: Tech::new(&layers, &rules, 1000, 1).0,
+            xs: vec![0, 2000],
+            need: 0,
+        };
+        let mut kit = fix.kit();
+        kit.ends = false;
+        kit.hops = true;
+        kit.layers[0].wrong_way = true;
+        kit.ww = crate::detailed::graph::WrongWay { every: 1, near: 0 };
+        let pad = rect(-half, -85, half, 85);
+        kit.pairs[0].bottom = pad;
+        kit.pairs[0].top = pad;
+        let mut g = graph(&kit);
+        g.finish(&kit);
+        let row = g.grids[0].lines.binary_search(&500).unwrap() as u32;
+        let (c0, c1) = (
+            g.grids[0].coords.binary_search(&start).unwrap() as u32,
+            g.grids[0].coords.binary_search(&at).unwrap() as u32,
+        );
+        let n = node(&g, &kit, 0, at, 500);
+        with_view(&kit, &g, n, |v| v.turn(0, row, row + 1, c1, Some((1, c0))))
+    }
+
+    #[test]
+    fn a_turn_a_short_run_after_a_via_is_priced_when_the_pad_and_the_step_are_under_the_spacing() {
+        // The pad is 290 wide and the step 100: 200 from the via to the step leaves a gap of 5
+        // under 20; a pad 240 wide leaves 30, which is clean.
+        assert_eq!(turn_price(145, 100, 300), 16);
+        assert_eq!(turn_price(120, 100, 300), 0);
+        // At the via itself the step is one shape with the pad, and far away it is clear.
+        assert_eq!(turn_price(145, 300, 300), 0);
+        assert_eq!(turn_price(145, 100, 700), 0);
     }
 }

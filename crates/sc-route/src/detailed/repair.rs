@@ -483,6 +483,10 @@ fn plan_of(
     net: u32,
     r: Rect,
 ) -> Option<RipPlan> {
+    // A net of one terminal is not routed: nothing of it is ripped.
+    if input.nets[net as usize].terminals.len() < 2 {
+        return None;
+    }
     let mut p = RipPlan {
         net,
         ..RipPlan::default()
@@ -1705,7 +1709,7 @@ fn route_plans(
         let mut v: Vec<Term> = Vec::new();
         let mut of: Vec<u32> = Vec::new();
         for (k, &(l, at, pin)) in p.terms.iter().enumerate() {
-            let at_node = graph.terminal(kit, usize::from(l), at);
+            let at_node = graph.terminal(kit, usize::from(l), at, input.nets[p.net as usize].id);
             if let Some(pin) = pin {
                 forbid_planar(&mut graph, kit, &now[pin as usize]);
             }
@@ -1770,10 +1774,15 @@ fn route_plans(
     }
     for (p, set) in plans.iter().zip(&sets) {
         for (k, &(l, at, pin)) in p.terms.iter().enumerate() {
-            graph.own_point(kit, usize::from(l), at);
+            graph.own_point(kit, usize::from(l), at, input.nets[p.net as usize].id);
             if pin.is_some() {
                 for a in &set[k] {
-                    graph.own_point(kit, usize::from(a.layer), a.at);
+                    graph.own_point(
+                        kit,
+                        usize::from(a.layer),
+                        a.at,
+                        input.nets[p.net as usize].id,
+                    );
                 }
             }
         }
@@ -2178,6 +2187,17 @@ pub(super) fn run_queue(
                         .graph
                         .mark_metal(kit, usize::from(t.layer), r, ids[j]);
                 }
+            }
+        }
+        // The pads of its own access vias are its metal for the search: a step beside a pad
+        // that leaves a notch under the spacing is priced as it is in the first pass, where
+        // the preferred via of every pin is in the store.
+        for (_, t) in &access[i] {
+            if let Some(v) = t.via
+                && let Some(r) = via_pad(input, v, kit.layers[usize::from(t.layer)].lib, t.at)
+                && touches(near, r)
+            {
+                router.graph.mark_metal(kit, usize::from(t.layer), r, me);
             }
         }
         // The access vias of the pins it has a set for are part of its metal.

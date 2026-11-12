@@ -161,6 +161,11 @@ pub(super) struct Grid {
     pub ww_at: Vec<u32>,
     /// One bit per site: the step exists there.
     pub ww_on: Vec<u64>,
+    /// Per index into `ww`: the step is at the coordinate of a terminal that is no track of the
+    /// layer above, and only the nets of `ww_own` may take it.
+    pub ww_priv: Vec<bool>,
+    /// The (index into `ww`, net id) pairs that may take a private step, sorted.
+    pub ww_own: Vec<(u32, u32)>,
     /// The first node.
     pub base: u32,
     /// The first search state.
@@ -360,6 +365,8 @@ pub(super) struct WindowGraph {
     pub marks: Marks,
     /// The terminal points made so far, with their layer: where the wrong-way steps are dense.
     pub points: Vec<(u8, Point)>,
+    /// The access points made so far with the id of their net: layer, point, net.
+    pub owned: Vec<(u8, Point, u32)>,
     /// More search states than a window may have: nothing else of the graph is usable.
     pub too_large: bool,
 }
@@ -579,6 +586,7 @@ impl WindowGraph {
             n_nodes: base as u32,
             n_states: state as u32,
             points: Vec::new(),
+            owned: Vec::new(),
             size,
             too_large: false,
             marks: Marks {
@@ -646,12 +654,12 @@ impl WindowGraph {
 
     /// The node of a point of a terminal: a crossing of its own lines (see
     /// [`super::window::force_point`]); `None` when the layer has no line there.
-    pub fn terminal(&mut self, kit: &Kit<'_>, l: usize, at: Point) -> Option<u32> {
+    pub fn terminal(&mut self, kit: &Kit<'_>, l: usize, at: Point, id: u32) -> Option<u32> {
         self.points.push((l as u8, at));
         // The line of a terminal is its own, whatever made the terminal (a pin, a point an
         // earlier window chose at a crossing, the end of kept metal): a connection is never
         // lost to the rule on lines.
-        self.own_point(kit, l, at);
+        self.own_point(kit, l, at, id);
         self.grid_node(kit, l, at)
     }
 
@@ -678,8 +686,10 @@ impl WindowGraph {
         self.no_via[n / 64] >> (n % 64) & 1 == 0
     }
 
-    /// Records an access point at `at` on layer `l`: its own line is usable ([`Grid::usable`]).
-    pub fn own_point(&mut self, kit: &Kit<'_>, l: usize, at: Point) {
+    /// Records an access point at `at` on layer `l` of the net `id`: its own line is usable
+    /// ([`Grid::usable`]) and the net may turn at its coordinate ([`Grid::ww_priv`]).
+    pub fn own_point(&mut self, kit: &Kit<'_>, l: usize, at: Point, id: u32) {
+        self.owned.push((l as u8, at, id));
         let a = if kit.layers[l].horizontal { at.y } else { at.x };
         if let Some(g) = self.grids.get_mut(l)
             && let Ok(i) = g.lines.binary_search(&a)
@@ -719,19 +729,49 @@ impl WindowGraph {
             // Only the tracks of the layer above carry steps: a line made for an access point
             // is no place to turn, or two lines a few DBU apart would be joined by a jog.
             let above = &kit.layers[if g.up_line.is_empty() { l - 1 } else { l + 1 }].tracks;
+            // The coordinate of an access point is a step of its own net, whatever the tracks
+            // above: the wire leaves the pad straight (the line of the point is the published
+            // one, and no other net may turn there).
+            let horizontal = kit.layers[l].horizontal;
+            let mut own: Vec<(u32, u32)> = Vec::new();
+            for &(tl, at, id) in &self.owned {
+                if usize::from(tl) != l {
+                    continue;
+                }
+                let b = if horizontal { at.x } else { at.y };
+                if let Ok(c) = g.coords.binary_search(&b)
+                    && on_track[c] != NONE
+                    && above.binary_search(&b).is_err()
+                {
+                    own.push((c as u32, id));
+                }
+            }
+            own.sort_unstable();
+            own.dedup();
+            let is_own = |c: u32| own.binary_search_by_key(&c, |o| o.0).is_ok();
             let elig: Vec<u32> = (0..g.coords.len() as u32)
                 .filter(|&c| {
                     on_track[c as usize] != NONE
-                        && above.binary_search(&g.coords[c as usize]).is_ok()
+                        && (above.binary_search(&g.coords[c as usize]).is_ok() || is_own(c))
                 })
                 .collect();
             let near = kit.ww.near as usize;
             let every = kit.ww.every.max(1) as usize;
             // The ranks of `elig` with steps on every pair of lines, and the ranges of ranks
             // and pairs near the terminals.
-            let keep: Vec<bool> = (0..elig.len()).map(|r| r % every == 0).collect();
+            // Only the steps on tracks count for the every-th rule.
+            let mut regular = 0usize;
+            let keep: Vec<bool> = elig
+                .iter()
+                .map(|&c| {
+                    if is_own(c) {
+                        return false;
+                    }
+                    regular += 1;
+                    (regular - 1) % every == 0
+                })
+                .collect();
             let mut dense: Vec<(usize, usize, usize, usize)> = Vec::new();
-            let horizontal = kit.layers[l].horizontal;
             for &(tl, at) in &self.points {
                 if usize::from(tl) != l {
                     continue;
@@ -793,6 +833,19 @@ impl WindowGraph {
             g.ww = ww;
             g.ww_at = at;
             g.ww_on = on;
+            g.ww_priv = vec![false; g.ww.len()];
+            let mut ww_own: Vec<(u32, u32)> = Vec::new();
+            for &(c, id) in &own {
+                let k = g.ww_at[c as usize];
+                // An alternate point outside the dense ranges has no step.
+                if k == NONE {
+                    continue;
+                }
+                g.ww_priv[k as usize] = true;
+                ww_own.push((k, id));
+            }
+            ww_own.sort_unstable();
+            g.ww_own = ww_own;
             self.marks.ww[l] = WwMarks {
                 short: vec![EMPTY; sites],
                 space: vec![EMPTY; sites],
@@ -1800,6 +1853,17 @@ mod tests {
         points: &[(i32, i32)],
         f: impl FnOnce(&Kit<'_>, WindowGraph) -> T,
     ) -> T {
+        with_wrong_way_forced(every, near, points, &[], f)
+    }
+
+    /// [`with_wrong_way`] with the lines `forced` on `m2` (the coordinates a point made).
+    fn with_wrong_way_forced<T>(
+        every: u32,
+        near: u32,
+        points: &[(i32, i32)],
+        forced: &[i32],
+        f: impl FnOnce(&Kit<'_>, WindowGraph) -> T,
+    ) -> T {
         let (layers, mut rules) = tech_layers();
         for r in [0, 2] {
             rules[r].spacing.push(Spacing {
@@ -1839,15 +1903,15 @@ mod tests {
             extent: 0,
         };
         let uses: Vec<LayerUse> = (0..2)
-            .map(|_| LayerUse {
+            .map(|l| LayerUse {
                 used: vec![true],
-                forced: Vec::new(),
+                forced: if l == 1 { forced.to_vec() } else { Vec::new() },
                 coords: Vec::new(),
             })
             .collect();
         let mut g = WindowGraph::build(&kit, rect(0, 0, 2000, 2000), (0, 0), (1, 1), &uses);
         for &(x, y) in points {
-            g.terminal(&kit, 0, Point { x, y });
+            g.terminal(&kit, 0, Point { x, y }, 7);
         }
         g.finish(&kit);
         f(&kit, g)
@@ -1906,7 +1970,7 @@ mod tests {
         assert!(g.grids[0].off_track[row] && g.grids[1].off_track[col]);
         // Before the point is made, neither is usable; the point makes its own row usable only.
         assert!(!g.grids[0].usable[row] && !g.grids[1].usable[col]);
-        let n = g.terminal(&kit, 0, Point { x: 350, y: 550 }).unwrap();
+        let n = g.terminal(&kit, 0, Point { x: 350, y: 550 }, 0).unwrap();
         assert!(g.grids[0].usable[row]);
         assert!(!g.grids[1].usable[col]);
         // The point is a crossing, and a via at it can be forbidden.
@@ -1965,6 +2029,42 @@ mod tests {
             let gr = &g.grids[0];
             let xs: Vec<i32> = gr.ww.iter().map(|&c| gr.coords[c as usize]).collect();
             assert_eq!(xs, [100]);
+        });
+    }
+
+    #[test]
+    fn a_terminal_off_the_tracks_has_a_wrong_way_step_at_its_own_coordinate_for_its_net_only() {
+        // The point lies at x = 750, no track of `m2`; its own line on `m2` is made for it.
+        with_wrong_way_forced(100, 1, &[(750, 500)], &[750], |_, g| {
+            let gr = &g.grids[0];
+            let c = gr.coords.binary_search(&750).unwrap();
+            let k = gr.ww_at[c];
+            assert_ne!(k, super::NONE, "no step at the coordinate of the point");
+            assert!(gr.ww_priv[k as usize]);
+            assert_eq!(gr.ww_own, [(k, 7)]);
+            let on = |y: i32| {
+                let i = gr.lines.binary_search(&y).unwrap();
+                gr.ww_has(i * gr.ww.len() + k as usize)
+            };
+            // The pairs next to the row of the point have it, the ones further out do not.
+            assert!(on(300) && on(500));
+            assert!(!on(100) && !on(700));
+            // The steps at tracks stay public.
+            assert!(!gr.ww_priv[gr.ww_at[gr.coords.binary_search(&100).unwrap()] as usize]);
+        });
+        // An alternate point far from every terminal has no step and breaks nothing.
+        with_wrong_way_forced(100, 1, &[(750, 500)], &[750, 1550], |kit, mut g| {
+            g.own_point(kit, 0, Point { x: 1550, y: 900 }, 7);
+            g.finish(kit);
+            let gr = &g.grids[0];
+            let c = gr.coords.binary_search(&1550).unwrap();
+            assert_eq!(gr.ww_at[c], super::NONE);
+            assert_eq!(gr.ww_own.len(), 1);
+        });
+        // A point at a track of `m2` makes no private step.
+        with_wrong_way_forced(100, 1, &[(700, 500)], &[], |_, g| {
+            assert!(g.grids[0].ww_own.is_empty());
+            assert!(g.grids[0].ww_priv.iter().all(|&p| !p));
         });
     }
 
