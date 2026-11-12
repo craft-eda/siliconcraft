@@ -85,6 +85,8 @@ pub struct DrcModel {
     pub violations: Vec<Violation>,
     /// The bin edge in DBU.
     pub bin: i64,
+    /// The violations per rule kind and layer, counted once with the model.
+    pub tally: std::collections::BTreeMap<(Rule, u16), u64>,
     by_rule: Vec<Vec<u32>>,
     owners: Vec<(OwnerKey, u32)>,
     grid: ItemGrid,
@@ -170,6 +172,7 @@ impl DrcModel {
             },
         )?;
         let (bins, bin_start, bin_ids) = bins_of(v, bin)?;
+        let tally = super::check::tally(v)?;
         Ok(DrcModel {
             scope,
             shapes,
@@ -177,6 +180,7 @@ impl DrcModel {
             windows,
             violations,
             bin,
+            tally,
             by_rule,
             owners,
             grid,

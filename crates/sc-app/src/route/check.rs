@@ -180,12 +180,39 @@ pub(crate) fn check_of(d: &sc_db::Design, scope: Scope, job: &Job) -> Result<Che
     })
 }
 
-/// The counts per rule kind (in code order, those with violations) of `violations`, each with
-/// its counts per layer.
-pub(crate) fn rule_counts(libs: &sc_db::LibSet, violations: &[Violation]) -> Vec<RuleCount> {
+/// The violations per rule kind and layer: counted in parallel in units of 65 536 violations,
+/// the units added in order.
+///
+/// # Errors
+/// The error of the parallel map.
+pub(crate) fn tally(violations: &[Violation]) -> Result<BTreeMap<(Rule, u16), u64>, Diagnostic> {
+    const UNIT: usize = 1 << 16;
+    let units: Vec<&[Violation]> = violations.chunks(UNIT).collect();
+    let parts = sc_kernel::try_map(&units, |_, part| {
+        let mut m: BTreeMap<(Rule, u16), u64> = BTreeMap::new();
+        for v in *part {
+            *m.entry((v.rule, v.layer)).or_default() += 1;
+        }
+        Ok(m)
+    })?;
+    let mut all: BTreeMap<(Rule, u16), u64> = BTreeMap::new();
+    for m in parts {
+        for (k, n) in m {
+            *all.entry(k).or_default() += n;
+        }
+    }
+    Ok(all)
+}
+
+/// The counts per rule kind (in code order, those with violations) of a tally, each with its
+/// counts per layer.
+pub(crate) fn rule_counts(
+    libs: &sc_db::LibSet,
+    tally: &BTreeMap<(Rule, u16), u64>,
+) -> Vec<RuleCount> {
     let mut per: BTreeMap<Rule, BTreeMap<u16, u64>> = BTreeMap::new();
-    for v in violations {
-        *per.entry(v.rule).or_default().entry(v.layer).or_default() += 1;
+    for ((r, l), n) in tally {
+        *per.entry(*r).or_default().entry(*l).or_default() += n;
     }
     per.into_iter()
         .map(|(r, layers)| RuleCount {
@@ -201,11 +228,14 @@ pub(crate) fn rule_counts(libs: &sc_db::LibSet, violations: &[Violation]) -> Vec
         .collect()
 }
 
-/// The counts per layer of `violations`, in library order.
-pub(crate) fn layer_counts(libs: &sc_db::LibSet, violations: &[Violation]) -> Vec<LayerCount> {
+/// The counts per layer of a tally, in library order.
+pub(crate) fn layer_counts(
+    libs: &sc_db::LibSet,
+    tally: &BTreeMap<(Rule, u16), u64>,
+) -> Vec<LayerCount> {
     let mut per: BTreeMap<u16, u64> = BTreeMap::new();
-    for v in violations {
-        *per.entry(v.layer).or_default() += 1;
+    for ((_, l), n) in tally {
+        *per.entry(*l).or_default() += n;
     }
     per.into_iter()
         .map(|(l, count)| LayerCount {
@@ -335,6 +365,10 @@ params = { require = "report", scope = "routed" }
         .with_facts(&[Fact::Library, Fact::Netlist, Fact::Floorplan], &[], &[])
     }
 
+    #[allow(
+        clippy::too_many_lines,
+        reason = "the check or its served result, the file, the counts and the report in order"
+    )]
     fn run(&self, ctx: &mut Ctx, p: RouteCheckParams) -> Result<RouteCheckOut, Diagnostic> {
         // A served view hands over the result of its rule check of this scope; a session checks.
         let served = ctx
@@ -363,7 +397,15 @@ params = { require = "report", scope = "routed" }
             std::fs::write(path, violations_text(d, libs, violations))
                 .map_err(|e| Diagnostic::new(IO0002, format!("cannot write {path}: {e}")))?;
         }
-        let rules = rule_counts(libs, violations);
+        // A served check keeps its tally; a session counts once here.
+        let counted;
+        let table = if let Some(m) = &served {
+            &m.tally
+        } else {
+            counted = tally(violations)?;
+            &counted
+        };
+        let rules = rule_counts(libs, table);
         for r in &rules {
             #[allow(clippy::cast_precision_loss, reason = "a count")]
             ctx.env
@@ -371,19 +413,38 @@ params = { require = "report", scope = "routed" }
                 .metric(None, &format!("route.check.{}", r.rule), r.count as f64);
         }
         if p.require == RequireParam::Clean {
-            // The first rectangles of each rule kind, in one pass over the list.
+            // The first rectangles of each rule kind: from the index of a served check, or in one
+            // pass over the list of a session.
+            let text = |v: &Violation| {
+                format!(
+                    "{} ({}, {}) ({}, {})",
+                    layer_name(libs, v.layer),
+                    v.rect.lo.x,
+                    v.rect.lo.y,
+                    v.rect.hi.x,
+                    v.rect.hi.y
+                )
+            };
             let mut first: BTreeMap<Rule, Vec<String>> = BTreeMap::new();
-            for v in violations {
-                let f = first.entry(v.rule).or_default();
-                if f.len() < LISTED {
-                    f.push(format!(
-                        "{} ({}, {}) ({}, {})",
-                        layer_name(libs, v.layer),
-                        v.rect.lo.x,
-                        v.rect.lo.y,
-                        v.rect.hi.x,
-                        v.rect.hi.y
-                    ));
+            if let Some(m) = &served {
+                for r in Rule::ALL {
+                    let ids = m.of_rule(r);
+                    if !ids.is_empty() {
+                        first.insert(
+                            r,
+                            ids.iter()
+                                .take(LISTED)
+                                .map(|&i| text(&m.violations[i as usize]))
+                                .collect(),
+                        );
+                    }
+                }
+            } else {
+                for v in violations {
+                    let f = first.entry(v.rule).or_default();
+                    if f.len() < LISTED {
+                        f.push(text(v));
+                    }
                 }
             }
             for (r, c) in first.into_iter().zip(&rules) {
@@ -421,7 +482,7 @@ params = { require = "report", scope = "routed" }
             polygons: n_polys,
             windows: n_windows,
             violations: violations.len() as u64,
-            layers: layer_counts(libs, violations),
+            layers: layer_counts(libs, table),
             rules,
         })
     }

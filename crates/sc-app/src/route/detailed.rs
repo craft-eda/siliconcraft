@@ -29,7 +29,7 @@ use sc_route::{RouteDetailedKnobs, RoutePinAccessKnobs};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::check::{RuleCount, check_design, layer_name, rule_counts, violations_text};
+use super::check::{RuleCount, check_design, layer_name, rule_counts, tally, violations_text};
 use super::groute::{GROUTE, Groute};
 use super::pin_access::{Built, build, inst_name};
 use crate::registry::Registry;
@@ -776,7 +776,7 @@ params = { }
             std::fs::write(path, t)
                 .map_err(|e| Diagnostic::new(IO0002, format!("cannot write {path}: {e}")))?;
         }
-        let rules = rule_counts(&libs, &violations);
+        let rules = rule_counts(&libs, &tally(&violations)?);
         if !violations.is_empty() {
             let counts: Vec<String> = rules
                 .iter()
