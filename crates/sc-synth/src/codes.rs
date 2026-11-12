@@ -174,6 +174,8 @@ pub const SYN0426: Code = Code::note("SYN0426");
 pub const SYN0427: Code = Code::error("SYN0427");
 /// The library has a wire-load resistance and no `pulling_resistance_unit` to read it in.
 pub const SYN0437: Code = Code::error("SYN0437");
+/// A required time of an output is earlier than the smallest arrival the gain forward phase found for it.
+pub const SYN0438: Code = Code::note("SYN0438");
 
 /// A literal that a cell pin or a port reads has no driver in the cover.
 pub const SYN0501: Code = Code::error("SYN0501");
@@ -757,6 +759,11 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN0437,
         summary: "the wire-load resistance has no unit",
         explanation: "The default wire-load model has a `resistance` and the library gives no usable `pulling_resistance_unit`. The reference gives the `resistance` of a `wire_load` group no unit and states no default for the library unit, so the wire-load wire model reads it in the `pulling_resistance_unit` (our reading) and cannot without one. No unit is assumed. The message names the model. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0438,
+        summary: "an output required time is earlier than the forward minimum",
+        explanation: "The selection of the gain-based mapper (Hu, DAC 2003, section 3.2.1) holds each output to a required time, and the forward phase gives the smallest arrival that any solution of the output has under its load requirement (the target delay, p. 578). A required time earlier than that minimum cannot be met by any solution, so the output takes the minimum as its required time. The message names the node, the phase, the required time and the minimum. Severity: note.",
     },
     CodeInfo {
         code: SYN0501,
