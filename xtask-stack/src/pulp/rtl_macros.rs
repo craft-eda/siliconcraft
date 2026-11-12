@@ -305,13 +305,9 @@ fn ports_of(
         .collect()
 }
 
-/// The exchange of the job: its RTL read without a repeated file (a list that names a file twice
-/// is read once here, only to list the parameter sets and ports) and elaborated by the worker.
+/// The exchange of the job: its RTL read and elaborated by the worker.
 fn exchange_of(runner: &Runner, job: &Job) -> Result<sc_frontend::exchange::Exchange> {
-    let mut job = job.clone();
-    let mut seen = std::collections::BTreeSet::new();
-    job.sources.retain(|p| seen.insert(p.clone()));
-    let run = runner.read(&job)?;
+    let run = runner.read(job)?;
     if let Some(d) = run
         .diags
         .iter()

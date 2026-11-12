@@ -499,17 +499,87 @@ fn rtl_read_bad_define_and_duplicate_path() {
     .unwrap_err();
     assert_eq!(e.code().as_str(), "RTL0004");
     assert!(e.message.contains("`1X`"), "{}", e.message);
+    // A source that is also a header is still a path given twice.
     let e = call(
         &reg,
         &mut c,
         "rtl.read",
-        json!({"sources": [&a, &a], "roots": [format!("R={}", a.parent().unwrap().display())],
+        json!({"sources": [&a], "headers": [&a],
+               "roots": [format!("R={}", a.parent().unwrap().display())],
                "compilation_unit": "single"}),
     )
     .unwrap_err();
     assert_eq!(e.code().as_str(), "RTL0002");
     assert!(e.message.contains("`R/a.sv`"), "{}", e.message);
     assert!(rtl_of(&c).is_none());
+}
+
+/// A source listed twice is read once, with a warning that names both positions.
+#[test]
+fn a_repeated_source_is_read_once_with_a_warning() {
+    let reg = registry();
+    let (dir, a) = tree();
+    let b = dir.path().join("rtl/b.sv");
+    std::fs::write(&b, "module b; endmodule\n").unwrap();
+    let mut c = ctx(&reg, None);
+    let out = call(
+        &reg,
+        &mut c,
+        "rtl.read",
+        json!({"sources": [&a, &b, &a],
+               "roots": [format!("R={}", dir.path().display())],
+               "compilation_unit": "single"}),
+    )
+    .unwrap();
+    assert_eq!(out["sources"], 2);
+    let files = rtl_of(&c).unwrap().files().len();
+    assert_eq!(files, 2);
+    let notes = emitted(&mut c);
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert_eq!(notes[0].code().as_str(), "RTL0013");
+    assert_eq!(
+        notes[0].message,
+        "source `R/rtl/a.sv` at position 3 is listed again from position 1; it is read once, at position 1"
+    );
+    assert_eq!(notes[0].payload["first_position"], 1);
+}
+
+/// The same file under another path (a symlink, or a path with a `.` segment) is the same
+/// file; two files with the same text are two files.
+#[test]
+fn the_same_file_is_decided_by_the_canonical_path() {
+    let reg = registry();
+    let (dir, a) = tree();
+    let link = dir.path().join("rtl/link.sv");
+    std::os::unix::fs::symlink(&a, &link).unwrap();
+    let copy = dir.path().join("rtl/copy.sv");
+    std::fs::copy(&a, &copy).unwrap();
+    let dotted = dir.path().join("rtl/./a.sv");
+    let roots = json!([format!("R={}", dir.path().display())]);
+    let mut c = ctx(&reg, None);
+    let out = call(
+        &reg,
+        &mut c,
+        "rtl.read",
+        json!({"sources": [&a, &link, &dotted, &copy], "roots": roots,
+               "compilation_unit": "single"}),
+    )
+    .unwrap();
+    // a.sv, and copy.sv with its own path and text; link.sv and the dotted path are a.sv.
+    assert_eq!(out["sources"], 2);
+    let rtl = rtl_of(&c).unwrap();
+    let paths: Vec<&str> = rtl.files().iter().map(|f| f.1).collect();
+    assert_eq!(paths, ["R/rtl/a.sv", "R/rtl/copy.sv"]);
+    let notes = emitted(&mut c);
+    let messages: Vec<&str> = notes.iter().map(|d| d.message.as_str()).collect();
+    assert_eq!(
+        messages,
+        [
+            "source `R/rtl/link.sv` (the same file as `R/rtl/a.sv`) at position 2 is listed again from position 1; it is read once, at position 1",
+            "source `R/rtl/a.sv` at position 3 is listed again from position 1; it is read once, at position 1",
+        ]
+    );
+    assert!(notes.iter().all(|d| d.code().as_str() == "RTL0013"));
 }
 
 // ----- synth.elaborate -----

@@ -29,6 +29,8 @@ pub const NO_RTL: Code = Code::error("RTL0010");
 pub const BLACK_BOX_ENTRY: Code = Code::error("RTL0011");
 /// A black-box entry of an elaboration names a parameter twice.
 pub const BLACK_BOX_DUPLICATE: Code = Code::error("RTL0012");
+/// A source file is listed more than once and is read once (a warning).
+pub const SOURCE_REPEATED: Code = Code::warning("RTL0013");
 /// The exchange is not valid JSON of the schema.
 pub const EXCHANGE_INVALID: Code = Code::error("RTL0101");
 /// The exchange format or version is not supported.
@@ -303,6 +305,19 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "Two RTL files, sources or headers, have the same logical path. The \
                       message names the path. The worker finds a file by its logical path, so \
                       each path must name one file. Severity: error.",
+    },
+    CodeInfo {
+        code: SOURCE_REPEATED,
+        summary: "source file listed more than once",
+        explanation: "A source file is listed again in `sources` of `rtl.read`, by the same \
+                      path or by another path that names the same file (the canonical host \
+                      path decides, so a symlink or a `.` segment does not make a second \
+                      file). The file is read once, at its first position, and the warning names \
+                      both positions (counted from 1) and both logical paths. Slang reads a \
+                      file that it is given twice once as well, so the result does not depend \
+                      on the repeat. Two different files, even with the same text, stay two \
+                      files, and a module that both define is the error of slang. A repeat \
+                      between sources and headers is `RTL0002`. Severity: warning.",
     },
     CodeInfo {
         code: RTL_ALREADY_READ,
@@ -1134,6 +1149,7 @@ mod tests {
             (PARAM_OVERRIDE, "error"),
             (BLACK_BOX_ENTRY, "error"),
             (BLACK_BOX_DUPLICATE, "error"),
+            (SOURCE_REPEATED, "warning"),
             (NO_RTL, "error"),
             (PATH_TWICE, "error"),
             (DEFINE_NAME, "error"),

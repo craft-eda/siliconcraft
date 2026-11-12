@@ -10,7 +10,7 @@ use std::sync::Arc;
 use sc_api::command::{Command, CommandKind, CommandMeta, Example, Registry as _, Stability};
 use sc_api::diag::Diagnostic;
 use sc_api::fact::SYNTH_CONTRACTS;
-use sc_frontend::codes::{ROOT_SPEC, RTL_ALREADY_READ, SOURCE_NOT_UTF8};
+use sc_frontend::codes::{ROOT_SPEC, RTL_ALREADY_READ, SOURCE_NOT_UTF8, SOURCE_REPEATED};
 use sc_frontend::exchange::bundle::CompilationUnit;
 use sc_frontend::rtl::{RTL, Rtl, RtlInput};
 use sc_io::{IO0001, IO0002};
@@ -106,7 +106,7 @@ params = { sources = ["bench/reference/smoke/mac4.sv"], compilation_unit = "sing
             ),
         ]})
         .with_see_also(&["synth.elaborate"])
-        .with_diagnostics(&["RTL0001", "RTL0002", "RTL0003", "RTL0004", "RTL0005", "RTL0007"])
+        .with_diagnostics(&["RTL0001", "RTL0002", "RTL0003", "RTL0004", "RTL0005", "RTL0007", "RTL0013"])
         .with_undoable(true)
         .with_facts(
             contract("rtl.read").requires,
@@ -124,7 +124,10 @@ params = { sources = ["bench/reference/smoke/mac4.sv"], compilation_unit = "sing
             ));
         }
         let roots = parse_roots(&p.roots).map_err(|d| fail(ctx, d, "reading RTL"))?;
-        let sources = logical_files(&p.sources, &roots);
+        let (sources, repeats) = without_repeats(&logical_files(&p.sources, &roots));
+        for d in repeats {
+            ctx.env.emit(d);
+        }
         let headers = logical_files(&p.headers, &roots);
         let include_dirs: Vec<String> = p.include_dirs.iter().map(|d| logical(d, &roots)).collect();
         let defines: Vec<(String, Option<String>)> = p
@@ -260,6 +263,47 @@ fn logical(path: &str, roots: &[Root]) -> String {
         }
     }
     path.to_owned()
+}
+
+/// The sources without a file that is listed again, and a note for each one that was left out.
+/// A file is the same file when its canonical host path is the same, so a symlink or a `.`
+/// segment is no second file; a path that cannot be resolved is its own file (the read reports
+/// it). The first position stays; positions count from 1.
+fn without_repeats(files: &[(String, String)]) -> (Vec<(String, String)>, Vec<Diagnostic>) {
+    let mut first: std::collections::BTreeMap<std::path::PathBuf, usize> =
+        std::collections::BTreeMap::new();
+    let mut kept: Vec<(String, String)> = Vec::new();
+    let mut notes = Vec::new();
+    for (i, (host, logical)) in files.iter().enumerate() {
+        let key = std::fs::canonicalize(host).unwrap_or_else(|_| std::path::PathBuf::from(host));
+        if let Some(&at) = first.get(&key) {
+            let was = &files[at].1;
+            let how = if was == logical {
+                format!("`{logical}`")
+            } else {
+                format!("`{logical}` (the same file as `{was}`)")
+            };
+            notes.push(
+                Diagnostic::new(
+                    SOURCE_REPEATED,
+                    format!(
+                        "source {how} at position {} is listed again from position {}; it is \
+                         read once, at position {}",
+                        i + 1,
+                        at + 1,
+                        at + 1
+                    ),
+                )
+                .with_payload(serde_json::json!({
+                    "path": logical, "first": was, "position": i + 1, "first_position": at + 1
+                })),
+            );
+        } else {
+            first.insert(key, i);
+            kept.push((host.clone(), logical.clone()));
+        }
+    }
+    (kept, notes)
 }
 
 /// Each file as (host path, logical path).
