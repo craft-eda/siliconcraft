@@ -227,18 +227,25 @@ pub struct Owned {
     dirs: Vec<tempfile::TempDir>,
 }
 
-/// The supervisor of a process that must not outlive the viewer. It runs the program, and a
-/// second job reads its standard input; the input is a pipe whose other end only the viewer holds,
-/// so when the viewer ends in any way (a drop, a panic, SIGTERM, SIGKILL, a crash) the kernel
-/// closes the pipe, the read returns and the children of the supervisor (the program) are
-/// killed, by parent id and not by name. (A background job of a shell
-/// reads `/dev/null`, so the pipe is kept on descriptor 3 for the reader.) No `unsafe` is needed (a parent
-/// death signal or a process group would be), and it works the same on Linux and macOS, where
-/// there is no parent death signal. When the program ends by itself the supervisor ends with its
-/// status, which is how the viewer sees that a forward died.
+/// The supervisor of a process that must not outlive the viewer. It starts the program in the
+/// background and keeps its process id, and a reader (the shell itself: `read` is a builtin, so
+/// there is no process to leave behind) waits on the standard input. The input is a pipe whose
+/// other end only the viewer holds, so when the viewer ends in any way (a drop, a panic, SIGTERM,
+/// SIGKILL, a crash) the kernel closes the pipe, the read returns and the program is killed by
+/// the id the supervisor saved: not by name, not by parent id, so nothing else is touched and
+/// nothing depends on `pkill`. The program is started first and the reader after, so a viewer
+/// that dies at once still finds the program to kill. (A background job of a shell reads
+/// `/dev/null`, so the pipe is kept on descriptor 3 for the reader, and the program does not
+/// hold it.) No `unsafe` is needed (a parent death signal or a process group would be), and it
+/// works the same on Linux and macOS, where there is no parent death signal. When the program
+/// ends by itself the reader is stopped and the supervisor ends with the status of the program,
+/// which is how the viewer sees that a forward died.
 const SUPERVISOR: &str = r#"exec 3<&0
-( cat <&3 >/dev/null; pkill -P $$ 2>/dev/null ) & k=$!
-"$@" </dev/null 3<&-
+"$@" </dev/null 3<&- &
+p=$!
+( while read -r _line <&3; do :; done; kill "$p" 2>/dev/null ) &
+k=$!
+wait "$p"
 s=$?
 kill "$k" 2>/dev/null
 exit "$s""#;

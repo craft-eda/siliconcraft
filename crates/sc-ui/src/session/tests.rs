@@ -816,3 +816,34 @@ fn a_supervised_forward_dies_with_the_viewer() {
     wait_for_exit(&mut sup, Duration::from_secs(5));
     assert_eq!(sup.try_wait().unwrap().and_then(|s| s.code()), Some(7));
 }
+
+/// A viewer that ends at once, before the program of the supervisor has run, still takes the
+/// program with it, and the supervisor leaves no process of its own behind (it has no `cat` and
+/// no `pkill`).
+#[test]
+fn a_viewer_that_ends_at_once_does_not_leave_the_program_running() {
+    assert!(!SUPERVISOR.contains("cat") && !SUPERVISOR.contains("pkill"));
+    let dir = tempfile::tempdir().unwrap();
+    for i in 0..12 {
+        let file = dir.path().join(format!("pid{i}"));
+        let script = format!("echo $$ > {}; exec sleep 30", file.display());
+        let (mut sup, input) = spawn_supervised("sh", &["-c".to_owned(), script]).unwrap();
+        drop(input);
+        wait_for_exit(&mut sup, Duration::from_secs(5));
+        assert!(sup.try_wait().unwrap().is_some(), "the supervisor ended");
+        // The program, if it started, is gone; if the viewer ended before it started it never ran.
+        if let Ok(text) = std::fs::read_to_string(&file)
+            && let Ok(pid) = text.trim().parse::<u32>()
+        {
+            let mut gone = false;
+            for _ in 0..100 {
+                if !alive(pid) {
+                    gone = true;
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            assert!(gone, "the program {pid} of round {i} was left running");
+        }
+    }
+}
