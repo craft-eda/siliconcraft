@@ -7,11 +7,13 @@ use sc_api::fact::Fact;
 use sc_api::knob::Knobs as _;
 use sc_core::geom::Point;
 use sc_db::PlaceStatus;
-use sc_grid::capacity::{CapacityMap, LayerInput, TRACK_FRAC_BITS};
+use sc_grid::capacity::{CapacityMap, Demand, LayerInput, TRACK_FRAC_BITS, overflow_stats};
 use sc_grid::layers::{blockers, routing_layers};
+use sc_grid::tiles::TileGrid;
 use sc_kernel::{Backend, Ctx, round_dbu};
 use sc_place::codes::{ROUTABILITY_NO_LIBRARY, ROUTABILITY_UNSUPPORTED};
 use sc_place::knobs::{PlaceGlobalKnobs, PlaceMlgKnobs, PlaceRoutabilityKnobs, PlaceTimingKnobs};
+use sc_place::rudy::{DEMAND_FRAC_BITS, rudy};
 use sc_place::{
     GpResult, Init, NetWeigher, ObjSrc, PlaceModel, RouteMap, global, global_routable, hpwl,
 };
@@ -48,7 +50,8 @@ pub struct PlaceGlobalParams {
     /// Where to start. There is no default.
     pub init: GlobalInit,
     /// The side of a square tile in microns for the congestion map of `place.routability`, the
-    /// grid cell of the router. Needed with `place.routability.enabled`, ignored without it.
+    /// grid cell of the router. Needed with `place.routability.enabled`. With all of `tile_um`,
+    /// `min_layer` and `max_layer` the output also has the congestion of the result.
     #[serde(default)]
     pub tile_um: Option<f64>,
     /// The lowest routing layer that carries capacity, by its library name. Needed with
@@ -74,6 +77,13 @@ pub struct PlaceGlobalized {
     pub overflow: f64,
     /// The half-perimeter wirelength of the committed positions, in database units.
     pub hpwl_dbu: f64,
+    /// The largest demand over capacity of a tile of the result, as `place.congestion` gives
+    /// it (`peak_utilisation`): RUDY wire demand over the free track length of the routing
+    /// layers. `null` unless the step gives `tile_um`, `min_layer` and `max_layer`.
+    pub peak_density: Option<f64>,
+    /// The RUDY demand above the capacity of the result, summed over the tiles, in um, as
+    /// `place.congestion` gives it (`overflow_um`). `null` as `peak_density`.
+    pub congestion_overflow: Option<f64>,
 }
 
 struct PlaceGlobalCmd;
@@ -190,6 +200,10 @@ params = { init = "center" }
         )
     }
 
+    #[allow(
+        clippy::too_many_lines,
+        reason = "the model, the solver, the congestion, the commit and the output in order"
+    )]
     fn run(&self, ctx: &mut Ctx, p: PlaceGlobalParams) -> Result<PlaceGlobalized, Diagnostic> {
         let mut knobs = PlaceGlobalKnobs::from_values(&ctx.env.knobs)?.global_knobs();
         knobs.mlg = PlaceMlgKnobs::from_values(&ctx.env.knobs)?.mlg_knobs();
@@ -230,8 +244,17 @@ params = { init = "center" }
             GlobalInit::Current => Init::Current,
         };
         let dynamic = weigher.as_mut().map(|w| w as &mut dyn NetWeigher);
-        let r = if knobs.routability.rounds_for(knobs.overflow_stop) {
-            let map = route_map(&snap, &model, &p, &mut ctx.env)?;
+        let routable = knobs.routability.rounds_for(knobs.overflow_stop);
+        let tiles_given = p.tile_um.is_some() && p.min_layer.is_some() && p.max_layer.is_some();
+        // The capacity is built once for the inflation rounds and for the congestion of the
+        // result. Its build is parallel per layer and tile (`CapacityMap::build`).
+        let capacity = if routable || tiles_given {
+            Some(capacity(&snap, &model, &p, &mut ctx.env)?)
+        } else {
+            None
+        };
+        let r = if let (true, Some((grid, cap))) = (routable, &capacity) {
+            let map = RouteMap::new(grid.clone(), cap.lengths(), TRACK_FRAC_BITS);
             global_routable(&model, init, &knobs, dynamic, &map, &mut ctx.env)?
         } else {
             global(&model, init, &knobs, dynamic, &mut ctx.env)?
@@ -260,6 +283,20 @@ params = { init = "center" }
             cells += 1;
         }
         let wire = hpwl(&model, &pos, &model.objs.orient);
+        // The congestion of the result, by the demand and overflow of `place.congestion`.
+        let (peak_density, congestion_overflow) = match capacity {
+            Some((grid, cap)) if tiles_given => {
+                let map = rudy(&model, &pos, &model.objs.orient, &grid)?;
+                ctx.env.job.charge(model.net_count() as u64)?;
+                let demand = Demand {
+                    values: &map.demand,
+                    frac_bits: DEMAND_FRAC_BITS,
+                };
+                let s = overflow_stats(&cap, demand, model.dbu_per_um);
+                (Some(s.peak_utilisation), Some(s.overflow_um))
+            }
+            _ => (None, None),
+        };
 
         if cells > 0 {
             let _p = ctx.env.live.phase("commit");
@@ -294,22 +331,24 @@ params = { init = "center" }
             iters: u64::try_from(r.iters).unwrap_or(u64::MAX),
             overflow: r.tau,
             hpwl_dbu: wire.dbu(),
+            peak_density,
+            congestion_overflow,
         })
     }
 }
 
-/// The congestion map of the params: the tile grid over the die and the free track length of
-/// each tile over the routing layers.
+/// The tile grid of the params over the die and the free track capacity of each tile over the
+/// routing layers.
 ///
 /// # Errors
 /// `PLC0410` without `tile_um`, `min_layer` and `max_layer`, `PLC0413` without a library; the errors of the grid, the layers
 /// and the capacity.
-fn route_map(
+fn capacity(
     snap: &sc_db::Snapshot,
     model: &PlaceModel,
     p: &PlaceGlobalParams,
     env: &mut sc_kernel::Env,
-) -> Result<RouteMap, Diagnostic> {
+) -> Result<(TileGrid, CapacityMap), Diagnostic> {
     let (Some(tile_um), Some(min), Some(max)) = (p.tile_um, &p.min_layer, &p.max_layer) else {
         return Err(Diagnostic::new(
             ROUTABILITY_UNSUPPORTED,
@@ -345,7 +384,7 @@ fn route_map(
         })
         .collect();
     let cap = CapacityMap::build(&grid, &inputs)?;
-    Ok(RouteMap::new(grid, cap.lengths(), TRACK_FRAC_BITS))
+    Ok((grid, cap))
 }
 
 /// The solver phases that have a net weigher, with the metric prefix and the iterations of
@@ -661,7 +700,7 @@ mod tests {
             max_layer: Some("met4".into()),
         };
         let mut env = sc_kernel::Env::default();
-        let e = super::route_map(&snap, &model, &p, &mut env).unwrap_err();
+        let e = super::capacity(&snap, &model, &p, &mut env).unwrap_err();
         assert_eq!(e.code().as_str(), "PLC0413");
         assert!(e.message.contains("no library"), "{}", e.message);
     }

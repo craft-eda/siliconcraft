@@ -90,6 +90,8 @@ pub struct LgStats {
     pub max_disp: f64,
     /// The number of cells that were placed.
     pub cells: u64,
+    /// The number of cells that were placed at another place than they started at.
+    pub moved: u64,
     /// The window scope: the changed cells whose window grew (the first window left a cell over
     /// the limit, or a cell without room).
     pub grown: u64,
@@ -594,6 +596,7 @@ pub fn legalize(
         total += d;
         stats.max_disp = stats.max_disp.max(d);
         stats.cells += 1;
+        stats.moved += u64::from(d > 0.0);
     }
     if stats.cells > 0 {
         #[allow(clippy::cast_precision_loss, reason = "a count for reporting")]

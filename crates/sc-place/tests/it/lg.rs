@@ -93,6 +93,7 @@ fn abacus_hand_example() {
     assert_eq!(at(&m, &pos, "d"), (13, 0));
     // Movements 2, 0, 1, 2.
     assert_eq!(stats.cells, 4);
+    assert_eq!(stats.moved, 3, "b stays");
     assert_eq!(stats.max_disp, 2.0);
     assert_eq!(stats.mean_disp, 1.25);
     assert_legal(&m, &pos, &orient);
@@ -109,6 +110,7 @@ fn cluster_merge_moves_left() {
     assert_eq!(at(&m, &pos, "a"), (8, 0));
     assert_eq!(at(&m, &pos, "b"), (12, 0));
     assert_eq!((stats.max_disp, stats.mean_disp), (2.0, 2.0));
+    assert_eq!(stats.moved, 2);
     assert_legal(&m, &pos, &orient);
 }
 
@@ -207,6 +209,7 @@ fn illegal_scope_keeps_cells_that_pass_check() {
     assert_eq!(at(&m, &pos, "d"), (8, 0));
     assert_eq!(at(&m, &pos, "z"), (20, 0));
     assert_eq!(stats.cells, 2);
+    assert_eq!(stats.moved, 2);
     assert_eq!((stats.max_disp, stats.mean_disp), (2.0, 1.5));
     assert_legal(&m, &pos, &orient);
 
@@ -256,6 +259,7 @@ fn only_scope_moves_the_named_cells_and_no_other() {
     assert_eq!(at(&m, &pos, "b"), (13, 0));
     assert_eq!(at(&m, &pos, "d"), (9, 0));
     assert_eq!(stats.cells, 1);
+    assert_eq!(stats.moved, 1);
     assert_eq!(stats.max_disp, 3.0);
     assert_legal(&m, &pos, &orient);
     // The same input under Scope::Illegal moves the legal a.
@@ -843,6 +847,13 @@ fn window_scope_neighbours_give_way_so_a_grown_cell_stays_near_its_spot() {
     );
     assert_eq!((stats.grown, stats.fallbacks), (0, 0));
     assert!(stats.cells >= 3);
+    // The cells that moved are those whose place differs from the start: d and the neighbours
+    // that gave way.
+    let differ = (0..m.objs.len())
+        .filter(|&i| pos[i] != m.objs.at[i])
+        .count();
+    assert!(differ >= 2, "{differ}");
+    assert_eq!(stats.moved, differ as u64);
     assert_legal(&m, &pos, &orient);
 }
 

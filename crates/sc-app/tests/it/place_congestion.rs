@@ -188,3 +188,34 @@ fn the_map_does_not_depend_on_the_thread_count() {
     }
     assert_eq!(texts[0], texts[1]);
 }
+
+/// `place.global` with the tile and layer params gives the congestion of its result: the very
+/// numbers `place.congestion` gives on the committed placement, and `null` without the params.
+#[test]
+fn the_global_placement_gives_the_congestion_of_its_result() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ctx = placed(dir.path());
+    let reg = standard();
+    let plain = run(&reg, "place.global", &mut ctx, json!({"init": "current"})).unwrap();
+    assert_eq!(plain["peak_density"], Value::Null);
+    assert_eq!(plain["congestion_overflow"], Value::Null);
+    ctx.db.undo().unwrap();
+    let tiles = json!({"tile_um": 5.0, "min_layer": "met2", "max_layer": "met3"});
+    let mut p = tiles.clone();
+    p["init"] = json!("current");
+    let out = run(&reg, "place.global", &mut ctx, p).unwrap();
+    let c = congestion(&mut ctx, tiles).unwrap();
+    assert!(c["peak_utilisation"].as_f64().unwrap() > 0.0);
+    assert_eq!(out["peak_density"], c["peak_utilisation"]);
+    assert_eq!(out["congestion_overflow"], c["overflow_um"]);
+    // A step with only some of the params has none.
+    ctx.db.undo().unwrap();
+    let some = run(
+        &reg,
+        "place.global",
+        &mut ctx,
+        json!({"init": "current", "tile_um": 5.0}),
+    )
+    .unwrap();
+    assert_eq!(some["peak_density"], Value::Null);
+}

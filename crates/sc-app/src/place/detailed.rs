@@ -33,6 +33,14 @@ pub struct PlaceDetailedOut {
     pub gain_dbu: f64,
     /// The half-perimeter wirelength after the run, in database units.
     pub hpwl_dbu: f64,
+    /// The number of cells that ended at another place than they started at (a cell moved in
+    /// two passes counts once, a cell back at its start not at all).
+    pub cells_moved: u64,
+    /// The mean Euclidean distance between the start and the end of the cells that moved, in
+    /// database units (0 when none moved).
+    pub mean_disp_dbu: f64,
+    /// The largest such distance, in database units.
+    pub max_disp_dbu: f64,
 }
 
 struct PlaceDetailedCmd;
@@ -130,6 +138,24 @@ command = "place.detailed"
                     && (pos[i] != model.objs.at[i] || orient[i] != model.objs.orient[i])
             })
             .collect();
+        // Serial: one step per moved cell, small against the pass that moved them.
+        let (mut cells_moved, mut total, mut max_disp) = (0u64, 0.0_f64, 0.0_f64);
+        for &i in &moved {
+            let dx = f64::from(pos[i].x) - f64::from(model.objs.at[i].x);
+            let dy = f64::from(pos[i].y) - f64::from(model.objs.at[i].y);
+            let d = dx.hypot(dy);
+            if d > 0.0 {
+                cells_moved += 1;
+                total += d;
+                max_disp = max_disp.max(d);
+            }
+        }
+        #[allow(clippy::cast_precision_loss, reason = "a count for reporting")]
+        let mean_disp_dbu = if cells_moved > 0 {
+            total / cells_moved as f64
+        } else {
+            0.0
+        };
         if !moved.is_empty() {
             let _p = ctx.env.live.phase("commit");
             let mut t = ctx.db.begin();
@@ -163,6 +189,9 @@ command = "place.detailed"
             moves: stats.moves,
             gain_dbu: stats.gain_dbu,
             hpwl_dbu: wire.dbu(),
+            cells_moved,
+            mean_disp_dbu,
+            max_disp_dbu: max_disp,
         })
     }
 }
@@ -342,7 +371,11 @@ mod tests {
         assert!(diags.is_empty(), "{diags:?}");
         assert_eq!(
             out,
-            json!({"rounds": 1, "moves": 2, "gain_dbu": 49.0, "hpwl_dbu": 121.0})
+            json!({
+                "rounds": 1, "moves": 2, "gain_dbu": 49.0, "hpwl_dbu": 121.0,
+                // a goes from 2 to 27 and b from 26 to 2; c stays.
+                "cells_moved": 2, "mean_disp_dbu": 24.5, "max_disp_dbu": 25.0
+            })
         );
         assert_eq!(
             at(&ctx, "a"),
@@ -381,12 +414,22 @@ mod tests {
         assert_eq!(out["hpwl_dbu"], 120.0);
         assert_eq!(out["rounds"], 2);
         assert_eq!(out["moves"], 4);
+        // Four moves but two cells: a and b each end away from where they started (2 and 26),
+        // c does not move.
+        let (a, b) = (at(&ctx, "a").0.x, at(&ctx, "b").0.x);
+        let (da, db) = (f64::from(a - 2).abs(), f64::from(b - 26).abs());
+        assert_eq!(out["cells_moved"], 2);
+        assert_eq!(out["max_disp_dbu"], da.max(db));
+        assert_eq!(out["mean_disp_dbu"], da.midpoint(db));
         let check = run(&reg, "place.check", &mut ctx, json!({"require": "legal"})).unwrap();
         assert_eq!(check["violations"], json!([]));
         // A second run on the result finds nothing: no move, and the epoch stays.
         let epoch = ctx.db.snapshot().epoch;
         let again = run(&reg, "place.detailed", &mut ctx, json!({})).unwrap();
         assert_eq!(again["moves"], 0);
+        assert_eq!(again["cells_moved"], 0);
+        assert_eq!(again["mean_disp_dbu"], 0.0);
+        assert_eq!(again["max_disp_dbu"], 0.0);
         assert_eq!(again["gain_dbu"], 0.0);
         assert_eq!(ctx.db.snapshot().epoch, epoch);
     }

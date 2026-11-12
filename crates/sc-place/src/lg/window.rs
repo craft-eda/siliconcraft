@@ -886,6 +886,7 @@ fn finish(
         let d = (dx * dx + dy * dy).sqrt();
         total += d;
         stats.max_disp = stats.max_disp.max(d);
+        stats.moved += u64::from(d > 0.0);
     }
     stats.cells = touched.len() as u64;
     if stats.cells > 0 {

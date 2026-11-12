@@ -67,6 +67,8 @@ pub struct PlaceLegalized {
     /// Scope `changed`: the changed cells placed on the nearest free site after the grown window
     /// (0 for the other scopes).
     pub fallbacks: u64,
+    /// The number of those cells that were placed at another place than they started at.
+    pub cells_moved: u64,
     /// The mean Euclidean movement of those cells in database units.
     pub mean_disp_dbu: f64,
     /// The largest Euclidean movement in database units.
@@ -236,6 +238,7 @@ params = { scope = "all" }
         metric("place.hpwl.dbu", wire.dbu());
         Ok(PlaceLegalized {
             cells: stats.cells,
+            cells_moved: stats.moved,
             grown: stats.grown,
             fallbacks: stats.fallbacks,
             mean_disp_dbu: stats.mean_disp,
@@ -528,10 +531,20 @@ mod tests {
         assert_eq!(before["violations"][0]["code"], "PLC0105");
         let _ = events(&mut ctx);
 
+        let start = ctx.db.snapshot();
         let out = run(&reg, "place.legalize", &mut ctx, json!({"scope": "all"})).unwrap();
         let (diags, m) = events(&mut ctx);
         assert!(diags.is_empty(), "{diags:?}");
         assert_eq!(out["cells"], 8);
+        // The cells that moved are those whose place differs from the start.
+        let end = ctx.db.snapshot();
+        let (a, b) = (&start.design.insts, &end.design.insts);
+        let differ = (0..a.len())
+            .filter(|&i| (*a.x.get(i), *a.y.get(i)) != (*b.x.get(i), *b.y.get(i)))
+            .count() as u64;
+        // Only the orientation of a5 changes: no cell moves.
+        assert_eq!(differ, 0);
+        assert_eq!(out["cells_moved"], differ);
         let mean = metric(&m, "place.lg.disp.mean");
         let max = metric(&m, "place.lg.disp.max");
         assert_eq!(out["mean_disp_dbu"], mean);
@@ -557,7 +570,52 @@ mod tests {
         )
         .unwrap();
         assert_eq!(again["cells"], 0);
+        assert_eq!(again["cells_moved"], 0);
         assert_eq!(again["max_disp_dbu"], 0.0);
+    }
+
+    /// A legal cell put on another one: `illegal` places both, and `cells_moved` and the
+    /// distances are those of the cells whose place differs between the two snapshots.
+    #[test]
+    fn the_cells_that_moved_are_counted_and_measured() {
+        let reg = standard();
+        let (mut ctx, _dir) = loaded(&reg);
+        run(&reg, "place.legalize", &mut ctx, json!({"scope": "all"})).unwrap();
+        let _ = events(&mut ctx);
+        let target = at(&ctx, "a2").0;
+        let a1 = inst(&ctx, "a1");
+        let mut t = ctx.db.begin();
+        t.place(a1, target, Orient::N, PlaceStatus::Placed).unwrap();
+        let _ = t.commit("overlap");
+        let start = ctx.db.snapshot();
+        let out = run(
+            &reg,
+            "place.legalize",
+            &mut ctx,
+            json!({"scope": "illegal"}),
+        )
+        .unwrap();
+        let end = ctx.db.snapshot();
+        let (a, b) = (&start.design.insts, &end.design.insts);
+        let dist: Vec<f64> = (0..a.len())
+            .map(|i| {
+                f64::from(*a.x.get(i) - *b.x.get(i)).hypot(f64::from(*a.y.get(i) - *b.y.get(i)))
+            })
+            .filter(|d| *d > 0.0)
+            .collect();
+        assert_ne!(dist.len(), 0);
+        assert_eq!(out["cells_moved"], dist.len() as u64);
+        assert!(out["cells"].as_u64().unwrap() >= dist.len() as u64);
+        assert_eq!(
+            out["max_disp_dbu"].as_f64().unwrap(),
+            dist.iter().copied().fold(0.0, f64::max)
+        );
+        let cells = out["cells"].as_f64().unwrap();
+        let mean = out["mean_disp_dbu"].as_f64().unwrap();
+        assert!(
+            (mean * cells - dist.iter().sum::<f64>()).abs() < 1e-9,
+            "{mean}"
+        );
     }
 
     #[test]
