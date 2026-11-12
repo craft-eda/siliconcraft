@@ -396,14 +396,14 @@ impl CoverEngine for GainEngine<'_> {
                         })
                 }
             };
+            let drive = Drive {
+                arrival_ps: fs_to_ps(arrival),
+                max_load_ff,
+            };
+            // The constant has both phases: a cell input reads the constant net, and no
+            // inverter is made for it (the cover places no gate on a constant).
             nodes.push(GainNode {
-                inputs: [
-                    Some(Drive {
-                        arrival_ps: fs_to_ps(arrival),
-                        max_load_ff,
-                    }),
-                    None,
-                ],
+                inputs: [Some(drive), (n == 0).then_some(drive)],
                 matches: Vec::new(),
             });
         }

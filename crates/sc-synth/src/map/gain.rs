@@ -1118,7 +1118,18 @@ impl Selection {
                 };
                 if top.fanin.len() < top.spec.len() {
                     let (wn, wph) = top.spec[top.fanin.len()];
-                    want = (wn, wph, top.cin + self.c2pin, top.r - top.d);
+                    // A buffer or inverter reads the other phase of its own node. Its solution
+                    // was built (forward) on one of a smaller arrival, so the fanin is held to
+                    // that arrival as well as to `R'`: with a loose `R'` the largest max load
+                    // could be a solution that itself reads this one, and the selection would
+                    // find no solution for the node it is in.
+                    let sol = &prob.fronts.front(top.node, top.phase)[top.sol as usize];
+                    let r = if matches!(sol.origin, Origin::Single { .. }) {
+                        top.r.min(sol.d_ps)
+                    } else {
+                        top.r
+                    };
+                    want = (wn, wph, top.cin + self.c2pin, r - top.d);
                     break;
                 }
                 let Some(fr) = frames.pop() else {

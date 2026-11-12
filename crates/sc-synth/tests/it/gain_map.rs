@@ -369,10 +369,10 @@ fn network(seed: u64) -> BitIr {
 fn the_cuts_are_ranked_by_arrival_under_the_class_delays() {
     // With two cuts kept per node the ranking decides which cuts the cover sees. The areas are
     // pinned for the arrival ranking (sky130 `hd`, `G` 2); the ranking by area flow gives
-    // 256.496 and 265.254 um2 on the same networks.
+    // 277.7664 um2 on the first.
     let lib = MatchLib::new(libs(), &DontUse::none()).unwrap();
     let m = model(2.0);
-    for (seed, area) in [(4u64, 266.5056), (10, 242.7328)] {
+    for (seed, area) in [(4u64, 276.5152), (10, 222.7136)] {
         let ir = network(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
         let mut db = new_db();
         let mut t = db.begin();
@@ -436,4 +436,38 @@ fn the_gain_kind_without_the_engine_data_is_an_error_and_the_area_map_is_untouch
 fn a_global_gain_that_is_not_valid_is_refused_by_the_model() {
     let e = GainModel::new(libs(), &DontUse::none(), &GainExclude::none(), 0.0).unwrap_err();
     assert_eq!(e[0].code().as_str(), "SYN0434");
+}
+
+#[test]
+fn a_design_maps_with_one_and_two_cuts_per_node_and_the_netlist_is_proved() {
+    // The trivial cut of every node is always there, so a node always has a solution. A loose
+    // required time lets the selection ask for the inverter pair (a buffer) of the other phase
+    // at a delay above that of the solution that reads it: it must not read itself.
+    let (ir, _) = design();
+    let lib = MatchLib::new(libs(), &DontUse::none()).unwrap();
+    let m = model(2.0);
+    for keep in [1u16, 2] {
+        let mut db = new_db();
+        let mut t = db.begin();
+        let opts = MapOpts {
+            priority_cuts: keep,
+            ..gain_opts()
+        };
+        let mapped = map_design_gain(
+            &ir,
+            &lib,
+            libs(),
+            &opts,
+            &mut t,
+            &GainRun {
+                model: &m,
+                times: &[],
+                drives: &[],
+            },
+            &|_, _| {},
+        )
+        .unwrap_or_else(|d| panic!("{keep} cuts: {d:#?}"));
+        let _ = t.commit("map");
+        check(&ir, &db, &mapped.stats);
+    }
 }
