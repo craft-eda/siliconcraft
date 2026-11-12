@@ -40,9 +40,9 @@ const BENCH_PACKAGES: [(&str, &str); 6] = [
 /// The packages that only `nix develop .#ref` needs: the external timing references
 /// (`OpenSTA`, `OpenROAD`), the reference synthesis tools (Yosys, kepler-formal), the sign-off
 /// checker rIC3 with the PDK clock gate model it is checked against, and the RTL of the pinned
-/// gate-level designs (Ibex and `common_cells`), and the PULP suite, whose elaboration flow
-/// Yosys runs.
-const REF_PACKAGES: [(&str, &str); 10] = [
+/// gate-level designs (Ibex and `common_cells`), and the PULP and rtl-bench suites, whose
+/// elaboration flow Yosys runs.
+const REF_PACKAGES: [(&str, &str); 11] = [
     (".#opensta", "opensta"),
     (".#openroad", "openroad"),
     (".#yosys", "yosys"),
@@ -52,14 +52,15 @@ const REF_PACKAGES: [(&str, &str); 10] = [
     (".#ibex-src", "ibex-src"),
     (".#common-cells-src", "common-cells-src"),
     (".#pulp-bench", "pulp-bench"),
+    (".#rtl-bench", "rtl-bench"),
     (".#equiv-tools", "equiv-tools"),
 ];
 
 /// The packages that only `nix develop .#synth` needs: the pinned workers (slang), the
 /// equivalence tools (the slang driver, certifaiger with `CaDiCaL` and lrat-trim; the manifest
 /// roots their closure) and the RTL corpus (Ibex, the EPFL suite, sv-tests, `common_cells` and
-/// the PULP suite).
-const SYNTH_PACKAGES: [(&str, &str); 7] = [
+/// the PULP and rtl-bench suites).
+const SYNTH_PACKAGES: [(&str, &str); 8] = [
     (".#sc-workers", "sc-workers"),
     (".#equiv-tools", "equiv-tools"),
     (".#ibex-src", "ibex-src"),
@@ -67,6 +68,7 @@ const SYNTH_PACKAGES: [(&str, &str); 7] = [
     (".#sv-tests", "sv-tests"),
     (".#common-cells-src", "common-cells-src"),
     (".#pulp-bench", "pulp-bench"),
+    (".#rtl-bench", "rtl-bench"),
 ];
 
 /// The packages that `--gcroots` roots: those of CI, with `bench` also those of the
@@ -157,7 +159,8 @@ mod tests {
                 "epfl",
                 "sv-tests",
                 "common-cells-src",
-                "pulp-bench"
+                "pulp-bench",
+                "rtl-bench"
             ]
         );
     }
@@ -182,6 +185,7 @@ mod tests {
                 "ibex-src",
                 "common-cells-src",
                 "pulp-bench",
+                "rtl-bench",
                 "equiv-tools"
             ]
         );
