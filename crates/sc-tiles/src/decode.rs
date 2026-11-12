@@ -63,21 +63,24 @@ pub enum DecodeError {
     Invalid(&'static str),
 }
 
-struct Reader<'a> {
+pub(crate) struct Reader<'a> {
     b: &'a [u8],
     pos: usize,
 }
 
 impl<'a> Reader<'a> {
-    fn left(&self) -> usize {
+    pub(crate) fn new(b: &'a [u8]) -> Self {
+        Reader { b, pos: 0 }
+    }
+    pub(crate) fn left(&self) -> usize {
         self.b.len() - self.pos
     }
-    fn u8(&mut self) -> Result<u8, DecodeError> {
+    pub(crate) fn u8(&mut self) -> Result<u8, DecodeError> {
         let v = *self.b.get(self.pos).ok_or(DecodeError::Truncated)?;
         self.pos += 1;
         Ok(v)
     }
-    fn take(&mut self, n: usize) -> Result<&'a [u8], DecodeError> {
+    pub(crate) fn take(&mut self, n: usize) -> Result<&'a [u8], DecodeError> {
         if n > self.left() {
             return Err(DecodeError::Truncated);
         }
@@ -85,7 +88,7 @@ impl<'a> Reader<'a> {
         self.pos += n;
         Ok(s)
     }
-    fn varint(&mut self) -> Result<u64, DecodeError> {
+    pub(crate) fn varint(&mut self) -> Result<u64, DecodeError> {
         let mut v = 0u64;
         for i in 0..10 {
             let b = self.u8()?;
@@ -103,11 +106,11 @@ impl<'a> Reader<'a> {
         }
         Err(DecodeError::Varint)
     }
-    fn signed(&mut self) -> Result<i64, DecodeError> {
+    pub(crate) fn signed(&mut self) -> Result<i64, DecodeError> {
         let v = self.varint()?;
         Ok(((v >> 1) as i64) ^ -((v & 1) as i64))
     }
-    fn count(&mut self, per_item: usize, limit: usize) -> Result<usize, DecodeError> {
+    pub(crate) fn count(&mut self, per_item: usize, limit: usize) -> Result<usize, DecodeError> {
         let n = self.varint()?;
         let ok = usize::try_from(n)
             .ok()
@@ -249,6 +252,11 @@ pub fn decode_raw(raw: &[u8], limits: &Limits) -> Result<Tile, DecodeError> {
 /// # Errors
 /// A [`DecodeError`] for any malformed input.
 pub fn decode(bytes: &[u8], limits: &Limits) -> Result<Tile, DecodeError> {
+    decode_raw(&inflate(bytes, limits)?, limits)
+}
+
+/// The payload of a compressed frame, at most `limits.max_decompressed` bytes.
+pub(crate) fn inflate(bytes: &[u8], limits: &Limits) -> Result<Vec<u8>, DecodeError> {
     let frame = zstd::zstd_safe::find_frame_compressed_size(bytes)
         .map_err(|code| DecodeError::Frame(zstd::zstd_safe::get_error_name(code).to_owned()))?;
     if frame != bytes.len() {
@@ -281,5 +289,5 @@ pub fn decode(bytes: &[u8], limits: &Limits) -> Result<Tile, DecodeError> {
     if raw.len() as u64 > cap {
         return Err(DecodeError::TooLarge);
     }
-    decode_raw(&raw, limits)
+    Ok(raw)
 }

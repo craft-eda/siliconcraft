@@ -9,9 +9,11 @@
 mod build;
 mod container;
 mod content_id;
+mod ctree_tile;
 mod fuzz;
 mod grid;
 mod layers;
+mod lazy_group;
 mod raster_area;
 mod report;
 mod roundtrip;

@@ -60,6 +60,20 @@ pub fn meta_reply(archive: &Archive) -> Response<Full<Bytes>> {
     r
 }
 
+/// What a lazily built group answers for a tile.
+pub enum Lazy {
+    /// The group does not exist: 404.
+    Unknown,
+    /// The group has nothing in the tile: 204.
+    Empty,
+    /// The blob of the tile.
+    Blob(Vec<u8>),
+    /// The content is in use by another request: 503, ask again.
+    Busy,
+    /// The content could not be made: 500.
+    Failed,
+}
+
 /// The reply to `GET /v1/t/{cid}/{group}/{z}/{x}/{y}`: 200 with the blob, 304 for a fresh `ETag`,
 /// 204 for a blob the pyramid does not have (empty), 404 for another content id or a bad address.
 /// `cid` is the content id of the request and `rest` the four address parts (group, z, x, y). `if_none_match` is the request header, if any.
@@ -70,8 +84,52 @@ pub fn tile_reply(
     rest: &[&str],
     if_none_match: Option<&str>,
 ) -> Response<Full<Bytes>> {
+    tile_reply_with(archive, cid, rest, if_none_match, &|_, _| Lazy::Unknown)
+}
+
+/// [`tile_reply`] for a pyramid that also has groups built on request: a group that is not `p` or
+/// a layer index (such as `ctree-<build>`) is given to `lazy` with the tile, and its answer is
+/// served the same way: the blob hash is the `ETag`, the reply is cacheable, an empty tile is 204.
+/// A group built on request is named by everything its content depends on, so a name never
+/// stands for two contents.
+#[must_use]
+pub fn tile_reply_with(
+    archive: &Archive,
+    cid: &str,
+    rest: &[&str],
+    if_none_match: Option<&str>,
+    lazy: &dyn Fn(&str, TileId) -> Lazy,
+) -> Response<Full<Bytes>> {
     if !cid.eq_ignore_ascii_case(&hex(&archive.meta().content_id)) {
         return reply(StatusCode::NOT_FOUND, "unknown content id\n");
+    }
+    if let [g, z, x, y] = rest
+        && crate::parse_group(g).is_none()
+    {
+        let id = (|| {
+            Some(TileId {
+                z: z.parse().ok()?,
+                x: x.parse().ok()?,
+                y: y.parse().ok()?,
+            })
+        })();
+        let Some(id) = id else {
+            return reply(StatusCode::NOT_FOUND, "bad tile address\n");
+        };
+        return match lazy(g, id) {
+            Lazy::Unknown => reply(StatusCode::NOT_FOUND, "bad tile address\n"),
+            Lazy::Empty => empty_reply(),
+            Lazy::Busy => reply(StatusCode::SERVICE_UNAVAILABLE, "busy, ask again\n"),
+            Lazy::Failed => reply(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "the tile could not be made\n",
+            ),
+            Lazy::Blob(b) => {
+                let mut hash = [0u8; 16];
+                hash.copy_from_slice(&blake3::hash(&b).as_bytes()[..16]);
+                blob_reply(&b, &hash, if_none_match)
+            }
+        };
     }
     let Some((group, id)) = tile_id(rest) else {
         return reply(StatusCode::NOT_FOUND, "bad tile address\n");
@@ -79,15 +137,23 @@ pub fn tile_reply(
     let (Some(bytes), Some(hash)) = (archive.get(id, group), archive.hash(id, group)) else {
         // An empty tile is an answer of the pyramid (204), not a missing address (404), so a
         // client that asks an id the server no longer has can tell the two apart.
-        let mut r = Response::new(Full::new(Bytes::new()));
-        *r.status_mut() = StatusCode::NO_CONTENT;
-        r.headers_mut().insert(
-            CACHE_CONTROL,
-            hyper::header::HeaderValue::from_static(IMMUTABLE),
-        );
-        return r;
+        return empty_reply();
     };
-    let etag = format!("\"{}\"", hex(&hash));
+    blob_reply(bytes, &hash, if_none_match)
+}
+
+fn empty_reply() -> Response<Full<Bytes>> {
+    let mut r = Response::new(Full::new(Bytes::new()));
+    *r.status_mut() = StatusCode::NO_CONTENT;
+    r.headers_mut().insert(
+        CACHE_CONTROL,
+        hyper::header::HeaderValue::from_static(IMMUTABLE),
+    );
+    r
+}
+
+fn blob_reply(bytes: &[u8], hash: &[u8; 16], if_none_match: Option<&str>) -> Response<Full<Bytes>> {
+    let etag = format!("\"{}\"", hex(hash));
     let fresh = if_none_match.is_some_and(|v| v == "*" || v.split(',').any(|t| t.trim() == etag));
     let mut r = if fresh {
         let mut r = Response::new(Full::new(Bytes::new()));
