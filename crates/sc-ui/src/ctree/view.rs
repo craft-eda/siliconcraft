@@ -299,8 +299,9 @@ fn hierarchy(ui: &mut Ui, ct: &mut ClockTree) {
         selected,
         kit::table::DENSE_ROW_HEIGHT,
         kit::table::Opts {
-            fit_rows: Some(nodes.len().clamp(1, 14)),
+            fit_rows: None,
             band: None,
+            natural: true,
             headerless: true,
             passive: false,
         },

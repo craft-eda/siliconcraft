@@ -83,6 +83,9 @@ pub struct Opts<'a> {
     pub band: Option<&'a dyn Fn(usize) -> bool>,
     /// No header row: a table of key and value rows.
     pub headerless: bool,
+    /// The table is as high as all its rows, with no scroll area of its own: the panel that holds
+    /// it scrolls as a whole.
+    pub natural: bool,
     /// The rows are not click targets: no pointing hand, no click (a table of figures).
     pub passive: bool,
 }
@@ -149,7 +152,9 @@ pub fn table_with(
         .sense(Sense::click())
         .auto_shrink([false, opts.fit_rows.is_some()])
         .cell_layout(Layout::left_to_right(Align::Center));
-    if let Some(n) = opts.fit_rows {
+    if opts.natural {
+        builder = builder.vscroll(false);
+    } else if let Some(n) = opts.fit_rows {
         // The rows and the space between them: a table that is as high as its rows shows all of
         // them, nothing is cut at the end.
         let each = row_height + spacing;
@@ -195,20 +200,26 @@ pub fn table_with(
                 // The selected row is shaded below, in the one subtle style of every table.
                 let is_selected = selected == Some(i);
                 let is_band = opts.band.is_some_and(|b| b(i));
-                let mut band_slot = None;
                 for (ci, col) in cols.iter().enumerate() {
                     let right = col.right;
                     row.col(|ui| {
                         // A row is a click target: its text is not selectable.
                         ui.style_mut().interaction.selectable_labels = false;
-                        // The shape under the cells: the band of a header row, or the zebra of
-                        // every second row, set once the row is as wide as it gets.
-                        if (is_band || is_selected || i % 2 == 1) && ci == 0 {
-                            // Under the cells of the row; the band itself is set below, once
-                            // the row is as wide as it gets.
-                            let p = ui.painter().clone();
-                            let at = p.add(egui::Shape::Noop);
-                            band_slot = Some((p, at));
+                        // The shading of the row is behind each of its cells, whole cell and the
+                        // space around it, so it spans the width of the row.
+                        if is_band || is_selected || i % 2 == 1 {
+                            let sp = ui.spacing().item_spacing;
+                            ui.painter().rect_filled(
+                                ui.max_rect().expand2(sp * 0.5),
+                                0.0,
+                                if is_band {
+                                    t.panel_darker
+                                } else if is_selected {
+                                    selected_fill(&t)
+                                } else {
+                                    zebra(&t)
+                                },
+                            );
                         }
                         if right {
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -220,22 +231,6 @@ pub fn table_with(
                     });
                 }
                 let r = row.response();
-                if let Some((p, at)) = band_slot {
-                    p.with_clip_rect(r.rect.expand2(Vec2::new(4.0, 0.0))).set(
-                        at,
-                        egui::Shape::rect_filled(
-                            r.rect.expand2(Vec2::new(4.0, 0.0)),
-                            0.0,
-                            if is_band {
-                                t.panel_darker
-                            } else if is_selected {
-                                selected_fill(&t)
-                            } else {
-                                zebra(&t)
-                            },
-                        ),
-                    );
-                }
                 if !opts.passive && r.hovered() {
                     out.hovered = Some(i);
                     r.ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -280,8 +275,9 @@ pub fn key_values(ui: &mut Ui, id: &str, rows: &[(&str, &str)], selected: Option
         selected,
         DENSE_ROW_HEIGHT,
         Opts {
-            fit_rows: Some(rows.len().max(1)),
+            fit_rows: None,
             band: None,
+            natural: true,
             headerless: true,
             passive: true,
         },
@@ -672,8 +668,8 @@ mod tests {
         // Rows 1 and 3 (every second) are shaded, with the colour of every table.
         assert_eq!(
             fills.iter().filter(|f| **f == zebra(&t)).count(),
-            2,
-            "{fills:?}"
+            4,
+            "a shade for the key and one for the value of each shaded row: {fills:?}"
         );
     }
 
@@ -714,5 +710,65 @@ mod tests {
             used >= 9.0 * DENSE_ROW_HEIGHT,
             "{used}: all nine rows are in the height"
         );
+    }
+
+    /// The shading of a row spans the key and the value, the whole width of the table, and a
+    /// table of key and value rows has no scroll area of its own: with more rows than the screen
+    /// holds it is as high as all of them.
+    #[test]
+    fn the_zebra_spans_the_row_and_a_key_value_table_makes_no_scroll_area() {
+        fn rects(s: &egui::Shape, fill: egui::Color32, out: &mut Vec<Rect>) {
+            match s {
+                egui::Shape::Rect(r) if r.fill == fill => out.push(r.rect),
+                egui::Shape::Vec(v) => v.iter().for_each(|x| rects(x, fill, out)),
+                _ => {}
+            }
+        }
+        let ctx = egui::Context::default();
+        let t = tokens(&ctx);
+        let mut used = 0.0;
+        let mut width = 0.0;
+        let mut full = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(300.0, 200.0))),
+                ..egui::RawInput::default()
+            },
+            |ui| {
+                let start = ui.cursor().top();
+                let rows: Vec<(&str, &str)> = (0..60).map(|_| ("key", "value")).collect();
+                let _ = key_values(ui, "kv-natural", &rows, None);
+                used = ui.min_rect().bottom() - start;
+                width = ui.available_width();
+            },
+        );
+        full.textures_delta.clear();
+        let mut z = Vec::new();
+        for c in &full.shapes {
+            rects(&c.shape, zebra(&t), &mut z);
+        }
+        assert_ne!(z.len(), 0);
+        // The shading of the rows reaches from the left of the table to its right edge, and
+        // the key and the value cells meet: no gap in the middle.
+        let left = z.iter().map(Rect::left).fold(f32::MAX, f32::min);
+        let right = z.iter().map(Rect::right).fold(f32::MIN, f32::max);
+        assert!(
+            left <= 8.0 && right >= width - 8.0,
+            "{left} .. {right} of {width}"
+        );
+        let first_row: Vec<&Rect> = z
+            .iter()
+            .filter(|r| (r.center().y - z[0].center().y).abs() < 1.0)
+            .collect();
+        assert_eq!(
+            first_row.len(),
+            2,
+            "one shade for the key and one for the value"
+        );
+        assert!(
+            first_row[0].right() >= first_row[1].left() - 1.0
+                || first_row[1].right() >= first_row[0].left() - 1.0
+        );
+        // 60 rows in a 200 point screen: all of them are in the height, there is no scroll area.
+        assert!(used >= 60.0 * DENSE_ROW_HEIGHT, "{used}");
     }
 }
