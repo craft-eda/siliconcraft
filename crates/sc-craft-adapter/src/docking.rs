@@ -25,10 +25,11 @@ pub enum Panel {
     TimingPaths,
     SlackHistogram,
     PathInspector,
+    ClockTree,
 }
 
 impl Panel {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::Canvas,
         Self::Layers,
         Self::Hierarchy,
@@ -40,6 +41,7 @@ impl Panel {
         Self::TimingPaths,
         Self::SlackHistogram,
         Self::PathInspector,
+        Self::ClockTree,
     ];
 
     #[must_use]
@@ -56,6 +58,7 @@ impl Panel {
             Self::TimingPaths => "Timing Paths",
             Self::SlackHistogram => "Slack Histogram",
             Self::PathInspector => "Path Inspector",
+            Self::ClockTree => "Clock Tree",
         }
     }
 
@@ -73,6 +76,7 @@ impl Panel {
             Self::TimingPaths => "timingPaths",
             Self::SlackHistogram => "slackHistogram",
             Self::PathInspector => "pathInspector",
+            Self::ClockTree => "clockTree",
         }
     }
 
@@ -90,6 +94,7 @@ impl Panel {
             Self::Console => "square-dashed",
             Self::TimingPaths => "eda-timing-path",
             Self::PathInspector => "route",
+            Self::ClockTree => "clock",
         }
     }
 }
@@ -118,6 +123,7 @@ pub fn default_layout() -> Layout<Panel> {
             panels: vec![
                 Panel::TimingPaths,
                 Panel::SlackHistogram,
+                Panel::ClockTree,
                 Panel::Diagnostics,
                 Panel::History,
                 Panel::Metrics,
