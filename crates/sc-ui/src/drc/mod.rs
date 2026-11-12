@@ -99,6 +99,10 @@ pub struct Drc {
     pub hidden: BTreeSet<String>,
     /// The marker layer is on.
     pub layer_on: bool,
+    /// The bin whose card is shown: its box in DBU and its counts.
+    pub card: Option<([i32; 4], sc_tiles::drc::Bin)>,
+    /// The pointer is on the card of the bin.
+    pub card_hovered: bool,
     zoom: Option<[i32; 4]>,
     raise: bool,
     want_run: bool,
@@ -141,6 +145,8 @@ impl Drc {
             in_view: None,
             hidden: BTreeSet::new(),
             layer_on: true,
+            card: None,
+            card_hovered: false,
             zoom: None,
             raise: false,
             want_run: false,

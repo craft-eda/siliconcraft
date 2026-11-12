@@ -904,7 +904,8 @@ pub fn show(
     } else {
         None
     };
-    let _ = crate::drc::tilelayer::hud(ui, rect, c, overlay_style, bin_hover, plan.z);
+    crate::drc::tilelayer::follow_card(&mut c.drc, bin_hover);
+    crate::drc::tilelayer::hud(ui, rect, c, overlay_style, plan.z);
     crate::netdraw::over(&painter, rect, c, overlay_style);
     crate::timing::view::over(&painter, rect, c, overlay_style);
     let instance_names = c.labels && labels_active(plan.z, world.zmax, plan.sharp);

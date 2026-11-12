@@ -218,32 +218,16 @@ pub fn over(painter: &egui::Painter, rect: Rect, c: &Connected, style: OverlaySt
     }
 }
 
-/// What the HUD of the layer did.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct HudOut {
-    /// The card of a bin is under the pointer (it holds the card open).
-    pub card_hovered: bool,
-}
-
-/// The HUD of the layer: at fine zoom the markers in view with Previous and Next; at far zoom the
-/// legend of the bins and the card of the bin under the pointer with its filter button. `hover`
-/// is the bin under the pointer, `z` the level drawn.
-pub fn hud(
-    ui: &mut Ui,
-    rect: Rect,
-    c: &mut Connected,
-    style: OverlayStyle,
-    hover: Option<([i32; 4], sc_tiles::drc::Bin)>,
-    z: u8,
-) -> HudOut {
-    let mut out = HudOut::default();
+/// The HUD of the layer: the scale bar; at fine zoom the markers in view with Previous and
+/// Next; at far zoom the legend of the bins and the card of the bin under the pointer with its
+/// filter button. The card stays while the pointer is on it, so its button can be reached. `z`
+/// is the level drawn.
+pub fn hud(ui: &mut Ui, rect: Rect, c: &mut Connected, style: OverlayStyle, z: u8) {
     if !layer_on(&c.drc) {
-        return out;
+        return;
     }
     let tok = crate::kit::tokens(ui.ctx());
     let dbu = dbu_of(c);
-    let bins = bins_shown(c.cam.scale, dbu);
-    // The scale bar at the bottom left, at every zoom.
     let _ = crate::kit::hud::scale_bar(
         ui.painter(),
         Pos2::new(rect.left() + 18.0, rect.bottom() - 24.0),
@@ -252,54 +236,71 @@ pub fn hud(
         tok.text,
         style.back,
     );
-    if bins {
-        let max = max_bin(c, z);
-        let stops = [
-            style.alert.gamma_multiply(0.1),
-            style.alert.gamma_multiply(0.55),
-            style.alert,
-        ];
-        let _ = crate::kit::hud::scale_legend(
-            ui.painter(),
-            Pos2::new(rect.left() + 190.0, rect.bottom() - 24.0),
-            "Markers per bin",
-            "1",
-            &crate::kit::axis::group(max),
-            "",
-            &stops,
-            tok.text,
-            tok.text_dim,
-            style.back,
-        );
-        if let Some((r, b)) = hover {
-            let (place, counts) = bin_text(&c.drc, r, &b, dbu);
-            let at = crate::canvas::rect_of(rect, &c.cam, r)
-                .map_or(rect.center(), |x| Pos2::new(x.right() + 8.0, x.top()));
-            #[expect(deprecated, reason = "Area identity must remain stable between frames")]
-            let id = egui::Id::new("drc-bin-card");
-            let resp = egui::Area::new(id)
-                .fixed_pos(at)
-                .order(egui::Order::Foreground)
-                .show(ui.ctx(), |ui| {
-                    egui::Frame::popup(ui.style()).show(ui, |ui| {
-                        ui.set_max_width(260.0);
-                        ui.label(
-                            egui::RichText::new(&place)
-                                .font(crate::kit::mono(11.0))
-                                .color(tok.text_strong),
-                        );
-                        ui.label(egui::RichText::new(&counts).size(11.5).color(tok.text));
-                        if ui.small_button("Filter list to this bin").clicked() {
-                            c.drc.filter_within(Some(r));
-                            c.drc.want_raise();
-                        }
-                    });
-                });
-            out.card_hovered = resp.response.hovered();
-        }
-        return out;
+    if bins_shown(c.cam.scale, dbu) {
+        hud_bins(ui, rect, c, style, z);
+    } else {
+        c.drc.card = None;
+        hud_in_view(ui, rect, c);
     }
-    // Fine zoom: the markers in view and the steps through them, at the top right.
+}
+
+/// The legend of the bins and the card of the bin of `Drc::card`.
+fn hud_bins(ui: &mut Ui, rect: Rect, c: &mut Connected, style: OverlayStyle, z: u8) {
+    let tok = crate::kit::tokens(ui.ctx());
+    let dbu = dbu_of(c);
+    let max = max_bin(c, z);
+    let stops = [
+        style.alert.gamma_multiply(0.1),
+        style.alert.gamma_multiply(0.55),
+        style.alert,
+    ];
+    let _ = crate::kit::hud::scale_legend(
+        ui.painter(),
+        Pos2::new(rect.left() + 190.0, rect.bottom() - 24.0),
+        "Markers per bin",
+        "1",
+        &crate::kit::axis::group(max),
+        "",
+        &stops,
+        tok.text,
+        tok.text_dim,
+        style.back,
+    );
+    let Some((r, b)) = c.drc.card.clone() else {
+        c.drc.card_hovered = false;
+        return;
+    };
+    let (place, counts) = bin_text(&c.drc, r, &b, dbu);
+    let at = crate::canvas::rect_of(rect, &c.cam, r)
+        .map_or(rect.center(), |x| Pos2::new(x.right() + 2.0, x.top()));
+    #[expect(deprecated, reason = "Area identity must remain stable between frames")]
+    let id = egui::Id::new("drc-bin-card");
+    let mut filter = false;
+    let resp = egui::Area::new(id)
+        .fixed_pos(at)
+        .order(egui::Order::Foreground)
+        .show(ui.ctx(), |ui| {
+            egui::Frame::popup(ui.style()).show(ui, |ui| {
+                ui.set_max_width(260.0);
+                ui.label(
+                    egui::RichText::new(&place)
+                        .font(crate::kit::mono(11.0))
+                        .color(tok.text_strong),
+                );
+                ui.label(egui::RichText::new(&counts).size(11.5).color(tok.text));
+                filter = ui.small_button("Filter list to this bin").clicked();
+            });
+        });
+    c.drc.card_hovered = resp.response.contains_pointer();
+    if filter {
+        c.drc.filter_within(Some(r));
+        c.drc.want_raise();
+    }
+}
+
+/// The markers in view and the steps through them, at the top right.
+fn hud_in_view(ui: &mut Ui, rect: Rect, c: &mut Connected) {
+    let tok = crate::kit::tokens(ui.ctx());
     let n = c.drc.in_view.as_ref().map(|v| v.count);
     #[expect(deprecated, reason = "Area identity must remain stable between frames")]
     let id = egui::Id::new("drc-in-view");
@@ -340,13 +341,41 @@ pub fn hud(
                     });
                 });
         });
-    out
+}
+
+/// The card of a bin follows the pointer: the bin under it, kept while the pointer is on the
+/// card, dropped otherwise.
+pub fn follow_card(d: &mut Drc, hover: Option<([i32; 4], sc_tiles::drc::Bin)>) {
+    match hover {
+        Some(h) => d.card = Some(h),
+        None if !d.card_hovered => d.card = None,
+        None => {}
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::drc::wire::{CheckOut, RuleCount};
+
+    #[test]
+    fn the_card_of_a_bin_stays_while_the_pointer_is_on_it() {
+        let mut d = Drc::new("c");
+        let bin = sc_tiles::drc::Bin {
+            at: [1, 2],
+            counts: vec![(0, 3)],
+        };
+        follow_card(&mut d, Some(([40, 80, 80, 120], bin.clone())));
+        assert!(d.card.is_some());
+        // The pointer left the bin for the card: the card stays.
+        d.card_hovered = true;
+        follow_card(&mut d, None);
+        assert!(d.card.is_some());
+        // The pointer left both: the card goes.
+        d.card_hovered = false;
+        follow_card(&mut d, None);
+        assert_eq!(d.card, None);
+    }
 
     #[test]
     fn the_bins_are_drawn_below_two_points_per_um() {
