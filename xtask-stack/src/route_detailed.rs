@@ -79,11 +79,7 @@ fn flow(
         &json!({"tile_um": g.tile_um, "min_layer": g.min_layer, "max_layer": g.max_layer}),
     )?;
     t += &step_text("write_guides", "io.write_guides", &json!({"out": guides}))?;
-    t += &step_text(
-        "detailed",
-        "route.detailed",
-        &json!({"times_out": format!("{routed}.times.tsv")}),
-    )?;
+    t += &step_text("detailed", "route.detailed", &json!({}))?;
     t += &step_text(
         "write",
         "io.write_def",
@@ -278,21 +274,6 @@ fn step_wall_ms(path: &Path) -> f64 {
     end - before
 }
 
-/// The `route` phases of a times file: wall, busy and one-thread milliseconds.
-fn route_times(path: &Path) -> (f64, f64, f64) {
-    let text = std::fs::read_to_string(path).unwrap_or_default();
-    let (mut w, mut b, mut o) = (0.0, 0.0, 0.0);
-    for line in text.lines().skip(1) {
-        let f: Vec<&str> = line.split('\t').collect();
-        if matches!(f.first(), Some(&"route" | &"repair")) && f.len() >= 4 {
-            w += f[1].parse::<f64>().unwrap_or(0.0);
-            b += f[2].parse::<f64>().unwrap_or(0.0);
-            o += f[3].parse::<f64>().unwrap_or(0.0);
-        }
-    }
-    (w, b, o)
-}
-
 /// Runs the comparison.
 ///
 /// # Errors
@@ -362,18 +343,16 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<()> {
                 std::fs::write(work.join("iterations.tsv"), our_iterations(&mx))?;
             }
             let get = |n: &str| mx.iter().find(|x| x.0 == n).map_or(0.0, |x| x.2);
-            let (w, b, one) = route_times(&work.join(format!("{routed}.times.tsv")));
             let step_ms = step_wall_ms(&work.join(format!("run-{t}")).join("live.jsonl"));
             let detail = format!(
-                "detailed_ms={step_ms:.0} opens={} ours={} wire_um={:.0} vias={} windows={} colours={} efficiency={:.2} one={:.2}",
+                "detailed_ms={step_ms:.0} opens={} ours={} wire_um={:.0} vias={} windows={} colours={} efficiency={:.2}",
                 get("route.detailed.opens"),
                 get("route.detailed.violations"),
                 get("route.detailed.wire_dbu") / 1000.0,
                 get("route.detailed.vias"),
                 get("route.detailed.windows"),
                 get("route.detailed.colours"),
-                b / (w.max(1e-9) * f64::from(t)),
-                one / w.max(1e-9),
+                m.cpu_s / (m.wall_s.max(1e-9) * f64::from(t)),
             );
             let _ = writeln!(
                 report,
