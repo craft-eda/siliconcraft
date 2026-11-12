@@ -32,8 +32,6 @@ pub const LEFT: f32 = 44.0;
 pub const STRIP: f32 = 118.0;
 /// How near the pointer must be to a glyph to pick it, in points.
 pub const PICK: f32 = 11.0;
-/// The least width of a collapsed slot on the screen, in points: its first line of text fits.
-pub const MIN_SLOT_PX: f32 = 66.0;
 /// The width a collapsed slot needs for its second line of text (the buffers), in points.
 pub const SECOND_LINE_PX: f32 = 62.0;
 /// The opacity of the nodes outside the selected subtree.
@@ -99,9 +97,9 @@ impl Frame {
         Camera {
             y_scale: h / ns,
             y_off: TOP,
-            // Narrower than the label of a collapsed slot is no use: the diagram then reaches past
-            // the view and pans.
-            x_scale: (w / l.width.max(1.0)).max(MIN_SLOT_PX / super::layout::COLLAPSED_SLOTS),
+            // Every slot is in the view after a fit: a slot too narrow for its labels gives them up
+            // (a count alone, then none), and the tooltip has them.
+            x_scale: (w / l.width.max(1.0)).max(1.0),
             x_off: 10.0,
             fit: false,
         }
@@ -290,6 +288,14 @@ struct Block {
     lines: Vec<(String, Color32)>,
     /// The dashed box of the slot.
     own: Rect,
+    /// The count of sinks alone, for a slot too narrow for its words.
+    compact: String,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Why each attempt to place a label failed, for the message of a test that misses one.
+    static DROPS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// A text waiting for its place: where it belongs, and a box that becomes an obstacle once the
@@ -335,11 +341,33 @@ impl Placer {
 
     /// Whether `r` is inside the area and meets nothing taken but `own`.
     fn free_except(&self, r: Rect, own: Option<Rect>) -> bool {
-        self.area.contains_rect(r)
+        let free = self.area.contains_rect(r)
             && !self
                 .taken
                 .iter()
-                .any(|t| Some(*t) != own && t.shrink(0.5).intersects(r))
+                .any(|t| Some(*t) != own && t.shrink(0.5).intersects(r));
+        #[cfg(test)]
+        if !free {
+            let why = if self.area.contains_rect(r) {
+                let t = self
+                    .taken
+                    .iter()
+                    .find(|t| Some(**t) != own && t.shrink(0.5).intersects(r));
+                format!("meets {t:?}")
+            } else {
+                format!("leaves the area {:?}", self.area)
+            };
+            DROPS.with(|d| d.borrow_mut().push(format!("{r:?} {why}")));
+        }
+        free
+    }
+
+    /// The lowest edge of what is taken: a label with a leader goes under all of it.
+    fn floor(&self) -> f32 {
+        self.taken
+            .iter()
+            .map(Rect::bottom)
+            .fold(self.area.top(), f32::max)
     }
 
     /// Draws the lines of a block together or not at all: each line is `step` points under the
@@ -824,6 +852,7 @@ pub fn show(ui: &mut Ui, ct: &mut ClockTree, style: &OverlayStyle) -> Output {
                     below: f.y(mx) + 14.0,
                     lines,
                     own: r,
+                    compact: axis::group(s.agg.sinks),
                 });
                 if wide >= SECOND_LINE_PX {
                     pending.push(Pending {
@@ -957,12 +986,15 @@ pub fn show(ui: &mut Ui, ct: &mut ClockTree, style: &OverlayStyle) -> Output {
     }
     for b in &blocks {
         let n = b.lines.len();
+        let compact = [(b.compact.clone(), b.lines[0].1)];
         let up = |k: usize| b.above - if k > 1 { 14.0 } else { 0.0 };
         // Both above the bar (the last line next to it), both below, then the first line alone.
         let _ = placer.block(&painter, b.x, up(n), &b.lines, Some(b.own), true)
             || placer.block(&painter, b.x, b.below, &b.lines, None, false)
             || placer.block(&painter, b.x, b.above, &b.lines[..1], Some(b.own), true)
-            || placer.block(&painter, b.x, b.below, &b.lines[..1], None, false);
+            || placer.block(&painter, b.x, b.below, &b.lines[..1], None, false)
+            || placer.block(&painter, b.x, b.above, &compact, Some(b.own), true)
+            || placer.block(&painter, b.x, b.below, &compact, None, false);
     }
     for p in pending {
         let placed = placer.text_in(&painter, p.at, p.align, &p.s, p.size, p.color, p.own, true);
@@ -1149,25 +1181,51 @@ fn worst_labels(
     };
     let mid = f32::midpoint(f.x0(), f.x1());
     // The earliest and the latest sink come first. Each tries the places near its tick (above or
-    // below it, up to two lines away, at either side), and is dropped when none is free: a label
-    // parked far from its tick reads as belonging to something else. The box of the slot the
-    // sink is in is no obstacle for it. The pin is cut to its tail to fit, or left out.
+    // below it, up to two lines away, at either side). Where the tree is too dense for any of
+    // them, the label goes under everything that is drawn, joined to its tick by a thin dashed
+    // line, so it still reads as the label of that tick. The box of the slot the sink is in is
+    // no obstacle for it. The pin is cut to its tail to fit, or left out.
     let put = |placer: &mut Placer,
                spots: &[(Pos2, Align2, f32)],
                label: &str,
                pin: &str,
-               own: Option<Rect>| {
+               own: Option<Rect>,
+               tick: Pos2| {
         for &(at, al, step) in spots {
             if placer.text_in(painter, at, al, label, 10.0, tok.text, own, false) {
-                let mut shown = false;
                 for form in pin_candidates(pin) {
                     let p = Pos2::new(at.x, at.y + step);
-                    shown = placer.text_in(painter, p, al, &form, 9.5, tok.text_dim, own, false);
-                    if shown {
+                    if placer.text_in(painter, p, al, &form, 9.5, tok.text_dim, own, false) {
                         break;
                     }
                 }
-                let _ = shown;
+                return;
+            }
+        }
+        // Under everything, with a leader to the tick.
+        let floor = placer.floor() + 6.0;
+        for (dx, al) in [
+            (0.0, Align2::CENTER_TOP),
+            (-6.0, Align2::RIGHT_TOP),
+            (6.0, Align2::LEFT_TOP),
+        ] {
+            let at = Pos2::new(tick.x + dx, floor);
+            if placer.text_in(painter, at, al, label, 10.0, tok.text, None, false) {
+                for form in pin_candidates(pin) {
+                    let p = Pos2::new(at.x, at.y + 13.0);
+                    if placer.text_in(painter, p, al, &form, 9.5, tok.text_dim, None, false) {
+                        break;
+                    }
+                }
+                painter.extend(Shape::dashed_line(
+                    &[
+                        Pos2::new(tick.x, tick.y + 4.0),
+                        Pos2::new(tick.x, floor - 1.0),
+                    ],
+                    Stroke::new(0.8, tok.text_dim),
+                    3.0,
+                    2.0,
+                ));
                 return;
             }
         }
@@ -1200,6 +1258,7 @@ fn worst_labels(
             &format!("earliest {}", axis::ns(w.arrival)),
             &w.pin,
             own,
+            Pos2::new(x, y),
         );
     }
     if let Some(w) = last
@@ -1236,6 +1295,7 @@ fn worst_labels(
             &format!("latest {}", axis::ns(w.arrival)),
             &w.pin,
             own,
+            Pos2::new(x, y),
         );
     }
 }
@@ -1668,19 +1728,6 @@ mod tests {
     }
 
     #[test]
-    fn the_fit_never_makes_a_collapsed_slot_narrower_than_its_label() {
-        let c = cut();
-        let l = layout(&c, Edge::Rise);
-        // A very narrow area: the slots keep their least width and the diagram reaches past it.
-        let narrow = Rect::from_min_size(Pos2::ZERO, Vec2::new(300.0, 400.0));
-        let cam = Frame::fit(narrow, &l);
-        assert!(cam.x_scale * super::super::layout::COLLAPSED_SLOTS >= MIN_SLOT_PX - 1e-3);
-        // A wide area spreads the slots further than the least.
-        let wide = Rect::from_min_size(Pos2::ZERO, Vec2::new(3000.0, 400.0));
-        assert!(Frame::fit(wide, &l).x_scale > cam.x_scale);
-    }
-
-    #[test]
     fn the_axis_spans_the_whole_height_also_after_a_resize_until_the_user_moves_it() {
         let ctx = egui::Context::default();
         let style = crate::view_style::overlay_style(&ctx);
@@ -1903,8 +1950,12 @@ mod tests {
                         }
                         let tick = f.y(worst.unwrap().arrival);
                         let t = texts.iter().find(|t| t.0.starts_with(word)).unwrap();
+                        // Next to the tick, or under the tree on a leader line from the tick
+                        // (then it is under the tick's column: the focus is the middle of the view).
+                        let under_its_tick =
+                            (t.1.center().x - f32::midpoint(f.x0(), f.x1())).abs() < 60.0;
                         assert!(
-                            (t.1.center().y - tick).abs() < 60.0,
+                            (t.1.center().y - tick).abs() < 60.0 || under_its_tick,
                             "{word} {:?} is far from its tick at {tick}: {at}",
                             t.1
                         );
@@ -1951,6 +2002,95 @@ mod tests {
                             assert!(a < b, "{sinks} ({a}) is not above {bufs} ({b}): {at}");
                         }
                     }
+                }
+            }
+        }
+    }
+
+    /// The default view, which is what the owner sees first: after a fit on the real cuts of the
+    /// two designs at the sizes of the panel, every node and every slot is inside the region, and
+    /// the root, the earliest and the latest sink (and the gate of Ibex) are named. A label that
+    /// is missing says which obstacle took its place.
+    #[test]
+    #[allow(clippy::too_many_lines, reason = "two designs at several sizes")]
+    fn the_default_fit_has_everything_inside_and_the_main_labels() {
+        fn walk(s: &egui::Shape, out: &mut Vec<String>) {
+            match s {
+                egui::Shape::Text(t) => out.push(t.galley.job.text.clone()),
+                egui::Shape::Vec(v) => v.iter().for_each(|x| walk(x, out)),
+                _ => {}
+            }
+        }
+        let real = [
+            (
+                "ibex",
+                include_str!("testdata/ibex-network-cut.json"),
+                include_str!("testdata/ibex-network-detail.json"),
+            ),
+            (
+                "cva6",
+                include_str!("testdata/cva6-network-cut.json"),
+                include_str!("testdata/cva6-network-detail.json"),
+            ),
+        ];
+        for (name, cut, detail) in real {
+            for (w, h) in [(1500.0, 490.0), (1100.0, 450.0), (900.0, 450.0)] {
+                let cut: super::super::wire::Report = serde_json::from_str(cut).unwrap();
+                let detail: super::super::wire::Report = serde_json::from_str(detail).unwrap();
+                let mut ct = ClockTree::new("c");
+                ct.cut = cut.cut;
+                ct.detail = detail.trees.into_iter().next();
+                ct.mode = Mode::Late;
+                ct.edge = Edge::Rise;
+                let ctx = egui::Context::default();
+                let style = crate::view_style::overlay_style(&ctx);
+                DROPS.with(|d| d.borrow_mut().clear());
+                let mut full = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(w, h))),
+                        ..egui::RawInput::default()
+                    },
+                    |ui| {
+                        let _ = show(ui, &mut ct, &style);
+                    },
+                );
+                full.textures_delta.clear();
+                let mut names = Vec::new();
+                for c in &full.shapes {
+                    walk(&c.shape, &mut names);
+                }
+                let drops: Vec<String> = DROPS.with(|d| d.borrow().clone());
+                let f = Frame {
+                    rect: Rect::from_min_size(Pos2::ZERO, Vec2::new(w, h)),
+                    lens: ct.camera,
+                };
+                let l = layout(ct.cut.as_ref().unwrap(), Edge::Rise);
+                for n in &l.nodes {
+                    let x = f.x(n.x);
+                    assert!(
+                        x >= f.x0() && x <= f.x1(),
+                        "{name} {w}: the node {} at {x} is outside {}..{}",
+                        n.node,
+                        f.x0(),
+                        f.x1()
+                    );
+                }
+                for s in &l.slots {
+                    assert!(
+                        f.x(s.x0) >= f.x0() - 1.0 && f.x(s.x1) <= f.x1() + 1.0,
+                        "{name} {w}: the slot of {} is outside the region",
+                        s.node
+                    );
+                }
+                let mut want = vec![" root ", "earliest", "latest"];
+                if name == "ibex" {
+                    want.push("clock gate");
+                }
+                for word in want {
+                    assert!(
+                        names.iter().any(|n| n.contains(word)),
+                        "{name} at {w} x {h}: {word} is missing in the default view; the places that were tried: {drops:#?}"
+                    );
                 }
             }
         }
