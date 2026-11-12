@@ -8875,6 +8875,14 @@ key = "cts_report.cut.total"
 ignore = true
 
 [[metric]]
+key = "cts_report.cut.trees"
+ignore = true
+
+[[metric]]
+key = "cts_report.trees.*.network_trees"
+ignore = true
+
+[[metric]]
 key = "cts_report.trees.*.histogram.early_fall"
 ignore = true
 
