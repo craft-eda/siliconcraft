@@ -25,7 +25,7 @@ use sc_word::OpKind;
 use super::eval::{Built, Dc, OPTS, eval};
 use super::{Lowered, lower};
 use crate::exchange::build::{ExBuilder, ModBuilder, span};
-use crate::exchange::model::{Exchange, Expr, PartDir, VarKind};
+use crate::exchange::model::{Exchange, Expr, PartDir, Type, VarKind};
 
 // ----- the model -----
 
@@ -1962,4 +1962,74 @@ fn a_strided_part_read_is_a_mux_tree_on_the_index() {
     let kinds = op_kinds(&lowered(&affine_ex(&STRIDED, false)));
     assert_eq!(kinds.get("ShrU"), None, "no shift: {kinds:?}");
     assert_eq!(kinds.get("Mux").copied(), Some(15), "{kinds:?}");
+}
+
+/// The conditional operator on unpacked arrays (IEEE 1800-2023 11.4.11) selects the whole
+/// array, element by element: a one-dimensional array, a nested one and an array of structs.
+#[test]
+fn a_conditional_on_unpacked_arrays_selects_every_element() {
+    let l = recorded("cond_unpacked");
+    for c in [0u128, 1] {
+        let (a0, a1, b0, b1) = (0xa5u128, 0x3cu128, 0x5au128, 0xc3u128);
+        let out = run(
+            &l,
+            &[("c", c), ("a0", a0), ("a1", a1), ("b0", b0), ("b1", b1)],
+        );
+        let (x0, x1) = if c == 1 { (a0, a1) } else { (b0, b1) };
+        let got = |n: &str| {
+            let (z, o) = out[n];
+            assert_eq!(z, o, "{n} has a don't care bit");
+            z
+        };
+        // The array `o`: its elements are the elements of the selected arm.
+        assert_eq!(got("o0"), x0, "c = {c}");
+        assert_eq!(got("o1"), x1, "c = {c}");
+        // The nested array: the first and the last element of the selected arm.
+        assert_eq!(got("n00"), x0 & 0xf, "c = {c}");
+        assert_eq!(got("n11"), x1 >> 4, "c = {c}");
+        // The array of structs: the `valid` field of the selected arm.
+        assert_eq!(got("v"), x1 & 1, "c = {c}");
+    }
+}
+
+/// Arms of different unpacked types stay an error: the check of the exchange refuses an arm
+/// whose type is not the type of the result (`RTL0106`).
+#[test]
+fn a_conditional_on_unpacked_arrays_of_different_types_is_rtl0106() {
+    let path = format!(
+        "{}/tests/exchange/cond_unpacked.json",
+        crate::manifest_dir()
+    );
+    let mut ex = crate::exchange::read(&std::fs::read(&path).unwrap()).unwrap();
+    let m = &mut ex.modules[0];
+    let (cond_ty, b) = m
+        .exprs
+        .iter()
+        .find_map(|e| match e {
+            Expr::Cond { b, ty, .. } => Some((*ty, *b)),
+            _ => None,
+        })
+        .unwrap();
+    // Another unpacked type than the one of the result: the nested array.
+    let other = ex
+        .types
+        .iter()
+        .enumerate()
+        .rev()
+        .find(|(i, t)| matches!(t, Type::Array { .. }) && *i as u32 != cond_ty)
+        .unwrap()
+        .0 as u32;
+    let m = &mut ex.modules[0];
+    match &mut m.exprs[b as usize] {
+        Expr::Ref { ty, .. } => *ty = other,
+        e => panic!("the arm is {e:?}"),
+    }
+    let e = crate::exchange::read(&crate::exchange::write(&ex)).unwrap_err();
+    assert_eq!(e.code().as_str(), "RTL0106");
+    assert!(
+        e.message
+            .ends_with("operand `b` does not have the unpacked type of the result"),
+        "{}",
+        e.message
+    );
 }

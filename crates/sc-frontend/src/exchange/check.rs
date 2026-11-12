@@ -881,6 +881,46 @@ fn expr_of(module: &Module, i: u32) -> Option<&Expr> {
     module.exprs.get(usize::try_from(i).ok()?)
 }
 
+/// Whether types `x` and `y` are the same type: equal packed types, or unpacked arrays with the
+/// same bounds and the same element type, or structs with the same fields in the same order.
+fn same_type(ex: &Exchange, x: u32, y: u32, depth: u32) -> bool {
+    if x == y {
+        return true;
+    }
+    if depth > 64 {
+        return false;
+    }
+    let get = |t: u32| usize::try_from(t).ok().and_then(|i| ex.types.get(i));
+    match (get(x), get(y)) {
+        (Some(Type::Bits { .. } | Type::Array { .. } | Type::Struct { .. }), Some(_))
+            if get(x) == get(y)
+                && !matches!(get(x), Some(Type::Array { .. } | Type::Struct { .. })) =>
+        {
+            true
+        }
+        (
+            Some(Type::Array {
+                elem: e1,
+                left: l1,
+                right: r1,
+            }),
+            Some(Type::Array {
+                elem: e2,
+                left: l2,
+                right: r2,
+            }),
+        ) => l1 == l2 && r1 == r2 && same_type(ex, *e1, *e2, depth + 1),
+        (Some(Type::Struct { fields: f1 }), Some(Type::Struct { fields: f2 })) => {
+            f1.len() == f2.len()
+                && f1
+                    .iter()
+                    .zip(f2)
+                    .all(|(p, q)| p.name == q.name && same_type(ex, p.ty, q.ty, depth + 1))
+        }
+        _ => false,
+    }
+}
+
 /// The width of the `Bits` type of expression `i`, or an error with `code` naming the operand.
 fn operand_width(
     ex: &Exchange,
@@ -974,6 +1014,23 @@ fn expr_rules(ex: &Exchange, module: &Module, site: &Site, e: &Expr) -> Result<(
         }
         Expr::Binary { op, a, b, ty, .. } => binary_rules(ex, module, site, *op, (*a, *b), *ty),
         Expr::Cond { a, b, ty, .. } => {
+            // Operands that are unpacked arrays or structs of one type (IEEE 1800-2023
+            // 11.4.11): the result has that type, and the lowering selects the storage of the
+            // leaves, element by element.
+            if bits_width(ex, *ty).is_none() {
+                for (what, i) in [("a", *a), ("b", *b)] {
+                    let t = expr_of(module, i).map(expr_ty);
+                    if !t.is_some_and(|t| same_type(ex, t, *ty, 0)) {
+                        return Err(width_err(
+                            site,
+                            &format!(
+                                "operand `{what}` does not have the unpacked type of the result"
+                            ),
+                        ));
+                    }
+                }
+                return Ok(());
+            }
             let wa = operand_width(ex, module, site, &w, "a", *a)?;
             let wb = operand_width(ex, module, site, &w, "b", *b)?;
             let wr = result_width(ex, site, &w, *ty)?;

@@ -14,7 +14,7 @@ use sc_frontend::exchange::read;
 use sc_frontend::lookup;
 
 /// The cases, one per group of the schema.
-const CASES: [&str; 184] = [
+const CASES: [&str; 185] = [
     "arrays",
     "case_full_four_state",
     "case_inside_value_range",
@@ -32,6 +32,7 @@ const CASES: [&str; 184] = [
     "cond_unknown_if",
     "cond_unknown_reach",
     "cond_unknown_ternary",
+    "cond_unpacked",
     "const_xz",
     "dpi",
     "enum_default_pattern",

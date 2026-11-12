@@ -1,0 +1,48 @@
+sc.word 1
+module "cond_unpacked" {
+  %0 = input "c" : i1 loc "cond_unpacked.sv" 287..288
+  %1 = input "a0" : i8 loc "cond_unpacked.sv" 313..315
+  %2 = input "a1" : i8 loc "cond_unpacked.sv" 340..342
+  %3 = input "b0" : i8 loc "cond_unpacked.sv" 367..369
+  %4 = input "b1" : i8 loc "cond_unpacked.sv" 394..396
+  %5 = concat %2, %1 : i16 loc "cond_unpacked.sv" 773..774
+  %6 = concat %4, %3 : i16 loc "cond_unpacked.sv" 777..778
+  %7 = mux %0, %5, %6 : i16 loc "cond_unpacked.sv" 769..778
+  %8 = slice %7, 0 : i8 loc "cond_unpacked.sv" 765..778
+  %9 = slice %7, 8 : i8 loc "cond_unpacked.sv" 765..778
+  %10 = slice %1, 0 : i4 loc "cond_unpacked.sv" 916..923
+  %11 = slice %1, 4 : i4 loc "cond_unpacked.sv" 945..952
+  %12 = slice %2, 0 : i4 loc "cond_unpacked.sv" 974..981
+  %13 = slice %2, 4 : i4 loc "cond_unpacked.sv" 1003..1010
+  %14 = slice %3, 0 : i4 loc "cond_unpacked.sv" 1032..1039
+  %15 = slice %3, 4 : i4 loc "cond_unpacked.sv" 1061..1068
+  %16 = slice %4, 0 : i4 loc "cond_unpacked.sv" 1090..1097
+  %17 = slice %4, 4 : i4 loc "cond_unpacked.sv" 1119..1126
+  %18 = concat %13, %12, %11, %10 : i16 loc "cond_unpacked.sv" 1146..1148
+  %19 = concat %17, %16, %15, %14 : i16 loc "cond_unpacked.sv" 1151..1153
+  %20 = mux %0, %18, %19 : i16 loc "cond_unpacked.sv" 1142..1153
+  %21 = slice %20, 0 : i4 loc "cond_unpacked.sv" 1137..1153
+  %22 = slice %20, 4 : i4 loc "cond_unpacked.sv" 1137..1153
+  %23 = slice %20, 8 : i4 loc "cond_unpacked.sv" 1137..1153
+  %24 = slice %20, 12 : i4 loc "cond_unpacked.sv" 1137..1153
+  %25 = slice %1, 0 : i4 loc "cond_unpacked.sv" 1284..1291
+  %26 = slice %2, 0 : i1 loc "cond_unpacked.sv" 1300..1305
+  %27 = concat %26, %25 : i5 loc "cond_unpacked.sv" 1277..1306
+  %28 = slice %27, 0 : i4 loc "cond_unpacked.sv" 1269..1306
+  %29 = slice %27, 4 : i1 loc "cond_unpacked.sv" 1269..1306
+  %30 = slice %3, 0 : i4 loc "cond_unpacked.sv" 1332..1339
+  %31 = slice %4, 0 : i1 loc "cond_unpacked.sv" 1348..1353
+  %32 = concat %31, %30 : i5 loc "cond_unpacked.sv" 1325..1354
+  %33 = slice %32, 0 : i4 loc "cond_unpacked.sv" 1317..1354
+  %34 = slice %32, 4 : i1 loc "cond_unpacked.sv" 1317..1354
+  %35 = concat %29, %28 : i5 loc "cond_unpacked.sv" 1374..1376
+  %36 = concat %34, %33 : i5 loc "cond_unpacked.sv" 1379..1381
+  %37 = mux %0, %35, %36 : i5 loc "cond_unpacked.sv" 1370..1381
+  %38 = slice %37, 0 : i4 loc "cond_unpacked.sv" 1365..1381
+  %39 = slice %37, 4 : i1 loc "cond_unpacked.sv" 1365..1381
+  output "o0" %8 loc "cond_unpacked.sv" 421..423
+  output "o1" %9 loc "cond_unpacked.sv" 448..450
+  output "n00" %21 loc "cond_unpacked.sv" 475..478
+  output "n11" %24 loc "cond_unpacked.sv" 503..506
+  output "v" %39 loc "cond_unpacked.sv" 531..532
+}
