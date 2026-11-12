@@ -112,11 +112,6 @@ Request parseRequest(std::string_view bytes) {
     else throw RequestError("option `compat` is neither `default` nor `vcs`");
     r.options.allowUseBeforeDeclare =
         need(opt, "allow_use_before_declare", Json::Kind::Bool, "a boolean").b;
-    const Json* ts = opt.get("default_timescale");
-    if (!ts) throw RequestError("the request has no option `default_timescale`");
-    if (ts->kind == Json::Kind::String) r.options.defaultTimescale = ts->s;
-    else if (ts->kind != Json::Kind::Null)
-        throw RequestError("option `default_timescale` is not a string or null");
     r.options.translateOff = need(opt, "translate_off", Json::Kind::Bool, "a boolean").b;
     r.options.synthesisDefine = need(opt, "synthesis_define", Json::Kind::Bool, "a boolean").b;
     const Json& set = need(doc, "settings", Json::Kind::Object, "an object");
@@ -143,6 +138,7 @@ Request parseRequest(std::string_view bytes) {
             {f.s.substr(0, a), f.s.substr(a + 1, b - a - 1), f.s.substr(b + 1)});
     }
     r.settings.synthesisMacro = need(set, "synthesis_macro", Json::Kind::String, "a string").s;
+    r.settings.defaultTimescale = need(set, "default_timescale", Json::Kind::String, "a string").s;
     r.settings.synthesisName =
         r.settings.synthesisMacro.substr(0, r.settings.synthesisMacro.find('='));
     if (r.settings.synthesisName.empty() || r.settings.synthesisName.size() == r.settings.synthesisMacro.size())

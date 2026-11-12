@@ -388,19 +388,13 @@ int run(const std::string& requestPath, const std::string& outPath, bool astJson
                 "not to a declaration of an outer scope";
         notes.push_back(std::move(w));
     }
-    if (req.options.defaultTimescale) {
-        auto ts = TimeScale::fromString(*req.options.defaultTimescale);
+    {
+        auto ts = TimeScale::fromString(req.settings.defaultTimescale);
         if (!ts) {
-            std::cerr << "invalid request: option `default_timescale` is not a time scale\n";
+            std::cerr << "invalid request: setting `default_timescale` is not a time scale\n";
             return kExitInvalid;
         }
         co.defaultTimeScale = ts;
-        sc::WorkerDiag w;
-        w.name = "DefaultTimeScaleApplied";
-        w.sev = "note";
-        w.msg = "design elements without a time scale have " + *req.options.defaultTimescale +
-                " (--timescale of slang); a time scale does not change the synthesised logic";
-        notes.push_back(std::move(w));
     }
     for (auto& t : req.top) co.topModules.emplace(t);
     for (auto& p : req.params) co.paramOverrides.push_back(p.name + "=" + p.value);

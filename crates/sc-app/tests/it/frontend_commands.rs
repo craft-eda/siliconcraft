@@ -204,8 +204,8 @@ fn frontend_knobs_are_registered() {
     assert_eq!(compat.default, KnobValue::Str("default".into()));
     let before = reg.knob("frontend.allow_use_before_declare").unwrap();
     assert_eq!(before.default, KnobValue::Bool(false));
-    let scale = reg.knob("frontend.default_timescale").unwrap();
-    assert_eq!(scale.default, KnobValue::Str("none".into()));
+    // Time has no meaning for synthesis: there is no knob for the time scale.
+    assert!(reg.knob("frontend.default_timescale").is_none());
     // A synthesis read skips translate-off regions and defines SYNTHESIS, so both are on.
     let off = reg.knob("frontend.translate_off").unwrap();
     assert_eq!(off.default, KnobValue::Bool(true));
@@ -213,7 +213,6 @@ fn frontend_knobs_are_registered() {
     assert_eq!(define.default, KnobValue::Bool(true));
     // A value outside the choices is refused.
     assert!(compat.check(&KnobValue::Str("all".into())).is_err());
-    assert!(scale.check(&KnobValue::Str("1ps/1ps".into())).is_err());
 }
 
 // ----- rtl.read -----
@@ -673,10 +672,11 @@ fn parameter_overrides_reach_the_worker_bundle() {
     assert!(e.message.contains(r#""params":[]"#), "{}", e.message);
 }
 
-/// The knobs `frontend.compat`, `frontend.allow_use_before_declare` and
-/// `frontend.default_timescale`, `frontend.translate_off` and `frontend.synthesis_define` reach
-/// the request bundle of the worker as its `options`, with the defaults of the knobs. The probe worker prints the `options` of its bundle to stderr and exits
-/// with code 3; the message of `RTL0110` carries that text.
+/// The knobs `frontend.compat`, `frontend.allow_use_before_declare`, `frontend.translate_off`
+/// and `frontend.synthesis_define` reach the request bundle of the worker as its `options`, with
+/// the defaults of the knobs; the default time scale is a setting of the bundle whatever the
+/// knobs say. The probe worker prints the `options` and the `settings` of its bundle to stderr
+/// and exits with code 3; the message of `RTL0110` carries that text.
 #[test]
 fn slang_option_knobs_reach_the_worker_bundle() {
     use std::os::unix::fs::PermissionsExt;
@@ -687,7 +687,7 @@ fn slang_option_knobs_reach_the_worker_bundle() {
     std::fs::write(
         &probe,
         format!(
-            "#!/bin/sh\nexport PATH='{path}'\ngrep -o '\"options\":{{[^}}]*}}' bundle.json >&2\n: > exchange.json\nexit 3\n"
+            "#!/bin/sh\nexport PATH='{path}'\ngrep -o '\"options\":{{[^}}]*}}' bundle.json >&2\ngrep -o '\"default_timescale\":\"[^\"]*\"' bundle.json >&2\n: > exchange.json\nexit 3\n"
         ),
     )
     .unwrap();
@@ -720,18 +720,15 @@ fn slang_option_knobs_reach_the_worker_bundle() {
     let off = options(&[], 0);
     assert!(
         off.contains(
-            r#""options":{"compat":"default","allow_use_before_declare":false,"default_timescale":null,"translate_off":true,"synthesis_define":true}"#
+            r#""options":{"compat":"default","allow_use_before_declare":false,"translate_off":true,"synthesis_define":true}"#
         ),
         "{off}"
     );
+    assert!(off.contains(r#""default_timescale":"1ns/1ns""#), "{off}");
     let on = options(
         &[
             ("frontend.compat", KnobValue::Str("vcs".into())),
             ("frontend.allow_use_before_declare", KnobValue::Bool(true)),
-            (
-                "frontend.default_timescale",
-                KnobValue::Str("1ns/1ns".into()),
-            ),
             ("frontend.translate_off", KnobValue::Bool(false)),
             ("frontend.synthesis_define", KnobValue::Bool(false)),
         ],
@@ -739,10 +736,11 @@ fn slang_option_knobs_reach_the_worker_bundle() {
     );
     assert!(
         on.contains(
-            r#""options":{"compat":"vcs","allow_use_before_declare":true,"default_timescale":"1ns/1ns","translate_off":false,"synthesis_define":false}"#
+            r#""options":{"compat":"vcs","allow_use_before_declare":true,"translate_off":false,"synthesis_define":false}"#
         ),
         "{on}"
     );
+    assert!(on.contains(r#""default_timescale":"1ns/1ns""#), "{on}");
 }
 
 #[test]

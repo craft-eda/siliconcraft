@@ -116,7 +116,6 @@ const CASES: [&str; 184] = [
     "opt_enum_conv_vcs",
     "opt_synthesis_define_off",
     "opt_timescale",
-    "opt_timescale_default",
     "opt_translate_off_ifdef_nosyn",
     "opt_translate_off_off",
     "opt_use_before_decl",
@@ -179,6 +178,7 @@ const CASES: [&str; 184] = [
     "struct_init_unsupported",
     "struct_member_init",
     "synthesis_define",
+    "time_values",
     "too_many_errors",
     "translate_off_ifdef",
     "translate_off_ifdef_col0",
@@ -202,7 +202,7 @@ const CASES: [&str; 184] = [
 ];
 
 /// The cases whose exchange holds an error diagnostic.
-const ERROR_CASES: [&str; 36] = [
+const ERROR_CASES: [&str; 35] = [
     "enum_default_pattern",
     "hier_ref_down",
     "hier_ref_up",
@@ -229,7 +229,6 @@ const ERROR_CASES: [&str; 36] = [
     "invalid_node",
     "library_params",
     "opt_enum_conv",
-    "opt_timescale",
     "opt_use_before_decl",
     "positional_cell",
     "recursive_instance",
@@ -1135,14 +1134,9 @@ fn slang_options_change_what_is_read_and_say_so() {
         diag_kinds("opt_use_before_decl_outer"),
         one("note", "UseBeforeDeclareAllowed")
     );
-    assert_eq!(
-        diag_kinds("opt_timescale"),
-        one("error", "MissingTimeScale")
-    );
-    assert_eq!(
-        diag_kinds("opt_timescale_default"),
-        one("note", "DefaultTimeScaleApplied")
-    );
+    // Files with and without a `timescale` read together: no error and no note, because the
+    // request always gives a default time scale (`SLANG_SETTINGS`).
+    assert_eq!(diag_kinds("opt_timescale"), Vec::new());
 }
 
 /// The note of compat mode names every flag that slang sets for `--compat=vcs`, so a change of

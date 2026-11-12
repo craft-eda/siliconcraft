@@ -51,8 +51,6 @@ struct Options {
     bool compatVcs = false;
     // `--allow-use-before-declare`.
     bool allowUseBeforeDeclare = false;
-    // `--timescale`: the time scale of a design element that has none, as `1ns/1ns`.
-    std::optional<std::string> defaultTimescale;
     // The comment directives `translate_off` and `translate_on` (and the other spellings of
     // `read_slang`) mark text that is skipped.
     bool translateOff = true;
@@ -78,6 +76,10 @@ struct Settings {
     std::vector<TranslateOffFormat> translateOffFormats;
     // The predefine of `synthesis_define`, `NAME=VALUE`, and its name.
     std::string synthesisMacro;
+    // `--timescale`: the time scale of a design element that has none, as `1ns/1ns`. Time has
+    // no meaning for synthesis; this only meets the rule that all design elements have a time
+    // scale once one has.
+    std::string defaultTimescale;
     std::string synthesisName;
 };
 

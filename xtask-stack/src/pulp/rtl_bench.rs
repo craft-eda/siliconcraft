@@ -494,19 +494,18 @@ pub(crate) fn generate(pkg: &Path) -> Result<Manifest> {
     Ok(Manifest { variant: variants })
 }
 
-/// The slang options of a variant as knobs of our frontend. Only options with a knob are
-/// accepted, so a new option of the package is never skipped silently.
+/// The slang options of a variant as knobs of our frontend. Only options we know are accepted, so
+/// a new option of the package is never skipped silently. `--timescale=` is accepted and gives
+/// no knob: time has no meaning for synthesis, and the frontend always gives slang a default
+/// time scale, which only meets the rule that all design elements have one once one has.
 ///
 /// # Errors
 /// An option has no meaning for our frontend yet.
 pub(crate) fn knobs(flags: &[String]) -> Result<Vec<(String, sc_api::knob::KnobValue)>> {
-    let mut out = Vec::new();
+    let out = Vec::new();
     for f in flags {
-        if let Some(t) = f.strip_prefix("--timescale=") {
-            out.push((
-                "frontend.default_timescale".to_owned(),
-                sc_api::knob::KnobValue::Str(t.into()),
-            ));
+        if f.starts_with("--timescale=") {
+            // Ignored, see above.
         } else {
             bail!("slang option `{f}` of design.toml has no meaning for our frontend yet");
         }
@@ -692,15 +691,9 @@ mod tests {
     }
 
     #[test]
-    fn slang_flags_become_knobs_and_unknown_ones_are_errors() {
-        let k = knobs(&["--timescale=1ns/1ps".to_owned()]).unwrap();
-        assert_eq!(
-            k,
-            [(
-                "frontend.default_timescale".to_owned(),
-                sc_api::knob::KnobValue::Str("1ns/1ps".into())
-            )]
-        );
+    fn the_timescale_flag_is_ignored_and_unknown_flags_are_errors() {
+        // No knob: the time scale is a fixed setting of the request.
+        assert_eq!(knobs(&["--timescale=1ns/1ps".to_owned()]).unwrap(), []);
         assert_eq!(knobs(&[]).unwrap(), []);
         let e = knobs(&["--foo".to_owned()]).unwrap_err().to_string();
         assert_eq!(

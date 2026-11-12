@@ -4297,10 +4297,29 @@ void Emitter::warnTwoStateAssign(const AssignmentExpression& a) {
                       "the assignment to the two-state `" + trimmedText(a.left()) + "`");
 }
 
+// A time literal in the initial value of a parameter. Slang folds it into the value of the
+// parameter, so no expression of the exchange holds it, yet its value depends on the time scale
+// (`10ns` is 10 in 1ns, 10000 in 1ps), which sc sets only to meet the rule that all design
+// elements have one. It is the same construct as a time literal in logic, a record of the
+// expression table.
+namespace {
+struct TimeLiteralFinder : ASTVisitor<TimeLiteralFinder, VisitFlags::Expressions> {
+    std::vector<SourceRange> hits;
+    void handle(const TimeLiteral& t) { hits.push_back(t.sourceRange); }
+};
+} // namespace
+
 void Emitter::warnTwoStateScope(const Scope& scope) {
+    auto kind = scope.asSymbol().kind;
+    bool design = kind != SymbolKind::Package && kind != SymbolKind::CompilationUnit;
     for (auto& m : scope.members()) {
         if (m.kind == SymbolKind::Parameter) {
             auto& p = m.as<ParameterSymbol>();
+            if (design && p.getInitializer()) {
+                TimeLiteralFinder f;
+                p.getInitializer()->visit(f);
+                for (auto& r : f.hits) useKind("ExpressionKind", "TimeLiteral", spanOf(r));
+            }
             if (auto* i = p.getInitializer())
                 warnTwoStateValue(p.getType(), *i, scope,
                                   std::string("the two-state ") +

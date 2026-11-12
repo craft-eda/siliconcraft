@@ -16,10 +16,6 @@ pub(crate) const PACKAGE_ARGS: [&str; 4] = [
     "--best-effort-hierarchy",
 ];
 
-/// The time scale that `read_slang` gives a design element without one (`fixup_options` of
-/// yosys-slang sets `--timescale 1ns/1ns` when none is given); the package gives none.
-pub(crate) const READ_SLANG_TIMESCALE: &str = "1ns/1ns";
-
 /// What the options of a variant mean for our frontend.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Applied {
@@ -75,7 +71,7 @@ fn meaning(arg: &str) -> Result<Meaning> {
 }
 
 /// The meaning of the options of the package and of a variant (`args`), plus the defaults of
-/// `read_slang` (the time scale, the translate-off regions and the `SYNTHESIS` define). Knob settings come in the order of the options; a repeated knob
+/// `read_slang` (the translate-off regions and the `SYNTHESIS` define). Knob settings come in the order of the options; a repeated knob
 /// keeps the last value, as the command line does.
 pub(crate) fn translate(args: &[String]) -> Result<Applied> {
     let mut knobs: Vec<(String, KnobValue)> = Vec::new();
@@ -93,10 +89,6 @@ pub(crate) fn translate(args: &[String]) -> Result<Applied> {
             Meaning::Inherent(why) => inherent.push((arg, why)),
         }
     }
-    knobs.push((
-        "frontend.default_timescale".to_owned(),
-        KnobValue::Str(READ_SLANG_TIMESCALE.into()),
-    ));
     // `read_slang` also skips the translate-off comment regions and defines SYNTHESIS, unless
     // told not to; the package does not tell it not to.
     knobs.push(("frontend.translate_off".to_owned(), KnobValue::Bool(true)));
@@ -144,11 +136,9 @@ mod tests {
             knob(&a, "frontend.allow_use_before_declare"),
             Some(KnobValue::Bool(true))
         );
-        // The time scale is the default that read_slang gives, not an option of the package.
-        assert_eq!(
-            knob(&a, "frontend.default_timescale"),
-            Some(KnobValue::Str("1ns/1ns".into()))
-        );
+        // The time scale is no option: the request always gives slang the one that read_slang
+        // gives, and no knob sets it.
+        assert_eq!(knob(&a, "frontend.default_timescale"), None);
         // Nor are the translate-off regions and the SYNTHESIS define: read_slang does both.
         assert_eq!(
             knob(&a, "frontend.translate_off"),

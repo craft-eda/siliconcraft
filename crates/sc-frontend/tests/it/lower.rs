@@ -124,7 +124,6 @@ const RECORDED: [&str; 184] = [
     "opt_enum_conv_vcs",
     "opt_synthesis_define_off",
     "opt_timescale",
-    "opt_timescale_default",
     "opt_translate_off_ifdef_nosyn",
     "opt_translate_off_off",
     "opt_use_before_decl",
@@ -187,6 +186,7 @@ const RECORDED: [&str; 184] = [
     "struct_init_unsupported",
     "struct_member_init",
     "synthesis_define",
+    "time_values",
     "too_many_errors",
     "translate_off_ifdef",
     "translate_off_ifdef_col0",
@@ -252,7 +252,6 @@ const NO_GOLDEN: [(&str, &str); 74] = [
     ("library_cell", "RTL0226"),
     ("library_params", "exchange:ParameterOnLibraryCell"),
     ("opt_enum_conv", "exchange:NoImplicitConversion"),
-    ("opt_timescale", "exchange:MissingTimeScale"),
     ("loop_unbounded", "RTL0210"),
     ("opt_translate_off_off", "RTL0302"),
     ("opt_use_before_decl", "exchange:UsedBeforeDeclared"),
@@ -285,6 +284,7 @@ const NO_GOLDEN: [(&str, &str); 74] = [
         "struct_init_unsupported",
         "exchange:ConstEvalNonConstVariable",
     ),
+    ("time_values", "RTL0302"),
     ("too_many_errors", "exchange:UndeclaredIdentifier"),
     ("translate_off_modules", "exchange:UndeclaredIdentifier"),
     ("translate_off_unclosed", "exchange:ExpectedToken"),
@@ -828,6 +828,29 @@ fn initial_assertions_and_delays_are_ignored_with_notes() {
         );
     }
     assert!(!notes.iter().any(|m| m.contains("$fopen")), "{notes:?}");
+}
+
+/// Simulation time can change a result, so it is refused: `$time` and a time literal are
+/// unsupported constructs (`RTL0302`), whatever time scale the request gives slang. A plain
+/// delay is not: it is ignored with a note (the test above).
+#[test]
+fn simulation_time_is_refused_and_a_plain_delay_is_not() {
+    let errors = lower(&recorded("time_values"), &LowerOptions::defaults(), None).unwrap_err();
+    assert!(
+        errors.iter().all(|d| d.code().as_str() == "RTL0302"),
+        "{errors:?}"
+    );
+    let text = errors
+        .iter()
+        .map(|d| d.message.clone())
+        .collect::<Vec<_>>()
+        .join("\n");
+    for construct in ["`$time` in `system`", "`time literal` in `expression`"] {
+        assert!(text.contains(construct), "{construct} in {text}");
+    }
+    // The delay of `ignored_blocks` lowers: notes only, no error.
+    let ok = lower(&recorded("ignored_blocks"), &LowerOptions::defaults(), None).unwrap();
+    assert!(ok.diags.iter().all(|d| d.code().as_str() == "RTL0301"));
 }
 
 #[test]

@@ -285,7 +285,7 @@ mod tests {
     /// The rows of the page against what the worker reads: both ways.
     fn check_rows(request: &str, bundle_rs: &str, page: &str) -> Result<(), String> {
         // The parser reads 7 members of the bundle (`unit`, `sources`, `headers`,
-        // `include_dirs`, `defines`, `top`, `params`), 5 options, 12 limits and 5 settings.
+        // `include_dirs`, `defines`, `top`, `params`), 4 options, 12 limits and 6 settings.
         // Not counted: the envelope (`format`, `version`), the three containers (`options`,
         // `limits`, `settings`) and the members of the entries of `sources`, `headers`,
         // `defines` and `params`, which the rows of those four describe.
@@ -673,6 +673,7 @@ mod tests {
                 "ignore_unknown_modules",
                 "translate_off_formats",
                 "synthesis_macro",
+                "default_timescale",
                 "analysis"
             ]
         );

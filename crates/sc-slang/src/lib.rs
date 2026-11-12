@@ -9,8 +9,8 @@
 //! - [`mod@bundle`]: the types of the request ([`SlangOptions`], [`Compat`], [`CompilationUnit`],
 //!   [`SlangLimits`], [`SLANG_LIMITS`]) and its canonical bytes ([`bundle()`]).
 //! - [`knobs`]: the knobs `frontend.compat`, `frontend.allow_use_before_declare`,
-//!   `frontend.default_timescale`, `frontend.translate_off` and `frontend.synthesis_define`, and
-//!   [`SlangOptions::from_knobs`].
+//!   `frontend.translate_off` and `frontend.synthesis_define`, and [`SlangOptions::from_knobs`].
+//!   There is no knob for the time scale: [`SLANG_SETTINGS`] fixes a default one.
 //! - [`request`]: the bundle for plain source lists, with the fixed limits.
 //! - [`worker_request`]: the job that the pinned worker `slang` runs for a bundle.
 

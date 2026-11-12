@@ -264,8 +264,6 @@ pub const INCLUDE_CHAIN: Code = Code::error("RTL0410");
 pub const COMPAT_APPLIED: Code = Code::note("RTL0411");
 /// A name may be used before its declaration.
 pub const USE_BEFORE_DECLARE: Code = Code::note("RTL0412");
-/// Design elements without a time scale have a default one.
-pub const TIMESCALE_APPLIED: Code = Code::note("RTL0413");
 /// Comment regions between `translate_off` and `translate_on` are skipped.
 pub const TRANSLATE_OFF_APPLIED: Code = Code::note("RTL0414");
 /// The macro `SYNTHESIS` is defined.
@@ -1021,11 +1019,6 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "The knob `frontend.allow_use_before_declare` is on, so slang does not report an error for a name that is used before its declaration, which IEEE 1800-2023 does not allow. The name binds to the declaration that follows in the same scope, also when an outer scope declares the same name, so a use that meant the outer name now reads the inner one; check such names. The note is not raised when `frontend.compat` is `vcs`, which sets the same flag and says so in `RTL0411`. Severity: note.",
     },
     CodeInfo {
-        code: TIMESCALE_APPLIED,
-        summary: "design elements without a time scale have a default one",
-        explanation: "The knob `frontend.default_timescale` is not `none`, so a design element that has no `timescale` directive and no time unit declaration has the time scale of the knob. Without it, slang reports `MissingTimeScale` (`RTL0401`) for an element without a time scale when another element has one. A time scale gives the unit of delays, which the lowering ignores, so the synthesised logic does not change. Severity: note.",
-    },
-    CodeInfo {
         code: TRANSLATE_OFF_APPLIED,
         summary: "text between translate_off and translate_on is skipped",
         explanation: "The knob `frontend.translate_off` is on, so slang skips the text between a comment that starts a region (`// pragma translate_off`, `// pragma synthesis_off`, `// synopsys translate_off`, `// synopsys synthesis_off`, `// synthesis translate_off` or `// xilinx translate_off`) and the comment that ends it (the same word with `_on`), as if it had been commented out. The text is not read, so a construct in it raises nothing and drives nothing. These are the formats that `read_slang` of Yosys reads by default. The message lists them and counts the regions skipped, an included file once for each inclusion. A start comment with no end comment is slang's error `UnclosedTranslateOff` (`RTL0401`): the region reaches the end of the file. A start comment inside a region is skipped text, and the region ends at the first end comment. Switch the knob off to read the regions. Severity: note.",
@@ -1253,7 +1246,6 @@ mod tests {
             (INCLUDE_CHAIN, "error"),
             (COMPAT_APPLIED, "note"),
             (USE_BEFORE_DECLARE, "note"),
-            (TIMESCALE_APPLIED, "note"),
             (TRANSLATE_OFF_APPLIED, "note"),
             (SYNTHESIS_DEFINE_APPLIED, "note"),
             (HIER_REF, "error"),

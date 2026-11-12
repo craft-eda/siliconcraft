@@ -13,8 +13,6 @@ sc_api::knobs! {
         compat: String = "default", one_of("default", "vcs"), literature("slang command-line reference, --compat"), experimental, semantic;
         /// Accept a name that is used before its declaration (`--allow-use-before-declare` of slang). The standard does not allow it; the note `RTL0412` says it is on.
         allow_use_before_declare: bool = false, any, literature("slang command-line reference, --allow-use-before-declare"), experimental, semantic;
-        /// The time scale of a design element that has none (`--timescale` of slang): `none` leaves slang's `MissingTimeScale` error for an element without one when another has one, `1ns/1ns` gives such elements that time scale (note `RTL0413`).
-        default_timescale: String = "none", one_of("none", "1ns/1ns"), literature("slang command-line reference, --timescale"), experimental, semantic;
         /// Skip the text between the comment directives `translate_off` and `translate_on` (the six spellings that `read_slang` of Yosys reads by default: `pragma`, `synopsys`, `synthesis` or `xilinx`, then `translate_off` or `synthesis_off`). On, as in a synthesis read (an exception to the off default of the slang options, approved by the owner on 2026-10-28); the note `RTL0414` counts the regions skipped.
         translate_off: bool = true, any, literature("sv-elab, fixup_options and slang command-line reference, --translate-off-format"), experimental, semantic;
         /// Define the macro `SYNTHESIS` as `1` (`read_slang` of Yosys does, unless `--no-synthesis-define`), so `ifdef SYNTHESIS` code is selected the way a synthesis flow selects it. On, by the same owner-approved exception; the note `RTL0415` lists the defines in effect.
@@ -43,11 +41,6 @@ impl SlangOptions {
                 other => return Err(bad("compat", other)),
             },
             allow_use_before_declare: k.allow_use_before_declare,
-            default_timescale: match k.default_timescale.as_str() {
-                "none" => None,
-                scale @ "1ns/1ns" => Some(scale.to_owned()),
-                other => return Err(bad("default_timescale", other)),
-            },
             translate_off: k.translate_off,
             synthesis_define: k.synthesis_define,
         })
@@ -63,19 +56,19 @@ mod tests {
     #[test]
     fn knob_defaults_match_the_options() {
         let defs = SlangKnobs::defs();
-        assert_eq!(defs.len(), 5);
+        assert_eq!(defs.len(), 4);
         // The slang options change what is read, so they are semantic.
         assert_eq!(defs[0].name, "frontend.compat");
         assert_eq!(defs[0].default, KnobValue::Str("default".into()));
         assert_eq!(defs[1].name, "frontend.allow_use_before_declare");
         assert_eq!(defs[1].default, KnobValue::Bool(false));
-        assert_eq!(defs[2].name, "frontend.default_timescale");
-        assert_eq!(defs[2].default, KnobValue::Str("none".into()));
+        // There is no knob for the time scale: the settings of the request fix it.
+        assert!(defs.iter().all(|d| !d.name.contains("timescale")));
         // Read as a synthesis flow reads: both are on, and each has its note.
-        assert_eq!(defs[3].name, "frontend.translate_off");
+        assert_eq!(defs[2].name, "frontend.translate_off");
+        assert_eq!(defs[2].default, KnobValue::Bool(true));
+        assert_eq!(defs[3].name, "frontend.synthesis_define");
         assert_eq!(defs[3].default, KnobValue::Bool(true));
-        assert_eq!(defs[4].name, "frontend.synthesis_define");
-        assert_eq!(defs[4].default, KnobValue::Bool(true));
         for d in &defs {
             assert_eq!(d.class, KnobClass::Semantic, "{}", d.name);
             assert!(
@@ -89,7 +82,6 @@ mod tests {
             SlangOptions {
                 compat: Compat::Default,
                 allow_use_before_declare: false,
-                default_timescale: None,
                 translate_off: true,
                 synthesis_define: true,
             }
@@ -116,10 +108,6 @@ mod tests {
             "frontend.allow_use_before_declare".into(),
             KnobValue::Bool(true),
         );
-        v.insert(
-            "frontend.default_timescale".into(),
-            KnobValue::Str("1ns/1ns".into()),
-        );
         v.insert("frontend.translate_off".into(), KnobValue::Bool(false));
         v.insert("frontend.synthesis_define".into(), KnobValue::Bool(false));
         assert_eq!(
@@ -127,7 +115,6 @@ mod tests {
             SlangOptions {
                 compat: Compat::Vcs,
                 allow_use_before_declare: true,
-                default_timescale: Some("1ns/1ns".into()),
                 translate_off: false,
                 synthesis_define: false,
             }

@@ -88,6 +88,10 @@ pub struct SlangSettings {
     pub translate_off_formats: &'static [&'static str],
     /// The predefine of the option `synthesis_define`, as `NAME=VALUE` (`-D`).
     pub synthesis_macro: &'static str,
+    /// The time scale of a design element that has none (`--timescale`). Time has no meaning for
+    /// synthesis; the value only meets the rule of IEEE 1800-2023 that, once one design element
+    /// has a time scale, all have one. It is not an option and not a knob.
+    pub default_timescale: &'static str,
     /// Run the post-elaboration analysis (`--disable-analysis` when false). The worker has
     /// none, so only false is valid.
     pub analysis: bool,
@@ -100,6 +104,7 @@ pub const SLANG_SETTINGS: SlangSettings = SlangSettings {
     ignore_unknown_modules: true,
     translate_off_formats: &TRANSLATE_OFF_FORMATS,
     synthesis_macro: "SYNTHESIS=1",
+    default_timescale: "1ns/1ns",
     analysis: false,
 };
 
@@ -149,8 +154,6 @@ pub struct SlangOptions {
     pub compat: Compat,
     /// `--allow-use-before-declare`.
     pub allow_use_before_declare: bool,
-    /// `--timescale`: the time scale of a design element that has none, such as `1ns/1ns`.
-    pub default_timescale: Option<String>,
     /// Skip the text between the comment directives `translate_off` and `translate_on`
     /// (`--translate-off-format` of slang, the six formats that `read_slang` gives by default).
     pub translate_off: bool,
@@ -163,7 +166,6 @@ impl Default for SlangOptions {
         SlangOptions {
             compat: Compat::Default,
             allow_use_before_declare: false,
-            default_timescale: None,
             translate_off: true,
             synthesis_define: true,
         }

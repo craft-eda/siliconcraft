@@ -717,6 +717,8 @@ pub(crate) fn driver_args(top: &str, files: &[String]) -> Vec<String> {
         "--disable-analysis",
         "-D",
         SLANG_SETTINGS.synthesis_macro,
+        "--timescale",
+        SLANG_SETTINGS.default_timescale,
     ]
     .map(String::from)
     .to_vec();

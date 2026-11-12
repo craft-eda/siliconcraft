@@ -201,7 +201,6 @@ fn the_notes_of_the_options_have_their_own_codes() {
     for (name, code) in [
         ("CompatModeApplied", "RTL0411"),
         ("UseBeforeDeclareAllowed", "RTL0412"),
-        ("DefaultTimeScaleApplied", "RTL0413"),
         ("TranslateOffApplied", "RTL0414"),
         ("SynthesisDefineApplied", "RTL0415"),
         ("NoteDeclarationHere", "RTL0403"),
@@ -336,6 +335,7 @@ fn bundle_carries_every_fixed_setting() {
                 "xilinx,translate_off,translate_on"
             ],
             "synthesis_macro": "SYNTHESIS=1",
+            "default_timescale": "1ns/1ns",
             "analysis": false
         })
     );

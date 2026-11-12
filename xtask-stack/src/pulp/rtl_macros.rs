@@ -326,12 +326,10 @@ fn exchange_of(runner: &Runner, job: &Job) -> Result<sc_frontend::exchange::Exch
         .filter_map(|p| p.split_once('='))
         .map(|(n, v)| (n.to_owned(), v.to_owned()))
         .collect();
-    // The same reading as the sweep: the defaults of a synthesis read, and a time scale for the
-    // elements without one.
+    // The same reading as the sweep: the defaults of a synthesis read.
     let opts = sc_frontend::exchange::bundle::SlangOptions {
         translate_off: true,
         synthesis_define: true,
-        default_timescale: Some("1ns/1ns".to_owned()),
         ..Default::default()
     };
     let bytes = Worker::from_env()?

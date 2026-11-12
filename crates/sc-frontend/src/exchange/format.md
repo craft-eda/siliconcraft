@@ -299,7 +299,7 @@ the same values.
 | `error_limit` | `errorLimit` | 64 |
 
 The members of `options` are the slang options that change what is read. All are required.
-`compat`, `allow_use_before_declare` and `default_timescale` are off in the default request;
+`compat` and `allow_use_before_declare` are off in the default request;
 `translate_off` and `synthesis_define` are on, because a synthesis read does both. The six
 formats are `pragma`, `synopsys`, `synthesis` or `xilinx` as the common word with the words
 `translate_off` and `translate_on` (and `pragma` and `synopsys` also with `synthesis_off` and
@@ -311,11 +311,10 @@ wins over the implicit one.
 |---|---|---|
 | `compat` | `default` or `vcs` | `--compat`: `vcs` sets the compilation flags and diagnostic severities of `CompatSettings` for `vcs`, the trailing space of a macro continuation and the search of the include directories before the directory of the including file |
 | `allow_use_before_declare` | boolean | `--allow-use-before-declare` |
-| `default_timescale` | `null` or a time scale such as `1ns/1ns` | `--timescale` |
 | `translate_off` | boolean, on in the default request | `--translate-off-format`, with the six formats that `read_slang` gives by default |
 | `synthesis_define` | boolean, on in the default request | `--define-macro SYNTHESIS=1`, as `read_slang` does |
 
 Each option that is on adds one note to `diags`, without a span, named `CompatModeApplied`,
 `UseBeforeDeclareAllowed` (not written when `compat` is `vcs`, which sets the same flag),
-`DefaultTimeScaleApplied`, `TranslateOffApplied` (it counts the regions skipped) and
+`TranslateOffApplied` (it counts the regions skipped) and
 `SynthesisDefineApplied` (it lists the defines in effect). A value that the worker cannot read is an invalid request (exit 2).

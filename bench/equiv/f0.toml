@@ -13,8 +13,8 @@
 #   compilation unit per file, the case as top. The file names are the logical paths of the
 #   request. An entry can set its own `dir` and `compilation_unit` (`mac4` does).
 # - `knobs` are the `rtl.read` and `synth.elaborate` options of the slang read:
-#   `frontend.compat`, `frontend.allow_use_before_declare`, `frontend.default_timescale`,
-#   `frontend.translate_off` and `frontend.synthesis_define`. A case without `knobs` is read with
+#   `frontend.compat`, `frontend.allow_use_before_declare`, `frontend.translate_off` and
+#   `frontend.synthesis_define`. A case without `knobs` is read with
 #   the knobs of `[corpus.knobs]`. The sidecar `<name>.options.json` of a case is its `knobs`.
 # - No case instantiates a library cell, so no entry holds a Liberty file.
 # - `clock` is `"none"` (no register in the design) or the clock port and its edge. `resets` are
@@ -53,7 +53,6 @@ compilation_unit = "per_file"
 [corpus.knobs]
 compat = "default"
 allow_use_before_declare = false
-default_timescale = "none"
 translate_off = true
 synthesis_define = true
 
@@ -566,7 +565,7 @@ vacuous = []
 name = "opt_enum_conv_vcs"
 top = "opt_enum_conv_vcs"
 sources = ["opt_enum_conv_vcs.sv"]
-knobs = { compat = "vcs", allow_use_before_declare = false, default_timescale = "none", translate_off = true, synthesis_define = true }
+knobs = { compat = "vcs", allow_use_before_declare = false, translate_off = true, synthesis_define = true }
 clock = "none"
 resets = []
 mapping = ["expr:22a", "hier:22b"]
@@ -577,7 +576,7 @@ vacuous = []
 name = "opt_synthesis_define_off"
 top = "opt_synthesis_define_off"
 sources = ["opt_synthesis_define_off.sv"]
-knobs = { compat = "default", allow_use_before_declare = false, default_timescale = "none", translate_off = true, synthesis_define = false }
+knobs = { compat = "default", allow_use_before_declare = false, translate_off = true, synthesis_define = false }
 clock = "none"
 resets = []
 mapping = ["expr:22a", "hier:22b"]
@@ -588,7 +587,7 @@ vacuous = []
 name = "opt_timescale_default"
 top = "opt_timescale_default"
 sources = ["opt_timescale_default.sv", "opt_timescale_default.leaf.sv"]
-knobs = { compat = "default", allow_use_before_declare = false, default_timescale = "1ns/1ns", translate_off = true, synthesis_define = true }
+knobs = { compat = "default", allow_use_before_declare = false, translate_off = true, synthesis_define = true }
 clock = "none"
 resets = []
 mapping = ["expr:22a", "hier:22b"]
@@ -599,7 +598,7 @@ vacuous = []
 name = "opt_translate_off_ifdef_nosyn"
 top = "opt_translate_off_ifdef_nosyn"
 sources = ["opt_translate_off_ifdef_nosyn.sv"]
-knobs = { compat = "default", allow_use_before_declare = false, default_timescale = "none", translate_off = true, synthesis_define = false }
+knobs = { compat = "default", allow_use_before_declare = false, translate_off = true, synthesis_define = false }
 clock = "none"
 resets = []
 mapping = ["expr:22a", "hier:22b"]
@@ -610,7 +609,7 @@ vacuous = []
 name = "opt_use_before_decl_allowed"
 top = "opt_use_before_decl_allowed"
 sources = ["opt_use_before_decl_allowed.sv"]
-knobs = { compat = "default", allow_use_before_declare = true, default_timescale = "none", translate_off = true, synthesis_define = true }
+knobs = { compat = "default", allow_use_before_declare = true, translate_off = true, synthesis_define = true }
 clock = "none"
 resets = []
 mapping = ["expr:22a", "hier:22b"]
@@ -621,7 +620,7 @@ vacuous = []
 name = "opt_use_before_decl_outer"
 top = "opt_use_before_decl_outer"
 sources = ["opt_use_before_decl_outer.sv"]
-knobs = { compat = "default", allow_use_before_declare = true, default_timescale = "none", translate_off = true, synthesis_define = true }
+knobs = { compat = "default", allow_use_before_declare = true, translate_off = true, synthesis_define = true }
 clock = "none"
 resets = []
 mapping = ["expr:22a", "hier:22b"]
