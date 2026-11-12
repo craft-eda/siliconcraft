@@ -202,8 +202,10 @@ fn vs_ct(
     let tree = ids.y;
     let sink = (ids.x >> 31u) == 1u;
     let node = ids.x & 0x7fffffffu;
-    // A tree past the last row of the texture is not hidden: a load past the edge would read the
-    // byte of another tree.
+    // A tree past the last row of the texture is not hidden. A backend may clamp an out-of-range
+    // load, which would read the byte of another tree (the same column of the last row), so the
+    // row is tested first. Lavapipe returns zero for such a load, so no test can tell the two
+    // apart and none is kept for it.
     var off = 0u;
     if (tree / 4096u < textureDimensions(hidden_tex).y) {
         off = textureLoad(hidden_tex, vec2<i32>(i32(tree % 4096u), i32(tree / 4096u)), 0).r;
