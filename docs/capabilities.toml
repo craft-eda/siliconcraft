@@ -1253,7 +1253,7 @@ need = "Keep the clock trees of a design with roles and planned topology across 
 reference = "cts (TritonCTS clock tree objects)"
 status = "in-progress"
 issues = [741]
-note = "The `ctree` record with transaction hooks that follow resizes, moves and repeaters added or taken out; `cts.adopt`, `cts.report` (record figures by tree or by subtree, the latency of each clock over the sinks of a tree from the timer), `cts.remove`, `cts.group`, `cts.balance_point`, `cts.exclude`. Clock nets are timed on Steiner trees, not on the planned topology"
+note = "The `ctree` record with transaction hooks that follow resizes, moves and repeaters added or taken out; `cts.adopt`, `cts.report` (record figures by tree, by subtree or by clock network (the trees of one clock joined at its gates), the latency of each clock over the sinks of a tree or a network from the timer), `cts.remove`, `cts.group`, `cts.balance_point`, `cts.exclude`. Clock nets are timed on Steiner trees, not on the planned topology"
 
 [[capability]]
 area = "Clock tree synthesis"
