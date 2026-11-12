@@ -1244,6 +1244,7 @@ mod tests {
             signal: None,
             first_error: None,
             loadavg: None,
+            phases: Vec::new(),
         };
         let mut r = empty_row("x.y");
         r.steps = vec![

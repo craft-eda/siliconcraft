@@ -14,6 +14,7 @@ pub(crate) mod kit;
 pub(crate) mod macros;
 pub(crate) mod manifest;
 pub(crate) mod nightly;
+pub(crate) mod phases;
 pub(crate) mod pnr;
 pub(crate) mod proctree;
 mod profile;

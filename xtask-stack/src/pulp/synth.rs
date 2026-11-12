@@ -23,6 +23,7 @@ use super::endpoints;
 use super::filelist;
 use super::kit::{Kit, StageCKit};
 use super::manifest::{MANIFEST, Manifest, Variant, generate};
+use super::phases::{self, PhaseRow};
 use super::proctree::{Killed, Measured};
 use super::results::{DIRTY_ARGS, Machine, Skipped, Status, output_dir, utc_stamp, write_new};
 use super::slang_args;
@@ -411,6 +412,9 @@ pub(crate) struct StepRow {
     /// The load average before the step, when the harness read it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub loadavg: Option<String>,
+    /// The phases of the step, from `phases.json` of its run directory; empty when it wrote none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub phases: Vec<PhaseRow>,
 }
 
 /// One variant through the flow.
@@ -920,6 +924,7 @@ fn failed_step(step: &str, status: Status, why: String) -> (StepRow, Failure) {
         signal: None,
         first_error: Some(why.clone()),
         loadavg: None,
+        phases: Vec::new(),
     };
     (row, (step.to_owned(), status, Some(why), None))
 }
@@ -1055,6 +1060,7 @@ fn run_steps(
             signal: got.signal,
             first_error: first_error.clone(),
             loadavg: None,
+            phases: phases::read(&work.join(format!("run-{step}"))),
         });
         println!(
             "{}: {step} {} {:.1} s wall {:.1} s CPU {} MiB {}",
@@ -1532,6 +1538,7 @@ fn run_timing(
             signal: got.signal,
             first_error: why.clone(),
             loadavg: None,
+            phases: Vec::new(),
         });
     }
     result.steps = outcomes(&rows, &codes);
@@ -2165,6 +2172,7 @@ mod tests {
             signal: None,
             first_error: None,
             loadavg: None,
+            phases: Vec::new(),
         }
     }
 

@@ -63,6 +63,7 @@ use super::elaborate::{git, load_average, machine, read, select, sha256_hex};
 use super::filelist;
 use super::kit::{CtsKit, Kit, PdnKit, StageCKit, TapKit};
 use super::manifest::{MANIFEST, Manifest, Variant, generate};
+use super::phases;
 use super::proctree::{Killed, Measured};
 use super::results::{DIRTY_ARGS, Machine, Skipped, Status, output_dir, utc_stamp, write_new};
 use super::slang_args;
@@ -1627,6 +1628,7 @@ fn failed_step(step: &str, status: Status, why: String) -> (StepRow, Failure) {
         signal: None,
         first_error: Some(why.clone()),
         loadavg: None,
+        phases: Vec::new(),
     };
     (row, (step.to_owned(), status, Some(why), None))
 }
@@ -2015,6 +2017,7 @@ fn run_thread(
             signal: got.signal,
             first_error: first_error.clone(),
             loadavg: Some(load),
+            phases: phases::read(&run_dir.join(format!("run-{step}"))),
         });
         if status != Status::Ok {
             failure = Some(((*step).to_owned(), status, first_error, code));
@@ -4541,6 +4544,7 @@ mod tests {
             signal: None,
             first_error: None,
             loadavg: None,
+            phases: Vec::new(),
         }
     }
 

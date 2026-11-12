@@ -63,6 +63,16 @@ pub(crate) const CPU_CHANGE_PCT: f64 = 10.0;
 /// this.
 pub(crate) const QUIET_LOAD_PER_CORE: f64 = 0.25;
 
+/// A phase is a change when its wall time is above this factor times the median of the runs
+/// before it ...
+const PHASE_FACTOR: f64 = 1.5;
+/// ... and at least this many seconds.
+const PHASE_MIN_WALL_S: f64 = 1.0;
+/// The runs before it that the median is taken over (the latest quiet comparable ones) ...
+const PHASE_MEDIAN_RUNS: usize = 7;
+/// ... and the fewest of them with the phase that give a median.
+const PHASE_MIN_RUNS: usize = 2;
+
 /// The status of a passing `verdict.json` (`RunStatus::Equivalent` of `sc-equiv`).
 const EQUIV_OK: &str = "equivalent";
 
@@ -374,6 +384,12 @@ pub(crate) enum ChangeKind {
     /// the key of the row's `metrics`.
     Metric {
         key: String,
+    },
+    /// The wall time of a phase of a step is above `PHASE_FACTOR` times the median of the runs
+    /// before it (`phase_changes`).
+    Phase {
+        step: String,
+        path: String,
     },
 }
 
@@ -699,6 +715,14 @@ pub(crate) struct Row {
     /// and the cost of every step, by key. Absent for what the run did not measure.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     metrics: BTreeMap<String, f64>,
+    /// The phases of every step of the run (the one at `--threads` for a pnr row), in flow order;
+    /// absent when the run recorded none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    phases: Vec<StepPhase>,
+    /// The thread count of the run the times and phases are from; absent in a file from before
+    /// the field.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    threads: Option<u32>,
     /// The verdict of the netlist check; absent when the run did not check.
     #[serde(skip_serializing_if = "Option::is_none")]
     equiv: Option<String>,
@@ -852,8 +876,40 @@ fn pnr_row(r: &pnr::Row, registry: &Registry) -> Result<Row> {
         cpu_s: last.map(|x| norm(x.cpu_s)),
         max_rss_mib: last.map_or(0, |x| x.max_rss_mib),
         metrics,
+        phases: last.map_or_else(Vec::new, |x| step_phases(&x.steps)),
+        threads: last.map(|x| x.threads).filter(|&n| n > 0),
         ..Row::default()
     })
+}
+
+/// One phase of a step in `benchmarks.json`.
+#[derive(Debug, Serialize, Clone, PartialEq)]
+pub(crate) struct StepPhase {
+    /// The flow step the phase ran in.
+    step: String,
+    path: String,
+    calls: u64,
+    wall_s: f64,
+    cpu_s: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    one_thread_s: Option<f64>,
+}
+
+/// The phases of the steps of a run, in step order.
+fn step_phases(steps: &[synth::StepRow]) -> Vec<StepPhase> {
+    steps
+        .iter()
+        .flat_map(|s| {
+            s.phases.iter().map(|p| StepPhase {
+                step: s.step.clone(),
+                path: p.path.clone(),
+                calls: p.calls,
+                wall_s: norm(p.wall_s),
+                cpu_s: norm(p.cpu_s),
+                one_thread_s: p.one_thread_s.map(norm),
+            })
+        })
+        .collect()
 }
 
 /// The cost of one step of a run.
@@ -999,6 +1055,8 @@ fn synth_row(r: &synth::Row, sky130: bool, threads: u32, registry: &Registry) ->
         cpu_s: Some(norm(r.cpu_s)),
         max_rss_mib: r.max_rss_mib,
         metrics,
+        phases: step_phases(&r.steps),
+        threads: Some(threads).filter(|&n| n > 0),
         equiv: r.equiv.as_ref().map(|e| e.status.clone()),
         marks,
         ..Row::default()
@@ -1288,10 +1346,14 @@ fn changed_list(runs: &[Run], host: &str, registry: &Registry) -> Changed {
     let (Some(to), Some(from)) = (it.next(), it.next()) else {
         return Changed::default();
     };
+    let mut items = changes(from, to, registry);
+    let all: Vec<&Run> = runs.iter().filter(|r| comparable(r, host)).collect();
+    let at = all.iter().position(|r| r.id == to.id).unwrap_or(0);
+    items.extend(phase_changes(&all[..at], to));
     Changed {
         from: Some(from.id.clone()),
         to: Some(to.id.clone()),
-        items: changes(from, to, registry),
+        items,
     }
 }
 
@@ -1421,6 +1483,66 @@ pub(crate) fn changes(from: &Run, to: &Run, registry: &Registry) -> Vec<Change> 
                 to: Some(now),
                 pct: (was != 0.0).then(|| norm((now - was) / was.abs() * 100.0)),
             });
+        }
+    }
+    out
+}
+
+/// The median of `v` (the mean of the middle two for an even count).
+fn median(mut v: Vec<f64>) -> f64 {
+    v.sort_by(f64::total_cmp);
+    let n = v.len();
+    if n % 2 == 1 {
+        v[n / 2]
+    } else {
+        f64::midpoint(v[n / 2 - 1], v[n / 2])
+    }
+}
+
+/// The phases of `to` whose wall time is above `PHASE_FACTOR` times the median of the same phase
+/// in the last `PHASE_MEDIAN_RUNS` quiet runs of `before` (comparable runs, oldest first), and at
+/// least `PHASE_MIN_WALL_S`. Nothing unless `to` was quiet too: wall time depends on the host. A
+/// phase needs `PHASE_MIN_RUNS` earlier values.
+pub(crate) fn phase_changes(before: &[&Run], to: &Run) -> Vec<Change> {
+    if !quiet(to) {
+        return Vec::new();
+    }
+    let quiet_before: Vec<&Run> = before.iter().copied().filter(|r| quiet(r)).collect();
+    let recent = &quiet_before[quiet_before.len().saturating_sub(PHASE_MEDIAN_RUNS)..];
+    let mut out = Vec::new();
+    for r in &to.rows {
+        for p in &r.phases {
+            if p.wall_s < PHASE_MIN_WALL_S {
+                continue;
+            }
+            let was: Vec<f64> = recent
+                .iter()
+                .filter_map(|run| run.rows.iter().find(|x| x.design_id == r.design_id))
+                .filter_map(|x| {
+                    x.phases
+                        .iter()
+                        .find(|q| q.step == p.step && q.path == p.path)
+                })
+                .map(|q| q.wall_s)
+                .collect();
+            if was.len() < PHASE_MIN_RUNS {
+                continue;
+            }
+            let med = median(was);
+            if p.wall_s > PHASE_FACTOR * med {
+                out.push(Change {
+                    design_id: r.design_id.clone(),
+                    kind: ChangeKind::Phase {
+                        step: p.step.clone(),
+                        path: p.path.clone(),
+                    },
+                    from_status: None,
+                    to_status: None,
+                    from: Some(med),
+                    to: Some(p.wall_s),
+                    pct: pct(med, p.wall_s),
+                });
+            }
         }
     }
     out
@@ -2797,6 +2919,159 @@ stages = ["routing"]
         );
         assert_eq!(stamp_date("2026102T182304Zx"), None);
         assert_eq!(stamp_date("short"), None);
+    }
+
+    /// A run on a quiet host with one phase `global/solve` of one design at `wall_s`.
+    fn with_phase(load: f64, wall_s: f64) -> Run {
+        let mut r = row("a", "ok", None, None);
+        r.phases = vec![StepPhase {
+            step: "global".into(),
+            path: "global/solve".into(),
+            calls: 1,
+            wall_s,
+            cpu_s: wall_s,
+            one_thread_s: None,
+        }];
+        run(load, 16, vec![r])
+    }
+
+    fn phase_change(before: &[Run], to: &Run) -> Vec<Change> {
+        let refs: Vec<&Run> = before.iter().collect();
+        phase_changes(&refs, to)
+    }
+
+    #[test]
+    fn a_slow_phase_is_a_change() {
+        let before: Vec<Run> = [2.0, 2.0, 2.0]
+            .iter()
+            .map(|&w| with_phase(0.1, w))
+            .collect();
+        let c = phase_change(&before, &with_phase(0.1, 3.5));
+        assert_eq!(
+            kinds(&c),
+            [(
+                "a",
+                ChangeKind::Phase {
+                    step: "global".into(),
+                    path: "global/solve".into()
+                }
+            )]
+        );
+        assert_eq!(
+            (c[0].from, c[0].to, c[0].pct),
+            (Some(2.0), Some(3.5), Some(75.0))
+        );
+        // 1.5 times the median is the limit: 2.9 s is below 3 s, 3.0 s is not above it.
+        no_changes(&phase_change(&before, &with_phase(0.1, 2.9)));
+        no_changes(&phase_change(&before, &with_phase(0.1, 3.0)));
+        // The median, not the mean: one slow run before does not hide a slow one.
+        let spiky: Vec<Run> = [2.0, 40.0, 2.0]
+            .iter()
+            .map(|&w| with_phase(0.1, w))
+            .collect();
+        assert_eq!(phase_change(&spiky, &with_phase(0.1, 3.5)).len(), 1);
+    }
+
+    #[test]
+    fn a_short_phase_is_no_change() {
+        let before: Vec<Run> = [0.5, 0.5, 0.5]
+            .iter()
+            .map(|&w| with_phase(0.1, w))
+            .collect();
+        no_changes(&phase_change(&before, &with_phase(0.1, 0.9)));
+        // Over 1 s and over 1.5 times the median: a change.
+        assert_eq!(phase_change(&before, &with_phase(0.1, 1.0)).len(), 1);
+    }
+
+    #[test]
+    fn a_phase_change_needs_quiet_runs_and_a_median() {
+        let before: Vec<Run> = [2.0, 2.0, 2.0]
+            .iter()
+            .map(|&w| with_phase(0.1, w))
+            .collect();
+        // A busy host (load 8 on 16 cores): no change.
+        no_changes(&phase_change(&before, &with_phase(8.0, 3.5)));
+        // Busy runs before do not count: two quiet ones are left, a median still exists.
+        let mut mixed = before.clone();
+        mixed.push(with_phase(8.0, 30.0));
+        assert_eq!(phase_change(&mixed, &with_phase(0.1, 3.5)).len(), 1);
+        // One earlier value is no median.
+        no_changes(&phase_change(&before[..1], &with_phase(0.1, 3.5)));
+        // Only the latest 7 runs count: eight slow runs before the seven fast ones are forgotten.
+        let mut long: Vec<Run> = (0..8).map(|_| with_phase(0.1, 30.0)).collect();
+        long.extend((0..7).map(|_| with_phase(0.1, 2.0)));
+        assert_eq!(phase_change(&long, &with_phase(0.1, 3.5)).len(), 1);
+    }
+
+    #[test]
+    fn the_phases_of_a_step_reach_the_row_and_the_changed_list() {
+        let step = |wall_s: f64| synth::StepRow {
+            step: "global".into(),
+            status: results::Status::Ok,
+            wall_s,
+            cpu_s: wall_s,
+            max_rss_mib: 0,
+            sampled_peak_mib: 0,
+            exit_code: Some(0),
+            signal: None,
+            first_error: None,
+            loadavg: None,
+            phases: vec![crate::pulp::phases::PhaseRow {
+                path: "global/solve".into(),
+                calls: 3,
+                wall_s,
+                cpu_s: 2.0 * wall_s,
+                one_thread_s: Some(0.25),
+            }],
+        };
+        let p = step_phases(&[step(1.5)]);
+        let v = serde_json::to_value(&p).unwrap();
+        assert_eq!(
+            v,
+            serde_json::json!([{
+                "step": "global", "path": "global/solve", "calls": 3,
+                "wall_s": 1.5, "cpu_s": 3.0, "one_thread_s": 0.25
+            }])
+        );
+        assert_eq!(step_phases(&[]), Vec::new());
+    }
+
+    #[test]
+    fn the_changed_list_has_the_slow_phases_of_its_last_run() {
+        let mut runs: Vec<Run> = [2.0, 2.0, 2.0, 3.5]
+            .iter()
+            .enumerate()
+            .map(|(i, &w)| {
+                let mut r = with_phase(0.1, w);
+                r.id = format!("r{i}");
+                r.on_main = Some(true);
+                r.host_id = "h".into();
+                r
+            })
+            .collect();
+        let c = changed_list(&runs, "h");
+        assert_eq!(c.to.as_deref(), Some("r3"));
+        assert_eq!(c.items.len(), 1);
+        assert_eq!(
+            c.items[0].kind,
+            ChangeKind::Phase {
+                step: "global".into(),
+                path: "global/solve".into()
+            }
+        );
+        let v = serde_json::to_value(&c.items[0]).unwrap();
+        assert_eq!(v["kind"], "phase");
+        assert_eq!(v["path"], "global/solve");
+        // A run off main is not part of the history.
+        runs[3].on_main = Some(false);
+        runs.push({
+            let mut r = with_phase(0.1, 2.0);
+            r.id = "r4".into();
+            r.on_main = Some(true);
+            r.host_id = "h".into();
+            r
+        });
+        no_changes(&changed_list(&runs, "h").items);
     }
 
     const WNS: &str = "timing_legal.end.setup_wns_ps";

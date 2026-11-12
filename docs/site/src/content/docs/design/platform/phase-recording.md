@@ -22,6 +22,8 @@ A sampler thread wakes every 10 ms. While a phase is open it counts the tasks of
 
 File format (`schema_version` 1): `{"schema_version":1,"threads":N,"phases":[{"step","path","calls","wall_s","cpu_s","one_thread_s"?}]}`, rows in first-open order. The file is a measurement: floats are written as they are, `-0.0` as `0.0`, and nothing compares it byte for byte. `threads` is the size of the run's pool.
 
+The corpus harnesses (`bench corpus pnr` and `synth`) run each step as its own `sc run --run-dir run-<step>` and read that file right after the step into the `phases` of the step row (path, calls, wall, CPU and one-thread time). A missing or unreadable file gives no phases and is never an error of the row. A place-and-route row keeps the phases of both its runs, at one thread and at `--threads N`. The [run-time page](/benchmarks/run-time/) draws the run at `--threads N`.
+
 Bounds. The table has one entry per distinct (step, phase path): the number of steps times the phases of their commands, whatever the design size or the call count. A phase enter and exit take one lock and one `getrusage` call, so phases are meant to be coarse (a pass, a round), not per net or per node. The sampler scans the entries every 10 ms, which is the same bounded table. The serial part is the sampler thread and the lock; both are edit-sized next to the work of a phase.
 
 The CPU time comes from the `nix` crate (feature `resource`, a safe `getrusage`). `rustix` 1.1 has no `getrusage`, and `libc` needs `unsafe`, which the workspace forbids. `nix` is in the lock file already for `xtask-stack`, with a licence that passes `cargo deny`.
