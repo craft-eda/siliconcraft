@@ -169,6 +169,7 @@ params = { tile_um = 6.9, min_layer = "met1", max_layer = "met5" }
             "RTE0002", "RTE0003", "RTE0004", "RTE0005", "RTE0007", "RTE0009", "RTE0010",
             "RTE0011", "PLC0001", "IO0002",
         ])
+        .with_optional_phases(&["iteration", "rip_up", "maze"])
         .with_undoable(true)
         .with_summary(&["route.global.wirelength_um", "route.global.overflow_um"])
         .with_facts(
@@ -187,7 +188,7 @@ params = { tile_um = 6.9, min_layer = "met1", max_layer = "met5" }
         ctx.env.emit(note);
         let rep = {
             let view = model_view(&prep.model);
-            prep.router.route(&view, &ctx.env.job)?
+            prep.router.route_with(&view, &ctx.env.job, &ctx.env.live)?
         };
         let routes = summarize(ctx, "route.global", &prep, &snap.design, &p)?;
         let dbu = prep.dbu;

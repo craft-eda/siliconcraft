@@ -54,6 +54,7 @@
 use std::sync::Mutex;
 
 use sc_api::diag::Diagnostic;
+use sc_api::live::Live;
 use sc_kernel::{Job, try_map};
 
 use crate::codes::{MAZE_TOO_LARGE, OVERFLOW_LEFT, SCHEDULE};
@@ -793,7 +794,7 @@ impl PatternRouter {
         clippy::too_many_lines,
         reason = "the iterations, the batches and the best state in one place"
     )]
-    pub(crate) fn negotiate(&mut self, job: &Job) -> Result<(), Diagnostic> {
+    pub(crate) fn negotiate(&mut self, job: &Job, live: &Live) -> Result<(), Diagnostic> {
         let neg = self.p.negotiation.clone();
         let nl = self.p.grid.layers();
         let nt = self.p.grid.tiles().len();
@@ -862,6 +863,10 @@ impl PatternRouter {
             }
             k += 1;
             let refine = main_done;
+            // One phase per iteration on the thread of the step: the search and the scans run
+            // in parallel inside it, one path whatever the number of iterations.
+            let _iteration = live.phase("iteration");
+            let rip_up = live.phase("rip_up");
             // The history of the first iteration is 1 everywhere: the overflow of the estimate
             // counts only from the second. The refinement stage has none.
             if !refine
@@ -870,13 +875,14 @@ impl PatternRouter {
             {
                 hist = h;
             }
+            let (rip, skipped) = self.find_overflowed(&tries, refine.then_some(round))?;
+            drop(rip_up);
             let cost: Box<dyn CostModel> = if refine {
                 Box::new(RefineCost::new(&neg.base))
             } else {
                 Box::new(NthuCost::new(&neg.base, k))
             };
             let units = MazeUnits::new(&self.p.grid, cost.as_ref());
-            let (rip, skipped) = self.find_overflowed(&tries, refine.then_some(round))?;
             if rip.is_empty() {
                 // Nothing to reroute: the iteration is recorded with the nets it had to skip, so
                 // that `RTE0010` reports them.
@@ -893,6 +899,7 @@ impl PatternRouter {
             let mut span = 0;
             let mut retries = 0;
             {
+                let _maze = live.phase("maze");
                 let ctx = DpCtx {
                     grid: &self.p.grid,
                     cost: cost.as_ref(),

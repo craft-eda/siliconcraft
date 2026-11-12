@@ -42,6 +42,7 @@
 use std::collections::VecDeque;
 
 use sc_api::diag::Diagnostic;
+use sc_api::live::Live;
 use sc_core::geom::Point;
 use sc_kernel::{Job, sort_by_key, try_map};
 
@@ -399,8 +400,22 @@ impl PatternRouter {
         view: &dyn PlacedView,
         job: &Job,
     ) -> Result<NegotiationReport, Diagnostic> {
+        self.route_with(view, job, &Live::none())
+    }
+
+    /// [`PatternRouter::route`] that opens the phase `iteration` on `live` for every rip-up and
+    /// reroute iteration, with `rip_up` and `maze` inside it.
+    ///
+    /// # Errors
+    /// As [`PatternRouter::estimate`].
+    pub fn route_with(
+        &mut self,
+        view: &dyn PlacedView,
+        job: &Job,
+        live: &Live,
+    ) -> Result<NegotiationReport, Diagnostic> {
         self.estimate(view, job)?;
-        self.negotiate(job)?;
+        self.negotiate(job, live)?;
         Ok(self.report.clone().unwrap_or(NegotiationReport {
             iterations: Vec::new(),
             best: 0,
@@ -803,7 +818,7 @@ impl GlobalRouter for PatternRouter {
         if !self.built {
             self.estimate(view, job)?;
             if mode == Mode::Full {
-                self.negotiate(job)?;
+                self.negotiate(job, &Live::none())?;
             }
             return Ok((0..off32(self.nets)).collect());
         }
@@ -856,7 +871,7 @@ impl GlobalRouter for PatternRouter {
         let old_maze = std::mem::take(&mut self.maze);
         self.second_pass(job)?;
         if mode == Mode::Full {
-            self.negotiate(job)?;
+            self.negotiate(job, &Live::none())?;
         }
         // Changed: the dirty nets, and every net whose final route moved between the two
         // second passes.
