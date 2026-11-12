@@ -150,7 +150,7 @@ pub fn table_with(
         .striped(false)
         .resizable(true)
         .sense(Sense::click())
-        .auto_shrink([false, opts.fit_rows.is_some()])
+        .auto_shrink([false, opts.fit_rows.is_some() || opts.natural])
         .cell_layout(Layout::left_to_right(Align::Center));
     if opts.natural {
         builder = builder.vscroll(false);
@@ -770,5 +770,33 @@ mod tests {
         );
         // 60 rows in a 200 point screen: all of them are in the height, there is no scroll area.
         assert!(used >= 60.0 * DENSE_ROW_HEIGHT, "{used}");
+    }
+
+    /// A natural table takes its own height and no more: what follows it in a column starts right
+    /// under it, not at the bottom of the panel.
+    #[test]
+    fn a_natural_table_leaves_the_room_under_it_to_what_follows() {
+        let ctx = egui::Context::default();
+        let mut used = 0.0;
+        let mut after = 0.0;
+        let mut full = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(300.0, 600.0))),
+                ..egui::RawInput::default()
+            },
+            |ui| {
+                let start = ui.cursor().top();
+                let _ = key_values(ui, "kv-few", &[("a", "1"), ("b", "2"), ("c", "3")], None);
+                used = ui.cursor().top() - start;
+                ui.label("what follows");
+                after = ui.min_rect().bottom() - start;
+            },
+        );
+        full.textures_delta.clear();
+        assert!(
+            used < 3.0 * (DENSE_ROW_HEIGHT + 4.0) + 10.0,
+            "{used}: not the whole panel"
+        );
+        assert!(after < used + 40.0, "{after}");
     }
 }

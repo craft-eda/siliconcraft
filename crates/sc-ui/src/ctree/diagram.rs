@@ -262,7 +262,12 @@ fn boxed_label(
         .size()
         .x
         + 8.0;
-    for (dx, dy) in [(gap, -8.0), (gap, 8.0), (-gap - w, -8.0), (-gap - w, 8.0)] {
+    for (dx, dy) in [
+        (gap, -8.0),
+        (gap, 8.0),
+        (-gap.max(18.0) - w, -8.0),
+        (-gap.max(18.0) - w, 8.0),
+    ] {
         let at = c + Vec2::new(dx, dy);
         let r = Rect::from_min_size(at, Vec2::new(w, 14.0));
         if placer.free(r) {
@@ -283,6 +288,8 @@ struct Pending {
     color: Color32,
     /// The box of the slot the text is in: an obstacle for the others, not for this text.
     own: Option<Rect>,
+    /// Where the text goes when its place is taken: under the bar of its slot.
+    alt: Option<Pos2>,
 }
 
 /// Places labels so that none meets another or an obstacle (the boxes, glyphs and bands that are
@@ -321,16 +328,8 @@ impl Placer {
                 .any(|t| Some(*t) != own && t.shrink(0.5).intersects(r))
     }
 
-    /// The lowest edge of what is taken: the labels that find no room beside what they name go
-    /// under all of it.
-    fn floor(&self) -> f32 {
-        self.taken
-            .iter()
-            .map(Rect::bottom)
-            .fold(self.area.top(), f32::max)
-    }
-
     /// Draws `s` at `at` (aligned by `align`) when its box is free; false when it was dropped.
+    #[cfg(test)]
     fn text(
         &mut self,
         painter: &egui::Painter,
@@ -340,7 +339,7 @@ impl Placer {
         size: f32,
         color: Color32,
     ) -> bool {
-        self.text_in(painter, at, align, s, size, color, None)
+        self.text_in(painter, at, align, s, size, color, None, false)
     }
 
     /// [`Placer::text`] for a text inside the box `own`, which is no obstacle for it.
@@ -357,10 +356,13 @@ impl Placer {
         size: f32,
         color: Color32,
         own: Option<Rect>,
+        contain: bool,
     ) -> bool {
         let galley = painter.layout_no_wrap(s.to_owned(), FontId::proportional(size), color);
         let r = align.anchor_size(at, galley.size());
-        if !self.free_except(r, own) {
+        if !self.free_except(r, own)
+            || (contain && own.is_some_and(|b| !b.expand(1.0).contains_rect(r)))
+        {
             return false;
         }
         painter.galley(r.min, galley, color);
@@ -368,6 +370,7 @@ impl Placer {
         true
     }
 
+    #[cfg(test)]
     /// The first of `candidates` (the longest first) whose box is free: a name cut to its tail
     /// to fit the room, or none.
     fn text_any(
@@ -649,6 +652,8 @@ pub fn show(ui: &mut Ui, ct: &mut ClockTree, style: &OverlayStyle) -> Output {
     }
     // Texts that give way to the labels placed first.
     let mut pending: Vec<Pending> = Vec::new();
+    // The dashed box of each collapsed slot, by node.
+    let mut slot_boxes: Vec<(u32, Rect)> = Vec::new();
     // Nodes.
     for n in &l.nodes {
         let collapsed = n.state == "collapsed";
@@ -678,6 +683,7 @@ pub fn show(ui: &mut Ui, ct: &mut ClockTree, style: &OverlayStyle) -> Output {
                 size: 9.5,
                 color: tok.text_dim,
                 own: None,
+                alt: None,
             });
         }
         // The glyph and its chevron are obstacles for the labels.
@@ -741,12 +747,18 @@ pub fn show(ui: &mut Ui, ct: &mut ClockTree, style: &OverlayStyle) -> Output {
                 Rect::from_min_max(Pos2::new(mid - 5.0, f.y(mn)), Pos2::new(mid + 5.0, f.y(mx)));
             painter.rect_filled(bar, 1.0, col(f64::midpoint(mn, mx)).gamma_multiply(0.8));
             let cx = f.x(n.x);
+            // The text goes above the bar, the bar below it inside the box; the bar is an
+            // obstacle for every label, the slot's own included.
+            let text_y = f.y(mn) - 12.0;
+            placer.take(bar.expand(1.0));
+            slot_boxes.push((s.node, r));
             // The lines of a slot as wide as its labels need; a narrower slot keeps the first
             // line and the tooltip has the rest. A slot outside the view has none: its labels are
             // not squeezed against the edge.
             if cx >= x0 && cx <= x1 {
                 pending.push(Pending {
-                    at: Pos2::new(cx, ny + 30.0),
+                    at: Pos2::new(cx, text_y - 14.0),
+                    alt: Some(Pos2::new(cx, f.y(mx) + 14.0)),
                     align: Align2::CENTER_CENTER,
                     s: plural(s.agg.sinks, "sink"),
                     size: 10.0,
@@ -756,7 +768,8 @@ pub fn show(ui: &mut Ui, ct: &mut ClockTree, style: &OverlayStyle) -> Output {
                 if wide >= SECOND_LINE_PX {
                     let reps = s.agg.buffers + s.agg.inverters;
                     pending.push(Pending {
-                        at: Pos2::new(cx, ny + 44.0),
+                        at: Pos2::new(cx, text_y),
+                        alt: Some(Pos2::new(cx, f.y(mx) + 28.0)),
                         align: Align2::CENTER_CENTER,
                         s: plural(reps, "buffer"),
                         size: 10.0,
@@ -770,6 +783,7 @@ pub fn show(ui: &mut Ui, ct: &mut ClockTree, style: &OverlayStyle) -> Output {
                         size: 9.5,
                         color: tok.text,
                         own: None,
+                        alt: None,
                     });
                 }
                 // The box is an obstacle for the labels placed first; the texts of the slot are in it.
@@ -879,10 +893,23 @@ pub fn show(ui: &mut Ui, ct: &mut ClockTree, style: &OverlayStyle) -> Output {
     if mode != Mode::Both
         && let Some(h) = hist
     {
-        worst_labels(&painter, &mut placer, &f, &l, h, key_side, edge, &tok);
+        worst_labels(
+            &painter,
+            &mut placer,
+            &slot_boxes,
+            &f,
+            &l,
+            h,
+            key_side,
+            edge,
+            &tok,
+        );
     }
     for p in pending {
-        let _ = placer.text_in(&painter, p.at, p.align, &p.s, p.size, p.color, p.own);
+        let placed = placer.text_in(&painter, p.at, p.align, &p.s, p.size, p.color, p.own, true);
+        if !placed && let Some(alt) = p.alt {
+            let _ = placer.text_in(&painter, alt, p.align, &p.s, p.size, p.color, None, false);
+        }
     }
     histogram(&strip_painter, &f, ct, hist, late_c, &tok);
     // Hover and clicks.
@@ -1029,11 +1056,13 @@ pub fn tooltip_rows(n: &CutNode, ct: &ClockTree, side: Side, edge: Edge) -> Vec<
 
 #[allow(
     clippy::too_many_arguments,
-    reason = "the painter, the placer, the frame, the layout, the histogram, the side and the edge"
+    clippy::too_many_lines,
+    reason = "the painter, the placer, the frame, the layout, the histogram, the side and the edge; the places of two labels in order"
 )]
 fn worst_labels(
     painter: &egui::Painter,
     placer: &mut Placer,
+    boxes: &[(u32, Rect)],
     f: &Frame,
     l: &Layout,
     h: &Hist,
@@ -1042,7 +1071,7 @@ fn worst_labels(
     tok: &sc_craft_adapter::theme::Tokens,
 ) {
     let (first, last) = h.ends(side, edge);
-    let at = |value: f64, is_max: bool| -> Option<f32> {
+    let at = |value: f64, is_max: bool| -> Option<(f32, Option<Rect>)> {
         l.slots.iter().find_map(|s| {
             let (lo, hi) = range_of(&s.agg, side, edge)?;
             #[allow(clippy::cast_possible_truncation, reason = "the aggregates are f32")]
@@ -1051,83 +1080,104 @@ fn worst_labels(
                 reason = "both are the same f32 value from the aggregates, not computed"
             )]
             let hit = ((if is_max { hi } else { lo }) as f32) == (value as f32);
-            hit.then(|| f.x(f32::midpoint(s.x0, s.x1)))
+            hit.then(|| {
+                (
+                    f.x(f32::midpoint(s.x0, s.x1)),
+                    boxes.iter().find(|b| b.0 == s.node).map(|b| b.1),
+                )
+            })
         })
     };
     let mid = f32::midpoint(f.x0(), f.x1());
-    // The earliest and the latest sink come first. Each tries the places beside its tick (above
-    // or below, away from the middle first), and then under everything that is drawn; the pin
-    // is cut to its tail to fit, or left out.
-    let floor = placer.floor() + 8.0;
+    // The earliest and the latest sink come first. Each tries the places near its tick (above or
+    // below it, up to two lines away, at either side), and is dropped when none is free: a label
+    // parked far from its tick reads as belonging to something else. The box of the slot the
+    // sink is in is no obstacle for it. The pin is cut to its tail to fit, or left out.
+    let put = |placer: &mut Placer,
+               spots: &[(Pos2, Align2, f32)],
+               label: &str,
+               pin: &str,
+               own: Option<Rect>| {
+        for &(at, al, step) in spots {
+            if placer.text_in(painter, at, al, label, 10.0, tok.text, own, false) {
+                let mut shown = false;
+                for form in pin_candidates(pin) {
+                    let p = Pos2::new(at.x, at.y + step);
+                    shown = placer.text_in(painter, p, al, &form, 9.5, tok.text_dim, own, false);
+                    if shown {
+                        break;
+                    }
+                }
+                let _ = shown;
+                return;
+            }
+        }
+    };
     if let Some(w) = first
-        && let Some(x) = at(w.arrival, false)
+        && let Some((x, own)) = at(w.arrival, false)
     {
         let y = f.y(w.arrival);
-        let label = format!("earliest {}", axis::ns(w.arrival));
         let (near, far) = if x > mid {
             (-30.0, 30.0)
         } else {
             (30.0, -30.0)
         };
-        let side = |dx: f32| {
-            if dx < 0.0 {
-                Align2::RIGHT_BOTTOM
-            } else {
-                Align2::LEFT_BOTTOM
-            }
-        };
-        // (anchor of the label, alignment, step of the pin from it)
         let mut spots: Vec<(Pos2, Align2, f32)> = Vec::new();
-        for dx in [near, far] {
-            // Above the tick, then below it.
-            spots.push((Pos2::new(x + dx, y - 8.0), side(dx), -13.0));
-            let al = if dx < 0.0 {
-                Align2::RIGHT_TOP
-            } else {
-                Align2::LEFT_TOP
-            };
-            spots.push((Pos2::new(x + dx, y + 8.0), al, 13.0));
-        }
-        spots.push((Pos2::new(x, floor + 12.0), Align2::CENTER_BOTTOM, 13.0));
-        for (at, al, step) in spots {
-            if placer.text(painter, at, al, &label, 10.0, tok.text) {
-                let _ = placer.text_any(
-                    painter,
-                    Pos2::new(at.x, at.y + step),
-                    al,
-                    &pin_candidates(&w.pin),
-                    9.5,
-                    tok.text_dim,
-                );
-                break;
+        for lines in [0.0, 1.0] {
+            for dx in [near, far] {
+                let (up, down) = if dx < 0.0 {
+                    (Align2::RIGHT_BOTTOM, Align2::RIGHT_TOP)
+                } else {
+                    (Align2::LEFT_BOTTOM, Align2::LEFT_TOP)
+                };
+                // Above the tick (the pin above the label), then below it (the pin below).
+                spots.push((Pos2::new(x + dx, y - 8.0 - lines * 26.0), up, -13.0));
+                spots.push((Pos2::new(x + dx, y + 8.0 + lines * 26.0), down, 13.0));
             }
         }
+        put(
+            placer,
+            &spots,
+            &format!("earliest {}", axis::ns(w.arrival)),
+            &w.pin,
+            own,
+        );
     }
     if let Some(w) = last
-        && let Some(x) = at(w.arrival, true)
+        && let Some((x, own)) = at(w.arrival, true)
     {
         let y = f.y(w.arrival);
-        let label = format!("latest {}", axis::ns(w.arrival));
-        let floor = placer.floor() + 8.0;
-        // Under the tick, above it, then under everything.
-        let spots = [
-            (Pos2::new(x, y + 16.0), Align2::CENTER_CENTER, 13.0),
-            (Pos2::new(x, y - 16.0), Align2::CENTER_CENTER, -13.0),
-            (Pos2::new(x, floor + 12.0), Align2::CENTER_CENTER, 13.0),
-        ];
-        for (at, al, step) in spots {
-            if placer.text(painter, at, al, &label, 10.0, tok.text) {
-                let _ = placer.text_any(
-                    painter,
-                    Pos2::new(at.x, at.y + step),
-                    al,
-                    &pin_candidates(&w.pin),
-                    9.5,
-                    tok.text_dim,
-                );
-                break;
-            }
+        let mut spots: Vec<(Pos2, Align2, f32)> = Vec::new();
+        for lines in [0.0, 1.0] {
+            // Under the tick, above it; then to the sides.
+            spots.push((
+                Pos2::new(x, y + 16.0 + lines * 26.0),
+                Align2::CENTER_CENTER,
+                13.0,
+            ));
+            spots.push((
+                Pos2::new(x, y - 16.0 - lines * 26.0),
+                Align2::CENTER_CENTER,
+                -13.0,
+            ));
+            spots.push((
+                Pos2::new(x - 34.0, y + 8.0 + lines * 26.0),
+                Align2::RIGHT_TOP,
+                13.0,
+            ));
+            spots.push((
+                Pos2::new(x + 34.0, y + 8.0 + lines * 26.0),
+                Align2::LEFT_TOP,
+                13.0,
+            ));
         }
+        put(
+            placer,
+            &spots,
+            &format!("latest {}", axis::ns(w.arrival)),
+            &w.pin,
+            own,
+        );
     }
 }
 
@@ -1538,7 +1588,7 @@ mod tests {
         ct.detail.as_mut().unwrap().target_skew_ps = None;
         assert!(!texts(&mut ct).iter().any(|x| x.starts_with("target")));
         // The slots keep their widths for their labels when the diagram fits, and give up the
-        // second line (the tooltip has it) when the view is made narrow.
+        // labels (the tooltip has them) when the view is made narrow.
         let wide = texts(&mut model(Mode::Late, Edge::Rise, None));
         assert!(has(&wide, "8 sinks") && has(&wide, "1 buffer"), "{wide:?}");
         let mut ct = model(Mode::Late, Edge::Rise, None);
@@ -1551,8 +1601,11 @@ mod tests {
         };
         ct.auto_fit = false;
         let narrow = texts(&mut ct);
-        assert!(has(&narrow, "8 sinks"), "{narrow:?}");
-        assert!(!has(&narrow, "1 buffer"), "{narrow:?}");
+        // A text wider than its slot is dropped (the tooltip has it), never run over the next.
+        assert!(
+            !has(&narrow, "8 sinks") && !has(&narrow, "1 buffer"),
+            "{narrow:?}"
+        );
     }
 
     #[test]
@@ -1653,6 +1706,88 @@ mod tests {
             assert_eq!(p.taken.len(), 0);
         });
         full.textures_delta.clear();
+    }
+
+    /// The real cut of the Ibex clock network (one clock from the port, through the gate, 44
+    /// nodes) on a diagram of the size of the panel: the root is named at the top, the earliest
+    /// and the latest sink are named next to their ticks or not at all, and the text of a slot is
+    /// clear of the slot's bar.
+    #[test]
+    fn the_real_ibex_network_has_its_root_label_and_clear_slot_texts() {
+        fn walk(s: &egui::Shape, out: &mut Vec<(String, Rect)>) {
+            match s {
+                egui::Shape::Text(t) => out.push((
+                    t.galley.job.text.clone(),
+                    t.galley.rect.translate(t.pos.to_vec2()),
+                )),
+                egui::Shape::Vec(v) => v.iter().for_each(|x| walk(x, out)),
+                _ => {}
+            }
+        }
+        let cut: super::super::wire::Report =
+            serde_json::from_str(include_str!("testdata/ibex-network-cut.json")).unwrap();
+        let detail: super::super::wire::Report =
+            serde_json::from_str(include_str!("testdata/ibex-network-detail.json")).unwrap();
+        let mut ct = ClockTree::new("c");
+        ct.cut = cut.cut;
+        ct.detail = detail.trees.into_iter().next();
+        ct.mode = Mode::Late;
+        ct.edge = Edge::Rise;
+        let ctx = egui::Context::default();
+        let style = crate::view_style::overlay_style(&ctx);
+        let mut full = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1700.0, 490.0))),
+                ..egui::RawInput::default()
+            },
+            |ui| {
+                let _ = show(ui, &mut ct, &style);
+            },
+        );
+        full.textures_delta.clear();
+        let mut texts = Vec::new();
+        for c in &full.shapes {
+            walk(&c.shape, &mut texts);
+        }
+        let names: Vec<&str> = texts.iter().map(|t| t.0.as_str()).collect();
+        assert!(
+            names.iter().any(|n| n.starts_with("clk_i root")),
+            "{names:?}"
+        );
+        assert!(names.iter().any(|n| n.starts_with("earliest")), "{names:?}");
+        assert!(names.iter().any(|n| n.starts_with("latest")), "{names:?}");
+        // The earliest sink is named within a short distance of its tick, never parked away.
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1500.0, 490.0));
+        let f = Frame {
+            rect: screen,
+            lens: ct.camera,
+        };
+        let early = texts.iter().find(|t| t.0.starts_with("earliest")).unwrap();
+        let tick_y = f.y(1275.1);
+        assert!(
+            (early.1.center().y - tick_y).abs() < 40.0,
+            "{:?} is far from its tick at {tick_y}",
+            early.1
+        );
+        // No text of the diagram crosses the bar of a slot.
+        let l = layout(ct.cut.as_ref().unwrap(), Edge::Rise);
+        let mut bars = 0;
+        for s in l.slots.iter().filter(|s| s.collapsed) {
+            let Some((mn, mx)) = range_of(&s.agg, Side::Late, Edge::Rise) else {
+                continue;
+            };
+            let mid = f32::midpoint(f.x(s.x0) + 6.0, f.x(s.x1) - 6.0);
+            let bar =
+                Rect::from_min_max(Pos2::new(mid - 5.0, f.y(mn)), Pos2::new(mid + 5.0, f.y(mx)));
+            bars += 1;
+            for (name, r) in &texts {
+                assert!(
+                    !r.shrink(1.0).intersects(bar),
+                    "{name} {r:?} crosses the bar {bar:?}"
+                );
+            }
+        }
+        assert!(bars > 10);
     }
 
     #[test]
