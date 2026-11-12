@@ -789,9 +789,12 @@ pub fn route(
             .map(|&k| {
                 let mut r = routes_ref[k as usize].clone();
                 let terminals = repair::terminals_now(terms_ref, input, k as usize);
-                for t in terminals {
-                    if let Some(v) = t.via {
-                        r.vias.push(RoutedVia { via: v, at: t.at });
+                // A net with one terminal is not routed and gets no access via.
+                if terminals.len() >= 2 {
+                    for t in terminals {
+                        if let Some(v) = t.via {
+                            r.vias.push(RoutedVia { via: v, at: t.at });
+                        }
                     }
                 }
                 r.wires.sort_unstable();
@@ -1093,6 +1096,9 @@ fn access_into_routes(
         sc_kernel::for_chunks_mut(routes, 1 << 10, |start, chunk| {
             for (j, r) in chunk.iter_mut().enumerate() {
                 let k = start + j;
+                if input.nets[k].terminals.len() < 2 {
+                    continue;
+                }
                 for (p, t) in input.nets[k].terminals.iter().enumerate() {
                     if has_set(orig, k, p)
                         && let Some(v) = t.via

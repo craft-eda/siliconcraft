@@ -233,6 +233,18 @@ fn a_two_pin_net_on_one_track_is_one_straight_wire() {
 }
 
 #[test]
+fn a_net_with_one_terminal_gets_no_access_via() {
+    let mut t = term(900, 500, 0);
+    t.via = Some(0);
+    let i = input(1, vec![net(7, vec![t])]);
+    let e = store_of(tech(|_| {}), Vec::new());
+    let r = pass(&i, &e, &options());
+    assert_eq!(r.opens, Vec::<u32>::new());
+    assert_eq!(r.routes[0].vias, []);
+    assert_eq!(r.routes[0].wires, []);
+}
+
+#[test]
 fn two_pins_on_crossing_tracks_turn_through_a_via() {
     let i = input(1, vec![net(7, vec![term(100, 500, 0), term(900, 1500, 1)])]);
     let e = store_of(tech(|_| {}), Vec::new());
@@ -2137,18 +2149,16 @@ fn the_pins_the_repair_moves_are_the_same_at_any_thread_count() {
 }
 
 #[test]
-fn a_net_whose_only_metal_in_the_window_is_an_access_via_keeps_it() {
-    // A net of one pin has no wire and nothing to connect: its via is ripped with the net and
-    // added back, whatever violation it owns.
+fn a_net_of_one_pin_has_no_access_via_in_the_repair_either() {
+    // A net of one pin has nothing to connect: no via, no move, whatever lies over its point.
     let nets = vec![pin_net(7, vec![(pad_at(300, 500), vec![pad_at(300, 900)])])];
     let i = input7(1, nets);
     let t = tech7(|_| {});
     let e = access_store_with(&t, &i, vec![pad_block(300, 500)]);
     let r = pass(&i, &e, &repairing(true, 4));
     assert_eq!(r.opens, Vec::<u32>::new());
-    assert_eq!(access_vias(&r.routes[0]), [at(300, 500)]);
+    assert_eq!(access_vias(&r.routes[0]), []);
     assert_eq!(moved_pins(&r), 0);
-    assert!(r.repair.iterations.last().unwrap().violations > 0);
 }
 
 #[test]
