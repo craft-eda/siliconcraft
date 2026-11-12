@@ -65,7 +65,10 @@ mod tests {
 
     #[test]
     fn nightly_full_reads_the_list() {
-        assert_eq!(nightly_full(&repo()).unwrap(), ["ibex.minimal"]);
+        assert_eq!(
+            nightly_full(&repo()).unwrap(),
+            ["ibex.minimal", "cv32e40p.default", "cvfpu.full"]
+        );
     }
 
     #[test]
@@ -103,7 +106,10 @@ mod tests {
     fn nightly_and_variant_are_refused_together() {
         let e = pnr_variants(&repo(), &["ibex.full".to_owned()], true).unwrap_err();
         assert_eq!(e.to_string(), "--nightly does not take --variant");
-        assert_eq!(pnr_variants(&repo(), &[], true).unwrap(), ["ibex.minimal"]);
+        assert_eq!(
+            pnr_variants(&repo(), &[], true).unwrap(),
+            ["ibex.minimal", "cv32e40p.default", "cvfpu.full"]
+        );
         assert_eq!(
             pnr_variants(&repo(), &["ibex.full".to_owned()], false).unwrap(),
             ["ibex.full"]
