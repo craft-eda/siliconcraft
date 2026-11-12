@@ -1351,6 +1351,9 @@ pub(super) fn force_point(kit: &Kit<'_>, uses: &mut [LayerUse], l: usize, at: Po
     uses[l].forced.push(a);
     if l + 1 < kit.layers.len() {
         uses[l + 1].forced.push(b);
+    } else if let Some(o) = l.checked_sub(1) {
+        // The top layer has none above: the layer below holds the coordinate.
+        uses[o].forced.push(b);
     }
     if let Some(o) = l.checked_sub(1)
         && kit.layers[o].tracks.binary_search(&b).is_ok()

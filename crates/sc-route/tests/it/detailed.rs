@@ -338,6 +338,17 @@ fn an_off_track_pin_reaches_the_row_of_the_other_pin_by_a_wrong_way_step() {
 }
 
 #[test]
+fn a_pin_on_the_top_layer_off_every_track_is_joined() {
+    // The pin of an I/O port on the top layer, off the tracks along the wires: its coordinate
+    // is a line of the layer below, since no layer lies above.
+    let i = input(1, vec![net(7, vec![term(450, 550, 2), term(1500, 500, 2)])]);
+    let e = store_of(tech(|_| {}), Vec::new());
+    let r = pass(&i, &e, &options());
+    assert_eq!(r.opens, Vec::<u32>::new());
+    assert!(joined(&i, &r, 0));
+}
+
+#[test]
 fn a_point_between_coordinates_joins_its_line() {
     // x = 450 is on no track of `m2`, the only source of coordinates on `m1` here.
     let i = input(1, vec![net(7, vec![term(450, 500, 0), term(1500, 500, 0)])]);
