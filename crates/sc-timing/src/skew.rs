@@ -263,9 +263,25 @@ pub struct GlobalSkew {
     pub min: Extreme,
     /// The largest late latency.
     pub max: Extreme,
+    /// The largest early latency (the end of the spread of the early latencies).
+    pub early_max: Extreme,
+    /// The smallest late latency (the start of the spread of the late latencies).
+    pub late_min: Extreme,
 }
 
 impl GlobalSkew {
+    /// The spread of the early latencies: the largest minus the smallest.
+    #[must_use]
+    pub fn early_skew(&self) -> f64 {
+        self.early_max.latency - self.min.latency
+    }
+
+    /// The spread of the late latencies: the largest minus the smallest.
+    #[must_use]
+    pub fn late_skew(&self) -> f64 {
+        self.max.latency - self.late_min.latency
+    }
+
     /// The largest minus the smallest latency.
     #[must_use]
     pub fn skew(&self) -> f64 {
@@ -363,7 +379,28 @@ fn fold_global(g: &Graph, gs: &mut Option<GlobalSkew>, x: GlobalSkew) {
             } else {
                 cur.max
             };
-            GlobalSkew { min, max }
+            let early_max = if x.early_max.latency > cur.early_max.latency
+                || (x.early_max.latency == cur.early_max.latency
+                    && key(x.early_max.pin) < key(cur.early_max.pin))
+            {
+                x.early_max
+            } else {
+                cur.early_max
+            };
+            let late_min = if x.late_min.latency < cur.late_min.latency
+                || (x.late_min.latency == cur.late_min.latency
+                    && key(x.late_min.pin) < key(cur.late_min.pin))
+            {
+                x.late_min
+            } else {
+                cur.late_min
+            };
+            GlobalSkew {
+                min,
+                max,
+                early_max,
+                late_min,
+            }
         }
     });
 }
@@ -658,6 +695,14 @@ impl Timer {
                                 pin: s.pin,
                             },
                             max: Extreme {
+                                latency: hi,
+                                pin: s.pin,
+                            },
+                            early_max: Extreme {
+                                latency: lo,
+                                pin: s.pin,
+                            },
+                            late_min: Extreme {
                                 latency: hi,
                                 pin: s.pin,
                             },
