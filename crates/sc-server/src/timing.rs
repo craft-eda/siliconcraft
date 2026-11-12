@@ -38,6 +38,9 @@ enum Slot {
     },
     Ready {
         model: Arc<TimerModel>,
+        /// The build that made the model (the generation of the slot), named by the layers that
+        /// are made from the timer.
+        build: u64,
         made: Clock,
         build_secs: f64,
         wire_model: String,
@@ -132,8 +135,10 @@ impl ViewTiming {
                 build_secs,
                 wire_model,
                 model,
+                build,
             } => json!({
                 "state": "ready",
+                "build": build,
                 "wire_model": wire_model,
                 "knobs": model.knobs(),
                 "version": self.version,
@@ -159,6 +164,16 @@ impl ViewTiming {
     pub(crate) fn peek(&self) -> Option<Arc<TimerModel>> {
         match &*lock(&self.inner.slot) {
             Slot::Ready { model, .. } if !model.poisoned() => Some(Arc::clone(model)),
+            _ => None,
+        }
+    }
+
+    /// The timer and the number of its build, if it is ready; starts nothing.
+    pub(crate) fn peek_build(&self) -> Option<(u64, Arc<TimerModel>)> {
+        match &*lock(&self.inner.slot) {
+            Slot::Ready { model, build, .. } if !model.poisoned() => {
+                Some((*build, Arc::clone(model)))
+            }
             _ => None,
         }
     }
@@ -240,6 +255,7 @@ impl ViewTiming {
                         gate::remember(&model);
                         Slot::Ready {
                             model,
+                            build: generation,
                             made: Clock::now(),
                             build_secs: started.elapsed().as_secs_f64(),
                             wire_model,

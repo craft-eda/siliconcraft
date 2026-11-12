@@ -551,6 +551,29 @@ pub(crate) async fn route(state: Arc<State>, req: Request<Incoming>) -> Response
                 Some(view) if batch => {
                     sc_tiles::serve::batch_reply(&view.archive, cid, rest, list, inm)
                 }
+                Some(view) if rest.first().is_some_and(|g| g.starts_with(CTREE_GROUP)) => {
+                    let rest: Vec<String> = rest.iter().map(|s| (*s).to_string()).collect();
+                    let inm = inm.map(str::to_string);
+                    let cid = cid.to_string();
+                    // The tile is made from the timer's aggregates: CPU work, off the reactor.
+                    tokio::task::spawn_blocking(move || {
+                        let rest: Vec<&str> = rest.iter().map(String::as_str).collect();
+                        sc_tiles::serve::tile_reply_with(
+                            &view.archive,
+                            &cid,
+                            &rest,
+                            inm.as_deref(),
+                            &|g, id| ctree_tile(&view, g, id),
+                        )
+                    })
+                    .await
+                    .unwrap_or_else(|_| {
+                        sc_tiles::serve::reply(
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            "the tile could not be made\n",
+                        )
+                    })
+                }
                 Some(view) => sc_tiles::serve::tile_reply(&view.archive, cid, rest, inm),
                 None => error_reply(&ApiError::not_found("unknown content id")),
             }
@@ -558,5 +581,40 @@ pub(crate) async fn route(state: Arc<State>, req: Request<Incoming>) -> Response
         ["", "v1", cid, "cmd", name] => cmd_run(&state, cid, name, Ok(query_params(&query))).await,
         ["", "v1", cid, "timing", rest @ ..] => timing_route(&state, cid, rest, &query),
         _ => error_reply(&ApiError::not_found("no such route")),
+    }
+}
+
+/// The group of the clock tree layer: `ctree-<build>`, the build of the timer the arrivals are
+/// from, so a timer made again after a failure, or a new view, is another group.
+const CTREE_GROUP: &str = "ctree-";
+
+/// The clock tree tile `id` of `view` for group `group`: nothing when the group names a build
+/// that is not the current one (the viewer reads the timing state for the current one), no tree
+/// or no timer.
+fn ctree_tile(view: &crate::hub::View, group: &str, id: sc_tiles::TileId) -> sc_tiles::serve::Lazy {
+    use sc_tiles::serve::Lazy;
+    let Some(build) = group
+        .strip_prefix(CTREE_GROUP)
+        .filter(|d| {
+            !d.is_empty()
+                && d.bytes().all(|b| b.is_ascii_digit())
+                && (d.len() == 1 || !d.starts_with('0'))
+        })
+        .and_then(|d| d.parse::<u64>().ok())
+    else {
+        return Lazy::Unknown;
+    };
+    let Some((current, model)) = view.timing.peek_build() else {
+        return Lazy::Unknown;
+    };
+    if current != build {
+        return Lazy::Unknown;
+    }
+    let job = sc_kernel::Job::default();
+    match sc_app::ctree_tiles::tile(&view.snapshot, &model, &view.archive.meta().world, id, &job) {
+        Ok(Some(bytes)) => Lazy::Blob(bytes),
+        Ok(None) => Lazy::Empty,
+        Err(e) if e.code() == sc_app::codes::SERVED_TIMER_BUSY => Lazy::Busy,
+        Err(_) => Lazy::Failed,
     }
 }

@@ -1064,3 +1064,61 @@ fn the_summary_names_the_corner_of_the_timer() {
     let (status, v) = post(&server, "timing.summary", &json!({}));
     assert_eq!((status, v["corner"].as_str()), (200, Some("tt")), "{v}");
 }
+
+/// The clock tree layer of the served pyramid: a group `ctree-<build>` of the route of the layout
+/// tiles, from the timer of the view, for the build the timing state names and no other.
+#[test]
+fn the_clock_tree_layer_is_a_group_of_the_tile_route_named_by_the_build() {
+    use sc_api::knob::KnobValue;
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, mut ctx) = session(dir.path(), true);
+    run(&reg, "cts.adopt", &mut ctx, json!({}));
+    let server = serve_with(dir.path(), &checkpoint(&ctx, dir.path()), "run", |c| {
+        c.knobs.insert(
+            "timing.clocks".to_owned(),
+            KnobValue::Str("propagated".to_owned()),
+        );
+    });
+    let cid = server.cid.clone();
+    let tile = |group: &str, z: u32, x: u32, y: u32| {
+        let mut c = Conn::connect(&Target::Unix(server.sock.clone())).unwrap();
+        let r = c.get(&format!("/v1/t/{cid}/{group}/{z}/{x}/{y}")).unwrap();
+        (r.status, r.body)
+    };
+    // No timer yet: the group has no build to name.
+    assert_eq!(tile("ctree-1", 0, 0, 0).0, 404);
+    let (status, _) = get(&server, &format!("/v1/{cid}/cmd/timing.summary"));
+    assert!(status == 200 || status == 202);
+    wait_for(&server, "ready");
+    let build = state_of(&server)["build"]
+        .as_u64()
+        .expect("the state names the build");
+    assert!(build >= 1);
+    let group = format!("ctree-{build}");
+    // The whole die at the coarsest level has the edges and the sinks of the tree.
+    let (status, body) = tile(&group, 0, 0, 0);
+    assert_eq!(status, 200);
+    let t = sc_tiles::ctree::decode(&body, &sc_tiles::Limits::default()).unwrap();
+    assert!(!t.segments.is_empty() && !t.points.is_empty(), "{t:?}");
+    assert!(
+        t.segments
+            .iter()
+            .all(|s| s.arrival.iter().any(|a| a.is_finite()))
+    );
+    // Another build, a name that is not a build, and a number with a leading zero are not groups.
+    assert_eq!(tile(&format!("ctree-{}", build + 1), 0, 0, 0).0, 404);
+    assert_eq!(tile("ctree-x", 0, 0, 0).0, 404);
+    assert_eq!(tile(&format!("ctree-0{build}"), 0, 0, 0).0, 404);
+    // The layout groups are unchanged.
+    assert!(matches!(tile("p", 0, 0, 0).0, 200 | 204));
+    // A timer that is lost and made again is another build: the old name stops, the new one
+    // serves (the lost one serves nothing in between).
+    gate::panic_while_leased();
+    assert_eq!(tile(&group, 0, 0, 0).0, 404);
+    let _ = call(&server, true, &format!("/v1/{cid}/timing/rerun"));
+    wait_for(&server, "ready");
+    let next = state_of(&server)["build"].as_u64().unwrap();
+    assert!(next > build);
+    assert_eq!(tile(&group, 0, 0, 0).0, 404);
+    assert_eq!(tile(&format!("ctree-{next}"), 0, 0, 0).0, 200);
+}
