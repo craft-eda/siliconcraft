@@ -11,6 +11,7 @@ use sc_bit::{BModuleId, BitIr, Lit};
 use super::cost::{CostKind, CostModel, MinArea};
 use super::cover::{Cover, Timed, area_cover, timed_cover};
 use super::cuts::Cuts;
+use super::gain_engine::{GainEngine, GainModule};
 use super::multi::Group;
 use crate::matchlib::MatchLib;
 
@@ -80,6 +81,8 @@ pub struct CoverResult {
     pub objective: f64,
     /// What only this engine counts.
     pub stats: EngineStats,
+    /// The notes of the engine for this module, in the order it raised them.
+    pub notes: Vec<Diagnostic>,
 }
 
 /// The statistics of an engine run.
@@ -88,6 +91,8 @@ pub struct EngineStats {
     /// The groups that the last exact pass found to cost as much as their alternative
     /// (`AreaFlowEngine`; 0 for another engine).
     pub ties: u64,
+    /// The gate copies of the cover (`GainEngine`; 0 for another engine).
+    pub copies: u64,
 }
 
 /// An engine with the cost model it runs on, as `map.cost_model` selects them together.
@@ -113,14 +118,20 @@ impl Mapper<'_> {
 }
 
 impl CostKind {
-    /// The engine and the model of this kind over the usable library.
+    /// The engine and the model of this kind over the usable library. `gain` is the data of
+    /// the gain engine for one module; without it a `Gain` kind gives the area engine and
+    /// model, which is what the delay map and the scoped maps run whatever `map.cost_model`
+    /// says. The model of the gain engine is the area model: it ranks the cuts and the flop
+    /// builds, and the engine reads cell areas directly.
     #[must_use]
-    pub fn mapper(self, lib: &MatchLib) -> Mapper<'_> {
-        match self {
-            CostKind::Area => Mapper {
-                engine: Box::new(AreaFlowEngine),
-                cost: Box::new(MinArea::new(lib)),
-            },
+    pub fn mapper<'a>(self, lib: &'a MatchLib, gain: Option<GainModule<'a>>) -> Mapper<'a> {
+        let engine: Box<dyn CoverEngine + 'a> = match (self, gain) {
+            (CostKind::Gain, Some(g)) => Box::new(GainEngine::new(g)),
+            _ => Box::new(AreaFlowEngine),
+        };
+        Mapper {
+            engine,
+            cost: Box::new(MinArea::new(lib)),
         }
     }
 }

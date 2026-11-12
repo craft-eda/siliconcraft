@@ -118,6 +118,26 @@ impl KnobField for f64 {
     }
 }
 
+/// An optional float: `None` is [`KnobValue::Unset`], the default of a knob that has no value
+/// until the user gives one.
+impl KnobField for Option<f64> {
+    fn knob_type(c: Constraint) -> KnobType {
+        <f64 as KnobField>::knob_type(c)
+    }
+
+    fn to_value(&self) -> KnobValue {
+        self.map_or(KnobValue::Unset, KnobValue::Float)
+    }
+
+    fn from_value(v: &KnobValue) -> Option<Self> {
+        match v {
+            KnobValue::Unset => Some(None),
+            KnobValue::Float(f) => Some(Some(*f)),
+            _ => None,
+        }
+    }
+}
+
 impl KnobField for String {
     fn knob_type(c: Constraint) -> KnobType {
         match c {

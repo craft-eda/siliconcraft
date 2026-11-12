@@ -182,6 +182,30 @@ pub const SYN0439: Code = Code::note("SYN0439");
 pub const SYN0440: Code = Code::error("SYN0440");
 /// The number of gate copies that the gain mapper made in a module.
 pub const SYN0441: Code = Code::note("SYN0441");
+/// `map.cost_model = gain` without a value for `map.global_gain`.
+pub const SYN0442: Code = Code::error("SYN0442");
+/// The wire capacitance of the gain mapper is negative or not finite.
+pub const SYN0443: Code = Code::error("SYN0443");
+/// A source of the gain mapper has a drive that is not finite or a negative max load.
+pub const SYN0444: Code = Code::error("SYN0444");
+/// A match of the gain mapper names a class, a phase or a number of leaves that do not exist.
+pub const SYN0445: Code = Code::error("SYN0445");
+/// A leaf of a match of the gain mapper is not an earlier node.
+pub const SYN0446: Code = Code::error("SYN0446");
+/// A gain class has a delay that is not finite and above 0.
+pub const SYN0447: Code = Code::error("SYN0447");
+/// An output of the gain mapper is malformed.
+pub const SYN0448: Code = Code::error("SYN0448");
+/// No solution of the gain mapper serves a node phase.
+pub const SYN0449: Code = Code::error("SYN0449");
+/// A gain map without the times of an earlier netlist.
+pub const SYN0450: Code = Code::note("SYN0450");
+/// `map.cost_model = gain` and ignored by a delay map or a scoped map.
+pub const SYN0451: Code = Code::note("SYN0451");
+/// `map.multi_output` is on and ignored by the gain mapper.
+pub const SYN0452: Code = Code::note("SYN0452");
+/// The gain model reads one library.
+pub const SYN0453: Code = Code::error("SYN0453");
 
 /// A literal that a cell pin or a port reads has no driver in the cover.
 pub const SYN0501: Code = Code::error("SYN0501");
@@ -785,6 +809,66 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN0441,
         summary: "the gain mapper made copies of gates",
         explanation: "After duplication, sizing and merging (Hu, DAC 2003, sections 3.2.2 to 3.2.5) the mapped network of a module holds copies of some gates: gates beyond one for each node phase. The message gives the number of copies, how many duplication made and how many merging took back. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN0442,
+        summary: "map.cost_model is gain and map.global_gain has no value",
+        explanation: "The gain-based mapper (Hu, DAC 2003) sets the target gain of every cell class from the global gain `G` (section 2.2). Hu gives no value for it: the paper sweeps it (section 4.1, Table 1) and a kit or a design chooses one. The knob `map.global_gain` has no default, so the map refuses to run until a value is set in the knob file of the kit or the design. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0443,
+        summary: "the wire capacitance of the gain mapper is not valid",
+        explanation: "The forward phase of the gain-based mapper (Hu, DAC 2003, section 3.1, EQ6) adds the capacitance of a two-pin wire to the load of each pin. It must be finite and not negative. The message names the value, which the wire-load model of the library gave. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0444,
+        summary: "a source of the gain mapper has an invalid drive",
+        explanation: "A primary input or a register output enters the gain-based mapper with an arrival and a max load. The arrival must be finite and the max load finite and not negative. The message names the node. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0445,
+        summary: "a match of the gain mapper is malformed",
+        explanation: "A match of a node names a gain class that does not exist, a phase above 1, or a number of leaves other than the inputs of its class. The matches come from the cut matching of the mapper, so this is a fault of the mapper. The message names the node and the match. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0446,
+        summary: "a leaf of a match of the gain mapper is not an earlier node",
+        explanation: "The forward phase of the gain-based mapper reads the nodes in topological order, so every leaf of a match must come before the node. The message names the node and the leaf. This is a fault of the mapper. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0447,
+        summary: "a gain class has a delay that is not valid",
+        explanation: "The class delay `d` of a gain class (Hu, DAC 2003, section 2.3) must be finite and above 0: the step that adds inverter and buffer solutions only ends when delays grow. The message names the class. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0448,
+        summary: "an output of the gain mapper is malformed",
+        explanation: "An output of the selection of the gain-based mapper names a node that does not exist, a phase above 1, a load that is negative or not finite, or a required time that is not finite. The message names the output. This is a fault of the mapper. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0449,
+        summary: "no solution of the gain mapper serves a node phase",
+        explanation: "The selection of the gain-based mapper (Hu, DAC 2003, section 3.2.1) found no solution of a node phase that meets the load that its readers or the output put on it. Hu assumes that the load of an output can always be met (p. 577). When it cannot, no cell of the gain classes can drive that load, or no cell of the library covers the node. The message names the node and the phase. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0450,
+        summary: "the gain map has no times from an earlier netlist",
+        explanation: "The gain-based mapper holds each output to the required time of the timing provider and starts each input at its arrival. The provider times a netlist, so the times exist only after an earlier map. Without one every input arrives at 0 and no output has a required time: each output takes the target delay of its forward phase (Hu, DAC 2003, p. 578). Run `synth.map` once before to give the gain map the times of the constraints. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN0451,
+        summary: "map.cost_model is gain and ignored by this map",
+        explanation: "The gain-based mapper replaces the area map of the whole design. A delay map (`map.objective = delay`) and a scoped map (`map.scope` other than `all`) cover with the area-flow engine and the area model, whatever `map.cost_model` says. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN0452,
+        summary: "map.multi_output is on and ignored by the gain mapper",
+        explanation: "The gain-based mapper (Hu, DAC 2003) has cells with one output only, so the cells with several outputs (adders) are left out and `map.multi_output` finds no pairs. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN0453,
+        summary: "the gain model reads one library",
+        explanation: "The gain classes name cells by their number in a library, so the gain-based mapper reads a set with exactly one library. The message gives the number of libraries in the set. Severity: error.",
     },
     CodeInfo {
         code: SYN0501,

@@ -1377,3 +1377,116 @@ fn timer_rounds_with_a_scoped_map_is_syn0425() {
         "`map.timer_rounds` is above 0 and ignored: `map.scope` is not `all`; the knob acts on the map of the whole design only"
     );
 }
+
+// ---- the gain model ------------------------------------------------------------------------
+
+fn gain(c: &mut Ctx, g: Option<f64>) {
+    knob(c, "map.cost_model", KnobValue::Str("gain".into()));
+    if let Some(g) = g {
+        knob(c, "map.global_gain", KnobValue::Float(g));
+    }
+}
+
+fn codes(c: &mut Ctx) -> Vec<String> {
+    emitted(c)
+        .iter()
+        .map(|d| d.code().as_str().to_owned())
+        .collect()
+}
+
+#[test]
+fn the_global_gain_has_no_default() {
+    let reg = registry();
+    assert_eq!(
+        reg.knob("map.global_gain").unwrap().default,
+        KnobValue::Unset
+    );
+    assert_eq!(
+        reg.knob("map.cost_model").unwrap().default,
+        KnobValue::Str("area".into())
+    );
+}
+
+#[test]
+fn the_gain_model_without_a_global_gain_is_syn0442_and_changes_nothing() {
+    let reg = registry();
+    let mut c = timed_ctx(&reg, 1000);
+    gain(&mut c, None);
+    let before = c.db.snapshot().epoch;
+    let err = call(&reg, &mut c).unwrap_err();
+    assert_eq!(err.code().as_str(), "SYN0442");
+    assert_eq!(c.db.snapshot().epoch, before);
+    assert_eq!(live_modules(&c), 0);
+}
+
+#[test]
+fn a_gain_map_is_written_and_proved_and_the_area_map_is_the_default() {
+    let reg = registry();
+    let mut c = timed_ctx(&reg, 1000);
+    let area = call(&reg, &mut c).unwrap();
+    c.db.undo().unwrap();
+    // Without an earlier netlist the gain map has no times and says so; the self-check of
+    // `synth.map` proves the written netlist against the Bit IR.
+    gain(&mut c, Some(2.0));
+    let out = call(&reg, &mut c).unwrap();
+    let seen = codes(&mut c);
+    assert!(seen.contains(&"SYN0450".to_owned()), "{seen:?}");
+    assert!(
+        !seen.contains(&"SYN0005".to_owned()),
+        "the check ran: {seen:?}"
+    );
+    assert_eq!(live_modules(&c), 1);
+    assert!(out["gates"].as_u64().unwrap() > 0, "{out}");
+    // The area map is the default: another run with the model set back is the first result.
+    c.db.undo().unwrap();
+    knob(&mut c, "map.cost_model", KnobValue::Str("area".into()));
+    assert_eq!(call(&reg, &mut c).unwrap(), area);
+}
+
+#[test]
+fn a_gain_map_after_a_map_reads_the_times_and_replaces_the_netlist() {
+    let reg = registry();
+    let mut c = timed_ctx(&reg, 1000);
+    call(&reg, &mut c).unwrap();
+    let _ = emitted(&mut c);
+    gain(&mut c, Some(2.0));
+    let out = call(&reg, &mut c).unwrap();
+    let seen = codes(&mut c);
+    assert!(!seen.contains(&"SYN0450".to_owned()), "{seen:?}");
+    assert_eq!(live_modules(&c), 1);
+    assert!(out["gates"].as_u64().unwrap() > 0, "{out}");
+}
+
+#[test]
+fn the_delay_map_and_multi_output_ignore_the_gain_model_with_their_notes() {
+    let reg = registry();
+    let mut c = timed_ctx(&reg, 1000);
+    call(&reg, &mut c).unwrap();
+    let _ = emitted(&mut c);
+    gain(&mut c, None);
+    objective(&mut c, "delay");
+    // The delay map is unchanged: no global gain is asked for, the note says why.
+    call(&reg, &mut c).unwrap();
+    assert!(codes(&mut c).contains(&"SYN0451".to_owned()));
+    objective(&mut c, "area");
+    c.db.undo().unwrap();
+    c.db.undo().unwrap();
+    gain(&mut c, Some(2.0));
+    knob(&mut c, "map.multi_output", KnobValue::Str("on".into()));
+    call(&reg, &mut c).unwrap();
+    assert!(codes(&mut c).contains(&"SYN0452".to_owned()));
+}
+
+#[test]
+fn a_gain_map_is_the_same_at_any_thread_count() {
+    let reg = registry();
+    let run = || {
+        let mut c = timed_ctx(&reg, 200);
+        call(&reg, &mut c).unwrap();
+        gain(&mut c, Some(2.0));
+        let out = call(&reg, &mut c).unwrap();
+        (out.to_string(), insts(&c), gates(&c))
+    };
+    let first = sc_kernel::pool(1).unwrap().install(run);
+    assert_eq!(sc_kernel::pool(8).unwrap().install(run), first);
+}

@@ -253,3 +253,56 @@ fn list_knob_is_a_list_of_strings() {
         sc_api::diag::API0003
     );
 }
+
+sc_api::knobs! {
+    /// Optional knobs.
+    pub struct OptionalKnobs in "opt" {
+        /// A gain that has no value until it is given.
+        gain: Option<f64> = None::<f64>, range(1.0, 4.0), proposed, experimental, semantic;
+        /// A plain float.
+        plain: f64 = 2.0, range(1.0, 4.0), proposed, experimental, semantic;
+    }
+}
+
+fn optional_values(gain: KnobValue) -> KnobValues {
+    let mut v = KnobValues::new();
+    for d in OptionalKnobs::defs() {
+        v.insert(d.name, d.default);
+    }
+    v.insert("opt.gain".into(), gain);
+    v
+}
+
+#[test]
+fn an_optional_knob_is_unset_by_default_and_a_float_when_given() {
+    let d = OptionalKnobs::defs();
+    assert_eq!(d[0].default, KnobValue::Unset);
+    assert_eq!(d[0].ty, KnobType::Float { min: 1.0, max: 4.0 });
+    assert!(d[0].check(&d[0].default).is_ok());
+    assert_eq!(OptionalKnobs::default().gain, None);
+    let k = OptionalKnobs::from_values(&optional_values(KnobValue::Unset)).unwrap();
+    assert_eq!(k.gain, None);
+    let checked = d[0].check(&KnobValue::Float(2.5)).unwrap();
+    let k = OptionalKnobs::from_values(&optional_values(checked)).unwrap();
+    assert_eq!(k.gain, Some(2.5));
+    assert_eq!(
+        d[0].check(&KnobValue::Float(9.0)).unwrap_err().code(),
+        sc_api::diag::API0004
+    );
+}
+
+#[test]
+fn only_an_optional_knob_accepts_no_value() {
+    let d = OptionalKnobs::defs();
+    assert_eq!(
+        d[1].check(&KnobValue::Unset).unwrap_err().code(),
+        sc_api::diag::API0004
+    );
+    // A required float read from no value is a wrong type, never a made-up number.
+    let mut v = optional_values(KnobValue::Unset);
+    v.insert("opt.plain".into(), KnobValue::Unset);
+    assert_eq!(
+        OptionalKnobs::from_values(&v).unwrap_err().code(),
+        sc_api::diag::API0003
+    );
+}

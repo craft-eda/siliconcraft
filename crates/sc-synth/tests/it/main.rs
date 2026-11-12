@@ -12,6 +12,7 @@ mod delay;
 mod dump;
 mod gain;
 mod gain_forward;
+mod gain_map;
 mod gain_select;
 mod gain_time;
 mod gain_time_write;

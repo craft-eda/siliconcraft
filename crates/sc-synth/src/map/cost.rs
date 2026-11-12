@@ -56,6 +56,9 @@ pub enum CostKind {
     /// [`MinArea`]: the Liberty area of each cell.
     #[default]
     Area,
+    /// The gain-based mapper of Hu et al. ([`GainEngine`](super::gain_engine::GainEngine)); the
+    /// cut ranking and the flop builds still read [`MinArea`].
+    Gain,
 }
 
 impl CostKind {
@@ -64,6 +67,7 @@ impl CostKind {
     pub fn parse(name: &str) -> Option<CostKind> {
         match name {
             "area" => Some(CostKind::Area),
+            "gain" => Some(CostKind::Gain),
             _ => None,
         }
     }

@@ -25,6 +25,10 @@ pub enum KnobValue {
     Map(BTreeMap<String, String>),
     /// A list of strings, in the order given.
     List(Vec<String>),
+    /// No value: the default of an optional knob (`Option<f64>` field of `knobs!`). A command
+    /// that needs the value reports its own diagnostic; no value is ever made up. A file
+    /// cannot write it (TOML has no null); a knob accepts it only when its default is it.
+    Unset,
 }
 
 impl From<i64> for KnobValue {
@@ -199,6 +203,9 @@ impl KnobDef {
             (KnobType::Bool, KnobValue::Bool(_)) | (KnobType::List, KnobValue::List(_)) => {
                 Some(v.clone())
             }
+            (KnobType::Float { .. }, KnobValue::Unset) if self.default == KnobValue::Unset => {
+                Some(KnobValue::Unset)
+            }
             (KnobType::Int { min, max }, KnobValue::Int(i)) if (min..=max).contains(&i) => {
                 Some(v.clone())
             }
@@ -268,6 +275,7 @@ fn describe(v: &KnobValue) -> String {
         KnobValue::Str(s) => format!("string \"{s}\""),
         KnobValue::Map(m) => format!("a table with {} entries", m.len()),
         KnobValue::List(l) => format!("a list with {} entries", l.len()),
+        KnobValue::Unset => "no value".into(),
     }
 }
 

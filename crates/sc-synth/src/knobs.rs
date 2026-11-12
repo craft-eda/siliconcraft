@@ -150,9 +150,16 @@ sc_api::knobs! {
         /// `off` or `on`. The area cover takes the groups when they save area; the delay cover when
         /// they arrive no later (pass D) or meet the required times (area recovery).
         multi_output: String = "off", one_of("off", "on"), proposed, experimental, semantic;
-        /// The price the cover and the cut ranking minimise: `area` the Liberty area of each cell,
-        /// with the area flow of the leaves shared among their uses and ties within 1e-9 um2.
-        cost_model: String = "area", one_of("area"), proposed, experimental, semantic;
+        /// The cover and its price: `area` the area-flow cover that minimises the Liberty area of
+        /// each cell, with the area flow of the leaves shared among their uses and ties within
+        /// 1e-9 um2; `gain` the gain-based mapper of Hu et al. (forward phase, selection and
+        /// refinement, duplication, sizing and merging), which needs `map.global_gain`. A delay
+        /// map and a scoped map use the `area` engine whatever this says.
+        cost_model: String = "area", one_of("area", "gain"), proposed, experimental, semantic;
+        /// The global gain G of the gain model (`map.cost_model = gain`): the target gain of
+        /// every cell class is G times the effort delay of the inverter over its own. It has no
+        /// default; the gain model refuses to run without it. Hu sweeps 1.6 to 2.5.
+        global_gain: Option<f64> = None::<f64>, range(0.1, 100.0), literature("Hu, Watanabe, Kondratyev and Marek-Sadowska, Gain-based technology mapping for discrete-size cell libraries, DAC 2003, section 2.2 and section 4.1 (Table 1)"), experimental, semantic;
         /// What the cover minimises: `area` the cell area; `delay` the arrival under the
         /// timing provider's boundary times of the netlist of an earlier area map, then the
         /// area under the required times.

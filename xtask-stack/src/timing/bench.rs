@@ -558,7 +558,7 @@ pub fn knobs(set: &[String]) -> Result<TimingKnobs> {
             .with_context(|| format!("unknown knob `{name}`"))?;
         let v = match &d.default {
             KnobValue::Int(_) => KnobValue::Int(value.parse()?),
-            KnobValue::Float(_) => KnobValue::Float(value.parse()?),
+            KnobValue::Float(_) | KnobValue::Unset => KnobValue::Float(value.parse()?),
             KnobValue::Bool(_) => KnobValue::Bool(value.parse()?),
             KnobValue::Str(_) => KnobValue::Str(value.to_owned()),
             KnobValue::Map(_) | KnobValue::List(_) => {

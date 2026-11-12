@@ -335,7 +335,7 @@ pub fn cover_groups_counted(
         exact,
         timed: None,
     };
-    let r = CostKind::Area.mapper(lib).cover(&input)?;
+    let r = CostKind::Area.mapper(lib, None).cover(&input)?;
     Ok((r.cover, r.stats.ties))
 }
 
@@ -382,7 +382,11 @@ pub(super) fn area_cover(
         cover,
         cell_area,
         objective,
-        stats: EngineStats { ties: st.ties },
+        stats: EngineStats {
+            ties: st.ties,
+            copies: 0,
+        },
+        notes: Vec::new(),
     })
 }
 
@@ -460,7 +464,7 @@ pub fn cover_timed_groups(
         exact,
         timed: Some(timed),
     };
-    Ok(CostKind::Area.mapper(lib).cover(&input)?.cover)
+    Ok(CostKind::Area.mapper(lib, None).cover(&input)?.cover)
 }
 
 /// The delay cover of the engine (`AreaFlowEngine`) with the prices of `cost`.
@@ -556,7 +560,11 @@ pub(super) fn timed_cover(
         cover,
         cell_area,
         objective,
-        stats: EngineStats { ties: st.ties },
+        stats: EngineStats {
+            ties: st.ties,
+            copies: 0,
+        },
+        notes: Vec::new(),
     })
 }
 
@@ -629,7 +637,7 @@ enum Imp {
 
 /// A cut with the leaves its function does not depend on removed: the positions in the cut of
 /// the leaves kept, and the function over them.
-fn reduce(c: &Cut) -> (Vec<usize>, u64) {
+pub(super) fn reduce(c: &Cut) -> (Vec<usize>, u64) {
     let k = usize::from(c.size());
     let tt = c.tt();
     let depends = |i: usize| {
@@ -2553,7 +2561,7 @@ impl State<'_> {
 
 /// The logic nodes of the module with fanins first (node IDs): a depth-first post-order from the
 /// lowest node ID, so the order is fixed by the IR.
-fn topological(ir: &BitIr, cuts: &Cuts) -> Vec<u32> {
+pub(super) fn topological(ir: &BitIr, cuts: &Cuts) -> Vec<u32> {
     let logic = |n: NodeId| !cuts.mappable(n).is_empty();
     let at = |n: NodeId| cuts.index(n).expect("a node the cuts know");
     let mut state = vec![0u8; cuts.known().len()];
