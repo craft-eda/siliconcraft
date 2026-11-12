@@ -20,7 +20,7 @@ use sc_db::Db;
 use sc_db::library::WireLoads;
 use sc_kernel::Job;
 
-use crate::codes::{SYN0426, SYN0427, SYN0428};
+use crate::codes::{SYN0426, SYN0427, SYN0437};
 
 /// How the provider computes the delay of an arc.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -242,7 +242,7 @@ impl WlmWire {
     /// # Errors
     /// The note `SYN0426` when there is no default model (the library has no `wire_load` group,
     /// or no default that names one), and the error `SYN0427` when the model lacks its
-    /// capacitance, resistance, slope or table, and the error `SYN0428` when the library has no
+    /// capacitance, resistance, slope or table, and the error `SYN0437` when the library has no
     /// `pulling_resistance_unit` to read the resistance in.
     pub fn new(wire_loads: &WireLoads) -> Result<WlmWire, Diagnostic> {
         let Some(m) = wire_loads.default_model() else {
@@ -277,7 +277,7 @@ impl WlmWire {
         }
         let Some(unit_ohm) = wire_loads.resistance_unit_ohm else {
             return Err(Diagnostic::new(
-                SYN0428,
+                SYN0437,
                 format!(
                     "wire load `{}` has a resistance and the library has no usable \
                      `pulling_resistance_unit` to read it in",
@@ -691,7 +691,7 @@ mod tests {
         let mut wl = sky130_wire_loads();
         wl.resistance_unit_ohm = None;
         let d = WlmWire::new(&wl).unwrap_err();
-        assert_eq!(d.code(), &SYN0428);
+        assert_eq!(d.code(), &SYN0437);
         assert_eq!(d.severity(), sc_api::diag::Severity::Error);
         assert_eq!(
             d.message,

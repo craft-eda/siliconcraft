@@ -171,6 +171,7 @@ fn library(mut masters: Vec<Master>, ref_slew: bool) -> Library {
         }),
         thresholds: sc_db::library::Thresholds::default(),
         design_rules: sc_db::library::DesignRules::default(),
+        wire_loads: sc_db::library::WireLoads::default(),
         source_units: None,
         inputs: Vec::new(),
         layers: Vec::new(),
