@@ -915,7 +915,12 @@ fn clash_windows(kit: &Kit<'_>, phase: &Phase, viols: &[Violation]) -> Vec<RWin>
             near.dedup();
             for g in near {
                 let (_, ob) = &groups[g];
-                let joined = (bb.0.min(ob.0), bb.1.max(ob.1), bb.2.min(ob.2), bb.3.max(ob.3));
+                let joined = (
+                    bb.0.min(ob.0),
+                    bb.1.max(ob.1),
+                    bb.2.min(ob.2),
+                    bb.3.max(ob.3),
+                );
                 if joined.1 - joined.0 + 1 > side || joined.3 - joined.2 + 1 > side {
                     continue;
                 }
