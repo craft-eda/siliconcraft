@@ -620,6 +620,11 @@ pub(crate) fn tree_latencies(
 pub struct ReportOut {
     /// The trees in record order: roots on pins by pin ID, then roots on ports.
     pub trees: Vec<TreeOut>,
+    /// The most repeaters and gates from a root to a leaf over all trees: the largest `levels`.
+    pub buffer_levels: u32,
+    /// The largest latency over the register sinks of all trees, clocks and both edges, in ps
+    /// (the insertion delay); `null` when no tree has a latency (`CTR0303`, `CTR0305`).
+    pub insertion_delay_max_ps: Option<f64>,
 }
 
 struct ReportCmd;
@@ -639,7 +644,7 @@ impl Command<Ctx> for ReportCmd {
         )
         .with_description(
             "Gives the figures of each tree of the clock tree record: its root, clocks and builder, the levels (the most repeaters and gates from the root to a leaf), the sinks, gates, buffers and inverters, the nets it drives, and its planned wire: the total, and the longest and shortest from the root to a leaf, each the rectilinear distance between the places of the nodes plus the detours. As a measure that does not depend on how the tree was made, the report also gives the wire of each net of the tree as a Steiner tree over the places of its driver and loads (`steiner_wire_dbu`, the trees of the timer's default settings) and the library area of the repeaters.\n\n\
-            For each clock of a tree it gives the smallest and largest latency over the register sinks of the tree and their difference, for the rising and the falling edge at the pins: the latencies of `timing.clock_latency` (propagated delays for a propagated clock, the latency of the constraints for an ideal one), from a timer built on the committed design with the `timing` and `wire` knobs. The values are those of a full timer. Its build is that of a full timer and gives the same notes, also on data nets and endpoints; only the Steiner wires and the update are scoped to the clock network: no wire on a data net and no data pass, so the notes of the update count the clock network only, and a pin on a data net with no location does not stop the report, while `timing.clock_skew` gives `TIM0401` for it. A pin on a net of the clock network with no location is `CTR0305`. Without constraints the report has no latency (note `CTR0303`); when the timer cannot be built or updated it has none either, and the note `CTR0305` gives the error of the timer. A design without a live record is `CTR0201`; a live record with no tree gives an empty list (note `CTR0306`). The metrics are `cts.report.trees`, `cts.report.levels` (the most of any tree), `cts.report.sinks` and `cts.report.wire_dbu`. It changes nothing.",
+            For each clock of a tree it gives the smallest and largest latency over the register sinks of the tree and their difference, for the rising and the falling edge at the pins: the latencies of `timing.clock_latency` (propagated delays for a propagated clock, the latency of the constraints for an ideal one), from a timer built on the committed design with the `timing` and `wire` knobs. The values are those of a full timer. Its build is that of a full timer and gives the same notes, also on data nets and endpoints; only the Steiner wires and the update are scoped to the clock network: no wire on a data net and no data pass, so the notes of the update count the clock network only, and a pin on a data net with no location does not stop the report, while `timing.clock_skew` gives `TIM0401` for it. A pin on a net of the clock network with no location is `CTR0305`. Without constraints the report has no latency (note `CTR0303`); when the timer cannot be built or updated it has none either, and the note `CTR0305` gives the error of the timer. A design without a live record is `CTR0201`; a live record with no tree gives an empty list (note `CTR0306`). The metrics are `cts.report.trees`, `cts.report.levels` (the most of any tree), `cts.report.sinks` and `cts.report.wire_dbu`. `buffer_levels` is the largest `levels` of any tree, `insertion_delay_max_ps` the largest latency of any clock and edge over the register sinks of all trees (`null` without latency). It changes nothing.",
         )
         .with_examples(const { &[Example::flow("Report the adopted clock tree", flow_then!("report", "cts.report"))] })
         .with_see_also(&["cts.adopt", "cts.remove", "timing.clock_latency", "timing.clock_skew"])
@@ -666,9 +671,8 @@ impl Command<Ctx> for ReportCmd {
         } else {
             tree_latency(ctx, &rec)?
         };
-        let mut latency = lat
-            .unwrap_or_else(|| reps.iter().map(|_| Vec::new()).collect())
-            .into_iter();
+        let latency: Vec<Vec<TreeLatency>> =
+            lat.unwrap_or_else(|| reps.iter().map(|_| Vec::new()).collect());
         let levels = reps.iter().map(|r| r.levels).max().unwrap_or(0);
         let sinks: u64 = reps.iter().map(|r| r.sinks).sum();
         let wire: i64 = reps.iter().map(|r| r.wire_dbu).sum();
@@ -683,7 +687,18 @@ impl Command<Ctx> for ReportCmd {
         let lut = sc_steiner::Lut::load()?;
         let sk = sc_timing::wire::steiner_knobs(&TimingKnobs::default());
         let extra = trees_extra(&snap.design, &rec, &sk, lut)?;
+        // Serial: one step per tree and clock, not per node.
+        let insertion_delay_max_ps = latency
+            .iter()
+            .flatten()
+            .flat_map(|l| [&l.rise, &l.fall])
+            .flatten()
+            .map(|g| g.max_latency)
+            .reduce(f64::max);
+        let mut latency = latency.into_iter();
         Ok(ReportOut {
+            buffer_levels: levels,
+            insertion_delay_max_ps,
             trees: reps
                 .into_iter()
                 .zip(extra)

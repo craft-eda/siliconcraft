@@ -218,8 +218,8 @@ fn build_reaches_every_register_once_and_keeps_the_placement_legal() {
         step("report", "cts.report", &serde_json::json!({})),
     ]
     .concat();
-    let (s, ok, sink) = run(&flow_text(dir.path(), CELLS, &tail));
-    assert!(ok, "{:#?}", sink.0.lock().unwrap().events);
+    let (s, report, sink) = run_report(&flow_text(dir.path(), CELLS, &tail));
+    assert!(report.ok, "{:#?}", sink.0.lock().unwrap().events);
     let snap = s.db().snapshot();
     let rec = ClockTreeRecord::of(&snap.design).unwrap();
     assert!(rec.is_live());
@@ -247,6 +247,17 @@ fn build_reaches_every_register_once_and_keeps_the_placement_legal() {
     let made = metric(&sink, "cts.build.buffers") as u64;
     assert_eq!(buffers, made);
     assert!(made > 5, "{made}");
+    // The levels of the build are those of the report, the most of any tree.
+    let levels = output(&report, "report")["trees"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["levels"].as_u64().unwrap())
+        .max()
+        .unwrap();
+    assert!(levels >= 2, "{levels}");
+    assert_eq!(output(&report, "cts")["buffer_levels"], levels);
+    assert_eq!(output(&report, "report")["buffer_levels"], levels);
     // The checks found nothing to warn about, and the build kept its limits.
     let c = codes(&sink);
     assert!(c.contains(&"CTS0010".to_owned()), "{c:?}");

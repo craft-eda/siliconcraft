@@ -268,6 +268,9 @@ fn the_report_gives_the_latency_of_the_timing_queries() {
     let _ = codes(&mut ctx);
     let rep = run(&reg, "cts.report", &mut ctx, json!({})).unwrap();
     assert_eq!(rep["trees"][0]["latency"], json!([]));
+    assert_eq!(rep["insertion_delay_max_ps"], Value::Null);
+    // The levels need no timer: two buffers deep.
+    assert_eq!(rep["buffer_levels"], json!(2));
     let (d, _) = ctx.env.events.take_sorted();
     let n: Vec<_> = d
         .iter()
@@ -286,6 +289,7 @@ fn the_report_gives_the_latency_of_the_timing_queries() {
 /// its own register sinks only, equal bit for bit to the smallest and largest latency that
 /// `timing.clock_latency` gives over the whole design for those sinks.
 #[test]
+#[allow(clippy::too_many_lines, reason = "one fixture, many checks")]
 fn each_tree_reports_the_latency_of_its_own_sinks() {
     use sc_api::knob::KnobValue;
     let reg = standard();
@@ -385,5 +389,24 @@ fn each_tree_reports_the_latency_of_its_own_sinks() {
     assert!(
         below["latency"][0]["rise"]["min_latency"].as_f64().unwrap()
             > above["latency"][0]["rise"]["max_latency"].as_f64().unwrap()
+    );
+    // The totals: the gate sits behind one buffer (level 2) and the sinks below it behind one
+    // more; the insertion delay is the latest latency of any tree and edge.
+    assert_eq!(rep["buffer_levels"], json!(2));
+    let latest = trees
+        .iter()
+        .flat_map(|t| ["rise", "fall"].map(|e| t["latency"][0][e]["max_latency"].as_f64().unwrap()))
+        .fold(f64::NEG_INFINITY, f64::max);
+    assert_eq!(
+        rep["insertion_delay_max_ps"].as_f64().unwrap().to_bits(),
+        latest.to_bits()
+    );
+    assert_eq!(
+        latest.to_bits(),
+        below["latency"][0]["rise"]["max_latency"]
+            .as_f64()
+            .unwrap()
+            .max(below["latency"][0]["fall"]["max_latency"].as_f64().unwrap())
+            .to_bits()
     );
 }

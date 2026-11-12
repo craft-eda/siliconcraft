@@ -314,6 +314,8 @@ pub struct BuildOut {
     pub model_skew_ps: f64,
     /// The largest move of a buffer onto a free site in database units; no other cell moves.
     pub legal_max_disp_dbu: f64,
+    /// The most repeaters and gates from a root to a leaf over all trees of the record.
+    pub buffer_levels: u32,
     /// Per tree, in record order.
     pub per_tree: Vec<TreeBuilt>,
 }
@@ -354,7 +356,7 @@ impl Command<Ctx> for BuildCmd {
             "Builds a buffered clock tree from each clock source and each gate output to its sinks, places and legalises the buffers, and records the trees (the extension `ctree`). It runs the checks of `cts.check` first and fails on the first error, changing nothing.\n\n\
             The trees are traced as `cts.adopt` does; buffers and inverters already on them are taken out (note `CTS0009`), except the topmost inverter with a sink below it at an odd number of inverters, which stays so that the sink keeps its clock sense (note `CTS0019`): it works as a gate, whose output starts a tree of its own. A design with no register and no clock with a sink has no tree to build (note `CTS0018`): the build records an empty list of trees and adds no buffer. The sinks of a tree are split by recursive bisection into leaf clusters of at most `cts.cluster.size` sinks within `cts.cluster.diameter_um`, each a zero-skew subtree (deferred-merge embedding under the Elmore delay: each merge at the tapping point that balances its two sides, the rest balanced by a detour of at most `cts.max_detour_um`) driven by one buffer. With `cts.builder = level_cluster` (the default) the buffers of each level are clustered again the same way up to the root, every cluster driven by the cell that brings its delay closest to the others of its level; with `greedy_dme` the clusters are merged pair by pair, the pair of least wire first, with buffers put on both sides of a merge whose stage would break a limit and delay buffers on the faster side. A buffer at the root pin drives the wire to the tree. `cts.skew_target_ps` lets a merge leave that much skew instead of a detour. Each stage uses at most `cts.limit_share` of the slew and capacitance limits. The tree under a gate or a kept inverter is built first; its latency plus the delay of the cell is the offset of its input in the tree above, which gets delay buffers where it waits for it. The trees of one level are built in parallel; the result is the same at any thread count.\n\n\
             The buffers are the cells of `cts.cells` (weakest first: the first that drives a stage within the limits is taken), named `g<k>` on nets `sc_hfn<k>`, placed with their input pin at the planned point and moved to the nearest free sites; every other cell stays where it is. `CTS0020` reports the moves, and `cts.max_buffer_move_um` bounds them (`CTS0021`). The netlist is then traced again and must give the built trees (`CTS0013`). Stages above a limit under the build's model are `CTS0011`. All of it is one transaction. The record holds the planned topology (Steiner points and detours) and the builder `greedy_dme`. Latency and skew in the output are those of the build's delay model; timing with propagated clocks is the timer's work.\n\n\
-            The metrics are `cts.build.trees`, `cts.build.sinks`, `cts.build.buffers`, `cts.build.clusters`, `cts.build.area_um2`, `cts.build.wire_dbu`, `cts.build.model_skew_ps` and `cts.build.model_latency_max_ps`.",
+            The metrics are `cts.build.trees`, `cts.build.sinks`, `cts.build.buffers`, `cts.build.clusters`, `cts.build.area_um2`, `cts.build.wire_dbu`, `cts.build.model_skew_ps` and `cts.build.model_latency_max_ps`. `buffer_levels` is the most repeaters and gates from a root to a leaf of any tree, as `cts.report` gives it.",
         )
         .with_examples(const { &[Example::flow("Build the clock tree of a placed netlist", cts_flow!("cts", "cts.build"))] })
         .with_see_also(&["cts.check", "cts.report", "cts.remove"])
@@ -519,6 +521,15 @@ impl Command<Ctx> for BuildCmd {
             }
         }
         let _ = t.commit("cts.build");
+        // Serial: `report` takes the trees in parallel; this is one maximum over the trees.
+        let snap = ctx.db.snapshot();
+        if let Some(rec) = ClockTreeRecord::of(&snap.design) {
+            out.buffer_levels = sc_ctree::report::report(&snap.design, rec)?
+                .iter()
+                .map(|r| r.levels)
+                .max()
+                .unwrap_or(0);
+        }
         build_metrics(ctx, &out);
         Ok(out)
     }
