@@ -215,8 +215,8 @@ sc_api::knobs! {
         /// node where a layer has one and costs search time. Proposed: our own choice.
         gap_hops: bool = false, any, proposed, experimental, semantic;
         /// The most iterations of the repair after the first pass; 0 runs the first pass only.
-        /// Proposed: our own value.
-        iterations: i64 = 16, range(0, 10_000), proposed, experimental, semantic;
+        /// The repair stops earlier on a clean state or when its count stops falling.
+        iterations: i64 = 64, range(0, 10_000), literature("the reference detailed router runs up to 64 iterations by default"), experimental, semantic;
         /// The iterations without fewer violations than the best state before the search stops
         /// (with `endgame` on, before it switches to the end game), also the span of the stall
         /// test. Proposed: our own value.
