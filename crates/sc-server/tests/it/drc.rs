@@ -200,15 +200,15 @@ fn a_served_check_writes_no_file_and_names_its_job() {
         &format!("/v1/{}/job/drc:routed/cancel", server.cid),
     );
     assert_eq!(v["cancelled"], false, "{v}");
-    // A rerun of a ready job is a new build.
+    // A rerun of a ready job is a no-op: the content of the view cannot change.
     let build = job_state(&server, "drc:routed")["build"].as_u64().unwrap();
-    let _ = call(
+    let (_, v) = call(
         &server,
         true,
         &format!("/v1/{}/job/drc:routed/rerun", server.cid),
     );
-    ready_job(&server, "drc:routed");
-    assert!(job_state(&server, "drc:routed")["build"].as_u64().unwrap() > build);
+    assert_eq!(v["state"]["state"], "ready", "{v}");
+    assert_eq!(v["state"]["build"].as_u64(), Some(build));
 }
 
 #[test]

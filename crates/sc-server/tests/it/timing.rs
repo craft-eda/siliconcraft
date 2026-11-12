@@ -1128,3 +1128,20 @@ fn the_clock_tree_layer_is_a_group_of_the_tile_route_named_by_the_build() {
     assert_eq!(tile(&group, 0, 0, 0).0, 404);
     assert_eq!(tile(&format!("ctree-{next}"), 0, 0, 0).0, 200);
 }
+
+/// A rerun of a ready timer changes nothing: the content of the view is immutable, so the timer
+/// and the build that names its layers stay.
+#[test]
+fn a_rerun_of_a_ready_timer_is_a_no_op() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_reg, ctx) = session(dir.path(), true);
+    let server = serve(dir.path(), &checkpoint(&ctx, dir.path()));
+    let cid = server.cid.clone();
+    ready(&server);
+    let build = state_of(&server)["build"].as_u64().unwrap();
+    let (status, v) = call(&server, true, &format!("/v1/{cid}/job/timing/rerun"));
+    assert_eq!(status, 200);
+    assert_eq!(v["state"]["state"], "ready", "{v}");
+    assert_eq!(v["state"]["build"].as_u64(), Some(build));
+    assert_eq!(state_of(&server)["build"].as_u64(), Some(build));
+}

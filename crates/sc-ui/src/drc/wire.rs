@@ -99,14 +99,16 @@ pub struct CheckOut {
 pub struct Row {
     /// The marker number.
     pub id: u32,
-    /// The rule kind, as a viewer names it.
+    /// The rule kind by its short name (its hue and the filters).
     pub rule: String,
+    /// The rule kind as a viewer names it.
+    pub title: String,
     /// The layer.
     pub layer: String,
     /// The rectangle in DBU.
     pub rect: [i32; 4],
-    /// The owners, joined.
-    pub owners: String,
+    /// The owners, in the order of the check.
+    pub owners: Vec<Owner>,
 }
 
 /// An owner of a marker, from `design.object`.
@@ -126,8 +128,10 @@ pub struct Owner {
 pub struct Marker {
     /// The marker number.
     pub id: u32,
-    /// The rule kind, as a viewer names it.
+    /// The rule kind by its short name.
     pub rule: String,
+    /// The rule kind as a viewer names it.
+    pub title: String,
     /// The layer.
     pub layer: String,
     /// The rectangle in DBU.
@@ -215,12 +219,16 @@ pub enum Ask {
         filter: Filter,
         after: Option<String>,
     },
-    /// The markers in the view: their number and the first of them.
+    /// The markers in the view (of the rule kinds that are on): with no cursor their number and
+    /// the first page, else the page after the cursor, in the order of a box (by bin, then by
+    /// marker).
     InView {
         cid: String,
         scope: Scope,
         build: u64,
         within: [i32; 4],
+        rules: Vec<String>,
+        after: Option<u32>,
     },
     /// One marker in full.
     Object {
@@ -262,8 +270,9 @@ pub enum Reply {
     Page(Vec<Row>, Option<String>),
     /// A number of markers.
     Count(u64),
-    /// The markers in a box: their number and the first of them.
-    InView(u64, Vec<u32>),
+    /// The markers in a box: their number (on the first page), a page of them, and whether
+    /// another page follows.
+    InView(Option<u64>, Vec<u32>, bool),
     /// A marker.
     Object(Box<Marker>),
     /// Owners to pick.
@@ -328,9 +337,10 @@ pub fn row_of(v: &Value) -> Row {
             .and_then(|x| u32::try_from(x).ok())
             .unwrap_or(0),
         rule: field(v, "rule").unwrap_or_default().to_owned(),
+        title: field(v, "title").unwrap_or_default().to_owned(),
         layer: field(v, "layer").unwrap_or_default().to_owned(),
         rect: rect_of(field(v, "rect").unwrap_or_default()),
-        owners: field(v, "owners").unwrap_or_default().to_owned(),
+        owners: serde_json::from_value(v["owners"].clone()).unwrap_or_default(),
     }
 }
 
@@ -344,6 +354,7 @@ pub fn marker_of(v: &Value) -> Marker {
             .and_then(|x| u32::try_from(x).ok())
             .unwrap_or(0),
         rule: field(v, "rule").unwrap_or_default().to_owned(),
+        title: field(v, "title").unwrap_or_default().to_owned(),
         layer: field(v, "layer").unwrap_or_default().to_owned(),
         rect: rect_of(field(v, "rect").unwrap_or_default()),
         measure: field(v, "measure").map(str::to_owned),
@@ -418,7 +429,7 @@ pub fn serve(api: &Api, ask: Ask) -> Answer {
         } => {
             let mut p = filter.params(*scope);
             p["limit"] = json!(PAGE);
-            p["fields"] = json!(["rule", "layer", "rect", "owners"]);
+            p["fields"] = json!(["rule", "title", "layer", "rect", "owners"]);
             if let Some(a) = after {
                 p["after"] = json!(a);
             }
@@ -449,35 +460,47 @@ pub fn serve(api: &Api, ask: Ask) -> Answer {
             })
         }
         Ask::InView {
-            cid, scope, within, ..
+            cid,
+            scope,
+            within,
+            rules,
+            after,
+            ..
         } => {
-            let f = Filter {
-                within: Some(*within),
-                ..Filter::default()
-            };
-            let mut count = f.params(*scope);
-            count["count"] = json!(true);
-            let n = cmd(api, cid, "design.find", &count, |v| {
-                Reply::Count(v["count"].as_u64().unwrap_or(0))
-            });
-            match n {
-                Reply::Count(n) => {
-                    let mut p = f.params(*scope);
-                    p["limit"] = json!(IN_VIEW);
-                    cmd(api, cid, "design.find", &p, |v| {
-                        let ids = v["items"]
-                            .as_array()
-                            .map(|a| {
-                                a.iter()
-                                    .filter_map(|x| x["id"].as_u64())
-                                    .filter_map(|x| u32::try_from(x).ok())
-                                    .collect()
-                            })
-                            .unwrap_or_default();
-                        Reply::InView(n, ids)
-                    })
+            let mut base = json!({"kind": "marker", "under": scope.job(), "within": within});
+            if !rules.is_empty() {
+                base["rule"] = json!(rules);
+            }
+            let page = |n: Option<u64>| {
+                let mut p = base.clone();
+                p["limit"] = json!(IN_VIEW);
+                if let Some(a) = after {
+                    p["after"] = json!(format!("marker:{}/{a}", scope.name()));
                 }
-                other => other,
+                cmd(api, cid, "design.find", &p, |v| {
+                    let ids = v["items"]
+                        .as_array()
+                        .map(|a| {
+                            a.iter()
+                                .filter_map(|x| x["id"].as_u64())
+                                .filter_map(|x| u32::try_from(x).ok())
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    Reply::InView(n, ids, v["next"].is_string())
+                })
+            };
+            if after.is_some() {
+                page(None)
+            } else {
+                let mut count = base.clone();
+                count["count"] = json!(true);
+                match cmd(api, cid, "design.find", &count, |v| {
+                    Reply::Count(v["count"].as_u64().unwrap_or(0))
+                }) {
+                    Reply::Count(n) => page(Some(n)),
+                    other => other,
+                }
             }
         }
         Ask::Object { cid, scope, id, .. } => cmd(
@@ -520,19 +543,30 @@ mod tests {
     #[test]
     fn a_row_and_a_marker_read_their_fields() {
         let item = json!({"kind": "marker", "id": 17, "ref": "marker:all/17", "fields": [
-            {"name": "rule", "value": "MetalSpacing"}, {"name": "layer", "value": "met2"},
-            {"name": "rect", "value": "1284215 902180 1284355 902910"},
-            {"name": "owners", "value": "alu_result[17], n_19402"}]});
+            {"name": "rule", "value": "metal_spacing"}, {"name": "title", "value": "MetalSpacing"},
+            {"name": "layer", "value": "met2"},
+            {"name": "rect", "value": "1284215 902180 1284355 902910"}],
+            "owners": [{"kind": "net", "ref": "net:a/alu_result[17]", "name": "a/alu_result[17]"},
+                       {"kind": "net", "ref": "net:n_19402", "name": "n_19402"}]});
+        let row = row_of(&item);
         assert_eq!(
-            row_of(&item),
-            Row {
-                id: 17,
-                rule: "MetalSpacing".into(),
-                layer: "met2".into(),
-                rect: [1_284_215, 902_180, 1_284_355, 902_910],
-                owners: "alu_result[17], n_19402".into(),
-            }
+            (
+                row.id,
+                row.rule.as_str(),
+                row.title.as_str(),
+                row.layer.as_str(),
+                row.rect
+            ),
+            (
+                17,
+                "metal_spacing",
+                "MetalSpacing",
+                "met2",
+                [1_284_215, 902_180, 1_284_355, 902_910]
+            )
         );
+        let names: Vec<&str> = row.owners.iter().map(|o| o.name.as_str()).collect();
+        assert_eq!(names, ["a/alu_result[17]", "n_19402"]);
         let obj = json!({"kind": "marker", "id": 3, "fields": [
             {"name": "rule", "value": "MetalSpacing"}, {"name": "layer", "value": "met2"},
             {"name": "rect", "value": "0 0 140 730"}, {"name": "measure", "value": "spacing"},

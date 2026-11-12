@@ -334,6 +334,7 @@ async fn cmd_run(
             ctx.env.served.insert(k, any);
         }
         ctx.env.query_limits = Some(limits);
+        ctx.env.served_view = true;
         ctx.env.net_index = Some(net_index);
         ctx.env.object_index = Some(object_index);
         let cmd = registry

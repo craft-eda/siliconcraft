@@ -86,6 +86,9 @@ pub struct Env {
     /// example). The viewer server puts them here; a command served on a job reads its result
     /// from here. A session leaves it empty. This crate cannot name the types.
     pub served: BTreeMap<String, Arc<dyn Any + Send + Sync>>,
+    /// The command runs on a served view (the viewer server sets it): a result of a job that is
+    /// not in `served` is not ready, rather than made for the call.
+    pub served_view: bool,
     /// The bounds the viewer server puts on a query command: the command refuses a request above
     /// them. A session leaves it `None`, so the command line has none.
     pub query_limits: Option<QueryLimits>,

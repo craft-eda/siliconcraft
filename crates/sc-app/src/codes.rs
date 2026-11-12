@@ -955,7 +955,7 @@ pub const CODES: &[CodeInfo] = &[
     },
     CodeInfo {
         code: SERVED_DRC_NOT_RUN,
-        summary: "the markers of a rule check that the served view has not run",
+        summary: "the markers of a rule check of the served view that is not ready",
         explanation: "`design.find` or `design.object` was asked for the markers of a scope (`under: drc:<scope>`, `marker:<scope>/<n>`) on a served view whose rule check of that scope is not ready: it has not run, it is running, or it failed. The server answers `409`. Run the check (`route.check` with that scope on the view) and ask again when its job is `ready`. Severity: error.",
     },
     CodeInfo {

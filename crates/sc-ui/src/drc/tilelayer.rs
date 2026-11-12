@@ -189,14 +189,32 @@ pub fn bin_text(d: &Drc, r: [i32; 4], b: &sc_tiles::drc::Bin, dbu: f64) -> (Stri
     (place, parts.join(", "))
 }
 
+/// Where the label of a marker box `m` goes in `area`: right of the box, or left of it when it
+/// would run past the right edge, and never above the top.
+#[must_use]
+pub fn label_at(m: Rect, width: f32, area: Rect) -> Pos2 {
+    let x = if m.right() + 8.0 + width <= area.right() {
+        m.right() + 8.0
+    } else {
+        (m.left() - 8.0 - width).max(area.left())
+    };
+    Pos2::new(x, (m.top() - 4.0).max(area.top()))
+}
+
 /// Over the layout: the picked marker outlined in the selection style and named with its rule,
-/// layer and values.
+/// layer and values, and the bin of the card outlined the same way.
 pub fn over(painter: &egui::Painter, rect: Rect, c: &Connected, style: OverlayStyle) {
     let d = &c.drc;
     if !layer_on(d) {
         return;
     }
     let ov = Overlay::new(painter, style);
+    if bins_shown(c.cam.scale, dbu_of(c))
+        && let Some((r, _)) = &d.card
+        && let Some(b) = crate::canvas::rect_of(rect, &c.cam, *r)
+    {
+        ov.selection(b, 0.0);
+    }
     let Some(p) = &d.pick else { return };
     let r = p
         .marker
@@ -208,13 +226,14 @@ pub fn over(painter: &egui::Painter, rect: Rect, c: &Connected, style: OverlaySt
     };
     let m = crate::kit::overlay::marker_rect(b);
     ov.selection(m, 4.0);
-    let rule = p
-        .marker
-        .as_ref()
-        .map(|x| super::view::rule_of_title(d, &x.rule));
-    let color = rule.map(|r| rule_color(&style, &r));
+    let color = p.marker.as_ref().map(|x| rule_color(&style, &x.rule));
     if let Some(text) = d.label(dbu_of(c)) {
-        let _ = ov.label(Pos2::new(m.right() + 8.0, m.top() - 4.0), &text, color);
+        let w = painter
+            .layout_no_wrap(text.clone(), crate::kit::mono(10.0), style.text)
+            .size()
+            .x
+            + 8.0;
+        let _ = ov.label(label_at(m, w, rect), &text, color);
     }
 }
 
@@ -240,7 +259,7 @@ pub fn hud(ui: &mut Ui, rect: Rect, c: &mut Connected, style: OverlayStyle, z: u
         hud_bins(ui, rect, c, style, z);
     } else {
         c.drc.card = None;
-        hud_in_view(ui, rect, c);
+        hud_in_view(ui, rect, c, style);
     }
 }
 
@@ -273,24 +292,17 @@ fn hud_bins(ui: &mut Ui, rect: Rect, c: &mut Connected, style: OverlayStyle, z: 
     let (place, counts) = bin_text(&c.drc, r, &b, dbu);
     let at = crate::canvas::rect_of(rect, &c.cam, r)
         .map_or(rect.center(), |x| Pos2::new(x.right() + 2.0, x.top()));
-    #[expect(deprecated, reason = "Area identity must remain stable between frames")]
-    let id = egui::Id::new("drc-bin-card");
     let mut filter = false;
-    let resp = egui::Area::new(id)
-        .fixed_pos(at)
-        .order(egui::Order::Foreground)
-        .show(ui.ctx(), |ui| {
-            egui::Frame::popup(ui.style()).show(ui, |ui| {
-                ui.set_max_width(260.0);
-                ui.label(
-                    egui::RichText::new(&place)
-                        .font(crate::kit::mono(11.0))
-                        .color(tok.text_strong),
-                );
-                ui.label(egui::RichText::new(&counts).size(11.5).color(tok.text));
-                filter = ui.small_button("Filter list to this bin").clicked();
-            });
-        });
+    let resp = crate::kit::hud::plate(ui.ctx(), "drc-bin-card", at, style.back, |ui| {
+        ui.set_max_width(260.0);
+        ui.label(
+            egui::RichText::new(&place)
+                .font(crate::kit::mono(11.0))
+                .color(tok.text_strong),
+        );
+        ui.label(egui::RichText::new(&counts).size(11.5).color(tok.text));
+        filter = crate::kit::controls::button(ui, None, "Filter list to this bin", true).clicked();
+    });
     c.drc.card_hovered = resp.response.contains_pointer();
     if filter {
         c.drc.filter_within(Some(r));
@@ -299,48 +311,32 @@ fn hud_bins(ui: &mut Ui, rect: Rect, c: &mut Connected, style: OverlayStyle, z: 
 }
 
 /// The markers in view and the steps through them, at the top right.
-fn hud_in_view(ui: &mut Ui, rect: Rect, c: &mut Connected) {
+fn hud_in_view(ui: &mut Ui, rect: Rect, c: &mut Connected, style: OverlayStyle) {
     let tok = crate::kit::tokens(ui.ctx());
     let n = c.drc.in_view.as_ref().map(|v| v.count);
-    #[expect(deprecated, reason = "Area identity must remain stable between frames")]
-    let id = egui::Id::new("drc-in-view");
-    egui::Area::new(id)
-        .fixed_pos(Pos2::new(rect.right() - 250.0, rect.top() + 10.0))
-        .order(egui::Order::Foreground)
-        .show(ui.ctx(), |ui| {
-            egui::Frame::popup(ui.style())
-                .inner_margin(egui::Margin::symmetric(8, 4))
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 6.0;
-                        ui.label(
-                            egui::RichText::new("Markers in view")
-                                .size(11.5)
-                                .color(tok.text_dim),
-                        );
-                        ui.label(
-                            egui::RichText::new(
-                                n.map_or_else(|| "…".to_owned(), crate::kit::axis::group),
-                            )
-                            .font(crate::kit::mono(11.0))
-                            .color(tok.text_strong),
-                        );
-                        let some = n.is_some_and(|n| n > 0);
-                        if ui
-                            .add_enabled(some, egui::Button::new("Previous").small())
-                            .clicked()
-                        {
-                            c.drc.step(-1);
-                        }
-                        if ui
-                            .add_enabled(some, egui::Button::new("Next").small())
-                            .clicked()
-                        {
-                            c.drc.step(1);
-                        }
-                    });
-                });
+    let at = Pos2::new(rect.right() - 250.0, rect.top() + 10.0);
+    let _ = crate::kit::hud::plate(ui.ctx(), "drc-in-view", at, style.back, |ui| {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            ui.label(
+                egui::RichText::new("Markers in view")
+                    .size(11.5)
+                    .color(tok.text_dim),
+            );
+            ui.label(
+                egui::RichText::new(n.map_or_else(|| "…".to_owned(), crate::kit::axis::group))
+                    .font(crate::kit::mono(11.0))
+                    .color(tok.text_strong),
+            );
+            let some = n.is_some_and(|n| n > 0);
+            if crate::kit::controls::button(ui, None, "Previous", some).clicked() {
+                c.drc.step(-1);
+            }
+            if crate::kit::controls::button(ui, None, "Next", some).clicked() {
+                c.drc.step(1);
+            }
         });
+    });
 }
 
 /// The card of a bin follows the pointer: the bin under it, kept while the pointer is on the

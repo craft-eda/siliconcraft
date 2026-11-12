@@ -454,6 +454,40 @@ pub fn name_cell(ui: &mut Ui, path: &str) {
     ui.add(egui::Label::new(job).truncate()).on_hover_text(path);
 }
 
+/// A cell of several names (the owners of a marker), joined by `, `: each cut by
+/// [`fit_name`] to its share of the width and drawn as [`name_cell`] draws one, the path dim and
+/// the leaf in the text colour; the whole names in the tooltip.
+pub fn names_cell(ui: &mut Ui, names: &[&str]) {
+    let t = tokens(ui.ctx());
+    let font = mono(11.0);
+    let sep = ", ";
+    let width = ui.available_width();
+    let sep_w = ui
+        .painter()
+        .layout_no_wrap(sep.to_owned(), font.clone(), t.text)
+        .size()
+        .x;
+    let n = names.len().max(1) as f32;
+    let share = ((width - sep_w * (n - 1.0)) / n).max(0.0);
+    let mut job = egui::text::LayoutJob::default();
+    for (i, name) in names.iter().enumerate() {
+        if i > 0 {
+            job.append(sep, 0.0, egui::TextFormat::simple(font.clone(), t.text_dim));
+        }
+        let shown = fit_name(name, share, |s| {
+            ui.painter()
+                .layout_no_wrap(s.to_owned(), font.clone(), t.text)
+                .size()
+                .x
+        });
+        let (dir, leaf) = split_leaf(&shown);
+        job.append(dir, 0.0, egui::TextFormat::simple(font.clone(), t.text_dim));
+        job.append(leaf, 0.0, egui::TextFormat::simple(font.clone(), t.text));
+    }
+    ui.add(egui::Label::new(job).truncate())
+        .on_hover_text(names.join("\n"));
+}
+
 /// The fraction of the bar of a slack cell: `|value| / max`, from 0 to 1; 0 when `max` is not
 /// a positive number.
 #[must_use]

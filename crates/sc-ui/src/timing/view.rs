@@ -96,8 +96,9 @@ struct Opts {
     corner: bool,
 }
 
-/// The panel header with the state chip. Rerun is always there; Cancel comes with a running
-/// timer. Sends the cancel and the rerun the user asked for.
+/// The panel header with the state chip. Rerun is always there, enabled when a run can start
+/// (a ready timer is the answer of its content id for good); Cancel comes with a running timer.
+/// Sends the cancel and the rerun the user asked for.
 fn header(ui: &mut Ui, c: &mut Connected, title: &str, info: &[String], opts: Opts) {
     let state = c.timing.analysis(c.clock);
     let mut at = usize::from(c.timing.check == Check::Hold);
@@ -110,8 +111,11 @@ fn header(ui: &mut Ui, c: &mut Connected, title: &str, info: &[String], opts: Op
         .map(|s| s.corner.clone())
         .filter(|n| opts.corner && !n.is_empty());
     let out = kit::chip::panel_header(ui, title, Some(&state), info, |ui| {
-        let running = matches!(state, AnalysisState::Running(_));
-        if kit::controls::icon_button(ui, "rotate-cw", "Rerun timing", false, !running).clicked() {
+        let can_run = !matches!(
+            state,
+            AnalysisState::Running(_) | AnalysisState::Ready { .. }
+        );
+        if kit::controls::icon_button(ui, "rotate-cw", "Rerun timing", false, can_run).clicked() {
             rerun = true;
         }
         if opts.scale && kit::controls::segmented(ui, &["Linear", "Log"], &mut scale).changed() {

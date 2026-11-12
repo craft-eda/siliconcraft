@@ -47,28 +47,6 @@ pub fn rule_color(style: &crate::view_style::OverlayStyle, rule: &str) -> egui::
     style.series.drc[family(rule)]
 }
 
-/// The short name of a rule kind from the name a viewer shows (`MetalSpacing`).
-#[must_use]
-pub fn rule_of_title(d: &Drc, title: &str) -> String {
-    d.check
-        .as_ref()
-        .and_then(|c| c.1.rules.iter().find(|r| r.title == title))
-        .map_or_else(
-            || {
-                // The title is the short name in upper camel case.
-                let mut out = String::new();
-                for (i, ch) in title.chars().enumerate() {
-                    if ch.is_ascii_uppercase() && i > 0 {
-                        out.push('_');
-                    }
-                    out.push(ch.to_ascii_lowercase());
-                }
-                out
-            },
-            |r| r.rule.clone(),
-        )
-}
-
 /// A length in DBU as µm with three decimals and the thousands grouped: `1 284.215`.
 #[must_use]
 pub fn um(v: i64, dbu: f64) -> String {
@@ -118,7 +96,7 @@ fn header(ui: &mut Ui, c: &mut Connected) {
     let mut run = false;
     let out = kit::chip::panel_header(ui, "DRC", Some(&st), &info, |ui| {
         // Right to left: Run DRC last, the Scope control before it, then its label.
-        if kit::controls::ghost_button(ui, "play", "Run DRC", !running).clicked() {
+        if kit::controls::button(ui, Some("play"), "Run DRC", !running).clicked() {
             run = true;
         }
         kit::controls::segmented(ui, &Scope::ALL.map(Scope::label), &mut scope);
@@ -411,13 +389,19 @@ fn list(ui: &mut Ui, c: &mut Connected) {
             |i, col, ui| {
                 let r = &rows[i];
                 match col {
-                    0 => kit::table::num_cell(ui, &axis::group(first + i as u64)),
+                    0 => {
+                        ui.label(
+                            RichText::new(axis::group(first + i as u64))
+                                .font(mono(11.0))
+                                .color(t.text_dim),
+                        );
+                    }
                     1 => {
                         ui.spacing_mut().item_spacing.x = 6.0;
-                        let rule = rule_of_title(&c.drc, &r.rule);
-                        let _ = kit::controls::swatch(ui, &Swatch::Mark(rule_color(&style, &rule)));
+                        let _ =
+                            kit::controls::swatch(ui, &Swatch::Mark(rule_color(&style, &r.rule)));
                         ui.add(
-                            egui::Label::new(RichText::new(&r.rule).size(12.0).color(t.text))
+                            egui::Label::new(RichText::new(&r.title).size(12.0).color(t.text))
                                 .truncate(),
                         );
                     }
@@ -425,15 +409,18 @@ fn list(ui: &mut Ui, c: &mut Connected) {
                         ui.label(RichText::new(&r.layer).font(mono(11.0)).color(t.text));
                     }
                     3 => {
-                        let x = i64::midpoint(i64::from(r.rect[0]), i64::from(r.rect[2]));
-                        let y = i64::midpoint(i64::from(r.rect[1]), i64::from(r.rect[3]));
+                        // The lower left corner, the first line of the Rectangle of Properties.
+                        let (x, y) = (i64::from(r.rect[0]), i64::from(r.rect[1]));
                         ui.label(
                             RichText::new(format!("{}, {}", um(x, dbu), um(y, dbu)))
                                 .font(mono(11.0))
                                 .color(t.text),
                         );
                     }
-                    4 => kit::table::name_cell(ui, &r.owners),
+                    4 => {
+                        let names: Vec<&str> = r.owners.iter().map(|o| o.name.as_str()).collect();
+                        kit::table::names_cell(ui, &names);
+                    }
                     _ => {
                         if kit::controls::icon_button(
                             ui,
@@ -495,22 +482,12 @@ fn pager(ui: &mut Ui, c: &mut Connected, shown: usize) {
                         .color(t.text),
                 );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui
-                        .add_enabled(
-                            has_next,
-                            egui::Button::new(format!("Next {}", super::wire::PAGE)).small(),
-                        )
-                        .clicked()
-                    {
+                    let label = format!("Next {}", super::wire::PAGE);
+                    if kit::controls::button(ui, None, &label, has_next).clicked() {
                         next = true;
                     }
-                    if kit::controls::ghost_button(
-                        ui,
-                        "chevron-left",
-                        "Previous",
-                        c.drc.cursors.len() > 1,
-                    )
-                    .clicked()
+                    if kit::controls::ghost_text_button(ui, "Previous", c.drc.cursors.len() > 1)
+                        .clicked()
                     {
                         prev = true;
                     }
@@ -595,12 +572,13 @@ pub fn selection_text(d: &Drc) -> Option<String> {
     let rule = p
         .marker
         .as_ref()
-        .map(|m| m.rule.clone())
-        .or_else(|| p.row.as_ref().map(|r| r.rule.clone()))?;
+        .map(|m| m.title.clone())
+        .or_else(|| p.row.as_ref().map(|r| r.title.clone()))?;
     Some(format!("Marker · {rule}"))
 }
 
-/// The title of the Properties dock for the picked marker: `3 of 412 · met2`.
+/// The title of the Properties dock for the picked marker: `3 of 412 · met2` when the marker is
+/// in the list on screen (its place is known), else its number in the check, `#325378 · met2`.
 #[must_use]
 pub fn props_title(d: &Drc) -> Option<String> {
     let p = d.pick.as_ref()?;
@@ -626,11 +604,10 @@ pub fn props_rows(
         return Vec::new();
     };
     let r = m.rect;
-    let rule = rule_of_title(d, &m.rule);
     let mut rows = vec![
         (
             "Rule",
-            KvValue::Swatch(Swatch::Mark(rule_color(style, &rule)), m.rule.clone()),
+            KvValue::Swatch(Swatch::Mark(rule_color(style, &m.rule)), m.title.clone()),
         ),
         ("Layer", KvValue::Text(m.layer.clone())),
         (
@@ -728,10 +705,10 @@ pub fn properties(ui: &mut Ui, c: &mut Connected) -> bool {
     ui.add_space(6.0);
     let (mut zoom, mut owners) = (false, false);
     ui.horizontal(|ui| {
-        if kit::controls::ghost_button(ui, "maximize-2", "Zoom to marker", true).clicked() {
+        if kit::controls::button(ui, Some("maximize"), "Zoom to marker", true).clicked() {
             zoom = true;
         }
-        if ui.button("Select owners").clicked() {
+        if kit::controls::button(ui, None, "Select owners", true).clicked() {
             owners = true;
         }
     });
@@ -778,24 +755,17 @@ pub fn layer_rows(ui: &mut Ui, c: &mut Connected) {
             let _ = kit::controls::switch(ui, &mut c.drc.layer_on);
         });
     });
-    for r in &check.rules {
+    // Most first, the order of By rule.
+    let mut rules = check.rules.clone();
+    rules.sort_by(|a, b| b.count.cmp(&a.count).then(a.code.cmp(&b.code)));
+    for r in &rules {
         let mut on = !c.drc.hidden.contains(&r.rule);
-        ui.allocate_ui_with_layout(
-            egui::vec2(ui.available_width(), 24.0),
-            Layout::left_to_right(Align::Center),
-            |ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                ui.checkbox(&mut on, "");
-                let _ = kit::controls::swatch(ui, &Swatch::Mark(rule_color(&style, &r.rule)));
-                ui.label(&r.title);
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.label(
-                        RichText::new(axis::group(r.count))
-                            .font(mono(11.0))
-                            .color(tok.text_dim),
-                    );
-                });
-            },
+        kit::controls::swatch_row(
+            ui,
+            &mut on,
+            &Swatch::Mark(rule_color(&style, &r.rule)),
+            &r.title,
+            Some(&axis::group(r.count)),
         );
         if on {
             c.drc.hidden.remove(&r.rule);
@@ -842,20 +812,14 @@ mod tests {
     }
 
     #[test]
-    fn the_title_of_a_rule_gives_its_short_name() {
-        let d = Drc::new("c");
-        assert_eq!(rule_of_title(&d, "MetalSpacing"), "metal_spacing");
-        assert_eq!(rule_of_title(&d, "Short"), "short");
-    }
-
-    #[test]
     fn the_properties_have_the_rows_of_the_design() {
         let mut d = Drc::new("c");
         d.count = Some(412);
         d.pick(17, None, Some(3));
         d.pick.as_mut().unwrap().marker = Some(super::super::wire::Marker {
             id: 17,
-            rule: "MetalSpacing".into(),
+            rule: "metal_spacing".into(),
+            title: "MetalSpacing".into(),
             layer: "met2".into(),
             rect: [1_284_215, 902_180, 1_284_355, 902_910],
             measure: Some("spacing".into()),
@@ -864,6 +828,11 @@ mod tests {
             ..Default::default()
         });
         assert_eq!(props_title(&d).as_deref(), Some("3 of 412 · met2"));
+        // Without its place (not in the list on screen) the marker gives its number.
+        let mut other = d.pick.clone().unwrap();
+        other.index = None;
+        d.pick = Some(other);
+        assert_eq!(props_title(&d).as_deref(), Some("#17 · met2"));
         assert_eq!(selection_text(&d).as_deref(), Some("Marker · MetalSpacing"));
         let style = crate::view_style::overlay_style(&egui::Context::default());
         let rows = props_rows(&d, 1000.0, &style);

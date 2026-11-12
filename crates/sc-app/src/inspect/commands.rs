@@ -460,10 +460,10 @@ pub struct FindParams {
     /// would answer; the default is far above.
     #[serde(default)]
     pub work: Option<u64>,
-    /// `marker` only: the rule kind, by its short name (`metal_spacing`, as `route.check` gives
-    /// it).
-    #[serde(default)]
-    pub rule: Option<String>,
+    /// `marker` only: the rule kinds, one or a list, by short name (`metal_spacing`, as
+    /// `route.check` gives it).
+    #[serde(default, deserialize_with = "one_or_many")]
+    pub rule: Vec<String>,
     /// `marker` only: the layer, by name.
     #[serde(default)]
     pub layer: Option<String>,
@@ -515,6 +515,9 @@ pub struct ItemOut {
     /// The fields asked for with `fields`, as in `design.object`.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub fields: Vec<FieldOut>,
+    /// A marker with `owners` in `fields`: its owners, each with its kind, reference and name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub owners: Option<Vec<MarkerOwnerOut>>,
 }
 
 /// A field name of the request must belong to a kind asked for (any kind without `kind`).
@@ -598,6 +601,7 @@ fn find_markers(
     kinds: &[Kind],
     filter: &super::markers::MarkerFilter<'_>,
     limits: &Limits,
+    budget: u64,
 ) -> Result<FindOutput, Diagnostic> {
     if kinds.len() != 1 {
         return Err(Diagnostic::new(
@@ -623,9 +627,11 @@ fn find_markers(
         p.after.as_deref(),
         size,
         p.count,
+        budget,
         filter,
     )?;
     let scope = page.model.scope;
+    let want_owners = p.fields.iter().any(|f| f == "owners");
     Ok(FindOutput {
         items: page
             .items
@@ -640,7 +646,7 @@ fn find_markers(
                     module: None,
                     score: None,
                     positions: Vec::new(),
-                    fields: super::markers::fields(d, built, &page.model, i, &|k| {
+                    fields: super::markers::fields(d, &page.model, i, &|k| {
                         p.fields.iter().any(|w| w == k)
                     })
                     .into_iter()
@@ -649,12 +655,14 @@ fn find_markers(
                         value: v,
                     })
                     .collect(),
+                    owners: want_owners
+                        .then(|| marker_owners(d, built, &page.model.violations[i as usize])),
                 }
             })
             .collect(),
         next: page.next,
         count: page.count,
-        cut: false,
+        cut: page.cut,
     })
 }
 
@@ -690,13 +698,14 @@ impl Command<Ctx> for FindCmd {
         let kinds: Vec<Kind> = p.kind.iter().map(|k| Kind::from(*k)).collect();
         check_fields(&kinds, &p.fields)?;
         let filter = super::markers::MarkerFilter {
-            rule: p.rule.as_deref(),
+            rule: &p.rule,
             layer: p.layer.as_deref(),
             owner: p.owner.as_deref(),
             within: p.within,
         };
         if kinds.contains(&Kind::Marker) {
-            return find_markers(ctx, &snap, &p, &kinds, &filter, &limits);
+            let budget = p.work.map_or(bound, |w| w.min(bound));
+            return find_markers(ctx, &snap, &p, &kinds, &filter, &limits, budget);
         }
         super::markers::no_filters(&filter)?;
         let q = FindQuery {
@@ -736,6 +745,7 @@ impl Command<Ctx> for FindCmd {
                     module: f.module,
                     score: f.score,
                     positions: f.positions,
+                    owners: None,
                 })
                 .collect(),
             next: out.next,
@@ -886,6 +896,26 @@ pub struct MarkerOwnerOut {
     pub name: String,
 }
 
+/// The owners of a marker, in the order of the check.
+fn marker_owners(
+    d: &sc_db::Design,
+    built: &super::Built,
+    v: &sc_drc::Violation,
+) -> Vec<MarkerOwnerOut> {
+    v.owners
+        .iter()
+        .flatten()
+        .map(|o| {
+            let (kind, reference, name) = super::markers::owner_out(d, built, *o);
+            MarkerOwnerOut {
+                kind,
+                reference,
+                name,
+            }
+        })
+        .collect()
+}
+
 /// `design.object` of a marker: its rectangle, its fields and its owners.
 fn marker_object(
     ctx: &Ctx,
@@ -918,7 +948,7 @@ fn marker_object(
         name,
         has_children: false,
         rect: Some([v.rect.lo.x, v.rect.lo.y, v.rect.hi.x, v.rect.hi.y]),
-        fields: super::markers::fields(d, built, &model, n, &|_| true)
+        fields: super::markers::fields(d, &model, n, &|_| true)
             .into_iter()
             .map(|(k, v)| FieldOut {
                 name: k.to_owned(),
@@ -930,20 +960,7 @@ fn marker_object(
         children: None,
         shapes: None,
         path: None,
-        owners: Some(
-            v.owners
-                .iter()
-                .flatten()
-                .map(|o| {
-                    let (kind, reference, name) = super::markers::owner_out(d, built, *o);
-                    MarkerOwnerOut {
-                        kind,
-                        reference,
-                        name,
-                    }
-                })
-                .collect(),
-        ),
+        owners: Some(marker_owners(d, built, v)),
     })
 }
 

@@ -423,7 +423,11 @@ fn header(ui: &mut Ui, c: &mut Connected) {
         .map(|s| s.corner.clone())
         .filter(|n| !n.is_empty());
     let (mut fit, mut rerun) = (false, false);
-    let running = matches!(st, kit::analysis::AnalysisState::Running(_));
+    // A ready timer is the answer of its content id: Rerun is for a failed or cancelled one.
+    let running = matches!(
+        st,
+        kit::analysis::AnalysisState::Running(_) | kit::analysis::AnalysisState::Ready { .. }
+    );
     kit::chip::panel_header(ui, "Clock Tree", Some(&st), &info, |ui| {
         // Laid out right to left: Rerun is last, Fit before it, then the corner, as in the design.
         if kit::controls::ghost_button(ui, "rotate-cw", "Rerun", !running).clicked() {

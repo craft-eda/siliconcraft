@@ -53,10 +53,18 @@ pub struct Pick {
 pub struct InView {
     /// The box asked for.
     pub within: [i32; 4],
+    /// The rule kinds it was asked for (none: all).
+    pub rules: Vec<String>,
     /// The markers in it.
     pub count: u64,
-    /// The first of them, in the order of the check.
+    /// A page of them, in the order of a box (by bin, then by marker).
     pub ids: Vec<u32>,
+    /// The cursors of the pages from the first to the one held (`None` for the first).
+    pub cursors: Vec<Option<u32>>,
+    /// Another page follows.
+    pub more: bool,
+    /// A step waits for its page: pick the first (`1`) or the last (`-1`) marker of it.
+    pub pending: Option<i32>,
 }
 
 /// The model of the DRC panel.
@@ -368,24 +376,79 @@ impl Drc {
     }
 
     /// Steps to the next (`+1`) or the previous (`-1`) marker in view.
+    ///
+    /// The markers in view are paged in a stable order (by bin, then by marker); a step past the
+    /// end of a page asks for the next page (Next after the last marker goes back to the first),
+    /// and a step before the first asks for the page before (Previous at the very first marker
+    /// stays). The step is done when the page arrives.
     pub fn step(&mut self, by: i32) {
-        let Some(v) = &self.in_view else { return };
-        if v.ids.is_empty() {
+        let pick = self.pick.as_ref().map(|p| p.id);
+        let Some(v) = &mut self.in_view else { return };
+        if v.ids.is_empty() || v.pending.is_some() {
             return;
         }
+        let at = pick.and_then(|p| v.ids.iter().position(|i| *i == p));
         let n = v.ids.len();
-        let at = self
-            .pick
-            .as_ref()
-            .and_then(|p| v.ids.iter().position(|i| *i == p.id));
-        let next = match (at, by >= 0) {
-            (None, true) => 0,
-            (None, false) => n - 1,
-            (Some(i), true) => (i + 1) % n,
-            (Some(i), false) => (i + n - 1) % n,
+        let id = match (at, by >= 0) {
+            (None, true) => Some(v.ids[0]),
+            (None, false) => Some(v.ids[n - 1]),
+            (Some(i), true) if i + 1 < n => Some(v.ids[i + 1]),
+            (Some(i), false) if i > 0 => Some(v.ids[i - 1]),
+            (Some(_), true) => {
+                if v.more {
+                    v.cursors.push(v.ids.last().copied());
+                } else {
+                    v.cursors = vec![None];
+                }
+                v.pending = Some(1);
+                None
+            }
+            (Some(_), false) => {
+                if v.cursors.len() > 1 {
+                    v.cursors.pop();
+                    v.pending = Some(-1);
+                }
+                None
+            }
         };
-        let id = v.ids[next];
-        self.pick(id, None, None);
+        if let Some(id) = id {
+            self.pick(id, None, None);
+        }
+    }
+
+    /// The rule kinds the canvas draws, by short name; empty when all of them are on.
+    #[must_use]
+    pub fn shown_rules(&self) -> Vec<String> {
+        if self.hidden.is_empty() {
+            return Vec::new();
+        }
+        self.check.as_ref().map_or_else(Vec::new, |c| {
+            c.1.rules
+                .iter()
+                .filter(|r| !self.hidden.contains(&r.rule))
+                .map(|r| r.rule.clone())
+                .collect()
+        })
+    }
+
+    /// Whether a marker is in the list of the filters on screen: its place in the list is then
+    /// asked for, and the Properties say "k of N".
+    #[must_use]
+    pub fn in_filter(&self, m: &Marker) -> bool {
+        let f = &self.filter;
+        f.rule.as_ref().is_none_or(|r| *r == m.rule)
+            && f.layer.as_ref().is_none_or(|l| *l == m.layer)
+            && f.owner
+                .as_ref()
+                .is_none_or(|o| m.owners.iter().any(|x| x.reference.as_ref() == Some(o)))
+            && f.within.is_none_or(|b| {
+                let cx = (i64::from(m.rect[0]) + i64::from(m.rect[2])).div_euclid(2);
+                let cy = (i64::from(m.rect[1]) + i64::from(m.rect[3])).div_euclid(2);
+                cx >= i64::from(b[0])
+                    && cx < i64::from(b[2])
+                    && cy >= i64::from(b[1])
+                    && cy < i64::from(b[3])
+            })
     }
 
     /// Asks the shell to zoom the canvas to the picked marker, once.
@@ -451,19 +514,19 @@ impl Drc {
         if self.want_run && self.s_run.ready(now) {
             self.want_run = false;
             self.s_run.inflight = true;
-            // A check that has not run starts with the command; any other is run again.
-            let fresh = self.state().is_none_or(|s| s.state == "not_run");
-            asks.push(if fresh {
-                Ask::Check {
+            // A check that has not run starts with the command, a failed or cancelled one runs
+            // again; a ready one is the answer of the view and shows (its counts are asked below).
+            match self.state().map(|s| s.state.as_str()) {
+                None | Some("not_run") => asks.push(Ask::Check {
                     cid: cid.clone(),
                     scope,
-                }
-            } else {
-                Ask::Rerun {
+                }),
+                Some("failed") => asks.push(Ask::Rerun {
                     cid: cid.clone(),
                     scope,
-                }
-            });
+                }),
+                _ => self.s_run.inflight = false,
+            }
         }
         if self.want_cancel {
             self.want_cancel = false;
@@ -535,7 +598,12 @@ impl Drc {
                     id: p.id,
                 });
             }
-            if p.index.is_none() && self.count.is_some() && self.s_index.ready(now) {
+            // The place only of a marker of the list on screen.
+            if p.index.is_none()
+                && self.count.is_some()
+                && p.marker.as_ref().is_some_and(|m| self.in_filter(m))
+                && self.s_index.ready(now)
+            {
                 self.s_index.inflight = true;
                 asks.push(Ask::Count {
                     cid: cid.clone(),
@@ -546,18 +614,30 @@ impl Drc {
                 });
             }
         }
+        let rules = self.shown_rules();
         if let Some(v) = self.view
             && self.layer_on
-            && self.in_view.as_ref().is_none_or(|i| i.within != v)
             && self.s_view.ready(now)
         {
-            self.s_view.inflight = true;
-            asks.push(Ask::InView {
-                cid,
-                scope,
-                build,
-                within: v,
-            });
+            let fresh = self
+                .in_view
+                .as_ref()
+                .is_none_or(|i| i.within != v || i.rules != rules);
+            let pending = self
+                .in_view
+                .as_ref()
+                .and_then(|i| i.pending.map(|_| i.cursors.last().copied().flatten()));
+            if fresh || pending.is_some() {
+                self.s_view.inflight = true;
+                asks.push(Ask::InView {
+                    cid,
+                    scope,
+                    build,
+                    within: v,
+                    rules,
+                    after: if fresh { None } else { pending.flatten() },
+                });
+            }
         }
         asks
     }
@@ -686,11 +766,49 @@ impl Drc {
             }
             (
                 Ask::InView {
-                    build: b, within, ..
+                    build: b,
+                    within,
+                    rules,
+                    after,
+                    ..
                 },
-                Reply::InView(count, ids),
+                Reply::InView(count, ids, more),
             ) if of_build(b) => {
-                self.in_view = Some(InView { within, count, ids });
+                let step = match (&mut self.in_view, count) {
+                    // A first page: the count and the page start over; a step that wrapped to
+                    // the first page is done on it.
+                    (old, Some(n)) => {
+                        let wrapped = old
+                            .as_ref()
+                            .filter(|v| v.within == within && v.rules == rules)
+                            .and_then(|v| v.pending);
+                        *old = Some(InView {
+                            within,
+                            rules,
+                            count: n,
+                            ids,
+                            cursors: vec![None],
+                            more,
+                            pending: None,
+                        });
+                        wrapped
+                    }
+                    (Some(v), None) if v.within == within && v.rules == rules => {
+                        v.ids = ids;
+                        v.more = more;
+                        let _ = after;
+                        v.pending.take()
+                    }
+                    _ => None,
+                };
+                let pick = self.in_view.as_ref().and_then(|v| match step {
+                    Some(1) => v.ids.first().copied(),
+                    Some(_) => v.ids.last().copied(),
+                    None => None,
+                });
+                if let Some(id) = pick {
+                    self.pick(id, None, None);
+                }
             }
             (Ask::Object { build: b, id, .. }, Reply::Object(m)) if of_build(b) => {
                 if let Some(p) = self.pick.as_mut().filter(|p| p.id == id) {
@@ -709,7 +827,7 @@ impl Drc {
     #[must_use]
     pub fn label(&self, dbu: f64) -> Option<String> {
         let m = self.pick.as_ref()?.marker.as_ref()?;
-        let mut t = format!("{} · {}", m.rule, m.layer);
+        let mut t = format!("{} · {}", m.title, m.layer);
         if let Some((v, r)) = measured(m, dbu) {
             let _ = write!(t, " · {v} < {r}");
         }

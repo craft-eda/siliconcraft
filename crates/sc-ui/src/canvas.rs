@@ -1367,10 +1367,11 @@ fn do_pick(c: &mut Connected, rect: Rect, p: Pos2, ppp: f64, plan: &Plan) {
                 id,
                 Some(crate::drc::wire::Row {
                     id,
-                    rule: title,
+                    rule: rule.to_owned(),
+                    title,
                     layer,
                     rect: m.rect,
-                    owners: String::new(),
+                    owners: Vec::new(),
                 }),
                 None,
             );

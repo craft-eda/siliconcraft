@@ -9,7 +9,8 @@
 //! a dropped view and `POST /v1/{cid}/job/{key}/cancel` cancel the build through its job; a
 //! cancelled build is `failed` with the short reason `cancelled` until a `rerun`. A thread that
 //! finishes after its slot was cancelled or replaced drops its result (the generation differs).
-//! `rerun` starts a new build from any state but `running` and `unavailable`.
+//! `rerun` starts a new build after a failure, a cancel or a lost model; of a ready job it is a
+//! no-op that answers `ready` (the content of a view never changes, so neither can the result).
 //!
 //! Memory bound: one model per job of a view (the timer and three rule checks) and two views at
 //! most, plus a build that was cancelled and has not seen it yet. A new build of a job first joins
@@ -190,8 +191,8 @@ impl ServedJob {
         }
     }
 
-    /// Starts a build when the slot is empty, or with `rerun` also after a failure, over a lost
-    /// model and over a ready one (a new build of the same content id).
+    /// Starts a build when the slot is empty, or with `rerun` also after a failure or a cancel
+    /// and over a lost model. A ready model stays: the content of a view never changes.
     pub(crate) fn start(&self, snapshot: &Arc<Snapshot>, rerun: bool) {
         let (generation, job) = {
             let mut slot = lock(&self.inner.slot);
@@ -200,7 +201,10 @@ impl ServedJob {
             }
             let startable = match &*slot {
                 Slot::NotRun => true,
-                Slot::Failed { .. } | Slot::Ready { .. } => rerun,
+                Slot::Failed { .. } => rerun,
+                // A view is immutable, so a ready model is the answer for good; only a lost one
+                // is built again.
+                Slot::Ready { model, .. } => rerun && model.lost().is_some(),
                 Slot::Running { .. } | Slot::Unavailable { .. } => false,
             };
             if !startable {

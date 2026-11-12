@@ -1820,7 +1820,7 @@ note[TIM0303]: 16 delay queries lay outside the fit range of their arc: the gain
 
 ## Rule check markers
 
-The violations of the rule check (`route.check`) are objects too: a marker is the reference `marker:<scope>/<n>`, the `n`-th violation of the check of a scope (`routed`, `wiring` or `all`), and `design.find` lists the markers of one check with `kind` `marker` and `under` set to `drc:<scope>`, in the order of the check (by layer, then rectangle, rule kind and owners). The filters `rule` (the short name of a rule kind, as `route.check` gives it), `layer`, `owner` (a `net:` or `inst:` reference) and `within` (a box in DBU) apply to markers only; `count` counts them, and with `after` the markers after one. `design.object` of a marker gives its rectangle, the rule kind, the layer, what was measured with the value the rule requires (in DBU, DBU squared for an area) and the owners with their references. A session checks the design for each call; a served view checks it once, as the job `drc:<scope>` of the view. This flow reads a routed DEF and checks every shape of it (`scope` `all`, the pins and obstructions of the cells too):
+The violations of the rule check (`route.check`) are objects too: a marker is the reference `marker:<scope>/<n>`, the `n`-th violation of the check of a scope (`routed`, `wiring` or `all`), and `design.find` lists the markers of one check with `kind` `marker` and `under` set to `drc:<scope>`, in the order of the check (by layer, then rectangle, rule kind and owners). The filters `rule` (a short name of a rule kind, as `route.check` gives it, or a list), `layer`, `owner` (a `net:` or `inst:` reference) and `within` (a box in DBU: a marker is in when the centre of its rectangle is) apply to markers only; `count` counts them, and with `after` the markers after one. `design.object` of a marker gives its rectangle, the rule kind, the layer, what was measured with the value the rule requires (in DBU, DBU squared for an area) and the owners with their references. A session checks the design for each call; a served view checks it once, as the job `drc:<scope>` of the view. This flow reads a routed DEF and checks every shape of it (`scope` `all`, the pins and obstructions of the cells too):
 
 ```toml write title="out/drc.toml"
 [[step]]
@@ -1841,7 +1841,7 @@ params = { require = "report", scope = "all" }
 [[step]]
 path = "markers"
 command = "design.find"
-params = { kind = "marker", under = "drc:all", limit = 2, fields = ["rule", "layer", "rect", "owners", "measure", "required", "value"] }
+params = { kind = "marker", under = "drc:all", limit = 2, fields = ["rule", "title", "layer", "rect", "owners", "measure", "required", "value"] }
 
 [[step]]
 path = "shorts"

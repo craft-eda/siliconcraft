@@ -1625,9 +1625,9 @@ area = "GUI and visualisation"
 name = "Design rule check run and markers in the workstation"
 need = "Run the rule check of a design from the viewer and find, filter and see its violations on the layout"
 reference = "gui (Qt)"
-status = "done"
+status = "in-progress"
 issues = [1238]
-note = "`sc serve` runs `route.check` of a scope once per content id as a job of the view (state, cancel, rerun on the generic job routes, the same as the timer); the violations are the objects of kind `marker` of `design.find` and `design.object`, with the filters rule, layer, owner and box, paged and counted, and the measured and required value of each violation; the markers and bins with counts per rule kind are two groups of the tile route built on request. The workstation shows them as the DRC panel (the state, the scope, Run DRC, the counts by rule and by layer, the filters, the owner field, the marker list in pages), the markers on the canvas at a least size in the hue of their rule family with the picked one named, a HUD with the markers in view, a density raster of fixed bins at far zoom with a legend and a card per bin, a group in Layers and the picked marker in Properties"
+note = "`sc serve` runs `route.check` of a scope once per content id as a job of the view (state, cancel, rerun on the generic job routes, the same as the timer); the violations are the objects of kind `marker` of `design.find` and `design.object`, with the filters rule, layer, owner and box (by the centre of a marker), paged with a cursor and counted from the totals of the check, and the measured and required value of each violation; the markers and bins with counts per rule kind are two groups of the tile route built on request. The workstation shows them as the DRC panel (the state, the scope, Run DRC, the counts by rule and by layer, the filters, the owner field, the marker list in pages), the markers on the canvas at a least size in the hue of their rule family with the picked one named, a HUD with the markers in view, a density raster of fixed bins at far zoom with a legend and a card per bin, a group in Layers and the picked marker in Properties"
 
 [[capability]]
 area = "GUI and visualisation"

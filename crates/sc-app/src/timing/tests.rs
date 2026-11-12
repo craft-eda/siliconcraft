@@ -2323,3 +2323,34 @@ fn the_servable_commands_are_the_read_only_queries_a_viewer_asks() {
             .all(|m| m.kind == CommandKind::Query)
     );
 }
+
+/// A command served on a job that names file outputs refuses them when it is served
+/// (`APP1421`); the outputs of each such command are tried here, so a new one cannot skip it.
+#[test]
+fn a_command_served_on_a_job_refuses_its_file_outputs_app1421() {
+    let reg = standard();
+    let jobs: Vec<_> = reg
+        .commands()
+        .filter(|c| c.meta().serving == sc_api::command::Serving::Job)
+        .filter(|c| !c.meta().outputs.is_empty())
+        .collect();
+    let ids: Vec<&str> = jobs.iter().map(|c| c.meta().id).collect();
+    assert_eq!(
+        ids,
+        ["route.check"],
+        "a new command here needs its parameters below"
+    );
+    for c in jobs {
+        let base = serde_json::json!({"scope": "all", "require": "report"});
+        assert_eq!(
+            c.served_job_json(&base).unwrap().as_deref(),
+            Some("drc:all")
+        );
+        for out in c.meta().outputs {
+            let mut p = base.clone();
+            p[*out] = serde_json::json!("x.tsv");
+            let e = c.served_job_json(&p).unwrap_err();
+            assert_eq!(e.code().as_str(), "APP1421", "{out}");
+        }
+    }
+}

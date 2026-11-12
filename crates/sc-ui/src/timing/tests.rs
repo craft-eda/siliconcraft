@@ -1621,7 +1621,8 @@ fn the_last_selection_owns_the_properties_dock() {
         17,
         Some(crate::drc::wire::Row {
             id: 17,
-            rule: "MetalSpacing".into(),
+            rule: "metal_spacing".into(),
+            title: "MetalSpacing".into(),
             layer: "met2".into(),
             ..Default::default()
         }),

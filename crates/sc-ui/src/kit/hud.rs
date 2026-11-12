@@ -75,6 +75,32 @@ pub fn scale_legend(
     plate
 }
 
+/// A plate of the HUD over the canvas at `at` (its top left), on the canvas colour `back` as the
+/// legends are, holding `add`; the response of the plate (the pointer on it holds a card open).
+pub fn plate<R>(
+    ctx: &egui::Context,
+    name: &'static str,
+    at: Pos2,
+    back: Color32,
+    add: impl FnOnce(&mut egui::Ui) -> R,
+) -> egui::InnerResponse<R> {
+    #[expect(deprecated, reason = "Area identity must remain stable between frames")]
+    let id = egui::Id::new(name);
+    let tok = crate::kit::tokens(ctx);
+    egui::Area::new(id)
+        .fixed_pos(at)
+        .order(egui::Order::Foreground)
+        .show(ctx, |ui| {
+            egui::Frame::NONE
+                .fill(back.gamma_multiply(0.92))
+                .stroke(egui::Stroke::new(1.0, tok.divider))
+                .corner_radius(4.0)
+                .inner_margin(egui::Margin::symmetric(8, 4))
+                .show(ui, add)
+                .inner
+        })
+}
+
 /// The length of a scale bar: the largest of 1, 2 and 5 times a power of ten (in µm) that is at
 /// most `max_um`; at least 0.001 µm.
 #[must_use]

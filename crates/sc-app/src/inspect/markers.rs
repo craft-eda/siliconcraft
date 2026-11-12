@@ -7,36 +7,41 @@
 //! rectangle, rule kind and owners. A served view reads the check of its job `drc:<scope>`; a
 //! session checks the design for the call (see `route::served::model_for`).
 //!
-//! The filters are parameters, each one an index of the model (`route::served`): `rule` (the rule
-//! kind by its short name), `layer` (by name), `owner` (a `net:` or `inst:` reference) and
-//! `within` (a box in DBU). A page starts from the narrowest source (the markers of the owner,
-//! those in the box, those of the rule on the layer, or the layer) and filters it by the others;
-//! with `rule` and `layer` only, a count is two binary searches. The cost of a request is the
-//! page plus the source it filters, never the design.
+//! The filters are parameters, each read from an index of the model (`route::served`): `rule`
+//! (one rule kind or a list, by short name), `layer` (by name), `owner` (a `net:` or `inst:`
+//! reference) and `within` (a box in DBU; a marker is in when the centre of its rectangle is, the
+//! definition of the bins). Without `within` the order is that of the check; with it, by bin
+//! (column, row) and then by marker, so that a box resumes bin by bin. A page resumes after its
+//! cursor and costs the page; a count by rule and layer is binary searches and a count of a box
+//! the totals of its bins. A filter that has to be tested on each marker (an owner with a rule or
+//! a layer, a box with a layer or an owner, the bins a box cuts) looks at no more markers than the
+//! work budget of the request; past it the answer has `cut` (a page then ends at the last marker
+//! looked at, and a count is a lower bound).
 
 use std::sync::Arc;
 
 use sc_api::diag::Diagnostic;
 use sc_db::Design;
-use sc_drc::{Measure, Owner, Rule, Violation};
+use sc_drc::{Measure, Owner, Rule};
 use sc_kernel::Ctx;
 
 use super::model::{parse_ref, ref_text};
 use super::{Built, ErrorKind, Kind};
 use crate::codes::{INSPECT_AMBIGUOUS, INSPECT_INVALID, INSPECT_NOT_FOUND};
 use crate::route::ScopeParam;
-use crate::route::served::{DrcModel, OwnerKey, model_for};
+use crate::route::served::{DrcModel, OwnerKey, Select, model_for, rule_index};
 
 /// What a marker query asks, beyond the page.
 #[derive(Clone, Debug, Default)]
 pub struct MarkerFilter<'a> {
-    /// The rule kind, by its short name (`metal_spacing`).
-    pub rule: Option<&'a str>,
+    /// The rule kinds, by short name (`metal_spacing`); none for all.
+    pub rule: &'a [String],
     /// The layer, by name.
     pub layer: Option<&'a str>,
     /// A `net:` or `inst:` reference.
     pub owner: Option<&'a str>,
-    /// A box `[x0, y0, x1, y1]` in DBU; a marker that touches it is in.
+    /// A box `[x0, y0, x1, y1]` in DBU, the upper edges outside; a marker is in when the centre
+    /// of its rectangle is.
     pub within: Option<[i32; 4]>,
 }
 
@@ -44,7 +49,10 @@ impl MarkerFilter<'_> {
     /// Whether any filter is given.
     #[must_use]
     pub fn any(&self) -> bool {
-        self.rule.is_some() || self.layer.is_some() || self.owner.is_some() || self.within.is_some()
+        !self.rule.is_empty()
+            || self.layer.is_some()
+            || self.owner.is_some()
+            || self.within.is_some()
     }
 }
 
@@ -126,66 +134,26 @@ fn owner_of(d: &Design, built: &Built, text: &str) -> Result<OwnerKey, Diagnosti
     }
 }
 
-/// The markers a query lists, ascending: from the narrowest source, filtered by the rest.
-#[allow(
-    clippy::many_single_char_names,
-    reason = "d the design, m the model, f the filter"
-)]
-fn source(
-    d: &Design,
-    built: &Built,
-    m: &DrcModel,
-    f: &MarkerFilter<'_>,
-) -> Result<Vec<u32>, Diagnostic> {
-    let rule = f.rule.map(rule_of).transpose()?;
-    let layer = f.layer.map(|l| layer_of(d, l)).transpose()?;
-    let owner = f.owner.map(|o| owner_of(d, built, o)).transpose()?;
-    let range = m.layer_range(layer);
-    let keep = |i: u32| {
-        let v = &m.violations[i as usize];
-        range.contains(&i) && rule.is_none_or(|r| v.rule == r)
-    };
-    let ids: Vec<u32> = if let Some(k) = owner {
-        let within = f.within;
-        m.owner_entries(k)
-            .iter()
-            .map(|e| e.1)
-            .filter(|&i| keep(i) && within.is_none_or(|b| meets(&m.violations[i as usize], b)))
-            .collect()
-    } else if let Some(b) = f.within {
-        m.within(b.map(i64::from))?
-            .into_iter()
-            .filter(|&i| keep(i))
-            .collect()
-    } else if let Some(r) = rule {
-        let all = m.of_rule(r);
-        let a = all.partition_point(|&i| i < range.start);
-        let z = all.partition_point(|&i| i < range.end);
-        all[a..z].to_vec()
+/// The selection of the model for the filters of a request.
+fn select(d: &Design, built: &Built, f: &MarkerFilter<'_>) -> Result<Select, Diagnostic> {
+    let rules = if f.rule.is_empty() {
+        None
     } else {
-        range.collect()
+        let mut r: Vec<u8> = f
+            .rule
+            .iter()
+            .map(|t| rule_of(t).map(rule_index))
+            .collect::<Result<_, _>>()?;
+        r.sort_unstable();
+        r.dedup();
+        Some(r)
     };
-    Ok(ids)
-}
-
-/// The number of markers a query matches; with `rule` and `layer` only, without listing them.
-fn count(d: &Design, built: &Built, m: &DrcModel, f: &MarkerFilter<'_>) -> Result<u64, Diagnostic> {
-    if f.owner.is_none() && f.within.is_none() {
-        let range = m.layer_range(f.layer.map(|l| layer_of(d, l)).transpose()?);
-        return Ok(match f.rule.map(rule_of).transpose()? {
-            Some(r) => {
-                let all = m.of_rule(r);
-                (all.partition_point(|&i| i < range.end)
-                    - all.partition_point(|&i| i < range.start)) as u64
-            }
-            None => u64::from(range.end - range.start),
-        });
-    }
-    Ok(source(d, built, m, f)?.len() as u64)
-}
-
-fn meets(v: &Violation, b: [i32; 4]) -> bool {
-    v.rect.lo.x <= b[2] && v.rect.hi.x >= b[0] && v.rect.lo.y <= b[3] && v.rect.hi.y >= b[1]
+    Ok(Select {
+        rules,
+        layer: f.layer.map(|l| layer_of(d, l)).transpose()?,
+        owner: f.owner.map(|o| owner_of(d, built, o)).transpose()?,
+        within: f.within.map(|b| b.map(i64::from)),
+    })
 }
 
 /// A page of markers.
@@ -196,20 +164,22 @@ pub(super) struct MarkerPage {
     pub(super) next: Option<String>,
     /// With `count`, the number of matches.
     pub(super) count: Option<u64>,
+    /// The work budget stopped the walk.
+    pub(super) cut: bool,
     /// The model the page is of.
     pub(super) model: Arc<DrcModel>,
 }
 
 /// `design.find` of kind `marker`.
+///
+/// # Errors
+/// `APP1415` for a bad parameter, `APP1422` on a served view whose check has not run, the
+/// errors of the check in a session.
 #[allow(
     clippy::many_single_char_names,
     clippy::too_many_arguments,
     reason = "the parts of a find request; d the design, f the filter"
 )]
-///
-/// # Errors
-/// `APP1415` for a bad parameter, `APP1422` on a served view whose check has not run, the
-/// errors of the check in a session.
 pub(super) fn find(
     ctx: &Ctx,
     d: &Design,
@@ -218,6 +188,7 @@ pub(super) fn find(
     after: Option<&str>,
     limit: usize,
     count_only: bool,
+    budget: u64,
     f: &MarkerFilter<'_>,
 ) -> Result<MarkerPage, Diagnostic> {
     let Some(under) = under else {
@@ -225,8 +196,8 @@ pub(super) fn find(
     };
     let scope = scope_of_under(under)?;
     let model = model_for(ctx, scope)?;
-    let from = match after {
-        None => 0,
+    let after = match after {
+        None => None,
         Some(a) => {
             let (k, n) = parse_ref(a).map_err(|e| bad(e.message))?;
             let (s, i) = if k == Kind::Marker {
@@ -237,41 +208,40 @@ pub(super) fn find(
             if s != scope {
                 return Err(bad("`after` is a marker of the check of `under`"));
             }
-            i.saturating_add(1)
+            if i as usize >= model.violations.len() {
+                return Err(bad("`after` is past the last marker of the check"));
+            }
+            Some(i)
         }
     };
+    let sel = select(d, built, f)?;
     if count_only {
         // With `after`, the matches after the cursor: a viewer finds the place of a marker in a
         // list as the count less this.
-        let n = if after.is_some() {
-            let ids = source(d, built, &model, f)?;
-            (ids.len() - ids.partition_point(|&i| i < from)) as u64
-        } else {
-            count(d, built, &model, f)?
-        };
+        let (n, cut, _) = model.count(&sel, after, budget);
         return Ok(MarkerPage {
             items: Vec::new(),
             next: None,
             count: Some(n),
+            cut,
             model,
         });
     }
-    let ids = source(d, built, &model, f)?;
-    let a = ids.partition_point(|&i| i < from);
-    let page: Vec<u32> = ids[a..].iter().take(limit + 1).copied().collect();
-    let more = page.len() > limit;
-    let items: Vec<u32> = page.into_iter().take(limit).collect();
-    let next = more
-        .then(|| {
-            items
-                .last()
-                .map(|&i| ref_text(Kind::Marker, &name(scope, i)))
-        })
-        .flatten();
+    let w = model.page(&sel, after, limit, budget);
+    // The next page starts after the last marker of this one, or after the last one looked at
+    // when the budget cut the walk.
+    let resume = if w.cut {
+        w.last
+    } else if w.more {
+        w.ids.last().copied()
+    } else {
+        None
+    };
     Ok(MarkerPage {
-        items,
-        next,
+        next: resume.map(|i| ref_text(Kind::Marker, &name(scope, i))),
+        items: w.ids,
         count: None,
+        cut: w.cut,
         model,
     })
 }
@@ -310,7 +280,6 @@ pub(super) fn owner_out(d: &Design, built: &Built, o: Owner) -> (String, Option<
 /// The fields of marker `i` that `want` accepts, in the order of the field table.
 pub(super) fn fields(
     d: &Design,
-    built: &Built,
     m: &DrcModel,
     i: u32,
     want: &dyn Fn(&str) -> bool,
@@ -322,7 +291,8 @@ pub(super) fn fields(
             out.push((k, f()));
         }
     };
-    put("rule", &|| v.rule.title().to_owned());
+    put("rule", &|| v.rule.name().to_owned());
+    put("title", &|| v.rule.title().to_owned());
     put("code", &|| v.rule.code().as_str().to_owned());
     put("layer", &|| {
         d.libs.as_deref().map_or_else(
@@ -335,14 +305,6 @@ pub(super) fn fields(
             "{} {} {} {}",
             v.rect.lo.x, v.rect.lo.y, v.rect.hi.x, v.rect.hi.y
         )
-    });
-    put("owners", &|| {
-        v.owners
-            .iter()
-            .flatten()
-            .map(|o| owner_out(d, built, *o).2)
-            .collect::<Vec<_>>()
-            .join(", ")
     });
     if let Some(ms) = v.measure {
         let (kind, required, value, dxy) = match ms {

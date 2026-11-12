@@ -218,10 +218,35 @@ pub fn icon_button(ui: &mut Ui, icon: &str, name: &str, selected: bool, enabled:
 /// A ghost button with an icon of the adapter's set and a label (the Fit and Rerun of a panel
 /// header). A disabled button shows dimmed and does not click.
 pub fn ghost_button(ui: &mut Ui, icon: &str, label: &str, enabled: bool) -> Response {
+    plain_button(ui, Some(icon), label, enabled, false)
+}
+
+/// A ghost button with a label only (Previous of a pager).
+pub fn ghost_text_button(ui: &mut Ui, label: &str, enabled: bool) -> Response {
+    plain_button(ui, None, label, enabled, false)
+}
+
+/// The default button of the kit: filled with the button colour and bordered, with an optional
+/// icon of the adapter's set before its label (Run DRC, Zoom to marker). A disabled button shows
+/// dimmed and does not click.
+pub fn button(ui: &mut Ui, icon: Option<&str>, label: &str, enabled: bool) -> Response {
+    plain_button(ui, icon, label, enabled, true)
+}
+
+/// A button: ghost (no fill, a hover tint) or bordered (the button fill and border), with an
+/// optional icon before the label.
+fn plain_button(
+    ui: &mut Ui,
+    icon: Option<&str>,
+    label: &str,
+    enabled: bool,
+    bordered: bool,
+) -> Response {
     let t = tokens(ui.ctx());
     let font = egui::FontId::proportional(12.0);
     let galley = ui.painter().layout_no_wrap(label.to_owned(), font, t.text);
-    let size = Vec2::new(7.0 + ICON_SIZE + 5.0 + galley.size().x + 8.0, ICON_BUTTON);
+    let lead = if icon.is_some() { ICON_SIZE + 5.0 } else { 0.0 };
+    let size = Vec2::new(7.0 + lead + galley.size().x + 8.0, ICON_BUTTON);
     let (rect, resp) = ui.allocate_exact_size(
         size,
         if enabled {
@@ -230,29 +255,59 @@ pub fn ghost_button(ui: &mut Ui, icon: &str, label: &str, enabled: bool) -> Resp
             Sense::hover()
         },
     );
-    if enabled && resp.hovered() {
+    let hovered = enabled && resp.hovered();
+    if bordered {
+        ui.painter().rect(
+            rect.shrink(0.5),
+            CornerRadius::same(5),
+            if hovered { t.hover } else { t.button },
+            egui::Stroke::new(1.0, t.button_border),
+            egui::StrokeKind::Inside,
+        );
+    } else if hovered {
         ui.painter()
             .rect_filled(rect, CornerRadius::same(5), t.hover);
     }
-    let tint = if enabled { t.icon } else { t.text_disabled };
-    sc_craft_adapter::icons::paint(
-        ui,
-        icon,
-        Rect::from_center_size(
-            Pos2::new(rect.left() + 7.0 + ICON_SIZE / 2.0, rect.center().y),
-            Vec2::splat(ICON_SIZE),
-        ),
-        tint,
-    );
+    if let Some(name) = icon {
+        sc_craft_adapter::icons::paint(
+            ui,
+            name,
+            Rect::from_center_size(
+                Pos2::new(rect.left() + 7.0 + ICON_SIZE / 2.0, rect.center().y),
+                Vec2::splat(ICON_SIZE),
+            ),
+            if enabled { t.icon } else { t.text_disabled },
+        );
+    }
     ui.painter().galley(
         Pos2::new(
-            rect.left() + 7.0 + ICON_SIZE + 5.0,
+            rect.left() + 7.0 + lead,
             rect.center().y - galley.size().y / 2.0,
         ),
         galley,
         if enabled { t.text } else { t.text_disabled },
     );
     resp
+}
+
+/// A row of the Layers panel: a switch, a swatch, a label and an optional count at the right.
+pub fn swatch_row(ui: &mut Ui, on: &mut bool, kind: &Swatch, label: &str, count: Option<&str>) {
+    let t = tokens(ui.ctx());
+    ui.allocate_ui_with_layout(
+        egui::vec2(ui.available_width(), 24.0),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            ui.checkbox(on, "");
+            let _ = swatch(ui, kind);
+            ui.label(label);
+            if let Some(n) = count {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(RichText::new(n).font(mono(11.0)).color(t.text_dim));
+                });
+            }
+        },
+    );
 }
 
 /// A hairline across the width, below a toolbar or a header.

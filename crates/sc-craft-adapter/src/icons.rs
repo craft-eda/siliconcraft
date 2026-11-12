@@ -95,6 +95,7 @@ const ICONS: &[(&str, &[u8])] = &[
     ("copy", include_bytes!("../assets/icons/copy.svg")),
     ("rotate-cw", include_bytes!("../assets/icons/rotate-cw.svg")),
     ("play", include_bytes!("../assets/icons/play.svg")),
+    ("maximize", include_bytes!("../assets/icons/maximize.svg")),
     ("locate", include_bytes!("../assets/icons/locate.svg")),
     ("funnel", include_bytes!("../assets/icons/funnel.svg")),
     (
@@ -175,7 +176,7 @@ mod tests {
 
     #[test]
     fn the_drc_panel_has_its_icons() {
-        for name in ["play", "locate", "funnel", "octagon-alert"] {
+        for name in ["play", "locate", "funnel", "octagon-alert", "maximize"] {
             assert!(catalog().contains(name), "missing {name}");
         }
     }

@@ -141,9 +141,17 @@ fn a_check_that_has_not_run_is_started_by_the_button_and_polled_while_it_runs() 
             ..
         }
     )));
-    // A ready check is run again by the button.
+    // A ready check is the answer of the view: the button asks for no new run.
     d.run();
-    assert!(d.tick(8.0).iter().any(|a| matches!(
+    assert!(!d.tick(8.0).iter().any(|a| matches!(a, Ask::Rerun { .. })));
+    // A failed one (a cancel) runs again.
+    let st = Ask::State {
+        cid: "c".into(),
+        scope: Scope::All,
+    };
+    d.apply(9.0, "c", answer(&st, Reply::State(state("failed"))));
+    d.run();
+    assert!(d.tick(11.0).iter().any(|a| matches!(
         a,
         Ask::Rerun {
             scope: Scope::All,
@@ -177,10 +185,11 @@ fn a_filter_starts_the_list_over_and_a_click_on_the_same_row_takes_it_off() {
         .unwrap();
     let row = |id: u32| Row {
         id,
-        rule: "MetalSpacing".into(),
+        rule: "metal_spacing".into(),
+        title: "MetalSpacing".into(),
         layer: "met2".into(),
         rect: [0, 0, 10, 10],
-        owners: "a".into(),
+        owners: Vec::new(),
     };
     d.apply(
         1.0,
@@ -267,18 +276,16 @@ fn a_pick_asks_for_the_marker_and_its_place_and_the_label_has_the_values_in_um()
         .find(|a| matches!(a, Ask::Object { id: 17, .. }))
         .unwrap()
         .clone();
-    let pos = asks
-        .iter()
-        .find(|a| matches!(a, Ask::Count { after: Some(_), .. }))
-        .unwrap()
-        .clone();
-    assert!(matches!(&pos, Ask::Count { after: Some(x), .. } if x == "marker:all/17"));
-    // 409 markers come after it: it is the third.
-    d.apply(2.0, "c", answer(&pos, Reply::Count(409)));
-    assert_eq!(d.pick.as_ref().unwrap().index, Some(3));
+    // Its place is asked once the marker is known to be in the list on screen.
+    assert!(
+        !asks
+            .iter()
+            .any(|a| matches!(a, Ask::Count { after: Some(_), .. }))
+    );
     let m = Marker {
         id: 17,
-        rule: "MetalSpacing".into(),
+        rule: "metal_spacing".into(),
+        title: "MetalSpacing".into(),
         layer: "met2".into(),
         rect: [1_284_215, 902_180, 1_284_355, 902_910],
         measure: Some("spacing".into()),
@@ -286,7 +293,46 @@ fn a_pick_asks_for_the_marker_and_its_place_and_the_label_has_the_values_in_um()
         value: Some(118),
         ..Marker::default()
     };
-    d.apply(2.0, "c", answer(&obj, Reply::Object(Box::new(m))));
+    d.apply(2.0, "c", answer(&obj, Reply::Object(Box::new(m.clone()))));
+    let pos = d
+        .tick(2.1)
+        .into_iter()
+        .find(|a| matches!(a, Ask::Count { after: Some(_), .. }))
+        .unwrap();
+    assert!(matches!(&pos, Ask::Count { after: Some(x), .. } if x == "marker:all/17"));
+    // 409 markers come after it: it is the third.
+    d.apply(2.2, "c", answer(&pos, Reply::Count(409)));
+    assert_eq!(d.pick.as_ref().unwrap().index, Some(3));
+    // A marker outside the filter on screen gets no place.
+    d.filter_layer(Some("met1"));
+    d.pick(18, None, None);
+    let obj18 = d
+        .tick(3.0)
+        .into_iter()
+        .find(|a| matches!(a, Ask::Object { id: 18, .. }))
+        .unwrap();
+    d.apply(
+        3.0,
+        "c",
+        answer(
+            &obj18,
+            Reply::Object(Box::new(Marker {
+                id: 18,
+                rule: "short".into(),
+                layer: "met2".into(),
+                ..Marker::default()
+            })),
+        ),
+    );
+    assert!(
+        !d.tick(3.1)
+            .iter()
+            .any(|a| matches!(a, Ask::Count { after: Some(_), .. }))
+    );
+    assert_eq!(d.pick.as_ref().unwrap().index, None);
+    d.filter_layer(None);
+    d.pick(17, None, None);
+    d.pick.as_mut().unwrap().marker = Some(m);
     assert_eq!(
         d.label(1000.0).as_deref(),
         Some("MetalSpacing · met2 · 0.118 < 0.140")
@@ -383,28 +429,73 @@ fn an_answer_of_another_build_scope_or_content_id_is_dropped() {
 }
 
 #[test]
-fn the_hud_steps_through_the_markers_in_view_and_wraps() {
+fn the_hud_steps_through_the_markers_in_view_page_by_page_and_wraps() {
     let mut d = loaded();
     d.view = Some([0, 0, 1000, 1000]);
-    let asks = d.tick(1.0);
-    let iv = asks
-        .iter()
-        .find(|a| matches!(a, Ask::InView { .. }))
-        .unwrap()
-        .clone();
-    d.apply(1.0, "c", answer(&iv, Reply::InView(14, vec![4, 9, 30])));
+    let in_view = |d: &mut Drc, now: f64| {
+        d.tick(now)
+            .into_iter()
+            .find(|a| matches!(a, Ask::InView { .. }))
+    };
+    let iv = in_view(&mut d, 1.0).unwrap();
+    assert!(matches!(&iv, Ask::InView { after: None, .. }));
+    d.apply(
+        1.0,
+        "c",
+        answer(&iv, Reply::InView(Some(14), vec![4, 9], true)),
+    );
     assert_eq!(d.in_view.as_ref().unwrap().count, 14);
     d.step(1);
     assert_eq!(d.pick.as_ref().unwrap().id, 4);
     d.step(1);
+    assert_eq!(d.pick.as_ref().unwrap().id, 9);
+    // Past the end of the page: the next page, after the last marker of this one.
     d.step(1);
+    let iv = in_view(&mut d, 2.0).unwrap();
+    assert!(matches!(&iv, Ask::InView { after: Some(9), .. }), "{iv:?}");
+    d.apply(
+        2.0,
+        "c",
+        answer(&iv, Reply::InView(None, vec![30, 31], false)),
+    );
     assert_eq!(d.pick.as_ref().unwrap().id, 30);
-    d.step(1);
-    assert_eq!(d.pick.as_ref().unwrap().id, 4, "wraps");
+    // Before the first of a page: the page before, its last marker.
     d.step(-1);
-    assert_eq!(d.pick.as_ref().unwrap().id, 30);
-    // The same view is not asked again.
-    assert!(!d.tick(2.0).iter().any(|a| matches!(a, Ask::InView { .. })));
+    let iv = in_view(&mut d, 3.0).unwrap();
+    assert!(matches!(&iv, Ask::InView { after: None, .. }));
+    d.apply(
+        3.0,
+        "c",
+        answer(&iv, Reply::InView(Some(14), vec![4, 9], true)),
+    );
+    assert_eq!(d.pick.as_ref().unwrap().id, 9);
+    // After the last marker of the last page: back to the first.
+    d.step(1);
+    let iv = in_view(&mut d, 4.0).unwrap();
+    d.apply(
+        4.0,
+        "c",
+        answer(&iv, Reply::InView(None, vec![30, 31], false)),
+    );
+    d.step(1);
+    assert_eq!(d.pick.as_ref().unwrap().id, 31);
+    d.step(1);
+    let iv = in_view(&mut d, 5.0).unwrap();
+    assert!(matches!(&iv, Ask::InView { after: None, .. }));
+    d.apply(
+        5.0,
+        "c",
+        answer(&iv, Reply::InView(Some(14), vec![4, 9], true)),
+    );
+    assert_eq!(d.pick.as_ref().unwrap().id, 4, "wraps");
+    // Previous at the very first marker stays; the same view is not asked again.
+    d.step(-1);
+    assert_eq!(d.pick.as_ref().unwrap().id, 4);
+    assert!(in_view(&mut d, 6.0).is_none());
+    // A rule kind switched off asks the markers in view again, of the others only.
+    d.hidden.insert("short".into());
+    let iv = in_view(&mut d, 7.0).unwrap();
+    assert!(matches!(&iv, Ask::InView { rules, .. } if rules == &vec!["metal_spacing".to_owned()]));
 }
 
 #[test]

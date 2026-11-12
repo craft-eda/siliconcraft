@@ -240,16 +240,7 @@ pub(crate) fn swatch_row(
     kind: &crate::kit::controls::Swatch,
     label: &str,
 ) {
-    ui.allocate_ui_with_layout(
-        egui::vec2(ui.available_width(), 24.0),
-        egui::Layout::left_to_right(egui::Align::Center),
-        |ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-            ui.checkbox(on, "");
-            crate::kit::controls::swatch(ui, kind);
-            ui.label(label);
-        },
-    );
+    crate::kit::controls::swatch_row(ui, on, kind, label, None);
 }
 
 /// A number key of a routing layer: the key toggles the layer and the cut layer just above it.

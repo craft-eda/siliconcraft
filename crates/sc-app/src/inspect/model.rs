@@ -257,7 +257,13 @@ pub const FIELDS: &[FieldDef] = &[
         Kind::Marker,
         "rule",
         FieldType::Text,
-        "The rule kind, as a viewer names it: `MetalSpacing`.",
+        "The rule kind by its short name, as `route.check` and the filter `rule` name it: `metal_spacing`.",
+    ),
+    f(
+        Kind::Marker,
+        "title",
+        FieldType::Text,
+        "The rule kind as a viewer names it: `MetalSpacing`.",
     ),
     f(
         Kind::Marker,
@@ -281,7 +287,7 @@ pub const FIELDS: &[FieldDef] = &[
         Kind::Marker,
         "owners",
         FieldType::Text,
-        "The full names of the owners, one for a shape rule and two for a pair rule, joined by `, `; `design.object` lists them with their references.",
+        "The owners, one for a shape rule and two for a pair rule: asked in `fields` of `design.find`, they come as the list `owners` of the item (each with its kind, reference and name), not as a text, as `design.object` gives them.",
     ),
     f(
         Kind::Marker,
