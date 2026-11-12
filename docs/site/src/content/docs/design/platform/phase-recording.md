@@ -15,7 +15,7 @@ Each entry is keyed by the step path and the phase path (the phase names from th
 | --- | --- |
 | `calls` | Spans opened for the key. |
 | `wall_s` | Wall seconds from the first enter to the last exit of the outermost open instance. Nested or concurrent instances of the same key count once. |
-| `cpu_s` | Process CPU seconds (user plus system, `getrusage` of the process) over the same time. It covers work the phase gave to other threads. |
+| `cpu_s` | Process CPU seconds (user plus system, `getrusage` of the process and of the children it has waited for) over the same time. It covers work the phase gave to other threads and to child processes, so a step and its phases measure the same thing as the harness does. A child is counted when it is waited for: a child reaped after the phase closes counts in the phase open at that time. |
 | `one_thread_s` | Seconds in which at most one thread of the process was running. Linux only; absent without `/proc`. |
 
 A sampler thread wakes every 10 ms. While a phase is open it counts the tasks of the process in state `R` (`/proc/self/task/*/stat`, its own task left out) and, when the count is at most one, adds the interval to every open entry, at most the time the entry has been open, so `one_thread_s` never exceeds `wall_s`. It starts with the run, stops when the run ends and holds no strong reference to the recorder, so it never keeps the process alive.

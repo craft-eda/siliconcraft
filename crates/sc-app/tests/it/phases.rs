@@ -68,6 +68,23 @@ fn wall_covers_the_children() {
 }
 
 #[test]
+fn a_waited_for_child_counts_in_the_cpu_of_the_phase() {
+    let rec = Recorder::new(None);
+    let r = record(&rec, || {
+        let _s = info_span!("step", path = "s1").entered();
+        let _a = info_span!("phase", name = "child").entered();
+        let status = std::process::Command::new("sh")
+            .args(["-c", "i=0; while [ $i -lt 1500000 ]; do i=$((i+1)); done"])
+            .status()
+            .expect("sh runs");
+        assert!(status.success());
+    });
+    let a = row(&r, "s1", "child");
+    // The child burns well over 0.2 s of CPU; this thread only waits.
+    assert!(a.cpu_s >= 0.2, "cpu_s {} wall_s {}", a.cpu_s, a.wall_s);
+}
+
+#[test]
 fn first_open_order_is_kept() {
     let rec = Recorder::new(None);
     let r = record(&rec, || {

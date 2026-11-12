@@ -15,8 +15,10 @@
 //! The time of a key counts its outermost open instance once: while any instance of the key is
 //! open (also several, on different threads, or nested), the key has one start, and the wall and
 //! CPU time between the first enter and the last exit are added when the last instance closes.
-//! CPU is the process-wide user plus system time (`getrusage`), so it also covers work that the
-//! phase gave to other threads.
+//! CPU is the process-wide user plus system time (`getrusage` of the process and of its waited-for
+//! children), so it also covers work that the phase gave to other threads and to child processes
+//! (the benchmark harness measures a step the same way). A child is counted when it is waited
+//! for: a child reaped after the phase closes counts in the phase open at that time.
 //!
 //! Open phases on the thread that runs the step, or give a worker span its parent: rayon does not
 //! carry spans, so a phase opened in a worker task without a parent is recorded as
@@ -83,20 +85,24 @@ pub fn proc_running_tasks() -> Option<usize> {
     }
 }
 
-/// The user plus system CPU time of this process in seconds (0 if it cannot be read).
+/// The user plus system CPU time of this process and of the children it has waited for, in
+/// seconds (0 for a part that cannot be read).
 fn cpu_now() -> f64 {
     use nix::sys::resource::{UsageWho, getrusage};
     use nix::sys::time::TimeValLike;
-    let Ok(u) = getrusage(UsageWho::RUSAGE_SELF) else {
-        return 0.0;
+    let part = |who| {
+        let Ok(u) = getrusage(who) else {
+            return 0.0;
+        };
+        #[allow(
+            clippy::cast_precision_loss,
+            reason = "microseconds of a run: far below 2^53"
+        )]
+        {
+            (u.user_time().num_microseconds() + u.system_time().num_microseconds()) as f64 / 1e6
+        }
     };
-    #[allow(
-        clippy::cast_precision_loss,
-        reason = "microseconds of a run: far below 2^53"
-    )]
-    {
-        (u.user_time().num_microseconds() + u.system_time().num_microseconds()) as f64 / 1e6
-    }
+    part(UsageWho::RUSAGE_SELF) + part(UsageWho::RUSAGE_CHILDREN)
 }
 
 #[allow(
