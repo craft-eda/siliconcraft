@@ -717,7 +717,7 @@ params = { out_dir = "out/help/timing", paths = 2, digits = 3, fanout = true, ca
                 })
         };
         let (setup_wns_ps, setup_tns_ps, violating) = total(Check::Setup);
-        let late = total(Check::Hold);
+        let hold_total = total(Check::Hold);
         Ok(Reported {
             out_dir: p.out_dir,
             files,
@@ -731,9 +731,9 @@ params = { out_dir = "out/help/timing", paths = 2, digits = 3, fanout = true, ca
             setup_wns_ps,
             setup_tns_ps,
             violating: u64::from(violating),
-            hold_wns_ps: late.0,
-            hold_tns_ps: late.1,
-            hold_violating: u64::from(late.2),
+            hold_wns_ps: hold_total.0,
+            hold_tns_ps: hold_total.1,
+            hold_violating: u64::from(hold_total.2),
         })
     }
 }
