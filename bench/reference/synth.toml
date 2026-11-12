@@ -49,6 +49,15 @@ dont_use = [
   "sky130_fd_sc_hd__lpflow_lsbuf_lh_isowell_tap_2",
   "sky130_fd_sc_hd__lpflow_lsbuf_lh_isowell_tap_4",
 ]
+# Cells that the gain-based classes of the mapper leave out (`map.gain_exclude`, whole-name
+# patterns): the clock and delay cells, and the two-stage inverter and buffer cells that share
+# the `cell_footprint` of the plain inverters and buffers. Other passes still use them.
+gain_exclude = [
+  "sky130_fd_sc_hd__clk*",
+  "sky130_fd_sc_hd__dly*",
+  "sky130_fd_sc_hd__bufinv_*",
+  "sky130_fd_sc_hd__bufbuf_*",
+]
 tiehi = { cell = "sky130_fd_sc_hd__conb_1", pin = "HI" }
 tielo = { cell = "sky130_fd_sc_hd__conb_1", pin = "LO" }
 # The constraint file of `abc -constr`: the cell that drives the inputs and the load of the

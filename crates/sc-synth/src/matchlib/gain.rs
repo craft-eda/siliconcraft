@@ -8,17 +8,21 @@
 //!   `g = C_out / C_in` (EQ2). `e` and `p` are the linear part of the Liberty delay in `g` at a
 //!   target input slew, the worst of the rising and falling output and the worst input. Here
 //!   they come from the delay fit of each arc (`Fit::at_slew`, which holds the line `p + g*h`
-//!   at one input slew); nothing is fitted again. `e` is the slope of the worst arc and `p` the
+//!   at one input slew); nothing is fitted again. `e` is the largest slope over the arcs and `p` the
 //!   largest intercept over all arcs and both edges, taken separately.
 //! - Section 2.2: the global gain `G` is set with respect to the inverter of the library, so
 //!   every cell has the target gain `g = G * e_inv / e` (EQ3) and the maximum load
 //!   `l = C_in * g` (EQ4); the delay at `g` is EQ1. The class takes its `e` and `p` as the
-//!   worst of its members, and `e_inv` is the `e` of the inverter class.
+//!   worst of its members, and `e_inv` is the worst `e` over the classes of the inverter function.
 //! - Section 2.3: a gain-based cell is `(f, d, C, C_IN, C_L)`: the function `f`, the delay `d`
 //!   (the worst over the members, which bounds every member), the cells `C` and their input
 //!   capacitances `C_IN` and maximum loads `C_L` in ascending order. One class stands for one
 //!   cell type: the truth table of the single output in the variable order of the cell (the
-//!   pin order). Because `g` is one value per class, `C_L = g * C_IN`, so the two lists have
+//!   pin order) together with the Liberty `cell_footprint`, because cells of one function can
+//!   differ in structure (a two-stage inverter next to a plain one) and Hu splits a type whose
+//!   members differ (p. 575). A cell without a footprint is a class of its own (`SYN0436`).
+//!   The input capacitance of a cell is its smallest pin capacitance, so `C_in * g` keeps every
+//!   pin within the gain `g` that the worst `e` allows. Because `g` is one value per class, `C_L = g * C_IN`, so the two lists have
 //!   the same member order and index `j` names one cell.
 //!
 //! The input slew is not given by Hu (p. 575: it "can be user-defined"). Here it is the output
@@ -44,7 +48,9 @@ use sc_db::library::{
 use sc_io::glob::Pattern;
 
 use super::dont_use::{DontUse, usable};
-use crate::codes::{SYN0426, SYN0427, SYN0428, SYN0429, SYN0430, SYN0431, SYN0432, SYN0433};
+use crate::codes::{
+    SYN0428, SYN0429, SYN0430, SYN0431, SYN0432, SYN0433, SYN0434, SYN0435, SYN0436,
+};
 
 /// The compiled patterns of `map.gain_exclude`; each matches the whole cell name.
 #[derive(Clone, Debug, Default)]
@@ -62,7 +68,7 @@ impl GainExclude {
     /// Compiles the patterns of the knob.
     ///
     /// # Errors
-    /// `SYN0431` for each pattern that is empty or ends in a lone `\`.
+    /// `SYN0433` for each pattern that is empty or ends in a lone `\`.
     pub fn new(globs: &[String]) -> Result<GainExclude, Vec<Diagnostic>> {
         let mut patterns = Vec::with_capacity(globs.len());
         let mut diags = Vec::new();
@@ -70,7 +76,7 @@ impl GainExclude {
             match invalid(g) {
                 Some(why) => diags.push(
                     Diagnostic::new(
-                        SYN0431,
+                        SYN0433,
                         format!(
                             "entry {i} of `map.gain_exclude`, `{g}`, is not a valid pattern: {why}"
                         ),
@@ -161,8 +167,9 @@ pub struct GainCell {
     /// Parasitic delay `p` in ps: the largest intercept over its arcs and edges, at the target
     /// slew.
     pub p: f64,
-    /// The input capacitance `C_in` in fF: that of the pin of the arc with the largest `e`,
-    /// the capacitance its stage gain is defined with.
+    /// The input capacitance `C_in` in fF: the smallest over the input pins with an arc. The
+    /// stage gain of an arc is its load over the capacitance of its own pin, so the load
+    /// `C_in * g` of EQ4 keeps every pin within the gain `g` that the worst `e` allows.
     pub c_in_ff: f64,
 }
 
@@ -195,6 +202,9 @@ pub struct GainClass {
     pub inputs: u8,
     /// The truth table of the single output over the inputs, in the pin order of the cell.
     pub bits: u64,
+    /// The Liberty cell footprint of the members; `None` for a cell without one, which is a
+    /// class of its own.
+    pub footprint: Option<String>,
     /// The `e` of the class: the worst over its members.
     pub e: f64,
     /// The `p` of the class: the worst over its members.
@@ -224,13 +234,16 @@ pub struct GainLib {
     pub e_inv: f64,
     /// The classes, ascending by `(inputs, bits)`.
     pub classes: Vec<GainClass>,
-    /// The notes of cells left out (`SYN0429`, `SYN0430`, `SYN0433`), in master order.
+    /// The notes of cells left out (`SYN0431`, `SYN0432`, `SYN0435`, and `SYN0436` for a cell kept in a class of its own), in master order.
     pub notes: Vec<Diagnostic>,
 }
 
 /// What a cell is for the classes.
+/// The key of a class: inputs, truth table, 0 and the footprint or 1 and the cell name.
+type ClassKey = (u8, u64, u8, String);
+
 enum Outcome {
-    In((u8, u64), GainCell),
+    In(ClassKey, GainCell, Option<Diagnostic>),
     Left(Diagnostic),
 }
 
@@ -296,7 +309,7 @@ fn eligible<'a>(
 /// gain `G`. For an inverter the gain of its own input is `G`.
 ///
 /// # Errors
-/// `SYN0427` without an inverter; `SYN0428` for an inverter with an arc that has a delay fit
+/// `SYN0429` without an inverter; `SYN0430` for an inverter with an arc that has a delay fit
 /// for an edge and no slew fit for it, or no fit at all.
 pub fn target_slew_ps(
     lib: &Library,
@@ -332,7 +345,7 @@ pub fn target_slew_ps(
                     }
                     (Some(_), None) => {
                         return Err(Diagnostic::new(
-                            SYN0428,
+                            SYN0430,
                             format!(
                                 "inverter `{}` has a delay fit for the {edge} output but no slew fit for it",
                                 m.name
@@ -345,7 +358,7 @@ pub fn target_slew_ps(
             }
             if fit.is_none() {
                 return Err(Diagnostic::new(
-                    SYN0428,
+                    SYN0430,
                     format!("inverter `{}` has an arc with no delay or slew fit", m.name),
                 )
                 .with_payload(serde_json::json!({ "cell": m.name })));
@@ -354,7 +367,7 @@ pub fn target_slew_ps(
     }
     worst.ok_or_else(|| {
         Diagnostic::new(
-            SYN0427,
+            SYN0429,
             format!(
                 "library `{}` has no usable inverter with an arc and a slew fit",
                 lib.name
@@ -365,8 +378,10 @@ pub fn target_slew_ps(
 
 /// `e`, `p` and `C_in` of a cell at the target slew, or the note that leaves it out.
 fn characterise(m: &Master, y: u16, slew_ps: f64) -> Result<GainCell, Diagnostic> {
-    let mut e: Option<(f64, u16)> = None;
+    let mut e: Option<f64> = None;
     let mut p: Option<f64> = None;
+    // The smallest pin capacitance over the arcs, or the first pin that has none.
+    let mut cap: Option<(f64, u16)> = None;
     for a in &m.arcs {
         if a.kind != ArcKind::Combinational || a.to != y {
             continue;
@@ -374,21 +389,25 @@ fn characterise(m: &Master, y: u16, slew_ps: f64) -> Result<GainCell, Diagnostic
         let Some(fit) = a.fit.as_deref() else {
             continue;
         };
+        let c = m.gain_cap_ff(a.from);
+        let bad = |c: f64| c.is_nan() || c <= 0.0;
+        if cap.is_none_or(|(w, _)| !bad(w) && (bad(c) || c < w)) {
+            cap = Some((c, a.from));
+        }
         for f in [&fit.rise, &fit.fall].into_iter().flatten() {
             let line = f.at_slew(slew_ps);
-            // The first arc wins a tie, and a number beats a NaN, so the order of the arcs
-            // decides and not the comparison.
-            if e.is_none_or(|(w, _)| line.g_ps > w || w.is_nan()) {
-                e = Some((line.g_ps, a.from));
+            // A number beats a NaN, so the order of the arcs does not decide.
+            if e.is_none_or(|w| line.g_ps > w || w.is_nan()) {
+                e = Some(line.g_ps);
             }
             if p.is_none_or(|w| line.p_ps > w || w.is_nan()) {
                 p = Some(line.p_ps);
             }
         }
     }
-    let (Some((e, from)), Some(p)) = (e, p) else {
+    let (Some(e), Some(p), Some((c_in_ff, from))) = (e, p, cap) else {
         return Err(Diagnostic::new(
-            SYN0430,
+            SYN0432,
             format!(
                 "cell `{}` is left out of the gain classes: no arc has a delay fit",
                 m.name
@@ -403,7 +422,7 @@ fn characterise(m: &Master, y: u16, slew_ps: f64) -> Result<GainCell, Diagnostic
     )]
     if !(e > 0.0) || !p.is_finite() {
         return Err(Diagnostic::new(
-            SYN0429,
+            SYN0431,
             format!(
                 "cell `{}` is left out of the gain classes: its effort delay is {e} ps (parasitic delay {p} ps)",
                 m.name
@@ -411,16 +430,15 @@ fn characterise(m: &Master, y: u16, slew_ps: f64) -> Result<GainCell, Diagnostic
         )
         .with_payload(serde_json::json!({ "cell": m.name, "e_ps": e, "p_ps": p })));
     }
-    let c_in_ff = m.gain_cap_ff(from);
     if c_in_ff.is_nan() || c_in_ff <= 0.0 {
         let pin = m
             .pins
             .get(usize::from(from))
             .map_or("?", |p| p.name.as_str());
         return Err(Diagnostic::new(
-            SYN0433,
+            SYN0435,
             format!(
-                "cell `{}` is left out of the gain classes: its worst input pin `{pin}` has no capacitance",
+                "cell `{}` is left out of the gain classes: its input pin `{pin}` has no capacitance",
                 m.name
             ),
         )
@@ -443,8 +461,8 @@ impl GainLib {
     /// thread count.
     ///
     /// # Errors
-    /// `SYN0432` for a global gain that is not positive and finite; `SYN0426` for a library
-    /// without a reference slew; `SYN0427` and `SYN0428` from [`target_slew_ps`], and `SYN0427`
+    /// `SYN0434` for a global gain that is not positive and finite; `SYN0428` for a library
+    /// without a reference slew; `SYN0429` and `SYN0430` from [`target_slew_ps`], and `SYN0429`
     /// when no inverter is left in a class.
     pub fn new(
         lib: &Library,
@@ -454,13 +472,13 @@ impl GainLib {
     ) -> Result<GainLib, Vec<Diagnostic>> {
         if !(global_gain.is_finite() && global_gain > 0.0) {
             return Err(vec![Diagnostic::new(
-                SYN0432,
+                SYN0434,
                 format!("the global gain is {global_gain}"),
             )]);
         }
         if lib.ref_slew.is_none() {
             return Err(vec![Diagnostic::new(
-                SYN0426,
+                SYN0428,
                 format!("library `{}` has no reference slew", lib.name),
             )]);
         }
@@ -475,31 +493,59 @@ impl GainLib {
             Ok(match characterise(m, y, slew) {
                 Ok(mut c) => {
                     c.cell = LibCellId::new(u32::try_from(i).unwrap_or(u32::MAX));
-                    Outcome::In((k, bits), c)
+                    // One class per function and footprint: cells of one function can differ in
+                    // structure, so in `e` and `p`. A cell without a footprint is a class
+                    // of its own, with a note.
+                    let (key, note) = match &m.liberty_footprint {
+                        Some(f) => ((k, bits, 0u8, f.clone()), None),
+                        None => (
+                            (k, bits, 1u8, m.name.clone()),
+                            Some(
+                                Diagnostic::new(
+                                    SYN0436,
+                                    format!(
+                                        "cell `{}` has no cell footprint and is a gain class of its own",
+                                        m.name
+                                    ),
+                                )
+                                .with_payload(serde_json::json!({ "cell": m.name })),
+                            ),
+                        ),
+                    };
+                    Outcome::In(key, c, note)
                 }
                 Err(d) => Outcome::Left(d),
             })
         })
         .map_err(|d| vec![d])?;
         let mut notes = Vec::new();
-        let mut by_type: BTreeMap<(u8, u64), Vec<GainCell>> = BTreeMap::new();
+        let mut by_type: BTreeMap<ClassKey, Vec<GainCell>> = BTreeMap::new();
         for o in outcomes {
             match o {
-                Outcome::In(key, c) => by_type.entry(key).or_default().push(c),
+                Outcome::In(key, c, note) => {
+                    notes.extend(note);
+                    by_type.entry(key).or_default().push(c);
+                }
                 Outcome::Left(d) => notes.push(d),
             }
         }
-        let class_e = |members: &[GainCell]| members.iter().map(|c| c.e).fold(f64::MIN, f64::max);
-        let Some(e_inv) = by_type.get(&(1, 0b01)).map(|m| class_e(m)) else {
+        // The `e` of the inverter: the worst over the classes of the inverter function.
+        let e_inv = by_type
+            .iter()
+            .filter(|(k, _)| k.0 == 1 && k.1 == 0b01)
+            .flat_map(|(_, m)| m.iter().map(|c| c.e))
+            .reduce(f64::max);
+        let Some(e_inv) = e_inv else {
             return Err(vec![Diagnostic::new(
-                SYN0427,
+                SYN0429,
                 format!("library `{}` has no inverter in a gain class", lib.name),
             )]);
         };
         let classes = by_type
             .into_iter()
-            .map(|((inputs, bits), members)| {
-                finish_class(inputs, bits, members, global_gain, e_inv)
+            .map(|((inputs, bits, kind, text), members)| {
+                let footprint = (kind == 0).then_some(text);
+                finish_class(inputs, bits, footprint, members, global_gain, e_inv)
             })
             .collect();
         Ok(GainLib {
@@ -523,6 +569,7 @@ impl GainLib {
 fn finish_class(
     inputs: u8,
     bits: u64,
+    footprint: Option<String>,
     mut members: Vec<GainCell>,
     global_gain: f64,
     e_inv: f64,
@@ -546,6 +593,7 @@ fn finish_class(
     GainClass {
         inputs,
         bits,
+        footprint,
         e,
         p,
         gain,

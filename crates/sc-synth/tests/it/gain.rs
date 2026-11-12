@@ -18,7 +18,9 @@ use sc_db::library::{
     TimingArc,
 };
 use sc_synth::DontUse;
-use sc_synth::codes::{SYN0426, SYN0427, SYN0428, SYN0429, SYN0430, SYN0431, SYN0432, SYN0433};
+use sc_synth::codes::{
+    SYN0428, SYN0429, SYN0430, SYN0431, SYN0432, SYN0433, SYN0434, SYN0435, SYN0436,
+};
 use sc_synth::matchlib::gain::{GainExclude, GainLib, target_gain, target_slew_ps};
 
 /// The slope of the delay in the input slew of every fit here: `p = a + 0.1 * slew`.
@@ -140,7 +142,7 @@ fn comb(name: &str, bits: u64, ins: &[In]) -> Master {
         dont_use: false,
         special: Vec::new(),
         has_liberty: true,
-        liberty_footprint: None,
+        liberty_footprint: Some(name.split('_').next().unwrap().to_owned()),
         estimated: false,
         buses: Vec::new(),
         pins,
@@ -249,20 +251,69 @@ fn eq3_and_eq4_come_out_exactly_on_a_hand_library() {
 }
 
 #[test]
-fn the_worst_input_gives_e_and_its_pin_gives_c_in() {
+fn c_in_is_the_smallest_pin_capacitance_with_the_worst_e() {
+    // The review case: pin A has the largest e (6) and a cap of 3, pin B has e 5.9 and cap 1.
+    // At gain g the load of B is g * 1, so `l = C_in * g` must use 1, not the 3 of the worst pin.
     let and2 = comb(
         "AND2_1",
         AND2,
-        &[inp(3.0, 10.0, 4.0, 5.0, 1.0), inp(1.0, 12.0, 6.0, 5.0, 1.0)],
+        &[inp(3.0, 10.0, 6.0, 5.0, 1.0), inp(1.0, 12.0, 5.9, 5.0, 1.0)],
     );
     let mut m = hand();
     m.push(and2);
     let lib = build(m, &[], 4.0).unwrap();
     let c = lib.classes.iter().find(|c| c.bits == AND2).unwrap();
     close(c.e, 6.0);
-    // p is the worst intercept over the inputs, e the worst slope: they come from pin B here.
+    // p is the worst intercept over the inputs, e the worst slope.
     close(c.p, 12.0 + 3.6);
     assert_eq!(c.c_in_ff, vec![1.0]);
+    close(c.c_l_ff[0], c.gain * 1.0);
+}
+
+#[test]
+fn a_class_is_a_function_and_a_footprint() {
+    // The same function with another footprint is another class, and `e_inv` is the worst over
+    // the classes of the inverter function.
+    let mut m = hand();
+    let mut two_stage = comb("BUFINV_8", INV, &[inp(8.0, 30.0, 9.0, 20.0, 4.0)]);
+    two_stage.liberty_footprint = Some("bufinv".into());
+    m.push(two_stage);
+    let lib = build(m, &[], 4.0).unwrap();
+    let invs: Vec<_> = lib.classes.iter().filter(|c| c.bits == INV).collect();
+    assert_eq!(invs.len(), 2);
+    assert_eq!(invs[0].footprint.as_deref(), Some("INV"));
+    assert_eq!(invs[1].footprint.as_deref(), Some("bufinv"));
+    close(invs[0].e, 5.0);
+    close(invs[1].e, 9.0);
+    close(lib.e_inv, 9.0);
+    // Each class has its own gain from the same `e_inv`.
+    close(invs[0].gain, 4.0 * 9.0 / 5.0);
+    close(invs[1].gain, 4.0);
+}
+
+#[test]
+fn a_cell_without_a_footprint_is_a_class_of_its_own_with_a_note() {
+    let mut m = hand();
+    let mut bare = comb(
+        "NAND2_9",
+        NAND2,
+        &[inp(2.0, 8.0, 10.0, 5.0, 1.0), inp(2.0, 8.0, 10.0, 5.0, 1.0)],
+    );
+    bare.liberty_footprint = None;
+    m.push(bare);
+    let lib = build(m, &[], 4.0).unwrap();
+    let nands: Vec<_> = lib.classes.iter().filter(|c| c.bits == NAND2).collect();
+    assert_eq!(nands.len(), 2);
+    assert_eq!(nands[0].members.len(), 2);
+    assert_eq!(nands[1].footprint, None);
+    assert_eq!(nands[1].members.len(), 1);
+    assert_eq!(lib.notes.len(), 1);
+    assert_eq!(lib.notes[0].code().as_str(), SYN0436.as_str());
+    assert!(
+        lib.notes[0].message.contains("`NAND2_9`"),
+        "{}",
+        lib.notes[0].message
+    );
 }
 
 #[test]
@@ -315,7 +366,7 @@ fn a_bad_pattern_is_an_error_with_its_code() {
     for bad in ["", "abc\\"] {
         let err = GainExclude::new(&[bad.to_owned()]).unwrap_err();
         assert_eq!(err.len(), 1);
-        assert_eq!(err[0].code().as_str(), SYN0431.as_str());
+        assert_eq!(err[0].code().as_str(), SYN0433.as_str());
         assert!(
             err[0].message.contains("entry 0 of `map.gain_exclude`"),
             "{}",
@@ -336,7 +387,7 @@ fn a_cell_without_a_positive_effort_delay_is_left_out_with_its_note() {
     assert!(lib.classes.iter().all(|c| c.bits != NAND2 ^ 1));
     assert_eq!(lib.notes.len(), 1);
     let n = &lib.notes[0];
-    assert_eq!(n.code().as_str(), SYN0429.as_str());
+    assert_eq!(n.code().as_str(), SYN0431.as_str());
     assert!(
         n.message.contains("`ZERO_1`") && n.message.contains("0 ps"),
         "{}",
@@ -364,7 +415,7 @@ fn a_cell_without_a_fit_or_an_input_capacitance_is_left_out_with_its_note() {
     m.push(nocap);
     let lib = build(m, &[], 4.0).unwrap();
     let codes: Vec<_> = lib.notes.iter().map(|n| n.code().as_str()).collect();
-    assert_eq!(codes, vec![SYN0433.as_str(), SYN0430.as_str()]);
+    assert_eq!(codes, vec![SYN0435.as_str(), SYN0432.as_str()]);
     assert!(lib.notes[0].message.contains("`NOCAP_1`") && lib.notes[0].message.contains("`A`"));
     assert!(lib.notes[1].message.contains("`NOFIT_1`"));
 }
@@ -374,7 +425,7 @@ fn a_missing_reference_slew_is_an_error() {
     let l = library(hand(), false);
     let err = GainLib::new(&l, &DontUse::none(), &GainExclude::none(), 4.0).unwrap_err();
     assert_eq!(err.len(), 1);
-    assert_eq!(err[0].code().as_str(), SYN0426.as_str());
+    assert_eq!(err[0].code().as_str(), SYN0428.as_str());
 }
 
 #[test]
@@ -385,7 +436,7 @@ fn errors_of_the_target_slew_and_the_gain_have_their_codes() {
         .filter(|m| m.name.starts_with("NAND"))
         .collect();
     let err = build(m, &[], 4.0).unwrap_err();
-    assert_eq!(err[0].code().as_str(), SYN0427.as_str());
+    assert_eq!(err[0].code().as_str(), SYN0429.as_str());
     // An inverter without the slew fit of an edge it has a delay fit for: no guess.
     let mut m = hand();
     m[0] = comb(
@@ -397,34 +448,63 @@ fn errors_of_the_target_slew_and_the_gain_have_their_codes() {
         }],
     );
     let err = build(m, &[], 4.0).unwrap_err();
-    assert_eq!(err[0].code().as_str(), SYN0428.as_str());
+    assert_eq!(err[0].code().as_str(), SYN0430.as_str());
     assert!(err[0].message.contains("`INV_1`"), "{}", err[0].message);
     // A gain that is not a positive number.
     for g in [0.0, -1.0, f64::NAN, f64::INFINITY] {
         let err = build(hand(), &[], g).unwrap_err();
-        assert_eq!(err[0].code().as_str(), SYN0432.as_str(), "{g}");
+        assert_eq!(err[0].code().as_str(), SYN0434.as_str(), "{g}");
     }
+}
+
+/// The kit data of `bench/reference/synth.toml`: `dont_use` and `gain_exclude` of
+/// `library.sky130_hd`.
+fn kit_lists() -> (Vec<String>, Vec<String>) {
+    let path = std::path::Path::new(crate::manifest_dir()).join("../../bench/reference/synth.toml");
+    let t: toml::Table = std::fs::read_to_string(path).unwrap().parse().unwrap();
+    let list = |k: &str| -> Vec<String> {
+        t["library"]["sky130_hd"][k]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap().to_owned())
+            .collect()
+    };
+    (list("dont_use"), list("gain_exclude"))
+}
+
+fn sky130_gain(g: f64) -> GainLib {
+    let (dont_use, exclude) = kit_lists();
+    let lib = &super::common::fixture::libs().libs[0].library;
+    GainLib::new(
+        lib,
+        &DontUse::new(&dont_use).unwrap(),
+        &GainExclude::new(&exclude).unwrap(),
+        g,
+    )
+    .unwrap()
 }
 
 #[test]
 fn the_classes_do_not_depend_on_the_thread_count() {
-    let a = build(hand(), &[], 4.0).unwrap();
-    let b = sc_kernel::run_at(1, || build(hand(), &[], 4.0).unwrap()).unwrap();
-    assert_eq!(a.classes, b.classes);
+    let a = sky130_gain(4.0);
+    let b = sc_kernel::run_at(1, || sky130_gain(4.0)).unwrap();
+    let c = sc_kernel::run_at(4, || sky130_gain(4.0)).unwrap();
+    for x in [&b, &c] {
+        assert_eq!(a.classes, x.classes);
+        assert_eq!(format!("{:?}", a.notes), format!("{:?}", x.notes));
+        assert_eq!(a.target_slew_ps, x.target_slew_ps);
+    }
 }
 
-/// The classes of sky130 hd with the kit's exclusion: the number of classes and the spread of
-/// `e` and `p` of each, printed with `--nocapture`.
+/// The classes of sky130 hd with the kit data (`dont_use` and `gain_exclude`): the table is
+/// printed with `--nocapture`.
 #[test]
 fn sky130_classes() {
-    let libs = super::common::fixture::libs();
-    let lib = &libs.libs[0].library;
-    let ex = GainExclude::new(&[
-        "sky130_fd_sc_hd__clk*".to_owned(),
-        "sky130_fd_sc_hd__dly*".to_owned(),
-    ])
-    .unwrap();
-    let g = GainLib::new(lib, &DontUse::none(), &ex, 4.0).unwrap();
+    let (_, exclude) = kit_lists();
+    assert!(exclude.iter().any(|p| p.contains("bufinv")));
+    let lib = &super::common::fixture::libs().libs[0].library;
+    let g = sky130_gain(4.0);
     eprintln!(
         "target slew {:.3} ps, e_inv {:.3} ps, {} classes, {} notes",
         g.target_slew_ps,
@@ -435,9 +515,10 @@ fn sky130_classes() {
     for c in &g.classes {
         let m = &lib.masters[c.members[0].cell.index()];
         eprintln!(
-            "{:>3} in {:#018x} {:<28} n {:>2} e {:.2}..{:.2} (x{:.2}) p {:.2}..{:.2} g {:.2} d {:.2}",
+            "{:>3} in {:#018x} {:<12} {:<28} n {:>2} e {:.2}..{:.2} (x{:.2}) p {:.2}..{:.2} g {:.2} d {:.2}",
             c.inputs,
             c.bits,
+            c.footprint.as_deref().unwrap_or("-"),
             m.name,
             c.members.len(),
             c.spread.e_min,
@@ -450,14 +531,26 @@ fn sky130_classes() {
         );
     }
     assert!(g.classes.len() > 20);
+    assert!(g.notes.is_empty(), "{:?}", g.notes);
     assert!(
         g.classes
             .iter()
             .all(|c| c.gain > 0.0 && c.members.windows(2).all(|w| w[0].c_in_ff <= w[1].c_in_ff))
     );
-    // No excluded cell is in any class.
-    assert!(g.classes.iter().flat_map(|c| &c.members).all(|m| {
+    // No excluded or `dont_use` cell is in any class.
+    for m in g.classes.iter().flat_map(|c| &c.members) {
         let n = &lib.masters[m.cell.index()].name;
-        !n.starts_with("sky130_fd_sc_hd__clk") && !n.starts_with("sky130_fd_sc_hd__dly")
-    }));
+        for p in ["clk", "dly", "bufinv_", "bufbuf_", "probe"] {
+            assert!(!n.contains(&format!("sky130_fd_sc_hd__{p}")), "{n}");
+        }
+    }
+    // One class per function and footprint: no class mixes footprints.
+    for c in &g.classes {
+        for m in &c.members {
+            assert_eq!(
+                lib.masters[m.cell.index()].liberty_footprint.as_deref(),
+                c.footprint.as_deref()
+            );
+        }
+    }
 }
