@@ -10,7 +10,7 @@ The design is asked two things, by two commands, and nothing else asks the desig
 - **Select**: `design.find` answers which objects. It takes one kind or a list, an SDC name pattern, a cursor and a page size, and it can count instead of list. It returns kind, row, name and typed reference.
 - **Describe**: `design.object` answers what one object is. It takes a typed reference (or a kind and a row, or nothing for the top module), always gives the base properties and the fields of the kind, and adds the parts named in `include`: `connections`, `pins`, `children`, `shapes` (with `within`).
 
-Analyses keep their own commands, extended with flags: `timing.summary`, `timing.paths`, `cts.report`. Changes of the design are mutation commands, one transaction each, with undo. The command line, flows and the viewer use the same commands: the viewer sends them over `POST /v1/{cid}/cmd/{name}` and shows what comes back, so there is no second entry point and no query logic in the client.
+Analyses keep their own commands, extended with flags: `timing.summary`, `timing.paths`, `cts.report` (`tree`, `subtree`, `histogram_bins`) and `timing.clock_latency` (`pins`, `network`). Changes of the design are mutation commands, one transaction each, with undo. The command line, flows and the viewer use the same commands: the viewer sends them over `POST /v1/{cid}/cmd/{name}` and shows what comes back, so there is no second entry point and no query logic in the client.
 
 ## Object model
 
@@ -56,6 +56,18 @@ The `fst` crate (BurntSushi; the term dictionary of tantivy and Lucene-style eng
 | tantivy | Tokenised full text with scoring and segments; far more than a dictionary of names. |
 | A hash map of names | One lookup only: no order, no prefix, no pattern. |
 
+## Clock tree nodes
+
+A node of a clock tree has no name of its own and its place is in a tree of the clock tree record, so it is not in the name index. It is the second source of the one walk of `design.find`: the kind `ctree_node`, listed with `under` set to a tree (`ctree:<tree>`), in the order of the record (breadth-first from the root, a parent before its children, the children of a node in the order of their pins). The nodes of a tree are one run of that order, so a page is a slice of it and costs the page, whatever the size of the tree; the cursor is the reference of the last node, and the same sinks, page logic, budget, item format and codes serve it. A request is either name kinds or `ctree_node`: the two orders cannot share one cursor. `under` is one generic parameter, a typed reference of the container: `ctree:<tree>` today, and a module as one more kind of reference when the hierarchy is a scope, not a second parameter. The nodes of a clock-gating cell also have the fields `enable_pin`, `enable_net`, `test_pin` and `test_net`, taken from the Liberty attributes of the cell. `fields` adds named fields of the kind to each item, so a page of a table (columns of the field reference: role, pin, cell, place, level, wire, detour, children) is one request.
+
+A node is the reference `ctree:<tree>/<node>`, and `ctree:<tree>` is its root. `design.object` gives its fields and, with `children`, the nodes below it (a page, each with its fields) and, with `path`, the nodes from the root to it (bounded by the depth of the tree). A node's level is a walk up the parents, so a page costs its rows times the depth.
+
+The arrivals are not in these answers and `design.find` stays without a timer. They come from `timing.clock_latency` for the pins of a page: `pins` is a list of flat names (a single string is an error: the old `pin` is renamed), and `network` adds the clock merged over the clocks at each pin of the clock network, buffers and inverters included. A served view refuses more than 1000 pins, a list or the whole network, with `TIM0728`. One function, `latency_at`, reads the timer for that command and for the latencies of `cts.report` on a served view, scoped or not; a session's `cts.report` reads the clock network timer. `cts.report` takes `tree` and `subtree` (a node of that tree): the figures, the latency, the histogram and the worst sinks count the nodes and sinks of the scope only, and on the served timer only the clock pins of that scope are read. `figures_only` gives the figures of the record without the timer, the latency, the Steiner wire and the histogram, so a list of the trees costs the nodes and not the clock network. `histogram_bins` (1 to 256) adds the distribution of the sink arrivals: counts per bin for the early and the late arrival and the rising and falling edge at the pin, on one axis from the smallest early to the largest late arrival (so a viewer switches arrays, not requests). The worst sink of each kind and the skew per edge are those of the global skew of the same sinks (`Timer::global_skew`), the figure `latency` gives per clock, so the two cannot differ; the counts are one reduction over fixed chunks of the sinks, so the result does not depend on the thread count.
+
+On ideal clocks (a clock that is not propagated at the sinks of a tree) the latency of every sink is the constant of the constraints, so the histogram is left out and the tree has a `reason` with the code and the message of the note `CTR0310`; `timing.clock_latency` says the same with `TIM0729`. A viewer shows that reason in place of the arrivals and takes the clock mode from `latency[].propagated`, never from a literal.
+
+The figures of a tree are computed by depth: the record is breadth-first, so the nodes of one depth are one run of it, and a subtree is the same list of runs (`depth_ranges`, a walk of the depths). The level and the path of a node are filled one depth at a time, the units of 1024 nodes of a depth in parallel, each node reading its parent in the depth before, and the counts and the extremes are a reduction over fixed units, so the figures do not depend on the thread count. The serial parts are the loop over the depths (about 20) and the copy of a unit's values into its depth. The Steiner wire and the latency passes are split into the same units. The clock tree debugger asks for a cut of a tree instead of its nodes (see [the clock tree debugger](/design/tools-and-ui/clock-tree-debugger/)): `cts.report` with `cut` gives the visible nodes with the aggregates of the subtrees below them, with the box of each, and a report with `subtree` gives the nodes of the subtree as `runs` of node numbers, one for each depth.
+
 ## Bounds and order
 
 - The order of `design.find` is by kind (module, instance, net, pin, port) and then by full name in byte order, the order of the index; a fuzzy answer is best match first. A cursor is the reference of the last item returned: the next page starts after it, so it stays valid while the design does not change. Objects that share a name are listed together and a page does not split them.
@@ -85,6 +97,19 @@ The FST is 4,373,562 bytes (4.2 MiB) for 138.8 MB of keys, with 134 split keys. 
 
 Parallel efficiency, the speedup over the threads (CPU time over wall time times threads was 0.27 to 0.58 at 16 threads and 0.85 to 0.98 at 1 thread): count of all pins 0.30, `*lsu*` count 0.48, the three fuzzy searches 0.40 to 0.46, the build 0.12. The load of the machine held the 16 threads to about 6 free cores, so these are lower bounds. The build is serial in the FST pass, 287 of 395 ms (73 percent of the wall time with one thread busy at 16 threads); the walks have no serial part but the merge of heaps and the page. A typed character of a search box costs 40 to 55 ms on this design.
 
+Clock tree, routed CVA6 checkpoint (one tree: 29,258 sinks, 4,606 buffers, 21 levels), the same machine (a load average of 16 to 18 on 28 cores, other jobs running), `sc serve --set timing.clocks=propagated`, the served timer built once (6 s at 16 threads, 28 s at 1 thread, the process at 1.11 GB and 1.09 GB after it, 0.51 GB before), requests as above; the floor of a request over the socket with curl is 4 to 6 ms:
+
+| | 1 thread | 16 threads |
+| --- | --- | --- |
+| `cts.report` with `figures_only` (the list of trees) | 5.2 ms | 9.9 ms |
+| `cts.report` of the tree, without and with the 48-bin histogram | 58 and 57 ms | 27 and 29 ms |
+| `cts.report` of the subtree of node 1, with histogram | 57 ms | 26 ms |
+| `design.find` page of 1000 nodes with 9 fields (398 KB) | 13.6 ms | 25.5 ms |
+| `design.find` page of 100 nodes, count of the tree | 4.5 and 6.3 ms | 8.3 and 10.5 ms |
+| `timing.clock_latency` of 1000 pins with `network` (294 KB) | 11.8 ms | 15.5 ms |
+
+The tree list costs the request and no more (5 ms at one thread, which is the floor): the figures pass is parallel by depth and the list does not read the timer. The report of the tree is 2.1 times faster at 16 threads (CPU over wall time times threads 0.86 to 0.92 at 1 thread and 0.23 at 16, an efficiency of 0.13): the 16 threads shared the machine with other jobs (the load average was above 16), and what stays serial is small: the request itself (about 5 ms), the lease of the timer and the loops over the depths, the trees and the clocks; the match of the sinks with the timer is a parallel map over units of 1024 pins. The numbers are those of a loaded machine and were not repeated. The requests that return a page do not use the threads (a page is a slice of the record) and are slower at 16 threads only because the machine was loaded then. The reply of `timing.clock_latency` for all clock pins of this tree is above the 4 MiB cap of the route (413), and a served view refuses `network` without `pins` above 1000 pins, so a viewer asks per page.
+
 ## Alternatives
 
 | Alternative | Why not now |
@@ -98,6 +123,7 @@ Parallel efficiency, the speedup over the threads (CPU time over wall time times
 
 - A client that needs nested field selection across several objects in one request: a generated GraphQL front over the field tables.
 - Questions that flags cannot express, such as fanout cones with a stop condition or filters over several fields: a filter grammar and graph parameters on `design.find` (the engine is shaped for them; the parameters are optional), and if those still do not cover the questions, an embedded language with the commands as its functions.
+- A scope other than a tree for `under` (a module, a region): one more kind of reference, a prefix range of the name index for the name kinds.
 - Patterns that outgrow the dense DFA, or a cache that fits per task: the lazy DFA of `regex-automata` (`hybrid`).
 - A design above the limits of the index (134 million names): a split of the index per module or region instead of one FST.
 - The FST pass of the build, if it dominates a design far above CVA6: one FST per range of keys, built in parallel, with a walk over the list of them; it gives up the sharing of suffixes between ranges.

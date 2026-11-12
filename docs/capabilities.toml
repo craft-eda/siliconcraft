@@ -1253,7 +1253,7 @@ need = "Keep the clock trees of a design with roles and planned topology across 
 reference = "cts (TritonCTS clock tree objects)"
 status = "in-progress"
 issues = [741]
-note = "The `ctree` record with transaction hooks that follow resizes, moves and repeaters added or taken out; `cts.adopt`, `cts.report` (record figures, and the latency of each clock over the sinks of a tree from the timer), `cts.remove`, `cts.group`, `cts.balance_point`, `cts.exclude`. Clock nets are timed on Steiner trees, not on the planned topology"
+note = "The `ctree` record with transaction hooks that follow resizes, moves and repeaters added or taken out; `cts.adopt`, `cts.report` (record figures by tree or by subtree, the latency of each clock over the sinks of a tree from the timer), `cts.remove`, `cts.group`, `cts.balance_point`, `cts.exclude`. Clock nets are timed on Steiner trees, not on the planned topology"
 
 [[capability]]
 area = "Clock tree synthesis"
@@ -1613,6 +1613,15 @@ note = "`sc serve` builds one timer per content id in the background on the firs
 
 [[capability]]
 area = "GUI and visualisation"
+name = "Clock tree debugger (timing diagram, cut of a tree, tree on the canvas)"
+need = "See where the arrival of a clock tree is made and where its skew comes from, from the source to the sinks, and the same tree on the layout"
+reference = "gui (Qt)"
+status = "in-progress"
+issues = [1237]
+note = "The Clock Tree panel of the workstation over `cts.report` and `design.object` on a served view: one card per tree with its figures and the early and late skew apart, the selected subtree as a hierarchy that opens and closes nodes, a clock gate card with its enable net, the timing diagram (time down in ns, nodes at their arrival with a glyph per kind, bus edges coloured on the arrival scale, leaf drivers as ticks, collapsed subtrees as one slot, skew and target bands, the earliest and latest sink, Early, Late and Both, rising and falling edge, zoom and pan) with the histogram of the sink arrivals on the same axis, and the properties of the selected node and its subtree. `cts.report` with `cut` gives the visible nodes of a tree with the aggregates of the subtrees below them, computed once per timer, bottom-up and in parallel by depth, and quantile ticks for the sinks of a leaf driver; the tree on the canvas is the group `ctree-<build>` of the tile route, built on request from the same aggregates and drawn by the tile pipeline of the layout as instanced segments and points, with the layout dimmed under it, the selected subtree bright, the rest dimmed and a legend of the arrival scale. A clock gate gives its enable and test enable pins from the library. The ticks are quantiles of the sinks, not the sinks"
+
+[[capability]]
+area = "GUI and visualisation"
 name = "Technology layers in the tile pyramid (pins, obstructions, wires, vias)"
 need = "See the routing, the power grid and the vias of a routed design layer by layer"
 reference = "gui (Qt)"
@@ -1636,7 +1645,7 @@ need = "Thin viewer on snapshots"
 reference = "gui in process"
 status = "in-progress"
 issues = [168, 64]
-note = "The viewer reads immutable snapshots through the HTTP service of `sc serve`; `cargo xtask view-bench` gates the responsiveness of the route over a slow link on a small design in CI and on the large design by hand; the commands marked servable run on a served view through one command route, so a viewer shows the numbers of the command line; the objects of the design are asked with two commands, `design.find` (kind, name pattern or typed text, count, pages) and `design.object` (properties and connections, pins, children or shapes of one object), described on the design queries page and in a guide page"
+note = "The viewer reads immutable snapshots through the HTTP service of `sc serve`; `cargo xtask view-bench` gates the responsiveness of the route over a slow link on a small design in CI and on the large design by hand; the commands marked servable run on a served view through one command route, so a viewer shows the numbers of the command line; the objects of the design are asked with two commands, `design.find` (kind, name pattern or typed text, count, pages; the nodes of a clock tree in record order) and `design.object` (properties and connections, pins, children or shapes of one object; a clock tree node with its children and its path to the root), described on the design queries page and in a guide page; the clock trees are asked with `cts.report` (the figures of a tree, a subtree, the histogram of its sink arrivals, a cut of its nodes) and drawn on the canvas from the tile group `ctree-<build>` of the same tile route"
 
 [[capability]]
 area = "GUI and visualisation"

@@ -29,3 +29,4 @@ flowchart TD
 11. [Layer colours and fill patterns](/design/tools-and-ui/layer-colours/): the token set of the layout canvas, the generated scheme, patterns by routing direction and their colour-vision check.
 12. [Design queries](/design/tools-and-ui/design-queries/): `design.find` and `design.object`, the object model, bounds and the alternatives.
 13. [Documentation interface](/design/tools-and-ui/documentation/): typography, reading surfaces and navigation.
+14. [Clock tree debugger](/design/tools-and-ui/clock-tree-debugger/): the clock tree timing diagram, the cut and its aggregates, and the clock tree layer on the canvas.
