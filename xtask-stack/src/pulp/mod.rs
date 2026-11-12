@@ -21,6 +21,7 @@ pub(crate) mod proctree;
 mod profile;
 pub(crate) mod results;
 pub(crate) mod rtl_bench;
+pub(crate) mod rtl_macros;
 pub(crate) mod set;
 pub(crate) mod signoff;
 pub(crate) mod slang_args;

@@ -486,9 +486,24 @@ impl Runner {
         self.run_checked(job, false)
     }
 
+    /// Runs `rtl.read` only; `Run::rtl` holds the RTL.
+    pub(crate) fn read(&self, job: &Job) -> Result<Run> {
+        self.run_with(job, false, &Macros::read_only())
+    }
+
+    /// Like `run`, with the macro libraries loaded and the black boxes passed to
+    /// `synth.elaborate`.
+    pub(crate) fn run_with_macros(&self, job: &Job, macros: &Macros) -> Result<Run> {
+        self.run_with(job, false, macros)
+    }
+
     /// Like `run`; with `text_check` the Word IR is also printed as text, read back and
     /// compared (`text_round_trip`).
     pub(crate) fn run_checked(&self, job: &Job, text_check: bool) -> Result<Run> {
+        self.run_with(job, text_check, &Macros::default())
+    }
+
+    fn run_with(&self, job: &Job, text_check: bool, macros: &Macros) -> Result<Run> {
         let paths = |v: &[PathBuf]| -> Vec<String> {
             v.iter().map(|p| p.to_string_lossy().into_owned()).collect()
         };
@@ -500,20 +515,32 @@ impl Runner {
             "roots": job.roots,
             "compilation_unit": job.unit,
         });
-        let elaborate = serde_json::json!({"top": job.top, "parameters": job.parameters});
+        let mut elaborate = serde_json::json!({"top": job.top, "parameters": job.parameters});
+        if !macros.black_boxes.is_empty() {
+            elaborate["black_boxes"] = serde_json::Value::Array(macros.black_boxes.clone());
+        }
         let mut text = String::new();
+        let mut sclibs: Vec<String> = Vec::new();
         if let Some(lib) = &job.library {
             if lib != LIBRARY {
                 bail!("library `{lib}` is not `{LIBRARY}`");
             }
-            let load = serde_json::json!({
-                "corner": "tt",
-                "sclib": [self.library()?.to_string_lossy()],
-            });
+            sclibs.push(self.library()?.to_string_lossy().into_owned());
+        }
+        sclibs.extend(
+            macros
+                .sclibs
+                .iter()
+                .map(|p| p.to_string_lossy().into_owned()),
+        );
+        if !sclibs.is_empty() {
+            let load = serde_json::json!({"corner": "tt", "sclib": sclibs});
             text += &step_text("load", "lib.load", &load)?;
         }
         text += &step_text("read", "rtl.read", &read)?;
-        text += &step_text("elaborate", "synth.elaborate", &elaborate)?;
+        if !macros.read_only {
+            text += &step_text("elaborate", "synth.elaborate", &elaborate)?;
+        }
         let flow = Flow::parse(&text, "corpus.toml", &self.reg)
             .map_err(|d| anyhow!("flow: {}", d.message))?;
         let build = BuildId::from_parts(env!("CARGO_PKG_VERSION"), None, false);
@@ -565,6 +592,26 @@ impl Runner {
             word,
             rtl,
         })
+    }
+}
+
+/// The macro libraries and black boxes of a run (`bench corpus elaborate` with views).
+#[derive(Default)]
+pub(crate) struct Macros {
+    /// The compiled libraries of the views, for `lib.load`.
+    pub sclibs: Vec<PathBuf>,
+    /// The `black_boxes` entries of `synth.elaborate`.
+    pub black_boxes: Vec<serde_json::Value>,
+    /// Stop after `rtl.read`.
+    pub read_only: bool,
+}
+
+impl Macros {
+    fn read_only() -> Macros {
+        Macros {
+            read_only: true,
+            ..Macros::default()
+        }
     }
 }
 

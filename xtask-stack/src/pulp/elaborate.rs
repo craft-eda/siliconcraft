@@ -21,6 +21,7 @@ use sc_api::diag::{Location, Severity};
 use sha2::{Digest as _, Sha256};
 
 use super::filelist;
+use super::kit::Kit;
 use super::manifest::{MANIFEST, Manifest, Variant, generate};
 use super::proctree::{Killed, Measured};
 use super::results::{
@@ -28,10 +29,11 @@ use super::results::{
     output_dir_of, utc_stamp,
 };
 use super::rtl_bench;
+use super::rtl_macros;
 use super::set::Corpus;
 use super::slang_args;
 use super::summary;
-use crate::corpus::{Job, Runner, unsupported_constructs};
+use crate::corpus::{Job, Macros, Runner, unsupported_constructs};
 
 /// The tool of an elaboration target.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
@@ -207,7 +209,12 @@ fn pulp_job(root: &Path, id: &str, with_slang_args: bool) -> Result<Job> {
 /// The job of an rtl-bench variant: the file list as the package gives it, one compilation
 /// unit when `single_unit` is set (else one per file, as slang reads files by default), and the
 /// `slang_flags` of the design as knobs.
-fn rtl_bench_job(root: &Path, id: &str, with_slang_args: bool) -> Result<Job> {
+fn rtl_bench_job(
+    root: &Path,
+    id: &str,
+    with_slang_args: bool,
+    runner: &Runner,
+) -> Result<(Job, Macros)> {
     let pkg = Corpus::RtlBench.package()?;
     let manifest = Corpus::RtlBench.manifest();
     let m = rtl_bench::Manifest::parse(&read(&root.join(&manifest))?)?;
@@ -235,7 +242,23 @@ fn rtl_bench_job(root: &Path, id: &str, with_slang_args: bool) -> Result<Job> {
         eprintln!("Slang options: none (--no-slang-options)");
     }
     eprintln!("compilation unit: {}", job.unit);
-    Ok(job)
+    let data = rtl_macros::RtlMacroData::builtin()?;
+    data.check_against(&m)?;
+    let dir = root
+        .join(Corpus::RtlBench.logs_dir())
+        .join("views")
+        .join(id);
+    let views = data.views(runner, v, &job, Kit::Sky130, &dir)?;
+    eprintln!("{} macro views in {}", views.sclibs.len(), dir.display());
+    for line in &views.summaries {
+        eprintln!("  {line}");
+    }
+    let macros = Macros {
+        sclibs: views.sclibs,
+        black_boxes: views.black_boxes,
+        read_only: false,
+    };
+    Ok((job, macros))
 }
 
 fn log_sources(id: &str, job: &Job) {
@@ -257,12 +280,12 @@ pub(crate) fn one(
     out: &Path,
     with_slang_args: bool,
 ) -> Result<()> {
-    let job = match corpus {
-        Corpus::Pulp => pulp_job(root, id, with_slang_args)?,
-        Corpus::RtlBench => rtl_bench_job(root, id, with_slang_args)?,
-    };
     let runner = Runner::new()?;
-    let run = runner.run(&job)?;
+    let (job, macros) = match corpus {
+        Corpus::Pulp => (pulp_job(root, id, with_slang_args)?, Macros::default()),
+        Corpus::RtlBench => rtl_bench_job(root, id, with_slang_args, &runner)?,
+    };
+    let run = runner.run_with_macros(&job, &macros)?;
     for d in &run.diags {
         if d.severity() != Severity::Note {
             let mut places = String::new();

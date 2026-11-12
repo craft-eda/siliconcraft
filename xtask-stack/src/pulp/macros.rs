@@ -119,22 +119,7 @@ impl MacroData {
     /// the same view name, at least one entry per variant.
     pub(crate) fn parse(text: &str) -> Result<MacroData> {
         let d: MacroData = toml::from_str(text).with_context(|| format!("bad {MACROS}"))?;
-        let kits: Vec<&str> = d.kit.iter().map(|k| k.name.as_str()).collect();
-        if let Some(k) = first_repeat(&kits) {
-            bail!("{MACROS}: kit `{k}` is given twice");
-        }
-        for k in &d.kit {
-            if !(k.halo_um.is_finite() && k.halo_um >= 0.0) {
-                bail!("{MACROS}: kit `{}` has a halo that is not a length", k.name);
-            }
-            if !k.channel_um.iter().all(|c| c.is_finite() && *c >= 0.0) {
-                bail!(
-                    "{MACROS}: kit `{}` has a channel that is not a length",
-                    k.name
-                );
-            }
-            Profile::named(&k.profile).with_context(|| format!("{MACROS}: kit `{}`", k.name))?;
-        }
+        check_kits(&d.kit, MACROS)?;
         let ids: Vec<&str> = d.variant.iter().map(|v| v.id.as_str()).collect();
         if let Some(id) = first_repeat(&ids) {
             bail!("{MACROS}: variant `{id}` is given twice");
@@ -269,8 +254,30 @@ fn black_boxes_param(v: &VariantMacros) -> serde_json::Value {
     )
 }
 
+/// Checks the kit tables of a macro data file `file`: unique names, lengths that are lengths,
+/// a profile that is built in. Shared by the data of the corpora.
+pub(crate) fn check_kits(kits: &[KitMacros], file: &str) -> Result<()> {
+    let names: Vec<&str> = kits.iter().map(|k| k.name.as_str()).collect();
+    if let Some(k) = first_repeat(&names) {
+        bail!("{file}: kit `{k}` is given twice");
+    }
+    for k in kits {
+        if !(k.halo_um.is_finite() && k.halo_um >= 0.0) {
+            bail!("{file}: kit `{}` has a halo that is not a length", k.name);
+        }
+        if !k.channel_um.iter().all(|c| c.is_finite() && *c >= 0.0) {
+            bail!(
+                "{file}: kit `{}` has a channel that is not a length",
+                k.name
+            );
+        }
+        Profile::named(&k.profile).with_context(|| format!("{file}: kit `{}`", k.name))?;
+    }
+    Ok(())
+}
+
 /// The name of a kit in the data, as `--kit` names it.
-fn kit_name(kit: Kit) -> &'static str {
+pub(crate) fn kit_name(kit: Kit) -> &'static str {
     match kit {
         Kit::Sky130 => "sky130",
         Kit::Asap7 => "asap7",

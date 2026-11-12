@@ -1,0 +1,605 @@
+# The macros of the rtl-bench corpus, by hand (`xtask-stack/src/pulp/rtl_macros.rs` reads this
+# file; the tools hold no rule that maps a module to a view).
+#
+# `[[kit]]` is the kit table of `pulp-macros.toml` (same reader). `[[variant]]` has one
+# `[[variant.module]]` for each macro module of the variant in `rtl-bench.toml` (the package
+# `macros` and the overlay rows; a test fails on a module without a row). The parameter sets
+# and the ports of a module are not here: `bench corpus elaborate` takes them from the
+# elaboration of the variant (the exchange of the slang worker) and makes one cell for each
+# parameter set, whose pins are the ports bit by bit. What is here is our choice, per module,
+# with a reason: the size (`fixed_um2` + `per_bit_um2` times the stored bits, the bits being
+# the product of the `bits` factors), the clock and the fixed setup, hold and clock-to-output
+# values (a module without a clock has no timing arc), and the leakage.
+#
+# Every module is a stub and none uses `cargo xtask sram gen`. Its views are 1rw or 1rw1r
+# memories with the pin names of one port convention; these modules have the port sets of their
+# own generators (`bsg_mem_2r1w_sync`, `RW0_*` and `R0_*`/`W0_*` of the chipyard memories, two
+# clocks of `prim_ram_2p`), and the pin names must be the port names for `black_boxes` to bind
+# them. A stub follows the ports exactly. The sram views stay for the cases where the area and
+# the timing of a macro matter more than the binding (the synthesis sweep of #1268 may change a
+# row to one).
+#
+# The numbers are not a characterisation of any macro. `per_bit_um2` is `area.bit_um2` of the
+# profile `sky130-openram-v1` (17.8 um2 per stored bit, our fit of the efabless macros) and
+# `fixed_um2` is of the order of its `bit_column_um2` (1215) and `base_um` (134); setup 0.1 ns is
+# its `setup_ns` (0.103), hold 0 ns because a hold of a stub is never negative, clock to
+# output 0.5 ns is of the order of its `tcq_offset_ns` plus the log2 terms for the sizes here.
+# Leakage is 0: the synthesis sweep reports area and timing.
+
+[[kit]]
+name = "sky130"
+profile = "sky130-openram-v1"
+tech_lef = "flow/platforms/sky130hd/lef/sky130_fd_sc_hd.tlef"
+halo_um = 2.0
+channel_um = [80.0, 80.0]
+power = "VPWR"
+ground = "VGND"
+
+[[variant]]
+id = "blackparrot.unicore"
+
+[[variant.module]]
+module = "bsg_mem_1rw_sync"
+[variant.module.stub]
+reason = "BaseJump memory wrapper: els_p words of width_p bits (data_width_p for the byte mask one); the arcs are against the write clock"
+fixed_um2 = 1500.0
+per_bit_um2 = 17.8
+bits = ["param:width_p", "param:els_p"]
+leakage_mw = 0.0
+clock = "clk_i"
+setup_ns = 0.1
+hold_ns = 0.0
+clk_to_out_ns = 0.5
+
+[[variant.module]]
+module = "bsg_mem_1r1w"
+[variant.module.stub]
+reason = "BaseJump memory wrapper: els_p words of width_p bits (data_width_p for the byte mask one); the arcs are against the write clock"
+fixed_um2 = 1500.0
+per_bit_um2 = 17.8
+bits = ["param:width_p", "param:els_p"]
+leakage_mw = 0.0
+clock = "w_clk_i"
+setup_ns = 0.1
+hold_ns = 0.0
+clk_to_out_ns = 0.5
+
+[[variant.module]]
+module = "bsg_mem_1r1w_sync"
+[variant.module.stub]
+reason = "BaseJump memory wrapper: els_p words of width_p bits (data_width_p for the byte mask one); the arcs are against the write clock"
+fixed_um2 = 1500.0
+per_bit_um2 = 17.8
+bits = ["param:width_p", "param:els_p"]
+leakage_mw = 0.0
+clock = "clk_i"
+setup_ns = 0.1
+hold_ns = 0.0
+clk_to_out_ns = 0.5
+
+[[variant.module]]
+module = "bsg_mem_2r1w_sync"
+[variant.module.stub]
+reason = "BaseJump memory wrapper: els_p words of width_p bits (data_width_p for the byte mask one); the arcs are against the write clock"
+fixed_um2 = 1500.0
+per_bit_um2 = 17.8
+bits = ["param:width_p", "param:els_p"]
+leakage_mw = 0.0
+clock = "clk_i"
+setup_ns = 0.1
+hold_ns = 0.0
+clk_to_out_ns = 0.5
+
+[[variant.module]]
+module = "bsg_mem_3r1w_sync"
+[variant.module.stub]
+reason = "BaseJump memory wrapper: els_p words of width_p bits (data_width_p for the byte mask one); the arcs are against the write clock"
+fixed_um2 = 1500.0
+per_bit_um2 = 17.8
+bits = ["param:width_p", "param:els_p"]
+leakage_mw = 0.0
+clock = "clk_i"
+setup_ns = 0.1
+hold_ns = 0.0
+clk_to_out_ns = 0.5
+
+[[variant.module]]
+module = "bsg_mem_1rw_sync_mask_write_bit"
+[variant.module.stub]
+reason = "BaseJump memory wrapper: els_p words of width_p bits (data_width_p for the byte mask one); the arcs are against the write clock"
+fixed_um2 = 1500.0
+per_bit_um2 = 17.8
+bits = ["param:width_p", "param:els_p"]
+leakage_mw = 0.0
+clock = "clk_i"
+setup_ns = 0.1
+hold_ns = 0.0
+clk_to_out_ns = 0.5
+
+[[variant.module]]
+module = "bsg_mem_1rw_sync_mask_write_byte"
+[variant.module.stub]
+reason = "BaseJump memory wrapper: els_p words of width_p bits (data_width_p for the byte mask one); the arcs are against the write clock"
+fixed_um2 = 1500.0
+per_bit_um2 = 17.8
+bits = ["param:data_width_p", "param:els_p"]
+leakage_mw = 0.0
+clock = "clk_i"
+setup_ns = 0.1
+hold_ns = 0.0
+clk_to_out_ns = 0.5
+
+[[variant]]
+id = "boom.smallv3"
+
+[[variant.module]]
+module = "cc_dir_ext"
+[variant.module.stub]
+reason = "chipyard generated memory with one read-write port; words are 2^address bits"
+fixed_um2 = 1500.0
+per_bit_um2 = 17.8
+bits = ["pow2:RW0_addr", "width:RW0_wdata"]
+leakage_mw = 0.0
+clock = "RW0_clk"
+setup_ns = 0.1
+hold_ns = 0.0
+clk_to_out_ns = 0.5
+
+[[variant.module]]
+module = "cc_banks_0_ext"
+[variant.module.stub]
+reason = "chipyard generated memory with one read-write port; words are 2^address bits"
+fixed_um2 = 1500.0
+per_bit_um2 = 17.8
+bits = ["pow2:RW0_addr", "width:RW0_wdata"]
+leakage_mw = 0.0
+clock = "RW0_clk"
+setup_ns = 0.1
+hold_ns = 0.0
+clk_to_out_ns = 0.5
+
+[[variant.module]]
+module = "tag_array_ext"
+[variant.module.stub]
+reason = "chipyard generated memory with one read-write port; words are 2^address bits"
+fixed_um2 = 1500.0
+per_bit_um2 = 17.8
+bits = ["pow2:RW0_addr", "width:RW0_wdata"]
+leakage_mw = 0.0
+clock = "RW0_clk"
+setup_ns = 0.1
+hold_ns = 0.0
+clk_to_out_ns = 0.5
+
+[[variant.module]]
+module = "array_0_0_0_ext"
+[variant.module.stub]
+reason = "chipyard generated memory with a read and a write port; words are 2^address bits; the arcs are against the read clock"
+fixed_um2 = 1500.0
+per_bit_um2 = 17.8
+bits = ["pow2:R0_addr", "width:R0_data"]
+leakage_mw = 0.0
+clock = "R0_clk"
+more_clocks = ["W0_clk"]
+setup_ns = 0.1
+hold_ns = 0.0
+clk_to_out_ns = 0.5
+
+[[variant.module]]
+module = "tag_array_0_ext"
+[variant.module.stub]
+reason = "chipyard generated memory with one read-write port; words are 2^address bits"
+fixed_um2 = 1500.0
+per_bit_um2 = 17.8
+bits = ["pow2:RW0_addr", "width:RW0_wdata"]
+leakage_mw = 0.0
+clock = "RW0_clk"
+setup_ns = 0.1
+hold_ns = 0.0
+clk_to_out_ns = 0.5
+
+[[variant.module]]
+module = "dataArrayWay_0_ext"
+[variant.module.stub]
+reason = "chipyard generated memory with one read-write port; words are 2^address bits"
+fixed_um2 = 1500.0
+per_bit_um2 = 17.8
+bits = ["pow2:RW0_addr", "width:RW0_wdata"]
+leakage_mw = 0.0
+clock = "RW0_clk"
+setup_ns = 0.1
+hold_ns = 0.0
+clk_to_out_ns = 0.5
+
+[[variant.module]]
+module = "hi_us_ext"
+[variant.module.stub]
+reason = "chipyard generated memory with a read and a write port; words are 2^address bits; the arcs are against the read clock"
+fixed_um2 = 1500.0
+per_bit_um2 = 17.8
+bits = ["pow2:R0_addr", "width:R0_data"]
+leakage_mw = 0.0
+clock = "R0_clk"
+more_clocks = ["W0_clk"]
+setup_ns = 0.1
+hold_ns = 0.0
+clk_to_out_ns = 0.5
+
+[[variant.module]]
+module = "table_ext"
+[variant.module.stub]
+reason = "chipyard generated memory with a read and a write port; words are 2^address bits; the arcs are against the read clock"
+fixed_um2 = 1500.0
+per_bit_um2 = 17.8
+bits = ["pow2:R0_addr", "width:R0_data"]
+leakage_mw = 0.0
+clock = "R0_clk"
+more_clocks = ["W0_clk"]
+setup_ns = 0.1
+hold_ns = 0.0
+clk_to_out_ns = 0.5
+
+[[variant.module]]
+module = "hi_us_0_ext"
+[variant.module.stub]
+reason = "chipyard generated memory with a read and a write port; words are 2^address bits; the arcs are against the read clock"
+fixed_um2 = 1500.0
+per_bit_um2 = 17.8
+bits = ["pow2:R0_addr", "width:R0_data"]
+leakage_mw = 0.0
+clock = "R0_clk"
+more_clocks = ["W0_clk"]
+setup_ns = 0.1
+hold_ns = 0.0
+clk_to_out_ns = 0.5
+
+[[variant.module]]
+module = "table_0_ext"
+[variant.module.stub]
+reason = "chipyard generated memory with a read and a write port; words are 2^address bits; the arcs are against the read clock"
+fixed_um2 = 1500.0
+per_bit_um2 = 17.8
+bits = ["pow2:R0_addr", "width:R0_data"]
+leakage_mw = 0.0
+clock = "R0_clk"
+more_clocks = ["W0_clk"]
+setup_ns = 0.1
+hold_ns = 0.0
+clk_to_out_ns = 0.5
+
+[[variant.module]]
+module = "table_1_ext"
+[variant.module.stub]
+reason = "chipyard generated memory with a read and a write port; words are 2^address bits; the arcs are against the read clock"
+fixed_um2 = 1500.0
+per_bit_um2 = 17.8
+bits = ["pow2:R0_addr", "width:R0_data"]
+leakage_mw = 0.0
+clock = "R0_clk"
+more_clocks = ["W0_clk"]
+setup_ns = 0.1
+hold_ns = 0.0
+clk_to_out_ns = 0.5
+
+[[variant.module]]
+module = "meta_0_ext"
+[variant.module.stub]
+reason = "chipyard generated memory with a read and a write port; words are 2^address bits; the arcs are against the read clock"
+fixed_um2 = 1500.0
+per_bit_um2 = 17.8
+bits = ["pow2:R0_addr", "width:R0_data"]
+leakage_mw = 0.0
+clock = "R0_clk"
+more_clocks = ["W0_clk"]
+setup_ns = 0.1
+hold_ns = 0.0
+clk_to_out_ns = 0.5
+
+[[variant.module]]
+module = "btb_0_ext"
+[variant.module.stub]
+reason = "chipyard generated memory with a read and a write port; words are 2^address bits; the arcs are against the read clock"
+fixed_um2 = 1500.0
+per_bit_um2 = 17.8
+bits = ["pow2:R0_addr", "width:R0_data"]
+leakage_mw = 0.0
+clock = "R0_clk"
+more_clocks = ["W0_clk"]
+setup_ns = 0.1
+hold_ns = 0.0
+clk_to_out_ns = 0.5
+
+[[variant.module]]
+module = "ebtb_ext"
+[variant.module.stub]
+reason = "chipyard generated memory with a read and a write port; words are 2^address bits; the arcs are against the read clock"
+fixed_um2 = 1500.0
+per_bit_um2 = 17.8
+bits = ["pow2:R0_addr", "width:R0_data"]
+leakage_mw = 0.0
+clock = "R0_clk"
+more_clocks = ["W0_clk"]
+setup_ns = 0.1
+hold_ns = 0.0
+clk_to_out_ns = 0.5
+
+[[variant.module]]
+module = "data_ext"
+[variant.module.stub]
+reason = "chipyard generated memory with a read and a write port; words are 2^address bits; the arcs are against the read clock"
+fixed_um2 = 1500.0
+per_bit_um2 = 17.8
+bits = ["pow2:R0_addr", "width:R0_data"]
+leakage_mw = 0.0
+clock = "R0_clk"
+more_clocks = ["W0_clk"]
+setup_ns = 0.1
+hold_ns = 0.0
+clk_to_out_ns = 0.5
+
+[[variant.module]]
+module = "meta_0_0_ext"
+[variant.module.stub]
+reason = "chipyard generated memory with a read and a write port; words are 2^address bits; the arcs are against the read clock"
+fixed_um2 = 1500.0
+per_bit_um2 = 17.8
+bits = ["pow2:R0_addr", "width:R0_data"]
+leakage_mw = 0.0
+clock = "R0_clk"
+more_clocks = ["W0_clk"]
+setup_ns = 0.1
+hold_ns = 0.0
+clk_to_out_ns = 0.5
+
+[[variant.module]]
+module = "ghist_0_ext"
+[variant.module.stub]
+reason = "chipyard generated memory with a read and a write port; words are 2^address bits; the arcs are against the read clock"
+fixed_um2 = 1500.0
+per_bit_um2 = 17.8
+bits = ["pow2:R0_addr", "width:R0_data"]
+leakage_mw = 0.0
+clock = "R0_clk"
+more_clocks = ["W0_clk"]
+setup_ns = 0.1
+hold_ns = 0.0
+clk_to_out_ns = 0.5
+
+[[variant.module]]
+module = "rob_debug_inst_mem_0_ext"
+[variant.module.stub]
+reason = "chipyard generated memory with a read and a write port; words are 2^address bits; the arcs are against the read clock"
+fixed_um2 = 1500.0
+per_bit_um2 = 17.8
+bits = ["pow2:R0_addr", "width:R0_data"]
+leakage_mw = 0.0
+clock = "R0_clk"
+more_clocks = ["W0_clk"]
+setup_ns = 0.1
+hold_ns = 0.0
+clk_to_out_ns = 0.5
+
+[[variant.module]]
+module = "l2_tlb_ram_0_ext"
+[variant.module.stub]
+reason = "chipyard generated memory with one read-write port; words are 2^address bits"
+fixed_um2 = 1500.0
+per_bit_um2 = 17.8
+bits = ["pow2:RW0_addr", "width:RW0_wdata"]
+leakage_mw = 0.0
+clock = "RW0_clk"
+setup_ns = 0.1
+hold_ns = 0.0
+clk_to_out_ns = 0.5
+
+[[variant.module]]
+module = "mem_ext"
+[variant.module.stub]
+reason = "chipyard generated memory with one read-write port; words are 2^address bits"
+fixed_um2 = 1500.0
+per_bit_um2 = 17.8
+bits = ["pow2:RW0_addr", "width:RW0_wdata"]
+leakage_mw = 0.0
+clock = "RW0_clk"
+setup_ns = 0.1
+hold_ns = 0.0
+clk_to_out_ns = 0.5
+
+[[variant.module]]
+module = "GenericDigitalInIOCell"
+[variant.module.stub]
+reason = "digital IO pad cell model; no clock, so no timing arc; the area of a small pad cell"
+fixed_um2 = 1000.0
+per_bit_um2 = 0.0
+bits = []
+leakage_mw = 0.0
+
+[[variant.module]]
+module = "GenericDigitalOutIOCell"
+[variant.module.stub]
+reason = "digital IO pad cell model; no clock, so no timing arc; the area of a small pad cell"
+fixed_um2 = 1000.0
+per_bit_um2 = 0.0
+bits = []
+leakage_mw = 0.0
+
+[[variant]]
+id = "opentitan.earlgrey"
+
+[[variant.module]]
+module = "prim_rom"
+[variant.module.stub]
+reason = "ROM of Depth words of Width bits; sized as a memory"
+fixed_um2 = 1500.0
+per_bit_um2 = 17.8
+bits = ["param:Width", "param:Depth"]
+leakage_mw = 0.0
+clock = "clk_i"
+setup_ns = 0.1
+hold_ns = 0.0
+clk_to_out_ns = 0.5
+
+[[variant.module]]
+module = "prim_ram_1p"
+[variant.module.stub]
+reason = "single-port RAM of Depth words of Width bits"
+fixed_um2 = 1500.0
+per_bit_um2 = 17.8
+bits = ["param:Width", "param:Depth"]
+leakage_mw = 0.0
+clock = "clk_i"
+setup_ns = 0.1
+hold_ns = 0.0
+clk_to_out_ns = 0.5
+
+[[variant.module]]
+module = "prim_ram_2p"
+[variant.module.stub]
+reason = "dual-port RAM of Depth words of Width bits; the arcs are against clock a"
+fixed_um2 = 1500.0
+per_bit_um2 = 17.8
+bits = ["param:Width", "param:Depth"]
+leakage_mw = 0.0
+clock = "clk_a_i"
+more_clocks = ["clk_b_i"]
+setup_ns = 0.1
+hold_ns = 0.0
+clk_to_out_ns = 0.5
+
+[[variant.module]]
+module = "prim_ram_1r1w"
+[variant.module.stub]
+reason = "RAM with a read and a write port, Depth words of Width bits; the arcs are against clock a"
+fixed_um2 = 1500.0
+per_bit_um2 = 17.8
+bits = ["param:Width", "param:Depth"]
+leakage_mw = 0.0
+clock = "clk_a_i"
+more_clocks = ["clk_b_i"]
+setup_ns = 0.1
+hold_ns = 0.0
+clk_to_out_ns = 0.5
+
+[[variant.module]]
+module = "prim_otp"
+[variant.module.stub]
+reason = "OTP macro: a fixed area of 0.05 mm2 (our choice) and a clock with fixed timing"
+fixed_um2 = 50000.0
+per_bit_um2 = 0.0
+bits = []
+leakage_mw = 0.0
+clock = "clk_i"
+setup_ns = 0.1
+hold_ns = 0.0
+clk_to_out_ns = 0.5
+
+[[variant.module]]
+module = "prim_flash"
+[variant.module.stub]
+reason = "flash macro: a fixed area of 0.2 mm2 (our choice) and a clock with fixed timing"
+fixed_um2 = 200000.0
+per_bit_um2 = 0.0
+bits = []
+leakage_mw = 0.0
+clock = "clk_i"
+setup_ns = 0.1
+hold_ns = 0.0
+clk_to_out_ns = 0.5
+
+[[variant.module]]
+module = "prim_pad_wrapper"
+[variant.module.stub]
+reason = "pad cell model; no clock, so no timing arc; a fixed area of 2500 um2 (our choice)"
+fixed_um2 = 2500.0
+per_bit_um2 = 0.0
+bits = []
+leakage_mw = 0.0
+
+[[variant.module]]
+module = "ast"
+[variant.module.stub]
+reason = "analog sensing top, a behavioural model of analog blocks; no clock input is named, so no timing arc; a fixed area of 0.05 mm2 (our choice)"
+fixed_um2 = 50000.0
+per_bit_um2 = 0.0
+bits = []
+leakage_mw = 0.0
+
+[[variant.module]]
+module = "prim_usb_diff_rx"
+[variant.module.stub]
+reason = "USB differential receiver model; no clock, so no timing arc; a fixed area of 2500 um2 (our choice)"
+fixed_um2 = 2500.0
+per_bit_um2 = 0.0
+bits = []
+leakage_mw = 0.0
+
+[[variant]]
+id = "vortex.default"
+
+[[variant.module]]
+module = "VX_sp_ram_asic"
+[variant.module.stub]
+reason = "single-port RAM of SIZE words of DATAW bits"
+fixed_um2 = 1500.0
+per_bit_um2 = 17.8
+bits = ["param:DATAW", "param:SIZE"]
+leakage_mw = 0.0
+clock = "clk"
+setup_ns = 0.1
+hold_ns = 0.0
+clk_to_out_ns = 0.5
+
+[[variant.module]]
+module = "VX_dp_ram_asic"
+[variant.module.stub]
+reason = "RAM with a read and a write port, SIZE words of DATAW bits"
+fixed_um2 = 1500.0
+per_bit_um2 = 17.8
+bits = ["param:DATAW", "param:SIZE"]
+leakage_mw = 0.0
+clock = "clk"
+setup_ns = 0.1
+hold_ns = 0.0
+clk_to_out_ns = 0.5
+
+[[variant]]
+id = "wally.rv64gc"
+
+[[variant.module]]
+module = "ram1p1rwe"
+[variant.module.stub]
+reason = "memory of DEPTH words of WIDTH bits"
+fixed_um2 = 1500.0
+per_bit_um2 = 17.8
+bits = ["param:DEPTH", "param:WIDTH"]
+leakage_mw = 0.0
+clock = "clk"
+setup_ns = 0.1
+hold_ns = 0.0
+clk_to_out_ns = 0.5
+
+[[variant.module]]
+module = "ram1p1rwbe"
+[variant.module.stub]
+reason = "memory of DEPTH words of WIDTH bits"
+fixed_um2 = 1500.0
+per_bit_um2 = 17.8
+bits = ["param:DEPTH", "param:WIDTH"]
+leakage_mw = 0.0
+clock = "clk"
+setup_ns = 0.1
+hold_ns = 0.0
+clk_to_out_ns = 0.5
+
+[[variant.module]]
+module = "ram2p1r1wbe"
+[variant.module.stub]
+reason = "memory of DEPTH words of WIDTH bits"
+fixed_um2 = 1500.0
+per_bit_um2 = 17.8
+bits = ["param:DEPTH", "param:WIDTH"]
+leakage_mw = 0.0
+clock = "clk"
+setup_ns = 0.1
+hold_ns = 0.0
+clk_to_out_ns = 0.5

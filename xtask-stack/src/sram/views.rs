@@ -802,13 +802,13 @@ fn lef_text(
 }
 
 /// A writer of nested groups, two spaces per level.
-struct Out {
-    text: String,
-    depth: usize,
+pub(super) struct Out {
+    pub(super) text: String,
+    pub(super) depth: usize,
 }
 
 impl Out {
-    fn line(&mut self, t: &str) {
+    pub(super) fn line(&mut self, t: &str) {
         for _ in 0..self.depth {
             self.text.push_str("  ");
         }
@@ -816,23 +816,23 @@ impl Out {
         self.text.push('\n');
     }
 
-    fn open(&mut self, head: &str) {
+    pub(super) fn open(&mut self, head: &str) {
         self.line(&format!("{head} {{"));
         self.depth += 1;
     }
 
-    fn close(&mut self) {
+    pub(super) fn close(&mut self) {
         self.depth -= 1;
         self.line("}");
     }
 
-    fn attr(&mut self, name: &str, value: &str) {
+    pub(super) fn attr(&mut self, name: &str, value: &str) {
         self.line(&format!("{name} : {value} ;"));
     }
 }
 
 /// One timing group with the `values` of its tables written by `tables`.
-fn timing(
+pub(super) fn timing(
     o: &mut Out,
     related: &str,
     kind: &str,
