@@ -20,6 +20,7 @@ mod accept;
 mod build;
 mod cmd;
 mod commit;
+mod cut;
 mod refine;
 #[cfg(test)]
 mod tests;
@@ -268,6 +269,12 @@ pub struct ReportParams {
     /// timer is not read. Not with `histogram_bins`.
     #[serde(default)]
     pub figures_only: bool,
+    /// The cut of `tree` for the clock tree diagram, in `cut` of the output: the visible nodes
+    /// with their arrivals, and aggregates for the rest. Needs `tree`; the cost is the visible
+    /// nodes, and the figures, latency and histogram are not made. Not with `subtree`,
+    /// `histogram_bins` or `figures_only`.
+    #[serde(default)]
+    pub cut: Option<cut::CutParams>,
 }
 
 /// One tree of the report.
@@ -390,6 +397,19 @@ pub struct WorstSink {
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct SkewOut {
     /// The rising edge; `null` when no sink has an early and a late arrival.
+    pub rise: Option<f64>,
+    /// The falling edge.
+    pub fall: Option<f64>,
+    /// The early skew per edge: the largest early minus the smallest early arrival, in ps.
+    pub early: SkewEdges,
+    /// The late skew per edge: the largest late minus the smallest late arrival, in ps.
+    pub late: SkewEdges,
+}
+
+/// A skew for the rising and the falling edge at the pin.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct SkewEdges {
+    /// The rising edge; `null` when no sink has an arrival.
     pub rise: Option<f64>,
     /// The falling edge.
     pub fall: Option<f64>,
@@ -974,6 +994,14 @@ fn histogram(
         skew: SkewOut {
             rise: g[0].as_ref().map(|x| x.skew() + 0.0),
             fall: g[1].as_ref().map(|x| x.skew() + 0.0),
+            early: SkewEdges {
+                rise: g[0].as_ref().map(|x| x.early_skew() + 0.0),
+                fall: g[1].as_ref().map(|x| x.early_skew() + 0.0),
+            },
+            late: SkewEdges {
+                rise: g[0].as_ref().map(|x| x.late_skew() + 0.0),
+                fall: g[1].as_ref().map(|x| x.late_skew() + 0.0),
+            },
         },
         worst: WorstOut {
             early_rise: sink(g[0].as_ref().map(|x| x.min)),
@@ -995,6 +1023,9 @@ pub struct ReportOut {
     /// The largest latency over the register sinks of all trees, clocks and both edges, in ps
     /// (the insertion delay); `null` when no tree has a latency (`CTR0303`, `CTR0305`).
     pub insertion_delay_max_ps: Option<f64>,
+    /// With `cut`: the cut of the tree; the other fields are empty.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cut: Option<cut::CutOut>,
 }
 
 struct ReportCmd;
@@ -1014,7 +1045,7 @@ impl Command<Ctx> for ReportCmd {
         )
         .with_description(
             "Gives the figures of each tree of the clock tree record: its root, clocks and builder, the levels (the most repeaters and gates from the root to a leaf), the sinks, gates, buffers and inverters, the nets it drives, and its planned wire: the total, and the longest and shortest from the root to a leaf, each the rectilinear distance between the places of the nodes plus the detours. As a measure that does not depend on how the tree was made, the report also gives the wire of each net of the tree as a Steiner tree over the places of its driver and loads (`steiner_wire_dbu`, the trees of the timer's default settings) and the library area of the repeaters.\n\n\
-            For each clock of a tree it gives the smallest and largest latency over the register sinks of the tree and their difference, for the rising and the falling edge at the pins: the latencies of `timing.clock_latency` (propagated delays for a propagated clock, the latency of the constraints for an ideal one), from a timer built on the committed design with the `timing` and `wire` knobs. The values are those of a full timer. Its build is that of a full timer and gives the same notes, also on data nets and endpoints; only the Steiner wires and the update are scoped to the clock network: no wire on a data net and no data pass, so the notes of the update count the clock network only, and a pin on a data net with no location does not stop the report, while `timing.clock_skew` gives `TIM0401` for it. A pin on a net of the clock network with no location is `CTR0305`. Without constraints the report has no latency (note `CTR0303`); when the timer cannot be built or updated it has none either, and the note `CTR0305` gives the error of the timer. A design without a live record is `CTR0201`; a live record with no tree gives an empty list (note `CTR0306`). The metrics are `cts.report.trees`, `cts.report.levels` (the most of any tree), `cts.report.sinks` and `cts.report.wire_dbu`. `tree` reports one tree and `subtree` the part of it below one node, at a cost of that tree or subtree (the latency pass reads only its clock pins from the served timer). `histogram_bins` adds the distribution of the sink arrivals of each tree: counts per bin for early and late, rising and falling edge at the pin, on one axis from the smallest early to the largest late arrival, the worst sink of each kind with its node, and the skew per edge. `figures_only` gives the figures of the record without the timer, the latency, the histogram and the Steiner wire, at the cost of the nodes. When a clock of a tree is ideal at its sinks the note `CTR0310` says so, the tree has a `reason` with that code and message, and its histogram is left out: the latency of an ideal clock is the constant of the constraints. A tree or node that does not exist is `CTR0307`; `histogram_bins` outside 1 to 256 is `CTR0308`; a `subtree` without `tree`, or `histogram_bins` with `figures_only`, is `CTR0309`. `buffer_levels` is the largest `levels` of any tree, `insertion_delay_max_ps` the largest latency of any clock and edge over the register sinks of all trees (`null` without latency). It changes nothing.",
+            For each clock of a tree it gives the smallest and largest latency over the register sinks of the tree and their difference, for the rising and the falling edge at the pins: the latencies of `timing.clock_latency` (propagated delays for a propagated clock, the latency of the constraints for an ideal one), from a timer built on the committed design with the `timing` and `wire` knobs. The values are those of a full timer. Its build is that of a full timer and gives the same notes, also on data nets and endpoints; only the Steiner wires and the update are scoped to the clock network: no wire on a data net and no data pass, so the notes of the update count the clock network only, and a pin on a data net with no location does not stop the report, while `timing.clock_skew` gives `TIM0401` for it. A pin on a net of the clock network with no location is `CTR0305`. Without constraints the report has no latency (note `CTR0303`); when the timer cannot be built or updated it has none either, and the note `CTR0305` gives the error of the timer. A design without a live record is `CTR0201`; a live record with no tree gives an empty list (note `CTR0306`). The metrics are `cts.report.trees`, `cts.report.levels` (the most of any tree), `cts.report.sinks` and `cts.report.wire_dbu`. `tree` reports one tree and `subtree` the part of it below one node, at a cost of that tree or subtree (the latency pass reads only its clock pins from the served timer). `histogram_bins` adds the distribution of the sink arrivals of each tree: counts per bin for early and late, rising and falling edge at the pin, on one axis from the smallest early to the largest late arrival, the worst sink of each kind with its node, and the skew per edge. `figures_only` gives the figures of the record without the timer, the latency, the histogram and the Steiner wire, at the cost of the nodes. When a clock of a tree is ideal at its sinks the note `CTR0310` says so, the tree has a `reason` with that code and message, and its histogram is left out: the latency of an ideal clock is the constant of the constraints. A tree or node that does not exist is `CTR0307`; `histogram_bins` outside 1 to 256 is `CTR0308`; a `subtree` without `tree`, `histogram_bins` with `figures_only`, or `cut` without `tree` or with `subtree`, `histogram_bins` or `figures_only`, is `CTR0309`. `cut` gives the cut of `tree` for the clock tree diagram in `cut` and nothing else, at the cost of its visible nodes: the nodes are opened breadth-first until `budget` (200, at most 5000) are visible, `expand` opens a node whatever the budget and `collapse` keeps one closed; each node has its arrival and slew at the pin (early and late, rise and fall), its level, and the aggregates of its subtree (sinks, buffers, inverters, gates, and the smallest and largest sink arrival of each kind); a node whose children are sinks is a `driver` and gives `ticks` quantiles (14 per kind, at most 64) of its sinks' arrivals, never the sinks themselves. The aggregates are made once per timer, bottom-up and in parallel by depth, and kept by a served view; arrivals are kept at f32. `skew.early` and `skew.late` of the histogram give the spread of the early and of the late arrivals. `buffer_levels` is the largest `levels` of any tree, `insertion_delay_max_ps` the largest latency of any clock and edge over the register sinks of all trees (`null` without latency). It changes nothing.",
         )
         .with_examples(const { &[Example::flow("Report the adopted clock tree", flow_then!("report", "cts.report"))] })
         .with_see_also(&["cts.adopt", "cts.remove", "timing.clock_latency", "timing.clock_skew"])
@@ -1044,6 +1075,15 @@ impl Command<Ctx> for ReportCmd {
         }
         for (bad, why) in [
             (
+                p.cut.is_some() && p.tree.is_none(),
+                "`cut` needs `tree`: the cut is of one tree",
+            ),
+            (
+                p.cut.is_some()
+                    && (p.subtree.is_some() || p.histogram_bins.is_some() || p.figures_only),
+                "`cut` gives the nodes only: not with `subtree`, `histogram_bins` or `figures_only`",
+            ),
+            (
                 p.subtree.is_some() && p.tree.is_none(),
                 "`subtree` needs `tree`: the node is a node of that tree",
             ),
@@ -1055,6 +1095,15 @@ impl Command<Ctx> for ReportCmd {
             if bad {
                 return Err(Diagnostic::new(sc_ctree::codes::REPORT_COMBO, why));
             }
+        }
+        if let (Some(c), Some(k)) = (&p.cut, p.tree) {
+            let cut = cut::run(ctx, &rec, k, c)?;
+            return Ok(ReportOut {
+                trees: Vec::new(),
+                buffer_levels: 0,
+                insertion_delay_max_ps: None,
+                cut: Some(cut),
+            });
         }
         // The scope: all trees, one tree, or the subtree of a node (by depth runs of the record).
         let (first, trees): (u32, &[Arc<sc_ctree::Tree>]) = match p.tree {
@@ -1193,6 +1242,7 @@ impl Command<Ctx> for ReportCmd {
         Ok(ReportOut {
             buffer_levels: levels,
             insertion_delay_max_ps,
+            cut: None,
             trees: reps
                 .into_iter()
                 .zip(extra)

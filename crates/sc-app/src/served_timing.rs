@@ -58,6 +58,9 @@ pub struct TimerModel {
     /// A panic ended a lease: the timer was left out of its slot, half updated. The state of the
     /// view says `failed` (`APP1414`) and a `rerun` makes a new model.
     poisoned: std::sync::atomic::AtomicBool,
+    /// Results kept for the life of the timer, by key (see [`TimerModel::cached`]).
+    cache:
+        Mutex<std::collections::BTreeMap<String, std::sync::Arc<dyn std::any::Any + Send + Sync>>>,
 }
 
 /// The timer of a model, taken out of it for the life of the lease and put back when the lease
@@ -245,6 +248,7 @@ pub fn build(
         knobs: knobs.clone(),
         summary,
         poisoned: std::sync::atomic::AtomicBool::new(false),
+        cache: Mutex::new(std::collections::BTreeMap::new()),
     })
 }
 
@@ -271,6 +275,31 @@ impl TimerModel {
     #[must_use]
     pub fn summary(&self) -> &SummaryOut {
         &self.summary
+    }
+
+    /// The value kept under `key`, made by `build` the first time. The cache lives as long as the
+    /// timer: a `rerun` makes a new model, so a value never outlives the numbers it was made from.
+    /// `build` runs without the cache locked, so two first requests may both build it; the one
+    /// that finishes first is kept, and both are equal.
+    ///
+    /// # Errors
+    /// The error of `build`.
+    pub fn cached<T: Send + Sync + 'static>(
+        &self,
+        key: &str,
+        build: impl FnOnce() -> Result<T, Diagnostic>,
+    ) -> Result<std::sync::Arc<T>, Diagnostic> {
+        if let Some(v) = lock(&self.cache).get(key)
+            && let Ok(v) = std::sync::Arc::clone(v).downcast::<T>()
+        {
+            return Ok(v);
+        }
+        let made = std::sync::Arc::new(build()?);
+        let mut c = lock(&self.cache);
+        let kept = c
+            .entry(key.to_owned())
+            .or_insert_with(|| made.clone() as std::sync::Arc<dyn std::any::Any + Send + Sync>);
+        Ok(std::sync::Arc::clone(kept).downcast::<T>().unwrap_or(made))
     }
 
     /// Takes the timer for the life of the lease.

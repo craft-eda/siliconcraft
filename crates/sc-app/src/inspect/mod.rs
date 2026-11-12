@@ -7,7 +7,7 @@
 
 mod commands;
 mod connect;
-mod ctree;
+pub(crate) mod ctree;
 mod find;
 mod hierarchy;
 mod index;

@@ -194,7 +194,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: REPORT_COMBO,
         summary: "parameters of the report do not go together",
-        explanation: "`cts.report` was given a `subtree` without a `tree` (the node is a node of that tree), or `histogram_bins` with `figures_only` (the histogram needs the latency that `figures_only` leaves out). Give `tree` with `subtree`, and one of the other two. Severity: error.",
+        explanation: "`cts.report` was given a `subtree` without a `tree` (the node is a node of that tree), or `histogram_bins` with `figures_only` (the histogram needs the latency that `figures_only` leaves out), or `cut` without a `tree`, or with `subtree`, `histogram_bins` or `figures_only` (the cut gives the nodes only). Give `tree` with `subtree` or `cut`, and not the others with a cut. Severity: error.",
     },
     CodeInfo {
         code: IDEAL_CLOCKS,

@@ -1132,3 +1132,198 @@ fn ideal_clock_pins_are_a_note_with_their_count() {
     let (d, _) = ctx.env.events.take_sorted();
     assert!(d.iter().all(|(_, _, d)| d.code().as_str() != "TIM0729"));
 }
+
+/// The cut gives the counts and the arrival range of every node from the one timer function that
+/// the report uses: the root's aggregates are the figures and the latency of the whole tree, and
+/// the aggregates of a node are those of the report scoped to its subtree.
+#[test]
+fn the_cut_agrees_with_the_report_of_the_tree_and_of_its_subtrees() {
+    let reg = standard();
+    let dir = tempfile::tempdir().unwrap();
+    let mut ctx = propagated(&reg, dir.path());
+    let rep = run(
+        &reg,
+        "cts.report",
+        &mut ctx,
+        json!({"tree": 0, "histogram_bins": 4}),
+    )
+    .unwrap();
+    let t = &rep["trees"][0];
+    let l = &t["latency"][0];
+    // The aggregates keep the arrivals at f32, the precision of the diagram: the report's f64
+    // values rounded to f32 are equal to them.
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "the precision of the aggregates"
+    )]
+    let f32bits = |v: &Value| (v.as_f64().unwrap() as f32).to_bits();
+    let cut = run(
+        &reg,
+        "cts.report",
+        &mut ctx,
+        json!({"tree": 0, "cut": {"budget": 1000}}),
+    )
+    .unwrap();
+    assert_eq!(cut["trees"].as_array().unwrap().len(), 0);
+    let nodes = cut["cut"]["nodes"].as_array().unwrap();
+    let root = &nodes[0];
+    assert_eq!(root["node"], 0);
+    assert_eq!(root["parent"], Value::Null);
+    assert_eq!(root["role"], "root");
+    assert_eq!(root["level"], 0);
+    assert_eq!(root["agg"]["sinks"], t["sinks"]);
+    assert_eq!(root["agg"]["buffers"], t["buffers"]);
+    assert_eq!(root["agg"]["inverters"], t["inverters"]);
+    assert_eq!(root["agg"]["gates"], t["gates"]);
+    assert_eq!(
+        f32bits(&root["agg"]["max"]["late_rise"]),
+        f32bits(&l["rise"]["max_latency"])
+    );
+    assert_eq!(
+        f32bits(&root["agg"]["min"]["early_rise"]),
+        f32bits(&l["rise"]["min_latency"])
+    );
+    assert_eq!(
+        f32bits(&root["agg"]["max"]["late_fall"]),
+        f32bits(&l["fall"]["max_latency"])
+    );
+    // The early and the late skew of the histogram are the spreads of the early and late
+    // arrivals of the aggregates.
+    let h = &t["histogram"];
+    let spread =
+        |e: &str| root["agg"]["max"][e].as_f64().unwrap() - root["agg"]["min"][e].as_f64().unwrap();
+    for (kind, rf, e) in [
+        ("late", "rise", "late_rise"),
+        ("early", "fall", "early_fall"),
+    ] {
+        let want = h["skew"][kind][rf].as_f64().unwrap();
+        assert!((want - spread(e)).abs() < 1e-3, "{e}: {want} {}", spread(e));
+    }
+    // Every node: the same sinks as the report scoped to its subtree, parent before child.
+    let mut seen = std::collections::HashSet::new();
+    for n in nodes {
+        let id = n["node"].as_u64().unwrap();
+        if let Some(p) = n["parent"].as_u64() {
+            assert!(seen.contains(&p), "{id} comes before its parent {p}");
+        }
+        seen.insert(id);
+        if n["role"] == "root" {
+            continue;
+        }
+        let sub = run(
+            &reg,
+            "cts.report",
+            &mut ctx,
+            json!({"tree": 0, "subtree": id, "histogram_bins": 2}),
+        )
+        .unwrap();
+        let s = &sub["trees"][0];
+        assert_eq!(n["agg"]["sinks"], s["sinks"], "node {id}");
+        assert_eq!(n["agg"]["buffers"], s["buffers"], "node {id}");
+        if s["sinks"].as_u64() > Some(0) {
+            assert_eq!(
+                f32bits(&n["agg"]["max"]["late_rise"]),
+                f32bits(&s["latency"][0]["rise"]["max_latency"]),
+                "node {id}"
+            );
+        }
+    }
+}
+
+/// The budget, `expand` and `collapse` decide the visible nodes; a driver gives quantile ticks,
+/// never its sinks; the combinations that make no sense are refused with their code.
+#[test]
+fn the_cut_follows_the_budget_expand_and_collapse() {
+    let reg = standard();
+    let dir = tempfile::tempdir().unwrap();
+    let mut ctx = propagated(&reg, dir.path());
+    let all = run(
+        &reg,
+        "cts.report",
+        &mut ctx,
+        json!({"tree": 0, "cut": {"budget": 5000}}),
+    )
+    .unwrap();
+    let nodes = all["cut"]["nodes"].as_array().unwrap().clone();
+    // No node of the diagram is a sink or a Steiner point.
+    assert!(nodes.iter().all(|n| matches!(
+        n["role"].as_str().unwrap(),
+        "root" | "buffer" | "inverter" | "gate"
+    )));
+    let small = run(
+        &reg,
+        "cts.report",
+        &mut ctx,
+        json!({"tree": 0, "cut": {"budget": 1}}),
+    )
+    .unwrap();
+    let root = &small["cut"]["nodes"][0];
+    assert_eq!(small["cut"]["nodes"].as_array().unwrap().len(), 1);
+    assert_ne!(root["state"], "open");
+    // `expand` opens a node whatever the budget.
+    if nodes.len() > 1 {
+        let opened = run(
+            &reg,
+            "cts.report",
+            &mut ctx,
+            json!({"tree": 0, "cut": {"budget": 1, "expand": [0]}}),
+        )
+        .unwrap();
+        assert_eq!(opened["cut"]["nodes"][0]["state"], "open");
+        assert!(opened["cut"]["nodes"].as_array().unwrap().len() > 1);
+        let closed = run(
+            &reg,
+            "cts.report",
+            &mut ctx,
+            json!({"tree": 0, "cut": {"budget": 5000, "collapse": [0]}}),
+        )
+        .unwrap();
+        assert_eq!(closed["cut"]["nodes"].as_array().unwrap().len(), 1);
+        assert_eq!(closed["cut"]["nodes"][0]["state"], "collapsed");
+    }
+    // A driver: ticks are at most `ticks` per kind, sorted, inside the aggregate range.
+    let driver = nodes
+        .iter()
+        .find(|n| n["state"] == "driver")
+        .expect("a driver");
+    let tk = &driver["ticks"];
+    assert_eq!(tk["sinks"], driver["agg"]["sinks"]);
+    let few = run(
+        &reg,
+        "cts.report",
+        &mut ctx,
+        json!({"tree": 0, "cut": {"budget": 5000, "ticks": 2}}),
+    )
+    .unwrap();
+    let d2 = few["cut"]["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["node"] == driver["node"])
+        .unwrap();
+    let late = d2["ticks"]["late_rise"].as_array().unwrap();
+    assert!(late.len() <= 2, "{late:?}");
+    let v: Vec<f64> = late.iter().map(|x| x.as_f64().unwrap()).collect();
+    assert!(v.windows(2).all(|w| w[0] <= w[1]));
+    assert!(
+        v.iter()
+            .all(|&x| x <= d2["agg"]["max"]["late_rise"].as_f64().unwrap())
+    );
+    // Refused combinations.
+    for (p, code) in [
+        (json!({"cut": {}}), "CTR0309"),
+        (json!({"tree": 0, "subtree": 0, "cut": {}}), "CTR0309"),
+        (
+            json!({"tree": 0, "histogram_bins": 4, "cut": {}}),
+            "CTR0309",
+        ),
+        (
+            json!({"tree": 0, "figures_only": true, "cut": {}}),
+            "CTR0309",
+        ),
+        (json!({"tree": 9, "cut": {}}), "CTR0307"),
+    ] {
+        let e = err_of(&reg, "cts.report", &mut ctx, p.clone());
+        assert_eq!(e.code().as_str(), code, "{p}");
+    }
+}
