@@ -2136,6 +2136,12 @@ fn mark_others(
     }
 }
 
+/// The members whose metal is an obstacle of the others at the start of a queue: all, but with an
+/// empty start the live ones, which have none until each is routed.
+fn initial_placed(phase: &Phase, live: &[bool]) -> Vec<bool> {
+    live.iter().map(|&l| !phase.empty || !l).collect()
+}
+
 /// The per-net queue of a window; see [`route_plans`]. `members` are the nets with metal in the
 /// window, `live` says which of them a search may route again, `context` the shapes around the
 /// window (the engine holds the metal of the members besides), `markers` the places that cost
@@ -2271,7 +2277,7 @@ pub(super) fn run_queue(
     let mut queue: std::collections::VecDeque<usize> = order.into_iter().collect();
     let mut tries = vec![0u32; members.len()];
     // The members whose metal is an obstacle of the others: all, unless the clip starts empty.
-    let mut placed: Vec<bool> = (0..members.len()).map(|i| !phase.empty || !live[i]).collect();
+    let mut placed = initial_placed(phase, live);
     let net_of: Vec<u32> = members.iter().map(|p| p.net).collect();
     let mut current: Vec<(Vec<RoutedWire>, Vec<RoutedVia>)> = members
         .iter()
@@ -4443,12 +4449,18 @@ mod tests {
         };
         // Twice the spacing price of the iteration: 2 * 16 * 16 in the first, then 1.25 per
         // iteration.
-        assert_eq!(prices_at(&o, 1).hop, 2 * 16 * 16);
-        assert_eq!(prices_at(&o, 1).hop, 2 * prices_at(&o, 1).space);
-        assert_eq!(prices_at(&o, 5).hop, 2 * prices_at(&o, 5).space);
-        assert!(prices_at(&o, 5).hop > prices_at(&o, 1).hop * 2);
+        assert_eq!(prices_at(&o, 1, false).hop, 2 * 16 * 16);
+        assert_eq!(
+            prices_at(&o, 1, false).hop,
+            2 * prices_at(&o, 1, false).space
+        );
+        assert_eq!(
+            prices_at(&o, 5, false).hop,
+            2 * prices_at(&o, 5, false).space
+        );
+        assert!(prices_at(&o, 5, false).hop > prices_at(&o, 1, false).hop * 2);
         // The same price in a first pass (`Prices::of`).
-        assert_eq!(Prices::of(&o).hop, prices_at(&o, 1).hop);
+        assert_eq!(Prices::of(&o).hop, prices_at(&o, 1, false).hop);
     }
 
     #[test]
@@ -4540,6 +4552,7 @@ mod tests {
                         short: 0,
                         space: 0,
                         gap: 0,
+                        hop: 0,
                         min_area: 0,
                         outside: 0,
                         across: 0,
@@ -4584,7 +4597,10 @@ mod tests {
             };
             mark_route(r, &part, 9);
         });
-        assert!(via_only.0.contains(&9) && via_only.2.contains(&9), "the via marks nothing");
+        assert!(
+            via_only.0.contains(&9) && via_only.2.contains(&9),
+            "the via marks nothing"
+        );
         assert_eq!(others(&[false, true]), via_only);
         // Placed, the wire and the pad of the point it is at are marked too.
         let placed = others(&[true, true]);
@@ -5134,6 +5150,15 @@ mod endgame_tests {
         let o = options(true);
         assert!(Phase::clash(&o).empty);
         assert!(!Phase::search(&o).empty);
+        // Live members are not placed at an empty start; a member that is not live always is.
+        assert_eq!(
+            initial_placed(&Phase::clash(&o), &[true, false]),
+            [false, true]
+        );
+        assert_eq!(
+            initial_placed(&Phase::search(&o), &[true, false]),
+            [true, true]
+        );
     }
 
     #[test]
@@ -5492,7 +5517,12 @@ mod queue_tests {
         }
         graph.finish(&kit);
         let (engine, _) = Engine::build(Arc::clone(&tech), fixed.to_vec(), Scope::Routed).unwrap();
-        mark_engine(&mut graph, &kit, &engine, grown(win.rect, kit.tech.max_halo()));
+        mark_engine(
+            &mut graph,
+            &kit,
+            &engine,
+            grown(win.rect, kit.tech.max_halo()),
+        );
         let mut search = Search::new(graph.n_nodes as usize, graph.n_states as usize, 2, size, 0);
         let base = graph.marks.clone();
         let mut router = Router {
@@ -5504,6 +5534,7 @@ mod queue_tests {
                 short: 1024,
                 space: 256,
                 gap: 256,
+                hop: 512,
                 min_area: 128,
                 outside: 1,
                 across: 0,
@@ -5721,7 +5752,10 @@ mod queue_tests {
         };
         let c = clip(&[a], &[wall(1900, 2100)], &strict, area);
         assert_eq!((c.before, c.now), (1, 1));
-        assert!(c.out.2 && c.out.0[0].is_none(), "a clip as good as its start was kept");
+        assert!(
+            c.out.2 && c.out.0[0].is_none(),
+            "a clip as good as its start was kept"
+        );
         let a = Spec {
             net: 1,
             terms: vec![t(500, 500, 0), t(3500, 500, 0)],
@@ -5731,7 +5765,10 @@ mod queue_tests {
         };
         let c = clip(&[a], &[wall(1900, 2100)], &ties, area);
         assert_eq!((c.before, c.now), (1, 1));
-        assert!(!c.out.2 && c.out.0[0].is_some(), "a clip as good as its start was refused");
+        assert!(
+            !c.out.2 && c.out.0[0].is_some(),
+            "a clip as good as its start was refused"
+        );
     }
 
     #[test]
@@ -5751,7 +5788,8 @@ mod queue_tests {
             rect: rect(x0, 450, 3000, 550),
             class: Class::Routed,
         };
-        let (mut e, _) = Engine::build(Arc::clone(&tech), vec![z, wire(2200)], Scope::Routed).unwrap();
+        let (mut e, _) =
+            Engine::build(Arc::clone(&tech), vec![z, wire(2200)], Scope::Routed).unwrap();
         let clip_rect = rect(2000, 0, 4000, 1200);
         let area = grown(clip_rect, 200);
         let (_, parts) = super::edit_with_parts(&mut e, &[1], &[wire(1950)], 50, area);
@@ -5760,5 +5798,4 @@ mod queue_tests {
         assert_eq!(in_clip.len(), 0, "{in_clip:?}");
         assert_eq!(over_edge.len(), 1, "{over_edge:?}");
     }
-
 }
