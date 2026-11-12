@@ -7,12 +7,10 @@
 //! timer, so a rerun or another knob set is another name, and a tile never stands for two
 //! contents.
 //!
-//! Index. [`NodeGrid`] sorts the nodes of a tree by the cell of their position on a grid of about
-//! 32 nodes per cell (at most 256 cells on a side). An edge shorter than SHORT (8) cells is found
-//! through the cell of its node: a tile reads the cells that overlap it widened by that many
-//! cells. The few longer edges (the top of the tree) are a list every tile reads. The grid is made
-//! once per timer from the record: the cells of the nodes in units of 1024 nodes in parallel, one
-//! stable sort, and the starts by binary search per cell in parallel.
+//! Index. [`NodeGrid`] is the item grid of `crate::grid` over the nodes of a tree: the point of a
+//! node is its position and its reach the edge to its parent, so an edge is found through the
+//! cell of its node and the few long edges (the top of the tree) are a list every tile reads. The
+//! grid is made once per timer from the record.
 //!
 //! A tile. The cells are read in rows in parallel, and the candidates merge in row order, so the
 //! bytes do not depend on the thread count. An edge shorter than half a pixel at the level of the
@@ -34,35 +32,22 @@ use sc_tiles::ctree::{CtreeTile, MAX_FEATURES, Point, Segment};
 use sc_tiles::{TileId, World};
 
 use super::cut::TreeAgg;
+use crate::grid::ItemGrid;
 use crate::served_timing::TimerModel;
 
-/// The cells an edge may span and still be found through its node's cell.
-const SHORT: i64 = 8;
 /// The most sinks of one tile.
 pub const SINK_CAP: usize = 60_000;
 /// The most edges (those that are not to sinks) of one tile.
 pub const EDGE_CAP: usize = 60_000;
-/// Nodes per task.
-const UNIT: u32 = 1024;
 /// Candidates per task of a tile.
 const CHUNK: usize = 8192;
 /// Edges longer than this many pixels are never thinned.
 const KEEP_PX: f64 = 32.0;
 
-/// The nodes of one tree sorted by the cell of their position.
+/// The nodes of one tree in a grid by their position, with the edge to the parent as the reach
+/// (the root, with no edge, is in the bounds only).
 #[derive(Debug)]
-pub struct NodeGrid {
-    origin: [i64; 2],
-    cell: i64,
-    nx: usize,
-    ny: usize,
-    /// `start[c]..start[c + 1]` are the entries of cell `c` in `ids`.
-    start: Vec<u32>,
-    /// The nodes of the cells, short edges only: ascending node number within a cell.
-    ids: Vec<u32>,
-    /// The nodes whose edge is longer than `SHORT` cells, ascending.
-    long: Vec<u32>,
-}
+pub struct NodeGrid(ItemGrid);
 
 fn pos(t: &Tree, i: u32) -> [i64; 2] {
     let p = t.at(i);
@@ -74,128 +59,27 @@ impl NodeGrid {
     ///
     /// # Errors
     /// The error of the parallel map.
-    #[allow(
-        clippy::many_single_char_names,
-        reason = "t the tree, n its nodes, b its box, i a node"
-    )]
     pub fn new(t: &Tree) -> Result<NodeGrid, Diagnostic> {
-        let n = t.len();
-        let starts: Vec<u32> = (0..n).step_by(UNIT as usize).collect();
-        let boxes = sc_kernel::try_map(&starts, |_, &lo| {
-            let mut b = [i64::MAX, i64::MAX, i64::MIN, i64::MIN];
-            for i in lo..n.min(lo + UNIT) {
-                let p = pos(t, i);
-                b = [
-                    b[0].min(p[0]),
-                    b[1].min(p[1]),
-                    b[2].max(p[0]),
-                    b[3].max(p[1]),
-                ];
-            }
-            Ok(b)
-        })?;
-        let b = boxes
-            .iter()
-            .fold([i64::MAX, i64::MAX, i64::MIN, i64::MIN], |a, b| {
-                [
-                    a[0].min(b[0]),
-                    a[1].min(b[1]),
-                    a[2].max(b[2]),
-                    a[3].max(b[3]),
-                ]
-            });
-        let b = if n == 0 { [0, 0, 1, 1] } else { b };
-        let side = (b[2] - b[0]).max(b[3] - b[1]).max(1);
-        let per_side = (usize::try_from(n / 32).unwrap_or(1).isqrt()).clamp(1, 256);
-        let cell = (side / i64::try_from(per_side).unwrap_or(1) + 1).max(1);
-        let nx = usize::try_from((b[2] - b[0]) / cell).unwrap_or(0) + 1;
-        let ny = usize::try_from((b[3] - b[1]) / cell).unwrap_or(0) + 1;
-        let origin = [b[0], b[1]];
-        let cell_of = |i: u32| -> usize {
-            let p = pos(t, i);
-            let cx = usize::try_from((p[0] - origin[0]) / cell)
-                .unwrap_or(0)
-                .min(nx - 1);
-            let cy = usize::try_from((p[1] - origin[1]) / cell)
-                .unwrap_or(0)
-                .min(ny - 1);
-            cy * nx + cx
-        };
-        let parts = sc_kernel::try_map(&starts, |_, &lo| {
-            let mut short = Vec::new();
-            let mut long = Vec::new();
-            for i in lo.max(1)..n.min(lo + UNIT) {
+        ItemGrid::new(
+            t.len(),
+            1,
+            |i| pos(t, i),
+            |i| {
                 let (a, c) = (pos(t, t.parent(i).unwrap_or(0)), pos(t, i));
-                if (a[0] - c[0]).abs() <= SHORT * cell && (a[1] - c[1]).abs() <= SHORT * cell {
-                    short.push((cell_of(i), i));
-                } else {
-                    long.push(i);
-                }
-            }
-            Ok((short, long))
-        })?;
-        let mut keyed: Vec<(usize, u32)> = Vec::new();
-        let mut long = Vec::new();
-        for (s, l) in parts {
-            keyed.extend(s);
-            long.extend(l);
-        }
-        sc_kernel::sort_by_key(&mut keyed, |&(c, i)| (c, i));
-        let cells = nx * ny;
-        let cell_ids: Vec<usize> = (0..=cells).collect();
-        let chunks: Vec<&[usize]> = cell_ids.chunks(4096).collect();
-        let starts_v = sc_kernel::try_map(&chunks, |_, ch| {
-            Ok(ch
-                .iter()
-                .map(|&c| u32::try_from(keyed.partition_point(|e| e.0 < c)).unwrap_or(u32::MAX))
-                .collect::<Vec<_>>())
-        })?;
-        Ok(NodeGrid {
-            origin,
-            cell,
-            nx,
-            ny,
-            start: starts_v.concat(),
-            ids: keyed.into_iter().map(|e| e.1).collect(),
-            long,
-        })
+                [(a[0] - c[0]).abs(), (a[1] - c[1]).abs()]
+            },
+        )
+        .map(NodeGrid)
     }
 
-    /// The nodes whose edge may cross `b` (`[x0, y0, x1, y1]`): those of the cells that overlap
-    /// `b` widened by [`SHORT`] cells, then the long edges. Rows of cells run in parallel and
-    /// merge in row order.
+    /// The nodes whose edge may cross `b` (`[x0, y0, x1, y1]`).
     fn candidates(&self, b: [i64; 4]) -> Result<Vec<u32>, Diagnostic> {
-        let pad = SHORT * self.cell;
-        let cell_range = |lo: i64, hi: i64, o: i64, n: usize| -> (usize, usize) {
-            let last = i64::try_from(n).unwrap_or(i64::MAX) - 1;
-            let at = |v: i64| usize::try_from(v.div_euclid(self.cell).clamp(0, last)).unwrap_or(0);
-            (at(lo - pad - o), at(hi + pad - o))
-        };
-        let (x0, x1) = cell_range(b[0], b[2], self.origin[0], self.nx);
-        let (y0, y1) = cell_range(b[1], b[3], self.origin[1], self.ny);
-        // A tile that lies outside the nodes by more than the pad reads nothing.
-        let outside = b[2] + pad < self.origin[0]
-            || b[3] + pad < self.origin[1]
-            || b[0] - pad > self.origin[0] + i64::try_from(self.nx).unwrap_or(i64::MAX) * self.cell
-            || b[1] - pad > self.origin[1] + i64::try_from(self.ny).unwrap_or(i64::MAX) * self.cell;
-        let rows: Vec<usize> = if outside {
-            Vec::new()
-        } else {
-            (y0..=y1).collect()
-        };
-        let parts = sc_kernel::try_map(&rows, |_, &y| {
-            let a = self.start[y * self.nx + x0] as usize;
-            let z = self.start[y * self.nx + x1 + 1] as usize;
-            Ok(self.ids[a..z].to_vec())
-        })?;
-        let mut out: Vec<u32> = parts.concat();
-        out.extend_from_slice(&self.long);
-        Ok(out)
+        self.0.candidates(b)
     }
 }
 
 /// A hash of a node number that is the same everywhere.
-pub(super) fn hash(i: u32) -> u32 {
+pub(crate) fn hash(i: u32) -> u32 {
     let mut x = i.wrapping_mul(0x9E37_79B1);
     x ^= x >> 15;
     x = x.wrapping_mul(0x85EB_CA6B);

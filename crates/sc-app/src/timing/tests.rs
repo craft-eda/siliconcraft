@@ -2308,6 +2308,7 @@ fn the_servable_commands_are_the_read_only_queries_a_viewer_asks() {
             ("cts.report", true),
             ("design.find", false),
             ("design.object", false),
+            ("route.check", false),
             ("timing.clock_latency", true),
             ("timing.clock_skew", true),
             ("timing.paths", true),

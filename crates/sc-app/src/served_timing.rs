@@ -29,16 +29,7 @@ use crate::codes::SERVED_TIMING_NO_CLOCK;
 use crate::registry::Registry;
 use crate::timing::SummaryOut;
 
-/// Why there is no timer.
-#[derive(Debug)]
-pub enum BuildError {
-    /// The design cannot be timed: no library set (`TIM0108`) or no constraints (`TIM0501`).
-    Unavailable(Diagnostic),
-    /// The build or the update failed.
-    Failed(Diagnostic),
-    /// The job was cancelled.
-    Cancelled,
-}
+pub use crate::served::BuildError;
 
 /// Another request holds the timer; ask again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -250,6 +241,29 @@ pub fn build(
         poisoned: std::sync::atomic::AtomicBool::new(false),
         cache: Mutex::new(std::collections::BTreeMap::new()),
     })
+}
+
+impl crate::served::ServedModel for TimerModel {
+    fn ready_fields(&self) -> serde_json::Map<String, serde_json::Value> {
+        let mut m = serde_json::Map::new();
+        m.insert("wire_model".to_owned(), self.wire_model.clone().into());
+        m.insert(
+            "knobs".to_owned(),
+            serde_json::to_value(&self.knobs).unwrap_or(serde_json::Value::Null),
+        );
+        m
+    }
+
+    fn lost(&self) -> Option<crate::served::Lost> {
+        self.poisoned().then_some(crate::served::Lost {
+            code: crate::codes::SERVED_TIMER_LOST,
+            line: "a request panicked while it used the timer, so the timer was dropped; run it again",
+        })
+    }
+
+    fn into_any(self: std::sync::Arc<Self>) -> std::sync::Arc<dyn std::any::Any + Send + Sync> {
+        self
+    }
 }
 
 impl TimerModel {

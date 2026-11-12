@@ -109,6 +109,10 @@ pub enum Serving {
     Yes,
     /// The server runs it; it reads the served timer.
     WithTimer,
+    /// The server runs it on the result of a served job of the view, which the command names
+    /// for its parameters ([`Command::served_job`]): the first request starts the job, and the
+    /// server answers with the job's state until the result is ready.
+    Job,
 }
 
 /// Static facts about a command.
@@ -391,6 +395,16 @@ pub trait Command<C>: Send + Sync {
     /// # Errors
     /// Returns a [`Diagnostic`] if the command fails.
     fn run(&self, ctx: &mut C, params: Self::Params) -> Result<Self::Output, Diagnostic>;
+
+    /// The key of the served job whose result a run with `params` reads, for a command served
+    /// with [`Serving::Job`]; `None` for any other command.
+    ///
+    /// # Errors
+    /// Returns a [`Diagnostic`] when `params` cannot be served (a file to write, for example).
+    fn served_job(&self, params: &Self::Params) -> Result<Option<String>, Diagnostic> {
+        let _ = params;
+        Ok(None)
+    }
 }
 
 /// A command seen through JSON, for the registry, CLI, bindings and GUI.
@@ -409,6 +423,13 @@ pub trait ErasedCommand<C>: Send + Sync {
     /// # Errors
     /// Returns `API0001` with the same decoder detail as execution.
     fn validate_json(&self, params: &serde_json::Value) -> Result<(), Diagnostic>;
+
+    /// [`Command::served_job`] on JSON parameters.
+    ///
+    /// # Errors
+    /// Returns code `API0001` if the parameters do not match the schema, or the command's own
+    /// diagnostic when they cannot be served.
+    fn served_job_json(&self, params: &serde_json::Value) -> Result<Option<String>, Diagnostic>;
 
     /// Runs the command on JSON parameters.
     ///
@@ -437,6 +458,11 @@ impl<C, T: Command<C>> ErasedCommand<C> for T {
 
     fn validate_json(&self, params: &serde_json::Value) -> Result<(), Diagnostic> {
         decode_params::<T::Params>(params.clone()).map(|_| ())
+    }
+
+    fn served_job_json(&self, params: &serde_json::Value) -> Result<Option<String>, Diagnostic> {
+        let p = decode_params::<T::Params>(params.clone())?;
+        self.served_job(&p)
     }
 
     fn run_json(

@@ -11,6 +11,7 @@ pub(crate) mod ctree;
 mod find;
 mod hierarchy;
 mod index;
+mod markers;
 pub mod model;
 mod names;
 mod net;
@@ -66,6 +67,8 @@ pub enum Kind {
     Port,
     /// A node of a clock tree of the record; no row of a table (see `ctree.rs`).
     CtreeNode,
+    /// A marker of a rule check; no row of a table (see `markers.rs`).
+    Marker,
 }
 
 impl Kind {
@@ -79,6 +82,7 @@ impl Kind {
             Kind::Pin => "pin",
             Kind::Port => "port",
             Kind::CtreeNode => "ctree_node",
+            Kind::Marker => "marker",
         }
     }
 
@@ -92,6 +96,7 @@ impl Kind {
             Kind::Pin,
             Kind::Port,
             Kind::CtreeNode,
+            Kind::Marker,
         ]
         .into_iter()
         .find(|k| k.name() == name)

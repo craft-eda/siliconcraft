@@ -9,6 +9,7 @@
 mod api;
 mod cmd;
 mod demo;
+mod drc;
 mod fixture;
 mod live;
 mod session;

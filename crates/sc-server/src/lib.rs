@@ -5,18 +5,18 @@
 mod api;
 pub mod discovery;
 mod hub;
+mod job;
 mod live;
 pub mod pyramid;
 mod query;
 #[cfg(feature = "testing")]
 pub mod testing;
-mod timing;
 
+#[cfg(feature = "testing")]
+pub use job::gate;
 pub use live::LiveOptions;
 #[cfg(feature = "testing")]
 pub use live::{PANIC_BUILD, PANIC_JOB};
-#[cfg(feature = "testing")]
-pub use timing::gate;
 
 use std::convert::Infallible;
 use std::io;

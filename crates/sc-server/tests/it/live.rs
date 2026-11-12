@@ -804,7 +804,7 @@ fn a_key_of_another_server_process_is_stale() {
 }
 
 fn timing_state(server: &Running, cid: &str) -> Value {
-    get(server, &format!("/v1/{cid}/timing/state")).1
+    get(server, &format!("/v1/{cid}/job/timing/state")).1
 }
 
 #[test]

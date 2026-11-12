@@ -126,6 +126,9 @@ pub fn properties(d: &Design, kind: Kind, id: u32, limits: &Limits) -> Result<Pr
         Kind::CtreeNode => Err(super::invalid(
             "a clock tree node is asked for by its reference, `ctree:<tree>/<node>`",
         )),
+        Kind::Marker => Err(super::invalid(
+            "a marker is asked for by its reference, `marker:<scope>/<n>`",
+        )),
         Kind::Instance => instance(d, id, limits),
         Kind::Module => {
             if !module_live(d, id) {

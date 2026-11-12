@@ -253,6 +253,66 @@ pub const FIELDS: &[FieldDef] = &[
         FieldType::Text,
         "For a clock-gating cell with a test enable: the net on the test pin; absent when it is not connected.",
     ),
+    f(
+        Kind::Marker,
+        "rule",
+        FieldType::Text,
+        "The rule kind, as a viewer names it: `MetalSpacing`.",
+    ),
+    f(
+        Kind::Marker,
+        "code",
+        FieldType::Text,
+        "The diagnostic code of the rule kind: `DRC0004`.",
+    ),
+    f(
+        Kind::Marker,
+        "layer",
+        FieldType::Text,
+        "The library layer of the marker.",
+    ),
+    f(
+        Kind::Marker,
+        "rect",
+        FieldType::Text,
+        "The rectangle `x0 y0 x1 y1` in DBU.",
+    ),
+    f(
+        Kind::Marker,
+        "owners",
+        FieldType::Text,
+        "The full names of the owners, one for a shape rule and two for a pair rule, joined by `, `; `design.object` lists them with their references.",
+    ),
+    f(
+        Kind::Marker,
+        "measure",
+        FieldType::Text,
+        "What the check compared with the rule: `spacing`, `diagonal` (a distance between corners), `width` or `area`; absent for a rule kind that compares no number (a short, an enclosure, a step, the grid).",
+    ),
+    f(
+        Kind::Marker,
+        "required",
+        FieldType::Int,
+        "The value the rule requires, in DBU (DBU squared for an area); with `measure`.",
+    ),
+    f(
+        Kind::Marker,
+        "value",
+        FieldType::Int,
+        "The value found, in DBU (DBU squared for an area); with `measure` other than `diagonal`.",
+    ),
+    f(
+        Kind::Marker,
+        "dx",
+        FieldType::Dbu,
+        "With `diagonal`: the distance found along x; the distance is `hypot(dx, dy)`.",
+    ),
+    f(
+        Kind::Marker,
+        "dy",
+        FieldType::Dbu,
+        "With `diagonal`: the distance found along y.",
+    ),
 ];
 
 /// What every object has, whatever its kind: the base properties of `design.object` and the items
@@ -261,7 +321,7 @@ pub const BASE: &[(&str, &str, &str)] = &[
     (
         "kind",
         "text",
-        "`module`, `instance`, `net`, `pin`, `port` or `ctree_node`.",
+        "`module`, `instance`, `net`, `pin`, `port`, `ctree_node` or `marker`.",
     ),
     (
         "id",
@@ -276,12 +336,12 @@ pub const BASE: &[(&str, &str, &str)] = &[
     (
         "ref",
         "text",
-        "The typed reference of the object: `inst:`, `net:`, `pin:`, `port:`, `module:` or `ctree:` and the name.",
+        "The typed reference of the object: `inst:`, `net:`, `pin:`, `port:`, `module:`, `ctree:` or `marker:` and the name.",
     ),
     (
         "rect",
         "dbu[4]",
-        "`design.object` only: `[x0, y0, x1, y1]`, the box of a placed instance with a library master.",
+        "`design.object` only: `[x0, y0, x1, y1]`, the box of a placed instance with a library master, or the rectangle of a marker.",
     ),
 ];
 
@@ -307,13 +367,14 @@ pub const KINDS: [Kind; 5] = [
 ];
 
 /// Every kind: those of the name index and the kinds that have their own record.
-pub const ALL_KINDS: [Kind; 6] = [
+pub const ALL_KINDS: [Kind; 7] = [
     Kind::Module,
     Kind::Instance,
     Kind::Net,
     Kind::Pin,
     Kind::Port,
     Kind::CtreeNode,
+    Kind::Marker,
 ];
 
 /// The order in which `design.find` lists the objects of a kind.
@@ -322,6 +383,9 @@ pub fn order_of(kind: Kind) -> &'static str {
     match kind {
         Kind::CtreeNode => {
             "In the order of the record of the tree: breadth-first from the root, a parent before its children, the children of a node in the order of their pins. `under` names the tree."
+        }
+        Kind::Marker => {
+            "In the order of the rule check: by layer, then rectangle, rule kind and owners. `under` names the check, `drc:<scope>`."
         }
         _ => "By full name in byte order.",
     }
@@ -337,6 +401,7 @@ pub fn prefix(kind: Kind) -> &'static str {
         Kind::Pin => "pin",
         Kind::Port => "port",
         Kind::CtreeNode => "ctree",
+        Kind::Marker => "marker",
     }
 }
 
@@ -359,7 +424,7 @@ pub fn parse_ref(text: &str) -> Result<(Kind, &str), Error> {
         .find(|k| prefix(*k) == p)
         .ok_or_else(|| {
             invalid(
-                "a reference starts with `module:`, `inst:`, `net:`, `pin:`, `port:` or `ctree:`",
+                "a reference starts with `module:`, `inst:`, `net:`, `pin:`, `port:`, `ctree:` or `marker:`",
             )
         })?;
     if name.is_empty() {
@@ -385,8 +450,8 @@ pub fn live(d: &Design, kind: Kind, id: u32) -> bool {
                 && *d.ports.alive.get(id)
                 && module_live(d, d.ports.module.get(id).raw())
         }
-        // A node is not a row of a table; see `ctree.rs`.
-        Kind::CtreeNode => false,
+        // A node or a marker is not a row of a table; see `ctree.rs` and `markers.rs`.
+        Kind::CtreeNode | Kind::Marker => false,
     }
 }
 
@@ -399,7 +464,7 @@ pub fn rows(d: &Design, kind: Kind) -> u32 {
         Kind::Net => d.nets.len(),
         Kind::Pin => d.pins.len(),
         Kind::Port => d.ports.len(),
-        Kind::CtreeNode => 0,
+        Kind::CtreeNode | Kind::Marker => 0,
     }
 }
 
@@ -412,7 +477,7 @@ pub fn name_of(d: &Design, kind: Kind, id: u32) -> String {
         Kind::Net => net_name(d, NetId::new(id)),
         Kind::Pin => obj_name(d, Obj::Pin(PinId::new(id))),
         Kind::Port => obj_name(d, Obj::Port(PortId::new(id))),
-        Kind::CtreeNode => String::new(),
+        Kind::CtreeNode | Kind::Marker => String::new(),
     }
 }
 

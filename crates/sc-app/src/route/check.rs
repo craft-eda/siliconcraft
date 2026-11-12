@@ -2,13 +2,14 @@
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
+use std::sync::Arc;
 
 use sc_api::command::{Command, CommandKind, CommandMeta, Example, Registry as _, Stability};
 use sc_api::diag::Diagnostic;
 use sc_api::fact::Fact;
 use sc_drc::{Rule, Scope, Tech, Violation};
 use sc_io::IO0002;
-use sc_kernel::Ctx;
+use sc_kernel::{Ctx, Job};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -29,7 +30,7 @@ pub enum RequireParam {
 }
 
 /// The shapes `route.check` treats as its own.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ScopeParam {
     /// Regular wiring: a pair of shapes is checked when one of them is regular wiring.
@@ -38,6 +39,28 @@ pub enum ScopeParam {
     Wiring,
     /// Every shape, the pins and obstructions of cells too.
     All,
+}
+
+impl ScopeParam {
+    /// The name in the parameters: `routed`, `wiring` or `all`.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            ScopeParam::Routed => "routed",
+            ScopeParam::Wiring => "wiring",
+            ScopeParam::All => "all",
+        }
+    }
+
+    /// The scope of the checker.
+    #[must_use]
+    pub fn scope(self) -> Scope {
+        match self {
+            ScopeParam::Routed => Scope::Routed,
+            ScopeParam::Wiring => Scope::Wiring,
+            ScopeParam::All => Scope::All,
+        }
+    }
 }
 
 /// The parameters of `route.check`.
@@ -50,7 +73,7 @@ pub struct RouteCheckParams {
     /// The shapes that are checked: `routed`, `wiring` or `all`. There is no default.
     pub scope: ScopeParam,
     /// A file for every violation, one line each: code, rule, layer, the rectangle in DBU and
-    /// the owners.
+    /// the owners. A viewer server writes no file, so it refuses this (`APP1421`).
     #[serde(default)]
     pub violations_out: Option<String>,
 }
@@ -62,10 +85,23 @@ pub struct RuleCount {
     pub code: String,
     /// The rule kind.
     pub rule: String,
+    /// The name of the rule kind a viewer shows, `MetalSpacing`.
+    pub title: String,
     /// The violations.
     pub count: u64,
     /// The violations per layer, by layer name.
     pub layers: BTreeMap<String, u64>,
+}
+
+/// The violations on one layer.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct LayerCount {
+    /// The layer name.
+    pub layer: String,
+    /// `routing` or `cut`, or another kind of library layer.
+    pub kind: String,
+    /// The violations.
+    pub count: u64,
 }
 
 /// The output of `route.check`.
@@ -81,6 +117,18 @@ pub struct RouteCheckOut {
     pub violations: u64,
     /// The rule kinds with violations, in code order.
     pub rules: Vec<RuleCount>,
+    /// The layers with violations, in library order.
+    pub layers: Vec<LayerCount>,
+}
+
+/// What a check of the design found.
+pub(crate) struct Checked {
+    pub(crate) shapes: u64,
+    pub(crate) polygons: u64,
+    pub(crate) windows: u64,
+    pub(crate) violations: Vec<Violation>,
+    /// The notes and warnings of the technology, the shapes and the polygons, in order.
+    pub(crate) notes: Vec<Diagnostic>,
 }
 
 /// The shapes, polygons and windows checked and the violations of the design under `scope`.
@@ -89,22 +137,29 @@ pub(super) fn check_design(
     scope: Scope,
 ) -> Result<(u64, u64, u64, Vec<Violation>), Diagnostic> {
     let snap = ctx.db.snapshot();
-    let d = &snap.design;
+    let c = check_of(&snap.design, scope, &ctx.env.job)?;
+    for n in c.notes {
+        ctx.env.emit(n);
+    }
+    Ok((c.shapes, c.polygons, c.windows, c.violations))
+}
+
+/// The check of design `d` under `scope`.
+pub(crate) fn check_of(d: &sc_db::Design, scope: Scope, job: &Job) -> Result<Checked, Diagnostic> {
+    let mut notes = Vec::new();
     let Some(libs) = d.libs.as_deref() else {
         return Err(Diagnostic::new(
             sc_drc::codes::NO_LIBRARY,
             "the design has no library set",
         ));
     };
-    let (tech, notes) = Tech::new(
+    let (tech, tech_notes) = Tech::new(
         libs.layers(),
         libs.layer_rules(),
         libs.dbu_per_micron(),
         libs.manufacturing_grid(),
     );
-    for n in notes {
-        ctx.env.emit(n);
-    }
+    notes.extend(tech_notes);
     let supplies = sc_floorplan::pdn::supply::supply_pins(d)?;
     let supply = |_: u32, pin: &str| {
         supplies
@@ -113,18 +168,69 @@ pub(super) fn check_design(
             .map(|s| s.net.raw())
     };
     let (shapes, diags) = sc_drc::extract::shapes_of(d, libs, &supply)?;
-    for x in diags {
-        ctx.env.emit(x);
+    notes.extend(diags);
+    let t = sc_drc::check_tiled(tech, shapes, scope, job)?;
+    notes.extend(t.warnings);
+    Ok(Checked {
+        shapes: t.shapes,
+        polygons: t.polygons,
+        windows: t.windows,
+        violations: t.violations,
+        notes,
+    })
+}
+
+/// The counts per rule kind (in code order, those with violations) of `violations`, each with
+/// its counts per layer.
+pub(crate) fn rule_counts(libs: &sc_db::LibSet, violations: &[Violation]) -> Vec<RuleCount> {
+    let mut per: BTreeMap<Rule, BTreeMap<u16, u64>> = BTreeMap::new();
+    for v in violations {
+        *per.entry(v.rule).or_default().entry(v.layer).or_default() += 1;
     }
-    let t = sc_drc::check_tiled(tech, shapes, scope, &ctx.env.job)?;
-    for w in t.warnings {
-        ctx.env.emit(w);
+    per.into_iter()
+        .map(|(r, layers)| RuleCount {
+            code: r.code().as_str().to_owned(),
+            rule: r.name().to_owned(),
+            title: r.title().to_owned(),
+            count: layers.values().sum(),
+            layers: layers
+                .into_iter()
+                .map(|(l, n)| (layer_name(libs, l), n))
+                .collect(),
+        })
+        .collect()
+}
+
+/// The counts per layer of `violations`, in library order.
+pub(crate) fn layer_counts(libs: &sc_db::LibSet, violations: &[Violation]) -> Vec<LayerCount> {
+    let mut per: BTreeMap<u16, u64> = BTreeMap::new();
+    for v in violations {
+        *per.entry(v.layer).or_default() += 1;
     }
-    Ok((t.shapes, t.polygons, t.windows, t.violations))
+    per.into_iter()
+        .map(|(l, count)| LayerCount {
+            layer: layer_name(libs, l),
+            kind: layer_kind(libs, l).to_owned(),
+            count,
+        })
+        .collect()
+}
+
+/// The kind of library layer `l`: `routing`, `cut`, or another kind.
+pub(crate) fn layer_kind(libs: &sc_db::LibSet, l: u16) -> &'static str {
+    use sc_db::library::LayerKind;
+    match libs.layers().get(l as usize).map(|x| x.kind) {
+        Some(LayerKind::Routing) => "routing",
+        Some(LayerKind::Cut) => "cut",
+        Some(LayerKind::Masterslice) => "masterslice",
+        Some(LayerKind::Overlap) => "overlap",
+        Some(LayerKind::Implant) => "implant",
+        None => "unknown",
+    }
 }
 
 /// The name of library layer `l`.
-pub(super) fn layer_name(libs: &sc_db::LibSet, l: u16) -> String {
+pub(crate) fn layer_name(libs: &sc_db::LibSet, l: u16) -> String {
     libs.layers()
         .get(l as usize)
         .map_or_else(|| format!("#{l}"), |x| x.name.clone())
@@ -194,10 +300,12 @@ impl Command<Ctx> for RouteCheckCmd {
             &[],
         )
         .with_outputs(&["violations_out"])
+        .with_serving(sc_api::command::Serving::Job)
         .with_description(
             "Checks the shapes of the design against the routing rules of the library: shorts (`DRC0001`, cuts `DRC0002`), minimum width (`DRC0003`), metal spacing by width and parallel run length (`DRC0004`), end-of-line spacing (`DRC0005`), cut spacing (`DRC0006`), via enclosure (`DRC0007`), minimum area (`DRC0008`), minimum enclosed area (`DRC0009`), minimum step (`DRC0010`), the manufacturing grid (`DRC0011`), non-sufficient metal overlap (`DRC0012`), `LEF58` end-of-line spacing (`DRC0013`), end-of-line keep-out (`DRC0014`), corner spacing (`DRC0015`), rect only (`DRC0016`), cut class spacing (`DRC0017`) and enclosure (`DRC0018`) and minimum cut (`DRC0019`). The shapes are the regular and special wiring, the pins and obstructions of placed cells, the I/O pins and the routing blockages. A cell pin without a net belongs to the supply net that `floorplan.supply_nets` connects it to.\n\n\
             `scope` decides which shapes are the check's own: `routed` (regular wiring, the scope of the reference checker), `wiring` (regular and special wiring) or `all`. A pair of two shapes outside the scope is not checked, and a shape rule needs a part of the polygon in the scope. Stored rules that are not checked are notes (`DRC0101`).\n\n\
-            `require` is `clean` or `report`. With `clean`, each rule kind with violations is one error with its count and the first rectangles. With `report`, one note `DRC0090` gives the counts and the step succeeds. `violations_out` writes every violation. It changes nothing.",
+            `require` is `clean` or `report`. With `clean`, each rule kind with violations is one error with its count and the first rectangles. With `report`, one note `DRC0090` gives the counts and the step succeeds. `violations_out` writes every violation. It changes nothing.\n\n\
+            A viewer server runs the check of a scope once per content id, as the job `drc:<scope>` of the view: the first request starts it and is answered with the state of the job until the result is there, and later requests read that result. `design.find` lists its violations as the objects of kind `marker`. A served request may not write `violations_out` (`APP1421`).",
         )
         .with_examples(const { &[Example::flow(
             "Check a routed DEF",
@@ -222,22 +330,27 @@ params = { require = "report", scope = "routed" }
             "DRC0001", "DRC0002", "DRC0003", "DRC0004", "DRC0005", "DRC0006", "DRC0007",
             "DRC0008", "DRC0009", "DRC0010", "DRC0011", "DRC0012", "DRC0013", "DRC0014", "DRC0015",
             "DRC0016", "DRC0017", "DRC0018", "DRC0019", "DRC0090", "DRC0101", "DRC0102",
-            "DRC0103", "DRC0104", "DRC0105", "IO0002", "KRN0002", "KRN0003",
+            "DRC0103", "DRC0104", "DRC0105", "IO0002", "KRN0002", "KRN0003", "APP1421",
         ])
         .with_facts(&[Fact::Library, Fact::Netlist, Fact::Floorplan], &[], &[])
     }
 
-    #[allow(
-        clippy::too_many_lines,
-        reason = "the check, the file and the report in order"
-    )]
     fn run(&self, ctx: &mut Ctx, p: RouteCheckParams) -> Result<RouteCheckOut, Diagnostic> {
-        let scope = match p.scope {
-            ScopeParam::Routed => Scope::Routed,
-            ScopeParam::Wiring => Scope::Wiring,
-            ScopeParam::All => Scope::All,
-        };
-        let (n_shapes, n_polys, n_windows, violations) = check_design(ctx, scope)?;
+        // A served view hands over the result of its rule check of this scope; a session checks.
+        let served = ctx
+            .env
+            .served
+            .get(&crate::served::JobKey::Drc(p.scope).text())
+            .and_then(|m| Arc::clone(m).downcast::<super::served::DrcModel>().ok());
+        let own;
+        let (n_shapes, n_polys, n_windows, violations): (u64, u64, u64, &[Violation]) =
+            if let Some(m) = &served {
+                (m.shapes, m.polygons, m.windows, &m.violations)
+            } else {
+                let (shapes, polygons, windows, list) = check_design(ctx, p.scope.scope())?;
+                own = list;
+                (shapes, polygons, windows, &own)
+            };
         let snap = ctx.db.snapshot();
         let d = &snap.design;
         let Some(libs) = d.libs.as_deref() else {
@@ -246,53 +359,41 @@ params = { require = "report", scope = "routed" }
                 "the design has no library set",
             ));
         };
-        let layer_name = |l: u16| layer_name(libs, l);
         if let Some(path) = &p.violations_out {
-            std::fs::write(path, violations_text(d, libs, &violations))
+            std::fs::write(path, violations_text(d, libs, violations))
                 .map_err(|e| Diagnostic::new(IO0002, format!("cannot write {path}: {e}")))?;
         }
-        let mut rules = Vec::new();
-        for r in Rule::ALL {
-            let of: Vec<&Violation> = violations.iter().filter(|v| v.rule == r).collect();
-            if of.is_empty() {
-                continue;
-            }
-            let mut layers: BTreeMap<String, u64> = BTreeMap::new();
-            for v in &of {
-                *layers.entry(layer_name(v.layer)).or_default() += 1;
-            }
-            rules.push(RuleCount {
-                code: r.code().as_str().to_owned(),
-                rule: r.name().to_owned(),
-                count: of.len() as u64,
-                layers,
-            });
+        let rules = rule_counts(libs, violations);
+        for r in &rules {
             #[allow(clippy::cast_precision_loss, reason = "a count")]
             ctx.env
                 .events
-                .metric(None, &format!("route.check.{}", r.name()), of.len() as f64);
-            if p.require == RequireParam::Clean {
-                let first: Vec<String> = of
-                    .iter()
-                    .take(LISTED)
-                    .map(|v| {
-                        format!(
-                            "{} ({}, {}) ({}, {})",
-                            layer_name(v.layer),
-                            v.rect.lo.x,
-                            v.rect.lo.y,
-                            v.rect.hi.x,
-                            v.rect.hi.y
-                        )
-                    })
-                    .collect();
+                .metric(None, &format!("route.check.{}", r.rule), r.count as f64);
+        }
+        if p.require == RequireParam::Clean {
+            // The first rectangles of each rule kind, in one pass over the list.
+            let mut first: BTreeMap<Rule, Vec<String>> = BTreeMap::new();
+            for v in violations {
+                let f = first.entry(v.rule).or_default();
+                if f.len() < LISTED {
+                    f.push(format!(
+                        "{} ({}, {}) ({}, {})",
+                        layer_name(libs, v.layer),
+                        v.rect.lo.x,
+                        v.rect.lo.y,
+                        v.rect.hi.x,
+                        v.rect.hi.y
+                    ));
+                }
+            }
+            for (r, c) in first.into_iter().zip(&rules) {
                 ctx.env.emit(Diagnostic::new(
-                    r.code(),
+                    r.0.code(),
                     format!(
                         "{} {} violations; first: {}",
-                        of.len(),
-                        r.name(),
-                        first.join(", ")
+                        c.count,
+                        r.0.name(),
+                        r.1.join(", ")
                     ),
                 ));
             }
@@ -320,7 +421,18 @@ params = { require = "report", scope = "routed" }
             polygons: n_polys,
             windows: n_windows,
             violations: violations.len() as u64,
+            layers: layer_counts(libs, violations),
             rules,
         })
+    }
+
+    fn served_job(&self, p: &RouteCheckParams) -> Result<Option<String>, Diagnostic> {
+        if p.violations_out.is_some() {
+            return Err(Diagnostic::new(
+                crate::codes::SERVED_NO_FILE,
+                "a served view writes no file; leave out `violations_out`",
+            ));
+        }
+        Ok(Some(crate::served::JobKey::Drc(p.scope).text()))
     }
 }

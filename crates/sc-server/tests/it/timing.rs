@@ -180,7 +180,7 @@ pub(crate) fn get(server: &Running, path: &str) -> (u16, Value) {
 }
 
 pub(crate) fn state_of(server: &Running) -> Value {
-    get(server, &format!("/v1/{}/timing/state", server.cid)).1
+    get(server, &format!("/v1/{}/job/timing/state", server.cid)).1
 }
 
 pub(crate) fn wait_for(server: &Running, want: &str) -> Vec<String> {
@@ -294,7 +294,7 @@ fn a_cancelled_build_cannot_write_its_result() {
     let server = serve(dir.path(), &checkpoint(&ctx, dir.path()));
     let cid = server.cid.clone();
     // Nothing runs: nothing to cancel.
-    let (status, v) = call(&server, true, &format!("/v1/{cid}/timing/cancel"));
+    let (status, v) = call(&server, true, &format!("/v1/{cid}/job/timing/cancel"));
     assert_eq!(
         (status, &v["cancelled"], v["state"]["state"].as_str()),
         (200, &json!(false), Some("not_run"))
@@ -302,7 +302,7 @@ fn a_cancelled_build_cannot_write_its_result() {
     gate::arm();
     let _ = get(&server, &format!("/v1/{cid}/cmd/timing.summary"));
     wait_reached(1);
-    let (_, v) = call(&server, true, &format!("/v1/{cid}/timing/cancel"));
+    let (_, v) = call(&server, true, &format!("/v1/{cid}/job/timing/cancel"));
     assert_eq!(v["cancelled"], true, "{v}");
     assert_eq!(
         (v["state"]["state"].as_str(), v["state"]["short"].as_str()),
@@ -334,8 +334,8 @@ fn a_rerun_after_a_cancel_waits_for_the_first_build_and_keeps_only_its_own_resul
     gate::arm();
     let _ = get(&server, &format!("/v1/{cid}/cmd/timing.summary"));
     wait_reached(1);
-    let _ = call(&server, true, &format!("/v1/{cid}/timing/cancel"));
-    let (status, v) = call(&server, true, &format!("/v1/{cid}/timing/rerun"));
+    let _ = call(&server, true, &format!("/v1/{cid}/job/timing/cancel"));
+    let (status, v) = call(&server, true, &format!("/v1/{cid}/job/timing/rerun"));
     assert_eq!(
         (status, v["state"]["state"].as_str()),
         (200, Some("running")),
@@ -381,7 +381,7 @@ fn a_panic_while_a_request_holds_the_timer_is_a_failed_state_until_a_rerun() {
         "{v}"
     );
     // A rerun builds a new timer and the requests work again.
-    let _ = call(&server, true, &format!("/v1/{cid}/timing/rerun"));
+    let _ = call(&server, true, &format!("/v1/{cid}/job/timing/rerun"));
     wait_for(&server, "ready");
     assert_eq!(paths(&server, json!({"check": "setup", "count": 1})).0, 200);
 }
@@ -399,7 +399,7 @@ fn a_panic_of_the_build_is_a_failed_state() {
     assert_eq!(v["short"], "internal");
     assert!(v["line"].as_str().unwrap().contains("panicked"), "{v}");
     // A rerun builds again.
-    let _ = call(&server, true, &format!("/v1/{cid}/timing/rerun"));
+    let _ = call(&server, true, &format!("/v1/{cid}/job/timing/rerun"));
     wait_for(&server, "ready");
 }
 
@@ -819,7 +819,7 @@ fn a_reply_over_the_byte_limit_is_413() {
     assert_eq!((status, code(&v)), (413, Some("too_large")), "{v}");
     // The state and a small page fit.
     assert_eq!(
-        get(&server, &format!("/v1/{}/timing/state", server.cid)).0,
+        get(&server, &format!("/v1/{}/job/timing/state", server.cid)).0,
         200
     );
     let (status, v) = paths(
@@ -893,7 +893,7 @@ fn a_design_without_constraints_is_unavailable_with_its_code() {
     let cid = server.cid.clone();
     let _ = paths(&server, json!({"check": "setup", "count": 1}));
     wait_for(&server, "unavailable");
-    let (status, v) = get(&server, &format!("/v1/{cid}/timing/state"));
+    let (status, v) = get(&server, &format!("/v1/{cid}/job/timing/state"));
     assert_eq!(status, 200);
     assert_eq!(v["state"], "unavailable");
     assert_eq!(v["code"], "APP1411");
@@ -911,7 +911,7 @@ fn a_design_without_constraints_is_unavailable_with_its_code() {
         (409, Some("unavailable"), Some("APP1411"))
     );
     // The state stays: a rerun does not turn it into a build.
-    let (_, v) = call(&server, true, &format!("/v1/{cid}/timing/rerun"));
+    let (_, v) = call(&server, true, &format!("/v1/{cid}/job/timing/rerun"));
     assert_eq!(v["state"]["state"], "unavailable");
 }
 
@@ -938,7 +938,7 @@ fn a_design_without_a_library_set_is_unavailable_with_its_code() {
     let cid = server.cid.clone();
     let _ = get(&server, &format!("/v1/{cid}/cmd/timing.summary"));
     wait_for(&server, "unavailable");
-    let (_, v) = get(&server, &format!("/v1/{cid}/timing/state"));
+    let (_, v) = get(&server, &format!("/v1/{cid}/job/timing/state"));
     assert_eq!(v["code"], "TIM0108", "{v}");
 }
 
@@ -948,13 +948,13 @@ fn a_stale_content_id_is_not_found() {
     let ck = write_checkpoint(dir.path());
     let server = serve(dir.path(), &ck);
     let other = "0".repeat(64);
-    for path in ["timing/state", "cmd/timing.summary"] {
+    for path in ["job/timing/state", "cmd/timing.summary"] {
         let (status, v) = get(&server, &format!("/v1/{other}/{path}"));
         assert_eq!((status, code(&v)), (404, Some("not_found")), "{path}");
     }
-    let (status, _) = call(&server, true, &format!("/v1/{other}/timing/cancel"));
+    let (status, _) = call(&server, true, &format!("/v1/{other}/job/timing/cancel"));
     assert_eq!(status, 404);
-    let (status, v) = get(&server, &format!("/v1/{}/timing/nothing", server.cid));
+    let (status, v) = get(&server, &format!("/v1/{}/job/timing/nothing", server.cid));
     assert_eq!((status, code(&v)), (404, Some("not_found")));
     // The routes that gave the summary and the paths are gone: the commands give them.
     for path in [
@@ -1121,7 +1121,7 @@ fn the_clock_tree_layer_is_a_group_of_the_tile_route_named_by_the_build() {
     // serves (the lost one serves nothing in between).
     gate::panic_while_leased();
     assert_eq!(tile(&group, 0, 0, 0).0, 404);
-    let _ = call(&server, true, &format!("/v1/{cid}/timing/rerun"));
+    let _ = call(&server, true, &format!("/v1/{cid}/job/timing/rerun"));
     wait_for(&server, "ready");
     let next = state_of(&server)["build"].as_u64().unwrap();
     assert!(next > build);

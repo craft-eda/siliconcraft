@@ -11,6 +11,10 @@ pub(crate) mod groute;
 mod guides;
 mod pin_access;
 mod read_guides;
+pub mod served;
+
+pub use check::ScopeParam;
+pub(crate) use check::layer_name;
 
 /// Adds the routing commands and their knobs to `reg`.
 pub(crate) fn add_all(reg: &mut Registry) {

@@ -492,7 +492,7 @@ fn err(code: sc_api::diag::Code, message: String) -> Diagnostic {
     Diagnostic::new(code, message)
 }
 
-/// Checks that a servable command is a query that writes no file.
+/// Checks that a servable command is a query that writes no file when it is served.
 fn check_serving(id: &str, meta: &CommandMeta) -> Option<Diagnostic> {
     if meta.servable() && meta.kind != CommandKind::Query {
         return Some(err(
@@ -500,7 +500,10 @@ fn check_serving(id: &str, meta: &CommandMeta) -> Option<Diagnostic> {
             format!("command `{id}` is servable but is not a query"),
         ));
     }
-    if meta.servable() && !meta.outputs.is_empty() {
+    // A command served on a job refuses its file parameters when it is served
+    // (`Command::served_job`), so it may name outputs for a session.
+    if meta.servable() && meta.serving != sc_api::command::Serving::Job && !meta.outputs.is_empty()
+    {
         return Some(err(
             codes::SERVABLE_WRITES,
             format!("command `{id}` is servable but writes files"),

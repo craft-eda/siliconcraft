@@ -57,6 +57,9 @@ pub enum KindParam {
     /// A node of a clock tree of the record: asked for by `ctree:<tree>/<node>`, listed with
     /// `under`.
     CtreeNode,
+    /// A marker of a rule check: asked for by `marker:<scope>/<n>`, listed with `under`
+    /// (`drc:<scope>`) and the marker filters.
+    Marker,
 }
 
 impl From<KindParam> for Kind {
@@ -68,6 +71,7 @@ impl From<KindParam> for Kind {
             KindParam::Pin => Kind::Pin,
             KindParam::Port => Kind::Port,
             KindParam::CtreeNode => Kind::CtreeNode,
+            KindParam::Marker => Kind::Marker,
         }
     }
 }
@@ -456,6 +460,19 @@ pub struct FindParams {
     /// would answer; the default is far above.
     #[serde(default)]
     pub work: Option<u64>,
+    /// `marker` only: the rule kind, by its short name (`metal_spacing`, as `route.check` gives
+    /// it).
+    #[serde(default)]
+    pub rule: Option<String>,
+    /// `marker` only: the layer, by name.
+    #[serde(default)]
+    pub layer: Option<String>,
+    /// `marker` only: a net or an instance (`net:` or `inst:` and the name); the markers it owns.
+    #[serde(default)]
+    pub owner: Option<String>,
+    /// `marker` only: a box `[x0, y0, x1, y1]` in DBU; the markers that touch it.
+    #[serde(default)]
+    pub within: Option<[i32; 4]>,
 }
 
 /// The output of `design.find`.
@@ -573,6 +590,74 @@ fn node_fields(
     }))
 }
 
+/// `design.find` of kind `marker`: one kind, no name pattern, a page of the check of `under`.
+fn find_markers(
+    ctx: &Ctx,
+    snap: &sc_db::Snapshot,
+    p: &FindParams,
+    kinds: &[Kind],
+    filter: &super::markers::MarkerFilter<'_>,
+    limits: &Limits,
+) -> Result<FindOutput, Diagnostic> {
+    if kinds.len() != 1 {
+        return Err(Diagnostic::new(
+            INSPECT_INVALID,
+            "`marker` cannot be asked with other kinds: it has its own order, that of the check",
+        ));
+    }
+    if p.name.is_some() || p.match_mode != MatchParam::Glob {
+        return Err(Diagnostic::new(
+            INSPECT_INVALID,
+            "`marker` has no name pattern: filter by `rule`, `layer`, `owner` and `within`",
+        ));
+    }
+    let d = &snap.design;
+    let names = Names::of(ctx, snap);
+    let built = names.built(d).map_err(|e| diag(&e))?;
+    let size = super::page_limit(page_size(p.limit), limits).map_err(|e| diag(&e))?;
+    let page = super::markers::find(
+        ctx,
+        d,
+        built,
+        p.under.as_deref(),
+        p.after.as_deref(),
+        size,
+        p.count,
+        filter,
+    )?;
+    let scope = page.model.scope;
+    Ok(FindOutput {
+        items: page
+            .items
+            .iter()
+            .map(|&i| {
+                let name = super::markers::name(scope, i);
+                ItemOut {
+                    kind: Kind::Marker.name().to_owned(),
+                    id: i,
+                    reference: ref_text(Kind::Marker, &name),
+                    name,
+                    module: None,
+                    score: None,
+                    positions: Vec::new(),
+                    fields: super::markers::fields(d, built, &page.model, i, &|k| {
+                        p.fields.iter().any(|w| w == k)
+                    })
+                    .into_iter()
+                    .map(|(k, v)| FieldOut {
+                        name: k.to_owned(),
+                        value: v,
+                    })
+                    .collect(),
+                }
+            })
+            .collect(),
+        next: page.next,
+        count: page.count,
+        cut: false,
+    })
+}
+
 pub(super) struct FindCmd;
 
 impl Command<Ctx> for FindCmd {
@@ -584,7 +669,7 @@ impl Command<Ctx> for FindCmd {
             "design.find",
             "Find objects of the design by kind and name pattern",
             "Lists the live modules, instances, nets, pins and ports whose full name matches a pattern, or counts them. `kind` is one kind or a list (all without it); `name` is an SDC pattern with `*` and `?` and `\\` as the escape. A name without a wildcard is one lookup in the name index of the design, `lsu*` walks only the names under that prefix, and `*lsu*` walks the whole index, in parallel by key range, under the work budget. The names are the full names of the netlist: a flat design stores `a/b/c` as one name, a hierarchical one gives the path of instance names from the top module; a pin is `instance/pin`.\n\n\
-            The order is by kind (module, instance, net, pin, port) and then by name in byte order. A page has at most 1000 items (100 without `limit`); `after` is the cursor of the previous page, the `next` of its answer, which is the reference of its last item, so it stays valid while the design does not change. `count` gives the number of matches and no items. A walk that needs more than `work` keys and transitions (or the bound of the server) is stopped with `APP1417`, never answered slowly. A whole name that two objects have is `APP1418` (a pattern lists both objects). A pattern whose automaton would be too large is `APP1415`; a design too large for the name index is `APP1419`. `fuzzy` takes neither a cursor nor `count`. A parameter above a limit is `APP1415`, never clamped. With `match` `fuzzy` the name is typed text: its characters in order anywhere in the full name, ignoring case unless it has an upper-case letter, scored with the matcher of the Helix editor (`nucleo-matcher`, which prefers matches at the start of a word and after a `/`); the answer is the best `limit` matches, best first, each with its `score` and the `positions` of the matched characters, and `cut` says that the work budget stopped the walk. The fields of each kind are in the design field reference. The kind `ctree_node` lists the nodes of one clock tree (`under` is `ctree:<tree>`) in the order of the record, a parent before its children, with the same pages and cursor; it needs `under`, takes no name pattern and no other kind. `fields` adds named fields of the kind to each item, so a page of a table asks for its columns in the same request. Arrivals are not here: the timer is asked with `timing.clock_latency` for the pins of a page.\n\n\
+            The order is by kind (module, instance, net, pin, port) and then by name in byte order. A page has at most 1000 items (100 without `limit`); `after` is the cursor of the previous page, the `next` of its answer, which is the reference of its last item, so it stays valid while the design does not change. `count` gives the number of matches and no items. A walk that needs more than `work` keys and transitions (or the bound of the server) is stopped with `APP1417`, never answered slowly. A whole name that two objects have is `APP1418` (a pattern lists both objects). A pattern whose automaton would be too large is `APP1415`; a design too large for the name index is `APP1419`. `fuzzy` takes neither a cursor nor `count`. A parameter above a limit is `APP1415`, never clamped. With `match` `fuzzy` the name is typed text: its characters in order anywhere in the full name, ignoring case unless it has an upper-case letter, scored with the matcher of the Helix editor (`nucleo-matcher`, which prefers matches at the start of a word and after a `/`); the answer is the best `limit` matches, best first, each with its `score` and the `positions` of the matched characters, and `cut` says that the work budget stopped the walk. The fields of each kind are in the design field reference. The kind `ctree_node` lists the nodes of one clock tree (`under` is `ctree:<tree>`) in the order of the record, a parent before its children, with the same pages and cursor; it needs `under`, takes no name pattern and no other kind. `fields` adds named fields of the kind to each item, so a page of a table asks for its columns in the same request. Arrivals are not here: the timer is asked with `timing.clock_latency` for the pins of a page. The kind `marker` lists the violations of a rule check (`under` is `drc:<scope>`, the scope of `route.check`) in the order of the check, with the same pages, cursor and `count`; it takes no name pattern and no other kind, and filters by `rule` (the short name of the rule kind), `layer`, `owner` (a `net:` or `inst:` reference) and `within` (a box in DBU), which apply to no other kind. A served view lists the markers of its job `drc:<scope>` and answers `APP1422` until that check is ready; a session checks the design for the call.\n\n\
             The viewer server runs the command on a served checkpoint; it changes nothing.",
         )
         .with_examples(const { &[
@@ -594,8 +679,8 @@ impl Command<Ctx> for FindCmd {
             ctree_example!("Page the nodes of a clock tree with their columns", "design.find", "{ kind = \"ctree_node\", under = \"ctree:0\", limit = 4, fields = [\"role\", \"pin\", \"level\"] }"),
         ] })
         .with_see_also(&["design.object"])
-        .with_diagnostics(&["APP1415", "APP1417", "APP1418", "APP1419"])
-        .with_plain_strings(&["name", "after", "under", "fields"])
+        .with_diagnostics(&["APP1415", "APP1416", "APP1417", "APP1418", "APP1419", "APP1422"])
+        .with_plain_strings(&["name", "after", "under", "fields", "rule", "layer", "owner"])
     }
 
     fn run(&self, ctx: &mut Ctx, p: FindParams) -> Result<FindOutput, Diagnostic> {
@@ -604,6 +689,16 @@ impl Command<Ctx> for FindCmd {
         let bound = ctx.env.query_limits.map_or(DEFAULT_WORK, |q| q.max_work);
         let kinds: Vec<Kind> = p.kind.iter().map(|k| Kind::from(*k)).collect();
         check_fields(&kinds, &p.fields)?;
+        let filter = super::markers::MarkerFilter {
+            rule: p.rule.as_deref(),
+            layer: p.layer.as_deref(),
+            owner: p.owner.as_deref(),
+            within: p.within,
+        };
+        if kinds.contains(&Kind::Marker) {
+            return find_markers(ctx, &snap, &p, &kinds, &filter, &limits);
+        }
+        super::markers::no_filters(&filter)?;
         let q = FindQuery {
             mode: match p.match_mode {
                 MatchParam::Glob => Mode::Glob,
@@ -774,6 +869,82 @@ pub struct ObjectOut {
     /// With `path`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub path: Option<Vec<EntryOut>>,
+    /// A marker: its owners, in the order of the check.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub owners: Option<Vec<MarkerOwnerOut>>,
+}
+
+/// An owner of a marker.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct MarkerOwnerOut {
+    /// `net` or `instance` for an object of the design; `io_pin`, `supply` or `blockage` else.
+    pub kind: String,
+    /// The typed reference of a net or an instance.
+    #[serde(rename = "ref")]
+    pub reference: Option<String>,
+    /// The full name, or a description in parentheses.
+    pub name: String,
+}
+
+/// `design.object` of a marker: its rectangle, its fields and its owners.
+fn marker_object(
+    ctx: &Ctx,
+    snap: &sc_db::Snapshot,
+    p: &ObjectParams,
+    asked: &str,
+) -> Result<ObjectOut, Diagnostic> {
+    if let Some(part) = p.include.first() {
+        return Err(wrong_kind(
+            match part {
+                IncludeParam::Connections => "connections",
+                IncludeParam::Pins => "pins",
+                IncludeParam::Children => "children",
+                IncludeParam::Path => "path",
+                IncludeParam::Shapes => "shapes",
+            },
+            Kind::Marker,
+        ));
+    }
+    let d = &snap.design;
+    let (model, scope, n) = super::markers::target(ctx, asked)?;
+    let names = Names::of(ctx, snap);
+    let built = names.built(d).map_err(|e| diag(&e))?;
+    let v = &model.violations[n as usize];
+    let name = super::markers::name(scope, n);
+    Ok(ObjectOut {
+        kind: Kind::Marker.name().to_owned(),
+        id: n,
+        reference: ref_text(Kind::Marker, &name),
+        name,
+        has_children: false,
+        rect: Some([v.rect.lo.x, v.rect.lo.y, v.rect.hi.x, v.rect.hi.y]),
+        fields: super::markers::fields(d, built, &model, n, &|_| true)
+            .into_iter()
+            .map(|(k, v)| FieldOut {
+                name: k.to_owned(),
+                value: v,
+            })
+            .collect(),
+        connections: None,
+        pins: None,
+        children: None,
+        shapes: None,
+        path: None,
+        owners: Some(
+            v.owners
+                .iter()
+                .flatten()
+                .map(|o| {
+                    let (kind, reference, name) = super::markers::owner_out(d, built, *o);
+                    MarkerOwnerOut {
+                        kind,
+                        reference,
+                        name,
+                    }
+                })
+                .collect(),
+        ),
+    })
 }
 
 /// The object a request names: `ref`, or `kind` and `id`, or the top module; with the name the
@@ -790,6 +961,9 @@ fn target(
             if kind == Kind::CtreeNode {
                 return ctree_target(d, name);
             }
+            if kind == Kind::Marker {
+                return Ok((Kind::Marker, 0, Some(name.to_owned())));
+            }
             Names::of(ctx, snap)
                 .built(d)
                 .and_then(|b| b.get(kind, name))
@@ -797,6 +971,9 @@ fn target(
         }
         (None, Some(KindParam::CtreeNode), Some(_)) => Err(super::invalid(
             "a clock tree node is asked for by `ref`, `ctree:<tree>/<node>`, not by `kind` and `id`",
+        )),
+        (None, Some(KindParam::Marker), Some(_)) => Err(super::invalid(
+            "a marker is asked for by `ref`, `marker:<scope>/<n>`, not by `kind` and `id`",
         )),
         (None, Some(k), Some(id)) => Ok((Kind::from(k), id, None)),
         (None, None, None) => d
@@ -889,6 +1066,7 @@ fn ctree_object(
         children: None,
         shapes: None,
         path: None,
+        owners: None,
     };
     if want(IncludeParam::Children) {
         let size = usize::try_from(p.limit.unwrap_or(DEFAULT_PAGE)).unwrap_or(usize::MAX);
@@ -977,7 +1155,7 @@ impl Command<Ctx> for ObjectCmd {
         meta(
             "design.object",
             "Describe one object of the design with the parts you ask for",
-            "Gives the properties of one module, instance, net, pin or port: kind, row, name, typed reference, the box of a placed instance with a library master, and the fields of its kind (see the design field reference). The object is a typed reference `ref` (`inst:u0`, `net:clk`, `pin:u0/A`, `port:d[3]`, `module:top`), or `kind` and `id`, or the top module without any of them. An object that does not exist is `APP1416`. A clock tree node is `ctree:<tree>/<node>` (`ctree:<tree>` is its root): its fields are in the field reference, `children` gives the nodes below it (a page, each with its fields) and `path` the nodes from the root to it, bounded by the depth of the tree.\n\n\
+            "Gives the properties of one module, instance, net, pin or port: kind, row, name, typed reference, the box of a placed instance with a library master, and the fields of its kind (see the design field reference). The object is a typed reference `ref` (`inst:u0`, `net:clk`, `pin:u0/A`, `port:d[3]`, `module:top`), or `kind` and `id`, or the top module without any of them. An object that does not exist is `APP1416`. A clock tree node is `ctree:<tree>/<node>` (`ctree:<tree>` is its root): its fields are in the field reference, `children` gives the nodes below it (a page, each with its fields) and `path` the nodes from the root to it, bounded by the depth of the tree. A marker of a rule check is `marker:<scope>/<n>`: its rectangle, its fields (the rule kind, the layer, the measured and the required value) and its `owners` with their references; it takes no part. On a served view it is `APP1422` until the check of the scope is ready.\n\n\
             `include` adds parts, one or a list: `connections` (an instance: for each of its pins the net and the other endpoints of the net with places, nearest first, at most `nearest` of them, with `others_total`, `cut` and the box of the net), `pins` (a net: its pins and ports with place, direction and the box of the instance), `children` (a module or an instance of a module: the instances in it, each with `has_children`) and `shapes` (a net: its wires and vias as the rectangles of the tiles, with `within` only those that touch the box, `cut` when more matched than `limit`). A part that does not apply to the kind is `APP1415`.\n\n\
             `connections`, `pins` and `children` are pages: `limit` rows (100 without it, at most 1000) from the cursor `after`, which must be 0 when more than one of them is asked. With only `shapes`, `limit` is the most rectangles (50000 without it). A request above a limit is `APP1415`, never clamped.\n\n\
             The viewer server runs the command on a served checkpoint; it changes nothing.",
@@ -988,7 +1166,7 @@ impl Command<Ctx> for ObjectCmd {
             ctree_example!("Describe a clock tree node with its children and its path to the root", "design.object", "{ ref = \"ctree:0/1\", include = [\"children\", \"path\"] }"),
         ] })
         .with_see_also(&["design.find"])
-        .with_diagnostics(&["APP1415", "APP1416", "APP1418", "APP1419"])
+        .with_diagnostics(&["APP1415", "APP1416", "APP1418", "APP1419", "APP1422"])
         .with_plain_strings(&["ref"])
     }
 
@@ -1003,6 +1181,9 @@ impl Command<Ctx> for ObjectCmd {
         let (kind, id, asked) = target(ctx, &snap, &p)?;
         if kind == Kind::CtreeNode {
             return ctree_object(d, &p, id, asked.as_deref().unwrap_or("0/0"), &limits);
+        }
+        if kind == Kind::Marker {
+            return marker_object(ctx, &snap, &p, asked.as_deref().unwrap_or_default());
         }
         let props = super::properties(d, kind, id, &limits).map_err(|e| diag(&e))?;
         // The full name needs the index; when it cannot be built the answer is its error.
@@ -1055,6 +1236,7 @@ impl Command<Ctx> for ObjectCmd {
             children: None,
             shapes: None,
             path: None,
+            owners: None,
         };
         if want(IncludeParam::Connections) {
             if kind != Kind::Instance {

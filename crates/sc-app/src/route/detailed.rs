@@ -17,7 +17,7 @@ use sc_api::knob::Knobs as _;
 use sc_core::id::{InstId, LayerId, NetId};
 use sc_db::library::PinUse;
 use sc_db::{Design, LibSet, RouteKind, RouteShape, RouteStatus, Seg, TrackDir, Via, ViaRef};
-use sc_drc::{Class, Owner, Rule, Scope, Shape, Store, Tech, Violation};
+use sc_drc::{Class, Owner, Scope, Shape, Store, Tech};
 use sc_io::IO0002;
 use sc_kernel::Ctx;
 use sc_route::access::{AccessOptions, AccessResult, NO_VIA, Selection, analyse};
@@ -29,7 +29,7 @@ use sc_route::{RouteDetailedKnobs, RoutePinAccessKnobs};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::check::{RuleCount, check_design, layer_name, violations_text};
+use super::check::{RuleCount, check_design, layer_name, rule_counts, violations_text};
 use super::groute::{GROUTE, Groute};
 use super::pin_access::{Built, build, inst_name};
 use crate::registry::Registry;
@@ -776,23 +776,7 @@ params = { }
             std::fs::write(path, t)
                 .map_err(|e| Diagnostic::new(IO0002, format!("cannot write {path}: {e}")))?;
         }
-        let mut rules = Vec::new();
-        for rule in Rule::ALL {
-            let of: Vec<&Violation> = violations.iter().filter(|v| v.rule == rule).collect();
-            if of.is_empty() {
-                continue;
-            }
-            let mut layers: BTreeMap<String, u64> = BTreeMap::new();
-            for v in &of {
-                *layers.entry(layer_name(&libs, v.layer)).or_default() += 1;
-            }
-            rules.push(RuleCount {
-                code: rule.code().as_str().to_owned(),
-                rule: rule.name().to_owned(),
-                count: of.len() as u64,
-                layers,
-            });
-        }
+        let rules = rule_counts(&libs, &violations);
         if !violations.is_empty() {
             let counts: Vec<String> = rules
                 .iter()

@@ -55,9 +55,10 @@ pub(crate) struct View {
     pub(crate) net_index: Arc<sc_app::inspect::LazyNetIndex>,
     /// The names of the view, built by the first query that needs one.
     pub(crate) object_index: Arc<sc_app::inspect::ObjectIndex>,
-    /// The timer of this view, built on the first timing request. It dies with the view, and a
-    /// build that is running is cancelled when the view stops being the current one.
-    pub(crate) timing: crate::timing::ViewTiming,
+    /// The jobs of this view (the timer, the rule check of each scope), each built on the first
+    /// request that needs it. They die with the view, and a build that is running is cancelled
+    /// when the view stops being the current one.
+    pub(crate) jobs: crate::job::Jobs,
     /// The knobs of the view: its timer is built with them and its commands run with them.
     pub(crate) knobs: Arc<sc_api::knob::KnobValues>,
 }
@@ -83,7 +84,7 @@ impl View {
             asked: Mutex::new(Clock::now()),
             net_index: Arc::default(),
             object_index: Arc::default(),
-            timing: crate::timing::ViewTiming::new(epoch, Arc::clone(&knobs)),
+            jobs: crate::job::Jobs::new(epoch, &knobs),
             knobs,
         }
     }
@@ -242,7 +243,7 @@ impl Hub {
         let old = std::mem::replace(&mut views.current, next);
         old.touch();
         // The content id switched: a build for the old one is not wanted any more.
-        old.timing.retire();
+        old.jobs.retire();
         views.previous = Some(old);
         drop(views);
         self.epoch.send_replace(epoch);

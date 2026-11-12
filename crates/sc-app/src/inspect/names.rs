@@ -372,7 +372,7 @@ struct Entry {
 fn name_bytes(d: &Design, kind: Kind, row: u32, out: &mut Vec<u8>) {
     match kind {
         // Not in the name index.
-        Kind::CtreeNode => {}
+        Kind::CtreeNode | Kind::Marker => {}
         Kind::Module => {
             out.extend_from_slice(d.names.get(d.modules.name.get(row).raw()).as_bytes());
         }
@@ -395,7 +395,7 @@ fn name_bytes(d: &Design, kind: Kind, row: u32, out: &mut Vec<u8>) {
 /// The module whose paths prefix the name of the object.
 fn scope(d: &Design, kind: Kind, row: u32) -> Option<u32> {
     Some(match kind {
-        Kind::Module | Kind::CtreeNode => return None,
+        Kind::Module | Kind::CtreeNode | Kind::Marker => return None,
         Kind::Instance => d.insts.parent.get(row).raw(),
         Kind::Net => d.nets.parent.get(row).raw(),
         Kind::Port => d.ports.module.get(row).raw(),

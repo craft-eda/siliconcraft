@@ -82,6 +82,10 @@ pub struct Env {
     /// The timer of a served view. The viewer server puts an `Arc<sc_app::served_timing::TimerModel>`
     /// here; the timing commands use it instead of building one. This crate cannot name the type.
     pub timer: Option<Arc<dyn Any + Send + Sync>>,
+    /// The results of the served jobs of a view that are ready, by job key (`drc:all`, for
+    /// example). The viewer server puts them here; a command served on a job reads its result
+    /// from here. A session leaves it empty. This crate cannot name the types.
+    pub served: BTreeMap<String, Arc<dyn Any + Send + Sync>>,
     /// The bounds the viewer server puts on a query command: the command refuses a request above
     /// them. A session leaves it `None`, so the command line has none.
     pub query_limits: Option<QueryLimits>,

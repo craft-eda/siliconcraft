@@ -146,7 +146,7 @@ impl From<Error> for FindError {
 /// The module name of an object for the item, when it has one.
 fn module_of(d: &Design, kind: Kind, id: u32, limits: &Limits) -> Option<String> {
     let m = match kind {
-        Kind::Module | Kind::CtreeNode => return None,
+        Kind::Module | Kind::CtreeNode | Kind::Marker => return None,
         Kind::Instance => d.insts.parent.get(id).raw(),
         Kind::Net => d.nets.parent.get(id).raw(),
         Kind::Pin => d.insts.parent.get(d.pins.inst.get(id).raw()).raw(),

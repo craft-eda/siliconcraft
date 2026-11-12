@@ -780,18 +780,18 @@ impl Api {
         }
     }
 
-    /// `GET /v1/{cid}/timing/state`.
+    /// `GET /v1/{cid}/job/timing/state`.
     ///
     /// # Errors
     /// [`Fail`].
     pub fn timing_state(&self, cid: &str) -> Result<StateWire, Fail> {
-        self.json("GET", &format!("/v1/{cid}/timing/state"), None)
+        self.json("GET", &format!("/v1/{cid}/job/timing/state"), None)
     }
 
     fn timing_post(&self, cid: &str, action: &str) -> Result<StateWire, Fail> {
         let v: Value = self.json(
             "POST",
-            &format!("/v1/{cid}/timing/{action}"),
+            &format!("/v1/{cid}/job/timing/{action}"),
             Some(&json!({})),
         )?;
         Ok(state_of(&v["state"]))

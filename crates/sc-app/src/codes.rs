@@ -254,6 +254,10 @@ pub const INSPECT_AMBIGUOUS: Code = Code::error("APP1418");
 pub const INSPECT_INDEX: Code = Code::error("APP1419");
 /// A `--set` knob of `sc serve` that no servable command and not the timer reads.
 pub const SERVE_KNOB_UNREAD: Code = Code::note("APP1420");
+/// A served request of a command asks for a file to be written.
+pub const SERVED_NO_FILE: Code = Code::error("APP1421");
+/// A query asks for the markers of a rule check that the served view has not run.
+pub const SERVED_DRC_NOT_RUN: Code = Code::error("APP1422");
 
 /// The run directory is in use.
 pub(crate) const RUN_DIR_IN_USE: Code = Code::error("APP0501");
@@ -677,7 +681,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SERVABLE_WRITES,
         summary: "command is servable but writes files",
-        explanation: "A command marked servable lists files in `outputs`. The viewer server runs servable commands on a served view and must not write files, so a command that writes is not servable. Remove `with_serving`, or give the data without a file. Severity: error.",
+        explanation: "A command marked servable lists files in `outputs`. The viewer server runs servable commands on a served view and must not write files, so a command that writes is not servable. Remove `with_serving`, or give the data without a file. A command served on a job (`Serving::Job`) is not this case: it refuses its file parameters itself when it is served (`APP1421`). Severity: error.",
     },
     CodeInfo {
         code: FLOW_READ,
@@ -945,9 +949,19 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "The row of a module, instance, net, pin or port that a design query was asked for is not live: it is past the last row, deleted, or in a module that is deleted. Search for the object again. Severity: error.",
     },
     CodeInfo {
+        code: SERVED_NO_FILE,
+        summary: "a served request asks for a file to be written",
+        explanation: "A command that a viewer server runs on the result of a job of the view (`route.check`) was asked with a parameter that writes a file (`violations_out`). The server writes no file, so the request is refused with `400`. Leave the parameter out, or run the command in a session. Severity: error.",
+    },
+    CodeInfo {
+        code: SERVED_DRC_NOT_RUN,
+        summary: "the markers of a rule check that the served view has not run",
+        explanation: "`design.find` or `design.object` was asked for the markers of a scope (`under: drc:<scope>`, `marker:<scope>/<n>`) on a served view whose rule check of that scope is not ready: it has not run, it is running, or it failed. The server answers `409`. Run the check (`route.check` with that scope on the view) and ask again when its job is `ready`. Severity: error.",
+    },
+    CodeInfo {
         code: SERVED_TIMER_LOST,
         summary: "the timer of the served view was lost in a panic",
-        explanation: "A request panicked while it used the timer of the served view, which may have left the timer half updated, so the timer is dropped and the state of the timer is `failed`. Every timing request answers with that state until the timer is built again (`POST /v1/{cid}/timing/rerun`). Severity: error.",
+        explanation: "A request panicked while it used the timer of the served view, which may have left the timer half updated, so the timer is dropped and the state of the timer is `failed`. Every timing request answers with that state until the timer is built again (`POST /v1/{cid}/job/timing/rerun`). Severity: error.",
     },
     CodeInfo {
         code: SERVED_TIMER_BUSY,

@@ -6,7 +6,7 @@ use http_body_util::{BodyExt, Full, Limited};
 use hyper::body::{Bytes, Incoming};
 use hyper::header::{ALLOW, CACHE_CONTROL, CONTENT_TYPE, HeaderValue, IF_NONE_MATCH};
 use hyper::{Method, Request, Response, StatusCode};
-use sc_app::served_timing::TimerModel;
+use sc_app::served::{JobKey, ServedModel};
 
 use serde_json::{Value, json};
 
@@ -90,8 +90,8 @@ fn error_reply(e: &ApiError) -> Response<Full<Bytes>> {
     json_reply(e.status, &body, false)
 }
 
-fn timing_state_reply(state: &Value, cid: &str) -> Response<Full<Bytes>> {
-    let mut v = json!({"content_id": cid});
+fn job_state_reply(key: JobKey, state: &Value, cid: &str) -> Response<Full<Bytes>> {
+    let mut v = json!({"content_id": cid, "job": key.text()});
     if let (Some(map), Some(src)) = (v.as_object_mut(), state.as_object()) {
         for (k, x) in src {
             map.insert(k.clone(), x.clone());
@@ -100,18 +100,18 @@ fn timing_state_reply(state: &Value, cid: &str) -> Response<Full<Bytes>> {
     json_reply(StatusCode::OK, &v, false)
 }
 
-/// The timer of `view`, or the reply that tells why there is none yet: `202` with the state
-/// while the build is on its way, `409` with the state when it cannot finish.
-fn timer_or_state(view: &View) -> Result<Arc<TimerModel>, Response<Full<Bytes>>> {
-    match view.timing.ensure(&view.snapshot) {
-        crate::timing::Found::Ready(m) => Ok(m),
-        crate::timing::Found::State(s, in_flight) => Err(json_reply(
+/// The model of job `key` of `view`, or the reply that tells why there is none yet: `202` with
+/// the state while the build is on its way, `409` with the state when it cannot finish.
+fn model_or_state(view: &View, key: JobKey) -> Result<Arc<dyn ServedModel>, Response<Full<Bytes>>> {
+    match view.jobs.get(key).ensure(&view.snapshot) {
+        crate::job::Found::Ready(m) => Ok(m),
+        crate::job::Found::State(s, in_flight) => Err(json_reply(
             if in_flight {
                 StatusCode::ACCEPTED
             } else {
                 StatusCode::CONFLICT
             },
-            &json!({"content_id": view.cid, "state": s}),
+            &json!({"content_id": view.cid, "job": key.text(), "state": s}),
             false,
         )),
     }
@@ -133,25 +133,14 @@ fn capped_reply(config: &Config, body: &Value) -> Response<Full<Bytes>> {
     json_text_reply(StatusCode::OK, text, false)
 }
 
-/// `GET /v1/{cid}/timing/state`: the state of the timer of the view. Never waits for the build and
-/// never starts it. What the timer computes is asked with the commands (`cmd/{name}`).
-fn timing_get(view: &View, rest: &[String], query: &Query) -> Response<Full<Bytes>> {
-    match rest {
-        [s] if s == "state" => match query.only(&[]) {
-            Ok(()) => timing_state_reply(&view.timing.state(), &view.cid),
-            Err(e) => error_reply(&e),
-        },
-        _ => error_reply(&ApiError::not_found("no such route")),
-    }
+/// The job of a route, from the key text in it (`timing`, `drc:all`).
+fn job_key(text: &str) -> Result<JobKey, ApiError> {
+    JobKey::parse(text).ok_or_else(|| ApiError::not_found("no such job"))
 }
 
-/// Finds the view of `cid` and answers a timing route.
-fn timing_route(
-    state: &Arc<State>,
-    cid: &str,
-    rest: &[&str],
-    query: &Query,
-) -> Response<Full<Bytes>> {
+/// `GET /v1/{cid}/job/{key}/state`: the state of a job of the view. Never waits for the build and
+/// never starts it. What the job computes is asked with the commands (`cmd/{name}`).
+fn job_route(state: &Arc<State>, cid: &str, rest: &[&str], query: &Query) -> Response<Full<Bytes>> {
     let Some(view) = state.hub.view_for(cid) else {
         return error_reply(&ApiError::not_found("unknown content id"));
     };
@@ -159,7 +148,13 @@ fn timing_route(
         Ok(v) => v,
         Err(e) => return error_reply(&e),
     };
-    timing_get(&view, &rest, query)
+    match rest.as_slice() {
+        [key, s] if s == "state" => match (job_key(key), query.only(&[])) {
+            (Ok(k), Ok(())) => job_state_reply(k, &view.jobs.get(k).state(), &view.cid),
+            (Err(e), _) | (_, Err(e)) => error_reply(&e),
+        },
+        _ => error_reply(&ApiError::not_found("no such route")),
+    }
 }
 
 /// The JSON object of the query string of a `GET` command request: a value that reads as a
@@ -184,8 +179,9 @@ fn query_params(query: &Query) -> Value {
 }
 
 /// The status of a command error: a request the caller can change (parameters that do not decode,
-/// an unknown name, a page, scan or walk above the limit) is `400`, a busy timer is `429`, any
-/// other error of the command is `422`.
+/// an unknown name, a page, scan or walk above the limit, a file to write) is `400`, a busy timer
+/// is `429`, the markers of a check that has not run are `409`, any other error of the command
+/// is `422`.
 fn command_error(d: &sc_api::diag::Diagnostic) -> ApiError {
     use sc_app::codes::{
         QUERY_NO_CLOCK, QUERY_NO_PIN, QUERY_PAGE_LIMIT, QUERY_SCAN_LIMIT, QUERY_WALK_LIMIT,
@@ -211,6 +207,10 @@ fn command_error(d: &sc_api::diag::Diagnostic) -> ApiError {
         (StatusCode::NOT_FOUND, "not_found")
     } else if *code == SERVED_TIMER_BUSY {
         (StatusCode::TOO_MANY_REQUESTS, "busy")
+    } else if *code == sc_app::codes::SERVED_NO_FILE {
+        (StatusCode::BAD_REQUEST, "invalid_params")
+    } else if *code == sc_app::codes::SERVED_DRC_NOT_RUN {
+        (StatusCode::CONFLICT, "not_ready")
     } else {
         (StatusCode::UNPROCESSABLE_ENTITY, "command_failed")
     };
@@ -219,15 +219,40 @@ fn command_error(d: &sc_api::diag::Diagnostic) -> ApiError {
     e
 }
 
+/// The job a servable command reads: the timer, or the job its parameters name.
+fn needed_job(
+    registry: &sc_app::Registry,
+    meta: &sc_api::command::CommandMeta,
+    name: &str,
+    params: &Value,
+) -> Result<Option<JobKey>, Response<Full<Bytes>>> {
+    if meta.needs_timer() {
+        return Ok(Some(JobKey::Timing));
+    }
+    if meta.serving != sc_api::command::Serving::Job {
+        return Ok(None);
+    }
+    let named = registry
+        .command(name)
+        .map_or(Ok(None), |c| c.served_job_json(params));
+    match named {
+        Ok(Some(text)) => JobKey::parse(&text)
+            .map(Some)
+            .ok_or_else(|| error_reply(&ApiError::internal("the command names no job"))),
+        Ok(None) => Ok(None),
+        Err(d) => Err(error_reply(&command_error(&d))),
+    }
+}
+
 /// `GET|POST /v1/{cid}/cmd/{name}`: runs the servable query command `name` with `params` on the
 /// view `cid` and answers its JSON output with `content_id` added.
 ///
 /// The command runs on the blocking pool in a `Ctx` over the snapshot of the view (read-only,
-/// `Db::from_snapshot`), with the registry defaults of the knobs and, for a command that reads
-/// the timer, the served timer of the view and its knobs. A command that needs the timer is
-/// answered with the timer state (`202` while it builds, `409` when it failed) until the timer is
-/// ready; one that does not never starts the build and gets the timer when it is ready. Nothing
-/// here is specific to a command.
+/// `Db::from_snapshot`), with the registry defaults of the knobs, the knobs of the view and the
+/// models of the jobs of the view that are ready (`Env::served`, the timer also as `Env::timer`).
+/// A command that needs a job (the timer, or the job its parameters name) is answered with the
+/// state of that job (`202` while it builds, `409` when it failed) until the model is ready; one
+/// that does not never starts a build. Nothing here is specific to a command.
 async fn cmd_run(
     state: &Arc<State>,
     cid: &str,
@@ -266,14 +291,16 @@ async fn cmd_run(
     {
         return error_reply(&command_error(&d));
     }
-    let model = if meta.needs_timer() {
-        match timer_or_state(&view) {
-            Ok(m) => Some(m),
-            Err(r) => return r,
-        }
-    } else {
-        view.timing.peek()
+    let needed = match needed_job(&registry, &meta, name, &params) {
+        Ok(k) => k,
+        Err(r) => return r,
     };
+    if let Some(k) = needed
+        && let Err(r) = model_or_state(&view, k)
+    {
+        return r;
+    }
+    let served = view.jobs.ready();
     let config = &state.hub.config;
     let limits = sc_kernel::QueryLimits {
         max_page: config.limits.max_page,
@@ -299,7 +326,13 @@ async fn cmd_run(
         }
         let mut ctx = sc_kernel::Ctx::new(sc_db::Db::from_snapshot(&view.snapshot));
         ctx.env.knobs = knobs;
-        ctx.env.timer = model.map(|m| m as Arc<dyn std::any::Any + Send + Sync>);
+        for (k, m) in served {
+            let any = m.into_any();
+            if k == JobKey::Timing.text() {
+                ctx.env.timer = Some(Arc::clone(&any));
+            }
+            ctx.env.served.insert(k, any);
+        }
         ctx.env.query_limits = Some(limits);
         ctx.env.net_index = Some(net_index);
         ctx.env.object_index = Some(object_index);
@@ -444,21 +477,23 @@ async fn post(state: &State, req: Request<Incoming>, parts: &[&str]) -> Result<V
             let live = state.live.as_ref().ok_or_else(read_only)?;
             live.redo(body_json(req, max).await?).await
         }
-        ["", "v1", cid, "timing", action] => {
+        ["", "v1", cid, "job", key, action] => {
             let view = state
                 .hub
                 .view_for(cid)
                 .ok_or_else(|| ApiError::not_found("unknown content id"))?;
+            let k = job_key(&crate::query::decode(key)?)?;
+            let job = view.jobs.get(k);
             match *action {
                 "cancel" => {
-                    let cancelled = view.timing.cancel();
+                    let cancelled = job.cancel();
                     Ok(
-                        json!({"content_id": view.cid, "cancelled": cancelled, "state": view.timing.state()}),
+                        json!({"content_id": view.cid, "job": k.text(), "cancelled": cancelled, "state": job.state()}),
                     )
                 }
                 "rerun" => {
-                    view.timing.start(&view.snapshot, true);
-                    Ok(json!({"content_id": view.cid, "state": view.timing.state()}))
+                    job.start(&view.snapshot, true);
+                    Ok(json!({"content_id": view.cid, "job": k.text(), "state": job.state()}))
                 }
                 _ => Err(ApiError::not_found("no such route")),
             }
@@ -551,7 +586,7 @@ pub(crate) async fn route(state: Arc<State>, req: Request<Incoming>) -> Response
                 Some(view) if batch => {
                     sc_tiles::serve::batch_reply(&view.archive, cid, rest, list, inm)
                 }
-                Some(view) if rest.first().is_some_and(|g| g.starts_with(CTREE_GROUP)) => {
+                Some(view) if rest.first().is_some_and(|g| lazy_group(g)) => {
                     let rest: Vec<String> = rest.iter().map(|s| (*s).to_string()).collect();
                     let inm = inm.map(str::to_string);
                     let cid = cid.to_string();
@@ -563,7 +598,7 @@ pub(crate) async fn route(state: Arc<State>, req: Request<Incoming>) -> Response
                             &cid,
                             &rest,
                             inm.as_deref(),
-                            &|g, id| ctree_tile(&view, g, id),
+                            &|g, id| lazy_tile(&view, g, id),
                         )
                     })
                     .await
@@ -579,7 +614,7 @@ pub(crate) async fn route(state: Arc<State>, req: Request<Incoming>) -> Response
             }
         }
         ["", "v1", cid, "cmd", name] => cmd_run(&state, cid, name, Ok(query_params(&query))).await,
-        ["", "v1", cid, "timing", rest @ ..] => timing_route(&state, cid, rest, &query),
+        ["", "v1", cid, "job", rest @ ..] => job_route(&state, cid, rest, &query),
         _ => error_reply(&ApiError::not_found("no such route")),
     }
 }
@@ -587,29 +622,92 @@ pub(crate) async fn route(state: Arc<State>, req: Request<Incoming>) -> Response
 /// The group of the clock tree layer: `ctree-<build>`, the build of the timer the arrivals are
 /// from, so a timer made again after a failure, or a new view, is another group.
 const CTREE_GROUP: &str = "ctree-";
+/// The groups of the rule check layer: `drc-<scope>-<build>` for the markers and
+/// `drcbin-<scope>-<build>` for the bins, the build of the job of that scope.
+const DRC_GROUP: &str = "drc-";
+const DRC_BIN_GROUP: &str = "drcbin-";
 
-/// The clock tree tile `id` of `view` for group `group`: nothing when the group names a build
-/// that is not the current one (the viewer reads the timing state for the current one), no tree
-/// or no timer.
-fn ctree_tile(view: &crate::hub::View, group: &str, id: sc_tiles::TileId) -> sc_tiles::serve::Lazy {
+/// Whether `group` is a layer made on request from a job of the view.
+fn lazy_group(group: &str) -> bool {
+    [CTREE_GROUP, DRC_GROUP, DRC_BIN_GROUP]
+        .iter()
+        .any(|p| group.starts_with(p))
+}
+
+/// The build number at the end of a lazy group name: digits without a leading zero.
+fn build_of(text: &str) -> Option<u64> {
+    (!text.is_empty()
+        && text.bytes().all(|b| b.is_ascii_digit())
+        && (text.len() == 1 || !text.starts_with('0')))
+    .then(|| text.parse::<u64>().ok())
+    .flatten()
+}
+
+/// The model of job `key` of `view` if `build` is its current build. A group that names another
+/// build is unknown: the viewer reads the state of the job for the current one.
+fn model_of_build(
+    view: &crate::hub::View,
+    key: JobKey,
+    build: u64,
+) -> Option<Arc<dyn ServedModel>> {
+    view.jobs
+        .get(key)
+        .peek_build()
+        .filter(|(b, _)| *b == build)
+        .map(|(_, m)| m)
+}
+
+/// A tile of a layer made on request: the clock tree or the rule check.
+fn lazy_tile(view: &crate::hub::View, group: &str, id: sc_tiles::TileId) -> sc_tiles::serve::Lazy {
     use sc_tiles::serve::Lazy;
-    let Some(build) = group
-        .strip_prefix(CTREE_GROUP)
-        .filter(|d| {
-            !d.is_empty()
-                && d.bytes().all(|b| b.is_ascii_digit())
-                && (d.len() == 1 || !d.starts_with('0'))
-        })
-        .and_then(|d| d.parse::<u64>().ok())
+    if let Some(b) = group.strip_prefix(CTREE_GROUP) {
+        return ctree_tile(view, b, id);
+    }
+    let (bins, rest) = match group.strip_prefix(DRC_BIN_GROUP) {
+        Some(r) => (true, r),
+        None => match group.strip_prefix(DRC_GROUP) {
+            Some(r) => (false, r),
+            None => return Lazy::Unknown,
+        },
+    };
+    let Some((scope, b)) = rest.split_once('-') else {
+        return Lazy::Unknown;
+    };
+    let (Some(key), Some(build)) = (JobKey::parse(&format!("drc:{scope}")), build_of(b)) else {
+        return Lazy::Unknown;
+    };
+    let Some(model) = model_of_build(view, key, build)
+        .and_then(|m| m.into_any().downcast::<sc_app::served_drc::DrcModel>().ok())
     else {
         return Lazy::Unknown;
     };
-    let Some((current, model)) = view.timing.peek_build() else {
+    let world = view.archive.meta().world;
+    let tile = if bins {
+        Ok(model.bin_tile(&world, id))
+    } else {
+        model.marker_tile(&world, id)
+    };
+    match tile {
+        Ok(t) if t.markers.is_empty() && t.bins.is_empty() => Lazy::Empty,
+        Ok(t) => Lazy::Blob(sc_tiles::drc::encode(&t)),
+        Err(_) => Lazy::Failed,
+    }
+}
+
+/// The clock tree tile `id` of `view` for the build text `b`: nothing when it names a build that
+/// is not the current one, no tree or no timer.
+fn ctree_tile(view: &crate::hub::View, b: &str, id: sc_tiles::TileId) -> sc_tiles::serve::Lazy {
+    use sc_tiles::serve::Lazy;
+    let Some(model) = build_of(b)
+        .and_then(|build| model_of_build(view, JobKey::Timing, build))
+        .and_then(|m| {
+            m.into_any()
+                .downcast::<sc_app::served_timing::TimerModel>()
+                .ok()
+        })
+    else {
         return Lazy::Unknown;
     };
-    if current != build {
-        return Lazy::Unknown;
-    }
     let job = sc_kernel::Job::default();
     match sc_app::ctree_tiles::tile(&view.snapshot, &model, &view.archive.meta().world, id, &job) {
         Ok(Some(bytes)) => Lazy::Blob(bytes),
