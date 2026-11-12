@@ -129,6 +129,8 @@ params = { scope = "all" }
         .with_see_also(&["place.global", "place.check", "place.detailed"])
         .with_diagnostics(&["PLC0601", "PLC0602", "PLC0603", "PLC0604", "PLC0605", "PLC0606", "PLC0607", "PLC0608", "PLC0609", "KRN0002", "KRN0003"])
         .with_plain_strings(&["cells"])
+        .with_phases(&["model", "legalize", "commit"])
+        .with_optional_phases(&["check"])
         .with_undoable(true)
         .with_cancellable(true)
         .with_summary(&["place.lg.disp.max", "place.hpwl.dbu"])
@@ -154,7 +156,10 @@ params = { scope = "all" }
             ));
         }
         let snap = ctx.db.snapshot();
-        let (model, notes) = PlaceModel::build(&snap, &ctx.env.job)?;
+        let (model, notes) = {
+            let _p = ctx.env.live.phase("model");
+            PlaceModel::build(&snap, &ctx.env.job)?
+        };
         for n in notes {
             ctx.env.emit(n);
         }
@@ -186,14 +191,19 @@ params = { scope = "all" }
                 }
             }
         };
-        let (pos, orient, stats) = legalize(&model, &model.objs.at, scope, &ctx.env.job)?;
+        let (pos, orient, stats) = {
+            let _p = ctx.env.live.phase("legalize");
+            legalize(&model, &model.objs.at, scope, &ctx.env.job)?
+        };
         if p.scope == LegalizeScope::Changed {
+            let _p = ctx.env.live.phase("check");
             window_report(ctx, &model, &pos, &orient, &stats)?;
         }
         let wire = hpwl(&model, &pos, &orient);
         ctx.env.job.charge(model.net_count() as u64)?;
 
         if model.objs.movable.iter().any(|&m| m) {
+            let _p = ctx.env.live.phase("commit");
             let mut t = ctx.db.begin();
             let applied = (|| {
                 // Legalising every cell moves the sinks of the clock trees.

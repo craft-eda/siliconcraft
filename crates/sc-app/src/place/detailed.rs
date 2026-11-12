@@ -92,6 +92,8 @@ command = "place.detailed"
         ]})
         .with_see_also(&["place.legalize", "place.check"])
         .with_diagnostics(&["PLC0701", "PLC0702", "PLC0703", "PLC0752", "KRN0002", "KRN0003"])
+        .with_phases(&["model", "detailed"])
+        .with_optional_phases(&["commit"])
         .with_undoable(true)
         .with_cancellable(true)
         .with_summary(&["place.dp.gain.dbu", "place.hpwl.dbu"])
@@ -105,11 +107,17 @@ command = "place.detailed"
     fn run(&self, ctx: &mut Ctx, _p: PlaceDetailedParams) -> Result<PlaceDetailedOut, Diagnostic> {
         let knobs = DpKnobs::from_values(&ctx.env.knobs)?;
         let snap = ctx.db.snapshot();
-        let (model, notes) = PlaceModel::build(&snap, &ctx.env.job)?;
+        let (model, notes) = {
+            let _p = ctx.env.live.phase("model");
+            PlaceModel::build(&snap, &ctx.env.job)?
+        };
         for n in notes {
             ctx.env.emit(n);
         }
-        let (pos, orient, stats) = detailed(&model, &model.objs.at, &knobs, &ctx.env.job)?;
+        let (pos, orient, stats) = {
+            let _p = ctx.env.live.phase("detailed");
+            detailed(&model, &model.objs.at, &knobs, &ctx.env.job)?
+        };
         if let Some(n) = sc_place::dp::skipped_note(stats.sets_skipped) {
             ctx.env.emit(n);
         }
@@ -123,6 +131,7 @@ command = "place.detailed"
             })
             .collect();
         if !moved.is_empty() {
+            let _p = ctx.env.live.phase("commit");
             let mut t = ctx.db.begin();
             let applied = (|| {
                 // The cells move as a whole, so the clock trees no longer fit them.
