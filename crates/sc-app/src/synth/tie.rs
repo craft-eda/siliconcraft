@@ -68,9 +68,8 @@ pub struct TiesInserted {
     pub cell_low: Option<String>,
     /// The tie cell used for constant 1, if any was added.
     pub cell_high: Option<String>,
-    /// The statistics of the netlist after the command.
-    #[serde(flatten)]
-    pub stats: NetlistStats,
+    /// The statistics of the netlist after the command: `netlist.*` counts every module instance, a module instantiated `n` times counts `n` times; `netlist.ports` are the ports of the top module and `netlist.instance_pins` leave out power and ground pins.
+    pub netlist: NetlistStats,
 }
 
 struct InsertTiesCmd;
@@ -150,12 +149,12 @@ command = "synth.insert_ties"
             }),
             cell_low: plan.cell_name(design, false),
             cell_high: plan.cell_name(design, true),
-            stats: NetlistStats::default(),
+            netlist: NetlistStats::default(),
         };
         // Groups exist only when the plan found a library.
         let libs = design.libs.as_deref().filter(|_| !plan.groups.is_empty());
         let Some(libs) = libs else {
-            out.stats = netlist_stats(&ctx.db);
+            out.netlist = netlist_stats(&ctx.db);
             return Ok(out);
         };
         let mut t = ctx.db.begin();
@@ -164,7 +163,7 @@ command = "synth.insert_ties"
             return Err(Diagnostic::from(e));
         }
         let _ = t.commit("synth.insert_ties");
-        out.stats = netlist_stats(&ctx.db);
+        out.netlist = netlist_stats(&ctx.db);
         let placed = (0..design.insts.len()).any(|i| {
             *design.insts.alive.get(i) && *design.insts.status.get(i) != PlaceStatus::Unplaced
         });

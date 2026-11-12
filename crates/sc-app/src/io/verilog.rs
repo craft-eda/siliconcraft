@@ -180,6 +180,13 @@ pub struct VerilogWritten {
     /// The top module of the design. Pass it as `top` to `io.read_verilog` to get the same top
     /// back.
     pub top: String,
+    /// The size of the file and the statistics of the netlist written: `netlist.*` counts every module instance, a module instantiated `n` times counts `n` times; `netlist.ports` are the ports of the top module and `netlist.instance_pins` leave out power and ground pins.
+    pub netlist: VerilogNetlist,
+}
+
+/// The `netlist` of the output of `io.write_verilog`.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct VerilogNetlist {
     /// The size of the file written, in bytes.
     pub netlist_bytes: u64,
     /// The statistics of the netlist written.
@@ -256,8 +263,10 @@ params = { out = "out/help/flat.v", hierarchy = "stored" }
             out: p.out,
             modules,
             top,
-            netlist_bytes: text.len() as u64,
-            stats: crate::synth::stats::design_stats(design),
+            netlist: VerilogNetlist {
+                netlist_bytes: text.len() as u64,
+                stats: crate::synth::stats::design_stats(design),
+            },
         })
     }
 }

@@ -29,7 +29,7 @@ use serde::{Deserialize, Serialize};
 
 use super::rtl::contract;
 use super::scoped;
-use super::stats::{NetlistShape, netlist_stats};
+use super::stats::{NetlistStats, netlist_stats};
 use crate::builtin::fail;
 use crate::registry::Registry;
 
@@ -90,10 +90,8 @@ pub struct Mapping {
     /// them.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scope: Option<ScopeOut>,
-    /// The pins, ports, nets, logic depth, fanout and cell mix of the netlist. The counts above
-    /// count each module once; these count every module instance, as the later steps do.
-    #[serde(flatten)]
-    pub shape: NetlistShape,
+    /// The statistics of the netlist: `netlist.*` counts every module instance, a module instantiated `n` times counts `n` times, as the later steps do, while the top-level counts above count each module once. `netlist.ports` are the ports of the top module and `netlist.instance_pins` leave out power and ground pins.
+    pub netlist: NetlistStats,
 }
 
 /// What a scoped map did.
@@ -370,7 +368,7 @@ fn netlist_counts(d: &sc_db::Design, record: &MapRecord) -> Mapping {
         relaxed: None,
         worst_arrival_ps: None,
         scope: None,
-        shape: NetlistShape::default(),
+        netlist: NetlistStats::default(),
     };
     out.modules = u32::try_from(
         (0..d.modules.len())
@@ -439,7 +437,7 @@ fn run_scoped(
                 worst_slack_before_ps: rep.worst_slack_before_ps,
                 worst_slack_after_ps: rep.worst_slack_before_ps,
             });
-            out.shape = netlist_stats(&ctx.db).shape;
+            out.netlist = netlist_stats(&ctx.db);
             record(ctx, &out);
             record_scope(ctx, &rep, rep.worst_slack_before_ps);
             return Ok(out);
@@ -499,7 +497,7 @@ fn run_scoped(
         worst_slack_before_ps: report.worst_slack_before_ps,
         worst_slack_after_ps: worst_after,
     });
-    out.shape = netlist_stats(&ctx.db).shape;
+    out.netlist = netlist_stats(&ctx.db);
     record(ctx, &out);
     record_scope(ctx, &report, worst_after);
     Ok(out)
@@ -865,7 +863,7 @@ command = "synth.map"
                     / 1000.0
             }),
             scope: None,
-            shape: NetlistShape::default(),
+            netlist: NetlistStats::default(),
         };
         // The literal table, for the hints of `synth.check` and later readers.
         let commit = ctx.env.live.phase("commit");
@@ -878,7 +876,7 @@ command = "synth.map"
         }
         let _ = t.commit("synth.map");
         drop(commit);
-        out.shape = netlist_stats(&ctx.db).shape;
+        out.netlist = netlist_stats(&ctx.db);
         record(ctx, &out);
         if opts.multi_output {
             let p = &mapped.pairs;

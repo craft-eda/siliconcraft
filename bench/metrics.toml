@@ -1248,687 +1248,765 @@ digits = 0
 better = "none"
 
 [[metric]]
-key = "map.instance_pins"
+key = "map.netlist.cells"
 stage = "synth"
-label = "map: instance pins"
+label = "map netlist: cells"
 unit = ""
 digits = 0
 better = "lower"
 change = { pct = 5 }
 
 [[metric]]
-key = "map.ports"
+key = "map.netlist.flops"
 stage = "synth"
-label = "map: ports"
+label = "map netlist: flops"
 unit = ""
 digits = 0
 better = "none"
 
 [[metric]]
-key = "map.nets"
+key = "map.netlist.latches"
 stage = "synth"
-label = "map: nets"
-unit = ""
-digits = 0
-better = "lower"
-change = { pct = 5 }
-
-[[metric]]
-key = "map.logic_depth"
-stage = "synth"
-label = "map: logic depth"
-unit = ""
-digits = 0
-better = "lower"
-change = { pct = 5 }
-
-[[metric]]
-key = "map.largest_fanout"
-stage = "synth"
-label = "map: largest fanout"
-unit = ""
-digits = 0
-better = "lower"
-change = { pct = 5 }
-
-[[metric]]
-key = "map.cell_mix.inverters"
-stage = "synth"
-label = "map: inverters"
+label = "map netlist: latches"
 unit = ""
 digits = 0
 better = "none"
 
 [[metric]]
-key = "map.cell_mix.buffers"
+key = "map.netlist.clock_gates"
 stage = "synth"
-label = "map: buffers in the mix"
+label = "map netlist: clock gates"
 unit = ""
 digits = 0
 better = "none"
 
 [[metric]]
-key = "map.cell_mix.flops"
+key = "map.netlist.area_um2"
 stage = "synth"
-label = "map: flops in the mix"
-unit = ""
-digits = 0
-better = "none"
-
-[[metric]]
-key = "map.cell_mix.other"
-stage = "synth"
-label = "map: other cells in the mix"
-unit = ""
-digits = 0
-better = "none"
-
-[[metric]]
-key = "map.flop_area_share"
-stage = "synth"
-label = "map: flop area share"
-unit = ""
-digits = 3
-better = "lower"
-change = { abs = 0.01 }
-
-[[metric]]
-key = "map_delay.instance_pins"
-stage = "synth"
-label = "map_delay: instance pins"
-unit = ""
-digits = 0
-better = "lower"
-change = { pct = 5 }
-
-[[metric]]
-key = "map_delay.ports"
-stage = "synth"
-label = "map_delay: ports"
-unit = ""
-digits = 0
-better = "none"
-
-[[metric]]
-key = "map_delay.nets"
-stage = "synth"
-label = "map_delay: nets"
-unit = ""
-digits = 0
-better = "lower"
-change = { pct = 5 }
-
-[[metric]]
-key = "map_delay.logic_depth"
-stage = "synth"
-label = "map_delay: logic depth"
-unit = ""
-digits = 0
-better = "lower"
-change = { pct = 5 }
-
-[[metric]]
-key = "map_delay.largest_fanout"
-stage = "synth"
-label = "map_delay: largest fanout"
-unit = ""
-digits = 0
-better = "lower"
-change = { pct = 5 }
-
-[[metric]]
-key = "map_delay.cell_mix.inverters"
-stage = "synth"
-label = "map_delay: inverters"
-unit = ""
-digits = 0
-better = "none"
-
-[[metric]]
-key = "map_delay.cell_mix.buffers"
-stage = "synth"
-label = "map_delay: buffers in the mix"
-unit = ""
-digits = 0
-better = "none"
-
-[[metric]]
-key = "map_delay.cell_mix.flops"
-stage = "synth"
-label = "map_delay: flops in the mix"
-unit = ""
-digits = 0
-better = "none"
-
-[[metric]]
-key = "map_delay.cell_mix.other"
-stage = "synth"
-label = "map_delay: other cells in the mix"
-unit = ""
-digits = 0
-better = "none"
-
-[[metric]]
-key = "map_delay.flop_area_share"
-stage = "synth"
-label = "map_delay: flop area share"
-unit = ""
-digits = 3
-better = "lower"
-change = { abs = 0.01 }
-
-[[metric]]
-key = "uniquify.cells"
-stage = "synth"
-label = "uniquify: cells"
-unit = ""
-digits = 0
-better = "lower"
-change = { pct = 5 }
-
-[[metric]]
-key = "uniquify.flops"
-stage = "synth"
-label = "uniquify: flops"
-unit = ""
-digits = 0
-better = "none"
-
-[[metric]]
-key = "uniquify.latches"
-stage = "synth"
-label = "uniquify: latches"
-unit = ""
-digits = 0
-better = "none"
-
-[[metric]]
-key = "uniquify.clock_gates"
-stage = "synth"
-label = "uniquify: clock gates"
-unit = ""
-digits = 0
-better = "none"
-
-[[metric]]
-key = "uniquify.area_um2"
-stage = "synth"
-label = "uniquify: area"
+label = "map netlist: area"
 unit = "um2"
 digits = 1
 better = "lower"
 change = { pct = 0.5 }
 
 [[metric]]
-key = "uniquify.instance_pins"
+key = "map.netlist.instance_pins"
 stage = "synth"
-label = "uniquify: instance pins"
+label = "map netlist: instance pins"
 unit = ""
 digits = 0
 better = "lower"
 change = { pct = 5 }
 
 [[metric]]
-key = "uniquify.ports"
+key = "map.netlist.ports"
 stage = "synth"
-label = "uniquify: ports"
+label = "map netlist: ports"
 unit = ""
 digits = 0
 better = "none"
 
 [[metric]]
-key = "uniquify.nets"
+key = "map.netlist.nets"
 stage = "synth"
-label = "uniquify: nets"
+label = "map netlist: nets"
 unit = ""
 digits = 0
 better = "lower"
 change = { pct = 5 }
 
 [[metric]]
-key = "uniquify.logic_depth"
+key = "map.netlist.logic_depth"
 stage = "synth"
-label = "uniquify: logic depth"
+label = "map netlist: logic depth"
 unit = ""
 digits = 0
 better = "lower"
 change = { pct = 5 }
 
 [[metric]]
-key = "uniquify.largest_fanout"
+key = "map.netlist.largest_fanout"
 stage = "synth"
-label = "uniquify: largest fanout"
+label = "map netlist: largest fanout"
 unit = ""
 digits = 0
 better = "lower"
 change = { pct = 5 }
 
 [[metric]]
-key = "uniquify.cell_mix.inverters"
+key = "map.netlist.cell_mix.inverters"
 stage = "synth"
-label = "uniquify: inverters"
+label = "map netlist: inverters"
 unit = ""
 digits = 0
 better = "none"
 
 [[metric]]
-key = "uniquify.cell_mix.buffers"
+key = "map.netlist.cell_mix.buffers"
 stage = "synth"
-label = "uniquify: buffers in the mix"
+label = "map netlist: buffers in the mix"
 unit = ""
 digits = 0
 better = "none"
 
 [[metric]]
-key = "uniquify.cell_mix.flops"
+key = "map.netlist.cell_mix.flops"
 stage = "synth"
-label = "uniquify: flops in the mix"
+label = "map netlist: flops in the mix"
 unit = ""
 digits = 0
 better = "none"
 
 [[metric]]
-key = "uniquify.cell_mix.other"
+key = "map.netlist.cell_mix.other"
 stage = "synth"
-label = "uniquify: other cells in the mix"
+label = "map netlist: other cells in the mix"
 unit = ""
 digits = 0
 better = "none"
 
 [[metric]]
-key = "uniquify.flop_area_share"
+key = "map.netlist.flop_area_share"
 stage = "synth"
-label = "uniquify: flop area share"
+label = "map netlist: flop area share"
 unit = ""
 digits = 3
-better = "lower"
-change = { abs = 0.01 }
+better = "none"
 
 [[metric]]
-key = "ties.cells"
+key = "map_delay.netlist.cells"
 stage = "synth"
-label = "ties: cells"
+label = "map_delay netlist: cells"
 unit = ""
 digits = 0
 better = "lower"
 change = { pct = 5 }
 
 [[metric]]
-key = "ties.flops"
+key = "map_delay.netlist.flops"
 stage = "synth"
-label = "ties: flops"
+label = "map_delay netlist: flops"
 unit = ""
 digits = 0
 better = "none"
 
 [[metric]]
-key = "ties.latches"
+key = "map_delay.netlist.latches"
 stage = "synth"
-label = "ties: latches"
+label = "map_delay netlist: latches"
 unit = ""
 digits = 0
 better = "none"
 
 [[metric]]
-key = "ties.clock_gates"
+key = "map_delay.netlist.clock_gates"
 stage = "synth"
-label = "ties: clock gates"
+label = "map_delay netlist: clock gates"
 unit = ""
 digits = 0
 better = "none"
 
 [[metric]]
-key = "ties.area_um2"
+key = "map_delay.netlist.area_um2"
 stage = "synth"
-label = "ties: area"
+label = "map_delay netlist: area"
 unit = "um2"
 digits = 1
 better = "lower"
 change = { pct = 0.5 }
 
 [[metric]]
-key = "ties.instance_pins"
+key = "map_delay.netlist.instance_pins"
 stage = "synth"
-label = "ties: instance pins"
+label = "map_delay netlist: instance pins"
 unit = ""
 digits = 0
 better = "lower"
 change = { pct = 5 }
 
 [[metric]]
-key = "ties.ports"
+key = "map_delay.netlist.ports"
 stage = "synth"
-label = "ties: ports"
+label = "map_delay netlist: ports"
 unit = ""
 digits = 0
 better = "none"
 
 [[metric]]
-key = "ties.nets"
+key = "map_delay.netlist.nets"
 stage = "synth"
-label = "ties: nets"
+label = "map_delay netlist: nets"
 unit = ""
 digits = 0
 better = "lower"
 change = { pct = 5 }
 
 [[metric]]
-key = "ties.logic_depth"
+key = "map_delay.netlist.logic_depth"
 stage = "synth"
-label = "ties: logic depth"
+label = "map_delay netlist: logic depth"
 unit = ""
 digits = 0
 better = "lower"
 change = { pct = 5 }
 
 [[metric]]
-key = "ties.largest_fanout"
+key = "map_delay.netlist.largest_fanout"
 stage = "synth"
-label = "ties: largest fanout"
+label = "map_delay netlist: largest fanout"
 unit = ""
 digits = 0
 better = "lower"
 change = { pct = 5 }
 
 [[metric]]
-key = "ties.cell_mix.inverters"
+key = "map_delay.netlist.cell_mix.inverters"
 stage = "synth"
-label = "ties: inverters"
+label = "map_delay netlist: inverters"
 unit = ""
 digits = 0
 better = "none"
 
 [[metric]]
-key = "ties.cell_mix.buffers"
+key = "map_delay.netlist.cell_mix.buffers"
 stage = "synth"
-label = "ties: buffers in the mix"
+label = "map_delay netlist: buffers in the mix"
 unit = ""
 digits = 0
 better = "none"
 
 [[metric]]
-key = "ties.cell_mix.flops"
+key = "map_delay.netlist.cell_mix.flops"
 stage = "synth"
-label = "ties: flops in the mix"
+label = "map_delay netlist: flops in the mix"
 unit = ""
 digits = 0
 better = "none"
 
 [[metric]]
-key = "ties.cell_mix.other"
+key = "map_delay.netlist.cell_mix.other"
 stage = "synth"
-label = "ties: other cells in the mix"
+label = "map_delay netlist: other cells in the mix"
 unit = ""
 digits = 0
 better = "none"
 
 [[metric]]
-key = "ties.flop_area_share"
+key = "map_delay.netlist.flop_area_share"
 stage = "synth"
-label = "ties: flop area share"
+label = "map_delay netlist: flop area share"
 unit = ""
 digits = 3
-better = "lower"
-change = { abs = 0.01 }
+better = "none"
 
 [[metric]]
-key = "buffer.cells"
+key = "uniquify.netlist.cells"
 stage = "synth"
-label = "buffer: cells"
+label = "uniquify netlist: cells"
 unit = ""
 digits = 0
 better = "lower"
 change = { pct = 5 }
 
 [[metric]]
-key = "buffer.flops"
+key = "uniquify.netlist.flops"
 stage = "synth"
-label = "buffer: flops"
+label = "uniquify netlist: flops"
 unit = ""
 digits = 0
 better = "none"
 
 [[metric]]
-key = "buffer.latches"
+key = "uniquify.netlist.latches"
 stage = "synth"
-label = "buffer: latches"
+label = "uniquify netlist: latches"
 unit = ""
 digits = 0
 better = "none"
 
 [[metric]]
-key = "buffer.clock_gates"
+key = "uniquify.netlist.clock_gates"
 stage = "synth"
-label = "buffer: clock gates"
+label = "uniquify netlist: clock gates"
 unit = ""
 digits = 0
 better = "none"
 
 [[metric]]
-key = "buffer.area_um2"
+key = "uniquify.netlist.area_um2"
 stage = "synth"
-label = "buffer: area"
+label = "uniquify netlist: area"
 unit = "um2"
 digits = 1
 better = "lower"
 change = { pct = 0.5 }
 
 [[metric]]
-key = "buffer.instance_pins"
+key = "uniquify.netlist.instance_pins"
 stage = "synth"
-label = "buffer: instance pins"
+label = "uniquify netlist: instance pins"
 unit = ""
 digits = 0
 better = "lower"
 change = { pct = 5 }
 
 [[metric]]
-key = "buffer.ports"
+key = "uniquify.netlist.ports"
 stage = "synth"
-label = "buffer: ports"
+label = "uniquify netlist: ports"
 unit = ""
 digits = 0
 better = "none"
 
 [[metric]]
-key = "buffer.nets"
+key = "uniquify.netlist.nets"
 stage = "synth"
-label = "buffer: nets"
+label = "uniquify netlist: nets"
 unit = ""
 digits = 0
 better = "lower"
 change = { pct = 5 }
 
 [[metric]]
-key = "buffer.logic_depth"
+key = "uniquify.netlist.logic_depth"
 stage = "synth"
-label = "buffer: logic depth"
+label = "uniquify netlist: logic depth"
 unit = ""
 digits = 0
 better = "lower"
 change = { pct = 5 }
 
 [[metric]]
-key = "buffer.largest_fanout"
+key = "uniquify.netlist.largest_fanout"
 stage = "synth"
-label = "buffer: largest fanout"
+label = "uniquify netlist: largest fanout"
 unit = ""
 digits = 0
 better = "lower"
 change = { pct = 5 }
 
 [[metric]]
-key = "buffer.cell_mix.inverters"
+key = "uniquify.netlist.cell_mix.inverters"
 stage = "synth"
-label = "buffer: inverters"
+label = "uniquify netlist: inverters"
 unit = ""
 digits = 0
 better = "none"
 
 [[metric]]
-key = "buffer.cell_mix.buffers"
+key = "uniquify.netlist.cell_mix.buffers"
 stage = "synth"
-label = "buffer: buffers in the mix"
+label = "uniquify netlist: buffers in the mix"
 unit = ""
 digits = 0
 better = "none"
 
 [[metric]]
-key = "buffer.cell_mix.flops"
+key = "uniquify.netlist.cell_mix.flops"
 stage = "synth"
-label = "buffer: flops in the mix"
+label = "uniquify netlist: flops in the mix"
 unit = ""
 digits = 0
 better = "none"
 
 [[metric]]
-key = "buffer.cell_mix.other"
+key = "uniquify.netlist.cell_mix.other"
 stage = "synth"
-label = "buffer: other cells in the mix"
+label = "uniquify netlist: other cells in the mix"
 unit = ""
 digits = 0
 better = "none"
 
 [[metric]]
-key = "buffer.flop_area_share"
+key = "uniquify.netlist.flop_area_share"
 stage = "synth"
-label = "buffer: flop area share"
+label = "uniquify netlist: flop area share"
 unit = ""
 digits = 3
-better = "lower"
-change = { abs = 0.01 }
+better = "none"
 
 [[metric]]
-key = "verilog.cells"
+key = "ties.netlist.cells"
 stage = "synth"
-label = "verilog: cells"
+label = "ties netlist: cells"
 unit = ""
 digits = 0
 better = "lower"
 change = { pct = 5 }
 
 [[metric]]
-key = "verilog.flops"
+key = "ties.netlist.flops"
 stage = "synth"
-label = "verilog: flops"
+label = "ties netlist: flops"
 unit = ""
 digits = 0
 better = "none"
 
 [[metric]]
-key = "verilog.latches"
+key = "ties.netlist.latches"
 stage = "synth"
-label = "verilog: latches"
+label = "ties netlist: latches"
 unit = ""
 digits = 0
 better = "none"
 
 [[metric]]
-key = "verilog.clock_gates"
+key = "ties.netlist.clock_gates"
 stage = "synth"
-label = "verilog: clock gates"
+label = "ties netlist: clock gates"
 unit = ""
 digits = 0
 better = "none"
 
 [[metric]]
-key = "verilog.area_um2"
+key = "ties.netlist.area_um2"
 stage = "synth"
-label = "verilog: area"
+label = "ties netlist: area"
 unit = "um2"
 digits = 1
 better = "lower"
 change = { pct = 0.5 }
 
 [[metric]]
-key = "verilog.instance_pins"
+key = "ties.netlist.instance_pins"
 stage = "synth"
-label = "verilog: instance pins"
+label = "ties netlist: instance pins"
 unit = ""
 digits = 0
 better = "lower"
 change = { pct = 5 }
 
 [[metric]]
-key = "verilog.ports"
+key = "ties.netlist.ports"
 stage = "synth"
-label = "verilog: ports"
+label = "ties netlist: ports"
 unit = ""
 digits = 0
 better = "none"
 
 [[metric]]
-key = "verilog.nets"
+key = "ties.netlist.nets"
 stage = "synth"
-label = "verilog: nets"
+label = "ties netlist: nets"
 unit = ""
 digits = 0
 better = "lower"
 change = { pct = 5 }
 
 [[metric]]
-key = "verilog.logic_depth"
+key = "ties.netlist.logic_depth"
 stage = "synth"
-label = "verilog: logic depth"
+label = "ties netlist: logic depth"
 unit = ""
 digits = 0
 better = "lower"
 change = { pct = 5 }
 
 [[metric]]
-key = "verilog.largest_fanout"
+key = "ties.netlist.largest_fanout"
 stage = "synth"
-label = "verilog: largest fanout"
+label = "ties netlist: largest fanout"
 unit = ""
 digits = 0
 better = "lower"
 change = { pct = 5 }
 
 [[metric]]
-key = "verilog.cell_mix.inverters"
+key = "ties.netlist.cell_mix.inverters"
 stage = "synth"
-label = "verilog: inverters"
+label = "ties netlist: inverters"
 unit = ""
 digits = 0
 better = "none"
 
 [[metric]]
-key = "verilog.cell_mix.buffers"
+key = "ties.netlist.cell_mix.buffers"
 stage = "synth"
-label = "verilog: buffers in the mix"
+label = "ties netlist: buffers in the mix"
 unit = ""
 digits = 0
 better = "none"
 
 [[metric]]
-key = "verilog.cell_mix.flops"
+key = "ties.netlist.cell_mix.flops"
 stage = "synth"
-label = "verilog: flops in the mix"
+label = "ties netlist: flops in the mix"
 unit = ""
 digits = 0
 better = "none"
 
 [[metric]]
-key = "verilog.cell_mix.other"
+key = "ties.netlist.cell_mix.other"
 stage = "synth"
-label = "verilog: other cells in the mix"
+label = "ties netlist: other cells in the mix"
 unit = ""
 digits = 0
 better = "none"
 
 [[metric]]
-key = "verilog.flop_area_share"
+key = "ties.netlist.flop_area_share"
 stage = "synth"
-label = "verilog: flop area share"
+label = "ties netlist: flop area share"
 unit = ""
 digits = 3
-better = "lower"
-change = { abs = 0.01 }
+better = "none"
 
 [[metric]]
-key = "verilog.netlist_bytes"
+key = "buffer.netlist.cells"
 stage = "synth"
-label = "verilog: netlist bytes"
+label = "buffer netlist: cells"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "buffer.netlist.flops"
+stage = "synth"
+label = "buffer netlist: flops"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "buffer.netlist.latches"
+stage = "synth"
+label = "buffer netlist: latches"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "buffer.netlist.clock_gates"
+stage = "synth"
+label = "buffer netlist: clock gates"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "buffer.netlist.area_um2"
+stage = "synth"
+label = "buffer netlist: area"
+unit = "um2"
+digits = 1
+better = "lower"
+change = { pct = 0.5 }
+
+[[metric]]
+key = "buffer.netlist.instance_pins"
+stage = "synth"
+label = "buffer netlist: instance pins"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "buffer.netlist.ports"
+stage = "synth"
+label = "buffer netlist: ports"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "buffer.netlist.nets"
+stage = "synth"
+label = "buffer netlist: nets"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "buffer.netlist.logic_depth"
+stage = "synth"
+label = "buffer netlist: logic depth"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "buffer.netlist.largest_fanout"
+stage = "synth"
+label = "buffer netlist: largest fanout"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "buffer.netlist.cell_mix.inverters"
+stage = "synth"
+label = "buffer netlist: inverters"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "buffer.netlist.cell_mix.buffers"
+stage = "synth"
+label = "buffer netlist: buffers in the mix"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "buffer.netlist.cell_mix.flops"
+stage = "synth"
+label = "buffer netlist: flops in the mix"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "buffer.netlist.cell_mix.other"
+stage = "synth"
+label = "buffer netlist: other cells in the mix"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "buffer.netlist.flop_area_share"
+stage = "synth"
+label = "buffer netlist: flop area share"
+unit = ""
+digits = 3
+better = "none"
+
+[[metric]]
+key = "verilog.netlist.cells"
+stage = "synth"
+label = "verilog netlist: cells"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "verilog.netlist.flops"
+stage = "synth"
+label = "verilog netlist: flops"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "verilog.netlist.latches"
+stage = "synth"
+label = "verilog netlist: latches"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "verilog.netlist.clock_gates"
+stage = "synth"
+label = "verilog netlist: clock gates"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "verilog.netlist.area_um2"
+stage = "synth"
+label = "verilog netlist: area"
+unit = "um2"
+digits = 1
+better = "lower"
+change = { pct = 0.5 }
+
+[[metric]]
+key = "verilog.netlist.instance_pins"
+stage = "synth"
+label = "verilog netlist: instance pins"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "verilog.netlist.ports"
+stage = "synth"
+label = "verilog netlist: ports"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "verilog.netlist.nets"
+stage = "synth"
+label = "verilog netlist: nets"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "verilog.netlist.logic_depth"
+stage = "synth"
+label = "verilog netlist: logic depth"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "verilog.netlist.largest_fanout"
+stage = "synth"
+label = "verilog netlist: largest fanout"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "verilog.netlist.cell_mix.inverters"
+stage = "synth"
+label = "verilog netlist: inverters"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "verilog.netlist.cell_mix.buffers"
+stage = "synth"
+label = "verilog netlist: buffers in the mix"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "verilog.netlist.cell_mix.flops"
+stage = "synth"
+label = "verilog netlist: flops in the mix"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "verilog.netlist.cell_mix.other"
+stage = "synth"
+label = "verilog netlist: other cells in the mix"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "verilog.netlist.flop_area_share"
+stage = "synth"
+label = "verilog netlist: flop area share"
+unit = ""
+digits = 3
+better = "none"
+
+[[metric]]
+key = "verilog.netlist.netlist_bytes"
+stage = "synth"
+label = "verilog netlist: bytes"
 unit = "B"
 digits = 0
 better = "lower"

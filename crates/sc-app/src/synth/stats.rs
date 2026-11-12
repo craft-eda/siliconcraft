@@ -168,6 +168,9 @@ pub fn netlist_stats(db: &Db) -> NetlistStats {
 }
 
 /// The statistics of the netlist in `d`, see [`netlist_stats`].
+///
+/// The cost is a few milliseconds per step on a design of 17,000 cells, small against the step
+/// (edit-sized), so no 1-thread against N-thread measurement was made.
 #[must_use]
 pub fn design_stats(d: &Design) -> NetlistStats {
     let modules = d.modules.len() as usize;
@@ -713,11 +716,11 @@ endmodule
         let (reg, mut ctx) = session(dir.path(), SMALL);
         let out = run(&reg, "design.uniquify", &mut ctx, json!({})).unwrap();
         assert_eq!(out["copies"], 0);
-        assert_eq!(out["cells"], 6);
-        assert_eq!(out["flops"], 2);
-        assert_eq!(out["instance_pins"], 15);
-        assert_eq!(out["logic_depth"], 3);
-        assert_eq!(out["cell_mix"]["inverters"], 3);
+        assert_eq!(out["netlist"]["cells"], 6);
+        assert_eq!(out["netlist"]["flops"], 2);
+        assert_eq!(out["netlist"]["instance_pins"], 15);
+        assert_eq!(out["netlist"]["logic_depth"], 3);
+        assert_eq!(out["netlist"]["cell_mix"]["inverters"], 3);
         let v = dir.path().join("o.v");
         let out = run(
             &reg,
@@ -726,7 +729,10 @@ endmodule
             json!({"out": v, "hierarchy": "stored"}),
         )
         .unwrap();
-        assert_eq!(out["cells"], 6);
-        assert_eq!(out["netlist_bytes"], std::fs::metadata(&v).unwrap().len());
+        assert_eq!(out["netlist"]["cells"], 6);
+        assert_eq!(
+            out["netlist"]["netlist_bytes"],
+            std::fs::metadata(&v).unwrap().len()
+        );
     }
 }

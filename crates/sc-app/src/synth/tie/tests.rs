@@ -185,12 +185,14 @@ fn verilog_constants_reach_def() {
             "loads": 4,
             "cell_low": "sky130_fd_sc_hd__conb_1",
             "cell_high": "sky130_fd_sc_hd__conb_1",
+            "netlist": {
             "cells": 4, "flops": 0, "latches": 0, "clock_gates": 0, "area_um2": 17.5168,
             // Pins: 3 per gate, 2 for the tie cell. Nets: a, y, z and the nets of the ties.
             // Depth: the tie cell, then the gate it drives. Fanout: the tied-high net.
             "instance_pins": 11, "ports": 3, "nets": 7, "logic_depth": 2, "largest_fanout": 3,
             "cell_mix": {"inverters": 0, "buffers": 0, "flops": 0, "other": 4},
             "flop_area_share": 0.0,
+            },
         })
     );
     assert_eq!(constant_pins(&ctx), 0);
@@ -307,12 +309,14 @@ fn second_run_changes_nothing() {
         out,
         json!({
             "ties_low": 0, "ties_high": 0, "ties_both": 0, "loads": 0, "cell_low": null, "cell_high": null,
+            "netlist": {
             "cells": 4, "flops": 0, "latches": 0, "clock_gates": 0, "area_um2": 17.5168,
             // Pins: 3 per gate, 2 for the tie cell. Nets: a, y, z and the nets of the ties.
             // Depth: the tie cell, then the gate it drives. Fanout: the tied-high net.
             "instance_pins": 11, "ports": 3, "nets": 7, "logic_depth": 2, "largest_fanout": 3,
             "cell_mix": {"inverters": 0, "buffers": 0, "flops": 0, "other": 4},
             "flop_area_share": 0.0,
+            },
         })
     );
     let second = ctx.db.snapshot();
