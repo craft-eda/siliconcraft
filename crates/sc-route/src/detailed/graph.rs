@@ -643,6 +643,10 @@ impl WindowGraph {
     /// [`super::window::force_point`]); `None` when the layer has no line there.
     pub fn terminal(&mut self, kit: &Kit<'_>, l: usize, at: Point) -> Option<u32> {
         self.points.push((l as u8, at));
+        // The line of a terminal is its own, whatever made the terminal (a pin, a point an
+        // earlier window chose at a crossing, the end of kept metal): a connection is never
+        // lost to the rule on lines.
+        self.own_point(kit, l, at);
         self.grid_node(kit, l, at)
     }
 
@@ -1881,7 +1885,6 @@ mod tests {
         // Before the point is made, neither is usable; the point makes its own row usable only.
         assert!(!g.grids[0].usable[row] && !g.grids[1].usable[col]);
         let n = g.terminal(&kit, 0, Point { x: 350, y: 550 }).unwrap();
-        g.own_point(&kit, 0, Point { x: 350, y: 550 });
         assert!(g.grids[0].usable[row]);
         assert!(!g.grids[1].usable[col]);
         // The point is a crossing, and a via at it can be forbidden.
