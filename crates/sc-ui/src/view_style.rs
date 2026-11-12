@@ -761,6 +761,49 @@ pub struct OverlayTokens {
     pub timing: [Color32; 3],
     /// Short, spacing, end-of-line, minimum area, cut and enclosure rules.
     pub drc: [Color32; 6],
+    /// The sequential scale of a clock arrival: early, middle and late. The lightness rises with
+    /// the arrival in both themes; the stops of the dark theme are the ones of the design.
+    pub arrival: [Color32; 3],
+}
+
+#[cfg(test)]
+fn luminance_of(c: Color32) -> f32 {
+    let lin = |v: u8| {
+        let v = f32::from(v) / 255.0;
+        if v <= 0.04045 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * lin(c.r()) + 0.7152 * lin(c.g()) + 0.0722 * lin(c.b())
+}
+
+/// The colour of an arrival `t` (0 to 1 of the scale) on the stops `stops`: a straight blend in
+/// sRGB between the two stops that bracket it, clamped at the ends.
+#[must_use]
+#[allow(
+    clippy::many_single_char_names,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "a blend of two colours with the short names of the blend; the channel is rounded and clamped to 0 to 255"
+)]
+pub fn arrival_color(stops: &[Color32; 3], t: f32) -> Color32 {
+    let t = if t.is_finite() {
+        t.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let (a, b, u) = if t <= 0.5 {
+        (stops[0], stops[1], t / 0.5)
+    } else {
+        (stops[1], stops[2], (t - 0.5) / 0.5)
+    };
+    let mix = |x: u8, y: u8| -> u8 {
+        let v = f32::from(x) + (f32::from(y) - f32::from(x)) * u;
+        v.round().clamp(0.0, 255.0) as u8
+    };
+    Color32::from_rgb(mix(a.r(), b.r()), mix(a.g(), b.g()), mix(a.b(), b.b()))
 }
 
 /// The overlay series colours of a theme.
@@ -786,6 +829,7 @@ pub fn overlay_tokens(dark: bool) -> OverlayTokens {
                 rgb(228, 148, 191),
                 rgb(243, 160, 167),
             ],
+            arrival: [rgb(61, 123, 217), rgb(70, 198, 184), rgb(232, 224, 106)],
         }
     } else {
         OverlayTokens {
@@ -806,6 +850,7 @@ pub fn overlay_tokens(dark: bool) -> OverlayTokens {
                 rgb(136, 103, 142),
                 rgb(169, 108, 121),
             ],
+            arrival: [rgb(52, 84, 170), rgb(0, 106, 100), rgb(128, 110, 0)],
         }
     }
 }
@@ -1190,6 +1235,7 @@ mod tests {
                 ("nets", t.nets.to_vec()),
                 ("timing", t.timing.to_vec()),
                 ("drc", t.drc.to_vec()),
+                ("arrival", t.arrival.to_vec()),
             ] {
                 for (name, matrix) in VISION {
                     for (i, a) in colors.iter().enumerate() {
@@ -1219,6 +1265,36 @@ mod tests {
         assert!(seen_distance(a, b, VISION[2].1) < 0.04);
     }
 
+    /// The arrival scale rises in lightness from the early stop to the late one in both themes,
+    /// keeps the stops of the design in the dark theme, and blends at its ends and middle.
+    #[test]
+    fn the_arrival_scale_rises_in_lightness_and_the_dark_stops_are_the_design_ones() {
+        let light = |c: Color32| luminance_of(c);
+        for dark in [true, false] {
+            let a = overlay_tokens(dark).arrival;
+            assert!(
+                light(a[0]) < light(a[1]) && light(a[1]) < light(a[2]),
+                "dark {dark}"
+            );
+            assert_eq!(arrival_color(&a, 0.0), a[0]);
+            assert_eq!(arrival_color(&a, 0.5), a[1]);
+            assert_eq!(arrival_color(&a, 1.0), a[2]);
+            assert_eq!(arrival_color(&a, f32::NAN), a[0]);
+            assert_eq!(arrival_color(&a, 7.0), a[2]);
+        }
+        assert_eq!(
+            overlay_tokens(true).arrival,
+            [
+                Color32::from_rgb(61, 123, 217),
+                Color32::from_rgb(70, 198, 184),
+                Color32::from_rgb(232, 224, 106)
+            ]
+        );
+        // A quarter of the way is the blend of the first two stops, as the design computes it.
+        let q = arrival_color(&overlay_tokens(true).arrival, 0.25);
+        assert_eq!(q, Color32::from_rgb(66, 161, 201));
+    }
+
     /// The overlay series are apart (0.02 in `OKLab`, half the limit of the layer ramp: an overlay
     /// has a halo and a shape of its own) from every technology layer colour of the generated
     /// scheme they are drawn over, for normal vision, in both themes.
@@ -1230,6 +1306,7 @@ mod tests {
                 ("net", t.nets.to_vec()),
                 ("timing", t.timing.to_vec()),
                 ("drc", t.drc.to_vec()),
+                ("arrival", t.arrival.to_vec()),
             ]
             .into_iter()
             .flat_map(|(n, v)| {

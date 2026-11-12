@@ -125,6 +125,8 @@ pub enum Swatch {
     Diamond(Color32),
     /// A gradient: a continuous scale.
     Ramp(Color32, Color32),
+    /// A gradient over three stops: the arrival scale.
+    Scale([Color32; 3]),
     /// The real look of a layer: its fill, pattern and outline as the canvas draws them.
     Pattern(GeometryStyle),
 }
@@ -135,7 +137,7 @@ impl Swatch {
     pub fn size(&self) -> Vec2 {
         match self {
             Self::Line(_) | Self::Dash(_) => Vec2::new(14.0, 10.0),
-            Self::Ramp(..) => Vec2::new(24.0, 8.0),
+            Self::Ramp(..) | Self::Scale(_) => Vec2::new(24.0, 8.0),
             Self::Pattern(_) => Vec2::splat(12.0),
             _ => Vec2::splat(10.0),
         }
@@ -213,6 +215,46 @@ pub fn icon_button(ui: &mut Ui, icon: &str, name: &str, selected: bool, enabled:
     resp.on_hover_text(name)
 }
 
+/// A ghost button with an icon of the adapter's set and a label (the Fit and Rerun of a panel
+/// header). A disabled button shows dimmed and does not click.
+pub fn ghost_button(ui: &mut Ui, icon: &str, label: &str, enabled: bool) -> Response {
+    let t = tokens(ui.ctx());
+    let font = egui::FontId::proportional(12.0);
+    let galley = ui.painter().layout_no_wrap(label.to_owned(), font, t.text);
+    let size = Vec2::new(7.0 + ICON_SIZE + 5.0 + galley.size().x + 8.0, ICON_BUTTON);
+    let (rect, resp) = ui.allocate_exact_size(
+        size,
+        if enabled {
+            Sense::click()
+        } else {
+            Sense::hover()
+        },
+    );
+    if enabled && resp.hovered() {
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(5), t.hover);
+    }
+    let tint = if enabled { t.icon } else { t.text_disabled };
+    sc_craft_adapter::icons::paint(
+        ui,
+        icon,
+        Rect::from_center_size(
+            Pos2::new(rect.left() + 7.0 + ICON_SIZE / 2.0, rect.center().y),
+            Vec2::splat(ICON_SIZE),
+        ),
+        tint,
+    );
+    ui.painter().galley(
+        Pos2::new(
+            rect.left() + 7.0 + ICON_SIZE + 5.0,
+            rect.center().y - galley.size().y / 2.0,
+        ),
+        galley,
+        if enabled { t.text } else { t.text_disabled },
+    );
+    resp
+}
+
 /// A hairline across the width, below a toolbar or a header.
 pub fn rule(ui: &mut Ui) {
     let t = tokens(ui.ctx());
@@ -231,6 +273,7 @@ pub fn cross_lines(r: Rect) -> [[Pos2; 2]; 2] {
 }
 
 /// Draws a swatch.
+#[allow(clippy::too_many_lines, reason = "one arm per kind of swatch")]
 pub fn swatch(ui: &mut Ui, kind: &Swatch) -> Response {
     let (rect, resp) = ui.allocate_exact_size(kind.size(), Sense::hover());
     if !ui.is_rect_visible(rect) {
@@ -306,6 +349,20 @@ pub fn swatch(ui: &mut Ui, kind: &Swatch) -> Response {
                 let x0 = rect.left() + rect.width() * i as f32 / steps as f32;
                 let x1 = rect.left() + rect.width() * (i + 1) as f32 / steps as f32;
                 let color = from.lerp_to_gamma(to, (i as f32 + 0.5) / steps as f32);
+                paint.rect_filled(
+                    Rect::from_min_max(Pos2::new(x0, rect.top()), Pos2::new(x1, rect.bottom())),
+                    0.0,
+                    color,
+                );
+            }
+        }
+        Swatch::Scale(stops) => {
+            let count = 16;
+            for i in 0..count {
+                let x0 = rect.left() + rect.width() * i as f32 / count as f32;
+                let x1 = rect.left() + rect.width() * (i + 1) as f32 / count as f32;
+                let color =
+                    crate::view_style::arrival_color(&stops, (i as f32 + 0.5) / count as f32);
                 paint.rect_filled(
                     Rect::from_min_max(Pos2::new(x0, rect.top()), Pos2::new(x1, rect.bottom())),
                     0.0,

@@ -321,19 +321,25 @@ impl<'a> Overlay<'a> {
     /// A node of the clock tree: a buffer (triangle), an inverter (triangle and bubble), a clock
     /// gate (latch shape, outline) or the source (box), filled in `color`.
     pub fn tree_node(&self, kind: NodeKind, c: Pos2, color: Color32) {
-        let fill = if kind == NodeKind::Gate {
-            self.style.back
-        } else {
-            color
-        };
-        let stroke = Stroke::new(
-            1.3,
-            if kind == NodeKind::Gate {
-                color
-            } else {
-                self.style.back
-            },
-        );
+        self.tree_node_styled(kind, c, color, false, 1.0);
+    }
+
+    /// [`Overlay::tree_node`] as an outline (`outline`: no fill, the colour on the line, as a gate
+    /// always is) and at `opacity` (0 to 1): the early glyph of the Both view and the dimmed rest
+    /// of the tree.
+    pub fn tree_node_styled(
+        &self,
+        kind: NodeKind,
+        c: Pos2,
+        color: Color32,
+        outline: bool,
+        opacity: f32,
+    ) {
+        let outline = outline || kind == NodeKind::Gate;
+        let color = color.gamma_multiply(opacity);
+        let back = self.style.back.gamma_multiply(opacity);
+        let fill = if outline { back } else { color };
+        let stroke = Stroke::new(1.3, if outline { color } else { back });
         let tri = |bottom: f32| {
             vec![
                 c + Vec2::new(-6.0, -6.0),

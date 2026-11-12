@@ -7,6 +7,7 @@
 //! - `status_bar`: the status bar with its fixed slots.
 //! - `controls`: switch, segmented control, swatch, legend chip, tooltip.
 //! - `highlight`: text with the characters of a match marked.
+//! - `hud`: the legend of a scale over the canvas.
 //! - `axis`: round steps, ticks and the text of a time.
 //! - `bars`: the bar list (a label, a bar and a value per row) and the profile bar.
 //! - `chart`: the bar chart of the slack histogram, linear or log.
@@ -24,6 +25,7 @@ pub mod chart;
 pub mod chip;
 pub mod controls;
 pub mod highlight;
+pub mod hud;
 pub mod motion;
 pub mod overlay;
 pub mod status_bar;
