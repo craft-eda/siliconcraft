@@ -1002,4 +1002,83 @@ better = "none"
             .collect();
         assert_eq!(got, want);
     }
+
+    /// Every array path of a schema, as `<step>.<path>`: a name of a map or of an element of a
+    /// keyed array is `_`.
+    fn array_paths(
+        root: &Value,
+        node: &Value,
+        path: &str,
+        seen: &mut Vec<String>,
+        out: &mut BTreeSet<String>,
+    ) {
+        if let Some(r) = node.get("$ref").and_then(Value::as_str) {
+            let name = r.rsplit('/').next().unwrap_or(r).to_owned();
+            if seen.contains(&name) {
+                return;
+            }
+            let Some(def) = root.get("$defs").and_then(|d| d.get(&name)) else {
+                panic!("the schema has no definition {name}");
+            };
+            seen.push(name);
+            array_paths(root, def, path, seen, out);
+            seen.pop();
+            return;
+        }
+        for k in ["anyOf", "oneOf", "allOf"] {
+            for n in node.get(k).and_then(Value::as_array).into_iter().flatten() {
+                array_paths(root, n, path, seen, out);
+            }
+        }
+        let is = |t: &str| match node.get("type") {
+            Some(Value::String(s)) => s == t,
+            Some(Value::Array(a)) => a.iter().any(|x| x == t),
+            _ => false,
+        };
+        if is("array") {
+            out.insert(path.to_owned());
+            if let Some(items) = node.get("items") {
+                array_paths(root, items, &format!("{path}._"), seen, out);
+            }
+        }
+        for (k, n) in node
+            .get("properties")
+            .and_then(Value::as_object)
+            .into_iter()
+            .flatten()
+        {
+            array_paths(root, n, &format!("{path}.{k}"), seen, out);
+        }
+        if let Some(n) = node.get("additionalProperties").filter(|n| n.is_object()) {
+            array_paths(root, n, &format!("{path}._"), seen, out);
+        }
+    }
+
+    #[test]
+    fn every_array_of_a_step_output_has_an_entry() {
+        // A long array is stored as its length (`step_output`), a number the registry must name.
+        let build = sc_app::BuildId::from_parts(env!("CARGO_PKG_VERSION"), None, false);
+        let commands = sc_app::Registry::standard(&build).unwrap();
+        let reg = Registry::load(&crate::workspace_root()).unwrap();
+        let mut missing = Vec::new();
+        for (step, command) in pnr::all_step_commands() {
+            let c = commands
+                .commands()
+                .find(|c| c.meta().id == command)
+                .unwrap_or_else(|| panic!("the step {step} has no command {command}"));
+            let schema = c.output_schema();
+            let mut paths = BTreeSet::new();
+            array_paths(&schema, &schema, step, &mut Vec::new(), &mut paths);
+            for p in paths {
+                if reg.lookup(&p).is_none() {
+                    missing.push(format!("{p} ({command})"));
+                }
+            }
+        }
+        assert!(
+            missing.is_empty(),
+            "arrays without an entry in {REGISTRY_FILE}:\n{}",
+            missing.join("\n")
+        );
+    }
 }

@@ -6471,6 +6471,156 @@ change = { pct = 5 }
 stage_timing = true
 
 [[metric]]
+key = "drc_after.violations"
+stage = "synth"
+label = "drc_after: violations"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "drc.violations"
+stage = "cts"
+label = "drc: violations"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "place_check.violations"
+stage = "cts"
+label = "place_check: violations"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+# Arrays the output of a step prints in full only when short: past the limit of a row they
+# are kept as their length, a number that needs an entry. The lists of names and of per-round
+# records are not metrics.
+[[metric]]
+key = "*.repair.rounds"
+ignore = true
+
+[[metric]]
+key = "*.rounds"
+ignore = true
+
+[[metric]]
+key = "*.hold.inserted"
+ignore = true
+
+[[metric]]
+key = "*.hold.removed"
+ignore = true
+
+[[metric]]
+key = "cts.per_tree"
+ignore = true
+
+[[metric]]
+key = "cts_check.cells"
+ignore = true
+
+[[metric]]
+key = "cts_refine.passes"
+ignore = true
+
+[[metric]]
+key = "cts_report.trees"
+ignore = true
+
+[[metric]]
+key = "cts_report.trees.*.clocks"
+ignore = true
+
+[[metric]]
+key = "cts_report.trees.*.latency"
+ignore = true
+
+[[metric]]
+key = "droute.rules"
+ignore = true
+
+[[metric]]
+key = "elaborate.tops"
+ignore = true
+
+[[metric]]
+key = "floorplan.estimated_macros"
+ignore = true
+
+[[metric]]
+key = "floorplan.io_layers_horizontal"
+ignore = true
+
+[[metric]]
+key = "floorplan.io_layers_vertical"
+ignore = true
+
+[[metric]]
+key = "groute.iterations"
+ignore = true
+
+[[metric]]
+key = "groute.layers"
+ignore = true
+
+[[metric]]
+key = "groute.top"
+ignore = true
+
+[[metric]]
+key = "io_latency.clocks"
+ignore = true
+
+[[metric]]
+key = "load.libraries"
+ignore = true
+
+[[metric]]
+key = "pdn.built"
+ignore = true
+
+[[metric]]
+key = "pdn_check.floating"
+ignore = true
+
+[[metric]]
+key = "pdn_check.missing"
+ignore = true
+
+[[metric]]
+key = "pdn_check.unconnected"
+ignore = true
+
+[[metric]]
+key = "pdn_plan.patterns"
+ignore = true
+
+[[metric]]
+key = "pdn_plan.strategies"
+ignore = true
+
+[[metric]]
+key = "place_check.violations.*.first"
+ignore = true
+
+[[metric]]
+key = "supply.added"
+ignore = true
+
+[[metric]]
+key = "supply.nets"
+ignore = true
+
+[[metric]]
+key = "timing_route.files"
+ignore = true
+
+[[metric]]
 key = "cost.*.wall_s"
 label = "wall time"
 unit = "s"

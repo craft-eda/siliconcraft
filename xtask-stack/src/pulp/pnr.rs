@@ -531,6 +531,32 @@ pub(crate) fn steps_timed(
         .collect()
 }
 
+/// Every step of the flow with its command, over all kit and macro variants (the steps of the
+/// synthesis flow included). For the check that every output array of a step has a registry
+/// entry.
+#[cfg(test)]
+pub(crate) fn all_step_commands() -> Vec<(&'static str, &'static str)> {
+    let mut v: Vec<(&'static str, &'static str)> = vec![
+        ("load", "lib.load"),
+        ("read", "rtl.read"),
+        ("elaborate", "synth.elaborate"),
+    ];
+    v.extend(SYNTH_STEPS);
+    for macros in [
+        MacroFlow::None,
+        MacroFlow::Mixed,
+        MacroFlow::Manual,
+        MacroFlow::Auto,
+    ] {
+        for (cts, route, grid) in [(true, true, true), (false, false, false)] {
+            v.extend(place_steps(cts, route, macros, grid, &TIMING_STEPS));
+        }
+    }
+    v.sort_unstable();
+    v.dedup();
+    v
+}
+
 /// The file of the post-synthesis Verilog in the variant's run folder, kept from the kept run
 /// for other commands (`bench ref-pnr --variant`): the netlist the placement steps read.
 pub(crate) const KEPT_NETLIST: &str = "netlist.v";
