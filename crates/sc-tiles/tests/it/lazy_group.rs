@@ -51,7 +51,7 @@ fn a_lazy_group_has_the_headers_of_a_layout_tile() {
     assert_eq!(fresh.status(), StatusCode::NOT_MODIFIED);
     assert_eq!(fresh.headers()[ETAG].to_str().unwrap(), etag);
     // An empty tile is 204 and cacheable; an unknown group and a bad address are 404.
-    let empty = ask(&["ctree-7", "0", "1", "0"], None);
+    let empty = ask(&["ctree-7", "1", "1", "0"], None);
     assert_eq!(empty.status(), StatusCode::NO_CONTENT);
     assert_eq!(
         empty.headers()[CACHE_CONTROL],
@@ -59,6 +59,12 @@ fn a_lazy_group_has_the_headers_of_a_layout_tile() {
     );
     assert_eq!(
         ask(&["ctree-8", "0", "0", "0"], None).status(),
+        StatusCode::NOT_FOUND
+    );
+    // An address outside the pyramid (a column past the grid of its level) is a 404 before the
+    // group is asked, as on the archive path.
+    assert_eq!(
+        ask(&["ctree-7", "0", "1", "0"], None).status(),
         StatusCode::NOT_FOUND
     );
     assert_eq!(
