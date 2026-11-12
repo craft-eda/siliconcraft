@@ -185,12 +185,12 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: REPORT_SCOPE,
         summary: "the report is asked for a tree or node that does not exist",
-        explanation: "`cts.report` was given a `tree` that is past the last tree of the record, or a `subtree` that is past the last node of the tree. Ask for a tree number below the number of trees (`cts.report` without `tree` lists them) and a node number below the nodes of the tree. Severity: error.",
+        explanation: "`cts.report` was given a `tree` that is past the last tree of the record, a `subtree` that is past the last node of the tree or of the network, or a node of `expand` or `collapse` of a `cut` that the tree or the network does not have (with `network`, nodes are numbered over the network). Ask for a tree number below the number of trees (`cts.report` without `tree` lists them) and a node number below the nodes of the tree or network. Severity: error.",
     },
     CodeInfo {
         code: REPORT_PARAM,
         summary: "a parameter of the report is out of range",
-        explanation: "`cts.report` was given `histogram_bins` outside 1 to 256, a `cut` with `budget` outside 1 to 5000 or `ticks` outside 2 to 64. Ask for a count in that range. Severity: error.",
+        explanation: "`cts.report` was given `histogram_bins` outside 1 to 256, a `cut` with `budget` outside 1 to 2000 or `ticks` outside 2 to 64, or a `cut` whose `expand` opens more nodes than a cut can show (the nodes shown with those it opens are more than 2000). Ask for a count in that range, open fewer nodes, or close nodes with `collapse`. Severity: error.",
     },
     CodeInfo {
         code: REPORT_COMBO,

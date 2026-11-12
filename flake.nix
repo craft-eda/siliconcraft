@@ -127,10 +127,10 @@
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS = "-C link-arg=-fuse-ld=mold";
         } // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
           LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath nativeLibraries;
-          # A software Vulkan adapter (Mesa lavapipe) for the render test of the clock tree layer in
-          # `sc-ui`: the loader finds it through this file, so the test draws the layer on a CPU
-          # and reads the pixels where there is no GPU.
-          VK_ICD_FILENAMES = "${pkgs.mesa}/share/vulkan/icd.d/lvp_icd.${pkgs.stdenv.hostPlatform.parsed.cpu.name}.json";
+          # The software Vulkan adapter (Mesa lavapipe) for the render test of the clock tree layer in
+          # `sc-ui`. Only the file is named here: `cargo xtask ci` gives it to the tests as
+          # `VK_ICD_FILENAMES`, so the workstation run from this shell keeps the real GPU.
+          SC_LVP_ICD = "${pkgs.mesa}/share/vulkan/icd.d/lvp_icd.${pkgs.stdenv.hostPlatform.parsed.cpu.name}.json";
         });
         # The default shell plus the ISPD 2005 benchmarks (large downloads) and the contest
         # scripts with the `perl` that runs them.

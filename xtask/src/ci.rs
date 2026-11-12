@@ -200,11 +200,23 @@ fn view_bench() -> Result<()> {
     )
 }
 
+/// The environment of the test runs: the seed of the property tests, `CI` (a test that needs an
+/// adapter, the render test of `sc-ui`, fails without one), and the software Vulkan adapter of the
+/// dev shell for those tests alone (`SC_LVP_ICD` names its file), so that a workstation run from
+/// the shell keeps the real GPU.
+fn test_env(icd: Option<&str>) -> Vec<(&str, &str)> {
+    let mut env = vec![("PROPTEST_RNG_SEED", PROPTEST_SEED), ("CI", "1")];
+    if let Some(p) = icd {
+        env.push(("VK_ICD_FILENAMES", p));
+    }
+    env
+}
+
 /// The cargo steps: lint, build checks, rustdoc, unused dependencies and tests.
 fn cargo_checks(root: &Path, sel: &Selection, scope: &Scope, cache: bool) -> Result<()> {
     let has = |c: &str| sel.crates.contains(c);
-    // `CI` makes a test that needs an adapter (the render test of `sc-ui`) fail without one.
-    let seed = [("PROPTEST_RNG_SEED", PROPTEST_SEED), ("CI", "1")];
+    let icd = std::env::var("SC_LVP_ICD").ok();
+    let seed = test_env(icd.as_deref());
     if scope.is_empty() {
         skip("clippy, rustdoc and tests", "no crate is affected");
     } else {
@@ -316,7 +328,8 @@ fn sc_cli_without_tui(root: &Path, cache: bool) -> Result<()> {
         ],
     )?;
     let scope = ["-p".to_owned(), "sc-cli".to_owned()];
-    let seed = [("PROPTEST_RNG_SEED", PROPTEST_SEED), ("CI", "1")];
+    let icd = std::env::var("SC_LVP_ICD").ok();
+    let seed = test_env(icd.as_deref());
     testcache::nextest(root, &scope, &["--no-default-features"], &seed, cache)
 }
 

@@ -140,6 +140,12 @@ fn render(
                 at: [150_000, 260_000, 200_000, 220_000],
                 arrival: [100.0; 4],
             },
+            Segment {
+                tree: 5000,
+                node: 1,
+                at: [320_000, 330_000, 350_000, 300_000],
+                arrival: [100.0; 4],
+            },
         ],
         points: vec![
             Point {
@@ -152,6 +158,12 @@ fn render(
                 tree: 300,
                 node: 2,
                 at: [200_000, 220_000],
+                arrival: [100.0; 4],
+            },
+            Point {
+                tree: 5000,
+                node: 2,
+                at: [350_000, 300_000],
                 arrival: [100.0; 4],
             },
         ],
@@ -343,6 +355,8 @@ fn render(
 /// sink of tree 300 at (200000, 220000): x = 78, y = 158.
 const SINK_299: (u32, u32) = (178, 178);
 const SINK_300: (u32, u32) = (78, 158);
+/// The sink of tree 5000 at (350000, 300000): x = 228, y = 78.
+const SINK_5000: (u32, u32) = (228, 78);
 
 fn lit(p: [u8; 4]) -> bool {
     p[0] > 100 || p[1] > 100 || p[2] > 100
@@ -416,4 +430,28 @@ fn a_selection_in_tree_300_keeps_its_nodes_and_dims_the_rest() {
         "the other is dimmed: {other:?}"
     );
     assert!(other[2] < own[2], "{other:?} {own:?}");
+}
+
+/// A tree past the last row of the texture of hidden trees is not hidden: with the texture of one
+/// row (tree 904 hidden), tree 5000 is in row 1, outside it, and a load clamped to the last row
+/// would read the byte of tree 904 (5000 modulo 4096) and hide it.
+#[test]
+fn a_tree_past_the_texture_is_not_taken_for_another() {
+    let Some(px) = render(true, &[904], None) else {
+        return;
+    };
+    assert!(
+        lit(pixel(&px, SINK_5000.0, SINK_5000.1)),
+        "tree 5000 is not tree 904"
+    );
+    assert!(lit(pixel(&px, SINK_299.0, SINK_299.1)));
+    // And a tree in the texture is hidden still: tree 5000 itself, in a texture of two rows.
+    let Some(px) = render(true, &[5000], None) else {
+        return;
+    };
+    assert!(
+        dimmed_layout(pixel(&px, SINK_5000.0, SINK_5000.1)),
+        "tree 5000 is off"
+    );
+    assert!(lit(pixel(&px, SINK_300.0, SINK_300.1)));
 }

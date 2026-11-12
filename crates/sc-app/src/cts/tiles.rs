@@ -195,7 +195,7 @@ impl NodeGrid {
 }
 
 /// A hash of a node number that is the same everywhere.
-fn hash(i: u32) -> u32 {
+pub(super) fn hash(i: u32) -> u32 {
     let mut x = i.wrapping_mul(0x9E37_79B1);
     x ^= x >> 15;
     x = x.wrapping_mul(0x85EB_CA6B);
@@ -375,7 +375,9 @@ pub fn tile(
     }
     // The nodes of a tile are numbered over the network of their tree, as the cut numbers them,
     // and a piece names the root tree of its network (the clock the layer toggles and selects).
-    let nets = model.cached("ctree-networks", || Ok(super::network::Networks::of(rec)))?;
+    let nets = model
+        .cached("ctree-netcache", || Ok(super::network::NetCache::default()))?
+        .networks(rec);
     let t = render(rec, &aggs, &grids, &nets, world, id)?;
     Ok((!t.segments.is_empty() || !t.points.is_empty()).then(|| sc_tiles::ctree::encode(&t)))
 }

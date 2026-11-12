@@ -531,7 +531,7 @@ pub struct Visible {
     pub nodes: Vec<VNode>,
     /// The nodes the request asked to open, with their ancestors, are more than the budget.
     pub over_budget: bool,
-    /// The nodes the request asked to open are more than [`MAX_BUDGET`]: the walk stopped, and
+    /// The nodes shown with those the request asked to open are more than [`MAX_BUDGET`]: the walk stopped, and
     /// the cut is refused (a reply of that many nodes does not fit the limit of a reply).
     pub refused: bool,
 }
@@ -602,13 +602,15 @@ pub fn visible(sh: &Shape, p: &CutParams) -> Visible {
             if !(is_forced || (auto && !collapse.contains(&g))) {
                 continue;
             }
+            // One bound for the whole cut: what opens by itself stops at the budget (at most
+            // MAX_BUDGET), and what the request opens is refused past MAX_BUDGET in all.
+            if is_forced && out.len() + b.len() > MAX_BUDGET as usize {
+                refused = true;
+                break;
+            }
             out[i].open = true;
             if is_forced {
                 forced_visible += b.len();
-                if forced_visible > MAX_BUDGET as usize {
-                    refused = true;
-                    break;
-                }
             }
             for &(tj, c) in b {
                 out.push(VNode {
@@ -981,7 +983,7 @@ pub(super) fn refusal() -> Diagnostic {
     Diagnostic::new(
         sc_ctree::codes::REPORT_PARAM,
         format!(
-            "`expand` opens more than {MAX_BUDGET} nodes: open fewer, or close nodes with `collapse`"
+            "`expand` opens more nodes than a cut can show (more than {MAX_BUDGET} with those already shown): open fewer, or close nodes with `collapse`"
         ),
     )
 }

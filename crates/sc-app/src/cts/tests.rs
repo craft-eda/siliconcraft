@@ -2058,22 +2058,25 @@ fn the_caps_of_a_tile_thin_all_trees_alike() {
         first && second
     };
     assert!(both(&all), "without thinning both trees are in the tile");
-    // Caps below the totals: the thinning keeps features of both trees, and the same stride is
-    // used in each (the kept nodes of a tree are those whose number hashes to zero).
-    let sinks_total = all.points.len();
-    let thin = render_capped(
-        &rec,
-        &aggs,
-        &grids,
-        &nets,
-        &world,
-        id,
-        (sinks_total / 2, 1 << 20),
-    )
-    .unwrap();
-    assert!(
-        thin.points.len() < all.points.len(),
-        "the sinks were thinned"
+    // Caps below the totals. The stride comes from the totals over both trees, and each tree
+    // keeps exactly its sinks whose number hashes to zero modulo it: not a stride of its own for
+    // each tree, which would keep a different set.
+    let total = all.points.len();
+    let cap = total / 2;
+    let stride = super::tiles::thin_stride(total, cap);
+    assert!(stride > 1, "the caps thin: {total} sinks, cap {cap}");
+    let thin = render_capped(&rec, &aggs, &grids, &nets, &world, id, (cap, 1 << 20)).unwrap();
+    let local = |node: u32| node - if node >= off { off } else { 0 };
+    let expected: std::collections::BTreeSet<u32> = all
+        .points
+        .iter()
+        .map(|p| p.node)
+        .filter(|&n| super::tiles::hash(local(n)).is_multiple_of(stride))
+        .collect();
+    let kept: std::collections::BTreeSet<u32> = thin.points.iter().map(|p| p.node).collect();
+    assert_eq!(
+        kept, expected,
+        "each tree keeps the sinks that hash to zero modulo {stride}"
     );
     assert!(
         both(&thin),
@@ -2210,9 +2213,8 @@ fn an_expand_that_opens_more_than_the_bound_is_refused() {
     // Opening a repeater opens the root: 2100 nodes by the request alone.
     let big = visible(&sh, &params(vec![5]));
     assert!(big.refused, "more than {MAX_BUDGET} opened by the request");
-    assert!(big.over_budget);
     assert!(
-        big.nodes.len() <= 2 * MAX_BUDGET as usize,
+        big.nodes.len() <= MAX_BUDGET as usize,
         "the walk stopped: {}",
         big.nodes.len()
     );
@@ -2221,7 +2223,8 @@ fn an_expand_that_opens_more_than_the_bound_is_refused() {
     let err = super::cut::refusal();
     assert_eq!(err.code().as_str(), "CTR0308");
     assert!(
-        err.message.contains("`expand` opens more than 2000 nodes"),
+        err.message
+            .contains("`expand` opens more nodes than a cut can show"),
         "{}",
         err.message
     );

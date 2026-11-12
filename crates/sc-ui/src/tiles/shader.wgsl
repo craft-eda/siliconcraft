@@ -202,7 +202,12 @@ fn vs_ct(
     let tree = ids.y;
     let sink = (ids.x >> 31u) == 1u;
     let node = ids.x & 0x7fffffffu;
-    let off = textureLoad(hidden_tex, vec2<i32>(i32(tree % 4096u), i32(tree / 4096u)), 0).r;
+    // A tree past the last row of the texture is not hidden: a load past the edge would read the
+    // byte of another tree.
+    var off = 0u;
+    if (tree / 4096u < textureDimensions(hidden_tex).y) {
+        off = textureLoad(hidden_tex, vec2<i32>(i32(tree % 4096u), i32(tree / 4096u)), 0).r;
+    }
     var arrival = arr.x;
     switch u.pattern {
         case 1u: { arrival = arr.y; }
