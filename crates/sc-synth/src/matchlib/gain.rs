@@ -389,10 +389,10 @@ fn characterise(m: &Master, y: u16, slew_ps: f64) -> Result<GainCell, Diagnostic
         let Some(fit) = a.fit.as_deref() else {
             continue;
         };
-        let c = m.gain_cap_ff(a.from);
-        let bad = |c: f64| c.is_nan() || c <= 0.0;
-        if cap.is_none_or(|(w, _)| !bad(w) && (bad(c) || c < w)) {
-            cap = Some((c, a.from));
+        let pin_cap = m.gain_cap_ff(a.from);
+        let bad = |v: f64| v.is_nan() || v <= 0.0;
+        if cap.is_none_or(|(w, _)| !bad(w) && (bad(pin_cap) || pin_cap < w)) {
+            cap = Some((pin_cap, a.from));
         }
         for f in [&fit.rise, &fit.fall].into_iter().flatten() {
             let line = f.at_slew(slew_ps);
