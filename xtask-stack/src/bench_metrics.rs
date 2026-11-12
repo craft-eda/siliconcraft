@@ -1181,6 +1181,118 @@ better = "none"
         );
     }
 
+    /// Whether an array element of this schema is an object with a key field, so the flattening
+    /// names it (`element_names`); other arrays have no leaves of their own.
+    fn is_keyed(root: &Value, node: &Value, seen: &mut Vec<String>) -> bool {
+        if let Some(r) = node.get("$ref").and_then(Value::as_str) {
+            let name = r.rsplit('/').next().unwrap_or(r).to_owned();
+            if seen.contains(&name) {
+                return false;
+            }
+            let Some(def) = root.get("$defs").and_then(|d| d.get(&name)) else {
+                panic!("the schema has no definition {name}");
+            };
+            seen.push(name);
+            let r = is_keyed(root, def, seen);
+            seen.pop();
+            return r;
+        }
+        let direct = node
+            .get("properties")
+            .and_then(Value::as_object)
+            .is_some_and(|p| KEY_FIELDS.iter().any(|f| p.contains_key(*f)));
+        direct
+            || ["anyOf", "oneOf", "allOf"].iter().any(|k| {
+                node.get(k)
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .any(|n| is_keyed(root, n, seen))
+            })
+    }
+
+    /// Every number or integer leaf of a schema, as `<step>.<path>`, with the walk rules of
+    /// `array_paths`. An array is walked only when its elements are keyed (the flattening skips
+    /// the others); its element name is `_`.
+    fn leaf_paths(
+        root: &Value,
+        node: &Value,
+        path: &str,
+        seen: &mut Vec<String>,
+        out: &mut BTreeSet<String>,
+    ) {
+        if let Some(r) = node.get("$ref").and_then(Value::as_str) {
+            let name = r.rsplit('/').next().unwrap_or(r).to_owned();
+            if seen.contains(&name) {
+                return;
+            }
+            let Some(def) = root.get("$defs").and_then(|d| d.get(&name)) else {
+                panic!("the schema has no definition {name}");
+            };
+            seen.push(name);
+            leaf_paths(root, def, path, seen, out);
+            seen.pop();
+            return;
+        }
+        for k in ["anyOf", "oneOf", "allOf"] {
+            for n in node.get(k).and_then(Value::as_array).into_iter().flatten() {
+                leaf_paths(root, n, path, seen, out);
+            }
+        }
+        let is = |t: &str| match node.get("type") {
+            Some(Value::String(s)) => s == t,
+            Some(Value::Array(a)) => a.iter().any(|x| x == t),
+            _ => false,
+        };
+        if is("number") || is("integer") {
+            out.insert(path.to_owned());
+        }
+        if is("array")
+            && let Some(items) = node.get("items")
+            && is_keyed(root, items, &mut Vec::new())
+        {
+            leaf_paths(root, items, &format!("{path}._"), seen, out);
+        }
+        for (k, n) in node
+            .get("properties")
+            .and_then(Value::as_object)
+            .into_iter()
+            .flatten()
+        {
+            leaf_paths(root, n, &format!("{path}.{k}"), seen, out);
+        }
+        if let Some(n) = node.get("additionalProperties").filter(|n| n.is_object()) {
+            leaf_paths(root, n, &format!("{path}._"), seen, out);
+        }
+    }
+
+    #[test]
+    fn every_number_of_a_step_output_has_an_entry() {
+        let build = sc_app::BuildId::from_parts(env!("CARGO_PKG_VERSION"), None, false);
+        let commands = sc_app::Registry::standard(&build).unwrap();
+        let reg = Registry::load(&crate::workspace_root()).unwrap();
+        let mut missing = Vec::new();
+        for (step, command) in pnr::all_step_commands() {
+            let c = commands
+                .commands()
+                .find(|c| c.meta().id == command)
+                .unwrap_or_else(|| panic!("the step {step} has no command {command}"));
+            let schema = c.output_schema();
+            let mut paths = BTreeSet::new();
+            leaf_paths(&schema, &schema, step, &mut Vec::new(), &mut paths);
+            for p in paths {
+                if reg.lookup(&p).is_none() {
+                    missing.push(format!("{p} ({command})"));
+                }
+            }
+        }
+        assert!(
+            missing.is_empty(),
+            "number leaves without an entry in {REGISTRY_FILE}:\n{}",
+            missing.join("\n")
+        );
+    }
+
     const STARS: &str = r#"
 [[metric]]
 key = "droute.violations_per_pass.*"
