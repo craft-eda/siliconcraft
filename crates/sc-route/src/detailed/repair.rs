@@ -126,7 +126,7 @@ use super::prep::{NetGuide, Piece, Window as PrepWindow, cell_of, gap};
 use super::window::{
     Context, Extra, FixedTerm, Own, PieceRoute, Prices, Router, Search, Term, WindowOut,
     fix_min_area, forbid_planar, force_point, grow_tree, grown, mark_engine, mark_route, moved,
-    register_access, touches, use_cells, via_clean_in, via_pad, via_shapes as terminal_shapes,
+    touches, use_cells, via_clean_in, via_pad, via_shapes as terminal_shapes,
 };
 use super::{DetailedInput, DetailedOptions, RoutedNet, RoutedVia, RoutedWire, Terminal};
 use crate::access::Phased;
@@ -483,10 +483,6 @@ fn plan_of(
     net: u32,
     r: Rect,
 ) -> Option<RipPlan> {
-    // A net whose only terminal is an access via is not routed: nothing of it is ripped.
-    if super::lone_pad(&input.nets[net as usize].terminals) {
-        return None;
-    }
     let mut p = RipPlan {
         net,
         ..RipPlan::default()
@@ -1712,16 +1708,6 @@ fn route_plans(
             let at_node = graph.terminal(kit, usize::from(l), at, input.nets[p.net as usize].id);
             if let Some(pin) = pin {
                 forbid_planar(&mut graph, kit, &now[pin as usize]);
-                if let Some(n) = at_node {
-                    register_access(
-                        &mut graph,
-                        kit,
-                        input,
-                        input.nets[p.net as usize].id,
-                        n,
-                        &now[pin as usize],
-                    );
-                }
             }
             let on_pad = pin.is_some_and(|k| now[k as usize].via.is_some());
             if let Some(i) = of.iter().position(|&x| x == p.groups[k]) {
@@ -1758,14 +1744,6 @@ fn route_plans(
                             continue;
                         }
                         forbid_planar(&mut graph, kit, alt);
-                        register_access(
-                            &mut graph,
-                            kit,
-                            input,
-                            input.nets[p.net as usize].id,
-                            n,
-                            alt,
-                        );
                         nodes.push(n);
                         price.push(prices.access as u32);
                         idx.push(a as u16 + 1);
@@ -2014,6 +1992,28 @@ fn decay(e: &mut Extra, f: f64) {
     e.across.iter_mut().flatten().for_each(scale);
 }
 
+/// Marks the pads of the access vias `access` (pin, terminal) of net `me` inside `near` as its
+/// metal, so a step or via beside its own pad that leaves a notch under the spacing is priced as
+/// it is in the first pass, where the preferred via of every pin is in the store. The price of
+/// another point of a pin leaves its own pad out (`pad_marks`).
+pub(super) fn mark_own_pads(
+    graph: &mut crate::detailed::graph::WindowGraph,
+    kit: &Kit<'_>,
+    input: &DetailedInput,
+    me: u32,
+    near: Rect,
+    access: &[(u32, Terminal)],
+) {
+    for (_, t) in access {
+        if let Some(v) = t.via
+            && let Some(r) = via_pad(input, v, kit.layers[usize::from(t.layer)].lib, t.at)
+            && touches(near, r)
+        {
+            graph.mark_metal(kit, usize::from(t.layer), r, me);
+        }
+    }
+}
+
 /// The per-net queue of a window; see [`route_plans`]. `members` are the nets with metal in the
 /// window, `live` says which of them a search may route again, `context` the shapes around the
 /// window (the engine holds the metal of the members besides), `markers` the places that cost
@@ -2207,17 +2207,10 @@ pub(super) fn run_queue(
                 }
             }
         }
-        // The pads of its own access vias are its metal for the search: a step beside a pad
-        // that leaves a notch under the spacing is priced as it is in the first pass, where
-        // the preferred via of every pin is in the store.
-        for (_, t) in &access[i] {
-            if let Some(v) = t.via
-                && let Some(r) = via_pad(input, v, kit.layers[usize::from(t.layer)].lib, t.at)
-                && touches(near, r)
-            {
-                router.graph.mark_metal(kit, usize::from(t.layer), r, me);
-            }
-        }
+        // The pads of its own access vias are its metal for the search, but for a pin that is
+        // offered other points: its pad leaves with the pin, so a point beside it is not priced
+        // against it.
+        mark_own_pads(&mut router.graph, kit, input, me, near, &access[i]);
         // The access vias of the pins it has a set for are part of its metal.
         let access_vias = |now: &[(u32, Terminal)]| -> Vec<RoutedVia> {
             now.iter()
@@ -4307,6 +4300,33 @@ mod tests {
             let w = windows_of(kit, &o, 1, &v, &[1]);
             assert_eq!((w[0].lo, w[0].hi, w[0].level), ((1, 1), (7, 7), 1));
         });
+    }
+
+    #[test]
+    fn the_pad_of_an_access_via_is_the_nets_metal_in_the_marks_of_the_repair() {
+        use super::super::graph::{LayerUse, WindowGraph};
+        let marked = || {
+            with_kit(|kit| {
+                let i = input();
+                let t = Terminal {
+                    at: at(900, 500),
+                    layer: 0,
+                    via: Some(0),
+                };
+                let uses: Vec<LayerUse> = (0..2)
+                    .map(|_| LayerUse {
+                        used: vec![true],
+                        forced: Vec::new(),
+                        coords: Vec::new(),
+                    })
+                    .collect();
+                let mut g = WindowGraph::build(kit, rect(0, 0, 2000, 2000), (0, 0), (1, 1), &uses);
+                let near = rect(0, 0, 2000, 2000);
+                super::mark_own_pads(&mut g, kit, &i, 9, near, &[(0, t)]);
+                g.marks.wire_short.iter().filter(|&&m| m == 9).count()
+            })
+        };
+        assert!(marked() > 0, "the pad of the pin is not marked");
     }
 
     mod edits {

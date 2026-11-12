@@ -233,37 +233,6 @@ fn a_two_pin_net_on_one_track_is_one_straight_wire() {
 }
 
 #[test]
-fn a_net_with_one_terminal_gets_no_access_via() {
-    let mut t = term(900, 500, 0);
-    t.via = Some(0);
-    let i = input(1, vec![net(7, vec![t])]);
-    // A rule of area on its layer: no stub is grown for a pad that is not routed.
-    let e = store_of(tech(|r| r[0].area_um2 = Some(0.2)), Vec::new());
-    let r = pass(&i, &e, &options());
-    assert_eq!(r.opens, Vec::<u32>::new());
-    assert_eq!(r.routes[0].vias, []);
-    assert_eq!(r.routes[0].wires, []);
-}
-
-#[test]
-fn a_net_with_one_pin_on_a_higher_layer_keeps_its_access_via() {
-    // The pin of an I/O port: its shape alone can be under the minimum area, so the via and the
-    // stub stay.
-    let mut t = term(900, 500, 1);
-    t.via = Some(1);
-    let i = input(1, vec![net(7, vec![t])]);
-    let e = store_of(tech(|_| {}), Vec::new());
-    let r = pass(&i, &e, &options());
-    assert_eq!(
-        r.routes[0].vias,
-        [sc_route::detailed::RoutedVia {
-            via: 1,
-            at: sc_core::geom::Point { x: 900, y: 500 }
-        }]
-    );
-}
-
-#[test]
 fn two_pins_on_crossing_tracks_turn_through_a_via() {
     let i = input(1, vec![net(7, vec![term(100, 500, 0), term(900, 1500, 1)])]);
     let e = store_of(tech(|_| {}), Vec::new());
@@ -2168,16 +2137,18 @@ fn the_pins_the_repair_moves_are_the_same_at_any_thread_count() {
 }
 
 #[test]
-fn a_net_of_one_pin_has_no_access_via_in_the_repair_either() {
-    // A net of one pin has nothing to connect: no via, no move, whatever lies over its point.
+fn a_net_whose_only_metal_in_the_window_is_an_access_via_keeps_it() {
+    // A net of one pin has no wire and nothing to connect: its via is ripped with the net and
+    // added back, whatever violation it owns.
     let nets = vec![pin_net(7, vec![(pad_at(300, 500), vec![pad_at(300, 900)])])];
     let i = input7(1, nets);
     let t = tech7(|_| {});
     let e = access_store_with(&t, &i, vec![pad_block(300, 500)]);
     let r = pass(&i, &e, &repairing(true, 4));
     assert_eq!(r.opens, Vec::<u32>::new());
-    assert_eq!(access_vias(&r.routes[0]), []);
+    assert_eq!(access_vias(&r.routes[0]), [at(300, 500)]);
     assert_eq!(moved_pins(&r), 0);
+    assert!(r.repair.iterations.last().unwrap().violations > 0);
 }
 
 #[test]
@@ -2386,4 +2357,28 @@ fn the_end_game_that_finds_nothing_new_stops_after_its_rounds_with_the_faded_rea
         assert_eq!(rep.stop, RepairStop::Faded, "{rep:?}");
         assert_eq!(clash, rounds as usize, "{rep:?}");
     }
+}
+
+#[test]
+fn a_via_dropped_onto_a_small_planar_pin_gets_a_stub_for_the_minimum_area() {
+    // The pin of an I/O port on `m2`, 40 by 40, and a second terminal on `m3` above it: the path
+    // leaves the pin by a via at once, so the pin and the pad of the via are all the metal of
+    // `m2`, under the rule.
+    let i = input(1, vec![net(1, vec![term(900, 500, 1), term(1900, 500, 2)])]);
+    let t = tech(|r| r[2].area_um2 = Some(120_000.0 / 1e6));
+    let pin = Shape {
+        layer: 2,
+        owner: Owner::Net(1),
+        rect: rect(880, 480, 920, 520),
+        class: Class::Fixed,
+    };
+    let e = store_of(t.clone(), vec![pin]);
+    let r = pass(&i, &e, &options());
+    assert_eq!(r.opens, Vec::<u32>::new());
+    let bad = rules_with(&t, &i, &r, vec![pin]);
+    assert!(
+        !bad.iter().any(|v| v.0 == Rule::MinArea),
+        "{bad:?} {:?}",
+        r.routes[0]
+    );
 }

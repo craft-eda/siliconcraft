@@ -745,13 +745,6 @@ pub fn route(
         }
     }
     drop(results);
-    // A net whose only terminal is an access via is not routed: the stub a window grew for the
-    // minimum area of its lone pad goes, as the pad does.
-    for (r, n) in routes.iter_mut().zip(&input.nets) {
-        if lone_pad(&n.terminals) {
-            *r = RoutedNet::default();
-        }
-    }
     // The pins that ended at another point: from here on their terminal is that point, and the
     // store holds its via instead of the preferred one.
     let chosen_input = if picks.is_empty() {
@@ -796,12 +789,9 @@ pub fn route(
             .map(|&k| {
                 let mut r = routes_ref[k as usize].clone();
                 let terminals = repair::terminals_now(terms_ref, input, k as usize);
-                // A net whose only terminal is an access via gets none.
-                if !lone_pad(terminals) {
-                    for t in terminals {
-                        if let Some(v) = t.via {
-                            r.vias.push(RoutedVia { via: v, at: t.at });
-                        }
+                for t in terminals {
+                    if let Some(v) = t.via {
+                        r.vias.push(RoutedVia { via: v, at: t.at });
                     }
                 }
                 r.wires.sort_unstable();
@@ -1103,9 +1093,6 @@ fn access_into_routes(
         sc_kernel::for_chunks_mut(routes, 1 << 10, |start, chunk| {
             for (j, r) in chunk.iter_mut().enumerate() {
                 let k = start + j;
-                if lone_pad(&input.nets[k].terminals) {
-                    continue;
-                }
                 for (p, t) in input.nets[k].terminals.iter().enumerate() {
                     if has_set(orig, k, p)
                         && let Some(v) = t.via
@@ -1116,14 +1103,6 @@ fn access_into_routes(
             }
         });
     });
-}
-
-/// True when the only terminal of a net is a cell pin with an access via (a terminal on the lowest
-/// layer): nothing is routed for it, and its lone pad would be below the minimum area of the layer
-/// above. The terminal of an I/O pin is on a higher layer and keeps its via and its metal, since
-/// the pin shape alone can be under the minimum area.
-pub(super) fn lone_pad(terminals: &[Terminal]) -> bool {
-    terminals.len() < 2 && terminals.iter().any(|t| t.layer == 0 && t.via.is_some())
 }
 
 /// True when the shapes of `r` connect all the terminals of `net`: per layer the rectangles

@@ -274,6 +274,11 @@ fn input_of(
         if terminals.is_empty() {
             continue;
         }
+        // A net with one pin in all, a cell pin, is not routed: its access via would be a lone
+        // pad under the minimum area of its layer. An I/O pin keeps its via and its metal.
+        if net_pins.row(row as usize).len() == 1 && !io_of_net.contains_key(&row) {
+            continue;
+        }
         terminals.sort_by_key(|t| (t.0.layer, t.0.at.x, t.0.at.y));
         terminals.dedup_by(|b, a| a.0 == b.0);
         let (terminals, alts): (Vec<Terminal>, Vec<Vec<Terminal>>) = terminals.into_iter().unzip();

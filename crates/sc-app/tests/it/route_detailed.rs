@@ -332,3 +332,69 @@ fn the_route_is_the_same_at_any_thread_count() {
     assert!(one.0.len() > 1, "{one:?}");
     assert_eq!(one, wiring(8));
 }
+
+/// The nets of a written DEF with exactly one pin (a cell pin, no `PIN` entry), and whether each
+/// has wiring.
+fn one_pin_nets(def: &str) -> Vec<(String, bool)> {
+    let nets = def.split("\nNETS ").nth(1).unwrap_or_default();
+    nets.split("\n - ")
+        .skip(1)
+        .filter_map(|block| {
+            let block = block.split("END NETS").next().unwrap_or(block);
+            let head = block.split("+ ").next().unwrap_or(block);
+            let pins = head.matches("( ").count();
+            (pins == 1 && !head.contains("( PIN")).then(|| {
+                (
+                    head.split_whitespace().next().unwrap().to_owned(),
+                    block.contains("ROUTED"),
+                )
+            })
+        })
+        .collect()
+}
+
+#[test]
+fn a_net_with_one_cell_pin_is_not_routed_with_or_without_the_repair_of_access_points() {
+    let reg = standard();
+    for repair_access in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut ctx = placed();
+        run(
+            &reg,
+            "route.global",
+            &mut ctx,
+            json!({"tile_um": 6.9, "min_layer": "met1", "max_layer": "met5"}),
+        )
+        .unwrap();
+        ctx.env.knobs.insert(
+            "route.detailed.repair_access".into(),
+            sc_api::knob::KnobValue::Bool(repair_access),
+        );
+        let out = run(&reg, "route.detailed", &mut ctx, json!({})).unwrap();
+        assert_eq!(out["opens"].as_u64(), Some(0), "{out}");
+        let def = dir.path().join("routed.def");
+        run(
+            &reg,
+            "io.write_def",
+            &mut ctx,
+            json!({"out": def.display().to_string(), "def_version": "5.8"}),
+        )
+        .unwrap();
+        let nets = one_pin_nets(&std::fs::read_to_string(&def).unwrap());
+        assert!(!nets.is_empty(), "the design has no net of one pin");
+        assert!(
+            nets.iter().all(|n| !n.1),
+            "repair_access {repair_access}: {nets:?}"
+        );
+        // The check of the stored wiring finds what the step counted: no pad of a net that is
+        // not routed was priced and none is stored.
+        let check = run(
+            &reg,
+            "route.check",
+            &mut ctx,
+            json!({"require": "report", "scope": "routed"}),
+        )
+        .unwrap();
+        assert_eq!(check["violations"], out["violations"], "{check} {out}");
+    }
+}

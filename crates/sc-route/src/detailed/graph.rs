@@ -367,9 +367,6 @@ pub(super) struct WindowGraph {
     pub points: Vec<(u8, Point)>,
     /// The access points made so far with the id of their net: layer, point, net.
     pub owned: Vec<(u8, Point, u32)>,
-    /// The pad of the access via at a terminal node: node, net id, rectangle. Sorted by
-    /// [`WindowGraph::finish`]; a path that starts at the node leaves a via.
-    pub access: Vec<(u32, u32, Rect)>,
     /// More search states than a window may have: nothing else of the graph is usable.
     pub too_large: bool,
 }
@@ -590,7 +587,6 @@ impl WindowGraph {
             n_states: state as u32,
             points: Vec::new(),
             owned: Vec::new(),
-            access: Vec::new(),
             size,
             too_large: false,
             marks: Marks {
@@ -704,17 +700,7 @@ impl WindowGraph {
 
     /// Lays out the wrong-way steps and their marks, once all terminals are in.
     pub fn finish(&mut self, kit: &Kit<'_>) {
-        self.access.sort_unstable_by_key(|a| (a.0, a.1));
-        self.access.dedup_by_key(|a| (a.0, a.1));
         self.build_ww(kit);
-    }
-
-    /// The pad of the access via of net `id` at terminal node `node`, when there is one.
-    pub fn access_pad(&self, node: u32, id: u32) -> Option<Rect> {
-        self.access
-            .binary_search_by_key(&(node, id), |a| (a.0, a.1))
-            .ok()
-            .map(|k| self.access[k].2)
     }
 
     /// The wrong-way steps of every layer that has them (Dr. CU, section III-C3: densely near
@@ -747,48 +733,18 @@ impl WindowGraph {
             // Only the tracks of the layer above carry steps: a line made for an access point
             // is no place to turn, or two lines a few DBU apart would be joined by a jog.
             let above = &kit.layers[if g.up_line.is_empty() { l - 1 } else { l + 1 }].tracks;
-            // The coordinate of an access point is a step of its own net, whatever the tracks
-            // above: the wire leaves the pad straight (the line of the point is the published
-            // one, and no other net may turn there).
             let horizontal = kit.layers[l].horizontal;
-            let mut own: Vec<(u32, u32)> = Vec::new();
-            for &(tl, at, id) in &self.owned {
-                if usize::from(tl) != l {
-                    continue;
-                }
-                let b = if horizontal { at.x } else { at.y };
-                if let Ok(c) = g.coords.binary_search(&b)
-                    && on_track[c] != NONE
-                    && above.binary_search(&b).is_err()
-                {
-                    own.push((c as u32, id));
-                }
-            }
-            own.sort_unstable();
-            own.dedup();
-            let is_own = |c: u32| own.binary_search_by_key(&c, |o| o.0).is_ok();
             let elig: Vec<u32> = (0..g.coords.len() as u32)
                 .filter(|&c| {
                     on_track[c as usize] != NONE
-                        && (above.binary_search(&g.coords[c as usize]).is_ok() || is_own(c))
+                        && above.binary_search(&g.coords[c as usize]).is_ok()
                 })
                 .collect();
             let near = kit.ww.near as usize;
             let every = kit.ww.every.max(1) as usize;
             // The ranks of `elig` with steps on every pair of lines, and the ranges of ranks
             // and pairs near the terminals.
-            // Only the steps on tracks count for the every-th rule.
-            let mut regular = 0usize;
-            let keep: Vec<bool> = elig
-                .iter()
-                .map(|&c| {
-                    if is_own(c) {
-                        return false;
-                    }
-                    regular += 1;
-                    (regular - 1).is_multiple_of(every)
-                })
-                .collect();
+            let keep: Vec<bool> = (0..elig.len()).map(|r| r % every == 0).collect();
             let mut dense: Vec<(usize, usize, usize, usize)> = Vec::new();
             for &(tl, at) in &self.points {
                 if usize::from(tl) != l {
@@ -813,15 +769,45 @@ impl WindowGraph {
                     *u = true;
                 }
             }
-            let ranks: Vec<usize> = (0..elig.len()).filter(|&r| used[r]).collect();
-            if ranks.is_empty() {
+            // The coordinate of an access point that is no track of the layer above is a step
+            // of its own, between the lines within `near` of the point and for the nets that
+            // have a point there only: the wire leaves the pad straight (the published grid has
+            // a line through every access point) and no other net may turn there. It is no
+            // rank of `elig`, so `near` and `every` count real tracks only.
+            let mut own: Vec<(u32, u32, usize, usize)> = Vec::new();
+            for &(tl, at, id) in &self.owned {
+                if usize::from(tl) != l {
+                    continue;
+                }
+                let (a, b) = if horizontal {
+                    (at.y, at.x)
+                } else {
+                    (at.x, at.y)
+                };
+                let li = g.lines.partition_point(|&t| t < a);
+                let (p0, p1) = (li.saturating_sub(near), (li + near).min(nl - 1));
+                if let Ok(c) = g.coords.binary_search(&b)
+                    && on_track[c] != NONE
+                    && above.binary_search(&b).is_err()
+                    && p0 < p1
+                {
+                    own.push((c as u32, id, p0, p1));
+                }
+            }
+            own.sort_unstable();
+            own.dedup();
+            let mut ww: Vec<u32> = (0..elig.len())
+                .filter(|&r| used[r])
+                .map(|r| elig[r])
+                .chain(own.iter().map(|o| o.0))
+                .collect();
+            ww.sort_unstable();
+            ww.dedup();
+            if ww.is_empty() {
                 continue;
             }
-            let mut k_of = vec![usize::MAX; elig.len()];
-            for (k, &r) in ranks.iter().enumerate() {
-                k_of[r] = k;
-            }
-            let nww = ranks.len();
+            let k_at = |c: u32| ww.binary_search(&c).unwrap_or(0);
+            let nww = ww.len();
             let sites = (nl - 1) * nww;
             let mut on = vec![0u64; sites / 64 + 1];
             let mut set = |i: usize, k: usize| {
@@ -831,38 +817,39 @@ impl WindowGraph {
             for (r, &kp) in keep.iter().enumerate() {
                 if kp {
                     for i in 0..nl - 1 {
-                        set(i, k_of[r]);
+                        set(i, k_at(elig[r]));
                     }
                 }
             }
             for &(r0, r1, p0, p1) in &dense {
-                for &k in &k_of[r0..r1] {
+                for &c in &elig[r0..r1] {
                     for i in p0..p1 {
-                        set(i, k);
+                        set(i, k_at(c));
                     }
                 }
             }
+            for &(c, _, p0, p1) in &own {
+                for i in p0..p1 {
+                    set(i, k_at(c));
+                }
+            }
             let mut at = vec![NONE; g.coords.len()];
-            let ww: Vec<u32> = ranks.iter().map(|&r| elig[r]).collect();
             for (k, &c) in ww.iter().enumerate() {
                 at[c as usize] = k as u32;
             }
+            let mut ww_priv = vec![false; nww];
+            let mut ww_own: Vec<(u32, u32)> = Vec::with_capacity(own.len());
+            for &(c, id, ..) in &own {
+                let k = k_at(c);
+                ww_priv[k] = true;
+                ww_own.push((k as u32, id));
+            }
+            ww_own.sort_unstable();
             let g = &mut self.grids[l];
             g.ww = ww;
             g.ww_at = at;
             g.ww_on = on;
-            g.ww_priv = vec![false; g.ww.len()];
-            let mut ww_own: Vec<(u32, u32)> = Vec::new();
-            for &(c, id) in &own {
-                let k = g.ww_at[c as usize];
-                // An alternate point outside the dense ranges has no step.
-                if k == NONE {
-                    continue;
-                }
-                g.ww_priv[k as usize] = true;
-                ww_own.push((k, id));
-            }
-            ww_own.sort_unstable();
+            g.ww_priv = ww_priv;
             g.ww_own = ww_own;
             self.marks.ww[l] = WwMarks {
                 short: vec![EMPTY; sites],
@@ -2070,14 +2057,28 @@ mod tests {
             // The steps at tracks stay public.
             assert!(!gr.ww_priv[gr.ww_at[gr.coords.binary_search(&100).unwrap()] as usize]);
         });
-        // An alternate point far from every terminal has no step and breaks nothing.
+        // The private step is no rank of the tracks: `near` and `every` count the tracks as
+        // they do without it, around the coordinate of the point.
+        with_wrong_way_forced(3, 1, &[(750, 500)], &[750], |_, g| {
+            let gr = &g.grids[0];
+            let xs: Vec<i32> = gr.ww.iter().map(|&c| gr.coords[c as usize]).collect();
+            assert_eq!(xs, [100, 700, 750, 900, 1100, 1300, 1900]);
+        });
+        // An alternate point far from every terminal has a step of its own near its own row only.
         with_wrong_way_forced(100, 1, &[(750, 500)], &[750, 1550], |kit, mut g| {
             g.own_point(kit, 0, Point { x: 1550, y: 900 }, 7);
             g.finish(kit);
             let gr = &g.grids[0];
             let c = gr.coords.binary_search(&1550).unwrap();
-            assert_eq!(gr.ww_at[c], super::NONE);
-            assert_eq!(gr.ww_own.len(), 1);
+            let k = gr.ww_at[c];
+            assert_ne!(k, super::NONE);
+            assert_eq!(gr.ww_own.len(), 2);
+            let on = |y: i32| {
+                let i = gr.lines.binary_search(&y).unwrap();
+                gr.ww_has(i * gr.ww.len() + k as usize)
+            };
+            assert!(on(700) && on(900));
+            assert!(!on(500) && !on(1100));
         });
         // A point at a track of `m2` makes no private step.
         with_wrong_way_forced(100, 1, &[(700, 500)], &[], |_, g| {
