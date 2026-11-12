@@ -188,7 +188,7 @@ pub(crate) fn run(root: &Path, variant: &str, to: &str, cpu_limit: u64, alloc: b
             to: Some(to.to_owned()),
             equiv: None,
             kit: super::kit::Kit::Sky130,
-            stage_c: synth::StageC::Full,
+            buffering: synth::Buffering::Full,
             threads: super::elaborate::physical_cores(),
             extra_sets: Vec::new(),
             period_ps: None,

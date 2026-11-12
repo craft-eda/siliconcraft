@@ -14,7 +14,7 @@
 //!   same entry point, new buffers placed where the trees put them.
 //!
 //! Both sides are timed with `timing.delay_calc = correlate` and the kit wire RC (the flow's
-//! own stage C knobs). The variants of the model are read from the same unbuffered timer
+//! own buffering knobs). The variants of the model are read from the same unbuffered timer
 //! setup, one timer each; the join is per original net and per sink, in the order of the
 //! original netlist. The numbers are in [`report`]; the limits are in
 //! `bench/reference/buffered-model.toml`, checked for the variant they name. Not part of CI.

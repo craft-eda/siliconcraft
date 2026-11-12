@@ -523,7 +523,7 @@ fn flow_checkpoint(root: &Path, sc: &Path, design: &str, work: &Path) -> Result<
     let (log, ok) = crate::synth_area::sc_leg(
         sc,
         &plan.dont_use,
-        &plan.stage_c,
+        &plan.buffering,
         work,
         &["--run-dir", "run"],
     )?;

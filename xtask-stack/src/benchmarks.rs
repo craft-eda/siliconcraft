@@ -583,11 +583,11 @@ fn timing_columns_all(t: &timing::TimingRow) -> TimingColumns {
     }
 }
 
-/// The stage C columns of a synthesis row (`pulp/stage_c.rs`): the design-rule violations
+/// The buffering columns of a synthesis row (`pulp/buffering.rs`): the design-rule violations
 /// before and after `opt.buffer` without wires (`nowire`) and on its trial placement (`trial`),
 /// the buffers, and the time, CPU time and peak memory of `opt.buffer` and `design.uniquify`.
 #[derive(Debug, Serialize, Clone, PartialEq, Default)]
-pub(crate) struct StageCColumns {
+pub(crate) struct BufferingColumns {
     #[serde(skip_serializing_if = "Option::is_none")]
     drc_before_nowire_transition: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -637,15 +637,15 @@ pub(crate) struct StageCColumns {
     netlist_modules: Option<u64>,
 }
 
-fn stage_c_columns(r: &synth::Row) -> StageCColumns {
-    let Some(c) = r.stage_c.as_ref() else {
-        return StageCColumns::default();
+fn buffering_columns(r: &synth::Row) -> BufferingColumns {
+    let Some(c) = r.buffering.as_ref() else {
+        return BufferingColumns::default();
     };
     let step = |name: &str| r.steps.iter().find(|s| s.step == name);
     let (b, u) = (step("buffer"), step("uniquify"));
     let (bn, an) = (c.drc_before.no_wire, c.drc_after.no_wire);
     let (bt, at) = (c.drc_before.trial, c.drc_after.trial);
-    StageCColumns {
+    BufferingColumns {
         drc_before_nowire_transition: bn.map(|v| v.transition),
         drc_before_nowire_capacitance: bn.map(|v| v.capacitance),
         drc_before_nowire_fanout: bn.map(|v| v.fanout),
@@ -694,9 +694,9 @@ pub(crate) struct Row {
     /// was not run or failed.
     #[serde(flatten)]
     timing: TimingColumns,
-    /// The stage C columns of a synthesis row; absent when stage C was not in the flow.
+    /// The buffering columns of a synthesis row; absent when buffering was not in the flow.
     #[serde(flatten)]
-    stage_c: StageCColumns,
+    buffering: BufferingColumns,
     /// The placement and clock tree columns of a pnr row.
     #[serde(flatten)]
     pnr: PnrColumns,
@@ -1087,7 +1087,7 @@ fn synth_row(r: &synth::Row, sky130: bool, threads: u32, registry: &Registry) ->
         area_um2: r.area_um2.map(norm),
         clock_period_ns: period_ns(r.clock_period_ps),
         timing: timing_columns(r.timing.as_ref(), design_period),
-        stage_c: stage_c_columns(r),
+        buffering: buffering_columns(r),
         wall_s: norm(r.wall_s),
         cpu_s: Some(norm(r.cpu_s)),
         max_rss_mib: r.max_rss_mib,
@@ -2550,7 +2550,7 @@ stages = ["routing"]
     }
 
     #[test]
-    fn stage_c_columns_are_read_when_present_and_absent_otherwise() {
+    fn buffering_columns_are_read_when_present_and_absent_otherwise() {
         let step = |n: &str, wall: f64, cpu: f64, rss: u64| {
             json!({"step": n, "status": "ok", "wall_s": wall, "cpu_s": cpu, "max_rss_mib": rss,
                 "sampled_peak_mib": rss, "exit_code": 0, "signal": null, "first_error": null})
@@ -2560,7 +2560,7 @@ stages = ["routing"]
             step("uniquify", 1.5, 1.4, 40),
             step("buffer", 9.0, 30.0, 700)
         ]);
-        with["stage_c"] = json!({"mode": "full",
+        with["buffering"] = json!({"mode": "full",
             "drc_before": {"no_wire": {"transition": 5, "capacitance": 4, "fanout": 0},
                            "trial": {"transition": 9, "capacitance": 8, "fanout": 0}},
             "drc_after": {"no_wire": {"transition": 1, "capacitance": 0, "fanout": 0}},

@@ -47,10 +47,10 @@ pub struct Library {
     pub tielo: Cell,
     pub driving_cell: String,
     pub load_ff: f64,
-    /// The buffers of stage C (`opt.buffers`) in the corpus flow.
+    /// The buffers of `opt.buffer` (`opt.buffers`) in the corpus flow.
     #[serde(default)]
     pub buffers: Vec<String>,
-    /// The row site of the trial placement of stage C (`synth.wire.site`).
+    /// The row site of the trial placement of `opt.buffer` (`synth.wire.site`).
     #[serde(default)]
     pub site: Option<String>,
     /// The I/O pin layers of the left and right edges of that trial placement

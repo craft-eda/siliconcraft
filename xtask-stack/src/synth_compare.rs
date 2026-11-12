@@ -1,7 +1,7 @@
 //! `cargo xtask bench synth-compare`: our synthesis against the Yosys and ABC reference script
 //! (`bench/reference/synth.ys`) on the designs of issue 1205, at the same clock period.
 //!
-//! Ours is the corpus flow of `bench corpus synth` (full stage C, `--signoff` to keep the written
+//! Ours is the corpus flow of `bench corpus synth` (full buffering, `--signoff` to keep the written
 //! netlist), the reference is the script filled from `bench/reference/synth.toml` (the same
 //! `read_slang` options as the package, `abc -D <period>`). Each netlist is then judged by the same
 //! measures: the Liberty area of its cells (`synth_area::design_totals`, every module instance
@@ -30,7 +30,7 @@ use crate::pulp::kit::Kit;
 use crate::pulp::manifest::{MANIFEST, Manifest, Variant};
 use crate::pulp::pnr;
 use crate::pulp::results::{Machine, utc_stamp, write_new};
-use crate::pulp::synth::{self, EquivRow, Row as OursRow, STEPS, StageC};
+use crate::pulp::synth::{self, Buffering, EquivRow, Row as OursRow, STEPS};
 use crate::pulp::timing::{self, PathTiming, Reference, SdcUnits};
 use crate::ref_synth::{CONFIG, Config, SCRIPT};
 use crate::synth_area::{LibCells, design_totals, liberty_files_cells};
@@ -70,7 +70,7 @@ const CAVEATS: &[&str] = &[
     "Ours synthesises under the corpus constraint copy (reference inverter as driving cell, \
      fanout-of-4 load) and the reference script under its own constraint file (driving cell and \
      load of the library entry); both netlists are timed under the second, with io delays 0.",
-    "Ours includes the buffer trees of stage C (opt.buffer) and the copies of modules; the reference \
+    "Ours includes the buffer trees of opt.buffer and the copies of modules; the reference \
      has no buffering. The area of both counts every module instance.",
     "Wall time: ours is the sum of the synthesis steps at the thread count of the run (the \
      equivalence check and the timing steps are not in it); the reference is the wall time of one \
@@ -272,7 +272,7 @@ fn ours_options(
         profile: None,
         equiv,
         kit: Kit::Sky130,
-        stage_c: StageC::Full,
+        buffering: Buffering::Full,
         threads: o.threads,
         extra_sets: o.sets.clone(),
         period_ps,
@@ -1026,7 +1026,7 @@ fn empty_row(id: &str) -> OursRow {
         log_dir: String::new(),
         equiv: None,
         timing: None,
-        stage_c: None,
+        buffering: None,
         clock_period_ps: None,
         period_source: None,
     }
