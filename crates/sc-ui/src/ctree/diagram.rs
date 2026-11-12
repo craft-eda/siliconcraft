@@ -1813,6 +1813,14 @@ mod tests {
         full.textures_delta.clear();
     }
 
+    // The files of `testdata/` are replies of `cts.report` of a served view (`sc serve <checkpoint>
+    // --run <dir> --set timing.clocks=propagated`, release build of this branch), the network of
+    // the clock (`tree` = the root tree, `network: true`), made on 2026-11-12 from the checkpoints
+    // `ibex-cts-main.sckpt` (1 969 sinks, 328 buffers, one gate) and `cva6-cts-main.sckpt`
+    // (24 942 sinks, 4 181 buffers, no gate) of the flow after clock tree synthesis:
+    // `*-network-cut.json` is the request `{"cut": {"budget": 200, "ticks": 14}}` and
+    // `*-network-detail.json` the request `{"histogram_bins": 30}`.
+
     /// A real cut and its detail on a diagram of `w` by `h` points: the texts with their boxes,
     /// the model (its camera is the fit that was drawn).
     fn render_real(
