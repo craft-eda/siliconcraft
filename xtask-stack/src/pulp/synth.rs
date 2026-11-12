@@ -294,6 +294,17 @@ impl Options {
     }
 }
 
+/// The mode of a recorded row: `full`, `delay-map` (`uniquify` in older files), anything else
+/// (and a row with no field) is `off`.
+#[cfg(test)]
+fn recorded_mode(mode: Option<&str>) -> Buffering {
+    match mode {
+        Some("full") => Buffering::Full,
+        Some("delay-map" | "uniquify") => Buffering::DelayMap,
+        _ => Buffering::Off,
+    }
+}
+
 /// The steps of the flow in `mode`.
 pub(crate) fn steps_of(mode: Buffering) -> Vec<&'static str> {
     let back: Vec<&str> = BACK_STEPS
@@ -2156,9 +2167,18 @@ mod tests {
     use super::*;
     use crate::synth_area::flow_text;
 
+    /// A recorded row with the mode `uniquify` is a `delay-map` row; no field is `off`.
+    #[test]
+    fn a_recorded_mode_uniquify_reads_as_delay_map() {
+        assert_eq!(recorded_mode(Some("uniquify")), Buffering::DelayMap);
+        assert_eq!(recorded_mode(Some("delay-map")), Buffering::DelayMap);
+        assert_eq!(recorded_mode(Some("full")), Buffering::Full);
+        assert_eq!(recorded_mode(None), Buffering::Off);
+    }
+
     /// Only buffering in full takes the views, and only on a variant that has them.
     #[test]
-    fn stage_c_in_full_takes_the_views_of_a_variant_with_memories() {
+    fn buffering_full_takes_the_views_of_a_variant_with_memories() {
         let data = crate::pulp::macros::MacroData::builtin().unwrap();
         assert!(takes_views(Buffering::Full, &data, "cva6.default"));
         assert!(takes_views(
@@ -2420,15 +2440,10 @@ mod tests {
                 let t = s.rows.iter().find_map(|r| r.timing.as_ref()).unwrap();
                 let m = t.correlate.as_ref().or(t.opensta.as_ref()).unwrap();
                 assert!(m.setup_worst.slack_ns.is_none() && m.setup_endpoints > 0);
-            } else if text.contains("\"stage_c\"") {
-                // A file from before the field was called `buffering` is read and never
-                // rewritten: the field comes out under its new name, which reads back to the
-                // same sweep.
-                let again = Sweep::parse(&s.text().unwrap()).unwrap();
-                assert_eq!(again.text().unwrap(), s.text().unwrap());
-                assert!(s.rows.iter().any(|r| r.buffering.is_some()));
             } else {
-                assert_eq!(s.text().unwrap(), text, "{}", e.path().display());
+                // A file that calls the field `stage_c` is read as `buffering`.
+                let old = text.replace("\"stage_c\":", "\"buffering\":");
+                assert_eq!(s.text().unwrap(), old, "{}", e.path().display());
             }
             let mut used = std::collections::BTreeSet::new();
             for r in &s.rows {
@@ -2462,13 +2477,10 @@ mod tests {
                         used.insert(class);
                     }
                     let steps: Vec<&str> = r.steps.iter().map(|x| x.step.as_str()).collect();
-                    // A file from before `opt.buffer` has the steps without it, and a file from before
+                    // A file from before the buffering steps has the steps without it, and a file from before
                     // `synth.remove_unread` joined the flow has no `sweep`.
-                    let mut expected = match r.buffering.as_ref().map(|c| c.mode.as_str()) {
-                        Some("full") => steps_of(Buffering::Full),
-                        Some("delay-map" | "uniquify") => steps_of(Buffering::DelayMap),
-                        _ => steps_of(Buffering::Off),
-                    };
+                    let mut expected =
+                        steps_of(recorded_mode(r.buffering.as_ref().map(|c| c.mode.as_str())));
                     if !steps.contains(&"sweep") {
                         expected.retain(|x| *x != "sweep");
                     }
@@ -3039,7 +3051,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
     }
 
     #[test]
-    fn the_stage_c_modes_run_their_steps() {
+    fn the_buffering_modes_run_their_steps() {
         assert_eq!(steps_of(Buffering::Full), STEPS);
         // Off is the flow without buffering.
         assert_eq!(steps_of(Buffering::Off), LEGACY_STEPS);
@@ -3099,7 +3111,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
     }
 
     #[test]
-    fn stage_c_commands_and_knobs_are_in_the_flow_text() {
+    fn buffering_commands_and_knobs_are_in_the_flow_text() {
         let job = crate::corpus::Job {
             sources: vec![PathBuf::from("/a.sv")],
             headers: vec![],

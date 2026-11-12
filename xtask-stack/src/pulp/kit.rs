@@ -856,7 +856,7 @@ mod tests {
     }
 
     #[test]
-    fn the_sky130_library_has_its_stage_c_knobs() {
+    fn the_sky130_library_has_its_buffering_knobs() {
         let text = std::fs::read_to_string(crate::xtask_dir().join("..").join(CONFIG)).unwrap();
         let cfg: Config = toml::from_str(&text).unwrap();
         let lib = &cfg.library["sky130_hd"];
@@ -958,7 +958,7 @@ mod tests {
     }
 
     #[test]
-    fn a_kit_without_stage_c_data_is_refused() {
+    fn a_kit_without_buffering_data_is_refused() {
         let l = || IoLayers::of("k", &["h".into()], &["v".into()]).unwrap();
         let row = WireRcRow {
             resistance_kohm_per_um: 0.001,
