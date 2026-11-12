@@ -1712,6 +1712,8 @@ note[TIM0303]: 16 delay queries lay outside the fit range of their arc: the gain
           242
         ],
         "pin": "clk",
+        "out_pin": null,
+        "out_arrival": null,
         "cell": null,
         "state": "open",
         "children": 1,
@@ -1765,6 +1767,8 @@ note[TIM0303]: 16 delay queries lay outside the fit range of their arc: the gain
           3760
         ],
         "pin": "cb0/A",
+        "out_pin": null,
+        "out_arrival": null,
         "cell": "sky130_fd_sc_hd__clkbuf_4",
         "state": "collapsed",
         "children": 2,
