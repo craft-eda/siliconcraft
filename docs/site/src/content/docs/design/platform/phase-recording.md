@@ -39,7 +39,9 @@ Measured on the NAS (shared, 20 threads, `run.threads=20`) on 2026-11-11, with `
 | `droute` | 6 | off | 8.68 s / 11.77 s | 48.1 s / 62.0 s |
 | `droute` | 6 | on | 8.53 s / 8.93 s | 45.4 s / 49.5 s |
 
-On `global` the minimum wall time is the same (0.503 s and 0.508 s) and the median CPU is 3 % higher with the layer on, inside the spread of the runs (3.56 s to 4.08 s with the layer off). On `droute`, which opens no phase yet, the layer on is not slower in any statistic; the differences come from the load. The cost is below what the shared machine can resolve, so the layer is on by default.
+On `global` the minimum wall time is the same (0.503 s and 0.508 s) and the median CPU is 3 % higher with the layer on, inside the spread of the runs (3.56 s to 4.08 s with the layer off). On `droute` the layer on is not slower in any statistic; the differences come from the load. The cost is below what the shared machine can resolve, so the layer is on by default.
+
+The table is the cost of the layer with the phases of the commands as they were on 2026-11-11 on `global` and `droute` of `ibex.minimal`. The commands open more phases now: the buffering, design-rule and timing repairs (`update`, `edit`, `undo` and the other rounds of `opt.repair_timing`, about 40 rounds on `timing_legal`), the clock tree build and refine, the power grid, the placement and legalisation steps, and the timer. The cost is not measured on a step with that many short phases, such as `timing_legal`; the measured steps are the two above.
 
 A phase span on `global` shows what the file holds: `global` has the phases `model`, `density`, `global` and `commit` and the phase `global` had 0.06 s of one-thread time in 0.42 s of wall time in one run.
 
