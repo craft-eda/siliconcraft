@@ -4772,6 +4772,8 @@ mod tests {
         let at = |n: &str| of[all.iter().position(|s| *s == n).unwrap()];
         assert_eq!((at("legalize_new"), at("cts_check")), (0, 1));
         assert_eq!((at("def"), at("groute"), at("routed_def")), (1, 2, 2));
+        assert_eq!((at("droute"), at("timing_route")), (2, 2));
+        assert_eq!(stage_of("timing_route"), Some("routing"));
     }
 
     #[test]

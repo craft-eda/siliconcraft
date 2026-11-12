@@ -121,6 +121,8 @@ pub struct Reported {
     pub hold_wns_ps: Option<f64>,
     /// The total negative hold slack of the design in ps.
     pub hold_tns_ps: f64,
+    /// The hold endpoints with a negative slack.
+    pub hold_violating: u64,
 }
 
 /// A count for a metric. Metrics are `f64`; the counts are far below 2^53.
@@ -731,6 +733,7 @@ params = { out_dir = "out/help/timing", paths = 2, digits = 3, fanout = true, ca
             violating: u64::from(violating),
             hold_wns_ps: late.0,
             hold_tns_ps: late.1,
+            hold_violating: u64::from(late.2),
         })
     }
 }

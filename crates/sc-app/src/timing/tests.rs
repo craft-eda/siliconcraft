@@ -160,6 +160,42 @@ fn report_params(dir: &std::path::Path) -> Value {
     })
 }
 
+#[test]
+fn timing_report_prints_the_hold_figures_of_a_design_with_hold_violations() {
+    let reg = standard();
+    let dir = tempfile::tempdir().unwrap();
+    // A hold uncertainty of 1 ns puts every endpoint below zero.
+    let sdc = sdc_with(
+        dir.path(),
+        "set_clock_uncertainty -hold 1000 [get_clocks clk]",
+    );
+    let mut ctx = session_with(&reg, dir.path(), &sdc);
+    let out = run(&reg, "timing.report", &mut ctx, report_params(dir.path())).unwrap();
+    let (_, m) = events(&mut ctx);
+    // The uncertainty of 25 ps is replaced, so each hold slack of GOLDEN drops by 975 ps.
+    let slacks: Vec<f64> = GOLDEN.iter().map(|r| worst(r, 2) - 975.0).collect();
+    assert!(slacks.iter().all(|s| *s < 0.0), "{slacks:?}");
+    let wns = slacks.iter().copied().fold(f64::INFINITY, f64::min);
+    let tns: f64 = slacks.iter().sum();
+    assert_eq!(out["hold_violating"], 5);
+    assert_eq!(out["violating"], 1);
+    assert!(
+        (out["hold_wns_ps"].as_f64().unwrap() - wns).abs() < 1e-6,
+        "{out}"
+    );
+    assert!(
+        (out["hold_tns_ps"].as_f64().unwrap() - tns).abs() < 1e-6,
+        "{out}"
+    );
+    // The output is the metric of the whole design, bit for bit, and not the setup row.
+    assert_eq!(
+        out["hold_tns_ps"].as_f64().unwrap().to_bits(),
+        metric(&m, "timing.tns.hold").to_bits()
+    );
+    assert_eq!(metric(&m, "timing.violators.hold"), 5.0);
+    assert_ne!(out["hold_tns_ps"], out["setup_tns_ps"]);
+}
+
 /// The worst slack of an endpoint of [`GOLDEN`] for setup (`first = 0`) or hold (`first = 2`).
 fn worst(row: &[u64; 4], first: usize) -> f64 {
     f64::from_bits(row[first]).min(f64::from_bits(row[first + 1]))

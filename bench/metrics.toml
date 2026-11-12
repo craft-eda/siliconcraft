@@ -6451,6 +6451,16 @@ change = { abs = 20 }
 stage_timing = true
 
 [[metric]]
+key = "timing_route.hold_violating"
+stage = "routing"
+label = "timing_route: hold violating, routing stage, estimated wires"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+stage_timing = true
+
+[[metric]]
 key = "timing_route.hold_tns_ps"
 stage = "routing"
 label = "timing_route: hold tns, routing stage, estimated wires"

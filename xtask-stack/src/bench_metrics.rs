@@ -990,6 +990,7 @@ better = "none"
             "setup_tns_ps",
             "violating",
             "hold_wns_ps",
+            "hold_violating",
             "hold_tns_ps",
         ] {
             // The step prints the figures of the design, not a start and an end.

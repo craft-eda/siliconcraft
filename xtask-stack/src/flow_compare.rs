@@ -1996,6 +1996,7 @@ mod tests {
             }
         }
         assert_eq!(our_stage("droute"), Some("droute"));
+        assert_eq!(our_stage("timing_route"), Some("droute"));
         assert_eq!(our_stage("place_check"), Some("checks"));
         assert_eq!(our_stage("no_such_step"), None);
         assert_eq!(orfs_stage("1_synth"), "synth");
