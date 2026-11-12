@@ -561,6 +561,11 @@ impl SearchGraph for NetView<'_> {
     fn edges(&self, v: u32, back: &[u32], mut f: impl FnMut(u32, u64, u64)) {
         let (l, i, c, k, cls) = self.decode_cls(v);
         let g = &self.g.grids[l];
+        // A line made only for the coordinate of a point is no way across.
+        let usable = |g: &super::graph::Grid, i: u32| g.usable[i as usize];
+        if !usable(g, i) {
+            return;
+        }
         let (r_i0, r_i1, r_c0, r_c1) = self.region[l];
         debug_assert!(i >= r_i0 && i < r_i1);
         let marks = &self.g.marks;
@@ -665,8 +670,11 @@ impl SearchGraph for NetView<'_> {
             let (j, d) = (g.up_line[c as usize], g.up_coord[i as usize]);
             if j != NONE && d != NONE {
                 let r = self.region[l + 1];
-                if j >= r.0 && j < r.1 && d >= r.2 && d < r.3 {
+                if j >= r.0 && j < r.1 && d >= r.2 && d < r.3 && usable(&self.g.grids[l + 1], j) {
                     let mut cost = self.prices.via + self.overhead(l, i, c, k);
+                    if !self.g.via_ok(node) {
+                        cost += self.prices.short;
+                    }
                     cost += self.conflict(marks.via_short[node], self.prices.short);
                     cost += self.conflict(marks.via_space[node], self.prices.space);
                     cost += self.gap(marks.via_gap[node]);
@@ -691,10 +699,13 @@ impl SearchGraph for NetView<'_> {
             let (j, d) = (g.dn_line[c as usize], g.dn_coord[i as usize]);
             if j != NONE && d != NONE {
                 let r = self.region[l - 1];
-                if j >= r.0 && j < r.1 && d >= r.2 && d < r.3 {
+                if j >= r.0 && j < r.1 && d >= r.2 && d < r.3 && usable(&self.g.grids[l - 1], j) {
                     let below = &self.g.grids[l - 1];
                     let site = below.node(j, d) as usize;
                     let mut cost = self.prices.via + self.overhead(l, i, c, k);
+                    if !self.g.via_ok(site) {
+                        cost += self.prices.short;
+                    }
                     cost += self.conflict(marks.via_short[site], self.prices.short);
                     cost += self.conflict(marks.via_space[site], self.prices.space);
                     cost += self.gap(marks.via_gap[site]);
@@ -722,7 +733,7 @@ impl SearchGraph for NetView<'_> {
             let nww = g.ww.len();
             let wm = &marks.ww[l];
             let mut across = |j: u32, site: usize| {
-                if !g.ww_has(site) {
+                if !g.ww_has(site) || !usable(g, j) {
                     return;
                 }
                 let len = (g.pos_line[j as usize] - g.pos_line[i as usize]).unsigned_abs();
@@ -1035,6 +1046,9 @@ pub(super) fn route_window(
                         if term.nodes.contains(&n) {
                             continue;
                         }
+                        if alt.via.is_none() && !on_tracks(kit, alt) {
+                            graph.forbid_via(n);
+                        }
                         alt_points += 1;
                         term.nodes.push(n);
                         term.price.push(prices.access as u32);
@@ -1098,6 +1112,16 @@ pub(super) fn route_window(
         }
         terms.push(v);
         fixed_terms.push(fx);
+    }
+    for (k, p) in pieces.iter().enumerate() {
+        let net = &input.nets[p.net as usize];
+        for (pi, &ti) in p.pins.iter().enumerate() {
+            let t = &net.terminals[ti as usize];
+            graph.own_point(kit, usize::from(t.layer), t.at);
+            for a in &cands[k][pi] {
+                graph.own_point(kit, usize::from(a.layer), a.at);
+            }
+        }
     }
     graph.finish(kit);
     // Marks of what is already there: fixed shapes and access vias, then the earlier windows and
@@ -3014,6 +3038,30 @@ mod tests {
             }
         });
         out
+    }
+
+    #[test]
+    fn a_line_that_is_no_way_across_has_no_step_and_no_via_into_it_and_a_forbidden_via_costs_a_short()
+     {
+        let fix = wrong_way_fix();
+        let kit = wrong_way_kit(&fix);
+        let mut g = wrong_way_graph(&kit);
+        let a = node(&g, &kit, 0, 700, 500);
+        let b = node(&g, &kit, 0, 500, 500);
+        let up = node(&g, &kit, 1, 700, 500);
+        assert!(with_view(&kit, &g, b, |v| edge_cost(v, a, b)).is_some());
+        let via = with_view(&kit, &g, a, |v| edge_cost(v, up, a)).unwrap();
+        // A via at a node of a forbidden site costs a short on top.
+        g.forbid_via(a);
+        assert_eq!(
+            with_view(&kit, &g, a, |v| edge_cost(v, up, a)),
+            Some(via + 64)
+        );
+        // The line of `m1` at y = 500 is no way across: no step along it, no via into it.
+        let row = g.grids[0].lines.binary_search(&500).unwrap();
+        g.grids[0].usable[row] = false;
+        assert_eq!(with_view(&kit, &g, b, |v| edge_cost(v, a, b)), None);
+        assert_eq!(with_view(&kit, &g, a, |v| edge_cost(v, up, a)), None);
     }
 
     #[test]

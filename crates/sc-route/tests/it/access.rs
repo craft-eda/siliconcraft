@@ -1204,3 +1204,40 @@ fn a_via_with_no_exit_in_any_direction_is_no_access_point() {
     let c = res.data.chosen(0, 0).unwrap();
     assert_eq!((c.x, c.y), (150, 50));
 }
+
+#[test]
+fn a_via_pad_that_makes_a_polygon_with_its_pin_that_is_no_rectangle_is_no_point() {
+    // M1 allows rectangles only. The pin is 80 wide and 40 tall; the pad of the via is 40 wide
+    // and 60 tall, so it sticks out above and below the pin: with the pin the pad is a T or an L
+    // at every point. With the rule off the same points are valid.
+    let build = |rect_only: bool| {
+        let mut rules_v = vec![plain(40), cut_rule(60), plain(40), cut_rule(60), plain(40)];
+        if rect_only {
+            rules_v[0].rect_only = Some(sc_db::library::RectOnly {
+                except_non_core_pins: false,
+            });
+        }
+        let mut v = via12();
+        v.pieces[0].rect = r(-20, -30, 20, 30);
+        let mut i = input(
+            vec![cell("c", 200, vec![pin("A", M1, &[r(30, 30, 110, 70)])])],
+            vec![at(0, 0, 0)],
+        );
+        i.vias = vec![v];
+        analyse(
+            &i,
+            &with_rules(&rules_v),
+            &options(Selection::Sat),
+            &Job::default(),
+        )
+        .unwrap()
+    };
+    assert_eq!(build(false).stats.no_access, 0);
+    let res = build(true);
+    assert_eq!(res.stats.no_access, 1);
+    let Reason::Rule { rule, layer, .. } = res.no_access[0].reason else {
+        panic!("{:?}", res.no_access[0].reason);
+    };
+    assert_eq!(Rule::ALL[usize::from(rule)], Rule::RectOnly);
+    assert_eq!(layer, M1);
+}

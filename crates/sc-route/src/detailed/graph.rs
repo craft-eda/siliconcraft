@@ -139,6 +139,12 @@ pub(super) struct Grid {
     /// costs the wrong-way factor on top of its length, so a run goes along a track and an
     /// off-track line serves the last stretch to a pad.
     pub off_track: Vec<bool>,
+    /// Per line: a wire may use it. A track is always usable. On a layer without wrong-way steps a
+    /// line that is no track is usable when it is the own line of an access point (the row a
+    /// wire leaves the pad on); a line made only for the coordinate of a point along the wires
+    /// is no place to run or change layer: it gave stairs of 18 DBU jogs between lines of
+    /// neighbouring points. On a layer with wrong-way steps every line is usable.
+    pub usable: Vec<bool>,
     /// Per coordinate the line of the layer above at it, or `NONE`.
     pub up_line: Vec<u32>,
     /// Per line the coordinate of the layer above at it, or `NONE`.
@@ -346,6 +352,10 @@ pub(super) struct WindowGraph {
     pub n_states: u32,
     /// Columns and rows of the window.
     pub size: (usize, usize),
+    /// One bit per grid node: a via there is priced like a short. A planar access point off the tracks
+    /// has no valid via (its pad would break a rule with the pin), so a path ends the
+    /// run there with a via of its own only when nothing else connects.
+    pub no_via: Vec<u64>,
     /// The conflict marks.
     pub marks: Marks,
     /// The terminal points made so far, with their layer: where the wrong-way steps are dense.
@@ -409,13 +419,18 @@ impl WindowGraph {
             lines.extend(u.forced.iter().copied());
             lines.sort_unstable();
             lines.dedup();
-            let off_track = lines
+            let off_track: Vec<bool> = lines
                 .iter()
                 .map(|t| info.tracks.binary_search(t).is_err())
                 .collect();
+            // On a layer with wrong-way steps a path changes line by a priced jog, so every line
+            // may be used; on a layer without them the lines made for points would only serve
+            // as stairs of short jogs between neighbouring points.
+            let usable: Vec<bool> = off_track.iter().map(|&o| !o || info.wrong_way).collect();
             grids.push(Grid {
                 lines,
                 off_track,
+                usable,
                 ..Grid::default()
             });
         }
@@ -555,6 +570,7 @@ impl WindowGraph {
         let nodes = base as usize;
         WindowGraph {
             grids,
+            no_via: vec![0; nodes / 64 + 1],
             n_nodes: base as u32,
             n_states: state as u32,
             points: Vec::new(),
@@ -628,6 +644,27 @@ impl WindowGraph {
     pub fn terminal(&mut self, kit: &Kit<'_>, l: usize, at: Point) -> Option<u32> {
         self.points.push((l as u8, at));
         self.grid_node(kit, l, at)
+    }
+
+    /// Forbids a via at grid node `n`.
+    pub fn forbid_via(&mut self, n: u32) {
+        self.no_via[n as usize / 64] |= 1 << (n % 64);
+    }
+
+    /// True when a via may be placed at grid node `n`.
+    #[inline]
+    pub fn via_ok(&self, n: usize) -> bool {
+        self.no_via[n / 64] >> (n % 64) & 1 == 0
+    }
+
+    /// Records an access point at `at` on layer `l`: its own line is usable ([`Grid::usable`]).
+    pub fn own_point(&mut self, kit: &Kit<'_>, l: usize, at: Point) {
+        let a = if kit.layers[l].horizontal { at.y } else { at.x };
+        if let Some(g) = self.grids.get_mut(l)
+            && let Ok(i) = g.lines.binary_search(&a)
+        {
+            g.usable[i] = true;
+        }
     }
 
     /// Lays out the wrong-way steps and their marks, once all terminals are in.
@@ -1790,6 +1827,68 @@ mod tests {
         }
         g.finish(&kit);
         f(&kit, g)
+    }
+
+    #[test]
+    fn a_line_made_for_the_coordinate_of_a_point_is_no_way_across_and_its_own_line_is() {
+        let (layers, rules) = tech_layers();
+        let t = Tech::new(&layers, &rules, 1000, 1).0;
+        let tracks: Vec<i32> = (0..10).map(|k| 100 + 200 * k).collect();
+        let info = |lib, horizontal| LayerInfo {
+            lib,
+            horizontal,
+            width: 100,
+            tracks: tracks.clone(),
+            need: 0,
+            along_pitch: 200,
+            wrong_way: false,
+        };
+        let xs: Vec<i32> = vec![0, 2000];
+        let pad = rect(-50, -50, 50, 50);
+        let kit = Kit {
+            layers: vec![info(0, true), info(2, false)],
+            pairs: vec![PairVia {
+                via: 0,
+                cut_lib: 1,
+                bottom: pad,
+                cut: rect(-30, -30, 30, 30),
+                top: pad,
+            }],
+            xs: &xs,
+            ys: &xs,
+            pitch: 200,
+            tech: &t,
+            ends: false,
+            hops: false,
+            ww: super::WrongWay { every: 1, near: 0 },
+            extent: 0,
+        };
+        // A point at (350, 550) on `m1` (horizontal): its row 550 on `m1` and its column 350 on `m2`.
+        let uses = vec![
+            LayerUse {
+                used: vec![true],
+                forced: vec![550],
+            },
+            LayerUse {
+                used: vec![true],
+                forced: vec![350],
+            },
+        ];
+        let mut g = WindowGraph::build(&kit, rect(0, 0, 2000, 2000), (0, 0), (1, 1), &uses);
+        let row = g.grids[0].lines.binary_search(&550).unwrap();
+        let col = g.grids[1].lines.binary_search(&350).unwrap();
+        assert!(g.grids[0].off_track[row] && g.grids[1].off_track[col]);
+        // Before the point is made, neither is usable; the point makes its own row usable only.
+        assert!(!g.grids[0].usable[row] && !g.grids[1].usable[col]);
+        let n = g.terminal(&kit, 0, Point { x: 350, y: 550 }).unwrap();
+        g.own_point(&kit, 0, Point { x: 350, y: 550 });
+        assert!(g.grids[0].usable[row]);
+        assert!(!g.grids[1].usable[col]);
+        // The point is a crossing, and a via at it can be forbidden.
+        assert_eq!(g.point_of(&kit, n), (0, Point { x: 350, y: 550 }));
+        assert!(g.via_ok(n as usize));
+        g.forbid_via(n);
+        assert!(!g.via_ok(n as usize));
     }
 
     /// The mark of the wrong-way step of `m1` at `x` from track `y` to the next kept track.

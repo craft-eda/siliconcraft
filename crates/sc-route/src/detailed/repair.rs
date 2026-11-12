@@ -118,8 +118,8 @@ use super::graph::{Kit, LayerUse, Marks, WindowGraph};
 use super::prep::{NetGuide, Piece, Window as PrepWindow, cell_of, gap};
 use super::window::{
     Context, Extra, FixedTerm, Own, PieceRoute, Prices, Router, Search, Term, WindowOut,
-    fix_min_area, force_point, grow_tree, grown, mark_engine, mark_route, moved, touches,
-    use_cells, via_clean_in, via_pad, via_shapes as terminal_shapes,
+    fix_min_area, force_point, grow_tree, grown, mark_engine, mark_route, moved, on_tracks,
+    touches, use_cells, via_clean_in, via_pad, via_shapes as terminal_shapes,
 };
 use super::{DetailedInput, DetailedOptions, RoutedNet, RoutedVia, RoutedWire, Terminal};
 use crate::access::Phased;
@@ -1558,6 +1558,9 @@ fn route_plans(
                         if nodes.contains(&n) {
                             continue;
                         }
+                        if alt.via.is_none() && !on_tracks(kit, alt) {
+                            graph.forbid_via(n);
+                        }
                         nodes.push(n);
                         price.push(prices.access as u32);
                         idx.push(a as u16 + 1);
@@ -1581,6 +1584,16 @@ fn route_plans(
             }
         }
         terms.push(v);
+    }
+    for (p, set) in plans.iter().zip(&sets) {
+        for (k, &(l, at, pin)) in p.terms.iter().enumerate() {
+            graph.own_point(kit, usize::from(l), at);
+            if pin.is_some() {
+                for a in &set[k] {
+                    graph.own_point(kit, usize::from(a.layer), a.at);
+                }
+            }
+        }
     }
     graph.finish(kit);
     mark_engine(&mut graph, kit, engine, grown(w.rect, kit.tech.max_halo()));
