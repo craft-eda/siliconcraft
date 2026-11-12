@@ -7,7 +7,7 @@
 //! `PROPTEST_RNG_SEED=<number> cargo nextest run --workspace`. Open-ended
 //! exploration belongs in `cargo xtask fuzz`.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 
@@ -212,10 +212,44 @@ fn test_env(icd: Option<&str>) -> Vec<(&str, &str)> {
     env
 }
 
+/// The software Vulkan adapter for the render tests: the file `SC_LVP_ICD` names (the dev shell
+/// sets it), else the lavapipe file of a `mesa` in the Nix store. The fallback is for a run from a
+/// shell that was entered before the flake named it (a merge started from such a shell): the
+/// render test must not depend on which shell started `cargo xtask`. Linux only.
+fn lvp_icd() -> Option<String> {
+    if let Some(p) = std::env::var("SC_LVP_ICD")
+        .ok()
+        .filter(|p| Path::new(p).is_file())
+    {
+        return Some(p);
+    }
+    if cfg!(target_os = "linux") {
+        return find_lvp_icd(Path::new("/nix/store"), std::env::consts::ARCH);
+    }
+    None
+}
+
+/// The `lvp_icd.<arch>.json` of the newest (by name) `mesa` package under `store`.
+fn find_lvp_icd(store: &Path, arch: &str) -> Option<String> {
+    let mut found: Vec<PathBuf> = std::fs::read_dir(store)
+        .ok()?
+        .filter_map(Result::ok)
+        .filter(|e| e.file_name().to_str().is_some_and(|n| n.contains("-mesa-")))
+        .map(|e| {
+            e.path()
+                .join("share/vulkan/icd.d")
+                .join(format!("lvp_icd.{arch}.json"))
+        })
+        .filter(|p| p.is_file())
+        .collect();
+    found.sort();
+    found.pop().map(|p| p.display().to_string())
+}
+
 /// The cargo steps: lint, build checks, rustdoc, unused dependencies and tests.
 fn cargo_checks(root: &Path, sel: &Selection, scope: &Scope, cache: bool) -> Result<()> {
     let has = |c: &str| sel.crates.contains(c);
-    let icd = std::env::var("SC_LVP_ICD").ok();
+    let icd = lvp_icd();
     let seed = test_env(icd.as_deref());
     if scope.is_empty() {
         skip("clippy, rustdoc and tests", "no crate is affected");
@@ -328,7 +362,7 @@ fn sc_cli_without_tui(root: &Path, cache: bool) -> Result<()> {
         ],
     )?;
     let scope = ["-p".to_owned(), "sc-cli".to_owned()];
-    let icd = std::env::var("SC_LVP_ICD").ok();
+    let icd = lvp_icd();
     let seed = test_env(icd.as_deref());
     testcache::nextest(root, &scope, &["--no-default-features"], &seed, cache)
 }
@@ -392,6 +426,35 @@ fn dependency_policy() -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use super::find_lvp_icd;
+
+    /// The lavapipe file is found in a `mesa` of the store, the newest by name, and nowhere else:
+    /// not in another package, not in a `.drv`, and not for another architecture.
+    #[test]
+    fn the_software_adapter_is_found_in_a_mesa_of_the_store() {
+        let dir = tempfile::tempdir().unwrap();
+        let put = |name: &str, file: &str| {
+            let d = dir.path().join(name).join("share/vulkan/icd.d");
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(d.join(file), "{}").unwrap();
+        };
+        assert_eq!(find_lvp_icd(dir.path(), "x86_64"), None);
+        put("aaa-other-1.0", "lvp_icd.x86_64.json");
+        put("bbb-mesa-25.0", "lvp_icd.aarch64.json");
+        assert_eq!(
+            find_lvp_icd(dir.path(), "x86_64"),
+            None,
+            "no mesa for this architecture"
+        );
+        put("ccc-mesa-25.0", "lvp_icd.x86_64.json");
+        put("ddd-mesa-26.2", "lvp_icd.x86_64.json");
+        let found = find_lvp_icd(dir.path(), "x86_64").unwrap();
+        assert!(
+            found.contains("ddd-mesa-26.2") && found.ends_with("lvp_icd.x86_64.json"),
+            "{found}"
+        );
+    }
+
     use super::*;
 
     /// The mutation controls of `sc-equiv-model` run in the nextest step: the crate names
