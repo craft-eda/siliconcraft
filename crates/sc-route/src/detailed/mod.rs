@@ -182,6 +182,12 @@ pub struct DetailedOptions {
     pub endgame_window: u32,
     /// The most times a net of an end-game clip is routed again.
     pub endgame_inner: u32,
+    /// The most nets an end-game clip rips per violation it holds.
+    pub endgame_nets: u32,
+    /// The iterations the end game's count is compared over for its stop.
+    pub endgame_rounds: u32,
+    /// The least share the end game's fewest violations must fall by over `endgame_rounds`.
+    pub endgame_fade: f64,
     /// The factor the marker prices of a clip take after every reroute of the end game.
     pub marker_decay: f64,
 }

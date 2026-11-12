@@ -267,8 +267,8 @@ sc_api::knobs! {
         /// `endgame_window` GCells centred on the clusters of violations, every net with metal
         /// in a clip ripped with the access points of its pins free, every reroute kept up to
         /// `endgame_inner` tries per net, the marker prices decaying by `marker_decay`, and the
-        /// clip's best state returned. The first stall switches, only a second stall stops.
-        endgame: bool = false, any, literature("Kahng, Wang and Xu, IEEE TCAD 2022, Alg. 11 and 12: every reroute kept, marker cost decay"), experimental, semantic;
+        /// clip's best state returned. The first stall switches, only the fade of the end game stops.
+        endgame: bool = true, any, literature("Kahng, Wang and Xu, IEEE TCAD 2022, Alg. 11 and 12: every reroute kept, marker cost decay"), experimental, semantic;
         /// The iterations the count is compared over for the switch to the end game.
         /// Proposed: our own value.
         endgame_patience: i64 = 2, range(1, 10_000), proposed, experimental, semantic;
@@ -281,6 +281,18 @@ sc_api::knobs! {
         endgame_window: i64 = 5, range(1, 1000), proposed, experimental, semantic;
         /// The most times a net of an end-game clip is ripped up and routed again. Proposed: our own value.
         endgame_inner: i64 = 8, range(1, 1000), proposed, experimental, semantic;
+        /// The most nets one end-game clip rips per violation it holds, the owners of the
+        /// violations first and then the nets nearest to one; it doubles with each iteration without
+        /// a new fewest, up to 8 times. Bounds the work of a round by the
+        /// violations left, not by the design. Proposed: our own value.
+        endgame_nets: i64 = 10, range(2, 1000), proposed, experimental, semantic;
+        /// The end game stops when its fewest violations fell by less than `endgame_fade` of
+        /// themselves over the last `endgame_rounds` iterations (the gradient has faded). Proposed:
+        /// our own value.
+        endgame_rounds: i64 = 4, range(1, 10_000), proposed, experimental, semantic;
+        /// The share the end game's fewest violations must fall by over `endgame_rounds`
+        /// iterations. Proposed: our own value.
+        endgame_fade: f64 = 0.02, range(0.0, 1.0), proposed, experimental, semantic;
         /// The factor the marker prices of an end-game clip take after every reroute.
         marker_decay: f64 = 0.95, range(0.0, 1.0), literature("Kahng, Wang and Xu, IEEE TCAD 2022, Alg. 12"), experimental, semantic;
     }

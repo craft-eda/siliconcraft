@@ -726,6 +726,9 @@ params = { }
             endgame_fraction: knobs.endgame_fraction,
             endgame_window: clamp(knobs.endgame_window),
             endgame_inner: clamp(knobs.endgame_inner),
+            endgame_nets: clamp(knobs.endgame_nets),
+            endgame_rounds: clamp(knobs.endgame_rounds),
+            endgame_fade: knobs.endgame_fade,
             marker_decay: knobs.marker_decay,
         };
         let r = route(&input, store, &o, &ctx.env.job, &ctx.env.live)?;
