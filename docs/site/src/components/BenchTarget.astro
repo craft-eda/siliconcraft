@@ -1,5 +1,5 @@
 ---
-// One flow stage of one benchmark target: charts first, then the compact table of the latest run,
+// One flow stage of one benchmark target: the stage timing, the charts, then the compact table of the latest run,
 // then the changed list and the rest behind `details`. The tables, the bars and the lists are plain
 // HTML; the trend lines are an enhancement (`BenchTrends.tsx`).
 import BenchBars from "./BenchBars.astro";
@@ -52,7 +52,7 @@ const others = otherHostRuns(t);
 const all = loadBenchmarks();
 const flowChanges = all.flow_changes;
 const stageChanges = stageFlowChanges(stage, t, flowChanges);
-// The hand-picked charts and the stage timing stay open; every other registry metric is under the
+// The stage timing comes first, then the hand-picked charts; both stay open; every other registry metric is under the
 // `details` of its step.
 const { trends, bars } = splitCharts(stage, t);
 const timing = splitMetrics(t, stageTiming(all, stage.id));
@@ -80,22 +80,6 @@ const columnHead = (label: string, unit: string) => (unit ? `${label} (${unit})`
   }
 
   {
-    trends.length > 0 ? (
-      <>
-        <BenchTrends data={trendData(t, trends)} client:only="react" />
-        <noscript><p>The trend lines need JavaScript. The table has the latest values.</p></noscript>
-      </>
-    ) : null
-  }
-  {
-    bars.length > 0 ? (
-      <div class="bench-bar-grid">
-        {bars.map((m) => <BenchBars chart={barChart(t, m)} />)}
-      </div>
-    ) : null
-  }
-  {trends.length + bars.length + timing.trends.length + timing.bars.length + groups.length === 0 ? <p>No design of this target has a value at this stage yet.</p> : null}
-  {
     timing.trends.length + timing.bars.length > 0 ? (
       <>
         <p class="bench-block"><strong>Stage timing</strong>: setup and hold slack at the end of the stage.</p>
@@ -114,6 +98,22 @@ const columnHead = (label: string, unit: string) => (unit ? `${label} (${unit})`
       </>
     ) : null
   }
+  {
+    trends.length > 0 ? (
+      <>
+        <BenchTrends data={trendData(t, trends)} client:only="react" />
+        <noscript><p>The trend lines need JavaScript. The table has the latest values.</p></noscript>
+      </>
+    ) : null
+  }
+  {
+    bars.length > 0 ? (
+      <div class="bench-bar-grid">
+        {bars.map((m) => <BenchBars chart={barChart(t, m)} />)}
+      </div>
+    ) : null
+  }
+  {trends.length + bars.length + timing.trends.length + timing.bars.length + groups.length === 0 ? <p>No design of this target has a value at this stage yet.</p> : null}
   {
     groups.length > 0 ? (
       <>
