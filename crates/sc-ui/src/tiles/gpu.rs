@@ -450,6 +450,19 @@ pub struct GpuState {
 
 const UNIFORM: u64 = std::mem::size_of::<Uniform>() as u64;
 
+/// The uniform slots a buffer holds before it grows.
+const UNIFORM_SLOTS: u64 = 256;
+
+/// The distance between two uniforms in the buffer: the size of one rounded up to a multiple of
+/// the device's `min_uniform_buffer_offset_alignment`. A dynamic offset must be such a multiple
+/// (a device refuses any other, and the shader validation does not see it), so the stride is the
+/// size only when the size is already a multiple; the alignment is read from the device and never
+/// assumed.
+#[must_use]
+pub fn uniform_stride(size: u64, align: u64) -> u64 {
+    size.div_ceil(align.max(1)) * align.max(1)
+}
+
 fn make_ubuf(
     device: &wgpu::Device,
     ulayout: &wgpu::BindGroupLayout,
@@ -602,8 +615,11 @@ impl GpuState {
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
-        let align = u64::from(device.limits().min_uniform_buffer_offset_alignment).max(UNIFORM);
-        let ubuf_size = align * 256;
+        let align = uniform_stride(
+            UNIFORM,
+            u64::from(device.limits().min_uniform_buffer_offset_alignment),
+        );
+        let ubuf_size = align * UNIFORM_SLOTS;
         let (ubuf, ubind) = make_ubuf(device, &ulayout, ubuf_size);
         GpuState {
             vector,
@@ -1039,6 +1055,24 @@ impl CallbackTrait for TileCallback {
 mod tests {
     use super::*;
     use sc_render::{FillPattern, GeometryStyle};
+
+    #[test]
+    fn the_uniform_stride_is_a_multiple_of_the_device_alignment() {
+        for align in [1u64, 16, 64, 256, 512] {
+            let stride = uniform_stride(UNIFORM, align);
+            assert_eq!(stride % align, 0, "align {align}");
+            assert!(
+                stride >= UNIFORM && stride < UNIFORM + align,
+                "align {align}: {stride}"
+            );
+            // The buffer holds a whole number of slots of that stride.
+            assert_eq!(stride * UNIFORM_SLOTS % stride, 0);
+        }
+        assert_eq!(uniform_stride(UNIFORM, 256), 512, "368 bytes at 256");
+        assert_eq!(uniform_stride(UNIFORM, 64), 384);
+        assert_eq!(uniform_stride(256, 256), 256, "a size that fits stays");
+        assert_eq!(uniform_stride(100, 0), 100, "no alignment is no padding");
+    }
 
     #[test]
     #[allow(clippy::float_cmp, reason = "exact small values")]
