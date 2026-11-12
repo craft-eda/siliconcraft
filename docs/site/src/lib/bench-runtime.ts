@@ -174,12 +174,12 @@ export function stepBars(phases: LatestPhase[]): StepBar[] {
 }
 
 /** How a heatmap cell is drawn: `fast` or `slow` against the median, `even` at 1, `none` with no
- *  ratio. `percent` is the share of the full colour (0 to 80): the full colour is at twice the
+ *  ratio. `percent` is the share of the full colour (0 to 60): the strongest colour is at twice the
  *  median or at half of it. */
 export function heatStyle(ratio: number | null): { dir: "fast" | "slow" | "even" | "none"; percent: number } {
   if (ratio === null || !(ratio > 0)) return { dir: "none", percent: 0 };
   const t = Math.min(1, Math.abs(Math.log2(ratio)));
-  const percent = Math.round(t * 80);
+  const percent = Math.round(t * 60);
   if (percent === 0) return { dir: "even", percent: 0 };
   return { dir: ratio > 1 ? "slow" : "fast", percent };
 }

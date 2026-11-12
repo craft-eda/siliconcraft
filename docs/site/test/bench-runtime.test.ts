@@ -52,10 +52,10 @@ test("mergeKeys keeps flow order and puts a new phase after the one before it", 
 test("heatStyle is centred on 1 and capped at twice or half the median", () => {
   assert.deepEqual(heatStyle(null), { dir: "none", percent: 0 });
   assert.deepEqual(heatStyle(1), { dir: "even", percent: 0 });
-  assert.deepEqual(heatStyle(2), { dir: "slow", percent: 80 });
-  assert.deepEqual(heatStyle(9), { dir: "slow", percent: 80 });
-  assert.deepEqual(heatStyle(0.5), { dir: "fast", percent: 80 });
-  assert.deepEqual(heatStyle(Math.SQRT2), { dir: "slow", percent: 40 });
+  assert.deepEqual(heatStyle(2), { dir: "slow", percent: 60 });
+  assert.deepEqual(heatStyle(9), { dir: "slow", percent: 60 });
+  assert.deepEqual(heatStyle(0.5), { dir: "fast", percent: 60 });
+  assert.deepEqual(heatStyle(Math.SQRT2), { dir: "slow", percent: 30 });
 });
 
 const phase = (step: string, path: string, wall_s: number): StepPhase => ({ step, path, calls: 1, wall_s, cpu_s: wall_s * 2, one_thread_s: 0 });

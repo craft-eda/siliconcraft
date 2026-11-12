@@ -409,7 +409,7 @@
 
 /* Run-time page: the phase heatmap, the bars of the latest run and the scatter. The heatmap is a
    diverging scale on the two first categorical hues with a neutral midpoint: blue is faster than
-   the median of the runs before, orange slower; the full colour is at half or twice the median
+   the median of the runs before, orange slower; the strongest colour is at half or twice the median
    (`--t` is the share of it). Cells carry their number, so colour is never the only code. */
 :root {
   --bench-div-fast: var(--bench-series-0);

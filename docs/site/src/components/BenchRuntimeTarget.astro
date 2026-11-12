@@ -48,7 +48,7 @@ const sec = (v: number) => (v >= 10 ? v.toFixed(1) : v >= 0.1 ? v.toFixed(2) : v
           <code>{lastRun?.hash}</code> ({lastRun?.day}, {threads > 0 ? `${threads} threads` : "threads not recorded"}).
         </p>
 
-        <p class="bench-block"><strong>Wall time against the median of the runs before</strong>, per step and phase in flow order. Blue: faster, orange: slower, full colour at half or twice the median of the latest {MEDIAN_RUNS} runs before. Grey: fewer than two runs before. Hover a cell for wall time, CPU time, efficiency and the share of the time with one thread busy.</p>
+        <p class="bench-block"><strong>Wall time against the median of the runs before</strong>, per step and phase in flow order. Blue: faster, orange: slower, strongest colour at half or twice the median of the latest {MEDIAN_RUNS} runs before. Grey: fewer than two runs before. Hover a cell for wall time, CPU time, efficiency and the share of the time with one thread busy.</p>
         <div class="bench-scroll bench-rt-scroll">
           <table class="bench-hm">
             <thead>
