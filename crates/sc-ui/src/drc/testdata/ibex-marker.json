@@ -13,6 +13,10 @@
     "fields": [
         {
             "name": "rule",
+            "value": "metal_spacing"
+        },
+        {
+            "name": "title",
             "value": "MetalSpacing"
         },
         {
@@ -26,10 +30,6 @@
         {
             "name": "rect",
             "value": "20800 158430 21050 158450"
-        },
-        {
-            "name": "owners",
-            "value": "i_ibex/i_ibex_top/u_ibex_core/if_stage_i/gen_prefetch_buffer.prefetch_buffer_i/n82, sc_hfn32"
         },
         {
             "name": "measure",
