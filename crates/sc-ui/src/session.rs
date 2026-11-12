@@ -227,6 +227,45 @@ pub struct Owned {
     dirs: Vec<tempfile::TempDir>,
 }
 
+/// The supervisor of a process that must not outlive the viewer. It runs the program, and a
+/// second job reads its standard input; the input is a pipe whose other end only the viewer holds,
+/// so when the viewer ends in any way (a drop, a panic, SIGTERM, SIGKILL, a crash) the kernel
+/// closes the pipe, the read returns and the children of the supervisor (the program) are
+/// killed, by parent id and not by name. (A background job of a shell
+/// reads `/dev/null`, so the pipe is kept on descriptor 3 for the reader.) No `unsafe` is needed (a parent
+/// death signal or a process group would be), and it works the same on Linux and macOS, where
+/// there is no parent death signal. When the program ends by itself the supervisor ends with its
+/// status, which is how the viewer sees that a forward died.
+const SUPERVISOR: &str = r#"exec 3<&0
+( cat <&3 >/dev/null; pkill -P $$ 2>/dev/null ) & k=$!
+"$@" </dev/null 3<&-
+s=$?
+kill "$k" 2>/dev/null
+exit "$s""#;
+
+/// Starts `program args` under the [`SUPERVISOR`]; returns the supervisor and the input the viewer
+/// keeps open for as long as the program is to live.
+fn spawn_supervised(
+    program: &str,
+    args: &[String],
+) -> std::io::Result<(Child, std::process::ChildStdin)> {
+    let mut child = Command::new("sh")
+        .arg("-c")
+        .arg(SUPERVISOR)
+        .arg("sh")
+        .arg(program)
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let input = child
+        .stdin
+        .take()
+        .ok_or_else(|| std::io::Error::other("no input pipe"))?;
+    Ok((child, input))
+}
+
 /// Waits up to `total` for `child` to end.
 fn wait_for_exit(child: &mut Child, total: Duration) {
     let tick = Duration::from_millis(25);
@@ -853,21 +892,19 @@ impl Session {
         }
         let local = local_dir.path().join("session.sock");
         owned.dirs.push(local_dir);
-        let mut fwd = Command::new(&spec.ssh);
-        fwd.arg("-N")
-            .arg("-o")
-            .arg("ExitOnForwardFailure=yes")
-            .arg("-o")
-            .arg("ServerAliveInterval=15")
-            .arg("-L")
-            .arg(format!("{}:{remote_socket}", local.display()))
-            .arg(&spec.host)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        let child = fwd
-            .spawn()
+        let forward = [
+            "-N".to_owned(),
+            "-o".to_owned(),
+            "ExitOnForwardFailure=yes".to_owned(),
+            "-o".to_owned(),
+            "ServerAliveInterval=15".to_owned(),
+            "-L".to_owned(),
+            format!("{}:{remote_socket}", local.display()),
+            spec.host.clone(),
+        ];
+        let (child, input) = spawn_supervised(&spec.ssh, &forward)
             .map_err(|e| format!("cannot start {}: {e}", spec.ssh))?;
+        owned.stdins.push((child.id(), input));
         owned.adopt(child);
         wait_for_socket(&local, &mut owned, cancel)?;
         Session::connect(

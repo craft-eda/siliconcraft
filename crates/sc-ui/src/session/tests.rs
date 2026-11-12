@@ -116,7 +116,18 @@ fn remote_open_spawns_forward_and_cleans_up() {
         argv.ends_with(&format!("session.sock:{}/session.sock nas", run.display())),
         "{argv}"
     );
-    assert_eq!(session.pids(), vec![lines[0].0]);
+    // The forward runs under the supervisor that ends it with the viewer: the process the session
+    // owns is the supervisor, and the logged `ssh` is its child.
+    let owned = session.pids();
+    assert_eq!(owned.len(), 1);
+    let parent = Command::new("ps")
+        .args(["-o", "ppid=", "-p", &lines[0].0.to_string()])
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&parent.stdout).trim(),
+        owned[0].to_string()
+    );
     assert!(alive(lines[0].0));
     // The session talks to the server through it.
     let shared = session.shared();
@@ -192,7 +203,7 @@ fn a_failed_forward_leaves_nothing_running() {
     let pids: Vec<u32> = logged(&log).iter().map(|l| l.0).collect();
     assert_eq!(pids.len(), 2);
     assert!(wait_dead(&pids), "the started server is still running");
-    // A program that does not exist is an error, too.
+    // A program that does not exist is an error, too (the supervisor shell reports 127).
     let spec = RemoteSpec {
         ssh: "/nonexistent/ssh".into(),
         host: "h".into(),
@@ -202,7 +213,7 @@ fn a_failed_forward_leaves_nothing_running() {
     let err = Session::open_remote(&spec, no_repaint(), &cancel)
         .err()
         .expect("an error");
-    assert!(err.contains("cannot start"), "{err}");
+    assert!(err.contains("exit status: 127"), "{err}");
 }
 
 #[test]
@@ -732,4 +743,76 @@ fn clearing_the_search_box_clears_the_results_and_drops_the_answer_in_flight() {
     assert!(!search.cut && !search.loading && search.error.is_none());
     // An answer for the text before carries the old sequence and is dropped on arrival.
     assert_eq!(search.seq, before + 1);
+}
+
+/// The program under the supervisor of the forward of an ssh session: its process id (a child of
+/// the supervisor).
+fn program_of(supervisor: u32) -> u32 {
+    for _ in 0..100 {
+        let out = Command::new("pgrep")
+            .arg("-P")
+            .arg(supervisor.to_string())
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).to_string();
+        if let Some(pid) = text
+            .lines()
+            .filter_map(|l| l.trim().parse::<u32>().ok())
+            .find(|&p| {
+                // The supervisor also has the subshell that reads the pipe; the program is `sleep`.
+                Command::new("ps")
+                    .args(["-o", "comm=", "-p", &p.to_string()])
+                    .output()
+                    .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains("sleep"))
+            })
+        {
+            return pid;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    panic!("no program under the supervisor");
+}
+
+/// A forward ends with the viewer: when the viewer lets go of the pipe, however it ends, the
+/// supervisor kills the program; dropping the owner does the same; a program that ends by itself
+/// ends the supervisor with its status.
+#[test]
+fn a_supervised_forward_dies_with_the_viewer() {
+    // The viewer ends: only its end of the pipe goes away (as when it is killed).
+    let (mut sup, input) = spawn_supervised("sleep", &["30".to_owned()]).unwrap();
+    let pid = program_of(sup.id());
+    assert!(alive(pid));
+    drop(input);
+    wait_for_exit(&mut sup, Duration::from_secs(5));
+    assert!(sup.try_wait().unwrap().is_some(), "the supervisor ended");
+    let mut gone = false;
+    for _ in 0..100 {
+        if !alive(pid) {
+            gone = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(gone, "the program was killed with the viewer");
+    // The owner is dropped: the same.
+    let (sup, input) = spawn_supervised("sleep", &["30".to_owned()]).unwrap();
+    let pid = program_of(sup.id());
+    let mut owned = Owned::default();
+    owned.stdins.push((sup.id(), input));
+    owned.adopt(sup);
+    drop(owned);
+    let mut gone = false;
+    for _ in 0..100 {
+        if !alive(pid) {
+            gone = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(gone, "dropping the owner kills the program");
+    // A program that fails by itself: the supervisor ends with its status.
+    let (mut sup, _input) =
+        spawn_supervised("sh", &["-c".to_owned(), "exit 7".to_owned()]).unwrap();
+    wait_for_exit(&mut sup, Duration::from_secs(5));
+    assert_eq!(sup.try_wait().unwrap().and_then(|s| s.code()), Some(7));
 }
