@@ -13,6 +13,8 @@ mod dump;
 mod gain;
 mod gain_forward;
 mod gain_select;
+mod gain_time;
+mod gain_time_write;
 mod hold;
 mod import;
 mod keep;

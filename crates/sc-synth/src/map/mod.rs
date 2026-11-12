@@ -18,6 +18,7 @@ pub mod delay;
 pub mod dump;
 pub mod engine;
 pub mod gain;
+pub mod gain_time;
 pub mod gates;
 pub mod import;
 pub mod multi;

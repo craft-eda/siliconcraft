@@ -546,7 +546,8 @@ pub fn forward(lib: &GainLib, nodes: &[GainNode], c2pin_ff: f64) -> Result<Front
 // fanins, `L'` the input capacitance of its cell member and `R'` the required time less the
 // delay of its class. A node phase that is reached again reuses a selected solution that meets
 // the new constraint, and otherwise selects again; two selected solutions of one node phase are
-// two copies (a duplication in the sense of section 3.2.2, which J5 decides on).
+// two copies (a duplication in the sense of section 3.2.2; `gain_time.rs` makes the others and
+// merges them).
 //
 // Refinement visits the node phases from the outputs to the inputs in reverse topological
 // order and tries every other solution that meets the constraints of the selected one, on the
@@ -599,7 +600,8 @@ pub fn forward(lib: &GainLib, nodes: &[GainNode], c2pin_ff: f64) -> Result<Front
 //   After the last replacement the arrivals are made again in one sweep from the sources, so a
 //   reader of a replaced instance shows the arrival it now has.
 // - The cell of an instance is the member the solution names (EQ5, the largest that its leaves
-//   can drive). Hu's sizing (3.2.4) is J5.
+//   can drive). Hu's sizing (3.2.4), duplication (3.2.2) and merging (3.2.5) are in
+//   `gain_time.rs`, which reads the selected network (`Net::from_selection`).
 //
 // Selection and refinement are ordered by nature, so they are serial: each node phase is chosen
 // under the constraint its readers sent (and a node reached twice under the tightest of
@@ -690,6 +692,10 @@ pub struct Instance {
     pub sol: u32,
     /// The cell, `None` for the drive of a source.
     pub cell: Option<LibCellId>,
+    /// The class of the cell (index into `GainLib::classes`), `None` for a source.
+    pub class: Option<u32>,
+    /// The member of the class (index into its `members`); 0 for a source.
+    pub member: u32,
     /// The instances on its input pins, in pin order. Empty for a source.
     pub inputs: Vec<InstRef>,
     /// The arrival in ps under the class delays, from the selected fanins.
@@ -766,7 +772,7 @@ impl SolutionCost {
 }
 
 /// `a <= b` with a relative tolerance for the rounding of chained sums.
-fn le(a: f64, b: f64) -> bool {
+pub(super) fn le(a: f64, b: f64) -> bool {
     a <= b + 1e-9 * (1.0 + b.abs())
 }
 
@@ -834,6 +840,8 @@ pub struct Selection {
     insts: Vec<Inst>,
     at: Vec<Vec<usize>>,
     outputs: Vec<usize>,
+    /// The required time each output was held to, in the order of the outputs.
+    out_req: Vec<f64>,
     journal: Vec<Jr>,
     logging: bool,
     notes: Vec<Diagnostic>,
@@ -939,6 +947,7 @@ pub fn select(p: &Problem<'_>) -> Result<Selection, SelectError> {
         insts: Vec::new(),
         at: vec![Vec::new(); n * 2],
         outputs: vec![usize::MAX; p.outputs.len()],
+        out_req: vec![0.0; p.outputs.len()],
         journal: Vec::new(),
         logging: false,
         notes,
@@ -954,6 +963,7 @@ pub fn select(p: &Problem<'_>) -> Result<Selection, SelectError> {
         sel.insts[id].ext_load += o.load_ff;
         sel.insts[id].load += o.load_ff;
         sel.outputs[i] = id;
+        sel.out_req[i] = r;
     }
     Ok(sel)
 }
@@ -1501,6 +1511,14 @@ impl Selection {
         out
     }
 
+    /// The required time that each output was held to, in the order of the outputs: the given
+    /// one, the forward minimum when the given one is earlier (`SYN0438`), the target delay when
+    /// none was given.
+    #[must_use]
+    pub fn output_required(&self) -> &[f64] {
+        &self.out_req
+    }
+
     /// The instance that each output reads, in the order of the outputs.
     #[must_use]
     pub fn output_refs(&self) -> Vec<InstRef> {
@@ -1520,12 +1538,15 @@ impl Selection {
             for &id in ids {
                 let Some(at) = names[id] else { continue };
                 let s = self.sol(p, id);
+                let cj = gate_of(p, at.node, s);
                 out.push(Instance {
                     at,
                     sol: self.insts[id].sol,
-                    cell: gate_of(p, at.node, s)
+                    cell: cj
                         .and_then(|(c, j)| p.lib.classes.get(c)?.members.get(j))
                         .map(|m| m.cell),
+                    class: cj.and_then(|(c, _)| u32::try_from(c).ok()),
+                    member: cj.and_then(|(_, j)| u32::try_from(j).ok()).unwrap_or(0),
                     inputs: self.insts[id]
                         .fanin
                         .iter()
