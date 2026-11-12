@@ -43,6 +43,9 @@ use super::prep::{Crossing, Piece, Window};
 use super::{DetailedInput, DetailedOptions, RoutedVia, RoutedWire, Terminal};
 use crate::search::{MAX_BACK, SearchGraph, SearchWork, ring_for};
 
+/// The layer a path is said to come from when it began at a terminal with an access via.
+const ACCESS: usize = usize::MAX;
+
 /// The tree nodes that start a search are those whose heuristic is within this many track
 /// pitches of the least one.
 const SOURCE_SLACK: u64 = 8;
@@ -252,6 +255,14 @@ impl NetView<'_> {
         g.base_state + (i * g.coords.len() as u32 + c) * g.k + Self::class_offset(g, cls) + k
     }
 
+    /// The state of a node where a path starts at the pad of an access via: the end of a via.
+    #[inline]
+    fn pad_start(&self, n: u32) -> u32 {
+        let l = self.g.layer_of(n);
+        let g = &self.g.grids[l];
+        g.base_state + (n - g.base) * g.k + Self::class_offset(g, CLS_START) + self.after_via(l)
+    }
+
     /// The state `k` of a node, clamped.
     #[inline]
     fn state_of_node(&self, n: u32, k: u32) -> u32 {
@@ -362,6 +373,12 @@ impl NetView<'_> {
     fn arrival(&self, l: usize, i: u32, c: u32, back: &[u32]) -> Option<(usize, u32)> {
         let mut start = c;
         let mut k = 0;
+        let at_pad = |start: u32| {
+            let g = &self.g.grids[l];
+            self.g
+                .access_pad(g.node(i, start), self.me)
+                .map(|_| (ACCESS, start))
+        };
         while k < back.len() {
             match self.decode(back[k]) {
                 (bl, bi, bc, _) if bl == l && bi == i => start = bc,
@@ -380,7 +397,22 @@ impl NetView<'_> {
             }
             k += 1;
         }
-        None
+        // A path that began at a terminal with a via left that via first.
+        at_pad(start)
+    }
+
+    /// The pad on layer `l` of the via the path arrived by at (`i`, `start`): the top pad or the
+    /// bottom pad of the pair, or the pad of the access via of the terminal it began at.
+    fn arrival_pad(&self, l: usize, i: u32, from: usize, start: u32, p: Point) -> Rect {
+        let g = &self.g.grids[l];
+        if from == ACCESS {
+            return self
+                .g
+                .access_pad(g.node(i, start), self.me)
+                .unwrap_or(Rect { lo: p, hi: p });
+        }
+        let pair = &self.kit.pairs[from.min(l)];
+        moved(if from < l { pair.top } else { pair.bottom }, p)
     }
 
     /// The price of a via from the node (`l`, `i`, `c`) to layer `to` for the way the path came
@@ -433,7 +465,7 @@ impl NetView<'_> {
             }
         };
         let mut price = 0;
-        let (a, b) = (pad(from, l, p0), pad(to, l, p1));
+        let (a, b) = (self.arrival_pad(l, i, from, start, p0), pad(to, l, p1));
         let filled = |r: Rect| {
             [a, b, wire].iter().any(|q| {
                 q.lo.x <= r.lo.x && q.lo.y <= r.lo.y && q.hi.x >= r.hi.x && q.hi.y >= r.hi.y
@@ -443,10 +475,19 @@ impl NetView<'_> {
         if gap_violates(kit.tech, lib, a, b) && !gap_strip(a, b).is_some_and(filled) {
             price += self.prices.gap;
         }
-        if from == to {
+        if from != ACCESS && from == to {
             let lib = usize::from(kit.layers[from].lib);
             let (a, b) = (pad(from, from, p0), pad(to, to, p1));
             if gap_violates(kit.tech, lib, a, b) {
+                price += self.prices.gap;
+            }
+        }
+        // The cuts of two vias of one pair at the ends of the run, closer than the cut spacing
+        // of one net.
+        if from != ACCESS && from == to {
+            let pair = &kit.pairs[from.min(l)];
+            let cut = |p: Point| moved(pair.cut, p);
+            if cut_violates(kit.tech, usize::from(pair.cut_lib), cut(p0), cut(p1)) {
                 price += self.prices.gap;
             }
         }
@@ -479,11 +520,7 @@ impl NetView<'_> {
             }
         };
         let hw = kit.layers[l].width / 2;
-        let pair = &kit.pairs[from.min(l)];
-        let pad = moved(
-            if from < l { pair.top } else { pair.bottom },
-            pt(w, line(i)),
-        );
+        let pad = self.arrival_pad(l, i, from, start, pt(w, line(i)));
         let boxed = |p: Point, q: Point| Rect {
             lo: Point {
                 x: p.x.min(q.x) - hw,
@@ -1082,6 +1119,7 @@ pub(super) fn route_window(
             let t = &net.terminals[ti as usize];
             if let Some(node) = graph.terminal(kit, usize::from(t.layer), t.at, net.id) {
                 forbid_planar(&mut graph, kit, t);
+                register_access(&mut graph, kit, input, net.id, node, t);
                 if !on_tracks(kit, t) {
                     off_grid.push((p.net, ti));
                 }
@@ -1111,6 +1149,7 @@ pub(super) fn route_window(
                             continue;
                         }
                         forbid_planar(&mut graph, kit, alt);
+                        register_access(&mut graph, kit, input, net.id, n, alt);
                         alt_points += 1;
                         term.nodes.push(n);
                         term.price.push(prices.access as u32);
@@ -1834,12 +1873,22 @@ pub(super) fn grow_tree(
                         root_pad
                     };
                     let state = if first && pad_here { 0 } else { u32::MAX };
+                    // A pad start is at the end of a via for the price of the next one.
+                    let hops = first && pad_here && {
+                        let g = &router.graph.grids[router.graph.layer_of(n)];
+                        g.h != NONE
+                    };
                     let c = if free_root {
                         u64::from(t[root].price[k])
                     } else {
                         0
                     };
-                    (view.state_of_node(n, state), c)
+                    let v = if hops {
+                        view.pad_start(n)
+                    } else {
+                        view.state_of_node(n, state)
+                    };
+                    (v, c)
                 })
                 .collect();
             let was_first = first;
@@ -1961,6 +2010,46 @@ pub(super) fn grow_tree(
 /// a rule with the pin, so a path that ends the run there with a via of its own pays a short. The
 /// price covers both vias at the point, up and down, whatever the point is: the preferred one, an
 /// alternate, the point a pin is at in the repair, with or without other points.
+pub(super) fn register_access(
+    graph: &mut WindowGraph,
+    kit: &Kit<'_>,
+    input: &DetailedInput,
+    id: u32,
+    node: u32,
+    t: &Terminal,
+) {
+    if let Some(v) = t.via
+        && let Some(r) = via_pad(input, v, kit.layers[usize::from(t.layer)].lib, t.at)
+    {
+        graph.access.push((node, id, r));
+    }
+}
+
+/// The cut spacing of one net between two cuts `a` and `b` of cut layer `lib`: true when they are
+/// apart and closer than a rule asks (edge to edge, or centre to centre when the rule says so).
+pub(super) fn cut_violates(tech: &sc_drc::Tech, lib: usize, a: Rect, b: Rect) -> bool {
+    let gap = |a0: i32, a1: i32, b0: i32, b1: i32| i64::from((b0 - a1).max(a0 - b1).max(0));
+    let (dx, dy) = (
+        gap(a.lo.x, a.hi.x, b.lo.x, b.hi.x),
+        gap(a.lo.y, a.hi.y, b.lo.y, b.hi.y),
+    );
+    if dx == 0 && dy == 0 {
+        return false;
+    }
+    let (cx, cy) = (
+        i64::from(a.lo.x + a.hi.x - b.lo.x - b.hi.x) / 2,
+        i64::from(a.lo.y + a.hi.y - b.lo.y - b.hi.y) / 2,
+    );
+    tech.cut_spacing(lib, true).any(|r| {
+        let m = i64::from(r.min);
+        if r.center_to_center {
+            cx * cx + cy * cy < m * m
+        } else {
+            dx * dx + dy * dy < m * m
+        }
+    })
+}
+
 pub(super) fn forbid_planar(graph: &mut WindowGraph, kit: &Kit<'_>, t: &Terminal) {
     if t.via.is_none() && !on_tracks(kit, t) {
         graph.forbid_vias_at(kit, usize::from(t.layer), t.at);
@@ -3556,5 +3645,97 @@ mod tests {
         // At the via itself the step is one shape with the pad, and far away it is clear.
         assert_eq!(turn_price(145, 300, 300), 0);
         assert_eq!(turn_price(145, 100, 700), 0);
+    }
+
+    /// The layers of `turn_price` with plain spacing 20 on both, and a same-net cut rule of 100 on
+    /// the cut layer.
+    fn hop_tech() -> Tech {
+        let l = |name: &str, kind, direction| Layer {
+            name: name.to_owned(),
+            kind,
+            direction,
+            pitch: Point { x: 200, y: 200 },
+            offset: Point { x: 0, y: 0 },
+            width: 100,
+            r_kohm_per_um: None,
+            c_ff_per_um: None,
+            via_r_kohm: None,
+        };
+        let layers = vec![
+            l(
+                "m1",
+                LayerKind::Routing,
+                Some(sc_db::library::Direction::Horizontal),
+            ),
+            l("v1", LayerKind::Cut, None),
+            l(
+                "m2",
+                LayerKind::Routing,
+                Some(sc_db::library::Direction::Vertical),
+            ),
+        ];
+        let mut rules = vec![LayerRules::default(); 3];
+        for k in [0, 2] {
+            rules[k].spacing.push(sc_db::library::Spacing {
+                min: 20,
+                rule: sc_db::library::SpacingRule::Plain,
+            });
+        }
+        rules[1].spacing.push(sc_db::library::Spacing {
+            min: 100,
+            rule: sc_db::library::SpacingRule::Cut {
+                center_to_center: false,
+                same_net: true,
+                kind: sc_db::library::CutSpacing::Plain,
+            },
+        });
+        Tech::new(&layers, &rules, 1000, 1).0
+    }
+
+    #[test]
+    fn two_cuts_of_one_net_closer_than_the_same_net_cut_spacing_are_priced() {
+        let t = hop_tech();
+        let cut = |x: i32| rect(x - 30, -30, x + 30, 30);
+        // 60 wide: centres 160 apart leave a gap of 100, at the spacing; 150 leave 90.
+        assert!(!super::cut_violates(&t, 1, cut(0), cut(160)));
+        assert!(super::cut_violates(&t, 1, cut(0), cut(150)));
+        // Cuts that overlap are one cut.
+        assert!(!super::cut_violates(&t, 1, cut(0), cut(40)));
+    }
+
+    /// The price of a via leaving 200 after the access via of a terminal whose pad is `half` wide.
+    fn access_hop_price(half: i32) -> u64 {
+        let fix = Fix {
+            tech: hop_tech(),
+            xs: vec![0, 2000],
+            need: 0,
+        };
+        let mut kit = fix.kit();
+        kit.ends = false;
+        kit.hops = true;
+        let via_pad = rect(-100, -100, 100, 100);
+        kit.pairs[0].bottom = via_pad;
+        kit.pairs[0].top = via_pad;
+        let mut g = graph(&kit);
+        let start = node(&g, &kit, 0, 100, 500);
+        let at = node(&g, &kit, 0, 300, 500);
+        g.access
+            .push((start, ME, rect(100 - half, 500 - 85, 100 + half, 500 + 85)));
+        let row = g.grids[0].lines.binary_search(&500).unwrap() as u32;
+        let c0 = g.grids[0].coords.binary_search(&100).unwrap() as u32;
+        let c1 = g.grids[0].coords.binary_search(&300).unwrap() as u32;
+        with_view(&kit, &g, at, |v| {
+            let arrival = v.arrival(0, row, c0, &[]);
+            assert_eq!(arrival, Some((super::ACCESS, c0)));
+            v.hop(0, row, c1, Some((super::ACCESS, c0)), 1)
+        })
+    }
+
+    #[test]
+    fn the_access_via_of_a_terminal_is_the_first_via_of_a_path() {
+        // The pad of the access via is 190 wide, the pad of the next via 200: a via 200 on
+        // leaves a gap of 5 under 20. A pad 140 wide leaves 30.
+        assert_eq!(access_hop_price(95), 16);
+        assert_eq!(access_hop_price(70), 0);
     }
 }

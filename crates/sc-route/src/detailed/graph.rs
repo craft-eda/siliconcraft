@@ -367,6 +367,9 @@ pub(super) struct WindowGraph {
     pub points: Vec<(u8, Point)>,
     /// The access points made so far with the id of their net: layer, point, net.
     pub owned: Vec<(u8, Point, u32)>,
+    /// The pad of the access via at a terminal node: node, net id, rectangle. Sorted by
+    /// [`WindowGraph::finish`]; a path that starts at the node leaves a via.
+    pub access: Vec<(u32, u32, Rect)>,
     /// More search states than a window may have: nothing else of the graph is usable.
     pub too_large: bool,
 }
@@ -587,6 +590,7 @@ impl WindowGraph {
             n_states: state as u32,
             points: Vec::new(),
             owned: Vec::new(),
+            access: Vec::new(),
             size,
             too_large: false,
             marks: Marks {
@@ -700,7 +704,17 @@ impl WindowGraph {
 
     /// Lays out the wrong-way steps and their marks, once all terminals are in.
     pub fn finish(&mut self, kit: &Kit<'_>) {
+        self.access.sort_unstable_by_key(|a| (a.0, a.1));
+        self.access.dedup_by_key(|a| (a.0, a.1));
         self.build_ww(kit);
+    }
+
+    /// The pad of the access via of net `id` at terminal node `node`, when there is one.
+    pub fn access_pad(&self, node: u32, id: u32) -> Option<Rect> {
+        self.access
+            .binary_search_by_key(&(node, id), |a| (a.0, a.1))
+            .ok()
+            .map(|k| self.access[k].2)
     }
 
     /// The wrong-way steps of every layer that has them (Dr. CU, section III-C3: densely near

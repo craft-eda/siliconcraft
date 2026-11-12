@@ -126,7 +126,7 @@ use super::prep::{NetGuide, Piece, Window as PrepWindow, cell_of, gap};
 use super::window::{
     Context, Extra, FixedTerm, Own, PieceRoute, Prices, Router, Search, Term, WindowOut,
     fix_min_area, forbid_planar, force_point, grow_tree, grown, mark_engine, mark_route, moved,
-    touches, use_cells, via_clean_in, via_pad, via_shapes as terminal_shapes,
+    register_access, touches, use_cells, via_clean_in, via_pad, via_shapes as terminal_shapes,
 };
 use super::{DetailedInput, DetailedOptions, RoutedNet, RoutedVia, RoutedWire, Terminal};
 use crate::access::Phased;
@@ -1712,6 +1712,16 @@ fn route_plans(
             let at_node = graph.terminal(kit, usize::from(l), at, input.nets[p.net as usize].id);
             if let Some(pin) = pin {
                 forbid_planar(&mut graph, kit, &now[pin as usize]);
+                if let Some(n) = at_node {
+                    register_access(
+                        &mut graph,
+                        kit,
+                        input,
+                        input.nets[p.net as usize].id,
+                        n,
+                        &now[pin as usize],
+                    );
+                }
             }
             let on_pad = pin.is_some_and(|k| now[k as usize].via.is_some());
             if let Some(i) = of.iter().position(|&x| x == p.groups[k]) {
@@ -1748,6 +1758,14 @@ fn route_plans(
                             continue;
                         }
                         forbid_planar(&mut graph, kit, alt);
+                        register_access(
+                            &mut graph,
+                            kit,
+                            input,
+                            input.nets[p.net as usize].id,
+                            n,
+                            alt,
+                        );
                         nodes.push(n);
                         price.push(prices.access as u32);
                         idx.push(a as u16 + 1);
