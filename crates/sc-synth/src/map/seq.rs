@@ -1176,6 +1176,10 @@ impl SeqPending {
     /// ascending: `ir.nodes_of(m)`). Reads `ir` only, so many modules can be priced at once once
     /// all are built; the nodes of another module do not change the cuts of `m`.
     #[must_use]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the module, the library, its nodes, the cut limits and the cost model of the pricing"
+    )]
     pub fn price(
         &self,
         ir: &BitIr,
