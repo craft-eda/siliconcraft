@@ -527,16 +527,19 @@ fn exact_area_never_worse_than_area_flow() {
     for (ir, m) in &circuits {
         let cuts = enumerate_priced(ir, *m, 6, 8, lib);
         let c = cover(ir, *m, &cuts, lib).unwrap();
-        assert_eq!(c.passes.len(), 3);
+        assert_eq!(c.objective_passes.len(), 3);
         let flow = cover_passes(ir, *m, &cuts, lib, 0).unwrap();
-        assert_eq!(flow.passes.len(), 1);
-        assert_eq!(flow.passes[0], c.passes[0], "the first pass is the same");
-        assert_eq!(flow.area, c.passes[0]);
-        for w in c.passes.windows(2) {
-            assert!(w[1] <= w[0] + 1e-6, "{:?}", c.passes);
+        assert_eq!(flow.objective_passes.len(), 1);
+        assert_eq!(
+            flow.objective_passes[0], c.objective_passes[0],
+            "the first pass is the same"
+        );
+        assert_eq!(flow.area, c.objective_passes[0]);
+        for w in c.objective_passes.windows(2) {
+            assert!(w[1] <= w[0] + 1e-6, "{:?}", c.objective_passes);
         }
-        assert_eq!(c.area, c.passes[2]);
-        better += c.passes[0] - c.area;
+        assert_eq!(c.area, c.objective_passes[2]);
+        better += c.objective_passes[0] - c.area;
     }
     // The exact passes find savings that area flow misses.
     assert!(better > 1.0, "{better}");
@@ -1012,7 +1015,7 @@ fn measure() {
             "{name}: {ands} AND/XOR nodes, {} cells ({} inverters), passes {:?}, area {:.4} um2",
             c.gates.len(),
             c.gates.iter().filter(|g| g.cell == inv).count(),
-            c.passes,
+            c.objective_passes,
             c.area
         );
         for (n, k) in by_cell {

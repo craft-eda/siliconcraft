@@ -21,7 +21,7 @@ use super::MapOpts;
 use super::cover::{CoverTiming, Gate, Relax, Timed};
 use super::cuts::{CutRank, CutTimes, enumerate_timed_slots_with};
 use super::delay::{FS_INF, Fs, MatchDelay, ModuleTimes};
-use super::engine::{AreaFlowEngine, CoverEngine, CoverInput};
+use super::engine::CoverInput;
 use super::netlist::{check_outputs, gate_pins};
 use crate::codes::{SYN0416, SYN0534};
 use crate::matchlib::MatchLib;
@@ -385,7 +385,7 @@ pub fn cover_region(
     st.loads.sort_by_key(|e| e.0.raw());
     st.loads.dedup_by_key(|e| e.0.raw());
     let nodes = sub.nodes_of(sm);
-    let cost = opts.cost_model.model(lib);
+    let mapper = opts.cost_model.mapper(lib);
     let cuts = enumerate_timed_slots_with(
         &sub,
         sm,
@@ -393,7 +393,7 @@ pub fn cover_region(
         opts.cut_size,
         opts.priority_cuts,
         lib,
-        &*cost,
+        mapper.cost(),
         &CutTimes {
             model: run.model,
             wire: run.wire,
@@ -422,13 +422,10 @@ pub fn cover_region(
         exact: 2,
         timed: Some(&timed),
     };
-    let cover = AreaFlowEngine
-        .cover(&input, &*cost)
-        .map(|c| c.0)
-        .map_err(|mut d| {
-            d.message = format!("region of module `{}`: {}", ir.module_name(m), d.message);
-            d
-        })?;
+    let cover = mapper.cover(&input).map(|r| r.cover).map_err(|mut d| {
+        d.message = format!("region of module `{}`: {}", ir.module_name(m), d.message);
+        d
+    })?;
     let t = |x: Lit| {
         let b = back[x.node().index()];
         if x.is_compl() { b.not() } else { b }

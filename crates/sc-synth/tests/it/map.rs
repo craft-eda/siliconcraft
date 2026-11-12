@@ -801,11 +801,28 @@ fn only_modules_with_registers_are_priced_and_the_result_is_the_serial_one() {
     assert_eq!(with, [false, true], "leaf has no register, top has");
     let mut maps = Vec::new();
     for (m, p) in ir.modules().into_iter().zip(pending) {
-        let priced = p.price(&split, m, match_lib(), &split.nodes_of(m), 6, 8);
+        let priced = p.price(
+            &split,
+            m,
+            match_lib(),
+            &split.nodes_of(m),
+            6,
+            8,
+            &sc_synth::MinArea::new(match_lib()),
+        );
         maps.push(p.finish(&mut split, priced).unwrap());
     }
     for (m, map) in ir.modules().into_iter().zip(&maps) {
-        let one = map_seq_priced(&mut serial, m, match_lib(), 1 << 24, 6, 8).unwrap();
+        let one = map_seq_priced(
+            &mut serial,
+            m,
+            match_lib(),
+            1 << 24,
+            6,
+            8,
+            &sc_synth::MinArea::new(match_lib()),
+        )
+        .unwrap();
         assert_eq!(&one, map);
     }
 }
@@ -1403,8 +1420,16 @@ fn notes_of_many_modules_come_in_module_order() {
     let mut work = ir.clone();
     let mut want = Vec::new();
     for m in ir.modules() {
-        let (map, _) =
-            sc_synth::map::map_seq_cuts(&mut work, m, &no_low, sc_bit::MAX_NODES, 6, 8).unwrap();
+        let (map, _) = sc_synth::map::map_seq_cuts(
+            &mut work,
+            m,
+            &no_low,
+            sc_bit::MAX_NODES,
+            6,
+            8,
+            &sc_synth::MinArea::new(&no_low),
+        )
+        .unwrap();
         want.extend(map.notes.iter().map(|n| n.message.clone()));
     }
     assert_eq!(want.len(), 24);
@@ -1889,7 +1914,7 @@ fn adder_cover(ad: &Adder, sum_open: bool) -> Cover {
         gates,
         wires: Vec::new(),
         area: 0.0,
-        passes: Vec::new(),
+        objective_passes: Vec::new(),
         timing: None,
     }
 }
@@ -2007,7 +2032,7 @@ fn the_region_tag_of_a_group_is_the_tag_of_the_root_that_comes_last() {
         gates: vec![group(ha, &[("COUT", and), ("SUM", xor)], vec![a, b])],
         wires: Vec::new(),
         area: 0.0,
-        passes: Vec::new(),
+        objective_passes: Vec::new(),
         timing: None,
     };
     assert_eq!(cover.gates[0].deciding_root(), xor);
@@ -2072,7 +2097,7 @@ fn half_adder() -> (BitIr, BModuleId, Cover, [Lit; 4]) {
         gates: vec![group(cell("ha_1"), &[("COUT", c), ("SUM", s)], vec![a, b])],
         wires: Vec::new(),
         area: 0.0,
-        passes: Vec::new(),
+        objective_passes: Vec::new(),
         timing: None,
     };
     (ir, m, cover, [a, b, c, s])
@@ -2136,7 +2161,7 @@ fn a_splice_can_place_a_cell_with_two_outputs() {
         ],
         wires: Vec::new(),
         area: 0.0,
-        passes: Vec::new(),
+        objective_passes: Vec::new(),
         timing: None,
     };
     let mut db = new_db();

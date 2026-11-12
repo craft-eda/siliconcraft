@@ -111,11 +111,11 @@ fn a_full_adder_is_one_cell_charged_once() {
     assert_eq!(name(g.cell), "fa_1");
     assert_eq!(g.partners.len(), 1);
     assert!((on.area - area_of("fa_1")).abs() < 1e-9, "{}", on.area);
-    assert!((on.passes.last().unwrap() - on.area).abs() < 1e-9);
+    assert!((on.objective_passes.last().unwrap() - on.area).abs() < 1e-9);
     assert!(
-        on.passes.windows(2).all(|w| w[1] <= w[0] + 1e-9),
+        on.objective_passes.windows(2).all(|w| w[1] <= w[0] + 1e-9),
         "{:?}",
-        on.passes
+        on.objective_passes
     );
     assert!(on.area < off.area - 1.0, "{} against {}", on.area, off.area);
     check(&ir, m, &on);

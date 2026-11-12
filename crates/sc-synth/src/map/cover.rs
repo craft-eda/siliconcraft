@@ -39,19 +39,18 @@
 )]
 
 use std::collections::BTreeMap;
-use std::rc::Rc;
 
 use sc_api::diag::Diagnostic;
 use sc_bit::{BModuleId, BitIr, Lit, NodeId};
 use sc_check::comb_cut;
 use sc_core::id::LibCellId;
 
-use super::cost::{CostModel, MinArea, Site};
+use super::cost::{CostKind, CostModel, Site};
 use super::cuts::{Cut, Cuts};
 use super::delay::{
     FS_INF, Fs, Loads, MatchDelay, ModuleTimes, add, node_load, sink_pins, sinks_of, sub,
 };
-use super::engine::{AreaFlowEngine, CoverEngine, CoverInput};
+use super::engine::{CoverInput, CoverResult, EngineStats};
 use super::multi::Group;
 use crate::codes::{SYN0401, SYN0405, SYN0407, SYN0408, SYN0411, SYN0413};
 use crate::matchlib::{Excluded, Match, MatchLib, Reason};
@@ -136,10 +135,12 @@ pub struct Cover {
     /// literal of the signal it is connected to. Ascending by the first literal. See
     /// [`Cover::driver`].
     pub wires: Vec<(Lit, Lit)>,
-    /// The total cell area in square microns: the cells of `gates`.
+    /// The total cell area in square microns: the cells of `gates`, from the Liberty areas
+    /// whatever cost model chose them.
     pub area: f64,
-    /// The area of the cover after each pass: the area-flow pass first, then each exact pass.
-    pub passes: Vec<f64>,
+    /// The objective of the cost model after each pass: the area-flow pass first, then each
+    /// exact pass (the cell area for the model `area`).
+    pub objective_passes: Vec<f64>,
     /// The times of a cover made by [`cover_timed`]; `None` for an area cover.
     pub timing: Option<CoverTiming>,
 }
@@ -304,14 +305,15 @@ pub fn cover_groups_counted(
         exact,
         timed: None,
     };
-    AreaFlowEngine.cover(&input, &MinArea::new(lib))
+    let r = CostKind::Area.mapper(lib).cover(&input)?;
+    Ok((r.cover, r.stats.ties))
 }
 
 /// The area cover of the engine ([`AreaFlowEngine`]) with the prices of `cost`.
 pub(super) fn area_cover(
     input: &CoverInput<'_>,
     cost: &dyn CostModel,
-) -> Result<(Cover, u64), Diagnostic> {
+) -> Result<CoverResult, Diagnostic> {
     let CoverInput {
         ir,
         module: m,
@@ -323,8 +325,7 @@ pub(super) fn area_cover(
         ..
     } = *input;
     let mut st = State::new(ir, cuts, lib, demands, groups, cost);
-    let est = Rc::clone(&st.uses);
-    st.flow(&est);
+    st.flow();
     if let Some(d) = demands
         .iter()
         .find(|d| !st.ok[st.loc(d.node().raw())][usize::from(d.is_compl())])
@@ -332,20 +333,27 @@ pub(super) fn area_cover(
         return Err(st.explain(ir, m, cuts, lib, *d));
     }
     st.select(demands);
-    let mut passes = vec![st.area()];
+    let mut passes = vec![st.objective()];
     for _ in 0..exact {
         st.exact();
-        passes.push(st.area());
+        passes.push(st.objective());
     }
     let (gates, wires) = st.emit();
+    let cell_area = st.cell_area(lib);
+    let objective = st.objective();
     let cover = Cover {
         gates,
         wires,
-        area: st.area(),
-        passes,
+        area: cell_area,
+        objective_passes: passes,
         timing: None,
     };
-    Ok((cover, st.ties))
+    Ok(CoverResult {
+        cover,
+        cell_area,
+        objective,
+        stats: EngineStats { ties: st.ties },
+    })
 }
 
 /// The cover of `demands` for delay, then for area under required times: pass D chooses per
@@ -422,9 +430,7 @@ pub fn cover_timed_groups(
         exact,
         timed: Some(timed),
     };
-    AreaFlowEngine
-        .cover(&input, &MinArea::new(lib))
-        .map(|c| c.0)
+    Ok(CostKind::Area.mapper(lib).cover(&input)?.cover)
 }
 
 /// The delay cover of the engine ([`AreaFlowEngine`]) with the prices of `cost`.
@@ -432,7 +438,7 @@ pub(super) fn timed_cover(
     input: &CoverInput<'_>,
     timed: &Timed<'_>,
     cost: &dyn CostModel,
-) -> Result<(Cover, u64), Diagnostic> {
+) -> Result<CoverResult, Diagnostic> {
     let CoverInput {
         ir,
         module: m,
@@ -444,15 +450,14 @@ pub(super) fn timed_cover(
         ..
     } = *input;
     let mut st = State::new(ir, cuts, lib, demands, groups, cost);
-    let est = Rc::clone(&st.uses);
     let mut t = Clock::new(&st, ir, lib, demands, timed);
-    st.flow_timed(&est, &mut t, true);
+    st.flow_timed(&mut t, true);
     if let Some(d) = demands
         .iter()
         .find(|d| !st.ok[st.loc(d.node().raw())][usize::from(d.is_compl())])
     {
         let d = *d;
-        st.flow(&est);
+        st.flow();
         if st.ok[st.loc(d.node().raw())][usize::from(d.is_compl())] {
             return Err(st.no_delay(ir, m, &t, d));
         }
@@ -483,16 +488,16 @@ pub(super) fn timed_cover(
     }
     let mut worst = vec![st.worst(&t, demands)];
     st.backward(&mut t, &required);
-    st.flow_timed(&est, &mut t, false);
+    st.flow_timed(&mut t, false);
     st.select(demands);
-    let mut passes = vec![st.area()];
+    let mut passes = vec![st.objective()];
     st.forward(&mut t);
     st.check(ir, m, &t, &required, "the area-flow pass")?;
     worst.push(st.worst(&t, demands));
     for i in 0..exact {
         st.backward(&mut t, &required);
         st.exact_timed(&mut t);
-        passes.push(st.area());
+        passes.push(st.objective());
         st.forward(&mut t);
         st.check(ir, m, &t, &required, &format!("exact pass {}", i + 1))?;
         worst.push(st.worst(&t, demands));
@@ -502,11 +507,13 @@ pub(super) fn timed_cover(
         .iter()
         .map(|d| (*d, t.arr[st.loc(d.node().raw())][usize::from(d.is_compl())]))
         .collect();
+    let cell_area = st.cell_area(lib);
+    let objective = st.objective();
     let cover = Cover {
         gates,
         wires,
-        area: st.area(),
-        passes,
+        area: cell_area,
+        objective_passes: passes,
         timing: Some(CoverTiming {
             arrival,
             required,
@@ -515,7 +522,12 @@ pub(super) fn timed_cover(
             worst,
         }),
     };
-    Ok((cover, st.ties))
+    Ok(CoverResult {
+        cover,
+        cell_area,
+        objective,
+        stats: EngineStats { ties: st.ties },
+    })
 }
 
 // ---- candidates -------------------------------------------------------------------------------
@@ -620,11 +632,11 @@ struct State<'a> {
     /// The price of every cell, inverter and group, and the tie tolerance.
     cost: &'a dyn CostModel,
     /// The estimated number of uses of each node, fixed for the run (`State::estimate`).
-    uses: Rc<[f64]>,
+    uses: Vec<f64>,
     /// The cuts the candidates were made from.
     cuts: &'a Cuts,
-    /// The cells that the candidates name, with their areas, in the order first seen.
-    cells: Vec<(LibCellId, f64)>,
+    /// The cells that the candidates name, in the order first seen.
+    cells: Vec<LibCellId>,
     /// The IDs of the nodes the cover knows, ascending: those of the cuts and of the demands.
     ids: Vec<u32>,
     /// Logic nodes (local indices), fanins first.
@@ -696,7 +708,7 @@ impl<'a> State<'a> {
         let mut st = State {
             inv_cell,
             cost,
-            uses: Rc::from(Vec::new()),
+            uses: Vec::new(),
             cuts,
             cells: Vec::new(),
             ids,
@@ -725,7 +737,7 @@ impl<'a> State<'a> {
         // the nodes are visited.
         let mut matcher: BTreeMap<(u8, u64), Vec<Match>> = BTreeMap::new();
         let mut cell_ix: BTreeMap<LibCellId, u32> = BTreeMap::new();
-        let mut cells: Vec<(LibCellId, f64)> = Vec::new();
+        let mut cells: Vec<LibCellId> = Vec::new();
         for n in 0..n_nodes {
             st.cand_at.push(st.cands.len());
             if !st.logic[n] {
@@ -733,9 +745,9 @@ impl<'a> State<'a> {
             }
             let node = st.node(n);
             st.first_cut[n] = cuts.first(node).expect("a logic node has cuts");
-            let mut intern = |cell: LibCellId, area: f64| {
+            let mut intern = |cell: LibCellId| {
                 *cell_ix.entry(cell).or_insert_with(|| {
-                    cells.push((cell, area));
+                    cells.push(cell);
                     (cells.len() - 1) as u32
                 })
             };
@@ -751,7 +763,7 @@ impl<'a> State<'a> {
         st.cands.shrink_to_fit();
         st.cells = cells;
         st.add_groups(lib, groups);
-        st.uses = st.estimate(ir, demands).into();
+        st.uses = st.estimate(ir, demands);
         st
     }
 
@@ -848,7 +860,7 @@ impl<'a> State<'a> {
         for (slot, x) in ins.iter_mut().enumerate().take(usize::from(len)) {
             *x = Lit::new(leaf(slot), p.ins >> (4 * slot + 3) & 1 == 1);
         }
-        let cell = self.cells[p.cell as usize].0;
+        let cell = self.cells[p.cell as usize];
         Cand {
             kind: Kind::Gate { cell, out_neg: neg },
             len,
@@ -935,7 +947,7 @@ impl<'a> State<'a> {
         }
     }
 
-    fn flow(&mut self, est: &[f64]) {
+    fn flow(&mut self) {
         // A constant is free in both values.
         self.settle(0, [(0.0, Imp::Source), (0.0, Imp::Source)]);
         for n in 0..self.ids.len() {
@@ -954,7 +966,7 @@ impl<'a> State<'a> {
                         if !self.ok[x][*ph] {
                             return None;
                         }
-                        s += self.cost.share(self.af[x][*ph], est[x]);
+                        s += self.cost.share(self.af[x][*ph], self.uses[x]);
                     }
                     Some(s)
                 };
@@ -988,7 +1000,7 @@ impl<'a> State<'a> {
                     }
                 }
             }
-            if let Some((gi, p, cost)) = self.group_flow(n, est)
+            if let Some((gi, p, cost)) = self.group_flow(n)
                 && cost < direct[p].0
             {
                 direct[p] = (cost, Imp::Group(gi));
@@ -1001,7 +1013,7 @@ impl<'a> State<'a> {
     /// flow of its leaves, shared by the roots in proportion to their estimated uses. The group,
     /// the phase of `n` it carries and the flow; `None` for a node without a group or with a
     /// leaf that has no implementation yet.
-    fn group_flow(&self, n: usize, est: &[f64]) -> Option<(u32, usize, f64)> {
+    fn group_flow(&self, n: usize) -> Option<(u32, usize, f64)> {
         let gi = self.group_at[n];
         if gi == NO_GROUP {
             return None;
@@ -1014,9 +1026,9 @@ impl<'a> State<'a> {
             if !self.ok[x][ph] {
                 return None;
             }
-            total += self.cost.share(self.af[x][ph], est[x]);
+            total += self.cost.share(self.af[x][ph], self.uses[x]);
         }
-        let uses = |r: &GRoot| est[r.node as usize];
+        let uses = |r: &GRoot| self.uses[r.node as usize];
         let sum = uses(&g.roots[0]) + uses(&g.roots[1]);
         // `group_at` is set at the two roots only, so `n` is one of them.
         let me = &g.roots[usize::from(g.roots[0].node as usize != n)];
@@ -1066,11 +1078,13 @@ impl<'a> State<'a> {
                     continue;
                 }
             }
-            total += self.own_of(n, p, self.imp[n][p]);
-            if let Imp::Group(g) = self.imp[n][p] {
+            let imp = self.imp[n][p];
+            let (own, kids) = self.own_and_children(n, p, imp);
+            total += own;
+            if let Imp::Group(g) = imp {
                 total += self.group_ref(g as usize, up, &mut stack);
             }
-            stack.extend(self.children(n, p, self.imp[n][p]));
+            stack.extend(kids);
         }
         total
     }
@@ -1118,8 +1132,8 @@ impl<'a> State<'a> {
         }
     }
 
-    /// The area of the cells in use, summed in node order.
-    fn area(&self) -> f64 {
+    /// The objective of the cells in use, summed in node order: the sum of their prices.
+    fn objective(&self) -> f64 {
         let mut a = 0.0;
         for n in 0..self.refs.len() {
             for p in 0..2 {
@@ -1131,6 +1145,40 @@ impl<'a> State<'a> {
         for (g, info) in self.groups.iter().enumerate() {
             if self.grefs[g] > 0 {
                 a += self.group_price(info);
+            }
+        }
+        a
+    }
+
+    /// The Liberty area of the cells in use, summed in the order of [`State::objective`].
+    fn cell_area(&self, lib: &MatchLib) -> f64 {
+        let area = |cell: LibCellId| {
+            let a = lib.cell_area(cell);
+            debug_assert!(a.is_some(), "the cover placed a cell without an area");
+            a.unwrap_or(0.0)
+        };
+        let mut a = 0.0;
+        for n in 0..self.refs.len() {
+            for p in 0..2 {
+                if self.refs[n][p] > 0 {
+                    a += match self.imp[n][p] {
+                        Imp::Inv => lib.inverter().1,
+                        Imp::Cand(i) => {
+                            let c = self.cands[self.cand_at[n] + i as usize];
+                            if c.flags & Packed::WIRE == 0 {
+                                area(self.cells[c.cell as usize])
+                            } else {
+                                0.0
+                            }
+                        }
+                        Imp::None | Imp::Source | Imp::Group(_) => 0.0,
+                    };
+                }
+            }
+        }
+        for (g, info) in self.groups.iter().enumerate() {
+            if self.grefs[g] > 0 {
+                a += area(info.cell);
             }
         }
         a
@@ -1575,8 +1623,7 @@ impl<'a> State<'a> {
         if let Imp::Group(g) = imp {
             return self.group_apply(g as usize, false);
         }
-        let own = self.own_of(n, p, imp);
-        let kids = self.children(n, p, imp);
+        let (own, kids) = self.own_and_children(n, p, imp);
         own + kids
             .into_iter()
             .map(|(c, q)| self.bump(c, q, false))
@@ -1589,8 +1636,8 @@ impl<'a> State<'a> {
         if let Imp::Group(g) = imp {
             return self.group_apply(g as usize, true);
         }
-        let kids = self.children(n, p, imp);
-        let mut a = self.own_of(n, p, imp);
+        let (own, kids) = self.own_and_children(n, p, imp);
+        let mut a = own;
         for (c, q) in kids {
             a += self.bump(c, q, true);
         }
@@ -1608,6 +1655,29 @@ impl<'a> State<'a> {
             self.bump(c, q, false);
         }
         a
+    }
+
+    /// The own price of `imp` and the (node, phase) pairs it uses, with one decode of the
+    /// candidate.
+    fn own_and_children(&self, n: usize, p: usize, imp: Imp) -> (f64, Vec<(usize, usize)>) {
+        let Imp::Cand(i) = imp else {
+            return (self.own_of(n, p, imp), self.children(n, p, imp));
+        };
+        let c = self.cand(n, i as usize);
+        match c.kind {
+            Kind::Gate { cell, out_neg } => {
+                let own = self
+                    .cost
+                    .cell(cell, self.site(n, out_neg.into(), c.inputs()));
+                let kids = c
+                    .inputs()
+                    .iter()
+                    .map(|l| (self.loc(l.node().raw()), usize::from(l.is_compl())))
+                    .collect();
+                (own, kids)
+            }
+            Kind::Alias { leaf, flip } => (0.0, vec![(self.loc(leaf), p ^ usize::from(flip))]),
+        }
     }
 
     /// The own price of the cell of `imp` for phase `p` of node `n`, not counting what it uses.
@@ -1895,7 +1965,7 @@ impl<'a> Clock<'a> {
             }
             out
         };
-        let pins = st.cells.iter().map(|&(c, _)| sorted(c)).collect();
+        let pins = st.cells.iter().map(|&c| sorted(c)).collect();
         let inv_pin = sorted(st.inv_cell)[0];
         let c_ref = timed.model.c_ref_ff();
         let n = st.ids.len();
@@ -2142,7 +2212,7 @@ impl State<'_> {
 
     /// The area-flow pass with times: pass D when `by_arrival`, else the area-flow pass under
     /// the required times of `t`.
-    fn flow_timed(&mut self, est: &[f64], t: &mut Clock<'_>, by_arrival: bool) {
+    fn flow_timed(&mut self, t: &mut Clock<'_>, by_arrival: bool) {
         self.settle(0, [(0.0, Imp::Source), (0.0, Imp::Source)]);
         t.arr[0] = [0, 0];
         for n in 1..self.ids.len() {
@@ -2167,7 +2237,7 @@ impl State<'_> {
                         if !self.ok[x][ph] {
                             return None;
                         }
-                        s += self.cost.share(self.af[x][ph], est[x]);
+                        s += self.cost.share(self.af[x][ph], self.uses[x]);
                     }
                     Some(s)
                 };
@@ -2205,7 +2275,7 @@ impl State<'_> {
                     }
                 }
             }
-            if let Some((gi, p, cost)) = self.group_flow(n, est) {
+            if let Some((gi, p, cost)) = self.group_flow(n) {
                 let imp = Imp::Group(gi);
                 if let Some(a) = self.arrival_of(t, n, p, imp) {
                     let better = if by_arrival {
@@ -2382,14 +2452,14 @@ impl State<'_> {
             .cells
             .iter()
             .enumerate()
-            .filter(|(e, (c, _))| {
+            .filter(|(e, c)| {
                 (0..6).any(|slot| {
                     let pin = t.pins[*e][slot];
                     slot < usize::from(self.cell_inputs(*e))
-                        && t.model.pin_delay(*c, pin, 0.0).is_none()
+                        && t.model.pin_delay(**c, pin, 0.0).is_none()
                 })
             })
-            .map(|(_, (c, _))| *c)
+            .map(|(_, c)| *c)
             .collect();
         if t.model.pin_delay(self.inv_cell, t.inv_pin, 0.0).is_none() {
             cells.push(self.inv_cell);
@@ -2492,12 +2562,12 @@ fn topological(ir: &BitIr, cuts: &Cuts) -> Vec<u32> {
 /// The ways to implement a node from its cuts, cheapest cells first within a cut, added to
 /// `out`. One candidate per distinct way: the same wire, or the same output phase on the same
 /// leaf literals (the first, hence the smallest, cell wins). `intern` gives the entry of a
-/// cell with its area in `State::cells`.
+/// cell in `State::cells`.
 fn candidates(
     cuts: &[Cut],
     lib: &MatchLib,
     matcher: &mut BTreeMap<(u8, u64), Vec<Match>>,
-    intern: &mut dyn FnMut(LibCellId, f64) -> u32,
+    intern: &mut dyn FnMut(LibCellId) -> u32,
     out: &mut Vec<Packed>,
 ) {
     let mut seen: Vec<(Option<bool>, Vec<u32>)> = Vec::new();
@@ -2549,7 +2619,7 @@ fn candidates(
                     }
                     seen.push(key);
                     out.push(Packed {
-                        cell: intern(mt.cell, mt.area),
+                        cell: intern(mt.cell),
                         ins: packed,
                         cut: u16::try_from(ci).expect("a node has at most u16::MAX cuts"),
                         flags: k as u8 | if mt.out_neg { Packed::NEG } else { 0 },

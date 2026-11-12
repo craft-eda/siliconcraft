@@ -32,8 +32,6 @@ pub struct Site<'a> {
 /// The price of one implementation, for engines that minimise a scalar (area flow, exact area,
 /// area recovery under required times). Every method is a pure function of its arguments.
 pub trait CostModel: Send + Sync {
-    /// The name of the model, as the knob `map.cost_model` names it.
-    fn name(&self) -> &'static str;
     /// The own cost of a cell placed for the phase of a node (its Liberty area).
     fn cell(&self, cell: LibCellId, at: Site<'_>) -> f64;
     /// The own cost of the inverter of a phase (the area of the smallest inverter).
@@ -51,7 +49,8 @@ pub trait CostModel: Send + Sync {
     fn tie(&self) -> f64;
 }
 
-/// The values of the knob `map.cost_model`.
+/// The values of the knob `map.cost_model`. [`CostKind::mapper`] (in `engine.rs`) gives the
+/// engine and the model of a kind together.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum CostKind {
     /// [`MinArea`]: the Liberty area of each cell.
@@ -66,14 +65,6 @@ impl CostKind {
         match name {
             "area" => Some(CostKind::Area),
             _ => None,
-        }
-    }
-
-    /// The model of this kind over the usable library.
-    #[must_use]
-    pub fn model(self, lib: &MatchLib) -> Box<dyn CostModel + '_> {
-        match self {
-            CostKind::Area => Box::new(MinArea::new(lib)),
         }
     }
 }
@@ -107,16 +98,15 @@ impl<'a> MinArea<'a> {
 
     fn area(&self, cell: LibCellId) -> f64 {
         // Every cell the cover prices came from a match or a group of this library, which
-        // only read cells with a finite area; NaN would show at once in the cover.
-        self.lib.cell_area(cell).unwrap_or(f64::NAN)
+        // only read cells with a finite area. A NaN price would never win a comparison, so a
+        // missing area would drop the cell silently: the assertion catches it in debug builds.
+        let a = self.lib.cell_area(cell);
+        debug_assert!(a.is_some(), "a priced cell has an area");
+        a.unwrap_or(f64::NAN)
     }
 }
 
 impl CostModel for MinArea<'_> {
-    fn name(&self) -> &'static str {
-        "area"
-    }
-
     fn cell(&self, cell: LibCellId, _at: Site<'_>) -> f64 {
         self.area(cell)
     }

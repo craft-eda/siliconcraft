@@ -277,7 +277,7 @@ fn digest(c: &Cover) -> String {
         h.update(&a.raw().to_le_bytes());
         h.update(&b.raw().to_le_bytes());
     }
-    for p in &c.passes {
+    for p in &c.objective_passes {
         h.update(&p.to_bits().to_le_bytes());
     }
     h.update(&c.area.to_bits().to_le_bytes());

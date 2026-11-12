@@ -8,7 +8,7 @@
 use sc_api::diag::Diagnostic;
 use sc_bit::{BModuleId, BitIr, Lit};
 
-use super::cost::CostModel;
+use super::cost::{CostKind, CostModel, MinArea};
 use super::cover::{Cover, Timed, area_cover, timed_cover};
 use super::cuts::Cuts;
 use super::multi::Group;
@@ -37,11 +37,8 @@ pub struct CoverInput<'a> {
 
 /// An algorithm that covers a module.
 pub trait CoverEngine: Send + Sync {
-    /// The name of the engine.
-    fn name(&self) -> &'static str;
-
-    /// The cover of `input` priced by `cost`, and the number of groups that the last exact pass
-    /// found to cost as much as their alternative.
+    /// The cover of `input` priced by `cost`, with its objective and the statistics of the
+    /// engine.
     ///
     /// # Errors
     /// `SYN0405` (`SYN0407` when all are special-purpose cells) when only cells that may not be
@@ -51,7 +48,7 @@ pub trait CoverEngine: Send + Sync {
         &self,
         input: &CoverInput<'_>,
         cost: &dyn CostModel,
-    ) -> Result<(Cover, u64), Diagnostic>;
+    ) -> Result<CoverResult, Diagnostic>;
 }
 
 /// The area-flow pass followed by exact passes (Manohararajah et al. 2006, Mishchenko et al.
@@ -60,18 +57,70 @@ pub trait CoverEngine: Send + Sync {
 pub struct AreaFlowEngine;
 
 impl CoverEngine for AreaFlowEngine {
-    fn name(&self) -> &'static str {
-        "area_flow"
-    }
-
     fn cover(
         &self,
         input: &CoverInput<'_>,
         cost: &dyn CostModel,
-    ) -> Result<(Cover, u64), Diagnostic> {
+    ) -> Result<CoverResult, Diagnostic> {
         match input.timed {
             None => area_cover(input, cost),
             Some(t) => timed_cover(input, t, cost),
+        }
+    }
+}
+
+/// What an engine returns.
+#[derive(Clone, Debug)]
+pub struct CoverResult {
+    /// The cover. `Cover::area` is the Liberty area of its cells, whatever the model.
+    pub cover: Cover,
+    /// The Liberty area of the cells in square microns.
+    pub cell_area: f64,
+    /// The objective of the cost model for the cover (the cell area for `area`).
+    pub objective: f64,
+    /// What only this engine counts.
+    pub stats: EngineStats,
+}
+
+/// The statistics of an engine run.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct EngineStats {
+    /// The groups that the last exact pass found to cost as much as their alternative
+    /// (`AreaFlowEngine`; 0 for another engine).
+    pub ties: u64,
+}
+
+/// An engine with the cost model it runs on, as `map.cost_model` selects them together.
+pub struct Mapper<'a> {
+    engine: Box<dyn CoverEngine + 'a>,
+    cost: Box<dyn CostModel + 'a>,
+}
+
+impl Mapper<'_> {
+    /// Covers `input` with the engine on the model.
+    ///
+    /// # Errors
+    /// As [`CoverEngine::cover`].
+    pub fn cover(&self, input: &CoverInput<'_>) -> Result<CoverResult, Diagnostic> {
+        self.engine.cover(input, &*self.cost)
+    }
+
+    /// The model, for the cut ranking and the flop builds.
+    #[must_use]
+    pub fn cost(&self) -> &dyn CostModel {
+        &*self.cost
+    }
+}
+
+impl CostKind {
+    /// The engine and the model of this kind over the usable library.
+    #[must_use]
+    pub fn mapper(self, lib: &MatchLib) -> Mapper<'_> {
+        match self {
+            CostKind::Area => Mapper {
+                engine: Box::new(AreaFlowEngine),
+                cost: Box::new(MinArea::new(lib)),
+            },
         }
     }
 }

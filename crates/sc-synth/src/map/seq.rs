@@ -43,7 +43,8 @@ use sc_check::comb_cut;
 use sc_core::id::{DpRegionId, LibCellId};
 use sc_db::library::{ClockGate, FnVar, Function, GateEdge, GateTest};
 
-use super::cuts::{CutMatcher, Cuts, enumerate_priced, enumerate_priced_nodes};
+use super::cost::{CostModel, MinArea};
+use super::cuts::{CutMatcher, Cuts, enumerate_priced_nodes_with, enumerate_priced_with};
 use crate::codes::{SYN0402, SYN0403, SYN0404, SYN0406, SYN0409};
 use crate::matchlib::{MatchLib, SeqCell};
 
@@ -1094,11 +1095,11 @@ pub fn map_seq_within(
     lib: &MatchLib,
     limit: u32,
 ) -> Result<SeqMap, Vec<Diagnostic>> {
-    map_seq_cuts(ir, m, lib, limit, 6, 8).map(|(map, _)| map)
+    map_seq_cuts(ir, m, lib, limit, 6, 8, &MinArea::new(lib)).map(|(map, _)| map)
 }
 
 /// As [`map_seq_within`], with the cuts that price the builds: `cut_size` leaves at most and
-/// `keep` cuts per node. Returns them too, enumerated on the module with the logic of every
+/// `keep` cuts per node, ranked by `cost`. Returns them too, enumerated on the module with the logic of every
 /// build, so the cover can use them.
 ///
 /// # Errors
@@ -1110,9 +1111,10 @@ pub fn map_seq_cuts(
     limit: u32,
     cut_size: u8,
     keep: u16,
+    cost: &dyn CostModel,
 ) -> Result<(SeqMap, Cuts), Vec<Diagnostic>> {
-    let map = map_seq_priced(ir, m, lib, limit, cut_size, keep)?;
-    let cuts = enumerate_priced(ir, m, cut_size, keep, lib);
+    let map = map_seq_priced(ir, m, lib, limit, cut_size, keep, cost)?;
+    let cuts = enumerate_priced_with(ir, m, cut_size, keep, cost);
     Ok((map, cuts))
 }
 
@@ -1132,10 +1134,11 @@ pub fn map_seq_priced(
     limit: u32,
     cut_size: u8,
     keep: u16,
+    cost: &dyn CostModel,
 ) -> Result<SeqMap, Vec<Diagnostic>> {
     let pending = map_seq_build(ir, m, lib, limit)?;
     let priced = if pending.has_registers() {
-        pending.price(ir, m, lib, &ir.nodes_of(m), cut_size, keep)
+        pending.price(ir, m, lib, &ir.nodes_of(m), cut_size, keep, cost)
     } else {
         Priced::default()
     };
@@ -1181,12 +1184,13 @@ impl SeqPending {
         nodes: &[NodeId],
         cut_size: u8,
         keep: u16,
+        cost: &dyn CostModel,
     ) -> Priced {
         let mut out = Priced::default();
         if self.regs.is_empty() {
             return out;
         }
-        let cuts = enumerate_priced_nodes(ir, m, nodes, cut_size, keep, lib);
+        let cuts = enumerate_priced_nodes_with(ir, m, nodes, cut_size, keep, cost);
         let mut uses: BTreeMap<NodeId, u32> = BTreeMap::new();
         for (_, builds) in &self.regs {
             let nodes: BTreeSet<NodeId> = builds
@@ -1630,7 +1634,7 @@ mod tests {
         let r = ir.add_input(m, "r", 0).unwrap();
         let o = ir.and(m, e.not(), r.not(), None).unwrap().not();
         ir.add_output(m, "o", 0, o).unwrap();
-        let cuts = enumerate_priced(&ir, m, 6, 8, &ml);
+        let cuts = crate::map::cuts::enumerate_priced(&ir, m, 6, 8, &ml);
         let mut pricer = Pricer {
             lib: &ml,
             cuts: &cuts,

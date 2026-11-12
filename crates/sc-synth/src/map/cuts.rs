@@ -319,7 +319,7 @@ pub fn enumerate_priced(ir: &BitIr, m: BModuleId, k: u8, keep: u16, lib: &MatchL
 
 /// As [`enumerate_priced`], with the cuts priced by `cost` ([`CostModel::cut`]).
 #[must_use]
-pub fn enumerate_priced_with(
+pub(crate) fn enumerate_priced_with(
     ir: &BitIr,
     m: BModuleId,
     k: u8,
@@ -344,7 +344,7 @@ pub fn enumerate_priced_nodes(
 
 /// As [`enumerate_priced_nodes`], with the cuts priced by `cost`.
 #[must_use]
-pub fn enumerate_priced_nodes_with(
+pub(crate) fn enumerate_priced_nodes_with(
     ir: &BitIr,
     m: BModuleId,
     nodes: &[NodeId],
@@ -376,7 +376,7 @@ pub fn enumerate_slot_nodes(
 
 /// As [`enumerate_slot_nodes`], with the cuts priced by `cost`.
 #[must_use]
-pub fn enumerate_slot_nodes_with(
+pub(crate) fn enumerate_slot_nodes_with(
     ir: &BitIr,
     m: BModuleId,
     nodes: &[NodeId],
@@ -455,7 +455,7 @@ pub fn enumerate_timed_slots(
     clippy::too_many_arguments,
     reason = "the arguments of enumerate_timed_slots and the cost model"
 )]
-pub fn enumerate_timed_slots_with(
+pub(crate) fn enumerate_timed_slots_with(
     ir: &BitIr,
     m: BModuleId,
     nodes: &[NodeId],
