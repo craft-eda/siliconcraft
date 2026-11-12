@@ -375,8 +375,17 @@ pub fn show(ui: &mut Ui, ct: &mut ClockTree, style: &OverlayStyle) -> Output {
     let l = layout::layout(cut, edge);
     // The fit follows the area and the cut until the user moves the camera, so the axis spans
     // the whole height, also after the panel was resized.
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "a key of screen sizes and ps"
+    )]
     let key = [rect.width(), rect.height(), l.width, l.t_end as f32];
-    if ct.camera.fit || (ct.auto_fit && ct.fit_key != key) {
+    #[allow(
+        clippy::float_cmp,
+        reason = "the same inputs give the same key, bit for bit"
+    )]
+    let moved = ct.fit_key != key;
+    if ct.camera.fit || (ct.auto_fit && moved) {
         ct.camera = Frame::fit(rect, &l);
         ct.auto_fit = true;
         ct.fit_key = key;
@@ -1497,7 +1506,9 @@ mod tests {
             full.textures_delta.clear();
             let l = layout(ct.cut.as_ref().unwrap(), Edge::Rise);
             // The end of the axis, as pixels from the top of the area.
-            ct.camera.y_off + (l.t_end / 1000.0) as f32 * ct.camera.y_scale
+            #[allow(clippy::cast_possible_truncation, reason = "ps to ns for a test")]
+            let end = (l.t_end / 1000.0) as f32;
+            ct.camera.y_off + end * ct.camera.y_scale
         };
         let small = height(&mut ct, 300.0);
         let big = height(&mut ct, 700.0);
@@ -1542,6 +1553,7 @@ mod tests {
     /// Many slots side by side: every text of the diagram stays out of the histogram strip, and
     /// no two texts meet.
     #[test]
+    #[allow(clippy::too_many_lines, reason = "one scene, many checks")]
     fn a_dense_diagram_keeps_its_labels_apart_and_inside_its_region() {
         fn walk(s: &egui::Shape, out: &mut Vec<Rect>) {
             match s {

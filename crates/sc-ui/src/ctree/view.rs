@@ -5,7 +5,7 @@
 //! diagram (`diagram`) with the histogram of the sink arrivals on the right. It draws `ClockTree`
 //! and asks nothing itself: `ClockTree::tick` says what to ask.
 
-use egui::{Align2, Color32, FontId, Pos2, RichText, Sense, Ui, Vec2};
+use egui::{Align2, FontId, Pos2, RichText, Sense, Ui, Vec2};
 
 use crate::kit::{self, axis, mono, tokens};
 use crate::model::Connected;
@@ -128,20 +128,24 @@ pub fn status(c: &Connected) -> kit::analysis::AnalysisState {
     state(c)
 }
 
-fn key_value(ui: &mut Ui, k: &str, v: &str) {
-    let tok = tokens(ui.ctx());
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 8.0;
-        let (key, _) = ui.allocate_exact_size(Vec2::new(104.0, 15.0), Sense::hover());
-        ui.painter().text(
-            key.left_center(),
-            Align2::LEFT_CENTER,
-            k,
-            FontId::proportional(11.5),
-            tok.text_dim,
-        );
-        ui.add(egui::Label::new(RichText::new(v).font(mono(11.0)).color(tok.text)).truncate());
-    });
+/// The rows of a key and value table (`kit::table::key_values`): the cards, the gate card and the
+/// properties of a node are all this one table.
+#[derive(Default)]
+struct Rows(Vec<(String, String)>);
+
+impl Rows {
+    fn add(&mut self, k: &str, v: &str) {
+        self.0.push((k.to_owned(), v.to_owned()));
+    }
+
+    fn show(&self, ui: &mut Ui, id: &str) {
+        let rows: Vec<(&str, &str)> = self
+            .0
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect();
+        let _ = kit::table::key_values(ui, id, &rows, None);
+    }
 }
 
 fn clock_icon(ui: &mut Ui) {
@@ -170,12 +174,13 @@ fn tree_cards(ui: &mut Ui, c: &Connected) -> Option<u32> {
         let name = t.clocks.first().cloned().unwrap_or_else(|| t.root.clone());
         let period = t.clocks.first().and_then(|n| period_text(c, n));
         let on = t.tree == ct.tree;
+        // The selected clock has an outline, and no fill: the rows of its table carry the shading.
         let frame = egui::Frame::NONE
             .inner_margin(egui::Margin::symmetric(10, 6))
-            .fill(if on {
-                tok.row_selected
+            .stroke(if on {
+                egui::Stroke::new(1.0, tok.text_dim.gamma_multiply(0.7))
             } else {
-                Color32::TRANSPARENT
+                egui::Stroke::NONE
             });
         let resp = frame
             .show(ui, |ui| {
@@ -212,9 +217,11 @@ fn tree_cards(ui: &mut Ui, c: &Connected) -> Option<u32> {
                 });
                 if on {
                     let shown = ct.detail.as_ref().filter(|d| d.tree == t.tree).unwrap_or(t);
+                    let mut rows = Rows::default();
                     for (k, v) in card_rows(shown, ct.edge) {
-                        key_value(ui, k, &v);
+                        rows.add(k, &v);
                     }
+                    rows.show(ui, &format!("ct-card-{}", t.tree));
                 }
             })
             .response
@@ -265,25 +272,53 @@ fn hierarchy(ui: &mut Ui, ct: &mut ClockTree) {
             .color(tok.text_dim),
         );
     }
-    for (n, depth) in rows {
-        let Some(node) = ct
-            .cut
-            .as_ref()
-            .and_then(|c| c.nodes.iter().find(|x| x.node == n))
-            .cloned()
-        else {
-            continue;
-        };
-        let node = &node;
-        let on = ct.sel == Some(n) || (ct.sel.is_none() && n == 0);
-        let mut toggle = false;
-        let mut select = false;
-        // A node with nodes below it, or a leaf driver (its sinks), has a chevron.
-        let has_below = node.children > 0 || node.state == "collapsed";
-        ui.horizontal(|ui| {
-            ui.add_space(10.0 + f32::from(u8::try_from(depth).unwrap_or(u8::MAX)) * 10.0);
-            ui.spacing_mut().item_spacing.x = 4.0;
-            if has_below {
+    // The rows are the table of every panel: the chevron opens or closes a node (the one state
+    // the diagram uses), a click elsewhere selects it.
+    let nodes: Vec<(super::wire::CutNode, usize)> = rows
+        .into_iter()
+        .filter_map(|(n, depth)| {
+            ct.cut
+                .as_ref()
+                .and_then(|c| c.nodes.iter().find(|x| x.node == n))
+                .cloned()
+                .map(|x| (x, depth))
+        })
+        .collect();
+    let on = |n: u32| ct.sel == Some(n) || (ct.sel.is_none() && n == 0);
+    let selected = nodes.iter().position(|(n, _)| on(n.node));
+    let cols = [
+        kit::table::Col::new("", kit::table::Width::Rest),
+        kit::table::Col::new("", kit::table::Width::Fixed(52.0)).right(),
+    ];
+    let mut toggle = None;
+    let out = kit::table::table_with(
+        ui,
+        "ct-subtree-rows",
+        &cols,
+        nodes.len(),
+        selected,
+        kit::table::DENSE_ROW_HEIGHT,
+        kit::table::Opts {
+            fit_rows: Some(nodes.len().clamp(1, 14)),
+            band: None,
+            headerless: true,
+            passive: false,
+        },
+        |i, c, ui| {
+            let (node, depth) = &nodes[i];
+            if c == 1 {
+                if node.state == "collapsed" || node.state == "driver" {
+                    ui.label(
+                        RichText::new(axis::group(node.agg.sinks))
+                            .font(mono(10.5))
+                            .color(tok.text_dim),
+                    );
+                }
+                return;
+            }
+            ui.add_space(f32::from(u8::try_from(*depth).unwrap_or(u8::MAX)) * 10.0);
+            // A node with nodes below it has a chevron; a leaf driver a blank of its width.
+            if node.state == "open" || node.state == "collapsed" {
                 let (r, resp) = ui.allocate_exact_size(Vec2::splat(12.0), Sense::click());
                 let pts = kit::controls::disclosure_points(r.center(), node.state == "open");
                 ui.painter().add(egui::Shape::convex_polygon(
@@ -291,32 +326,30 @@ fn hierarchy(ui: &mut Ui, ct: &mut ClockTree) {
                     tok.icon,
                     egui::Stroke::NONE,
                 ));
-                toggle = resp.clicked();
+                if resp.clicked() {
+                    toggle = Some(node.node);
+                }
             } else {
-                ui.add_space(16.0);
+                ui.add_space(12.0);
             }
-            let label = RichText::new(diagram::short_name(node))
-                .font(mono(11.5))
-                .color(if on { tok.text_strong } else { tok.text });
-            let r = ui.selectable_label(on, label);
-            select = r.clicked();
-            if node.state == "collapsed" || node.state == "driver" {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.add_space(10.0);
-                    ui.label(
-                        RichText::new(axis::group(node.agg.sinks))
-                            .font(mono(10.5))
-                            .color(tok.text_dim),
-                    );
-                });
-            }
-        });
-        if select {
-            ct.select(Some(n));
-        }
-        if toggle {
-            ct.toggle(n);
-        }
+            ui.add(
+                egui::Label::new(
+                    RichText::new(diagram::short_name(node))
+                        .font(mono(11.5))
+                        .color(if selected == Some(i) {
+                            tok.text_strong
+                        } else {
+                            tok.text
+                        }),
+                )
+                .truncate(),
+            );
+        },
+    );
+    if let Some(n) = toggle {
+        ct.toggle(n);
+    } else if let Some(i) = out.clicked {
+        ct.select(Some(nodes[i].0.node));
     }
 }
 
@@ -331,29 +364,28 @@ fn gate_card(ui: &mut Ui, ct: &ClockTree) {
         .inner_margin(egui::Margin::symmetric(10, 4))
         .show(ui, |ui| {
             ui.label(RichText::new("Clock gate").size(11.0).color(tok.text_dim));
-            key_value(ui, "Cell", n.cell.as_deref().unwrap_or("-"));
-            key_value(ui, "Name", n.instance().unwrap_or("-"));
+            let mut rows = Rows::default();
+            rows.add("Cell", n.cell.as_deref().unwrap_or("-"));
+            rows.add("Name", n.instance().unwrap_or("-"));
+            rows.add("Input pin", n.pin.as_deref().unwrap_or("-"));
+            rows.add("Output pin", n.out_pin.as_deref().unwrap_or("-"));
             match ct.enables.get(&n.node) {
                 Some(Some(e)) => {
-                    key_value(
-                        ui,
-                        "Enable net",
-                        e.net.as_deref().unwrap_or("not connected"),
-                    );
+                    rows.add("Enable net", e.net.as_deref().unwrap_or("not connected"));
                     if let Some(t) = &e.test_net {
-                        key_value(ui, "Test enable net", t);
+                        rows.add("Test enable net", t);
                     }
                 }
-                Some(None) => key_value(ui, "Enable net", "not a clock gate"),
-                None => key_value(ui, "Enable net", "..."),
+                Some(None) => rows.add("Enable net", "not a clock gate"),
+                None => rows.add("Enable net", "..."),
             }
             let t = n.arrival.as_ref().and_then(|a| a.get(Side::Late, ct.edge));
-            key_value(
-                ui,
+            rows.add(
                 "Arrival",
                 &t.map_or_else(|| "-".to_owned(), |t| format!("{} ns", axis::ns(t))),
             );
-            key_value(ui, "Sinks", &axis::group(n.agg.sinks));
+            rows.add("Sinks", &axis::group(n.agg.sinks));
+            rows.show(ui, "ct-gate");
         });
 }
 
@@ -543,20 +575,23 @@ pub fn properties(ui: &mut Ui, c: &mut Connected) -> bool {
             .and_then(|a| a.get(side, edge))
             .map(axis::ns)
     };
-    key_value(
-        ui,
+    let mut rows = Rows::default();
+    rows.add(
         "Name",
         n.instance()
             .unwrap_or_else(|| n.pin.as_deref().unwrap_or("-")),
     );
-    key_value(ui, "Master", n.cell.as_deref().unwrap_or("-"));
-    key_value(
-        ui,
+    if let Some(out) = &n.out_pin {
+        // A clock gate is one node with two pins.
+        rows.add("Input pin", n.pin.as_deref().unwrap_or("-"));
+        rows.add("Output pin", out);
+    }
+    rows.add("Master", n.cell.as_deref().unwrap_or("-"));
+    rows.add(
         "Location · µm",
         &format!("{}, {}", um(n.at[0]), um(n.at[1])),
     );
-    key_value(
-        ui,
+    rows.add(
         "Arrival",
         &format!(
             "late {} · early {} ns",
@@ -564,45 +599,44 @@ pub fn properties(ui: &mut Ui, c: &mut Connected) -> bool {
             arrival(Side::Early).unwrap_or_else(|| "-".into())
         ),
     );
-    key_value(
-        ui,
+    rows.add(
         "Input slew",
         &n.slew
             .as_ref()
             .and_then(|s| s.get(Side::Late, edge))
             .map_or_else(|| "-".into(), |s| format!("{} ns", axis::ns(s))),
     );
-    key_value(ui, "Fanout", &n.children.to_string());
+    rows.add("Fanout", &n.children.to_string());
+    rows.show(ui, "ct-node");
     ui.add_space(6.0);
     ui.label(RichText::new("Subtree").size(11.0).color(tok.text_dim));
-    key_value(ui, "Sinks", &axis::group(n.agg.sinks));
+    let mut rows = Rows::default();
+    rows.add("Sinks", &axis::group(n.agg.sinks));
     let range = super::diagram::range_of(&n.agg, Side::Late, edge).map_or_else(
         || "-".into(),
         |(a, b)| format!("{} \u{2013} {} ns", axis::ns(a), axis::ns(b)),
     );
-    key_value(ui, "Arrival late", &range);
+    rows.add("Arrival late", &range);
     let sub = c.ctree.sub.as_ref().filter(|s| s.0 == n.node).map(|s| &s.1);
     let h = sub.and_then(|s| s.histogram.as_ref());
-    key_value(
-        ui,
+    rows.add(
         "Skew late",
         &h.and_then(|h| h.skew.late.get(edge))
             .map_or_else(|| "...".into(), |s| format!("{} ns", axis::ns(s))),
     );
-    key_value(
-        ui,
+    rows.add(
         "Worst late sink",
         &h.and_then(|h| h.worst_of(Side::Late, edge))
             .map_or_else(|| "...".into(), |w| w.pin.clone()),
     );
-    key_value(
-        ui,
+    rows.add(
         "Wire length",
         &sub.map_or_else(
             || "...".into(),
             |s| format!("{:.1} µm", s.wire_dbu as f64 / dbu),
         ),
     );
+    rows.show(ui, "ct-subtree");
     ui.add_space(6.0);
     ui.horizontal(|ui| {
         if kit::controls::ghost_button(ui, "maximize-2", "Zoom to subtree", true).clicked() {

@@ -1587,3 +1587,38 @@ fn the_inspector_does_not_ask_for_more_width_than_its_dock_gives() {
         );
     }
 }
+
+/// One selection owns the Properties dock: the last thing selected, a node of the clock tree or
+/// an object of the canvas.
+#[test]
+fn the_last_selection_owns_the_properties_dock() {
+    let (mut c, _dir, _running) = connected();
+    let node = |n: u32, parent: Option<u32>| {
+        serde_json::json!({"node": n, "tree": 0, "local": n, "parent": parent, "role": "buffer",
+            "level": 1, "at": [0, 0], "pin": format!("u/b{n}/A"), "cell": "c", "state": "driver",
+            "children": 0, "arrival": null, "slew": null,
+            "agg": {"bbox": [0, 0, 1, 1], "sinks": 1, "buffers": 1, "inverters": 0, "gates": 0,
+                    "min": {}, "max": {}}, "ticks": null})
+    };
+    c.ctree.cut = Some(
+        serde_json::from_value::<crate::ctree::wire::Report>(
+            serde_json::json!({"cut": {"total": 2, "nodes": [node(0, None), node(1, Some(0))]}}),
+        )
+        .unwrap()
+        .cut
+        .unwrap(),
+    );
+    // A node of the diagram is selected: the dock shows the node.
+    c.ctree.select(Some(1));
+    assert!(c.ctree.owns_props);
+    assert!(crate::panels::properties_info(&c).starts_with("clock buffer"));
+    // An instance is selected on the canvas afterwards: it owns the dock, and the node does not.
+    c.select("instance", 45312);
+    assert!(!c.ctree.owns_props);
+    assert_eq!(crate::panels::properties_info(&c), "instance #45312");
+    // The node again, and then the canvas is clicked on nothing.
+    c.ctree.select(Some(1));
+    assert!(crate::panels::properties_info(&c).starts_with("clock buffer"));
+    c.ctree.select(None);
+    assert_eq!(crate::panels::properties_info(&c), "instance #45312");
+}

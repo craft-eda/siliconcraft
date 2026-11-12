@@ -1310,6 +1310,7 @@ fn do_pick(c: &mut Connected, rect: Rect, p: Pos2, ppp: f64, plan: &Plan) {
         }
     }
     c.pick = None;
+    c.ctree.owns_props = false;
     c.props = None;
     c.highlight = None;
     c.links.clear();

@@ -173,6 +173,9 @@ pub struct ClockTree {
     pub collapsed: BTreeSet<u32>,
     /// The camera of the diagram.
     pub camera: Camera,
+    /// The selected node owns the Properties dock: the last thing selected, a node here or an
+    /// object of the canvas, shows its properties. A selection on the canvas clears it.
+    pub owns_props: bool,
     /// The camera follows the size of the area and the extent of the cut until the user zooms or
     /// pans, so the time axis always spans the whole height.
     pub auto_fit: bool,
@@ -215,6 +218,7 @@ impl ClockTree {
             expanded: BTreeSet::new(),
             collapsed: BTreeSet::new(),
             camera: Camera::default(),
+            owns_props: false,
             auto_fit: true,
             fit_key: [0.0; 4],
             show_sinks: true,
@@ -350,6 +354,8 @@ impl ClockTree {
 
     /// Selects node `n` (or none).
     pub fn select(&mut self, n: Option<u32>) {
+        // Selecting a node, also the one that is selected, makes it the last selection.
+        self.owns_props = n.is_some();
         if self.sel == n {
             return;
         }

@@ -12,6 +12,7 @@ use egui::{Align, Layout, Pos2, Rect, RichText, Sense, Stroke, Ui, Vec2};
 use egui_extras::{Column, TableBuilder};
 
 use super::{mono, tokens};
+use sc_craft_adapter::theme as tokens_theme;
 
 /// The width of a column.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -80,6 +81,17 @@ pub struct Opts<'a> {
     /// Rows that are one solid band over the whole width (a section header): what the cells
     /// of such a row draw is on top of it.
     pub band: Option<&'a dyn Fn(usize) -> bool>,
+    /// No header row: a table of key and value rows.
+    pub headerless: bool,
+    /// The rows are not click targets: no pointing hand, no click (a table of figures).
+    pub passive: bool,
+}
+
+/// The fill of every second row of every table: a step towards the dark panel, so a row of a
+/// long table can be followed across its columns.
+#[must_use]
+pub fn zebra(t: &tokens_theme::Tokens) -> egui::Color32 {
+    t.panel_darker.gamma_multiply(0.55)
 }
 
 /// Shows a table of `rows` rows; `cell(row, column, ui)` fills one cell. Only the visible rows
@@ -142,26 +154,31 @@ pub fn table_with(
         });
     }
     builder
-        .header(ROW_HEIGHT, |mut header| {
-            for c in cols {
-                header.col(|ui| {
-                    let layout = if c.right {
-                        Layout::right_to_left(Align::Center)
-                    } else {
-                        Layout::left_to_right(Align::Center)
-                    };
-                    ui.with_layout(layout, |ui| {
-                        if c.sorted {
-                            sort_marker(ui, t.text_dim);
-                        }
-                        ui.add(
-                            egui::Label::new(RichText::new(c.title).size(11.5).color(t.text_dim))
+        .header(
+            if opts.headerless { 0.0 } else { ROW_HEIGHT },
+            |mut header| {
+                for c in cols.iter().filter(|_| !opts.headerless) {
+                    header.col(|ui| {
+                        let layout = if c.right {
+                            Layout::right_to_left(Align::Center)
+                        } else {
+                            Layout::left_to_right(Align::Center)
+                        };
+                        ui.with_layout(layout, |ui| {
+                            if c.sorted {
+                                sort_marker(ui, t.text_dim);
+                            }
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(c.title).size(11.5).color(t.text_dim),
+                                )
                                 .truncate(),
-                        );
+                            );
+                        });
                     });
-                });
-            }
-        })
+                }
+            },
+        )
         .body(|body| {
             body.rows(row_height, rows, |mut row| {
                 let i = row.index();
@@ -173,7 +190,9 @@ pub fn table_with(
                     row.col(|ui| {
                         // A row is a click target: its text is not selectable.
                         ui.style_mut().interaction.selectable_labels = false;
-                        if is_band && ci == 0 {
+                        // The shape under the cells: the band of a header row, or the zebra of
+                        // every second row, set once the row is as wide as it gets.
+                        if (is_band || i % 2 == 1) && ci == 0 {
                             // Under the cells of the row; the band itself is set below, once
                             // the row is as wide as it gets.
                             let p = ui.painter().clone();
@@ -196,15 +215,15 @@ pub fn table_with(
                         egui::Shape::rect_filled(
                             r.rect.expand2(Vec2::new(4.0, 0.0)),
                             0.0,
-                            t.panel_darker,
+                            if is_band { t.panel_darker } else { zebra(&t) },
                         ),
                     );
                 }
-                if r.hovered() {
+                if !opts.passive && r.hovered() {
                     out.hovered = Some(i);
                     r.ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
                 }
-                if r.clicked() {
+                if !opts.passive && r.clicked() {
                     out.clicked = Some(i);
                 }
             });
@@ -225,6 +244,46 @@ fn sort_marker(ui: &mut Ui, color: egui::Color32) {
         Stroke::NONE,
     ));
 }
+
+/// A table of key and value rows: the key in a column of its own, the value right aligned in the
+/// data font and cut with its whole text in the tooltip, every second row shaded as in every
+/// table. `selected` marks a row the way a selected row of a data table is marked. One component
+/// for the cards, the subtree rows and the Properties dock.
+pub fn key_values(ui: &mut Ui, id: &str, rows: &[(&str, &str)], selected: Option<usize>) -> Out {
+    let t = tokens(ui.ctx());
+    let cols = [
+        Col::new("", Width::Fixed(KEY_WIDTH)),
+        Col::new("", Width::Rest).right(),
+    ];
+    table_with(
+        ui,
+        id,
+        &cols,
+        rows.len(),
+        selected,
+        DENSE_ROW_HEIGHT,
+        Opts {
+            fit_rows: Some(rows.len().max(1)),
+            band: None,
+            headerless: true,
+            passive: true,
+        },
+        |i, c, ui| {
+            let (k, v) = rows[i];
+            if c == 0 {
+                ui.add(egui::Label::new(RichText::new(k).size(11.5).color(t.text_dim)).truncate());
+            } else {
+                ui.add(
+                    egui::Label::new(RichText::new(v).font(mono(11.0)).color(t.text)).truncate(),
+                )
+                .on_hover_text(v);
+            }
+        },
+    )
+}
+
+/// The width of the key column of a key and value table, in points.
+pub const KEY_WIDTH: f32 = 104.0;
 
 /// A number cell: right aligned data font.
 pub fn num_cell(ui: &mut Ui, text: &str) {

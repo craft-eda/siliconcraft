@@ -441,6 +441,7 @@ impl Connected {
 
     /// Selects an object: its properties arrive and, for a placed instance, its box.
     pub fn select(&mut self, kind: &str, id: u32) {
+        self.ctree.owns_props = false;
         self.pick = Some(Pick {
             kind: kind.to_owned(),
             id,
@@ -552,6 +553,7 @@ impl Connected {
             "Instance" => "instance",
             "Pin" => "pin",
             _ => {
+                self.ctree.owns_props = false;
                 self.pick = Some(Pick {
                     kind: kind.to_lowercase(),
                     id,

@@ -570,15 +570,29 @@ fn hierarchy(ui: &mut egui::Ui, c: &mut Connected) {
         });
 }
 
+/// What the header of the Properties dock says: the last thing selected, a clock tree node or an
+/// object of the canvas.
+#[must_use]
+pub(crate) fn properties_info(c: &Connected) -> String {
+    let node = c
+        .ctree
+        .owns_props
+        .then(|| c.ctree.selected())
+        .flatten()
+        .map(|n| format!("clock {} {}", n.role, crate::ctree::diagram::short_name(n)));
+    match (&node, &c.props, &c.pick) {
+        (Some(n), _, _) => n.clone(),
+        (None, Some(p), _) => format!("{} #{}", p.kind, p.id),
+        (None, None, Some(k)) => format!("{} #{}", k.kind, k.id),
+        (None, None, None) => "Nothing selected".to_owned(),
+    }
+}
+
 fn properties(ui: &mut egui::Ui, c: &mut Connected) {
-    let info = match (&c.props, &c.pick) {
-        (Some(p), _) => format!("{} #{}", p.kind, p.id),
-        (None, Some(k)) => format!("{} #{}", k.kind, k.id),
-        (None, None) => "Nothing selected".to_owned(),
-    };
+    let info = properties_info(c);
     header(ui, "Properties", None, &[info]);
-    // A selected clock tree node is shown first.
-    if crate::ctree::view::properties(ui, c) {
+    // The last thing selected owns the dock: a clock tree node, or an object of the canvas.
+    if c.ctree.owns_props && crate::ctree::view::properties(ui, c) {
         return;
     }
     let Some(p) = c.props.clone() else {
@@ -589,24 +603,19 @@ fn properties(ui: &mut egui::Ui, c: &mut Connected) {
         return;
     };
     ui.strong(format!("{} {}", p.kind, p.name));
-    egui::Grid::new("props")
-        .num_columns(2)
-        .striped(true)
-        .show(ui, |ui| {
-            ui.label("row");
-            ui.monospace(p.id.to_string());
-            ui.end_row();
-            if let Some(r) = p.rect {
-                ui.label("box (DBU)");
-                ui.monospace(format!("{} {} {} {}", r[0], r[1], r[2], r[3]));
-                ui.end_row();
-            }
-            for f in &p.fields {
-                ui.label(&f.name);
-                ui.monospace(&f.value);
-                ui.end_row();
-            }
-        });
+    // The properties are the key and value table of every panel.
+    let mut rows: Vec<(String, String)> = vec![("row".to_owned(), p.id.to_string())];
+    if let Some(r) = p.rect {
+        rows.push((
+            "box (DBU)".to_owned(),
+            format!("{} {} {} {}", r[0], r[1], r[2], r[3]),
+        ));
+    }
+    for f in &p.fields {
+        rows.push((f.name.clone(), f.value.clone()));
+    }
+    let refs: Vec<(&str, &str)> = rows.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    let _ = crate::kit::table::key_values(ui, "props", &refs, None);
     ui.horizontal(|ui| {
         if let Some(r) = p.rect
             && ui.button("Zoom to").clicked()
@@ -671,14 +680,16 @@ fn connectivity(ui: &mut egui::Ui, c: &mut Connected) {
         if let Some(pins) = &n.pins {
             let (driver, fanout) = driver_and_fanout(&pins.pins);
             let more = if pins.cut { "+" } else { "" };
-            egui::Grid::new("netsum").num_columns(2).show(ui, |ui| {
-                ui.label("driver");
-                ui.monospace(driver.unwrap_or("none"));
-                ui.end_row();
-                ui.label("fanout");
-                ui.monospace(format!("{fanout}{more}"));
-                ui.end_row();
-            });
+            let fan = format!("{fanout}{more}");
+            let _ = crate::kit::table::key_values(
+                ui,
+                "netsum",
+                &[
+                    ("driver", driver.unwrap_or("none")),
+                    ("fanout", fan.as_str()),
+                ],
+                None,
+            );
         } else {
             ui.weak("pins: loading...");
         }
