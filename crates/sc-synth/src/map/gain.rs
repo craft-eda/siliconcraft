@@ -377,16 +377,14 @@ fn match_solutions(
 )]
 fn repoint(own: &mut [Vec<Solution>; 2]) {
     let fronts = own.clone();
-    for p in 0..2 {
-        for s in &mut own[p] {
-            if let Origin::Single {
-                from_phase, from, ..
-            } = &mut s.origin
-            {
-                let src = &fronts[usize::from(*from_phase)];
-                if let Some(t) = src.iter().find(|t| t.d_ps == from.0 && t.l_ff >= from.1) {
-                    *from = (t.d_ps, t.l_ff);
-                }
+    for s in own.iter_mut().flatten() {
+        if let Origin::Single {
+            from_phase, from, ..
+        } = &mut s.origin
+        {
+            let src = &fronts[usize::from(*from_phase)];
+            if let Some(t) = src.iter().find(|t| t.d_ps == from.0 && t.l_ff >= from.1) {
+                *from = (t.d_ps, t.l_ff);
             }
         }
     }
