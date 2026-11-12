@@ -210,9 +210,12 @@ sc_api::knobs! {
         /// another owner's metal (end-of-line, end-of-line keep-out and corner spacing rules) as
         /// spacing conflicts, and pads whose own ends face it. Proposed: our own choice.
         line_ends: bool = true, any, proposed, experimental, semantic;
-        /// Also price the vias at the two ends of a short run inside one path (`gap_cost`), not
-        /// only a via beside the earlier shapes of its net. It keeps three search states on a
-        /// node where a layer has one and costs search time. Proposed: our own choice.
+        /// Also price inside one path the metal of a short run (the pad of the via it began at,
+        /// the wires of its steps and jogs, the pad of the via that leaves it or the access via of
+        /// the pin it stops at), not only a via beside the earlier shapes of its net: two of these
+        /// shapes that are apart and under the spacing of one owner cost twice the spacing price
+        /// of the iteration (`gap_cost` 0 switches it off). It keeps three search states on a node
+        /// where a layer has one and costs search time. Proposed: our own choice.
         gap_hops: bool = false, any, proposed, experimental, semantic;
         /// The most iterations of the repair after the first pass; 0 runs the first pass only.
         /// The repair stops earlier on a clean state or when its count stops falling.

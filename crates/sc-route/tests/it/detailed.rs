@@ -878,6 +878,9 @@ fn a_net_is_routed_again_up_to_inner_times_and_more_tries_leave_fewer_violations
             window_min: 1,
             repair_window: 2,
             inner,
+            // The count of a handful of violations moves with any price; the queue is what
+            // this test is about.
+            gap_hops: false,
             ..cheap(6)
         };
         let r = pass(&i, &e, &o);

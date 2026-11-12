@@ -54,6 +54,9 @@ pub(super) struct Prices {
     pub short: u64,
     pub space: u64,
     pub gap: u64,
+    /// The price of a notch inside a path (`gap_hops`): twice the price of a spacing violation,
+    /// as an edge that breaks a forbidden length costs twice the rule price.
+    pub hop: u64,
     pub min_area: u64,
     /// The length multiplier outside the guide.
     pub outside: u64,
@@ -64,12 +67,19 @@ pub(super) struct Prices {
 }
 
 impl Prices {
+    /// The price of a notch inside a path when a spacing violation costs `space`; 0 when the
+    /// gaps are not priced (`gap_cost` 0).
+    pub fn hop_of(o: &DetailedOptions, space: u64) -> u64 {
+        if o.gap_cost == 0 { 0 } else { 2 * space }
+    }
+
     pub fn of(o: &DetailedOptions) -> Prices {
         Prices {
             via: u64::from(o.via_cost) * 16,
             short: u64::from(o.short_cost) * 16,
             space: u64::from(o.spacing_cost) * 16,
             gap: u64::from(o.gap_cost) * 16,
+            hop: Prices::hop_of(o, u64::from(o.spacing_cost) * 16),
             min_area: u64::from(o.min_area_cost) * 16,
             outside: u64::from(o.outside_guide),
             across: u64::from(o.wrong_way_factor),
@@ -148,6 +158,73 @@ enum Leave {
     Stop,
 }
 
+/// The pad of an access via on layer `on`, for a pin on layer `l`: the pads are those on `l` and
+/// on the layer below it.
+fn access_on(pads: &[Option<Rect>; 2], l: usize, on: usize) -> Option<Rect> {
+    if on == l {
+        pads[0]
+    } else if on + 1 == l {
+        pads[1]
+    } else {
+        None
+    }
+}
+
+/// True when two of `shapes` of one net on layer `lib` are apart and closer than the spacing
+/// of one owner, with no shape filling the gap between them.
+fn has_notch(tech: &sc_drc::Tech, lib: usize, shapes: &[Rect]) -> bool {
+    let filled = |r: Rect| {
+        shapes
+            .iter()
+            .any(|q| q.lo.x <= r.lo.x && q.lo.y <= r.lo.y && q.hi.x >= r.hi.x && q.hi.y >= r.hi.y)
+    };
+    (0..shapes.len()).any(|x| {
+        (x + 1..shapes.len()).any(|y| {
+            gap_violates(tech, lib, shapes[x], shapes[y])
+                && !gap_strip(shapes[x], shapes[y]).is_some_and(filled)
+        })
+    })
+}
+
+/// What a run began at.
+#[derive(Clone, Copy)]
+enum Landing {
+    /// Nothing the node remembers: the run is longer than the path it can read.
+    None,
+    /// A via from this layer.
+    Via(usize),
+    /// The access via of the pin the search started from, with its pad on the terminal layer and
+    /// on the layer below.
+    Access([Option<Rect>; 2]),
+}
+
+/// How a path came to a node of one layer: the nodes since it began there, the node itself
+/// first.
+#[derive(Clone, Copy)]
+struct Run {
+    landing: Landing,
+    pts: [(u32, u32); MAX_BACK + 1],
+    n: usize,
+}
+
+impl Run {
+    /// The length of the wire of the run, in DBU: the distance from where it began to the node,
+    /// along the steps and across the jogs.
+    fn length(&self, g: &super::graph::Grid) -> i32 {
+        let ((i, c), (j, d)) = (self.pts[0], self.pts[self.n - 1]);
+        (g.coords[c as usize] - g.coords[d as usize]).abs()
+            + (g.lines[i as usize] - g.lines[j as usize]).abs()
+    }
+}
+
+/// What the second via of a short run is: a via of the path to a layer, or the access via of the
+/// pin the path stops at, with its pad on the terminal layer and on the layer below.
+#[derive(Clone, Copy)]
+enum Second {
+    Via(usize),
+    Access([Option<Rect>; 2]),
+}
+
 /// The search of one piece over the shared graph.
 struct NetView<'a> {
     kit: &'a Kit<'a>,
@@ -165,6 +242,12 @@ struct NetView<'a> {
     epoch: u32,
     /// Per node: true when stopping there needs the minimum-area price (an access via pad).
     pad: &'a [bool],
+    /// Per target node, the index plus one into `pad_rects` of the access via pad of a point of
+    /// a pin set (0: none).
+    pad_at: &'a [u32],
+    pad_rects: &'a [[Option<Rect>; 2]],
+    /// The nodes the search starts from at the pad of a pin, with the pad of the access via.
+    roots: &'a [(u32, [Option<Rect>; 2])],
     /// Per node what stopping there costs.
     price: &'a [u32],
     /// The marker prices of the window.
@@ -231,6 +314,17 @@ impl NetView<'_> {
         let nc = g.coords.len() as u32;
         let i = g.div_nc.quot(n);
         (l, i, n - i * nc, k, cls)
+    }
+
+    /// The state of a path that starts at the pad of a pin at node `n`, in `view`.
+    fn start_state(&self, n: u32) -> u32 {
+        let l = self.g.layer_of(n);
+        let g = &self.g.grids[l];
+        if g.h == NONE {
+            self.state_of_node(n, 0)
+        } else {
+            g.base_state + (n - g.base) * g.k + self.after_via(l)
+        }
     }
 
     /// The state at the end of a via on layer `l`.
@@ -355,58 +449,90 @@ impl NetView<'_> {
         if hit { self.prices.space } else { 0 }
     }
 
-    /// The layer a path came from by a via, and the coordinate where it did, when it came to the
-    /// node (`l`, `i`, `c`) along line `i` from a via within [`MAX_BACK`] steps: `back` is the
-    /// best path found to the node. A node that is the end of a via has itself as that
-    /// coordinate.
-    fn arrival(&self, l: usize, i: u32, c: u32, back: &[u32]) -> Option<(usize, u32)> {
-        let mut start = c;
+    /// How the path came to the node (`l`, `i`, `c`) on its layer: the nodes of the layer since
+    /// it began there (by a via, or at the pad of a pin the search starts from), at most
+    /// [`MAX_BACK`] steps back; `back` is the best path found to the node. Jogs are nodes of the
+    /// run like steps. A node that is the end of a via is a run of one node.
+    fn arrival(&self, l: usize, i: u32, c: u32, back: &[u32]) -> Run {
+        let mut run = Run {
+            landing: Landing::None,
+            pts: [(i, c); MAX_BACK + 1],
+            n: 1,
+        };
         let mut k = 0;
         while k < back.len() {
-            match self.decode(back[k]) {
-                (bl, bi, bc, _) if bl == l && bi == i => start = bc,
-                (bl, ..) if bl != l => {
-                    // A stack that goes up and comes back to the same node leaves the run as it
-                    // was; otherwise the run began at this via.
-                    let back_here = back[k + 1..].iter().position(|&q| {
-                        matches!(self.decode(q), (ql, qi, qc, _) if ql == l && qi == i && qc == start)
-                    });
-                    match back_here {
-                        Some(d) => k += d + 1,
-                        None => return Some((bl, start)),
-                    }
+            let (bl, bi, bc, _) = self.decode(back[k]);
+            if bl == l {
+                run.pts[run.n] = (bi, bc);
+                run.n += 1;
+            } else {
+                // A stack that goes up and comes back to the same node leaves the run as it
+                // was; otherwise the run began at this via.
+                let start = run.pts[run.n - 1];
+                let back_here = back[k + 1..].iter().position(
+                    |&q| matches!(self.decode(q), (ql, qi, qc, _) if ql == l && (qi, qc) == start),
+                );
+                if let Some(d) = back_here {
+                    k += d + 1;
+                } else {
+                    run.landing = Landing::Via(bl);
+                    return run;
                 }
-                _ => return None,
             }
             k += 1;
         }
-        None
+        // The path began here: at the pad of a pin, when the search started from one.
+        if back.len() < MAX_BACK {
+            let (si, sc) = run.pts[run.n - 1];
+            let node = self.g.grids[l].node(si, sc);
+            if let Some(r) = self.roots.iter().find(|r| r.0 == node) {
+                run.landing = Landing::Access(r.1);
+            }
+        }
+        run
     }
 
-    /// The price of a via from the node (`l`, `i`, `c`) to layer `to` for the way the path came
-    /// here (`back`, the best path found to the node): when it came to this line by a via a short
-    /// run ago, the pads of the two vias face each other across a gap under the spacing, on the
-    /// layer of the run (the pads at its two ends, with the wire between them not filling the
-    /// gap) or on the layer both vias come from. The marks see the shapes of earlier paths only;
-    /// this is the same rule on the path itself. `space` per layer in violation.
-    fn hop(&self, l: usize, i: u32, c: u32, arrival: Option<(usize, u32)>, to: usize) -> u64 {
+    /// The state of the minimum area at the node for state `k`: `k` itself, or for the states of
+    /// a run after a via the length of the run since it began (a run that began before the path
+    /// the node remembers has its area).
+    #[inline]
+    fn area_state(g: &super::graph::Grid, k: u32, run: Option<&Run>) -> u32 {
+        if k < g.h {
+            return k;
+        }
+        let last = g.k_area - 1;
+        match run {
+            Some(r) if !matches!(r.landing, Landing::None) => {
+                (r.length(g) / g.q).min(last as i32).max(0) as u32
+            }
+            _ => last,
+        }
+    }
+
+    /// The price of a via from the node (`l`, `i`, `c`) to `to`, or of stopping at an access via
+    /// (`to`), for the way the path came here (`run`): the metal of the run is the pad of the
+    /// via it began at, the wires of its steps and jogs, and the pad of the via that leaves. Two
+    /// of these shapes that are apart and closer than the spacing of the layer ask of one owner,
+    /// with no shape of the run filling the gap between them, are a spacing violation of the net
+    /// with itself (a notch). The pads at the two ends facing each other, the first pad and a
+    /// jog, a jog and the last pad all fall under it. When both vias come from one layer their
+    /// pads on it are priced the same way. The marks see the shapes of earlier paths only; this
+    /// is the same rule on the path itself. `hop` per layer in violation.
+    fn hop(&self, l: usize, run: &Run, to: Second) -> u64 {
         let g = &self.g.grids[l];
-        let Some((from, start)) = arrival else {
-            return 0;
-        };
-        if start == c || (g.coords[c as usize] - g.coords[start as usize]).abs() >= g.reach {
+        // A run of one node has no gap: the vias are one stack.
+        if run.n == 1 && matches!(run.landing, Landing::Via(_)) {
             return 0;
         }
         let kit = self.kit;
-        let at = |cc: u32| {
-            let (a, b) = (g.lines[i as usize], g.coords[cc as usize]);
+        let at = |(i, c): (u32, u32)| {
+            let (a, b) = (g.lines[i as usize], g.coords[c as usize]);
             if kit.layers[l].horizontal {
                 Point { x: b, y: a }
             } else {
                 Point { x: a, y: b }
             }
         };
-        let (p0, p1) = (at(start), at(c));
         // The pad of the via between layer `l` and `o` on the layer `on`, at `p`.
         let pad = |o: usize, on: usize, p: Point| {
             let pair = &kit.pairs[o.min(l)];
@@ -419,36 +545,70 @@ impl NetView<'_> {
                 p,
             )
         };
-        let wire = {
-            let hw = kit.layers[l].width / 2;
-            Rect {
+        let here = at(run.pts[0]);
+        let last = at(run.pts[run.n - 1]);
+        let second = |on: usize| match to {
+            Second::Via(t) => (on == l || on == t).then(|| pad(t, on, here)),
+            Second::Access(r) => access_on(&r, l, on),
+        };
+        let first = |on: usize| match run.landing {
+            Landing::Via(f) => (on == l || on == f).then(|| pad(f, on, last)),
+            Landing::Access(r) => access_on(&r, l, on),
+            Landing::None => None,
+        };
+        let from_layer = match run.landing {
+            Landing::Via(f) => Some(f),
+            Landing::Access(_) => l.checked_sub(1),
+            Landing::None => None,
+        };
+        // The shapes of the run on layer `l`: the first pad, the wires, the last pad.
+        let mut shapes = [Rect::default(); MAX_BACK + 3];
+        let mut ns = 0;
+        if let Some(r) = first(l) {
+            shapes[ns] = r;
+            ns += 1;
+        }
+        let hw = kit.layers[l].width / 2;
+        let mut j = 0;
+        while j + 1 < run.n {
+            // A wire runs along the steps of one line, or along a jog of one coordinate.
+            let along = |x: usize| run.pts[x].0 == run.pts[x + 1].0;
+            let mut e = j + 1;
+            while e + 1 < run.n && along(e) == along(j) {
+                e += 1;
+            }
+            let (a, b) = (run.pts[j], run.pts[e]);
+            let (p, q) = (at(a), at(b));
+            shapes[ns] = Rect {
                 lo: Point {
-                    x: p0.x.min(p1.x) - hw,
-                    y: p0.y.min(p1.y) - hw,
+                    x: p.x.min(q.x) - hw,
+                    y: p.y.min(q.y) - hw,
                 },
                 hi: Point {
-                    x: p0.x.max(p1.x) + hw,
-                    y: p0.y.max(p1.y) + hw,
+                    x: p.x.max(q.x) + hw,
+                    y: p.y.max(q.y) + hw,
                 },
-            }
-        };
-        let mut price = 0;
-        let (a, b) = (pad(from, l, p0), pad(to, l, p1));
-        let filled = |r: Rect| {
-            [a, b, wire].iter().any(|q| {
-                q.lo.x <= r.lo.x && q.lo.y <= r.lo.y && q.hi.x >= r.hi.x && q.hi.y >= r.hi.y
-            })
-        };
-        let lib = usize::from(kit.layers[l].lib);
-        if gap_violates(kit.tech, lib, a, b) && !gap_strip(a, b).is_some_and(filled) {
-            price += self.prices.gap;
+            };
+            ns += 1;
+            j = e;
         }
-        if from == to {
-            let lib = usize::from(kit.layers[from].lib);
-            let (a, b) = (pad(from, from, p0), pad(to, to, p1));
-            if gap_violates(kit.tech, lib, a, b) {
-                price += self.prices.gap;
-            }
+        let Some(tail) = second(l) else {
+            return 0;
+        };
+        shapes[ns] = tail;
+        ns += 1;
+        let lib = usize::from(kit.layers[l].lib);
+        let mut price = 0;
+        if has_notch(kit.tech, lib, &shapes[..ns]) {
+            price += self.prices.hop;
+        }
+        // The vias come from one layer: their pads on it face each other as well.
+        if let Some(f) = from_layer
+            && f != l
+            && let (Some(a), Some(b)) = (first(f), second(f))
+            && gap_violates(kit.tech, usize::from(kit.layers[f].lib), a, b)
+        {
+            price += self.prices.hop;
         }
         price
     }
@@ -458,11 +618,35 @@ impl NetView<'_> {
         if m == EMPTY || m == self.me { 0 } else { price }
     }
 
-    /// The price of the minimum area at the node, leaving from state `k`.
+    /// The state at `to_c` of a step along the line from a node reached by `run`, whose area
+    /// state is `ke` and whose step is `len` long: the state of a short run when the node is
+    /// under `reach` from the last turn or via, else the area of the wire since the via.
+    fn after_run(g: &super::graph::Grid, run: &Run, ke: u32, len: i32, to_c: u32) -> u32 {
+        let last = g.k_area as i32 - 1;
+        let line = run.pts[0].0;
+        // Where the wire on this line began: at the last jog, else at the via.
+        let turn = (1..run.n).find(|&x| run.pts[x].0 != line);
+        let origin = match (turn, run.landing) {
+            (Some(x), _) => Some(run.pts[x - 1].1),
+            (None, Landing::None) => None,
+            (None, _) => Some(run.pts[run.n - 1].1),
+        };
+        if let Some(o) = origin
+            && (g.coords[to_c as usize] - g.coords[o as usize]).abs() < g.reach
+        {
+            return g.h;
+        }
+        match run.landing {
+            Landing::None => ke,
+            _ => ((run.length(g) + len) / g.q).min(last).max(0) as u32,
+        }
+    }
+
+    /// The price of the minimum area at the node, leaving with the area state `k`
+    /// ([`NetView::area_state`]).
     #[inline]
     fn overhead(&self, l: usize, i: u32, c: u32, k: u32) -> u64 {
         let g = &self.g.grids[l];
-        let k = if k >= g.h { 0 } else { k };
         if k + 1 >= g.k_area {
             return 0;
         }
@@ -526,21 +710,30 @@ impl SearchGraph for NetView<'_> {
     }
 
     #[inline]
-    fn stop(&self, v: u32) -> Option<u64> {
+    fn stop(&self, v: u32, back: &[u32]) -> Option<u64> {
         let n = self.node_of_state(v);
         if self.target[n as usize] != self.epoch {
             return None;
         }
         let price = u64::from(self.price[n as usize]);
         let (l, i, c, k, cls) = self.decode_cls(v);
-        let node = self.g.grids[l].node(i, c) as usize;
+        let g = &self.g.grids[l];
+        let node = g.node(i, c) as usize;
+        let run = (k >= g.h).then(|| self.arrival(l, i, c, back));
         // The pad of the via the path stops with is a metal end; the area counts at a pin pad.
         let area = if self.pad[n as usize] {
-            self.overhead(l, i, c, k)
+            self.overhead(l, i, c, Self::area_state(g, k, run.as_ref()))
         } else {
             0
         };
-        Some(price + area + self.pad_end(node, cls, Leave::Stop))
+        // The access via of a point of a pin set that is not in the shapes yet is the second via
+        // of a short run.
+        let at = self.pad_at[n as usize];
+        let hop = match &run {
+            Some(r) if at > 0 => self.hop(l, r, Second::Access(self.pad_rects[at as usize - 1])),
+            _ => 0,
+        };
+        Some(price + area + hop + self.pad_end(node, cls, Leave::Stop))
     }
 
     #[inline]
@@ -573,15 +766,10 @@ impl SearchGraph for NetView<'_> {
         let marks = &self.g.marks;
         let node = g.node(i, c) as usize;
         let p = g.pos_coord[c as usize];
-        let ke = if k >= g.h { 0 } else { k };
         // Only the states after a via or a short run price the next via: a longer run, and a
         // path that starts in the tree, are far enough from the vias that began them.
-        let arrived = if g.h == NONE || k < g.h {
-            None
-        } else {
-            self.arrival(l, i, c, back)
-        };
-        let arrival = arrived.map(|a| a.1);
+        let run = (k >= g.h).then(|| self.arrival(l, i, c, back));
+        let ke = Self::area_state(g, k, run.as_ref());
         // A path does not step back on its line: it would hide the run from the price of the
         // via that follows; the wire a minimum area asks for is grown after the window.
         let behind = if g.h == NONE {
@@ -642,14 +830,8 @@ impl SearchGraph for NetView<'_> {
                     } else {
                         (ke as i32 + len / g.q).min(last_area) as u32
                     };
-                    if let Some(st) = arrival {
-                        // From a via or a short run: the run so far decides the state.
-                        let run = (g.coords[to_c as usize] - g.coords[st as usize]).abs();
-                        tk = if run > 0 && run < g.reach {
-                            g.h
-                        } else {
-                            (run / g.q).min(last_area) as u32
-                        };
+                    if let Some(r) = &run {
+                        tk = Self::after_run(g, r, ke, len, to_c);
                     }
                     // The step arrives from the low side when it goes up.
                     let at = Self::class_offset(g, if $up { CLS_LO } else { CLS_HI });
@@ -673,14 +855,16 @@ impl SearchGraph for NetView<'_> {
             if j != NONE && d != NONE {
                 let r = self.region[l + 1];
                 if j >= r.0 && j < r.1 && d >= r.2 && d < r.3 && usable(&self.g.grids[l + 1], j) {
-                    let mut cost = self.prices.via + self.overhead(l, i, c, k);
+                    let mut cost = self.prices.via + self.overhead(l, i, c, ke);
                     if !self.g.via_ok(node) {
                         cost += self.prices.short;
                     }
                     cost += self.conflict(marks.via_short[node], self.prices.short);
                     cost += self.conflict(marks.via_space[node], self.prices.space);
                     cost += self.gap(marks.via_gap[node]);
-                    cost += self.hop(l, i, c, arrived, l + 1);
+                    cost += run
+                        .as_ref()
+                        .map_or(0, |r| self.hop(l, r, Second::Via(l + 1)));
                     cost += self.extra.via(node);
                     cost += self.pad_end(node, cls, Leave::Via(true));
                     if !self.in_guide(l + 1, j, d) {
@@ -704,14 +888,16 @@ impl SearchGraph for NetView<'_> {
                 if j >= r.0 && j < r.1 && d >= r.2 && d < r.3 && usable(&self.g.grids[l - 1], j) {
                     let below = &self.g.grids[l - 1];
                     let site = below.node(j, d) as usize;
-                    let mut cost = self.prices.via + self.overhead(l, i, c, k);
+                    let mut cost = self.prices.via + self.overhead(l, i, c, ke);
                     if !self.g.via_ok(site) {
                         cost += self.prices.short;
                     }
                     cost += self.conflict(marks.via_short[site], self.prices.short);
                     cost += self.conflict(marks.via_space[site], self.prices.space);
                     cost += self.gap(marks.via_gap[site]);
-                    cost += self.hop(l, i, c, arrived, l - 1);
+                    cost += run
+                        .as_ref()
+                        .map_or(0, |r| self.hop(l, r, Second::Via(l - 1)));
                     cost += self.extra.via(site);
                     cost += self.pad_end(node, cls, Leave::Via(false));
                     if !self.in_guide(l - 1, j, d) {
@@ -749,8 +935,11 @@ impl SearchGraph for NetView<'_> {
                 cost += self.conflict(wm.space[site], self.prices.space);
                 cost += self.gap(wm.gap[site]);
                 cost += self.extra.across(l, site);
-                // The metal goes on, so the step counts to the minimum area.
-                let tk = if last_area == 0 {
+                // The metal goes on, so the step counts to the minimum area. A turn starts a short
+                // run like a via does, once the area is there: a via that follows it is priced.
+                let tk = if g.h != NONE && (run.is_some() || ke as i32 >= last_area) {
+                    g.h
+                } else if last_area == 0 {
                     0
                 } else {
                     let jog = (g.lines[j as usize] - g.lines[i as usize]).abs();
@@ -1529,6 +1718,9 @@ pub(super) struct Search {
     /// Per node what stopping there costs, when the target epoch is current.
     price: Vec<u32>,
     pad: Vec<bool>,
+    pad_at: Vec<u32>,
+    pad_rects: Vec<[Option<Rect>; 2]>,
+    roots: Vec<(u32, [Option<Rect>; 2])>,
     guide: Vec<bool>,
     in_tree: Vec<u32>,
     epoch: u32,
@@ -1555,6 +1747,9 @@ impl Search {
             target: vec![0; nodes],
             price: vec![0; nodes],
             pad: vec![false; nodes],
+            pad_at: vec![0; nodes],
+            pad_rects: Vec::new(),
+            roots: Vec::new(),
             guide: vec![false; layers * size.0 * size.1],
             in_tree: vec![0; nodes],
             epoch: 0,
@@ -1670,6 +1865,7 @@ pub(super) fn grow_tree(
         loop {
             s.epoch += 1;
             let epoch = s.epoch;
+            s.pad_rects.clear();
             // Terminals the tree reached already.
             for (k, x) in t.iter().enumerate() {
                 if done[k] {
@@ -1725,6 +1921,14 @@ pub(super) fn grow_tree(
                         c
                     };
                     s.price[n as usize] = c;
+                    s.pad_at[n as usize] = 0;
+                    if x.pin.is_some()
+                        && x.idx.get(q).copied().unwrap_or(0) > 0
+                        && let Some(r) = x.pts.get(q).and_then(|pt| access_rects(router, pt))
+                    {
+                        s.pad_rects.push(r);
+                        s.pad_at[n as usize] = s.pad_rects.len() as u32;
+                    }
                     let (ax, ay, al) = point_pos(router, n);
                     b = (b.0.min(ax), b.1.max(ax), b.2.min(ay), b.3.max(ay), al);
                 }
@@ -1737,6 +1941,25 @@ pub(super) fn grow_tree(
             let Some((_, aim_box)) = aim else {
                 break;
             };
+            // The pads the first search starts from: the area counts from them, and the access
+            // via of a point that is not in the shapes is the first via of the path.
+            s.roots.clear();
+            if first {
+                let free_root = s.tree.is_empty();
+                let starts: &[u32] = if free_root { &t[root].nodes } else { &s.tree };
+                for (k, &n) in starts.iter().enumerate() {
+                    let r = &t[root];
+                    let (pad_here, pt) = if free_root && r.pin.is_some() {
+                        (r.pads[k], (r.idx[k] > 0).then(|| r.pts[k]))
+                    } else {
+                        (root_pad, None)
+                    };
+                    if pad_here {
+                        let rects = pt.and_then(|pt| access_rects(router, &pt));
+                        s.roots.push((n, rects.unwrap_or([None, None])));
+                    }
+                }
+            }
             let view = NetView {
                 kit,
                 g: &router.graph,
@@ -1748,6 +1971,9 @@ pub(super) fn grow_tree(
                 target: &s.target,
                 epoch,
                 pad: &s.pad,
+                pad_at: &s.pad_at,
+                pad_rects: &s.pad_rects,
+                roots: &s.roots,
                 price: &s.price,
                 extra,
                 states: s.states,
@@ -1778,13 +2004,19 @@ pub(super) fn grow_tree(
                     } else {
                         root_pad
                     };
-                    let state = if first && pad_here { 0 } else { u32::MAX };
+                    let start = if first && pad_here {
+                        // The area counts from the pad; a layer with short-run states starts as
+                        // after a via, so that the run since the pad is known.
+                        view.start_state(n)
+                    } else {
+                        view.state_of_node(n, u32::MAX)
+                    };
                     let c = if free_root {
                         u64::from(t[root].price[k])
                     } else {
                         0
                     };
-                    (view.state_of_node(n, state), c)
+                    (start, c)
                 })
                 .collect();
             let was_first = first;
@@ -1900,6 +2132,14 @@ pub(super) fn grow_tree(
         }
     }
     out
+}
+
+/// The pad of the access via of `pt` on its layer and on the layer below, about the point.
+fn access_rects(router: &Router<'_>, pt: &Terminal) -> Option<[Option<Rect>; 2]> {
+    let v = pt.via?;
+    let tl = usize::from(pt.layer);
+    let on = |l: usize| via_pad(router.input, v, router.kit.layers[l].lib, pt.at);
+    Some([on(tl), tl.checked_sub(1).and_then(on)])
 }
 
 /// A planar access point (no via from the pin) off the tracks has no valid via: its pad would break
@@ -2740,6 +2980,11 @@ mod tests {
 
     /// `m1` horizontal and `m2` vertical, width 100, with an end-of-line rule on both.
     fn end_tech() -> Tech {
+        tech_with(false)
+    }
+
+    /// [`end_tech`], and with `spacing` a plain spacing of 100 on both.
+    fn tech_with(spacing: bool) -> Tech {
         let l = |name: &str, kind, direction| Layer {
             name: name.to_owned(),
             kind,
@@ -2767,6 +3012,12 @@ mod tests {
         let mut rules = vec![LayerRules::default(); 3];
         for k in [0, 2] {
             let r = &mut rules[k];
+            if spacing {
+                r.spacing.push(sc_db::library::Spacing {
+                    min: 100,
+                    rule: sc_db::library::SpacingRule::Plain,
+                });
+            }
             r.eol_spacing.push(EolSpacing {
                 space: 100,
                 eol_width: 150,
@@ -2810,6 +3061,14 @@ mod tests {
                 tech: end_tech(),
                 xs: vec![0, 2000],
                 need,
+            }
+        }
+
+        /// A fix with a spacing of 100 for the pads inside a path.
+        fn spaced(need: i32) -> Fix {
+            Fix {
+                tech: tech_with(true),
+                ..Fix::new(need)
             }
         }
 
@@ -2885,9 +3144,27 @@ mod tests {
         extra: &Extra,
         f: impl FnOnce(&NetView<'_>) -> T,
     ) -> T {
+        with_view_pads(kit, g, target, extra, &[], &[], f)
+    }
+
+    /// [`with_view_extra`] with the access via pads `pads` of the target (its pad is the first)
+    /// and the pads `roots` of the nodes a search starts from.
+    fn with_view_pads<T>(
+        kit: &Kit<'_>,
+        g: &WindowGraph,
+        target: u32,
+        extra: &Extra,
+        pads: &[[Option<Rect>; 2]],
+        roots: &[(u32, [Option<Rect>; 2])],
+        f: impl FnOnce(&NetView<'_>) -> T,
+    ) -> T {
         let nodes = g.n_nodes as usize;
         let mut targets = vec![0u32; nodes];
         targets[target as usize] = 1;
+        let mut pad_at = vec![0u32; nodes];
+        if !pads.is_empty() {
+            pad_at[target as usize] = 1;
+        }
         let region: Vec<(u32, u32, u32, u32)> = g
             .grids
             .iter()
@@ -2907,6 +3184,7 @@ mod tests {
                 short: 64,
                 space: SPACE,
                 gap: 16,
+                hop: 2 * SPACE,
                 min_area: 128,
                 outside: 1,
                 across: 3,
@@ -2918,6 +3196,9 @@ mod tests {
             target: &targets,
             epoch: 1,
             pad: &vec![false; nodes],
+            pad_at: &pad_at,
+            pad_rects: pads,
+            roots,
             price: &vec![0; nodes],
             extra,
             states: g.n_states as usize,
@@ -2991,7 +3272,7 @@ mod tests {
         let stop = |g: &WindowGraph, cls: u32| {
             with_view(&kit, g, x, |view| {
                 let (i, c) = g.split(1, x);
-                view.stop(view.state(1, i, c, 0, cls))
+                view.stop(view.state(1, i, c, 0, cls), &[])
             })
         };
         assert_eq!(stop(&g, CLS_UP), Some(0));
@@ -3029,6 +3310,194 @@ mod tests {
         };
         assert_eq!(cost(&g, CLS_LO), 16 + SPACE);
         assert_eq!(cost(&g, CLS_HI), 16);
+    }
+
+    /// The kit of the tests of the prices inside a path: states of short runs, pads of half side
+    /// `half`, no end rules.
+    fn hop_kit(fix: &Fix, half: i32) -> Kit<'_> {
+        let mut kit = fix.kit();
+        kit.hops = true;
+        kit.ends = false;
+        let pad = rect(-half, -half, half, half);
+        kit.pairs[0].bottom = pad;
+        kit.pairs[0].top = pad;
+        kit
+    }
+
+    /// A state of the path: layer `l` at the point (`x`, `y`), in state `k` of its node.
+    fn at_state(
+        view: &NetView<'_>,
+        g: &WindowGraph,
+        kit: &Kit<'_>,
+        l: usize,
+        x: i32,
+        y: i32,
+        k: u32,
+    ) -> u32 {
+        let (i, c) = g.split(l, node(g, kit, l, x, y));
+        view.state(l, i, c, k, 0)
+    }
+
+    /// The cost of the via up at (`x`, `y`) of `m1` when the path came by the nodes `back`
+    /// (`(layer, x, y, state)`, the parent first) and is at `k`.
+    fn via_up(
+        fix: &Fix,
+        half: i32,
+        at: (i32, i32),
+        k: u32,
+        back: &[(usize, i32, i32, u32)],
+    ) -> u64 {
+        let kit = hop_kit(fix, half);
+        let g = graph(&kit);
+        let top = node(&g, &kit, 1, at.0, at.1);
+        with_view(&kit, &g, top, |view| {
+            let states: Vec<u32> = back
+                .iter()
+                .map(|&(l, x, y, k)| at_state(view, &g, &kit, l, x, y, k))
+                .collect();
+            let v = at_state(view, &g, &kit, 0, at.0, at.1, k);
+            let mut out = None;
+            view.edges(v, &states, |u, cost, _| {
+                if view.node_of_state(u) == top {
+                    out = Some(cost);
+                }
+            });
+            out.unwrap()
+        })
+    }
+
+    /// The via up costs 16; each notch of the run before it is `2 * SPACE` more.
+    const VIA: u64 = 16;
+
+    #[test]
+    fn two_vias_a_short_run_apart_pay_the_notch_between_their_pads() {
+        let fix = Fix::spaced(0);
+        let h = graph(&hop_kit(&fix, 70)).grids[0].h;
+        // Down at (500, 500) from `m2`, 200 along the row, up again: the pads (140 wide, a spacing
+        // of 100) are 60 apart, and the wire (100 wide) does not fill the strip between them;
+        // both vias also go to `m2`, where their pads face each other the same way.
+        let back = [(0, 500, 500, h + 1), (1, 500, 500, 0)];
+        assert_eq!(via_up(&fix, 70, (700, 500), h, &back), VIA + 4 * SPACE);
+        // Pads of the width of the wire leave the gap 100: the spacing.
+        assert_eq!(via_up(&fix, 50, (700, 500), h, &back), VIA);
+        // Three tracks apart the pads are no neighbours.
+        let far = [(0, 500, 500, h + 1), (1, 500, 500, 0)];
+        assert_eq!(via_up(&fix, 70, (1100, 500), h, &far), VIA);
+    }
+
+    #[test]
+    fn a_via_pad_and_the_jog_after_it_pay_the_notch_between_them() {
+        let fix = Fix::spaced(0);
+        let h = graph(&hop_kit(&fix, 70)).grids[0].h;
+        // Down at (500, 500), along the row to 700, a jog up to row 700, along it to 900 and up
+        // again: the first pad is 80 from the jog, which is over its end.
+        let back = [
+            (0, 700, 700, h),
+            (0, 700, 500, h),
+            (0, 500, 500, h + 1),
+            (1, 500, 500, 0),
+        ];
+        assert_eq!(via_up(&fix, 70, (900, 700), h, &back), VIA + 2 * SPACE);
+        // Pads of the width of the wire face nothing.
+        assert_eq!(via_up(&fix, 50, (900, 700), h, &back), VIA);
+    }
+
+    #[test]
+    fn a_via_after_a_jog_pays_the_notch_between_its_pad_and_the_jog() {
+        let fix = Fix::spaced(0);
+        let h = graph(&hop_kit(&fix, 70)).grids[0].h;
+        // A path from the tree, no via: along the row to 700, a jog up, along row 700 to 900 and
+        // a via up there. The pad is 80 from the jog, which is under its side.
+        let back = [(0, 700, 700, h), (0, 700, 500, 0)];
+        assert_eq!(via_up(&fix, 70, (900, 700), h, &back), VIA + 2 * SPACE);
+        // Along the row far from the jog: no notch.
+        let back = [(0, 900, 500, h), (0, 700, 500, 0)];
+        assert_eq!(via_up(&fix, 70, (1300, 500), h, &back), VIA);
+    }
+
+    #[test]
+    fn a_run_after_a_via_counts_its_wire_for_the_minimum_area() {
+        // The rule needs 300 of wire: states of 150, so a run of 200 has one state and misses
+        // 150 (the price of 12 over the whole: 16 per 200).
+        let fix = Fix::spaced(300);
+        let h = graph(&hop_kit(&fix, 50)).grids[0].h;
+        let back = [(0, 500, 500, h + 1), (1, 500, 500, 0)];
+        assert_eq!(via_up(&fix, 50, (700, 500), h, &back), VIA + 16 * 150 / 200);
+        // Right after the via nothing is there yet.
+        let back = [(1, 500, 500, 0)];
+        assert_eq!(
+            via_up(&fix, 50, (500, 500), h + 1, &back),
+            VIA + 16 * 300 / 200
+        );
+    }
+
+    #[test]
+    fn a_path_that_stops_at_an_access_pad_pays_the_notch_to_the_via_it_came_by() {
+        let fix = Fix::spaced(0);
+        let kit = hop_kit(&fix, 70);
+        let g = graph(&kit);
+        let h = g.grids[0].h;
+        let stop = |from_x: i32, pads: &[[Option<Rect>; 2]]| {
+            let here = node(&g, &kit, 0, 700, 500);
+            with_view_pads(&kit, &g, here, &Extra::default(), pads, &[], |view| {
+                let back = [
+                    at_state(view, &g, &kit, 0, from_x, 500, h + 1),
+                    at_state(view, &g, &kit, 1, from_x, 500, 0),
+                ];
+                view.stop(at_state(view, &g, &kit, 0, 700, 500, h), &back)
+            })
+        };
+        let pad = [[Some(rect(630, 430, 770, 570)), None]];
+        // The access via of the point is 200 from the via the path came by: a notch.
+        assert_eq!(stop(500, &pad), Some(2 * SPACE));
+        // No pad for the point (it is in the shapes already): no price here.
+        assert_eq!(stop(500, &[]), Some(0));
+        // A via three tracks away is no neighbour.
+        assert_eq!(stop(100, &pad), Some(0));
+    }
+
+    #[test]
+    fn a_path_that_starts_at_an_access_pad_pays_the_notch_to_its_first_via() {
+        let fix = Fix::spaced(0);
+        let kit = hop_kit(&fix, 70);
+        let g = graph(&kit);
+        let h = g.grids[0].h;
+        let start = node(&g, &kit, 0, 500, 500);
+        let pad = [(start, [Some(rect(430, 430, 570, 570)), None])];
+        let top = node(&g, &kit, 1, 700, 500);
+        let cost = with_view_pads(&kit, &g, top, &Extra::default(), &[], &pad, |view| {
+            // From the pad at (500, 500) along the row to 700 and up.
+            let back = [at_state(view, &g, &kit, 0, 500, 500, h + 1)];
+            let v = at_state(view, &g, &kit, 0, 700, 500, h);
+            let mut out = None;
+            view.edges(v, &back, |u, c, _| {
+                if view.node_of_state(u) == top {
+                    out = Some(c);
+                }
+            });
+            out.unwrap()
+        });
+        assert_eq!(cost, VIA + 2 * SPACE);
+    }
+
+    #[test]
+    fn a_path_that_starts_at_a_pad_starts_with_no_area_or_as_after_a_via() {
+        let fix = Fix::spaced(300);
+        let start = |hops: bool| {
+            let mut kit = hop_kit(&fix, 50);
+            kit.hops = hops;
+            let g = graph(&kit);
+            let n = node(&g, &kit, 0, 500, 500);
+            let target = node(&g, &kit, 0, 900, 500);
+            with_view(&kit, &g, target, |view| {
+                let (_, _, _, k) = view.decode(view.start_state(n));
+                (k, g.grids[0].h)
+            })
+        };
+        // Without short-run states: the state of no area; with them: the end of a via.
+        assert_eq!(start(false).0, 0);
+        let (k, h) = start(true);
+        assert_eq!(k, h + 1);
     }
 
     #[test]
@@ -3412,6 +3881,7 @@ mod tests {
                 short: 64,
                 space: 16,
                 gap: 16,
+                hop: 2 * SPACE,
                 min_area: 8,
                 outside: 1,
                 across: 3,

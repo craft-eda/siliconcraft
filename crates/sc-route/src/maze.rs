@@ -371,7 +371,7 @@ impl SearchGraph for BoxGraph<'_> {
     }
 
     #[inline]
-    fn stop(&self, v: u32) -> Option<u64> {
+    fn stop(&self, v: u32, _back: &[u32]) -> Option<u64> {
         let (x, y, l) = self.cell_of(v as usize);
         (self.target[y * self.size.0 + x] == self.epoch)
             .then(|| stack_cost(self.ctx, self.units, l))

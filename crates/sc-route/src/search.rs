@@ -48,8 +48,10 @@ pub trait SearchGraph {
     /// the edge costs for the first pop of a node to be final.
     fn heuristic(&self, v: u32) -> u64;
 
-    /// The cost of stopping at `v`, or `None` when the search may not stop there.
-    fn stop(&self, v: u32) -> Option<u64>;
+    /// The cost of stopping at `v`, or `None` when the search may not stop there. `back` is as
+    /// for [`SearchGraph::edges`]: the best path found to `v`, up to [`SearchGraph::lookback`]
+    /// ancestors.
+    fn stop(&self, v: u32, back: &[u32]) -> Option<u64>;
 
     /// How many ancestors of `v` `edges` reads, at most [`MAX_BACK`]. A graph with a price
     /// that depends on how a node was reached (not on the node alone) reads them; the search
@@ -253,10 +255,14 @@ impl SearchWork {
         let mut found = None;
         while let Some((_, e)) = self.queue.pop() {
             if e & STOP != 0 {
+                // The queue may have raised the key of a stop below the cost it is at; the cost
+                // is that of the path and the price of stopping.
                 let node = e & !STOP;
+                let (back, nback) = self.ancestors(graph, node);
                 found = Some(Found {
                     node,
-                    cost: self.recs[node as usize].g + graph.stop(node).unwrap_or(0),
+                    cost: self.recs[node as usize].g
+                        + graph.stop(node, &back[..nback]).unwrap_or(0),
                 });
                 break;
             }
@@ -267,20 +273,10 @@ impl SearchWork {
             }
             r.epoch = closed;
             pops += 1;
-            let (g, parent) = (r.g, r.parent);
-            if let Some(s) = graph.stop(e) {
+            let g = r.g;
+            let (back, nback) = self.ancestors(graph, e);
+            if let Some(s) = graph.stop(e, &back[..nback]) {
                 self.queue.push(g + s, e | STOP);
-            }
-            let mut back = [NONE; MAX_BACK];
-            let mut nback = 0;
-            let want = graph.lookback(e).min(MAX_BACK);
-            if want > 0 {
-                let mut q = parent;
-                while q != NONE && nback < want {
-                    back[nback] = q;
-                    nback += 1;
-                    q = self.recs[q as usize].parent;
-                }
             }
             let (recs, queue) = (&mut self.recs, &mut self.queue);
             graph.edges(e, &back[..nback], |u, c, h| {
@@ -305,6 +301,24 @@ impl SearchWork {
         }
         self.pops += pops;
         found
+    }
+
+    /// The ancestors of `v` on the best path found to it that `graph` reads, nearest first, and
+    /// how many.
+    #[inline]
+    fn ancestors<G: SearchGraph>(&self, graph: &G, v: u32) -> ([u32; MAX_BACK], usize) {
+        let mut back = [NONE; MAX_BACK];
+        let mut nback = 0;
+        let want = graph.lookback(v).min(MAX_BACK);
+        if want > 0 {
+            let mut q = self.recs[v as usize].parent;
+            while q != NONE && nback < want {
+                back[nback] = q;
+                nback += 1;
+                q = self.recs[q as usize].parent;
+            }
+        }
+        (back, nback)
     }
 
     /// The node before `v` on the path of the last search, or `None` at a start node.
@@ -337,7 +351,7 @@ mod tests {
         fn heuristic(&self, v: u32) -> u64 {
             self.h[v as usize]
         }
-        fn stop(&self, v: u32) -> Option<u64> {
+        fn stop(&self, v: u32, _back: &[u32]) -> Option<u64> {
             self.stops.iter().find(|x| x.0 == v).map(|x| x.1)
         }
         fn edges(&self, v: u32, _back: &[u32], mut f: impl FnMut(u32, u64, u64)) {

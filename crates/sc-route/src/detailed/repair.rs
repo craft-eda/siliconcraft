@@ -1169,6 +1169,7 @@ fn prices_at(o: &DetailedOptions, k: u32) -> Prices {
     let mut p = Prices::of(o);
     p.short = scheduled(o.short_cost, o.growth[0], k);
     p.space = scheduled(o.spacing_cost, o.growth[1], k);
+    p.hop = Prices::hop_of(o, p.space);
     p
 }
 
@@ -3407,6 +3408,7 @@ impl TileIndex {
 
 #[cfg(test)]
 mod tests {
+    use super::{Prices, prices_at};
     use sc_core::geom::{Point, Rect};
     use sc_drc::{Owner, Rule, Tech, Violation};
 
@@ -4244,9 +4246,9 @@ mod tests {
         assert!(claimed.iter().all(|c| !c));
     }
 
-    #[test]
-    fn the_window_offsets_run_through_every_value_and_a_level_grows_the_window() {
-        let o = DetailedOptions {
+    /// Options with every price 1 and no growth.
+    fn base_options() -> DetailedOptions {
+        DetailedOptions {
             window_cost: 1,
             window_min: 1,
             margin: 0,
@@ -4284,7 +4286,33 @@ mod tests {
             endgame_rounds: 4,
             endgame_fade: 0.02,
             marker_decay: 0.95,
+        }
+    }
+
+    #[test]
+    fn the_price_of_a_notch_inside_a_path_grows_with_the_iteration_like_a_spacing_price() {
+        let o = DetailedOptions {
+            spacing_cost: 16,
+            gap_cost: 128,
+            growth: [1.25; 4],
+            ..base_options()
         };
+        // Twice the spacing price of the iteration: 2 * 16 * 16 in the first, then 1.25 per
+        // iteration.
+        assert_eq!(prices_at(&o, 1).hop, 2 * 16 * 16);
+        assert_eq!(prices_at(&o, 1).hop, 2 * prices_at(&o, 1).space);
+        assert_eq!(prices_at(&o, 5).hop, 2 * prices_at(&o, 5).space);
+        assert!(prices_at(&o, 5).hop > prices_at(&o, 1).hop * 2);
+        // The same price in a first pass (`Prices::of`), and none without a price on gaps.
+        assert_eq!(Prices::of(&o).hop, prices_at(&o, 1).hop);
+        let none = DetailedOptions { gap_cost: 0, ..o };
+        assert_eq!(prices_at(&none, 5).hop, 0);
+        assert_eq!(Prices::of(&none).hop, 0);
+    }
+
+    #[test]
+    fn the_window_offsets_run_through_every_value_and_a_level_grows_the_window() {
+        let o = base_options();
         let v = [short(10_100, 10_100)];
         let mut lows = Vec::new();
         with_kit(|kit| {
