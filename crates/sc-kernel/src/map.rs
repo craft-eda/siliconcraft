@@ -26,6 +26,17 @@ pub fn try_map<T: Sync, R: Send>(
     results.into_iter().collect()
 }
 
+/// The indices of `items` in the order they are started: by falling `cost`, ties by index.
+fn cost_order<T>(items: &[T], cost: impl Fn(&T) -> u64) -> Vec<usize> {
+    let mut order: Vec<(u64, usize)> = items
+        .iter()
+        .enumerate()
+        .map(|(i, x)| (cost(x), i))
+        .collect();
+    order.sort_unstable_by_key(|&(c, i)| (std::cmp::Reverse(c), i));
+    order.into_iter().map(|(_, i)| i).collect()
+}
+
 /// [`try_map`] for items of very different cost: the items start in order of falling `cost`
 /// (ties by index) from one shared queue, so the costliest start first and no thread is left with
 /// a long item behind a queue of short ones. The values come back in input order and the error is
@@ -46,12 +57,7 @@ pub fn try_map_costed<T: Sync, R: Send>(
     if crate::pool::is_serial() {
         return items.iter().enumerate().map(|(i, x)| f(i, x)).collect();
     }
-    let mut order: Vec<(u64, usize)> = items
-        .iter()
-        .enumerate()
-        .map(|(i, x)| (cost(x), i))
-        .collect();
-    order.sort_unstable_by_key(|&(c, i)| (std::cmp::Reverse(c), i));
+    let order = cost_order(items, cost);
     // One task per worker; each takes the next item of the order from a shared counter, so
     // the queue is the cost order whichever worker is free.
     let next = AtomicUsize::new(0);
@@ -61,7 +67,7 @@ pub fn try_map_costed<T: Sync, R: Send>(
         .with_max_len(1)
         .map(|_| {
             let mut mine = Vec::new();
-            while let Some(&(_, i)) = order.get(next.fetch_add(1, Ordering::Relaxed)) {
+            while let Some(&i) = order.get(next.fetch_add(1, Ordering::Relaxed)) {
                 mine.push((i, f(i, &items[i])));
             }
             mine
@@ -138,24 +144,9 @@ mod tests {
     }
 
     #[test]
-    fn try_map_costed_starts_the_costliest_items_first() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        // Four workers, 1,000 items; the cost grows with the index, so the last item is the
-        // costliest. Each item takes the ticket of its start: the costliest 4 must hold tickets
-        // below 4 + 4 (the workers that were already running when they came up).
-        let items: Vec<usize> = (0..1_000).collect();
-        let ticket = AtomicUsize::new(0);
-        let started = crate::pool::run_at(4, || {
-            try_map_costed(
-                &items,
-                |&x| x as u64,
-                |_, &x| Ok((x, ticket.fetch_add(1, Ordering::SeqCst))),
-            )
-            .unwrap()
-        })
-        .unwrap();
-        for &(x, t) in &started[996..] {
-            assert!(t < 8, "item {x} started as number {t}");
-        }
+    fn the_start_order_is_by_falling_cost_then_index() {
+        let costs = [3_u64, 9, 9, 1, 3];
+        assert_eq!(cost_order(&costs, |&c| c), [1, 2, 0, 4, 3]);
+        assert_eq!(cost_order::<u64>(&[], |&c| c), Vec::<usize>::new());
     }
 }

@@ -37,7 +37,8 @@ sc_api::knobs! {
         dp_sinks: i64 = 64, range(1, 1_000_000), proposed, experimental, semantic;
         /// The step in um between the candidate positions of the dynamic program.
         dp_step_um: f64 = 20.0, range(0.001, 1.0e9), proposed, experimental, semantic;
-        /// The segments of the critical length of the buffers between the candidate positions of the dynamic program, at least `dp_step_um` apart; 0 uses `dp_step_um` alone.
+        /// Candidate positions are the critical length of the buffers over this number apart, at
+        /// least `dp_step_um`; 0 uses `dp_step_um` alone.
         dp_segments: i64 = 16, range(0, 1000), proposed, experimental, semantic;
         /// The most repair rounds.
         rounds: i64 = 4, range(1, 1000), proposed, experimental, semantic;

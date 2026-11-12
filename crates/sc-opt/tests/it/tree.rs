@@ -1303,6 +1303,15 @@ fn the_critical_length_is_the_longest_wire_the_weakest_buffer_drives() {
         .unwrap()
         .unwrap();
     assert!((999..=1001).contains(&half), "{half}");
+    // A wire that breaks the limit of a buffer at distance 1 gives 0.
+    let steep = Mock {
+        wire: 10.0,
+        slew_per_ff: 0.0,
+    };
+    assert_eq!(
+        sc_buffer::vg::critical_len(&steep, &bufs, 1.0).unwrap(),
+        Some(0)
+    );
     let lumped = Mock {
         wire: 0.0,
         slew_per_ff: 0.0,
@@ -1317,7 +1326,7 @@ fn the_critical_length_is_the_longest_wire_the_weakest_buffer_drives() {
 /// wire-dominated, built with the candidate spacing of `segments` (see
 /// `BuildKnobs::segments`): the candidate positions and the work of its dynamic programs, and
 /// the notes `OPT0018`.
-fn wire_dominated(n: usize, segments: i64) -> (u64, u64, usize) {
+fn wire_dominated(n: usize, segments: i64, step_dbu: i64) -> (u64, u64, usize) {
     let s = star(n);
     let snap = s.w.db.snapshot();
     let libs = s.w.libs.clone();
@@ -1337,6 +1346,7 @@ fn wire_dominated(n: usize, segments: i64) -> (u64, u64, usize) {
     };
     let kn = BuildKnobs {
         segments,
+        step_dbu,
         ..knobs()
     };
     let input = input_of(&s.w, &segs, &at, 1.0, Some(driver(30.0)), kn, &m);
@@ -1351,8 +1361,8 @@ fn wire_dominated(n: usize, segments: i64) -> (u64, u64, usize) {
 #[test]
 fn the_candidates_of_wire_dominated_runs_are_bounded_by_the_terminals() {
     let n = 1024;
-    let (old_cands, old_work, old_fail) = wire_dominated(n, 0);
-    let (new_cands, new_work, new_fail) = wire_dominated(n, 4);
+    let (old_cands, old_work, old_fail) = wire_dominated(n, 0, 1000);
+    let (new_cands, new_work, new_fail) = wire_dominated(n, 4, 1000);
     println!(
         "candidates {old_cands} -> {new_cands}, work {old_work} -> {new_work}, failed {old_fail} -> {new_fail}"
     );
@@ -1368,6 +1378,18 @@ fn the_candidates_of_wire_dominated_runs_are_bounded_by_the_terminals() {
         new_fail <= old_fail,
         "{new_fail} against {old_fail} failed levels"
     );
+}
+
+/// The step is the floor of the spacing: where the critical length over the segments is below
+/// `step_dbu`, the candidates are those of the step alone. Here the critical length is about
+/// 300,000 units, a quarter of it 75,000, and the step 200,000.
+#[test]
+fn the_candidates_are_never_closer_than_the_step() {
+    let n = 32;
+    let fixed = wire_dominated(n, 0, 200_000);
+    let segmented = wire_dominated(n, 4, 200_000);
+    assert!(fixed.0 > 0, "the net needs repeaters");
+    assert_eq!(segmented, fixed);
 }
 
 /// The time of `build_net` on one net of 25,000 to 800,000 sinks at random places (ignored;
