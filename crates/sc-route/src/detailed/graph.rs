@@ -723,6 +723,10 @@ impl WindowGraph {
     /// tracks of the neighbouring layer (the layer above, at the top the one below) between
     /// every pair of kept lines, and the coordinates within `near` of a terminal between the
     /// lines within `near` of it.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "the layers, the ranks and the ranges in order"
+    )]
     fn build_ww(&mut self, kit: &Kit<'_>) {
         let n = self.grids.len();
         self.marks.ww = vec![WwMarks::default(); n];
@@ -782,7 +786,7 @@ impl WindowGraph {
                         return false;
                     }
                     regular += 1;
-                    (regular - 1) % every == 0
+                    (regular - 1).is_multiple_of(every)
                 })
                 .collect();
             let mut dense: Vec<(usize, usize, usize, usize)> = Vec::new();
@@ -2077,7 +2081,7 @@ mod tests {
         });
         // A point at a track of `m2` makes no private step.
         with_wrong_way_forced(100, 1, &[(700, 500)], &[], |_, g| {
-            assert!(g.grids[0].ww_own.is_empty());
+            assert_eq!(g.grids[0].ww_own, Vec::new());
             assert!(g.grids[0].ww_priv.iter().all(|&p| !p));
         });
     }
