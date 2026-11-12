@@ -320,14 +320,14 @@ fn the_candidate_target_goes_on_to_the_enclosure_boundary_along_the_pin() {
         vec![at(0, 0, 0)],
     );
     let mut o = options(Selection::Sat);
-    let few = analyse(&i, &rules(), &o, &Job::default()).unwrap();
+    let few = analyse(&i, &rules(), &o, &Job::default(), &Live::none()).unwrap();
     assert!(
         points(&few, 0, 0).iter().all(|p| p.3 == 0),
         "{:?}",
         points(&few, 0, 0)
     );
     o.candidates = 16;
-    let res = analyse(&i, &rules(), &o, &Job::default()).unwrap();
+    let res = analyse(&i, &rules(), &o, &Job::default(), &Live::none()).unwrap();
     let got = points(&res, 0, 0);
     assert_eq!(
         got,
@@ -354,7 +354,7 @@ fn the_candidates_of_a_pin_are_bounded_by_the_target() {
     );
     let mut o = options(Selection::Sat);
     o.candidates = 5;
-    let res = analyse(&i, &rules(), &o, &Job::default()).unwrap();
+    let res = analyse(&i, &rules(), &o, &Job::default(), &Live::none()).unwrap();
     // The search ends at the end of the first class that gives 5: the half tracks along y.
     assert_eq!(points(&res, 0, 0).len(), 5);
 }
@@ -1229,6 +1229,7 @@ fn a_via_pad_that_makes_a_polygon_with_its_pin_that_is_no_rectangle_is_no_point(
             &with_rules(&rules_v),
             &options(Selection::Sat),
             &Job::default(),
+            &Live::none(),
         )
         .unwrap()
     };
