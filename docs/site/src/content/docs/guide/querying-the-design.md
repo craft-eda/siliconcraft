@@ -1715,6 +1715,7 @@ note[TIM0303]: 16 delay queries lay outside the fit range of their arc: the gain
         "out_pin": null,
         "out_arrival": null,
         "cell": null,
+        "instance": null,
         "state": "open",
         "children": 1,
         "arrival": {
@@ -1770,6 +1771,7 @@ note[TIM0303]: 16 delay queries lay outside the fit range of their arc: the gain
         "out_pin": null,
         "out_arrival": null,
         "cell": "sky130_fd_sc_hd__clkbuf_4",
+        "instance": "cb0",
         "state": "collapsed",
         "children": 2,
         "arrival": {
