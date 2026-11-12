@@ -2424,7 +2424,7 @@ change = { pct = 1 }
 [[metric]]
 key = "global_first.peak_density"
 stage = "placement"
-label = "global_first: peak density"
+label = "global_first: peak bin density"
 unit = ""
 digits = 3
 better = "lower"
@@ -2516,7 +2516,7 @@ change = { pct = 1 }
 [[metric]]
 key = "global.peak_density"
 stage = "placement"
-label = "global: peak density"
+label = "global: peak bin density"
 unit = ""
 digits = 3
 better = "lower"

@@ -20,6 +20,8 @@ use sc_place::codes::{
     BAD_SOLVER_KNOB, BAD_WEIGHTS, MAX_BACKTRACKS, MAX_ITERS, NO_DBU_PER_UM, NON_FINITE_STATE,
     WORK_BUDGET,
 };
+use sc_place::gp::density::Density;
+use sc_place::gp::filler::{plan, scatter};
 use sc_place::gp::init::{Init, box_muller, start};
 use sc_place::gp::schedule::{gamma, lambda0, mu, scaled_change};
 use sc_place::gp::{GpResult, GpState, global};
@@ -333,6 +335,79 @@ fn init_current_starts_from_committed() {
     let (rc, _, _, _) = run(&m, Init::Center, &k1, None);
     let near = |r: &GpResult| r.x.iter().take(300).map(|x| x.abs()).sum::<f64>();
     assert!(near(&r1.unwrap()) < near(&rc.unwrap()));
+}
+
+/// The peak density of a run that stops at once (`max_iters` 0) is the largest bin of a density
+/// model built by hand over the same start: the fixed, movable and filler charge of every bin.
+/// Four cells of 2 by 2 tile a core of one row of 8 sites, so the cells cover the core.
+#[test]
+fn the_peak_density_is_the_largest_bin_of_the_start() {
+    let parts = Parts {
+        nodes: nodes(&[
+            ("a", 2, 2, false),
+            ("b", 2, 2, false),
+            ("c", 2, 2, false),
+            ("d", 2, 2, false),
+        ]),
+        nets: nets(&[&[("a", 0.0, 0.0), ("d", 0.0, 0.0)]]),
+        pl: pl(&[
+            ("a", 0, 0, false),
+            ("b", 2, 0, false),
+            ("c", 4, 0, false),
+            ("d", 6, 0, false),
+        ]),
+        scl: scl(&[(0, 2, 1, 0, 8)]),
+    };
+    let m = model(&design(&parts)).0;
+    let k = GlobalKnobs {
+        max_iters: 0,
+        target_density: 1.0,
+        init_noise: 0.0,
+        ..GlobalKnobs::default()
+    };
+    let (r, _, _, e) = run(&m, Init::Current, &k, None);
+    let got = r.unwrap().peak_density;
+    // The same model by hand: the start of `setup` and one charge.
+    let p = plan(&m, &k).unwrap();
+    let mut st = GpState::new(&m, p.count);
+    scatter(&p, &m.region, &mut st, &mut e.rng(TaskKey(0)));
+    start(&m, Init::Current, &k, &mut st, &mut e.rng(TaskKey(1)));
+    let mut d = Density::new(&m, &p, &k).unwrap();
+    d.charge(&m, &st).unwrap();
+    let bins = d.density();
+    let want = bins.iter().copied().fold(0.0, f64::max);
+    assert_eq!(got, want);
+    // Hand check of the value: a bin is full when cells cover it, never above 1 here, and the
+    // cells cover the core, so the largest bin is the density of a covered bin.
+    assert!(got > 0.5 && got <= 1.0 + 1e-9, "{got}");
+    // A bin with less charge exists or all are equal: the peak is not below the mean.
+    let mean = bins.iter().sum::<f64>() / bins.len() as f64;
+    assert!(got >= mean);
+}
+
+/// The peak is the largest bin, not the mean: with the cells stacked in one corner it is above
+/// the density of the tiled core, and the run of a spread start is above 0 and finite.
+#[test]
+fn the_peak_density_is_the_largest_bin() {
+    let m = synth(300);
+    let k = GlobalKnobs {
+        max_iters: 0,
+        ..GlobalKnobs::default()
+    };
+    let (r, _, _, _) = run(&m, Init::Current, &k, None);
+    let stacked = r.unwrap().peak_density;
+    assert!(stacked.is_finite() && stacked > 1.0, "{stacked}");
+    let k = GlobalKnobs {
+        max_iters: 3000,
+        ..GlobalKnobs::default()
+    };
+    let (r, _, _, _) = run(&m, Init::Center, &k, None);
+    let r = r.unwrap();
+    assert!(
+        r.peak_density > 0.0 && r.peak_density < stacked,
+        "{}",
+        r.peak_density
+    );
 }
 
 #[test]

@@ -189,15 +189,16 @@ fn the_map_does_not_depend_on_the_thread_count() {
     assert_eq!(texts[0], texts[1]);
 }
 
-/// `place.global` with the tile and layer params gives the congestion of its result: the very
-/// numbers `place.congestion` gives on the committed placement, and `null` without the params.
+/// `place.global` always gives the peak density of its bin model; with the tile and layer params
+/// it also gives `congestion_overflow`, the number `place.congestion` gives on the committed
+/// placement, and `null` without them.
 #[test]
-fn the_global_placement_gives_the_congestion_of_its_result() {
+fn the_global_placement_gives_its_peak_density_and_the_congestion_of_its_result() {
     let dir = tempfile::tempdir().unwrap();
     let mut ctx = placed(dir.path());
     let reg = standard();
     let plain = run(&reg, "place.global", &mut ctx, json!({"init": "current"})).unwrap();
-    assert_eq!(plain["peak_density"], Value::Null);
+    assert!(plain["peak_density"].as_f64().unwrap() > 0.0, "{plain}");
     assert_eq!(plain["congestion_overflow"], Value::Null);
     ctx.db.undo().unwrap();
     let tiles = json!({"tile_um": 5.0, "min_layer": "met2", "max_layer": "met3"});
@@ -205,10 +206,10 @@ fn the_global_placement_gives_the_congestion_of_its_result() {
     p["init"] = json!("current");
     let out = run(&reg, "place.global", &mut ctx, p).unwrap();
     let c = congestion(&mut ctx, tiles).unwrap();
-    assert!(c["peak_utilisation"].as_f64().unwrap() > 0.0);
-    assert_eq!(out["peak_density"], c["peak_utilisation"]);
     assert_eq!(out["congestion_overflow"], c["overflow_um"]);
-    // A step with only some of the params has none.
+    // The same placer run, so the same peak with and without the congestion.
+    assert_eq!(out["peak_density"], plain["peak_density"]);
+    // A step with only some of the params has no congestion.
     ctx.db.undo().unwrap();
     let some = run(
         &reg,
@@ -217,5 +218,5 @@ fn the_global_placement_gives_the_congestion_of_its_result() {
         json!({"init": "current", "tile_um": 5.0}),
     )
     .unwrap();
-    assert_eq!(some["peak_density"], Value::Null);
+    assert_eq!(some["congestion_overflow"], Value::Null);
 }

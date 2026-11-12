@@ -51,7 +51,8 @@ pub struct PlaceGlobalParams {
     pub init: GlobalInit,
     /// The side of a square tile in microns for the congestion map of `place.routability`, the
     /// grid cell of the router. Needed with `place.routability.enabled`. With all of `tile_um`,
-    /// `min_layer` and `max_layer` the output also has the congestion of the result.
+    /// `min_layer` and `max_layer` the capacity map is built, also with routability off, and the
+    /// output has `congestion_overflow`.
     #[serde(default)]
     pub tile_um: Option<f64>,
     /// The lowest routing layer that carries capacity, by its library name. Needed with
@@ -77,12 +78,13 @@ pub struct PlaceGlobalized {
     pub overflow: f64,
     /// The half-perimeter wirelength of the committed positions, in database units.
     pub hpwl_dbu: f64,
-    /// The largest demand over capacity of a tile of the result, as `place.congestion` gives
-    /// it (`peak_utilisation`): RUDY wire demand over the free track length of the routing
-    /// layers. `null` unless the step gives `tile_um`, `min_layer` and `max_layer`.
-    pub peak_density: Option<f64>,
-    /// The RUDY demand above the capacity of the result, summed over the tiles, in um, as
-    /// `place.congestion` gives it (`overflow_um`). `null` as `peak_density`.
+    /// The largest density of a bin of the placer's own density model at its last charge:
+    /// the fixed, movable and filler charge over the bin area (1 is a full bin), in the final
+    /// phase of a mixed-size run. 0 for a design with no movable object.
+    pub peak_density: f64,
+    /// The RUDY wire demand above the free track capacity of the result, summed over the
+    /// tiles, in um, as `place.congestion` gives it (`overflow_um`). `null` unless the step
+    /// gives `tile_um`, `min_layer` and `max_layer`.
     pub congestion_overflow: Option<f64>,
 }
 
@@ -200,10 +202,6 @@ params = { init = "center" }
         )
     }
 
-    #[allow(
-        clippy::too_many_lines,
-        reason = "the model, the solver, the congestion, the commit and the output in order"
-    )]
     fn run(&self, ctx: &mut Ctx, p: PlaceGlobalParams) -> Result<PlaceGlobalized, Diagnostic> {
         let mut knobs = PlaceGlobalKnobs::from_values(&ctx.env.knobs)?.global_knobs();
         knobs.mlg = PlaceMlgKnobs::from_values(&ctx.env.knobs)?.mlg_knobs();
@@ -283,19 +281,11 @@ params = { init = "center" }
             cells += 1;
         }
         let wire = hpwl(&model, &pos, &model.objs.orient);
-        // The congestion of the result, by the demand and overflow of `place.congestion`.
-        let (peak_density, congestion_overflow) = match capacity {
+        let congestion_overflow = match &capacity {
             Some((grid, cap)) if tiles_given => {
-                let map = rudy(&model, &pos, &model.objs.orient, &grid)?;
-                ctx.env.job.charge(model.net_count() as u64)?;
-                let demand = Demand {
-                    values: &map.demand,
-                    frac_bits: DEMAND_FRAC_BITS,
-                };
-                let s = overflow_stats(&cap, demand, model.dbu_per_um);
-                (Some(s.peak_utilisation), Some(s.overflow_um))
+                Some(congestion_overflow(&ctx.env.job, &model, &pos, grid, cap)?)
             }
-            _ => (None, None),
+            _ => None,
         };
 
         if cells > 0 {
@@ -331,10 +321,29 @@ params = { init = "center" }
             iters: u64::try_from(r.iters).unwrap_or(u64::MAX),
             overflow: r.tau,
             hpwl_dbu: wire.dbu(),
-            peak_density,
+            peak_density: r.peak_density,
             congestion_overflow,
         })
     }
+}
+
+/// The RUDY demand above the capacity of the placement `pos`, summed over the tiles, in um (the
+/// `overflow_um` of `place.congestion`). RUDY is parallel per net and the stats per tile, both
+/// sized by the design.
+fn congestion_overflow(
+    job: &sc_kernel::Job,
+    model: &PlaceModel,
+    pos: &[Point],
+    grid: &TileGrid,
+    cap: &CapacityMap,
+) -> Result<f64, Diagnostic> {
+    let map = rudy(model, pos, &model.objs.orient, grid)?;
+    job.charge(model.net_count() as u64)?;
+    let demand = Demand {
+        values: &map.demand,
+        frac_bits: DEMAND_FRAC_BITS,
+    };
+    Ok(overflow_stats(cap, demand, model.dbu_per_um).overflow_um)
 }
 
 /// The tile grid of the params over the die and the free track capacity of each tile over the

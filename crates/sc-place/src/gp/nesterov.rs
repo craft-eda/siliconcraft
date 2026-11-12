@@ -101,6 +101,10 @@ pub struct GpResult {
     pub iters: usize,
     /// The density overflow of the result (ePlace15 Eq. 37).
     pub tau: f64,
+    /// The largest density of a bin (fixed, movable and filler charge, as
+    /// [`Density::density`]) at the last charge of the solver, in the final phase of a
+    /// mixed-size run; 0 for a design with no movable object.
+    pub peak_density: f64,
     /// The number of backtracks of each iteration, of all phases of a mixed-size run in order.
     pub backtracks: Vec<u32>,
     /// The phases of a mixed-size run; `None` for a design without a movable macro.
@@ -249,6 +253,7 @@ fn inner(
             y: snapshot.y,
             iters: 0,
             tau: 0.0,
+            peak_density: 0.0,
             backtracks: Vec::new(),
             mixed: None,
             work: 0,
@@ -1025,6 +1030,7 @@ impl<'a> Solver<'a> {
             y: self.st.y,
             iters,
             tau,
+            peak_density: self.density.density().into_iter().fold(0.0, f64::max),
             backtracks,
             mixed,
             work,
