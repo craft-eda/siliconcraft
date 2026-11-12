@@ -237,7 +237,8 @@ fn a_net_with_one_terminal_gets_no_access_via() {
     let mut t = term(900, 500, 0);
     t.via = Some(0);
     let i = input(1, vec![net(7, vec![t])]);
-    let e = store_of(tech(|_| {}), Vec::new());
+    // A rule of area on its layer: no stub is grown for a pad that is not routed.
+    let e = store_of(tech(|r| r[0].area_um2 = Some(0.2)), Vec::new());
     let r = pass(&i, &e, &options());
     assert_eq!(r.opens, Vec::<u32>::new());
     assert_eq!(r.routes[0].vias, []);

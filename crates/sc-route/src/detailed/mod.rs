@@ -745,6 +745,13 @@ pub fn route(
         }
     }
     drop(results);
+    // A net with fewer than two terminals is not routed: the stub a window grew for the minimum
+    // area of its lone pad goes, as the pad does.
+    for (r, n) in routes.iter_mut().zip(&input.nets) {
+        if n.terminals.len() < 2 {
+            *r = RoutedNet::default();
+        }
+    }
     // The pins that ended at another point: from here on their terminal is that point, and the
     // store holds its via instead of the preferred one.
     let chosen_input = if picks.is_empty() {
