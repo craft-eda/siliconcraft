@@ -1466,11 +1466,21 @@ fn the_tile_layer_has_each_edge_where_it_crosses_and_each_sink_once() {
         let len = f64::from((a.x - c.x).abs() + (a.y - c.y).abs());
         tree.role(i) == sc_ctree::record::Role::Sink || len * world.px_per_dbu(z) >= 0.5
     };
+    let one = super::network::Networks {
+        root: vec![0],
+        offset: vec![0],
+        ..Default::default()
+    };
+    let shifted_net = super::network::Networks {
+        root: vec![5],
+        offset: vec![7],
+        ..Default::default()
+    };
     let whole = super::tiles::render(
         &rec,
         &aggs,
         &grids,
-        &[0],
+        &one,
         &world,
         TileId { z: 0, x: 0, y: 0 },
     )
@@ -1480,12 +1490,15 @@ fn the_tile_layer_has_each_edge_where_it_crosses_and_each_sink_once() {
         &rec,
         &aggs,
         &grids,
-        &[7],
+        &shifted_net,
         &world,
         TileId { z: 0, x: 0, y: 0 },
     )
     .unwrap();
     assert_eq!(shifted.segments.len(), whole.segments.len());
+    // A piece names the root tree of its network.
+    assert!(shifted.segments.iter().all(|s| s.tree == 5));
+    assert!(shifted.points.iter().all(|s| s.tree == 5));
     assert!(
         shifted
             .segments
@@ -1530,7 +1543,7 @@ fn the_tile_layer_has_each_edge_where_it_crosses_and_each_sink_once() {
     for (x, y) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
         let id = TileId { z: 1, x, y };
         let b = id.bounds(&world);
-        let tile = super::tiles::render(&rec, &aggs, &grids, &[0], &world, id).unwrap();
+        let tile = super::tiles::render(&rec, &aggs, &grids, &one, &world, id).unwrap();
         seen_sinks.extend(tile.points.iter().map(|p| p.node));
         for p in &tile.points {
             assert!(i64::from(p.at[0]) >= b[0] && i64::from(p.at[0]) < b[2]);
@@ -1562,7 +1575,7 @@ fn the_tile_layer_has_each_edge_where_it_crosses_and_each_sink_once() {
         &rec,
         &aggs,
         &grids,
-        &[0],
+        &one,
         &world,
         TileId { z: 0, x: 0, y: 0 },
         (1, 1),
@@ -1593,7 +1606,7 @@ fn the_tile_layer_has_each_edge_where_it_crosses_and_each_sink_once() {
                 &rec,
                 &aggs,
                 &[std::sync::Arc::new(g)],
-                &[0],
+                &one,
                 &world,
                 TileId { z: 1, x: 0, y: 0 },
             )

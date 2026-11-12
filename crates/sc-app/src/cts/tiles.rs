@@ -217,11 +217,11 @@ pub fn render(
     rec: &ClockTreeRecord,
     aggs: &[Arc<TreeAgg>],
     grids: &[Arc<NodeGrid>],
-    offsets: &[u32],
+    nets: &super::network::Networks,
     world: &World,
     id: TileId,
 ) -> Result<CtreeTile, Diagnostic> {
-    render_capped(rec, aggs, grids, offsets, world, id, (SINK_CAP, EDGE_CAP))
+    render_capped(rec, aggs, grids, nets, world, id, (SINK_CAP, EDGE_CAP))
 }
 
 /// [`render`] with the caps `(sinks, edges)` of a tile given, so a test can reach them.
@@ -236,7 +236,7 @@ pub(crate) fn render_capped(
     rec: &ClockTreeRecord,
     aggs: &[Arc<TreeAgg>],
     grids: &[Arc<NodeGrid>],
-    offsets: &[u32],
+    nets: &super::network::Networks,
     world: &World,
     id: TileId,
     (sink_cap, edge_cap): (usize, usize),
@@ -300,15 +300,15 @@ pub(crate) fn render_capped(
                 let arrival = agg.arrival(tree, i);
                 let to_i32 = |v: i64| i32::try_from(v).unwrap_or(0);
                 segs.push(Segment {
-                    tree: k,
-                    node: offsets[k as usize] + i,
+                    tree: nets.root[k as usize],
+                    node: nets.offset[k as usize] + i,
                     at: [to_i32(a[0]), to_i32(a[1]), to_i32(c[0]), to_i32(c[1])],
                     arrival,
                 });
                 if sink && inside(i) {
                     pts.push(Point {
-                        tree: k,
-                        node: offsets[k as usize] + i,
+                        tree: nets.root[k as usize],
+                        node: nets.offset[k as usize] + i,
                         at: [to_i32(c[0]), to_i32(c[1])],
                         arrival,
                     });
@@ -357,8 +357,9 @@ pub fn tile(
         })?);
         grids.push(model.cached(&format!("ctree-grid/{k}"), || NodeGrid::new(tree))?);
     }
-    // The nodes of a tile are numbered over the network of their tree, as the cut numbers them.
+    // The nodes of a tile are numbered over the network of their tree, as the cut numbers them,
+    // and a piece names the root tree of its network (the clock the layer toggles and selects).
     let nets = model.cached("ctree-networks", || Ok(super::network::Networks::of(rec)))?;
-    let t = render(rec, &aggs, &grids, &nets.offset, world, id)?;
+    let t = render(rec, &aggs, &grids, &nets, world, id)?;
     Ok((!t.segments.is_empty() || !t.points.is_empty()).then(|| sc_tiles::ctree::encode(&t)))
 }

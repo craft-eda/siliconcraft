@@ -24,7 +24,7 @@ fn report(v: serde_json::Value) -> Reply {
 
 fn cut_json(sel_state: &str) -> serde_json::Value {
     let node = |n: u32, parent: Option<u32>, role: &str, state: &str, pin: &str| {
-        json!({"node": n, "parent": parent, "role": role, "level": 0, "at": [10 * n, 20 * n],
+        json!({"node": n, "tree": 0, "local": n, "parent": parent, "role": role, "level": 0, "at": [10 * n, 20 * n],
                "pin": pin, "cell": "c", "state": state, "children": 2,
                "arrival": {"late_rise": 100.0}, "slew": null,
                "agg": {"bbox": [1, 2, 3, 4], "sinks": 7, "buffers": 1, "inverters": 0, "gates": 0,
@@ -293,6 +293,7 @@ fn the_selection_asks_for_its_subtree_and_a_gate_for_its_enable_and_drops_them_w
         build: 3,
         tree: 0,
         node: 2,
+        at: (0, 2),
     };
     let asks = ct.tick(10.5, true);
     assert!(asks.contains(&gate));
@@ -357,7 +358,8 @@ fn the_gate_under_the_pointer_is_asked_for_after_a_dwell_and_shown_over_the_sele
         cid: CID.into(),
         build: 3,
         tree: 0,
-        node: 2
+        node: 2,
+        at: (0, 2)
     }));
     // Leaving the node lets the selection show again; with none, no card.
     ct.set_hover(None, 11.0);
@@ -412,4 +414,48 @@ fn the_modes_say_which_sides_are_drawn_and_round_trip_through_the_control() {
     for m in [Mode::Early, Mode::Late, Mode::Both] {
         assert_eq!(Mode::of_index(m.index()), m);
     }
+}
+
+/// A click on a glyph or a slot and a chevron of the subtree rows are one state: a node that is
+/// open closes, one that is closed opens, and closing forgets what was opened below it.
+#[test]
+fn one_state_opens_and_closes_a_node_from_every_place() {
+    let mut ct = ready();
+    let asks = ct.tick(10.1, true);
+    assert!(!asks.is_empty());
+    let node = |n: u32, parent: Option<u32>, state: &str| {
+        json!({"node": n, "tree": 0, "local": n, "parent": parent, "role": "buffer", "level": 0,
+               "at": [0, 0], "pin": format!("u/b{n}/A"), "cell": "c", "state": state, "children": 1,
+               "arrival": {"late_rise": 100.0}, "slew": null,
+               "agg": {"bbox": [0, 0, 1, 1], "sinks": 4, "buffers": 1, "inverters": 0, "gates": 0,
+                       "min": {}, "max": {}},
+               "ticks": null})
+    };
+    let set = |ct: &mut ClockTree, states: [&str; 3]| {
+        ct.cut = Some(
+            serde_json::from_value::<Report>(json!({"cut": {"total": 3, "nodes": [
+                node(0, None, states[0]), node(1, Some(0), states[1]), node(2, Some(1), states[2])]}}))
+            .unwrap()
+            .cut
+            .unwrap(),
+        );
+    };
+    // A closed node opens: it is asked to be expanded and no longer asked to be closed.
+    set(&mut ct, ["open", "collapsed", "leaf"]);
+    ct.collapse(1);
+    assert!(ct.collapsed.contains(&1));
+    ct.toggle(1);
+    assert!(ct.expanded.contains(&1) && !ct.collapsed.contains(&1));
+    // An open node closes, and what was opened below it is forgotten.
+    set(&mut ct, ["open", "open", "open"]);
+    ct.expand(2);
+    ct.toggle(1);
+    assert!(ct.collapsed.contains(&1));
+    assert!(
+        !ct.expanded.contains(&1) && !ct.expanded.contains(&2),
+        "{:?}",
+        ct.expanded
+    );
+    // The sibling above is untouched.
+    assert!(!ct.collapsed.contains(&0));
 }

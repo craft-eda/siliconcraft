@@ -94,7 +94,10 @@ pub fn card_rows(t: &TreeRep, edge: Edge) -> Vec<(&'static str, String)> {
         ("Clock gates", axis::group(t.gates)),
         (
             "Target skew",
-            t.target_skew_ps.map_or_else(|| "-".to_owned(), axis::ns),
+            // A target of zero (or none) is none set: the data says so, no number is made up.
+            t.target_skew_ps
+                .filter(|v| *v > 0.0)
+                .map_or_else(|| "none".to_owned(), axis::ns),
         ),
         ("Skew early", skew(Side::Early)),
         ("Skew late", skew(Side::Late)),
@@ -181,6 +184,22 @@ fn tree_cards(ui: &mut Ui, c: &Connected) -> Option<u32> {
                     ui.spacing_mut().item_spacing.x = 6.0;
                     clock_icon(ui);
                     ui.label(RichText::new(&name).size(12.5).color(tok.text_strong));
+                    // Two clocks of one name are told apart by their source.
+                    if trees
+                        .iter()
+                        .filter(|o| {
+                            o.clocks.first().unwrap_or(&o.root)
+                                == t.clocks.first().unwrap_or(&t.root)
+                        })
+                        .count()
+                        > 1
+                    {
+                        ui.label(
+                            RichText::new(diagram::trim_path(&t.root, 2))
+                                .font(mono(11.0))
+                                .color(tok.text_dim),
+                        );
+                    }
                     if let Some(p) = &period {
                         ui.label(RichText::new(p).font(mono(11.0)).color(tok.text_dim));
                     }
@@ -296,11 +315,7 @@ fn hierarchy(ui: &mut Ui, ct: &mut ClockTree) {
             ct.select(Some(n));
         }
         if toggle {
-            if node.state == "open" {
-                ct.collapse(n);
-            } else {
-                ct.expand(n);
-            }
+            ct.toggle(n);
         }
     }
 }
@@ -473,8 +488,8 @@ pub fn panel(ui: &mut Ui, c: &mut Connected) {
     if out.clicked {
         c.ctree.select(out.picked);
     }
-    if let Some(n) = out.open {
-        c.ctree.expand(n);
+    if let Some(n) = out.toggle {
+        c.ctree.toggle(n);
     }
     ui.allocate_rect(avail, Sense::hover());
 }
@@ -502,6 +517,7 @@ pub fn properties(ui: &mut Ui, c: &mut Connected) -> bool {
     let total = c.ctree.detail.as_ref().map_or(0, |d| d.levels);
     let kind = match n.role.as_str() {
         "gate" => "Clock gate",
+        "gate_out" => "Clock gate output",
         "inverter" => "Clock inverter",
         "root" => "Clock root",
         _ => "Clock buffer",
@@ -748,12 +764,22 @@ mod tests {
         assert_eq!(get("Skew late"), "0.142");
         assert_eq!(get("Latency late"), "0.792 \u{2013} 0.934");
         assert_eq!(rows.len(), 9);
-        // The falling edge has no value here; an adopted tree has no target.
+        // The falling edge has no value here; a tree with no target (none, or a target of zero)
+        // says none, and never a number.
         let mut t = tree(&[true], true);
         t.target_skew_ps = None;
         let fall = card_rows(&t, Edge::Fall);
         assert_eq!(fall.iter().find(|r| r.0 == "Skew late").unwrap().1, "-");
-        assert_eq!(fall.iter().find(|r| r.0 == "Target skew").unwrap().1, "-");
+        assert_eq!(
+            fall.iter().find(|r| r.0 == "Target skew").unwrap().1,
+            "none"
+        );
+        t.target_skew_ps = Some(0.0);
+        let zero = card_rows(&t, Edge::Rise);
+        assert_eq!(
+            zero.iter().find(|r| r.0 == "Target skew").unwrap().1,
+            "none"
+        );
         // Without a histogram the skews are unknown, not zero.
         let none = card_rows(&tree(&[true], false), Edge::Rise);
         assert_eq!(none.iter().find(|r| r.0 == "Skew early").unwrap().1, "-");

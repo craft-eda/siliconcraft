@@ -106,11 +106,17 @@ impl Ticks {
 /// One node of the cut.
 #[derive(Clone, Debug, Deserialize)]
 pub struct CutNode {
-    /// The node in the tree.
+    /// The node in the network (the clock from its source, the trees joined at the gates).
     pub node: u32,
+    /// The tree of the record the node is in.
+    #[serde(default)]
+    pub tree: u32,
+    /// The number of the node in that tree.
+    #[serde(default)]
+    pub local: u32,
     /// The visible node above it.
     pub parent: Option<u32>,
-    /// `root`, `buffer`, `inverter` or `gate`.
+    /// `root`, `buffer`, `inverter` or `gate`; `gate_out` for the root of the tree below a gate.
     pub role: String,
     /// Repeaters and gates from the root, itself included.
     pub level: u32,
@@ -410,12 +416,14 @@ pub enum Ask {
         tree: u32,
         node: u32,
     },
-    /// The enable pins and nets of the gate node `node` of `tree` (`design.object`).
+    /// The enable pins and nets of the gate node `node` of the network of `tree`; `at` is the
+    /// tree of the record and the node in it (`design.object`).
     Gate {
         cid: String,
         build: u64,
         tree: u32,
         node: u32,
+        at: (u32, u32),
     },
 }
 
@@ -517,10 +525,12 @@ fn enable_of(v: &Value) -> Option<Enable> {
 #[must_use]
 pub fn serve(api: &Api, ask: Ask) -> Answer {
     let reply = match &ask {
-        Ask::Trees { cid, .. } => report(api, cid, &json!({})),
-        Ask::Tree { cid, tree, .. } => {
-            report(api, cid, &json!({"tree": tree, "histogram_bins": BINS}))
-        }
+        Ask::Trees { cid, .. } => report(api, cid, &json!({"network": true})),
+        Ask::Tree { cid, tree, .. } => report(
+            api,
+            cid,
+            &json!({"tree": tree, "network": true, "histogram_bins": BINS}),
+        ),
         Ask::Cut {
             cid,
             tree,
@@ -530,21 +540,19 @@ pub fn serve(api: &Api, ask: Ask) -> Answer {
         } => report(
             api,
             cid,
-            &json!({"tree": tree, "cut": {"budget": BUDGET, "expand": expand, "collapse": collapse, "ticks": TICKS}}),
+            &json!({"tree": tree, "network": true, "cut": {"budget": BUDGET, "expand": expand, "collapse": collapse, "ticks": TICKS}}),
         ),
         Ask::Sub {
             cid, tree, node, ..
         } => report(
             api,
             cid,
-            &json!({"tree": tree, "subtree": node, "histogram_bins": 1}),
+            &json!({"tree": tree, "network": true, "subtree": node, "histogram_bins": 1}),
         ),
-        Ask::Gate {
-            cid, tree, node, ..
-        } => match api.timing_cmd::<Value>(
+        Ask::Gate { cid, at, .. } => match api.timing_cmd::<Value>(
             cid,
             "design.object",
-            &json!({"ref": format!("ctree:{tree}/{node}")}),
+            &json!({"ref": format!("ctree:{}/{}", at.0, at.1)}),
         ) {
             Ok(Timed::Ready(v)) => Reply::Enable(enable_of(&v)),
             Ok(Timed::Pending(_)) => Reply::Pending,

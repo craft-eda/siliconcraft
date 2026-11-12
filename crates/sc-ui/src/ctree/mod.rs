@@ -356,10 +356,31 @@ impl ClockTree {
         self.expanded.insert(n);
     }
 
-    /// Closes a node: its subtree is one slot of the diagram.
+    /// Closes a node: its subtree is one slot of the diagram. What was opened below it is
+    /// forgotten, or the server would keep it open as an ancestor of what was opened.
     pub fn collapse(&mut self, n: u32) {
+        if let Some(cut) = &self.cut {
+            for x in layout::subtree(cut, n) {
+                self.expanded.remove(&x);
+            }
+        }
         self.expanded.remove(&n);
         self.collapsed.insert(n);
+    }
+
+    /// Opens a node that is closed and closes one that is open: the one state behind a click on
+    /// a glyph or a slot of the diagram and on a chevron of the subtree rows.
+    pub fn toggle(&mut self, n: u32) {
+        let open = self
+            .cut
+            .as_ref()
+            .and_then(|c| c.nodes.iter().find(|x| x.node == n))
+            .is_some_and(|x| x.state == "open");
+        if open {
+            self.collapse(n);
+        } else {
+            self.expand(n);
+        }
     }
 
     /// Asks the shell to zoom the canvas to the subtree of the selected node, once.
@@ -416,7 +437,7 @@ impl ClockTree {
         let Some(trees) = &self.trees else {
             return asks;
         };
-        if self.tree as usize >= trees.len() {
+        if !trees.iter().any(|t| t.tree == self.tree) {
             return asks;
         }
         if self.detail.is_none() && self.s_tree.ready(now) {
@@ -454,6 +475,11 @@ impl ClockTree {
         if let Some(node) = self.gate_target(now)
             && !self.enables.contains_key(&node)
             && self.s_gate.ready(now)
+            && let Some(at) = self
+                .cut
+                .as_ref()
+                .and_then(|c| c.nodes.iter().find(|n| n.node == node))
+                .map(|n| (n.tree, n.local))
         {
             self.s_gate.inflight = true;
             asks.push(Ask::Gate {
@@ -461,6 +487,7 @@ impl ClockTree {
                 build,
                 tree: self.tree,
                 node,
+                at,
             });
         }
         asks
@@ -514,8 +541,14 @@ impl ClockTree {
         self.error = None;
         match (ask, reply) {
             (Ask::Trees { .. }, Reply::Report(r)) => {
-                // The layer of the selected tree is on and the others start off.
+                // The first clock is the selected one at first (a clock is its network, named by
+                // its root tree); its layer is on and the others start off.
                 if self.trees.is_none() {
+                    if !r.trees.iter().any(|t| t.tree == self.tree)
+                        && let Some(t) = r.trees.first()
+                    {
+                        self.tree = t.tree;
+                    }
                     self.hidden = r
                         .trees
                         .iter()

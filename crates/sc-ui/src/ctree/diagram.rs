@@ -32,6 +32,10 @@ pub const LEFT: f32 = 44.0;
 pub const STRIP: f32 = 118.0;
 /// How near the pointer must be to a glyph to pick it, in points.
 pub const PICK: f32 = 11.0;
+/// The least width of a collapsed slot on the screen, in points: its first line of text fits.
+pub const MIN_SLOT_PX: f32 = 66.0;
+/// The width a collapsed slot needs for its second line of text (the buffers), in points.
+pub const SECOND_LINE_PX: f32 = 62.0;
 /// The opacity of the nodes outside the selected subtree.
 pub const DIMMED: f32 = 0.2;
 /// The opacity of a collapsed subtree's glyph and edge.
@@ -95,7 +99,9 @@ impl Frame {
         Camera {
             y_scale: h / ns,
             y_off: TOP,
-            x_scale: w / l.width.max(1.0),
+            // Narrower than the label of a collapsed slot is no use: the diagram then reaches past
+            // the view and pans.
+            x_scale: (w / l.width.max(1.0)).max(MIN_SLOT_PX / super::layout::COLLAPSED_SLOTS),
             x_off: 10.0,
             fit: false,
         }
@@ -217,16 +223,74 @@ pub fn bus(p: Pos2, c: Pos2) -> [Pos2; 4] {
 /// What the diagram reports.
 #[derive(Debug, Default)]
 pub struct Output {
+    /// A node (or a collapsed slot) was clicked: it opens or closes.
+    pub toggle: Option<u32>,
     /// The user clicked: `picked` is the node under the click, none for an empty place.
     pub clicked: bool,
     /// The node under the click.
     pub picked: Option<u32>,
-    /// The user double-clicked a collapsed subtree: open it.
-    pub open: Option<u32>,
 }
 
 fn text(painter: &egui::Painter, at: Pos2, align: Align2, s: &str, size: f32, color: Color32) {
     painter.text(at, align, s, FontId::proportional(size), color);
+}
+
+/// Places texts so that no two overlap: a text that meets one placed before it moves up or down
+/// by its height (a few times), and is left out when it still meets one or leaves the area.
+struct Placer {
+    taken: Vec<Rect>,
+    area: Rect,
+}
+
+impl Placer {
+    fn new(area: Rect) -> Placer {
+        Placer {
+            taken: Vec::new(),
+            area,
+        }
+    }
+
+    /// Marks a box that is drawn already.
+    fn take(&mut self, r: Rect) {
+        self.taken.push(r);
+    }
+
+    /// Draws `s` at `at` (aligned by `align`), moved by `step` points a time (up when negative)
+    /// until it is free; false when it was left out.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "a text with its place, look and the direction it gives way in"
+    )]
+    fn text(
+        &mut self,
+        painter: &egui::Painter,
+        at: Pos2,
+        align: Align2,
+        s: &str,
+        size: f32,
+        color: Color32,
+        step: f32,
+    ) -> bool {
+        let galley = painter.layout_no_wrap(s.to_owned(), FontId::proportional(size), color);
+        let sz = galley.size();
+        let mut r = align.anchor_size(at, sz);
+        // Inside the area sideways.
+        let dx = (self.area.left() + 2.0 - r.left()).max(0.0)
+            - (r.right() - self.area.right() + 2.0).max(0.0);
+        r = r.translate(Vec2::new(dx, 0.0));
+        for _ in 0..8 {
+            if !self.taken.iter().any(|t| t.expand(1.0).intersects(r)) {
+                if r.top() < self.area.top() || r.bottom() > self.area.bottom() {
+                    return false;
+                }
+                painter.galley(r.min, galley, color);
+                self.taken.push(r);
+                return true;
+            }
+            r = r.translate(Vec2::new(0.0, step.signum() * (sz.y + 1.0)));
+        }
+        false
+    }
 }
 
 fn dashed(painter: &egui::Painter, pts: &[Pos2], stroke: Stroke) {
@@ -330,7 +394,11 @@ pub fn show(ui: &mut Ui, ct: &mut ClockTree, style: &OverlayStyle) -> Output {
         })
         .unwrap_or(hi - lo)
     };
-    let target = ct.detail.as_ref().and_then(|d| d.target_skew_ps);
+    let target = ct
+        .detail
+        .as_ref()
+        .and_then(|d| d.target_skew_ps)
+        .filter(|t| *t > 0.0);
     if let Some(r) = root {
         if mode == Mode::Both {
             if let Some((lo, hi)) = range_of(&r.agg, Side::Early, edge) {
@@ -461,7 +529,22 @@ pub fn show(ui: &mut Ui, ct: &mut ClockTree, style: &OverlayStyle) -> Output {
         } else if let Some(t) = n.at(key_side) {
             ov.tree_node_styled(n.kind, Pos2::new(f.x(n.x), f.y(t)), col(t), false, op);
         }
+        // A chevron on a node that has nodes below it: pointing down while it is open. A click on
+        // the glyph (or the chevron) opens or closes it.
+        if n.state == "open"
+            && let Some(t) = n.at(key_side).or(n.late)
+        {
+            let pts =
+                crate::kit::controls::disclosure_points(Pos2::new(f.x(n.x) - 11.0, f.y(t)), true);
+            painter.add(Shape::convex_polygon(
+                pts.to_vec(),
+                tok.icon.gamma_multiply(0.8 * op),
+                Stroke::NONE,
+            ));
+        }
     }
+    // Texts that give way to the labels placed first.
+    let mut pending: Vec<(Pos2, Align2, String, f32, Color32)> = Vec::new();
     // Slots: a collapsed subtree as a summary box and bar, the sinks of a driver as ticks.
     for s in &l.slots {
         let Some(n) = l.node(s.node) else { continue };
@@ -489,35 +572,44 @@ pub fn show(ui: &mut Ui, ct: &mut ClockTree, style: &OverlayStyle) -> Output {
                 Stroke::new(1.0, tok.input_border),
             );
             let mid = f32::midpoint(a, b);
+            let wide = b - a + 12.0;
+            // A click anywhere in the box opens it: the chevron says so.
+            let pts = crate::kit::controls::disclosure_points(Pos2::new(a + 8.0, ny + 20.0), false);
+            painter.add(Shape::convex_polygon(
+                pts.to_vec(),
+                tok.icon.gamma_multiply(0.8 * op),
+                Stroke::NONE,
+            ));
             let bar =
                 Rect::from_min_max(Pos2::new(mid - 5.0, f.y(mn)), Pos2::new(mid + 5.0, f.y(mx)));
             painter.rect_filled(bar, 1.0, col(f64::midpoint(mn, mx)).gamma_multiply(0.8));
             let cx = f.x(n.x);
-            text(
-                &painter,
+            // The lines of a slot as wide as its labels need; a narrower slot keeps the first
+            // line and the tooltip has the rest.
+            pending.push((
                 Pos2::new(cx, ny + 30.0),
                 Align2::CENTER_CENTER,
-                &format!("{} sinks", axis::group(s.agg.sinks)),
+                format!("{} sinks", axis::group(s.agg.sinks)),
                 10.0,
                 tok.text,
-            );
-            let reps = s.agg.buffers + s.agg.inverters;
-            text(
-                &painter,
-                Pos2::new(cx, ny + 44.0),
-                Align2::CENTER_CENTER,
-                &format!("{} buffers", axis::group(reps)),
-                10.0,
-                tok.text_dim,
-            );
-            text(
-                &painter,
-                Pos2::new(mid + 9.0, f32::midpoint(f.y(mn), f.y(mx))),
-                Align2::LEFT_CENTER,
-                &axis::ns(mx - mn),
-                9.5,
-                tok.text,
-            );
+            ));
+            if wide >= SECOND_LINE_PX {
+                let reps = s.agg.buffers + s.agg.inverters;
+                pending.push((
+                    Pos2::new(cx, ny + 44.0),
+                    Align2::CENTER_CENTER,
+                    format!("{} buffers", axis::group(reps)),
+                    10.0,
+                    tok.text_dim,
+                ));
+                pending.push((
+                    Pos2::new(mid + 9.0, f32::midpoint(f.y(mn), f.y(mx))),
+                    Align2::LEFT_CENTER,
+                    axis::ns(mx - mn),
+                    9.5,
+                    tok.text,
+                ));
+            }
         } else if let Some(tk) = &s.ticks {
             // One stub for the driver: the late side in Both, as the design draws it.
             for (side, c_op) in mode.sides().iter().map(|s| (*s, 1.0_f32)) {
@@ -570,6 +662,10 @@ pub fn show(ui: &mut Ui, ct: &mut ClockTree, style: &OverlayStyle) -> Output {
             }
         }
     }
+    let mut placer = Placer::new(Rect::from_min_max(
+        Pos2::new(f.x0(), rect.top() + 4.0),
+        Pos2::new(rect.right() - 6.0, rect.bottom() - 4.0),
+    ));
     // The selected node: outline and label; the root: its name.
     if mode != Mode::Both
         && let Some(sel) = ct.selected()
@@ -579,11 +675,13 @@ pub fn show(ui: &mut Ui, ct: &mut ClockTree, style: &OverlayStyle) -> Output {
         let c = Pos2::new(f.x(n.x), f.y(t));
         ov.selection(Rect::from_center_size(c, Vec2::splat(20.0)), 0.0);
         let name = short_name(sel);
-        let _ = ov.label(
-            c + Vec2::new(13.0, -8.0),
+        let at = c + Vec2::new(13.0, -8.0);
+        let w = ov.label(
+            at,
             &format!("{name}  {}", axis::ns(t)),
             Some(style.selection),
         );
+        placer.take(Rect::from_min_size(at, Vec2::new(w, 14.0)));
     }
     if mode != Mode::Both
         && let Some(r) = root.filter(|r| ct.sel != Some(r.node))
@@ -595,17 +693,22 @@ pub fn show(ui: &mut Ui, ct: &mut ClockTree, style: &OverlayStyle) -> Output {
         && let Some(t) = n.at(key_side)
     {
         let c = Pos2::new(f.x(n.x), f.y(t));
-        let _ = ov.label(
-            c + Vec2::new(12.0, -8.0),
+        let at = c + Vec2::new(12.0, -8.0);
+        let w = ov.label(
+            at,
             &format!("{} root  {}", short_name(r), axis::ns(t)),
             Some(tok.text_dim),
         );
+        placer.take(Rect::from_min_size(at, Vec2::new(w, 14.0)));
     }
     // The earliest and the latest sink of the spread of the side drawn.
     if mode != Mode::Both
         && let Some(h) = hist
     {
-        worst_labels(&painter, &f, &l, h, key_side, edge, &tok);
+        worst_labels(&painter, &mut placer, &f, &l, h, key_side, edge, &tok);
+    }
+    for (at, align, s, size, color) in pending {
+        let _ = placer.text(&painter, at, align, &s, size, color, 1.0);
     }
     histogram(&painter, &f, ct, hist, late_c, &tok);
     // Hover and clicks.
@@ -654,18 +757,21 @@ pub fn show(ui: &mut Ui, ct: &mut ClockTree, style: &OverlayStyle) -> Output {
             Some(Hit::Node(n) | Hit::Slot(n)) => Some(n),
             None => None,
         };
-    }
-    if resp.double_clicked()
-        && let Some(Hit::Slot(n) | Hit::Node(n)) = hit
-        && cut
-            .nodes
-            .iter()
-            .any(|c| c.node == n && c.state == "collapsed")
-    {
-        out.open = Some(n);
+        // A node with nodes below it opens or closes on the click, one that has sinks only or
+        // nothing does not.
+        out.toggle = out.picked.filter(|&n| can_toggle(cut, n));
     }
     ct.set_hover(hovered, now);
     out
+}
+
+/// Whether node `n` of the cut opens or closes on a click: it has nodes below it, open or not.
+/// A driver (its children are sinks) and a leaf do not.
+#[must_use]
+pub fn can_toggle(cut: &Cut, n: u32) -> bool {
+    cut.nodes
+        .iter()
+        .any(|c| c.node == n && (c.state == "open" || c.state == "collapsed"))
 }
 
 /// The name of a node: its instance (the pin without its last part) or its pin.
@@ -683,6 +789,7 @@ pub fn tooltip_rows(n: &CutNode, ct: &ClockTree, side: Side, edge: Edge) -> Vec<
     let mut rows = Vec::new();
     let kind = match n.role.as_str() {
         "gate" => "Clock gate",
+        "gate_out" => "Clock gate output",
         "inverter" => "Clock inverter",
         "root" => "Clock root",
         _ => "Clock buffer",
@@ -705,14 +812,47 @@ pub fn tooltip_rows(n: &CutNode, ct: &ClockTree, side: Side, edge: Edge) -> Vec<
             format!("{} ns · {} sinks", axis::ns(t), axis::group(n.agg.sinks)),
         ));
     }
+    if n.state == "collapsed" {
+        rows.push((
+            "Subtree".to_owned(),
+            format!(
+                "{} sinks · {} buffers · {} gates",
+                axis::group(n.agg.sinks),
+                axis::group(n.agg.buffers + n.agg.inverters),
+                axis::group(n.agg.gates)
+            ),
+        ));
+        if let Some((lo, hi)) = range_of(&n.agg, side, edge) {
+            rows.push((
+                "Spread".to_owned(),
+                format!("{} \u{2013} {} ns", axis::ns(lo), axis::ns(hi)),
+            ));
+        }
+    }
+    if n.state == "open" || n.state == "collapsed" {
+        rows.push((
+            String::new(),
+            if n.state == "open" {
+                "click to close"
+            } else {
+                "click to open"
+            }
+            .to_owned(),
+        ));
+    }
     if n.state == "driver" {
         rows.push((String::new(), "ticks are quantiles of the sinks".to_owned()));
     }
     rows
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the painter, the placer, the frame, the layout, the histogram, the side and the edge"
+)]
 fn worst_labels(
     painter: &egui::Painter,
+    placer: &mut Placer,
     f: &Frame,
     l: &Layout,
     h: &Hist,
@@ -734,58 +874,65 @@ fn worst_labels(
         })
     };
     let mid = f32::midpoint(f.x0(), f.x1());
+    // The earliest sink: its label above its tick with the pin above the label, away from the
+    // middle so it does not cover the tree.
     if let Some(w) = first
         && let Some(x) = at(w.arrival, false)
     {
         let right = x > mid;
-        let ex = if right {
-            (x + 30.0).min(f.x1() - 20.0)
-        } else {
-            (x - 30.0).max(f.x0() + 4.0)
-        };
         let al = if right {
             Align2::RIGHT_BOTTOM
         } else {
             Align2::LEFT_BOTTOM
         };
         let y = f.y(w.arrival);
-        text(
+        let ex = if right { x + 30.0 } else { x - 30.0 };
+        let shown = placer.text(
             painter,
             Pos2::new(ex, y - 8.0),
             al,
             &format!("earliest {}", axis::ns(w.arrival)),
             10.0,
             tok.text,
+            -1.0,
         );
-        text(
-            painter,
-            Pos2::new(ex, y - 20.0),
-            al,
-            &trim_pin(&w.pin),
-            9.5,
-            tok.text_dim,
-        );
+        if shown {
+            let _ = placer.text(
+                painter,
+                Pos2::new(ex, y - 21.0),
+                al,
+                &trim_pin(&w.pin),
+                9.5,
+                tok.text_dim,
+                -1.0,
+            );
+        }
     }
+    // The latest sink: its label under its tick with the pin under the label.
     if let Some(w) = last
         && let Some(x) = at(w.arrival, true)
     {
         let y = f.y(w.arrival);
-        text(
+        let shown = placer.text(
             painter,
             Pos2::new(x, y + 16.0),
             Align2::CENTER_CENTER,
             &format!("latest {}", axis::ns(w.arrival)),
             10.0,
             tok.text,
+            1.0,
         );
-        text(
-            painter,
-            Pos2::new(x, y + 29.0),
-            Align2::CENTER_CENTER,
-            &trim_pin(&w.pin),
-            9.5,
-            tok.text_dim,
-        );
+        if shown {
+            let _ = placer.text(
+                painter,
+                Pos2::new(x, y + 29.0),
+                Align2::CENTER_CENTER,
+                &trim_pin(&w.pin),
+                9.5,
+                tok.text_dim,
+                1.0,
+            );
+        }
     }
 }
 
@@ -1087,7 +1234,7 @@ mod tests {
                 for sel in [None, Some(1), Some(3)] {
                     let mut ct = model(mode, edge, sel);
                     let (out, shapes) = run_once(&mut ct);
-                    assert!(!out.clicked && out.picked.is_none() && out.open.is_none());
+                    assert!(!out.clicked && out.picked.is_none() && out.toggle.is_none());
                     assert!(shapes > 10, "{mode:?} {edge:?} {sel:?}: {shapes}");
                     assert!(!ct.camera.fit, "the first draw fits");
                     counts.push((mode, edge, sel, shapes));
@@ -1106,6 +1253,122 @@ mod tests {
         let mut empty = ClockTree::new("c");
         let (_, shapes) = run_once(&mut empty);
         assert!(shapes >= 1);
+    }
+
+    #[test]
+    fn only_a_node_with_nodes_below_it_opens_or_closes_on_a_click() {
+        let c = cut();
+        for n in &c.nodes {
+            assert_eq!(
+                can_toggle(&c, n.node),
+                n.state == "open" || n.state == "collapsed",
+                "{} {}",
+                n.node,
+                n.state
+            );
+        }
+        assert!(c.nodes.iter().any(|n| can_toggle(&c, n.node)));
+        assert!(c.nodes.iter().any(|n| !can_toggle(&c, n.node)));
+        assert!(!can_toggle(&c, 9999));
+    }
+
+    #[test]
+    fn labels_that_meet_give_way_and_one_that_cannot_is_left_out() {
+        let ctx = egui::Context::default();
+        let area = Rect::from_min_size(Pos2::new(0.0, 0.0), Vec2::new(300.0, 200.0));
+        let mut placed = Vec::new();
+        let mut full = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let painter = ui.painter().clone();
+            let mut p = Placer::new(area);
+            let at = Pos2::new(150.0, 100.0);
+            let tok = tokens(ui.ctx());
+            for i in 0..3 {
+                let r = p.text(
+                    &painter,
+                    at,
+                    Align2::CENTER_CENTER,
+                    "same place",
+                    10.0,
+                    tok.text,
+                    1.0,
+                );
+                placed.push((i, r, p.taken.last().copied()));
+            }
+            // Many more cannot all fit: some are left out, and none overlaps another.
+            for _ in 0..20 {
+                let _ = p.text(
+                    &painter,
+                    at,
+                    Align2::CENTER_CENTER,
+                    "same place",
+                    10.0,
+                    tok.text,
+                    1.0,
+                );
+            }
+            for (i, a) in p.taken.iter().enumerate() {
+                assert!(area.contains_rect(*a), "{a:?} leaves the area");
+                for b in &p.taken[i + 1..] {
+                    assert!(!a.intersects(*b), "{a:?} meets {b:?}");
+                }
+            }
+            assert!(p.taken.len() < 21, "labels beyond what fits are left out");
+            // A text the area cannot hold is left out.
+            let big = Rect::from_min_size(Pos2::ZERO, Vec2::new(300.0, 4.0));
+            assert!(!Placer::new(big).text(
+                &painter,
+                Pos2::new(10.0, 2.0),
+                Align2::LEFT_CENTER,
+                "x",
+                10.0,
+                tok.text,
+                1.0
+            ));
+        });
+        full.textures_delta.clear();
+        assert!(placed.iter().all(|p| p.1), "{placed:?}");
+        let r: Vec<Rect> = placed.iter().filter_map(|p| p.2).collect();
+        assert!(r[0].center().y != r[1].center().y && r[1].center().y != r[2].center().y);
+    }
+
+    #[test]
+    fn no_target_is_no_band_and_a_narrow_slot_keeps_one_line() {
+        let has = |t: &[String], s: &str| t.iter().any(|x| x == s);
+        // A target of zero is none set: no band and no label.
+        let mut ct = model(Mode::Late, Edge::Rise, None);
+        ct.detail.as_mut().unwrap().target_skew_ps = Some(0.0);
+        assert!(!texts(&mut ct).iter().any(|x| x.starts_with("target")));
+        let mut ct = model(Mode::Late, Edge::Rise, None);
+        ct.detail.as_mut().unwrap().target_skew_ps = None;
+        assert!(!texts(&mut ct).iter().any(|x| x.starts_with("target")));
+        // The slots keep their widths for their labels when the diagram fits, and give up the
+        // second line (the tooltip has it) when the view is made narrow.
+        let wide = texts(&mut model(Mode::Late, Edge::Rise, None));
+        assert!(has(&wide, "8 sinks") && has(&wide, "1 buffers"), "{wide:?}");
+        let mut ct = model(Mode::Late, Edge::Rise, None);
+        ct.camera = Camera {
+            y_scale: 400.0,
+            y_off: 26.0,
+            x_scale: 8.0,
+            x_off: 10.0,
+            fit: false,
+        };
+        let narrow = texts(&mut ct);
+        assert!(has(&narrow, "8 sinks"), "{narrow:?}");
+        assert!(!has(&narrow, "1 buffers"), "{narrow:?}");
+    }
+
+    #[test]
+    fn the_fit_never_makes_a_collapsed_slot_narrower_than_its_label() {
+        let c = cut();
+        let l = layout(&c, Edge::Rise);
+        // A very narrow area: the slots keep their least width and the diagram reaches past it.
+        let narrow = Rect::from_min_size(Pos2::ZERO, Vec2::new(300.0, 400.0));
+        let cam = Frame::fit(narrow, &l);
+        assert!(cam.x_scale * super::super::layout::COLLAPSED_SLOTS >= MIN_SLOT_PX - 1e-3);
+        // A wide area spreads the slots further than the least.
+        let wide = Rect::from_min_size(Pos2::ZERO, Vec2::new(3000.0, 400.0));
+        assert!(Frame::fit(wide, &l).x_scale > cam.x_scale);
     }
 
     fn texts(ct: &mut ClockTree) -> Vec<String> {
