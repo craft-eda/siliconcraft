@@ -912,6 +912,59 @@ fn cin_delay(p: &Problem<'_>, node: u32, s: &Solution) -> (f64, f64) {
         .unwrap_or((0.0, 0.0))
 }
 
+/// `(slack, output, R of the selection, R for the timer)` of each output, with the notes of a
+/// given required time that no solution meets.
+fn required_times(
+    p: &Problem<'_>,
+    mins: &[f64],
+    over: &[bool],
+    target: f64,
+    notes: &mut Vec<Diagnostic>,
+) -> Vec<(f64, usize, f64, f64)> {
+    let mut order: Vec<(f64, usize, f64, f64)> = Vec::with_capacity(mins.len());
+    for (i, o) in p.outputs.iter().enumerate() {
+        let min_d = mins[i];
+        let (r, given) = match o.required_ps {
+            Some(r) if le(min_d, r) => (r, r),
+            // The output took the largest-max-load solution: its arrival is not the smallest
+            // of the front. The selection is held to it, the timer keeps the given time.
+            Some(r) if over[i] => {
+                notes.push(
+                    Diagnostic::new(
+                        SYN0460,
+                        format!(
+                            "the required time {r} ps of node {} phase {} is earlier than the arrival {min_d} ps of the solution of the largest max load that the output takes; the selection takes {min_d} ps and the required time stays {r} ps",
+                            o.node, o.phase
+                        ),
+                    )
+                    .with_payload(serde_json::json!({
+                        "node": o.node, "phase": o.phase, "required_ps": r, "arrival_ps": min_d
+                    })),
+                );
+                (min_d, r)
+            }
+            Some(r) => {
+                notes.push(
+                    Diagnostic::new(
+                        SYN0438,
+                        format!(
+                            "the required time {r} ps of node {} phase {} is earlier than the smallest arrival {min_d} ps of its solutions; the output takes {min_d} ps",
+                            o.node, o.phase
+                        ),
+                    )
+                    .with_payload(serde_json::json!({
+                        "node": o.node, "phase": o.phase, "required_ps": r, "minimum_ps": min_d
+                    })),
+                );
+                (min_d, min_d)
+            }
+            None => (target, target),
+        };
+        order.push((r - min_d, i, r, given));
+    }
+    order
+}
+
 /// Selection under the load and required time of the outputs (Hu section 3.2.1).
 ///
 /// # Errors
@@ -965,48 +1018,7 @@ pub fn select(p: &Problem<'_>) -> Result<Selection, SelectError> {
         mins.push(first.d_ps);
         target = target.max(first.d_ps);
     }
-    // `(slack, output, R of the selection, R for the timer)`.
-    let mut order: Vec<(f64, usize, f64, f64)> = Vec::with_capacity(mins.len());
-    for (i, o) in p.outputs.iter().enumerate() {
-        let min_d = mins[i];
-        let (r, given) = match o.required_ps {
-            Some(r) if le(min_d, r) => (r, r),
-            // The output took the largest-max-load solution: its arrival is not the smallest
-            // of the front. The selection is held to it, the timer keeps the given time.
-            Some(r) if over[i] => {
-                notes.push(
-                    Diagnostic::new(
-                        SYN0460,
-                        format!(
-                            "the required time {r} ps of node {} phase {} is earlier than the arrival {min_d} ps of the solution of the largest max load that the output takes; the selection takes {min_d} ps and the required time stays {r} ps",
-                            o.node, o.phase
-                        ),
-                    )
-                    .with_payload(serde_json::json!({
-                        "node": o.node, "phase": o.phase, "required_ps": r, "arrival_ps": min_d
-                    })),
-                );
-                (min_d, r)
-            }
-            Some(r) => {
-                notes.push(
-                    Diagnostic::new(
-                        SYN0438,
-                        format!(
-                            "the required time {r} ps of node {} phase {} is earlier than the smallest arrival {min_d} ps of its solutions; the output takes {min_d} ps",
-                            o.node, o.phase
-                        ),
-                    )
-                    .with_payload(serde_json::json!({
-                        "node": o.node, "phase": o.phase, "required_ps": r, "minimum_ps": min_d
-                    })),
-                );
-                (min_d, min_d)
-            }
-            None => (target, target),
-        };
-        order.push((r - min_d, i, r, given));
-    }
+    let mut order = required_times(p, &mins, &over, target, &mut notes);
     order.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
     let mut sel = Selection {
         insts: Vec::new(),
