@@ -11,7 +11,7 @@ use sc_api::command::{Command, CommandKind, CommandMeta, Example, Registry as _,
 use sc_api::diag::Diagnostic;
 use sc_api::knob::Knobs;
 use sc_bit::BModuleId;
-use sc_bit::{BIT, BitIr, MAX_NODES};
+use sc_bit::{BIT, BitIr, MAX_NODES, NodeKind};
 use sc_check::{CheckKnobs, CheckOpts, MEMBER_TRIES};
 use sc_core::id::ModuleId;
 use sc_db::{Snapshot, Txn};
@@ -82,10 +82,10 @@ pub struct Mapping {
     pub tri_cells: Option<u32>,
     /// The number of instances of modules.
     pub instances: u32,
-    /// The AND levels of the AIG at the map input: the longest path of AND gates, with each
-    /// XOR as three ANDs (two levels), from the inputs, registers, cells and instance outputs
-    /// to the outputs and the register pins, the largest over the modules (a path does not
-    /// cross a module boundary). Absent for a scoped map.
+    /// The AND levels of the Bit IR at the map input: the longest path of AND gates, with each
+    /// XOR as three ANDs (two levels), from the inputs, registers, cells and instance outputs,
+    /// over the logic of a module, the largest over the modules (a path does not cross a
+    /// module boundary). Absent for a scoped map.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub aig_levels: Option<u32>,
     /// The number of instances of each library cell, by cell name.
@@ -364,18 +364,67 @@ fn calibrate(
     Ok(times)
 }
 
-/// The AND levels of the Bit IR as an AIG, the largest over the modules (see
-/// [`Mapping::aig_levels`]). One task per module, each on the AIG of its own module, so the
-/// memory is the threads times the largest module and the result is the same at any thread
+/// The AND levels of the Bit IR, the largest over the modules (see [`Mapping::aig_levels`]):
+/// one task per module on a dense index of its own nodes, an iterative walk with no export, so
+/// the memory is the threads times the largest module and the result is the same at any thread
 /// count.
-fn aig_levels(bit: &BitIr) -> Result<u32, Diagnostic> {
+fn aig_levels(bit: &BitIr) -> u32 {
     let modules = bit.modules();
-    let per = sc_kernel::try_map(&modules, |_, &m| {
-        let job = sc_bit::aiger::module_job(bit, m)?;
-        let (aig, _) = sc_bit::aiger::export_job(bit, &job)?;
-        Ok(aig.levels())
-    })?;
-    Ok(per.into_iter().max().unwrap_or(0))
+    sc_kernel::map_range(modules.len(), |k| module_levels(bit, modules[k]))
+        .into_iter()
+        .max()
+        .unwrap_or(0)
+}
+
+/// The levels of the AND and XOR nodes of module `m`: a source (input, register, cell or
+/// instance output) is level 0, an AND is one more than its deeper operand and an XOR two more
+/// (three ANDs). The nodes are looked up by ID in the sorted list of the module. A loop, which
+/// the verifier refuses, would end the walk early instead of running for ever.
+fn module_levels(bit: &BitIr, m: BModuleId) -> u32 {
+    let nodes = bit.nodes_of(m);
+    let mut level = vec![u32::MAX; nodes.len()];
+    let mut deepest = 0;
+    let mut stack: Vec<usize> = Vec::new();
+    for start in 0..nodes.len() {
+        if level[start] != u32::MAX {
+            continue;
+        }
+        stack.push(start);
+        while let Some(&i) = stack.last() {
+            if stack.len() > 2 * nodes.len() + 2 {
+                return deepest;
+            }
+            let n = nodes[i];
+            let weight = match bit.node_kind(n) {
+                NodeKind::And => 1,
+                NodeKind::Xor => 2,
+                _ => {
+                    level[i] = 0;
+                    stack.pop();
+                    continue;
+                }
+            };
+            let mut ready = true;
+            let mut base = 0;
+            for l in bit.fanins(n) {
+                let Ok(j) = nodes.binary_search(&l.node()) else {
+                    continue;
+                };
+                if level[j] == u32::MAX {
+                    stack.push(j);
+                    ready = false;
+                } else {
+                    base = base.max(level[j]);
+                }
+            }
+            if ready {
+                level[i] = base + weight;
+                deepest = deepest.max(level[i]);
+                stack.pop();
+            }
+        }
+    }
+    deepest
 }
 
 /// Removes the netlist of an earlier map from `t`: no top, no modules.
@@ -881,19 +930,13 @@ command = "synth.map"
             .as_ref()
             .map(|i| delay_run(i, calibrated.as_deref().unwrap_or(&i.times), &map));
         let remap = run.is_some() || gain_times.is_some();
+        let aig_levels = Some(aig_levels(bit));
         let mut t = ctx.db.begin();
         if remap && let Err(e) = clear_netlist(&mut t) {
             drop(t);
             return Err(e);
         }
         let mapping = ctx.env.live.phase("map");
-        let aig_levels = match aig_levels(bit) {
-            Ok(l) => Some(l),
-            Err(e) => {
-                drop(t);
-                return Err(e);
-            }
-        };
         let progress = |d, n| ctx.env.live.progress(d, n);
         let result = match &gain_model {
             Some(model) => {

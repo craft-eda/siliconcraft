@@ -1698,3 +1698,22 @@ fn the_area_of_a_repeated_module_counts_once_and_per_instance() {
     assert_eq!(out["netlist"]["cells"], 2 * out["cells"].as_u64().unwrap());
     assert_eq!(out["aig_levels"], 2);
 }
+
+/// The levels are in the output and in the metric `synth.map.aig_levels`: an XOR is two levels
+/// and a chain of 300 ANDs one level each.
+#[test]
+fn the_aig_levels_are_a_metric_and_follow_a_deep_chain() {
+    let reg = registry();
+    let mut c = ctx(&reg, true, Some(design()));
+    let out = call(&reg, &mut c).unwrap();
+    assert_eq!(out["aig_levels"], 2);
+    let (_, metrics) = c.env.events.take_sorted();
+    let m = metrics
+        .iter()
+        .find(|m| m.name == "synth.map.aig_levels")
+        .expect("the map records its AIG levels");
+    assert_eq!(m.value.to_bits(), 2.0_f64.to_bits());
+    let mut c = ctx(&reg, true, Some(design_with_chain()));
+    let out = call(&reg, &mut c).unwrap();
+    assert_eq!(out["aig_levels"], 301);
+}
