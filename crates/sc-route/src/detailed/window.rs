@@ -36,8 +36,8 @@ use std::sync::Arc;
 use sc_drc::{Class, Engine, Owner, Rule, Scope, Shape, Store};
 
 use super::graph::{
-    CLS_DOWN, CLS_HI, CLS_LO, CLS_START, CLS_UP, EMPTY, END_DOWN, END_UP, END_WIRE, FIXED, HELD, Kit,
-    LayerUse, MANY, NONE, WindowGraph, gap_strip, gap_violates,
+    CLS_DOWN, CLS_HI, CLS_LO, CLS_START, CLS_UP, EMPTY, END_DOWN, END_UP, END_WIRE, FIXED, HELD,
+    Kit, LayerUse, MANY, NONE, WindowGraph, gap_strip, gap_violates,
 };
 use super::prep::{Crossing, Piece, Window};
 use super::{DetailedInput, DetailedOptions, RoutedVia, RoutedWire, Terminal};

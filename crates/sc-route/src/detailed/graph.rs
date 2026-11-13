@@ -1621,15 +1621,17 @@ mod tests {
     use sc_drc::Tech;
 
     use super::{
-        Div, EMPTY, END_UP, FIXED, HELD, Kit, MANY, LayerInfo, LayerUse, PairVia, Side, WindowGraph, add, end_regions,
-        end_regions_sided,
+        Div, EMPTY, END_UP, FIXED, HELD, Kit, LayerInfo, LayerUse, MANY, PairVia, Side,
+        WindowGraph, add, end_regions, end_regions_sided,
     };
 
     #[test]
     fn a_mark_of_two_nets_is_many_and_one_that_meets_a_fixed_owner_stays_fixed() {
         let merged = |first: u32, then: &[u32]| {
             let mut m = first;
-            then.iter().for_each(|&o| add(&mut m, o));
+            for &o in then {
+                add(&mut m, o);
+            }
             m
         };
         assert_eq!(merged(EMPTY, &[5]), 5);

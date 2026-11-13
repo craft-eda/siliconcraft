@@ -290,8 +290,8 @@ sc_api::knobs! {
         /// pin, an obstruction, power wiring), as a multiple of the cost of a conflict with a net
         /// (`ggFixedShapeCost_` against `ggDRCCost_` in the reference, 10 in the first of its rounds
         /// that rip the nets near a marker, up to 100 later). The metal of a net outside the clip
-        /// costs the price of a net. 1 prices them alike. Proposed: our own value.
-        endgame_fixed: i64 = 1, range(1, 1000), proposed, experimental, semantic;
+        /// costs the price of a net. 1 prices them alike. Default: the first round's value.
+        endgame_fixed: i64 = 10, range(1, 1000), literature("openroad-drt-dr"), stable, semantic;
         /// The end game stops when its fewest violations fell by less than `endgame_fade` of
         /// themselves over the last `endgame_rounds` iterations (the gradient has faded). Proposed:
         /// our own value.

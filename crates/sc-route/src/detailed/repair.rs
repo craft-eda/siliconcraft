@@ -1210,8 +1210,7 @@ fn prices_at(o: &DetailedOptions, k: u32, endgame: bool) -> Prices {
         // One cost for the routed shapes of the clip, whatever the kind of the conflict
         // (`ggDRCCost_`), so a path may short a net that is routed again on demand instead of
         // staying at a marker; a shape that is no net (fixed shape, pin, obstruction) costs
-        // `endgame_fixed` times
-        // that (`ggFixedShapeCost_`).
+        // `endgame_fixed` times that (`ggFixedShapeCost_`).
         p.short = p.space;
         p.fixed = u64::from(o.endgame_fixed);
     }
