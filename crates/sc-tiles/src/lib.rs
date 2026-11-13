@@ -9,6 +9,7 @@ mod decode;
 pub mod drc;
 mod encode;
 pub mod frames;
+pub mod hier;
 #[cfg(feature = "build")]
 mod geometry;
 mod grid;
