@@ -330,3 +330,73 @@ fn fs_drc(in: DrcOut) -> @location(0) vec4<f32> {
     }
     return col;
 }
+
+// The hierarchy layer: instanced cells, macros and bins. The colour of a class is RGBA8 in `runs`,
+// four to an entry, by the class in the low byte of the first id word (1 to 12 the hues, 13
+// selected, 14 dimmed); bit 8 marks a macro and bit 31 a bin, whose cover is the second word.
+// A cell is its rectangle drawn at least `ext_px` pixels across, filled at the alpha `fill.x`
+// with an outline of `outline_px`; a macro has dots over that fill; a bin is its rectangle at the
+// alpha `fill.y` times its cover; the dimmed class is its colour as it is.
+struct HierOut {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+    @location(1) size_px: vec2<f32>,
+    @location(2) color: vec4<f32>,
+    @location(3) @interpolate(flat) kind: u32,
+};
+
+@vertex
+fn vs_hier(
+    @builtin(vertex_index) vi: u32,
+    @location(0) rect: vec4<f32>,
+    @location(1) ids: vec2<u32>,
+) -> HierOut {
+    let bin = (ids.x >> 31u) == 1u;
+    let cls = ids.x & 0xffu;
+    let mac = ((ids.x >> 8u) & 1u) == 1u;
+    var kind = 0u;
+    if (bin) {
+        kind = 2u;
+    } else if (cls == 14u) {
+        kind = 3u;
+    } else if (mac) {
+        kind = 1u;
+    }
+    let c = corner(vi);
+    var half_px = rect.zw * u.scale * 0.5;
+    if (kind != 2u) {
+        half_px = max(rect.zw * u.scale, vec2<f32>(u.ext_px, u.ext_px)) * 0.5;
+    }
+    let centre = rect.xy + rect.zw * 0.5;
+    var o: HierOut;
+    o.pos = to_clip(centre, (c * 2.0 - 1.0) * half_px);
+    o.uv = c;
+    o.size_px = half_px * 2.0;
+    o.kind = kind;
+    var col = rule_color(cls);
+    if (bin) {
+        col = vec4<f32>(col.rgb, u.fill.y * f32(ids.y) / 255.0);
+    }
+    o.color = col;
+    return o;
+}
+
+@fragment
+fn fs_hier(in: HierOut) -> @location(0) vec4<f32> {
+    if (in.kind >= 2u) {
+        return vec4<f32>(in.color.rgb * in.color.a, in.color.a);
+    }
+    let p = in.uv * in.size_px;
+    let d = min(min(p.x, in.size_px.x - p.x), min(p.y, in.size_px.y - p.y));
+    var col = over(vec4<f32>(0.0), in.color.rgb, u.fill.x);
+    if (in.kind == 1u) {
+        let g = fract(in.pos.xy / 4.0) - vec2<f32>(0.5, 0.5);
+        if (length(g) < 0.3) {
+            col = over(col, in.color.rgb, 0.9);
+        }
+    }
+    if (d < u.outline_px) {
+        col = over(col, in.color.rgb, 1.0);
+    }
+    return col;
+}

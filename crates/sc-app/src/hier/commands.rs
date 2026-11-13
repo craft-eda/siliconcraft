@@ -32,7 +32,8 @@ pub enum ColourOp {
     Set,
     /// Colours the children of `node`, the hues their siblings do not use first.
     Children,
-    /// Clears every colour, then colours every node at `depth`.
+    /// Colours every node at level `depth` after clearing every colour; with `node`, the nodes `depth`
+    /// levels below it after clearing the colours below it.
     Depth,
     /// Clears the colour of `node`.
     Clear,
@@ -80,6 +81,10 @@ pub struct ColourRow {
     pub hidden: bool,
     /// The cells in the subtree.
     pub cells: u32,
+    /// The area of the subtree as a share of the design, in percent.
+    pub share: f64,
+    /// The box `[x0, y0, x1, y1]` in DBU of the placed cells of the subtree.
+    pub bbox: Option<[i32; 4]>,
 }
 
 /// The state of the colours and the selection.
@@ -115,6 +120,8 @@ fn out(
                 slot: c.slot,
                 hidden: c.hidden,
                 cells: h.sub(*n).cells,
+                share: h.share(*n),
+                bbox: h.sub(*n).placed().then(|| h.sub(*n).bbox),
             })
             .collect(),
         selection: state.selection.iter().copied().collect(),
@@ -159,7 +166,7 @@ impl Command<Ctx> for ColourCmd {
         meta(
             "view.colour",
             "Colour the hierarchy of the design",
-            "Colours the nodes of the recorded hierarchy (the instance tree that `design.flatten` records; a node is a number of `design.find` with kind `hier_node`, 0 is the top). A hierarchy is drawn in its own colour, else in that of its nearest coloured ancestor, else uncoloured, and a deeper colour wins. The palette has 12 hues (`slot` 0 to 11); with more coloured hierarchies than hues they repeat. `op` is `get` (the state, the default), `set` (`node` and `slot`), `children` (every child of `node` without a colour of its own takes the hue its siblings use least, the lowest first, so the unused hues come first), `depth` (clears all colours, then colours every node at level `depth` in the order of their area, the largest first), `clear` (`node`), `clear_below` (the colours below `node`), `clear_all`, and `visible` (`node` and `on`: a hidden colour draws its cells uncoloured and keeps its hue). The answer is the state: its `version`, its `digest` (the name of the tile group `hier-<digest>`) and the coloured nodes. A node that is not in the hierarchy, a slot above 11, a node without children or a level the hierarchy does not reach is `APP1415`; a design without a recorded hierarchy is `APP1416`.\n\n\
+            "Colours the nodes of the recorded hierarchy (the instance tree that `design.flatten` records; a node is a number of `design.find` with kind `hier_node`, 0 is the top). A hierarchy is drawn in its own colour, else in that of its nearest coloured ancestor, else uncoloured, and a deeper colour wins. The palette has 12 hues (`slot` 0 to 11); with more coloured hierarchies than hues they repeat. `op` is `get` (the state, the default), `set` (`node` and `slot`), `children` (every child of `node` without a colour of its own takes the hue its siblings use least, the lowest first, so the unused hues come first), `depth` (clears all colours, then colours every node at level `depth` in the order of their area, the largest first; with `node`, clears the colours below it and colours the nodes `depth` levels below it with the hues in least use), `clear` (`node`), `clear_below` (the colours below `node`), `clear_all`, and `visible` (`node` and `on`: a hidden colour draws its cells uncoloured and keeps its hue). The answer is the state: its `version`, its `digest` (the name of the tile group `hier-<digest>`) and the coloured nodes. A node that is not in the hierarchy, a slot above 11, a node without children or a level the hierarchy does not reach is `APP1415`; a design without a recorded hierarchy is `APP1416`.\n\n\
             The viewer server keeps the state per content id, so the window and the command line show the same colours; a session keeps it for the call only.",
         )
         .with_examples(const { &[
@@ -178,7 +185,7 @@ impl Command<Ctx> for ColourCmd {
                 p.slot.ok_or_else(|| need("slot"))?,
             ),
             ColourOp::Children => Op::Children(p.node.ok_or_else(|| need("node"))?),
-            ColourOp::Depth => Op::Depth(p.depth.ok_or_else(|| need("depth"))?),
+            ColourOp::Depth => Op::Depth(p.depth.ok_or_else(|| need("depth"))?, p.node),
             ColourOp::Clear => Op::Clear(p.node.ok_or_else(|| need("node"))?),
             ColourOp::ClearBelow => Op::ClearBelow(p.node.ok_or_else(|| need("node"))?),
             ColourOp::ClearAll => Op::ClearAll,

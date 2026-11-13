@@ -192,7 +192,16 @@ fn selected_text(c: &crate::model::Connected) -> String {
                 return t;
             }
         }
-        crate::model::PropsOwner::Canvas => {}
+        crate::model::PropsOwner::Hierarchy => {
+            if let Some(t) = c.hier.status_text() {
+                return t;
+            }
+        }
+        crate::model::PropsOwner::Canvas => {
+            if c.pick.is_none() && c.props.is_none() && let Some(t) = c.hier.status_text() {
+                return t;
+            }
+        }
     }
     match (&c.props, &c.pick) {
         (Some(p), _) => format!("{} {}", p.kind, p.name),
@@ -466,6 +475,11 @@ impl eframe::App for Workstation {
             }
             // "Zoom to marker" and the target of a row of the DRC panel move the canvas: the
             // marker centred, at the zoom of the markers at least.
+            // "Zoom to" of the hierarchy browser moves the canvas to the box of the hierarchies.
+            if let Some(b) = c.hier.take_zoom() {
+                let target = crate::ctree::view::camera_for(b, c.canvas_px);
+                c.zoom_to(&ctx, target);
+            }
             if let Some(b) = c.drc.take_zoom() {
                 let dbu = crate::drc::view::dbu_of(c);
                 let target = crate::drc::tilelayer::camera_for_marker(b, c.canvas_px, dbu);
@@ -479,6 +493,7 @@ impl eframe::App for Workstation {
             if c.timing.needs_wake(c.clock)
                 || c.ctree.needs_wake(c.clock)
                 || c.drc.needs_wake(c.clock)
+                || c.hier.needs_wake(c.clock)
             {
                 ctx.request_repaint_after(std::time::Duration::from_millis(500));
             }
@@ -639,7 +654,13 @@ impl eframe::App for Workstation {
                 let out = crate::kit::status_bar::show(
                     ui,
                     &crate::kit::status_bar::Content {
-                        hint: tool_hint(self.model.tool),
+                        hint: if self.model.tool == Tool::Select
+                            && self.model.conn.as_ref().is_some_and(|c| c.hier.picking())
+                        {
+                            crate::hier::PICK_HINT
+                        } else {
+                            tool_hint(self.model.tool)
+                        },
                         zoom: &zoom,
                         tool: self.model.tool.label(),
                         mode: &mode,

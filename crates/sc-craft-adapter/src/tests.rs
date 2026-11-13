@@ -2,7 +2,7 @@ use crate::docking::{Panel, Workspace};
 use crate::menu::{self, Action};
 use crate::theme::{self, Brightness};
 use craft_menu::CommandRef;
-use craft_ui::docking::Node;
+use craft_ui::docking::{Node, Side};
 use craft_ui::docking::{DockArea, Hit};
 use craft_ui::layout::SplitSize;
 
@@ -116,11 +116,34 @@ fn report_panels_have_stable_default_locations() {
     assert_eq!(Panel::TimingPaths.label(), "Timing Paths");
     assert_eq!(Panel::PathInspector.id(), "pathInspector");
     let Some(Node::Split {
+        size: SplitSize::FixedFirst(left_width),
+        first: left,
+        second: rest,
+        ..
+    }) = &workspace.layout().root
+    else {
+        panic!("the hierarchy dock must reserve its width at the left");
+    };
+    assert_eq!(*left_width, crate::docking::HIERARCHY_WIDTH);
+    assert_eq!(*left_width, 400.0);
+    let Node::Dock {
+        side: Side::Start,
+        columns: left_columns,
+    } = left.as_ref()
+    else {
+        panic!("the left pane must be a Craft dock at the start side");
+    };
+    assert_eq!(left_columns.len(), 1);
+    assert!(!left_columns[0].iconic, "the hierarchy dock is not an icon rail");
+    assert_eq!(left_columns[0].width, 400.0);
+    assert_eq!(left_columns[0].groups.len(), 1);
+    assert_eq!(left_columns[0].groups[0].panels, vec![Panel::Hierarchy]);
+    let Node::Split {
         size: SplitSize::FixedSecond(338.0),
         first,
         second,
         ..
-    }) = &workspace.layout().root
+    } = rest.as_ref()
     else {
         panic!("the right dock must reserve its source width");
     };
@@ -139,7 +162,7 @@ fn report_panels_have_stable_default_locations() {
     let Node::Dock { columns, .. } = second.as_ref() else {
         panic!("right pane must be a Craft dock");
     };
-    assert_eq!(columns.len(), 2);
+    assert_eq!(columns.len(), 1, "Hierarchy moved to the left dock");
     assert!(!columns[0].iconic);
     assert_eq!(columns[0].width, 300.0);
     assert_eq!(columns[0].groups.len(), 1);
@@ -148,15 +171,6 @@ fn report_panels_have_stable_default_locations() {
         vec![Panel::Properties, Panel::Layers, Panel::PathInspector]
     );
     assert_eq!(columns[0].groups[0].active, 1);
-    assert!(columns[1].iconic);
-    assert_eq!(columns[1].width, 300.0);
-    assert_eq!(columns[1].iconic_width, Some(38.0));
-    assert_eq!(
-        columns[1].groups.len(),
-        1,
-        "the icon rail must not divide every icon"
-    );
-    assert_eq!(columns[1].groups[0].panels, vec![Panel::Hierarchy]);
 }
 
 #[test]
@@ -173,7 +187,7 @@ fn report_tabs_remain_visible_beside_craft_header_controls() {
     let input = egui::RawInput {
         screen_rect: Some(egui::Rect::from_min_size(
             egui::Pos2::ZERO,
-            egui::vec2(1_046.0, 760.0),
+            egui::vec2(1_446.0, 760.0),
         )),
         ..Default::default()
     };

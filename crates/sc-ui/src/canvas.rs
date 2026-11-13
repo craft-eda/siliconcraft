@@ -753,6 +753,15 @@ pub fn show(
             crate::tiles::DRC_GROUP
         });
     }
+    // The hierarchy colours: one group named by the state of the server.
+    c.core.set_lazy(
+        crate::tiles::HIER_GROUP,
+        crate::hier::tilelayer::group_name(&c.hier).as_deref(),
+    );
+    let hier = crate::hier::tilelayer::draw_params(&c.hier, &overlay_style, ppp as f32);
+    if hier.is_some() {
+        shown.push(crate::tiles::HIER_GROUP);
+    }
     c.core.set_groups(&shown);
     let plan = c.core.plan(&c.cam, view_px, ppp, now);
     // The markers in view are counted while they are drawn one by one.
@@ -863,6 +872,7 @@ pub fn show(
                 hatch: st.obstruction_alpha,
                 ctree,
                 drc,
+                hier,
             },
         ),
     ));
@@ -921,6 +931,7 @@ pub fn show(
         );
     }
     crate::ctree::tilelayer::over(&painter, rect, c, overlay_style);
+    crate::hier::tilelayer::over(&painter, rect, c, overlay_style);
     crate::drc::tilelayer::over(&painter, rect, c, overlay_style);
     let bin_hover = if drc_on && drc_bins {
         resp.hover_pos()
@@ -931,6 +942,15 @@ pub fn show(
     };
     crate::drc::tilelayer::follow_card(&mut c.drc, bin_hover);
     let _ = hud(ui, rect, c, overlay_style, plan.z);
+    // The hierarchy under the pointer: its cluster is asked for once per cell and shown as a tip.
+    let hovered_cell = if tool == Tool::Select && c.hier.picking() {
+        resp.hover_pos()
+            .and_then(|p| cell_row_at(c, rect, p, ppp, &plan))
+    } else {
+        None
+    };
+    c.hier.hover_cell(hovered_cell);
+    crate::hier::tilelayer::tip(ui, rect, c, overlay_style, resp.hover_pos());
     crate::netdraw::over(&painter, rect, c, overlay_style);
     crate::timing::view::over(&painter, rect, c, overlay_style);
     let instance_names = c.proj.instance_names && labels_active(plan.z, world.zmax, plan.sharp);
@@ -958,7 +978,8 @@ pub fn show(
         && resp.clicked()
         && let Some(p) = resp.interact_pointer_pos()
     {
-        do_pick(c, rect, p, ppp, &plan);
+        let mods = ctx.input(|i| i.modifiers);
+        do_pick(c, rect, p, ppp, &plan, mods);
     }
 
     state_banner(&painter, rect, c, &plan);
@@ -1009,6 +1030,18 @@ pub fn hud(
 ) -> Vec<Rect> {
     let mut flow = crate::kit::hud::Flow::new(rect);
     crate::ctree::tilelayer::legend(&ui.painter_at(rect), &mut flow, c, style);
+    {
+        let a = to_world(rect, &c.cam, rect.left_top());
+        let b = to_world(rect, &c.cam, rect.right_bottom());
+        let r = |v: f64| v.round().clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i32;
+        let view = [r(a[0].min(b[0])), r(a[1].min(b[1])), r(a[0].max(b[0])), r(a[1].max(b[1]))];
+        let die = c.die();
+        let fit = f64::from(view[0]) <= die[0]
+            && f64::from(view[1]) <= die[1]
+            && f64::from(view[2]) >= die[2]
+            && f64::from(view[3]) >= die[3];
+        crate::hier::tilelayer::hud(ui, &mut flow, c, style, view, fit);
+    }
     crate::drc::tilelayer::hud(ui, rect, &mut flow, c, style, z);
     flow.placed().to_vec()
 }
@@ -1452,8 +1485,21 @@ fn unselectable_under(
     clippy::many_single_char_names,
     reason = "c is the connection, p the pointer, w the world point"
 )]
-fn do_pick(c: &mut Connected, rect: Rect, p: Pos2, ppp: f64, plan: &Plan) {
+fn do_pick(c: &mut Connected, rect: Rect, p: Pos2, ppp: f64, plan: &Plan, mods: egui::Modifiers) {
     if crate::timing::view::pick(c, rect, p) {
+        return;
+    }
+    // With colours on the canvas a click picks the hierarchy of the cluster, Cmd-click adds it, Alt-click
+    // picks the cell. A click on no cell clears the selection of the hierarchies.
+    if c.hier.picking() && !mods.alt {
+        match cell_row_at(c, rect, p, ppp, plan) {
+            Some(row) => c.hier.pick_cell(row, mods.command),
+            None => {
+                if !mods.command {
+                    c.hier.clear_selection();
+                }
+            }
+        }
         return;
     }
     // The rule check layer is on top: a bin filters the list to its markers, a marker is picked.
@@ -1519,6 +1565,31 @@ fn do_pick(c: &mut Connected, rect: Rect, p: Pos2, ppp: f64, plan: &Plan) {
     c.props = None;
     c.highlight = None;
     c.links.clear();
+}
+
+/// The instance row of the cell under `p` that a click would pick, if any (instances and macros of
+/// the placement layers).
+fn cell_row_at(c: &mut Connected, rect: Rect, p: Pos2, ppp: f64, plan: &Plan) -> Option<u32> {
+    let w = to_world(rect, &c.cam, p);
+    let world = c.core.world();
+    let tol = 3.0 / (c.cam.scale * ppp);
+    let vis = c.visibility();
+    for d in plan.draws.iter().rev() {
+        let b = d.area.bounds(&world);
+        if w[0] < b[0] as f64 || w[0] >= b[2] as f64 || w[1] < b[1] as f64 || w[1] >= b[3] as f64 {
+            continue;
+        }
+        let Some(l) = c.core.loaded(d.group, d.source) else {
+            continue;
+        };
+        if let Some(f) = pick(&l.tile, w, tol, &|k| vis.pickable(d.group, k)) {
+            let (kind, row) = crate::tiles::describe(f.object);
+            if kind == "Instance" {
+                return Some(row);
+            }
+        }
+    }
+    None
 }
 
 /// Says in the corner what the connection and the content id are doing.

@@ -299,6 +299,7 @@ fn hierarchy(ui: &mut Ui, ct: &mut ClockTree) {
             natural: true,
             headerless: true,
             passive: false,
+            ..kit::table::Opts::default()
         },
         |i, c, ui| {
             let (node, depth) = &nodes[i];

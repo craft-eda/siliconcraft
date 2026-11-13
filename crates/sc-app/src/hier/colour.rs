@@ -49,8 +49,9 @@ pub enum Op {
     Set(u32, u8),
     /// Colour the children of `node`, the hues their siblings do not use first.
     Children(u32),
-    /// Clear all colours, then colour every node at the depth.
-    Depth(u32),
+    /// Colour every node at the depth: below the node (`Some`) after clearing the colours below it,
+    /// else of the whole tree after clearing every colour.
+    Depth(u32, Option<u32>),
     /// Clear the colour of `node`.
     Clear(u32),
     /// Clear the colours below `node`.
@@ -116,7 +117,34 @@ impl ColourState {
                     s.colours.insert(k, Colour { slot, hidden: false });
                 }
             }
-            Op::Depth(depth) => {
+            Op::Depth(depth, Some(n)) => {
+                node(n)?;
+                let end = h.end(n);
+                let reach = (n..end).map(|i| h.depth(i)).max().unwrap_or(0) - h.depth(n);
+                if depth == 0 || depth > reach {
+                    return Err(invalid(format!(
+                        "the node has levels 1 to {reach} below it, not {depth}"
+                    )));
+                }
+                s.colours.retain(|k, _| !(*k > n && *k < end));
+                let mut used = [0u32; SLOTS as usize];
+                for c in s.colours.values() {
+                    used[usize::from(c.slot)] += 1;
+                }
+                let mut at = vec![n];
+                for _ in 0..depth {
+                    at = at
+                        .iter()
+                        .flat_map(|&p| h.children(p, Sort::Area).iter().copied())
+                        .collect();
+                }
+                for k in at {
+                    let slot = (0..SLOTS).min_by_key(|i| used[usize::from(*i)]).unwrap_or(0);
+                    used[usize::from(slot)] += 1;
+                    s.colours.insert(k, Colour { slot, hidden: false });
+                }
+            }
+            Op::Depth(depth, None) => {
                 if depth == 0 || depth >= h.levels() {
                     return Err(invalid(format!(
                         "the hierarchy has levels 1 to {}, not {depth}",

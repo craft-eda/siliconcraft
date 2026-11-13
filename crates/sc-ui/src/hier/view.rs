@@ -1,0 +1,788 @@
+//! The hierarchy dock (the left dock of the mock-up View 7) and the Hierarchy card of Properties.
+//! It draws `Hier` with the kit and asks nothing: every click is a method of the model.
+
+#![allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_precision_loss,
+    clippy::cast_sign_loss,
+    reason = "screen points and small counts"
+)]
+
+use egui::text::{LayoutJob, TextFormat};
+use egui::{Color32, Pos2, RichText, Ui, Vec2};
+
+use super::wire::Sort;
+use super::{Hier, TreeRow};
+use crate::kit::controls::Swatch;
+use crate::kit::table::{Col, DENSE_ROW_HEIGHT, KvValue, Opts, Width};
+use crate::kit::tree::{PaletteAct, PaletteSpec, SlotKind};
+use crate::kit::{self, axis::group, mono, tokens};
+use crate::model::Connected;
+
+/// The twelve hues of the active theme.
+#[must_use]
+pub fn hues(ctx: &egui::Context) -> [Color32; 12] {
+    crate::view_style::overlay_style(ctx).series.hier
+}
+
+/// `text` as one line in the data font with the first place of `needle` marked.
+fn marked(text: &str, needle: Option<&str>, font: &egui::FontId, base: Color32, hit: Color32) -> LayoutJob {
+    let mut job = LayoutJob::default();
+    let plain = TextFormat::simple(font.clone(), base);
+    let found = needle.and_then(|n| {
+        let lower = text.to_lowercase();
+        // Only when lower casing kept the length, so the byte range is the same in the text.
+        (lower.len() == text.len()).then(|| lower.find(n)).flatten().map(|i| (i, i + n.len()))
+    });
+    match found {
+        Some((a, b)) if text.is_char_boundary(a) && text.is_char_boundary(b) => {
+            job.append(&text[..a], 0.0, plain.clone());
+            job.append(
+                &text[a..b],
+                0.0,
+                TextFormat {
+                    underline: egui::Stroke::new(1.0, hit),
+                    ..TextFormat::simple(font.clone(), hit)
+                },
+            );
+            job.append(&text[b..], 0.0, plain);
+        }
+        _ => job.append(text, 0.0, plain),
+    }
+    job
+}
+
+/// What a click in the table asks of the model, applied after the table is drawn.
+#[derive(Default)]
+struct Acts {
+    toggle: Option<u32>,
+    palette: Option<(u32, Pos2)>,
+    more: Option<Option<u32>>,
+    swallowed: bool,
+}
+
+/// The info line after the title: `i_cva6 cva6 · 7 levels`.
+fn info_lines(h: &Hier) -> Vec<String> {
+    match &h.top {
+        Some(t) => {
+            let mut v = vec![t.name.clone()];
+            if t.module != t.name {
+                v.push(t.module.clone());
+            }
+            v.push("·".to_owned());
+            v.push(format!("{} levels", t.levels));
+            v
+        }
+        None => vec!["Reading the hierarchy".to_owned()],
+    }
+}
+
+/// The head of the dock: the title, the info and the actions (Zoom to the selected hierarchies, More).
+fn head(ui: &mut Ui, h: &mut Hier) {
+    let mut zoom = false;
+    let mut menu = None;
+    let info = info_lines(h);
+    let selected = !h.colours.selection.is_empty();
+    kit::chip::panel_header(ui, "Hierarchy", None, &info, |ui| {
+        let more = kit::controls::icon_button(ui, "menu", "More", false, true);
+        menu = Some(more);
+        if kit::controls::icon_button(ui, "maximize", "Zoom to the selected hierarchies", false, selected)
+            .clicked()
+        {
+            zoom = true;
+        }
+    });
+    if zoom {
+        h.zoom_to_selected();
+    }
+    if let Some(r) = menu {
+        let levels = h.levels().unwrap_or(1);
+        let mut act: Option<u32> = None;
+        let mut collapse = false;
+        let mut copy = false;
+        egui::Popup::menu(&r).show(|ui| {
+            ui.set_min_width(190.0);
+            for d in 1..levels.min(7) {
+                if ui.button(format!("Expand to depth {d}")).clicked() {
+                    act = Some(d);
+                }
+            }
+            if ui.button("Collapse all").clicked() {
+                collapse = true;
+            }
+            ui.separator();
+            if ui.button("Copy hierarchy as text").clicked() {
+                copy = true;
+            }
+        });
+        if let Some(d) = act {
+            h.expand_to(d);
+        }
+        if collapse {
+            h.collapse_all();
+        }
+        if copy {
+            ui.ctx().copy_text(h.as_text());
+        }
+    }
+}
+
+/// The colour bar: `Colour by depth` with its number and Apply, `Clear colours`, `Legend`.
+fn colour_bar(ui: &mut Ui, h: &mut Hier) {
+    let t = tokens(ui.ctx());
+    egui::Frame::NONE
+        .inner_margin(egui::Margin::symmetric(10, 4))
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                ui.label(RichText::new("Colour by depth").color(t.text).size(12.0));
+                number_field(ui, "hier-depth", &mut h.depth_text);
+                let valid = h
+                    .depth_text
+                    .trim()
+                    .parse::<u32>()
+                    .is_ok_and(|d| d > 0 && h.levels().is_none_or(|l| d < l));
+                if kit::controls::button(ui, None, "Apply", valid).clicked() {
+                    let text = h.depth_text.clone();
+                    h.colour_depth_from(&text);
+                }
+                let (sep, _) = ui.allocate_exact_size(Vec2::new(1.0, 16.0), egui::Sense::hover());
+                ui.painter().vline(sep.center().x, sep.y_range(), egui::Stroke::new(1.0, t.divider));
+                if kit::controls::ghost_text_button(ui, "Clear colours", !h.colours.colours.is_empty())
+                    .clicked()
+                {
+                    h.clear_all();
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let icon = if h.legend_on { "eye" } else { "eye-off" };
+                    if kit::controls::ghost_button(ui, icon, "Legend", true)
+                        .on_hover_text("Show or hide the legend on the canvas")
+                        .clicked()
+                    {
+                        h.legend_on = !h.legend_on;
+                    }
+                });
+            });
+        });
+}
+
+/// A small number field in the data font on the input colour.
+pub fn number_field(ui: &mut Ui, id: &str, text: &mut String) -> egui::Response {
+    let t = tokens(ui.ctx());
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(34.0, 20.0), egui::Sense::hover());
+    let focused = ui.memory(|m| m.has_focus(ui.scope_id().with(id)));
+    ui.painter().rect(
+        rect,
+        egui::CornerRadius::same(4),
+        t.input,
+        egui::Stroke::new(1.0, if focused { t.accent } else { t.input_border }),
+        egui::StrokeKind::Inside,
+    );
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(Vec2::new(4.0, 0.0))));
+    child.add(
+        egui::TextEdit::singleline(text)
+            .id(ui.scope_id().with(id))
+            .font(mono(11.0))
+            .frame(egui::Frame::NONE)
+            .align(egui::Align2::CENTER_CENTER)
+            .desired_width(26.0),
+    )
+}
+
+/// The filter bar: the filter field, Sort with Name and Area, and the count.
+fn filter_bar(ui: &mut Ui, h: &mut Hier, now: f64) {
+    let t = tokens(ui.ctx());
+    egui::Frame::NONE
+        .inner_margin(egui::Margin::symmetric(10, 4))
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                let had = kit::layers::filter_had_focus(ui.ctx());
+                if kit::layers::filter_field(ui, &mut h.filter, "Filter by name", 150.0) {
+                    h.filter_changed(now);
+                }
+                if had && ui.input(|i| i.key_pressed(egui::Key::Enter)) && h.filtering() {
+                    h.select_matches();
+                }
+                ui.label(RichText::new("Sort").color(t.text_dim).size(12.0));
+                let mut ix = usize::from(h.sort == Sort::Area);
+                if kit::controls::segmented(ui, &["Name", "Area"], &mut ix).changed() {
+                    h.set_sort(if ix == 0 { Sort::Name } else { Sort::Area });
+                }
+                let count = h.count_text();
+                ui.add(
+                    egui::Label::new(RichText::new(count).color(t.text_dim).size(12.0)).truncate(),
+                );
+            });
+        });
+}
+
+/// The tree table.
+#[allow(clippy::too_many_lines, reason = "one closure per column of the table")]
+fn tree(ui: &mut Ui, h: &mut Hier, height: f32) {
+    let t = tokens(ui.ctx());
+    let hue = hues(ui.ctx());
+    let rows = h.rows();
+    let selection: std::collections::BTreeSet<u32> = h.colours.selection.iter().copied().collect();
+    let needle = h.needle();
+    let sort_area = h.sort == Sort::Area;
+    let cols = [
+        Col::new("", Width::Fixed(22.0)),
+        {
+            let c = Col::new("Instance · module", Width::Rest);
+            if sort_area { c } else { c.sorted() }
+        },
+        Col::new("Cells", Width::Fixed(56.0)).right(),
+        Col::new("Macros", Width::Fixed(50.0)).right(),
+        {
+            let c = Col::new("Area µm²", Width::Fixed(68.0)).right();
+            if sort_area { c.sorted() } else { c }
+        },
+        Col::new("%", Width::Fixed(46.0)).right(),
+    ];
+    let mut acts = Acts::default();
+    let is_sel = |i: usize| match rows.get(i) {
+        Some(TreeRow::Node { id, .. }) => selection.contains(id),
+        _ => false,
+    };
+    let palette_open = h.palette;
+    let out = {
+        let (w, _) = (ui.available_width(), ());
+        ui.allocate_ui_with_layout(
+            Vec2::new(w, height),
+            egui::Layout::top_down(egui::Align::Min),
+            |ui| {
+                kit::table::table_with(
+                    ui,
+                    "hier-tree",
+                    &cols,
+                    rows.len(),
+                    None,
+                    DENSE_ROW_HEIGHT,
+                    Opts {
+                        multi: Some(&is_sel),
+                        hover_tint: true,
+                        ..Opts::default()
+                    },
+                    |i, col, ui| {
+                        let row = &rows[i];
+                        match row {
+                            TreeRow::Node { id, depth, open, matched } => {
+                                let Some(n) = h.node(*id) else { return };
+                                let selected = selection.contains(id);
+                                match col {
+                                    0 => {
+                                        let shown = h.colour_of(*id);
+                                        let kind = match shown {
+                                            Some(s) if s.own(*id) => SlotKind::Own(hue[usize::from(s.slot) % 12]),
+                                            Some(s) => SlotKind::Inherited(
+                                                hue[usize::from(s.slot) % 12],
+                                                h.node(s.from).map_or_else(String::new, |f| f.name.clone()),
+                                            ),
+                                            None => SlotKind::Empty,
+                                        };
+                                        let hovered = ui
+                                            .input(|inp| inp.pointer.hover_pos())
+                                            .is_some_and(|p| {
+                                                ui.max_rect().y_range().contains(p.y)
+                                                    && ui.clip_rect().x_range().contains(p.x)
+                                            });
+                                        ui.add_space(4.0);
+                                        let r = kit::tree::slot(
+                                            ui,
+                                            ui.scope_id().with(("slot", *id)),
+                                            &kind,
+                                            selected || hovered,
+                                            palette_open == Some(*id),
+                                        );
+                                        if r.clicked() {
+                                            acts.palette = Some((*id, r.rect.left_bottom() + Vec2::new(-4.0, 4.0)));
+                                            acts.swallowed = true;
+                                        }
+                                    }
+                                    1 => {
+                                        kit::tree::guides(ui, *depth);
+                                        let tw = kit::tree::twist(
+                                            ui,
+                                            ui.scope_id().with(("twist", *id)),
+                                            *open,
+                                            n.children > 0,
+                                        );
+                                        if tw.clicked() {
+                                            acts.toggle = Some(*id);
+                                            acts.swallowed = true;
+                                        }
+                                        let dim = !*matched;
+                                        let ink = if selected {
+                                            t.text_strong
+                                        } else if dim {
+                                            t.text_dim
+                                        } else {
+                                            t.text
+                                        };
+                                        let job = marked(&n.name, needle.as_deref(), &mono(11.0), ink, t.text_strong);
+                                        ui.add(egui::Label::new(job).truncate()).on_hover_text(if n.path.is_empty() {
+                                            n.name.clone()
+                                        } else {
+                                            n.path.clone()
+                                        });
+                                        ui.add_space(7.0);
+                                        let job = marked(
+                                            &n.module,
+                                            needle.as_deref(),
+                                            &egui::FontId::proportional(11.5),
+                                            t.text_dim,
+                                            t.text,
+                                        );
+                                        ui.add(egui::Label::new(job).truncate());
+                                    }
+                                    2 => ui_num(ui, &group(n.cells), dim_of(*matched, &t)),
+                                    3 => {
+                                        if n.macros == 0 {
+                                            ui_num(ui, "·", t.text_dim);
+                                        } else {
+                                            ui_num(ui, &group(n.macros), dim_of(*matched, &t));
+                                        }
+                                    }
+                                    4 => ui_num(ui, &group(n.area.round() as u64), dim_of(*matched, &t)),
+                                    _ => kit::tree::share(ui, n.share, selected),
+                                }
+                            }
+                            TreeRow::More { parent, depth, loaded, total } => {
+                                if col == 1 {
+                                    kit::tree::guides(ui, *depth);
+                                    ui.add_space(kit::tree::TWIST);
+                                    ui.label(RichText::new(format!("{loaded} of {total} loaded")).color(t.text_dim).size(11.5));
+                                    ui.add_space(8.0);
+                                    let n = (*total - *loaded).min(super::wire::PAGE);
+                                    if kit::tree::link(ui, &format!("Show next {}", (*total - *loaded).min(n.max(1)))).clicked() {
+                                        acts.more = Some(Some(*parent));
+                                        acts.swallowed = true;
+                                    }
+                                }
+                            }
+                            TreeRow::Loading { parent, depth } => {
+                                if col == 1 {
+                                    kit::tree::guides(ui, *depth);
+                                    ui.add_space(kit::tree::TWIST);
+                                    let (r, _) = ui.allocate_exact_size(Vec2::splat(10.0), egui::Sense::hover());
+                                    kit::layers::spinner(ui, r.center(), 4.0, t.text_dim);
+                                    ui.add_space(6.0);
+                                    let name = h.node(*parent).map_or("", |n| n.name.as_str());
+                                    ui.label(
+                                        RichText::new(format!("Loading children of {name}…"))
+                                            .color(t.text_dim)
+                                            .size(11.5),
+                                    );
+                                }
+                            }
+                            TreeRow::MoreMatches { remaining } => {
+                                if col == 1 {
+                                    ui.add_space(kit::tree::TWIST + kit::tree::GUIDE);
+                                    let text = match remaining {
+                                        Some(n) if *n > 0 => format!("{} more matches", group(*n)),
+                                        _ => "More matches".to_owned(),
+                                    };
+                                    ui.label(RichText::new(text).color(t.text_dim).size(11.5));
+                                    ui.add_space(8.0);
+                                    if kit::tree::link(ui, &format!("Show next {}", super::wire::PAGE)).clicked() {
+                                        acts.more = Some(None);
+                                        acts.swallowed = true;
+                                    }
+                                }
+                            }
+                        }
+                    },
+                )
+            },
+        )
+        .inner
+    };
+    if let Some(id) = acts.toggle {
+        h.toggle(id);
+    }
+    if let Some((id, at)) = acts.palette {
+        if h.palette == Some(id) {
+            h.palette = None;
+        } else {
+            h.palette = Some(id);
+            h.palette_at = [at.x, at.y];
+        }
+    }
+    if let Some(p) = acts.more {
+        h.show_more(p);
+    }
+    if !acts.swallowed {
+        if let (Some(i), TreeRow::Node { id, .. }) =
+            (out.double, out.double.and_then(|i| rows.get(i)).cloned().unwrap_or(TreeRow::MoreMatches { remaining: None }))
+        {
+            let _ = i;
+            h.double_click(id);
+        } else if let Some(i) = out.clicked
+            && let Some(TreeRow::Node { id, .. }) = rows.get(i)
+        {
+            h.click(*id, out.mods.command);
+        }
+    }
+}
+
+fn dim_of(matched: bool, t: &sc_craft_adapter::theme::Tokens) -> Color32 {
+    if matched { t.text } else { t.text_dim }
+}
+
+fn ui_num(ui: &mut Ui, text: &str, color: Color32) {
+    ui.add(egui::Label::new(RichText::new(text).font(mono(11.0)).color(color)).selectable(false));
+}
+
+/// The pager line: what is selected and its actions.
+fn pager(ui: &mut Ui, h: &mut Hier) {
+    let t = tokens(ui.ctx());
+    let n = h.colours.selection.len();
+    let cells = group(h.selected_cells());
+    let filtering = h.filtering();
+    let mut act = 0;
+    kit::tree::pager(
+        ui,
+        |ui| {
+            if n == 0 {
+                if filtering {
+                    ui.label(RichText::new("Enter selects every match").color(t.text_dim).size(12.0));
+                } else {
+                    ui.label(RichText::new("Nothing selected").color(t.text_dim).size(12.0));
+                }
+            } else {
+                ui.label(RichText::new(format!("{n} selected ·")).color(t.text).size(12.0));
+                ui.add(egui::Label::new(RichText::new(cells).font(mono(11.0)).color(t.text)));
+                ui.label(RichText::new("cells").color(t.text).size(12.0));
+            }
+        },
+        |ui| {
+            match n {
+                0 => {
+                    if !filtering {
+                        ui.label(
+                            RichText::new("Double-click to zoom to a hierarchy")
+                                .color(t.text_dim)
+                                .size(12.0),
+                        );
+                    }
+                }
+                1 => {
+                    if kit::controls::ghost_text_button(ui, "Clear selection", true).clicked() {
+                        act = 1;
+                    }
+                }
+                _ => {
+                    if kit::controls::ghost_button(ui, "maximize", "Zoom to", true).clicked() {
+                        act = 2;
+                    }
+                }
+            };
+        },
+    );
+    match act {
+        1 => h.clear_selection(),
+        2 => h.zoom_to_selected(),
+        _ => {}
+    }
+}
+
+/// The palette popover of the open node.
+fn palette(ctx: &egui::Context, h: &mut Hier) {
+    let Some(id) = h.palette else { return };
+    let Some(n) = h.node(id).cloned() else {
+        h.palette = None;
+        return;
+    };
+    let hue = hues(ctx);
+    let used = h.used_slots();
+    let mut depth = std::mem::take(&mut h.palette_depth);
+    let act = kit::tree::palette(
+        ctx,
+        Pos2::new(h.palette_at[0], h.palette_at[1]),
+        PaletteSpec {
+            title: &n.name,
+            current: h.own_slot(id),
+            used: &used,
+            children: n.children,
+            depth: &mut depth,
+            hues: &hue,
+        },
+    );
+    let text = depth.clone();
+    h.palette_depth = depth;
+    match act {
+        PaletteAct::None => return,
+        PaletteAct::Pick(s) => h.set_colour(id, s),
+        PaletteAct::Clear => h.clear_colour(id),
+        PaletteAct::Children => h.colour_children(id),
+        PaletteAct::DepthBelow => {
+            if !h.colour_depth_below(id, &text) {
+                return;
+            }
+        }
+        PaletteAct::ClearBelow => h.clear_below(id),
+        PaletteAct::Close => {}
+    }
+    h.palette = None;
+}
+
+/// The dock: head, colour bar, filter bar, tree and pager.
+pub fn panel(ui: &mut Ui, c: &mut Connected) {
+    let now = c.clock;
+    dock(ui, &mut c.hier, now);
+}
+
+/// The dock of a model at `now`.
+pub fn dock(ui: &mut Ui, h: &mut Hier, now: f64) {
+    h.touch(now);
+    head(ui, h);
+    if let Some(e) = h.error.clone() {
+        ui.label(RichText::new(e).color(tokens(ui.ctx()).text_dim).size(11.5));
+    }
+    colour_bar(ui, h);
+    filter_bar(ui, h, now);
+    let pager_h = 31.0;
+    let height = (ui.available_height() - pager_h).max(60.0);
+    tree(ui, h, height);
+    pager(ui, h);
+    palette(ui.ctx(), h);
+}
+
+// ---- Properties ----
+
+/// The text of an area: `72 800 µm²`.
+fn area_text(a: f64) -> String {
+    format!("{} µm²", group(a.round() as u64))
+}
+
+/// A length in µm with one decimal and grouped thousands.
+fn um(v: f64) -> String {
+    let neg = v < 0.0;
+    let whole = v.abs().trunc() as u64;
+    let tenth = ((v.abs() - v.abs().trunc()) * 10.0).round() as u64;
+    let (whole, tenth) = if tenth == 10 { (whole + 1, 0) } else { (whole, tenth) };
+    format!("{}{}.{}", if neg { "-" } else { "" }, group(whole), tenth)
+}
+
+fn section(ui: &mut Ui, title: &str, right: &str) {
+    let t = tokens(ui.ctx());
+    ui.add_space(8.0);
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(title).color(t.text_strong).size(12.0));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.label(RichText::new(right).color(t.text_dim).font(mono(11.0)));
+        });
+    });
+}
+
+/// The Hierarchy card of the Properties dock for the selected hierarchy; false when no hierarchy
+/// is selected.
+#[allow(clippy::too_many_lines, reason = "one card: the rows, the timing, the areas, the actions")]
+pub fn properties(ui: &mut Ui, c: &mut Connected) -> bool {
+    if c.hier.colours.selection.is_empty() {
+        return false;
+    }
+    let t = tokens(ui.ctx());
+    let hue = hues(ui.ctx());
+    let dbu = crate::drc::view::dbu_of(c);
+    let Some(d) = c.hier.selected_one().and(c.hier.details.clone()) else {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Hierarchy").strong().color(t.text_strong));
+        });
+        if c.hier.colours.selection.len() > 1 {
+            ui.label(
+                RichText::new(format!(
+                    "{} hierarchies selected, {} cells",
+                    c.hier.colours.selection.len(),
+                    group(c.hier.selected_cells())
+                ))
+                .color(t.text),
+            );
+        } else {
+            ui.weak("Loading the hierarchy...");
+        }
+        return true;
+    };
+    let n = &d.node;
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("Hierarchy").strong().color(t.text_strong));
+        ui.label(RichText::new(&n.module).font(mono(11.0)).color(t.text_dim));
+    });
+    let levels = c.hier.levels().unwrap_or(0);
+    let _ = levels;
+    let shown = c.hier.colour_of(n.id);
+    let colour = match shown {
+        Some(s) => {
+            let from = c.hier.node(s.from).map_or_else(String::new, |f| f.name.clone());
+            KvValue::Swatch(
+                Swatch::Fill(hue[usize::from(s.slot) % 12]),
+                if s.own(n.id) { "own colour".to_owned() } else { format!("inherited from {from}") },
+            )
+        }
+        None => KvValue::Text("none".to_owned()),
+    };
+    let path = if n.path.is_empty() { n.name.clone() } else { n.path.clone() };
+    let top = c.hier.top.as_ref().map_or_else(String::new, |t| t.name.clone());
+    let full = if n.path.is_empty() { top } else { format!("{top}/{path}") };
+    let mut rows: Vec<(&str, KvValue)> = vec![
+        ("Path", KvValue::Text(full.clone())),
+        ("Module", KvValue::Text(n.module.clone())),
+        (
+            "Depth",
+            KvValue::Text(if n.children == 0 {
+                format!("{} · leaf module", n.depth)
+            } else {
+                n.depth.to_string()
+            }),
+        ),
+        ("Cells", KvValue::Text(group(n.cells))),
+        ("Macros", KvValue::Text(group(n.macros))),
+        (
+            "Area",
+            KvValue::Text(format!(
+                "{} · {}% of the design",
+                area_text(n.area),
+                kit::tree::share_text(n.share)
+            )),
+        ),
+    ];
+    if let Some(b) = n.bbox {
+        let (w, h) = (f64::from(b[2] - b[0]) / dbu, f64::from(b[3] - b[1]) / dbu);
+        rows.push(("Bounding box", KvValue::Text(format!("{} × {} µm", um(w), um(h)))));
+        rows.push((
+            "Origin · µm",
+            KvValue::Text(format!("{}, {}", um(f64::from(b[0]) / dbu), um(f64::from(b[1]) / dbu))),
+        ));
+    }
+    if let Some(u) = n.utilisation {
+        rows.push(("Utilisation", KvValue::Text(format!("{u:.1}% of the bounding box"))));
+    }
+    rows.push(("Colour", colour));
+    let _ = kit::table::key_values_rich(ui, "hier-card", &rows, None);
+    // Timing.
+    let version = c
+        .timing
+        .state
+        .as_ref()
+        .filter(|s| s.state == "ready")
+        .and_then(|s| s.version)
+        .map_or_else(String::new, |v| format!(" · v{v}"));
+    match c.hier.slack {
+        Some((id, Some(s))) if id == n.id => {
+            section(ui, "Timing in this hierarchy", &format!("setup{version}"));
+            let alert = crate::view_style::overlay_style(ui.ctx()).alert;
+            let worst = s.setup.worst.map_or_else(
+                || KvValue::Text("none".to_owned()),
+                |w| {
+                    if w < 0.0 {
+                        KvValue::Bad(format!("{:.3} ns", w / 1000.0), String::new())
+                    } else {
+                        KvValue::Text(format!("{:.3} ns", w / 1000.0))
+                    }
+                },
+            );
+            let _ = alert;
+            let t_rows = [
+                ("Worst slack", worst),
+                (
+                    "Failing",
+                    KvValue::Text(format!(
+                        "{} endpoint{} of {}",
+                        group(s.setup.failing),
+                        if s.setup.failing == 1 { "" } else { "s" },
+                        group(s.setup.timed)
+                    )),
+                ),
+            ];
+            let _ = kit::table::key_values_rich(ui, "hier-timing", &t_rows, None);
+        }
+        Some((id, None)) if id == n.id => {
+            section(ui, "Timing in this hierarchy", "");
+            let _ = kit::table::key_values(ui, "hier-timing", &[("Worst slack", "not run")], None);
+        }
+        _ => {
+            section(ui, "Timing in this hierarchy", "");
+            ui.weak("Reading the timing...");
+        }
+    }
+    // Area by function.
+    section(ui, "Cell area by function", "µm²");
+    let total: f64 = n.by_function.iter().sum();
+    let fr = |v: f64| if total > 0.0 { (v / total) as f32 } else { 0.0 };
+    let bars = [
+        kit::bars::BarRow {
+            label: "seq".to_owned(),
+            value: group(n.by_function[0].round() as u64),
+            fraction: fr(n.by_function[0]),
+            color: t.text,
+            off: false,
+        },
+        kit::bars::BarRow {
+            label: "comb".to_owned(),
+            value: group(n.by_function[2].round() as u64),
+            fraction: fr(n.by_function[2]),
+            color: t.text,
+            off: false,
+        },
+        kit::bars::BarRow {
+            label: "buf".to_owned(),
+            value: group(n.by_function[1].round() as u64),
+            fraction: fr(n.by_function[1]),
+            color: t.text_dim,
+            off: true,
+        },
+    ];
+    kit::bars::bar_list(ui, &bars);
+    ui.add_space(8.0);
+    let (mut zoom, mut colour, mut copy) = (false, None, false);
+    ui.horizontal(|ui| {
+        if kit::controls::button(ui, Some("maximize"), "Zoom to", true).clicked() {
+            zoom = true;
+        }
+        let r = kit::controls::button(ui, None, "Colour…", true);
+        if r.clicked() {
+            colour = Some(r.rect.left_bottom());
+        }
+        if kit::controls::button(ui, Some("copy"), "Copy path", true).clicked() {
+            copy = true;
+        }
+    });
+    if zoom {
+        c.hier.zoom_to_selected();
+    }
+    if let Some(at) = colour {
+        c.hier.palette = Some(n.id);
+        c.hier.palette_at = [at.x, at.y + 4.0];
+    }
+    if copy {
+        ui.ctx().copy_text(full);
+    }
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_length_has_one_decimal_and_grouped_thousands() {
+        assert_eq!(um(296.44), "296.4");
+        assert_eq!(um(1042.64), format!("{}.6", group(1042)));
+        assert_eq!(um(9.96), "10.0");
+    }
+
+    #[test]
+    fn the_first_place_of_the_needle_is_marked() {
+        let font = egui::FontId::monospace(11.0);
+        let job = marked("gen_sram[0]", Some("sram"), &font, Color32::GRAY, Color32::WHITE);
+        assert_eq!(job.text, "gen_sram[0]");
+        assert_eq!(job.sections.len(), 3);
+        assert!(job.sections[1].format.underline.width > 0.0, "the match is underlined");
+        assert!(job.sections[0].format.underline.width == 0.0);
+        let none = marked("alu", Some("sram"), &font, Color32::GRAY, Color32::WHITE);
+        assert_eq!(none.sections.len(), 1);
+    }
+}

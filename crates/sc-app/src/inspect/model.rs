@@ -357,6 +357,12 @@ pub const FIELDS: &[FieldDef] = &[
     ),
     f(
         Kind::HierNode,
+        "levels",
+        FieldType::Int,
+        "The levels of the hierarchy: the depth of its deepest node plus one; the same on every node.",
+    ),
+    f(
+        Kind::HierNode,
         "children",
         FieldType::Int,
         "The number of nodes directly below.",

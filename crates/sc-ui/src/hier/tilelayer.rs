@@ -1,0 +1,176 @@
+//! The hierarchy layer on the canvas: the name of its tile group, what the GPU draws it with, the
+//! outline and label of the selected hierarchies, the tip of the hierarchy under the pointer and the
+//! legend of the colours.
+
+use egui::{Color32, Pos2, Rect, Vec2};
+
+use super::{Hier, Uncoloured};
+use crate::kit::hud::Flow;
+use crate::kit::overlay::Overlay;
+use crate::kit::tree::LegendRow;
+use crate::kit::{axis::group, mono, tokens};
+use crate::model::Connected;
+use crate::tiles::gpu::HierDraw;
+use crate::view_style::{HIER_FILL, HIER_RASTER, OverlayStyle};
+
+/// The strength the layout is dimmed with when the uncoloured cells are dimmed.
+pub const LAYOUT_DIM: f32 = 0.55;
+/// The strength of the cells outside the selection.
+pub const SELECTION_DIM: f32 = 0.6;
+
+/// The tile group of the state of the server: `hier-<digest>`; none while nothing is coloured or
+/// selected.
+#[must_use]
+pub fn group_name(h: &Hier) -> Option<String> {
+    let d = &h.colours.digest;
+    (!d.is_empty() && d != "0").then(|| format!("hier-{d}"))
+}
+
+fn straight(c: Color32, alpha: f32) -> [f32; 4] {
+    [
+        f32::from(c.r()) / 255.0,
+        f32::from(c.g()) / 255.0,
+        f32::from(c.b()) / 255.0,
+        alpha,
+    ]
+}
+
+/// What the GPU draws the layer with this frame, if it is on: the twelve hues, the selection
+/// colour, the dimming, and the opacity of the layer.
+#[must_use]
+pub fn draw_params(h: &Hier, style: &OverlayStyle, ppp: f32) -> Option<HierDraw> {
+    group_name(h)?;
+    let k = f32::from(h.opacity) / 60.0;
+    let mut colors = vec![[0.0; 4]];
+    colors.extend(style.series.hier.iter().map(|c| straight(*c, 1.0)));
+    colors.push(straight(style.selection, 1.0));
+    colors.push(straight(style.back, SELECTION_DIM));
+    Some(HierDraw {
+        colors,
+        fill_alpha: (HIER_FILL * k).clamp(0.0, 1.0),
+        raster_alpha: (HIER_RASTER * k).clamp(0.0, 1.0),
+        min_px: 1.5 * ppp,
+        line_px: ppp.max(1.0),
+        layout_dim: if h.uncoloured == Uncoloured::Dimmed && !h.colours.colours.is_empty() {
+            straight(style.back, LAYOUT_DIM)
+        } else {
+            [0.0; 4]
+        },
+    })
+}
+
+/// Over the layout: the box of each selected hierarchy dashed in the selection colour with its
+/// label `<instance> · <module> · <cells> cells`.
+pub fn over(painter: &egui::Painter, rect: Rect, c: &Connected, style: OverlayStyle) {
+    let h = &c.hier;
+    let ov = Overlay::new(painter, style);
+    for id in &h.colours.selection {
+        let Some(n) = h.node(*id) else { continue };
+        let Some(b) = n.bbox.and_then(|b| crate::canvas::rect_of(rect, &c.cam, b)) else {
+            continue;
+        };
+        ov.bbox(b.expand(2.0), Some(style.selection));
+        let text = format!("{} · {} · {} cells", n.name, n.module, group(n.cells));
+        let w = painter
+            .layout_no_wrap(text.clone(), mono(10.0), style.selection)
+            .size()
+            .x
+            + 8.0;
+        let x = b.left().clamp(rect.left() + 4.0, (rect.right() - w - 4.0).max(rect.left()));
+        let y = (b.top() - 22.0).max(rect.top() + 4.0);
+        let _ = ov.label(Pos2::new(x, y), &text, Some(style.selection));
+    }
+}
+
+/// The tip of the hierarchy under the pointer: its instance, module, cells and share of the area,
+/// and what a click does.
+pub fn tip(ui: &egui::Ui, rect: Rect, c: &Connected, style: OverlayStyle, pointer: Option<Pos2>) {
+    let Some(p) = pointer.filter(|p| rect.contains(*p)) else {
+        return;
+    };
+    let Some((_, node)) = c.hier.hover else { return };
+    let Some(n) = c.hier.node(node) else { return };
+    let tok = tokens(ui.ctx());
+    let lines = [
+        (format!("{}  {}", n.name, n.module), true),
+        (
+            format!("cells {}  area {}%", group(n.cells), crate::kit::tree::share_text(n.share)),
+            false,
+        ),
+        ("Click to select · Cmd-click to add".to_owned(), false),
+    ];
+    let font = mono(11.0);
+    let mut w: f32 = 0.0;
+    for (t, _) in &lines {
+        w = w.max(ui.painter().layout_no_wrap(t.clone(), font.clone(), tok.text).size().x);
+    }
+    let size = Vec2::new(w + 16.0, 8.0 + lines.len() as f32 * 15.0);
+    let at = Pos2::new(
+        (p.x + 14.0).min(rect.right() - size.x - 4.0).max(rect.left() + 4.0),
+        (p.y + 14.0).min(rect.bottom() - size.y - 4.0).max(rect.top() + 4.0),
+    );
+    let r = Rect::from_min_size(at, size);
+    let painter = ui.painter_at(rect);
+    painter.rect(
+        r,
+        4.0,
+        style.back.gamma_multiply(0.94),
+        egui::Stroke::new(1.0, tok.divider),
+        egui::StrokeKind::Inside,
+    );
+    for (i, (t, strong)) in lines.iter().enumerate() {
+        painter.text(
+            Pos2::new(r.left() + 8.0, r.top() + 4.0 + i as f32 * 15.0 + 7.5),
+            egui::Align2::LEFT_CENTER,
+            t,
+            font.clone(),
+            if *strong {
+                tok.text_strong
+            } else if i == 2 {
+                tok.text_dim
+            } else {
+                tok.text
+            },
+        );
+    }
+}
+
+/// The legend of the colours in the HUD flow, when it is on and something is coloured. `view` is the
+/// box of the canvas in DBU and `fit` whether the whole die is in it.
+pub fn hud(ui: &egui::Ui, flow: &mut Flow, c: &Connected, style: OverlayStyle, view: [i32; 4], fit: bool) {
+    if !c.hier.legend_on {
+        return;
+    }
+    let Some(l) = c.hier.legend(Some(view), fit) else {
+        return;
+    };
+    let tok = tokens(ui.ctx());
+    let hue = style.series.hier;
+    let mut rows: Vec<LegendRow> = l
+        .rows
+        .iter()
+        .map(|(slot, label, value)| LegendRow {
+            colour: Some(hue[usize::from(*slot) % 12]),
+            label: label.clone(),
+            value: value.clone(),
+        })
+        .collect();
+    if let Some((label, value)) = l.own {
+        rows.push(LegendRow {
+            colour: None,
+            label,
+            value,
+        });
+    }
+    let _ = crate::kit::tree::legend(
+        ui.painter(),
+        flow,
+        "Hierarchy colours",
+        &l.subtitle,
+        &rows,
+        tok.text,
+        tok.text_dim,
+        style.back,
+        tok.divider,
+    );
+}

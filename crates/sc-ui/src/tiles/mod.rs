@@ -223,12 +223,14 @@ pub const CTREE_GROUP: u16 = u16::MAX - 1;
 pub const DRC_GROUP: u16 = u16::MAX - 2;
 /// The group of the bins of the rule check layer, `drcbin-<scope>-<build>`.
 pub const DRC_BIN_GROUP: u16 = u16::MAX - 3;
+/// The group of the hierarchy colour layer, `hier-<digest>` on the tile route.
+pub const HIER_GROUP: u16 = u16::MAX - 4;
 
 /// Whether `group` is built on request by the server (a name on the tile route), not a group of
 /// the archive.
 #[must_use]
 pub fn is_lazy(group: u16) -> bool {
-    matches!(group, CTREE_GROUP | DRC_GROUP | DRC_BIN_GROUP)
+    matches!(group, CTREE_GROUP | DRC_GROUP | DRC_BIN_GROUP | HIER_GROUP)
 }
 
 /// The paint order of a group: the placement layers first, then the technology layers from the
@@ -240,6 +242,9 @@ pub fn group_rank(group: u16) -> u32 {
     } else if group == DRC_GROUP || group == DRC_BIN_GROUP {
         // The markers lie over every other layer, the clock tree included.
         u32::from(u16::MAX) + 1
+    } else if group == HIER_GROUP {
+        // The colours of the hierarchy lie over the layout and its technology layers.
+        u32::from(u16::MAX)
     } else {
         1 + u32::from(group)
     }
@@ -258,7 +263,11 @@ pub fn loaded_size(l: &Loaded) -> usize {
         2 * (d.markers.len() + d.bins.len()) * 24
             + d.bins.iter().map(|b| b.counts.len() * 8).sum::<usize>()
     });
-    loaded_bytes(&l.tile) + ct + drc
+    let hier = l
+        .hier
+        .as_ref()
+        .map_or(0, |h| 2 * (h.cells.len() + h.bins.len()) * 24);
+    loaded_bytes(&l.tile) + ct + drc + hier
 }
 
 /// A tile of the offscreen cache accounting: bytes of decoded data plus the same again on the GPU.
@@ -912,6 +921,7 @@ impl Core {
                     tile,
                     ctree: None,
                     drc: None,
+                    hier: None,
                 });
                 self.active.put((group, id), Entry::Loaded(l), true);
             }

@@ -15,6 +15,7 @@
 //! - `layers`: the parts of the Layers panel (toggles, row grid, slider, filter field, chips).
 //! - `pattern`: the pattern swatch of a layer.
 //! - `table`: tables on `egui_extras::TableBuilder`.
+//! - `tree`: the parts of the hierarchy browser (guides, colour slot, share bar, pager, palette, legend).
 //! - `overlay`: the canvas overlay primitives, each with one style of `view_style`.
 //!
 //! Colours come from the chrome tokens of the docking adapter (`install`) and from the tokens of
@@ -35,6 +36,7 @@ pub mod pattern;
 pub mod status_bar;
 pub mod table;
 pub mod timeline;
+pub mod tree;
 
 use egui::{Context, Id};
 use sc_craft_adapter::theme::{self, Brightness, Tokens};

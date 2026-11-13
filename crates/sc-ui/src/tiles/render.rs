@@ -279,6 +279,7 @@ fn render_with(
             layout_dim: [0.5, 0.5, 0.5, 0.5],
         }),
         drc: drc_draw,
+        hier: None,
         center: cam.center,
         origin_px: [0.0, 0.0],
     };

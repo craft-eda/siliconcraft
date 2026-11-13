@@ -16,7 +16,7 @@ use std::sync::mpsc::Receiver;
 use sc_tiles::TileId;
 use serde_json::Value;
 
-use crate::client::{Entry, Props};
+use crate::client::Props;
 use crate::highlight::{self, Highlight};
 use crate::session::{LocalSpec, RemoteSpec, RemoteStart, Req, Resp, Session};
 use crate::tiles::{
@@ -54,54 +54,6 @@ fn table_notes(meta: &crate::tiles::ClientMeta) -> Vec<String> {
         .collect()
 }
 
-/// A node of the hierarchy tree.
-#[derive(Default, Clone)]
-pub struct Node {
-    /// The children loaded so far.
-    pub items: Vec<Entry>,
-    /// The cursor of the next page.
-    pub next: Option<u64>,
-    /// True while a page is on its way.
-    pub loading: bool,
-    /// True once a page has arrived.
-    pub loaded: bool,
-}
-
-/// The state of the search box.
-#[derive(Default)]
-pub struct Search {
-    /// The text.
-    pub text: String,
-    /// The text of the last request.
-    pub asked: String,
-    /// The rows.
-    pub items: Vec<Entry>,
-    /// The work budget cut the last search: a better match may be missing.
-    pub cut: bool,
-    /// The number of the last request; an older answer is dropped.
-    pub seq: u64,
-    /// When the text was last edited, in seconds of the frame clock: the search runs once the
-    /// text has been still for a moment.
-    pub edited: Option<f64>,
-    /// True while an answer is on its way.
-    pub loading: bool,
-    /// The last error.
-    pub error: Option<String>,
-}
-
-impl Search {
-    /// The box was cleared: the results go, and an answer still in flight for the text before is
-    /// dropped when it arrives (its sequence is stale).
-    pub fn clear_results(&mut self) {
-        self.items.clear();
-        self.cut = false;
-        self.error = None;
-        self.asked.clear();
-        self.loading = false;
-        self.seq += 1;
-    }
-}
-
 /// What the user picked on the canvas or in a list.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Pick {
@@ -116,8 +68,6 @@ pub struct Pick {
 /// What an answer is for.
 enum Wait {
     Props,
-    Search(u64),
-    Tree(Option<(String, u32)>),
     NetLookup(String),
     Net,
     NetPoints {
@@ -137,6 +87,7 @@ enum Wait {
     Timing,
     Ctree,
     Drc,
+    Hier,
     /// An object asked for by its reference: its kind and full name.
     RefLookup(String, String),
 }
@@ -151,6 +102,8 @@ pub enum PropsOwner {
     ClockTree,
     /// A marker of the rule check.
     Marker,
+    /// A hierarchy of the hierarchy browser.
+    Hierarchy,
 }
 
 /// An open design: the session, the tiles and the state of the panels.
@@ -197,14 +150,12 @@ pub struct Connected {
     pub ctree: crate::ctree::ClockTree,
     /// The DRC panel: the check, the list, the picked marker.
     pub drc: crate::drc::Drc,
+    /// The hierarchy browser: the tree, the filter, the colours and the selection.
+    pub hier: crate::hier::Hier,
     /// The number of the last selection on the canvas (`crate::slot::next_selection`).
     pub canvas_at: u64,
     /// The size of the canvas in points, as of the last frame (for "zoom to").
     pub canvas_px: [f32; 2],
-    /// The hierarchy, by parent.
-    pub tree: HashMap<Option<(String, u32)>, Node>,
-    /// The search box.
-    pub search: Search,
     /// The text of the console line.
     pub console: String,
     /// The lines of the console.
@@ -299,10 +250,9 @@ impl Connected {
             timing: crate::timing::Timing::new(&meta.cid),
             ctree: crate::ctree::ClockTree::new(&meta.cid),
             drc: crate::drc::Drc::new(&meta.cid),
+            hier: crate::hier::Hier::new(&meta.cid),
             canvas_at: 0,
             canvas_px: [0.0, 0.0],
-            tree: HashMap::new(),
-            search: Search::default(),
             console: String::new(),
             output: Vec::new(),
             errors: Vec::new(),
@@ -313,7 +263,6 @@ impl Connected {
             clock: 0.0,
         };
         c.apply_layers();
-        c.ask_tree(None);
         c
     }
 
@@ -357,6 +306,11 @@ impl Connected {
         self.send(Req::Drc(ask), Wait::Drc);
     }
 
+    /// Sends a request of the hierarchy browser to the session threads.
+    pub fn send_hier(&mut self, ask: crate::hier::Ask) {
+        self.send(Req::Hier(ask), Wait::Hier);
+    }
+
     /// What owns the Properties dock: the last thing selected.
     #[must_use]
     pub fn props_owner(&self) -> PropsOwner {
@@ -370,7 +324,14 @@ impl Connected {
         } else {
             0
         };
-        if mk > ct.max(self.canvas_at) {
+        let hi = if self.hier.colours.selection.is_empty() {
+            0
+        } else {
+            self.hier.selected_at
+        };
+        if hi > mk.max(ct).max(self.canvas_at) {
+            PropsOwner::Hierarchy
+        } else if mk > ct.max(self.canvas_at) {
             PropsOwner::Marker
         } else if ct > self.canvas_at {
             PropsOwner::ClockTree
@@ -401,70 +362,6 @@ impl Connected {
                 exact: true,
             },
             Wait::RefLookup(kind.to_owned(), name.to_owned()),
-        );
-    }
-
-    /// Asks for the children of `parent` (`None`: the top), from the first page.
-    pub fn ask_tree(&mut self, parent: Option<(String, u32)>) {
-        let node = self.tree.entry(parent.clone()).or_default();
-        if node.loading {
-            return;
-        }
-        node.loading = true;
-        let cid = self.cid();
-        self.send(
-            Req::Hierarchy {
-                cid,
-                parent: parent.clone(),
-                after: 0,
-            },
-            Wait::Tree(parent),
-        );
-    }
-
-    /// Asks for the next page of the children of `parent`.
-    pub fn more_tree(&mut self, parent: Option<(String, u32)>) {
-        let Some(node) = self.tree.get_mut(&parent) else {
-            return;
-        };
-        let Some(after) = node.next else { return };
-        if node.loading {
-            return;
-        }
-        node.loading = true;
-        let cid = self.cid();
-        self.send(
-            Req::Hierarchy {
-                cid,
-                parent: parent.clone(),
-                after,
-            },
-            Wait::Tree(parent),
-        );
-    }
-
-    /// Runs the search of the text in the box: the best matches, not pages.
-    pub fn run_search(&mut self) {
-        self.search.edited = None;
-        let q = self.search.text.trim().to_owned();
-        if q.is_empty() {
-            self.search.clear_results();
-            return;
-        }
-        self.search.items.clear();
-        self.search.cut = false;
-        self.search.error = None;
-        self.search.asked.clone_from(&q);
-        self.search.loading = true;
-        self.search.seq += 1;
-        let (cid, seq) = (self.cid(), self.search.seq);
-        self.send(
-            Req::Search {
-                cid,
-                q,
-                exact: false,
-            },
-            Wait::Search(seq),
         );
     }
 
@@ -807,8 +704,6 @@ impl Connected {
                 .rebase(&crate::layers::Inputs::from_meta(self.core.meta()));
             self.catalog = crate::view_style::catalog_of(self.core.meta());
             self.table_notes = table_notes(self.core.meta());
-            self.tree.clear();
-            self.ask_tree(None);
             if let Some(p) = self.pick.clone()
                 && p.kind == "net"
             {
@@ -831,6 +726,7 @@ impl Connected {
         self.timing.sync_cid(&active);
         self.ctree.sync_cid(&active);
         self.drc.sync_cid(&active);
+        self.hier.sync_cid(&active);
         let now = self.now();
         let again = self.links.retry(now);
         self.send_wants(again);
@@ -861,6 +757,9 @@ impl Connected {
         for ask in self.drc.tick(now) {
             self.send_drc(ask);
         }
+        for ask in self.hier.tick(now) {
+            self.send_hier(ask);
+        }
         self.apply_layers();
     }
 
@@ -878,21 +777,6 @@ impl Connected {
                     }
                     self.props = Some(p);
                 }
-            }
-            (Wait::Search(seq), Resp::Search { items, cut }) => {
-                // An answer to an older request is dropped.
-                if seq == self.search.seq {
-                    self.search.items = items;
-                    self.search.cut = cut;
-                    self.search.loading = false;
-                }
-            }
-            (Wait::Tree(parent), Resp::Hierarchy { items, next, .. }) => {
-                let node = self.tree.entry(parent).or_default();
-                node.items.extend(items);
-                node.next = next;
-                node.loading = false;
-                node.loaded = true;
             }
             (Wait::NetLookup(name), Resp::Search { items, .. }) => {
                 let hit = items.iter().find(|e| e.kind == "net" && e.name == name);
@@ -964,6 +848,10 @@ impl Connected {
                 let (now, active) = (self.now(), self.cid());
                 self.drc.apply(now, &active, ans);
             }
+            (Wait::Hier, Resp::Hier(ans)) => {
+                let (now, active) = (self.now(), self.cid());
+                self.hier.apply(now, &active, ans);
+            }
             (Wait::RefLookup(kind, name), Resp::Search { items, .. }) => {
                 if let Some(e) = items.iter().find(|e| e.kind == kind && e.name == name) {
                     let id = e.id;
@@ -975,17 +863,6 @@ impl Connected {
             (Wait::Console, Resp::Cancelled) => self.output.push("cancel requested".into()),
             (wait, Resp::Failed(e)) => match wait {
                 Wait::Console => self.output.push(e),
-                Wait::Search(seq) => {
-                    if seq == self.search.seq {
-                        self.search.loading = false;
-                        self.search.error = Some(e);
-                    }
-                }
-                Wait::Tree(parent) => {
-                    if let Some(n) = self.tree.get_mut(&parent) {
-                        n.loading = false;
-                    }
-                }
                 Wait::NetShapes { cid, id, window } => {
                     let now = self.now();
                     self.links.shapes_failed(&cid, id, window, now);

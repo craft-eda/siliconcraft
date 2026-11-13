@@ -35,6 +35,14 @@ pub enum Act {
     ShowAll(bool),
     Restore,
     ResetSaved,
+    /// The colour of a hierarchy: show it (`true`) or hide it.
+    HierVisible(u32, bool),
+    /// Every colour of the hierarchy shown or hidden.
+    HierAll(bool),
+    /// The opacity of the fill of the coloured cells.
+    HierOpacity(u8),
+    /// The uncoloured cells dimmed (`true`) or as placement.
+    HierUncoloured(bool),
 }
 
 /// The colours the rows are drawn with.
@@ -233,6 +241,8 @@ fn count_cell(ui: &Ui, cell: Rect, count: &Count, hidden: bool) {
 
 struct Frame<'a> {
     st: &'a LayerState,
+    hier: &'a crate::hier::Hier,
+    hues: [Color32; 12],
     look: &'a Look,
     terms: &'a [String],
     wide: bool,
@@ -276,6 +286,157 @@ fn expandable(it: &Item) -> bool {
 }
 
 impl Frame<'_> {
+    /// The state of the toggle of the Hierarchy colours group: every colour shown, none, or some.
+    fn hier_vis(&self) -> Vis {
+        let rows = &self.hier.colours.colours;
+        if rows.is_empty() {
+            Vis::Off
+        } else if rows.iter().all(|r| !r.hidden) {
+            Vis::On
+        } else if rows.iter().all(|r| r.hidden) {
+            Vis::Off
+        } else {
+            Vis::Mixed
+        }
+    }
+
+    /// The rows of the Hierarchy colours group: a row per coloured hierarchy in tree order (a toggle,
+    /// the colour, the path with its leaf kept, the cells), the cells without a colour, the opacity
+    /// of the fill and what happens to the uncoloured cells.
+    #[allow(clippy::too_many_lines, reason = "the rows of one group in the grid of the panel")]
+    fn hierarchy(&mut self, ui: &mut Ui) {
+        let t = tokens(ui.ctx());
+        let hier = self.hier;
+        for r in &hier.colours.colours {
+            let idx = self.next();
+            let rect = kl::row(ui, kl::ROW, idx, false);
+            if ui.rect_contains_pointer(rect) {
+                ui.painter().rect_filled(rect, 0.0, t.hover.gamma_multiply(0.7));
+            }
+            let c = kl::cells(rect, self.wide, 0.0);
+            let id = ui.scope_id().with(("hier", r.node));
+            let state = if r.hidden { Vis::Off } else { Vis::On };
+            if kl::vis_button(ui, c.vis, id.with("vis"), state, "Visible").clicked() {
+                self.acts.push(Act::HierVisible(r.node, r.hidden));
+            }
+            let nested = r.path.matches('/').count() > 0;
+            let indent = if nested { 14.0 } else { 0.0 };
+            let swatch = Rect::from_min_max(
+                Pos2::new(c.swatch.min.x + indent, c.swatch.min.y),
+                c.swatch.max,
+            );
+            let sw = Sw::Ctl(controls::Swatch::Fill(self.hues[usize::from(r.slot) % 12]));
+            draw_sw_dim(ui, swatch, pattern::SIDE, &sw, r.hidden);
+            let name = Rect::from_min_max(
+                Pos2::new(c.name.min.x + indent, c.name.min.y),
+                c.name.max,
+            );
+            let shown = crate::kit::table::fit_name(&format!("/{}", r.path), name.width(), |s| {
+                ui.painter()
+                    .layout_no_wrap(s.to_owned(), mono(11.0), t.text)
+                    .size()
+                    .x
+            });
+            ui.painter().text(
+                Pos2::new(name.left(), name.center().y),
+                egui::Align2::LEFT_CENTER,
+                shown,
+                mono(11.0),
+                if r.hidden { t.text_dim } else { t.text },
+            );
+            count_cell(ui, c.count, &Count::N(r.cells), r.hidden);
+        }
+        // The cells no colour covers: the cells of the top less those of the colours that are not
+        // inside another colour.
+        let top_cells = hier.top.as_ref().map_or(0, |n| n.cells);
+        let mut covered = 0u64;
+        let mut last_end: Option<String> = None;
+        for r in &hier.colours.colours {
+            if last_end
+                .as_deref()
+                .is_some_and(|p| r.path == p || r.path.starts_with(&format!("{p}/")))
+            {
+                continue;
+            }
+            last_end = Some(r.path.clone());
+            covered += r.cells;
+        }
+        let idx = self.next();
+        let rect = kl::row(ui, kl::ROW, idx, false);
+        let c = kl::cells(rect, self.wide, 0.0);
+        let as_placement = hier.uncoloured == crate::hier::Uncoloured::AsPlacement;
+        if kl::vis_button(
+            ui,
+            c.vis,
+            ui.scope_id().with("hier-unc").with("vis"),
+            if as_placement { Vis::On } else { Vis::Off },
+            "Uncoloured cells as placement, or dimmed",
+        )
+        .clicked()
+        {
+            self.acts.push(Act::HierUncoloured(!as_placement));
+        }
+        let sw = Sw::Ctl(controls::Swatch::Outline(t.text_dim));
+        draw_sw_dim(ui, c.swatch, pattern::SIDE, &sw, false);
+        name_label(ui, c.name, "Uncoloured cells", self.terms, t.text, false);
+        count_cell(ui, c.count, &Count::N(top_cells.saturating_sub(covered)), false);
+        // Fill opacity.
+        let idx = self.next();
+        let rect = kl::row(ui, kl::ROW, idx, false);
+        let c = kl::cells(rect, self.wide, 0.0);
+        let label = Rect::from_min_max(c.swatch.min, Pos2::new(c.swatch.min.x + 76.0, rect.bottom()));
+        ui.painter().text(
+            Pos2::new(label.left(), label.center().y),
+            egui::Align2::LEFT_CENTER,
+            "Fill opacity",
+            egui::FontId::proportional(11.5),
+            t.text_dim,
+        );
+        let value_w = 34.0;
+        let slider = Rect::from_min_max(
+            Pos2::new(label.right() + 4.0, rect.top()),
+            Pos2::new(c.count.right() - value_w - 4.0, rect.bottom()),
+        );
+        let mut v = hier.opacity;
+        if kl::slider(ui, slider, ui.scope_id().with("hier-opacity"), &mut v) {
+            self.acts.push(Act::HierOpacity(v));
+        }
+        kl::percent(
+            ui,
+            Rect::from_min_max(
+                Pos2::new(slider.right() + 4.0, rect.top()),
+                Pos2::new(c.count.right(), rect.bottom()),
+            ),
+            hier.opacity,
+        );
+        // What happens to the uncoloured cells.
+        let idx = self.next();
+        let rect = kl::row(ui, kl::ROW_OPT, idx, false);
+        let c = kl::cells(rect, self.wide, 0.0);
+        ui.painter().text(
+            Pos2::new(c.swatch.left(), rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            "Uncoloured",
+            egui::FontId::proportional(11.5),
+            t.text_dim,
+        );
+        let seg = Rect::from_min_max(
+            Pos2::new(c.swatch.left() + 80.0, rect.top()),
+            Pos2::new(rect.right() - kl::PAD_R, rect.bottom()),
+        );
+        let mut child = ui.new_child(
+            UiBuilder::new()
+                .max_rect(seg)
+                .layout(egui::Layout::left_to_right(egui::Align::Center)),
+        );
+        if let Some(i) = kl::toggle_segments(
+            &mut child,
+            &[("As placement", as_placement), ("Dimmed", !as_placement)],
+        ) {
+            self.acts.push(Act::HierUncoloured(i == 1));
+        }
+    }
+
     fn next(&mut self) -> usize {
         self.idx += 1;
         self.idx - 1
@@ -466,7 +627,9 @@ impl Frame<'_> {
         let c = kl::cells(rect, self.wide, 0.0);
         let id = ui.scope_id().with(("group", g as u8));
         let grp = self.st.group(g);
-        let vs = if self.st.solo.is_some() {
+        let vs = if g == GroupId::Hierarchy {
+            self.hier_vis()
+        } else if self.st.solo.is_some() {
             Vis::Suspended
         } else {
             match self.st.tri(g, Col::Visible) {
@@ -476,7 +639,11 @@ impl Frame<'_> {
             }
         };
         if kl::vis_button(ui, c.vis, id.with("vis"), vs, "Group visible").clicked() {
-            self.acts.push(Act::Group(g, Col::Visible));
+            if g == GroupId::Hierarchy {
+                self.acts.push(Act::HierAll(vs != Vis::On));
+            } else {
+                self.acts.push(Act::Group(g, Col::Visible));
+            }
         }
         let pickable: Vec<&Item> = grp
             .items
@@ -492,7 +659,7 @@ impl Frame<'_> {
         } else {
             Pick::Off
         };
-        if grp.items.iter().all(|i| !i.pick) {
+        if g == GroupId::Hierarchy || grp.items.iter().all(|i| !i.pick) {
             // A group of rows that cannot be picked has no pointer.
             let _ = kl::pick_button(ui, c.pick, id.with("pick"), Pick::None, "");
         } else if kl::pick_button(ui, c.pick, id.with("pick"), ps, "Group selectable").clicked() {
@@ -514,12 +681,19 @@ impl Frame<'_> {
         if r.clicked() {
             self.acts.push(Act::GroupTwist(g));
         }
-        if !grp.items.is_empty() {
-            let n = grp.items.iter().filter(|i| self.st.drawn(i)).count();
+        let (shown_n, all_n) = if g == GroupId::Hierarchy {
+            (
+                self.hier.colours.colours.iter().filter(|r| !r.hidden).count(),
+                self.hier.colours.colours.len(),
+            )
+        } else {
+            (grp.items.iter().filter(|i| self.st.drawn(i)).count(), grp.items.len())
+        };
+        if all_n > 0 {
             ui.painter().text(
                 Pos2::new(c.count.right(), c.count.center().y),
                 egui::Align2::RIGHT_CENTER,
-                format!("{n} of {}", grp.items.len()),
+                format!("{shown_n} of {all_n}"),
                 mono(11.0),
                 t.text_dim,
             );
@@ -1094,6 +1268,8 @@ pub fn panel(ui: &mut Ui, c: &mut Connected, presets: &mut SavedPresets) {
                 ui.spacing_mut().item_spacing = Vec2::ZERO;
                 let mut f = Frame {
                     st,
+                    hier: &c.hier,
+                    hues: crate::hier::view::hues(ui.ctx()),
                     look: &look,
                     terms: &terms,
                     wide,
@@ -1163,11 +1339,15 @@ fn list(ui: &mut Ui, f: &mut Frame<'_>) {
                 ui.painter().hline(x, after, Stroke::new(1.0, t.divider));
             }
         }
-        if grp.open && grp.items.is_empty() && !filtering && g == GroupId::Hierarchy {
-            f.empty(
-                ui,
-                "Colour a module in the Hierarchy tab and it is listed here.",
-            );
+        if g == GroupId::Hierarchy && grp.open && !filtering {
+            if f.hier.colours.colours.is_empty() {
+                f.empty(
+                    ui,
+                    "Colour a module in the Hierarchy tab and it is listed here.",
+                );
+            } else {
+                f.hierarchy(ui);
+            }
         }
     }
     ui.add_space(10.0);
@@ -1214,6 +1394,21 @@ fn apply(c: &mut Connected, presets: &mut SavedPresets, acts: Vec<Act>) {
             Act::ShowAll(on) => c.layers.show_all(on),
             Act::Restore => c.layers.restore(),
             Act::ResetSaved => presets.reset(),
+            Act::HierVisible(node, on) => c.hier.set_visible(node, on),
+            Act::HierAll(on) => {
+                let nodes: Vec<u32> = c.hier.colours.colours.iter().map(|r| r.node).collect();
+                for n in nodes {
+                    c.hier.set_visible(n, on);
+                }
+            }
+            Act::HierOpacity(v) => c.hier.opacity = v,
+            Act::HierUncoloured(dimmed) => {
+                c.hier.uncoloured = if dimmed {
+                    crate::hier::Uncoloured::Dimmed
+                } else {
+                    crate::hier::Uncoloured::AsPlacement
+                };
+            }
         }
     }
 }

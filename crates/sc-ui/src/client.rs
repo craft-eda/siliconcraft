@@ -237,15 +237,8 @@ pub struct Page<T> {
 /// The answer of `design.object`: the properties and the parts that were asked for.
 #[derive(Clone, Debug, Deserialize)]
 struct Object {
-    kind: String,
-    id: u32,
-    name: String,
-    #[serde(default)]
-    has_children: bool,
     #[serde(default)]
     pins: Option<Page<PointRow>>,
-    #[serde(default)]
-    children: Option<Page<Entry>>,
     #[serde(default)]
     shapes: Option<ShapesReply>,
     #[serde(default)]
@@ -468,45 +461,6 @@ impl Api {
             json!({"kind": ["instance", "net"], "name": q, "match": "fuzzy", "limit": limit})
         };
         self.cmd(cid, "design.find", &params)
-    }
-
-    /// `design.object` with `children`: the top module, or the instances in a module or in an
-    /// instance of a module.
-    ///
-    /// # Errors
-    /// [`Fail`].
-    pub fn hierarchy(
-        &self,
-        cid: &str,
-        parent: Option<(&str, u32)>,
-        after: u64,
-        limit: u32,
-    ) -> Result<Page<Entry>, Fail> {
-        let Some((kind, id)) = parent else {
-            // The top module is the object without a reference.
-            let top: Object = self.cmd(cid, "design.object", &json!({}))?;
-            return Ok(Page {
-                items: vec![Entry {
-                    kind: top.kind,
-                    id: top.id,
-                    name: top.name,
-                    module: None,
-                    has_children: top.has_children,
-                    score: None,
-                    positions: Vec::new(),
-                }],
-                next: None,
-            });
-        };
-        let o: Object = self.cmd(
-            cid,
-            "design.object",
-            &json!({"kind": kind, "id": id, "include": "children", "after": after, "limit": limit}),
-        )?;
-        Ok(o.children.unwrap_or(Page {
-            items: Vec::new(),
-            next: None,
-        }))
     }
 
     /// `design.object` of a net with `pins`: its pins and ports.

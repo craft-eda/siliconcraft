@@ -114,6 +114,9 @@ pub fn permissions(panel: &Panel) -> Permissions {
     }
 }
 
+/// The width of the left dock that holds the Hierarchy tab, in points.
+pub const HIERARCHY_WIDTH: f32 = 400.0;
+
 /// The initial arrangement: center canvas, main Layers dock, iconic detail rail, bottom tabs.
 #[must_use]
 pub fn default_layout() -> Layout<Panel> {
@@ -138,29 +141,33 @@ pub fn default_layout() -> Layout<Panel> {
             active: 0,
         }),
     };
+    let canvas_and_right = Node::Split {
+        axis: SplitAxis::Horizontal,
+        size: SplitSize::FixedSecond(338.0),
+        first: Box::new(canvas_and_bottom),
+        second: Box::new(Node::Dock {
+            side: Side::End,
+            columns: vec![Column::new(
+                vec![Group::new(
+                    vec![Panel::Properties, Panel::Layers, Panel::PathInspector],
+                    1,
+                )],
+                300.0,
+            )],
+        }),
+    };
     Layout {
         root: Some(Node::Split {
             axis: SplitAxis::Horizontal,
-            size: SplitSize::FixedSecond(338.0),
-            first: Box::new(canvas_and_bottom),
-            second: Box::new(Node::Dock {
-                side: Side::End,
-                columns: vec![
-                    Column::new(
-                        vec![Group::new(
-                            vec![Panel::Properties, Panel::Layers, Panel::PathInspector],
-                            1,
-                        )],
-                        300.0,
-                    ),
-                    Column {
-                        groups: vec![Group::new(vec![Panel::Hierarchy], 0)],
-                        width: 300.0,
-                        iconic: true,
-                        iconic_width: Some(38.0),
-                    },
-                ],
+            size: SplitSize::FixedFirst(HIERARCHY_WIDTH),
+            first: Box::new(Node::Dock {
+                side: Side::Start,
+                columns: vec![Column::new(
+                    vec![Group::new(vec![Panel::Hierarchy], 0)],
+                    HIERARCHY_WIDTH,
+                )],
             }),
+            second: Box::new(canvas_and_right),
         }),
         floating: Vec::new(),
     }
@@ -887,8 +894,8 @@ mod tests {
         let original: serde_json::Value = serde_json::from_str(&source).expect("workspace JSON");
         for path in [
             "/layout/root/Split",
-            "/layout/root/Split/second/Dock/columns/0",
-            "/layout/root/Split/second/Dock/columns/0/groups/0",
+            "/layout/root/Split/second/Split/second/Dock/columns/0",
+            "/layout/root/Split/second/Split/second/Dock/columns/0/groups/0",
         ] {
             let mut value = original.clone();
             value
@@ -901,7 +908,7 @@ mod tests {
             assert_eq!(error, format!("unknown workspace{path} field `future`"));
         }
         let mut value = original;
-        let path = "/layout/root/Split/second/Dock/columns/0";
+        let path = "/layout/root/Split/second/Split/second/Dock/columns/0";
         value
             .pointer_mut(path)
             .expect("column")
@@ -911,54 +918,6 @@ mod tests {
         assert_eq!(
             Workspace::from_json(&value.to_string()).expect_err("missing field"),
             format!("missing workspace{path} field `iconic`")
-        );
-    }
-
-    #[test]
-    fn hierarchy_shared_flyout_uses_preferred_height() {
-        struct Empty;
-        impl DockContent<Panel> for Empty {
-            fn body(&mut self, _ui: &mut egui::Ui, _panel: &Panel) {}
-        }
-        let ctx = egui::Context::default();
-        theme::install_fonts(&ctx);
-        icons::install(&ctx);
-        for _ in 0..3 {
-            let mut frame = ctx.run_ui(
-                egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        egui::vec2(1046.0, 760.0),
-                    )),
-                    ..Default::default()
-                },
-                |ui| {
-                    show_with(
-                        ui,
-                        &Workspace::default(),
-                        &mut Empty,
-                        Brightness::MediumDark,
-                        DockView {
-                            raise: Some(Panel::Hierarchy),
-                            ..DockView::default()
-                        },
-                    );
-                },
-            );
-            frame.textures_delta.clear();
-        }
-        let rect = ctx
-            .memory(|memory| {
-                memory.area_rect(egui::Id::unique("siliconcraft-workspace").with("flyout"))
-            })
-            .expect("shared hierarchy flyout");
-        assert!(
-            rect.height() >= 700.0,
-            "hierarchy fills available height: {rect:?}"
-        );
-        assert!(
-            rect.bottom() <= 760.0,
-            "flyout remains in workspace: {rect:?}"
         );
     }
 

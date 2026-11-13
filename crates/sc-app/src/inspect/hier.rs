@@ -79,6 +79,7 @@ fn fields(
     put("module", &|| Some(h.module(n).to_owned()));
     put("path", &|| Some(h.path(n).to_owned()));
     put("depth", &|| Some(h.depth(n).to_string()));
+    put("levels", &|| Some(h.levels().to_string()));
     put("parent", &|| h.parent(n).map(|p| p.to_string()));
     put("children", &|| Some(h.child_count(n).to_string()));
     put("cells", &|| Some(s.cells.to_string()));
@@ -205,6 +206,46 @@ pub(super) fn object(
     Ok(out)
 }
 
+/// The nodes from the top to the one a cell belongs to (`owner` `inst:<flat name>`), the last flagged
+/// `matched`.
+fn of_owner(
+    h: &HierIndex,
+    state: &ColourState,
+    owner: &str,
+    wanted: &[String],
+) -> Result<FindOutput, Diagnostic> {
+    let (kind, name) = super::model::parse_ref(owner)
+        .map_err(|e| Diagnostic::new(INSPECT_INVALID, e.message))?;
+    if kind != Kind::Instance {
+        return Err(invalid("`owner` of a `hier_node` is an `inst:` reference"));
+    }
+    let chain = h.chain(h.node_of_name(name));
+    let last = chain.len() - 1;
+    let items = chain
+        .into_iter()
+        .enumerate()
+        .map(|(i, n)| ItemOut {
+            kind: Kind::HierNode.name().to_owned(),
+            id: n,
+            name: h.name(n).to_owned(),
+            reference: ref_text(Kind::HierNode, &n.to_string()),
+            module: Some(h.module(n).to_owned()),
+            score: None,
+            positions: Vec::new(),
+            fields: field_out(fields(h, state, n, Some(i == last), &|k| {
+                wanted.iter().any(|w| w == k)
+            })),
+            owners: None,
+        })
+        .collect();
+    Ok(FindOutput {
+        items,
+        next: None,
+        count: None,
+        cut: false,
+    })
+}
+
 /// `design.find` of kind `hier_node`: one kind, no `under`. Without a name the nodes in tree order,
 /// with a glob the matches (the instance name or the module) in tree order, each with the
 /// ancestors not yet in the page, flagged `matched` false; `limit` counts matches. `after` is the
@@ -232,6 +273,9 @@ pub(super) fn find(
     let view = crate::hier::of(ctx);
     let h = view.index(&snap.design)?;
     let state = view.store().current().clone();
+    if let Some(owner) = &p.owner {
+        return of_owner(h, &state, owner, &p.fields);
+    }
     let size = super::page_limit(
         usize::try_from(p.limit.unwrap_or(super::commands::DEFAULT_PAGE)).unwrap_or(usize::MAX),
         limits,

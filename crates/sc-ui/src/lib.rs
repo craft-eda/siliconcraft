@@ -5,6 +5,7 @@ mod canvas;
 mod client;
 mod ctree;
 mod drc;
+mod hier;
 mod highlight;
 pub mod kit;
 mod layers;

@@ -1492,6 +1492,7 @@ fn a_pyramid_that_is_being_fetched_pins_its_own_blobs() {
             tile: blob(t.1),
             ctree: None,
             drc: None,
+            hier: None,
         });
         staging.put(*t, Entry::Loaded(l), false);
     }
@@ -1503,6 +1504,7 @@ fn a_pyramid_that_is_being_fetched_pins_its_own_blobs() {
             tile: blob(t),
             ctree: None,
             drc: None,
+            hier: None,
         });
         staging.put((P, t), Entry::Loaded(l), false);
     }

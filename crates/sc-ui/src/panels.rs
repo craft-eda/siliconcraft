@@ -12,7 +12,6 @@ use sc_craft_adapter::docking::{Panel, PanelContent};
 use sc_render::style_for;
 
 use crate::canvas;
-use crate::client::Entry;
 use crate::kit::{self, analysis::AnalysisState};
 use crate::model::{Connected, Model};
 use crate::session::Link;
@@ -82,7 +81,7 @@ impl PanelContent<Panel> for Panels<'_> {
                 c.canvas_px = [ui.min_rect().width(), ui.min_rect().height()];
             }
             Panel::Layers => crate::layers::view::panel(ui, c, &mut self.model.layer_presets),
-            Panel::Hierarchy => hierarchy(ui, c),
+            Panel::Hierarchy => crate::hier::view::panel(ui, c),
             Panel::Properties => properties(ui, c),
             Panel::Console => console(ui, c, &self.model.layer_presets),
             Panel::History => history(ui, c, &self.model.layer_presets),
@@ -167,122 +166,6 @@ pub fn layer_keys(routing: &[bool], cut: &[bool]) -> Vec<LayerKey> {
         .collect()
 }
 
-/// What follows the name of a result: its kind and its module.
-fn entry_suffix(e: &Entry) -> String {
-    match &e.module {
-        Some(m) => format!("  ({}, in {m})", e.kind),
-        None => format!("  ({})", e.kind),
-    }
-}
-
-fn entry_label(e: &Entry) -> String {
-    match &e.module {
-        Some(m) => format!("{}  ({}, in {m})", e.name, e.kind),
-        None => format!("{}  ({})", e.name, e.kind),
-    }
-}
-
-fn tree_level(ui: &mut egui::Ui, c: &mut Connected, parent: Option<(String, u32)>, depth: usize) {
-    if depth > 24 {
-        return;
-    }
-    let node = c.tree.get(&parent).cloned().unwrap_or_default();
-    if !node.loaded && !node.loading {
-        c.ask_tree(parent.clone());
-    }
-    for e in &node.items {
-        if e.kind == "instance" && !e.has_children || e.kind == "net" {
-            if ui.selectable_label(false, entry_label(e)).clicked() {
-                c.select(&e.kind, e.id);
-            }
-        } else {
-            let id = ui.make_persistent_id((e.kind.as_str(), e.id, depth));
-            egui::collapsing_header::CollapsingState::load_with_default_open(
-                ui.ctx(),
-                id,
-                depth == 0,
-            )
-            .show_header(ui, |ui| {
-                if ui.selectable_label(false, entry_label(e)).clicked() {
-                    c.select(&e.kind, e.id);
-                }
-            })
-            .body(|ui| tree_level(ui, c, Some((e.kind.clone(), e.id)), depth + 1));
-        }
-    }
-    if node.loading {
-        ui.weak("loading...");
-    } else if node.next.is_some() && ui.small_button("more").clicked() {
-        c.more_tree(parent);
-    }
-}
-
-/// How long the text of the search box must be still before the search runs, in seconds.
-const SEARCH_DEBOUNCE: f64 = 0.2;
-
-fn hierarchy(ui: &mut egui::Ui, c: &mut Connected) {
-    let now = ui.input(|i| i.time);
-    ui.horizontal(|ui| {
-        let r = ui.add(
-            singleline(&mut c.search.text)
-                .hint_text("Search instances and nets")
-                .desired_width(ui.available_width() - 60.0),
-        );
-        if r.changed() {
-            c.search.edited = Some(now);
-        }
-        let go = ui.button("Find").clicked()
-            || (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
-        if go {
-            c.run_search();
-        }
-    });
-    // A search runs once the text has been still for a moment, so typing is not a request per key.
-    if let Some(t) = c.search.edited {
-        if now - t >= SEARCH_DEBOUNCE {
-            c.run_search();
-        } else {
-            ui.ctx()
-                .request_repaint_after(std::time::Duration::from_secs_f64(SEARCH_DEBOUNCE));
-        }
-    }
-    egui::ScrollArea::vertical()
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
-            if !c.search.asked.is_empty() {
-                ui.strong(format!("Results for \"{}\"", c.search.asked));
-                if let Some(e) = &c.search.error {
-                    ui.colored_label(crate::view_style::alert_color(ui.ctx()), e);
-                }
-                let items = c.search.items.clone();
-                for e in &items {
-                    let job = crate::kit::highlight::matched_text(
-                        ui,
-                        &e.name,
-                        &e.positions,
-                        &entry_suffix(e),
-                    );
-                    if ui.selectable_label(false, job).clicked() {
-                        if e.kind == "net" {
-                            c.show_net(&e.name);
-                        } else {
-                            c.select(&e.kind, e.id);
-                        }
-                    }
-                }
-                if c.search.loading {
-                    ui.weak("searching...");
-                } else if items.is_empty() {
-                    ui.weak("nothing found");
-                } else if c.search.cut {
-                    ui.weak("The search was cut: a better match may be missing");
-                }
-                ui.separator();
-            }
-            tree_level(ui, c, None, 0);
-        });
-}
-
 /// What the header of the Properties dock says: the last thing selected, a clock tree node, a
 /// marker or an object of the canvas.
 #[must_use]
@@ -294,6 +177,7 @@ pub(crate) fn properties_info(c: &Connected) -> String {
             .selected()
             .map(|n| format!("clock {} {}", n.role, crate::ctree::diagram::short_name(n))),
         PropsOwner::Marker => crate::drc::view::selection_text(&c.drc),
+        PropsOwner::Hierarchy => c.hier.status_text(),
         PropsOwner::Canvas => None,
     };
     match (&node, &c.props, &c.pick) {
@@ -312,12 +196,15 @@ fn properties(ui: &mut egui::Ui, c: &mut Connected) {
     match c.props_owner() {
         crate::model::PropsOwner::ClockTree if crate::ctree::view::properties(ui, c) => return,
         crate::model::PropsOwner::Marker if crate::drc::view::properties(ui, c) => return,
+        crate::model::PropsOwner::Hierarchy if crate::hier::view::properties(ui, c) => return,
         _ => {}
     }
     let Some(p) = c.props.clone() else {
         match &c.pick {
             Some(k) => ui.weak(format!("{} {}: loading...", k.kind, k.id)),
-            None => ui.weak("Click an object on the canvas or in the hierarchy."),
+            None => ui.weak(
+                "Click a hierarchy in the tree or a cluster on the canvas. Cmd-click adds to the selection.",
+            ),
         };
         return;
     };

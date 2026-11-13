@@ -622,3 +622,74 @@ fn children_sorted_by_area_have_the_total_of_the_parent() {
     let areas: Vec<f64> = kids.iter().map(|k| h.sub(*k).area).collect();
     assert!(areas.windows(2).all(|w| w[0] >= w[1]), "{areas:?}");
 }
+
+#[test]
+fn the_owner_of_a_cell_is_the_chain_of_nodes_down_to_its_scope() {
+    let mut f = fixture(0);
+    let o = f
+        .run(
+            "design.find",
+            json!({"kind": "hier_node", "owner": "inst:alpha/inner/b1", "fields": ["matched", "levels"]}),
+        )
+        .unwrap();
+    let rows: Vec<(String, Option<&str>)> = o["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| (i["name"].as_str().unwrap().to_owned(), field(i, "matched")))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            ("top".to_owned(), Some("false")),
+            ("alpha".to_owned(), Some("false")),
+            ("inner".to_owned(), Some("true"))
+        ]
+    );
+    assert_eq!(field(&o["items"][0], "levels"), Some("3"));
+    // A cell of the top is in the top.
+    let o = f
+        .run("design.find", json!({"kind": "hier_node", "owner": "inst:u0"}))
+        .unwrap();
+    assert_eq!(o["items"].as_array().unwrap().len(), 1);
+    let e = f
+        .run("design.find", json!({"kind": "hier_node", "owner": "net:u0"}))
+        .unwrap_err();
+    assert_eq!(e.code(), &INSPECT_INVALID);
+}
+
+#[test]
+fn the_colour_rows_carry_the_share_and_the_box() {
+    let mut f = fixture(0);
+    let alpha = f.node("alpha");
+    let v = f
+        .run("view.colour", json!({"op": "set", "node": alpha, "slot": 3}))
+        .unwrap();
+    let row = &v["colours"][0];
+    assert!((row["share"].as_f64().unwrap() - 100.0 * 308.0 / 316.0).abs() < 1e-9);
+    assert_eq!(row["bbox"].as_array().unwrap().len(), 4);
+    assert_eq!(row["cells"], 5);
+}
+
+#[test]
+fn colour_by_depth_below_a_node_keeps_the_rest_and_uses_the_least_used_hues() {
+    let mut f = fixture(0);
+    let (alpha, inner, beta) = (f.node("alpha"), f.node("alpha/inner"), f.node("beta"));
+    f.run("view.colour", json!({"op": "set", "node": beta, "slot": 0})).unwrap();
+    f.run("view.colour", json!({"op": "set", "node": alpha, "slot": 1})).unwrap();
+    f.run("view.colour", json!({"op": "set", "node": inner, "slot": 2})).unwrap();
+    // One level below alpha is `inner`; the colour of inner is replaced, beta and alpha stay.
+    let v = f
+        .run("view.colour", json!({"op": "depth", "node": alpha, "depth": 1}))
+        .unwrap();
+    let got: std::collections::BTreeMap<u64, u64> = slots(&v).into_iter().collect();
+    assert_eq!(got[&u64::from(beta)], 0);
+    assert_eq!(got[&u64::from(alpha)], 1);
+    assert_eq!(got[&u64::from(inner)], 2, "hues 0 and 1 are in use, the least used is 2");
+    // Two levels below alpha do not exist.
+    let e = f
+        .run("view.colour", json!({"op": "depth", "node": alpha, "depth": 2}))
+        .unwrap_err();
+    assert_eq!(e.code(), &INSPECT_INVALID);
+    assert!(e.message.contains("1 to 1"), "{}", e.message);
+}

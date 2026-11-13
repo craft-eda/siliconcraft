@@ -80,15 +80,6 @@ pub enum Req {
         /// Look for the net of exactly this name, not for what the text fuzzy-matches.
         exact: bool,
     },
-    /// The children of a node (`None`: the top).
-    Hierarchy {
-        /// The content id.
-        cid: String,
-        /// The parent.
-        parent: Option<(String, u32)>,
-        /// The cursor.
-        after: u64,
-    },
     /// The endpoints of a net.
     Net {
         /// The content id.
@@ -139,6 +130,8 @@ pub enum Req {
     Ctree(crate::ctree::Ask),
     /// A request of the DRC panel.
     Drc(crate::drc::Ask),
+    /// A request of the hierarchy browser.
+    Hier(crate::hier::Ask),
 }
 
 /// The answer to a [`Req`].
@@ -154,15 +147,6 @@ pub enum Resp {
     Search {
         /// The rows, best first.
         items: Vec<Entry>,
-        /// The work budget cut the walk: a better match may be missing.
-        cut: bool,
-    },
-    /// A hierarchy page.
-    Hierarchy {
-        /// The rows.
-        items: Vec<Entry>,
-        /// The next cursor.
-        next: Option<u64>,
     },
     /// The boxes of the instances on a net, and the pin names.
     Net {
@@ -216,6 +200,8 @@ pub enum Resp {
     Ctree(crate::ctree::Answer),
     /// The answer to a DRC request.
     Drc(crate::drc::Answer),
+    /// The answer to a hierarchy request.
+    Hier(crate::hier::Answer),
     /// The request failed.
     Failed(String),
 }
@@ -527,22 +513,9 @@ fn serve_job(api: &Api, shared: &Mutex<Shared>, req: Req) -> Resp {
             Err(e) => fail(e),
         },
         Req::Search { cid, q, exact } => match api.search(&cid, &q, exact, 100) {
-            Ok(p) => Resp::Search {
-                items: p.items,
-                cut: p.cut,
-            },
+            Ok(p) => Resp::Search { items: p.items },
             Err(e) => fail(e),
         },
-        Req::Hierarchy { cid, parent, after } => {
-            let p = parent.as_ref().map(|(k, id)| (k.as_str(), *id));
-            match api.hierarchy(&cid, p, after, 100) {
-                Ok(page) => Resp::Hierarchy {
-                    items: page.items,
-                    next: page.next,
-                },
-                Err(e) => fail(e),
-            }
-        }
         Req::Net { cid, id } => {
             let mut endpoints = Vec::new();
             let mut after = 0;
@@ -637,6 +610,7 @@ fn serve_job(api: &Api, shared: &Mutex<Shared>, req: Req) -> Resp {
         Req::Timing(ask) => Resp::Timing(crate::timing::serve(api, ask)),
         Req::Ctree(ask) => Resp::Ctree(crate::ctree::wire::serve(api, ask)),
         Req::Drc(ask) => Resp::Drc(crate::drc::wire::serve(api, ask)),
+        Req::Hier(ask) => Resp::Hier(crate::hier::wire::serve(api, ask)),
         Req::Cancel => match api.cancel() {
             Ok(_) => Resp::Cancelled,
             Err(e) => fail(e),

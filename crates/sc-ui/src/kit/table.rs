@@ -63,6 +63,10 @@ pub struct Out {
     pub clicked: Option<usize>,
     /// The row under the pointer.
     pub hovered: Option<usize>,
+    /// The row that was double clicked.
+    pub double: Option<usize>,
+    /// The modifiers held when a row was clicked or double clicked.
+    pub mods: egui::Modifiers,
 }
 
 /// The height of a data row and of a dense row.
@@ -88,6 +92,10 @@ pub struct Opts<'a> {
     pub natural: bool,
     /// The rows are not click targets: no pointing hand, no click (a table of figures).
     pub passive: bool,
+    /// Rows that are selected besides `selected` (a multiple selection), shaded the same way.
+    pub multi: Option<&'a dyn Fn(usize) -> bool>,
+    /// The row under the pointer is tinted (a tree).
+    pub hover_tint: bool,
 }
 
 /// The fill of the selected row of every table: a tint of the text colour, no accent.
@@ -198,7 +206,7 @@ pub fn table_with(
             body.rows(row_height, rows, |mut row| {
                 let i = row.index();
                 // The selected row is shaded below, in the one subtle style of every table.
-                let is_selected = selected == Some(i);
+                let is_selected = selected == Some(i) || opts.multi.is_some_and(|m| m(i));
                 let is_band = opts.band.is_some_and(|b| b(i));
                 for (ci, col) in cols.iter().enumerate() {
                     let right = col.right;
@@ -207,15 +215,23 @@ pub fn table_with(
                         ui.style_mut().interaction.selectable_labels = false;
                         // The shading of the row is behind each of its cells, whole cell and the
                         // space around it, so it spans the width of the row.
-                        if is_band || is_selected || i % 2 == 1 {
-                            let sp = ui.spacing().item_spacing;
+                        let sp = ui.spacing().item_spacing;
+                        let band_rect = ui.max_rect().expand2(sp * 0.5);
+                        let hovered = opts.hover_tint
+                            && !is_selected
+                            && ui.input(|inp| inp.pointer.hover_pos()).is_some_and(|p| {
+                                band_rect.y_range().contains(p.y) && ui.clip_rect().x_range().contains(p.x)
+                            });
+                        if is_band || is_selected || hovered || i % 2 == 1 {
                             ui.painter().rect_filled(
-                                ui.max_rect().expand2(sp * 0.5),
+                                band_rect,
                                 0.0,
                                 if is_band {
                                     t.panel_darker
                                 } else if is_selected {
                                     selected_fill(&t)
+                                } else if hovered {
+                                    t.hover
                                 } else {
                                     zebra(&t)
                                 },
@@ -237,6 +253,12 @@ pub fn table_with(
                 }
                 if !opts.passive && r.clicked() {
                     out.clicked = Some(i);
+                }
+                if !opts.passive && r.double_clicked() {
+                    out.double = Some(i);
+                }
+                if !opts.passive && (r.clicked() || r.double_clicked()) {
+                    out.mods = r.ctx.input(|inp| inp.modifiers);
                 }
             });
         });
@@ -318,6 +340,7 @@ pub fn key_values_rich(
             natural: true,
             headerless: true,
             passive: true,
+            ..Opts::default()
         },
         |i, c, ui| {
             let (k, v) = &rows[i];

@@ -460,6 +460,95 @@ impl DrcDraw {
     }
 }
 
+/// The flag of the first meta word of a hierarchy instance that marks a macro.
+pub const HIER_MACRO: u32 = 1 << 8;
+
+/// One instance of the hierarchy layer: a cell or macro (its rectangle, drawn at least `min_px`
+/// across, filled in the colour of its class with an outline) or a bin of the raster (its
+/// rectangle in the colour of the class that owns it, as strong as its cover).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
+pub struct HierInst {
+    /// `[x, y, w, h]` relative to the tile origin.
+    pub rect: [f32; 4],
+    /// The class (low byte), [`HIER_MACRO`] for a macro, [`BIN_BIT`] for a bin; and the cover of
+    /// a bin, 1 to 255.
+    pub meta: [u32; 2],
+}
+
+/// The instances of a hierarchy tile: one per cell or macro and one per bin, a bin cut to the die
+/// `die` (DBU) when one is given.
+#[must_use]
+pub fn hier_instances(
+    t: &sc_tiles::hier::HierTile,
+    origin: [i64; 2],
+    die: Option<[i64; 4]>,
+) -> Vec<HierInst> {
+    let mut out = Vec::with_capacity(t.cells.len() + t.bins.len());
+    for c in &t.cells {
+        let macro_bit = if c.class & sc_tiles::hier::MACRO != 0 {
+            HIER_MACRO
+        } else {
+            0
+        };
+        out.push(HierInst {
+            rect: instance_rect(c.rect, origin),
+            meta: [u32::from(c.class & !sc_tiles::hier::MACRO) | macro_bit, 0],
+        });
+    }
+    let bin = i64::from(t.bin);
+    for b in &t.bins {
+        let x = i64::from(b.at[0]) * bin;
+        let y = i64::from(b.at[1]) * bin;
+        let Some(cell) = cut_to_die([x, y, x + bin, y + bin], die) else {
+            continue;
+        };
+        let r = cell.map(|v| i32::try_from(v).unwrap_or(i32::MAX));
+        out.push(HierInst {
+            rect: instance_rect(r, origin),
+            meta: [BIN_BIT | u32::from(b.class), u32::from(b.cover)],
+        });
+    }
+    out
+}
+
+/// What the hierarchy layer is drawn with in a frame.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HierDraw {
+    /// The colour of each class (index 0 unused, 1 to 12 the hues, 13 selected, 14 dimmed),
+    /// straight RGBA; the alpha of the dimmed class is the strength of the dimming.
+    pub colors: Vec<[f32; 4]>,
+    /// The alpha of the fill of a cell.
+    pub fill_alpha: f32,
+    /// The alpha of a bin at full cover.
+    pub raster_alpha: f32,
+    /// The least size of a cell on screen, in physical pixels.
+    pub min_px: f32,
+    /// The width of the outline of a cell, in physical pixels.
+    pub line_px: f32,
+    /// The canvas colour at the strength the layout is dimmed with (straight RGBA): a quad of it
+    /// is drawn over the layout and under the layer. A zero alpha draws none.
+    pub layout_dim: [f32; 4],
+}
+
+impl HierDraw {
+    /// The uniform of a draw: the colours packed as RGBA8 in the runs, four to an entry.
+    fn uniform(&self, base: &Uniform) -> Uniform {
+        let mut runs = [[0u32; 4]; 16];
+        for (i, c) in self.colors.iter().take(64).enumerate() {
+            let b = c.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u32);
+            runs[i / 4][i % 4] = b[0] | (b[1] << 8) | (b[2] << 16) | (b[3] << 24);
+        }
+        Uniform {
+            fill: [self.fill_alpha, self.raster_alpha, 0.0, 0.0],
+            ext_px: self.min_px,
+            outline_px: self.line_px,
+            runs,
+            ..*base
+        }
+    }
+}
+
 /// What the clock tree layer is drawn with in a frame.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CtreeDraw {
@@ -536,6 +625,8 @@ struct GpuTile {
     ct: Option<(wgpu::Buffer, u32)>,
     /// The instances of the rule check layer and their number.
     drc: Option<(wgpu::Buffer, u32)>,
+    /// The instances of the hierarchy layer and their number.
+    hier: Option<(wgpu::Buffer, u32)>,
 }
 
 #[derive(Clone, Copy)]
@@ -548,6 +639,7 @@ struct Prepared {
     dim: bool,
     ct: bool,
     drc: bool,
+    hier: bool,
     group: u16,
     source: TileId,
     layer: usize,
@@ -561,6 +653,7 @@ pub struct GpuState {
     vector: wgpu::RenderPipeline,
     ctree: wgpu::RenderPipeline,
     drc: wgpu::RenderPipeline,
+    hier: wgpu::RenderPipeline,
     raster: wgpu::RenderPipeline,
     /// One rectangle far larger than any view, in coordinates from the camera centre.
     dim: wgpu::Buffer,
@@ -839,6 +932,17 @@ impl GpuState {
                 attributes: &wgpu::vertex_attr_array![0 => Float32x4, 1 => Uint32x2],
             })],
         );
+        let hier = pipeline(
+            "hierarchy",
+            &vector_layout,
+            "vs_hier",
+            "fs_hier",
+            &[Some(wgpu::VertexBufferLayout {
+                array_stride: std::mem::size_of::<HierInst>() as u64,
+                step_mode: wgpu::VertexStepMode::Instance,
+                attributes: &wgpu::vertex_attr_array![0 => Float32x4, 1 => Uint32x2],
+            })],
+        );
         let raster = pipeline("tile rasters", &raster_layout, "vs_tile", "fs_raster", &[]);
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("tile sampler"),
@@ -858,6 +962,7 @@ impl GpuState {
             vector,
             ctree,
             drc,
+            hier,
             raster,
             hidden: hidden_trees(device, queue, &hidden_layout, &[]),
             hidden_layout,
@@ -904,6 +1009,7 @@ impl GpuState {
                 layers: Vec::new(),
                 ct: buf,
                 drc: None,
+                hier: None,
             };
         }
         if let Some(t) = &l.drc {
@@ -920,6 +1026,24 @@ impl GpuState {
                 layers: Vec::new(),
                 ct: None,
                 drc: buf,
+                hier: None,
+            };
+        }
+        if let Some(t) = &l.hier {
+            let data = hier_instances(t, origin, die);
+            let buf = (!data.is_empty()).then(|| {
+                let buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("hierarchy instances"),
+                    contents: bytemuck::cast_slice(&data),
+                    usage: wgpu::BufferUsages::VERTEX,
+                });
+                (buf, data.len() as u32)
+            });
+            return GpuTile {
+                layers: Vec::new(),
+                ct: None,
+                drc: None,
+                hier: buf,
             };
         }
         let mut layers = Vec::new();
@@ -997,6 +1121,7 @@ impl GpuState {
             layers,
             ct: None,
             drc: None,
+            hier: None,
         }
     }
 }
@@ -1037,6 +1162,8 @@ pub struct TileCallback {
     pub ctree: Option<CtreeDraw>,
     /// The rule check layer of this frame, if it is on.
     pub drc: Option<DrcDraw>,
+    /// The hierarchy layer of this frame, if it is on.
+    pub hier: Option<HierDraw>,
     /// The camera centre in DBU (f64, for the pattern phase).
     pub center: [f64; 2],
     /// The top left of the canvas in physical pixels of the window, as the viewport has it.
@@ -1186,6 +1313,7 @@ impl CallbackTrait for TileCallback {
                         dim: true,
                         ct: false,
                         drc: false,
+                        hier: false,
                         group: d.group,
                         source: d.source,
                         layer: 0,
@@ -1224,6 +1352,75 @@ impl CallbackTrait for TileCallback {
                     dim: false,
                     ct: true,
                     drc: false,
+                    hier: false,
+                    group: d.group,
+                    source: d.source,
+                    layer: 0,
+                    raster: false,
+                    uoffset: at as u32,
+                    clip: d.clip,
+                });
+                count += 1;
+                continue;
+            }
+            if d.group == super::HIER_GROUP {
+                let (Some(hd), Some(_)) = (&self.hier, &tile.hier) else {
+                    continue;
+                };
+                let plain = |fill: [f32; 4]| Uniform {
+                    offset: [0.0; 2],
+                    view: self.view,
+                    scale: self.scale,
+                    tile_size: 0.0,
+                    phase: [0.0; 2],
+                    stroke: [0.0; 4],
+                    fill,
+                    pcolor: [0.0; 4],
+                    boost: 1.0,
+                    pattern: 0,
+                    flags: 0,
+                    tier: 0,
+                    offset_lo: [0.0; 2],
+                    ext_px: 1.0,
+                    outline_px: 0.0,
+                    runs: [[0; 4]; 16],
+                };
+                if !dimmed && hd.layout_dim[3] > 0.0 {
+                    // Once, after the layout and before the first piece of the layer.
+                    dimmed = true;
+                    let at = bytes.len();
+                    bytes.extend_from_slice(bytemuck::bytes_of(&plain(hd.layout_dim)));
+                    bytes.resize(at + align, 0);
+                    state.frame.push(Prepared {
+                        dim: true,
+                        ct: false,
+                        drc: false,
+                        hier: false,
+                        group: d.group,
+                        source: d.source,
+                        layer: 0,
+                        raster: false,
+                        uoffset: at as u32,
+                        clip: [0, 0, self.view[0] as i32, self.view[1] as i32],
+                    });
+                    count += 1;
+                }
+                let base = Uniform {
+                    offset: d.offset,
+                    tile_size: d.tile_size,
+                    offset_lo: d.offset_lo,
+                    outline_px: 1.0,
+                    ..plain([0.0; 4])
+                };
+                let u = hd.uniform(&base);
+                let at = bytes.len();
+                bytes.extend_from_slice(bytemuck::bytes_of(&u));
+                bytes.resize(at + align, 0);
+                state.frame.push(Prepared {
+                    dim: false,
+                    ct: false,
+                    drc: false,
+                    hier: true,
                     group: d.group,
                     source: d.source,
                     layer: 0,
@@ -1264,6 +1461,7 @@ impl CallbackTrait for TileCallback {
                     dim: false,
                     ct: false,
                     drc: true,
+                    hier: false,
                     group: d.group,
                     source: d.source,
                     layer: 0,
@@ -1323,6 +1521,7 @@ impl CallbackTrait for TileCallback {
                         dim: false,
                         ct: false,
                         drc: false,
+                        hier: false,
                         group: d.group,
                         source: d.source,
                         layer: li,
@@ -1388,6 +1587,14 @@ impl CallbackTrait for TileCallback {
             if p.drc {
                 if let Some((buf, n)) = &tile.drc {
                     pass.set_pipeline(&state.drc);
+                    pass.set_vertex_buffer(0, buf.slice(..));
+                    pass.draw(0..6, 0..*n);
+                }
+                continue;
+            }
+            if p.hier {
+                if let Some((buf, n)) = &tile.hier {
+                    pass.set_pipeline(&state.hier);
                     pass.set_vertex_buffer(0, buf.slice(..));
                     pass.draw(0..6, 0..*n);
                 }

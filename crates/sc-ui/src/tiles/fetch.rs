@@ -26,6 +26,8 @@ pub struct Loaded {
     pub ctree: Option<sc_tiles::ctree::CtreeTile>,
     /// The content of a rule check group ([`super::DRC_GROUP`], [`super::DRC_BIN_GROUP`]).
     pub drc: Option<sc_tiles::drc::DrcTile>,
+    /// The content of the hierarchy group ([`super::HIER_GROUP`]).
+    pub hier: Option<sc_tiles::hier::HierTile>,
 }
 
 /// A finished request.
@@ -269,6 +271,7 @@ fn load(
                     tile,
                     ctree: None,
                     drc: None,
+                    hier: None,
                 }));
             }
             Err(e) => {
@@ -305,12 +308,15 @@ fn load_lazy(
         rasters: Vec::new(),
         labels: Vec::new(),
     };
-    let (ctree, drc) = if group == super::CTREE_GROUP {
+    let (ctree, drc, hier) = if group == super::CTREE_GROUP {
         let t = sc_tiles::ctree::decode(&bytes, &Limits::default()).map_err(|e| e.to_string())?;
-        (Some(t), None)
+        (Some(t), None, None)
+    } else if group == super::HIER_GROUP {
+        let t = sc_tiles::hier::decode(&bytes, &Limits::default()).map_err(|e| e.to_string())?;
+        (None, None, Some(t))
     } else {
         let t = sc_tiles::drc::decode(&bytes, &Limits::default()).map_err(|e| e.to_string())?;
-        (None, Some(t))
+        (None, Some(t), None)
     };
     Ok(Some(Loaded {
         group,
@@ -318,6 +324,7 @@ fn load_lazy(
         tile: empty,
         ctree,
         drc,
+        hier,
     }))
 }
 
