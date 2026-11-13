@@ -489,11 +489,13 @@ The gap price growing in the search raised the count at iteration 12 from 314 to
 | Run | Ours | Reference checker | Wire (um) | Vias | Wall (s) | CPU (s) | Peak RSS (MiB) | Load at start | `clip_*` first / empty / searched / named | Digest |
 |---|---|---|---|---|---|---|---|---|---|---|
 | sky130, alternative: capped set, all start empty | 4 | 6 | 734221 | 140123 | 292 | 1173 | 4119 | 3 | | d21cc78aa406 |
-| sky130, every net a member, `endgame_fixed` 1 (default) | 3 | 3 (5 reported) | 733211 | 139843 | 359 | 1556 | 4009 | 25 | 585 / 383 / 1012 / 629 | b878ac777c1f |
-| sky130, `endgame_fixed` 10 | 0 | 0 (2 reported) | 734151 | 139873 | 310 | 1563 | 3886 | 20 | 467 / 297 / 761 / 464 | 76f50929557e |
+| sky130, every net a member, `endgame_fixed` 1 (default) | 3 | 3 (5 reported) | 733259 | 139758 | 359 | 1574 | 3849 | 26 | 535 / 352 / 931 / 579 | 3d9a957d53b9 |
+| sky130, `endgame_fixed` 10 | 0 | 0 (2 reported) | 733769 | 139775 | 211 | 1077 | 3965 | 34 | 509 / 310 / 735 / 425 | 3be7d07c6ac6 |
 | ASAP7, alternative: capped set, all start empty | 217 | 357 | 86047 | 210011 | 2275 | 7172 | 7406 | 24 | | 80f70df63422 |
-| ASAP7, every net a member, `endgame_fixed` 1 (default) | 137 | 197 (264 reported) | 86037 | 210012 | 1668 | 5773 | 7217 | 20 | 33777 / 6021 / 25531 / 19510 | 175f80c9cbc8 |
-| ASAP7, `endgame_fixed` 10 | 214 | 284 (363 reported) | 86318 | 210749 | 6098 | 21321 | 7403 | 37 | 48674 / 6972 / 50263 / 43291 | be7ab63e4b62 |
+| ASAP7, every net a member, `endgame_fixed` 1 (default) | 150 | 212 (279 reported) | 86076 | 209969 | 1334 | 4810 | 7406 | 6 | 33299 / 5754 / 24961 / 19207 | 48134d38875e |
+| ASAP7, `endgame_fixed` 10 | 207 | 277 (357 reported) | 86241 | 210366 | 3701 | 14339 | 7328 | 3 | 59419 / 7939 / 56655 / 48716 | eb0073f9982a |
+
+The reference column is the markers of the reference checker that `sc-drc` confirms, with the number it reported in brackets; the difference is its worker-edge artifacts (on sky130 two li1 markers at one `mux2_2` pin). The capped-set rows are the alternative scheme on the same input, with the reference column as it was reported. The load is the one-minute average at the start of a run on a shared host, so the times are rough. The equality of the result at any thread count is held by `the_end_game_is_the_same_at_any_thread_count`; one thread is busy for 0.49 (sky130) and 0.38 (ASAP7) of the repair wall at 16 threads. What `endgame_fixed` 10 multiplies is the named-on-demand searches (48716 against 19207 on ASAP7): the spacing marks around pins and obstructions are everywhere, so a ratio on all of them sends paths through the metal of members, which names them in turn.
 
 The reference column is the markers of the reference checker that `sc-drc` confirms, with the number it reported in brackets; the difference is its worker-edge artifacts (on sky130 two li1 markers at one `mux2_2` pin). The capped-set rows are the alternative scheme on the same input, with the reference column as it was reported. The load is the one-minute average at the start of a run on a shared host, so the times are rough. The one-thread run of the default on sky130 gives the same digest (782 s, 782 s of CPU, 1599 MiB against 4009 MiB at 16 threads), and one thread is busy for 0.48 of the repair wall at 16 threads. What a higher ratio multiplies is the named-on-demand searches: 43291 against 19510 on ASAP7.
 
