@@ -461,10 +461,10 @@ fn module_stats(d: &Design, cells: &[Cell], by: &Grouped, module: usize) -> Modu
         };
         match *d.ports.dir.get(port) {
             PortDir::Output => {
-                out_ports.push((d.ports.name.get(port).raw(), *d.ports.bit.get(port), slot))
+                out_ports.push((d.ports.name.get(port).raw(), *d.ports.bit.get(port), slot));
             }
             PortDir::Inout => fixed_root[slot] = true,
-            _ => {}
+            PortDir::Input => {}
         }
     }
     // The pins of instances that drive a net: `(callee, name, bit, local net)`.
@@ -704,8 +704,8 @@ impl AllCells {
         }
         let mut dead = 0_u64;
         let mut area = 0.0_f64;
-        for c in 0..n {
-            if !cell_live[c] && self.lib[c] {
+        for (c, &live) in cell_live.iter().enumerate() {
+            if !live && self.lib[c] {
                 dead += 1;
                 area += self.area[c];
             }
