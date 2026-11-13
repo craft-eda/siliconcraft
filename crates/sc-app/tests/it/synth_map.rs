@@ -1475,3 +1475,44 @@ fn the_aig_levels_are_a_metric_and_follow_a_deep_chain() {
     let out = call(&reg, &mut c).unwrap();
     assert_eq!(out["aig_levels"], 301);
 }
+
+/// A design whose node IDs are not in topological order: `n = t1 & c` is made before `t2`, and
+/// the use of `t1` is replaced by `t2`, so `n` reads a node with a higher ID.
+fn reordered_design() -> BitIr {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let clk = ir.add_input(m, "clk", 0).unwrap();
+    let ins: Vec<_> = (0..4).map(|i| ir.add_input(m, "a", i).unwrap()).collect();
+    let t1 = ir.and(m, ins[0], ins[1], None).unwrap();
+    let n = ir.and(m, t1, ins[2], None).unwrap();
+    let t2 = ir.xor(m, ins[0], ins[3], None).unwrap();
+    ir.replace_uses(t1, t2).unwrap();
+    let d = ir.xor(m, n, ins[1], None).unwrap();
+    let spec = DffSpec {
+        clk,
+        d,
+        en: None,
+        async_ctrl: None,
+        sync_ctrl: None,
+    };
+    let (_, q) = ir.dff(m, spec, "q", None).unwrap();
+    ir.add_output(m, "q", 0, q).unwrap();
+    ir.add_output(m, "y", 0, d).unwrap();
+    ir
+}
+
+#[test]
+fn a_region_with_a_node_below_its_fanin_in_id_order_is_covered_and_spliced() {
+    let reg = registry();
+    let mut c = ctx(&reg, true, Some(reordered_design()));
+    let sdc = "set_units -time ps -capacitance fF\ncreate_clock -name clk -period 10 [get_ports clk]\nset_input_delay 0 -clock clk [get_ports a*]\nset_output_delay 0 -clock clk [get_ports y]\n";
+    let (cmds, _) = sc_io::sdc::read(sdc.as_bytes(), "t.sdc").unwrap();
+    let mut t = c.db.begin();
+    t.add_constraints("t.sdc", cmds).unwrap();
+    let _ = t.commit("sdc");
+    call(&reg, &mut c).unwrap();
+    knob(&mut c, "map.scope_halo", KnobValue::Int(0));
+    // Every gate in the region: `n` reads `t2`, which has the higher node ID.
+    let out = scoped(&mut c, &reg, "critical", "percent_cells:100").unwrap();
+    assert!(out["scope"]["replaced"].as_u64().unwrap() >= 2, "{out}");
+}

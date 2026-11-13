@@ -340,7 +340,11 @@ pub fn cover_region(
             st.inputs.push((x, a));
         }
     }
-    for &n in &region.nodes {
+    // Node IDs are not a topological order: a replacement of uses (the logic optimisation
+    // splice) points an older node at a newer one. The copy visits fanins first, so every
+    // node it reads is already copied.
+    let order = topological_nodes(ir, &region.nodes, &alias).map_err(err)?;
+    for &n in &order {
         let [a, b] = ir.fanins(n);
         let (Some(x), Some(y)) = (lit_of(&map, &alias, a), lit_of(&map, &alias, b)) else {
             return Err(err(format!(
@@ -459,6 +463,65 @@ pub fn cover_region(
         area: cover.area,
         timing: cover.timing,
     })
+}
+
+/// The nodes of a region with the nodes they read first. A node reads a node of the region
+/// directly or through a leaf that is a wire to a region root (`alias`, by node). Nodes come in
+/// ascending ID order wherever that is already a valid order, so the order of a region whose
+/// IDs are topological does not change. Iterative, with a table the size of the region.
+///
+/// # Errors
+/// A message when the nodes read each other in a loop.
+fn topological_nodes(
+    ir: &BitIr,
+    nodes: &[NodeId],
+    alias: &BTreeMap<u32, Lit>,
+) -> Result<Vec<NodeId>, String> {
+    let dep = |i: usize, k: usize| -> Option<usize> {
+        let c = ir.fanins(nodes[i])[k].node();
+        match nodes.binary_search(&c) {
+            Ok(j) => Some(j),
+            Err(_) => alias
+                .get(&c.raw())
+                .and_then(|r| nodes.binary_search(&r.node()).ok()),
+        }
+    };
+    // 0 not seen, 1 on the stack, 2 done.
+    let mut state = vec![0u8; nodes.len()];
+    let mut out = Vec::with_capacity(nodes.len());
+    let mut stack: Vec<(usize, usize)> = Vec::new();
+    for start in 0..nodes.len() {
+        if state[start] != 0 {
+            continue;
+        }
+        state[start] = 1;
+        stack.push((start, 0));
+        while let Some(&(i, k)) = stack.last() {
+            if k == 2 {
+                state[i] = 2;
+                out.push(nodes[i]);
+                stack.pop();
+                continue;
+            }
+            if let Some(top) = stack.last_mut() {
+                top.1 += 1;
+            }
+            match dep(i, k) {
+                Some(j) if state[j] == 1 => {
+                    return Err(format!(
+                        "node {} of the region reads itself through the region",
+                        nodes[j].raw()
+                    ));
+                }
+                Some(j) if state[j] == 0 => {
+                    state[j] = 1;
+                    stack.push((j, 0));
+                }
+                _ => {}
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// The scratch literal of module literal `l`: through the node map, or through the root a
@@ -713,4 +776,63 @@ fn connect(
     let p = txn.add_pin(inst, &pin.name).map_err(Diagnostic::from)?;
     txn.connect(p, Some(net)).map_err(Diagnostic::from)?;
     Ok(())
+}
+
+#[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::many_single_char_names,
+    reason = "tests; the nodes are named as in the formulas"
+)]
+mod tests {
+    use super::*;
+
+    /// `a = i0 & i1`, `b = a & i2` and `c = b & i3`: the IDs are topological.
+    fn chain() -> (BitIr, Vec<NodeId>, Vec<Lit>) {
+        let mut ir = BitIr::new();
+        let m = ir.add_module("top");
+        let i: Vec<Lit> = (0..4).map(|k| ir.add_input(m, "i", k).unwrap()).collect();
+        let a = ir.and(m, i[0], i[1], None).unwrap();
+        let b = ir.and(m, a, i[2], None).unwrap();
+        let c = ir.and(m, b, i[3], None).unwrap();
+        (ir, vec![a.node(), b.node(), c.node()], i)
+    }
+
+    #[test]
+    fn topological_ids_keep_their_order_and_a_newer_fanin_comes_first() {
+        let (ir, nodes, _) = chain();
+        assert_eq!(
+            topological_nodes(&ir, &nodes, &BTreeMap::new()).unwrap(),
+            nodes
+        );
+        // `n = t1 & i2` is older than `t2`, and the use of `t1` is replaced by `t2`: `n` reads
+        // a node with a higher ID, so `t2` is listed before it.
+        let mut ir = BitIr::new();
+        let m = ir.add_module("top");
+        let i: Vec<Lit> = (0..4).map(|k| ir.add_input(m, "i", k).unwrap()).collect();
+        let t1 = ir.and(m, i[0], i[1], None).unwrap();
+        let n = ir.and(m, t1, i[2], None).unwrap();
+        let t2 = ir.xor(m, i[0], i[3], None).unwrap();
+        ir.replace_uses(t1, t2).unwrap();
+        let ids = [t1.node(), n.node(), t2.node()];
+        assert_eq!(
+            topological_nodes(&ir, &ids, &BTreeMap::new()).unwrap(),
+            vec![ids[0], ids[2], ids[1]]
+        );
+    }
+
+    #[test]
+    fn nodes_that_read_each_other_through_a_wire_are_a_loop() {
+        let (ir, nodes, i) = chain();
+        // `i[2]` is a wire to the root `b`, which reads `i[2]` itself.
+        let wire: BTreeMap<u32, Lit> = [(i[2].node().raw(), Lit::new(nodes[1], false))].into();
+        let err = topological_nodes(&ir, &nodes, &wire).unwrap_err();
+        assert_eq!(
+            err,
+            format!(
+                "node {} of the region reads itself through the region",
+                nodes[1].raw()
+            )
+        );
+    }
 }
