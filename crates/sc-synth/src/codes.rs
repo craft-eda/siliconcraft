@@ -150,8 +150,6 @@ pub const SYN0420: Code = Code::note("SYN0420");
 pub const SYN0421: Code = Code::note("SYN0421");
 /// A latch in clock-gate form stays a latch: its data reads the gated clock.
 pub const SYN0422: Code = Code::note("SYN0422");
-/// `map.multi_output` is on and the map ignores it: it works on the map of the whole design only.
-pub const SYN0423: Code = Code::note("SYN0423");
 /// `map.load_rounds` is above 0 and the map ignores it: it works on the delay map of the whole design.
 pub const SYN0424: Code = Code::note("SYN0424");
 /// `map.timer_rounds` is above 0 and the map ignores it: it works on the delay map of the whole design.
@@ -706,11 +704,6 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN0422,
         summary: "a latch in clock-gate form whose data reads the gated clock stays a latch",
         explanation: "The mapping takes a latch whose output gates a clock (the AND of the latch output and a literal `c`, the latch transparent while `c` is 0) as a clock gate and maps it to a clock-gate cell. Here the data of the latch, or a term of its OR, is that AND, so the clock gate would read its own output. The latch and the AND stay and are mapped to a latch cell and a gate. The message names the module and the latch. Severity: note.",
-    },
-    CodeInfo {
-        code: SYN0423,
-        summary: "map.multi_output is on and ignored by this map",
-        explanation: "The knob `map.multi_output` makes the map keep the small cuts that the ranking drops and look for the nodes that a cell with several outputs computes together. It acts on the map of the whole design, for either objective. With `map.scope` other than `all` the map runs as if the knob were off and reports no pairs. The message names the knob that causes it. Severity: note.",
     },
     CodeInfo {
         code: SYN0424,

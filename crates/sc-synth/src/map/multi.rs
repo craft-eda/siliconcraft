@@ -6,7 +6,7 @@
 //! binary search. For every leaf set with two or more nodes, the library's multi-output cells
 //! ([`MatchLib::multi_matches`]) say which nodes can be outputs of one cell on those leaves
 //! (a [`Group`]), and [`select`] picks groups so that a node is a root of at most one of them.
-//! The cover does not use the groups yet.
+//! The cover takes the chosen groups (`cover_groups`).
 //!
 //! Memory: one record of 20 bytes per kept cut of at most [`MULTI_K`] leaves of the module, and
 //! a group of about 110 bytes per candidate pair (with its key); both are sized by the module's own cuts, and
@@ -15,7 +15,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use sc_bit::{BitIr, NodeKind};
+use sc_bit::{BitIr, NodeId, NodeKind};
 use sc_core::id::LibCellId;
 
 use super::cuts::{Cuts, MULTI_K};
@@ -130,6 +130,10 @@ pub struct Group {
     pub size: u8,
     /// The two roots, ascending by node.
     pub roots: [Root; 2],
+    /// The negated cell inputs that read a leaf that is no gate (an input, a register output,
+    /// a cell output): such a leaf has no complement for free, where the complement of a gate
+    /// output is often the output of the inverting cell. Set by [`find`]; 0 from [`groups`].
+    pub negated_sources: u8,
     /// The leaf that feeds each cell input.
     pub perm: [u8; 6],
     /// Bit `i` negates the leaf at input `i`.
@@ -188,6 +192,7 @@ pub fn groups(recs: &PairRecords, lib: &MatchLib) -> Vec<Group> {
                                 roots,
                                 perm: mm.perm,
                                 in_neg: mm.in_neg,
+                                negated_sources: 0,
                             });
                     }
                 }
@@ -200,9 +205,33 @@ pub fn groups(recs: &PairRecords, lib: &MatchLib) -> Vec<Group> {
 /// The groups to use, so that each node is a root of at most one: three-leaf groups first, then
 /// by cell area, leaves, roots and cell (the order of [`groups`] breaks the remaining ties). A
 /// greedy choice in that order; it is deterministic and does not depend on the thread count.
+///
+/// A pair of nodes over a leaf set has several wirings (cells, input and output negations; a
+/// full adder is its own dual, so one pair has a wiring with every input and both outputs
+/// negated). The pair takes the wiring with the fewest negated source leaves
+/// ([`Group::negated_sources`]), then the smallest area, then the order of [`groups`]. That
+/// choice is made before the pairs compete, so a pair does not lose its roots to another pair
+/// by the cost of its wiring.
+///
+/// Departures from the paper: (1) it keeps every wiring of a cut and decides in the covering,
+/// here one wiring is chosen before the cover; (2) it removes the incompatible multi-output cuts
+/// (roots that overlap without being equal), here a greedy order decides which pair keeps a
+/// node; (3) the partially dangling cuts are found by fanout (see `without_inner_pairs`).
 #[must_use]
 pub fn select(groups: &[Group]) -> Vec<Group> {
-    let mut order: Vec<&Group> = groups.iter().collect();
+    let mut best: BTreeMap<([u32; 2], [u32; 3]), &Group> = BTreeMap::new();
+    for g in groups {
+        let key = ([g.roots[0].node, g.roots[1].node], g.leaves);
+        match best.get(&key) {
+            Some(b)
+                if (b.negated_sources, b.area.to_bits())
+                    <= (g.negated_sources, g.area.to_bits()) => {}
+            _ => {
+                best.insert(key, g);
+            }
+        }
+    }
+    let mut order: Vec<&Group> = best.into_values().collect();
     order.sort_by(|a, b| {
         b.size
             .cmp(&a.size)
@@ -256,11 +285,85 @@ impl PairStats {
     }
 }
 
+/// How many fanin edges from the cone of `root` over `leaves` (the nodes reached from `root`
+/// without passing a leaf, `root` included) read `other`; 0 when `other` is not in the cone.
+/// The cone of a cut of at most three leaves is small, and a node is visited once.
+fn edges_into(ir: &BitIr, root: u32, other: u32, leaves: &[u32]) -> u32 {
+    let mut seen = BTreeSet::new();
+    let mut stack = vec![root];
+    let mut edges = 0;
+    while let Some(n) = stack.pop() {
+        if leaves.contains(&n) || !seen.insert(n) {
+            continue;
+        }
+        if matches!(ir.node_kind(NodeId::new(n)), NodeKind::And | NodeKind::Xor) {
+            for l in ir.fanins(NodeId::new(n)) {
+                let f = l.node().raw();
+                if f == other {
+                    edges += 1;
+                }
+                stack.push(f);
+            }
+        }
+    }
+    edges
+}
+
+/// The groups of `all` without a root that only the other root reads over the leaves.
+///
+/// A node inside the cone of its partner pairs with it over the same leaves, but when nothing
+/// else reads it, it is no output that the cover asks for: the partner reads it already. That
+/// is the AND of `a` and `!b` inside an XOR of `a` and `b` built of three ANDs (the shape
+/// `synth.logic_opt` returns). Keeping such a pair for [`select`] would take the root from the
+/// pair that has a real second output. A node inside the cone that something else reads too (the
+/// AND of `a` and `b` that a half adder shares between its sum and its carry) stays.
+///
+/// Departure from Tempia Calvino and De Micheli (ICCAD 2023), which removes a root that lies in
+/// the maximum fanout-free cone of the other roots (a partially dangling cut): this compares the
+/// fanout of the node with the edges that read it from the cone, so no cone of fanout-free nodes
+/// is built.
+fn without_inner_pairs(ir: &BitIr, cuts: &Cuts, all: Vec<Group>) -> Vec<Group> {
+    let inner = |g: &Group, root: u32, other: u32| {
+        let leaves = &g.leaves[3 - usize::from(g.size)..];
+        let edges = edges_into(ir, root, other, leaves);
+        edges > 0 && cuts.uses(NodeId::new(other)) <= edges
+    };
+    // A pair has a wiring for each cell, so the cone search runs once for each pair.
+    let mut memo: BTreeMap<([u32; 2], [u32; 3]), bool> = BTreeMap::new();
+    all.into_iter()
+        .filter(|g| {
+            let [a, b] = [g.roots[0].node, g.roots[1].node];
+            let dangling = *memo
+                .entry(([a, b], g.leaves))
+                .or_insert_with(|| inner(g, a, b) || inner(g, b, a));
+            !dangling
+        })
+        .collect()
+}
+
+/// Sets [`Group::negated_sources`] of every group.
+fn mark_negated_sources(ir: &BitIr, all: &mut [Group]) {
+    for g in all {
+        let pad = 3 - usize::from(g.size);
+        let mut n = 0u8;
+        for i in 0..usize::from(g.size) {
+            let leaf = g.leaves[pad + usize::from(g.perm[i])];
+            let gate = matches!(
+                ir.node_kind(NodeId::new(leaf)),
+                NodeKind::And | NodeKind::Xor
+            );
+            n += u8::from(g.in_neg >> i & 1 == 1 && !gate);
+        }
+        g.negated_sources = n;
+    }
+}
+
 /// The records, groups and chosen groups of the cuts of one module, and their counts.
 #[must_use]
 pub fn find(ir: &BitIr, cuts: &Cuts, lib: &MatchLib) -> (Vec<Group>, PairStats) {
     let recs = PairRecords::build(ir, cuts);
-    let all = groups(&recs, lib);
+    let mut all = without_inner_pairs(ir, cuts, groups(&recs, lib));
+    mark_negated_sources(ir, &mut all);
     let chosen = select(&all);
     let stats = PairStats {
         records: recs.len() as u64,

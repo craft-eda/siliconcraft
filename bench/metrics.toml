@@ -691,6 +691,102 @@ digits = 0
 better = "none"
 
 [[metric]]
+key = "map.multi.records"
+stage = "synth"
+label = "map: pair records"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "map.multi.groups"
+stage = "synth"
+label = "map: candidate groups"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "map.multi.chosen3"
+stage = "synth"
+label = "map: groups chosen, three leaves"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "map.multi.chosen2"
+stage = "synth"
+label = "map: groups chosen, two leaves"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "map.multi.cells"
+stage = "synth"
+label = "map: cells with several outputs"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "map.multi.cells_pairs"
+stage = "synth"
+label = "map: cells with two outputs connected"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "map_delay.multi.records"
+stage = "synth"
+label = "map delay: pair records"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "map_delay.multi.groups"
+stage = "synth"
+label = "map delay: candidate groups"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "map_delay.multi.chosen3"
+stage = "synth"
+label = "map delay: groups chosen, three leaves"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "map_delay.multi.chosen2"
+stage = "synth"
+label = "map delay: groups chosen, two leaves"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "map_delay.multi.cells"
+stage = "synth"
+label = "map delay: cells with several outputs"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "map_delay.multi.cells_pairs"
+stage = "synth"
+label = "map delay: cells with two outputs connected"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
 key = "uniquify.copies"
 stage = "synth"
 label = "uniquify: copies"

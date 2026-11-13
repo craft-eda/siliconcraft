@@ -187,10 +187,28 @@ fn contract_and_knobs() {
 }
 
 #[test]
+fn the_default_maps_an_xor_beside_an_and_to_one_half_adder() {
+    let reg = registry();
+    let mut c = ctx(&reg, true, Some(design()));
+    let out = call(&reg, &mut c).unwrap();
+    assert_eq!(out["gates"], 1, "{out}");
+    assert_eq!(out["by_cell"]["sky130_fd_sc_hd__ha_1"], 1, "{out}");
+    assert_eq!(out["multi"]["chosen2"], 1, "{out}");
+    assert_eq!(out["multi"]["cells_pairs"], 1, "{out}");
+    let mut c = ctx(&reg, true, Some(design()));
+    knob(&mut c, "map.multi_output", KnobValue::Str("off".into()));
+    let off = call(&reg, &mut c).unwrap();
+    assert_eq!(off["gates"], 2, "{off}");
+    assert!(off.get("multi").is_none(), "{off}");
+}
+
+#[test]
 fn maps_commits_and_undoes() {
     let reg = registry();
     let ir = design();
     let mut c = ctx(&reg, true, Some(ir.clone()));
+    // The design is an XOR beside an AND: with the groups on it is one half adder.
+    knob(&mut c, "map.multi_output", KnobValue::Str("off".into()));
     let before = c.db.snapshot().epoch;
     let out = call(&reg, &mut c).unwrap();
     assert_eq!(out["modules"], 1);
@@ -1205,7 +1223,7 @@ fn the_trial_wire_without_a_layer_is_pin0005_and_changes_nothing() {
 fn multi_notes(c: &mut Ctx) -> Vec<Diagnostic> {
     emitted(c)
         .into_iter()
-        .filter(|d| d.code().as_str() == "SYN0423")
+        .filter(|d| d.message.contains("map.multi_output"))
         .collect()
 }
 
@@ -1222,20 +1240,18 @@ fn multi_output_on_with_a_delay_map_says_nothing() {
 }
 
 #[test]
-fn multi_output_on_with_a_scoped_map_is_syn0423() {
+fn a_scoped_map_with_the_default_multi_output_says_nothing() {
     let reg = registry();
     let mut c = timed_ctx(&reg, 1_000_000);
     call(&reg, &mut c).unwrap();
     let _ = emitted(&mut c);
-    knob(&mut c, "map.multi_output", KnobValue::Str("on".into()));
     objective(&mut c, "delay");
     scoped(&mut c, &reg, "critical", "slack").unwrap();
-    let notes = multi_notes(&mut c);
-    assert_eq!(notes.len(), 1);
-    assert_eq!(
-        notes[0].message,
-        "`map.multi_output` is on and ignored: `map.scope` is not `all`; the knob acts on the map of the whole design only"
-    );
+    assert_eq!(multi_notes(&mut c), Vec::<Diagnostic>::new());
+    // Set or not, a scoped map takes no group and says nothing.
+    knob(&mut c, "map.multi_output", KnobValue::Str("on".into()));
+    scoped(&mut c, &reg, "critical", "slack").unwrap();
+    assert_eq!(multi_notes(&mut c), Vec::<Diagnostic>::new());
 }
 
 #[test]

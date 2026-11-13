@@ -191,6 +191,13 @@ impl Cuts {
         self.ids.binary_search(&n.raw()).ok()
     }
 
+    /// The uses of node `n` that divide its area flow (fanins of logic nodes and every other
+    /// reader in the module, at least 1); 0 for a node the cuts do not know.
+    #[must_use]
+    pub fn uses(&self, n: NodeId) -> u32 {
+        self.index(n).map_or(0, |i| self.fanout[i])
+    }
+
     /// The nodes that the cuts know, ascending: the local index `i` of [`Cuts::index`] is the
     /// position in this list.
     #[must_use]

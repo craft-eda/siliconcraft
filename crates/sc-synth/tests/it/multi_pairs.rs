@@ -196,6 +196,105 @@ fn a_node_is_a_root_of_one_chosen_group() {
     assert_eq!(chosen.iter().filter(|g| g.size == 3).count(), 1);
 }
 
+/// `a ^ b` as it comes back from `synth.logic_opt`: three ANDs and no XOR node.
+fn xor_of_ands(ir: &mut BitIr, m: BModuleId, a: Lit, b: Lit) -> Lit {
+    let x = ir.and(m, a, b.not(), None).unwrap();
+    let y = ir.and(m, a.not(), b, None).unwrap();
+    ir.and(m, x.not(), y.not(), None).unwrap().not()
+}
+
+#[test]
+fn a_xor_built_of_ands_pairs_with_the_and_of_the_leaves_not_with_its_inner_and() {
+    // The XOR of `a` and `b` has the nodes `a & !b` and `!a & b` inside; both have a cut over
+    // `{a, b}`, and the pair of each with the XOR needs a negated input and no second output
+    // that anything reads. Only the pair with `a & b` is a group.
+    let (mut ir, m, i) = inputs(2);
+    let s = xor_of_ands(&mut ir, m, i[0], i[1]);
+    let c = ir.and(m, i[0], i[1], None).unwrap();
+    ir.add_output(m, "s", 0, s).unwrap();
+    ir.add_output(m, "c", 0, c).unwrap();
+    let nodes = ir.nodes_of(m);
+    let cuts = enumerate_slot_nodes(&ir, m, &nodes, 6, 8, match_lib());
+    let recs = PairRecords::build(&ir, &cuts);
+    let before = groups(&recs, match_lib());
+    let with = |g: &[sc_synth::map::multi::Group], n: u32| {
+        g.iter()
+            .filter(|g| g.roots.iter().any(|r| r.node == n))
+            .count()
+    };
+    assert!(
+        with(&before, s.node().raw()) > with(&before, c.node().raw()),
+        "the XOR also pairs with an inner AND"
+    );
+    let (chosen, st) = find(&ir, &cuts, match_lib());
+    assert_eq!((st.chosen2, st.chosen3), (1, 0));
+    let want: BTreeSet<u32> = [s.node().raw(), c.node().raw()].into();
+    let got: BTreeSet<u32> = chosen[0].roots.iter().map(|r| r.node).collect();
+    assert_eq!(got, want);
+}
+
+#[test]
+fn a_carry_that_the_xor_of_ands_reads_stays_a_root() {
+    // The sum as `!(a & b) & (a | b)` reads the AND of the leaves, which is also the carry. The
+    // carry is inside the cone of the sum and something else reads it, so the pair stays.
+    let (mut ir, m, i) = inputs(2);
+    let g = ir.and(m, i[0], i[1], None).unwrap();
+    let nor = ir.and(m, i[0].not(), i[1].not(), None).unwrap();
+    let s = ir.and(m, g.not(), nor.not(), None).unwrap();
+    ir.add_output(m, "s", 0, s).unwrap();
+    ir.add_output(m, "c", 0, g).unwrap();
+    let nodes = ir.nodes_of(m);
+    let cuts = enumerate_slot_nodes(&ir, m, &nodes, 6, 8, match_lib());
+    let (chosen, st) = find(&ir, &cuts, match_lib());
+    assert_eq!((st.chosen2, st.chosen3), (1, 0));
+    let want: BTreeSet<u32> = [s.node().raw(), g.node().raw()].into();
+    let got: BTreeSet<u32> = chosen[0].roots.iter().map(|r| r.node).collect();
+    assert_eq!(got, want);
+    // With the carry read by nothing else the pair goes: the AND is then only inside the sum.
+    let (mut ir, m, i) = inputs(2);
+    let g = ir.and(m, i[0], i[1], None).unwrap();
+    let nor = ir.and(m, i[0].not(), i[1].not(), None).unwrap();
+    let s = ir.and(m, g.not(), nor.not(), None).unwrap();
+    ir.add_output(m, "s", 0, s).unwrap();
+    let nodes = ir.nodes_of(m);
+    let cuts = enumerate_slot_nodes(&ir, m, &nodes, 6, 8, match_lib());
+    let (_, st) = find(&ir, &cuts, match_lib());
+    assert_eq!(st.chosen2, 0);
+}
+
+#[test]
+fn a_pair_takes_the_wiring_that_negates_no_source_leaf() {
+    // A full adder is its own dual: the wiring with every input and both outputs negated is
+    // another one. Over three inputs, which have no complement for free, the wiring with the
+    // inputs plain is the one to take. Built of ANDs, sum and carry are complements of the
+    // outputs, so both roots are complemented in it.
+    let (mut ir, m, i) = inputs(3);
+    let t = xor_of_ands(&mut ir, m, i[0], i[1]);
+    let s = xor_of_ands(&mut ir, m, t, i[2]);
+    let ab = ir.and(m, i[0], i[1], None).unwrap();
+    let aob = ir.and(m, i[0].not(), i[1].not(), None).unwrap().not();
+    let tc = ir.and(m, i[2], aob, None).unwrap();
+    let c = ir.and(m, ab.not(), tc.not(), None).unwrap().not();
+    ir.add_output(m, "s", 0, s).unwrap();
+    ir.add_output(m, "c", 0, c).unwrap();
+    let nodes = ir.nodes_of(m);
+    let cuts = enumerate_slot_nodes(&ir, m, &nodes, 6, 8, match_lib());
+    let recs = PairRecords::build(&ir, &cuts);
+    let all = groups(&recs, match_lib());
+    let fa = |g: &&sc_synth::map::multi::Group| {
+        g.size == 3 && g.roots.iter().any(|r| r.node == s.node().raw())
+    };
+    assert!(
+        all.iter().filter(fa).any(|g| g.in_neg != 0),
+        "the pair has a wiring with negated inputs"
+    );
+    let (chosen, st) = find(&ir, &cuts, match_lib());
+    assert_eq!(st.chosen3, 1);
+    let g = chosen.iter().find(|g| g.size == 3).unwrap();
+    assert_eq!(g.in_neg & 0b111, 0, "{g:?}");
+    assert_eq!(g.negated_sources, 0);
+}
+
 #[test]
 fn records_are_sorted_and_found_by_leaves() {
     let (mut ir, m, i) = inputs(3);
@@ -264,6 +363,10 @@ fn the_knob_off_finds_nothing() {
     let ir = adders_design();
     let mut db = new_db();
     let mut t = db.begin();
-    let out = map_design(&ir, match_lib(), libs(), &MapOpts::default(), &mut t).unwrap();
+    let off = MapOpts {
+        multi_output: false,
+        ..MapOpts::default()
+    };
+    let out = map_design(&ir, match_lib(), libs(), &off, &mut t).unwrap();
     assert_eq!(out.pairs, sc_synth::map::multi::PairStats::default());
 }

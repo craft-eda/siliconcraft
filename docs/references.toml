@@ -2555,7 +2555,6 @@ year = 2010
 pages = "200-205"
 
 [tempia23]
-uncited = true
 authors = ["Alessandro Tempia Calvino", "Giovanni De Micheli"]
 title = "Technology Mapping Using Multi-Output Library Cells"
 venue = "IEEE/ACM International Conference on Computer-Aided Design (ICCAD 2023)"

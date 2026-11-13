@@ -41,7 +41,9 @@ use std::collections::BTreeMap;
 use sc_bit::{BModuleId, BitIr, Lit};
 use sc_db::LibSet;
 use sc_db::library::{FnVar, Function, PinDirection, PinUse};
-use sc_synth::{Cover, MatchLib, cover, enumerate_priced};
+use sc_synth::map::enumerate_slot_nodes;
+use sc_synth::map::multi::find;
+use sc_synth::{Cover, MatchLib, cover, cover_groups, enumerate_priced};
 
 use super::common::fixture::{libs, match_lib};
 
@@ -206,6 +208,33 @@ impl Circuit {
             inputs,
             outputs,
             spec,
+        }
+    }
+
+    /// The cover with the groups of `map.multi_output` on: the cells, pins and area. Pins count
+    /// the connected outputs of a cell with several outputs. The writer's simulation of such a
+    /// cell is checked by `multi_cover.rs`; here the choice is judged.
+    fn with_groups(&self) -> Got {
+        let libs = libs();
+        let lib = match_lib();
+        let nodes = self.ir.nodes_of(self.m);
+        let cuts = enumerate_slot_nodes(&self.ir, self.m, &nodes, 6, 8, lib);
+        let (groups, _) = find(&self.ir, &cuts, lib);
+        let c = cover_groups(&self.ir, self.m, &cuts, lib, 2, &self.outputs, &groups)
+            .unwrap_or_else(|d| panic!("{d:#?}"));
+        let again = cover_groups(&self.ir, self.m, &cuts, lib, 2, &self.outputs, &groups).unwrap();
+        assert_eq!(format!("{c:?}"), format!("{again:?}"), "the cover repeats");
+        let mut cells: Vec<String> = c.gates.iter().map(|g| short(libs, g.cell)).collect();
+        cells.sort();
+        let pins = c
+            .gates
+            .iter()
+            .map(|g| g.inputs.len() as u64 + out_pins(g))
+            .sum();
+        Got {
+            cells,
+            pins,
+            area: e4(c.area),
         }
     }
 
@@ -844,6 +873,18 @@ fn case(c: &Circuit, today: &Today, best: &Best, multi: Option<&Multi>) {
         "cells below the optimum"
     );
     assert!(got.pins >= best.pins, "pins below the optimum");
+    // With the groups on, a circuit with a two-output cell takes it; any other circuit costs no
+    // more than with the groups off.
+    let on = c.with_groups();
+    match multi {
+        Some(m) => assert_eq!(
+            (on.cells.clone(), on.pins, on.area),
+            (vec![m.cell.to_owned()], m.pins, m.area),
+            "the cover with the groups on takes {}",
+            m.cell
+        ),
+        None => assert!(on.area <= got.area, "the groups made the cover larger"),
+    }
     if let Some(m) = multi {
         // The cell is in the library with the area and the pins given.
         assert_eq!(area_of(m.cell), m.area, "area of {}", m.cell);
@@ -990,7 +1031,7 @@ fn half_adder() {
     // `a ^ b` is `!(a & b | !(a | b))`, two nor2 (one reads the carry). Today the cover takes
     // xor2, which costs 1.25 um2 more: it prices each output alone and does not read the
     // carry as a leaf of the sum. Best with two-output cells: one ha_1 (1 cell, 4 pins,
-    // 12.51 um2), below all three; the cover does not take it today.
+    // 12.51 um2), below all three; the cover takes it with `map.multi_output` on and not with it off.
     const BEST_AREA: u64 = 137_632;
     const MULTI: Multi = Multi {
         cell: "ha_1",
@@ -1019,7 +1060,7 @@ fn full_adder() {
     // from the carry: `sum = !carry & (a | b | c) | a & b & c`), 2.5 um2 below two xor2 and a
     // maj3. Today the cover prices each output alone and takes maj3 and two xnor2: three
     // cells and 10 pins at 27.53 um2. Best with two-output cells: one fa_1 (1 cell, 5 pins,
-    // 20.02 um2), below all three; the cover does not take it today.
+    // 20.02 um2), below all three; the cover takes it with `map.multi_output` on and not with it off.
     const MULTI: Multi = Multi {
         cell: "fa_1",
         area: 200_192,

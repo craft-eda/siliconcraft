@@ -162,6 +162,14 @@ fn design_ir_x(extra: u8) -> WordIr {
     ir
 }
 
+/// The options of these tests: the cells they look for are one-output cells, so no groups.
+fn no_groups() -> MapOpts {
+    MapOpts {
+        multi_output: false,
+        ..MapOpts::default()
+    }
+}
+
 /// The database holding the netlist that `ir` maps to.
 pub(crate) fn mapped(ir: &WordIr) -> Db {
     let mut l = lower(ir, libs(), match_lib(), &LowerOpts::default()).unwrap();
@@ -169,7 +177,7 @@ pub(crate) fn mapped(ir: &WordIr) -> Db {
     propagate_port_constants(&mut l.bit, &[], &[]).unwrap();
     let mut db = new_db();
     let mut t = db.begin();
-    map_design(&l.bit, match_lib(), libs(), &MapOpts::default(), &mut t)
+    map_design(&l.bit, match_lib(), libs(), &no_groups(), &mut t)
         .unwrap_or_else(|d| panic!("{d:#?}"));
     let _ = t.commit("map");
     db
@@ -181,7 +189,7 @@ fn mapped_unpropagated(ir: &WordIr) -> Db {
     let l = lower(ir, libs(), match_lib(), &LowerOpts::default()).unwrap();
     let mut db = new_db();
     let mut t = db.begin();
-    map_design(&l.bit, match_lib(), libs(), &MapOpts::default(), &mut t)
+    map_design(&l.bit, match_lib(), libs(), &no_groups(), &mut t)
         .unwrap_or_else(|d| panic!("{d:#?}"));
     let _ = t.commit("map");
     db
@@ -351,7 +359,7 @@ fn mapped_with_table(ir: &WordIr) -> (Db, BitIr, LitNets) {
     propagate_port_constants(&mut l.bit, &[], &[]).unwrap();
     let mut db = new_db();
     let mut t = db.begin();
-    let out = map_design(&l.bit, match_lib(), libs(), &MapOpts::default(), &mut t)
+    let out = map_design(&l.bit, match_lib(), libs(), &no_groups(), &mut t)
         .unwrap_or_else(|d| panic!("{d:#?}"));
     let _ = t.commit("map");
     (db, l.bit, out.stats.lit_nets)
@@ -1865,7 +1873,7 @@ fn mapped_after_removal_keeping(ir: &WordIr, kept: &[&str]) -> Db {
     .unwrap_or_else(|d| panic!("{d:#?}"));
     let mut db = new_db();
     let mut t = db.begin();
-    map_design(&s.ir, match_lib(), libs(), &MapOpts::default(), &mut t)
+    map_design(&s.ir, match_lib(), libs(), &no_groups(), &mut t)
         .unwrap_or_else(|d| panic!("{d:#?}"));
     let _ = t.commit("map");
     db

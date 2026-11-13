@@ -17,7 +17,7 @@ use sc_core::id::ModuleId;
 use sc_db::{Snapshot, Txn};
 use sc_kernel::{Ctx, TaskKey};
 use sc_sat::{Budget, SatKnobs};
-use sc_synth::codes::{SYN0005, SYN0412, SYN0423, SYN0424, SYN0425, SYN0506, SYN0507};
+use sc_synth::codes::{SYN0005, SYN0412, SYN0424, SYN0425, SYN0506, SYN0507};
 use sc_synth::timing::{BufferedWire, wire_model};
 use sc_synth::{
     CellLine, CostKind, CutRank, DelayMode, DelayRun, DontUse, HierKnobs, LIT_NETS, LoadRounds,
@@ -101,6 +101,27 @@ pub struct Mapping {
     /// The statistics of the netlist: `netlist.*` counts every module instance, a module instantiated `n` times counts `n` times, as the later steps do, while the top-level counts above count each module once. `netlist.ports` are the ports of the top module and `netlist.instance_pins` leave out power and ground pins. Absent when no library is loaded.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub netlist: Option<NetlistStats>,
+    /// With `map.multi_output` on: what the pair search found and what the cover took.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub multi: Option<MultiOut>,
+}
+
+/// The pairs of nodes that a cell with several outputs computes together, and what became of
+/// them.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct MultiOut {
+    /// The kept cuts of two or three leaves of logic nodes (the pair records).
+    pub records: u64,
+    /// The candidate groups: two nodes over one leaf set that one cell computes, one per cell.
+    pub groups: u64,
+    /// The groups chosen with three leaves, so that a node is a root of at most one.
+    pub chosen3: u64,
+    /// The groups chosen with two leaves.
+    pub chosen2: u64,
+    /// The cells with several outputs in the cover.
+    pub cells: u64,
+    /// Of those, the cells with two outputs connected.
+    pub cells_pairs: u64,
 }
 
 /// What a scoped map did.
@@ -463,6 +484,7 @@ fn netlist_counts(d: &sc_db::Design, record: &MapRecord) -> Mapping {
         worst_arrival_ps: None,
         scope: None,
         netlist: None,
+        multi: None,
     };
     out.modules = u32::try_from(
         (0..d.modules.len())
@@ -812,10 +834,8 @@ command = "synth.map"
         let mut opts = opts;
         if opts.multi_output && map.scope != "all" {
             opts.multi_output = false;
-            ctx.env.emit(Diagnostic::new(
-                SYN0423,
-                "`map.multi_output` is on and ignored: `map.scope` is not `all`; the knob acts on the map of the whole design only",
-            ));
+            // A scoped map never takes groups. The knob registry gives a default and a set value
+            // alike, so no note says so: the knob help does.
         }
         if map.load_rounds > 0 && (map.scope != "all" || map.objective != "delay") {
             ctx.env.emit(Diagnostic::new(
@@ -963,6 +983,14 @@ command = "synth.map"
             }),
             scope: None,
             netlist: None,
+            multi: opts.multi_output.then_some(MultiOut {
+                records: mapped.pairs.records,
+                groups: mapped.pairs.groups,
+                chosen3: mapped.pairs.chosen3,
+                chosen2: mapped.pairs.chosen2,
+                cells: mapped.pairs.taken,
+                cells_pairs: mapped.pairs.taken_pairs,
+            }),
         };
         // The literal table, for the hints of `synth.check` and later readers.
         let commit = ctx.env.live.phase("commit");

@@ -144,9 +144,10 @@ sc_api::knobs! {
         priority_cuts: i64 = 8, range(1, 64), proposed, experimental, semantic;
         /// Whether the map keeps the small cuts that the ranking drops and finds the
         /// nodes that a cell with several outputs (a full or half adder) computes together:
-        /// `off` or `on`. The area cover takes the groups when they save area; the delay cover when
-        /// they arrive no later (pass D) or meet the required times (area recovery).
-        multi_output: String = "off", one_of("off", "on"), proposed, experimental, semantic;
+        /// `on` or `off`. The area cover takes the groups when they save area; the delay cover when
+        /// they arrive no later (pass D) or meet the required times (area recovery). A scoped map
+        /// takes none, whatever this says.
+        multi_output: String = "on", one_of("off", "on"), proposed, experimental, semantic;
         /// The cover and its price: `area` the area-flow cover that minimises the Liberty area of
         /// each cell, with the area flow of the leaves shared among their uses and ties within
         /// 1e-9 um2. A delay map and a scoped map use the `area` engine whatever this says.

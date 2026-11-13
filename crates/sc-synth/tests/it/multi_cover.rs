@@ -326,7 +326,11 @@ fn the_knob_off_takes_no_group() {
     let ir = adders_design();
     let mut db = new_db();
     let mut t = db.begin();
-    let out = map_design(&ir, match_lib(), libs(), &MapOpts::default(), &mut t).unwrap();
+    let off = MapOpts {
+        multi_output: false,
+        ..MapOpts::default()
+    };
+    let out = map_design(&ir, match_lib(), libs(), &off, &mut t).unwrap();
     assert_eq!((out.pairs.taken, out.pairs.taken_pairs), (0, 0));
 }
 

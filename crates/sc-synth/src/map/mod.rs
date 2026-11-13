@@ -112,7 +112,6 @@ pub struct MapOpts {
     pub node_limit: u32,
     /// Keep the small cuts the ranking drops and find the pairs of nodes that a cell with
     /// several outputs computes together (`map.multi_output`), and let the cover take them.
-    /// With the area objective only.
     pub multi_output: bool,
     /// The price of the cover and of the cut ranking (`map.cost_model`).
     pub cost_model: CostKind,
@@ -124,7 +123,7 @@ impl Default for MapOpts {
             cut_size: 6,
             priority_cuts: 8,
             node_limit: MAX_NODES,
-            multi_output: false,
+            multi_output: true,
             cost_model: CostKind::default(),
         }
     }
