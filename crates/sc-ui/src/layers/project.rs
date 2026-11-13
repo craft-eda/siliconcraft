@@ -41,12 +41,31 @@ pub struct Projection {
     pub net: bool,
 }
 
+impl Projection {
+    /// What is drawn and what picking and snapping see.
+    #[must_use]
+    pub fn visibility(&self) -> crate::tiles::Visibility {
+        crate::tiles::Visibility {
+            mask: self.mask,
+            tech_on: self.tech_on.clone(),
+            tech_off: self.tech_off.clone(),
+            signal: self.classes.signal,
+            power: self.classes.power,
+            obstructions: self.classes.obstructions,
+            pick_mask: self.pick_mask,
+            unpick: self.unpick.clone(),
+            unpick_kinds: self.unpick_kinds.clone(),
+        }
+    }
+}
+
 impl LayerState {
     /// The projection: what is drawn follows the solo (only the soloed row is drawn).
     #[must_use]
     pub fn project(&self) -> Projection {
         let mut p = Projection {
-            mask: [false; SLOTS],
+            // The kinds with no row of their own (wires, vias, obstructions) follow their layers.
+            mask: [true; SLOTS],
             pick_mask: [true; SLOTS],
             tech_on: BTreeSet::new(),
             tech_off: BTreeSet::new(),
@@ -100,7 +119,7 @@ impl LayerState {
                         if i.fill == Fill::Dots {
                             p.dense_dots.insert(*grp);
                         }
-                        if i.opacity != if i.cut { 80 } else { 70 } {
+                        if i.opacity != crate::view_style::default_opacity(i.cut) {
                             p.opacity.insert(*grp, i.opacity);
                         }
                     }

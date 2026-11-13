@@ -1087,6 +1087,15 @@ impl Visibility {
                     && !self.tech_off.contains(&(group, sub_kind(regular)))))
     }
 
+    /// True when some drawn kind or layer is not selectable (the tip of the canvas looks for
+    /// them only then).
+    #[must_use]
+    pub fn any_unpickable(&self) -> bool {
+        self.pick_mask.iter().any(|p| !p)
+            || !self.unpick.is_empty()
+            || !self.unpick_kinds.is_empty()
+    }
+
     /// True when picking and snapping see `kind` of the blob `group`: it is drawn and it is
     /// selectable. This is the one place that decides what a pick, a snap or a selection box hits.
     #[must_use]

@@ -685,6 +685,14 @@ pub fn show(
         c.layers.key(key.0, key.1);
         c.apply_layers();
     }
+    // Escape brings back the state before a solo, unless a text field has the keyboard.
+    if c.layers.solo.is_some()
+        && !ctx.egui_wants_keyboard_input()
+        && ctx.input(|i| i.key_pressed(egui::Key::Escape))
+    {
+        c.layers.restore();
+        c.apply_layers();
+    }
 
     // Rulers: K takes the ruler tool, Shift+K removes every ruler, Escape drops the live one and
     // ends the chain; clicks with the tool make them.
@@ -833,6 +841,7 @@ pub fn show(
                 tech: {
                     let mut tech = st.technologies.clone();
                     crate::view_style::with_dense_dots(&mut tech, &c.dense_dots);
+                    crate::view_style::with_opacity(&mut tech, &c.proj.opacity);
                     tech
                 },
                 unknown: st.unknown,
@@ -941,6 +950,12 @@ pub fn show(
     }
 
     state_banner(&painter, rect, c, &plan);
+    if tool == Tool::Select
+        && let Some(p) = resp.hover_pos()
+        && let Some(text) = unselectable_under(c, rect, p, ppp, &plan)
+    {
+        let _ = resp.clone().on_hover_text(text);
+    }
     let hover = resp.hover_pos().map(|p| to_world(rect, &c.cam, p));
     let busy = {
         let (q, f) = c.core.pyramid().fetcher.counts();
@@ -1348,6 +1363,54 @@ fn paint_label(painter: &egui::Painter, cand: &Candidate) {
             );
         }
     }
+}
+
+/// The tip of a layer that is drawn under the pointer and that picking ignores: `met1 under the
+/// pointer is not selectable`. Nothing is asked while every drawn layer is selectable, so the
+/// work is a lookup in the tiles under the pointer, only when the user has switched a layer off.
+#[allow(
+    clippy::many_single_char_names,
+    clippy::cast_precision_loss,
+    reason = "c is the connection, p the pointer, w the world point; tile bounds are far below 2^52"
+)]
+fn unselectable_under(
+    c: &mut Connected,
+    rect: Rect,
+    p: Pos2,
+    ppp: f64,
+    plan: &Plan,
+) -> Option<String> {
+    let vis = c.visibility();
+    if !vis.any_unpickable() {
+        return None;
+    }
+    let w = to_world(rect, &c.cam, p);
+    let world = c.core.world();
+    let tol = 3.0 / (c.cam.scale * ppp);
+    for d in plan.draws.iter().rev() {
+        let b = d.area.bounds(&world);
+        if w[0] < b[0] as f64 || w[0] >= b[2] as f64 || w[1] < b[1] as f64 || w[1] >= b[3] as f64 {
+            continue;
+        }
+        let Some(l) = c.core.loaded(d.group, d.source) else {
+            continue;
+        };
+        if let Some(f) = pick(&l.tile, w, tol, &|k| {
+            vis.shows(d.group, k) && !vis.pickable(d.group, k)
+        }) {
+            let (kind, _) = crate::tiles::describe(f.object);
+            let name = c
+                .core
+                .meta()
+                .tech
+                .get(usize::from(d.group))
+                .filter(|_| d.group != sc_tiles::PLACEMENT)
+                .cloned()
+                .unwrap_or_else(|| kind.to_owned());
+            return Some(format!("{name} under the pointer is not selectable"));
+        }
+    }
+    None
 }
 
 #[allow(

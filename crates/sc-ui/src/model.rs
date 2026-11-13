@@ -582,17 +582,7 @@ impl Connected {
     /// What is switched on, for drawing and picking.
     #[must_use]
     pub fn visibility(&self) -> crate::tiles::Visibility {
-        crate::tiles::Visibility {
-            mask: self.mask,
-            tech_on: self.tech_on.clone(),
-            tech_off: self.tech_off.clone(),
-            signal: self.classes.signal,
-            power: self.classes.power,
-            obstructions: self.classes.obstructions,
-            pick_mask: self.proj.pick_mask,
-            unpick: self.proj.unpick.clone(),
-            unpick_kinds: self.proj.unpick_kinds.clone(),
-        }
+        self.proj.visibility()
     }
 
     /// What the analyses know now, for the counts and kinds of the Analysis overlays rows.
@@ -631,6 +621,34 @@ impl Connected {
         }
     }
 
+    /// The tile state of each technology layer for the rows: the share of the tiles of the view
+    /// that are known while the layer is on and not all are, and whether all are. The work is
+    /// the tiles of the view times the layers, not the size of the design.
+    fn layer_tiles(&mut self) {
+        let states: Vec<(String, Option<u8>, bool)> = self
+            .layers
+            .group(crate::layers::GroupId::Technology)
+            .items
+            .iter()
+            .filter_map(|i| match i.what {
+                crate::layers::What::Tech(g) => {
+                    let (need, have) = self.core.view_tiles(&[g]);
+                    let done = need > 0 && have >= need;
+                    let load = (self.layers.drawn(i) && need > 0 && !done)
+                        .then(|| u8::try_from(have * 100 / need).unwrap_or(100));
+                    Some((i.id.clone(), load, done))
+                }
+                _ => None,
+            })
+            .collect();
+        for (id, load, done) in states {
+            if let Some(i) = self.layers.item_mut(&id) {
+                i.load = load;
+                i.cached = done;
+            }
+        }
+    }
+
     /// Projects the state of the Layers tab onto what the canvas, the fetcher, picking and the
     /// analyses read. Call it once per frame and after a change of the state. A path switched
     /// on or off in the Path Inspector is taken into the state first.
@@ -642,6 +660,7 @@ impl Connected {
         }
         let a = self.analyses();
         self.layers.sync_analyses(&a);
+        self.layer_tiles();
         let p = self.layers.project();
         self.mask = p.mask;
         self.tech_on = p.tech_on.clone();
@@ -876,6 +895,7 @@ impl Connected {
         for ask in self.drc.tick(now) {
             self.send_drc(ask);
         }
+        self.apply_layers();
     }
 
     #[allow(clippy::too_many_lines, reason = "one arm per kind of answer")]

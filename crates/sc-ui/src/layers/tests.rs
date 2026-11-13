@@ -102,10 +102,19 @@ fn solo_draws_one_row_and_restore_brings_the_state_back_exactly() {
     s.click("t.met3", Col::Visible, ALT);
     let p = s.project();
     assert_eq!(p.tech_on.iter().copied().collect::<Vec<_>>(), vec![6]);
-    assert!(
-        p.mask.iter().all(|m| !m),
-        "placement is suspended by the solo"
-    );
+    for k in [
+        Kind::Rows,
+        Kind::Blockages,
+        Kind::Macros,
+        Kind::Instances,
+        Kind::IoPins,
+        Kind::Pins,
+    ] {
+        assert!(
+            !p.mask[crate::tiles::slot_of(k).unwrap()],
+            "{k:?} is suspended by the solo"
+        );
+    }
     // Alt again restores.
     s.click("t.met3", Col::Visible, ALT);
     assert_eq!(s, before);
@@ -572,4 +581,191 @@ fn console_errors_for_unknown_layers_classes_and_presets_name_them() {
         run(&mut s, r#"layers.set("Labels", selectable=True)"#),
         ["Labels cannot be selected"]
     );
+}
+
+// ---- selectability in picking and snapping ----
+
+/// A tile with one wire rectangle of each given technology layer, all over the same area, the
+/// object of a wire naming its layer.
+fn wire_tile(layers: &[u16]) -> sc_tiles::Tile {
+    sc_tiles::Tile {
+        id: sc_tiles::TileId { z: 0, x: 0, y: 0 },
+        vectors: layers
+            .iter()
+            .map(|g| {
+                let layer = sc_tiles::Layer::on(Kind::Wires, *g);
+                (
+                    layer,
+                    vec![sc_tiles::Feature {
+                        layer,
+                        object: (6 << 56) | u64::from(*g),
+                        rect: [0, 0, 100, 100],
+                    }],
+                )
+            })
+            .collect(),
+        rasters: vec![],
+        labels: vec![],
+    }
+}
+
+/// What the canvas picks at `p`: the topmost layer first (a higher layer is drawn later), the
+/// kinds that `Visibility::pickable` accepts.
+fn picked(
+    vis: &crate::tiles::Visibility,
+    tiles: &[(u16, sc_tiles::Tile)],
+    p: [f64; 2],
+) -> Option<u64> {
+    let mut order: Vec<&(u16, sc_tiles::Tile)> = tiles.iter().collect();
+    order.sort_by_key(|(g, _)| std::cmp::Reverse(crate::tiles::group_rank(*g)));
+    order.into_iter().find_map(|(g, t)| {
+        crate::tiles::pick(t, p, 0.0, &|k| vis.pickable(*g, k)).map(|f| f.object & 0xffff)
+    })
+}
+
+fn crossing() -> Vec<(u16, sc_tiles::Tile)> {
+    vec![(2, wire_tile(&[2])), (4, wire_tile(&[4]))]
+}
+
+fn state_vis(s: &LayerState) -> crate::tiles::Visibility {
+    s.project().visibility()
+}
+
+#[test]
+fn a_layer_that_is_not_selectable_is_drawn_but_the_layer_under_it_is_picked() {
+    let mut s = st();
+    s.click("t.met1", Col::Visible, M);
+    s.click("t.met2", Col::Visible, M);
+    let tiles = crossing();
+    let at = [50.0, 50.0];
+    assert_eq!(
+        picked(&state_vis(&s), &tiles, at),
+        Some(4),
+        "met2 is on top"
+    );
+    // met2 is drawn and ignored: the pick falls through to met1.
+    s.click("t.met2", Col::Selectable, M);
+    let v = state_vis(&s);
+    assert!(v.shows(4, Kind::Wires), "still drawn");
+    assert!(!v.pickable(4, Kind::Wires));
+    assert_eq!(picked(&v, &tiles, at), Some(2));
+    // Neither: nothing is picked.
+    s.click("t.met1", Col::Selectable, M);
+    assert_eq!(picked(&state_vis(&s), &tiles, at), None);
+}
+
+#[test]
+fn a_hidden_layer_is_never_picked_even_when_its_selectable_setting_is_on() {
+    let mut s = st();
+    s.click("t.met1", Col::Visible, M);
+    s.click("t.met2", Col::Visible, M);
+    s.click("t.met2", Col::Visible, M); // hidden again, selectable still on
+    assert!(s.item("t.met2").unwrap().s);
+    assert_eq!(picked(&state_vis(&s), &crossing(), [50.0, 50.0]), Some(2));
+}
+
+#[test]
+fn a_solo_picks_the_soloed_layer_only() {
+    let mut s = st();
+    s.click("t.met1", Col::Visible, M);
+    s.click("t.met2", Col::Visible, M);
+    s.click("t.met1", Col::Visible, ALT);
+    assert_eq!(picked(&state_vis(&s), &crossing(), [50.0, 50.0]), Some(2));
+    s.restore();
+    assert_eq!(picked(&state_vis(&s), &crossing(), [50.0, 50.0]), Some(4));
+}
+
+#[test]
+fn a_kind_of_a_layer_can_be_not_selectable_alone() {
+    let mut s = st();
+    s.click("t.met1", Col::Visible, M);
+    let pin = |g: u16| {
+        let layer = sc_tiles::Layer::on(Kind::Pins, g);
+        sc_tiles::Tile {
+            id: sc_tiles::TileId { z: 0, x: 0, y: 0 },
+            vectors: vec![(
+                layer,
+                vec![sc_tiles::Feature {
+                    layer,
+                    object: (3 << 56) | 7,
+                    rect: [0, 0, 100, 100],
+                }],
+            )],
+            rasters: vec![],
+            labels: vec![],
+        }
+    };
+    let tiles = vec![(2u16, pin(2)), (2, wire_tile(&[2]))];
+    assert_eq!(
+        picked(&state_vis(&s), &tiles, [50.0, 50.0]),
+        Some(7),
+        "the pin is on top"
+    );
+    s.click_sub("t.met1", 0, Col::Selectable); // Pins
+    let v = state_vis(&s);
+    assert!(v.shows(2, Kind::Pins) && !v.pickable(2, Kind::Pins));
+    assert_eq!(
+        picked(&v, &tiles, [50.0, 50.0]),
+        Some(2),
+        "the wire under the pin"
+    );
+}
+
+#[test]
+fn placement_kinds_follow_their_selectable_column() {
+    let mut s = st();
+    let inst = crate::tiles::slot_of(Kind::Instances).unwrap();
+    assert!(state_vis(&s).pickable(sc_tiles::PLACEMENT, Kind::Instances));
+    s.click("pl.inst", Col::Selectable, M);
+    let v = state_vis(&s);
+    assert!(v.shows(sc_tiles::PLACEMENT, Kind::Instances), "still drawn");
+    assert!(!v.pick_mask[inst] && !v.pickable(sc_tiles::PLACEMENT, Kind::Instances));
+    assert!(v.pickable(sc_tiles::PLACEMENT, Kind::Rows));
+    assert!(v.any_unpickable());
+    assert!(!state_vis(&st()).any_unpickable());
+}
+
+#[test]
+fn the_enclosures_of_a_via_follow_the_selectable_setting_of_the_via() {
+    let mut s = st();
+    s.click("t.via", Col::Visible, M);
+    s.click_sub("t.via", 0, Col::Selectable); // Vias
+    let v = state_vis(&s);
+    for k in [
+        Kind::Vias,
+        Kind::ViaBelow,
+        Kind::ViaAbove,
+        Kind::SpecialVias,
+    ] {
+        assert!(v.shows(3, k), "{k:?} drawn");
+        assert!(!v.pickable(3, k), "{k:?} ignored");
+    }
+}
+
+#[test]
+fn snapping_ignores_a_layer_that_is_not_selectable() {
+    let mut s = st();
+    s.click("t.met1", Col::Visible, M);
+    let t = wire_tile(&[2]);
+    let tiles = [(2u16, &t)];
+    let near = [101.0, 101.0];
+    assert!(crate::snap::snap(near, 5.0, &tiles, &state_vis(&s)).is_some());
+    s.click("t.met1", Col::Selectable, M);
+    assert!(crate::snap::snap(near, 5.0, &tiles, &state_vis(&s)).is_none());
+}
+
+#[test]
+fn the_status_line_names_what_the_pointer_can_pick() {
+    let mut s = st();
+    s.apply_preset("Routing", &sv()).unwrap();
+    s.click("t.met1", Col::Selectable, M);
+    let picks = s.picks();
+    assert!(picks.contains(&"met2".to_owned()) && !picks.contains(&"met1".to_owned()));
+    assert!(
+        !picks.contains(&"via".to_owned()),
+        "cuts are not selectable in Routing"
+    );
+    assert!(picks.contains(&"markers".to_owned()), "{picks:?}");
+    s.click("an.drc", Col::Visible, M);
+    assert!(!s.picks().contains(&"markers".to_owned()));
 }

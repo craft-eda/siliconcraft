@@ -329,7 +329,7 @@ impl LayerState {
                 it.key = t.key;
                 it.below = t.below;
                 it.bytes = t.bytes;
-                it.opacity = if t.cut { 80 } else { 70 };
+                it.opacity = crate::view_style::default_opacity(t.cut);
                 let total: Option<u64> = t
                     .kinds
                     .iter()

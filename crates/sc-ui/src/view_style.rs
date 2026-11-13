@@ -120,6 +120,39 @@ pub fn with_dense_dots(
     }
 }
 
+/// The opacity percent a layer is drawn with when the panel has not changed it: the look of its
+/// style as the scheme gives it.
+#[must_use]
+pub fn default_opacity(cut: bool) -> u8 {
+    if cut { 80 } else { 70 }
+}
+
+/// The per-layer opacity of the layer panel: the fill and the pattern of the chosen layers are
+/// scaled from the default opacity to the chosen one (the outline stays). A table of one entry per
+/// technology layer, so the work does not grow with the design.
+pub fn with_opacity(
+    technologies: &mut [(u32, GeometryStyle)],
+    opacity: &std::collections::BTreeMap<u16, u8>,
+) {
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "the alpha is clamped to 0..=255 first"
+    )]
+    let scale = |c: Color32, f: f32| {
+        let [r, g, b, a] = c.to_srgba_unmultiplied();
+        Color32::from_rgba_unmultiplied(r, g, b, (f32::from(a) * f).round().clamp(0.0, 255.0) as u8)
+    };
+    for (id, g) in technologies.iter_mut() {
+        let Some(pct) = u16::try_from(*id).ok().and_then(|g| opacity.get(&g)) else {
+            continue;
+        };
+        let f = f32::from(*pct) / f32::from(default_opacity(g.cut));
+        g.fill = scale(g.fill, f);
+        g.pattern_color = scale(g.pattern_color, f);
+    }
+}
+
 /// The technology catalog of an opened archive, in library order: metal layers are routing
 /// layers with their preferred direction, cut layers take the metal below, the rest are device
 /// layers. A layer has source geometry when the archive has tiles for it.
@@ -1513,6 +1546,29 @@ mod tests {
         assert_eq!(get(1).fill, style.technology(1).fill);
         assert_eq!(get(0).pattern, style.technology(0).pattern);
         assert_eq!(get(10).pattern, FillPattern::None);
+    }
+
+    #[test]
+    fn opacity_scales_the_fill_and_pattern_of_the_chosen_layers_from_the_default() {
+        let style = resolve(&catalog(3), true, LayerScheme::Generated);
+        let alpha = |c: Color32| c.to_srgba_unmultiplied()[3];
+        let base = style.technology(1);
+        assert!(alpha(base.fill) > 0 && alpha(base.fill) < 255, "{base:?}");
+        let mut tech = style.technologies.clone();
+        // The default opacity changes nothing; half of it halves the alpha; the outline stays.
+        with_opacity(&mut tech, &[(0u16, default_opacity(false)), (1, 35)].into());
+        let get = |id: u32| tech.iter().find(|t| t.0 == id).unwrap().1;
+        assert_eq!(get(0).fill, style.technology(0).fill);
+        let half = f32::from(alpha(base.fill)) / 2.0;
+        assert!((f32::from(alpha(get(1).fill)) - half).abs() <= 1.0);
+        assert_eq!(get(1).stroke, base.stroke);
+        // A layer the table does not name is untouched.
+        assert_eq!(get(2).fill, style.technology(2).fill);
+        // Above the default the alpha rises and stays below the limit.
+        let mut tech = style.technologies.clone();
+        with_opacity(&mut tech, &[(1u16, 100)].into());
+        let up = tech.iter().find(|t| t.0 == 1).unwrap().1;
+        assert!(alpha(up.fill) > alpha(base.fill));
     }
 
     #[test]
