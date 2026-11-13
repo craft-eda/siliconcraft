@@ -575,6 +575,10 @@ impl Frame<'_> {
     }
 
     fn options(&mut self, ui: &mut Ui, it: &Item) {
+        // Fill and opacity are per technology layer.
+        if !matches!(it.what, What::Tech(_)) {
+            return;
+        }
         let t = tokens(ui.ctx());
         let id = ui.scope_id().with((&it.id, "opt"));
         let color = self.look.color(it);
@@ -678,6 +682,20 @@ impl Frame<'_> {
         if let Some(i) = hit {
             self.acts.push(Act::Class(i));
         }
+    }
+
+    /// A line of dim text under the kinds of a row, at the indent of the option rows.
+    fn note(&mut self, ui: &mut Ui, text: &str) {
+        let t = tokens(ui.ctx());
+        let idx = self.next();
+        let rect = kl::row(ui, kl::ROW, idx, false);
+        ui.painter().text(
+            Pos2::new(rect.left() + kl::OPT_INDENT, rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            text,
+            egui::FontId::proportional(11.5),
+            t.text_dim,
+        );
     }
 
     fn empty(&mut self, ui: &mut Ui, text: &str) {
@@ -1121,6 +1139,15 @@ fn list(ui: &mut Ui, f: &mut Frame<'_>) {
                 }
                 if !filtering {
                     f.options(ui, it);
+                    if it.what == What::Drc {
+                        f.note(
+                            ui,
+                            &format!(
+                                "Density raster below {} px per µm",
+                                crate::drc::tilelayer::RASTER_BELOW_PX_PER_UM
+                            ),
+                        );
+                    }
                 }
                 let after = ui.cursor().top();
                 let t = tokens(ui.ctx());
