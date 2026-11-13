@@ -234,6 +234,28 @@ fn a_required_time_below_the_forward_minimum_takes_the_minimum_and_gives_a_note(
 }
 
 #[test]
+fn a_given_required_time_before_the_largest_solution_stays_the_given_one() {
+    // The output takes (11, 5) and a given R of 8 is earlier than its D. The selection holds
+    // the output to 11 (nothing meets 8), the timer still gets the given 8, and the message
+    // says that R is earlier than the arrival of the solution taken, not of the smallest one.
+    let f = two_way();
+    let outs = [out(2, 0, 7.0, Some(8.0))];
+    let p = f.problem(&outs);
+    let sel = select(&p).unwrap();
+    let codes: Vec<_> = sel.notes().iter().map(|n| n.code().as_str()).collect();
+    assert_eq!(codes, ["SYN0459", "SYN0460"]);
+    assert_eq!(sel.output_required(), [8.0]);
+    assert_eq!(cells_at(&sel, &p, 2), vec![20]);
+    let m = &sel.notes()[1].message;
+    assert!(m.contains("8 ps") && m.contains("11 ps") && m.contains("largest max load"), "{m}");
+    // A given R that the solution meets gives no second note.
+    let outs = [out(2, 0, 7.0, Some(12.0))];
+    let sel = select(&f.problem(&outs)).unwrap();
+    assert_eq!(sel.notes().len(), 1);
+    assert_eq!(sel.output_required(), [12.0]);
+}
+
+#[test]
 fn a_load_above_every_max_load_takes_the_largest_with_a_note() {
     // Hu assumes that a solution drives the load of an output (p. 577). Where none does the
     // output takes the solution of the largest max load, (11, 5), and says so.
@@ -252,7 +274,7 @@ fn a_load_above_every_max_load_takes_the_largest_with_a_note() {
             )
         })
         .collect();
-    assert_eq!(notes, [("SYN0458", Some(7.0), Some(5.0))]);
+    assert_eq!(notes, [("SYN0459", Some(7.0), Some(5.0))]);
     assert_eq!(sel.output_required(), [11.0]);
     assert_eq!(cells_at(&sel, &p, 2), vec![20]);
     // A load that the largest solution drives gives no note.

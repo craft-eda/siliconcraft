@@ -64,7 +64,7 @@ use sc_bit::Lit;
 use sc_core::id::LibCellId;
 
 use super::cover::Gate;
-use crate::codes::{SYN0438, SYN0458};
+use crate::codes::{SYN0438, SYN0459, SYN0460};
 use crate::matchlib::Match;
 use crate::matchlib::gain::{GainClass, GainLib};
 
@@ -570,15 +570,23 @@ pub fn forward(lib: &GainLib, nodes: &[GainNode], c2pin_ff: f64) -> Result<Front
 //   that one exists, p. 577, and leaves a max load violation to the refinement and the
 //   duplication, section 3.2.1) takes the solution of the largest max load, with that
 //   solution's arrival as its smallest arrival. The selection asks the node for a max load
-//   just below the largest one, so that solution is eligible; the instance keeps the real
-//   load, so the later phases see the violation. The note `SYN0458` says so.
+//   just below the largest one, so that solution is eligible. The instance keeps the real
+//   load as `ext_load` of copy 0, and nothing in the gain mapper removes it: duplication
+//   cannot split the demands of an output (one group, it does not fit and is not empty),
+//   merging needs a load below the max load, and sizing keeps the member. The violation
+//   reaches the netlist and is left to `opt.buffer` and `timing.drc`; the warning `SYN0459`
+//   says so. A given required time earlier than the arrival of that solution holds the
+//   selection to the arrival (nothing meets the given one), the timer keeps the given one,
+//   and the note `SYN0460` says so.
 // - A source is copy 0 of its node phase: a buffer tree on it (a `Single` solution on a
 //   source) has its gates as copies 1 up in the cover (`gain_time.rs`).
 // - The criticality of an output is its slack: the required time less the smallest `D` among
 //   the solutions whose max load exceeds the load of the output. The most critical comes first,
 //   ties by the order of the outputs. The required time is the later of the given one and that
 //   minimum (a given one that is earlier gives `SYN0438`); an output without a required time
-//   takes Hu's target delay (p. 578), the largest such minimum over all outputs.
+//   takes Hu's target delay (p. 578), the largest such minimum over all outputs. Only the
+//   smallest arrival of an output is the arrival of a solution; its required time is the
+//   given one or the target.
 // - A front has `L` strictly ascending with `D`, so the solution of the largest max load that
 //   meets `D <= R` is unique: no tie order is needed. The comparison `D <= R` has a relative
 //   tolerance of 1e-9, because `R - d - d` and `max D + d + d` differ by rounding.
@@ -678,8 +686,9 @@ pub enum SelectError {
         /// Index of the output.
         index: u32,
     },
-    /// No solution of the node phase meets the constraint. For an output this is the load
-    /// requirement that Hu assumes can be met (p. 577).
+    /// No solution of the node phase meets the constraint: a reader pin whose load no solution
+    /// drives, or an output node phase whose front is empty (an output load above every max
+    /// load is not an error, see `SYN0459`).
     NoSolution {
         /// The node.
         node: u32,
@@ -910,6 +919,7 @@ fn cin_delay(p: &Problem<'_>, node: u32, s: &Solution) -> (f64, f64) {
 pub fn select(p: &Problem<'_>) -> Result<Selection, SelectError> {
     let n = p.nodes.len();
     let mut mins = Vec::with_capacity(p.outputs.len());
+    let mut over = vec![false; p.outputs.len()];
     let mut loads = Vec::with_capacity(p.outputs.len());
     let mut notes = Vec::new();
     let mut target = 0.0f64;
@@ -937,28 +947,47 @@ pub fn select(p: &Problem<'_>) -> Result<Selection, SelectError> {
             // duplication and sizing of the later phases (our reading, see the readings).
             let last = front.last().ok_or(no_solution)?;
             notes.push(
-                    Diagnostic::new(
-                        SYN0458,
-                        format!(
-                            "the load {} fF of node {} phase {} is above the largest max load {} fF of its solutions; the output takes that solution",
-                            o.load_ff, o.node, o.phase, last.l_ff
-                        ),
-                    )
-                    .with_payload(serde_json::json!({
-                        "node": o.node, "phase": o.phase, "load_ff": o.load_ff, "max_load_ff": last.l_ff
-                    })),
-                );
+                Diagnostic::new(
+                    SYN0459,
+                    format!(
+                        "the load {} fF of node {} phase {} is not below the largest max load {} fF of its solutions; the output takes that solution and the violation is left to the later phases",
+                        o.load_ff, o.node, o.phase, last.l_ff
+                    ),
+                )
+                .with_payload(serde_json::json!({
+                    "node": o.node, "phase": o.phase, "load_ff": o.load_ff, "max_load_ff": last.l_ff
+                })),
+            );
+            over[i] = true;
             (last, last.l_ff.next_down())
         };
         loads.push(eff);
         mins.push(first.d_ps);
         target = target.max(first.d_ps);
     }
-    let mut order: Vec<(f64, usize, f64)> = Vec::with_capacity(mins.len());
+    // `(slack, output, R of the selection, R for the timer)`.
+    let mut order: Vec<(f64, usize, f64, f64)> = Vec::with_capacity(mins.len());
     for (i, o) in p.outputs.iter().enumerate() {
         let min_d = mins[i];
-        let r = match o.required_ps {
-            Some(r) if le(min_d, r) => r,
+        let (r, given) = match o.required_ps {
+            Some(r) if le(min_d, r) => (r, r),
+            // The output took the largest-max-load solution: its arrival is not the smallest
+            // of the front. The selection is held to it, the timer keeps the given time.
+            Some(r) if over[i] => {
+                notes.push(
+                    Diagnostic::new(
+                        SYN0460,
+                        format!(
+                            "the required time {r} ps of node {} phase {} is earlier than the arrival {min_d} ps of the solution of the largest max load that the output takes; the selection takes {min_d} ps and the required time stays {r} ps",
+                            o.node, o.phase
+                        ),
+                    )
+                    .with_payload(serde_json::json!({
+                        "node": o.node, "phase": o.phase, "required_ps": r, "arrival_ps": min_d
+                    })),
+                );
+                (min_d, r)
+            }
             Some(r) => {
                 notes.push(
                     Diagnostic::new(
@@ -972,11 +1001,11 @@ pub fn select(p: &Problem<'_>) -> Result<Selection, SelectError> {
                         "node": o.node, "phase": o.phase, "required_ps": r, "minimum_ps": min_d
                     })),
                 );
-                min_d
+                (min_d, min_d)
             }
-            None => target,
+            None => (target, target),
         };
-        order.push((r - min_d, i, r));
+        order.push((r - min_d, i, r, given));
     }
     order.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
     let mut sel = Selection {
@@ -992,14 +1021,14 @@ pub fn select(p: &Problem<'_>) -> Result<Selection, SelectError> {
         memo: RefCell::new(Vec::new()),
         work: Cell::new(0),
     };
-    for &(_, i, r) in &order {
+    for &(_, i, r, given) in &order {
         let o = &p.outputs[i];
         let id = sel.acquire(p, o.node, o.phase, loads[i], r, &[])?;
         sel.insts[id].ext_refs += 1;
         sel.insts[id].ext_load += o.load_ff;
         sel.insts[id].load += o.load_ff;
         sel.outputs[i] = id;
-        sel.out_req[i] = r;
+        sel.out_req[i] = given;
     }
     Ok(sel)
 }

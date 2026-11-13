@@ -712,20 +712,23 @@ fn an_output_load_above_every_max_load_takes_the_largest_and_says_so() {
     // 60 ports on one gate load it with far more than the largest max load of any class (Hu,
     // p. 577: the load of an output is assumed to be met; the violation is left to the
     // duplication of the later phases). The map goes on with the solution of the largest max
-    // load, names the output in SYN0458, and the netlist is proved.
+    // load, names the output in SYN0459, and the netlist is proved.
     let ir = wide_fanout(60);
     for g in [1.6, 2.5] {
         let (db, mapped) = run(&ir, g);
         let notes: Vec<&Diagnostic> = mapped
             .notes
             .iter()
-            .filter(|n| n.code().as_str() == "SYN0458")
+            .filter(|n| n.code().as_str() == "SYN0459")
             .collect();
         assert_eq!(notes.len(), 1, "g = {g}: {:?}", mapped.notes);
+        let m = &notes[0].message;
+        let node = notes[0].payload["node"].as_u64().unwrap();
+        let load = notes[0].payload["load_ff"].as_f64().unwrap();
+        assert!(load > notes[0].payload["max_load_ff"].as_f64().unwrap(), "{m}");
         assert!(
-            notes[0].message.starts_with("module `top`: the load "),
-            "{}",
-            notes[0].message
+            m.starts_with(&format!("module `top`: the load {load} fF of node {node} phase ")),
+            "{m}"
         );
         check(&ir, &db, &mapped.stats);
     }
@@ -735,5 +738,5 @@ fn an_output_load_above_every_max_load_takes_the_largest_and_says_so() {
 fn an_output_load_that_a_solution_drives_gives_no_note() {
     let ir = wide_fanout(2);
     let (_, mapped) = run(&ir, 2.0);
-    assert!(!codes(&mapped).contains(&"SYN0458"), "{:?}", mapped.notes);
+    assert!(!codes(&mapped).contains(&"SYN0459"), "{:?}", mapped.notes);
 }

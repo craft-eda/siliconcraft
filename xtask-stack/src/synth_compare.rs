@@ -1051,6 +1051,9 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<()> {
     if o.record && !o.sets.is_empty() {
         bail!("--record does not take --set: a recorded run uses the default knobs");
     }
+    if o.record && o.no_delay_map {
+        bail!("--record does not take --no-delay-map: a recorded run uses the default flow");
+    }
     if o.record {
         crate::benchmarks::require_recordable(root)?;
     }
@@ -1191,6 +1194,24 @@ mod tests {
         let rec = Options { record: true, ..o };
         let e = format!("{:#}", run(Path::new("/nonexistent"), &rec).unwrap_err());
         assert!(e.contains("--record does not take --set"), "{e}");
+    }
+
+    #[test]
+    fn a_record_refuses_no_delay_map() {
+        let o = Options {
+            designs: Vec::new(),
+            threads: 2,
+            equiv: false,
+            equiv_time: None,
+            cpu_limit_s: 10,
+            record: true,
+            sweep: None,
+            fresh: false,
+            no_delay_map: true,
+            sets: Vec::new(),
+        };
+        let e = format!("{:#}", run(Path::new("/nonexistent"), &o).unwrap_err());
+        assert!(e.contains("--record does not take --no-delay-map"), "{e}");
     }
 
     fn side(area: f64, path: f64, cells: u64, wall: f64) -> Side {

@@ -60,7 +60,7 @@ use super::gain::{
 use super::gain_time::{Net, TimeError, per_pin};
 use crate::codes::{
     SYN0426, SYN0438, SYN0443, SYN0444, SYN0445, SYN0446, SYN0447, SYN0448, SYN0449, SYN0453,
-    SYN0454, SYN0456, SYN0457, SYN0458,
+    SYN0454, SYN0456, SYN0457, SYN0459, SYN0460,
 };
 use crate::matchlib::dont_use::DontUse;
 use crate::matchlib::gain::{GainExclude, GainLib};
@@ -296,7 +296,7 @@ pub fn select_diagnostic(e: &SelectError, module: &str, raw: impl Fn(u32) -> u32
         SelectError::NoSolution { node, phase } => Diagnostic::new(
             SYN0449,
             format!(
-                "module `{module}`: no gain solution serves node {} phase {phase}: no cell of the gain classes covers it or can drive its load",
+                "module `{module}`: no gain solution serves node {} phase {phase}: no cell of the gain classes covers it or can drive the load of a reader",
                 raw(*node)
             ),
         ),
@@ -595,45 +595,58 @@ impl CoverEngine for GainEngine<'_> {
             .map(|d| {
                 let field = |k: &str| d.payload.get(k).and_then(serde_json::Value::as_f64);
                 let int = |k: &str| d.payload.get(k).and_then(serde_json::Value::as_u64);
-                match (
-                    int("node").and_then(|n| usize::try_from(n).ok()),
-                    int("phase"), field("required_ps"), field("minimum_ps")) {
-                    (Some(node), Some(phase), Some(r), Some(min)) if *d.code() == SYN0438 => {
-                        let design_node = raw[node];
-                        Diagnostic::new(
-                            SYN0438,
-                            format!(
-                                "module `{name}`: the required time {r} ps of node {design_node} phase {phase} is earlier than the smallest arrival {min} ps of its solutions; the output takes {min} ps"
-                            ),
-                        )
-                        .with_payload(serde_json::json!({
-                            "module": name, "node": design_node, "phase": phase,
-                            "required_ps": r, "minimum_ps": min
-                        }))
-                    }
-                    _ => match (
-                        int("node").and_then(|n| usize::try_from(n).ok()),
-                        int("phase"),
-                        field("load_ff"),
-                        field("max_load_ff"),
-                    ) {
-                        (Some(node), Some(phase), Some(load), Some(max))
-                            if *d.code() == SYN0458 =>
-                        {
-                            let design_node = raw[node];
-                            Diagnostic::new(
-                                SYN0458,
-                                format!(
-                                    "module `{name}`: the load {load} fF of node {design_node} phase {phase} is above the largest max load {max} fF of its solutions; the output takes that solution"
-                                ),
-                            )
-                            .with_payload(serde_json::json!({
-                                "module": name, "node": design_node, "phase": phase,
-                                "load_ff": load, "max_load_ff": max
-                            }))
-                        }
-                        _ => d.clone(),
-                    },
+                let (Some(node), Some(phase)) =
+                    (int("node").and_then(|n| usize::try_from(n).ok()), int("phase"))
+                else {
+                    return d.clone();
+                };
+                let design_node = raw[node];
+                let code = d.code();
+                if *code == SYN0438 {
+                    let (Some(r), Some(min)) = (field("required_ps"), field("minimum_ps")) else {
+                        return d.clone();
+                    };
+                    Diagnostic::new(
+                        SYN0438,
+                        format!(
+                            "module `{name}`: the required time {r} ps of node {design_node} phase {phase} is earlier than the smallest arrival {min} ps of its solutions; the output takes {min} ps"
+                        ),
+                    )
+                    .with_payload(serde_json::json!({
+                        "module": name, "node": design_node, "phase": phase,
+                        "required_ps": r, "minimum_ps": min
+                    }))
+                } else if *code == SYN0459 {
+                    let (Some(load), Some(max)) = (field("load_ff"), field("max_load_ff")) else {
+                        return d.clone();
+                    };
+                    Diagnostic::new(
+                        SYN0459,
+                        format!(
+                            "module `{name}`: the load {load} fF of node {design_node} phase {phase} is not below the largest max load {max} fF of its solutions; the output takes that solution and the violation is left to the later phases"
+                        ),
+                    )
+                    .with_payload(serde_json::json!({
+                        "module": name, "node": design_node, "phase": phase,
+                        "load_ff": load, "max_load_ff": max
+                    }))
+                } else if *code == SYN0460 {
+                    let (Some(r), Some(arrival)) = (field("required_ps"), field("arrival_ps"))
+                    else {
+                        return d.clone();
+                    };
+                    Diagnostic::new(
+                        SYN0460,
+                        format!(
+                            "module `{name}`: the required time {r} ps of node {design_node} phase {phase} is earlier than the arrival {arrival} ps of the solution of the largest max load that the output takes; the selection takes {arrival} ps and the required time stays {r} ps"
+                        ),
+                    )
+                    .with_payload(serde_json::json!({
+                        "module": name, "node": design_node, "phase": phase,
+                        "required_ps": r, "arrival_ps": arrival
+                    }))
+                } else {
+                    d.clone()
                 }
             })
             .collect();

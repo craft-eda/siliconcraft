@@ -215,7 +215,10 @@ pub const SYN0456: Code = Code::note("SYN0456");
 /// A source of the gain map is weaker than its readers need and is raised to drive them.
 pub const SYN0457: Code = Code::note("SYN0457");
 /// The load of an output of the gain map is above the max load of every solution of its node.
-pub const SYN0458: Code = Code::note("SYN0458");
+pub const SYN0459: Code = Code::warning("SYN0459");
+/// A given required time of an output that takes the largest-max-load solution is earlier than
+/// that solution's arrival.
+pub const SYN0460: Code = Code::note("SYN0460");
 
 /// A literal that a cell pin or a port reads has no driver in the cover.
 pub const SYN0501: Code = Code::error("SYN0501");
@@ -858,7 +861,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN0449,
         summary: "no solution of the gain mapper serves a node phase",
-        explanation: "The selection of the gain-based mapper (Hu, DAC 2003, section 3.2.1) found no solution of a node phase that meets the load that its readers or the output put on it. Hu assumes that the load of an output can always be met (p. 577). When it cannot, no cell of the gain classes can drive that load, or no cell of the library covers the node. The message names the node and the phase. Severity: error.",
+        explanation: "The selection of the gain-based mapper (Hu, DAC 2003, section 3.2.1) found no solution of a node phase that meets the load that its readers or the output put on it. For a reader pin this is a load that no cell of the gain classes can drive. For an output it is a node phase with no solution at all (an empty front: no cell of the library covers it); an output load above every max load is not this error but `SYN0459`. The message names the node and the phase. Severity: error.",
     },
     CodeInfo {
         code: SYN0450,
@@ -901,9 +904,14 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "The gain-based mapper gives each source (an input, a register output) the max load that its driving cell or its flop can drive (Hu, DAC 2003, p. 575: the designer sets it for a primary input). A reader of the source needs a max load above the input capacitance of its smallest matching cell plus the wire; when the source can drive less, that reader has no solution and the map would stop. Hu assumes that a solution exists (p. 577), so the source is taken to drive what the readers need and no more. The buffers and copies of the later phases still see the real loads on it. The message names the module and each source with its max load before and after. Severity: note.",
     },
     CodeInfo {
-        code: SYN0458,
-        summary: "an output load of the gain map is above every max load",
-        explanation: "The gain-based mapper asks each output for a solution whose max load is above the load that the output puts on it (Hu, DAC 2003, section 3.2.1) and assumes that one exists (p. 577). A signal that many sinks read can put on its driver more than the largest max load of any class (a wide fan-out, `set_load`). The output then takes the solution of the largest max load, the violation is left to the duplication, sizing and merging of the later phases, and the required time is that of this solution. The message names the module, the node and phase, the load and the largest max load. Severity: note.",
+        code: SYN0459,
+        summary: "an output load of the gain map is not below any max load",
+        explanation: "The gain-based mapper asks each output for a solution whose max load is above the load that the output puts on it (Hu, DAC 2003, section 3.2.1) and assumes that one exists (p. 577). A signal that many sinks read can put on its driver a load that is not below the largest max load of any class (a wide fan-out, `set_load`). The output then takes the solution of the largest max load. Nothing in the gain mapper removes the violation: the load sits on that one instance, duplication cannot split the demands of an output, merging needs a load below the max load and sizing keeps the member. The violation reaches the netlist and is left to `opt.buffer` and `timing.drc`. A rule that the result breaks is a warning. The message names the module, the node and phase, the load and the largest max load. Severity: warning.",
+    },
+    CodeInfo {
+        code: SYN0460,
+        summary: "a required time is earlier than the solution an over-loaded output takes",
+        explanation: "An output whose load is not below any max load takes the solution of the largest max load (`SYN0459`), and that solution can arrive later than the required time given for the output, which no solution meets. The selection holds the output to the arrival of that solution; the timer keeps the required time that was given, so the slack of the output and of its cone stays the one of the constraint. The message names the module, the node and phase, the given required time and the arrival. Severity: note.",
     },
     CodeInfo {
         code: SYN0501,
