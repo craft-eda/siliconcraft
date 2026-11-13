@@ -769,3 +769,323 @@ fn the_status_line_names_what_the_pointer_can_pick() {
     s.click("an.drc", Col::Visible, M);
     assert!(!s.picks().contains(&"markers".to_owned()));
 }
+
+// ---- the real stacks and the layout of the panel ----
+
+const IBEX: &str = include_str!("testdata/ibex-meta.json");
+const CVA6: &str = include_str!("testdata/cva6-meta.json");
+
+fn real(json: &str) -> (crate::tiles::ClientMeta, Inputs) {
+    let meta = sc_tiles::route::parse_meta(json).expect("the meta of a served design");
+    let inputs = Inputs::from_meta(&meta);
+    (meta, inputs)
+}
+
+#[test]
+fn the_stack_of_a_real_design_gives_the_rows_keys_tiers_counts_and_sizes() {
+    for (json, name) in [(IBEX, "ibex"), (CVA6, "cva6")] {
+        let (meta, inputs) = real(json);
+        let names: Vec<&str> = inputs.tech.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "li1", "mcon", "met1", "via", "met2", "via2", "met3", "via3", "met4", "via4",
+                "met5"
+            ],
+            "{name}: the layers with tiles, in library order, none for the wells"
+        );
+        let keys: Vec<Option<u8>> = inputs.tech.iter().map(|t| t.key).collect();
+        assert_eq!(
+            keys,
+            [
+                Some(1),
+                None,
+                Some(2),
+                None,
+                Some(3),
+                None,
+                Some(4),
+                None,
+                Some(5),
+                None,
+                Some(6)
+            ]
+        );
+        let tiers: Vec<u8> = inputs
+            .tech
+            .iter()
+            .filter(|t| !t.cut)
+            .map(|t| t.tier)
+            .collect();
+        assert_eq!(
+            tiers,
+            [0, 0, 1, 1, 2, 2],
+            "heavier lines higher in the stack"
+        );
+        let dirs: Vec<Option<bool>> = inputs
+            .tech
+            .iter()
+            .filter(|t| !t.cut)
+            .map(|t| t.horizontal)
+            .collect();
+        assert_eq!(
+            dirs,
+            [
+                Some(false),
+                Some(true),
+                Some(false),
+                Some(true),
+                Some(false),
+                Some(true)
+            ],
+            "li1 is vertical (backward hatch), met1 horizontal"
+        );
+        // A cut takes the metal below: via (3) joins met1 (2).
+        let via = inputs.tech.iter().find(|t| t.name == "via").unwrap();
+        assert_eq!(via.below, Some(4), "{name}");
+        // Counts and sizes come from the manifest.
+        let li1 = inputs.tech.iter().find(|t| t.name == "li1").unwrap();
+        let pins = li1.kinds.iter().find(|k| k.0 == Kind::Pins).unwrap().1;
+        assert_eq!(pins, meta.kind_count(2, Kind::Pins));
+        assert!(pins.unwrap() > 1000, "{name} li1 pins {pins:?}");
+        assert!(li1.bytes.unwrap() > 100_000);
+        // The kinds with content, in the order of the panel (the li1 of a routed design has no
+        // wires of its own).
+        let kinds: Vec<Kind> = li1.kinds.iter().map(|k| k.0).collect();
+        assert!(
+            kinds.contains(&Kind::Pins) && kinds.contains(&Kind::Obstructions),
+            "{kinds:?}"
+        );
+        assert!(
+            kinds.windows(2).all(|w| w[0] < w[1] || w[0] == Kind::Pins),
+            "{kinds:?}"
+        );
+        let cut = inputs.tech.iter().find(|t| t.name == "mcon").unwrap();
+        assert_eq!(
+            cut.kinds.iter().map(|k| k.0).collect::<Vec<_>>(),
+            [Kind::Vias, Kind::Obstructions]
+                .into_iter()
+                .filter(|k| cut.kinds.iter().any(|c| c.0 == *k))
+                .collect::<Vec<_>>()
+        );
+        let rows = inputs.place.iter().find(|p| p.0 == Kind::Rows).unwrap().1;
+        assert_eq!(rows, meta.kind_total(Kind::Rows));
+        assert!(rows.unwrap() > 100);
+    }
+}
+
+/// The texts of one frame of the panel at `w` by `h` points, with their boxes.
+fn panel_texts(
+    c: &mut crate::model::Connected,
+    presets: &mut SavedPresets,
+    w: f32,
+    h: f32,
+) -> Vec<(String, egui::Rect)> {
+    fn walk(s: &egui::Shape, out: &mut Vec<(String, egui::Rect)>) {
+        match s {
+            // An icon that the test context has not loaded draws a warning sign: not a text.
+            egui::Shape::Text(t) if t.galley.job.text.starts_with('\u{26a0}') => {}
+            egui::Shape::Text(t) => out.push((
+                t.galley.job.text.clone(),
+                t.galley.rect.translate(t.pos.to_vec2()),
+            )),
+            egui::Shape::Vec(v) => v.iter().for_each(|x| walk(x, out)),
+            _ => {}
+        }
+    }
+    let ctx = egui::Context::default();
+    let mut texts = Vec::new();
+    for _ in 0..3 {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(w, h),
+            )),
+            ..egui::RawInput::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| {
+            view::panel(ui, c, presets);
+        });
+        out.textures_delta.clear();
+        texts.clear();
+        for s in &out.shapes {
+            walk(&s.shape, &mut texts);
+        }
+    }
+    texts
+}
+
+fn assert_inside_and_apart(texts: &[(String, egui::Rect)], w: f32, h: f32, at: &str) {
+    let area = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w, h));
+    for (t, r) in texts {
+        assert!(
+            area.expand(0.5).contains_rect(*r),
+            "`{t}` {r:?} is outside the panel {at}; near: {:?}",
+            texts
+                .iter()
+                .filter(|x| (x.1.center().y - r.center().y).abs() < 30.0)
+                .map(|x| (x.0.clone(), x.1))
+                .collect::<Vec<_>>()
+        );
+    }
+    for (i, (a, ra)) in texts.iter().enumerate() {
+        for (b, rb) in &texts[i + 1..] {
+            let hit = ra.intersect(*rb);
+            assert!(
+                hit.width() <= 1.0 || hit.height() <= 1.0,
+                "`{a}` {ra:?} and `{b}` {rb:?} overlap {at}"
+            );
+        }
+    }
+}
+
+fn find<'a>(texts: &'a [(String, egui::Rect)], want: &str) -> Option<&'a egui::Rect> {
+    texts.iter().find(|t| t.0 == want).map(|t| &t.1)
+}
+
+#[test]
+fn the_panel_lays_out_every_part_at_dock_width_and_wide_on_the_real_stacks() {
+    let check: crate::drc::wire::CheckOut =
+        serde_json::from_str(include_str!("../drc/testdata/ibex-check.json")).unwrap();
+    let (mut c, _dir, _running) = crate::timing::tests::connected();
+    let mut presets = SavedPresets::default();
+    presets.save(st().to_saved("met2/met3 nets")).unwrap();
+    for json in [IBEX, CVA6] {
+        let (_, inputs) = real(json);
+        for (w, h, wide) in [(340.0, 900.0, false), (600.0, 900.0, true)] {
+            c.layers = LayerState::new(&inputs);
+            c.drc.check = Some((1, check.clone()));
+            c.layers
+                .apply_preset("Routing", &SavedPresets::default())
+                .unwrap();
+            c.layers.item_mut("t.met2").unwrap().open = true;
+            let texts = panel_texts(&mut c, &mut presets, w, h);
+            let at = format!("at {w} x {h}");
+            assert_inside_and_apart(&texts, w, h, &at);
+            let mut want: Vec<String> = [
+                "Layer",
+                "Placement",
+                "Technology",
+                "Analysis overlays",
+                "Hierarchy colours",
+                "Signal",
+                "Power",
+                "Obstructions",
+                "Rows",
+                "Blockages",
+                "Macros",
+                "Instances",
+                "I/O pins",
+                "Pins",
+                "Labels",
+                "li1",
+                "mcon",
+                "met1",
+                "via",
+                "met2",
+                "via2",
+                "met3",
+                "via3",
+                "met4",
+                "via4",
+                "met5",
+                "DRC markers",
+                "Timing path",
+                "Clock tree",
+                "Fly-lines",
+                "Selected net",
+                "All",
+                "None",
+                "Routing",
+                "Power grid",
+                "Saved",
+                "met2/met3 nets",
+                "Save",
+                "Show all",
+                "Hide all",
+                "Colour a module in the Hierarchy tab and it is listed here.",
+            ]
+            .iter()
+            .map(|s| (*s).to_owned())
+            .collect();
+            // The Placement preset is a chip too.
+            want.push("Placement".into());
+            for t in &want {
+                assert!(find(&texts, t).is_some(), "`{t}` is not drawn {at}");
+            }
+            // The metals have their number key and a count; "not run" stands for the analyses.
+            for k in ["1", "2", "3", "4", "5", "6"] {
+                assert!(find(&texts, k).is_some(), "key {k} {at}");
+            }
+            assert!(find(&texts, "not run").is_some(), "{at}");
+            // The group counts: Placement 4 of 7 on in Routing, Technology 11 of 11.
+            assert!(find(&texts, "11 of 11").is_some(), "{at}");
+            assert!(find(&texts, "3 of 7").is_some(), "{at}");
+            if wide {
+                for t in ["Fill", "Opacity", "Key", "Shapes", "Tiles"] {
+                    assert!(find(&texts, t).is_some(), "column {t} {at}");
+                }
+                assert!(
+                    texts
+                        .iter()
+                        .any(|t| t.0.ends_with(" MB") || t.0.ends_with(" kB")),
+                    "the download size of an uncached layer {at}"
+                );
+                assert!(
+                    find(&texts, "Hatch /").is_none(),
+                    "no expansion needed {at}"
+                );
+                assert!(texts.iter().any(|t| t.0 == "70%"), "opacity inline {at}");
+            } else {
+                let met2 = c.layers.item("t.met2").unwrap();
+                let mut want: Vec<String> = met2.subs.iter().map(|k| k.name.clone()).collect();
+                assert!(!want.is_empty(), "met2 has kinds with content");
+                want.extend(["Fill", "Opacity", "Hatch \\", "Dense dots", "70%"].map(String::from));
+                for t in &want {
+                    assert!(
+                        find(&texts, t).is_some(),
+                        "expanded met2: `{t}` {at}: {:?}",
+                        texts.iter().map(|x| x.0.as_str()).collect::<Vec<_>>()
+                    );
+                }
+                assert!(
+                    find(&texts, "Alt-click solo · Shift-click range").is_some(),
+                    "footer {at}"
+                );
+                assert!(find(&texts, "1").is_some() && find(&texts, "metals").is_some());
+                assert!(
+                    find(&texts, "Placement tiles only · nothing to download").is_some()
+                        || texts.iter().any(|t| t.0.contains("cached")),
+                    "the tile summary {at}"
+                );
+            }
+            // Every row of the stack has a count in the data font.
+            assert!(
+                texts
+                    .iter()
+                    .filter(|t| t.0.ends_with(" k") || t.0.ends_with(" M"))
+                    .count()
+                    >= 4,
+                "counts {at}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_filter_and_the_solo_banner_lay_out_at_dock_width() {
+    let (mut c, _dir, _running) = crate::timing::tests::connected();
+    let mut presets = SavedPresets::default();
+    let (_, inputs) = real(CVA6);
+    c.layers = LayerState::new(&inputs);
+    c.layers.q = "met".into();
+    c.layers.click("t.met3", Col::Visible, ALT);
+    let texts = panel_texts(&mut c, &mut presets, 340.0, 900.0);
+    assert_inside_and_apart(&texts, 340.0, 900.0, "filtered and solo at 340");
+    assert!(find(&texts, "5 of 23 match").is_some(), "{texts:?}");
+    assert!(find(&texts, "Show 5").is_some() && find(&texts, "Hide 5").is_some());
+    assert!(find(&texts, "Solo ").is_some() && find(&texts, "met3").is_some());
+    assert!(find(&texts, "Esc or Alt-click to restore").is_some());
+    assert!(find(&texts, "Restore").is_some());
+    assert!(find(&texts, "mcon").is_none(), "only the matching rows");
+}
