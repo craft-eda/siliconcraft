@@ -7,6 +7,7 @@ mod check_units;
 mod common;
 mod controls;
 mod cover;
+mod cover_optimal;
 mod cuts;
 mod delay;
 mod dump;
