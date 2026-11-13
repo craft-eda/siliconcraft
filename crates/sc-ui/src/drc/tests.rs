@@ -60,16 +60,14 @@ fn answer(ask: &Ask, reply: Reply) -> Answer {
 /// list it sent and that are not answered yet.
 fn loaded_with() -> (Drc, Vec<Ask>) {
     let mut d = Drc::new("c");
-    let asks = d.tick(0.0);
-    assert_eq!(
-        asks,
-        [Ask::State {
-            cid: "c".into(),
-            scope: Scope::All
-        }]
+    open_with(
+        &mut d,
+        "c",
+        0.0,
+        [state("not_run"), state("not_run"), ready(3)],
     );
-    d.apply(0.0, "c", answer(&asks[0], Reply::State(ready(3))));
     let asks = d.tick(0.1);
+    assert_eq!(d.scope, Scope::All);
     let chk = asks
         .iter()
         .find(|a| matches!(a, Ask::Check { .. }))
@@ -100,8 +98,13 @@ fn loaded() -> Drc {
 #[test]
 fn a_check_that_has_not_run_is_started_by_the_button_and_polled_while_it_runs() {
     let mut d = Drc::new("c");
-    let asks = d.tick(0.0);
-    d.apply(0.0, "c", answer(&asks[0], Reply::State(state("not_run"))));
+    open_with(
+        &mut d,
+        "c",
+        0.0,
+        [state("not_run"), state("not_run"), state("not_run")],
+    );
+    d.set_scope(Scope::All);
     // Not run: nothing more is asked by itself; the check is the user's to start.
     assert_eq!(d.tick(5.0), []);
     assert_eq!(d.analysis(5.0), crate::kit::analysis::AnalysisState::NotRun);
@@ -416,16 +419,10 @@ fn an_answer_of_another_build_scope_or_content_id_is_dropped() {
     };
     d.apply(2.0, "c", answer(&st, Reply::State(ready(4))));
     assert!(d.check.is_none());
-    // Another scope is another job: its state is asked for, the check of all is not shown.
+    // Another scope is another job: its own state shows, the check of all does not.
     d.set_scope(Scope::Routed);
-    assert_eq!(d.state(), None);
-    assert!(d.tick(3.0).iter().any(|a| matches!(
-        a,
-        Ask::State {
-            scope: Scope::Routed,
-            ..
-        }
-    )));
+    assert_eq!(d.state().map(|s| s.state.as_str()), Some("not_run"));
+    assert!(d.check.is_none() && d.build().is_none());
 }
 
 #[test]
@@ -496,6 +493,69 @@ fn the_hud_steps_through_the_markers_in_view_page_by_page_and_wraps() {
     d.hidden.insert("short".into());
     let iv = in_view(&mut d, 7.0).unwrap();
     assert!(matches!(&iv, Ask::InView { rules, .. } if rules == &vec!["metal_spacing".to_owned()]));
+}
+
+/// Answers the three states asked when the panel opens, in the order of the control.
+fn open_with(d: &mut Drc, cid: &str, now: f64, states: [StateWire; 3]) {
+    let asks = d.tick(now);
+    assert_eq!(
+        asks,
+        Scope::ALL.map(|scope| Ask::State {
+            cid: cid.into(),
+            scope
+        })
+    );
+    for (a, s) in asks.iter().zip(states) {
+        d.apply(now, cid, answer(a, Reply::State(s)));
+    }
+}
+
+#[test]
+fn the_panel_opens_on_a_scope_with_a_job() {
+    // Nothing picked: the first ready scope in the order of the control, and its counts.
+    let mut d = Drc::new("c");
+    open_with(&mut d, "c", 0.0, [state("not_run"), ready(2), ready(5)]);
+    let asks = d.tick(0.1);
+    assert_eq!(d.scope, Scope::Wiring);
+    assert!(asks.iter().any(|a| matches!(
+        a,
+        Ask::Check {
+            scope: Scope::Wiring,
+            ..
+        }
+    )));
+    // No scope has a job: Routed, and nothing more is asked by itself.
+    let mut d = Drc::new("c");
+    open_with(
+        &mut d,
+        "c",
+        0.0,
+        [state("not_run"), state("not_run"), state("failed")],
+    );
+    assert_eq!(d.tick(0.1), []);
+    assert_eq!(d.scope, Scope::Routed);
+    // The scope the user picked wins when it has a job (running counts), for the next content id
+    // too.
+    d.set_scope(Scope::All);
+    d.sync_cid("d");
+    open_with(
+        &mut d,
+        "d",
+        1.0,
+        [ready(1), state("not_run"), state("running")],
+    );
+    let _ = d.tick(1.1);
+    assert_eq!(d.scope, Scope::All);
+    // Picked, but without a job: the first ready one.
+    d.sync_cid("e");
+    open_with(
+        &mut d,
+        "e",
+        2.0,
+        [state("not_run"), ready(1), state("not_run")],
+    );
+    let _ = d.tick(2.1);
+    assert_eq!(d.scope, Scope::Wiring);
 }
 
 #[test]
@@ -574,6 +634,7 @@ fn the_panel_lays_out_every_part_at_the_sizes_of_the_owners_panel() {
         .count;
     let (mut c, _dir, _running) = crate::timing::tests::connected();
     for (w, h) in [(1100.0, 450.0), (900.0, 450.0)] {
+        c.drc.set_scope(Scope::All);
         c.drc.set_state(Scope::All, ready(1), c.clock);
         c.drc.check = Some((1, check.clone()));
         c.drc.filter.layer = Some("met2".into());

@@ -441,6 +441,7 @@ mod tests {
             draw_params(&d, &style, 2.0, 38).is_none(),
             "no check, no layer"
         );
+        d.scope = crate::drc::wire::Scope::All;
         d.states[2] = Some((
             crate::timing::wire::StateWire {
                 state: "ready".into(),

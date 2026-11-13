@@ -5,6 +5,10 @@
 //! no connection: asks leave through the session threads. Everything in it is pure and tested
 //! without a window; the drawing is in `view` and `tilelayer`.
 //!
+//! - On open the panel asks the state of the job of every scope and shows one with a job: the
+//!   scope the user picked last if its job is ready or running, else the first ready scope in the
+//!   order of the control (Routed, Wiring, All), else the first running one, else Routed. The
+//!   pick is kept while the app runs, for every content id.
 //! - A check is the job `drc:<scope>` of the view: `route.check` starts it, its state is polled
 //!   while it runs, and once it is ready the counts, the pages and the markers are asked for under
 //!   its build. An answer of another content id, scope or build is dropped, and a new build
@@ -76,6 +80,10 @@ pub struct Drc {
     cid: String,
     /// The scope the panel shows.
     pub scope: Scope,
+    /// The scope the user picked last.
+    picked: Option<Scope>,
+    /// The scope to show is chosen (see [`Drc::settle`]).
+    settled: bool,
     states: [Option<(StateWire, f64)>; 3],
     /// The counts of the check of the scope, with the build they are of.
     pub check: Option<(u64, CheckOut)>,
@@ -124,6 +132,7 @@ pub struct Drc {
     s_view: Slot,
     s_hits: Slot,
     s_run: Slot,
+    s_probe: [Slot; 3],
     last_touch: f64,
     /// The last failure.
     pub error: Option<String>,
@@ -135,7 +144,9 @@ impl Drc {
     pub fn new(cid: &str) -> Self {
         Self {
             cid: cid.to_owned(),
-            scope: Scope::All,
+            scope: Scope::Routed,
+            picked: None,
+            settled: false,
             states: [None, None, None],
             check: None,
             filter: Filter::default(),
@@ -168,19 +179,21 @@ impl Drc {
             s_view: Slot::default(),
             s_hits: Slot::default(),
             s_run: Slot::default(),
+            s_probe: [Slot::default(); 3],
             last_touch: f64::NEG_INFINITY,
             error: None,
         }
     }
 
-    /// Starts over for a new content id: what was loaded belongs to the old one. The scope and
-    /// the switches stay.
+    /// Starts over for a new content id: what was loaded belongs to the old one. The scope the
+    /// user picked and the switches stay; the scope to show is chosen again.
     pub fn sync_cid(&mut self, cid: &str) {
         if self.cid == cid {
             return;
         }
         let mut fresh = Drc::new(cid);
         fresh.scope = self.scope;
+        fresh.picked = self.picked;
         fresh.hidden = std::mem::take(&mut self.hidden);
         fresh.layer_on = self.layer_on;
         fresh.last_touch = self.last_touch;
@@ -235,8 +248,10 @@ impl Drc {
         ))
     }
 
-    /// Shows the check of `scope`.
+    /// Shows the check of `scope`, the user's pick.
     pub fn set_scope(&mut self, scope: Scope) {
+        self.picked = Some(scope);
+        self.settled = true;
         if self.scope == scope {
             return;
         }
@@ -484,10 +499,35 @@ impl Drc {
         std::mem::take(&mut self.raise)
     }
 
+    /// Chooses the scope to show once the states it depends on are known: the user's pick if its
+    /// job is ready or running, else the first ready scope in the order of the control, else the
+    /// first running one, else Routed.
+    fn settle(&mut self) {
+        let kind = |s: Scope| self.states[s.index()].as_ref().map(|x| x.0.state.as_str());
+        let has_job = |s: Scope| matches!(kind(s), Some("ready" | "running"));
+        let choice = if let Some(p) = self.picked.filter(|p| has_job(*p)) {
+            p
+        } else if Scope::ALL.iter().any(|s| kind(*s).is_none()) {
+            return;
+        } else {
+            let first = |k: &str| Scope::ALL.into_iter().find(|s| kind(*s) == Some(k));
+            first("ready")
+                .or_else(|| first("running"))
+                .unwrap_or(Scope::Routed)
+        };
+        self.settled = true;
+        if choice != self.scope {
+            self.scope = choice;
+            self.clear_check();
+            self.s_state = Slot::default();
+        }
+    }
+
     /// A frame is needed soon: a request waits for its time.
     #[must_use]
     pub fn needs_wake(&self, now: f64) -> bool {
         self.running()
+            || !self.settled
             || [
                 self.s_state,
                 self.s_check,
@@ -510,8 +550,23 @@ impl Drc {
     pub fn tick(&mut self, now: f64) -> Vec<Ask> {
         let mut asks = Vec::new();
         let cid = self.cid.clone();
+        // On open: the state of every scope, then the scope to show.
+        if !self.settled {
+            for s in Scope::ALL {
+                let slot = &mut self.s_probe[s.index()];
+                if self.states[s.index()].is_none() && slot.ready(now) {
+                    slot.inflight = true;
+                    asks.push(Ask::State {
+                        cid: cid.clone(),
+                        scope: s,
+                    });
+                }
+            }
+            self.settle();
+        }
+        let settled = self.settled;
         let scope = self.scope;
-        if self.want_run && self.s_run.ready(now) {
+        if settled && self.want_run && self.s_run.ready(now) {
             self.want_run = false;
             self.s_run.inflight = true;
             // A check that has not run starts with the command, a failed or cancelled one runs
@@ -528,7 +583,7 @@ impl Drc {
                 _ => self.s_run.inflight = false,
             }
         }
-        if self.want_cancel {
+        if settled && self.want_cancel {
             self.want_cancel = false;
             asks.push(Ask::Cancel {
                 cid: cid.clone(),
@@ -540,7 +595,7 @@ impl Drc {
             None => true,
             Some(s) => s.state == "running",
         };
-        if poll && self.s_state.ready(now) {
+        if settled && poll && self.s_state.ready(now) {
             self.s_state.inflight = true;
             asks.push(Ask::State {
                 cid: cid.clone(),
@@ -555,7 +610,7 @@ impl Drc {
                 text,
             });
         }
-        let Some(build) = self.build() else {
+        let Some(build) = self.build().filter(|_| settled) else {
             return asks;
         };
         if self.check.as_ref().is_none_or(|c| c.0 != build) && self.s_check.ready(now) {
@@ -651,6 +706,9 @@ impl Drc {
             return;
         }
         let slot = match &ask {
+            Ask::State { scope, .. } if self.s_probe[scope.index()].inflight => {
+                &mut self.s_probe[scope.index()]
+            }
             Ask::State { .. } | Ask::Cancel { .. } => &mut self.s_state,
             Ask::Rerun { .. } => &mut self.s_run,
             Ask::Check { .. } => {
