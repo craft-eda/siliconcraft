@@ -425,6 +425,53 @@ fn an_answer_of_another_build_scope_or_content_id_is_dropped() {
     assert!(d.check.is_none() && d.build().is_none());
 }
 
+/// The count of the HUD follows the view: after a pan or a zoom the old count is not shown, a
+/// frame comes to ask for the new box even when the canvas is still, and the count shown is the
+/// `design.find` count of the new box.
+#[test]
+fn the_markers_in_view_follow_the_view_after_a_pan() {
+    let mut d = loaded();
+    let in_view = |d: &mut Drc, now: f64| {
+        d.tick(now)
+            .into_iter()
+            .find(|a| matches!(a, Ask::InView { .. }))
+    };
+    d.view = Some([0, 0, 530_000, 530_000]);
+    let iv = in_view(&mut d, 1.0).unwrap();
+    d.apply(
+        1.0,
+        "c",
+        answer(&iv, Reply::InView(Some(25_532), vec![1], true)),
+    );
+    assert_eq!(d.in_view_count(), Some(25_532));
+    assert!(!d.needs_wake(1.0));
+    // A pan: the canvas is still afterwards, and the count of the old box is not shown.
+    d.view = Some([100_000, 100_000, 200_000, 200_000]);
+    assert_eq!(d.in_view_count(), None);
+    assert!(
+        d.needs_wake(1.5),
+        "a frame must come to ask for the new box"
+    );
+    let iv = in_view(&mut d, 1.5).unwrap();
+    assert!(matches!(
+        &iv,
+        Ask::InView {
+            within: [100_000, 100_000, 200_000, 200_000],
+            after: None,
+            ..
+        }
+    ));
+    d.apply(
+        1.5,
+        "c",
+        answer(&iv, Reply::InView(Some(412), vec![7], false)),
+    );
+    assert_eq!(d.in_view_count(), Some(412));
+    // A rule taken off on the canvas is another count too.
+    d.hidden.insert("short".into());
+    assert_eq!(d.in_view_count(), None);
+}
+
 #[test]
 fn the_hud_steps_through_the_markers_in_view_page_by_page_and_wraps() {
     let mut d = loaded();

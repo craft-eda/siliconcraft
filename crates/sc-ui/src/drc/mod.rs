@@ -466,6 +466,25 @@ impl Drc {
             })
     }
 
+    /// The number of markers in view, once it is known for the box on screen and the rule kinds
+    /// shown (none while the answer for them is on its way).
+    #[must_use]
+    pub fn in_view_count(&self) -> Option<u64> {
+        let v = self.in_view.as_ref()?;
+        (Some(v.within) == self.view && v.rules == self.shown_rules()).then_some(v.count)
+    }
+
+    /// The box on screen (or the rule kinds shown) changed since the markers in view were asked.
+    fn view_unasked(&self) -> bool {
+        self.layer_on
+            && self.build().is_some()
+            && self.view.is_some_and(|b| {
+                self.in_view
+                    .as_ref()
+                    .is_none_or(|v| v.within != b || v.rules != self.shown_rules())
+            })
+    }
+
     /// Asks the shell to zoom the canvas to the picked marker, once.
     pub fn zoom_to_pick(&mut self) {
         let r = self.pick.as_ref().and_then(|p| {
@@ -528,6 +547,7 @@ impl Drc {
     pub fn needs_wake(&self, now: f64) -> bool {
         self.running()
             || !self.settled
+            || (self.view_unasked() && !self.s_view.inflight)
             || [
                 self.s_state,
                 self.s_check,

@@ -345,7 +345,7 @@ fn hud_bins(
 /// The markers in view and the steps through them, at the top right.
 fn hud_in_view(ui: &mut Ui, rect: Rect, c: &mut Connected, style: OverlayStyle) {
     let tok = crate::kit::tokens(ui.ctx());
-    let n = c.drc.in_view.as_ref().map(|v| v.count);
+    let n = c.drc.in_view_count();
     let at = Pos2::new(rect.right() - 250.0, rect.top() + 10.0);
     let _ = crate::kit::hud::plate(ui.ctx(), "drc-in-view", at, style.back, |ui| {
         ui.horizontal(|ui| {
