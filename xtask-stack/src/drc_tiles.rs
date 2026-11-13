@@ -260,6 +260,111 @@ pub(crate) fn check(
     Ok(out)
 }
 
+/// The most candidates one run of the reference tool re-checks.
+const CONFIRM_BATCH: usize = 250;
+/// The most candidates re-checked in all; the rest stay confirmed (the bound of the extra work).
+pub(crate) const CONFIRM_MAX: usize = 5000;
+
+/// What a re-check of reference markers found.
+pub(crate) struct Recheck {
+    /// The markers the reference reports again when its check box is the marker itself.
+    pub confirmed: Vec<Marker>,
+    /// The markers that vanish: the check box of a worker cut a shape, the polygon is whole.
+    pub artifacts: Vec<Marker>,
+    /// The runs of the reference tool.
+    pub rounds: u32,
+    /// The wall time of all runs, in seconds.
+    pub wall_s: f64,
+}
+
+/// Whether a report holds the same kind on the same layer over the rectangle `c`.
+fn reported(c: &Marker, report: &[Marker]) -> bool {
+    report.iter().any(|m| {
+        m.0 == c.0
+            && m.1 == c.1
+            && m.2.lo.x <= c.2.hi.x
+            && c.2.lo.x <= m.2.hi.x
+            && m.2.lo.y <= c.2.hi.y
+            && c.2.lo.y <= m.2.hi.y
+    })
+}
+
+/// Splits `candidates` by their reports (`reports[i]` is the check with the box of
+/// `candidates[i]`): a candidate the report does not show again is an artifact.
+pub(crate) fn classify(
+    candidates: &[Marker],
+    reports: &[Vec<Marker>],
+) -> (Vec<Marker>, Vec<Marker>) {
+    let (mut confirmed, mut artifacts) = (Vec::new(), Vec::new());
+    for (c, r) in candidates.iter().zip(reports) {
+        if reported(c, r) {
+            confirmed.push(c.clone());
+        } else {
+            artifacts.push(c.clone());
+        }
+    }
+    (confirmed, artifacts)
+}
+
+/// The Tcl that checks each candidate with its own rectangle as the box, report `prefix-<i>.rpt`.
+fn confirm_tcl(lefs: &[PathBuf], def: &Path, threads: u32, c: &[Marker], prefix: &Path) -> String {
+    let tiles: Vec<Tile> = c
+        .iter()
+        .map(|m| Tile {
+            x0: i64::from(m.2.lo.x),
+            y0: i64::from(m.2.lo.y),
+            x1: i64::from(m.2.hi.x),
+            y1: i64::from(m.2.hi.y),
+        })
+        .collect();
+    round_tcl(lefs, def, threads, &tiles, prefix)
+}
+
+/// Re-checks `candidates` (reference markers) one by one with the box set to the marker's
+/// rectangle, which makes the worker that owns the shape the only one that sees it. The reference
+/// checker loads pin rectangles by intersection with the box of a worker and routed vias whole, so
+/// a worker edge that cuts a pin can show a via pad next to a cut-off pin rectangle. At most
+/// `CONFIRM_MAX` candidates are checked, `CONFIRM_BATCH` per run; the rest stay confirmed.
+///
+/// # Errors
+/// A failed run or an unreadable report.
+pub(crate) fn confirm(
+    lefs: &[PathBuf],
+    def: &Path,
+    threads: u32,
+    work: &Path,
+    name: &str,
+    candidates: &[Marker],
+    run: &mut dyn FnMut(&str, &str) -> Result<f64>,
+) -> Result<Recheck> {
+    let text = std::fs::read_to_string(def).with_context(|| def.display().to_string())?;
+    let dbu = def_dbu(&text)?;
+    let mut out = Recheck {
+        confirmed: Vec::new(),
+        artifacts: Vec::new(),
+        rounds: 0,
+        wall_s: 0.0,
+    };
+    let n = candidates.len().min(CONFIRM_MAX);
+    out.confirmed.extend_from_slice(&candidates[n..]);
+    for chunk in candidates[..n].chunks(CONFIRM_BATCH) {
+        let round = format!("{name}-{}", out.rounds);
+        let prefix = work.join(&round);
+        out.wall_s += run(&round, &confirm_tcl(lefs, def, threads, chunk, &prefix))?;
+        out.rounds += 1;
+        let mut reports = Vec::new();
+        for i in 0..chunk.len() {
+            let rpt = work.join(format!("{round}-{i}.rpt"));
+            let body = std::fs::read_to_string(&rpt).with_context(|| rpt.display().to_string())?;
+            reports.push(parse_report(&body, dbu)?);
+        }
+        let (c, a) = classify(chunk, &reports);
+        out.confirmed.extend(c);
+        out.artifacts.extend(a);
+    }
+    Ok(out)
+}
+
 /// The markers per kind.
 pub(crate) fn per_kind(markers: &[Marker]) -> BTreeMap<String, u64> {
     let mut out = BTreeMap::new();
@@ -408,6 +513,56 @@ mod tests {
         assert_eq!(c.markers.len(), 12_000);
         assert!(c.rounds >= 2, "rounds {}", c.rounds);
         assert_eq!(per_kind(&c.markers)["Short"], 12_000);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_marker_the_box_run_does_not_show_again_is_an_artifact() {
+        let a = marker("Metal Spacing", 100, 100);
+        let b = marker("Metal Spacing", 500, 500);
+        // The box run of `a` shows it, the box run of `b` is empty.
+        let (c, x) = classify(&[a.clone(), b.clone()], &[vec![a.clone()], vec![]]);
+        assert_eq!((c, x), (vec![a.clone()], vec![b.clone()]));
+        // Another kind or layer over the same place does not confirm.
+        let mut other = marker("Short", 500, 500);
+        let (c, x) = classify(std::slice::from_ref(&b), &[vec![other.clone()]]);
+        assert_eq!((c.len(), x.len()), (0, 1));
+        other = marker("Metal Spacing", 500, 500);
+        other.1 = "met2".to_owned();
+        assert_eq!(classify(&[b], &[vec![other]]).1.len(), 1);
+    }
+
+    #[test]
+    fn the_confirm_run_boxes_each_candidate_and_splits_by_its_report() {
+        let dir = std::env::temp_dir().join(format!("drc-confirm-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let def = dir.join("a.def");
+        std::fs::write(
+            &def,
+            "UNITS DISTANCE MICRONS 1000 ;\nDIEAREA ( 0 0 ) ( 9000 9000 ) ;\n",
+        )
+        .unwrap();
+        let cands = vec![
+            marker("Metal Spacing", 1000, 1000),
+            marker("Metal Spacing", 5000, 5000),
+        ];
+        // A fake tool: the box of the first candidate shows its marker, the second shows none.
+        let mut run = |name: &str, tcl: &str| -> Result<f64> {
+            let boxes: Vec<&str> = tcl.lines().filter(|l| l.contains("-box")).collect();
+            assert_eq!(boxes.len(), 2);
+            assert!(boxes[1].contains("{5000 5000 5010 5010}"), "{}", boxes[1]);
+            std::fs::write(
+                dir.join(format!("{name}-0.rpt")),
+                "violation type: Metal Spacing\n\tbbox = (1.000, 1.000) - (1.010, 1.010) on Layer met1\n",
+            )
+            .unwrap();
+            std::fs::write(dir.join(format!("{name}-1.rpt")), "").unwrap();
+            Ok(0.5)
+        };
+        let c = confirm(&[], &def, 1, &dir, "c", &cands, &mut run).unwrap();
+        assert_eq!(c.confirmed, vec![cands[0].clone()]);
+        assert_eq!(c.artifacts, vec![cands[1].clone()]);
+        assert_eq!(c.rounds, 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -11,6 +11,14 @@
 //! checker as a process under the memory cap and time limit of `ref-pnr`, once reading only
 //! and once reading and checking, so its check time is the difference.
 //!
+//! A reference marker that ours does not report is checked once more by the reference with the
+//! check box set to the marker's own rectangle (one process per 250 markers, at most 5000 in all).
+//! Its workers load pin rectangles by intersection with their box and routed vias whole, so a
+//! worker edge through a pin can show a via pad next to a cut-off pin and flag a same-net spacing
+//! that the merged polygon does not have. A marker that vanishes in the re-check is a worker-edge
+//! artifact: it is not in the reference total, and the confirmed total and the artifacts are both
+//! printed, written to `summary.json`, and the artifacts to `artifacts.tsv`.
+//!
 //! The violations are matched by rule kind, layer and rectangle (exact). Our scope is regular
 //! wiring (`Scope::Routed`), the scope of the reference checker. It prints per rule kind the
 //! matched, ours-only and theirs-only counts (the reference checker's kinds that we do not
@@ -868,6 +876,55 @@ pub fn run(root: &Path, o: &Options) -> Result<()> {
     for t in &theirs {
         *their_keys.entry(t.clone()).or_default() += 1;
     }
+    let reported_total = theirs.len();
+    // A marker of the reference that ours does not report is checked once more with the box set
+    // to the marker itself; one that vanishes is a worker-edge artifact of the reference and is
+    // not counted. Markers both sides report are not checked again.
+    let candidates: Vec<_> = their_keys
+        .keys()
+        .filter(|k| !ours_keys.contains_key(*k))
+        .cloned()
+        .collect();
+    let mut run2 =
+        |name: &str, tcl: &str| -> Result<f64> { Ok(openroad(&work, name, tcl, o)?.wall_s) };
+    let conf = crate::drc_tiles::confirm(
+        &lef_files,
+        &def_path,
+        o.threads.max(1),
+        &work,
+        "or-confirm",
+        &candidates,
+        &mut run2,
+    )?;
+    let mut artifact_count = 0;
+    let mut artifacts_tsv = String::from("rule\tlayer\txlo\tylo\txhi\tyhi\tcount\n");
+    for k in &conf.artifacts {
+        let n = their_keys.remove(k).unwrap_or(0);
+        artifact_count += n;
+        let _ = writeln!(
+            artifacts_tsv,
+            "{}\t{}\t{}\t{}\t{}\t{}\t{n}",
+            k.0, k.1, k.2.lo.x, k.2.lo.y, k.2.hi.x, k.2.hi.y
+        );
+    }
+    std::fs::write(work.join("artifacts.tsv"), artifacts_tsv)?;
+    let confirmed_total = reported_total - artifact_count;
+    println!(
+        "theirs: {confirmed_total} confirmed, {artifact_count} worker-edge artifacts (reported {reported_total}; {} candidates re-checked in {} runs, {:.3} s wall)",
+        candidates.len().min(crate::drc_tiles::CONFIRM_MAX),
+        conf.rounds,
+        conf.wall_s
+    );
+    std::fs::write(
+        work.join("summary.json"),
+        serde_json::to_string_pretty(&serde_json::json!({
+            "ours": ours.violations.len(),
+            "theirs_reported": reported_total,
+            "theirs_confirmed": confirmed_total,
+            "theirs_artifacts": artifact_count,
+            "rechecked": candidates.len().min(crate::drc_tiles::CONFIRM_MAX),
+        }))?,
+    )?;
     let mut table: BTreeMap<String, (usize, usize, usize)> = BTreeMap::new();
     let ours_kinds: Vec<&str> = Rule::ALL.iter().map(|r| their_name(*r)).collect();
     for k in ours_keys.keys() {
