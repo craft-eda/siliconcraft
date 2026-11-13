@@ -238,6 +238,7 @@ fn render_with(
     }
     let cb = TileCallback {
         world,
+        die: None,
         work,
         draws: plan.draws.clone(),
         scale: 0.001,

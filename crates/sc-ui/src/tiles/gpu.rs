@@ -373,9 +373,15 @@ pub struct DrcInst {
     pub meta: [u32; 2],
 }
 
-/// The instances of a rule check tile: one per marker and one per bin.
+/// The instances of a rule check tile: one per marker and one per bin with markers, its cell cut
+/// to the die `die` (DBU) when one is given. The grid of the bins and their counts stay; only
+/// the drawn rectangle is cut.
 #[must_use]
-pub fn drc_instances(t: &sc_tiles::drc::DrcTile, origin: [i64; 2]) -> Vec<DrcInst> {
+pub fn drc_instances(
+    t: &sc_tiles::drc::DrcTile,
+    origin: [i64; 2],
+    die: Option<[i64; 4]>,
+) -> Vec<DrcInst> {
     let mut out = Vec::with_capacity(t.markers.len() + t.bins.len());
     for m in &t.markers {
         out.push(DrcInst {
@@ -384,16 +390,33 @@ pub fn drc_instances(t: &sc_tiles::drc::DrcTile, origin: [i64; 2]) -> Vec<DrcIns
         });
     }
     let bin = i64::from(t.bin);
-    for b in &t.bins {
+    for b in t.bins.iter().filter(|b| b.total() > 0) {
         let x = i64::from(b.at[0]) * bin;
         let y = i64::from(b.at[1]) * bin;
-        let r = [x, y, x + bin, y + bin].map(|v| i32::try_from(v).unwrap_or(i32::MAX));
+        let Some(cell) = cut_to_die([x, y, x + bin, y + bin], die) else {
+            continue;
+        };
+        let r = cell.map(|v| i32::try_from(v).unwrap_or(i32::MAX));
         out.push(DrcInst {
             rect: instance_rect(r, origin),
             meta: [BIN_BIT, u32::try_from(b.total()).unwrap_or(u32::MAX)],
         });
     }
     out
+}
+
+/// The box `r` cut to the die `die`, or none when nothing of it is on the die; `r` as it is
+/// without a die.
+#[must_use]
+pub fn cut_to_die(r: [i64; 4], die: Option<[i64; 4]>) -> Option<[i64; 4]> {
+    let Some(d) = die else { return Some(r) };
+    let c = [
+        r[0].max(d[0]),
+        r[1].max(d[1]),
+        r[2].min(d[2]),
+        r[3].min(d[3]),
+    ];
+    (c[0] < c[2] && c[1] < c[3]).then_some(c)
 }
 
 /// What the rule check layer is drawn with in a frame.
@@ -858,6 +881,7 @@ impl GpuState {
         tex_layout: &wgpu::BindGroupLayout,
         sampler: &wgpu::Sampler,
         world: &World,
+        die: Option<[i64; 4]>,
         l: &Loaded,
     ) -> GpuTile {
         let b = l.id.bounds(world);
@@ -879,7 +903,7 @@ impl GpuState {
             };
         }
         if let Some(t) = &l.drc {
-            let data = drc_instances(t, origin);
+            let data = drc_instances(t, origin, die);
             let buf = (!data.is_empty()).then(|| {
                 let buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                     label: Some("rule check instances"),
@@ -977,6 +1001,8 @@ impl GpuState {
 pub struct TileCallback {
     /// The world (for tile origins).
     pub world: World,
+    /// The die in DBU: the bins of the rule check are cut to it.
+    pub die: Option<[i64; 4]>,
     /// What the GPU does first, and the content id the draws belong to.
     pub work: GpuWork,
     /// What to draw.
@@ -1112,7 +1138,7 @@ impl CallbackTrait for TileCallback {
         }
         let (tex_layout, sampler) = (&state.tex_layout, &state.sampler);
         state.res.apply(&self.work, |l| {
-            GpuState::build(device, queue, tex_layout, sampler, &self.world, l)
+            GpuState::build(device, queue, tex_layout, sampler, &self.world, self.die, l)
         });
         state.resident = state.res.tiles.len();
         state.frame.clear();
@@ -1438,7 +1464,7 @@ mod tests {
                 counts: vec![(0, 3), (3, 28)],
             }],
         };
-        let v = drc_instances(&t, [1000, 2000]);
+        let v = drc_instances(&t, [1000, 2000], None);
         assert_eq!(v.len(), 2);
         assert_eq!(v[0].rect, [10.0, 20.0, 20.0, 600.0]);
         assert_eq!(v[0].meta, [4, 0]);
@@ -1459,6 +1485,43 @@ mod tests {
         assert_eq!(u.runs[0][0], 0xff00_00ff);
         assert_eq!(u.runs[0][1], 0x80ff_0000);
         assert_eq!((u.tier, u.boost, u.ext_px), (0b10, 38.0, 20.0));
+    }
+
+    /// A die of 530 µm on a grid of 40 µm: the cells of the top row and the right column are cut
+    /// to the die, and a bin without markers is not drawn.
+    #[test]
+    fn the_bins_are_cut_to_the_die_and_an_empty_bin_is_not_drawn() {
+        use sc_tiles::drc::{Bin, DrcTile};
+        let die = [0, 0, 530_000, 530_000];
+        let bin = |at: [i32; 2], n: u32| Bin {
+            at,
+            counts: if n == 0 { Vec::new() } else { vec![(0, n)] },
+        };
+        let t = DrcTile {
+            id: None,
+            markers: Vec::new(),
+            bin: 40_000,
+            bins: vec![
+                bin([13, 13], 4),
+                bin([13, 2], 1),
+                bin([2, 13], 2),
+                bin([1, 1], 0),
+            ],
+        };
+        let v = drc_instances(&t, [0, 0], Some(die));
+        assert_eq!(v.len(), 3, "the empty bin is left out");
+        for i in &v {
+            let [x, y, w, h] = i.rect;
+            assert!(
+                x >= 0.0 && y >= 0.0 && x + w <= 530_000.0 && y + h <= 530_000.0,
+                "{:?} is outside the die",
+                i.rect
+            );
+            assert!(w > 0.0 && h > 0.0);
+        }
+        assert_eq!(v[0].rect, [520_000.0, 520_000.0, 10_000.0, 10_000.0]);
+        assert_eq!(v[0].meta, [BIN_BIT, 4], "the count stays");
+        assert_eq!(v[1].rect, [520_000.0, 80_000.0, 10_000.0, 40_000.0]);
     }
 
     #[test]

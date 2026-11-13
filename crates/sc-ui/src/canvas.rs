@@ -818,6 +818,7 @@ pub fn show(
             rect,
             TileCallback {
                 world,
+                die: Some(c.die().map(|v| v.round() as i64)),
                 work,
                 draws: plan.draws.clone(),
                 scale: (c.cam.scale * ppp) as f32,

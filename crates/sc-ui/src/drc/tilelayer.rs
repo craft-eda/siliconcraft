@@ -227,9 +227,16 @@ pub fn over(painter: &egui::Painter, rect: Rect, c: &Connected, style: OverlaySt
         return;
     }
     let ov = Overlay::new(painter, style);
+    // The outline of the bin of the card is cut to the die, as its cell is.
+    let die = c.die().map(|v| v.round() as i64);
     if bins_shown(c.cam.scale, dbu_of(c))
         && let Some((r, _)) = &d.card
-        && let Some(b) = crate::canvas::rect_of(rect, &c.cam, *r)
+        && let Some(cut) = crate::tiles::gpu::cut_to_die(r.map(i64::from), Some(die))
+        && let Some(b) = crate::canvas::rect_of(
+            rect,
+            &c.cam,
+            cut.map(|v| i32::try_from(v).unwrap_or(i32::MAX)),
+        )
     {
         ov.selection(b, 0.0);
     }
