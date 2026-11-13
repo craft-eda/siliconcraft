@@ -562,14 +562,21 @@ pub fn filter_field(ui: &mut Ui, text: &mut String, hint: &str, width: f32) -> b
         Pos2::new(rect.right() - 3.0 - clear_w, rect.bottom() - 1.0),
     );
     let mut changed = false;
-    let resp = ui.put(
-        edit_rect,
+    // The text is laid out in a box of exactly the size of the field and clipped to it, so a
+    // long text or the focus never makes the field grow and push what follows.
+    // The text sits in a child of exactly the size of the field, clipped to it. The child is not
+    // allocated in the parent, so whether the text is empty or has the focus moves nothing after
+    // the field.
+    let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(edit_rect));
+    inner.set_clip_rect(inner.clip_rect().intersect(edit_rect));
+    let resp = inner.add_sized(
+        edit_rect.size(),
         egui::TextEdit::singleline(text)
             .id(id)
             .frame(egui::Frame::NONE)
             .font(mono(12.0))
             .hint_text(RichText::new(hint).size(12.0).color(t.text_disabled))
-            .desired_width(edit_rect.width())
+            .clip_text(true)
             .align(egui::Align2::LEFT_CENTER),
     );
     changed |= resp.changed();
@@ -893,6 +900,46 @@ mod tests {
             frame(&ctx, &mut text, vec![], false);
         }
         assert!(!filter_had_focus(&ctx));
+    }
+
+    #[test]
+    fn the_filter_field_keeps_its_width_with_text_and_focus_and_the_clear_stays_inside() {
+        let ctx = egui::Context::default();
+        let mut text = String::new();
+        let run = |text: &mut String, focus: bool| {
+            let mut after = Rect::NOTHING;
+            let mut field = Rect::NOTHING;
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 200.0))),
+                ..egui::RawInput::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    if focus {
+                        let id = ui.scope_id().with("layer-filter");
+                        ui.memory_mut(|m| m.request_focus(id));
+                    }
+                    let start = ui.cursor().min;
+                    filter_field(ui, text, "Filter: met, via, pins", 200.0);
+                    field = Rect::from_min_max(start, Pos2::new(ui.cursor().min.x, start.y + 22.0));
+                    after = ui
+                        .allocate_exact_size(Vec2::new(104.0, 22.0), Sense::hover())
+                        .0;
+                });
+            });
+            out.textures_delta.clear();
+            (field, after)
+        };
+        let (empty_field, empty_after) = run(&mut text, false);
+        text.push_str(&"met".repeat(30));
+        let _ = run(&mut text, true);
+        let (typed_field, typed_after) = run(&mut text, true);
+        assert_eq!(typed_field.width(), empty_field.width());
+        assert_eq!(
+            typed_after.min.x, empty_after.min.x,
+            "what follows does not move"
+        );
     }
 
     #[test]
