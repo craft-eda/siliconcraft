@@ -36,7 +36,7 @@ use std::sync::Arc;
 use sc_drc::{Class, Engine, Owner, Rule, Scope, Shape, Store};
 
 use super::graph::{
-    CLS_DOWN, CLS_HI, CLS_LO, CLS_START, CLS_UP, EMPTY, END_DOWN, END_UP, END_WIRE, HELD, Kit,
+    CLS_DOWN, CLS_HI, CLS_LO, CLS_START, CLS_UP, EMPTY, END_DOWN, END_UP, END_WIRE, FIXED, HELD, Kit,
     LayerUse, MANY, NONE, WindowGraph, gap_strip, gap_violates,
 };
 use super::prep::{Crossing, Piece, Window};
@@ -54,8 +54,8 @@ pub(super) struct Prices {
     pub short: u64,
     pub space: u64,
     pub gap: u64,
-    /// The factor of every conflict with a shape that is no net (a fixed shape, a pin, an
-    /// obstruction, power wiring): 1 outside the end game (`ggFixedShapeCost_` against
+    /// The factor of every conflict with an owner that is no net (`FIXED`: an obstruction, a
+    /// blockage, a pin no net owns; connected pins and supply wiring belong to a net): 1 outside the end game (`ggFixedShapeCost_` against
     /// `ggDRCCost_` in the reference).
     pub fixed: u64,
     /// The price of a notch inside a path (`gap_hops`): twice the price of a spacing violation,
@@ -1139,28 +1139,28 @@ pub(super) fn touches(a: Rect, b: Rect) -> bool {
 }
 
 /// Whether the same-net gap mark `m` may be metal of net `me`: its own, or a mark of several
-/// owners (`MANY`). The metal of a net outside an end-game clip (`HELD`) is another net's.
+/// owners (`MANY`, `FIXED`). The metal of a net outside an end-game clip (`HELD`) is another net's.
 fn reads_as_own(m: u32, me: u32) -> bool {
-    m == me || m == MANY
+    m == me || m == MANY || m == FIXED
 }
 
 /// The price of a conflict with the mark `m` for net `me`: none for the net's own metal, `fixed`
-/// times `price` for a shape that blocks every net.
+/// times `price` for a shape that is no net (`FIXED`), and `price` once for several nets (`MANY`).
 fn fixed_cost(m: u32, me: u32, price: u64, fixed: u64) -> u64 {
     if m == EMPTY || m == me {
         0
-    } else if m == MANY {
+    } else if m == FIXED {
         price.saturating_mul(fixed)
     } else {
         price
     }
 }
 
-/// The net of a shape, or `MANY` for one that blocks every net.
+/// The net of a shape, or `FIXED` for an owner that is no net.
 fn owner_mark(o: Owner) -> u32 {
     match o {
         Owner::Net(n) => n,
-        _ => MANY,
+        _ => FIXED,
     }
 }
 
@@ -1169,7 +1169,8 @@ fn owner_mark(o: Owner) -> u32 {
 ///
 /// With `movable` (net ids, sorted) a net that is not in it is `HELD`: the nets of an end-game
 /// clip that cannot be routed again there cost the routed price and are never named. Owners that
-/// are no net (pins, obstructions, power) stay `MANY`.
+/// are no net (obstructions, blockages, pins no net owns) are `FIXED`. Connected pins and supply
+/// wiring are owned by a net, so they are that net's mark (`HELD` outside the movable nets).
 pub(super) fn mark_engine(
     graph: &mut WindowGraph,
     kit: &Kit<'_>,
@@ -3014,10 +3015,10 @@ mod tests {
     fn a_conflict_with_a_shape_that_blocks_every_net_costs_the_fixed_factor_and_one_with_a_net_once()
      {
         use super::{
-            super::graph::{HELD, MANY},
+            super::graph::{FIXED, HELD, MANY},
             fixed_cost, reads_as_own,
         };
-        assert!(reads_as_own(5, 5) && reads_as_own(MANY, 5));
+        assert!(reads_as_own(5, 5) && reads_as_own(MANY, 5) && reads_as_own(FIXED, 5));
         assert!(
             !reads_as_own(HELD, 5),
             "a net outside the clip is not my gap"
@@ -3027,8 +3028,11 @@ mod tests {
         assert_eq!(fixed_cost(EMPTY, 5, 64, 10), 0);
         assert_eq!(fixed_cost(5, 5, 64, 10), 0, "its own metal is free");
         assert_eq!(fixed_cost(7, 5, 64, 10), 64, "another net");
-        assert_eq!(fixed_cost(MANY, 5, 64, 10), 640, "a fixed shape");
-        assert_eq!(fixed_cost(MANY, 5, 64, 1), 64, "the search");
+        assert_eq!(fixed_cost(FIXED, 5, 64, 10), 640, "a fixed shape");
+        assert_eq!(fixed_cost(FIXED, 5, 64, 1), 64, "the search");
+        for f in [1, 10, 100] {
+            assert_eq!(fixed_cost(MANY, 5, 64, f), 64, "two nets cost once at {f}");
+        }
     }
 
     use sc_core::geom::{Point, Rect};

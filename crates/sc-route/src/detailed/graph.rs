@@ -38,12 +38,16 @@ const MAX_STATES: u64 = 1 << 30;
 pub(super) const NONE: u32 = u32::MAX;
 /// No owner.
 pub(super) const EMPTY: u32 = u32::MAX;
-/// More than one owner, or an owner that conflicts with every net.
+/// More than one net: priced once at the routed price, as a single conflict.
 pub(super) const MANY: u32 = u32::MAX - 1;
+
+/// An owner that is no net (an obstruction, a blockage, a pin that no net owns): it conflicts with
+/// every net and is priced with the fixed factor. Merged with anything it stays `FIXED`.
+pub(super) const FIXED: u32 = u32::MAX - 3;
 
 /// A mark for the metal of a net that is no member of an end-game clip: it costs the routed
 /// price, like the metal of a member, but no violation names it and it is never routed again
-/// there. Two owners that meet in a mark make it `MANY`.
+/// there. Two nets that meet in a mark make it `MANY`.
 pub(super) const HELD: u32 = u32::MAX - 2;
 
 /// The via of a layer pair as rectangles about its origin.
@@ -346,6 +350,8 @@ impl Marks {
 fn add(m: &mut u32, owner: u32) {
     *m = if *m == EMPTY || *m == owner {
         owner
+    } else if *m == FIXED || owner == FIXED {
+        FIXED
     } else {
         MANY
     };
@@ -1615,9 +1621,28 @@ mod tests {
     use sc_drc::Tech;
 
     use super::{
-        Div, EMPTY, END_UP, Kit, LayerInfo, LayerUse, PairVia, Side, WindowGraph, end_regions,
+        Div, EMPTY, END_UP, FIXED, HELD, Kit, MANY, LayerInfo, LayerUse, PairVia, Side, WindowGraph, add, end_regions,
         end_regions_sided,
     };
+
+    #[test]
+    fn a_mark_of_two_nets_is_many_and_one_that_meets_a_fixed_owner_stays_fixed() {
+        let merged = |first: u32, then: &[u32]| {
+            let mut m = first;
+            then.iter().for_each(|&o| add(&mut m, o));
+            m
+        };
+        assert_eq!(merged(EMPTY, &[5]), 5);
+        assert_eq!(merged(5, &[5]), 5, "the same net");
+        assert_eq!(merged(5, &[7]), MANY, "two nets");
+        assert_eq!(merged(5, &[HELD]), MANY, "a member and a held net");
+        assert_eq!(merged(HELD, &[HELD]), HELD);
+        assert_eq!(merged(EMPTY, &[FIXED]), FIXED);
+        assert_eq!(merged(5, &[FIXED]), FIXED, "a net then a fixed owner");
+        assert_eq!(merged(FIXED, &[5]), FIXED, "a fixed owner then a net");
+        assert_eq!(merged(MANY, &[FIXED]), FIXED, "two nets then a fixed owner");
+        assert_eq!(merged(FIXED, &[5, 7, HELD]), FIXED);
+    }
 
     #[test]
     fn the_reciprocal_division_equals_division_for_every_divisor_and_the_edges_of_u32() {
