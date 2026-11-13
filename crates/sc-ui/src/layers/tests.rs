@@ -944,6 +944,10 @@ fn find<'a>(texts: &'a [(String, egui::Rect)], want: &str) -> Option<&'a egui::R
 }
 
 #[test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "one frame per width and stack, with every part checked"
+)]
 fn the_panel_lays_out_every_part_at_dock_width_and_wide_on_the_real_stacks() {
     let check: crate::drc::wire::CheckOut =
         serde_json::from_str(include_str!("../drc/testdata/ibex-check.json")).unwrap();
