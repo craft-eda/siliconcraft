@@ -17,6 +17,10 @@ struct Saved {
     /// there have it off.
     #[serde(default)]
     reduced_motion: bool,
+    /// The saved presets of the Layers tab, as the text `layers::SavedPresets` writes. It is
+    /// read on its own, so text that cannot be read stays as it is until an explicit Reset.
+    #[serde(default)]
+    layer_presets: String,
 }
 
 /// What the settings hold.
@@ -25,6 +29,7 @@ pub struct Prefs {
     pub workspace: Workspace,
     pub view_rulers: bool,
     pub reduced_motion: bool,
+    pub layer_presets: String,
 }
 
 pub fn decode(text: &str) -> Result<Prefs, String> {
@@ -42,6 +47,7 @@ pub fn decode(text: &str) -> Result<Prefs, String> {
         workspace,
         view_rulers: saved.view_rulers,
         reduced_motion: saved.reduced_motion,
+        layer_presets: saved.layer_presets,
     })
 }
 
@@ -50,6 +56,7 @@ pub fn encode(
     workspace: &Workspace,
     view_rulers: bool,
     reduced_motion: bool,
+    layer_presets: &str,
 ) -> Result<String, String> {
     serde_json::to_string(&Saved {
         version: 1,
@@ -57,6 +64,7 @@ pub fn encode(
         workspace: workspace.to_json()?,
         view_rulers,
         reduced_motion,
+        layer_presets: layer_presets.to_owned(),
     })
     .map_err(|error| format!("Cannot encode UI settings: {error}"))
 }
@@ -67,18 +75,18 @@ mod tests {
     #[test]
     fn brightness_and_layout_roundtrip() -> Result<(), String> {
         let original = Workspace::default();
-        let encoded = encode(Brightness::Light, &original, true, true)?;
+        let encoded = encode(Brightness::Light, &original, true, true, "")?;
         let restored = decode(&encoded)?;
         assert_eq!(restored.brightness, Brightness::Light);
         assert_eq!(restored.workspace.layout(), original.layout());
         assert!(restored.view_rulers && restored.reduced_motion);
-        let off = decode(&encode(Brightness::Dark, &original, false, false)?)?;
+        let off = decode(&encode(Brightness::Dark, &original, false, false, "")?)?;
         assert!(!off.view_rulers && !off.reduced_motion);
         Ok(())
     }
     #[test]
     fn settings_saved_before_the_rulers_have_them_off() -> Result<(), String> {
-        let encoded = encode(Brightness::Dark, &Workspace::default(), true, true)?;
+        let encoded = encode(Brightness::Dark, &Workspace::default(), true, true, "")?;
         let old = encoded
             .replace(",\"view_rulers\":true", "")
             .replace(",\"reduced_motion\":true", "");
@@ -89,7 +97,7 @@ mod tests {
     }
     #[test]
     fn unknown_version_and_malformed_data_are_diagnostics() -> Result<(), String> {
-        let encoded = encode(Brightness::Dark, &Workspace::default(), false, false)?;
+        let encoded = encode(Brightness::Dark, &Workspace::default(), false, false, "")?;
         assert!(
             decode(&encoded.replacen("\"version\":1", "\"version\":99", 1))
                 .is_err_and(|error| error == "Unsupported UI settings version 99")

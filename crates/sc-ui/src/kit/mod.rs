@@ -12,6 +12,8 @@
 //! - `bars`: the bar list (a label, a bar and a value per row) and the profile bar.
 //! - `chart`: the bar chart of the slack histogram, linear or log.
 //! - `timeline`: the launch and capture timeline on one time axis.
+//! - `layers`: the parts of the Layers panel (toggles, row grid, slider, filter field, chips).
+//! - `pattern`: the pattern swatch of a layer.
 //! - `table`: tables on `egui_extras::TableBuilder`.
 //! - `overlay`: the canvas overlay primitives, each with one style of `view_style`.
 //!
@@ -26,8 +28,10 @@ pub mod chip;
 pub mod controls;
 pub mod highlight;
 pub mod hud;
+pub mod layers;
 pub mod motion;
 pub mod overlay;
+pub mod pattern;
 pub mod status_bar;
 pub mod table;
 pub mod timeline;

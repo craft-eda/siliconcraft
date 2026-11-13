@@ -9,12 +9,12 @@
 )]
 
 use sc_craft_adapter::docking::{Panel, PanelContent};
-use sc_render::{ObjectRole, style_for};
+use sc_render::style_for;
 
 use crate::canvas;
 use crate::client::Entry;
 use crate::kit::{self, analysis::AnalysisState};
-use crate::model::{Connected, LAYER_NAMES, Model};
+use crate::model::{Connected, Model};
 use crate::session::Link;
 
 pub struct Panels<'a> {
@@ -81,11 +81,11 @@ impl PanelContent<Panel> for Panels<'_> {
                 self.model.last_canvas = Some(ui.min_rect());
                 c.canvas_px = [ui.min_rect().width(), ui.min_rect().height()];
             }
-            Panel::Layers => layers(ui, c),
+            Panel::Layers => crate::layers::view::panel(ui, c, &mut self.model.layer_presets),
             Panel::Hierarchy => hierarchy(ui, c),
             Panel::Properties => properties(ui, c),
-            Panel::Console => console(ui, c),
-            Panel::History => history(ui, c),
+            Panel::Console => console(ui, c, &self.model.layer_presets),
+            Panel::History => history(ui, c, &self.model.layer_presets),
             Panel::Diagnostics => diagnostics(ui, c, self.diagnostics),
             Panel::Metrics => metrics(ui, c),
             Panel::TimingPaths => crate::timing::view::paths_panel(ui, c),
@@ -129,120 +129,6 @@ fn not_connected(ui: &mut egui::Ui, model: &mut Model) {
     ui.allocate_rect(rect, egui::Sense::hover());
 }
 
-fn swatch(ui: &mut egui::Ui, color: egui::Color32, outline: bool) {
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(9.0, 9.0), egui::Sense::hover());
-    if outline {
-        ui.painter().rect_stroke(
-            rect,
-            0.0,
-            egui::Stroke::new(1.0, color),
-            egui::StrokeKind::Inside,
-        );
-    } else {
-        ui.painter().rect_filled(rect, 0.0, color);
-    }
-}
-
-/// The swatch of a macro: the canvas colour with dense dots in the macro colour and an outline.
-fn dotted_swatch(ui: &mut egui::Ui, color: egui::Color32, back: egui::Color32) {
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(9.0, 9.0), egui::Sense::hover());
-    let p = ui.painter();
-    p.rect_filled(rect, 0.0, back);
-    for (x, y) in [(2.0, 2.0), (6.0, 2.0), (2.0, 6.0), (6.0, 6.0), (4.0, 4.0)] {
-        p.circle_filled(rect.min + egui::vec2(x, y), 0.8, color);
-    }
-    p.rect_stroke(
-        rect,
-        0.0,
-        egui::Stroke::new(1.0, color),
-        egui::StrokeKind::Inside,
-    );
-}
-
-fn layers(ui: &mut egui::Ui, c: &mut Connected) {
-    let st = style_for(ui.ctx());
-    let colors = [
-        (st.object(ObjectRole::Row).stroke.color, true),
-        (st.object(ObjectRole::Bound).stroke.color, false),
-        (st.object(ObjectRole::Block).stroke.color, false),
-        (st.object(ObjectRole::Cell).stroke.color, true),
-        (st.object(ObjectRole::Macro).stroke.color, false),
-        (st.object(ObjectRole::Timing).stroke.color, false),
-    ];
-    header(
-        ui,
-        "Layers",
-        None,
-        &[count_text(c.catalog.len(), "technology layer")],
-    );
-    crate::view_style::scheme_selector(ui);
-    ui.horizontal(|ui| {
-        if ui.small_button("Show all").clicked() {
-            c.mask = [true; crate::tiles::gpu::SLOTS];
-        }
-        if ui.small_button("Hide all").clicked() {
-            c.mask = [false; crate::tiles::gpu::SLOTS];
-        }
-    });
-    ui.spacing_mut().item_spacing.y = 0.0;
-    for (i, name) in LAYER_NAMES.iter().enumerate() {
-        ui.allocate_ui_with_layout(
-            egui::vec2(ui.available_width(), 24.0),
-            egui::Layout::left_to_right(egui::Align::Center),
-            |ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                ui.checkbox(&mut c.mask[i], "");
-                if *name == "Macros" {
-                    dotted_swatch(ui, colors[i].0, st.background);
-                } else {
-                    swatch(ui, colors[i].0, colors[i].1);
-                }
-                ui.label(*name);
-            },
-        );
-    }
-    ui.separator();
-    ui.checkbox(&mut c.labels, "Instance names at the finest level");
-    ui.checkbox(&mut c.macro_labels, "Macro names");
-    analysis_overlays(ui, c);
-    crate::ctree::view::layer_rows(ui, c);
-    crate::drc::view::layer_rows(ui, c);
-    technology_layers(ui, c);
-}
-
-/// The overlays of the selection, with visibility only: the wiring of the selected net on every
-/// layer and the fly-lines.
-fn analysis_overlays(ui: &mut egui::Ui, c: &mut Connected) {
-    use crate::kit::controls::Swatch;
-    let style = crate::view_style::overlay_style(ui.ctx());
-    ui.separator();
-    ui.strong("Analysis overlays");
-    for (on, kind, label) in [
-        (
-            &mut c.links.show_net,
-            Swatch::Outline(style.highlight),
-            "Selected net, all layers",
-        ),
-        (
-            &mut c.links.show_fly,
-            Swatch::Line(style.highlight),
-            "Fly-lines",
-        ),
-    ] {
-        swatch_row(ui, on, &kind, label);
-    }
-}
-
-/// A row of the Layers panel: a switch, a swatch and a label.
-pub(crate) fn swatch_row(
-    ui: &mut egui::Ui,
-    on: &mut bool,
-    kind: &crate::kit::controls::Swatch,
-    label: &str,
-) {
-    crate::kit::controls::swatch_row(ui, on, kind, label, None);
-}
-
 /// A number key of a routing layer: the key toggles the layer and the cut layer just above it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LayerKey {
@@ -279,172 +165,6 @@ pub fn layer_keys(routing: &[bool], cut: &[bool]) -> Vec<LayerKey> {
             })
         })
         .collect()
-}
-
-/// Presses the key `key` (1 to 10): the layer and its cut take the opposite of the state of the
-/// routing layer, so both end on or both end off.
-pub fn toggle_key(on: &mut std::collections::BTreeSet<u16>, keys: &[LayerKey], key: u8) {
-    let Some(k) = keys.iter().find(|k| k.key == key) else {
-        return;
-    };
-    let turn_on = !on.contains(&k.routing);
-    for g in std::iter::once(k.routing).chain(k.cut) {
-        if turn_on {
-            on.insert(g);
-        } else {
-            on.remove(&g);
-        }
-    }
-}
-
-/// A technology layer of the panel.
-#[derive(Clone, Debug, PartialEq)]
-pub struct TechRow {
-    /// The number key of the layer, as it is written (`0` for the tenth).
-    pub key: Option<u8>,
-    /// The group of tiles (the layer index).
-    pub group: u16,
-    /// The layer name.
-    pub name: String,
-    /// The outline colour of the layer in the active scheme.
-    pub color: egui::Color32,
-    /// The pattern of the layer.
-    pub pattern: sc_render::FillPattern,
-    /// A cut layer is drawn hatched.
-    pub cut: bool,
-    /// The kinds with content on the layer, in the order of the panel.
-    pub kinds: Vec<sc_tiles::Kind>,
-}
-
-/// The sub-toggles of a layer, in panel order, with their names.
-///
-/// A via has no sub-toggle: its cut layer's row switches the cut and both enclosures.
-const TECH_KINDS: [(sc_tiles::Kind, &str); 3] = [
-    (sc_tiles::Kind::Pins, "pins"),
-    (sc_tiles::Kind::Wires, "wires"),
-    (sc_tiles::Kind::Obstructions, "obstructions"),
-];
-
-/// The technology layers of the archive in library order, one row each, with the kinds that
-/// have content on them. A layer that has no tiles (not in `groups`) has no row.
-#[must_use]
-pub fn tech_rows(meta: &crate::tiles::ClientMeta, style: &sc_render::RenderStyle) -> Vec<TechRow> {
-    let mut groups: Vec<u16> = meta
-        .groups
-        .iter()
-        .copied()
-        .filter(|g| *g != sc_tiles::PLACEMENT)
-        .collect();
-    groups.sort_unstable();
-    let keys = layer_keys(&meta.tech_routing, &meta.tech_cut);
-    groups
-        .into_iter()
-        .map(|g| TechRow {
-            key: keys.iter().find(|k| k.routing == g).map(|k| k.key),
-            group: g,
-            name: meta
-                .tech
-                .get(usize::from(g))
-                .cloned()
-                .unwrap_or_else(|| format!("L{g}")),
-            color: style.technology(u32::from(g)).stroke.color,
-            pattern: style.technology(u32::from(g)).pattern,
-            cut: meta.tech_cut.get(usize::from(g)).copied().unwrap_or(false),
-            kinds: TECH_KINDS
-                .iter()
-                .map(|(k, _)| *k)
-                .filter(|k| {
-                    meta.tech_kinds.contains(&(g, *k))
-                        || (*k == sc_tiles::Kind::Wires
-                            && meta.tech_kinds.contains(&(g, sc_tiles::Kind::SpecialWires)))
-                })
-                .collect(),
-        })
-        .collect()
-}
-
-/// One row per technology layer of the archive, with a switch per kind on it. A layer is
-/// fetched only while it is on; the switches of the kinds only change what is drawn and picked.
-fn technology_layers(ui: &mut egui::Ui, c: &mut Connected) {
-    let rows = tech_rows(c.core.meta(), &style_for(ui.ctx()));
-    if rows.is_empty() {
-        return;
-    }
-    ui.separator();
-    ui.horizontal(|ui| {
-        ui.label("Technology layers");
-        if ui.small_button("Show all").clicked() {
-            c.tech_on.extend(rows.iter().map(|r| r.group));
-        }
-        if ui.small_button("Hide all").clicked() {
-            c.tech_on.clear();
-        }
-    });
-    ui.horizontal(|ui| {
-        ui.checkbox(&mut c.classes.signal, "Signal")
-            .on_hover_text("Regular wiring and its vias, on the layers that are on");
-        ui.checkbox(&mut c.classes.power, "Power").on_hover_text(
-            "Special wiring (power grid, stripes, rings) and its vias, on the layers that are on",
-        );
-        ui.checkbox(&mut c.classes.obstructions, "Obstructions")
-            .on_hover_text(
-                "The obstructions of the cells, on the layers that are on (off by default)",
-            );
-    });
-    for row in rows {
-        let mut on = c.tech_on.contains(&row.group);
-        ui.horizontal(|ui| {
-            if ui.checkbox(&mut on, "").changed() {
-                if on {
-                    c.tech_on.insert(row.group);
-                } else {
-                    c.tech_on.remove(&row.group);
-                }
-            }
-            swatch(ui, row.color, row.cut);
-            if let Some(k) = row.key {
-                ui.weak(if k == 10 { 0 } else { k }.to_string());
-            }
-            ui.label(if row.cut {
-                format!("{} (cut)", row.name)
-            } else {
-                row.name.clone()
-            });
-        });
-        if on && (!row.cut || !row.kinds.is_empty()) {
-            ui.indent(("tech-kinds", row.group), |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    if !row.cut {
-                        let mut dots = c.dense_dots.contains(&row.group);
-                        if ui
-                            .checkbox(&mut dots, "dots")
-                            .on_hover_text("Fill with dense dots")
-                            .changed()
-                        {
-                            if dots {
-                                c.dense_dots.insert(row.group);
-                            } else {
-                                c.dense_dots.remove(&row.group);
-                            }
-                        }
-                    }
-                    for (kind, name) in TECH_KINDS {
-                        if !row.kinds.contains(&kind) {
-                            continue;
-                        }
-                        let mut shown = !c.tech_off.contains(&(row.group, kind));
-                        if ui.checkbox(&mut shown, name).changed() {
-                            if shown {
-                                c.tech_off.remove(&(row.group, kind));
-                            } else {
-                                c.tech_off.insert((row.group, kind));
-                            }
-                        }
-                    }
-                });
-            });
-        }
-    }
 }
 
 /// What follows the name of a result: its kind and its module.
@@ -891,7 +611,7 @@ fn connections_table(ui: &mut egui::Ui, c: &mut Connected, tok: &sc_craft_adapte
     }
 }
 
-fn console(ui: &mut egui::Ui, c: &mut Connected) {
+fn console(ui: &mut egui::Ui, c: &mut Connected, presets: &crate::layers::SavedPresets) {
     let shared = c.session.shared();
     let live = shared.status.as_ref().is_some_and(|s| s.mode == "live");
     if !live {
@@ -915,27 +635,27 @@ fn console(ui: &mut egui::Ui, c: &mut Connected) {
         let run = ui.add_enabled(live, egui::Button::new("Run")).clicked()
             || (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
         if run {
-            c.run_console();
+            c.run_console(presets);
             r.request_focus();
         }
         if ui.add_enabled(live, egui::Button::new("Undo")).clicked() {
             c.console = "undo".into();
-            c.run_console();
+            c.run_console(presets);
         }
     });
 }
 
-fn history(ui: &mut egui::Ui, c: &mut Connected) {
+fn history(ui: &mut egui::Ui, c: &mut Connected, presets: &crate::layers::SavedPresets) {
     let shared = c.session.shared();
     ui.horizontal(|ui| {
         let live = shared.status.as_ref().is_some_and(|s| s.mode == "live");
         if ui.add_enabled(live, egui::Button::new("Undo")).clicked() {
             c.console = "undo".into();
-            c.run_console();
+            c.run_console(presets);
         }
         if ui.add_enabled(live, egui::Button::new("Redo")).clicked() {
             c.console = "redo".into();
-            c.run_console();
+            c.run_console(presets);
         }
         ui.weak(format!(
             "keeps {} commands",
@@ -1057,89 +777,8 @@ fn metrics(ui: &mut egui::Ui, c: &Connected) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tiles::ClientMeta;
     use crate::tiles::Visibility;
     use sc_tiles::Kind;
-
-    fn meta() -> ClientMeta {
-        ClientMeta {
-            dbu_per_micron: None,
-            cid: "ab".repeat(32),
-            world: sc_tiles::World {
-                origin: [0, 0],
-                log2_side: 10,
-                zmax: 2,
-            },
-            die: None,
-            // Listed out of order on purpose.
-            groups: vec![4, sc_tiles::PLACEMENT, 0, 1, 2],
-            tech: ["met1", "via1", "met2", "via2", "met3"]
-                .map(String::from)
-                .to_vec(),
-            tech_cut: vec![false, true, false, true, false],
-            tech_dir: vec![
-                sc_tiles::TechDirection::Horizontal,
-                sc_tiles::TechDirection::None,
-                sc_tiles::TechDirection::Vertical,
-                sc_tiles::TechDirection::None,
-                sc_tiles::TechDirection::Horizontal,
-            ],
-            tech_routing: vec![true, false, true, false, true],
-            sizes: Vec::new(),
-            tech_kinds: vec![
-                (0, Kind::Pins),
-                (0, Kind::Wires),
-                (1, Kind::Vias),
-                (1, Kind::ViaBelow),
-                (1, Kind::ViaAbove),
-                (2, Kind::Obstructions),
-                (2, Kind::Wires),
-                (4, Kind::Wires),
-            ],
-        }
-    }
-
-    #[test]
-    fn layer_panel_lists_technology_layers_in_order() {
-        let m = meta();
-        let style = crate::view_style::resolve(
-            &crate::view_style::catalog_of(&m),
-            true,
-            crate::view_style::LayerScheme::Generated,
-        );
-        let rows = tech_rows(&m, &style);
-        let names: Vec<&str> = rows.iter().map(|r| r.name.as_str()).collect();
-        // Library order, only the layers that have tiles, none for the placement group.
-        assert_eq!(names, ["met1", "via1", "met2", "met3"]);
-        assert_eq!(
-            rows.iter().map(|r| r.group).collect::<Vec<_>>(),
-            [0, 1, 2, 4]
-        );
-        assert_eq!(
-            rows.iter().map(|r| r.cut).collect::<Vec<_>>(),
-            [false, true, false, false]
-        );
-        // The keys count the routing layers from the bottom; cut layers have none.
-        assert_eq!(
-            rows.iter().map(|r| r.key).collect::<Vec<_>>(),
-            [Some(1), None, Some(2), Some(3)]
-        );
-        // The kinds in panel order: pins, wires, vias, obstructions.
-        assert_eq!(rows[0].kinds, [Kind::Pins, Kind::Wires]);
-        // A cut layer has no sub-toggle: the whole via is one switch.
-        assert_eq!(rows[1].kinds, Vec::<Kind>::new());
-        assert_eq!(rows[2].kinds, [Kind::Wires, Kind::Obstructions]);
-        // The metals differ and a cut layer has the hue of the metal below it, drawn as a cross.
-        assert_ne!(rows[0].color, rows[2].color);
-        assert_eq!(rows[1].color, rows[0].color);
-        assert_eq!(rows[3].color, style.technology(4).stroke.color);
-        // Horizontal and vertical metals have patterns of different directions.
-        assert_ne!(rows[0].pattern, rows[2].pattern);
-        // A layer without a name keeps its index.
-        let mut m = meta();
-        m.tech.truncate(1);
-        assert_eq!(tech_rows(&m, &style)[1].name, "L1");
-    }
 
     fn vis(on: &[u16], off: &[(u16, Kind)]) -> Visibility {
         Visibility {
@@ -1149,6 +788,9 @@ mod tests {
             signal: true,
             power: true,
             obstructions: true,
+            pick_mask: [true; crate::tiles::gpu::SLOTS],
+            unpick: std::collections::BTreeSet::new(),
+            unpick_kinds: std::collections::BTreeSet::new(),
         }
     }
 
@@ -1560,31 +1202,5 @@ mod tests {
         );
         // No technology layers: no keys.
         assert_eq!(layer_keys(&[], &[]), Vec::new());
-    }
-
-    #[test]
-    fn a_key_sets_the_layer_and_its_cut_to_the_same_state() {
-        // li1, mcon, met1, via, met2: the key 1 is li1 with mcon, the key 2 met1 with via.
-        let (r, c) = flags("rcrcr");
-        let keys = layer_keys(&r, &c);
-        let mut on: std::collections::BTreeSet<u16> = std::collections::BTreeSet::new();
-        toggle_key(&mut on, &keys, 1);
-        assert_eq!(on.iter().copied().collect::<Vec<_>>(), [0, 1]);
-        toggle_key(&mut on, &keys, 1);
-        assert!(on.is_empty());
-        // A mixed pair (only the cut on) follows the routing layer: it goes on, both on.
-        on.insert(1);
-        toggle_key(&mut on, &keys, 1);
-        assert_eq!(on.iter().copied().collect::<Vec<_>>(), [0, 1]);
-        // A mixed pair (only the routing layer on) goes off, both off.
-        on.remove(&1);
-        toggle_key(&mut on, &keys, 1);
-        assert!(on.is_empty());
-        // Other layers stay as they are; a key without a layer does nothing.
-        on.insert(4);
-        toggle_key(&mut on, &keys, 2);
-        assert_eq!(on.iter().copied().collect::<Vec<_>>(), [2, 3, 4]);
-        toggle_key(&mut on, &keys, 9);
-        assert_eq!(on.iter().copied().collect::<Vec<_>>(), [2, 3, 4]);
     }
 }

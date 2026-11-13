@@ -192,7 +192,15 @@ fn selection_text(model: &Model) -> String {
     match (&c.props, &c.pick) {
         (Some(p), _) => format!("{} {}", p.kind, p.name),
         (None, Some(k)) => format!("{} {}", k.kind, k.id),
-        (None, None) => String::new(),
+        (None, None) => {
+            // Nothing is selected: what the pointer can pick now.
+            let picks = c.layers.picks();
+            if picks.is_empty() {
+                String::new()
+            } else {
+                format!("Picks: {}", picks.join(", "))
+            }
+        }
     }
 }
 
@@ -343,6 +351,8 @@ impl Workstation {
                     app.workspace = prefs.workspace;
                     app.model.view_rulers = prefs.view_rulers;
                     app.model.reduced_motion = prefs.reduced_motion;
+                    app.model.layer_presets =
+                        crate::layers::SavedPresets::load(&prefs.layer_presets);
                 }
                 Err(error) => {
                     app.diagnostics.push(format!(
@@ -595,6 +605,11 @@ impl eframe::App for Workstation {
         let timing_state = self.model.conn.as_ref().map(crate::timing::view::status);
         let cts_state = self.model.conn.as_ref().map(crate::ctree::view::status);
         let drc_state = self.model.conn.as_ref().map(crate::drc::view::status);
+        let tiles_state = self
+            .model
+            .conn
+            .as_ref()
+            .and_then(crate::layers::view::status);
         let status_chips: Vec<crate::kit::status_bar::StatusChip<'_>> = timing_state
             .iter()
             .map(|state| crate::kit::status_bar::StatusChip {
@@ -610,6 +625,14 @@ impl eframe::App for Workstation {
                 drc_state
                     .iter()
                     .map(|state| crate::kit::status_bar::StatusChip { name: "DRC", state }),
+            )
+            .chain(
+                tiles_state
+                    .iter()
+                    .map(|state| crate::kit::status_bar::StatusChip {
+                        name: "Tiles",
+                        state,
+                    }),
             )
             .collect();
         egui::Panel::bottom("status")
@@ -634,6 +657,8 @@ impl eframe::App for Workstation {
                     actions.push(menu::Action::ShowPanel(Panel::ClockTree));
                 } else if out.chip_clicked == Some(2) {
                     actions.push(menu::Action::ShowPanel(Panel::Drc));
+                } else if out.chip_clicked == Some(3) {
+                    actions.push(menu::Action::ShowPanel(Panel::Layers));
                 }
                 egui::Popup::menu(&out.zoom).show(|ui| {
                     if ui.button("Fit view").clicked() {
@@ -757,6 +782,7 @@ impl eframe::App for Workstation {
             &self.workspace,
             self.model.view_rulers,
             self.model.reduced_motion,
+            &self.model.layer_presets.text(),
         ) {
             Ok(value) => storage.set_string(settings::KEY, value),
             Err(error) => self.diagnostics.push(error),
@@ -1094,7 +1120,13 @@ mod tests {
 
     #[test]
     fn saved_medium_dark_controls_widgets_under_light_system_theme() -> Result<(), String> {
-        let saved = settings::encode(Brightness::MediumDark, &Workspace::default(), false, false)?;
+        let saved = settings::encode(
+            Brightness::MediumDark,
+            &Workspace::default(),
+            false,
+            false,
+            "",
+        )?;
         let app = Workstation::from_saved(Some(&saved));
         assert_eq!(app.brightness, Brightness::MediumDark);
         let ctx = egui::Context::default();

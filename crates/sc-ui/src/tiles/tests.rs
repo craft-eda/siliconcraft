@@ -59,6 +59,8 @@ fn meta_with(cid: &str, groups: Vec<u16>) -> ClientMeta {
         tech_routing: Vec::new(),
         tech_kinds: Vec::new(),
         sizes: Vec::new(),
+        counts: Vec::new(),
+        group_bytes: Vec::new(),
     }
 }
 

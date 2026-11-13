@@ -117,7 +117,7 @@ pub fn snap(p: [f64; 2], radius: f64, tiles: &[(u16, &Tile)], vis: &Visibility) 
     };
     for (group, tile) in tiles {
         for (layer, feats) in &tile.vectors {
-            if !snaps(layer.kind) || !vis.shows(*group, layer.kind) {
+            if !snaps(layer.kind) || !vis.pickable(*group, layer.kind) {
                 continue;
             }
             // A layer that is a raster here has only part of its rectangles as vectors, except
@@ -253,6 +253,9 @@ mod tests {
             signal: true,
             power: true,
             obstructions: true,
+            pick_mask: [true; crate::tiles::gpu::SLOTS],
+            unpick: BTreeSet::new(),
+            unpick_kinds: BTreeSet::new(),
         }
     }
 

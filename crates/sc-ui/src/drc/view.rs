@@ -733,59 +733,6 @@ pub fn properties(ui: &mut Ui, c: &mut Connected) -> bool {
     true
 }
 
-/// The rows of the Layers panel for the rule check: the group with its switch and the version, a
-/// row per rule kind with its count and toggle, and the line of the density raster.
-pub fn layer_rows(ui: &mut Ui, c: &mut Connected) {
-    let Some((_, check)) = c.drc.check.clone() else {
-        return;
-    };
-    let tok = tokens(ui.ctx());
-    let style = crate::view_style::overlay_style(ui.ctx());
-    ui.separator();
-    ui.horizontal(|ui| {
-        ui.strong("DRC markers");
-        if let Some(v) = c.drc.state().and_then(|s| s.version) {
-            ui.label(
-                RichText::new(format!("v{v}"))
-                    .font(mono(11.0))
-                    .color(tok.text_dim),
-            );
-        }
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let _ = kit::controls::switch(ui, &mut c.drc.layer_on);
-        });
-    });
-    // Most first, the order of By rule.
-    let mut rules = check.rules.clone();
-    rules.sort_by(|a, b| b.count.cmp(&a.count).then(a.code.cmp(&b.code)));
-    for r in &rules {
-        let mut on = !c.drc.hidden.contains(&r.rule);
-        kit::controls::swatch_row(
-            ui,
-            &mut on,
-            &Swatch::Mark(rule_color(&style, &r.rule)),
-            &r.title,
-            Some(&axis::group(r.count)),
-        );
-        if on {
-            c.drc.hidden.remove(&r.rule);
-        } else {
-            c.drc.hidden.insert(r.rule.clone());
-        }
-    }
-    ui.horizontal(|ui| {
-        ui.add_space(21.0);
-        ui.label(
-            RichText::new(format!(
-                "Density raster below {} px per µm",
-                super::tilelayer::RASTER_BELOW_PX_PER_UM
-            ))
-            .size(11.0)
-            .color(tok.text_dim),
-        );
-    });
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

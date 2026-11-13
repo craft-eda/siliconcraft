@@ -183,6 +183,8 @@ fn render_with(
         tech_routing: Vec::new(),
         tech_kinds: Vec::new(),
         sizes: Vec::new(),
+        counts: Vec::new(),
+        group_bytes: Vec::new(),
     };
     let (drc_bytes, drc_draw) = drc.unzip();
     let mut core = Core::new(
@@ -252,6 +254,9 @@ fn render_with(
             signal: true,
             power: true,
             obstructions: false,
+            pick_mask: [true; SLOTS],
+            unpick: std::collections::BTreeSet::default(),
+            unpick_kinds: std::collections::BTreeSet::default(),
         },
         placement,
         tech: Vec::new(),

@@ -1,0 +1,132 @@
+//! What the canvas, the fetcher and picking read from the state of the Layers tab.
+
+use super::{Classes, Fill, GroupId, LayerState, What};
+use crate::tiles::gpu::SLOTS;
+use sc_tiles::Kind;
+use std::collections::{BTreeMap, BTreeSet};
+
+/// The projection of [`LayerState`]: the old switches, set once per frame from the one state.
+#[derive(Clone, Debug, Default, PartialEq)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "one switch per thing the panel controls"
+)]
+pub struct Projection {
+    /// The drawn kinds by slot (the placement rows).
+    pub mask: [bool; SLOTS],
+    /// The kinds that picking and snapping see, by slot.
+    pub pick_mask: [bool; SLOTS],
+    /// The technology layers that are drawn (and fetched).
+    pub tech_on: BTreeSet<u16>,
+    /// The kinds switched off on a layer.
+    pub tech_off: BTreeSet<(u16, Kind)>,
+    /// The layers that picking and snapping ignore.
+    pub unpick: BTreeSet<u16>,
+    /// The kinds of a layer that picking and snapping ignore.
+    pub unpick_kinds: BTreeSet<(u16, Kind)>,
+    pub classes: Classes,
+    /// Layers with dense dots.
+    pub dense_dots: BTreeSet<u16>,
+    /// The fill opacity of a technology layer in percent, when it is not the default.
+    pub opacity: BTreeMap<u16, u8>,
+    pub instance_names: bool,
+    pub macro_names: bool,
+    pub drc: bool,
+    pub drc_off_rules: BTreeSet<String>,
+    pub cts: bool,
+    pub cts_off: BTreeSet<String>,
+    pub sinks: bool,
+    pub path: bool,
+    pub fly: bool,
+    pub net: bool,
+}
+
+impl LayerState {
+    /// The projection: what is drawn follows the solo (only the soloed row is drawn).
+    #[must_use]
+    pub fn project(&self) -> Projection {
+        let mut p = Projection {
+            mask: [false; SLOTS],
+            pick_mask: [true; SLOTS],
+            tech_on: BTreeSet::new(),
+            tech_off: BTreeSet::new(),
+            unpick: BTreeSet::new(),
+            unpick_kinds: BTreeSet::new(),
+            classes: self.classes,
+            dense_dots: BTreeSet::new(),
+            opacity: BTreeMap::new(),
+            instance_names: false,
+            macro_names: false,
+            drc: false,
+            drc_off_rules: BTreeSet::new(),
+            cts: false,
+            cts_off: BTreeSet::new(),
+            sinks: true,
+            path: false,
+            fly: false,
+            net: false,
+        };
+        for g in &self.groups {
+            for i in &g.items {
+                let drawn = self.drawn(i);
+                match &i.what {
+                    What::Place(k) => {
+                        if let Some(s) = crate::tiles::slot_of(*k) {
+                            p.mask[s] = drawn;
+                            p.pick_mask[s] = i.s;
+                        }
+                    }
+                    What::Labels => {
+                        p.instance_names = drawn && i.subs.first().is_some_and(|s| s.v);
+                        p.macro_names = drawn && i.subs.get(1).is_some_and(|s| s.v);
+                    }
+                    What::Tech(grp) => {
+                        if drawn {
+                            p.tech_on.insert(*grp);
+                        }
+                        if !i.s {
+                            p.unpick.insert(*grp);
+                        }
+                        for s in &i.subs {
+                            if let Some(k) = s.kind {
+                                if !s.v {
+                                    p.tech_off.insert((*grp, k));
+                                }
+                                if !s.s {
+                                    p.unpick_kinds.insert((*grp, k));
+                                }
+                            }
+                        }
+                        if i.fill == Fill::Dots {
+                            p.dense_dots.insert(*grp);
+                        }
+                        if i.opacity != if i.cut { 80 } else { 70 } {
+                            p.opacity.insert(*grp, i.opacity);
+                        }
+                    }
+                    What::Drc => {
+                        p.drc = drawn;
+                        for s in i.subs.iter().filter(|s| !s.v) {
+                            p.drc_off_rules.insert(s.key.clone());
+                        }
+                    }
+                    What::ClockTree => {
+                        p.cts = drawn;
+                        for s in &i.subs {
+                            if s.key == "sinks" {
+                                p.sinks = s.v;
+                            } else if !s.v {
+                                p.cts_off.insert(s.key.clone());
+                            }
+                        }
+                    }
+                    What::Path => p.path = drawn,
+                    What::FlyLines => p.fly = drawn,
+                    What::Net => p.net = drawn,
+                }
+            }
+        }
+        let _ = GroupId::ALL;
+        p
+    }
+}

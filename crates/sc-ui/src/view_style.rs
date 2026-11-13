@@ -84,13 +84,23 @@ pub fn selected_scheme(ctx: &Context) -> LayerScheme {
         .unwrap_or_default()
 }
 
-pub fn scheme_selector(ui: &mut egui::Ui) {
+/// The colour scheme select of the Layers panel: Generated or Classic.
+pub fn scheme_select(ui: &mut egui::Ui) {
     let mut scheme = selected_scheme(ui.ctx());
-    ui.horizontal(|ui| {
-        ui.label("Colours");
-        ui.selectable_value(&mut scheme, LayerScheme::Generated, "Generated");
-        ui.selectable_value(&mut scheme, LayerScheme::Classic, "Classic");
-    });
+    let name = |s: LayerScheme| match s {
+        LayerScheme::Generated => "Generated",
+        LayerScheme::Classic => "Classic",
+    };
+    egui::ComboBox::from_id_salt("layer-scheme")
+        .width(104.0)
+        .selected_text(name(scheme))
+        .show_ui(ui, |ui| {
+            for s in [LayerScheme::Generated, LayerScheme::Classic] {
+                ui.selectable_value(&mut scheme, s, name(s));
+            }
+        })
+        .response
+        .on_hover_text("Colour scheme");
     ui.ctx()
         .data_mut(|data| data.insert_temp(egui::Id::unique("layer-scheme"), scheme));
 }

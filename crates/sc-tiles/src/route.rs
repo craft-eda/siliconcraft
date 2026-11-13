@@ -35,7 +35,7 @@ pub struct ClientMeta {
     /// The typical width and height in DBU of the rectangles of each layer, as the entries
     /// (technology layer or `Layer::NONE`, kind, size), ascending by layer.
     pub sizes: Vec<(u16, crate::Kind, [u32; 2])>,
-    /// The shape count of each layer entry as `(technology layer or `Layer::NONE`, kind, count)`,
+    /// The shape count of each layer entry as (technology layer or `Layer::NONE`, kind, count),
     /// ascending; empty when the server does not send counts.
     pub counts: Vec<(u16, crate::Kind, u64)>,
     /// The bytes of the blobs of each group, as `(group, bytes)`; empty when the server does not

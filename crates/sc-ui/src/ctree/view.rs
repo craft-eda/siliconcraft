@@ -683,61 +683,6 @@ pub fn camera_for(bbox: [i32; 4], canvas_px: [f32; 2]) -> crate::tiles::Camera {
     }
 }
 
-/// The rows of the Layers panel for the clock trees: the edges by arrival of each tree, the
-/// sinks, and one toggle for each other tree.
-pub fn layer_rows(ui: &mut Ui, c: &mut Connected) {
-    let Some(trees) = c.ctree.trees.clone() else {
-        return;
-    };
-    if trees.is_empty() {
-        return;
-    }
-    let style = crate::view_style::overlay_style(ui.ctx());
-    ui.separator();
-    ui.strong("Clock tree");
-    let row = |ui: &mut Ui, on: &mut bool, sw: kit::controls::Swatch, label: &str| {
-        crate::panels::swatch_row(ui, on, &sw, label);
-    };
-    let sel = c.ctree.tree;
-    let name = |t: &TreeRep| t.clocks.first().cloned().unwrap_or_else(|| t.root.clone());
-    if let Some(t) = trees.iter().find(|t| t.tree == sel) {
-        let mut on = !c.ctree.hidden.contains(&sel);
-        row(
-            ui,
-            &mut on,
-            kit::controls::Swatch::Scale(style.series.arrival),
-            &format!("{} edges by arrival", name(t)),
-        );
-        if on {
-            c.ctree.hidden.remove(&sel);
-        } else {
-            c.ctree.hidden.insert(sel);
-        }
-    }
-    let mut sinks = c.ctree.show_sinks;
-    row(
-        ui,
-        &mut sinks,
-        kit::controls::Swatch::Fill(style.series.arrival[2]),
-        "Sinks",
-    );
-    c.ctree.show_sinks = sinks;
-    for t in trees.iter().filter(|t| t.tree != sel) {
-        let mut on = !c.ctree.hidden.contains(&t.tree);
-        row(
-            ui,
-            &mut on,
-            kit::controls::Swatch::Line(style.text),
-            &name(t),
-        );
-        if on {
-            c.ctree.hidden.remove(&t.tree);
-        } else {
-            c.ctree.hidden.insert(t.tree);
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

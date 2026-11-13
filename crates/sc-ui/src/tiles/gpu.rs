@@ -1854,6 +1854,8 @@ mod tests {
             tech_routing: vec![true, false, true, false, true],
             tech_kinds: Vec::new(),
             sizes: Vec::new(),
+            counts: Vec::new(),
+            group_bytes: Vec::new(),
         };
         let st = resolve(&catalog_of(&meta), true, LayerScheme::Generated);
         let look = |group: u16, kind: Kind| {

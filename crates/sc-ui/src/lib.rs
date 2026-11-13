@@ -7,6 +7,7 @@ mod ctree;
 mod drc;
 mod highlight;
 pub mod kit;
+mod layers;
 mod model;
 mod netdraw;
 mod netview;

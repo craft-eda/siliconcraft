@@ -46,41 +46,12 @@ pub fn cache_dir() -> PathBuf {
     }
 }
 
-/// The five layers of the tiles in paint order, with the names the panels show.
-pub const LAYER_NAMES: [&str; 6] = [
-    "Rows",
-    "Blockages",
-    "Macros",
-    "Instances",
-    "Pins",
-    "I/O pins",
-];
-
 /// The notes of the technology table of `meta`, as lines for the diagnostics panel.
 fn table_notes(meta: &crate::tiles::ClientMeta) -> Vec<String> {
     meta.table_notes()
         .iter()
         .map(|d| format!("note[{}]: {}", d.code().as_str(), d.message))
         .collect()
-}
-
-/// Drops the layer toggles that do not hold in a new archive: a layer that has no tiles there, or
-/// whose name is not the name the toggle was made for (`old` is the table of the archive before).
-/// A toggle made before any archive was seen (`old` empty) is kept when the layer exists.
-pub fn prune_toggles(
-    on: &mut std::collections::BTreeSet<u16>,
-    off: &mut std::collections::BTreeSet<(u16, sc_tiles::Kind)>,
-    dense: &mut std::collections::BTreeSet<u16>,
-    old: &[String],
-    new: &crate::tiles::ClientMeta,
-) {
-    let keep = |g: u16| {
-        new.groups.contains(&g)
-            && (old.is_empty() || old.get(usize::from(g)) == new.tech.get(usize::from(g)))
-    };
-    on.retain(|g| keep(*g));
-    dense.retain(|g| keep(*g));
-    off.retain(|(g, _)| keep(*g));
 }
 
 /// A node of the hierarchy tree.
@@ -183,6 +154,10 @@ pub enum PropsOwner {
 }
 
 /// An open design: the session, the tiles and the state of the panels.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "the switches of the open design"
+)]
 pub struct Connected {
     /// The server.
     pub session: Session,
@@ -212,8 +187,12 @@ pub struct Connected {
     pub rulers: crate::ruler::Rulers,
     /// The technology layers whose fill is dense dots (a per-layer option).
     pub dense_dots: std::collections::BTreeSet<u16>,
-    /// The technology layer names of the archive the toggles were made for.
-    tech_names: Vec<String>,
+    /// The state of the Layers tab: the one source of what is drawn, fetched and picked.
+    pub layers: crate::layers::LayerState,
+    /// What the state projects (`apply_layers`); `visibility()` and the mirrors below read it.
+    pub proj: crate::layers::Projection,
+    /// The value of `timing.show` the last projection set, to see a change made elsewhere.
+    path_mirror: bool,
     /// The technology catalog of the archive on screen, for the style of the canvas.
     pub catalog: Vec<crate::view_style::TechnologyLayer>,
     /// Notes about the technology table of the archive on screen (a fallback look of a layer).
@@ -332,7 +311,9 @@ impl Connected {
             rulers: crate::ruler::Rulers::default(),
             zoom_drag: None,
             dense_dots: std::collections::BTreeSet::new(),
-            tech_names: meta.tech.clone(),
+            layers: crate::layers::LayerState::new(&crate::layers::Inputs::from_meta(&meta)),
+            proj: crate::layers::Projection::default(),
+            path_mirror: true,
             catalog: crate::view_style::catalog_of(&meta),
             table_notes: table_notes(&meta),
             labels: true,
@@ -357,6 +338,7 @@ impl Connected {
             switches_applied: 0,
             clock: 0.0,
         };
+        c.apply_layers();
         c.ask_tree(None);
         c
     }
@@ -607,7 +589,86 @@ impl Connected {
             signal: self.classes.signal,
             power: self.classes.power,
             obstructions: self.classes.obstructions,
+            pick_mask: self.proj.pick_mask,
+            unpick: self.proj.unpick.clone(),
+            unpick_kinds: self.proj.unpick_kinds.clone(),
         }
+    }
+
+    /// What the analyses know now, for the counts and kinds of the Analysis overlays rows.
+    fn analyses(&self) -> crate::layers::Analyses {
+        crate::layers::Analyses {
+            drc: self.drc.check.as_ref().map(|(_, c)| {
+                (c.violations, self.drc.state().and_then(|s| s.version), {
+                    // Most first, the order of By rule.
+                    let mut rules: Vec<_> = c.rules.iter().collect();
+                    rules.sort_by(|a, b| b.count.cmp(&a.count).then(a.code.cmp(&b.code)));
+                    rules
+                        .into_iter()
+                        .map(|r| (r.rule.clone(), r.title.clone(), r.count))
+                        .collect()
+                })
+            }),
+            path: self.timing.path.is_some(),
+            trees: self
+                .ctree
+                .trees
+                .as_ref()
+                .filter(|t| !t.is_empty())
+                .map(|t| {
+                    (
+                        t.iter()
+                            .map(|t| {
+                                (
+                                    t.tree,
+                                    t.clocks.first().cloned().unwrap_or_else(|| t.root.clone()),
+                                )
+                            })
+                            .collect(),
+                        self.ctree.tree,
+                    )
+                }),
+        }
+    }
+
+    /// Projects the state of the Layers tab onto what the canvas, the fetcher, picking and the
+    /// analyses read. Call it once per frame and after a change of the state. A path switched
+    /// on or off in the Path Inspector is taken into the state first.
+    pub fn apply_layers(&mut self) {
+        if self.timing.show != self.path_mirror
+            && let Some(i) = self.layers.item_mut("an.path")
+        {
+            i.v = self.timing.show;
+        }
+        let a = self.analyses();
+        self.layers.sync_analyses(&a);
+        let p = self.layers.project();
+        self.mask = p.mask;
+        self.tech_on = p.tech_on.clone();
+        self.tech_off = p.tech_off.clone();
+        self.classes = crate::tiles::Classes {
+            signal: p.classes.signal,
+            power: p.classes.power,
+            obstructions: p.classes.obstructions,
+        };
+        self.dense_dots = p.dense_dots.clone();
+        self.labels = p.instance_names;
+        self.macro_labels = p.macro_names;
+        self.links.show_net = p.net;
+        self.links.show_fly = p.fly;
+        self.drc.layer_on = p.drc;
+        self.drc.hidden = p.drc_off_rules.clone();
+        self.timing.show = p.path;
+        self.path_mirror = p.path;
+        self.ctree.show_sinks = p.sinks;
+        if let Some(trees) = &self.ctree.trees {
+            self.ctree.hidden = trees
+                .iter()
+                .map(|t| t.tree)
+                .filter(|t| !p.cts || p.cts_off.contains(&t.to_string()))
+                .collect();
+        }
+        self.proj = p;
     }
 
     /// Selects what a feature of a tile is. A wire or a via selects its net and draws it.
@@ -657,13 +718,18 @@ impl Connected {
     }
 
     /// Runs a line of the console: `undo`, `redo`, `cancel`, or `command-id {json params}`.
-    pub fn run_console(&mut self) {
+    pub fn run_console(&mut self, presets: &crate::layers::SavedPresets) {
         let line = self.console.trim().to_owned();
         if line.is_empty() {
             return;
         }
         self.console.clear();
         self.output.push(format!("> {line}"));
+        // The forms of the Layers tab run in this window and never go to the command route.
+        if crate::layers::is_layers_line(&line) {
+            self.run_layers_line(&line, presets);
+            return;
+        }
         let (head, rest) = line
             .split_once(char::is_whitespace)
             .unwrap_or((line.as_str(), ""));
@@ -694,6 +760,30 @@ impl Connected {
         };
         let _ = text;
         self.send(req, Wait::Console);
+    }
+
+    /// Runs a console line for the Layers tab and answers on the console. A layer that comes on
+    /// says how many tiles of the view it fetches and how many are cached.
+    fn run_layers_line(&mut self, line: &str, presets: &crate::layers::SavedPresets) {
+        match crate::layers::parse_command(line) {
+            Err(e) => self.output.push(e),
+            Ok(cmd) => {
+                let (mut lines, came) = self.layers.run(&cmd, presets);
+                self.apply_layers();
+                let groups: Vec<u16> = came
+                    .iter()
+                    .filter_map(|id| match self.layers.item(id).map(|i| &i.what) {
+                        Some(crate::layers::What::Tech(g)) => Some(*g),
+                        _ => None,
+                    })
+                    .collect();
+                if !groups.is_empty() {
+                    let (need, have) = self.core.view_tiles(&groups);
+                    lines.push(format!("fetching {need} tiles, {have} cached"));
+                }
+                self.output.extend(lines);
+            }
+        }
     }
 
     /// Takes what the session knows and what its threads answered. Call once per frame.
@@ -728,14 +818,8 @@ impl Connected {
         if self.core.switches != self.switches_applied {
             self.switches_applied = self.core.switches;
             self.switches = self.core.switches;
-            prune_toggles(
-                &mut self.tech_on,
-                &mut self.tech_off,
-                &mut self.dense_dots,
-                &self.tech_names,
-                self.core.meta(),
-            );
-            self.tech_names = self.core.meta().tech.clone();
+            self.layers
+                .rebase(&crate::layers::Inputs::from_meta(self.core.meta()));
             self.catalog = crate::view_style::catalog_of(self.core.meta());
             self.table_notes = table_notes(self.core.meta());
             self.tree.clear();
@@ -1171,6 +1255,8 @@ pub struct Model {
     pub form: OpenForm,
     /// The last error of an open.
     pub open_error: Option<String>,
+    /// The saved presets of the Layers tab (the UI settings keep them).
+    pub layer_presets: crate::layers::SavedPresets,
     /// Screen rectangle of the canvas last frame.
     pub last_canvas: Option<egui::Rect>,
     /// The pointer in DBU on the canvas.
@@ -1223,62 +1309,5 @@ impl Model {
         if let Some(c) = &mut self.conn {
             c.pump();
         }
-    }
-}
-
-#[cfg(test)]
-mod toggle_tests {
-    use super::*;
-    use sc_tiles::Kind;
-
-    fn meta(groups: &[u16], tech: &[&str]) -> crate::tiles::ClientMeta {
-        crate::tiles::ClientMeta {
-            dbu_per_micron: None,
-            cid: "ab".repeat(32),
-            world: sc_tiles::World {
-                origin: [0, 0],
-                log2_side: 10,
-                zmax: 2,
-            },
-            die: None,
-            groups: groups.to_vec(),
-            tech: tech.iter().map(|s| (*s).to_owned()).collect(),
-            tech_cut: Vec::new(),
-            tech_dir: Vec::new(),
-            tech_routing: Vec::new(),
-            tech_kinds: Vec::new(),
-            sizes: Vec::new(),
-        }
-    }
-
-    #[test]
-    fn toggles_of_a_layer_the_new_archive_lacks_or_renamed_are_dropped() {
-        let old: Vec<String> = ["met1", "via1", "met2", "via2"].map(String::from).to_vec();
-        let mut on: std::collections::BTreeSet<u16> = [0, 1, 2, 3].into();
-        let mut off: std::collections::BTreeSet<(u16, Kind)> =
-            [(0, Kind::Wires), (2, Kind::Obstructions), (3, Kind::Pins)].into();
-        let mut dense: std::collections::BTreeSet<u16> = [0, 1, 2].into();
-        // Layer 1 has no tiles any more, layer 2 is another layer now (renumbered table).
-        let new = meta(
-            &[0, 2, 3, sc_tiles::PLACEMENT],
-            &["met1", "via1", "met3", "via2"],
-        );
-        prune_toggles(&mut on, &mut off, &mut dense, &old, &new);
-        assert_eq!(on.into_iter().collect::<Vec<_>>(), [0, 3]);
-        assert_eq!(dense.iter().copied().collect::<Vec<_>>(), [0]);
-        assert_eq!(
-            off.into_iter().collect::<Vec<_>>(),
-            [(0, Kind::Wires), (3, Kind::Pins)]
-        );
-        // The same archive again keeps everything.
-        let mut on: std::collections::BTreeSet<u16> = [0, 2].into();
-        let mut off = std::collections::BTreeSet::new();
-        let same = meta(&[0, 2, sc_tiles::PLACEMENT], &["met1", "via1", "met2"]);
-        prune_toggles(&mut on, &mut off, &mut dense, &same.tech.clone(), &same);
-        assert_eq!(on.len(), 2);
-        // Before any archive was seen only the existence of the layer counts.
-        let mut on: std::collections::BTreeSet<u16> = [0, 5].into();
-        prune_toggles(&mut on, &mut off, &mut dense, &[], &same);
-        assert_eq!(on.into_iter().collect::<Vec<_>>(), [0]);
     }
 }

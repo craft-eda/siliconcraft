@@ -320,6 +320,8 @@ pub struct Pyramid {
     cache: ByteLru<Key, Entry>,
     /// The blobs of the last plan: the cache never evicts them.
     keep: HashSet<Key>,
+    /// The tiles the last plan needed (nearest to the centre first).
+    last_needed: Vec<TileId>,
     /// Bytes and number of the blobs that arrived (decoded or empty), per group and level.
     seen_level: HashMap<(u16, u8), (usize, usize)>,
     /// The same per group and kind of blob: has a raster or not (an empty tile counts as none).
@@ -348,6 +350,7 @@ impl Pyramid {
             meta,
             cache: ByteLru::new(cap),
             keep: HashSet::new(),
+            last_needed: Vec::new(),
             seen_level: HashMap::new(),
             seen_kind: HashMap::new(),
             seen_group: HashMap::new(),
@@ -553,6 +556,7 @@ impl Pyramid {
             keep.extend(tiles.iter().map(|t| (*g, *t)));
         }
         self.keep = keep;
+        self.last_needed.clone_from(&tiles);
         let evicted = self.cache.trim(&self.keep);
         self.pending.extend(evicted.into_iter().map(GpuOp::Evict));
         self.requested += self.fetcher.request_all(&asks) as u64;
@@ -771,6 +775,23 @@ impl Core {
                 _ => None,
             })
             .collect()
+    }
+
+    /// The tiles of `groups` that the view of the last plan needs, and how many of them the cache
+    /// knows (decoded or known empty). The first is `groups.len()` times the tiles of the view.
+    #[must_use]
+    pub fn view_tiles(&self, groups: &[u16]) -> (usize, usize) {
+        let needed = &self.active.last_needed;
+        let known = groups
+            .iter()
+            .map(|g| {
+                needed
+                    .iter()
+                    .filter(|t| self.active.cache.peek(&(*g, **t)).is_some())
+                    .count()
+            })
+            .sum();
+        (needed.len() * groups.len(), known)
     }
 
     /// Chooses the groups that are shown: the placement layers and the technology layers in
@@ -1031,6 +1052,13 @@ pub struct Visibility {
     pub power: bool,
     /// The obstructions of the layers are drawn (on top of the layer and kind switches).
     pub obstructions: bool,
+    /// The kinds that picking and snapping see, by [`gpu::ORDER`] slot (the selectable column of
+    /// the placement rows). A kind that is not shown is never seen.
+    pub pick_mask: [bool; gpu::SLOTS],
+    /// The technology layers that picking and snapping ignore although they are drawn.
+    pub unpick: std::collections::BTreeSet<u16>,
+    /// The kinds of a technology layer that picking and snapping ignore.
+    pub unpick_kinds: std::collections::BTreeSet<(u16, Kind)>,
 }
 
 impl Visibility {
@@ -1055,7 +1083,29 @@ impl Visibility {
         class
             && switch_slot(kind).is_some_and(|s| self.mask[s])
             && (group == sc_tiles::PLACEMENT
-                || (self.tech_on.contains(&group) && !self.tech_off.contains(&(group, regular))))
+                || (self.tech_on.contains(&group)
+                    && !self.tech_off.contains(&(group, sub_kind(regular)))))
+    }
+
+    /// True when picking and snapping see `kind` of the blob `group`: it is drawn and it is
+    /// selectable. This is the one place that decides what a pick, a snap or a selection box hits.
+    #[must_use]
+    pub fn pickable(&self, group: u16, kind: Kind) -> bool {
+        self.shows(group, kind)
+            && switch_slot(kind).is_some_and(|s| self.pick_mask[s])
+            && (group == sc_tiles::PLACEMENT
+                || (!self.unpick.contains(&group)
+                    && !self
+                        .unpick_kinds
+                        .contains(&(group, sub_kind(kind.regular())))))
+    }
+}
+
+/// The switch of a kind on a technology layer: the enclosures of a via follow the vias.
+fn sub_kind(kind: Kind) -> Kind {
+    match kind {
+        Kind::ViaBelow | Kind::ViaAbove => Kind::Vias,
+        k => k,
     }
 }
 

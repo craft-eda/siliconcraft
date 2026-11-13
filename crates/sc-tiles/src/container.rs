@@ -153,7 +153,12 @@ pub(crate) fn write(
 fn layer_section(meta: &Meta) -> Vec<u8> {
     let mut s = Vec::new();
     s.extend_from_slice(&(meta.layers.len() as u16).to_le_bytes());
-    for ((l, size), count) in meta.layers.iter().zip(&meta.layer_sizes).zip(&meta.layer_counts) {
+    for ((l, size), count) in meta
+        .layers
+        .iter()
+        .zip(&meta.layer_sizes)
+        .zip(&meta.layer_counts)
+    {
         s.push(l.kind as u8);
         s.extend_from_slice(&l.tech.to_le_bytes());
         s.extend_from_slice(&size[0].to_le_bytes());
@@ -309,7 +314,8 @@ impl Archive {
         if dir != HEADER as u64 + section || dir > total {
             return bad("directory offset");
         }
-        let Some((layers, layer_sizes, layer_counts, tech)) = parse_layer_section(&b[HEADER..dir as usize])
+        let Some((layers, layer_sizes, layer_counts, tech)) =
+            parse_layer_section(&b[HEADER..dir as usize])
         else {
             return bad("layer section");
         };

@@ -152,9 +152,9 @@ pub fn zoom_text(scale: f64, fit_scale: f64) -> String {
     }
 }
 
-/// The digit key pressed in `events` without a modifier and not as a key repeat: 1 to 9, and 10
-/// for `0`. Holding a key sends repeats, which must not flip the layers again.
-fn digit_in(events: &[egui::Event]) -> Option<u8> {
+/// The digit key pressed in `events` without a modifier or with Alone Alt (a solo) and not as a key
+/// repeat: 1 to 9, and 10 for `0`. Holding a key sends repeats, which must not flip the layers again.
+fn digit_in(events: &[egui::Event]) -> Option<(u8, bool)> {
     use egui::Key::{Num0, Num1, Num2, Num3, Num4, Num5, Num6, Num7, Num8, Num9};
     let keys = [Num1, Num2, Num3, Num4, Num5, Num6, Num7, Num8, Num9, Num0];
     events.iter().find_map(|e| match e {
@@ -164,7 +164,10 @@ fn digit_in(events: &[egui::Event]) -> Option<u8> {
             repeat: false,
             modifiers,
             ..
-        } if modifiers.is_none() => keys.iter().position(|k| k == key).map(|i| i as u8 + 1),
+        } if modifiers.is_none() || *modifiers == egui::Modifiers::ALT => keys
+            .iter()
+            .position(|k| k == key)
+            .map(|i| (i as u8 + 1, modifiers.alt)),
         _ => None,
     })
 }
@@ -679,8 +682,8 @@ pub fn show(
     if !ctx.egui_wants_keyboard_input()
         && let Some(key) = ctx.input(|i| digit_in(&i.events))
     {
-        let keys = crate::panels::layer_keys(&c.core.meta().tech_routing, &c.core.meta().tech_cut);
-        crate::panels::toggle_key(&mut c.tech_on, &keys, key);
+        c.layers.key(key.0, key.1);
+        c.apply_layers();
     }
 
     // Rulers: K takes the ruler tool, Shift+K removes every ruler, Escape drops the live one and
@@ -1407,7 +1410,7 @@ fn do_pick(c: &mut Connected, rect: Rect, p: Pos2, ppp: f64, plan: &Plan) {
         let Some(l) = c.core.loaded(d.group, d.source) else {
             continue;
         };
-        if let Some(f) = pick(&l.tile, w, tol, &|k| vis.shows(d.group, k)) {
+        if let Some(f) = pick(&l.tile, w, tol, &|k| vis.pickable(d.group, k)) {
             c.select_feature(f.object, f.rect);
             return;
         }
@@ -1931,11 +1934,24 @@ mod tests {
         };
         assert_eq!(
             digit_in(&[key(Key::Num1, true, false, Modifiers::NONE)]),
-            Some(1)
+            Some((1, false))
+        );
+        assert_eq!(
+            digit_in(&[key(Key::Num4, true, false, Modifiers::ALT)]),
+            Some((4, true))
+        );
+        assert_eq!(
+            digit_in(&[key(
+                Key::Num4,
+                true,
+                false,
+                Modifiers::ALT | Modifiers::SHIFT
+            )]),
+            None
         );
         assert_eq!(
             digit_in(&[key(Key::Num0, true, false, Modifiers::NONE)]),
-            Some(10)
+            Some((10, false))
         );
         // Held: the repeats, the release, a modifier and other keys do nothing.
         assert_eq!(
