@@ -653,18 +653,19 @@ impl AllCells {
             .map(|i| u32::try_from(i).unwrap_or(NONE))
             .collect();
         // Makes a cell live and the nets it reads.
-        let mark = |c: usize, cell_live: &mut [bool], net_live: &mut [bool], stack: &mut Vec<u32>| {
-            if cell_live[c] {
-                return;
-            }
-            cell_live[c] = true;
-            for &net in &self.ins[range(&self.in_start, c)] {
-                if !net_live[net as usize] {
-                    net_live[net as usize] = true;
-                    stack.push(net);
+        let mark =
+            |c: usize, cell_live: &mut [bool], net_live: &mut [bool], stack: &mut Vec<u32>| {
+                if cell_live[c] {
+                    return;
                 }
-            }
-        };
+                cell_live[c] = true;
+                for &net in &self.ins[range(&self.in_start, c)] {
+                    if !net_live[net as usize] {
+                        net_live[net as usize] = true;
+                        stack.push(net);
+                    }
+                }
+            };
         for c in 0..n {
             if self.kept[c] {
                 mark(c, &mut cell_live, &mut net_live, &mut stack);
@@ -967,11 +968,19 @@ endmodule
         assert_eq!(sh.logic_depth_no_repeaters, 1);
         assert_eq!(sh.largest_fanout, 3);
         // Every cell is read: the flop `f2` drives the output port `y`.
-        assert_eq!((sh.dead_cells, sh.dead_area_um2.to_bits()), (0, 0.0_f64.to_bits()));
+        assert_eq!(
+            (sh.dead_cells, sh.dead_area_um2.to_bits()),
+            (0, 0.0_f64.to_bits())
+        );
         let c = &sh.classes;
         assert_eq!((c.inverter.cells, c.logic.cells, c.flop.cells), (3, 1, 2));
         assert_eq!(
-            (c.buffer.cells, c.latch.cells, c.clock_gate.cells, c.other.cells),
+            (
+                c.buffer.cells,
+                c.latch.cells,
+                c.clock_gate.cells,
+                c.other.cells
+            ),
             (0, 0, 0, 0)
         );
         near(c.inverter.area_um2, 3.0 * 3.7536);
@@ -1178,7 +1187,12 @@ endmodule
         assert_eq!(sh.logic_depth_no_repeaters, 2);
         let c = &sh.classes;
         assert_eq!(
-            (c.inverter.cells, c.buffer.cells, c.logic.cells, c.flop.cells),
+            (
+                c.inverter.cells,
+                c.buffer.cells,
+                c.logic.cells,
+                c.flop.cells
+            ),
             (2, 1, 3, 2)
         );
         near(
