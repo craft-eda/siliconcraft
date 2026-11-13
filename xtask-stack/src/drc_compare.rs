@@ -48,9 +48,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
-use crate::drc_tiles::die_area;
+use crate::drc_tiles::{Marker, die_area};
 use anyhow::{Context, Result, bail};
-use sc_core::geom::Rect;
 use sc_db::library::{Direction, LayerKind};
 use sc_db::{Db, LibSet, LoadedLib};
 use sc_drc::{Engine, Partition, Rule, Scope, Tech, Violation};
@@ -693,6 +692,186 @@ fn openroad(
     Ok(m)
 }
 
+/// Our violations as markers: the kind and layer names of the reference and the rectangle.
+fn markers_of(libs: &LibSet, v: &[Violation]) -> Vec<Marker> {
+    v.iter()
+        .map(|v| {
+            (
+                their_name(v.rule).to_owned(),
+                libs.layers()[v.layer as usize].name.clone(),
+                v.rect,
+            )
+        })
+        .collect()
+}
+
+/// The comparison of our markers with the reference markers on one DEF.
+pub(crate) struct Compared {
+    /// The markers the reference reported.
+    pub reported: usize,
+    /// The reference markers that stand: reported, less the artifacts.
+    pub confirmed: Vec<Marker>,
+    /// The worker-edge artifacts with their counts.
+    pub artifacts: Vec<(Marker, usize)>,
+    /// The candidates that were re-checked.
+    pub rechecked: usize,
+    pub rounds: u32,
+    pub wall_s: f64,
+    /// Our markers, each distinct one with its count.
+    pub ours_keys: BTreeMap<Marker, usize>,
+    /// The confirmed reference markers, each distinct one with its count.
+    pub theirs_keys: BTreeMap<Marker, usize>,
+}
+
+impl Compared {
+    /// The number of artifact markers.
+    pub fn artifact_count(&self) -> usize {
+        self.artifacts.iter().map(|a| a.1).sum()
+    }
+
+    /// Distinct markers both sides report.
+    pub fn matched(&self) -> usize {
+        self.ours_keys
+            .keys()
+            .filter(|k| self.theirs_keys.contains_key(*k))
+            .count()
+    }
+
+    /// Distinct markers only ours reports.
+    pub fn ours_only(&self) -> usize {
+        self.ours_keys.len() - self.matched()
+    }
+
+    /// Distinct confirmed markers only the reference reports.
+    pub fn theirs_only(&self) -> usize {
+        self.theirs_keys.len() - self.matched()
+    }
+
+    /// The rows of `artifacts.tsv`.
+    pub fn artifacts_tsv(&self) -> String {
+        let mut t = String::from("rule\tlayer\txlo\tylo\txhi\tyhi\tcount\n");
+        for (k, n) in &self.artifacts {
+            let _ = writeln!(
+                t,
+                "{}\t{}\t{}\t{}\t{}\t{}\t{n}",
+                k.0, k.1, k.2.lo.x, k.2.lo.y, k.2.hi.x, k.2.hi.y
+            );
+        }
+        t
+    }
+
+    /// The counts for a report, as JSON.
+    pub fn detail(&self) -> serde_json::Value {
+        serde_json::json!({
+            "ours": self.ours_keys.values().sum::<usize>(),
+            "theirs_reported": self.reported,
+            "theirs_confirmed": self.confirmed.len(),
+            "theirs_artifacts": self.artifact_count(),
+            "matched": self.matched(),
+            "ours_only": self.ours_only(),
+            "theirs_only": self.theirs_only(),
+        })
+    }
+}
+
+/// Matches our markers with the reference markers by kind, layer and rectangle (exact). A
+/// reference marker ours does not report goes to `confirm`, which re-checks it with the check box
+/// set to the marker; one it does not confirm is a worker-edge artifact and leaves the reference
+/// total. Markers both sides report are not checked again.
+///
+/// # Errors
+/// A failed `confirm`.
+pub(crate) fn compare(
+    ours: &[Marker],
+    theirs: &[Marker],
+    confirm: &mut dyn FnMut(&[Marker]) -> Result<crate::drc_tiles::Recheck>,
+) -> Result<Compared> {
+    let mut ours_keys: BTreeMap<Marker, usize> = BTreeMap::new();
+    for m in ours {
+        *ours_keys.entry(m.clone()).or_default() += 1;
+    }
+    let mut theirs_keys: BTreeMap<Marker, usize> = BTreeMap::new();
+    for m in theirs {
+        *theirs_keys.entry(m.clone()).or_default() += 1;
+    }
+    let candidates: Vec<Marker> = theirs_keys
+        .keys()
+        .filter(|k| !ours_keys.contains_key(*k))
+        .cloned()
+        .collect();
+    let re = confirm(&candidates)?;
+    let mut artifacts = Vec::new();
+    for k in &re.artifacts {
+        if let Some(n) = theirs_keys.remove(k) {
+            artifacts.push((k.clone(), n));
+        }
+    }
+    let confirmed: Vec<Marker> = theirs
+        .iter()
+        .filter(|m| theirs_keys.contains_key(*m))
+        .cloned()
+        .collect();
+    Ok(Compared {
+        reported: theirs.len(),
+        confirmed,
+        artifacts,
+        rechecked: candidates.len().min(crate::drc_tiles::CONFIRM_MAX),
+        rounds: re.rounds,
+        wall_s: re.wall_s,
+        ours_keys,
+        theirs_keys,
+    })
+}
+
+/// The comparison on a routed DEF for the routing benches: our checker (`sc-drc`, regular
+/// wiring) and the reference checker (`drt::check_drc`, tile by tile), the reference-only
+/// markers re-checked. `lefs` are the technology LEF and then the cell LEF files; `liberty` is
+/// the Liberty file of the kit. Writes `<name>-artifacts.tsv` to `work`.
+///
+/// # Errors
+/// A missing input, a failed run of either checker.
+pub(crate) fn compare_def(
+    bin: &Path,
+    lefs: &[PathBuf],
+    liberty: &Path,
+    def: &Path,
+    threads: u32,
+    work: &Path,
+    name: &str,
+) -> Result<Compared> {
+    let (tech, cells) = lefs.split_first().context("no technology LEF")?;
+    let libs = libset(tech, cells, liberty)?;
+    let text = with_gcell_grid(
+        std::fs::read_to_string(def).with_context(|| format!("cannot read {}", def.display()))?,
+    )?;
+    let db = load(&libs, &text)?;
+    let supply = supplies(&db.snapshot().design, &text);
+    let ours = run_ours(
+        &db,
+        &supply,
+        threads.max(1) as usize,
+        Partition::Adaptive,
+        Scope::Routed,
+    )?;
+    let mut run = |n: &str, tcl: &str| -> Result<f64> {
+        Ok(crate::route_detailed::openroad(bin, work, n, tcl)?.0.wall_s)
+    };
+    let theirs = crate::drc_tiles::check(lefs, def, threads.max(1), work, name, &mut run)?;
+    let confirm_name = format!("{name}-confirm");
+    let cmp = compare(
+        &markers_of(&libs, &ours.violations),
+        &theirs.markers,
+        &mut |c| {
+            crate::drc_tiles::confirm(lefs, def, threads.max(1), work, &confirm_name, c, &mut run)
+        },
+    )?;
+    std::fs::write(
+        work.join(format!("{name}-artifacts.tsv")),
+        cmp.artifacts_tsv(),
+    )?;
+    Ok(cmp)
+}
+
 /// Runs the comparison.
 ///
 /// # Errors
@@ -861,70 +1040,41 @@ pub fn run(root: &Path, o: &Options) -> Result<()> {
         peak_kib / 1024,
         theirs.len()
     );
-    // Match by (name, layer, rectangle).
-    let mut ours_keys: BTreeMap<(String, String, Rect), usize> = BTreeMap::new();
-    for v in &ours.violations {
-        *ours_keys
-            .entry((
-                their_name(v.rule).to_owned(),
-                libs.layers()[v.layer as usize].name.clone(),
-                v.rect,
-            ))
-            .or_default() += 1;
-    }
-    let mut their_keys: BTreeMap<(String, String, Rect), usize> = BTreeMap::new();
-    for t in &theirs {
-        *their_keys.entry(t.clone()).or_default() += 1;
-    }
-    let reported_total = theirs.len();
-    // A marker of the reference that ours does not report is checked once more with the box set
-    // to the marker itself; one that vanishes is a worker-edge artifact of the reference and is
-    // not counted. Markers both sides report are not checked again.
-    let candidates: Vec<_> = their_keys
-        .keys()
-        .filter(|k| !ours_keys.contains_key(*k))
-        .cloned()
-        .collect();
+    let ours_markers = markers_of(&libs, &ours.violations);
     let mut run2 =
         |name: &str, tcl: &str| -> Result<f64> { Ok(openroad(&work, name, tcl, o)?.wall_s) };
-    let conf = crate::drc_tiles::confirm(
-        &lef_files,
-        &def_path,
-        o.threads.max(1),
-        &work,
-        "or-confirm",
-        &candidates,
-        &mut run2,
-    )?;
-    let mut artifact_count = 0;
-    let mut artifacts_tsv = String::from("rule\tlayer\txlo\tylo\txhi\tyhi\tcount\n");
-    for k in &conf.artifacts {
-        let n = their_keys.remove(k).unwrap_or(0);
-        artifact_count += n;
-        let _ = writeln!(
-            artifacts_tsv,
-            "{}\t{}\t{}\t{}\t{}\t{}\t{n}",
-            k.0, k.1, k.2.lo.x, k.2.lo.y, k.2.hi.x, k.2.hi.y
-        );
-    }
-    std::fs::write(work.join("artifacts.tsv"), artifacts_tsv)?;
-    let confirmed_total = reported_total - artifact_count;
+    let cmp = compare(&ours_markers, &theirs, &mut |c| {
+        crate::drc_tiles::confirm(
+            &lef_files,
+            &def_path,
+            o.threads.max(1),
+            &work,
+            "or-confirm",
+            c,
+            &mut run2,
+        )
+    })?;
+    std::fs::write(work.join("artifacts.tsv"), cmp.artifacts_tsv())?;
     println!(
-        "theirs: {confirmed_total} confirmed, {artifact_count} worker-edge artifacts (reported {reported_total}; {} candidates re-checked in {} runs, {:.3} s wall)",
-        candidates.len().min(crate::drc_tiles::CONFIRM_MAX),
-        conf.rounds,
-        conf.wall_s
+        "theirs: {} confirmed, {} worker-edge artifacts (reported {}; {} candidates re-checked in {} runs, {:.3} s wall)",
+        cmp.confirmed.len(),
+        cmp.artifact_count(),
+        cmp.reported,
+        cmp.rechecked,
+        cmp.rounds,
+        cmp.wall_s
     );
     std::fs::write(
         work.join("summary.json"),
         serde_json::to_string_pretty(&serde_json::json!({
             "ours": ours.violations.len(),
-            "theirs_reported": reported_total,
-            "theirs_confirmed": confirmed_total,
-            "theirs_artifacts": artifact_count,
-            "rechecked": candidates.len().min(crate::drc_tiles::CONFIRM_MAX),
+            "theirs_reported": cmp.reported,
+            "theirs_confirmed": cmp.confirmed.len(),
+            "theirs_artifacts": cmp.artifact_count(),
+            "rechecked": cmp.rechecked,
         }))?,
     )?;
+    let (ours_keys, their_keys) = (cmp.ours_keys, cmp.theirs_keys);
     let mut table: BTreeMap<String, (usize, usize, usize)> = BTreeMap::new();
     let ours_kinds: Vec<&str> = Rule::ALL.iter().map(|r| their_name(*r)).collect();
     for k in ours_keys.keys() {
@@ -1072,8 +1222,63 @@ mod gcell_tests {
 }
 
 #[cfg(test)]
+mod compare_tests {
+    use sc_core::geom::{Point, Rect};
+
+    use super::*;
+    use crate::drc_tiles::Recheck;
+
+    fn m(rule: &str, x: i32) -> Marker {
+        (
+            rule.to_owned(),
+            "met1".to_owned(),
+            Rect::new(Point { x, y: 0 }, Point { x: x + 10, y: 10 }),
+        )
+    }
+
+    #[test]
+    fn a_matched_marker_is_not_rechecked_an_artifact_leaves_and_a_confirmed_one_stays() {
+        let ours = [m("Short", 0), m("Short", 0), m("Metal Spacing", 100)];
+        // Reported: the match (once), an artifact seen twice, a reference-only one that stands.
+        let theirs = [
+            m("Short", 0),
+            m("Metal Spacing", 200),
+            m("Metal Spacing", 200),
+            m("Cut Spacing", 300),
+        ];
+        let mut asked = Vec::new();
+        let c = compare(&ours, &theirs, &mut |cands| {
+            asked = cands.to_vec();
+            Ok(Recheck {
+                confirmed: vec![m("Cut Spacing", 300)],
+                artifacts: vec![m("Metal Spacing", 200)],
+                rounds: 1,
+                wall_s: 0.5,
+            })
+        })
+        .unwrap();
+        assert_eq!(asked, vec![m("Cut Spacing", 300), m("Metal Spacing", 200)]);
+        assert_eq!(c.reported, 4);
+        assert_eq!(c.confirmed, vec![m("Short", 0), m("Cut Spacing", 300)]);
+        assert_eq!(c.artifacts, vec![(m("Metal Spacing", 200), 2)]);
+        assert_eq!(c.artifact_count(), 2);
+        assert_eq!((c.matched(), c.ours_only(), c.theirs_only()), (1, 1, 1));
+        assert_eq!(c.rechecked, 2);
+        let d = c.detail();
+        assert_eq!(d["ours"], 3);
+        assert_eq!(d["theirs_reported"], 4);
+        assert_eq!(d["theirs_confirmed"], 2);
+        assert_eq!(d["theirs_artifacts"], 2);
+        assert_eq!(
+            c.artifacts_tsv(),
+            "rule\tlayer\txlo\tylo\txhi\tyhi\tcount\nMetal Spacing\tmet1\t200\t0\t210\t10\t2\n"
+        );
+    }
+}
+
+#[cfg(test)]
 mod tests {
-    use sc_core::geom::Point;
+    use sc_core::geom::{Point, Rect};
 
     use super::*;
 

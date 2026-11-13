@@ -202,21 +202,6 @@ fn reference_iterations(log: &str) -> String {
     out
 }
 
-/// The markers per kind of `drt::check_drc` on a routed DEF, tile by tile (`drc_tiles`): a tile
-/// at the cap of the report is cut again and each marker counts once.
-pub(crate) fn check_kinds(
-    bin: &Path,
-    lefs: &[PathBuf],
-    def: &Path,
-    threads: u32,
-    work: &Path,
-    name: &str,
-) -> Result<BTreeMap<String, u64>> {
-    let mut run = |n: &str, tcl: &str| -> Result<f64> { Ok(openroad(bin, work, n, tcl)?.0.wall_s) };
-    let c = crate::drc_tiles::check(lefs, def, threads, work, name, &mut run)?;
-    Ok(crate::drc_tiles::per_kind(&c.markers))
-}
-
 pub(crate) fn run_tool(
     work: &Path,
     name: &str,
@@ -308,6 +293,14 @@ fn repair_phases(run: &Path, threads: u32) -> (f64, f64) {
         cpu / (wall.max(1e-9) * f64::from(threads)),
         one / wall.max(1e-9),
     )
+}
+
+/// The detail column of a checked DEF: the counts of the comparison with our checker and the
+/// confirmed reference markers per kind, as JSON.
+pub(crate) fn detail(c: &crate::drc_compare::Compared) -> String {
+    let mut j = c.detail();
+    j["kinds"] = json!(crate::drc_tiles::per_kind(&c.confirmed));
+    j.to_string()
 }
 
 /// Runs the comparison.
@@ -426,14 +419,22 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<()> {
             })
             .unwrap_or(0.0);
         let sc_def = work.join(format!("sc-{}.def", o.threads));
-        let ours = check_kinds(&bin, &lefs, &sc_def, o.threads, &work, "check-sc")?;
+        let liberty = kit
+            .libertys
+            .first()
+            .context("the kit has no Liberty file")?;
+        let compare = |def: &Path, name: &str| {
+            crate::drc_compare::compare_def(&bin, &lefs, liberty, def, o.threads, &work, name)
+        };
+        let ours = compare(&sc_def, "check-sc")?;
+        let ours_detail = detail(&ours);
         if o.no_reference_route {
             let _ = writeln!(
                 report,
-                "{}\tsc by openroad\t{}\t\t\t\t\t{}\t{ours:?}\t",
+                "{}\tsc by openroad\t{}\t\t\t\t\t{}\t{ours_detail}\t",
                 p.name,
                 o.threads,
-                ours.values().sum::<u64>(),
+                ours.confirmed.len(),
             );
             continue;
         }
@@ -470,23 +471,24 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<()> {
             .find_map(|l| l.split("sc-bench detailed_route_ms").nth(1))
             .map_or("?", str::trim)
             .to_owned();
-        let theirs = check_kinds(&bin, &lefs, &or_def, o.threads, &work, "check-or")?;
+        let theirs = compare(&or_def, "check-or")?;
         let _ = writeln!(
             report,
-            "{}\topenroad\t{}\t{:.1}\t{:.1}\t{}\t{load}\t{}\titer0={iter0} detailed_route_ms={drt_ms} {theirs:?}\t",
+            "{}\topenroad\t{}\t{:.1}\t{:.1}\t{}\t{load}\t{}\titer0={iter0} detailed_route_ms={drt_ms} {}\t",
             p.name,
             o.threads,
             m.wall_s,
             m.cpu_s,
             m.max_rss_kib / 1024,
-            theirs.values().sum::<u64>(),
+            theirs.confirmed.len(),
+            detail(&theirs),
         );
         let _ = writeln!(
             report,
-            "{}\tsc by openroad\t{}\t\t\t\t\t{}\t{ours:?}\t",
+            "{}\tsc by openroad\t{}\t\t\t\t\t{}\t{ours_detail}\t",
             p.name,
             o.threads,
-            ours.values().sum::<u64>(),
+            ours.confirmed.len(),
         );
     }
     print!("{report}");

@@ -15,7 +15,7 @@
 //!
 //! The same external measure judges both sides wherever one exists: `OpenSTA` in `OpenROAD` on each
 //! post-CTS DEF for the clock tree (`cts_compare::or_eval`), `drt::check_drc` on each routed DEF
-//! (`route_detailed::check_kinds`), `report_wire_length -detailed_route` and the vias of the DEF, and
+//! (`drc_compare::compare_def`, its markers confirmed against `sc-drc`, the worker-edge artifacts left out), `report_wire_length -detailed_route` and the vias of the DEF, and
 //! the standalone `OpenSTA` on the netlist and the placement wire estimate that `OpenROAD` writes
 //! from each routed DEF. Needs `nix develop .#ref`. Not part of CI; the tests are.
 
@@ -141,7 +141,7 @@ const N_GRT_VIA: &str = "Each tool's own count. ORFS: the last `Final number of 
 const N_GRT_OVER: &str = "Tracks above capacity summed over GCell and layer. ORFS from its final congestion report, with its layer adjustment subtracted from capacity; ours from the map of route.global with its own reduction of the capacity.";
 const N_DRT_WIRE: &str = "report_wire_length -detailed_route on each routed DEF, same measure. ORFS iterates detailed routing and repairs antennas; ours is a first pass.";
 const N_DRT_VIA: &str = "Vias of the NETS section of each routed DEF, same measure. ORFS iterates detailed routing; ours is a first pass.";
-const N_DRT_DRC: &str = "drt::check_drc on each routed DEF, 8 by 8 tiles (a marker on a tile edge counts twice), same checker. ORFS iterates detailed routing until clean or its limit; ours is a first pass with no rip-up. Not like for like.";
+const N_DRT_DRC: &str = "drt::check_drc on each routed DEF, 8 by 8 tiles, same checker; markers that vanish when their own rectangle is the check box (worker-edge artifacts) are left out. ORFS iterates detailed routing until clean or its limit; ours is a first pass with no rip-up. Not like for like.";
 const N_DRT_OWN: &str = "Each tool's own checker: ours route.check over regular wiring (sc-drc), ORFS its last iteration in the log. Different checkers; ORFS iterates, ours is a first pass.";
 const N_DRT_FIRST: &str = "The nearest thing to like for like on effort: ORFS's own count at the end of its first iteration, ours route.check after our only pass. Different checkers.";
 const N_OPENS: &str = "Ours from route.detailed. ORFS reports no count of open nets in its logs; it stops on what it cannot route.";
@@ -1046,17 +1046,23 @@ impl Judge<'_> {
         Ok(())
     }
 
-    /// `drt::check_drc`, the wire and the vias of a routed DEF.
+    /// `drt::check_drc` (confirmed markers), the wire and the vias of a routed DEF.
     fn routed(&self, work: &Path, def: &Path, f: &mut Facts) -> Result<BTreeMap<String, u64>> {
-        let kinds = crate::route_detailed::check_kinds(
+        let liberty = self
+            .libertys
+            .first()
+            .context("the kit has no Liberty file")?;
+        let cmp = crate::drc_compare::compare_def(
             &self.openroad,
             &self.lefs,
+            liberty,
             def,
             self.threads,
             work,
             "check",
         )?;
-        val(f, "drt_check_drc", kinds.values().sum::<u64>() as f64);
+        let kinds = crate::drc_tiles::per_kind(&cmp.confirmed);
+        val(f, "drt_check_drc", cmp.confirmed.len() as f64);
         let mut t = String::new();
         for l in &self.lefs {
             let _ = writeln!(t, "read_lef {{{}}}", l.display());
