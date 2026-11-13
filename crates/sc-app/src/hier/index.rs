@@ -4,7 +4,7 @@
 //!
 //! Built once per content id by the first query that needs it. The rows of the record are in depth
 //! first order, so the subtree of node `i` is the run `i..end[i]`. The cells are read in parallel in
-//! chunks of [`CHUNK`] instance rows; a chunk gives its cells in row order and its counts as runs
+//! chunks of `CHUNK` instance rows; a chunk gives its cells in row order and its counts as runs
 //! sorted by node, and the chunks merge in chunk order, so the numbers do not depend on the thread
 //! count. Serial parts: the merge of the runs (one entry per node a chunk touches, a small part of
 //! the cells it read) and the passes over the nodes (sizes, subtree sums, child order), which cost

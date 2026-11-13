@@ -12,7 +12,7 @@
 //! the server per digest). The bins of one tile are filled in one serial pass over its cells: the
 //! work is a few operations per cell, a tile at the top level holds every cell and takes a few
 //! milliseconds per 100 000 cells, and the client asks many tiles at once, each on a thread of
-//! its own. Memory per request: the candidates of the tile and, in raster mode, [`PLANES`] planes
+//! its own. Memory per request: the candidates of the tile and, in raster mode, `PLANES` planes
 //! of [`BINS`] squared floats (under 4 MB).
 
 #![allow(
