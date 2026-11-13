@@ -1214,13 +1214,6 @@ fn scheduled(start: u32, growth: f64, k: u32) -> u64 {
     v.clamp(0.0, PRICE_CAP).round_ties_even() as u64
 }
 
-/// The cost of a shape that cannot be routed again in the clip, as a multiple of the cost of a
-/// routed shape: the fixed-shape cost of the reference in the first of its rounds that rip the
-/// nets near a marker, 10 times its shape cost (`strategy` in `dr/FlexDR.cpp`, row 23). Its later
-/// rows raise it to 50 and 100; here those make a search with a loose length bound expand the
-/// clip, and the run takes 1.7 times the CPU (sky130) and more (ASAP7) for no better result.
-const FIXED_FACTOR: u64 = 10;
-
 /// The prices of the searches of iteration `k`.
 fn prices_at(o: &DetailedOptions, k: u32, endgame: bool) -> Prices {
     let mut p = Prices::of(o);
@@ -1231,10 +1224,10 @@ fn prices_at(o: &DetailedOptions, k: u32, endgame: bool) -> Prices {
         p.gap = scheduled(o.gap_cost, o.growth[1], k);
         // One cost for the routed shapes of the clip, whatever the kind of the conflict
         // (`ggDRCCost_`), so a path may short a net that is routed again on demand instead of
-        // staying at a marker; a shape that cannot be routed again costs `FIXED_FACTOR` times
+        // staying at a marker; a shape that cannot be routed again costs `endgame_fixed` times
         // that (`ggFixedShapeCost_`).
         p.short = p.space;
-        p.fixed = FIXED_FACTOR;
+        p.fixed = u64::from(o.endgame_fixed);
     }
     p
 }
@@ -4787,6 +4780,7 @@ mod tests {
             endgame_fraction: 0.1,
             endgame_window: 3,
             endgame_inner: 8,
+            endgame_fixed: 1,
             endgame_rounds: 4,
             endgame_fade: 0.02,
             marker_decay: 0.95,
@@ -5207,6 +5201,7 @@ mod endgame_tests {
             endgame_fraction: 0.10,
             endgame_window: 3,
             endgame_inner: 8,
+            endgame_fixed: 1,
             endgame_rounds: 4,
             endgame_fade: 0.02,
             marker_decay: 0.5,
@@ -5516,8 +5511,11 @@ mod endgame_tests {
     }
 
     #[test]
-    fn a_shape_that_cannot_move_costs_the_published_multiple_in_the_end_game_only() {
-        let o = options(true);
+    fn a_shape_that_cannot_move_costs_the_knobs_multiple_in_the_end_game_only() {
+        let o = DetailedOptions {
+            endgame_fixed: 10,
+            ..options(true)
+        };
         assert!((1..=8).all(|k| prices_at(&o, k, true).fixed == 10));
         assert!((1..=8).all(|k| prices_at(&o, k, false).fixed == 1));
     }

@@ -119,6 +119,7 @@ fn options() -> DetailedOptions {
         endgame_fraction: 0.10,
         endgame_window: 3,
         endgame_inner: 8,
+        endgame_fixed: 1,
         endgame_rounds: 4,
         endgame_fade: 0.02,
         marker_decay: 0.95,
