@@ -539,3 +539,15 @@ fn binary_file_with_many_inputs_and_no_gate_is_read() {
     let a = read(b"aig 100 100 0 1 0\n200\n", "t.aig").unwrap();
     assert_eq!((a.inputs.len(), a.outputs.len()), (100, 1));
 }
+
+/// The levels are the gates on the longest path to an output or a next-state literal.
+#[test]
+fn levels_are_the_gates_on_the_longest_path() {
+    assert_eq!(ok(AND_GATE).levels(), 1);
+    assert_eq!(ok(TOGGLE).levels(), 0);
+    assert_eq!(ok("aag 0 0 0 0 0\n").levels(), 0);
+    // Gates 12 and 14 are level 1, 10 is level 2, 8 (the next state of the latch) level 3.
+    assert_eq!(ok(ENABLE_TOGGLE).levels(), 3);
+    // The half adder: both outputs are one gate (the sum is an AND of two ANDs: level 2).
+    assert_eq!(ok(HALF_ADDER).levels(), 2);
+}

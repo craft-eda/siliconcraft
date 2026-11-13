@@ -188,28 +188,7 @@ pub(crate) struct Count {
 /// The longest path of AND gates in `aig`, from the inputs and latches to the outputs and the
 /// next-state literals of the latches (0 for an AIG without a gate).
 pub(crate) fn levels(aig: &Aig) -> u32 {
-    let sorted;
-    let aig = if aig.is_binary_order() {
-        aig
-    } else {
-        sorted = aig.reencode();
-        &sorted
-    };
-    let mut lvl = vec![0u32; aig.max_var as usize + 1];
-    let at = |lvl: &[u32], lit: u32| lvl.get((lit >> 1) as usize).copied().unwrap_or(0);
-    for g in &aig.ands {
-        let v = 1 + at(&lvl, g.rhs0).max(at(&lvl, g.rhs1));
-        if let Some(slot) = lvl.get_mut((g.lhs >> 1) as usize) {
-            *slot = v;
-        }
-    }
-    aig.outputs
-        .iter()
-        .copied()
-        .chain(aig.latches.iter().map(|l| l.next))
-        .map(|l| at(&lvl, l))
-        .max()
-        .unwrap_or(0)
+    aig.levels()
 }
 
 impl Count {

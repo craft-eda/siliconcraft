@@ -56,7 +56,9 @@ pub struct Mapping {
     pub modules: u32,
     /// The number of library cells written.
     pub cells: u32,
-    /// The total area of the library cells, in square microns.
+    /// The area of the library cells of every module written, each module counted once, in
+    /// square microns. A module that the design instantiates `n` times is counted once here
+    /// and `n` times in `netlist.area_um2`.
     pub area_um2: f64,
     /// The area of the flops, latches and clock gates, in square microns.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -80,6 +82,12 @@ pub struct Mapping {
     pub tri_cells: Option<u32>,
     /// The number of instances of modules.
     pub instances: u32,
+    /// The AND levels of the AIG at the map input: the longest path of AND gates, with each
+    /// XOR as three ANDs (two levels), from the inputs, registers, cells and instance outputs
+    /// to the outputs and the register pins, the largest over the modules (a path does not
+    /// cross a module boundary). Absent for a scoped map.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub aig_levels: Option<u32>,
     /// The number of instances of each library cell, by cell name.
     pub by_cell: BTreeMap<String, u32>,
     /// With `map.objective = delay`: the module outputs whose delay-optimal arrival misses
@@ -356,6 +364,20 @@ fn calibrate(
     Ok(times)
 }
 
+/// The AND levels of the Bit IR as an AIG, the largest over the modules (see
+/// [`Mapping::aig_levels`]). One task per module, each on the AIG of its own module, so the
+/// memory is the threads times the largest module and the result is the same at any thread
+/// count.
+fn aig_levels(bit: &BitIr) -> Result<u32, Diagnostic> {
+    let modules = bit.modules();
+    let per = sc_kernel::try_map(&modules, |_, &m| {
+        let job = sc_bit::aiger::module_job(bit, m)?;
+        let (aig, _) = sc_bit::aiger::export_job(bit, &job)?;
+        Ok(aig.levels())
+    })?;
+    Ok(per.into_iter().max().unwrap_or(0))
+}
+
 /// Removes the netlist of an earlier map from `t`: no top, no modules.
 fn clear_netlist(t: &mut Txn<'_>) -> Result<(), Diagnostic> {
     let d = t.design();
@@ -395,6 +417,7 @@ fn netlist_counts(d: &sc_db::Design, record: &MapRecord) -> Mapping {
         fixed_cells: None,
         tri_cells: None,
         instances: 0,
+        aig_levels: None,
         by_cell: BTreeMap::new(),
         relaxed: None,
         worst_arrival_ps: None,
@@ -583,6 +606,11 @@ fn record(ctx: &mut Ctx, out: &Mapping) {
         .metric(None, "synth.map.area_um2", out.area_um2);
     if let Some(v) = out.seq_area_um2 {
         ctx.env.events.metric(None, "synth.map.seq_area_um2", v);
+    }
+    if let Some(v) = out.aig_levels {
+        ctx.env
+            .events
+            .metric(None, "synth.map.aig_levels", f64::from(v));
     }
 }
 
@@ -859,6 +887,13 @@ command = "synth.map"
             return Err(e);
         }
         let mapping = ctx.env.live.phase("map");
+        let aig_levels = match aig_levels(bit) {
+            Ok(l) => Some(l),
+            Err(e) => {
+                drop(t);
+                return Err(e);
+            }
+        };
         let progress = |d, n| ctx.env.live.progress(d, n);
         let result = match &gain_model {
             Some(model) => {
@@ -947,6 +982,7 @@ command = "synth.map"
             fixed_cells: Some(s.fixed_cells),
             tri_cells: Some(s.tri_cells),
             instances: s.instances,
+            aig_levels,
             by_cell: s.by_cell.clone(),
             relaxed: inputs
                 .as_ref()

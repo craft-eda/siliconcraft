@@ -6,6 +6,11 @@
 //! count. A task sizes its arrays by the nets and cells of its own module (a dense local index),
 //! never by the design. The merge walks the module tree once, a serial part of the size of the
 //! module count, to give each module the number of times it is instantiated below the top.
+//! The cells that no output port, module instance or macro reads, directly or through other such
+//! cells, are found by a walk back from those readers over the nets of the module. An output
+//! port of a module that is instantiated below the top counts as a reader only when some
+//! instance of the module has a reader on the net of that port bit (one level: a reader that is
+//! itself unread still counts). Modules with such an unread port bit are walked a second time.
 //!
 //! Counts take every module instance into account: a module that the design instantiates `n`
 //! times counts `n` times, as in the netlist after `design.uniquify`. Ports are those of the top
@@ -33,6 +38,50 @@ pub struct CellMix {
     pub other: u64,
 }
 
+/// The cells and the area of one class of cells.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, JsonSchema)]
+pub struct ClassTally {
+    /// The cells of the class. A module that is instantiated `n` times counts `n` times.
+    pub cells: u64,
+    /// Their area, in square microns, counted the same way.
+    pub area_um2: f64,
+}
+
+/// The cells and the area of every class of cell that the statistics tell apart, by the same
+/// classification as [`CellMix`]: Liberty function and group, never the name. Every class is
+/// always present, with 0 when it has no cell.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, JsonSchema)]
+pub struct CellClasses {
+    /// The cells that compute the complement of their one input.
+    pub inverter: ClassTally,
+    /// The cells that copy their one input.
+    pub buffer: ClassTally,
+    /// The edge-triggered flops.
+    pub flop: ClassTally,
+    /// The latches.
+    pub latch: ClassTally,
+    /// The clock gates.
+    pub clock_gate: ClassTally,
+    /// The combinational cells that are neither an inverter nor a buffer, ties included.
+    pub logic: ClassTally,
+    /// The cells with no logic to follow: macros, fillers and taps.
+    pub other: ClassTally,
+}
+
+impl CellClasses {
+    fn slot(&mut self, k: Kind) -> &mut ClassTally {
+        match k {
+            Kind::Inverter => &mut self.inverter,
+            Kind::Buffer => &mut self.buffer,
+            Kind::Flop => &mut self.flop,
+            Kind::Latch => &mut self.latch,
+            Kind::ClockGate => &mut self.clock_gate,
+            Kind::Logic => &mut self.logic,
+            Kind::Other => &mut self.other,
+        }
+    }
+}
+
 /// The size and shape of a netlist: everything of [`NetlistStats`] that is not a count of
 /// cells.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, JsonSchema)]
@@ -50,11 +99,27 @@ pub struct NetlistShape {
     /// combinational loop and the cells it feeds have no depth and are left out; a net with two
     /// combinational drivers counts as driven by the last of them in instance order.
     pub logic_depth: u32,
+    /// The same depth with the inverters and buffers counted as no level: the largest number
+    /// of cells that are neither an inverter nor a buffer on a path between ports and registers
+    /// inside one module (the largest over the modules). The cells left out are those of
+    /// `cell_mix.inverters` and `cell_mix.buffers`.
+    pub logic_depth_no_repeaters: u32,
     /// The most loads on one net (input pins of cells and instances, and output ports), the
     /// largest over the modules.
     pub largest_fanout: u32,
     /// The cells by what they do.
     pub cell_mix: CellMix,
+    /// The cells and the area of each class of cells.
+    pub classes: CellClasses,
+    /// The cells that nothing reads: no output port, no input of a module instance and no
+    /// macro reads them, directly or through other cells of this kind (a cell whose outputs
+    /// are all unread, and so the cells that only feed it). An output port of a module below
+    /// the top counts as a reader when some instance of the module has a reader on the net of
+    /// that port bit (one level; a reader that is itself unread counts). A flop counts like any
+    /// other cell. A module that is instantiated `n` times counts `n` times.
+    pub dead_cells: u64,
+    /// The area of the cells of `dead_cells`, in square microns.
+    pub dead_area_um2: f64,
     /// The area of the flops divided by the area of all cells, 0 for a design without area.
     pub flop_area_share: f64,
 }
@@ -147,6 +212,13 @@ fn is_tie(c: MasterClass) -> bool {
 /// The counts of one module, each module counted once.
 #[derive(Default)]
 struct ModuleStats {
+    /// The output port bits of the modules it instantiates that have a reader here, as
+    /// `(callee module row, port name, bit)`, sorted.
+    reads: Vec<(u32, u32, i32)>,
+    classes: CellClasses,
+    dead: u64,
+    dead_area: f64,
+    depth_logic: u32,
     cells: u64,
     flops: u64,
     latches: u64,
@@ -182,8 +254,10 @@ pub fn design_stats(d: &Design) -> Option<NetlistStats> {
         classify(libs.master(LibCellId::new(u32::try_from(i).unwrap_or(u32::MAX))))
     });
     let by = Grouped::new(d);
-    let per: Vec<ModuleStats> = sc_kernel::map_range(modules, |m| module_stats(d, &cells, &by, m));
+    let mut per: Vec<ModuleStats> =
+        sc_kernel::map_range(modules, |m| module_stats(d, &cells, &by, m, &[]));
     let mult = multiplicities(d, &per);
+    refine_dead(d, &cells, &by, &mult, &mut per);
     let mut out = NetlistStats::default();
     let mut flop_area = 0.0_f64;
     let mut mix = CellMix::default();
@@ -201,6 +275,28 @@ pub fn design_stats(d: &Design) -> Option<NetlistStats> {
         mix.inverters = mix.inverters.saturating_add(s.inverters.saturating_mul(n));
         mix.buffers = mix.buffers.saturating_add(s.buffers.saturating_mul(n));
         let sh = &mut out.shape;
+        sh.dead_cells = sh.dead_cells.saturating_add(s.dead.saturating_mul(n));
+        sh.logic_depth_no_repeaters = sh.logic_depth_no_repeaters.max(s.depth_logic);
+        #[allow(clippy::cast_precision_loss, reason = "an instance count")]
+        {
+            sh.dead_area_um2 += s.dead_area * n as f64;
+        }
+        for (k, t) in [
+            (Kind::Inverter, s.classes.inverter),
+            (Kind::Buffer, s.classes.buffer),
+            (Kind::Flop, s.classes.flop),
+            (Kind::Latch, s.classes.latch),
+            (Kind::ClockGate, s.classes.clock_gate),
+            (Kind::Logic, s.classes.logic),
+            (Kind::Other, s.classes.other),
+        ] {
+            let slot = sh.classes.slot(k);
+            slot.cells = slot.cells.saturating_add(t.cells.saturating_mul(n));
+            #[allow(clippy::cast_precision_loss, reason = "an instance count")]
+            {
+                slot.area_um2 += t.area_um2 * n as f64;
+            }
+        }
         sh.instance_pins = sh.instance_pins.saturating_add(s.pins.saturating_mul(n));
         sh.nets = sh.nets.saturating_add(s.nets.saturating_mul(n));
         sh.logic_depth = sh.logic_depth.max(s.depth);
@@ -316,7 +412,13 @@ const NONE: u32 = u32::MAX;
     clippy::too_many_lines,
     reason = "one pass over the cells of a module in order"
 )]
-fn module_stats(d: &Design, cells: &[Cell], by: &Grouped, module: usize) -> ModuleStats {
+fn module_stats(
+    d: &Design,
+    cells: &[Cell],
+    by: &Grouped,
+    module: usize,
+    unread: &[(u32, i32)],
+) -> ModuleStats {
     let mut st = ModuleStats::default();
     if !d
         .modules
@@ -344,6 +446,23 @@ fn module_stats(d: &Design, cells: &[Cell], by: &Grouped, module: usize) -> Modu
     let mut out_start = vec![0_u32];
     let mut out_nets: Vec<u32> = Vec::new();
     let mut children: Vec<(u32, u64)> = Vec::new();
+    // The kind of each combinational cell, in the order of the lists above.
+    let mut comb_kinds: Vec<Kind> = Vec::new();
+    // Every cell, with the nets it reads and writes, for the walk back from the readers.
+    let mut all = AllCells::default();
+    // The nets that an output port or a module instance reads.
+    let mut root = vec![false; nets.len()];
+    for &port in by.ports.row(module) {
+        let key = (d.ports.name.get(port).raw(), *d.ports.bit.get(port));
+        if matches!(*d.ports.dir.get(port), PortDir::Output | PortDir::Inout)
+            && unread.binary_search(&key).is_err()
+            && let Some(slot) = nets.binary_search(d.ports.net.get(port)).ok()
+        {
+            root[slot] = true;
+        }
+    }
+    // The pins of instances that drive a net: `(callee, name, bit, local net)`.
+    let mut driven: Vec<(u32, u32, i32, usize)> = Vec::new();
     for &i in by.insts.row(module) {
         let pins = d.pins_of(sc_core::id::InstId::new(i));
         match *d.insts.master.get(i) {
@@ -362,6 +481,17 @@ fn module_stats(d: &Design, cells: &[Cell], by: &Grouped, module: usize) -> Modu
                     if matches!(dir, Some(PortDir::Input | PortDir::Inout)) {
                         loads[slot] = loads[slot].saturating_add(1);
                     }
+                    // An unknown direction counts as a reader: no cell is called dead by a guess.
+                    if matches!(dir, Some(PortDir::Output)) {
+                        driven.push((
+                            callee.raw(),
+                            d.pins.port.get(pin.raw()).raw(),
+                            *d.pins.bit.get(pin.raw()),
+                            slot,
+                        ));
+                    } else {
+                        root[slot] = true;
+                    }
                 }
             }
             MasterRef::LibCell(lib_cell) => {
@@ -370,6 +500,11 @@ fn module_stats(d: &Design, cells: &[Cell], by: &Grouped, module: usize) -> Modu
                 };
                 st.cells += 1;
                 st.area += cell.area;
+                {
+                    let t = st.classes.slot(cell.kind);
+                    t.cells += 1;
+                    t.area_um2 += cell.area;
+                }
                 match cell.kind {
                     Kind::Inverter => st.inverters += 1,
                     Kind::Buffer => st.buffers += 1,
@@ -399,23 +534,50 @@ fn module_stats(d: &Design, cells: &[Cell], by: &Grouped, module: usize) -> Modu
                     match role {
                         Role::In => {
                             loads[slot] = loads[slot].saturating_add(1);
+                            all.ins.push(net_ix);
                             if comb {
                                 in_nets.push(net_ix);
                             }
                         }
-                        Role::Out if comb => out_nets.push(net_ix),
-                        _ => {}
+                        Role::Out => {
+                            all.outs.push(net_ix);
+                            if comb {
+                                out_nets.push(net_ix);
+                            }
+                        }
+                        Role::None => {}
                     }
                 }
+                all.close(cell.kind == Kind::Other, cell.area);
                 if comb {
                     in_start.push(u32::try_from(in_nets.len()).unwrap_or(NONE));
                     out_start.push(u32::try_from(out_nets.len()).unwrap_or(NONE));
+                    comb_kinds.push(cell.kind);
                 }
             }
         }
     }
     st.fanout = loads.iter().copied().max().unwrap_or(0);
-    st.depth = depth(nets.len(), &in_start, &in_nets, &out_start, &out_nets);
+    let weight: Vec<u32> = comb_kinds
+        .iter()
+        .map(|k| u32::from(*k == Kind::Logic))
+        .collect();
+    (st.depth, st.depth_logic) = depth(
+        nets.len(),
+        &in_start,
+        &in_nets,
+        &out_start,
+        &out_nets,
+        &weight,
+    );
+    (st.dead, st.dead_area) = all.dead(nets.len(), &root);
+    st.reads = driven
+        .into_iter()
+        .filter(|&(.., slot)| loads[slot] > 0 || root[slot])
+        .map(|(c, n, b, _)| (c, n, b))
+        .collect();
+    st.reads.sort_unstable();
+    st.reads.dedup();
     children.sort_unstable();
     for (child, times) in children {
         match st.children.last_mut() {
@@ -426,7 +588,108 @@ fn module_stats(d: &Design, cells: &[Cell], by: &Grouped, module: usize) -> Modu
     st
 }
 
-/// The most combinational cells on a path inside a module. Cell `c` reads `in_nets` between
+/// The cells of a module with the local nets each reads and writes, in instance order, for the
+/// walk back from the readers.
+struct AllCells {
+    ins: Vec<u32>,
+    outs: Vec<u32>,
+    in_start: Vec<u32>,
+    out_start: Vec<u32>,
+    /// Per cell: kept whatever reads it (a macro, a filler, a tap).
+    kept: Vec<bool>,
+    area: Vec<f64>,
+}
+
+impl Default for AllCells {
+    fn default() -> Self {
+        Self {
+            ins: Vec::new(),
+            outs: Vec::new(),
+            in_start: vec![0],
+            out_start: vec![0],
+            kept: Vec::new(),
+            area: Vec::new(),
+        }
+    }
+}
+
+impl AllCells {
+    /// Ends the cell whose nets were just pushed.
+    fn close(&mut self, kept: bool, area: f64) {
+        self.in_start
+            .push(u32::try_from(self.ins.len()).unwrap_or(NONE));
+        self.out_start
+            .push(u32::try_from(self.outs.len()).unwrap_or(NONE));
+        self.kept.push(kept);
+        self.area.push(area);
+    }
+
+    /// The cells that nothing reads and their area. A net is live when `root` says a port or a
+    /// module instance reads it or a live cell reads it; a cell is live when it drives a live
+    /// net or is kept. One walk back over the nets, linear in the pins of the module.
+    fn dead(&self, nets: usize, root: &[bool]) -> (u64, f64) {
+        let n = self.kept.len();
+        let range = |start: &[u32], c: usize| start[c] as usize..start[c + 1] as usize;
+        // The cells that drive each net, by counting sort.
+        let mut first = vec![0_u32; nets + 1];
+        for &net in &self.outs {
+            first[net as usize + 1] += 1;
+        }
+        for i in 0..nets {
+            first[i + 1] += first[i];
+        }
+        let mut cursor = first.clone();
+        let mut drivers = vec![0_u32; self.outs.len()];
+        for c in 0..n {
+            for &net in &self.outs[range(&self.out_start, c)] {
+                drivers[cursor[net as usize] as usize] = u32::try_from(c).unwrap_or(NONE);
+                cursor[net as usize] += 1;
+            }
+        }
+        let mut net_live = root.to_vec();
+        let mut cell_live = vec![false; n];
+        let mut stack: Vec<u32> = (0..nets)
+            .filter(|&i| net_live[i])
+            .map(|i| u32::try_from(i).unwrap_or(NONE))
+            .collect();
+        // Makes a cell live and the nets it reads.
+        let mark = |c: usize, cell_live: &mut [bool], net_live: &mut [bool], stack: &mut Vec<u32>| {
+            if cell_live[c] {
+                return;
+            }
+            cell_live[c] = true;
+            for &net in &self.ins[range(&self.in_start, c)] {
+                if !net_live[net as usize] {
+                    net_live[net as usize] = true;
+                    stack.push(net);
+                }
+            }
+        };
+        for c in 0..n {
+            if self.kept[c] {
+                mark(c, &mut cell_live, &mut net_live, &mut stack);
+            }
+        }
+        while let Some(net) = stack.pop() {
+            let net = net as usize;
+            for &c in &drivers[first[net] as usize..first[net + 1] as usize] {
+                mark(c as usize, &mut cell_live, &mut net_live, &mut stack);
+            }
+        }
+        let mut dead = 0_u64;
+        let mut area = 0.0_f64;
+        for c in 0..n {
+            if !cell_live[c] {
+                dead += 1;
+                area += self.area[c];
+            }
+        }
+        (dead, area)
+    }
+}
+
+/// The most combinational cells on a path inside a module, and the most of weight 1 (a cell of
+/// weight 0 adds no level). Cell `c` reads `in_nets` between
 /// `in_start[c]` and `in_start[c + 1]` and writes `out_nets` the same way. The inputs of a
 /// register and the nets of ports and module instances start a path, so only a net driven by
 /// another combinational cell makes a cell deeper. Cells on a loop and the cells they feed have
@@ -438,7 +701,8 @@ fn depth(
     in_nets: &[u32],
     out_start: &[u32],
     out_nets: &[u32],
-) -> u32 {
+    weight: &[u32],
+) -> (u32, u32) {
     let n = in_start.len() - 1;
     let range = |start: &[u32], c: usize| start[c] as usize..start[c + 1] as usize;
     let mut driver = vec![NONE; nets];
@@ -468,17 +732,21 @@ fn depth(
         }
     }
     let mut depth = vec![0_u32; n];
+    let mut weighted = vec![0_u32; n];
     let mut queue: Vec<u32> = (0..n)
         .filter(|&c| pending[c] == 0)
         .map(|c| u32::try_from(c).unwrap_or(NONE))
         .collect();
     let mut at = 0;
     let mut deepest = 0;
+    let mut deepest_weighted = 0;
     while at < queue.len() {
         let c = queue[at] as usize;
         at += 1;
         depth[c] += 1;
+        weighted[c] += weight[c];
         deepest = deepest.max(depth[c]);
+        deepest_weighted = deepest_weighted.max(weighted[c]);
         for &net in &out_nets[range(out_start, c)] {
             if driver[net as usize] as usize != c {
                 continue;
@@ -486,6 +754,7 @@ fn depth(
             for &r in &readers[first[net as usize] as usize..first[net as usize + 1] as usize] {
                 let r = r as usize;
                 depth[r] = depth[r].max(depth[c]);
+                weighted[r] = weighted[r].max(weighted[c]);
                 pending[r] -= 1;
                 if pending[r] == 0 {
                     queue.push(u32::try_from(r).unwrap_or(NONE));
@@ -493,7 +762,57 @@ fn depth(
             }
         }
     }
-    deepest
+    (deepest, deepest_weighted)
+}
+
+/// Walks the modules again whose output port bits are not all read by an instance below the
+/// top, with those bits taken out of the readers, and keeps the dead cells of that walk. The
+/// union over the instances of the reads is the serial part: the instance pins that drive a net
+/// with a reader, small against the cells. The second walk is one task per such module, in
+/// parallel; a module with all its bits read keeps the first walk.
+fn refine_dead(d: &Design, cells: &[Cell], by: &Grouped, mult: &[u64], per: &mut [ModuleStats]) {
+    let Some(top) = d.top else {
+        return;
+    };
+    let mut reads: Vec<(u32, u32, i32)> = Vec::new();
+    for (m, s) in per.iter().enumerate() {
+        if mult[m] > 0 {
+            reads.extend_from_slice(&s.reads);
+        }
+    }
+    reads.sort_unstable();
+    reads.dedup();
+    // Per module: the output port bits that no instance reads, sorted by `(name, bit)`.
+    let mut todo: Vec<(usize, Vec<(u32, i32)>)> = Vec::new();
+    for (m, &times) in mult.iter().enumerate() {
+        if times == 0 || m == top.index() {
+            continue;
+        }
+        let key = u32::try_from(m).unwrap_or(u32::MAX);
+        let mut unread: Vec<(u32, i32)> = by
+            .port_dirs
+            .get(m)
+            .into_iter()
+            .flatten()
+            .filter(|&&(name, bit, dir)| {
+                matches!(dir, PortDir::Output) && reads.binary_search(&(key, name, bit)).is_err()
+            })
+            .map(|&(name, bit, _)| (name, bit))
+            .collect();
+        if !unread.is_empty() {
+            unread.sort_unstable();
+            todo.push((m, unread));
+        }
+    }
+    let again = sc_kernel::map_range(todo.len(), |k| {
+        let (m, unread) = &todo[k];
+        let st = module_stats(d, cells, by, *m, unread);
+        (st.dead, st.dead_area)
+    });
+    for ((m, _), (dead, area)) in todo.iter().zip(again) {
+        per[*m].dead = dead;
+        per[*m].dead_area = area;
+    }
 }
 
 /// How often each module is instantiated below the top: 1 for the top, the sum over its
@@ -644,7 +963,20 @@ endmodule
         // clk, a, qo, y, n1, n2, n3, n4.
         assert_eq!(sh.nets, 8);
         assert_eq!(sh.logic_depth, 3);
+        // Without the inverters the same path is the NAND2 alone.
+        assert_eq!(sh.logic_depth_no_repeaters, 1);
         assert_eq!(sh.largest_fanout, 3);
+        // Every cell is read: the flop `f2` drives the output port `y`.
+        assert_eq!((sh.dead_cells, sh.dead_area_um2.to_bits()), (0, 0.0_f64.to_bits()));
+        let c = &sh.classes;
+        assert_eq!((c.inverter.cells, c.logic.cells, c.flop.cells), (3, 1, 2));
+        assert_eq!(
+            (c.buffer.cells, c.latch.cells, c.clock_gate.cells, c.other.cells),
+            (0, 0, 0, 0)
+        );
+        near(c.inverter.area_um2, 3.0 * 3.7536);
+        near(c.logic.area_um2, 3.7536);
+        near(c.flop.area_um2, 2.0 * 20.0192);
         assert_eq!(
             sh.cell_mix,
             CellMix {
@@ -710,6 +1042,13 @@ endmodule
                     area_um2: 0.0,
                     shape: NetlistShape {
                         flop_area_share: 0.0,
+                        classes: CellClasses {
+                            inverter: ClassTally {
+                                area_um2: 0.0,
+                                ..s.shape.classes.inverter
+                            },
+                            ..s.shape.classes
+                        },
                         ..s.shape.clone()
                     },
                     ..s
@@ -731,6 +1070,7 @@ endmodule
                     ports: 2,
                     nets: 9,
                     logic_depth: 2,
+                    logic_depth_no_repeaters: 0,
                     largest_fanout: 1,
                     cell_mix: CellMix {
                         inverters: 4,
@@ -738,6 +1078,15 @@ endmodule
                         flops: 0,
                         other: 0
                     },
+                    classes: CellClasses {
+                        inverter: ClassTally {
+                            cells: 4,
+                            area_um2: 0.0
+                        },
+                        ..CellClasses::default()
+                    },
+                    dead_cells: 0,
+                    dead_area_um2: 0.0,
                     flop_area_share: 0.0,
                 },
             }
@@ -794,6 +1143,128 @@ endmodule
         assert_eq!(s.shape.nets, 5);
     }
 
+    /// The path `a`, `i1`, `g0`, `b1`, `g1`, `y` has two inverter or buffer levels and two logic
+    /// levels. `i2`, `g2` and `f2` are dead: `f2` drives nothing, `g2` and `i2` only feed it,
+    /// while `i1` and the flop `f1` are read through `g1` and `g0`.
+    const DEAD: &str = "module top (clk, a, y);
+  input clk;
+  input a;
+  output y;
+  wire n0, n1, n2, n3, n4, n5, q;
+  sky130_fd_sc_hd__inv_1 i1 (.A(a), .Y(n1));
+  sky130_fd_sc_hd__nand2_1 g0 (.A(n1), .B(q), .Y(n0));
+  sky130_fd_sc_hd__buf_1 b1 (.A(n0), .X(n2));
+  sky130_fd_sc_hd__nand2_1 g1 (.A(n2), .B(n1), .Y(y));
+  sky130_fd_sc_hd__dfxtp_1 f1 (.CLK(clk), .D(n1), .Q(q));
+  sky130_fd_sc_hd__inv_1 i2 (.A(a), .Y(n3));
+  sky130_fd_sc_hd__nand2_1 g2 (.A(n3), .B(n1), .Y(n4));
+  sky130_fd_sc_hd__dfxtp_1 f2 (.CLK(clk), .D(n4), .Q(n5));
+endmodule
+";
+
+    /// Cells that nothing reads are found through the cells that only feed them, and the depth
+    /// without inverters and buffers counts the logic cells only.
+    #[test]
+    fn dead_cells_and_the_depth_without_repeaters() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_, ctx) = session(dir.path(), DEAD);
+        let s = netlist_stats(&ctx.db).unwrap();
+        let sh = &s.shape;
+        assert_eq!(s.cells, 8);
+        assert_eq!(sh.dead_cells, 3);
+        near(sh.dead_area_um2, 3.7536 + 3.7536 + 20.0192);
+        // The longest path: inverter, NAND2, buffer, NAND2.
+        assert_eq!(sh.logic_depth, 4);
+        assert_eq!(sh.logic_depth_no_repeaters, 2);
+        let c = &sh.classes;
+        assert_eq!(
+            (c.inverter.cells, c.buffer.cells, c.logic.cells, c.flop.cells),
+            (2, 1, 3, 2)
+        );
+        near(
+            c.inverter.area_um2 + c.buffer.area_um2 + c.logic.area_um2 + c.flop.area_um2,
+            s.area_um2,
+        );
+    }
+
+    /// A module that is instantiated twice counts its dead cells twice, and a cell that a
+    /// module instance reads is not dead.
+    #[test]
+    fn dead_cells_count_every_instance_and_instance_pins_read() {
+        let text = "module stage (a, y);
+  input a;
+  output y;
+  wire n, m;
+  sky130_fd_sc_hd__inv_1 g0 (.A(a), .Y(y));
+  sky130_fd_sc_hd__inv_1 g1 (.A(a), .Y(n));
+  sky130_fd_sc_hd__inv_1 g2 (.A(n), .Y(m));
+endmodule
+module top (a, y, z);
+  input a;
+  output y;
+  output z;
+  wire n0, n1, n2;
+  sky130_fd_sc_hd__inv_1 t0 (.A(a), .Y(n0));
+  stage s0 (.a(n0), .y(y));
+  stage s1 (.a(n0), .y(z));
+endmodule
+";
+        let dir = tempfile::tempdir().unwrap();
+        let (_, ctx) = session(dir.path(), text);
+        let s = netlist_stats(&ctx.db).unwrap();
+        // `g1` and `g2` are dead in each of the two instances; `t0` is read by the instances.
+        assert_eq!(s.cells, 1 + 2 * 3);
+        assert_eq!(s.shape.dead_cells, 4);
+        near(s.shape.dead_area_um2, 4.0 * 3.7536);
+    }
+
+    /// The cell that drives an output port bit that no instance of the module reads is dead, in
+    /// each instance; it is not dead when one instance reads the bit.
+    #[test]
+    fn a_cell_on_an_output_port_that_no_instance_reads_is_dead() {
+        let stage = "module stage (a, y, z);
+  input a;
+  output y;
+  output z;
+  sky130_fd_sc_hd__inv_1 g0 (.A(a), .Y(y));
+  sky130_fd_sc_hd__inv_1 g1 (.A(a), .Y(z));
+endmodule
+";
+        let unread = format!(
+            "{stage}module top (a, y);
+  input a;
+  output y;
+  wire n0, u0, u1;
+  stage s0 (.a(a), .y(n0), .z(u0));
+  stage s1 (.a(n0), .y(y), .z(u1));
+endmodule
+"
+        );
+        let read = format!(
+            "{stage}module top (a, y, w);
+  input a;
+  output y;
+  output w;
+  wire n0, u0;
+  stage s0 (.a(a), .y(n0), .z(u0));
+  stage s1 (.a(n0), .y(y), .z(w));
+endmodule
+"
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let (_, ctx) = session(dir.path(), &unread);
+        let s = netlist_stats(&ctx.db).unwrap();
+        assert_eq!(s.cells, 4);
+        // `g1` of both instances drives `z`, which neither instance reads.
+        assert_eq!(s.shape.dead_cells, 2);
+        near(s.shape.dead_area_um2, 2.0 * 3.7536);
+        let dir = tempfile::tempdir().unwrap();
+        let (_, ctx) = session(dir.path(), &read);
+        let s = netlist_stats(&ctx.db).unwrap();
+        // `s1` reads `z` through the top output `w`, so the module keeps `g1`.
+        assert_eq!(s.shape.dead_cells, 0);
+    }
+
     /// Without a library there are no cells to count: no statistics, not zeros.
     #[test]
     fn no_library_means_no_statistics() {
@@ -818,6 +1289,10 @@ endmodule
         assert_eq!(out["netlist"]["instance_pins"], 15);
         assert_eq!(out["netlist"]["logic_depth"], 3);
         assert_eq!(out["netlist"]["cell_mix"]["inverters"], 3);
+        assert_eq!(out["netlist"]["logic_depth_no_repeaters"], 1);
+        assert_eq!(out["netlist"]["dead_cells"], 0);
+        assert_eq!(out["netlist"]["classes"]["flop"]["cells"], 2);
+        assert_eq!(out["netlist"]["classes"]["inverter"]["cells"], 3);
         let v = dir.path().join("o.v");
         let out = run(
             &reg,

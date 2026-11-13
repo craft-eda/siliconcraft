@@ -530,11 +530,20 @@ better = "none"
 [[metric]]
 key = "map.area_um2"
 stage = "synth"
-label = "map: area"
+label = "map: area, each module once"
 unit = "um2"
 digits = 1
 better = "lower"
 change = { pct = 0.5 }
+
+[[metric]]
+key = "map.aig_levels"
+stage = "synth"
+label = "map: AIG levels at the map input (AND 1, XOR 2, largest over the modules)"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
 
 [[metric]]
 key = "map.seq_area_um2"
@@ -628,11 +637,20 @@ better = "none"
 [[metric]]
 key = "map_delay.area_um2"
 stage = "synth"
-label = "map_delay: area"
+label = "map_delay: area, each module once"
 unit = "um2"
 digits = 1
 better = "lower"
 change = { pct = 0.5 }
+
+[[metric]]
+key = "map_delay.aig_levels"
+stage = "synth"
+label = "map_delay: AIG levels at the map input (AND 1, XOR 2, largest over the modules)"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
 
 [[metric]]
 key = "map_delay.seq_area_um2"
@@ -1285,7 +1303,7 @@ better = "none"
 [[metric]]
 key = "map.netlist.area_um2"
 stage = "synth"
-label = "map netlist: area"
+label = "map netlist: area, every module instance counted"
 unit = "um2"
 digits = 1
 better = "lower"
@@ -1320,11 +1338,150 @@ change = { pct = 5 }
 [[metric]]
 key = "map.netlist.logic_depth"
 stage = "synth"
-label = "map netlist: logic depth"
+label = "map netlist: logic depth, every cell a level"
 unit = ""
 digits = 0
 better = "lower"
 change = { pct = 5 }
+
+[[metric]]
+key = "map.netlist.logic_depth_no_repeaters"
+stage = "synth"
+label = "map netlist: logic depth, inverters and buffers not a level"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "map.netlist.dead_cells"
+stage = "synth"
+label = "map netlist: cells nothing reads (module ports no instance reads count as unread)"
+unit = ""
+digits = 0
+better = "lower"
+change = { abs = 1 }
+
+[[metric]]
+key = "map.netlist.dead_area_um2"
+stage = "synth"
+label = "map netlist: area of cells nothing reads (module ports no instance reads count as unread)"
+unit = "um2"
+digits = 1
+better = "lower"
+change = { abs = 1 }
+
+[[metric]]
+key = "map.netlist.classes.inverter.cells"
+stage = "synth"
+label = "map netlist: inverters (class), cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "map.netlist.classes.inverter.area_um2"
+stage = "synth"
+label = "map netlist: inverters (class), area"
+unit = "um2"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "map.netlist.classes.buffer.cells"
+stage = "synth"
+label = "map netlist: buffers (class), cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "map.netlist.classes.buffer.area_um2"
+stage = "synth"
+label = "map netlist: buffers (class), area"
+unit = "um2"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "map.netlist.classes.flop.cells"
+stage = "synth"
+label = "map netlist: flops (class), cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "map.netlist.classes.flop.area_um2"
+stage = "synth"
+label = "map netlist: flops (class), area"
+unit = "um2"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "map.netlist.classes.latch.cells"
+stage = "synth"
+label = "map netlist: latches (class), cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "map.netlist.classes.latch.area_um2"
+stage = "synth"
+label = "map netlist: latches (class), area"
+unit = "um2"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "map.netlist.classes.clock_gate.cells"
+stage = "synth"
+label = "map netlist: clock gates (class), cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "map.netlist.classes.clock_gate.area_um2"
+stage = "synth"
+label = "map netlist: clock gates (class), area"
+unit = "um2"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "map.netlist.classes.logic.cells"
+stage = "synth"
+label = "map netlist: logic cells (class), cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "map.netlist.classes.logic.area_um2"
+stage = "synth"
+label = "map netlist: logic cells (class), area"
+unit = "um2"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "map.netlist.classes.other.cells"
+stage = "synth"
+label = "map netlist: other cells (class), cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "map.netlist.classes.other.area_um2"
+stage = "synth"
+label = "map netlist: other cells (class), area"
+unit = "um2"
+digits = 1
+better = "none"
 
 [[metric]]
 key = "map.netlist.largest_fanout"
@@ -1483,7 +1640,7 @@ better = "none"
 [[metric]]
 key = "map_delay.netlist.area_um2"
 stage = "synth"
-label = "map_delay netlist: area"
+label = "map_delay netlist: area, every module instance counted"
 unit = "um2"
 digits = 1
 better = "lower"
@@ -1518,11 +1675,150 @@ change = { pct = 5 }
 [[metric]]
 key = "map_delay.netlist.logic_depth"
 stage = "synth"
-label = "map_delay netlist: logic depth"
+label = "map_delay netlist: logic depth, every cell a level"
 unit = ""
 digits = 0
 better = "lower"
 change = { pct = 5 }
+
+[[metric]]
+key = "map_delay.netlist.logic_depth_no_repeaters"
+stage = "synth"
+label = "map_delay netlist: logic depth, inverters and buffers not a level"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "map_delay.netlist.dead_cells"
+stage = "synth"
+label = "map_delay netlist: cells nothing reads (module ports no instance reads count as unread)"
+unit = ""
+digits = 0
+better = "lower"
+change = { abs = 1 }
+
+[[metric]]
+key = "map_delay.netlist.dead_area_um2"
+stage = "synth"
+label = "map_delay netlist: area of cells nothing reads (module ports no instance reads count as unread)"
+unit = "um2"
+digits = 1
+better = "lower"
+change = { abs = 1 }
+
+[[metric]]
+key = "map_delay.netlist.classes.inverter.cells"
+stage = "synth"
+label = "map_delay netlist: inverters (class), cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "map_delay.netlist.classes.inverter.area_um2"
+stage = "synth"
+label = "map_delay netlist: inverters (class), area"
+unit = "um2"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "map_delay.netlist.classes.buffer.cells"
+stage = "synth"
+label = "map_delay netlist: buffers (class), cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "map_delay.netlist.classes.buffer.area_um2"
+stage = "synth"
+label = "map_delay netlist: buffers (class), area"
+unit = "um2"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "map_delay.netlist.classes.flop.cells"
+stage = "synth"
+label = "map_delay netlist: flops (class), cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "map_delay.netlist.classes.flop.area_um2"
+stage = "synth"
+label = "map_delay netlist: flops (class), area"
+unit = "um2"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "map_delay.netlist.classes.latch.cells"
+stage = "synth"
+label = "map_delay netlist: latches (class), cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "map_delay.netlist.classes.latch.area_um2"
+stage = "synth"
+label = "map_delay netlist: latches (class), area"
+unit = "um2"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "map_delay.netlist.classes.clock_gate.cells"
+stage = "synth"
+label = "map_delay netlist: clock gates (class), cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "map_delay.netlist.classes.clock_gate.area_um2"
+stage = "synth"
+label = "map_delay netlist: clock gates (class), area"
+unit = "um2"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "map_delay.netlist.classes.logic.cells"
+stage = "synth"
+label = "map_delay netlist: logic cells (class), cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "map_delay.netlist.classes.logic.area_um2"
+stage = "synth"
+label = "map_delay netlist: logic cells (class), area"
+unit = "um2"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "map_delay.netlist.classes.other.cells"
+stage = "synth"
+label = "map_delay netlist: other cells (class), cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "map_delay.netlist.classes.other.area_um2"
+stage = "synth"
+label = "map_delay netlist: other cells (class), area"
+unit = "um2"
+digits = 1
+better = "none"
 
 [[metric]]
 key = "map_delay.netlist.largest_fanout"
@@ -1700,11 +1996,150 @@ change = { pct = 5 }
 [[metric]]
 key = "uniquify.netlist.logic_depth"
 stage = "synth"
-label = "uniquify netlist: logic depth"
+label = "uniquify netlist: logic depth, every cell a level"
 unit = ""
 digits = 0
 better = "lower"
 change = { pct = 5 }
+
+[[metric]]
+key = "uniquify.netlist.logic_depth_no_repeaters"
+stage = "synth"
+label = "uniquify netlist: logic depth, inverters and buffers not a level"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "uniquify.netlist.dead_cells"
+stage = "synth"
+label = "uniquify netlist: cells nothing reads (module ports no instance reads count as unread)"
+unit = ""
+digits = 0
+better = "lower"
+change = { abs = 1 }
+
+[[metric]]
+key = "uniquify.netlist.dead_area_um2"
+stage = "synth"
+label = "uniquify netlist: area of cells nothing reads (module ports no instance reads count as unread)"
+unit = "um2"
+digits = 1
+better = "lower"
+change = { abs = 1 }
+
+[[metric]]
+key = "uniquify.netlist.classes.inverter.cells"
+stage = "synth"
+label = "uniquify netlist: inverters (class), cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "uniquify.netlist.classes.inverter.area_um2"
+stage = "synth"
+label = "uniquify netlist: inverters (class), area"
+unit = "um2"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "uniquify.netlist.classes.buffer.cells"
+stage = "synth"
+label = "uniquify netlist: buffers (class), cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "uniquify.netlist.classes.buffer.area_um2"
+stage = "synth"
+label = "uniquify netlist: buffers (class), area"
+unit = "um2"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "uniquify.netlist.classes.flop.cells"
+stage = "synth"
+label = "uniquify netlist: flops (class), cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "uniquify.netlist.classes.flop.area_um2"
+stage = "synth"
+label = "uniquify netlist: flops (class), area"
+unit = "um2"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "uniquify.netlist.classes.latch.cells"
+stage = "synth"
+label = "uniquify netlist: latches (class), cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "uniquify.netlist.classes.latch.area_um2"
+stage = "synth"
+label = "uniquify netlist: latches (class), area"
+unit = "um2"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "uniquify.netlist.classes.clock_gate.cells"
+stage = "synth"
+label = "uniquify netlist: clock gates (class), cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "uniquify.netlist.classes.clock_gate.area_um2"
+stage = "synth"
+label = "uniquify netlist: clock gates (class), area"
+unit = "um2"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "uniquify.netlist.classes.logic.cells"
+stage = "synth"
+label = "uniquify netlist: logic cells (class), cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "uniquify.netlist.classes.logic.area_um2"
+stage = "synth"
+label = "uniquify netlist: logic cells (class), area"
+unit = "um2"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "uniquify.netlist.classes.other.cells"
+stage = "synth"
+label = "uniquify netlist: other cells (class), cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "uniquify.netlist.classes.other.area_um2"
+stage = "synth"
+label = "uniquify netlist: other cells (class), area"
+unit = "um2"
+digits = 1
+better = "none"
 
 [[metric]]
 key = "uniquify.netlist.largest_fanout"
@@ -1826,11 +2261,150 @@ change = { pct = 5 }
 [[metric]]
 key = "ties.netlist.logic_depth"
 stage = "synth"
-label = "ties netlist: logic depth"
+label = "ties netlist: logic depth, every cell a level"
 unit = ""
 digits = 0
 better = "lower"
 change = { pct = 5 }
+
+[[metric]]
+key = "ties.netlist.logic_depth_no_repeaters"
+stage = "synth"
+label = "ties netlist: logic depth, inverters and buffers not a level"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "ties.netlist.dead_cells"
+stage = "synth"
+label = "ties netlist: cells nothing reads (module ports no instance reads count as unread)"
+unit = ""
+digits = 0
+better = "lower"
+change = { abs = 1 }
+
+[[metric]]
+key = "ties.netlist.dead_area_um2"
+stage = "synth"
+label = "ties netlist: area of cells nothing reads (module ports no instance reads count as unread)"
+unit = "um2"
+digits = 1
+better = "lower"
+change = { abs = 1 }
+
+[[metric]]
+key = "ties.netlist.classes.inverter.cells"
+stage = "synth"
+label = "ties netlist: inverters (class), cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "ties.netlist.classes.inverter.area_um2"
+stage = "synth"
+label = "ties netlist: inverters (class), area"
+unit = "um2"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "ties.netlist.classes.buffer.cells"
+stage = "synth"
+label = "ties netlist: buffers (class), cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "ties.netlist.classes.buffer.area_um2"
+stage = "synth"
+label = "ties netlist: buffers (class), area"
+unit = "um2"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "ties.netlist.classes.flop.cells"
+stage = "synth"
+label = "ties netlist: flops (class), cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "ties.netlist.classes.flop.area_um2"
+stage = "synth"
+label = "ties netlist: flops (class), area"
+unit = "um2"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "ties.netlist.classes.latch.cells"
+stage = "synth"
+label = "ties netlist: latches (class), cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "ties.netlist.classes.latch.area_um2"
+stage = "synth"
+label = "ties netlist: latches (class), area"
+unit = "um2"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "ties.netlist.classes.clock_gate.cells"
+stage = "synth"
+label = "ties netlist: clock gates (class), cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "ties.netlist.classes.clock_gate.area_um2"
+stage = "synth"
+label = "ties netlist: clock gates (class), area"
+unit = "um2"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "ties.netlist.classes.logic.cells"
+stage = "synth"
+label = "ties netlist: logic cells (class), cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "ties.netlist.classes.logic.area_um2"
+stage = "synth"
+label = "ties netlist: logic cells (class), area"
+unit = "um2"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "ties.netlist.classes.other.cells"
+stage = "synth"
+label = "ties netlist: other cells (class), cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "ties.netlist.classes.other.area_um2"
+stage = "synth"
+label = "ties netlist: other cells (class), area"
+unit = "um2"
+digits = 1
+better = "none"
 
 [[metric]]
 key = "ties.netlist.largest_fanout"
@@ -1952,11 +2526,150 @@ change = { pct = 5 }
 [[metric]]
 key = "buffer.netlist.logic_depth"
 stage = "synth"
-label = "buffer netlist: logic depth"
+label = "buffer netlist: logic depth, every cell a level"
 unit = ""
 digits = 0
 better = "lower"
 change = { pct = 5 }
+
+[[metric]]
+key = "buffer.netlist.logic_depth_no_repeaters"
+stage = "synth"
+label = "buffer netlist: logic depth, inverters and buffers not a level"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "buffer.netlist.dead_cells"
+stage = "synth"
+label = "buffer netlist: cells nothing reads (module ports no instance reads count as unread)"
+unit = ""
+digits = 0
+better = "lower"
+change = { abs = 1 }
+
+[[metric]]
+key = "buffer.netlist.dead_area_um2"
+stage = "synth"
+label = "buffer netlist: area of cells nothing reads (module ports no instance reads count as unread)"
+unit = "um2"
+digits = 1
+better = "lower"
+change = { abs = 1 }
+
+[[metric]]
+key = "buffer.netlist.classes.inverter.cells"
+stage = "synth"
+label = "buffer netlist: inverters (class), cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "buffer.netlist.classes.inverter.area_um2"
+stage = "synth"
+label = "buffer netlist: inverters (class), area"
+unit = "um2"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "buffer.netlist.classes.buffer.cells"
+stage = "synth"
+label = "buffer netlist: buffers (class), cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "buffer.netlist.classes.buffer.area_um2"
+stage = "synth"
+label = "buffer netlist: buffers (class), area"
+unit = "um2"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "buffer.netlist.classes.flop.cells"
+stage = "synth"
+label = "buffer netlist: flops (class), cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "buffer.netlist.classes.flop.area_um2"
+stage = "synth"
+label = "buffer netlist: flops (class), area"
+unit = "um2"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "buffer.netlist.classes.latch.cells"
+stage = "synth"
+label = "buffer netlist: latches (class), cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "buffer.netlist.classes.latch.area_um2"
+stage = "synth"
+label = "buffer netlist: latches (class), area"
+unit = "um2"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "buffer.netlist.classes.clock_gate.cells"
+stage = "synth"
+label = "buffer netlist: clock gates (class), cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "buffer.netlist.classes.clock_gate.area_um2"
+stage = "synth"
+label = "buffer netlist: clock gates (class), area"
+unit = "um2"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "buffer.netlist.classes.logic.cells"
+stage = "synth"
+label = "buffer netlist: logic cells (class), cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "buffer.netlist.classes.logic.area_um2"
+stage = "synth"
+label = "buffer netlist: logic cells (class), area"
+unit = "um2"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "buffer.netlist.classes.other.cells"
+stage = "synth"
+label = "buffer netlist: other cells (class), cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "buffer.netlist.classes.other.area_um2"
+stage = "synth"
+label = "buffer netlist: other cells (class), area"
+unit = "um2"
+digits = 1
+better = "none"
 
 [[metric]]
 key = "buffer.netlist.largest_fanout"
@@ -2218,11 +2931,150 @@ change = { pct = 5 }
 [[metric]]
 key = "verilog.netlist.logic_depth"
 stage = "synth"
-label = "verilog netlist: logic depth"
+label = "verilog netlist: logic depth, every cell a level"
 unit = ""
 digits = 0
 better = "lower"
 change = { pct = 5 }
+
+[[metric]]
+key = "verilog.netlist.logic_depth_no_repeaters"
+stage = "synth"
+label = "verilog netlist: logic depth, inverters and buffers not a level"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "verilog.netlist.dead_cells"
+stage = "synth"
+label = "verilog netlist: cells nothing reads (module ports no instance reads count as unread)"
+unit = ""
+digits = 0
+better = "lower"
+change = { abs = 1 }
+
+[[metric]]
+key = "verilog.netlist.dead_area_um2"
+stage = "synth"
+label = "verilog netlist: area of cells nothing reads (module ports no instance reads count as unread)"
+unit = "um2"
+digits = 1
+better = "lower"
+change = { abs = 1 }
+
+[[metric]]
+key = "verilog.netlist.classes.inverter.cells"
+stage = "synth"
+label = "verilog netlist: inverters (class), cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "verilog.netlist.classes.inverter.area_um2"
+stage = "synth"
+label = "verilog netlist: inverters (class), area"
+unit = "um2"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "verilog.netlist.classes.buffer.cells"
+stage = "synth"
+label = "verilog netlist: buffers (class), cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "verilog.netlist.classes.buffer.area_um2"
+stage = "synth"
+label = "verilog netlist: buffers (class), area"
+unit = "um2"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "verilog.netlist.classes.flop.cells"
+stage = "synth"
+label = "verilog netlist: flops (class), cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "verilog.netlist.classes.flop.area_um2"
+stage = "synth"
+label = "verilog netlist: flops (class), area"
+unit = "um2"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "verilog.netlist.classes.latch.cells"
+stage = "synth"
+label = "verilog netlist: latches (class), cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "verilog.netlist.classes.latch.area_um2"
+stage = "synth"
+label = "verilog netlist: latches (class), area"
+unit = "um2"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "verilog.netlist.classes.clock_gate.cells"
+stage = "synth"
+label = "verilog netlist: clock gates (class), cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "verilog.netlist.classes.clock_gate.area_um2"
+stage = "synth"
+label = "verilog netlist: clock gates (class), area"
+unit = "um2"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "verilog.netlist.classes.logic.cells"
+stage = "synth"
+label = "verilog netlist: logic cells (class), cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "verilog.netlist.classes.logic.area_um2"
+stage = "synth"
+label = "verilog netlist: logic cells (class), area"
+unit = "um2"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "verilog.netlist.classes.other.cells"
+stage = "synth"
+label = "verilog netlist: other cells (class), cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "verilog.netlist.classes.other.area_um2"
+stage = "synth"
+label = "verilog netlist: other cells (class), area"
+unit = "um2"
+digits = 1
+better = "none"
 
 [[metric]]
 key = "verilog.netlist.largest_fanout"
@@ -3347,11 +4199,150 @@ better = "none"
 [[metric]]
 key = "repair.netlist.logic_depth"
 stage = "placement"
-label = "repair netlist: logic depth"
+label = "repair netlist: logic depth, every cell a level"
 unit = ""
 digits = 0
 better = "lower"
 change = { pct = 5 }
+
+[[metric]]
+key = "repair.netlist.logic_depth_no_repeaters"
+stage = "placement"
+label = "repair netlist: logic depth, inverters and buffers not a level"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair.netlist.dead_cells"
+stage = "placement"
+label = "repair netlist: cells nothing reads (module ports no instance reads count as unread)"
+unit = ""
+digits = 0
+better = "lower"
+change = { abs = 1 }
+
+[[metric]]
+key = "repair.netlist.dead_area_um2"
+stage = "placement"
+label = "repair netlist: area of cells nothing reads (module ports no instance reads count as unread)"
+unit = "um2"
+digits = 1
+better = "lower"
+change = { abs = 1 }
+
+[[metric]]
+key = "repair.netlist.classes.inverter.cells"
+stage = "placement"
+label = "repair netlist: inverters (class), cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair.netlist.classes.inverter.area_um2"
+stage = "placement"
+label = "repair netlist: inverters (class), area"
+unit = "um2"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "repair.netlist.classes.buffer.cells"
+stage = "placement"
+label = "repair netlist: buffers (class), cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair.netlist.classes.buffer.area_um2"
+stage = "placement"
+label = "repair netlist: buffers (class), area"
+unit = "um2"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "repair.netlist.classes.flop.cells"
+stage = "placement"
+label = "repair netlist: flops (class), cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair.netlist.classes.flop.area_um2"
+stage = "placement"
+label = "repair netlist: flops (class), area"
+unit = "um2"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "repair.netlist.classes.latch.cells"
+stage = "placement"
+label = "repair netlist: latches (class), cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair.netlist.classes.latch.area_um2"
+stage = "placement"
+label = "repair netlist: latches (class), area"
+unit = "um2"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "repair.netlist.classes.clock_gate.cells"
+stage = "placement"
+label = "repair netlist: clock gates (class), cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair.netlist.classes.clock_gate.area_um2"
+stage = "placement"
+label = "repair netlist: clock gates (class), area"
+unit = "um2"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "repair.netlist.classes.logic.cells"
+stage = "placement"
+label = "repair netlist: logic cells (class), cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair.netlist.classes.logic.area_um2"
+stage = "placement"
+label = "repair netlist: logic cells (class), area"
+unit = "um2"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "repair.netlist.classes.other.cells"
+stage = "placement"
+label = "repair netlist: other cells (class), cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair.netlist.classes.other.area_um2"
+stage = "placement"
+label = "repair netlist: other cells (class), area"
+unit = "um2"
+digits = 1
+better = "none"
 
 [[metric]]
 key = "repair.netlist.nets"
@@ -4366,11 +5357,150 @@ better = "none"
 [[metric]]
 key = "repair_legal.netlist.logic_depth"
 stage = "placement"
-label = "repair_legal netlist: logic depth"
+label = "repair_legal netlist: logic depth, every cell a level"
 unit = ""
 digits = 0
 better = "lower"
 change = { pct = 5 }
+
+[[metric]]
+key = "repair_legal.netlist.logic_depth_no_repeaters"
+stage = "placement"
+label = "repair_legal netlist: logic depth, inverters and buffers not a level"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_legal.netlist.dead_cells"
+stage = "placement"
+label = "repair_legal netlist: cells nothing reads (module ports no instance reads count as unread)"
+unit = ""
+digits = 0
+better = "lower"
+change = { abs = 1 }
+
+[[metric]]
+key = "repair_legal.netlist.dead_area_um2"
+stage = "placement"
+label = "repair_legal netlist: area of cells nothing reads (module ports no instance reads count as unread)"
+unit = "um2"
+digits = 1
+better = "lower"
+change = { abs = 1 }
+
+[[metric]]
+key = "repair_legal.netlist.classes.inverter.cells"
+stage = "placement"
+label = "repair_legal netlist: inverters (class), cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_legal.netlist.classes.inverter.area_um2"
+stage = "placement"
+label = "repair_legal netlist: inverters (class), area"
+unit = "um2"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "repair_legal.netlist.classes.buffer.cells"
+stage = "placement"
+label = "repair_legal netlist: buffers (class), cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_legal.netlist.classes.buffer.area_um2"
+stage = "placement"
+label = "repair_legal netlist: buffers (class), area"
+unit = "um2"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "repair_legal.netlist.classes.flop.cells"
+stage = "placement"
+label = "repair_legal netlist: flops (class), cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_legal.netlist.classes.flop.area_um2"
+stage = "placement"
+label = "repair_legal netlist: flops (class), area"
+unit = "um2"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "repair_legal.netlist.classes.latch.cells"
+stage = "placement"
+label = "repair_legal netlist: latches (class), cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_legal.netlist.classes.latch.area_um2"
+stage = "placement"
+label = "repair_legal netlist: latches (class), area"
+unit = "um2"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "repair_legal.netlist.classes.clock_gate.cells"
+stage = "placement"
+label = "repair_legal netlist: clock gates (class), cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_legal.netlist.classes.clock_gate.area_um2"
+stage = "placement"
+label = "repair_legal netlist: clock gates (class), area"
+unit = "um2"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "repair_legal.netlist.classes.logic.cells"
+stage = "placement"
+label = "repair_legal netlist: logic cells (class), cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_legal.netlist.classes.logic.area_um2"
+stage = "placement"
+label = "repair_legal netlist: logic cells (class), area"
+unit = "um2"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "repair_legal.netlist.classes.other.cells"
+stage = "placement"
+label = "repair_legal netlist: other cells (class), cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_legal.netlist.classes.other.area_um2"
+stage = "placement"
+label = "repair_legal netlist: other cells (class), area"
+unit = "um2"
+digits = 1
+better = "none"
 
 [[metric]]
 key = "repair_legal.netlist.nets"
@@ -6637,11 +7767,150 @@ better = "none"
 [[metric]]
 key = "repair_last.netlist.logic_depth"
 stage = "cts"
-label = "repair_last netlist: logic depth"
+label = "repair_last netlist: logic depth, every cell a level"
 unit = ""
 digits = 0
 better = "lower"
 change = { pct = 5 }
+
+[[metric]]
+key = "repair_last.netlist.logic_depth_no_repeaters"
+stage = "cts"
+label = "repair_last netlist: logic depth, inverters and buffers not a level"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_last.netlist.dead_cells"
+stage = "cts"
+label = "repair_last netlist: cells nothing reads (module ports no instance reads count as unread)"
+unit = ""
+digits = 0
+better = "lower"
+change = { abs = 1 }
+
+[[metric]]
+key = "repair_last.netlist.dead_area_um2"
+stage = "cts"
+label = "repair_last netlist: area of cells nothing reads (module ports no instance reads count as unread)"
+unit = "um2"
+digits = 1
+better = "lower"
+change = { abs = 1 }
+
+[[metric]]
+key = "repair_last.netlist.classes.inverter.cells"
+stage = "cts"
+label = "repair_last netlist: inverters (class), cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_last.netlist.classes.inverter.area_um2"
+stage = "cts"
+label = "repair_last netlist: inverters (class), area"
+unit = "um2"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "repair_last.netlist.classes.buffer.cells"
+stage = "cts"
+label = "repair_last netlist: buffers (class), cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_last.netlist.classes.buffer.area_um2"
+stage = "cts"
+label = "repair_last netlist: buffers (class), area"
+unit = "um2"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "repair_last.netlist.classes.flop.cells"
+stage = "cts"
+label = "repair_last netlist: flops (class), cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_last.netlist.classes.flop.area_um2"
+stage = "cts"
+label = "repair_last netlist: flops (class), area"
+unit = "um2"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "repair_last.netlist.classes.latch.cells"
+stage = "cts"
+label = "repair_last netlist: latches (class), cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_last.netlist.classes.latch.area_um2"
+stage = "cts"
+label = "repair_last netlist: latches (class), area"
+unit = "um2"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "repair_last.netlist.classes.clock_gate.cells"
+stage = "cts"
+label = "repair_last netlist: clock gates (class), cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_last.netlist.classes.clock_gate.area_um2"
+stage = "cts"
+label = "repair_last netlist: clock gates (class), area"
+unit = "um2"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "repair_last.netlist.classes.logic.cells"
+stage = "cts"
+label = "repair_last netlist: logic cells (class), cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_last.netlist.classes.logic.area_um2"
+stage = "cts"
+label = "repair_last netlist: logic cells (class), area"
+unit = "um2"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "repair_last.netlist.classes.other.cells"
+stage = "cts"
+label = "repair_last netlist: other cells (class), cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_last.netlist.classes.other.area_um2"
+stage = "cts"
+label = "repair_last netlist: other cells (class), area"
+unit = "um2"
+digits = 1
+better = "none"
 
 [[metric]]
 key = "repair_last.netlist.nets"
@@ -7130,11 +8399,150 @@ better = "none"
 [[metric]]
 key = "repair_again.netlist.logic_depth"
 stage = "cts"
-label = "repair_again netlist: logic depth"
+label = "repair_again netlist: logic depth, every cell a level"
 unit = ""
 digits = 0
 better = "lower"
 change = { pct = 5 }
+
+[[metric]]
+key = "repair_again.netlist.logic_depth_no_repeaters"
+stage = "cts"
+label = "repair_again netlist: logic depth, inverters and buffers not a level"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_again.netlist.dead_cells"
+stage = "cts"
+label = "repair_again netlist: cells nothing reads (module ports no instance reads count as unread)"
+unit = ""
+digits = 0
+better = "lower"
+change = { abs = 1 }
+
+[[metric]]
+key = "repair_again.netlist.dead_area_um2"
+stage = "cts"
+label = "repair_again netlist: area of cells nothing reads (module ports no instance reads count as unread)"
+unit = "um2"
+digits = 1
+better = "lower"
+change = { abs = 1 }
+
+[[metric]]
+key = "repair_again.netlist.classes.inverter.cells"
+stage = "cts"
+label = "repair_again netlist: inverters (class), cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_again.netlist.classes.inverter.area_um2"
+stage = "cts"
+label = "repair_again netlist: inverters (class), area"
+unit = "um2"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "repair_again.netlist.classes.buffer.cells"
+stage = "cts"
+label = "repair_again netlist: buffers (class), cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_again.netlist.classes.buffer.area_um2"
+stage = "cts"
+label = "repair_again netlist: buffers (class), area"
+unit = "um2"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "repair_again.netlist.classes.flop.cells"
+stage = "cts"
+label = "repair_again netlist: flops (class), cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_again.netlist.classes.flop.area_um2"
+stage = "cts"
+label = "repair_again netlist: flops (class), area"
+unit = "um2"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "repair_again.netlist.classes.latch.cells"
+stage = "cts"
+label = "repair_again netlist: latches (class), cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_again.netlist.classes.latch.area_um2"
+stage = "cts"
+label = "repair_again netlist: latches (class), area"
+unit = "um2"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "repair_again.netlist.classes.clock_gate.cells"
+stage = "cts"
+label = "repair_again netlist: clock gates (class), cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_again.netlist.classes.clock_gate.area_um2"
+stage = "cts"
+label = "repair_again netlist: clock gates (class), area"
+unit = "um2"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "repair_again.netlist.classes.logic.cells"
+stage = "cts"
+label = "repair_again netlist: logic cells (class), cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_again.netlist.classes.logic.area_um2"
+stage = "cts"
+label = "repair_again netlist: logic cells (class), area"
+unit = "um2"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "repair_again.netlist.classes.other.cells"
+stage = "cts"
+label = "repair_again netlist: other cells (class), cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_again.netlist.classes.other.area_um2"
+stage = "cts"
+label = "repair_again netlist: other cells (class), area"
+unit = "um2"
+digits = 1
+better = "none"
 
 [[metric]]
 key = "repair_again.netlist.nets"
@@ -7623,11 +9031,150 @@ better = "none"
 [[metric]]
 key = "repair_third.netlist.logic_depth"
 stage = "cts"
-label = "repair_third netlist: logic depth"
+label = "repair_third netlist: logic depth, every cell a level"
 unit = ""
 digits = 0
 better = "lower"
 change = { pct = 5 }
+
+[[metric]]
+key = "repair_third.netlist.logic_depth_no_repeaters"
+stage = "cts"
+label = "repair_third netlist: logic depth, inverters and buffers not a level"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_third.netlist.dead_cells"
+stage = "cts"
+label = "repair_third netlist: cells nothing reads (module ports no instance reads count as unread)"
+unit = ""
+digits = 0
+better = "lower"
+change = { abs = 1 }
+
+[[metric]]
+key = "repair_third.netlist.dead_area_um2"
+stage = "cts"
+label = "repair_third netlist: area of cells nothing reads (module ports no instance reads count as unread)"
+unit = "um2"
+digits = 1
+better = "lower"
+change = { abs = 1 }
+
+[[metric]]
+key = "repair_third.netlist.classes.inverter.cells"
+stage = "cts"
+label = "repair_third netlist: inverters (class), cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_third.netlist.classes.inverter.area_um2"
+stage = "cts"
+label = "repair_third netlist: inverters (class), area"
+unit = "um2"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "repair_third.netlist.classes.buffer.cells"
+stage = "cts"
+label = "repair_third netlist: buffers (class), cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_third.netlist.classes.buffer.area_um2"
+stage = "cts"
+label = "repair_third netlist: buffers (class), area"
+unit = "um2"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "repair_third.netlist.classes.flop.cells"
+stage = "cts"
+label = "repair_third netlist: flops (class), cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_third.netlist.classes.flop.area_um2"
+stage = "cts"
+label = "repair_third netlist: flops (class), area"
+unit = "um2"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "repair_third.netlist.classes.latch.cells"
+stage = "cts"
+label = "repair_third netlist: latches (class), cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_third.netlist.classes.latch.area_um2"
+stage = "cts"
+label = "repair_third netlist: latches (class), area"
+unit = "um2"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "repair_third.netlist.classes.clock_gate.cells"
+stage = "cts"
+label = "repair_third netlist: clock gates (class), cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_third.netlist.classes.clock_gate.area_um2"
+stage = "cts"
+label = "repair_third netlist: clock gates (class), area"
+unit = "um2"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "repair_third.netlist.classes.logic.cells"
+stage = "cts"
+label = "repair_third netlist: logic cells (class), cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_third.netlist.classes.logic.area_um2"
+stage = "cts"
+label = "repair_third netlist: logic cells (class), area"
+unit = "um2"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "repair_third.netlist.classes.other.cells"
+stage = "cts"
+label = "repair_third netlist: other cells (class), cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_third.netlist.classes.other.area_um2"
+stage = "cts"
+label = "repair_third netlist: other cells (class), area"
+unit = "um2"
+digits = 1
+better = "none"
 
 [[metric]]
 key = "repair_third.netlist.nets"
@@ -8116,11 +9663,150 @@ better = "none"
 [[metric]]
 key = "repair_fourth.netlist.logic_depth"
 stage = "cts"
-label = "repair_fourth netlist: logic depth"
+label = "repair_fourth netlist: logic depth, every cell a level"
 unit = ""
 digits = 0
 better = "lower"
 change = { pct = 5 }
+
+[[metric]]
+key = "repair_fourth.netlist.logic_depth_no_repeaters"
+stage = "cts"
+label = "repair_fourth netlist: logic depth, inverters and buffers not a level"
+unit = ""
+digits = 0
+better = "lower"
+change = { pct = 5 }
+
+[[metric]]
+key = "repair_fourth.netlist.dead_cells"
+stage = "cts"
+label = "repair_fourth netlist: cells nothing reads (module ports no instance reads count as unread)"
+unit = ""
+digits = 0
+better = "lower"
+change = { abs = 1 }
+
+[[metric]]
+key = "repair_fourth.netlist.dead_area_um2"
+stage = "cts"
+label = "repair_fourth netlist: area of cells nothing reads (module ports no instance reads count as unread)"
+unit = "um2"
+digits = 1
+better = "lower"
+change = { abs = 1 }
+
+[[metric]]
+key = "repair_fourth.netlist.classes.inverter.cells"
+stage = "cts"
+label = "repair_fourth netlist: inverters (class), cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_fourth.netlist.classes.inverter.area_um2"
+stage = "cts"
+label = "repair_fourth netlist: inverters (class), area"
+unit = "um2"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "repair_fourth.netlist.classes.buffer.cells"
+stage = "cts"
+label = "repair_fourth netlist: buffers (class), cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_fourth.netlist.classes.buffer.area_um2"
+stage = "cts"
+label = "repair_fourth netlist: buffers (class), area"
+unit = "um2"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "repair_fourth.netlist.classes.flop.cells"
+stage = "cts"
+label = "repair_fourth netlist: flops (class), cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_fourth.netlist.classes.flop.area_um2"
+stage = "cts"
+label = "repair_fourth netlist: flops (class), area"
+unit = "um2"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "repair_fourth.netlist.classes.latch.cells"
+stage = "cts"
+label = "repair_fourth netlist: latches (class), cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_fourth.netlist.classes.latch.area_um2"
+stage = "cts"
+label = "repair_fourth netlist: latches (class), area"
+unit = "um2"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "repair_fourth.netlist.classes.clock_gate.cells"
+stage = "cts"
+label = "repair_fourth netlist: clock gates (class), cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_fourth.netlist.classes.clock_gate.area_um2"
+stage = "cts"
+label = "repair_fourth netlist: clock gates (class), area"
+unit = "um2"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "repair_fourth.netlist.classes.logic.cells"
+stage = "cts"
+label = "repair_fourth netlist: logic cells (class), cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_fourth.netlist.classes.logic.area_um2"
+stage = "cts"
+label = "repair_fourth netlist: logic cells (class), area"
+unit = "um2"
+digits = 1
+better = "none"
+
+[[metric]]
+key = "repair_fourth.netlist.classes.other.cells"
+stage = "cts"
+label = "repair_fourth netlist: other cells (class), cells"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "repair_fourth.netlist.classes.other.area_um2"
+stage = "cts"
+label = "repair_fourth netlist: other cells (class), area"
+unit = "um2"
+digits = 1
+better = "none"
 
 [[metric]]
 key = "repair_fourth.netlist.nets"

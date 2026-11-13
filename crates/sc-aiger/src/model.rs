@@ -143,6 +143,35 @@ fn n32(n: usize) -> u32 {
 }
 
 impl Aig {
+    /// The longest path of AND gates, from the inputs and latches to the outputs and the
+    /// next-state literals of the latches: 0 for an AIG without a gate. The cost is linear in
+    /// the gates (a copy in binary order first when the numbering is another).
+    #[must_use]
+    pub fn levels(&self) -> u32 {
+        let sorted;
+        let aig = if self.is_binary_order() {
+            self
+        } else {
+            sorted = self.reencode();
+            &sorted
+        };
+        let mut lvl = vec![0u32; aig.max_var as usize + 1];
+        let at = |lvl: &[u32], lit: u32| lvl.get((lit >> 1) as usize).copied().unwrap_or(0);
+        for g in &aig.ands {
+            let v = 1 + at(&lvl, g.rhs0).max(at(&lvl, g.rhs1));
+            if let Some(slot) = lvl.get_mut((g.lhs >> 1) as usize) {
+                *slot = v;
+            }
+        }
+        aig.outputs
+            .iter()
+            .copied()
+            .chain(aig.latches.iter().map(|l| l.next))
+            .map(|l| at(&lvl, l))
+            .max()
+            .unwrap_or(0)
+    }
+
     /// Whether the numbering is the one the binary form needs: inputs `2..=2I`, latches
     /// next, then the ANDs in file order, with `max_var = I + L + A` and `lhs > rhs0 >=
     /// rhs1`.

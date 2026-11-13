@@ -198,6 +198,8 @@ fn maps_commits_and_undoes() {
     assert_eq!(out["gates"], 2, "{out}");
     assert_eq!(out["cells"], 3);
     assert_eq!(out["by_cell"]["sky130_fd_sc_hd__dfxtp_1"], 1);
+    // The XOR is three ANDs, two levels, and the AND beside it one.
+    assert_eq!(out["aig_levels"], 2);
     assert!(out["seq_area_um2"].as_f64().unwrap() > 0.0);
     assert!(out["area_um2"].as_f64().unwrap() > out["seq_area_um2"].as_f64().unwrap());
     assert_eq!(live_modules(&c), 1);
@@ -1651,4 +1653,48 @@ fn a_gain_map_is_the_same_at_any_thread_count() {
     };
     let first = sc_kernel::pool(1).unwrap().install(run);
     assert_eq!(sc_kernel::pool(8).unwrap().install(run), first);
+}
+
+/// `leaf` is a flop on `a ^ b`; `top` has two instances of it in series and no cell of its own.
+fn design_with_two_leaves() -> BitIr {
+    let mut ir = BitIr::new();
+    let leaf = ir.add_module("leaf");
+    let clk = ir.add_input(leaf, "clk", 0).unwrap();
+    let a = ir.add_input(leaf, "a", 0).unwrap();
+    let b = ir.add_input(leaf, "b", 0).unwrap();
+    let x = ir.xor(leaf, a, b, None).unwrap();
+    let spec = DffSpec {
+        clk,
+        d: x,
+        en: None,
+        async_ctrl: None,
+        sync_ctrl: None,
+    };
+    let (_, q) = ir.dff(leaf, spec, "q", None).unwrap();
+    ir.add_output(leaf, "y", 0, q).unwrap();
+    let top = ir.add_module("top");
+    let clk = ir.add_input(top, "clk", 0).unwrap();
+    let a = ir.add_input(top, "a", 0).unwrap();
+    let b = ir.add_input(top, "b", 0).unwrap();
+    let (_, o1) = ir.inst(top, leaf, "u1", &[clk, a, b]).unwrap();
+    let (_, o2) = ir.inst(top, leaf, "u2", &[clk, o1[0], b]).unwrap();
+    ir.add_output(top, "y", 0, o2[0]).unwrap();
+    ir
+}
+
+/// `area_um2` counts each module once and `netlist.area_um2` every instance: the leaf is the
+/// only module with cells and it is instantiated twice. The AIG levels are those of one module.
+#[test]
+fn the_area_of_a_repeated_module_counts_once_and_per_instance() {
+    let reg = registry();
+    let mut c = ctx(&reg, true, Some(design_with_two_leaves()));
+    let out = call(&reg, &mut c).unwrap();
+    assert_eq!(out["modules"], 2);
+    assert_eq!(out["instances"], 2);
+    let once = out["area_um2"].as_f64().unwrap();
+    let weighted = out["netlist"]["area_um2"].as_f64().unwrap();
+    assert!(once > 0.0);
+    assert!((weighted - 2.0 * once).abs() < 1e-9, "{weighted} {once}");
+    assert_eq!(out["netlist"]["cells"], 2 * out["cells"].as_u64().unwrap());
+    assert_eq!(out["aig_levels"], 2);
 }
