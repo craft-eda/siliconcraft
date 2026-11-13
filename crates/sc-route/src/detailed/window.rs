@@ -54,6 +54,10 @@ pub(super) struct Prices {
     pub short: u64,
     pub space: u64,
     pub gap: u64,
+    /// The factor of every conflict with a shape that cannot be routed again in the window (a
+    /// fixed shape, a net outside the clip, an access via that breaks a rule): 1 outside the end
+    /// game (`ggFixedShapeCost_` against `ggDRCCost_` in the reference).
+    pub fixed: u64,
     /// The price of a notch inside a path (`gap_hops`): twice the price of a spacing violation,
     /// as an edge that breaks a forbidden length costs twice the rule price.
     pub hop: u64,
@@ -82,6 +86,7 @@ impl Prices {
             short: u64::from(o.short_cost) * 16,
             space: u64::from(o.spacing_cost) * 16,
             gap: u64::from(o.gap_cost) * 16,
+            fixed: 1,
             hop: Prices::hop_of(u64::from(o.spacing_cost) * 16),
             min_area: u64::from(o.min_area_cost) * 16,
             outside: u64::from(o.outside_guide),
@@ -667,7 +672,13 @@ impl NetView<'_> {
 
     #[inline]
     fn conflict(&self, m: u32, price: u64) -> u64 {
-        if m == EMPTY || m == self.me { 0 } else { price }
+        fixed_cost(m, self.me, price, self.prices.fixed)
+    }
+
+    /// The price of a via site that breaks a rule against a shape that cannot move.
+    #[inline]
+    fn blocked_via(&self) -> u64 {
+        self.prices.short.saturating_mul(self.prices.fixed)
     }
 
     /// The state at `to_c` of a step along the line from a node reached by `run`, whose area
@@ -911,7 +922,7 @@ impl SearchGraph for NetView<'_> {
                 if j >= r.0 && j < r.1 && d >= r.2 && d < r.3 && usable(&self.g.grids[l + 1], j) {
                     let mut cost = self.prices.via + self.overhead(l, i, c, ke);
                     if !self.g.via_ok(node) {
-                        cost += self.prices.short;
+                        cost += self.blocked_via();
                     }
                     cost += self.conflict(marks.via_short[node], self.prices.short);
                     cost += self.conflict(marks.via_space[node], self.prices.space);
@@ -944,7 +955,7 @@ impl SearchGraph for NetView<'_> {
                     let site = below.node(j, d) as usize;
                     let mut cost = self.prices.via + self.overhead(l, i, c, ke);
                     if !self.g.via_ok(site) {
-                        cost += self.prices.short;
+                        cost += self.blocked_via();
                     }
                     cost += self.conflict(marks.via_short[site], self.prices.short);
                     cost += self.conflict(marks.via_space[site], self.prices.space);
@@ -1126,6 +1137,18 @@ pub(super) fn touches(a: Rect, b: Rect) -> bool {
     a.lo.x <= b.hi.x && b.lo.x <= a.hi.x && a.lo.y <= b.hi.y && b.lo.y <= a.hi.y
 }
 
+/// The price of a conflict with the mark `m` for net `me`: none for the net's own metal, `fixed`
+/// times `price` for a shape that blocks every net.
+fn fixed_cost(m: u32, me: u32, price: u64, fixed: u64) -> u64 {
+    if m == EMPTY || m == me {
+        0
+    } else if m == MANY {
+        price.saturating_mul(fixed)
+    } else {
+        price
+    }
+}
+
 /// The net of a shape, or `MANY` for one that blocks every net.
 fn owner_mark(o: Owner) -> u32 {
     match o {
@@ -1136,15 +1159,28 @@ fn owner_mark(o: Owner) -> u32 {
 
 /// Marks what the polygons of `engine` within `q` do to the graph: every maximal rectangle of a
 /// routing layer and of the cut layer above it, with its owner.
-pub(super) fn mark_engine(graph: &mut WindowGraph, kit: &Kit<'_>, engine: &Engine, q: Rect) {
+///
+/// With `movable` (net ids, sorted) a net that is not in it blocks every net, like a fixed shape:
+/// the nets of an end-game clip that cannot be routed again there.
+pub(super) fn mark_engine(
+    graph: &mut WindowGraph,
+    kit: &Kit<'_>,
+    engine: &Engine,
+    q: Rect,
+    movable: Option<&[u32]>,
+) {
+    let mark = |o: Owner| match (o, movable) {
+        (Owner::Net(n), Some(m)) if m.binary_search(&n).is_err() => MANY,
+        _ => owner_mark(o),
+    };
     for (l, info) in kit.layers.iter().enumerate() {
         for (p, _, piece) in engine.maxrects(info.lib, q) {
-            let owner = owner_mark(engine.polys[p as usize].owner);
+            let owner = mark(engine.polys[p as usize].owner);
             graph.mark_metal(kit, l, piece.rect, owner);
         }
         if let Some(pair) = kit.pairs.get(l) {
             for (p, _, piece) in engine.maxrects(pair.cut_lib, q) {
-                let owner = owner_mark(engine.polys[p as usize].owner);
+                let owner = mark(engine.polys[p as usize].owner);
                 graph.mark_cut(kit, l, piece.rect, owner);
             }
         }
@@ -1391,7 +1427,7 @@ pub(super) fn route_window(
     // Marks of what is already there: fixed shapes and access vias, then the earlier windows and
     // the crossings. The order does not change a mark.
     let q = cx.reach;
-    mark_engine(&mut graph, kit, cx.local, q);
+    mark_engine(&mut graph, kit, cx.local, q, None);
     debug_assert!(
         cx.local.escaped().is_empty(),
         "a mark read beyond the cover of the window engine"
@@ -2567,7 +2603,7 @@ fn pad_marks(router: &Router<'_>, me: u32, n: u32, own_gap: bool) -> u64 {
     let marks = &g.marks;
     let mut worst = 0;
     let mut one = |at: usize| {
-        let cost = |m: u32, price: u64| if m == EMPTY || m == me { 0 } else { price };
+        let cost = |m: u32, price: u64| fixed_cost(m, me, price, router.prices.fixed);
         worst = worst.max(
             cost(marks.wire_short[at], router.prices.short)
                 + cost(marks.wire_space[at], router.prices.space),
@@ -2578,7 +2614,7 @@ fn pad_marks(router: &Router<'_>, me: u32, n: u32, own_gap: bool) -> u64 {
         one(node - 1);
     }
     // The pad is a via pad at the node: its short, spacing and same-net gap marks.
-    let cost = |m: u32, price: u64| if m == EMPTY || m == me { 0 } else { price };
+    let cost = |m: u32, price: u64| fixed_cost(m, me, price, router.prices.fixed);
     worst
         + cost(marks.via_short[node], router.prices.short)
         + cost(marks.via_space[node], router.prices.space)
@@ -2966,6 +3002,17 @@ pub(super) fn via_pad(input: &DetailedInput, via: u32, lib: u16, at: Point) -> O
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_conflict_with_a_shape_that_blocks_every_net_costs_the_fixed_factor_and_one_with_a_net_once()
+     {
+        use super::{super::graph::MANY, fixed_cost};
+        assert_eq!(fixed_cost(EMPTY, 5, 64, 10), 0);
+        assert_eq!(fixed_cost(5, 5, 64, 10), 0, "its own metal is free");
+        assert_eq!(fixed_cost(7, 5, 64, 10), 64, "another net");
+        assert_eq!(fixed_cost(MANY, 5, 64, 10), 640, "a fixed shape");
+        assert_eq!(fixed_cost(MANY, 5, 64, 1), 64, "the search");
+    }
+
     use sc_core::geom::{Point, Rect};
     use sc_db::library::{EolEndToEnd, EolSpacing, Layer, LayerKind, LayerRules};
     use sc_drc::Tech;
@@ -3295,6 +3342,7 @@ mod tests {
             prices: Prices {
                 via: 16,
                 short: 64,
+                fixed: 1,
                 space: SPACE,
                 gap: 16,
                 hop: 2 * SPACE,
@@ -4305,6 +4353,7 @@ mod tests {
             prices: Prices {
                 via: 4,
                 short: 64,
+                fixed: 1,
                 space: 16,
                 gap: 16,
                 hop: 2 * SPACE,
