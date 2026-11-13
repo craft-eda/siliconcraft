@@ -18,6 +18,7 @@ pub(crate) mod floorplan;
 pub mod flow;
 pub mod grid;
 pub mod help;
+pub mod hier;
 pub(crate) mod hierarchy;
 pub mod inspect;
 pub(crate) mod io;

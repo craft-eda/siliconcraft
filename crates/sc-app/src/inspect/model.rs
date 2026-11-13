@@ -319,6 +319,120 @@ pub const FIELDS: &[FieldDef] = &[
         FieldType::Dbu,
         "With `diagonal`: the distance found along y.",
     ),
+    f(
+        Kind::HierNode,
+        "node",
+        FieldType::Int,
+        "The number of the node in the recorded hierarchy: the row of the instance tree, depth first, 0 is the top.",
+    ),
+    f(
+        Kind::HierNode,
+        "name",
+        FieldType::Text,
+        "The instance name in its parent (the module name for the top).",
+    ),
+    f(
+        Kind::HierNode,
+        "module",
+        FieldType::Text,
+        "The module the instance was of when the design was flattened.",
+    ),
+    f(
+        Kind::HierNode,
+        "path",
+        FieldType::Text,
+        "The path of instance names from the top, joined with `/`; empty for the top.",
+    ),
+    f(
+        Kind::HierNode,
+        "depth",
+        FieldType::Int,
+        "The level of the node: 0 for the top.",
+    ),
+    f(
+        Kind::HierNode,
+        "parent",
+        FieldType::Int,
+        "The node of the parent; absent for the top.",
+    ),
+    f(
+        Kind::HierNode,
+        "children",
+        FieldType::Int,
+        "The number of nodes directly below.",
+    ),
+    f(
+        Kind::HierNode,
+        "cells",
+        FieldType::Int,
+        "The cells of the subtree, macros included.",
+    ),
+    f(
+        Kind::HierNode,
+        "macros",
+        FieldType::Int,
+        "The cells of the subtree whose master is a block.",
+    ),
+    f(
+        Kind::HierNode,
+        "area",
+        FieldType::Text,
+        "The area of the cells of the subtree in square microns.",
+    ),
+    f(
+        Kind::HierNode,
+        "share",
+        FieldType::Text,
+        "The area of the subtree as a share of the whole design, in percent.",
+    ),
+    f(
+        Kind::HierNode,
+        "area_seq",
+        FieldType::Text,
+        "The area of the cells of the subtree that hold state, in square microns.",
+    ),
+    f(
+        Kind::HierNode,
+        "area_comb",
+        FieldType::Text,
+        "The area of the cells of the subtree that are neither state nor buffers, in square microns.",
+    ),
+    f(
+        Kind::HierNode,
+        "area_buf",
+        FieldType::Text,
+        "The area of the buffers and inverters of the subtree, in square microns.",
+    ),
+    f(
+        Kind::HierNode,
+        "bbox",
+        FieldType::Text,
+        "The box `x0 y0 x1 y1` in DBU of the placed cells of the subtree; absent when none is placed.",
+    ),
+    f(
+        Kind::HierNode,
+        "utilisation",
+        FieldType::Text,
+        "The area of the cells of the subtree as a share of the area of their box, in percent; absent when none is placed.",
+    ),
+    f(
+        Kind::HierNode,
+        "colour",
+        FieldType::Int,
+        "The hue (0 to 11) the node is drawn in, its own or inherited; absent when uncoloured. `view.colour` sets it.",
+    ),
+    f(
+        Kind::HierNode,
+        "colour_from",
+        FieldType::Int,
+        "The node whose colour the node shows; the node itself for an own colour; absent when uncoloured.",
+    ),
+    f(
+        Kind::HierNode,
+        "matched",
+        FieldType::Bool,
+        "In a page of `design.find` with a name pattern: `true` for a node that matches, `false` for an ancestor listed to keep the path to a match.",
+    ),
 ];
 
 /// What every object has, whatever its kind: the base properties of `design.object` and the items
@@ -327,7 +441,7 @@ pub const BASE: &[(&str, &str, &str)] = &[
     (
         "kind",
         "text",
-        "`module`, `instance`, `net`, `pin`, `port`, `ctree_node` or `marker`.",
+        "`module`, `instance`, `net`, `pin`, `port`, `ctree_node`, `marker` or `hier_node`.",
     ),
     (
         "id",
@@ -342,7 +456,7 @@ pub const BASE: &[(&str, &str, &str)] = &[
     (
         "ref",
         "text",
-        "The typed reference of the object: `inst:`, `net:`, `pin:`, `port:`, `module:`, `ctree:` or `marker:` and the name.",
+        "The typed reference of the object: `inst:`, `net:`, `pin:`, `port:`, `module:`, `ctree:`, `marker:` or `hier:` and the name.",
     ),
     (
         "rect",
@@ -373,7 +487,7 @@ pub const KINDS: [Kind; 5] = [
 ];
 
 /// Every kind: those of the name index and the kinds that have their own record.
-pub const ALL_KINDS: [Kind; 7] = [
+pub const ALL_KINDS: [Kind; 8] = [
     Kind::Module,
     Kind::Instance,
     Kind::Net,
@@ -381,6 +495,7 @@ pub const ALL_KINDS: [Kind; 7] = [
     Kind::Port,
     Kind::CtreeNode,
     Kind::Marker,
+    Kind::HierNode,
 ];
 
 /// The order in which `design.find` lists the objects of a kind.
@@ -392,6 +507,9 @@ pub fn order_of(kind: Kind) -> &'static str {
         }
         Kind::Marker => {
             "In the order of the rule check: by layer, then rectangle, rule kind and owners. `under` names the check, `drc:<scope>`."
+        }
+        Kind::HierNode => {
+            "In the order of the hierarchy: a parent before its children, the children of a node in the order of the record; with a name pattern, the matches with the ancestors that lead to them."
         }
         _ => "By full name in byte order.",
     }
@@ -408,6 +526,7 @@ pub fn prefix(kind: Kind) -> &'static str {
         Kind::Port => "port",
         Kind::CtreeNode => "ctree",
         Kind::Marker => "marker",
+        Kind::HierNode => "hier",
     }
 }
 
@@ -457,7 +576,7 @@ pub fn live(d: &Design, kind: Kind, id: u32) -> bool {
                 && module_live(d, d.ports.module.get(id).raw())
         }
         // A node or a marker is not a row of a table; see `ctree.rs` and `markers.rs`.
-        Kind::CtreeNode | Kind::Marker => false,
+        Kind::CtreeNode | Kind::Marker | Kind::HierNode => false,
     }
 }
 
@@ -470,7 +589,7 @@ pub fn rows(d: &Design, kind: Kind) -> u32 {
         Kind::Net => d.nets.len(),
         Kind::Pin => d.pins.len(),
         Kind::Port => d.ports.len(),
-        Kind::CtreeNode | Kind::Marker => 0,
+        Kind::CtreeNode | Kind::Marker | Kind::HierNode => 0,
     }
 }
 
@@ -483,7 +602,7 @@ pub fn name_of(d: &Design, kind: Kind, id: u32) -> String {
         Kind::Net => net_name(d, NetId::new(id)),
         Kind::Pin => obj_name(d, Obj::Pin(PinId::new(id))),
         Kind::Port => obj_name(d, Obj::Port(PortId::new(id))),
-        Kind::CtreeNode | Kind::Marker => String::new(),
+        Kind::CtreeNode | Kind::Marker | Kind::HierNode => String::new(),
     }
 }
 

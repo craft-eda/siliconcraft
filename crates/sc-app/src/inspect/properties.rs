@@ -129,6 +129,9 @@ pub fn properties(d: &Design, kind: Kind, id: u32, limits: &Limits) -> Result<Pr
         Kind::Marker => Err(super::invalid(
             "a marker is asked for by its reference, `marker:<scope>/<n>`",
         )),
+        Kind::HierNode => Err(super::invalid(
+            "a hierarchy node is asked for by its reference, `hier:<node>`",
+        )),
         Kind::Instance => instance(d, id, limits),
         Kind::Module => {
             if !module_live(d, id) {

@@ -100,6 +100,9 @@ pub struct Env {
     /// the first query that needs a name. A session leaves it `None` and a command builds the
     /// index for its call.
     pub object_index: Option<Arc<dyn Any + Send + Sync>>,
+    /// The hierarchy state of a served view: an `Arc<sc_app::hier::ViewHier>` (the index of the
+    /// recorded hierarchy, built once, and the colours and selection). A session leaves it `None`.
+    pub hier: Option<Arc<dyn Any + Send + Sync>>,
     /// The step's folder for worker job directories. It exists while the step runs.
     pub scratch: Option<PathBuf>,
 }

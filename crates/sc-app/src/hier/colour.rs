@@ -1,0 +1,328 @@
+//! The colours and the selection of the hierarchy of one view: pure state and the operations on
+//! it, and the store that the server keeps per content id.
+//!
+//! A hierarchy is drawn in its own colour, else in that of its nearest coloured ancestor, else
+//! uncoloured; a deeper colour wins. The state is a map from node to colour slot (0 to 11, the 12
+//! hues of the palette) with a hidden flag, and the selected nodes. Its digest names the tile group
+//! `hier-<digest>`, so a tile never stands for two contents. The store keeps the current state, a
+//! version that changes with it and the last [`RECENT`] states by digest, so tiles in flight for an
+//! older state are still served.
+
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::{Arc, OnceLock};
+
+use sc_api::diag::Diagnostic;
+use sc_tiles::hier::{DIMMED, SELECTED};
+
+use super::index::{HierIndex, Sort};
+use crate::codes::INSPECT_INVALID;
+
+/// The hues of the palette.
+pub const SLOTS: u8 = 12;
+/// The states the store keeps besides the current one.
+pub const RECENT: usize = 8;
+
+/// The colour of one node.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Colour {
+    /// The hue, 0 to 11.
+    pub slot: u8,
+    /// A hidden colour draws its cells uncoloured.
+    pub hidden: bool,
+}
+
+/// The colours and the selection.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ColourState {
+    /// Own colours by node.
+    pub colours: BTreeMap<u32, Colour>,
+    /// The selected nodes.
+    pub selection: BTreeSet<u32>,
+}
+
+/// What `view.colour` does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Op {
+    /// The state as it is.
+    Get,
+    /// Colour `node` with `slot`.
+    Set(u32, u8),
+    /// Colour the children of `node`, the hues their siblings do not use first.
+    Children(u32),
+    /// Clear all colours, then colour every node at the depth.
+    Depth(u32),
+    /// Clear the colour of `node`.
+    Clear(u32),
+    /// Clear the colours below `node`.
+    ClearBelow(u32),
+    /// Clear every colour.
+    ClearAll,
+    /// Show or hide the colour of `node`.
+    Visible(u32, bool),
+}
+
+fn invalid(m: impl Into<String>) -> Diagnostic {
+    Diagnostic::new(INSPECT_INVALID, m.into())
+}
+
+impl ColourState {
+    /// The state after `op` on the hierarchy `h`.
+    ///
+    /// # Errors
+    /// `APP1415` for a node that is not in the hierarchy, a slot above 11, a node without
+    /// children, or a depth the hierarchy does not reach.
+    pub fn apply(&self, h: &HierIndex, op: Op) -> Result<ColourState, Diagnostic> {
+        let mut s = self.clone();
+        let node = |n: u32| {
+            if n < h.len() {
+                Ok(n)
+            } else {
+                Err(invalid(format!(
+                    "the hierarchy has {} nodes, no node {n}",
+                    h.len()
+                )))
+            }
+        };
+        match op {
+            Op::Get => {}
+            Op::Set(n, slot) => {
+                node(n)?;
+                if slot >= SLOTS {
+                    return Err(invalid(format!("the palette has {SLOTS} colours, no slot {slot}")));
+                }
+                let hidden = s.colours.get(&n).is_some_and(|c| c.hidden);
+                s.colours.insert(n, Colour { slot, hidden });
+            }
+            Op::Children(n) => {
+                node(n)?;
+                let kids = h.children(n, Sort::Area);
+                if kids.is_empty() {
+                    return Err(invalid("the node has no children to colour"));
+                }
+                let mut used = [0u32; SLOTS as usize];
+                for k in kids {
+                    if let Some(c) = s.colours.get(k) {
+                        used[usize::from(c.slot)] += 1;
+                    }
+                }
+                // The children without an own colour take the least used hue first, the lowest
+                // index among equals; with more children than hues the hues repeat.
+                for &k in kids {
+                    if s.colours.contains_key(&k) {
+                        continue;
+                    }
+                    let slot = (0..SLOTS).min_by_key(|i| used[usize::from(*i)]).unwrap_or(0);
+                    used[usize::from(slot)] += 1;
+                    s.colours.insert(k, Colour { slot, hidden: false });
+                }
+            }
+            Op::Depth(depth) => {
+                if depth == 0 || depth >= h.levels() {
+                    return Err(invalid(format!(
+                        "the hierarchy has levels 1 to {}, not {depth}",
+                        h.levels() - 1
+                    )));
+                }
+                s.colours.clear();
+                // Tree order by area: the largest hierarchies take the first hues.
+                let mut at = vec![0u32];
+                for _ in 0..depth {
+                    at = at
+                        .iter()
+                        .flat_map(|&p| h.children(p, Sort::Area).iter().copied())
+                        .collect();
+                }
+                for (i, n) in at.into_iter().enumerate() {
+                    s.colours.insert(
+                        n,
+                        Colour {
+                            slot: (i % usize::from(SLOTS)) as u8,
+                            hidden: false,
+                        },
+                    );
+                }
+            }
+            Op::Clear(n) => {
+                node(n)?;
+                s.colours.remove(&n);
+            }
+            Op::ClearBelow(n) => {
+                node(n)?;
+                let end = h.end(n);
+                s.colours.retain(|k, _| !(*k > n && *k < end));
+            }
+            Op::ClearAll => s.colours.clear(),
+            Op::Visible(n, on) => {
+                node(n)?;
+                match s.colours.get_mut(&n) {
+                    Some(c) => c.hidden = !on,
+                    None => return Err(invalid("the node has no colour of its own")),
+                }
+            }
+        }
+        Ok(s)
+    }
+
+    /// The selection after a change: `Some(nodes)` replaces it (or adds to it with `add`), `None`
+    /// clears it.
+    ///
+    /// # Errors
+    /// `APP1415` for a node that is not in the hierarchy.
+    pub fn select(
+        &self,
+        h: &HierIndex,
+        nodes: Option<&[u32]>,
+        add: bool,
+    ) -> Result<ColourState, Diagnostic> {
+        let mut s = self.clone();
+        let Some(nodes) = nodes else {
+            s.selection.clear();
+            return Ok(s);
+        };
+        if let Some(n) = nodes.iter().find(|n| **n >= h.len()) {
+            return Err(invalid(format!(
+                "the hierarchy has {} nodes, no node {n}",
+                h.len()
+            )));
+        }
+        if !add {
+            s.selection.clear();
+        }
+        for &n in nodes {
+            // A second pick of a selected node takes it out, as a toggle of an added pick.
+            if add && !s.selection.insert(n) {
+                s.selection.remove(&n);
+            } else if !add {
+                s.selection.insert(n);
+            }
+        }
+        Ok(s)
+    }
+
+    /// The node whose colour `n` shows: itself or the nearest coloured ancestor.
+    #[must_use]
+    pub fn source(&self, h: &HierIndex, n: u32) -> Option<u32> {
+        let mut at = Some(n);
+        while let Some(a) = at {
+            if self.colours.contains_key(&a) {
+                return Some(a);
+            }
+            at = h.parent(a);
+        }
+        None
+    }
+
+    /// The class of every node for the tiles: 0 uncoloured, 1 to 12 a slot plus one,
+    /// [`SELECTED`] inside the selection, [`DIMMED`] outside it while one exists. One pass over the
+    /// nodes: the cost is the hierarchy, not the cells.
+    #[must_use]
+    pub fn classes(&self, h: &HierIndex) -> Vec<u8> {
+        let n = h.len() as usize;
+        let mut out = vec![0u8; n];
+        let mut sel = vec![false; n];
+        for i in 0..n {
+            let p = h.parent(i as u32).map(|p| p as usize);
+            sel[i] = self.selection.contains(&(i as u32)) || p.is_some_and(|p| sel[p]);
+            out[i] = match self.colours.get(&(i as u32)) {
+                Some(c) if c.hidden => 0,
+                Some(c) => c.slot + 1,
+                None => p.map_or(0, |p| out[p]),
+            };
+        }
+        if !self.selection.is_empty() {
+            for i in 0..n {
+                out[i] = if sel[i] { SELECTED } else { DIMMED };
+            }
+        }
+        out
+    }
+
+    /// The digest that names the tile group: the first 8 bytes of the hash of the canonical
+    /// bytes, in lower-case hex; `0` for no colour and no selection.
+    #[must_use]
+    pub fn digest(&self) -> String {
+        if self.colours.is_empty() && self.selection.is_empty() {
+            return "0".to_owned();
+        }
+        let mut h = blake3::Hasher::new();
+        for (n, c) in &self.colours {
+            h.update(&n.to_le_bytes());
+            h.update(&[c.slot, u8::from(c.hidden)]);
+        }
+        h.update(&[0xff; 4]);
+        for n in &self.selection {
+            h.update(&n.to_le_bytes());
+        }
+        sc_tiles::hex(&h.finalize().as_bytes()[..8])
+    }
+}
+
+/// A state with the classes of its nodes, made once on the first tile that needs them.
+#[derive(Debug, Default)]
+pub struct Entry {
+    /// The state.
+    pub state: ColourState,
+    classes: OnceLock<Arc<[u8]>>,
+}
+
+impl Entry {
+    /// The classes of the nodes of `h` (`ColourState::classes`), made once.
+    pub fn classes(&self, h: &HierIndex) -> &Arc<[u8]> {
+        self.classes
+            .get_or_init(|| Arc::from(self.state.classes(h)))
+    }
+}
+
+/// The state of a view: the current colours and the recent ones by digest.
+#[derive(Debug, Default)]
+pub struct Store {
+    version: u64,
+    current: Arc<Entry>,
+    recent: VecDeque<(String, Arc<Entry>)>,
+}
+
+impl Store {
+    /// The version: it grows with every change.
+    #[must_use]
+    pub fn version(&self) -> u64 {
+        self.version
+    }
+
+    /// The current state.
+    #[must_use]
+    pub fn current(&self) -> &ColourState {
+        &self.current.state
+    }
+
+    /// Makes `s` current; the version grows when it differs. The state is kept by digest, the
+    /// oldest of [`RECENT`] dropped.
+    pub fn set(&mut self, s: ColourState) {
+        if s == self.current.state {
+            return;
+        }
+        let digest = s.digest();
+        let e = Arc::new(Entry {
+            state: s,
+            classes: OnceLock::new(),
+        });
+        self.version += 1;
+        self.current = Arc::clone(&e);
+        self.recent.retain(|(d, _)| *d != digest);
+        self.recent.push_back((digest, e));
+        while self.recent.len() > RECENT {
+            self.recent.pop_front();
+        }
+    }
+
+    /// The state of `digest`, if it is current or recent.
+    #[must_use]
+    pub fn by_digest(&self, digest: &str) -> Option<Arc<Entry>> {
+        if self.current.state.digest() == digest {
+            return Some(Arc::clone(&self.current));
+        }
+        self.recent
+            .iter()
+            .find(|(d, _)| d == digest)
+            .map(|(_, e)| Arc::clone(e))
+    }
+}

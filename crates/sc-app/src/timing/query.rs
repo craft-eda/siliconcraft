@@ -382,7 +382,14 @@ fn pin_of(t: &Timer, name: &str) -> Result<sc_timing::VertexId, Diagnostic> {
 #[serde(deny_unknown_fields)]
 pub struct SlackParams {
     /// The flat name of a pin or port: the instance path, `/` and the pin name, or the port name.
-    pub pin: String,
+    /// Not with `scope`.
+    #[serde(default)]
+    pub pin: Option<String>,
+    /// The reference of a node of the recorded hierarchy (`hier:<node>`, see `design.find` with kind
+    /// `hier_node`) instead of a pin: the slack of the endpoints in its subtree, as `scope` of the
+    /// output. Not with `pin`.
+    #[serde(default)]
+    pub scope: Option<String>,
 }
 
 /// The slack of one edge pair.
@@ -397,12 +404,37 @@ pub struct EdgeSlacks {
 /// The output of `timing.slack`.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct SlackOut {
-    /// The pin.
+    /// The pin, or the reference of the scope.
     pub pin: String,
-    /// The setup slack.
+    /// The setup slack; both edges `null` for a scope.
     pub setup: EdgeSlacks,
-    /// The hold slack.
+    /// The hold slack; both edges `null` for a scope.
     pub hold: EdgeSlacks,
+    /// With `scope`: the endpoints of the subtree.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scope: Option<ScopeSlack>,
+}
+
+/// One check of the endpoints of a hierarchy node.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, JsonSchema)]
+pub struct ScopeCheck {
+    /// The endpoints with a slack.
+    pub timed: u64,
+    /// The endpoints with a negative slack.
+    pub failing: u64,
+    /// The worst slack in ps; `null` when no endpoint has one.
+    pub worst: Option<f64>,
+}
+
+/// The endpoints in the subtree of a hierarchy node.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct ScopeSlack {
+    /// The node.
+    pub node: u32,
+    /// The setup check.
+    pub setup: ScopeCheck,
+    /// The hold check.
+    pub hold: ScopeCheck,
 }
 
 struct SlackCmd;
@@ -456,7 +488,7 @@ params = { pin = "f0/D" }
         ]})
         .with_see_also(&["timing.paths", "timing.report"])
         .with_diagnostics(&["TIM0702", "TIM0404"])
-        .with_plain_strings(&["pin"])
+        .with_plain_strings(&["pin", "scope"])
         .with_phases(&["build", "update"])
         .with_serving(sc_api::command::Serving::WithTimer)
         .with_facts(&[Fact::Library, Fact::Netlist, Fact::Constraints], &[], &[])
@@ -464,7 +496,17 @@ params = { pin = "f0/D" }
 
     fn run(&self, ctx: &mut Ctx, p: SlackParams) -> Result<SlackOut, Diagnostic> {
         let mut t = timer(ctx)?;
-        let v = pin_of(&t, &p.pin)?;
+        let pin = match (&p.pin, &p.scope) {
+            (Some(pin), None) => pin.clone(),
+            (None, Some(scope)) => return scope_slack(ctx, &mut t, scope),
+            _ => {
+                return Err(Diagnostic::new(
+                    crate::codes::INSPECT_INVALID,
+                    "give `pin` or `scope`, one of them",
+                ));
+            }
+        };
+        let v = pin_of(&t, &pin)?;
         let mut read = |el| -> Result<EdgeSlacks, Diagnostic> {
             let s = t.slack(v, SC, el)?;
             Ok(EdgeSlacks {
@@ -473,11 +515,94 @@ params = { pin = "f0/D" }
             })
         };
         Ok(SlackOut {
-            pin: p.pin,
+            pin,
             setup: read(El::Late)?,
             hold: read(El::Early)?,
+            scope: None,
         })
     }
+}
+
+/// The check summary of every node of the hierarchy: the endpoints of the subtree, made once per
+/// timer of a served view (`TimerModel::cached`).
+#[derive(Debug)]
+pub(crate) struct HierTiming {
+    sub: Vec<[ScopeCheck; 2]>,
+}
+
+fn add_slack(c: &mut ScopeCheck, s: f64) {
+    c.timed += 1;
+    c.failing += u64::from(s < 0.0);
+    c.worst = Some(c.worst.map_or(s, |w| w.min(s)));
+}
+
+/// Endpoints per task of the map from endpoint to node.
+const ENDPOINT_CHUNK: usize = 16 * 1024;
+
+impl HierTiming {
+    /// The summary for `h`: the endpoints are mapped to their nodes in parallel in chunks, the
+    /// counts are added in endpoint order (integers and a minimum, so any order gives the same
+    /// numbers), and the nodes add up to their parents in one backward pass over the nodes.
+    fn build(h: &crate::hier::HierIndex, t: &mut Timer) -> Result<HierTiming, Diagnostic> {
+        let n = h.len() as usize;
+        let mut sub = vec![[ScopeCheck::default(); 2]; n];
+        for (k, el) in [El::Late, El::Early].into_iter().enumerate() {
+            let slacks = t.endpoint_slacks(SC, el)?;
+            let timer: &Timer = t;
+            let starts: Vec<usize> = (0..slacks.len()).step_by(ENDPOINT_CHUNK).collect();
+            let nodes = sc_kernel::try_map(&starts, |_, &lo| {
+                Ok(slacks[lo..slacks.len().min(lo + ENDPOINT_CHUNK)]
+                    .iter()
+                    .map(|(ei, _)| h.node_of_name(&timer.name(timer.endpoints()[*ei].vertex)))
+                    .collect::<Vec<u32>>())
+            })?;
+            for (node, (_, s)) in nodes.iter().flatten().zip(&slacks) {
+                add_slack(&mut sub[*node as usize][k], *s);
+            }
+        }
+        for i in (1..n).rev() {
+            let Some(p) = h.parent(i as u32) else { continue };
+            for k in 0..2 {
+                let c = sub[i][k];
+                let q = &mut sub[p as usize][k];
+                q.timed += c.timed;
+                q.failing += c.failing;
+                q.worst = match (q.worst, c.worst) {
+                    (Some(a), Some(b)) => Some(a.min(b)),
+                    (a, b) => a.or(b),
+                };
+            }
+        }
+        Ok(HierTiming { sub })
+    }
+}
+
+/// `timing.slack` with `scope`: the endpoints in the subtree of a hierarchy node.
+fn scope_slack(ctx: &mut Ctx, t: &mut Timer, scope: &str) -> Result<SlackOut, Diagnostic> {
+    let bad = |m: &str| Diagnostic::new(crate::codes::INSPECT_INVALID, m.to_owned());
+    let (kind, name) = crate::inspect::model::parse_ref(scope).map_err(|e| bad(&e.message))?;
+    if kind != crate::inspect::Kind::HierNode {
+        return Err(bad("`scope` is a `hier:<node>` reference"));
+    }
+    let snap = ctx.db.snapshot();
+    let view = crate::hier::of(ctx);
+    let h = view.index(&snap.design)?;
+    let node = crate::inspect::hier_check(h, name)?;
+    let sums = match super::served_model(ctx) {
+        Some(m) => m.cached("hier-timing", || HierTiming::build(h, t))?,
+        None => std::sync::Arc::new(HierTiming::build(h, t)?),
+    };
+    let [setup, hold] = sums.sub[node as usize];
+    let none = || EdgeSlacks {
+        rise: None,
+        fall: None,
+    };
+    Ok(SlackOut {
+        pin: scope.to_owned(),
+        setup: none(),
+        hold: none(),
+        scope: Some(ScopeSlack { node, setup, hold }),
+    })
 }
 
 /// The parameters of `timing.paths`.

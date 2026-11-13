@@ -312,6 +312,7 @@ async fn cmd_run(
     };
     let net_index = Arc::clone(&view.net_index) as Arc<dyn std::any::Any + Send + Sync>;
     let object_index = Arc::clone(&view.object_index) as Arc<dyn std::any::Any + Send + Sync>;
+    let hier = Arc::clone(&view.hier) as Arc<dyn std::any::Any + Send + Sync>;
     let name = name.to_owned();
     let cid = view.cid.clone();
     let work = tokio::task::spawn_blocking(move || {
@@ -337,6 +338,7 @@ async fn cmd_run(
         ctx.env.served_view = true;
         ctx.env.net_index = Some(net_index);
         ctx.env.object_index = Some(object_index);
+        ctx.env.hier = Some(hier);
         let cmd = registry
             .command(&name)
             .ok_or_else(|| ApiError::not_found("unknown command"))?;
@@ -627,10 +629,13 @@ const CTREE_GROUP: &str = "ctree-";
 /// `drcbin-<scope>-<build>` for the bins, the build of the job of that scope.
 const DRC_GROUP: &str = "drc-";
 const DRC_BIN_GROUP: &str = "drcbin-";
+/// The group of the hierarchy colour layer: `hier-<digest>`, the digest of the colours and the
+/// selection it draws (`view.colour`).
+const HIER_GROUP: &str = "hier-";
 
 /// Whether `group` is a layer made on request from a job of the view.
 fn lazy_group(group: &str) -> bool {
-    [CTREE_GROUP, DRC_GROUP, DRC_BIN_GROUP]
+    [CTREE_GROUP, DRC_GROUP, DRC_BIN_GROUP, HIER_GROUP]
         .iter()
         .any(|p| group.starts_with(p))
 }
@@ -663,6 +668,9 @@ fn lazy_tile(view: &crate::hub::View, group: &str, id: sc_tiles::TileId) -> sc_t
     use sc_tiles::serve::Lazy;
     if let Some(b) = group.strip_prefix(CTREE_GROUP) {
         return ctree_tile(view, b, id);
+    }
+    if let Some(digest) = group.strip_prefix(HIER_GROUP) {
+        return hier_tile(view, digest, id);
     }
     let (bins, rest) = match group.strip_prefix(DRC_BIN_GROUP) {
         Some(r) => (true, r),
@@ -714,6 +722,19 @@ fn ctree_tile(view: &crate::hub::View, b: &str, id: sc_tiles::TileId) -> sc_tile
         Ok(Some(bytes)) => Lazy::Blob(bytes),
         Ok(None) => Lazy::Empty,
         Err(e) if e.code() == sc_app::codes::SERVED_TIMER_BUSY => Lazy::Busy,
+        Err(_) => Lazy::Failed,
+    }
+}
+
+/// The hierarchy colour tile `id` of `view` for the state named by `digest`: nothing for a digest
+/// that is not the current or a recent state of the view, or a design without a recorded hierarchy.
+fn hier_tile(view: &crate::hub::View, digest: &str, id: sc_tiles::TileId) -> sc_tiles::serve::Lazy {
+    use sc_tiles::serve::Lazy;
+    let world = view.archive.meta().world;
+    match view.hier.tile(&view.snapshot.design, digest, &world, id) {
+        Ok(None) => Lazy::Unknown,
+        Ok(Some(None)) => Lazy::Empty,
+        Ok(Some(Some(bytes))) => Lazy::Blob(bytes),
         Err(_) => Lazy::Failed,
     }
 }

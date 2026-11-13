@@ -31,7 +31,7 @@ use crate::codes::{
 use crate::registry::Registry;
 
 /// Rows in a page when `limit` is not given.
-const DEFAULT_PAGE: u32 = 100;
+pub(super) const DEFAULT_PAGE: u32 = 100;
 /// Other pins listed per net of an instance when `nearest` is not given.
 const DEFAULT_NEAREST: usize = 32;
 
@@ -60,6 +60,9 @@ pub enum KindParam {
     /// A marker of a rule check: asked for by `marker:<scope>/<n>`, listed with `under`
     /// (`drc:<scope>`) and the marker filters.
     Marker,
+    /// A node of the recorded hierarchy (the instance tree that `design.flatten` records): asked for by
+    /// `hier:<node>`, listed in tree order or by a name pattern with the ancestors of the matches.
+    HierNode,
 }
 
 impl From<KindParam> for Kind {
@@ -72,6 +75,7 @@ impl From<KindParam> for Kind {
             KindParam::Port => Kind::Port,
             KindParam::CtreeNode => Kind::CtreeNode,
             KindParam::Marker => Kind::Marker,
+            KindParam::HierNode => Kind::HierNode,
         }
     }
 }
@@ -703,6 +707,9 @@ impl Command<Ctx> for FindCmd {
             owner: p.owner.as_deref(),
             within: p.within,
         };
+        if kinds.contains(&Kind::HierNode) {
+            return super::hier::find(ctx, &snap, &p, &kinds, &limits);
+        }
         if kinds.contains(&Kind::Marker) {
             let budget = p.work.map_or(bound, |w| w.min(bound));
             return find_markers(ctx, &snap, &p, &kinds, &filter, &limits, budget);
@@ -775,6 +782,16 @@ pub enum IncludeParam {
     Shapes,
 }
 
+/// The order of the children of a hierarchy node.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SortParam {
+    /// By area of the subtree, the largest first.
+    Area,
+    /// By instance name, digit runs as numbers.
+    Name,
+}
+
 /// The parameters of `design.object`.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -805,6 +822,10 @@ pub struct ObjectParams {
     /// With `connections`: the most other endpoints listed per net; 32 without it, at most 256.
     #[serde(default)]
     pub nearest: Option<u32>,
+    /// `hier_node` with `children`: the order of the children, `area` (the largest first, the default)
+    /// or `name`. `after` is then the rank of the first child of the page.
+    #[serde(default)]
+    pub sort: Option<SortParam>,
 }
 
 /// One named field of an object.
@@ -981,6 +1002,9 @@ fn target(
             if kind == Kind::Marker {
                 return Ok((Kind::Marker, 0, Some(name.to_owned())));
             }
+            if kind == Kind::HierNode {
+                return hier_target(ctx, snap, name);
+            }
             Names::of(ctx, snap)
                 .built(d)
                 .and_then(|b| b.get(kind, name))
@@ -988,6 +1012,9 @@ fn target(
         }
         (None, Some(KindParam::CtreeNode), Some(_)) => Err(super::invalid(
             "a clock tree node is asked for by `ref`, `ctree:<tree>/<node>`, not by `kind` and `id`",
+        )),
+        (None, Some(KindParam::HierNode), Some(_)) => Err(super::invalid(
+            "a hierarchy node is asked for by `ref`, `hier:<node>`, not by `kind` and `id`",
         )),
         (None, Some(KindParam::Marker), Some(_)) => Err(super::invalid(
             "a marker is asked for by `ref`, `marker:<scope>/<n>`, not by `kind` and `id`",
@@ -1002,6 +1029,18 @@ fn target(
         )),
     };
     found.map_err(|e| diag(&e))
+}
+
+/// The node a `hier:` reference names.
+fn hier_target(
+    ctx: &Ctx,
+    snap: &sc_db::Snapshot,
+    name: &str,
+) -> Result<(Kind, u32, Option<String>), Diagnostic> {
+    let view = crate::hier::of(ctx);
+    let h = view.index(&snap.design)?;
+    let n = super::hier::check(h, name)?;
+    Ok((Kind::HierNode, n, Some(n.to_string())))
 }
 
 /// The node a `ctree:` reference names: the tree itself is its root.
@@ -1201,6 +1240,9 @@ impl Command<Ctx> for ObjectCmd {
         }
         if kind == Kind::Marker {
             return marker_object(ctx, &snap, &p, asked.as_deref().unwrap_or_default());
+        }
+        if kind == Kind::HierNode {
+            return super::hier::object(ctx, &snap, &p, id, &limits);
         }
         let props = super::properties(d, kind, id, &limits).map_err(|e| diag(&e))?;
         // The full name needs the index; when it cannot be built the answer is its error.

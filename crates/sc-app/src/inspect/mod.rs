@@ -9,6 +9,7 @@ mod commands;
 mod connect;
 pub(crate) mod ctree;
 mod find;
+mod hier;
 mod hierarchy;
 mod index;
 mod markers;
@@ -24,6 +25,7 @@ pub use commands::{KindParam, PageOut};
 pub use connect::{Connection, Dir, PinPoint, instance_connections, net_points};
 pub use find::{FindError, FindOut, FindQuery, Found, Mode, find};
 pub use hierarchy::hierarchy;
+pub(crate) use hier::check as hier_check;
 pub use index::{LazyNetIndex, NetIndex};
 pub use names::{Built, Children, ObjectIndex};
 pub use net::{Endpoint, net_endpoints, net_endpoints_in};
@@ -69,6 +71,8 @@ pub enum Kind {
     CtreeNode,
     /// A marker of a rule check; no row of a table (see `markers.rs`).
     Marker,
+    /// A node of the recorded hierarchy; no row of a table (see `hier.rs`).
+    HierNode,
 }
 
 impl Kind {
@@ -83,6 +87,7 @@ impl Kind {
             Kind::Port => "port",
             Kind::CtreeNode => "ctree_node",
             Kind::Marker => "marker",
+            Kind::HierNode => "hier_node",
         }
     }
 
@@ -97,6 +102,7 @@ impl Kind {
             Kind::Port,
             Kind::CtreeNode,
             Kind::Marker,
+            Kind::HierNode,
         ]
         .into_iter()
         .find(|k| k.name() == name)

@@ -2354,3 +2354,117 @@ fn a_command_served_on_a_job_refuses_its_file_outputs_app1421() {
         }
     }
 }
+
+/// `small.v` with its three flops in the module `ff`, so that the flattened design has a node
+/// for each of them (`f1/u/D`, `f2/u/D`, `f3/u/D`), and the constraints without the pin latency.
+fn hier_small(dir: &std::path::Path) -> (String, String) {
+    let v = dir.join("hier_small.v");
+    std::fs::write(
+        &v,
+        "module ff (clk, d, q);\n  input clk;\n  input d;\n  output q;\n  \
+         sky130_fd_sc_hd__dfxtp_1 u (.CLK(clk), .D(d), .Q(q));\nendmodule\n\
+         module top (clk, a, b, c, y, z);\n  input clk;\n  input a;\n  input b;\n  input c;\n  \
+         output y;\n  output z;\n  wire na, nb, nab, x1, x2, q1, q2, q3, m1, m2;\n  \
+         sky130_fd_sc_hd__buf_1 u_ba (.A(a), .X(na));\n  \
+         sky130_fd_sc_hd__inv_1 u_ib (.A(b), .Y(nb));\n  \
+         sky130_fd_sc_hd__nand2_1 u_nand (.A(na), .B(nb), .Y(nab));\n  \
+         ff f1 (.clk(clk), .d(nab), .q(q1));\n  \
+         sky130_fd_sc_hd__xor2_1 u_xor (.A(q1), .B(c), .X(x1));\n  \
+         sky130_fd_sc_hd__nor2_1 u_nor (.A(x1), .B(q3), .Y(x2));\n  \
+         ff f2 (.clk(clk), .d(x2), .q(q2));\n  \
+         sky130_fd_sc_hd__and2_1 u_and (.A(q2), .B(q1), .X(m1));\n  \
+         ff f3 (.clk(clk), .d(m1), .q(q3));\n  \
+         sky130_fd_sc_hd__inv_2 u_iy (.A(m1), .Y(y));\n  \
+         sky130_fd_sc_hd__buf_2 u_bz (.A(q3), .X(m2));\n  \
+         sky130_fd_sc_hd__buf_1 u_bz2 (.A(m2), .X(z));\nendmodule\n",
+    )
+    .unwrap();
+    let s = dir.join("hier_small.sdc");
+    std::fs::write(
+        &s,
+        "set_units -time ps -capacitance fF\n\
+         create_clock -name clk -period 1000 -waveform {0 500} [get_ports clk]\n\
+         set_clock_uncertainty 25 [get_clocks clk]\n\
+         set_input_delay 150 -clock clk [get_ports {a b}]\n\
+         set_input_delay 300 -clock clk -clock_fall [get_ports c]\n\
+         set_input_transition 40 [get_ports {a b c}]\n\
+         set_output_delay 200 -clock clk [get_ports {y z}]\n\
+         set_load 12 [get_ports {y z}]\n",
+    )
+    .unwrap();
+    (v.display().to_string(), s.display().to_string())
+}
+
+#[test]
+fn timing_slack_of_a_scope_is_the_endpoints_of_its_subtree() {
+    let reg = standard();
+    let dir = tempfile::tempdir().unwrap();
+    let (v, s) = hier_small(dir.path());
+    let mut ctx = session_of(&reg, dir.path(), &v, &s);
+    run(&reg, "design.flatten", &mut ctx, json!({})).unwrap();
+    let node = |ctx: &mut Ctx, path: &str| -> u64 {
+        let o = run(
+            &reg,
+            "design.find",
+            ctx,
+            json!({"kind": "hier_node", "name": "*", "fields": ["path"], "limit": 100}),
+        )
+        .unwrap();
+        o["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["fields"][0]["value"] == path)
+            .unwrap()["id"]
+            .as_u64()
+            .unwrap()
+    };
+    // The slack of an endpoint pin is the worst of its two edges.
+    let pin = |ctx: &mut Ctx, p: &str, check: &str| -> f64 {
+        let o = run(&reg, "timing.slack", ctx, json!({ "pin": p })).unwrap();
+        let e = &o[check];
+        e["rise"].as_f64().unwrap().min(e["fall"].as_f64().unwrap())
+    };
+    let pins = ["f1/u/D", "f2/u/D", "f3/u/D", "y", "z"];
+    let (top, f2) = (node(&mut ctx, ""), node(&mut ctx, "f2"));
+    let o = run(
+        &reg,
+        "timing.slack",
+        &mut ctx,
+        json!({ "scope": format!("hier:{top}") }),
+    )
+    .unwrap();
+    assert_eq!(o["pin"], format!("hier:{top}"));
+    assert!(o["setup"]["rise"].is_null(), "a scope has no edge pair");
+    for check in ["setup", "hold"] {
+        let all: Vec<f64> = pins.iter().map(|p| pin(&mut ctx, p, check)).collect();
+        let c = &o["scope"][check];
+        assert_eq!(c["timed"], 5, "{check}");
+        assert_eq!(
+            c["failing"].as_u64().unwrap(),
+            all.iter().filter(|s| **s < 0.0).count() as u64,
+            "{check}"
+        );
+        let worst = all.iter().copied().fold(f64::INFINITY, f64::min);
+        assert!((c["worst"].as_f64().unwrap() - worst).abs() < 1e-9, "{check}");
+    }
+    // One flop is one endpoint with its own slack.
+    let o = run(
+        &reg,
+        "timing.slack",
+        &mut ctx,
+        json!({ "scope": format!("hier:{f2}") }),
+    )
+    .unwrap();
+    let want = pin(&mut ctx, "f2/u/D", "setup");
+    assert_eq!(o["scope"]["setup"]["timed"], 1);
+    assert!((o["scope"]["setup"]["worst"].as_f64().unwrap() - want).abs() < 1e-9);
+    assert_eq!(o["scope"]["setup"]["failing"], u64::from(want < 0.0));
+    // The parameters.
+    for p in [json!({}), json!({"pin": "y", "scope": "hier:0"}), json!({"scope": "inst:y"})] {
+        let e = run(&reg, "timing.slack", &mut ctx, p.clone()).unwrap_err();
+        assert_eq!(e.code().as_str(), "APP1415", "{p}");
+    }
+    let e = run(&reg, "timing.slack", &mut ctx, json!({"scope": "hier:99"})).unwrap_err();
+    assert_eq!(e.code().as_str(), "APP1416");
+}

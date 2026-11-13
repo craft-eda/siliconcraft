@@ -55,6 +55,9 @@ pub(crate) struct View {
     pub(crate) net_index: Arc<sc_app::inspect::LazyNetIndex>,
     /// The names of the view, built by the first query that needs one.
     pub(crate) object_index: Arc<sc_app::inspect::ObjectIndex>,
+    /// The hierarchy of the view: its index, built by the first query that needs it, and the
+    /// colours and selection of the window, the command line and agents.
+    pub(crate) hier: Arc<sc_app::hier::ViewHier>,
     /// The jobs of this view (the timer, the rule check of each scope), each built on the first
     /// request that needs it. They die with the view, and a build that is running is cancelled
     /// when the view stops being the current one.
@@ -84,6 +87,7 @@ impl View {
             asked: Mutex::new(Clock::now()),
             net_index: Arc::default(),
             object_index: Arc::default(),
+            hier: Arc::default(),
             jobs: crate::job::Jobs::new(epoch, &knobs),
             knobs,
         }
