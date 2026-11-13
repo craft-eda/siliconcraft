@@ -1,25 +1,28 @@
-//! The area cover on small circuits with a known best cover (job C4 of the mapping rework,
-//! #1301). Each case states its optimum for three costs (area, cell count, pin count) and what
-//! the cover returns today. Where today is worse than the optimum, the test pins today's value
-//! and the optimum sits beside it in a named constant: a ranking that improves the cover fails
-//! the case, and the new value is written in on purpose.
+//! The area cover on small circuits with a known best cover (#1301). Each case states its
+//! best cover for three costs (area, cell count, pin count) and what the cover returns today.
+//! Where today is worse than the best, the test pins today's value and the best sits beside it
+//! in a named constant: a ranking that improves the cover fails the case, and the new value is
+//! written in on purpose. Cell names are pinned too, also where two cells tie on area and
+//! pins (xnor2 against xor2): a change of the tie-break updates the case on purpose.
 //!
-//! How the optimum is found:
+//! How the best cover is found:
 //!
-//! - Circuits of at most three inputs: [`optimum`] searches every network of sky130 cells of at
-//!   most three inputs that implements the output functions, by shortest path over the 256
-//!   truth tables of three variables (Knuth's generalisation of Dijkstra: the cost of a
-//!   function is the cost of a cell plus the costs of the functions at its inputs). The cost of
-//!   a function is its tree cost, so a gate inside a cone is not shared between two uses. Two
-//!   things are shared: the inverters of the inputs (every subset of the complements `!a`,
-//!   `!b`, `!c` is tried, each charged once) and the output signals (every order of the
-//!   outputs is tried, and an output built earlier is free for the later ones). A gate inside
-//!   a cone that two outputs both read is not searched; the test asserts that the cover never
-//!   goes below the optimum, so a case where such sharing wins shows up. Cells of four or more inputs are not searched; the test asserts that
-//!   the cover never goes below the optimum, so a case where such a cell wins shows up.
+//! - Circuits of at most three inputs: [`optimum`] searches the networks of sky130 cells with
+//!   one output and at most three inputs that implement the output functions, by shortest path
+//!   over the 256 truth tables of three variables (Knuth's generalisation of Dijkstra: the cost
+//!   of a function is the cost of a cell plus the costs of the functions at its inputs). The
+//!   cost of a function is its tree cost, so a gate inside a cone is not shared between two
+//!   uses. Two things are shared: the inverters of the inputs (every subset of the complements
+//!   `!a`, `!b`, `!c` is tried, each charged once) and the output signals (every order of the
+//!   outputs is tried, and an output built earlier is free for the later ones). So the result
+//!   is the best tree cover of one-output cells. A gate inside a cone that two outputs both
+//!   read, cells of four or more inputs and cells with two outputs are not searched. The
+//!   adders have their own best with the two-output cells (`ha_1`, `fa_1`) beside it. The
+//!   check that the cover never goes below the best only catches a better cover that the cover
+//!   itself finds; it does not prove the best.
 //! - Larger circuits (four inputs and more): a short argument in the case. Cell and pin counts
-//!   have a proof (every input is read by a pin and one cell reads it); the area is the best of
-//!   the constructions named, not proved.
+//!   have a proof (every input is read by a pin and one cell reads it); the area is the best
+//!   known, not proved.
 //!
 //! Pins are the input pins plus the output pins of all cells (an inverter has two).
 
@@ -30,14 +33,14 @@
     clippy::cast_sign_loss,
     clippy::float_cmp,
     clippy::similar_names,
-    reason = "tests; a, b, c are circuit inputs, the areas are exact sums and the search indexes small tables"
+    reason = "tests; a, b, c are circuit inputs, areas are exact sums, the search indexes tables"
 )]
 
 use std::collections::BTreeMap;
 
 use sc_bit::{BModuleId, BitIr, Lit};
 use sc_db::LibSet;
-use sc_db::library::{FnVar, Function, PinDirection};
+use sc_db::library::{FnVar, Function, PinDirection, PinUse};
 use sc_synth::{Cover, MatchLib, cover, enumerate_priced};
 
 use super::common::fixture::{libs, match_lib};
@@ -68,9 +71,8 @@ fn e4(area: f64) -> u64 {
     (area * 1e4).round() as u64
 }
 
-fn out_pins(libs: &LibSet, g: &sc_synth::Gate) -> u64 {
-    // The root output and the partners.
-    let _ = libs;
+/// The output pins of a cell: the root and the partners.
+fn out_pins(g: &sc_synth::Gate) -> u64 {
     1 + g.partners.len() as u64
 }
 
@@ -79,7 +81,8 @@ fn cover_of(ir: &BitIr, m: BModuleId, lib: &MatchLib) -> Cover {
     cover(ir, m, &cuts, lib).unwrap_or_else(|d| panic!("{d:#?}"))
 }
 
-/// The truth table of a cell over `n` module inputs, `tables[i]` the rows of input `i`.
+/// The table of the gate `g` when its inputs carry the tables `ins` (one per input, in master
+/// pin order), within the rows of `mask`.
 fn cell_table(libs: &LibSet, g: &sc_synth::Gate, ins: &[u64], mask: u64) -> u64 {
     let m = libs.master(g.cell);
     let out = m
@@ -224,7 +227,7 @@ impl Circuit {
         let pins = c
             .gates
             .iter()
-            .map(|g| g.inputs.len() as u64 + out_pins(libs, g))
+            .map(|g| g.inputs.len() as u64 + out_pins(g))
             .sum();
         let area = e4(c.area);
         assert_eq!(
@@ -365,8 +368,9 @@ fn relax(
 /// The cost of a target that the search did not reach within its limit.
 const UNREACHED: u64 = u64::MAX / 8;
 
-/// The cheapest tree of cells for every target (those of at most `limit`), with the free functions `free` (the inputs and
-/// the complements in the chosen subset). Returns the cost and the cell names of each target.
+/// The cheapest tree of cells for every target (those of at most `limit`), with the free
+/// functions `free` (the inputs and the complements in the chosen subset). Returns the cost
+/// and the cell names of each target.
 fn tree_search(
     cells: &[SCell],
     free: &[u8],
@@ -771,8 +775,9 @@ struct Today {
     area: u64,
 }
 
-/// The optimum of each cost, found independently of the cover. Each is the best for its own
-/// cost alone: no single cover need reach all three.
+/// The best cover of each cost, found independently of the cover: for at most three inputs the
+/// best tree cover of one-output cells (see the header), above that the best known. Each is
+/// the best for its own cost alone: no single cover need reach all three.
 struct Best {
     /// Area in 1e-4 um2 and the cells of a cover with that area (sorted).
     area: u64,
@@ -781,8 +786,16 @@ struct Best {
     pins: u64,
 }
 
-/// Pins today against the optimum, the cover against the known values.
-fn case(c: &Circuit, today: &Today, best: &Best) {
+/// The best cover with a cell of two outputs, for a case where one exists.
+struct Multi {
+    cell: &'static str,
+    area: u64,
+    cells: u64,
+    pins: u64,
+}
+
+/// The cover today against the pinned values, the search against the best.
+fn case(c: &Circuit, today: &Today, best: &Best, multi: Option<&Multi>) {
     let got = c.today();
     let want: Vec<String> = today.cells.iter().map(|s| (*s).to_owned()).collect();
     assert_eq!(
@@ -801,10 +814,25 @@ fn case(c: &Circuit, today: &Today, best: &Best) {
         assert_eq!(
             (area, area_cells, cells, pins),
             (best.area, names, best.cells, best.pins),
-            "the optimum by search"
+            "the best tree cover of one-output cells by search"
         );
     }
-    // The cover cannot go below an optimum.
+    // The cover cannot go below the best, or below the two-output cell where the case has one.
+    // This only catches a better cover that the cover itself finds.
+    let (area, cells, pins) = match multi {
+        Some(m) => (
+            best.area.min(m.area),
+            best.cells.min(m.cells),
+            best.pins.min(m.pins),
+        ),
+        None => (best.area, best.cells, best.pins),
+    };
+    let best = &Best {
+        area,
+        area_cells: best.area_cells,
+        cells,
+        pins,
+    };
     assert!(
         got.area >= best.area,
         "area {} below the optimum {}",
@@ -816,6 +844,28 @@ fn case(c: &Circuit, today: &Today, best: &Best) {
         "cells below the optimum"
     );
     assert!(got.pins >= best.pins, "pins below the optimum");
+    if let Some(m) = multi {
+        // The cell is in the library with the area and the pins given.
+        assert_eq!(area_of(m.cell), m.area, "area of {}", m.cell);
+        let l = libs();
+        let id = l.cell(&format!("sky130_fd_sc_hd__{}", m.cell)).unwrap();
+        let pins = &l.master(id).pins;
+        let outs = pins
+            .iter()
+            .filter(|p| p.direction == PinDirection::Output)
+            .count();
+        let ins = pins
+            .iter()
+            .filter(|p| p.direction == PinDirection::Input && p.use_ == PinUse::Signal)
+            .count();
+        assert_eq!(outs, 2, "{} has two outputs", m.cell);
+        assert_eq!(
+            (m.cells, m.pins),
+            (1, (ins + outs) as u64),
+            "pins of {}",
+            m.cell
+        );
+    }
 }
 
 /// The area of the sky130 cell `name` in 1e-4 um2.
@@ -844,7 +894,7 @@ fn mux2() {
         pins: 4,
         area: 112_608,
     };
-    case(&mux2_circuit(), &today, &best);
+    case(&mux2_circuit(), &today, &best, None);
 }
 
 #[test]
@@ -860,13 +910,14 @@ fn maj3() {
         pins: 4,
         area: 100_096,
     };
-    case(&maj3_circuit(), &today, &best);
+    case(&maj3_circuit(), &today, &best, None);
 }
 
 #[test]
 fn xor3() {
     // The best area is two XOR2 (the xor3 cell is larger); the cover takes two XNOR2 of the
-    // same area. One cell (xor3_1) is the fewest cells and pins.
+    // same area and pins (the name is pinned on purpose, see the header). One cell (xor3_1)
+    // is the fewest cells and pins.
     let best = Best {
         area: 175_168,
         area_cells: &["xor2_1", "xor2_1"],
@@ -878,7 +929,7 @@ fn xor3() {
         pins: 6,
         area: 175_168,
     };
-    case(&xor3_circuit(), &today, &best);
+    case(&xor3_circuit(), &today, &best, None);
 }
 
 #[test]
@@ -894,7 +945,7 @@ fn aoi21() {
         pins: 4,
         area: 50_048,
     };
-    case(&aoi21_circuit(), &today, &best);
+    case(&aoi21_circuit(), &today, &best, None);
 }
 
 #[test]
@@ -912,7 +963,7 @@ fn aoi_tree3() {
         pins: 4,
         area: 87_584,
     };
-    case(&aoi_tree3_circuit(), &today, &best);
+    case(&aoi_tree3_circuit(), &today, &best, None);
 }
 
 #[test]
@@ -930,16 +981,23 @@ fn a_complement_used_twice_is_one_inverter_or_a_cell_with_the_inversion() {
         pins: 7,
         area: 112_608,
     };
-    case(&oai21_shared_inverter(), &today, &best);
+    case(&oai21_shared_inverter(), &today, &best, None);
 }
 
 #[test]
 fn half_adder() {
-    // The carry is and2. The best area builds the sum from the carry: `a ^ b` is
-    // `!(a & b | !(a | b))`, two nor2 (one reads the carry). Today the cover takes xor2, which
-    // costs 1.25 um2 more: the cover prices each output alone and does not read the carry as a
-    // leaf of the sum.
+    // Best with one-output cells: the carry is and2 and the sum is built from the carry:
+    // `a ^ b` is `!(a & b | !(a | b))`, two nor2 (one reads the carry). Today the cover takes
+    // xor2, which costs 1.25 um2 more: it prices each output alone and does not read the
+    // carry as a leaf of the sum. Best with two-output cells: one ha_1 (1 cell, 4 pins,
+    // 12.51 um2), below all three; the cover does not take it today.
     const BEST_AREA: u64 = 137_632;
+    const MULTI: Multi = Multi {
+        cell: "ha_1",
+        area: 125_120,
+        cells: 1,
+        pins: 4,
+    };
     let best = Best {
         area: BEST_AREA,
         area_cells: &["and2_0", "nor2_1", "nor2_1"],
@@ -951,16 +1009,23 @@ fn half_adder() {
         pins: 6,
         area: 150_144,
     };
-    case(&half_adder_circuit(), &today, &best);
+    case(&half_adder_circuit(), &today, &best, Some(&MULTI));
 }
 
 #[test]
 fn full_adder() {
-    // Three costs, three different covers. Cells: xor3 and maj3, 2 cells. Pins: the same two
-    // cells, 8 pins. Area: the best is maj3, a21oi, nand3 and nor3 (the sum from the
-    // carry: `sum = !carry & (a | b | c) | a & b & c`), 2.5 um2 below two xor2 and a maj3.
-    // Today the cover prices each output alone and takes maj3 and two xnor2: three cells and
-    // 10 pins at 27.53 um2.
+    // Best with one-output cells, three costs, three different covers. Cells: xor3 and maj3,
+    // 2 cells. Pins: the same two cells, 8 pins. Area: maj3, a21oi, nand3 and nor3 (the sum
+    // from the carry: `sum = !carry & (a | b | c) | a & b & c`), 2.5 um2 below two xor2 and a
+    // maj3. Today the cover prices each output alone and takes maj3 and two xnor2: three
+    // cells and 10 pins at 27.53 um2. Best with two-output cells: one fa_1 (1 cell, 5 pins,
+    // 20.02 um2), below all three; the cover does not take it today.
+    const MULTI: Multi = Multi {
+        cell: "fa_1",
+        area: 200_192,
+        cells: 1,
+        pins: 5,
+    };
     const BEST_AREA: u64 = 250_240;
     const BEST_CELLS: u64 = 2;
     const BEST_PINS: u64 = 8;
@@ -975,15 +1040,29 @@ fn full_adder() {
         pins: 10,
         area: 275_264,
     };
-    case(&full_adder_circuit(), &today, &best);
+    case(&full_adder_circuit(), &today, &best, Some(&MULTI));
 }
 
 #[test]
 fn aoi22() {
     // Four inputs, so no search. One a22oi cell reads the four inputs and drives the output:
     // 5 pins is the fewest (four inputs are read by pins, one output is driven) and one cell
-    // the fewest. Any cover of two or more cells is dearer than one a22oi: the cheapest
-    // two-cell cover is nand2 twice and a gate that joins them, which the area asserts below.
+    // the fewest. Area, best known: no other cell has the exact function, and a cell of the
+    // class that needs inverters costs more (o22ai_1 is smaller but needs four input inverters
+    // and an output inverter). A cover of
+    // two cells reads the four inputs and one internal signal with at least 5 input pins, so
+    // one cell has three inputs or more: it costs at least the smallest such cell plus the
+    // smallest cell, checked below; a cover of three or more cells costs at least three times
+    // the smallest cell.
+    let c = aoi22_circuit();
+    // The smallest cell with this exact function, no inverter on an input or the output.
+    let exact = match_lib()
+        .matches(c.spec[0], 4)
+        .into_iter()
+        .filter(|m| m.in_neg == 0 && !m.out_neg)
+        .map(|m| e4(m.area))
+        .min();
+    assert_eq!(exact, Some(area_of("a22oi_1")));
     let best = Best {
         area: area_of("a22oi_1"),
         area_cells: &["a22oi_1"],
@@ -995,14 +1074,27 @@ fn aoi22() {
         pins: 5,
         area: best.area,
     };
-    case(&aoi22_circuit(), &today, &best);
-    assert!(2 * area_of("nand2_1") + area_of("and2_0") > best.area);
+    case(&c, &today, &best, None);
+    let (mut min_any, mut min_big) = (u64::MAX, u64::MAX);
+    for cell in match_lib().comb_cells() {
+        let a = e4(match_lib().cell_area(cell).unwrap());
+        min_any = min_any.min(a);
+        if match_lib().var_pins(cell).unwrap().len() >= 3 {
+            min_big = min_big.min(a);
+        }
+    }
+    assert!(
+        min_big + min_any >= best.area,
+        "two cells: {min_big} + {min_any}"
+    );
+    assert!(3 * min_any >= best.area, "three cells: {min_any}");
 }
 
 #[test]
 fn mux4() {
     // Six inputs, so no search. One mux4 cell: 7 pins and one cell are the fewest, as for
-    // aoi22. Its area is the best of the covers known: one mux4_2 (the smallest mux4) against three mux2_1.
+    // aoi22. Its area is the best
+    // known: one mux4_2 (the smallest mux4) against three mux2_1.
     let best = Best {
         area: area_of("mux4_2"),
         area_cells: &["mux4_2"],
@@ -1014,14 +1106,14 @@ fn mux4() {
         pins: 7,
         area: best.area,
     };
-    case(&mux4_circuit(), &today, &best);
+    case(&mux4_circuit(), &today, &best, None);
     assert!(3 * area_of("mux2_1") > best.area);
 }
 
 #[test]
 fn both_phases_of_and2() {
-    // `and2` and `nand2` cost 8.76; `nand2` and an inverter on it cost 7.51. Two cells, 5 pins
-    // (an inverter has 2 pins, two cells of 3 pins each would be 6).
+    // `and2_0` and `nand2_1` cost 10.01; `nand2_1` and an inverter on it cost 7.51. Two cells,
+    // 5 pins (an inverter has 2 pins, two cells of 3 pins each would be 6).
     let best = Best {
         area: 75_072,
         area_cells: &["inv_1", "nand2_1"],
@@ -1033,7 +1125,7 @@ fn both_phases_of_and2() {
         pins: 5,
         area: 75_072,
     };
-    case(&both_phases_and2_circuit(), &today, &best);
+    case(&both_phases_and2_circuit(), &today, &best, None);
 }
 
 #[test]
@@ -1049,7 +1141,7 @@ fn both_phases_of_xor2() {
         pins: 5,
         area: 125_120,
     };
-    case(&both_phases_xor2_circuit(), &today, &best);
+    case(&both_phases_xor2_circuit(), &today, &best, None);
 }
 
 #[test]
@@ -1065,5 +1157,5 @@ fn both_phases_of_maj3() {
         pins: 6,
         area: 137_632,
     };
-    case(&both_phases_maj3_circuit(), &today, &best);
+    case(&both_phases_maj3_circuit(), &today, &best, None);
 }
