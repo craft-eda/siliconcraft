@@ -634,7 +634,7 @@ pub fn dock(ui: &mut Ui, h: &mut Hier, now: f64) {
     }
     colour_bar(ui, h);
     filter_bar(ui, h, now);
-    let pager_h = 31.0;
+    let pager_h = 36.0;
     let height = (ui.available_height() - pager_h).max(60.0);
     tree(ui, h, height);
     pager(ui, h);
