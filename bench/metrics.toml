@@ -390,6 +390,46 @@ digits = 0
 better = "none"
 
 [[metric]]
+key = "inline.occurrences"
+stage = "synth"
+label = "inline: occurrences copied"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "inline.modules_before"
+stage = "synth"
+label = "inline: modules before"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "inline.modules_after"
+stage = "synth"
+label = "inline: modules after"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "inline.nodes_before"
+stage = "synth"
+label = "inline: nodes before"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "inline.nodes_after"
+stage = "synth"
+label = "inline: nodes after"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
 key = "opt.jobs"
 stage = "synth"
 label = "opt: jobs"

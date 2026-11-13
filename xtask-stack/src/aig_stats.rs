@@ -12,8 +12,8 @@
 //! - inlined: the AIG of the design with every instance copied into one module
 //!   (`sc_bit::flat::inline_all`). The logic is the per-module-optimised logic; the copy changes
 //!   no gate, so its AND count equals the per-module sum and only its depth differs. It is not
-//!   flat optimisation (`hier.mode` knows only `keep`, so no flow step optimises the flat
-//!   design),
+//!   flat optimisation (with `hier.mode = flat` the flow step `synth.inline` makes
+//!   this copy before `synth.logic_opt`; this tool does not run it),
 //!
 //! each plain and after recipe B (`&fraig -x; &dc2` of the `yosys-abc` next to `SC_YOSYS`, run as
 //! a process on the AIGER file of the AIG, never linked); recipe B on the inlined AIG is a real

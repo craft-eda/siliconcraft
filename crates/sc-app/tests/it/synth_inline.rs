@@ -1,0 +1,246 @@
+//! `synth.inline`: the switch `hier.mode`, the copy and the refusals, on hand-built Bit IR.
+#![allow(clippy::unwrap_used, reason = "test code")]
+
+use std::sync::Arc;
+
+use sc_api::diag::Diagnostic;
+use sc_api::knob::{KnobValue, KnobValues};
+use sc_app::{BuildId, Registry};
+use sc_bit::{BIT, BitIr, DffSpec, Lit};
+use sc_core::id::LibCellId;
+use sc_db::Db;
+use sc_kernel::Ctx;
+use sc_synth::{TOPS, Tops};
+use sc_word::WordIr;
+use serde_json::{Value, json};
+
+fn registry() -> Arc<Registry> {
+    let build = BuildId::from_parts("0.0.0", Some("0123456789abcdef"), false);
+    Arc::new(Registry::standard(&build).unwrap())
+}
+
+/// `leaf(clk, a)`: a flop `q` on `a`; `top(clk, a)`: two of them in series, `u1` and `u2`.
+fn two_level(tri: bool) -> BitIr {
+    let mut ir = BitIr::new();
+    let leaf = ir.add_module("leaf");
+    let clk = ir.add_input(leaf, "clk", 0).unwrap();
+    let a = ir.add_input(leaf, "a", 0).unwrap();
+    let spec = DffSpec {
+        clk,
+        d: a,
+        en: None,
+        async_ctrl: None,
+        sync_ctrl: None,
+    };
+    let (_, q) = ir.dff(leaf, spec, "q", None).unwrap();
+    ir.add_output(leaf, "y", 0, q).unwrap();
+    let top = ir.add_module("top");
+    let clk = ir.add_input(top, "clk", 0).unwrap();
+    let a = ir.add_input(top, "a", 0).unwrap();
+    let (_, o1) = ir.inst(top, leaf, "u1", &[clk, a]).unwrap();
+    let (_, o2) = ir.inst(top, leaf, "u2", &[clk, o1[0]]).unwrap();
+    ir.add_output(top, "y", 0, o2[0]).unwrap();
+    if tri {
+        // A module with an instance cannot get a tri-state port: use a second top.
+        let t = ir.add_module("tri");
+        let d = ir.add_input(t, "d", 0).unwrap();
+        ir.add_tri_output(t, "t", 0, Lit::TRUE, d, LibCellId::new(0))
+            .unwrap();
+    }
+    ir
+}
+
+/// A design with the Bit IR, a Word IR of the same module names and the tops `tops`.
+fn ctx(bit: Option<BitIr>, tops: &[&str], flat: bool, windows: bool) -> Ctx {
+    let reg = registry();
+    let mut c = Ctx::new(Db::new());
+    let mut knobs = KnobValues::new();
+    for k in reg.knobs() {
+        knobs.insert(k.name.clone(), k.default.clone());
+    }
+    if flat {
+        knobs.insert("hier.mode".into(), KnobValue::Str("flat".into()));
+    }
+    knobs.insert("logic_opt.windows".into(), KnobValue::Bool(windows));
+    c.env.knobs = knobs;
+    let mut word = WordIr::new();
+    let mut ids = Vec::new();
+    for name in ["leaf", "top", "tri"] {
+        let id = word.add_module(name).unwrap();
+        if tops.contains(&name) {
+            ids.push(id.raw());
+        }
+    }
+    let mut t = c.db.begin();
+    t.set_extension(Arc::new(word)).unwrap();
+    t.set_extension(Arc::new(Tops::new(&ids))).unwrap();
+    if let Some(b) = bit {
+        t.set_extension(Arc::new(b)).unwrap();
+    }
+    let _ = t.commit("setup");
+    c
+}
+
+fn inline(c: &mut Ctx) -> Result<Value, Diagnostic> {
+    registry()
+        .command("synth.inline")
+        .unwrap()
+        .run_json(c, json!({}))
+}
+
+fn bit_of(c: &Ctx) -> BitIr {
+    c.db.snapshot().design.ext::<BitIr>(&BIT).unwrap().clone()
+}
+
+#[test]
+fn keep_copies_nothing_and_says_so() {
+    let mut c = ctx(Some(two_level(false)), &["top"], false, false);
+    let epoch = c.db.snapshot().epoch;
+    let out = inline(&mut c).unwrap();
+    assert_eq!(out["inlined"], false);
+    assert_eq!(out["occurrences"], 0);
+    assert_eq!(out["modules_before"], 2);
+    assert_eq!(out["modules_after"], 2);
+    assert_eq!(c.db.snapshot().epoch, epoch);
+    assert_eq!(bit_of(&c).modules().len(), 2);
+}
+
+#[test]
+fn flat_makes_one_module_with_the_paths_in_the_names() {
+    let mut c = ctx(Some(two_level(false)), &["top"], true, true);
+    let out = inline(&mut c).unwrap();
+    assert_eq!(out["inlined"], true);
+    assert_eq!(out["occurrences"], 3);
+    assert_eq!(out["modules_before"], 2);
+    assert_eq!(out["modules_after"], 1);
+    let bit = bit_of(&c);
+    let m = bit.modules()[0];
+    assert_eq!(bit.module_name(m), "top");
+    assert_eq!(bit.insts_of(m).len(), 0);
+    let mut names: Vec<String> = bit
+        .nodes_of(m)
+        .into_iter()
+        .filter_map(|n| bit.seq_of(n))
+        .map(|s| bit.str(bit.seq_name(s)).to_owned())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["u1/q", "u2/q"]);
+}
+
+#[test]
+fn flat_with_the_windows_off_is_an_error_and_changes_nothing() {
+    let mut c = ctx(Some(two_level(false)), &["top"], true, false);
+    let epoch = c.db.snapshot().epoch;
+    let e = inline(&mut c).unwrap_err();
+    assert_eq!(e.code().as_str(), "SYN1010");
+    assert!(e.message.contains("logic_opt.windows"), "{}", e.message);
+    assert_eq!(c.db.snapshot().epoch, epoch);
+    assert_eq!(bit_of(&c).modules().len(), 2);
+}
+
+#[test]
+fn no_bit_ir_is_refused() {
+    let mut c = ctx(None, &["top"], true, true);
+    assert_eq!(inline(&mut c).unwrap_err().code().as_str(), "SYN1001");
+}
+
+#[test]
+fn zero_or_several_tops_are_refused() {
+    for tops in [&[][..], &["top", "leaf"][..]] {
+        let mut c = ctx(Some(two_level(false)), tops, true, true);
+        let epoch = c.db.snapshot().epoch;
+        let e = inline(&mut c).unwrap_err();
+        assert_eq!(e.code().as_str(), "SYN1002");
+        assert!(
+            e.message.contains(&format!("{} top modules", tops.len())),
+            "{}",
+            e.message
+        );
+        assert_eq!(c.db.snapshot().epoch, epoch);
+    }
+}
+
+#[test]
+fn a_kept_module_below_the_top_is_refused() {
+    let mut c = ctx(Some(two_level(false)), &["top"], true, true);
+    // `synth.lower` records the applied boundaries; the Word IR ids follow the names.
+    let mut t = c.db.begin();
+    let tops = Tops::new(&[1]).with_applied(&[0]);
+    t.set_extension(Arc::new(tops)).unwrap();
+    let _ = t.commit("keep");
+    let epoch = c.db.snapshot().epoch;
+    let e = inline(&mut c).unwrap_err();
+    assert_eq!(e.code().as_str(), "SYN1003");
+    assert!(e.message.contains("module leaf"), "{}", e.message);
+    assert_eq!(c.db.snapshot().epoch, epoch);
+    let snap = c.db.snapshot();
+    assert_eq!(snap.design.ext::<Tops>(&TOPS).unwrap().applied(), [0]);
+}
+
+const FLOW: [&str; 5] = [
+    "synth.lower",
+    "synth.remove_unread",
+    "synth.inline",
+    "synth.logic_opt",
+    "synth.map",
+];
+
+fn flat_knobs() -> [(&'static str, KnobValue); 2] {
+    [
+        ("hier.mode", KnobValue::Str("flat".into())),
+        ("logic_opt.windows", KnobValue::Bool(true)),
+    ]
+}
+
+/// The registers and modules of the netlist after the flow, and what `synth.check` says.
+fn flow_check(set: &[(&str, KnobValue)]) -> (u32, Result<Value, Diagnostic>, Ctx) {
+    let reg = registry();
+    let rig = crate::synth_check::rig();
+    let mut c = crate::synth_check::flow_with(&reg, &rig, "hier_uniquify", &FLOW, set, None);
+    let modules = c.db.snapshot().design.modules.len();
+    let checked = reg
+        .command("synth.check")
+        .unwrap()
+        .run_json(&mut c, json!({}));
+    (modules, checked, c)
+}
+
+#[test]
+fn the_flat_flow_maps_one_module_and_the_check_compares_with_the_inlined_golden() {
+    let (keep_modules, keep, _) = flow_check(&[]);
+    let keep = keep.unwrap();
+    assert!(keep_modules > 1, "{keep_modules}");
+    let (flat_modules, flat, _) = flow_check(&flat_knobs());
+    let flat = flat.unwrap();
+    assert_eq!(flat_modules, 1);
+    assert_eq!(flat["modules"], 1);
+    // The registers pair by flat name (this design has none; the outputs are compared).
+    assert_eq!(flat["registers"], keep["registers"]);
+    assert!(flat["outputs"].as_u64().unwrap() > 0);
+}
+
+#[test]
+fn the_check_against_the_hierarchy_does_not_accept_the_flat_netlist() {
+    // The flat netlist checked with `hier.mode = keep` pairs no register by name: the check
+    // really reads the knob, it does not pass on the flat copy by accident.
+    let (_, _, mut c) = flow_check(&flat_knobs());
+    c.env
+        .knobs
+        .insert("hier.mode".into(), KnobValue::Str("keep".into()));
+    let reg = registry();
+    let e = reg
+        .command("synth.check")
+        .unwrap()
+        .run_json(&mut c, json!({}));
+    assert!(e.is_err());
+}
+
+#[test]
+fn a_tri_state_port_is_refused_with_its_own_code() {
+    let mut c = ctx(Some(two_level(true)), &["tri"], true, true);
+    let epoch = c.db.snapshot().epoch;
+    let e = inline(&mut c).unwrap_err();
+    assert_eq!(e.code().as_str(), "SYN1004");
+    assert!(e.message.contains("tri-state port t[0]"), "{}", e.message);
+    assert_eq!(c.db.snapshot().epoch, epoch);
+}

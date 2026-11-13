@@ -168,7 +168,39 @@ fn flow_live(reg: &Registry, rig: &Rig, listener: Option<Arc<dyn LiveListener>>)
     reason = "test helper; callers hand over the listener"
 )]
 fn flow_top(reg: &Registry, rig: &Rig, top: &str, listener: Option<Arc<dyn LiveListener>>) -> Ctx {
+    flow_with(
+        reg,
+        rig,
+        top,
+        &[
+            "synth.lower",
+            "synth.remove_unread",
+            "synth.logic_opt",
+            "synth.map",
+        ],
+        &[],
+        listener,
+    )
+}
+
+/// The flow of `flow_top` with the given steps and the knobs `set` (name and value) from the
+/// start.
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "test helper; callers hand over the listener"
+)]
+pub(crate) fn flow_with(
+    reg: &Registry,
+    rig: &Rig,
+    top: &str,
+    steps: &[&str],
+    set: &[(&str, KnobValue)],
+    listener: Option<Arc<dyn LiveListener>>,
+) -> Ctx {
     let mut c = ctx(reg, Some(rig), true);
+    for (name, v) in set {
+        c.env.knobs.insert((*name).to_owned(), v.clone());
+    }
     let sv = format!("{}/{top}.sv", rtl());
     let recorded = std::fs::read(format!("{}/exchange/{top}.json", frontend_tests())).unwrap();
     std::fs::create_dir_all(rig.root.join("fake")).unwrap();
@@ -191,12 +223,7 @@ fn flow_top(reg: &Registry, rig: &Rig, top: &str, listener: Option<Arc<dyn LiveL
         json!({"top": [top], "parameters": []}),
     )
     .unwrap();
-    for id in [
-        "synth.lower",
-        "synth.remove_unread",
-        "synth.logic_opt",
-        "synth.map",
-    ] {
+    for id in steps.iter().copied() {
         if let Some(l) = &listener {
             let phases = reg.command(id).unwrap().meta().phases;
             c.env.live = Live::new(l.clone(), id.to_owned(), phases)
@@ -230,7 +257,8 @@ fn contract_and_knobs() {
             "check",
             "sat",
             "equiv.resets",
-            "equiv.clock"
+            "equiv.clock",
+            "hier"
         ]
     );
     assert_eq!(m.kind, CommandKind::Query);

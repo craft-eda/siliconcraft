@@ -60,8 +60,10 @@ sc_api::knobs! {
 sc_api::knobs! {
     /// Knobs of the hierarchy handling.
     pub struct HierKnobs in "hier" {
-        /// What happens to the module hierarchy: `keep` leaves every module as it is.
-        mode: String = "keep", one_of("keep"), proposed, experimental, semantic;
+        /// What happens to the module hierarchy: `keep` leaves every module as it is, `flat`
+        /// makes one body of the design (`synth.inline`) before the logic optimisation, which
+        /// then needs `logic_opt.windows`.
+        mode: String = "keep", one_of("keep", "flat"), proposed, experimental, semantic;
     }
 }
 

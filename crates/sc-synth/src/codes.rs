@@ -3,7 +3,7 @@
 //! `SYN00xx` belong to the pass runner. `SYN01xx` are lowering, `SYN02xx` logic optimisation,
 //! `SYN03xx` library and `dont_use`, `SYN04xx` mapping, `SYN05xx` netlist, import and check and
 //! `SYN06xx` the removal of unread registers, `SYN07xx` the timing provider, `SYN08xx` the keep boundaries and `SYN09xx` hold constants (registers that only hold their reset
-//! value).
+//! value) and `SYN10xx` the inline step of flat synthesis.
 
 use sc_api::diag::{Code, CodeInfo};
 
@@ -306,6 +306,27 @@ pub const SYN0913: Code = Code::note("SYN0913");
 pub const SYN0914: Code = Code::error("SYN0914");
 /// The `equiv.clock` port that the top does not have.
 pub const SYN0916: Code = Code::warning("SYN0916");
+
+/// The design has no Bit IR to inline.
+pub const SYN1001: Code = Code::error("SYN1001");
+/// The design has no single top module to inline into.
+pub const SYN1002: Code = Code::error("SYN1002");
+/// A kept module is instantiated below the top.
+pub const SYN1003: Code = Code::error("SYN1003");
+/// A module below the top has a tri-state port.
+pub const SYN1004: Code = Code::error("SYN1004");
+/// An instance or cell has other pin counts than its module or its outputs.
+pub const SYN1005: Code = Code::error("SYN1005");
+/// An input that no port binds, or a node that has no copy.
+pub const SYN1006: Code = Code::error("SYN1006");
+/// Two elements get the same flat name.
+pub const SYN1007: Code = Code::error("SYN1007");
+/// A cell has no outputs.
+pub const SYN1008: Code = Code::error("SYN1008");
+/// A loop through logic that no instance breaks.
+pub const SYN1009: Code = Code::error("SYN1009");
+/// `hier.mode = flat` with `logic_opt.windows` off.
+pub const SYN1010: Code = Code::error("SYN1010");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -1061,5 +1082,55 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN0916,
         summary: "the `equiv.clock` port that the top does not have",
         explanation: "`equiv.clock` names a port that no uninstantiated module of the Bit IR has as an input. No register with a synchronous reset is claimed. The message names the port and the tops. Severity: warning.",
+    },
+    CodeInfo {
+        code: SYN1001,
+        summary: "the design has no Bit IR to inline",
+        explanation: "`synth.inline` reads the Bit IR of the design, and the design holds none. Run `synth.lower` first. The design is as it was. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN1002,
+        summary: "the design has no single top module to inline into",
+        explanation: "`synth.inline` copies every instance into the one top module of the design (`synth.elaborate` records the tops). The design has none or several, so there is no one body to make. The message gives the number of tops. The design is as it was. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN1003,
+        summary: "a kept module is instantiated below the top",
+        explanation: "`synth.inline` does not cross a keep boundary (`synth.keep_boundary`, `design.keep`) and cannot leave a kept module as an instance, so it refuses the design. The message names the module. Remove the boundary, or keep `hier.mode = keep`. The design is as it was. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN1004,
+        summary: "a module of the tree has a tri-state port",
+        explanation: "The copy of `synth.inline` has no tri-state ports: a tri-state port of the top or of a module below it would be dropped with its driver. The message names the module and the port. The design is as it was. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN1005,
+        summary: "pin counts do not match in an inlined instance or cell",
+        explanation: "An instance has other input pins than the input ports of its module, or a signal reads an output pin that its instance or cell does not have. The copy would bind the missing pin to a constant, so `synth.inline` refuses. The message names the instance, the module and the counts. The design is as it was. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN1006,
+        summary: "an inlined signal has no binding",
+        explanation: "An input node that no port of its module binds, or a node that the copy has not made when a reader needs it. The copy would read it as the constant 0, so `synth.inline` refuses. The message names the module and the node. The design is as it was. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN1007,
+        summary: "two inlined elements get the same flat name",
+        explanation: "The name of a register or of a fixed cell in the copy is the instance path, a `/` and its name in its module. Two elements get the same name, for example because a name holds a `/` that equals a path. The message names the element and its module. Rename one of them. The design is as it was. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN1008,
+        summary: "a cell has no outputs",
+        explanation: "A cell of a module of the tree has no output nodes. `synth.inline` refuses it. The message names the cell and the module. The design is as it was. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN1009,
+        summary: "a loop through logic that no instance breaks",
+        explanation: "The copy of a module found a loop through gates and cells that does not pass an instance, so no order of the copy exists. The message names the node and the module. The design is as it was. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN1010,
+        summary: "flat synthesis needs the windows of the logic optimisation",
+        explanation: "`hier.mode = flat` makes one body of the design. With `logic_opt.windows` off, `synth.logic_opt` would send the whole body as one job, a job of the size of the design. Set `logic_opt.windows` on, or `hier.mode = keep`. The design is as it was. Severity: error.",
     },
 ];

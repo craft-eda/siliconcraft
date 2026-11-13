@@ -1,0 +1,139 @@
+//! The inline of flat synthesis (`hier.mode = flat`): the design as one body.
+//!
+//! [`inline_flat`] is `sc_bit::flat::inline_all` behind the refusals of the step: a kept module
+//! below the top ([`SYN1003`]) and, as a code of its own, each case that the copy refuses
+//! ([`FlatRefusal`]). `synth.inline` and `synth.check` (which inlines the golden Bit IR) call
+//! this one function, so both sides of the check are the same copy.
+//!
+//! The copy is serial and holds the flat design, the flat names and a map per occurrence; see
+//! `sc_bit::flat` for the bound. It carries no origins and no datapath region tags.
+
+use std::collections::BTreeSet;
+
+use sc_api::diag::{Code, Diagnostic};
+use sc_bit::flat::{FlatError, FlatRefusal, FlatStats, inline_all};
+use sc_bit::{BModuleId, BitIr};
+
+use crate::codes::{SYN1002, SYN1003, SYN1004, SYN1005, SYN1006, SYN1007, SYN1008, SYN1009};
+
+/// The code of a refusal of the copy.
+#[must_use]
+pub fn refusal_code(r: FlatRefusal) -> Code {
+    match r {
+        FlatRefusal::TriState => SYN1004,
+        FlatRefusal::PortCount => SYN1005,
+        FlatRefusal::Unbound => SYN1006,
+        FlatRefusal::Name => SYN1007,
+        FlatRefusal::NoOutputs => SYN1008,
+        FlatRefusal::Loop => SYN1009,
+    }
+}
+
+/// The one module of `tops` to inline into.
+///
+/// # Errors
+/// `SYN1002` unless `tops` has exactly one module.
+pub fn single_top(tops: &[BModuleId]) -> Result<BModuleId, Diagnostic> {
+    match tops {
+        [t] => Ok(*t),
+        _ => Err(Diagnostic::new(
+            SYN1002,
+            format!(
+                "the design has {} top modules, inlining needs exactly one",
+                tops.len()
+            ),
+        )),
+    }
+}
+
+/// The modules instantiated, at any depth, below `top`.
+fn below(ir: &BitIr, top: BModuleId) -> BTreeSet<u32> {
+    let mut seen = BTreeSet::new();
+    let mut stack = vec![top];
+    while let Some(m) = stack.pop() {
+        for i in ir.insts_of(m) {
+            let c = ir.inst_callee(i);
+            if seen.insert(c.raw()) {
+                stack.push(c);
+            }
+        }
+    }
+    seen
+}
+
+/// The module `top` of `ir` with every instance copied into it, as a value of one module.
+///
+/// `kept` are the keep boundaries (`applied_in`); one that is instantiated below `top` is
+/// refused, because the copy cannot leave it as an instance. A kept top is copied as any top.
+///
+/// # Errors
+/// `SYN1003` for a kept module below the top; `SYN1004` to `SYN1009` for what the copy refuses;
+/// the diagnostic of a builder (for example `BIT0002`, the node limit) as it is.
+pub fn inline_flat(
+    ir: &BitIr,
+    top: BModuleId,
+    kept: &[BModuleId],
+) -> Result<(BitIr, FlatStats), Diagnostic> {
+    let tree = below(ir, top);
+    for &k in kept {
+        if tree.contains(&k.raw()) {
+            return Err(Diagnostic::new(
+                SYN1003,
+                format!(
+                    "the module {} is a keep boundary and is instantiated below the top {}",
+                    ir.module_name(k),
+                    ir.module_name(top)
+                ),
+            ));
+        }
+    }
+    inline_all(ir, top).map_err(|e| match e {
+        FlatError::Refused(kind, message) => Diagnostic::new(refusal_code(kind), message),
+        FlatError::Build(d) => d,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sc_api::diag::Severity;
+
+    #[test]
+    fn each_refusal_has_its_own_error_code() {
+        let all = [
+            (FlatRefusal::TriState, "SYN1004"),
+            (FlatRefusal::PortCount, "SYN1005"),
+            (FlatRefusal::Unbound, "SYN1006"),
+            (FlatRefusal::Name, "SYN1007"),
+            (FlatRefusal::NoOutputs, "SYN1008"),
+            (FlatRefusal::Loop, "SYN1009"),
+        ];
+        for (r, code) in all {
+            let c = refusal_code(r);
+            assert_eq!(c.as_str(), code, "{r:?}");
+            assert_eq!(Diagnostic::new(c, "x").severity(), Severity::Error);
+        }
+    }
+
+    #[test]
+    fn a_kept_module_below_the_top_is_named() {
+        let mut ir = BitIr::new();
+        let leaf = ir.add_module("leaf");
+        let a = ir.add_input(leaf, "a", 0).unwrap();
+        ir.add_output(leaf, "y", 0, a).unwrap();
+        let top = ir.add_module("top");
+        let x = ir.add_input(top, "x", 0).unwrap();
+        let (_, o) = ir.inst(top, leaf, "u", &[x]).unwrap();
+        ir.add_output(top, "y", 0, o[0]).unwrap();
+        assert!(inline_flat(&ir, top, &[]).is_ok());
+        // A kept top is copied as any top.
+        assert!(inline_flat(&ir, top, &[top]).is_ok());
+        let e = inline_flat(&ir, top, &[leaf]).unwrap_err();
+        assert_eq!(e.code().as_str(), "SYN1003");
+        assert!(
+            e.message.contains("leaf") && e.message.contains("top"),
+            "{}",
+            e.message
+        );
+    }
+}

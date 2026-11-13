@@ -232,10 +232,69 @@ pub fn check_golden_held(
 pub fn check_golden_hooked(
     golden: &WordIr,
     design: &Design,
+    libs: (&LibSet, &MatchLib),
+    datapath: DatapathKnobs,
+    subject: Option<(&BitIr, &LitNets)>,
+    args: HoldArgs<'_>,
+    job: &Job,
+    progress: &(dyn Fn(u64, u64) + Sync),
+) -> Result<Checked, Vec<Diagnostic>> {
+    check_golden_mode(
+        golden,
+        design,
+        libs,
+        datapath,
+        subject,
+        (args, false),
+        job,
+        progress,
+    )
+}
+
+/// [`check_golden_held`] for `hier.mode = flat`: the lowered Word IR side is inlined by
+/// [`crate::inline::inline_flat`], the function of `synth.inline`, after the propagation of the
+/// constants and its check, so the netlist (one module) is compared with one module of the same
+/// copy. The registers pair by flat name.
+///
+/// # Errors
+/// The errors of [`check_golden_held`]; `SYN1002` to `SYN1009` for what the copy refuses.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "check_golden_held plus the inline switch"
+)]
+pub fn check_golden_inlined(
+    golden: &WordIr,
+    design: &Design,
+    libs: (&LibSet, &MatchLib),
+    datapath: DatapathKnobs,
+    subject: Option<(&BitIr, &LitNets)>,
+    (opts, unit_cost, hold): (&CheckOpts, u64, Option<&HoldInputs>),
+    job: &Job,
+    progress: &(dyn Fn(u64, u64) + Sync),
+) -> Result<Checked, Vec<Diagnostic>> {
+    check_golden_mode(
+        golden,
+        design,
+        libs,
+        datapath,
+        subject,
+        ((opts, unit_cost, hold, &[]), true),
+        job,
+        progress,
+    )
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "check_golden_held plus the inline switch"
+)]
+fn check_golden_mode(
+    golden: &WordIr,
+    design: &Design,
     (libs, lib): (&LibSet, &MatchLib),
     datapath: DatapathKnobs,
     subject: Option<(&BitIr, &LitNets)>,
-    (opts, unit_cost, hold, extra): HoldArgs<'_>,
+    ((opts, unit_cost, hold, extra), flat): (HoldArgs<'_>, bool),
     job: &Job,
     progress: &(dyn Fn(u64, u64) + Sync),
 ) -> Result<Checked, Vec<Diagnostic>> {
@@ -275,6 +334,19 @@ pub fn check_golden_hooked(
         opts,
         job,
     )?;
+    let (tops, kept) = if flat {
+        let top = crate::inline::single_top(&tops).map_err(|d| vec![d])?;
+        let (one, _) = crate::inline::inline_flat(&lowered.bit, top, &kept).map_err(|d| vec![d])?;
+        lowered.bit = one;
+        let tops = crate::specialise::tops_in(
+            &lowered.bit,
+            golden,
+            design.ext::<crate::tops::Tops>(&crate::tops::TOPS),
+        );
+        (tops, Vec::new())
+    } else {
+        (tops, kept)
+    };
     let hints = subject.map(|(s, t)| golden_hints(&lowered.bit, s, t));
     let hold_check = hold.map(|inputs| HoldCheck {
         inputs,

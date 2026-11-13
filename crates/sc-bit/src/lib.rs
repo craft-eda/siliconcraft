@@ -25,6 +25,8 @@ pub mod verify;
 #[cfg(test)]
 mod ext_tests;
 #[cfg(test)]
+mod flat_refusal_tests;
+#[cfg(test)]
 mod flat_tests;
 #[cfg(test)]
 mod ir_tests;

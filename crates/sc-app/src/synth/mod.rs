@@ -1,9 +1,10 @@
-//! The synthesis commands: `rtl.read`, `synth.elaborate`, `synth.lower`, `synth.remove_unread`, `synth.logic_opt`, `synth.map` and `synth.insert_ties`, and the timing provider of synthesis (`provider`).
+//! The synthesis commands: `rtl.read`, `synth.elaborate`, `synth.lower`, `synth.remove_unread`, `synth.inline`, `synth.logic_opt`, `synth.map` and `synth.insert_ties`, and the timing provider of synthesis (`provider`).
 
 use crate::registry::Registry;
 
 mod check;
 pub(crate) mod elaborate;
+mod inline;
 mod keep_boundary;
 mod logic_opt;
 mod lower;
@@ -23,6 +24,7 @@ pub(crate) fn add_all(reg: &mut Registry) {
     keep_boundary::add(reg);
     lower::add(reg);
     remove_unread::add(reg);
+    inline::add(reg);
     logic_opt::add(reg);
     map::add(reg);
     tie::add(reg);

@@ -276,7 +276,6 @@ fn measure(path: &Path, step: &str, no_flat: bool) -> Result<Value> {
                 "counts": counts, "occurrences": stats.occurrences,
                 "section_bytes": bit_section_bytes(&flat)?,
                 "heap_bytes": live, "peak_heap_bytes": peak, "build_s": wall,
-                "tri_ports_skipped": stats.tri_ports_skipped,
             });
         }
     }

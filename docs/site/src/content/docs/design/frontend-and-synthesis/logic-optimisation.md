@@ -229,6 +229,29 @@ The design has no datapath region tags, so every module is one job and the windo
 
 The second script is off by default (`logic_opt.recipes` = 1).
 
+## Flat view (`hier.mode = flat`)
+
+**Decision.** With `hier.mode = flat` the step `synth.inline` (after `synth.remove_unread`, before `synth.logic_opt`) replaces the Bit IR by one module: the top with every instance copied into it. Every later step then sees one body: the window planner above cuts across the former module boundaries and the mapper covers one module. The default stays `keep`, under which the step copies nothing and reports `inlined = false`. `hier.mode = flat` needs `logic_opt.windows`: without it one job would be the size of the design (`SYN1010`). The gap to the whole design that the section "Sweeping and the gap to the whole design" measures is what this view lets the jobs see.
+
+**The copy.** It is the function `sc_bit::flat::inline_all`: one node, register, cell and fixed cell per occurrence, no instance; the name of a register or fixed cell is the instance path, a `/` and its name in its module. Origins and datapath region tags are not carried, so the copy has no region and `logic_opt.region_cuts` has nothing to cut by. `synth.check` inlines the lowered frozen design with the same function (after the constant propagation and its check), so both sides are the same copy and the registers pair by flat name.
+
+**What it refuses**, each with its own code and no silent default: no single top (`SYN1002`), a keep boundary below the top (`SYN1003`), a tri-state port in a module of the tree (`SYN1004`), an instance or cell whose pin counts do not match (`SYN1005`), an input that no port binds or a node with no copy (`SYN1006`), two registers or two fixed cells with one flat name, for example a `/` inside an escaped name that equals a path (`SYN1007`), a cell without outputs (`SYN1008`) and a loop through logic that no instance breaks (`SYN1009`). The copy goes through the verifier (`SYN0001`).
+
+**Evidence.** A reference evaluator that follows the instances (no copy) and the flat copy give the same outputs over 12 cycles of 64 fixed-seed patterns on a three-level hand design with shared modules and registers at each level (`flat_refusal_tests`). Swapping two bindings in the copy (a mutation of the inline) or in the hierarchy makes the evaluator differ, so the test fails on a wrong copy. Each refusal has a test that asserts its code and message.
+
+**Sanity check.** `bench corpus synth` on `ibex.minimal` and `cv32e40p.default` (sky130, `--threads 4`, load average 20 to 60 on a shared host, `logic_opt.region_cuts` off on both sides because the copy drops region tags), once with the defaults (per module, windows off) and once with `hier.mode = flat` and `logic_opt.windows` on. Area, cells and signal pins are of the netlist after `synth.map` with every module instance counted; the AND count is the sum over the jobs of `synth.logic_opt` after the optimisation; the path is the longest setup path of the correlate timer at 10 us.
+
+| Variant | Flow | Area at map (um2) | Cells | Signal pins | ANDs | Path (ns) | Opt CPU (s) | Opt peak (MiB) | Map CPU (s) | Map peak (MiB) |
+|---|---|---|---|---|---|---|---|---|---|---|
+| `ibex.minimal` | per module | 130063 | 16540 | 70614 | 23689 | 11.53 | 2.7 | 159 | 2.9 | 78 |
+| `ibex.minimal` | flat | 127910 | 17343 | 64494 | 24655 | 12.17 | 2.5 | 188 | 2.6 | 110 |
+| `cv32e40p.default` | per module | 184028 | 26794 | 104478 | 37369 | 11.21 | 2.3 | 161 | 3.1 | 106 |
+| `cv32e40p.default` | flat | 183199 | 27242 | 99402 | 38261 | 11.81 | 4.4 | 180 | 3.7 | 129 |
+
+The area at the map is 1.7 % and 0.5 % lower; the cells are 4.9 % and 1.7 % more, the longest path 5.5 % and 5.3 % longer. After the delay map, the buffers and the ties the written netlist is 3.8 % (`ibex.minimal`, 134742 to 139878 um2) and 6.4 % (`cv32e40p.default`, 189450 to 201563 um2) larger. On `ibex.minimal` the per-module AND count is per definition, 31 modules against 39 occurrences. The flat body has the larger logic depth (83 and 80 levels against 50 and 55) and the largest fanout doubles. Single runs on a loaded host: CPU and memory are upper figures.
+
+**Serial and design-sized parts.** The copy is serial, and its new value, the sets of flat names (one string per register and fixed cell) and the placeholders of instances on a loop grow with the flat design. A map per occurrence is sized by the nodes of its module and freed when the occurrence is done. A design of millions of gates is held by one thread, so the default stays `keep`.
+
 ## Revisit when
 
 A measurement on a larger design shows that the XOR gates lost in the answers cost area after mapping, or that the mapper cannot find them again: then a rewriting engine that keeps XOR nodes, or a post-pass that rebuilds `xor` nodes from the shapes, is worth its cost. The first or second script is changed after it has been measured against the mapped result. A design has so many jobs that one process each costs more than the optimisation gains: then a job holds several modules or regions. Sequential optimisation is added.

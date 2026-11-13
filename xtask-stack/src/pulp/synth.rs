@@ -152,9 +152,10 @@ pub(crate) const DELAY_MAP_KNOBS: &str =
 /// output of `opt.buffer`. `map_delay` maps again for delay ([`DELAY_MAP_KNOBS`]) over the
 /// area netlist that `uniquify` copied: the timer of its provider refuses a shared module
 /// (`TIM0101`), so it runs only with the copies, and `--buffering off` maps for area only.
-const BACK_STEPS: [(&str, &str, Buffering); 13] = [
+const BACK_STEPS: [(&str, &str, Buffering); 14] = [
     ("lower", "synth.lower", Buffering::Off),
     ("sweep", "synth.remove_unread", Buffering::Off),
+    ("inline", "synth.inline", Buffering::Off),
     ("opt", "synth.logic_opt", Buffering::Off),
     ("constraints", "io.read_sdc", Buffering::Off),
     ("map", "synth.map", Buffering::Off),
@@ -169,12 +170,13 @@ const BACK_STEPS: [(&str, &str, Buffering); 13] = [
 ];
 
 /// The steps in order, with buffering in full.
-pub(crate) const STEPS: [&str; 16] = [
+pub(crate) const STEPS: [&str; 17] = [
     "load",
     "read",
     "elaborate",
     "lower",
     "sweep",
+    "inline",
     "opt",
     "constraints",
     "map",
@@ -190,12 +192,13 @@ pub(crate) const STEPS: [&str; 16] = [
 
 /// The steps of the flow with buffering off.
 #[cfg(test)]
-const LEGACY_STEPS: [&str; 11] = [
+const LEGACY_STEPS: [&str; 12] = [
     "load",
     "read",
     "elaborate",
     "lower",
     "sweep",
+    "inline",
     "opt",
     "constraints",
     "map",
@@ -2501,6 +2504,9 @@ mod tests {
                     if !steps.contains(&"sweep") {
                         expected.retain(|x| *x != "sweep");
                     }
+                    if !steps.contains(&"inline") {
+                        expected.retain(|x| *x != "inline");
+                    }
                     if !steps.contains(&"map_delay") {
                         // A file from before the delay map: the ties before the copies.
                         expected = before_delay_map(&expected);
@@ -3063,7 +3069,8 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             let v = steps_of(mode);
             let at = |k: &str| v.iter().position(|s| *s == k).unwrap();
             assert_eq!(at("sweep"), at("lower") + 1, "{mode:?}");
-            assert_eq!(at("opt"), at("sweep") + 1, "{mode:?}");
+            assert_eq!(at("inline"), at("sweep") + 1, "{mode:?}");
+            assert_eq!(at("opt"), at("inline") + 1, "{mode:?}");
             let text = back_steps(Path::new("/c.sdc"), None, mode, false, true).unwrap();
             let sweep = text
                 .find("synth.remove_unread")
