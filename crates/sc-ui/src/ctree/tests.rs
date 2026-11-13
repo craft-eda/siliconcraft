@@ -497,3 +497,73 @@ fn the_clock_tree_tab_starts_a_timer_that_has_not_run() {
         vec![crate::timing::Ask::Summary { cid }]
     );
 }
+
+/// The card of the selected clock is a table like every other key and value table: its heading
+/// row and its rows, and no border around it.
+#[test]
+fn the_card_of_the_selected_clock_draws_no_border() {
+    fn walk(s: &egui::Shape, texts: &mut Vec<(String, egui::Rect)>, strokes: &mut Vec<egui::Rect>) {
+        match s {
+            egui::Shape::Text(t) => texts.push((
+                t.galley.job.text.clone(),
+                t.galley.rect.translate(t.pos.to_vec2()),
+            )),
+            egui::Shape::Rect(r) if r.stroke.width > 0.0 && r.stroke.color.a() > 0 => {
+                strokes.push(r.rect);
+            }
+            egui::Shape::Vec(v) => v.iter().for_each(|x| walk(x, texts, strokes)),
+            _ => {}
+        }
+    }
+    let (mut c, _dir, _running) = crate::timing::tests::connected();
+    c.timing.state = Some(crate::timing::StateWire {
+        state: "ready".into(),
+        build: Some(3),
+        ..crate::timing::StateWire::default()
+    });
+    c.ctree.sync_build(Some(3));
+    c.ctree.trees = Some(
+        serde_json::from_value::<Report>(json!({"trees": [
+            {"tree": 0, "root": "clk_i", "clocks": ["clk"], "levels": 3, "sinks": 120, "gates": 2,
+             "buffers": 9, "inverters": 0},
+            {"tree": 1, "root": "jtag_i", "clocks": ["tck"], "levels": 1, "sinks": 4, "gates": 0,
+             "buffers": 0, "inverters": 0}]}))
+        .unwrap()
+        .trees,
+    );
+    let ctx = egui::Context::default();
+    let (mut texts, mut strokes) = (Vec::new(), Vec::new());
+    for _ in 0..2 {
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(420.0, 700.0),
+                )),
+                ..egui::RawInput::default()
+            },
+            |ui| super::view::panel(ui, &mut c),
+        );
+        out.textures_delta.clear();
+        texts.clear();
+        strokes.clear();
+        for s in &out.shapes {
+            walk(&s.shape, &mut texts, &mut strokes);
+        }
+    }
+    let title = texts
+        .iter()
+        .find(|t| t.0 == "clk")
+        .map(|t| t.1)
+        .expect("the heading of the selected clock is drawn");
+    assert!(
+        texts.iter().any(|t| t.0 == "tck"),
+        "the other clock is a row"
+    );
+    for r in &strokes {
+        assert!(
+            !r.contains_rect(title),
+            "a border {r:?} is drawn around the card of the selected clock"
+        );
+    }
+}

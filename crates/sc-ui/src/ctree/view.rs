@@ -174,14 +174,9 @@ fn tree_cards(ui: &mut Ui, c: &Connected) -> Option<u32> {
         let name = t.clocks.first().cloned().unwrap_or_else(|| t.root.clone());
         let period = t.clocks.first().and_then(|n| period_text(c, n));
         let on = t.tree == ct.tree;
-        // The selected clock has an outline, and no fill: the rows of its table carry the shading.
-        let frame = egui::Frame::NONE
-            .inner_margin(egui::Margin::symmetric(10, 6))
-            .stroke(if on {
-                egui::Stroke::new(1.0, tok.text_dim.gamma_multiply(0.7))
-            } else {
-                egui::Stroke::NONE
-            });
+        // The selected clock is a table like every key and value table: its name is the heading
+        // row and its figures the rows, with no border; the other clocks are rows.
+        let frame = egui::Frame::NONE.inner_margin(egui::Margin::symmetric(10, 6));
         let resp = frame
             .show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
