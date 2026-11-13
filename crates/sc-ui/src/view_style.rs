@@ -873,8 +873,12 @@ pub fn oklch(l: f32, c: f32, h_deg: f32) -> Color32 {
 /// (a search from the mock-up values that moves each as little as it can) for 0.04 of `OKLab` between
 /// every two hues under all three vision models and a contrast of 3 against the canvas.
 const HIER_LIGHTNESS: [[f32; 12]; 2] = [
-    [0.86, 0.66, 0.80, 0.72, 0.80, 0.70, 0.72, 0.64, 0.86, 0.80, 0.76, 0.64],
-    [0.62, 0.42, 0.57, 0.49, 0.57, 0.47, 0.57, 0.40, 0.57, 0.47, 0.53, 0.42],
+    [
+        0.86, 0.66, 0.80, 0.72, 0.80, 0.70, 0.72, 0.64, 0.86, 0.80, 0.76, 0.64,
+    ],
+    [
+        0.62, 0.42, 0.57, 0.49, 0.57, 0.47, 0.57, 0.40, 0.57, 0.47, 0.53, 0.42,
+    ],
 ];
 
 /// The twelve hierarchy hues of a theme (see [`OverlayTokens::hier`]).
@@ -1839,4 +1843,3 @@ mod tests {
         assert_ne!(colour_literals(&tokens).len(), 0);
     }
 }
-

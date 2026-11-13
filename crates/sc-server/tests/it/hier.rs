@@ -58,7 +58,12 @@ fn hier_session(dir: &Path) -> (Registry, Ctx) {
             "out": sclib,
         }),
     );
-    run(&reg, "lib.load", &mut ctx, json!({"corner": "tt", "sclib": [sclib]}));
+    run(
+        &reg,
+        "lib.load",
+        &mut ctx,
+        json!({"corner": "tt", "sclib": [sclib]}),
+    );
     let v = dir.join("hier.v");
     std::fs::write(&v, HIER_V).unwrap();
     run(&reg, "io.read_verilog", &mut ctx, json!({"files": [v]}));
@@ -68,7 +73,8 @@ fn hier_session(dir: &Path) -> (Registry, Ctx) {
         let d = &snap.design;
         (0..d.insts.len())
             .filter(|&i| {
-                *d.insts.alive.get(i) && matches!(*d.insts.master.get(i), sc_db::MasterRef::LibCell(_))
+                *d.insts.alive.get(i)
+                    && matches!(*d.insts.master.get(i), sc_db::MasterRef::LibCell(_))
             })
             .collect()
     };
@@ -109,21 +115,45 @@ fn served() -> (tempfile::TempDir, Registry, Ctx, Running) {
 fn the_hierarchy_queries_give_a_served_view_what_a_session_gives() {
     let (_dir, reg, mut ctx, server) = served();
     for (name, p) in [
-        ("design.object", json!({"ref": "hier:0", "include": ["children", "path"], "sort": "name"})),
+        (
+            "design.object",
+            json!({"ref": "hier:0", "include": ["children", "path"], "sort": "name"}),
+        ),
         ("design.object", json!({"ref": "hier:1", "include": "path"})),
-        ("design.find", json!({"kind": "hier_node", "name": "*f2*", "fields": ["matched", "cells", "area"]})),
-        ("design.find", json!({"kind": "hier_node", "owner": "inst:f1/u", "fields": ["path"]})),
+        (
+            "design.find",
+            json!({"kind": "hier_node", "name": "*f2*", "fields": ["matched", "cells", "area"]}),
+        ),
+        (
+            "design.find",
+            json!({"kind": "hier_node", "owner": "inst:f1/u", "fields": ["path"]}),
+        ),
     ] {
         let (status, served) = post(&server, name, &p);
         assert_eq!(status, 200, "{name} {p}: {served}");
-        assert_eq!(bare(served), run(&reg, name, &mut ctx, p.clone()), "{name} {p}");
+        assert_eq!(
+            bare(served),
+            run(&reg, name, &mut ctx, p.clone()),
+            "{name} {p}"
+        );
     }
     // Both the children and the counts are those of the design: f1, f2 and the inverter in the top.
-    let (_, o) = post(&server, "design.object", &json!({"ref": "hier:0", "include": "children"}));
+    let (_, o) = post(
+        &server,
+        "design.object",
+        &json!({"ref": "hier:0", "include": "children"}),
+    );
     assert_eq!(o["children"]["items"].as_array().unwrap().len(), 2);
     let (status, e) = post(&server, "design.object", &json!({"ref": "hier:99"}));
     assert_eq!(status, 404, "{e}");
-    assert_eq!(e["error"]["code"].as_str().or(e["code"].as_str()).unwrap_or(""), "not_found", "{e}");
+    assert_eq!(
+        e["error"]["code"]
+            .as_str()
+            .or(e["code"].as_str())
+            .unwrap_or(""),
+        "not_found",
+        "{e}"
+    );
 }
 
 #[test]
@@ -132,9 +162,16 @@ fn the_colours_are_one_state_of_the_view_and_name_the_tile_group() {
     // Nothing is coloured: the group of the empty state has no cells.
     let (status, v) = post(&server, "view.colour", &json!({}));
     assert_eq!(status, 200, "{v}");
-    assert_eq!((v["version"].as_u64(), v["digest"].as_str()), (Some(0), Some("0")));
+    assert_eq!(
+        (v["version"].as_u64(), v["digest"].as_str()),
+        (Some(0), Some("0"))
+    );
     assert_eq!(tile(&server, "hier-0").0, 204);
-    let (_, v) = post(&server, "view.colour", &json!({"op": "children", "node": 0}));
+    let (_, v) = post(
+        &server,
+        "view.colour",
+        &json!({"op": "children", "node": 0}),
+    );
     assert_eq!(v["version"], 1);
     assert_eq!(v["colours"].as_array().unwrap().len(), 2);
     let d1 = v["digest"].as_str().unwrap().to_owned();
@@ -144,8 +181,16 @@ fn the_colours_are_one_state_of_the_view_and_name_the_tile_group() {
     let (status, body) = tile(&server, &format!("hier-{d1}"));
     assert_eq!(status, 200);
     let t = sc_tiles::hier::decode(&body, &sc_tiles::Limits::default()).unwrap();
-    assert_eq!(t.cells.len(), 2, "the two flops; the inverter of the top is uncoloured");
-    assert!(t.cells.iter().all(|c| (1..=12).contains(&(c.class & !sc_tiles::hier::MACRO))));
+    assert_eq!(
+        t.cells.len(),
+        2,
+        "the two flops; the inverter of the top is uncoloured"
+    );
+    assert!(
+        t.cells
+            .iter()
+            .all(|c| (1..=12).contains(&(c.class & !sc_tiles::hier::MACRO)))
+    );
     // A selection is a new state and a new group; the one before is still served.
     let (_, v) = post(&server, "view.select", &json!({"op": "set", "nodes": [1]}));
     assert_eq!(v["version"], 2);
@@ -161,10 +206,18 @@ fn the_colours_are_one_state_of_the_view_and_name_the_tile_group() {
     assert_eq!(tile(&server, "hier-0123456789abcdef").0, 404);
     // Only the last eight states are kept: nine more changes drop the first.
     for slot in 0..9 {
-        post(&server, "view.colour", &json!({"op": "set", "node": 1, "slot": slot}));
+        post(
+            &server,
+            "view.colour",
+            &json!({"op": "set", "node": 1, "slot": slot}),
+        );
     }
     assert_eq!(tile(&server, &format!("hier-{d1}")).0, 404);
     // A bad request is the caller's.
-    let (status, _) = post(&server, "view.colour", &json!({"op": "set", "node": 1, "slot": 40}));
+    let (status, _) = post(
+        &server,
+        "view.colour",
+        &json!({"op": "set", "node": 1, "slot": 40}),
+    );
     assert_eq!(status, 400);
 }

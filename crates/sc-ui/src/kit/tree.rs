@@ -78,12 +78,8 @@ pub fn slot(ui: &mut Ui, id: egui::Id, kind: &SlotKind, ghost: bool, open: bool)
     match kind {
         SlotKind::Own(c) => {
             ui.painter().rect_filled(r, radius, *c);
-            ui.painter().rect_stroke(
-                r,
-                radius,
-                Stroke::new(1.0, t.divider),
-                StrokeKind::Inside,
-            );
+            ui.painter()
+                .rect_stroke(r, radius, Stroke::new(1.0, t.divider), StrokeKind::Inside);
         }
         SlotKind::Inherited(c, _) => {
             ui.painter().rect_filled(r, radius, c.gamma_multiply(0.14));
@@ -160,11 +156,9 @@ pub fn share(ui: &mut Ui, percent: f64, selected: bool) {
 /// A link: text underlined in the text colour, a click target.
 pub fn link(ui: &mut Ui, text: &str) -> Response {
     let t = tokens(ui.ctx());
-    let galley = ui.painter().layout_no_wrap(
-        text.to_owned(),
-        egui::FontId::proportional(11.5),
-        t.text,
-    );
+    let galley =
+        ui.painter()
+            .layout_no_wrap(text.to_owned(), egui::FontId::proportional(11.5), t.text);
     let (rect, resp) = ui.allocate_exact_size(galley.size(), Sense::click());
     let y = rect.bottom() + 1.0;
     ui.painter().galley(rect.min, galley, t.text);
@@ -186,14 +180,19 @@ pub fn pager(ui: &mut Ui, left: impl FnOnce(&mut Ui), right: impl FnOnce(&mut Ui
         .inner_margin(egui::Margin::symmetric(10, 4))
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            egui::Sides::new().height(22.0).spacing(8.0).shrink_left().truncate().show(
-                ui,
-                |ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
-                    left(ui);
-                },
-                right,
-            );
+            egui::Sides::new()
+                .height(22.0)
+                .spacing(8.0)
+                .shrink_left()
+                .truncate()
+                .show(
+                    ui,
+                    |ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        left(ui);
+                    },
+                    right,
+                );
         });
 }
 
@@ -304,8 +303,10 @@ pub fn palette(ctx: &egui::Context, at: Pos2, spec: PaletteSpec<'_>) -> PaletteA
                         );
                     });
                     ui.add_space(7.0);
-                    let (grid, _) =
-                        ui.allocate_exact_size(Vec2::new(POPOVER_W, 22.0 * 2.0 + 6.0 + 8.0), Sense::hover());
+                    let (grid, _) = ui.allocate_exact_size(
+                        Vec2::new(POPOVER_W, 22.0 * 2.0 + 6.0 + 8.0),
+                        Sense::hover(),
+                    );
                     for (i, c) in spec.hues.iter().enumerate() {
                         let (col, row) = (i % 6, i / 6);
                         let r = Rect::from_min_size(
@@ -396,7 +397,8 @@ pub fn palette(ctx: &egui::Context, at: Pos2, spec: PaletteSpec<'_>) -> PaletteA
                         Pos2::new(row.right() - 10.0 - 14.0, row.center().y),
                         Vec2::new(28.0, 18.0),
                     );
-                    let on_label = resp.hovered() && !field.contains(ui.input(|i| i.pointer.hover_pos()).unwrap_or_default());
+                    let on_label = resp.hovered()
+                        && !field.contains(ui.input(|i| i.pointer.hover_pos()).unwrap_or_default());
                     if on_label {
                         ui.painter().rect_filled(row, 0.0, t.hover);
                     }
@@ -422,7 +424,9 @@ pub fn palette(ctx: &egui::Context, at: Pos2, spec: PaletteSpec<'_>) -> PaletteA
                         Stroke::new(1.0, t.input_border),
                         StrokeKind::Inside,
                     );
-                    let mut ui_f = ui.new_child(egui::UiBuilder::new().max_rect(field.shrink2(Vec2::new(3.0, 0.0))));
+                    let mut ui_f = ui.new_child(
+                        egui::UiBuilder::new().max_rect(field.shrink2(Vec2::new(3.0, 0.0))),
+                    );
                     let edit = egui::TextEdit::singleline(spec.depth)
                         .font(mono(11.0))
                         .frame(egui::Frame::NONE)
@@ -454,11 +458,8 @@ pub fn palette(ctx: &egui::Context, at: Pos2, spec: PaletteSpec<'_>) -> PaletteA
 fn rule(ui: &mut Ui, t: &sc_craft_adapter::theme::Tokens) {
     ui.add_space(4.0);
     let y = ui.cursor().top();
-    ui.painter().hline(
-        ui.max_rect().x_range(),
-        y,
-        Stroke::new(1.0, t.divider),
-    );
+    ui.painter()
+        .hline(ui.max_rect().x_range(), y, Stroke::new(1.0, t.divider));
     ui.add_space(5.0);
 }
 
@@ -525,10 +526,20 @@ pub fn legend(
         match r.colour {
             Some(c) => {
                 painter.rect_filled(sw, CornerRadius::same(2), c.gamma_multiply(0.42));
-                painter.rect_stroke(sw, CornerRadius::same(2), Stroke::new(1.0, c), StrokeKind::Inside);
+                painter.rect_stroke(
+                    sw,
+                    CornerRadius::same(2),
+                    Stroke::new(1.0, c),
+                    StrokeKind::Inside,
+                );
             }
             None => {
-                painter.rect_stroke(sw, CornerRadius::same(2), Stroke::new(1.0, dim), StrokeKind::Inside);
+                painter.rect_stroke(
+                    sw,
+                    CornerRadius::same(2),
+                    Stroke::new(1.0, dim),
+                    StrokeKind::Inside,
+                );
             }
         }
         painter.text(

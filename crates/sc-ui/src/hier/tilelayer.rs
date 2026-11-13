@@ -77,7 +77,9 @@ pub fn over(painter: &egui::Painter, rect: Rect, c: &Connected, style: OverlaySt
             .size()
             .x
             + 8.0;
-        let x = b.left().clamp(rect.left() + 4.0, (rect.right() - w - 4.0).max(rect.left()));
+        let x = b
+            .left()
+            .clamp(rect.left() + 4.0, (rect.right() - w - 4.0).max(rect.left()));
         let y = (b.top() - 22.0).max(rect.top() + 4.0);
         let _ = ov.label(Pos2::new(x, y), &text, Some(style.selection));
     }
@@ -109,7 +111,8 @@ fn cluster_labels(painter: &egui::Painter, rect: Rect, c: &Connected, style: Ove
             .x
             + 8.0;
         let at = Pos2::new(
-            (b.center().x - w / 2.0).clamp(rect.left() + 4.0, (rect.right() - w - 4.0).max(rect.left())),
+            (b.center().x - w / 2.0)
+                .clamp(rect.left() + 4.0, (rect.right() - w - 4.0).max(rect.left())),
             (b.center().y - 8.0).clamp(rect.top() + 4.0, (rect.bottom() - 20.0).max(rect.top())),
         );
         let _ = ov.label(at, name, Some(style.series.hier[usize::from(r.slot) % 12]));
@@ -122,13 +125,19 @@ pub fn tip(ui: &egui::Ui, rect: Rect, c: &Connected, style: OverlayStyle, pointe
     let Some(p) = pointer.filter(|p| rect.contains(*p)) else {
         return;
     };
-    let Some((_, node)) = c.hier.hover else { return };
+    let Some((_, node)) = c.hier.hover else {
+        return;
+    };
     let Some(n) = c.hier.node(node) else { return };
     let tok = tokens(ui.ctx());
     let lines = [
         (format!("{}  {}", n.name, n.module), true),
         (
-            format!("cells {}  area {}%", group(n.cells), crate::kit::tree::share_text(n.share)),
+            format!(
+                "cells {}  area {}%",
+                group(n.cells),
+                crate::kit::tree::share_text(n.share)
+            ),
             false,
         ),
         ("Click to select · Cmd-click to add".to_owned(), false),
@@ -136,12 +145,21 @@ pub fn tip(ui: &egui::Ui, rect: Rect, c: &Connected, style: OverlayStyle, pointe
     let font = mono(11.0);
     let mut w: f32 = 0.0;
     for (t, _) in &lines {
-        w = w.max(ui.painter().layout_no_wrap(t.clone(), font.clone(), tok.text).size().x);
+        w = w.max(
+            ui.painter()
+                .layout_no_wrap(t.clone(), font.clone(), tok.text)
+                .size()
+                .x,
+        );
     }
     let size = Vec2::new(w + 16.0, 8.0 + lines.len() as f32 * 15.0);
     let at = Pos2::new(
-        (p.x + 14.0).min(rect.right() - size.x - 4.0).max(rect.left() + 4.0),
-        (p.y + 14.0).min(rect.bottom() - size.y - 4.0).max(rect.top() + 4.0),
+        (p.x + 14.0)
+            .min(rect.right() - size.x - 4.0)
+            .max(rect.left() + 4.0),
+        (p.y + 14.0)
+            .min(rect.bottom() - size.y - 4.0)
+            .max(rect.top() + 4.0),
     );
     let r = Rect::from_min_size(at, size);
     let painter = ui.painter_at(rect);
@@ -171,7 +189,14 @@ pub fn tip(ui: &egui::Ui, rect: Rect, c: &Connected, style: OverlayStyle, pointe
 
 /// The legend of the colours in the HUD flow, when it is on and something is coloured. `view` is the
 /// box of the canvas in DBU and `fit` whether the whole die is in it.
-pub fn hud(ui: &egui::Ui, flow: &mut Flow, c: &Connected, style: OverlayStyle, view: [i32; 4], fit: bool) {
+pub fn hud(
+    ui: &egui::Ui,
+    flow: &mut Flow,
+    c: &Connected,
+    style: OverlayStyle,
+    view: [i32; 4],
+    fit: bool,
+) {
     if !c.hier.legend_on {
         return;
     }

@@ -258,14 +258,31 @@ mod tests {
         HierTile {
             id: Some(TileId { z: 3, x: 5, y: 2 }),
             cells: vec![
-                HCell { class: 1, rect: [100, 200, 160, 480] },
-                HCell { class: 13 | MACRO, rect: [-50, 10, 900, 70] },
-                HCell { class: 14, rect: [300, 0, 310, 20] },
+                HCell {
+                    class: 1,
+                    rect: [100, 200, 160, 480],
+                },
+                HCell {
+                    class: 13 | MACRO,
+                    rect: [-50, 10, 900, 70],
+                },
+                HCell {
+                    class: 14,
+                    rect: [300, 0, 310, 20],
+                },
             ],
             bin: 4096,
             bins: vec![
-                HBin { at: [0, 7], class: 2, cover: 255 },
-                HBin { at: [3, 1], class: 14, cover: 9 },
+                HBin {
+                    at: [0, 7],
+                    class: 2,
+                    cover: 255,
+                },
+                HBin {
+                    at: [3, 1],
+                    class: 14,
+                    cover: 9,
+                },
             ],
         }
     }

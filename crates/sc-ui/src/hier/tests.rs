@@ -32,23 +32,31 @@ fn model() -> Hier {
     let mut h = Hier::new(CID);
     let asks = h.tick(0.0);
     assert_eq!(asks, [Ask::Top { cid: CID.into() }]);
-    h.apply(0.1, CID, Answer {
-        ask: asks[0].clone(),
-        reply: Reply::Top(Box::new(node(0, "top", None, 0, 3, 1000))),
-    });
+    h.apply(
+        0.1,
+        CID,
+        Answer {
+            ask: asks[0].clone(),
+            reply: Reply::Top(Box::new(node(0, "top", None, 0, 3, 1000))),
+        },
+    );
     h
 }
 
 fn children(h: &mut Hier, parent: u32, items: Vec<Node>, next: Option<u64>) {
-    h.apply(0.2, CID, Answer {
-        ask: Ask::Children {
-            cid: CID.into(),
-            node: parent,
-            sort: h.sort,
-            after: 0,
+    h.apply(
+        0.2,
+        CID,
+        Answer {
+            ask: Ask::Children {
+                cid: CID.into(),
+                node: parent,
+                sort: h.sort,
+                after: 0,
+            },
+            reply: Reply::Children(items, next),
         },
-        reply: Reply::Children(items, next),
-    });
+    );
 }
 
 fn state(version: u64, colours: &[(u32, u8, bool)], selection: &[u32]) -> ColourWire {
@@ -73,16 +81,33 @@ fn state(version: u64, colours: &[(u32, u8, bool)], selection: &[u32]) -> Colour
 }
 
 fn set_state(h: &mut Hier, s: ColourWire) {
-    h.apply(0.3, CID, Answer {
-        ask: Ask::Colour { cid: CID.into(), params: json!({}) },
-        reply: Reply::Colour(s),
-    });
+    h.apply(
+        0.3,
+        CID,
+        Answer {
+            ask: Ask::Colour {
+                cid: CID.into(),
+                params: json!({}),
+            },
+            reply: Reply::Colour(s),
+        },
+    );
 }
 
 fn tree3(h: &mut Hier) {
     // The top is open and its first page is asked on the next tick.
     let asks = h.tick(1.0);
-    assert!(asks.iter().any(|a| matches!(a, Ask::Children { node: 0, after: 0, .. })), "{asks:?}");
+    assert!(
+        asks.iter().any(|a| matches!(
+            a,
+            Ask::Children {
+                node: 0,
+                after: 0,
+                ..
+            }
+        )),
+        "{asks:?}"
+    );
     children(
         h,
         0,
@@ -109,30 +134,86 @@ fn the_top_is_asked_first_and_then_its_children_a_page_at_a_time() {
     let mut h = model();
     assert_eq!(h.levels(), Some(4));
     let asks = h.tick(1.0);
-    assert!(matches!(asks.last(), Some(Ask::Children { node: 0, sort: Sort::Area, after: 0, .. })), "{asks:?}");
+    assert!(
+        matches!(
+            asks.last(),
+            Some(Ask::Children {
+                node: 0,
+                sort: Sort::Area,
+                after: 0,
+                ..
+            })
+        ),
+        "{asks:?}"
+    );
     // While the page is on its way the row says so, and nothing is asked twice.
     assert_eq!(
         h.rows(),
         [
-            TreeRow::Node { id: 0, depth: 0, open: true, matched: true },
-            TreeRow::Loading { parent: 0, depth: 1 }
+            TreeRow::Node {
+                id: 0,
+                depth: 0,
+                open: true,
+                matched: true
+            },
+            TreeRow::Loading {
+                parent: 0,
+                depth: 1
+            }
         ][..1]
             .iter()
             .cloned()
-            .chain([TreeRow::Loading { parent: 0, depth: 1 }])
+            .chain([TreeRow::Loading {
+                parent: 0,
+                depth: 1
+            }])
             .collect::<Vec<_>>()
     );
-    assert!(h.tick(1.1).iter().all(|a| !matches!(a, Ask::Children { .. })));
+    assert!(
+        h.tick(1.1)
+            .iter()
+            .all(|a| !matches!(a, Ask::Children { .. }))
+    );
     // A page with more to come shows the row `50 of 96 loaded`.
-    children(&mut h, 0, vec![node(1, "a", Some(0), 1, 0, 6), node(2, "b", Some(0), 1, 0, 3)], Some(2));
+    children(
+        &mut h,
+        0,
+        vec![
+            node(1, "a", Some(0), 1, 0, 6),
+            node(2, "b", Some(0), 1, 0, 3),
+        ],
+        Some(2),
+    );
     let rows = h.rows();
     assert_eq!(ids(&rows), [0, 1, 2]);
-    assert_eq!(rows.last(), Some(&TreeRow::More { parent: 0, depth: 1, loaded: 2, total: 3 }));
+    assert_eq!(
+        rows.last(),
+        Some(&TreeRow::More {
+            parent: 0,
+            depth: 1,
+            loaded: 2,
+            total: 3
+        })
+    );
     // Show next asks the page after the cursor and only then.
-    assert!(h.tick(2.0).iter().all(|a| !matches!(a, Ask::Children { .. })));
+    assert!(
+        h.tick(2.0)
+            .iter()
+            .all(|a| !matches!(a, Ask::Children { .. }))
+    );
     h.show_more(Some(0));
     let asks = h.tick(2.1);
-    assert!(matches!(asks.as_slice(), [Ask::Children { node: 0, after: 2, .. }]), "{asks:?}");
+    assert!(
+        matches!(
+            asks.as_slice(),
+            [Ask::Children {
+                node: 0,
+                after: 2,
+                ..
+            }]
+        ),
+        "{asks:?}"
+    );
     children(&mut h, 0, vec![node(3, "c", Some(0), 1, 0, 1)], None);
     assert_eq!(ids(&h.rows()), [0, 1, 2, 3]);
     assert!(!h.rows().iter().any(|r| matches!(r, TreeRow::More { .. })));
@@ -148,15 +229,40 @@ fn opening_a_node_loads_its_children_and_closing_hides_them() {
     assert!(!h.open.contains(&2));
     h.toggle(1);
     let asks = h.tick(3.0);
-    assert!(matches!(asks.as_slice(), [Ask::Children { node: 1, after: 0, .. }]), "{asks:?}");
-    assert!(h.rows().contains(&TreeRow::Loading { parent: 1, depth: 2 }));
-    children(&mut h, 1, vec![node(4, "a1", Some(1), 2, 0, 400), node(5, "a2", Some(1), 2, 0, 200)], None);
+    assert!(
+        matches!(
+            asks.as_slice(),
+            [Ask::Children {
+                node: 1,
+                after: 0,
+                ..
+            }]
+        ),
+        "{asks:?}"
+    );
+    assert!(h.rows().contains(&TreeRow::Loading {
+        parent: 1,
+        depth: 2
+    }));
+    children(
+        &mut h,
+        1,
+        vec![
+            node(4, "a1", Some(1), 2, 0, 400),
+            node(5, "a2", Some(1), 2, 0, 200),
+        ],
+        None,
+    );
     assert_eq!(ids(&h.rows()), [0, 1, 4, 5, 2, 3]);
     h.toggle(1);
     assert_eq!(ids(&h.rows()), [0, 1, 2, 3]);
     // Open again: the pages are kept, nothing is asked.
     h.toggle(1);
-    assert!(h.tick(4.0).iter().all(|a| !matches!(a, Ask::Children { .. })));
+    assert!(
+        h.tick(4.0)
+            .iter()
+            .all(|a| !matches!(a, Ask::Children { .. }))
+    );
     assert_eq!(ids(&h.rows()), [0, 1, 4, 5, 2, 3]);
 }
 
@@ -166,13 +272,37 @@ fn a_new_order_loads_the_pages_again() {
     tree3(&mut h);
     h.set_sort(Sort::Name);
     let asks = h.tick(5.0);
-    assert!(matches!(asks.as_slice(), [Ask::Children { node: 0, sort: Sort::Name, after: 0, .. }]), "{asks:?}");
-    assert_eq!(ids(&h.rows()), [0], "the pages of the other order are not shown");
+    assert!(
+        matches!(
+            asks.as_slice(),
+            [Ask::Children {
+                node: 0,
+                sort: Sort::Name,
+                after: 0,
+                ..
+            }]
+        ),
+        "{asks:?}"
+    );
+    assert_eq!(
+        ids(&h.rows()),
+        [0],
+        "the pages of the other order are not shown"
+    );
     // An answer of the order before is not taken.
-    h.apply(5.1, CID, Answer {
-        ask: Ask::Children { cid: CID.into(), node: 0, sort: Sort::Area, after: 0 },
-        reply: Reply::Children(vec![node(9, "x", Some(0), 1, 0, 1)], None),
-    });
+    h.apply(
+        5.1,
+        CID,
+        Answer {
+            ask: Ask::Children {
+                cid: CID.into(),
+                node: 0,
+                sort: Sort::Area,
+                after: 0,
+            },
+            reply: Reply::Children(vec![node(9, "x", Some(0), 1, 0, 1)], None),
+        },
+    );
     assert_eq!(ids(&h.rows()), [0]);
 }
 
@@ -182,20 +312,34 @@ fn colour_rules_own_inherited_deeper_wins_hidden() {
     tree3(&mut h);
     h.toggle(1);
     h.tick(3.0);
-    children(&mut h, 1, vec![node(4, "a1", Some(1), 2, 0, 400), node(5, "a2", Some(1), 2, 0, 200)], None);
+    children(
+        &mut h,
+        1,
+        vec![
+            node(4, "a1", Some(1), 2, 0, 400),
+            node(5, "a2", Some(1), 2, 0, 200),
+        ],
+        None,
+    );
     assert!(h.colour_of(1).is_none(), "uncoloured");
     set_state(&mut h, state(1, &[(1, 3, false)], &[]));
     let own = h.colour_of(1).unwrap();
     assert!(own.own(1) && own.slot == 3);
     let inh = h.colour_of(4).unwrap();
-    assert!(!inh.own(4) && inh.from == 1 && inh.slot == 3, "inherited from the nearest ancestor");
+    assert!(
+        !inh.own(4) && inh.from == 1 && inh.slot == 3,
+        "inherited from the nearest ancestor"
+    );
     assert!(h.colour_of(2).is_none());
     set_state(&mut h, state(2, &[(1, 3, false), (4, 7, false)], &[]));
     assert_eq!(h.colour_of(4).unwrap().slot, 7, "a deeper colour wins");
     assert_eq!(h.colour_of(5).unwrap().slot, 3);
     set_state(&mut h, state(3, &[(1, 3, true), (4, 7, false)], &[]));
     assert!(h.colour_of(1).is_none(), "a hidden colour draws uncoloured");
-    assert!(h.colour_of(5).is_none(), "and its cells inherit nothing from it");
+    assert!(
+        h.colour_of(5).is_none(),
+        "and its cells inherit nothing from it"
+    );
     assert_eq!(h.colour_of(4).unwrap().slot, 7);
     assert_eq!(h.used_slots().into_iter().collect::<Vec<_>>(), [3, 7]);
     assert_eq!(h.own_slot(4), Some(7));
@@ -208,26 +352,59 @@ fn the_filter_is_sent_when_the_text_has_been_still_and_keeps_the_ancestors() {
     tree3(&mut h);
     h.filter = "A".to_owned();
     h.filter_changed(10.0);
-    assert!(h.tick(10.1).iter().all(|a| !matches!(a, Ask::Find { .. })), "the text has not been still");
+    assert!(
+        h.tick(10.1).iter().all(|a| !matches!(a, Ask::Find { .. })),
+        "the text has not been still"
+    );
     let asks = h.tick(10.3);
     let find = asks
         .iter()
         .find(|a| matches!(a, Ask::Find { .. }))
         .cloned()
         .unwrap();
-    assert_eq!(find, Ask::Find { cid: CID.into(), pat: "*a*".into(), after: None });
-    assert!(asks.contains(&Ask::Count { cid: CID.into(), pat: "*a*".into() }));
+    assert_eq!(
+        find,
+        Ask::Find {
+            cid: CID.into(),
+            pat: "*a*".into(),
+            after: None
+        }
+    );
+    assert!(asks.contains(&Ask::Count {
+        cid: CID.into(),
+        pat: "*a*".into()
+    }));
     assert!(h.filtering());
-    h.apply(10.4, CID, Answer { ask: Ask::Count { cid: CID.into(), pat: "*a*".into() }, reply: Reply::Count(3) });
+    h.apply(
+        10.4,
+        CID,
+        Answer {
+            ask: Ask::Count {
+                cid: CID.into(),
+                pat: "*a*".into(),
+            },
+            reply: Reply::Count(3),
+        },
+    );
     assert_eq!(h.count_text(), "3 matches");
-    let item = |id, parent, depth, matched| (node(id, &format!("n{id}"), parent, depth, 0, 1), matched);
-    h.apply(10.5, CID, Answer {
-        ask: find,
-        reply: Reply::Found(
-            vec![item(0, None, 0, false), item(1, Some(0), 1, false), item(4, Some(1), 2, true), item(5, Some(1), 2, true)],
-            Some("hier:5".into()),
-        ),
-    });
+    let item =
+        |id, parent, depth, matched| (node(id, &format!("n{id}"), parent, depth, 0, 1), matched);
+    h.apply(
+        10.5,
+        CID,
+        Answer {
+            ask: find,
+            reply: Reply::Found(
+                vec![
+                    item(0, None, 0, false),
+                    item(1, Some(0), 1, false),
+                    item(4, Some(1), 2, true),
+                    item(5, Some(1), 2, true),
+                ],
+                Some("hier:5".into()),
+            ),
+        },
+    );
     let rows = h.rows();
     assert_eq!(
         rows.iter()
@@ -237,19 +414,39 @@ fn the_filter_is_sent_when_the_text_has_been_still_and_keeps_the_ancestors() {
                 _ => (98, false, false),
             })
             .collect::<Vec<_>>(),
-        [(0, false, false), (1, false, false), (4, true, false), (5, true, false), (99, true, true)],
+        [
+            (0, false, false),
+            (1, false, false),
+            (4, true, false),
+            (5, true, false),
+            (99, true, true)
+        ],
         "ancestors stay, flagged, and a page of matches ends with the row for the rest"
     );
-    assert_eq!(rows.last(), Some(&TreeRow::MoreMatches { remaining: Some(1) }));
+    assert_eq!(
+        rows.last(),
+        Some(&TreeRow::MoreMatches { remaining: Some(1) })
+    );
     // Show next asks the page after the last match.
     h.show_more(None);
     let asks = h.tick(11.0);
-    assert!(asks.contains(&Ask::Find { cid: CID.into(), pat: "*a*".into(), after: Some("hier:5".into()) }), "{asks:?}");
+    assert!(
+        asks.contains(&Ask::Find {
+            cid: CID.into(),
+            pat: "*a*".into(),
+            after: Some("hier:5".into())
+        }),
+        "{asks:?}"
+    );
     h.apply(
         11.1,
         CID,
         Answer {
-            ask: Ask::Find { cid: CID.into(), pat: "*a*".into(), after: Some("hier:5".into()) },
+            ask: Ask::Find {
+                cid: CID.into(),
+                pat: "*a*".into(),
+                after: Some("hier:5".into()),
+            },
             reply: Reply::Found(vec![], None),
         },
     );
@@ -268,18 +465,43 @@ fn enter_selects_every_match_reading_the_pages_to_the_end() {
     h.filter = "x".to_owned();
     h.filter_changed(0.0);
     let asks = h.tick(1.0);
-    let find = asks.iter().find(|a| matches!(a, Ask::Find { .. })).cloned().unwrap();
+    let find = asks
+        .iter()
+        .find(|a| matches!(a, Ask::Find { .. }))
+        .cloned()
+        .unwrap();
     let m = |id| (node(id, &format!("n{id}"), Some(0), 1, 0, 1), true);
-    h.apply(1.1, CID, Answer { ask: find, reply: Reply::Found(vec![m(1), m(2)], Some("hier:2".into())) });
+    h.apply(
+        1.1,
+        CID,
+        Answer {
+            ask: find,
+            reply: Reply::Found(vec![m(1), m(2)], Some("hier:2".into())),
+        },
+    );
     h.select_matches();
     let asks = h.tick(2.0);
-    let next = Ask::Find { cid: CID.into(), pat: "*x*".into(), after: Some("hier:2".into()) };
+    let next = Ask::Find {
+        cid: CID.into(),
+        pat: "*x*".into(),
+        after: Some("hier:2".into()),
+    };
     assert!(asks.contains(&next), "{asks:?}");
-    h.apply(2.1, CID, Answer { ask: next, reply: Reply::Found(vec![m(3)], None) });
+    h.apply(
+        2.1,
+        CID,
+        Answer {
+            ask: next,
+            reply: Reply::Found(vec![m(3)], None),
+        },
+    );
     let asks = h.tick(3.0);
     assert_eq!(
         asks,
-        [Ask::Select { cid: CID.into(), params: json!({"op": "set", "nodes": [1, 2, 3]}) }],
+        [Ask::Select {
+            cid: CID.into(),
+            params: json!({"op": "set", "nodes": [1, 2, 3]})
+        }],
         "every match, none of the ancestors"
     );
 }
@@ -292,15 +514,27 @@ fn a_click_selects_a_cmd_click_adds_and_the_pager_texts_follow_the_selection() {
     h.click(1, false);
     h.click(2, true);
     let asks = h.tick(2.0);
-    assert!(asks.contains(&Ask::Select { cid: CID.into(), params: json!({"op": "set", "nodes": [1]}) }));
-    assert!(asks.contains(&Ask::Select { cid: CID.into(), params: json!({"op": "add", "nodes": [2]}) }));
+    assert!(asks.contains(&Ask::Select {
+        cid: CID.into(),
+        params: json!({"op": "set", "nodes": [1]})
+    }));
+    assert!(asks.contains(&Ask::Select {
+        cid: CID.into(),
+        params: json!({"op": "add", "nodes": [2]})
+    }));
     set_state(&mut h, state(1, &[], &[1]));
-    assert_eq!(h.status_text().as_deref(), Some("Hierarchy · a · 600 cells"));
+    assert_eq!(
+        h.status_text().as_deref(),
+        Some("Hierarchy · a · 600 cells")
+    );
     assert_eq!(h.selected_cells(), 600);
     assert_ne!(h.selected_at, 0);
     let before = h.selected_at;
     set_state(&mut h, state(2, &[], &[1, 2]));
-    assert_eq!(h.status_text().as_deref(), Some("2 hierarchies selected · 900 cells"));
+    assert_eq!(
+        h.status_text().as_deref(),
+        Some("2 hierarchies selected · 900 cells")
+    );
     assert!(h.selected_at > before);
     set_state(&mut h, state(3, &[(1, 0, false), (2, 1, false)], &[]));
     assert_eq!(h.status_text().as_deref(), Some("2 hierarchies coloured"));
@@ -313,7 +547,10 @@ fn a_double_click_selects_and_zooms_to_the_box_of_the_hierarchy() {
     h.double_click(1);
     assert_eq!(h.take_zoom(), Some([0, 0, 100, 100]));
     assert_eq!(h.take_zoom(), None, "once");
-    assert!(h.tick(2.0).contains(&Ask::Select { cid: CID.into(), params: json!({"op": "set", "nodes": [1]}) }));
+    assert!(h.tick(2.0).contains(&Ask::Select {
+        cid: CID.into(),
+        params: json!({"op": "set", "nodes": [1]})
+    }));
     // Several selected hierarchies are zoomed to as one box.
     let mut b = node(2, "b", Some(0), 1, 0, 300);
     b.bbox = Some([50, -20, 300, 80]);
@@ -327,7 +564,10 @@ fn a_double_click_selects_and_zooms_to_the_box_of_the_hierarchy() {
 fn the_count_and_the_depth_of_the_colours() {
     let mut h = model();
     tree3(&mut h);
-    set_state(&mut h, state(1, &[(1, 0, false), (2, 1, false), (3, 2, false)], &[]));
+    set_state(
+        &mut h,
+        state(1, &[(1, 0, false), (2, 1, false), (3, 2, false)], &[]),
+    );
     assert_eq!(h.colour_depth(), Some(1));
     assert_eq!(h.count_text(), "3 at depth 1");
     h.toggle(1);
@@ -344,11 +584,21 @@ fn the_depth_field_is_checked_against_the_levels_before_the_command_is_sent() {
     for bad in ["", "0", "x", "4", "-1"] {
         assert!(!h.colour_depth_from(bad), "{bad:?}");
     }
-    assert!(h.tick(1.0).iter().all(|a| !matches!(a, Ask::Colour { params, .. } if params["op"] == "depth")));
+    assert!(
+        h.tick(1.0)
+            .iter()
+            .all(|a| !matches!(a, Ask::Colour { params, .. } if params["op"] == "depth"))
+    );
     assert!(h.colour_depth_from(" 2 "));
-    assert!(h.tick(1.1).contains(&Ask::Colour { cid: CID.into(), params: json!({"op": "depth", "depth": 2}) }));
+    assert!(h.tick(1.1).contains(&Ask::Colour {
+        cid: CID.into(),
+        params: json!({"op": "depth", "depth": 2})
+    }));
     assert!(h.colour_depth_below(1, "1"));
-    assert!(h.tick(1.2).contains(&Ask::Colour { cid: CID.into(), params: json!({"op": "depth", "node": 1, "depth": 1}) }));
+    assert!(h.tick(1.2).contains(&Ask::Colour {
+        cid: CID.into(),
+        params: json!({"op": "depth", "node": 1, "depth": 1})
+    }));
 }
 
 #[test]
@@ -379,23 +629,38 @@ fn every_colour_action_is_a_command_of_the_server() {
             json!({"op": "visible", "node": 3, "on": false}),
         ]
     );
-    assert!(h.open.contains(&1), "the children of a node are shown once they are coloured");
+    assert!(
+        h.open.contains(&1),
+        "the children of a node are shown once they are coloured"
+    );
 }
 
 #[test]
 fn the_state_of_the_server_is_polled_and_an_answer_of_another_view_is_dropped() {
     let mut h = model();
-    let polls = |h: &mut Hier, t: f64| h.tick(t).iter().filter(|a| matches!(a, Ask::Colour { params, .. } if *params == json!({}))).count();
+    let polls = |h: &mut Hier, t: f64| {
+        h.tick(t)
+            .iter()
+            .filter(|a| matches!(a, Ask::Colour { params, .. } if *params == json!({})))
+            .count()
+    };
     assert_eq!(polls(&mut h, 1.0), 1);
     assert_eq!(polls(&mut h, 1.2), 0, "one is on its way");
     set_state(&mut h, state(1, &[(0, 0, false)], &[]));
     assert_eq!(polls(&mut h, 1.5), 0, "not before a second");
     assert_eq!(polls(&mut h, 2.5), 1);
     // The answer of another content id is dropped.
-    h.apply(3.0, "other", Answer {
-        ask: Ask::Colour { cid: "other".into(), params: json!({}) },
-        reply: Reply::Colour(state(9, &[(0, 4, false)], &[0])),
-    });
+    h.apply(
+        3.0,
+        "other",
+        Answer {
+            ask: Ask::Colour {
+                cid: "other".into(),
+                params: json!({}),
+            },
+            reply: Reply::Colour(state(9, &[(0, 4, false)], &[0])),
+        },
+    );
     assert_eq!(h.colours.version, 1);
     // A new content id starts the browser over and keeps the options of the view.
     h.legend_on = false;
@@ -411,7 +676,14 @@ fn the_state_of_the_server_is_polled_and_an_answer_of_another_view_is_dropped() 
 fn a_failed_request_waits_before_the_next() {
     let mut h = Hier::new(CID);
     let asks = h.tick(0.0);
-    h.apply(0.1, CID, Answer { ask: asks[0].clone(), reply: Reply::Failed("down".into()) });
+    h.apply(
+        0.1,
+        CID,
+        Answer {
+            ask: asks[0].clone(),
+            reply: Reply::Failed("down".into()),
+        },
+    );
     assert_eq!(h.error.as_deref(), Some("down"));
     assert!(h.tick(1.0).is_empty(), "the next waits");
     assert_eq!(h.tick(4.0), [Ask::Top { cid: CID.into() }]);
@@ -423,28 +695,89 @@ fn the_node_in_properties_is_asked_for_with_its_timing_once() {
     tree3(&mut h);
     set_state(&mut h, state(1, &[], &[1]));
     let asks = h.tick(2.0);
-    assert!(asks.contains(&Ask::Object { cid: CID.into(), node: 1 }), "{asks:?}");
+    assert!(
+        asks.contains(&Ask::Object {
+            cid: CID.into(),
+            node: 1
+        }),
+        "{asks:?}"
+    );
     let n = node(1, "a", Some(0), 1, 2, 600);
-    h.apply(2.1, CID, Answer {
-        ask: Ask::Object { cid: CID.into(), node: 1 },
-        reply: Reply::Object(Box::new(n.clone()), vec![node(0, "top", None, 0, 3, 1000), n]),
-    });
+    h.apply(
+        2.1,
+        CID,
+        Answer {
+            ask: Ask::Object {
+                cid: CID.into(),
+                node: 1,
+            },
+            reply: Reply::Object(
+                Box::new(n.clone()),
+                vec![node(0, "top", None, 0, 3, 1000), n],
+            ),
+        },
+    );
     assert_eq!(h.details.as_ref().unwrap().path.len(), 2);
     let asks = h.tick(2.2);
-    assert!(asks.contains(&Ask::Slack { cid: CID.into(), node: 1 }), "{asks:?}");
-    let s = Slack { node: 1, setup: Check { timed: 412, failing: 3, worst: Some(-1284.0) }, hold: Check::default() };
-    h.apply(2.3, CID, Answer { ask: Ask::Slack { cid: CID.into(), node: 1 }, reply: Reply::Slack(s) });
+    assert!(
+        asks.contains(&Ask::Slack {
+            cid: CID.into(),
+            node: 1
+        }),
+        "{asks:?}"
+    );
+    let s = Slack {
+        node: 1,
+        setup: Check {
+            timed: 412,
+            failing: 3,
+            worst: Some(-1284.0),
+        },
+        hold: Check::default(),
+    };
+    h.apply(
+        2.3,
+        CID,
+        Answer {
+            ask: Ask::Slack {
+                cid: CID.into(),
+                node: 1,
+            },
+            reply: Reply::Slack(s),
+        },
+    );
     assert_eq!(h.slack, Some((1, Some(s))));
-    assert!(h.tick(2.4).iter().all(|a| !matches!(a, Ask::Slack { .. } | Ask::Object { .. })));
+    assert!(
+        h.tick(2.4)
+            .iter()
+            .all(|a| !matches!(a, Ask::Slack { .. } | Ask::Object { .. }))
+    );
     // Timing that has not run is a state of its own.
     set_state(&mut h, state(2, &[], &[2]));
     h.tick(3.0);
-    h.apply(3.1, CID, Answer {
-        ask: Ask::Object { cid: CID.into(), node: 2 },
-        reply: Reply::Object(Box::new(node(2, "b", Some(0), 1, 0, 300)), vec![]),
-    });
+    h.apply(
+        3.1,
+        CID,
+        Answer {
+            ask: Ask::Object {
+                cid: CID.into(),
+                node: 2,
+            },
+            reply: Reply::Object(Box::new(node(2, "b", Some(0), 1, 0, 300)), vec![]),
+        },
+    );
     h.tick(3.2);
-    h.apply(3.3, CID, Answer { ask: Ask::Slack { cid: CID.into(), node: 2 }, reply: Reply::NoTiming });
+    h.apply(
+        3.3,
+        CID,
+        Answer {
+            ask: Ask::Slack {
+                cid: CID.into(),
+                node: 2,
+            },
+            reply: Reply::NoTiming,
+        },
+    );
     assert_eq!(h.slack, Some((2, None)));
     // Nothing selected: the card is gone.
     set_state(&mut h, state(3, &[], &[]));
@@ -460,29 +793,85 @@ fn a_click_on_a_cell_selects_the_hierarchy_of_its_cluster() {
     set_state(&mut h, state(1, &[(1, 2, false)], &[]));
     h.pick_cell(77, false);
     let asks = h.tick(2.0);
-    let ask = Ask::Owner { cid: CID.into(), row: 77, why: Why::Pick(false) };
+    let ask = Ask::Owner {
+        cid: CID.into(),
+        row: 77,
+        why: Why::Pick(false),
+    };
     assert!(asks.contains(&ask), "{asks:?}");
     let chain = vec![
         node(0, "top", None, 0, 3, 1000),
         node(1, "a", Some(0), 1, 2, 600),
         node(4, "a1", Some(1), 2, 0, 400),
     ];
-    h.apply(2.1, CID, Answer { ask, reply: Reply::Chain(chain.clone()) });
-    assert!(h.tick(2.2).contains(&Ask::Select { cid: CID.into(), params: json!({"op": "set", "nodes": [1]}) }));
+    h.apply(
+        2.1,
+        CID,
+        Answer {
+            ask,
+            reply: Reply::Chain(chain.clone()),
+        },
+    );
+    assert!(h.tick(2.2).contains(&Ask::Select {
+        cid: CID.into(),
+        params: json!({"op": "set", "nodes": [1]})
+    }));
     assert!(h.open.contains(&1), "the tree opens to the hierarchy");
     // Cmd-click adds.
-    let ask = Ask::Owner { cid: CID.into(), row: 77, why: Why::Pick(true) };
-    h.apply(2.3, CID, Answer { ask, reply: Reply::Chain(chain.clone()) });
-    assert!(h.tick(2.4).contains(&Ask::Select { cid: CID.into(), params: json!({"op": "add", "nodes": [1]}) }));
+    let ask = Ask::Owner {
+        cid: CID.into(),
+        row: 77,
+        why: Why::Pick(true),
+    };
+    h.apply(
+        2.3,
+        CID,
+        Answer {
+            ask,
+            reply: Reply::Chain(chain.clone()),
+        },
+    );
+    assert!(h.tick(2.4).contains(&Ask::Select {
+        cid: CID.into(),
+        params: json!({"op": "add", "nodes": [1]})
+    }));
     // Where no colour reaches, the hierarchy below the top is picked.
     set_state(&mut h, state(2, &[], &[]));
-    let ask = Ask::Owner { cid: CID.into(), row: 5, why: Why::Pick(false) };
-    h.apply(2.5, CID, Answer { ask, reply: Reply::Chain(chain) });
-    assert!(h.tick(2.6).contains(&Ask::Select { cid: CID.into(), params: json!({"op": "set", "nodes": [1]}) }));
+    let ask = Ask::Owner {
+        cid: CID.into(),
+        row: 5,
+        why: Why::Pick(false),
+    };
+    h.apply(
+        2.5,
+        CID,
+        Answer {
+            ask,
+            reply: Reply::Chain(chain),
+        },
+    );
+    assert!(h.tick(2.6).contains(&Ask::Select {
+        cid: CID.into(),
+        params: json!({"op": "set", "nodes": [1]})
+    }));
     // A cell of the top itself is the top.
-    let ask = Ask::Owner { cid: CID.into(), row: 6, why: Why::Pick(false) };
-    h.apply(2.7, CID, Answer { ask, reply: Reply::Chain(vec![node(0, "top", None, 0, 3, 1000)]) });
-    assert!(h.tick(2.8).contains(&Ask::Select { cid: CID.into(), params: json!({"op": "set", "nodes": [0]}) }));
+    let ask = Ask::Owner {
+        cid: CID.into(),
+        row: 6,
+        why: Why::Pick(false),
+    };
+    h.apply(
+        2.7,
+        CID,
+        Answer {
+            ask,
+            reply: Reply::Chain(vec![node(0, "top", None, 0, 3, 1000)]),
+        },
+    );
+    assert!(h.tick(2.8).contains(&Ask::Select {
+        cid: CID.into(),
+        params: json!({"op": "set", "nodes": [0]})
+    }));
 }
 
 #[test]
@@ -491,14 +880,46 @@ fn the_cell_under_the_pointer_is_asked_for_once_and_only_its_answer_is_kept() {
     tree3(&mut h);
     h.hover_cell(Some(9));
     h.hover_cell(Some(9));
-    let asks: Vec<Ask> = h.tick(2.0).into_iter().filter(|a| matches!(a, Ask::Owner { .. })).collect();
-    assert_eq!(asks, [Ask::Owner { cid: CID.into(), row: 9, why: Why::Hover }]);
+    let asks: Vec<Ask> = h
+        .tick(2.0)
+        .into_iter()
+        .filter(|a| matches!(a, Ask::Owner { .. }))
+        .collect();
+    assert_eq!(
+        asks,
+        [Ask::Owner {
+            cid: CID.into(),
+            row: 9,
+            why: Why::Hover
+        }]
+    );
     // The pointer moved on before the answer: it is dropped.
     h.hover_cell(Some(10));
-    h.apply(2.1, CID, Answer { ask: asks[0].clone(), reply: Reply::Chain(vec![node(0, "top", None, 0, 3, 1000)]) });
+    h.apply(
+        2.1,
+        CID,
+        Answer {
+            ask: asks[0].clone(),
+            reply: Reply::Chain(vec![node(0, "top", None, 0, 3, 1000)]),
+        },
+    );
     assert_eq!(h.hover, None);
-    let ask = Ask::Owner { cid: CID.into(), row: 10, why: Why::Hover };
-    h.apply(2.2, CID, Answer { ask, reply: Reply::Chain(vec![node(0, "top", None, 0, 3, 1000), node(1, "a", Some(0), 1, 2, 600)]) });
+    let ask = Ask::Owner {
+        cid: CID.into(),
+        row: 10,
+        why: Why::Hover,
+    };
+    h.apply(
+        2.2,
+        CID,
+        Answer {
+            ask,
+            reply: Reply::Chain(vec![
+                node(0, "top", None, 0, 3, 1000),
+                node(1, "a", Some(0), 1, 2, 600),
+            ]),
+        },
+    );
     assert_eq!(h.hover, Some((10, 1)));
     h.hover_cell(None);
     assert_eq!(h.hover, None);
@@ -521,10 +942,16 @@ fn the_legend_at_fit_gives_shares_and_in_view_the_cells_of_the_hierarchies_in_it
     assert_eq!(l.subtitle, "depth 1");
     assert_eq!(
         l.rows,
-        [(0, "alpha".to_owned(), "60%".to_owned()), (5, "beta".to_owned(), "30%".to_owned())],
+        [
+            (0, "alpha".to_owned(), "60%".to_owned()),
+            (5, "beta".to_owned(), "30%".to_owned())
+        ],
         "a hidden colour is not listed"
     );
-    assert_eq!(l.own, Some(("top (own cells)".to_owned(), "10%".to_owned())));
+    assert_eq!(
+        l.own,
+        Some(("top (own cells)".to_owned(), "10%".to_owned()))
+    );
     // Zoomed in: only what meets the view, with cells.
     let l: Legend = h.legend(Some([0, 0, 200, 200]), false).unwrap();
     assert_eq!(l.subtitle, "in view");
@@ -538,10 +965,17 @@ fn the_text_of_the_tree_and_the_more_menu_actions() {
     tree3(&mut h);
     let text = h.as_text();
     assert_eq!(text.lines().count(), 4);
-    assert!(text.starts_with("top m_top 1000 cells 0 macros 2000 um2\n  a "), "{text}");
+    assert!(
+        text.starts_with("top m_top 1000 cells 0 macros 2000 um2\n  a "),
+        "{text}"
+    );
     h.expand_to(2);
     let asks = h.tick(3.0);
-    assert!(asks.iter().any(|a| matches!(a, Ask::Children { node: 1, .. })), "a is opened and asked: {asks:?}");
+    assert!(
+        asks.iter()
+            .any(|a| matches!(a, Ask::Children { node: 1, .. })),
+        "a is opened and asked: {asks:?}"
+    );
     h.collapse_all();
     assert_eq!(ids(&h.rows()), [0, 1, 2, 3]);
     assert!(h.open.iter().all(|n| *n == 0));

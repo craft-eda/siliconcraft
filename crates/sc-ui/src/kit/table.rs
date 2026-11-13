@@ -220,7 +220,8 @@ pub fn table_with(
                         let hovered = opts.hover_tint
                             && !is_selected
                             && ui.input(|inp| inp.pointer.hover_pos()).is_some_and(|p| {
-                                band_rect.y_range().contains(p.y) && ui.clip_rect().x_range().contains(p.x)
+                                band_rect.y_range().contains(p.y)
+                                    && ui.clip_rect().x_range().contains(p.x)
                             });
                         if is_band || is_selected || hovered || i % 2 == 1 {
                             ui.painter().rect_filled(

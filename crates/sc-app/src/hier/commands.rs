@@ -102,11 +102,7 @@ pub struct ColourOut {
     pub hues: u8,
 }
 
-fn out(
-    h: &super::HierIndex,
-    version: u64,
-    state: &ColourState,
-) -> ColourOut {
+fn out(h: &super::HierIndex, version: u64, state: &ColourState) -> ColourOut {
     ColourOut {
         version,
         digest: state.digest(),
@@ -150,10 +146,17 @@ macro_rules! flat_example {
 }
 
 fn meta(id: &'static str, summary: &'static str, description: &'static str) -> CommandMeta {
-    CommandMeta::new(id, summary, CommandKind::Query, Stability::Experimental, &[], &[])
-        .with_description(description)
-        .with_serving(Serving::Yes)
-        .with_facts(&[Fact::Netlist], &[], &[])
+    CommandMeta::new(
+        id,
+        summary,
+        CommandKind::Query,
+        Stability::Experimental,
+        &[],
+        &[],
+    )
+    .with_description(description)
+    .with_serving(Serving::Yes)
+    .with_facts(&[Fact::Netlist], &[], &[])
 }
 
 struct ColourCmd;
@@ -177,7 +180,8 @@ impl Command<Ctx> for ColourCmd {
     }
 
     fn run(&self, ctx: &mut Ctx, p: ColourParams) -> Result<ColourOut, Diagnostic> {
-        let need = |what: &str| Diagnostic::new(INSPECT_INVALID, format!("this `op` needs `{what}`"));
+        let need =
+            |what: &str| Diagnostic::new(INSPECT_INVALID, format!("this `op` needs `{what}`"));
         let op = match p.op {
             ColourOp::Get => Op::Get,
             ColourOp::Set => Op::Set(

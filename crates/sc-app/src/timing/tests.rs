@@ -2446,7 +2446,10 @@ fn timing_slack_of_a_scope_is_the_endpoints_of_its_subtree() {
             "{check}"
         );
         let worst = all.iter().copied().fold(f64::INFINITY, f64::min);
-        assert!((c["worst"].as_f64().unwrap() - worst).abs() < 1e-9, "{check}");
+        assert!(
+            (c["worst"].as_f64().unwrap() - worst).abs() < 1e-9,
+            "{check}"
+        );
     }
     // One flop is one endpoint with its own slack.
     let o = run(
@@ -2461,7 +2464,11 @@ fn timing_slack_of_a_scope_is_the_endpoints_of_its_subtree() {
     assert!((o["scope"]["setup"]["worst"].as_f64().unwrap() - want).abs() < 1e-9);
     assert_eq!(o["scope"]["setup"]["failing"], u64::from(want < 0.0));
     // The parameters.
-    for p in [json!({}), json!({"pin": "y", "scope": "hier:0"}), json!({"scope": "inst:y"})] {
+    for p in [
+        json!({}),
+        json!({"pin": "y", "scope": "hier:0"}),
+        json!({"scope": "inst:y"}),
+    ] {
         let e = run(&reg, "timing.slack", &mut ctx, p.clone()).unwrap_err();
         assert_eq!(e.code().as_str(), "APP1415", "{p}");
     }

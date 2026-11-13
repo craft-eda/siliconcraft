@@ -198,7 +198,10 @@ fn selected_text(c: &crate::model::Connected) -> String {
             }
         }
         crate::model::PropsOwner::Canvas => {
-            if c.pick.is_none() && c.props.is_none() && let Some(t) = c.hier.status_text() {
+            if c.pick.is_none()
+                && c.props.is_none()
+                && let Some(t) = c.hier.status_text()
+            {
                 return t;
             }
         }

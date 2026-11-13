@@ -89,7 +89,9 @@ impl ColourState {
             Op::Set(n, slot) => {
                 node(n)?;
                 if slot >= SLOTS {
-                    return Err(invalid(format!("the palette has {SLOTS} colours, no slot {slot}")));
+                    return Err(invalid(format!(
+                        "the palette has {SLOTS} colours, no slot {slot}"
+                    )));
                 }
                 let hidden = s.colours.get(&n).is_some_and(|c| c.hidden);
                 s.colours.insert(n, Colour { slot, hidden });
@@ -112,9 +114,17 @@ impl ColourState {
                     if s.colours.contains_key(&k) {
                         continue;
                     }
-                    let slot = (0..SLOTS).min_by_key(|i| used[usize::from(*i)]).unwrap_or(0);
+                    let slot = (0..SLOTS)
+                        .min_by_key(|i| used[usize::from(*i)])
+                        .unwrap_or(0);
                     used[usize::from(slot)] += 1;
-                    s.colours.insert(k, Colour { slot, hidden: false });
+                    s.colours.insert(
+                        k,
+                        Colour {
+                            slot,
+                            hidden: false,
+                        },
+                    );
                 }
             }
             Op::Depth(depth, Some(n)) => {
@@ -139,9 +149,17 @@ impl ColourState {
                         .collect();
                 }
                 for k in at {
-                    let slot = (0..SLOTS).min_by_key(|i| used[usize::from(*i)]).unwrap_or(0);
+                    let slot = (0..SLOTS)
+                        .min_by_key(|i| used[usize::from(*i)])
+                        .unwrap_or(0);
                     used[usize::from(slot)] += 1;
-                    s.colours.insert(k, Colour { slot, hidden: false });
+                    s.colours.insert(
+                        k,
+                        Colour {
+                            slot,
+                            hidden: false,
+                        },
+                    );
                 }
             }
             Op::Depth(depth, None) => {

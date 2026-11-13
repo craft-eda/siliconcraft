@@ -2,8 +2,8 @@ use crate::docking::{Panel, Workspace};
 use crate::menu::{self, Action};
 use crate::theme::{self, Brightness};
 use craft_menu::CommandRef;
-use craft_ui::docking::{Node, Side};
 use craft_ui::docking::{DockArea, Hit};
+use craft_ui::docking::{Node, Side};
 use craft_ui::layout::SplitSize;
 
 #[test]
@@ -134,7 +134,10 @@ fn report_panels_have_stable_default_locations() {
         panic!("the left pane must be a Craft dock at the start side");
     };
     assert_eq!(left_columns.len(), 1);
-    assert!(!left_columns[0].iconic, "the hierarchy dock is not an icon rail");
+    assert!(
+        !left_columns[0].iconic,
+        "the hierarchy dock is not an icon rail"
+    );
     assert_eq!(left_columns[0].width, 400.0);
     assert_eq!(left_columns[0].groups.len(), 1);
     assert_eq!(left_columns[0].groups[0].panels, vec![Panel::Hierarchy]);

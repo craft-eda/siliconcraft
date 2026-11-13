@@ -64,7 +64,10 @@ fn libs() -> LibSet {
             master(
                 "BLK",
                 MasterClass::Block,
-                Point { x: 20_000, y: 15_000 },
+                Point {
+                    x: 20_000,
+                    y: 15_000,
+                },
                 Some(300.0),
                 0,
             ),
@@ -118,7 +121,8 @@ fn flat(extra: usize) -> Db {
     t.add_inst("g[10]", top, MasterRef::Module(c)).unwrap();
     t.add_inst("g[2]", top, MasterRef::Module(c)).unwrap();
     for i in 0..extra {
-        t.add_inst(&format!("m{i}"), top, MasterRef::Module(c)).unwrap();
+        t.add_inst(&format!("m{i}"), top, MasterRef::Module(c))
+            .unwrap();
     }
     t.add_inst("a1", a, buf).unwrap();
     t.add_inst("a2", a, buf).unwrap();
@@ -135,7 +139,9 @@ fn flat(extra: usize) -> Db {
         let snap = db.snapshot();
         let d = &snap.design;
         (0..d.insts.len())
-            .filter(|&i| *d.insts.alive.get(i) && matches!(*d.insts.master.get(i), MasterRef::LibCell(_)))
+            .filter(|&i| {
+                *d.insts.alive.get(i) && matches!(*d.insts.master.get(i), MasterRef::LibCell(_))
+            })
             .collect()
     };
     let mut t = db.begin();
@@ -226,7 +232,10 @@ fn counts_areas_and_boxes_add_up_the_tree() {
     // The box of the top is the union of its cells; a subtree box is inside it.
     let (bt, ba) = (h.sub(top).bbox, h.sub(alpha).bbox);
     assert!(bt[0] <= ba[0] && bt[1] <= ba[1] && bt[2] >= ba[2] && bt[3] >= ba[3]);
-    assert!(bt[2] > ba[2] || bt[0] < ba[0], "the box is not the whole design for a part");
+    assert!(
+        bt[2] > ba[2] || bt[0] < ba[0],
+        "the box is not the whole design for a part"
+    );
     assert!(h.utilisation(alpha).unwrap() > 0.0);
     assert_eq!(h.levels(), 3);
     assert_eq!(h.end(top), h.len());
@@ -264,20 +273,33 @@ fn children_come_in_area_or_natural_name_order_across_pages() {
 fn a_page_is_bounded_and_a_bad_cursor_or_node_is_refused() {
     let mut f = fixture(0);
     let e = f
-        .run("design.object", json!({"ref": "hier:0", "include": "children", "limit": 0}))
+        .run(
+            "design.object",
+            json!({"ref": "hier:0", "include": "children", "limit": 0}),
+        )
         .unwrap_err();
     assert_eq!(e.code(), &INSPECT_INVALID);
     let e = f
-        .run("design.object", json!({"ref": "hier:0", "include": "children", "limit": 1001}))
+        .run(
+            "design.object",
+            json!({"ref": "hier:0", "include": "children", "limit": 1001}),
+        )
         .unwrap_err();
     assert_eq!(e.code(), &INSPECT_INVALID);
     let e = f
-        .run("design.object", json!({"ref": "hier:0", "include": "children", "after": 9}))
+        .run(
+            "design.object",
+            json!({"ref": "hier:0", "include": "children", "after": 9}),
+        )
         .unwrap_err();
     assert_eq!(e.code(), &INSPECT_INVALID);
-    let e = f.run("design.object", json!({"ref": "hier:99"})).unwrap_err();
+    let e = f
+        .run("design.object", json!({"ref": "hier:99"}))
+        .unwrap_err();
     assert_eq!(e.code(), &INSPECT_NOT_FOUND);
-    let e = f.run("design.object", json!({"ref": "hier:x"})).unwrap_err();
+    let e = f
+        .run("design.object", json!({"ref": "hier:x"}))
+        .unwrap_err();
     assert_eq!(e.code(), &INSPECT_INVALID);
     let e = f
         .run("design.object", json!({"ref": "hier:0", "include": "pins"}))
@@ -290,7 +312,10 @@ fn a_node_has_its_details_and_the_path_to_it() {
     let mut f = fixture(0);
     let inner = f.node("alpha/inner");
     let o = f
-        .run("design.object", json!({"ref": format!("hier:{inner}"), "include": "path"}))
+        .run(
+            "design.object",
+            json!({"ref": format!("hier:{inner}"), "include": "path"}),
+        )
         .unwrap();
     assert_eq!(o["kind"], "hier_node");
     let item = &o;
@@ -301,7 +326,12 @@ fn a_node_has_its_details_and_the_path_to_it() {
     assert!(field(item, "bbox").is_some());
     assert!(field(item, "utilisation").is_some());
     assert!(field(item, "colour").is_none());
-    let chain: Vec<&str> = o["path"].as_array().unwrap().iter().map(|i| i["name"].as_str().unwrap()).collect();
+    let chain: Vec<&str> = o["path"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["name"].as_str().unwrap())
+        .collect();
     assert_eq!(chain, ["top", "alpha", "inner"]);
     assert_eq!(o["rect"].as_array().unwrap().len(), 4);
 }
@@ -328,17 +358,33 @@ fn the_filter_keeps_the_ancestors_flagged_and_pages_by_matches() {
         ]
     );
     // A module name matches too: C is the module of beta, g[10] and g[2].
-    let r = find(&mut f, json!({"kind": "hier_node", "name": "c", "count": true}));
-    assert_eq!(r["count"], 3, "the module C of beta, g[10] and g[2], the case ignored");
-    let r = find(&mut f, json!({"kind": "hier_node", "name": "ta", "count": true}));
+    let r = find(
+        &mut f,
+        json!({"kind": "hier_node", "name": "c", "count": true}),
+    );
+    assert_eq!(
+        r["count"], 3,
+        "the module C of beta, g[10] and g[2], the case ignored"
+    );
+    let r = find(
+        &mut f,
+        json!({"kind": "hier_node", "name": "ta", "count": true}),
+    );
     assert_eq!(r["count"], 0, "no wildcard: the whole name must match");
-    let r = find(&mut f, json!({"kind": "hier_node", "name": "*", "count": true}));
+    let r = find(
+        &mut f,
+        json!({"kind": "hier_node", "name": "*", "count": true}),
+    );
     assert_eq!(r["count"], 6);
     let p1 = find(
         &mut f,
         json!({"kind": "hier_node", "name": "G*", "limit": 1, "fields": ["matched"]}),
     );
-    assert_eq!(p1["items"].as_array().unwrap().len(), 2, "top flagged, then the first match");
+    assert_eq!(
+        p1["items"].as_array().unwrap().len(),
+        2,
+        "top flagged, then the first match"
+    );
     let next = p1["next"].as_str().unwrap().to_owned();
     let p2 = find(
         &mut f,
@@ -347,14 +393,24 @@ fn the_filter_keeps_the_ancestors_flagged_and_pages_by_matches() {
     let last = p2["items"].as_array().unwrap().last().unwrap();
     assert_eq!(last["name"], "g[2]");
     assert!(p2["next"].is_null());
-    let r = find(&mut f, json!({"kind": "hier_node", "name": "*", "limit": 3}));
-    assert_eq!(r["items"].as_array().unwrap().len(), 3, "no pattern: nodes in tree order");
+    let r = find(
+        &mut f,
+        json!({"kind": "hier_node", "name": "*", "limit": 3}),
+    );
+    assert_eq!(
+        r["items"].as_array().unwrap().len(),
+        3,
+        "no pattern: nodes in tree order"
+    );
     let e = f
         .run("design.find", json!({"kind": ["hier_node", "instance"]}))
         .unwrap_err();
     assert_eq!(e.code(), &INSPECT_INVALID);
     let e = f
-        .run("design.find", json!({"kind": "hier_node", "name": "x", "match": "fuzzy"}))
+        .run(
+            "design.find",
+            json!({"kind": "hier_node", "name": "x", "match": "fuzzy"}),
+        )
         .unwrap_err();
     assert_eq!(e.code(), &INSPECT_INVALID);
 }
@@ -363,7 +419,11 @@ fn the_filter_keeps_the_ancestors_flagged_and_pages_by_matches() {
 fn the_index_is_built_once_for_every_query() {
     let mut f = fixture(0);
     for _ in 0..3 {
-        f.run("design.object", json!({"ref": "hier:0", "include": "children"})).unwrap();
+        f.run(
+            "design.object",
+            json!({"ref": "hier:0", "include": "children"}),
+        )
+        .unwrap();
         f.run("design.find", json!({"kind": "hier_node"})).unwrap();
         f.run("view.colour", json!({})).unwrap();
     }
@@ -381,7 +441,9 @@ fn a_design_without_a_recorded_hierarchy_says_so() {
     let _ = t.commit("d");
     f.ctx = Ctx::new(db);
     f.ctx.env.hier = Some(Arc::new(ViewHier::default()));
-    let e = f.run("design.object", json!({"ref": "hier:0"})).unwrap_err();
+    let e = f
+        .run("design.object", json!({"ref": "hier:0"}))
+        .unwrap_err();
     assert_eq!(e.code(), &INSPECT_NOT_FOUND);
     assert!(e.message.contains("design.flatten"), "{}", e.message);
 }
@@ -398,11 +460,24 @@ fn slots(v: &Value) -> Vec<(u64, u64)> {
 #[test]
 fn colour_children_takes_the_unused_hues_first() {
     let mut f = fixture(0);
-    let (alpha, beta, g10, g2) = (f.node("alpha"), f.node("beta"), f.node("g[10]"), f.node("g[2]"));
-    f.run("view.colour", json!({"op": "set", "node": alpha, "slot": 0})).unwrap();
-    let v = f.run("view.colour", json!({"op": "set", "node": beta, "slot": 5})).unwrap();
+    let (alpha, beta, g10, g2) = (
+        f.node("alpha"),
+        f.node("beta"),
+        f.node("g[10]"),
+        f.node("g[2]"),
+    );
+    f.run(
+        "view.colour",
+        json!({"op": "set", "node": alpha, "slot": 0}),
+    )
+    .unwrap();
+    let v = f
+        .run("view.colour", json!({"op": "set", "node": beta, "slot": 5}))
+        .unwrap();
     assert_eq!(v["version"], 2);
-    let v = f.run("view.colour", json!({"op": "children", "node": 0})).unwrap();
+    let v = f
+        .run("view.colour", json!({"op": "children", "node": 0}))
+        .unwrap();
     let got: std::collections::BTreeMap<u64, u64> = slots(&v).into_iter().collect();
     assert_eq!(got[&u64::from(alpha)], 0, "an own colour stays");
     assert_eq!(got[&u64::from(beta)], 5);
@@ -410,7 +485,9 @@ fn colour_children_takes_the_unused_hues_first() {
     assert_eq!(got[&u64::from(g2)], 1);
     assert_eq!(got[&u64::from(g10)], 2);
     // A second call changes nothing and keeps the version.
-    let again = f.run("view.colour", json!({"op": "children", "node": 0})).unwrap();
+    let again = f
+        .run("view.colour", json!({"op": "children", "node": 0}))
+        .unwrap();
     assert_eq!(again["version"], v["version"]);
     assert_eq!(again["digest"], v["digest"]);
 }
@@ -418,7 +495,9 @@ fn colour_children_takes_the_unused_hues_first() {
 #[test]
 fn with_more_children_than_hues_the_hues_repeat_in_turn() {
     let mut f = fixture(12);
-    let v = f.run("view.colour", json!({"op": "children", "node": 0})).unwrap();
+    let v = f
+        .run("view.colour", json!({"op": "children", "node": 0}))
+        .unwrap();
     let s = slots(&v);
     assert_eq!(s.len(), 16);
     let mut count = [0u32; 12];
@@ -433,18 +512,31 @@ fn with_more_children_than_hues_the_hues_repeat_in_turn() {
 fn colour_by_depth_replaces_the_colours_and_a_level_beyond_the_tree_is_refused() {
     let mut f = fixture(0);
     let inner = f.node("alpha/inner");
-    f.run("view.colour", json!({"op": "set", "node": inner, "slot": 7})).unwrap();
-    let v = f.run("view.colour", json!({"op": "depth", "depth": 1})).unwrap();
+    f.run(
+        "view.colour",
+        json!({"op": "set", "node": inner, "slot": 7}),
+    )
+    .unwrap();
+    let v = f
+        .run("view.colour", json!({"op": "depth", "depth": 1}))
+        .unwrap();
     let nodes: Vec<u32> = slots(&v).iter().map(|c| c.0 as u32).collect();
     let h = f.index();
     assert_eq!(nodes.len(), 4);
-    assert!(nodes.iter().all(|n| h.depth(*n) == 1), "only the level asked");
+    assert!(
+        nodes.iter().all(|n| h.depth(*n) == 1),
+        "only the level asked"
+    );
     // The largest first take the first hues.
     assert_eq!(slots(&v)[0].1, slots(&v).iter().map(|c| c.1).min().unwrap());
-    let v = f.run("view.colour", json!({"op": "depth", "depth": 2})).unwrap();
+    let v = f
+        .run("view.colour", json!({"op": "depth", "depth": 2}))
+        .unwrap();
     assert_eq!(slots(&v).len(), 1);
     for d in [0, 3] {
-        let e = f.run("view.colour", json!({"op": "depth", "depth": d})).unwrap_err();
+        let e = f
+            .run("view.colour", json!({"op": "depth", "depth": d}))
+            .unwrap_err();
         assert_eq!(e.code(), &INSPECT_INVALID, "depth {d}");
     }
 }
@@ -453,16 +545,29 @@ fn colour_by_depth_replaces_the_colours_and_a_level_beyond_the_tree_is_refused()
 fn clear_clear_below_and_clear_all() {
     let mut f = fixture(0);
     let (alpha, inner) = (f.node("alpha"), f.node("alpha/inner"));
-    f.run("view.colour", json!({"op": "set", "node": 0, "slot": 1})).unwrap();
-    f.run("view.colour", json!({"op": "set", "node": alpha, "slot": 2})).unwrap();
-    f.run("view.colour", json!({"op": "set", "node": inner, "slot": 3})).unwrap();
-    let v = f.run("view.colour", json!({"op": "clear_below", "node": alpha})).unwrap();
+    f.run("view.colour", json!({"op": "set", "node": 0, "slot": 1}))
+        .unwrap();
+    f.run(
+        "view.colour",
+        json!({"op": "set", "node": alpha, "slot": 2}),
+    )
+    .unwrap();
+    f.run(
+        "view.colour",
+        json!({"op": "set", "node": inner, "slot": 3}),
+    )
+    .unwrap();
+    let v = f
+        .run("view.colour", json!({"op": "clear_below", "node": alpha}))
+        .unwrap();
     assert_eq!(
         slots(&v),
         [(0, 1), (u64::from(alpha), 2)],
         "the node itself stays, its descendants go"
     );
-    let v = f.run("view.colour", json!({"op": "clear", "node": alpha})).unwrap();
+    let v = f
+        .run("view.colour", json!({"op": "clear", "node": alpha}))
+        .unwrap();
     assert_eq!(slots(&v), [(0, 1)]);
     let v = f.run("view.colour", json!({"op": "clear_all"})).unwrap();
     assert!(slots(&v).is_empty());
@@ -488,7 +593,10 @@ fn rules_own_inherited_deeper_wins_and_hidden() {
     s = s.apply(&h, Op::Set(alpha, 4)).unwrap();
     let c = s.classes(&h);
     assert_eq!(c[alpha as usize], 5, "own: slot plus one");
-    assert_eq!(c[inner as usize], 5, "inherited from the nearest coloured ancestor");
+    assert_eq!(
+        c[inner as usize], 5,
+        "inherited from the nearest coloured ancestor"
+    );
     assert_eq!(c[beta as usize], 0, "uncoloured");
     assert_eq!(s.source(&h, inner), Some(alpha));
     assert_eq!(s.source(&h, beta), None);
@@ -507,11 +615,17 @@ fn rules_own_inherited_deeper_wins_and_hidden() {
 fn a_selection_dims_the_rest_and_a_second_add_takes_a_node_out() {
     let mut f = fixture(0);
     let (alpha, beta) = (f.node("alpha"), f.node("beta"));
-    let v = f.run("view.select", json!({"op": "set", "nodes": [alpha]})).unwrap();
+    let v = f
+        .run("view.select", json!({"op": "set", "nodes": [alpha]}))
+        .unwrap();
     assert_eq!(v["selection"], json!([alpha]));
-    let v = f.run("view.select", json!({"op": "add", "nodes": [beta]})).unwrap();
+    let v = f
+        .run("view.select", json!({"op": "add", "nodes": [beta]}))
+        .unwrap();
     assert_eq!(v["selection"].as_array().unwrap().len(), 2);
-    let v = f.run("view.select", json!({"op": "add", "nodes": [alpha]})).unwrap();
+    let v = f
+        .run("view.select", json!({"op": "add", "nodes": [alpha]}))
+        .unwrap();
     assert_eq!(v["selection"], json!([beta]));
     let h = f.index();
     let s = f.view.store().current().clone();
@@ -520,7 +634,9 @@ fn a_selection_dims_the_rest_and_a_second_add_takes_a_node_out() {
     assert_eq!(c[f.node("alpha/inner") as usize], sc_tiles::hier::DIMMED);
     let v = f.run("view.select", json!({"op": "clear"})).unwrap();
     assert_eq!(v["selection"], json!([]));
-    let e = f.run("view.select", json!({"op": "set", "nodes": [99]})).unwrap_err();
+    let e = f
+        .run("view.select", json!({"op": "set", "nodes": [99]}))
+        .unwrap_err();
     assert_eq!(e.code(), &INSPECT_INVALID);
 }
 
@@ -536,8 +652,15 @@ fn the_store_keeps_recent_states_by_digest_and_drops_the_oldest() {
         digests.push(store.current().digest());
     }
     assert!(store.by_digest(&digests[11]).is_some());
-    assert!(store.by_digest(&digests[4]).is_some(), "the last {} are kept", super::colour::RECENT);
-    assert!(store.by_digest(&digests[0]).is_none(), "the oldest was dropped");
+    assert!(
+        store.by_digest(&digests[4]).is_some(),
+        "the last {} are kept",
+        super::colour::RECENT
+    );
+    assert!(
+        store.by_digest(&digests[0]).is_none(),
+        "the oldest was dropped"
+    );
     assert_eq!(store.version(), 12);
 }
 
@@ -557,19 +680,39 @@ fn a_tile_has_the_classes_of_the_cells_and_always_the_macros() {
     let s = ColourState::default().apply(&h, Op::Set(alpha, 2)).unwrap();
     let classes = s.classes(&h);
     let id = TileId { z: 0, x: 0, y: 0 };
-    let blob = super::tile::tile(&h, &classes, &world(), id).unwrap().unwrap();
+    let blob = super::tile::tile(&h, &classes, &world(), id)
+        .unwrap()
+        .unwrap();
     let t = sc_tiles::hier::decode(&blob, &sc_tiles::Limits::default()).unwrap();
     assert!(t.bins.is_empty());
     // alpha has 5 cells (4 cells and the macro), all of class 3.
     assert_eq!(t.cells.len(), 5);
-    assert_eq!(t.cells.iter().filter(|c| c.class & sc_tiles::hier::MACRO != 0).count(), 1);
-    assert!(t.cells.iter().all(|c| c.class & !sc_tiles::hier::MACRO == 3));
+    assert_eq!(
+        t.cells
+            .iter()
+            .filter(|c| c.class & sc_tiles::hier::MACRO != 0)
+            .count(),
+        1
+    );
+    assert!(
+        t.cells
+            .iter()
+            .all(|c| c.class & !sc_tiles::hier::MACRO == 3)
+    );
     // A tile away from every cell is empty.
     let far = TileId { z: 4, x: 15, y: 15 };
-    assert!(super::tile::tile(&h, &classes, &world(), far).unwrap().is_none());
+    assert!(
+        super::tile::tile(&h, &classes, &world(), far)
+            .unwrap()
+            .is_none()
+    );
     // No colour and no selection: nothing at all.
     let none = ColourState::default().classes(&h);
-    assert!(super::tile::tile(&h, &none, &world(), id).unwrap().is_none());
+    assert!(
+        super::tile::tile(&h, &none, &world(), id)
+            .unwrap()
+            .is_none()
+    );
 }
 
 #[test]
@@ -581,19 +724,29 @@ fn a_dense_tile_gives_bins_owned_by_the_class_that_covers_most() {
     s = s.apply(&h, Op::Set(beta, 6)).unwrap();
     let classes = s.classes(&h);
     let id = TileId { z: 0, x: 0, y: 0 };
-    let blob = super::tile::tile_with(&h, &classes, &world(), id, 0).unwrap().unwrap();
+    let blob = super::tile::tile_with(&h, &classes, &world(), id, 0)
+        .unwrap()
+        .unwrap();
     let t = sc_tiles::hier::decode(&blob, &sc_tiles::Limits::default()).unwrap();
     assert!(!t.bins.is_empty());
     assert_eq!(t.bin, (1u32 << 20) / 256);
     let mut seen: Vec<u8> = t.bins.iter().map(|b| b.class).collect();
     seen.sort_unstable();
     seen.dedup();
-    assert_eq!(seen, [3, 7], "the two colours own bins, the uncoloured cells own none");
+    assert_eq!(
+        seen,
+        [3, 7],
+        "the two colours own bins, the uncoloured cells own none"
+    );
     // The macro stays a rectangle.
     assert_eq!(t.cells.len(), 1);
     assert!(t.cells[0].class & sc_tiles::hier::MACRO != 0);
     // Every bin lies on the grid.
-    assert!(t.bins.iter().all(|b| (0..256).contains(&b.at[0]) && (0..256).contains(&b.at[1])));
+    assert!(
+        t.bins
+            .iter()
+            .all(|b| (0..256).contains(&b.at[0]) && (0..256).contains(&b.at[1]))
+    );
 }
 
 #[test]
@@ -649,11 +802,17 @@ fn the_owner_of_a_cell_is_the_chain_of_nodes_down_to_its_scope() {
     assert_eq!(field(&o["items"][0], "levels"), Some("3"));
     // A cell of the top is in the top.
     let o = f
-        .run("design.find", json!({"kind": "hier_node", "owner": "inst:u0"}))
+        .run(
+            "design.find",
+            json!({"kind": "hier_node", "owner": "inst:u0"}),
+        )
         .unwrap();
     assert_eq!(o["items"].as_array().unwrap().len(), 1);
     let e = f
-        .run("design.find", json!({"kind": "hier_node", "owner": "net:u0"}))
+        .run(
+            "design.find",
+            json!({"kind": "hier_node", "owner": "net:u0"}),
+        )
         .unwrap_err();
     assert_eq!(e.code(), &INSPECT_INVALID);
 }
@@ -663,7 +822,10 @@ fn the_colour_rows_carry_the_share_and_the_box() {
     let mut f = fixture(0);
     let alpha = f.node("alpha");
     let v = f
-        .run("view.colour", json!({"op": "set", "node": alpha, "slot": 3}))
+        .run(
+            "view.colour",
+            json!({"op": "set", "node": alpha, "slot": 3}),
+        )
         .unwrap();
     let row = &v["colours"][0];
     assert!((row["share"].as_f64().unwrap() - 100.0 * 308.0 / 316.0).abs() < 1e-9);
@@ -675,20 +837,39 @@ fn the_colour_rows_carry_the_share_and_the_box() {
 fn colour_by_depth_below_a_node_keeps_the_rest_and_uses_the_least_used_hues() {
     let mut f = fixture(0);
     let (alpha, inner, beta) = (f.node("alpha"), f.node("alpha/inner"), f.node("beta"));
-    f.run("view.colour", json!({"op": "set", "node": beta, "slot": 0})).unwrap();
-    f.run("view.colour", json!({"op": "set", "node": alpha, "slot": 1})).unwrap();
-    f.run("view.colour", json!({"op": "set", "node": inner, "slot": 2})).unwrap();
+    f.run("view.colour", json!({"op": "set", "node": beta, "slot": 0}))
+        .unwrap();
+    f.run(
+        "view.colour",
+        json!({"op": "set", "node": alpha, "slot": 1}),
+    )
+    .unwrap();
+    f.run(
+        "view.colour",
+        json!({"op": "set", "node": inner, "slot": 2}),
+    )
+    .unwrap();
     // One level below alpha is `inner`; the colour of inner is replaced, beta and alpha stay.
     let v = f
-        .run("view.colour", json!({"op": "depth", "node": alpha, "depth": 1}))
+        .run(
+            "view.colour",
+            json!({"op": "depth", "node": alpha, "depth": 1}),
+        )
         .unwrap();
     let got: std::collections::BTreeMap<u64, u64> = slots(&v).into_iter().collect();
     assert_eq!(got[&u64::from(beta)], 0);
     assert_eq!(got[&u64::from(alpha)], 1);
-    assert_eq!(got[&u64::from(inner)], 2, "hues 0 and 1 are in use, the least used is 2");
+    assert_eq!(
+        got[&u64::from(inner)],
+        2,
+        "hues 0 and 1 are in use, the least used is 2"
+    );
     // Two levels below alpha do not exist.
     let e = f
-        .run("view.colour", json!({"op": "depth", "node": alpha, "depth": 2}))
+        .run(
+            "view.colour",
+            json!({"op": "depth", "node": alpha, "depth": 2}),
+        )
         .unwrap_err();
     assert_eq!(e.code(), &INSPECT_INVALID);
     assert!(e.message.contains("1 to 1"), "{}", e.message);

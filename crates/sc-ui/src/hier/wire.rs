@@ -79,7 +79,11 @@ fn field<'a>(v: &'a Value, k: &str) -> Option<&'a str> {
 #[must_use]
 pub fn node_of(v: &Value) -> Node {
     let int = |k: &str| field(v, k).and_then(|x| x.parse::<u64>().ok()).unwrap_or(0);
-    let num = |k: &str| field(v, k).and_then(|x| x.parse::<f64>().ok()).unwrap_or(0.0);
+    let num = |k: &str| {
+        field(v, k)
+            .and_then(|x| x.parse::<f64>().ok())
+            .unwrap_or(0.0)
+    };
     let bbox = field(v, "bbox").map(|t| {
         let mut r = [0i32; 4];
         for (o, x) in r.iter_mut().zip(t.split(' ')) {
@@ -109,8 +113,8 @@ pub fn node_of(v: &Value) -> Node {
 
 /// The fields of a node the browser asks for in a page.
 pub const FIELDS: [&str; 13] = [
-    "name", "module", "path", "depth", "parent", "children", "cells", "macros", "area", "share", "bbox",
-    "levels", "matched",
+    "name", "module", "path", "depth", "parent", "children", "cells", "macros", "area", "share",
+    "bbox", "levels", "matched",
 ];
 
 /// A coloured node of the state.
@@ -186,9 +190,18 @@ pub enum Ask {
     /// The top node.
     Top { cid: String },
     /// A page of children.
-    Children { cid: String, node: u32, sort: Sort, after: u64 },
+    Children {
+        cid: String,
+        node: u32,
+        sort: Sort,
+        after: u64,
+    },
     /// A page of matches of a pattern (a glob), with their ancestors.
-    Find { cid: String, pat: String, after: Option<String> },
+    Find {
+        cid: String,
+        pat: String,
+        after: Option<String>,
+    },
     /// The number of matches.
     Count { cid: String, pat: String },
     /// `view.colour` with `params`.
@@ -282,14 +295,15 @@ fn items(v: &Value) -> Vec<Value> {
 #[must_use]
 pub fn serve(api: &Api, ask: Ask) -> Answer {
     let reply = match &ask {
-        Ask::Top { cid } => cmd(
-            api,
+        Ask::Top { cid } => cmd(api, cid, "design.object", &json!({"ref": "hier:0"}), |v| {
+            Reply::Top(Box::new(node_of(v)))
+        }),
+        Ask::Children {
             cid,
-            "design.object",
-            &json!({"ref": "hier:0"}),
-            |v| Reply::Top(Box::new(node_of(v))),
-        ),
-        Ask::Children { cid, node, sort, after } => cmd(
+            node,
+            sort,
+            after,
+        } => cmd(
             api,
             cid,
             "design.object",
@@ -397,7 +411,14 @@ mod tests {
             {"name": "utilisation", "value": "87.3"}, {"name": "levels", "value": "7"}]});
         let n = node_of(&v);
         assert_eq!(
-            (n.id, n.name.as_str(), n.module.as_str(), n.depth, n.parent, n.cells),
+            (
+                n.id,
+                n.name.as_str(),
+                n.module.as_str(),
+                n.depth,
+                n.parent,
+                n.cells
+            ),
             (7, "i_div", "serdiv", 3, Some(5), 10_508)
         );
         assert_eq!(n.by_function, [22_568.0, 8008.0, 42_224.0]);
@@ -415,8 +436,13 @@ mod tests {
                          "cells": 9, "share": 23.6, "bbox": [0, 0, 5, 5]},
                         {"node": 6, "name": "id", "path": "id", "slot": 1, "hidden": true, "cells": 2}],
             "selection": [4]});
-        let Reply::Colour(c) = colour_reply(&v) else { panic!("no colour") };
-        assert_eq!((c.version, c.digest.as_str(), c.selection.as_slice()), (3, "ab12", &[4][..]));
+        let Reply::Colour(c) = colour_reply(&v) else {
+            panic!("no colour")
+        };
+        assert_eq!(
+            (c.version, c.digest.as_str(), c.selection.as_slice()),
+            (3, "ab12", &[4][..])
+        );
         assert_eq!(c.colours[0].bbox, Some([0, 0, 5, 5]));
         assert!(c.colours[1].hidden && c.colours[1].bbox.is_none());
     }

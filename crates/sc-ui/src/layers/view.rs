@@ -303,7 +303,10 @@ impl Frame<'_> {
     /// The rows of the Hierarchy colours group: a row per coloured hierarchy in tree order (a toggle,
     /// the colour, the path with its leaf kept, the cells), the cells without a colour, the opacity
     /// of the fill and what happens to the uncoloured cells.
-    #[allow(clippy::too_many_lines, reason = "the rows of one group in the grid of the panel")]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "the rows of one group in the grid of the panel"
+    )]
     fn hierarchy(&mut self, ui: &mut Ui) {
         let t = tokens(ui.ctx());
         let hier = self.hier;
@@ -311,7 +314,8 @@ impl Frame<'_> {
             let idx = self.next();
             let rect = kl::row(ui, kl::ROW, idx, false);
             if ui.rect_contains_pointer(rect) {
-                ui.painter().rect_filled(rect, 0.0, t.hover.gamma_multiply(0.7));
+                ui.painter()
+                    .rect_filled(rect, 0.0, t.hover.gamma_multiply(0.7));
             }
             let c = kl::cells(rect, self.wide, 0.0);
             let id = ui.scope_id().with(("hier", r.node));
@@ -327,10 +331,8 @@ impl Frame<'_> {
             );
             let sw = Sw::Ctl(controls::Swatch::Fill(self.hues[usize::from(r.slot) % 12]));
             draw_sw_dim(ui, swatch, pattern::SIDE, &sw, r.hidden);
-            let name = Rect::from_min_max(
-                Pos2::new(c.name.min.x + indent, c.name.min.y),
-                c.name.max,
-            );
+            let name =
+                Rect::from_min_max(Pos2::new(c.name.min.x + indent, c.name.min.y), c.name.max);
             let shown = crate::kit::table::fit_name(&format!("/{}", r.path), name.width(), |s| {
                 ui.painter()
                     .layout_no_wrap(s.to_owned(), mono(11.0), t.text)
@@ -379,12 +381,20 @@ impl Frame<'_> {
         let sw = Sw::Ctl(controls::Swatch::Outline(t.text_dim));
         draw_sw_dim(ui, c.swatch, pattern::SIDE, &sw, false);
         name_label(ui, c.name, "Uncoloured cells", self.terms, t.text, false);
-        count_cell(ui, c.count, &Count::N(top_cells.saturating_sub(covered)), false);
+        count_cell(
+            ui,
+            c.count,
+            &Count::N(top_cells.saturating_sub(covered)),
+            false,
+        );
         // Fill opacity.
         let idx = self.next();
         let rect = kl::row(ui, kl::ROW, idx, false);
         let c = kl::cells(rect, self.wide, 0.0);
-        let label = Rect::from_min_max(c.swatch.min, Pos2::new(c.swatch.min.x + 76.0, rect.bottom()));
+        let label = Rect::from_min_max(
+            c.swatch.min,
+            Pos2::new(c.swatch.min.x + 76.0, rect.bottom()),
+        );
         ui.painter().text(
             Pos2::new(label.left(), label.center().y),
             egui::Align2::LEFT_CENTER,
@@ -683,11 +693,19 @@ impl Frame<'_> {
         }
         let (shown_n, all_n) = if g == GroupId::Hierarchy {
             (
-                self.hier.colours.colours.iter().filter(|r| !r.hidden).count(),
+                self.hier
+                    .colours
+                    .colours
+                    .iter()
+                    .filter(|r| !r.hidden)
+                    .count(),
                 self.hier.colours.colours.len(),
             )
         } else {
-            (grp.items.iter().filter(|i| self.st.drawn(i)).count(), grp.items.len())
+            (
+                grp.items.iter().filter(|i| self.st.drawn(i)).count(),
+                grp.items.len(),
+            )
         };
         if all_n > 0 {
             ui.painter().text(

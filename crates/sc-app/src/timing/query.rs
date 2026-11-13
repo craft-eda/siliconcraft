@@ -561,7 +561,9 @@ impl HierTiming {
             }
         }
         for i in (1..n).rev() {
-            let Some(p) = h.parent(i as u32) else { continue };
+            let Some(p) = h.parent(i as u32) else {
+                continue;
+            };
             for k in 0..2 {
                 let c = sub[i][k];
                 let q = &mut sub[p as usize][k];

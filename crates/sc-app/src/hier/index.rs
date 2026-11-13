@@ -139,8 +139,16 @@ fn natural(a: &str, b: &str) -> Ordering {
                 let run = |s: &[u8]| s.iter().take_while(|c| c.is_ascii_digit()).count();
                 let (i, j) = (run(x), run(y));
                 let (da, db) = (
-                    x[..i].iter().skip_while(|c| **c == b'0').copied().collect::<Vec<_>>(),
-                    y[..j].iter().skip_while(|c| **c == b'0').copied().collect::<Vec<_>>(),
+                    x[..i]
+                        .iter()
+                        .skip_while(|c| **c == b'0')
+                        .copied()
+                        .collect::<Vec<_>>(),
+                    y[..j]
+                        .iter()
+                        .skip_while(|c| **c == b'0')
+                        .copied()
+                        .collect::<Vec<_>>(),
                 );
                 let o = da.len().cmp(&db.len()).then_with(|| da.cmp(&db));
                 if o != Ordering::Equal {
@@ -365,9 +373,7 @@ impl HierIndex {
         let sorted = sc_kernel::try_map(&nodes, |_, &p| {
             let r = kid_start[p] as usize..kid_start[p + 1] as usize;
             let mut a = by_name[r.clone()].to_vec();
-            a.sort_by(|&x, &y| {
-                natural(&name[x as usize], &name[y as usize]).then(x.cmp(&y))
-            });
+            a.sort_by(|&x, &y| natural(&name[x as usize], &name[y as usize]).then(x.cmp(&y)));
             let mut b = a.clone();
             b.sort_by(|&x, &y| {
                 sub[y as usize]

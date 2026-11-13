@@ -171,8 +171,8 @@ pub(super) fn object(
         owners: None,
     };
     if p.include.contains(&IncludeParam::Children) {
-        let size = usize::try_from(p.limit.unwrap_or(super::commands::DEFAULT_PAGE))
-            .unwrap_or(usize::MAX);
+        let size =
+            usize::try_from(p.limit.unwrap_or(super::commands::DEFAULT_PAGE)).unwrap_or(usize::MAX);
         let size = super::page_limit(size, limits)
             .map_err(|e| Diagnostic::new(INSPECT_INVALID, e.message))?;
         let sort = match p.sort.unwrap_or(SortParam::Area) {
@@ -214,8 +214,8 @@ fn of_owner(
     owner: &str,
     wanted: &[String],
 ) -> Result<FindOutput, Diagnostic> {
-    let (kind, name) = super::model::parse_ref(owner)
-        .map_err(|e| Diagnostic::new(INSPECT_INVALID, e.message))?;
+    let (kind, name) =
+        super::model::parse_ref(owner).map_err(|e| Diagnostic::new(INSPECT_INVALID, e.message))?;
     if kind != Kind::Instance {
         return Err(invalid("`owner` of a `hier_node` is an `inst:` reference"));
     }

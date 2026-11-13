@@ -281,7 +281,9 @@ impl Hier {
     /// A node the model knows.
     #[must_use]
     pub fn node(&self, id: u32) -> Option<&Node> {
-        self.nodes.get(&id).or_else(|| self.top.as_ref().filter(|t| t.id == id))
+        self.nodes
+            .get(&id)
+            .or_else(|| self.top.as_ref().filter(|t| t.id == id))
     }
 
     /// The levels of the hierarchy, once the top is known.
@@ -335,10 +337,17 @@ impl Hier {
                         ..Found::default()
                     });
                     self.s_find.inflight = true;
-                    out.push(Ask::Find { cid: cid.clone(), pat: pat.clone(), after: None });
+                    out.push(Ask::Find {
+                        cid: cid.clone(),
+                        pat: pat.clone(),
+                        after: None,
+                    });
                     if self.s_count.ready(now) {
                         self.s_count.inflight = true;
-                        out.push(Ask::Count { cid: cid.clone(), pat: pat.clone() });
+                        out.push(Ask::Count {
+                            cid: cid.clone(),
+                            pat: pat.clone(),
+                        });
                     }
                 }
                 None => self.found = None,
@@ -405,15 +414,22 @@ impl Hier {
         let one = self.selected_one();
         match one {
             Some(id) => {
-                if self.details.as_ref().map(|d| d.node.id) != Some(id) && self.s_object.ready(now) {
+                if self.details.as_ref().map(|d| d.node.id) != Some(id) && self.s_object.ready(now)
+                {
                     self.s_object.inflight = true;
-                    out.push(Ask::Object { cid: cid.clone(), node: id });
+                    out.push(Ask::Object {
+                        cid: cid.clone(),
+                        node: id,
+                    });
                 } else if self.details.as_ref().map(|d| d.node.id) == Some(id)
                     && self.slack.as_ref().map(|s| s.0) != Some(id)
                     && self.s_slack.ready(now)
                 {
                     self.s_slack.inflight = true;
-                    out.push(Ask::Slack { cid: cid.clone(), node: id });
+                    out.push(Ask::Slack {
+                        cid: cid.clone(),
+                        node: id,
+                    });
                 }
             }
             None => {
@@ -424,12 +440,11 @@ impl Hier {
         // Boxes of the selected nodes the model does not know, for the labels and the zoom.
         if self.s_object.ready(now)
             && !self.s_object.inflight
-            && let Some(id) = self
-                .colours
-                .selection
-                .iter()
-                .copied()
-                .find(|id| self.node(*id).is_none_or(|n| n.bbox.is_none() && n.cells > 0) && self.selected_one() != Some(*id))
+            && let Some(id) = self.colours.selection.iter().copied().find(|id| {
+                self.node(*id)
+                    .is_none_or(|n| n.bbox.is_none() && n.cells > 0)
+                    && self.selected_one() != Some(*id)
+            })
         {
             self.s_object.inflight = true;
             out.push(Ask::Object { cid, node: id });
@@ -582,7 +597,9 @@ impl Hier {
                     self.nodes.insert(n.id, n.clone());
                 }
                 let ids: Vec<u32> = chain.iter().map(|n| n.id).collect();
-                let Some(pick) = self.cluster_of(&ids) else { return };
+                let Some(pick) = self.cluster_of(&ids) else {
+                    return;
+                };
                 if why == Why::Hover {
                     if self.hover_row == Some(row) {
                         self.hover = Some((row, pick));
@@ -614,7 +631,12 @@ impl Hier {
         }
         let known: Vec<[i32; 4]> = boxes.into_iter().flatten().collect();
         self.zoom = known.iter().copied().reduce(|a, b| {
-            [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]
+            [
+                a[0].min(b[0]),
+                a[1].min(b[1]),
+                a[2].max(b[2]),
+                a[3].max(b[3]),
+            ]
         });
         self.zoom_to = None;
     }
@@ -650,17 +672,20 @@ impl Hier {
     /// The node has a colour of its own.
     #[must_use]
     pub fn own_slot(&self, id: u32) -> Option<u8> {
-        self.colours.colours.iter().find(|c| c.node == id).map(|c| c.slot)
+        self.colours
+            .colours
+            .iter()
+            .find(|c| c.node == id)
+            .map(|c| c.slot)
     }
 
     /// The level every coloured node is at, when they are all at one.
     #[must_use]
     pub fn colour_depth(&self) -> Option<u32> {
-        let mut depths = self
-            .colours
-            .colours
-            .iter()
-            .map(|c| self.node(c.node).map_or_else(|| c.path.matches('/').count() as u32 + 1, |n| n.depth));
+        let mut depths = self.colours.colours.iter().map(|c| {
+            self.node(c.node)
+                .map_or_else(|| c.path.matches('/').count() as u32 + 1, |n| n.depth)
+        });
         let first = depths.next()?;
         depths.all(|d| d == first).then_some(first)
     }
@@ -897,7 +922,10 @@ impl Hier {
                 out.push(TreeRow::Node {
                     id: *id,
                     depth: n.depth,
-                    open: n.children > 0 && f.items.iter().any(|x| self.node(x.0).and_then(|y| y.parent) == Some(*id)),
+                    open: n.children > 0
+                        && f.items
+                            .iter()
+                            .any(|x| self.node(x.0).and_then(|y| y.parent) == Some(*id)),
                     matched: *matched,
                 });
             }
@@ -919,12 +947,20 @@ impl Hier {
     fn walk(&self, id: u32, out: &mut Vec<TreeRow>) {
         let Some(n) = self.node(id) else { return };
         let open = self.open.contains(&id) && n.children > 0;
-        out.push(TreeRow::Node { id, depth: n.depth, open, matched: true });
+        out.push(TreeRow::Node {
+            id,
+            depth: n.depth,
+            open,
+            matched: true,
+        });
         if !open {
             return;
         }
         let Some(k) = self.kids.get(&id) else {
-            out.push(TreeRow::Loading { parent: id, depth: n.depth + 1 });
+            out.push(TreeRow::Loading {
+                parent: id,
+                depth: n.depth + 1,
+            });
             return;
         };
         for c in &k.loaded {
@@ -939,7 +975,10 @@ impl Hier {
             });
         }
         if k.inflight {
-            out.push(TreeRow::Loading { parent: id, depth: n.depth + 1 });
+            out.push(TreeRow::Loading {
+                parent: id,
+                depth: n.depth + 1,
+            });
         }
     }
 
@@ -980,9 +1019,12 @@ impl Hier {
         match self.colours.selection.as_slice() {
             [] => {
                 let n = self.colours.colours.len();
-                (n > 0).then(|| format!("{n} hierarch{} coloured", if n == 1 { "y" } else { "ies" }))
+                (n > 0)
+                    .then(|| format!("{n} hierarch{} coloured", if n == 1 { "y" } else { "ies" }))
             }
-            [one] => self.node(*one).map(|n| format!("Hierarchy · {} · {} cells", n.name, group(n.cells))),
+            [one] => self
+                .node(*one)
+                .map(|n| format!("Hierarchy · {} · {} cells", n.name, group(n.cells))),
             many => Some(format!(
                 "{} hierarchies selected · {} cells",
                 many.len(),
@@ -1001,7 +1043,8 @@ impl Hier {
     /// of the top that no colour covers; else the hierarchies that meet `view` with their cells.
     #[must_use]
     pub fn legend(&self, view: Option<[i32; 4]>, fit: bool) -> Option<Legend> {
-        let rows: Vec<&wire::ColourRow> = self.colours.colours.iter().filter(|c| !c.hidden).collect();
+        let rows: Vec<&wire::ColourRow> =
+            self.colours.colours.iter().filter(|c| !c.hidden).collect();
         if rows.is_empty() {
             return None;
         }
@@ -1009,14 +1052,23 @@ impl Hier {
         let leaf = |p: &str| p.rsplit('/').next().unwrap_or(p).to_owned();
         if let (true, Some(d)) = (fit, self.colour_depth()) {
             let covered: f64 = rows.iter().map(|r| r.share).sum();
-            let shares = |s: f64| if s >= 10.0 { format!("{s:.0}%") } else { format!("{s:.1}%") };
+            let shares = |s: f64| {
+                if s >= 10.0 {
+                    format!("{s:.0}%")
+                } else {
+                    format!("{s:.1}%")
+                }
+            };
             return Some(Legend {
                 subtitle: format!("depth {d}"),
                 rows: rows
                     .iter()
                     .map(|r| (r.slot, leaf(&r.path), shares(r.share)))
                     .collect(),
-                own: Some((format!("{top} (own cells)"), shares((100.0 - covered).max(0.0)))),
+                own: Some((
+                    format!("{top} (own cells)"),
+                    shares((100.0 - covered).max(0.0)),
+                )),
             });
         }
         let meets = |b: &[i32; 4]| {

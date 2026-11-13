@@ -26,13 +26,22 @@ pub fn hues(ctx: &egui::Context) -> [Color32; 12] {
 }
 
 /// `text` as one line in the data font with the first place of `needle` marked.
-fn marked(text: &str, needle: Option<&str>, font: &egui::FontId, base: Color32, hit: Color32) -> LayoutJob {
+fn marked(
+    text: &str,
+    needle: Option<&str>,
+    font: &egui::FontId,
+    base: Color32,
+    hit: Color32,
+) -> LayoutJob {
     let mut job = LayoutJob::default();
     let plain = TextFormat::simple(font.clone(), base);
     let found = needle.and_then(|n| {
         let lower = text.to_lowercase();
         // Only when lower casing kept the length, so the byte range is the same in the text.
-        (lower.len() == text.len()).then(|| lower.find(n)).flatten().map(|i| (i, i + n.len()))
+        (lower.len() == text.len())
+            .then(|| lower.find(n))
+            .flatten()
+            .map(|i| (i, i + n.len()))
     });
     match found {
         Some((a, b)) if text.is_char_boundary(a) && text.is_char_boundary(b) => {
@@ -86,8 +95,14 @@ fn head(ui: &mut Ui, h: &mut Hier) {
     kit::chip::panel_header(ui, "Hierarchy", None, &info, |ui| {
         let more = kit::controls::icon_button(ui, "menu", "More", false, true);
         menu = Some(more);
-        if kit::controls::icon_button(ui, "maximize", "Zoom to the selected hierarchies", false, selected)
-            .clicked()
+        if kit::controls::icon_button(
+            ui,
+            "maximize",
+            "Zoom to the selected hierarchies",
+            false,
+            selected,
+        )
+        .clicked()
         {
             zoom = true;
         }
@@ -148,9 +163,17 @@ fn colour_bar(ui: &mut Ui, h: &mut Hier) {
                     h.colour_depth_from(&text);
                 }
                 let (sep, _) = ui.allocate_exact_size(Vec2::new(1.0, 16.0), egui::Sense::hover());
-                ui.painter().vline(sep.center().x, sep.y_range(), egui::Stroke::new(1.0, t.divider));
-                if kit::controls::ghost_text_button(ui, "Clear colours", !h.colours.colours.is_empty())
-                    .clicked()
+                ui.painter().vline(
+                    sep.center().x,
+                    sep.y_range(),
+                    egui::Stroke::new(1.0, t.divider),
+                );
+                if kit::controls::ghost_text_button(
+                    ui,
+                    "Clear colours",
+                    !h.colours.colours.is_empty(),
+                )
+                .clicked()
                 {
                     h.clear_all();
                 }
@@ -179,7 +202,8 @@ pub fn number_field(ui: &mut Ui, id: &str, text: &mut String) -> egui::Response 
         egui::Stroke::new(1.0, if focused { t.accent } else { t.input_border }),
         egui::StrokeKind::Inside,
     );
-    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(Vec2::new(4.0, 0.0))));
+    let mut child =
+        ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(Vec2::new(4.0, 0.0))));
     child.add(
         egui::TextEdit::singleline(text)
             .id(ui.scope_id().with(id))
@@ -269,17 +293,25 @@ fn tree(ui: &mut Ui, h: &mut Hier, height: f32) {
                     |i, col, ui| {
                         let row = &rows[i];
                         match row {
-                            TreeRow::Node { id, depth, open, matched } => {
+                            TreeRow::Node {
+                                id,
+                                depth,
+                                open,
+                                matched,
+                            } => {
                                 let Some(n) = h.node(*id) else { return };
                                 let selected = selection.contains(id);
                                 match col {
                                     0 => {
                                         let shown = h.colour_of(*id);
                                         let kind = match shown {
-                                            Some(s) if s.own(*id) => SlotKind::Own(hue[usize::from(s.slot) % 12]),
+                                            Some(s) if s.own(*id) => {
+                                                SlotKind::Own(hue[usize::from(s.slot) % 12])
+                                            }
                                             Some(s) => SlotKind::Inherited(
                                                 hue[usize::from(s.slot) % 12],
-                                                h.node(s.from).map_or_else(String::new, |f| f.name.clone()),
+                                                h.node(s.from)
+                                                    .map_or_else(String::new, |f| f.name.clone()),
                                             ),
                                             None => SlotKind::Empty,
                                         };
@@ -298,7 +330,10 @@ fn tree(ui: &mut Ui, h: &mut Hier, height: f32) {
                                             palette_open == Some(*id),
                                         );
                                         if r.clicked() {
-                                            acts.palette = Some((*id, r.rect.left_bottom() + Vec2::new(-4.0, 4.0)));
+                                            acts.palette = Some((
+                                                *id,
+                                                r.rect.left_bottom() + Vec2::new(-4.0, 4.0),
+                                            ));
                                             acts.swallowed = true;
                                         }
                                     }
@@ -322,12 +357,20 @@ fn tree(ui: &mut Ui, h: &mut Hier, height: f32) {
                                         } else {
                                             t.text
                                         };
-                                        let job = marked(&n.name, needle.as_deref(), &mono(11.0), ink, t.text_strong);
-                                        ui.add(egui::Label::new(job).truncate()).on_hover_text(if n.path.is_empty() {
-                                            n.name.clone()
-                                        } else {
-                                            n.path.clone()
-                                        });
+                                        let job = marked(
+                                            &n.name,
+                                            needle.as_deref(),
+                                            &mono(11.0),
+                                            ink,
+                                            t.text_strong,
+                                        );
+                                        ui.add(egui::Label::new(job).truncate()).on_hover_text(
+                                            if n.path.is_empty() {
+                                                n.name.clone()
+                                            } else {
+                                                n.path.clone()
+                                            },
+                                        );
                                         ui.add_space(7.0);
                                         let job = marked(
                                             &n.module,
@@ -346,18 +389,36 @@ fn tree(ui: &mut Ui, h: &mut Hier, height: f32) {
                                             ui_num(ui, &group(n.macros), dim_of(*matched, &t));
                                         }
                                     }
-                                    4 => ui_num(ui, &group(n.area.round() as u64), dim_of(*matched, &t)),
+                                    4 => ui_num(
+                                        ui,
+                                        &group(n.area.round() as u64),
+                                        dim_of(*matched, &t),
+                                    ),
                                     _ => kit::tree::share(ui, n.share, selected),
                                 }
                             }
-                            TreeRow::More { parent, depth, loaded, total } => {
+                            TreeRow::More {
+                                parent,
+                                depth,
+                                loaded,
+                                total,
+                            } => {
                                 if col == 1 {
                                     kit::tree::guides(ui, *depth);
                                     ui.add_space(kit::tree::TWIST);
-                                    ui.label(RichText::new(format!("{loaded} of {total} loaded")).color(t.text_dim).size(11.5));
+                                    ui.label(
+                                        RichText::new(format!("{loaded} of {total} loaded"))
+                                            .color(t.text_dim)
+                                            .size(11.5),
+                                    );
                                     ui.add_space(8.0);
                                     let n = (*total - *loaded).min(super::wire::PAGE);
-                                    if kit::tree::link(ui, &format!("Show next {}", (*total - *loaded).min(n.max(1)))).clicked() {
+                                    if kit::tree::link(
+                                        ui,
+                                        &format!("Show next {}", (*total - *loaded).min(n.max(1))),
+                                    )
+                                    .clicked()
+                                    {
                                         acts.more = Some(Some(*parent));
                                         acts.swallowed = true;
                                     }
@@ -367,7 +428,10 @@ fn tree(ui: &mut Ui, h: &mut Hier, height: f32) {
                                 if col == 1 {
                                     kit::tree::guides(ui, *depth);
                                     ui.add_space(kit::tree::TWIST);
-                                    let (r, _) = ui.allocate_exact_size(Vec2::splat(10.0), egui::Sense::hover());
+                                    let (r, _) = ui.allocate_exact_size(
+                                        Vec2::splat(10.0),
+                                        egui::Sense::hover(),
+                                    );
                                     kit::layers::spinner(ui, r.center(), 4.0, t.text_dim);
                                     ui.add_space(6.0);
                                     let name = h.node(*parent).map_or("", |n| n.name.as_str());
@@ -387,7 +451,12 @@ fn tree(ui: &mut Ui, h: &mut Hier, height: f32) {
                                     };
                                     ui.label(RichText::new(text).color(t.text_dim).size(11.5));
                                     ui.add_space(8.0);
-                                    if kit::tree::link(ui, &format!("Show next {}", super::wire::PAGE)).clicked() {
+                                    if kit::tree::link(
+                                        ui,
+                                        &format!("Show next {}", super::wire::PAGE),
+                                    )
+                                    .clicked()
+                                    {
                                         acts.more = Some(None);
                                         acts.swallowed = true;
                                     }
@@ -415,9 +484,13 @@ fn tree(ui: &mut Ui, h: &mut Hier, height: f32) {
         h.show_more(p);
     }
     if !acts.swallowed {
-        if let (Some(i), TreeRow::Node { id, .. }) =
-            (out.double, out.double.and_then(|i| rows.get(i)).cloned().unwrap_or(TreeRow::MoreMatches { remaining: None }))
-        {
+        if let (Some(i), TreeRow::Node { id, .. }) = (
+            out.double,
+            out.double
+                .and_then(|i| rows.get(i))
+                .cloned()
+                .unwrap_or(TreeRow::MoreMatches { remaining: None }),
+        ) {
             let _ = i;
             h.double_click(id);
         } else if let Some(i) = out.clicked
@@ -448,13 +521,27 @@ fn pager(ui: &mut Ui, h: &mut Hier) {
         |ui| {
             if n == 0 {
                 if filtering {
-                    ui.label(RichText::new("Enter selects every match").color(t.text_dim).size(12.0));
+                    ui.label(
+                        RichText::new("Enter selects every match")
+                            .color(t.text_dim)
+                            .size(12.0),
+                    );
                 } else {
-                    ui.label(RichText::new("Nothing selected").color(t.text_dim).size(12.0));
+                    ui.label(
+                        RichText::new("Nothing selected")
+                            .color(t.text_dim)
+                            .size(12.0),
+                    );
                 }
             } else {
-                ui.label(RichText::new(format!("{n} selected ·")).color(t.text).size(12.0));
-                ui.add(egui::Label::new(RichText::new(cells).font(mono(11.0)).color(t.text)));
+                ui.label(
+                    RichText::new(format!("{n} selected ·"))
+                        .color(t.text)
+                        .size(12.0),
+                );
+                ui.add(egui::Label::new(
+                    RichText::new(cells).font(mono(11.0)).color(t.text),
+                ));
                 ui.label(RichText::new("cells").color(t.text).size(12.0));
             }
         },
@@ -563,7 +650,11 @@ fn um(v: f64) -> String {
     let neg = v < 0.0;
     let whole = v.abs().trunc() as u64;
     let tenth = ((v.abs() - v.abs().trunc()) * 10.0).round() as u64;
-    let (whole, tenth) = if tenth == 10 { (whole + 1, 0) } else { (whole, tenth) };
+    let (whole, tenth) = if tenth == 10 {
+        (whole + 1, 0)
+    } else {
+        (whole, tenth)
+    };
     format!("{}{}.{}", if neg { "-" } else { "" }, group(whole), tenth)
 }
 
@@ -580,7 +671,10 @@ fn section(ui: &mut Ui, title: &str, right: &str) {
 
 /// The Hierarchy card of the Properties dock for the selected hierarchy; false when no hierarchy
 /// is selected.
-#[allow(clippy::too_many_lines, reason = "one card: the rows, the timing, the areas, the actions")]
+#[allow(
+    clippy::too_many_lines,
+    reason = "one card: the rows, the timing, the areas, the actions"
+)]
 pub fn properties(ui: &mut Ui, c: &mut Connected) -> bool {
     if c.hier.colours.selection.is_empty() {
         return false;
@@ -616,17 +710,36 @@ pub fn properties(ui: &mut Ui, c: &mut Connected) -> bool {
     let shown = c.hier.colour_of(n.id);
     let colour = match shown {
         Some(s) => {
-            let from = c.hier.node(s.from).map_or_else(String::new, |f| f.name.clone());
+            let from = c
+                .hier
+                .node(s.from)
+                .map_or_else(String::new, |f| f.name.clone());
             KvValue::Swatch(
                 Swatch::Fill(hue[usize::from(s.slot) % 12]),
-                if s.own(n.id) { "own colour".to_owned() } else { format!("inherited from {from}") },
+                if s.own(n.id) {
+                    "own colour".to_owned()
+                } else {
+                    format!("inherited from {from}")
+                },
             )
         }
         None => KvValue::Text("none".to_owned()),
     };
-    let path = if n.path.is_empty() { n.name.clone() } else { n.path.clone() };
-    let top = c.hier.top.as_ref().map_or_else(String::new, |t| t.name.clone());
-    let full = if n.path.is_empty() { top } else { format!("{top}/{path}") };
+    let path = if n.path.is_empty() {
+        n.name.clone()
+    } else {
+        n.path.clone()
+    };
+    let top = c
+        .hier
+        .top
+        .as_ref()
+        .map_or_else(String::new, |t| t.name.clone());
+    let full = if n.path.is_empty() {
+        top
+    } else {
+        format!("{top}/{path}")
+    };
     let mut rows: Vec<(&str, KvValue)> = vec![
         ("Path", KvValue::Text(full.clone())),
         ("Module", KvValue::Text(n.module.clone())),
@@ -651,14 +764,24 @@ pub fn properties(ui: &mut Ui, c: &mut Connected) -> bool {
     ];
     if let Some(b) = n.bbox {
         let (w, h) = (f64::from(b[2] - b[0]) / dbu, f64::from(b[3] - b[1]) / dbu);
-        rows.push(("Bounding box", KvValue::Text(format!("{} × {} µm", um(w), um(h)))));
+        rows.push((
+            "Bounding box",
+            KvValue::Text(format!("{} × {} µm", um(w), um(h))),
+        ));
         rows.push((
             "Origin · µm",
-            KvValue::Text(format!("{}, {}", um(f64::from(b[0]) / dbu), um(f64::from(b[1]) / dbu))),
+            KvValue::Text(format!(
+                "{}, {}",
+                um(f64::from(b[0]) / dbu),
+                um(f64::from(b[1]) / dbu)
+            )),
         ));
     }
     if let Some(u) = n.utilisation {
-        rows.push(("Utilisation", KvValue::Text(format!("{u:.1}% of the bounding box"))));
+        rows.push((
+            "Utilisation",
+            KvValue::Text(format!("{u:.1}% of the bounding box")),
+        ));
     }
     rows.push(("Colour", colour));
     let _ = kit::table::key_values_rich(ui, "hier-card", &rows, None);
@@ -777,10 +900,19 @@ mod tests {
     #[test]
     fn the_first_place_of_the_needle_is_marked() {
         let font = egui::FontId::monospace(11.0);
-        let job = marked("gen_sram[0]", Some("sram"), &font, Color32::GRAY, Color32::WHITE);
+        let job = marked(
+            "gen_sram[0]",
+            Some("sram"),
+            &font,
+            Color32::GRAY,
+            Color32::WHITE,
+        );
         assert_eq!(job.text, "gen_sram[0]");
         assert_eq!(job.sections.len(), 3);
-        assert!(job.sections[1].format.underline.width > 0.0, "the match is underlined");
+        assert!(
+            job.sections[1].format.underline.width > 0.0,
+            "the match is underlined"
+        );
         assert!(job.sections[0].format.underline.width == 0.0);
         let none = marked("alu", Some("sram"), &font, Color32::GRAY, Color32::WHITE);
         assert_eq!(none.sections.len(), 1);
@@ -789,7 +921,15 @@ mod tests {
     use super::super::wire::{ColourRow, ColourWire, Node};
     use super::super::{Answer, Ask, Reply};
 
-    fn n(id: u32, name: &str, module: &str, parent: Option<u32>, depth: u32, kids: u32, cells: u64) -> Node {
+    fn n(
+        id: u32,
+        name: &str,
+        module: &str,
+        parent: Option<u32>,
+        depth: u32,
+        kids: u32,
+        cells: u64,
+    ) -> Node {
         Node {
             id,
             name: name.to_owned(),
@@ -816,7 +956,11 @@ mod tests {
                 "i_cva6",
                 "cva6",
                 &[
-                    ("gen_cache_wt.i_cache_subsystem", "wt_cache_subsystem", 62_018),
+                    (
+                        "gen_cache_wt.i_cache_subsystem",
+                        "wt_cache_subsystem",
+                        62_018,
+                    ),
                     ("ex_stage_i", "ex_stage", 168_530),
                     ("issue_stage_i", "issue_stage", 72_840),
                     ("i_frontend", "frontend", 41_260),
@@ -828,8 +972,16 @@ mod tests {
                 "ibex_top",
                 &[
                     ("u_ibex_core", "ibex_core", 21_004),
-                    ("gen_regfile_ff.register_file_i", "ibex_register_file_ff", 9_120),
-                    ("u_ibex_core.if_stage_i.gen_prefetch_buffer.prefetch_buffer_i", "ibex_prefetch_buffer", 1_188),
+                    (
+                        "gen_regfile_ff.register_file_i",
+                        "ibex_register_file_ff",
+                        9_120,
+                    ),
+                    (
+                        "u_ibex_core.if_stage_i.gen_prefetch_buffer.prefetch_buffer_i",
+                        "ibex_prefetch_buffer",
+                        1_188,
+                    ),
                 ],
             ),
         ];
@@ -839,36 +991,74 @@ mod tests {
             sc_craft_adapter::icons::install(&ctx);
             let mut h = Hier::new("c1");
             let asks = h.tick(0.0);
-            h.apply(0.1, "c1", Answer {
-                ask: asks[0].clone(),
-                reply: Reply::Top(Box::new(n(0, top, module, None, 0, kids.len() as u32, 412_386))),
-            });
+            h.apply(
+                0.1,
+                "c1",
+                Answer {
+                    ask: asks[0].clone(),
+                    reply: Reply::Top(Box::new(n(
+                        0,
+                        top,
+                        module,
+                        None,
+                        0,
+                        kids.len() as u32,
+                        412_386,
+                    ))),
+                },
+            );
             h.tick(1.0);
-            h.apply(1.1, "c1", Answer {
-                ask: Ask::Children { cid: "c1".into(), node: 0, sort: Sort::Area, after: 0 },
-                reply: Reply::Children(
-                    kids.iter()
-                        .enumerate()
-                        .map(|(i, (name, m, cells))| n(i as u32 + 1, name, m, Some(0), 1, 2, *cells))
-                        .collect(),
-                    None,
-                ),
-            });
-            h.apply(1.2, "c1", Answer {
-                ask: Ask::Colour { cid: "c1".into(), params: serde_json::json!({}) },
-                reply: Reply::Colour(ColourWire {
-                    version: 1,
-                    digest: "d".into(),
-                    colours: vec![ColourRow { node: 1, slot: 4, cells: 9, ..ColourRow::default() }],
-                    selection: vec![2],
-                }),
-            });
+            h.apply(
+                1.1,
+                "c1",
+                Answer {
+                    ask: Ask::Children {
+                        cid: "c1".into(),
+                        node: 0,
+                        sort: Sort::Area,
+                        after: 0,
+                    },
+                    reply: Reply::Children(
+                        kids.iter()
+                            .enumerate()
+                            .map(|(i, (name, m, cells))| {
+                                n(i as u32 + 1, name, m, Some(0), 1, 2, *cells)
+                            })
+                            .collect(),
+                        None,
+                    ),
+                },
+            );
+            h.apply(
+                1.2,
+                "c1",
+                Answer {
+                    ask: Ask::Colour {
+                        cid: "c1".into(),
+                        params: serde_json::json!({}),
+                    },
+                    reply: Reply::Colour(ColourWire {
+                        version: 1,
+                        digest: "d".into(),
+                        colours: vec![ColourRow {
+                            node: 1,
+                            slot: 4,
+                            cells: 9,
+                            ..ColourRow::default()
+                        }],
+                        selection: vec![2],
+                    }),
+                },
+            );
             let mut width: f32 = 0.0;
             let mut height: f32 = 0.0;
             for frame in 0..3 {
                 let _ = ctx.run_ui(
                     egui::RawInput {
-                        screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 700.0))),
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            Pos2::ZERO,
+                            Vec2::new(400.0, 700.0),
+                        )),
                         ..Default::default()
                     },
                     |ui| {
@@ -880,7 +1070,10 @@ mod tests {
             }
             assert!(width <= 400.5, "{top}: the dock is {width} wide");
             assert!(height <= 700.5, "{top}: the dock is {height} high");
-            assert!(h.rows().len() > kids.len(), "{top}: the top and its children are rows");
+            assert!(
+                h.rows().len() > kids.len(),
+                "{top}: the top and its children are rows"
+            );
         }
     }
 }

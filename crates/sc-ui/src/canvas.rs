@@ -1034,7 +1034,12 @@ pub fn hud(
         let a = to_world(rect, &c.cam, rect.left_top());
         let b = to_world(rect, &c.cam, rect.right_bottom());
         let r = |v: f64| v.round().clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i32;
-        let view = [r(a[0].min(b[0])), r(a[1].min(b[1])), r(a[0].max(b[0])), r(a[1].max(b[1]))];
+        let view = [
+            r(a[0].min(b[0])),
+            r(a[1].min(b[1])),
+            r(a[0].max(b[0])),
+            r(a[1].max(b[1])),
+        ];
         let die = c.die();
         let fit = f64::from(view[0]) <= die[0]
             && f64::from(view[1]) <= die[1]

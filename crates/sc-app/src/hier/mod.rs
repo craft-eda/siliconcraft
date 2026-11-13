@@ -6,9 +6,9 @@
 pub mod colour;
 mod commands;
 pub mod index;
-pub mod tile;
 #[cfg(test)]
 mod tests;
+pub mod tile;
 
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
