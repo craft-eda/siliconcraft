@@ -52,6 +52,10 @@ pub struct Meta {
     /// The typical size of a rectangle of each layer in DBU (width, height), parallel to
     /// `layers`: the median, from a histogram with eight steps per octave.
     pub layer_sizes: Vec<[u32; 2]>,
+    /// The number of shapes of each layer, parallel to `layers`.
+    pub layer_counts: Vec<u64>,
+    /// The bytes of the blobs of each group, parallel to `groups`: what a client downloads for it.
+    pub group_bytes: Vec<u64>,
     /// The technology layers, in library order; the layers refer to them by index.
     pub tech: Vec<TechLayer>,
     /// Number of tiles.
@@ -149,11 +153,12 @@ pub(crate) fn write(
 fn layer_section(meta: &Meta) -> Vec<u8> {
     let mut s = Vec::new();
     s.extend_from_slice(&(meta.layers.len() as u16).to_le_bytes());
-    for (l, size) in meta.layers.iter().zip(&meta.layer_sizes) {
+    for ((l, size), count) in meta.layers.iter().zip(&meta.layer_sizes).zip(&meta.layer_counts) {
         s.push(l.kind as u8);
         s.extend_from_slice(&l.tech.to_le_bytes());
         s.extend_from_slice(&size[0].to_le_bytes());
         s.extend_from_slice(&size[1].to_le_bytes());
+        s.extend_from_slice(&count.to_le_bytes());
     }
     s.extend_from_slice(&(meta.tech.len() as u16).to_le_bytes());
     for t in &meta.tech {
@@ -192,22 +197,24 @@ impl Section<'_> {
 }
 
 /// The layers and technology layers of a section, `None` when it is malformed or has bytes left.
-type LayerSection = (Vec<Layer>, Vec<[u32; 2]>, Vec<TechLayer>);
+type LayerSection = (Vec<Layer>, Vec<[u32; 2]>, Vec<u64>, Vec<TechLayer>);
 
 fn parse_layer_section(b: &[u8]) -> Option<LayerSection> {
     let mut r = Section { b, at: 0 };
     let n = usize::from(r.u16()?);
-    // Eleven bytes each: the count cannot exceed what the section holds.
-    if n > MAX_LAYERS || n * 11 > b.len() {
+    // Nineteen bytes each: the count cannot exceed what the section holds.
+    if n > MAX_LAYERS || n * 19 > b.len() {
         return None;
     }
     let mut layers = Vec::with_capacity(n);
     let mut sizes = Vec::with_capacity(n);
+    let mut counts = Vec::with_capacity(n);
     for _ in 0..n {
         let kind = Kind::from_tag(r.u8()?)?;
         let tech = r.u16()?;
         layers.push(Layer { kind, tech });
         sizes.push([r.u32()?, r.u32()?]);
+        counts.push(u64::from(r.u32()?) | u64::from(r.u32()?) << 32);
     }
     let m = usize::from(r.u16()?);
     if m > MAX_LAYERS || m * 3 > b.len() {
@@ -225,7 +232,7 @@ fn parse_layer_section(b: &[u8]) -> Option<LayerSection> {
             direction,
         });
     }
-    (r.at == b.len()).then_some((layers, sizes, tech))
+    (r.at == b.len()).then_some((layers, sizes, counts, tech))
 }
 
 fn u32_at(b: &[u8], at: usize) -> u32 {
@@ -302,7 +309,7 @@ impl Archive {
         if dir != HEADER as u64 + section || dir > total {
             return bad("directory offset");
         }
-        let Some((layers, layer_sizes, tech)) = parse_layer_section(&b[HEADER..dir as usize])
+        let Some((layers, layer_sizes, layer_counts, tech)) = parse_layer_section(&b[HEADER..dir as usize])
         else {
             return bad("layer section");
         };
@@ -318,7 +325,7 @@ impl Archive {
         let count = count as usize;
         let dir = dir as usize;
         let mut prev: Option<(TileId, u16)> = None;
-        let mut groups = std::collections::BTreeSet::new();
+        let mut groups = std::collections::BTreeMap::<u16, u64>::new();
         let mut next = blob;
         for i in 0..count {
             let at = dir + i * ENTRY;
@@ -341,11 +348,11 @@ impl Archive {
                 return bad("directory not sorted");
             }
             prev = Some((id, group));
-            groups.insert(group);
+            let (len, off) = (u64::from(u32_at(b, at + 12)), u64_at(b, at + 16));
+            *groups.entry(group).or_insert(0) += len;
             if groups.len() > MAX_LAYERS {
                 return bad("too many groups");
             }
-            let (len, off) = (u64::from(u32_at(b, at + 12)), u64_at(b, at + 16));
             if off != next || off + len > total {
                 return bad("blob outside the file");
             }
@@ -364,9 +371,11 @@ impl Archive {
             die: (die_flag == 1)
                 .then(|| [i32_at(b, 64), i32_at(b, 68), i32_at(b, 72), i32_at(b, 76)]),
             dbu_per_micron: u32_at(b, 60),
-            groups: groups.into_iter().collect(),
+            group_bytes: groups.values().copied().collect(),
+            groups: groups.keys().copied().collect(),
             layers,
             layer_sizes,
+            layer_counts,
             tech,
             tile_count: count as u64,
         };
@@ -449,21 +458,24 @@ impl Meta {
             .layers
             .iter()
             .zip(&self.layer_sizes)
-            .map(|(l, s)| {
+            .zip(&self.layer_counts)
+            .map(|((l, s), n)| {
                 if l.tech == Layer::NONE {
                     format!(
-                        "{{\"kind\":\"{}\",\"w\":{},\"h\":{}}}",
+                        "{{\"kind\":\"{}\",\"w\":{},\"h\":{},\"count\":{}}}",
                         l.kind.name(),
                         s[0],
-                        s[1]
+                        s[1],
+                        n
                     )
                 } else {
                     format!(
-                        "{{\"kind\":\"{}\",\"tech\":{},\"w\":{},\"h\":{}}}",
+                        "{{\"kind\":\"{}\",\"tech\":{},\"w\":{},\"h\":{},\"count\":{}}}",
                         l.kind.name(),
                         l.tech,
                         s[0],
-                        s[1]
+                        s[1],
+                        n
                     )
                 }
             })
@@ -492,7 +504,7 @@ impl Meta {
             })
             .collect();
         format!(
-            "{{\"content_id\":\"{hex}\",\"origin\":[{},{}],\"log2_side\":{},\"zmax\":{},\"die\":{die},\"dbu_per_micron\":{dbu},\"layers\":[{}],\"tech_layers\":[{}],\"groups\":[{}],\"tiles\":{},\"tile_px\":{},\"raster\":{}}}",
+            "{{\"content_id\":\"{hex}\",\"origin\":[{},{}],\"log2_side\":{},\"zmax\":{},\"die\":{die},\"dbu_per_micron\":{dbu},\"layers\":[{}],\"tech_layers\":[{}],\"groups\":[{}],\"group_bytes\":[{}],\"tiles\":{},\"tile_px\":{},\"raster\":{}}}",
             self.world.origin[0],
             self.world.origin[1],
             self.world.log2_side,
@@ -500,6 +512,11 @@ impl Meta {
             layers.join(","),
             tech.join(","),
             groups.join(","),
+            self.group_bytes
+                .iter()
+                .map(u64::to_string)
+                .collect::<Vec<_>>()
+                .join(","),
             self.tile_count,
             crate::TILE_PX,
             crate::RASTER,

@@ -1263,7 +1263,7 @@ pub fn build(
         merge_dims,
     )
     .unwrap_or_else(|| vec![i64::MAX; slots]);
-    let layer_sizes = typical_sizes(&leaves, &layers);
+    let (layer_sizes, layer_counts) = typical_sizes(&leaves, &layers);
     // The finest level starts where the instances are legible. When a tile of it holds more
     // rectangles of a layer than the cap (a dense routed design), it grows to the level that the
     // ratio of the largest tile to the cap asks for, as far as the entry budget allows, and on
@@ -1367,6 +1367,14 @@ pub fn build(
         },
         layers: layers.clone(),
         layer_sizes,
+        layer_counts,
+        group_bytes: {
+            let mut by: std::collections::BTreeMap<u16, u64> = std::collections::BTreeMap::new();
+            for e in &entries {
+                *by.entry(e.group).or_insert(0) += u64::from(e.len);
+            }
+            by.into_values().collect()
+        },
         tech: tech.clone(),
         tile_count: entries.len() as u64,
     };
@@ -1448,7 +1456,8 @@ fn size_of_bucket(b: usize) -> u32 {
         .unwrap_or(u32::MAX)
 }
 
-/// The typical width and height of the rectangles of each layer (the median, from a histogram
+/// The typical width and height of the rectangles of each layer and the number of rectangles of
+/// each layer (the median, from a histogram
 /// with eight steps per octave, so within about 6 percent; width and height are taken apart, so
 /// the pair of a layer with mixed shapes is not the size of one rectangle). The histograms are
 /// integer counts that add, so the result does not depend on the thread count.
@@ -1457,7 +1466,7 @@ fn size_of_bucket(b: usize) -> u32 {
 /// own histograms, one of 4 KiB (two axes of 256 buckets of 8 bytes) for each layer it meets and
 /// none for the others. The peak is at most threads times (layers touched times 4 KiB), plus a
 /// pointer per layer and slice; it does not grow with the number of rectangles.
-fn typical_sizes(leaves: &[crate::geometry::Leaf], layers: &[Layer]) -> Vec<[u32; 2]> {
+fn typical_sizes(leaves: &[crate::geometry::Leaf], layers: &[Layer]) -> (Vec<[u32; 2]>, Vec<u64>) {
     type Hist = Box<[[u64; SIZE_BUCKETS]; 2]>;
     type Slice = Vec<Option<Hist>>;
     let workers = sc_kernel::pool::threads().max(1);
@@ -1499,7 +1508,9 @@ fn typical_sizes(leaves: &[crate::geometry::Leaf], layers: &[Layer]) -> Vec<[u32
         .iter()
         .map(|h| h.as_ref().unwrap_or(&empty))
         .collect();
-    hist.iter()
+    let counts: Vec<u64> = hist.iter().map(|h| h[0].iter().sum()).collect();
+    let sizes = hist
+        .iter()
         .map(|h| {
             let median = |axis: &[u64; SIZE_BUCKETS]| {
                 let total: u64 = axis.iter().sum();
@@ -1514,7 +1525,8 @@ fn typical_sizes(leaves: &[crate::geometry::Leaf], layers: &[Layer]) -> Vec<[u32
             };
             [median(&h[0]), median(&h[1])]
         })
-        .collect()
+        .collect();
+    (sizes, counts)
 }
 
 #[cfg(test)]

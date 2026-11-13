@@ -35,6 +35,54 @@ pub struct ClientMeta {
     /// The typical width and height in DBU of the rectangles of each layer, as the entries
     /// (technology layer or `Layer::NONE`, kind, size), ascending by layer.
     pub sizes: Vec<(u16, crate::Kind, [u32; 2])>,
+    /// The shape count of each layer entry as `(technology layer or `Layer::NONE`, kind, count)`,
+    /// ascending; empty when the server does not send counts.
+    pub counts: Vec<(u16, crate::Kind, u64)>,
+    /// The bytes of the blobs of each group, as `(group, bytes)`; empty when the server does not
+    /// send them.
+    pub group_bytes: Vec<(u16, u64)>,
+}
+
+impl ClientMeta {
+    /// The shapes of `kind` on technology layer `layer`, special wiring and special vias counted
+    /// with their regular kind; `None` when the server sends no counts.
+    #[must_use]
+    pub fn kind_count(&self, layer: u16, kind: crate::Kind) -> Option<u64> {
+        if self.counts.is_empty() {
+            return None;
+        }
+        Some(
+            self.counts
+                .iter()
+                .filter(|(t, k, _)| *t == layer && k.regular() == kind)
+                .map(|(_, _, n)| n)
+                .sum(),
+        )
+    }
+
+    /// The shapes of `kind` on every layer; `None` when the server sends no counts.
+    #[must_use]
+    pub fn kind_total(&self, kind: crate::Kind) -> Option<u64> {
+        if self.counts.is_empty() {
+            return None;
+        }
+        Some(
+            self.counts
+                .iter()
+                .filter(|(_, k, _)| k.regular() == kind)
+                .map(|(_, _, n)| n)
+                .sum(),
+        )
+    }
+
+    /// The bytes a client downloads for group `group` when nothing is cached.
+    #[must_use]
+    pub fn group_bytes(&self, group: u16) -> Option<u64> {
+        self.group_bytes
+            .iter()
+            .find(|(g, _)| *g == group)
+            .map(|(_, n)| *n)
+    }
 }
 
 fn field<'a>(json: &'a str, key: &str) -> Option<&'a str> {
@@ -290,6 +338,61 @@ fn layer_sizes(json: &str) -> Option<Vec<(u16, crate::Kind, [u32; 2])>> {
     Some(out)
 }
 
+/// The `(tech, kind, count)` of every entry of the `layers` array that has a count; empty when
+/// an entry has none (a server that sends no counts).
+fn layer_counts(json: &str) -> Vec<(u16, crate::Kind, u64)> {
+    let Some(rest) = field(json, "layers") else {
+        return Vec::new();
+    };
+    let end = rest.find(']').unwrap_or(rest.len());
+    let mut out = Vec::new();
+    for o in rest[..end].split("{\"kind\":\"").skip(1) {
+        let num = |key: &str| -> Option<u64> {
+            o.split(&format!("\"{key}\":"))
+                .nth(1)?
+                .split(['}', ','])
+                .next()?
+                .parse()
+                .ok()
+        };
+        let Some(kind) = o
+            .split('"')
+            .next()
+            .and_then(|n| crate::Kind::ALL.iter().copied().find(|k| k.name() == n))
+        else {
+            return Vec::new();
+        };
+        let Some(count) = num("count") else {
+            return Vec::new();
+        };
+        let tech = if kind.has_tech() {
+            match num("tech").and_then(|t| u16::try_from(t).ok()) {
+                Some(t) => t,
+                None => return Vec::new(),
+            }
+        } else {
+            crate::Layer::NONE
+        };
+        out.push((tech, kind, count));
+    }
+    out.sort();
+    out
+}
+
+/// The `(group, bytes)` pairs: the `group_bytes` array runs parallel to `groups`; empty when it
+/// is missing or has another length.
+fn group_bytes(json: &str, groups: &[u16]) -> Vec<(u16, u64)> {
+    let Some(rest) = field(json, "group_bytes").filter(|r| r.starts_with('[')) else {
+        return Vec::new();
+    };
+    let n: Vec<u64> = numbers(rest).iter().map(|v| *v as u64).collect();
+    if n.len() == groups.len() {
+        groups.iter().copied().zip(n).collect()
+    } else {
+        Vec::new()
+    }
+}
+
 /// The metadata of `/v1/meta`; `None` when it cannot be read or [`ClientMeta::is_valid`] fails.
 #[must_use]
 pub fn parse_meta(json: &str) -> Option<ClientMeta> {
@@ -311,6 +414,7 @@ pub fn parse_meta(json: &str) -> Option<ClientMeta> {
         .filter_map(|g| crate::parse_group(g))
         .collect();
     let tech = tech_names(json);
+    let group_bytes = group_bytes(json, &groups);
     Some(ClientMeta {
         cid,
         world,
@@ -326,6 +430,8 @@ pub fn parse_meta(json: &str) -> Option<ClientMeta> {
         tech_dir: tech_dirs(json),
         tech_kinds: tech_kinds(json),
         sizes: layer_sizes(json)?,
+        counts: layer_counts(json),
+        group_bytes,
     })
     .filter(ClientMeta::is_valid)
 }
@@ -481,6 +587,22 @@ impl ClientMeta {
                 v.dedup();
                 v
             },
+            counts: {
+                let mut v: Vec<(u16, crate::Kind, u64)> = meta
+                    .layers
+                    .iter()
+                    .zip(&meta.layer_counts)
+                    .map(|(l, n)| (l.tech, l.kind, *n))
+                    .collect();
+                v.sort();
+                v
+            },
+            group_bytes: meta
+                .groups
+                .iter()
+                .copied()
+                .zip(meta.group_bytes.iter().copied())
+                .collect(),
             sizes: {
                 let mut v: Vec<(u16, crate::Kind, [u32; 2])> = meta
                     .layers

@@ -1665,3 +1665,24 @@ fn the_pins_of_a_macro_and_its_covering_obstruction_are_in_their_own_kinds() {
         );
     }
 }
+
+#[test]
+fn the_manifest_carries_shape_counts_per_layer_and_kind_and_the_bytes_of_each_group() {
+    let d = routed();
+    let (a, _) = build_archive(&d, &BuildOptions::default());
+    let json = a.meta().to_json();
+    let m = sc_tiles::route::parse_meta(&json).unwrap();
+    assert_eq!(m.kind_count(MET1 as u16, Kind::Wires), Some(30));
+    assert_eq!(m.kind_count(MET2 as u16, Kind::Wires), Some(30));
+    // The special stripe counts with the regular wires of its layer.
+    assert_eq!(m.kind_count(MET3 as u16, Kind::Wires), Some(1));
+    assert_eq!(m.kind_count(VIA1 as u16, Kind::Vias), Some(10));
+    assert_eq!(m.kind_total(Kind::Wires), Some(61));
+    assert_eq!(m.kind_count(MET3 as u16, Kind::Obstructions), Some(0));
+    let total: u64 = a.meta().layer_counts.iter().sum();
+    assert_eq!(total, m.counts.iter().map(|c| c.2).sum::<u64>());
+    assert_eq!(m.group_bytes.len(), m.groups.len());
+    for (g, n) in &m.group_bytes {
+        assert!(*n > 0, "group {g} has no bytes");
+    }
+}
