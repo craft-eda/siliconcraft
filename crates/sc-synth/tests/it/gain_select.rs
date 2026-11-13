@@ -247,7 +247,10 @@ fn a_given_required_time_before_the_largest_solution_stays_the_given_one() {
     assert_eq!(sel.output_required(), [8.0]);
     assert_eq!(cells_at(&sel, &p, 2), vec![20]);
     let m = &sel.notes()[1].message;
-    assert!(m.contains("8 ps") && m.contains("11 ps") && m.contains("largest max load"), "{m}");
+    assert!(
+        m.contains("8 ps") && m.contains("11 ps") && m.contains("largest max load"),
+        "{m}"
+    );
     // A given R that the solution meets gives no second note.
     let outs = [out(2, 0, 7.0, Some(12.0))];
     let sel = select(&f.problem(&outs)).unwrap();

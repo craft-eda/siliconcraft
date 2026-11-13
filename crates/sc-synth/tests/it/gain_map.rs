@@ -725,9 +725,14 @@ fn an_output_load_above_every_max_load_takes_the_largest_and_says_so() {
         let m = &notes[0].message;
         let node = notes[0].payload["node"].as_u64().unwrap();
         let load = notes[0].payload["load_ff"].as_f64().unwrap();
-        assert!(load > notes[0].payload["max_load_ff"].as_f64().unwrap(), "{m}");
         assert!(
-            m.starts_with(&format!("module `top`: the load {load} fF of node {node} phase ")),
+            load > notes[0].payload["max_load_ff"].as_f64().unwrap(),
+            "{m}"
+        );
+        assert!(
+            m.starts_with(&format!(
+                "module `top`: the load {load} fF of node {node} phase "
+            )),
             "{m}"
         );
         check(&ir, &db, &mapped.stats);
