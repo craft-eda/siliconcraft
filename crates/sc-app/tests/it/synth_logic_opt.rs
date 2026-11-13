@@ -172,7 +172,7 @@ fn contract_and_knobs() {
         ["logic_opt", "check", "sat", "worker", "synth.dont_use"]
     );
     let knob = |n: &str| reg.knob(n).unwrap().default.clone();
-    assert_eq!(knob("logic_opt.recipes"), KnobValue::Int(1));
+    assert_eq!(knob("logic_opt.recipes"), KnobValue::Int(2));
     assert_eq!(knob("logic_opt.accept_gain"), KnobValue::Float(0.001));
     assert_eq!(knob("logic_opt.region_cuts"), KnobValue::Bool(true));
     assert_eq!(knob("sat.inproc_conflicts"), KnobValue::Int(1000));

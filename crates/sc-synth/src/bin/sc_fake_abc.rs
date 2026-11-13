@@ -8,8 +8,14 @@
 //! - `copy`: the input, unchanged.
 //! - `strash`: the same function with equal ANDs merged and constants folded.
 //! - `sweep`: as `strash`, but only when the script ends its commands with `resub -K 6 -N 2;
-//!   &get -n; &fraig -x; &dc2; &put` (the current script and then the SAT sweeping script); any other
-//!   script gets the answer of `fail`.
+//!   write_aiger first.aig; &get -n; &fraig -x; &dc2; &put` (the current script and then the SAT
+//!   sweeping script); any other script gets the answer of `fail`.
+//! - `late_zero` and `late_hard`: the current script alone gives `strash`. A script that goes on
+//!   with the SAT sweeping script writes `strash` to `first.aig` and the answer of `zero` or of
+//!   `hard` to `out.aig`, so the answer of the whole run is refused and the first one is not.
+//!
+//! A script that writes `first.aig` (the current script and then the SAT sweeping script) gets
+//! that file too: the same bytes as `out.aig`, except in the `late_` modes.
 //! - `swap`: the first two outputs swapped.
 //! - `extra_input`: one input more than the job.
 //! - `garbage`: bytes that are not AIGER.
@@ -191,6 +197,7 @@ fn permute(aig: &Aig, perm: &str) -> Aig {
     out
 }
 
+#[allow(clippy::too_many_lines, reason = "one arm for each mode")]
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let [flag, script] = args.as_slice() else {
@@ -213,27 +220,45 @@ fn main() -> ExitCode {
         eprintln!("sc-fake-abc: cannot read in.aig");
         return ExitCode::from(2);
     };
+    // What `first.aig` holds when it is not the same as `out.aig`.
+    let mut first: Option<Vec<u8>> = None;
     let out: Vec<u8> = match mode {
         "" | "copy" => bytes,
         "garbage" => b"this is not an AIG\n".to_vec(),
         "fail" => {
             // The runner reads the declared output before the exit code, so write one.
             let _ = std::fs::write("out.aig", "");
+            let _ = std::fs::write("first.aig", "");
             println!("Error: the fake worker was told to fail");
             return ExitCode::from(3);
         }
         "no_output" => return ExitCode::SUCCESS,
         "sweep"
-            if !script.contains("resub -K 6 -N 2; &get -n; &fraig -x; &dc2; &put; write_aiger") =>
+            if !script.contains(
+                "resub -K 6 -N 2; write_aiger first.aig; &get -n; &fraig -x; &dc2; &put; write_aiger",
+            ) =>
         {
             let _ = std::fs::write("out.aig", "");
+            let _ = std::fs::write("first.aig", "");
             println!("Error: the script lacks the SAT sweeping commands after the current script");
             return ExitCode::from(3);
         }
-        "strash" | "sweep" | "swap" | "extra_input" | "hard" | "zero" => {
+        "strash" | "sweep" | "swap" | "extra_input" | "hard" | "zero" | "late_zero" | "late_hard" => {
             let Ok(aig) = read(&bytes, "in.aig") else {
                 eprintln!("sc-fake-abc: in.aig is not AIGER");
                 return ExitCode::from(2);
+            };
+            // The current script alone, and a run of the whole script, differ in the `late_`
+            // modes only.
+            let whole = script.contains("write_aiger first.aig");
+            if whole && mode.starts_with("late_") {
+                first = write(&strash(&aig), Format::Binary).ok();
+            }
+            let mode = match mode {
+                "late_zero" if whole => "zero",
+                "late_hard" if whole => "hard",
+                "late_zero" | "late_hard" => "strash",
+                m => m,
             };
             let changed = match mode {
                 "strash" | "sweep" => strash(&aig),
@@ -274,6 +299,11 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    if script.contains("write_aiger first.aig")
+        && std::fs::write("first.aig", first.as_ref().unwrap_or(&out)).is_err()
+    {
+        return ExitCode::from(2);
+    }
     match std::fs::write("out.aig", out) {
         Ok(()) => ExitCode::SUCCESS,
         Err(_) => ExitCode::from(2),

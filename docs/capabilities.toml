@@ -404,7 +404,7 @@ need = "Rewriting, balancing, resubstitution"
 reference = "Yosys abc (external ABC)"
 status = "in-progress"
 issues = [68, 101, 113]
-note = "`synth.logic_opt`: rewriting, and with `logic_opt.recipes` 2 SAT sweeping and heavy AIG rewriting after it in the same run, in the pinned ABC worker, run per job, each answer proved equal by the self-check and spliced when the estimated area is smaller; the second script is off by default and works within one module. No second worker."
+note = "`synth.logic_opt`: rewriting, and with `logic_opt.recipes` 2 SAT sweeping and heavy AIG rewriting after it in the same run, in the pinned ABC worker, run per job, each answer proved equal by the self-check and spliced when the estimated area is smaller; the second script is on by default (`logic_opt.recipes` 2) and a job whose answer of both scripts is refused takes the proved result of the current script alone; the sweep works within one module, or within one body under `hier.mode = flat`. No second worker."
 
 [[capability]]
 area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"

@@ -462,6 +462,19 @@ pub struct Done {
     pub area_before: f64,
     /// What became of it.
     pub verdict: Verdict,
+    /// The answer of the whole script was refused: why, and its gates when it was valid AIGER.
+    /// The verdict is then the one of the current script alone (an accepted answer or a gain
+    /// below the threshold: the job falls back) or the refusal itself.
+    pub refused: Option<RefusedAnswer>,
+}
+
+/// An answer of the whole script that was refused.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RefusedAnswer {
+    /// Why it was refused.
+    pub refusal: Refusal,
+    /// The AND gates of the answer, when it was valid AIGER.
+    pub ands: Option<u32>,
 }
 
 struct Slot {

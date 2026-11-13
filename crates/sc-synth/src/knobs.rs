@@ -204,7 +204,7 @@ sc_api::knobs! {
     pub struct LogicOptKnobs in "logic_opt" {
         /// The recipes run per job: 0 runs nothing, 1 runs the current script of the ABC worker, 2 runs
         /// the current script and then the SAT sweeping script in the same run.
-        recipes: i64 = 1, range(0, 2), proposed, experimental, semantic;
+        recipes: i64 = 2, range(0, 2), proposed, experimental, semantic;
         /// The smallest relative area gain that accepts a result.
         accept_gain: f64 = 0.001, range(0.0, 1.0), proposed, experimental, semantic;
         /// Cut the circuit into one job per region instead of one job per module.
@@ -280,7 +280,7 @@ mod tests {
             by("map.priority_cuts").ty,
             KnobType::Int { min: 1, max: 64 }
         );
-        assert_eq!(by("logic_opt.recipes").default, KnobValue::Int(1));
+        assert_eq!(by("logic_opt.recipes").default, KnobValue::Int(2));
         assert_eq!(by("logic_opt.recipes").ty, KnobType::Int { min: 0, max: 2 });
         assert_eq!(by("logic_opt.accept_gain").default, KnobValue::Float(0.001));
         assert_eq!(by("logic_opt.region_cuts").default, KnobValue::Bool(true));

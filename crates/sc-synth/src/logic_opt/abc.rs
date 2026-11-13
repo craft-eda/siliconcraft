@@ -15,6 +15,10 @@ use crate::codes::SYN0201;
 pub const IN_FILE: &str = "in.aig";
 /// The file the worker writes.
 pub const OUT_FILE: &str = "out.aig";
+/// The file the worker writes after the current script when the run goes on with the SAT
+/// sweeping script: the result of the current script alone, which a job falls back to when the
+/// answer of the whole run is refused.
+pub const FIRST_FILE: &str = "first.aig";
 
 /// The current script: structural hashing, then the passes of `resyn2` of ABC
 /// (balance, rewrite, refactor, in the order and with the zero-cost variants of Mishchenko et
@@ -29,13 +33,14 @@ pub const RECIPE_A: &str = "strash; balance; rewrite; refactor; balance; rewrite
 /// `budgets` does not reach the worker.
 pub const SAT_SWEEP: &str = "&get -n; &fraig -x; &dc2; &put";
 
-/// The script of `recipes` recipes: the current script ([`RECIPE_A`]) for 1, then also [`SAT_SWEEP`] for 2.
-/// `None` for 0 (nothing runs) and for a count above 2 (no such recipe).
+/// The script of `recipes` recipes: the current script ([`RECIPE_A`]) for 1, then also
+/// [`SAT_SWEEP`] for 2, with the network after the current script written to [`FIRST_FILE`]
+/// between them. `None` for 0 (nothing runs) and for a count above 2 (no such recipe).
 #[must_use]
 pub fn script_of(recipes: u32) -> Option<String> {
     match recipes {
         1 => Some(RECIPE_A.to_owned()),
-        2 => Some(format!("{RECIPE_A}; {SAT_SWEEP}")),
+        2 => Some(format!("{RECIPE_A}; write_aiger {FIRST_FILE}; {SAT_SWEEP}")),
         _ => None,
     }
 }
@@ -54,14 +59,27 @@ pub struct AbcInput {
     pub aig: Vec<u8>,
 }
 
-/// What the worker wrote: the AIG, or the diagnostics of the AIGER reader.
+/// What the worker wrote in one file: the AIG, or the diagnostics of the AIGER reader.
 pub type Answer = Result<Aig, Vec<Diagnostic>>;
+
+/// What a run gave: the answer of the whole script and, when the script writes it, the answer
+/// after the current script alone.
+#[derive(Debug)]
+pub struct Answers {
+    /// The file `out.aig`: the result of the whole script.
+    pub last: Answer,
+    /// The file `first.aig`: the result of the current script, present when the script ran the
+    /// SAT sweeping script after it.
+    pub first: Option<Answer>,
+}
 
 /// The kind of job that runs the `abc` worker.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AbcExchange {
     /// The commands between the read and the write, separated by `;`.
     pub script: String,
+    /// The script writes [`FIRST_FILE`], and the exchange reads it.
+    pub writes_first: bool,
 }
 
 impl AbcExchange {
@@ -70,13 +88,17 @@ impl AbcExchange {
     pub fn recipe_a() -> AbcExchange {
         AbcExchange {
             script: RECIPE_A.to_owned(),
+            writes_first: false,
         }
     }
 
     /// An exchange that runs the script of `recipes` recipes ([`script_of`]).
     #[must_use]
     pub fn of_recipes(recipes: u32) -> Option<AbcExchange> {
-        script_of(recipes).map(|script| AbcExchange { script })
+        script_of(recipes).map(|script| AbcExchange {
+            script,
+            writes_first: recipes >= 2,
+        })
     }
 
     /// The command string that follows `-q`.
@@ -101,7 +123,7 @@ fn tail(bytes: &[u8], n: usize) -> String {
 
 impl Exchange for AbcExchange {
     type Input = AbcInput;
-    type Output = Answer;
+    type Output = Answers;
 
     #[allow(clippy::unnecessary_literal_bound)]
     fn worker(&self) -> &str {
@@ -114,12 +136,15 @@ impl Exchange for AbcExchange {
             args: vec!["-q".to_owned(), self.command()],
             stdin: Vec::new(),
             files: vec![(IN_FILE.to_owned(), input.aig.clone())],
-            outputs: vec![OUT_FILE.to_owned()],
+            outputs: std::iter::once(OUT_FILE)
+                .chain(self.writes_first.then_some(FIRST_FILE))
+                .map(str::to_owned)
+                .collect(),
             max_output_bytes: max_answer_bytes(input.aig.len()),
         })
     }
 
-    fn response(&self, input: &AbcInput, resp: Response) -> Result<Outcome<Answer>, Diagnostic> {
+    fn response(&self, input: &AbcInput, resp: Response) -> Result<Outcome<Answers>, Diagnostic> {
         if resp.exit != 0 {
             return Err(Diagnostic::new(
                 SYN0201,
@@ -131,19 +156,27 @@ impl Exchange for AbcExchange {
             )
             .with_payload(serde_json::json!({"cause": "exit", "exit": resp.exit})));
         }
-        if let Some(size) = resp.too_large.get(OUT_FILE) {
-            return Err(Diagnostic::new(
-                SYN0201,
-                format!(
-                    "the abc worker wrote {OUT_FILE} of {size} bytes, above the limit of {} bytes",
-                    max_answer_bytes(input.aig.len())
-                ),
-            )
-            .with_payload(serde_json::json!({"cause": "too_large", "bytes": size})));
+        for file in std::iter::once(OUT_FILE).chain(self.writes_first.then_some(FIRST_FILE)) {
+            if let Some(size) = resp.too_large.get(file) {
+                return Err(Diagnostic::new(
+                    SYN0201,
+                    format!(
+                        "the abc worker wrote {file} of {size} bytes, above the limit of {} bytes",
+                        max_answer_bytes(input.aig.len())
+                    ),
+                )
+                .with_payload(serde_json::json!({"cause": "too_large", "bytes": size})));
+            }
         }
         // The runner gives every declared output or fails with `WRK0104`, so an absent file is
         // read as an empty one, which is not valid AIGER.
-        let bytes = resp.files.get(OUT_FILE).map_or(&[][..], Vec::as_slice);
-        Ok(Outcome::Done(read(bytes, OUT_FILE)))
+        let get = |file: &str| {
+            let bytes = resp.files.get(file).map_or(&[][..], Vec::as_slice);
+            read(bytes, file)
+        };
+        Ok(Outcome::Done(Answers {
+            last: get(OUT_FILE),
+            first: self.writes_first.then(|| get(FIRST_FILE)),
+        }))
     }
 }

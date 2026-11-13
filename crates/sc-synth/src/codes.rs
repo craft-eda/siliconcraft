@@ -521,17 +521,17 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN0203,
         summary: "the AIGER answer of a worker is not valid or has the wrong shape",
-        explanation: "The file `out.aig` of a job is not valid AIGER, has a latch, a bad state, a constraint, a justice or a fairness item, has a cycle among its ANDs, or has another number of inputs or outputs than the job. The message names the job and the first broken rule. The job is refused and keeps its logic, and the run goes on with the other jobs. Severity: warning.",
+        explanation: "The file `out.aig` of a job is not valid AIGER, has a latch, a bad state, a constraint, a justice or a fairness item, has a cycle among its ANDs, or has another number of inputs or outputs than the job. The message names the job and the first broken rule. The answer is refused, and the run goes on with the other jobs. With `logic_opt.recipes` 2 the job then takes the result of the current script alone when that passes the price and the self-check, and the message says so; otherwise it keeps its logic. Severity: warning.",
     },
     CodeInfo {
         code: SYN0204,
         summary: "the self-check found that a worker result differs from its job",
-        explanation: "The answer of a job is valid AIGER of the right shape, but the self-check (`sc_check::check_comb` on the job and the answer, paired by input and output position) found an output with another function. The message names the job, the output and a counterexample. The job is refused and keeps its logic, and the run goes on with the other jobs. The worker is wrong, not this pass, so this is not `CHK0001`. The self-check is a check of our own work; sign-off is the external checker. Severity: warning.",
+        explanation: "The answer of a job is valid AIGER of the right shape, but the self-check (`sc_check::check_comb` on the job and the answer, paired by input and output position) found an output with another function. The message names the job, the output and a counterexample. The answer is refused, and the run goes on with the other jobs. With `logic_opt.recipes` 2 the job then takes the result of the current script alone when that passes the price and the self-check, and the message says so; otherwise it keeps its logic. The worker is wrong, not this pass, so this is not `CHK0001`. The self-check is a check of our own work; sign-off is the external checker. Severity: warning.",
     },
     CodeInfo {
         code: SYN0205,
         summary: "the self-check could not decide whether a worker result equals its job",
-        explanation: "The answer of a job is valid AIGER of the right shape, and the self-check found no difference, but for at least one output it did not prove equality within the conflict budget of a solver call (`sat.inproc_conflicts`). The check stops at the first open output, so the outputs after it may not have been asked. The message names the job, the first open output and the budget. The job is refused and keeps its logic, because an answer that is not proved is not used; larger budgets may decide it. The run goes on with the other jobs. Severity: warning.",
+        explanation: "The answer of a job is valid AIGER of the right shape, and the self-check found no difference, but for at least one output it did not prove equality within the conflict budget of a solver call (`sat.inproc_conflicts`). The check stops at the first open output, so the outputs after it may not have been asked. The message names the job, the first open output and the budget. The answer is refused, because an answer that is not proved is not used; larger budgets may decide it. The run goes on with the other jobs. With `logic_opt.recipes` 2 the job then takes the result of the current script alone when that passes the price and the self-check, and the message says so; otherwise it keeps its logic. Severity: warning.",
     },
     CodeInfo {
         code: SYN0206,

@@ -14,7 +14,10 @@
 //! first and the answer is priced next: an answer whose gain is below the threshold keeps the
 //! job's logic (`SYN0202`) and is not compared. An answer
 //! that is wrong in shape (`SYN0203`), differs (`SYN0204`) or is not decided within the conflict
-//! budget (`SYN0205`) is refused; the job keeps its logic and the run goes on. A worker that
+//! budget (`SYN0205`) is refused and the run goes on; the job keeps its logic, except that with
+//! two recipes the worker also writes the result of the current script alone, and a job whose
+//! answer of the whole script is refused takes that result when it passes the same price and
+//! self-check ([`Done::refused`], [`OptReport::refusals`]). A worker that
 //! fails to run is an error (`SYN0201`) and nothing is changed. The splices go to a copy of
 //! the Bit IR, which replaces the original only when every splice succeeded.
 
@@ -41,8 +44,8 @@ use sc_kernel::{Job, Rng, TaskKey, threads, try_map};
 use sc_sat::{BatSolver, Budget};
 use sc_worker::{Budgets, Outcome, WorkerEnv, run};
 
-pub use abc::{AbcExchange, AbcInput, RECIPE_A, SAT_SWEEP, script_of};
-pub use cache::{Claim, Context, Done, Key, Refusal, ResultCache, Verdict};
+pub use abc::{AbcExchange, AbcInput, Answers, FIRST_FILE, RECIPE_A, SAT_SWEEP, script_of};
+pub use cache::{Claim, Context, Done, Key, Refusal, RefusedAnswer, ResultCache, Verdict};
 pub use estimate::{Census, Prices, census};
 pub use jobs::{Cutter, JOB_TARGET, Part, job_parts, job_parts_frozen, job_parts_with, jobs};
 pub use keep::frozen_cones;
@@ -105,6 +108,23 @@ pub struct JobReport {
     pub area_before: f64,
     /// The estimated area after: of the answer when it was accepted, else of the job.
     pub area_after: f64,
+    /// The answer of the whole script was refused. The job then holds the proved result of the
+    /// current script alone when `status` is `Accepted` (it fell back), else its own logic.
+    pub refused: Option<RefusedAnswer>,
+}
+
+/// What the refusals of the answers of the whole script cost, over the jobs of a report.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RefusalStats {
+    /// The jobs whose answer of the whole script was refused (`SYN0203`, `SYN0204`, `SYN0205`).
+    pub refused: u32,
+    /// Of those, the jobs that took the proved result of the current script alone.
+    pub fell_back: u32,
+    /// The AND gates that the refused jobs end with: the result of the fallback, or the job's own.
+    pub ands_kept: u64,
+    /// The AND gates that the refused answers had fewer than `ands_kept`, summed over the jobs
+    /// whose answer was valid AIGER: what a proof would have saved.
+    pub ands_lost: u64,
 }
 
 /// The report of a run.
@@ -162,6 +182,22 @@ impl ReuseStats {
 }
 
 impl OptReport {
+    /// What the refusals cost, from the jobs.
+    #[must_use]
+    pub fn refusals(&self) -> RefusalStats {
+        let mut s = RefusalStats::default();
+        for j in &self.jobs {
+            let Some(r) = &j.refused else { continue };
+            s.refused += 1;
+            s.fell_back += u32::from(j.status == JobStatus::Accepted);
+            s.ands_kept += u64::from(j.after.ands);
+            if let Some(n) = r.ands {
+                s.ands_lost += u64::from(j.after.ands.saturating_sub(n));
+            }
+        }
+        s
+    }
+
     /// The number of jobs with `status`.
     #[must_use]
     pub fn count(&self, status: JobStatus) -> usize {
@@ -771,6 +807,38 @@ fn job_report(name: &str, spec: &JobSpec, d: &Done) -> JobReport {
         after,
         area_before: d.area_before,
         area_after,
+        refused: d.refused.clone(),
+    }
+}
+
+/// The diagnostic of a refused answer; `tail` is added to its message.
+fn refusal_diag(name: &str, r: &Refusal, opts: &LogicOptOpts, tail: &str) -> Diagnostic {
+    match r {
+        Refusal::BadAiger(first) => Diagnostic::new(
+            SYN0203,
+            format!(
+                "job `{name}` refused: the answer of the worker is not valid AIGER: {first}{tail}"
+            ),
+        ),
+        Refusal::Shape(why) => {
+            let mut m = shape_refusal(name, why);
+            m.message.push_str(tail);
+            m
+        }
+        Refusal::Differs(why) => Diagnostic::new(
+            SYN0204,
+            format!(
+                "job `{name}` refused: the answer of the worker differs from the job: {why}{tail}"
+            ),
+        ),
+        Refusal::Undecided(why) => Diagnostic::new(
+            SYN0205,
+            format!(
+                "job `{name}` refused: the self-check could not prove the answer of the worker \
+                 within a budget of {} conflicts: {why}{tail}",
+                opts.conflicts
+            ),
+        ),
     }
 }
 
@@ -782,8 +850,41 @@ fn verdict_diag(name: &str, d: &Done, opts: &LogicOptOpts, windows: u32) -> Opti
     } else {
         String::new()
     };
+    // The refusal of the whole script is reported also when the job fell back, and says so.
+    let refusal = match (&d.refused, &d.verdict) {
+        (Some(r), _) => Some(&r.refusal),
+        (None, Verdict::Refused(r)) => Some(r),
+        _ => None,
+    };
+    let outcome = match (&d.refused, &d.verdict) {
+        (Some(_), Verdict::Accepted { .. }) => {
+            "; the job takes the proved result of the current script alone"
+        }
+        (Some(_), Verdict::BelowGain { .. }) => {
+            "; the current script alone gains too little, so the job keeps its logic"
+        }
+        _ => "",
+    };
+    if let Some(r) = refusal {
+        // The sizes say whether a budget was meant for a job of this size.
+        let answer = d
+            .refused
+            .as_ref()
+            .and_then(|a| a.ands)
+            .map_or_else(String::new, |n| format!(" and the answer {n}"));
+        let sizes = format!(" (the job has {} AND gates{answer})", d.before.ands);
+        return Some(refusal_diag(
+            name,
+            r,
+            opts,
+            &format!("{sizes}{shared}{outcome}"),
+        ));
+    }
     let diag = match &d.verdict {
-        Verdict::Accepted { .. } | Verdict::Failed(_) | Verdict::Broken(_) => return None,
+        Verdict::Accepted { .. }
+        | Verdict::Failed(_)
+        | Verdict::Broken(_)
+        | Verdict::Refused(_) => return None,
         Verdict::BelowGain { area_after, gain } => Diagnostic::new(
             SYN0202,
             format!(
@@ -799,31 +900,6 @@ fn verdict_diag(name: &str, d: &Done, opts: &LogicOptOpts, windows: u32) -> Opti
             "gain": gain,
             "windows": windows,
         })),
-        Verdict::Refused(Refusal::BadAiger(first)) => Diagnostic::new(
-            SYN0203,
-            format!(
-                "job `{name}` refused: the answer of the worker is not valid AIGER: {first}{shared}"
-            ),
-        ),
-        Verdict::Refused(Refusal::Shape(why)) => {
-            let mut m = shape_refusal(name, why);
-            m.message.push_str(&shared);
-            m
-        }
-        Verdict::Refused(Refusal::Differs(why)) => Diagnostic::new(
-            SYN0204,
-            format!(
-                "job `{name}` refused: the answer of the worker differs from the job: {why}{shared}"
-            ),
-        ),
-        Verdict::Refused(Refusal::Undecided(why)) => Diagnostic::new(
-            SYN0205,
-            format!(
-                "job `{name}` refused: the self-check could not prove the answer of the worker \
-                 within a budget of {} conflicts: {why}{shared}",
-                opts.conflicts
-            ),
-        ),
     };
     Some(diag)
 }
@@ -949,6 +1025,7 @@ fn execute(
         before: Census::default(),
         area_before: 0.0,
         verdict: Verdict::Broken(d),
+        refused: None,
     })
 }
 
@@ -976,8 +1053,8 @@ fn execute_inner(
         before,
         area_before,
         verdict,
+        refused: None,
     };
-    let refused = |r: Refusal| Ok(done(Verdict::Refused(r)));
     let bytes = write(&exported, Format::Binary)?;
     let child = env.job.child(None);
     let wenv = WorkerEnv {
@@ -1008,14 +1085,8 @@ fn execute_inner(
         Ok(o) => o,
         Err(d) => return Ok(done(Verdict::Failed(d))),
     };
-    let answer = match outcome {
-        Outcome::Done(Ok(a)) => a,
-        Outcome::Done(Err(diags)) => {
-            let first = diags
-                .first()
-                .map_or_else(String::new, |d| d.message.clone());
-            return refused(Refusal::BadAiger(first));
-        }
+    let answers = match outcome {
+        Outcome::Done(a) => a,
         Outcome::Exhausted(_) => {
             return Ok(done(Verdict::Failed(Diagnostic::new(
                 SYN0201,
@@ -1024,40 +1095,99 @@ fn execute_inner(
         }
     };
     // Counted only for a subscriber, for every parsed answer.
-    if !worker_span.is_disabled() {
-        let n = census(&answer).ands;
+    if !worker_span.is_disabled()
+        && let Ok(a) = &answers.last
+    {
+        let n = census(a).ands;
         worker_span.record("and_after", n);
         job_span.record("and_after", n);
-    }
-    // The cheap shape check comes first, then the price: an answer below the gain is discarded
-    // whatever it computes, so it is not self-checked. Only an answer that reaches the gain is.
-    if let Some(why) = shape(&exported, &answer) {
-        return refused(Refusal::Shape(why));
-    }
-    let quote = Priced::of(prices, opts, before, &answer);
-    if !quote.reaches {
-        return Ok(done(Verdict::BelowGain {
-            area_after: quote.area_after,
-            gain: quote.gain,
-        }));
     }
     // Seeded by the run seed and the key (the form hash and the context hash), never by the
     // window, so every window with the key gets the verdict of the first.
     let seed = selfcheck_seed(opts.seed, key);
+    let judge_one =
+        |answer: abc::Answer| judge(&exported, &answer, prices, opts, before, seed, &child);
+    let last = judge_one(answers.last)?;
+    let (verdict, refused) = match (last, answers.first) {
+        (Judged::Done(v), _) => (*v, None),
+        // The whole script was refused: the job still gets the result of the current script
+        // alone when that is proved, so a refusal costs nothing the current script gave.
+        (Judged::Refused(r, ands), Some(first)) => {
+            let kept = RefusedAnswer {
+                refusal: r.clone(),
+                ands,
+            };
+            match judge_one(first)? {
+                Judged::Done(v) => (*v, Some(kept)),
+                Judged::Refused(..) => (Verdict::Refused(r), Some(kept)),
+            }
+        }
+        (Judged::Refused(r, ands), None) => (
+            Verdict::Refused(r.clone()),
+            Some(RefusedAnswer { refusal: r, ands }),
+        ),
+    };
+    Ok(Done {
+        before,
+        area_before,
+        verdict,
+        refused,
+    })
+}
+
+/// What the checks made of one answer: a verdict that is not a refusal, or the refusal with the
+/// AND gates of the answer when it was valid AIGER.
+enum Judged {
+    Done(Box<Verdict>),
+    Refused(Refusal, Option<u32>),
+}
+
+/// Reads, prices and checks one answer of the worker against the exported job.
+fn judge(
+    exported: &Aig,
+    answer: &abc::Answer,
+    prices: Prices,
+    opts: &LogicOptOpts,
+    before: Census,
+    seed: u64,
+    child: &Job,
+) -> Result<Judged, Diagnostic> {
+    let answer = match answer {
+        Ok(a) => a,
+        Err(diags) => {
+            let first = diags
+                .first()
+                .map_or_else(String::new, |d| d.message.clone());
+            return Ok(Judged::Refused(Refusal::BadAiger(first), None));
+        }
+    };
+    let ands = Some(census(answer).ands);
+    // The cheap shape check comes first, then the price: an answer below the gain is discarded
+    // whatever it computes, so it is not self-checked. Only an answer that reaches the gain is.
+    if let Some(why) = shape(exported, answer) {
+        return Ok(Judged::Refused(Refusal::Shape(why), ands));
+    }
+    let quote = Priced::of(prices, opts, before, answer);
+    if !quote.reaches {
+        return Ok(Judged::Done(Box::new(Verdict::BelowGain {
+            area_after: quote.area_after,
+            gain: quote.gain,
+        })));
+    }
     let compared = {
         let _s = tracing::info_span!("self_check", ands = quote.after.ands).entered();
-        compare(&exported, &answer, opts, seed, &child)?
+        compare(exported, answer, opts, seed, child)?
     };
-    match compared {
-        Compared::Shape(why) => refused(Refusal::Shape(why)),
-        Compared::Differs(why) => refused(Refusal::Differs(why)),
-        Compared::Undecided(why) => refused(Refusal::Undecided(why)),
-        Compared::Equal => Ok(done(Verdict::Accepted {
-            answer,
+    Ok(match compared {
+        Compared::Shape(why) => Judged::Refused(Refusal::Shape(why), ands),
+        Compared::Differs(why) => Judged::Refused(Refusal::Differs(why), ands),
+        Compared::Undecided(why) => Judged::Refused(Refusal::Undecided(why), ands),
+        Compared::Equal => Judged::Done(Box::new(Verdict::Accepted {
+            answer: answer.clone(),
             after: quote.after,
             area_after: quote.area_after,
         })),
-    }
+    })
 }
 
 fn shape_refusal(name: &str, why: &str) -> Diagnostic {

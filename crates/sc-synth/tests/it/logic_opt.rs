@@ -620,7 +620,7 @@ fn recipe_two_runs_the_sweeping_script_after_the_current_script_in_one_script() 
     assert_eq!(script_of(1).as_deref(), Some(RECIPE_A));
     assert_eq!(
         script_of(2).unwrap(),
-        format!("{RECIPE_A}; &get -n; &fraig -x; &dc2; &put")
+        format!("{RECIPE_A}; write_aiger first.aig; &get -n; &fraig -x; &dc2; &put")
     );
     assert_eq!(script_of(3), None);
     let ex = AbcExchange::of_recipes(2).unwrap();
@@ -630,8 +630,12 @@ fn recipe_two_runs_the_sweeping_script_after_the_current_script_in_one_script() 
     // The gia commands sit between the classic network of the current script and the write.
     assert_eq!(
         r.args[1],
-        format!("read_aiger in.aig; {RECIPE_A}; {SAT_SWEEP}; write_aiger out.aig")
+        format!(
+            "read_aiger in.aig; {RECIPE_A}; write_aiger first.aig; {SAT_SWEEP}; write_aiger out.aig"
+        )
     );
+    // The result of the current script alone is a second output, read only for recipe 2.
+    assert_eq!(r.outputs, ["out.aig".to_owned(), "first.aig".to_owned()]);
 }
 
 #[test]
@@ -922,6 +926,120 @@ fn recipes_two_runs_the_pass_and_splices() {
     assert_eq!(r.count(JobStatus::Accepted), 1);
     assert_eq!(gates(&ir, m), 2);
     assert!(equal(&ir0, &ir, m));
+}
+
+/// The jobs of `ir0` with the `late_` mode `mode` at recipe 2, and the same at recipe 1.
+fn late(mode: &str, ir0: &BitIr, o: &LogicOptOpts) -> (BitIr, OptReport, BitIr, OptReport) {
+    let mut two = ir0.clone();
+    let r2 = run(mode, &mut two, &LogicOptOpts { recipes: 2, ..*o }).unwrap();
+    let mut one = ir0.clone();
+    let r1 = run(mode, &mut one, &LogicOptOpts { recipes: 1, ..*o }).unwrap();
+    (two, r2, one, r1)
+}
+
+#[test]
+fn a_refused_answer_of_the_whole_script_falls_back_to_the_current_script() {
+    // The whole run answers `zero` (another function, refused SYN0204) and the current script
+    // alone gives `strash` (half the gates). The job ends as with the current script alone.
+    let (ir0, m) = duplicated();
+    let o = LogicOptOpts {
+        accept_gain: 0.5,
+        ..opts()
+    };
+    let (two, r2, one, r1) = late("late_zero", &ir0, &o);
+    assert!(r1.diags.is_empty(), "{:?}", r1.diags);
+    assert_eq!(r1.refusals(), sc_synth::RefusalStats::default());
+    assert_eq!(gates(&one, m), 2);
+    assert!(two.content_eq(&one), "the fallback is the current script");
+    assert!(equal(&ir0, &two, m));
+    assert_eq!(r2.count(JobStatus::Accepted), 1);
+    assert_eq!(r2.diags.len(), 1, "{:?}", r2.diags);
+    assert_eq!(r2.diags[0].code().as_str(), "SYN0204");
+    assert!(
+        r2.diags[0]
+            .message
+            .contains("the job takes the proved result of the current script alone"),
+        "{}",
+        r2.diags[0].message
+    );
+    // 4 ANDs, the answer `zero` has none, the fallback keeps 2: the refused answer would have
+    // saved 2 more.
+    let s = r2.refusals();
+    assert_eq!(
+        (s.refused, s.fell_back, s.ands_kept, s.ands_lost),
+        (1, 1, 2, 2)
+    );
+    assert_eq!(r2.jobs[0].refused.as_ref().and_then(|r| r.ands), Some(0));
+}
+
+#[test]
+fn an_undecided_answer_of_the_whole_script_falls_back_to_the_current_script() {
+    // The answer of the whole run is the hard multiplier, not decided in one conflict (SYN0205);
+    // the current script alone gives the job itself, which is proved.
+    let (ir0, m, _) = multiplier_ir(6);
+    let o = LogicOptOpts {
+        conflicts: 1,
+        accept_gain: f64::NEG_INFINITY,
+        ..opts()
+    };
+    let mut ir = ir0.clone();
+    let rig = Rig::new("late_hard");
+    let spec = &jobs(&ir, m, true)[0];
+    let canon = sc_synth::logic_opt::cache::canonical(&export_job(&ir, spec).unwrap().0);
+    let line = |p: &[u32]| p.iter().map(u32::to_string).collect::<Vec<_>>().join(" ");
+    std::fs::write(
+        rig.dir().join("abc.perm"),
+        format!("{}\n{}\n", line(&canon.in_perm), line(&canon.out_perm)),
+    )
+    .unwrap();
+    let o2 = LogicOptOpts { recipes: 2, ..o };
+    let r = logic_opt(&mut ir, &rig.env(), match_lib(), &o2).unwrap();
+    assert_eq!(r.diags[0].code().as_str(), "SYN0205", "{:?}", r.diags);
+    assert_eq!(r.jobs[0].status, JobStatus::Accepted);
+    let s = r.refusals();
+    assert_eq!((s.refused, s.fell_back), (1, 1));
+    assert!(equal(&ir0, &ir, m));
+}
+
+#[test]
+fn a_refusal_of_both_answers_keeps_the_job_and_is_counted() {
+    // `zero` is the answer of both the whole script and the first (mode `zero` writes the same
+    // to both files): both are refused and the job keeps its logic.
+    let (ir0, _) = duplicated();
+    let o = LogicOptOpts {
+        recipes: 2,
+        accept_gain: 0.5,
+        ..opts()
+    };
+    let mut ir = ir0.clone();
+    let r = run("zero", &mut ir, &o).unwrap();
+    assert!(ir.content_eq(&ir0));
+    assert_eq!(r.jobs[0].status, JobStatus::Refused);
+    let s = r.refusals();
+    assert_eq!((s.refused, s.fell_back, s.ands_kept), (1, 0, 4));
+}
+
+#[test]
+fn the_fallback_is_the_same_at_1_and_8_threads() {
+    let (ir0, _) = doubled_trees(6, 120);
+    let o = LogicOptOpts {
+        recipes: 2,
+        accept_gain: 0.2,
+        ..opts()
+    };
+    let rig = Rig::new("late_zero");
+    let run_with = |threads: usize| {
+        run_at(threads, || {
+            let mut ir = ir0.clone();
+            let r = logic_opt(&mut ir, &rig.env(), match_lib(), &o).unwrap();
+            let names = r.jobs.iter().map(|j| j.name.clone()).collect();
+            Snap(ir, names, format!("{:?} {:?}", r.splice, r.refusals()))
+        })
+        .unwrap()
+    };
+    let one = run_with(1);
+    assert!(one.2.contains("refused: 1, fell_back: 1"), "{}", one.2);
+    assert_eq!(one, run_with(8));
 }
 
 #[test]
@@ -1716,6 +1834,7 @@ fn real_abc_ands(aig: &sc_bit::aiger::Aig, script: &str) -> usize {
     std::fs::write(dir.path().join("in.aig"), bytes).unwrap();
     let ex = AbcExchange {
         script: script.to_owned(),
+        writes_first: false,
     };
     let out = std::process::Command::new(Path::new(&root).join("bin/yosys-abc"))
         .current_dir(dir.path())
