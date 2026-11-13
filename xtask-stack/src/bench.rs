@@ -454,6 +454,11 @@ pub enum Suite {
         /// (`out/synth-compare-cache/`); else a reference with an unchanged key is reused.
         #[arg(long)]
         fresh: bool,
+        /// Our flow without the `map_delay` step (the second `synth.map`, for delay): the copies,
+        /// the ties and the buffering stay. The reference is unchanged. For measuring a mapper
+        /// alone.
+        #[arg(long)]
+        no_delay_map: bool,
     },
     /// Our rule checker (`sc-drc`) against `OpenROAD`'s checker on the same routed DEF, both
     /// reading the same LEF files: matched, ours-only and theirs-only violations per rule
@@ -1246,6 +1251,7 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
             sweep,
             set,
             fresh,
+            no_delay_map,
         } => {
             return crate::synth_compare::run(
                 root,
@@ -1263,6 +1269,7 @@ pub fn run(root: &Path, suite: &Suite) -> Result<()> {
                         .transpose()?,
                     sets: set.clone(),
                     fresh: *fresh,
+                    no_delay_map: *no_delay_map,
                 },
             );
         }

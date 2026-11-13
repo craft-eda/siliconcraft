@@ -272,12 +272,18 @@ pub(crate) struct Options {
     /// Keep the sign-off files of each variant (`SIGNOFF_DIR`): the trial placement of
     /// `opt.buffer` as DEF, the netlist and the constraint file the flow read.
     pub signoff: bool,
+    /// Leave out the `map_delay` step: the flow maps once, with the knobs of the run, and the
+    /// buffering steps follow (`--no-delay-map` of `bench synth-compare`).
+    pub no_delay_map: bool,
 }
 
 impl Options {
     /// The steps of a variant in order.
     pub(crate) fn steps(&self) -> Vec<&'static str> {
         let mut v = steps_of(self.buffering);
+        if self.no_delay_map {
+            v.retain(|s| *s != "map_delay");
+        }
         if self.equiv.is_some() {
             v.push(EQUIV_STEP);
         }
@@ -713,10 +719,11 @@ fn back_steps(
     equiv: Option<EquivStep<'_>>,
     mode: Buffering,
     signoff: bool,
+    delay_map: bool,
 ) -> Result<String> {
     let mut text = String::new();
     for (path, command, from) in BACK_STEPS {
-        if !runs_in(mode, from) {
+        if !runs_in(mode, from) || (path == "map_delay" && !delay_map) {
             continue;
         }
         let params = if command == "io.write_verilog" {
@@ -1684,7 +1691,13 @@ fn prepare(
     let flow = flow_text_with(
         &job,
         &libs.sclibs,
-        &back_steps(&sdc, equiv, env.o.buffering, env.o.signoff)?,
+        &back_steps(
+            &sdc,
+            equiv,
+            env.o.buffering,
+            env.o.signoff,
+            !env.o.no_delay_map,
+        )?,
         libs.black_boxes.as_ref(),
     )?;
     std::fs::write(work.join("flow.toml"), flow)?;
@@ -2622,6 +2635,7 @@ mod tests {
             extra_sets: Vec::new(),
             period_ps: None,
             signoff: false,
+            no_delay_map: false,
         };
         let areas = BTreeMap::new();
         let env = Env {
@@ -2723,6 +2737,7 @@ mod tests {
             extra_sets: Vec::new(),
             period_ps,
             signoff: false,
+            no_delay_map: false,
         };
         let (o, o2) = (mk(None), mk(Some(9000)));
         let areas = BTreeMap::new();
@@ -2817,6 +2832,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             extra_sets: Vec::new(),
             period_ps: None,
             signoff: false,
+            no_delay_map: false,
         };
         let areas = BTreeMap::new();
         let env = Env {
@@ -2941,6 +2957,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             extra_sets: vec!["opt.buffer.punch=false".into()],
             period_ps: None,
             signoff: false,
+            no_delay_map: false,
         };
         let err = run(tmp.path(), &o).unwrap_err();
         let text = format!("{err:#}");
@@ -2969,6 +2986,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             extra_sets: Vec::new(),
             period_ps: Some(9000),
             signoff: false,
+            no_delay_map: false,
         };
         let text = format!("{:#}", run(tmp.path(), &o).unwrap_err());
         assert!(
@@ -2999,6 +3017,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             extra_sets: vec!["run.threads=2".into()],
             period_ps: None,
             signoff: false,
+            no_delay_map: false,
         };
         let text = format!("{:#}", run(tmp.path(), &o).unwrap_err());
         assert!(text.contains("--set run.threads is refused"), "{text}");
@@ -3041,7 +3060,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             let at = |k: &str| v.iter().position(|s| *s == k).unwrap();
             assert_eq!(at("sweep"), at("lower") + 1, "{mode:?}");
             assert_eq!(at("opt"), at("sweep") + 1, "{mode:?}");
-            let text = back_steps(Path::new("/c.sdc"), None, mode, false).unwrap();
+            let text = back_steps(Path::new("/c.sdc"), None, mode, false, true).unwrap();
             let sweep = text
                 .find("synth.remove_unread")
                 .expect("the step is written");
@@ -3081,8 +3100,61 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
     }
 
     #[test]
+    fn no_delay_map_drops_that_step_and_keeps_the_copies_and_the_buffering() {
+        let mut o = Options {
+            variants: vec![],
+            max_cells: 0,
+            max_size: String::new(),
+            cpu_limit_s: 10,
+            mem_cap_mib: None,
+            jobs: 1,
+            dry: true,
+            record: false,
+            summary: None,
+            to: None,
+            profile: None,
+            equiv: None,
+            kit: Kit::Sky130,
+            buffering: Buffering::Full,
+            threads: 1,
+            extra_sets: Vec::new(),
+            period_ps: None,
+            signoff: false,
+            no_delay_map: false,
+        };
+        assert_eq!(o.steps(), STEPS);
+        o.no_delay_map = true;
+        let v = o.steps();
+        assert!(!v.contains(&"map_delay"), "{v:?}");
+        let at = |k: &str| v.iter().position(|s| *s == k).unwrap();
+        assert_eq!(
+            &v[at("map")..=at("check")],
+            [
+                "map",
+                "uniquify",
+                "ties",
+                "drc_before",
+                "buffer",
+                "drc_after",
+                "check"
+            ]
+        );
+        let text = back_steps(Path::new("/c.sdc"), None, Buffering::Full, false, false).unwrap();
+        assert!(!text.contains("map.objective"), "{text}");
+        assert_eq!(text.matches("command = \"synth.map\"").count(), 1, "{text}");
+        for c in [
+            "design.uniquify",
+            "opt.buffer",
+            "synth.insert_ties",
+            "synth.check",
+        ] {
+            assert!(text.contains(&format!("command = \"{c}\"")), "{c}");
+        }
+    }
+
+    #[test]
     fn the_delay_map_has_its_own_knobs() {
-        let text = |m| back_steps(Path::new("/c.sdc"), None, m, false).unwrap();
+        let text = |m| back_steps(Path::new("/c.sdc"), None, m, false, true).unwrap();
         let full = text(Buffering::Full);
         let parsed: toml::Value = toml::from_str(&full).unwrap();
         // The second `synth.map` maps for delay, and only it has the delay-map knobs.
@@ -3128,7 +3200,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             flow_text(
                 &job,
                 &[PathBuf::from("/l.sclib")],
-                &back_steps(Path::new("/c.sdc"), None, m, false).unwrap(),
+                &back_steps(Path::new("/c.sdc"), None, m, false, true).unwrap(),
             )
             .unwrap()
         };
@@ -3164,7 +3236,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
         let signoff = flow_text(
             &job,
             &[PathBuf::from("/l.sclib")],
-            &back_steps(Path::new("/c.sdc"), None, Buffering::Full, true).unwrap(),
+            &back_steps(Path::new("/c.sdc"), None, Buffering::Full, true, true).unwrap(),
         )
         .unwrap();
         assert!(
@@ -3319,7 +3391,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
         let text = flow_text(
             &job,
             &[PathBuf::from("/l.sclib")],
-            &back_steps(Path::new("/c.sdc"), None, Buffering::Full, false).unwrap(),
+            &back_steps(Path::new("/c.sdc"), None, Buffering::Full, false, true).unwrap(),
         )
         .unwrap();
         let paths: Vec<&str> = text
@@ -3340,6 +3412,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             }),
             Buffering::Full,
             false,
+            true,
         )
         .unwrap();
         let text = flow_text(&job, &[PathBuf::from("/l.sclib")], &with).unwrap();
@@ -3598,6 +3671,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             extra_sets: Vec::new(),
             period_ps: None,
             signoff: false,
+            no_delay_map: false,
         };
         let areas = BTreeMap::new();
         let env = Env {

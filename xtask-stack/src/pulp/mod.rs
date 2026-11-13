@@ -515,6 +515,7 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
                 extra_sets: set.clone(),
                 period_ps: *period_ps,
                 signoff: *signoff,
+                no_delay_map: false,
             },
         )
         .map(|_| ()),

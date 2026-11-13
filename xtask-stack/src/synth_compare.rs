@@ -277,6 +277,7 @@ fn ours_options(
         extra_sets: o.sets.clone(),
         period_ps,
         signoff: true,
+        no_delay_map: o.no_delay_map,
     })
 }
 
@@ -432,6 +433,8 @@ pub(crate) struct Options {
     pub sets: Vec<String>,
     /// `--fresh`: run the reference again and rewrite its cache entry.
     pub fresh: bool,
+    /// `--no-delay-map`: our flow leaves out the `map_delay` step (the buffering stays).
+    pub no_delay_map: bool,
 }
 
 /// The tools and data every design shares.
@@ -1174,6 +1177,7 @@ mod tests {
             record: false,
             sweep: None,
             fresh: false,
+            no_delay_map: false,
             sets: vec!["synth.dont_use=[\"b\"]".into(), "map.x=1".into()],
         };
         let f = ours_options(&o, "ibex.minimal", Some(9000), None).unwrap();
