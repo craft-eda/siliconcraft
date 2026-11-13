@@ -43,7 +43,11 @@ pub(super) fn sky130() -> Inputs {
     }
     Inputs {
         tech,
-        place: vec![(Kind::Rows, Some(10)), (Kind::Instances, Some(20))],
+        place: vec![
+            (Kind::Rows, Some(10)),
+            (Kind::Instances, Some(20)),
+            (Kind::Macros, Some(132)),
+        ],
     }
 }
 
@@ -79,6 +83,14 @@ fn default_state_is_placement_on_and_selectable_and_technology_off() {
     let p = s.project();
     assert!(p.tech_on.is_empty(), "only placement tiles are fetched");
     assert!(p.mask[crate::tiles::slot_of(Kind::Instances).unwrap()]);
+    // The labels: instance names at the finest level are on as before, macro names show the
+    // number of macros.
+    let lbl = s.item("pl.lbl").unwrap();
+    assert_eq!(lbl.subs[0].name, "Instance names");
+    assert!(lbl.subs[0].v && lbl.subs[1].v);
+    assert_eq!(lbl.subs[0].count, Count::Text("finest level".into()));
+    assert_eq!(lbl.subs[1].count, Count::N(132));
+    assert!(p.instance_names && p.macro_names);
 }
 
 #[test]
@@ -185,9 +197,16 @@ fn a_group_click_toggles_every_row_and_mixed_turns_on() {
 
 #[test]
 fn group_selectable_ignores_rows_that_cannot_be_picked() {
-    let s = st();
+    let mut s = st();
     assert_eq!(s.tri(GroupId::Placement, Col::Selectable), Tri::On);
     assert_eq!(s.tri(GroupId::Analysis, Col::Selectable), Tri::On);
+    // Switching every pickable row off gives Off, not Mixed: Labels and Fly-lines have a stored
+    // selectable value that no click can change, and they do not count.
+    s.click_group(GroupId::Placement, Col::Selectable);
+    s.click_group(GroupId::Analysis, Col::Selectable);
+    assert_eq!(s.tri(GroupId::Placement, Col::Selectable), Tri::Off);
+    assert_eq!(s.tri(GroupId::Analysis, Col::Selectable), Tri::Off);
+    assert!(s.item("pl.lbl").unwrap().s && s.item("an.fly").unwrap().s);
 }
 
 #[test]
@@ -217,14 +236,17 @@ fn a_row_that_cannot_be_picked_has_no_selectable_setting() {
 }
 
 #[test]
-fn number_keys_follow_the_metal_stack_and_toggle_the_cut_above() {
+fn number_keys_follow_the_metal_stack_and_toggle_the_metal_only() {
     let mut s = st();
     assert_eq!(s.key_count(), 6);
-    assert!(s.key(2, false)); // met1 and the via above it
-    assert!(v(&s, "t.met1") && v(&s, "t.via"));
-    assert!(!v(&s, "t.mcon"));
+    assert!(s.key(2, false)); // met1 only: the via above it is not touched
+    assert!(v(&s, "t.met1") && !v(&s, "t.via") && !v(&s, "t.mcon"));
+    s.click("t.via", Col::Visible, M);
     assert!(s.key(2, false));
-    assert!(!v(&s, "t.met1") && !v(&s, "t.via"));
+    assert!(
+        !v(&s, "t.met1") && v(&s, "t.via"),
+        "the cut keeps its own state"
+    );
     assert!(!s.key(9, false), "no metal has key 9");
     s.key(4, true);
     assert_eq!(s.solo.as_ref().unwrap().id, "t.met3");
@@ -468,7 +490,12 @@ fn fill_and_opacity_reach_the_projection_per_layer() {
 fn labels_follow_their_kinds_and_analyses_follow_their_rows() {
     let mut s = st();
     let p = s.project();
-    assert!(!p.instance_names && p.macro_names);
+    assert!(
+        p.instance_names && p.macro_names,
+        "both name kinds start on"
+    );
+    s.click_sub("pl.lbl", 0, Col::Visible);
+    assert!(!s.project().instance_names && s.project().macro_names);
     s.click_sub("pl.lbl", 0, Col::Visible);
     assert!(s.project().instance_names);
     s.click("pl.lbl", Col::Visible, M);
@@ -550,7 +577,7 @@ fn console_errors_name_what_is_wrong() {
 fn console_commands_act_on_the_state() {
     let mut s = st();
     let out = run(&mut s, r#"layers.set("met3", visible=True)"#);
-    assert_eq!(out, ["met3 set"]);
+    assert_eq!(out, Vec::<String>::new());
     assert!(v(&s, "t.met3"));
     run(&mut s, r#"layers.set("met1", selectable=False)"#);
     assert!(!s.item("t.met1").unwrap().s);
@@ -560,7 +587,7 @@ fn console_commands_act_on_the_state() {
         &parse_command(r#"layers.preset("Routing")"#).unwrap(),
         &sv(),
     );
-    assert_eq!(lines, ["preset Routing"]);
+    assert_eq!(lines, Vec::<String>::new());
     assert!(came.contains(&"t.met1".to_string()), "{came:?}");
     assert_eq!(s.preset.as_deref(), Some("Routing"));
 }
@@ -756,7 +783,20 @@ fn snapping_ignores_a_layer_that_is_not_selectable() {
 
 #[test]
 fn the_status_line_names_what_the_pointer_can_pick() {
+    // Nothing has run: no markers and no path in the list, every name in lower case.
+    let d = st();
+    let picks = d.picks();
+    assert!(!picks.contains(&"markers".to_owned()) && !picks.iter().any(|p| p.contains("path")));
+    assert!(picks.contains(&"i/o pins".to_owned()), "{picks:?}");
+    assert!(picks.iter().all(|p| *p == p.to_lowercase()), "{picks:?}");
     let mut s = st();
+    s.sync_analyses(&Analyses {
+        drc_run: Run::Done,
+        drc: Some((5, Some(1), vec![("short".into(), "Short".into(), 5)])),
+        path: true,
+        ..Analyses::default()
+    });
+    assert!(s.picks().contains(&"timing path".to_owned()));
     s.apply_preset("Routing", &sv()).unwrap();
     s.click("t.met1", Col::Selectable, M);
     let picks = s.picks();
@@ -849,24 +889,31 @@ fn the_stack_of_a_real_design_gives_the_rows_keys_tiers_counts_and_sizes() {
         assert_eq!(pins, meta.kind_count(2, Kind::Pins));
         assert!(pins.unwrap() > 1000, "{name} li1 pins {pins:?}");
         assert!(li1.bytes.unwrap() > 100_000);
-        // The kinds with content, in the order of the panel (the li1 of a routed design has no
-        // wires of its own).
-        let kinds: Vec<Kind> = li1.kinds.iter().map(|k| k.0).collect();
+        // A metal always lists Pins, Wires, Obstructions and a cut Vias, Obstructions, each with
+        // its count, 0 included (the li1 of a routed design has no wires of its own).
+        for t in &inputs.tech {
+            let kinds: Vec<Kind> = t.kinds.iter().map(|k| k.0).collect();
+            let want: &[Kind] = if t.cut {
+                &[Kind::Vias, Kind::Obstructions]
+            } else {
+                &[Kind::Pins, Kind::Wires, Kind::Obstructions]
+            };
+            assert_eq!(kinds, want, "{name} {}", t.name);
+            assert!(
+                t.kinds.iter().all(|k| k.1.is_some()),
+                "{name} {}: counts",
+                t.name
+            );
+        }
+        let wires = li1.kinds.iter().find(|k| k.0 == Kind::Wires).unwrap().1;
+        assert_eq!(wires, meta.kind_count(2, Kind::Wires));
         assert!(
-            kinds.contains(&Kind::Pins) && kinds.contains(&Kind::Obstructions),
-            "{kinds:?}"
-        );
-        assert!(
-            kinds.windows(2).all(|w| w[0] < w[1] || w[0] == Kind::Pins),
-            "{kinds:?}"
-        );
-        let cut = inputs.tech.iter().find(|t| t.name == "mcon").unwrap();
-        assert_eq!(
-            cut.kinds.iter().map(|k| k.0).collect::<Vec<_>>(),
-            [Kind::Vias, Kind::Obstructions]
-                .into_iter()
-                .filter(|k| cut.kinds.iter().any(|c| c.0 == *k))
-                .collect::<Vec<_>>()
+            inputs
+                .tech
+                .iter()
+                .flat_map(|t| &t.kinds)
+                .any(|k| k.1 == Some(0)),
+            "{name}: a kind without shapes is listed with 0"
         );
         let rows = inputs.place.iter().find(|p| p.0 == Kind::Rows).unwrap().1;
         assert_eq!(rows, meta.kind_total(Kind::Rows));
@@ -930,6 +977,10 @@ fn assert_inside_and_apart(texts: &[(String, egui::Rect)], w: f32, h: f32, at: &
     }
     for (i, (a, ra)) in texts.iter().enumerate() {
         for (b, rb) in &texts[i + 1..] {
+            // The letter A of the labels swatch is drawn twice, half a point apart (its weight).
+            if a == b && (ra.min.x - rb.min.x).abs() < 1.0 {
+                continue;
+            }
             let hit = ra.intersect(*rb);
             assert!(
                 hit.width() <= 1.0 || hit.height() <= 1.0,
@@ -1022,7 +1073,7 @@ fn the_panel_lays_out_every_part_at_dock_width_and_wide_on_the_real_stacks() {
                 assert!(find(&texts, k).is_some(), "key {k} {at}");
             }
             assert!(find(&texts, "not run").is_some(), "{at}");
-            // The group counts: Placement 4 of 7 on in Routing, Technology 11 of 11.
+            // The group counts: Placement 3 of 7 on in Routing, Technology 11 of 11.
             assert!(find(&texts, "11 of 11").is_some(), "{at}");
             assert!(find(&texts, "3 of 7").is_some(), "{at}");
             if wide {
@@ -1092,4 +1143,152 @@ fn the_filter_and_the_solo_banner_lay_out_at_dock_width() {
     assert!(find(&texts, "Esc or Alt-click to restore").is_some());
     assert!(find(&texts, "Restore").is_some());
     assert!(find(&texts, "mcon").is_none(), "only the matching rows");
+}
+
+#[test]
+fn the_selection_slot_always_carries_the_picks() {
+    let picks = ["met2".to_owned(), "markers".to_owned()];
+    assert_eq!(view::selection_slot("", &picks), "Picks: met2, markers");
+    assert_eq!(
+        view::selection_slot("Wire n5", &picks),
+        "Wire n5 · Picks: met2, markers"
+    );
+    assert_eq!(view::selection_slot("Wire n5", &[]), "Wire n5");
+    assert_eq!(view::selection_slot("", &[]), "");
+}
+
+#[test]
+fn the_selectable_column_of_markers_their_rules_and_the_path_reaches_their_picks() {
+    let mut s = st();
+    s.sync_analyses(&Analyses {
+        drc_run: Run::Done,
+        drc: Some((
+            5,
+            Some(3),
+            vec![
+                ("short".into(), "Short".into(), 3),
+                ("metal_spacing".into(), "Metal spacing".into(), 2),
+            ],
+        )),
+        path: true,
+        ..Analyses::default()
+    });
+    let p = s.project();
+    assert!(p.marker_pickable("short") && p.marker_pickable("metal_spacing") && p.path_pickable());
+    // One rule not selectable: its markers are ignored, the other rule's are not.
+    s.click_sub("an.drc", 0, Col::Selectable);
+    let p = s.project();
+    assert!(p.drc, "still drawn");
+    assert!(!p.marker_pickable("short") && p.marker_pickable("metal_spacing"));
+    // The whole row not selectable.
+    s.click("an.drc", Col::Selectable, M);
+    assert!(!s.project().marker_pickable("metal_spacing"));
+    s.click("an.drc", Col::Selectable, M);
+    // Hidden: never picked, whatever the column says.
+    s.click("an.drc", Col::Visible, M);
+    assert!(s.item("an.drc").unwrap().s && !s.project().marker_pickable("metal_spacing"));
+    // The path.
+    s.click("an.path", Col::Selectable, M);
+    assert!(s.project().path && !s.project().path_pickable());
+    s.click("an.path", Col::Selectable, M);
+    s.click("an.path", Col::Visible, M);
+    assert!(!s.project().path_pickable(), "hidden is never selectable");
+}
+
+#[test]
+fn a_pin_of_a_technology_layer_follows_the_pins_kind_of_the_layer_not_the_placement_row() {
+    let mut s = st();
+    s.apply_preset("Routing", &sv()).unwrap();
+    assert!(
+        !s.item("pl.pins").unwrap().s,
+        "Routing: placement pins not selectable"
+    );
+    let v = state_vis(&s);
+    assert!(
+        v.shows(4, Kind::Pins) && v.pickable(4, Kind::Pins),
+        "met2 pins are picked"
+    );
+    assert!(!v.pickable(sc_tiles::PLACEMENT, Kind::Pins));
+    // The layer's own kind still decides.
+    s.click_sub("t.met2", 0, Col::Selectable);
+    assert!(!state_vis(&s).pickable(4, Kind::Pins));
+    // Hiding the placement row does not hide the pins of a layer.
+    s.apply_preset("Routing", &sv()).unwrap();
+    s.click("pl.pins", Col::Visible, M);
+    assert!(state_vis(&s).shows(4, Kind::Pins));
+    s.click_sub("t.met2", 0, Col::Visible);
+    assert!(!state_vis(&s).shows(4, Kind::Pins));
+}
+
+#[test]
+fn no_preset_is_marked_during_a_solo_and_restore_brings_the_mark_back() {
+    let mut s = st();
+    assert_eq!(s.active_preset(), Some("Placement"));
+    s.click("t.met3", Col::Visible, ALT);
+    assert_eq!(s.active_preset(), None);
+    s.restore();
+    assert_eq!(s.active_preset(), Some("Placement"));
+}
+
+#[test]
+fn an_analysis_row_says_not_run_only_when_the_analysis_has_not_run() {
+    let mut s = st();
+    let trees = Some((
+        vec![(0u32, "clk_i".to_owned()), (1, "clk_b".to_owned())],
+        0u32,
+    ));
+    let count = |s: &LayerState| s.item("an.cts").unwrap().count.clone();
+    s.sync_analyses(&Analyses::default());
+    assert_eq!(count(&s), Count::NotRun);
+    // The chip says ready but the trees are not here yet: no text and no "not run".
+    s.sync_analyses(&Analyses {
+        cts_run: Run::Done,
+        ..Analyses::default()
+    });
+    assert_eq!(count(&s), Count::None);
+    s.sync_analyses(&Analyses {
+        cts_run: Run::Done,
+        trees: trees.clone(),
+        ..Analyses::default()
+    });
+    assert_eq!(count(&s), Count::N(2));
+    let subs: Vec<(String, bool)> = s
+        .item("an.cts")
+        .unwrap()
+        .subs
+        .iter()
+        .map(|x| (x.name.clone(), x.v))
+        .collect();
+    assert_eq!(
+        subs,
+        [
+            ("clk_i".into(), true),
+            ("clk_b".into(), false),
+            ("Sinks".into(), true)
+        ]
+    );
+    s.sync_analyses(&Analyses {
+        cts_run: Run::Running,
+        trees,
+        ..Analyses::default()
+    });
+    assert_eq!(count(&s), Count::Text("running".into()));
+    // The rule check.
+    s.sync_analyses(&Analyses {
+        drc_run: Run::Done,
+        ..Analyses::default()
+    });
+    assert_eq!(s.item("an.drc").unwrap().count, Count::None);
+    s.sync_analyses(&Analyses {
+        drc_run: Run::Failed,
+        ..Analyses::default()
+    });
+    assert_eq!(
+        s.item("an.drc").unwrap().count,
+        Count::Text("failed".into())
+    );
+    assert_eq!(
+        s.item("an.path").unwrap().count,
+        Count::Text("no path".into())
+    );
 }

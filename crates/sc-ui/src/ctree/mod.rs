@@ -536,19 +536,12 @@ impl ClockTree {
         match (ask, reply) {
             (Ask::Trees { .. }, Reply::Report(r)) => {
                 // The first clock is the selected one at first (a clock is its network, named by
-                // its root tree); its layer is on and the others start off.
-                if self.trees.is_none() {
-                    if !r.trees.iter().any(|t| t.tree == self.tree)
-                        && let Some(t) = r.trees.first()
-                    {
-                        self.tree = t.tree;
-                    }
-                    self.hidden = r
-                        .trees
-                        .iter()
-                        .map(|t| t.tree)
-                        .filter(|&t| t != self.tree)
-                        .collect();
+                // its root tree); the Layers tab starts the other trees off.
+                if self.trees.is_none()
+                    && !r.trees.iter().any(|t| t.tree == self.tree)
+                    && let Some(t) = r.trees.first()
+                {
+                    self.tree = t.tree;
                 }
                 self.trees = Some(r.trees);
             }

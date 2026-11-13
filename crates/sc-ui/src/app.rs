@@ -176,6 +176,11 @@ fn selection_text(model: &Model) -> String {
     let Some(c) = &model.conn else {
         return String::new();
     };
+    crate::layers::view::selection_slot(&selected_text(c), &c.layers.picks())
+}
+
+/// What is selected, by the owner of Properties.
+fn selected_text(c: &crate::model::Connected) -> String {
     match c.props_owner() {
         crate::model::PropsOwner::ClockTree => {
             if let Some(t) = crate::ctree::view::selection_text(&c.ctree) {
@@ -192,15 +197,7 @@ fn selection_text(model: &Model) -> String {
     match (&c.props, &c.pick) {
         (Some(p), _) => format!("{} {}", p.kind, p.name),
         (None, Some(k)) => format!("{} {}", k.kind, k.id),
-        (None, None) => {
-            // Nothing is selected: what the pointer can pick now.
-            let picks = c.layers.picks();
-            if picks.is_empty() {
-                String::new()
-            } else {
-                format!("Picks: {}", picks.join(", "))
-            }
-        }
+        (None, None) => String::new(),
     }
 }
 

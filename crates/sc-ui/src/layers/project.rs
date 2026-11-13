@@ -1,6 +1,6 @@
 //! What the canvas, the fetcher and picking read from the state of the Layers tab.
 
-use super::{Classes, Fill, GroupId, LayerState, What};
+use super::{Classes, Fill, LayerState, What};
 use crate::tiles::gpu::SLOTS;
 use sc_tiles::Kind;
 use std::collections::{BTreeMap, BTreeSet};
@@ -32,16 +32,35 @@ pub struct Projection {
     pub instance_names: bool,
     pub macro_names: bool,
     pub drc: bool,
+    /// The markers can be picked (the selectable column of the row).
+    pub drc_pick: bool,
+    /// The rule kinds whose markers cannot be picked.
+    pub drc_unpick_rules: BTreeSet<String>,
     pub drc_off_rules: BTreeSet<String>,
     pub cts: bool,
     pub cts_off: BTreeSet<String>,
     pub sinks: bool,
     pub path: bool,
+    /// The path can be picked.
+    pub path_pick: bool,
     pub fly: bool,
     pub net: bool,
 }
 
 impl Projection {
+    /// A marker of rule `rule` can be picked: the markers are drawn, selectable, and so is the
+    /// rule. The one place the pick of a marker asks (as `Visibility::pickable` is for tiles).
+    #[must_use]
+    pub fn marker_pickable(&self, rule: &str) -> bool {
+        self.drc && self.drc_pick && !self.drc_unpick_rules.contains(rule)
+    }
+
+    /// The timing path can be picked: it is drawn and selectable.
+    #[must_use]
+    pub fn path_pickable(&self) -> bool {
+        self.path && self.path_pick
+    }
+
     /// What is drawn and what picking and snapping see.
     #[must_use]
     pub fn visibility(&self) -> crate::tiles::Visibility {
@@ -77,11 +96,14 @@ impl LayerState {
             instance_names: false,
             macro_names: false,
             drc: false,
+            drc_pick: true,
+            drc_unpick_rules: BTreeSet::new(),
             drc_off_rules: BTreeSet::new(),
             cts: false,
             cts_off: BTreeSet::new(),
             sinks: true,
             path: false,
+            path_pick: true,
             fly: false,
             net: false,
         };
@@ -125,6 +147,10 @@ impl LayerState {
                     }
                     What::Drc => {
                         p.drc = drawn;
+                        p.drc_pick = i.s;
+                        for s in i.subs.iter().filter(|s| !s.s) {
+                            p.drc_unpick_rules.insert(s.key.clone());
+                        }
                         for s in i.subs.iter().filter(|s| !s.v) {
                             p.drc_off_rules.insert(s.key.clone());
                         }
@@ -139,13 +165,15 @@ impl LayerState {
                             }
                         }
                     }
-                    What::Path => p.path = drawn,
+                    What::Path => {
+                        p.path = drawn;
+                        p.path_pick = i.s;
+                    }
                     What::FlyLines => p.fly = drawn,
                     What::Net => p.net = drawn,
                 }
             }
         }
-        let _ = GroupId::ALL;
         p
     }
 }

@@ -156,8 +156,7 @@ impl LayerState {
             Command::Preset(name) => {
                 let before = self.on_ids();
                 match self.apply_preset(name, saved) {
-                    Some(mut notes) => {
-                        notes.push(format!("preset {name}"));
+                    Some(notes) => {
                         let came = self
                             .on_ids()
                             .into_iter()
@@ -176,17 +175,17 @@ impl LayerState {
                 let Some(id) = self.by_name(layer).map(|i| i.id.clone()) else {
                     return (vec![format!("no layer named {layer}")], Vec::new());
                 };
+                if selectable.is_some() && self.item(&id).is_some_and(|i| !i.pick) {
+                    // Nothing is applied: the line is refused as a whole.
+                    return (vec![format!("{layer} cannot be selected")], Vec::new());
+                }
                 let before = self.on_ids();
                 self.restore();
                 if let Some(v) = visible {
                     self.set(&id, Col::Visible, *v);
                 }
                 if let Some(s) = selectable {
-                    if self.item(&id).is_some_and(|i| i.pick) {
-                        self.set(&id, Col::Selectable, *s);
-                    } else {
-                        return (vec![format!("{layer} cannot be selected")], Vec::new());
-                    }
+                    self.set(&id, Col::Selectable, *s);
                 }
                 self.preset = None;
                 let came = self
@@ -194,11 +193,11 @@ impl LayerState {
                     .into_iter()
                     .filter(|i| !before.contains(i))
                     .collect();
-                (vec![format!("{layer} set")], came)
+                (Vec::new(), came)
             }
             Command::SetClass { class, visible } => {
                 if self.set_class(class, *visible) {
-                    (vec![format!("class {class} set")], Vec::new())
+                    (Vec::new(), Vec::new())
                 } else {
                     (
                         vec![format!(

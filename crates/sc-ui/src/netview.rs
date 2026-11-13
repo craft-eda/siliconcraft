@@ -237,30 +237,13 @@ pub enum Want {
 }
 
 /// The connectivity state of the canvas.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct NetView {
     pub mode: FlyMode,
     /// Clock, reset and power nets of an instance are drawn.
     pub show_infra: bool,
-    /// The layer row "Selected net, all layers" is on.
-    pub show_net: bool,
-    /// The layer row "Fly-lines" is on.
-    pub show_fly: bool,
     pub net: Option<NetData>,
     pub inst: Option<InstData>,
-}
-
-impl Default for NetView {
-    fn default() -> Self {
-        Self {
-            mode: FlyMode::default(),
-            show_infra: false,
-            show_net: true,
-            show_fly: true,
-            net: None,
-            inst: None,
-        }
-    }
 }
 
 impl NetView {
@@ -488,10 +471,10 @@ impl NetView {
         })
     }
 
-    /// The star of an unrouted selected net, when the toggle shows it.
+    /// The star of an unrouted selected net, when the Fly-lines row (`fly`) shows it.
     #[must_use]
-    pub fn star(&self) -> Option<Star> {
-        if self.mode == FlyMode::Off || !self.show_fly || !self.unrouted() {
+    pub fn star(&self, fly: bool) -> Option<Star> {
+        if self.mode == FlyMode::Off || !fly || !self.unrouted() {
             return None;
         }
         let pins = &self.net.as_ref()?.pins.as_ref()?.pins;
@@ -523,8 +506,8 @@ impl NetView {
 
     /// The lines of a selected instance and the legend of its nets, when the toggle shows them.
     #[must_use]
-    pub fn instance_plan(&self) -> Option<InstancePlan> {
-        if self.mode == FlyMode::Off || !self.show_fly {
+    pub fn instance_plan(&self, fly: bool) -> Option<InstancePlan> {
+        if self.mode == FlyMode::Off || !fly {
             return None;
         }
         let conns = self.inst.as_ref()?.conns.as_ref()?;
@@ -1196,9 +1179,8 @@ mod tests {
         let _ = v.select(CID, "instance", 3);
         assert!(v.apply_connections(CID, CID, 3, vec![], true));
         assert_eq!(v.cut_text(), Some("Pins cut"));
-        assert!(v.instance_plan().is_some());
-        v.show_fly = false;
-        assert!(v.instance_plan().is_none());
+        assert!(v.instance_plan(true).is_some());
+        assert!(v.instance_plan(false).is_none());
         assert!(v.conns().is_some(), "the table stays");
     }
 
@@ -1329,14 +1311,14 @@ mod tests {
             cut: false,
         };
         assert!(v.apply_points(CID, CID, 1, pins));
-        assert!(v.star().is_none(), "the wiring has not been read yet");
+        assert!(v.star(true).is_none(), "the wiring has not been read yet");
         assert!(v.apply_shapes(CID, CID, 1, None, &[], false));
-        let s = v.star().unwrap();
+        let s = v.star(true).unwrap();
         assert_eq!(s.to, vec![[10, 0], [100, 0]]);
         assert_eq!((s.more, s.bbox), (0, None));
         // Off: nothing.
         let _ = v.set_mode(FlyMode::Off);
-        assert!(v.star().is_none());
+        assert!(v.star(true).is_none());
 
         let mut pins = vec![pin(Some([0, 0]), Dir::Driver)];
         for i in 1..=20 {
@@ -1364,7 +1346,7 @@ mod tests {
             },
         );
         let _ = v.apply_shapes(CID, CID, 1, None, &items, false);
-        assert!(!v.unrouted() && v.star().is_none());
+        assert!(!v.unrouted() && v.star(true).is_none());
         assert!(
             star(
                 &[pin(Some([0, 0]), Dir::Load), pin(Some([1, 1]), Dir::Load)],

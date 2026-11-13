@@ -193,8 +193,6 @@ pub struct Timing {
     path_key: Option<(ListKey, usize)>,
     /// The selected point of the path (index in `points`).
     pub point: Option<usize>,
-    /// The path is drawn on the canvas.
-    pub show: bool,
     /// A click on the canvas picks the nearest point of the path.
     pub pick: bool,
     /// Which sections of the inspector are folded and whether the middle is open.
@@ -240,7 +238,6 @@ impl Timing {
             path: None,
             path_key: None,
             point: None,
-            show: true,
             pick: false,
             layout: path::Layout::default(),
             hold: false,
@@ -262,7 +259,6 @@ impl Timing {
         fresh.check = self.check;
         fresh.filter = self.filter.clone();
         fresh.edit = self.edit.clone();
-        fresh.show = self.show;
         fresh.pick = self.pick;
         fresh.scale = self.scale;
         fresh.last_touch = self.last_touch;

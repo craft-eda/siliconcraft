@@ -123,7 +123,7 @@ pub fn marker_at(
     p: Pos2,
     draws: &[crate::tiles::Draw],
 ) -> Option<(u32, sc_tiles::drc::Marker)> {
-    let hidden = c.drc.hidden.clone();
+    let proj = c.proj.clone();
     let mut best: Option<(f32, u32, sc_tiles::drc::Marker)> = None;
     for dr in draws.iter().filter(|x| x.group == crate::tiles::DRC_GROUP) {
         let Some(l) = c.core.loaded(dr.group, dr.source) else {
@@ -131,7 +131,8 @@ pub fn marker_at(
         };
         let Some(t) = &l.drc else { continue };
         for m in &t.markers {
-            if hidden.contains(sc_tiles::drc::RULES[usize::from(m.rule).min(18)]) {
+            // A rule that is off is not drawn; one that is not selectable is drawn and ignored.
+            if !proj.marker_pickable(sc_tiles::drc::RULES[usize::from(m.rule).min(18)]) {
                 continue;
             }
             let Some(b) = crate::canvas::rect_of(rect, &c.cam, m.rect) else {

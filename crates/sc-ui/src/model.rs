@@ -171,36 +171,18 @@ pub struct Connected {
     pub fitted: bool,
     /// The camera move that is on its way (every "zoom to" goes through [`Connected::zoom_to`]).
     pub tween: Option<crate::kit::motion::CameraTween>,
-    /// Enabled layers in paint order.
-    pub mask: [bool; crate::tiles::gpu::SLOTS],
-    /// The technology layers that are shown (groups of tiles), by index. The placement layers
-    /// are always shown; a technology layer is fetched only when it is on.
-    pub tech_on: std::collections::BTreeSet<u16>,
-    /// The kinds switched off on a technology layer; they stay fetched but are not drawn or
-    /// picked.
-    pub tech_off: std::collections::BTreeSet<(u16, sc_tiles::Kind)>,
-    /// Regular wiring and its vias are drawn and picked (on top of the layer switches).
-    pub classes: crate::tiles::Classes,
     /// The rectangle of the zoom tool while it is dragged, as two screen points.
     pub zoom_drag: Option<[egui::Pos2; 2]>,
     /// The rulers on the canvas (view state, not saved).
     pub rulers: crate::ruler::Rulers,
-    /// The technology layers whose fill is dense dots (a per-layer option).
-    pub dense_dots: std::collections::BTreeSet<u16>,
     /// The state of the Layers tab: the one source of what is drawn, fetched and picked.
     pub layers: crate::layers::LayerState,
     /// What the state projects (`apply_layers`); `visibility()` and the mirrors below read it.
     pub proj: crate::layers::Projection,
-    /// The value of `timing.show` the last projection set, to see a change made elsewhere.
-    path_mirror: bool,
     /// The technology catalog of the archive on screen, for the style of the canvas.
     pub catalog: Vec<crate::view_style::TechnologyLayer>,
     /// Notes about the technology table of the archive on screen (a fallback look of a layer).
     pub table_notes: Vec<String>,
-    /// Draw instance names at the finest level.
-    pub labels: bool,
-    /// Draw macro names at every level where they fit.
-    pub macro_labels: bool,
     /// The last thing picked.
     pub pick: Option<Pick>,
     /// Its properties.
@@ -304,20 +286,12 @@ impl Connected {
             fit: cam,
             fitted: false,
             tween: None,
-            mask: [true; crate::tiles::gpu::SLOTS],
-            tech_on: std::collections::BTreeSet::new(),
-            tech_off: std::collections::BTreeSet::new(),
-            classes: crate::tiles::Classes::default(),
             rulers: crate::ruler::Rulers::default(),
             zoom_drag: None,
-            dense_dots: std::collections::BTreeSet::new(),
             layers: crate::layers::LayerState::new(&crate::layers::Inputs::from_meta(&meta)),
             proj: crate::layers::Projection::default(),
-            path_mirror: true,
             catalog: crate::view_style::catalog_of(&meta),
             table_notes: table_notes(&meta),
-            labels: true,
-            macro_labels: true,
             pick: None,
             props: None,
             highlight: None,
@@ -587,7 +561,16 @@ impl Connected {
 
     /// What the analyses know now, for the counts and kinds of the Analysis overlays rows.
     fn analyses(&self) -> crate::layers::Analyses {
+        use crate::kit::analysis::AnalysisState;
+        use crate::layers::Run;
+        let run = |s: &AnalysisState| match s {
+            AnalysisState::NotRun | AnalysisState::Unavailable(_) => Run::Idle,
+            AnalysisState::Running(_) => Run::Running,
+            AnalysisState::Failed(_) => Run::Failed,
+            AnalysisState::Ready { .. } | AnalysisState::Stale { .. } => Run::Done,
+        };
         crate::layers::Analyses {
+            drc_run: run(&self.drc.analysis(self.clock)),
             drc: self.drc.check.as_ref().map(|(_, c)| {
                 (c.violations, self.drc.state().and_then(|s| s.version), {
                     // Most first, the order of By rule.
@@ -600,6 +583,7 @@ impl Connected {
                 })
             }),
             path: self.timing.path.is_some(),
+            cts_run: run(&crate::ctree::view::status(self)),
             trees: self
                 .ctree
                 .trees
@@ -625,7 +609,7 @@ impl Connected {
     /// that are known while the layer is on and not all are, and whether all are. The work is
     /// the tiles of the view times the layers, not the size of the design.
     fn layer_tiles(&mut self) {
-        let states: Vec<(String, Option<u8>, bool)> = self
+        let states: Vec<(String, Option<u8>, bool, u64)> = self
             .layers
             .group(crate::layers::GroupId::Technology)
             .items
@@ -636,49 +620,31 @@ impl Connected {
                     let done = need > 0 && have >= need;
                     let load = (self.layers.drawn(i) && need > 0 && !done)
                         .then(|| u8::try_from(have * 100 / need).unwrap_or(100));
-                    Some((i.id.clone(), load, done))
+                    Some((i.id.clone(), load, done, self.core.group_cache_bytes(g)))
                 }
                 _ => None,
             })
             .collect();
-        for (id, load, done) in states {
+        for (id, load, done, held) in states {
             if let Some(i) = self.layers.item_mut(&id) {
                 i.load = load;
                 i.cached = done;
+                i.held = held;
             }
         }
     }
 
     /// Projects the state of the Layers tab onto what the canvas, the fetcher, picking and the
-    /// analyses read. Call it once per frame and after a change of the state. A path switched
-    /// on or off in the Path Inspector is taken into the state first.
+    /// analyses read (`proj`). Call it once per frame and after a change of the state. The
+    /// analyses keep two inputs that only this function sets: the marker layer of the rule check
+    /// and the trees of the clock tree layer that are off.
     pub fn apply_layers(&mut self) {
-        if self.timing.show != self.path_mirror
-            && let Some(i) = self.layers.item_mut("an.path")
-        {
-            i.v = self.timing.show;
-        }
         let a = self.analyses();
         self.layers.sync_analyses(&a);
         self.layer_tiles();
         let p = self.layers.project();
-        self.mask = p.mask;
-        self.tech_on = p.tech_on.clone();
-        self.tech_off = p.tech_off.clone();
-        self.classes = crate::tiles::Classes {
-            signal: p.classes.signal,
-            power: p.classes.power,
-            obstructions: p.classes.obstructions,
-        };
-        self.dense_dots = p.dense_dots.clone();
-        self.labels = p.instance_names;
-        self.macro_labels = p.macro_names;
-        self.links.show_net = p.net;
-        self.links.show_fly = p.fly;
         self.drc.layer_on = p.drc;
-        self.drc.hidden = p.drc_off_rules.clone();
-        self.timing.show = p.path;
-        self.path_mirror = p.path;
+        self.drc.hidden.clone_from(&p.drc_off_rules);
         self.ctree.show_sinks = p.sinks;
         if let Some(trees) = &self.ctree.trees {
             self.ctree.hidden = trees

@@ -130,8 +130,10 @@ pub struct Item {
     pub bytes: Option<u64>,
     /// Tile loading in percent, while tiles arrive.
     pub load: Option<u8>,
-    /// All tiles of the layer are in the cache.
+    /// All tiles of the layer in view are in the cache.
     pub cached: bool,
+    /// The bytes the tile cache holds for the layer now.
+    pub held: u64,
 }
 
 impl Item {
@@ -158,6 +160,7 @@ impl Item {
             bytes: None,
             load: None,
             cached: false,
+            held: 0,
         }
     }
 }
@@ -234,7 +237,7 @@ pub struct LayerState {
     pub cur: Option<String>,
     /// The anchor of a Shift range.
     pub anchor: Option<String>,
-    /// Instance names at the finest level (kind of Labels).
+    /// The panel is drawn in the wide variant (a dock of 600 points or more).
     pub wide: bool,
 }
 
@@ -300,7 +303,7 @@ impl LayerState {
                     key: String::new(),
                     kind: None,
                     name: "Instance names".into(),
-                    v: false,
+                    v: true,
                     s: false,
                     pick: false,
                     count: Count::Text("finest level".into()),
@@ -312,7 +315,10 @@ impl LayerState {
                     v: true,
                     s: false,
                     pick: false,
-                    count: Count::None,
+                    count: match inputs.place.iter().find(|(k, _)| *k == Kind::Macros) {
+                        Some((_, Some(n))) => Count::N(*n),
+                        _ => Count::None,
+                    },
                 },
             ];
             v.push(labels);
@@ -454,20 +460,29 @@ impl LayerState {
         self.drawn(it) && it.pick && it.s
     }
 
-    /// What the pointer can pick now, for the status bar: the names of the rows that are drawn,
-    /// selectable and able to be picked, in the order of the panel (`Picks: met2, via2, markers`).
+    /// What the pointer can pick now, for the status bar: the names, in lower case, of the rows
+    /// that are drawn, selectable and able to be picked, in the order of the panel. An analysis
+    /// that has not run (or has no path) picks nothing, so it is left out.
     #[must_use]
     pub fn picks(&self) -> Vec<String> {
         self.groups
             .iter()
             .flat_map(|g| &g.items)
             .filter(|i| self.pickable(i))
+            .filter(|i| {
+                !matches!(i.count, Count::NotRun) && i.count != Count::Text("no path".into())
+            })
             .map(|i| match i.what {
                 What::Drc => "markers".to_owned(),
-                What::Place(_) => i.name.to_lowercase(),
-                _ => i.name.clone(),
+                _ => i.name.to_lowercase(),
             })
             .collect()
+    }
+
+    /// The preset to mark: none while a row is soloed (the state shown is not the preset's).
+    #[must_use]
+    pub fn active_preset(&self) -> Option<&str> {
+        self.preset.as_deref().filter(|_| self.solo.is_none())
     }
 
     // ---- gestures ----
@@ -610,8 +625,8 @@ impl LayerState {
 
     // ---- number keys ----
 
-    /// The key `n` (1 to 10) toggles the metal at that place of the stack and the cut above it;
-    /// with Alt it is a solo of the metal. Returns false when no metal has the key.
+    /// The key `n` (1 to 10) toggles the metal at that place of the stack; with Alt it is a solo
+    /// of the metal. The cut above it is not touched. Returns false when no metal has the key.
     pub fn key(&mut self, n: u8, alt: bool) -> bool {
         let tech = &self.group(GroupId::Technology).items;
         let Some(pos) = tech.iter().position(|i| i.key == Some(n)) else {
@@ -622,16 +637,9 @@ impl LayerState {
             self.solo_toggle(&id);
             return true;
         }
-        let cut = tech
-            .get(pos + 1)
-            .filter(|i| i.cut && i.below == Some(group_of(&tech[pos])))
-            .map(|i| i.id.clone());
         self.restore();
         let now = !self.item(&id).is_some_and(|i| i.v);
         self.set(&id, Col::Visible, now);
-        if let Some(c) = cut {
-            self.set(&c, Col::Visible, now);
-        }
         self.cur = Some(id);
         self.touched();
         true
@@ -686,13 +694,6 @@ impl LayerState {
     }
 }
 
-fn group_of(i: &Item) -> u16 {
-    match i.what {
-        What::Tech(g) => g,
-        _ => u16::MAX,
-    }
-}
-
 /// The title of a kind on a layer.
 #[must_use]
 pub fn kind_title(kind: Kind, cut: bool) -> &'static str {
@@ -729,7 +730,7 @@ impl Inputs {
                 let i = usize::from(g);
                 let cut = meta.tech_cut.get(i).copied().unwrap_or(false);
                 let rank = metals.iter().position(|m| *m == i);
-                let kinds = layer_kinds(meta, g, cut);
+                let kinds = layer_kinds(cut);
                 TechIn {
                     group: g,
                     name: meta.tech.get(i).cloned().unwrap_or_else(|| format!("L{g}")),
@@ -747,10 +748,7 @@ impl Inputs {
                         .then(|| metals.iter().rev().find(|m| **m < i).copied())
                         .flatten()
                         .and_then(|m| u16::try_from(m).ok()),
-                    kinds: kinds
-                        .into_iter()
-                        .map(|k| (k, meta.kind_count(g, k)))
-                        .collect(),
+                    kinds: kinds.iter().map(|k| (*k, meta.kind_count(g, *k))).collect(),
                     bytes: meta.group_bytes(g),
                 }
             })
@@ -770,39 +768,53 @@ impl Inputs {
     }
 }
 
-/// The kinds with content on a layer, in the order of the panel: Pins, Wires, Obstructions on a
-/// metal; Vias and Obstructions on a cut. Special wiring and special vias count with the regular
-/// kind.
-fn layer_kinds(meta: &crate::tiles::ClientMeta, g: u16, cut: bool) -> Vec<Kind> {
-    let has = |k: Kind| {
-        meta.tech_kinds.contains(&(g, k))
-            || match k {
-                Kind::Wires => meta.tech_kinds.contains(&(g, Kind::SpecialWires)),
-                Kind::Vias => meta.tech_kinds.contains(&(g, Kind::SpecialVias)),
-                _ => false,
-            }
-    };
-    let order: &[Kind] = if cut {
+/// The kinds a layer lists, in the order of the panel: Pins, Wires, Obstructions on a metal;
+/// Vias and Obstructions on a cut. A kind without shapes is listed with a count of 0.
+fn layer_kinds(cut: bool) -> &'static [Kind] {
+    if cut {
         &[Kind::Vias, Kind::Obstructions]
     } else {
         &[Kind::Pins, Kind::Wires, Kind::Obstructions]
-    };
-    order.iter().copied().filter(|k| has(*k)).collect()
+    }
 }
 
 /// The rule check: violations, version and the rules `(short name, title, count)`.
 pub type DrcIn = (u64, Option<u64>, Vec<(String, String, u64)>);
 
+/// How far an analysis is, for the count of its row.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Run {
+    /// No result and none on its way ("not run").
+    #[default]
+    Idle,
+    Running,
+    Failed,
+    /// A result exists (current or older); its data may still be on its way.
+    Done,
+}
+
 /// What the analyses know, for the rows of the Analysis overlays group.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Analyses {
-    /// The rule check: its violations, version and the rules `(short name, title, count)`;
-    /// `None` when it has not run.
+    pub drc_run: Run,
+    /// The rule check: its violations, version and the rules `(short name, title, count)`.
     pub drc: Option<DrcIn>,
     /// A path is selected.
     pub path: bool,
-    /// The clock trees `(number, name)` and the number of the selected one; `None` when not run.
+    pub cts_run: Run,
+    /// The clock trees `(number, name)` and the number of the selected one.
     pub trees: Option<(Vec<(u32, String)>, u32)>,
+}
+
+/// The count text of an analysis row that has no data (yet): "not run", "running", "failed", or
+/// nothing while the data of a result is on its way.
+fn run_count(run: Run) -> Count {
+    match run {
+        Run::Idle => Count::NotRun,
+        Run::Running => Count::Text("running".into()),
+        Run::Failed => Count::Text("failed".into()),
+        Run::Done => Count::None,
+    }
 }
 
 impl LayerState {
@@ -811,13 +823,8 @@ impl LayerState {
     pub fn sync_analyses(&mut self, a: &Analyses) {
         let keep = |old: &[Sub], key: &str| old.iter().find(|s| s.key == key).map(|s| (s.v, s.s));
         if let Some(i) = self.item_mut("an.drc") {
-            match &a.drc {
-                None => {
-                    i.count = Count::NotRun;
-                    i.tag.clear();
-                    i.subs.clear();
-                }
-                Some((total, version, rules)) => {
+            match (&a.drc, a.drc_run) {
+                (Some((total, version, rules)), Run::Done) => {
                     i.count = Count::N(*total);
                     i.tag = version.map_or_else(String::new, |v| format!("v{v}"));
                     let old = std::mem::take(&mut i.subs);
@@ -837,25 +844,23 @@ impl LayerState {
                         })
                         .collect();
                 }
+                (_, run) => {
+                    i.count = run_count(run);
+                    i.tag.clear();
+                    if run == Run::Idle {
+                        i.subs.clear();
+                    }
+                }
             }
         }
         if let Some(i) = self.item_mut("an.path") {
-            i.count = if a.path {
-                Count::Text("selected".into())
-            } else {
-                Count::NotRun
-            };
+            i.count = Count::Text(if a.path { "selected" } else { "no path" }.into());
         }
         if let Some(i) = self.item_mut("an.cts") {
-            match &a.trees {
-                None => {
-                    i.count = Count::NotRun;
-                    i.subs.clear();
-                }
-                Some((trees, selected)) => {
+            match (&a.trees, a.cts_run) {
+                (Some((trees, selected)), Run::Done) => {
                     i.count = Count::N(trees.len() as u64);
                     let old = std::mem::take(&mut i.subs);
-                    let first = old.is_empty();
                     i.subs = trees
                         .iter()
                         .map(|(t, name)| {
@@ -882,7 +887,12 @@ impl LayerState {
                         pick: true,
                         count: Count::None,
                     });
-                    let _ = first;
+                }
+                (_, run) => {
+                    i.count = run_count(run);
+                    if run == Run::Idle {
+                        i.subs.clear();
+                    }
                 }
             }
         }

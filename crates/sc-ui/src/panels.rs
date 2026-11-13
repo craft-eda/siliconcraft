@@ -436,7 +436,7 @@ fn connectivity(ui: &mut egui::Ui, c: &mut Connected) {
                         value: length_text(l.length, dbu),
                         fraction: crate::kit::bars::bar_fraction(l.length, max),
                         color: tech.technology(u32::from(l.layer)).stroke.color,
-                        off: !c.tech_on.contains(&l.layer),
+                        off: !c.proj.tech_on.contains(&l.layer),
                     })
                     .collect();
                 crate::kit::bars::bar_list(ui, &rows);
@@ -626,16 +626,26 @@ fn console(ui: &mut egui::Ui, c: &mut Connected, presets: &crate::layers::SavedP
             }
         });
     ui.horizontal(|ui| {
-        let r = ui.add_enabled(
-            live,
+        let r = ui.add(
             singleline(&mut c.console)
-                .hint_text("command-id {\"param\": 1}, undo, redo, cancel")
+                .hint_text("command-id {\"param\": 1}, undo, redo, cancel, layers.preset(\"name\")")
                 .desired_width(ui.available_width() - 110.0),
         );
-        let run = ui.add_enabled(live, egui::Button::new("Run")).clicked()
+        // The forms of the Layers tab run in the window: they do not need a live server.
+        let local = crate::layers::is_layers_line(&c.console);
+        let run = ui
+            .add_enabled(live || local, egui::Button::new("Run"))
+            .clicked()
             || (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
         if run {
-            c.run_console(presets);
+            if live || local {
+                c.run_console(presets);
+            } else if !c.console.trim().is_empty() {
+                c.output.push(format!("> {}", c.console.trim()));
+                c.output
+                    .push("This server is read-only: start it with --live to run commands.".into());
+                c.console.clear();
+            }
             r.request_focus();
         }
         if ui.add_enabled(live, egui::Button::new("Undo")).clicked() {
@@ -1034,8 +1044,10 @@ mod tests {
     #[test]
     fn obstructions_off_hides_obstructions_only() {
         // The switch is off by default, in the state of the panel and not in the test helper.
-        assert!(!crate::tiles::Classes::default().obstructions);
-        assert!(crate::tiles::Classes::default().signal && crate::tiles::Classes::default().power);
+        assert!(!crate::layers::Classes::default().obstructions);
+        assert!(
+            crate::layers::Classes::default().signal && crate::layers::Classes::default().power
+        );
         let mut v = vis(&[0], &[]);
         assert!(v.shows(0, Kind::Obstructions));
         v.obstructions = false;

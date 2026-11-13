@@ -19,19 +19,43 @@ pub struct ByteLru<K, V> {
     map: HashMap<K, (V, usize, u64)>,
     /// Pairs of tick and key, oldest first; a pair is current when the entry has that tick.
     queue: VecDeque<(u64, K)>,
+    /// The class of a key (for the bytes per class) and the bytes held per class.
+    class_of: fn(&K) -> u64,
+    by_class: HashMap<u64, usize>,
 }
 
 impl<K: Hash + Eq + Copy, V> ByteLru<K, V> {
     /// An empty cache of at most `cap` bytes.
     #[must_use]
+    #[cfg(test)]
     pub fn new(cap: usize) -> Self {
+        Self::with_class(cap, |_| 0)
+    }
+
+    /// An empty cache that also counts the bytes held per class of key (`class_of`), in constant
+    /// work per insert and eviction.
+    #[must_use]
+    pub fn with_class(cap: usize, class_of: fn(&K) -> u64) -> Self {
         Self {
             cap,
             used: 0,
             tick: 0,
             map: HashMap::new(),
             queue: VecDeque::new(),
+            class_of,
+            by_class: HashMap::new(),
         }
+    }
+
+    /// The bytes held by the keys of `class`.
+    #[must_use]
+    pub fn class_bytes(&self, class: u64) -> usize {
+        self.by_class.get(&class).copied().unwrap_or(0)
+    }
+
+    fn account(&mut self, key: &K, add: usize, sub: usize) {
+        let e = self.by_class.entry((self.class_of)(key)).or_insert(0);
+        *e = (*e + add).saturating_sub(sub);
     }
 
     /// Adds or replaces `key`. Evicts least recently used entries (never the new one, never one
@@ -39,10 +63,13 @@ impl<K: Hash + Eq + Copy, V> ByteLru<K, V> {
     /// holds more than its cap while `keep` alone is larger than it. Returns the evicted keys.
     pub fn insert(&mut self, key: K, value: V, bytes: usize, keep: &HashSet<K>) -> Vec<K> {
         self.tick += 1;
-        if let Some((_, old, _)) = self.map.insert(key, (value, bytes, self.tick)) {
-            self.used -= old;
-        }
+        let old = self
+            .map
+            .insert(key, (value, bytes, self.tick))
+            .map_or(0, |(_, old, _)| old);
+        self.used -= old;
         self.used += bytes;
+        self.account(&key, bytes, old);
         if self.queue.len() > 2 * self.map.len() + 16 {
             self.compact();
         }
@@ -72,6 +99,7 @@ impl<K: Hash + Eq + Copy, V> ByteLru<K, V> {
             }
             if let Some((_, b, _)) = self.map.remove(&k) {
                 self.used -= b;
+                self.account(&k, 0, b);
             }
             evicted.push(k);
         }
@@ -118,6 +146,7 @@ impl<K: Hash + Eq + Copy, V> ByteLru<K, V> {
         match self.map.remove(key) {
             Some((_, b, _)) => {
                 self.used -= b;
+                self.account(key, 0, b);
                 true
             }
             None => false,

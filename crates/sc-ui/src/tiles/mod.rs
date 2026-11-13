@@ -348,7 +348,7 @@ impl Pyramid {
     fn new(meta: ClientMeta, fetcher: Fetcher, cap: usize) -> Pyramid {
         Pyramid {
             meta,
-            cache: ByteLru::new(cap),
+            cache: ByteLru::with_class(cap, |k: &Key| u64::from(k.0)),
             keep: HashSet::new(),
             last_needed: Vec::new(),
             seen_level: HashMap::new(),
@@ -777,6 +777,12 @@ impl Core {
             .collect()
     }
 
+    /// The bytes the tile cache on screen really holds for group `group`.
+    #[must_use]
+    pub fn group_cache_bytes(&self, group: u16) -> u64 {
+        self.active.cache.class_bytes(u64::from(group)) as u64
+    }
+
     /// The tiles of `groups` that the view of the last plan needs, and how many of them the cache
     /// knows (decoded or known empty). The first is `groups.len()` times the tiles of the view.
     #[must_use]
@@ -1014,27 +1020,6 @@ fn switch_slot(kind: Kind) -> Option<usize> {
     }
 }
 
-/// The two wiring classes: regular wiring and special wiring, with their vias.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Classes {
-    /// Regular wiring is drawn and picked.
-    pub signal: bool,
-    /// Special wiring is drawn and picked.
-    pub power: bool,
-    /// The obstructions of the layers are drawn; off by default.
-    pub obstructions: bool,
-}
-
-impl Default for Classes {
-    fn default() -> Self {
-        Self {
-            signal: true,
-            power: true,
-            obstructions: false,
-        }
-    }
-}
-
 /// What is switched on: the drawn kinds, the technology layers (groups of tiles) and, per
 /// technology layer, the kinds that are switched off. It decides what is drawn and what is picked;
 /// only the layers decide what is fetched.
@@ -1081,7 +1066,7 @@ impl Visibility {
             true
         };
         class
-            && switch_slot(kind).is_some_and(|s| self.mask[s])
+            && (owned_by_layer(group, kind) || switch_slot(kind).is_some_and(|s| self.mask[s]))
             && (group == sc_tiles::PLACEMENT
                 || (self.tech_on.contains(&group)
                     && !self.tech_off.contains(&(group, sub_kind(regular)))))
@@ -1101,13 +1086,20 @@ impl Visibility {
     #[must_use]
     pub fn pickable(&self, group: u16, kind: Kind) -> bool {
         self.shows(group, kind)
-            && switch_slot(kind).is_some_and(|s| self.pick_mask[s])
+            && (owned_by_layer(group, kind) || switch_slot(kind).is_some_and(|s| self.pick_mask[s]))
             && (group == sc_tiles::PLACEMENT
                 || (!self.unpick.contains(&group)
                     && !self
                         .unpick_kinds
                         .contains(&(group, sub_kind(kind.regular())))))
     }
+}
+
+/// A cell pin shape on a technology layer is drawn and picked by the Pins kind of that layer; the
+/// Placement row Pins decides only the pin shapes of the placement group. (The I/O pins keep their
+/// Placement row: a layer has no kind of its own for them.)
+fn owned_by_layer(group: u16, kind: Kind) -> bool {
+    group != sc_tiles::PLACEMENT && kind == Kind::Pins
 }
 
 /// The switch of a kind on a technology layer: the enclosures of a via follow the vias.

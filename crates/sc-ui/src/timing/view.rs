@@ -508,16 +508,14 @@ fn toolbar_left(ui: &mut Ui, c: &mut Connected) {
     {
         c.timing.pick = !c.timing.pick;
     }
-    if icon_button(
-        ui,
-        "eye",
-        "Show the path on the canvas",
-        c.timing.show,
-        true,
-    )
-    .clicked()
-    {
-        c.timing.show = !c.timing.show;
+    if icon_button(ui, "eye", "Show the path on the canvas", c.proj.path, true).clicked() {
+        // The one state of what is drawn is the Layers tab: this is its Timing path eye.
+        c.layers.click(
+            "an.path",
+            crate::layers::Col::Visible,
+            crate::layers::Mods2::default(),
+        );
+        c.apply_layers();
     }
     let have = c.timing.path.as_ref().and_then(|p| path::bbox(&p.points));
     if icon_button(ui, "maximize-2", "Zoom to the path", false, have.is_some()).clicked()
@@ -982,7 +980,7 @@ pub fn histogram_panel(ui: &mut Ui, c: &mut Connected) {
 
 /// The selected path, when it is shown.
 pub(crate) fn drawn(c: &Connected) -> Option<&super::PathFull> {
-    c.timing.path.as_ref().filter(|_| c.timing.show)
+    c.timing.path.as_ref().filter(|_| c.proj.path)
 }
 
 /// How much of the canvas colour covers the layout while a path is shown.
@@ -996,7 +994,7 @@ pub fn under(
     c: &Connected,
     style: &crate::view_style::OverlayStyle,
 ) {
-    if drawn(c).is_none() || (c.links.show_net && c.links.net.is_some()) {
+    if drawn(c).is_none() || (c.proj.net && c.links.net.is_some()) {
         return;
     }
     kit::overlay::Overlay::new(painter, *style).dim(rect, DIM);
@@ -1043,7 +1041,7 @@ pub fn over(
 /// A click on the canvas in the "Select" mode: the nearest point of the path within a few
 /// points becomes the selected one. True when it took the click.
 pub fn pick(c: &mut Connected, rect: Rect, at: Pos2) -> bool {
-    if !c.timing.pick {
+    if !c.timing.pick || !c.proj.path_pickable() {
         return false;
     }
     let Some(p) = drawn(c) else { return false };

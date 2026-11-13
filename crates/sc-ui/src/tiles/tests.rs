@@ -197,6 +197,32 @@ fn core(cap: usize) -> Core {
 }
 
 #[test]
+fn the_cache_counts_the_bytes_of_each_class_through_insert_replace_evict_and_remove() {
+    // The class of a key is its first part (the group of a tile).
+    let mut c: ByteLru<(u16, u8), ()> = ByteLru::with_class(100, |k| u64::from(k.0));
+    let none = HashSet::new();
+    c.insert((1, 0), (), 30, &none);
+    c.insert((2, 0), (), 20, &none);
+    c.insert((1, 1), (), 10, &none);
+    assert_eq!(
+        (c.class_bytes(1), c.class_bytes(2), c.class_bytes(3)),
+        (40, 20, 0)
+    );
+    // A replaced entry counts once, with its new size.
+    c.insert((1, 0), (), 50, &none);
+    assert_eq!(c.class_bytes(1), 60);
+    // An eviction takes the bytes of the oldest entry: (2, 0) is the oldest.
+    let ev = c.insert((3, 0), (), 40, &none);
+    assert_eq!(ev, vec![(2, 0)]);
+    assert_eq!((c.class_bytes(2), c.class_bytes(3), c.used()), (0, 40, 100));
+    assert!(c.remove(&(1, 1)));
+    assert_eq!((c.class_bytes(1), c.used()), (50, 90));
+    // The classes always add up to the total.
+    let sum: usize = (0..4).map(|k| c.class_bytes(k)).sum();
+    assert_eq!(sum, c.used());
+}
+
+#[test]
 fn cache_evicts_by_bytes_lru() {
     let mut c: ByteLru<u32, &str> = ByteLru::new(100);
     assert_eq!(c.insert(1, "a", 40, &HashSet::new()), Vec::<u32>::new());

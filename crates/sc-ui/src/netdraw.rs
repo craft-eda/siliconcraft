@@ -45,7 +45,7 @@ pub fn under(painter: &Painter, rect: Rect, c: &Connected, style: &OverlayStyle)
     let Some(n) = &c.links.net else {
         return;
     };
-    if !c.links.show_net {
+    if !c.proj.net {
         return;
     }
     painter.rect_filled(rect, 0.0, style.back.gamma_multiply(DIM));
@@ -62,7 +62,7 @@ pub fn under(painter: &Painter, rect: Rect, c: &Connected, style: &OverlayStyle)
         if r.height() < 1.5 {
             r = Rect::from_center_size(r.center(), egui::vec2(r.width(), 1.5));
         }
-        let strength = if c.tech_on.contains(&sh.layer) {
+        let strength = if c.proj.tech_on.contains(&sh.layer) {
             1.0
         } else {
             OFF_LAYER
@@ -139,7 +139,7 @@ fn labels(ov: &Overlay, rect: Rect, cands: &[(Pos2, String, Option<egui::Color32
 pub fn over(painter: &Painter, rect: Rect, c: &Connected, style: OverlayStyle) {
     let ov = Overlay::new(painter, style);
     let mut names: Vec<(Pos2, String, Option<egui::Color32>)> = Vec::new();
-    if c.links.show_net
+    if c.proj.net
         && let Some(n) = &c.links.net
         && let Some(p) = &n.pins
     {
@@ -177,7 +177,7 @@ pub fn over(painter: &Painter, rect: Rect, c: &Connected, style: OverlayStyle) {
         let w = ov.badge(badge_at, text, Some(style.alert));
         badge_at.x += w + 6.0;
     }
-    if let Some(star) = c.links.star() {
+    if let Some(star) = c.links.star(c.proj.fly) {
         let from = at(rect, c, star.from);
         for t in &star.to {
             ov.fly_line(from, at(rect, c, *t), None);
@@ -199,7 +199,7 @@ pub fn over(painter: &Painter, rect: Rect, c: &Connected, style: OverlayStyle) {
             }
         }
     }
-    if let Some(plan) = c.links.instance_plan() {
+    if let Some(plan) = c.links.instance_plan(c.proj.fly) {
         for l in &plan.lines {
             let color = ov.net_color(net_slot(l.net));
             ov.fly_line(at(rect, c, l.from), at(rect, c, l.to), Some(color));

@@ -234,25 +234,29 @@ pub fn tech_style(kind: Kind, g: &sc_render::GeometryStyle, hatch: f32) -> Layer
 /// slots of the technology kinds are not used for the placement group.
 #[must_use]
 pub fn placement_styles(style: &sc_render::RenderStyle) -> [LayerStyle; SLOTS] {
-    use sc_render::{FillPattern, ObjectRole};
+    use sc_render::FillPattern;
     let tint = |g: sc_render::GeometryStyle, alpha: f32| sc_render::GeometryStyle {
         fill: g.stroke.color.gamma_multiply(alpha),
         ..g
     };
-    let rows = layer(&style.object(ObjectRole::Row), 3.0);
+    let role = |k: sc_tiles::Kind| crate::view_style::placement_role(k);
+    let rows = layer(&style.object(role(sc_tiles::Kind::Rows)), 3.0);
     let blockage = {
-        let g = style.object(ObjectRole::Bound);
+        let g = style.object(role(sc_tiles::Kind::Blockages));
         sc_render::GeometryStyle {
             pattern: FillPattern::ReverseDiagonal,
             pattern_color: g.stroke.color,
             ..tint(g, 0.2)
         }
     };
-    let instances = layer(&tint(style.object(ObjectRole::Cell), 0.18), 1.0);
+    let instances = layer(
+        &tint(style.object(role(sc_tiles::Kind::Instances)), 0.18),
+        1.0,
+    );
     // A macro is opaque: its fill is the canvas colour at full alpha, so nothing below shows.
-    let macros = layer(&style.object(ObjectRole::Block), 1.0);
-    let pins = solid(&style.object(ObjectRole::Macro), 4.0);
-    let io = solid(&style.object(ObjectRole::Timing), 4.0);
+    let macros = layer(&style.object(role(sc_tiles::Kind::Macros)), 1.0);
+    let pins = solid(&style.object(role(sc_tiles::Kind::Pins)), 4.0);
+    let io = solid(&style.object(role(sc_tiles::Kind::IoPins)), 4.0);
     let unused = layer(&style.unknown, 1.0);
     [
         rows,

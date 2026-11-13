@@ -152,6 +152,16 @@ pub fn zoom_text(scale: f64, fit_scale: f64) -> String {
     }
 }
 
+/// Escape brings back the state before a solo, unless a text field has the keyboard or has just
+/// had it (the Escape was for the field, which clears itself with it).
+#[allow(
+    clippy::fn_params_excessive_bools,
+    reason = "four facts of one frame, named at the call"
+)]
+fn escape_ends_solo(solo: bool, typing: bool, escape: bool, filter_had_focus: bool) -> bool {
+    solo && escape && !typing && !filter_had_focus
+}
+
 /// The digit key pressed in `events` without a modifier or with Alone Alt (a solo) and not as a key
 /// repeat: 1 to 9, and 10 for `0`. Holding a key sends repeats, which must not flip the layers again.
 fn digit_in(events: &[egui::Event]) -> Option<(u8, bool)> {
@@ -686,10 +696,12 @@ pub fn show(
         c.apply_layers();
     }
     // Escape brings back the state before a solo, unless a text field has the keyboard.
-    if c.layers.solo.is_some()
-        && !ctx.egui_wants_keyboard_input()
-        && ctx.input(|i| i.key_pressed(egui::Key::Escape))
-    {
+    if escape_ends_solo(
+        c.layers.solo.is_some(),
+        ctx.egui_wants_keyboard_input(),
+        ctx.input(|i| i.key_pressed(egui::Key::Escape)),
+        crate::kit::layers::filter_had_focus(&ctx),
+    ) {
         c.layers.restore();
         c.apply_layers();
     }
@@ -714,7 +726,7 @@ pub fn show(
     // Tiles.
     let now = ctx.input(|i| i.time);
     c.core.poll(now);
-    let mut shown = shown_groups(&c.tech_on, &c.core.meta().groups);
+    let mut shown = shown_groups(&c.proj.tech_on, &c.core.meta().groups);
     // The clock tree layer is one more group of the same pipeline.
     let overlay_style = crate::view_style::overlay_style(&ctx);
     let ctree = crate::ctree::tilelayer::draw_params(&c.ctree, &overlay_style, ppp as f32);
@@ -840,7 +852,7 @@ pub fn show(
                 placement: placement_styles(&st),
                 tech: {
                     let mut tech = st.technologies.clone();
-                    crate::view_style::with_dense_dots(&mut tech, &c.dense_dots);
+                    crate::view_style::with_dense_dots(&mut tech, &c.proj.dense_dots);
                     crate::view_style::with_opacity(&mut tech, &c.proj.opacity);
                     tech
                 },
@@ -921,8 +933,8 @@ pub fn show(
     let _ = hud(ui, rect, c, overlay_style, plan.z);
     crate::netdraw::over(&painter, rect, c, overlay_style);
     crate::timing::view::over(&painter, rect, c, overlay_style);
-    let instance_names = c.labels && labels_active(plan.z, world.zmax, plan.sharp);
-    let macro_names = macro_names_shown(c.macro_labels, &c.mask);
+    let instance_names = c.proj.instance_names && labels_active(plan.z, world.zmax, plan.sharp);
+    let macro_names = macro_names_shown(c.proj.macro_names, &c.proj.mask);
     if instance_names || macro_names {
         labels(c, &painter, rect, &plan, instance_names, macro_names);
     }
@@ -952,7 +964,7 @@ pub fn show(
     state_banner(&painter, rect, c, &plan);
     if tool == Tool::Select
         && let Some(p) = resp.hover_pos()
-        && let Some(text) = unselectable_under(c, rect, p, ppp, &plan)
+        && let Some(text) = unselectable_tip(&ctx, c, rect, p, ppp, &plan)
     {
         let _ = resp.clone().on_hover_text(text);
     }
@@ -1368,6 +1380,29 @@ fn paint_label(painter: &egui::Painter, cand: &Candidate) {
 /// The tip of a layer that is drawn under the pointer and that picking ignores: `met1 under the
 /// pointer is not selectable`. Nothing is asked while every drawn layer is selectable, so the
 /// work is a lookup in the tiles under the pointer, only when the user has switched a layer off.
+/// [`unselectable_under`], asked again only when the pointer, what is selectable or the level
+/// changed since the last frame.
+fn unselectable_tip(
+    ctx: &egui::Context,
+    c: &mut Connected,
+    rect: Rect,
+    p: Pos2,
+    ppp: f64,
+    plan: &Plan,
+) -> Option<String> {
+    type Key = (Pos2, crate::tiles::Visibility, u8);
+    let key: Key = (p, c.visibility(), plan.z);
+    let id = egui::Id::unique("unselectable-tip");
+    if let Some((k, text)) = ctx.data(|d| d.get_temp::<(Key, Option<String>)>(id))
+        && k == key
+    {
+        return text;
+    }
+    let text = unselectable_under(c, rect, p, ppp, plan);
+    ctx.data_mut(|d| d.insert_temp(id, (key, text.clone())));
+    text
+}
+
 #[allow(
     clippy::many_single_char_names,
     clippy::cast_precision_loss,
@@ -1849,6 +1884,18 @@ mod label_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn escape_ends_a_solo_only_when_no_text_field_had_the_key() {
+        assert!(escape_ends_solo(true, false, true, false));
+        assert!(!escape_ends_solo(false, false, true, false), "no solo");
+        assert!(!escape_ends_solo(true, false, false, false), "no key");
+        assert!(!escape_ends_solo(true, true, true, false), "typing");
+        assert!(
+            !escape_ends_solo(true, false, true, true),
+            "the filter took it"
+        );
+    }
 
     #[test]
     fn the_scale_is_limited_by_half_the_fit_and_one_dbu_in_a_thousand_points() {

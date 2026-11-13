@@ -941,7 +941,6 @@ fn a_new_content_id_starts_the_timing_views_over() {
     t.apply(10.0, CID, paths_reply(&ask, 100, 0.0));
     t.select(3);
     t.check = Check::Hold;
-    t.show = false;
     t.sync_cid(CID);
     assert_eq!(t.rows.len(), 100, "the same content id keeps its rows");
     t.sync_cid("c2");
@@ -949,7 +948,6 @@ fn a_new_content_id_starts_the_timing_views_over() {
     assert!(t.state.is_none());
     // The user's choices stay.
     assert_eq!(t.check, Check::Hold);
-    assert!(!t.show);
     // The old view's answers no longer count.
     t.apply(11.0, "c2", paths_reply(&ask, 100, 0.0));
     assert!(t.rows.is_empty());
@@ -1298,7 +1296,7 @@ fn the_panels_and_the_canvas_draw_every_state_without_panicking() {
     // Hold, a bin selected, an empty histogram, a path without a capture side and with no place.
     c.timing.set_check(Check::Hold);
     c.timing.set_bin(Some(1));
-    c.timing.show = true;
+    set_path_shown(&mut c, true);
     draw(&mut c, 900.0);
     let mut hollow = path_from_register(2);
     hollow.capture = None;
@@ -1408,6 +1406,12 @@ fn the_canvas_plan_has_the_line_the_cell_boxes_and_the_labels() {
     );
 }
 
+/// Switches the Timing path row of the Layers tab, the one state of the path on the canvas.
+fn set_path_shown(c: &mut Connected, on: bool) {
+    c.layers.item_mut("an.path").unwrap().v = on;
+    c.apply_layers();
+}
+
 pub(crate) fn connected() -> (Connected, tempfile::TempDir, sc_server::testing::Running) {
     use sc_server::testing::{options, run_dir, start, write_checkpoint};
     let dir = tempfile::tempdir().unwrap();
@@ -1457,11 +1461,11 @@ fn the_overlay_is_drawn_for_a_shown_path_and_a_click_picks_the_nearest_point() {
     assert!(!view::pick(&mut c, rect, near));
     // Hidden: no plan, no picking.
     c.timing.pick = true;
-    c.timing.show = false;
+    set_path_shown(&mut c, false);
     assert!(view::plan_of(&c, rect).is_none());
     assert!(!view::pick(&mut c, rect, near));
     // The selected point is part of what is drawn.
-    c.timing.show = true;
+    set_path_shown(&mut c, true);
     c.timing.point = Some(3);
     let plan = view::plan_of(&c, rect).unwrap();
     assert_eq!(plan.selected, Some(pin(2)));
