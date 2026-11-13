@@ -629,7 +629,6 @@ fn collapse(per: &[Bounds]) -> Bounds {
         outputs: first.outputs.clone(),
         required: Vec::with_capacity(first.outputs.len() * k),
         load: Vec::with_capacity(first.outputs.len() * k),
-        drives: first.drives.clone(),
     };
     for i in 0..first.inputs.len() {
         b.arrival.extend(per.iter().map(|x| x.arrival[i]));

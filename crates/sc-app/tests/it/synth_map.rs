@@ -1380,279 +1380,37 @@ fn timer_rounds_with_a_scoped_map_is_syn0425() {
     );
 }
 
-// ---- the gain model ------------------------------------------------------------------------
+// ---- the removed gain mapper ---------------------------------------------------------------
 
-fn gain(c: &mut Ctx, g: Option<f64>) {
-    knob(c, "map.cost_model", KnobValue::Str("gain".into()));
-    if let Some(g) = g {
-        knob(c, "map.global_gain", KnobValue::Float(g));
-    }
-}
-
-fn codes(c: &mut Ctx) -> Vec<String> {
-    emitted(c)
-        .iter()
-        .map(|d| d.code().as_str().to_owned())
-        .collect()
-}
-
-/// The messages of the diagnostics with `code` that the command emitted.
-fn messages(c: &mut Ctx, code: &str) -> Vec<String> {
-    emitted(c)
-        .into_iter()
-        .filter(|d| d.code().as_str() == code)
-        .map(|d| d.message)
-        .collect()
+fn resolved(reg: &Registry, knobs: &str) -> Result<(), Diagnostic> {
+    let text = format!("[[step]]\npath = \"map\"\ncommand = \"synth.map\"\n\n[knobs]\n{knobs}\n");
+    let flow = sc_app::flow::Flow::parse(&text, "f.toml", reg)?;
+    sc_app::resolve::resolve(reg, &flow, &[]).map(|_| ())
 }
 
 #[test]
-fn the_global_gain_has_no_default() {
+fn the_cost_model_knob_has_one_value_and_the_gain_knobs_are_gone() {
     let reg = registry();
-    assert_eq!(
-        reg.knob("map.global_gain").unwrap().default,
-        KnobValue::Unset
-    );
     assert_eq!(
         reg.knob("map.cost_model").unwrap().default,
         KnobValue::Str("area".into())
     );
+    assert!(reg.knob("map.global_gain").is_none());
+    resolved(&reg, "\"map.cost_model\" = \"area\"").unwrap();
 }
 
 #[test]
-fn the_gain_model_without_a_global_gain_is_syn0442_and_changes_nothing() {
+fn a_flow_that_still_sets_a_removed_gain_knob_or_value_is_refused() {
     let reg = registry();
-    let mut c = timed_ctx(&reg, 1000);
-    gain(&mut c, None);
-    let before = c.db.snapshot().epoch;
-    let err = call(&reg, &mut c).unwrap_err();
-    assert_eq!(err.code().as_str(), "SYN0442");
+    let e = resolved(&reg, "\"map.global_gain\" = 2.0").unwrap_err();
+    assert_eq!(e.code().as_str(), "APP0201");
+    assert!(e.message.contains("map.global_gain"), "{}", e.message);
+    let e = resolved(&reg, "\"map.cost_model\" = \"gain\"").unwrap_err();
+    assert_eq!(e.code().as_str(), "API0004");
     assert_eq!(
-        err.message,
-        "map.cost_model = gain needs a value for map.global_gain (Hu's global gain G, swept from 1.6 to 2.5 in the paper); set it in the knob file of the kit or the design"
+        e.message,
+        "knob `map.cost_model` expects one of [area], got string \"gain\""
     );
-    assert_eq!(c.db.snapshot().epoch, before);
-    assert_eq!(live_modules(&c), 0);
-}
-
-#[test]
-fn a_gain_map_is_written_and_proved_and_the_area_map_is_the_default() {
-    let reg = registry();
-    let mut c = timed_ctx(&reg, 1000);
-    let area = call(&reg, &mut c).unwrap();
-    c.db.undo().unwrap();
-    // Without an earlier netlist the gain map has no times and says so; the self-check of
-    // `synth.map` proves the written netlist against the Bit IR.
-    gain(&mut c, Some(2.0));
-    let out = call(&reg, &mut c).unwrap();
-    let seen = codes(&mut c);
-    assert!(seen.contains(&"SYN0450".to_owned()), "{seen:?}");
-    assert!(
-        !seen.contains(&"SYN0005".to_owned()),
-        "the check ran: {seen:?}"
-    );
-    assert_eq!(live_modules(&c), 1);
-    assert!(out["gates"].as_u64().unwrap() > 0, "{out}");
-    // The area map is the default: another run with the model set back is the first result.
-    c.db.undo().unwrap();
-    knob(&mut c, "map.cost_model", KnobValue::Str("area".into()));
-    assert_eq!(call(&reg, &mut c).unwrap(), area);
-}
-
-#[test]
-fn a_gain_map_after_a_map_reads_the_times_and_replaces_the_netlist() {
-    let reg = registry();
-    let mut c = timed_ctx(&reg, 1000);
-    call(&reg, &mut c).unwrap();
-    let _ = emitted(&mut c);
-    gain(&mut c, Some(2.0));
-    let out = call(&reg, &mut c).unwrap();
-    let seen = codes(&mut c);
-    assert!(!seen.contains(&"SYN0450".to_owned()), "{seen:?}");
-    assert_eq!(live_modules(&c), 1);
-    assert!(out["gates"].as_u64().unwrap() > 0, "{out}");
-}
-
-#[test]
-fn the_delay_map_scoped_maps_and_multi_output_ignore_the_gain_model_with_their_notes() {
-    let reg = registry();
-    let mut c = timed_ctx(&reg, 1000);
-    call(&reg, &mut c).unwrap();
-    let _ = emitted(&mut c);
-    gain(&mut c, None);
-    objective(&mut c, "delay");
-    // The delay map is unchanged: no global gain is asked for, the note says why.
-    call(&reg, &mut c).unwrap();
-    assert_eq!(
-        messages(&mut c, "SYN0451"),
-        [
-            "`map.cost_model` is `gain` and ignored: `map.objective` is `delay`; the delay map covers with the area-flow engine"
-        ]
-    );
-    // A scoped map runs the area-flow engine too.
-    scoped(&mut c, &reg, "critical", "slack").unwrap();
-    assert_eq!(
-        messages(&mut c, "SYN0451"),
-        [
-            "`map.cost_model` is `gain` and ignored: `map.scope` is not `all`; the scoped map covers with the area-flow engine"
-        ]
-    );
-    knob(&mut c, "map.scope", KnobValue::Str("all".into()));
-    objective(&mut c, "area");
-    c.db.undo().unwrap();
-    c.db.undo().unwrap();
-    gain(&mut c, Some(2.0));
-    knob(&mut c, "map.multi_output", KnobValue::Str("on".into()));
-    call(&reg, &mut c).unwrap();
-    assert_eq!(
-        messages(&mut c, "SYN0452"),
-        [
-            "`map.multi_output` is on and ignored: `map.cost_model` is `gain`; the gain mapper has cells with one output only"
-        ]
-    );
-}
-
-/// `x = a & b` read by 24 gates, each an output: a node with many readers and a tight clock.
-#[allow(
-    clippy::many_single_char_names,
-    reason = "a, b, c are circuit inputs, x and g its signals"
-)]
-fn fanout_ctx(reg: &Registry, flop: bool) -> Ctx {
-    let mut ir = BitIr::new();
-    let m = ir.add_module("top");
-    let a = ir.add_input(m, "a", 0).unwrap();
-    let b = ir.add_input(m, "b", 0).unwrap();
-    let mut x = ir.and(m, a, b, None).unwrap();
-    if flop {
-        let clk = ir.add_input(m, "clk", 0).unwrap();
-        let spec = DffSpec {
-            clk,
-            d: x,
-            en: None,
-            async_ctrl: None,
-            sync_ctrl: None,
-        };
-        x = ir.dff(m, spec, "q", None).unwrap().1;
-    }
-    let cs: Vec<_> = (0..24).map(|i| ir.add_input(m, "c", i).unwrap()).collect();
-    for (i, c) in cs.iter().enumerate() {
-        let g = ir.and(m, x, *c, None).unwrap();
-        ir.add_output(m, "y", u32::try_from(i).unwrap(), g).unwrap();
-    }
-    let mut c = ctx(reg, true, Some(ir));
-    let sdc = "set_units -time ps -capacitance fF\ncreate_clock -name clk -period 10 -waveform {0 5}\nset_input_delay 0 -clock clk [get_ports {a b c*}]\nset_output_delay 0 -clock clk [get_ports y*]\nset_load 100 [get_ports y*]\n";
-    let (cmds, _) = sc_io::sdc::read(sdc.as_bytes(), "t.sdc").unwrap();
-    let mut t = c.db.begin();
-    t.add_constraints("t.sdc", cmds).unwrap();
-    let _ = t.commit("sdc");
-    c
-}
-
-#[test]
-fn a_gain_map_with_copies_is_followed_by_a_full_delay_map() {
-    let reg = registry();
-    let mut c = fanout_ctx(&reg, false);
-    call(&reg, &mut c).unwrap();
-    let _ = emitted(&mut c);
-    gain(&mut c, Some(2.0));
-    call(&reg, &mut c).unwrap();
-    let copies = messages(&mut c, "SYN0441");
-    assert!(!copies.is_empty(), "the fixture makes gate copies");
-    // The full delay map (no scope) reads the netlist with the copies and replaces it.
-    objective(&mut c, "delay");
-    let out = call(&reg, &mut c).unwrap();
-    assert_eq!(live_modules(&c), 1);
-    assert!(out["gates"].as_u64().unwrap() > 0, "{out}");
-}
-
-/// An input `a` that feeds 12 gates, each an output with a heavy load; `extra` is added to the
-/// SDC. Gives the context and the literal of `a`.
-fn weak_input_ctx(reg: &Registry, extra: &str) -> (Ctx, sc_bit::Lit) {
-    let mut ir = BitIr::new();
-    let m = ir.add_module("top");
-    let a = ir.add_input(m, "a", 0).unwrap();
-    let cs: Vec<_> = (0..12).map(|i| ir.add_input(m, "c", i).unwrap()).collect();
-    for (i, c) in cs.iter().enumerate() {
-        let g = ir.and(m, a, *c, None).unwrap();
-        ir.add_output(m, "y", u32::try_from(i).unwrap(), g).unwrap();
-    }
-    let mut c = ctx(reg, true, Some(ir));
-    let sdc = format!(
-        "set_units -time ps -capacitance fF\ncreate_clock -name clk -period 1000 -waveform {{0 500}}\nset_input_delay 0 -clock clk [get_ports {{a c*}}]\nset_output_delay 0 -clock clk [get_ports y*]\nset_load 60 [get_ports y*]\n{extra}"
-    );
-    let (cmds, _) = sc_io::sdc::read(sdc.as_bytes(), "t.sdc").unwrap();
-    let mut t = c.db.begin();
-    t.add_constraints("t.sdc", cmds).unwrap();
-    let _ = t.commit("sdc");
-    (c, a)
-}
-
-/// Whether the stored literal table has a signal with several nets or gates, and the gates that
-/// are copies.
-fn copies_of(c: &Ctx) -> (bool, usize) {
-    let snap = c.db.snapshot();
-    let table = snap
-        .design
-        .ext::<sc_synth::StoredLitNets>(&sc_synth::LIT_NETS)
-        .unwrap()
-        .lit_nets();
-    let m = &table.modules[0];
-    let extra = m.gates.windows(2).filter(|w| w[0].0 == w[1].0).count();
-    (m.has_copies(), extra)
-}
-
-#[test]
-fn the_driving_cell_of_an_input_reaches_the_gain_map_through_the_provider() {
-    let reg = registry();
-    let run = |extra: &str| {
-        let (mut c, _) = weak_input_ctx(&reg, extra);
-        call(&reg, &mut c).unwrap();
-        let _ = emitted(&mut c);
-        gain(&mut c, Some(2.0));
-        call(&reg, &mut c).unwrap();
-        copies_of(&c)
-    };
-    // The only difference between the two runs is the driving cell of `a`: a small inverter
-    // cannot drive the 12 readers, and the map copies gates; an ideal input needs no copy.
-    assert_eq!(run(""), (false, 0));
-    let (has, extra) = run("set_driving_cell -lib_cell sky130_fd_sc_hd__inv_1 [get_ports a]\n");
-    assert!(has && extra > 0, "{has} {extra}");
-}
-
-#[test]
-fn a_buffer_tree_on_a_register_output_is_written_and_followed_by_a_full_delay_map() {
-    let reg = registry();
-    let mut c = fanout_ctx(&reg, true);
-    call(&reg, &mut c).unwrap();
-    let _ = emitted(&mut c);
-    gain(&mut c, Some(2.0));
-    call(&reg, &mut c).unwrap();
-    let snap = c.db.snapshot();
-    let table = snap
-        .design
-        .ext::<sc_synth::StoredLitNets>(&sc_synth::LIT_NETS)
-        .unwrap()
-        .lit_nets();
-    assert!(
-        table.modules[0].has_copies(),
-        "the flop output has buffers: its literal has several nets"
-    );
-    objective(&mut c, "delay");
-    let out = call(&reg, &mut c).unwrap();
-    assert!(out["gates"].as_u64().unwrap() > 0, "{out}");
-}
-
-#[test]
-fn a_gain_map_is_the_same_at_any_thread_count() {
-    let reg = registry();
-    let run = || {
-        let mut c = timed_ctx(&reg, 200);
-        call(&reg, &mut c).unwrap();
-        gain(&mut c, Some(2.0));
-        let out = call(&reg, &mut c).unwrap();
-        (out.to_string(), insts(&c), gates(&c))
-    };
-    let first = sc_kernel::pool(1).unwrap().install(run);
-    assert_eq!(sc_kernel::pool(8).unwrap().install(run), first);
 }
 
 /// `leaf` is a flop on `a ^ b`; `top` has two instances of it in series and no cell of its own.

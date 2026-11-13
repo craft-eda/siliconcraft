@@ -707,7 +707,6 @@ impl TimingProvider for NetlistTiming {
             .collect();
         let (mut inputs, mut arrival) = (Vec::new(), Vec::new());
         let (mut outputs, mut required, mut load) = (Vec::new(), Vec::new(), Vec::new());
-        let mut cells = Vec::new();
         let mut partial = 0u64;
         for &(lit, net) in &e.nets {
             job.check()?;
@@ -720,17 +719,6 @@ impl TimingProvider for NetlistTiming {
                 } else {
                     self.arrival(driver)?
                 });
-                if driver != NONE {
-                    // The driving cell of each edge; two different cells are both listed and
-                    // the mapper takes the weaker.
-                    let mut found: Vec<(sc_core::id::LibCellId, u16)> = [Rf::Rise, Rf::Fall]
-                        .into_iter()
-                        .filter_map(|rf| self.timer.driving_cell(VertexId(driver), rf))
-                        .collect();
-                    found.sort_unstable_by_key(|c| (c.0.raw(), c.1));
-                    found.dedup();
-                    cells.extend(found.into_iter().map(|(c, p)| (lit, c, p)));
-                }
                 continue;
             }
             let (sinks, outside) = self.cut_sinks(&e, &gates, net, f, driver);
@@ -785,7 +773,6 @@ impl TimingProvider for NetlistTiming {
             outputs,
             required,
             load,
-            drives: cells,
         })
     }
 
@@ -1026,7 +1013,6 @@ impl NetlistTiming {
             outputs: outputs.to_vec(),
             required,
             load,
-            drives: Vec::new(),
         })
     }
 }

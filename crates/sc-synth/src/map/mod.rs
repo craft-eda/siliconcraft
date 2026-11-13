@@ -17,9 +17,6 @@ pub mod cuts;
 pub mod delay;
 pub mod dump;
 pub mod engine;
-pub mod gain;
-pub mod gain_engine;
-pub mod gain_time;
 pub mod gates;
 pub mod import;
 pub mod multi;
@@ -44,7 +41,6 @@ use cuts::{enumerate_priced_with, enumerate_slot_nodes_with, enumerate_timed_slo
 pub use delay::{CellLine, FS_INF, Fs, Loads, MatchDelay, ModuleTimes, fs_of_ps};
 pub use dump::{CutDump, cut_aig, cut_dump, distinct};
 pub use engine::{AreaFlowEngine, CoverEngine, CoverInput, CoverResult, EngineStats, Mapper};
-pub use gain_engine::{GainEngine, GainModel, GainModule, GainRun};
 pub use gates::take_clock_gates;
 pub use import::{check_netlist, check_netlist_units, check_netlist_with, import};
 pub use netlist::{
@@ -219,118 +215,6 @@ pub fn map_design_timed(
     delay: Option<&DelayRun<'_>>,
     progress: &(dyn Fn(u64, u64) + Sync),
 ) -> Result<Mapped, Vec<Diagnostic>> {
-    map_design_inner(ir, lib, libs, opts, txn, delay, None, progress)
-}
-
-/// [`map_design_with`] that covers each module with the gain-based mapper
-/// ([`GainEngine`], `map.cost_model = gain`): the cuts are ranked by
-/// arrival under the class delays, the cover is Hu's, under the times of `gain` and the library's wire-load model. The
-/// notes of the mapper (`SYN0438`, `SYN0439`, `SYN0441`) come after those of the sequential
-/// mapping, module by module.
-///
-/// # Errors
-/// The errors of [`map_design`] and the diagnostics of the gain mapper (`SYN0443` to `SYN0449`,
-/// `SYN0440`).
-pub fn map_design_gain(
-    ir: &BitIr,
-    lib: &MatchLib,
-    libs: &LibSet,
-    opts: &MapOpts,
-    txn: &mut Txn<'_>,
-    gain: &GainRun<'_>,
-    progress: &(dyn Fn(u64, u64) + Sync),
-) -> Result<Mapped, Vec<Diagnostic>> {
-    map_design_inner(ir, lib, libs, opts, txn, None, Some(gain), progress)
-}
-
-/// A module's cover with its pair statistics and the notes of the engine.
-type Found = (BModuleId, Cover, multi::PairStats, Vec<Diagnostic>);
-
-/// The gain cover of module `m` for `demands`.
-#[allow(
-    clippy::too_many_arguments,
-    reason = "the module with its sequential map, the libraries, the options and the gain run"
-)]
-fn gain_cover(
-    ir: &BitIr,
-    m: BModuleId,
-    map: &SeqMap,
-    libs: &LibSet,
-    opts: MapOpts,
-    lib: &MatchLib,
-    run: &GainRun<'_>,
-    demands: &[sc_bit::Lit],
-) -> Result<(Cover, Vec<Diagnostic>), Diagnostic> {
-    let none = ModuleTimes::default();
-    let times = run.of(m);
-    let caps = netlist::demand_caps(ir, m, map, libs, times.unwrap_or(&none), run.model.c_ref_ff);
-    let nodes = ir.nodes_of(m);
-    let mut regs: Vec<(u32, sc_core::id::LibCellId, u16)> = nodes
-        .iter()
-        .filter_map(|&n| {
-            let b = map.binding(ir.seq_of(n)?)?;
-            Some((n.raw(), b.cell, b.q))
-        })
-        .collect();
-    regs.sort_unstable_by_key(|r| r.0);
-    let mapper = opts.cost_model.mapper(
-        lib,
-        Some(GainModule {
-            model: run.model,
-            times,
-            caps: &caps,
-            drives: run.drives_of(m),
-            regs: &regs,
-        }),
-    )?;
-    // The cuts are ranked by arrival under the class delays, with the area slot.
-    let class_delay = gain_engine::ClassDelay { model: run.model };
-    let cuts = enumerate_timed_slots_with(
-        ir,
-        m,
-        &nodes,
-        opts.cut_size,
-        opts.priority_cuts,
-        lib,
-        mapper.cost(),
-        &CutTimes {
-            model: &class_delay,
-            wire: &crate::timing::NoWire,
-            times: times.unwrap_or(&none),
-            demands,
-            sink_caps: Some(&caps),
-            rank: CutRank::Arrival { area_slot: true },
-        },
-        false,
-    );
-    let input = CoverInput {
-        ir,
-        module: m,
-        cuts: &cuts,
-        lib,
-        demands,
-        groups: &[],
-        exact: 2,
-        timed: None,
-    };
-    let result = mapper.cover(&input)?;
-    Ok((result.cover, result.notes))
-}
-
-#[allow(
-    clippy::too_many_arguments,
-    reason = "the design, the libraries, the options, the transaction and the two kinds of run"
-)]
-fn map_design_inner(
-    ir: &BitIr,
-    lib: &MatchLib,
-    libs: &LibSet,
-    opts: &MapOpts,
-    txn: &mut Txn<'_>,
-    delay: Option<&DelayRun<'_>>,
-    gain: Option<&GainRun<'_>>,
-    progress: &(dyn Fn(u64, u64) + Sync),
-) -> Result<Mapped, Vec<Diagnostic>> {
     let modules = ir.modules();
     let steps = 2 * u64::try_from(modules.len()).unwrap_or(u64::MAX / 2);
     let SeqStage {
@@ -349,35 +233,27 @@ fn map_design_inner(
     let done = Mutex::new(modules.len() as u64);
     let work_ref = &work;
     let items: Vec<(BModuleId, &SeqMap)> = modules.iter().copied().zip(&maps).collect();
-    let found: Vec<Found> = try_map(&items, |_, &(m, map)| {
+    let found: Vec<(BModuleId, Cover, multi::PairStats)> = try_map(&items, |_, &(m, map)| {
         let demands = netlist::demands(work_ref, m, map, libs)?;
-        let mut gain_notes = Vec::new();
-        let (cover, stats) = match (gain, delay) {
-            (Some(run), _) => {
-                let (c, n) = gain_cover(work_ref, m, map, libs, *opts, lib, run, &demands)?;
-                gain_notes = n;
-                (c, multi::PairStats::default())
-            }
-            (None, None) => area_cover(work_ref, m, *opts, lib, &demands)?,
-            (None, Some(run)) => delay_cover(work_ref, m, map, libs, *opts, lib, run, &demands)?,
+        let (cover, stats) = match delay {
+            None => area_cover(work_ref, m, *opts, lib, &demands)?,
+            Some(run) => delay_cover(work_ref, m, map, libs, *opts, lib, run, &demands)?,
         };
         if let Ok(mut d) = done.lock() {
             *d += 1;
             progress(*d, steps);
         }
-        Ok((m, cover, stats, gain_notes))
+        Ok((m, cover, stats))
     })
     .map_err(|d| vec![d])?;
     if let Some(e) = early {
         return Err(e);
     }
     let mut pairs = multi::PairStats::default();
-    let mut gain_notes: Vec<Diagnostic> = Vec::new();
     let covers: Vec<(BModuleId, Cover)> = found
         .into_iter()
-        .map(|(m, c, s, n)| {
+        .map(|(m, c, s)| {
             pairs.add(&s);
-            gain_notes.extend(n);
             (m, c)
         })
         .collect();
@@ -386,7 +262,6 @@ fn map_design_inner(
         merged.builds.add(&map.builds);
         merged.bindings.extend(map.bindings);
     }
-    merged.notes.extend(gain_notes);
     merged.bindings.sort_by_key(|b| b.seq.raw());
     let timing: Vec<(BModuleId, CoverTiming)> = covers
         .iter()
@@ -430,7 +305,7 @@ fn delay_cover(
     let none = ModuleTimes::default();
     let bounds = run.of(m).unwrap_or(&none);
     let caps = netlist::demand_caps(ir, m, map, libs, bounds, run.model.c_ref_ff());
-    let mapper = opts.cost_model.mapper(lib, None)?;
+    let mapper = opts.cost_model.mapper(lib);
     let cuts = enumerate_timed_slots_with(
         ir,
         m,
@@ -503,7 +378,7 @@ fn area_cover(
     lib: &MatchLib,
     demands: &[sc_bit::Lit],
 ) -> Result<(Cover, multi::PairStats), Diagnostic> {
-    let mapper = opts.cost_model.mapper(lib, None)?;
+    let mapper = opts.cost_model.mapper(lib);
     let (cuts, mut stats, groups) = area_cuts(ir, m, opts, lib, mapper.cost());
     let input = CoverInput {
         ir,
@@ -680,7 +555,7 @@ fn map_seq_windows(
                 .filter(|(_, (p, _))| p.has_registers())
                 .map(|(k, (p, n))| (modules[start + k], p, n.as_slice()))
                 .collect();
-            let mapper = CostKind::Area.mapper(lib, None).map_err(|d| vec![d])?;
+            let mapper = CostKind::Area.mapper(lib);
             let mut done = try_map(&items, |_, &(m, p, nodes)| {
                 Ok::<_, Diagnostic>(p.price(
                     work_ref,

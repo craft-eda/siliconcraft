@@ -385,7 +385,7 @@ pub fn cover_region(
     st.loads.sort_by_key(|e| e.0.raw());
     st.loads.dedup_by_key(|e| e.0.raw());
     let nodes = sub.nodes_of(sm);
-    let mapper = opts.cost_model.mapper(lib, None)?;
+    let mapper = opts.cost_model.mapper(lib);
     let cuts = enumerate_timed_slots_with(
         &sub,
         sm,

@@ -152,75 +152,12 @@ pub const SYN0423: Code = Code::note("SYN0423");
 pub const SYN0424: Code = Code::note("SYN0424");
 /// `map.timer_rounds` is above 0 and the map ignores it: it works on the delay map of the whole design.
 pub const SYN0425: Code = Code::note("SYN0425");
-/// The library has no reference slew, so the delay fits of the gain model have no slew axis.
-pub const SYN0428: Code = Code::error("SYN0428");
-/// The gain model has no usable inverter, so it has no target slew.
-pub const SYN0429: Code = Code::error("SYN0429");
-/// An inverter of the gain model lacks the slew fit of an edge it has a delay fit for.
-pub const SYN0430: Code = Code::error("SYN0430");
-/// A cell is left out of the gain classes because its effort delay is not positive.
-pub const SYN0431: Code = Code::note("SYN0431");
-/// A cell is left out of the gain classes because none of its combinational arcs has a delay fit.
-pub const SYN0432: Code = Code::note("SYN0432");
-/// An entry of `map.gain_exclude` is not a valid pattern.
-pub const SYN0433: Code = Code::error("SYN0433");
-/// The global gain of the gain model is not a positive finite number.
-pub const SYN0434: Code = Code::error("SYN0434");
-/// A cell is left out of the gain classes because an input pin has no capacitance.
-pub const SYN0435: Code = Code::note("SYN0435");
-/// A cell has no Liberty cell footprint, so it is a gain class of its own.
-pub const SYN0436: Code = Code::note("SYN0436");
 /// The library has no default wire-load model: the wire-load wire model has no wire.
 pub const SYN0426: Code = Code::note("SYN0426");
 /// The default wire-load model of the library lacks a value the wire-load wire model needs.
 pub const SYN0427: Code = Code::error("SYN0427");
 /// The library has a wire-load resistance and no `pulling_resistance_unit` to read it in.
 pub const SYN0437: Code = Code::error("SYN0437");
-/// A required time of an output is earlier than the smallest arrival the gain forward phase found for it.
-pub const SYN0438: Code = Code::note("SYN0438");
-/// A gate of the gain mapper reached the largest number of copies and is not duplicated further.
-pub const SYN0439: Code = Code::note("SYN0439");
-/// The mapped network that the timer of the gain mapper reads is malformed.
-pub const SYN0440: Code = Code::error("SYN0440");
-/// The number of gate copies that the gain mapper made in a module.
-pub const SYN0441: Code = Code::note("SYN0441");
-/// `map.cost_model = gain` without a value for `map.global_gain`.
-pub const SYN0442: Code = Code::error("SYN0442");
-/// The wire capacitance of the gain mapper is negative or not finite.
-pub const SYN0443: Code = Code::error("SYN0443");
-/// A source of the gain mapper has a drive that is not finite or a negative max load.
-pub const SYN0444: Code = Code::error("SYN0444");
-/// A match of the gain mapper names a class, a phase or a number of leaves that do not exist.
-pub const SYN0445: Code = Code::error("SYN0445");
-/// A leaf of a match of the gain mapper is not an earlier node.
-pub const SYN0446: Code = Code::error("SYN0446");
-/// A gain class has a delay that is not finite and above 0.
-pub const SYN0447: Code = Code::error("SYN0447");
-/// An output of the gain mapper is malformed.
-pub const SYN0448: Code = Code::error("SYN0448");
-/// No solution of the gain mapper serves a node phase.
-pub const SYN0449: Code = Code::error("SYN0449");
-/// A gain map without the times of an earlier netlist.
-pub const SYN0450: Code = Code::note("SYN0450");
-/// `map.cost_model = gain` and ignored by a delay map or a scoped map.
-pub const SYN0451: Code = Code::note("SYN0451");
-/// `map.multi_output` is on and ignored by the gain mapper.
-pub const SYN0452: Code = Code::note("SYN0452");
-/// The gain model reads one library.
-pub const SYN0453: Code = Code::error("SYN0453");
-/// The driving cell or flop of a source has no usable fit in the gain model.
-pub const SYN0454: Code = Code::note("SYN0454");
-/// A map asked for the gain model without the data of the gain engine.
-pub const SYN0455: Code = Code::error("SYN0455");
-/// The `wire_load_selection` groups of the library are ignored by the gain model.
-pub const SYN0456: Code = Code::note("SYN0456");
-/// A source of the gain map is weaker than its readers need and is raised to drive them.
-pub const SYN0457: Code = Code::note("SYN0457");
-/// The load of an output of the gain map is above the max load of every solution of its node.
-pub const SYN0459: Code = Code::warning("SYN0459");
-/// A given required time of an output that takes the largest-max-load solution is earlier than
-/// that solution's arrival.
-pub const SYN0460: Code = Code::note("SYN0460");
 
 /// A literal that a cell pin or a port reads has no driver in the cover.
 pub const SYN0501: Code = Code::error("SYN0501");
@@ -751,51 +688,6 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "The knob `map.timer_rounds` makes the delay map time the netlist of each trial map with the NLDM timer and take the error of the model off the required times of the next map. It acts on the delay map of the whole design: with `map.objective = area`, or with `map.scope` other than `all`, the map runs as if the knob were 0. The message names the setting that causes it. Severity: note.",
     },
     CodeInfo {
-        code: SYN0428,
-        summary: "the library has no reference slew, so the gain model cannot read its fits",
-        explanation: "The gain-based cell classes read the delay fit of each arc at a target input slew. A library without a reference slew has delay tables with no slew axis (or no table delays), so its fits carry no slew term and no target slew can be read from them. The message names the library. Load a Liberty library with delay tables that have an input-slew axis. Severity: error.",
-    },
-    CodeInfo {
-        code: SYN0429,
-        summary: "the gain model has no usable inverter",
-        explanation: "The target slew of the gain-based cell classes is the slew that the inverters of the library produce at the global gain, so the model needs at least one inverter that is usable, is not excluded by `map.gain_exclude` and has a cell class (a positive effort delay and a delay fit). The message names the library. A pattern of `synth.dont_use` or `map.gain_exclude` that is too wide can cause this. Severity: error.",
-    },
-    CodeInfo {
-        code: SYN0430,
-        summary: "an inverter lacks the slew fit of an edge",
-        explanation: "The target slew of the gain-based cell classes is read from the output-slew line of the inverters, for each output edge that the inverter has a delay fit for. The message names the inverter and the edge that has a delay fit but no slew fit (the transition table is missing or unusable). The model does not guess a slew. Fix the library or exclude the cell with `map.gain_exclude` or `synth.dont_use`. Severity: error.",
-    },
-    CodeInfo {
-        code: SYN0431,
-        summary: "a cell is left out of the gain classes: its effort delay is not positive",
-        explanation: "The gain-based cell classes divide by the effort delay `e` of a cell (the slope of its delay in the stage gain, the worst over its arcs and both output edges, at the target slew). A cell whose worst effort delay is zero, negative or not a number has no target gain, so it is left out of every class. The message names the cell and the value. Severity: note.",
-    },
-    CodeInfo {
-        code: SYN0432,
-        summary: "a cell is left out of the gain classes: no arc has a delay fit",
-        explanation: "A usable combinational cell with one output has no combinational arc with a fitted delay line (a library with table delays that could not be fitted, or with a fixed delay), so it has no effort delay and no parasitic delay and is left out of every gain-based class. The message names the cell. Severity: note.",
-    },
-    CodeInfo {
-        code: SYN0433,
-        summary: "a gain_exclude pattern is not valid",
-        explanation: "An entry of `map.gain_exclude` is empty or ends in a lone backslash. A pattern is a cell name pattern that matches the whole name: `*` stands for any run of characters, `?` for one character and a backslash makes the next character plain. The message names the position of the entry and its text. Fix the entry. Severity: error.",
-    },
-    CodeInfo {
-        code: SYN0434,
-        summary: "the global gain is not a positive finite number",
-        explanation: "The target gain of a gain-based cell class is the global gain times the effort delay of the inverter class over the effort delay of the cell, so the global gain must be a positive finite number. The message gives the value. Severity: error.",
-    },
-    CodeInfo {
-        code: SYN0435,
-        summary: "a cell is left out of the gain classes: an input pin has no capacitance",
-        explanation: "The input capacitance of a cell in a gain-based class is the smallest capacitance of its input pins with an arc, because the stage gain of an arc is defined with the capacitance of its own pin. When a pin has no positive capacitance the maximum load of the cell cannot be found, so the cell is left out of every class. The message names the cell and the pin. Severity: note.",
-    },
-    CodeInfo {
-        code: SYN0436,
-        summary: "a cell has no footprint and is a gain class of its own",
-        explanation: "The gain-based cell classes group cells of one function by their Liberty `cell_footprint`, because cells of the same function can differ in structure (a two-stage inverter next to a plain one) and so in effort and parasitic delay. A cell without a footprint cannot be grouped, so it forms a class of its own and no other cell joins it. The message names the cell. Severity: note.",
-    },
-    CodeInfo {
         code: SYN0426,
         summary: "the library has no default wire-load model",
         explanation: "The wire-load wire model takes the wire of a net from the `default_wire_load` model of the library (the length by fanout, the capacitance and the resistance per length). The library has no `wire_load` group, or its `default_wire_load` is missing or names no group, so there is no model to take. The wire model gives no wire: a net is its pin capacitances plus `set_load`. The message says which case it is. Severity: note.",
@@ -809,116 +701,6 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN0437,
         summary: "the wire-load resistance has no unit",
         explanation: "The default wire-load model has a `resistance` and the library gives no usable `pulling_resistance_unit`. The reference gives the `resistance` of a `wire_load` group no unit and states no default for the library unit, so the wire-load wire model reads it in the `pulling_resistance_unit` (our reading) and cannot without one. No unit is assumed. The message names the model. Severity: error.",
-    },
-    CodeInfo {
-        code: SYN0438,
-        summary: "an output required time is earlier than the forward minimum",
-        explanation: "The selection of the gain-based mapper (Hu, DAC 2003, section 3.2.1) holds each output to a required time, and the forward phase gives the smallest arrival that any solution of the output has under its load requirement (the target delay, p. 578). A required time earlier than that minimum cannot be met by any solution, so the output takes the minimum as its required time. The message names the node, the phase, the required time and the minimum. Severity: note.",
-    },
-    CodeInfo {
-        code: SYN0439,
-        summary: "a gate of the gain mapper reached the copy limit",
-        explanation: "The duplication of the gain-based mapper (Hu, DAC 2003, section 3.2.2) splits the readers of a gate whose max load is violated between copies of it, and a copy is named by a number of 16 bits (`Gate::copy`), so a node phase has at most 65536 copies. A gate that reached that number is not duplicated further: the reader pins that no copy can take stay on the last copy, which may still violate its max load. The message names the node and the phase. Severity: note.",
-    },
-    CodeInfo {
-        code: SYN0440,
-        summary: "the mapped network of the gain mapper is malformed",
-        explanation: "The timer and the sizing of the gain-based mapper read a network of cells with their fanins and their output loads. It refuses a class or member that the gain library lacks, a number of fanins other than the inputs of the class, a fanin that is not an earlier gate, an output on a gate that does not exist, and outputs on more than one copy of a node phase (a port, a register or a demand can read only copy 0 of a gate). The network comes from a selection, so this is a fault of the caller. The message names the gate and the reason. Severity: error.",
-    },
-    CodeInfo {
-        code: SYN0441,
-        summary: "the gain mapper made copies of gates",
-        explanation: "After duplication, sizing and merging (Hu, DAC 2003, sections 3.2.2 to 3.2.5) the mapped network of a module holds copies of some gates: gates beyond one for each node phase. The message gives the number of copies, how many duplication made and how many merging took back. Severity: note.",
-    },
-    CodeInfo {
-        code: SYN0442,
-        summary: "map.cost_model is gain and map.global_gain has no value",
-        explanation: "The gain-based mapper (Hu, DAC 2003) sets the target gain of every cell class from the global gain `G` (section 2.2). Hu gives no value for it: the paper sweeps it (section 4.1, Table 1) and a kit or a design chooses one. The knob `map.global_gain` has no default, so the map refuses to run until a value is set in the knob file of the kit or the design. Severity: error.",
-    },
-    CodeInfo {
-        code: SYN0443,
-        summary: "the wire capacitance of the gain mapper is not valid",
-        explanation: "The forward phase of the gain-based mapper (Hu, DAC 2003, section 3.1, EQ6) adds the capacitance of a two-pin wire to the load of each pin. It must be finite and not negative. The message names the value, which the wire-load model of the library gave. Severity: error.",
-    },
-    CodeInfo {
-        code: SYN0444,
-        summary: "a source of the gain mapper has an invalid drive",
-        explanation: "A primary input or a register output enters the gain-based mapper with an arrival and a max load. The arrival must be finite and the max load finite and not negative. The message names the node. Severity: error.",
-    },
-    CodeInfo {
-        code: SYN0445,
-        summary: "a match of the gain mapper is malformed",
-        explanation: "A match of a node names a gain class that does not exist, a phase above 1, or a number of leaves other than the inputs of its class. The matches come from the cut matching of the mapper, so this is a fault of the mapper. The message names the node and the match. Severity: error.",
-    },
-    CodeInfo {
-        code: SYN0446,
-        summary: "a leaf of a match of the gain mapper is not an earlier node",
-        explanation: "The forward phase of the gain-based mapper reads the nodes in topological order, so every leaf of a match must come before the node. The message names the node and the leaf. This is a fault of the mapper. Severity: error.",
-    },
-    CodeInfo {
-        code: SYN0447,
-        summary: "a gain class has a delay that is not valid",
-        explanation: "The class delay `d` of a gain class (Hu, DAC 2003, section 2.3) must be finite and above 0: the step that adds inverter and buffer solutions only ends when delays grow. The message names the class. Severity: error.",
-    },
-    CodeInfo {
-        code: SYN0448,
-        summary: "an output of the gain mapper is malformed",
-        explanation: "An output of the selection of the gain-based mapper names a node that does not exist, a phase above 1, a load that is negative or not finite, or a required time that is not finite. The message names the output. This is a fault of the mapper. Severity: error.",
-    },
-    CodeInfo {
-        code: SYN0449,
-        summary: "no solution of the gain mapper serves a node phase",
-        explanation: "The selection of the gain-based mapper (Hu, DAC 2003, section 3.2.1) found no solution of a node phase that meets the load that its readers or the output put on it. For a reader pin this is a load that no cell of the gain classes can drive. For an output it is a node phase with no solution at all (an empty front: no cell of the library covers it); an output load above every max load is not this error but `SYN0459`. The message names the node and the phase. Severity: error.",
-    },
-    CodeInfo {
-        code: SYN0450,
-        summary: "the gain map has no times from an earlier netlist",
-        explanation: "The gain-based mapper holds each output to the required time of the timing provider and starts each input at its arrival. The provider times a netlist, so the times exist only after an earlier map. Without one every input arrives at 0 and no output has a required time: each output takes the target delay of its forward phase (Hu, DAC 2003, p. 578). Run `synth.map` once before to give the gain map the times of the constraints; a design with a shared module needs `design.uniquify` before that map, as the delay map does. Severity: note.",
-    },
-    CodeInfo {
-        code: SYN0451,
-        summary: "map.cost_model is gain and ignored by this map",
-        explanation: "The gain-based mapper replaces the area map of the whole design. A delay map (`map.objective = delay`) and a scoped map (`map.scope` other than `all`) cover with the area-flow engine and the area model, whatever `map.cost_model` says. Severity: note.",
-    },
-    CodeInfo {
-        code: SYN0452,
-        summary: "map.multi_output is on and ignored by the gain mapper",
-        explanation: "The gain-based mapper (Hu, DAC 2003) has cells with one output only, so the cells with several outputs (adders) are left out and `map.multi_output` finds no pairs. Severity: note.",
-    },
-    CodeInfo {
-        code: SYN0453,
-        summary: "the gain model reads one library",
-        explanation: "The gain classes name cells by their number in a library, so the gain-based mapper reads a set with exactly one library. The message gives the number of libraries in the set. Severity: error.",
-    },
-    CodeInfo {
-        code: SYN0454,
-        summary: "a source of the gain map has no usable drive fit",
-        explanation: "The gain-based mapper gives each input port with `set_driving_cell` the max load of that cell, and each register output the max load of its flop (EQ3 and EQ4 of Hu, DAC 2003, p. 575, on the clock-to-output arc). A cell with no delay fit, no effort delay above 0 or no pin capacitance has no such value, so the source drives as an ideal driver. The message names the module and the nodes. Severity: note.",
-    },
-    CodeInfo {
-        code: SYN0455,
-        summary: "the gain model is asked for by a map that does not run it",
-        explanation: "`CostKind::Gain` selects the gain engine, which needs the gain model and the times of the module (`GainRun`). A cover that is asked for through another entry point (the area map, the delay map or a scoped map of the library interface) cannot run it, and it is never replaced by the area cover without saying so. `synth.map` runs the delay map and the scoped maps with `map.cost_model = area` and the note `SYN0451`. Severity: error.",
-    },
-    CodeInfo {
-        code: SYN0456,
-        summary: "wire_load_selection groups of the library are ignored",
-        explanation: "The gain model takes the capacitance of a two-pin wire from the `default_wire_load` model of the library. A `wire_load_selection` group picks a model by the area of the design, which is not known at the map, so it is ignored. The message names the library and the number of groups. Severity: note.",
-    },
-    CodeInfo {
-        code: SYN0457,
-        summary: "a source of the gain map is raised to drive its readers",
-        explanation: "The gain-based mapper gives each source (an input, a register output) the max load that its driving cell or its flop can drive (Hu, DAC 2003, p. 575: the designer sets it for a primary input). A reader of the source needs a max load above the input capacitance of its smallest matching cell plus the wire; when the source can drive less, that reader has no solution and the map would stop. Hu assumes that a solution exists (p. 577), so the source is taken to drive what the readers need and no more. The buffers and copies of the later phases still see the real loads on it. The message names the module and each source with its max load before and after. Severity: note.",
-    },
-    CodeInfo {
-        code: SYN0459,
-        summary: "an output load of the gain map is not below any max load",
-        explanation: "The gain-based mapper asks each output for a solution whose max load is above the load that the output puts on it (Hu, DAC 2003, section 3.2.1) and assumes that one exists (p. 577). A signal that many sinks read can put on its driver a load that is not below the largest max load of any class (a wide fan-out, `set_load`). The output then takes the solution of the largest max load. Nothing in the gain mapper removes the violation: the load sits on that one instance, duplication cannot split the demands of an output, merging needs a load below the max load and sizing keeps the member. The violation reaches the netlist and is left to `opt.buffer` and `timing.drc`. A rule that the result breaks is a warning. The message names the module, the node and phase, the load and the largest max load. Severity: warning.",
-    },
-    CodeInfo {
-        code: SYN0460,
-        summary: "a required time is earlier than the solution an over-loaded output takes",
-        explanation: "An output whose load is not below any max load takes the solution of the largest max load (`SYN0459`), and that solution can arrive later than the required time given for the output, which no solution meets. The selection holds the output to the arrival of that solution; the timer keeps the required time that was given, so the slack of the output and of its cone stays the one of the constraint. The message names the module, the node and phase, the given required time and the arrival. Severity: note.",
     },
     CodeInfo {
         code: SYN0501,

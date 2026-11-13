@@ -15,7 +15,7 @@
 use sc_api::diag::Diagnostic;
 use sc_bit::{BModuleId, Lit};
 use sc_buffer::buffered::{BufNetIn, BufOut, BufSink, BufWire, BufferedModel, SinkEst};
-use sc_core::id::{DpRegionId, InstId, LibCellId, ModuleId, NetId, PinId};
+use sc_core::id::{DpRegionId, InstId, ModuleId, NetId, PinId};
 use sc_db::Db;
 use sc_db::library::WireLoads;
 use sc_kernel::Job;
@@ -489,10 +489,6 @@ pub struct Bounds {
     /// their `set_load` and the input pins behind instance inputs and output ports of the
     /// module, as the timer sees them (the late load, the larger edge).
     pub load: Vec<f64>,
-    /// The library cell and output pin that drive each input port with `set_driving_cell`,
-    /// ascending by literal; an input without one is not listed (an ideal driver by the semantics of the
-    /// constraints).
-    pub drives: Vec<(Lit, LibCellId, u16)>,
 }
 
 /// The times of one datapath region.

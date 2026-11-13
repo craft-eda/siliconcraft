@@ -2434,3 +2434,40 @@ fn the_load_of_each_copy_is_its_own_readers() {
         cap
     );
 }
+
+#[test]
+fn a_gate_at_copy_0_of_a_source_is_refused_by_the_writer_with_its_message() {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let a = ir.add_input(m, "a", 0).unwrap();
+    let b = ir.add_input(m, "b", 0).unwrap();
+    ir.add_output(m, "o", 0, a).unwrap();
+    ir.add_output(m, "p", 0, b).unwrap();
+    let inv = libs().cell("sky130_fd_sc_hd__inv_1").unwrap();
+    // A gate rooted at the input `a` that is copy 0: the input is copy 0 itself.
+    let cover = sc_synth::Cover {
+        gates: vec![sc_synth::Gate::single(a, inv, vec![b])],
+        wires: Vec::new(),
+        area: 0.0,
+        objective_passes: Vec::new(),
+        timing: None,
+    };
+    let mut db = new_db();
+    let mut t = db.begin();
+    let err = sc_synth::write(
+        &ir,
+        &[(m, cover)],
+        &sc_synth::SeqMap::default(),
+        libs(),
+        &mut t,
+    )
+    .unwrap_err();
+    assert_eq!(err.code().as_str(), "SYN0538");
+    assert_eq!(
+        err.message,
+        format!(
+            "module top: the gates of the source literal {} are copies [0]: copy 0 is the source itself, so its gates start at copy 1 and none is there twice",
+            a.raw()
+        )
+    );
+}

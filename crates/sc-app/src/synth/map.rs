@@ -17,17 +17,12 @@ use sc_core::id::ModuleId;
 use sc_db::{Snapshot, Txn};
 use sc_kernel::{Ctx, TaskKey};
 use sc_sat::{Budget, SatKnobs};
-use sc_synth::codes::{
-    SYN0005, SYN0412, SYN0423, SYN0424, SYN0425, SYN0442, SYN0450, SYN0451, SYN0452, SYN0506,
-    SYN0507,
-};
-use sc_synth::matchlib::gain::GainExclude;
+use sc_synth::codes::{SYN0005, SYN0412, SYN0423, SYN0424, SYN0425, SYN0506, SYN0507};
 use sc_synth::timing::{BufferedWire, wire_model};
 use sc_synth::{
-    CellLine, CostKind, CutRank, DelayMode, DelayRun, DontUse, GainModel, GainRun, HierKnobs,
-    LIT_NETS, LoadRounds, MAP_RECORD, MapKnobs, MapOpts, MapRecord, MatchLib, ModuleTimes,
-    ProviderKnobs, Relax, StoredLitNets, SynthKnobs, TimingProvider, WireModel, check_netlist_with,
-    map_design_gain, map_design_timed,
+    CellLine, CostKind, CutRank, DelayMode, DelayRun, DontUse, HierKnobs, LIT_NETS, LoadRounds,
+    MAP_RECORD, MapKnobs, MapOpts, MapRecord, MatchLib, ModuleTimes, ProviderKnobs, Relax,
+    StoredLitNets, SynthKnobs, TimingProvider, WireModel, check_netlist_with, map_design_timed,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -159,7 +154,7 @@ fn delay_inputs(
             "map.objective = delay needs the netlist and literal table of an area map: run synth.map with map.objective = area first",
         ));
     };
-    let (times, wire_map, notes, _) = boundary_times(ctx, snap, bit, libs, stored)?;
+    let (times, wire_map, notes) = boundary_times(ctx, snap, bit, libs, stored)?;
     let model = CellLine::new(libs, lib, map.gain, map.fanout_term);
     let load_model = (map.load_rounds > 0).then(|| model.clone().load_aware(libs, lib));
     Ok(DelayInputs {
@@ -207,22 +202,18 @@ fn boundary_times(
     // model gives none); the boundary times below include the Steiner wires of the trial.
     let mut prov = super::provider::build_provider(&mut ctx.env, snap, nets, delay, wire)?;
     let mut times = Vec::with_capacity(modules.len());
-    let mut drives = Vec::with_capacity(modules.len());
     for m in modules {
         let b = prov.bounds(m, &ctx.env.job)?;
         times.push((m, ModuleTimes::from_bounds(&b)));
-        drives.push((m, b.drives.clone()));
     }
-    Ok((times, wire_map, prov.notes().to_vec(), drives))
+    Ok((times, wire_map, prov.notes().to_vec()))
 }
 
-/// The times of the modules, the wire model of the map, the notes of the provider and the
-/// driving cells of the inputs.
+/// The times of the modules, the wire model of the map and the notes of the provider.
 type BoundaryTimes = (
     Vec<(BModuleId, ModuleTimes)>,
     Box<dyn WireModel>,
     Vec<Diagnostic>,
-    Vec<(BModuleId, Vec<(sc_bit::Lit, sc_core::id::LibCellId, u16)>)>,
 );
 
 /// The delay run of `map` over `times`.
@@ -737,7 +728,7 @@ command = "synth.map"
         .with_see_also(&["synth.logic_opt", "synth.insert_ties", "io.read_sdc"])
         .with_diagnostics(&[
             "SYN0301", "SYN0304", "SYN0401", "SYN0402", "SYN0403", "SYN0404", "SYN0405",
-            "SYN0406", "SYN0407", "SYN0408", "SYN0409", "SYN0410", "SYN0411", "SYN0412", "SYN0426", "SYN0438", "SYN0439", "SYN0440", "SYN0441", "SYN0442", "SYN0443", "SYN0444", "SYN0445", "SYN0446", "SYN0447", "SYN0448", "SYN0449", "SYN0450", "SYN0451", "SYN0452", "SYN0453", "SYN0454", "SYN0455", "SYN0456", "SYN0457", "SYN0459", "SYN0460", "SYN0414", "SYN0415", "SYN0416", "SYN0417", "SYN0418", "SYN0501", "SYN0537", "SYN0538", "SYN0502", "SYN0503", "SYN0504", "SYN0505",
+            "SYN0406", "SYN0407", "SYN0408", "SYN0409", "SYN0410", "SYN0411", "SYN0412", "SYN0414", "SYN0415", "SYN0416", "SYN0417", "SYN0418", "SYN0501", "SYN0537", "SYN0538", "SYN0502", "SYN0503", "SYN0504", "SYN0505",
             "SYN0005", "SYN0506", "SYN0507", "SYN0508", "SYN0509", "SYN0510", "SYN0511", "SYN0512",
             "SYN0513", "SYN0514", "SYN0515", "SYN0516", "SYN0517", "SYN0518", "SYN0519",
             "SYN0520", "SYN0521", "SYN0522", "SYN0523", "SYN0524", "SYN0525", "SYN0526",
@@ -785,20 +776,6 @@ command = "synth.map"
             Ok(d) => d,
             Err(diags) => return Err(fail(ctx, diags, "reading synth.dont_use")),
         };
-        // The gain mapper replaces the area map of the whole design; the delay map and the
-        // scoped maps keep the area-flow engine.
-        let gain_here = map.cost_model == "gain" && map.scope == "all" && map.objective == "area";
-        let global_gain = if gain_here {
-            let Some(g) = map.global_gain else {
-                return Err(Diagnostic::new(
-                    SYN0442,
-                    "map.cost_model = gain needs a value for map.global_gain (Hu's global gain G, swept from 1.6 to 2.5 in the paper); set it in the knob file of the kit or the design",
-                ));
-            };
-            Some(g)
-        } else {
-            None
-        };
         ctx.env.job.check()?;
         let snap = ctx.db.snapshot();
         let design = &snap.design;
@@ -833,24 +810,6 @@ command = "synth.map"
                 .expect("the knob registry keeps map.cost_model in its one_of list"),
         };
         let mut opts = opts;
-        if opts.cost_model == CostKind::Gain && !gain_here {
-            opts.cost_model = CostKind::Area;
-            ctx.env.emit(Diagnostic::new(
-                SYN0451,
-                if map.scope == "all" {
-                    "`map.cost_model` is `gain` and ignored: `map.objective` is `delay`; the delay map covers with the area-flow engine"
-                } else {
-                    "`map.cost_model` is `gain` and ignored: `map.scope` is not `all`; the scoped map covers with the area-flow engine"
-                },
-            ));
-        }
-        if gain_here && opts.multi_output {
-            opts.multi_output = false;
-            ctx.env.emit(Diagnostic::new(
-                SYN0452,
-                "`map.multi_output` is on and ignored: `map.cost_model` is `gain`; the gain mapper has cells with one output only",
-            ));
-        }
         if opts.multi_output && map.scope != "all" {
             opts.multi_output = false;
             ctx.env.emit(Diagnostic::new(
@@ -882,37 +841,6 @@ command = "synth.map"
             let checks = synth.self_check.then(|| check_opts(ctx, &check, &sat));
             return run_scoped(ctx, &snap, bit, &lib, &map, opts, checks.as_ref());
         }
-        let gain_model = match global_gain {
-            Some(g) => {
-                let exclude = match GainExclude::from_knobs(&ctx.env.knobs) {
-                    Ok(e) => e,
-                    Err(diags) => return Err(fail(ctx, diags, "reading map.gain_exclude")),
-                };
-                match GainModel::new(libs, &dont_use, &exclude, g) {
-                    Ok(m) => Some(m),
-                    Err(diags) => return Err(fail(ctx, diags, "building the gain classes")),
-                }
-            }
-            None => None,
-        };
-        // The times of the constraints come from the timer on the netlist of an earlier map.
-        let mut gain_notes: Vec<Diagnostic> = Vec::new();
-        let mut gain_times: Option<Vec<(BModuleId, ModuleTimes)>> = None;
-        let mut gain_drives = Vec::new();
-        if gain_model.is_some() {
-            if let Some(stored) = snap.design.ext::<StoredLitNets>(&LIT_NETS) {
-                let _bounds = ctx.env.live.phase("bounds");
-                let (times, _, notes, drives) = boundary_times(ctx, &snap, bit, libs, stored)?;
-                gain_notes = notes;
-                gain_drives = drives;
-                gain_times = Some(times);
-            } else {
-                ctx.env.emit(Diagnostic::new(
-                    SYN0450,
-                    "the gain map has no times: every input arrives at 0 and no output has a required time; run `synth.map` before it (after `design.uniquify` when a module is shared) to give it the times of the constraints",
-                ));
-            }
-        }
         let inputs = if map.objective == "delay" {
             let _bounds = ctx.env.live.phase("bounds");
             Some(delay_inputs(ctx, &snap, bit, libs, &lib, &map)?)
@@ -929,7 +857,7 @@ command = "synth.map"
         let run = inputs
             .as_ref()
             .map(|i| delay_run(i, calibrated.as_deref().unwrap_or(&i.times), &map));
-        let remap = run.is_some() || gain_times.is_some();
+        let remap = run.is_some();
         let aig_levels = Some(aig_levels(bit));
         let mut t = ctx.db.begin();
         if remap && let Err(e) = clear_netlist(&mut t) {
@@ -938,17 +866,7 @@ command = "synth.map"
         }
         let mapping = ctx.env.live.phase("map");
         let progress = |d, n| ctx.env.live.progress(d, n);
-        let result = match &gain_model {
-            Some(model) => {
-                let g = GainRun {
-                    model,
-                    times: gain_times.as_deref().unwrap_or(&[]),
-                    drives: &gain_drives,
-                };
-                map_design_gain(bit, &lib, libs, &opts, &mut t, &g, &progress)
-            }
-            None => map_design_timed(bit, &lib, libs, &opts, &mut t, run.as_ref(), &progress),
-        };
+        let result = map_design_timed(bit, &lib, libs, &opts, &mut t, run.as_ref(), &progress);
         let mapped = match result {
             Ok(m) => m,
             Err(diags) => {
@@ -1092,11 +1010,6 @@ command = "synth.map"
             }
             for note in i.notes {
                 ctx.env.emit(note);
-            }
-        }
-        if let Some(m) = &gain_model {
-            for note in m.notes.iter().chain(&gain_notes) {
-                ctx.env.emit(note.clone());
             }
         }
         for note in mapped.notes {

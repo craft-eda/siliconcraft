@@ -650,7 +650,6 @@ mod tests {
             outputs: vec![a, b, c],
             required: vec![1.0; 6],
             load: vec![3.0, 5.0, f64::NAN, 2.0, f64::NAN, f64::NAN],
-            drives: Vec::new(),
         };
         let t = ModuleTimes::from_bounds(&bounds);
         assert_eq!(t.loads, vec![(b, 2.0), (a, 5.0)]);

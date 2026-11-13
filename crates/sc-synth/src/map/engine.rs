@@ -11,9 +11,7 @@ use sc_bit::{BModuleId, BitIr, Lit};
 use super::cost::{CostKind, CostModel, MinArea};
 use super::cover::{Cover, Timed, area_cover, timed_cover};
 use super::cuts::Cuts;
-use super::gain_engine::{GainEngine, GainModule};
 use super::multi::Group;
-use crate::codes::SYN0455;
 use crate::matchlib::MatchLib;
 
 /// What every engine reads, made once per module.
@@ -92,8 +90,6 @@ pub struct EngineStats {
     /// The groups that the last exact pass found to cost as much as their alternative
     /// (`AreaFlowEngine`; 0 for another engine).
     pub ties: u64,
-    /// The gate copies of the cover (`GainEngine`; 0 for another engine).
-    pub copies: u64,
 }
 
 /// An engine with the cost model it runs on, as `map.cost_model` selects them together.
@@ -119,32 +115,15 @@ impl Mapper<'_> {
 }
 
 impl CostKind {
-    /// The engine and the model of this kind over the usable library. `gain` is the data of
-    /// the gain engine for one module; without it a `Gain` kind gives the area engine and
-    /// model, which is what the delay map and the scoped maps run whatever `map.cost_model`
-    /// says. The model of the gain engine is the area model: it ranks the cuts and the flop
-    /// builds, and the engine reads cell areas directly.
-    ///
-    /// # Errors
-    /// `SYN0455` for the `Gain` kind without `gain`: it is never the area engine.
-    pub fn mapper<'a>(
-        self,
-        lib: &'a MatchLib,
-        gain: Option<GainModule<'a>>,
-    ) -> Result<Mapper<'a>, Diagnostic> {
-        let engine: Box<dyn CoverEngine + 'a> = match (self, gain) {
-            (CostKind::Gain, Some(g)) => Box::new(GainEngine::new(g)),
-            (CostKind::Gain, None) => {
-                return Err(Diagnostic::new(
-                    SYN0455,
-                    "`CostKind::Gain` needs the gain model and the times of the module: this entry point does not run it",
-                ));
-            }
-            (CostKind::Area, _) => Box::new(AreaFlowEngine),
+    /// The engine and the model of this kind over the usable library.
+    #[must_use]
+    pub fn mapper<'a>(self, lib: &'a MatchLib) -> Mapper<'a> {
+        let engine: Box<dyn CoverEngine + 'a> = match self {
+            CostKind::Area => Box::new(AreaFlowEngine),
         };
-        Ok(Mapper {
+        Mapper {
             engine,
             cost: Box::new(MinArea::new(lib)),
-        })
+        }
     }
 }

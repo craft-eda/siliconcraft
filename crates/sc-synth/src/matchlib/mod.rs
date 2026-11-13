@@ -17,7 +17,6 @@
 
 pub mod delay;
 pub mod dont_use;
-pub mod gain;
 pub mod multi;
 pub mod npn;
 pub mod tie;
