@@ -1215,15 +1215,11 @@ fn scheduled(start: u32, growth: f64, k: u32) -> u64 {
 }
 
 /// The cost of a shape that cannot be routed again in the clip, as a multiple of the cost of a
-/// routed shape, in the end-game iterations 1, 2, ...: the fixed-shape cost of the reference in
-/// its rounds that rip the nets near a marker, 10, 50, 50, 100, 100, 100 times its shape cost
-/// (`strategy` in `dr/FlexDR.cpp`, rows 23, 30, 37, 44, 51, 58), and 100 after them.
-const FIXED_FACTORS: [u64; 6] = [10, 50, 50, 100, 100, 100];
-
-/// The fixed-shape factor of end-game iteration `k`.
-fn fixed_factor(k: u32) -> u64 {
-    FIXED_FACTORS[(k.max(1) as usize - 1).min(FIXED_FACTORS.len() - 1)]
-}
+/// routed shape: the fixed-shape cost of the reference in the first of its rounds that rip the
+/// nets near a marker, 10 times its shape cost (`strategy` in `dr/FlexDR.cpp`, row 23). Its later
+/// rows raise it to 50 and 100; here those make a search with a loose length bound expand the
+/// clip, and the run takes 1.7 times the CPU (sky130) and more (ASAP7) for no better result.
+const FIXED_FACTOR: u64 = 10;
 
 /// The prices of the searches of iteration `k`.
 fn prices_at(o: &DetailedOptions, k: u32, endgame: bool) -> Prices {
@@ -1235,10 +1231,10 @@ fn prices_at(o: &DetailedOptions, k: u32, endgame: bool) -> Prices {
         p.gap = scheduled(o.gap_cost, o.growth[1], k);
         // One cost for the routed shapes of the clip, whatever the kind of the conflict
         // (`ggDRCCost_`), so a path may short a net that is routed again on demand instead of
-        // staying at a marker; a shape that cannot be routed again costs `FIXED_FACTORS` times
+        // staying at a marker; a shape that cannot be routed again costs `FIXED_FACTOR` times
         // that (`ggFixedShapeCost_`).
         p.short = p.space;
-        p.fixed = fixed_factor(k);
+        p.fixed = FIXED_FACTOR;
     }
     p
 }
@@ -5522,8 +5518,7 @@ mod endgame_tests {
     #[test]
     fn a_shape_that_cannot_move_costs_the_published_multiple_in_the_end_game_only() {
         let o = options(true);
-        let got: Vec<u64> = (1..=8).map(|k| prices_at(&o, k, true).fixed).collect();
-        assert_eq!(got, [10, 50, 50, 100, 100, 100, 100, 100]);
+        assert!((1..=8).all(|k| prices_at(&o, k, true).fixed == 10));
         assert!((1..=8).all(|k| prices_at(&o, k, false).fixed == 1));
     }
 
