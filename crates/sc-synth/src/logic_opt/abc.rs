@@ -16,11 +16,29 @@ pub const IN_FILE: &str = "in.aig";
 /// The file the worker writes.
 pub const OUT_FILE: &str = "out.aig";
 
-/// Recipe A, the only recipe: structural hashing, then the passes of `resyn2` of ABC
+/// The current script: structural hashing, then the passes of `resyn2` of ABC
 /// (balance, rewrite, refactor, in the order and with the zero-cost variants of Mishchenko et
 /// al.), then resubstitution with 6 cut leaves and 2 added nodes. It has no SAT-based command.
 pub const RECIPE_A: &str = "strash; balance; rewrite; refactor; balance; rewrite; rewrite -z; \
                             balance; refactor -z; rewrite -z; balance; resub -K 6 -N 2";
+
+/// The SAT sweeping script, run on the result of the current script in the same worker run: the network
+/// goes into the gia package of ABC (`&get -n`), SAT sweeping merges the nodes that compute the
+/// same function (`&fraig -x`), heavy rewriting of the AIG follows (`&dc2`), and the result goes
+/// back to the classic network (`&put`) for the write. The script sets no conflict limit, so
+/// `budgets` does not reach the worker.
+pub const SAT_SWEEP: &str = "&get -n; &fraig -x; &dc2; &put";
+
+/// The script of `recipes` recipes: the current script ([`RECIPE_A`]) for 1, then also [`SAT_SWEEP`] for 2.
+/// `None` for 0 (nothing runs) and for a count above 2 (no such recipe).
+#[must_use]
+pub fn script_of(recipes: u32) -> Option<String> {
+    match recipes {
+        1 => Some(RECIPE_A.to_owned()),
+        2 => Some(format!("{RECIPE_A}; {SAT_SWEEP}")),
+        _ => None,
+    }
+}
 
 /// The most bytes of `out.aig` that a job reads, from the size of its request: 64 times the
 /// request and at least 1 MiB. An answer above it is not read.
@@ -55,6 +73,12 @@ impl AbcExchange {
         }
     }
 
+    /// An exchange that runs the script of `recipes` recipes ([`script_of`]).
+    #[must_use]
+    pub fn of_recipes(recipes: u32) -> Option<AbcExchange> {
+        script_of(recipes).map(|script| AbcExchange { script })
+    }
+
     /// The command string that follows `-q`.
     #[must_use]
     pub fn command(&self) -> String {
@@ -84,7 +108,7 @@ impl Exchange for AbcExchange {
         "abc"
     }
 
-    /// ABC has no conflict budget in recipe A, so `budgets` is ignored.
+    /// ABC has no conflict budget in the recipes, so `budgets` is ignored.
     fn request(&self, input: &AbcInput, _budgets: Budgets) -> Result<Request, Diagnostic> {
         Ok(Request {
             args: vec!["-q".to_owned(), self.command()],

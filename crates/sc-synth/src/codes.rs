@@ -87,6 +87,8 @@ pub const SYN0207: Code = Code::error("SYN0207");
 pub const SYN0208: Code = Code::note("SYN0208");
 /// The result cache of the logic optimisation has no verdict for a window.
 pub const SYN0209: Code = Code::error("SYN0209");
+/// The number of recipes of the logic optimisation names no recipe.
+pub const SYN0210: Code = Code::error("SYN0210");
 /// A divide or remainder by the constant 0 was lowered to 0.
 pub const SYN0113: Code = Code::note("SYN0113");
 /// No usable cell implements a function the synthesis needs.
@@ -592,6 +594,11 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN0209,
         summary: "the result cache has no verdict for a window",
         explanation: "When `synth.logic_opt` used the results of a round, the verdict of a window was not in the result cache although every window ends with one. This is an error of the tool, not of the design or the worker. The message names the window. The design is as it was. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0210,
+        summary: "the number of recipes of the logic optimisation names no recipe",
+        explanation: "`synth.logic_opt` was asked for a number of recipes above the largest one (2: the current script, then the SAT sweeping script). The knob `logic_opt.recipes` is range-checked, so this is a call of the library with a value outside the knob range. The message names the value. The design is as it was. Severity: error.",
     },
     CodeInfo {
         code: SYN0301,

@@ -207,6 +207,37 @@ fn windows_with_other_contexts_do_not_share_a_result() {
     assert_eq!(forced.claim(k, &plain), Claim::Hit);
 }
 
+/// The same window run with another number of recipes is another key, and a forced key
+/// collision is caught by the full comparison.
+#[test]
+fn a_window_run_with_another_recipe_is_a_cache_miss() {
+    let (ir, _) = slices(&[0]);
+    let spec = {
+        let jobs = sc_synth::jobs(&ir, ir.modules()[0], true);
+        jobs[0].clone()
+    };
+    let (aig, _) = export_job(&ir, &spec).unwrap();
+    let Canon { form, .. } = canonical(&aig);
+    let one = Arc::new(Parts {
+        form: form.clone(),
+        context: Context::empty().with_recipes(1),
+    });
+    let two = Arc::new(Parts {
+        form,
+        context: Context::empty().with_recipes(2),
+    });
+    let cache = ResultCache::new();
+    let (k1, k2) = (cache.key(&one), cache.key(&two));
+    assert_ne!(k1, k2);
+    assert_eq!(cache.claim(k1, &one), Claim::Vacant);
+    assert_eq!(cache.claim(k2, &two), Claim::Vacant);
+    assert_eq!(cache.claim(k1, &one), Claim::Hit);
+    let forced = ResultCache::with_key_fn(|_, _| Key([1; 16]));
+    let k = forced.key(&one);
+    assert_eq!(forced.claim(k, &one), Claim::Vacant);
+    assert_eq!(forced.claim(k, &two), Claim::Collision);
+}
+
 /// A window built in another order of inputs and gates has the same form.
 #[test]
 fn the_form_does_not_depend_on_the_order_of_the_nodes() {

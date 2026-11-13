@@ -7,6 +7,9 @@
 //!
 //! - `copy`: the input, unchanged.
 //! - `strash`: the same function with equal ANDs merged and constants folded.
+//! - `sweep`: as `strash`, but only when the script ends its commands with `resub -K 6 -N 2;
+//!   &get -n; &fraig -x; &dc2; &put` (the current script and then the SAT sweeping script); any other
+//!   script gets the answer of `fail`.
 //! - `swap`: the first two outputs swapped.
 //! - `extra_input`: one input more than the job.
 //! - `garbage`: bytes that are not AIGER.
@@ -220,13 +223,20 @@ fn main() -> ExitCode {
             return ExitCode::from(3);
         }
         "no_output" => return ExitCode::SUCCESS,
-        "strash" | "swap" | "extra_input" | "hard" | "zero" => {
+        "sweep"
+            if !script.contains("resub -K 6 -N 2; &get -n; &fraig -x; &dc2; &put; write_aiger") =>
+        {
+            let _ = std::fs::write("out.aig", "");
+            println!("Error: the script lacks the SAT sweeping commands after the current script");
+            return ExitCode::from(3);
+        }
+        "strash" | "sweep" | "swap" | "extra_input" | "hard" | "zero" => {
             let Ok(aig) = read(&bytes, "in.aig") else {
                 eprintln!("sc-fake-abc: in.aig is not AIGER");
                 return ExitCode::from(2);
             };
             let changed = match mode {
-                "strash" => strash(&aig),
+                "strash" | "sweep" => strash(&aig),
                 "swap" => {
                     let mut a = aig;
                     if a.outputs.len() >= 2 {

@@ -12,12 +12,14 @@
 //!   gate visiting its operands in colour order; the leaves are numbered by first appearance. A
 //!   tie that falls differently for two equal windows gives two forms, which is a miss and never
 //!   a wrong reuse.
-//! - [`Context`]: the facts on leaves and outputs that the structure does not show (a leaf that
+//! - [`Context`]: what the structure does not show: the facts on leaves and outputs (a leaf that
 //!   is constant, two leaves that are equal or complementary, an output that nothing reads), in
-//!   canonical numbering. `synth.lower` (`propagate_port_constants`) has already put every fact of the module into the
-//!   body as structure, so the windows of a module body carry none and the context is empty; the
-//!   type is part of the key so that a later planner that has facts cannot share a result with a
-//!   window that has others.
+//!   canonical numbering, and the number of recipes the worker runs on the window
+//!   (`logic_opt.recipes`: another script is another answer for the same form). `synth.lower`
+//!   (`propagate_port_constants`) has already put every fact of the module into the body as
+//!   structure, so the windows of a module body carry no facts and the context holds only the
+//!   recipe count; the type is part of the key so that a later planner that has facts cannot
+//!   share a result with a window that has others.
 //! - [`Key`]: blake3 of the form hash and the context hash, 128 bits, no per-process seed. It is
 //!   computed for every window, also with `logic_opt.reuse` off.
 //! - [`ResultCache`]: the key to the verdict. A key is Vacant, `InFlight` or Done. The task that
@@ -120,6 +122,9 @@ pub struct Context {
     pub leaf_eq: Vec<(u32, u32, bool)>,
     /// Outputs that nothing reads.
     pub out_unread: Vec<u32>,
+    /// The number of recipes the worker runs on the window (`logic_opt.recipes`): another
+    /// script is another answer, so it is part of what a key stands for.
+    pub recipes: u32,
 }
 
 impl Context {
@@ -146,7 +151,15 @@ impl Context {
             leaf_const,
             leaf_eq,
             out_unread,
+            recipes: 0,
         }
+    }
+
+    /// The context with the number of recipes of the run.
+    #[must_use]
+    pub fn with_recipes(mut self, recipes: u32) -> Context {
+        self.recipes = recipes;
+        self
     }
 
     /// Whether the context holds no fact.
@@ -175,6 +188,7 @@ impl Context {
         for o in &self.out_unread {
             h.update(&o.to_le_bytes());
         }
+        h.update(&self.recipes.to_le_bytes());
         first16(&h.finalize())
     }
 }

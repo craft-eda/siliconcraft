@@ -131,7 +131,7 @@ impl Command<Ctx> for LogicOptCmd {
         )
         .with_description(
             "Optimises the logic between the cut points of the Bit IR. Each module is cut into jobs: with `logic_opt.region_cuts` on, one job for the nodes of each datapath region and one for the rest, otherwise one job. A job is the AND and XOR nodes between its input and output literals; flops, latches, clock gates, cells and instances are never changed.\n\n\
-            Each job goes to the pinned `abc` worker as an AIGER file, and the worker runs recipe A: `strash; balance; rewrite; refactor; balance; rewrite; rewrite -z; balance; refactor -z; rewrite -z; balance; resub -K 6 -N 2`. The answer is read as hostile input. It must be valid AIGER with as many inputs and outputs as the job (`SYN0203`). An answer whose estimated area is not smaller by at least `logic_opt.accept_gain`, as a share of the area before, is dropped and the job keeps its logic (`SYN0202`); it is not checked. The self-check must prove any other answer equal to the job on every output within `sat.inproc_conflicts` conflicts (`SYN0204` for a difference, `SYN0205` when not decided). A refused job keeps its logic and the run goes on. The self-check is a check of our own work; sign-off is the external checker.\n\n\
+            Each job goes to the pinned `abc` worker as an AIGER file, and the worker runs `strash; balance; rewrite; refactor; balance; rewrite; rewrite -z; balance; refactor -z; rewrite -z; balance; resub -K 6 -N 2`. With `logic_opt.recipes` 2 it then runs `&get -n; &fraig -x; &dc2; &put` in the same run (SAT sweeping, then heavy rewriting of the AIG). The answer is read as hostile input. It must be valid AIGER with as many inputs and outputs as the job (`SYN0203`). An answer whose estimated area is not smaller by at least `logic_opt.accept_gain`, as a share of the area before, is dropped and the job keeps its logic (`SYN0202`); it is not checked. The self-check must prove any other answer equal to the job on every output within `sat.inproc_conflicts` conflicts (`SYN0204` for a difference, `SYN0205` when not decided). A refused job keeps its logic and the run goes on. The self-check is a check of our own work; sign-off is the external checker.\n\n\
             An answer that is equal is spliced in. The estimate prices each AND at the smallest usable 2-input AND cell in any phase and each XOR at the smallest usable XOR or XNOR cell; an XOR is found in the answer by its shape of three ANDs. A job that the worker cannot run is `SYN0201`, and then the design is as it was. Jobs run in parallel and are spliced in job order, so the result is the same at any thread count.\n\n\
             The command needs the pinned `abc` worker (`SC_WORKERS`).",
         )
@@ -166,7 +166,7 @@ command = "synth.logic_opt"
         .with_see_also(&["synth.lower", "lib.load"])
         .with_diagnostics(&[
             "SYN0001", "SYN0201", "SYN0202", "SYN0203", "SYN0204", "SYN0205", "SYN0206",
-            "SYN0207", "SYN0208", "SYN0209", "SYN0301", "SYN0303", "WRK0001", "WRK0003",
+            "SYN0207", "SYN0208", "SYN0209", "SYN0210", "SYN0301", "SYN0303", "WRK0001", "WRK0003",
         ])
         .with_undoable(true)
         .with_cancellable(true)

@@ -211,9 +211,9 @@ sc_api::knobs! {
 sc_api::knobs! {
     /// Knobs of the technology-independent optimisation.
     pub struct LogicOptKnobs in "logic_opt" {
-        /// The number of optimisation recipes tried per job: 0 runs nothing, 1 runs recipe A of
-        /// the ABC worker.
-        recipes: i64 = 1, range(0, 1), proposed, experimental, semantic;
+        /// The recipes run per job: 0 runs nothing, 1 runs the current script of the ABC worker, 2 runs
+        /// the current script and then the SAT sweeping script in the same run.
+        recipes: i64 = 1, range(0, 2), proposed, experimental, semantic;
         /// The smallest relative area gain that accepts a result.
         accept_gain: f64 = 0.001, range(0.0, 1.0), proposed, experimental, semantic;
         /// Cut the circuit into one job per region instead of one job per module.
@@ -290,7 +290,7 @@ mod tests {
             KnobType::Int { min: 1, max: 64 }
         );
         assert_eq!(by("logic_opt.recipes").default, KnobValue::Int(1));
-        assert_eq!(by("logic_opt.recipes").ty, KnobType::Int { min: 0, max: 1 });
+        assert_eq!(by("logic_opt.recipes").ty, KnobType::Int { min: 0, max: 2 });
         assert_eq!(by("logic_opt.accept_gain").default, KnobValue::Float(0.001));
         assert_eq!(by("logic_opt.region_cuts").default, KnobValue::Bool(true));
     }
@@ -315,7 +315,7 @@ mod tests {
     fn out_of_range_values_are_refused() {
         assert!(by("map.cut_size").check(&KnobValue::Int(7)).is_err());
         assert!(by("map.cut_size").check(&KnobValue::Int(1)).is_err());
-        assert!(by("logic_opt.recipes").check(&KnobValue::Int(2)).is_err());
+        assert!(by("logic_opt.recipes").check(&KnobValue::Int(3)).is_err());
         assert!(
             by("synth.self_check_patterns")
                 .check(&KnobValue::Int(1))

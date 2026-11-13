@@ -21,7 +21,7 @@ use sc_db::{LibSet, LoadedLib};
 use sc_kernel::{Job, determinism_check, run_at};
 use sc_libbuild::{LibInputs, SourceFile, build};
 use sc_sat::{BatSolver, Budget};
-use sc_synth::logic_opt::abc::{AbcExchange, AbcInput, RECIPE_A};
+use sc_synth::logic_opt::abc::{AbcExchange, AbcInput, RECIPE_A, SAT_SWEEP, script_of};
 use sc_synth::logic_opt::{
     JobStatus, LogicOptOpts, OptReport, census, job_name, job_parts, jobs, logic_opt, part_name,
 };
@@ -614,6 +614,27 @@ fn request_has_the_command_line_of_the_pinned_package() {
 }
 
 #[test]
+fn recipe_two_runs_the_sweeping_script_after_the_current_script_in_one_script() {
+    assert_eq!(SAT_SWEEP, "&get -n; &fraig -x; &dc2; &put");
+    assert_eq!(script_of(0), None);
+    assert_eq!(script_of(1).as_deref(), Some(RECIPE_A));
+    assert_eq!(
+        script_of(2).unwrap(),
+        format!("{RECIPE_A}; &get -n; &fraig -x; &dc2; &put")
+    );
+    assert_eq!(script_of(3), None);
+    let ex = AbcExchange::of_recipes(2).unwrap();
+    let r = ex
+        .request(&AbcInput { aig: vec![1] }, Budgets { conflicts: 0 })
+        .unwrap();
+    // The gia commands sit between the classic network of the current script and the write.
+    assert_eq!(
+        r.args[1],
+        format!("read_aiger in.aig; {RECIPE_A}; {SAT_SWEEP}; write_aiger out.aig")
+    );
+}
+
+#[test]
 fn a_failed_exit_is_syn0201_with_the_output_of_the_worker() {
     let ex = AbcExchange::recipe_a();
     let resp = Response {
@@ -882,6 +903,53 @@ fn recipes_zero_runs_nothing() {
     };
     let r = logic_opt(&mut ir, &rig.env(), match_lib(), &o).unwrap();
     assert_eq!(r.jobs.len(), 0);
+    assert!(ir.content_eq(&ir0));
+    assert!(rig.scratch_is_empty());
+}
+
+#[test]
+fn recipes_two_runs_the_pass_and_splices() {
+    let (ir0, m) = duplicated();
+    let mut ir = ir0.clone();
+    let o = LogicOptOpts {
+        recipes: 2,
+        ..opts()
+    };
+    // The `sweep` mode of the fake worker answers only a script of the current one followed by the SAT
+    // sweeping script.
+    let r = run("sweep", &mut ir, &o).unwrap();
+    assert!(r.diags.is_empty(), "{:?}", r.diags);
+    assert_eq!(r.count(JobStatus::Accepted), 1);
+    assert_eq!(gates(&ir, m), 2);
+    assert!(equal(&ir0, &ir, m));
+}
+
+#[test]
+fn recipes_one_does_not_run_the_sweeping_script() {
+    let (ir0, _) = duplicated();
+    let mut ir = ir0.clone();
+    let o = LogicOptOpts {
+        recipes: 1,
+        ..opts()
+    };
+    let e = run("sweep", &mut ir, &o).unwrap_err();
+    assert_eq!(e[0].code().as_str(), "SYN0201", "{e:?}");
+    assert!(ir.content_eq(&ir0));
+}
+
+#[test]
+fn recipes_above_two_is_syn0210() {
+    let (ir0, _) = duplicated();
+    let mut ir = ir0.clone();
+    let rig = Rig::new("strash");
+    let o = LogicOptOpts {
+        recipes: 3,
+        ..opts()
+    };
+    let e = logic_opt(&mut ir, &rig.env(), match_lib(), &o).unwrap_err();
+    assert_eq!(e.len(), 1);
+    assert_eq!(e[0].code().as_str(), "SYN0210");
+    assert!(e[0].message.contains("recipes 3"), "{}", e[0].message);
     assert!(ir.content_eq(&ir0));
     assert!(rig.scratch_is_empty());
 }
@@ -1559,4 +1627,116 @@ fn a_mux4_shape_maps_to_one_mux4_cell_and_logic_opt_keeps_the_function() {
         .map(|g| libs.master(g.cell).name.clone())
         .collect();
     assert_eq!(mux4, 1, "{names:?}");
+}
+
+// ---- the sweeping script with the real ABC ---------------------------------------------------------------
+
+/// An AIG of two array multipliers of the same operands, the second adding the partial
+/// products in the reverse order. Rewriting on small cuts does not see that the products are
+/// equal, SAT sweeping does.
+fn two_multipliers(bits: u32) -> sc_bit::aiger::Aig {
+    use sc_bit::aiger::{Aig, AigAnd};
+    struct B {
+        inputs: u32,
+        ands: Vec<AigAnd>,
+    }
+    impl B {
+        fn and(&mut self, a: u32, b: u32) -> u32 {
+            let lhs = 2 * (self.inputs + 1 + u32::try_from(self.ands.len()).unwrap());
+            self.ands.push(AigAnd {
+                lhs,
+                rhs0: a.max(b),
+                rhs1: a.min(b),
+            });
+            lhs
+        }
+        fn or(&mut self, a: u32, b: u32) -> u32 {
+            self.and(a ^ 1, b ^ 1) ^ 1
+        }
+        fn xor(&mut self, a: u32, b: u32) -> u32 {
+            let x = self.and(a, b ^ 1);
+            let y = self.and(a ^ 1, b);
+            self.or(x, y)
+        }
+        /// Ripple-carry sum of two words of the same width, the carry out dropped.
+        fn add(&mut self, x: &[u32], y: &[u32]) -> Vec<u32> {
+            let mut carry = 0;
+            let mut out = Vec::new();
+            for (&a, &b) in x.iter().zip(y) {
+                let p = self.xor(a, b);
+                out.push(self.xor(p, carry));
+                let g = self.and(a, b);
+                let t = self.and(p, carry);
+                carry = self.or(g, t);
+            }
+            out
+        }
+    }
+    let n = bits as usize;
+    let mut b = B {
+        inputs: 2 * bits,
+        ands: Vec::new(),
+    };
+    let a: Vec<u32> = (0..bits).map(|k| 2 * (k + 1)).collect();
+    let c: Vec<u32> = (0..bits).map(|k| 2 * (bits + k + 1)).collect();
+    // Row i: a & c[i], shifted by i, as a word of 2n bits.
+    let mut rows = Vec::new();
+    for i in 0..n {
+        let mut w = vec![0u32; 2 * n];
+        for j in 0..n {
+            w[i + j] = b.and(a[j], c[i]);
+        }
+        rows.push(w);
+    }
+    let mut outs = Vec::new();
+    for order in [rows.clone(), rows.into_iter().rev().collect()] {
+        let mut acc = order[0].clone();
+        for r in &order[1..] {
+            acc = b.add(&acc, r);
+        }
+        outs.extend(acc);
+    }
+    let max_var = b.inputs + u32::try_from(b.ands.len()).unwrap();
+    Aig {
+        max_var,
+        inputs: (0..b.inputs).map(|k| 2 * (k + 1)).collect(),
+        outputs: outs,
+        ands: b.ands,
+        ..Aig::default()
+    }
+}
+
+/// The number of ANDs that the real `yosys-abc` of `$SC_YOSYS` leaves after `script`.
+fn real_abc_ands(aig: &sc_bit::aiger::Aig, script: &str) -> usize {
+    let Ok(root) = std::env::var("SC_YOSYS") else {
+        panic!("SC_YOSYS is not set (`nix develop .#ref`)");
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let bytes = sc_bit::aiger::write(aig, sc_bit::aiger::Format::Binary).unwrap();
+    std::fs::write(dir.path().join("in.aig"), bytes).unwrap();
+    let ex = AbcExchange {
+        script: script.to_owned(),
+    };
+    let out = std::process::Command::new(Path::new(&root).join("bin/yosys-abc"))
+        .current_dir(dir.path())
+        .args(["-q", &ex.command()])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let got = std::fs::read(dir.path().join("out.aig")).unwrap_or_else(|_| {
+        panic!("no out.aig: {}", String::from_utf8_lossy(&out.stdout));
+    });
+    sc_bit::aiger::read(&got, "out.aig").unwrap().ands.len()
+}
+
+#[test]
+#[ignore = "runs the real yosys-abc: needs SC_YOSYS (`nix develop .#ref`)"]
+fn recipe_two_is_smaller_than_recipe_one_with_the_real_abc() {
+    let aig = two_multipliers(5);
+    let one = real_abc_ands(&aig, &script_of(1).unwrap());
+    let two = real_abc_ands(&aig, &script_of(2).unwrap());
+    assert!(
+        two < one,
+        "recipe 1 leaves {one} ANDs, recipe 2 leaves {two}"
+    );
 }

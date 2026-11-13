@@ -2,7 +2,8 @@
 //! worker, checked and spliced back.
 //!
 //! - [`jobs()`]: the jobs of a module, cut at cut points and at region borders.
-//! - [`AbcExchange`]: the worker exchange, with recipe A ([`RECIPE_A`]).
+//! - [`AbcExchange`]: the worker exchange, with the current script and the SAT sweeping script
+//!   ([`RECIPE_A`], [`SAT_SWEEP`]).
 //! - [`estimate`]: the area estimate that accepts or rejects an answer.
 //! - [`logic_opt`]: runs the jobs in parallel, checks each answer against its job and splices
 //!   the accepted ones in job order.
@@ -40,20 +41,21 @@ use sc_kernel::{Job, Rng, TaskKey, threads, try_map};
 use sc_sat::{BatSolver, Budget};
 use sc_worker::{Budgets, Outcome, WorkerEnv, run};
 
-pub use abc::{AbcExchange, AbcInput, RECIPE_A};
+pub use abc::{AbcExchange, AbcInput, RECIPE_A, SAT_SWEEP, script_of};
 pub use cache::{Claim, Context, Done, Key, Refusal, ResultCache, Verdict};
 pub use estimate::{Census, Prices, census};
 pub use jobs::{Cutter, JOB_TARGET, Part, job_parts, job_parts_frozen, job_parts_with, jobs};
 pub use keep::frozen_cones;
 pub use window::{PlanStats, WindowSettings};
 
-use crate::codes::{SYN0201, SYN0202, SYN0203, SYN0204, SYN0205, SYN0208, SYN0209};
+use crate::codes::{SYN0201, SYN0202, SYN0203, SYN0204, SYN0205, SYN0208, SYN0209, SYN0210};
 use crate::matchlib::MatchLib;
 
 /// The settings of one run of [`logic_opt`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LogicOptOpts {
-    /// The number of recipes tried per job: 0 runs nothing, 1 runs recipe A.
+    /// The recipes run per job: 0 runs nothing, 1 runs the current script, 2 runs it and then the SAT sweeping script
+    /// in the same worker run.
     pub recipes: u32,
     /// The smallest share of the area before that accepts an answer.
     pub accept_gain: f64,
@@ -296,6 +298,7 @@ pub fn logic_opt_cached(
     if opts.recipes == 0 {
         return Ok(OptReport::default());
     }
+    let exchange = recipe_exchange(opts).map_err(|d| vec![d])?;
     let top = tracing::info_span!(
         "logic_opt",
         job_count = tracing::field::Empty,
@@ -304,7 +307,9 @@ pub fn logic_opt_cached(
     );
     let _top = top.enter();
     let Some(base) = windows else {
-        let round = run_round(ir, env, prices, opts, None, progress, &top, cache, lib)?;
+        let round = run_round(
+            ir, env, prices, opts, &exchange, None, progress, &top, cache, lib,
+        )?;
         let mut report = round.report;
         report.rounds = 1;
         top.record("and_before", report.before.ands);
@@ -321,6 +326,7 @@ pub fn logic_opt_cached(
             env,
             prices,
             opts,
+            &exchange,
             Some((&set, &seams)),
             progress,
             &top,
@@ -408,6 +414,7 @@ fn run_round(
     env: &WorkerEnv<'_>,
     prices: Prices,
     opts: &LogicOptOpts,
+    exchange: &AbcExchange,
     windows: Option<(&WindowSettings, &[u32])>,
     progress: &dyn Fn(u64, u64),
     top: &tracing::Span,
@@ -455,7 +462,7 @@ fn run_round(
             let got = try_map(part, |_, &i| {
                 let (name, spec, _, _) = &list[i];
                 Ok(run_job(
-                    shared, env, prices, opts, cache, i, name, spec, &parent,
+                    shared, env, prices, opts, exchange, cache, i, name, spec, &parent,
                 ))
             })
             .map_err(|d| vec![d])?;
@@ -832,6 +839,7 @@ fn run_job(
     env: &WorkerEnv<'_>,
     prices: Prices,
     opts: &LogicOptOpts,
+    exchange: &AbcExchange,
     cache: &ResultCache,
     index: usize,
     name: &str,
@@ -864,7 +872,7 @@ fn run_job(
     // Module bodies carry their facts as structure (see `cache`), so the context is empty.
     let parts = Arc::new(cache::Parts {
         form,
-        context: Context::empty(),
+        context: Context::empty().with_recipes(opts.recipes),
     });
     let key = cache.key(&parts);
     let ident = (parts.form.hash(), parts.context.hash());
@@ -889,6 +897,7 @@ fn run_job(
         env,
         prices,
         opts,
+        exchange,
         cache,
         index,
         spec.module,
@@ -904,6 +913,16 @@ fn run_job(
     Ok(outcome(Answer::Own(done)))
 }
 
+/// The exchange of `opts.recipes`: `SYN0210` for a count that names no recipe.
+fn recipe_exchange(opts: &LogicOptOpts) -> Result<AbcExchange, Diagnostic> {
+    AbcExchange::of_recipes(opts.recipes).ok_or_else(|| {
+        Diagnostic::new(
+            SYN0210,
+            format!("logic_opt.recipes {} names no recipe", opts.recipes),
+        )
+    })
+}
+
 /// Runs the worker on the canonical form, prices and checks the answer.
 #[allow(
     clippy::too_many_arguments,
@@ -914,6 +933,7 @@ fn execute(
     env: &WorkerEnv<'_>,
     prices: Prices,
     opts: &LogicOptOpts,
+    exchange: &AbcExchange,
     cache: &ResultCache,
     index: usize,
     module: BModuleId,
@@ -922,7 +942,10 @@ fn execute(
     job_span: &tracing::Span,
 ) -> Done {
     cache.count_run();
-    execute_inner(env, prices, opts, index, module, parts, key, job_span).unwrap_or_else(|d| Done {
+    execute_inner(
+        env, prices, opts, exchange, index, module, parts, key, job_span,
+    )
+    .unwrap_or_else(|d| Done {
         before: Census::default(),
         area_before: 0.0,
         verdict: Verdict::Broken(d),
@@ -938,6 +961,7 @@ fn execute_inner(
     env: &WorkerEnv<'_>,
     prices: Prices,
     opts: &LogicOptOpts,
+    exchange: &AbcExchange,
     index: usize,
     module: BModuleId,
     parts: &cache::Parts,
@@ -964,7 +988,7 @@ fn execute_inner(
     let worker_span = tracing::info_span!(
         "worker",
         bytes_in = bytes.len(),
-        recipe = RECIPE_A,
+        recipe = exchange.script.as_str(),
         and_before = before.ands,
         and_after = tracing::field::Empty,
     );
@@ -972,7 +996,7 @@ fn execute_inner(
         let _s = worker_span.enter();
         run(
             &wenv,
-            &AbcExchange::recipe_a(),
+            exchange,
             &AbcInput { aig: bytes },
             Budgets { conflicts: 0 },
             &task,
@@ -995,7 +1019,7 @@ fn execute_inner(
         Outcome::Exhausted(_) => {
             return Ok(done(Verdict::Failed(Diagnostic::new(
                 SYN0201,
-                "the worker reported an exhausted budget, which recipe A does not have",
+                "the worker reported an exhausted budget, which the recipes do not have",
             ))));
         }
     };
