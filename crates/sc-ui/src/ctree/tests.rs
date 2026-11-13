@@ -459,3 +459,41 @@ fn one_state_opens_and_closes_a_node_from_every_place() {
     // The sibling above is untouched.
     assert!(!ct.collapsed.contains(&0));
 }
+
+/// The Clock Tree tab starts the timer it reads: drawn while the timer of the view has not run,
+/// it makes the timing model ask for the summary, the request that starts the served timer.
+#[test]
+fn the_clock_tree_tab_starts_a_timer_that_has_not_run() {
+    let (mut c, _dir, _running) = crate::timing::tests::connected();
+    let cid = c.cid();
+    let st = c.timing.tick(0.0);
+    assert_eq!(st, vec![crate::timing::Ask::State { cid: cid.clone() }]);
+    c.timing.apply(
+        0.0,
+        &cid,
+        crate::timing::Answer {
+            ask: st[0].clone(),
+            reply: crate::timing::Reply::State(crate::timing::StateWire {
+                state: "not_run".into(),
+                ..crate::timing::StateWire::default()
+            }),
+        },
+    );
+    // Hidden: nothing starts it.
+    assert!(
+        !c.timing
+            .tick(0.5)
+            .iter()
+            .any(|a| matches!(a, crate::timing::Ask::Summary { .. }))
+    );
+    c.clock = 1.0;
+    let ctx = egui::Context::default();
+    let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+        super::view::panel(ui, &mut c);
+    });
+    out.textures_delta.clear();
+    assert_eq!(
+        c.timing.tick(1.0),
+        vec![crate::timing::Ask::Summary { cid }]
+    );
+}
