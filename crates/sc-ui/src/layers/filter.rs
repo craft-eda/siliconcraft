@@ -133,6 +133,10 @@ impl LayerState {
     }
 
     fn set_visible(&mut self, id: &str, on: bool) {
+        if id == "pl.pins" {
+            self.push_pins(Some(on), None);
+            return;
+        }
         if let Some(i) = self.item_mut(id) {
             i.v = on;
         }

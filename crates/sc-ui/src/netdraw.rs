@@ -45,7 +45,7 @@ pub fn under(painter: &Painter, rect: Rect, c: &Connected, style: &OverlayStyle)
     let Some(n) = &c.links.net else {
         return;
     };
-    if !c.proj.net {
+    if !c.links.show_net {
         return;
     }
     painter.rect_filled(rect, 0.0, style.back.gamma_multiply(DIM));
@@ -139,7 +139,7 @@ fn labels(ov: &Overlay, rect: Rect, cands: &[(Pos2, String, Option<egui::Color32
 pub fn over(painter: &Painter, rect: Rect, c: &Connected, style: OverlayStyle) {
     let ov = Overlay::new(painter, style);
     let mut names: Vec<(Pos2, String, Option<egui::Color32>)> = Vec::new();
-    if c.proj.net
+    if c.links.show_net
         && let Some(n) = &c.links.net
         && let Some(p) = &n.pins
     {

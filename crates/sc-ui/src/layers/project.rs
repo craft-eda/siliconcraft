@@ -44,7 +44,6 @@ pub struct Projection {
     /// The path can be picked.
     pub path_pick: bool,
     pub fly: bool,
-    pub net: bool,
 }
 
 impl Projection {
@@ -105,12 +104,14 @@ impl LayerState {
             path: false,
             path_pick: true,
             fly: false,
-            net: false,
         };
         for g in &self.groups {
             for i in &g.items {
                 let drawn = self.drawn(i);
                 match &i.what {
+                    // Placement Pins is a class row over the Pins kind of each layer: it has
+                    // no slot of its own.
+                    What::Place(Kind::Pins) => {}
                     What::Place(k) => {
                         if let Some(s) = crate::tiles::slot_of(*k) {
                             p.mask[s] = drawn;
@@ -170,7 +171,6 @@ impl LayerState {
                         p.path_pick = i.s;
                     }
                     What::FlyLines => p.fly = drawn,
-                    What::Net => p.net = drawn,
                 }
             }
         }

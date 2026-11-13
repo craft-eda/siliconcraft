@@ -120,7 +120,6 @@ fn solo_draws_one_row_and_restore_brings_the_state_back_exactly() {
         Kind::Macros,
         Kind::Instances,
         Kind::IoPins,
-        Kind::Pins,
     ] {
         assert!(
             !p.mask[crate::tiles::slot_of(k).unwrap()],
@@ -287,7 +286,7 @@ fn filter_terms_are_alternatives_and_empty_text_shows_all() {
     assert!(!o.contains(&"t.met2".to_string()));
     s.q = "  ".into();
     assert!(!s.filtering());
-    assert_eq!(s.order().len(), 7 + 11 + 5);
+    assert_eq!(s.order().len(), 7 + 11 + 4);
 }
 
 #[test]
@@ -1048,7 +1047,6 @@ fn the_panel_lays_out_every_part_at_dock_width_and_wide_on_the_real_stacks() {
                 "Timing path",
                 "Clock tree",
                 "Fly-lines",
-                "Selected net",
                 "All",
                 "None",
                 "Routing",
@@ -1137,7 +1135,7 @@ fn the_filter_and_the_solo_banner_lay_out_at_dock_width() {
     c.layers.click("t.met3", Col::Visible, ALT);
     let texts = panel_texts(&mut c, &mut presets, 340.0, 900.0);
     assert_inside_and_apart(&texts, 340.0, 900.0, "filtered and solo at 340");
-    assert!(find(&texts, "5 of 23 match").is_some(), "{texts:?}");
+    assert!(find(&texts, "5 of 22 match").is_some(), "{texts:?}");
     assert!(find(&texts, "Show 5").is_some() && find(&texts, "Hide 5").is_some());
     assert!(find(&texts, "Solo ").is_some() && find(&texts, "met3").is_some());
     assert!(find(&texts, "Esc or Alt-click to restore").is_some());
@@ -1195,29 +1193,87 @@ fn the_selectable_column_of_markers_their_rules_and_the_path_reaches_their_picks
     assert!(!s.project().path_pickable(), "hidden is never selectable");
 }
 
+fn pins_of(s: &LayerState) -> Vec<(String, bool, bool)> {
+    s.group(GroupId::Technology)
+        .items
+        .iter()
+        .flat_map(|i| i.subs.iter().filter(|k| k.kind == Some(Kind::Pins)))
+        .map(|k| (k.name.clone(), k.v, k.s))
+        .collect()
+}
+
 #[test]
-fn a_pin_of_a_technology_layer_follows_the_pins_kind_of_the_layer_not_the_placement_row() {
+fn placement_pins_is_a_class_switch_over_the_pins_kind_of_every_layer() {
+    let mut s = st();
+    let row = |s: &LayerState| s.item("pl.pins").unwrap().clone();
+    assert_eq!(
+        pins_of(&s).len(),
+        6,
+        "one Pins kind on each of the six metals"
+    );
+    let r = row(&s);
+    assert!(r.v && r.s && !r.v_mixed && !r.s_mixed);
+    assert_eq!(r.count, Count::N(30), "the sum of the counts of the kinds");
+    // The row off turns every layer's Pins off.
+    s.click("pl.pins", Col::Visible, M);
+    assert!(pins_of(&s).iter().all(|k| !k.1), "{:?}", pins_of(&s));
+    let r = row(&s);
+    assert!(!r.v && !r.v_mixed);
+    s.click("t.met2", Col::Visible, M);
+    assert!(!state_vis(&s).shows(4, Kind::Pins));
+    // One layer's Pins on shows the row as mixed.
+    s.click_sub("t.met2", 0, Col::Visible);
+    let r = row(&s);
+    assert!(r.v && r.v_mixed, "mixed: {r:?}");
+    assert!(state_vis(&s).shows(4, Kind::Pins) && !state_vis(&s).shows(2, Kind::Pins));
+    // A click on a mixed row turns every kind on.
+    s.click("pl.pins", Col::Visible, M);
+    assert!(pins_of(&s).iter().all(|k| k.1));
+    assert!(!row(&s).v_mixed);
+    // The same for the selectable column.
+    s.click("pl.pins", Col::Selectable, M);
+    assert!(pins_of(&s).iter().all(|k| !k.2));
+    s.click_sub("t.met1", 0, Col::Selectable);
+    let r = row(&s);
+    assert!(r.s && r.s_mixed, "{r:?}");
+    s.click("pl.pins", Col::Selectable, M);
+    assert!(pins_of(&s).iter().all(|k| k.2));
+}
+
+#[test]
+fn a_pin_of_a_layer_is_decided_by_the_pins_kind_of_that_layer_only() {
     let mut s = st();
     s.apply_preset("Routing", &sv()).unwrap();
-    assert!(
-        !s.item("pl.pins").unwrap().s,
-        "Routing: placement pins not selectable"
-    );
+    // Routing: the class is visible and not selectable on every layer.
+    assert!(pins_of(&s).iter().all(|k| k.1 && !k.2), "{:?}", pins_of(&s));
     let v = state_vis(&s);
-    assert!(
-        v.shows(4, Kind::Pins) && v.pickable(4, Kind::Pins),
-        "met2 pins are picked"
-    );
-    assert!(!v.pickable(sc_tiles::PLACEMENT, Kind::Pins));
-    // The layer's own kind still decides.
+    assert!(v.shows(4, Kind::Pins) && !v.pickable(4, Kind::Pins));
+    // One layer's own kind makes its pins pickable and the row mixed.
     s.click_sub("t.met2", 0, Col::Selectable);
-    assert!(!state_vis(&s).pickable(4, Kind::Pins));
-    // Hiding the placement row does not hide the pins of a layer.
-    s.apply_preset("Routing", &sv()).unwrap();
-    s.click("pl.pins", Col::Visible, M);
-    assert!(state_vis(&s).shows(4, Kind::Pins));
-    s.click_sub("t.met2", 0, Col::Visible);
-    assert!(!state_vis(&s).shows(4, Kind::Pins));
+    let v = state_vis(&s);
+    assert!(v.pickable(4, Kind::Pins) && !v.pickable(2, Kind::Pins));
+    assert!(s.item("pl.pins").unwrap().s_mixed);
+    // Presets set the class on every layer.
+    s.apply_preset("Power grid", &sv()).unwrap();
+    assert!(pins_of(&s).iter().all(|k| !k.1), "Power grid hides pins");
+    s.apply_preset("All", &sv()).unwrap();
+    assert!(pins_of(&s).iter().all(|k| k.1 && k.2));
+}
+
+#[test]
+fn a_saved_preset_restores_the_pins_kind_of_each_layer() {
+    let mut s = st();
+    s.click_sub("t.met3", 0, Col::Visible);
+    s.click_sub("t.met5", 0, Col::Selectable);
+    let want = pins_of(&s);
+    let mut saved = SavedPresets::default();
+    saved.save(s.to_saved("mixed pins")).unwrap();
+    let mut t = st();
+    t.apply_preset("None", &sv()).unwrap();
+    assert!(pins_of(&t).iter().all(|k| !k.1));
+    t.apply_preset("mixed pins", &saved).unwrap();
+    assert_eq!(pins_of(&t), want);
+    assert!(t.item("pl.pins").unwrap().v_mixed && t.item("pl.pins").unwrap().s_mixed);
 }
 
 #[test]

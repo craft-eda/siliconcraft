@@ -394,7 +394,14 @@ fn connectivity(ui: &mut egui::Ui, c: &mut Connected) {
     let tech = style_for(ui.ctx());
     if let Some(n) = &c.links.net {
         ui.separator();
-        ui.strong("Connectivity");
+        ui.horizontal(|ui| {
+            ui.strong("Connectivity");
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                // The one switch of the wiring of the selected net on every layer.
+                let _ = crate::kit::controls::switch(ui, &mut c.links.show_net)
+                    .on_hover_text("Draw the wiring of the net on every layer");
+            });
+        });
         let mut zoom = None;
         if let Some(pins) = &n.pins {
             let (driver, fanout) = driver_and_fanout(&pins.pins);

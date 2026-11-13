@@ -237,13 +237,28 @@ pub enum Want {
 }
 
 /// The connectivity state of the canvas.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct NetView {
     pub mode: FlyMode,
     /// Clock, reset and power nets of an instance are drawn.
     pub show_infra: bool,
+    /// The wiring of the selected net is drawn on every layer (the switch of the net card in
+    /// Properties).
+    pub show_net: bool,
     pub net: Option<NetData>,
     pub inst: Option<InstData>,
+}
+
+impl Default for NetView {
+    fn default() -> Self {
+        Self {
+            mode: FlyMode::default(),
+            show_infra: false,
+            show_net: true,
+            net: None,
+            inst: None,
+        }
+    }
 }
 
 impl NetView {

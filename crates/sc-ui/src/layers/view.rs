@@ -102,7 +102,6 @@ fn row_swatch(it: &Item, look: &Look) -> Sw {
         What::Path => Sw::Ctl(Swatch::Line(look.overlay.selection)),
         What::ClockTree => Sw::Grad(look.overlay.series.arrival),
         What::FlyLines => Sw::Ctl(Swatch::Line(look.overlay.highlight)),
-        What::Net => Sw::Ctl(Swatch::Outline(look.overlay.highlight)),
     }
 }
 
@@ -252,6 +251,7 @@ fn vis_state(st: &LayerState, it: &Item) -> Vis {
     match &st.solo {
         Some(s) if s.id == it.id => Vis::Solo,
         Some(_) if it.v => Vis::Suspended,
+        None if it.v_mixed => Vis::Mixed,
         None if it.v => Vis::On,
         _ => Vis::Off,
     }
@@ -262,6 +262,8 @@ fn pick_state(st: &LayerState, it: &Item) -> Pick {
         Pick::None
     } else if !st.drawn(it) {
         Pick::Na
+    } else if it.s_mixed {
+        Pick::Mixed
     } else if it.s {
         Pick::On
     } else {
@@ -313,7 +315,7 @@ impl Frame<'_> {
         } else if !drawn {
             "Hidden layers are not selectable"
         } else {
-            "Selectable: picking, snapping and box select"
+            "Selectable: picking and snapping"
         };
         if kl::pick_button(ui, c.pick, id.with("pick"), pick_state(self.st, it), tip).clicked() {
             self.acts
@@ -685,20 +687,6 @@ impl Frame<'_> {
         if let Some(i) = hit {
             self.acts.push(Act::Class(i));
         }
-    }
-
-    /// A line of dim text under the kinds of a row, at the indent of the option rows.
-    fn note(&mut self, ui: &mut Ui, text: &str) {
-        let t = tokens(ui.ctx());
-        let idx = self.next();
-        let rect = kl::row(ui, kl::ROW, idx, false);
-        ui.painter().text(
-            Pos2::new(rect.left() + kl::OPT_INDENT, rect.center().y),
-            egui::Align2::LEFT_CENTER,
-            text,
-            egui::FontId::proportional(11.5),
-            t.text_dim,
-        );
     }
 
     fn empty(&mut self, ui: &mut Ui, text: &str) {
@@ -1074,11 +1062,9 @@ pub fn tile_summary(st: &LayerState) -> String {
 
 /// The Layers panel.
 pub fn panel(ui: &mut Ui, c: &mut Connected, presets: &mut SavedPresets) {
-    // The rows count what the analyses hold: while this tab is on screen they load their
-    // results (the same few requests the DRC and Clock Tree panels make).
-    c.drc.touch(c.clock);
-    c.ctree.touch(c.clock);
-    c.timing.touch(c.clock);
+    // The clock tree row counts the trees: the list of the trees is asked once for each build of
+    // the timer. The rule check loads its counts once for each build without the panel.
+    c.ctree.want_count(c.clock);
     let wide = ui.available_width() >= kl::WIDE_FROM;
     c.layers.wide = wide;
     let look = Look {
@@ -1160,15 +1146,6 @@ fn list(ui: &mut Ui, f: &mut Frame<'_>) {
                 }
                 if !filtering {
                     f.options(ui, it);
-                    if it.what == What::Drc {
-                        f.note(
-                            ui,
-                            &format!(
-                                "Density raster below {} px per µm",
-                                crate::drc::tilelayer::RASTER_BELOW_PX_PER_UM
-                            ),
-                        );
-                    }
                 }
                 let after = ui.cursor().top();
                 let t = tokens(ui.ctx());

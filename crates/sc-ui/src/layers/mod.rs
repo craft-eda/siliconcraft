@@ -58,8 +58,6 @@ pub enum What {
     Path,
     ClockTree,
     FlyLines,
-    /// The wiring of the selected net on every layer.
-    Net,
 }
 
 /// How a count is shown.
@@ -130,6 +128,9 @@ pub struct Item {
     pub bytes: Option<u64>,
     /// Tile loading in percent, while tiles arrive.
     pub load: Option<u8>,
+    /// The state of a class row is mixed: some of its kinds are on, some off (Placement Pins).
+    pub v_mixed: bool,
+    pub s_mixed: bool,
     /// All tiles of the layer in view are in the cache.
     pub cached: bool,
     /// The bytes the tile cache holds for the layer now.
@@ -159,6 +160,8 @@ impl Item {
             below: None,
             bytes: None,
             load: None,
+            v_mixed: false,
+            s_mixed: false,
             cached: false,
             held: 0,
         }
@@ -368,11 +371,7 @@ impl LayerState {
         fly.v = true;
         fly.pick = false;
         fly.count = Count::Text("selection".into());
-        let mut net = Item::new("an.net", "Selected net", What::Net);
-        net.v = true;
-        net.pick = false;
-        net.count = Count::Text("selection".into());
-        LayerState {
+        let mut state = LayerState {
             groups: vec![
                 Group {
                     id: GroupId::Placement,
@@ -392,7 +391,6 @@ impl LayerState {
                         mk("an.path", "Timing path", What::Path, true),
                         mk("an.cts", "Clock tree", What::ClockTree, false),
                         fly,
-                        net,
                     ],
                 },
                 Group {
@@ -408,7 +406,66 @@ impl LayerState {
             cur: None,
             anchor: None,
             wide: false,
+        };
+        state.sync_pins();
+        state
+    }
+
+    /// The Pins kind of every technology layer.
+    fn pins_subs(&self) -> impl Iterator<Item = &Sub> {
+        self.group(GroupId::Technology)
+            .items
+            .iter()
+            .flat_map(|i| &i.subs)
+            .filter(|s| s.kind == Some(Kind::Pins))
+    }
+
+    /// The Placement Pins row is a class switch over the Pins kind of every technology layer and
+    /// has no state of its own: it reads on when some are on, mixed when they differ, and its
+    /// count is their sum.
+    pub(super) fn sync_pins(&mut self) {
+        let (n, v, s, count) = {
+            let subs: Vec<&Sub> = self.pins_subs().collect();
+            let sum = subs.iter().try_fold(0u64, |a, s| match s.count {
+                Count::N(n) => Some(a + n),
+                _ => None,
+            });
+            (
+                subs.len(),
+                subs.iter().filter(|s| s.v).count(),
+                subs.iter().filter(|s| s.s).count(),
+                sum.map_or(Count::None, Count::N),
+            )
+        };
+        if let Some(i) = self.item_mut("pl.pins")
+            && n > 0
+        {
+            i.v = v > 0;
+            i.v_mixed = v > 0 && v < n;
+            i.s = s > 0;
+            i.s_mixed = s > 0 && s < n;
+            i.count = count;
         }
+    }
+
+    /// Sets the Pins kind of every technology layer (the class switch of Placement Pins).
+    pub(super) fn push_pins(&mut self, v: Option<bool>, s: Option<bool>) {
+        for g in &mut self.groups {
+            if g.id != GroupId::Technology {
+                continue;
+            }
+            for sub in g.items.iter_mut().flat_map(|i| &mut i.subs) {
+                if sub.kind == Some(Kind::Pins) {
+                    if let Some(v) = v {
+                        sub.v = v;
+                    }
+                    if let (Some(s), true) = (s, sub.pick) {
+                        sub.s = s;
+                    }
+                }
+            }
+        }
+        self.sync_pins();
     }
 
     #[must_use]
@@ -489,6 +546,13 @@ impl LayerState {
 
     /// Sets a column of a row. A hidden row keeps its selectable setting.
     fn set(&mut self, id: &str, col: Col, on: bool) {
+        if id == "pl.pins" {
+            match col {
+                Col::Visible => self.push_pins(Some(on), None),
+                Col::Selectable => self.push_pins(None, Some(on)),
+            }
+            return;
+        }
         let Some(it) = self.item_mut(id) else { return };
         match col {
             Col::Visible => it.v = on,
@@ -514,8 +578,8 @@ impl LayerState {
         self.restore();
         let Some(it) = self.item(id) else { return };
         let now = match col {
-            Col::Visible => !it.v,
-            Col::Selectable => !it.s,
+            Col::Visible => !it.v || it.v_mixed,
+            Col::Selectable => !it.s || it.s_mixed,
         };
         if m.shift
             && let Some(a) = self.anchor.clone()
@@ -554,6 +618,7 @@ impl LayerState {
             }
         }
         self.cur = Some(id.to_owned());
+        self.sync_pins();
         self.touched();
     }
 
@@ -928,6 +993,7 @@ impl LayerState {
         fresh.cur = self.cur.take();
         fresh.anchor = self.anchor.take();
         fresh.solo = self.solo.take().filter(|s| fresh.item(&s.id).is_some());
+        fresh.sync_pins();
         *self = fresh;
     }
 }

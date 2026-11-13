@@ -97,6 +97,13 @@ impl LayerState {
                 notes = self.apply_saved(p);
             }
         }
+        // The class row Placement Pins sets the Pins kind of every layer; a saved preset names
+        // the kinds of each layer, which it restores after it.
+        if BUILTIN.contains(&name) {
+            let (v, s) = self.item("pl.pins").map_or((true, true), |i| (i.v, i.s));
+            self.push_pins(Some(v), Some(s));
+        }
+        self.sync_pins();
         self.preset = Some(name.to_owned());
         Some(notes)
     }
@@ -174,6 +181,12 @@ impl LayerState {
             i.v = r.v;
             if i.pick {
                 i.s = r.s;
+            }
+            if r.id == "pl.pins" {
+                // The class first; the Pins kind of each layer follows in its own row.
+                let (v, s) = (r.v, r.s);
+                self.push_pins(Some(v), Some(s));
+                continue;
             }
             for (n, v, s) in &r.subs {
                 if let Some(sub) = i.subs.iter_mut().find(|x| x.name == *n) {

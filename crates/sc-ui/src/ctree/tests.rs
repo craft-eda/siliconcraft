@@ -71,6 +71,42 @@ fn nothing_is_asked_before_the_timer_is_ready_or_while_the_panel_is_hidden() {
 }
 
 #[test]
+fn counting_for_the_layers_tab_asks_the_list_of_the_trees_once_and_nothing_else() {
+    // The panel is not drawn; the Layers tab counts the trees.
+    let mut ct = ClockTree::new(CID);
+    ct.sync_build(Some(3));
+    ct.want_count(10.0);
+    assert_eq!(ct.tick(10.0, true), vec![trees_ask()]);
+    answer(
+        &mut ct,
+        10.1,
+        trees_ask(),
+        report(json!({"trees": [tree_json(0), tree_json(1)]})),
+    );
+    // Every frame of the next seconds: no tree, no cut, no second list.
+    for k in 0..40 {
+        let now = 10.2 + f64::from(k) * 0.016;
+        ct.want_count(now);
+        assert!(ct.tick(now, true).is_empty(), "frame {k}");
+    }
+    // The list is asked again only for another build of the timer.
+    ct.sync_build(Some(4));
+    ct.want_count(11.0);
+    assert_eq!(
+        ct.tick(11.0, true),
+        vec![Ask::Trees {
+            cid: CID.into(),
+            build: 4
+        }]
+    );
+    // Once the counting stops, nothing is asked at all.
+    let mut idle = ClockTree::new(CID);
+    idle.sync_build(Some(3));
+    idle.want_count(10.0);
+    assert!(idle.tick(12.0, true).is_empty());
+}
+
+#[test]
 fn the_trees_then_the_tree_and_its_cut_are_asked_in_turn() {
     let mut ct = ready();
     assert_eq!(ct.tick(10.0, true), vec![trees_ask()]);

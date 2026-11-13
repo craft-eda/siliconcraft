@@ -994,7 +994,7 @@ pub fn under(
     c: &Connected,
     style: &crate::view_style::OverlayStyle,
 ) {
-    if drawn(c).is_none() || (c.proj.net && c.links.net.is_some()) {
+    if drawn(c).is_none() || (c.links.show_net && c.links.net.is_some()) {
         return;
     }
     kit::overlay::Overlay::new(painter, *style).dim(rect, DIM);

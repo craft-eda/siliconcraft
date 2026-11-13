@@ -170,6 +170,8 @@ pub struct ClockTree {
     s_sub: Slot,
     s_gate: Slot,
     last_touch: f64,
+    /// The Layers tab asked for the number of the trees at this time (it needs no detail).
+    last_count: f64,
     /// The last failure.
     pub error: Option<String>,
 }
@@ -207,6 +209,7 @@ impl ClockTree {
             s_sub: Slot::default(),
             s_gate: Slot::default(),
             last_touch: f64::NEG_INFINITY,
+            last_count: f64::NEG_INFINITY,
             error: None,
         }
     }
@@ -221,6 +224,7 @@ impl ClockTree {
         fresh.edge = self.edge;
         fresh.show_sinks = self.show_sinks;
         fresh.last_touch = self.last_touch;
+        fresh.last_count = self.last_count;
         *self = fresh;
     }
 
@@ -257,6 +261,12 @@ impl ClockTree {
     /// The panel was drawn at `now`.
     pub fn touch(&mut self, now: f64) {
         self.last_touch = now;
+    }
+
+    /// The Layers tab is on screen and counts the trees: only the list of the trees is asked,
+    /// once for each build of the timer, not the detail or the cut.
+    pub fn want_count(&mut self, now: f64) {
+        self.last_count = now;
     }
 
     /// The panel is on screen.
@@ -417,7 +427,8 @@ impl ClockTree {
         let (Some(build), true) = (self.build, ready) else {
             return asks;
         };
-        if !self.visible(now) {
+        let counting = now - self.last_count <= VISIBLE_SECS;
+        if !self.visible(now) && !counting {
             return asks;
         }
         let cid = self.cid.clone();
@@ -431,6 +442,9 @@ impl ClockTree {
         let Some(trees) = &self.trees else {
             return asks;
         };
+        if !self.visible(now) {
+            return asks;
+        }
         if !trees.iter().any(|t| t.tree == self.tree) {
             return asks;
         }
