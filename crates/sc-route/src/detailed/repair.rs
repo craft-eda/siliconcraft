@@ -5283,7 +5283,13 @@ mod endgame_tests {
             // The end game follows the prices the search of the same iteration pays: a short, a
             // spacing, and the line-end groups at the spacing price.
             let p = prices_at(&o, k, true);
-            assert_eq!(marker_at(&o, &clash, 0, k), 4 * p.short, "short at {k}");
+            assert_eq!(
+                marker_at(&o, &clash, 0, k),
+                4 * scheduled(o.short_cost, o.growth[0], k),
+                "short at {k}"
+            );
+            // A conflict costs the same whatever its kind in the end game.
+            assert_eq!(p.short, p.space, "short step at {k}");
             assert_eq!(marker_at(&o, &clash, 1, k), 4 * p.space, "spacing at {k}");
             assert_eq!(marker_at(&o, &clash, 2, k), 4 * p.space, "line end at {k}");
         }
