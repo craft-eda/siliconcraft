@@ -457,12 +457,11 @@ impl eframe::App for Workstation {
                 let target = crate::ctree::view::camera_for(b, c.canvas_px);
                 c.zoom_to(&ctx, target);
             }
-            // "Zoom to marker" and the target of a row of the DRC panel move the canvas; a marker
-            // is framed with room around it, at most at the fit of the die times 2000.
+            // "Zoom to marker" and the target of a row of the DRC panel move the canvas: the
+            // marker centred, at the zoom of the markers at least.
             if let Some(b) = c.drc.take_zoom() {
-                let pad = (b[2] - b[0]).max(b[3] - b[1]).max(2000);
-                let framed = [b[0] - pad, b[1] - pad, b[2] + pad, b[3] + pad];
-                let target = crate::ctree::view::camera_for(framed, c.canvas_px);
+                let dbu = crate::drc::view::dbu_of(c);
+                let target = crate::drc::tilelayer::camera_for_marker(b, c.canvas_px, dbu);
                 c.zoom_to(&ctx, target);
             }
             if c.drc.take_raise() {

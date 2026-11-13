@@ -41,6 +41,24 @@ pub fn layer_on(d: &Drc) -> bool {
     d.layer_on && d.build().is_some()
 }
 
+/// The least zoom of "Zoom to marker", in points per µm: a quarter above the switch to the bins,
+/// so the markers are drawn and not the bins.
+pub const MARKER_ZOOM_PX_PER_UM: f64 = RASTER_BELOW_PX_PER_UM * 1.25;
+
+/// The camera of "Zoom to marker" for the marker `r` (DBU) in a canvas of `canvas_px` points at
+/// `dbu` per µm: centred on the marker, the marker with a margin of its larger side (at least
+/// 2 µm) on every side filling the view, and never below [`MARKER_ZOOM_PX_PER_UM`], so a long
+/// marker is centred at the zoom of the markers rather than framed whole in the bins.
+#[must_use]
+#[allow(clippy::cast_possible_truncation, reason = "2 µm in DBU")]
+pub fn camera_for_marker(r: [i32; 4], canvas_px: [f32; 2], dbu: f64) -> crate::tiles::Camera {
+    let pad = (r[2] - r[0]).max(r[3] - r[1]).max((2.0 * dbu) as i32);
+    let framed = [r[0] - pad, r[1] - pad, r[2] + pad, r[3] + pad];
+    let mut cam = crate::ctree::view::camera_for(framed, canvas_px);
+    cam.scale = cam.scale.max(MARKER_ZOOM_PX_PER_UM / dbu.max(1e-9));
+    cam
+}
+
 /// Whether the canvas at `points_per_dbu` with `dbu` per µm shows the bins.
 #[must_use]
 pub fn bins_shown(points_per_dbu: f64, dbu: f64) -> bool {
@@ -466,5 +484,31 @@ mod tests {
         );
         d.layer_on = false;
         assert!(draw_params(&d, &style, 2.0, 1).is_none());
+    }
+
+    /// "Zoom to marker" centres the marker and draws the markers, for a small marker, a long one
+    /// (a short along a rail of a row) and a design of another DBU.
+    #[test]
+    fn zoom_to_a_marker_centres_it_at_the_zoom_of_the_markers() {
+        for (r, dbu) in [
+            ([5_679, 16_080, 5_819, 16_220], 1000.0),
+            ([5_679, 16_080, 705_679, 16_420], 1000.0),
+            ([200, 400, 220, 420], 2000.0),
+        ] {
+            let cam = camera_for_marker(r, [900.0, 450.0], dbu);
+            let centre = [
+                f64::midpoint(f64::from(r[0]), f64::from(r[2])),
+                f64::midpoint(f64::from(r[1]), f64::from(r[3])),
+            ];
+            assert_eq!(cam.center, centre, "{r:?}");
+            assert!(
+                cam.scale * dbu >= RASTER_BELOW_PX_PER_UM && !bins_shown(cam.scale, dbu),
+                "{r:?} at {} points per µm shows the bins",
+                cam.scale * dbu
+            );
+        }
+        // A small marker is framed with room around it: it fills less than the view.
+        let cam = camera_for_marker([5_679, 16_080, 5_819, 16_220], [900.0, 450.0], 1000.0);
+        assert!(140.0 * cam.scale < 450.0 * 0.5);
     }
 }
