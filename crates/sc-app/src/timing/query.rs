@@ -543,6 +543,12 @@ impl HierTiming {
     /// The summary for `h`: the endpoints are mapped to their nodes in parallel in chunks, the
     /// counts are added in endpoint order (integers and a minimum, so any order gives the same
     /// numbers), and the nodes add up to their parents in one backward pass over the nodes.
+    #[allow(
+        clippy::many_single_char_names,
+        clippy::cast_possible_truncation,
+        clippy::needless_range_loop,
+        reason = "a pass over the nodes by row index, two checks side by side"
+    )]
     fn build(h: &crate::hier::HierIndex, t: &mut Timer) -> Result<HierTiming, Diagnostic> {
         let n = h.len() as usize;
         let mut sub = vec![[ScopeCheck::default(); 2]; n];
@@ -595,14 +601,14 @@ fn scope_slack(ctx: &mut Ctx, t: &mut Timer, scope: &str) -> Result<SlackOut, Di
         None => std::sync::Arc::new(HierTiming::build(h, t)?),
     };
     let [setup, hold] = sums.sub[node as usize];
-    let none = || EdgeSlacks {
+    let no_edges = || EdgeSlacks {
         rise: None,
         fall: None,
     };
     Ok(SlackOut {
         pin: scope.to_owned(),
-        setup: none(),
-        hold: none(),
+        setup: no_edges(),
+        hold: no_edges(),
         scope: Some(ScopeSlack { node, setup, hold }),
     })
 }

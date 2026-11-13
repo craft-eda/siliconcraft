@@ -883,6 +883,7 @@ const HIER_LIGHTNESS: [[f32; 12]; 2] = [
 
 /// The twelve hierarchy hues of a theme (see [`OverlayTokens::hier`]).
 #[must_use]
+#[allow(clippy::cast_precision_loss, reason = "the index of a hue, at most 11")]
 pub fn hier_hues(dark: bool) -> [Color32; 12] {
     let l = &HIER_LIGHTNESS[usize::from(!dark)];
     std::array::from_fn(|i| oklch(l[i], 0.12, 20.0 + 30.0 * i as f32))

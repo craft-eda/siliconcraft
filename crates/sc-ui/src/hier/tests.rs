@@ -1,4 +1,9 @@
-#![allow(clippy::unwrap_used, clippy::too_many_lines, reason = "test code")]
+#![allow(
+    clippy::unwrap_used,
+    clippy::too_many_lines,
+    clippy::cast_precision_loss,
+    reason = "test code"
+)]
 
 use serde_json::json;
 

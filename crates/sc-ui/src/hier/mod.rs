@@ -21,6 +21,7 @@
 //! - One request of a kind is on its way at a time; a failure waits before the next.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
 
 pub mod tilelayer;
 pub mod view;
@@ -64,7 +65,7 @@ pub struct Shown {
 impl Shown {
     /// The colour is the row's own.
     #[must_use]
-    pub fn own(&self, id: u32) -> bool {
+    pub fn own(self, id: u32) -> bool {
         self.from == id
     }
 }
@@ -301,6 +302,10 @@ impl Hier {
     // ---- asking ----
 
     /// What to ask at `now`.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one pass over the kinds of request, in order"
+    )]
     pub fn tick(&mut self, now: f64) -> Vec<Ask> {
         let mut out: Vec<Ask> = std::mem::take(&mut self.pending);
         let cid = self.cid.clone();
@@ -411,9 +416,8 @@ impl Hier {
         }
         out.extend(asks);
         // The node in Properties and its timing.
-        let one = self.selected_one();
-        match one {
-            Some(id) => {
+        if let Some(id) = self.selected_one() {
+            {
                 if self.details.as_ref().map(|d| d.node.id) != Some(id) && self.s_object.ready(now)
                 {
                     self.s_object.inflight = true;
@@ -432,10 +436,9 @@ impl Hier {
                     });
                 }
             }
-            None => {
-                self.details = None;
-                self.slack = None;
-            }
+        } else {
+            self.details = None;
+            self.slack = None;
         }
         // Boxes of the selected nodes the model does not know, for the labels and the zoom.
         if self.s_object.ready(now)
@@ -623,8 +626,7 @@ impl Hier {
         let Some(ids) = &self.zoom_to else { return };
         let boxes: Vec<Option<[i32; 4]>> = ids
             .iter()
-            .map(|id| self.node(*id).map(|n| n.bbox))
-            .map(|b| b.flatten())
+            .map(|id| self.node(*id).and_then(|n| n.bbox))
             .collect();
         if ids.iter().any(|id| self.node(*id).is_none()) {
             return;
@@ -683,8 +685,14 @@ impl Hier {
     #[must_use]
     pub fn colour_depth(&self) -> Option<u32> {
         let mut depths = self.colours.colours.iter().map(|c| {
-            self.node(c.node)
-                .map_or_else(|| c.path.matches('/').count() as u32 + 1, |n| n.depth)
+            self.node(c.node).map_or_else(
+                || {
+                    u32::try_from(c.path.matches('/').count())
+                        .unwrap_or(u32::MAX)
+                        .saturating_add(1)
+                },
+                |n| n.depth,
+            )
         });
         let first = depths.next()?;
         depths.all(|d| d == first).then_some(first)
@@ -785,15 +793,16 @@ impl Hier {
             if let TreeRow::Node { id, depth, .. } = r
                 && let Some(n) = self.node(id)
             {
-                s.push_str(&format!(
-                    "{}{} {} {} cells {} macros {} um2\n",
+                let _ = writeln!(
+                    s,
+                    "{}{} {} {} cells {} macros {} um2",
                     "  ".repeat(depth as usize),
                     n.name,
                     n.module,
                     n.cells,
                     n.macros,
                     n.area.round()
-                ));
+                );
             }
         }
         s
@@ -970,7 +979,7 @@ impl Hier {
             out.push(TreeRow::More {
                 parent: id,
                 depth: n.depth + 1,
-                loaded: k.loaded.len() as u32,
+                loaded: u32::try_from(k.loaded.len()).unwrap_or(u32::MAX),
                 total: n.children,
             });
         }

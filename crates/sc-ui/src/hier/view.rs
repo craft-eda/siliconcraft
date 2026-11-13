@@ -2,6 +2,7 @@
 //! It draws `Hier` with the kit and asks nothing: every click is a method of the model.
 
 #![allow(
+    clippy::many_single_char_names,
     clippy::cast_possible_truncation,
     clippy::cast_precision_loss,
     clippy::cast_sign_loss,
@@ -66,7 +67,8 @@ fn marked(
 struct Acts {
     toggle: Option<u32>,
     palette: Option<(u32, Pos2)>,
-    more: Option<Option<u32>>,
+    more_children: Option<u32>,
+    more_matches: bool,
     swallowed: bool,
 }
 
@@ -273,7 +275,7 @@ fn tree(ui: &mut Ui, h: &mut Hier, height: f32) {
     };
     let palette_open = h.palette;
     let out = {
-        let (w, _) = (ui.available_width(), ());
+        let w = ui.available_width();
         ui.allocate_ui_with_layout(
             Vec2::new(w, height),
             egui::Layout::top_down(egui::Align::Min),
@@ -419,7 +421,7 @@ fn tree(ui: &mut Ui, h: &mut Hier, height: f32) {
                                     )
                                     .clicked()
                                     {
-                                        acts.more = Some(Some(*parent));
+                                        acts.more_children = Some(*parent);
                                         acts.swallowed = true;
                                     }
                                 }
@@ -457,7 +459,7 @@ fn tree(ui: &mut Ui, h: &mut Hier, height: f32) {
                                     )
                                     .clicked()
                                     {
-                                        acts.more = Some(None);
+                                        acts.more_matches = true;
                                         acts.swallowed = true;
                                     }
                                 }
@@ -480,8 +482,11 @@ fn tree(ui: &mut Ui, h: &mut Hier, height: f32) {
             h.palette_at = [at.x, at.y];
         }
     }
-    if let Some(p) = acts.more {
-        h.show_more(p);
+    if let Some(p) = acts.more_children {
+        h.show_more(Some(p));
+    }
+    if acts.more_matches {
+        h.show_more(None);
     }
     if !acts.swallowed {
         if let (Some(i), TreeRow::Node { id, .. }) = (
@@ -545,28 +550,26 @@ fn pager(ui: &mut Ui, h: &mut Hier) {
                 ui.label(RichText::new("cells").color(t.text).size(12.0));
             }
         },
-        |ui| {
-            match n {
-                0 => {
-                    if !filtering {
-                        ui.label(
-                            RichText::new("Double-click to zoom to a hierarchy")
-                                .color(t.text_dim)
-                                .size(12.0),
-                        );
-                    }
+        |ui| match n {
+            0 => {
+                if !filtering {
+                    ui.label(
+                        RichText::new("Double-click to zoom to a hierarchy")
+                            .color(t.text_dim)
+                            .size(12.0),
+                    );
                 }
-                1 => {
-                    if kit::controls::ghost_text_button(ui, "Clear selection", true).clicked() {
-                        act = 1;
-                    }
+            }
+            1 => {
+                if kit::controls::ghost_text_button(ui, "Clear selection", true).clicked() {
+                    act = 1;
                 }
-                _ => {
-                    if kit::controls::ghost_button(ui, "maximize", "Zoom to", true).clicked() {
-                        act = 2;
-                    }
+            }
+            _ => {
+                if kit::controls::ghost_button(ui, "maximize", "Zoom to", true).clicked() {
+                    act = 2;
                 }
-            };
+            }
         },
     );
     match act {
@@ -913,7 +916,7 @@ mod tests {
             job.sections[1].format.underline.width > 0.0,
             "the match is underlined"
         );
-        assert!(job.sections[0].format.underline.width == 0.0);
+        assert!(job.sections[0].format.underline.width.abs() < f32::EPSILON);
         let none = marked("alu", Some("sram"), &font, Color32::GRAY, Color32::WHITE);
         assert_eq!(none.sections.len(), 1);
     }
@@ -950,6 +953,11 @@ mod tests {
     /// an Ibex core: nothing is wider than the dock, and the head, the bars, the table and the pager
     /// all fit a height of 700 points.
     #[test]
+    #[allow(
+        clippy::too_many_lines,
+        clippy::type_complexity,
+        reason = "two designs written out as data, one frame loop"
+    )]
     fn the_dock_fits_400_points_with_the_names_of_real_designs() {
         let designs: [(&str, &str, &[(&str, &str, u64)]); 2] = [
             (

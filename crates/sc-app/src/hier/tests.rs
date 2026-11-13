@@ -1,4 +1,11 @@
-#![allow(clippy::unwrap_used, clippy::too_many_lines, reason = "test code")]
+#![allow(
+    clippy::unwrap_used,
+    clippy::too_many_lines,
+    clippy::many_single_char_names,
+    clippy::assert_is_empty,
+    clippy::cast_possible_truncation,
+    reason = "test code"
+)]
 
 use std::sync::Arc;
 

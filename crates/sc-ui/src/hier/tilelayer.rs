@@ -2,6 +2,12 @@
 //! outline and label of the selected hierarchies, the tip of the hierarchy under the pointer and the
 //! legend of the colours.
 
+#![allow(
+    clippy::many_single_char_names,
+    clippy::cast_precision_loss,
+    reason = "the short names of screen geometry; lines of a tip are a few"
+)]
+
 use egui::{Color32, Pos2, Rect, Vec2};
 
 use super::{Hier, Uncoloured};
@@ -162,8 +168,8 @@ pub fn tip(ui: &egui::Ui, rect: Rect, c: &Connected, style: OverlayStyle, pointe
             .max(rect.top() + 4.0),
     );
     let r = Rect::from_min_size(at, size);
-    let painter = ui.painter_at(rect);
-    painter.rect(
+    let clipped = ui.painter_at(rect);
+    clipped.rect(
         r,
         4.0,
         style.back.gamma_multiply(0.94),
@@ -171,7 +177,7 @@ pub fn tip(ui: &egui::Ui, rect: Rect, c: &Connected, style: OverlayStyle, pointe
         egui::StrokeKind::Inside,
     );
     for (i, (t, strong)) in lines.iter().enumerate() {
-        painter.text(
+        clipped.text(
             Pos2::new(r.left() + 8.0, r.top() + 4.0 + i as f32 * 15.0 + 7.5),
             egui::Align2::LEFT_CENTER,
             t,

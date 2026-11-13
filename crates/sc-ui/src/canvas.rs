@@ -1019,6 +1019,10 @@ const LABEL_ASPECT: f32 = 0.6;
 /// The distance of two lines of a label over its font size.
 const LABEL_LINE: f32 = 1.1;
 
+#[allow(
+    clippy::many_single_char_names,
+    reason = "a, b the corners of the view and r the rounding"
+)]
 /// The HUD of the canvas: the legend of the clock tree, then the scale bar, the legend and the
 /// cards of the rule check, laid out by one [`crate::kit::hud::Flow`]. The places it gave.
 pub fn hud(
@@ -1574,6 +1578,10 @@ fn do_pick(c: &mut Connected, rect: Rect, p: Pos2, ppp: f64, plan: &Plan, mods: 
 
 /// The instance row of the cell under `p` that a click would pick, if any (instances and macros of
 /// the placement layers).
+#[allow(
+    clippy::many_single_char_names,
+    reason = "c the connection, p the pointer, w the world point"
+)]
 fn cell_row_at(c: &mut Connected, rect: Rect, p: Pos2, ppp: f64, plan: &Plan) -> Option<u32> {
     let w = to_world(rect, &c.cam, p);
     let world = c.core.world();

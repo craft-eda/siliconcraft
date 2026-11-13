@@ -15,6 +15,12 @@
 //! its own. Memory per request: the candidates of the tile and, in raster mode, [`PLANES`] planes
 //! of [`BINS`] squared floats (under 4 MB).
 
+#![allow(
+    clippy::many_single_char_names,
+    clippy::cast_possible_wrap,
+    reason = "the short names of bins and rectangles; bins are below 256"
+)]
+
 use sc_api::diag::Diagnostic;
 use sc_tiles::hier::{HBin, HCell, HierTile, MACRO, MAX_CLASS, MAX_FEATURES, encode};
 use sc_tiles::{TileId, World};

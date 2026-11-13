@@ -8,6 +8,14 @@
 //! version that changes with it and the last [`RECENT`] states by digest, so tiles in flight for an
 //! older state are still served.
 
+#![allow(
+    clippy::many_single_char_names,
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::needless_range_loop,
+    reason = "passes over the nodes by row index: the nodes and the cells are counted in u32 and a design has far fewer than 2^32 of them"
+)]
+
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Arc, OnceLock};
 
@@ -68,6 +76,7 @@ fn invalid(m: impl Into<String>) -> Diagnostic {
 
 impl ColourState {
     /// The state after `op` on the hierarchy `h`.
+    #[allow(clippy::too_many_lines, reason = "one arm per operation")]
     ///
     /// # Errors
     /// `APP1415` for a node that is not in the hierarchy, a slot above 11, a node without

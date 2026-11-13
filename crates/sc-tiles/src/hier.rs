@@ -263,7 +263,7 @@ mod tests {
                     rect: [100, 200, 160, 480],
                 },
                 HCell {
-                    class: 13 | MACRO,
+                    class: SELECTED | MACRO,
                     rect: [-50, 10, 900, 70],
                 },
                 HCell {

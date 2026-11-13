@@ -260,6 +260,12 @@ fn item(ui: &mut Ui, label: &str, hint: Option<&str>) -> Response {
     resp
 }
 
+#[must_use]
+#[allow(
+    clippy::too_many_lines,
+    clippy::needless_pass_by_value,
+    reason = "one popover drawn top to bottom; the spec is made for the call"
+)]
 /// The palette popover at `at` (its top left): the title, the twelve hues in 6 by 2 with the current
 /// one outlined and a dot on those in use, `No colour`, `Colour children`, `Colour by depth below`
 /// with its number, `Clear colour` and `Clear colours below`.

@@ -11,6 +11,14 @@
 //! the nodes of the hierarchy, not its cells. Peak memory is the index plus one chunk of cells per
 //! thread.
 
+#![allow(
+    clippy::many_single_char_names,
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::needless_range_loop,
+    reason = "passes over the nodes by row index: the nodes and the cells are counted in u32 and a design has far fewer than 2^32 of them"
+)]
+
 use std::cmp::Ordering;
 
 use sc_api::diag::Diagnostic;

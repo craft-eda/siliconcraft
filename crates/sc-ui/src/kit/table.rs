@@ -78,6 +78,10 @@ pub const MIN_COLUMN: f32 = 24.0;
 
 /// What a table does besides showing rows.
 #[derive(Clone, Copy, Default)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent switches of one table"
+)]
 pub struct Opts<'a> {
     /// The table is as high as its rows, up to this many; it scrolls past that. `None`: it
     /// takes the room it has.
@@ -138,7 +142,8 @@ pub fn table(
 /// [`table`] with [`Opts`].
 #[allow(
     clippy::too_many_arguments,
-    reason = "one table call; the options are a struct"
+    clippy::too_many_lines,
+    reason = "one table call; the options are a struct, and the header, the rows and the clicks are one pass"
 )]
 pub fn table_with(
     ui: &mut Ui,
