@@ -205,6 +205,9 @@ sc_api::knobs! {
         /// The recipes run per job: 0 runs nothing, 1 runs the current script of the ABC worker, 2 runs
         /// the current script and then the SAT sweeping script in the same run.
         recipes: i64 = 2, range(0, 2), proposed, experimental, semantic;
+        /// The conflict budget of each SAT call of the self-check of an answer of the worker. An
+        /// answer that is not decided within it is refused.
+        conflicts: i64 = 3000, range(1, 1_000_000_000), measured("cv32e40p.default, per module and flat, docs/design/frontend-and-synthesis/logic-optimisation"), experimental, semantic;
         /// The smallest relative area gain that accepts a result.
         accept_gain: f64 = 0.001, range(0.0, 1.0), proposed, experimental, semantic;
         /// Cut the circuit into one job per region instead of one job per module.

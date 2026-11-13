@@ -466,6 +466,21 @@ pub struct Done {
     /// The verdict is then the one of the current script alone (an accepted answer or a gain
     /// below the threshold: the job falls back) or the refusal itself.
     pub refused: Option<RefusedAnswer>,
+    /// The result of the current script alone was taken on price: it is cheaper than the answer
+    /// of the whole script that was not refused, or that one is below the gain.
+    pub first_won: bool,
+    /// A problem of the intermediate file or of the answer in it, reported on its own.
+    pub first_note: Option<FirstNote>,
+}
+
+/// What is wrong with the result of the current script alone, apart from the answer of the
+/// whole script.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FirstNote {
+    /// The file is missing, too large or not valid AIGER: what is wrong with it (`SYN0211`).
+    File(String),
+    /// Its answer was refused (`SYN0212`).
+    Refused(Refusal),
 }
 
 /// An answer of the whole script that was refused.

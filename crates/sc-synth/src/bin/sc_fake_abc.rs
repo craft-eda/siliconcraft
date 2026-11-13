@@ -11,8 +11,14 @@
 //!   write_aiger first.aig; &get -n; &fraig -x; &dc2; &put` (the current script and then the SAT
 //!   sweeping script); any other script gets the answer of `fail`.
 //! - `late_zero` and `late_hard`: the current script alone gives `strash`. A script that goes on
-//!   with the SAT sweeping script writes `strash` to `first.aig` and the answer of `zero` or of
+//!   with the SAT sweeping script writes `strash` to `first.aig` (`late_hard`: the input with 70
+//!   redundant ANDs on each output, larger than the hard answer) and the answer of `zero` or of
 //!   `hard` to `out.aig`, so the answer of the whole run is refused and the first one is not.
+//!
+//! - `late_copy`: the current script alone gives `strash`; a script that goes on gives the input
+//!   unchanged in `out.aig` and `strash` in `first.aig`.
+//! - `first_missing`, `first_garbage`, `first_huge`: `strash` as the answer, and `first.aig` is
+//!   not written, is not AIGER, or is 2 MiB of zeros.
 //!
 //! A script that writes `first.aig` (the current script and then the SAT sweeping script) gets
 //! that file too: the same bytes as `out.aig`, except in the `late_` modes.
@@ -124,6 +130,26 @@ fn strash(aig: &Aig) -> Aig {
     }
     let outs = aig.outputs.iter().map(|&l| at(&map, l)).collect();
     b.finish(outs)
+}
+
+/// The same function with `k` redundant ANDs with the constant true on each output, so that
+/// the answer is larger than the job and a proof against the job is trivial.
+fn pad(aig: &Aig, k: u32) -> Aig {
+    let mut a = aig.clone();
+    let mut next = a.max_var;
+    for out in &mut a.outputs {
+        for _ in 0..k {
+            next += 1;
+            a.ands.push(AigAnd {
+                lhs: 2 * next,
+                rhs0: *out,
+                rhs1: 1,
+            });
+            *out = 2 * next;
+        }
+    }
+    a.max_var = next;
+    a
 }
 
 /// The sum of two bit vectors of equal length with a ripple adder, without the carry out.
@@ -243,7 +269,7 @@ fn main() -> ExitCode {
             println!("Error: the script lacks the SAT sweeping commands after the current script");
             return ExitCode::from(3);
         }
-        "strash" | "sweep" | "swap" | "extra_input" | "hard" | "zero" | "late_zero" | "late_hard" => {
+        "strash" | "sweep" | "swap" | "extra_input" | "hard" | "zero" | "late_zero" | "late_hard" | "late_copy" | "first_missing" | "first_garbage" | "first_huge" => {
             let Ok(aig) = read(&bytes, "in.aig") else {
                 eprintln!("sc-fake-abc: in.aig is not AIGER");
                 return ExitCode::from(2);
@@ -252,16 +278,32 @@ fn main() -> ExitCode {
             // modes only.
             let whole = script.contains("write_aiger first.aig");
             if whole && mode.starts_with("late_") {
-                first = write(&strash(&aig), Format::Binary).ok();
+                // `late_hard` falls back to a larger answer than the hard one, so that the
+                // price sends the hard one to the check first.
+                let a = if mode == "late_hard" {
+                    pad(&aig, 70)
+                } else {
+                    strash(&aig)
+                };
+                first = write(&a, Format::Binary).ok();
+            }
+            if whole {
+                match mode {
+                    "first_garbage" => first = Some(b"not AIGER\n".to_vec()),
+                    "first_huge" => first = Some(vec![0; 2 << 20]),
+                    _ => {}
+                }
             }
             let mode = match mode {
                 "late_zero" if whole => "zero",
+                "late_copy" if whole => "copy",
                 "late_hard" if whole => "hard",
-                "late_zero" | "late_hard" => "strash",
+                "late_zero" | "late_hard" | "late_copy" | "first_missing" | "first_garbage" | "first_huge" => "strash",
                 m => m,
             };
             let changed = match mode {
                 "strash" | "sweep" => strash(&aig),
+                "copy" => aig,
                 "swap" => {
                     let mut a = aig;
                     if a.outputs.len() >= 2 {
@@ -300,6 +342,7 @@ fn main() -> ExitCode {
         }
     };
     if script.contains("write_aiger first.aig")
+        && mode != "first_missing"
         && std::fs::write("first.aig", first.as_ref().unwrap_or(&out)).is_err()
     {
         return ExitCode::from(2);

@@ -89,6 +89,10 @@ pub const SYN0208: Code = Code::note("SYN0208");
 pub const SYN0209: Code = Code::error("SYN0209");
 /// The number of recipes of the logic optimisation names no recipe.
 pub const SYN0210: Code = Code::error("SYN0210");
+/// The intermediate file of a two-script run is missing, too large or not valid AIGER.
+pub const SYN0211: Code = Code::warning("SYN0211");
+/// The result of the current script alone was refused by the checks of its own.
+pub const SYN0212: Code = Code::warning("SYN0212");
 /// A divide or remainder by the constant 0 was lowered to 0.
 pub const SYN0113: Code = Code::note("SYN0113");
 /// No usable cell implements a function the synthesis needs.
@@ -531,7 +535,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN0205,
         summary: "the self-check could not decide whether a worker result equals its job",
-        explanation: "The answer of a job is valid AIGER of the right shape, and the self-check found no difference, but for at least one output it did not prove equality within the conflict budget of a solver call (`sat.inproc_conflicts`). The check stops at the first open output, so the outputs after it may not have been asked. The message names the job, the first open output and the budget. The answer is refused, because an answer that is not proved is not used; larger budgets may decide it. The run goes on with the other jobs. With `logic_opt.recipes` 2 the job then takes the result of the current script alone when that passes the price and the self-check, and the message says so; otherwise it keeps its logic. Severity: warning.",
+        explanation: "The answer of a job is valid AIGER of the right shape, and the self-check found no difference, but for at least one output it did not prove equality within the conflict budget of a solver call (`logic_opt.conflicts`). The check stops at the first open output, so the outputs after it may not have been asked. The message names the job, the first open output and the budget. The answer is refused, because an answer that is not proved is not used; larger budgets may decide it. The run goes on with the other jobs. With `logic_opt.recipes` 2 the job then takes the result of the current script alone when that passes the price and the self-check, and the message says so; otherwise it keeps its logic. Severity: warning.",
     },
     CodeInfo {
         code: SYN0206,
@@ -557,6 +561,16 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN0210,
         summary: "the number of recipes of the logic optimisation names no recipe",
         explanation: "`synth.logic_opt` was asked for a number of recipes above the largest one (2: the current script, then the SAT sweeping script). The knob `logic_opt.recipes` is range-checked, so this is a call of the library with a value outside the knob range. The message names the value. The design is as it was. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0211,
+        summary: "the intermediate file of a two-script run is missing, too large or not valid AIGER",
+        explanation: "With `logic_opt.recipes` 2 the worker writes the result of the current script to `first.aig` before it runs the SAT sweeping script, so a job can fall back to it when the answer of the whole script is refused. The file here is missing, larger than the answer limit or not valid AIGER. The answer of the whole script (`out.aig`) is judged as usual; only the fall-back is gone for this job. The message names the job, the file and the problem. Severity: warning.",
+    },
+    CodeInfo {
+        code: SYN0212,
+        summary: "the result of the current script alone was refused",
+        explanation: "With `logic_opt.recipes` 2 the result of the current script alone (`first.aig`) is checked like any answer: its shape, its price and, when it reaches the gain, the self-check. It was refused here: it does not fit the job, differs from it or was not proved within the conflict budget of the self-check (`logic_opt.conflicts`). The message names the job and the reason. The job takes the answer of the whole script when that is proved, else keeps its logic. Severity: warning.",
     },
     CodeInfo {
         code: SYN0301,

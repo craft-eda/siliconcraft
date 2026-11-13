@@ -635,7 +635,8 @@ fn recipe_two_runs_the_sweeping_script_after_the_current_script_in_one_script() 
         )
     );
     // The result of the current script alone is a second output, read only for recipe 2.
-    assert_eq!(r.outputs, ["out.aig".to_owned(), "first.aig".to_owned()]);
+    assert_eq!(r.outputs, ["out.aig".to_owned()]);
+    assert_eq!(r.optional_outputs, ["first.aig".to_owned()]);
 }
 
 #[test]
@@ -1017,6 +1018,21 @@ fn a_refusal_of_both_answers_keeps_the_job_and_is_counted() {
     assert_eq!(r.jobs[0].status, JobStatus::Refused);
     let s = r.refusals();
     assert_eq!((s.refused, s.fell_back, s.ands_kept), (1, 0, 4));
+    // The refusal of the whole script and, on its own, the refusal of the first answer.
+    let codes: Vec<&str> = r.diags.iter().map(|d| d.code().as_str()).collect();
+    assert_eq!(codes, ["SYN0204", "SYN0212"], "{:?}", r.diags);
+    assert!(
+        r.diags[0].message.contains("`top/rest` refused"),
+        "{}",
+        r.diags[0].message
+    );
+    assert!(
+        r.diags[1]
+            .message
+            .contains("the result of the current script alone differs from the job"),
+        "{}",
+        r.diags[1].message
+    );
 }
 
 #[test]
@@ -1033,13 +1049,157 @@ fn the_fallback_is_the_same_at_1_and_8_threads() {
             let mut ir = ir0.clone();
             let r = logic_opt(&mut ir, &rig.env(), match_lib(), &o).unwrap();
             let names = r.jobs.iter().map(|j| j.name.clone()).collect();
-            Snap(ir, names, format!("{:?} {:?}", r.splice, r.refusals()))
+            Snap(
+                ir,
+                names,
+                format!(
+                    "{:?} {:?} {:?}",
+                    r.splice,
+                    r.refusals(),
+                    r.diags
+                        .iter()
+                        .map(|d| d.message.clone())
+                        .collect::<Vec<_>>()
+                ),
+            )
         })
         .unwrap()
     };
     let one = run_with(1);
     assert!(one.2.contains("refused: 1, fell_back: 1"), "{}", one.2);
     assert_eq!(one, run_with(8));
+}
+
+/// Two modules with the same logic: the same key, so the second window replays the verdict.
+fn twin_modules() -> BitIr {
+    let mut ir = BitIr::new();
+    for name in ["m1", "m2"] {
+        let m = ir.add_module(name);
+        let a = ir.add_input(m, "a", 0).unwrap();
+        let b = ir.add_input(m, "b", 0).unwrap();
+        let c = ir.add_input(m, "c", 0).unwrap();
+        let [y1, y2] = doubled(&mut ir, m, [a, b, c], None);
+        ir.add_output(m, "o0", 0, y1).unwrap();
+        ir.add_output(m, "o1", 0, y2).unwrap();
+    }
+    ir
+}
+
+#[test]
+fn a_cached_refusal_with_its_fallback_is_replayed_to_a_window_with_the_same_key() {
+    let ir0 = twin_modules();
+    let mut ir = ir0.clone();
+    let o = LogicOptOpts {
+        recipes: 2,
+        accept_gain: 0.5,
+        ..opts()
+    };
+    let r = run("late_zero", &mut ir, &o).unwrap();
+    assert_eq!(r.jobs.len(), 2);
+    assert_eq!(r.reuse.runs, 1, "one worker run for the two windows");
+    // Both windows fell back, the refusal is reported once, for both.
+    let s = r.refusals();
+    assert_eq!((s.refused, s.fell_back), (2, 2));
+    assert_eq!(r.diags.len(), 1, "{:?}", r.diags);
+    assert_eq!(r.diags[0].code().as_str(), "SYN0204");
+    assert!(
+        r.diags[0].message.contains("(the same for 2 windows"),
+        "{}",
+        r.diags[0].message
+    );
+    for m in ir.modules() {
+        assert_eq!(gates(&ir, m), 2);
+    }
+}
+
+#[test]
+fn a_whole_script_answer_priced_higher_than_the_first_is_not_taken() {
+    // The whole run gives the job unchanged (4 gates), the current script alone 2 gates. With
+    // a threshold of minus infinity both reach the gain; the cheaper one is taken.
+    let (ir0, m) = duplicated();
+    let o = LogicOptOpts {
+        recipes: 2,
+        accept_gain: f64::NEG_INFINITY,
+        ..opts()
+    };
+    let mut ir = ir0.clone();
+    let r = run("late_copy", &mut ir, &o).unwrap();
+    assert!(r.diags.is_empty(), "{:?}", r.diags);
+    assert_eq!(gates(&ir, m), 2);
+    assert!(equal(&ir0, &ir, m));
+    let s = r.refusals();
+    assert_eq!((s.refused, s.first_won), (0, 1));
+}
+
+#[test]
+fn a_whole_script_answer_below_the_gain_does_not_hide_the_first() {
+    let (ir0, m) = duplicated();
+    let o = LogicOptOpts {
+        recipes: 2,
+        accept_gain: 0.5,
+        ..opts()
+    };
+    let mut ir = ir0.clone();
+    let r = run("late_copy", &mut ir, &o).unwrap();
+    assert_eq!(r.jobs[0].status, JobStatus::Accepted);
+    assert_eq!(gates(&ir, m), 2);
+    assert_eq!(r.refusals().first_won, 1);
+}
+
+#[test]
+fn the_intermediate_file_is_optional_and_its_problem_is_reported_on_its_own() {
+    let (ir0, m) = duplicated();
+    let o = LogicOptOpts {
+        recipes: 2,
+        accept_gain: 0.5,
+        ..opts()
+    };
+    for (mode, what) in [
+        ("first_missing", "was not written"),
+        ("first_garbage", "is not valid AIGER"),
+        ("first_huge", "bytes, above the limit of"),
+    ] {
+        let mut ir = ir0.clone();
+        let r = run(mode, &mut ir, &o).unwrap();
+        // The main answer is judged as usual.
+        assert_eq!(r.jobs[0].status, JobStatus::Accepted, "{mode}");
+        assert_eq!(gates(&ir, m), 2, "{mode}");
+        assert_eq!(r.diags.len(), 1, "{mode}: {:?}", r.diags);
+        assert_eq!(r.diags[0].code().as_str(), "SYN0211", "{mode}");
+        assert!(
+            r.diags[0].message.contains("`first.aig`"),
+            "{mode}: {}",
+            r.diags[0].message
+        );
+        assert!(
+            r.diags[0].message.contains(what),
+            "{mode}: {}",
+            r.diags[0].message
+        );
+    }
+}
+
+#[test]
+fn the_self_check_budget_is_the_option_of_the_run() {
+    // The hard multiplier is refused at one conflict (`undecided_is_refused`) and proved at a
+    // larger budget.
+    let (ir0, m, _) = multiplier_ir(4);
+    for (conflicts, refused) in [(1u64, true), (1_000_000, false)] {
+        let o = LogicOptOpts {
+            conflicts,
+            accept_gain: f64::NEG_INFINITY,
+            ..opts()
+        };
+        let mut ir = ir0.clone();
+        let r = run_hard(&mut ir, m, &o).unwrap();
+        assert_eq!(
+            r.count(JobStatus::Refused) == 1,
+            refused,
+            "{conflicts}: {:?}",
+            r.diags
+        );
+        assert!(equal(&ir0, &ir, m));
+    }
 }
 
 #[test]

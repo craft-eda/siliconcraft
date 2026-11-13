@@ -462,6 +462,46 @@ digits = 0
 better = "none"
 
 [[metric]]
+key = "opt.answers_refused"
+stage = "synth"
+label = "opt: answers refused"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "opt.fell_back"
+stage = "synth"
+label = "opt: jobs fallen back"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "opt.first_won"
+stage = "synth"
+label = "opt: first answer won on price"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "opt.ands_kept"
+stage = "synth"
+label = "opt: ANDs kept by refused jobs"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "opt.ands_lost"
+stage = "synth"
+label = "opt: ANDs lost by refusals"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
 key = "opt.aig_ands_before"
 stage = "synth"
 label = "opt: aig ands before"

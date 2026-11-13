@@ -62,6 +62,21 @@ pub struct AbcInput {
 /// What the worker wrote in one file: the AIG, or the diagnostics of the AIGER reader.
 pub type Answer = Result<Aig, Vec<Diagnostic>>;
 
+/// The file of the current script alone, as the exchange found it.
+#[derive(Debug)]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "one value for each job, moved once"
+)]
+pub enum First {
+    /// The file was there: its AIG, or the diagnostics of the AIGER reader.
+    Answer(Answer),
+    /// The worker did not write it.
+    Missing,
+    /// It is above the answer limit, with its size.
+    TooLarge(u64),
+}
+
 /// What a run gave: the answer of the whole script and, when the script writes it, the answer
 /// after the current script alone.
 #[derive(Debug)]
@@ -70,7 +85,7 @@ pub struct Answers {
     pub last: Answer,
     /// The file `first.aig`: the result of the current script, present when the script ran the
     /// SAT sweeping script after it.
-    pub first: Option<Answer>,
+    pub first: Option<First>,
 }
 
 /// The kind of job that runs the `abc` worker.
@@ -136,10 +151,12 @@ impl Exchange for AbcExchange {
             args: vec!["-q".to_owned(), self.command()],
             stdin: Vec::new(),
             files: vec![(IN_FILE.to_owned(), input.aig.clone())],
-            outputs: std::iter::once(OUT_FILE)
-                .chain(self.writes_first.then_some(FIRST_FILE))
-                .map(str::to_owned)
-                .collect(),
+            outputs: vec![OUT_FILE.to_owned()],
+            optional_outputs: if self.writes_first {
+                vec![FIRST_FILE.to_owned()]
+            } else {
+                Vec::new()
+            },
             max_output_bytes: max_answer_bytes(input.aig.len()),
         })
     }
@@ -156,27 +173,32 @@ impl Exchange for AbcExchange {
             )
             .with_payload(serde_json::json!({"cause": "exit", "exit": resp.exit})));
         }
-        for file in std::iter::once(OUT_FILE).chain(self.writes_first.then_some(FIRST_FILE)) {
-            if let Some(size) = resp.too_large.get(file) {
-                return Err(Diagnostic::new(
-                    SYN0201,
-                    format!(
-                        "the abc worker wrote {file} of {size} bytes, above the limit of {} bytes",
-                        max_answer_bytes(input.aig.len())
-                    ),
-                )
-                .with_payload(serde_json::json!({"cause": "too_large", "bytes": size})));
-            }
+        if let Some(size) = resp.too_large.get(OUT_FILE) {
+            return Err(Diagnostic::new(
+                SYN0201,
+                format!(
+                    "the abc worker wrote {OUT_FILE} of {size} bytes, above the limit of {} bytes",
+                    max_answer_bytes(input.aig.len())
+                ),
+            )
+            .with_payload(serde_json::json!({"cause": "too_large", "bytes": size})));
         }
-        // The runner gives every declared output or fails with `WRK0104`, so an absent file is
-        // read as an empty one, which is not valid AIGER.
-        let get = |file: &str| {
-            let bytes = resp.files.get(file).map_or(&[][..], Vec::as_slice);
-            read(bytes, file)
-        };
+        // The runner gives the declared output or fails with `WRK0104`, so an absent `out.aig`
+        // is read as an empty one, which is not valid AIGER. The intermediate file is optional:
+        // its problem is the job's note and never fails the job.
+        let bytes = resp.files.get(OUT_FILE).map_or(&[][..], Vec::as_slice);
+        let first = self.writes_first.then(|| {
+            if let Some(&size) = resp.too_large.get(FIRST_FILE) {
+                First::TooLarge(size)
+            } else if let Some(b) = resp.files.get(FIRST_FILE) {
+                First::Answer(read(b, FIRST_FILE))
+            } else {
+                First::Missing
+            }
+        });
         Ok(Outcome::Done(Answers {
-            last: get(OUT_FILE),
-            first: self.writes_first.then(|| get(FIRST_FILE)),
+            last: read(bytes, OUT_FILE),
+            first,
         }))
     }
 }

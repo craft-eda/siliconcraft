@@ -167,14 +167,12 @@ fn contract_and_knobs() {
     assert_eq!(m.kind, CommandKind::Mutation);
     assert!(m.undoable);
     assert!(m.cancellable);
-    assert_eq!(
-        m.knobs,
-        ["logic_opt", "check", "sat", "worker", "synth.dont_use"]
-    );
+    assert_eq!(m.knobs, ["logic_opt", "check", "worker", "synth.dont_use"]);
     let knob = |n: &str| reg.knob(n).unwrap().default.clone();
     assert_eq!(knob("logic_opt.recipes"), KnobValue::Int(2));
     assert_eq!(knob("logic_opt.accept_gain"), KnobValue::Float(0.001));
     assert_eq!(knob("logic_opt.region_cuts"), KnobValue::Bool(true));
+    assert_eq!(knob("logic_opt.conflicts"), KnobValue::Int(3000));
     assert_eq!(knob("sat.inproc_conflicts"), KnobValue::Int(1000));
     assert_eq!(knob("worker.hang_guard"), KnobValue::Int(3600));
     // `worker.cmd_conflicts` has no use: recipe A has no SAT-based command.
@@ -192,6 +190,11 @@ fn commits_the_smaller_bit_ir() {
     assert_eq!(out["accepted"], 1);
     assert_eq!(out["below_gain"], 0);
     assert_eq!(out["refused"], 0);
+    assert_eq!(out["answers_refused"], 0);
+    assert_eq!(out["fell_back"], 0);
+    assert_eq!(out["first_won"], 0);
+    assert_eq!(out["ands_kept"], 0);
+    assert_eq!(out["ands_lost"], 0);
     assert_eq!(out["aig_ands_before"], 4);
     assert_eq!(out["aig_ands_after"], 2);
     assert_eq!(out["and_before"], 4);
@@ -239,8 +242,16 @@ fn a_refused_answer_is_a_warning_and_the_run_succeeds() {
     let mut c = ctx(&reg, true, Some(ir.clone()), Some(&r));
     let out = call(&reg, &mut c).unwrap();
     assert_eq!(out["refused"], 1);
+    assert_eq!(out["answers_refused"], 1);
+    assert_eq!(out["fell_back"], 0);
+    assert_eq!(out["first_won"], 0);
+    assert_eq!(out["ands_kept"], 4);
+    assert_eq!(out["ands_lost"], 0);
     let notes = emitted(&mut c);
-    assert_eq!(notes.len(), 1, "{notes:?}");
+    // The answer of the whole script, then the result of the current script alone, which the
+    // fake worker spoils the same way.
+    assert_eq!(notes.len(), 2, "{notes:?}");
+    assert_eq!(notes[1].code().as_str(), "SYN0212");
     assert_eq!(notes[0].code().as_str(), "SYN0203");
     assert_eq!(notes[0].severity(), Severity::Warning);
     assert!(

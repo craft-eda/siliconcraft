@@ -85,6 +85,7 @@ pub fn worker_request(bundle: &[u8], max_output_bytes: u64) -> Request {
         stdin: Vec::new(),
         files: vec![(BUNDLE_FILE.to_owned(), bundle.to_vec())],
         outputs: vec![EXCHANGE_FILE.to_owned()],
+        optional_outputs: Vec::new(),
         max_output_bytes,
     }
 }
@@ -101,6 +102,7 @@ pub fn ast_json_request(bundle: &[u8]) -> Request {
         stdin: Vec::new(),
         files: vec![(BUNDLE_FILE.to_owned(), bundle.to_vec())],
         outputs: vec![AST_JSON_FILE.to_owned()],
+        optional_outputs: Vec::new(),
         max_output_bytes: MAX_AST_JSON_BYTES,
     }
 }
