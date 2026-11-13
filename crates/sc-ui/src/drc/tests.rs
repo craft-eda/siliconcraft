@@ -734,3 +734,53 @@ fn the_panel_lays_out_every_part_at_the_sizes_of_the_owners_panel() {
         );
     }
 }
+
+/// The buttons of a picked marker in Properties: "Select first owner" selects one object, the
+/// first owner, so the button says so.
+#[test]
+fn the_properties_of_a_marker_offer_to_select_its_first_owner() {
+    fn walk(s: &egui::Shape, out: &mut Vec<String>) {
+        match s {
+            egui::Shape::Text(t) => out.push(t.galley.job.text.clone()),
+            egui::Shape::Vec(v) => v.iter().for_each(|x| walk(x, out)),
+            _ => {}
+        }
+    }
+    let (mut c, _dir, _running) = crate::timing::tests::connected();
+    c.drc.pick(17, None, None);
+    c.drc.pick.as_mut().unwrap().marker = Some(Marker {
+        id: 17,
+        rule: "short".into(),
+        title: "Short".into(),
+        layer: "met1".into(),
+        rect: [1000, 2000, 1400, 2200],
+        owners: vec![
+            super::wire::Owner {
+                kind: "net".into(),
+                reference: Some("net:7".into()),
+                name: "u_core/n7".into(),
+            },
+            super::wire::Owner {
+                kind: "net".into(),
+                reference: Some("net:9".into()),
+                name: "u_core/n9".into(),
+            },
+        ],
+        ..Marker::default()
+    });
+    let ctx = egui::Context::default();
+    let mut texts = Vec::new();
+    for _ in 0..2 {
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            assert!(super::view::properties(ui, &mut c));
+        });
+        out.textures_delta.clear();
+        texts.clear();
+        for s in &out.shapes {
+            walk(&s.shape, &mut texts);
+        }
+    }
+    assert!(texts.iter().any(|t| t == "Zoom to marker"), "{texts:?}");
+    assert!(texts.iter().any(|t| t == "Select first owner"), "{texts:?}");
+    assert!(!texts.iter().any(|t| t == "Select owners"), "{texts:?}");
+}

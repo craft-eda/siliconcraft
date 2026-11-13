@@ -708,7 +708,7 @@ pub fn properties(ui: &mut Ui, c: &mut Connected) -> bool {
         if kit::controls::button(ui, Some("maximize"), "Zoom to marker", true).clicked() {
             zoom = true;
         }
-        if kit::controls::button(ui, None, "Select owners", true).clicked() {
+        if kit::controls::button(ui, None, "Select first owner", true).clicked() {
             owners = true;
         }
     });
