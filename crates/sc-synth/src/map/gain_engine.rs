@@ -60,7 +60,7 @@ use super::gain::{
 use super::gain_time::{Net, TimeError, per_pin};
 use crate::codes::{
     SYN0426, SYN0438, SYN0443, SYN0444, SYN0445, SYN0446, SYN0447, SYN0448, SYN0449, SYN0453,
-    SYN0454, SYN0456, SYN0457,
+    SYN0454, SYN0456, SYN0457, SYN0458,
 };
 use crate::matchlib::dont_use::DontUse;
 use crate::matchlib::gain::{GainExclude, GainLib};
@@ -611,7 +611,29 @@ impl CoverEngine for GainEngine<'_> {
                             "required_ps": r, "minimum_ps": min
                         }))
                     }
-                    _ => d.clone(),
+                    _ => match (
+                        int("node").and_then(|n| usize::try_from(n).ok()),
+                        int("phase"),
+                        field("load_ff"),
+                        field("max_load_ff"),
+                    ) {
+                        (Some(node), Some(phase), Some(load), Some(max))
+                            if *d.code() == SYN0458 =>
+                        {
+                            let design_node = raw[node];
+                            Diagnostic::new(
+                                SYN0458,
+                                format!(
+                                    "module `{name}`: the load {load} fF of node {design_node} phase {phase} is above the largest max load {max} fF of its solutions; the output takes that solution"
+                                ),
+                            )
+                            .with_payload(serde_json::json!({
+                                "module": name, "node": design_node, "phase": phase,
+                                "load_ff": load, "max_load_ff": max
+                            }))
+                        }
+                        _ => d.clone(),
+                    },
                 }
             })
             .collect();

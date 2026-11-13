@@ -214,6 +214,8 @@ pub const SYN0455: Code = Code::error("SYN0455");
 pub const SYN0456: Code = Code::note("SYN0456");
 /// A source of the gain map is weaker than its readers need and is raised to drive them.
 pub const SYN0457: Code = Code::note("SYN0457");
+/// The load of an output of the gain map is above the max load of every solution of its node.
+pub const SYN0458: Code = Code::note("SYN0458");
 
 /// A literal that a cell pin or a port reads has no driver in the cover.
 pub const SYN0501: Code = Code::error("SYN0501");
@@ -897,6 +899,11 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN0457,
         summary: "a source of the gain map is raised to drive its readers",
         explanation: "The gain-based mapper gives each source (an input, a register output) the max load that its driving cell or its flop can drive (Hu, DAC 2003, p. 575: the designer sets it for a primary input). A reader of the source needs a max load above the input capacitance of its smallest matching cell plus the wire; when the source can drive less, that reader has no solution and the map would stop. Hu assumes that a solution exists (p. 577), so the source is taken to drive what the readers need and no more. The buffers and copies of the later phases still see the real loads on it. The message names the module and each source with its max load before and after. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN0458,
+        summary: "an output load of the gain map is above every max load",
+        explanation: "The gain-based mapper asks each output for a solution whose max load is above the load that the output puts on it (Hu, DAC 2003, section 3.2.1) and assumes that one exists (p. 577). A signal that many sinks read can put on its driver more than the largest max load of any class (a wide fan-out, `set_load`). The output then takes the solution of the largest max load, the violation is left to the duplication, sizing and merging of the later phases, and the required time is that of this solution. The message names the module, the node and phase, the load and the largest max load. Severity: note.",
     },
     CodeInfo {
         code: SYN0501,

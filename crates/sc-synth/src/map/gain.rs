@@ -64,7 +64,7 @@ use sc_bit::Lit;
 use sc_core::id::LibCellId;
 
 use super::cover::Gate;
-use crate::codes::SYN0438;
+use crate::codes::{SYN0438, SYN0458};
 use crate::matchlib::Match;
 use crate::matchlib::gain::{GainClass, GainLib};
 
@@ -566,6 +566,12 @@ pub fn forward(lib: &GainLib, nodes: &[GainNode], c2pin_ff: f64) -> Result<Front
 //   built it from a fanin of a smaller arrival, so this never excludes the derivation, and
 //   no loop forms. It can pick a weaker fanin than Hu's largest max load when `R'` is later
 //   than the arrival of the solution.
+// - An output whose load is above the max load of every solution (a wide fan-out; Hu assumes
+//   that one exists, p. 577, and leaves a max load violation to the refinement and the
+//   duplication, section 3.2.1) takes the solution of the largest max load, with that
+//   solution's arrival as its smallest arrival. The selection asks the node for a max load
+//   just below the largest one, so that solution is eligible; the instance keeps the real
+//   load, so the later phases see the violation. The note `SYN0458` says so.
 // - A source is copy 0 of its node phase: a buffer tree on it (a `Single` solution on a
 //   source) has its gates as copies 1 up in the cover (`gain_time.rs`).
 // - The criticality of an output is its slack: the required time less the smallest `D` among
@@ -904,6 +910,8 @@ fn cin_delay(p: &Problem<'_>, node: u32, s: &Solution) -> (f64, f64) {
 pub fn select(p: &Problem<'_>) -> Result<Selection, SelectError> {
     let n = p.nodes.len();
     let mut mins = Vec::with_capacity(p.outputs.len());
+    let mut loads = Vec::with_capacity(p.outputs.len());
+    let mut notes = Vec::new();
     let mut target = 0.0f64;
     for (i, o) in p.outputs.iter().enumerate() {
         let index = u32::try_from(i).unwrap_or(u32::MAX);
@@ -915,19 +923,37 @@ pub fn select(p: &Problem<'_>) -> Result<Selection, SelectError> {
             return Err(SelectError::BadOutput { index });
         }
         // `L` ascends along the front, so the first solution above the load is the fastest.
-        let first = p
-            .fronts
-            .front(o.node, o.phase)
-            .iter()
-            .find(|s| s.l_ff > o.load_ff)
-            .ok_or(SelectError::NoSolution {
-                node: o.node,
-                phase: o.phase,
-            })?;
+        let front = p.fronts.front(o.node, o.phase);
+        let no_solution = SelectError::NoSolution {
+            node: o.node,
+            phase: o.phase,
+        };
+        let (first, eff) = if let Some(s) = front.iter().find(|s| s.l_ff > o.load_ff) {
+            (s, o.load_ff)
+        } else {
+            // The load is above the max load of every solution. Hu assumes that a solution
+            // meets the load of an output (p. 577); when none does, the output takes the
+            // solution of the largest max load and the violation is left to the
+            // duplication and sizing of the later phases (our reading, see the readings).
+            let last = front.last().ok_or(no_solution)?;
+            notes.push(
+                    Diagnostic::new(
+                        SYN0458,
+                        format!(
+                            "the load {} fF of node {} phase {} is above the largest max load {} fF of its solutions; the output takes that solution",
+                            o.load_ff, o.node, o.phase, last.l_ff
+                        ),
+                    )
+                    .with_payload(serde_json::json!({
+                        "node": o.node, "phase": o.phase, "load_ff": o.load_ff, "max_load_ff": last.l_ff
+                    })),
+                );
+            (last, last.l_ff.next_down())
+        };
+        loads.push(eff);
         mins.push(first.d_ps);
         target = target.max(first.d_ps);
     }
-    let mut notes = Vec::new();
     let mut order: Vec<(f64, usize, f64)> = Vec::with_capacity(mins.len());
     for (i, o) in p.outputs.iter().enumerate() {
         let min_d = mins[i];
@@ -968,7 +994,7 @@ pub fn select(p: &Problem<'_>) -> Result<Selection, SelectError> {
     };
     for &(_, i, r) in &order {
         let o = &p.outputs[i];
-        let id = sel.acquire(p, o.node, o.phase, o.load_ff, r, &[])?;
+        let id = sel.acquire(p, o.node, o.phase, loads[i], r, &[])?;
         sel.insts[id].ext_refs += 1;
         sel.insts[id].ext_load += o.load_ff;
         sel.insts[id].load += o.load_ff;

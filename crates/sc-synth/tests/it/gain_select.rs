@@ -234,12 +234,40 @@ fn a_required_time_below_the_forward_minimum_takes_the_minimum_and_gives_a_note(
 }
 
 #[test]
-fn a_load_that_no_solution_drives_is_an_error() {
+fn a_load_above_every_max_load_takes_the_largest_with_a_note() {
+    // Hu assumes that a solution drives the load of an output (p. 577). Where none does the
+    // output takes the solution of the largest max load, (11, 5), and says so.
     let f = two_way();
-    let outs = [out(2, 0, 5.0, None)];
+    let outs = [out(2, 0, 7.0, None)];
+    let p = f.problem(&outs);
+    let sel = select(&p).unwrap();
+    let notes: Vec<_> = sel
+        .notes()
+        .iter()
+        .map(|n| {
+            (
+                n.code().as_str(),
+                n.payload["load_ff"].as_f64(),
+                n.payload["max_load_ff"].as_f64(),
+            )
+        })
+        .collect();
+    assert_eq!(notes, [("SYN0458", Some(7.0), Some(5.0))]);
+    assert_eq!(sel.output_required(), [11.0]);
+    assert_eq!(cells_at(&sel, &p, 2), vec![20]);
+    // A load that the largest solution drives gives no note.
+    let outs = [out(2, 0, 4.5, None)];
+    assert!(select(&f.problem(&outs)).unwrap().notes().is_empty());
+}
+
+#[test]
+fn an_output_that_no_solution_serves_at_all_is_an_error() {
+    // Phase 1 of an input has no solution.
+    let f = two_way();
+    let outs = [out(0, 1, 1.0, None)];
     assert_eq!(
         select(&f.problem(&outs)).err(),
-        Some(SelectError::NoSolution { node: 2, phase: 0 })
+        Some(SelectError::NoSolution { node: 0, phase: 1 })
     );
     let outs = [out(9, 0, 1.0, None)];
     assert_eq!(
