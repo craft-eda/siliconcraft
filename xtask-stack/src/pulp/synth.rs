@@ -27,6 +27,7 @@ use super::manifest::{MANIFEST, Manifest, Variant, generate};
 use super::phases::{self, PhaseRow};
 use super::proctree::{Killed, Measured};
 use super::results::{DIRTY_ARGS, Machine, Skipped, Status, output_dir, utc_stamp, write_new};
+use super::set::Corpus;
 use super::slang_args;
 use super::step_output::{checkpoint_bytes, step_output};
 use super::summary;
@@ -2161,6 +2162,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
             summary::write(
                 root,
                 out,
+                Corpus::Pulp,
                 &sweep.target_id,
                 &path,
                 &sweep

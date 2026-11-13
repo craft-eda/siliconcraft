@@ -11,7 +11,7 @@ use crate::cmd;
 #[must_use]
 pub fn subject(ids: &[&str], sha: &str) -> String {
     let short: String = sha.chars().take(7).collect();
-    format!("bench(results): PULP corpus {} at {short}", ids.join(", "))
+    format!("bench(results): corpus {} at {short}", ids.join(", "))
 }
 
 /// The branch of a run; `date` is the UTC time, `YYYYMMDD-HHMMSS`.
@@ -197,10 +197,10 @@ mod tests {
     fn subject_exact() {
         assert_eq!(
             subject(
-                &["sc-elaborate", "sc-synth-sky130"],
+                &["sc-elaborate", "rtl-bench/sc-elaborate", "sc-synth-sky130"],
                 "1234567890abcdef1234567890abcdef12345678"
             ),
-            "bench(results): PULP corpus sc-elaborate, sc-synth-sky130 at 1234567"
+            "bench(results): corpus sc-elaborate, rtl-bench/sc-elaborate, sc-synth-sky130 at 1234567"
         );
     }
 

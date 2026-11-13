@@ -1,7 +1,7 @@
 name: bench-nightly
 
-# The PULP corpus benchmark, recorded on a GCE spot VM. `plan` (on the `home` runner scale
-# set) decides which targets are out of date and creates the VM; `bench` runs on the VM as a
+# The PULP corpus benchmark (and the elaborate sweep of the rtl-bench corpus), recorded on a GCE
+# spot VM. `plan` (on the `home` runner scale set) decides which targets are out of date and creates the VM; `bench` runs on the VM as a
 # one-job runner (JIT config), records the results and opens the pull request; `cleanup`
 # deletes the VM and, when the run has no result because the VM was lost, starts the next
 # attempt.
@@ -131,9 +131,12 @@ jobs:
       - run: nix develop -c cargo xtask cache --gcroots --synth
       - name: Elaborate
         if: needs.plan.outputs.elaborate == 'true'
-        run: >
-          nix develop .#synth -c cargo xtask bench corpus elaborate --record
-          --summary "$RUNNER_TEMP/elaborate.md"
+        run: |
+          nix develop .#synth -c cargo xtask bench corpus elaborate --record \
+            --summary "$RUNNER_TEMP/elaborate.md"
+          # The rtl-bench corpus with our frontend only: the PULP sweep runs no Yosys here either.
+          nix develop .#synth -c cargo xtask bench corpus elaborate --corpus rtl-bench --record \
+            --summary "$RUNNER_TEMP/elaborate-rtl-bench.md"
       - name: Synthesise
         if: needs.plan.outputs.synth == 'true'
         run: >
@@ -162,7 +165,10 @@ jobs:
           git config http.https://github.com/.extraheader \
             "AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
           summaries=()
-          if [ "$ELABORATE" = true ]; then summaries+=(--summary "$RUNNER_TEMP/elaborate.md"); fi
+          if [ "$ELABORATE" = true ]; then
+            summaries+=(--summary "$RUNNER_TEMP/elaborate.md")
+            summaries+=(--summary "$RUNNER_TEMP/elaborate-rtl-bench.md")
+          fi
           if [ "$SYNTH" = true ]; then summaries+=(--summary "$RUNNER_TEMP/synth.md"); fi
           if [ "$PNR" = true ]; then summaries+=(--summary "$RUNNER_TEMP/pnr.md"); fi
           nix develop -c cargo xtask bot results-pr --sha "$SHA" "${summaries[@]}" \

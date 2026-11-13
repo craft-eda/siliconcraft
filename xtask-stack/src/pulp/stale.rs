@@ -11,7 +11,7 @@ use std::process::Command;
 use anyhow::{Context, Result, bail};
 
 use super::kit::Kit;
-use super::results::RESULTS_DIR;
+use super::set::Corpus;
 use super::{pnr, results, synth};
 
 /// The paths whose change makes a recorded result out of date.
@@ -57,6 +57,8 @@ impl fmt::Display for Reason {
 /// The state of one target.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Stale {
+    /// The corpus of the target.
+    pub corpus: Corpus,
     /// The `bench corpus` subcommand that runs the target.
     pub subcommand: &'static str,
     pub target_id: &'static str,
@@ -102,10 +104,11 @@ fn is_stamped(name: &str) -> bool {
 /// than the file called `except`, or `None` when there is none.
 pub(crate) fn newest_path(
     root: &Path,
+    corpus: Corpus,
     target: &str,
     except: Option<&str>,
 ) -> Result<Option<PathBuf>> {
-    let dir = root.join(RESULTS_DIR).join(target);
+    let dir = root.join(corpus.results_dir()).join(target);
     let entries = match std::fs::read_dir(&dir) {
         Ok(e) => e,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -122,8 +125,8 @@ pub(crate) fn newest_path(
 }
 
 /// The commit and dirty flag of the newest result of `target`, or `None` when there is none.
-fn newest(root: &Path, target: &str, read: Reader) -> Result<Option<Recorded>> {
-    let Some(path) = newest_path(root, target, None)? else {
+fn newest(root: &Path, corpus: Corpus, target: &str, read: Reader) -> Result<Option<Recorded>> {
+    let Some(path) = newest_path(root, corpus, target, None)? else {
         return Ok(None);
     };
     let text = std::fs::read_to_string(&path)
@@ -189,15 +192,23 @@ fn reason_for(
 pub(crate) fn stale(root: &Path, main: &str, force: bool) -> Result<Vec<Stale>> {
     main_sha(root, main)?;
     let sky130 = Kit::Sky130.target();
-    let targets: [(&'static str, &'static str, Reader); 3] = [
-        ("elaborate", "sc-elaborate", read_elaborate),
-        ("synth", sky130, read_synth),
-        ("pnr", pnr::target(Kit::Sky130), read_pnr),
+    // The elaborate sweep covers both corpora: it runs when either has no current result.
+    let targets: [(Corpus, &'static str, &'static str, Reader); 4] = [
+        (Corpus::Pulp, "elaborate", "sc-elaborate", read_elaborate),
+        (
+            Corpus::RtlBench,
+            "elaborate",
+            "sc-elaborate",
+            read_elaborate,
+        ),
+        (Corpus::Pulp, "synth", sky130, read_synth),
+        (Corpus::Pulp, "pnr", pnr::target(Kit::Sky130), read_pnr),
     ];
     let mut out = Vec::new();
-    for (subcommand, target_id, read) in targets {
-        let recorded = newest(root, target_id, read)?;
+    for (corpus, subcommand, target_id, read) in targets {
+        let recorded = newest(root, corpus, target_id, read)?;
         out.push(Stale {
+            corpus,
             subcommand,
             target_id,
             reason: reason_for(root, main, recorded, force)?,
@@ -210,8 +221,16 @@ pub(crate) fn stale(root: &Path, main: &str, force: bool) -> Result<Vec<Stale>> 
 fn github_output(states: &[Stale], sha: &str) -> String {
     let mut s = String::new();
     let _ = writeln!(s, "run={}", states.iter().any(|t| t.reason.is_some()));
+    // One line for each subcommand, true when any of its targets is stale.
+    let mut seen: Vec<&str> = Vec::new();
     for t in states {
-        let _ = writeln!(s, "{}={}", t.subcommand, t.reason.is_some());
+        if !seen.contains(&t.subcommand) {
+            seen.push(t.subcommand);
+            let any = states
+                .iter()
+                .any(|u| u.subcommand == t.subcommand && u.reason.is_some());
+            let _ = writeln!(s, "{}={any}", t.subcommand);
+        }
     }
     let _ = writeln!(s, "sha={sha}");
     s
@@ -222,8 +241,8 @@ pub(crate) fn run(root: &Path, main: &str, force: bool) -> Result<()> {
     let states = stale(root, main, force)?;
     for t in &states {
         match &t.reason {
-            Some(r) => println!("{}: stale ({r})", t.target_id),
-            None => println!("{}: current", t.target_id),
+            Some(r) => println!("{}: stale ({r})", t.corpus.label(t.target_id)),
+            None => println!("{}: current", t.corpus.label(t.target_id)),
         }
     }
     if let Some(path) = std::env::var_os("GITHUB_OUTPUT") {
@@ -369,15 +388,17 @@ mod tests {
         let root = tmp.path().canonicalize().unwrap();
         git_ok(&root, &["init", "-q", "-b", "main"]);
         let base = commit_file(&root, "README", "x\n");
-        let dir = root.join(RESULTS_DIR);
+        let dir = root.join(Corpus::Pulp.results_dir());
         if elaborate {
-            let d = dir.join("sc-elaborate");
-            std::fs::create_dir_all(&d).unwrap();
-            std::fs::write(
-                d.join("20261101T000000Z-sc-elaborate.json"),
-                elaborate_text("20261101T000000Z", &base, dirty),
-            )
-            .unwrap();
+            for corpus in [Corpus::Pulp, Corpus::RtlBench] {
+                let d = root.join(corpus.results_dir()).join("sc-elaborate");
+                std::fs::create_dir_all(&d).unwrap();
+                std::fs::write(
+                    d.join("20261101T000000Z-sc-elaborate.json"),
+                    elaborate_text("20261101T000000Z", &base, dirty),
+                )
+                .unwrap();
+            }
         }
         if synth {
             let d = dir.join("sc-synth-sky130");
@@ -404,11 +425,11 @@ mod tests {
         }
     }
 
-    fn reasons(r: &Repo, force: bool) -> Vec<(&'static str, Option<Reason>)> {
+    fn reasons(r: &Repo, force: bool) -> Vec<(String, Option<Reason>)> {
         stale(&r.root, "main", force)
             .unwrap()
             .into_iter()
-            .map(|s| (s.target_id, s.reason))
+            .map(|s| (s.corpus.label(s.target_id), s.reason))
             .collect()
     }
 
@@ -419,9 +440,10 @@ mod tests {
         assert_eq!(
             reasons(&r, false),
             [
-                ("sc-elaborate", None),
-                ("sc-synth-sky130", None),
-                ("sc-pnr-sky130", None)
+                ("sc-elaborate".to_owned(), None),
+                ("rtl-bench/sc-elaborate".to_owned(), None),
+                ("sc-synth-sky130".to_owned(), None),
+                ("sc-pnr-sky130".to_owned(), None)
             ]
         );
     }
@@ -434,9 +456,10 @@ mod tests {
         assert_eq!(
             reasons(&r, false),
             [
-                ("sc-elaborate", changed.clone()),
-                ("sc-synth-sky130", changed.clone()),
-                ("sc-pnr-sky130", changed)
+                ("sc-elaborate".to_owned(), changed.clone()),
+                ("rtl-bench/sc-elaborate".to_owned(), changed.clone()),
+                ("sc-synth-sky130".to_owned(), changed.clone()),
+                ("sc-pnr-sky130".to_owned(), changed)
             ]
         );
     }
@@ -448,6 +471,7 @@ mod tests {
         assert_eq!(got[0].1, Some(Reason::Dirty));
         assert_eq!(got[1].1, Some(Reason::Dirty));
         assert_eq!(got[2].1, Some(Reason::Dirty));
+        assert_eq!(got[3].1, Some(Reason::Dirty));
     }
 
     #[test]
@@ -456,9 +480,10 @@ mod tests {
         assert_eq!(
             reasons(&r, false),
             [
-                ("sc-elaborate", None),
-                ("sc-synth-sky130", Some(Reason::NoResult)),
-                ("sc-pnr-sky130", Some(Reason::NoResult))
+                ("sc-elaborate".to_owned(), None),
+                ("rtl-bench/sc-elaborate".to_owned(), None),
+                ("sc-synth-sky130".to_owned(), Some(Reason::NoResult)),
+                ("sc-pnr-sky130".to_owned(), Some(Reason::NoResult))
             ]
         );
     }
@@ -476,7 +501,7 @@ mod tests {
         let absent = "0123456789abcdef0123456789abcdef01234567";
         let file = r
             .root
-            .join(RESULTS_DIR)
+            .join(Corpus::Pulp.results_dir())
             .join("sc-elaborate/20261102T000000Z-sc-elaborate.json");
         std::fs::write(&file, elaborate_text("20261102T000000Z", absent, false)).unwrap();
         assert_eq!(reasons(&r, false)[0].1, Some(Reason::NotOnMain));
@@ -491,7 +516,7 @@ mod tests {
     #[test]
     fn newest_ignores_other_files() {
         let r = repo(false, true, false);
-        let d = r.root.join(RESULTS_DIR).join("sc-elaborate");
+        let d = r.root.join(Corpus::Pulp.results_dir()).join("sc-elaborate");
         // An older stamped file that is dirty, a newer one that is clean, and junk.
         std::fs::write(
             d.join("20260101T000000Z-sc-elaborate.json"),
@@ -513,7 +538,7 @@ mod tests {
     #[test]
     fn an_unparsable_newest_file_is_an_error() {
         let r = repo(false, true, true);
-        let d = r.root.join(RESULTS_DIR).join("sc-elaborate");
+        let d = r.root.join(Corpus::Pulp.results_dir()).join("sc-elaborate");
         std::fs::write(d.join("20271231T000000Z-sc-elaborate.json"), "{}").unwrap();
         let e = stale(&r.root, "main", false).unwrap_err();
         assert!(format!("{e:#}").contains("20271231T000000Z-sc-elaborate.json"));
@@ -530,16 +555,19 @@ mod tests {
     fn output_lines() {
         let states = [
             Stale {
+                corpus: Corpus::Pulp,
                 subcommand: "elaborate",
                 target_id: "sc-elaborate",
                 reason: None,
             },
             Stale {
+                corpus: Corpus::Pulp,
                 subcommand: "synth",
                 target_id: "sc-synth-sky130",
                 reason: Some(Reason::NoResult),
             },
             Stale {
+                corpus: Corpus::Pulp,
                 subcommand: "pnr",
                 target_id: "sc-pnr-sky130",
                 reason: None,
@@ -558,6 +586,32 @@ mod tests {
             "changed: a, b"
         );
     }
+    /// The elaborate sweep runs for both corpora: a missing or older result of the rtl-bench
+    /// corpus alone makes `elaborate` true, so the nightly records it.
+    #[test]
+    fn a_missing_rtl_bench_result_makes_elaborate_stale() {
+        let r = repo(false, true, true);
+        let current = github_output(&stale(&r.root, "main", false).unwrap(), "abc");
+        assert!(
+            current.contains("run=false\nelaborate=false\n"),
+            "{current}"
+        );
+        std::fs::remove_dir_all(r.root.join(Corpus::RtlBench.results_dir())).unwrap();
+        git_ok(&r.root, &["add", "-A"]);
+        git_ok(&r.root, &["commit", "-q", "-m", "no rtl-bench result"]);
+        let got = reasons(&r, false);
+        assert_eq!(got[0].1, None);
+        assert_eq!(
+            got[1],
+            ("rtl-bench/sc-elaborate".to_owned(), Some(Reason::NoResult))
+        );
+        let text = github_output(&stale(&r.root, "main", false).unwrap(), "abc");
+        assert_eq!(
+            text,
+            "run=true\nelaborate=true\nsynth=false\npnr=false\nsha=abc\n"
+        );
+    }
+
     #[test]
     fn stale_knows_three_targets() {
         let r = repo(false, true, true);

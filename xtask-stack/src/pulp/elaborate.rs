@@ -921,6 +921,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<()> {
             summary::write(
                 root,
                 out,
+                o.corpus,
                 &sweep.target_id,
                 &path,
                 &sweep

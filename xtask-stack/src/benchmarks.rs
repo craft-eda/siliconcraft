@@ -2343,6 +2343,44 @@ stages = ["routing"]
         serde_json::to_value(&out).unwrap()
     }
 
+    /// The nightly records the rtl-bench corpus in `corpus/rtl-bench/sc-elaborate/`: it is a
+    /// suite of its own beside `corpus/pulp`, read with the same sweep type.
+    #[test]
+    fn the_rtl_bench_folder_is_a_suite_of_its_own() {
+        let stamp = "20261113T000000Z";
+        let text = elab_file(stamp, "main1", 1).replace("pulp/a", "rtl-bench/a.b");
+        let files = vec![
+            (
+                PathBuf::from(format!(
+                    "corpus/rtl-bench/sc-elaborate/{stamp}-sc-elaborate.json"
+                )),
+                text,
+            ),
+            (
+                path("sc-elaborate", "20261029T000000Z"),
+                elab_file("20261029T000000Z", "main1", 1),
+            ),
+        ];
+        let v = render(&files);
+        let runs = v["suites"]["corpus/rtl-bench"]["targets"]["sc-elaborate"]["runs"]
+            .as_array()
+            .unwrap();
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0]["id"], format!("{stamp}-sc-elaborate"));
+        assert_eq!(
+            runs[0]["file"],
+            format!("bench/results/corpus/rtl-bench/sc-elaborate/{stamp}-sc-elaborate.json")
+        );
+        assert_eq!(runs[0]["rows"][0]["design_id"], "rtl-bench/a.b");
+        assert_eq!(
+            v["suites"]["corpus/pulp"]["targets"]["sc-elaborate"]["runs"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+
     #[test]
     fn runs_are_ordered_by_stamp_and_flagged() {
         let files = vec![

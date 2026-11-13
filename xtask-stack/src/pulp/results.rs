@@ -16,9 +16,6 @@ use serde::{Deserialize, Serialize};
 /// The version of the row layout. A change of a field's meaning needs a new version.
 pub(crate) const SCHEMA_VERSION: u32 = 2;
 
-/// The directory of the result files of the PULP corpus, relative to the workspace root.
-pub(crate) const RESULTS_DIR: &str = "bench/results/corpus/pulp";
-
 /// The arguments that ask the version control whether the tree has changes. The result files are
 /// left out, so the runs of one session can be recorded one after the other before they are
 /// committed.

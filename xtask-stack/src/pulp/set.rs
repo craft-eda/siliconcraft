@@ -55,6 +55,15 @@ impl Corpus {
         format!("out/corpus/{}", self.name())
     }
 
+    /// The name of a target in a summary and in the output of `stale`: the target itself for
+    /// PULP, `<corpus>/<target>` for another corpus, so two corpora never share a heading.
+    pub(crate) fn label(self, target: &str) -> String {
+        match self {
+            Corpus::Pulp => target.to_owned(),
+            other @ Corpus::RtlBench => format!("{}/{target}", other.name()),
+        }
+    }
+
     /// The id of a variant in the result files.
     pub(crate) fn design_id(self, variant: &str) -> String {
         format!("{}/{variant}", self.name())
@@ -83,10 +92,7 @@ mod tests {
     #[test]
     fn paths_follow_the_name_and_pulp_keeps_its_own() {
         assert_eq!(Corpus::Pulp.manifest(), "bench/corpus/pulp.toml");
-        assert_eq!(
-            Corpus::Pulp.results_dir(),
-            super::super::results::RESULTS_DIR
-        );
+        assert_eq!(Corpus::Pulp.results_dir(), "bench/results/corpus/pulp");
         assert_eq!(Corpus::Pulp.scratch_dir(), "target/bench/corpus/pulp");
         assert_eq!(Corpus::RtlBench.manifest(), "bench/corpus/rtl-bench.toml");
         assert_eq!(
