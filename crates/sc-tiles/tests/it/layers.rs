@@ -668,6 +668,8 @@ fn deterministic_at_1_and_4_threads_on_a_routed_design() {
     // 4 threads, for every layer.
     let b = Archive::from_bytes(four).unwrap();
     assert_eq!(a.meta().layer_sizes, b.meta().layer_sizes);
+    assert_eq!(a.meta().layer_counts, b.meta().layer_counts);
+    assert_eq!(a.meta().group_bytes, b.meta().group_bytes);
     assert!(a.meta().layer_sizes.iter().all(|s| s[0] > 0 && s[1] > 0));
     assert!(a.meta().layers.iter().any(|l| l.kind == Kind::Wires));
     assert!(a.meta().layers.iter().any(|l| l.kind == Kind::Vias));
