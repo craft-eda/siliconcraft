@@ -240,8 +240,15 @@ pub fn over(painter: &egui::Painter, rect: Rect, c: &Connected, style: OverlaySt
 /// The HUD of the layer: the scale bar; at fine zoom the markers in view with Previous and
 /// Next; at far zoom the legend of the bins and the card of the bin under the pointer with its
 /// filter button. The card stays while the pointer is on it, so its button can be reached. `z`
-/// is the level drawn.
-pub fn hud(ui: &mut Ui, rect: Rect, c: &mut Connected, style: OverlayStyle, z: u8) {
+/// is the level drawn; the scale bar and the legend take their places in `flow`.
+pub fn hud(
+    ui: &mut Ui,
+    rect: Rect,
+    flow: &mut crate::kit::hud::Flow,
+    c: &mut Connected,
+    style: OverlayStyle,
+    z: u8,
+) {
     if !layer_on(&c.drc) {
         return;
     }
@@ -249,14 +256,14 @@ pub fn hud(ui: &mut Ui, rect: Rect, c: &mut Connected, style: OverlayStyle, z: u
     let dbu = dbu_of(c);
     let _ = crate::kit::hud::scale_bar(
         ui.painter(),
-        Pos2::new(rect.left() + 18.0, rect.bottom() - 24.0),
+        flow,
         c.cam.scale * dbu,
         90.0,
         tok.text,
         style.back,
     );
     if bins_shown(c.cam.scale, dbu) {
-        hud_bins(ui, rect, c, style, z);
+        hud_bins(ui, rect, flow, c, style, z);
     } else {
         c.drc.card = None;
         hud_in_view(ui, rect, c, style);
@@ -264,7 +271,14 @@ pub fn hud(ui: &mut Ui, rect: Rect, c: &mut Connected, style: OverlayStyle, z: u
 }
 
 /// The legend of the bins and the card of the bin of `Drc::card`.
-fn hud_bins(ui: &mut Ui, rect: Rect, c: &mut Connected, style: OverlayStyle, z: u8) {
+fn hud_bins(
+    ui: &mut Ui,
+    rect: Rect,
+    flow: &mut crate::kit::hud::Flow,
+    c: &mut Connected,
+    style: OverlayStyle,
+    z: u8,
+) {
     let tok = crate::kit::tokens(ui.ctx());
     let dbu = dbu_of(c);
     let max = max_bin(c, z);
@@ -275,7 +289,7 @@ fn hud_bins(ui: &mut Ui, rect: Rect, c: &mut Connected, style: OverlayStyle, z: 
     ];
     let _ = crate::kit::hud::scale_legend(
         ui.painter(),
-        Pos2::new(rect.left() + 190.0, rect.bottom() - 24.0),
+        flow,
         "Markers per bin",
         "1",
         &crate::kit::axis::group(max),

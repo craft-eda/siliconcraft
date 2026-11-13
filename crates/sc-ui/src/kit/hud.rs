@@ -4,9 +4,60 @@ use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Vec2};
 
 use crate::view_style::arrival_color;
 
+/// The room between the canvas edge and the HUD, in points.
+pub const MARGIN: f32 = 12.0;
+/// The room between two items of the HUD, in points.
+pub const GAP: f32 = 8.0;
+
+/// The layout of the HUD at the lower left of the canvas: the legends and the scale bar take
+/// their place one after the other from the left, each at its full width, and an item that does
+/// not fit the width of the canvas starts a new row above the last. The layers ask for their
+/// place in the order they draw, so no item has a fixed offset and none covers another.
+pub struct Flow {
+    area: Rect,
+    x: f32,
+    bottom: f32,
+    row: f32,
+    placed: Vec<Rect>,
+}
+
+impl Flow {
+    /// An empty HUD over the canvas `area`.
+    #[must_use]
+    pub fn new(area: Rect) -> Self {
+        Self {
+            area,
+            x: area.left() + MARGIN,
+            bottom: area.bottom() - MARGIN,
+            row: 0.0,
+            placed: Vec::new(),
+        }
+    }
+
+    /// The place of the next item of `size`.
+    pub fn place(&mut self, size: Vec2) -> Rect {
+        let first = self.x <= self.area.left() + MARGIN;
+        if !first && self.x + size.x > self.area.right() - MARGIN {
+            self.bottom -= self.row + GAP;
+            self.x = self.area.left() + MARGIN;
+            self.row = 0.0;
+        }
+        let r = Rect::from_min_size(Pos2::new(self.x, self.bottom - size.y), size);
+        self.x += size.x + GAP;
+        self.row = self.row.max(size.y);
+        self.placed.push(r);
+        r
+    }
+
+    /// The places given so far, in order.
+    #[must_use]
+    pub fn placed(&self) -> &[Rect] {
+        &self.placed
+    }
+}
+
 /// The legend of a sequential scale: `name`, the value at the start, the ramp over the three
-/// `stops`, the value at the end and `unit`, at `at` (the left of its middle line), on a plate
-/// of `back`.
+/// `stops`, the value at the end and `unit`, on a plate of `back` at its place in `flow`.
 #[must_use]
 #[allow(
     clippy::too_many_arguments,
@@ -16,7 +67,7 @@ use crate::view_style::arrival_color;
 )]
 pub fn scale_legend(
     painter: &Painter,
-    at: Pos2,
+    flow: &mut Flow,
     name: &str,
     lo: &str,
     hi: &str,
@@ -44,10 +95,8 @@ pub fn scale_legend(
         + wid(hi, &mono)
         + 4.0
         + wid(unit, &small);
-    let plate = Rect::from_min_size(
-        Pos2::new(at.x - 6.0, at.y - 11.0),
-        Vec2::new(total + 12.0, 22.0),
-    );
+    let plate = flow.place(Vec2::new(total + 12.0, 22.0));
+    let at = Pos2::new(plate.left() + 6.0, plate.center().y);
     painter.rect_filled(plate, 4.0, back.gamma_multiply(0.8));
     let mut x = at.x;
     let text = |s: &str, f: &FontId, c: Color32, x: &mut f32| {
@@ -125,13 +174,13 @@ pub fn um_text(v: f64) -> String {
 }
 
 /// The scale bar of the canvas: a bar of a round length in µm of at most `max_px` points, with
-/// its end ticks and its length, on a plate of `back`, with the left of its middle line at `at`.
-/// `points_per_um` is the scale of the canvas.
+/// its end ticks and its length, on a plate of `back` at its place in `flow`. `points_per_um` is
+/// the scale of the canvas.
 #[must_use]
 #[allow(clippy::cast_possible_truncation, reason = "points on screen")]
 pub fn scale_bar(
     painter: &Painter,
-    at: Pos2,
+    flow: &mut Flow,
     points_per_um: f64,
     max_px: f32,
     ink: Color32,
@@ -145,10 +194,8 @@ pub fn scale_bar(
         .layout_no_wrap(text.clone(), mono.clone(), ink)
         .size()
         .x;
-    let plate = Rect::from_min_size(
-        Pos2::new(at.x - 8.0, at.y - 11.0),
-        Vec2::new(len + 8.0 + tw + 16.0, 22.0),
-    );
+    let plate = flow.place(Vec2::new(len + 8.0 + tw + 16.0, 22.0));
+    let at = Pos2::new(plate.left() + 8.0, plate.center().y);
     painter.rect_filled(plate, 4.0, back.gamma_multiply(0.8));
     let stroke = egui::Stroke::new(1.0, ink);
     let (x0, x1) = (at.x, at.x + len);
@@ -181,5 +228,29 @@ mod tests {
         assert_eq!(um_text(200.0), "200 µm");
         assert_eq!(um_text(0.5), "0.5 µm");
         assert_eq!(um_text(5.0), "5 µm");
+    }
+
+    #[test]
+    fn the_hud_flows_from_the_lower_left_and_stacks_a_row_that_does_not_fit() {
+        let area = Rect::from_min_size(Pos2::ZERO, Vec2::new(500.0, 300.0));
+        let mut flow = Flow::new(area);
+        let first = flow.place(Vec2::new(200.0, 22.0));
+        let second = flow.place(Vec2::new(200.0, 22.0));
+        // The third does not fit the row: it starts a row above, at the left.
+        let third = flow.place(Vec2::new(200.0, 22.0));
+        assert_eq!(first.min, Pos2::new(MARGIN, 300.0 - MARGIN - 22.0));
+        assert_eq!(second.min.x, first.max.x + GAP);
+        assert_eq!(second.min.y, first.min.y);
+        assert_eq!(third.min, Pos2::new(MARGIN, first.min.y - GAP - 22.0));
+        // An item wider than the canvas still gets its full width, alone in its row.
+        let wide = flow.place(Vec2::new(900.0, 22.0));
+        assert!((wide.width() - 900.0).abs() < 1e-3);
+        assert!(wide.max.y <= third.min.y - GAP + 1e-3);
+        assert_eq!(flow.placed(), &[first, second, third, wide]);
+        for (i, one) in flow.placed().iter().enumerate() {
+            for other in &flow.placed()[i + 1..] {
+                assert!(!one.intersects(*other), "{one:?} and {other:?} overlap");
+            }
+        }
     }
 }

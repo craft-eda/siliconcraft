@@ -11,7 +11,7 @@
 //! layout under the layer, the glyphs of the nodes of the cut with the selected one named, and the
 //! legend of the scale.
 
-use egui::{Painter, Pos2, Rect, Vec2};
+use egui::{Painter, Rect, Vec2};
 
 use crate::kit::overlay::Overlay;
 use crate::model::Connected;
@@ -113,7 +113,7 @@ pub fn draw_params(ct: &ClockTree, style: &OverlayStyle, ppp: f32) -> Option<Ctr
 }
 
 /// Over the layout: the nodes of the cut with their glyph, the selected one outlined and named,
-/// the root named, and the legend of the arrival scale at the bottom left.
+/// and the root named. The legend of the scale is [`legend`], in the HUD.
 pub fn over(painter: &Painter, rect: Rect, c: &Connected, style: OverlayStyle) {
     let ct: &ClockTree = &c.ctree;
     if !layer_on(ct) {
@@ -177,10 +177,24 @@ pub fn over(painter: &Painter, rect: Rect, c: &Connected, style: OverlayStyle) {
             );
         }
     }
+}
+
+/// The legend of the arrival scale of the layer, at its place in the HUD.
+pub fn legend(
+    painter: &Painter,
+    flow: &mut crate::kit::hud::Flow,
+    c: &Connected,
+    style: OverlayStyle,
+) {
+    let ct: &ClockTree = &c.ctree;
+    if !layer_on(ct) {
+        return;
+    }
+    let max = scale_max(ct);
     let tok = crate::kit::tokens(painter.ctx());
     let _ = crate::kit::hud::scale_legend(
         painter,
-        Pos2::new(rect.left() + 18.0, rect.bottom() - 24.0),
+        flow,
         "arrival",
         "0.0",
         &crate::kit::axis::ns(max),

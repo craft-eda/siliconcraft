@@ -905,7 +905,7 @@ pub fn show(
         None
     };
     crate::drc::tilelayer::follow_card(&mut c.drc, bin_hover);
-    crate::drc::tilelayer::hud(ui, rect, c, overlay_style, plan.z);
+    let _ = hud(ui, rect, c, overlay_style, plan.z);
     crate::netdraw::over(&painter, rect, c, overlay_style);
     crate::timing::view::over(&painter, rect, c, overlay_style);
     let instance_names = c.labels && labels_active(plan.z, world.zmax, plan.sharp);
@@ -966,6 +966,21 @@ const LABEL_MIN_TAIL: usize = 4;
 const LABEL_ASPECT: f32 = 0.6;
 /// The distance of two lines of a label over its font size.
 const LABEL_LINE: f32 = 1.1;
+
+/// The HUD of the canvas: the legend of the clock tree, then the scale bar, the legend and the
+/// cards of the rule check, laid out by one [`crate::kit::hud::Flow`]. The places it gave.
+pub fn hud(
+    ui: &mut egui::Ui,
+    rect: Rect,
+    c: &mut Connected,
+    style: crate::view_style::OverlayStyle,
+    z: u8,
+) -> Vec<Rect> {
+    let mut flow = crate::kit::hud::Flow::new(rect);
+    crate::ctree::tilelayer::legend(&ui.painter_at(rect), &mut flow, c, style);
+    crate::drc::tilelayer::hud(ui, rect, &mut flow, c, style, z);
+    flow.placed().to_vec()
+}
 
 /// The groups to show: the placement layers and the technology layers that are on and exist.
 fn shown_groups(on: &std::collections::BTreeSet<u16>, present: &[u16]) -> Vec<u16> {
@@ -2424,5 +2439,59 @@ mod tests {
         assert_eq!(wheel_zoom_delta(Vec2::ZERO, shift), 0.0);
         // Other modifiers do not change the plain behaviour.
         assert_eq!(wheel_zoom_delta(Vec2::new(7.0, 0.0), Modifiers::ALT), 0.0);
+    }
+
+    /// The clock tree and the rule check layers both on, at far zoom, at the sizes of the owner's
+    /// canvas: the arrival legend, the scale bar and the legend of the bins are all drawn, each
+    /// inside the canvas and none over another.
+    #[test]
+    fn the_hud_lays_out_the_clock_tree_and_drc_legends_without_overlap() {
+        let (mut c, _dir, _running) = crate::timing::tests::connected();
+        c.ctree.sync_build(Some(3));
+        c.ctree.trees = Some(
+            serde_json::from_value::<crate::ctree::wire::Report>(serde_json::json!({"trees": [
+                {"tree": 0, "root": "clk", "clocks": [], "levels": 1, "sinks": 1, "gates": 0,
+                 "buffers": 0, "inverters": 0}]}))
+            .unwrap()
+            .trees,
+        );
+        c.drc.set_scope(crate::drc::wire::Scope::Wiring);
+        c.drc.set_state(
+            crate::drc::wire::Scope::Wiring,
+            crate::timing::wire::StateWire {
+                state: "ready".into(),
+                build: Some(1),
+                ..crate::timing::wire::StateWire::default()
+            },
+            0.0,
+        );
+        // Far zoom: the bins and their legend.
+        c.cam.scale = 1e-4;
+        for (w, h) in [(1100.0, 450.0), (900.0, 450.0)] {
+            let area = Rect::from_min_size(Pos2::ZERO, Vec2::new(w, h));
+            let ctx = egui::Context::default();
+            let mut placed = Vec::new();
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(area),
+                    ..egui::RawInput::default()
+                },
+                |ui| {
+                    let style = crate::view_style::overlay_style(ui.ctx());
+                    placed = hud(ui, area, &mut c, style, 0);
+                },
+            );
+            out.textures_delta.clear();
+            assert_eq!(placed.len(), 3, "legend, scale bar, bins at {w} x {h}");
+            for (i, a) in placed.iter().enumerate() {
+                assert!(
+                    area.contains_rect(*a),
+                    "{a:?} is outside the canvas at {w} x {h}"
+                );
+                for b in &placed[i + 1..] {
+                    assert!(!a.intersects(*b), "{a:?} and {b:?} overlap at {w} x {h}");
+                }
+            }
+        }
     }
 }
