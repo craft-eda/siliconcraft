@@ -310,11 +310,17 @@ pub(crate) fn classify(
 fn confirm_tcl(lefs: &[PathBuf], def: &Path, threads: u32, c: &[Marker], prefix: &Path) -> String {
     let tiles: Vec<Tile> = c
         .iter()
-        .map(|m| Tile {
-            x0: i64::from(m.2.lo.x),
-            y0: i64::from(m.2.lo.y),
-            x1: i64::from(m.2.hi.x),
-            y1: i64::from(m.2.hi.y),
+        .map(|m| {
+            // The reference takes a box of zero area for the whole die, so a line marker gets
+            // one more unit on each zero axis.
+            let (x0, y0) = (i64::from(m.2.lo.x), i64::from(m.2.lo.y));
+            let (x1, y1) = (i64::from(m.2.hi.x), i64::from(m.2.hi.y));
+            Tile {
+                x0,
+                y0,
+                x1: x1 + i64::from(x1 == x0),
+                y1: y1 + i64::from(y1 == y0),
+            }
         })
         .collect();
     round_tcl(lefs, def, threads, &tiles, prefix)
@@ -394,6 +400,44 @@ mod tests {
                 },
             ),
         )
+    }
+
+    #[test]
+    fn a_line_marker_is_checked_with_a_box_of_non_zero_area() {
+        let line = |x0, y0, x1, y1| {
+            (
+                "EolKeepOut".to_owned(),
+                "M2".to_owned(),
+                Rect::new(Point { x: x0, y: y0 }, Point { x: x1, y: y1 }),
+            )
+        };
+        let c = [
+            line(100, 50, 100, 90),
+            line(10, 20, 40, 20),
+            line(7, 8, 7, 8),
+        ];
+        let tcl = confirm_tcl(&[], Path::new("a.def"), 1, &c, Path::new("p"));
+        let boxes: Vec<Vec<i64>> = tcl
+            .lines()
+            .filter_map(|l| l.split("-box {").nth(1))
+            .map(|r| {
+                let r = r.split('}').next().unwrap_or("");
+                r.split_whitespace().map(|v| v.parse().unwrap()).collect()
+            })
+            .collect();
+        assert_eq!(boxes.len(), 3, "{tcl}");
+        for (b, m) in boxes.iter().zip(&c) {
+            assert!((b[2] - b[0]) * (b[3] - b[1]) > 0, "{b:?}");
+            assert!(
+                b[0] <= i64::from(m.2.lo.x) && b[1] <= i64::from(m.2.lo.y),
+                "{b:?}"
+            );
+            assert!(
+                b[2] >= i64::from(m.2.hi.x) && b[3] >= i64::from(m.2.hi.y),
+                "{b:?}"
+            );
+        }
+        assert_eq!(boxes[0], [100, 50, 101, 90]);
     }
 
     #[test]
