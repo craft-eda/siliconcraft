@@ -11,6 +11,7 @@ mod cmd;
 mod demo;
 mod drc;
 mod fixture;
+mod hier;
 mod live;
 mod session;
 mod timing;

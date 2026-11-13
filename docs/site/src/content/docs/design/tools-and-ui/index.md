@@ -31,3 +31,4 @@ flowchart TD
 13. [Documentation interface](/design/tools-and-ui/documentation/): typography, reading surfaces and navigation.
 14. [Clock tree debugger](/design/tools-and-ui/clock-tree-debugger/): the clock tree timing diagram, the cut and its aggregates, and the clock tree layer on the canvas.
 15. [DRC markers](/design/tools-and-ui/drc-markers/): the rule check of a served view as a job, its markers as objects of the design queries, and the marker and bin layers on the canvas.
+16. [Hierarchy browser](/design/tools-and-ui/hierarchy-browser/): the recorded hierarchy as objects of the design queries, one index per content id, the colours as state of the view and the colour layer of the tiles.

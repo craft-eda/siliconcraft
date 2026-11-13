@@ -785,4 +785,102 @@ mod tests {
         let none = marked("alu", Some("sram"), &font, Color32::GRAY, Color32::WHITE);
         assert_eq!(none.sections.len(), 1);
     }
+
+    use super::super::wire::{ColourRow, ColourWire, Node};
+    use super::super::{Answer, Ask, Reply};
+
+    fn n(id: u32, name: &str, module: &str, parent: Option<u32>, depth: u32, kids: u32, cells: u64) -> Node {
+        Node {
+            id,
+            name: name.to_owned(),
+            module: module.to_owned(),
+            depth,
+            parent,
+            children: kids,
+            cells,
+            macros: if cells > 100_000 { 132 } else { 0 },
+            area: cells as f64 * 11.8,
+            share: 100.0 * cells as f64 / 412_386.0,
+            levels: 7,
+            ..Node::default()
+        }
+    }
+
+    /// The dock at 400 points with the names and the numbers of the hierarchy of a CVA6 core and
+    /// an Ibex core: nothing is wider than the dock, and the head, the bars, the table and the pager
+    /// all fit a height of 700 points.
+    #[test]
+    fn the_dock_fits_400_points_with_the_names_of_real_designs() {
+        let designs: [(&str, &str, &[(&str, &str, u64)]); 2] = [
+            (
+                "i_cva6",
+                "cva6",
+                &[
+                    ("gen_cache_wt.i_cache_subsystem", "wt_cache_subsystem", 62_018),
+                    ("ex_stage_i", "ex_stage", 168_530),
+                    ("issue_stage_i", "issue_stage", 72_840),
+                    ("i_frontend", "frontend", 41_260),
+                    ("csr_regfile_i", "csr_regfile", 28_930),
+                ],
+            ),
+            (
+                "ibex_top",
+                "ibex_top",
+                &[
+                    ("u_ibex_core", "ibex_core", 21_004),
+                    ("gen_regfile_ff.register_file_i", "ibex_register_file_ff", 9_120),
+                    ("u_ibex_core.if_stage_i.gen_prefetch_buffer.prefetch_buffer_i", "ibex_prefetch_buffer", 1_188),
+                ],
+            ),
+        ];
+        for (top, module, kids) in designs {
+            let ctx = egui::Context::default();
+            sc_craft_adapter::theme::install_fonts(&ctx);
+            sc_craft_adapter::icons::install(&ctx);
+            let mut h = Hier::new("c1");
+            let asks = h.tick(0.0);
+            h.apply(0.1, "c1", Answer {
+                ask: asks[0].clone(),
+                reply: Reply::Top(Box::new(n(0, top, module, None, 0, kids.len() as u32, 412_386))),
+            });
+            h.tick(1.0);
+            h.apply(1.1, "c1", Answer {
+                ask: Ask::Children { cid: "c1".into(), node: 0, sort: Sort::Area, after: 0 },
+                reply: Reply::Children(
+                    kids.iter()
+                        .enumerate()
+                        .map(|(i, (name, m, cells))| n(i as u32 + 1, name, m, Some(0), 1, 2, *cells))
+                        .collect(),
+                    None,
+                ),
+            });
+            h.apply(1.2, "c1", Answer {
+                ask: Ask::Colour { cid: "c1".into(), params: serde_json::json!({}) },
+                reply: Reply::Colour(ColourWire {
+                    version: 1,
+                    digest: "d".into(),
+                    colours: vec![ColourRow { node: 1, slot: 4, cells: 9, ..ColourRow::default() }],
+                    selection: vec![2],
+                }),
+            });
+            let mut width: f32 = 0.0;
+            let mut height: f32 = 0.0;
+            for frame in 0..3 {
+                let _ = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 700.0))),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        dock(ui, &mut h, 2.0 + f64::from(frame));
+                        width = width.max(ui.min_rect().width());
+                        height = ui.min_rect().height();
+                    },
+                );
+            }
+            assert!(width <= 400.5, "{top}: the dock is {width} wide");
+            assert!(height <= 700.5, "{top}: the dock is {height} high");
+            assert!(h.rows().len() > kids.len(), "{top}: the top and its children are rows");
+        }
+    }
 }

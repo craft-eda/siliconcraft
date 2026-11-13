@@ -64,6 +64,7 @@ pub fn draw_params(h: &Hier, style: &OverlayStyle, ppp: f32) -> Option<HierDraw>
 pub fn over(painter: &egui::Painter, rect: Rect, c: &Connected, style: OverlayStyle) {
     let h = &c.hier;
     let ov = Overlay::new(painter, style);
+    cluster_labels(painter, rect, c, style);
     for id in &h.colours.selection {
         let Some(n) = h.node(*id) else { continue };
         let Some(b) = n.bbox.and_then(|b| crate::canvas::rect_of(rect, &c.cam, b)) else {
@@ -79,6 +80,39 @@ pub fn over(painter: &egui::Painter, rect: Rect, c: &Connected, style: OverlaySt
         let x = b.left().clamp(rect.left() + 4.0, (rect.right() - w - 4.0).max(rect.left()));
         let y = (b.top() - 22.0).max(rect.top() + 4.0);
         let _ = ov.label(Pos2::new(x, y), &text, Some(style.selection));
+    }
+}
+
+/// The narrowest cluster, in points, that gets a label.
+pub const LABEL_MIN_PX: f32 = 56.0;
+
+/// A label at each coloured cluster in its colour: the name of the hierarchy at the centre of its
+/// box, for those whose box is wide enough on screen and that are not selected (a selected one has
+/// its own label).
+fn cluster_labels(painter: &egui::Painter, rect: Rect, c: &Connected, style: OverlayStyle) {
+    let h = &c.hier;
+    let ov = Overlay::new(painter, style);
+    for r in h.colours.colours.iter().filter(|r| !r.hidden) {
+        if h.colours.selection.contains(&r.node) {
+            continue;
+        }
+        let Some(b) = r.bbox.and_then(|b| crate::canvas::rect_of(rect, &c.cam, b)) else {
+            continue;
+        };
+        if b.width() < LABEL_MIN_PX {
+            continue;
+        }
+        let name = r.path.rsplit('/').next().unwrap_or(&r.path);
+        let w = painter
+            .layout_no_wrap(name.to_owned(), mono(10.0), style.text)
+            .size()
+            .x
+            + 8.0;
+        let at = Pos2::new(
+            (b.center().x - w / 2.0).clamp(rect.left() + 4.0, (rect.right() - w - 4.0).max(rect.left())),
+            (b.center().y - 8.0).clamp(rect.top() + 4.0, (rect.bottom() - 20.0).max(rect.top())),
+        );
+        let _ = ov.label(at, name, Some(style.series.hier[usize::from(r.slot) % 12]));
     }
 }
 
