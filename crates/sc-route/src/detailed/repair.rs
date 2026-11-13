@@ -4739,7 +4739,7 @@ mod tests {
         for (w, r) in wanted.iter_mut().zip([a, b]) {
             w.retain(|x| meets(&g, r) || x.0 != 7);
         }
-        one_window_per_net(&mut wanted, &mut vec![false; 10], 0);
+        one_window_per_net(&mut wanted, &mut [false; 10], 0);
         assert_eq!(nets(&wanted), [vec![], vec![7]]);
     }
 
