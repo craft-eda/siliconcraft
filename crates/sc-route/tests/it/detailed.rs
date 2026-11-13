@@ -961,15 +961,14 @@ fn pins_with(o: DetailedOptions, pins: [(i32, i32); 2]) -> (Tech, DetailedInput,
     (t, i, r)
 }
 
-/// The registered defaults of `route.detailed` where they differ from `options()`: the vias
-/// at the two ends of a short run are not priced inside a path (`gap_hops` off), the via costs 32,
+/// The registered defaults of `route.detailed` where they differ from `options()`: the via costs 32,
 /// the gap 128 and wrong-way wire 12 times its length, with steps at every 5th coordinate and
 /// 4 around a terminal.
 fn defaults() -> DetailedOptions {
     DetailedOptions {
         via_cost: 32,
         gap_cost: 128,
-        gap_hops: false,
+        gap_hops: true,
         wrong_way_factor: 12,
         wrong_way_every: 5,
         wrong_way_near: 4,

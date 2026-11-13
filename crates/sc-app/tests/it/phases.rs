@@ -356,6 +356,12 @@ fn detailed_route_records_its_phases() {
         serde_json::json!({"tile_um": 6.9, "min_layer": "met1", "max_layer": "met5"}),
     )
     .unwrap();
+    // The end game runs only when the repair leaves violations; the price inside a path leaves
+    // none on this design, so it is off here.
+    ctx.env.knobs.insert(
+        "route.detailed.gap_hops".to_owned(),
+        sc_api::knob::KnobValue::Bool(false),
+    );
     let rec = Recorder::new(None);
     let r = record(&rec, || {
         let _s = info_span!("step", path = "droute").entered();

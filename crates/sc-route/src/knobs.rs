@@ -214,9 +214,9 @@ sc_api::knobs! {
         /// the wires of its steps and jogs, the pad of the via that leaves it or the access via of
         /// the pin it stops at), not only a via beside the earlier shapes of its net: two of these
         /// shapes that are apart and under the spacing of one owner cost twice the spacing price
-        /// of the iteration. It keeps two extra search states on a node and costs search time.
+        /// of the iteration. It keeps two extra search states on a node and costs search time (1.1 to 1.3 times the CPU).
         /// Proposed: our own choice.
-        gap_hops: bool = false, any, proposed, experimental, semantic;
+        gap_hops: bool = true, any, proposed, experimental, semantic;
         /// The most iterations of the repair after the first pass; 0 runs the first pass only.
         /// The repair stops earlier on a clean state or when its count stops falling.
         iterations: i64 = 64, range(0, 10_000), literature("the reference detailed router runs up to 64 iterations by default"), experimental, semantic;
