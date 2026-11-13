@@ -190,6 +190,15 @@ fn verilog_constants_reach_def() {
             // Pins: 3 per gate, 2 for the tie cell. Nets: a, y, z and the nets of the ties.
             // Depth: the tie cell, then the gate it drives. Fanout: the tied-high net.
             "instance_pins": 11, "ports": 3, "nets": 7, "logic_depth": 2, "largest_fanout": 3,
+            "logic_depth_no_repeaters": 2,
+            // The `and2` with no output pin connected reads nothing: it is dead.
+            "dead_cells": 1, "dead_area_um2": 6.256,
+            "classes": {
+                "inverter": {"cells": 0, "area_um2": 0.0}, "buffer": {"cells": 0, "area_um2": 0.0},
+                "flop": {"cells": 0, "area_um2": 0.0}, "latch": {"cells": 0, "area_um2": 0.0},
+                "clock_gate": {"cells": 0, "area_um2": 0.0}, "other": {"cells": 0, "area_um2": 0.0},
+                "logic": {"cells": 4, "area_um2": 17.5168},
+            },
             "cell_mix": {"inverters": 0, "buffers": 0, "flops": 0, "other": 4},
             "flop_area_share": 0.0,
             },
@@ -314,6 +323,15 @@ fn second_run_changes_nothing() {
             // Pins: 3 per gate, 2 for the tie cell. Nets: a, y, z and the nets of the ties.
             // Depth: the tie cell, then the gate it drives. Fanout: the tied-high net.
             "instance_pins": 11, "ports": 3, "nets": 7, "logic_depth": 2, "largest_fanout": 3,
+            "logic_depth_no_repeaters": 2,
+            // The `and2` with no output pin connected reads nothing: it is dead.
+            "dead_cells": 1, "dead_area_um2": 6.256,
+            "classes": {
+                "inverter": {"cells": 0, "area_um2": 0.0}, "buffer": {"cells": 0, "area_um2": 0.0},
+                "flop": {"cells": 0, "area_um2": 0.0}, "latch": {"cells": 0, "area_um2": 0.0},
+                "clock_gate": {"cells": 0, "area_um2": 0.0}, "other": {"cells": 0, "area_um2": 0.0},
+                "logic": {"cells": 4, "area_um2": 17.5168},
+            },
             "cell_mix": {"inverters": 0, "buffers": 0, "flops": 0, "other": 4},
             "flop_area_share": 0.0,
             },
