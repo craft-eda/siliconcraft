@@ -193,10 +193,10 @@ fn flat_knobs() -> [(&'static str, KnobValue); 2] {
 }
 
 /// The registers and modules of the netlist after the flow, and what `synth.check` says.
-fn flow_check(set: &[(&str, KnobValue)]) -> (u32, Result<Value, Diagnostic>, Ctx) {
+fn flow_check(top: &str, set: &[(&str, KnobValue)]) -> (u32, Result<Value, Diagnostic>, Ctx) {
     let reg = registry();
     let rig = crate::synth_check::rig();
-    let mut c = crate::synth_check::flow_with(&reg, &rig, "hier_uniquify", &FLOW, set, None);
+    let mut c = crate::synth_check::flow_with(&reg, &rig, top, &FLOW, set, None);
     let modules = c.db.snapshot().design.modules.len();
     let checked = reg
         .command("synth.check")
@@ -207,10 +207,10 @@ fn flow_check(set: &[(&str, KnobValue)]) -> (u32, Result<Value, Diagnostic>, Ctx
 
 #[test]
 fn the_flat_flow_maps_one_module_and_the_check_compares_with_the_inlined_golden() {
-    let (keep_modules, keep, _) = flow_check(&[]);
+    let (keep_modules, keep, _) = flow_check("hier_uniquify", &[]);
     let keep = keep.unwrap();
     assert!(keep_modules > 1, "{keep_modules}");
-    let (flat_modules, flat, _) = flow_check(&flat_knobs());
+    let (flat_modules, flat, _) = flow_check("hier_uniquify", &flat_knobs());
     let flat = flat.unwrap();
     assert_eq!(flat_modules, 1);
     assert_eq!(flat["modules"], 1);
@@ -221,9 +221,9 @@ fn the_flat_flow_maps_one_module_and_the_check_compares_with_the_inlined_golden(
 
 #[test]
 fn the_check_against_the_hierarchy_does_not_accept_the_flat_netlist() {
-    // The flat netlist checked with `hier.mode = keep` pairs no register by name: the check
+    // The flat netlist checked with `hier.mode = keep` lacks the modules of the hierarchy: the check
     // really reads the knob, it does not pass on the flat copy by accident.
-    let (_, _, mut c) = flow_check(&flat_knobs());
+    let (_, _, mut c) = flow_check("hier_uniquify", &flat_knobs());
     c.env
         .knobs
         .insert("hier.mode".into(), KnobValue::Str("keep".into()));
@@ -232,7 +232,43 @@ fn the_check_against_the_hierarchy_does_not_accept_the_flat_netlist() {
         .command("synth.check")
         .unwrap()
         .run_json(&mut c, json!({}));
-    assert!(e.is_err());
+    let e = e.unwrap_err();
+    assert_eq!(e.code().as_str(), "CHK0101", "{}", e.message);
+    assert!(e.message.contains("module leaf"), "{}", e.message);
+}
+
+/// The knobs of a run with a reset and a clock, so that `synth.hold_constants` (on by default)
+/// has its facts.
+fn reset_knobs() -> [(&'static str, KnobValue); 2] {
+    [
+        (
+            "equiv.resets",
+            KnobValue::Map([("rst_n".to_owned(), "low".to_owned())].into()),
+        ),
+        (
+            "equiv.clock",
+            KnobValue::List(vec!["clk".to_owned(), "posedge".to_owned()]),
+        ),
+    ]
+}
+
+#[test]
+fn a_flat_flow_with_registers_pairs_them_by_flat_name() {
+    // `ff_reset_if_param` has two instances of one leaf with asynchronous resets to non-zero
+    // values, and `synth.hold_constants` runs with its default (on).
+    let top = "ff_reset_if_param";
+    let mut keep_set = reset_knobs().to_vec();
+    let mut flat_set = reset_knobs().to_vec();
+    flat_set.extend(flat_knobs());
+    let (_, keep, _) = flow_check(top, &keep_set);
+    let keep = keep.unwrap();
+    keep_set.clear();
+    let (flat_modules, flat, _) = flow_check(top, &flat_set);
+    let flat = flat.unwrap();
+    assert_eq!(flat_modules, 1);
+    assert_eq!(flat["modules"], 1);
+    assert!(flat["registers"].as_u64().unwrap() > 0, "{flat}");
+    assert_eq!(flat["registers"], keep["registers"]);
 }
 
 #[test]

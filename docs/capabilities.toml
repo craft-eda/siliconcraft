@@ -502,7 +502,7 @@ need = "Hierarchy flattening and boundary optimisation; decide which hierarchy t
 reference = "Yosys flatten, hierarchy"
 status = "in-progress"
 issues = [104, 625, 1114]
-note = "`design.flatten` expands every module instance into the top module, records the tree, and leaves instances of kept definitions (`design.keep`) alone. `synth.keep_boundary` (or `design.keep`) marks a module that synthesis does not cross: no constant, equality or unread fact passes its ports in either direction in `synth.lower` and `synth.remove_unread`, and `synth.check` reads the boundaries `synth.lower` applied. `hier.mode = flat` with the step `synth.inline` copies every instance into the top before the logic optimisation (see Hierarchy-crossing logic optimisation). The cost rule that decides which hierarchy to ungroup is not done. Expected impact: medium. Own design."
+note = "`design.flatten` expands every module instance into the top module, records the tree, and leaves instances of kept definitions (`design.keep`) alone. `synth.keep_boundary` (or `design.keep`) marks a module that synthesis does not cross: no constant, equality or unread fact passes its ports in either direction in `synth.lower` and `synth.remove_unread`, and `synth.check` reads the boundaries `synth.lower` applied. `hier.mode = flat` with the step `synth.inline` copies every instance into the top before the logic optimisation. The cost rule that decides which hierarchy to ungroup is not done. Expected impact: medium. Own design."
 
 [[capability]]
 area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"

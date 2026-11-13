@@ -14,9 +14,8 @@
 //! Scale: the copy is serial, and three parts follow the flat design and not one occurrence:
 //! the new value, the sets of flat names (one string per sequential element and fixed cell, for
 //! the collision check) and the placeholders of the instances on a loop. A map per occurrence is
-//! sized by the nodes of the callee and freed when the occurrence is done. A parallel copy that
-//! carries origin and region tags replaces this one in a later job; until then the copy of a
-//! design of millions of gates is held by one thread.
+//! sized by the nodes of the callee and freed when the occurrence is done. The copy of a design of
+//! millions of gates is held by one thread.
 
 #![allow(
     clippy::many_single_char_names,
@@ -264,7 +263,10 @@ impl Flat<'_> {
             }
             NodeKind::Dff | NodeKind::Latch | NodeKind::ClockGate => {
                 let Some(s) = src.seq_of(n) else {
-                    return refuse(FlatRefusal::Unbound, format!("{n} has no element"));
+                    return Err(FlatError::Build(Diagnostic::new(
+                        crate::codes::BIT0105,
+                        format!("{n} is a sequential node with no element row"),
+                    )));
                 };
                 let i = src.seq_info(s);
                 let name = Self::name(frame, src.str(src.seq_name(s)));

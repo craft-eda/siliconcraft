@@ -209,6 +209,14 @@ struct Occ {
     insts: HashMap<u32, Vec<u64>>,
 }
 
+/// `v` with the patterns where `act` is set forced to 1 (`Set`) or 0 (`Reset`).
+fn force(v: u64, act: u64, sr: SetReset) -> u64 {
+    match sr {
+        SetReset::Set => v | act,
+        SetReset::Reset => v & !act,
+    }
+}
+
 impl Sim<'_> {
     fn key(path: &str, name: &str) -> String {
         if path.is_empty() {
@@ -238,7 +246,15 @@ impl Sim<'_> {
                 NodeKind::Dff => {
                     let s = ir.seq_of(n).unwrap();
                     let k = Self::key(&o.path, ir.str(ir.seq_name(s)));
-                    self.state.get(&k).copied().unwrap_or(0)
+                    let st = self.state.get(&k).copied().unwrap_or(0);
+                    // An active asynchronous control forces the output at once.
+                    match ir.seq_info(s).async_ctrl {
+                        None => st,
+                        Some((l, sr)) => {
+                            let act = self.val(o, l);
+                            force(st, act, sr)
+                        }
+                    }
                 }
                 NodeKind::InstOut => {
                     let [i, k] = ir.fanins(n).map(Lit::raw);
@@ -296,9 +312,28 @@ impl Sim<'_> {
         }
         for n in ir.nodes_of(o.module) {
             if let Some(s) = ir.seq_of(n) {
-                let d = self.val(&mut o, ir.seq_info(s).data);
+                let info = ir.seq_info(s);
                 let k = Self::key(&o.path, ir.str(ir.seq_name(s)));
-                self.next.insert(k, d);
+                let st = self.state.get(&k).copied().unwrap_or(0);
+                let d = self.val(&mut o, info.data);
+                // The priority is the asynchronous control, then the synchronous control, then
+                // the enable (a hold keeps the state).
+                let mut nx = match info.en {
+                    Some(e) => {
+                        let ev = self.val(&mut o, e);
+                        (ev & d) | (!ev & st)
+                    }
+                    None => d,
+                };
+                if let Some((l, sr)) = info.sync_ctrl {
+                    let act = self.val(&mut o, l);
+                    nx = force(nx, act, sr);
+                }
+                if let Some((l, sr)) = info.async_ctrl {
+                    let act = self.val(&mut o, l);
+                    nx = force(nx, act, sr);
+                }
+                self.next.insert(k, nx);
             }
         }
         outs
@@ -322,13 +357,18 @@ fn hand_design(swap: bool) -> (BitIr, BModuleId) {
     let clk = ir.add_input(leaf, "clk", 0).unwrap();
     let a = ir.add_input(leaf, "a", 0).unwrap();
     let b = ir.add_input(leaf, "b", 0).unwrap();
+    let en = ir.add_input(leaf, "en", 0).unwrap();
+    let ra = ir.add_input(leaf, "ra", 0).unwrap();
+    let rs = ir.add_input(leaf, "rs", 0).unwrap();
     let t = ir.xor(leaf, a, b, None).unwrap();
+    // An enable, an asynchronous set (value 1) and a synchronous reset (value 0) on
+    // different signals.
     let spec = |d| DffSpec {
         clk,
         d,
-        en: None,
-        async_ctrl: None,
-        sync_ctrl: None,
+        en: Some(en),
+        async_ctrl: Some((ra, SetReset::Set)),
+        sync_ctrl: Some((rs, SetReset::Reset)),
     };
     let (s, q) = ir.dff(leaf, spec(Lit::FALSE), "q", None).unwrap();
     let d = ir.and(leaf, t, q.not(), None).unwrap();
@@ -342,7 +382,9 @@ fn hand_design(swap: bool) -> (BitIr, BModuleId) {
     let clk_m = ir.add_input(mid, "clk", 0).unwrap();
     let a_m = ir.add_input(mid, "a", 0).unwrap();
     let b_m = ir.add_input(mid, "b", 0).unwrap();
-    let (_, o) = ir.inst(mid, leaf, "l", &[clk_m, a_m, b_m]).unwrap();
+    // The leaf inside `mid` has its controls tied: enabled, never set, never reset.
+    let tied = [clk_m, a_m, b_m, Lit::TRUE, Lit::FALSE, Lit::FALSE];
+    let (_, o) = ir.inst(mid, leaf, "l", &tied).unwrap();
     let zz = ir.xor(mid, o[1], a_m, None).unwrap();
     ir.add_output(mid, "y", 0, o[0]).unwrap();
     ir.add_output(mid, "z", 0, zz).unwrap();
@@ -352,9 +394,14 @@ fn hand_design(swap: bool) -> (BitIr, BModuleId) {
     let a = ir.add_input(top, "a", 0).unwrap();
     let b = ir.add_input(top, "b", 0).unwrap();
     let c = ir.add_input(top, "c", 0).unwrap();
-    let (_, u1) = ir.inst(top, leaf, "u1", &[clk, a, b]).unwrap();
+    let e = ir.add_input(top, "e", 0).unwrap();
+    let ra = ir.add_input(top, "ra", 0).unwrap();
+    let rs = ir.add_input(top, "rs", 0).unwrap();
+    let (_, u1) = ir.inst(top, leaf, "u1", &[clk, a, b, e, ra, rs]).unwrap();
     let (x, w) = if swap { (c, u1[0]) } else { (u1[0], c) };
-    let (_, u2) = ir.inst(top, leaf, "u2", &[clk, x, w]).unwrap();
+    let (_, u2) = ir
+        .inst(top, leaf, "u2", &[clk, x, w, e, ra.not(), rs])
+        .unwrap();
     let (_, m1) = ir.inst(top, mid, "m1", &[clk, u2[1], a]).unwrap();
     let (_, m2) = ir.inst(top, mid, "m2", &[clk, m1[0], u1[1]]).unwrap();
     let sum = ir.xor(top, m2[1], u2[0], None).unwrap();
@@ -397,7 +444,17 @@ fn same_behaviour((a, ta): (&BitIr, BModuleId), (b, tb): (&BitIr, BModuleId)) ->
     let mut same = true;
     for _ in 0..12 {
         // `clk` is not a data signal here; it takes any value.
-        let ins = [rnd(), rnd(), rnd(), rnd()];
+        // clk, a, b, c, e: any value; ra and rs are sparse, so that the flops keep their
+        // state and load data in most patterns.
+        let ins = [
+            rnd(),
+            rnd(),
+            rnd(),
+            rnd(),
+            rnd(),
+            rnd() & rnd() & rnd(),
+            rnd() & rnd() & rnd(),
+        ];
         same &= sa.cycle(ta, &ins) == sb.cycle(tb, &ins);
     }
     same
@@ -415,11 +472,103 @@ fn the_flat_copy_behaves_as_the_hierarchy() {
 }
 
 #[test]
-fn the_simulation_sees_two_swapped_bindings() {
+fn a_hierarchy_with_swapped_bindings_is_told_from_the_reference() {
+    // The evaluator tells two designs apart: it is not blind to a binding.
     let (ir, top) = hand_design(false);
     let (bad, btop) = hand_design(true);
-    // The mutated hierarchy differs from the reference, and so does its copy.
     assert!(!same_behaviour((&ir, top), (&bad, btop)));
-    let (flat, _) = inline_all(&bad, btop).unwrap();
-    assert!(!same_behaviour((&ir, top), (&flat, flat.modules()[0])));
+}
+
+/// The node that the input port `name` of the module `m` drives.
+fn input_node(ir: &BitIr, m: BModuleId, name: &str) -> NodeId {
+    ir.ports_of(m)
+        .into_iter()
+        .find(|p| ir.str(BStrId::new(*ir.ports.name.get(p.raw()))) == name)
+        .map(|p| Lit::from_raw(*ir.ports.driver.get(p.raw())).node())
+        .unwrap()
+}
+
+#[test]
+fn the_simulation_sees_a_copy_that_binds_an_input_to_zero() {
+    // The mutation is in the copy: one input of a copied instance (`c` into `u2`) is rewired
+    // to constant false, as a copy that loses a binding would.
+    let (ir, top) = hand_design(false);
+    let (mut flat, _) = inline_all(&ir, top).unwrap();
+    let fm = flat.modules()[0];
+    assert!(same_behaviour((&ir, top), (&flat, fm)));
+    let c = input_node(&flat, fm, "c");
+    let (gate, at) = flat
+        .nodes_of(fm)
+        .into_iter()
+        .filter(|&n| matches!(flat.node_kind(n), NodeKind::And | NodeKind::Xor))
+        .find_map(|n| {
+            let at = flat.fanins(n).iter().position(|l| l.node() == c)?;
+            Some((n, at))
+        })
+        .unwrap();
+    flat.set_fanin(gate, at, Lit::FALSE).unwrap();
+    assert!(!same_behaviour((&ir, top), (&flat, fm)));
+}
+
+#[test]
+fn the_simulation_sees_an_asynchronous_control_written_as_a_synchronous_one() {
+    // The copy of the controls of a flop: swapping the two columns of `u1/q` is the fault
+    // of a copy that writes the asynchronous control as the synchronous one.
+    let (ir, top) = hand_design(false);
+    let (mut flat, _) = inline_all(&ir, top).unwrap();
+    let fm = flat.modules()[0];
+    let seq = flat
+        .nodes_of(fm)
+        .into_iter()
+        .filter_map(|n| flat.seq_of(n))
+        .find(|&s| flat.str(flat.seq_name(s)) == "u1/q")
+        .unwrap();
+    let info = flat.seq_info(seq);
+    assert!(info.async_ctrl.is_some() && info.sync_ctrl.is_some() && info.en.is_some());
+    let (a, s) = (
+        *flat.seqs.async_.get(seq.raw()),
+        *flat.seqs.sync.get(seq.raw()),
+    );
+    flat.seqs.async_.set(seq.raw(), s);
+    flat.seqs.sync.set(seq.raw(), a);
+    assert!(!same_behaviour((&ir, top), (&flat, fm)));
+}
+
+#[test]
+fn a_loop_through_gates_is_refused() {
+    // The verifier rejects this value, so the test builds it with `set_fanin`, which does
+    // not look for a loop: the output gate reads itself.
+    let mut ir = BitIr::new();
+    let top = ir.add_module("top");
+    let a = ir.add_input(top, "a", 0).unwrap();
+    let b = ir.add_input(top, "b", 0).unwrap();
+    let g = ir.and(top, a, b, None).unwrap();
+    ir.set_fanin(g.node(), 0, g).unwrap();
+    ir.add_output(top, "y", 0, g).unwrap();
+    let (k, m) = refusal(inline_all(&ir, top));
+    assert_eq!(k, FlatRefusal::Loop);
+    assert!(
+        m.contains("loop through") && m.contains("module top"),
+        "{m}"
+    );
+}
+
+#[test]
+fn a_fixed_cell_whose_pins_do_not_fit_its_inputs_is_refused() {
+    // Malformed value, built directly: the master pin rows of the cell are gone while its
+    // input rows are not.
+    let mut ir = BitIr::new();
+    let top = ir.add_module("top");
+    let a = ir.add_input(top, "a", 0).unwrap();
+    let (cell, o) = ir
+        .fixed_cell(top, LibCellId::new(0), "f", &[(0, a)], &[1], None)
+        .unwrap();
+    ir.add_output(top, "y", 0, o[0]).unwrap();
+    ir.cells.master_start.set(cell.raw(), NONE);
+    let (k, m) = refusal(inline_all(&ir, top));
+    assert_eq!(k, FlatRefusal::PortCount);
+    assert!(
+        m.contains("fixed cell f") && m.contains("0 input pins and 1 inputs"),
+        "{m}"
+    );
 }

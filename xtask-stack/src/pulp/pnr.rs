@@ -48,7 +48,9 @@
 //! them are written again here in reduced form, because `synth.rs` keeps them private to its
 //! own module. The step list itself (paths and commands) is the one piece that must read the
 //! same as `synth.rs`'s `BACK_STEPS` in full buffering mode, since the whole point is to continue
-//! the same synthesis flow into placement.
+//! the same synthesis flow into placement; `synth.inline` is in both, so `--set hier.mode=flat` (with
+//! `logic_opt.windows`) inlines in either flow and `synth.check` reads a flat golden of a flat
+//! netlist.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -82,9 +84,10 @@ pub(crate) const SCHEMA_VERSION: u32 = 1;
 
 /// The synthesis steps, as `bench corpus synth` runs them in full buffering mode (`synth.rs`,
 /// `BACK_STEPS`). Duplicated here: see the module doc for why.
-const SYNTH_STEPS: [(&str, &str); 13] = [
+const SYNTH_STEPS: [(&str, &str); 14] = [
     ("lower", "synth.lower"),
     ("sweep", "synth.remove_unread"),
+    ("inline", "synth.inline"),
     ("opt", "synth.logic_opt"),
     ("constraints", "io.read_sdc"),
     ("map", "synth.map"),
@@ -3848,6 +3851,7 @@ mod tests {
                 "elaborate",
                 "lower",
                 "sweep",
+                "inline",
                 "opt",
                 "constraints",
                 "map",
