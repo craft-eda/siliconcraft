@@ -306,8 +306,6 @@ pub(super) fn terminals_now<'a>(
 struct RipPlan {
     /// The net index.
     net: u32,
-    /// The net owns a violation of the window, not only metal next to one.
-    owns: bool,
     /// In an end-game clip the net starts empty: it owns a violation or has a shape on the layer
     /// of one within two widths of it. The others keep their metal until a violation names them.
     empty: bool,
@@ -338,46 +336,9 @@ struct RipPlan {
     lost: Vec<u32>,
 }
 
-/// What `one_window_per_net` reads of a plan or of a claim on a net.
-trait Claim {
-    /// The net index.
-    fn net(&self) -> u32;
-    /// 0 for a net that owns a violation of the window, 1 for one that starts empty, else 2.
-    fn rank(&self) -> u8;
-    /// False for a plan with no metal in the window: it takes no claim.
-    fn live(&self) -> bool;
-}
-
-impl Claim for RipPlan {
-    fn net(&self) -> u32 {
-        self.net
-    }
-    fn rank(&self) -> u8 {
-        if self.owns {
-            0
-        } else {
-            u8::from(!self.empty) + 1
-        }
-    }
-    fn live(&self) -> bool {
-        !(self.terms.is_empty() && self.inside.is_empty() && self.inside_vias.is_empty())
-    }
-}
-
-/// A net with metal in a clip, before its plan is made: (net, owns a violation, starts empty).
+/// A net with metal in a clip, before its plan is made: (net, owns a violation, starts empty). A
+/// window where it owns a violation takes it first, then one where it starts empty.
 type Wanted = (u32, bool, bool);
-
-impl Claim for Wanted {
-    fn net(&self) -> u32 {
-        self.0
-    }
-    fn rank(&self) -> u8 {
-        if self.1 { 0 } else { u8::from(!self.2) + 1 }
-    }
-    fn live(&self) -> bool {
-        true
-    }
-}
 
 /// Keeps each net in one window of `plans` (window order) that rips it and drops its plan from the
 /// others. The terminals of a plan are joined or not by the kept metal outside its window, which a
@@ -386,7 +347,7 @@ impl Claim for Wanted {
 /// that over one where it only has metal, and among equals the first window from `start` on
 /// (cyclic), so a net that one window cannot clear is not kept from the others in later
 /// iterations. `claimed` is all false and is all false again on return.
-fn one_window_per_net<T: Claim>(plans: &mut [Vec<T>], claimed: &mut [bool], start: usize) {
+fn one_window_per_net(plans: &mut [Vec<Wanted>], claimed: &mut [bool], start: usize) {
     let n = plans.len();
     if n == 0 {
         return;
@@ -395,11 +356,10 @@ fn one_window_per_net<T: Claim>(plans: &mut [Vec<T>], claimed: &mut [bool], star
     for r in 0..3u8 {
         for step in 0..n {
             let wi = (start % n + step) % n;
-            for (k, p) in plans[wi].iter().enumerate() {
-                if !p.live() {
-                    keep[wi][k] = true;
-                } else if p.rank() == r && !claimed[p.net() as usize] {
-                    claimed[p.net() as usize] = true;
+            for (k, &(net, owns, empty)) in plans[wi].iter().enumerate() {
+                let rank = if owns { 0 } else { u8::from(!empty) + 1 };
+                if rank == r && !claimed[net as usize] {
+                    claimed[net as usize] = true;
                     keep[wi][k] = true;
                 }
             }
@@ -411,7 +371,7 @@ fn one_window_per_net<T: Claim>(plans: &mut [Vec<T>], claimed: &mut [bool], star
     }
     for ps in plans.iter() {
         for p in ps {
-            claimed[p.net() as usize] = false;
+            claimed[p.0 as usize] = false;
         }
     }
 }
@@ -548,6 +508,28 @@ fn via_layer(kit: &Kit<'_>, input: &DetailedInput, v: &RoutedVia) -> Option<usiz
     kit.layers.iter().position(|i| i.lib == lib)
 }
 
+/// Whether the routed metal of a net has a wire that runs along a stretch of the closed rectangle
+/// `r` (a wire that only touches it does not count) or a via with its origin in it: what `plan_of`
+/// needs to make a plan.
+fn meets(g: &NetGeom, r: Rect) -> bool {
+    let inside = |q: Point| q.x >= r.lo.x && q.x <= r.hi.x && q.y >= r.lo.y && q.y <= r.hi.y;
+    g.vias.iter().any(|(v, _)| inside(v.at))
+        || g.wires.iter().any(|(w, _)| {
+            let horizontal = w.a.y == w.b.y;
+            let (a0, a1, across) = if horizontal {
+                (w.a.x.min(w.b.x), w.a.x.max(w.b.x), w.a.y)
+            } else {
+                (w.a.y.min(w.b.y), w.a.y.max(w.b.y), w.a.x)
+            };
+            let (r0, r1, c0, c1) = if horizontal {
+                (r.lo.x, r.hi.x, r.lo.y, r.hi.y)
+            } else {
+                (r.lo.y, r.hi.y, r.lo.x, r.hi.x)
+            };
+            across >= c0 && across <= c1 && a1 >= r0 && a0 <= r1 && a0.max(r0) != a1.min(r1)
+        })
+}
+
 /// What net `net` loses and keeps in the closed rectangle `r`; `None` when its routed metal does
 /// not meet `r`.
 fn plan_of(
@@ -558,6 +540,9 @@ fn plan_of(
     net: u32,
     r: Rect,
 ) -> Option<RipPlan> {
+    if !meets(g, r) {
+        return None;
+    }
     let mut p = RipPlan {
         net,
         ..RipPlan::default()
@@ -1224,7 +1209,8 @@ fn prices_at(o: &DetailedOptions, k: u32, endgame: bool) -> Prices {
         p.gap = scheduled(o.gap_cost, o.growth[1], k);
         // One cost for the routed shapes of the clip, whatever the kind of the conflict
         // (`ggDRCCost_`), so a path may short a net that is routed again on demand instead of
-        // staying at a marker; a shape that cannot be routed again costs `endgame_fixed` times
+        // staying at a marker; a shape that is no net (fixed shape, pin, obstruction) costs
+        // `endgame_fixed` times
         // that (`ggFixedShapeCost_`).
         p.short = p.space;
         p.fixed = u64::from(o.endgame_fixed);
@@ -1926,8 +1912,8 @@ fn route_plans(
         let id = input.nets[p.net as usize].id;
         context.extend(p.keep.iter().map(|w| wire_shape(kit, w, id)));
     }
-    // In an end-game clip the nets that are no member cannot be routed again there: they block
-    // every net, like a fixed shape.
+    // In an end-game clip the nets that are no member cannot be routed again there: their metal
+    // is held, at the routed price, and no violation names it.
     let movable: Vec<u32> = {
         let mut v: Vec<u32> = plans
             .iter()
@@ -3173,10 +3159,15 @@ impl Repair<'_> {
                 // the kept metal that the other one lost to join its terminals.
                 let mut wanted: Vec<Vec<Wanted>> = {
                     let e: &Engine = engine;
-                    phases.map("rip", &mine, |_, &w| {
+                    let st: &[NetGeom] = &store;
+                    phases.map("claim", &mine, |_, &w| {
                         job.check()?;
                         let w = &wins[w as usize];
-                        Ok(ripped_of(kit, e, w, viols, &index_of, phase.scope))
+                        // Only a net that has a plan here can claim: `ripped_of` also names nets
+                        // by the half width of their metal and by metal next to a violation.
+                        let mut v = ripped_of(kit, e, w, viols, &index_of, phase.scope);
+                        v.retain(|x| meets(&st[x.0 as usize], w.rect));
+                        Ok(v)
                     })?
                 };
                 one_window_per_net(&mut wanted, &mut claimed, k as usize);
@@ -3188,10 +3179,9 @@ impl Repair<'_> {
                         let w = &wins[w as usize];
                         let mut v: Vec<RipPlan> = want[i]
                             .iter()
-                            .filter_map(|&(n, owns, empty)| {
+                            .filter_map(|&(n, _, empty)| {
                                 plan_of(kit, input, &pins, &st[n as usize], n, w.rect).map(|p| {
                                     RipPlan {
-                                        owns,
                                         empty,
                                         defer: phase.empty && !empty,
                                         ..p
@@ -3888,8 +3878,8 @@ mod tests {
     use super::super::window::{PieceRoute, grown, mark_route, touches};
     use super::{
         MarkKey, Marker, MarkerIndex, NetGeom, PRICE_CAP, Pins, RipPlan, TileIndex, Violations,
-        cell_of, groups_of, holds, merge_markers, offered, one_window_per_net, plan_of, take_ids,
-        windows_of,
+        Wanted, cell_of, groups_of, holds, meets, merge_markers, offered, one_window_per_net,
+        plan_of, take_ids, windows_of,
     };
     use crate::access::{AccessVia, Piece};
 
@@ -4651,54 +4641,42 @@ mod tests {
         }
     }
 
-    fn live(net: u32) -> RipPlan {
-        RipPlan {
-            net,
-            terms: vec![(0, at(1, 1), None)],
-            ..RipPlan::default()
-        }
+    /// A net that only has metal in the window, one that owns a violation, one that starts empty.
+    fn metal(net: u32) -> Wanted {
+        (net, false, false)
+    }
+    fn owning(net: u32) -> Wanted {
+        (net, true, true)
+    }
+    fn empty(net: u32) -> Wanted {
+        (net, false, true)
+    }
+    fn nets(plans: &[Vec<Wanted>]) -> Vec<Vec<u32>> {
+        plans
+            .iter()
+            .map(|ps| ps.iter().map(|p| p.0).collect())
+            .collect()
     }
 
     #[test]
     fn a_net_is_ripped_in_the_first_window_of_a_colour_only() {
-        // Net 7 has metal in windows 0 and 2, net 8 in windows 1 and 2; window 1 holds an empty
-        // plan of net 7 (it only passes through), which takes nothing and is not dropped.
+        // Net 7 has metal in windows 0, 1 and 2, net 8 in windows 1 and 2.
         let mut plans = vec![
-            vec![live(7)],
-            vec![
-                RipPlan {
-                    net: 7,
-                    ..RipPlan::default()
-                },
-                live(8),
-            ],
-            vec![live(7), live(8), live(9)],
+            vec![metal(7)],
+            vec![metal(7), metal(8)],
+            vec![metal(7), metal(8), metal(9)],
         ];
         let mut claimed = vec![false; 10];
         one_window_per_net(&mut plans, &mut claimed, 0);
-        let nets: Vec<Vec<u32>> = plans
-            .iter()
-            .map(|ps| ps.iter().map(|p| p.net).collect())
-            .collect();
-        assert_eq!(nets, [vec![7], vec![7, 8], vec![9]]);
+        assert_eq!(nets(&plans), [vec![7], vec![8], vec![9]]);
         assert!(claimed.iter().all(|c| !c), "the claims are cleared");
     }
 
     #[test]
     fn a_net_goes_to_the_window_where_it_owns_a_violation_and_no_window_keeps_it_for_good() {
-        let owning = |net: u32| RipPlan {
-            owns: true,
-            ..live(net)
-        };
-        let nets = |plans: &[Vec<RipPlan>]| -> Vec<Vec<u32>> {
-            plans
-                .iter()
-                .map(|ps| ps.iter().map(|p| p.net).collect())
-                .collect()
-        };
         let mut claimed = vec![false; 10];
         // Net 7 only has metal next to a violation of window 0 and owns one in window 1.
-        let mut plans = vec![vec![live(7)], vec![owning(7)]];
+        let mut plans = vec![vec![metal(7)], vec![owning(7)]];
         one_window_per_net(&mut plans, &mut claimed, 0);
         assert_eq!(nets(&plans), [vec![], vec![7]]);
         // Net 7 owns a violation in both: the start window moves with the iteration.
@@ -4716,32 +4694,53 @@ mod tests {
 
     #[test]
     fn a_net_goes_to_the_window_where_it_owns_a_violation_then_where_it_starts_empty() {
-        let own = |net: u32| RipPlan {
-            owns: true,
-            empty: true,
-            ..live(net)
-        };
-        let empty = |net: u32| RipPlan {
-            empty: true,
-            ..live(net)
-        };
-        let nets = |plans: &[Vec<RipPlan>]| -> Vec<Vec<u32>> {
-            plans
-                .iter()
-                .map(|ps| ps.iter().map(|p| p.net).collect())
-                .collect()
-        };
         let mut claimed = vec![false; 10];
         // Net 7: metal only in window 0, empty start in window 1, owner in window 2.
         // Net 8: metal only in window 0, empty start in window 1.
         let mut plans = vec![
-            vec![live(7), live(8)],
+            vec![metal(7), metal(8)],
             vec![empty(7), empty(8)],
-            vec![own(7)],
+            vec![owning(7)],
         ];
         one_window_per_net(&mut plans, &mut claimed, 0);
         assert_eq!(nets(&plans), [vec![], vec![8], vec![7]]);
         assert!(claimed.iter().all(|c| !c));
+    }
+
+    #[test]
+    fn a_net_named_by_a_window_it_does_not_meet_is_claimed_by_the_window_that_has_its_metal() {
+        // Net 7 owns a violation in window A, but its wire lies half a width above A: `ripped_of`
+        // names it by the polygon, `plan_of` needs the centre line inside. It has a wire in B.
+        let (a, b) = (rect(0, 0, 1000, 1000), rect(0, 1010, 1000, 2000));
+        let wire = RoutedWire {
+            layer: 0,
+            a: at(0, 1050),
+            b: at(900, 1050),
+        };
+        let g = NetGeom {
+            wires: vec![(wire, 0)],
+            vias: Vec::new(),
+        };
+        assert!(!meets(&g, a) && meets(&g, b));
+        // A wire that only touches the window is no metal in it either.
+        let touch = NetGeom {
+            wires: vec![(
+                RoutedWire {
+                    layer: 0,
+                    a: at(1000, 500),
+                    b: at(1500, 500),
+                },
+                0,
+            )],
+            vias: Vec::new(),
+        };
+        assert!(!meets(&touch, a));
+        let mut wanted = vec![vec![owning(7)], vec![metal(7)]];
+        for (w, r) in wanted.iter_mut().zip([a, b]) {
+            w.retain(|x| meets(&g, r) || x.0 != 7);
+        }
+        one_window_per_net(&mut wanted, &mut vec![false; 10], 0);
+        assert_eq!(nets(&wanted), [vec![], vec![7]]);
     }
 
     /// Options with every price 1 and no growth.
@@ -6211,7 +6210,7 @@ mod queue_tests {
 
     #[test]
     fn a_net_that_is_no_member_blocks_every_net_and_a_member_does_not() {
-        use super::super::graph::MANY;
+        use super::super::graph::{HELD, MANY};
         let tech = Arc::new(tech());
         let xs = [0, 2000, 4000];
         let ys = [0, 1200];
@@ -6268,9 +6267,10 @@ mod queue_tests {
         };
         let all = marks(None);
         assert!(all.contains(&1) && all.contains(&2) && !all.contains(&MANY));
-        // Net 1 is a member of the clip, net 2 is not.
+        // Net 1 is a member of the clip, net 2 is not: it is held, at the routed price.
         let some = marks(Some(&[1]));
-        assert!(some.contains(&1) && some.contains(&MANY) && !some.contains(&2));
+        assert!(some.contains(&1) && some.contains(&HELD) && !some.contains(&2));
+        assert!(!some.contains(&MANY));
     }
 
     #[test]
@@ -6328,6 +6328,7 @@ mod queue_tests {
             rect: rect(1000, 500, 1100, 600),
             rule: Rule::Short,
             owners: [Some(Owner::Net(1)), Some(Owner::Net(2))],
+            measure: None,
         }];
         let w = RWin {
             lo: (0, 0),

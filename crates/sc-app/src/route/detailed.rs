@@ -523,6 +523,7 @@ const OPTIONAL_PHASES: &[&str] = &[
     "repair_build",
     "check",
     "clips",
+    "claim",
     "rip",
     "edit",
     "repair",

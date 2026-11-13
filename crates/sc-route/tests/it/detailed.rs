@@ -2299,6 +2299,9 @@ fn the_end_game_clears_a_short_the_first_pass_left() {
 
 #[test]
 fn the_end_game_queue_gives_no_open_and_is_the_same_at_any_thread_count() {
+    // Most nets of a clip keep their metal in the engine and are ripped only when a route of them
+    // is written back: ripping them all (`rip_edit` selecting every deferred plan) drops the metal
+    // of the nets nothing named and opens them.
     let (i, t) = scatter();
     let e = store_of(t.clone(), Vec::new());
     let base = endgame(DetailedOptions {

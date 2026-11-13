@@ -36,8 +36,8 @@ use std::sync::Arc;
 use sc_drc::{Class, Engine, Owner, Rule, Scope, Shape, Store};
 
 use super::graph::{
-    CLS_DOWN, CLS_HI, CLS_LO, CLS_START, CLS_UP, EMPTY, END_DOWN, END_UP, END_WIRE, Kit, LayerUse,
-    MANY, NONE, WindowGraph, gap_strip, gap_violates,
+    CLS_DOWN, CLS_HI, CLS_LO, CLS_START, CLS_UP, EMPTY, END_DOWN, END_UP, END_WIRE, HELD, Kit,
+    LayerUse, MANY, NONE, WindowGraph, gap_strip, gap_violates,
 };
 use super::prep::{Crossing, Piece, Window};
 use super::{DetailedInput, DetailedOptions, RoutedVia, RoutedWire, Terminal};
@@ -54,9 +54,9 @@ pub(super) struct Prices {
     pub short: u64,
     pub space: u64,
     pub gap: u64,
-    /// The factor of every conflict with a shape that cannot be routed again in the window (a
-    /// fixed shape, a net outside the clip, an access via that breaks a rule): 1 outside the end
-    /// game (`ggFixedShapeCost_` against `ggDRCCost_` in the reference).
+    /// The factor of every conflict with a shape that is no net (a fixed shape, a pin, an
+    /// obstruction, power wiring): 1 outside the end game (`ggFixedShapeCost_` against
+    /// `ggDRCCost_` in the reference).
     pub fixed: u64,
     /// The price of a notch inside a path (`gap_hops`): twice the price of a spacing violation,
     /// as an edge that breaks a forbidden length costs twice the rule price.
@@ -436,7 +436,7 @@ impl NetView<'_> {
     /// spacing.
     #[inline]
     fn gap(&self, m: u32) -> u64 {
-        if m == self.me || m == MANY {
+        if reads_as_own(m, self.me) {
             self.prices.gap
         } else {
             0
@@ -675,10 +675,11 @@ impl NetView<'_> {
         fixed_cost(m, self.me, price, self.prices.fixed)
     }
 
-    /// The price of a via site that breaks a rule against a shape that cannot move.
+    /// The price of a via site that is forbidden (a planar access point off the tracks): a short,
+    /// at the routed price, as it is no conflict with a shape.
     #[inline]
     fn blocked_via(&self) -> u64 {
-        self.prices.short.saturating_mul(self.prices.fixed)
+        self.prices.short
     }
 
     /// The state at `to_c` of a step along the line from a node reached by `run`, whose area
@@ -1137,6 +1138,12 @@ pub(super) fn touches(a: Rect, b: Rect) -> bool {
     a.lo.x <= b.hi.x && b.lo.x <= a.hi.x && a.lo.y <= b.hi.y && b.lo.y <= a.hi.y
 }
 
+/// Whether the same-net gap mark `m` may be metal of net `me`: its own, or a mark of several
+/// owners (`MANY`). The metal of a net outside an end-game clip (`HELD`) is another net's.
+fn reads_as_own(m: u32, me: u32) -> bool {
+    m == me || m == MANY
+}
+
 /// The price of a conflict with the mark `m` for net `me`: none for the net's own metal, `fixed`
 /// times `price` for a shape that blocks every net.
 fn fixed_cost(m: u32, me: u32, price: u64, fixed: u64) -> u64 {
@@ -1160,8 +1167,9 @@ fn owner_mark(o: Owner) -> u32 {
 /// Marks what the polygons of `engine` within `q` do to the graph: every maximal rectangle of a
 /// routing layer and of the cut layer above it, with its owner.
 ///
-/// With `movable` (net ids, sorted) a net that is not in it blocks every net, like a fixed shape:
-/// the nets of an end-game clip that cannot be routed again there.
+/// With `movable` (net ids, sorted) a net that is not in it is `HELD`: the nets of an end-game
+/// clip that cannot be routed again there cost the routed price and are never named. Owners that
+/// are no net (pins, obstructions, power) stay `MANY`.
 pub(super) fn mark_engine(
     graph: &mut WindowGraph,
     kit: &Kit<'_>,
@@ -1170,7 +1178,7 @@ pub(super) fn mark_engine(
     movable: Option<&[u32]>,
 ) {
     let mark = |o: Owner| match (o, movable) {
-        (Owner::Net(n), Some(m)) if m.binary_search(&n).is_err() => MANY,
+        (Owner::Net(n), Some(m)) if m.binary_search(&n).is_err() => HELD,
         _ => owner_mark(o),
     };
     for (l, info) in kit.layers.iter().enumerate() {
@@ -2618,7 +2626,7 @@ fn pad_marks(router: &Router<'_>, me: u32, n: u32, own_gap: bool) -> u64 {
     worst
         + cost(marks.via_short[node], router.prices.short)
         + cost(marks.via_space[node], router.prices.space)
-        + if own_gap && (marks.via_gap[node] == me || marks.via_gap[node] == MANY) {
+        + if own_gap && reads_as_own(marks.via_gap[node], me) {
             router.prices.gap
         } else {
             0
@@ -3005,7 +3013,17 @@ mod tests {
     #[test]
     fn a_conflict_with_a_shape_that_blocks_every_net_costs_the_fixed_factor_and_one_with_a_net_once()
      {
-        use super::{super::graph::MANY, fixed_cost};
+        use super::{
+            super::graph::{HELD, MANY},
+            fixed_cost, reads_as_own,
+        };
+        assert!(reads_as_own(5, 5) && reads_as_own(MANY, 5));
+        assert!(
+            !reads_as_own(HELD, 5),
+            "a net outside the clip is not my gap"
+        );
+        assert!(!reads_as_own(7, 5));
+        assert_eq!(fixed_cost(HELD, 5, 64, 10), 64, "the routed price");
         assert_eq!(fixed_cost(EMPTY, 5, 64, 10), 0);
         assert_eq!(fixed_cost(5, 5, 64, 10), 0, "its own metal is free");
         assert_eq!(fixed_cost(7, 5, 64, 10), 64, "another net");

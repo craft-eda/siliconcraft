@@ -41,6 +41,11 @@ pub(super) const EMPTY: u32 = u32::MAX;
 /// More than one owner, or an owner that conflicts with every net.
 pub(super) const MANY: u32 = u32::MAX - 1;
 
+/// A mark for the metal of a net that is no member of an end-game clip: it costs the routed
+/// price, like the metal of a member, but no violation names it and it is never routed again
+/// there. Two owners that meet in a mark make it `MANY`.
+pub(super) const HELD: u32 = u32::MAX - 2;
+
 /// The via of a layer pair as rectangles about its origin.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct PairVia {

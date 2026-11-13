@@ -334,6 +334,7 @@ const DROUTE_PHASES: &[&str] = &[
     "swap_access",
     "repair_build",
     "check",
+    "claim",
     "rip",
     "edit",
     "repair",

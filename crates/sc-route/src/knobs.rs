@@ -286,11 +286,11 @@ sc_api::knobs! {
         endgame_window: i64 = 5, range(1, 1000), proposed, experimental, semantic;
         /// The most times a net of an end-game clip is ripped up and routed again. Proposed: our own value.
         endgame_inner: i64 = 8, range(1, 1000), proposed, experimental, semantic;
-        /// The cost of a conflict with a shape that cannot be routed again in an end-game clip (a
-        /// fixed shape, a net that is no member of the clip, an access via that breaks a rule), as
-        /// a multiple of the cost of a conflict with a member (`ggFixedShapeCost_` against
-        /// `ggDRCCost_` in the reference, 10 in the first of its rounds that rip the nets near a
-        /// marker, up to 100 later). 1 prices them alike. Proposed: our own value.
+        /// The cost of a conflict with a shape that is no net in an end-game clip (a fixed shape, a
+        /// pin, an obstruction, power wiring), as a multiple of the cost of a conflict with a net
+        /// (`ggFixedShapeCost_` against `ggDRCCost_` in the reference, 10 in the first of its rounds
+        /// that rip the nets near a marker, up to 100 later). The metal of a net outside the clip
+        /// costs the price of a net. 1 prices them alike. Proposed: our own value.
         endgame_fixed: i64 = 1, range(1, 1000), proposed, experimental, semantic;
         /// The end game stops when its fewest violations fell by less than `endgame_fade` of
         /// themselves over the last `endgame_rounds` iterations (the gradient has faded). Proposed:

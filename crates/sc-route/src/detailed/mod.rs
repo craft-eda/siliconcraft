@@ -182,8 +182,8 @@ pub struct DetailedOptions {
     pub endgame_window: u32,
     /// The most times a net of an end-game clip is routed again.
     pub endgame_inner: u32,
-    /// The cost of a conflict with a shape that cannot move in an end-game clip, as a multiple
-    /// of that with a member.
+    /// The cost of a conflict with a shape that is no net in an end-game clip, as a multiple of
+    /// that with a net.
     pub endgame_fixed: u32,
     /// The iterations the end game's count is compared over for its stop.
     pub endgame_rounds: u32,
