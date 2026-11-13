@@ -102,6 +102,17 @@ pub struct ColourOut {
     pub hues: u8,
 }
 
+/// The state of a view with no colour and no selection.
+fn empty_out() -> ColourOut {
+    ColourOut {
+        version: 0,
+        digest: ColourState::default().digest(),
+        colours: Vec::new(),
+        selection: Vec::new(),
+        hues: super::colour::SLOTS,
+    }
+}
+
 fn out(h: &super::HierIndex, version: u64, state: &ColourState) -> ColourOut {
     ColourOut {
         version,
@@ -200,7 +211,14 @@ impl Command<Ctx> for ColourCmd {
         };
         let snap = ctx.db.snapshot();
         let view = super::of(ctx);
-        let h = view.index(&snap.design)?;
+        let h = match view.index(&snap.design) {
+            Ok(h) => h,
+            // Nothing is coloured in a design that has no hierarchy: `get` says so.
+            Err(_) if op == Op::Get && *view.store().current() == ColourState::default() => {
+                return Ok(empty_out());
+            }
+            Err(e) => return Err(e),
+        };
         let mut store = view.store();
         let next = store.current().apply(h, op)?;
         store.set(next);
@@ -257,7 +275,15 @@ impl Command<Ctx> for SelectCmd {
     fn run(&self, ctx: &mut Ctx, p: SelectParams) -> Result<ColourOut, Diagnostic> {
         let snap = ctx.db.snapshot();
         let view = super::of(ctx);
-        let h = view.index(&snap.design)?;
+        let h = match view.index(&snap.design) {
+            Ok(h) => h,
+            Err(_)
+                if p.op == SelectOp::Get && *view.store().current() == ColourState::default() =>
+            {
+                return Ok(empty_out());
+            }
+            Err(e) => return Err(e),
+        };
         let mut store = view.store();
         let next = match p.op {
             SelectOp::Get => store.current().clone(),

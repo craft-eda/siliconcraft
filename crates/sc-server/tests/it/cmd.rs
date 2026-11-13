@@ -108,6 +108,8 @@ fn servable_params() -> Vec<(&'static str, Value)> {
         ("timing.paths", json!({"check": "setup", "count": 5})),
         ("timing.slack", json!({"pin": "u_f2/D"})),
         ("timing.summary", json!({})),
+        ("view.colour", json!({})),
+        ("view.select", json!({})),
         ("route.check", json!({"scope": "all", "require": "report"})),
         (
             "design.find",

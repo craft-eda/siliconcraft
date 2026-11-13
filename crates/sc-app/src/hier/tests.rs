@@ -453,6 +453,18 @@ fn a_design_without_a_recorded_hierarchy_says_so() {
         .unwrap_err();
     assert_eq!(e.code(), &INSPECT_NOT_FOUND);
     assert!(e.message.contains("design.flatten"), "{}", e.message);
+    // The state of such a design is empty; a change of it is refused the same way.
+    let v = f.run("view.colour", json!({})).unwrap();
+    assert_eq!(
+        (v["version"].as_u64(), v["digest"].as_str()),
+        (Some(0), Some("0"))
+    );
+    let v = f.run("view.select", json!({})).unwrap();
+    assert_eq!(v["selection"], json!([]));
+    let e = f
+        .run("view.colour", json!({"op": "clear_all"}))
+        .unwrap_err();
+    assert_eq!(e.code(), &INSPECT_NOT_FOUND);
 }
 
 fn slots(v: &Value) -> Vec<(u64, u64)> {

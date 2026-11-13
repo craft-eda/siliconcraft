@@ -411,7 +411,7 @@ fn timing_report_meta_classifies_strings() {
     assert!(m.provides.is_empty() && m.invalidates.is_empty());
     assert!(!m.undoable);
     let s = reg.command("timing.slack").unwrap().meta();
-    assert_eq!(s.plain_strings, ["pin"]);
+    assert_eq!(s.plain_strings, ["pin", "scope"]);
     assert_eq!(s.kind, CommandKind::Query);
     assert_eq!(s.knobs, m.knobs);
     let p = reg.command("timing.paths").unwrap().meta();
@@ -2314,6 +2314,8 @@ fn the_servable_commands_are_the_read_only_queries_a_viewer_asks() {
             ("timing.paths", true),
             ("timing.slack", true),
             ("timing.summary", true),
+            ("view.colour", false),
+            ("view.select", false),
         ]
     );
     assert!(

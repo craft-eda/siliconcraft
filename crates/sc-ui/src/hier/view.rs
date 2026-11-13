@@ -1061,7 +1061,7 @@ mod tests {
             let mut width: f32 = 0.0;
             let mut height: f32 = 0.0;
             for frame in 0..3 {
-                let _ = ctx.run_ui(
+                let mut out = ctx.run_ui(
                     egui::RawInput {
                         screen_rect: Some(egui::Rect::from_min_size(
                             Pos2::ZERO,
@@ -1075,6 +1075,7 @@ mod tests {
                         height = ui.min_rect().height();
                     },
                 );
+                out.textures_delta.clear();
             }
             assert!(width <= 400.5, "{top}: the dock is {width} wide");
             assert!(height <= 700.5, "{top}: the dock is {height} high");
