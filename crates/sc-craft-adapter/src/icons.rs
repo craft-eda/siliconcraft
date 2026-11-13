@@ -92,6 +92,9 @@ const ICONS: &[(&str, &[u8])] = &[
         include_bytes!("../assets/icons/mouse-pointer.svg"),
     ),
     ("eye", include_bytes!("../assets/icons/eye.svg")),
+    ("eye-off", include_bytes!("../assets/icons/eye-off.svg")),
+    ("bookmark", include_bytes!("../assets/icons/bookmark.svg")),
+    ("plus", include_bytes!("../assets/icons/plus.svg")),
     ("copy", include_bytes!("../assets/icons/copy.svg")),
     ("rotate-cw", include_bytes!("../assets/icons/rotate-cw.svg")),
     ("play", include_bytes!("../assets/icons/play.svg")),
@@ -186,6 +189,24 @@ mod tests {
         assert!(catalog().contains("eda-flyline"));
         for panel in crate::docking::Panel::ALL {
             assert_ne!(panel.icon_name(), "eda-flyline", "{}", panel.id());
+        }
+    }
+
+    #[test]
+    fn the_layers_tab_has_its_icons() {
+        for name in [
+            "eye",
+            "eye-off",
+            "mouse-pointer",
+            "funnel",
+            "x",
+            "locate",
+            "bookmark",
+            "plus",
+            "chevron-right",
+            "chevron-down",
+        ] {
+            assert!(catalog().contains(name), "missing {name}");
         }
     }
 
