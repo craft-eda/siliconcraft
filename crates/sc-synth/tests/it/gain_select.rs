@@ -257,7 +257,7 @@ fn a_load_above_every_max_load_takes_the_largest_with_a_note() {
     assert_eq!(cells_at(&sel, &p, 2), vec![20]);
     // A load that the largest solution drives gives no note.
     let outs = [out(2, 0, 4.5, None)];
-    assert!(select(&f.problem(&outs)).unwrap().notes().is_empty());
+    assert_eq!(select(&f.problem(&outs)).unwrap().notes(), []);
 }
 
 #[test]

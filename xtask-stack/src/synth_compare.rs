@@ -418,6 +418,10 @@ pub(crate) fn longest_setup_path(text: &str, unit_ns: f64) -> Result<(PathTiming
 }
 
 /// The command line options.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "the switches of one command line"
+)]
 pub(crate) struct Options {
     pub designs: Vec<String>,
     pub threads: u32,

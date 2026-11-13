@@ -237,6 +237,10 @@ pub(crate) fn resolve_mem_cap(total_mib: u64, jobs: usize, explicit: Option<u64>
 }
 
 /// The options of a sweep.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "the switches of one command line"
+)]
 pub(crate) struct Options {
     pub variants: Vec<String>,
     pub max_cells: u64,
