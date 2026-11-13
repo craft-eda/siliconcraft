@@ -93,6 +93,16 @@ const ICONS: &[(&str, &[u8])] = &[
     ),
     ("eye", include_bytes!("../assets/icons/eye.svg")),
     ("eye-off", include_bytes!("../assets/icons/eye-off.svg")),
+    ("eye-mixed", include_bytes!("../assets/icons/eye-mixed.svg")),
+    ("pointer", include_bytes!("../assets/icons/pointer.svg")),
+    (
+        "pointer-off",
+        include_bytes!("../assets/icons/pointer-off.svg"),
+    ),
+    (
+        "pointer-mixed",
+        include_bytes!("../assets/icons/pointer-mixed.svg"),
+    ),
     ("bookmark", include_bytes!("../assets/icons/bookmark.svg")),
     ("plus", include_bytes!("../assets/icons/plus.svg")),
     ("copy", include_bytes!("../assets/icons/copy.svg")),
@@ -197,6 +207,10 @@ mod tests {
         for name in [
             "eye",
             "eye-off",
+            "eye-mixed",
+            "pointer",
+            "pointer-off",
+            "pointer-mixed",
             "mouse-pointer",
             "funnel",
             "x",

@@ -139,13 +139,16 @@ pub fn paint(ui: &Ui, rect: Rect, pattern: Pattern, color: Color32, tier: u8) {
             outline(&p);
         }
         Pattern::Text => {
-            p.text(
-                Pos2::new(rect.center().x, rect.bottom() - 1.0),
-                egui::Align2::CENTER_BOTTOM,
-                "A",
-                egui::FontId::proportional(side - 1.0),
-                color,
-            );
+            // Weight 600 in the mock-up: the letter is drawn twice, half a point apart.
+            for dx in [-0.25, 0.25] {
+                p.text(
+                    Pos2::new(rect.center().x + dx, rect.bottom() - 1.0),
+                    egui::Align2::CENTER_BOTTOM,
+                    "A",
+                    egui::FontId::proportional(side - 1.0),
+                    color,
+                );
+            }
         }
     }
 }

@@ -199,20 +199,12 @@ pub fn vis_button(ui: &mut Ui, rect: Rect, id: egui::Id, state: Vis, tip: &str) 
     let (icon, tint) = match state {
         Vis::On => ("eye", t.icon),
         Vis::Off => ("eye-off", t.text_disabled),
-        Vis::Mixed => ("eye", t.text_dim),
+        Vis::Mixed => ("eye-mixed", t.text_dim),
         Vis::Suspended => ("eye", t.text_disabled.gamma_multiply(0.7)),
         Vis::Solo => ("eye", t.accent),
     };
     let at = Rect::from_center_size(rect.center(), Vec2::splat(14.0));
     sc_craft_adapter::icons::paint(ui, icon, at, tint);
-    if state == Vis::Mixed {
-        // The dash of a mixed group.
-        ui.painter().hline(
-            rect.center().x - 3.0..=rect.center().x + 3.0,
-            rect.center().y,
-            Stroke::new(1.6, t.panel),
-        );
-    }
     resp.on_hover_text(tip)
 }
 
@@ -244,27 +236,12 @@ pub fn pick_button(ui: &mut Ui, rect: Rect, id: egui::Id, state: Pick, tip: &str
         Pick::None => unreachable!("returned above"),
     };
     let at = Rect::from_center_size(rect.center(), Vec2::splat(13.0));
-    sc_craft_adapter::icons::paint(ui, "mouse-pointer", at, tint);
-    match state {
-        Pick::Off => {
-            // The crossed pointer: a stroke over it.
-            ui.painter().line_segment(
-                [
-                    at.left_top() + Vec2::new(1.0, 1.0),
-                    at.right_bottom() - Vec2::new(1.0, 1.0),
-                ],
-                Stroke::new(1.6, tint),
-            );
-        }
-        Pick::Mixed => {
-            ui.painter().hline(
-                rect.center().x - 3.0..=rect.center().x + 3.0,
-                rect.center().y,
-                Stroke::new(1.6, t.panel),
-            );
-        }
-        _ => {}
-    }
+    let icon = match state {
+        Pick::Off => "pointer-off",
+        Pick::Mixed => "pointer-mixed",
+        _ => "pointer",
+    };
+    sc_craft_adapter::icons::paint(ui, icon, at, tint);
     resp.on_hover_text(tip)
 }
 
@@ -538,6 +515,24 @@ pub fn chip(
     resp
 }
 
+fn filter_focus_key() -> egui::Id {
+    egui::Id::unique("layers-filter-focus-pass")
+}
+
+fn note_filter_focus(ctx: &egui::Context) {
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data_mut(|d| d.insert_temp(filter_focus_key(), pass));
+}
+
+/// True when the filter field had the keyboard in this pass or the one before: an Escape then was
+/// for the field and not for the canvas (which would end a solo with it).
+#[must_use]
+pub fn filter_had_focus(ctx: &egui::Context) -> bool {
+    let now = ctx.cumulative_pass_nr();
+    ctx.data(|d| d.get_temp::<u64>(filter_focus_key()))
+        .is_some_and(|p| now.saturating_sub(p) <= 1)
+}
+
 /// The filter field: a funnel, the text in the data font and a clear button when it is not
 /// empty. Escape in the field clears it. Returns true when the text changed.
 pub fn filter_field(ui: &mut Ui, text: &mut String, hint: &str, width: f32) -> bool {
@@ -578,7 +573,13 @@ pub fn filter_field(ui: &mut Ui, text: &mut String, hint: &str, width: f32) -> b
             .align(egui::Align2::LEFT_CENTER),
     );
     changed |= resp.changed();
-    if resp.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) && !text.is_empty() {
+    // Escape takes the focus from the field at the start of the pass, so the field has lost it
+    // in the frame of the key: that frame still clears the text.
+    let esc = ui.input(|i| i.key_pressed(egui::Key::Escape));
+    if resp.has_focus() || (resp.lost_focus() && esc) {
+        note_filter_focus(ui.ctx());
+    }
+    if (resp.has_focus() || resp.lost_focus()) && esc && !text.is_empty() {
         text.clear();
         changed = true;
     }
@@ -626,28 +627,22 @@ pub fn solo_banner(ui: &mut Ui, name: &str) -> bool {
         ),
         t.accent,
     );
+    // One baseline for all three texts.
+    let base = rect.center().y + 4.5;
     let mut x = rect.left() + 10.0 + 13.0 + 7.0;
-    let solo = ui
-        .painter()
-        .layout_no_wrap("Solo ".to_owned(), FontId::proportional(12.0), t.text);
-    let w = solo.size().x;
-    ui.painter().galley(
-        Pos2::new(x, rect.center().y - solo.size().y / 2.0),
-        solo,
-        t.text,
-    );
-    x += w;
-    let nm = ui
-        .painter()
-        .layout_no_wrap(name.to_owned(), mono(11.5), t.text_strong);
-    let w = nm.size().x;
-    ui.painter().galley(
-        Pos2::new(x, rect.center().y - nm.size().y / 2.0),
-        nm,
-        t.text_strong,
-    );
-    x += w + 7.0;
-    // The Restore button at the right; the hint takes what is left.
+    let put = |ui: &Ui, x: f32, text: &str, font: FontId, color: Color32| {
+        let r = ui.painter().text(
+            Pos2::new(x, base),
+            egui::Align2::LEFT_BOTTOM,
+            text,
+            font,
+            color,
+        );
+        r.width()
+    };
+    x += put(ui, x, "Solo ", FontId::proportional(12.0), t.text);
+    x += put(ui, x, name, mono(11.5), t.text_strong) + 7.0;
+    // The Restore button at the right; the hint takes what is left, cut to it.
     let btn_w = 56.0;
     let btn = Rect::from_min_size(
         Pos2::new(rect.right() - 6.0 - btn_w, rect.center().y - 10.0),
@@ -657,16 +652,14 @@ pub fn solo_banner(ui: &mut Ui, name: &str) -> bool {
         Pos2::new(x, rect.top()),
         Pos2::new(btn.left() - 7.0, rect.bottom()),
     );
-    ui.scope_builder(egui::UiBuilder::new().max_rect(hint_rect), |ui| {
-        ui.add(
-            egui::Label::new(
-                RichText::new("Esc or Alt-click to restore")
-                    .size(12.0)
-                    .color(t.text_dim),
-            )
-            .truncate(),
-        );
-    });
+    let hint = ui.painter().with_clip_rect(hint_rect);
+    hint.text(
+        Pos2::new(x, base),
+        egui::Align2::LEFT_BOTTOM,
+        "Esc or Alt-click to restore",
+        FontId::proportional(12.0),
+        t.text_dim,
+    );
     ui.scope_builder(egui::UiBuilder::new().max_rect(btn), |ui| {
         super::controls::button(ui, None, "Restore", true)
     })
@@ -764,12 +757,158 @@ pub fn count_text(n: u64) -> String {
     }
 }
 
-/// A byte size for the Tiles column: `21.3 MB` (one decimal), `412 kB`.
+/// A byte size for the Tiles column and the footer: megabytes with one decimal (`21.3 MB`,
+/// `0.3 MB`).
 #[must_use]
 pub fn bytes_text(b: u64) -> String {
-    if b >= 1_000_000 {
-        format!("{:.1} MB", b as f64 / 1e6)
-    } else {
-        format!("{} kB", b.div_ceil(1000))
+    format!("{:.1} MB", b as f64 / 1e6)
+}
+
+/// A ghost button with a muted label (the Show all and Hide all of the column header): the label
+/// is dim, a hover tints the button.
+pub fn ghost_dim(ui: &mut Ui, label: &str) -> Response {
+    let t = tokens(ui.ctx());
+    let galley =
+        ui.painter()
+            .layout_no_wrap(label.to_owned(), FontId::proportional(12.0), t.text_dim);
+    let (rect, resp) = ui.allocate_exact_size(
+        Vec2::new(galley.size().x + 14.0, super::controls::ICON_BUTTON),
+        Sense::click(),
+    );
+    if resp.hovered() {
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(5), t.hover);
+    }
+    let color = if resp.hovered() { t.text } else { t.text_dim };
+    ui.painter().galley_with_override_text_color(
+        Pos2::new(rect.left() + 7.0, rect.center().y - galley.size().y / 2.0),
+        galley,
+        color,
+    );
+    resp
+}
+
+/// A select of the kit: a ghost button with the current choice and a chevron that opens a menu of
+/// `items`. Returns the index chosen.
+pub fn ghost_select(
+    ui: &mut Ui,
+    current: &str,
+    items: &[&str],
+    width: f32,
+    tip: &str,
+) -> Option<usize> {
+    let t = tokens(ui.ctx());
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 22.0), Sense::click());
+    if resp.hovered() {
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(4), t.hover);
+    }
+    ui.painter().text(
+        Pos2::new(rect.left() + 8.0, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        current,
+        FontId::proportional(12.0),
+        t.text,
+    );
+    sc_craft_adapter::icons::paint(
+        ui,
+        "chevron-down",
+        Rect::from_center_size(
+            Pos2::new(rect.right() - 12.0, rect.center().y),
+            Vec2::splat(12.0),
+        ),
+        t.text_dim,
+    );
+    let mut picked = None;
+    egui::Popup::menu(&resp).show(|ui| {
+        for (i, item) in items.iter().enumerate() {
+            if ui.selectable_label(*item == current, *item).clicked() {
+                picked = Some(i);
+                ui.close();
+            }
+        }
+    });
+    let _ = resp.on_hover_text(tip);
+    picked
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn frame(
+        ctx: &egui::Context,
+        text: &mut String,
+        events: Vec<egui::Event>,
+        focus: bool,
+    ) -> bool {
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 200.0))),
+            events,
+            ..egui::RawInput::default()
+        };
+        let mut changed = false;
+        let mut out = ctx.run_ui(input, |ui| {
+            if focus {
+                let id = ui.scope_id().with("layer-filter");
+                ui.memory_mut(|m| m.request_focus(id));
+            }
+            changed = filter_field(ui, text, "Filter: met, via, pins", 250.0);
+        });
+        out.textures_delta.clear();
+        changed
+    }
+
+    fn escape() -> egui::Event {
+        egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    #[test]
+    fn escape_in_the_filter_field_clears_it_and_the_canvas_knows_the_key_was_the_fields() {
+        let ctx = egui::Context::default();
+        let mut text = String::new();
+        frame(&ctx, &mut text, vec![], true);
+        let changed = frame(
+            &ctx,
+            &mut text,
+            vec![egui::Event::Text("met".into())],
+            false,
+        );
+        assert!(changed && text == "met", "typed: {text:?}");
+        assert!(filter_had_focus(&ctx));
+        let changed = frame(&ctx, &mut text, vec![escape()], false);
+        assert!(changed && text.is_empty(), "Escape cleared it: {text:?}");
+        assert!(
+            filter_had_focus(&ctx),
+            "the pass of the key is marked, so the canvas leaves a solo alone"
+        );
+        // Many passes later nothing is marked any more.
+        for _ in 0..3 {
+            frame(&ctx, &mut text, vec![], false);
+        }
+        assert!(!filter_had_focus(&ctx));
+    }
+
+    #[test]
+    fn a_field_that_is_not_focused_ignores_escape() {
+        let ctx = egui::Context::default();
+        let mut text = "met".to_owned();
+        frame(&ctx, &mut text, vec![], false);
+        frame(&ctx, &mut text, vec![escape()], false);
+        assert_eq!(text, "met");
+        assert!(!filter_had_focus(&ctx));
+    }
+
+    #[test]
+    fn a_size_is_always_megabytes_with_one_decimal() {
+        assert_eq!(bytes_text(21_300_000), "21.3 MB");
+        assert_eq!(bytes_text(300_000), "0.3 MB");
+        assert_eq!(bytes_text(0), "0.0 MB");
     }
 }

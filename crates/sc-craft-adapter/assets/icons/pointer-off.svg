@@ -1,0 +1,16 @@
+<!-- mock-up kit icon (view 6 layers panel) -->
+<svg
+  class="icon icon-pointer-off"
+  xmlns="http://www.w3.org/2000/svg"
+  width="16"
+  height="16"
+  viewBox="0 0 16 16"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="1.3"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M3.5 2.5l9 4.2-3.9 1.2-1.6 3.8z" />
+  <path d="M2.2 13.8L13.8 2.2" />
+</svg>

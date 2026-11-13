@@ -84,26 +84,29 @@ pub fn selected_scheme(ctx: &Context) -> LayerScheme {
         .unwrap_or_default()
 }
 
-/// The colour scheme select of the Layers panel: Generated or Classic.
+/// The colour scheme select of the Layers panel: Generated or Classic, as the select of the kit.
 pub fn scheme_select(ui: &mut egui::Ui) {
     let mut scheme = selected_scheme(ui.ctx());
     let name = |s: LayerScheme| match s {
         LayerScheme::Generated => "Generated",
         LayerScheme::Classic => "Classic",
     };
-    egui::ComboBox::from_id_salt("layer-scheme")
-        .width(104.0)
-        .selected_text(name(scheme))
-        .show_ui(ui, |ui| {
-            for s in [LayerScheme::Generated, LayerScheme::Classic] {
-                ui.selectable_value(&mut scheme, s, name(s));
-            }
-        })
-        .response
-        .on_hover_text("Colour scheme");
+    let items = [LayerScheme::Generated, LayerScheme::Classic];
+    if let Some(i) = crate::kit::layers::ghost_select(
+        ui,
+        name(scheme),
+        &items.map(name),
+        SCHEME_SELECT_WIDTH,
+        "Colour scheme",
+    ) {
+        scheme = items[i];
+    }
     ui.ctx()
         .data_mut(|data| data.insert_temp(egui::Id::unique("layer-scheme"), scheme));
 }
+
+/// The width of the colour scheme select, for the filter field beside it.
+pub const SCHEME_SELECT_WIDTH: f32 = 104.0;
 
 /// The layers whose fill is switched to dense dots (the per-layer option of the layer panel):
 /// the pattern becomes the dense dots in the colour of the outline, so that names on top stay
@@ -117,6 +120,21 @@ pub fn with_dense_dots(
             g.pattern = FillPattern::DotsDense;
             g.pattern_color = g.stroke.color.gamma_multiply(0.6);
         }
+    }
+}
+
+/// The object role of a placement kind: the one colour of the canvas and of the Layers tab.
+#[must_use]
+pub fn placement_role(kind: sc_tiles::Kind) -> sc_render::ObjectRole {
+    use sc_render::ObjectRole;
+    use sc_tiles::Kind;
+    match kind {
+        Kind::Rows => ObjectRole::Row,
+        Kind::Blockages => ObjectRole::Bound,
+        Kind::Macros => ObjectRole::Block,
+        Kind::Instances => ObjectRole::Cell,
+        Kind::Pins => ObjectRole::Macro,
+        _ => ObjectRole::Timing,
     }
 }
 

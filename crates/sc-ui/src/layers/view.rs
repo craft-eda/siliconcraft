@@ -45,17 +45,10 @@ struct Look {
 
 impl Look {
     fn place_color(&self, kind: sc_tiles::Kind) -> Color32 {
-        use sc_render::ObjectRole;
-        use sc_tiles::Kind;
-        let role = match kind {
-            Kind::Rows => ObjectRole::Row,
-            Kind::Blockages => ObjectRole::Bound,
-            Kind::Macros => ObjectRole::Block,
-            Kind::Instances => ObjectRole::Cell,
-            Kind::Pins => ObjectRole::Macro,
-            _ => ObjectRole::Timing,
-        };
-        self.style.object(role).stroke.color
+        self.style
+            .object(crate::view_style::placement_role(kind))
+            .stroke
+            .color
     }
 
     /// The colour of a row.
@@ -71,6 +64,8 @@ impl Look {
 
 /// How a row is drawn in its swatch cell.
 enum Sw {
+    /// A square with the arrival scale inside (the swatch of the clock tree).
+    Grad([Color32; 3]),
     Pat(Pattern, u8, Color32),
     Ctl(Swatch),
 }
@@ -105,7 +100,7 @@ fn row_swatch(it: &Item, look: &Look) -> Sw {
         ),
         What::Drc => Sw::Ctl(Swatch::Mark(look.overlay.alert)),
         What::Path => Sw::Ctl(Swatch::Line(look.overlay.selection)),
-        What::ClockTree => Sw::Ctl(Swatch::Scale(look.overlay.series.arrival)),
+        What::ClockTree => Sw::Grad(look.overlay.series.arrival),
         What::FlyLines => Sw::Ctl(Swatch::Line(look.overlay.highlight)),
         What::Net => Sw::Ctl(Swatch::Outline(look.overlay.highlight)),
     }
@@ -144,6 +139,21 @@ fn kind_swatch(it: &Item, s: &Sub, look: &Look) -> Sw {
 
 fn draw_sw(ui: &mut Ui, cell: Rect, side: f32, sw: &Sw) {
     match sw {
+        Sw::Grad(stops) => {
+            let r = Rect::from_center_size(cell.center(), Vec2::splat(side));
+            let n = 8u8;
+            for k in 0..n {
+                let (k, n) = (f32::from(k), f32::from(n));
+                let x0 = r.left() + r.width() * k / n;
+                let x1 = r.left() + r.width() * (k + 1.0) / n;
+                let color = crate::view_style::arrival_color(stops, (k + 0.5) / n);
+                ui.painter().rect_filled(
+                    Rect::from_min_max(Pos2::new(x0, r.top()), Pos2::new(x1, r.bottom())),
+                    0.0,
+                    color,
+                );
+            }
+        }
         Sw::Pat(p, tier, c) => {
             let r = Rect::from_center_size(cell.center(), Vec2::splat(side));
             if ui.is_rect_visible(r) {
@@ -164,7 +174,6 @@ fn name_label(
     text: &str,
     terms: &[String],
     color: Color32,
-    strong: bool,
     mono_font: bool,
 ) {
     let t = tokens(ui.ctx());
@@ -187,7 +196,6 @@ fn name_label(
         at = b;
     }
     job.append(&text[at..], 0.0, normal);
-    let _ = strong;
     ui.scope_builder(
         UiBuilder::new()
             .max_rect(cell)
@@ -271,7 +279,7 @@ impl Frame<'_> {
         self.idx - 1
     }
 
-    fn item(&mut self, ui: &mut Ui, it: &Item) {
+    fn item(&mut self, ui: &mut Ui, it: &Item, forced_open: bool) {
         let t = tokens(ui.ctx());
         let h = if it.cut { kl::ROW_CUT } else { kl::ROW };
         let idx = self.next();
@@ -311,14 +319,15 @@ impl Frame<'_> {
             self.acts
                 .push(Act::Click(it.id.clone(), Col::Selectable, Mods2::default()));
         }
-        if expandable(it) && !self.wide && !self.st.filtering() {
+        // The twist stays in the wide variant too (its rows have no detail to open).
+        if expandable(it) && !self.st.filtering() {
             if kl::twist(ui, c.twist, id.with("twist"), it.open).clicked() {
                 self.acts.push(Act::Twist(it.id.clone()));
             }
-        } else if expandable(it) && !self.wide && self.st.filtering() {
+        } else if expandable(it) {
             sc_craft_adapter::icons::paint(
                 ui,
-                if self.forced_open(&it.id) {
+                if forced_open {
                     "chevron-down"
                 } else {
                     "chevron-right"
@@ -351,7 +360,7 @@ impl Frame<'_> {
         } else {
             t.text_dim
         };
-        name_label(ui, c.name, &it.name, self.terms, color, solo, false);
+        name_label(ui, c.name, &it.name, self.terms, color, false);
         if let Some(k) = it.key {
             kl::key_hint(ui, c.key, k, !drawn);
         }
@@ -367,13 +376,6 @@ impl Frame<'_> {
         }
     }
 
-    fn forced_open(&self, id: &str) -> bool {
-        self.st
-            .shown()
-            .iter()
-            .any(|s| s.id == id && s.forced_open())
-    }
-
     fn wide_cells(&mut self, ui: &mut Ui, it: &Item, c: &kl::Cells, sw: &Sw) {
         let t = tokens(ui.ctx());
         let id = ui.scope_id().with(&it.id);
@@ -382,7 +384,7 @@ impl Frame<'_> {
                 let color = self.look.color(it);
                 let pat = match sw {
                     Sw::Pat(p, ..) => *p,
-                    Sw::Ctl(_) => Pattern::HatchForward,
+                    Sw::Ctl(_) | Sw::Grad(_) => Pattern::HatchForward,
                 };
                 let mut x = c.fill.left();
                 for (n, (p, tip, f)) in [
@@ -424,7 +426,6 @@ impl Frame<'_> {
             }
             kl::percent(ui, c.opacity, it.opacity);
             // The tiles column.
-            let hidden = !self.st.drawn(it);
             if let Some(p) = it.load {
                 kl::load_cell(ui, c.tiles, p);
             } else if it.cached {
@@ -441,8 +442,10 @@ impl Frame<'_> {
                     egui::Align2::RIGHT_CENTER,
                     kl::bytes_text(b),
                     mono(11.0),
-                    if hidden { t.text_disabled } else { t.text_dim },
+                    t.text_disabled,
                 );
+                ui.interact(c.tiles, id.with("download"), Sense::hover())
+                    .on_hover_text("Download when switched on");
             }
         }
     }
@@ -546,7 +549,7 @@ impl Frame<'_> {
             self.acts.push(Act::Sub(it.id.clone(), i, Col::Selectable));
         }
         // The tick that joins the kind to its row.
-        let m = c.twist.center();
+        let m = c.swatch.center();
         ui.painter().add(egui::Shape::line(
             vec![
                 Pos2::new(m.x - 1.0, m.y - 9.0),
@@ -555,11 +558,12 @@ impl Frame<'_> {
             ],
             Stroke::new(1.0, t.input_border),
         ));
+        // The swatch and the name sit in the name column, as in the mock-up.
         let sw = kind_swatch(it, s, self.look);
-        let cell = Rect::from_min_size(c.swatch.min, Vec2::new(c.swatch.width(), rect.height()));
+        let cell = Rect::from_min_size(c.name.min, Vec2::new(pattern::SIDE_KIND, rect.height()));
         draw_sw_dim(ui, cell, pattern::SIDE_KIND, &sw, !drawn);
         let name = Rect::from_min_max(
-            Pos2::new(c.swatch.left() + 17.0, rect.top()),
+            Pos2::new(c.name.left() + pattern::SIDE_KIND + 7.0, rect.top()),
             Pos2::new(c.count.left() - 4.0, rect.bottom()),
         );
         name_label(
@@ -568,7 +572,6 @@ impl Frame<'_> {
             &s.name,
             self.terms,
             if drawn { t.text } else { t.text_dim },
-            false,
             false,
         );
         count_cell(ui, c.count, &s.count, !drawn);
@@ -595,7 +598,7 @@ impl Frame<'_> {
             );
             let pat = match row_swatch(it, self.look) {
                 Sw::Pat(p, ..) => p,
-                Sw::Ctl(_) => Pattern::HatchForward,
+                Sw::Ctl(_) | Sw::Grad(_) => Pattern::HatchForward,
             };
             let hatch = if it.horizontal == Some(false) {
                 "Hatch \\"
@@ -662,8 +665,8 @@ impl Frame<'_> {
     }
 
     fn classes(&mut self, ui: &mut Ui) {
-        let idx = self.next();
-        let rect = kl::row(ui, 27.0, idx, false);
+        // Not a table row: no zebra step.
+        let rect = kl::row(ui, 27.0, 0, false);
         let c = self.st.classes;
         let items = [
             ("Signal", c.signal),
@@ -721,6 +724,7 @@ impl Frame<'_> {
 fn dimmed(sw: &Sw) -> Sw {
     let d = |c: Color32| c.gamma_multiply(0.5);
     match sw {
+        Sw::Grad(s) => Sw::Grad(s.map(d)),
         Sw::Pat(p, t, c) => Sw::Pat(*p, *t, d(*c)),
         Sw::Ctl(s) => Sw::Ctl(match *s {
             Swatch::Fill(c) => Swatch::Fill(d(c)),
@@ -759,7 +763,8 @@ fn head(ui: &mut Ui, c: &mut Connected, presets: &SavedPresets, wide: bool, acts
             ui.spacing_mut().item_spacing = Vec2::new(4.0, 6.0);
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
-                let w = (ui.available_width() - 112.0 - 6.0).max(80.0);
+                let w =
+                    (ui.available_width() - crate::view_style::SCHEME_SELECT_WIDTH - 6.0).max(80.0);
                 kl::filter_field(ui, &mut c.layers.q, "Filter: met, via, pins", w);
                 crate::view_style::scheme_select(ui);
             });
@@ -770,7 +775,7 @@ fn head(ui: &mut Ui, c: &mut Connected, presets: &SavedPresets, wide: bool, acts
                         ui,
                         None,
                         name,
-                        c.layers.preset.as_deref() == Some(name),
+                        c.layers.active_preset() == Some(name),
                         false,
                         true,
                     )
@@ -822,27 +827,25 @@ fn head(ui: &mut Ui, c: &mut Connected, presets: &SavedPresets, wide: bool, acts
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let q = c.layers.filtering();
                         let n = c.layers.matching().len();
-                        if controls::ghost_text_button(
+                        if kl::ghost_dim(
                             ui,
                             &if q {
                                 format!("Hide {n}")
                             } else {
                                 "Hide all".into()
                             },
-                            true,
                         )
                         .clicked()
                         {
                             acts.push(Act::ShowAll(false));
                         }
-                        if controls::ghost_text_button(
+                        if kl::ghost_dim(
                             ui,
                             &if q {
                                 format!("Show {n}")
                             } else {
                                 "Show all".into()
                             },
-                            true,
                         )
                         .clicked()
                         {
@@ -905,7 +908,7 @@ fn colhead(ui: &mut Ui, st: &LayerState, wide: bool, acts: &mut Vec<Act>) {
     );
     sc_craft_adapter::icons::paint(
         ui,
-        "mouse-pointer",
+        "pointer",
         Rect::from_center_size(c.pick.center(), Vec2::splat(12.0)),
         t.text_dim,
     );
@@ -980,9 +983,7 @@ fn colhead(ui: &mut Ui, st: &LayerState, wide: bool, acts: &mut Vec<Act>) {
                 Vec2::new(w, 22.0),
             );
             if ui
-                .scope_builder(UiBuilder::new().max_rect(r), |ui| {
-                    controls::ghost_text_button(ui, &text, true)
-                })
+                .scope_builder(UiBuilder::new().max_rect(r), |ui| kl::ghost_dim(ui, &text))
                 .inner
                 .clicked()
             {
@@ -1010,6 +1011,8 @@ fn footer(ui: &mut Ui, st: &LayerState) {
         })
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 3.0;
+            // Lines of the height of their text, so the footer keeps the room it is given.
+            ui.spacing_mut().interact_size.y = 14.0;
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 ui.label(
@@ -1028,7 +1031,19 @@ fn footer(ui: &mut Ui, st: &LayerState) {
                     ui.label(RichText::new("metals").size(11.5).color(t.text_dim));
                 }
             });
-            ui.label(RichText::new(tile_summary(st)).size(11.5).color(t.text_dim));
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 5.0;
+                if st
+                    .group(GroupId::Technology)
+                    .items
+                    .iter()
+                    .any(|i| i.load.is_some())
+                {
+                    let (r, _) = ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
+                    kl::spinner(ui, r.center(), 3.5, t.text_dim);
+                }
+                ui.label(RichText::new(tile_summary(st)).size(11.5).color(t.text_dim));
+            });
         });
 }
 
@@ -1041,7 +1056,7 @@ pub fn tile_summary(st: &LayerState) -> String {
         .iter()
         .filter(|i| i.cached && i.load.is_none())
         .collect();
-    let mb: u64 = cached.iter().filter_map(|i| i.bytes).sum();
+    let mb: u64 = cached.iter().map(|i| i.held).sum();
     let mb = kl::bytes_text(mb);
     if let Some(first) = loading.first() {
         let names: Vec<&str> = loading.iter().map(|i| i.name.as_str()).collect();
@@ -1059,6 +1074,11 @@ pub fn tile_summary(st: &LayerState) -> String {
 
 /// The Layers panel.
 pub fn panel(ui: &mut Ui, c: &mut Connected, presets: &mut SavedPresets) {
+    // The rows count what the analyses hold: while this tab is on screen they load their
+    // results (the same few requests the DRC and Clock Tree panels make).
+    c.drc.touch(c.clock);
+    c.ctree.touch(c.clock);
+    c.timing.touch(c.clock);
     let wide = ui.available_width() >= kl::WIDE_FROM;
     c.layers.wide = wide;
     let look = Look {
@@ -1121,7 +1141,7 @@ fn list(ui: &mut Ui, f: &mut Frame<'_>) {
         }
         for s in rows {
             let Some(it) = f.st.item(&s.id) else { continue };
-            f.item(ui, it);
+            f.item(ui, it, s.forced_open());
             let open = if filtering {
                 s.forced_open() || (s.name_match && it.open)
             } else {
@@ -1129,6 +1149,7 @@ fn list(ui: &mut Ui, f: &mut Frame<'_>) {
             };
             if open && !f.wide && expandable(it) {
                 let before = ui.cursor().top();
+                let bg = ui.painter().add(egui::Shape::Noop);
                 let kinds: Vec<usize> = if s.forced_open() {
                     s.kinds.clone()
                 } else {
@@ -1152,6 +1173,15 @@ fn list(ui: &mut Ui, f: &mut Frame<'_>) {
                 let after = ui.cursor().top();
                 let t = tokens(ui.ctx());
                 let x = ui.max_rect().x_range();
+                // The detail block has the darker panel of the mock-up (`panel-2`).
+                ui.painter().set(
+                    bg,
+                    egui::Shape::rect_filled(
+                        Rect::from_x_y_ranges(x, before..=after),
+                        0.0,
+                        t.panel_darker,
+                    ),
+                );
                 ui.painter().hline(x, before, Stroke::new(1.0, t.divider));
                 ui.painter().hline(x, after, Stroke::new(1.0, t.divider));
             }
@@ -1208,6 +1238,22 @@ fn apply(c: &mut Connected, presets: &mut SavedPresets, acts: Vec<Act>) {
             Act::Restore => c.layers.restore(),
             Act::ResetSaved => presets.reset(),
         }
+    }
+}
+
+/// The text of the selection slot of the status bar: what is selected, then what the pointer can
+/// pick now (`Picks: met2, via2, markers`), always.
+#[must_use]
+pub fn selection_slot(selected: &str, picks: &[String]) -> String {
+    let picks = if picks.is_empty() {
+        String::new()
+    } else {
+        format!("Picks: {}", picks.join(", "))
+    };
+    match (selected.is_empty(), picks.is_empty()) {
+        (true, _) => picks,
+        (false, true) => selected.to_owned(),
+        (false, false) => format!("{selected} · {picks}"),
     }
 }
 
