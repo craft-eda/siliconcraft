@@ -51,20 +51,22 @@
 //!    iterations take the phase `Phase::clash`: the windows are clips of `endgame_window`
 //!    `GCell`s centred on the clusters of violations (violations of one net in the same or
 //!    neighbouring `GCell`s; a wider cluster is cut into parts that fit; parts whose clips overlap
-//!    and still fit one clip join, so one clip serves one area). A clip rips the owners of its
-//!    violations and the nets nearest to one, at most `endgame_nets` nets per violation it holds
-//!    (the work of a round is bounded by the violations left, not by the design); the access
-//!    points of the pins in the clip are offered as in the search, so both pins of a clash are
-//!    free. Every reroute stays up to `endgame_inner` tries per net (WXL Alg. 11) and the marker
-//!    prices of the clip take the factor `marker_decay` after every reroute (WXL Alg. 12). The
-//!    clip keeps the best state it passed and is written back when it has no more violations than
-//!    it started with, counted over the clip grown by the gap between clips of one colour. A clip
-//!    starts empty, as the rounds of the reference detailed router that rip every net near a
-//!    marker do: the live nets have no metal in the marks or in the clip's checker until each is
-//!    routed, their whole preferred access vias stay reserved in the marks, and the owners of the
-//!    violations are routed first. The prices start again from their base in each end game; a
-//!    marker costs four times the scheduled price of the shape it marks. The clips of a colour do
-//!    not overlap and run in parallel.
+//!    and still fit one clip join, so one clip serves one area). Every net with metal in a clip is
+//!    a live member of its queue (the work of a clip is in proportion to the nets in it, and the
+//!    clips are small); the access points of the pins in the clip are offered as in the search, so
+//!    both pins of a clash are free. Only the owners of the violations of the clip and the nets
+//!    with a shape on the layer of a violation within two widths of it start empty
+//!    (`Member::empty`, `EMPTY_WIDTHS`): they have no metal in the marks or in the clip's checker
+//!    until each is routed, their whole preferred access vias stay reserved in the marks, and the
+//!    owners of the violations are routed first. The other members keep their metal (in the marks
+//!    and in the checker) and are routed when a violation in the clip names them, as the owners
+//!    are queued after a reroute. Every reroute stays up to `endgame_inner` tries per net (WXL
+//!    Alg. 11) and the marker prices of the clip take the factor `marker_decay` after every
+//!    reroute (WXL Alg. 12). The clip keeps the best state it passed, a candidate only when every
+//!    member is in, and is written back when it has no more violations than it started with,
+//!    counted over the clip grown by the gap between clips of one colour. The prices start again
+//!    from their base in each end game; a marker costs four times the scheduled price of the
+//!    shape it marks. The clips of a colour do not overlap and run in parallel.
 //! 5. The regions of the check whose shapes changed are checked again; the others keep their
 //!    violations. Every violation adds `history_step` to the history of its place.
 //!
@@ -190,6 +192,15 @@ pub struct RepairIter {
     pub moved: u64,
     /// The iteration ran the end game (clash clips) and not the search.
     pub clash: bool,
+    /// End game: the violations the clips held after the first sweep of their queues, summed.
+    pub clip_first: u64,
+    /// End game: the nets that started empty, summed over the clips.
+    pub clip_empty: u64,
+    /// End game: the nets the clips searched.
+    pub clip_searched: u64,
+    /// End game: the nets that started with their metal and were searched because a violation
+    /// named them.
+    pub clip_named: u64,
 }
 
 /// Why the repair stopped.
@@ -297,6 +308,9 @@ struct RipPlan {
     net: u32,
     /// The net owns a violation of the window, not only metal next to one.
     owns: bool,
+    /// In an end-game clip the net starts empty: it owns a violation or has a shape on the layer
+    /// of one within two widths of it. The others keep their metal until a violation names them.
+    empty: bool,
     /// The shapes of the wires it loses.
     remove_wires: Vec<u32>,
     /// The first shapes of the vias it loses.
@@ -322,8 +336,8 @@ struct RipPlan {
 /// Keeps each net in one window of `plans` (window order) that rips it and drops its plan from the
 /// others. The terminals of a plan are joined or not by the kept metal outside its window, which a
 /// second window of the same colour may rip too; each then leaves the join to the other and the
-/// net opens. A window where the net owns a violation wins over one where it only has metal next
-/// to one, and among equals the first window from `start` on (cyclic), so a net that one window
+/// net opens. A window where the net owns a violation wins over one where it starts empty, and
+/// that over one where it only has metal, and among equals the first window from `start` on (cyclic), so a net that one window
 /// cannot clear is not kept from the others in later iterations. `claimed` is all false and is all
 /// false again on return.
 fn one_window_per_net(plans: &mut [Vec<RipPlan>], claimed: &mut [bool], start: usize) {
@@ -334,13 +348,14 @@ fn one_window_per_net(plans: &mut [Vec<RipPlan>], claimed: &mut [bool], start: u
     let live =
         |p: &RipPlan| !(p.terms.is_empty() && p.inside.is_empty() && p.inside_vias.is_empty());
     let mut keep: Vec<Vec<bool>> = plans.iter().map(|ps| vec![false; ps.len()]).collect();
-    for owns in [true, false] {
+    let rank = |p: &RipPlan| if p.owns { 0 } else { u8::from(!p.empty) + 1 };
+    for r in 0..3u8 {
         for step in 0..n {
             let wi = (start % n + step) % n;
             for (k, p) in plans[wi].iter().enumerate() {
                 if !live(p) {
                     keep[wi][k] = true;
-                } else if p.owns == owns && !claimed[p.net as usize] {
+                } else if rank(p) == r && !claimed[p.net as usize] {
                     claimed[p.net as usize] = true;
                     keep[wi][k] = true;
                 }
@@ -391,11 +406,11 @@ pub(super) struct Phase {
     pub inner: u32,
     /// The factor of the marker prices of a window after every reroute (1 keeps them).
     pub decay: f64,
-    /// The most nets a window rips per violation it holds; 0 is no bound.
-    pub nets: u32,
-    /// The queue starts from an empty clip: the live members have no metal in the marks or the
-    /// clip's checker until each is routed (only the preferred access via of each is reserved in
-    /// the marks), and a state is a candidate for the clip's best only when every member is in.
+    /// The queue starts with the members flagged `Member::empty` out of the clip: they have no
+    /// metal in the marks or the clip's checker until each is routed (only the preferred access
+    /// via of each is reserved in the marks); the other members keep their metal and are routed
+    /// when a violation names them. A state is a candidate for the clip's best only when every
+    /// member is in.
     /// A marker costs a multiple of the scheduled shape price (`marker_at`).
     pub empty: bool,
     /// A clip with no more violations than it started with is written back too, and a state of
@@ -414,13 +429,12 @@ impl Phase {
             centred: false,
             inner: o.inner,
             decay: 1.0,
-            nets: 0,
             empty: false,
             ties: false,
         }
     }
 
-    /// The end game: small clips on the clusters, every net with metal in a clip ripped, every
+    /// The end game: small clips on the clusters, every net with metal in a clip a member, every
     /// reroute kept, marker prices decaying.
     pub(super) fn clash(o: &DetailedOptions) -> Phase {
         Phase {
@@ -430,7 +444,6 @@ impl Phase {
             centred: true,
             inner: o.endgame_inner,
             decay: o.marker_decay,
-            nets: o.endgame_nets,
             empty: true,
             ties: true,
         }
@@ -1129,25 +1142,6 @@ fn next_step(
     Next::Go
 }
 
-/// The distance between two rectangles, 0 when they meet.
-fn rect_gap(a: Rect, b: Rect) -> i64 {
-    let dx = i64::from(a.lo.x.max(b.lo.x)) - i64::from(a.hi.x.min(b.hi.x));
-    let dy = i64::from(a.lo.y.max(b.lo.y)) - i64::from(a.hi.y.min(b.hi.y));
-    dx.max(dy).max(0)
-}
-
-/// Cuts the candidates `(net, owns, distance)` of a clip to the `cap` that own a violation or lie
-/// nearest to one (ties by net), so the work of a clip is bounded by the violations in it. The
-/// owners stay even when they are more than `cap`. A cap of 0 cuts nothing.
-fn cut_nets(cands: &mut Vec<(u32, bool, i64)>, cap: usize) {
-    if cap == 0 || cands.len() <= cap {
-        return;
-    }
-    cands.sort_by_key(|&(n, owns, d)| (!owns, d, n));
-    let owners = cands.iter().filter(|c| c.1).count();
-    cands.truncate(cap.max(owners));
-}
-
 /// A box of `GCell`s: first and last column, first and last row.
 type Box4 = (usize, usize, usize, usize);
 
@@ -1161,20 +1155,6 @@ fn phase_best(totals: &[i128], phase_at: usize) -> u32 {
         }
     }
     best as u32
-}
-
-/// The nets per violation of the clips of iteration `k` of the end game that began at `phase_at`
-/// (`totals` holds the counts up to `k - 1`): doubled for each iteration since the end game's own
-/// fewest.
-fn nets_in_round(o: &DetailedOptions, totals: &[i128], phase_at: usize, k: u32) -> u32 {
-    let stale = (k - 1).saturating_sub(phase_best(totals, phase_at));
-    nets_at(o.endgame_nets, stale)
-}
-
-/// The nets per violation of an end-game clip after `stale` iterations without a new fewest:
-/// `base`, doubled each time, up to 8 times `base`.
-fn nets_at(base: u32, stale: u32) -> u32 {
-    base.saturating_mul(1 << stale.min(3))
 }
 
 /// The price of group `g` in iteration `k`: `start * growth^(k - 1)` pitches, in cost units.
@@ -1191,6 +1171,10 @@ fn prices_at(o: &DetailedOptions, k: u32, endgame: bool) -> Prices {
     p.hop = Prices::hop_of(p.space);
     if endgame {
         p.gap = scheduled(o.gap_cost, o.growth[1], k);
+        // A conflict costs the same whatever its kind (one DRC cost in the reference), so a path
+        // that shorts a net that can be routed again on demand is no dearer than one that stays
+        // at a marker.
+        p.short = p.space;
     }
     p
 }
@@ -1385,7 +1369,36 @@ pub(super) type Routed = Option<(Vec<RoutedWire>, Vec<RoutedVia>, Vec<(u32, Term
 
 /// What a window gives: the routes, the searches, whether it kept the old metal, the failed
 /// searches and the most times one net was routed.
-pub(super) type Window = (Vec<Routed>, u64, bool, u64, u32);
+pub(super) type Window = (Vec<Routed>, u64, bool, u64, u32, ClipStat);
+
+/// What an end-game clip did, for the report: the violations it held after the first sweep of its
+/// queue (the members that start empty routed once), the nets it started empty, the nets it
+/// searched and the nets that kept their metal at the start and were searched because a violation
+/// named them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct ClipStat {
+    pub first: u64,
+    pub empty: u64,
+    pub searched: u64,
+    pub named: u64,
+}
+
+/// The counters of an end-game clip (none for the search).
+fn clip_stat(phase: &Phase, members: &[Member<'_>], tries: &[u32], first: usize) -> ClipStat {
+    if !phase.empty {
+        return ClipStat::default();
+    }
+    ClipStat {
+        first: first as u64,
+        empty: members.iter().filter(|m| m.empty).count() as u64,
+        searched: tries.iter().filter(|&&t| t > 0).count() as u64,
+        named: members
+            .iter()
+            .zip(tries)
+            .filter(|(m, t)| !m.empty && **t > 0)
+            .count() as u64,
+    }
+}
 
 /// The most tries of one plan.
 fn most(tries: &[u32]) -> u32 {
@@ -1700,7 +1713,7 @@ fn route_plans(
 ) -> Window {
     let none: Vec<Routed> = vec![None; plans.len()];
     if plans.is_empty() {
-        return (none, 0, false, 0, 0);
+        return (none, 0, false, 0, 0, ClipStat::default());
     }
     let nl = kit.layers.len();
     let reach = gap(kit) + kit.tech.max_halo();
@@ -1745,7 +1758,7 @@ fn route_plans(
     if graph.too_large {
         // The old metal stays and every plan counts as failed in the iteration (`RTE0040` is
         // raised by the first pass; the repair windows are cut to `repair_window` GCells).
-        return (none, 0, false, plans.len() as u64, 0);
+        return (none, 0, false, plans.len() as u64, 0, ClipStat::default());
     }
     drop(uses);
     let mut terms: Vec<Vec<Term>> = Vec::with_capacity(plans.len());
@@ -1882,6 +1895,7 @@ fn route_plans(
                 lo,
                 hi,
                 margin: (o.repair_margin + w.level) as u16,
+                empty: phase.empty && p.empty,
             }
         })
         .collect();
@@ -1998,6 +2012,9 @@ pub(super) struct Member<'a> {
     pub hi: (u16, u16),
     /// The `GCell`s a search may go beyond that box, inside the window.
     pub margin: u16,
+    /// With an empty-start phase: the net starts out of the clip (see `Phase::empty`); else it is
+    /// in from the start and is routed when a violation names it. Only a live member can be empty.
+    pub empty: bool,
 }
 
 /// The metal, the points and the changed flags of the members of a window at one moment.
@@ -2133,10 +2150,10 @@ fn mark_others(
     }
 }
 
-/// The members whose metal is an obstacle of the others at the start of a queue: all, but with an
-/// empty start the live ones, which have none until each is routed.
-fn initial_placed(phase: &Phase, live: &[bool]) -> Vec<bool> {
-    live.iter().map(|&l| !phase.empty || !l).collect()
+/// The members whose metal is an obstacle of the others at the start of a queue: all, but the
+/// ones that start empty, which have none until each is routed.
+fn initial_placed(empty: &[bool], live: &[bool]) -> Vec<bool> {
+    empty.iter().zip(live).map(|(&e, &l)| !(e && l)).collect()
 }
 
 /// The per-net queue of a window; see [`route_plans`]. `members` are the nets with metal in the
@@ -2191,7 +2208,7 @@ pub(super) fn run_queue(
     let mut kept_acc: Vec<Vec<u32>> = vec![Vec::new(); members.len()];
     for (k, (p, &id)) in members.iter().zip(&ids).enumerate() {
         let first = shapes.len() as u32;
-        if phase.empty && live[k] {
+        if p.empty && live[k] {
             let mut rest = p.vias.clone();
             let mut acc: Vec<RoutedVia> = Vec::new();
             for (_, t) in &p.access {
@@ -2213,7 +2230,7 @@ pub(super) fn run_queue(
     }
     let Ok((mut local, _)) = Engine::build_in(tech, shapes, scope, Some(grown(w.rect, reach)))
     else {
-        return (none, 0, false, 0, 0);
+        return (none, 0, false, 0, 0, ClipStat::default());
     };
     let before = local.check_region(area);
     let equal_ok = phase.ties;
@@ -2227,7 +2244,7 @@ pub(super) fn run_queue(
         true
     };
     if before.is_empty() {
-        return (none, 0, false, 0, 0);
+        return (none, 0, false, 0, 0, ClipStat::default());
     }
     if !all {
         // The first pass has no markers yet: the violations of the routes are the first.
@@ -2272,7 +2289,11 @@ pub(super) fn run_queue(
             .iter()
             .any(|v| v.owners.contains(&Some(Owner::Net(ids[i]))) && w.rect.contains(v.rect.lo))
     };
-    let mut order: Vec<usize> = (0..members.len()).filter(|&i| live[i]).collect();
+    // With an empty start the queue holds the members that start empty; the others come when a
+    // violation names them.
+    let mut order: Vec<usize> = (0..members.len())
+        .filter(|&i| live[i] && (!phase.empty || members[i].empty))
+        .collect();
     order.sort_by_key(|&i| (!owns_inside(i), distance(i), i));
     if !all {
         // The owners of a violation of the window.
@@ -2289,13 +2310,13 @@ pub(super) fn run_queue(
     let mut present = vec![true; members.len()];
     if phase.empty {
         let floor = (kit.xs[1] - kit.xs[0]) / 4;
-        for i in (0..members.len()).filter(|&i| live[i]) {
+        for i in (0..members.len()).filter(|&i| live[i] && members[i].empty) {
             let (_, _) = edit_with_parts(&mut local, &mine[i], &[], floor, area);
             mine[i] = Vec::new();
             present[i] = false;
         }
         if !compact(&mut local) {
-            return (none, 0, false, 0, 0);
+            return (none, 0, false, 0, 0, ClipStat::default());
         }
         viol = local.check_region(area);
     }
@@ -2306,7 +2327,7 @@ pub(super) fn run_queue(
     let mut queue: std::collections::VecDeque<usize> = order.into_iter().collect();
     let mut tries = vec![0u32; members.len()];
     // The members whose metal is an obstacle of the others: all, unless the clip starts empty.
-    let mut placed = initial_placed(phase, live);
+    let mut placed = initial_placed(&members.iter().map(|m| m.empty).collect::<Vec<_>>(), live);
     let mut current: Vec<(Vec<RoutedWire>, Vec<RoutedVia>)> = members
         .iter()
         .map(|p| {
@@ -2323,7 +2344,15 @@ pub(super) fn run_queue(
     let mut best: Best<Snap> = Best::new(before.len(), equal_ok);
     let mut searches = 0u64;
     let mut failed = 0u64;
+    // The violations after the first sweep: when every member that was in the queue at the start
+    // has had its turn once.
+    let mut first: Option<usize> = None;
+    let mut sweep_left = queue.len();
     while let Some(i) = queue.pop_front() {
+        if sweep_left == 0 && first.is_none() {
+            first = Some(viol.len());
+        }
+        sweep_left = sweep_left.saturating_sub(1);
         queued[i] = false;
         if tries[i] >= limit {
             continue;
@@ -2416,7 +2445,14 @@ pub(super) fn run_queue(
                     mine[i] = n;
                     present[i] = true;
                     if !compact(&mut local) {
-                        return (none, searches, true, failed, most(&tries));
+                        return (
+                            none,
+                            searches,
+                            true,
+                            failed,
+                            most(&tries),
+                            ClipStat::default(),
+                        );
                     }
                     viol = local.check_region(area);
                     if keep && present.iter().all(|&b| b) {
@@ -2504,7 +2540,14 @@ pub(super) fn run_queue(
             &compact,
         ) else {
             // The engine is in an unknown state: the window gives no result.
-            return (none, searches, true, failed, most(&tries));
+            return (
+                none,
+                searches,
+                true,
+                failed,
+                most(&tries),
+                ClipStat::default(),
+            );
         };
         // The violations at the new metal are more markers for the later searches, kept or not.
         let mut fresh: Vec<Marker> = Vec::new();
@@ -2574,7 +2617,14 @@ pub(super) fn run_queue(
     }
     if keep {
         let Some((bc, ba, bch)) = best.snap else {
-            return (none, searches, true, failed, most(&tries));
+            return (
+                none,
+                searches,
+                true,
+                failed,
+                most(&tries),
+                ClipStat::default(),
+            );
         };
         // The engine holds the last state: put the best one in before the check.
         let floor = (kit.xs[1] - kit.xs[0]) / 4;
@@ -2586,13 +2636,21 @@ pub(super) fn run_queue(
             let (n, _) = edit_with_parts(&mut local, &mine[i], &news, floor, area);
             mine[i] = n;
             if !compact(&mut local) {
-                return (none, searches, true, failed, most(&tries));
+                return (
+                    none,
+                    searches,
+                    true,
+                    failed,
+                    most(&tries),
+                    ClipStat::default(),
+                );
             }
         }
         (current, access, changed) = (bc, ba, bch);
     }
+    let stat = clip_stat(phase, members, &tries, first.unwrap_or(viol.len()));
     if !written_back(local.check_region(area).len(), before.len(), equal_ok) {
-        return (none, searches, true, failed, most(&tries));
+        return (none, searches, true, failed, most(&tries), stat);
     }
     let out: Vec<Routed> = current
         .into_iter()
@@ -2600,7 +2658,7 @@ pub(super) fn run_queue(
         .zip(access)
         .map(|((c, ch), a)| ch.then_some((c.0, c.1, a)))
         .collect();
-    (out, searches, false, failed, most(&tries))
+    (out, searches, false, failed, most(&tries), stat)
 }
 
 /// The check and reroute loop of a first-pass window: the pieces just routed are the members of
@@ -2670,6 +2728,7 @@ pub(super) fn first_pass_queue(
             lo: p.lo,
             hi: p.hi,
             margin: o.margin as u16,
+            empty: false,
         });
         w0 = we;
         v0 = ve;
@@ -2700,7 +2759,7 @@ pub(super) fn first_pass_queue(
         colour: w.colour,
         viols: Vec::new(),
     };
-    let (news, searches, kept_old, _, most_tries) = run_queue(
+    let (news, searches, kept_old, _, most_tries, _) = run_queue(
         kit,
         input,
         o,
@@ -2744,8 +2803,24 @@ pub(super) fn first_pass_queue(
     out.ends = ends;
 }
 
-/// The nets a window rips up: those that own one of its violations, and at level 1 also those
-/// with metal next to one. By net index, sorted.
+/// The distance in widths from a marker within which a net that has a shape on the marker's
+/// layer starts empty in an end-game clip (the reference detailed router rips the nets with a
+/// shape within two widths of the marker box first).
+const EMPTY_WIDTHS: i32 = 2;
+
+/// Whether routing layer `l` of the kit is the layer `layer` of a marker or a metal next to it
+/// (a marker on a cut layer belongs to the metals above and below).
+fn near_layer(kit: &Kit<'_>, l: usize, layer: u16) -> bool {
+    kit.layers[l].lib == layer
+        || kit.pairs.get(l).is_some_and(|p| p.cut_lib == layer)
+        || (l > 0 && kit.pairs[l - 1].cut_lib == layer)
+}
+
+/// The nets a window rips up, as (net, owns a violation of the window, starts empty). In the
+/// search: those that own one of its violations, and at level 1 also those with metal next to
+/// one. In an end-game clip (`Scope::All`): every net with metal in the clip, and of those the
+/// owners and the nets with a shape on the layer of a violation within `EMPTY_WIDTHS` widths of
+/// it start empty. By net index, sorted.
 fn ripped_of(
     kit: &Kit<'_>,
     engine: &Engine,
@@ -2753,8 +2828,7 @@ fn ripped_of(
     viols: &[Violation],
     index_of: &impl Fn(u32) -> Option<u32>,
     scope: Scope,
-    cap: usize,
-) -> Vec<(u32, bool)> {
+) -> Vec<(u32, bool, bool)> {
     let mut nets: Vec<u32> = Vec::new();
     let add = |o: Owner, nets: &mut Vec<u32>| {
         if let Owner::Net(id) = o
@@ -2772,38 +2846,28 @@ fn ripped_of(
     owners.sort_unstable();
     owners.dedup();
     let metal = |l: &super::graph::LayerInfo| l.lib;
+    let mut empty: Vec<u32> = Vec::new();
     if scope == Scope::All {
-        // Every net with metal in the window, cut to the nearest `cap` before any plan walks
-        // its metal, so a net with a long wire list costs only when it is kept.
-        let here: Vec<Rect> = w.viols.iter().map(|&v| viols[v as usize].rect).collect();
-        let mut near: BTreeMap<u32, i64> = BTreeMap::new();
         for info in &kit.layers {
-            for (p, _, piece) in engine.maxrects(metal(info), w.rect) {
-                if let Owner::Net(id) = engine.polys[p as usize].owner
-                    && let Some(k) = index_of(id)
-                {
-                    let d = here
-                        .iter()
-                        .map(|r| rect_gap(*r, piece.rect))
-                        .min()
-                        .unwrap_or(0);
-                    let e = near.entry(k).or_insert(d);
-                    *e = (*e).min(d);
+            for (p, _, _) in engine.maxrects(metal(info), w.rect) {
+                add(engine.polys[p as usize].owner, &mut nets);
+            }
+        }
+        empty.clone_from(&owners);
+        for &v in &w.viols {
+            let x = viols[v as usize];
+            for (l, info) in kit.layers.iter().enumerate() {
+                if !near_layer(kit, l, x.layer) {
+                    continue;
+                }
+                let q = grown(x.rect, EMPTY_WIDTHS * info.width);
+                for (p, _, _) in engine.maxrects(metal(info), q) {
+                    add(engine.polys[p as usize].owner, &mut empty);
                 }
             }
         }
-        let mut cands: Vec<(u32, bool, i64)> = near
-            .into_iter()
-            .map(|(n, d)| (n, owners.binary_search(&n).is_ok(), d))
-            .collect();
-        // Owners always count, wherever their metal lies.
-        for &n in &owners {
-            if !cands.iter().any(|c| c.0 == n) {
-                cands.push((n, true, 0));
-            }
-        }
-        cut_nets(&mut cands, cap);
-        nets.extend(cands.into_iter().map(|c| c.0));
+        empty.sort_unstable();
+        empty.dedup();
     }
     if w.level >= 1 {
         for &v in &w.viols {
@@ -2811,10 +2875,7 @@ fn ripped_of(
             let reach = kit.tech.max_spacing(usize::from(x.layer));
             let q = grown(x.rect, reach);
             for (l, info) in kit.layers.iter().enumerate() {
-                let near = info.lib == x.layer
-                    || kit.pairs.get(l).is_some_and(|p| p.cut_lib == x.layer)
-                    || (l > 0 && kit.pairs[l - 1].cut_lib == x.layer);
-                if !near {
+                if !near_layer(kit, l, x.layer) {
                     continue;
                 }
                 for (p, _, _) in engine.maxrects(metal(info), q) {
@@ -2826,7 +2887,13 @@ fn ripped_of(
     nets.sort_unstable();
     nets.dedup();
     nets.into_iter()
-        .map(|n| (n, owners.binary_search(&n).is_ok()))
+        .map(|n| {
+            (
+                n,
+                owners.binary_search(&n).is_ok(),
+                empty.binary_search(&n).is_ok(),
+            )
+        })
         .collect()
 }
 
@@ -2947,12 +3014,6 @@ impl Repair<'_> {
             let clash = phase.centred;
             // The iteration the prices come from: an end game starts them again from the base.
             let pk = if clash { k - phase_k } else { k };
-            if clash {
-                // The share of nets a clip rips grows with the iterations that gave no new
-                // fewest, so a state the bound froze gets wider clips (still in proportion to the
-                // violations) before the end game fades out.
-                phase.nets = nets_in_round(o, &totals, phase_at, k);
-            }
             let viols: &[Violation] = &cur.list;
             if viols.is_empty() {
                 report.stop = RepairStop::Clean;
@@ -3008,13 +3069,12 @@ impl Repair<'_> {
                     phases.map("rip", &mine, |_, &w| {
                         job.check()?;
                         let w = &wins[w as usize];
-                        let cap = phase.nets as usize * w.viols.len();
-                        let nets = ripped_of(kit, e, w, viols, &index_of, phase.scope, cap);
+                        let nets = ripped_of(kit, e, w, viols, &index_of, phase.scope);
                         let mut v: Vec<RipPlan> = nets
                             .into_iter()
-                            .filter_map(|(n, owns)| {
+                            .filter_map(|(n, owns, empty)| {
                                 plan_of(kit, input, &pins, &st[n as usize], n, w.rect)
-                                    .map(|p| RipPlan { owns, ..p })
+                                    .map(|p| RipPlan { owns, empty, ..p })
                             })
                             .collect();
                         let hp = |p: &RipPlan| {
@@ -3158,11 +3218,15 @@ impl Repair<'_> {
                     let mut new_ids: Vec<u32> = Vec::new();
                     let mut add: Vec<Shape> = Vec::new();
                     let mut what: Vec<Landed> = Vec::new();
-                    for (ps, (routed, _, kept, failed, most)) in plans.iter().zip(&outs) {
+                    for (ps, (routed, _, kept, failed, most, clip)) in plans.iter().zip(&outs) {
                         if *kept {
                             stat.kept += 1;
                         }
                         stat.failed += failed;
+                        stat.clip_first += clip.first;
+                        stat.clip_empty += clip.empty;
+                        stat.clip_searched += clip.searched;
+                        stat.clip_named += clip.named;
                         stat.most_tries = stat.most_tries.max(*most);
                         for (p, r) in ps.iter().zip(routed) {
                             if p.terms.is_empty() && p.inside.is_empty() && p.inside_vias.is_empty()
@@ -3281,6 +3345,10 @@ impl Repair<'_> {
             it.most_tries = stat.most_tries;
             it.moved = stat.moved;
             it.clash = clash;
+            it.clip_first = stat.clip_first;
+            it.clip_empty = stat.clip_empty;
+            it.clip_searched = stat.clip_searched;
+            it.clip_named = stat.clip_named;
             let total = it.violations;
             report.iterations.push(it);
             totals.push(i128::from(total));
@@ -4503,7 +4571,6 @@ mod tests {
             endgame_fraction: 0.1,
             endgame_window: 3,
             endgame_inner: 8,
-            endgame_nets: 10,
             endgame_rounds: 4,
             endgame_fade: 0.02,
             marker_decay: 0.95,
@@ -4923,7 +4990,6 @@ mod endgame_tests {
             endgame_fraction: 0.10,
             endgame_window: 3,
             endgame_inner: 8,
-            endgame_nets: 10,
             endgame_rounds: 4,
             endgame_fade: 0.02,
             marker_decay: 0.5,
@@ -5077,10 +5143,6 @@ mod endgame_tests {
         assert_eq!(next_step(&o, &c, &flat[..8], 3, 1, 3, 7), Next::Go);
         // The first of equal counts, and never a state before the phase.
         assert_eq!(phase_best(&[5, 9, 9, 9], 1), 1);
-        // The bound of the next iteration follows the end game's own fewest.
-        assert_eq!(nets_in_round(&o, &t, 3, 7), o.endgame_nets);
-        assert_eq!(nets_in_round(&o, &flat, 3, 9), 8 * o.endgame_nets);
-        assert_eq!(nets_in_round(&o, &flat[..5], 3, 5), o.endgame_nets);
     }
 
     #[test]
@@ -5105,30 +5167,6 @@ mod endgame_tests {
             next_step(&o, &c, &[100, 90, 80, 80, 80, 80, 80], 0, 2, 0, 6),
             Next::Stop(RepairStop::Faded)
         );
-    }
-
-    #[test]
-    fn a_clip_rips_the_owners_and_the_nearest_nets_up_to_its_bound() {
-        let mut v = vec![
-            (1, false, 900),
-            (2, false, 100),
-            (3, true, 5_000),
-            (4, false, 300),
-            (5, false, 100),
-        ];
-        cut_nets(&mut v, 3);
-        // The owner first, then the nearest, ties by net; the far ones are not ripped.
-        assert_eq!(v.iter().map(|c| c.0).collect::<Vec<_>>(), [3, 2, 5]);
-        // Owners are never cut, even above the bound.
-        let mut v = vec![(1, true, 0), (2, true, 50), (3, false, 20)];
-        cut_nets(&mut v, 1);
-        assert_eq!(v.iter().map(|c| c.0).collect::<Vec<_>>(), [1, 2]);
-        // Under the bound, or with no bound, nothing changes, order included.
-        let mut v = vec![(9, false, 500), (8, false, 100)];
-        cut_nets(&mut v, 5);
-        assert_eq!(v.iter().map(|c| c.0).collect::<Vec<_>>(), [9, 8]);
-        cut_nets(&mut v, 0);
-        assert_eq!(v.iter().map(|c| c.0).collect::<Vec<_>>(), [9, 8]);
     }
 
     #[test]
@@ -5220,14 +5258,11 @@ mod endgame_tests {
         let o = options(true);
         assert!(Phase::clash(&o).empty);
         assert!(!Phase::search(&o).empty);
-        // Live members are not placed at an empty start; a member that is not live always is.
+        // Members that start empty are not placed; the others, and a member that is not live,
+        // always are.
         assert_eq!(
-            initial_placed(&Phase::clash(&o), &[true, false]),
-            [false, true]
-        );
-        assert_eq!(
-            initial_placed(&Phase::search(&o), &[true, false]),
-            [true, true]
+            initial_placed(&[true, true, false], &[true, false, true]),
+            [false, true, true]
         );
     }
 
@@ -5370,14 +5405,16 @@ mod queue_tests {
 
     use sc_core::geom::{Point, Rect};
     use sc_db::library::{Direction, Layer, LayerKind, LayerRules};
-    use sc_drc::{Class, Engine, Owner, Scope, Shape, Tech};
+    use sc_drc::{Class, Engine, Owner, Rule, Scope, Shape, Tech, Violation};
 
     use super::super::graph::{Kit, LayerInfo, LayerUse, PairVia, WindowGraph};
     use super::super::window::{Prices, Router, Search, Term, mark_engine};
     use super::super::{
         DetailedInput, DetailedNet, DetailedOptions, RoutedVia, RoutedWire, Terminal,
     };
-    use super::{Member, Phase, RWin, Routed, Window, grown, run_queue, shapes_of};
+    use super::{
+        Member, Phase, RWin, Routed, Scope as Rip, Window, grown, ripped_of, run_queue, shapes_of,
+    };
     use crate::access::{AccessVia, Piece};
 
     type Metal = (Vec<RoutedWire>, Vec<RoutedVia>);
@@ -5514,11 +5551,29 @@ mod queue_tests {
 
     /// Runs the queue of a clip over `specs` with the fixed shapes `fixed`, counting over `area`.
     fn clip(specs: &[Spec], fixed: &[Shape], phase: &Phase, area: Rect) -> Clip {
-        clip_in(specs, fixed, phase, area, rect(0, 0, 4000, 1200))
+        clip_in(specs, fixed, phase, area, rect(0, 0, 4000, 1200), &[])
+    }
+
+    /// The same, where `empties` says per net whether it starts empty (a net past its end does).
+    fn clip_empty(
+        specs: &[Spec],
+        fixed: &[Shape],
+        phase: &Phase,
+        area: Rect,
+        empties: &[bool],
+    ) -> Clip {
+        clip_in(specs, fixed, phase, area, rect(0, 0, 4000, 1200), empties)
     }
 
     /// The same with the clip's own rectangle `win_rect`.
-    fn clip_in(specs: &[Spec], fixed: &[Shape], phase: &Phase, area: Rect, win_rect: Rect) -> Clip {
+    fn clip_in(
+        specs: &[Spec],
+        fixed: &[Shape],
+        phase: &Phase,
+        area: Rect,
+        win_rect: Rect,
+        empties: &[bool],
+    ) -> Clip {
         let tech = Arc::new(tech());
         let xs = [0, 2000, 4000];
         let ys = [0, 1200];
@@ -5636,6 +5691,7 @@ mod queue_tests {
                 lo: (0, 0),
                 hi: (1, 0),
                 margin: 0,
+                empty: phase.empty && empties.get(k).copied().unwrap_or(true),
             })
             .collect();
         let live = vec![true; members.len()];
@@ -5753,6 +5809,141 @@ mod queue_tests {
         assert!(c.out.0.iter().all(Option::is_none));
         assert_eq!(c.before, c.now);
     }
+
+    #[test]
+    fn a_blocker_with_its_metal_is_routed_when_the_victims_new_route_shorts_it_and_the_clip_ends_clean()
+     {
+        let (specs, fixed) = boxed();
+        let area = rect(0, 0, 4000, 1200);
+        let o = options();
+        let phase = Phase {
+            ties: false,
+            ..Phase::clash(&o)
+        };
+        // Only the victim starts empty; the blocker owns no violation and keeps its metal.
+        let c = clip_empty(&specs, &fixed, &phase, area, &[true, false]);
+        assert_eq!(c.before, 1);
+        assert!(!c.out.2, "the clip was refused");
+        assert_eq!(c.now, 0, "the clip ends clean");
+        assert!(c.out.0[0].is_some(), "the victim did not move");
+        assert!(c.out.0[1].is_some(), "the blocker was not routed");
+        // The victim is searched first, its new route shorts the blocker, which is named and
+        // searched once; the victim's own count of tries stays one.
+        let s = c.out.5;
+        assert_eq!(
+            (s.empty, s.searched, s.named),
+            (1, 2, 1),
+            "the blocker is named, not started"
+        );
+    }
+
+    #[test]
+    fn a_net_nothing_names_keeps_its_metal_and_is_never_searched() {
+        let (mut specs, fixed) = boxed();
+        // A net far from the marker and from the routes of the others.
+        specs.push(Spec {
+            net: 3,
+            terms: vec![t(3700, 1100, 0), t(3900, 1100, 0)],
+            wires: vec![h(0, 3700, 3900, 1100)],
+            vias: Vec::new(),
+            blind: false,
+        });
+        let area = rect(0, 0, 4000, 1200);
+        let o = options();
+        let phase = Phase {
+            ties: false,
+            ..Phase::clash(&o)
+        };
+        let c = clip_empty(&specs, &fixed, &phase, area, &[true, false, false]);
+        assert_eq!(c.now, 0);
+        assert!(c.out.0[0].is_some() && c.out.0[1].is_some());
+        assert!(c.out.0[2].is_none(), "the far net kept its metal");
+        assert_eq!(c.after[2], (specs[2].wires.clone(), specs[2].vias.clone()));
+        let s = c.out.5;
+        assert_eq!((s.empty, s.searched, s.named), (1, 2, 1), "{s:?}");
+    }
+
+    #[test]
+    fn the_clip_starts_empty_with_the_owners_and_the_nets_within_two_widths_on_the_marker_layer() {
+        let tech = Arc::new(tech());
+        let xs = [0, 2000, 4000];
+        let ys = [0, 1200];
+        let layer = |lib, horizontal| LayerInfo {
+            lib,
+            horizontal,
+            width: 100,
+            tracks: (0..100).map(|k| 100 + 200 * k).collect(),
+            need: 0,
+            along_pitch: 200,
+            wrong_way: false,
+        };
+        let kit = Kit {
+            layers: vec![layer(0, true), layer(2, false)],
+            pairs: vec![PairVia {
+                via: 0,
+                cut_lib: 1,
+                bottom: rect(-50, -50, 50, 50),
+                cut: rect(-30, -30, 30, 30),
+                top: rect(-50, -50, 50, 50),
+            }],
+            xs: &xs,
+            ys: &ys,
+            pitch: 200,
+            tech: &tech,
+            ends: false,
+            hops: false,
+            ww: super::super::graph::WrongWay::default(),
+            extent: 0,
+        };
+        let on = |layer, net, r| Shape {
+            layer,
+            owner: Owner::Net(net),
+            rect: r,
+            class: Class::Routed,
+        };
+        // The marker (a short of nets 1 and 2) is at x 1000..1100, y 500..600 on layer 0.
+        let shapes = vec![
+            on(0, 1, rect(0, 500, 1050, 600)),
+            on(0, 2, rect(1050, 400, 1100, 700)),
+            // 200 from the marker: two widths, near.
+            on(0, 3, rect(1300, 500, 1800, 600)),
+            // 400 from it: far.
+            on(0, 4, rect(1500, 500, 2000, 600)),
+            // On the layer above, right over the marker: a member, not near.
+            on(2, 5, rect(1000, 0, 1100, 1200)),
+        ];
+        let (e, _) = Engine::build(Arc::clone(&tech), shapes, Scope::Routed).unwrap();
+        let viols = vec![Violation {
+            layer: 0,
+            rect: rect(1000, 500, 1100, 600),
+            rule: Rule::Short,
+            owners: [Some(Owner::Net(1)), Some(Owner::Net(2))],
+        }];
+        let w = RWin {
+            lo: (0, 0),
+            hi: (1, 0),
+            rect: rect(0, 0, 4000, 1200),
+            level: 0,
+            colour: 0,
+            viols: vec![0],
+        };
+        let index_of = |id: u32| Some(id);
+        let got = ripped_of(&kit, &e, &w, &viols, &index_of, Rip::All);
+        assert_eq!(
+            got,
+            [
+                (1, true, true),
+                (2, true, true),
+                (3, false, true),
+                (4, false, false),
+                (5, false, false)
+            ]
+        );
+        // The search rips the owners only.
+        let got = ripped_of(&kit, &e, &w, &viols, &index_of, Rip::Owners);
+        assert_eq!(got, [(1, true, false), (2, true, false)]);
+    }
+
     /// A fixed shape that every route of the victim meets, so that it cannot be cleared.
     fn wall(x0: i32, x1: i32) -> Shape {
         Shape {
@@ -5973,7 +6164,7 @@ mod queue_tests {
         };
         let win = rect(100, 0, 4000, 1200);
         let grown_area = rect(0, 0, 4000, 1200);
-        let c = clip_in(&[a], &[z], &phase, grown_area, win);
+        let c = clip_in(&[a], &[z], &phase, grown_area, win, &[]);
         assert_eq!((c.before, c.now), (1, 0));
         assert!(c.out.1 > 0 && !c.out.2, "{:?}", (c.out.1, c.out.2));
         let a = Spec {
@@ -5983,7 +6174,7 @@ mod queue_tests {
             vias: Vec::new(),
             blind: false,
         };
-        let c = clip_in(&[a], &[z], &phase, win, win);
+        let c = clip_in(&[a], &[z], &phase, win, win, &[]);
         assert_eq!(c.out.1, 0, "a clip with no violation of its own searched");
     }
 }

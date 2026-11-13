@@ -732,7 +732,6 @@ params = { }
             endgame_fraction: knobs.endgame_fraction,
             endgame_window: clamp(knobs.endgame_window),
             endgame_inner: clamp(knobs.endgame_inner),
-            endgame_nets: clamp(knobs.endgame_nets),
             endgame_rounds: clamp(knobs.endgame_rounds),
             endgame_fade: knobs.endgame_fade,
             marker_decay: knobs.marker_decay,
@@ -856,6 +855,10 @@ params = { }
                     ("route.detailed.repair.ripped", it.ripped),
                     ("route.detailed.repair.failed", it.failed),
                     ("route.detailed.repair.kept", it.kept),
+                    ("route.detailed.repair.clip_first", it.clip_first),
+                    ("route.detailed.repair.clip_empty", it.clip_empty),
+                    ("route.detailed.repair.clip_searched", it.clip_searched),
+                    ("route.detailed.repair.clip_named", it.clip_named),
                     ("route.detailed.repair.wire_dbu", it.wire_dbu),
                     ("route.detailed.repair.vias", it.vias),
                 ] {

@@ -119,7 +119,6 @@ fn options() -> DetailedOptions {
         endgame_fraction: 0.10,
         endgame_window: 3,
         endgame_inner: 8,
-        endgame_nets: 10,
         endgame_rounds: 4,
         endgame_fade: 0.02,
         marker_decay: 0.95,
@@ -2298,7 +2297,7 @@ fn the_end_game_clears_a_short_the_first_pass_left() {
 }
 
 #[test]
-fn a_bound_that_cuts_rips_fewer_nets_gives_no_open_and_is_the_same_at_any_thread_count() {
+fn the_end_game_queue_gives_no_open_and_is_the_same_at_any_thread_count() {
     let (i, t) = scatter();
     let e = store_of(t.clone(), Vec::new());
     let base = endgame(DetailedOptions {
@@ -2308,28 +2307,17 @@ fn a_bound_that_cuts_rips_fewer_nets_gives_no_open_and_is_the_same_at_any_thread
         wrong_way_factor: 3,
         ..cheap(4)
     });
-    let ripped = |o: &DetailedOptions| -> u64 {
-        pass(&i, &e, o)
-            .repair
-            .iterations
-            .iter()
-            .filter(|x| x.clash)
-            .map(|x| x.ripped)
-            .sum()
-    };
-    let wide = DetailedOptions {
-        endgame_nets: 1000,
-        ..base
-    };
-    let tight = DetailedOptions {
-        endgame_nets: 1,
-        ..base
-    };
-    let (many, few) = (ripped(&wide), ripped(&tight));
-    assert!(few > 0 && few < many, "{few} {many}");
+    let ran: u64 = pass(&i, &e, &base)
+        .repair
+        .iterations
+        .iter()
+        .filter(|x| x.clash)
+        .map(|x| x.ripped)
+        .sum();
+    assert!(ran > 0, "the end game ran");
     let at = |threads| {
         sc_kernel::run_at(threads, || {
-            let x = pass(&i, &e, &tight);
+            let x = pass(&i, &e, &base);
             (x.routes, x.opens, x.repair.iterations)
         })
         .unwrap()

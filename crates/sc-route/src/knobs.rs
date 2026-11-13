@@ -286,11 +286,6 @@ sc_api::knobs! {
         endgame_window: i64 = 5, range(1, 1000), proposed, experimental, semantic;
         /// The most times a net of an end-game clip is ripped up and routed again. Proposed: our own value.
         endgame_inner: i64 = 8, range(1, 1000), proposed, experimental, semantic;
-        /// The most nets one end-game clip rips per violation it holds, the owners of the
-        /// violations first and then the nets nearest to one; it doubles with each iteration without
-        /// a new fewest, up to 8 times. Bounds the work of a round by the
-        /// violations left, not by the design. Proposed: our own value.
-        endgame_nets: i64 = 10, range(2, 1000), proposed, experimental, semantic;
         /// The end game stops when its fewest violations fell by less than `endgame_fade` of
         /// themselves over the last `endgame_rounds` iterations (the gradient has faded). Proposed:
         /// our own value.
