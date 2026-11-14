@@ -94,7 +94,14 @@ fn contract_and_knobs() {
     assert_eq!(m.invalidates, [Fact::Netlist]);
     assert_eq!(
         m.knobs,
-        ["synth", "hier", "equiv.resets", "equiv.clock", "check", "sat"]
+        [
+            "synth",
+            "hier",
+            "equiv.resets",
+            "equiv.clock",
+            "check",
+            "sat"
+        ]
     );
     assert_eq!(m.kind, CommandKind::Mutation);
     assert!(m.undoable && m.cancellable);

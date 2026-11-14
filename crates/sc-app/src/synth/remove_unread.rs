@@ -174,6 +174,10 @@ command = "synth.remove_unread"
         )
     }
 
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one command: the hold step, the removal and the counts"
+    )]
     fn run(&self, ctx: &mut Ctx, p: RemoveUnreadParams) -> Result<UnreadRemoval, Diagnostic> {
         ctx.env.job.check()?;
         let snap = ctx.db.snapshot();
