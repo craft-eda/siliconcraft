@@ -25,6 +25,7 @@ fn lib() -> CellLib {
                 pin("TE", Dir::In),
                 pin("GCLK", Dir::Out),
             ],
+            inouts: Vec::new(),
             clock_gate: Some(GatePins {
                 clock: "CLK".to_owned(),
                 enable: "EN".to_owned(),
@@ -39,6 +40,7 @@ fn lib() -> CellLib {
                 pin("GATE", Dir::In),
                 pin("GCLK", Dir::Out),
             ],
+            inouts: Vec::new(),
             clock_gate: Some(GatePins {
                 clock: "CLK".to_owned(),
                 enable: "GATE".to_owned(),

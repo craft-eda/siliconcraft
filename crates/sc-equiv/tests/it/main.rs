@@ -10,6 +10,7 @@ mod hold_run;
 mod miter;
 mod mutation_run;
 mod net_run;
+mod net_wires;
 mod ric3_run;
 mod run;
 

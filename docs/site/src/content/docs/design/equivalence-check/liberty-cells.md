@@ -7,7 +7,7 @@ A Liberty library gives the check three facts about a cell: the direction of eac
 
 ## Pin directions
 
-`CellInfo::pins` lists the `input` and `output` pins of a cell in file order. A bus is listed under the name of the bus, with its own direction or that of its first member that has one. A pin with another direction (`inout`, `internal`) is not listed, because the model has only the two. Gold takes the pin directions of a cell from the library; impl takes them from the ports of the `library` module of the Word IR text. Two paired instances of one cell that disagree on the direction of a pin are refused with `EQV0335`, instead of reporting the pin as present on one side only (`EQV0323`).
+`CellInfo::pins` lists the `input` and `output` pins of a cell in file order. A bus is listed under the name of the bus, with its own direction or that of its first member that has one. An `inout` pin is not listed there but in `CellInfo::inouts`: it is a wire pin of a cell without a function ([Wires](/design/equivalence-check/wires/)). A pin with another direction (`internal`) is not listed, because the model has only the two. Gold takes the pin directions of a cell from the library; impl takes them from the ports of the `library` module of the Word IR text. Two paired instances of one cell that disagree on the direction of a pin are refused with `EQV0335`, instead of reporting the pin as present on one side only (`EQV0323`).
 
 ## Library clock gates
 

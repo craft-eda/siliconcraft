@@ -161,6 +161,10 @@ pub const EQV0193: Code = Code::warning("EQV0193");
 pub const EQV0195: Code = Code::error("EQV0195");
 /// A connection of a library cell instance of the gold RTL has another width than its pin.
 pub const EQV0196: Code = Code::error("EQV0196");
+/// Logic reads or drives an `inout` port of the gold RTL.
+pub const EQV0197: Code = Code::error("EQV0197");
+/// A connection of an `inout` port or pin is not made of bits of `inout` ports.
+pub const EQV0198: Code = Code::error("EQV0198");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -793,6 +797,28 @@ pub const CODES: &[CodeInfo] = &[
                       pin or bus to an expression of another width than the pin or bus has in \
                       the Liberty library. The mapping does not extend or truncate. The \
                       message names the instance, the pin and both widths. Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0197,
+        summary: "logic on an inout port",
+        explanation: "An expression of the gold RTL reads or drives an `inout` port of its \
+                      module: a continuous assignment, a procedural block, an input of an \
+                      instance of a module or an output of one. An `inout` port is a wire: it \
+                      joins `inout` ports of modules and `inout` pins of library cells, the \
+                      output pin of a library cell drives it and the input pins of library \
+                      cells read it (the attach model of FIRRTL). Anything else makes the \
+                      port a tri-state bus, which the mapping does not read. The message \
+                      names the port. Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0198,
+        summary: "inout connection not made of inout ports",
+        explanation: "An `inout` port of an instance, or an `inout` pin of a library cell, is \
+                      connected to an expression that is not made of bits of `inout` ports \
+                      of the module (a local net, a variable, a constant), or a pin of a \
+                      library cell that reads or drives a wire is connected to wire bits and \
+                      to other bits. The mapping reads a wire only through `inout` ports. \
+                      The message names the instance and the pin or port. Severity: error.",
     },
     CodeInfo {
         code: EQV0192,

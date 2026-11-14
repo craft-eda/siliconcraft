@@ -989,6 +989,7 @@ fn two_instances_with_one_name_are_eqv0332() {
         modules: vec![top, sub],
         top: ModuleId(0),
         side_conditions: Vec::new(),
+        wires: std::collections::BTreeMap::new(),
     })
     .unwrap_err();
     assert_eq!(e.len(), 1);

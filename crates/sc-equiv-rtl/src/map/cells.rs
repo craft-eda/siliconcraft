@@ -12,7 +12,9 @@
 //!   is connected reads its expression, each output pin that is connected is driven by a fresh
 //!   signal (the pieces of the lvalue are driven from slices of it). A pin that the instance
 //!   leaves open is not a connection of the model instance. A pin the library does not list is
-//!   `EQV0148`. Positional connections and parameter overrides are `EQV0101`.
+//!   `EQV0148`. Positional connections and parameter overrides are `EQV0101`. An `inout` pin of
+//!   the cell, an input pin that reads wire bits (a load) and an output pin that drives them
+//!   are wire members, see [`crate::map::wires`].
 //! - An integrated clock gate of the library (`clock_gating_integrated_cell`) is split by
 //!   [`CellLib::split_gate`], the function the Word IR side calls too: the clock, enable, test
 //!   enable and gated clock pins become a [`ClockGate`] (a missing test pin is the constant 0)
@@ -41,6 +43,7 @@ use crate::codes::{
 };
 use crate::map::expr::{LvPart, map_expr};
 use crate::map::hier::BodyMap;
+use crate::map::wires;
 
 type R<T> = Result<T, Vec<Diagnostic>>;
 
@@ -133,6 +136,7 @@ pub fn map_cell_inst(
         Some(_) => return Err(malformed(inst, "ports")),
     };
     let mut conns: Vec<Conn> = Vec::new();
+    let mut pending: Vec<(wires::Role, String, Vec<LvPart>)> = Vec::new();
     let mut seen = std::collections::BTreeSet::new();
     for p in port_list {
         let Value::Obj(fields) = p else {
@@ -154,6 +158,16 @@ pub fn map_cell_inst(
                 format!("instance `{name}` of `{def}` connects the pin `{pin}` more than once"),
             )));
         }
+        if info.inouts.iter().any(|n| n == pin) {
+            // A wire pin: members of the wire, no connection.
+            if let Some(Value::Node(e)) = field("expr") {
+                let en = ast.node(*e).map_err(one)?;
+                let what = format!("instance `{name}` of `{def}`, pin `{pin}`");
+                let parts = wires::parts(&mut bm.ctx, en, &what, true)?;
+                pending.push((wires::Role::Pin, pin.to_owned(), parts));
+            }
+            continue;
+        }
         let Some((_, dir)) = info.pins.iter().find(|(n, _)| n == pin) else {
             return Err(one(Diagnostic::new(
                 EQV0148,
@@ -170,6 +184,27 @@ pub fn map_cell_inst(
         };
         let Some(e) = expr else { continue };
         let en = ast.node(e).map_err(one)?;
+        if wires::touches(&bm.ctx, en) {
+            let what = format!("instance `{name}` of `{def}`, pin `{pin}`");
+            let parts = wires::parts(&mut bm.ctx, en, &what, true)?;
+            let total: u32 = parts.iter().map(|p| p.width).sum();
+            check_width(lib, def, pin, name, total)?;
+            match dir {
+                // A load is no observation point of the logic check: no connection.
+                Dir::In => pending.push((wires::Role::Load, pin.to_owned(), parts)),
+                // A driver stays a free input of the check.
+                Dir::Out => {
+                    let sig = bm.ctx.new_sig(total)?;
+                    conns.push(Conn {
+                        port: pin.to_owned(),
+                        dir: Dir::Out,
+                        sig,
+                    });
+                    pending.push((wires::Role::Drive, pin.to_owned(), parts));
+                }
+            }
+            continue;
+        }
         match dir {
             Dir::In => {
                 let sig = map_expr(&mut bm.ctx, en)?;
@@ -233,11 +268,15 @@ pub fn map_cell_inst(
         }
         return Ok(());
     }
+    let at = bm.ctx.module.insts.len();
     bm.ctx.module.insts.push(Inst {
         name: name.to_owned(),
         target,
         conns,
     });
+    for (role, pin, parts) in &pending {
+        wires::add(&mut bm.ctx, at, *role, pin, parts);
+    }
     Ok(())
 }
 
@@ -362,8 +401,12 @@ pub(crate) fn black_box_entry(
 /// the connections of the instance.
 ///
 /// # Errors
-/// `EQV0101` for an inout port, `EQV0196` and `EQV0347` for a connection that does not fit its
+/// `EQV0198` for an inout connection that is not made of inout ports, `EQV0196` and `EQV0347` for a connection that does not fit its
 /// pin, and the errors of the connected expressions.
+#[allow(
+    clippy::too_many_lines,
+    reason = "one pass over the connections: wire pins, loads, drivers, inputs and outputs"
+)]
 pub(crate) fn map_black_box_inst(
     bm: &mut BodyMap<'_>,
     inst: &Node,
@@ -378,6 +421,7 @@ pub(crate) fn map_black_box_inst(
         Some(_) => return Err(malformed(inst, "connections")),
     };
     let mut conns: Vec<Conn> = Vec::new();
+    let mut pending: Vec<(wires::Role, String, Vec<LvPart>)> = Vec::new();
     for c in list {
         let Value::Obj(fields) = c else {
             return Err(malformed(inst, "connections"));
@@ -387,6 +431,16 @@ pub(crate) fn map_black_box_inst(
             return Err(malformed(inst, "connections"));
         };
         let port = ast.node(*pid).map_err(one)?;
+        if matches!(port.get("direction"), Some(Value::Str(d)) if d == "InOut") {
+            // A wire pin: members of the wire, no connection.
+            if let Some(Value::Node(e)) = field("expr") {
+                let en = ast.node(*e).map_err(one)?;
+                let what = format!("instance `{name}` of `{}`, pin `{}`", entry.cell, port.name);
+                let parts = wires::parts(&mut bm.ctx, en, &what, true)?;
+                pending.push((wires::Role::Pin, port.name.clone(), parts));
+            }
+            continue;
+        }
         let input = match port.get("direction") {
             Some(Value::Str(d)) if d == "In" => true,
             Some(Value::Str(d)) if d == "Out" => false,
@@ -403,6 +457,32 @@ pub(crate) fn map_black_box_inst(
             None | Some(Value::Null) => continue,
             Some(_) => return Err(malformed(inst, "connections")),
         };
+        // The expression of an output connection is an assignment; its left side is the lvalue.
+        let lvalue = if input {
+            Some(expr)
+        } else {
+            ast.child(expr, "left").map_err(one)?
+        };
+        if let Some(lv) = lvalue
+            && wires::touches(&bm.ctx, lv)
+        {
+            let what = format!("instance `{name}` of `{}`, pin `{}`", entry.cell, port.name);
+            let parts = wires::parts(&mut bm.ctx, lv, &what, true)?;
+            let total: u32 = parts.iter().map(|p| p.width).sum();
+            check_width(lib, &entry.cell, &port.name, name, total)?;
+            if input {
+                pending.push((wires::Role::Load, port.name.clone(), parts));
+            } else {
+                let sig = bm.ctx.new_sig(total)?;
+                conns.push(Conn {
+                    port: port.name.clone(),
+                    dir: Dir::Out,
+                    sig,
+                });
+                pending.push((wires::Role::Drive, port.name.clone(), parts));
+            }
+            continue;
+        }
         if input {
             let sig = map_expr(&mut bm.ctx, expr)?;
             check_width(lib, &entry.cell, &port.name, name, bm.ctx.width(sig))?;
@@ -428,11 +508,15 @@ pub(crate) fn map_black_box_inst(
             });
         }
     }
+    let at = bm.ctx.module.insts.len();
     bm.ctx.module.insts.push(Inst {
         name: name.to_owned(),
         target: InstTarget::Cell(lib.target(&entry.cell)),
         conns,
     });
+    for (role, pin, parts) in &pending {
+        wires::add(&mut bm.ctx, at, *role, pin, parts);
+    }
     Ok(())
 }
 

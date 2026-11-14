@@ -32,7 +32,7 @@ A variable or a net that copies a net keeps the drive: the continuous assignment
 
 - A procedural assignment (block or subroutine) of a value with a z to a variable is `EQV0138`; the walk follows the children that the reader gives.
 - The net types `tri0`, `tri1`, `triand`, `trior`, `trireg`, `wand` and `wor`, and a drive or charge strength on a net or a continuous assignment are `EQV0134`. `tri` is the same net as `wire` (Table 6-1, p. 87).
-- An `inout` port is `EQV0101`.
+- An `inout` port is a wire, not a driver: it is read by the connections of `inout` ports and pins only ([Wires](/design/equivalence-check/wires/)); logic that reads or drives it is `EQV0197`.
 
 ## Cost
 

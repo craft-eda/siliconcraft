@@ -29,6 +29,7 @@ fn lib() -> CellLib {
             pin("TE", Dir::In),
             pin("GCLK", Dir::Out),
         ],
+        inouts: Vec::new(),
         clock_gate: Some(GatePins {
             clock: "CLK".to_owned(),
             enable: "EN".to_owned(),
@@ -134,6 +135,7 @@ fn side_x(x: &str) -> Model {
             pin("X", Dir::In),
             pin("GCLK", Dir::Out),
         ],
+        inouts: Vec::new(),
         clock_gate: Some(GatePins {
             clock: "CLK".to_owned(),
             enable: "EN".to_owned(),

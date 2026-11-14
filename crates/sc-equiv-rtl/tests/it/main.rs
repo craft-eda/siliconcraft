@@ -12,6 +12,7 @@ mod map_loop;
 mod map_subprog;
 mod map_tristate;
 mod map_two_state;
+mod map_wires;
 mod read;
 
 /// The folder of this crate, read at run time: `env!` keeps the path of the worktree whose build

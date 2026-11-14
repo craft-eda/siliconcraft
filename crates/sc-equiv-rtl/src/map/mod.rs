@@ -23,6 +23,7 @@ pub mod proc_loop;
 pub mod stream;
 pub mod subprog;
 pub mod tristate;
+pub mod wires;
 
 /// Maps the design below the top instance `top` of `ast` into a model: one model module for each
 /// distinct elaborated body, ports, continuous assignments, instances and references to the

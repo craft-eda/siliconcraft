@@ -123,6 +123,10 @@ pub const EQV0347: Code = Code::error("EQV0347");
 pub const EQV0348: Code = Code::error("EQV0348");
 /// The `type` group of a bus of a library cell that is not modelled does not number its members.
 pub const EQV0349: Code = Code::error("EQV0349");
+/// The wires of the two designs differ.
+pub const EQV0350: Code = Code::error("EQV0350");
+/// A wire of the model is not valid.
+pub const EQV0351: Code = Code::error("EQV0351");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -616,6 +620,16 @@ pub const CODES: &[CodeInfo] = &[
                       which the check would not see. The message names the instance and the \
                       pin. Connect the pin to the clock of the run and use the enable of the \
                       cell. Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0350,
+        summary: "the wires of the two designs differ",
+        explanation: "A wire is a pad wire: it joins `inout` ports and pins and, at most, the output pin of a cell that drives it and the input pins of cells that read it (loads). Each side is flattened through the `inout` ports of its modules, and each wire is the set of its leaves: the `inout` ports of the top, and the pins of the cells by instance path, pin and bit, with their role. The names of the wires do not count. The two sets of wires must be equal. The message names the first wire that differs and the leaf that is missing on one side or extra on the other. This check is the checker's own bookkeeping, like the split into claims; the verdict is `different`. Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0351,
+        summary: "wire of the model not valid",
+        explanation: "A wire of the model names a module, instance or pin that is not there: the position of an instance past the instances of its module, a member of the kind `pin` on an instance of a module that is not a library cell where a driver or a load is meant, or a wire with no member. The mapping of a design made it, so the mapping is wrong. The message names the module. Severity: error.",
     },
     CodeInfo {
         code: EQV0349,

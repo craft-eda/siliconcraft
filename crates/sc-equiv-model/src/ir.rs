@@ -590,6 +590,62 @@ pub struct SideCondition {
 // The diagnostic holds text, numbers and JSON without NaN, so equality is reflexive.
 impl Eq for SideCondition {}
 
+/// One member of a wire: one bit of an `inout` port of the module that holds the wire, or of a
+/// pin of one of its instances. Bits are numbered from the lowest declared bit, 0 first.
+///
+/// A wire is a pad wire (the `Analog` type and `attach` of FIRRTL, see the design page): it is
+/// read and driven by no logic of the model. The `inout` ports of a module and the `inout`
+/// pins of its instances are not ports and connections of the logic model; they are members
+/// of its wires, and so are the output pin of a cell that drives a wire and the input pins of
+/// cells that read it, which the logic model leaves out too (the structural check of the wires
+/// covers them).
+#[derive(Clone, PartialEq, Eq, Debug, PartialOrd, Ord)]
+pub enum WireMember {
+    /// An `inout` port bit of the module itself, by the text of the port name.
+    Port {
+        /// The port.
+        name: String,
+        /// The bit.
+        bit: u32,
+    },
+    /// An `inout` port bit of the module that an instance of the module `insts[inst]`
+    /// instantiates, or an `inout` pin bit of a library cell instance, by the text of its name.
+    Pin {
+        /// The position of the instance in [`Module::insts`].
+        inst: u32,
+        /// The pin or port.
+        pin: String,
+        /// The bit.
+        bit: u32,
+    },
+    /// An output pin bit of a library cell instance that drives the wire.
+    Drive {
+        /// The position of the instance in [`Module::insts`].
+        inst: u32,
+        /// The pin.
+        pin: String,
+        /// The bit.
+        bit: u32,
+    },
+    /// An input pin bit of a library cell instance that reads the wire: a load.
+    Load {
+        /// The position of the instance in [`Module::insts`].
+        inst: u32,
+        /// The pin.
+        pin: String,
+        /// The bit.
+        bit: u32,
+    },
+}
+
+/// One bit of a wire of a module: what is on it. The members of a wire are in the order the
+/// mapper met them; nothing reads the order.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct Wire {
+    /// The members.
+    pub members: Vec<WireMember>,
+}
+
 /// A model: modules with their hierarchy, and the top module.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Model {
@@ -601,6 +657,10 @@ pub struct Model {
     /// the ones of the gold model; none is dropped by a caller, because they are part of the
     /// model.
     pub side_conditions: Vec<SideCondition>,
+    /// The wires of each module, by the position of the module in `modules`; a module with no
+    /// entry has none. The wires are bookkeeping beside the logic: the structural check of the
+    /// wires (`crate::wires`) reads them, the miter does not.
+    pub wires: std::collections::BTreeMap<u32, Vec<Wire>>,
 }
 
 impl Model {

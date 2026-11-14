@@ -48,7 +48,7 @@ use sc_equiv_model::rules::Rules;
 use crate::ast::{Ast, Node, NodeId, Value};
 use crate::codes::{
     EQV0101, EQV0104, EQV0111, EQV0113, EQV0117, EQV0118, EQV0120, EQV0125, EQV0135, EQV0139,
-    EQV0157, EQV0158, EQV0159, EQV0172,
+    EQV0157, EQV0158, EQV0159, EQV0172, EQV0197,
 };
 use crate::map::constant::{MAX_WIDTH, Target, parse_int, to_i64, truth};
 use crate::map::{array, stream};
@@ -148,6 +148,18 @@ fn unsupported(n: &Node, why: &str) -> Vec<Diagnostic> {
         EQV0101,
         format!(
             "slang construct `{}::{}` is not supported by the equivalence RTL mapping: {why}",
+            n.context, n.kind
+        ),
+    )
+    .with_payload(crate::ast::at_payload(n)))
+}
+
+/// `EQV0197`: logic reads or drives the wire `name`.
+fn wire_in_logic(n: &Node, name: &str) -> Vec<Diagnostic> {
+    one(Diagnostic::new(
+        EQV0197,
+        format!(
+            "`{name}` is an inout port: logic reads or drives it ({}::{})",
             n.context, n.kind
         ),
     )
@@ -299,6 +311,17 @@ pub struct ExprCtx<'a> {
     /// The facts recorded for the search so far, on signals of `module`
     /// ([`crate::map::facts`]).
     pub facts: Vec<crate::map::facts::RawFact>,
+    /// The `inout` ports of the body, by the node of the net behind them: the port name and
+    /// width. They are wires: no signal stands for them, so a read or a drive by logic is
+    /// `EQV0197`, and only the connection of an `inout` port or pin reads one, with
+    /// [`ExprCtx::wire_mode`] set.
+    pub wire_syms: BTreeMap<NodeId, (String, u32)>,
+    /// While true, [`ExprCtx::lvalue_parts`] places the parts of a wire (an `inout` port) like
+    /// those of a signal. Set only around the connection of an `inout` port or pin.
+    pub wire_mode: bool,
+    /// The members of the wires of the body found so far, by wire bit (the node of the port
+    /// net and the bit). The body mapping turns them into the wires of the model.
+    pub wire_members: BTreeMap<(NodeId, u32), Vec<sc_equiv_model::ir::WireMember>>,
 }
 
 impl<'a> ExprCtx<'a> {
@@ -327,6 +350,9 @@ impl<'a> ExprCtx<'a> {
             producer: vec![u32::MAX; module_sigs],
             notes: Vec::new(),
             facts: Vec::new(),
+            wire_syms: BTreeMap::new(),
+            wire_mode: false,
+            wire_members: BTreeMap::new(),
         }
     }
 
@@ -837,6 +863,9 @@ impl<'a> ExprCtx<'a> {
             return Err(malformed(n, "symbol"));
         };
         let id = ast.target(l).map_err(one)?;
+        if let Some((name, _)) = self.wire_syms.get(&id) {
+            return Err(wire_in_logic(n, name));
+        }
         if let Some(b) = self.consts.get(&id) {
             return Ok(Named::Const(b.clone()));
         }
@@ -3124,6 +3153,16 @@ impl ExprCtx<'_> {
                     return Err(malformed(e, "symbol"));
                 };
                 let symbol = ast.target(l).map_err(one)?;
+                if let Some((name, width)) = self.wire_syms.get(&symbol) {
+                    if !self.wire_mode {
+                        return Err(wire_in_logic(e, name));
+                    }
+                    return Ok(vec![LvPart {
+                        symbol,
+                        lo: 0,
+                        width: *width,
+                    }]);
+                }
                 // The signal of the variable, also while the loop rules know its value.
                 let s = if let Some(s) = self.symbols.get(&symbol) {
                     *s

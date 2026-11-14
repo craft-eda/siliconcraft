@@ -6,7 +6,7 @@ import WordOpShapes from "../../../../components/WordOpShapes.tsx";
 
 ## Decision
 
-The Word IR is the word-level circuit of synthesis (`sc_word::WordIr`). It has modules, ops and values. A value is one result of an op and has a fixed width of 1 to `MAX_WIDTH` (2^24) bits. Hierarchy is kept: an `inst` op instantiates another module. There is no memory op, no 4-state value and no inout port.
+The Word IR is the word-level circuit of synthesis (`sc_word::WordIr`). It has modules, ops and values. A value is one result of an op and has a fixed width of 1 to `MAX_WIDTH` (2^24) bits. Hierarchy is kept: an `inst` op instantiates another module. There is no memory op and no 4-state value; an `inout` port is a wire, kept in an attach list (see Wires).
 
 **Structure.** `WModuleId`, `OpId`, `ValueId` and `StrId` are row indexes. IDs are allocated in creation order and never reused. A killed op keeps its row and its values. Operands live in one pool (`args.value`) and each op holds a `[start, count]` range of it, so an edit of one operand changes one entry. Results are consecutive `ValueId`s: an op with three results (an `inst` of a module with three outputs) gets three IDs in a row, all above the values of earlier ops. Ports are numbered per direction in creation order and are never killed (`WRD0004` in the builder, `WRD0120` in the verifier), so the numbering has no gaps: input `i` is operand `i` of an `inst` and output `j` is its result `j`. An operand must be a value of the same module as its op (`WRD0103`). An `inst` takes the callee inputs in port order and returns the callee outputs in port order.
 
@@ -205,4 +205,4 @@ Codes: `WRD0201` syntax or non-canonical form (the keyword `library` or `module`
 ## Revisit when
 
 - Before the first optimisation pass: add a pass-local `Users` index (`kill_op` and `replace_uses` scan every op today), `ops_by_module()` (`ops_of` scans every op today), and a sweep that removes dead cycles.
-- A design needs inout ports, memory nodes or a value wider than `MAX_WIDTH`.
+- A design needs memory nodes or a value wider than `MAX_WIDTH`.

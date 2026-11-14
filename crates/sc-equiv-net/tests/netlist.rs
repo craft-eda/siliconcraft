@@ -569,7 +569,6 @@ fn every_refusal() {
     );
     refused("module t (a); endmodule", "t", "EQV0404");
     refused("module t (); input a; endmodule", "t", "EQV0404");
-    refused("module t (a); inout a; endmodule", "t", "EQV0405");
     refused(
         "module t (a, y); input [3:0] a; output y; assign y = a[4]; endmodule",
         "t",
@@ -853,6 +852,7 @@ fn gate_accounting_checks_gate_only_and_extra_pin_instances() {
             ("SIDE".into(), Dir::In),
             ("GCLK".into(), Dir::Out),
         ],
+        inouts: Vec::new(),
         clock_gate: Some(GatePins {
             clock: "CLK".into(),
             enable: "EN".into(),
@@ -1524,5 +1524,192 @@ endmodule
     assert!(
         msg.contains("pin `en`: the pin is no bus of the cell, so it has no bits to bind"),
         "{msg}"
+    );
+}
+
+// ---- wires: `inout` ports and pins, the drive and the loads of a pad wire ----
+
+fn pad_lib() -> CellLib {
+    use sc_equiv_model::cells::CellInfo;
+    CellLib::from_cells(vec![
+        CellInfo {
+            name: "PAD".into(),
+            pins: vec![("C".into(), Dir::Out), ("I".into(), Dir::In)],
+            inouts: vec!["PAD".into()],
+            clock_gate: None,
+        },
+        CellInfo {
+            name: "BUF".into(),
+            pins: vec![("A".into(), Dir::In), ("Y".into(), Dir::Out)],
+            inouts: Vec::new(),
+            clock_gate: None,
+        },
+    ])
+}
+
+const PADS: &str = "module ring (a, i, y); inout a; input i; output y; wire c;
+  PAD pad (.PAD(a), .C(c), .I(i));
+  BUF bf (.A(a), .Y(y));
+endmodule
+module top (p, i, y); inout p; input i; output y;
+  ring r (.a(p), .i(i), .y(y));
+endmodule
+";
+
+#[test]
+fn a_wire_port_and_pin_make_one_wire_with_its_driver_and_load() {
+    use sc_equiv_model::ir::WireMember as M;
+    let m = map_netlist(&parse(PADS), "top", &pad_lib(), &Rules::exact()).unwrap();
+    // The ring is module 1 (file order of the modules the top reaches: ring, top).
+    let ring = m.modules.iter().position(|x| x.name == "ring").unwrap();
+    let top = m.modules.iter().position(|x| x.name == "top").unwrap();
+    let w = &m.wires[&u32::try_from(ring).unwrap()];
+    assert_eq!(w.len(), 1, "the net `c` is no wire: only the pad wire");
+    let pad = m.modules[ring]
+        .insts
+        .iter()
+        .position(|i| i.name == "pad")
+        .unwrap();
+    let buf = m.modules[ring]
+        .insts
+        .iter()
+        .position(|i| i.name == "bf")
+        .unwrap();
+    let (pad, buf) = (u32::try_from(pad).unwrap(), u32::try_from(buf).unwrap());
+    let mut got = w[0].members.clone();
+    got.sort();
+    let mut want = vec![
+        M::Port {
+            name: "a".into(),
+            bit: 0,
+        },
+        M::Pin {
+            inst: pad,
+            pin: "PAD".into(),
+            bit: 0,
+        },
+        M::Load {
+            inst: buf,
+            pin: "A".into(),
+            bit: 0,
+        },
+    ];
+    want.sort();
+    assert_eq!(got, want);
+    // The wire of the top holds the port and the pin of the instance `r`.
+    let t = &m.wires[&u32::try_from(top).unwrap()];
+    assert_eq!(t.len(), 1);
+    assert_eq!(t[0].members.len(), 2);
+    // No model port for the wire, and the load pin is not a connection.
+    assert!(
+        m.modules[ring]
+            .ports
+            .iter()
+            .all(|p| p.name.to_string() != "a")
+    );
+    let buf_inst = &m.modules[ring].insts[buf as usize];
+    assert!(
+        buf_inst.conns.iter().all(|c| c.port != "A"),
+        "{:?}",
+        buf_inst.conns
+    );
+    assert!(buf_inst.conns.iter().any(|c| c.port == "Y"));
+}
+
+#[test]
+fn a_cell_output_on_a_wire_is_a_drive() {
+    use sc_equiv_model::ir::WireMember as M;
+    let src = "module top (p); inout p;
+  PAD pad (.PAD(p));
+  BUF drv (.Y(p));
+endmodule
+";
+    let m = map_netlist(&parse(src), "top", &pad_lib(), &Rules::exact()).unwrap();
+    let w = &m.wires[&0];
+    assert!(
+        w[0].members
+            .iter()
+            .any(|x| matches!(x, M::Drive { pin, bit: 0, .. } if pin == "Y")),
+        "{w:?}"
+    );
+    let drv = m.modules[0].insts.iter().find(|i| i.name == "drv").unwrap();
+    assert!(
+        drv.conns.iter().any(|c| c.port == "Y"),
+        "a driver stays a connection"
+    );
+}
+
+#[test]
+fn a_bus_wire_has_one_wire_for_each_bit_with_the_bit_of_the_pin() {
+    use sc_equiv_model::ir::WireMember as M;
+    let src = "module top (p); inout [1:0] p;
+  PAD pad0 (.PAD(p[0]));
+  PAD pad1 (.PAD(p[1]));
+endmodule
+";
+    let m = map_netlist(&parse(src), "top", &pad_lib(), &Rules::exact()).unwrap();
+    let w = &m.wires[&0];
+    assert_eq!(w.len(), 2);
+    for (k, wire) in w.iter().enumerate() {
+        let k = u32::try_from(k).unwrap();
+        assert!(
+            wire.members.contains(&M::Port {
+                name: "p".into(),
+                bit: k
+            }),
+            "{wire:?}"
+        );
+        assert!(
+            wire.members
+                .iter()
+                .any(|x| matches!(x, M::Pin { bit: 0, .. })),
+            "{wire:?}"
+        );
+    }
+}
+
+#[test]
+fn logic_on_a_wire_is_eqv0416() {
+    let lib = pad_lib();
+    for src in [
+        "module top (p, y); inout p; output y; PAD pad (.PAD(p)); assign y = p; endmodule",
+        "module s (a, y); input a; output y; assign y = a; endmodule
+         module top (p, y); inout p; output y; PAD pad (.PAD(p)); s u (.a(p), .y(y)); endmodule",
+    ] {
+        let e = map_netlist(&parse(src), "top", &lib, &Rules::exact()).unwrap_err();
+        assert!(
+            e.iter().any(|d| d.code().as_str() == "EQV0416"),
+            "{e:?}\n{src}"
+        );
+    }
+}
+
+#[test]
+fn a_load_pin_with_wire_and_other_bits_is_eqv0417() {
+    use sc_equiv_model::cells::CellInfo;
+    let mut cells = vec![CellInfo {
+        name: "PAD".into(),
+        pins: Vec::new(),
+        inouts: vec!["PAD".into()],
+        clock_gate: None,
+    }];
+    cells.push(CellInfo {
+        name: "TWO".into(),
+        pins: vec![("A".into(), Dir::In)],
+        inouts: Vec::new(),
+        clock_gate: None,
+    });
+    let lib = CellLib::from_cells(cells);
+    let src =
+        "module top (p, a); inout p; input a; PAD pad (.PAD(p)); TWO t (.A({p, a})); endmodule";
+    let e = map_netlist(&parse(src), "top", &lib, &Rules::exact()).unwrap_err();
+    let d = e
+        .iter()
+        .find(|d| d.code().as_str() == "EQV0417")
+        .expect("EQV0417");
+    assert!(
+        d.message.contains("instance `t` of `TWO`, pin `A`"),
+        "{}",
+        d.message
     );
 }

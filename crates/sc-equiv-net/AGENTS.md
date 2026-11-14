@@ -23,3 +23,4 @@ Layer 3, see `xtask/layers.toml`. Maps a gate-level Verilog netlist (the parse m
 
 - `nix develop -c cargo nextest run -p sc-equiv-net` (needs `SC_SKY130_HD`, which `nix develop` sets). The ibex-small test reads `out/designs/ibex-small/netlist.v`, or the file named by `SC_IBEX_NETLIST`, and is skipped when neither exists.
 - Design pages: `design/equivalence-check/netlist.md`, `design/equivalence-check/index.md`.
+- Wires: an `inout` port of a module and an `inout` pin of a library cell (`CellInfo::inouts`) or of an instance of a module make `Model::wires`; a net bit that touches one is a wire bit. An input pin of a cell without a function on a wire bit is a load (no connection), an output pin a driver (a connection). Logic on a wire bit is `EQV0416`, a load pin with wire bits and other bits `EQV0417`. `EQV0405` is retired. Design page: `design/equivalence-check/wires.md`.

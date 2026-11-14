@@ -1,0 +1,249 @@
+{
+"design": {
+"name": "$root",
+"kind": "Root",
+"addr": 1,
+"members": [
+{
+"name": "",
+"kind": "CompilationUnit",
+"addr": 2
+},
+{
+"name": "wires_logic",
+"kind": "Instance",
+"source_file": "wires_logic.sv",
+"source_line": 2,
+"source_column": 8,
+"addr": 3,
+"body": {
+"name": "wires_logic",
+"kind": "InstanceBody",
+"source_file": "wires_logic.sv",
+"source_line": 2,
+"source_column": 8,
+"addr": 4,
+"members": [
+{
+"name": "i",
+"kind": "Port",
+"source_file": "wires_logic.sv",
+"source_line": 2,
+"source_column": 33,
+"addr": 5,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6,
+"isSigned": false
+},
+"direction": "In",
+"internalSymbol": "7 i"
+},
+{
+"name": "i",
+"kind": "Net",
+"source_file": "wires_logic.sv",
+"source_line": 2,
+"source_column": 33,
+"addr": 7,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"netType": {
+"name": "wire",
+"kind": "NetType",
+"addr": 8,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+}
+}
+},
+{
+"name": "y",
+"kind": "Port",
+"source_file": "wires_logic.sv",
+"source_line": 2,
+"source_column": 49,
+"addr": 9,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"direction": "Out",
+"internalSymbol": "10 y"
+},
+{
+"name": "y",
+"kind": "Variable",
+"source_file": "wires_logic.sv",
+"source_line": 2,
+"source_column": 49,
+"addr": 10,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"lifetime": "Static"
+},
+{
+"name": "p",
+"kind": "Port",
+"source_file": "wires_logic.sv",
+"source_line": 2,
+"source_column": 63,
+"addr": 11,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"direction": "InOut",
+"internalSymbol": "12 p"
+},
+{
+"name": "p",
+"kind": "Net",
+"source_file": "wires_logic.sv",
+"source_line": 2,
+"source_column": 63,
+"addr": 12,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"netType": {
+"name": "wire",
+"kind": "NetType",
+"addr": 8
+}
+},
+{
+"name": "pad",
+"kind": "UninstantiatedDef",
+"source_file": "wires_logic.sv",
+"source_line": 3,
+"source_column": 8,
+"addr": 13,
+"definitionName": "PADC",
+"parameters": [
+],
+"ports": [
+{
+"name": "PAD",
+"expr": {
+"source_file_start": "wires_logic.sv",
+"source_line_start": 3,
+"source_line_end": 3,
+"source_column_start": 18,
+"source_column_end": 19,
+"kind": "NamedValue",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"symbol": "12 p"
+}
+},
+{
+"name": "I",
+"expr": {
+"source_file_start": "wires_logic.sv",
+"source_line_start": 3,
+"source_line_end": 3,
+"source_column_start": 25,
+"source_column_end": 26,
+"kind": "NamedValue",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"symbol": "7 i"
+}
+}
+]
+},
+{
+"name": "",
+"kind": "ContinuousAssign",
+"source_file": "wires_logic.sv",
+"source_line": 4,
+"source_column": 10,
+"addr": 14,
+"assignment": {
+"source_file_start": "wires_logic.sv",
+"source_line_start": 4,
+"source_line_end": 4,
+"source_column_start": 10,
+"source_column_end": 15,
+"kind": "Assignment",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"left": {
+"source_file_start": "wires_logic.sv",
+"source_line_start": 4,
+"source_line_end": 4,
+"source_column_start": 10,
+"source_column_end": 11,
+"kind": "NamedValue",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"symbol": "10 y"
+},
+"right": {
+"source_file_start": "wires_logic.sv",
+"source_line_start": 4,
+"source_line_end": 4,
+"source_column_start": 14,
+"source_column_end": 15,
+"kind": "NamedValue",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"symbol": "12 p"
+},
+"isNonBlocking": false
+}
+}
+],
+"definition": "15 wires_logic"
+},
+"connections": [
+]
+}
+]
+},
+"definitions": [
+{
+"name": "wires_logic",
+"kind": "Definition",
+"source_file": "wires_logic.sv",
+"source_line": 2,
+"source_column": 8,
+"addr": 15,
+"defaultNetType": "8 wire",
+"definitionKind": "Module",
+"defaultLifetime": "Static",
+"unconnectedDrive": "None",
+"cellDefine": false,
+"timeScale": "1ns / 1ns"
+}
+]
+}

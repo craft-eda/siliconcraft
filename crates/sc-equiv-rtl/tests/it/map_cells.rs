@@ -66,6 +66,7 @@ fn lib() -> CellLib {
                 pin("GATE", Dir::In),
                 pin("GCLK", Dir::Out),
             ],
+            inouts: Vec::new(),
             clock_gate: Some(GatePins {
                 clock: "CLK".to_owned(),
                 enable: "GATE".to_owned(),
@@ -76,6 +77,7 @@ fn lib() -> CellLib {
         CellInfo {
             name: "sky130_fd_sc_hd__inv_1".to_owned(),
             pins: vec![pin("A", Dir::In), pin("Y", Dir::Out)],
+            inouts: Vec::new(),
             clock_gate: None,
         },
     ])
@@ -161,6 +163,7 @@ fn pin_the_library_lacks_is_eqv0147() {
     let l = CellLib::from_cells(vec![CellInfo {
         name: "sky130_fd_sc_hd__inv_1".to_owned(),
         pins: vec![pin("A", Dir::In)],
+        inouts: Vec::new(),
         clock_gate: None,
     }]);
     let d = only(map("cells_inv", Some(&l)).unwrap_err());
@@ -200,6 +203,7 @@ fn mem_lib(entries: Vec<BlackBoxEntry>) -> CellLib {
             pin("d", Dir::In),
             pin("q", Dir::Out),
         ],
+        inouts: Vec::new(),
         clock_gate: None,
     };
     CellLib::from_cells(vec![cell("MEM8"), cell("MEM4")]).with_black_boxes(entries)
@@ -303,7 +307,7 @@ fn a_library_cell_instance_of_the_rtl_has_the_clock_pins_of_the_library() {
 }
 
 #[test]
-fn a_black_box_with_an_inout_port_is_refused() {
+fn a_black_box_inout_port_on_a_net_that_is_no_inout_port_is_refused() {
     let entry = BlackBoxEntry {
         module: "net_bbinout_ram".to_owned(),
         parameters: vec![("N".to_owned(), "32'd4".to_owned())],
@@ -311,10 +315,10 @@ fn a_black_box_with_an_inout_port_is_refused() {
         cell: "MEM4".to_owned(),
     };
     let d = only(map("net_bbinout", Some(&mem_lib(vec![entry]))).unwrap_err());
-    assert_eq!(*d.code(), sc_equiv_rtl::codes::EQV0101);
+    assert_eq!(*d.code(), sc_equiv_rtl::codes::EQV0198);
     assert!(
         d.message
-            .contains("a port of a black-box module that is neither an input nor an output"),
+            .contains("the connection takes bits of inout ports and other bits"),
         "{}",
         d.message
     );

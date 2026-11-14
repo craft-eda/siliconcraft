@@ -99,6 +99,7 @@ impl B {
             modules: vec![self.0],
             top: ModuleId(0),
             side_conditions: Vec::new(),
+            wires: std::collections::BTreeMap::new(),
         }
     }
 }

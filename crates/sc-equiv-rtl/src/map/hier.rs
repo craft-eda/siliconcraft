@@ -191,7 +191,7 @@ fn link_of(ast: &Ast, n: &Node, key: &str) -> R<NodeId> {
 /// subtree of a refused kind is skipped: the mapping reports it when it reaches it. The walk
 /// keeps its own stack of nodes and of values, so neither the depth of the expression nor the
 /// nesting of lists inside a node uses the call stack.
-fn reads_of(ast: &Ast, root: &Node, out: &mut BTreeSet<NodeId>) {
+pub(crate) fn reads_of(ast: &Ast, root: &Node, out: &mut BTreeSet<NodeId>) {
     let mut nodes = vec![root];
     while let Some(n) = nodes.pop() {
         let mut values: Vec<(&str, &Value)> = n
@@ -1924,7 +1924,12 @@ fn declare_port(bm: &mut BodyMap<'_>, m: &Node) -> R<()> {
     let dir = match dir {
         "In" => Dir::In,
         "Out" => Dir::Out,
-        "InOut" => return tristate::map_inout_port(bm, m),
+        "InOut" => {
+            let symbol = link_of(ast, m, "internalSymbol")?;
+            let width = bm.ctx.type_of(m)?.width;
+            crate::map::wires::declare_port(&mut bm.ctx, symbol, &m.name, width);
+            return Ok(());
+        }
         _ => return Err(unsupported(m, "a port direction the mapping does not read")),
     };
     let symbol = link_of(ast, m, "internalSymbol")?;
@@ -2044,6 +2049,9 @@ enum Work {
         name: String,
         callee: usize,
         conns: Vec<ConnWork>,
+        /// The connections of the `inout` ports of the callee: the port name and the
+        /// expression. They are wires, no connections of the model instance.
+        inouts: Vec<(String, NodeId)>,
     },
 }
 
@@ -2124,6 +2132,7 @@ fn build_item(bm: &mut BodyMap<'_>, infos: &[BodyInfo], raw: &(Raw, String)) -> 
             let mut conns: Vec<Option<ConnWork>> = (0..info.ports.len()).map(|_| None).collect();
             let mut reads = BTreeSet::new();
             let mut writes = BTreeSet::new();
+            let mut inouts: Vec<(String, NodeId)> = Vec::new();
             let list = match inst.get("connections") {
                 None | Some(Value::Null) => None,
                 Some(Value::List(list)) => Some(list),
@@ -2150,6 +2159,12 @@ fn build_item(bm: &mut BodyMap<'_>, infos: &[BodyInfo], raw: &(Raw, String)) -> 
                             &mut reads,
                             &mut writes,
                         )?;
+                        continue;
+                    }
+                    if matches!(port.get("direction"), Some(Value::Str(d)) if d == "InOut") {
+                        if let Some(Value::Node(e)) = field("expr") {
+                            inouts.push((port.name.clone(), *e));
+                        }
                         continue;
                     }
                     let Some(&k) = info.by_plain.get(&port.name) else {
@@ -2213,6 +2228,7 @@ fn build_item(bm: &mut BodyMap<'_>, infos: &[BodyInfo], raw: &(Raw, String)) -> 
                     name: raw.1.clone(),
                     callee,
                     conns,
+                    inouts,
                 },
                 reads,
                 writes,
@@ -2262,6 +2278,7 @@ fn exec_item(bm: &mut BodyMap<'_>, infos: &mut [BodyInfo], item: &Item) -> R<()>
             name,
             callee,
             conns,
+            inouts,
         } => {
             let inst = ast.node(*node).map_err(one)?;
             let info = &mut infos[*callee];
@@ -2384,11 +2401,18 @@ fn exec_item(bm: &mut BodyMap<'_>, infos: &mut [BodyInfo], item: &Item) -> R<()>
             }
             let _ = inst;
             let id = u32::try_from(*callee).map_err(|_| unsupported(inst, "too many modules"))?;
+            let at = bm.ctx.module.insts.len();
             bm.ctx.module.insts.push(Inst {
                 name: name.clone(),
                 target: InstTarget::Module(ModuleId(id)),
                 conns: out,
             });
+            for (pin, e) in inouts {
+                let en = ast.node(*e).map_err(one)?;
+                let what = format!("instance `{name}`, port `{pin}`");
+                let parts = crate::map::wires::parts(&mut bm.ctx, en, &what, true)?;
+                crate::map::wires::add(&mut bm.ctx, at, crate::map::wires::Role::Pin, pin, &parts);
+            }
             Ok(())
         }
     }
@@ -2652,6 +2676,7 @@ fn map_design_inner(
     };
     let mut counts = crate::map::facts::Resolved::default();
     let mut mapped = 0usize;
+    let mut model_wires = BTreeMap::new();
     let mut notes = Vec::new();
     while let Some(Reverse(i)) = ready.pop() {
         let Some(mut bm) = d.bms[i].take() else {
@@ -2660,6 +2685,10 @@ fn map_design_inner(
         map_body(&mut bm, &mut d.infos, i, cells, rules, opts)?;
         notes.append(&mut bm.ctx.notes);
         let raw = std::mem::take(&mut bm.ctx.facts);
+        let wires = crate::map::wires::finish(&mut bm.ctx);
+        if !wires.is_empty() {
+            model_wires.insert(u32::try_from(i).unwrap_or(u32::MAX), wires);
+        }
         let mut module = bm.ctx.module;
         facts.modules[i] = crate::map::facts::resolve(&module, raw, &mut counts);
         module.ports = d.infos[i]
@@ -2690,6 +2719,7 @@ fn map_design_inner(
         modules: modules.into_iter().flatten().collect(),
         top: ModuleId(0),
         side_conditions: Vec::new(),
+        wires: model_wires,
     };
     Ok((
         model,

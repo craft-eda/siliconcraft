@@ -106,6 +106,7 @@ pub fn model(modules: Vec<Module>) -> Model {
         modules,
         top: ModuleId(0),
         side_conditions: Vec::new(),
+        wires: std::collections::BTreeMap::new(),
     }
 }
 

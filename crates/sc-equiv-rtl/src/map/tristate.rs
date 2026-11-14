@@ -44,7 +44,6 @@ use crate::ast::{Node, Value};
 use crate::codes::{EQV0125, EQV0134, EQV0138};
 use crate::map::constant::truth;
 use crate::map::expr::{ExprCtx, MAX_EXPR_DEPTH, child, condition_of, list_of, map_expr};
-use crate::map::hier::{BodyMap, not_mapped};
 
 type R<T> = Result<T, Vec<Diagnostic>>;
 
@@ -56,15 +55,6 @@ pub const SUPPORTED: &[Construct] = &[];
 /// The deepest nesting of conditionals, concatenations and conversions that a driver form
 /// follows.
 pub const MAX_FORM_DEPTH: u32 = MAX_EXPR_DEPTH;
-
-/// Maps an `inout` port into `bm`. Not written yet: always `EQV0101`.
-///
-/// # Errors
-///
-/// `EQV0101`, until the rules for bidirectional ports exist.
-pub fn map_inout_port(_bm: &mut BodyMap<'_>, port: &Node) -> Result<(), Vec<Diagnostic>> {
-    Err(not_mapped(port, "an inout port"))
-}
 
 /// The constant value of `e` if it is a literal, a node slang folded, or a parameter. Any other
 /// node, among them a local or loop variable and a function argument, has none.

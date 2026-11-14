@@ -10,8 +10,8 @@ pub const EQV0402: Code = Code::error("EQV0402");
 pub const EQV0403: Code = Code::error("EQV0403");
 /// The declarations of a module contradict each other or its port list.
 pub const EQV0404: Code = Code::error("EQV0404");
-/// A port of a module is bidirectional.
-pub const EQV0405: Code = Code::error("EQV0405");
+// `EQV0405` (a port of a module is bidirectional) is retired and never reused: an `inout` port
+// is a wire port, and logic on a wire is `EQV0416`.
 /// A select reaches outside the declared range of its net, or runs against it.
 pub const EQV0406: Code = Code::error("EQV0406");
 /// Two operands of a connection or an assignment have different widths.
@@ -33,6 +33,10 @@ pub const EQV0413: Code = Code::error("EQV0413");
 pub const EQV0414: Code = Code::error("EQV0414");
 /// A bus of a library cell bound bit by bit is wider than the mapping accepts.
 pub const EQV0415: Code = Code::error("EQV0415");
+/// Logic reads or drives a bit of a wire.
+pub const EQV0416: Code = Code::error("EQV0416");
+/// An input pin takes wire bits and other bits.
+pub const EQV0417: Code = Code::error("EQV0417");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -66,13 +70,6 @@ pub const CODES: &[CodeInfo] = &[
                       declaration names something that the port list does not, or the port \
                       list repeats a name. The message names the module and the name. \
                       Severity: error.",
-    },
-    CodeInfo {
-        code: EQV0405,
-        summary: "bidirectional port",
-        explanation: "A port of a module that the design uses is declared `inout`. The model \
-                      has the two directions only. The message names the module and the \
-                      port. Severity: error.",
     },
     CodeInfo {
         code: EQV0406,
@@ -160,5 +157,26 @@ pub const CODES: &[CodeInfo] = &[
                       group of the bus in the Liberty library gives it more bits than the \
                       widest net the mapping accepts (2^24). The message names the module, \
                       the instance, the bus and its width. Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0416,
+        summary: "logic on a wire",
+        explanation: "A bit of a wire (a net that touches an `inout` port of a module or an \
+                      `inout` pin of an instance) is read or driven by logic: an `assign`, a \
+                      port of an instance of a module, or a pin of a library cell that has a \
+                      function. A wire joins `inout` ports and pins, the output pin of a \
+                      cell that is not modelled drives it and the input pins of such cells \
+                      read it; anything else is a tri-state bus, which the mapping does not \
+                      read. The message names the module, the instance, the pin and the bit. \
+                      Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0417,
+        summary: "pin of a cell takes wire bits and other bits",
+        explanation: "An input pin of a library cell that is not modelled is connected to \
+                      bits of a wire and to bits that are not on a wire. The pin is a load \
+                      of the wire and is no observation point of the logic check, so a pin \
+                      that also carries logic bits would leave them unchecked. The message \
+                      names the module, the instance and the pin. Severity: error.",
     },
 ];

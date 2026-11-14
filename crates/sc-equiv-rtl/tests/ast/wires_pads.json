@@ -1,0 +1,884 @@
+{
+"design": {
+"name": "$root",
+"kind": "Root",
+"addr": 1,
+"members": [
+{
+"name": "",
+"kind": "CompilationUnit",
+"addr": 2
+},
+{
+"name": "wires_pads",
+"kind": "Instance",
+"source_file": "wires_pads.sv",
+"source_line": 12,
+"source_column": 8,
+"addr": 3,
+"body": {
+"name": "wires_pads",
+"kind": "InstanceBody",
+"source_file": "wires_pads.sv",
+"source_line": 12,
+"source_column": 8,
+"addr": 4,
+"members": [
+{
+"name": "i",
+"kind": "Port",
+"source_file": "wires_pads.sv",
+"source_line": 12,
+"source_column": 32,
+"addr": 5,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6,
+"isSigned": false
+},
+"direction": "In",
+"internalSymbol": "7 i"
+},
+{
+"name": "i",
+"kind": "Net",
+"source_file": "wires_pads.sv",
+"source_line": 12,
+"source_column": 32,
+"addr": 7,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"netType": {
+"name": "wire",
+"kind": "NetType",
+"addr": 8,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+}
+}
+},
+{
+"name": "y",
+"kind": "Port",
+"source_file": "wires_pads.sv",
+"source_line": 12,
+"source_column": 54,
+"addr": 9,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 10,
+"isSigned": false,
+"elementType": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"range": "[1:0]"
+},
+"direction": "Out",
+"internalSymbol": "11 y"
+},
+{
+"name": "y",
+"kind": "Variable",
+"source_file": "wires_pads.sv",
+"source_line": 12,
+"source_column": 54,
+"addr": 11,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 10
+},
+"lifetime": "Static"
+},
+{
+"name": "p",
+"kind": "Port",
+"source_file": "wires_pads.sv",
+"source_line": 12,
+"source_column": 74,
+"addr": 12,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 10
+},
+"direction": "InOut",
+"internalSymbol": "13 p"
+},
+{
+"name": "p",
+"kind": "Net",
+"source_file": "wires_pads.sv",
+"source_line": 12,
+"source_column": 74,
+"addr": 13,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 10
+},
+"netType": {
+"name": "wire",
+"kind": "NetType",
+"addr": 8
+}
+},
+{
+"name": "spare",
+"kind": "Port",
+"source_file": "wires_pads.sv",
+"source_line": 12,
+"source_column": 88,
+"addr": 14,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"direction": "InOut",
+"internalSymbol": "15 spare"
+},
+{
+"name": "spare",
+"kind": "Net",
+"source_file": "wires_pads.sv",
+"source_line": 12,
+"source_column": 88,
+"addr": 15,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"netType": {
+"name": "wire",
+"kind": "NetType",
+"addr": 8
+}
+},
+{
+"name": "r",
+"kind": "Instance",
+"source_file": "wires_pads.sv",
+"source_line": 13,
+"source_column": 19,
+"addr": 16,
+"body": {
+"name": "wires_pads_ring",
+"kind": "InstanceBody",
+"source_file": "wires_pads.sv",
+"source_line": 4,
+"source_column": 8,
+"addr": 17,
+"members": [
+{
+"name": "i",
+"kind": "Port",
+"source_file": "wires_pads.sv",
+"source_line": 4,
+"source_column": 37,
+"addr": 18,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"direction": "In",
+"internalSymbol": "19 i"
+},
+{
+"name": "i",
+"kind": "Net",
+"source_file": "wires_pads.sv",
+"source_line": 4,
+"source_column": 37,
+"addr": 19,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"netType": {
+"name": "wire",
+"kind": "NetType",
+"addr": 8
+}
+},
+{
+"name": "y",
+"kind": "Port",
+"source_file": "wires_pads.sv",
+"source_line": 4,
+"source_column": 59,
+"addr": 20,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 10
+},
+"direction": "Out",
+"internalSymbol": "21 y"
+},
+{
+"name": "y",
+"kind": "Variable",
+"source_file": "wires_pads.sv",
+"source_line": 4,
+"source_column": 59,
+"addr": 21,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 10
+},
+"lifetime": "Static"
+},
+{
+"name": "a",
+"kind": "Port",
+"source_file": "wires_pads.sv",
+"source_line": 4,
+"source_column": 79,
+"addr": 22,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 10
+},
+"direction": "InOut",
+"internalSymbol": "23 a"
+},
+{
+"name": "a",
+"kind": "Net",
+"source_file": "wires_pads.sv",
+"source_line": 4,
+"source_column": 79,
+"addr": 23,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 10
+},
+"netType": {
+"name": "wire",
+"kind": "NetType",
+"addr": 8
+}
+},
+{
+"name": "pad0",
+"kind": "UninstantiatedDef",
+"source_file": "wires_pads.sv",
+"source_line": 5,
+"source_column": 8,
+"addr": 24,
+"definitionName": "PADC",
+"parameters": [
+],
+"ports": [
+{
+"name": "PAD",
+"expr": {
+"source_file_start": "wires_pads.sv",
+"source_line_start": 5,
+"source_line_end": 5,
+"source_column_start": 19,
+"source_column_end": 23,
+"kind": "ElementSelect",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"value": {
+"source_file_start": "wires_pads.sv",
+"source_line_start": 5,
+"source_line_end": 5,
+"source_column_start": 19,
+"source_column_end": 20,
+"kind": "NamedValue",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 10
+},
+"symbol": "23 a"
+},
+"selector": {
+"source_file_start": "wires_pads.sv",
+"source_line_start": 5,
+"source_line_end": 5,
+"source_column_start": 21,
+"source_column_end": 22,
+"kind": "IntegerLiteral",
+"type": {
+"name": "int",
+"kind": "PredefinedIntegerType",
+"addr": 25,
+"isSigned": true
+},
+"value": "0",
+"constant": "0"
+}
+}
+},
+{
+"name": "I",
+"expr": {
+"source_file_start": "wires_pads.sv",
+"source_line_start": 5,
+"source_line_end": 5,
+"source_column_start": 29,
+"source_column_end": 30,
+"kind": "NamedValue",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"symbol": "19 i"
+}
+}
+]
+},
+{
+"name": "pad1",
+"kind": "UninstantiatedDef",
+"source_file": "wires_pads.sv",
+"source_line": 6,
+"source_column": 8,
+"addr": 26,
+"definitionName": "PADC",
+"parameters": [
+],
+"ports": [
+{
+"name": "PAD",
+"expr": {
+"source_file_start": "wires_pads.sv",
+"source_line_start": 6,
+"source_line_end": 6,
+"source_column_start": 19,
+"source_column_end": 23,
+"kind": "ElementSelect",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"value": {
+"source_file_start": "wires_pads.sv",
+"source_line_start": 6,
+"source_line_end": 6,
+"source_column_start": 19,
+"source_column_end": 20,
+"kind": "NamedValue",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 10
+},
+"symbol": "23 a"
+},
+"selector": {
+"source_file_start": "wires_pads.sv",
+"source_line_start": 6,
+"source_line_end": 6,
+"source_column_start": 21,
+"source_column_end": 22,
+"kind": "IntegerLiteral",
+"type": {
+"name": "int",
+"kind": "PredefinedIntegerType",
+"addr": 25
+},
+"value": "1",
+"constant": "1"
+}
+}
+},
+{
+"name": "I",
+"expr": {
+"source_file_start": "wires_pads.sv",
+"source_line_start": 6,
+"source_line_end": 6,
+"source_column_start": 29,
+"source_column_end": 30,
+"kind": "NamedValue",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"symbol": "19 i"
+}
+}
+]
+},
+{
+"name": "drv",
+"kind": "UninstantiatedDef",
+"source_file": "wires_pads.sv",
+"source_line": 7,
+"source_column": 8,
+"addr": 27,
+"definitionName": "DRVC",
+"parameters": [
+],
+"ports": [
+{
+"name": "O",
+"expr": {
+"source_file_start": "wires_pads.sv",
+"source_line_start": 7,
+"source_line_end": 7,
+"source_column_start": 16,
+"source_column_end": 20,
+"kind": "ElementSelect",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"value": {
+"source_file_start": "wires_pads.sv",
+"source_line_start": 7,
+"source_line_end": 7,
+"source_column_start": 16,
+"source_column_end": 17,
+"kind": "NamedValue",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 10
+},
+"symbol": "23 a"
+},
+"selector": {
+"source_file_start": "wires_pads.sv",
+"source_line_start": 7,
+"source_line_end": 7,
+"source_column_start": 18,
+"source_column_end": 19,
+"kind": "IntegerLiteral",
+"type": {
+"name": "int",
+"kind": "PredefinedIntegerType",
+"addr": 25
+},
+"value": "0",
+"constant": "0"
+}
+}
+}
+]
+},
+{
+"name": "ld0",
+"kind": "UninstantiatedDef",
+"source_file": "wires_pads.sv",
+"source_line": 8,
+"source_column": 9,
+"addr": 28,
+"definitionName": "LOADC",
+"parameters": [
+],
+"ports": [
+{
+"name": "A",
+"expr": {
+"source_file_start": "wires_pads.sv",
+"source_line_start": 8,
+"source_line_end": 8,
+"source_column_start": 17,
+"source_column_end": 21,
+"kind": "ElementSelect",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"value": {
+"source_file_start": "wires_pads.sv",
+"source_line_start": 8,
+"source_line_end": 8,
+"source_column_start": 17,
+"source_column_end": 18,
+"kind": "NamedValue",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 10
+},
+"symbol": "23 a"
+},
+"selector": {
+"source_file_start": "wires_pads.sv",
+"source_line_start": 8,
+"source_line_end": 8,
+"source_column_start": 19,
+"source_column_end": 20,
+"kind": "IntegerLiteral",
+"type": {
+"name": "int",
+"kind": "PredefinedIntegerType",
+"addr": 25
+},
+"value": "0",
+"constant": "0"
+}
+}
+},
+{
+"name": "Y",
+"expr": {
+"source_file_start": "wires_pads.sv",
+"source_line_start": 8,
+"source_line_end": 8,
+"source_column_start": 27,
+"source_column_end": 31,
+"kind": "ElementSelect",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"value": {
+"source_file_start": "wires_pads.sv",
+"source_line_start": 8,
+"source_line_end": 8,
+"source_column_start": 27,
+"source_column_end": 28,
+"kind": "NamedValue",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 10
+},
+"symbol": "21 y"
+},
+"selector": {
+"source_file_start": "wires_pads.sv",
+"source_line_start": 8,
+"source_line_end": 8,
+"source_column_start": 29,
+"source_column_end": 30,
+"kind": "IntegerLiteral",
+"type": {
+"name": "int",
+"kind": "PredefinedIntegerType",
+"addr": 25
+},
+"value": "0",
+"constant": "0"
+}
+}
+}
+]
+},
+{
+"name": "ld1",
+"kind": "UninstantiatedDef",
+"source_file": "wires_pads.sv",
+"source_line": 9,
+"source_column": 9,
+"addr": 29,
+"definitionName": "LOADC",
+"parameters": [
+],
+"ports": [
+{
+"name": "A",
+"expr": {
+"source_file_start": "wires_pads.sv",
+"source_line_start": 9,
+"source_line_end": 9,
+"source_column_start": 17,
+"source_column_end": 21,
+"kind": "ElementSelect",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"value": {
+"source_file_start": "wires_pads.sv",
+"source_line_start": 9,
+"source_line_end": 9,
+"source_column_start": 17,
+"source_column_end": 18,
+"kind": "NamedValue",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 10
+},
+"symbol": "23 a"
+},
+"selector": {
+"source_file_start": "wires_pads.sv",
+"source_line_start": 9,
+"source_line_end": 9,
+"source_column_start": 19,
+"source_column_end": 20,
+"kind": "IntegerLiteral",
+"type": {
+"name": "int",
+"kind": "PredefinedIntegerType",
+"addr": 25
+},
+"value": "1",
+"constant": "1"
+}
+}
+},
+{
+"name": "Y",
+"expr": {
+"source_file_start": "wires_pads.sv",
+"source_line_start": 9,
+"source_line_end": 9,
+"source_column_start": 27,
+"source_column_end": 31,
+"kind": "ElementSelect",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"value": {
+"source_file_start": "wires_pads.sv",
+"source_line_start": 9,
+"source_line_end": 9,
+"source_column_start": 27,
+"source_column_end": 28,
+"kind": "NamedValue",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 10
+},
+"symbol": "21 y"
+},
+"selector": {
+"source_file_start": "wires_pads.sv",
+"source_line_start": 9,
+"source_line_end": 9,
+"source_column_start": 29,
+"source_column_end": 30,
+"kind": "IntegerLiteral",
+"type": {
+"name": "int",
+"kind": "PredefinedIntegerType",
+"addr": 25
+},
+"value": "1",
+"constant": "1"
+}
+}
+}
+]
+}
+],
+"definition": "30 wires_pads_ring"
+},
+"connections": [
+{
+"port": {
+"name": "i",
+"kind": "Port",
+"source_file": "wires_pads.sv",
+"source_line": 4,
+"source_column": 37,
+"addr": 18,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"direction": "In",
+"internalSymbol": "19 i"
+},
+"expr": {
+"source_file_start": "wires_pads.sv",
+"source_line_start": 13,
+"source_line_end": 13,
+"source_column_start": 25,
+"source_column_end": 26,
+"kind": "NamedValue",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"symbol": "7 i"
+}
+},
+{
+"port": {
+"name": "y",
+"kind": "Port",
+"source_file": "wires_pads.sv",
+"source_line": 4,
+"source_column": 59,
+"addr": 20,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 10
+},
+"direction": "Out",
+"internalSymbol": "21 y"
+},
+"expr": {
+"source_file_start": "wires_pads.sv",
+"source_line_start": 13,
+"source_line_end": 13,
+"source_column_start": 32,
+"source_column_end": 33,
+"kind": "Assignment",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 10
+},
+"left": {
+"source_file_start": "wires_pads.sv",
+"source_line_start": 13,
+"source_line_end": 13,
+"source_column_start": 32,
+"source_column_end": 33,
+"kind": "NamedValue",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 10
+},
+"symbol": "11 y"
+},
+"right": {
+"source_file_start": "wires_pads.sv",
+"source_line_start": 13,
+"source_line_end": 13,
+"source_column_start": 32,
+"source_column_end": 33,
+"kind": "EmptyArgument",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 10
+}
+},
+"isNonBlocking": false
+}
+},
+{
+"port": {
+"name": "a",
+"kind": "Port",
+"source_file": "wires_pads.sv",
+"source_line": 4,
+"source_column": 79,
+"addr": 22,
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 10
+},
+"direction": "InOut",
+"internalSymbol": "23 a"
+},
+"expr": {
+"source_file_start": "wires_pads.sv",
+"source_line_start": 13,
+"source_line_end": 13,
+"source_column_start": 39,
+"source_column_end": 40,
+"kind": "Assignment",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 10
+},
+"left": {
+"source_file_start": "wires_pads.sv",
+"source_line_start": 13,
+"source_line_end": 13,
+"source_column_start": 39,
+"source_column_end": 40,
+"kind": "NamedValue",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 10
+},
+"symbol": "13 p"
+},
+"right": {
+"source_file_start": "wires_pads.sv",
+"source_line_start": 13,
+"source_line_end": 13,
+"source_column_start": 39,
+"source_column_end": 40,
+"kind": "EmptyArgument",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 10
+}
+},
+"isNonBlocking": false
+}
+}
+]
+}
+],
+"definition": "31 wires_pads"
+},
+"connections": [
+]
+}
+]
+},
+"definitions": [
+{
+"name": "wires_pads",
+"kind": "Definition",
+"source_file": "wires_pads.sv",
+"source_line": 12,
+"source_column": 8,
+"addr": 31,
+"defaultNetType": "8 wire",
+"definitionKind": "Module",
+"defaultLifetime": "Static",
+"unconnectedDrive": "None",
+"cellDefine": false,
+"timeScale": "1ns / 1ns"
+},
+{
+"name": "wires_pads_ring",
+"kind": "Definition",
+"source_file": "wires_pads.sv",
+"source_line": 4,
+"source_column": 8,
+"addr": 30,
+"defaultNetType": "8 wire",
+"definitionKind": "Module",
+"defaultLifetime": "Static",
+"unconnectedDrive": "None",
+"cellDefine": false,
+"timeScale": "1ns / 1ns"
+}
+]
+}

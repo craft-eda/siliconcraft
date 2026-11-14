@@ -13,11 +13,12 @@ use sc_api::diag::Diagnostic;
 use sc_equiv_model::cells::CellLib;
 use sc_equiv_model::ir::{
     Bit4, Bits4, CellTarget, ClockGate, Conn, DeclName, Dir, Edge, Inst, InstTarget, Latch, Level,
-    Model, Module, ModuleId, NamePiece, Node, Op, Port, Reg, RegName, SelectForm, Sig, SigId,
+    Model, Module, ModuleId, NamePiece, Node, Op, Port, Reg, RegName, SelectForm, Sig, SigId, Wire,
+    WireMember,
 };
 use sc_equiv_model::verify::verify;
 use sc_word::codes::{WRD0103, WRD0114, WRD0121};
-use sc_word::{OpId, OpKind, Pred, ResetKind, StrId, ValueId, WModuleId, WordIr};
+use sc_word::{MemberOf, OpId, OpKind, Pred, ResetKind, StrId, ValueId, WModuleId, WordIr};
 
 use crate::codes::{EQV0212, EQV0213, EQV0214, EQV0215, EQV0216};
 use crate::cycles;
@@ -123,12 +124,16 @@ fn map_ir(ir: &WordIr, top: &str, lib: &CellLib) -> Result<Mapped, Vec<Diagnosti
         .map(|(i, m)| (*m, ModuleId(u32::try_from(i).unwrap_or(u32::MAX))))
         .collect();
     let mut modules = Vec::new();
+    let mut wires = BTreeMap::new();
     let mut notes = Vec::new();
     let mut errors = Vec::new();
     let mut cells = BTreeMap::new();
     for m in &reach {
         match map_module(ir, *m, &ids, &mut cells, lib) {
-            Ok((module, mut n)) => {
+            Ok((module, w, mut n)) => {
+                if !w.is_empty() {
+                    wires.insert(u32::try_from(modules.len()).unwrap_or(u32::MAX), w);
+                }
                 modules.push(module);
                 notes.append(&mut n);
             }
@@ -144,6 +149,7 @@ fn map_ir(ir: &WordIr, top: &str, lib: &CellLib) -> Result<Mapped, Vec<Diagnosti
             modules,
             top,
             side_conditions: Vec::new(),
+            wires,
         },
         notes,
     })
@@ -318,6 +324,12 @@ struct Cx<'a> {
     latches: Vec<Latch>,
     clock_gates: Vec<ClockGate>,
     insts: Vec<Inst>,
+    /// The input pins of instances that are loads of a wire: `(inst op, input index)`. A load
+    /// is no connection of the model instance, so the logic check has no observation point
+    /// there (the same cut as the mappings of the RTL and the netlist make).
+    loads: std::collections::BTreeSet<(OpId, u32)>,
+    /// The position in `insts` of each instance op that has one.
+    inst_pos: BTreeMap<OpId, u32>,
     /// The cell of each library module met so far, shared by all instances of all modules.
     cells: &'a mut BTreeMap<WModuleId, CellTarget>,
     /// The Liberty cells: which library modules are clock gates.
@@ -608,6 +620,7 @@ impl Cx<'_> {
         let mut conns = Vec::new();
         let mut inputs = args.iter();
         let mut outputs = results.iter();
+        let mut in_index = 0u32;
         for p in ir.ops_of(callee) {
             let dir = match ir.op_kind(p) {
                 OpKind::Input => Dir::In,
@@ -615,6 +628,11 @@ impl Cx<'_> {
                 _ => continue,
             };
             let sig = if dir == Dir::In {
+                in_index += 1;
+                if self.loads.contains(&(op, in_index - 1)) {
+                    inputs.next();
+                    continue;
+                }
                 inputs.next()
             } else {
                 outputs.next()
@@ -660,11 +678,79 @@ impl Cx<'_> {
             }
             return;
         }
+        self.inst_pos
+            .insert(op, u32::try_from(self.insts.len()).unwrap_or(u32::MAX));
         self.insts.push(Inst {
             name,
             target,
             conns,
         });
+    }
+
+    /// The wires of the module `m` from its attach list: one wire for each bit of an entry,
+    /// with the members as the model names them. Cost: linear in the bits of the members.
+    fn wires(&self, m: WModuleId) -> Vec<Wire> {
+        let ir = self.ir;
+        let ports = ir.inout_ports(m);
+        let nth = |callee: WModuleId, want: OpKind, index: u32| -> Option<String> {
+            let p = ir
+                .ops_of(callee)
+                .into_iter()
+                .filter(|p| ir.op_kind(*p) == want)
+                .nth(usize::try_from(index).ok()?)?;
+            Some(str_of(ir, ir.op_attr(p)[0]).to_owned())
+        };
+        let callee_of = |inst: OpId| WModuleId::new(ir.op_attr(inst)[0]);
+        let mut out = Vec::new();
+        for e in ir.attach_entries(m) {
+            let Some(first) = e.members.first() else {
+                continue;
+            };
+            for k in 0..first.width() {
+                let mut members = Vec::new();
+                for mem in &e.members {
+                    if k >= mem.width() {
+                        continue;
+                    }
+                    let bit = mem.lo + k;
+                    let made = match mem.of {
+                        MemberOf::Port { port } => {
+                            ports.get(port as usize).map(|p| WireMember::Port {
+                                name: p.name.to_owned(),
+                                bit,
+                            })
+                        }
+                        MemberOf::Pin { inst, pin } => {
+                            let callee = callee_of(inst);
+                            let name = ir
+                                .inout_ports(callee)
+                                .get(pin as usize)
+                                .map(|p| p.name.to_owned());
+                            let at = self.inst_pos.get(&inst).copied();
+                            name.zip(at)
+                                .map(|(pin, inst)| WireMember::Pin { inst, pin, bit })
+                        }
+                        MemberOf::Drive { inst, result } => {
+                            let name = nth(callee_of(inst), OpKind::Output, result);
+                            let at = self.inst_pos.get(&inst).copied();
+                            name.zip(at)
+                                .map(|(pin, inst)| WireMember::Drive { inst, pin, bit })
+                        }
+                        MemberOf::Load { inst, pin } => {
+                            let name = nth(callee_of(inst), OpKind::Input, pin);
+                            let at = self.inst_pos.get(&inst).copied();
+                            name.zip(at)
+                                .map(|(pin, inst)| WireMember::Load { inst, pin, bit })
+                        }
+                    };
+                    if let Some(w) = made {
+                        members.push(w);
+                    }
+                }
+                out.push(Wire { members });
+            }
+        }
+        out
     }
 
     #[allow(clippy::too_many_lines, reason = "one arm per op of the Word IR")]
@@ -803,7 +889,15 @@ fn map_module(
     ids: &BTreeMap<WModuleId, ModuleId>,
     cells: &mut BTreeMap<WModuleId, CellTarget>,
     lib: &CellLib,
-) -> Result<(Module, Vec<Diagnostic>), Vec<Diagnostic>> {
+) -> Result<(Module, Vec<Wire>, Vec<Diagnostic>), Vec<Diagnostic>> {
+    let mut loads = std::collections::BTreeSet::new();
+    for e in ir.attach_entries(m) {
+        for mem in &e.members {
+            if let MemberOf::Load { inst, pin } = mem.of {
+                loads.insert((inst, pin));
+            }
+        }
+    }
     let mut cx = Cx {
         ir,
         mname: ir.module_name(m).to_owned(),
@@ -818,6 +912,8 @@ fn map_module(
         latches: Vec::new(),
         clock_gates: Vec::new(),
         insts: Vec::new(),
+        loads,
+        inst_pos: BTreeMap::new(),
         cells,
         lib,
     };
@@ -834,6 +930,7 @@ fn map_module(
     if !cx.errs.is_empty() {
         return Err(cx.errs);
     }
+    let wires = cx.wires(m);
     Ok((
         Module {
             name: cx.mname,
@@ -845,6 +942,7 @@ fn map_module(
             clock_gates: cx.clock_gates,
             insts: cx.insts,
         },
+        wires,
         cx.notes,
     ))
 }

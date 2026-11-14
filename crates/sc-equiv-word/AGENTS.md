@@ -25,3 +25,4 @@ Layer 3, see `xtask/layers.toml`. Maps the Word IR (read with sc-word's text rea
 
 - `nix develop -c cargo nextest run -p sc-equiv-word`
 - Design pages: `design/equivalence-check/index.md`.
+- Wires: `to_model` turns the attach list into `Model::wires` (`Cx::wires`) and leaves out the input pin of each `load` member, as the other mappings do. Test: `tests/it/wires.rs` (the flat wires of the model equal `WordIr::flat_wires`).

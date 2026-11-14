@@ -658,6 +658,9 @@ struct State {
     /// For each side-condition bad of the miter (`Miter::side_conditions`, same order): the first
     /// replayed trace in which it holds. A refused side condition.
     side_hits: Vec<Option<SideHit>>,
+    /// The first difference of the wires of the two designs (`EQV0350`): the verdict is
+    /// `different` whatever the logic check says.
+    wire_diff: Option<Diagnostic>,
 }
 
 /// A trace that shows a side-condition bad: the condition fires.
@@ -809,6 +812,19 @@ fn run(
         execute(&cx, &mut st);
     }
 
+    if let Some(d) = st.wire_diff.take() {
+        // A difference of the wires is a difference of the design: one bit of the verdict, named
+        // `wires`, with the message of the diagnostic.
+        st.bits.push(OutputBit {
+            port: "wires".to_owned(),
+            bit: String::new(),
+            status: BitStatus::Different,
+            cover: CoverStatus::Open,
+            x_steps: 0,
+            sim_steps: 0,
+        });
+        st.diags.push(d);
+    }
     let verdict = Verdict::new(
         std::mem::take(&mut st.bits),
         st.internal_errors,
@@ -1452,12 +1468,32 @@ fn build_miters(
     Some((m, unpaired))
 }
 
+/// The structural check of the wires. It is the checker's own bookkeeping, like the split
+/// into claims: no solver or proof checker sees it, and its result does not depend on the logic
+/// check. What the solvers see is the cut the mappings make: a wire is no input or output of
+/// the logic, a driver pin on a wire is a free input of the cell (paired by instance name), a
+/// load pin on a wire is no observation point.
+fn check_wires(st: &mut State, gold: &Model, imp: &Model) {
+    match sc_equiv_model::wires::compare(gold, imp) {
+        Ok(c) => {
+            st.counts.push(("wires".to_owned(), c.wires as u64));
+            st.counts.push(("wire-leaves".to_owned(), c.leaves as u64));
+        }
+        Err(d) if *d.code() == sc_equiv_model::codes::EQV0350 => st.wire_diff = Some(d),
+        Err(d) => {
+            st.internal_errors += 1;
+            st.diags.push(d);
+        }
+    }
+}
+
 fn execute(cx: &Ctx<'_>, st: &mut State) {
     let job = cx.p;
     cx.begin("read");
     let Some((gold, imp)) = load(cx, st) else {
         return;
     };
+    check_wires(st, &gold, &imp);
     flush_stats(cx, st);
 
     let Some((m, unpaired)) = build_miters(cx, st, &gold, &imp) else {
@@ -3149,6 +3185,7 @@ mod tests {
                 sig: sc_equiv_model::ir::SigId(0),
                 refusal: sc_api::diag::Diagnostic::new(sc_equiv_model::codes::EQV0320, "the loop"),
             }],
+            wires: std::collections::BTreeMap::new(),
         }
     }
 

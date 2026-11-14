@@ -1,0 +1,282 @@
+{
+"design": {
+"name": "$root",
+"kind": "Root",
+"addr": 1,
+"members": [
+{
+"name": "",
+"kind": "CompilationUnit",
+"addr": 2
+},
+{
+"name": "wires_mixed",
+"kind": "Instance",
+"source_file": "wires_mixed.sv",
+"source_line": 2,
+"source_column": 8,
+"addr": 3,
+"body": {
+"name": "wires_mixed",
+"kind": "InstanceBody",
+"source_file": "wires_mixed.sv",
+"source_line": 2,
+"source_column": 8,
+"addr": 4,
+"members": [
+{
+"name": "i",
+"kind": "Port",
+"source_file": "wires_mixed.sv",
+"source_line": 2,
+"source_column": 33,
+"addr": 5,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6,
+"isSigned": false
+},
+"direction": "In",
+"internalSymbol": "7 i"
+},
+{
+"name": "i",
+"kind": "Net",
+"source_file": "wires_mixed.sv",
+"source_line": 2,
+"source_column": 33,
+"addr": 7,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"netType": {
+"name": "wire",
+"kind": "NetType",
+"addr": 8,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+}
+}
+},
+{
+"name": "y",
+"kind": "Port",
+"source_file": "wires_mixed.sv",
+"source_line": 2,
+"source_column": 49,
+"addr": 9,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"direction": "Out",
+"internalSymbol": "10 y"
+},
+{
+"name": "y",
+"kind": "Variable",
+"source_file": "wires_mixed.sv",
+"source_line": 2,
+"source_column": 49,
+"addr": 10,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"lifetime": "Static"
+},
+{
+"name": "p",
+"kind": "Port",
+"source_file": "wires_mixed.sv",
+"source_line": 2,
+"source_column": 63,
+"addr": 11,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"direction": "InOut",
+"internalSymbol": "12 p"
+},
+{
+"name": "p",
+"kind": "Net",
+"source_file": "wires_mixed.sv",
+"source_line": 2,
+"source_column": 63,
+"addr": 12,
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"netType": {
+"name": "wire",
+"kind": "NetType",
+"addr": 8
+}
+},
+{
+"name": "pad",
+"kind": "UninstantiatedDef",
+"source_file": "wires_mixed.sv",
+"source_line": 3,
+"source_column": 8,
+"addr": 13,
+"definitionName": "PADC",
+"parameters": [
+],
+"ports": [
+{
+"name": "PAD",
+"expr": {
+"source_file_start": "wires_mixed.sv",
+"source_line_start": 3,
+"source_line_end": 3,
+"source_column_start": 18,
+"source_column_end": 19,
+"kind": "NamedValue",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"symbol": "12 p"
+}
+},
+{
+"name": "I",
+"expr": {
+"source_file_start": "wires_mixed.sv",
+"source_line_start": 3,
+"source_line_end": 3,
+"source_column_start": 25,
+"source_column_end": 26,
+"kind": "NamedValue",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"symbol": "7 i"
+}
+}
+]
+},
+{
+"name": "two",
+"kind": "UninstantiatedDef",
+"source_file": "wires_mixed.sv",
+"source_line": 4,
+"source_column": 8,
+"addr": 14,
+"definitionName": "TWOC",
+"parameters": [
+],
+"ports": [
+{
+"name": "A",
+"expr": {
+"source_file_start": "wires_mixed.sv",
+"source_line_start": 4,
+"source_line_end": 4,
+"source_column_start": 16,
+"source_column_end": 22,
+"kind": "Concatenation",
+"type": {
+"name": "",
+"kind": "PackedArrayType",
+"addr": 15,
+"isSigned": false,
+"elementType": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"range": "[1:0]"
+},
+"operands": [
+{
+"source_file_start": "wires_mixed.sv",
+"source_line_start": 4,
+"source_line_end": 4,
+"source_column_start": 17,
+"source_column_end": 18,
+"kind": "NamedValue",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"symbol": "12 p"
+},
+{
+"source_file_start": "wires_mixed.sv",
+"source_line_start": 4,
+"source_line_end": 4,
+"source_column_start": 20,
+"source_column_end": 21,
+"kind": "NamedValue",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"symbol": "7 i"
+}
+]
+}
+},
+{
+"name": "Y",
+"expr": {
+"source_file_start": "wires_mixed.sv",
+"source_line_start": 4,
+"source_line_end": 4,
+"source_column_start": 28,
+"source_column_end": 29,
+"kind": "NamedValue",
+"type": {
+"name": "logic",
+"kind": "ScalarType",
+"addr": 6
+},
+"symbol": "10 y"
+}
+}
+]
+}
+],
+"definition": "16 wires_mixed"
+},
+"connections": [
+]
+}
+]
+},
+"definitions": [
+{
+"name": "wires_mixed",
+"kind": "Definition",
+"source_file": "wires_mixed.sv",
+"source_line": 2,
+"source_column": 8,
+"addr": 16,
+"defaultNetType": "8 wire",
+"definitionKind": "Module",
+"defaultLifetime": "Static",
+"unconnectedDrive": "None",
+"cellDefine": false,
+"timeScale": "1ns / 1ns"
+}
+]
+}

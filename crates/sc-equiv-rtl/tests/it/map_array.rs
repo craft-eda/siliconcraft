@@ -22,7 +22,7 @@ use sc_equiv_model::ir::{Bit4, Bits4, Dir, Edge, Level, Model, Module, Op, SigId
 use sc_equiv_model::rules::Rules;
 use sc_equiv_model::seq::{ClockSpec, clock_nets_with, one_clock};
 use sc_equiv_model::verify::verify;
-use sc_equiv_rtl::codes::{EQV0101, EQV0133, EQV0159};
+use sc_equiv_rtl::codes::{EQV0101, EQV0133, EQV0159, EQV0197};
 use sc_equiv_rtl::json::read;
 
 fn bytes(name: &str) -> Vec<u8> {
@@ -950,11 +950,16 @@ fn an_array_of_unpacked_structs_port_is_named_by_its_leaves() {
 
 #[test]
 fn an_inout_unpacked_struct_port_stays_refused() {
+    // The port is a wire: logic that reads it is refused, at the read.
     let d = err("hier_struct_port_inout");
-    assert_eq!(*d[0].code(), EQV0101, "{d:?}");
-    assert!(d[0].message.contains("inout port"), "{}", d[0].message);
+    assert_eq!(*d[0].code(), EQV0197, "{d:?}");
     assert!(
-        d[0].message.ends_with("hier_struct_port_inout.sv:7:36"),
+        d[0].message.contains("`s` is an inout port"),
+        "{}",
+        d[0].message
+    );
+    assert!(
+        d[0].message.ends_with("hier_struct_port_inout.sv:10:14"),
         "{}",
         d[0].message
     );

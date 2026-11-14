@@ -69,7 +69,7 @@ Forbidden to the group: `sc-synth`, `sc-libbuild`, `sc-frontend`, `sc-floorplan`
 
 Some crates are used in part. For these `xtask/layers.toml` (`[isolated.equiv.paths.<crate>]`) lists the only paths, after the crate name, that the sources of a group crate may use. A crate with an empty list may not be named at all. The lists are:
 
-- `sc-word`: `OpId`, `OpKind`, `OpSpec`, `Pred`, `Reset`, `ResetKind`, `StrId`, `ValueId`, `WModuleId`, `WordIr`, `codes`, `text::Detached`, `text::parse`, `text::parse_with`.
+- `sc-word`: `MemberOf`, `OpId`, `OpKind`, `OpSpec`, `Pred`, `Reset`, `ResetKind`, `StrId`, `ValueId`, `WModuleId`, `WordIr`, `codes`, `text::Detached`, `text::parse`, `text::parse_with`.
 - `sc-frontend`: no path at all.
 - `sc-bit`: no path at all.
 - `sc-db`: no path at all.
@@ -224,3 +224,4 @@ What would change it: dropping every unread variable before the block is lowered
 2. [RTL mapping](/design/equivalence-check/rtl-mapping/): how gold is read, the inventory of slang AST kinds and the construct table.
 3. [Semantics](/design/equivalence-check/semantics/): the reading of SystemVerilog the verdict uses, rule by rule, where it departs from IEEE 1800 simulation, and the mutation controls.
 4. [Tristates](/design/equivalence-check/tristates/): the drive of a three-state net, the resolution of several drivers, and the two bads of a port that can be undriven.
+5. [Wires](/design/equivalence-check/wires/): the pad wires, the structural check and the cut of the logic check.

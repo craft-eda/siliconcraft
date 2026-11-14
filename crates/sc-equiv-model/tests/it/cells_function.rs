@@ -201,6 +201,7 @@ fn sim(m: &Module, clock: &ClockSpec, enc: Encoding) -> Result<Sim, String> {
         modules: vec![m.clone()],
         top: ModuleId(0),
         side_conditions: Vec::new(),
+        wires: std::collections::BTreeMap::new(),
     };
     verify(&model).map_err(|d| format!("verify: {:?}", codes(&d)))?;
     let rules = Rules::exact();
@@ -300,6 +301,7 @@ fn every_sky130_cell_builds_and_verifies_or_is_refused_for_a_stated_reason() {
                     modules: vec![m.clone()],
                     top: ModuleId(0),
                     side_conditions: Vec::new(),
+                    wires: std::collections::BTreeMap::new(),
                 })
                 .unwrap_or_else(|d| panic!("{}: {:?}", c.name, codes(&d)));
                 assert_eq!(m.name, c.name);
@@ -764,6 +766,7 @@ fn the_inverted_clock_is_a_falling_edge() {
         modules: vec![m],
         top: ModuleId(0),
         side_conditions: Vec::new(),
+        wires: std::collections::BTreeMap::new(),
     };
     let pos_clk = ClockSpec::One {
         port: "CLK_N".into(),
@@ -1198,6 +1201,8 @@ library (t) {
     statetable ("A", "M") { table : "H : - : H"; }
   }
   cell (FILLER) { pin (A) { direction : input; } }
+  cell (PADBOX) { pin (I) { direction : input; } pin (PAD) { direction : inout; } pin (C) { direction : output; } }
+  cell (PADINT) { pin (I) { direction : input; } pin (N) { direction : internal; } }
   cell (CONST) { pin (HI) { direction : output; function : "1"; } pin (LO) { direction : output; function : "0"; } }
 }
 "#,
@@ -1223,6 +1228,12 @@ library (t) {
     );
     refused(&lib, "STT", "EQV0336", "statetable");
     assert!(functional_module(&lib, "FILLER").unwrap().is_none());
+    // An `inout` pin of a cell without a function makes it a black box with a wire pin; any
+    // other direction that is not input or output still refuses.
+    assert!(functional_module(&lib, "PADBOX").unwrap().is_none());
+    assert_eq!(lib.get("PADBOX").unwrap().inouts, vec!["PAD".to_owned()]);
+    assert!(lib.is_inout("PADBOX", "PAD") && !lib.is_inout("PADBOX", "I"));
+    refused(&lib, "PADINT", "EQV0336", "direction `internal`");
     // Constants: no inputs, outputs from constant nodes.
     let m = functional_module(&lib, "CONST").unwrap().unwrap();
     let s = sim(&m, &ClockSpec::None, Encoding::Dual).unwrap();
@@ -1235,6 +1246,7 @@ fn a_library_without_liberty_data_has_no_function() {
     let lib = CellLib::from_cells(vec![sc_equiv_model::cells::CellInfo {
         name: "X".into(),
         pins: vec![("A".into(), Dir::In)],
+        inouts: Vec::new(),
         clock_gate: None,
     }]);
     assert!(functional_module(&lib, "X").unwrap().is_none());

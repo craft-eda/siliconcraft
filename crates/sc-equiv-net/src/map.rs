@@ -8,7 +8,7 @@
 //!   declared bounds; the characters `\ , . [ ]` of a name are escaped with a backslash so the
 //!   name is one identifier. Bit 0 of a signal is the rightmost declared position (index `lsb`
 //!   of `[msb:lsb]`, whichever of the two is larger), so `[0:7]` has index 7 at bit 0. An
-//!   `inout` port is refused.
+//!   `inout` port is a wire port: it has no model port, see Wires.
 //! - Nets are joined by name only. A net has one signal, made when the net is first read or
 //!   is a port; a net that nothing reads has none. Every bit of a net has at most one driver:
 //!   an input port, a supply, an output pin of an instance, or the right side of an `assign`.
@@ -58,6 +58,7 @@ use sc_equiv_model::ir::{
     Bit4, Bits4, ClockGate, Conn, DeclName, Dir, Inst, InstTarget, Model, Module, ModuleId,
     NamePiece, Node, Op, Port, Selector, Sig, SigId,
 };
+use sc_equiv_model::ir::{Wire, WireMember};
 use sc_equiv_model::rules::Rules;
 use sc_equiv_model::verify::verify;
 use sc_io::verilog::model::{
@@ -65,8 +66,8 @@ use sc_io::verilog::model::{
 };
 
 use crate::codes::{
-    EQV0401, EQV0402, EQV0403, EQV0404, EQV0405, EQV0406, EQV0407, EQV0408, EQV0409, EQV0410,
-    EQV0411, EQV0412, EQV0413, EQV0414, EQV0415,
+    EQV0401, EQV0402, EQV0403, EQV0404, EQV0406, EQV0407, EQV0408, EQV0409, EQV0410, EQV0411,
+    EQV0412, EQV0413, EQV0414, EQV0415, EQV0416, EQV0417,
 };
 use crate::deps::CellDeps;
 
@@ -102,6 +103,10 @@ pub fn map_netlist(
 /// # Errors
 ///
 /// As [`map_netlist`].
+#[allow(
+    clippy::too_many_lines,
+    reason = "the passes over the modules, then the assembly of the model and its wires"
+)]
 pub fn map_netlist_with(
     nl: &Netlist<'_>,
     top: &str,
@@ -174,12 +179,12 @@ pub fn map_netlist_with(
         first_extra: u32::try_from(order.len()).unwrap_or(u32::MAX),
     };
     let mut cache = Cache::default();
-    let mut modules = Vec::with_capacity(order.len());
+    let mut mapped = Vec::with_capacity(order.len());
     for &i in &order {
         let Some(local) = locals[i].take() else {
             continue;
         };
-        modules.push(map_module(
+        mapped.push(map_module(
             &world,
             &mut cache,
             &nl.modules[i],
@@ -191,12 +196,25 @@ pub fn map_netlist_with(
     if !errs.0.is_empty() {
         return Err(errs.0);
     }
+    let mut wires = std::collections::BTreeMap::new();
+    let modules: Vec<Module> = mapped
+        .into_iter()
+        .enumerate()
+        .map(|(k, (m, w))| {
+            if !w.is_empty() {
+                wires.insert(u32::try_from(k).unwrap_or(u32::MAX), w);
+            }
+            m
+        })
+        .collect();
+    let mut modules = modules;
     modules.append(&mut cache.extra);
     let top_id = ids.get(top).copied().unwrap_or(ModuleId(0));
     let model = Model {
         modules,
         top: top_id,
         side_conditions: Vec::new(),
+        wires,
     };
     verify(&model)?;
     Ok(model)
@@ -279,14 +297,20 @@ struct Local<'a> {
     nets: Vec<Net<'a>>,
     bits: Vec<BitState>,
     by_name: HashMap<&'a str, usize>,
-    /// The nets of the port list, in order.
+    /// The nets of the port list that are inputs or outputs, in order.
     header: Vec<usize>,
+    /// The `inout` nets of the port list.
+    inout_header: Vec<usize>,
 }
 
 struct PortSum {
     text: String,
+    /// The plain name of the port (the name a wire member uses).
+    name: String,
     dir: Dir,
     width: u32,
+    /// A wire port: it has no model port and no connection.
+    inout: bool,
 }
 
 struct Summary<'a> {
@@ -305,6 +329,8 @@ struct World<'w, 'a> {
 
 struct CellEntry<'a> {
     dirs: HashMap<&'a str, Dir>,
+    /// The `inout` pins of the cell: its wire pins.
+    inouts: HashSet<&'a str>,
     gate: bool,
     target: InstTarget,
 }
@@ -349,7 +375,13 @@ impl<'a> Cache<'a> {
                 }
             }
         };
-        Some(CellEntry { dirs, gate, target })
+        let inouts: HashSet<&'a str> = info.inouts.iter().map(String::as_str).collect();
+        Some(CellEntry {
+            dirs,
+            inouts,
+            gate,
+            target,
+        })
     }
 }
 
@@ -487,6 +519,7 @@ fn declare<'a>(m: &'a VModule<'a>, errs: &mut Errs) -> (Local<'a>, Summary<'a>) 
     let mut bits = vec![BitState::Free; base];
     let mut in_header = vec![false; nets.len()];
     let mut header = Vec::with_capacity(m.ports.len());
+    let mut inout_header = Vec::new();
     let mut ports = Vec::with_capacity(m.ports.len());
     let mut sum_names: HashMap<&'a str, usize> = HashMap::new();
     for p in &m.ports {
@@ -498,11 +531,24 @@ fn declare<'a>(m: &'a VModule<'a>, errs: &mut Errs) -> (Local<'a>, Summary<'a>) 
             );
             continue;
         };
-        if nets[i].inout {
-            errs.add(
-                EQV0405,
-                format!("module `{mname}`: the port `{name}` is declared `inout`"),
-            );
+        if nets[i].inout && nets[i].dir.is_none() {
+            if std::mem::replace(&mut in_header[i], true) {
+                errs.add(
+                    EQV0404,
+                    format!("module `{mname}`: the port list repeats `{name}`"),
+                );
+                continue;
+            }
+            inout_header.push(i);
+            let net = &nets[i];
+            sum_names.insert(name, ports.len());
+            ports.push(PortSum {
+                text: name.to_owned(),
+                name: name.to_owned(),
+                dir: Dir::In,
+                width: net.width,
+                inout: true,
+            });
             continue;
         }
         let Some(dir) = nets[i].dir else {
@@ -525,8 +571,10 @@ fn declare<'a>(m: &'a VModule<'a>, errs: &mut Errs) -> (Local<'a>, Summary<'a>) 
         sum_names.insert(name, ports.len());
         ports.push(PortSum {
             text: decl_name(name, range).to_string(),
+            name: name.to_owned(),
             dir,
             width: net.width,
+            inout: false,
         });
     }
     for (i, net) in nets.iter().enumerate() {
@@ -554,6 +602,7 @@ fn declare<'a>(m: &'a VModule<'a>, errs: &mut Errs) -> (Local<'a>, Summary<'a>) 
             bits,
             by_name,
             header,
+            inout_header,
         },
         Summary {
             ports,
@@ -614,6 +663,33 @@ struct Cx<'w, 'a, 'c> {
     /// Nets whose signal was made and whose driver is not built yet.
     pending: Vec<usize>,
     errs: &'c mut Errs,
+    /// For each net bit (as `local.bits`), whether it is on a wire: it touches an `inout` port
+    /// or pin of this module or of an instance in it.
+    wire: Vec<bool>,
+    /// Whether any bit is on a wire; a module with none pays nothing for the wires.
+    any_wire: bool,
+    /// The members of the wires, by net bit.
+    members: std::collections::BTreeMap<(usize, u32), Vec<WireMember>>,
+    /// While true, errors are not kept: the first sweep over the connections only marks bits.
+    quiet: bool,
+}
+
+/// What a connection is on a wire.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Role {
+    Pin,
+    Drive,
+    Load,
+}
+
+/// A wire member of an instance that is not made yet (its position is known once the instance
+/// is pushed).
+struct Pend {
+    net: usize,
+    off: u32,
+    role: Role,
+    pin: String,
+    bit: u32,
 }
 
 fn map_module<'w, 'a>(
@@ -622,7 +698,8 @@ fn map_module<'w, 'a>(
     vm: &'a VModule<'a>,
     local: Local<'a>,
     errs: &mut Errs,
-) -> Module {
+) -> (Module, Vec<Wire>) {
+    let nbits = local.bits.len();
     let mut cx = Cx {
         w,
         cache,
@@ -637,7 +714,12 @@ fn map_module<'w, 'a>(
         clock_gates: Vec::new(),
         pending: Vec::new(),
         errs,
+        wire: vec![false; nbits],
+        any_wire: false,
+        members: std::collections::BTreeMap::new(),
+        quiet: false,
     };
+    cx.mark_wires(vm);
     for k in 0..cx.local.header.len() {
         let n = cx.local.header[k];
         let sig = cx.net_sig(n);
@@ -647,6 +729,19 @@ fn map_module<'w, 'a>(
         let name = decl_name(net.name, range);
         cx.ports.push(Port { name, dir, sig });
     }
+    for k in 0..cx.local.inout_header.len() {
+        let n = cx.local.inout_header[k];
+        let (name, width) = (cx.local.nets[n].name, cx.local.nets[n].width);
+        for off in 0..width {
+            cx.members
+                .entry((n, off))
+                .or_default()
+                .push(WireMember::Port {
+                    name: name.to_owned(),
+                    bit: off,
+                });
+        }
+    }
     for inst in &vm.insts {
         cx.instance(inst);
     }
@@ -654,7 +749,11 @@ fn map_module<'w, 'a>(
         cx.assign(a);
     }
     cx.finish();
-    Module {
+    let wires = std::mem::take(&mut cx.members)
+        .into_values()
+        .map(|members| Wire { members })
+        .collect();
+    let module = Module {
         name: cx.mname.to_owned(),
         ports: cx.ports,
         sigs: cx.sigs,
@@ -663,11 +762,15 @@ fn map_module<'w, 'a>(
         latches: Vec::new(),
         clock_gates: cx.clock_gates,
         insts: cx.insts,
-    }
+    };
+    (module, wires)
 }
 
 impl<'a> Cx<'_, 'a, '_> {
     fn err(&mut self, code: Code, msg: impl AsRef<str>) {
+        if self.quiet {
+            return;
+        }
         let m = format!("module `{}`: {}", self.mname, msg.as_ref());
         self.errs.add(code, m);
     }
@@ -1017,6 +1120,20 @@ impl<'a> Cx<'_, 'a, '_> {
         if !self.flatten(&asg.lhs, &mut lhs, what) || !self.flatten(&asg.rhs, &mut rhs, what) {
             return;
         }
+        if self.any_wire {
+            for p in lhs.iter().chain(&rhs) {
+                if let P::Net(n, o) = *p
+                    && self.wire[self.local.nets[n].base + o as usize]
+                {
+                    let label = self.local.nets[n].label(o);
+                    self.err(
+                        EQV0416,
+                        format!("an assign reads or drives the wire bit {label}"),
+                    );
+                    return;
+                }
+            }
+        }
         if lhs.iter().any(|p| matches!(p, P::Const(_))) {
             self.err(EQV0411, "an assign has a constant on its left side");
             return;
@@ -1048,6 +1165,147 @@ impl<'a> Cx<'_, 'a, '_> {
         }
     }
 
+    /// The first sweep over the connections: marks the net bits on a wire. Reads each
+    /// connection of an `inout` pin or port once, with errors off (the second sweep reports
+    /// them). A module with no `inout` port and no `inout` pin on an instance does no more than
+    /// look at the pins.
+    fn mark_wires(&mut self, vm: &'a VModule<'a>) {
+        self.quiet = true;
+        for k in 0..self.local.inout_header.len() {
+            let n = self.local.inout_header[k];
+            let (base, width) = (self.local.nets[n].base, self.local.nets[n].width as usize);
+            self.wire[base..base + width].fill(true);
+            self.any_wire = true;
+        }
+        for inst in &vm.insts {
+            let master = inst.master.text(self.src);
+            let mut found: Vec<&'a Expr> = Vec::new();
+            if let Some(&mi) = self.w.midx.get(master) {
+                let Some(sum) = self.w.sums[mi].as_ref() else {
+                    continue;
+                };
+                if !sum.ports.iter().any(|p| p.inout) {
+                    continue;
+                }
+                match &inst.conns {
+                    Conns::Named(list) => {
+                        for (pin, e) in list {
+                            if let (Some(&k), Some(e)) = (sum.by_name.get(pin.text(self.src)), e)
+                                && sum.ports[k].inout
+                            {
+                                found.push(e);
+                            }
+                        }
+                    }
+                    Conns::Ordered(list) => {
+                        for (k, e) in list.iter().enumerate() {
+                            if let (Some(p), Some(e)) = (sum.ports.get(k), e)
+                                && p.inout
+                            {
+                                found.push(e);
+                            }
+                        }
+                    }
+                }
+            } else {
+                let w = self.w;
+                let Some(entry) = self.cache.cell(w, master) else {
+                    continue;
+                };
+                if entry.inouts.is_empty() {
+                    continue;
+                }
+                if let Conns::Named(list) = &inst.conns {
+                    for (pin, e) in list {
+                        let name = pin.text(self.src);
+                        if let Some(e) = e
+                            && (entry.inouts.contains(name)
+                                || bus_bit(name).is_some_and(|(b, _)| entry.inouts.contains(b)))
+                        {
+                            found.push(e);
+                        }
+                    }
+                }
+            }
+            for e in found {
+                let mut parts = Vec::new();
+                if self.flatten(e, &mut parts, "") {
+                    for p in parts {
+                        if let P::Net(n, o) = p {
+                            let at = self.local.nets[n].base + o as usize;
+                            self.wire[at] = true;
+                            self.any_wire = true;
+                        }
+                    }
+                }
+            }
+        }
+        self.quiet = false;
+    }
+
+    /// The bits of `e` that are on a wire, as pending members of the role `role` for pin `pin`
+    /// (bit `first + position` from the least significant end), and the number of bits of `e`.
+    /// `None` when the expression does not read. With no wire in the module this does nothing.
+    fn wire_bits(
+        &mut self,
+        e: &'a Expr,
+        pin: &str,
+        first: u32,
+        role: Role,
+    ) -> Option<(Vec<Pend>, usize)> {
+        if !self.any_wire {
+            return Some((Vec::new(), 0));
+        }
+        let mut parts = Vec::new();
+        self.quiet = true;
+        let ok = self.flatten(e, &mut parts, "");
+        self.quiet = false;
+        if !ok {
+            return None;
+        }
+        let w = u32::try_from(parts.len()).unwrap_or(u32::MAX);
+        let mut out = Vec::new();
+        for (i, p) in parts.iter().enumerate() {
+            if let P::Net(n, o) = *p
+                && self.wire[self.local.nets[n].base + o as usize]
+            {
+                out.push(Pend {
+                    net: n,
+                    off: o,
+                    role,
+                    pin: pin.to_owned(),
+                    bit: first + (w - 1 - u32::try_from(i).unwrap_or(0)),
+                });
+            }
+        }
+        Some((out, parts.len()))
+    }
+
+    /// Adds the pending members of the instance at position `inst`.
+    fn add_members(&mut self, inst: usize, pend: Vec<Pend>) {
+        let inst = u32::try_from(inst).unwrap_or(u32::MAX);
+        for p in pend {
+            let m = match p.role {
+                Role::Pin => WireMember::Pin {
+                    inst,
+                    pin: p.pin,
+                    bit: p.bit,
+                },
+                Role::Drive => WireMember::Drive {
+                    inst,
+                    pin: p.pin,
+                    bit: p.bit,
+                },
+                Role::Load => WireMember::Load {
+                    inst,
+                    pin: p.pin,
+                    bit: p.bit,
+                },
+            };
+            self.members.entry((p.net, p.off)).or_default().push(m);
+        }
+    }
+
     fn instance(&mut self, inst: &'a Instance) {
         let master = inst.master.text(self.src);
         let what = format!("instance `{}` of `{master}`", inst.name.text(self.src));
@@ -1058,6 +1316,10 @@ impl<'a> Cx<'_, 'a, '_> {
         }
     }
 
+    #[allow(
+        clippy::too_many_lines,
+        reason = "the ports of one instance: wire ports, logic on wires, inputs and outputs"
+    )]
     fn module_inst(&mut self, inst: &'a Instance, mi: usize, what: &str) {
         let master = inst.master.text(self.src);
         let (Some(sum), Some(&cid)) = (self.w.sums[mi].as_ref(), self.w.ids.get(master)) else {
@@ -1102,8 +1364,38 @@ impl<'a> Cx<'_, 'a, '_> {
             }
         }
         let mut conns = Vec::with_capacity(n);
+        let mut pend: Vec<Pend> = Vec::new();
         for (k, port) in sum.ports.iter().enumerate() {
             let pwhat = format!("{what}, port `{}`", port.text);
+            if port.inout {
+                // A wire port: no connection, only members of the wire.
+                if let Some(e) = bound[k]
+                    && let Some((mut v, got)) = self.wire_bits(e, &port.name, 0, Role::Pin)
+                {
+                    if got != port.width as usize {
+                        self.err(
+                            EQV0407,
+                            format!(
+                                "{pwhat}: the port has {} bits and the connection {got}",
+                                port.width
+                            ),
+                        );
+                    }
+                    pend.append(&mut v);
+                }
+                continue;
+            }
+            if let Some(e) = bound[k]
+                && let Some((v, _)) = self.wire_bits(e, &port.name, 0, Role::Load)
+                && let Some(first) = v.first()
+            {
+                let label = self.local.nets[first.net].label(first.off);
+                self.err(
+                    EQV0416,
+                    format!("{pwhat}: the port of a module is connected to the wire bit {label}"),
+                );
+                continue;
+            }
             let sig = match (port.dir, bound[k]) {
                 (Dir::In, Some(e)) => match self.read(e, &pwhat) {
                     Some((s, w)) if w == port.width => Some(s),
@@ -1131,11 +1423,13 @@ impl<'a> Cx<'_, 'a, '_> {
                 });
             }
         }
+        let at = self.insts.len();
         self.insts.push(Inst {
             name: inst.name.text(self.src).to_owned(),
             target: InstTarget::Module(cid),
             conns,
         });
+        self.add_members(at, pend);
     }
 
     /// The width of the bus pin bound bit by bit (`v`, sorted, each bit once) from its `shape`
@@ -1313,9 +1607,22 @@ impl<'a> Cx<'_, 'a, '_> {
         let mut seen: HashSet<&str> = HashSet::with_capacity(list.len());
         // Bits of a bus pin bound one by one (`.\d[3] (x)`), by bus in the order first seen.
         let mut bits: Vec<(&str, Vec<(u32, &'a Expr)>)> = Vec::new();
+        let mut pend: Vec<Pend> = Vec::new();
         for (pin, e) in list {
             let pname = pin.text(self.src);
             let Some(e) = e else { continue };
+            // An `inout` pin is a wire pin: members of the wire, no connection.
+            let wire_pin = if entry.inouts.contains(pname) {
+                Some((pname, 0))
+            } else {
+                bus_bit(pname).filter(|(b, _)| entry.inouts.contains(b))
+            };
+            if let Some((base, first)) = wire_pin {
+                if let Some((mut v, _)) = self.wire_bits(e, base, first, Role::Pin) {
+                    pend.append(&mut v);
+                }
+                continue;
+            }
             if !entry.dirs.contains_key(pname)
                 && let Some((base, k)) = bus_bit(pname)
                 && entry.dirs.contains_key(base)
@@ -1357,6 +1664,35 @@ impl<'a> Cx<'_, 'a, '_> {
                 );
                 continue;
             }
+            if self.any_wire {
+                let role = if dir == Dir::In {
+                    Role::Load
+                } else {
+                    Role::Drive
+                };
+                if let Some((mut v, total)) = self.wire_bits(e, pname, 0, role)
+                    && !v.is_empty()
+                {
+                    if !matches!(entry.target, InstTarget::Cell(_)) {
+                        self.wire_in_logic(&pwhat, &v[0]);
+                        continue;
+                    }
+                    // A load is no observation point of the logic check: the pin is left out
+                    // of the connections, on both sides. A driver stays a free input.
+                    if dir == Dir::In {
+                        if v.len() == total {
+                            pend.append(&mut v);
+                        } else {
+                            self.err(
+                                EQV0417,
+                                format!("{pwhat}: the pin takes wire bits and other bits"),
+                            );
+                        }
+                        continue;
+                    }
+                    pend.append(&mut v);
+                }
+            }
             let sig = match dir {
                 Dir::In => self.read(e, &pwhat),
                 Dir::Out => self
@@ -1392,6 +1728,39 @@ impl<'a> Cx<'_, 'a, '_> {
                 continue;
             }
             let shape = w.cells.pin_shape(master, base);
+            if self.any_wire {
+                let dir = entry.dirs[base];
+                let role = if dir == Dir::In {
+                    Role::Load
+                } else {
+                    Role::Drive
+                };
+                let mut found: Vec<Pend> = Vec::new();
+                for (k, e) in &v {
+                    if let Some((mut p, _)) = self.wire_bits(e, base, *k, role) {
+                        found.append(&mut p);
+                    }
+                }
+                if !found.is_empty() {
+                    let pwhat = format!("{what}, pin `{base}`");
+                    if !matches!(entry.target, InstTarget::Cell(_)) {
+                        self.wire_in_logic(&pwhat, &found[0]);
+                        continue;
+                    }
+                    if dir == Dir::In {
+                        if found.len() == v.len() {
+                            pend.append(&mut found);
+                        } else {
+                            self.err(
+                                EQV0417,
+                                format!("{pwhat}: the pin takes wire bits and other bits"),
+                            );
+                        }
+                        continue;
+                    }
+                    pend.append(&mut found);
+                }
+            }
             if let Some(c) = self.bus_bits(base, entry.dirs[base], shape, v, what) {
                 conns.push(c);
             }
@@ -1443,11 +1812,22 @@ impl<'a> Cx<'_, 'a, '_> {
                 });
             }
         }
+        let at = self.insts.len();
         self.insts.push(Inst {
             name,
             target: entry.target.clone(),
             conns,
         });
+        self.add_members(at, pend);
+    }
+
+    /// `EQV0416`: logic (a functional cell or a module port) reads or drives a wire bit.
+    fn wire_in_logic(&mut self, what: &str, p: &Pend) {
+        let label = self.local.nets[p.net].label(p.off);
+        self.err(
+            EQV0416,
+            format!("{what}: logic reads or drives the wire bit {label}"),
+        );
     }
 
     /// The driver of bit `off` of net `n` with the aliases followed: a constant, a signal bit,

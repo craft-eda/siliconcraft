@@ -2659,6 +2659,7 @@ mod name_tests {
             modules: vec![top, cell],
             top: ModuleId(0),
             side_conditions: Vec::new(),
+            wires: std::collections::BTreeMap::new(),
         }
     }
 

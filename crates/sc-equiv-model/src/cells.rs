@@ -56,6 +56,9 @@ pub struct CellInfo {
     /// bus. A pin whose direction is neither `input` nor `output` (`inout`, `internal`) is not
     /// listed: the model has no such direction.
     pub pins: Vec<(String, Dir)>,
+    /// The pins with the direction `inout`, in file order (a bus under the name of the bus). The
+    /// model has no such direction: an `inout` pin is on a wire (`crate::ir::WireMember`).
+    pub inouts: Vec<String>,
     /// The pins of the gate when the cell is an integrated clock gate of the rising edge latch
     /// form.
     pub clock_gate: Option<GatePins>,
@@ -232,6 +235,13 @@ impl CellLib {
         &self.black_boxes
     }
 
+    /// Whether `pin` of the cell named `cell` is an `inout` pin of the library.
+    #[must_use]
+    pub fn is_inout(&self, cell: &str, pin: &str) -> bool {
+        self.get(cell)
+            .is_some_and(|c| c.inouts.iter().any(|p| p == pin))
+    }
+
     /// What the cell named `name` computes, when the library came from a Liberty file and has
     /// the cell. When a library holds one name twice, the first cell counts.
     #[must_use]
@@ -396,10 +406,23 @@ pub fn from_liberty(lib: &Library) -> Result<CellLib, Vec<Diagnostic>> {
                     .insert((cell.name.clone(), p.name.clone()), shape);
             }
         }
+        for name in inouts_of(cell) {
+            let shape = if cell.buses.iter().any(|b| b.attrs.name == name) {
+                bus_shape(lib, cell, &name)
+            } else {
+                Ok(PinShape {
+                    width: 1,
+                    runs_down: true,
+                    bus: false,
+                })
+            };
+            out.shapes.insert((cell.name.clone(), name), shape);
+        }
         out.logic.push(logic_of(cell, &pins));
         out.cells.push(CellInfo {
             name: cell.name.clone(),
             pins: pins.iter().map(|p| (p.name.clone(), p.dir)).collect(),
+            inouts: inouts_of(cell),
             clock_gate,
         });
     }
@@ -524,11 +547,11 @@ fn fill_logic(cell: &Cell, pins: &[PinRow<'_>], out: &mut CellLogic) -> Result<(
     if cell.has_statetable {
         return Err("the cell has a statetable group, which the checker does not blast".into());
     }
+    // An `inout` pin of a cell without a function is a wire pin (see `crate::wires`); a cell with
+    // a function and an `inout` pin is a bidirectional driver, which the model does not have.
     if let Some(p) = cell.pins.iter().find(|p| {
-        !matches!(
-            p.direction.as_deref().map(str::trim),
-            Some("input" | "output")
-        )
+        let dir = p.direction.as_deref().map(str::trim);
+        !(matches!(dir, Some("input" | "output")) || (!functional && dir == Some("inout")))
     }) {
         return Err(format!(
             "the pin `{}` has direction `{}`, but the model has only input and output",
@@ -605,6 +628,24 @@ fn pins_of(cell: &Cell) -> Vec<PinRow<'_>> {
                 dir,
                 src: &b.attrs,
             });
+        }
+    }
+    v
+}
+
+/// The pins and buses of `cell` that are `inout` pins, in file order. A pin of a supply group
+/// is no pin of the cell here.
+fn inouts_of(cell: &Cell) -> Vec<String> {
+    let is = |d: &Option<String>| d.as_deref().is_some_and(|d| d.trim() == "inout");
+    let mut v: Vec<String> = cell
+        .pins
+        .iter()
+        .filter(|p| is(&p.direction))
+        .map(|p| p.name.clone())
+        .collect();
+    for b in &cell.buses {
+        if is(&b.attrs.direction) || b.pins.iter().any(|p| is(&p.direction)) {
+            v.push(b.attrs.name.clone());
         }
     }
     v
