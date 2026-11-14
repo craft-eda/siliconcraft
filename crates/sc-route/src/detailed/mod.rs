@@ -3,17 +3,18 @@
 //! The method is the sparse grid graph and the minimum-area-captured search of Dr. CU (G. Chen,
 //! C.-W. Pui, H. Li, E. F. Y. Young, IEEE TCAD 2020, doi 10.1109/TCAD.2019.2927542), on windows
 //! of `GCell`s with colours as in `TritonRoute` (A. B. Kahng, L. Wang, B. Xu, IEEE TCAD 2021, doi
-//! 10.1109/TCAD.2020.3003234): one colour at a time its windows route in parallel, and results
-//! are read by later windows in window order.
+//! 10.1109/TCAD.2020.3003234): a window routes as soon as the windows within its reach that have
+//! a lower colour are done, and it reads their results.
 //!
 //! - `prep`: the windows by cost, the colours, the pieces of each net and where they cross a
 //!   window edge.
 //! - `graph`: the graph of one window and its conflict marks.
 //! - `window`: the routing of one window.
 //!
-//! **Parallel.** Per net the guide and the pieces; per window of a colour the routing; per net the connectivity check. The serial parts are the split and the colours of
+//! **Parallel.** Per net the guide and the pieces; per window the routing, in a dependency order (`sc_kernel::try_map_deps`: no barrier between
+//! colours, the costliest ready window first); per net the connectivity check. The serial parts are the split and the colours of
 //! the windows and the sort of pieces into windows, small beside the routing. The result does not
-//! depend on the thread count: every unit reads the input and the earlier colours, and the
+//! depend on the thread count: every unit reads the input and the results of its lower-coloured neighbours, and the
 //! outputs land in slots by index. Peak memory beyond the input is the guides and the pieces,
 //! the routed wires, and threads times the largest window graph.
 
@@ -664,50 +665,54 @@ pub fn route(
         range[w as usize] = (s as u32, e as u32);
         s = e;
     }
-    // One colour at a time.
-    let mut results: Vec<WindowOut> = (0..windows.len()).map(|_| WindowOut::default()).collect();
+    // A window starts when every neighbour of a lower colour is done: the colour order of
+    // the windows with no barrier, and the same values at any thread count.
     let prices_options = *options;
-    for col in 0..colours {
-        let mine: Vec<u32> = (0..windows.len() as u32)
-            .filter(|&k| windows[k as usize].colour == col)
-            .collect();
-        job.charge(mine.len() as u64)?;
-        let outs = phases.map("route", &mine, |_, &k| {
-            job.check()?;
-            let w = windows[k as usize];
-            let (s, e) = range[k as usize];
-            let earlier: Vec<&WindowOut> = neighbours[k as usize]
+    job.charge(windows.len() as u64)?;
+    let preds: Vec<Vec<u32>> = (0..windows.len())
+        .map(|k| {
+            neighbours[k]
                 .iter()
-                .filter(|&&o| windows[o as usize].colour < col)
-                .map(|&o| &results[o as usize])
-                .collect();
-            // The shapes around the window, whole polygons, in an engine of their own: the
-            // marks equal those of one engine of every shape. Memory: the polygons that meet
-            // the window and its halo, held while the window is routed.
-            // The polygons a via at a point of the window can meet: the halo past the via.
-            let reach = window::grown(w.rect, tech.max_halo().saturating_add(kit.extent));
-            let released = released_vias(input, &earlier);
-            let local = store.local_engine_without(reach, &released)?;
-            let cx = Context {
-                store: &store,
-                local: &local,
-                reach,
-                earlier,
-                crossings: &crossings,
-            };
-            Ok(route_window(
-                &kit,
-                input,
-                &prices_options,
-                &w,
-                &flat[s as usize..e as usize],
-                &cx,
-            ))
-        })?;
-        for (&k, o) in mine.iter().zip(outs) {
-            results[k as usize] = o;
-        }
-    }
+                .copied()
+                .filter(|&o| windows[o as usize].colour < windows[k].colour)
+                .collect()
+        })
+        .collect();
+    let results: Vec<WindowOut> = {
+        let _p = live.phase("route");
+        sc_kernel::try_map_deps(
+            &preds,
+            |k| u64::from(range[k].1 - range[k].0),
+            |k, earlier: &[&WindowOut]| {
+                job.check()?;
+                let w = windows[k];
+                let (s, e) = range[k];
+                let earlier: Vec<&WindowOut> = earlier.to_vec();
+                // The shapes around the window, whole polygons, in an engine of their own: the
+                // marks equal those of one engine of every shape. Memory: the polygons that meet
+                // the window and its halo, held while the window is routed.
+                // The polygons a via at a point of the window can meet: the halo past the via.
+                let reach = window::grown(w.rect, tech.max_halo().saturating_add(kit.extent));
+                let released = released_vias(input, &earlier);
+                let local = store.local_engine_without(reach, &released)?;
+                let cx = Context {
+                    store: &store,
+                    local: &local,
+                    reach,
+                    earlier,
+                    crossings: &crossings,
+                };
+                Ok(route_window(
+                    &kit,
+                    input,
+                    &prices_options,
+                    &w,
+                    &flat[s as usize..e as usize],
+                    &cx,
+                ))
+            },
+        )?
+    };
     // The routes per net: window order, then the order inside a window, then sorted.
     let mut stats = DetailedStats {
         windows: windows.len() as u64,

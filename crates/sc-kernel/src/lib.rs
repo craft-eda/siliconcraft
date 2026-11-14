@@ -2,7 +2,7 @@
 //!
 //! - Jobs and pools: [`Job`] carries the work budget, progress and cancellation; [`pool()`]
 //!   and [`run_at()`] build and use thread pools.
-//! - Deterministic building blocks: [`try_map`], [`for_chunks_mut`], [`tree_reduce`], [`exclusive_scan`],
+//! - Deterministic building blocks: [`try_map`], [`try_map_deps`], [`for_chunks_mut`], [`tree_reduce`], [`exclusive_scan`],
 //!   [`sort_by`], [`csr_from_pairs`], [`csr_by_rows`], [`compact`], [`cost_ranges`], [`levels()`], [`fixed_add`] and [`FixedAccum`], [`commit_round`]
 //!   and the counter-based [`Rng`].
 //! - Views: [`View`] exports a snapshot as arrays cut to what one kernel needs.
@@ -55,7 +55,7 @@ pub use ctx::{Ctx, Env, QueryLimits};
 pub use fixed::{FixedAccum, FixedScale, fixed_add, round_dbu};
 pub use job::{Job, JobChargeError, Progress, guard};
 pub use levels::{Levels, levels, reach};
-pub use map::{try_map, try_map_costed};
+pub use map::{try_map, try_map_costed, try_map_deps};
 pub use pool::{determinism_check, pool, run_at, serial, threads};
 pub use reduce::{GRAIN, tree_reduce};
 pub use rng::{Rng, philox4x32_10};

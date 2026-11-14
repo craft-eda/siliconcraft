@@ -78,6 +78,161 @@ pub fn try_map_costed<T: Sync, R: Send>(
     done.into_iter().map(|(_, r)| r).collect()
 }
 
+/// What the scheduler of [`try_map_deps`] shares: the ready items and the counts.
+struct Queue {
+    /// The ready items, the costliest first (ties: the lowest index).
+    ready: std::collections::BinaryHeap<(u64, std::cmp::Reverse<usize>)>,
+    /// Items being run.
+    running: usize,
+    /// Items finished, run or skipped.
+    done: usize,
+}
+
+/// The result slot of an item of [`try_map_deps`].
+enum Slot<R> {
+    Done(R),
+    Failed(Box<Diagnostic>),
+    /// An item it depends on failed.
+    Skipped,
+}
+
+/// Maps the items `0..preds.len()` in parallel where item `i` starts when every item of
+/// `preds[i]` is done, and `f(i, results)` gets their results in the order of `preds[i]`. The
+/// values come back in item order. A dependency order instead of a barrier between groups: an
+/// item runs as soon as its own predecessors are done, so one slow item holds back only its
+/// successors.
+///
+/// The result does not depend on the schedule or the thread count when `f` reads nothing but
+/// its item and the results it is given. Among the ready items the costliest start first
+/// (`cost` is only a sort key). When an item fails, its successors do not run; the error is that
+/// of the lowest index that failed. Memory: the results of all items, kept until the end, and
+/// `O(items + edges)`.
+///
+/// # Errors
+///
+/// The `Diagnostic` of the lowest failing index, and `KRN0006` when `preds` has a cycle or names
+/// an item outside the range.
+#[allow(
+    clippy::too_many_lines,
+    clippy::cast_possible_truncation,
+    reason = "one scheduler in one place; item counts are below 2^32 (indices are u32)"
+)]
+pub fn try_map_deps<R: Send + Sync>(
+    preds: &[Vec<u32>],
+    cost: impl Fn(usize) -> u64 + Sync,
+    f: impl Fn(usize, &[&R]) -> Result<R, Diagnostic> + Sync,
+) -> Result<Vec<R>, Diagnostic> {
+    use std::sync::atomic::AtomicU32;
+    use std::sync::{Condvar, Mutex, OnceLock};
+
+    let n = preds.len();
+    let bad = |m: &str| Diagnostic::new(crate::codes::INVALID, m.to_owned());
+    let mut succ: Vec<Vec<u32>> = vec![Vec::new(); n];
+    for (i, ps) in preds.iter().enumerate() {
+        for &p in ps {
+            if p as usize >= n || p as usize == i {
+                return Err(bad(
+                    "a dependency names an item outside the range or itself",
+                ));
+            }
+            succ[p as usize].push(i as u32);
+        }
+    }
+    let waiting: Vec<AtomicU32> = preds
+        .iter()
+        .map(|p| AtomicU32::new(p.len() as u32))
+        .collect();
+    let slots: Vec<OnceLock<Slot<R>>> = (0..n).map(|_| OnceLock::new()).collect();
+    let queue = Mutex::new(Queue {
+        ready: (0..n)
+            .filter(|&i| preds[i].is_empty())
+            .map(|i| (cost(i), std::cmp::Reverse(i)))
+            .collect(),
+        running: 0,
+        done: 0,
+    });
+    let wake = Condvar::new();
+    let worker = || {
+        loop {
+            let i = {
+                let mut q = queue
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                loop {
+                    if q.done == n {
+                        return;
+                    }
+                    if let Some((_, std::cmp::Reverse(i))) = q.ready.pop() {
+                        q.running += 1;
+                        break i;
+                    }
+                    if q.running == 0 {
+                        // Nothing ready, nothing running: a cycle.
+                        return;
+                    }
+                    q = wake
+                        .wait(q)
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                }
+            };
+            let mut got: Vec<&R> = Vec::with_capacity(preds[i].len());
+            let mut skip = false;
+            for &p in &preds[i] {
+                match slots[p as usize].get() {
+                    Some(Slot::Done(r)) => got.push(r),
+                    _ => skip = true,
+                }
+            }
+            let slot = if skip {
+                Slot::Skipped
+            } else {
+                match f(i, &got) {
+                    Ok(r) => Slot::Done(r),
+                    Err(e) => Slot::Failed(Box::new(e)),
+                }
+            };
+            let _ = slots[i].set(slot);
+            let mut q = queue
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            q.running -= 1;
+            q.done += 1;
+            for &s in &succ[i] {
+                if waiting[s as usize].fetch_sub(1, Ordering::AcqRel) == 1 {
+                    q.ready
+                        .push((cost(s as usize), std::cmp::Reverse(s as usize)));
+                }
+            }
+            drop(q);
+            wake.notify_all();
+        }
+    };
+    if crate::pool::is_serial() || crate::pool::threads() == 1 {
+        worker();
+    } else {
+        (0..crate::pool::threads())
+            .into_par_iter()
+            .with_max_len(1)
+            .for_each(|_| worker());
+    }
+    let mut out: Vec<R> = Vec::with_capacity(n);
+    let mut first_err: Option<Diagnostic> = None;
+    for slot in slots {
+        match slot.into_inner() {
+            Some(Slot::Done(r)) => out.push(r),
+            Some(Slot::Failed(e)) => {
+                first_err.get_or_insert(*e);
+            }
+            Some(Slot::Skipped) => {}
+            None => return Err(bad("the dependencies of the items have a cycle")),
+        }
+    }
+    match first_err {
+        Some(e) => Err(e),
+        None => Ok(out),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -148,5 +303,181 @@ mod tests {
         let costs = [3_u64, 9, 9, 1, 3];
         assert_eq!(cost_order(&costs, |&c| c), [1, 2, 0, 4, 3]);
         assert_eq!(cost_order::<u64>(&[], |&c| c), Vec::<usize>::new());
+    }
+
+    #[test]
+    fn deps_run_after_their_predecessors_and_give_the_same_values_at_any_thread_count() {
+        // Item i depends on i - 1 and i - 7 (when they exist); its value is a fold of theirs.
+        let preds: Vec<Vec<u32>> = (0..3_000_u32)
+            .map(|i| {
+                [i.checked_sub(1), i.checked_sub(7)]
+                    .into_iter()
+                    .flatten()
+                    .collect()
+            })
+            .collect();
+        let out = determinism_check(|| {
+            try_map_deps(
+                &preds,
+                |i| (i * 31 % 17) as u64,
+                |i, got: &[&u64]| {
+                    Ok(got
+                        .iter()
+                        .fold(i as u64, |a, &&g| a.wrapping_mul(31).wrapping_add(g)))
+                },
+            )
+            .unwrap()
+        });
+        let mut want: Vec<u64> = Vec::new();
+        for (i, ps) in preds.iter().enumerate() {
+            let v = ps.iter().fold(i as u64, |a, &p| {
+                a.wrapping_mul(31).wrapping_add(want[p as usize])
+            });
+            want.push(v);
+        }
+        assert_eq!(out, want);
+    }
+
+    #[test]
+    fn deps_a_slow_item_holds_back_only_its_successors() {
+        // Item 0 is slow; item 1 and 2 do not depend on it and must finish before it does.
+        use std::sync::atomic::AtomicBool;
+        let late = AtomicBool::new(false);
+        let preds: Vec<Vec<u32>> = vec![vec![], vec![], vec![1], vec![0]];
+        let order = crate::pool::run_at(4, || {
+            try_map_deps(
+                &preds,
+                |_| 0,
+                |i, _: &[&bool]| {
+                    if i == 0 {
+                        std::thread::sleep(std::time::Duration::from_millis(300));
+                        late.store(true, Ordering::SeqCst);
+                        Ok(false)
+                    } else {
+                        // Whether the slow item was still running when this one ran.
+                        Ok(!late.load(Ordering::SeqCst))
+                    }
+                },
+            )
+            .unwrap()
+        })
+        .unwrap();
+        assert!(
+            order[1] && order[2],
+            "items without the slow one behind them ran meanwhile"
+        );
+    }
+
+    #[test]
+    fn deps_the_error_is_the_lowest_index_and_successors_do_not_run() {
+        let preds: Vec<Vec<u32>> = vec![vec![], vec![0], vec![], vec![2]];
+        let err = determinism_check(|| {
+            let e = try_map_deps(
+                &preds,
+                |_| 0,
+                |i, _: &[&usize]| {
+                    if i == 0 || i == 2 {
+                        Err(Diagnostic::new(codes::INVALID, format!("item {i}")))
+                    } else {
+                        panic!("a successor of a failed item ran: {i}")
+                    }
+                },
+            )
+            .unwrap_err();
+            e.message
+        });
+        assert_eq!(err, "item 0");
+    }
+
+    #[test]
+    fn deps_a_cycle_is_an_error() {
+        let preds: Vec<Vec<u32>> = vec![vec![1], vec![0]];
+        let e = try_map_deps(&preds, |_| 0, |i, _: &[&usize]| Ok(i)).unwrap_err();
+        assert!(e.message.contains("cycle"), "{}", e.message);
+    }
+
+    #[test]
+    fn deps_start_the_costliest_ready_item_first() {
+        let preds: Vec<Vec<u32>> = vec![vec![]; 5];
+        let seen = std::sync::Mutex::new(Vec::new());
+        crate::pool::serial(|| {
+            try_map_deps(
+                &preds,
+                |i| [3, 9, 9, 1, 3][i],
+                |i, _: &[&usize]| {
+                    seen.lock().unwrap().push(i);
+                    Ok(i)
+                },
+            )
+            .unwrap()
+        });
+        assert_eq!(*seen.lock().unwrap(), [1, 2, 0, 4, 3]);
+    }
+
+    #[test]
+    #[allow(clippy::cast_possible_truncation, reason = "small test sizes")]
+    fn deps_equal_the_colour_by_colour_order_when_the_predecessors_are_the_lower_colours() {
+        // Windows on a ring with a greedy colouring; a window reads the values of its lower
+        // coloured neighbours. One colour at a time with a barrier is the reference.
+        let n = 600usize;
+        let near = |i: usize| [(i + 1) % n, (i + n - 1) % n, (i * 7 + 4) % n, (i + 5) % n];
+        let mut nb: Vec<Vec<u32>> = vec![Vec::new(); n];
+        for i in 0..n {
+            for o in near(i) {
+                if o != i {
+                    nb[i].push(o as u32);
+                    nb[o].push(i as u32);
+                }
+            }
+        }
+        for v in &mut nb {
+            v.sort_unstable();
+            v.dedup();
+        }
+        let mut colour = vec![0usize; n];
+        for i in 0..n {
+            let taken: Vec<usize> = nb[i]
+                .iter()
+                .filter(|&&o| (o as usize) < i)
+                .map(|&o| colour[o as usize])
+                .collect();
+            colour[i] = (0..=taken.len()).find(|c| !taken.contains(c)).unwrap();
+        }
+        let value = |i: usize, got: &[&u64]| {
+            got.iter().fold(i as u64 + 1, |a, &&g| {
+                a.wrapping_mul(1_000_003).wrapping_add(g)
+            })
+        };
+        let colours = colour.iter().max().unwrap() + 1;
+        let mut want = vec![0u64; n];
+        for c in 0..colours {
+            let mine: Vec<usize> = (0..n).filter(|&i| colour[i] == c).collect();
+            let vals = try_map(&mine, |_, &i| {
+                let got: Vec<&u64> = nb[i]
+                    .iter()
+                    .filter(|&&o| colour[o as usize] < c)
+                    .map(|&o| &want[o as usize])
+                    .collect();
+                Ok(value(i, &got))
+            })
+            .unwrap();
+            for (&i, v) in mine.iter().zip(vals) {
+                want[i] = v;
+            }
+        }
+        let preds: Vec<Vec<u32>> = (0..n)
+            .map(|i| {
+                nb[i]
+                    .iter()
+                    .copied()
+                    .filter(|&o| colour[o as usize] < colour[i])
+                    .collect()
+            })
+            .collect();
+        let got = determinism_check(|| {
+            try_map_deps(&preds, |i| i as u64 % 13, |i, got| Ok(value(i, got))).unwrap()
+        });
+        assert!(colours > 2, "{colours}");
+        assert_eq!(got, want);
     }
 }
