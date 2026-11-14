@@ -226,7 +226,7 @@ sc_api::knobs! {
         /// The most rounds of windows: a cost cap, not a target. The rounds stop as soon as a round
         /// gains less than `logic_opt.round_gain`; `SYN0213` says when the cap ended them while
         /// they were still gaining. Read when `logic_opt.windows` is on.
-        rounds: i64 = 8, range(1, 8), measured("cv32e40p.default, ibex.minimal and cvfpu.full, flat, windows on: the stop rule ended the rounds after 6 to 7 of 8, and each extra round lowered area at the map; design page, Numbering and results"), experimental, semantic;
+        rounds: i64 = 2, range(1, 8), proposed, experimental, semantic;
         /// A round that gains less than this share of the area before it ends the rounds. Read
         /// when `logic_opt.windows` is on.
         round_gain: f64 = 0.001, range(0.0, 1.0), proposed, experimental, semantic;
