@@ -42,7 +42,7 @@ macro_rules! sections {
             SectionDoc {
                 name: concat!($p, ".attach.members.a"),
                 kind: ElemKind::U32x2,
-                doc: "Per attach member: [kind, port or inst]: kind 0 is an inout port of the module (its index), 1 an inout pin of an instance, 2 an output pin of an instance (the OpId).",
+                doc: "Per attach member: [kind, port or inst]: kind 0 is an inout port of the module (its index), 1 an inout pin of an instance, 2 an output pin of an instance, 3 an input pin of an instance that is a load (for kinds 1 to 3 the OpId of the instance).",
             },
             SectionDoc {
                 name: concat!($p, ".attach.members.b"),

@@ -203,7 +203,9 @@ pub const SYN0516: Code = Code::error("SYN0516");
 pub const SYN0517: Code = Code::error("SYN0517");
 /// The netlist has no top module.
 pub const SYN0518: Code = Code::error("SYN0518");
-/// A construct of the netlist that the Bit IR cannot hold.
+// `SYN0519` (a port of the netlist is an inout port) is retired and never reused: the Bit IR
+// holds `inout` ports, a netlist that has them is imported with their wires, and `SYN0540` and
+// `SYN0541` are the codes of what the import still refuses.
 /// A port of the netlist has a negative bit index.
 pub const SYN0520: Code = Code::error("SYN0520");
 /// An instance has a pin that its cell or module lacks.
