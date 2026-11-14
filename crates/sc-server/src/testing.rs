@@ -331,6 +331,14 @@ pub fn write_wired_checkpoint(dir: &Path) -> PathBuf {
 /// Every cell is BUF (100 x 200), placed in instance order at x = 300 i, y = 1000. Die 10000 x
 /// 10000.
 pub fn write_hier_checkpoint(dir: &Path) -> PathBuf {
+    write_hier_checkpoint_with(dir, 4)
+}
+
+/// [`write_hier_checkpoint`] with `per` cells in each of `blk` and `rest`. The cells are placed
+/// in instance order in rows of 100: cell `k` at x = 300 (k mod 100), y = 1000 + 400 (k div
+/// 100). The die holds them (at least 10000 x 10000). With more than 24 000 cells in all, the
+/// coarse levels of the hierarchy layer are rasters.
+pub fn write_hier_checkpoint_with(dir: &Path, per: usize) -> PathBuf {
     let mut db = Db::new();
     let mut t = db.begin();
     t.set_libs(libset(dir)).unwrap();
@@ -340,15 +348,16 @@ pub fn write_hier_checkpoint(dir: &Path) -> PathBuf {
     t.add_inst("u0", top, cell).unwrap();
     t.add_inst("blk", top, MasterRef::Module(b)).unwrap();
     t.add_inst("rest", top, MasterRef::Module(r)).unwrap();
-    for i in 0..4 {
+    for i in 0..per {
         t.add_inst(&format!("b{i}"), b, cell).unwrap();
         t.add_inst(&format!("r{i}"), r, cell).unwrap();
     }
+    let cells = i32::try_from(2 * per + 1).unwrap();
     t.set_die(Some(Rect::new(
         Point { x: 0, y: 0 },
         Point {
-            x: 10_000,
-            y: 10_000,
+            x: 10_000.max(300 * cells.min(100)),
+            y: 10_000.max(1000 + 400 * (cells / 100 + 1)),
         },
     )))
     .unwrap();
@@ -367,11 +376,12 @@ pub fn write_hier_checkpoint(dir: &Path) -> PathBuf {
     };
     let mut t = db.begin();
     for (k, row) in rows.into_iter().enumerate() {
+        let k = i32::try_from(k).unwrap();
         t.place(
             sc_core::id::InstId::new(row),
             Point {
-                x: 300 * i32::try_from(k).unwrap(),
-                y: 1000,
+                x: 300 * (k % 100),
+                y: 1000 + 400 * (k / 100),
             },
             Orient::N,
             PlaceStatus::Placed,
