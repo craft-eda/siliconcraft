@@ -322,3 +322,72 @@ fn the_role_of_a_leaf_is_part_of_the_wire() {
         e.message
     );
 }
+
+/// A chain of `depth` modules, each with one instance of the next and a bus of `width` bits
+/// that goes through all of them to a pad cell at the end.
+fn bus_chain(depth: u32, width: u32) -> Model {
+    let mut modules = Vec::new();
+    let mut wires = Vec::new();
+    for d in 0..depth {
+        modules.push(module(&format!("m{d}"), vec![sub("next", d + 1)]));
+        wires.push((
+            d,
+            (0..width)
+                .map(|k| {
+                    vec![
+                        M::Port { name: "a".into(), bit: k },
+                        M::Pin { inst: 0, pin: "a".into(), bit: k },
+                    ]
+                })
+                .collect::<Vec<_>>(),
+        ));
+    }
+    modules.push(module("leaf", vec![cell("pad", "PAD")]));
+    wires.push((
+        depth,
+        (0..width)
+            .map(|k| {
+                vec![
+                    M::Port { name: "a".into(), bit: k },
+                    M::Pin { inst: 0, pin: "PAD".into(), bit: k },
+                ]
+            })
+            .collect::<Vec<_>>(),
+    ));
+    model(modules, wires)
+}
+
+#[test]
+fn each_occurrence_is_walked_once_whatever_the_width_and_the_depth() {
+    // A walk of a child for each bit of the bus costs width^depth: this is 16^7 visits.
+    let m = bus_chain(7, 16);
+    let start = std::time::Instant::now();
+    let w = flat_wires(&m).unwrap();
+    assert_eq!(w.len(), 16);
+    assert!(w.iter().all(|g| g.len() == 2));
+    assert!(
+        start.elapsed() < std::time::Duration::from_secs(2),
+        "{:?}",
+        start.elapsed()
+    );
+}
+
+#[test]
+fn a_callee_below_its_caller_in_the_list_is_found_live() {
+    // Module 0 is the top and instantiates module 2 before module 1; the wire is in module 1.
+    let m = model(
+        vec![
+            module("top", vec![sub("x", 2)]),
+            module("leaf", vec![cell("pad", "PAD")]),
+            module("mid", vec![sub("y", 1)]),
+        ],
+        vec![
+            (1, vec![vec![port("a"), pin(0, "PAD")]]),
+            (2, vec![vec![port("a"), pin(0, "a")]]),
+            (0, vec![vec![port("p"), pin(0, "a")]]),
+        ],
+    );
+    let w = flat_wires(&m).unwrap();
+    assert_eq!(w.len(), 1);
+    assert_eq!(w[0].len(), 2);
+}

@@ -19,7 +19,8 @@
 //! # Cost
 //!
 //! Linear in the members of the wires of the modules that hold a wire or lead to one, once for
-//! each occurrence of such a module in the instance tree; a module with no wire below it is not
+//! each occurrence of such a module in the instance tree (each occurrence is walked once, not
+//! once for each pin bit that names it); a module with no wire below it is not
 //! entered. The comparison sorts the leaves.
 
 use std::collections::{BTreeMap, HashMap};
@@ -141,35 +142,56 @@ impl Flat<'_> {
     }
 }
 
-/// Whether each module holds a wire or reaches a module that does.
+/// Whether each module that the top reaches holds a wire or reaches a module that does: one
+/// walk of the module graph, callees first (a module on its own path adds nothing).
 fn live_modules(m: &Model) -> Vec<bool> {
     let n = m.modules.len();
-    let mut live: Vec<bool> = (0..n)
-        .map(|i| {
-            m.wires
-                .get(&u32::try_from(i).unwrap_or(u32::MAX))
-                .is_some_and(|w| !w.is_empty())
-        })
-        .collect();
-    // The callees of a module are not always below it in the list, so iterate to a fixed point;
-    // each round either marks a module or stops, and a round costs the instances.
-    loop {
-        let mut changed = false;
-        for (i, module) in m.modules.iter().enumerate() {
-            if live[i] {
-                continue;
+    let has = |i: usize| {
+        m.wires
+            .get(&u32::try_from(i).unwrap_or(u32::MAX))
+            .is_some_and(|w| !w.is_empty())
+    };
+    let mut live = vec![false; n];
+    // 0: not met, 1: on the stack, 2: done.
+    let mut state = vec![0u8; n];
+    let top = m.top.index();
+    if top >= n {
+        return live;
+    }
+    state[top] = 1;
+    live[top] = has(top);
+    // (module, next instance)
+    let mut stack: Vec<(usize, usize)> = vec![(top, 0)];
+    while let Some(&(mi, k)) = stack.last() {
+        let Some(inst) = m.modules[mi].insts.get(k) else {
+            state[mi] = 2;
+            stack.pop();
+            if let Some(&(parent, _)) = stack.last() {
+                live[parent] |= live[mi];
             }
-            if module.insts.iter().any(|inst| {
-                matches!(&inst.target, InstTarget::Module(c) if live.get(c.index()).copied().unwrap_or(false))
-            }) {
-                live[i] = true;
-                changed = true;
-            }
+            continue;
+        };
+        if let Some(top_of_stack) = stack.last_mut() {
+            top_of_stack.1 += 1;
         }
-        if !changed {
-            return live;
+        let InstTarget::Module(c) = &inst.target else {
+            continue;
+        };
+        let c = c.index();
+        if c >= n {
+            continue;
+        }
+        match state[c] {
+            0 => {
+                state[c] = 1;
+                live[c] = has(c);
+                stack.push((c, 0));
+            }
+            2 => live[mi] |= live[c],
+            _ => {}
         }
     }
+    live
 }
 
 /// The flat wires of `m`: each wire as its sorted leaves, the wires in the order of their first
@@ -194,6 +216,8 @@ pub fn flat_wires(m: &Model) -> Result<Vec<Vec<Leaf>>, Diagnostic> {
     };
     // (occurrence, module)
     let mut stack: Vec<(u32, usize)> = vec![(0, m.top.index())];
+    let mut seen: std::collections::HashSet<u32> = std::collections::HashSet::new();
+    seen.insert(0);
     while let Some((p, mi)) = stack.pop() {
         let module = &m.modules[mi];
         let empty = Vec::new();
@@ -243,9 +267,7 @@ pub fn flat_wires(m: &Model) -> Result<Vec<Vec<Leaf>>, Diagnostic> {
                             ));
                         }
                         let child = f.child(p, inst, &i.name);
-                        if f.live[c.index()] {
-                            stack.push((child, c.index()));
-                        }
+                        let _ = c;
                         f.node((child, pin.clone(), bit))
                     }
                     InstTarget::Cell(_) => {
@@ -271,7 +293,8 @@ pub fn flat_wires(m: &Model) -> Result<Vec<Vec<Leaf>>, Diagnostic> {
                 && f.live[c.index()]
             {
                 let child = f.child(p, u32::try_from(k).unwrap_or(u32::MAX), &i.name);
-                if !stack.iter().any(|(q, _)| *q == child) {
+                // Each occurrence is walked once, however many pin bits name it.
+                if seen.insert(child) {
                     stack.push((child, c.index()));
                 }
             }
