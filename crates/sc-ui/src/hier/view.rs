@@ -1566,6 +1566,16 @@ mod tests {
         );
     }
 
+    /// Counts the fills of `zebra` and the texts of a hit in `s`.
+    fn walk(s: &egui::Shape, zebra: Color32, fills: &mut usize, names: &mut usize) {
+        match s {
+            egui::Shape::Rect(r) if r.fill == zebra => *fills += 1,
+            egui::Shape::Text(t) if t.galley.job.text.contains("alu_") => *names += 1,
+            egui::Shape::Vec(v) => v.iter().for_each(|x| walk(x, zebra, fills, names)),
+            _ => {}
+        }
+    }
+
     /// The hits of the search are rows of the kit table (the full-row zebra), not buttons in a
     /// scroll area of their own.
     #[test]
@@ -1600,14 +1610,6 @@ mod tests {
                     let _ = find_box(ui, &mut h, 1.0);
                 },
             );
-            fn walk(s: &egui::Shape, zebra: Color32, fills: &mut usize, names: &mut usize) {
-                match s {
-                    egui::Shape::Rect(r) if r.fill == zebra => *fills += 1,
-                    egui::Shape::Text(t) if t.galley.job.text.contains("alu_") => *names += 1,
-                    egui::Shape::Vec(v) => v.iter().for_each(|x| walk(x, zebra, fills, names)),
-                    _ => {}
-                }
-            }
             fills = 0;
             names = 0;
             for c in &out.shapes {
