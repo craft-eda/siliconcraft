@@ -812,20 +812,37 @@ fn find_box(ui: &mut Ui, h: &mut Hier, now: f64) -> Option<String> {
             if h.hits.is_empty() {
                 ui.label(RichText::new("No match yet").color(t.text_dim).size(11.5));
             }
-            egui::ScrollArea::vertical()
-                .max_height(160.0)
-                .id_salt("hier-hits")
-                .show(ui, |ui| {
-                    for hit in &h.hits {
-                        let text = format!("{}  ({})", hit.name, hit.kind);
-                        if ui
-                            .add(egui::Button::selectable(false, text).truncate())
-                            .clicked()
-                        {
-                            picked = Some(hit.reference.clone());
-                        }
+            // The hits in the kit table, as high as its rows (the request asks for at most a
+            // dozen): no scroll area of its own.
+            let cols = [
+                Col::new("Name", Width::Rest),
+                Col::new("Kind", Width::Fixed(60.0)),
+            ];
+            let hits = &h.hits;
+            let out = kit::table::table_with(
+                ui,
+                "hier-hits",
+                &cols,
+                hits.len(),
+                None,
+                DENSE_ROW_HEIGHT,
+                Opts {
+                    natural: true,
+                    hover_tint: true,
+                    ..Opts::default()
+                },
+                |i, col, ui| {
+                    let hit = &hits[i];
+                    if col == 0 {
+                        kit::table::name_cell(ui, &hit.name);
+                    } else {
+                        ui.label(RichText::new(&hit.kind).color(t.text_dim).size(11.5));
                     }
-                });
+                },
+            );
+            if let Some(i) = out.clicked {
+                picked = Some(hits[i].reference.clone());
+            }
         });
     picked
 }
@@ -1547,5 +1564,58 @@ mod tests {
             middle_cut("gen_cache_wt.i_cache_subsystem", 10.0, &m),
             "…subsystem"
         );
+    }
+
+    /// The hits of the search are rows of the kit table (the full-row zebra), not buttons in a
+    /// scroll area of their own.
+    #[test]
+    fn the_hits_of_the_search_are_rows_of_the_kit_table() {
+        let ctx = egui::Context::default();
+        sc_craft_adapter::theme::install_fonts(&ctx);
+        sc_craft_adapter::icons::install(&ctx);
+        let mut h = Hier::new("c1");
+        h.find_open = true;
+        h.find_text = "alu".into();
+        h.hits = ["u_core/alu_a", "u_core/alu_b", "u_core/alu_c"]
+            .iter()
+            .map(|n| super::super::wire::Hit {
+                kind: "instance".into(),
+                name: (*n).to_owned(),
+                reference: format!("inst:{n}"),
+            })
+            .collect();
+        let zebra = kit::table::zebra(&tokens(&ctx));
+        let mut fills = 0;
+        let mut names = 0;
+        for _ in 0..2 {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        Pos2::ZERO,
+                        Vec2::new(400.0, 400.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    let _ = find_box(ui, &mut h, 1.0);
+                },
+            );
+            fn walk(s: &egui::Shape, zebra: Color32, fills: &mut usize, names: &mut usize) {
+                match s {
+                    egui::Shape::Rect(r) if r.fill == zebra => *fills += 1,
+                    egui::Shape::Text(t) if t.galley.job.text.contains("alu_") => *names += 1,
+                    egui::Shape::Vec(v) => v.iter().for_each(|x| walk(x, zebra, fills, names)),
+                    _ => {}
+                }
+            }
+            fills = 0;
+            names = 0;
+            for c in &out.shapes {
+                walk(&c.shape, zebra, &mut fills, &mut names);
+            }
+            out.textures_delta.clear();
+        }
+        assert!(names >= 3, "the hits are drawn: {names}");
+        assert!(fills >= 1, "the second hit has the zebra of the kit table");
     }
 }

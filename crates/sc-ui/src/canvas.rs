@@ -2689,12 +2689,15 @@ mod tests {
         let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0));
         let plan = c.core.plan(&c.cam, [800.0, 600.0], 1.0, 0.0);
         let clears = |asks: &[crate::hier::Ask]| {
-            asks.iter().any(|a| {
-                matches!(a, crate::hier::Ask::Select { params, .. } if params["op"] == "clear")
-            })
+            asks.iter().any(
+                |a| matches!(a, crate::hier::Ask::Select { params, .. } if params["op"] == "clear"),
+            )
         };
         for tool in [Tool::Select, Tool::SelectHierarchy] {
-            for (mods, kept) in [(egui::Modifiers::NONE, false), (egui::Modifiers::COMMAND, true)] {
+            for (mods, kept) in [
+                (egui::Modifiers::NONE, false),
+                (egui::Modifiers::COMMAND, true),
+            ] {
                 c.pick = Some(crate::model::Pick {
                     kind: "instance".into(),
                     id: 7,
@@ -2702,7 +2705,15 @@ mod tests {
                 });
                 c.hier.colours.selection = vec![3];
                 let _ = c.hier.tick(0.0);
-                do_pick(&mut c, rect, Pos2::new(400.0, 300.0), 1.0, &plan, mods, tool);
+                do_pick(
+                    &mut c,
+                    rect,
+                    Pos2::new(400.0, 300.0),
+                    1.0,
+                    &plan,
+                    mods,
+                    tool,
+                );
                 let asks = c.hier.tick(0.0);
                 assert_eq!(
                     c.pick.is_some(),
