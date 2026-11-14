@@ -78,22 +78,79 @@ pub fn try_map_costed<T: Sync, R: Send>(
     done.into_iter().map(|(_, r)| r).collect()
 }
 
-/// What the scheduler of [`try_map_deps`] shares: the ready items and the counts.
-struct Queue {
-    /// The ready items, the costliest first (ties: the lowest index).
-    ready: std::collections::BinaryHeap<(u64, std::cmp::Reverse<usize>)>,
-    /// Items being run.
-    running: usize,
-    /// Items finished, run or skipped.
-    done: usize,
-}
-
 /// The result slot of an item of [`try_map_deps`].
 enum Slot<R> {
     Done(R),
     Failed(Box<Diagnostic>),
     /// An item it depends on failed.
     Skipped,
+}
+
+/// What the tasks of [`try_map_deps`] share.
+struct Deps<'a, R, C, F> {
+    preds: &'a [Vec<u32>],
+    succ: Vec<Vec<u32>>,
+    waiting: Vec<std::sync::atomic::AtomicU32>,
+    slots: Vec<std::sync::OnceLock<Slot<R>>>,
+    cost: C,
+    f: F,
+}
+
+impl<R, C, F> Deps<'_, R, C, F>
+where
+    R: Send + Sync,
+    C: Fn(usize) -> u64 + Sync,
+    F: Fn(usize, &[&R]) -> Result<R, Diagnostic> + Sync,
+{
+    /// Runs item `first` and what it releases. The item that is released alone runs next on this
+    /// thread, in a loop; a set of items released together runs in parallel, the costliest
+    /// first. No task ever waits for another, so a task that helps with the work of a nested
+    /// parallel step cannot block behind one.
+    fn run_from(&self, first: usize) {
+        let mut i = first;
+        loop {
+            let mut got: Vec<&R> = Vec::with_capacity(self.preds[i].len());
+            let mut skip = false;
+            for &p in &self.preds[i] {
+                match self.slots[p as usize].get() {
+                    Some(Slot::Done(r)) => got.push(r),
+                    _ => skip = true,
+                }
+            }
+            let slot = if skip {
+                Slot::Skipped
+            } else {
+                match (self.f)(i, &got) {
+                    Ok(r) => Slot::Done(r),
+                    Err(e) => Slot::Failed(Box::new(e)),
+                }
+            };
+            let _ = self.slots[i].set(slot);
+            let mut ready: Vec<usize> = self.succ[i]
+                .iter()
+                .map(|&s| s as usize)
+                .filter(|&s| self.waiting[s].fetch_sub(1, Ordering::AcqRel) == 1)
+                .collect();
+            match ready.len() {
+                0 => return,
+                1 => i = ready[0],
+                _ => {
+                    ready.sort_unstable_by_key(|&s| (std::cmp::Reverse((self.cost)(s)), s));
+                    if crate::pool::is_serial() || crate::pool::threads() == 1 {
+                        for s in ready {
+                            self.run_from(s);
+                        }
+                    } else {
+                        ready
+                            .par_iter()
+                            .with_max_len(1)
+                            .for_each(|&s| self.run_from(s));
+                    }
+                    return;
+                }
+            }
+        }
+    }
 }
 
 /// Maps the items `0..preds.len()` in parallel where item `i` starts when every item of
@@ -103,28 +160,24 @@ enum Slot<R> {
 /// successors.
 ///
 /// The result does not depend on the schedule or the thread count when `f` reads nothing but
-/// its item and the results it is given. Among the ready items the costliest start first
-/// (`cost` is only a sort key). When an item fails, its successors do not run; the error is that
-/// of the lowest index that failed. Memory: the results of all items, kept until the end, and
-/// `O(items + edges)`.
+/// its item and the results it is given. The items without predecessors start costliest first;
+/// the items one finished item releases together start costliest first (`cost` is only a sort
+/// key). When an item fails, its successors do not run; the error is that of the lowest index
+/// that failed. Memory: the results of all items, kept until the end, and `O(items + edges)`.
 ///
 /// # Errors
 ///
 /// The `Diagnostic` of the lowest failing index, and `KRN0006` when `preds` has a cycle or names
 /// an item outside the range.
 #[allow(
-    clippy::too_many_lines,
     clippy::cast_possible_truncation,
-    reason = "one scheduler in one place; item counts are below 2^32 (indices are u32)"
+    reason = "item counts are below 2^32 (indices are u32)"
 )]
 pub fn try_map_deps<R: Send + Sync>(
     preds: &[Vec<u32>],
     cost: impl Fn(usize) -> u64 + Sync,
     f: impl Fn(usize, &[&R]) -> Result<R, Diagnostic> + Sync,
 ) -> Result<Vec<R>, Diagnostic> {
-    use std::sync::atomic::AtomicU32;
-    use std::sync::{Condvar, Mutex, OnceLock};
-
     let n = preds.len();
     let bad = |m: &str| Diagnostic::new(crate::codes::INVALID, m.to_owned());
     let mut succ: Vec<Vec<u32>> = vec![Vec::new(); n];
@@ -138,86 +191,32 @@ pub fn try_map_deps<R: Send + Sync>(
             succ[p as usize].push(i as u32);
         }
     }
-    let waiting: Vec<AtomicU32> = preds
-        .iter()
-        .map(|p| AtomicU32::new(p.len() as u32))
-        .collect();
-    let slots: Vec<OnceLock<Slot<R>>> = (0..n).map(|_| OnceLock::new()).collect();
-    let queue = Mutex::new(Queue {
-        ready: (0..n)
-            .filter(|&i| preds[i].is_empty())
-            .map(|i| (cost(i), std::cmp::Reverse(i)))
+    let deps = Deps {
+        preds,
+        succ,
+        waiting: preds
+            .iter()
+            .map(|p| std::sync::atomic::AtomicU32::new(p.len() as u32))
             .collect(),
-        running: 0,
-        done: 0,
-    });
-    let wake = Condvar::new();
-    let worker = || {
-        loop {
-            let i = {
-                let mut q = queue
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                loop {
-                    if q.done == n {
-                        return;
-                    }
-                    if let Some((_, std::cmp::Reverse(i))) = q.ready.pop() {
-                        q.running += 1;
-                        break i;
-                    }
-                    if q.running == 0 {
-                        // Nothing ready, nothing running: a cycle.
-                        return;
-                    }
-                    q = wake
-                        .wait(q)
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                }
-            };
-            let mut got: Vec<&R> = Vec::with_capacity(preds[i].len());
-            let mut skip = false;
-            for &p in &preds[i] {
-                match slots[p as usize].get() {
-                    Some(Slot::Done(r)) => got.push(r),
-                    _ => skip = true,
-                }
-            }
-            let slot = if skip {
-                Slot::Skipped
-            } else {
-                match f(i, &got) {
-                    Ok(r) => Slot::Done(r),
-                    Err(e) => Slot::Failed(Box::new(e)),
-                }
-            };
-            let _ = slots[i].set(slot);
-            let mut q = queue
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            q.running -= 1;
-            q.done += 1;
-            for &s in &succ[i] {
-                if waiting[s as usize].fetch_sub(1, Ordering::AcqRel) == 1 {
-                    q.ready
-                        .push((cost(s as usize), std::cmp::Reverse(s as usize)));
-                }
-            }
-            drop(q);
-            wake.notify_all();
-        }
+        slots: (0..n).map(|_| std::sync::OnceLock::new()).collect(),
+        cost,
+        f,
     };
+    let mut roots: Vec<usize> = (0..n).filter(|&i| preds[i].is_empty()).collect();
+    roots.sort_unstable_by_key(|&i| (std::cmp::Reverse((deps.cost)(i)), i));
     if crate::pool::is_serial() || crate::pool::threads() == 1 {
-        worker();
+        for &i in &roots {
+            deps.run_from(i);
+        }
     } else {
-        (0..crate::pool::threads())
-            .into_par_iter()
+        roots
+            .par_iter()
             .with_max_len(1)
-            .for_each(|_| worker());
+            .for_each(|&i| deps.run_from(i));
     }
     let mut out: Vec<R> = Vec::with_capacity(n);
     let mut first_err: Option<Diagnostic> = None;
-    for slot in slots {
+    for slot in deps.slots {
         match slot.into_inner() {
             Some(Slot::Done(r)) => out.push(r),
             Some(Slot::Failed(e)) => {
@@ -479,5 +478,26 @@ mod tests {
         });
         assert!(colours > 2, "{colours}");
         assert_eq!(got, want);
+    }
+
+    #[test]
+    fn deps_items_that_run_a_parallel_map_inside_do_not_block_each_other() {
+        // A fan-out of 64 items behind one root, each running a parallel map: a task that
+        // helps with a nested map must not wait for another item.
+        let mut preds: Vec<Vec<u32>> = vec![vec![]];
+        preds.extend((0..64).map(|_| vec![0_u32]));
+        let out = determinism_check(|| {
+            try_map_deps(
+                &preds,
+                |_| 1,
+                |i, _: &[&usize]| {
+                    let inner: Vec<usize> = (0..300).collect();
+                    let v = try_map(&inner, |_, &x| Ok(x + i))?;
+                    Ok(v.iter().sum::<usize>())
+                },
+            )
+            .unwrap()
+        });
+        assert_eq!(out[5], (0..300).map(|x| x + 5).sum::<usize>());
     }
 }
