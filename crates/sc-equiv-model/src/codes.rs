@@ -127,6 +127,8 @@ pub const EQV0349: Code = Code::error("EQV0349");
 pub const EQV0350: Code = Code::error("EQV0350");
 /// A wire of the model is not valid.
 pub const EQV0351: Code = Code::error("EQV0351");
+/// A flat wire of a design has more than one driver.
+pub const EQV0352: Code = Code::error("EQV0352");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -625,6 +627,11 @@ pub const CODES: &[CodeInfo] = &[
         code: EQV0350,
         summary: "the wires of the two designs differ",
         explanation: "A wire is a pad wire: it joins `inout` ports and pins and, at most, the output pin of a cell that drives it and the input pins of cells that read it (loads). Each side is flattened through the `inout` ports of its modules, and each wire is the set of its leaves: the `inout` ports of the top, and the pins of the cells by instance path, pin and bit, with their role. The names of the wires do not count. The two sets of wires must be equal. The message names the first wire that differs and the leaf that is missing on one side or extra on the other. This check is the checker's own bookkeeping, like the split into claims; the verdict is `different`. Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0352,
+        summary: "wire with several drivers",
+        explanation: "A wire of a design, flattened through the `inout` ports of its modules, has more than one driver: the output pins of cells in different modules that a parent joins. The wires of one module have at most one each, so only the flat wire shows it. The message names the side, the number and the drivers by their path from the top. The design is refused, because two drivers on a pad wire are tri-state logic. Severity: error.",
     },
     CodeInfo {
         code: EQV0351,

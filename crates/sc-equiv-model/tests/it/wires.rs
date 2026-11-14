@@ -11,7 +11,7 @@
 
 use std::collections::BTreeMap;
 
-use sc_equiv_model::codes::{EQV0350, EQV0351};
+use sc_equiv_model::codes::{EQV0350, EQV0351, EQV0352};
 use sc_equiv_model::ir::{
     CellTarget, Inst, InstTarget, Model, Module, ModuleId, Wire, WireMember as M,
 };
@@ -312,13 +312,14 @@ fn the_difference_is_found_from_either_side_with_the_same_leaves_named() {
 
 #[test]
 fn the_role_of_a_leaf_is_part_of_the_wire() {
-    // The same pin as a load on one side and as a driver on the other.
+    // The same pin as a load on one side and as an inout pin on the other.
     let mut other = pads("PAD");
-    other.wires.get_mut(&1).unwrap()[0].members[3] = drive(1, "A");
+    other.wires.get_mut(&1).unwrap()[0].members[3] = pin(1, "A");
     let e = compare(&pads("PAD"), &other).unwrap_err();
     assert_eq!(*e.code(), EQV0350);
     assert!(
-        e.message.contains("ring/buf.A[0] (load)") && e.message.contains("ring/buf.A[0] (driver)"),
+        e.message.contains("ring/buf.A[0] (load)")
+            && e.message.contains("ring/buf.A[0] (inout pin)"),
         "{}",
         e.message
     );
@@ -405,4 +406,33 @@ fn a_callee_below_its_caller_in_the_list_is_found_live() {
     let w = flat_wires(&m).unwrap();
     assert_eq!(w.len(), 1);
     assert_eq!(w[0].len(), 2);
+}
+
+#[test]
+fn two_drivers_that_a_parent_joins_are_refused_by_the_check() {
+    // `top` joins the wire of two instances of `child`, each with a driver cell.
+    let m = model(
+        vec![
+            module("top", vec![sub("a", 1), sub("b", 1)]),
+            module("child", vec![cell("d", "DRV")]),
+        ],
+        vec![
+            (0, vec![vec![port("io"), pin(0, "p"), pin(1, "p")]]),
+            (1, vec![vec![port("p"), drive(0, "o")]]),
+        ],
+    );
+    let e = compare(&m, &m).unwrap_err();
+    assert_eq!(*e.code(), EQV0352, "{e:?}");
+    assert_eq!(
+        e.message,
+        "a wire of the gold design has 2 drivers: a/d.o[0] (driver), b/d.o[0] (driver)"
+    );
+    let e = compare(&pads("PAD"), &m).unwrap_err();
+    assert_eq!(*e.code(), EQV0352, "{e:?}");
+    assert!(
+        e.message
+            .starts_with("a wire of the impl design has 2 drivers"),
+        "{}",
+        e.message
+    );
 }

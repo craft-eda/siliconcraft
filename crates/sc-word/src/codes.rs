@@ -72,6 +72,8 @@ pub const WRD0127: Code = Code::error("WRD0127");
 pub const WRD0128: Code = Code::error("WRD0128");
 /// A load pin on a wire is not an input of a cell with a placeholder operand.
 pub const WRD0129: Code = Code::error("WRD0129");
+/// A flat wire has more than one driver pin.
+pub const WRD0130: Code = Code::error("WRD0130");
 /// A syntax error in the text form.
 pub const WRD0201: Code = Code::error("WRD0201");
 /// A name in the text form is not defined.
@@ -255,6 +257,11 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "A member of an attach entry is an input pin of an instance (a load, such as an analog input on a pad wire) and it is not an input of a library module (a cell), or its operand is not a `word.dontcare`. The bits of a load come from the wire, not from the graph, so its operand is a placeholder that no logic fills; a value from the graph would put the bit in the graph and on the wire. The message names the wire and the pin. Severity: error.",
     },
     CodeInfo {
+        code: WRD0130,
+        summary: "a flat wire has several drivers",
+        explanation: "The wires of a module that nothing instantiates, merged through the `inout` ports of the modules below it, have a wire with more than one driver: output pins of cells, or of instances, in different modules that a parent joins. An entry of one module has at most one driver (`WRD0124`), but two entries that a parent joins make one flat wire with two. The message names the drivers by their path from the top. Remove all but one of the drivers. Severity: error.",
+    },
+    CodeInfo {
         code: WRD0122,
         summary: "reset under the enable without an enable",
         explanation: "A `word.reg` has a synchronous reset that acts only while the enable is 1 (`rst sync_en`), and no enable, or an asynchronous reset. Such a reset needs an enable to act under; a register without one has a plain synchronous reset (`rst sync`). The message names the flags. Severity: error.",
@@ -381,6 +388,6 @@ mod tests {
                 c.code.as_str()
             );
         }
-        assert_eq!(seen.len(), 43);
+        assert_eq!(seen.len(), 44);
     }
 }

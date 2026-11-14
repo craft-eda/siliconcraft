@@ -903,3 +903,67 @@ fn a_copy_without_the_dead_rows_does_not_drop_a_member_of_a_dead_instance() {
     m.ir.kill_op(m.drv_inst).unwrap();
     assert!(m.ir.compacted().is_none());
 }
+
+/// Two drivers in two instances of a module, joined by the parent: no module has two, and the
+/// flat wire has two.
+const TWO_CHILD_DRIVERS: &str = "sc.word 1
+library \"DRV\" {
+  %0 = input \"en\" : i1
+  %1 = output \"o\" %0 : i1
+}
+module \"child\" {
+  %0 = input \"en\" : i1
+  %1 = inst \"DRV\" \"d\" (%0) : i1
+  output \"q\" %0
+  inout \"p\" : i1
+  attach \"p\" port \"p\" 0..1, drive \"d\" \"o\" 0..1
+}
+module \"top\" {
+  %0 = input \"en\" : i1
+  %1 = inst \"child\" \"a\" (%0) : i1
+  %2 = inst \"child\" \"b\" (%0) : i1
+  inout \"io\" : i1
+  attach \"io\" port \"io\" 0..1, pin \"a\" \"p\" 0..1, pin \"b\" \"p\" 0..1
+}
+";
+
+#[test]
+fn two_drivers_that_a_parent_joins_are_one_wire_with_two_drivers_wrd0130() {
+    // The reader verifies what it reads, so the text is refused.
+    let e = parse_with(TWO_CHILD_DRIVERS, "t", &mut Detached::default()).unwrap_err();
+    assert_eq!(e.len(), 1, "{e:?}");
+    assert_eq!(e[0].code().as_str(), "WRD0130", "{e:?}");
+    assert!(
+        e[0].message.contains("a.d.o[0]") && e[0].message.contains("b.d.o[0]"),
+        "{}",
+        e[0].message
+    );
+}
+
+#[test]
+fn a_deep_hierarchy_is_flattened_to_the_bottom() {
+    // 100 levels: the flat wire reaches the leaf pin at the bottom.
+    let mut text = String::from(
+        "sc.word 1\nlibrary \"PAD\" {\n  %0 = input \"oe\" : i1\n  %1 = output \"q\" %0 : i1\n  inout \"pad\" : i1\n}\n",
+    );
+    text.push_str("module \"m100\" {\n  %0 = input \"oe\" : i1\n  %1 = inst \"PAD\" \"u\" (%0) : i1\n  output \"q\" %0\n  inout \"p\" : i1\n  attach \"p\" port \"p\" 0..1, pin \"u\" \"pad\" 0..1\n}\n");
+    for k in (0..100).rev() {
+        let next = k + 1;
+        text.push_str(&format!(
+            "module \"m{k}\" {{\n  %0 = input \"oe\" : i1\n  %1 = inst \"m{next}\" \"x\" (%0) : i1\n  output \"q\" %0\n  inout \"p\" : i1\n  attach \"p\" port \"p\" 0..1, pin \"x\" \"p\" 0..1\n}}\n"
+        ));
+    }
+    let (ir, _) = parse_with(&text, "t", &mut Detached::default()).unwrap();
+    let top = ir
+        .modules()
+        .into_iter()
+        .find(|m| ir.module_name(*m) == "m0")
+        .unwrap();
+    let flat = ir.flat_wires(top);
+    assert_eq!(flat.len(), 1, "{flat:?}");
+    assert_eq!(flat[0].len(), 2);
+    assert!(
+        flat[0].iter().any(|l| l.ends_with("x.u.pad[0]")),
+        "{flat:?}"
+    );
+}

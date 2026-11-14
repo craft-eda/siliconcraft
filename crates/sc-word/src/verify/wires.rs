@@ -14,6 +14,7 @@ use super::{Ctx, Obj, Sink};
 use crate::attach::{Member, MemberOf};
 use crate::codes::{
     WRD0101, WRD0103, WRD0105, WRD0123, WRD0124, WRD0125, WRD0126, WRD0127, WRD0128, WRD0129,
+    WRD0130,
 };
 use crate::ids::{OpId, StrId, ValueId, WModuleId};
 use crate::op::OpKind;
@@ -22,6 +23,54 @@ pub(super) fn check(ctx: &Ctx<'_>, sink: &mut Sink) {
     for m in 0..ctx.mods {
         if ctx.module_alive(m) {
             check_module(ctx, sink, WModuleId::new(m));
+        }
+    }
+    check_flat_drivers(ctx, sink);
+}
+
+/// `WRD0130`: a flat wire of a top with several drivers. The tops are the live ordinary modules
+/// that no live module instantiates; a design with no wire is not flattened.
+fn check_flat_drivers(ctx: &Ctx<'_>, sink: &mut Sink) {
+    let ir = ctx.ir;
+    if (0..ctx.mods)
+        .all(|m| !ctx.module_alive(m) || ir.attach_entries(WModuleId::new(m)).is_empty())
+    {
+        return;
+    }
+    let mut called = BTreeSet::new();
+    for m in 0..ctx.mods {
+        if !ctx.module_alive(m) {
+            continue;
+        }
+        for o in &ctx.ops_by_module[m as usize] {
+            let op = OpId::new(*o);
+            if ir.op_kind(op) == OpKind::Inst {
+                called.insert(ir.op_attr(op)[0]);
+            }
+        }
+    }
+    for m in 0..ctx.mods {
+        let id = WModuleId::new(m);
+        if !ctx.module_alive(m) || ir.is_library(id) || called.contains(&m) {
+            continue;
+        }
+        for drivers in ir.flat_wire_drivers(id) {
+            let mname = ctx
+                .valid_module_name(m)
+                .map_or_else(|| format!("wmod#{m}"), str::to_owned);
+            sink.push(
+                Obj::Module,
+                m,
+                Diagnostic::new(
+                    WRD0130,
+                    format!(
+                        "a wire of module {mname:?} has {} drivers: {}",
+                        drivers.len(),
+                        drivers.join(", ")
+                    ),
+                )
+                .with_payload(serde_json::json!({"module": mname})),
+            );
         }
     }
 }

@@ -553,3 +553,41 @@ fn the_flat_copy_of_many_pad_wires_costs_the_wires_not_their_square() {
     within("flat", 5, start);
     assert_eq!(flat.inouts_of(flat.modules()[0]).len(), n as usize);
 }
+
+#[test]
+fn the_flat_wires_of_a_deep_hierarchy_reach_the_bottom() {
+    // 100 levels, each with the inout `p` joined to the pin of its instance of the next level;
+    // the bottom has a pad cell on it.
+    let mut ir = BitIr::new();
+    let mut below = {
+        let m = ir.add_module("m100");
+        let p = ir.add_inout(m, "p", 0).unwrap();
+        let (c, _) = ir
+            .fixed_cell(m, LibCellId::new(LIB), "u", &[(0, Lit::FALSE)], &[], None)
+            .unwrap();
+        ir.add_wire(
+            m,
+            "p",
+            &[WireMember::Port(p), WireMember::CellPin { cell: c, pin: 1 }],
+        )
+        .unwrap();
+        m
+    };
+    for k in (0..100).rev() {
+        let m = ir.add_module(&format!("m{k}"));
+        let p = ir.add_inout(m, "p", 0).unwrap();
+        let (inst, _) = ir.inst(m, below, "x", &[]).unwrap();
+        let port = ir.inouts_of(below)[0];
+        ir.add_wire(
+            m,
+            "p",
+            &[WireMember::Port(p), WireMember::InstPin { inst, port }],
+        )
+        .unwrap();
+        below = m;
+    }
+    let flat = ir.flat_wires(below, &|_, pin| format!("pin{pin}"));
+    assert_eq!(flat.len(), 1, "{flat:?}");
+    assert_eq!(flat[0].len(), 2, "{flat:?}");
+    assert!(flat[0].iter().any(|l| l.ends_with("x.u.pin1")), "{flat:?}");
+}

@@ -405,24 +405,70 @@ impl WordIr {
     #[must_use]
     pub fn flat_wires(&self, top: WModuleId) -> Vec<Vec<String>> {
         let mut uf = FlatNodes::default();
-        self.flatten_into(top, "", &mut uf, 0);
+        self.flatten_all(top, &mut uf);
         uf.groups()
     }
 
-    fn flatten_into(&self, m: WModuleId, path: &str, uf: &mut FlatNodes, depth: u32) {
-        // A module does not instantiate itself (`WRD0114`); the depth bound only keeps a
-        // value that fails the verifier from running away.
-        if depth > 64 {
-            return;
+    /// The flat wires of the design below `top` that have more than one driver: for each, the
+    /// names of its drivers (as the leaves of [`WordIr::flat_wires`] name them), sorted. Each
+    /// entry has at most one driver (`WRD0124`); two entries of different modules that a parent
+    /// joins through `inout` ports can still make two on one flat wire.
+    ///
+    /// # Panics
+    /// Panics when `top` is not a module of this value.
+    #[must_use]
+    pub fn flat_wire_drivers(&self, top: WModuleId) -> Vec<Vec<String>> {
+        let mut uf = FlatNodes::default();
+        self.flatten_all(top, &mut uf);
+        uf.driver_groups()
+    }
+
+    /// Flattens `top` and the modules below it, one occurrence at a time, in the order of their
+    /// first visit. There is no limit on the depth. An instance of a module that is on its own
+    /// path adds nothing (the verifier reports it as `WRD0114`).
+    fn flatten_all(&self, top: WModuleId, uf: &mut FlatNodes) {
+        // The occurrences: the module, the path from the top and the occurrence that holds it.
+        let mut frames: Vec<(WModuleId, String, Option<usize>)> = vec![(top, String::new(), None)];
+        let mut i = 0;
+        while i < frames.len() {
+            let (m, path) = (frames[i].0, frames[i].1.clone());
+            self.flatten_into(m, &path, uf);
+            for op in self.ops_of(m) {
+                if self.op_kind(op) != OpKind::Inst {
+                    continue;
+                }
+                let callee = WModuleId::new(self.op_attr(op)[0]);
+                if callee.raw() >= self.modules_alive.len() || self.is_library(callee) {
+                    continue;
+                }
+                let mut up = Some(i);
+                let mut cyclic = false;
+                while let Some(k) = up {
+                    if frames[k].0 == callee {
+                        cyclic = true;
+                        break;
+                    }
+                    up = frames[k].2;
+                }
+                if !cyclic {
+                    let inst_name = self.str(StrId::new(self.op_attr(op)[1]));
+                    frames.push((callee, format!("{path}{inst_name}."), Some(i)));
+                }
+            }
+            i += 1;
         }
+    }
+
+    /// The wires of one occurrence of module `m` at `path`.
+    fn flatten_into(&self, m: WModuleId, path: &str, uf: &mut FlatNodes) {
         let ports = self.inout_ports(m);
         // The nodes of a member, bit by bit.
-        let node = |mem: &Member, bit: u32| -> Option<(String, bool)> {
+        let node = |mem: &Member, bit: u32| -> Option<(String, bool, bool)> {
             Some(match mem.of {
                 MemberOf::Port { port } => {
                     let p = ports.get(usize::try_from(port).ok()?)?;
                     let leaf = path.is_empty();
-                    (format!("{path}{}[{bit}]", p.name), leaf)
+                    (format!("{path}{}[{bit}]", p.name), leaf, false)
                 }
                 MemberOf::Pin { inst, pin } => {
                     let callee = self.inst_callee(m, inst)?;
@@ -431,23 +477,23 @@ impl WordIr {
                         .get(usize::try_from(pin).ok()?)?
                         .name;
                     let inst_name = self.str(StrId::new(self.op_attr(inst)[1]));
-                    if self.is_library(callee) {
-                        (format!("{path}{inst_name}.{p}[{bit}]"), true)
-                    } else {
-                        (format!("{path}{inst_name}.{p}[{bit}]"), false)
-                    }
+                    (
+                        format!("{path}{inst_name}.{p}[{bit}]"),
+                        self.is_library(callee),
+                        false,
+                    )
                 }
                 MemberOf::Drive { inst, result } => {
                     let callee = self.inst_callee(m, inst)?;
                     let name = self.output_name(callee, result)?;
                     let inst_name = self.str(StrId::new(self.op_attr(inst)[1]));
-                    (format!("{path}{inst_name}.{name}[{bit}]"), true)
+                    (format!("{path}{inst_name}.{name}[{bit}]"), true, true)
                 }
                 MemberOf::Load { inst, pin } => {
                     let callee = self.inst_callee(m, inst)?;
                     let name = self.input_name(callee, pin)?;
                     let inst_name = self.str(StrId::new(self.op_attr(inst)[1]));
-                    (format!("{path}{inst_name}.{name}[{bit}]"), true)
+                    (format!("{path}{inst_name}.{name}[{bit}]"), true, false)
                 }
             })
         };
@@ -464,24 +510,14 @@ impl WordIr {
                         keys.push(k);
                     }
                 }
-                let Some((k0, l0)) = keys.first().cloned() else {
+                let Some((k0, l0, d0)) = keys.first().cloned() else {
                     continue;
                 };
-                uf.add(&k0, l0);
-                for (k, leaf) in keys.iter().skip(1) {
-                    uf.add(k, *leaf);
+                uf.add(&k0, l0, d0);
+                for (k, leaf, drive) in keys.iter().skip(1) {
+                    uf.add(k, *leaf, *drive);
                     uf.union(&k0, k);
                 }
-            }
-        }
-        for op in self.ops_of(m) {
-            if self.op_kind(op) != OpKind::Inst {
-                continue;
-            }
-            let callee = WModuleId::new(self.op_attr(op)[0]);
-            if callee.raw() < self.modules_alive.len() && !self.is_library(callee) {
-                let inst_name = self.str(StrId::new(self.op_attr(op)[1]));
-                self.flatten_into(callee, &format!("{path}{inst_name}."), uf, depth + 1);
             }
         }
     }
@@ -491,18 +527,18 @@ impl WordIr {
 #[derive(Default)]
 struct FlatNodes {
     index: BTreeMap<String, usize>,
-    names: Vec<(String, bool)>,
+    names: Vec<(String, bool, bool)>,
     parent: Vec<usize>,
 }
 
 impl FlatNodes {
-    fn add(&mut self, name: &str, leaf: bool) -> usize {
+    fn add(&mut self, name: &str, leaf: bool, drive: bool) -> usize {
         if let Some(i) = self.index.get(name) {
             return *i;
         }
         let i = self.names.len();
         self.index.insert(name.to_owned(), i);
-        self.names.push((name.to_owned(), leaf));
+        self.names.push((name.to_owned(), leaf, drive));
         self.parent.push(i);
         i
     }
@@ -535,6 +571,23 @@ impl FlatNodes {
             }
         }
         let mut out: Vec<Vec<String>> = by_root.into_values().collect();
+        for g in &mut out {
+            g.sort();
+        }
+        out.sort();
+        out
+    }
+
+    /// The drivers of each set that has more than one, sorted.
+    fn driver_groups(&mut self) -> Vec<Vec<String>> {
+        let mut by_root: BTreeMap<usize, Vec<String>> = BTreeMap::new();
+        for i in 0..self.names.len() {
+            if self.names[i].2 {
+                let r = self.find(i);
+                by_root.entry(r).or_default().push(self.names[i].0.clone());
+            }
+        }
+        let mut out: Vec<Vec<String>> = by_root.into_values().filter(|g| g.len() > 1).collect();
         for g in &mut out {
             g.sort();
         }

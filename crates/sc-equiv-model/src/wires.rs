@@ -27,7 +27,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use sc_api::diag::Diagnostic;
 
-use crate::codes::{EQV0350, EQV0351};
+use crate::codes::{EQV0350, EQV0351, EQV0352};
 use crate::ir::{InstTarget, Model, WireMember};
 
 /// What a leaf is on its wire.
@@ -329,6 +329,28 @@ fn join(f: &mut Flat<'_>, first: Option<usize>, n: usize) -> usize {
     }
 }
 
+/// `EQV0352` for the first flat wire of `side` that has more than one driver.
+fn one_driver(side: &str, wires: &[Vec<Leaf>]) -> Result<(), Diagnostic> {
+    for w in wires {
+        let drivers: Vec<String> = w
+            .iter()
+            .filter(|l| l.role == LeafRole::Drive)
+            .map(Leaf::text)
+            .collect();
+        if drivers.len() > 1 {
+            return Err(Diagnostic::new(
+                EQV0352,
+                format!(
+                    "a wire of the {side} design has {} drivers: {}",
+                    drivers.len(),
+                    drivers.join(", ")
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// What a comparison found.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Compared {
@@ -345,7 +367,9 @@ pub struct Compared {
 /// in the order of the sorted leaves, with the leaves that are missing or extra on each side.
 pub fn compare(gold: &Model, imp: &Model) -> Result<Compared, Diagnostic> {
     let gw = flat_wires(gold)?;
+    one_driver("gold", &gw)?;
     let iw = flat_wires(imp)?;
+    one_driver("impl", &iw)?;
     let by_leaf = |side: &[Vec<Leaf>]| -> HashMap<Leaf, usize> {
         side.iter()
             .enumerate()

@@ -152,7 +152,32 @@ impl BitIr {
         pin_name: &dyn Fn(LibCellId, u16) -> String,
     ) -> Vec<Vec<String>> {
         let mut uf = FlatNodes::default();
-        self.flatten_wires(top, "", pin_name, &mut uf, 0);
+        // The occurrences, one at a time, in the order of their first visit: the module, the
+        // path from the top and the occurrence that holds it. There is no limit on the depth;
+        // an instance of a module on its own path adds nothing (the verifier reports it).
+        let mut frames: Vec<(BModuleId, String, Option<usize>)> = vec![(top, String::new(), None)];
+        let mut i = 0;
+        while i < frames.len() {
+            let (m, path) = (frames[i].0, frames[i].1.clone());
+            self.flatten_wires(m, &path, pin_name, &mut uf);
+            for inst in self.insts_of(m) {
+                let callee = self.inst_callee(inst);
+                let mut up = Some(i);
+                let mut cyclic = false;
+                while let Some(k) = up {
+                    if frames[k].0 == callee {
+                        cyclic = true;
+                        break;
+                    }
+                    up = frames[k].2;
+                }
+                if !cyclic {
+                    let n = self.str(self.inst_name(inst));
+                    frames.push((callee, format!("{path}{n}."), Some(i)));
+                }
+            }
+            i += 1;
+        }
         uf.groups()
     }
 
@@ -162,11 +187,7 @@ impl BitIr {
         path: &str,
         pin_name: &dyn Fn(LibCellId, u16) -> String,
         uf: &mut FlatNodes,
-        depth: u32,
     ) {
-        if depth > 64 {
-            return;
-        }
         let port_text = |p: BPortId| {
             format!(
                 "{}[{}]",
@@ -233,11 +254,6 @@ impl BitIr {
                 uf.add(k, *leaf);
                 uf.union(&k0, k);
             }
-        }
-        for inst in self.insts_of(m) {
-            let callee = self.inst_callee(inst);
-            let n = self.str(self.inst_name(inst));
-            self.flatten_wires(callee, &format!("{path}{n}."), pin_name, uf, depth + 1);
         }
     }
 }
