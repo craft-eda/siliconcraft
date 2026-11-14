@@ -6464,6 +6464,47 @@ mod queue_tests {
     }
 
     #[test]
+    fn a_route_that_does_not_change_still_gets_the_patch_of_its_corner_marker() {
+        // The wire of `A` ends at 3550; the fixed shape of another net starts at 3600, one track
+        // above: a gap of 50 by 50 with no parallel run, under the corner spacing of 100.
+        let a = Spec {
+            net: 1,
+            terms: vec![t(500, 500, 0), t(3500, 500, 0)],
+            wires: vec![h(0, 500, 3500, 500)],
+            vias: Vec::new(),
+            blind: false,
+        };
+        let z = Shape {
+            layer: 0,
+            owner: Owner::Net(7),
+            rect: rect(3600, 600, 3800, 700),
+            class: Class::Fixed,
+        };
+        let area = rect(0, 0, 4000, 1200);
+        let o = options();
+        let phase = Phase {
+            empty: false,
+            ..Phase::clash(&o)
+        };
+        let c = clip_with(
+            tech_corner(),
+            &[a],
+            &[z],
+            &phase,
+            area,
+            area,
+            &[],
+            (1024, 1),
+        );
+        assert_eq!(c.before, 1, "the corner violation is there to start with");
+        let wires = &c.after[0].0;
+        assert_eq!(c.now, 0, "{wires:?}");
+        // The wire reaches one unit past the start of the other shape: 3601 with the half width.
+        let end = wires.iter().map(|w| w.a.x.max(w.b.x)).max().unwrap();
+        assert_eq!(end, 3601 - 50, "{wires:?}");
+    }
+
+    #[test]
     fn a_patch_goes_past_the_other_shape_on_either_side_and_for_a_shape_of_the_same_net() {
         let tech = tech_corner();
         let xs = [0, 2000];
