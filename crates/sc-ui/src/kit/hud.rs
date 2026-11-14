@@ -49,6 +49,37 @@ impl Flow {
         r
     }
 
+    /// The place of the next item of `size` at the right edge: at the bottom, or at the top when
+    /// `top`. It moves along the edge past the items already placed that it would cover.
+    pub fn place_right(&mut self, size: Vec2, top: bool) -> Rect {
+        let x = self.area.right() - MARGIN - size.x;
+        let mut y = if top {
+            self.area.top() + MARGIN
+        } else {
+            self.area.bottom() - MARGIN - size.y
+        };
+        loop {
+            let r = Rect::from_min_size(Pos2::new(x, y), size);
+            let Some(hit) = self
+                .placed
+                .iter()
+                .find(|p| p.intersects(r.expand(GAP / 2.0)))
+            else {
+                self.placed.push(r);
+                return r;
+            };
+            y = if top {
+                hit.bottom() + GAP
+            } else {
+                hit.top() - GAP - size.y
+            };
+            if y < self.area.top() || y + size.y > self.area.bottom() {
+                // No room along the edge: it goes where the flow would put it.
+                return self.place(size);
+            }
+        }
+    }
+
     /// The places given so far, in order.
     #[must_use]
     pub fn placed(&self) -> &[Rect] {

@@ -339,54 +339,40 @@ impl Frame<'_> {
                     .size()
                     .x
             });
-            ui.painter().text(
-                Pos2::new(name.left(), name.center().y),
-                egui::Align2::LEFT_CENTER,
-                shown,
-                mono(11.0),
-                if r.hidden { t.text_dim } else { t.text },
-            );
+            let (dim, bright) = match shown.rfind('/') {
+                Some(i) => shown.split_at(i + 1),
+                None => ("", shown.as_str()),
+            };
+            let (dim_col, main_col) = if r.hidden {
+                (t.text_dim, t.text_dim)
+            } else {
+                (t.text_dim, t.text)
+            };
+            let mut x = name.left();
+            for (part, col) in [(dim, dim_col), (bright, main_col)] {
+                if part.is_empty() {
+                    continue;
+                }
+                let g = ui
+                    .painter()
+                    .layout_no_wrap(part.to_owned(), mono(11.0), col);
+                let w = g.size().x;
+                ui.painter()
+                    .galley(Pos2::new(x, name.center().y - g.size().y / 2.0), g, col);
+                x += w;
+            }
             count_cell(ui, c.count, &Count::N(r.cells), r.hidden);
         }
-        // The cells no colour covers: the cells of the top less those of the colours that are not
-        // inside another colour.
-        let top_cells = hier.top.as_ref().map_or(0, |n| n.cells);
-        let mut covered = 0u64;
-        let mut last_end: Option<String> = None;
-        for r in &hier.colours.colours {
-            if last_end
-                .as_deref()
-                .is_some_and(|p| r.path == p || r.path.starts_with(&format!("{p}/")))
-            {
-                continue;
-            }
-            last_end = Some(r.path.clone());
-            covered += r.cells;
-        }
+        // The cells no colour reaches, counted by the server. The segmented control below decides
+        // what they look like, so the row has no eye.
+        let as_placement = hier.uncoloured == crate::hier::Uncoloured::AsPlacement;
         let idx = self.next();
         let rect = kl::row(ui, kl::ROW, idx, false);
         let c = kl::cells(rect, self.wide, 0.0);
-        let as_placement = hier.uncoloured == crate::hier::Uncoloured::AsPlacement;
-        if kl::vis_button(
-            ui,
-            c.vis,
-            ui.scope_id().with("hier-unc").with("vis"),
-            if as_placement { Vis::On } else { Vis::Off },
-            "Uncoloured cells as placement, or dimmed",
-        )
-        .clicked()
-        {
-            self.acts.push(Act::HierUncoloured(!as_placement));
-        }
         let sw = Sw::Ctl(controls::Swatch::Outline(t.text_dim));
         draw_sw_dim(ui, c.swatch, pattern::SIDE, &sw, false);
         name_label(ui, c.name, "Uncoloured cells", self.terms, t.text, false);
-        count_cell(
-            ui,
-            c.count,
-            &Count::N(top_cells.saturating_sub(covered)),
-            false,
-        );
+        count_cell(ui, c.count, &Count::N(hier.colours.uncoloured_cells), false);
         // Fill opacity.
         let idx = self.next();
         let rect = kl::row(ui, kl::ROW, idx, false);
@@ -419,21 +405,44 @@ impl Frame<'_> {
             ),
             hier.opacity,
         );
-        // What happens to the uncoloured cells.
+        // What happens to the uncoloured cells: next to its label, or under it when the panel is
+        // too narrow for both.
         let idx = self.next();
-        let rect = kl::row(ui, kl::ROW_OPT, idx, false);
+        let stacked = ui.available_width() < 330.0;
+        let rect = kl::row(
+            ui,
+            if stacked {
+                kl::ROW_OPT * 2.0
+            } else {
+                kl::ROW_OPT
+            },
+            idx,
+            false,
+        );
         let c = kl::cells(rect, self.wide, 0.0);
+        let label_y = if stacked {
+            rect.top() + kl::ROW_OPT / 2.0
+        } else {
+            rect.center().y
+        };
         ui.painter().text(
-            Pos2::new(c.swatch.left(), rect.center().y),
+            Pos2::new(c.swatch.left(), label_y),
             egui::Align2::LEFT_CENTER,
             "Uncoloured",
             egui::FontId::proportional(11.5),
             t.text_dim,
         );
-        let seg = Rect::from_min_max(
-            Pos2::new(c.swatch.left() + 80.0, rect.top()),
-            Pos2::new(rect.right() - kl::PAD_R, rect.bottom()),
-        );
+        let seg = if stacked {
+            Rect::from_min_max(
+                Pos2::new(c.swatch.left(), rect.top() + kl::ROW_OPT),
+                Pos2::new(rect.right() - kl::PAD_R, rect.bottom()),
+            )
+        } else {
+            Rect::from_min_max(
+                Pos2::new(c.swatch.left() + 80.0, rect.top()),
+                Pos2::new(rect.right() - kl::PAD_R, rect.bottom()),
+            )
+        };
         let mut child = ui.new_child(
             UiBuilder::new()
                 .max_rect(seg)
@@ -1413,12 +1422,7 @@ fn apply(c: &mut Connected, presets: &mut SavedPresets, acts: Vec<Act>) {
             Act::Restore => c.layers.restore(),
             Act::ResetSaved => presets.reset(),
             Act::HierVisible(node, on) => c.hier.set_visible(node, on),
-            Act::HierAll(on) => {
-                let nodes: Vec<u32> = c.hier.colours.colours.iter().map(|r| r.node).collect();
-                for n in nodes {
-                    c.hier.set_visible(n, on);
-                }
-            }
+            Act::HierAll(on) => c.hier.set_visible_all(on),
             Act::HierOpacity(v) => c.hier.opacity = v,
             Act::HierUncoloured(dimmed) => {
                 c.hier.uncoloured = if dimmed {
@@ -1465,4 +1469,166 @@ pub fn status(c: &Connected) -> Option<crate::kit::analysis::AnalysisState> {
         progress: Progress::from_fraction(f32::from(first.load.unwrap_or(0)) / 100.0),
         cancellable: false,
     }))
+}
+
+#[cfg(test)]
+mod hier_rows {
+    /// A text on the canvas: the text, its colour, its top and its right edge.
+    type Painted = (String, Color32, f32, f32);
+
+    use super::*;
+    use crate::hier::wire::{ColourRow, ColourWire};
+    use crate::hier::{Answer, Ask, Hier, Reply, Uncoloured};
+
+    fn texts_of(h: &Hier, width: f32) -> (Vec<Painted>, Vec<Act>) {
+        let ctx = egui::Context::default();
+        sc_craft_adapter::theme::install_fonts(&ctx);
+        sc_craft_adapter::icons::install(&ctx);
+        let st = LayerState::new(&super::super::Inputs {
+            tech: Vec::new(),
+            place: Vec::new(),
+        });
+        let mut acts = Vec::new();
+        let mut found = Vec::new();
+        for _ in 0..2 {
+            found.clear();
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 600.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    let look = Look {
+                        style: sc_render::style_for(ui.ctx()),
+                        overlay: crate::view_style::overlay_style(ui.ctx()),
+                    };
+                    let mut f = Frame {
+                        st: &st,
+                        hier: h,
+                        hues: crate::hier::view::hues(ui.ctx()),
+                        look: &look,
+                        terms: &[],
+                        wide: false,
+                        acts: &mut acts,
+                        idx: 0,
+                    };
+                    f.hierarchy(ui);
+                },
+            );
+            for clipped in &out.shapes {
+                collect(&clipped.shape, &mut found);
+            }
+            out.textures_delta.clear();
+        }
+        (found, acts)
+    }
+
+    fn collect(shape: &egui::Shape, out: &mut Vec<Painted>) {
+        match shape {
+            egui::Shape::Text(t) => {
+                let color = t
+                    .galley
+                    .job
+                    .sections
+                    .first()
+                    .map_or(t.fallback_color, |s| s.format.color);
+                let color = if color == Color32::PLACEHOLDER {
+                    t.fallback_color
+                } else {
+                    color
+                };
+                out.push((
+                    t.galley.job.text.clone(),
+                    color,
+                    t.pos.y,
+                    t.pos.x + t.galley.size().x,
+                ));
+            }
+            egui::Shape::Vec(v) => v.iter().for_each(|s| collect(s, out)),
+            _ => {}
+        }
+    }
+
+    fn state(h: &mut Hier) {
+        let row = |node, path: &str, slot, cells| ColourRow {
+            node,
+            name: path.rsplit('/').next().unwrap().to_owned(),
+            path: path.to_owned(),
+            slot,
+            cells,
+            ..ColourRow::default()
+        };
+        h.apply(
+            0.0,
+            "c",
+            Answer {
+                ask: Ask::Colour {
+                    cid: "c".into(),
+                    params: serde_json::json!({}),
+                },
+                reply: Reply::Colour(ColourWire {
+                    version: 1,
+                    digest: "d".into(),
+                    colours: vec![
+                        row(1, "ex_stage_i", 0, 168_530),
+                        row(2, "ex_stage_i/i_mult", 1, 12_000),
+                    ],
+                    colours_total: 2,
+                    uncoloured_cells: 40_123,
+                    ..ColourWire::default()
+                }),
+            },
+        );
+    }
+
+    #[test]
+    fn the_group_shows_the_rows_in_order_with_the_server_counts_and_dimmed_by_default() {
+        let mut h = Hier::new("c");
+        assert_eq!(h.uncoloured, Uncoloured::Dimmed, "the default is Dimmed");
+        state(&mut h);
+        let (found, acts) = texts_of(&h, 400.0);
+        let at = |needle: &str| found.iter().find(|(t, ..)| t.contains(needle));
+        // The path prefix is dimmed and the leaf is not.
+        let dim = at("/ex_stage_i/").expect("the prefix of the nested path");
+        let leaf = at("i_mult").expect("the leaf of the nested path");
+        assert_ne!(dim.1, leaf.1, "prefix and leaf have two colours");
+        assert!(at("/").is_some() && at("ex_stage_i").is_some());
+        // The rows keep their order: the two colours, the uncoloured cells, the opacity.
+        let y = |needle: &str| at(needle).map(|t| t.2).expect(needle);
+        assert!(y("ex_stage_i") < y("i_mult"));
+        assert!(y("i_mult") < y("Uncoloured cells"));
+        assert!(y("Uncoloured cells") < y("Fill opacity"));
+        assert!(y("Fill opacity") < y("Dimmed") || at("Dimmed").is_none());
+        // The count of the uncoloured cells is the server's number.
+        assert!(at("40.1 k").is_some(), "{found:?}");
+        assert!(at("169 k").is_some() && at("12.0 k").is_some());
+        // Drawing the rows asks for nothing.
+        assert_eq!(acts.len(), 0, "drawing the rows asks for nothing");
+    }
+
+    #[test]
+    fn the_uncoloured_control_fits_a_narrow_panel() {
+        let mut h = Hier::new("c");
+        state(&mut h);
+        for width in [340.0_f32, 300.0, 260.0] {
+            let (found, _) = texts_of(&h, width);
+            for (t, _, _, right) in &found {
+                assert!(
+                    *right <= width,
+                    "{t:?} ends at {right} in a panel of {width}"
+                );
+            }
+            let seg = found
+                .iter()
+                .find(|(t, ..)| t.contains("Dimmed"))
+                .unwrap_or_else(|| panic!("the control is drawn at {width}: {found:?}"));
+            let label = found
+                .iter()
+                .find(|(t, ..)| t == "Uncoloured")
+                .expect("label");
+            if width < 330.0 {
+                assert!(seg.2 > label.2, "the control is under its label at {width}");
+            }
+        }
+    }
 }

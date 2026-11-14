@@ -33,6 +33,7 @@ fn marked(
     font: &egui::FontId,
     base: Color32,
     hit: Color32,
+    accent: Color32,
 ) -> LayoutJob {
     let mut job = LayoutJob::default();
     let plain = TextFormat::simple(font.clone(), base);
@@ -50,8 +51,11 @@ fn marked(
             job.append(
                 &text[a..b],
                 0.0,
+                // The kit `.match` style: the accent as a soft background, strong text, an accent
+                // underline.
                 TextFormat {
-                    underline: egui::Stroke::new(1.0, hit),
+                    background: accent.gamma_multiply(0.22),
+                    underline: egui::Stroke::new(1.0, accent),
                     ..TextFormat::simple(font.clone(), hit)
                 },
             );
@@ -69,21 +73,19 @@ struct Acts {
     palette: Option<(u32, Pos2)>,
     more_children: Option<u32>,
     more_matches: bool,
+    more_matches_parent: Option<u32>,
     swallowed: bool,
 }
 
-/// The info line after the title: `i_cva6 cva6 · 7 levels`.
+/// The info line after the title: `cva6 · 11 levels`. The module shows once; no name is invented
+/// for the top.
 fn info_lines(h: &Hier) -> Vec<String> {
     match &h.top {
-        Some(t) => {
-            let mut v = vec![t.name.clone()];
-            if t.module != t.name {
-                v.push(t.module.clone());
-            }
-            v.push("·".to_owned());
-            v.push(format!("{} levels", t.levels));
-            v
-        }
+        Some(t) => vec![
+            t.module.clone(),
+            "·".to_owned(),
+            format!("{} levels", t.levels),
+        ],
         None => vec!["Reading the hierarchy".to_owned()],
     }
 }
@@ -117,8 +119,13 @@ fn head(ui: &mut Ui, h: &mut Hier) {
         let mut act: Option<u32> = None;
         let mut collapse = false;
         let mut copy = false;
+        let mut find = false;
         egui::Popup::menu(&r).show(|ui| {
             ui.set_min_width(190.0);
+            if ui.button("Find instance or net…").clicked() {
+                find = true;
+            }
+            ui.separator();
             for d in 1..levels.min(7) {
                 if ui.button(format!("Expand to depth {d}")).clicked() {
                     act = Some(d);
@@ -134,6 +141,9 @@ fn head(ui: &mut Ui, h: &mut Hier) {
         });
         if let Some(d) = act {
             h.expand_to(d);
+        }
+        if find {
+            h.find_open = !h.find_open;
         }
         if collapse {
             h.collapse_all();
@@ -151,7 +161,7 @@ fn colour_bar(ui: &mut Ui, h: &mut Hier) {
         .inner_margin(egui::Margin::symmetric(10, 4))
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 ui.label(RichText::new("Colour by depth").color(t.text).size(12.0));
                 number_field(ui, "hier-depth", &mut h.depth_text);
@@ -179,15 +189,13 @@ fn colour_bar(ui: &mut Ui, h: &mut Hier) {
                 {
                     h.clear_all();
                 }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let icon = if h.legend_on { "eye" } else { "eye-off" };
-                    if kit::controls::ghost_button(ui, icon, "Legend", true)
-                        .on_hover_text("Show or hide the legend on the canvas")
-                        .clicked()
-                    {
-                        h.legend_on = !h.legend_on;
-                    }
-                });
+                let icon = if h.legend_on { "eye" } else { "eye-off" };
+                if kit::controls::ghost_button(ui, icon, "Legend", true)
+                    .on_hover_text("Show or hide the legend on the canvas")
+                    .clicked()
+                {
+                    h.legend_on = !h.legend_on;
+                }
             });
         });
 }
@@ -223,7 +231,7 @@ fn filter_bar(ui: &mut Ui, h: &mut Hier, now: f64) {
         .inner_margin(egui::Margin::symmetric(10, 4))
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
                 let had = kit::layers::filter_had_focus(ui.ctx());
                 if kit::layers::filter_field(ui, &mut h.filter, "Filter by name", 150.0) {
@@ -254,7 +262,13 @@ fn tree(ui: &mut Ui, h: &mut Hier, height: f32) {
     let selection: std::collections::BTreeSet<u32> = h.colours.selection.iter().copied().collect();
     let needle = h.needle();
     let sort_area = h.sort == Sort::Area;
-    let cols = [
+    // The columns shrink by rule: below 340 points the Macros column goes, below 300 the Area
+    // column too. The name column keeps the rest.
+    let avail = ui.available_width();
+    let kinds: Vec<usize> = (0..6)
+        .filter(|k| !(*k == 3 && avail < 340.0 || *k == 4 && avail < 300.0))
+        .collect();
+    let all_cols = [
         Col::new("", Width::Fixed(22.0)),
         {
             let c = Col::new("Instance · module", Width::Rest);
@@ -268,6 +282,7 @@ fn tree(ui: &mut Ui, h: &mut Hier, height: f32) {
         },
         Col::new("%", Width::Fixed(46.0)).right(),
     ];
+    let cols: Vec<Col> = kinds.iter().map(|k| all_cols[*k].clone()).collect();
     let mut acts = Acts::default();
     let is_sel = |i: usize| match rows.get(i) {
         Some(TreeRow::Node { id, .. }) => selection.contains(id),
@@ -293,6 +308,7 @@ fn tree(ui: &mut Ui, h: &mut Hier, height: f32) {
                         ..Opts::default()
                     },
                     |i, col, ui| {
+                        let col = kinds[col];
                         let row = &rows[i];
                         match row {
                             TreeRow::Node {
@@ -365,6 +381,7 @@ fn tree(ui: &mut Ui, h: &mut Hier, height: f32) {
                                             &mono(11.0),
                                             ink,
                                             t.text_strong,
+                                            t.accent,
                                         );
                                         ui.add(egui::Label::new(job).truncate()).on_hover_text(
                                             if n.path.is_empty() {
@@ -380,6 +397,7 @@ fn tree(ui: &mut Ui, h: &mut Hier, height: f32) {
                                             &egui::FontId::proportional(11.5),
                                             t.text_dim,
                                             t.text,
+                                            t.accent,
                                         );
                                         ui.add(egui::Label::new(job).truncate());
                                     }
@@ -444,9 +462,14 @@ fn tree(ui: &mut Ui, h: &mut Hier, height: f32) {
                                     );
                                 }
                             }
-                            TreeRow::MoreMatches { remaining } => {
+                            TreeRow::MoreMatches {
+                                parent,
+                                depth,
+                                remaining,
+                            } => {
                                 if col == 1 {
-                                    ui.add_space(kit::tree::TWIST + kit::tree::GUIDE);
+                                    kit::tree::guides(ui, *depth);
+                                    ui.add_space(kit::tree::TWIST);
                                     let text = match remaining {
                                         Some(n) if *n > 0 => format!("{} more matches", group(*n)),
                                         _ => "More matches".to_owned(),
@@ -460,6 +483,7 @@ fn tree(ui: &mut Ui, h: &mut Hier, height: f32) {
                                     .clicked()
                                     {
                                         acts.more_matches = true;
+                                        acts.more_matches_parent = *parent;
                                         acts.swallowed = true;
                                     }
                                 }
@@ -486,7 +510,7 @@ fn tree(ui: &mut Ui, h: &mut Hier, height: f32) {
         h.show_more(Some(p));
     }
     if acts.more_matches {
-        h.show_more(None);
+        h.show_more_matches(acts.more_matches_parent);
     }
     if !acts.swallowed {
         if let (Some(i), TreeRow::Node { id, .. }) = (
@@ -494,7 +518,10 @@ fn tree(ui: &mut Ui, h: &mut Hier, height: f32) {
             out.double
                 .and_then(|i| rows.get(i))
                 .cloned()
-                .unwrap_or(TreeRow::MoreMatches { remaining: None }),
+                .unwrap_or(TreeRow::Loading {
+                    parent: 0,
+                    depth: 0,
+                }),
         ) {
             let _ = i;
             h.double_click(id);
@@ -580,7 +607,8 @@ fn pager(ui: &mut Ui, h: &mut Hier) {
 }
 
 /// The palette popover of the open node.
-fn palette(ctx: &egui::Context, h: &mut Hier) {
+/// Drawn from the frame of the app, so that it shows whether or not the dock is open.
+pub fn palette(ctx: &egui::Context, h: &mut Hier) {
     let Some(id) = h.palette else { return };
     let Some(n) = h.node(id).cloned() else {
         h.palette = None;
@@ -622,13 +650,66 @@ fn palette(ctx: &egui::Context, h: &mut Hier) {
 /// The dock: head, colour bar, filter bar, tree and pager.
 pub fn panel(ui: &mut Ui, c: &mut Connected) {
     let now = c.clock;
-    dock(ui, &mut c.hier, now);
+    if let Some(reference) = dock(ui, &mut c.hier, now) {
+        c.select_ref(&reference);
+    }
 }
 
-/// The dock of a model at `now`.
-pub fn dock(ui: &mut Ui, h: &mut Hier, now: f64) {
+/// The search of instances and nets: a field and the hits. Returns the reference of the hit that
+/// was clicked.
+fn find_box(ui: &mut Ui, h: &mut Hier, now: f64) -> Option<String> {
+    let t = tokens(ui.ctx());
+    let mut picked = None;
+    egui::Frame::NONE
+        .inner_margin(egui::Margin::symmetric(10, 4))
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.push_id("hier-find", |ui| {
+                ui.horizontal(|ui| {
+                    let w = ui.available_width() - 28.0;
+                    if kit::layers::filter_field(ui, &mut h.find_text, "Find instance or net", w) {
+                        h.find_changed(now);
+                    }
+                    if kit::controls::icon_button(ui, "x", "Close the search", false, true)
+                        .clicked()
+                    {
+                        h.find_open = false;
+                    }
+                });
+            });
+            if h.find_text.trim().is_empty() {
+                return;
+            }
+            if h.hits.is_empty() {
+                ui.label(RichText::new("No match yet").color(t.text_dim).size(11.5));
+            }
+            egui::ScrollArea::vertical()
+                .max_height(160.0)
+                .id_salt("hier-hits")
+                .show(ui, |ui| {
+                    for hit in &h.hits {
+                        let text = format!("{}  ({})", hit.name, hit.kind);
+                        if ui
+                            .add(egui::Button::selectable(false, text).truncate())
+                            .clicked()
+                        {
+                            picked = Some(hit.reference.clone());
+                        }
+                    }
+                });
+        });
+    picked
+}
+
+/// The dock of a model at `now`. Returns the reference of a search hit that was clicked.
+pub fn dock(ui: &mut Ui, h: &mut Hier, now: f64) -> Option<String> {
     h.touch(now);
     head(ui, h);
+    let picked = if h.find_open {
+        find_box(ui, h, now)
+    } else {
+        None
+    };
     if let Some(e) = h.error.clone() {
         ui.label(RichText::new(e).color(tokens(ui.ctx()).text_dim).size(11.5));
     }
@@ -638,7 +719,7 @@ pub fn dock(ui: &mut Ui, h: &mut Hier, now: f64) {
     let height = (ui.available_height() - pager_h).max(60.0);
     tree(ui, h, height);
     pager(ui, h);
-    palette(ui.ctx(), h);
+    picked
 }
 
 // ---- Properties ----
@@ -728,21 +809,7 @@ pub fn properties(ui: &mut Ui, c: &mut Connected) -> bool {
         }
         None => KvValue::Text("none".to_owned()),
     };
-    let path = if n.path.is_empty() {
-        n.name.clone()
-    } else {
-        n.path.clone()
-    };
-    let top = c
-        .hier
-        .top
-        .as_ref()
-        .map_or_else(String::new, |t| t.name.clone());
-    let full = if n.path.is_empty() {
-        top
-    } else {
-        format!("{top}/{path}")
-    };
+    let full = super::shown_path(&n.path);
     let mut rows: Vec<(&str, KvValue)> = vec![
         ("Path", KvValue::Text(full.clone())),
         ("Module", KvValue::Text(n.module.clone())),
@@ -909,6 +976,7 @@ mod tests {
             &font,
             Color32::GRAY,
             Color32::WHITE,
+            Color32::RED,
         );
         assert_eq!(job.text, "gen_sram[0]");
         assert_eq!(job.sections.len(), 3);
@@ -916,8 +984,22 @@ mod tests {
             job.sections[1].format.underline.width > 0.0,
             "the match is underlined"
         );
+        assert_eq!(job.sections[1].format.underline.color, Color32::RED);
+        assert_ne!(
+            job.sections[1].format.background,
+            Color32::TRANSPARENT,
+            "the match has the soft accent background"
+        );
+        assert_eq!(job.sections[0].format.background, Color32::TRANSPARENT);
         assert!(job.sections[0].format.underline.width.abs() < f32::EPSILON);
-        let none = marked("alu", Some("sram"), &font, Color32::GRAY, Color32::WHITE);
+        let none = marked(
+            "alu",
+            Some("sram"),
+            &font,
+            Color32::GRAY,
+            Color32::WHITE,
+            Color32::RED,
+        );
         assert_eq!(none.sections.len(), 1);
     }
 
@@ -1055,6 +1137,7 @@ mod tests {
                             ..ColourRow::default()
                         }],
                         selection: vec![2],
+                        ..ColourWire::default()
                     }),
                 },
             );

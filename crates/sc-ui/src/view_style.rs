@@ -835,38 +835,6 @@ pub const HIER_FILL: f32 = 0.42;
 /// The alpha of a bin of the far-zoom raster at full cover.
 pub const HIER_RASTER: f32 = 0.72;
 
-/// The sRGB colour of an OKLCH colour (lightness 0 to 1, chroma, hue in degrees), clamped to the gamut.
-#[must_use]
-#[allow(
-    clippy::many_single_char_names,
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    reason = "the short names of the OKLab matrices; the channel is clamped and rounded to 0 to 255"
-)]
-pub fn oklch(l: f32, c: f32, h_deg: f32) -> Color32 {
-    let h = h_deg.to_radians();
-    let (a, b) = (c * h.cos(), c * h.sin());
-    let l_ = l + 0.396_337_78 * a + 0.215_803_76 * b;
-    let m_ = l - 0.105_561_346 * a - 0.063_854_17 * b;
-    let s_ = l - 0.089_484_18 * a - 1.291_485_5 * b;
-    let (l3, m3, s3) = (l_ * l_ * l_, m_ * m_ * m_, s_ * s_ * s_);
-    let lin = [
-        4.076_741_7 * l3 - 3.307_711_6 * m3 + 0.230_969_94 * s3,
-        -1.268_438 * l3 + 2.609_757_4 * m3 - 0.341_319_4 * s3,
-        -0.004_196_086_3 * l3 - 0.703_418_6 * m3 + 1.707_614_7 * s3,
-    ];
-    let enc = |v: f32| {
-        let v = v.clamp(0.0, 1.0);
-        let s = if v <= 0.003_130_8 {
-            12.92 * v
-        } else {
-            1.055 * v.powf(1.0 / 2.4) - 0.055
-        };
-        (s * 255.0).round() as u8
-    };
-    Color32::from_rgb(enc(lin[0]), enc(lin[1]), enc(lin[2]))
-}
-
 /// The lightness of each of the twelve hues in the dark theme and in the light one. The mock-up
 /// alternates 0.80 and 0.70; with that two pairs of hues are 0.016 and 0.040 apart for protanopia and
 /// six pairs fall below 0.04 for deuteranopia, so the lightness of each hue is a step of 0.02 chosen
@@ -877,7 +845,7 @@ const HIER_LIGHTNESS: [[f32; 12]; 2] = [
         0.86, 0.66, 0.80, 0.72, 0.80, 0.70, 0.72, 0.64, 0.86, 0.80, 0.76, 0.64,
     ],
     [
-        0.62, 0.42, 0.57, 0.49, 0.57, 0.47, 0.57, 0.40, 0.57, 0.47, 0.53, 0.42,
+        0.64, 0.42, 0.57, 0.49, 0.61, 0.47, 0.59, 0.40, 0.57, 0.47, 0.53, 0.42,
     ],
 ];
 
@@ -886,7 +854,7 @@ const HIER_LIGHTNESS: [[f32; 12]; 2] = [
 #[allow(clippy::cast_precision_loss, reason = "the index of a hue, at most 11")]
 pub fn hier_hues(dark: bool) -> [Color32; 12] {
     let l = &HIER_LIGHTNESS[usize::from(!dark)];
-    std::array::from_fn(|i| oklch(l[i], 0.12, 20.0 + 30.0 * i as f32))
+    std::array::from_fn(|i| oklch_color(l[i], 0.12, 20.0 + 30.0 * i as f32))
 }
 
 #[cfg(test)]

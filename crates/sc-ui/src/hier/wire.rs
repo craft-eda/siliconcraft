@@ -65,6 +65,10 @@ pub struct Node {
     pub utilisation: Option<f64>,
     /// The levels of the whole hierarchy.
     pub levels: u32,
+    /// The area-weighted centre of the placed cells in DBU.
+    pub centre: Option<[i32; 2]>,
+    /// With a filter: the matches the parent has beyond the ones shown (on the last shown).
+    pub more: Option<u32>,
 }
 
 fn field<'a>(v: &'a Value, k: &str) -> Option<&'a str> {
@@ -108,13 +112,18 @@ pub fn node_of(v: &Value) -> Node {
         bbox,
         utilisation: field(v, "utilisation").and_then(|x| x.parse().ok()),
         levels: u32::try_from(int("levels")).unwrap_or(0),
+        centre: field(v, "centre").and_then(|t| {
+            let mut it = t.split(' ').map(|x| x.parse::<i32>().ok());
+            Some([it.next()??, it.next()??])
+        }),
+        more: field(v, "more").and_then(|x| x.parse().ok()),
     }
 }
 
 /// The fields of a node the browser asks for in a page.
-pub const FIELDS: [&str; 13] = [
+pub const FIELDS: [&str; 15] = [
     "name", "module", "path", "depth", "parent", "children", "cells", "macros", "area", "share",
-    "bbox", "levels", "matched",
+    "bbox", "levels", "matched", "more", "centre",
 ];
 
 /// A coloured node of the state.
@@ -138,6 +147,9 @@ pub struct ColourRow {
     /// The box of the cells in DBU.
     #[serde(default)]
     pub bbox: Option<[i32; 4]>,
+    /// The area-weighted centre of the cells in DBU.
+    #[serde(default)]
+    pub centre: Option<[i32; 2]>,
 }
 
 /// The state of the colours and the selection (`view.colour`, `view.select`).
@@ -151,6 +163,21 @@ pub struct ColourWire {
     pub colours: Vec<ColourRow>,
     /// The selected nodes.
     pub selection: Vec<u32>,
+    /// The state is the one of the version the poll named: nothing else is in the answer.
+    #[serde(default)]
+    pub unchanged: bool,
+    /// How many nodes are coloured (the rows are at most 500).
+    #[serde(default)]
+    pub colours_total: u32,
+    /// The cells no colour reaches.
+    #[serde(default)]
+    pub uncoloured_cells: u64,
+    /// The share of the area the cells of the top itself hold, in percent.
+    #[serde(default)]
+    pub own_share: f64,
+    /// The cells of the selected hierarchies, a nested one counted once.
+    #[serde(default)]
+    pub selected_cells: u64,
 }
 
 /// The check of one kind of the endpoints of a subtree.
@@ -184,6 +211,17 @@ pub enum Why {
     Hover,
 }
 
+/// An instance or a net found by name.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Hit {
+    /// `instance` or `net`.
+    pub kind: String,
+    /// The full name.
+    pub name: String,
+    /// The typed reference.
+    pub reference: String,
+}
+
 /// A request.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Ask {
@@ -202,8 +240,17 @@ pub enum Ask {
         pat: String,
         after: Option<String>,
     },
+    /// The next matches of one parent, after the last one the window has.
+    FindUnder {
+        cid: String,
+        pat: String,
+        parent: u32,
+        after: Option<String>,
+    },
     /// The number of matches.
     Count { cid: String, pat: String },
+    /// Instances and nets whose name has the characters typed.
+    Search { cid: String, text: String },
     /// `view.colour` with `params`.
     Colour { cid: String, params: Value },
     /// `view.select` with `params`.
@@ -224,6 +271,8 @@ impl Ask {
             Ask::Top { cid }
             | Ask::Children { cid, .. }
             | Ask::Find { cid, .. }
+            | Ask::FindUnder { cid, .. }
+            | Ask::Search { cid, .. }
             | Ask::Count { cid, .. }
             | Ask::Colour { cid, .. }
             | Ask::Select { cid, .. }
@@ -245,6 +294,8 @@ pub enum Reply {
     Found(Vec<(Node, bool)>, Option<String>),
     /// A number of matches.
     Count(u64),
+    /// Objects found by name.
+    Hits(Vec<Hit>),
     /// The colours and the selection.
     Colour(ColourWire),
     /// A node and the path to it.
@@ -273,6 +324,18 @@ pub struct Answer {
 }
 
 fn cmd(api: &Api, cid: &str, name: &str, params: &Value, f: impl FnOnce(&Value) -> Reply) -> Reply {
+    cmd_with(api, cid, name, params, None, f)
+}
+
+/// [`cmd`] where a `409` is the answer `conflict` (the timer of a view that cannot run).
+fn cmd_with(
+    api: &Api,
+    cid: &str,
+    name: &str,
+    params: &Value,
+    conflict: Option<Reply>,
+    f: impl FnOnce(&Value) -> Reply,
+) -> Reply {
     let path = format!("/v1/{cid}/cmd/{name}");
     match api.call_raw("POST", &path, Some(params)) {
         Ok((200, body)) => match serde_json::from_slice::<Value>(&body) {
@@ -280,7 +343,7 @@ fn cmd(api: &Api, cid: &str, name: &str, params: &Value, f: impl FnOnce(&Value) 
             Err(e) => Reply::Failed(format!("{path}: {e}")),
         },
         Ok((202, _)) => Reply::Pending,
-        Ok((409, _)) => Reply::NoTiming,
+        Ok((409, _)) if conflict.is_some() => conflict.unwrap_or(Reply::NoTiming),
         Ok((status, body)) => match crate::client::http_fail(status, &body) {
             Fail::Disconnected(m) => Reply::Down(m),
             other => Reply::Failed(other.to_string()),
@@ -296,6 +359,7 @@ fn items(v: &Value) -> Vec<Value> {
 
 /// Answers one request; blocking.
 #[must_use]
+#[allow(clippy::too_many_lines, reason = "one arm per kind of request")]
 pub fn serve(api: &Api, ask: Ask) -> Answer {
     let reply = match &ask {
         Ask::Top { cid } => cmd(api, cid, "design.object", &json!({"ref": "hier:0"}), |v| {
@@ -355,37 +419,63 @@ pub fn serve(api: &Api, ask: Ask) -> Answer {
                 )
             },
         ),
-        Ask::Slack { cid, node } => cmd(
+        Ask::Slack { cid, node } => cmd_with(
             api,
             cid,
             "timing.slack",
             &json!({"scope": format!("hier:{node}")}),
+            Some(Reply::NoTiming),
             |v| match serde_json::from_value::<Slack>(v["scope"].clone()) {
                 Ok(s) => Reply::Slack(s),
                 Err(e) => Reply::Failed(format!("timing.slack: {e}")),
             },
         ),
-        Ask::Owner { cid, row, .. } => {
-            // The name of the cell, then the nodes of its scope.
-            let name = cmd(
-                api,
-                cid,
-                "design.object",
-                &json!({"kind": "instance", "id": row}),
-                |v| Reply::Failed(v["name"].as_str().unwrap_or_default().to_owned()),
-            );
-            match name {
-                Reply::Failed(n) if !n.is_empty() => cmd(
-                    api,
-                    cid,
-                    "design.find",
-                    &json!({"kind": "hier_node", "owner": format!("inst:{n}"), "fields": FIELDS}),
-                    |v| Reply::Chain(items(&v["items"]).iter().map(node_of).collect()),
-                ),
-                Reply::Failed(_) => Reply::Failed("the cell has no name".to_owned()),
-                other => other,
+        Ask::Owner { cid, row, .. } => cmd(
+            api,
+            cid,
+            "design.find",
+            &json!({"kind": "hier_node", "owner": format!("row:{row}"), "fields": FIELDS}),
+            |v| Reply::Chain(items(&v["items"]).iter().map(node_of).collect()),
+        ),
+        Ask::FindUnder {
+            cid,
+            pat,
+            parent,
+            after,
+        } => {
+            let mut p = json!({"kind": "hier_node", "name": pat, "under": format!("hier:{parent}"),
+                               "limit": PAGE, "fields": FIELDS});
+            if let Some(a) = after {
+                p["after"] = json!(a);
             }
+            cmd(api, cid, "design.find", &p, |v| {
+                Reply::Found(
+                    items(&v["items"])
+                        .iter()
+                        .map(|i| (node_of(i), true))
+                        .collect(),
+                    v["next"].as_str().map(str::to_owned),
+                )
+            })
         }
+        Ask::Search { cid, text } => cmd(
+            api,
+            cid,
+            "design.find",
+            &json!({"kind": ["instance", "net"], "name": text, "match": "fuzzy", "limit": 12}),
+            |v| {
+                Reply::Hits(
+                    items(&v["items"])
+                        .iter()
+                        .map(|i| Hit {
+                            kind: i["kind"].as_str().unwrap_or_default().to_owned(),
+                            name: i["name"].as_str().unwrap_or_default().to_owned(),
+                            reference: i["ref"].as_str().unwrap_or_default().to_owned(),
+                        })
+                        .collect(),
+                )
+            },
+        ),
     };
     Answer { ask, reply }
 }

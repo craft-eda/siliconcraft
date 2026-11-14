@@ -479,6 +479,7 @@ impl eframe::App for Workstation {
             // "Zoom to marker" and the target of a row of the DRC panel move the canvas: the
             // marker centred, at the zoom of the markers at least.
             // "Zoom to" of the hierarchy browser moves the canvas to the box of the hierarchies.
+            crate::hier::view::palette(&ctx, &mut c.hier);
             if let Some(b) = c.hier.take_zoom() {
                 let target = crate::ctree::view::camera_for(b, c.canvas_px);
                 c.zoom_to(&ctx, target);
@@ -658,7 +659,11 @@ impl eframe::App for Workstation {
                     ui,
                     &crate::kit::status_bar::Content {
                         hint: if self.model.tool == Tool::Select
-                            && self.model.conn.as_ref().is_some_and(|c| c.hier.picking())
+                            && self
+                                .model
+                                .conn
+                                .as_ref()
+                                .is_some_and(|c| c.hier.picking(ui.ctx().input(|i| i.time)))
                         {
                             crate::hier::PICK_HINT
                         } else {

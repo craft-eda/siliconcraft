@@ -486,7 +486,8 @@ pub fn legend_size(rows: usize) -> Vec2 {
 }
 
 /// The legend of the hierarchy colours: the title with the subtitle at the right, a row per
-/// colour (swatch, name, value) on a plate of `back`, placed by the HUD flow.
+/// colour (swatch, name, value) on an opaque plate of `back`, placed by the HUD flow at the right
+/// edge: at the bottom, or at the top with `top`.
 #[allow(
     clippy::too_many_arguments,
     reason = "a legend is its texts, rows and inks"
@@ -501,12 +502,13 @@ pub fn legend(
     dim: Color32,
     back: Color32,
     line: Color32,
+    top: bool,
 ) -> Rect {
-    let plate = flow.place(legend_size(rows.len()));
+    let plate = flow.place_right(legend_size(rows.len()), top);
     painter.rect(
         plate,
         CornerRadius::same(4),
-        back.gamma_multiply(0.92),
+        back,
         Stroke::new(1.0, line),
         StrokeKind::Inside,
     );

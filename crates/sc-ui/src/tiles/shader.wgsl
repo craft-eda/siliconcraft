@@ -332,17 +332,21 @@ fn fs_drc(in: DrcOut) -> @location(0) vec4<f32> {
 }
 
 // The hierarchy layer: instanced cells, macros and bins. The colour of a class is RGBA8 in `runs`,
-// four to an entry, by the class in the low byte of the first id word (1 to 12 the hues, 13
-// selected, 14 dimmed); bit 8 marks a macro and bit 31 a bin, whose cover is the second word.
-// A cell is its rectangle drawn at least `ext_px` pixels across, filled at the alpha `fill.x`
-// with an outline of `outline_px`; a macro has dots over that fill; a bin is its rectangle at the
-// alpha `fill.y` times its cover; the dimmed class is its colour as it is.
+// four to an entry, by the hue in the low four bits of the first id word (1 to 12 the hues, 13 the
+// selection colour); bit 4 marks a cell of a selected hierarchy and bit 5 one outside the
+// selection, bit 8 a macro and bit 31 a bin, whose cover is the second word. A cell is its
+// rectangle drawn at least `ext_px` pixels across, filled at the alpha `fill.x` with an outline of
+// `outline_px`; a macro has dots over that fill; a bin is its rectangle at the alpha `fill.y` times
+// its cover. A cell outside the selection keeps its hue at the strength `fill.z`; a selected cell
+// keeps its hue and gets the outline of the selection colour, twice as wide.
 struct HierOut {
     @builtin(position) pos: vec4<f32>,
     @location(0) uv: vec2<f32>,
     @location(1) size_px: vec2<f32>,
     @location(2) color: vec4<f32>,
     @location(3) @interpolate(flat) kind: u32,
+    @location(4) @interpolate(flat) strength: f32,
+    @location(5) @interpolate(flat) selected: u32,
 };
 
 @vertex
@@ -352,13 +356,13 @@ fn vs_hier(
     @location(1) ids: vec2<u32>,
 ) -> HierOut {
     let bin = (ids.x >> 31u) == 1u;
-    let cls = ids.x & 0xffu;
+    let hue = ids.x & 0xfu;
+    let sel = ((ids.x >> 4u) & 1u) == 1u;
+    let dim = ((ids.x >> 5u) & 1u) == 1u;
     let mac = ((ids.x >> 8u) & 1u) == 1u;
     var kind = 0u;
     if (bin) {
         kind = 2u;
-    } else if (cls == 14u) {
-        kind = 3u;
     } else if (mac) {
         kind = 1u;
     }
@@ -373,9 +377,12 @@ fn vs_hier(
     o.uv = c;
     o.size_px = half_px * 2.0;
     o.kind = kind;
-    var col = rule_color(cls);
+    o.selected = select(0u, 1u, sel);
+    o.strength = select(1.0, u.fill.z, dim);
+    // A selected cell of no colour takes the selection colour.
+    var col = rule_color(select(hue, 13u, sel && hue == 0u));
     if (bin) {
-        col = vec4<f32>(col.rgb, u.fill.y * f32(ids.y) / 255.0);
+        col = vec4<f32>(col.rgb, u.fill.y * f32(ids.y) / 255.0 * o.strength);
     }
     o.color = col;
     return o;
@@ -388,15 +395,19 @@ fn fs_hier(in: HierOut) -> @location(0) vec4<f32> {
     }
     let p = in.uv * in.size_px;
     let d = min(min(p.x, in.size_px.x - p.x), min(p.y, in.size_px.y - p.y));
-    var col = over(vec4<f32>(0.0), in.color.rgb, u.fill.x);
+    var col = over(vec4<f32>(0.0), in.color.rgb, u.fill.x * in.strength);
     if (in.kind == 1u) {
         let g = fract(in.pos.xy / 4.0) - vec2<f32>(0.5, 0.5);
         if (length(g) < 0.3) {
-            col = over(col, in.color.rgb, 0.9);
+            col = over(col, in.color.rgb, 0.9 * in.strength);
         }
     }
-    if (d < u.outline_px) {
-        col = over(col, in.color.rgb, 1.0);
+    if (in.selected == 1u) {
+        if (d < u.outline_px * 2.0) {
+            col = over(col, rule_color(13u).rgb, 1.0);
+        }
+    } else if (d < u.outline_px) {
+        col = over(col, in.color.rgb, in.strength);
     }
     return col;
 }

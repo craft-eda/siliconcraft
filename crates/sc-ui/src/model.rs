@@ -851,6 +851,13 @@ impl Connected {
             (Wait::Hier, Resp::Hier(ans)) => {
                 let (now, active) = (self.now(), self.cid());
                 self.hier.apply(now, &active, ans);
+                if self.hier.take_selection_changed() {
+                    // One selection model: a hierarchy selection clears the cell pick.
+                    self.pick = None;
+                    self.props = None;
+                    self.highlight = None;
+                    self.links.clear();
+                }
             }
             (Wait::RefLookup(kind, name), Resp::Search { items, .. }) => {
                 if let Some(e) = items.iter().find(|e| e.kind == kind && e.name == name) {

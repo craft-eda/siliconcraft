@@ -29,6 +29,8 @@ fn node(id: u32, name: &str, parent: Option<u32>, depth: u32, children: u32, cel
         bbox: Some([0, 0, 100, 100]),
         utilisation: None,
         levels: 4,
+        centre: None,
+        more: None,
     }
 }
 
@@ -79,9 +81,13 @@ fn state(version: u64, colours: &[(u32, u8, bool)], selection: &[u32]) -> Colour
                 cells: 10,
                 share: 12.0,
                 bbox: None,
+                centre: None,
             })
             .collect(),
         selection: selection.to_vec(),
+        colours_total: u32::try_from(colours.len()).unwrap(),
+        own_share: 10.0,
+        ..ColourWire::default()
     }
 }
 
@@ -93,6 +99,21 @@ fn set_state(h: &mut Hier, s: ColourWire) {
             ask: Ask::Colour {
                 cid: CID.into(),
                 params: json!({}),
+            },
+            reply: Reply::Colour(s),
+        },
+    );
+}
+
+/// The answer of a `view.select` command of this window.
+fn set_selection(h: &mut Hier, s: ColourWire) {
+    h.apply(
+        0.3,
+        CID,
+        Answer {
+            ask: Ask::Select {
+                cid: CID.into(),
+                params: json!({"op": "set", "nodes": []}),
             },
             reply: Reply::Colour(s),
         },
@@ -153,7 +174,7 @@ fn the_top_is_asked_first_and_then_its_children_a_page_at_a_time() {
     );
     // While the page is on its way the row says so, and nothing is asked twice.
     assert_eq!(
-        h.rows(),
+        *h.rows(),
         [
             TreeRow::Node {
                 id: 0,
@@ -430,10 +451,14 @@ fn the_filter_is_sent_when_the_text_has_been_still_and_keeps_the_ancestors() {
     );
     assert_eq!(
         rows.last(),
-        Some(&TreeRow::MoreMatches { remaining: Some(1) })
+        Some(&TreeRow::MoreMatches {
+            parent: None,
+            depth: 0,
+            remaining: None
+        })
     );
     // Show next asks the page after the last match.
-    h.show_more(None);
+    h.show_more_matches(None);
     let asks = h.tick(11.0);
     assert!(
         asks.contains(&Ask::Find {
@@ -484,30 +509,65 @@ fn enter_selects_every_match_reading_the_pages_to_the_end() {
             reply: Reply::Found(vec![m(1), m(2)], Some("hier:2".into())),
         },
     );
+    // One command names the pattern: the server reads every page, the window sends no series.
     h.select_matches();
     let asks = h.tick(2.0);
-    let next = Ask::Find {
-        cid: CID.into(),
-        pat: "*x*".into(),
-        after: Some("hier:2".into()),
-    };
-    assert!(asks.contains(&next), "{asks:?}");
-    h.apply(
-        2.1,
-        CID,
-        Answer {
-            ask: next,
-            reply: Reply::Found(vec![m(3)], None),
-        },
-    );
-    let asks = h.tick(3.0);
     assert_eq!(
         asks,
         [Ask::Select {
             cid: CID.into(),
-            params: json!({"op": "set", "nodes": [1, 2, 3]})
+            params: json!({"op": "set", "pattern": "*x*"})
         }],
-        "every match, none of the ancestors"
+        "one request, no node list"
+    );
+}
+
+#[test]
+fn a_parent_with_more_matches_gets_its_row_with_the_number_and_asks_its_own_page() {
+    let mut h = model();
+    tree3(&mut h);
+    h.filter = "x".to_owned();
+    h.filter_changed(0.0);
+    let find = h
+        .tick(1.0)
+        .into_iter()
+        .find(|a| matches!(a, Ask::Find { .. }))
+        .unwrap();
+    let mut last = node(2, "n2", Some(1), 2, 0, 1);
+    last.more = Some(87);
+    h.apply(
+        1.1,
+        CID,
+        Answer {
+            ask: find,
+            reply: Reply::Found(
+                vec![
+                    (node(0, "top", None, 0, 3, 1000), false),
+                    (node(1, "a", Some(0), 1, 2, 600), false),
+                    (node(5, "n5", Some(1), 2, 0, 1), true),
+                    (last, true),
+                ],
+                None,
+            ),
+        },
+    );
+    assert_eq!(
+        h.rows().last(),
+        Some(&TreeRow::MoreMatches {
+            parent: Some(1),
+            depth: 2,
+            remaining: Some(87)
+        }),
+        "the row sits at the depth of the matches with the real number"
+    );
+    h.show_more_matches(Some(1));
+    let asks = h.tick(2.0);
+    assert!(
+        asks.iter().any(|a| matches!(
+            a,
+            Ask::FindUnder { parent: 1, pat, .. } if pat == "*x*"
+        )),
+        "{asks:?}"
     );
 }
 
@@ -527,7 +587,9 @@ fn a_click_selects_a_cmd_click_adds_and_the_pager_texts_follow_the_selection() {
         cid: CID.into(),
         params: json!({"op": "add", "nodes": [2]})
     }));
-    set_state(&mut h, state(1, &[], &[1]));
+    let mut one = state(1, &[], &[1]);
+    one.selected_cells = 600;
+    set_selection(&mut h, one);
     assert_eq!(
         h.status_text().as_deref(),
         Some("Hierarchy · a · 600 cells")
@@ -535,7 +597,9 @@ fn a_click_selects_a_cmd_click_adds_and_the_pager_texts_follow_the_selection() {
     assert_eq!(h.selected_cells(), 600);
     assert_ne!(h.selected_at, 0);
     let before = h.selected_at;
-    set_state(&mut h, state(2, &[], &[1, 2]));
+    let mut two = state(2, &[], &[1, 2]);
+    two.selected_cells = 900;
+    set_selection(&mut h, two);
     assert_eq!(
         h.status_text().as_deref(),
         Some("2 hierarchies selected · 900 cells")
@@ -580,7 +644,11 @@ fn the_count_and_the_depth_of_the_colours() {
     children(&mut h, 1, vec![node(4, "a1", Some(1), 2, 0, 4)], None);
     set_state(&mut h, state(2, &[(1, 0, false), (4, 1, false)], &[]));
     assert_eq!(h.colour_depth(), None);
-    assert_eq!(h.count_text(), "2 coloured");
+    assert_eq!(
+        h.count_text(),
+        "",
+        "no count of the colours when they are at several levels"
+    );
 }
 
 #[test]
@@ -615,11 +683,12 @@ fn every_colour_action_is_a_command_of_the_server() {
     h.colour_children(1);
     h.clear_all();
     h.set_visible(3, false);
+    h.set_visible_all(true);
     let ops: Vec<serde_json::Value> = h
         .tick(1.0)
         .into_iter()
         .filter_map(|a| match a {
-            Ask::Colour { params, .. } if params != json!({}) => Some(params),
+            Ask::Colour { params, .. } if params.get("op").is_some() => Some(params),
             _ => None,
         })
         .collect();
@@ -632,6 +701,7 @@ fn every_colour_action_is_a_command_of_the_server() {
             json!({"op": "children", "node": 1}),
             json!({"op": "clear_all"}),
             json!({"op": "visible", "node": 3, "on": false}),
+            json!({"op": "visible", "on": true}),
         ]
     );
     assert!(
@@ -646,14 +716,20 @@ fn the_state_of_the_server_is_polled_and_an_answer_of_another_view_is_dropped() 
     let polls = |h: &mut Hier, t: f64| {
         h.tick(t)
             .iter()
-            .filter(|a| matches!(a, Ask::Colour { params, .. } if *params == json!({})))
+            .filter(|a| matches!(a, Ask::Colour { params, .. } if params.get("since").is_some()))
             .count()
     };
     assert_eq!(polls(&mut h, 1.0), 1);
     assert_eq!(polls(&mut h, 1.2), 0, "one is on its way");
     set_state(&mut h, state(1, &[(0, 0, false)], &[]));
     assert_eq!(polls(&mut h, 1.5), 0, "not before a second");
-    assert_eq!(polls(&mut h, 2.5), 1);
+    assert_eq!(
+        polls(&mut h, 2.5),
+        0,
+        "a dock that is not shown polls every five seconds"
+    );
+    h.touch(2.6);
+    assert_eq!(polls(&mut h, 2.7), 1);
     // The answer of another content id is dropped.
     h.apply(
         3.0,

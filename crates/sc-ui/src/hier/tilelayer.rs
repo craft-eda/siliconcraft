@@ -21,7 +21,7 @@ use crate::view_style::{HIER_FILL, HIER_RASTER, OverlayStyle};
 
 /// The strength the layout is dimmed with when the uncoloured cells are dimmed.
 pub const LAYOUT_DIM: f32 = 0.55;
-/// The strength of the cells outside the selection.
+/// The strength of the cells outside the selection: they keep their hue at this strength.
 pub const SELECTION_DIM: f32 = 0.6;
 
 /// The tile group of the state of the server: `hier-<digest>`; none while nothing is coloured or
@@ -50,9 +50,9 @@ pub fn draw_params(h: &Hier, style: &OverlayStyle, ppp: f32) -> Option<HierDraw>
     let mut colors = vec![[0.0; 4]];
     colors.extend(style.series.hier.iter().map(|c| straight(*c, 1.0)));
     colors.push(straight(style.selection, 1.0));
-    colors.push(straight(style.back, SELECTION_DIM));
     Some(HierDraw {
         colors,
+        dim: SELECTION_DIM,
         fill_alpha: (HIER_FILL * k).clamp(0.0, 1.0),
         raster_alpha: (HIER_RASTER * k).clamp(0.0, 1.0),
         min_px: 1.5 * ppp,
@@ -94,22 +94,32 @@ pub fn over(painter: &egui::Painter, rect: Rect, c: &Connected, style: OverlaySt
 /// The narrowest cluster, in points, that gets a label.
 pub const LABEL_MIN_PX: f32 = 56.0;
 
-/// A label at each coloured cluster in its colour: the name of the hierarchy at the centre of its
-/// box, for those whose box is wide enough on screen and that are not selected (a selected one has
-/// its own label).
+/// A label at each coloured cluster in its colour: the name of the hierarchy at the area-weighted
+/// centre of its cells (the centre of its box when that is not known), for those whose box is wide
+/// enough on screen and that are not selected (a selected one has its own label). The larger
+/// clusters are placed first and a label that would cover a placed one is dropped.
 fn cluster_labels(painter: &egui::Painter, rect: Rect, c: &Connected, style: OverlayStyle) {
     let h = &c.hier;
     let ov = Overlay::new(painter, style);
-    for r in h.colours.colours.iter().filter(|r| !r.hidden) {
-        if h.colours.selection.contains(&r.node) {
-            continue;
-        }
+    let mut rows: Vec<&super::wire::ColourRow> = h
+        .colours
+        .colours
+        .iter()
+        .filter(|r| !r.hidden && !h.colours.selection.contains(&r.node))
+        .collect();
+    rows.sort_by(|a, b| b.cells.cmp(&a.cells).then(a.node.cmp(&b.node)));
+    let mut placed: Vec<Rect> = Vec::new();
+    for r in rows {
         let Some(b) = r.bbox.and_then(|b| crate::canvas::rect_of(rect, &c.cam, b)) else {
             continue;
         };
         if b.width() < LABEL_MIN_PX {
             continue;
         }
+        let centre = r
+            .centre
+            .and_then(|p| crate::canvas::rect_of(rect, &c.cam, [p[0], p[1], p[0], p[1]]))
+            .map_or_else(|| b.center(), |q| q.center());
         let name = r.path.rsplit('/').next().unwrap_or(&r.path);
         let w = painter
             .layout_no_wrap(name.to_owned(), mono(10.0), style.text)
@@ -117,10 +127,15 @@ fn cluster_labels(painter: &egui::Painter, rect: Rect, c: &Connected, style: Ove
             .x
             + 8.0;
         let at = Pos2::new(
-            (b.center().x - w / 2.0)
+            (centre.x - w / 2.0)
                 .clamp(rect.left() + 4.0, (rect.right() - w - 4.0).max(rect.left())),
-            (b.center().y - 8.0).clamp(rect.top() + 4.0, (rect.bottom() - 20.0).max(rect.top())),
+            (centre.y - 8.0).clamp(rect.top() + 4.0, (rect.bottom() - 20.0).max(rect.top())),
         );
+        let area = Rect::from_min_size(at, Vec2::new(w, 18.0));
+        if placed.iter().any(|p| p.intersects(area.expand(2.0))) {
+            continue;
+        }
+        placed.push(area);
         let _ = ov.label(at, name, Some(style.series.hier[usize::from(r.slot) % 12]));
     }
 }
@@ -136,28 +151,33 @@ pub fn tip(ui: &egui::Ui, rect: Rect, c: &Connected, style: OverlayStyle, pointe
     };
     let Some(n) = c.hier.node(node) else { return };
     let tok = tokens(ui.ctx());
-    let lines = [
-        (format!("{}  {}", n.name, n.module), true),
-        (
-            format!(
-                "cells {}  area {}%",
-                group(n.cells),
-                crate::kit::tree::share_text(n.share)
-            ),
-            false,
-        ),
-        ("Click to select · Cmd-click to add".to_owned(), false),
-    ];
     let font = mono(11.0);
-    let mut w: f32 = 0.0;
-    for (t, _) in &lines {
-        w = w.max(
-            ui.painter()
-                .layout_no_wrap(t.clone(), font.clone(), tok.text)
-                .size()
-                .x,
-        );
-    }
+    let seg = |text: String, color: Color32| (text, color);
+    let lines: [Vec<(String, Color32)>; 3] = [
+        vec![
+            seg(n.name.clone(), tok.text_strong),
+            seg(format!("  {}", n.module), tok.text_dim),
+        ],
+        vec![
+            seg("cells ".to_owned(), tok.text_dim),
+            seg(group(n.cells), tok.text),
+            seg("  area ".to_owned(), tok.text_dim),
+            seg(
+                format!("{}%", crate::kit::tree::share_text(n.share)),
+                tok.text,
+            ),
+        ],
+        vec![seg(super::PICK_HINT.to_owned(), tok.text_dim)],
+    ];
+    let job = |parts: &[(String, Color32)]| {
+        let mut j = egui::text::LayoutJob::default();
+        for (t, col) in parts {
+            j.append(t, 0.0, egui::text::TextFormat::simple(font.clone(), *col));
+        }
+        ui.painter().layout_job(j)
+    };
+    let galleys: Vec<_> = lines.iter().map(|l| job(l)).collect();
+    let w = galleys.iter().map(|g| g.size().x).fold(0.0_f32, f32::max);
     let size = Vec2::new(w + 16.0, 8.0 + lines.len() as f32 * 15.0);
     let at = Pos2::new(
         (p.x + 14.0)
@@ -176,19 +196,14 @@ pub fn tip(ui: &egui::Ui, rect: Rect, c: &Connected, style: OverlayStyle, pointe
         egui::Stroke::new(1.0, tok.divider),
         egui::StrokeKind::Inside,
     );
-    for (i, (t, strong)) in lines.iter().enumerate() {
-        clipped.text(
-            Pos2::new(r.left() + 8.0, r.top() + 4.0 + i as f32 * 15.0 + 7.5),
-            egui::Align2::LEFT_CENTER,
-            t,
-            font.clone(),
-            if *strong {
-                tok.text_strong
-            } else if i == 2 {
-                tok.text_dim
-            } else {
-                tok.text
-            },
+    for (i, g) in galleys.into_iter().enumerate() {
+        clipped.galley(
+            Pos2::new(
+                r.left() + 8.0,
+                r.top() + 4.0 + i as f32 * 15.0 + 7.5 - g.size().y / 2.0,
+            ),
+            g,
+            tok.text,
         );
     }
 }
@@ -237,5 +252,6 @@ pub fn hud(
         tok.text_dim,
         style.back,
         tok.divider,
+        !c.hier.colours.selection.is_empty(),
     );
 }

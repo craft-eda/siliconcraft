@@ -242,9 +242,56 @@ impl Workspace {
             .map_err(|error| format!("workspace JSON encode: {error}"))?;
         check_roundtrip_fields(&value, &encoded, "workspace")?;
         let mut workspace = Self(raw);
+        workspace.migrate_hierarchy();
         workspace.join_new_panels();
         workspace.validate()?;
         Ok(workspace)
+    }
+
+    /// Moves the Hierarchy tab from its old default place, the icon rail at the right edge, to the
+    /// left dock at [`HIERARCHY_WIDTH`]. A workspace that put the tab anywhere else is left alone.
+    fn migrate_hierarchy(&mut self) {
+        fn take_old_place(node: &mut Node<Panel>) -> bool {
+            match node {
+                Node::Split { first, second, .. } => {
+                    take_old_place(first) || take_old_place(second)
+                }
+                Node::Dock {
+                    side: Side::End,
+                    columns,
+                } => {
+                    let at = columns.iter().position(|c| {
+                        c.iconic && c.groups.len() == 1 && c.groups[0].panels == [Panel::Hierarchy]
+                    });
+                    match at {
+                        Some(i) => {
+                            columns.remove(i);
+                            true
+                        }
+                        None => false,
+                    }
+                }
+                _ => false,
+            }
+        }
+        let Some(mut root) = self.0.layout.root.take() else {
+            return;
+        };
+        if take_old_place(&mut root) {
+            root = Node::Split {
+                axis: SplitAxis::Horizontal,
+                size: SplitSize::FixedFirst(HIERARCHY_WIDTH),
+                first: Box::new(Node::Dock {
+                    side: Side::Start,
+                    columns: vec![Column::new(
+                        vec![Group::new(vec![Panel::Hierarchy], 0)],
+                        HIERARCHY_WIDTH,
+                    )],
+                }),
+                second: Box::new(root),
+            };
+        }
+        self.0.layout.root = Some(root);
     }
 
     /// Places the panels a saved workspace does not know (a panel added after it was saved) where
@@ -966,6 +1013,77 @@ mod tests {
                 .root
                 .as_ref()
                 .is_some_and(|root| node_contains(root, Panel::Hierarchy))
+        );
+    }
+
+    /// The workspace JSON of the old default: Hierarchy in the icon rail at the right edge.
+    fn old_default() -> Workspace {
+        let mut layout = default_layout();
+        let Some(Node::Split { second, .. }) = layout.root.take() else {
+            panic!("the default layout has a root split");
+        };
+        let Node::Split { first, second, .. } = *second else {
+            panic!("the canvas and the right dock");
+        };
+        let Node::Dock { side, mut columns } = *second else {
+            panic!("the right dock");
+        };
+        columns.push(Column {
+            groups: vec![Group::new(vec![Panel::Hierarchy], 0)],
+            width: 300.0,
+            iconic: true,
+            iconic_width: Some(38.0),
+        });
+        layout.root = Some(Node::Split {
+            axis: SplitAxis::Horizontal,
+            size: SplitSize::FixedSecond(338.0),
+            first,
+            second: Box::new(Node::Dock { side, columns }),
+        });
+        Workspace(CraftWorkspace::new(layout))
+    }
+
+    #[test]
+    fn a_saved_workspace_with_the_hierarchy_in_the_icon_rail_gets_the_left_dock() {
+        let saved = old_default().to_json().expect("save");
+        let loaded = Workspace::from_json(&saved).expect("load");
+        let Some(Node::Split { size, first, .. }) = &loaded.layout().root else {
+            panic!("a split at the root");
+        };
+        assert_eq!(*size, SplitSize::FixedFirst(HIERARCHY_WIDTH));
+        let Node::Dock { side, columns } = &**first else {
+            panic!("a dock at the left");
+        };
+        assert_eq!(*side, Side::Start);
+        assert_eq!(columns[0].groups[0].panels, [Panel::Hierarchy]);
+        assert!((columns[0].width - HIERARCHY_WIDTH).abs() < f32::EPSILON);
+        // It is in the layout once, and no iconic column is left.
+        let text = serde_json::to_string(loaded.layout()).expect("encode");
+        assert_eq!(text.matches("\"Hierarchy\"").count(), 1);
+        assert!(!text.contains("\"iconic\":true"));
+    }
+
+    #[test]
+    fn a_hierarchy_the_user_placed_elsewhere_stays_where_it_is() {
+        let mut workspace = old_default();
+        workspace
+            .apply_actions([Action::Float {
+                panel: Panel::Hierarchy,
+                rect: [300.0, 150.0, 300.0, 400.0],
+            }])
+            .expect("float");
+        let loaded = Workspace::from_json(&workspace.to_json().expect("save")).expect("load");
+        assert_eq!(loaded.layout().floating.len(), 1);
+        assert_eq!(
+            loaded.layout().floating[0].rect,
+            [300.0, 150.0, 300.0, 400.0]
+        );
+        // The default layout loads as it is saved: no second left dock is made.
+        let default =
+            Workspace::from_json(&Workspace::default().to_json().expect("save")).expect("load");
+        assert_eq!(
+            serde_json::to_value(default.layout()).expect("a"),
+            serde_json::to_value(default_layout()).expect("b")
         );
     }
 

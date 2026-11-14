@@ -4,20 +4,23 @@
 //! `Hier` is the model. It decides what to ask (`tick`), takes what came back (`apply`) and holds
 //! no connection: asks leave through the session threads. Everything in it is pure and tested
 //! without a window; the drawing is in `view` and `tilelayer`. The server owns the hierarchy, its
-//! sums, the order of the children, the filter, the colours and the selection (`design.object`
-//! and `design.find` on `hier_node`, `view.colour`, `view.select`); the model keeps the pages it
-//! got and the answers of the commands, and draws them.
+//! sums, the order of the children, the filter, the colours, the selection and every number the
+//! panel shows (`design.object` and `design.find` on `hier_node`, `view.colour`, `view.select`);
+//! the model keeps the pages it got and the answers of the commands, and draws them.
 //!
 //! - The tree is read lazily: the top on open, the children of a node when it opens, a page of
 //!   [`wire::PAGE`] at a time (`Show next` asks the next), in the order the server gives them
 //!   (by area or by name, a change of order loads again).
 //! - A filter is a glob made of the text between stars, sent after the text has been still for a
-//!   moment; the answer is the matches with their ancestors in tree order, paged the same way.
+//!   moment; the answer is the first matches of each parent with the ancestors in tree order, and a
+//!   row per parent that has more (`N more matches`) that asks the next page of that parent.
 //! - The colours and the selection are those of the server's state for the view: every change is a
-//!   command, the answer is the new state, and the state is asked again once a second so the
-//!   changes of the command line show up. The colour of a row is computed here by the rules of
-//!   the server (own, else the nearest coloured ancestor, a deeper colour wins, a hidden colour
-//!   is none).
+//!   command, the answer is the new state, and the state is asked again once a second with the
+//!   version the window has, so a change of the command line shows up and a poll that finds
+//!   nothing new costs nothing. The colour of a row is computed here by the rules of the server
+//!   (own, else the nearest coloured ancestor, a deeper colour wins, a hidden colour is none) from
+//!   a map made when a state arrives.
+//! - The rows of the table are made when something changed, not every frame.
 //! - One request of a kind is on its way at a time; a failure waits before the next.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -34,22 +37,28 @@ pub use wire::{Answer, Ask, Reply, Why};
 
 use crate::kit::axis::group;
 use crate::slot::Slot;
-use wire::{ColourWire, Node, Slack, Sort};
+use wire::{ColourWire, Hit, Node, Slack, Sort};
 
 /// The shortest time between two polls of the colours.
 pub const POLL_SECS: f64 = 1.0;
 /// The time the filter text stays still before it is sent.
 pub const FILTER_SECS: f64 = 0.25;
+/// The time the search text stays still before it is sent.
+pub const SEARCH_SECS: f64 = 0.25;
 /// The wait after a failure.
 pub const FAIL_SECS: f64 = 3.0;
+/// The most pages of children asked at one time (Expand to depth opens many nodes at once).
+pub const PAGES_IN_FLIGHT: usize = 4;
+/// How long after it was drawn the dock counts as shown.
+pub const SHOWN_SECS: f64 = 1.0;
 
 /// What the Layers tab does with the cells that have no colour.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Uncoloured {
     /// They stay as the placement draws them.
-    #[default]
     AsPlacement,
     /// They are dimmed.
+    #[default]
     Dimmed,
 }
 
@@ -81,17 +90,20 @@ struct Kids {
     asked: bool,
 }
 
-/// The answer of the filter: the nodes in tree order, whether each matches itself.
+/// The answer of the filter: the nodes in tree order (whether each matches itself), the parents that
+/// have more matches than shown and the ones being asked for.
 #[derive(Clone, Debug, Default)]
 struct Found {
     pat: String,
-    items: Vec<(u32, bool)>,
+    items: BTreeMap<u32, bool>,
+    /// A parent: how many more matches it has, and the last of its matches the window has.
+    more: BTreeMap<u32, (u32, u32)>,
+    asking: BTreeSet<u32>,
+    wanted: BTreeSet<u32>,
     next: Option<String>,
     count: Option<u64>,
     inflight: bool,
-    more: bool,
-    /// Every match is being read to be selected: the matches so far.
-    collecting: Option<Vec<u32>>,
+    more_pages: bool,
 }
 
 /// A row of the tree table.
@@ -126,9 +138,13 @@ pub enum TreeRow {
         /// The level of the rows.
         depth: u32,
     },
-    /// `87 more matches · Show next 50`.
+    /// `87 more matches · Show next 50`: after the matches of one parent, at their level.
     MoreMatches {
-        /// The matches not loaded yet, when known.
+        /// The parent whose matches continue; none for the matches after the last page.
+        parent: Option<u32>,
+        /// The level of the rows.
+        depth: u32,
+        /// The matches not shown, when known.
         remaining: Option<u64>,
     },
 }
@@ -153,6 +169,17 @@ pub struct Details {
     pub path: Vec<Node>,
 }
 
+fn pattern(text: &str) -> Option<String> {
+    let t = text.trim();
+    (!t.is_empty()).then(|| format!("*{}*", t.to_lowercase()))
+}
+
+/// The path of a node as the panel shows it: from the first child, with a leading `/`.
+#[must_use]
+pub fn shown_path(path: &str) -> String {
+    format!("/{path}")
+}
+
 /// The model of the hierarchy browser.
 #[allow(
     clippy::struct_excessive_bools,
@@ -174,6 +201,7 @@ pub struct Hier {
     found: Option<Found>,
     /// The colours and the selection of the server.
     pub colours: ColourWire,
+    colour_by: BTreeMap<u32, (u8, bool)>,
     /// The text of the depth field.
     pub depth_text: String,
     /// The legend is shown on the canvas.
@@ -184,7 +212,6 @@ pub struct Hier {
     pub palette_depth: String,
     /// Where the palette is shown: its top left corner on screen.
     pub palette_at: [f32; 2],
-    /// Open every node above this level as its children arrive.
     expand_depth: Option<u32>,
     /// The node in full when one is selected.
     pub details: Option<Details>,
@@ -194,12 +221,16 @@ pub struct Hier {
     pub opacity: u8,
     /// What happens to the cells without a colour.
     pub uncoloured: Uncoloured,
-    /// The number of the selection (`crate::slot::next_selection`), 0 for none.
+    /// The number of the selection (`crate::slot::next_selection`), 0 for none: set when this window
+    /// changes the selection, not when another client does.
     pub selected_at: u64,
-    /// The cells of a hierarchy the canvas is to show: its box in DBU.
+    own_selects: u32,
+    selection_changed: bool,
     zoom: Option<[i32; 4]>,
     zoom_to: Option<Vec<u32>>,
     pending: Vec<Ask>,
+    rows_cache: std::sync::Arc<Vec<TreeRow>>,
+    rows_dirty: bool,
     s_top: Slot,
     s_colour: Slot,
     s_find: Slot,
@@ -207,6 +238,7 @@ pub struct Hier {
     s_object: Slot,
     s_slack: Slot,
     s_owner: Slot,
+    s_hits: Slot,
     last_poll: f64,
     last_touch: f64,
     /// The last failure.
@@ -214,11 +246,14 @@ pub struct Hier {
     /// The cell under the pointer and the node of its cluster, once known.
     pub hover: Option<(u32, u32)>,
     hover_row: Option<u32>,
-}
-
-fn pattern(text: &str) -> Option<String> {
-    let t = text.trim();
-    (!t.is_empty()).then(|| format!("*{}*", t.to_lowercase()))
+    /// The search of instances and nets is open.
+    pub find_open: bool,
+    /// The text of the search field.
+    pub find_text: String,
+    find_at: f64,
+    find_sent: String,
+    /// What the search found.
+    pub hits: Vec<Hit>,
 }
 
 impl Hier {
@@ -236,6 +271,7 @@ impl Hier {
             filter_at: 0.0,
             found: None,
             colours: ColourWire::default(),
+            colour_by: BTreeMap::new(),
             depth_text: "1".to_owned(),
             legend_on: true,
             palette: None,
@@ -245,11 +281,15 @@ impl Hier {
             details: None,
             slack: None,
             opacity: 60,
-            uncoloured: Uncoloured::AsPlacement,
+            uncoloured: Uncoloured::Dimmed,
             selected_at: 0,
+            own_selects: 0,
+            selection_changed: false,
             zoom: None,
             zoom_to: None,
             pending: Vec::new(),
+            rows_cache: std::sync::Arc::new(Vec::new()),
+            rows_dirty: true,
             s_top: Slot::default(),
             s_colour: Slot::default(),
             s_find: Slot::default(),
@@ -257,11 +297,17 @@ impl Hier {
             s_object: Slot::default(),
             s_slack: Slot::default(),
             s_owner: Slot::default(),
+            s_hits: Slot::default(),
             last_poll: f64::NEG_INFINITY,
-            last_touch: 0.0,
+            last_touch: f64::NEG_INFINITY,
             error: None,
             hover: None,
             hover_row: None,
+            find_open: false,
+            find_text: String::new(),
+            find_at: 0.0,
+            find_sent: String::new(),
+            hits: Vec::new(),
         }
     }
 
@@ -276,6 +322,7 @@ impl Hier {
         fresh.legend_on = self.legend_on;
         fresh.opacity = self.opacity;
         fresh.uncoloured = self.uncoloured;
+        fresh.last_touch = self.last_touch;
         *self = fresh;
     }
 
@@ -299,6 +346,23 @@ impl Hier {
         self.found.is_some()
     }
 
+    /// The panel was drawn at `now`.
+    pub fn touch(&mut self, now: f64) {
+        self.last_touch = now;
+    }
+
+    /// Whether the Hierarchy tab is on screen at `now`: it was drawn a moment ago.
+    #[must_use]
+    pub fn shown(&self, now: f64) -> bool {
+        now - self.last_touch < SHOWN_SECS
+    }
+
+    /// Whether a click on the canvas picks a hierarchy: the tab is shown (Alt-click picks the cell).
+    #[must_use]
+    pub fn picking(&self, now: f64) -> bool {
+        self.top.is_some() && self.shown(now)
+    }
+
     // ---- asking ----
 
     /// What to ask at `now`.
@@ -316,8 +380,9 @@ impl Hier {
             }
             return out;
         }
-        // The canvas draws the state of the server whether or not the dock is drawn: slower when it is not.
-        let every = if now - self.last_touch < 3.0 {
+        // The canvas draws the state of the server whether or not the dock is drawn: slower when
+        // it is not. The poll names the version the window has.
+        let every = if self.shown(now) {
             POLL_SECS
         } else {
             POLL_SECS * 5.0
@@ -327,13 +392,14 @@ impl Hier {
             self.s_colour.inflight = true;
             out.push(Ask::Colour {
                 cid: cid.clone(),
-                params: serde_json::json!({}),
+                params: serde_json::json!({"since": self.colours.version}),
             });
         }
         // The filter text, once it has been still.
         let want = pattern(&self.filter);
         let applied = self.found.as_ref().map(|f| f.pat.clone());
         if want != applied && now - self.filter_at >= FILTER_SECS && self.s_find.ready(now) {
+            self.rows_dirty = true;
             match &want {
                 Some(pat) => {
                     self.found = Some(Found {
@@ -358,20 +424,32 @@ impl Hier {
                 None => self.found = None,
             }
         }
-        if let Some(f) = &mut self.found
-            && (f.more || f.collecting.is_some())
-            && !f.inflight
-            && f.next.is_some()
-            && self.s_find.ready(now)
-        {
-            f.more = false;
-            f.inflight = true;
-            self.s_find.inflight = true;
-            out.push(Ask::Find {
-                cid: cid.clone(),
-                pat: f.pat.clone(),
-                after: f.next.clone(),
-            });
+        if let Some(f) = &mut self.found {
+            if f.more_pages && !f.inflight && f.next.is_some() && self.s_find.ready(now) {
+                f.more_pages = false;
+                f.inflight = true;
+                self.s_find.inflight = true;
+                out.push(Ask::Find {
+                    cid: cid.clone(),
+                    pat: f.pat.clone(),
+                    after: f.next.clone(),
+                });
+            }
+            // The next matches of a parent, one parent at a time.
+            if !f.inflight
+                && let Some(&parent) = f.wanted.iter().find(|p| !f.asking.contains(p))
+                && self.s_find.ready(now)
+            {
+                f.wanted.remove(&parent);
+                f.asking.insert(parent);
+                self.s_find.inflight = true;
+                out.push(Ask::FindUnder {
+                    cid: cid.clone(),
+                    pat: f.pat.clone(),
+                    parent,
+                    after: f.more.get(&parent).map(|m| crate::hier::node_ref(m.1)),
+                });
+            }
         }
         if let Some(d) = self.expand_depth {
             let before = self.open.len();
@@ -382,13 +460,16 @@ impl Hier {
                 .map(|n| n.id)
                 .collect();
             self.open.extend(next);
+            if self.open.len() != before {
+                self.rows_dirty = true;
+            }
             if self.open.len() == before && !self.kids.values().any(|k| k.inflight) {
                 self.expand_depth = None;
             }
         }
-        // The children of the open nodes, one page at a time.
+        // The children of the open nodes, a few pages at a time.
         let sort = self.sort;
-        let mut asks = Vec::new();
+        let mut inflight = self.kids.values().filter(|k| k.inflight).count();
         for id in self.open.iter().copied().chain([0]) {
             let children = self.nodes.get(&id).map_or(0, |n| n.children);
             let k = self.kids.entry(id).or_default();
@@ -397,8 +478,9 @@ impl Hier {
                     sort,
                     ..Kids::default()
                 };
+                self.rows_dirty = true;
             }
-            if k.inflight || children == 0 {
+            if k.inflight || children == 0 || inflight >= PAGES_IN_FLIGHT {
                 continue;
             }
             let first = !k.asked;
@@ -406,7 +488,9 @@ impl Hier {
                 k.inflight = true;
                 k.asked = true;
                 k.more = false;
-                asks.push(Ask::Children {
+                inflight += 1;
+                self.rows_dirty = true;
+                out.push(Ask::Children {
                     cid: cid.clone(),
                     node: id,
                     sort,
@@ -414,27 +498,23 @@ impl Hier {
                 });
             }
         }
-        out.extend(asks);
         // The node in Properties and its timing.
         if let Some(id) = self.selected_one() {
+            if self.details.as_ref().map(|d| d.node.id) != Some(id) && self.s_object.ready(now) {
+                self.s_object.inflight = true;
+                out.push(Ask::Object {
+                    cid: cid.clone(),
+                    node: id,
+                });
+            } else if self.details.as_ref().map(|d| d.node.id) == Some(id)
+                && self.slack.as_ref().map(|s| s.0) != Some(id)
+                && self.s_slack.ready(now)
             {
-                if self.details.as_ref().map(|d| d.node.id) != Some(id) && self.s_object.ready(now)
-                {
-                    self.s_object.inflight = true;
-                    out.push(Ask::Object {
-                        cid: cid.clone(),
-                        node: id,
-                    });
-                } else if self.details.as_ref().map(|d| d.node.id) == Some(id)
-                    && self.slack.as_ref().map(|s| s.0) != Some(id)
-                    && self.s_slack.ready(now)
-                {
-                    self.s_slack.inflight = true;
-                    out.push(Ask::Slack {
-                        cid: cid.clone(),
-                        node: id,
-                    });
-                }
+                self.s_slack.inflight = true;
+                out.push(Ask::Slack {
+                    cid: cid.clone(),
+                    node: id,
+                });
             }
         } else {
             self.details = None;
@@ -443,14 +523,32 @@ impl Hier {
         // Boxes of the selected nodes the model does not know, for the labels and the zoom.
         if self.s_object.ready(now)
             && !self.s_object.inflight
-            && let Some(id) = self.colours.selection.iter().copied().find(|id| {
+            && let Some(id) = self.colours.selection.iter().copied().take(64).find(|id| {
                 self.node(*id)
                     .is_none_or(|n| n.bbox.is_none() && n.cells > 0)
                     && self.selected_one() != Some(*id)
             })
         {
             self.s_object.inflight = true;
-            out.push(Ask::Object { cid, node: id });
+            out.push(Ask::Object {
+                cid: cid.clone(),
+                node: id,
+            });
+        }
+        // The search of instances and nets, once the text has been still.
+        let text = self.find_text.trim().to_owned();
+        if self.find_open
+            && text != self.find_sent
+            && now - self.find_at >= SEARCH_SECS
+            && self.s_hits.ready(now)
+        {
+            self.find_sent.clone_from(&text);
+            if text.is_empty() {
+                self.hits.clear();
+            } else {
+                self.s_hits.inflight = true;
+                out.push(Ask::Search { cid, text });
+            }
         }
         out
     }
@@ -472,6 +570,7 @@ impl Hier {
         if ans.ask.cid() != active || self.cid != active {
             return;
         }
+        self.rows_dirty = true;
         let fail = |slot: &mut Slot, e: &str, error: &mut Option<String>| {
             slot.fail(now, FAIL_SECS, FAIL_SECS * 4.0);
             *error = Some(e.to_owned());
@@ -508,39 +607,49 @@ impl Hier {
                 self.kids.entry(node).or_default().inflight = false;
                 self.error = Some(e);
             }
-            (Ask::Find { pat, after, .. }, Reply::Found(items, next)) => {
+            (Ask::Find { pat, .. }, Reply::Found(items, next)) => {
                 self.s_find.ok();
                 let Some(f) = self.found.as_mut().filter(|f| f.pat == pat) else {
                     return;
                 };
                 f.inflight = false;
-                for (n, m) in items {
+                for (n, matched) in items {
                     let id = n.id;
+                    if let (Some(more), Some(parent)) = (n.more, n.parent) {
+                        f.more.insert(parent, (more, id));
+                    }
+                    let e = f.items.entry(id).or_insert(matched);
+                    *e = *e || matched;
                     self.nodes.insert(id, n);
-                    if !f.items.iter().any(|x| x.0 == id) {
-                        f.items.push((id, m));
-                    } else if m && let Some(x) = f.items.iter_mut().find(|x| x.0 == id) {
-                        x.1 = true;
-                    }
-                    if m && let Some(c) = &mut f.collecting {
-                        c.push(id);
-                    }
                 }
-                let _ = after;
                 f.next = next;
-                if f.next.is_none()
-                    && let Some(all) = f.collecting.take()
-                {
-                    self.pending.push(Ask::Select {
-                        cid: self.cid.clone(),
-                        params: serde_json::json!({"op": "set", "nodes": all}),
-                    });
+            }
+            (Ask::FindUnder { pat, parent, .. }, Reply::Found(items, _)) => {
+                self.s_find.ok();
+                let Some(f) = self.found.as_mut().filter(|f| f.pat == pat) else {
+                    return;
+                };
+                f.asking.remove(&parent);
+                f.more.remove(&parent);
+                for (n, _) in items {
+                    let id = n.id;
+                    if let Some(more) = n.more {
+                        f.more.insert(parent, (more, id));
+                    }
+                    f.items.insert(id, true);
+                    self.nodes.insert(id, n);
                 }
             }
             (Ask::Find { .. }, Reply::Down(e) | Reply::Failed(e)) => {
                 fail(&mut self.s_find, &e, &mut self.error);
                 if let Some(f) = &mut self.found {
                     f.inflight = false;
+                }
+            }
+            (Ask::FindUnder { parent, .. }, Reply::Down(e) | Reply::Failed(e)) => {
+                fail(&mut self.s_find, &e, &mut self.error);
+                if let Some(f) = &mut self.found {
+                    f.asking.remove(&parent);
                 }
             }
             (Ask::Count { pat, .. }, Reply::Count(n)) => {
@@ -552,16 +661,32 @@ impl Hier {
             (Ask::Count { .. }, Reply::Down(e) | Reply::Failed(e)) => {
                 fail(&mut self.s_count, &e, &mut self.error);
             }
-            (Ask::Colour { .. } | Ask::Select { .. }, Reply::Colour(c)) => {
+            (ask @ (Ask::Colour { .. } | Ask::Select { .. }), Reply::Colour(c)) => {
                 self.s_colour.ok();
                 self.error = None;
+                let own = matches!(ask, Ask::Select { .. });
+                let adds = matches!(&ask, Ask::Select { params, .. } if params["op"] == "add");
+                if own {
+                    self.own_selects = self.own_selects.saturating_sub(1);
+                }
+                if c.unchanged {
+                    return;
+                }
                 if c.selection != self.colours.selection {
-                    self.selected_at = crate::slot::next_selection();
+                    if own {
+                        self.selected_at = crate::slot::next_selection();
+                        self.selection_changed = !c.selection.is_empty() && !adds;
+                    }
                     if c.selection.len() != 1 {
                         self.details = None;
                         self.slack = None;
                     }
                 }
+                self.colour_by = c
+                    .colours
+                    .iter()
+                    .map(|r| (r.node, (r.slot, r.hidden)))
+                    .collect();
                 self.colours = c;
                 self.zoom_when_known();
             }
@@ -582,12 +707,12 @@ impl Hier {
             (Ask::Object { .. }, Reply::Down(e) | Reply::Failed(e)) => {
                 fail(&mut self.s_object, &e, &mut self.error);
             }
+            (Ask::Slack { .. }, Reply::Pending) => {
+                self.s_slack.later(now, 1.0);
+            }
             (Ask::Slack { node, .. }, Reply::Slack(s)) => {
                 self.s_slack.ok();
                 self.slack = Some((node, Some(s)));
-            }
-            (Ask::Slack { .. }, Reply::Pending) => {
-                self.s_slack.later(now, 1.0);
             }
             (Ask::Slack { node, .. }, Reply::NoTiming) => {
                 self.s_slack.ok();
@@ -612,6 +737,7 @@ impl Hier {
                     }
                 } else {
                     self.open_to(&ids);
+                    self.own_selects += 1;
                     self.pending.push(Ask::Select {
                         cid: self.cid.clone(),
                         params: serde_json::json!({"op": if add { "add" } else { "set" }, "nodes": [pick]}),
@@ -621,20 +747,28 @@ impl Hier {
             (Ask::Owner { .. }, Reply::Down(e) | Reply::Failed(e)) => {
                 fail(&mut self.s_owner, &e, &mut self.error);
             }
+            (Ask::Search { text, .. }, Reply::Hits(hits)) => {
+                self.s_hits.ok();
+                if text == self.find_sent {
+                    self.hits = hits;
+                }
+            }
+            (Ask::Search { .. }, Reply::Down(e) | Reply::Failed(e)) => {
+                fail(&mut self.s_hits, &e, &mut self.error);
+            }
             _ => {}
         }
     }
 
     fn zoom_when_known(&mut self) {
         let Some(ids) = &self.zoom_to else { return };
-        let boxes: Vec<Option<[i32; 4]>> = ids
-            .iter()
-            .map(|id| self.node(*id).and_then(|n| n.bbox))
-            .collect();
         if ids.iter().any(|id| self.node(*id).is_none()) {
             return;
         }
-        let known: Vec<[i32; 4]> = boxes.into_iter().flatten().collect();
+        let known: Vec<[i32; 4]> = ids
+            .iter()
+            .filter_map(|id| self.node(*id).and_then(|n| n.bbox))
+            .collect();
         self.zoom = known.iter().copied().reduce(|a, b| {
             [
                 a[0].min(b[0]),
@@ -652,15 +786,9 @@ impl Hier {
     /// colour is none, and a deeper colour wins).
     #[must_use]
     pub fn colour_of(&self, id: u32) -> Option<Shown> {
-        let by: BTreeMap<u32, (u8, bool)> = self
-            .colours
-            .colours
-            .iter()
-            .map(|c| (c.node, (c.slot, c.hidden)))
-            .collect();
         let mut at = Some(id);
         while let Some(a) = at {
-            if let Some(&(slot, hidden)) = by.get(&a) {
+            if let Some(&(slot, hidden)) = self.colour_by.get(&a) {
                 return (!hidden).then_some(Shown { slot, from: a });
             }
             at = self.node(a).and_then(|n| n.parent);
@@ -671,17 +799,13 @@ impl Hier {
     /// The hues in use.
     #[must_use]
     pub fn used_slots(&self) -> BTreeSet<u8> {
-        self.colours.colours.iter().map(|c| c.slot).collect()
+        self.colour_by.values().map(|c| c.0).collect()
     }
 
     /// The node has a colour of its own.
     #[must_use]
     pub fn own_slot(&self, id: u32) -> Option<u8> {
-        self.colours
-            .colours
-            .iter()
-            .find(|c| c.node == id)
-            .map(|c| c.slot)
+        self.colour_by.get(&id).map(|c| c.0)
     }
 
     /// The level every coloured node is at, when they are all at one.
@@ -728,6 +852,7 @@ impl Hier {
     pub fn colour_children(&mut self, node: u32) {
         self.colour_cmd(serde_json::json!({"op": "children", "node": node}));
         self.open.insert(node);
+        self.rows_dirty = true;
     }
 
     /// Clears every colour.
@@ -764,6 +889,11 @@ impl Hier {
         self.colour_cmd(serde_json::json!({"op": "visible", "node": node, "on": on}));
     }
 
+    /// Shows or hides every colour: one command, one new state.
+    pub fn set_visible_all(&mut self, on: bool) {
+        self.colour_cmd(serde_json::json!({"op": "visible", "on": on}));
+    }
+
     // ---- the tree ----
 
     /// Opens or closes a node (a node without children does nothing).
@@ -774,6 +904,7 @@ impl Hier {
         if !self.open.remove(&id) {
             self.open.insert(id);
         }
+        self.rows_dirty = true;
     }
 
     /// Opens every node above level `depth`, loading what is needed.
@@ -786,13 +917,15 @@ impl Hier {
         self.expand_depth = None;
         self.open.clear();
         self.open.insert(0);
+        self.rows_dirty = true;
     }
 
     /// The rows on screen as text, one line per row, indented by level.
     #[must_use]
-    pub fn as_text(&self) -> String {
+    pub fn as_text(&mut self) -> String {
         let mut s = String::new();
-        for r in self.rows() {
+        let rows = self.rows();
+        for r in rows.iter().cloned() {
             if let TreeRow::Node { id, depth, .. } = r
                 && let Some(n) = self.node(id)
             {
@@ -811,7 +944,7 @@ impl Hier {
         s
     }
 
-    /// Shows the next page of the children of `parent`, or of the matches.
+    /// Shows the next page of the children of `parent`.
     pub fn show_more(&mut self, parent: Option<u32>) {
         match parent {
             Some(p) => {
@@ -819,16 +952,26 @@ impl Hier {
                     k.more = true;
                 }
             }
-            None => {
-                if let Some(f) = &mut self.found {
-                    f.more = true;
+            None => self.show_more_matches(None),
+        }
+    }
+
+    /// Shows the next matches of `parent` (the next page of the matches after the last page when
+    /// none).
+    pub fn show_more_matches(&mut self, parent: Option<u32>) {
+        if let Some(f) = &mut self.found {
+            match parent {
+                Some(p) => {
+                    f.wanted.insert(p);
                 }
+                None => f.more_pages = true,
             }
         }
     }
 
     /// A click on a row: selects the node, or with `add` adds it to the selection or takes it out.
     pub fn click(&mut self, id: u32, add: bool) {
+        self.own_selects += 1;
         self.pending.push(Ask::Select {
             cid: self.cid.clone(),
             params: serde_json::json!({"op": if add { "add" } else { "set" }, "nodes": [id]}),
@@ -843,6 +986,10 @@ impl Hier {
 
     /// Clears the selection.
     pub fn clear_selection(&mut self) {
+        if self.colours.selection.is_empty() {
+            return;
+        }
+        self.own_selects += 1;
         self.pending.push(Ask::Select {
             cid: self.cid.clone(),
             params: serde_json::json!({"op": "clear"}),
@@ -867,22 +1014,23 @@ impl Hier {
         self.zoom.take()
     }
 
-    /// Selects every match of the filter (Enter): the matches are read to the end, then selected.
-    pub fn select_matches(&mut self) {
-        let Some(f) = &mut self.found else { return };
-        let have: Vec<u32> = f.items.iter().filter(|x| x.1).map(|x| x.0).collect();
-        if f.next.is_none() {
-            self.pending.push(Ask::Select {
-                cid: self.cid.clone(),
-                params: serde_json::json!({"op": "set", "nodes": have}),
-            });
-        } else {
-            f.collecting = Some(have);
-        }
+    /// The selection was changed from this window to something: a cell pick is then dropped, once.
+    pub fn take_selection_changed(&mut self) -> bool {
+        std::mem::take(&mut self.selection_changed)
     }
 
-    /// A click on the canvas on a cell named `inst`: the hierarchy of its cluster is selected, or
-    /// with `add` added to the selection.
+    /// Selects every match of the filter (Enter): one command that names the pattern.
+    pub fn select_matches(&mut self) {
+        let Some(f) = &self.found else { return };
+        self.own_selects += 1;
+        self.pending.push(Ask::Select {
+            cid: self.cid.clone(),
+            params: serde_json::json!({"op": "set", "pattern": f.pat}),
+        });
+    }
+
+    /// A click on the canvas on the cell in instance row `row`: the hierarchy of its cluster is
+    /// selected, or with `add` added to the selection.
     pub fn pick_cell(&mut self, row: u32, add: bool) {
         self.pending.push(Ask::Owner {
             cid: self.cid.clone(),
@@ -907,6 +1055,11 @@ impl Hier {
         }
     }
 
+    /// The text of the search changed at `now`.
+    pub fn find_changed(&mut self, now: f64) {
+        self.find_at = now;
+    }
+
     /// The node a click on a cell selects, given the nodes from the top to its scope: the node whose
     /// colour the cell shows (the cluster), else the level below the top, else the top.
     #[must_use]
@@ -922,30 +1075,63 @@ impl Hier {
         for id in chain.iter().take(chain.len().saturating_sub(1)) {
             self.open.insert(*id);
         }
+        self.rows_dirty = true;
     }
 
-    /// The rows of the table.
-    #[must_use]
-    pub fn rows(&self) -> Vec<TreeRow> {
+    /// The rows of the table, made again only when something changed.
+    pub fn rows(&mut self) -> std::sync::Arc<Vec<TreeRow>> {
+        if self.rows_dirty {
+            self.rows_cache = std::sync::Arc::new(self.build_rows());
+            self.rows_dirty = false;
+        }
+        std::sync::Arc::clone(&self.rows_cache)
+    }
+
+    fn build_rows(&self) -> Vec<TreeRow> {
         let mut out = Vec::new();
         if let Some(f) = &self.found {
+            // The nodes in tree order; a parent that has more matches gets its row after all the
+            // nodes of its subtree that are in the window.
+            let mut stack: Vec<u32> = Vec::new();
+            let close = |stack: &mut Vec<u32>, out: &mut Vec<TreeRow>, upto: Option<u32>| {
+                while let Some(&p) = stack.last() {
+                    if upto.is_some_and(|n| self.is_inside(p, n)) {
+                        break;
+                    }
+                    stack.pop();
+                    if let Some(&(more, _)) = f.more.get(&p) {
+                        out.push(TreeRow::MoreMatches {
+                            parent: Some(p),
+                            depth: self.node(p).map_or(0, |n| n.depth + 1),
+                            remaining: Some(u64::from(more)),
+                        });
+                    }
+                }
+            };
+            let parents: BTreeSet<u32> = f
+                .items
+                .keys()
+                .filter_map(|id| self.node(*id).and_then(|n| n.parent))
+                .collect();
             for (id, matched) in &f.items {
                 let Some(n) = self.node(*id) else { continue };
+                close(&mut stack, &mut out, Some(*id));
                 out.push(TreeRow::Node {
                     id: *id,
                     depth: n.depth,
-                    open: n.children > 0
-                        && f.items
-                            .iter()
-                            .any(|x| self.node(x.0).and_then(|y| y.parent) == Some(*id)),
+                    open: n.children > 0 && parents.contains(id),
                     matched: *matched,
                 });
+                if f.more.contains_key(id) {
+                    stack.push(*id);
+                }
             }
+            close(&mut stack, &mut out, None);
             if f.next.is_some() || f.inflight {
                 out.push(TreeRow::MoreMatches {
-                    remaining: f
-                        .count
-                        .map(|c| c.saturating_sub(f.items.iter().filter(|x| x.1).count() as u64)),
+                    parent: None,
+                    depth: 0,
+                    remaining: None,
                 });
             }
             return out;
@@ -954,6 +1140,18 @@ impl Hier {
             self.walk(0, &mut out);
         }
         out
+    }
+
+    /// Whether `n` is inside the subtree of `p` (or is `p`), by the parents the model knows.
+    fn is_inside(&self, p: u32, n: u32) -> bool {
+        let mut at = Some(n);
+        while let Some(a) = at {
+            if a == p {
+                return true;
+            }
+            at = self.node(a).and_then(|x| x.parent);
+        }
+        false
     }
 
     fn walk(&self, id: u32, out: &mut Vec<TreeRow>) {
@@ -986,7 +1184,7 @@ impl Hier {
                 total: n.children,
             });
         }
-        if k.inflight {
+        if k.inflight || !k.asked {
             out.push(TreeRow::Loading {
                 parent: id,
                 depth: n.depth + 1,
@@ -1004,25 +1202,19 @@ impl Hier {
                 format!("{} match{}", group(n), if n == 1 { "" } else { "es" })
             });
         }
-        let n = self.colours.colours.len();
-        if n == 0 {
-            return String::new();
-        }
         match self.colour_depth() {
-            Some(d) => format!("{n} at depth {d}"),
-            None => format!("{n} coloured"),
+            Some(d) if !self.colours.colours.is_empty() => {
+                format!("{} at depth {d}", self.colours.colours_total)
+            }
+            _ => String::new(),
         }
     }
 
-    /// The cells of the selected hierarchies (nodes the model does not know count none).
+    /// The cells of the selected hierarchies, one count for a hierarchy inside another (the
+    /// server's number).
     #[must_use]
     pub fn selected_cells(&self) -> u64 {
-        self.colours
-            .selection
-            .iter()
-            .filter_map(|id| self.node(*id))
-            .map(|n| n.cells)
-            .sum()
+        self.colours.selected_cells
     }
 
     /// The status bar text: `8 hierarchies coloured`, `Hierarchy · i_div · 10 508 cells`.
@@ -1030,7 +1222,7 @@ impl Hier {
     pub fn status_text(&self) -> Option<String> {
         match self.colours.selection.as_slice() {
             [] => {
-                let n = self.colours.colours.len();
+                let n = self.colours.colours_total;
                 (n > 0)
                     .then(|| format!("{n} hierarch{} coloured", if n == 1 { "y" } else { "ies" }))
             }
@@ -1045,14 +1237,9 @@ impl Hier {
         }
     }
 
-    /// Whether the clusters of the canvas are picked as hierarchies: there are colours.
-    #[must_use]
-    pub fn picking(&self) -> bool {
-        !self.colours.colours.is_empty()
-    }
-
-    /// The legend. At fit, with every colour at one level: the level and the area shares and the cells
-    /// of the top that no colour covers; else the hierarchies that meet `view` with their cells.
+    /// The legend. At fit, with every colour at one level: the level and the area shares and the
+    /// cells of the top that no colour covers; else the hierarchies that meet `view` with their
+    /// cells.
     #[must_use]
     pub fn legend(&self, view: Option<[i32; 4]>, fit: bool) -> Option<Legend> {
         let rows: Vec<&wire::ColourRow> =
@@ -1063,7 +1250,6 @@ impl Hier {
         let top = self.top.as_ref().map_or("top", |t| t.name.as_str());
         let leaf = |p: &str| p.rsplit('/').next().unwrap_or(p).to_owned();
         if let (true, Some(d)) = (fit, self.colour_depth()) {
-            let covered: f64 = rows.iter().map(|r| r.share).sum();
             let shares = |s: f64| {
                 if s >= 10.0 {
                     format!("{s:.0}%")
@@ -1077,10 +1263,7 @@ impl Hier {
                     .iter()
                     .map(|r| (r.slot, leaf(&r.path), shares(r.share)))
                     .collect(),
-                own: Some((
-                    format!("{top} (own cells)"),
-                    shares((100.0 - covered).max(0.0)),
-                )),
+                own: Some((format!("{top} (own cells)"), shares(self.colours.own_share))),
             });
         }
         let meets = |b: &[i32; 4]| {
@@ -1117,11 +1300,6 @@ impl Hier {
             || self.top.is_none()
     }
 
-    /// The panel was drawn at `now`.
-    pub fn touch(&mut self, now: f64) {
-        self.last_touch = now;
-    }
-
     /// The filter text changed at `now`.
     pub fn filter_changed(&mut self, now: f64) {
         self.filter_at = now;
@@ -1131,10 +1309,11 @@ impl Hier {
     pub fn set_sort(&mut self, sort: Sort) {
         if self.sort != sort {
             self.sort = sort;
+            self.rows_dirty = true;
         }
     }
 
-    /// The pattern that is applied, for tests and the match marking.
+    /// The text of the filter, lower case, for marking the matches.
     #[must_use]
     pub fn needle(&self) -> Option<String> {
         let t = self.filter.trim().to_lowercase();
@@ -1142,7 +1321,13 @@ impl Hier {
     }
 }
 
-/// What the status bar hints while the clusters of the canvas are picked as hierarchies.
+/// The reference of a node as the commands take it.
+#[must_use]
+pub fn node_ref(n: u32) -> String {
+    format!("hier:{n}")
+}
+
+/// What the status bar hints while a click on the canvas picks a hierarchy.
 pub const PICK_HINT: &str = if cfg!(target_os = "macos") {
     "Click to select · Cmd-click to add"
 } else {

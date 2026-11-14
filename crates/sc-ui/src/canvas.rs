@@ -941,9 +941,8 @@ pub fn show(
         None
     };
     crate::drc::tilelayer::follow_card(&mut c.drc, bin_hover);
-    let _ = hud(ui, rect, c, overlay_style, plan.z);
     // The hierarchy under the pointer: its cluster is asked for once per cell and shown as a tip.
-    let hovered_cell = if tool == Tool::Select && c.hier.picking() {
+    let hovered_cell = if tool == Tool::Select && c.hier.picking(now) {
         resp.hover_pos()
             .and_then(|p| cell_row_at(c, rect, p, ppp, &plan))
     } else {
@@ -958,6 +957,8 @@ pub fn show(
     if instance_names || macro_names {
         labels(c, &painter, rect, &plan, instance_names, macro_names);
     }
+    // The HUD is drawn last of the canvas parts so that no label shows through its plates.
+    let _ = hud(ui, rect, c, overlay_style, plan.z);
     draw_rulers(&painter, rect, c, role(ObjectRole::Ruler), st.background);
     if let Some(s) = snap_marker {
         draw_snap_marker(&painter, rect, &c.cam, s, role(ObjectRole::Ruler));
@@ -979,7 +980,7 @@ pub fn show(
         && let Some(p) = resp.interact_pointer_pos()
     {
         let mods = ctx.input(|i| i.modifiers);
-        do_pick(c, rect, p, ppp, &plan, mods);
+        do_pick(c, rect, p, ppp, &plan, mods, now);
     }
 
     state_banner(&painter, rect, c, &plan);
@@ -1494,13 +1495,21 @@ fn unselectable_under(
     clippy::many_single_char_names,
     reason = "c is the connection, p the pointer, w the world point"
 )]
-fn do_pick(c: &mut Connected, rect: Rect, p: Pos2, ppp: f64, plan: &Plan, mods: egui::Modifiers) {
+fn do_pick(
+    c: &mut Connected,
+    rect: Rect,
+    p: Pos2,
+    ppp: f64,
+    plan: &Plan,
+    mods: egui::Modifiers,
+    now: f64,
+) {
     if crate::timing::view::pick(c, rect, p) {
         return;
     }
     // With colours on the canvas a click picks the hierarchy of the cluster, Cmd-click adds it, Alt-click
     // picks the cell. A click on no cell clears the selection of the hierarchies.
-    if c.hier.picking() && !mods.alt {
+    if c.hier.picking(now) && !mods.alt {
         match cell_row_at(c, rect, p, ppp, plan) {
             Some(row) => c.hier.pick_cell(row, mods.command),
             None => {
@@ -1549,6 +1558,10 @@ fn do_pick(c: &mut Connected, rect: Rect, p: Pos2, ppp: f64, plan: &Plan, mods: 
             );
             return;
         }
+    }
+    // One selection model: a cell pick clears the hierarchy selection unless Cmd adds.
+    if !mods.command {
+        c.hier.clear_selection();
     }
     let w = to_world(rect, &c.cam, p);
     let world = c.core.world();

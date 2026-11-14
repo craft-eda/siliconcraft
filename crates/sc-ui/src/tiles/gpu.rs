@@ -515,9 +515,11 @@ pub fn hier_instances(
 /// What the hierarchy layer is drawn with in a frame.
 #[derive(Clone, Debug, PartialEq)]
 pub struct HierDraw {
-    /// The colour of each class (index 0 unused, 1 to 12 the hues, 13 selected, 14 dimmed),
-    /// straight RGBA; the alpha of the dimmed class is the strength of the dimming.
+    /// The colour of each hue (index 0 unused, 1 to 12 the hues, 13 the selection colour),
+    /// straight RGBA.
     pub colors: Vec<[f32; 4]>,
+    /// The strength of a cell outside the selection, 0 to 1.
+    pub dim: f32,
     /// The alpha of the fill of a cell.
     pub fill_alpha: f32,
     /// The alpha of a bin at full cover.
@@ -540,7 +542,7 @@ impl HierDraw {
             runs[i / 4][i % 4] = b[0] | (b[1] << 8) | (b[2] << 16) | (b[3] << 24);
         }
         Uniform {
-            fill: [self.fill_alpha, self.raster_alpha, 0.0, 0.0],
+            fill: [self.fill_alpha, self.raster_alpha, self.dim, 0.0],
             ext_px: self.min_px,
             outline_px: self.line_px,
             runs,
