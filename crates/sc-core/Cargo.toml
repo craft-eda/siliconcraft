@@ -13,7 +13,10 @@ serde = ["dep:serde"]
 schemars = ["dep:schemars", "serde"]
 # Counts the steps of unit conversion work, for tests that bound cost without a clock.
 work-count = []
+# The one fuzzy matcher of names (`fuzzy.rs`), for `design.find` and the filters of the viewer.
+fuzzy = ["dep:nucleo-matcher"]
 
 [dependencies]
+nucleo-matcher = { version = "0.3.1", optional = true }
 schemars = { version = "1.2.3", optional = true }
 serde = { version = "1.0.229", features = ["derive"], optional = true }

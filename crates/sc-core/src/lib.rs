@@ -2,8 +2,11 @@
 //! interned names.
 //!
 //! This crate has no runtime dependencies. The `serde` and `schemars` features add
-//! `Serialize`, `Deserialize` and `JsonSchema` impls.
+//! `Serialize`, `Deserialize` and `JsonSchema` impls; the `fuzzy` feature adds the one fuzzy
+//! matcher of names (`fuzzy`).
 
+#[cfg(feature = "fuzzy")]
+pub mod fuzzy;
 pub mod geom;
 pub mod id;
 pub mod names;

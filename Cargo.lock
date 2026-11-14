@@ -4788,7 +4788,6 @@ dependencies = [
  "blake3",
  "fst",
  "nix",
- "nucleo-matcher",
  "parquet",
  "postcard",
  "rayon",
@@ -4910,6 +4909,7 @@ dependencies = [
 name = "sc-core"
 version = "0.0.0"
 dependencies = [
+ "nucleo-matcher",
  "schemars 1.2.3",
  "serde",
 ]
@@ -5399,6 +5399,7 @@ dependencies = [
  "png 0.18.1",
  "ron",
  "sc-alloc-probe",
+ "sc-core",
  "sc-craft-adapter",
  "sc-render",
  "sc-server",
