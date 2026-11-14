@@ -1427,3 +1427,77 @@ fn the_owner_of_a_cell_can_be_asked_by_its_row() {
         .unwrap_err();
     assert_eq!(e.code(), &INSPECT_NOT_FOUND);
 }
+
+/// N4: with more coloured nodes than one answer has rows, nothing of the state is lost: the rows
+/// page with `after` and `next`, the colour of any node comes from `nodes`, and the hues in use,
+/// the number shown and the level are the state's, not the first page's.
+#[test]
+fn more_than_500_colours_page_and_the_colour_of_any_node_is_asked_by_number() {
+    let mut f = fixture(600);
+    let out = f
+        .run("view.colour", json!({"op": "depth", "depth": 1}))
+        .unwrap();
+    // u0 is a cell; alpha, beta, g[10], g[2] and m0 to m599 are the 604 nodes at level 1.
+    assert_eq!(out["colours_total"], 604);
+    assert_eq!(out["colours"].as_array().unwrap().len(), 500);
+    assert_eq!(out["visible_total"], 604);
+    assert_eq!(out["depth"], 1);
+    assert_eq!(out["used"].as_array().unwrap().len(), 12);
+    let next = out["next"].as_u64().expect("more rows follow");
+    let page = f
+        .run("view.colour", json!({"after": next, "limit": 50}))
+        .unwrap();
+    let rows = page["colours"].as_array().unwrap();
+    assert_eq!(rows.len(), 50);
+    assert!(rows.iter().all(|r| r["node"].as_u64().unwrap() > next));
+    let mut after = page["next"].as_u64().unwrap();
+    let mut seen = 550;
+    loop {
+        let p = f
+            .run("view.colour", json!({"after": after, "limit": 50}))
+            .unwrap();
+        seen += p["colours"].as_array().unwrap().len();
+        match p["next"].as_u64() {
+            Some(n) => after = n,
+            None => break,
+        }
+    }
+    assert_eq!(seen, 604, "every row is on a page");
+    // A node past the first 500 rows, and a cell's scope inside one (inherited).
+    let last = f.node("m599");
+    let inner = f.node("alpha/inner");
+    let alpha = f.node("alpha");
+    let shown = f
+        .run("view.colour", json!({"nodes": [last, inner, 0]}))
+        .unwrap();
+    let s = shown["shown"].as_array().unwrap();
+    assert_eq!(s.len(), 3);
+    assert_eq!(s[0]["node"], last);
+    assert_eq!(s[0]["from"], last);
+    assert!(s[0]["slot"].as_u64().is_some());
+    assert_eq!(s[1]["from"], alpha, "inner shows the colour of alpha");
+    assert!(
+        s[2]["slot"].is_null() && s[2]["from"].is_null(),
+        "the top has none"
+    );
+    // A hidden colour is none.
+    f.run(
+        "view.colour",
+        json!({"op": "visible", "node": alpha, "on": false}),
+    )
+    .unwrap();
+    let s = f.run("view.colour", json!({"nodes": [inner]})).unwrap();
+    assert!(s["shown"][0]["slot"].is_null() && s["shown"][0]["from"].is_null());
+    assert_eq!(s["visible_total"], 603);
+    // Bounds.
+    let code = |f: &mut Fixture, p: Value| f.run("view.colour", p).unwrap_err().code().clone();
+    assert_eq!(code(&mut f, json!({"limit": 0})), INSPECT_INVALID);
+    assert_eq!(code(&mut f, json!({"limit": 501})), INSPECT_INVALID);
+    let many: Vec<u32> = (0..201).collect();
+    assert_eq!(code(&mut f, json!({"nodes": many})), INSPECT_INVALID);
+    assert_eq!(
+        code(&mut f, json!({"op": "clear_all", "nodes": [0]})),
+        INSPECT_INVALID
+    );
+    assert_eq!(code(&mut f, json!({"nodes": [99_999]})), INSPECT_INVALID);
+}
