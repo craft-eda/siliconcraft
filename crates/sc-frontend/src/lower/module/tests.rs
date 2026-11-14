@@ -2966,10 +2966,19 @@ fn a_black_box_port_must_run_down_to_bit_0() {
         assert_eq!(
             d[0].message,
             format!(
-                "black box `mem` as cell `MEM`: port `Q` is declared {text}; the bits bind to the pins `Q[k]` only when every packed range runs down to 0"
+                "black box `mem` as cell `MEM`: port `Q` is declared {text}; the bits bind to the pins `Q[k]` only when every packed range runs down to 0 and the width is a whole number of the elements of the ranges"
             )
         );
     }
+    // Three elements cannot make 2 bits: the same rule gives the same text.
+    let d = lower_bb(&mem_with_range(3, &[[2, 0]]), &[bb_any("MEM")]).unwrap_err();
+    let d = of(&d, &RTL0271);
+    assert!(
+        d[0].message
+            .ends_with("only when every packed range runs down to 0 and the width is a whole number of the elements of the ranges"),
+        "{}",
+        d[0].message
+    );
 }
 
 #[test]

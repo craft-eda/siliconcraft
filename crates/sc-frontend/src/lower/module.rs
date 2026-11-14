@@ -940,7 +940,7 @@ impl Run<'_> {
                             t
                         });
                         return Err(shape(format!(
-                            "port `{}` is declared {text}; the bits bind to the pins `{}[k]` only when every packed range runs down to 0",
+                            "port `{}` is declared {text}; the bits bind to the pins `{}[k]` only when every packed range runs down to 0 and the width is a whole number of the elements of the ranges",
                             p.name, p.name
                         )));
                     }

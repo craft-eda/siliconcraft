@@ -638,3 +638,32 @@ fn a_pad_wire_in_the_index_of_a_write_is_a_read() {
         "logic reads the inout `pad`; tri-state logic on an inout is not supported"
     );
 }
+
+/// A module with a body that drives a pad wire is logic on the wire: an early error at
+/// lowering, not a refusal of a later pass.
+#[test]
+fn an_output_of_a_module_with_a_body_on_a_pad_wire_is_an_error() {
+    let mut b = ExBuilder::new();
+    let pc = padc(&mut b);
+    let t1 = b.bits(1, false, false);
+    let mut m = b.module("leaf");
+    let x = m.input("x", t1);
+    let y = m.output("y", t1);
+    let (ly, rx) = (m.refv(y), m.refv(x));
+    m.assign(ly, rx);
+    let leaf = m.done();
+    let mut m = b.module("top");
+    let a = m.input("a", t1);
+    let pad = m.inout("pad", t1);
+    let (ra, rp) = (m.refv(a), m.refv(pad));
+    m.inst("p", pc, &[Some(ra), Some(rp)]);
+    let (ra, rp) = (m.refv(a), m.refv(pad));
+    m.inst("l", leaf, &[Some(ra), Some(rp)]);
+    let top = m.done();
+    let d = only(&b.finish(&[top]));
+    assert_eq!(d.code().as_str(), "RTL0273", "{d:#?}");
+    assert_eq!(
+        d.message,
+        "output pin `y` of instance `l` is logic of a module with a body and drives the inout net `pad`; a pad wire is driven by the output pin of a cell"
+    );
+}

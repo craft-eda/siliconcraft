@@ -329,6 +329,21 @@ pub(super) fn scan(cx: &Cx<'_>, calls: &[Call], leaves: &[Vec<Leaf>]) -> (Plan, 
         };
         let (inst, call) = (&md.insts[i], &calls[i]);
         let p = &call.callee.ports[k];
+        if !cx.ir.is_library(call.callee.word) {
+            // The logic of a module with a body on a pad wire is tri-state logic.
+            errs.push(error(
+                RTL0273,
+                format!(
+                    "output pin `{}` of instance `{}` is logic of a module with a body and drives the inout net `{}`; a pad wire is driven by the output pin of a cell",
+                    p.name,
+                    inst.name,
+                    name_of(hit.var)
+                ),
+                cx,
+                &inst.span,
+            ));
+            continue;
+        }
         match (list.as_slice(), p.widths.as_slice()) {
             ([w], [width]) if w.exact && w.range.is_some_and(|(lo, hi)| hi - lo == *width) => {
                 let (lo, hi) = w.range.unwrap_or((0, 0));
