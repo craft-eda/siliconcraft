@@ -11,7 +11,7 @@
 use std::io::Read;
 
 use crate::encode::VERSION;
-use crate::{Feature, Kind, Layer, RASTER_LEN, Tile, TileId};
+use crate::{Feature, Kind, Layer, RASTER_BYTES, Raster, Tile, TileId};
 
 /// What a decoder accepts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -212,17 +212,12 @@ pub fn decode_raw(raw: &[u8], limits: &Limits) -> Result<Tile, DecodeError> {
         }
         vectors.push((l, feats));
     }
-    let nr = r.count(1 + RASTER_LEN / 2, limits.max_layers)?;
+    let nr = r.count(1 + RASTER_BYTES, limits.max_layers)?;
     let mut rasters = Vec::with_capacity(nr);
     for _ in 0..nr {
         let l = layer(&mut r)?;
-        let bytes = r.take(RASTER_LEN / 2)?;
-        let mut data = crate::zeroed_raster();
-        for (pair, b) in data.as_chunks_mut::<2>().0.iter_mut().zip(bytes) {
-            // 4-bit level q reads back as q * 17, so 15 is 255 and the encoding is idempotent.
-            pair[0] = (b >> 4) * 17;
-            pair[1] = (b & 15) * 17;
-        }
+        let bytes = r.take(RASTER_BYTES)?;
+        let data = Raster::from_packed(bytes).ok_or(DecodeError::Invalid("raster"))?;
         rasters.push((l, data));
     }
     let nl = r.count(2, limits.max_features)?;

@@ -62,8 +62,9 @@ fn of_kind(tile: &Tile, kind: Kind) -> (Vec<Feature>, Option<Box<[u8; RASTER_LEN
         if l.kind != kind {
             continue;
         }
+        let r = r.to_coverage();
         match &mut raster {
-            None => raster = Some(r.clone()),
+            None => raster = Some(r),
             Some(m) => m
                 .iter_mut()
                 .zip(r.iter())

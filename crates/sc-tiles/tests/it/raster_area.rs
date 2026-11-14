@@ -49,7 +49,7 @@ fn raster_of(a: &Archive, id: TileId) -> Vec<u8> {
         .into_iter()
         .find(|(l, _)| *l == Layer::INSTANCES)
         .expect("an instance raster");
-    r.to_vec()
+    r.to_coverage().to_vec()
 }
 
 #[test]

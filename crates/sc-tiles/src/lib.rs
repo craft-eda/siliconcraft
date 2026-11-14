@@ -14,6 +14,7 @@ mod geometry;
 mod grid;
 pub mod hier;
 pub mod http;
+mod raster;
 pub mod route;
 #[cfg(feature = "serve")]
 pub mod serve;
@@ -27,6 +28,7 @@ pub use encode::{encode, encode_raw};
 #[cfg(feature = "build")]
 pub use geometry::{NetShape, net_shapes, net_shapes_rows, tech_names};
 pub use grid::{TileId, World, cover};
+pub use raster::{RASTER_BYTES, Raster};
 pub use stats::{LayerCount, stats};
 
 /// The version of the builder: it changes whenever the same checkpoint would give other bytes, so a
@@ -378,8 +380,8 @@ pub struct Tile {
     pub id: TileId,
     /// Vector features per layer.
     pub vectors: Vec<(Layer, Vec<Feature>)>,
-    /// Coverage rasters per layer (covered fraction times 255; row 0 is the lowest y).
-    pub rasters: Vec<(Layer, Box<[u8; RASTER_LEN]>)>,
+    /// Coverage rasters per layer, 4 bits per sample.
+    pub rasters: Vec<(Layer, Raster)>,
     /// Instance names: object and text.
     pub labels: Vec<(u64, String)>,
 }

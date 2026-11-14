@@ -448,10 +448,11 @@ fn combine_layer(c: &Ctx<'_>, slot: usize, kids: [&Ln; 4], id: TileId, sink: &mu
 }
 
 /// Encodes the node as one blob per group: the placement layers (and the labels), or one
-/// technology layer. The parent still needs the vectors and rasters, so they go back into the
-/// node.
+/// technology layer. The parent still needs the vectors and the rasters at full precision (the
+/// tile holds them at 4 bits), so they go back into the node.
 fn emit(ctx: &Ctx<'_>, id: TileId, node: &mut Node, sink: &mut Sink) {
     let mut tiles: Vec<(u16, Tile)> = Vec::new();
+    let mut full: Vec<(Layer, Box<[u8; RASTER_LEN]>)> = Vec::new();
     let slot_of_group = |tiles: &mut Vec<(u16, Tile)>, g: u16| -> usize {
         if let Some(i) = tiles.iter().position(|t| t.0 == g) {
             return i;
@@ -485,7 +486,9 @@ fn emit(ctx: &Ctx<'_>, id: TileId, node: &mut Node, sink: &mut Sink) {
                 if !f.is_empty() {
                     tile.vectors.push((*layer, f));
                 }
-                tile.rasters.push((*layer, r));
+                tile.rasters
+                    .push((*layer, crate::Raster::from_coverage(&r)));
+                full.push((*layer, r));
             }
         }
     }
@@ -522,11 +525,10 @@ fn emit(ctx: &Ctx<'_>, id: TileId, node: &mut Node, sink: &mut Sink) {
             .iter()
             .position(|(l, _)| l == layer)
             .map(|p| tile.vectors.swap_remove(p).1);
-        let r = tile
-            .rasters
+        let r = full
             .iter()
             .position(|(l, _)| l == layer)
-            .map(|p| tile.rasters.swap_remove(p).1);
+            .map(|p| full.swap_remove(p).1);
         *ln = match (v, r) {
             (None, None) => Ln::Empty,
             (Some(f), None) => Ln::Vector(f),

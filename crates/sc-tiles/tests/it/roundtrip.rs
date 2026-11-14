@@ -40,7 +40,10 @@ fn sample() -> Tile {
             ),
             (Layer::ROWS, vec![]),
         ],
-        rasters: vec![(Layer::on(Kind::IoPins, 3), raster)],
+        rasters: vec![(
+            Layer::on(Kind::IoPins, 3),
+            sc_tiles::Raster::from_coverage(&raster),
+        )],
         labels: vec![(3, "top/u_a".to_owned()), (2, String::new())],
     }
 }
@@ -150,9 +153,9 @@ fn rasters_are_stored_as_four_bit_levels() {
         raster[i] = v;
     }
     let mut t = sample();
-    t.rasters = vec![(Layer::ROWS, raster)];
+    t.rasters = vec![(Layer::ROWS, sc_tiles::Raster::from_coverage(&raster))];
     let back = decode(&encode(&t), &Limits::default()).unwrap();
-    let got: Vec<u8> = back.rasters[0].1[..10].to_vec();
+    let got: Vec<u8> = back.rasters[0].1.to_coverage()[..10].to_vec();
     assert_eq!(got, [0, 17, 17, 17, 17, 34, 102, 136, 255, 255]);
     // Idempotent: the decoded tile encodes to the same bytes.
     assert_eq!(

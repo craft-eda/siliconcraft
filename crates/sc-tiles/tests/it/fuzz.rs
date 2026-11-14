@@ -34,7 +34,7 @@ fn valid_tile() -> Tile {
                 vec![f(Layer::on(Kind::Pins, 0), 9, [-3, -4, 2, 2])],
             ),
         ],
-        rasters: vec![(Layer::ROWS, raster)],
+        rasters: vec![(Layer::ROWS, sc_tiles::Raster::from_coverage(&raster))],
         labels: vec![(1, "a/b".into()), (4, "c".into())],
     }
 }

@@ -302,6 +302,16 @@ fn render_with(
 /// Paints the callback `cb` into a texture of [`SIZE`] square at `ppp` physical pixels per point
 /// and returns the pixels (row 0 at the top).
 fn paint(device: &wgpu::Device, queue: &wgpu::Queue, cb: &TileCallback, ppp: f32) -> Vec<u8> {
+    paint_state(device, queue, cb, ppp).0
+}
+
+/// [`paint`], with the number of resident tiles and their bytes on the GPU.
+fn paint_state(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    cb: &TileCallback,
+    ppp: f32,
+) -> (Vec<u8>, usize, u64) {
     let format = wgpu::TextureFormat::Rgba8Unorm;
     let mut resources = CallbackResources::default();
     resources.insert(GpuState::new(device, queue, format));
@@ -387,7 +397,9 @@ fn paint(device: &wgpu::Device, queue: &wgpu::Queue, cb: &TileCallback, ppp: f32
     let slice = buf.slice(..);
     slice.map_async(wgpu::MapMode::Read, |r| r.expect("map"));
     let _ = device.poll(wgpu::PollType::wait_indefinitely());
-    slice.get_mapped_range().expect("mapped").to_vec()
+    let px = slice.get_mapped_range().expect("mapped").to_vec();
+    let state = resources.get::<GpuState>().expect("the state");
+    (px, state.resident, state.gpu_bytes)
 }
 
 /// The sink of tree 299 sits at (300000, 200000): x = 128 + 50, y = 128 + 50 on the screen; the
@@ -1352,4 +1364,196 @@ fn measure_the_whole_die_with_every_group() {
             "adapter_note": "the adapter of the machine: lavapipe on a machine without a GPU",
         })
     );
+}
+
+/// A raster of every level: stripes and diagonals, a hole and a full block, so a frame has
+/// gradients, flat runs and the edges of a cluster.
+fn raster_levels() -> sc_tiles::Raster {
+    let n = sc_tiles::RASTER;
+    let mut c = vec![0u8; sc_tiles::RASTER_LEN];
+    for y in 0..n {
+        for x in 0..n {
+            let q = if (200..260).contains(&x) && (180..300).contains(&y) {
+                0
+            } else if (300..340).contains(&x) && (40..120).contains(&y) {
+                15
+            } else {
+                (x / 5 + y / 7 + (x ^ y) % 3) % 16
+            };
+            c[y * n + x] = (q * 17) as u8;
+        }
+    }
+    let c: Box<[u8; sc_tiles::RASTER_LEN]> = c.into_boxed_slice().try_into().expect("the length");
+    sc_tiles::Raster::from_coverage(&c)
+}
+
+/// Draws [`raster_levels`] as the instance raster of every tile at `cam`; the pixels, the
+/// resident tiles and their bytes on the GPU.
+fn render_raster(cam: &super::Camera) -> Option<(Vec<u8>, usize, u64)> {
+    let (device, queue) = device_or_skip()?;
+    let world = World {
+        origin: [0, 0],
+        log2_side: 20,
+        zmax: 6,
+    };
+    let layout = sc_tiles::encode(&Tile {
+        id: TileId { z: 0, x: 0, y: 0 },
+        vectors: vec![],
+        rasters: vec![(Layer::placement(Kind::Instances), raster_levels())],
+        labels: vec![],
+    });
+    // Cells of 3000 DBU: their outline shows from two pixels, so the edges of the clusters are
+    // drawn at the scales of the test.
+    let sizes = vec![(Layer::NONE, Kind::Instances, [3000, 3000])];
+    let meta = ClientMeta {
+        dbu_per_micron: None,
+        cid: CID.into(),
+        world,
+        die: None,
+        groups: vec![sc_tiles::PLACEMENT],
+        tech: Vec::new(),
+        tech_cut: Vec::new(),
+        tech_dir: Vec::new(),
+        tech_routing: Vec::new(),
+        tech_kinds: Vec::new(),
+        sizes: sizes.clone(),
+        counts: Vec::new(),
+        group_bytes: Vec::new(),
+    };
+    let src = Src {
+        layout,
+        ct: Vec::new(),
+        drc: Vec::new(),
+        hier: Vec::new(),
+    };
+    let mut core = Core::new(Arc::new(src), meta, 2, 1 << 26, Arc::new(|| {}));
+    let view = [f64::from(SIZE); 2];
+    let mut plan = core.plan(cam, view, 1.0, 0.0);
+    for t in 1..2000 {
+        core.poll(f64::from(t));
+        plan = core.plan(cam, view, 1.0, f64::from(t));
+        if plan.sharp {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    assert!(
+        plan.sharp && !plan.draws.is_empty(),
+        "the raster tiles are loaded"
+    );
+    let mut st = style([0.2, 0.3, 0.4, 0.3], [0.9, 0.6, 0.1, 1.0]);
+    st.boost = 1.5;
+    let cb = TileCallback {
+        world,
+        die: None,
+        work: core.take_gpu_work(),
+        draws: plan.draws.clone(),
+        scale: cam.scale as f32,
+        ppp: 1.0,
+        hatch: 0.3,
+        view: [SIZE as f32; 2],
+        vis: Visibility {
+            mask: [true; SLOTS],
+            tech_on: std::collections::BTreeSet::default(),
+            tech_off: std::collections::BTreeSet::default(),
+            signal: true,
+            power: true,
+            obstructions: false,
+            pick_mask: [true; SLOTS],
+            unpick: std::collections::BTreeSet::default(),
+            unpick_kinds: std::collections::BTreeSet::default(),
+        },
+        placement: [st; SLOTS],
+        tech: Vec::new(),
+        unknown: sc_render::GeometryStyle::outline(egui::Color32::WHITE),
+        routing: Vec::new(),
+        sizes,
+        ctree: None,
+        drc: None,
+        hier: None,
+        center: cam.center,
+        origin_px: [0.0, 0.0],
+    };
+    Some(paint_state(&device, &queue, &cb, 1.0))
+}
+
+/// The cameras of the raster test: samples larger than a pixel at the finest level (also across
+/// the corner of four tiles, where each clamps to its edge), about a pixel each, and smaller than
+/// a pixel at the root, each off the sample grid.
+const RASTER_CAMERAS: [(&str, [f64; 2], f64); 4] = [
+    ("zoomed", [5_000.5, 7_000.25], 0.1),
+    ("edge", [16_383.7, 32_770.2], 0.1),
+    ("level", [300_001.3, 410_007.7], 0.001_31),
+    ("root", [512_003.0, 498_017.0], 0.000_3),
+];
+
+/// The stored image of a raster camera (the folder of the crate is read at run time: a cloned
+/// test binary keeps the folder it was compiled in).
+fn raster_image_path(name: &str) -> std::path::PathBuf {
+    std::path::PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("run by cargo"))
+        .join("src/tiles/testdata")
+        .join(format!("raster-{name}.png"))
+}
+
+/// The RGBA pixels of a PNG of [`SIZE`] square.
+fn read_png(path: &std::path::Path) -> Vec<u8> {
+    let file = std::fs::File::open(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    let mut reader = png::Decoder::new(std::io::BufReader::new(file))
+        .read_info()
+        .expect("a PNG");
+    let mut buf = vec![0u8; reader.output_buffer_size().expect("a size")];
+    let info = reader.next_frame(&mut buf).expect("a frame");
+    assert_eq!((info.width, info.height), (SIZE, SIZE));
+    assert_eq!(info.color_type, png::ColorType::Rgba);
+    buf.truncate(info.buffer_size());
+    buf
+}
+
+/// Writes RGBA pixels of [`SIZE`] square as a PNG.
+fn write_png(path: &std::path::Path, px: &[u8]) {
+    let file = std::fs::File::create(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    let mut enc = png::Encoder::new(std::io::BufWriter::new(file), SIZE, SIZE);
+    enc.set_color(png::ColorType::Rgba);
+    enc.set_depth(png::BitDepth::Eight);
+    let mut w = enc.write_header().expect("a header");
+    w.write_image_data(px).expect("the pixels");
+}
+
+/// A raster drawn from its 4-bit texture gives the pixels of the stored images, which were drawn
+/// from the one-byte texture and the linear sampler on lavapipe. `SC_UI_BLESS_RENDER=1` writes
+/// them instead.
+#[test]
+fn a_raster_tile_draws_the_pixels_of_its_stored_images() {
+    let mut bad = Vec::new();
+    for (name, center, scale) in RASTER_CAMERAS {
+        let cam = super::Camera { center, scale };
+        let Some((px, _, _)) = render_raster(&cam) else {
+            eprintln!("no adapter: skipped");
+            return;
+        };
+        let path = raster_image_path(name);
+        if std::env::var_os("SC_UI_BLESS_RENDER").is_some() {
+            write_png(&path, &px);
+            continue;
+        }
+        let want = read_png(&path);
+        let diff: Vec<(usize, u8)> = px
+            .iter()
+            .zip(&want)
+            .enumerate()
+            .filter(|(_, (a, b))| a != b)
+            .map(|(i, (a, b))| (i, a.abs_diff(*b)))
+            .collect();
+        if let Some(first) = diff.first() {
+            let (x, y) = ((first.0 / 4) as u32 % SIZE, (first.0 / 4) as u32 / SIZE);
+            bad.push(format!(
+                "{name}: {} channels differ, at most by {}, first at ({x}, {y}): {:?} for {:?}",
+                diff.len(),
+                diff.iter().map(|d| d.1).max().unwrap_or(0),
+                pixel(&px, x, y),
+                pixel(&want, x, y),
+            ));
+        }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("; "));
 }

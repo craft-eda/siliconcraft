@@ -299,7 +299,7 @@ fn small_design_vector_at_zmax_raster_at_0() {
         .iter()
         .find(|(l, _)| *l == Layer::INSTANCES)
         .expect("instance raster at level 0");
-    let sum: u64 = raster.iter().map(|b| u64::from(*b)).sum();
+    let sum: u64 = raster.to_coverage().iter().map(|b| u64::from(*b)).sum();
     assert!(sum > 0);
     assert!(
         !root

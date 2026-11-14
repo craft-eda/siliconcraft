@@ -1515,7 +1515,7 @@ fn special_wiring_has_its_own_raster_at_coarse_levels() {
             tile.rasters
                 .iter()
                 .find(|r| r.0 == l)
-                .map(|r| r.1.iter().filter(|v| **v > 0).count())
+                .map(|r| r.1.to_coverage().iter().filter(|v| **v > 0).count())
         };
         let (r, s) = (raster(regular), raster(special));
         // Where a tile has both, the coverage of each is its own: the left half of the world
@@ -1539,6 +1539,7 @@ fn special_wiring_has_its_own_raster_at_coarse_levels() {
         let slack = side / sc_tiles::RASTER as f64 + 1.0;
         for (layer, left) in [(regular, true), (special, false)] {
             if let Some((_, r)) = tile.rasters.iter().find(|r| r.0 == layer) {
+                let r = r.to_coverage();
                 for (i, v) in r.iter().enumerate() {
                     if *v > 0 {
                         let x = x_of(i);

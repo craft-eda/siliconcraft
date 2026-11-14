@@ -23,14 +23,6 @@ use crate::{Feature, Layer, Tile};
 pub(crate) const VERSION: u8 = 1;
 const LEVEL: i32 = 9;
 
-/// Coverage to 4 bits: `round(v * 15 / 255)`, at least 1 where anything covers.
-pub(crate) fn quant4(v: u8) -> u8 {
-    if v == 0 {
-        return 0;
-    }
-    (((u32::from(v) * 15 + 127) / 255) as u8).max(1)
-}
-
 pub(crate) fn put_varint(out: &mut Vec<u8>, mut v: u64) {
     while v >= 0x80 {
         out.push((v as u8 & 0x7f) | 0x80);
@@ -111,13 +103,7 @@ pub fn encode_raw(t: &Tile) -> Vec<u8> {
     put_varint(&mut out, t.rasters.len() as u64);
     for (layer, raster) in &t.rasters {
         put_layer(&mut out, *layer);
-        out.extend(
-            raster
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .map(|[a, b]| quant4(*a) << 4 | quant4(*b)),
-        );
+        out.extend_from_slice(raster.packed());
     }
     put_varint(&mut out, t.labels.len() as u64);
     let mut prev = 0u64;

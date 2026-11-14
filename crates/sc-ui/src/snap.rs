@@ -342,10 +342,7 @@ mod tests {
         for kind in [Kind::Instances, Kind::Blockages] {
             mixed.rasters.push((
                 Layer::placement(kind),
-                vec![0u8; sc_tiles::RASTER_LEN]
-                    .into_boxed_slice()
-                    .try_into()
-                    .unwrap(),
+                sc_tiles::Raster::from_packed(&vec![0u8; sc_tiles::RASTER_BYTES]).unwrap(),
             ));
         }
         let at = |x: f64| snap([x, 101.0], 8.0, &[(sc_tiles::PLACEMENT, &mixed)], &vis(&[]));

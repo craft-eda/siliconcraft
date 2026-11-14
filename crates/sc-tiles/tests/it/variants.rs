@@ -96,6 +96,7 @@ fn payload(t: &Tile, v: Variant) -> Vec<u8> {
     bare.rasters.clear();
     let mut out = encode_raw(&bare);
     for (l, r) in &t.rasters {
+        let r = r.to_coverage();
         out.push(l.kind as u8);
         if l.kind.has_tech() {
             out.push((l.tech as u8).wrapping_add(1));
@@ -253,6 +254,7 @@ fn variants() {
         for id in &coarse {
             let Some(t) = load(*id) else { continue };
             for (_, r) in &t.rasters {
+                let r = r.to_coverage();
                 let (rs, sn) = restored(&r[..], v);
                 let up = if sn == RASTER {
                     rs
@@ -292,7 +294,7 @@ fn variants() {
                         (
                             t.rasters
                                 .iter()
-                                .map(|(_, r)| r.iter().filter(|b| **b > 0).count())
+                                .map(|(_, r)| r.to_coverage().iter().filter(|b| **b > 0).count())
                                 .sum::<usize>(),
                             id,
                         )
@@ -304,6 +306,7 @@ fn variants() {
             for (_, id) in ids.into_iter().take(3) {
                 let Some(t) = load(id) else { continue };
                 for (layer, r) in &t.rasters {
+                    let r = r.to_coverage();
                     let w = 512 * 4 + 3 * 8;
                     let mut img = vec![255u8; w * 512];
                     for (i, v) in [
@@ -356,6 +359,7 @@ fn density() {
     let b = id.bounds(&world);
     let tile_area = ((b[2] - b[0]) * (b[3] - b[1])) as f64;
     for (layer, r) in &t.rasters {
+        let r = r.to_coverage();
         let mean = r.iter().map(|v| f64::from(*v)).sum::<f64>() / r.len() as f64 / 255.0;
         let nonzero = r.iter().filter(|v| **v > 0).count() as f64 / r.len() as f64;
         let full = r.iter().filter(|v| **v == 255).count() as f64 / r.len() as f64;
