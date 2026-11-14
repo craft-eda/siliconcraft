@@ -552,8 +552,16 @@ impl Runner {
                 let files = serde_json::json!({"files": [sdc.to_string_lossy()]});
                 text += &step_text("constraints", "io.read_sdc", &files)?;
             }
-            let path = command.trim_start_matches("synth.");
-            text += &step_text(path, command, &serde_json::json!({}))?;
+            let path = command
+                .trim_start_matches("synth.")
+                .trim_start_matches("io.");
+            let params = match (&macros.verilog, *command) {
+                (Some(out), "io.write_verilog") => {
+                    serde_json::json!({"out": out.to_string_lossy(), "hierarchy": "stored"})
+                }
+                _ => serde_json::json!({}),
+            };
+            text += &step_text(path, command, &params)?;
         }
         let flow = Flow::parse(&text, "corpus.toml", &self.reg)
             .map_err(|d| anyhow!("flow: {}", d.message))?;
@@ -629,6 +637,8 @@ pub(crate) struct Macros {
     /// The file that `io.read_sdc` reads before `synth.map` (which requires the fact
     /// `constraints`).
     pub sdc: Option<PathBuf>,
+    /// The file that `io.write_verilog` writes, when the steps go that far.
+    pub verilog: Option<PathBuf>,
 }
 
 impl Macros {

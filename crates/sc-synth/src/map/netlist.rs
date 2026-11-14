@@ -34,7 +34,7 @@ use super::delay::{Loads, ModuleTimes};
 use super::seq::{DemandSink, SeqMap};
 use crate::codes::{
     SYN0501, SYN0502, SYN0503, SYN0504, SYN0505, SYN0508, SYN0509, SYN0510, SYN0511, SYN0512,
-    SYN0513, SYN0534, SYN0538, SYN0539,
+    SYN0513, SYN0534, SYN0538,
 };
 use crate::matchlib::{comb_outputs, comb_pins};
 use crate::timing::{LitNets, ModuleNets};
@@ -384,21 +384,6 @@ pub fn write(
         ));
     }
     let modules = ir.modules();
-    // The netlist has no wires yet: a module with an inout port or a wire would lose them, so
-    // the write refuses it (`SYN0539`).
-    for &m in &modules {
-        if !ir.inouts_of(m).is_empty() || !ir.wires_of(m).is_empty() {
-            return Err(Diagnostic::new(
-                SYN0539,
-                format!(
-                    "module {} has {} inout port bits and {} wires, which the netlist write does not keep",
-                    ir.module_name(m),
-                    ir.inouts_of(m).len(),
-                    ir.wires_of(m).len()
-                ),
-            ));
-        }
-    }
     let mut ids: BTreeMap<u32, ModuleId> = BTreeMap::new();
     for &m in &modules {
         ids.insert(m.raw(), txn.add_module(ir.module_name(m)));
@@ -435,6 +420,9 @@ pub fn write(
             scalar: scalar_ports(ir, m),
             module: ir.module_name(m).to_owned(),
             gate_insts: Vec::with_capacity(cover.gates.len()),
+            load_nets: BTreeMap::new(),
+            cell_pin_nets: BTreeMap::new(),
+            inst_pin_nets: BTreeMap::new(),
         };
         w.run(txn, &mut stats)?;
         // A wire of the cover carries the net of its driver: the delay map looks up the times
@@ -511,7 +499,7 @@ pub fn uninstantiated(ir: &BitIr) -> Vec<BModuleId> {
 #[must_use]
 pub fn scalar_ports(ir: &BitIr, m: BModuleId) -> BTreeSet<String> {
     let mut seen: BTreeMap<String, (u32, u32)> = BTreeMap::new();
-    for p in ir.ports_of(m) {
+    for p in ir.ports_of(m).into_iter().chain(ir.inouts_of(m)) {
         let info = ir.port_info(p);
         let e = seen
             .entry(ir.str(info.name).to_owned())
@@ -580,6 +568,14 @@ struct Mw<'a> {
     /// The gate of each cover root and its copy, one row per root (a cell with several outputs
     /// has a row for each), sorted ascending by literal and copy before it is stored.
     gate_insts: Vec<(Lit, u16, InstId)>,
+    /// The input of a fixed cell that is a load of a wire, `(cell, input)`, with the net of the
+    /// wire.
+    load_nets: BTreeMap<(u32, u32), NetId>,
+    /// The `inout` pins of the fixed cells on wires: the cell, then the master pin and the net.
+    cell_pin_nets: BTreeMap<u32, Vec<(u16, NetId)>>,
+    /// The `inout` pins of the instances on wires: the instance, then the `inout` port bit of
+    /// the callee and the net.
+    inst_pin_nets: BTreeMap<u32, Vec<(sc_bit::BPortId, NetId)>>,
 }
 
 /// Puts the bits of each vector from its highest to its lowest bit, the vectors in the order of
@@ -600,10 +596,15 @@ fn msb_first(bits: &mut [(String, Option<i32>, usize)]) {
 struct Callee {
     ins: Vec<(String, Option<i32>, usize)>,
     outs: Vec<(String, Option<i32>, usize)>,
+    /// The `inout` port bits of the callee: the name, the bit as the pins name it and the port
+    /// bit, in the order of its port rows (a vector from its highest to its lowest bit).
+    inouts: Vec<(String, Option<i32>, sc_bit::BPortId)>,
 }
 
 /// A port bit as the design stores it.
 struct PortRow {
+    /// The port bit of the Bit IR.
+    bport: u32,
     name: String,
     bit: Option<i32>,
     dir: BitPortDir,
@@ -638,6 +639,7 @@ impl Mw<'_> {
         let rows = self.ports(txn)?;
         self.reserve_names();
         self.port_nets(txn, &rows)?;
+        self.wire_nets(txn, &rows)?;
         self.output_nets(txn, &rows)?;
         self.source_nets(txn)?;
         self.check_copies()?;
@@ -667,6 +669,7 @@ impl Mw<'_> {
             let mut c = Callee {
                 ins: Vec::new(),
                 outs: Vec::new(),
+                inouts: Vec::new(),
             };
             for p in self.ir.ports_of(callee) {
                 let info = self.ir.port_info(p);
@@ -678,8 +681,21 @@ impl Mw<'_> {
                     BitPortDir::TriOut | BitPortDir::Inout => {}
                 }
             }
+            for p in self.ir.inouts_of(callee) {
+                let info = self.ir.port_info(p);
+                let name = self.ir.str(info.name).to_owned();
+                let bit = self.bit_in(&scalar, &name, info.bit)?;
+                c.inouts.push((name, bit, p));
+            }
             msb_first(&mut c.ins);
             msb_first(&mut c.outs);
+            // The same order for the bits of an `inout` port: highest first.
+            let mut first: BTreeMap<String, usize> = BTreeMap::new();
+            for (k, (name, _, _)) in c.inouts.iter().enumerate() {
+                first.entry(name.clone()).or_insert(k);
+            }
+            c.inouts
+                .sort_by_key(|(name, bit, _)| (first[name], std::cmp::Reverse(*bit)));
             self.callees.insert(callee.raw(), c);
         }
         Ok(())
@@ -696,21 +712,21 @@ impl Mw<'_> {
             .ir
             .ports_of(self.m)
             .into_iter()
+            .chain(self.ir.inouts_of(self.m))
             .enumerate()
             .map(|(k, p)| {
                 let info = self.ir.port_info(p);
                 let first = *order.entry(info.name.raw()).or_insert(k);
-                (first, info)
+                (first, p.raw(), info)
             })
             .collect();
-        infos.sort_by_key(|(first, info)| (*first, std::cmp::Reverse(info.bit)));
-        for (_, info) in infos {
+        infos.sort_by_key(|(first, _, info)| (*first, std::cmp::Reverse(info.bit)));
+        for (_, bport, info) in infos {
             let name = self.ir.str(info.name).to_owned();
             let bit = self.bit_in(&self.scalar, &name, info.bit)?;
             let dir = match info.dir {
                 BitPortDir::In => PortDir::Input,
                 BitPortDir::Out | BitPortDir::TriOut => PortDir::Output,
-                // `ports_of` leaves out the inout ports, and the write refuses a module that has one.
                 BitPortDir::Inout => PortDir::Inout,
             };
             let port = txn.add_port(self.dm, &name, bit, dir)?;
@@ -721,6 +737,7 @@ impl Mw<'_> {
                 e.1 = e.1.max(info.bit);
             }
             rows.push(PortRow {
+                bport,
                 name,
                 bit,
                 dir: info.dir,
@@ -777,6 +794,58 @@ impl Mw<'_> {
             let net = self.make_port_net(txn, &r.name, r.bit)?;
             self.tri_nets.insert(r.driver, net);
             txn.connect_port(r.port, Some(net))?;
+        }
+        Ok(())
+    }
+
+    /// The nets of the wires, one for each wire in creation order. A wire named like one of its
+    /// `inout` ports takes the net of that port, which is named after it; any other wire gets a
+    /// net under its own name (made free), and its ports join it. The members bind later: the
+    /// output that drives it takes the net as its own, the loads and the `inout` pins read it
+    /// when their cells and instances are written.
+    fn wire_nets(&mut self, txn: &mut Txn<'_>, rows: &[PortRow]) -> Result<(), Diagnostic> {
+        use sc_bit::WireMember;
+        let ir = self.ir;
+        for w in ir.wires_of(self.m) {
+            let port_rows: Vec<&PortRow> = w
+                .members
+                .iter()
+                .filter_map(|mem| match mem {
+                    WireMember::Port(p) => rows.iter().find(|r| r.bport == p.raw()),
+                    _ => None,
+                })
+                .collect();
+            let named = port_rows
+                .iter()
+                .find(|r| port_text(&r.name, r.bit) == w.name);
+            let net = match named {
+                Some(r) => self.make_port_net(txn, &r.name, r.bit)?,
+                None => self.make_net(txn, w.name)?,
+            };
+            for r in &port_rows {
+                txn.connect_port(r.port, Some(net))?;
+            }
+            for mem in &w.members {
+                match *mem {
+                    WireMember::Port(_) => {}
+                    WireMember::CellPin { cell, pin } => self
+                        .cell_pin_nets
+                        .entry(cell.raw())
+                        .or_default()
+                        .push((pin, net)),
+                    WireMember::Load { cell, input } => {
+                        self.load_nets.insert((cell.raw(), input), net);
+                    }
+                    WireMember::InstPin { inst, port } => self
+                        .inst_pin_nets
+                        .entry(inst.raw())
+                        .or_default()
+                        .push((port, net)),
+                    WireMember::Drive(node) => {
+                        self.nets.insert(Lit::new(node, false).raw(), net);
+                    }
+                }
+            }
         }
         Ok(())
     }
@@ -1086,6 +1155,28 @@ impl Mw<'_> {
                     txn.connect(p, Some(net))?;
                 }
             }
+            // The `inout` pins, the bits of a port highest first like its other pins.
+            let mut joined = self
+                .inst_pin_nets
+                .get(&i.raw())
+                .cloned()
+                .unwrap_or_default();
+            joined.sort_by_key(|(port, _)| {
+                ports
+                    .inouts
+                    .iter()
+                    .position(|(_, _, p)| p == port)
+                    .unwrap_or(usize::MAX)
+            });
+            for (port, net) in joined {
+                let Some((pname, bit, _)) = ports.inouts.iter().find(|(_, _, p)| *p == port) else {
+                    return Err(
+                        self.err(SYN0511, &format!("instance {name} has no inout port bit"))
+                    );
+                };
+                let p = txn.add_pin_bit(inst, pname, *bit)?;
+                txn.connect(p, Some(net))?;
+            }
             stats.instances += 1;
         }
         Ok(())
@@ -1106,10 +1197,25 @@ impl Mw<'_> {
             let inst = self.add_cell(txn, &name, true, cell, ir.cell_dp_region(c), stats)?;
             let master = self.libs.master(cell);
             stats.fixed_cells += 1;
-            for (pin, lit) in in_pins.iter().zip(ir.cell_inputs(c)) {
+            for (k, (pin, lit)) in in_pins.iter().zip(ir.cell_inputs(c)).enumerate() {
                 let what = format!("fixed cell {name} pin {pin}");
-                let net = self.net(txn, self.cover.driver(lit), &what)?;
+                // A load reads its wire, not the placeholder.
+                let net = match self
+                    .load_nets
+                    .get(&(c.raw(), u32::try_from(k).unwrap_or(u32::MAX)))
+                {
+                    Some(&n) => n,
+                    None => self.net(txn, self.cover.driver(lit), &what)?,
+                };
                 self.pin(txn, inst, master, *pin, net)?;
+            }
+            for (pin, net) in self
+                .cell_pin_nets
+                .get(&c.raw())
+                .cloned()
+                .unwrap_or_default()
+            {
+                self.pin(txn, inst, master, pin, net)?;
             }
             for (k, lit) in outs {
                 let pin = out_pins.get(k as usize).ok_or_else(|| {

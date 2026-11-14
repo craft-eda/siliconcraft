@@ -21,8 +21,8 @@ use sc_db::{Db, Design, MasterRef, PortDir, Txn};
 use sc_kernel::Job;
 use sc_sat::Budget;
 use sc_synth::codes::{
-    CODES, SYN0514, SYN0515, SYN0516, SYN0517, SYN0518, SYN0519, SYN0520, SYN0521, SYN0522,
-    SYN0523, SYN0524, SYN0525, SYN0526, SYN0527, SYN0528, SYN0529,
+    CODES, SYN0514, SYN0515, SYN0516, SYN0517, SYN0518, SYN0520, SYN0521, SYN0522, SYN0523,
+    SYN0524, SYN0526, SYN0527, SYN0528, SYN0529, SYN0540, SYN0541,
 };
 use sc_synth::{MapOpts, check_netlist, check_netlist_with, import, map_design};
 
@@ -862,7 +862,38 @@ fn a_pin_the_cell_lacks_is_syn0521() {
 }
 
 #[test]
-fn an_inout_port_is_syn0519() {
+fn an_inout_port_with_nothing_on_it_is_a_wire_of_its_own() {
+    let h = Hand::new(|t| {
+        let m = t.add_module("top");
+        t.set_top(Some(m)).unwrap();
+        let a = net(t, m, "a");
+        port(t, m, "a", PortDir::Inout, Some(a));
+    });
+    let (ir, top) = h.import(false).unwrap_or_else(|d| panic!("{d:#?}"));
+    assert_eq!(ir.inouts_of(top).len(), 1);
+    let wires = ir.wires_of(top);
+    assert_eq!(wires.len(), 1);
+    assert_eq!(wires[0].name, "a");
+    assert_eq!(wires[0].members.len(), 1);
+}
+
+#[test]
+fn an_input_port_on_the_net_of_a_wire_is_syn0540() {
+    let h = Hand::new(|t| {
+        let m = t.add_module("top");
+        t.set_top(Some(m)).unwrap();
+        let a = net(t, m, "a");
+        port(t, m, "a", PortDir::Inout, Some(a));
+        port(t, m, "b", PortDir::Input, Some(a));
+    });
+    assert_eq!(
+        expect(h.import(false), &SYN0540),
+        "module top: the input port b is on the net a of a wire"
+    );
+}
+
+#[test]
+fn the_flat_import_refuses_a_wire_with_syn0541() {
     let h = Hand::new(|t| {
         let m = t.add_module("top");
         t.set_top(Some(m)).unwrap();
@@ -870,8 +901,8 @@ fn an_inout_port_is_syn0519() {
         port(t, m, "a", PortDir::Inout, Some(a));
     });
     assert_eq!(
-        expect(h.import(false), &SYN0519),
-        "module top: port a is an inout port"
+        expect(h.import(true), &SYN0541),
+        "module top: the import that flattens the hierarchy has no form for the wires of the module"
     );
 }
 
@@ -934,11 +965,13 @@ fn a_long_chain_imports_without_recursion() {
 
 #[test]
 fn every_new_code_is_registered_once() {
-    for n in 514..=529 {
+    // SYN0519 is retired and never reused: the codes of the wires are SYN0540 and SYN0541.
+    for n in (514..=529).chain([540, 541]) {
         let code = format!("SYN0{n}");
+        let want = usize::from(n != 519);
         assert_eq!(
             CODES.iter().filter(|c| c.code.as_str() == code).count(),
-            1,
+            want,
             "{code}"
         );
     }
@@ -1759,27 +1792,48 @@ fn a_three_state_port_in_a_flattened_module_is_syn0524() {
 }
 
 #[test]
-fn a_connected_signal_inout_pin_is_syn0525() {
-    let h = Hand::with_db(new_db_with(libs_with_an_inout_pin()), |t| {
-        let m = t.add_module("top");
-        t.set_top(Some(m)).unwrap();
-        let a = net(t, m, "a");
-        let b = net(t, m, "b");
-        let x = net(t, m, "x");
-        port(t, m, "a", PortDir::Input, Some(a));
-        port(t, m, "b", PortDir::Input, Some(b));
-        port(t, m, "x", PortDir::Output, Some(x));
-        inst(
-            t,
-            m,
-            "u_and",
-            "and2_1",
-            &[("A", Some(a)), ("B", Some(b)), ("X", Some(x))],
-        );
-    });
-    assert_eq!(
-        expect(h.import(false), &SYN0525),
-        "module top: pin B of instance u_and (cell sky130_fd_sc_hd__and2_1) is neither an input nor an output"
+fn an_inout_pin_of_a_cell_joins_the_wire_of_its_net_and_a_gate_on_it_is_syn0540() {
+    let build = |gate_on_wire: bool| {
+        Hand::with_db(new_db_with(libs_with_an_inout_pin()), |t| {
+            let m = t.add_module("top");
+            t.set_top(Some(m)).unwrap();
+            let a = net(t, m, "a");
+            let b = net(t, m, "b");
+            let x = net(t, m, "x");
+            port(t, m, "a", PortDir::Input, Some(a));
+            port(t, m, "b", PortDir::Inout, Some(b));
+            port(t, m, "x", PortDir::Output, Some(x));
+            // `and2_1` has the pin `B` as an inout pin in this library.
+            let name = if gate_on_wire { "g0" } else { "u_and" };
+            inst(
+                t,
+                m,
+                name,
+                "and2_1",
+                &[("A", Some(a)), ("B", Some(b)), ("X", Some(x))],
+            );
+        })
+    };
+    let h = build(false);
+    let (ir, top) = h.import(false).unwrap_or_else(|d| panic!("{d:#?}"));
+    let wires = ir.wires_of(top);
+    assert_eq!(wires.len(), 1);
+    assert_eq!(wires[0].name, "b");
+    assert!(matches!(
+        wires[0].members[..],
+        [
+            sc_bit::WireMember::Port(_),
+            sc_bit::WireMember::CellPin { .. }
+        ]
+    ));
+    // The same instance under the name of a gate is logic on the net of the wire.
+    let h = build(true);
+    let msg = expect(h.import(false), &SYN0540);
+    assert!(
+        msg.starts_with(
+            "module top: instance g0 (cell sky130_fd_sc_hd__and2_1) is logic on the net b"
+        ),
+        "{msg}"
     );
 }
 

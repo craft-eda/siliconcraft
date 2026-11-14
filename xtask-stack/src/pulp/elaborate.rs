@@ -49,6 +49,8 @@ pub enum Through {
     LogicOpt,
     /// ... and `synth.map`.
     Map,
+    /// ... and `io.write_verilog` of the mapped netlist, next to `--out` as `.v`.
+    Verilog,
 }
 
 impl Through {
@@ -59,6 +61,7 @@ impl Through {
             "synth.inline",
             "synth.logic_opt",
             "synth.map",
+            "io.write_verilog",
         ];
         let n = match self {
             Through::Lower => 1,
@@ -66,6 +69,7 @@ impl Through {
             Through::Inline => 3,
             Through::LogicOpt => 4,
             Through::Map => 5,
+            Through::Verilog => 6,
         };
         all[..n].to_vec()
     }
@@ -295,6 +299,7 @@ fn rtl_bench_job(
         read_only: false,
         through: Vec::new(),
         sdc: None,
+        verilog: None,
     };
     Ok((job, macros))
 }
@@ -332,6 +337,9 @@ pub(crate) fn one(
         std::fs::write(&sdc, "# no constraints\n")
             .with_context(|| format!("cannot write {}", sdc.display()))?;
         macros.sdc = Some(sdc);
+        if t == Through::Verilog {
+            macros.verilog = Some(out.with_extension("v"));
+        }
     }
     let run = runner.run_with_macros(&job, &macros)?;
     for d in &run.diags {

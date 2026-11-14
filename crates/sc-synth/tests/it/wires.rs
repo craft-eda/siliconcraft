@@ -16,8 +16,9 @@ use std::sync::OnceLock;
 use sc_api::diag::Diagnostic;
 use sc_bit::{BitIr, WireMember};
 use sc_core::id::LibCellId;
+use sc_core::names::NameLookup;
 use sc_db::{DpRegionTable, LibSet};
-use sc_synth::codes::{SYN0128, SYN0539};
+use sc_synth::codes::SYN0128;
 use sc_synth::{DontUse, LowerOpts, MatchLib, lower};
 use sc_word::{
     MemberOf, OpId, OpSpec, ValueId, VerifyOptions, WModuleId, WordIr, verify as word_verify,
@@ -367,10 +368,28 @@ fn the_flat_copy_refuses_a_wire_it_cannot_keep_with_its_own_code() {
     assert_eq!(e.code().as_str(), "SYN1011");
 }
 
-#[test]
-fn the_map_keeps_the_wires_and_the_netlist_write_refuses_them() {
-    let (w, _) = pads();
-    let l = lowered(&w);
+/// The nets of the pins `inst.pin` of module `top` of the design, and of the port `name`.
+fn net_of_pin(d: &sc_db::Design, inst: &str, pin: &str) -> Option<sc_core::id::NetId> {
+    (0..d.pins.inst.len())
+        .filter(|p| *d.pins.alive.get(*p))
+        .find(|p| {
+            let i = *d.pins.inst.get(*p);
+            d.name(*d.insts.name.get(i.raw())) == inst && d.name(*d.pins.port.get(*p)) == pin
+        })
+        .and_then(|p| *d.pins.net.get(p))
+}
+
+fn net_of_port(d: &sc_db::Design, name: &str) -> (sc_db::PortDir, Option<sc_core::id::NetId>) {
+    let p = (0..d.ports.name.len())
+        .find(|p| d.name(*d.ports.name.get(*p)) == name)
+        .unwrap();
+    (
+        *d.ports.dir.get(p),
+        d.ports.net_of(sc_core::id::PortId::new(p)),
+    )
+}
+
+fn mapped(ir: &sc_bit::BitIr) -> sc_db::Db {
     let mut db = sc_db::Db::new();
     {
         let mut t = db.begin();
@@ -378,24 +397,145 @@ fn the_map_keeps_the_wires_and_the_netlist_write_refuses_them() {
         let _ = t.commit("libs");
     }
     let mut t = db.begin();
-    let Err(e) = sc_synth::map_design(
-        &l.bit,
+    sc_synth::map_design(
+        ir,
         match_lib(),
         libs(),
         &sc_synth::MapOpts::default(),
         &mut t,
-    ) else {
-        panic!("the mapped netlist has no form for a wire");
+    )
+    .unwrap_or_else(|d| panic!("{d:#?}"));
+    let _ = t.commit("map");
+    db
+}
+
+#[test]
+fn the_netlist_has_one_net_for_each_wire() {
+    let (w, _) = pads();
+    let l = lowered(&w);
+    let db = mapped(&l.bit);
+    let snap = db.snapshot();
+    let d = &snap.design;
+    // The inout port is an inout port, and its net is the net of the wire: named like the port.
+    let (dir, net) = net_of_port(d, "io");
+    assert_eq!(dir, sc_db::PortDir::Inout);
+    let net = net.unwrap();
+    assert_eq!(d.name(*d.nets.name.get(net.raw())), "io");
+    // The pad pin, the driver output and the load input are on that net, and the load is
+    // not tied to the constant of its placeholder.
+    assert_eq!(net_of_pin(d, "u_pad", "B"), Some(net));
+    assert_eq!(net_of_pin(d, "u_drv", "X"), Some(net));
+    assert_eq!(net_of_pin(d, "u_load", "A"), Some(net));
+    // The other pins of the cells stay as they were: `A` of the pad is not on the wire.
+    assert_ne!(net_of_pin(d, "u_pad", "A"), Some(net));
+}
+
+#[test]
+fn a_wire_that_no_port_names_is_a_net_of_its_own_name() {
+    // `mid` has the inout `p` and the pad pin `B` on one wire, named like the port; `top` joins
+    // its inout `pad` to the instance, so each module has one net and one port.
+    let (w, _) = two_levels();
+    let l = lowered(&w);
+    let db = mapped(&l.bit);
+    let snap = db.snapshot();
+    let d = &snap.design;
+    let (dir, net) = net_of_port(d, "p");
+    assert_eq!(dir, sc_db::PortDir::Inout);
+    assert_eq!(d.name(*d.nets.name.get(net.unwrap().raw())), "p");
+    assert_eq!(net_of_pin(d, "u", "B"), net);
+    let (dir, net) = net_of_port(d, "pad");
+    assert_eq!(dir, sc_db::PortDir::Inout);
+    assert_eq!(net_of_pin(d, "m", "p"), net);
+}
+
+/// The wires of every module by module name, each member as text: the names of the ports, cells
+/// and instances and the pins and outputs they use, not the row numbers, which differ between a
+/// Bit IR and the one read back from its netlist.
+fn wire_keys(ir: &sc_bit::BitIr) -> std::collections::BTreeMap<String, Vec<(String, Vec<String>)>> {
+    use sc_bit::{NodeKind, WireMember};
+    let port = |p: sc_bit::BPortId| {
+        let i = ir.port_info(p);
+        format!("{}[{}]", ir.str(i.name), i.bit)
     };
-    let found = e
-        .iter()
-        .find(|d| d.code() == SYN0539)
-        .unwrap_or_else(|| panic!("{e:#?}"));
-    assert!(
-        found
-            .message
-            .starts_with("module top has 1 inout port bits and 1 wires"),
-        "{}",
-        found.message
-    );
+    ir.modules()
+        .into_iter()
+        .map(|m| {
+            let wires = ir
+                .wires_of(m)
+                .into_iter()
+                .map(|w| {
+                    let members = w
+                        .members
+                        .iter()
+                        .map(|mem| match *mem {
+                            WireMember::Port(p) => format!("port {}", port(p)),
+                            WireMember::CellPin { cell, pin } => {
+                                format!("cellpin {} {pin}", ir.str(ir.cell_name(cell)))
+                            }
+                            WireMember::InstPin { inst, port: p } => {
+                                format!("instpin {} {}", ir.str(ir.inst_name(inst)), port(p))
+                            }
+                            WireMember::Load { cell, input } => {
+                                format!("load {} {input}", ir.str(ir.cell_name(cell)))
+                            }
+                            WireMember::Drive(n) => {
+                                let [row, k] = ir.fanins(n).map(sc_bit::Lit::raw);
+                                if ir.node_kind(n) == NodeKind::CellOut {
+                                    let c = sc_bit::CellId::new(row);
+                                    format!("drive {} {k}", ir.str(ir.cell_name(c)))
+                                } else {
+                                    let i = sc_bit::BInstId::new(row);
+                                    format!("drive {} {k}", ir.str(ir.inst_name(i)))
+                                }
+                            }
+                        })
+                        .collect();
+                    (w.name.to_owned(), members)
+                })
+                .collect();
+            (ir.module_name(m).to_owned(), wires)
+        })
+        .collect()
+}
+
+#[test]
+fn the_wires_of_the_netlist_are_read_back_as_the_wires_that_were_written() {
+    for (w, _) in [pads(), two_levels()] {
+        let l = lowered(&w);
+        let db = mapped(&l.bit);
+        let snap = db.snapshot();
+        let d = &snap.design;
+        let (back, _) =
+            sc_synth::import(d, d.top.unwrap(), false).unwrap_or_else(|e| panic!("{e:#?}"));
+        let want = wire_keys(&l.bit);
+        assert!(want.values().any(|w| !w.is_empty()));
+        assert_eq!(wire_keys(&back), want);
+        // The ports agree too: the inout port bits of every module.
+        for m in l.bit.modules() {
+            let name = l.bit.module_name(m);
+            let bm = back
+                .modules()
+                .into_iter()
+                .find(|b| back.module_name(*b) == name)
+                .unwrap();
+            assert_eq!(back.inouts_of(bm).len(), l.bit.inouts_of(m).len(), "{name}");
+        }
+        let report = sc_bit::verify_with(&back, &DpRegionTable::default(), Some(libs()));
+        assert!(report.diags.is_empty(), "{:#?}", report.diags);
+    }
+}
+
+#[test]
+fn the_verilog_of_a_pad_wire_declares_the_port_once_and_binds_every_pin_to_it() {
+    let (w, _) = pads();
+    let l = lowered(&w);
+    let db = mapped(&l.bit);
+    let snap = db.snapshot();
+    let text = sc_io::verilog::write(&snap.design).unwrap();
+    // The port is an `inout` port and the net of the wire is the port: no `wire io;`.
+    assert!(text.contains("inout io;"), "{text}");
+    assert!(!text.contains("wire io;"), "{text}");
+    for bind in [".B(io)", ".X(io)", ".A(io)"] {
+        assert!(text.contains(bind), "{bind} in\n{text}");
+    }
 }

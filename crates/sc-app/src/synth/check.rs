@@ -119,7 +119,7 @@ command = "synth.check"
         ]})
         .with_see_also(&["synth.map", "synth.elaborate", "synth.lower"])
         .with_diagnostics(&[
-            "SYN0006", "SYN0110", "SYN0514", "SYN0515", "SYN0516", "SYN0517", "SYN0518", "SYN0519",
+            "SYN0006", "SYN0110", "SYN0514", "SYN0515", "SYN0516", "SYN0517", "SYN0518", "SYN0540", "SYN0541",
             "SYN0520", "SYN0521", "SYN0522", "SYN0523", "SYN0524", "SYN0525", "SYN0526",
             "SYN0527", "SYN0528", "SYN0530", "SYN0531", "SYN0532", "SYN0533", "SYN0536", "SYN0912",
             "SYN0911", "SYN0913", "SYN0915", "SYN0916", "APP1002", "CHK0001", "CHK0002",

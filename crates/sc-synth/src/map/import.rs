@@ -53,9 +53,9 @@ use super::netlist::{TriShape, split_selectors, tri_shape};
 use super::seq::{FlopShape, GateShape, LatchShape, Level, flop_shape, gate_shape, latch_shape};
 use super::units;
 use crate::codes::{
-    SYN0507, SYN0514, SYN0515, SYN0516, SYN0517, SYN0518, SYN0519, SYN0520, SYN0521, SYN0522,
-    SYN0523, SYN0524, SYN0525, SYN0526, SYN0527, SYN0528, SYN0529, SYN0530, SYN0531, SYN0533,
-    SYN0535,
+    SYN0507, SYN0514, SYN0515, SYN0516, SYN0517, SYN0518, SYN0520, SYN0521, SYN0522, SYN0523,
+    SYN0524, SYN0525, SYN0526, SYN0527, SYN0528, SYN0529, SYN0530, SYN0531, SYN0533, SYN0535,
+    SYN0540, SYN0541,
 };
 use crate::matchlib::{
     CombOut, SeqCell, comb_function, comb_outputs, comb_pins, q_pin_of, qn_pin_of,
@@ -313,6 +313,8 @@ struct InstWork {
     name: String,
     callee: BModuleId,
     ins: Vec<(String, Option<i32>)>,
+    /// The port bit that each of `outs` is.
+    out_keys: Vec<(String, Option<i32>)>,
     pins: BTreeMap<(String, Option<i32>), Option<NetId>>,
     outs: Vec<NodeId>,
 }
@@ -335,6 +337,27 @@ struct Scope {
     gate_of: BTreeMap<u32, (usize, usize)>,
     tri_of: BTreeMap<u32, usize>,
     driven: BTreeMap<u32, String>,
+    /// The nets that an `inout` port or pin is on: the wires of the module.
+    wire_nets: BTreeSet<u32>,
+    /// The `inout` port bits made for the module, by name and bit.
+    inout_ids: BTreeMap<(String, u32), sc_bit::BPortId>,
+    /// The members that the instances put on the wire nets, in design order: net and member.
+    wire_members: Vec<(u32, Member)>,
+    /// The output node that drives each wire net.
+    wire_drive: BTreeMap<u32, NodeId>,
+    /// The cells and instances made, by instance name.
+    made_cells: BTreeMap<String, sc_bit::CellId>,
+    made_insts: BTreeMap<String, sc_bit::BInstId>,
+}
+
+/// A member of a wire that is read from an instance pin, before the cell or instance is made.
+enum Member {
+    /// An `inout` pin of a cell: the instance and the master pin.
+    CellPin(String, u16),
+    /// An input of a cell, by its position among the connected inputs.
+    Load(String, u32),
+    /// An `inout` pin of an instance of a module: the instance and the port bit of the callee.
+    InstPin(String, BModuleId, (String, Option<i32>)),
 }
 
 /// What an inlined module hands to the module that instantiates it.
@@ -443,7 +466,7 @@ fn renamed_nets(mut nets: NetLits, replaced: &[(Lit, Lit)]) -> NetLits {
 /// # Errors
 /// `SYN0514` for a cell that cannot be read, `SYN0515` for a net, pin or port with no driver,
 /// `SYN0516` for a net with several drivers (a constant net included), `SYN0517` for a
-/// combinational loop, `SYN0519` to `SYN0525` for a construct the Bit IR cannot hold, `SYN0507`
+/// combinational loop, `SYN0520` to `SYN0525`, `SYN0540` and `SYN0541` for a construct the Bit IR cannot hold, `SYN0507`
 /// when the design holds no library set, and the errors of the Bit IR builders (`BIT0002` at the
 /// node limit).
 pub fn import(
@@ -519,12 +542,6 @@ impl Imp<'_> {
             let name = d.name(*d.ports.name.get(p)).to_owned();
             let bit = d.ports.bit_of(id);
             let dir = *d.ports.dir.get(p);
-            if dir == PortDir::Inout {
-                return Err(Diagnostic::new(
-                    SYN0519,
-                    format!("module {}: port {name} is an inout port", self.mname(dm)),
-                ));
-            }
             let bit_u32 = match bit {
                 None => 0,
                 Some(b) => u32::try_from(b).map_err(|_| {
@@ -806,11 +823,60 @@ impl Imp<'_> {
             gate_of: BTreeMap::new(),
             tri_of: BTreeMap::new(),
             driven: BTreeMap::new(),
+            wire_nets: BTreeSet::new(),
+            inout_ids: BTreeMap::new(),
+            wire_members: Vec::new(),
+            wire_drive: BTreeMap::new(),
+            made_cells: BTreeMap::new(),
+            made_insts: BTreeMap::new(),
         };
         let mut inlined = Inlined {
             inputs: Vec::new(),
             outputs: Vec::new(),
         };
+        // The wires: the `inout` ports of the module, and the nets that an `inout` port or pin
+        // is on. The bits of such a net are on a wire: only cells and instances connect to it.
+        for p in ports.iter().filter(|p| p.dir == PortDir::Inout) {
+            if !inline {
+                let id = self.ir.add_inout(bm, &p.name, p.bit_u32)?;
+                sc.inout_ids.insert((p.name.clone(), p.bit_u32), id);
+            }
+            if let Some(net) = p.net {
+                sc.wire_nets.insert(net.raw());
+            }
+        }
+        for inst in self.ix.insts[dm.index()].clone() {
+            for p in d.pins_of(inst) {
+                let Some(net) = *d.pins.net.get(p.raw()) else {
+                    continue;
+                };
+                let (name, bit) = (d.name(*d.pins.port.get(p.raw())), d.pins.bit_of(p));
+                let inout = match *d.insts.master.get(inst.raw()) {
+                    MasterRef::LibCell(cell) => self.libs.master(cell).pins.iter().any(|q| {
+                        q.name == name
+                            && q.direction == PinDirection::Inout
+                            && !matches!(q.use_, PinUse::Power | PinUse::Ground)
+                    }),
+                    MasterRef::Module(cm) => self
+                        .ports_of(cm)?
+                        .iter()
+                        .any(|q| q.dir == PortDir::Inout && q.name == name && q.bit == bit),
+                };
+                if inout {
+                    sc.wire_nets.insert(net.raw());
+                }
+            }
+        }
+        if self.flatten && !sc.wire_nets.is_empty() {
+            return Err(Diagnostic::new(
+                SYN0541,
+                format!(
+                    "module {}: the import that flattens the hierarchy has no form for the wires of the module",
+                    sc.module
+                ),
+            ));
+        }
+
         for p in ports.iter().filter(|p| p.dir == PortDir::Input) {
             let lit = if inline {
                 let ph = self.placeholder(bm)?;
@@ -819,6 +885,19 @@ impl Imp<'_> {
             } else {
                 self.ir.add_input(bm, &p.name, p.bit_u32)?
             };
+            if let Some(net) = p.net
+                && sc.wire_nets.contains(&net.raw())
+            {
+                return Err(Diagnostic::new(
+                    SYN0540,
+                    format!(
+                        "module {}: the input port {} is on the net {} of a wire",
+                        sc.module,
+                        port_text(&p.name, p.bit),
+                        self.net_text(net)
+                    ),
+                ));
+            }
             if let Some(net) = p.net {
                 let what = format!("input port {}", p.name);
                 self.set_driver(&mut sc, net, Some(lit), what)?;
@@ -891,11 +970,20 @@ impl Imp<'_> {
                         }
                     } else {
                         let callee = self.module(cm)?;
+                        for p in cports.iter().filter(|p| p.dir == PortDir::Inout) {
+                            let key = (p.name.clone(), p.bit);
+                            if let Some(Some(net)) = pinmap.get(&key) {
+                                sc.wire_members
+                                    .push((net.raw(), Member::InstPin(iname.clone(), callee, key)));
+                            }
+                        }
                         let mut outs = Vec::new();
+                        let mut out_keys = Vec::new();
                         let mut ph_of: BTreeMap<(String, Option<i32>), NodeId> = BTreeMap::new();
                         for p in cports.iter().filter(|p| p.dir == PortDir::Output) {
                             let ph = self.placeholder(bm)?;
                             outs.push(ph);
+                            out_keys.push((p.name.clone(), p.bit));
                             ph_of.insert((p.name.clone(), p.bit), ph);
                             if let Some(Some(net)) = pinmap.get(&(p.name.clone(), p.bit)) {
                                 let what = format!(
@@ -920,6 +1008,7 @@ impl Imp<'_> {
                             name: iname,
                             callee,
                             ins,
+                            out_keys,
                             pins: pinmap,
                             outs,
                         });
@@ -945,6 +1034,27 @@ impl Imp<'_> {
                     } else {
                         None
                     };
+                    // Logic never touches a wire: a gate, a flop, a latch, a clock gate, a
+                    // tie or a three-state cell on such a net is tri-state logic.
+                    let logic = element.is_some()
+                        || (!rtl && tie_outputs(master).is_some())
+                        || tri.is_some()
+                        || (!is_seq && !rtl && is_gate_name(&iname));
+                    if logic
+                        && let Some((_, _, Some(net))) = pins
+                            .iter()
+                            .find(|(_, _, n)| n.is_some_and(|n| sc.wire_nets.contains(&n.raw())))
+                    {
+                        return Err(Diagnostic::new(
+                            SYN0540,
+                            format!(
+                                "module {}: instance {iname} (cell {}) is logic on the net {} of a wire",
+                                sc.module,
+                                master.name,
+                                self.net_text(*net)
+                            ),
+                        ));
+                    }
                     if let Some(elem) = element {
                         let shape = self
                             .seq_of(cell)
@@ -1045,8 +1155,28 @@ impl Imp<'_> {
                         let mut outs = Vec::new();
                         for (k, p) in master.pins.iter().enumerate() {
                             let Some(net) = nets[k] else { continue };
+                            let on_wire = sc.wire_nets.contains(&net.raw());
                             match p.direction {
-                                PinDirection::Input => {}
+                                PinDirection::Input => {
+                                    if on_wire {
+                                        // A load: its place among the connected inputs.
+                                        let at = master.pins[..k]
+                                            .iter()
+                                            .enumerate()
+                                            .filter(|(j, q)| {
+                                                q.direction == PinDirection::Input
+                                                    && nets[*j].is_some()
+                                            })
+                                            .count();
+                                        sc.wire_members.push((
+                                            net.raw(),
+                                            Member::Load(
+                                                iname.clone(),
+                                                u32::try_from(at).unwrap_or(u32::MAX),
+                                            ),
+                                        ));
+                                    }
+                                }
                                 PinDirection::Output => {
                                     let ph = self.placeholder(bm)?;
                                     let what = format!("instance {iname} pin {}", p.name);
@@ -1057,7 +1187,16 @@ impl Imp<'_> {
                                 // The supply pins of a cell can be connected; they carry no signal.
                                 PinDirection::Inout | PinDirection::Internal
                                     if matches!(p.use_, PinUse::Power | PinUse::Ground) => {}
-                                PinDirection::Inout | PinDirection::Internal => {
+                                PinDirection::Inout => {
+                                    sc.wire_members.push((
+                                        net.raw(),
+                                        Member::CellPin(
+                                            iname.clone(),
+                                            u16::try_from(k).unwrap_or(u16::MAX),
+                                        ),
+                                    ));
+                                }
+                                PinDirection::Internal => {
                                     return Err(Diagnostic::new(
                                         SYN0525,
                                         format!(
@@ -1153,11 +1292,76 @@ impl Imp<'_> {
                 }
             }
         }
+        self.build_wires(&sc, &ports)?;
         self.active.remove(&dm.raw());
         if !inline && let Some(nets) = self.nets.as_mut() {
             nets.insert(bm.raw(), std::mem::take(&mut sc.known));
         }
         Ok(inlined)
+    }
+
+    /// The wires of a module, one for each net that an `inout` port or pin is on, in net order
+    /// (the order the writer made them): named after the net, with the ports first, then the
+    /// pins in design order, the driver and the loads.
+    fn build_wires(&mut self, sc: &Scope, ports: &[PortRow]) -> Res<()> {
+        use sc_bit::WireMember;
+        for &net in &sc.wire_nets {
+            let n = NetId::new(net);
+            let mut members: Vec<(u8, WireMember)> = Vec::new();
+            for p in ports
+                .iter()
+                .filter(|p| p.dir == PortDir::Inout && p.net == Some(n))
+            {
+                if let Some(id) = sc.inout_ids.get(&(p.name.clone(), p.bit_u32)) {
+                    members.push((0, WireMember::Port(*id)));
+                }
+            }
+            for (_, m) in sc.wire_members.iter().filter(|(k, _)| *k == net) {
+                let lost = |what: &str| {
+                    Diagnostic::new(
+                        SYN0515,
+                        format!("module {}: {what} was not made", sc.module),
+                    )
+                };
+                match m {
+                    Member::CellPin(inst, pin) => {
+                        let cell = *sc.made_cells.get(inst).ok_or_else(|| lost(inst))?;
+                        members.push((1, WireMember::CellPin { cell, pin: *pin }));
+                    }
+                    Member::InstPin(inst, callee, key) => {
+                        let i = *sc.made_insts.get(inst).ok_or_else(|| lost(inst))?;
+                        let bit = u32::try_from(key.1.unwrap_or(0)).unwrap_or(0);
+                        let port = self
+                            .ir
+                            .inouts_of(*callee)
+                            .into_iter()
+                            .find(|x| {
+                                let info = self.ir.port_info(*x);
+                                self.ir.str(info.name) == key.0 && info.bit == bit
+                            })
+                            .ok_or_else(|| lost(&key.0))?;
+                        members.push((1, WireMember::InstPin { inst: i, port }));
+                    }
+                    Member::Load(inst, input) => {
+                        let cell = *sc.made_cells.get(inst).ok_or_else(|| lost(inst))?;
+                        members.push((
+                            3,
+                            WireMember::Load {
+                                cell,
+                                input: *input,
+                            },
+                        ));
+                    }
+                }
+            }
+            if let Some(node) = sc.wire_drive.get(&net) {
+                members.push((2, WireMember::Drive(*node)));
+            }
+            members.sort_by_key(|(rank, _)| *rank);
+            let list: Vec<WireMember> = members.into_iter().map(|(_, m)| m).collect();
+            self.ir.add_wire(sc.bm, &self.net_text(n), &list)?;
+        }
+        Ok(())
     }
 
     /// The pin lit of a connected pin, or `SYN0515` for a pin with no net.
@@ -1279,15 +1483,26 @@ impl Imp<'_> {
                 continue;
             }
             let Some(net) = w.nets[k] else { continue };
-            let l = self.lit_of(sc, net)?;
+            // A load reads its wire; the input of the cell holds the placeholder 0.
+            let l = if sc.wire_nets.contains(&net.raw()) {
+                Lit::FALSE
+            } else {
+                self.lit_of(sc, net)?
+            };
             ins.push((u16::try_from(k).unwrap_or(u16::MAX), l));
         }
         let out_pins: Vec<u16> = w.outs.iter().map(|o| o.0).collect();
         let name = format!("{}{}", sc.prefix, w.name);
-        let (_, lits) = self
+        let (id, lits) = self
             .ir
             .fixed_cell(sc.bm, w.cell, &name, &ins, &out_pins, None)?;
-        for ((_, ph), l) in w.outs.iter().zip(lits) {
+        sc.made_cells.insert(w.name.clone(), id);
+        for ((pin, ph), l) in w.outs.iter().zip(lits) {
+            if let Some(Some(net)) = w.nets.get(usize::from(*pin))
+                && sc.wire_nets.contains(&net.raw())
+            {
+                sc.wire_drive.insert(net.raw(), l.node());
+            }
             self.holders.push((*ph, l));
         }
         Ok(())
@@ -1309,11 +1524,17 @@ impl Imp<'_> {
             };
             lits.push(self.lit_of(sc, *net)?);
         }
-        let (_, outs) = self.ir.inst(sc.bm, w.callee, &w.name, &lits)?;
+        let (id, outs) = self.ir.inst(sc.bm, w.callee, &w.name, &lits)?;
+        sc.made_insts.insert(w.name.clone(), id);
         // The callee has no three-state port (`inst` refuses it), so every output port of
         // the netlist module is an output of the instance.
         debug_assert_eq!(outs.len(), w.outs.len());
-        for (ph, l) in w.outs.iter().zip(outs) {
+        for ((ph, key), l) in w.outs.iter().zip(&w.out_keys).zip(outs) {
+            if let Some(Some(net)) = w.pins.get(key)
+                && sc.wire_nets.contains(&net.raw())
+            {
+                sc.wire_drive.insert(net.raw(), l.node());
+            }
             self.holders.push((*ph, l));
         }
         Ok(())
@@ -1338,7 +1559,16 @@ impl Imp<'_> {
                 continue;
             }
             let Some(&(gi, oi)) = sc.gate_of.get(&n.raw()) else {
-                return Err(if sc.tri_of.contains_key(&n.raw()) {
+                return Err(if sc.wire_nets.contains(&n.raw()) {
+                    Diagnostic::new(
+                        SYN0540,
+                        format!(
+                            "module {}: net {} of a wire is read as a signal",
+                            sc.module,
+                            self.net_text(n)
+                        ),
+                    )
+                } else if sc.tri_of.contains_key(&n.raw()) {
                     Diagnostic::new(
                         SYN0523,
                         format!(

@@ -204,7 +204,6 @@ pub const SYN0517: Code = Code::error("SYN0517");
 /// The netlist has no top module.
 pub const SYN0518: Code = Code::error("SYN0518");
 /// A construct of the netlist that the Bit IR cannot hold.
-pub const SYN0519: Code = Code::error("SYN0519");
 /// A port of the netlist has a negative bit index.
 pub const SYN0520: Code = Code::error("SYN0520");
 /// An instance has a pin that its cell or module lacks.
@@ -243,8 +242,10 @@ pub const SYN0536: Code = Code::note("SYN0536");
 pub const SYN0537: Code = Code::error("SYN0537");
 /// The copies of a gate in a cover are not valid.
 pub const SYN0538: Code = Code::error("SYN0538");
-/// The netlist write does not keep wires.
-pub const SYN0539: Code = Code::error("SYN0539");
+/// A net that an inout port or pin is on is also read or driven by logic.
+pub const SYN0540: Code = Code::error("SYN0540");
+/// The import that flattens the hierarchy cannot keep a wire.
+pub const SYN0541: Code = Code::error("SYN0541");
 /// Register bits that nothing reads were removed from a module.
 pub const SYN0601: Code = Code::note("SYN0601");
 /// The design has no Bit IR to remove unread registers from.
@@ -511,9 +512,14 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "The lowering writes each entry of the attach list of a Word module as one wire for each bit, with the `inout` ports of the module as `inout` port bits. A member has no place in the Bit IR when the callee of an instance failed to lower, when the cell of the library lacks the pin that the `inout` port names (a port `p` of one bit is the pin `p`, or `p[0]`; a port of `w` bits is the pins `p[0]` to `p[w-1]`), or when the instance has no output or input bit of that number. The wire is not dropped: the module fails. The message names the module, the wire and the member. Severity: error.",
     },
     CodeInfo {
-        code: SYN0539,
-        summary: "the netlist write does not keep wires",
-        explanation: "A Bit IR module has `inout` port bits or wires (pad wires that pass through the hierarchy to the pins of cells), and the mapped netlist has no form for them yet, so writing it would lose them. The write is refused before anything is written, and nothing is dropped. The message names the module and the counts. Severity: error.",
+        code: SYN0540,
+        summary: "a net with inout pins is read or driven by logic",
+        explanation: "The netlist has a net that an `inout` port or the `inout` pin of a cell or instance is on (a wire), and something other than the connections of a wire is on it: a gate, a flop, a latch, a clock gate, a tie or a three-state cell, an input port of a module that is instantiated, an output port that reads it, or a read of it as a signal. A wire carries no value in the Bit IR: it joins `inout` pins, at most one output pin of a cell or instance that drives it, and input pins of cells that read it (loads). Anything else is tri-state logic, which the Bit IR does not hold. The message names the module, the cell or net. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN0541,
+        summary: "the flat import cannot keep a wire",
+        explanation: "The import of a netlist that joins the hierarchy into one module (`flatten`) found a module with an `inout` port or a net with `inout` pins. The flat import has no form for the wires of the modules between, so it refuses the module before reading it. Import without flattening, or use the flat copy of the Bit IR (`SYN1011` for what it cannot keep). The message names the module. Severity: error.",
     },
     CodeInfo {
         code: SYN0113,
@@ -849,11 +855,6 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN0518,
         summary: "the netlist has no top module",
         explanation: "The import starts at the top module of the design, and the design has none: it has no module, or several modules that no other module instantiates, so the top was left unset (`SYN0513`). The import does not guess one. The message names the modules that nothing instantiates. The pass that wrote the netlist fails. Severity: error.",
-    },
-    CodeInfo {
-        code: SYN0519,
-        summary: "a port of the netlist is an inout port",
-        explanation: "The netlist has an inout port. The import reads a netlist into a Bit IR whose wires come from the netlist, and the netlist has no form for a wire yet, so the netlist is not imported. The message names the module and the port. The pass that wrote the netlist fails. Severity: error.",
     },
     CodeInfo {
         code: SYN0520,
