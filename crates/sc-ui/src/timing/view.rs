@@ -314,12 +314,19 @@ fn filters(ui: &mut Ui, c: &mut Connected) {
                 1 => &mut c.timing.edit.through,
                 _ => &mut c.timing.edit.to,
             };
-            let r = ui.add(
-                egui::TextEdit::singleline(text)
-                    .font(mono(11.0))
-                    .hint_text("pin name")
-                    .desired_width(150.0),
-            );
+            let r = kit::field::text_field(
+                ui,
+                ui.make_persistent_id(("timing-filter", which)),
+                text,
+                &kit::field::Field {
+                    width: 150.0,
+                    height: kit::field::SMALL_HEIGHT,
+                    size: 11.0,
+                    hint: "pin name",
+                    ..kit::field::Field::default()
+                },
+            )
+            .edit;
             if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                 apply = true;
             }

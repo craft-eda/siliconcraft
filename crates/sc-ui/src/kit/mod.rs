@@ -6,6 +6,7 @@
 //! - `chip`: the state chip and the panel header.
 //! - `status_bar`: the status bar with its fixed slots.
 //! - `controls`: switch, segmented control, swatch, legend chip, tooltip.
+//! - `field`: the one text field (every text field of the app is it).
 //! - `highlight`: text with the characters of a match marked.
 //! - `hud`: the layout of the HUD over the canvas, the legend of a scale and the scale bar.
 //! - `axis`: round steps, ticks and the text of a time.
@@ -27,6 +28,7 @@ pub mod bars;
 pub mod chart;
 pub mod chip;
 pub mod controls;
+pub mod field;
 pub mod highlight;
 pub mod hud;
 pub mod layers;

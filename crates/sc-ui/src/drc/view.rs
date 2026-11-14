@@ -322,15 +322,21 @@ fn filter_bar(ui: &mut Ui, c: &mut Connected) {
 /// one picked from the offers filters the list by it.
 fn owner_field(ui: &mut Ui, c: &mut Connected) {
     let t = tokens(ui.ctx());
-    let resp = ui.add_sized(
-        Vec2::new(220.0, 20.0),
-        egui::TextEdit::singleline(&mut c.drc.owner_text)
-            .hint_text("net or instance")
-            .font(mono(11.0)),
-    );
-    // The filter icon before the field (the layout runs right to left).
-    let (icon, _) = ui.allocate_exact_size(Vec2::splat(12.0), Sense::hover());
-    sc_craft_adapter::icons::paint(ui, "funnel", icon, t.icon);
+    let id = ui.make_persistent_id("drc-owner");
+    let resp = kit::field::text_field(
+        ui,
+        id,
+        &mut c.drc.owner_text,
+        &kit::field::Field {
+            width: 220.0,
+            height: kit::field::SMALL_HEIGHT,
+            size: 11.0,
+            hint: "net or instance",
+            icon: Some("funnel"),
+            ..kit::field::Field::default()
+        },
+    )
+    .edit;
     let mut picked: Option<Hit> = None;
     let text = c.drc.owner_text.trim().to_owned();
     if !text.is_empty() && c.drc.hits.0 == text && !c.drc.hits.1.is_empty() {

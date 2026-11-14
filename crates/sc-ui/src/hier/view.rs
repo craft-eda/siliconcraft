@@ -203,28 +203,22 @@ fn colour_bar(ui: &mut Ui, h: &mut Hier) {
         });
 }
 
-/// A small number field in the data font on the input colour.
+/// A small number field: the kit field, the number centred.
 pub fn number_field(ui: &mut Ui, id: &str, text: &mut String) -> egui::Response {
-    let t = tokens(ui.ctx());
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(34.0, 20.0), egui::Sense::hover());
-    let focused = ui.memory(|m| m.has_focus(ui.scope_id().with(id)));
-    ui.painter().rect(
-        rect,
-        egui::CornerRadius::same(4),
-        t.input,
-        egui::Stroke::new(1.0, if focused { t.accent } else { t.input_border }),
-        egui::StrokeKind::Inside,
-    );
-    let mut child =
-        ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(Vec2::new(4.0, 0.0))));
-    child.add(
-        egui::TextEdit::singleline(text)
-            .id(ui.scope_id().with(id))
-            .font(mono(11.0))
-            .frame(egui::Frame::NONE)
-            .align(egui::Align2::CENTER_CENTER)
-            .desired_width(26.0),
+    let id = ui.scope_id().with(id);
+    kit::field::text_field(
+        ui,
+        id,
+        text,
+        &kit::field::Field {
+            width: 34.0,
+            height: kit::field::SMALL_HEIGHT,
+            size: 11.0,
+            centred: true,
+            ..kit::field::Field::default()
+        },
     )
+    .edit
 }
 
 /// The filter bar: the filter field, Sort with Name and Area, and the count.
@@ -265,27 +259,59 @@ fn tree(ui: &mut Ui, h: &mut Hier, height: f32) {
     let selection: std::collections::BTreeSet<u32> = h.colours.selection.iter().copied().collect();
     let needle = h.needle();
     let sort_area = h.sort == Sort::Area;
-    // The columns shrink by rule: below 340 points the Macros column goes, below 300 the Area
-    // column too. The name column keeps the rest.
-    let avail = ui.available_width();
-    let kinds: Vec<usize> = (0..6)
-        .filter(|k| !(*k == 3 && avail < 420.0 || *k == 4 && avail < 300.0))
-        .collect();
-    let all_cols = [
+    // Every column is shown. The number columns are as wide as the widest value of the loaded
+    // rows (and their title), so no number is cut; the name column takes the rest.
+    let cw = ui
+        .painter()
+        .layout_no_wrap("0".to_owned(), mono(11.0), t.text)
+        .size()
+        .x;
+    let share_cw = ui
+        .painter()
+        .layout_no_wrap("0".to_owned(), mono(10.5), t.text)
+        .size()
+        .x;
+    // A right-aligned column holds its text, the pad at its right and a point of the side
+    // bearing of the last glyph.
+    let pad = kit::table::RIGHT_PAD + 2.0;
+    let title = |s: &str, sorted: bool| {
+        ui.painter()
+            .layout_no_wrap(s.to_owned(), egui::FontId::proportional(11.5), t.text)
+            .size()
+            .x
+            + pad
+            + if sorted {
+                8.0 + ui.spacing().item_spacing.x
+            } else {
+                0.0
+            }
+    };
+    let chars = h.number_chars();
+    #[allow(clippy::cast_precision_loss, reason = "a few characters")]
+    let num = |n: usize| n as f32 * cw + pad;
+    #[allow(clippy::cast_precision_loss, reason = "a few characters")]
+    let pct_w = chars[3] as f32 * share_cw + ui.spacing().item_spacing.x + kit::tree::SHARE_W + pad;
+    let widths = [
+        num(chars[0]).max(title("Cells", false)),
+        num(chars[1]).max(title("Macros", false)),
+        num(chars[2]).max(title("Area µm²", sort_area)),
+        pct_w.max(title("%", false)),
+    ];
+    let kinds: Vec<usize> = (0..6).collect();
+    let cols: Vec<Col> = vec![
         Col::new("", Width::Fixed(22.0)),
         {
             let c = Col::new("Instance · module", Width::Rest);
             if sort_area { c } else { c.sorted() }
         },
-        Col::new("Cells", Width::Fixed(46.0)).right(),
-        Col::new("Macros", Width::Fixed(46.0)).right(),
+        Col::new("Cells", Width::Fixed(widths[0])).right(),
+        Col::new("Macros", Width::Fixed(widths[1])).right(),
         {
-            let c = Col::new("Area µm²", Width::Fixed(60.0)).right();
+            let c = Col::new("Area µm²", Width::Fixed(widths[2])).right();
             if sort_area { c.sorted() } else { c }
         },
-        Col::new("%", Width::Fixed(40.0)).right(),
+        Col::new("%", Width::Fixed(widths[3])).right(),
     ];
-    let cols: Vec<Col> = kinds.iter().map(|k| all_cols[*k].clone()).collect();
     let mut acts = Acts::default();
     let is_sel = |i: usize| match rows.get(i) {
         Some(TreeRow::Node { id, .. }) => selection.contains(id),
@@ -309,6 +335,8 @@ fn tree(ui: &mut Ui, h: &mut Hier, height: f32) {
                         multi: Some(&is_sel),
                         hover_tint: true,
                         fixed_columns: true,
+                        // The number columns carry their padding, as the cells of the mockup.
+                        column_gap: Some(2.0),
                         ..Opts::default()
                     },
                     |i, col, ui| {
@@ -360,6 +388,8 @@ fn tree(ui: &mut Ui, h: &mut Hier, height: f32) {
                                         }
                                     }
                                     1 => {
+                                        // Guides, twist and name touch, as in the mockup.
+                                        ui.spacing_mut().item_spacing.x = 0.0;
                                         kit::tree::guides(ui, *depth);
                                         let tw = kit::tree::twist(
                                             ui,
@@ -379,45 +409,62 @@ fn tree(ui: &mut Ui, h: &mut Hier, height: f32) {
                                         } else {
                                             t.text
                                         };
-                                        let job = marked(
+                                        // One line, "instance  module": the module is cut
+                                        // first, at its end; then the instance in its middle,
+                                        // keeping its leaf.
+                                        let measure = |s: &str, f: &egui::FontId| {
+                                            ui.painter()
+                                                .layout_no_wrap(s.to_owned(), f.clone(), ink)
+                                                .size()
+                                                .x
+                                        };
+                                        let (name_font, module_font) =
+                                            (mono(11.0), egui::FontId::proportional(11.5));
+                                        let (name, module) = fit_instance(
                                             &n.name,
+                                            &n.module,
+                                            ui.available_width() - 2.0,
+                                            &|s| measure(s, &name_font),
+                                            measure("  ", &name_font),
+                                            &|s| measure(s, &module_font),
+                                        );
+                                        let mut job = marked(
+                                            &name,
                                             needle.as_deref(),
-                                            &mono(11.0),
+                                            &name_font,
                                             ink,
                                             t.text_strong,
                                             t.accent,
                                         );
-                                        let mut job = job;
-                                        let tail = marked(
-                                            &n.module,
-                                            needle.as_deref(),
-                                            &egui::FontId::proportional(11.5),
-                                            t.text_dim,
-                                            t.text,
-                                            t.accent,
-                                        );
-                                        // One line, "instance  module": the name takes what it
-                                        // needs and the module the rest, cut at the end.
-                                        job.append(
-                                            "  ",
-                                            0.0,
-                                            TextFormat::simple(mono(11.0), t.text_dim),
-                                        );
-                                        for sec in &tail.sections {
-                                            job.append(
-                                                &tail.text
-                                                    [sec.byte_range.start.0..sec.byte_range.end.0],
-                                                0.0,
-                                                sec.format.clone(),
+                                        if let Some(module) = module {
+                                            let tail = marked(
+                                                &module,
+                                                needle.as_deref(),
+                                                &module_font,
+                                                t.text_dim,
+                                                t.text,
+                                                t.accent,
                                             );
+                                            job.append(
+                                                "  ",
+                                                0.0,
+                                                TextFormat::simple(name_font.clone(), t.text_dim),
+                                            );
+                                            for sec in &tail.sections {
+                                                job.append(
+                                                    &tail.text[sec.byte_range.start.0
+                                                        ..sec.byte_range.end.0],
+                                                    0.0,
+                                                    sec.format.clone(),
+                                                );
+                                            }
                                         }
-                                        ui.add(egui::Label::new(job).truncate()).on_hover_text(
-                                            if n.path.is_empty() {
+                                        ui.add(egui::Label::new(job).selectable(false))
+                                            .on_hover_text(if n.path.is_empty() {
                                                 n.name.clone()
                                             } else {
                                                 n.path.clone()
-                                            },
-                                        );
+                                            });
                                     }
                                     2 => ui_num(ui, &group(n.cells), dim_of(*matched, &t)),
                                     3 => {
@@ -553,6 +600,70 @@ fn tree(ui: &mut Ui, h: &mut Hier, height: f32) {
 
 fn dim_of(matched: bool, t: &sc_craft_adapter::theme::Tokens) -> Color32 {
     if matched { t.text } else { t.text_dim }
+}
+
+/// The instance name and the module of a tree row in `width`: both whole when they fit; else the
+/// module cut at its end (at least one character before the ellipsis); else the module left out
+/// and the name cut in its middle, keeping its leaf (the part after the last `.`) and as much of
+/// its start as fits (`gen_cache_wt…i_cache_subsystem`). `gap` is the width of the space between.
+#[must_use]
+pub fn fit_instance(
+    name: &str,
+    module: &str,
+    width: f32,
+    measure_name: &dyn Fn(&str) -> f32,
+    gap: f32,
+    measure_module: &dyn Fn(&str) -> f32,
+) -> (String, Option<String>) {
+    let name_w = measure_name(name);
+    if name_w + gap + measure_module(module) <= width {
+        return (name.to_owned(), Some(module.to_owned()));
+    }
+    let chars: Vec<(usize, char)> = module.char_indices().collect();
+    for k in (1..chars.len()).rev() {
+        let cut = format!("{}…", &module[..chars[k].0]);
+        if name_w + gap + measure_module(&cut) <= width {
+            return (name.to_owned(), Some(cut));
+        }
+    }
+    if name_w <= width {
+        return (name.to_owned(), None);
+    }
+    (middle_cut(name, width, measure_name), None)
+}
+
+/// `name` cut in its middle to `width`: its leaf (after the last `.`, else its second half) kept
+/// whole when it fits with the ellipsis, and as much of its start before the ellipsis as fits.
+#[must_use]
+pub fn middle_cut(name: &str, width: f32, measure: &dyn Fn(&str) -> f32) -> String {
+    let chars: Vec<(usize, char)> = name.char_indices().collect();
+    let leaf_at = name
+        .rfind('.')
+        .map_or_else(|| chars.get(chars.len() / 2).map_or(0, |c| c.0), |i| i + 1);
+    let leaf = &name[leaf_at..];
+    let tail = format!("…{leaf}");
+    if measure(&tail) > width {
+        // Not even the leaf: its end.
+        for (i, _) in leaf.char_indices() {
+            let t = format!("…{}", &leaf[i..]);
+            if measure(&t) <= width {
+                return t;
+            }
+        }
+        return "…".to_owned();
+    }
+    let mut best = tail;
+    for &(i, _) in chars.iter().skip(1) {
+        if i >= leaf_at {
+            break;
+        }
+        let t = format!("{}…{leaf}", &name[..i]);
+        if measure(&t) > width {
+            break;
+        }
+        best = t;
+    }
+    best
 }
 
 fn ui_num(ui: &mut Ui, text: &str, color: Color32) {
@@ -1213,10 +1324,14 @@ mod tests {
                 .iter()
                 .find(|k| k.0.len() < 14)
                 .map_or(("", ""), |k| (k.0, k.1));
+            // With every column shown the module is cut before the name: the name is whole, and
+            // what is shown of the module is its start.
             let line = format!("{name}  {module}");
             assert!(
-                painted.iter().any(|(t, _)| *t == line),
-                "{top}: `{line}` is cut or missing: {painted:?}"
+                painted.iter().any(|(t, _)| *t == line
+                    || t.strip_suffix('…')
+                        .is_some_and(|cut| line.starts_with(cut) && cut.len() > name.len() + 2)),
+                "{top}: `{name}` with its module is cut or missing: {painted:?}"
             );
             assert!(width <= 400.5, "{top}: the dock is {width} wide");
             assert!(height <= 700.5, "{top}: the dock is {height} high");
@@ -1225,5 +1340,212 @@ mod tests {
                 "{top}: the top and its children are rows"
             );
         }
+    }
+
+    /// The texts of a frame with the rectangle of their glyphs and their clip.
+    fn painted_rects(
+        shape: &egui::Shape,
+        clip: egui::Rect,
+        out: &mut Vec<(String, egui::Rect, egui::Rect)>,
+    ) {
+        match shape {
+            egui::Shape::Text(t) => {
+                let shown: String = t.galley.rows.iter().map(|r| r.text()).collect();
+                out.push((shown, t.galley.mesh_bounds.translate(t.pos.to_vec2()), clip));
+            }
+            egui::Shape::Vec(v) => v.iter().for_each(|s| painted_rects(s, clip, out)),
+            _ => {}
+        }
+    }
+
+    /// The tree of CVA6 at depth 1 in the dock of 400 points: all six columns, no number cut by
+    /// its column, the instance name cut in its middle with its leaf kept, the module cut first.
+    #[test]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "the rows of a real design as data, one frame loop"
+    )]
+    fn the_tree_at_400_points_shows_every_column_and_cuts_no_number() {
+        // Name, module, cells, macros, area in square microns, share (CVA6, depth 1).
+        let kids: [(&str, &str, u64, u64, f64, f64); 10] = [
+            (
+                "gen_cache_wt.i_cache_subsystem",
+                "wt_cache_subsystem",
+                32_097,
+                36,
+                12_198_734.0,
+                83.5,
+            ),
+            ("ex_stage_i", "ex_stage", 148_407, 0, 997_040.0, 6.8),
+            ("issue_stage_i", "issue_stage", 65_769, 0, 499_230.0, 3.4),
+            ("csr_regfile_i", "csr_regfile", 29_388, 0, 210_851.0, 1.4),
+            ("i_frontend", "frontend", 19_049, 0, 187_206.0, 1.3),
+            (
+                "gen_perf_counter.perf_counters_i",
+                "perf_counters",
+                3_498,
+                0,
+                28_450.0,
+                0.2,
+            ),
+            ("id_stage_i", "id_stage", 3_227, 0, 22_934.0, 0.2),
+            ("controller_i", "controller", 850, 0, 6_754.0, 0.0),
+            ("commit_stage_i", "commit_stage", 673, 0, 3_966.0, 0.0),
+            ("i_cva6_rvfi_probes", "cva6_rvfi_probes", 3, 0, 18.0, 0.0),
+        ];
+        let node = |id: u32,
+                    name: &str,
+                    module: &str,
+                    parent,
+                    depth,
+                    children,
+                    cells,
+                    macros,
+                    area,
+                    share| Node {
+            id,
+            name: name.to_owned(),
+            module: module.to_owned(),
+            depth,
+            parent,
+            children,
+            cells,
+            macros,
+            area,
+            share,
+            levels: 11,
+            ..Node::default()
+        };
+        let ctx = egui::Context::default();
+        sc_craft_adapter::theme::install_fonts(&ctx);
+        sc_craft_adapter::icons::install(&ctx);
+        let mut h = Hier::new("c1");
+        let asks = h.tick(0.0);
+        h.apply(
+            0.1,
+            "c1",
+            Answer {
+                ask: asks[0].clone(),
+                reply: Reply::Top(Box::new(node(
+                    0,
+                    "cva6",
+                    "cva6",
+                    None,
+                    0,
+                    10,
+                    559_656,
+                    36,
+                    14_610_612.0,
+                    100.0,
+                ))),
+            },
+        );
+        h.tick(1.0);
+        h.apply(
+            1.1,
+            "c1",
+            Answer {
+                ask: Ask::Children {
+                    cid: "c1".into(),
+                    node: 0,
+                    sort: Sort::Area,
+                    after: 0,
+                },
+                reply: Reply::Children(
+                    kids.iter()
+                        .enumerate()
+                        .map(|(i, k)| {
+                            node(i as u32 + 1, k.0, k.1, Some(0), 1, 2, k.2, k.3, k.4, k.5)
+                        })
+                        .collect(),
+                    None,
+                ),
+            },
+        );
+        let mut painted = Vec::new();
+        for frame in 0..3 {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        Pos2::ZERO,
+                        Vec2::new(400.0, 700.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    dock(ui, &mut h, 2.0 + f64::from(frame));
+                },
+            );
+            painted.clear();
+            for clipped in &out.shapes {
+                painted_rects(&clipped.shape, clipped.clip_rect, &mut painted);
+            }
+            out.textures_delta.clear();
+        }
+        let whole = |text: &str| {
+            let (_, r, clip) = painted
+                .iter()
+                .find(|(t, ..)| t == text)
+                .unwrap_or_else(|| panic!("`{text}` is not painted whole: {painted:?}"));
+            assert!(
+                clip.contains_rect(*r) && r.right() <= 400.5,
+                "`{text}` is cut: glyphs {r:?}, clip {clip:?}"
+            );
+        };
+        for title in ["Cells", "Macros", "Area µm²", "%"] {
+            whole(title);
+        }
+        whole(&group(559_656));
+        whole(&group(14_610_612));
+        for k in &kids {
+            whole(&group(k.2));
+            #[allow(
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                reason = "test areas"
+            )]
+            whole(&group(k.4 as u64));
+            whole(&kit::tree::share_text(k.5));
+        }
+        whole(&group(36));
+        // The long name keeps its start and its leaf, cut in the middle, in its column.
+        let cut = painted
+            .iter()
+            .find(|(t, ..)| t.contains("i_cache_subsystem"))
+            .unwrap_or_else(|| panic!("the leaf is kept: {painted:?}"));
+        let (head, leaf) = cut.0.split_once('…').expect("a cut in the middle");
+        assert_eq!(leaf, "i_cache_subsystem", "the leaf is whole");
+        assert!(kids[0].0.starts_with(head), "{:?}", cut.0);
+        assert!(cut.2.contains_rect(cut.1), "{cut:?} is cut by its column");
+    }
+
+    #[test]
+    fn the_module_is_cut_before_the_instance_and_the_instance_keeps_its_leaf() {
+        // One unit per character.
+        let m = |s: &str| s.chars().count() as f32;
+        let (n, md) = fit_instance("ex_stage_i", "ex_stage", 30.0, &m, 2.0, &m);
+        assert_eq!(
+            (n.as_str(), md.as_deref()),
+            ("ex_stage_i", Some("ex_stage"))
+        );
+        let (n, md) = fit_instance("ex_stage_i", "ex_stage", 17.0, &m, 2.0, &m);
+        assert_eq!((n.as_str(), md.as_deref()), ("ex_stage_i", Some("ex_s…")));
+        let (n, md) = fit_instance("ex_stage_i", "ex_stage", 11.0, &m, 2.0, &m);
+        assert_eq!((n.as_str(), md), ("ex_stage_i", None));
+        let long = "gen_cache_wt.i_cache_subsystem";
+        let (n, md) = fit_instance(long, "wt_cache_subsystem", 30.0, &m, 2.0, &m);
+        assert_eq!(
+            (n.as_str(), md),
+            (long, None),
+            "the name fits, the module goes"
+        );
+        let (n, md) = fit_instance(long, "wt_cache_subsystem", 29.0, &m, 2.0, &m);
+        assert_eq!((n.as_str(), md), ("gen_cache_w…i_cache_subsystem", None));
+        let (n, _) = fit_instance(long, "x", 22.0, &m, 2.0, &m);
+        assert_eq!(n, "gen_…i_cache_subsystem");
+        assert_eq!(
+            middle_cut("gen_cache_wt.i_cache_subsystem", 10.0, &m),
+            "…subsystem"
+        );
     }
 }

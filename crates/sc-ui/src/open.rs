@@ -6,10 +6,15 @@ use crate::model::{Model, OpenForm};
 
 fn text_row(ui: &mut egui::Ui, label: &str, value: &mut String, hint: &str) {
     ui.label(label);
-    ui.add(
-        egui::TextEdit::singleline(value)
-            .hint_text(hint)
-            .desired_width(360.0),
+    crate::kit::field::text_field(
+        ui,
+        ui.make_persistent_id(("open-form", label)),
+        value,
+        &crate::kit::field::Field {
+            width: 360.0,
+            hint,
+            ..crate::kit::field::Field::default()
+        },
     );
     ui.end_row();
 }

@@ -75,6 +75,9 @@ pub const DENSE_ROW_HEIGHT: f32 = 18.0;
 
 /// The least width a column can be dragged to.
 pub const MIN_COLUMN: f32 = 24.0;
+/// The space between the right edge of a right-aligned column and its text, so the last glyph is
+/// never cut by the column.
+pub const RIGHT_PAD: f32 = 4.0;
 
 /// What a table does besides showing rows.
 #[derive(Clone, Copy, Default)]
@@ -102,6 +105,9 @@ pub struct Opts<'a> {
     pub hover_tint: bool,
     /// The columns have fixed widths: no resize handles, so no vertical rules.
     pub fixed_columns: bool,
+    /// The space between two columns (a tree whose columns carry their own padding); `None`: the
+    /// item spacing. The cells keep the item spacing for what they hold.
+    pub column_gap: Option<f32>,
 }
 
 /// The fill of the selected row of every table: a tint of the text colour, no accent.
@@ -160,6 +166,10 @@ pub fn table_with(
     let t = tokens(ui.ctx());
     let mut out = Out::default();
     let spacing = ui.spacing().item_spacing.y;
+    let inner_gap = ui.spacing().item_spacing.x;
+    if let Some(g) = opts.column_gap {
+        ui.spacing_mut().item_spacing.x = g;
+    }
     let mut builder = TableBuilder::new(ui)
         .id_salt(id)
         .striped(false)
@@ -179,6 +189,9 @@ pub fn table_with(
     }
     for c in cols {
         builder = builder.column(match c.width {
+            // Fixed columns take their width each frame (a width from the content changes with
+            // it); resizable ones start at it and keep what the user drags.
+            Width::Fixed(w) if opts.fixed_columns => Column::exact(w).clip(true),
             Width::Fixed(w) => Column::initial(w).at_least(MIN_COLUMN.min(w)).clip(true),
             Width::Rest => Column::remainder().at_least(MIN_COLUMN).clip(true),
         });
@@ -195,6 +208,9 @@ pub fn table_with(
                             Layout::left_to_right(Align::Center)
                         };
                         ui.with_layout(layout, |ui| {
+                            if c.right {
+                                ui.add_space(RIGHT_PAD);
+                            }
                             if c.sorted {
                                 sort_marker(ui, t.text_dim);
                             }
@@ -218,6 +234,7 @@ pub fn table_with(
                 for (ci, col) in cols.iter().enumerate() {
                     let right = col.right;
                     row.col(|ui| {
+                        ui.spacing_mut().item_spacing.x = inner_gap;
                         // A row is a click target: its text is not selectable.
                         ui.style_mut().interaction.selectable_labels = false;
                         // The shading of the row is behind each of its cells, whole cell and the
@@ -247,6 +264,7 @@ pub fn table_with(
                         }
                         if right {
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                ui.add_space(RIGHT_PAD);
                                 cell(i, ci, ui);
                             });
                         } else {

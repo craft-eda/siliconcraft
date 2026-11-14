@@ -31,10 +31,6 @@ fn count_text(n: usize, noun: &str) -> String {
     format!("{n} {noun}{}", if n == 1 { "" } else { "s" })
 }
 
-fn singleline(text: &mut String) -> egui::TextEdit<'_> {
-    egui::TextEdit::singleline(text).align(egui::Align2::LEFT_CENTER)
-}
-
 impl PanelContent<Panel> for Panels<'_> {
     fn logical_label(&self, panel: &Panel) -> String {
         if *panel != Panel::Canvas {
@@ -535,11 +531,18 @@ fn console(ui: &mut egui::Ui, c: &mut Connected, presets: &crate::layers::SavedP
             }
         });
     ui.horizontal(|ui| {
-        let r = ui.add(
-            singleline(&mut c.console)
-                .hint_text("command-id {\"param\": 1}, undo, redo, cancel, layers.preset(\"name\")")
-                .desired_width(ui.available_width() - 110.0),
-        );
+        let width = ui.available_width() - 110.0;
+        let r = kit::field::text_field(
+            ui,
+            ui.make_persistent_id("console-line"),
+            &mut c.console,
+            &kit::field::Field {
+                width,
+                hint: "command-id {\"param\": 1}, undo, redo, cancel, layers.preset(\"name\")",
+                ..kit::field::Field::default()
+            },
+        )
+        .edit;
         // The forms of the Layers tab run in the window: they do not need a live server.
         let local = crate::layers::is_layers_line(&c.console);
         let run = ui

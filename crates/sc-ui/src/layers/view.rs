@@ -169,7 +169,7 @@ fn draw_sw(ui: &mut Ui, cell: Rect, side: f32, sw: &Sw) {
         }
         Sw::Ctl(s) => {
             let r = Rect::from_center_size(cell.center(), s.size());
-            ui.put(r, |ui: &mut Ui| controls::swatch(ui, s));
+            kl::in_cell(ui, r, |ui: &mut Ui| controls::swatch(ui, s));
         }
     }
 }
@@ -313,10 +313,6 @@ impl Frame<'_> {
         for r in &hier.colours.colours {
             let idx = self.next();
             let rect = kl::row(ui, kl::ROW, idx, false);
-            if ui.rect_contains_pointer(rect) {
-                ui.painter()
-                    .rect_filled(rect, 0.0, t.hover.gamma_multiply(0.7));
-            }
             let c = kl::cells(rect, self.wide, 0.0);
             let id = ui.scope_id().with(("hier", r.node));
             let state = if r.hidden { Vis::Off } else { Vis::On };
@@ -466,10 +462,6 @@ impl Frame<'_> {
         let h = if it.cut { kl::ROW_CUT } else { kl::ROW };
         let idx = self.next();
         let rect = kl::row(ui, h, idx, self.st.cur.as_deref() == Some(it.id.as_str()));
-        if ui.rect_contains_pointer(rect) {
-            ui.painter()
-                .rect_filled(rect, 0.0, t.hover.gamma_multiply(0.7));
-        }
         let drawn = self.st.drawn(it);
         let load_w = if !self.wide && it.load.is_some() {
             kl::LOAD_W
@@ -1061,12 +1053,18 @@ fn save_chip(ui: &mut Ui, acts: &mut Vec<Act>) {
             }
         }
         Some(text) => {
-            let r = ui.add(
-                egui::TextEdit::singleline(text)
-                    .desired_width(110.0)
-                    .hint_text("Name")
-                    .font(mono(11.5)),
-            );
+            let r = crate::kit::field::text_field(
+                ui,
+                key.with("field"),
+                text,
+                &crate::kit::field::Field {
+                    width: 110.0,
+                    size: 11.5,
+                    hint: "Name",
+                    ..crate::kit::field::Field::default()
+                },
+            )
+            .edit;
             r.request_focus();
             let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
             let esc = ui.input(|i| i.key_pressed(egui::Key::Escape));
@@ -1628,6 +1626,180 @@ mod hier_rows {
                 .expect("label");
             if width < 330.0 {
                 assert!(seg.2 > label.2, "the control is under its label at {width}");
+            }
+        }
+    }
+
+    /// The shapes of `s` with their clip, nested lists flattened.
+    fn flat(s: &egui::Shape, clip: Rect, out: &mut Vec<(egui::Shape, Rect)>) {
+        match s {
+            egui::Shape::Vec(v) => v.iter().for_each(|x| flat(x, clip, out)),
+            other => out.push((other.clone(), clip)),
+        }
+    }
+
+    /// The shapes of the group drawn at `density` with the pointer at `pointer`, in paint order,
+    /// each with its clip rectangle.
+    fn shapes_at(h: &Hier, density: f32, pointer: Pos2) -> (Vec<(egui::Shape, Rect)>, f32) {
+        let ctx = egui::Context::default();
+        sc_craft_adapter::theme::install_fonts(&ctx);
+        sc_craft_adapter::icons::install(&ctx);
+        ctx.set_pixels_per_point(density);
+        let st = LayerState::new(&super::super::Inputs {
+            tech: Vec::new(),
+            place: Vec::new(),
+        });
+        let mut acts = Vec::new();
+        let mut shapes = Vec::new();
+        let mut pitch = kl::ROW;
+        for _ in 0..3 {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 600.0))),
+                    events: vec![egui::Event::PointerMoved(pointer)],
+                    ..Default::default()
+                },
+                |ui| {
+                    let look = Look {
+                        style: sc_render::style_for(ui.ctx()),
+                        overlay: crate::view_style::overlay_style(ui.ctx()),
+                    };
+                    let mut f = Frame {
+                        st: &st,
+                        hier: h,
+                        hues: crate::hier::view::hues(ui.ctx()),
+                        look: &look,
+                        terms: &[],
+                        wide: false,
+                        acts: &mut acts,
+                        idx: 0,
+                    };
+                    // As in the panel: a head above the list, then the list in a scroll area
+                    // with no space between the rows.
+                    ui.allocate_exact_size(Vec2::new(10.0, 37.3), egui::Sense::hover());
+                    egui::ScrollArea::vertical()
+                        .id_salt("layers-list")
+                        .max_height(400.0)
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            ui.spacing_mut().item_spacing = Vec2::ZERO;
+                            pitch = kl::ROW;
+                            f.hierarchy(ui);
+                        });
+                },
+            );
+            shapes.clear();
+            for c in &out.shapes {
+                flat(&c.shape, c.clip_rect, &mut shapes);
+            }
+            out.textures_delta.clear();
+        }
+        (shapes, pitch)
+    }
+
+    /// The low part of the glyphs of a row (an underscore, the tail of a g) is inside the row and
+    /// its clip, and no fill is painted over it: the hover and the zebra are under the text. At
+    /// density 1 and 2, the pointer on the row and off it.
+    #[test]
+    fn the_whole_glyphs_of_a_row_stay_visible_under_the_hover() {
+        let mut h = Hier::new("c");
+        let row = |node, path: &str, slot, cells| ColourRow {
+            node,
+            name: path.rsplit('/').next().unwrap().to_owned(),
+            path: path.to_owned(),
+            slot,
+            cells,
+            ..ColourRow::default()
+        };
+        h.apply(
+            0.0,
+            "c",
+            Answer {
+                ask: Ask::Colour {
+                    cid: "c".into(),
+                    params: serde_json::json!({}),
+                },
+                reply: Reply::Colour(ColourWire {
+                    version: 1,
+                    digest: "d".into(),
+                    colours: vec![
+                        row(1, "commit_stage_i", 0, 673),
+                        row(2, "csr_regfile_i", 1, 29_388),
+                        row(3, "gen_cache_wt_g", 2, 32_097),
+                    ],
+                    colours_total: 3,
+                    ..ColourWire::default()
+                }),
+            },
+        );
+        let glyphs_of =
+            |t: &egui::epaint::TextShape| t.galley.mesh_bounds.translate(t.pos.to_vec2());
+        let low = |t: &egui::epaint::TextShape| {
+            t.galley.job.text.contains('_') || t.galley.job.text.contains('g')
+        };
+        for density in [1.0_f32, 2.0] {
+            // The names, with the pointer away.
+            let (idle, _) = shapes_at(&h, density, Pos2::new(-10.0, -10.0));
+            let names: Vec<Rect> = idle
+                .iter()
+                .filter_map(|(s, _)| match s {
+                    egui::Shape::Text(t) if low(t) && t.galley.job.text.contains("_i") => {
+                        Some(glyphs_of(t))
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert!(names.len() >= 2, "the names are drawn: {names:?}");
+            for name in names {
+                let pointer = Pos2::new(200.0, name.center().y);
+                let (shapes, _) = shapes_at(&h, density, pointer);
+                // The row under the pointer: the fills painted there of the height of a row.
+                let fills: Vec<(usize, Rect)> = shapes
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, (s, _))| match s {
+                        egui::Shape::Rect(r)
+                            if r.fill.a() > 0
+                                && (r.rect.height() - kl::ROW).abs() < 0.01
+                                && r.rect.contains(pointer) =>
+                        {
+                            Some((i, r.rect))
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                let what = format!("the row at {} at density {density}", pointer.y);
+                let (first_fill, row) = *fills
+                    .first()
+                    .unwrap_or_else(|| panic!("{what} has a hover fill"));
+                let (text_at, text) = shapes
+                    .iter()
+                    .enumerate()
+                    .find_map(|(i, (s, clip))| match s {
+                        egui::Shape::Text(t) if low(t) && row.contains(glyphs_of(t).center()) => {
+                            Some((i, (glyphs_of(t), *clip, t.galley.job.text.clone())))
+                        }
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| panic!("{what} has its name"));
+                let (glyphs, clip, name_text) = text;
+                let what = format!("{name_text:?} in {what}: glyphs {glyphs:?}");
+                assert!(
+                    fills.iter().all(|(i, _)| *i < text_at),
+                    "{what}: the hover fill is painted over the text"
+                );
+                assert!(first_fill < text_at);
+                assert!(row.contains_rect(glyphs), "{what} leave the row {row:?}");
+                assert!(clip.contains_rect(glyphs), "{what} leave the clip {clip:?}");
+                // No fill painted after the text covers any of it (the next row's zebra included).
+                for (later, _) in &shapes[text_at + 1..] {
+                    if let egui::Shape::Rect(r) = later
+                        && r.fill.a() > 0
+                        && r.rect.intersects(glyphs)
+                    {
+                        panic!("{what} are covered by a fill painted after them: {r:?}");
+                    }
+                }
             }
         }
     }

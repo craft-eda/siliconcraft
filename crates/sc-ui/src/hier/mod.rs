@@ -230,6 +230,8 @@ pub struct Hier {
     zoom_to: Option<Vec<u32>>,
     pending: Vec<Ask>,
     rows_cache: std::sync::Arc<Vec<TreeRow>>,
+    /// The most characters of the cells, macros, area and share of the rows of `rows_cache`.
+    num_chars: [usize; 4],
     rows_dirty: bool,
     s_top: Slot,
     s_colour: Slot,
@@ -289,6 +291,7 @@ impl Hier {
             zoom_to: None,
             pending: Vec::new(),
             rows_cache: std::sync::Arc::new(Vec::new()),
+            num_chars: [0; 4],
             rows_dirty: true,
             s_top: Slot::default(),
             s_colour: Slot::default(),
@@ -1076,9 +1079,48 @@ impl Hier {
     pub fn rows(&mut self) -> std::sync::Arc<Vec<TreeRow>> {
         if self.rows_dirty {
             self.rows_cache = std::sync::Arc::new(self.build_rows());
+            self.num_chars = self.count_chars(&self.rows_cache);
             self.rows_dirty = false;
         }
         std::sync::Arc::clone(&self.rows_cache)
+    }
+
+    /// The most characters the cells, macros, area and share columns show for the rows of
+    /// [`Hier::rows`]: the number columns are as wide as their widest value, made once with the
+    /// rows.
+    pub fn number_chars(&mut self) -> [usize; 4] {
+        let _ = self.rows();
+        self.num_chars
+    }
+
+    fn count_chars(&self, rows: &[TreeRow]) -> [usize; 4] {
+        let mut most = [0usize; 4];
+        for r in rows {
+            let TreeRow::Node { id, .. } = r else {
+                continue;
+            };
+            let Some(n) = self.node(*id) else { continue };
+            #[allow(
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                reason = "an area in square microns, rounded as the column shows it"
+            )]
+            let area = n.area.round().max(0.0) as u64;
+            let texts = [
+                crate::kit::axis::group(n.cells),
+                if n.macros == 0 {
+                    "·".to_owned()
+                } else {
+                    crate::kit::axis::group(n.macros)
+                },
+                crate::kit::axis::group(area),
+                crate::kit::tree::share_text(n.share),
+            ];
+            for (m, t) in most.iter_mut().zip(texts) {
+                *m = (*m).max(t.chars().count());
+            }
+        }
+        most
     }
 
     fn build_rows(&self) -> Vec<TreeRow> {

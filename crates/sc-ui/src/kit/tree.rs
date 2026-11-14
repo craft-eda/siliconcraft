@@ -423,22 +423,21 @@ pub fn palette(ctx: &egui::Context, at: Pos2, spec: PaletteSpec<'_>) -> PaletteA
                     if label_click.clicked() {
                         act = PaletteAct::DepthBelow;
                     }
-                    ui.painter().rect(
-                        field,
-                        CornerRadius::same(4),
-                        t.input,
-                        Stroke::new(1.0, t.input_border),
-                        StrokeKind::Inside,
-                    );
-                    let mut ui_f = ui.new_child(
-                        egui::UiBuilder::new().max_rect(field.shrink2(Vec2::new(3.0, 0.0))),
-                    );
-                    let edit = egui::TextEdit::singleline(spec.depth)
-                        .font(mono(11.0))
-                        .frame(egui::Frame::NONE)
-                        .align(egui::Align2::CENTER_CENTER)
-                        .desired_width(22.0);
-                    let er = ui_f.add(edit);
+                    let er = super::layers::in_cell(ui, field, |ui| {
+                        super::field::text_field(
+                            ui,
+                            id.with("depth"),
+                            spec.depth,
+                            &super::field::Field {
+                                width: field.width(),
+                                height: field.height(),
+                                size: 11.0,
+                                centred: true,
+                                ..super::field::Field::default()
+                            },
+                        )
+                        .edit
+                    });
                     if er.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                         act = PaletteAct::DepthBelow;
                     }
