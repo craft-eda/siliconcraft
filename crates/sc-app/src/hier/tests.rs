@@ -895,7 +895,12 @@ fn a_dense_tile_gives_bins_owned_by_the_class_that_covers_most() {
     s = s.apply(&h, Op::Set(beta, 6)).unwrap();
     let classes = s.classes(&h);
     let id = TileId { z: 0, x: 0, y: 0 };
-    let blob = super::tile::tile_with(&h, &classes, &near_world(), id, 0)
+    // Every level a raster and no pyramid: the tile adds up its own cells.
+    let cells_only = super::cover::Far {
+        vector_from: 2,
+        cover: None,
+    };
+    let blob = super::tile::tile_in(&h, &classes, &near_world(), id, &cells_only)
         .unwrap()
         .unwrap();
     let t = sc_tiles::hier::decode(&blob, &limits()).unwrap();
@@ -927,11 +932,16 @@ fn a_far_tile_from_the_coverage_pyramid_has_the_bins_of_the_cells_and_reads_no_c
     s = s.select(&h, Some(&[f.node("beta")]), false).unwrap();
     let classes = s.classes(&h);
     let id = TileId { z: 0, x: 0, y: 0 };
-    assert!(super::tile::is_far(&world(), 0) && !super::tile::is_far(&near_world(), 0));
-    let far = super::tile::tile(&h, &classes, &world(), id)
+    let levels = super::cover::Far::build(h.cells(), &world(), 0).unwrap();
+    assert!(levels.raster(0) && levels.raster(4) && levels.vector_from == 5);
+    let far = super::tile::tile_in(&h, &classes, &world(), id, &levels)
         .unwrap()
         .unwrap();
-    let near = super::tile::tile_with(&h, &classes, &near_world(), id, 0)
+    let cells_only = super::cover::Far {
+        vector_from: 5,
+        cover: None,
+    };
+    let near = super::tile::tile_in(&h, &classes, &world(), id, &cells_only)
         .unwrap()
         .unwrap();
     let (far, near) = (
@@ -949,7 +959,8 @@ fn a_far_tile_from_the_coverage_pyramid_has_the_bins_of_the_cells_and_reads_no_c
         assert!(a.cover.abs_diff(b.cover) <= 1, "{a:?} {b:?}");
     }
     // The pyramid holds whole bins of every level and the tile asked it, not the cells.
-    let cover = h.cover(&world()).unwrap().unwrap();
+    let cover = levels.cover.as_ref().unwrap();
+    assert_eq!(cover.base(), 4);
     assert!(cover.entries() > 0);
     let mut visited = 0usize;
     cover.tile_bins(id, |_, _, e| visited += e.len());
@@ -976,6 +987,128 @@ fn a_far_tile_from_the_coverage_pyramid_has_the_bins_of_the_cells_and_reads_no_c
     assert!(area.iter().all(|a| *a == area[0] && *a > 0), "{area:?}");
 }
 
+/// The cells that meet each tile of level `z` of `w`, by tile column (row 0).
+fn cells_per_tile(h: &HierIndex, w: &World, z: u8) -> std::collections::BTreeMap<u32, usize> {
+    let mut out = std::collections::BTreeMap::new();
+    for x in 0..(1u32 << z) {
+        let b = TileId { z, x, y: 0 }.bounds(w);
+        let n = h
+            .cells()
+            .iter()
+            .filter(|c| {
+                i64::from(c.rect[0]) < b[2]
+                    && i64::from(c.rect[2]) > b[0]
+                    && i64::from(c.rect[1]) < b[3]
+                    && i64::from(c.rect[3]) > b[1]
+            })
+            .count();
+        if n > 0 {
+            out.insert(x, n);
+        }
+    }
+    out
+}
+
+#[test]
+fn every_tile_of_a_level_is_drawn_the_same_way_however_dense_it_is() {
+    let f = fixture(12);
+    let h = f.index();
+    let mut s = ColourState::default().apply(&h, Op::Children(0)).unwrap();
+    s = s.select(&h, Some(&[f.node("alpha")]), false).unwrap();
+    let classes = s.classes(&h);
+    let w = world();
+    let counts = cells_per_tile(&h, &w, 4);
+    let (&sparse, &least) = counts.iter().min_by_key(|(x, n)| (**n, **x)).unwrap();
+    let (&dense, &most) = counts
+        .iter()
+        .max_by_key(|(x, n)| (**n, u32::MAX - **x))
+        .unwrap();
+    assert!(
+        least < most,
+        "the fixture has a dense and a sparse tile: {counts:?}"
+    );
+    // A limit between the two: the dense tile is over it, the sparse one is not.
+    let decode = |x: u32| {
+        let blob = super::tile::tile_with(&h, &classes, &w, TileId { z: 4, x, y: 0 }, least)
+            .unwrap()
+            .unwrap();
+        sc_tiles::hier::decode(&blob, &limits()).unwrap()
+    };
+    let (a, b) = (decode(dense), decode(sparse));
+    assert_eq!(
+        a.bins.is_empty(),
+        b.bins.is_empty(),
+        "tile {dense} ({most} cells) and tile {sparse} ({least} cells) of one level are drawn the same way"
+    );
+    // The level is a raster for both, as its densest tile asks.
+    assert!(!a.bins.is_empty() && !b.bins.is_empty());
+    let levels = super::cover::Far::build(h.cells(), &w, least).unwrap();
+    assert_eq!(levels.vector_from, 5);
+    // With a limit the densest tile meets, every level from there on is vectors.
+    let levels = super::cover::Far::build(h.cells(), &w, most).unwrap();
+    assert!(!levels.raster(4) && levels.raster(0));
+}
+
+#[test]
+fn a_bin_that_holds_a_selected_cell_is_drawn_as_selected() {
+    let f = fixture(12);
+    let h = f.index();
+    let beta = f.node("beta");
+    let mut s = ColourState::default().apply(&h, Op::Children(0)).unwrap();
+    s = s.select(&h, Some(&[beta]), false).unwrap();
+    let classes = s.classes(&h);
+    // Bins of 2^26 / 256 DBU: the one cell of beta shares its bin with the cells of alpha.
+    let w = World {
+        origin: [0, 0],
+        log2_side: 26,
+        zmax: 4,
+    };
+    let beta_cells: Vec<[i32; 4]> = h
+        .cells()
+        .iter()
+        .filter(|c| c.node == beta)
+        .map(|c| c.rect)
+        .collect();
+    assert_eq!(beta_cells.len(), 1);
+    let bin = (1i64 << 26) / 256;
+    let col = i64::from(beta_cells[0][0]) / bin;
+    let shared = h
+        .cells()
+        .iter()
+        .filter(|c| !c.is_macro && i64::from(c.rect[0]) / bin == col)
+        .count();
+    assert!(
+        shared > 2,
+        "beta is a small part of its bin ({shared} cells)"
+    );
+    let blob = super::tile::tile_with(&h, &classes, &w, TileId { z: 0, x: 0, y: 0 }, 0)
+        .unwrap()
+        .unwrap();
+    let t = sc_tiles::hier::decode(&blob, &limits()).unwrap();
+    let here: Vec<_> = t
+        .bins
+        .iter()
+        .filter(|b| i64::from(b.at[0]) == col)
+        .collect();
+    assert_eq!(here.len(), 1, "{:?}", t.bins);
+    assert_ne!(here[0].class & sc_tiles::hier::SELECTED, 0, "{:?}", here[0]);
+    assert_eq!(
+        here[0].class & sc_tiles::hier::HUE_MASK,
+        classes[beta as usize] & 15
+    );
+    assert_eq!(
+        here[0].cover, 255,
+        "a selected bin is drawn at full strength"
+    );
+    // The other bins are dimmed.
+    assert!(
+        t.bins
+            .iter()
+            .filter(|b| i64::from(b.at[0]) != col)
+            .all(|b| b.class & sc_tiles::hier::DIMMED != 0)
+    );
+}
+
 /// What the index and its tiles are, as text.
 fn fingerprint(h: &HierIndex) -> String {
     use std::fmt::Write as _;
@@ -999,8 +1132,9 @@ fn fingerprint(h: &HierIndex) -> String {
         .apply(h, Op::Children(0))
         .unwrap()
         .classes(h);
+    let levels = super::cover::Far::build(h.cells(), &world(), 0).unwrap();
     for z in 0..=3u8 {
-        let t = super::tile::tile(h, &classes, &world(), TileId { z, x: 0, y: 0 });
+        let t = super::tile::tile_in(h, &classes, &world(), TileId { z, x: 0, y: 0 }, &levels);
         let _ = write!(s, "{z}:{:?}", t.unwrap());
     }
     s

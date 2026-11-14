@@ -21,7 +21,7 @@
 
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 
 use sc_api::diag::Diagnostic;
 use sc_db::hierarchy::NONE;
@@ -30,7 +30,7 @@ use sc_db::{Design, HIER, HierRecord, MasterRef, PlaceStatus};
 
 use sc_core::names::glob;
 
-use super::cover::Cover;
+use super::cover::Far;
 use crate::codes::{HIER_MALFORMED, HIER_NONE};
 use crate::grid::ItemGrid;
 
@@ -160,7 +160,9 @@ pub struct HierIndex {
     macros: Vec<u32>,
     dbu_per_um: f64,
     levels: u32,
-    cover: OnceLock<Option<Cover>>,
+    /// The raster levels of the world they were built for; the lock is held while they are
+    /// built, so two first tiles do not build them twice.
+    far: Mutex<Option<(sc_tiles::World, Arc<Far>)>>,
     found: Mutex<Vec<(String, Arc<Matches>)>>,
 }
 
@@ -473,7 +475,7 @@ impl HierIndex {
             macros,
             dbu_per_um,
             levels,
-            cover: OnceLock::new(),
+            far: Mutex::new(None),
             found: Mutex::new(Vec::new()),
         })
     }
@@ -631,16 +633,25 @@ impl HierIndex {
         m
     }
 
-    /// The coverage pyramid of the far levels over `world`, built by the first far tile.
+    /// The raster levels over `world` and their coverage pyramid, built once by the first tile
+    /// (a second first tile waits for it instead of building it again). The world of a content id
+    /// does not change; another world builds them again.
     ///
     /// # Errors
     /// The error of the parallel map.
-    pub fn cover(&self, world: &sc_tiles::World) -> Result<Option<&Cover>, Diagnostic> {
-        if let Some(c) = self.cover.get() {
-            return Ok(c.as_ref());
+    pub fn far(&self, world: &sc_tiles::World) -> Result<Arc<Far>, Diagnostic> {
+        let mut held = self
+            .far
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some((w, f)) = held.as_ref()
+            && w == world
+        {
+            return Ok(Arc::clone(f));
         }
-        let built = Cover::build(&self.cells, world)?;
-        Ok(self.cover.get_or_init(|| built).as_ref())
+        let built = Arc::new(Far::build(&self.cells, world, super::tile::VECTOR_MAX)?);
+        *held = Some((*world, Arc::clone(&built)));
+        Ok(built)
     }
 
     /// The cells that are macros, as rows of [`HierIndex::cells`].
