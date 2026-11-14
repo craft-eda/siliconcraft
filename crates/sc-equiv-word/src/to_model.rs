@@ -11,6 +11,7 @@ use std::sync::Arc;
 
 use sc_api::diag::Diagnostic;
 use sc_equiv_model::cells::CellLib;
+use sc_equiv_model::codes::EQV0351;
 use sc_equiv_model::ir::{
     Bit4, Bits4, CellTarget, ClockGate, Conn, DeclName, Dir, Edge, Inst, InstTarget, Latch, Level,
     Model, Module, ModuleId, NamePiece, Node, Op, Port, Reg, RegName, SelectForm, Sig, SigId, Wire,
@@ -689,7 +690,11 @@ impl Cx<'_> {
 
     /// The wires of the module `m` from its attach list: one wire for each bit of an entry,
     /// with the members as the model names them. Cost: linear in the bits of the members.
-    fn wires(&self, m: WModuleId) -> Vec<Wire> {
+    ///
+    /// # Errors
+    /// `EQV0351` for a member that has no place in the model: its instance is a clock gate that
+    /// the model has no instance for, or its port or pin is not there.
+    fn wires(&self, m: WModuleId) -> Result<Vec<Wire>, Diagnostic> {
         let ir = self.ir;
         let ports = ir.inout_ports(m);
         let nth = |callee: WModuleId, want: OpKind, index: u32| -> Option<String> {
@@ -743,14 +748,32 @@ impl Cx<'_> {
                                 .map(|(pin, inst)| WireMember::Load { inst, pin, bit })
                         }
                     };
-                    if let Some(w) = made {
-                        members.push(w);
+                    match made {
+                        Some(w) => members.push(w),
+                        None => {
+                            let place = match mem.of {
+                                MemberOf::Port { port } => format!("the inout port {port}"),
+                                MemberOf::Pin { inst, .. }
+                                | MemberOf::Drive { inst, .. }
+                                | MemberOf::Load { inst, .. } => format!(
+                                    "the instance `{}`, which has no instance in the model (a clock gate) or no such pin",
+                                    str_of(ir, ir.op_attr(inst)[1])
+                                ),
+                            };
+                            return Err(Diagnostic::new(
+                                EQV0351,
+                                format!(
+                                    "module `{}`: a member of the wire `{}` is on {place}",
+                                    self.mname, e.name
+                                ),
+                            ));
+                        }
                     }
                 }
                 out.push(Wire { members });
             }
         }
-        out
+        Ok(out)
     }
 
     #[allow(clippy::too_many_lines, reason = "one arm per op of the Word IR")]
@@ -930,7 +953,10 @@ fn map_module(
     if !cx.errs.is_empty() {
         return Err(cx.errs);
     }
-    let wires = cx.wires(m);
+    let wires = match cx.wires(m) {
+        Ok(w) => w,
+        Err(d) => return Err(vec![d]),
+    };
     Ok((
         Module {
             name: cx.mname,

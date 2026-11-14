@@ -158,10 +158,12 @@ impl WordIr {
             }
             // The wires: the inout ports and the entries, with the instances of the copy.
             for e in self.attach_entries(*m) {
-                let members: Vec<crate::attach::Member> = e
+                // A member on an instance that the copy does not have cannot be kept, and a
+                // copy that dropped it would be a different design: no copy then.
+                let members: Option<Vec<crate::attach::Member>> = e
                     .members
                     .iter()
-                    .filter_map(|mem| {
+                    .map(|mem| {
                         let of = match mem.of {
                             crate::attach::MemberOf::Port { port } => {
                                 crate::attach::MemberOf::Port { port }
@@ -192,6 +194,7 @@ impl WordIr {
                         })
                     })
                     .collect();
+                let members = members?;
                 if !members.is_empty() {
                     out.add_attach(new_module, e.name, &members).ok()?;
                 }

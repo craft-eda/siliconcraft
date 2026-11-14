@@ -118,3 +118,51 @@ fn a_load_is_no_connection_of_the_instance_and_a_driver_is() {
     assert_eq!(conns("u_drv"), vec!["en".to_owned(), "o".to_owned()]);
     assert_eq!(conns("u_pad"), vec!["oe".to_owned(), "q".to_owned()]);
 }
+
+/// A member whose instance is a model clock gate has no instance in the model: the wire cannot
+/// be kept, so it is an error and not a dropped member.
+#[test]
+fn a_wire_member_on_a_clock_gate_instance_is_an_error() {
+    use sc_equiv_model::cells::{CellInfo, CellLib, GatePins};
+    use sc_equiv_model::ir::Dir;
+    let text = "sc.word 1
+library \"ICG\" {
+  %0 = input \"CLK\" : i1
+  %1 = input \"EN\" : i1
+  %2 = output \"GCLK\" %0 : i1
+}
+module \"top\" {
+  %0 = input \"clk\" : i1
+  %1 = input \"en\" : i1
+  %2 = inst \"ICG\" \"g0\" (%0, %1) : i1
+  output \"q\" %1
+  inout \"io\" : i1
+  attach \"io\" port \"io\" 0..1, drive \"g0\" \"GCLK\" 0..1
+}
+";
+    let pin = |n: &str, d: Dir| (n.to_owned(), d);
+    let lib = CellLib::from_cells(vec![CellInfo {
+        name: "ICG".to_owned(),
+        pins: vec![
+            pin("CLK", Dir::In),
+            pin("EN", Dir::In),
+            pin("GCLK", Dir::Out),
+        ],
+        inouts: Vec::new(),
+        clock_gate: Some(GatePins {
+            clock: "CLK".to_owned(),
+            enable: "EN".to_owned(),
+            test: None,
+            out: "GCLK".to_owned(),
+        }),
+    }]);
+    let ir = read_text(text, "t.wir").unwrap().0;
+    let e = sc_equiv_word::to_model_with(&ir, "top", &lib).unwrap_err();
+    assert_eq!(e.len(), 1, "{e:?}");
+    assert_eq!(e[0].code().as_str(), "EQV0351", "{e:?}");
+    assert!(
+        e[0].message.contains("module `top`") && e[0].message.contains("`g0`"),
+        "{}",
+        e[0].message
+    );
+}

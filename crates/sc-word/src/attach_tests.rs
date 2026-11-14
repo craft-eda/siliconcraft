@@ -895,3 +895,11 @@ fn flattening_returns_a_load_as_a_leaf() {
         );
     }
 }
+
+#[test]
+fn a_copy_without_the_dead_rows_does_not_drop_a_member_of_a_dead_instance() {
+    let mut m = model();
+    // A member of a wire on an instance that is killed: the copy cannot keep the wire.
+    m.ir.kill_op(m.drv_inst).unwrap();
+    assert!(m.ir.compacted().is_none());
+}
