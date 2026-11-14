@@ -277,7 +277,7 @@ fn ours_options(
         extra_sets: o.sets.clone(),
         period_ps,
         signoff: true,
-        no_delay_map: o.no_delay_map,
+        delay_map: o.delay_map,
     })
 }
 
@@ -437,8 +437,8 @@ pub(crate) struct Options {
     pub sets: Vec<String>,
     /// `--fresh`: run the reference again and rewrite its cache entry.
     pub fresh: bool,
-    /// `--no-delay-map`: our flow leaves out the `map_delay` step (the buffering stays).
-    pub no_delay_map: bool,
+    /// `--delay-map`: our flow runs the `map_delay` step (the second map, for delay) after the copies.
+    pub delay_map: bool,
 }
 
 /// The tools and data every design shares.
@@ -1051,8 +1051,8 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<()> {
     if o.record && !o.sets.is_empty() {
         bail!("--record does not take --set: a recorded run uses the default knobs");
     }
-    if o.record && o.no_delay_map {
-        bail!("--record does not take --no-delay-map: a recorded run uses the default flow");
+    if o.record && o.delay_map {
+        bail!("--record does not take --delay-map: a recorded run uses the default flow");
     }
     if o.record {
         crate::benchmarks::require_recordable(root)?;
@@ -1184,7 +1184,7 @@ mod tests {
             record: false,
             sweep: None,
             fresh: false,
-            no_delay_map: false,
+            delay_map: false,
             sets: vec!["synth.dont_use=[\"b\"]".into(), "map.x=1".into()],
         };
         let f = ours_options(&o, "ibex.minimal", Some(9000), None).unwrap();
@@ -1197,7 +1197,7 @@ mod tests {
     }
 
     #[test]
-    fn a_record_refuses_no_delay_map() {
+    fn a_record_refuses_delay_map() {
         let o = Options {
             designs: Vec::new(),
             threads: 2,
@@ -1207,11 +1207,11 @@ mod tests {
             record: true,
             sweep: None,
             fresh: false,
-            no_delay_map: true,
+            delay_map: true,
             sets: Vec::new(),
         };
         let e = format!("{:#}", run(Path::new("/nonexistent"), &o).unwrap_err());
-        assert!(e.contains("--record does not take --no-delay-map"), "{e}");
+        assert!(e.contains("--record does not take --delay-map"), "{e}");
     }
 
     fn side(area: f64, path: f64, cells: u64, wall: f64) -> Side {

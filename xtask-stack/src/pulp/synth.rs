@@ -2,7 +2,7 @@
 //!
 //! The flow: `lib.load` (sky130 HD), `rtl.read`, `synth.elaborate`, `synth.lower`,
 //! `synth.remove_unread`, `synth.logic_opt`, `io.read_sdc` (the SDC of the variant, which
-//! `synth.map` requires), `synth.map`, `design.uniquify`, `synth.map` for delay,
+//! `synth.map` requires), `synth.map` (for area), `design.uniquify`,
 //! `synth.insert_ties`, the design-rule steps of buffering (`BACK_STEPS`), `synth.check` and
 //! `io.write_verilog`. Each step is one
 //! `sc run --from S --to S` that resumes from the run of the step before, and runs under
@@ -125,9 +125,10 @@ pub(crate) fn equiv_row(text: &str) -> Result<EquivRow> {
 /// What the flow does between the technology map and the check.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 pub(crate) enum Buffering {
-    /// `design.uniquify`, the delay map, `timing.drc`, `opt.buffer` and `timing.drc` again.
+    /// `design.uniquify`, `timing.drc`, `opt.buffer` and `timing.drc` again (the delay map
+    /// only with `delay_map` of the options).
     Full,
-    /// `design.uniquify` and the delay map without the buffers: the cost of the copies.
+    /// `design.uniquify` and the delay map without the buffers.
     DelayMap,
     /// Neither: the flow without buffering, the baseline of the cost.
     Off,
@@ -152,7 +153,8 @@ pub(crate) const DELAY_MAP_KNOBS: &str =
 /// (`timing.delay_calc = correlate`, [`DRC_KNOBS`]); the count on the trial placement is in the
 /// output of `opt.buffer`. `map_delay` maps again for delay ([`DELAY_MAP_KNOBS`]) over the
 /// area netlist that `uniquify` copied: the timer of its provider refuses a shared module
-/// (`TIM0101`), so it runs only with the copies, and `--buffering off` maps for area only.
+/// (`TIM0101`), so it runs only with the copies. It is in no flow unless `delay_map` of the
+/// options (or the mode `delay-map`) asks for it.
 const BACK_STEPS: [(&str, &str, Buffering); 14] = [
     ("lower", "synth.lower", Buffering::Off),
     ("sweep", "synth.remove_unread", Buffering::Off),
@@ -170,7 +172,8 @@ const BACK_STEPS: [(&str, &str, Buffering); 14] = [
     ("verilog", "io.write_verilog", Buffering::Off),
 ];
 
-/// The steps in order, with buffering in full.
+/// Every step the flow can have, in order: the full buffering flow with the optional
+/// `map_delay`. A run takes the steps of [`flow_steps`].
 pub(crate) const STEPS: [&str; 17] = [
     "load",
     "read",
@@ -280,18 +283,21 @@ pub(crate) struct Options {
     /// Keep the sign-off files of each variant (`SIGNOFF_DIR`): the trial placement of
     /// `opt.buffer` as DEF, the netlist and the constraint file the flow read.
     pub signoff: bool,
-    /// Leave out the `map_delay` step: the flow maps once, with the knobs of the run, and the
-    /// buffering steps follow (`--no-delay-map` of `bench synth-compare`).
-    pub no_delay_map: bool,
+    /// Run the `map_delay` step (the second `synth.map`, for delay) in a flow that has the
+    /// copies: `--delay-map` of `bench synth-compare`. Without it the flow maps once, for area.
+    /// The mode `--buffering delay-map` runs it as well.
+    pub delay_map: bool,
 }
 
 impl Options {
+    /// True when the flow runs the `map_delay` step.
+    pub(crate) fn runs_delay_map(&self) -> bool {
+        self.delay_map || self.buffering == Buffering::DelayMap
+    }
+
     /// The steps of a variant in order.
     pub(crate) fn steps(&self) -> Vec<&'static str> {
-        let mut v = steps_of(self.buffering);
-        if self.no_delay_map {
-            v.retain(|s| *s != "map_delay");
-        }
+        let mut v = flow_steps(self.buffering, self.runs_delay_map());
         if self.equiv.is_some() {
             v.push(EQUIV_STEP);
         }
@@ -319,7 +325,16 @@ fn recorded_mode(mode: Option<&str>) -> Buffering {
     }
 }
 
-/// The steps of the flow in `mode`.
+/// The steps a flow runs: those of `mode`, with `map_delay` only when `delay_map`.
+pub(crate) fn flow_steps(mode: Buffering, delay_map: bool) -> Vec<&'static str> {
+    let mut v = steps_of(mode);
+    if !delay_map {
+        v.retain(|s| *s != "map_delay");
+    }
+    v
+}
+
+/// The steps of the flow in `mode`, `map_delay` included when the mode has the copies.
 pub(crate) fn steps_of(mode: Buffering) -> Vec<&'static str> {
     let back: Vec<&str> = BACK_STEPS
         .iter()
@@ -1704,7 +1719,7 @@ fn prepare(
             equiv,
             env.o.buffering,
             env.o.signoff,
-            !env.o.no_delay_map,
+            env.o.runs_delay_map(),
         )?,
         libs.black_boxes.as_ref(),
     )?;
@@ -2510,8 +2525,14 @@ mod tests {
                         expected.retain(|x| *x != "inline");
                     }
                     if !steps.contains(&"map_delay") {
-                        // A file from before the delay map: the ties before the copies.
-                        expected = before_delay_map(&expected);
+                        let at = |k: &str| steps.iter().position(|s| *s == k);
+                        if at("uniquify") < at("ties") && at("uniquify").is_some() {
+                            // A file of the flow that maps once, for area.
+                            expected.retain(|x| *x != "map_delay");
+                        } else {
+                            // A file from before the delay map: the ties before the copies.
+                            expected = before_delay_map(&expected);
+                        }
                     }
                     if s.target_id.starts_with("sc-synth-equiv-") {
                         expected.push(EQUIV_STEP);
@@ -2647,7 +2668,7 @@ mod tests {
             extra_sets: Vec::new(),
             period_ps: None,
             signoff: false,
-            no_delay_map: false,
+            delay_map: false,
         };
         let areas = BTreeMap::new();
         let env = Env {
@@ -2749,7 +2770,7 @@ mod tests {
             extra_sets: Vec::new(),
             period_ps,
             signoff: false,
-            no_delay_map: false,
+            delay_map: false,
         };
         let (o, o2) = (mk(None), mk(Some(9000)));
         let areas = BTreeMap::new();
@@ -2844,7 +2865,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             extra_sets: Vec::new(),
             period_ps: None,
             signoff: false,
-            no_delay_map: false,
+            delay_map: false,
         };
         let areas = BTreeMap::new();
         let env = Env {
@@ -2969,7 +2990,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             extra_sets: vec!["opt.buffer.punch=false".into()],
             period_ps: None,
             signoff: false,
-            no_delay_map: false,
+            delay_map: false,
         };
         let err = run(tmp.path(), &o).unwrap_err();
         let text = format!("{err:#}");
@@ -2998,7 +3019,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             extra_sets: Vec::new(),
             period_ps: Some(9000),
             signoff: false,
-            no_delay_map: false,
+            delay_map: false,
         };
         let text = format!("{:#}", run(tmp.path(), &o).unwrap_err());
         assert!(
@@ -3029,7 +3050,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             extra_sets: vec!["run.threads=2".into()],
             period_ps: None,
             signoff: false,
-            no_delay_map: false,
+            delay_map: false,
         };
         let text = format!("{:#}", run(tmp.path(), &o).unwrap_err());
         assert!(text.contains("--set run.threads is refused"), "{text}");
@@ -3113,7 +3134,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
     }
 
     #[test]
-    fn no_delay_map_drops_that_step_and_keeps_the_copies_and_the_buffering() {
+    fn the_default_flow_has_one_map_and_the_delay_map_is_an_option() {
         let mut o = Options {
             variants: vec![],
             max_cells: 0,
@@ -3133,12 +3154,31 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             extra_sets: Vec::new(),
             period_ps: None,
             signoff: false,
-            no_delay_map: false,
+            delay_map: false,
         };
-        assert_eq!(o.steps(), STEPS);
-        o.no_delay_map = true;
+        // The default flow has exactly one `synth.map`, for area.
         let v = o.steps();
+        let maps = |v: &[&str]| {
+            v.iter()
+                .filter(|s| {
+                    BACK_STEPS
+                        .iter()
+                        .any(|(p, c, _)| p == *s && *c == "synth.map")
+                })
+                .count()
+        };
+        assert_eq!(maps(&v), 1, "{v:?}");
         assert!(!v.contains(&"map_delay"), "{v:?}");
+        // The option and the mode `delay-map` add the second map after the copies.
+        o.delay_map = true;
+        let with = o.steps();
+        o.delay_map = false;
+        let pos = |v: &[&str], k: &str| v.iter().position(|s| *s == k).unwrap();
+        assert_eq!(maps(&with), 2, "{with:?}");
+        assert_eq!(pos(&with, "map_delay"), pos(&with, "uniquify") + 1);
+        o.buffering = Buffering::DelayMap;
+        assert!(o.steps().contains(&"map_delay"));
+        o.buffering = Buffering::Full;
         let at = |k: &str| v.iter().position(|s| *s == k).unwrap();
         assert_eq!(
             &v[at("map")..=at("check")],
@@ -3684,7 +3724,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             extra_sets: Vec::new(),
             period_ps: None,
             signoff: false,
-            no_delay_map: false,
+            delay_map: false,
         };
         let areas = BTreeMap::new();
         let env = Env {

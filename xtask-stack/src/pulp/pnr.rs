@@ -73,8 +73,8 @@ use super::slang_args;
 use super::step_output::{checkpoint_bytes, step_output};
 use super::summary;
 use super::synth::{
-    DELAY_MAP_KNOBS, EQUIV_TABLE, EquivEntry, StepRow, WALL_FACTOR, equiv_sets, equiv_table,
-    first_error_of, resolve_mem_cap,
+    EQUIV_TABLE, EquivEntry, StepRow, WALL_FACTOR, equiv_sets, equiv_table, first_error_of,
+    resolve_mem_cap,
 };
 use super::timing;
 use crate::place_eval::RouteGrid;
@@ -85,7 +85,7 @@ pub(crate) const SCHEMA_VERSION: u32 = 1;
 
 /// The synthesis steps, as `bench corpus synth` runs them in full buffering mode (`synth.rs`,
 /// `BACK_STEPS`). Duplicated here: see the module doc for why.
-const SYNTH_STEPS: [(&str, &str); 14] = [
+const SYNTH_STEPS: [(&str, &str); 13] = [
     ("lower", "synth.lower"),
     ("sweep", "synth.remove_unread"),
     ("inline", "synth.inline"),
@@ -93,7 +93,6 @@ const SYNTH_STEPS: [(&str, &str); 14] = [
     ("constraints", "io.read_sdc"),
     ("map", "synth.map"),
     ("uniquify", "design.uniquify"),
-    ("map_delay", "synth.map"),
     ("ties", "synth.insert_ties"),
     ("drc_before", "timing.drc"),
     ("buffer", "opt.buffer"),
@@ -465,6 +464,8 @@ pub(crate) fn stage_of(step: &str) -> Option<&'static str> {
         || timing::SYNTH_TIMING_STEPS.contains(&step)
         // The step of the files from before the flow steps had their own names.
         || step == "setup"
+        // The delay map of the files recorded before the flows left it out.
+        || step == "map_delay"
     {
         Some("synth")
     } else if named(&CTS_STEPS)
@@ -1314,9 +1315,6 @@ fn back_steps_timed(
         text += &crate::corpus::step_text(path, command, &params)?;
         if command == "timing.drc" {
             text += DRC_NO_WIRE_KNOBS;
-        }
-        if path == "map_delay" {
-            text += DELAY_MAP_KNOBS;
         }
         text.push('\n');
     }
@@ -3112,7 +3110,7 @@ mod tests {
                 "{p}"
             );
         }
-        // No step before has a knob table but the delay map, the first placement and the
+        // No step before has a knob table but the first placement and the
         // design-rule checks (the delay mode of their own report), so no other earlier
         // checkpoint changes.
         let first = steps
@@ -3143,9 +3141,6 @@ mod tests {
             None => true,
             Some(k) => {
                 matches!(s["path"].as_str(), Some("global_first" | "global"))
-                    || (s["path"].as_str() == Some("map_delay")
-                        && k.len() == 2
-                        && k.get("map.objective").and_then(toml::Value::as_str) == Some("delay"))
                     || (s["command"].as_str() == Some("timing.drc")
                         && k.len() == 2
                         && k.get("timing.delay_calc").and_then(toml::Value::as_str)
@@ -3863,7 +3858,6 @@ mod tests {
                 "constraints",
                 "map",
                 "uniquify",
-                "map_delay",
                 "ties",
                 "drc_before",
                 "buffer",
@@ -4278,7 +4272,7 @@ mod tests {
             ],
             "{text}"
         );
-        // The delay map, and only it, maps for delay, after the one `design.uniquify`.
+        // No step maps for delay: the flow has the one area map and one `design.uniquify`.
         let delay: Vec<&str> = flow0["step"]
             .as_array()
             .unwrap()
@@ -4291,9 +4285,9 @@ mod tests {
             })
             .filter_map(|s| s["path"].as_str())
             .collect();
-        assert_eq!(delay, ["map_delay"], "{text}");
+        assert!(delay.is_empty(), "{delay:?}");
+        assert_eq!(text.matches("command = \"synth.map\"").count(), 1, "{text}");
         assert_eq!(text.matches("command = \"design.uniquify\"").count(), 1);
-        assert!(text.find("path = \"uniquify\"") < text.find("path = \"map_delay\""));
         let legal = |p: &str| {
             flow0["step"]
                 .as_array()

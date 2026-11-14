@@ -155,8 +155,8 @@ pub enum Action {
         #[arg(long, value_enum, default_value = "sky130")]
         kit: kit::Kit,
         /// What the flow does between the technology map and the check: `full` (default)
-        /// uniquifies the design, maps for delay and runs `opt.buffer` with a design-rule count
-        /// before and after, `delay-map` only the copies and the delay map, `off` neither (the
+        /// uniquifies the design and runs `opt.buffer` with a design-rule count
+        /// before and after, `delay-map` only the copies and a second map for delay, `off` neither (the
         /// baseline of the cost of the copies).
         #[arg(long, value_enum, default_value = "full")]
         buffering: synth::Buffering,
@@ -515,7 +515,7 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
                 extra_sets: set.clone(),
                 period_ps: *period_ps,
                 signoff: *signoff,
-                no_delay_map: false,
+                delay_map: false,
             },
         )
         .map(|_| ()),

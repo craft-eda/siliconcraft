@@ -14,7 +14,7 @@ use anyhow::{Context, Result, bail};
 
 use super::manifest::parse_cells;
 use super::proctree::Measured;
-use super::synth::{self, Options, Profile, STEPS};
+use super::synth::{self, Options, Profile};
 
 /// How many zones are printed in each table.
 const TOP: usize = 15;
@@ -160,14 +160,26 @@ fn build_tracy_sc(root: &Path, alloc: bool) -> Result<PathBuf> {
     Ok(target.join("release/sc"))
 }
 
-/// Runs the profile.
-pub(crate) fn run(root: &Path, variant: &str, to: &str, cpu_limit: u64, alloc: bool) -> Result<()> {
-    if !STEPS.contains(&to) {
+/// The steps the profiled flow runs: the full flow without the delay map.
+fn profiled_steps() -> Vec<&'static str> {
+    synth::flow_steps(synth::Buffering::Full, false)
+}
+
+/// Refuses a `--to` step that the profiled flow does not run.
+fn check_to(to: &str) -> Result<()> {
+    let steps = profiled_steps();
+    if !steps.contains(&to) {
         bail!(
-            "`--to {to}` is not a step; the steps are {}",
-            STEPS.join(", ")
+            "`--to {to}` is not a step of the profiled flow; the steps are {}",
+            steps.join(", ")
         );
     }
+    Ok(())
+}
+
+/// Runs the profile.
+pub(crate) fn run(root: &Path, variant: &str, to: &str, cpu_limit: u64, alloc: bool) -> Result<()> {
+    check_to(to)?;
     let tools = PathBuf::from(
         std::env::var_os("SC_TRACY_TOOLS")
             .context("SC_TRACY_TOOLS is not set; run inside `nix develop .#synth`")?,
@@ -193,7 +205,7 @@ pub(crate) fn run(root: &Path, variant: &str, to: &str, cpu_limit: u64, alloc: b
             extra_sets: Vec::new(),
             period_ps: None,
             signoff: false,
-            no_delay_map: false,
+            delay_map: false,
             profile: Some(Profile {
                 tools: tools.clone(),
                 sc,
@@ -202,7 +214,7 @@ pub(crate) fn run(root: &Path, variant: &str, to: &str, cpu_limit: u64, alloc: b
     )?;
     let work = logs.join(variant);
     println!("\nprofile of {variant}, files in {}", work.display());
-    for step in STEPS {
+    for step in profiled_steps() {
         let trace = work.join(format!("{step}.tracy"));
         let m: Option<Measured> =
             std::fs::read_to_string(work.join(format!("{step}.measure.json")))
@@ -236,6 +248,19 @@ pub(crate) fn run(root: &Path, variant: &str, to: &str, cpu_limit: u64, alloc: b
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_to_step_the_flow_does_not_run_is_refused() {
+        assert!(check_to("map").is_ok());
+        assert!(check_to("verilog").is_ok());
+        let e = check_to("map_delay").unwrap_err().to_string();
+        assert!(e.contains("`--to map_delay` is not a step"), "{e}");
+        assert!(
+            !e.contains("map_delay,") && !e.contains(", map_delay"),
+            "{e}"
+        );
+        assert!(check_to("nonsense").is_err());
+    }
 
     const HEADER: &str = "name\tsrc_file\tsrc_line\ttotal_ns\ttotal_perc\tcounts\tmean_ns";
 

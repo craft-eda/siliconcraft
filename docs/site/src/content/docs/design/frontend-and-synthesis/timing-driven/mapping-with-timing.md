@@ -7,11 +7,32 @@ This page states the design the code follows; part of it is built. The area mapp
 
 **Built.** `synth.map` with `map.objective = delay` maps again over the netlist of an earlier area map (`SYN0412` without one) and replaces it in one transaction. It reads the boundary times of each module from the provider and runs, per module, the cuts ranked by arrival with the area slot, pass D, the required times with relaxed outputs (`SYN0410`), the area-flow pass and both exact-area passes under the required times, and the forward check after each pass (`SYN0411`). Times are integer femtoseconds. The delay of a match is `CellLine`, the default `MatchDelay`, with the structural load and the fanout term; the wire term reads the wire model, which is `none` today. Knobs: `map.objective` (`area`, `delay`), `map.gain`, `map.fanout_term`, `map.relax` (`per_output`, `worst`), `map.load_rounds` (0 to 4, default 0), `map.timer_rounds` (0 to 3, default 0). A netlist with a module instantiated more than once needs `design.uniquify` before the delay map, as the timer does (`TIM0101`); the times of the first copy are used. The new netlist is written with one module per Bit IR module and copied again in the same transaction by `design.uniquify`, so every copy of the input comes back with its name, its copy link and the cover of its module, and the timer accepts the result.
 
+No default flow runs the delay map (see "The default flows map once, for area").
+
 **Built too.** `map.scope = critical | noncritical` with the critical-set selector, the region cover, the splice and the map record, for every copy of a shared module (below).
 
 **Not built yet.** The library view, `ModuleTimes` slack and WNS, register builds on the model, K covers, `area_delay`, `map.tie_tolerance` and the read-back stamps. One simplification of the built part: the leaves of a symmetric cell keep the wiring of the area mapper (the lower node on the lower pin), so a late leaf is not moved to a faster pin; arrivals are exact for that wiring.
 
 ## Decision
+
+### The default flows map once, for area
+
+The default flows run the area map and no second map for delay. The delay objective (`map.objective = delay`) and the scoped remap are explicit choices; `bench corpus synth --buffering delay-map` and `bench synth-compare --delay-map` run the whole-design delay map after `design.uniquify` for comparisons.
+
+The whole-design delay map covers every module again under the gain-mode required times, so logic that has slack is covered again too and the area choices of the area cover are undone. Measured on main at 97edfd7a7 (sky130, default settings: both logic optimisation scripts on, `map.multi_output = on`, `--threads 4`; `bench corpus synth` for the area map alone, `bench synth-compare --delay-map --no-equiv` for the flow with the delay map after `design.uniquify`; every figure is read from the same steps in both flows). Area is in um2 and counts each module once at the map and every instance in the written netlist; the slack is the worst setup slack at the design period of step `timing_correlate_design` (our timer, `correlate` delay mode, no wires) and the longest path is the worst setup path of step `timing_correlate` (10 us period):
+
+| Design (period) | Flow | Area at the map | Written netlist | Cells | Repair buffers | Worst slack | Longest path |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `ibex.minimal` (13 ns) | area map only | 118 814 | 130 927 | 16 396 | 215 | -2.334 ns | 15.21 ns |
+| `ibex.minimal` (13 ns) | with delay map | 126 315 | 137 770 | 17 820 | 222 | +1.452 ns | 11.43 ns |
+| `cv32e40p.default` (14 ns) | area map only | 171 731 | 176 750 | 23 659 | 265 | -0.341 ns | 14.27 ns |
+| `cv32e40p.default` (14 ns) | with delay map | 173 674 | 178 754 | 24 300 | 268 | +1.857 ns | 12.02 ns |
+
+On `ibex.minimal` the delay map adds 7 501 um2 at the map and 6 843 um2 in the written netlist (+5.2 %) and breaks 57 of 236 full adders and 38 of 89 half adders apart again (179 and 51 remain at its output), and it relaxes 486 outputs; counting every instance at the map, the area goes from 126 035 to 133 776. On `cv32e40p.default` it adds 1 943 um2 at the map (+1.1 %) and 2 004 in the written netlist (full adders 599 to 497, half adders 70 to 115). On a design inlined into one module the delay map adds 5 to 6 % of area.
+
+The area map alone misses the period on both designs; the delay map gains 3.79 ns of slack on `ibex.minimal` and 2.20 ns on `cv32e40p.default`. The default flow takes the smaller netlist and the missed period.
+
+**Revisit when** a timing step remaps only the gates that limit timing, steered by the gain estimate before buffer trees exist, and its added area on `ibex.minimal` and `cv32e40p.default` is well below that of the whole-design delay map at the same slack.
 
 ### Time unit
 
@@ -142,7 +163,7 @@ The slack of a gate is the provider's slack at its cover root; the WNS is the wo
 - **Map record.** Every map records for each gate instance it creates "placed by map as cell X" in the design extension `map_record`; the splice updates it. The noncritical exclusions read it, and candidates can be (class, size) pairs on the same table.
 - **No-op.** A scope without gates in any module changes nothing, keeps the database epoch and says so in the note `SYN0414`.
 
-The flow maps critical logic for delay, then buffers and sizes, then remaps the non-critical logic for area. Remapping under required times of only the logic that needs it follows [@mishchenko07b].
+`map.scope` serves this order: map critical logic for delay, then buffer and size, then remap the non-critical logic for area. The default flow does not run it (see "The default flows map once, for area"). Remapping under required times of only the logic that needs it follows [@mishchenko07b].
 
 ### Shared modules
 
