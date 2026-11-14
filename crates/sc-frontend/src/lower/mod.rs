@@ -230,17 +230,11 @@ pub(crate) fn needed_error(context: &str, name: &str, loc: Location) -> Diagnost
     }
 }
 
-/// Classifies every construct record and returns the notes and errors of the table.
-///
-/// A record that an expression of kind `unsupported` points to is needed as a value, so an
-/// ignored row is an error there.
-fn classify(ex: &Exchange, black_boxes: &[BlackBox]) -> Vec<Diagnostic> {
-    // The body of a black box is never lowered, and neither is a module that only a black box
-    // instantiates: it is not part of the design, so its constructs do not matter. A module is
-    // a black box by the rule of the lowering (`entry_matches`); the modules of the design are
-    // those that a top reaches through modules that are not black boxes. A record belongs to a
-    // module when its span is inside the span of the definition; a definition that has a set
-    // in the design keeps its records.
+/// Which modules are black boxes (by `entry_matches`, the one rule) and which are reached from
+/// a top without passing through a black box body: a black box itself is reached, its
+/// children only when something else reaches them. With no top named, every module that is
+/// not a black box is a root.
+pub(crate) fn reach(ex: &Exchange, black_boxes: &[BlackBox]) -> (Vec<bool>, Vec<bool>) {
     let bb: Vec<bool> = ex
         .modules
         .iter()
@@ -253,7 +247,6 @@ fn classify(ex: &Exchange, black_boxes: &[BlackBox]) -> Vec<Diagnostic> {
         .filter_map(|t| usize::try_from(*t).ok())
         .collect();
     if todo.is_empty() {
-        // No top is named: every module that is not a black box is in the design.
         todo = (0..ex.modules.len()).filter(|i| !bb[*i]).collect();
     }
     while let Some(i) = todo.pop() {
@@ -270,6 +263,21 @@ fn classify(ex: &Exchange, black_boxes: &[BlackBox]) -> Vec<Diagnostic> {
             );
         }
     }
+    (bb, live)
+}
+
+/// Classifies every construct record and returns the notes and errors of the table.
+///
+/// A record that an expression of kind `unsupported` points to is needed as a value, so an
+/// ignored row is an error there.
+fn classify(ex: &Exchange, black_boxes: &[BlackBox]) -> Vec<Diagnostic> {
+    // The body of a black box is never lowered, and neither is a module that only a black box
+    // instantiates: it is not part of the design, so its constructs do not matter. A module is
+    // a black box by the rule of the lowering (`entry_matches`); the modules of the design are
+    // those that a top reaches through modules that are not black boxes. A record belongs to a
+    // module when its span is inside the span of the definition; a definition that has a set
+    // in the design keeps its records.
+    let (bb, live) = reach(ex, black_boxes);
     // Without black boxes every module is lowered, as before.
     let in_design = |i: usize| black_boxes.is_empty() || (live[i] && !bb[i]);
     let lowered_spans: Vec<Span> = (0..ex.modules.len())

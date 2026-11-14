@@ -948,7 +948,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: RTL0271,
         summary: "black-box port type does not bind bit by bit",
-        explanation: "A module that a `black_boxes` entry of `synth.elaborate` makes an instance of a library cell has a port whose type does not bind its bits to the pins by their index. Bit `k` of a port goes to pin `p[k]`, so a port must be a packed vector whose packed ranges all run down to 0 (`[n:0]`, `[m:0][n:0]`) and make up its width: a range such as `[0:3]` or `[8:1]` would put a bit on another pin, and an unpacked array or struct, even of one element, has no packed bit order of its own. The message names the module, the port, its declared range or kind of type, and the cell. Severity: error.",
+        explanation: "A module that a `black_boxes` entry of `synth.elaborate` makes an instance of a library cell has a port whose type does not bind its bits to the pins by their index. Bit `k` of a port goes to pin `p[k]`, so a port must be a packed vector whose packed ranges all run down to 0 (`[n:0]`, `[m:0][n:0]`) and whose width is a whole number of the elements that the ranges count (an array of a packed struct has the width of its elements in each): a range such as `[0:3]` or `[8:1]` would put a bit on another pin, and an unpacked array or struct, even of one element, has no packed bit order of its own. The message names the module, the port, its declared range or kind of type, and the cell. Severity: error.",
     },
     CodeInfo {
         code: RTL0272,

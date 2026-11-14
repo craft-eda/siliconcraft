@@ -2960,6 +2960,17 @@ fn a_black_box_port_must_run_down_to_bit_0() {
     }
 }
 
+#[test]
+fn a_black_box_port_of_a_packed_array_of_wider_elements_binds_by_flat_bit() {
+    // `struct_t [0:0] q` with a 2-bit packed struct: the range holds one element and the type 2
+    // bits, so the ranges do not make up the width, and bit k is still flat bit k and pin `Q[k]`.
+    let l = lower_bb(&mem_with_range(3, &[[0, 0]]), &[bb_any("MEM")]);
+    assert!(l.is_ok(), "{l:#?}");
+    // Three elements cannot make 2 bits: refused.
+    let d = lower_bb(&mem_with_range(3, &[[2, 0]]), &[bb_any("MEM")]).unwrap_err();
+    assert_eq!(of(&d, &RTL0271).len(), 1, "{d:#?}");
+}
+
 /// `mem_top` with port `Q` of `mem` given the type `wrap(t)`, where `t` is `logic [0:1]` or
 /// `logic [1:0]` and `wrap` makes an unpacked type of one leaf around it.
 fn mem_with_unpacked(

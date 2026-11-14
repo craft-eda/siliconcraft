@@ -151,8 +151,19 @@ pub(crate) fn lower_modules(
         .flat_map(|m| m.insts.iter().filter_map(|i| i.module))
         .collect();
     let mut bb_used = vec![false; black_boxes.len()];
+    // With black boxes, a module that no top reaches except through a black box is a behavioural
+    // model behind it: it is not part of the design, so it is not lowered and gives no error.
+    let (is_bb, live) = if black_boxes.is_empty() {
+        (Vec::new(), Vec::new())
+    } else {
+        super::reach(ex, black_boxes)
+    };
     for (mi, md) in ex.modules.iter().enumerate() {
         check().map_err(|d| vec![d])?;
+        if !live.is_empty() && !live[mi] && !is_bb[mi] {
+            callees.push(None);
+            continue;
+        }
         let is_top = ex.top.contains(&u32::try_from(mi).unwrap_or(u32::MAX));
         // A black box is not lowered: its instances call the library cell of its entry.
         match black_box_of(ex, md, black_boxes, &mut bb_used, is_top) {
@@ -913,7 +924,7 @@ impl Run<'_> {
                         .product();
                     if !packed.is_empty()
                         && (packed.iter().any(|[l, r]| *r != 0 || l < r)
-                            || size != u64::from(*width))
+                            || u64::from(*width) % size != 0)
                     {
                         let text = packed.iter().fold(String::new(), |mut t, [l, r]| {
                             let _ = write!(t, "[{l}:{r}]");

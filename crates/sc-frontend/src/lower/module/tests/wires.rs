@@ -2,6 +2,7 @@
 //! or drives an inout.
 
 use super::*;
+use std::collections::BTreeSet;
 
 /// The black box entry of the module `module` (no parameters) for the cell `cell`.
 fn bbox(module: &str, cell: &str) -> BlackBox {
@@ -325,4 +326,93 @@ fn a_black_box_inout_port_needs_an_inout_pin() {
         "{}",
         d.message
     );
+}
+
+/// `helper` has an inout that its logic reads and two drivers on its output, so it fails to
+/// lower. `padc` (a black box of the cell `PADC`) has `helper` in its body. `top` has `padc`,
+/// and `shared` too when `direct` (a module that `top` and the body of `padc` both instantiate).
+fn behind_a_black_box(direct: bool) -> Exchange {
+    let mut b = ExBuilder::new();
+    let t1 = b.bits(1, false, false);
+    let mut m = b.module("helper");
+    let io = m.inout("io", t1);
+    let y = m.output("y", t1);
+    for _ in 0..2 {
+        let (ly, rio) = (m.refv(y), m.refv(io));
+        m.assign(ly, rio);
+    }
+    let helper = m.done();
+    // The shape of the generic RAM: two drivers on one output.
+    let mut m = b.module("dup");
+    let a = m.input("a", t1);
+    let y = m.output("y", t1);
+    for _ in 0..2 {
+        let (ly, ra) = (m.refv(y), m.refv(a));
+        m.assign(ly, ra);
+    }
+    let dup = m.done();
+    let mut m = b.module("shared");
+    let a = m.input("a", t1);
+    let y = m.output("y", t1);
+    let (ly, ra) = (m.refv(y), m.refv(a));
+    m.assign(ly, ra);
+    let shared = m.done();
+    let mut m = b.module("padc");
+    m.input("I", t1);
+    let pad = m.inout("PAD", t1);
+    let w = m.var("w", VarKind::Wire, t1);
+    let (rp, rw) = (m.refv(pad), m.refv(w));
+    m.inst("h", helper, &[Some(rp), Some(rw)]);
+    let i = m.refv(w);
+    let o = m.var("o", VarKind::Wire, t1);
+    let lo = m.refv(o);
+    m.inst("s", shared, &[Some(i), Some(lo)]);
+    let (i, o2) = (m.refv(w), m.var("o2", VarKind::Wire, t1));
+    let lo2 = m.refv(o2);
+    m.inst("d", dup, &[Some(i), Some(lo2)]);
+    let pc = m.done();
+    let mut m = b.module("top");
+    let a = m.input("a", t1);
+    let y = m.output("y", t1);
+    let pad = m.inout("pad", t1);
+    let (ra, rp) = (m.refv(a), m.refv(pad));
+    m.inst("p", pc, &[Some(ra), Some(rp)]);
+    let (ra, ry) = (m.refv(a), m.refv(y));
+    if direct {
+        m.inst("s", shared, &[Some(ra), Some(ry)]);
+    } else {
+        m.assign(ry, ra);
+    }
+    let top = m.done();
+    b.finish(&[top])
+}
+
+#[test]
+fn modules_only_behind_a_black_box_are_not_lowered() {
+    let ex = behind_a_black_box(false);
+    // As written, `helper` is lowered and fails: the read of its inout.
+    let e = lower_bb(&ex, &[]).unwrap_err();
+    let codes: BTreeSet<&str> = e.iter().map(|d| d.code().as_str()).collect();
+    assert!(codes.contains("RTL0272"), "{e:#?}");
+    assert!(codes.contains("RTL0202"), "{e:#?}");
+    // Behind the black box nothing of the body is part of the design.
+    let l = lower_bb(&ex, &[bbox("padc", "PADC")]).unwrap_or_else(|d| panic!("{d:#?}"));
+    assert_eq!(l.diags, Vec::new());
+    let t = text(&l);
+    assert!(
+        !t.contains("module \"helper\"")
+            && !t.contains("module \"dup\"")
+            && !t.contains("module \"shared\""),
+        "{t}"
+    );
+    assert_clean(&l);
+}
+
+#[test]
+fn a_module_reached_directly_and_behind_a_black_box_is_lowered() {
+    let ex = behind_a_black_box(true);
+    let l = lower_bb(&ex, &[bbox("padc", "PADC")]).unwrap_or_else(|d| panic!("{d:#?}"));
+    let t = text(&l);
+    assert!(t.contains("module \"shared\""), "{t}");
+    assert!(!t.contains("module \"helper\""), "{t}");
 }
