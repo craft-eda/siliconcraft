@@ -534,6 +534,14 @@ digits = 0
 better = "none"
 
 [[metric]]
+key = "inline.regions"
+stage = "synth"
+label = "inline: regions created"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
 key = "inline.modules_before"
 stage = "synth"
 label = "inline: modules before"

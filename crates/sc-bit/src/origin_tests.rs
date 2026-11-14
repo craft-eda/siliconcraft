@@ -309,6 +309,44 @@ fn a_gate_shared_by_roots_of_two_scopes_takes_their_lowest_common_ancestor() {
 }
 
 #[test]
+fn the_tree_stored_with_the_module_gives_the_common_parent_of_two_siblings() {
+    let (mut ir, job) = shared();
+    let m = job.module;
+    ir.set_scope_tree(m, &TREE, &["", "a", "b", "c", "d", "e"])
+        .unwrap();
+    // A second set is refused, and the stored tree is the one given.
+    assert!(
+        ir.set_scope_tree(m, &TREE, &["", "a", "b", "c", "d", "e"])
+            .is_err()
+    );
+    let (parents, names) = ir.scope_tree(m).unwrap();
+    assert_eq!(parents, TREE);
+    assert_eq!(ir.str(names[3]), "c");
+    let trees = ir.scope_trees();
+    let tree = trees
+        .get(&m.raw())
+        .map_or(crate::ModuleScopes::Flat, |v| crate::ModuleScopes::Rows(v));
+    let aig = read(SHARED_ANSWER, "t").unwrap();
+    splice_job_scoped(&mut ir, &job, &aig, &tree).unwrap();
+    // The siblings 3 and 4 hang on 1: the shared gate takes 1, not the module.
+    assert_eq!(gate_origins(&ir, m), [1, 3, 4]);
+    // A tree whose parent is not a smaller scope is refused.
+    let (mut other, job2) = shared();
+    assert_eq!(
+        other
+            .set_scope_tree(
+                job2.module,
+                &[u32::MAX, 2, 0, 1, 1, 2],
+                &["", "", "", "", "", ""]
+            )
+            .unwrap_err()
+            .code()
+            .as_str(),
+        "BIT0115"
+    );
+}
+
+#[test]
 fn without_a_tree_the_common_ancestor_is_the_module() {
     let (mut ir, job) = shared();
     let aig = read(SHARED_ANSWER, "t").unwrap();

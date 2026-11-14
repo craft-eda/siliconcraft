@@ -1,7 +1,8 @@
 //! Origins: the RTL scope a node, cell or instance comes from.
 //!
 //! An origin is a row of a scope tree: in a top body a row of the instance tree of the `hier`
-//! record, in a stamp body a scope relative to the module. The Bit IR stores the number only
+//! record (depth first; the flat body of `synth.inline` numbers its occurrences the same way and
+//! stores the tree with the module), in a stamp body a scope relative to the module. The Bit IR stores the number only
 //! (and the scope count of each module, `BitIr::module_scopes`); the tree comes from the
 //! caller as a [`ScopeTree`]. [`pick_origin`] is the one rule that gives a new row its origin
 //! from the origins it was built from (see the design page "Bit IR").
@@ -35,6 +36,25 @@ impl ScopeTree for ParentRows<'_> {
             .get(scope as usize)
             .copied()
             .filter(|&p| p != u32::MAX)
+    }
+}
+
+/// The scope tree of one module as the Bit IR stores it ([`crate::BitIr::scope_trees`]): the
+/// parent row of each scope, or, for a module without a tree, the tree of [`FlatScopes`].
+#[derive(Copy, Clone, Debug)]
+pub enum ModuleScopes<'a> {
+    /// No tree is stored: every scope hangs on scope 0.
+    Flat,
+    /// The parent of each scope (`u32::MAX` for scope 0).
+    Rows(&'a [u32]),
+}
+
+impl ScopeTree for ModuleScopes<'_> {
+    fn parent(&self, scope: u32) -> Option<u32> {
+        match self {
+            ModuleScopes::Flat => FlatScopes.parent(scope),
+            ModuleScopes::Rows(r) => ParentRows(r).parent(scope),
+        }
     }
 }
 

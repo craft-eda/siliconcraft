@@ -83,6 +83,18 @@ pub(crate) struct ModTable {
     pub scopes: Column<u32>,
 }
 
+/// The scope tree of the modules that have one: a row for each scope, the rows of a module in
+/// scope order (parents first). A module without rows has the flat tree of
+/// [`crate::origin::FlatScopes`].
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ScopeTable {
+    pub module: Column<u32>,
+    /// The scope (not the row) of the parent in the same module, [`NONE`] for scope 0.
+    pub parent: Column<u32>,
+    /// The instance name of the scope in its parent, a string ID.
+    pub name: Column<u32>,
+}
+
 #[derive(Clone, Debug, Default)]
 pub(crate) struct NodeTable {
     pub alive: Column<bool>,
@@ -280,6 +292,7 @@ pub struct BitIr {
     pub(crate) insts: InstTable,
     pub(crate) tris: TriTable,
     pub(crate) strings: Column<Arc<str>>,
+    pub(crate) scope_rows: ScopeTable,
     interner: BTreeMap<Arc<str>, u32>,
     /// Per module: the number of input ports, of output ports (tri-state ports excluded), of
     /// tri-state ports, and of live instances of the module.
@@ -341,6 +354,25 @@ impl BitIr {
                 .entry(Arc::clone(s))
                 .or_insert_with(|| u32::try_from(i).unwrap_or(NONE));
         }
+        BitIr::from_flat_tables(
+            modules, nodes, ports, seqs, cells, insts, tris, strings, interner,
+        )
+    }
+
+    /// [`BitIr::from_tables`] with the interner of the strings made by the caller (the first
+    /// row of each distinct string).
+    #[allow(clippy::too_many_arguments, reason = "one argument per table")]
+    pub(crate) fn from_flat_tables(
+        modules: ModTable,
+        nodes: NodeTable,
+        ports: PortTable,
+        seqs: SeqTable,
+        cells: CellTable,
+        insts: InstTable,
+        tris: TriTable,
+        strings: Column<Arc<str>>,
+        interner: BTreeMap<Arc<str>, u32>,
+    ) -> BitIr {
         let mut mod_ports = vec![[0u32; 4]; modules.alive.len() as usize];
         let mut rows = vec![ModRows::default(); modules.alive.len() as usize];
         let mut add = |m: u32, f: fn(&mut ModRows) -> &mut Vec<u32>, i: u32| {
@@ -395,6 +427,7 @@ impl BitIr {
             insts,
             tris,
             strings,
+            scope_rows: ScopeTable::default(),
             interner,
             mod_ports,
             rows,
@@ -2603,6 +2636,9 @@ impl BitIr {
             && same(&a.tris.en, &b.tris.en)
             && same(&a.tris.module, &b.tris.module)
             && same(&a.strings, &b.strings)
+            && same(&a.scope_rows.module, &b.scope_rows.module)
+            && same(&a.scope_rows.parent, &b.scope_rows.parent)
+            && same(&a.scope_rows.name, &b.scope_rows.name)
     }
 }
 
@@ -2654,6 +2690,73 @@ impl BitIr {
         } else {
             0
         }
+    }
+
+    /// The scope tree of module `m` as the parent scope of each scope (`u32::MAX` for scope 0)
+    /// and the instance name of each scope, or none when the module has no tree (its scopes
+    /// then hang on scope 0, see [`crate::FlatScopes`]).
+    #[must_use]
+    pub fn scope_tree(&self, m: BModuleId) -> Option<(Vec<u32>, Vec<BStrId>)> {
+        let t = &self.scope_rows;
+        let (mut parents, mut names) = (Vec::new(), Vec::new());
+        for i in 0..t.module.len() {
+            if *t.module.get(i) == m.raw() {
+                parents.push(*t.parent.get(i));
+                names.push(BStrId::new(*t.name.get(i)));
+            }
+        }
+        (!parents.is_empty()).then_some((parents, names))
+    }
+
+    /// The stored scope trees of all modules, as the parent scope of each scope, by module ID.
+    /// One pass over the rows of the trees.
+    #[must_use]
+    pub fn scope_trees(&self) -> BTreeMap<u32, Vec<u32>> {
+        let t = &self.scope_rows;
+        let mut out: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
+        for i in 0..t.module.len() {
+            out.entry(*t.module.get(i))
+                .or_default()
+                .push(*t.parent.get(i));
+        }
+        out
+    }
+
+    /// Gives module `m` a scope tree: `parents[k]` is the parent of scope `k` (a smaller
+    /// scope, `u32::MAX` for scope 0) and `names[k]` its instance name. There is one entry for
+    /// each scope of the module.
+    ///
+    /// # Errors
+    /// `DB0001` or `DB0002` for a dead or missing module, `BIT0115` when the module has a tree
+    /// already, the lengths are not the scope count, or a parent is not a smaller scope.
+    pub fn set_scope_tree(
+        &mut self,
+        m: BModuleId,
+        parents: &[u32],
+        names: &[&str],
+    ) -> Result<(), Diagnostic> {
+        self.check_module(m)?;
+        let bad = |what: &str| Err(Diagnostic::new(BIT0115, format!("{m}: {what}")));
+        if self.scope_tree(m).is_some() {
+            return bad("the module has a scope tree already");
+        }
+        if parents.len() != names.len() || parents.len() != self.module_scopes(m) as usize {
+            return bad("the scope tree does not have one entry for each scope");
+        }
+        let ok = parents
+            .iter()
+            .enumerate()
+            .all(|(k, &p)| (k == 0 && p == NONE) || (k > 0 && (p as usize) < k));
+        if !ok {
+            return bad("a scope does not have a smaller scope as its parent");
+        }
+        for (&p, name) in parents.iter().zip(names) {
+            let n = self.intern(name);
+            self.scope_rows.module.push(m.raw());
+            self.scope_rows.parent.push(p);
+            self.scope_rows.name.push(n);
+        }
+        Ok(())
     }
 
     /// Sets the scope count of module `m`.

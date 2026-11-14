@@ -12,7 +12,7 @@ use sc_api::knob::Knobs as _;
 use sc_bit::{BIT, BitIr};
 use sc_kernel::Ctx;
 use sc_synth::codes::{SYN0001, SYN1001, SYN1010};
-use sc_synth::inline::{inline_flat, single_top};
+use sc_synth::inline::{build_flat, plan_flat, single_top};
 use sc_synth::{HierKnobs, LogicOptKnobs, TOPS, Tops, applied_in, tops_in};
 use sc_word::{WORD, WordIr};
 use schemars::JsonSchema;
@@ -35,8 +35,11 @@ pub struct InlineParams {}
 pub struct Inlining {
     /// Whether the Bit IR was replaced by its flat copy (`hier.mode = flat`).
     pub inlined: bool,
-    /// The occurrences of modules copied, the top included; 0 when nothing was copied.
+    /// The occurrences of modules copied, the top included; 0 when nothing was copied. Each is
+    /// one origin of the flat body.
     pub occurrences: u64,
+    /// The datapath regions the copy created: one for each region tag of each occurrence.
+    pub regions: u32,
     /// The modules of the Bit IR before.
     pub modules_before: u32,
     /// The modules of the Bit IR after.
@@ -53,6 +56,53 @@ fn n32(n: usize) -> u32 {
     u32::try_from(n).unwrap_or(u32::MAX)
 }
 
+/// Creates one region for each tag of each occurrence, so that two occurrences of one module
+/// stay two regions, named by the path and the old name. Returns the first id (none without a
+/// tag) and the count; the ids follow each other.
+fn add_regions(
+    t: &mut sc_db::Txn<'_>,
+    design: &sc_db::Design,
+    plan: &sc_bit::flat::FlatPlan<'_>,
+) -> Result<(Option<u32>, u32), Diagnostic> {
+    let mut missing: Option<u32> = None;
+    let mut names = Vec::with_capacity(plan.region_count() as usize);
+    plan.for_each_region(|occ, old| {
+        let region = if old.raw() < design.dp_regions.len() {
+            t.name(*design.dp_regions.name.get(old.raw())).to_owned()
+        } else {
+            missing.get_or_insert(old.raw());
+            String::new()
+        };
+        let path = plan.path(occ);
+        names.push(if path.is_empty() {
+            region
+        } else {
+            format!("{path}/{region}")
+        });
+    });
+    if let Some(r) = missing {
+        return Err(Diagnostic::new(
+            SYN0001,
+            format!(
+                "the result of pass synth.inline carries the region tag {r}, which the design does not have"
+            ),
+        ));
+    }
+    let mut first: Option<u32> = None;
+    let mut made = 0u32;
+    for name in &names {
+        let id = t.add_dp_region(name);
+        if *first.get_or_insert(id.raw()) + made != id.raw() {
+            return Err(Diagnostic::new(
+                SYN0001,
+                "the result of pass synth.inline has regions that do not follow each other",
+            ));
+        }
+        made += 1;
+    }
+    Ok((first, made))
+}
+
 impl Command<Ctx> for InlineCmd {
     type Params = InlineParams;
     type Output = Inlining;
@@ -67,9 +117,9 @@ impl Command<Ctx> for InlineCmd {
             &[],
         )
         .with_description(
-            "With `hier.mode = flat`, replaces the Bit IR by one module: the top with every instance copied into it, to any depth. The steps after it (`synth.logic_opt`, `synth.map`) see one body, so the window planner of the logic optimisation cuts across the former module boundaries. The name of a register or fixed cell is the instance path, a `/` and its name in its module; the ports of the top stay. Origins and datapath region tags are not carried: the copy is in scope 0 and has no region, so `logic_opt.region_cuts` has nothing to cut by. Under `hier.mode = keep`, the default, the command copies nothing and reports `inlined = false`.\n\n\
+            "With `hier.mode = flat`, replaces the Bit IR by one module: the top with every instance copied into it, to any depth. The steps after it (`synth.logic_opt`, `synth.map`) see one body, so the window planner of the logic optimisation cuts across the former module boundaries. The name of a register or fixed cell is the instance path, a `/` and its name in its module; the ports of the top stay. The copy carries the origin of every row (the occurrence it came from, as a scope of the flat module) and its datapath region tags: each region tag of each occurrence is a new region named by the instance path and the old name, so `logic_opt.region_cuts` cuts the body by occurrence and tag. Under `hier.mode = keep`, the default, the command copies nothing and reports `inlined = false`.\n\n\
             The command refuses, each case with its own code, what the copy cannot do correctly: no single top (`SYN1002`), a keep boundary below the top (`SYN1003`), a tri-state port in a module of the tree (`SYN1004`), pin counts that do not match (`SYN1005`), an input that no port binds or a node with no copy (`SYN1006`), two elements with one flat name, for example a `/` in an escaped name that equals a path (`SYN1007`), a cell without outputs (`SYN1008`) and a loop through logic (`SYN1009`). Nothing is bound to the constant 0 silently. `hier.mode = flat` with `logic_opt.windows` off is `SYN1010`: the job of the logic optimisation would be the size of the design. The copy goes through the verifier (`SYN0001`). The design is as it was after any error.\n\n\
-            The copy is serial and holds the flat design, one string per register and fixed cell (the name check) and a map per occurrence; it grows with the flat design. `synth.check` compares the netlist with the frozen design inlined by the same function.",
+            The copy runs in parallel by block of rows and gives the same result at any thread count; the walk of the module tree, the flat names and the per-module row lists are serial. `synth.check` compares the netlist with the frozen design inlined by the same function.",
         )
         .with_examples(const { &[
             Example::flow(
@@ -104,6 +154,7 @@ command = "synth.inline"
             "SYN0001", "SYN1001", "SYN1002", "SYN1003", "SYN1004", "SYN1005", "SYN1006",
             "SYN1007", "SYN1008", "SYN1009", "SYN1010",
         ])
+        .with_phases(&["plan", "build", "verify", "commit"])
         .with_undoable(true)
         .with_summary(&["synth.inline.occurrences", "synth.inline.nodes_after"])
         .with_facts(
@@ -130,6 +181,7 @@ command = "synth.inline"
             return Ok(Inlining {
                 inlined: false,
                 occurrences: 0,
+                regions: 0,
                 modules_before: before.0,
                 modules_after: before.0,
                 nodes_before: before.1,
@@ -147,8 +199,22 @@ command = "synth.inline"
         let top_ids = word.map(|w| tops_in(bit, w, tops)).unwrap_or_default();
         let top = single_top(&top_ids)?;
         let kept = word.map(|w| applied_in(bit, w, tops)).unwrap_or_default();
-        let (flat, stats) = inline_flat(bit, top, &kept)?;
-        let verified = sc_bit::verify_with(&flat, &design.dp_regions, design.libs.as_deref());
+        let phase = ctx.env.live.phase("plan");
+        let plan = plan_flat(bit, top, &kept)?;
+        drop(phase);
+        let phase = ctx.env.live.phase("build");
+        let mut t = ctx.db.begin();
+        let (first, made) = match add_regions(&mut t, design, &plan) {
+            Ok(x) => x,
+            Err(d) => {
+                drop(t);
+                return Err(d);
+            }
+        };
+        let flat = build_flat(&plan, first)?;
+        drop(phase);
+        let phase = ctx.env.live.phase("verify");
+        let verified = sc_bit::verify_with(&flat, &t.design().dp_regions, design.libs.as_deref());
         let bad: Vec<Diagnostic> = verified
             .diags
             .into_iter()
@@ -156,6 +222,7 @@ command = "synth.inline"
             .collect();
         if !bad.is_empty() {
             let n = bad.len();
+            drop(t);
             for d in bad {
                 ctx.env.emit(d);
             }
@@ -164,9 +231,12 @@ command = "synth.inline"
                 format!("the result of pass synth.inline fails the verifier with {n} errors"),
             ));
         }
+        drop(phase);
+        let _commit = ctx.env.live.phase("commit");
         let out = Inlining {
             inlined: true,
-            occurrences: stats.occurrences,
+            occurrences: plan.occurrences(),
+            regions: made,
             modules_before: before.0,
             modules_after: n32(flat.modules().len()),
             nodes_before: before.1,
@@ -175,6 +245,7 @@ command = "synth.inline"
         #[allow(clippy::cast_precision_loss, reason = "the counts stay far below 2^52")]
         for (name, v) in [
             ("occurrences", out.occurrences as f64),
+            ("regions", f64::from(out.regions)),
             ("nodes_before", f64::from(out.nodes_before)),
             ("nodes_after", f64::from(out.nodes_after)),
         ] {
@@ -182,7 +253,6 @@ command = "synth.inline"
                 .events
                 .metric(None, &format!("synth.inline.{name}"), v);
         }
-        let mut t = ctx.db.begin();
         if let Err(e) = t.set_extension(Arc::new(flat)) {
             drop(t);
             return Err(Diagnostic::from(e));

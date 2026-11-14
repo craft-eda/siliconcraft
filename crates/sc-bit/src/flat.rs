@@ -3,32 +3,112 @@
 //!
 //! The copy is the flat netlist of the module: one node per node of each occurrence, one
 //! sequential element, cell and fixed cell per occurrence, no instance. Names of sequential
-//! elements and fixed cells are the instance path, a `/`, and the name in the callee. Origins and
-//! datapath regions are not carried (the flat module is scope 0 only).
+//! elements and fixed cells are the instance path, a `/`, and the name in the callee.
+//!
+//! # Layout
+//!
+//! An occurrence is one instance in the tree of the top. The top is occurrence 0 and the
+//! others follow depth first in the order of the instance rows (a child right after its parent,
+//! the occurrences below an earlier instance before a later instance), the order of the
+//! hierarchy record. The raw rows of the body follow from the occurrences alone: node 0, one
+//! node for each input of the top, then for each occurrence its gates and sequential elements
+//! in the node order of its module and the outputs of its cells in cell order. The first row
+//! of an occurrence in each table (nodes, sequential elements, cells, cell input literals,
+//! master pins) is a prefix sum of the sizes of the occurrences before it, so a raw row is a
+//! function of its occurrence and its place in the module.
+//!
+//! A literal of a callee is followed through the bindings (an input is the literal on the
+//! pin of its instance in the parent, an output of an instance is the driver of the output
+//! port of its callee) to the node that holds its value, with the complement of the bindings.
+//! The walk keeps no state but a counter. Its length is the length of a chain of
+//! bindings, in practice the depth of the hierarchy, and at most the number of ports of the
+//! tree (more is a loop through the ports).
+//!
+//! # Order
+//!
+//! The numbering of the body is the raw order: the occurrences depth first, in each the
+//! nodes in the module's own order, the outputs of a cell after the gates. It is a function
+//! of the design only (the instance rows and the node rows), so it does not depend on the
+//! schedule, the thread count or the block size. It is not a topological order of the whole
+//! body (a gate of a parent reads the outputs of its children, which come later), and that is
+//! the choice: each module keeps the order and the locality that its own passes already
+//! see, so the window planner and the cover cut and tie-break as they do for the module. A
+//! numbering by logic level (a topological order, found by the pass below and a counting
+//! sort) spreads the gates of one cone over the whole body; it was measured to leave more
+//! AND nodes and area at the map on all three designs of the design page.
+//!
+//! The same parallel breadth-first pass over the nodes (every round one map over the
+//! frontier, tasks of at most 4,096 nodes) finds a loop that no instance of one module shows
+//! and gives the polarity of the XOR nodes:
+//!
+//! The polarity of an XOR node (the flat node holds the XOR of the nodes that its operands
+//! name; the node of the source differs by the complements of the operands, and the
+//! complement of an operand that is itself an XOR is its polarity) is computed in the same
+//! pass, when the node is reached, so a long XOR chain costs one step for each gate, once
+//! (and one round of the pass for each gate on the chain).
+//!
+//! # Origin and regions
+//!
+//! The origin of every row is the number of its occurrence (the scope count of the flat module
+//! is the number of occurrences; the rows of cell outputs read the origin of their cell). The
+//! module carries the scope tree: the parent occurrence and the instance name of each scope
+//! ([`BitIr::scope_tree`]), so a pass can name the common parent of two origins.
+//!
+//! A region tag of a row of a callee is carried as a new region, one for each occurrence and
+//! tag of its module: the new ids follow from the prefix sum of the number of tags of each
+//! occurrence. The tags of two occurrences of one module are two regions, and the tags of one
+//! occurrence stay apart. The caller creates the regions in the design
+//! ([`FlatPlan::for_each_region`] lists the occurrence and old tag of each new region, in
+//! order) and passes the first id to [`FlatPlan::build`].
+//!
+//! # Scale and parallelism
+//!
+//! The unit of work of a table is a block of rows (one column chunk of 65,536 rows), made by
+//! a [`Par`] and placed by block index, so the result is identical at any thread count. The
+//! pass over the nodes works on frontiers cut into tasks of at most 4,096 nodes.
+//!
+//! Memory: the output, plus the raw body (about the same size), plus about 17 bytes for each
+//! node for the pass (degrees, successor lists, polarity), plus the occurrence
+//! table (about 30 bytes for each occurrence), a layout of each module (the size of its
+//! source, shared by its occurrences) and, for each thread, one block. A walk keeps no table.
+//!
+//! What is not parallel, and what it costs:
+//!
+//! - the walk of the module tree for the occurrence table: one step for each occurrence;
+//! - the prefix sums over the occurrences: one add for each occurrence and table;
+//! - the ports of the top and the scope names: one step for each port and occurrence;
+//! - the flat names: one insert into the string table for each register and fixed cell (the
+//!   table is also the name check, `SYN1007`);
+//! - the rounds of the pass: one barrier for each level of the longest path;
+//! - `BitIr::from_flat_tables`: one pass over the rows for the per-module row lists.
 //!
 //! The copy refuses what it cannot do correctly ([`FlatRefusal`]): a tri-state port in any
 //! module of the tree, an instance whose pins do not match the ports of its callee, an input
 //! node that no port binds, a node with no copy, a cell without outputs, a loop through logic
-//! and two elements with the same flat name. Nothing becomes constant zero silently.
-//!
-//! Scale: the copy is serial, and three parts follow the flat design and not one occurrence:
-//! the new value, the sets of flat names (one string per sequential element and fixed cell, for
-//! the collision check) and the placeholders of the instances on a loop. A map per occurrence is
-//! sized by the nodes of the callee and freed when the occurrence is done. The copy of a design of
-//! millions of gates is held by one thread.
+//! (also through the ports of instances) and two elements with the same flat name. Nothing
+//! becomes constant zero silently.
 
 #![allow(
     clippy::many_single_char_names,
     reason = "ids of the source and the copy read best as c, i, k, m, n, s"
 )]
+#![allow(
+    clippy::cast_possible_truncation,
+    reason = "every count here is a row count of the source or of the copy: the source has fewer than 2^32 rows (u32 ids) and `FlatPlan::new` refuses a copy above `MAX_NODES` rows"
+)]
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, AtomicU32, Ordering};
 
 use sc_api::diag::Diagnostic;
+use sc_core::id::DpRegionId;
+use sc_db::Column;
 
-use crate::ids::{BInstId, BModuleId, CellId, NodeId, SeqId};
-use crate::ir::{BitIr, DffSpec};
+use crate::codes::{BIT0002, BIT0105};
+use crate::ids::{BInstId, BModuleId, BStrId, CellId, MAX_NODES, NONE, NodeId, SeqId};
+use crate::ir::{BitIr, CellTable, InstTable, ModTable, NodeTable, PortTable, SeqTable, TriTable};
 use crate::kind::{BitPortDir, CellKind, NodeKind};
 use crate::lit::Lit;
 
@@ -56,7 +136,7 @@ pub enum FlatRefusal {
     Loop,
 }
 
-/// The error of [`inline_all`].
+/// The error of the flat copy.
 #[derive(Clone, Debug)]
 pub enum FlatError {
     /// The copy was refused; the text names the module, instance or element.
@@ -86,442 +166,1581 @@ fn refuse<T>(kind: FlatRefusal, message: String) -> Result<T, FlatError> {
     Err(FlatError::Refused(kind, message))
 }
 
-/// One occurrence being copied: its node map and the places that wait for a data input.
-struct Frame {
+/// A parallel map: the one thing the copy needs from a runtime. `map(n, f)` is `f(0)` to
+/// `f(n - 1)` in index order, in any schedule. A caller above this crate passes its own pool.
+pub trait Par: Sync {
+    /// The values `f(0)` to `f(n - 1)`, in index order.
+    fn map<R: Send, F: Fn(usize) -> R + Sync>(&self, n: usize, f: F) -> Vec<R>;
+}
+
+/// The map on the calling thread.
+#[derive(Copy, Clone, Debug, Default)]
+pub struct Serial;
+
+impl Par for Serial {
+    fn map<R: Send, F: Fn(usize) -> R + Sync>(&self, n: usize, f: F) -> Vec<R> {
+        (0..n).map(f).collect()
+    }
+}
+
+/// `f` on `0..n` through `par`, with the error of the lowest index.
+fn run<P: Par, R: Send>(
+    par: &P,
+    n: usize,
+    f: impl Fn(usize) -> Result<R, FlatError> + Sync,
+) -> Result<Vec<R>, FlatError> {
+    let v = par.map(n, f);
+    if v.len() != n {
+        return Err(FlatError::Build(Diagnostic::new(
+            BIT0105,
+            "the parallel map of the flat copy returned a wrong number of results",
+        )));
+    }
+    v.into_iter().collect()
+}
+
+/// Rows of one column chunk of [`Column`]; the size of a block of rows.
+const CHUNK: u32 = 65_536;
+
+fn too_big(what: &str) -> FlatError {
+    FlatError::Build(Diagnostic::new(
+        BIT0002,
+        format!("the flat copy would hold more {what} than a Bit IR holds"),
+    ))
+}
+
+/// The layout of one module, shared by all its occurrences. Its size follows the module.
+struct ModLayout {
     module: BModuleId,
-    path: String,
-    /// New literal (uncomplemented) of each old node.
-    map: HashMap<u32, Lit>,
-    /// Old cell to the new outputs, old instance to the new outputs.
-    cells: HashMap<u32, Vec<Lit>>,
-    insts: HashMap<u32, Vec<Lit>>,
-    /// Sequential elements created with a placeholder data input: (old, new).
-    pending: Vec<(SeqId, SeqId)>,
-    /// Nodes on the stack of the walk, with their stack index.
-    open: HashMap<u32, usize>,
-    /// Instances whose outputs feed their own inputs (acyclic once flat): copied with
-    /// placeholder inputs that are replaced at the end.
-    deferred: HashSet<u32>,
-    /// For each deferred instance: its input literals in the source, and the placeholders.
-    pending_inst: Vec<(Vec<Lit>, Vec<Lit>)>,
+    /// The gates and sequential nodes of the module, by node id: the rank is the position.
+    gates: Vec<u32>,
+    /// (rank, element row) of each sequential element, by rank.
+    seqs: Vec<(u32, u32)>,
+    /// The live cells, by row.
+    cells: Vec<u32>,
+    /// Before each cell, the output nodes, the input literals and the master pin rows of the
+    /// cells before it; one more entry at the end.
+    cell_out: Vec<u32>,
+    cell_pin: Vec<u32>,
+    cell_master: Vec<u32>,
+    /// (input node, ordinal among the input ports), by node.
+    inputs: Vec<(u32, u32)>,
+    /// The raw driver literal of each output port.
+    outs: Vec<u32>,
+    /// The live instances, by row.
+    insts: Vec<u32>,
+    /// The distinct region tags of the gates, elements and cells, sorted.
+    regions: Vec<u32>,
 }
 
-struct Flat<'a> {
-    src: &'a BitIr,
-    dst: BitIr,
-    top: BModuleId,
-    stats: FlatStats,
-    /// Placeholder literal to the literal that takes its place.
-    fix: Vec<(Lit, Lit)>,
-    /// The flat names of the sequential elements and of the fixed cells made so far.
-    seq_names: HashSet<String>,
-    cell_names: HashSet<String>,
+impl ModLayout {
+    /// Nodes of one occurrence.
+    fn n_nodes(&self) -> u32 {
+        self.gates.len() as u32 + self.cell_out.last().copied().unwrap_or(0)
+    }
+
+    fn n_seqs(&self) -> u32 {
+        self.seqs.len() as u32
+    }
+
+    fn n_cells(&self) -> u32 {
+        self.cells.len() as u32
+    }
+
+    fn n_pins(&self) -> u32 {
+        self.cell_pin.last().copied().unwrap_or(0)
+    }
+
+    fn n_masters(&self) -> u32 {
+        self.cell_master.last().copied().unwrap_or(0)
+    }
+
+    fn rank_of_gate(&self, n: u32) -> Option<u32> {
+        self.gates.binary_search(&n).ok().map(|r| r as u32)
+    }
 }
 
-impl Flat<'_> {
-    fn name(frame: &Frame, base: &str) -> String {
-        if frame.path.is_empty() {
-            base.to_owned()
-        } else {
-            format!("{}/{base}", frame.path)
+/// A column from whole chunks.
+fn col<T: Clone>(chunks: Vec<Vec<T>>, b: u32) -> Result<Column<T>, FlatError> {
+    let chunks = if b == CHUNK {
+        chunks
+    } else {
+        // Blocks of another size (a test): cut the rows again into chunks.
+        let mut out: Vec<Vec<T>> = Vec::new();
+        for x in chunks.into_iter().flatten() {
+            if out.last().is_none_or(|c| c.len() == CHUNK as usize) {
+                out.push(Vec::new());
+            }
+            if let Some(c) = out.last_mut() {
+                c.push(x);
+            }
         }
-    }
+        out
+    };
+    Column::from_chunks(chunks).map_err(|_| too_big("rows"))
+}
 
-    /// The new literal of `l` in the occurrence; a node with no copy is an error.
-    fn lit(&self, frame: &Frame, l: Lit) -> Result<Lit, FlatError> {
-        let Some(&base) = frame.map.get(&l.node().raw()) else {
-            return refuse(
-                FlatRefusal::Unbound,
-                format!(
-                    "{} of module {} has no copy: a signal with no binding",
-                    l.node(),
-                    self.src.module_name(frame.module)
-                ),
-            );
-        };
-        Ok(if l.is_compl() { base.not() } else { base })
-    }
+fn count(n: usize) -> Result<u32, FlatError> {
+    u32::try_from(n).map_err(|_| too_big("rows"))
+}
 
-    /// The nodes that `n` needs before it can be built.
-    fn needs(&self, frame: &Frame, n: NodeId) -> Vec<NodeId> {
-        let src = self.src;
-        let mut lits: Vec<Lit> = Vec::new();
-        match src.node_kind(n) {
-            NodeKind::And | NodeKind::Xor => lits.extend(src.fanins(n)),
-            NodeKind::CellOut => {
-                let [c, _] = src.fanins(n).map(Lit::raw);
-                lits.extend(src.cell_inputs(CellId::new(c)));
+/// The layout of module `m`, and the refusals that follow from the module alone.
+///
+/// `outs_of` is the number of output ports of a module.
+#[allow(
+    clippy::too_many_lines,
+    reason = "one pass over the rows of the module"
+)]
+fn layout(src: &BitIr, m: BModuleId, outs_of: &dyn Fn(u32) -> u32) -> Result<ModLayout, FlatError> {
+    let mname = src.module_name(m);
+    let mut inputs = Vec::new();
+    let mut outs = Vec::new();
+    let mut n_in = 0u32;
+    for p in src.ports_of(m) {
+        let driver = *src.ports.driver.get(p.raw());
+        match src.ports.dir.get(p.raw()) {
+            BitPortDir::In => {
+                inputs.push((Lit::from_raw(driver).node().raw(), n_in));
+                n_in += 1;
             }
-            NodeKind::InstOut => {
-                let [i, _] = src.fanins(n).map(Lit::raw);
-                if !frame.deferred.contains(&i) {
-                    lits.extend(src.inst_inputs(BInstId::new(i)));
-                }
-            }
-            // A sequential element is a source: its inputs are patched after the walk.
-            NodeKind::Const0
-            | NodeKind::Input
-            | NodeKind::Dff
-            | NodeKind::Latch
-            | NodeKind::ClockGate => {}
-        }
-        lits.into_iter().map(Lit::node).collect()
-    }
-
-    /// Builds node `root` of the occurrence and everything it needs.
-    fn resolve(&mut self, frame: &mut Frame, root: NodeId) -> Result<(), FlatError> {
-        let mut stack = vec![root];
-        while let Some(&n) = stack.last() {
-            if frame.map.contains_key(&n.raw()) {
-                stack.pop();
-                continue;
-            }
-            let todo: Vec<NodeId> = self
-                .needs(frame, n)
-                .into_iter()
-                .filter(|d| !frame.map.contains_key(&d.raw()))
-                .collect();
-            if !todo.is_empty() {
-                if let Some(&from) = frame.open.get(&n.raw()) {
-                    // Defer an instance on the cycle: the stack from the earlier visit of `n`
-                    // holds the path (open nodes) and their pending inputs.
-                    let inst = stack[from..]
-                        .iter()
-                        .filter(|x| frame.open.contains_key(&x.raw()))
-                        .find(|x| self.src.node_kind(**x) == NodeKind::InstOut);
-                    if let Some(x) = inst {
-                        let [i, _] = self.src.fanins(*x).map(Lit::raw);
-                        frame.deferred.insert(i);
-                        frame.open.clear();
-                        stack.clear();
-                        stack.push(root);
-                        continue;
-                    }
-                    return refuse(
-                        FlatRefusal::Loop,
-                        format!(
-                            "loop through {n} ({:?}) in module {} without an instance",
-                            self.src.node_kind(n),
-                            self.src.module_name(frame.module)
-                        ),
-                    );
-                }
-                frame.open.insert(n.raw(), stack.len() - 1);
-                stack.extend(todo);
-                continue;
-            }
-            frame.open.remove(&n.raw());
-            stack.pop();
-            self.build(frame, n)?;
-        }
-        Ok(())
-    }
-
-    /// The output `k` of the list `outs` of `what` in the occurrence, or the error of a pin
-    /// that the callee does not have.
-    fn pin(&self, frame: &Frame, what: &str, outs: &[Lit], k: u32) -> Result<Lit, FlatError> {
-        outs.get(k as usize).copied().map_or_else(
-            || {
-                refuse(
-                    FlatRefusal::PortCount,
-                    format!(
-                        "output {k} of {what} in module {} does not exist: it has {}",
-                        self.src.module_name(frame.module),
-                        outs.len()
-                    ),
-                )
-            },
-            Ok,
-        )
-    }
-
-    #[allow(clippy::too_many_lines, reason = "one arm for each kind of node")]
-    fn build(&mut self, frame: &mut Frame, n: NodeId) -> Result<(), FlatError> {
-        let m = self.top;
-        let src = self.src;
-        let new = match src.node_kind(n) {
-            NodeKind::Const0 => Lit::FALSE,
-            // An input that a port bound is in the map already.
-            NodeKind::Input => {
+            BitPortDir::Out => outs.push(driver),
+            BitPortDir::TriOut => {
                 return refuse(
-                    FlatRefusal::Unbound,
+                    FlatRefusal::TriState,
                     format!(
-                        "input {n} of module {} is bound by no port",
-                        src.module_name(frame.module)
+                        "module {mname} has the tri-state port {}[{}]",
+                        src.str(BStrId::new(*src.ports.name.get(p.raw()))),
+                        *src.ports.bit.get(p.raw())
                     ),
                 );
             }
-            NodeKind::And => {
-                let [a, b] = src.fanins(n);
-                let (a, b) = (self.lit(frame, a)?, self.lit(frame, b)?);
-                self.dst.and(m, a, b, None)?
-            }
-            NodeKind::Xor => {
-                let [a, b] = src.fanins(n);
-                let (a, b) = (self.lit(frame, a)?, self.lit(frame, b)?);
-                self.dst.xor(m, a, b, None)?
+        }
+    }
+    inputs.sort_unstable();
+    let mut gates = Vec::new();
+    let mut seqs = Vec::new();
+    let mut regions = BTreeSet::new();
+    let insts_rows = src.insts_of(m);
+    for n in src.nodes_of(m) {
+        match src.node_kind(n) {
+            NodeKind::And | NodeKind::Xor => {
+                gates.push(n.raw());
+                regions.extend(src.node_dp_region(n).map(DpRegionId::raw));
             }
             NodeKind::Dff | NodeKind::Latch | NodeKind::ClockGate => {
                 let Some(s) = src.seq_of(n) else {
                     return Err(FlatError::Build(Diagnostic::new(
-                        crate::codes::BIT0105,
+                        BIT0105,
                         format!("{n} is a sequential node with no element row"),
                     )));
                 };
-                let i = src.seq_info(s);
-                let name = Self::name(frame, src.str(src.seq_name(s)));
-                if !self.seq_names.insert(name.clone()) {
+                seqs.push((count(gates.len())?, s.raw()));
+                gates.push(n.raw());
+                regions.extend(src.node_dp_region(n).map(DpRegionId::raw));
+            }
+            NodeKind::Input => {
+                if inputs.binary_search_by_key(&n.raw(), |x| x.0).is_err() {
+                    return refuse(
+                        FlatRefusal::Unbound,
+                        format!("input {n} of module {mname} is bound by no port"),
+                    );
+                }
+            }
+            NodeKind::InstOut => {
+                let [i, k] = src.fanins(n).map(Lit::raw);
+                // An output of an instance that is not live has no copy to check.
+                if *src.insts.alive.get(i) {
+                    let have = outs_of(*src.insts.callee.get(i));
+                    if k >= have {
+                        return refuse(
+                            FlatRefusal::PortCount,
+                            format!(
+                                "output {k} of instance {} in module {mname} does not exist: it has {have}",
+                                src.str(src.inst_name(BInstId::new(i)))
+                            ),
+                        );
+                    }
+                }
+            }
+            NodeKind::Const0 | NodeKind::CellOut => {}
+        }
+    }
+    let mut cells = Vec::new();
+    let (mut cell_out, mut cell_pin, mut cell_master) = (vec![0u32], vec![0u32], vec![0u32]);
+    for c in src.cells_of(m) {
+        let n_out = src.cell_output_count(c);
+        if n_out == 0 {
+            return refuse(
+                FlatRefusal::NoOutputs,
+                format!("the cell {c} of module {mname} has no outputs"),
+            );
+        }
+        let n_ins = src.cells.pins.get(c.raw())[1];
+        let mut masters = 0;
+        if src.cell_kind(c) == CellKind::Fixed {
+            let (pi, po) = src.cell_master_pins(c);
+            if pi.len() != n_ins as usize {
+                return refuse(
+                    FlatRefusal::PortCount,
+                    format!(
+                        "the fixed cell {} of module {mname} has {} input pins and {n_ins} inputs",
+                        src.str(src.cell_name(c)),
+                        pi.len(),
+                    ),
+                );
+            }
+            if po.len() != n_out as usize {
+                return refuse(
+                    FlatRefusal::PortCount,
+                    format!(
+                        "the fixed cell {} of module {mname} has {} output pins and {n_out} outputs",
+                        src.str(src.cell_name(c)),
+                        po.len(),
+                    ),
+                );
+            }
+            masters = n_ins + n_out;
+        }
+        regions.extend(src.cell_dp_region(c).map(DpRegionId::raw));
+        cells.push(c.raw());
+        let last = |v: &Vec<u32>| v.last().copied().unwrap_or(0);
+        let (o, p, ms) = (last(&cell_out), last(&cell_pin), last(&cell_master));
+        cell_out.push(o.checked_add(n_out).ok_or_else(|| too_big("nodes"))?);
+        cell_pin.push(p.checked_add(n_ins).ok_or_else(|| too_big("pins"))?);
+        cell_master.push(ms.checked_add(masters).ok_or_else(|| too_big("pins"))?);
+    }
+    let l = ModLayout {
+        module: m,
+        gates,
+        seqs,
+        cells,
+        cell_out,
+        cell_pin,
+        cell_master,
+        inputs,
+        outs,
+        insts: insts_rows.into_iter().map(BInstId::raw).collect(),
+        regions: regions.into_iter().collect(),
+    };
+    if let Some(what) = find_loop(src, &l) {
+        return refuse(
+            FlatRefusal::Loop,
+            format!("loop through {what} in module {mname} without an instance"),
+        );
+    }
+    Ok(l)
+}
+
+/// The nodes a gate or cell output of the module reads, as ranks, for the loop search. Sources
+/// (inputs, instance outputs, elements, the constant) have no edges: an instance or an element
+/// breaks a loop.
+fn succ(src: &BitIr, l: &ModLayout, rank: u32) -> Vec<u32> {
+    let g = l.gates.len() as u32;
+    let rank_of = |lit: Lit| -> Option<u32> {
+        let n = lit.node();
+        match src.node_kind(n) {
+            NodeKind::And | NodeKind::Xor => l.rank_of_gate(n.raw()),
+            NodeKind::CellOut => {
+                let [c, pin] = src.fanins(n).map(Lit::raw);
+                let ci = l.cells.binary_search(&c).ok()?;
+                let out = l.cell_out[ci + 1] - l.cell_out[ci];
+                (pin < out).then(|| g + l.cell_out[ci] + pin)
+            }
+            _ => None,
+        }
+    };
+    if rank < g {
+        let n = NodeId::new(l.gates[rank as usize]);
+        match src.node_kind(n) {
+            NodeKind::And | NodeKind::Xor => {
+                src.fanins(n).into_iter().filter_map(rank_of).collect()
+            }
+            _ => Vec::new(),
+        }
+    } else {
+        let k = rank - g;
+        let ci = l.cell_out.partition_point(|&p| p <= k) - 1;
+        let c = CellId::new(l.cells[ci]);
+        src.cell_inputs(c).into_iter().filter_map(rank_of).collect()
+    }
+}
+
+/// A description of a node on a loop through gates and cells of the module, if there is one.
+/// An iterative search with the size of the module.
+fn find_loop(src: &BitIr, l: &ModLayout) -> Option<String> {
+    let total = l.n_nodes() as usize;
+    let g = l.gates.len() as u32;
+    // 0 not seen, 1 on the stack, 2 done.
+    let mut color = vec![0u8; total];
+    let what = |rank: u32| -> String {
+        if rank < g {
+            let n = NodeId::new(l.gates[rank as usize]);
+            format!("{n} ({:?})", src.node_kind(n))
+        } else {
+            let ci = l.cell_out.partition_point(|&p| p <= rank - g) - 1;
+            format!("{} (a cell)", CellId::new(l.cells[ci]))
+        }
+    };
+    for start in 0..total {
+        if color[start] != 0 {
+            continue;
+        }
+        let mut stack: Vec<(u32, Vec<u32>, usize)> = Vec::new();
+        color[start] = 1;
+        stack.push((start as u32, succ(src, l, start as u32), 0));
+        while let Some(top) = stack.last_mut() {
+            if top.2 < top.1.len() {
+                let next = top.1[top.2];
+                top.2 += 1;
+                match color[next as usize] {
+                    0 => {
+                        color[next as usize] = 1;
+                        let s = succ(src, l, next);
+                        stack.push((next, s, 0));
+                    }
+                    1 => return Some(what(next)),
+                    _ => {}
+                }
+            } else {
+                color[top.0 as usize] = 2;
+                stack.pop();
+            }
+        }
+    }
+    None
+}
+
+/// One occurrence in the tree of the top.
+#[derive(Copy, Clone)]
+struct Occ {
+    /// Index of its module's layout.
+    layout: u32,
+    /// The parent occurrence, `NONE` for the top.
+    parent: u32,
+    /// The row of its instance in the parent, `NONE` for the top.
+    inst: u32,
+}
+
+/// The instance path of occurrence `o`.
+fn path_of(src: &BitIr, occs: &[Occ], mut o: u32) -> String {
+    let mut parts: Vec<&str> = Vec::new();
+    while o != 0 && o != NONE {
+        let occ = occs[o as usize];
+        parts.push(src.str(src.inst_name(BInstId::new(occ.inst))));
+        o = occ.parent;
+    }
+    parts.reverse();
+    parts.join("/")
+}
+
+/// The flat copy of a module, laid out and checked, before any row of it is made.
+pub struct FlatPlan<'a> {
+    src: &'a BitIr,
+    top: BModuleId,
+    layouts: Vec<ModLayout>,
+    /// The occurrences in depth-first order of the instances (the top is 0, a child follows
+    /// its parent and the occurrences below the earlier instances).
+    occs: Vec<Occ>,
+    /// The occurrence of the k-th live instance of occurrence `o` is
+    /// `kids[kid_base[o] + k]`.
+    kid_base: Vec<u32>,
+    kids: Vec<u32>,
+    /// First row of each occurrence in each table, and the total; `occs.len() + 1` entries.
+    node_base: Vec<u32>,
+    seq_base: Vec<u32>,
+    cell_base: Vec<u32>,
+    pin_base: Vec<u32>,
+    master_base: Vec<u32>,
+    reg_base: Vec<u32>,
+    /// The number of input nodes of the top: they are nodes 1 to this.
+    top_inputs: u32,
+    /// The most bindings a literal can pass before it is a loop: the number of ports of all
+    /// occurrences.
+    max_chain: u32,
+}
+
+fn prefix(sizes: impl Iterator<Item = u32>, what: &str) -> Result<Vec<u32>, FlatError> {
+    let mut out = vec![0u32];
+    let mut at = 0u32;
+    for s in sizes {
+        at = at.checked_add(s).ok_or_else(|| too_big(what))?;
+        out.push(at);
+    }
+    Ok(out)
+}
+
+impl<'a> FlatPlan<'a> {
+    /// Checks the tree of `top` and lays the flat body out. The layouts of the modules are made
+    /// by `par`, one task for each module.
+    ///
+    /// # Errors
+    /// [`FlatError::Refused`] for what the modules of the tree make impossible (a tri-state
+    /// port, an unbound input, a missing output pin, a cell without outputs, a loop, pin counts
+    /// that do not fit), [`FlatError::Build`] when the flat body would be too large.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "the steps of the layout in their order"
+    )]
+    pub fn new<P: Par>(src: &'a BitIr, top: BModuleId, par: &P) -> Result<FlatPlan<'a>, FlatError> {
+        // The modules below the top, with the top, by id.
+        let mut seen: BTreeSet<u32> = BTreeSet::new();
+        seen.insert(top.raw());
+        let mut stack = vec![top];
+        while let Some(m) = stack.pop() {
+            for i in src.insts_of(m) {
+                let c = src.inst_callee(i);
+                if seen.insert(c.raw()) {
+                    stack.push(c);
+                }
+            }
+        }
+        let modules: Vec<u32> = seen.into_iter().collect();
+        let n_outs: BTreeMap<u32, u32> = modules
+            .iter()
+            .map(|&m| {
+                let n = src
+                    .ports_of(BModuleId::new(m))
+                    .into_iter()
+                    .filter(|p| src.ports.dir.get(p.raw()) == &BitPortDir::Out)
+                    .count();
+                (m, n as u32)
+            })
+            .collect();
+        let outs_of = |m: u32| n_outs.get(&m).copied().unwrap_or(0);
+        let layouts = run(par, modules.len(), |k| {
+            layout(src, BModuleId::new(modules[k]), &outs_of)
+        })?;
+        let lidx =
+            |m: BModuleId| -> u32 { modules.binary_search(&m.raw()).map_or(NONE, |k| k as u32) };
+        let n_in_of = |l: &ModLayout| l.inputs.len() as u32;
+        // The occurrences, depth first.
+        let mut occs = vec![Occ {
+            layout: lidx(top),
+            parent: NONE,
+            inst: NONE,
+        }];
+        let mut kid_base = vec![0u32];
+        let mut kids = vec![NONE; layouts[occs[0].layout as usize].insts.len()];
+        let mut work: Vec<(u32, usize)> = vec![(0, 0)];
+        while let Some(&(o, k)) = work.last() {
+            let l = &layouts[occs[o as usize].layout as usize];
+            if k == l.insts.len() {
+                work.pop();
+                continue;
+            }
+            if let Some(w) = work.last_mut() {
+                w.1 += 1;
+            }
+            let ir = l.insts[k];
+            let callee = BModuleId::new(*src.insts.callee.get(ir));
+            let cl = lidx(callee);
+            let have = src.insts.pins.get(ir)[1];
+            let want = n_in_of(&layouts[cl as usize]);
+            if have != want {
+                let mut path = path_of(src, &occs, o);
+                if !path.is_empty() {
+                    path.push('/');
+                }
+                path.push_str(src.str(src.inst_name(BInstId::new(ir))));
+                return refuse(
+                    FlatRefusal::PortCount,
+                    format!(
+                        "the instance {path} of module {} binds {have} inputs, the module has {want}",
+                        src.module_name(callee)
+                    ),
+                );
+            }
+            if work.len() > layouts.len() {
+                return refuse(
+                    FlatRefusal::Loop,
+                    format!("the module {} instantiates itself", src.module_name(callee)),
+                );
+            }
+            let id = count(occs.len())?;
+            occs.push(Occ {
+                layout: cl,
+                parent: o,
+                inst: ir,
+            });
+            kid_base.push(count(kids.len())?);
+            kids.resize(kids.len() + layouts[cl as usize].insts.len(), NONE);
+            kids[(kid_base[o as usize] as usize) + k] = id;
+            work.push((id, 0));
+        }
+        count(occs.len())?;
+        let layouts_ref = &layouts;
+        let of =
+            |f: fn(&ModLayout) -> u32| occs.iter().map(move |o| f(&layouts_ref[o.layout as usize]));
+        let top_inputs = n_in_of(&layouts[occs[0].layout as usize]);
+        let mut node_base = prefix(of(ModLayout::n_nodes), "nodes")?;
+        // Node 0 and the inputs of the top come first.
+        let head = 1 + top_inputs;
+        for b in &mut node_base {
+            *b = b.checked_add(head).ok_or_else(|| too_big("nodes"))?;
+        }
+        if *node_base.last().unwrap_or(&0) > MAX_NODES {
+            return Err(too_big("nodes"));
+        }
+        let seq_base = prefix(of(ModLayout::n_seqs), "elements")?;
+        let cell_base = prefix(of(ModLayout::n_cells), "cells")?;
+        let pin_base = prefix(of(ModLayout::n_pins), "pins")?;
+        let master_base = prefix(of(ModLayout::n_masters), "pins")?;
+        let reg_base = prefix(of(|l| l.regions.len() as u32), "regions")?;
+        let ports: u64 = layouts_ref
+            .iter()
+            .map(|l| (l.inputs.len() + l.outs.len()) as u64)
+            .sum();
+        let max_chain = u32::try_from(ports + 4).map_err(|_| too_big("ports"))?;
+        Ok(FlatPlan {
+            src,
+            top,
+            layouts,
+            occs,
+            kid_base,
+            kids,
+            node_base,
+            seq_base,
+            cell_base,
+            pin_base,
+            master_base,
+            reg_base,
+            top_inputs,
+            max_chain,
+        })
+    }
+
+    /// The number of occurrences, the top included.
+    #[must_use]
+    pub fn occurrences(&self) -> u64 {
+        self.occs.len() as u64
+    }
+
+    /// The number of regions the copy needs: one for each tag of each occurrence.
+    #[must_use]
+    pub fn region_count(&self) -> u32 {
+        self.reg_base.last().copied().unwrap_or(0)
+    }
+
+    /// Calls `f` with the occurrence and the tag of the callee of each new region, in the
+    /// order of their ids.
+    pub fn for_each_region(&self, mut f: impl FnMut(u32, DpRegionId)) {
+        for (o, occ) in self.occs.iter().enumerate() {
+            for &r in &self.layouts[occ.layout as usize].regions {
+                f(o as u32, DpRegionId::new(r));
+            }
+        }
+    }
+
+    /// The instance path of occurrence `o`: empty for the top.
+    #[must_use]
+    pub fn path(&self, o: u32) -> String {
+        path_of(self.src, &self.occs, o)
+    }
+
+    /// The module of occurrence `o` in the source.
+    #[must_use]
+    pub fn module(&self, o: u32) -> BModuleId {
+        self.layouts[self.occs[o as usize].layout as usize].module
+    }
+
+    /// The parent row of each occurrence (`u32::MAX` for the top): the scope tree of the origins
+    /// of the flat body.
+    #[must_use]
+    pub fn origin_parents(&self) -> Vec<u32> {
+        self.occs.iter().map(|o| o.parent).collect()
+    }
+
+    /// The module that the plan is for.
+    #[must_use]
+    pub fn top(&self) -> BModuleId {
+        self.top
+    }
+
+    fn layout_of(&self, o: u32) -> &ModLayout {
+        &self.layouts[self.occs[o as usize].layout as usize]
+    }
+
+    /// The occurrence of row `r` of a table with the first rows `base`.
+    fn occ_of(base: &[u32], r: u32) -> u32 {
+        (base.partition_point(|&b| b <= r) - 1) as u32
+    }
+
+    fn tag(&self, o: u32, old: Option<DpRegionId>, region_base: Option<u32>) -> Option<DpRegionId> {
+        let base = region_base?;
+        let old = old?;
+        let l = self.layout_of(o);
+        let k = l.regions.binary_search(&old.raw()).ok()?;
+        Some(DpRegionId::new(base + self.reg_base[o as usize] + k as u32))
+    }
+
+    /// The flat body, with the tags carried as the regions from `region_base` on (the ids of
+    /// [`FlatPlan::for_each_region`]), or no tags with `None`.
+    ///
+    /// # Errors
+    /// [`FlatError::Refused`] for a node with no copy or a pin that does not exist, a loop, a
+    /// flat name that two elements or two fixed cells have; [`FlatError::Build`] for a builder.
+    pub fn build<P: Par>(&self, par: &P, region_base: Option<u32>) -> Result<BitIr, FlatError> {
+        self.build_blocks(par, region_base, CHUNK)
+    }
+
+    /// [`FlatPlan::build`] with blocks of `block` rows (a hook for the tests: the result does
+    /// not depend on it).
+    ///
+    /// # Errors
+    /// As [`FlatPlan::build`].
+    #[doc(hidden)]
+    #[allow(clippy::too_many_lines, reason = "the stages of the copy in order")]
+    pub fn build_blocks<P: Par>(
+        &self,
+        par: &P,
+        region_base: Option<u32>,
+        block: u32,
+    ) -> Result<BitIr, FlatError> {
+        let b = block.max(1);
+        let src = self.src;
+        let top = self.top;
+        // Stage 1, serial and small: the strings, the ports of the top and the names.
+        let mut st = Strings::default();
+        let mname = st.intern(src.module_name(top));
+        let mut ports = PortTable::default();
+        let mut top_in_ports: Vec<u32> = Vec::new();
+        let mut out_ports: Vec<(u32, u32)> = Vec::new();
+        for p in src.ports_of(top) {
+            let row = ports.bit.len();
+            let name = st.intern(src.str(BStrId::new(*src.ports.name.get(p.raw()))));
+            ports.bit.push(*src.ports.bit.get(p.raw()));
+            ports.dir.push(*src.ports.dir.get(p.raw()));
+            ports.module.push(0);
+            ports.name.push(name);
+            if src.ports.dir.get(p.raw()) == &BitPortDir::In {
+                let node = 1 + top_in_ports.len() as u32;
+                ports.driver.push(node << 1);
+                top_in_ports.push(row);
+            } else {
+                ports.driver.push(NONE);
+                out_ports.push((row, *src.ports.driver.get(p.raw())));
+            }
+        }
+        let walk = Walk { p: self };
+        let mut out_raw = Vec::with_capacity(out_ports.len());
+        for &(_, driver) in &out_ports {
+            out_raw.push(walk.resolve(0, Lit::from_raw(driver))?);
+        }
+        let empty = st.intern("");
+        let names = self.names(&mut st, empty)?;
+        let scope_names: Vec<u32> = self
+            .occs
+            .iter()
+            .map(|o| {
+                if o.inst == NONE {
+                    empty
+                } else {
+                    st.intern(src.str(src.inst_name(BInstId::new(o.inst))))
+                }
+            })
+            .collect();
+
+        // Stage 2, parallel: the raw body. Its node numbers are the layout order (the
+        // occurrences depth first); a literal names the node that holds the value and the
+        // complement of the bindings only.
+        let head = 1 + self.top_inputs;
+        let total = *self.node_base.last().unwrap_or(&head);
+        let raw_nodes = Blocks::new(
+            b,
+            run(par, nblocks(total, b), |j| {
+                self.node_block(span(j, total, b), &top_in_ports, region_base)
+            })?,
+        );
+        let total_seqs = *self.seq_base.last().unwrap_or(&0);
+        let raw_seqs = run(par, nblocks(total_seqs, b), |j| {
+            self.seq_block(span(j, total_seqs, b), &names.seq)
+        })?;
+        let total_cells = *self.cell_base.last().unwrap_or(&0);
+        let raw_cells = Blocks::new(
+            b,
+            run(par, nblocks(total_cells, b), |j| {
+                Ok(self.cell_block(span(j, total_cells, b), &names.cell, region_base))
+            })?,
+        );
+        let total_pins = *self.pin_base.last().unwrap_or(&0);
+        let raw_pins = Blocks::new(
+            b,
+            run(par, nblocks(total_pins, b), |j| {
+                self.pin_block(span(j, total_pins, b))
+            })?,
+        );
+        let total_masters = *self.master_base.last().unwrap_or(&0);
+        let masters = run(par, nblocks(total_masters, b), |j| {
+            Ok(self.master_block(span(j, total_masters, b)))
+        })?;
+
+        // Stage 3: the order and the polarity of the XOR nodes.
+        let order = Order::new(par, &raw_nodes, &raw_cells, &raw_pins, total, b)?;
+        let fix = |l: u32| -> u32 {
+            if l == NONE {
+                return NONE;
+            }
+            let t = l >> 1;
+            (t << 1) | ((l & 1) ^ u32::from(order.polarity(t)))
+        };
+
+        // Stage 4, parallel: the final tables, in the new order.
+        let node_blocks = run(par, nblocks(total, b), |j| {
+            let mut nb = NodeBlock::with_capacity(
+                (span(j, total, b).end - span(j, total, b).start) as usize,
+            );
+            for jn in span(j, total, b) {
+                let r = jn;
+                let (kind, f, dp, origin) = raw_nodes.get(r);
+                let fanin = match kind {
+                    NodeKind::And => {
+                        let (x, y) = (fix(f[0]), fix(f[1]));
+                        if x <= y { [x, y] } else { [y, x] }
+                    }
+                    NodeKind::Xor => {
+                        let (x, y) = ((f[0] >> 1) << 1, (f[1] >> 1) << 1);
+                        if x <= y { [x, y] } else { [y, x] }
+                    }
+                    _ => f,
+                };
+                nb.row(kind, fanin, dp, origin, if r == 0 { NONE } else { 0 });
+            }
+            Ok(nb)
+        })?;
+        let seq_blocks = run(par, raw_seqs.len(), |j| {
+            let s = &raw_seqs[j];
+            let mut o = SeqBlock::default();
+            for k in 0..s.data.len() {
+                o.ctrl.push([fix(s.ctrl[k][0]), fix(s.ctrl[k][1])]);
+                o.async_.push(fix(s.async_[k]));
+                o.sync.push(fix(s.sync[k]));
+                o.data.push(fix(s.data[k]));
+                o.flags.push(s.flags[k]);
+                o.kind.push(s.kind[k]);
+                o.name.push(s.name[k]);
+                o.node.push(s.node[k]);
+            }
+            Ok(o)
+        })?;
+        let pin_blocks = run(par, raw_pins.v.len(), |j| {
+            Ok(raw_pins.v[j].iter().map(|&l| fix(l)).collect::<Vec<u32>>())
+        })?;
+        for (row, d) in out_ports.iter().map(|x| x.0).zip(out_raw) {
+            ports.driver.set(row, fix(d));
+        }
+
+        let mut n = NodeBlocks::default();
+        for nb in node_blocks {
+            n.push(nb);
+        }
+        let nodes = NodeTable {
+            alive: col(n.alive, b)?,
+            fanin: col(n.fanin, b)?,
+            kind: col(n.kind, b)?,
+            module: col(n.module, b)?,
+            dp_region: col(n.dp, b)?,
+            origin: col(n.origin, b)?,
+        };
+        let mut s = SeqBlocks::default();
+        for sb in seq_blocks {
+            s.push(sb);
+        }
+        let seqs = SeqTable {
+            async_: col(s.async_, b)?,
+            ctrl: col(s.ctrl, b)?,
+            data: col(s.data, b)?,
+            flags: col(s.flags, b)?,
+            kind: col(s.kind, b)?,
+            name: col(s.name, b)?,
+            node: col(s.node, b)?,
+            sync: col(s.sync, b)?,
+        };
+        let mut c = CellBlocks::default();
+        for cb in raw_cells.v {
+            c.push(cb);
+        }
+        let cells = CellTable {
+            alive: col(c.alive, b)?,
+            kind: col(c.kind, b)?,
+            libcell: col(c.libcell, b)?,
+            module: col(c.module, b)?,
+            n_out: col(c.n_out, b)?,
+            name: col(c.name, b)?,
+            pins: col(c.pins, b)?,
+            dp_region: col(c.dp, b)?,
+            origin: col(c.origin, b)?,
+            pin_lit: col(pin_blocks, b)?,
+            master_pin: col(masters, b)?,
+            master_start: col(c.master_start, b)?,
+        };
+        let mut modules = ModTable::default();
+        modules.alive.push(true);
+        modules.name.push(mname);
+        modules.scopes.push(count(self.occs.len())?);
+        let strings = col(
+            st.rows.chunks(CHUNK as usize).map(<[_]>::to_vec).collect(),
+            CHUNK,
+        )?;
+        let mut ir = BitIr::from_flat_tables(
+            modules,
+            nodes,
+            ports,
+            seqs,
+            cells,
+            InstTable::default(),
+            TriTable::default(),
+            strings,
+            st.interner,
+        );
+        // The scope tree: one scope for each occurrence, parents first.
+        for (o, occ) in self.occs.iter().enumerate() {
+            let _ = o;
+            ir.scope_rows.module.push(0);
+            ir.scope_rows.parent.push(occ.parent);
+            ir.scope_rows.name.push(scope_names[o]);
+        }
+        Ok(ir)
+    }
+
+    /// The flat names of the elements and fixed cells, in row order, in the string table. A
+    /// name that two elements, or two fixed cells, share is refused.
+    fn names(&self, st: &mut Strings, empty: u32) -> Result<Names, FlatError> {
+        let src = self.src;
+        let mut out = Names::default();
+        let mut path = String::new();
+        for o in 0..self.occs.len() as u32 {
+            let l = self.layout_of(o);
+            path.clear();
+            path.push_str(&self.path(o));
+            let join = |base: &str| -> String {
+                if path.is_empty() {
+                    base.to_owned()
+                } else {
+                    format!("{path}/{base}")
+                }
+            };
+            for &(_, srow) in &l.seqs {
+                let name = join(src.str(src.seq_name(SeqId::new(srow))));
+                let (id, fresh) = st.use_name(&name, 1);
+                if !fresh {
                     return refuse(
                         FlatRefusal::Name,
                         format!(
                             "the sequential element {name} of module {} gets a flat name that another element has",
-                            src.module_name(frame.module)
+                            src.module_name(l.module)
                         ),
                     );
                 }
-                let (ns, out) = match i.kind {
-                    NodeKind::Dff => self.dst.dff(
-                        m,
-                        DffSpec {
-                            clk: Lit::FALSE,
-                            d: Lit::FALSE,
-                            en: i.en.map(|_| Lit::FALSE),
-                            async_ctrl: i.async_ctrl.map(|c| (Lit::FALSE, c.1)),
-                            sync_ctrl: i.sync_ctrl.map(|c| (Lit::FALSE, c.1)),
-                        },
-                        &name,
-                        None,
-                    )?,
-                    NodeKind::Latch => self.dst.latch(m, Lit::FALSE, Lit::FALSE, &name, None)?,
-                    _ => self
-                        .dst
-                        .clock_gate(m, Lit::FALSE, Lit::FALSE, Lit::FALSE, &name, None)?,
-                };
-                frame.pending.push((s, ns));
-                out
+                out.seq.push(id);
             }
-            NodeKind::CellOut => {
-                let [c, pin] = src.fanins(n).map(Lit::raw);
-                if !frame.cells.contains_key(&c) {
-                    let cell = CellId::new(c);
-                    let ins = src
-                        .cell_inputs(cell)
-                        .into_iter()
-                        .map(|x| self.lit(frame, x))
-                        .collect::<Result<Vec<Lit>, FlatError>>()?;
-                    let kind = src.cell_kind(cell);
-                    let lib = src.cell_libcell(cell);
-                    let outs = if kind == CellKind::Fixed {
-                        let (pi, po) = src.cell_master_pins(cell);
-                        if pi.len() != ins.len() {
-                            return refuse(
-                                FlatRefusal::PortCount,
-                                format!(
-                                    "the fixed cell {} of module {} has {} input pins and {} inputs",
-                                    src.str(src.cell_name(cell)),
-                                    src.module_name(frame.module),
-                                    pi.len(),
-                                    ins.len()
-                                ),
-                            );
-                        }
-                        let pairs: Vec<(u16, Lit)> = pi.into_iter().zip(ins).collect();
-                        let name = Self::name(frame, src.str(src.cell_name(cell)));
-                        if !self.cell_names.insert(name.clone()) {
-                            return refuse(
-                                FlatRefusal::Name,
-                                format!(
-                                    "the fixed cell {name} of module {} gets a flat name that another cell has",
-                                    src.module_name(frame.module)
-                                ),
-                            );
-                        }
-                        self.dst.fixed_cell(m, lib, &name, &pairs, &po, None)?.1
-                    } else {
-                        self.dst.cell(m, kind, lib, &ins, None)?.1
-                    };
-                    frame.cells.insert(c, outs);
+            for &c in &l.cells {
+                let cell = CellId::new(c);
+                if src.cell_kind(cell) == CellKind::Fixed {
+                    let name = join(src.str(src.cell_name(cell)));
+                    let (id, fresh) = st.use_name(&name, 2);
+                    if !fresh {
+                        return refuse(
+                            FlatRefusal::Name,
+                            format!(
+                                "the fixed cell {name} of module {} gets a flat name that another cell has",
+                                src.module_name(l.module)
+                            ),
+                        );
+                    }
+                    out.cell.push(id);
+                } else {
+                    out.cell.push(empty);
                 }
-                let what = format!("cell {}", CellId::new(c));
-                self.pin(frame, &what, &frame.cells[&c], pin)?
             }
-            NodeKind::InstOut => {
-                let [i, k] = src.fanins(n).map(Lit::raw);
-                self.expand_inst(frame, BInstId::new(i))?;
-                let what = format!("instance {}", src.str(src.inst_name(BInstId::new(i))));
-                self.pin(frame, &what, &frame.insts[&i], k)?
-            }
-        };
-        frame.map.insert(n.raw(), new);
-        Ok(())
+        }
+        Ok(out)
     }
 
-    /// Copies the instance `i` of the occurrence (once).
-    fn expand_inst(&mut self, frame: &mut Frame, i: BInstId) -> Result<(), FlatError> {
-        if frame.insts.contains_key(&i.raw()) {
-            return Ok(());
-        }
+    /// The rows of the raw nodes `rows`: kind, raw fanin, tag and origin. A raw literal is
+    /// `node << 1 | complement` with the nodes in the layout order and the complement of the
+    /// bindings only.
+    fn node_block(
+        &self,
+        rows: std::ops::Range<u32>,
+        top_in_ports: &[u32],
+        region_base: Option<u32>,
+    ) -> Result<RawNodes, FlatError> {
         let src = self.src;
-        let old = src.inst_inputs(i);
-        let path = Self::name(frame, src.str(src.inst_name(i)));
-        let outs = if frame.deferred.contains(&i.raw()) {
-            let mut phs = Vec::with_capacity(old.len());
-            for _ in &old {
-                phs.push(self.dst.and(self.top, Lit::TRUE, Lit::TRUE, None)?);
+        let mut b = RawNodes::default();
+        let head = 1 + self.top_inputs;
+        let walk = Walk { p: self };
+        let mut o = u32::MAX;
+        for r in rows {
+            if r == 0 {
+                b.push(NodeKind::Const0, [0, 0], None, 0);
+                continue;
             }
-            let outs = self.expand(src.inst_callee(i), &phs, path)?;
-            frame.pending_inst.push((old, phs));
-            outs
-        } else {
-            let ins = old
-                .into_iter()
-                .map(|x| self.lit(frame, x))
-                .collect::<Result<Vec<Lit>, FlatError>>()?;
-            self.expand(src.inst_callee(i), &ins, path)?
-        };
-        frame.insts.insert(i.raw(), outs);
-        Ok(())
-    }
-
-    /// Copies one occurrence of `module` with `inputs` on its input bits, in port order, and
-    /// returns the literals of its output bits, in port order.
-    #[allow(
-        clippy::too_many_lines,
-        reason = "the walk of one occurrence in its order"
-    )]
-    fn expand(
-        &mut self,
-        module: BModuleId,
-        inputs: &[Lit],
-        path: String,
-    ) -> Result<Vec<Lit>, FlatError> {
-        self.stats.occurrences += 1;
-        let src = self.src;
-        let mname = src.module_name(module);
-        let n_in = src
-            .ports_of(module)
-            .into_iter()
-            .filter(|p| src.ports.dir.get(p.raw()) == &BitPortDir::In)
-            .count();
-        if n_in != inputs.len() {
-            return refuse(
-                FlatRefusal::PortCount,
-                format!(
-                    "the instance {} of module {mname} binds {} inputs, the module has {n_in}",
-                    if path.is_empty() { "(top)" } else { &path },
-                    inputs.len()
-                ),
-            );
-        }
-        let mut frame = Frame {
-            module,
-            path,
-            map: HashMap::new(),
-            cells: HashMap::new(),
-            insts: HashMap::new(),
-            pending: Vec::new(),
-            open: HashMap::new(),
-            deferred: HashSet::new(),
-            pending_inst: Vec::new(),
-        };
-        let mut outs_old = Vec::new();
-        let mut next_in = 0usize;
-        for p in src.ports_of(module) {
-            let driver = Lit::from_raw(*src.ports.driver.get(p.raw()));
-            match src.ports.dir.get(p.raw()) {
-                BitPortDir::In => {
-                    frame.map.insert(driver.node().raw(), inputs[next_in]);
-                    next_in += 1;
-                }
-                BitPortDir::Out => outs_old.push(driver),
-                BitPortDir::TriOut => {
-                    return refuse(
-                        FlatRefusal::TriState,
-                        format!(
-                            "module {mname} has the tri-state port {}[{}]",
-                            src.str(crate::ids::BStrId::new(*src.ports.name.get(p.raw()))),
-                            *src.ports.bit.get(p.raw())
-                        ),
-                    );
-                }
+            if r < head {
+                b.push(
+                    NodeKind::Input,
+                    [top_in_ports[(r - 1) as usize], 0],
+                    None,
+                    0,
+                );
+                continue;
             }
-        }
-        for n in src.nodes_of(module) {
-            self.resolve(&mut frame, n)?;
-        }
-        for c in src.cells_of(module) {
-            if src.cell_output_count(c) == 0 {
-                return refuse(
-                    FlatRefusal::NoOutputs,
-                    format!("the cell {c} of module {mname} has no outputs"),
+            if o == u32::MAX || r >= self.node_base[o as usize + 1] {
+                o = Self::occ_of(&self.node_base, r);
+            }
+            let l = self.layout_of(o);
+            let rank = r - self.node_base[o as usize];
+            let g = l.gates.len() as u32;
+            if rank < g {
+                let n = NodeId::new(l.gates[rank as usize]);
+                let kind = src.node_kind(n);
+                let dp = self.tag(o, src.node_dp_region(n), region_base);
+                match kind {
+                    NodeKind::And | NodeKind::Xor => {
+                        let [a, c] = src.fanins(n);
+                        b.push(kind, [walk.resolve(o, a)?, walk.resolve(o, c)?], dp, o);
+                    }
+                    _ => {
+                        let q = l.seqs.binary_search_by_key(&rank, |s| s.0).map_err(|_| {
+                            FlatError::Build(Diagnostic::new(
+                                BIT0105,
+                                format!("{n} is a sequential node with no element row"),
+                            ))
+                        })?;
+                        b.push(kind, [self.seq_base[o as usize] + q as u32, 0], dp, o);
+                    }
+                }
+            } else {
+                let k = rank - g;
+                let ci = l.cell_out.partition_point(|&p| p <= k) - 1;
+                let cell = CellId::new(l.cells[ci]);
+                let pin = k - l.cell_out[ci];
+                let dp = self.tag(o, src.cell_dp_region(cell), region_base);
+                b.push(
+                    NodeKind::CellOut,
+                    [self.cell_base[o as usize] + ci as u32, pin],
+                    dp,
+                    0,
                 );
             }
         }
-        for i in src.insts_of(module) {
-            self.expand_inst(&mut frame, i)?;
-        }
-        loop {
-            if let Some((old_lits, phs)) = frame.pending_inst.pop() {
-                for (o, ph) in old_lits.into_iter().zip(phs) {
-                    self.resolve(&mut frame, o.node())?;
-                    let t = self.lit(&frame, o)?;
-                    self.fix.push((ph, t));
+        Ok(b)
+    }
+
+    fn seq_block(&self, rows: std::ops::Range<u32>, names: &[u32]) -> Result<RawSeq, FlatError> {
+        let src = self.src;
+        let mut b = RawSeq::default();
+        let walk = Walk { p: self };
+        let mut o = Self::occ_of(&self.seq_base, rows.start);
+        for r in rows {
+            while r >= self.seq_base[o as usize + 1] {
+                o += 1;
+            }
+            let l = self.layout_of(o);
+            let q = r - self.seq_base[o as usize];
+            let (rank, srow) = l.seqs[q as usize];
+            let image = |raw: u32| -> Result<u32, FlatError> {
+                if raw == NONE {
+                    Ok(NONE)
+                } else {
+                    walk.resolve(o, Lit::from_raw(raw))
                 }
-                continue;
-            }
-            let Some((old, new)) = frame.pending.pop() else {
-                break;
             };
-            let i = src.seq_info(old);
-            let mut lits: Vec<Lit> = Vec::new();
-            lits.extend(i.clk);
-            lits.extend(i.en);
-            lits.extend(i.async_ctrl.map(|c| c.0));
-            lits.extend(i.sync_ctrl.map(|c| c.0));
-            lits.push(i.data);
-            for l in &lits {
-                self.resolve(&mut frame, l.node())?;
-            }
-            let map = |l: Option<Lit>| -> Result<u32, FlatError> {
-                l.map_or(Ok(crate::ids::NONE), |l| Ok(self.lit(&frame, l)?.raw()))
-            };
-            let ctrl = if i.kind == NodeKind::Latch {
-                [map(i.en)?, crate::ids::NONE]
-            } else {
-                [map(i.clk)?, map(i.en)?]
-            };
-            let async_ = map(i.async_ctrl.map(|c| c.0))?;
-            let sync = map(i.sync_ctrl.map(|c| c.0))?;
-            let data = self.lit(&frame, i.data)?.raw();
-            let d = &mut self.dst;
-            d.seqs.ctrl.set(new.raw(), ctrl);
-            d.seqs.async_.set(new.raw(), async_);
-            d.seqs.sync.set(new.raw(), sync);
-            d.seqs.data.set(new.raw(), data);
+            let ctrl = *src.seqs.ctrl.get(srow);
+            b.ctrl.push([image(ctrl[0])?, image(ctrl[1])?]);
+            b.async_.push(image(*src.seqs.async_.get(srow))?);
+            b.sync.push(image(*src.seqs.sync.get(srow))?);
+            b.data.push(image(*src.seqs.data.get(srow))?);
+            b.flags.push(*src.seqs.flags.get(srow));
+            b.kind.push(*src.seqs.kind.get(srow));
+            b.name.push(names[r as usize]);
+            b.node.push(self.node_base[o as usize] + rank);
         }
-        let mut outs = Vec::with_capacity(outs_old.len());
-        for d in outs_old {
-            self.resolve(&mut frame, d.node())?;
-            outs.push(self.lit(&frame, d)?);
+        Ok(b)
+    }
+
+    fn cell_block(
+        &self,
+        rows: std::ops::Range<u32>,
+        names: &[u32],
+        region_base: Option<u32>,
+    ) -> CellBlock {
+        let src = self.src;
+        let mut b = CellBlock::default();
+        let mut o = Self::occ_of(&self.cell_base, rows.start);
+        for r in rows {
+            while r >= self.cell_base[o as usize + 1] {
+                o += 1;
+            }
+            let l = self.layout_of(o);
+            let ci = (r - self.cell_base[o as usize]) as usize;
+            let cell = CellId::new(l.cells[ci]);
+            let n_in = src.cells.pins.get(cell.raw())[1];
+            b.alive.push(true);
+            b.kind.push(src.cell_kind(cell));
+            b.libcell.push(src.cell_libcell(cell).raw());
+            b.module.push(0);
+            b.n_out.push(src.cell_output_count(cell));
+            b.name.push(names[r as usize]);
+            b.pins
+                .push([self.pin_base[o as usize] + l.cell_pin[ci], n_in]);
+            b.dp.push(self.tag(o, src.cell_dp_region(cell), region_base));
+            b.origin.push(o);
+            b.master_start
+                .push(if src.cell_kind(cell) == CellKind::Fixed {
+                    self.master_base[o as usize] + l.cell_master[ci]
+                } else {
+                    NONE
+                });
         }
-        Ok(outs)
+        b
+    }
+
+    fn pin_block(&self, rows: std::ops::Range<u32>) -> Result<Vec<u32>, FlatError> {
+        let src = self.src;
+        let mut v = Vec::with_capacity((rows.end - rows.start) as usize);
+        let walk = Walk { p: self };
+        let mut o = Self::occ_of(&self.pin_base, rows.start);
+        for r in rows {
+            while r >= self.pin_base[o as usize + 1] {
+                o += 1;
+            }
+            let l = self.layout_of(o);
+            let j = r - self.pin_base[o as usize];
+            let ci = l.cell_pin.partition_point(|&p| p <= j) - 1;
+            let k = j - l.cell_pin[ci];
+            let start = src.cells.pins.get(l.cells[ci])[0];
+            let lit = Lit::from_raw(*src.cells.pin_lit.get(start + k));
+            v.push(walk.resolve(o, lit)?);
+        }
+        Ok(v)
+    }
+
+    fn master_block(&self, rows: std::ops::Range<u32>) -> Vec<u16> {
+        let src = self.src;
+        let mut v = Vec::with_capacity((rows.end - rows.start) as usize);
+        let mut o = Self::occ_of(&self.master_base, rows.start);
+        for r in rows {
+            while r >= self.master_base[o as usize + 1] {
+                o += 1;
+            }
+            let l = self.layout_of(o);
+            let j = r - self.master_base[o as usize];
+            let ci = l.cell_master.partition_point(|&p| p <= j) - 1;
+            let k = j - l.cell_master[ci];
+            let start = *src.cells.master_start.get(l.cells[ci]);
+            v.push(*src.cells.master_pin.get(start + k));
+        }
+        v
     }
 }
 
-impl Flat<'_> {
-    /// Replaces the placeholders of the deferred instances by their literals and kills them.
-    fn substitute(&mut self) -> Result<(), FlatError> {
-        if self.fix.is_empty() {
-            return Ok(());
+/// The number of blocks of `b` rows of a table of `rows` rows.
+fn nblocks(rows: u32, b: u32) -> usize {
+    rows.div_ceil(b) as usize
+}
+
+/// The rows of block `j` of a table of `rows` rows.
+fn span(j: usize, rows: u32, b: u32) -> std::ops::Range<u32> {
+    let lo = j as u32 * b;
+    lo..(lo + b).min(rows)
+}
+
+/// The string table under construction and the uses of its names.
+#[derive(Default)]
+struct Strings {
+    rows: Vec<Arc<str>>,
+    interner: BTreeMap<Arc<str>, u32>,
+    /// Bit 0: a name of a sequential element; bit 1: a name of a fixed cell.
+    used: BTreeMap<u32, u8>,
+}
+
+impl Strings {
+    fn intern(&mut self, s: &str) -> u32 {
+        if let Some(&id) = self.interner.get(s) {
+            return id;
         }
-        let pairs: Vec<(NodeId, Lit)> = self.fix.iter().map(|(ph, t)| (ph.node(), *t)).collect();
-        self.dst.resolve_placeholders(&pairs)?;
-        Ok(())
+        let id = self.rows.len() as u32;
+        let a: Arc<str> = Arc::from(s);
+        self.rows.push(Arc::clone(&a));
+        self.interner.insert(a, id);
+        id
+    }
+
+    /// The id of `s` and whether no other name of the same sort (`bit`) had it.
+    fn use_name(&mut self, s: &str, bit: u8) -> (u32, bool) {
+        let id = self.intern(s);
+        let u = self.used.entry(id).or_insert(0);
+        let fresh = *u & bit == 0;
+        *u |= bit;
+        (id, fresh)
+    }
+}
+
+#[derive(Default)]
+struct Names {
+    seq: Vec<u32>,
+    cell: Vec<u32>,
+}
+
+/// The walk from a literal of an occurrence to the node that holds its value: it follows
+/// the bindings (an input is the literal on the pin of its instance in the parent, an output
+/// of an instance the driver of the output port in the child) and keeps nothing: the state is
+/// a counter, so the memory of a walk is constant, and its length is the length of a chain of
+/// bindings (the depth of the hierarchy and any pass-through wires), at most `max_chain`.
+struct Walk<'p, 'a> {
+    p: &'p FlatPlan<'a>,
+}
+
+impl Walk<'_, '_> {
+    fn no_copy<T>(&self, o: u32, n: NodeId) -> Result<T, FlatError> {
+        refuse(
+            FlatRefusal::Unbound,
+            format!(
+                "{n} of module {} has no copy: a signal with no binding",
+                self.p.src.module_name(self.p.layout_of(o).module)
+            ),
+        )
+    }
+
+    /// The raw literal (`node << 1 | complement`, the node in the layout order, the
+    /// complement of the literal and the bindings) of the literal `lit` of occurrence `o`.
+    fn resolve(&self, mut o: u32, lit: Lit) -> Result<u32, FlatError> {
+        let p = self.p;
+        let src = p.src;
+        let mut compl = lit.is_compl();
+        let mut n = lit.node();
+        for _ in 0..p.max_chain {
+            if n.raw() == 0 {
+                return Ok(u32::from(compl));
+            }
+            let l = p.layout_of(o);
+            let at = |rank: u32| (p.node_base[o as usize] + rank) << 1 | u32::from(compl);
+            match src.node_kind(n) {
+                NodeKind::Const0 => return Ok(u32::from(compl)),
+                NodeKind::And
+                | NodeKind::Xor
+                | NodeKind::Dff
+                | NodeKind::Latch
+                | NodeKind::ClockGate => {
+                    return match l.rank_of_gate(n.raw()) {
+                        Some(r) => Ok(at(r)),
+                        None => self.no_copy(o, n),
+                    };
+                }
+                NodeKind::CellOut => {
+                    let [c, pin] = src.fanins(n).map(Lit::raw);
+                    let Ok(ci) = l.cells.binary_search(&c) else {
+                        return self.no_copy(o, n);
+                    };
+                    let out = l.cell_out[ci + 1] - l.cell_out[ci];
+                    if pin >= out {
+                        return refuse(
+                            FlatRefusal::PortCount,
+                            format!(
+                                "output {pin} of cell {} in module {} does not exist: it has {out}",
+                                CellId::new(c),
+                                src.module_name(l.module)
+                            ),
+                        );
+                    }
+                    return Ok(at(l.gates.len() as u32 + l.cell_out[ci] + pin));
+                }
+                NodeKind::Input => {
+                    let Ok(k) = l.inputs.binary_search_by_key(&n.raw(), |x| x.0) else {
+                        return refuse(
+                            FlatRefusal::Unbound,
+                            format!(
+                                "input {n} of module {} is bound by no port",
+                                src.module_name(l.module)
+                            ),
+                        );
+                    };
+                    let ord = l.inputs[k].1;
+                    let occ = p.occs[o as usize];
+                    if occ.parent == NONE {
+                        return Ok((1 + ord) << 1 | u32::from(compl));
+                    }
+                    let [start, n_in] = *src.insts.pins.get(occ.inst);
+                    if ord >= n_in {
+                        return self.no_copy(o, n);
+                    }
+                    let pin = Lit::from_raw(*src.insts.pin_lit.get(start + ord));
+                    compl ^= pin.is_compl();
+                    n = pin.node();
+                    o = occ.parent;
+                }
+                NodeKind::InstOut => {
+                    let [i, k] = src.fanins(n).map(Lit::raw);
+                    let Ok(idx) = l.insts.binary_search(&i) else {
+                        return self.no_copy(o, n);
+                    };
+                    let child = p.kids[(p.kid_base[o as usize] as usize) + idx];
+                    let cl = p.layout_of(child);
+                    let Some(&d) = cl.outs.get(k as usize) else {
+                        return refuse(
+                            FlatRefusal::PortCount,
+                            format!(
+                                "output {k} of instance {} in module {} does not exist: it has {}",
+                                src.str(src.inst_name(BInstId::new(i))),
+                                src.module_name(l.module),
+                                cl.outs.len()
+                            ),
+                        );
+                    };
+                    let d = Lit::from_raw(d);
+                    compl ^= d.is_compl();
+                    n = d.node();
+                    o = child;
+                }
+            }
+        }
+        refuse(
+            FlatRefusal::Loop,
+            format!(
+                "loop through {n} in module {} through the ports of its instances",
+                src.module_name(p.layout_of(o).module)
+            ),
+        )
+    }
+}
+
+/// Rows in blocks of `b`.
+struct Blocks<T> {
+    b: u32,
+    v: Vec<T>,
+}
+
+impl<T> Blocks<T> {
+    fn new(b: u32, v: Vec<T>) -> Self {
+        Blocks { b, v }
+    }
+}
+
+impl<X> Blocks<Vec<X>> {
+    fn at(&self, i: u32) -> &X {
+        &self.v[(i / self.b) as usize][(i % self.b) as usize]
+    }
+}
+
+/// The columns of a block of raw nodes.
+#[derive(Default)]
+struct RawNodes {
+    kind: Vec<NodeKind>,
+    fanin: Vec<[u32; 2]>,
+    dp: Vec<Option<DpRegionId>>,
+    origin: Vec<u32>,
+}
+
+impl RawNodes {
+    fn push(&mut self, kind: NodeKind, fanin: [u32; 2], dp: Option<DpRegionId>, origin: u32) {
+        self.kind.push(kind);
+        self.fanin.push(fanin);
+        self.dp.push(dp);
+        self.origin.push(origin);
+    }
+}
+
+type RawNode = (NodeKind, [u32; 2], Option<DpRegionId>, u32);
+
+impl Blocks<RawNodes> {
+    fn get(&self, i: u32) -> RawNode {
+        let blk = &self.v[(i / self.b) as usize];
+        let k = (i % self.b) as usize;
+        (blk.kind[k], blk.fanin[k], blk.dp[k], blk.origin[k])
+    }
+}
+
+/// A raw node is a gate with two fanins, a cell output with the inputs of its cell, or a
+/// source.
+fn deps(
+    nodes: &Blocks<RawNodes>,
+    cells: &Blocks<CellBlock>,
+    pins: &Blocks<Vec<u32>>,
+    v: u32,
+    mut f: impl FnMut(u32),
+) {
+    let blk = &nodes.v[(v / nodes.b) as usize];
+    let k = (v % nodes.b) as usize;
+    match blk.kind[k] {
+        NodeKind::And | NodeKind::Xor => {
+            f(blk.fanin[k][0] >> 1);
+            f(blk.fanin[k][1] >> 1);
+        }
+        NodeKind::CellOut => {
+            let c = blk.fanin[k][0];
+            let cb = &cells.v[(c / cells.b) as usize];
+            let [start, n_in] = cb.pins[(c % cells.b) as usize];
+            for i in 0..n_in {
+                f(*pins.at(start + i) >> 1);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The polarity of the XOR nodes of the flat body, and the check that no loop runs through the
+/// ports of instances.
+///
+/// A parallel breadth-first pass over the raw nodes (every round is one map over the frontier).
+/// The flat node of an XOR holds `a ^ b` of the nodes its operands name, so the value of the
+/// source node differs by the complements of the two operands, and the complement of an
+/// operand that is itself an XOR node is its polarity, known one round before.
+struct Order {
+    pol: Vec<AtomicU8>,
+}
+
+impl Order {
+    #[allow(clippy::too_many_lines, reason = "the passes in order")]
+    fn new<P: Par>(
+        par: &P,
+        nodes: &Blocks<RawNodes>,
+        cells: &Blocks<CellBlock>,
+        pins: &Blocks<Vec<u32>>,
+        total: u32,
+        b: u32,
+    ) -> Result<Order, FlatError> {
+        let n = total as usize;
+        let nb = nblocks(total, b);
+        let atomic = |n: usize| -> Vec<AtomicU32> { (0..n).map(|_| AtomicU32::new(0)).collect() };
+        let indeg = atomic(n);
+        let outdeg = atomic(n);
+        // Degrees.
+        par.map(nb, |j| {
+            for v in span(j, total, b) {
+                deps(nodes, cells, pins, v, |t| {
+                    indeg[v as usize].fetch_add(1, Ordering::Relaxed);
+                    outdeg[t as usize].fetch_add(1, Ordering::Relaxed);
+                });
+            }
+        });
+        // The starts of the successor lists: a scan over the blocks.
+        let sums = par.map(nb, |j| {
+            span(j, total, b)
+                .map(|v| u64::from(outdeg[v as usize].load(Ordering::Relaxed)))
+                .sum::<u64>()
+        });
+        let mut base = Vec::with_capacity(nb + 1);
+        let mut at = 0u64;
+        for s in &sums {
+            base.push(at);
+            at += s;
+        }
+        let edges = usize::try_from(at).map_err(|_| too_big("edges"))?;
+        if at > u64::from(u32::MAX) {
+            return Err(too_big("edges"));
+        }
+        let start = atomic(n);
+        par.map(nb, |j| {
+            let mut acc = base[j] as u32;
+            for v in span(j, total, b) {
+                let d = outdeg[v as usize].load(Ordering::Relaxed);
+                start[v as usize].store(acc, Ordering::Relaxed);
+                outdeg[v as usize].store(0, Ordering::Relaxed);
+                acc += d;
+            }
+        });
+        let succ = atomic(edges);
+        par.map(nb, |j| {
+            for v in span(j, total, b) {
+                deps(nodes, cells, pins, v, |t| {
+                    let k = outdeg[t as usize].fetch_add(1, Ordering::Relaxed);
+                    succ[(start[t as usize].load(Ordering::Relaxed) + k) as usize]
+                        .store(v, Ordering::Relaxed);
+                });
+            }
+        });
+        // The rounds.
+        let pol: Vec<AtomicU8> = (0..n).map(|_| AtomicU8::new(0)).collect();
+        let mut frontier: Vec<Vec<u32>> = par.map(nb, |j| {
+            span(j, total, b)
+                .filter(|&v| indeg[v as usize].load(Ordering::Relaxed) == 0)
+                .collect()
+        });
+        let mut done = 0usize;
+        let tot =
+            |l: u32| -> u8 { ((l & 1) as u8) ^ pol[(l >> 1) as usize].load(Ordering::Relaxed) };
+        while frontier.iter().any(|f| !f.is_empty()) {
+            // Tasks of at most 4096 nodes, so that one long part does not hold a thread.
+            let tasks: Vec<&[u32]> = frontier.iter().flat_map(|f| f.chunks(4096)).collect();
+            done += tasks.iter().map(|t| t.len()).sum::<usize>();
+            let next: Vec<Vec<u32>> = par.map(tasks.len(), |i| {
+                let mut out = Vec::new();
+                for &v in tasks[i] {
+                    let (kind, f, _, _) = nodes.get(v);
+                    if kind == NodeKind::Xor {
+                        pol[v as usize].store(tot(f[0]) ^ tot(f[1]), Ordering::Relaxed);
+                    }
+                    let s0 = start[v as usize].load(Ordering::Relaxed) as usize;
+                    let d = outdeg[v as usize].load(Ordering::Relaxed) as usize;
+                    for e in &succ[s0..s0 + d] {
+                        let s = e.load(Ordering::Relaxed);
+                        if indeg[s as usize].fetch_sub(1, Ordering::AcqRel) == 1 {
+                            out.push(s);
+                        }
+                    }
+                }
+                out
+            });
+            frontier = next;
+        }
+        if done != n {
+            return refuse(
+                FlatRefusal::Loop,
+                "loop through logic across the ports of the instances".to_owned(),
+            );
+        }
+        Ok(Order { pol })
+    }
+
+    fn polarity(&self, r: u32) -> u8 {
+        self.pol[r as usize].load(Ordering::Relaxed)
+    }
+}
+
+struct NodeBlock {
+    alive: Vec<bool>,
+    fanin: Vec<[u32; 2]>,
+    kind: Vec<NodeKind>,
+    module: Vec<u32>,
+    dp: Vec<Option<DpRegionId>>,
+    origin: Vec<u32>,
+}
+
+impl NodeBlock {
+    fn with_capacity(n: usize) -> Self {
+        NodeBlock {
+            alive: Vec::with_capacity(n),
+            fanin: Vec::with_capacity(n),
+            kind: Vec::with_capacity(n),
+            module: Vec::with_capacity(n),
+            dp: Vec::with_capacity(n),
+            origin: Vec::with_capacity(n),
+        }
+    }
+
+    fn row(
+        &mut self,
+        kind: NodeKind,
+        fanin: [u32; 2],
+        dp: Option<DpRegionId>,
+        origin: u32,
+        module: u32,
+    ) {
+        self.alive.push(true);
+        self.fanin.push(fanin);
+        self.kind.push(kind);
+        self.module.push(module);
+        self.dp.push(dp);
+        self.origin.push(origin);
+    }
+}
+
+#[derive(Default)]
+struct NodeBlocks {
+    alive: Vec<Vec<bool>>,
+    fanin: Vec<Vec<[u32; 2]>>,
+    kind: Vec<Vec<NodeKind>>,
+    module: Vec<Vec<u32>>,
+    dp: Vec<Vec<Option<DpRegionId>>>,
+    origin: Vec<Vec<u32>>,
+}
+
+impl NodeBlocks {
+    fn push(&mut self, b: NodeBlock) {
+        self.alive.push(b.alive);
+        self.fanin.push(b.fanin);
+        self.kind.push(b.kind);
+        self.module.push(b.module);
+        self.dp.push(b.dp);
+        self.origin.push(b.origin);
+    }
+}
+
+#[derive(Default)]
+struct RawSeq {
+    async_: Vec<u32>,
+    ctrl: Vec<[u32; 2]>,
+    data: Vec<u32>,
+    flags: Vec<u8>,
+    kind: Vec<NodeKind>,
+    name: Vec<u32>,
+    node: Vec<u32>,
+    sync: Vec<u32>,
+}
+
+type SeqBlock = RawSeq;
+
+#[derive(Default)]
+struct SeqBlocks {
+    async_: Vec<Vec<u32>>,
+    ctrl: Vec<Vec<[u32; 2]>>,
+    data: Vec<Vec<u32>>,
+    flags: Vec<Vec<u8>>,
+    kind: Vec<Vec<NodeKind>>,
+    name: Vec<Vec<u32>>,
+    node: Vec<Vec<u32>>,
+    sync: Vec<Vec<u32>>,
+}
+
+impl SeqBlocks {
+    fn push(&mut self, b: SeqBlock) {
+        self.async_.push(b.async_);
+        self.ctrl.push(b.ctrl);
+        self.data.push(b.data);
+        self.flags.push(b.flags);
+        self.kind.push(b.kind);
+        self.name.push(b.name);
+        self.node.push(b.node);
+        self.sync.push(b.sync);
+    }
+}
+
+#[derive(Default)]
+struct CellBlock {
+    alive: Vec<bool>,
+    kind: Vec<CellKind>,
+    libcell: Vec<u32>,
+    module: Vec<u32>,
+    n_out: Vec<u32>,
+    name: Vec<u32>,
+    pins: Vec<[u32; 2]>,
+    dp: Vec<Option<DpRegionId>>,
+    origin: Vec<u32>,
+    master_start: Vec<u32>,
+}
+
+#[derive(Default)]
+struct CellBlocks {
+    alive: Vec<Vec<bool>>,
+    kind: Vec<Vec<CellKind>>,
+    libcell: Vec<Vec<u32>>,
+    module: Vec<Vec<u32>>,
+    n_out: Vec<Vec<u32>>,
+    name: Vec<Vec<u32>>,
+    pins: Vec<Vec<[u32; 2]>>,
+    dp: Vec<Vec<Option<DpRegionId>>>,
+    origin: Vec<Vec<u32>>,
+    master_start: Vec<Vec<u32>>,
+}
+
+impl CellBlocks {
+    fn push(&mut self, b: CellBlock) {
+        self.alive.push(b.alive);
+        self.kind.push(b.kind);
+        self.libcell.push(b.libcell);
+        self.module.push(b.module);
+        self.n_out.push(b.n_out);
+        self.name.push(b.name);
+        self.pins.push(b.pins);
+        self.dp.push(b.dp);
+        self.origin.push(b.origin);
+        self.master_start.push(b.master_start);
     }
 }
 
 /// The module `top` of `ir` with every instance copied, as a new value of one module named
-/// like `top`. Dead rows are not copied.
+/// like `top`, on the calling thread and with no region tags. Dead rows are not copied. The
+/// origins are carried.
 ///
 /// # Errors
 /// [`FlatError::Refused`] with the case ([`FlatRefusal`]): a tri-state port in a module of the
@@ -529,42 +1748,12 @@ impl Flat<'_> {
 /// outputs, a loop through logic, or two elements with one flat name; [`FlatError::Build`] for
 /// an error of a builder of the new value.
 pub fn inline_all(ir: &BitIr, top: BModuleId) -> Result<(BitIr, FlatStats), FlatError> {
-    let mut flat = Flat {
-        src: ir,
-        dst: BitIr::new(),
-        top: BModuleId::new(0),
-        stats: FlatStats::default(),
-        fix: Vec::new(),
-        seq_names: HashSet::new(),
-        cell_names: HashSet::new(),
-    };
-    let m = flat.dst.add_module(ir.module_name(top));
-    flat.top = m;
-    let mut inputs = Vec::new();
-    let mut outputs = Vec::new();
-    for p in ir.ports_of(top) {
-        let name = ir.str(crate::ids::BStrId::new(*ir.ports.name.get(p.raw())));
-        let bit = *ir.ports.bit.get(p.raw());
-        match ir.ports.dir.get(p.raw()) {
-            BitPortDir::In => {
-                inputs.push(flat.dst.add_input(m, name, bit)?);
-            }
-            BitPortDir::Out => outputs.push((name, bit)),
-            BitPortDir::TriOut => {
-                return refuse(
-                    FlatRefusal::TriState,
-                    format!(
-                        "module {} has the tri-state port {name}[{bit}]",
-                        ir.module_name(top)
-                    ),
-                );
-            }
-        }
-    }
-    let outs = flat.expand(top, &inputs, String::new())?;
-    for ((name, bit), d) in outputs.into_iter().zip(outs) {
-        flat.dst.add_output(m, name, bit, d)?;
-    }
-    flat.substitute()?;
-    Ok((flat.dst, flat.stats))
+    let plan = FlatPlan::new(ir, top, &Serial)?;
+    let flat = plan.build(&Serial, None)?;
+    Ok((
+        flat,
+        FlatStats {
+            occurrences: plan.occurrences(),
+        },
+    ))
 }

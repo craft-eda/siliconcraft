@@ -6,7 +6,7 @@
 
 use std::collections::HashMap;
 
-use sc_core::id::LibCellId;
+use sc_core::id::{DpRegionId, LibCellId};
 
 use crate::flat::{FlatError, FlatRefusal, FlatStats, inline_all};
 use crate::*;
@@ -260,6 +260,26 @@ impl Sim<'_> {
                     let [i, k] = ir.fanins(n).map(Lit::raw);
                     self.inst(o, BInstId::new(i))[k as usize]
                 }
+                NodeKind::CellOut => {
+                    let [c, pin] = ir.fanins(n).map(Lit::raw);
+                    let cell = CellId::new(c);
+                    assert_eq!(
+                        ir.cell_kind(cell),
+                        CellKind::FullAdder,
+                        "only adders are simulated"
+                    );
+                    let ins: Vec<u64> = ir
+                        .cell_inputs(cell)
+                        .into_iter()
+                        .map(|l| self.val(o, l))
+                        .collect();
+                    let (a, b, c) = (ins[0], ins[1], ins[2]);
+                    if pin == 0 {
+                        a ^ b ^ c
+                    } else {
+                        (a & b) | (a & c) | (b & c)
+                    }
+                }
                 other => panic!("{other:?} is not simulated"),
             };
             o.memo.insert(n.raw(), v);
@@ -347,12 +367,13 @@ impl Sim<'_> {
     }
 }
 
-/// `leaf(clk, a, b)`: `q <= (a ^ b) & !q`, `y = !q ^ a`, `z = (a ^ b) & q`.
-/// `mid(clk, a, b)` holds one `leaf` named `l` and gives `y` and `z ^ a`.
-/// `top(clk, a, b, c)` has the leaf `u1`, `u2` in series, two `mid` (`m1`, `m2`) and a flop `r`.
-/// With `swap`, the instance `u2` gets its data inputs in the other order.
-fn hand_design(swap: bool) -> (BitIr, BModuleId) {
-    let mut ir = BitIr::new();
+/// The modules `leaf` and `mid` of [`hand_design`]; with `tags` the two gates of the leaf that
+/// are not outputs of the module carry the regions `tags`.
+pub(crate) fn leaf_and_mid(
+    ir: &mut BitIr,
+    tags: Option<[DpRegionId; 2]>,
+) -> (BModuleId, BModuleId) {
+    let [t0, t1] = tags.map_or([None, None], |[a, b]| [Some(a), Some(b)]);
     let leaf = ir.add_module("leaf");
     let clk = ir.add_input(leaf, "clk", 0).unwrap();
     let a = ir.add_input(leaf, "a", 0).unwrap();
@@ -360,7 +381,7 @@ fn hand_design(swap: bool) -> (BitIr, BModuleId) {
     let en = ir.add_input(leaf, "en", 0).unwrap();
     let ra = ir.add_input(leaf, "ra", 0).unwrap();
     let rs = ir.add_input(leaf, "rs", 0).unwrap();
-    let t = ir.xor(leaf, a, b, None).unwrap();
+    let t = ir.xor(leaf, a, b, t0).unwrap();
     // An enable, an asynchronous set (value 1) and a synchronous reset (value 0) on
     // different signals.
     let spec = |d| DffSpec {
@@ -371,7 +392,7 @@ fn hand_design(swap: bool) -> (BitIr, BModuleId) {
         sync_ctrl: Some((rs, SetReset::Reset)),
     };
     let (s, q) = ir.dff(leaf, spec(Lit::FALSE), "q", None).unwrap();
-    let d = ir.and(leaf, t, q.not(), None).unwrap();
+    let d = ir.and(leaf, t, q.not(), t1).unwrap();
     ir.seqs.data.set(s.raw(), d.raw());
     let y = ir.xor(leaf, q.not(), a, None).unwrap();
     let z = ir.and(leaf, t, q, None).unwrap();
@@ -388,7 +409,17 @@ fn hand_design(swap: bool) -> (BitIr, BModuleId) {
     let zz = ir.xor(mid, o[1], a_m, None).unwrap();
     ir.add_output(mid, "y", 0, o[0]).unwrap();
     ir.add_output(mid, "z", 0, zz).unwrap();
+    (leaf, mid)
+}
 
+/// The hand design.
+/// `leaf(clk, a, b, en, ra, rs)`: `q <= (a ^ b) & !q`, `y = !q ^ a`, `z = (a ^ b) & q`.
+/// `mid(clk, a, b)` holds one `leaf` named `l` and gives `y` and `z ^ a`.
+/// `top(clk, a, b, c)` has the leaf `u1`, `u2` in series, two `mid` (`m1`, `m2`) and a flop `r`.
+/// With `swap`, the instance `u2` gets its data inputs in the other order.
+pub(crate) fn hand_design(swap: bool) -> (BitIr, BModuleId) {
+    let mut ir = BitIr::new();
+    let (leaf, mid) = leaf_and_mid(&mut ir, None);
     let top = ir.add_module("top");
     let clk = ir.add_input(top, "clk", 0).unwrap();
     let a = ir.add_input(top, "a", 0).unwrap();
@@ -427,7 +458,7 @@ fn hand_design(swap: bool) -> (BitIr, BModuleId) {
 
 /// Whether the two values give the same outputs over the same fixed-seed patterns, cycle by
 /// cycle.
-fn same_behaviour((a, ta): (&BitIr, BModuleId), (b, tb): (&BitIr, BModuleId)) -> bool {
+pub(crate) fn same_behaviour((a, ta): (&BitIr, BModuleId), (b, tb): (&BitIr, BModuleId)) -> bool {
     let mut x = 0x5eed_u64;
     let mut rnd = move || {
         x ^= x << 13;
@@ -446,7 +477,12 @@ fn same_behaviour((a, ta): (&BitIr, BModuleId), (b, tb): (&BitIr, BModuleId)) ->
         // `clk` is not a data signal here; it takes any value.
         // clk, a, b, c, e: any value; ra and rs are sparse, so that the flops keep their
         // state and load data in most patterns.
-        let ins = [
+        let n_in = a
+            .ports_of(ta)
+            .into_iter()
+            .filter(|p| a.ports.dir.get(p.raw()) == &BitPortDir::In)
+            .count();
+        let mut ins = vec![
             rnd(),
             rnd(),
             rnd(),
@@ -455,6 +491,10 @@ fn same_behaviour((a, ta): (&BitIr, BModuleId), (b, tb): (&BitIr, BModuleId)) ->
             rnd() & rnd() & rnd(),
             rnd() & rnd() & rnd(),
         ];
+        ins.truncate(n_in.max(1));
+        while ins.len() < n_in {
+            ins.push(rnd());
+        }
         same &= sa.cycle(ta, &ins) == sb.cycle(tb, &ins);
     }
     same

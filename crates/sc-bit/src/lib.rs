@@ -25,6 +25,8 @@ pub mod verify;
 #[cfg(test)]
 mod ext_tests;
 #[cfg(test)]
+mod flat_par_tests;
+#[cfg(test)]
 mod flat_refusal_tests;
 #[cfg(test)]
 mod flat_tests;
@@ -52,5 +54,5 @@ pub use ir::{BitIr, BitMark, DffSpec, Hits, SeqInfo, SetReset, UseIndex};
 pub use kind::{ASYNC_SETS, BitPortDir, CellKind, NodeKind, SYNC_SETS};
 pub use lit::Lit;
 pub use names::{name_key, name_key_in};
-pub use origin::{FlatScopes, ParentRows, ScopeTree, lca, pick_origin};
+pub use origin::{FlatScopes, ModuleScopes, ParentRows, ScopeTree, lca, pick_origin};
 pub use verify::{Report, verify, verify_with};

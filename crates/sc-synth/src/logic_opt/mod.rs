@@ -38,7 +38,7 @@ use sc_bit::aiger::{
     Aig, Format, JobSpec, Prepared, SpliceStats, aig_to_module, export_job, prepare_splice,
     splice_prepared, tracked_nodes, write,
 };
-use sc_bit::{BModuleId, BitIr, FlatScopes, Lit, NodeId, NodeKind, UseIndex};
+use sc_bit::{BModuleId, BitIr, Lit, ModuleScopes, NodeId, NodeKind, UseIndex};
 use sc_check::{CheckOpts, MEMBER_TRIES, OutStatus, Stop, check_comb_stop, comb_cut, id_key, pair};
 use sc_kernel::{Job, Rng, TaskKey, threads, try_map};
 use sc_sat::{BatSolver, Budget};
@@ -492,6 +492,14 @@ fn run_round(
     }
     top.record("job_count", list.len());
     let shared: &BitIr = ir;
+    // The scope trees of the modules (the flat body of `synth.inline` has one): the origin of
+    // a result that several scopes share is their common parent.
+    let trees = shared.scope_trees();
+    let scopes_of = |m: BModuleId| {
+        trees
+            .get(&m.raw())
+            .map_or(ModuleScopes::Flat, |v| ModuleScopes::Rows(v))
+    };
     let mut results = {
         let _s = tracing::info_span!("run_jobs", job_count = list.len()).entered();
         let parent = tracing::Span::current();
@@ -661,7 +669,7 @@ fn run_round(
                     accepted_job(cache, &list[i].1, &results[i]).and_then(|(job, d)| {
                         match &d.verdict {
                             Verdict::Accepted { answer, .. } => {
-                                prepare_splice(shared, &job, answer, &FlatScopes)
+                                prepare_splice(shared, &job, answer, &scopes_of(job.module))
                             }
                             _ => None,
                         }
@@ -689,7 +697,7 @@ fn run_round(
                 &canon_spec,
                 aig,
                 prep.as_ref(),
-                &FlatScopes,
+                &scopes_of(canon_spec.module),
             )
             .map_err(|d| {
                 let msg = format!("job `{name}`: {}", d.message);

@@ -72,6 +72,8 @@ fn ctx(bit: Option<BitIr>, tops: &[&str], flat: bool, windows: bool) -> Ctx {
         }
     }
     let mut t = c.db.begin();
+    // The region 0 of the hand-built tags.
+    t.add_dp_region("dp");
     t.set_extension(Arc::new(word)).unwrap();
     t.set_extension(Arc::new(Tops::new(&ids))).unwrap();
     if let Some(b) = bit {
@@ -269,6 +271,101 @@ fn a_flat_flow_with_registers_pairs_them_by_flat_name() {
     assert_eq!(flat["modules"], 1);
     assert!(flat["registers"].as_u64().unwrap() > 0, "{flat}");
     assert_eq!(flat["registers"], keep["registers"]);
+}
+
+/// `two_level` with the data gate of the leaf (`a & !clk`) in the region 0.
+fn tagged_two_level() -> BitIr {
+    let mut ir = BitIr::new();
+    let leaf = ir.add_module("leaf");
+    let clk = ir.add_input(leaf, "clk", 0).unwrap();
+    let a = ir.add_input(leaf, "a", 0).unwrap();
+    let d = ir
+        .and(leaf, a, clk.not(), Some(sc_core::id::DpRegionId::new(0)))
+        .unwrap();
+    let spec = DffSpec {
+        clk,
+        d,
+        en: None,
+        async_ctrl: None,
+        sync_ctrl: None,
+    };
+    let (_, q) = ir.dff(leaf, spec, "q", None).unwrap();
+    ir.add_output(leaf, "y", 0, q).unwrap();
+    let top = ir.add_module("top");
+    let clk = ir.add_input(top, "clk", 0).unwrap();
+    let a = ir.add_input(top, "a", 0).unwrap();
+    let (_, o1) = ir.inst(top, leaf, "u1", &[clk, a]).unwrap();
+    let (_, o2) = ir.inst(top, leaf, "u2", &[clk, o1[0]]).unwrap();
+    ir.add_output(top, "y", 0, o2[0]).unwrap();
+    ir
+}
+
+#[test]
+fn flat_carries_the_origin_and_one_region_for_each_occurrence_and_tag() {
+    let mut c = ctx(Some(tagged_two_level()), &["top"], true, true);
+    let out = inline(&mut c).unwrap();
+    assert_eq!(out["regions"], 2);
+    let snap = c.db.snapshot();
+    let design = &snap.design;
+    let bit = design.ext::<BitIr>(&BIT).unwrap();
+    let m = bit.modules()[0];
+    assert_eq!(bit.module_scopes(m), 3);
+    let mut seen = Vec::new();
+    for n in bit.nodes_of(m) {
+        if let Some(r) = bit.node_dp_region(n) {
+            let name = c.db.name(*design.dp_regions.name.get(r.raw())).to_owned();
+            // The region of an occurrence is named by its path; the origin is that occurrence.
+            assert_eq!(name, format!("u{}/dp", bit.node_origin(n)), "{n}");
+            seen.push(name);
+        }
+        if let Some(s) = bit.seq_of(n) {
+            let flat = bit.str(bit.seq_name(s));
+            assert_eq!(flat, format!("u{}/q", bit.node_origin(n)));
+        }
+    }
+    seen.sort();
+    assert_eq!(seen, ["u1/dp", "u2/dp"]);
+}
+
+#[test]
+#[allow(
+    clippy::many_single_char_names,
+    reason = "literals read best as a, c, d, o, q, r, x"
+)]
+fn an_error_after_the_regions_were_made_leaves_the_design_as_it_was() {
+    // The leaf has a tagged gate and a flop `q`; the top has the instance `u` and a flop `u/q`:
+    // the name collision is found after the step made its regions.
+    let mut ir = BitIr::new();
+    let leaf = ir.add_module("leaf");
+    let clk = ir.add_input(leaf, "clk", 0).unwrap();
+    let a = ir.add_input(leaf, "a", 0).unwrap();
+    let d = ir
+        .and(leaf, a, clk.not(), Some(sc_core::id::DpRegionId::new(0)))
+        .unwrap();
+    let spec = |clk, d| DffSpec {
+        clk,
+        d,
+        en: None,
+        async_ctrl: None,
+        sync_ctrl: None,
+    };
+    let (_, q) = ir.dff(leaf, spec(clk, d), "q", None).unwrap();
+    ir.add_output(leaf, "y", 0, q).unwrap();
+    let top = ir.add_module("top");
+    let c = ir.add_input(top, "clk", 0).unwrap();
+    let x = ir.add_input(top, "a", 0).unwrap();
+    let (_, o) = ir.inst(top, leaf, "u", &[c, x]).unwrap();
+    let (_, r) = ir.dff(top, spec(c, o[0]), "u/q", None).unwrap();
+    ir.add_output(top, "y", 0, r).unwrap();
+    let mut cx = ctx(Some(ir), &["top"], true, true);
+    let before = cx.db.snapshot();
+    let regions = before.design.dp_regions.len();
+    let e = inline(&mut cx).unwrap_err();
+    assert_eq!(e.code().as_str(), "SYN1007");
+    let after = cx.db.snapshot();
+    assert_eq!(after.epoch, before.epoch);
+    assert_eq!(after.design.dp_regions.len(), regions);
+    assert_eq!(bit_of(&cx).modules().len(), 2);
 }
 
 #[test]

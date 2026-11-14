@@ -1,18 +1,31 @@
 //! The inline of flat synthesis (`hier.mode = flat`): the design as one body.
 //!
-//! [`inline_flat`] is `sc_bit::flat::inline_all` behind the refusals of the step: a kept module
-//! below the top ([`SYN1003`]) and, as a code of its own, each case that the copy refuses
-//! ([`FlatRefusal`]). `synth.inline` and `synth.check` (which inlines the golden Bit IR) call
-//! this one function, so both sides of the check are the same copy.
+//! [`plan_flat`] and [`build_flat`] are `sc_bit::flat::FlatPlan` behind the refusals of the step:
+//! a kept module below the top ([`SYN1003`]) and, as a code of its own, each case that the copy
+//! refuses ([`FlatRefusal`]). [`inline_flat`] is both in one call, with no region tags. The
+//! copy runs on the pool of the kernel ([`KernelPar`]); its result does not depend on the number
+//! of threads. `synth.inline` and `synth.check` (which inlines the golden Bit IR) use the same
+//! copy, so both sides of the check are the same function.
 //!
-//! The copy is serial and holds the flat design, the flat names and a map per occurrence; see
-//! `sc_bit::flat` for the bound. It carries no origins and no datapath region tags.
+//! The copy is parallel by block of rows, and carries the origin (the occurrence) and, when the
+//! caller gives the first id of the regions it created, the region tags; see `sc_bit::flat`
+//! for the layout, the memory bound and the parts that are not parallel.
 
 use std::collections::BTreeSet;
 
 use sc_api::diag::{Code, Diagnostic};
-use sc_bit::flat::{FlatError, FlatRefusal, FlatStats, inline_all};
+use sc_bit::flat::{FlatError, FlatPlan, FlatRefusal, FlatStats, Par};
 use sc_bit::{BModuleId, BitIr};
+
+/// The parallel map of the flat copy: the one of the kernel, on the pool the caller runs in.
+#[derive(Copy, Clone, Debug, Default)]
+pub struct KernelPar;
+
+impl Par for KernelPar {
+    fn map<R: Send, F: Fn(usize) -> R + Sync>(&self, n: usize, f: F) -> Vec<R> {
+        sc_kernel::rows::map_range(n, f)
+    }
+}
 
 use crate::codes::{SYN1002, SYN1003, SYN1004, SYN1005, SYN1006, SYN1007, SYN1008, SYN1009};
 
@@ -61,7 +74,14 @@ fn below(ir: &BitIr, top: BModuleId) -> BTreeSet<u32> {
     seen
 }
 
-/// The module `top` of `ir` with every instance copied into it, as a value of one module.
+fn diag(e: FlatError) -> Diagnostic {
+    match e {
+        FlatError::Refused(kind, message) => Diagnostic::new(refusal_code(kind), message),
+        FlatError::Build(d) => d,
+    }
+}
+
+/// The layout and checks of the copy of `top` of `ir`.
 ///
 /// `kept` are the keep boundaries (`applied_in`); one that is instantiated below `top` is
 /// refused, because the copy cannot leave it as an instance. A kept top is copied as any top.
@@ -69,11 +89,11 @@ fn below(ir: &BitIr, top: BModuleId) -> BTreeSet<u32> {
 /// # Errors
 /// `SYN1003` for a kept module below the top; `SYN1004` to `SYN1009` for what the copy refuses;
 /// the diagnostic of a builder (for example `BIT0002`, the node limit) as it is.
-pub fn inline_flat(
-    ir: &BitIr,
+pub fn plan_flat<'a>(
+    ir: &'a BitIr,
     top: BModuleId,
     kept: &[BModuleId],
-) -> Result<(BitIr, FlatStats), Diagnostic> {
+) -> Result<FlatPlan<'a>, Diagnostic> {
     let tree = below(ir, top);
     for &k in kept {
         if tree.contains(&k.raw()) {
@@ -87,10 +107,36 @@ pub fn inline_flat(
             ));
         }
     }
-    inline_all(ir, top).map_err(|e| match e {
-        FlatError::Refused(kind, message) => Diagnostic::new(refusal_code(kind), message),
-        FlatError::Build(d) => d,
-    })
+    FlatPlan::new(ir, top, &KernelPar).map_err(diag)
+}
+
+/// The flat body of a plan, with the region tags carried as the regions from `region_base` on,
+/// or with none.
+///
+/// # Errors
+/// As [`plan_flat`], for what only the rows show.
+pub fn build_flat(plan: &FlatPlan<'_>, region_base: Option<u32>) -> Result<BitIr, Diagnostic> {
+    plan.build(&KernelPar, region_base).map_err(diag)
+}
+
+/// The module `top` of `ir` with every instance copied into it, as a value of one module, with
+/// the origins and no region tags.
+///
+/// # Errors
+/// As [`plan_flat`].
+pub fn inline_flat(
+    ir: &BitIr,
+    top: BModuleId,
+    kept: &[BModuleId],
+) -> Result<(BitIr, FlatStats), Diagnostic> {
+    let plan = plan_flat(ir, top, kept)?;
+    let flat = build_flat(&plan, None)?;
+    Ok((
+        flat,
+        FlatStats {
+            occurrences: plan.occurrences(),
+        },
+    ))
 }
 
 #[cfg(test)]

@@ -11,7 +11,9 @@ use sc_db::checkpoint::{CheckpointError, ElemKind, RawSection, SectionDoc};
 use sc_db::{Column, ExtReader, Extension, ExtensionDef};
 
 use crate::ids::{MAX_NODES, NONE};
-use crate::ir::{BitIr, CellTable, InstTable, ModTable, NodeTable, PortTable, SeqTable, TriTable};
+use crate::ir::{
+    BitIr, CellTable, InstTable, ModTable, NodeTable, PortTable, ScopeTable, SeqTable, TriTable,
+};
 use crate::kind::{BitPortDir, CellKind, NodeKind};
 
 const fn sd(name: &'static str, kind: ElemKind, doc: &'static str) -> SectionDoc {
@@ -183,6 +185,21 @@ pub static BIT: ExtensionDef = ExtensionDef {
             "bit.ports.name",
             ElemKind::U32,
             "The name of each port, as a string ID.",
+        ),
+        sd(
+            "bit.scopes.module",
+            ElemKind::U32,
+            "The module of each row of the scope trees; the rows of one module follow each other in scope order.",
+        ),
+        sd(
+            "bit.scopes.name",
+            ElemKind::U32,
+            "The instance name of each scope in its parent, as a string ID.",
+        ),
+        sd(
+            "bit.scopes.parent",
+            ElemKind::U32,
+            "The parent scope, in the same module, of each scope, or 4294967295 for scope 0; a parent is a smaller scope.",
         ),
         sd(
             "bit.seq.async",
@@ -634,9 +651,49 @@ fn load_bit(r: &ExtReader<'_>) -> Result<Arc<dyn Extension>, CheckpointError> {
         return bad("bit.tri.data", "a literal names a node that does not exist");
     }
 
-    Ok(Arc::new(BitIr::from_tables(
-        modules, nodes, ports, seqs, cells, insts, tris, strings,
-    )))
+    // Scope trees: the rows of a module follow each other in scope order, a parent is a
+    // smaller scope and there are at most as many rows as the module has scopes.
+    let scope_rows = ScopeTable {
+        module: words(r, "bit.scopes.module")?,
+        name: words(r, "bit.scopes.name")?,
+        parent: words(r, "bit.scopes.parent")?,
+    };
+    r.same_len(&[
+        ("bit.scopes.module", scope_rows.module.len()),
+        ("bit.scopes.name", scope_rows.name.len()),
+        ("bit.scopes.parent", scope_rows.parent.len()),
+    ])?;
+    if !below(&scope_rows.module, n_mod, false) || !below(&scope_rows.name, n_str, false) {
+        return bad(
+            "bit.scopes.module",
+            "a scope names a module or a string that does not exist",
+        );
+    }
+    let mut next: Vec<u32> = vec![0; n_mod as usize];
+    let mut last = NONE;
+    for ((&m, &p), _) in scope_rows
+        .module
+        .iter()
+        .zip(scope_rows.parent.iter())
+        .zip(scope_rows.name.iter())
+    {
+        if m != last && next[m as usize] != 0 {
+            return bad(
+                "bit.scopes.module",
+                "the rows of a module do not follow each other",
+            );
+        }
+        last = m;
+        let k = next[m as usize];
+        next[m as usize] += 1;
+        let ok = if k == 0 { p == NONE } else { p < k };
+        if !ok {
+            return bad("bit.scopes.parent", "a parent is not a smaller scope");
+        }
+    }
+    let mut ir = BitIr::from_tables(modules, nodes, ports, seqs, cells, insts, tris, strings);
+    ir.scope_rows = scope_rows;
+    Ok(Arc::new(ir))
 }
 
 fn live<'a>(name: &'static str, c: &'a Column<bool>) -> RawSection<'a> {
@@ -699,6 +756,9 @@ impl Extension for BitIr {
             u32s("bit.ports.driver", &ports.driver),
             u32s("bit.ports.module", &ports.module),
             u32s("bit.ports.name", &ports.name),
+            u32s("bit.scopes.module", &self.scope_rows.module),
+            u32s("bit.scopes.name", &self.scope_rows.name),
+            u32s("bit.scopes.parent", &self.scope_rows.parent),
             u32s("bit.seq.async", &seqs.async_),
             u32x2("bit.seq.ctrl", &seqs.ctrl),
             u32s("bit.seq.data", &seqs.data),
