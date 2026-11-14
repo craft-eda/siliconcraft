@@ -927,6 +927,7 @@ params = { }
                 }
             }
         }
+        #[allow(clippy::cast_precision_loss, reason = "KiB counts")]
         {
             let mut all = r.first.clone();
             all.merge(&r.repair.search);

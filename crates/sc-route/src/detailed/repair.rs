@@ -1785,6 +1785,10 @@ fn route_plans(
             &mut Probe::default(),
         );
     }
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "the busy time of a window goes to a metric and never to a result"
+    )]
     let t0 = std::time::Instant::now();
     let mut probe = Probe::default();
     let mut out = route_plans_in(
@@ -1909,11 +1913,11 @@ fn route_plans_in(
         return (none, 0, false, plans.len() as u64, 0, ClipStat::default());
     }
     drop(uses);
-    let (track, line) = graph.node_split();
+    let (track, offs) = graph.node_split();
     probe.ctr.graph(
         u64::from(graph.n_nodes),
         track,
-        line,
+        offs,
         u64::from(graph.n_states),
     );
     let mut terms: Vec<Vec<Term>> = Vec::with_capacity(plans.len());

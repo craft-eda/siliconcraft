@@ -28,7 +28,7 @@ fn bucket_of(v: u64) -> usize {
     if v < 16 {
         return v as usize;
     }
-    let e = 63 - v.leading_zeros();
+    let e = v.ilog2();
     let sub = (v >> (e - 3)) & u64::from(SUB - 1);
     16 + ((e - 4) * SUB) as usize + sub as usize
 }
