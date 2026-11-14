@@ -2733,4 +2733,153 @@ mod tests {
             }
         }
     }
+
+    /// A source of one layout tile (an instance over the centre of the view) and one marker tile
+    /// of the rule check group `drc-wiring-1`, for the picking tests.
+    struct PickSrc {
+        layout: Vec<u8>,
+        drc: Vec<u8>,
+    }
+
+    impl crate::tiles::source::TileSource for PickSrc {
+        fn get(&self, _: &str, _: u16, _: sc_tiles::TileId) -> Result<Option<Vec<u8>>, String> {
+            Ok(Some(self.layout.clone()))
+        }
+        fn get_named(
+            &self,
+            _: &str,
+            group: &str,
+            _: sc_tiles::TileId,
+        ) -> Result<Option<Vec<u8>>, String> {
+            assert_eq!(group, "drc-wiring-1");
+            Ok(Some(self.drc.clone()))
+        }
+    }
+
+    /// N6: with the Select hierarchy tool, a click on a shown, selectable rule check marker picks
+    /// the marker and asks nothing of the hierarchy, though a cell of a hierarchy is under it.
+    #[test]
+    fn a_shown_marker_wins_over_the_hierarchy_tool() {
+        use sc_tiles::{Feature, Kind, Layer, Tile, TileId, World};
+        let (mut c, _dir, _running) = crate::timing::tests::connected();
+        let inst = Layer {
+            kind: Kind::Instances,
+            tech: Layer::NONE,
+        };
+        let layout = sc_tiles::encode(&Tile {
+            id: TileId { z: 0, x: 0, y: 0 },
+            vectors: vec![(
+                inst,
+                vec![Feature {
+                    layer: inst,
+                    object: (2u64 << 56) | 1,
+                    rect: [249_000, 249_000, 251_000, 251_000],
+                }],
+            )],
+            rasters: vec![],
+            labels: vec![],
+        });
+        let drc = sc_tiles::drc::encode(&sc_tiles::drc::DrcTile {
+            id: None,
+            markers: vec![sc_tiles::drc::Marker {
+                id: 7,
+                rule: 3,
+                layer: 0,
+                rect: [249_900, 249_900, 250_100, 250_100],
+            }],
+            bin: 0,
+            bins: vec![],
+        });
+        let world = World {
+            origin: [0, 0],
+            log2_side: 20,
+            zmax: 6,
+        };
+        let meta = crate::tiles::ClientMeta {
+            dbu_per_micron: Some(1000),
+            cid: c.cid(),
+            world,
+            die: None,
+            groups: vec![sc_tiles::PLACEMENT],
+            tech: Vec::new(),
+            tech_cut: Vec::new(),
+            tech_dir: Vec::new(),
+            tech_routing: Vec::new(),
+            tech_kinds: Vec::new(),
+            sizes: Vec::new(),
+            counts: Vec::new(),
+            group_bytes: Vec::new(),
+        };
+        c.core = crate::tiles::Core::new(
+            std::sync::Arc::new(PickSrc { layout, drc }),
+            meta,
+            2,
+            1 << 26,
+            std::sync::Arc::new(|| {}),
+        );
+        c.drc.set_scope(crate::drc::wire::Scope::Wiring);
+        c.drc.set_state(
+            crate::drc::wire::Scope::Wiring,
+            crate::timing::wire::StateWire {
+                state: "ready".into(),
+                build: Some(1),
+                ..crate::timing::wire::StateWire::default()
+            },
+            0.0,
+        );
+        c.drc.layer_on = true;
+        assert!(crate::drc::tilelayer::layer_on(&c.drc));
+        // 0.01 points a DBU: 10 points a µm, the markers and not the bins.
+        c.cam = crate::tiles::Camera {
+            center: [250_000.0, 250_000.0],
+            scale: 0.01,
+        };
+        c.core
+            .set_lazy(crate::tiles::DRC_GROUP, Some("drc-wiring-1"));
+        c.core
+            .set_groups(&[sc_tiles::PLACEMENT, crate::tiles::DRC_GROUP]);
+        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 400.0));
+        let mut plan = c.core.plan(&c.cam, [400.0, 400.0], 1.0, 0.0);
+        for t in 1..2000 {
+            c.core.poll(f64::from(t));
+            plan = c.core.plan(&c.cam, [400.0, 400.0], 1.0, f64::from(t));
+            let loaded = |g: u16, c: &mut Connected| {
+                plan.draws
+                    .iter()
+                    .any(|d| d.group == g && c.core.loaded(g, d.source).is_some())
+            };
+            if loaded(sc_tiles::PLACEMENT, &mut c) && loaded(crate::tiles::DRC_GROUP, &mut c) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        let centre = Pos2::new(200.0, 200.0);
+        assert!(
+            cell_row_at(&mut c, rect, centre, 1.0, &plan).is_some(),
+            "a cell is under the marker"
+        );
+        let _ = c.hier.tick(0.0);
+        do_pick(
+            &mut c,
+            rect,
+            centre,
+            1.0,
+            &plan,
+            egui::Modifiers::NONE,
+            Tool::SelectHierarchy,
+        );
+        assert_eq!(
+            c.drc.pick.as_ref().map(|p| p.id),
+            Some(7),
+            "the marker is picked"
+        );
+        let asks = c.hier.tick(0.0);
+        assert!(
+            !asks.iter().any(|a| matches!(
+                a,
+                crate::hier::Ask::Owner { .. } | crate::hier::Ask::Select { .. }
+            )),
+            "the hierarchy tool asked nothing: {asks:?}"
+        );
+    }
 }
