@@ -13,7 +13,7 @@ use sc_api::diag::Diagnostic;
 use super::{Ctx, Obj, Sink};
 use crate::attach::{Member, MemberOf};
 use crate::codes::{
-    WRD0101, WRD0103, WRD0105, WRD0123, WRD0124, WRD0125, WRD0126, WRD0127, WRD0128,
+    WRD0101, WRD0103, WRD0105, WRD0123, WRD0124, WRD0125, WRD0126, WRD0127, WRD0128, WRD0129,
 };
 use crate::ids::{OpId, StrId, ValueId, WModuleId};
 use crate::op::OpKind;
@@ -34,6 +34,7 @@ fn key(of: MemberOf) -> Key {
         MemberOf::Port { port } => (0, port, 0),
         MemberOf::Pin { inst, pin } => (1, inst.raw(), pin),
         MemberOf::Drive { inst, result } => (2, inst.raw(), result),
+        MemberOf::Load { inst, pin } => (3, inst.raw(), pin),
     }
 }
 
@@ -131,6 +132,13 @@ fn check_module(ctx: &Ctx<'_>, sink: &mut Sink, m: WModuleId) {
                     .unwrap_or_else(|| format!("pin #{pin}"));
                 format!("{}.{p}", inst_name(inst))
             }
+            MemberOf::Load { inst, pin } => {
+                let p = ir
+                    .inst_callee(m, inst)
+                    .and_then(|c| ir.input_name(c, pin).map(str::to_owned))
+                    .unwrap_or_else(|| format!("input #{pin}"));
+                format!("{}.{p}", inst_name(inst))
+            }
             MemberOf::Drive { inst, result } => {
                 let o = ir
                     .inst_callee(m, inst)
@@ -171,7 +179,10 @@ fn check_module(ctx: &Ctx<'_>, sink: &mut Sink, m: WModuleId) {
                 );
                 continue;
             }
-            if let MemberOf::Pin { inst, .. } | MemberOf::Drive { inst, .. } = mem.of {
+            if let MemberOf::Pin { inst, .. }
+            | MemberOf::Drive { inst, .. }
+            | MemberOf::Load { inst, .. } = mem.of
+            {
                 let n = inst_name(inst);
                 if name_count.get(n.as_str()).copied().unwrap_or(0) > 1
                     && ambiguous.insert(n.clone())
@@ -207,6 +218,25 @@ fn check_module(ctx: &Ctx<'_>, sink: &mut Sink, m: WModuleId) {
                     break;
                 }
                 slot.1[b as usize] = Some(ei);
+            }
+            if let MemberOf::Load { inst, pin } = mem.of {
+                // A load takes its bits from the wire: the operand is a placeholder.
+                let callee = ir.inst_callee(m, inst);
+                let arg = ir.op_args(inst).get(pin as usize).copied();
+                let placeholder =
+                    arg.is_some_and(|v| ir.op_kind(ir.value_op(v)) == OpKind::DontCare);
+                if !callee.is_some_and(|c| ir.is_library(c)) || !placeholder {
+                    fault(
+                        sink,
+                        Diagnostic::new(
+                            WRD0129,
+                            format!(
+                                "{what} is a load on the wire {:?} of module {mname:?}: it must be an input of a cell, with a `dontcare` operand",
+                                e.name
+                            ),
+                        ),
+                    );
+                }
             }
             if let MemberOf::Drive { inst, result } = mem.of {
                 drivers.push(what.clone());

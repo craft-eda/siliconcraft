@@ -912,6 +912,10 @@ fn icg_set() -> LibSet {
     use PinUse::{Clock, Ground, Power, Signal};
     let cells = [
         (
+            "ADCC",
+            vec![pin("A", Input, Signal), pin("Q", Output, Signal)],
+        ),
+        (
             "DRVC",
             vec![pin("A", Input, Signal), pin("Y", Output, Signal)],
         ),

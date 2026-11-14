@@ -963,7 +963,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: RTL0274,
         summary: "inout pin connection is not one select of a net",
-        explanation: "An `inout` pin of an instance is connected to something other than a net or a constant select of a net, such as a concatenation, an expression, or a select whose index is computed, or an `inout` port of a module is an unpacked array or struct that has several leaves, or the connection has another width than the pin. A pad wire is a range of one net, and the bits of a pin and of its wire are the same. The message names the instance, the pin and what is wrong. Connect the pin to a net or a constant select of a net. Severity: error.",
+        explanation: "An `inout` pin of an instance is connected to something other than a net, a constant select of a net or a concatenation of them, such as an expression or a select whose index is computed, or an `inout` port of a module is an unpacked array or struct that has several leaves, or the connection has another width than the pin. A pad wire is a range of one net, a pin on a concatenation is cut at its items, and the bits of a pin and of its wire are the same. The message names the instance, the pin and what is wrong. Connect the pin to nets or constant selects of nets. Severity: error.",
     },
     CodeInfo {
         code: RTL0301,

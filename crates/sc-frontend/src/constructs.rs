@@ -269,7 +269,7 @@ pub const CONSTRUCTS: &[Construct] = sc_api::construct_table! {
     Supported("hierarchy", "ANSI port list."; "ANSI port list");
     Supported("hierarchy", "Input port."; "input");
     Supported("hierarchy", "Output port."; "output");
-    Supported("hierarchy", "An `inout` port is a pad wire: an `inout` port of the Word module, and a range of an entry of the attach list with the `inout` pins of the instances that the net is connected to. An `inout` pin of a black box is an `inout` pin of its library module. The wire is read and driven by no logic of the design; logic that does is an error (`RTL0272`, `RTL0273`)."; "inout");
+    Supported("hierarchy", "An `inout` port is a pad wire: an `inout` port of the Word module, and a range of an entry of the attach list with the `inout` pins of the instances that the net is connected to. An `inout` pin of a black box is an `inout` pin of its library module, and an input pin of a black box on the net is a load of the wire. The wire is read and driven by no logic of the design; logic that does is an error (`RTL0272`, `RTL0273`)."; "inout");
     Error("hierarchy", "Reference ports pass a variable by reference."; "ref port");
     Supported("hierarchy", "Default value of an input port."; "default port value");
     Supported("hierarchy", "Parameter port list."; "parameter port list");

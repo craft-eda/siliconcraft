@@ -69,6 +69,7 @@ enum MemberKind {
     Port,
     Pin,
     Drive,
+    Load,
 }
 
 struct MemberAst {
@@ -185,7 +186,12 @@ impl<'a> P<'a> {
                 Some("port") => MemberKind::Port,
                 Some("pin") => MemberKind::Pin,
                 Some("drive") => MemberKind::Drive,
-                _ => return self.c.fail(t.span, "expected `port`, `pin` or `drive`"),
+                Some("load") => MemberKind::Load,
+                _ => {
+                    return self
+                        .c
+                        .fail(t.span, "expected `port`, `pin`, `drive` or `load`");
+                }
             };
             let (first, _) = self.c.string("a name")?;
             let second = if kind == MemberKind::Port {
@@ -629,7 +635,7 @@ fn resolve_wires(
                         m.name, mem.first
                     ))),
                 },
-                MemberKind::Pin | MemberKind::Drive => {
+                MemberKind::Pin | MemberKind::Drive | MemberKind::Load => {
                     let found = insts.get(mem.first.as_str()).map_or(&[][..], Vec::as_slice);
                     let line = match found {
                         [one] => *one,
@@ -660,10 +666,15 @@ fn resolve_wires(
                     let index = if mem.kind == MemberKind::Pin {
                         callee_ast.inouts.iter().position(|p| p.name == mem.second)
                     } else {
+                        let wanted = if mem.kind == MemberKind::Load {
+                            OpKind::Input
+                        } else {
+                            OpKind::Output
+                        };
                         callee_ast
                             .lines
                             .iter()
-                            .filter(|l| l.kind == OpKind::Output)
+                            .filter(|l| l.kind == wanted)
                             .position(|l| matches!(&l.extra, Extra::Name(n) if *n == mem.second))
                     };
                     match index {
@@ -677,10 +688,10 @@ fn resolve_wires(
                         None => diags.push(bad(format!(
                             "module {:?} has no {} {:?}",
                             callee_ast.name,
-                            if mem.kind == MemberKind::Pin {
-                                "inout port"
-                            } else {
-                                "output"
+                            match mem.kind {
+                                MemberKind::Pin => "inout port",
+                                MemberKind::Load => "input",
+                                _ => "output",
                             },
                             mem.second
                         ))),
@@ -779,6 +790,10 @@ fn build(
                         MemberKind::Drive => MemberOf::Drive {
                             inst: op_ids[r.first],
                             result: r.second,
+                        },
+                        MemberKind::Load => MemberOf::Load {
+                            inst: op_ids[r.first],
+                            pin: r.second,
                         },
                     },
                     lo: r.lo,

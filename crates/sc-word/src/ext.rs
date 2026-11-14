@@ -452,7 +452,9 @@ fn load(
         let [kind, a] = *member_a.get(j);
         let bound = match kind {
             crate::attach::MEMBER_PORT => n_inouts,
-            crate::attach::MEMBER_PIN | crate::attach::MEMBER_DRIVE => n_ops,
+            crate::attach::MEMBER_PIN
+            | crate::attach::MEMBER_DRIVE
+            | crate::attach::MEMBER_LOAD => n_ops,
             _ => return Err(r.malformed(n(ATTACH_MEMBERS_A), "a member has an unknown kind")),
         };
         if a >= bound {

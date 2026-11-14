@@ -34,9 +34,11 @@ struct Piece {
     /// The bits `lo..hi` of the net.
     lo: u32,
     hi: u32,
-    /// What covers them. All of the port or pin is covered: the bits of a pin and of its net
-    /// are the same.
+    /// What covers them: the bits of the port or pin from `off` on, in the order of the net.
     of: Cover,
+    /// The bit of the port or pin that is on bit `lo` of the net: 0 unless a pin is connected
+    /// to a concatenation.
+    off: u32,
 }
 
 enum Cover {
@@ -46,6 +48,15 @@ enum Cover {
     Pin { inst: usize, pin: u32 },
     /// Output `result` of instance `inst`.
     Drive { inst: usize, result: u32 },
+    /// The input pin that is operand `pin` of instance `inst`, a load.
+    Load { inst: usize, pin: u32 },
+}
+
+impl Plan {
+    /// Whether input port `port` of the callee of instance `inst` is a load.
+    pub(super) fn is_load(&self, inst: usize, port: usize) -> bool {
+        self.loads.contains(&(inst, port))
+    }
 }
 
 impl Cover {
@@ -55,6 +66,7 @@ impl Cover {
             Cover::Port { .. } => 0,
             Cover::Pin { .. } => 1,
             Cover::Drive { .. } => 2,
+            Cover::Load { .. } => 3,
         }
     }
 }
@@ -65,6 +77,9 @@ pub(super) struct Plan {
     /// The nets: the variables of the `inout` ports and the variables that an `inout` pin is
     /// connected to.
     vars: BTreeSet<u32>,
+    /// The input pins that are loads, as (instance, port of the callee): the lowering gives
+    /// each a placeholder operand.
+    loads: BTreeSet<(usize, usize)>,
     /// The ports, then the pins, then the drivers, in the order of the module.
     pieces: Vec<Piece>,
 }
@@ -86,13 +101,18 @@ fn subtree(cx: &Cx<'_>, root: u32, into: &mut BTreeSet<u32>) {
     }
 }
 
-/// The one range of one net that `e` is, if it is that.
-fn one_select(cx: &Cx<'_>, e: u32) -> Option<(u32, u32, u32)> {
+/// The ranges of nets that `e` is, first item of a concatenation first, each as net, bits `lo`
+/// and `hi`; `None` when it is not a net, a constant select or a concatenation of them.
+fn selects(cx: &Cx<'_>, e: u32) -> Option<Vec<(u32, u32, u32)>> {
     let list = written(cx, e).ok()?;
-    match list.as_slice() {
-        [w] if w.exact => w.range.map(|(lo, hi)| (w.var, lo, hi)),
-        _ => None,
-    }
+    list.iter()
+        .map(|w| {
+            w.exact
+                .then_some(w.range)
+                .flatten()
+                .map(|(lo, hi)| (w.var, lo, hi))
+        })
+        .collect()
 }
 
 /// The index among the results of the instance of the first result of output port `k`.
@@ -130,6 +150,7 @@ pub(super) fn scan(cx: &Cx<'_>, calls: &[Call], leaves: &[Vec<Leaf>]) -> (Plan, 
                     port,
                     name: p.name.clone(),
                 },
+                off: 0,
             });
             port += 1;
         }
@@ -137,6 +158,7 @@ pub(super) fn scan(cx: &Cx<'_>, calls: &[Call], leaves: &[Vec<Leaf>]) -> (Plan, 
     // The pins; the connections of the output pins wait until the nets are known.
     let mut legit: BTreeSet<u32> = BTreeSet::new();
     let mut outs: Vec<(usize, usize, u32)> = Vec::new();
+    let mut ins: Vec<(usize, usize, u32)> = Vec::new();
     for (i, (inst, call)) in md.insts.iter().zip(calls).enumerate() {
         let mut pin = 0u32;
         for (k, p) in call.callee.ports.iter().enumerate() {
@@ -147,26 +169,32 @@ pub(super) fn scan(cx: &Cx<'_>, calls: &[Call], leaves: &[Vec<Leaf>]) -> (Plan, 
                 let Some(e) = conn else { continue };
                 subtree(cx, e, &mut legit);
                 let width: u32 = p.widths.iter().sum();
-                match one_select(cx, e) {
-                    Some((var, lo, hi)) if hi - lo == width => {
-                        plan.vars.insert(var);
-                        plan.pieces.push(Piece {
-                            var,
-                            lo,
-                            hi,
-                            of: Cover::Pin {
-                                inst: i,
-                                pin: this,
-                            },
-                        });
+                let total: u32 =
+                    selects(cx, e).map_or(0, |l| l.iter().map(|(_, lo, hi)| hi - lo).sum());
+                match selects(cx, e) {
+                    Some(list) if total == width => {
+                        // The first item is the most significant: the pin is cut from the top.
+                        let mut top = width;
+                        for (var, lo, hi) in list {
+                            top -= hi - lo;
+                            plan.vars.insert(var);
+                            plan.pieces.push(Piece {
+                                var,
+                                lo,
+                                hi,
+                                of: Cover::Pin {
+                                    inst: i,
+                                    pin: this,
+                                },
+                                off: top,
+                            });
+                        }
                     }
-                    Some((_, lo, hi)) => errs.push(error(
+                    Some(_) => errs.push(error(
                         RTL0274,
                         format!(
-                            "inout pin `{}` of instance `{}` has {width} bits and its connection has {}",
-                            p.name,
-                            inst.name,
-                            hi - lo
+                            "inout pin `{}` of instance `{}` has {width} bits and its connection has {total}",
+                            p.name, inst.name
                         ),
                         cx,
                         &inst.span,
@@ -174,7 +202,7 @@ pub(super) fn scan(cx: &Cx<'_>, calls: &[Call], leaves: &[Vec<Leaf>]) -> (Plan, 
                     None => errs.push(error(
                         RTL0274,
                         format!(
-                            "inout pin `{}` of instance `{}` is connected to something that is not a net or a constant select of one",
+                            "inout pin `{}` of instance `{}` is connected to something that is not a net, a constant select or a concatenation of them",
                             p.name, inst.name
                         ),
                         cx,
@@ -185,6 +213,10 @@ pub(super) fn scan(cx: &Cx<'_>, calls: &[Call], leaves: &[Vec<Leaf>]) -> (Plan, 
                 && let Some(e) = conn
             {
                 outs.push((i, k, e));
+            } else if p.input
+                && let Some(e) = conn
+            {
+                ins.push((i, k, e));
             }
         }
     }
@@ -213,6 +245,7 @@ pub(super) fn scan(cx: &Cx<'_>, calls: &[Call], leaves: &[Vec<Leaf>]) -> (Plan, 
                         inst: i,
                         result: result_of(call, k),
                     },
+                    off: 0,
                 });
             }
             _ => errs.push(error(
@@ -226,6 +259,47 @@ pub(super) fn scan(cx: &Cx<'_>, calls: &[Call], leaves: &[Vec<Leaf>]) -> (Plan, 
                 cx,
                 &inst.span,
             )),
+        }
+    }
+    // An input pin of a cell that is connected to nets that are all on wires is a load.
+    for (i, k, e) in ins {
+        let (inst, call) = (&md.insts[i], &calls[i]);
+        let p = &call.callee.ports[k];
+        let [width] = p.widths.as_slice() else {
+            continue;
+        };
+        let Some(list) = selects(cx, e) else { continue };
+        let total: u32 = list.iter().map(|(_, lo, hi)| hi - lo).sum();
+        if !cx.ir.is_library(call.callee.word)
+            || total != *width
+            || !list.iter().all(|(v, _, _)| plan.vars.contains(v))
+        {
+            continue;
+        }
+        let _ = inst;
+        subtree(cx, e, &mut legit);
+        plan.loads.insert((i, k));
+        let before: usize = call
+            .callee
+            .ports
+            .iter()
+            .take(k)
+            .filter(|q| q.input)
+            .map(|q| q.widths.len())
+            .sum();
+        let mut top = *width;
+        for (var, lo, hi) in list {
+            top -= hi - lo;
+            plan.pieces.push(Piece {
+                var,
+                lo,
+                hi,
+                of: Cover::Load {
+                    inst: i,
+                    pin: u32::try_from(before).unwrap_or(u32::MAX),
+                },
+                off: top,
+            });
         }
     }
     // Writes: the left side of an assignment, an output argument of a call.
@@ -328,14 +402,14 @@ pub(super) fn build(
         for (s, e) in &segments {
             let covering: Vec<&&Piece> =
                 pieces.iter().filter(|p| p.lo <= *s && *e <= p.hi).collect();
-            // An entry that only an output pin is on is no wire: nothing connects.
-            if covering.iter().all(|p| p.of.rank() == 2) {
+            // An entry that only output pins and loads are on is no wire: nothing connects.
+            if covering.iter().all(|p| p.of.rank() >= 2) {
                 continue;
             }
             let mut members = Vec::with_capacity(covering.len());
-            for rank in 0..3 {
+            for rank in 0..4 {
                 for p in covering.iter().filter(|p| p.of.rank() == rank) {
-                    let (lo, hi) = (s - p.lo, e - p.lo);
+                    let (lo, hi) = (p.off + s - p.lo, p.off + e - p.lo);
                     let of = match &p.of {
                         Cover::Port { port, .. } => MemberOf::Port { port: *port },
                         Cover::Pin { inst, pin } => {
@@ -343,6 +417,15 @@ pub(super) fn build(
                                 continue;
                             };
                             MemberOf::Pin {
+                                inst: *op,
+                                pin: *pin,
+                            }
+                        }
+                        Cover::Load { inst, pin } => {
+                            let Some(Some(op)) = inst_ops.get(*inst) else {
+                                continue;
+                            };
+                            MemberOf::Load {
                                 inst: *op,
                                 pin: *pin,
                             }

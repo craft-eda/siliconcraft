@@ -172,6 +172,12 @@ impl WordIr {
                                     pin,
                                 }
                             }
+                            crate::attach::MemberOf::Load { inst, pin } => {
+                                crate::attach::MemberOf::Load {
+                                    inst: *op_map.get(&inst.raw())?,
+                                    pin,
+                                }
+                            }
                             crate::attach::MemberOf::Drive { inst, result } => {
                                 crate::attach::MemberOf::Drive {
                                     inst: *op_map.get(&inst.raw())?,

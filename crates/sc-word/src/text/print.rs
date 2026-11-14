@@ -175,6 +175,16 @@ impl Printer<'_> {
                             .unwrap_or("");
                         quote(name, out);
                     }
+                    MemberOf::Load { inst, pin } => {
+                        out.push_str("load ");
+                        quote(&inst_name(inst), out);
+                        out.push(' ');
+                        let name = ir
+                            .inst_callee(m, inst)
+                            .and_then(|c| ir.input_name(c, pin))
+                            .unwrap_or("");
+                        quote(name, out);
+                    }
                     MemberOf::Drive { inst, result } => {
                         out.push_str("drive ");
                         quote(&inst_name(inst), out);

@@ -70,6 +70,8 @@ pub const WRD0126: Code = Code::error("WRD0126");
 pub const WRD0127: Code = Code::error("WRD0127");
 /// An instance named by a wire shares its name with another instance.
 pub const WRD0128: Code = Code::error("WRD0128");
+/// A load pin on a wire is not an input of a cell with a placeholder operand.
+pub const WRD0129: Code = Code::error("WRD0129");
 /// A syntax error in the text form.
 pub const WRD0201: Code = Code::error("WRD0201");
 /// A name in the text form is not defined.
@@ -248,6 +250,11 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "The attach entries of the text form name an instance by its name, so an instance that is a member of an entry has a name that no other instance of its module has. The message names the wire and the instance. Rename one of the instances. Severity: error.",
     },
     CodeInfo {
+        code: WRD0129,
+        summary: "a load on a wire has a value from the graph",
+        explanation: "A member of an attach entry is an input pin of an instance (a load, such as an analog input on a pad wire) and it is not an input of a library module (a cell), or its operand is not a `word.dontcare`. The bits of a load come from the wire, not from the graph, so its operand is a placeholder that no logic fills; a value from the graph would put the bit in the graph and on the wire. The message names the wire and the pin. Severity: error.",
+    },
+    CodeInfo {
         code: WRD0122,
         summary: "reset under the enable without an enable",
         explanation: "A `word.reg` has a synchronous reset that acts only while the enable is 1 (`rst sync_en`), and no enable, or an asynchronous reset. Such a reset needs an enable to act under; a register without one has a plain synchronous reset (`rst sync`). The message names the flags. Severity: error.",
@@ -374,6 +381,6 @@ mod tests {
                 c.code.as_str()
             );
         }
-        assert_eq!(seen.len(), 42);
+        assert_eq!(seen.len(), 43);
     }
 }

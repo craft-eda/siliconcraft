@@ -218,7 +218,7 @@ fn the_text_reader_names_what_it_cannot_find() {
             "attach \"io\" port",
             "attach \"io\" wire",
             "WRD0201",
-            "expected `port`, `pin` or `drive`",
+            "expected `port`, `pin`, `drive` or `load`",
         ),
     ] {
         let bad = text.replace(from, to);
@@ -721,4 +721,177 @@ fn a_design_with_wires_round_trips_through_the_text_with_two_levels() {
     let (back, _) = parse_with(&text, "t", &mut Detached::default()).unwrap();
     assert!(structurally_equal(&ir, &back));
     assert_eq!(print(&back, &Design::new()), text);
+}
+
+// ----- loads -----
+
+/// `top` has the inout `io` of 4 bits and an instance `u_adc` of the cell `ADC` (the input `ai`
+/// of 4 bits and an output `q`): the operand of `ai` is a placeholder and `ai` is a load on the
+/// wire of `io`. `bad_operand` gives the operand a value of the graph instead.
+fn load_model(bad_operand: bool) -> (WordIr, WModuleId, OpId) {
+    let mut ir = WordIr::new();
+    let adc = ir.add_library_module("ADC").unwrap();
+    let ai = input(&mut ir, adc, "ai", 4);
+    ir.add_op(
+        adc,
+        OpSpec::LibraryOutput {
+            name: "q",
+            width: 1,
+            deps: &[ai],
+        },
+        None,
+        None,
+    )
+    .unwrap();
+    let top = ir.add_module("top").unwrap();
+    let a = input(&mut ir, top, "a", 4);
+    ir.add_inout(top, "io", 4).unwrap();
+    let operand = if bad_operand {
+        a
+    } else {
+        let d = ir
+            .add_op(top, OpSpec::DontCare { width: 4 }, None, None)
+            .unwrap();
+        val(&ir, d)
+    };
+    let u = ir
+        .add_op(
+            top,
+            OpSpec::Inst {
+                callee: adc,
+                name: "u_adc",
+                args: &[operand],
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    ir.add_attach(
+        top,
+        "io",
+        &[
+            mem(MemberOf::Port { port: 0 }, 0, 4),
+            mem(MemberOf::Load { inst: u, pin: 0 }, 0, 4),
+        ],
+    )
+    .unwrap();
+    (ir, top, u)
+}
+
+#[test]
+fn a_load_verifies_prints_and_reads_back() {
+    let (ir, top, _) = load_model(false);
+    assert_eq!(messages(&ir), Vec::<(String, String)>::new());
+    let text = print(&ir, &Design::new());
+    assert!(
+        text.contains("attach \"io\" port \"io\" 0..4, load \"u_adc\" \"ai\" 0..4\n"),
+        "{text}"
+    );
+    let (back, notes) = parse_with(&text, "t", &mut Detached::default()).unwrap();
+    assert!(notes.is_empty(), "{notes:?}");
+    assert!(structurally_equal(&ir, &back));
+    assert_eq!(print(&back, &Design::new()), text);
+    assert_eq!(
+        back.attach_entries(top)[0].members[1].of,
+        ir.attach_entries(top)[0].members[1].of
+    );
+    // A load that names an input the cell does not have.
+    let bad = text.replace("load \"u_adc\" \"ai\"", "load \"u_adc\" \"nope\"");
+    let e = parse_with(&bad, "t", &mut Detached::default()).unwrap_err();
+    assert_eq!(e[0].code().as_str(), "WRD0202", "{e:?}");
+    assert!(
+        e[0].message.contains("has no input \"nope\""),
+        "{}",
+        e[0].message
+    );
+}
+
+#[test]
+fn the_checkpoint_round_trips_a_load_byte_for_byte() {
+    let (ir, top, _) = load_model(false);
+    let golden = ir.golden();
+    let db = db_with(vec![Arc::new(ir.clone()), Arc::new(golden)], 0);
+    let dir = tempfile::tempdir().unwrap();
+    let w = write_db(&db, &dir.path().join("a"));
+    let (loaded, _) = read_owned(&w.file, &registry()).unwrap();
+    let snap = loaded.snapshot();
+    let got = snap.design.ext::<WordIr>(&WORD).unwrap();
+    assert!(got.content_eq(&ir));
+    assert_eq!(got.attach_entries(top), ir.attach_entries(top));
+    write_db(&loaded, &dir.path().join("b"));
+    assert_eq!(
+        std::fs::read(dir.path().join("a")).unwrap(),
+        std::fs::read(dir.path().join("b")).unwrap()
+    );
+}
+
+#[test]
+fn a_load_with_an_operand_from_the_graph_is_wrd0129() {
+    let (ir, _, _) = load_model(true);
+    let got = messages(&ir);
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert_eq!(got[0].0, "WRD0129");
+    assert_eq!(
+        got[0].1,
+        "u_adc.ai is a load on the wire \"io\" of module \"top\": it must be an input of a cell, with a `dontcare` operand"
+    );
+}
+
+#[test]
+fn a_load_on_an_instance_of_a_module_with_a_body_is_wrd0129() {
+    let mut ir = WordIr::new();
+    let leaf = ir.add_module("leaf").unwrap();
+    let x = input(&mut ir, leaf, "x", 4);
+    ir.add_op(
+        leaf,
+        OpSpec::Output {
+            name: "y",
+            value: x,
+        },
+        None,
+        None,
+    )
+    .unwrap();
+    let top = ir.add_module("top").unwrap();
+    ir.add_inout(top, "io", 4).unwrap();
+    let d = ir
+        .add_op(top, OpSpec::DontCare { width: 4 }, None, None)
+        .unwrap();
+    let dv = val(&ir, d);
+    let u = ir
+        .add_op(
+            top,
+            OpSpec::Inst {
+                callee: leaf,
+                name: "u",
+                args: &[dv],
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    ir.add_attach(
+        top,
+        "io",
+        &[
+            mem(MemberOf::Port { port: 0 }, 0, 4),
+            mem(MemberOf::Load { inst: u, pin: 0 }, 0, 4),
+        ],
+    )
+    .unwrap();
+    let got = messages(&ir);
+    assert!(got.iter().any(|g| g.0 == "WRD0129"), "{got:?}");
+}
+
+#[test]
+fn flattening_returns_a_load_as_a_leaf() {
+    let (ir, top, _) = load_model(false);
+    let flat = ir.flat_wires(top);
+    assert_eq!(flat.len(), 4);
+    for (bit, group) in flat.iter().enumerate() {
+        assert_eq!(
+            group,
+            &vec![format!("io[{bit}]"), format!("u_adc.ai[{bit}]")]
+        );
+    }
 }

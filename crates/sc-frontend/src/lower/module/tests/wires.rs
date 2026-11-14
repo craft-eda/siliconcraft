@@ -14,6 +14,7 @@ fn boxes() -> Vec<BlackBox> {
         bbox("padc", "PADC"),
         bbox("drvc", "DRVC"),
         bbox("padv", "PADV"),
+        bbox("adcc", "ADCC"),
     ]
 }
 
@@ -278,7 +279,29 @@ fn a_tri_state_drive_by_enable_and_a_read_are_both_reported_once() {
 }
 
 #[test]
-fn a_pin_connection_that_is_not_one_select_of_a_net_is_an_error() {
+fn a_pin_connection_that_is_not_a_net_a_select_or_a_concatenation_is_an_error() {
+    let mut b = ExBuilder::new();
+    let pv = padv(&mut b);
+    let (t1, t2) = (b.bits(1, false, false), b.bits(2, false, false));
+    let mut m = b.module("top");
+    let a = m.input("a", t1);
+    let p = m.inout("p", t2);
+    let q = m.var("q", VarKind::Wire, t2);
+    let (rp, rq) = (m.refv(p), m.refv(q));
+    let sum = m.binary(BinOp::Add, rp, rq);
+    let ra = m.refv(a);
+    m.inst("u", pv, &[Some(ra), Some(sum)]);
+    let top = m.done();
+    let d = only(&b.finish(&[top]));
+    assert_eq!(d.code().as_str(), "RTL0274", "{d:#?}");
+    assert_eq!(
+        d.message,
+        "inout pin `PAD` of instance `u` is connected to something that is not a net, a constant select or a concatenation of them"
+    );
+}
+
+#[test]
+fn a_pin_on_a_concatenation_of_ports_is_cut_at_its_items() {
     let mut b = ExBuilder::new();
     let pv = padv(&mut b);
     let (t1, t2) = (b.bits(1, false, false), b.bits(2, false, false));
@@ -294,12 +317,67 @@ fn a_pin_connection_that_is_not_one_select_of_a_net_is_an_error() {
     let ra = m.refv(a);
     m.inst("u", pv, &[Some(ra), Some(cat)]);
     let top = m.done();
+    let l = ok(&b.finish(&[top]));
+    // The first item is the most significant bit of the pin.
+    has_line(&l, "attach \"p\" port \"p\" 0..1, pin \"u\" \"PAD\" 1..2");
+    has_line(&l, "attach \"q\" port \"q\" 0..1, pin \"u\" \"PAD\" 0..1");
+}
+
+/// The black box `adcc`: input `A`, output `Q`.
+fn adcc(b: &mut ExBuilder) -> u32 {
+    let t1 = b.bits(1, false, false);
+    let mut m = b.module("adcc");
+    m.input("A", t1);
+    m.output("Q", t1);
+    m.done()
+}
+
+#[test]
+fn an_input_pin_of_a_black_box_on_a_pad_wire_is_a_load() {
+    let mut b = ExBuilder::new();
+    let (pc, ac) = (padc(&mut b), adcc(&mut b));
+    let t1 = b.bits(1, false, false);
+    let mut m = b.module("top");
+    let a = m.input("a", t1);
+    let y = m.output("y", t1);
+    let pad = m.inout("pad", t1);
+    let (ra, rp) = (m.refv(a), m.refv(pad));
+    m.inst("p", pc, &[Some(ra), Some(rp)]);
+    let (rp, ry) = (m.refv(pad), m.refv(y));
+    m.inst("l", ac, &[Some(rp), Some(ry)]);
+    let top = m.done();
+    let l = ok(&b.finish(&[top]));
+    has_line(
+        &l,
+        "attach \"pad\" port \"pad\" 0..1, pin \"p\" \"PAD\" 0..1, load \"l\" \"A\" 0..1",
+    );
+}
+
+#[test]
+fn an_input_of_a_module_with_a_body_on_a_pad_wire_is_still_a_read() {
+    let mut b = ExBuilder::new();
+    let pc = padc(&mut b);
+    let t1 = b.bits(1, false, false);
+    let mut m = b.module("leaf");
+    let x = m.input("x", t1);
+    let y = m.output("y", t1);
+    let (ly, rx) = (m.refv(y), m.refv(x));
+    m.assign(ly, rx);
+    let leaf = m.done();
+    let mut m = b.module("top");
+    let a = m.input("a", t1);
+    let y = m.output("y", t1);
+    let pad = m.inout("pad", t1);
+    let (ra, rp) = (m.refv(a), m.refv(pad));
+    m.inst("p", pc, &[Some(ra), Some(rp)]);
+    let (rp, ry) = (m.refv(pad), m.refv(y));
+    m.inst("l", leaf, &[Some(rp), Some(ry)]);
+    let top = m.done();
     let d = only(&b.finish(&[top]));
-    assert_eq!(d.code().as_str(), "RTL0274", "{d:#?}");
-    assert!(
-        d.message.contains("inout pin `PAD` of instance `u`"),
-        "{}",
-        d.message
+    assert_eq!(d.code().as_str(), "RTL0272", "{d:#?}");
+    assert_eq!(
+        d.message,
+        "logic reads the inout `pad`; tri-state logic on an inout is not supported"
     );
 }
 

@@ -578,9 +578,15 @@ impl Run<'_> {
         register_inits(&mut cx, &regs);
         let mut out_k = 0;
         let mut inst_ops: Vec<Option<sc_word::OpId>> = Vec::with_capacity(calls.len());
-        for (inst, call) in md.insts.iter().zip(&calls) {
+        for (inst_index, (inst, call)) in md.insts.iter().zip(&calls).enumerate() {
             (self.check)().map_err(|d| vec![d])?;
-            match instance(&mut cx, &mut drivers, self.layouts, (inst, call), out_k) {
+            match instance(
+                &mut cx,
+                &mut drivers,
+                self.layouts,
+                (inst, call),
+                (out_k, &|port| plan.is_load(inst_index, port)),
+            ) {
                 Ok(op) => inst_ops.push(Some(op)),
                 Err(e) => {
                     errs.push(e);
@@ -1455,13 +1461,20 @@ fn instance(
     d: &mut Drivers<'_>,
     layouts: &Layouts,
     (inst, call): (&Inst, &Call),
-    out_k: usize,
+    (out_k, is_load): (usize, &dyn Fn(usize) -> bool),
 ) -> Result<sc_word::OpId, Diagnostic> {
     let mut done = 0;
     let span = &inst.span;
     let mut args: Vec<ValueId> = Vec::new();
-    for (port, conn) in call.callee.ports.iter().zip(&call.conns) {
+    for (k, (port, conn)) in call.callee.ports.iter().zip(&call.conns).enumerate() {
         if !port.input {
+            continue;
+        }
+        if is_load(k) {
+            // A load takes its bits from the wire: its operand is a placeholder.
+            for w in &port.widths {
+                args.push(add(cx, OpSpec::DontCare { width: *w }, span)?);
+            }
             continue;
         }
         if let Some(e) = conn {

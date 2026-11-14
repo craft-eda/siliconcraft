@@ -25,6 +25,7 @@ use crate::op::OpKind;
 pub(crate) const MEMBER_PORT: u32 = 0;
 pub(crate) const MEMBER_PIN: u32 = 1;
 pub(crate) const MEMBER_DRIVE: u32 = 2;
+pub(crate) const MEMBER_LOAD: u32 = 3;
 
 /// What a member is a range of.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -38,6 +39,10 @@ pub enum MemberOf {
     /// An output pin of an instance, which drives the wire: the `inst` op and the index of its
     /// result (the output of the callee).
     Drive { inst: OpId, result: u32 },
+    /// An input pin of an instance of a cell that is on the wire (a load, such as an analog
+    /// input on a pad wire): the `inst` op and the index of the input of the callee, that is
+    /// the index of the operand. The operand is a placeholder, the bits come from the wire.
+    Load { inst: OpId, pin: u32 },
 }
 
 /// The bits `lo..hi` of a port or pin, one member of an entry.
@@ -133,9 +138,13 @@ impl Wires {
                         inst: OpId::new(a),
                         pin: b,
                     },
-                    _ => MemberOf::Drive {
+                    MEMBER_DRIVE => MemberOf::Drive {
                         inst: OpId::new(a),
                         result: b,
+                    },
+                    _ => MemberOf::Load {
+                        inst: OpId::new(a),
+                        pin: b,
                     },
                 };
                 Member {
@@ -237,7 +246,23 @@ impl WordIr {
                 let v = r.start.checked_add(result).filter(|v| *v < r.end)?;
                 Some(self.value_width(crate::ids::ValueId::new(v)))
             }
+            MemberOf::Load { inst, pin } => {
+                self.inst_callee(m, inst)?;
+                let v = *self.op_args(inst).get(usize::try_from(pin).ok()?)?;
+                Some(self.value_width(v))
+            }
         }
+    }
+
+    /// The name of input `index` of module `callee`, in port order.
+    pub(crate) fn input_name(&self, callee: WModuleId, index: u32) -> Option<&str> {
+        let o = self.ports[callee.index()]
+            .iter()
+            .map(|p| OpId::new(*p))
+            .filter(|p| self.is_alive(*p) && self.op_kind(*p) == OpKind::Input)
+            .nth(usize::try_from(index).ok()?)?;
+        let s = self.op_attr(o)[0];
+        (s < self.strings.len()).then(|| self.str(StrId::new(s)))
     }
 
     /// The name of output `index` of module `callee`, in port order.
@@ -319,6 +344,7 @@ impl WordIr {
                 MemberOf::Port { port } => (MEMBER_PORT, port, 0),
                 MemberOf::Pin { inst, pin } => (MEMBER_PIN, inst.raw(), pin),
                 MemberOf::Drive { inst, result } => (MEMBER_DRIVE, inst.raw(), result),
+                MemberOf::Load { inst, pin } => (MEMBER_LOAD, inst.raw(), pin),
             };
             self.wires.member_a.push([kind, a]);
             self.wires.member_b.push([b, mem.lo]);
@@ -407,6 +433,12 @@ impl WordIr {
                 MemberOf::Drive { inst, result } => {
                     let callee = self.inst_callee(m, inst)?;
                     let name = self.output_name(callee, result)?;
+                    let inst_name = self.str(StrId::new(self.op_attr(inst)[1]));
+                    (format!("{path}{inst_name}.{name}[{bit}]"), true)
+                }
+                MemberOf::Load { inst, pin } => {
+                    let callee = self.inst_callee(m, inst)?;
+                    let name = self.input_name(callee, pin)?;
                     let inst_name = self.str(StrId::new(self.op_attr(inst)[1]));
                     (format!("{path}{inst_name}.{name}[{bit}]"), true)
                 }
