@@ -119,7 +119,8 @@ fn options() -> DetailedOptions {
         endgame_fraction: 0.10,
         endgame_window: 3,
         endgame_inner: 8,
-        endgame_fixed: 1,
+        endgame_fixed: u32::try_from(sc_route::knobs::RouteDetailedKnobs::default().endgame_fixed)
+            .unwrap(),
         endgame_rounds: 4,
         endgame_fade: 0.02,
         marker_decay: 0.95,

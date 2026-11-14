@@ -1209,7 +1209,7 @@ fn prices_at(o: &DetailedOptions, k: u32, endgame: bool) -> Prices {
         p.gap = scheduled(o.gap_cost, o.growth[1], k);
         // One cost for the routed shapes of the clip, whatever the kind of the conflict
         // (`ggDRCCost_`), so a path may short a net that is routed again on demand instead of
-        // staying at a marker; a shape that is no net (fixed shape, pin, obstruction) costs
+        // staying at a marker; a shape that is no net (obstruction, blockage, a pin no net owns) costs
         // `endgame_fixed` times that (`ggFixedShapeCost_`).
         p.short = p.space;
         p.fixed = u64::from(o.endgame_fixed);
@@ -4742,7 +4742,7 @@ mod tests {
         assert_eq!(nets(&wanted), [vec![], vec![7]]);
     }
 
-    /// Options with every price 1 and no growth.
+    /// Options with every price 1 and no growth (the fixed-shape multiple is the knob default).
     fn base_options() -> DetailedOptions {
         DetailedOptions {
             window_cost: 1,
@@ -4778,7 +4778,8 @@ mod tests {
             endgame_fraction: 0.1,
             endgame_window: 3,
             endgame_inner: 8,
-            endgame_fixed: 1,
+            endgame_fixed: u32::try_from(crate::knobs::RouteDetailedKnobs::default().endgame_fixed)
+                .unwrap(),
             endgame_rounds: 4,
             endgame_fade: 0.02,
             marker_decay: 0.95,
@@ -5199,7 +5200,8 @@ mod endgame_tests {
             endgame_fraction: 0.10,
             endgame_window: 3,
             endgame_inner: 8,
-            endgame_fixed: 1,
+            endgame_fixed: u32::try_from(crate::knobs::RouteDetailedKnobs::default().endgame_fixed)
+                .unwrap(),
             endgame_rounds: 4,
             endgame_fade: 0.02,
             marker_decay: 0.5,
@@ -6209,7 +6211,7 @@ mod queue_tests {
 
     #[test]
     fn a_net_that_is_no_member_blocks_every_net_and_a_member_does_not() {
-        use super::super::graph::{HELD, MANY};
+        use super::super::graph::{FIXED, HELD, MANY};
         let tech = Arc::new(tech());
         let xs = [0, 2000, 4000];
         let ys = [0, 1200];
@@ -6250,8 +6252,8 @@ mod queue_tests {
             on(1, rect(300, 500, 700, 600)),
             on(2, rect(2300, 500, 2700, 600)),
         ];
-        let (e, _) = Engine::build(Arc::clone(&tech), shapes, Scope::Routed).unwrap();
-        let marks = |movable: Option<&[u32]>| {
+        let marks_of = |shapes: Vec<Shape>, movable: Option<&[u32]>| {
+            let (e, _) = Engine::build(Arc::clone(&tech), shapes, Scope::All).unwrap();
             let uses: Vec<LayerUse> = [true, false]
                 .iter()
                 .map(|&h| LayerUse {
@@ -6264,12 +6266,43 @@ mod queue_tests {
             mark_engine(&mut g, &kit, &e, rect(0, 0, 4000, 1200), movable);
             g.marks.wire_short.clone()
         };
+        let marks = |movable: Option<&[u32]>| marks_of(shapes.clone(), movable);
         let all = marks(None);
         assert!(all.contains(&1) && all.contains(&2) && !all.contains(&MANY));
+        assert!(!all.contains(&FIXED));
         // Net 1 is a member of the clip, net 2 is not: it is held, at the routed price.
         let some = marks(Some(&[1]));
         assert!(some.contains(&1) && some.contains(&HELD) && !some.contains(&2));
-        assert!(!some.contains(&MANY));
+        assert!(!some.contains(&MANY) && !some.contains(&FIXED));
+        // A blockage is no net: it is FIXED whether or not a movable list is given.
+        let block = Shape {
+            layer: 0,
+            owner: Owner::Blockage(0),
+            rect: rect(3300, 500, 3700, 600),
+            class: Class::Fixed,
+        };
+        let mut with = shapes.clone();
+        with.push(block);
+        for movable in [None, Some(&[1u32][..])] {
+            let m = marks_of(with.clone(), movable);
+            assert!(m.contains(&FIXED), "{movable:?}");
+            assert!(!m.contains(&MANY), "{movable:?}");
+        }
+        // A blockage on the metal of a net: the site is FIXED, not that net and not MANY.
+        let over = vec![
+            on(1, rect(300, 500, 700, 600)),
+            Shape {
+                layer: 0,
+                owner: Owner::Blockage(0),
+                rect: rect(300, 500, 700, 600),
+                class: Class::Fixed,
+            },
+        ];
+        for movable in [None, Some(&[1u32][..])] {
+            let m = marks_of(over.clone(), movable);
+            assert!(m.contains(&FIXED), "{movable:?}");
+            assert!(!m.contains(&1) && !m.contains(&MANY), "{movable:?}");
+        }
     }
 
     #[test]
