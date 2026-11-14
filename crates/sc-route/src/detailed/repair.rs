@@ -493,6 +493,92 @@ fn wire_shape(kit: &Kit<'_>, w: &RoutedWire, id: u32) -> Shape {
     }
 }
 
+/// The patches of the corner spacing violations `now` of net `me` (the `patchMetalShape_cornerSpacing`
+/// step of the reference router, `drt` `gc/FlexGC_main.cpp`): for a marker between a shape of
+/// the net and another shape, a wire from the middle of the net's shape along its layer to one
+/// manufacturing grid past the other shape. The two shapes then have a parallel run of one
+/// grid, and the plain spacing holds instead of the corner rule. `shapes` is the metal of the
+/// net; a patch is a wire of the layer width on the centre line of the shape. A marker with no
+/// shape of the net on one side along the layer, or with a zero extent, gets none.
+fn corner_patches(kit: &Kit<'_>, now: &[Violation], me: u32, shapes: &[Shape]) -> Vec<RoutedWire> {
+    let grid = kit.tech.grid.max(1);
+    let mut out: Vec<RoutedWire> = Vec::new();
+    for v in now {
+        if v.rule != Rule::CornerSpacing || !v.owners.contains(&Some(Owner::Net(me))) {
+            continue;
+        }
+        let Some(l) = kit.layers.iter().position(|i| i.lib == v.layer) else {
+            continue;
+        };
+        let horizontal = kit.layers[l].horizontal;
+        let hw = kit.layers[l].width / 2;
+        // The coordinates along the layer and across it.
+        let al = |r: Rect| {
+            if horizontal {
+                (r.lo.x, r.hi.x)
+            } else {
+                (r.lo.y, r.hi.y)
+            }
+        };
+        let ac = |r: Rect| {
+            if horizontal {
+                (r.lo.y, r.hi.y)
+            } else {
+                (r.lo.x, r.hi.x)
+            }
+        };
+        let m = v.rect;
+        let (m_lo, m_hi) = al(m);
+        if m_lo == m_hi || ac(m).0 == ac(m).1 {
+            continue;
+        }
+        let mut done = false;
+        for sh in shapes.iter().filter(|x| {
+            x.layer == v.layer
+                && x.owner == Owner::Net(me)
+                && x.rect.lo.x <= m.hi.x
+                && x.rect.hi.x >= m.lo.x
+                && x.rect.lo.y <= m.hi.y
+                && x.rect.hi.y >= m.lo.y
+        }) {
+            if done {
+                break;
+            }
+            let (s_lo, s_hi) = al(sh.rect);
+            let (c_lo, c_hi) = ac(sh.rect);
+            // The shape ends at the marker on one side along the layer; the patch goes past it.
+            let (target, from) = if s_hi == m_lo {
+                (m_hi + grid - hw, i32::midpoint(s_lo, s_hi))
+            } else if s_lo == m_hi {
+                (m_lo - grid + hw, i32::midpoint(s_lo, s_hi))
+            } else {
+                continue;
+            };
+            let across = i32::midpoint(c_lo, c_hi);
+            let pt = |a: i32| {
+                if horizontal {
+                    Point { x: a, y: across }
+                } else {
+                    Point { x: across, y: a }
+                }
+            };
+            if (target - from).abs() <= hw {
+                continue;
+            }
+            let w = RoutedWire {
+                layer: l as u8,
+                a: pt(from),
+                b: pt(target),
+            };
+            if !out.contains(&w) {
+                out.push(w);
+            }
+            done = true;
+        }
+    }
+    out
+}
+
 /// The shapes of a via, in the order of its pieces.
 fn via_shapes(input: &DetailedInput, v: &RoutedVia, id: u32, out: &mut Vec<Shape>) {
     for p in &input.vias[v.via as usize].pieces {
@@ -2743,7 +2829,7 @@ pub(super) fn run_queue(
             // The access vias it kept in the engine are replaced with the rest of its metal.
             mine[i] = std::mem::take(&mut kept_acc[i]);
         }
-        let Some(out) = try_edit(
+        let Some(mut out) = try_edit(
             &mut local,
             &mut mine[i],
             &news,
@@ -2764,6 +2850,41 @@ pub(super) fn run_queue(
                 ClipStat::default(),
             );
         };
+        // The corner spacing violations of the new metal get a patch (a wire past the other
+        // shape), which stays when the parts around it hold no more violations.
+        let mut wires = wires;
+        if out.kept {
+            let patches = corner_patches(kit, &out.now, me, &news);
+            if !patches.is_empty() {
+                let mut more = wires.clone();
+                more.extend(patches);
+                let grown_shapes = shapes_of(kit, input, me, &more, &vias);
+                let Some(second) = try_edit(
+                    &mut local,
+                    &mut mine[i],
+                    &grown_shapes,
+                    &news,
+                    &mut viol,
+                    floor,
+                    area,
+                    false,
+                    &compact,
+                ) else {
+                    return (
+                        none,
+                        searches,
+                        true,
+                        failed,
+                        most(&tries),
+                        ClipStat::default(),
+                    );
+                };
+                if second.kept {
+                    wires = more;
+                    out = second;
+                }
+            }
+        }
         // The violations at the new metal are more markers for the later searches, kept or not.
         let mut fresh: Vec<Marker> = Vec::new();
         let mut others: Vec<usize> = Vec::new();
@@ -6024,9 +6145,24 @@ mod queue_tests {
         area: Rect,
         win_rect: Rect,
         empties: &[bool],
+        price: (u64, u64),
+    ) -> Clip {
+        clip_with(tech(), specs, fixed, phase, area, win_rect, empties, price)
+    }
+
+    /// The same over the technology `tech`.
+    #[allow(clippy::too_many_arguments, reason = "the inputs of a test clip")]
+    fn clip_with(
+        tech: Tech,
+        specs: &[Spec],
+        fixed: &[Shape],
+        phase: &Phase,
+        area: Rect,
+        win_rect: Rect,
+        empties: &[bool],
         (short, fixed_factor): (u64, u64),
     ) -> Clip {
-        let tech = Arc::new(tech());
+        let tech = Arc::new(tech);
         let xs = [0, 2000, 4000];
         let ys = [0, 1200];
         let layer = |lib, horizontal| LayerInfo {
@@ -6236,6 +6372,142 @@ mod queue_tests {
             class: Class::Fixed,
         };
         (vec![a, b], vec![z])
+    }
+
+    /// A technology whose `m1` has a convex corner spacing of 100 and no other rule.
+    fn tech_corner() -> Tech {
+        let l = |name: &str, kind, direction| Layer {
+            name: name.to_owned(),
+            kind,
+            direction,
+            pitch: at(200, 200),
+            offset: at(0, 0),
+            width: 100,
+            r_kohm_per_um: None,
+            c_ff_per_um: None,
+            via_r_kohm: None,
+        };
+        let layers = [
+            l("m1", LayerKind::Routing, Some(Direction::Horizontal)),
+            l("v1", LayerKind::Cut, None),
+            l("m2", LayerKind::Routing, Some(Direction::Vertical)),
+        ];
+        let mut rules = vec![LayerRules::default(); 3];
+        rules[0].corner_spacing.push(sc_db::library::CornerSpacing {
+            corner: sc_db::library::CornerKind::Convex {
+                same_mask: false,
+                only: None,
+                except_eol: None,
+            },
+            except_same: None,
+            rows: vec![sc_db::library::CornerSpacingRow {
+                width: 0,
+                spacing: 100,
+                spacing2: None,
+            }],
+        });
+        Tech::new(&layers, &rules, 1000, 1).0
+    }
+
+    #[test]
+    fn a_wire_end_one_corner_from_a_shape_gets_a_patch_past_it_and_the_check_is_clean() {
+        // The wire of `A` ends at 3550; the fixed shape of another net starts at 3600, one track
+        // above: a gap of 50 by 50 with no parallel run, under the corner spacing of 100.
+        let a = Spec {
+            net: 1,
+            terms: vec![t(500, 500, 0), t(3500, 500, 0)],
+            wires: vec![h(0, 500, 3500, 500)],
+            vias: Vec::new(),
+            blind: false,
+        };
+        let z = Shape {
+            layer: 0,
+            owner: Owner::Net(7),
+            rect: rect(3600, 600, 3800, 700),
+            class: Class::Fixed,
+        };
+        let area = rect(0, 0, 4000, 1200);
+        let o = options();
+        let phase = Phase::clash(&o);
+        let c = clip_with(
+            tech_corner(),
+            &[a],
+            &[z],
+            &phase,
+            area,
+            area,
+            &[],
+            (1024, 1),
+        );
+        assert_eq!(c.before, 1, "the corner violation is there to start with");
+        let wires = &c.after[0].0;
+        assert_eq!(c.now, 0, "{wires:?}");
+        // The wire reaches one unit past the start of the other shape: 3601 with the half width.
+        let end = wires.iter().map(|w| w.a.x.max(w.b.x)).max().unwrap();
+        assert_eq!(end, 3601 - 50, "{wires:?}");
+    }
+
+    #[test]
+    fn a_patch_goes_past_the_other_shape_on_either_side_and_for_a_shape_of_the_same_net() {
+        let tech = tech_corner();
+        let xs = [0, 2000];
+        let kit = Kit {
+            layers: vec![LayerInfo {
+                lib: 0,
+                horizontal: true,
+                width: 100,
+                tracks: vec![100],
+                need: 0,
+                along_pitch: 200,
+                wrong_way: false,
+            }],
+            pairs: Vec::new(),
+            xs: &xs,
+            ys: &xs,
+            pitch: 200,
+            tech: &tech,
+            ends: false,
+            hops: false,
+            ww: super::super::graph::WrongWay::default(),
+            extent: 0,
+        };
+        let shape = |net, x0, y0, x1, y1| Shape {
+            layer: 0,
+            owner: Owner::Net(net),
+            rect: rect(x0, y0, x1, y1),
+            class: Class::Routed,
+        };
+        let marker = |r: Rect, a, b| Violation {
+            layer: 0,
+            rect: r,
+            rule: Rule::CornerSpacing,
+            owners: [Some(Owner::Net(a)), Some(Owner::Net(b))],
+            measure: None,
+        };
+        // Own shape above the marker on the right: the patch runs left past the other shape.
+        let own = shape(1, 1000, 500, 1400, 600);
+        let other = shape(2, 700, 600, 950, 700);
+        let m = marker(rect(950, 600, 1000, 600), 1, 2);
+        // A marker with no extent across gets none.
+        assert_eq!(super::corner_patches(&kit, &[m], 1, &[own, other]), []);
+        let m = marker(rect(950, 550, 1000, 600), 1, 2);
+        let own = shape(1, 1000, 500, 1400, 550);
+        let w = super::corner_patches(&kit, &[m], 1, &[own, other]);
+        assert_eq!(
+            w,
+            [RoutedWire {
+                layer: 0,
+                a: at(1200, 525),
+                b: at(950 - 1 + 50, 525)
+            }]
+        );
+        // The same net on both sides: one patch only.
+        let a = shape(1, 0, 500, 950, 550);
+        let m = marker(rect(950, 550, 1000, 600), 1, 1);
+        let b = shape(1, 1000, 600, 1400, 650);
+        assert_eq!(super::corner_patches(&kit, &[m], 1, &[a, b]).len(), 1);
+        // A marker of two other nets gets none.
+        assert_eq!(super::corner_patches(&kit, &[m], 3, &[a, b]), []);
     }
 
     #[test]
