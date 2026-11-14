@@ -21,7 +21,7 @@ use sc_buffer::BuildKnobs;
 use sc_core::geom::Orient;
 use sc_core::id::{LibCellId, ModuleId};
 use sc_db::{LibSet, Snapshot};
-use sc_kernel::{Ctx, try_map_costed};
+use sc_kernel::{Ctx, try_map, try_map_costed};
 use sc_opt::codes::{
     BUFFERED, LOGICAL, MODE_DRC, SKIP_CLOCK, SKIP_CONSTANT, SKIP_FIXED, SKIP_GUARDED, SKIP_IDEAL,
     SKIP_MULTI, SKIP_SHAPE, SKIP_TRISTATE, TRIAL_DEF_LOGICAL,
@@ -385,8 +385,8 @@ impl Command<Ctx> for BufferTreesCmd {
             &[],
         )
         .with_description(
-            "The tree step of `opt.buffer` on the committed placement. It needs a placed, uniquified design and constraints (`OPT0071` for a cell with no place). It runs no trial placement, no repair round, no recovery and resizes no cell: it builds a tree for each net at `timing.hfn.threshold` terminals, as `opt.buffer` does, from the positions of the committed placement, commits all trees in one transaction in net ID order after the independent check of the edit (`OPT0004`), and places each new buffer at the place its tree gave it, inside the box of the pins of its net. The new cells are not on sites; a later `place.legalize` makes them legal. The timer uses the Steiner wire model of `timing.wire = steiner` with the wire RC of the knobs, and reads the delays and slews from the Liberty tables, as `opt.buffer` does.\n\n\
-            Trees of buffers that a design-rule step inserted before (marked `Repair` in the database) are taken out first where a net they drive violates a design rule (`OPT0039`, `OPT0040`), so a second run builds instead of stacking. The output lists the nets selected, the nets that got a tree, the buffers by cell and their area, and the design-rule counts before the trees (`drc_before`); `repair`, `recovery`, `drc_trees` and `drc_after` are empty. `opt.buffer.topology` is not read (`OPT0042` when it is set). `opt.buffer.mode = drc` builds no tree (`OPT0014`), so the command then changes nothing. The result is the same at any thread count. A failed run leaves the design as it was.",
+            "The tree step of `opt.buffer` on the committed placement. It needs a placed, uniquified design and constraints: a cell with no place is `OPT0071`, a connected port of the top module with no placed I/O pin `OPT0073`. It runs no trial placement, no repair round, no recovery and resizes no cell: it builds a tree for each net at `timing.hfn.threshold` terminals, as `opt.buffer` does, from the positions of the committed placement, commits all trees in one transaction in net ID order after the independent check of the edit (`OPT0004`), and places the middle of each new buffer at the place its tree gave it, inside the box of the pins of its net. The new cells are not on sites; a later `place.legalize` makes them legal. The timer uses the Steiner wire model of `timing.wire = steiner` with the wire RC of the knobs, and reads the delays and slews from the Liberty tables, as `opt.buffer` does.\n\n\
+            Trees of buffers that a design-rule step inserted before (marked `Repair` in the database) are taken out first where a net they drive violates a design rule and the net they restore, all their loads joined again, is at `timing.hfn.threshold` terminals (`OPT0039`, `OPT0040`): the net then gets a new tree. A tree on a net below the threshold stays, since no repair round follows to put it back. The output lists the nets selected, the nets that got a tree, the buffers by cell and their area, and the design-rule counts before the trees (`drc_before`); `repair`, `recovery`, `drc_trees` and `drc_after` are empty. `opt.buffer.topology` is not read (`OPT0042` when it is set). `opt.buffer.mode = drc` builds no tree, so the command refuses it (`OPT0072`). The result is the same at any thread count. A failed run leaves the design as it was.",
         )
         .with_examples(const { &[Example::flow(
             "Build the buffer trees of a small placed design",
@@ -427,8 +427,9 @@ params = {}
         .with_see_also(&["opt.buffer", "opt.repair_design", "opt.remove_buffers", "place.legalize"])
         .with_diagnostics(&[
             "OPT0001", "OPT0002", "OPT0003", "OPT0004", "OPT0005", "OPT0010", "OPT0011", "OPT0012",
-            "OPT0013", "OPT0014", "OPT0016", "OPT0017", "OPT0018", "OPT0021", "OPT0022", "OPT0023",
+            "OPT0013", "OPT0016", "OPT0017", "OPT0018", "OPT0021", "OPT0022", "OPT0023",
             "OPT0024", "OPT0028", "OPT0031", "OPT0032", "OPT0039", "OPT0040", "OPT0042", "OPT0071",
+            "OPT0072", "OPT0073",
             "TIM0419", "KRN0002", "KRN0003",
         ])
         .with_phases(&["build", "verify", "commit"])
@@ -444,7 +445,7 @@ params = {}
     }
 
     fn run(&self, ctx: &mut Ctx, _p: BufferTreesParams) -> Result<BufferOut, Diagnostic> {
-        require_committed(&ctx.db.snapshot().design)?;
+        require_committed(&ctx.db.snapshot(), ctx.db.id())?;
         run_inner(
             ctx,
             false,
@@ -461,22 +462,48 @@ params = {}
     }
 }
 
-/// `OPT0071` unless every cell of the design has a place. Serial, one pass over the instance
-/// table.
-fn require_committed(d: &sc_db::Design) -> Result<(), Diagnostic> {
+/// `OPT0071` unless every cell of the design has a place: one pass over the instance table in
+/// parallel blocks, the lowest row that has none. Then `OPT0073` for a connected port of the top
+/// module with no placed I/O pin (one pass over the ports): the timer needs its place for the
+/// net it drives or loads.
+fn require_committed(snap: &Snapshot, db_id: u64) -> Result<(), Diagnostic> {
     use sc_core::names::NameLookup as _;
-    let bad = (0..d.insts.len()).find(|&i| {
-        *d.insts.alive.get(i)
-            && matches!(d.insts.master.get(i), sc_db::MasterRef::LibCell(_))
-            && *d.insts.status.get(i) == sc_db::PlaceStatus::Unplaced
-    });
-    match bad {
-        None => Ok(()),
-        Some(i) => Err(Diagnostic::new(
+    use sc_db::PlacementView as _;
+    let d = &snap.design;
+    let block = sc_opt::remove::BLOCK;
+    let blocks: Vec<u32> = (0..d.insts.len().div_ceil(block)).collect();
+    let firsts = try_map(&blocks, |_, &b| {
+        let end = ((b + 1) * block).min(d.insts.len());
+        Ok((b * block..end).find(|&i| {
+            *d.insts.alive.get(i)
+                && matches!(d.insts.master.get(i), sc_db::MasterRef::LibCell(_))
+                && *d.insts.status.get(i) == sc_db::PlaceStatus::Unplaced
+        }))
+    })?;
+    let bad = firsts.into_iter().flatten().next();
+    if let Some(i) = bad {
+        return Err(Diagnostic::new(
             sc_opt::codes::NO_COMMITTED_PLACEMENT,
             format!(
                 "`opt.buffer_trees` builds trees on the committed placement, but the cell `{}` has no place",
                 d.name(*d.insts.name.get(i))
+            ),
+        ));
+    }
+    let at = sc_db::DesignPlacement::of(db_id, snap);
+    let port = (0..d.ports.len()).find(|&p| {
+        *d.ports.alive.get(p)
+            && Some(*d.ports.module.get(p)) == d.top
+            && d.ports.net_of(sc_core::id::PortId::new(p)).is_some()
+            && at.io_pin(sc_core::id::PortId::new(p)).is_none()
+    });
+    match port {
+        None => Ok(()),
+        Some(p) => Err(Diagnostic::new(
+            sc_opt::codes::NO_IO_PLACE,
+            format!(
+                "`opt.buffer_trees` builds trees on the committed placement, but the port `{}` has no placed I/O pin",
+                d.name(*d.ports.name.get(p))
             ),
         )),
     }
@@ -649,6 +676,12 @@ fn run_inner(
         netlist: None,
     };
     let drc_mode = bk.mode == "drc";
+    if drc_mode && ex.trees_only {
+        return Err(Diagnostic::new(
+            sc_opt::codes::TREES_MODE_DRC,
+            "`opt.buffer_trees` builds trees only, and `opt.buffer.mode = drc` builds none",
+        ));
+    }
     if drc_mode {
         ctx.env.emit(Diagnostic::new(
             MODE_DRC,
@@ -742,7 +775,15 @@ fn run_inner(
     let marked = inserted(&snap)?;
     let mut violating = BTreeSet::new();
     if !marked.is_empty() {
-        let (rm, did, viol) = stale(ctx, &snap, &hier0, &marked, &cfg, &mut st)?;
+        let (rm, did, viol) = stale(
+            ctx,
+            &snap,
+            &hier0,
+            &marked,
+            &cfg,
+            ex.trees_only.then_some(hk.threshold),
+            &mut st,
+        )?;
         commits += u32::from(did.is_some());
         out.removal = Some(rm);
         violating = viol;
@@ -779,6 +820,7 @@ fn run_inner(
         logical,
         libs,
         ids: &ids,
+        trees_only: ex.trees_only,
     };
     if !drc_mode {
         match trees(ctx, &snap1, &hier, &tin, &mut st, &mut out) {
@@ -883,6 +925,7 @@ fn stale(
     hier: &Hier<'_>,
     marked: &[sc_core::id::InstId],
     cfg: &TimerCfg<'_>,
+    trees_only: Option<i64>,
     st: &mut RepairState,
 ) -> Result<(RemovalOut, Option<Commit>, BTreeSet<sc_core::id::NetId>), Diagnostic> {
     let committed = sc_db::DesignPlacement::of(ctx.db.id(), snap);
@@ -900,7 +943,24 @@ fn stale(
         .iter()
         .flat_map(|r| tm.design_nets(r.net))
         .collect();
-    let (out, did) = remove_trees(ctx, snap, hier, marked, Some(&viol))?;
+    // `opt.buffer_trees` builds no tree for a net below the threshold, so it takes out only the
+    // trees whose nets, joined again, are at the threshold: the net they restore is rebuilt by
+    // the tree step that follows. A tree on a net below it stays, as no repair round follows to
+    // put it back.
+    let threshold = trees_only.map(|t| usize::try_from(t).unwrap_or(usize::MAX));
+    let restored = |t: &sc_opt::remove::Tree| {
+        let Some(th) = threshold else { return true };
+        let mut flats: Vec<u32> = std::iter::once(t.root)
+            .chain(t.nets.iter().copied())
+            .filter_map(|n| tm.flat_net(n))
+            .collect();
+        flats.sort_unstable();
+        flats.dedup();
+        let sinks: usize = flats.iter().map(|&f| tm.net_sinks(f)).sum();
+        // Each buffer input is a load of the net above it, and goes with the tree.
+        sinks.saturating_sub(t.insts.len()) >= th
+    };
+    let (out, did) = remove_trees(ctx, snap, hier, marked, Some(&viol), &restored)?;
     Ok((out, did, viol))
 }
 
@@ -918,6 +978,8 @@ struct TreeIn<'a> {
     logical: bool,
     libs: &'a LibSet,
     ids: &'a [LibCellId],
+    /// The entry is `opt.buffer_trees`.
+    trees_only: bool,
 }
 
 impl TreeIn<'_> {
@@ -1059,7 +1121,11 @@ fn trees(
     let trees_phase = ctx.env.live.phase("trees");
     let ticks = Ticks::new(&ctx.env.live, jobs.len());
     // The cost of a net is its terminals, so the largest nets start first and the many small
-    // ones fill the other threads behind them.
+    // ones fill the other threads behind them. One net is built by one thread: its levels cut the
+    // terminal order in one serial scan, so the phase is as long as the largest net (0.37 s of
+    // 0.7 s CPU for six nets of 381 to 2,592 buffers on ibex.full, 4 % of the step; the timer
+    // is the rest). Peak memory is the timer and the hierarchy index plus, per thread, the
+    // arrays of the net it builds (`sc_opt::run`).
     let builds = try_map_costed(&jobs, NetJob::terminals, |_, job| {
         let _tick = ticks.tick();
         let input = source.input(job, &bufs, &model, bknobs)?;
@@ -1124,7 +1190,15 @@ fn trees(
     let verify_phase = ctx.env.live.phase("verify");
     let mut names = Names::scan(design, &touched);
     let mut txn = ctx.db.begin();
-    let applied = match apply_placed(&mut txn, libs, &mut names, &plans, &[], st.place) {
+    let applied = match apply_placed(
+        &mut txn,
+        libs,
+        &mut names,
+        &plans,
+        &[],
+        st.place,
+        t.trees_only,
+    ) {
         Ok(a) => a,
         Err(e) => {
             drop(txn);
@@ -1139,7 +1213,11 @@ fn trees(
     let commit_phase = ctx.env.live.phase("commit");
     if !plans.is_empty() {
         let delta = HierDelta::of(design, txn.design(), txn.ops());
-        let change = txn.commit("opt.buffer");
+        let change = txn.commit(if t.trees_only {
+            "opt.buffer_trees"
+        } else {
+            "opt.buffer"
+        });
         st.hier.commit = Some((snap.epoch, change.epoch, delta));
     }
     drop(commit_phase);

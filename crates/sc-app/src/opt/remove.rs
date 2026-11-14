@@ -94,6 +94,7 @@ pub(super) fn remove_trees(
     hier: &Hier<'_>,
     set: &[InstId],
     only: Option<&BTreeSet<NetId>>,
+    goes: &dyn Fn(&sc_opt::remove::Tree) -> bool,
 ) -> Result<(RemovalOut, Option<Commit>), Diagnostic> {
     let mut out = RemovalOut {
         inserted: set.len() as u64,
@@ -101,7 +102,8 @@ pub(super) fn remove_trees(
     };
     let mut p = plan(hier, set)?;
     if let Some(only) = only {
-        p.trees.retain(|t| t.nets.iter().any(|n| only.contains(n)));
+        p.trees
+            .retain(|t| t.nets.iter().any(|n| only.contains(n)) && goes(t));
         // A kept tree counts by its root and by the nets its buffers drive.
         let d = &snap.design;
         let drives = |b: InstId| {
@@ -241,7 +243,7 @@ params = {}
             ));
             return Ok(RemovalOut::default());
         }
-        let (out, _) = remove_trees(ctx, &snap, &hier, &set, None)?;
+        let (out, _) = remove_trees(ctx, &snap, &hier, &set, None, &|_| true)?;
         drop(phase);
         #[allow(clippy::cast_precision_loss, reason = "counts for metrics")]
         for (name, v) in [

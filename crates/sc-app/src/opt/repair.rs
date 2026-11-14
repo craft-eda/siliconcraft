@@ -257,7 +257,9 @@ impl HierState {
 
 /// `sc_opt::apply` with every new buffer marked as inserted by a repair step and, with `place`,
 /// committed `Placed` at its place in the same transaction (a `Place` operation, which
-/// `sc_opt::verify` allows). The caller drops the transaction on `Err`.
+/// `sc_opt::verify` allows). With `centre` the place of a tree is where the middle of the cell
+/// goes, so the lower-left corner is put half the cell size below and left of it. The caller
+/// drops the transaction on `Err`.
 pub(super) fn apply_placed(
     txn: &mut sc_db::Txn<'_>,
     libs: &LibSet,
@@ -265,10 +267,19 @@ pub(super) fn apply_placed(
     plans: &[BufferPlan],
     resizes: &[ResizePlan],
     place: bool,
+    centre: bool,
 ) -> Result<sc_opt::Applied, Diagnostic> {
     let applied = apply(txn, libs, names, plans, resizes, sc_db::InstOrigin::Repair)?;
     if place {
         for &(inst, at) in &applied.buffers {
+            let mut at = at;
+            if centre
+                && let sc_db::MasterRef::LibCell(c) = *txn.design().insts.master.get(inst.raw())
+            {
+                let size = libs.master(c).size;
+                at.x -= size.x / 2;
+                at.y -= size.y / 2;
+            }
             txn.place(inst, at, Orient::N, sc_db::PlaceStatus::Placed)?;
         }
     }
@@ -1282,7 +1293,9 @@ pub(super) fn repair(
         let edit = ctx.env.live.phase("edit");
         let mut names = Names::scan(design, &touched);
         let mut txn = ctx.db.begin();
-        let applied = match apply_placed(&mut txn, libs, &mut names, &plans, &resizes, st.place) {
+        let applied = match apply_placed(
+            &mut txn, libs, &mut names, &plans, &resizes, st.place, false,
+        ) {
             Ok(a) => a,
             Err(e) => {
                 drop(txn);
