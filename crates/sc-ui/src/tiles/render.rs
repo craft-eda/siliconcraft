@@ -796,7 +796,18 @@ fn a_hierarchy_selected_in_the_tree_keeps_the_hue_of_its_cells_on_the_canvas() {
     let draw = crate::hier::tilelayer::draw_params(&c.hier, &style, cell_colour, ppp as f32)
         .expect("the layer is on");
     let px = draw_served(&device, &queue, &mut c, &cam, &plan, draw, ppp as f32);
-    let hue = |n: u32| style.series.hier[usize::from(c.hier.colour_of(n).expect("a colour").slot)];
+    // The hue of a coloured node: the slot of its row in the state of the server.
+    let hue = |n: u32| {
+        let slot = c
+            .hier
+            .colours
+            .colours
+            .iter()
+            .find(|r| r.node == n)
+            .expect("a coloured row")
+            .slot;
+        style.series.hier[usize::from(slot)]
+    };
     let (x, y) = centre_px(selected.rect, &cam, ppp);
     let at = pixel(&px, x, y);
     assert!(
@@ -888,7 +899,18 @@ fn a_served_raster_tile_draws_the_selected_bins_in_their_hue_and_dims_the_rest()
     let draw = crate::hier::tilelayer::draw_params(&c.hier, &style, cell_colour, ppp as f32)
         .expect("the layer is on");
     let px = draw_served(&device, &queue, &mut c, &cam, &plan, draw, ppp as f32);
-    let hue = |n: u32| style.series.hier[usize::from(c.hier.colour_of(n).expect("a colour").slot)];
+    // The hue of a coloured node: the slot of its row in the state of the server.
+    let hue = |n: u32| {
+        let slot = c
+            .hier
+            .colours
+            .colours
+            .iter()
+            .find(|r| r.node == n)
+            .expect("a coloured row")
+            .slot;
+        style.series.hier[usize::from(slot)]
+    };
     let (x, y) = centre_px(blk.bbox.expect("a box"), &cam, ppp);
     let at = pixel(&px, x, y);
     assert!(

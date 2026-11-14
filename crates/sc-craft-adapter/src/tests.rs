@@ -125,7 +125,7 @@ fn report_panels_have_stable_default_locations() {
         panic!("the hierarchy dock must reserve its width at the left");
     };
     assert_eq!(*left_width, crate::docking::HIERARCHY_WIDTH);
-    assert_eq!(*left_width, 400.0);
+    assert_eq!(*left_width, 480.0);
     let Node::Dock {
         side: Side::Start,
         columns: left_columns,
@@ -138,7 +138,7 @@ fn report_panels_have_stable_default_locations() {
         !left_columns[0].iconic,
         "the hierarchy dock is not an icon rail"
     );
-    assert_eq!(left_columns[0].width, 400.0);
+    assert_eq!(left_columns[0].width, 480.0);
     assert_eq!(left_columns[0].groups.len(), 1);
     assert_eq!(left_columns[0].groups[0].panels, vec![Panel::Hierarchy]);
     let Node::Split {
