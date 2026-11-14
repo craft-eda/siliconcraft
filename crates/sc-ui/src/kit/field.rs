@@ -330,11 +330,9 @@ mod tests {
                 }
             }
         }
+        let manifest = std::env::var("CARGO_MANIFEST_DIR").expect("the crate folder");
         let mut found = Vec::new();
-        walk(
-            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
-            &mut found,
-        );
+        walk(&std::path::Path::new(&manifest).join("src"), &mut found);
         assert!(
             found.is_empty(),
             "text fields outside kit::field (use kit::field::text_field): {found:#?}"
