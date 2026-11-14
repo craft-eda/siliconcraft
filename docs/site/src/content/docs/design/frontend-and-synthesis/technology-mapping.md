@@ -101,11 +101,11 @@ The time of `synth.map` is recorded per pass, as phases of the step opened with 
 | `candidates` | the cell candidates of every node |
 | `flow` | the area-flow pass |
 | `references` | the reference counts taken from the demands |
-| `exact_1`, `exact_2`, `exact_more` | each exact pass (passes after the second share `exact_more`) |
+| `exact_1`, `exact_2` | each exact pass |
 | `emit` | the gates of the cover |
 | `write` | the netlist written into the transaction |
 
-A phase opens and closes on the thread of the step. With one module the cover runs on that thread and the passes of the cover are phases. With several modules the covers run on pool threads at the same time, and `Live::phase` cannot sum a phase over concurrent tasks (the open phases are one stack, a worker span has no parent, and the wall time of a key runs from its first enter to its last exit). Their time is then one phase, `modules`; `flops`, `flop_price` and `write` are reported as with one module. Only the area cover is split; a delay cover reports `demands` and, with several modules, `modules`.
+A phase opens and closes on the thread of the step. With one module the cover runs on that thread and the passes of the cover are phases. With several modules the covers run on pool threads at the same time, and `Live::phase` cannot sum a phase over concurrent tasks (the open phases are one stack, a worker span has no parent, and the wall time of a key runs from its first enter to its last exit). Their time is then one phase, `modules`; `flops`, `flop_price` and `write` are reported as with one module. The call count of `flop_price` is the number of windows of modules priced together, which depends on the thread count. Only the area cover is split; a delay cover reports `demands` and, with several modules, `modules`.
 
 ## Cover
 

@@ -363,8 +363,8 @@ pub(super) fn phase(live: Option<&Live>, name: &'static str) -> Option<PhaseGuar
     live.map(|l| l.phase(name))
 }
 
-/// The phase of each exact pass; the passes after the last name share it.
-pub(super) const EXACT_PHASES: [&str; 3] = ["exact_1", "exact_2", "exact_more"];
+/// The phase of each exact pass (the area cover runs two); a later pass would share the last.
+pub(super) const EXACT_PHASES: [&str; 2] = ["exact_1", "exact_2"];
 
 /// The area cover of the engine (`AreaFlowEngine`) with the prices of `cost`.
 pub(super) fn area_cover(

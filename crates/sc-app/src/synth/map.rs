@@ -168,7 +168,6 @@ const OPTIONAL_PHASES: &[&str] = &[
     "references",
     "exact_1",
     "exact_2",
-    "exact_more",
     "emit",
     "write",
     "modules",

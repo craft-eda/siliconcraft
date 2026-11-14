@@ -219,21 +219,10 @@ pub fn map_design_timed(
 }
 
 /// [`map_design_timed`] that times its passes as phases of `live` (the handle of the step,
-/// called on the thread that runs the step). The phases are nested in the open phase and cost
-/// nothing without a listener or a phase recorder:
+/// called on the thread that runs the step). The phases are nested in the open phase.
 ///
-/// | Phase | What it times |
-/// | --- | --- |
-/// | `flops` | the clock gates and the flop stage, with `flop_price` inside it (the priority cuts that price the flop builds, summed over the windows) |
-/// | `demands` | the literals each module's cover must implement |
-/// | `cuts` | the priority cuts of a module |
-/// | `pairs` | the multi-output pair search and the choice of groups (`map.multi_output`) |
-/// | `candidates` | the cell candidates of every node (`State::new`) |
-/// | `flow` | the area-flow pass |
-/// | `references` | the reference counts that the cover takes from the demands |
-/// | `exact_1`, `exact_2`, `exact_more` | each exact pass (the passes after the second share `exact_more`) |
-/// | `emit` | the gates of the cover |
-/// | `write` | the netlist written into the transaction |
+/// The phases and what each times are listed on the design page `technology-mapping`
+/// ("Phases of the map step").
 ///
 /// A phase opens and closes on the step's thread, so the passes of a cover are phases only when
 /// one module is mapped (the cover then runs on the calling thread). With several modules the
@@ -241,7 +230,7 @@ pub fn map_design_timed(
 /// concurrent tasks (the open phases are one stack, a worker has no parent span, and the
 /// wall time of a key runs from its first enter to its last exit); their time is the one phase
 /// `modules`, and `flops` and `write` are reported as with one module. Only the area cover is
-/// timed; a delay cover is one `modules` phase.
+/// timed; a delay cover reports `demands` and, with several modules, `modules`.
 ///
 /// # Errors
 /// The errors of [`map_design_timed`].
