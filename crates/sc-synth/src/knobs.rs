@@ -224,7 +224,7 @@ sc_api::knobs! {
         /// 1000. Read when `logic_opt.windows` is on.
         window_cost: i64 = 20_000, range(100, 1_000_000_000), proposed, experimental, semantic;
         /// The most rounds of windows: a cost cap, not a target. The rounds stop as soon as a round
-        /// gains less than `logic_opt.round_gain`; `SYN0213` says when the cap ended them while
+        /// gains less than `logic_opt.round_gain`; `SYN0214` says when the cap ended them while
         /// they were still gaining. Read when `logic_opt.windows` is on.
         rounds: i64 = 2, range(1, 8), proposed, experimental, semantic;
         /// A round that gains less than this share of the area before it ends the rounds. Read

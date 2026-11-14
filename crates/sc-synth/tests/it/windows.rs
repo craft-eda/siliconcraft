@@ -384,7 +384,7 @@ fn rounds_are_counted_and_end_on_the_gain() {
     let stopped = run(0.9);
     assert_eq!(stopped.rounds, 1);
     // The stop rule ended the loop before the cap: no warning.
-    assert!(stopped.diags.iter().all(|d| d.code().as_str() != "SYN0213"));
+    assert!(stopped.diags.iter().all(|d| d.code().as_str() != "SYN0214"));
     // No threshold stops the loop, so the cap of 2 does, and it says that the last round
     // still gained.
     let capped = run(0.0);
@@ -392,7 +392,7 @@ fn rounds_are_counted_and_end_on_the_gain() {
     let warn: Vec<_> = capped
         .diags
         .iter()
-        .filter(|d| d.code().as_str() == "SYN0213")
+        .filter(|d| d.code().as_str() == "SYN0214")
         .collect();
     assert_eq!(warn.len(), 1);
     assert!(
