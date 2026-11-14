@@ -193,9 +193,12 @@ fn an_injected_source_with_one_running_task_adds_the_interval() {
 
 #[test]
 fn a_serial_phase_counts_every_interval_between_its_samples() {
-    // The sampler is a fake that sees one running task and notes when it was called. The counted
-    // intervals are contiguous, so their sum is at least the span from the first call to the
-    // one before the last, however loaded the machine is, and never more than the wall time.
+    // The sampler is a fake that sees one running task and notes when it was called. The loop
+    // takes the time of an interval end just before the call and sleeps after it, so call k-1
+    // comes before the end of interval k and call 0 after the end of interval 0. The counted
+    // intervals are contiguous, and interval n-2 is counted before the phase can close, so their
+    // sum is at least the span from call 0 to call n-3, however loaded the machine is, and never
+    // more than the wall time.
     let calls: Arc<Mutex<Vec<Instant>>> = Arc::default();
     let seen = Arc::clone(&calls);
     let rec = Recorder::new(Some(Box::new(move || {
@@ -212,7 +215,7 @@ fn a_serial_phase_counts_every_interval_between_its_samples() {
     });
     let a = row(&r, "s1", "serial");
     let calls = calls.lock().unwrap();
-    let span = calls[calls.len() - 2]
+    let span = calls[calls.len() - 3]
         .duration_since(calls[0])
         .as_secs_f64();
     let one = a.one_thread_s.unwrap();
