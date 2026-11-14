@@ -23,8 +23,10 @@ egui-wgpu = { version = "0.37", default-features = false }
 sc-core = { path = "../sc-core", features = ["fuzzy"] }
 sc-render = { path = "../sc-render" }
 sc-tiles = { path = "../sc-tiles", default-features = false, features = ["client"] }
-sysinfo = { version = "0.40.1", default-features = false, features = ["system"] }
 tempfile = "3.27.0"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSProcessInfo"] }
 
 [dev-dependencies]
 sc-server = { path = "../sc-server", features = ["testing"] }

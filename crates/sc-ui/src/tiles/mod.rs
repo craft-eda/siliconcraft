@@ -71,30 +71,75 @@ pub fn cache_budget(installed: Option<u64>) -> usize {
     })
 }
 
-/// The memory installed in this machine in bytes, `None` when it cannot be read.
+/// The memory installed in this machine in bytes, `None` when it cannot be read: the physical
+/// memory of the process information on macOS, `MemTotal` of `/proc/meminfo` on Linux.
 #[must_use]
 pub fn installed_memory() -> Option<u64> {
-    let sys = sysinfo::System::new_with_specifics(
-        sysinfo::RefreshKind::nothing()
-            .with_memory(sysinfo::MemoryRefreshKind::nothing().with_ram()),
-    )
-    .ok()?;
-    Some(sys.total_memory()).filter(|b| *b > 0)
+    #[cfg(target_os = "macos")]
+    {
+        Some(objc2_foundation::NSProcessInfo::processInfo().physicalMemory()).filter(|b| *b > 0)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        meminfo_total(&std::fs::read_to_string("/proc/meminfo").ok()?)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        None
+    }
+}
+
+/// `MemTotal` of the text of `/proc/meminfo` in bytes (the kernel writes it in kB, 1024 bytes);
+/// `None` without that line, with another unit or with a number that does not read.
+#[cfg(any(target_os = "linux", test))]
+fn meminfo_total(text: &str) -> Option<u64> {
+    let line = text.lines().find_map(|l| l.strip_prefix("MemTotal:"))?;
+    let mut parts = line.split_whitespace();
+    let n: u64 = parts.next()?.parse().ok()?;
+    (parts.next() == Some("kB") && parts.next().is_none())
+        .then(|| n.checked_mul(1024))
+        .flatten()
+        .filter(|b| *b > 0)
 }
 
 /// The size of a blob that has a raster, before one of its group has been seen: two rasters
-/// with not a byte saved by the compression.
-const RASTER_PRIOR_BYTES: usize = 2 * sc_tiles::RASTER_BYTES;
+/// with not a byte saved by the compression, and their two textures.
+const RASTER_PRIOR: Size = Size {
+    bytes: 2 * sc_tiles::RASTER_BYTES,
+    gpu: 2 * sc_tiles::RASTER_BYTES,
+};
 
 /// The size of a blob without a raster, before one of its group has been seen.
-const VECTOR_PRIOR_BYTES: usize = 32 << 10;
+const VECTOR_PRIOR: Size = Size {
+    bytes: 32 << 10,
+    gpu: 32 << 10,
+};
 
 /// What the cache counts for an entry besides its bytes: the key, the map and the age queue.
 const ENTRY_BYTES: usize = 64;
 
-/// Mean of a sum and a count; `None` for no blob.
-fn mean(s: Option<&(usize, usize)>) -> Option<usize> {
-    s.filter(|s| s.1 > 0).map(|s| s.0 / s.1)
+/// The blobs that arrived of a group (and level or kind): their number, the bytes they take in
+/// the cache once kept and the bytes of their GPU copy.
+#[derive(Clone, Copy, Default)]
+struct Seen {
+    n: usize,
+    bytes: usize,
+    gpu: usize,
+}
+
+/// The size of one blob: in the cache once kept and on the GPU.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Size {
+    bytes: usize,
+    gpu: usize,
+}
+
+/// The mean blob of what was seen; `None` for no blob.
+fn mean(s: Option<&Seen>) -> Option<Size> {
+    s.filter(|s| s.n > 0).map(|s| Size {
+        bytes: s.bytes / s.n,
+        gpu: s.gpu / s.n,
+    })
 }
 
 /// What the cache knows about a tile.
@@ -148,6 +193,21 @@ pub enum Fallback {
     Nothing,
     /// No tile at any level: a hole.
     Hole,
+}
+
+/// The four children of `t`.
+fn children(t: TileId) -> [TileId; 4] {
+    let (z, x, y) = (t.z + 1, t.x * 2, t.y * 2);
+    [
+        TileId { z, x, y },
+        TileId { z, x: x + 1, y },
+        TileId { z, x, y: y + 1 },
+        TileId {
+            z,
+            x: x + 1,
+            y: y + 1,
+        },
+    ]
 }
 
 /// Picks what to draw for `id`: itself, else the nearest loaded ancestor (one whose bytes are
@@ -329,6 +389,30 @@ pub fn pick_bytes(l: &Loaded) -> usize {
     tile_pick_bytes(&l.tile) + l.raster_layers.len() * 8 + ct + drc + hier
 }
 
+/// The bytes the GPU holds for a decoded blob: 16 bytes a rectangle and a texture of
+/// [`sc_tiles::RASTER_BYTES`] per kind that is a raster (the layers of a kind share one), or the
+/// instances of a clock tree, rule check or hierarchy tile. Known exactly once it is decoded.
+#[must_use]
+pub fn gpu_bytes(l: &Loaded) -> usize {
+    let rects: usize = l.tile.vectors.iter().map(|v| v.1.len()).sum();
+    let mut kinds: Vec<sc_tiles::Kind> = l.raster_layers.iter().map(|r| r.kind).collect();
+    kinds.sort_unstable_by_key(|k| *k as u8);
+    kinds.dedup();
+    let ct = l
+        .ctree
+        .as_ref()
+        .map_or(0, |c| c.segments.len() * 80 + c.points.len() * 40);
+    let drc = l
+        .drc
+        .as_ref()
+        .map_or(0, |d| (d.markers.len() + d.bins.len()) * 24);
+    let hier = l
+        .hier
+        .as_ref()
+        .map_or(0, |h| (h.cells.len() + h.bins.len()) * 24);
+    rects * 16 + kinds.len() * sc_tiles::RASTER_BYTES + ct + drc + hier
+}
+
 /// The bytes of the vectors and labels of a tile.
 #[must_use]
 pub fn tile_pick_bytes(t: &Tile) -> usize {
@@ -385,19 +469,29 @@ pub struct Pyramid {
     /// The pyramid.
     pub meta: ClientMeta,
     cache: ByteLru<Key, Entry>,
-    /// The blobs of the last plan: the cache never evicts them.
+    /// The blobs the cache never evicts and keeps decoded: those of the last plan and, while it
+    /// is not sharp, those of the last sharp plan (see [`Pyramid::plan`]).
     keep: HashSet<Key>,
+    /// The blobs of the last plan alone.
+    plan_keep: HashSet<Key>,
+    /// The blobs of the last sharp plan.
+    sharp_keep: HashSet<Key>,
     /// The blobs that are decoded: they hold pick data and are on the GPU (or on their way to
     /// it). Always part of `keep`, as of the last plan.
     decoded: HashSet<Key>,
+    /// Decoded blobs whose GPU copy was cleared: their next decode is uploaded again.
+    reupload: HashSet<Key>,
+    /// The largest bin total seen per rule check bin group and level, from every bin tile that
+    /// arrived (kept or not), so the legend holds while the view pans.
+    bin_max: HashMap<(u16, u8), u64>,
     /// The tiles the last plan needed (nearest to the centre first).
     last_needed: Vec<TileId>,
     /// Bytes and number of the blobs that arrived (decoded or empty), per group and level.
-    seen_level: HashMap<(u16, u8), (usize, usize)>,
+    seen_level: HashMap<(u16, u8), Seen>,
     /// The same per group and kind of blob: has a raster or not (an empty tile counts as none).
-    seen_kind: HashMap<(u16, bool), (usize, usize)>,
+    seen_kind: HashMap<(u16, bool), Seen>,
     /// The same per group.
-    seen_group: HashMap<u16, (usize, usize)>,
+    seen_group: HashMap<u16, Seen>,
     /// The level the plan was cut to, see [`Cut`].
     cut: Option<Cut>,
     /// The fetch pool.
@@ -420,7 +514,11 @@ impl Pyramid {
             meta,
             cache: ByteLru::with_class(cap, |k: &Key| u64::from(k.0)),
             keep: HashSet::new(),
+            plan_keep: HashSet::new(),
+            sharp_keep: HashSet::new(),
             decoded: HashSet::new(),
+            reupload: HashSet::new(),
+            bin_max: HashMap::new(),
             last_needed: Vec::new(),
             seen_level: HashMap::new(),
             seen_kind: HashMap::new(),
@@ -448,12 +546,16 @@ impl Pyramid {
             self.gpu_evict(k);
         }
         self.failed.retain(|k, _| k.0 != group);
+        self.bin_max.retain(|k, _| k.0 != group);
+        // A queued decode of the group's bytes is of the old name: it goes too.
+        self.fetcher.forget_group(group);
     }
 
     /// Tells the GPU to free `k`. An upload of it that has not been handed out yet is dropped,
     /// so the pending list of a pyramid that is not drawn stays within its kept set.
     fn gpu_evict(&mut self, k: Key) {
         self.decoded.remove(&k);
+        self.reupload.remove(&k);
         self.pending
             .retain(|op| !matches!(op, GpuOp::Upload(u) if u.key() == k));
         self.pending.push(GpuOp::Evict(k));
@@ -483,14 +585,41 @@ impl Pyramid {
         let first = self.cache.peek(&id).is_none();
         let Some(f) = fetched else {
             if first {
-                self.seen(id, ENTRY_BYTES, None);
+                let size = Size {
+                    bytes: ENTRY_BYTES,
+                    gpu: 0,
+                };
+                self.seen(id, size, None);
             }
             self.put(id, Entry::Empty);
             return;
         };
         if first {
-            let charge = ENTRY_BYTES + f.bytes.len() + pick_bytes(&f.loaded);
-            self.seen(id, charge, Some(!f.rasters.is_empty()));
+            let size = Size {
+                bytes: ENTRY_BYTES + f.bytes.len() + pick_bytes(&f.loaded),
+                gpu: gpu_bytes(&f.loaded),
+            };
+            self.seen(id, size, Some(!f.rasters.is_empty()));
+        }
+        if let Some(d) = &f.loaded.drc
+            && let Some(m) = d.bins.iter().map(sc_tiles::drc::Bin::total).max()
+        {
+            let e = self.bin_max.entry((id.0, id.1.z)).or_insert(0);
+            *e = (*e).max(m);
+        }
+        if self.reupload.remove(&id) {
+            // Its pick data stayed; the GPU lost its copy and takes the new decode.
+            if let Some(Entry::Blob {
+                pick: Some(pick), ..
+            }) = self.cache.peek(&id)
+            {
+                let pick = Arc::clone(pick);
+                self.pending.push(GpuOp::Upload(Arc::new(Upload {
+                    loaded: pick,
+                    rasters: f.rasters,
+                })));
+            }
+            return;
         }
         let held = matches!(self.cache.peek(&id), Some(Entry::Blob { .. }));
         if !held {
@@ -527,10 +656,11 @@ impl Pyramid {
     /// Counts a blob that arrived for the estimates: its bytes in the cache once it is kept,
     /// per group and level, per group and kind (`raster`: has a raster; `None` for an empty
     /// tile) and per group.
-    fn seen(&mut self, id: Key, charge: usize, raster: Option<bool>) {
-        let add = |s: &mut (usize, usize)| {
-            s.0 += charge;
-            s.1 += 1;
+    fn seen(&mut self, id: Key, size: Size, raster: Option<bool>) {
+        let add = |s: &mut Seen| {
+            s.n += 1;
+            s.bytes += size.bytes;
+            s.gpu += size.gpu;
         };
         add(self.seen_level.entry((id.0, id.1.z)).or_default());
         add(self.seen_group.entry(id.0).or_default());
@@ -551,18 +681,20 @@ impl Pyramid {
         self.gpu_evict(id);
     }
 
-    /// Forgets every decoded blob without telling the GPU (it is cleared): the next plan asks for
-    /// the decodes again.
-    fn forget_decoded(&mut self) {
-        for id in std::mem::take(&mut self.decoded) {
-            self.cache.update(&id, |e| {
-                if let Entry::Blob { pick, .. } = e {
-                    *pick = None;
-                }
-                e.size()
-            });
-        }
+    /// The GPU was cleared: every decoded blob keeps its pick data (labels and picking go on) and
+    /// is decoded again from its cached bytes for a new upload. The root of a group is asked
+    /// first.
+    fn reupload_decoded(&mut self) {
         self.pending.retain(|op| !matches!(op, GpuOp::Upload(_)));
+        let mut keys: Vec<Key> = self.decoded.iter().copied().collect();
+        keys.sort_unstable_by_key(|k| (k.1.z, k.1.x, k.1.y, k.0));
+        for k in keys {
+            if let Some(Entry::Blob { bytes, .. }) = self.cache.peek(&k) {
+                let bytes = Arc::clone(bytes);
+                self.reupload.insert(k);
+                self.fetcher.request_decode(u64::from(k.1.z), k, &bytes);
+            }
+        }
     }
 
     /// Takes finished fetches into the cache. Returns how many arrived.
@@ -672,7 +804,34 @@ impl Pyramid {
             .flat_map(|g| tiles.iter().enumerate().map(move |x| (*g, x)))
         {
             let fb = fallback(*t, &|id| self.slot((group, id)));
+            // A tile that is not decoded is drawn from its children while every child on screen
+            // is known and one is decoded (they stay from the plan before a zoom out), else from
+            // its nearest decoded ancestor.
+            let kids = if matches!(fb, Fallback::Ancestor(_) | Fallback::Hole) && t.z < world.zmax {
+                let shown: Vec<(TileId, Slot)> = children(*t)
+                    .into_iter()
+                    .filter(|c| {
+                        let k = clip_px(c.bounds(&world), cam.center, pxd, view_px);
+                        k[2] > k[0] && k[3] > k[1]
+                    })
+                    .map(|c| (c, self.slot((group, c))))
+                    .collect();
+                (shown
+                    .iter()
+                    .all(|(_, s)| matches!(s, Slot::Loaded | Slot::Empty))
+                    && shown.iter().any(|(_, s)| *s == Slot::Loaded))
+                .then(|| {
+                    shown
+                        .iter()
+                        .filter(|(_, s)| *s == Slot::Loaded)
+                        .map(|(c, _)| *c)
+                        .collect::<Vec<_>>()
+                })
+            } else {
+                None
+            };
             let source = match fb {
+                _ if kids.is_some() => None,
                 Fallback::Own => Some(*t),
                 Fallback::Ancestor(a) => Some(a),
                 Fallback::Nothing | Fallback::Hole => None,
@@ -694,30 +853,37 @@ impl Pyramid {
                     Slot::Empty | Slot::Loaded => {}
                 }
             };
-            if fb == Fallback::Hole {
+            if fb == Fallback::Hole && kids.is_none() {
                 no_hole = false;
                 ask(0, (group, root), self);
             }
             if fb != Fallback::Own && fb != Fallback::Nothing {
                 ask(1 + rank as u64, (group, *t), self);
             }
-            let Some(src) = source else { continue };
-            let sb = src.bounds(&world);
-            let ab = t.bounds(&world);
-            let clip = clip_px(ab, cam.center, pxd, view_px);
-            if clip[2] <= clip[0] || clip[3] <= clip[1] {
-                continue;
+            // (source, area): the tile or its ancestor over the tile, or each child over itself.
+            let parts: Vec<(TileId, TileId)> = match (&kids, source) {
+                (Some(k), _) => k.iter().map(|c| (*c, *c)).collect(),
+                (None, Some(src)) => vec![(src, *t)],
+                (None, None) => Vec::new(),
+            };
+            for (src, area) in parts {
+                let sb = src.bounds(&world);
+                let ab = area.bounds(&world);
+                let clip = clip_px(ab, cam.center, pxd, view_px);
+                if clip[2] <= clip[0] || clip[3] <= clip[1] {
+                    continue;
+                }
+                draws.push(Draw {
+                    group,
+                    source: src,
+                    area,
+                    clip,
+                    offset: split_offset(sb, cam.center).0,
+                    offset_lo: split_offset(sb, cam.center).1,
+                    tile_size: (sb[2] - sb[0]) as f32,
+                });
+                let _ = self.cache.get(&(group, src));
             }
-            draws.push(Draw {
-                group,
-                source: src,
-                area: *t,
-                clip,
-                offset: split_offset(sb, cam.center).0,
-                offset_lo: split_offset(sb, cam.center).1,
-                tile_size: (sb[2] - sb[0]) as f32,
-            });
-            let _ = self.cache.get(&(group, src));
         }
         // The placement group is drawn under the technology layers, which go bottom to top;
         // within a group the coarse sources come first, so a finer tile drawn later never sits
@@ -728,6 +894,15 @@ impl Pyramid {
         for g in groups {
             keep.insert((*g, root));
             keep.extend(tiles.iter().map(|t| (*g, *t)));
+        }
+        // Until the view is sharp the blobs of the last sharp plan stay kept and decoded, so a
+        // zoom or a pan draws them (as ancestors or children) instead of falling back to the
+        // root while the new tiles are decoded: at most the kept sets of two plans at once.
+        self.plan_keep.clone_from(&keep);
+        if sharp {
+            self.sharp_keep.clone_from(&keep);
+        } else {
+            keep.extend(self.sharp_keep.iter().copied());
         }
         self.keep = keep;
         self.last_needed.clone_from(&tiles);
@@ -746,10 +921,10 @@ impl Pyramid {
         for k in evicted {
             self.gpu_evict(k);
         }
+        self.requested += self.fetcher.request_all(&asks) as u64;
         for (prio, key, bytes) in &decodes {
             self.fetcher.request_decode(*prio, *key, bytes);
         }
-        self.requested += self.fetcher.request_all(&asks) as u64;
         Plan {
             z,
             needed: tiles,
@@ -765,7 +940,7 @@ impl Pyramid {
     /// else of the blobs of the group of the same kind (the archive tells the size of the
     /// features of a group, and a level is a raster where they would be under two pixels), else
     /// a prior. A group the archive gives no size for takes the mean of all its blobs seen.
-    fn blob_estimate(&self, world: &World, group: u16, z: u8) -> usize {
+    fn blob_estimate(&self, world: &World, group: u16, z: u8) -> Size {
         if let Some(m) = mean(self.seen_level.get(&(group, z))) {
             return m;
         }
@@ -785,20 +960,32 @@ impl Pyramid {
             Some(d) => {
                 let raster = d * sc_tiles::TILE_PX < sc_tiles::MIN_VECTOR_PX * world.tile_side(z);
                 mean(self.seen_kind.get(&(group, raster))).unwrap_or(if raster {
-                    RASTER_PRIOR_BYTES
+                    RASTER_PRIOR
                 } else {
-                    VECTOR_PRIOR_BYTES
+                    VECTOR_PRIOR
                 })
             }
-            None => mean(self.seen_group.get(&group)).unwrap_or(RASTER_PRIOR_BYTES),
+            None => mean(self.seen_group.get(&group)).unwrap_or(RASTER_PRIOR),
         }
     }
 
-    /// Bytes of the kept blobs of the last plan that are in the cache.
+    /// Bytes of the blobs of the last plan (without the blobs it keeps from the last sharp one)
+    /// that are in the cache.
     fn kept_bytes(&self) -> usize {
-        self.keep
+        self.plan_keep
             .iter()
             .filter_map(|k| self.cache.bytes_of(k))
+            .sum()
+    }
+
+    /// The GPU bytes of the decoded blobs of the last plan (the others have no GPU copy).
+    fn kept_gpu_bytes(&self) -> usize {
+        self.plan_keep
+            .iter()
+            .filter_map(|k| match self.cache.peek(k) {
+                Some(Entry::Blob { pick: Some(l), .. }) => Some(gpu_bytes(l)),
+                _ => None,
+            })
             .sum()
     }
 
@@ -822,19 +1009,23 @@ impl Pyramid {
                 .min(all)
                 .saturating_mul(axis(view[1], view[3]).min(all))
         };
+        // The larger of the bytes in the cache and the bytes on the GPU of a plan at a level: the
+        // cut keeps both under half of the cap.
         let cost = |z: u8| -> usize {
-            let per_tile: usize = groups
+            let per_tile = groups
                 .iter()
                 .map(|g| self.blob_estimate(world, *g, z))
-                .fold(0, usize::saturating_add);
-            tiles_at(z).saturating_mul(per_tile)
+                .fold((0usize, 0usize), |a, s| {
+                    (a.0.saturating_add(s.bytes), a.1.saturating_add(s.gpu))
+                });
+            tiles_at(z).saturating_mul(per_tile.0.max(per_tile.1))
         };
         let prev = self.cut.filter(|c| c.natural == natural);
         let mut max = prev.map_or(natural, |c| c.max);
         let mut level = prev.map_or(natural, |c| c.level);
         if let Some(c) = prev
             && c.level > 0
-            && self.kept_bytes() > cap / 2
+            && (self.kept_bytes() > cap / 2 || self.kept_gpu_bytes() > cap / 2)
         {
             // The real bytes of the last plan say the estimate was low.
             max = max.min(c.level - 1);
@@ -961,25 +1152,11 @@ impl Core {
         }
     }
 
-    /// The decoded blobs of `group` on screen at level `z`, without marking them used (the
-    /// legend of the bins reads the counts of the loaded tiles of a level). Only the blobs of the
-    /// kept set are decoded, so it walks the decoded set, not the cache.
+    /// The largest bin total of the rule check bin group `group` at level `z` among every bin tile
+    /// of the pyramid on screen that arrived, kept or not (the legend of the bins), in O(1).
     #[must_use]
-    pub fn loaded_at(&self, group: u16, z: u8) -> Vec<Arc<Loaded>> {
-        let mut keys: Vec<Key> = self
-            .active
-            .decoded
-            .iter()
-            .filter(|k| k.0 == group && k.1.z == z)
-            .copied()
-            .collect();
-        keys.sort_unstable_by_key(|k| (k.1.x, k.1.y));
-        keys.iter()
-            .filter_map(|k| match self.active.cache.peek(k) {
-                Some(Entry::Blob { pick: Some(l), .. }) => Some(Arc::clone(l)),
-                _ => None,
-            })
-            .collect()
+    pub fn bin_max(&self, group: u16, z: u8) -> Option<u64> {
+        self.active.bin_max.get(&(group, z)).copied()
     }
 
     /// The bytes the tile cache on screen really holds for group `group`.
@@ -1210,12 +1387,29 @@ impl Core {
             .retain(|(_, sent)| sent.is_none_or(|n| n > acked));
         self.outbox
             .extend(self.active.pending.drain(..).map(|op| (op, None)));
+        // An upload followed by the free of its blob is dropped with its rasters: the free still
+        // goes, so the GPU ends the same. This walks the outbox once.
+        let mut freed: HashSet<Key> = HashSet::new();
+        let mut i = self.outbox.len();
+        let mut drop = vec![false; i];
+        while i > 0 {
+            i -= 1;
+            match &self.outbox[i].0 {
+                GpuOp::Evict(k) => {
+                    freed.insert(*k);
+                }
+                GpuOp::Upload(u) => drop[i] = freed.contains(&u.key()),
+                GpuOp::Clear => freed.clear(),
+            }
+        }
+        let mut it = drop.into_iter();
+        self.outbox.retain(|_| !it.next().unwrap_or(false));
         if self.outbox.len() > OUTBOX_MAX {
-            // A GPU that does not answer is cleared instead; the decoded blobs are forgotten and
-            // the next plan decodes the kept set again from the cached bytes.
+            // A GPU that does not answer is cleared instead; the decoded blobs keep their pick data
+            // and are decoded again from the cached bytes for their uploads.
             self.outbox.clear();
             self.outbox.push((GpuOp::Clear, None));
-            self.active.forget_decoded();
+            self.active.reupload_decoded();
         }
         self.gpu_seq += 1;
         for (_, sent) in &mut self.outbox {

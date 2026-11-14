@@ -1273,11 +1273,13 @@ impl CallbackTrait for TileCallback {
             state.hidden = hidden_trees(device, queue, &state.hidden_layout, &cd.hidden);
         }
         let tex_layout = &state.tex_layout;
-        state.res.apply(&self.work, |l| {
-            GpuState::build(device, queue, tex_layout, &self.world, self.die, l)
-        });
+        state.res.apply_sized(
+            &self.work,
+            |l| GpuState::build(device, queue, tex_layout, &self.world, self.die, l),
+            |t| t.bytes,
+        );
         state.resident = state.res.tiles.len();
-        state.gpu_bytes = state.res.tiles.values().map(|t| t.bytes).sum();
+        state.gpu_bytes = state.res.bytes;
         state.frame.clear();
         let mut bytes: Vec<u8> = Vec::new();
         let align = state.align as usize;

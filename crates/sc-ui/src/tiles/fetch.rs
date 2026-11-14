@@ -47,6 +47,12 @@ pub struct Fetched {
     pub rasters: Vec<(Layer, Raster)>,
 }
 
+/// The compressed bytes of a queued decode and the name of its group when it was queued.
+type LocalBytes = (Arc<[u8]>, Option<String>);
+
+/// A result of a batch: the blob, what it gave and the name of its group it is for.
+type Outcome = (Key, Result<Option<Fetched>, String>, Option<String>);
+
 /// A finished request.
 pub struct Done {
     /// The blob.
@@ -152,7 +158,9 @@ struct Shared {
     /// `drc-<scope>-<build>`); a group that is not here is not asked for.
     lazy: Mutex<BTreeMap<u16, String>>,
     /// The compressed bytes of the queued requests that are decoded without the source.
-    local: Mutex<HashMap<Key, Arc<[u8]>>>,
+    /// With each, the name its group was asked for under when the decode was queued (none for
+    /// a layout group): the result carries that name, so bytes of an older build are dropped.
+    local: Mutex<HashMap<Key, LocalBytes>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -243,7 +251,8 @@ impl Fetcher {
             let mut q = lock(&self.shared.queue);
             let added = q.push(prio, key);
             if added {
-                lock(&self.shared.local).insert(key, Arc::clone(bytes));
+                let name = lock(&self.shared.lazy).get(&key.0).cloned();
+                lock(&self.shared.local).insert(key, (Arc::clone(bytes), name));
             }
             added
         };
@@ -258,9 +267,19 @@ impl Fetcher {
         let mut q = lock(&self.shared.queue);
         let n = q.retain_visible(visible);
         if n > 0 {
-            lock(&self.shared.local).retain(|k, _| q.queued_key(*k));
+            let queued: HashSet<Key> = q.items.iter().map(|i| i.1).collect();
+            lock(&self.shared.local).retain(|k, _| queued.contains(k));
         }
         n
+    }
+
+    /// Drops the queued requests of `group` and the bytes of its queued decodes (the group has a
+    /// new name). A decode in flight carries the name it was queued under and is dropped by the
+    /// core.
+    pub fn forget_group(&self, group: u16) {
+        let mut q = lock(&self.shared.queue);
+        q.items.retain(|i| i.1.0 != group);
+        lock(&self.shared.local).retain(|k, _| k.0 != group);
     }
 
     /// True when `id` is queued or in flight.
@@ -397,22 +416,29 @@ fn fetch_batch(
     cid: &str,
     id: TileId,
     groups: &[u16],
-) -> Vec<(Key, Result<Option<Fetched>, String>)> {
-    // The blobs whose bytes the cache holds are decoded here, without the source.
+    names: &BTreeMap<u16, String>,
+) -> Vec<Outcome> {
+    // The blobs whose bytes the cache holds are decoded here, without the source, under the
+    // name they were queued with.
     let mut out = Vec::new();
     let mut fetch = Vec::new();
     for g in groups {
         match lock(&shared.local).remove(&(*g, id)) {
-            Some(bytes) => out.push(((*g, id), decode_blob(*g, id, bytes).map(Some))),
+            Some((bytes, name)) => out.push(((*g, id), decode_blob(*g, id, bytes).map(Some), name)),
             None => fetch.push(*g),
         }
     }
+    let name = |g: u16| names.get(&g).cloned();
     let (lazy, plain): (Vec<u16>, Vec<u16>) = fetch.iter().partition(|g| super::is_lazy(**g));
     if !plain.is_empty() {
-        out.extend(fetch_plain(shared, source, cid, id, &plain));
+        out.extend(
+            fetch_plain(shared, source, cid, id, &plain)
+                .into_iter()
+                .map(|(k, r)| (k, r, name(k.0))),
+        );
     }
     for g in lazy {
-        out.push(((g, id), load_lazy(shared, source, cid, g, id)));
+        out.push(((g, id), load_lazy(shared, source, cid, g, id), name(g)));
     }
     out
 }
@@ -468,10 +494,9 @@ fn worker(
             }
         };
         let names = lock(&shared.lazy).clone();
-        let results = fetch_batch(shared, source, cid, id, &groups);
-        for (key, result) in results {
+        let results = fetch_batch(shared, source, cid, id, &groups, &names);
+        for (key, result, name) in results {
             lock(&shared.queue).finish(key);
-            let name = names.get(&key.0).cloned();
             if tx.send(Done { key, result, name }).is_err() {
                 return;
             }

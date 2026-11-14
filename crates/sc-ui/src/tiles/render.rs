@@ -1170,11 +1170,40 @@ fn a_hierarchy_outside_the_selection_is_dimmed_the_same_at_a_raster_and_at_a_vec
     );
 }
 
+/// Frames at `cam` until the view is sharp and nothing is asked for: the frames, the time and
+/// the coarsest level a frame drew (the measurement below).
+#[allow(clippy::disallowed_methods, reason = "its result is wall time")]
+fn settle_view(
+    frame: &mut impl FnMut(&mut Core, &super::Camera) -> (super::Plan, usize, u64),
+    core: &mut Core,
+    cam: &super::Camera,
+) -> (usize, f64, u8) {
+    let t = std::time::Instant::now();
+    let mut coarsest = u8::MAX;
+    for n in 1.. {
+        let (plan, _, _) = frame(core, cam);
+        coarsest = plan
+            .draws
+            .iter()
+            .map(|d| d.source.z)
+            .fold(coarsest, u8::min);
+        let (queued, flying) = core.pyramid().fetcher.counts();
+        if plan.sharp && queued == 0 && flying == 0 {
+            return (n, t.elapsed().as_secs_f64() * 1000.0, coarsest);
+        }
+        assert!(t.elapsed().as_secs() < 600, "not sharp after ten minutes");
+    }
+    unreachable!()
+}
+
 /// The whole die of a served design with every group on, through the real core and pipeline on
-/// the adapter of the machine: the memory the tiles take once the view is sharp and the time of
-/// a cached frame. A measurement, not a check: it runs only when asked for by name, against the
-/// server named in `SC_TILE_BENCH_URL` (`http://host:port` of `sc serve`), and prints one JSON
-/// line. `SC_TILE_BENCH_FRAMES` frames are timed (60 when not set).
+/// the adapter of the machine: the memory the tiles take once the view is sharp, the time of a
+/// cached frame, and the frames and time until the view is sharp again after a pan of one view
+/// and back and after a zoom in of one level and out. A measurement, not a check: it runs only
+/// when asked for by name, against the server named in `SC_TILE_BENCH_URL` (`http://host:port`
+/// of `sc serve`), and prints one JSON line. `SC_TILE_BENCH_FRAMES` frames are timed (60 when
+/// not set); `SC_TILE_BENCH_CAP` sets the cap of the cache in bytes (the cap of the machine when
+/// not set), so a client can be held at the level of another.
 #[test]
 #[ignore = "a measurement against a running server"]
 #[allow(
@@ -1183,24 +1212,34 @@ fn a_hierarchy_outside_the_selection_is_dimmed_the_same_at_a_raster_and_at_a_vec
     reason = "one measurement, set up in order; its result is the wall time of a frame"
 )]
 fn measure_the_whole_die_with_every_group() {
+    let env_num = |name: &str| {
+        std::env::var(name)
+            .ok()
+            .and_then(|s| s.parse::<usize>().ok())
+    };
     let url = std::env::var("SC_TILE_BENCH_URL").expect("SC_TILE_BENCH_URL");
-    let frames: usize = std::env::var("SC_TILE_BENCH_FRAMES")
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(60);
+    let frames = env_num("SC_TILE_BENCH_FRAMES").unwrap_or(60);
     let Some((device, queue)) = device() else {
         panic!("no wgpu adapter");
     };
+    // The adapter `device` takes: the default request of the default instance.
+    let adapter = block_on(
+        wgpu::Instance::default().request_adapter(&wgpu::RequestAdapterOptions::default()),
+    )
+    .ok()
+    .map(|a| a.get_info());
     let target = sc_tiles::http::Target::parse(&url).expect("an http:// or unix: URL");
     let meta = crate::client::Api::new(target.clone())
         .meta()
         .expect("the metadata of the server");
     let source: Arc<dyn TileSource> = Arc::new(super::HttpSource::new(target));
+    let cap = env_num("SC_TILE_BENCH_CAP")
+        .unwrap_or_else(|| super::cache_budget(super::installed_memory()));
     let mut core = Core::new(
         source,
         meta.clone(),
         sc_tiles::http::CLIENT_CONNECTIONS,
-        super::cache_budget(super::installed_memory()),
+        cap,
         Arc::new(|| {}),
     );
     let mut groups = vec![sc_tiles::PLACEMENT];
@@ -1222,20 +1261,6 @@ fn measure_the_whole_die_with_every_group() {
             / ppp,
     };
     let view = [f64::from(w), f64::from(h)];
-    let start = std::time::Instant::now();
-    let mut plan;
-    loop {
-        let now = start.elapsed().as_secs_f64();
-        core.poll(now);
-        plan = core.plan(&cam, view, ppp, now);
-        let (queued, flying) = core.pyramid().fetcher.counts();
-        if plan.sharp && queued == 0 && flying == 0 {
-            break;
-        }
-        assert!(now < 600.0, "the view was not sharp after ten minutes");
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
-    let settle_ms = start.elapsed().as_secs_f64() * 1000.0;
     let format = wgpu::TextureFormat::Rgba8Unorm;
     let mut resources = CallbackResources::default();
     resources.insert(GpuState::new(&device, &queue, format));
@@ -1262,12 +1287,12 @@ fn measure_the_whole_die_with_every_group() {
         egui::Pos2::ZERO,
         egui::vec2(w as f32 / ppp as f32, h as f32 / ppp as f32),
     );
-    let mut times = Vec::with_capacity(frames + 1);
-    for f in 0..=frames {
-        let t = std::time::Instant::now();
+    let start = std::time::Instant::now();
+    // One frame as the window draws it: take what arrived, plan, upload and paint.
+    let mut frame = |core: &mut Core, cam: &super::Camera| -> (super::Plan, usize, u64) {
         let now = start.elapsed().as_secs_f64();
         core.poll(now);
-        plan = core.plan(&cam, view, ppp, now);
+        let plan = core.plan(cam, view, ppp, now);
         let cb = TileCallback {
             world,
             die: meta.die.map(|d| d.map(|v| v as i64)),
@@ -1330,14 +1355,33 @@ fn measure_the_whole_die_with_every_group() {
         }
         queue.submit([enc.finish()]);
         let _ = device.poll(wgpu::PollType::wait_indefinitely());
-        if f > 0 {
-            times.push(t.elapsed().as_secs_f64() * 1000.0);
-        }
+        let gpu = resources.get::<GpuState>().expect("the state");
+        (plan, gpu.resident, gpu.gpu_bytes)
+    };
+    let (_, settle_ms, _) = settle_view(&mut frame, &mut core, &cam);
+    let mut times = Vec::with_capacity(frames);
+    let (mut plan, mut resident, mut gpu_bytes) = frame(&mut core, &cam);
+    for _ in 0..frames {
+        let t = std::time::Instant::now();
+        (plan, resident, gpu_bytes) = frame(&mut core, &cam);
+        times.push(t.elapsed().as_secs_f64() * 1000.0);
     }
     times.sort_by(f64::total_cmp);
     let q = |p: f64| times[((times.len() - 1) as f64 * p).round() as usize];
-    let gpu = resources.get::<GpuState>().expect("the state");
     let mem = core.memory();
+    let (wire, requests) = (
+        core.pyramid().fetcher.wire_bytes(),
+        core.pyramid().requested,
+    );
+    // A pan of one view to the right and back, then a zoom in of one level and out.
+    let mut right = cam;
+    right.center[0] += f64::from(w) / (cam.scale * ppp);
+    let _ = settle_view(&mut frame, &mut core, &right);
+    let (pan_frames, pan_ms, pan_coarsest) = settle_view(&mut frame, &mut core, &cam);
+    let mut closer = cam;
+    closer.scale *= 2.0;
+    let _ = settle_view(&mut frame, &mut core, &closer);
+    let (zoom_frames, zoom_ms, zoom_coarsest) = settle_view(&mut frame, &mut core, &cam);
     println!(
         "{}",
         serde_json::json!({
@@ -1354,15 +1398,22 @@ fn measure_the_whole_die_with_every_group() {
             "cache_entries": mem.entries,
             "decoded_cpu_bytes": mem.decoded_cpu_bytes,
             "compressed_bytes": mem.compressed_bytes,
-            "wire_bytes": core.pyramid().fetcher.wire_bytes(),
-            "requests": core.pyramid().requested,
-            "gpu_resident": gpu.resident,
-            "gpu_bytes": gpu.gpu_bytes,
+            "wire_bytes": wire,
+            "requests": requests,
+            "gpu_resident": resident,
+            "gpu_bytes": gpu_bytes,
             "settle_ms": settle_ms,
             "frame_ms_median": q(0.5),
             "frame_ms_p95": q(0.95),
             "frames": times.len(),
-            "adapter_note": "the adapter of the machine: lavapipe on a machine without a GPU",
+            "pan_back_frames": pan_frames,
+            "pan_back_ms": pan_ms,
+            "pan_back_coarsest_level": pan_coarsest,
+            "zoom_out_frames": zoom_frames,
+            "zoom_out_ms": zoom_ms,
+            "zoom_out_coarsest_level": zoom_coarsest,
+            "adapter": adapter.as_ref().map(|a| a.name.clone()),
+            "backend": adapter.as_ref().map(|a| format!("{:?}", a.backend)),
         })
     );
 }

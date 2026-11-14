@@ -64,6 +64,8 @@ pub struct Residency<T> {
     cid: Option<Arc<str>>,
     /// The resident tiles.
     pub tiles: HashMap<Key, T>,
+    /// The bytes of the resident tiles, by the size given to [`Residency::apply_sized`].
+    pub bytes: u64,
 }
 
 impl<T> Default for Residency<T> {
@@ -71,6 +73,7 @@ impl<T> Default for Residency<T> {
         Self {
             cid: None,
             tiles: HashMap::new(),
+            bytes: 0,
         }
     }
 }
@@ -78,19 +81,42 @@ impl<T> Default for Residency<T> {
 impl<T> Residency<T> {
     /// Applies a list (again, if it was sent before) and acknowledges it. `make` builds the
     /// resident form of an uploaded tile.
-    pub fn apply(&mut self, work: &GpuWork, mut make: impl FnMut(&Upload) -> T) {
+    #[cfg(test)]
+    pub fn apply(&mut self, work: &GpuWork, make: impl FnMut(&Upload) -> T) {
+        self.apply_sized(work, make, |_| 0);
+    }
+
+    /// [`Residency::apply`], keeping the running total of the `size` of the resident tiles in
+    /// `bytes` (constant work per operation).
+    pub fn apply_sized(
+        &mut self,
+        work: &GpuWork,
+        mut make: impl FnMut(&Upload) -> T,
+        size: impl Fn(&T) -> u64,
+    ) {
         if self.cid.as_deref() != Some(&*work.cid) {
             self.tiles.clear();
+            self.bytes = 0;
             self.cid = Some(Arc::clone(&work.cid));
         }
         for op in &work.ops {
             match op {
-                GpuOp::Clear => self.tiles.clear(),
+                GpuOp::Clear => {
+                    self.tiles.clear();
+                    self.bytes = 0;
+                }
                 GpuOp::Upload(u) => {
-                    self.tiles.entry(u.key()).or_insert_with(|| make(u));
+                    if let std::collections::hash_map::Entry::Vacant(e) = self.tiles.entry(u.key())
+                    {
+                        let t = make(u);
+                        self.bytes += size(&t);
+                        e.insert(t);
+                    }
                 }
                 GpuOp::Evict(id) => {
-                    self.tiles.remove(id);
+                    if let Some(t) = self.tiles.remove(id) {
+                        self.bytes -= size(&t);
+                    }
                 }
             }
         }

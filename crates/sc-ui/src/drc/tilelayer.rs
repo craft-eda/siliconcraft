@@ -7,8 +7,8 @@
 //!
 //! Below [`RASTER_BELOW_PX_PER_UM`] points per µm the bins are drawn instead of the markers, so
 //! the viewer never fetches every marker of a design. The largest bin of the legend is the
-//! largest count of the loaded bin tiles of the level drawn, so the colours hold while the view
-//! pans within a level.
+//! largest count of every bin tile of the level drawn that arrived (`tiles::Core::bin_max`, kept
+//! while the bin group keeps its name), so the colours hold while the view pans within a level.
 //!
 //! This file has what the canvas needs around it: the parameters of a frame, the picked marker
 //! outlined and named, the HUD with the markers in view, the legend and the card of a bin.
@@ -73,16 +73,10 @@ pub fn group_names(d: &Drc) -> Option<(String, String)> {
     Some((format!("drc-{s}-{b}"), format!("drcbin-{s}-{b}")))
 }
 
-/// The largest bin of the loaded bin tiles of level `z`.
+/// The largest bin of the bin tiles of level `z` that arrived, in view or not.
 #[must_use]
 pub fn max_bin(c: &Connected, z: u8) -> u64 {
-    c.core
-        .loaded_at(crate::tiles::DRC_BIN_GROUP, z)
-        .iter()
-        .filter_map(|l| l.drc.as_ref())
-        .flat_map(|t| t.bins.iter().map(sc_tiles::drc::Bin::total))
-        .max()
-        .unwrap_or(1)
+    c.core.bin_max(crate::tiles::DRC_BIN_GROUP, z).unwrap_or(1)
 }
 
 /// The parameters of the frame for the GPU, or none while the layer is off.

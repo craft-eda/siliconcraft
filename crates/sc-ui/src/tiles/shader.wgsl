@@ -147,15 +147,6 @@ fn vs_tile(@builtin(vertex_index) vi: u32) -> VOut {
     return o;
 }
 
-// The level of sample (x, y), clamped to the edge, as the byte q * 17.
-fn raster_level(x: i32, y: i32) -> i32 {
-    let last = i32(RASTER_PX) - 1;
-    let cx = clamp(x, 0, last);
-    let b = textureLoad(tex, vec2<i32>(cx >> 1u, clamp(y, 0, last)), 0).r;
-    let q = select(b & 15u, b >> 4u, (cx & 1) == 0);
-    return i32(q * 17u);
-}
-
 // a + (b - a) w / 256 for a weight w of 0 to 255, the step rounded to the nearest byte, ties to
 // even.
 fn lerp8(a: i32, b: i32, w: i32) -> i32 {
@@ -165,30 +156,97 @@ fn lerp8(a: i32, b: i32, w: i32) -> i32 {
     return a + q + select(0, 1, r > 128 || (r == 128 && (q & 1) == 1));
 }
 
-// The coverage at `uv`, filtered between the four nearest samples as the linear sampler of
-// the software adapter filters a one-byte texture clamped to its edge: the position in 1/256 of
-// a sample, the rows first, a byte after each step.
-fn raster_cov(uv: vec2<f32>) -> f32 {
+// The cell of `uv` in fixed point: the sample left of and below it (`xy`) and the weights of the
+// next one in 1/256 (`zw`). The position is in 1/256 of a sample, rounded, as the linear sampler
+// of the software adapter takes it from a one-byte texture.
+fn raster_cell(uv: vec2<f32>) -> vec4<i32> {
     let s = vec2<i32>(round(uv * (RASTER_PX * 256.0))) - vec2<i32>(128, 128);
-    let i = s >> vec2<u32>(8u, 8u);
-    let w = s & vec2<i32>(255, 255);
-    let lo = lerp8(raster_level(i.x, i.y), raster_level(i.x + 1, i.y), w.x);
-    let hi = lerp8(raster_level(i.x, i.y + 1), raster_level(i.x + 1, i.y + 1), w.x);
-    return f32(lerp8(lo, hi, w.y)) * (1.0 / 255.0);
+    return vec4<i32>(s >> vec2<u32>(8u, 8u), s & vec2<i32>(255, 255));
+}
+
+// Bilinear in whole bytes: the rows first, a byte after each step.
+fn bilerp8(a: i32, b: i32, c: i32, d: i32, w: vec2<i32>) -> f32 {
+    return f32(lerp8(lerp8(a, b, w.x), lerp8(c, d, w.x), w.y)) * (1.0 / 255.0);
+}
+
+// The texel `tx` of row `y`, both clamped to the edge.
+fn raster_texel(tx: i32, y: i32) -> u32 {
+    let last = i32(RASTER_PX) - 1;
+    return textureLoad(tex, vec2<i32>(clamp(tx, 0, last >> 1u), clamp(y, 0, last)), 0).r;
+}
+
+// The sample of the clamped column `c` of a row whose texels from `base` are t0, t1, t2.
+fn raster_pick(c: i32, base: i32, t0: u32, t1: u32, t2: u32) -> i32 {
+    let k = (c >> 1u) - base;
+    let b = select(select(t0, t1, k == 1), t2, k == 2);
+    return i32(select(b & 15u, b >> 4u, (c & 1) == 0) * 17u);
+}
+
+// The samples of row `y` at the columns x - 1 to x + 2, clamped to the edge, from the two or
+// three texels that hold them.
+fn raster_row4(x: i32, y: i32) -> vec4<i32> {
+    let last = i32(RASTER_PX) - 1;
+    let c = clamp(vec4<i32>(x - 1, x, x + 1, x + 2), vec4<i32>(0), vec4<i32>(last));
+    let base = c.x >> 1u;
+    let t0 = raster_texel(base, y);
+    var t1 = t0;
+    var t2 = t0;
+    if ((c.w >> 1u) > base) {
+        t1 = raster_texel(base + 1, y);
+    }
+    if ((c.w >> 1u) > base + 1) {
+        t2 = raster_texel(base + 2, y);
+    }
+    return vec4<i32>(
+        raster_pick(c.x, base, t0, t1, t2),
+        raster_pick(c.y, base, t0, t1, t2),
+        raster_pick(c.z, base, t0, t1, t2),
+        raster_pick(c.w, base, t0, t1, t2));
+}
+
+// The samples of row `y` at the columns x and x + 1, clamped to the edge, from the one or two
+// texels that hold them.
+fn raster_row2(x: i32, y: i32) -> vec2<i32> {
+    let last = i32(RASTER_PX) - 1;
+    let c = clamp(vec2<i32>(x, x + 1), vec2<i32>(0), vec2<i32>(last));
+    let base = c.x >> 1u;
+    let t0 = raster_texel(base, y);
+    var t1 = t0;
+    if ((c.y >> 1u) > base) {
+        t1 = raster_texel(base + 1, y);
+    }
+    return vec2<i32>(raster_pick(c.x, base, t0, t1, t1), raster_pick(c.y, base, t0, t1, t1));
 }
 
 @fragment
 fn fs_raster(in: VOut) -> @location(0) vec4<f32> {
-    let cov = raster_cov(in.uv);
-    let t = 1.0 / RASTER_PX;
-    let up = raster_cov(in.uv + vec2<f32>(0.0, t));
-    let down = raster_cov(in.uv - vec2<f32>(0.0, t));
-    let right = raster_cov(in.uv + vec2<f32>(t, 0.0));
-    let left = raster_cov(in.uv - vec2<f32>(t, 0.0));
-    // The border of a cluster: coverage that drops towards a neighbour is drawn in the outline
-    // colour, as the outline of the vectors is.
-    let drop = max(max(cov - up, cov - down), max(cov - right, cov - left));
-    let edge = select(0.0, clamp(drop, 0.0, 1.0), (u.flags & 2u) != 0u);
+    let cell = raster_cell(in.uv);
+    let i = cell.xy;
+    let w = cell.zw;
+    var cov: f32;
+    var edge = 0.0;
+    if ((u.flags & 2u) == 0u) {
+        // No edges: the four samples of the cell, two to four loads.
+        let lo = raster_row2(i.x, i.y);
+        let hi = raster_row2(i.x, i.y + 1);
+        cov = bilerp8(lo.x, lo.y, hi.x, hi.y, w);
+    } else {
+        // The cell and its four neighbours one sample away share the weights and a block of
+        // four by four samples without its corners: eight loads.
+        let r0 = raster_row4(i.x, i.y);
+        let r1 = raster_row4(i.x, i.y + 1);
+        let rd = raster_row2(i.x, i.y - 1);
+        let ru = raster_row2(i.x, i.y + 2);
+        cov = bilerp8(r0.y, r0.z, r1.y, r1.z, w);
+        let up = bilerp8(r1.y, r1.z, ru.x, ru.y, w);
+        let down = bilerp8(rd.x, rd.y, r0.y, r0.z, w);
+        let right = bilerp8(r0.z, r0.w, r1.z, r1.w, w);
+        let left = bilerp8(r0.x, r0.y, r1.x, r1.y, w);
+        // The border of a cluster: coverage that drops towards a neighbour is drawn in the
+        // outline colour, as the outline of the vectors is.
+        let drop = max(max(cov - up, cov - down), max(cov - right, cov - left));
+        edge = clamp(drop, 0.0, 1.0);
+    }
     let a = max(clamp(cov * u.boost, 0.0, 1.0), edge) * u.stroke.a;
     return vec4<f32>(u.stroke.rgb * a, a);
 }

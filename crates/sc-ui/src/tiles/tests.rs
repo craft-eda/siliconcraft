@@ -117,14 +117,16 @@ impl Script {
 impl TileSource for Script {
     fn get_named(&self, cid: &str, group: &str, t: TileId) -> Result<Option<Vec<u8>>, String> {
         self.named.lock().unwrap().push((group.to_owned(), t));
-        // The blob stored for the content id and group answers every tile.
-        let _ = t;
-        Ok(self
-            .ctree
-            .lock()
-            .unwrap()
+        // The blob stored for the tile, else the one stored for the content id and group answers
+        // every tile.
+        let blobs = self.ctree.lock().unwrap();
+        if let Some(v) = blobs.get(&(cid.to_owned(), group.to_owned(), t)) {
+            return Ok(Some(v.clone()));
+        }
+        Ok(blobs
             .iter()
-            .find(|(k, _)| k.0 == cid && k.1 == group)
+            .filter(|(k, _)| k.0 == cid && k.1 == group)
+            .min_by_key(|(k, _)| k.2)
             .map(|(_, v)| v.clone()))
     }
 
@@ -1775,7 +1777,7 @@ fn the_rule_check_groups_go_through_the_core_under_their_names() {
     assert!(m.ctree.is_none());
     let b = c.loaded(DRC_BIN_GROUP, at).unwrap();
     assert_eq!(b.drc.as_ref().unwrap().bins[0].total(), 31);
-    assert_eq!(c.loaded_at(DRC_BIN_GROUP, at.z).len(), 1);
+    assert_eq!(c.bin_max(DRC_BIN_GROUP, at.z), Some(31));
     let named: Vec<String> = src
         .named
         .lock()
@@ -1970,6 +1972,273 @@ fn the_cache_takes_a_sixteenth_of_the_memory_between_its_floor_and_its_ceiling()
     assert_eq!(CACHE_CEILING, 4 << 30);
     // Memory that cannot be read: the floor.
     assert_eq!(cache_budget(None), CACHE_FLOOR);
-    // This machine says how much it has.
-    assert!(installed_memory().is_some_and(|b| b > 0));
+}
+
+#[test]
+fn the_total_of_meminfo_is_read_in_kilobytes_and_nothing_else() {
+    let text = "MemTotal:       65604412 kB\nMemFree:  1 kB\n";
+    assert_eq!(super::meminfo_total(text), Some(65_604_412 * 1024));
+    assert_eq!(super::meminfo_total("MemFree: 1 kB\n"), None);
+    assert_eq!(super::meminfo_total("MemTotal: 12 MB\n"), None);
+    assert_eq!(super::meminfo_total("MemTotal: x kB\n"), None);
+    assert_eq!(super::meminfo_total("MemTotal: 0 kB\n"), None);
+}
+
+/// The memory of this machine as the window reads it (a smoke test: a sandbox may hide it).
+#[test]
+#[ignore = "depends on the host"]
+fn this_machine_says_how_much_memory_it_has() {
+    let b = installed_memory().expect("readable");
+    assert!(b > 1 << 30, "{b} bytes");
+}
+
+#[test]
+fn a_decode_queued_before_the_build_changed_is_not_taken_under_the_new_name() {
+    use sc_tiles::drc::{DrcTile, Marker};
+    let script = Arc::new(Script::default());
+    full(&script, OLD, "p");
+    let markers = sc_tiles::drc::encode(&DrcTile {
+        id: None,
+        markers: vec![Marker {
+            id: 1,
+            rule: 0,
+            layer: 0,
+            rect: [10, 10, 20, 20],
+        }],
+        bin: 0,
+        bins: vec![],
+    });
+    script.ctree.lock().unwrap().insert(
+        (OLD.into(), "drc-all-3".into(), id(0, 0, 0)),
+        markers.clone(),
+    );
+    // The one fetch thread waits on the root of the placement while the decode is queued.
+    script.hold(OLD, id(0, 0, 0));
+    let source: Arc<dyn TileSource> = script.clone();
+    let mut c = Core::new(source, meta(OLD), 1, 16 << 20, Arc::new(|| {}));
+    c.set_lazy(DRC_GROUP, Some("drc-all-3"));
+    c.set_groups(&[P, DRC_GROUP]);
+    // The bytes of a marker tile of build 3 are cached, not decoded.
+    let t = id(1, 0, 0);
+    c.active.put(
+        (DRC_GROUP, t),
+        Entry::Blob {
+            bytes: markers.into(),
+            pick: None,
+        },
+    );
+    let (cam, view) = level1();
+    let _ = c.plan(&cam, view, 1.0, 0.0);
+    assert!(
+        c.pyramid().fetcher.pending((DRC_GROUP, t)),
+        "the decode is queued"
+    );
+    // The build changes before a thread takes the decode.
+    c.set_lazy(DRC_GROUP, Some("drc-all-4"));
+    script.release(OLD, id(0, 0, 0));
+    for step in 1..1500 {
+        c.poll(f64::from(step));
+        let _ = c.plan(&cam, view, 1.0, f64::from(step));
+        if step > 50 && c.pyramid().fetcher.counts() == (0, 0) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(
+        c.loaded(DRC_GROUP, t).is_none(),
+        "a marker tile of build 3 is drawn as build 4"
+    );
+}
+
+/// A tile of bins of the rule check with one bin of `total` markers.
+fn bins(total: u32) -> Vec<u8> {
+    sc_tiles::drc::encode(&sc_tiles::drc::DrcTile {
+        id: None,
+        markers: vec![],
+        bin: 1000,
+        bins: vec![sc_tiles::drc::Bin {
+            at: [1, 1],
+            counts: vec![(0, total)],
+        }],
+    })
+}
+
+#[test]
+fn the_largest_bin_of_a_level_holds_while_the_view_pans_away_from_it() {
+    let script = Arc::new(Script::default());
+    full(&script, OLD, "p");
+    {
+        let mut m = script.ctree.lock().unwrap();
+        for t in level1_tiles().into_iter().chain([id(0, 0, 0)]) {
+            let total = if t == id(1, 0, 0) { 50 } else { 2 };
+            m.insert((OLD.into(), "drcbin-all-3".into(), t), bins(total));
+        }
+    }
+    let (mut c, _dir, _running) = crate::timing::tests::connected();
+    let source: Arc<dyn TileSource> = script.clone();
+    c.core = Core::new(source, meta(OLD), 2, 16 << 20, Arc::new(|| {}));
+    c.core.set_lazy(DRC_BIN_GROUP, Some("drcbin-all-3"));
+    c.core.set_groups(&[P, DRC_BIN_GROUP]);
+    let settle = |c: &mut crate::model::Connected, cam: &Camera, view: [f64; 2]| {
+        for step in 0..1500 {
+            c.core.poll(f64::from(step));
+            let p = c.core.plan(cam, view, 1.0, f64::from(step));
+            if p.sharp && c.core.pyramid().fetcher.counts() == (0, 0) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        panic!("not sharp");
+    };
+    let (cam, view) = level1();
+    settle(&mut c, &cam, view);
+    assert_eq!(crate::drc::tilelayer::max_bin(&c, 1), 50);
+    // A view of the sparse tile (1, 1, 1) alone, at the same level.
+    let w = world();
+    let side = w.side() as f64;
+    let sparse = Camera {
+        center: [
+            f64::from(w.origin[0]) + side * 0.75,
+            f64::from(w.origin[1]) + side * 0.75,
+        ],
+        scale: w.px_per_dbu(1),
+    };
+    settle(&mut c, &sparse, [256.0, 256.0]);
+    assert!(
+        c.core.loaded(DRC_BIN_GROUP, id(1, 0, 0)).is_none(),
+        "out of view"
+    );
+    assert_eq!(crate::drc::tilelayer::max_bin(&c, 1), 50, "the legend held");
+}
+
+/// Every tile of levels 0 to 3, labelled with its address.
+fn four_levels(script: &Script, cid: &str) {
+    for z in 0..=3u8 {
+        for y in 0..(1u32 << z) {
+            for x in 0..(1u32 << z) {
+                script.put(cid, &labelled(id(z, x, y), &format!("{z}{x}{y}")));
+            }
+        }
+    }
+}
+
+#[test]
+fn no_frame_between_two_plans_draws_coarser_than_the_plan_before() {
+    let script = Arc::new(Script::default());
+    four_levels(&script, OLD);
+    let source: Arc<dyn TileSource> = script.clone();
+    let mut c = Core::new(source, meta(OLD), 2, 16 << 20, Arc::new(|| {}));
+    let mut step = 0.0;
+    let mut settle = |c: &mut Core, cam: &Camera, view: [f64; 2]| -> Plan {
+        for _ in 0..1500 {
+            step += 1.0;
+            c.poll(step);
+            let p = c.plan(cam, view, 1.0, step);
+            if p.sharp && c.pyramid().fetcher.counts() == (0, 0) {
+                return p;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        panic!("not sharp");
+    };
+    let (far, far_view) = at_level(2, 512.0, 0.0);
+    let (near, near_view) = at_level(3, 1024.0, 0.0);
+    assert_eq!(settle(&mut c, &far, far_view).z, 2);
+    // Zoom in: the first frame draws the tiles of level 2 over the area, not the root.
+    let p = c.plan(&near, near_view, 1.0, 9000.0);
+    assert_eq!(p.z, 3);
+    assert!(
+        p.no_hole && p.draws.iter().all(|d| d.source.z >= 2),
+        "{:?}",
+        p.draws
+    );
+    assert_eq!(settle(&mut c, &near, near_view).z, 3);
+    // Zoom out: the first frame draws the tiles of level 3 it still has, not the root.
+    let p = c.plan(&far, far_view, 1.0, 9001.0);
+    assert_eq!(p.z, 2);
+    assert!(p.no_hole && !p.draws.is_empty());
+    assert!(
+        p.draws.iter().all(|d| d.source.z >= 3),
+        "{:?}",
+        p.draws.iter().map(|d| d.source).collect::<Vec<_>>()
+    );
+    // Once sharp the level-3 blobs leave the kept set again.
+    assert_eq!(settle(&mut c, &far, far_view).z, 2);
+    assert!(c.loaded(P, id(3, 3, 3)).is_none());
+}
+
+#[test]
+fn the_cut_keeps_the_gpu_bytes_of_the_plan_under_half_of_the_cap() {
+    // Rasters compress to a few kB but take 128 kB each on the GPU: 64 of them are 8 MiB, over
+    // half of a cap of 4 MiB, while their compressed bytes are far under it.
+    let mut c = core(4 << 20);
+    c.insert(id(3, 0, 0), Some(raster_tile(id(3, 0, 0))));
+    let (cam, view) = at_level(3, 4096.0, 0.0);
+    let p = c.plan(&cam, view, 1.0, 0.0);
+    assert!(p.reduced > 0, "level {} for 64 raster tiles", p.z);
+    // A view of nine of them fits.
+    let (cam, view) = at_level(3, 512.0, 0.0);
+    assert_eq!(c.plan(&cam, view, 1.0, 1.0).reduced, 0);
+}
+
+#[test]
+fn an_upload_followed_by_the_free_of_its_blob_is_dropped_with_its_rasters() {
+    let mut c = core(16 << 20);
+    let t = id(3, 0, 0);
+    c.insert(t, Some(raster_tile(t)));
+    // Sent, not acknowledged: the GPU may not have applied it yet.
+    assert_eq!(uploaded(&c.take_gpu_work()), vec![t]);
+    // A plan elsewhere frees it.
+    let (cam, view) = at_level(0, 256.0, 0.0);
+    let _ = c.plan(&cam, view, 1.0, 0.0);
+    let work = c.take_gpu_work();
+    assert!(uploaded(&work).is_empty(), "the upload went with its free");
+    assert!(
+        work.ops
+            .iter()
+            .any(|o| matches!(o, GpuOp::Evict(k) if *k == (P, t)))
+    );
+    assert!(c.memory().decoded_cpu_bytes < sc_tiles::RASTER_LEN / 2);
+}
+
+#[test]
+fn a_gpu_that_does_not_answer_is_cleared_and_the_kept_blobs_keep_their_pick_data() {
+    let mut c = core(16 << 20);
+    let root = id(0, 0, 0);
+    c.insert(root, Some(labelled(root, "r")));
+    let (cam, view) = at_level(0, 256.0, 0.0);
+    assert!(c.plan(&cam, view, 1.0, 0.0).sharp);
+    // More operations than the outbox holds, none acknowledged.
+    for n in 0..=OUTBOX_MAX as u32 {
+        c.active.pending.push(GpuOp::Evict((P, id(12, n, 0))));
+    }
+    let work = c.take_gpu_work();
+    assert!(has_clear(&work) && work.ops.len() == 1);
+    // The root is still drawn and picked, and decoded again for its upload.
+    assert_eq!(label(&mut c, root), "r");
+    assert!(c.pyramid().fetcher.pending((P, root)), "a decode is queued");
+    assert!(
+        c.plan(&cam, view, 1.0, 1.0)
+            .draws
+            .iter()
+            .any(|d| d.source == root)
+    );
+}
+
+#[test]
+fn the_residency_keeps_the_bytes_of_its_tiles() {
+    let mut c = core(16 << 20);
+    let mut gpu: Residency<u64> = Residency::default();
+    let size = |t: &u64| *t;
+    for (n, t) in [id(1, 0, 0), id(1, 1, 0)].into_iter().enumerate() {
+        c.insert(t, Some(labelled(t, "x")));
+        let w = acked(&mut c);
+        gpu.apply_sized(&w, |_| 10 + n as u64, size);
+    }
+    assert_eq!(gpu.bytes, 21);
+    let (cam, view) = at_level(0, 256.0, 0.0);
+    let _ = c.plan(&cam, view, 1.0, 0.0);
+    let w = acked(&mut c);
+    gpu.apply_sized(&w, |_| 99, size);
+    assert_eq!((gpu.tiles.len(), gpu.bytes), (0, 0));
 }
