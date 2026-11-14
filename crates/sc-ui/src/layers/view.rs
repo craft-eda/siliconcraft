@@ -12,6 +12,7 @@ use egui::{Color32, Pos2, Rect, RichText, Sense, Stroke, Ui, UiBuilder, Vec2};
 
 use super::filter::{self, Shown};
 use super::{Col, Count, Fill, GroupId, Item, LayerState, Mods2, SavedPresets, Sub, What};
+use crate::kit::axis::group;
 use crate::kit::controls::{self, Swatch};
 use crate::kit::layers::{self as kl, Pick, Vis};
 use crate::kit::pattern::{self, Pattern};
@@ -43,6 +44,8 @@ pub enum Act {
     HierOpacity(u8),
     /// The uncoloured cells dimmed (`true`) or as placement.
     HierUncoloured(bool),
+    /// The next page of coloured rows.
+    HierMore,
 }
 
 /// The colours the rows are drawn with.
@@ -288,13 +291,11 @@ fn expandable(it: &Item) -> bool {
 impl Frame<'_> {
     /// The state of the toggle of the Hierarchy colours group: every colour shown, none, or some.
     fn hier_vis(&self) -> Vis {
-        let rows = &self.hier.colours.colours;
-        if rows.is_empty() {
+        let c = &self.hier.colours;
+        if c.colours_total == 0 || c.visible_total == 0 {
             Vis::Off
-        } else if rows.iter().all(|r| !r.hidden) {
+        } else if c.visible_total == c.colours_total {
             Vis::On
-        } else if rows.iter().all(|r| r.hidden) {
-            Vis::Off
         } else {
             Vis::Mixed
         }
@@ -310,7 +311,8 @@ impl Frame<'_> {
     fn hierarchy(&mut self, ui: &mut Ui) {
         let t = tokens(ui.ctx());
         let hier = self.hier;
-        for r in &hier.colours.colours {
+        let rows = hier.colour_rows();
+        for r in &rows {
             let idx = self.next();
             let rect = kl::row(ui, kl::ROW, idx, false);
             let c = kl::cells(rect, self.wide, 0.0);
@@ -358,6 +360,38 @@ impl Frame<'_> {
                 x += w;
             }
             count_cell(ui, c.count, &Count::N(r.cells), r.hidden);
+        }
+        // More coloured rows than shown: `50 of 604 shown · Show next 50`, a page at a time.
+        let total = hier.colours.colours_total as usize;
+        if rows.len() < total {
+            let idx = self.next();
+            let rect = kl::row(ui, kl::ROW, idx, false);
+            let c = kl::cells(rect, self.wide, 0.0);
+            let text = format!(
+                "{} of {} shown",
+                group(rows.len() as u64),
+                group(total as u64)
+            );
+            let g = ui
+                .painter()
+                .layout_no_wrap(text, egui::FontId::proportional(11.5), t.text_dim);
+            let at = Pos2::new(c.swatch.min.x, rect.center().y - g.size().y / 2.0);
+            let w = g.size().x;
+            ui.painter().galley(at, g, t.text_dim);
+            let n = (total - rows.len()).min(crate::hier::wire::PAGE as usize);
+            let link = Rect::from_min_max(
+                Pos2::new(at.x + w + 8.0, rect.top()),
+                Pos2::new(c.count.right(), rect.bottom()),
+            );
+            let clicked = kl::in_cell(ui, link, |ui: &mut Ui| {
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    crate::kit::tree::link(ui, &format!("Show next {n}")).clicked()
+                })
+                .inner
+            });
+            if clicked {
+                self.acts.push(Act::HierMore);
+            }
         }
         // The cells no colour reaches, counted by the server. The segmented control below decides
         // what they look like, so the row has no eye.
@@ -694,13 +728,8 @@ impl Frame<'_> {
         }
         let (shown_n, all_n) = if g == GroupId::Hierarchy {
             (
-                self.hier
-                    .colours
-                    .colours
-                    .iter()
-                    .filter(|r| !r.hidden)
-                    .count(),
-                self.hier.colours.colours.len(),
+                self.hier.colours.visible_total as usize,
+                self.hier.colours.colours_total as usize,
             )
         } else {
             (
@@ -1382,7 +1411,7 @@ fn list(ui: &mut Ui, f: &mut Frame<'_>) {
             }
         }
         if g == GroupId::Hierarchy && grp.open && !filtering {
-            if f.hier.colours.colours.is_empty() {
+            if f.hier.colours.colours_total == 0 {
                 f.empty(
                     ui,
                     "Colour a module in the Hierarchy tab and it is listed here.",
@@ -1439,6 +1468,7 @@ fn apply(c: &mut Connected, presets: &mut SavedPresets, acts: Vec<Act>) {
             Act::HierVisible(node, on) => c.hier.set_visible(node, on),
             Act::HierAll(on) => c.hier.set_visible_all(on),
             Act::HierOpacity(v) => c.hier.opacity = v,
+            Act::HierMore => c.hier.show_more_colours(),
             Act::HierUncoloured(dimmed) => {
                 c.hier.uncoloured = if dimmed {
                     crate::hier::Uncoloured::Dimmed
@@ -1594,6 +1624,110 @@ mod hier_rows {
                 }),
             },
         );
+    }
+
+    /// N4: more than 500 coloured hierarchies. The header counts are the server's ("600 of 604"),
+    /// the group shows a page of rows and "Show next 50", and the rows past the 500 of the state
+    /// are asked a page at a time (`after` the last row the state had).
+    #[test]
+    fn more_than_500_colours_page_in_the_group_with_the_counts_of_the_server() {
+        let mut h = Hier::new("c");
+        let rows: Vec<ColourRow> = (0..500)
+            .map(|i| ColourRow {
+                node: i + 1,
+                name: format!("m{i}"),
+                path: format!("m{i}"),
+                slot: u8::try_from(i % 12).unwrap(),
+                cells: 10,
+                ..ColourRow::default()
+            })
+            .collect();
+        h.apply(
+            0.0,
+            "c",
+            Answer {
+                ask: Ask::Colour {
+                    cid: "c".into(),
+                    params: serde_json::json!({}),
+                },
+                reply: Reply::Colour(ColourWire {
+                    version: 1,
+                    digest: "d".into(),
+                    colours: rows,
+                    colours_total: 604,
+                    visible_total: 600,
+                    next: Some(500),
+                    ..ColourWire::default()
+                }),
+            },
+        );
+        let (shapes, _) = shapes_at(&h, 1.0, Pos2::new(-10.0, -10.0));
+        let texts: Vec<String> = shapes
+            .iter()
+            .filter_map(|(s, _)| match s {
+                egui::Shape::Text(t) => Some(t.galley.job.text.clone()),
+                _ => None,
+            })
+            .collect();
+        assert!(texts.iter().any(|t| t == "600 of 604"), "{texts:?}");
+        assert!(texts.iter().any(|t| t == "50 of 604 shown"), "{texts:?}");
+        assert!(texts.iter().any(|t| t == "Show next 50"), "{texts:?}");
+        assert_eq!(h.colour_rows().len(), 50);
+        // The model asks for pages once the top is known.
+        let top = h.tick(0.5).remove(0);
+        h.apply(
+            0.6,
+            "c",
+            Answer {
+                ask: top,
+                reply: Reply::Top(Box::default()),
+            },
+        );
+        assert!(
+            !h.tick(1.0)
+                .iter()
+                .any(|a| matches!(a, Ask::ColourPage { .. })),
+            "the state holds the rows shown"
+        );
+        for _ in 0..10 {
+            h.show_more_colours();
+        }
+        let asks = h.tick(2.0);
+        assert!(
+            asks.contains(&Ask::ColourPage {
+                cid: "c".into(),
+                after: 500
+            }),
+            "{asks:?}"
+        );
+        let page: Vec<ColourRow> = (500..550)
+            .map(|i| ColourRow {
+                node: i + 1,
+                name: format!("m{i}"),
+                path: format!("m{i}"),
+                ..ColourRow::default()
+            })
+            .collect();
+        h.apply(
+            2.1,
+            "c",
+            Answer {
+                ask: Ask::ColourPage {
+                    cid: "c".into(),
+                    after: 500,
+                },
+                reply: Reply::Colour(ColourWire {
+                    version: 1,
+                    colours: page,
+                    colours_total: 604,
+                    next: Some(550),
+                    ..ColourWire::default()
+                }),
+            },
+        );
+        let shown = h.colour_rows();
+        assert_eq!(shown.len(), 550);
+        assert_eq!(shown[549].node, 550);
     }
 
     #[test]

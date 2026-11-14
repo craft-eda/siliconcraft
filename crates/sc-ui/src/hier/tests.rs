@@ -86,9 +86,51 @@ fn state(version: u64, colours: &[(u32, u8, bool)], selection: &[u32]) -> Colour
             .collect(),
         selection: selection.to_vec(),
         colours_total: u32::try_from(colours.len()).unwrap(),
+        visible_total: u32::try_from(colours.iter().filter(|c| !c.2).count()).unwrap(),
+        used: colours
+            .iter()
+            .map(|c| c.1)
+            .collect::<std::collections::BTreeSet<u8>>()
+            .into_iter()
+            .collect(),
         own_share: 10.0,
         ..ColourWire::default()
     }
+}
+
+/// The server's answer to the colours of `nodes` (`node`, and the hue with the node it is set on)
+/// for the version the model has.
+fn shown(h: &mut Hier, nodes: &[(u32, Option<(u8, u32)>)]) {
+    let version = h.colours.version;
+    h.apply(
+        0.4,
+        CID,
+        Answer {
+            ask: Ask::Shown {
+                cid: CID.into(),
+                nodes: nodes.iter().map(|n| n.0).collect(),
+            },
+            reply: Reply::Colour(ColourWire {
+                version,
+                shown: nodes
+                    .iter()
+                    .map(|(node, c)| super::wire::ShownWire {
+                        node: *node,
+                        slot: c.map(|c| c.0),
+                        from: c.map(|c| c.1),
+                    })
+                    .collect(),
+                ..ColourWire::default()
+            }),
+        },
+    );
+}
+
+/// The asks of `asks` besides those of the shown colours.
+fn not_shown(asks: Vec<Ask>) -> Vec<Ask> {
+    asks.into_iter()
+        .filter(|a| !matches!(a, Ask::Shown { .. }))
+        .collect()
 }
 
 fn set_state(h: &mut Hier, s: ColourWire) {
@@ -254,7 +296,7 @@ fn opening_a_node_loads_its_children_and_closing_hides_them() {
     h.toggle(2);
     assert!(!h.open.contains(&2));
     h.toggle(1);
-    let asks = h.tick(3.0);
+    let asks = not_shown(h.tick(3.0));
     assert!(
         matches!(
             asks.as_slice(),
@@ -332,12 +374,58 @@ fn a_new_order_loads_the_pages_again() {
     assert_eq!(ids(&h.rows()), [0]);
 }
 
+/// N4: the colour of a row is the server's: the rows on screen are asked (`view.colour` with
+/// `nodes`) once per version of the state, an answer is kept until the next one comes, and the
+/// hues in use are the state's, whatever rows the answer carries.
 #[test]
-fn colour_rules_own_inherited_deeper_wins_hidden() {
+fn the_colours_of_the_rows_on_screen_are_asked_of_the_server_once_per_version() {
     let mut h = model();
     tree3(&mut h);
+    let shown_asks = |asks: &[Ask]| -> Vec<Vec<u32>> {
+        asks.iter()
+            .filter_map(|a| match a {
+                Ask::Shown { nodes, .. } => Some(nodes.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+    let _ = h.rows();
+    assert_eq!(
+        shown_asks(&h.tick(2.0)),
+        [vec![0, 1, 2, 3]],
+        "the rows on screen"
+    );
+    assert!(h.colour_of(1).is_none(), "nothing known yet");
+    shown(&mut h, &[(0, None), (1, None), (2, None), (3, None)]);
+    assert!(
+        shown_asks(&h.tick(2.1)).is_empty(),
+        "asked once for the version"
+    );
+    // A new state: one row of 600 coloured nodes; the rows are asked again, and what was known
+    // stays until the answer comes.
+    let mut s = state(1, &[(1, 3, false)], &[]);
+    s.colours_total = 600;
+    s.used = (0..12).collect();
+    set_state(&mut h, s);
+    assert_eq!(shown_asks(&h.tick(3.0)), [vec![0, 1, 2, 3]]);
+    assert!(h.colour_of(1).is_none());
+    shown(
+        &mut h,
+        &[(0, None), (1, Some((3, 1))), (2, Some((5, 2))), (3, None)],
+    );
+    let own = h.colour_of(1).unwrap();
+    assert!(own.own(1) && own.slot == 3);
+    assert_eq!(
+        h.colour_of(2).map(|c| c.slot),
+        Some(5),
+        "a row past the rows of the state"
+    );
+    assert_eq!(h.own_slot(2), Some(5));
+    assert!(h.colour_of(3).is_none());
+    assert_eq!(h.used_slots().len(), 12, "the hues in use are the state's");
+    // Opened children are asked; an inherited colour names its source.
     h.toggle(1);
-    h.tick(3.0);
+    h.tick(3.5);
     children(
         &mut h,
         1,
@@ -347,29 +435,12 @@ fn colour_rules_own_inherited_deeper_wins_hidden() {
         ],
         None,
     );
-    assert!(h.colour_of(1).is_none(), "uncoloured");
-    set_state(&mut h, state(1, &[(1, 3, false)], &[]));
-    let own = h.colour_of(1).unwrap();
-    assert!(own.own(1) && own.slot == 3);
+    let _ = h.rows();
+    assert_eq!(shown_asks(&h.tick(4.0)), [vec![4, 5]]);
+    shown(&mut h, &[(4, Some((3, 1))), (5, Some((3, 1)))]);
     let inh = h.colour_of(4).unwrap();
-    assert!(
-        !inh.own(4) && inh.from == 1 && inh.slot == 3,
-        "inherited from the nearest ancestor"
-    );
-    assert!(h.colour_of(2).is_none());
-    set_state(&mut h, state(2, &[(1, 3, false), (4, 7, false)], &[]));
-    assert_eq!(h.colour_of(4).unwrap().slot, 7, "a deeper colour wins");
-    assert_eq!(h.colour_of(5).unwrap().slot, 3);
-    set_state(&mut h, state(3, &[(1, 3, true), (4, 7, false)], &[]));
-    assert!(h.colour_of(1).is_none(), "a hidden colour draws uncoloured");
-    assert!(
-        h.colour_of(5).is_none(),
-        "and its cells inherit nothing from it"
-    );
-    assert_eq!(h.colour_of(4).unwrap().slot, 7);
-    assert_eq!(h.used_slots().into_iter().collect::<Vec<_>>(), [3, 7]);
-    assert_eq!(h.own_slot(4), Some(7));
-    assert_eq!(h.own_slot(5), None);
+    assert!(!inh.own(4) && inh.from == 1 && inh.slot == 3);
+    assert_eq!(h.own_slot(4), None);
 }
 
 #[test]
@@ -637,15 +708,15 @@ fn a_double_click_selects_and_zooms_to_the_box_of_the_hierarchy() {
 fn the_count_and_the_depth_of_the_colours() {
     let mut h = model();
     tree3(&mut h);
-    set_state(
-        &mut h,
-        state(1, &[(1, 0, false), (2, 1, false), (3, 2, false)], &[]),
-    );
+    let mut s = state(1, &[(1, 0, false), (2, 1, false), (3, 2, false)], &[]);
+    s.depth = Some(1);
+    set_state(&mut h, s);
     assert_eq!(h.colour_depth(), Some(1));
     assert_eq!(h.count_text(), "3 at depth 1");
     h.toggle(1);
     h.tick(3.0);
     children(&mut h, 1, vec![node(4, "a1", Some(1), 2, 0, 4)], None);
+    // The level is the state's: none when the colours are at several.
     set_state(&mut h, state(2, &[(1, 0, false), (4, 1, false)], &[]));
     assert_eq!(h.colour_depth(), None);
     assert_eq!(
@@ -928,6 +999,15 @@ fn a_click_on_a_cell_selects_the_hierarchy_of_its_cluster() {
             reply: Reply::Chain(chain.clone()),
         },
     );
+    // The colours of the chain are asked first; the pick waits for them.
+    let asks = h.tick(2.15);
+    assert!(
+        asks.iter()
+            .any(|a| matches!(a, Ask::Shown { nodes, .. } if nodes.contains(&4))),
+        "{asks:?}"
+    );
+    assert!(!asks.iter().any(|a| matches!(a, Ask::Select { .. })));
+    shown(&mut h, &[(0, None), (1, Some((2, 1))), (4, Some((2, 1)))]);
     assert!(h.tick(2.2).contains(&Ask::Select {
         cid: CID.into(),
         params: json!({"op": "set", "nodes": [1]})
@@ -966,6 +1046,7 @@ fn a_click_on_a_cell_selects_the_hierarchy_of_its_cluster() {
             reply: Reply::Chain(chain),
         },
     );
+    shown(&mut h, &[(0, None), (1, None), (4, None)]);
     assert!(h.tick(2.6).contains(&Ask::Select {
         cid: CID.into(),
         params: json!({"op": "set", "nodes": [1]})
@@ -1036,6 +1117,7 @@ fn the_cell_under_the_pointer_is_asked_for_once_and_only_its_answer_is_kept() {
             ]),
         },
     );
+    shown(&mut h, &[(0, None), (1, None)]);
     assert_eq!(h.hover, Some((10, 1)));
     h.hover_cell(None);
     assert_eq!(h.hover, None);
@@ -1047,6 +1129,7 @@ fn the_legend_at_fit_gives_shares_and_in_view_the_cells_of_the_hierarchies_in_it
     tree3(&mut h);
     assert_eq!(h.legend(None, true), None, "nothing coloured");
     let mut s = state(1, &[(1, 0, false), (2, 5, false), (3, 6, true)], &[]);
+    s.depth = Some(1);
     s.colours[0].share = 60.0;
     s.colours[0].path = "alpha".into();
     s.colours[1].share = 30.0;

@@ -178,7 +178,36 @@ pub struct ColourWire {
     /// The cells of the selected hierarchies, a nested one counted once.
     #[serde(default)]
     pub selected_cells: u64,
+    /// How many coloured nodes are shown (not hidden).
+    #[serde(default)]
+    pub visible_total: u32,
+    /// The hues in use, ascending.
+    #[serde(default)]
+    pub used: Vec<u8>,
+    /// The level every coloured node is at, when they are all at one.
+    #[serde(default)]
+    pub depth: Option<u32>,
+    /// The last row when more follow: the `after` of the next page.
+    #[serde(default)]
+    pub next: Option<u32>,
+    /// The colours of the nodes asked with `nodes`.
+    #[serde(default)]
+    pub shown: Vec<ShownWire>,
 }
+
+/// The colour a node shows, as the server gives it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+pub struct ShownWire {
+    /// The node.
+    pub node: u32,
+    /// The hue, none when no colour reaches it or that colour is hidden.
+    pub slot: Option<u8>,
+    /// The node the colour is set on.
+    pub from: Option<u32>,
+}
+
+/// The most nodes one ask of shown colours names (the server's bound).
+pub const SHOWN_MAX: usize = 200;
 
 /// The check of one kind of the endpoints of a subtree.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize)]
@@ -255,6 +284,10 @@ pub enum Ask {
     Colour { cid: String, params: Value },
     /// `view.select` with `params`.
     Select { cid: String, params: Value },
+    /// The colours the nodes show (`view.colour` with `nodes`).
+    Shown { cid: String, nodes: Vec<u32> },
+    /// The page of coloured rows after the node `after` (`view.colour` with `after`).
+    ColourPage { cid: String, after: u32 },
     /// A node in full with the path to it.
     Object { cid: String, node: u32 },
     /// The timing of a subtree.
@@ -276,6 +309,8 @@ impl Ask {
             | Ask::Count { cid, .. }
             | Ask::Colour { cid, .. }
             | Ask::Select { cid, .. }
+            | Ask::Shown { cid, .. }
+            | Ask::ColourPage { cid, .. }
             | Ask::Object { cid, .. }
             | Ask::Slack { cid, .. }
             | Ask::Owner { cid, .. } => cid,
@@ -407,6 +442,21 @@ pub fn serve(api: &Api, ask: Ask) -> Answer {
         ),
         Ask::Colour { cid, params } => cmd(api, cid, "view.colour", params, colour_reply),
         Ask::Select { cid, params } => cmd(api, cid, "view.select", params, colour_reply),
+        // One row is enough: the answer is read for `shown`.
+        Ask::Shown { cid, nodes } => cmd(
+            api,
+            cid,
+            "view.colour",
+            &json!({"nodes": nodes, "limit": 1}),
+            colour_reply,
+        ),
+        Ask::ColourPage { cid, after } => cmd(
+            api,
+            cid,
+            "view.colour",
+            &json!({"after": after, "limit": PAGE}),
+            colour_reply,
+        ),
         Ask::Object { cid, node } => cmd(
             api,
             cid,

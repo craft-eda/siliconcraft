@@ -17,9 +17,10 @@
 //! - The colours and the selection are those of the server's state for the view: every change is a
 //!   command, the answer is the new state, and the state is asked again once a second with the
 //!   version the window has, so a change of the command line shows up and a poll that finds
-//!   nothing new costs nothing. The colour of a row is computed here by the rules of the server
-//!   (own, else the nearest coloured ancestor, a deeper colour wins, a hidden colour is none) from
-//!   a map made when a state arrives.
+//!   nothing new costs nothing. The colour each shown row, the node in Properties and the palette
+//!   show is the server's (`view.colour` with `nodes`, at most [`wire::SHOWN_MAX`] at a time), asked
+//!   again when the version moves; the hues in use, the counts and the level are the state's. The
+//!   coloured rows of the Layers group come a page at a time.
 //! - The rows of the table are made when something changed, not every frame.
 //! - One request of a kind is on its way at a time; a failure waits before the next.
 
@@ -37,7 +38,7 @@ pub use wire::{Answer, Ask, Reply, Why};
 
 use crate::kit::axis::group;
 use crate::slot::Slot;
-use wire::{ColourWire, Hit, Node, Slack, Sort};
+use wire::{ColourRow, ColourWire, Hit, Node, SHOWN_MAX, Slack, Sort};
 
 /// The shortest time between two polls of the colours.
 pub const POLL_SECS: f64 = 1.0;
@@ -201,7 +202,15 @@ pub struct Hier {
     found: Option<Found>,
     /// The colours and the selection of the server.
     pub colours: ColourWire,
-    colour_by: BTreeMap<u32, (u8, bool)>,
+    /// The colour each node shows, as the server gave it, with the version of the state it is of.
+    shown: BTreeMap<u32, (u64, Option<Shown>)>,
+    /// The coloured rows of the pages after the first answer, and the cursor of the next page.
+    more_rows: Vec<ColourRow>,
+    more_next: Option<u32>,
+    /// How many coloured rows the Layers group shows.
+    pub layer_rows: usize,
+    /// A click or hover on a cell waits for the colours of its nodes: the row, why and the nodes.
+    pending_owner: Option<(u32, Why, Vec<u32>)>,
     /// The text of the depth field.
     pub depth_text: String,
     /// The legend is shown on the canvas.
@@ -245,6 +254,8 @@ pub struct Hier {
     s_slack: Slot,
     s_owner: Slot,
     s_hits: Slot,
+    s_shown: Slot,
+    s_page: Slot,
     last_poll: f64,
     last_touch: f64,
     /// The last failure.
@@ -277,7 +288,11 @@ impl Hier {
             filter_at: 0.0,
             found: None,
             colours: ColourWire::default(),
-            colour_by: BTreeMap::new(),
+            shown: BTreeMap::new(),
+            more_rows: Vec::new(),
+            more_next: None,
+            layer_rows: wire::PAGE as usize,
+            pending_owner: None,
             depth_text: "1".to_owned(),
             legend_on: true,
             palette: None,
@@ -306,6 +321,8 @@ impl Hier {
             s_slack: Slot::default(),
             s_owner: Slot::default(),
             s_hits: Slot::default(),
+            s_shown: Slot::default(),
+            s_page: Slot::default(),
             last_poll: f64::NEG_INFINITY,
             last_touch: f64::NEG_INFINITY,
             error: None,
@@ -405,6 +422,40 @@ impl Hier {
                 cid: cid.clone(),
                 params: serde_json::json!({"since": self.colours.version}),
             });
+        }
+        // The colours of the nodes on screen that are not known for this version.
+        if self.s_shown.ready(now) {
+            let v = self.colours.version;
+            let want: Vec<u32> = self
+                .shown_wanted()
+                .into_iter()
+                .filter(|id| self.shown.get(id).is_none_or(|e| e.0 < v))
+                .take(SHOWN_MAX)
+                .collect();
+            if !want.is_empty() {
+                self.s_shown.inflight = true;
+                out.push(Ask::Shown {
+                    cid: cid.clone(),
+                    nodes: want,
+                });
+            }
+        }
+        // The next page of coloured rows when the Layers group shows more than there are.
+        if self.layer_rows > self.colours.colours.len() + self.more_rows.len()
+            && self.s_page.ready(now)
+        {
+            let next = if self.more_rows.is_empty() {
+                self.colours.next
+            } else {
+                self.more_next
+            };
+            if let Some(after) = next {
+                self.s_page.inflight = true;
+                out.push(Ask::ColourPage {
+                    cid: cid.clone(),
+                    after,
+                });
+            }
         }
         // The filter text, once it has been still.
         let want = pattern(&self.filter);
@@ -694,13 +745,38 @@ impl Hier {
                         self.slack = None;
                     }
                 }
-                self.colour_by = c
-                    .colours
-                    .iter()
-                    .map(|r| (r.node, (r.slot, r.hidden)))
-                    .collect();
+                if c.version != self.colours.version {
+                    self.more_rows.clear();
+                    self.more_next = None;
+                }
                 self.colours = c;
                 self.zoom_when_known();
+            }
+            (Ask::Shown { .. }, Reply::Colour(c)) => {
+                self.s_shown.ok();
+                for w in &c.shown {
+                    let s = w.slot.map(|slot| Shown {
+                        slot,
+                        from: w.from.unwrap_or(w.node),
+                    });
+                    self.shown.insert(w.node, (c.version, s));
+                }
+                if let Some((row, why, ids)) = self.pending_owner.take() {
+                    self.resolve_owner(row, why, ids);
+                }
+            }
+            (Ask::Shown { .. }, Reply::Down(e) | Reply::Failed(e)) => {
+                fail(&mut self.s_shown, &e, &mut self.error);
+            }
+            (Ask::ColourPage { .. }, Reply::Colour(c)) => {
+                self.s_page.ok();
+                if c.version == self.colours.version {
+                    self.more_rows.extend(c.colours);
+                    self.more_next = c.next;
+                }
+            }
+            (Ask::ColourPage { .. }, Reply::Down(e) | Reply::Failed(e)) => {
+                fail(&mut self.s_page, &e, &mut self.error);
             }
             (Ask::Colour { .. } | Ask::Select { .. }, Reply::Down(e) | Reply::Failed(e)) => {
                 fail(&mut self.s_colour, &e, &mut self.error);
@@ -735,26 +811,11 @@ impl Hier {
             }
             (Ask::Owner { row, why, .. }, Reply::Chain(chain)) => {
                 self.s_owner.ok();
-                let add = matches!(why, Why::Pick(true));
                 for n in &chain {
                     self.nodes.insert(n.id, n.clone());
                 }
                 let ids: Vec<u32> = chain.iter().map(|n| n.id).collect();
-                let Some(pick) = self.cluster_of(&ids) else {
-                    return;
-                };
-                if why == Why::Hover {
-                    if self.hover_row == Some(row) {
-                        self.hover = Some((row, pick));
-                    }
-                } else {
-                    self.open_to(&ids);
-                    self.own_selects += 1;
-                    self.pending.push(Ask::Select {
-                        cid: self.cid.clone(),
-                        params: serde_json::json!({"op": if add { "add" } else { "set" }, "nodes": [pick]}),
-                    });
-                }
+                self.resolve_owner(row, why, ids);
             }
             (Ask::Owner { .. }, Reply::Down(e) | Reply::Failed(e)) => {
                 fail(&mut self.s_owner, &e, &mut self.error);
@@ -770,6 +831,73 @@ impl Hier {
             }
             _ => {}
         }
+    }
+
+    /// The nodes from the top to the scope of the cell in row `row` are known: once the colours
+    /// they show are known for this version, the cluster is the tip (`Hover`) or is selected.
+    fn resolve_owner(&mut self, row: u32, why: Why, ids: Vec<u32>) {
+        let v = self.colours.version;
+        if ids
+            .iter()
+            .any(|id| self.shown.get(id).is_none_or(|e| e.0 < v))
+        {
+            self.pending_owner = Some((row, why, ids));
+            return;
+        }
+        let Some(pick) = self.cluster_of(&ids) else {
+            return;
+        };
+        if why == Why::Hover {
+            if self.hover_row == Some(row) {
+                self.hover = Some((row, pick));
+            }
+        } else {
+            let add = matches!(why, Why::Pick(true));
+            self.open_to(&ids);
+            self.own_selects += 1;
+            self.pending.push(Ask::Select {
+                cid: self.cid.clone(),
+                params: serde_json::json!({"op": if add { "add" } else { "set" }, "nodes": [pick]}),
+            });
+        }
+    }
+
+    /// The nodes whose colours the window shows: the rows of the tree, the node in Properties, the
+    /// node of the palette and the nodes of a cell waiting for them.
+    fn shown_wanted(&self) -> Vec<u32> {
+        let mut out: Vec<u32> = self
+            .rows_cache
+            .iter()
+            .filter_map(|r| match r {
+                TreeRow::Node { id, .. } => Some(*id),
+                _ => None,
+            })
+            .collect();
+        out.extend(self.details.as_ref().map(|d| d.node.id));
+        out.extend(self.palette);
+        if let Some((_, _, ids)) = &self.pending_owner {
+            out.extend(ids.iter().copied());
+        }
+        let mut seen = BTreeSet::new();
+        out.retain(|id| seen.insert(*id));
+        out
+    }
+
+    /// The coloured rows the Layers group shows, in tree order: the first [`Hier::layer_rows`] of
+    /// the pages that came.
+    #[must_use]
+    pub fn colour_rows(&self) -> Vec<&ColourRow> {
+        self.colours
+            .colours
+            .iter()
+            .chain(&self.more_rows)
+            .take(self.layer_rows)
+            .collect()
+    }
+
+    /// The Layers group shows the next page of coloured rows.
+    pub fn show_more_colours(&mut self) {
+        self.layer_rows += wire::PAGE as usize;
     }
 
     fn zoom_when_known(&mut self) {
@@ -794,47 +922,29 @@ impl Hier {
 
     // ---- the colours ----
 
-    /// The colour a node shows: its own, else that of the nearest coloured ancestor (a hidden
-    /// colour is none, and a deeper colour wins).
+    /// The colour a node shows, as the server gave it (its own, else that of the nearest coloured
+    /// ancestor; a hidden colour is none); none until the server answered for the node.
     #[must_use]
     pub fn colour_of(&self, id: u32) -> Option<Shown> {
-        let mut at = Some(id);
-        while let Some(a) = at {
-            if let Some(&(slot, hidden)) = self.colour_by.get(&a) {
-                return (!hidden).then_some(Shown { slot, from: a });
-            }
-            at = self.node(a).and_then(|n| n.parent);
-        }
-        None
+        self.shown.get(&id).and_then(|e| e.1)
     }
 
-    /// The hues in use.
+    /// The hues in use, from the state.
     #[must_use]
     pub fn used_slots(&self) -> BTreeSet<u8> {
-        self.colour_by.values().map(|c| c.0).collect()
+        self.colours.used.iter().copied().collect()
     }
 
-    /// The node has a colour of its own.
+    /// The node has a colour of its own (that is shown).
     #[must_use]
     pub fn own_slot(&self, id: u32) -> Option<u8> {
-        self.colour_by.get(&id).map(|c| c.0)
+        self.colour_of(id).filter(|s| s.own(id)).map(|s| s.slot)
     }
 
-    /// The level every coloured node is at, when they are all at one.
+    /// The level every coloured node is at, when they are all at one (the state's).
     #[must_use]
     pub fn colour_depth(&self) -> Option<u32> {
-        let mut depths = self.colours.colours.iter().map(|c| {
-            self.node(c.node).map_or_else(
-                || {
-                    u32::try_from(c.path.matches('/').count())
-                        .unwrap_or(u32::MAX)
-                        .saturating_add(1)
-                },
-                |n| n.depth,
-            )
-        });
-        let first = depths.next()?;
-        depths.all(|d| d == first).then_some(first)
+        self.colours.depth
     }
 
     /// A command of the colours or the selection.
@@ -1254,11 +1364,11 @@ impl Hier {
             });
         }
         match self.colour_depth() {
-            Some(d) if !self.colours.colours.is_empty() => {
+            Some(d) if self.colours.colours_total > 0 => {
                 format!("{} at depth {d}", self.colours.colours_total)
             }
             // Colours at several levels: no single level to count.
-            None if !self.colours.colours.is_empty() => String::new(),
+            None if self.colours.colours_total > 0 => String::new(),
             // Nothing coloured: the count of the level shown, the children of the top.
             _ => self
                 .top
