@@ -248,48 +248,32 @@ impl Workspace {
         Ok(workspace)
     }
 
-    /// Moves the Hierarchy tab from its old default place, the icon rail at the right edge, to the
-    /// left dock at [`HIERARCHY_WIDTH`]. A workspace that put the tab anywhere else is left alone.
+    /// Moves the Hierarchy tab from the icon rail at the right edge, where every earlier default
+    /// put it, to the left dock at [`HIERARCHY_WIDTH`]. The tab leaves any group of an iconic
+    /// column of an end dock (alone or with other groups, as an earlier build saved it); an emptied
+    /// group, column and dock are removed. It joins the left dock in front of its first column
+    /// when the workspace has one, else a new left dock is made. A tab the user put anywhere else
+    /// (a tab group, a stack, a floating window, a non-iconic column) stays where it is.
     fn migrate_hierarchy(&mut self) {
-        fn take_old_place(node: &mut Node<Panel>) -> bool {
-            match node {
-                Node::Split { first, second, .. } => {
-                    take_old_place(first) || take_old_place(second)
-                }
-                Node::Dock {
-                    side: Side::End,
-                    columns,
-                } => {
-                    let at = columns.iter().position(|c| {
-                        c.iconic && c.groups.len() == 1 && c.groups[0].panels == [Panel::Hierarchy]
-                    });
-                    match at {
-                        Some(i) => {
-                            columns.remove(i);
-                            true
-                        }
-                        None => false,
-                    }
-                }
-                _ => false,
-            }
-        }
         let Some(mut root) = self.0.layout.root.take() else {
             return;
         };
-        if take_old_place(&mut root) {
-            root = Node::Split {
-                axis: SplitAxis::Horizontal,
-                size: SplitSize::FixedFirst(HIERARCHY_WIDTH),
-                first: Box::new(Node::Dock {
-                    side: Side::Start,
-                    columns: vec![Column::new(
-                        vec![Group::new(vec![Panel::Hierarchy], 0)],
-                        HIERARCHY_WIDTH,
-                    )],
-                }),
-                second: Box::new(root),
-            };
+        if take_from_rail(&mut root) {
+            root = drop_empty_docks(root);
+            if !join_start_dock(&mut root) {
+                root = Node::Split {
+                    axis: SplitAxis::Horizontal,
+                    size: SplitSize::FixedFirst(HIERARCHY_WIDTH),
+                    first: Box::new(Node::Dock {
+                        side: Side::Start,
+                        columns: vec![Column::new(
+                            vec![Group::new(vec![Panel::Hierarchy], 0)],
+                            HIERARCHY_WIDTH,
+                        )],
+                    }),
+                    second: Box::new(root),
+                };
+            }
         }
         self.0.layout.root = Some(root);
     }
@@ -417,6 +401,110 @@ fn check_fields(value: &serde_json::Value, name: &str, allowed: &[&str]) -> Resu
         }
     }
     Ok(())
+}
+
+/// Removes the Hierarchy tab from every iconic column of an end dock; says whether it was there.
+fn take_from_rail(node: &mut Node<Panel>) -> bool {
+    match node {
+        Node::Split { first, second, .. } => {
+            let a = take_from_rail(first);
+            take_from_rail(second) || a
+        }
+        Node::Dock {
+            side: Side::End,
+            columns,
+        } => {
+            let mut found = false;
+            for column in columns.iter_mut().filter(|c| c.iconic) {
+                for group in &mut column.groups {
+                    if let Some(i) = group.panels.iter().position(|p| *p == Panel::Hierarchy) {
+                        group.panels.remove(i);
+                        if i < group.active || group.active >= group.panels.len() {
+                            group.active = group.active.saturating_sub(1);
+                        }
+                        found = true;
+                    }
+                }
+                column.groups.retain(|g| !g.panels.is_empty());
+            }
+            columns.retain(|c| !c.groups.is_empty());
+            found
+        }
+        _ => false,
+    }
+}
+
+/// A split whose side is a dock without columns becomes its other side.
+fn drop_empty_docks(node: Node<Panel>) -> Node<Panel> {
+    let empty = |n: &Node<Panel>| matches!(n, Node::Dock { columns, .. } if columns.is_empty());
+    match node {
+        Node::Split {
+            axis,
+            size,
+            first,
+            second,
+        } => {
+            let first = drop_empty_docks(*first);
+            let second = drop_empty_docks(*second);
+            if empty(&first) {
+                second
+            } else if empty(&second) {
+                first
+            } else {
+                Node::Split {
+                    axis,
+                    size,
+                    first: Box::new(first),
+                    second: Box::new(second),
+                }
+            }
+        }
+        other => other,
+    }
+}
+
+/// Puts the Hierarchy tab in front of the first non-iconic column of the left dock (a new column
+/// when every column is iconic), at least [`HIERARCHY_WIDTH`] wide; false when there is no left
+/// dock.
+fn join_start_dock(node: &mut Node<Panel>) -> bool {
+    match node {
+        Node::Split {
+            size,
+            first,
+            second,
+            ..
+        } => {
+            if join_start_dock(first) {
+                if matches!(
+                    **first,
+                    Node::Dock {
+                        side: Side::Start,
+                        ..
+                    }
+                ) && let SplitSize::FixedFirst(w) = size
+                {
+                    *w = w.max(HIERARCHY_WIDTH);
+                }
+                true
+            } else {
+                join_start_dock(second)
+            }
+        }
+        Node::Dock {
+            side: Side::Start,
+            columns,
+        } => {
+            let group = Group::new(vec![Panel::Hierarchy], 0);
+            if let Some(column) = columns.iter_mut().find(|c| !c.iconic) {
+                column.groups.insert(0, group);
+                column.width = column.width.max(HIERARCHY_WIDTH);
+            } else {
+                columns.insert(0, Column::new(vec![group], HIERARCHY_WIDTH));
+            }
+            true
+        }
+        _ => false,
+    }
 }
 
 /// The panel lists of the tab groups of `layout`, for the tests.
@@ -1043,24 +1131,177 @@ mod tests {
         Workspace(CraftWorkspace::new(layout))
     }
 
+    /// The left docks of `node`: the first column's groups and its width, and the size of the
+    /// split that holds each.
+    fn start_docks(
+        node: &Node<Panel>,
+        size: Option<SplitSize>,
+        out: &mut Vec<(Vec<Vec<Panel>>, f32, Option<SplitSize>)>,
+    ) {
+        match node {
+            Node::Split {
+                size: s,
+                first,
+                second,
+                ..
+            } => {
+                start_docks(first, Some(*s), out);
+                start_docks(second, None, out);
+            }
+            Node::Dock {
+                side: Side::Start,
+                columns,
+            } => out.push((
+                columns[0].groups.iter().map(|g| g.panels.clone()).collect(),
+                columns[0].width,
+                size,
+            )),
+            _ => {}
+        }
+    }
+
+    /// Loads `saved` and checks that Hierarchy is the first group of the one left dock at 400
+    /// points, in the layout once and in no iconic column. Returns the groups of that column.
+    fn loads_into_the_left_dock(saved: &str) -> (Workspace, Vec<Vec<Panel>>) {
+        let loaded = Workspace::from_json(saved).expect("load");
+        let root = loaded.layout().root.as_ref().expect("a root");
+        let mut docks = Vec::new();
+        start_docks(root, None, &mut docks);
+        assert_eq!(docks.len(), 1, "one left dock: {docks:?}");
+        let (groups, width, size) = docks.remove(0);
+        assert_eq!(groups[0], [Panel::Hierarchy]);
+        assert!(
+            (width - HIERARCHY_WIDTH).abs() < f32::EPSILON,
+            "width {width}"
+        );
+        assert_eq!(size, Some(SplitSize::FixedFirst(HIERARCHY_WIDTH)));
+        let value = serde_json::to_value(loaded.layout()).expect("encode");
+        let text = value.to_string();
+        assert_eq!(text.matches("\"Hierarchy\"").count(), 1);
+        let mut iconic = Vec::new();
+        fn iconic_panels(v: &serde_json::Value, out: &mut Vec<String>) {
+            match v {
+                serde_json::Value::Object(m) => {
+                    if m.get("iconic") == Some(&serde_json::Value::Bool(true)) {
+                        out.push(m["groups"].to_string());
+                    }
+                    m.values().for_each(|v| iconic_panels(v, out));
+                }
+                serde_json::Value::Array(a) => a.iter().for_each(|v| iconic_panels(v, out)),
+                _ => {}
+            }
+        }
+        iconic_panels(&value, &mut iconic);
+        assert!(
+            iconic.iter().all(|g| !g.contains("Hierarchy")),
+            "{iconic:?}"
+        );
+        (loaded, groups)
+    }
+
     #[test]
     fn a_saved_workspace_with_the_hierarchy_in_the_icon_rail_gets_the_left_dock() {
-        let saved = old_default().to_json().expect("save");
-        let loaded = Workspace::from_json(&saved).expect("load");
-        let Some(Node::Split { size, first, .. }) = &loaded.layout().root else {
-            panic!("a split at the root");
-        };
-        assert_eq!(*size, SplitSize::FixedFirst(HIERARCHY_WIDTH));
-        let Node::Dock { side, columns } = &**first else {
-            panic!("a dock at the left");
-        };
-        assert_eq!(*side, Side::Start);
-        assert_eq!(columns[0].groups[0].panels, [Panel::Hierarchy]);
-        assert!((columns[0].width - HIERARCHY_WIDTH).abs() < f32::EPSILON);
-        // It is in the layout once, and no iconic column is left.
+        // The default of the builds before the left dock: Hierarchy alone in an iconic column.
+        let (loaded, _) = loads_into_the_left_dock(&old_default().to_json().expect("save"));
         let text = serde_json::to_string(loaded.layout()).expect("encode");
-        assert_eq!(text.matches("\"Hierarchy\"").count(), 1);
-        assert!(!text.contains("\"iconic\":true"));
+        assert!(
+            !text.contains("\"iconic\":true"),
+            "the emptied rail column is removed"
+        );
+    }
+
+    #[test]
+    fn a_rail_column_with_more_groups_gives_up_only_the_hierarchy() {
+        // As a workspace saved by an earlier build holds it: Path Inspector and Hierarchy are two
+        // groups of one iconic column, the Hierarchy group with a flyout width.
+        let saved = include_str!("testdata/rail-with-path-inspector.json");
+        let (loaded, _) = loads_into_the_left_dock(saved);
+        let Some(Node::Split { second, .. }) = &loaded.layout().root else {
+            panic!("a root split");
+        };
+        let Node::Split { second, .. } = &**second else {
+            panic!("the canvas and the right dock");
+        };
+        let Node::Dock { side, columns } = &**second else {
+            panic!("the right dock");
+        };
+        assert_eq!(*side, Side::End);
+        assert_eq!(columns.len(), 2);
+        assert!(columns[1].iconic);
+        assert_eq!(columns[1].groups.len(), 1);
+        assert_eq!(columns[1].groups[0].panels, [Panel::PathInspector]);
+    }
+
+    #[test]
+    fn a_left_dock_that_is_already_there_takes_the_hierarchy() {
+        // A saved left dock (here 250 points wide, holding the Console) and Hierarchy in the rail.
+        let old = old_default();
+        let mut layout = old.layout().clone();
+        fn drop_console(node: &mut Node<Panel>) {
+            match node {
+                Node::Split { first, second, .. } => {
+                    drop_console(first);
+                    drop_console(second);
+                }
+                Node::Tabs { panels, active } => {
+                    panels.retain(|p| *p != Panel::Console);
+                    *active = (*active).min(panels.len().saturating_sub(1));
+                }
+                _ => {}
+            }
+        }
+        let mut root = layout.root.take().expect("root");
+        drop_console(&mut root);
+        layout.root = Some(Node::Split {
+            axis: SplitAxis::Horizontal,
+            size: SplitSize::FixedFirst(250.0),
+            first: Box::new(Node::Dock {
+                side: Side::Start,
+                columns: vec![Column::new(
+                    vec![Group::new(vec![Panel::Console], 0)],
+                    250.0,
+                )],
+            }),
+            second: Box::new(root),
+        });
+        let saved = Workspace(CraftWorkspace::new(layout))
+            .to_json()
+            .expect("save");
+        let (_, groups) = loads_into_the_left_dock(&saved);
+        assert_eq!(groups, [vec![Panel::Hierarchy], vec![Panel::Console]]);
+    }
+
+    #[test]
+    fn a_rail_that_held_only_the_hierarchy_leaves_no_empty_dock() {
+        let layout = Layout {
+            root: Some(Node::Split {
+                axis: SplitAxis::Horizontal,
+                size: SplitSize::FixedSecond(38.0),
+                first: Box::new(Node::Tabs {
+                    panels: Panel::ALL
+                        .into_iter()
+                        .filter(|p| *p != Panel::Hierarchy)
+                        .collect(),
+                    active: 0,
+                }),
+                second: Box::new(Node::Dock {
+                    side: Side::End,
+                    columns: vec![Column {
+                        groups: vec![Group::new(vec![Panel::Hierarchy], 0)],
+                        width: 300.0,
+                        iconic: true,
+                        iconic_width: Some(38.0),
+                    }],
+                }),
+            }),
+            floating: Vec::new(),
+        };
+        let saved = Workspace(CraftWorkspace::new(layout))
+            .to_json()
+            .expect("save");
+        let (loaded, _) = loads_into_the_left_dock(&saved);
+        let text = serde_json::to_string(loaded.layout()).expect("encode");
+        assert!(!text.contains("\"End\""), "{text}");
     }
 
     #[test]
