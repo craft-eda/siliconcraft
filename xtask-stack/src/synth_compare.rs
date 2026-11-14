@@ -77,6 +77,19 @@ const CAVEATS: &[&str] = &[
      Yosys process (single threaded apart from ABC).",
 ];
 
+/// The figures of a mapped netlist before buffering and sizing, named as the `map.netlist.*`
+/// metrics of the corpus (`area_um2`, `cells`, `flops`). The signal pin count is not here: the
+/// reference netlist is judged by the text reader of `synth_area`, not read through our netlist
+/// reader, which the pin count of the corpus (`map.netlist.instance_pins`) needs.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct MapNetlist {
+    /// Liberty area, um^2, every module instance counted.
+    pub area_um2: f64,
+    pub cells: u64,
+    pub flops: u64,
+}
+
 /// One side of a design.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -88,6 +101,11 @@ pub(crate) struct Side {
     pub cells: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flops: Option<u64>,
+    /// The mapped netlist before buffering and sizing: the same script with its `abc` call cut
+    /// after the mapping (reference side only; ours is `area_um2`, `cells` and `flops` of the
+    /// `map` step in the corpus record). Absent when it was not measured.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub map_netlist: Option<MapNetlist>,
     /// The delay (ns) of the longest setup path, from the launch edge, `OpenSTA`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub critical_path_ns: Option<f64>,
@@ -482,7 +500,7 @@ pub(crate) fn table(rows: &[Row]) -> String {
     let _ = writeln!(
         s,
         "design                  period  area ours   area ref   ratio | path ours  path ref   ratio | \
-         cells ours  cells ref   ratio | wall ours  wall ref   ratio | md cpu s  md rss MiB | equiv"
+         cells ours  cells ref   ratio | wall ours  wall ref   ratio | md cpu s  md rss MiB | ref area before buffering  ref cells before buffering | equiv"
     );
     let num = |x: Option<f64>, w: usize, d: usize| {
         x.map_or_else(|| format!("{:>w$}", "-"), |v| format!("{v:>w$.d$}"))
@@ -496,7 +514,7 @@ pub(crate) fn table(rows: &[Row]) -> String {
         };
         let _ = writeln!(
             s,
-            "{:<22} {:>6.1}  {} {} {:>7} | {} {} {:>7} | {} {} {:>7} | {} {} {:>7} | {} {} | {}",
+            "{:<22} {:>6.1}  {} {} {:>7} | {} {} {:>7} | {} {} {:>7} | {} {} {:>7} | {} {} | {:>26} {:>27} | {}",
             r.design_id.trim_start_matches("pulp/"),
             period_ns(r.period_ps),
             num(r.ours.area_um2, 10, 0),
@@ -513,6 +531,12 @@ pub(crate) fn table(rows: &[Row]) -> String {
             fmt_ratio(r.ratios.wall),
             num(r.ours.map_delay_cpu_s, 8, 1),
             num(rss(&r.ours), 11, 0),
+            num(r.reference.map_netlist.as_ref().map(|m| m.area_um2), 26, 0),
+            num(
+                cnt(r.reference.map_netlist.as_ref().map(|m| m.cells)),
+                27,
+                0
+            ),
             equiv,
         );
     }
@@ -599,6 +623,27 @@ struct Judge<'a> {
 impl Judge<'_> {
     fn measure(&self, side: &mut Side, netlist: &Path, dir: &Path) {
         measure_netlist(self, side, netlist, dir);
+    }
+}
+
+/// The figures of the netlist text, by the reader and library cells that judge the final one.
+fn map_netlist_of(netlist: &str, areas: &LibCells) -> Result<MapNetlist> {
+    let t = design_totals(netlist, areas)?;
+    Ok(MapNetlist {
+        area_um2: t.area,
+        cells: t.cells,
+        flops: t.flops,
+    })
+}
+
+impl Judge<'_> {
+    /// The area, cells and flops of the mapped netlist before buffering and sizing, by the same
+    /// reader and library cells as the final netlist.
+    fn measure_map_netlist(&self, side: &mut Side, netlist: &Path) {
+        match read(netlist).and_then(|t| map_netlist_of(&t, &self.areas)) {
+            Ok(m) => side.map_netlist = Some(m),
+            Err(e) => side.failed.push(format!("area before buffering: {e:#}")),
+        }
     }
 }
 
@@ -706,8 +751,9 @@ fn cached_reference(
 ) -> Result<Side> {
     std::fs::create_dir_all(dir)?;
     let run = || -> Result<(Side, String)> {
-        let (mut side, netlist) = reference_side(env, v, dir, view, target_ps)?;
+        let (mut side, netlist, pre) = reference_side(env, v, dir, view, target_ps)?;
         judge.measure(&mut side, &netlist, dir);
+        judge.measure_map_netlist(&mut side, &pre);
         Ok((side, read(&netlist)?))
     };
     let cache_dir = env.root.join(cache::DIR);
@@ -783,7 +829,7 @@ fn reference_side(
     dir: &Path,
     view: Option<&str>,
     target_ps: u64,
-) -> Result<(Side, PathBuf)> {
+) -> Result<(Side, PathBuf, PathBuf)> {
     std::fs::create_dir_all(dir)?;
     let raw = dir.join("netlist-yosys.v");
     #[allow(
@@ -796,20 +842,33 @@ fn reference_side(
         env.root, &env.yosys, &cfg, &v.id, SCRIPT, &env.hd, dir, &raw,
     )?;
     let wall = start.elapsed().as_secs_f64();
+    // The same script with the `abc` call cut after the mapping, in its own folder; the wall time
+    // above is the full script only.
+    let pre_dir = dir.join("before-buffering");
+    std::fs::create_dir_all(&pre_dir)?;
+    let pre_raw = pre_dir.join("netlist-yosys.v");
+    crate::ref_synth::run_before_buffering(
+        env.root, &env.yosys, &cfg, &v.id, &env.hd, &pre_dir, &pre_raw,
+    )?;
     let design = &cfg.design[&v.id];
-    let netlist = dir.join("netlist.v");
-    let mut text = read(&raw)?;
-    if !design.blackbox.is_empty() {
-        let view = view.with_context(|| format!("{}: black boxes but no macro view", v.id))?;
-        text = rename_blackboxes(&text, &design.blackbox, view)?;
-    }
-    std::fs::write(&netlist, text)?;
+    let renamed = |raw: &Path, to: PathBuf| -> Result<PathBuf> {
+        let mut text = read(raw)?;
+        if !design.blackbox.is_empty() {
+            let view = view.with_context(|| format!("{}: black boxes but no macro view", v.id))?;
+            text = rename_blackboxes(&text, &design.blackbox, view)?;
+        }
+        std::fs::write(&to, text)?;
+        Ok(to)
+    };
+    let netlist = renamed(&raw, dir.join("netlist.v"))?;
+    let pre = renamed(&pre_raw, pre_dir.join("netlist.v"))?;
     Ok((
         Side {
             wall_s: Some(wall),
             ..Side::default()
         },
         netlist,
+        pre,
     ))
 }
 
@@ -1212,6 +1271,37 @@ mod tests {
         };
         let e = format!("{:#}", run(Path::new("/nonexistent"), &o).unwrap_err());
         assert!(e.contains("--record does not take --delay-map"), "{e}");
+    }
+
+    #[test]
+    fn the_record_carries_the_figures_before_and_after_buffering() {
+        let mut areas = LibCells::new();
+        crate::synth_area::liberty_cells(
+            "cell (\"sky130_fd_sc_hd__dfxtp_1\") {\n  area : 20;\n  ff (IQ, IQN) {\n  }\n}\n\
+             cell (\"sky130_fd_sc_hd__buf_4\") {\n  area : 7.5;\n}\n\
+             cell (\"sky130_fd_sc_hd__inv_1\") {\n  area : 4;\n}\n",
+            &mut areas,
+        );
+        let pre = "module t (a);\n  sky130_fd_sc_hd__dfxtp_1 q (.D(a));\n  sky130_fd_sc_hd__inv_1 g (.A(a));\nendmodule\n";
+        let post = pre.replace(
+            "endmodule",
+            "  sky130_fd_sc_hd__buf_4 b (.A(a));\nendmodule",
+        );
+        let m = map_netlist_of(pre, &areas).unwrap();
+        let f = map_netlist_of(&post, &areas).unwrap();
+        assert_eq!((m.cells, m.flops), (2, 1));
+        assert!((m.area_um2 - 24.0).abs() < 1e-9 && (f.area_um2 - 31.5).abs() < 1e-9);
+        let mut r = row();
+        r.reference.area_um2 = Some(f.area_um2);
+        r.reference.map_netlist = Some(m);
+        let json = serde_json::to_string(&r).unwrap();
+        assert!(
+            json.contains("\"map_netlist\":{\"area_um2\":24.0,\"cells\":2,\"flops\":1}"),
+            "{json}"
+        );
+        assert!(json.contains("\"area_um2\":31.5"), "{json}");
+        let t = table(&[r]);
+        assert!(t.contains("ref area before buffering"), "{t}");
     }
 
     fn side(area: f64, path: f64, cells: u64, wall: f64) -> Side {

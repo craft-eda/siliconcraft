@@ -587,6 +587,66 @@ pub(crate) fn prepare_script<'a>(
     })
 }
 
+/// The ABC script that `abc -D <ps> -liberty` (with or without `-constr`) runs up to the mapping,
+/// as `help abc` of Yosys 0.70 prints it. `-constr` appends `buffer; upsize; dnsize; stime -p`.
+const ABC_MAP_SCRIPT: &str =
+    "strash;&get,-n;&fraig,-x;&put;scorr;dc2;dretime;strash;&get,-n;&dch,-f;&nf,{D};&put";
+
+/// The script `script` (the filled reference script) with its `abc` call cut after the mapping:
+/// the same `-D`, `-constr` and `-liberty`, and the script of ABC that Yosys runs for them
+/// without the `buffer`, `upsize` and `dnsize` that `-constr` adds. The rest of the script
+/// stays, so the netlist is the mapped netlist before buffering and sizing.
+///
+/// # Errors
+/// The script has not exactly one `abc` call, or the call has `-script` or lacks `-constr`.
+pub(crate) fn before_buffering(script: &str) -> Result<String> {
+    let mut found = 0;
+    let mut text = String::new();
+    for line in script.lines() {
+        let mut words = line.split_whitespace();
+        if words.next() == Some("abc") {
+            found += 1;
+            let args: Vec<&str> = words.collect();
+            if args.contains(&"-script") || !args.contains(&"-constr") {
+                bail!("the abc call has -script or no -constr: `{line}`");
+            }
+            let d = args
+                .iter()
+                .position(|a| *a == "-D")
+                .and_then(|i| args.get(i + 1))
+                .with_context(|| format!("the abc call has no -D: `{line}`"))?;
+            text.push_str(line.trim_end());
+            text.push_str(" -script +");
+            text.push_str(&ABC_MAP_SCRIPT.replace("{D}", d));
+        } else {
+            text.push_str(line);
+        }
+        text.push('\n');
+    }
+    if found != 1 {
+        bail!("the script has {found} abc calls, expected one");
+    }
+    Ok(text)
+}
+
+/// Runs the reference script for design `name` a second time, with its `abc` call cut after the
+/// mapping ([`before_buffering`]), writing the netlist to `out`. The files go to `dir`, which
+/// must not be the folder of the full run.
+pub(crate) fn run_before_buffering(
+    root: &Path,
+    bin: &Path,
+    cfg: &Config,
+    name: &str,
+    lib_root: &Path,
+    dir: &Path,
+    out: &Path,
+) -> Result<()> {
+    let p = prepare_script(root, cfg, name, SCRIPT, lib_root, dir, out)?;
+    std::fs::write(&p.script_file, before_buffering(&p.script)?)?;
+    yosys(bin, &["-q", "-s", &p.script_file.display().to_string()])?;
+    Ok(())
+}
+
 /// Synthesises `design` into `out` and returns the cell count and the area of the netlist.
 pub(crate) fn synthesise(
     root: &Path,
@@ -836,6 +896,31 @@ mod tests {
                 golden_map: Path::new("/m.v"),
             },
         )
+    }
+
+    #[test]
+    fn the_script_before_buffering_has_the_mapping_and_no_buffering() {
+        let full = filled(include_str!("../../bench/reference/synth.ys")).unwrap();
+        let cut = before_buffering(&full).unwrap();
+        let abc = cut.lines().find(|l| l.starts_with("abc ")).unwrap();
+        assert!(abc.contains("-constr /c.txt"), "{abc}");
+        let d = config().design[SMOKE].target_ps;
+        assert!(abc.ends_with(&format!("&dch,-f;&nf,{d};&put")), "{abc}");
+        for word in ["buffer", "upsize", "dnsize"] {
+            assert!(!cut.contains(word), "{word} in\n{cut}");
+        }
+        // The rest of the script is unchanged.
+        for l in [
+            "setundef -zero",
+            "opt_clean -purge",
+            "write_verilog -noattr /o.v",
+        ] {
+            assert!(cut.contains(l), "{l}");
+        }
+        let lines = |t: &str| t.lines().filter(|l| !l.starts_with("abc ")).count();
+        assert_eq!(lines(&cut), lines(&full));
+        // A script without exactly one abc call is refused.
+        assert!(before_buffering("read_liberty x\n").is_err());
     }
 
     #[test]
