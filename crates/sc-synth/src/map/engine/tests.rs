@@ -1,0 +1,449 @@
+//! The engine core: the waves of a body, the cut store over them, the forward pass of the
+//! depths and the pair search, each with the chunks forced small so that a wave is really split.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::many_single_char_names,
+    clippy::cast_possible_truncation,
+    reason = "tests; a, b, c are circuit nodes"
+)]
+
+use std::sync::{Arc, OnceLock};
+
+use sc_bit::{BModuleId, BitIr, Lit, NodeId};
+use sc_kernel::{TASK_COST, determinism_check};
+
+use super::body::{Body, Kind};
+use super::cuts::{self as engine_cuts, Limits};
+use crate::map::cost::MinArea;
+use crate::map::cover::cover;
+use crate::map::cuts::{Cuts, Unit, enumerate, priced, priced_in};
+use crate::map::multi::{Group, find_in};
+use crate::map::seq::depths;
+use crate::matchlib::MatchLib;
+
+fn lib() -> &'static MatchLib {
+    static LIB: OnceLock<MatchLib> = OnceLock::new();
+    LIB.get_or_init(|| {
+        let dir = sc_io::testdata::sky130_hd();
+        let file = |p: &std::path::Path| sc_libbuild::SourceFile {
+            bytes: std::fs::read(p).unwrap(),
+            path: p.display().to_string(),
+        };
+        let mut cells: Vec<_> = std::fs::read_dir(dir.join("cells"))
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.extension().is_some_and(|e| e == "lef"))
+            .collect();
+        cells.sort();
+        let inputs = sc_libbuild::LibInputs {
+            liberty: file(&dir.join("sky130_fd_sc_hd__tt_025C_1v80.lib")),
+            tech_lef: file(&dir.join("sky130_fd_sc_hd__nom.tlef")),
+            cell_lefs: cells.iter().map(|p| file(p)).collect(),
+        };
+        let loaded = sc_db::LoadedLib {
+            path: "sky130".to_owned(),
+            digest: [0; 32],
+            library: Arc::new(sc_libbuild::build(&inputs, "test").unwrap().library),
+        };
+        let set = sc_db::LibSet::from_libraries("tt", vec![loaded]).unwrap();
+        MatchLib::new(&set, &crate::DontUse::none()).unwrap()
+    })
+}
+
+fn module(n_inputs: u32) -> (BitIr, BModuleId, Vec<Lit>) {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let ins = (0..n_inputs)
+        .map(|i| ir.add_input(m, "i", i).unwrap())
+        .collect();
+    (ir, m, ins)
+}
+
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+
+    fn below(&mut self, n: usize) -> usize {
+        (self.next() % n as u64) as usize
+    }
+}
+
+/// Eight inputs and `gates` AND and XOR gates over the nodes made so far, the last ones and some
+/// others as outputs.
+fn random_circuit(seed: u64, gates: usize) -> (BitIr, BModuleId) {
+    let mut rng = Rng(seed);
+    let (mut ir, m, mut pool) = module(8);
+    for _ in 0..gates {
+        let a = pool[rng.below(pool.len())];
+        let mut b = pool[rng.below(pool.len())];
+        while b.node() == a.node() {
+            b = pool[rng.below(pool.len())];
+        }
+        let a = if rng.next() & 1 == 1 { a.not() } else { a };
+        let b = if rng.next() & 1 == 1 { b.not() } else { b };
+        let g = if rng.next().is_multiple_of(3) {
+            ir.xor(m, a, b, None).unwrap()
+        } else {
+            ir.and(m, a, b, None).unwrap()
+        };
+        pool.push(g);
+    }
+    let n = pool.len();
+    for (bit, l) in pool[n - 6..].iter().enumerate() {
+        ir.add_output(m, "o", bit as u32, *l).unwrap();
+    }
+    (ir, m)
+}
+
+/// Everything a cut store says, in a form that compares.
+/// A cut as the digest keeps it: leaves, table, flow bits.
+type CutKey = (Vec<u32>, u64, u64);
+
+fn digest(cuts: &Cuts) -> Vec<(u32, u64, Vec<CutKey>)> {
+    cuts.nodes()
+        .into_iter()
+        .map(|n| {
+            (
+                n.raw(),
+                cuts.flow(n).to_bits(),
+                cuts.of(n)
+                    .iter()
+                    .map(|c| {
+                        (
+                            c.leaves().iter().map(|l| l.raw()).collect(),
+                            c.tt(),
+                            c.flow().to_bits(),
+                        )
+                    })
+                    .collect(),
+            )
+        })
+        .collect()
+}
+
+fn small_cuts(ir: &BitIr, m: BModuleId, chunk_cost: u64) -> (Cuts, sc_kernel::WaveStats) {
+    priced(
+        ir,
+        m,
+        &ir.nodes_of(m),
+        (6, 8, true),
+        &MinArea::new(lib()),
+        chunk_cost,
+    )
+}
+
+#[test]
+fn a_wave_is_the_nodes_of_one_level() {
+    let (ir, m) = random_circuit(5, 300);
+    let nodes = ir.nodes_of(m);
+    let body = Body::new(&ir, m, &nodes, None);
+    let mut wave_of = vec![u32::MAX; body.len()];
+    for w in 0..body.waves.len() {
+        let vs = body.waves.wave(w);
+        assert!(vs.windows(2).all(|p| p[0] < p[1]), "wave {w} is in order");
+        for &v in vs {
+            wave_of[v as usize] = w as u32;
+        }
+    }
+    assert!(
+        wave_of.iter().all(|&w| w != u32::MAX),
+        "every node is in a wave"
+    );
+    for i in 0..body.len() {
+        let want = match body.kind(i) {
+            Kind::Source => 0,
+            _ => 1 + body.fanin(i).iter().map(|&f| wave_of[f]).max().unwrap(),
+        };
+        assert_eq!(wave_of[i], want, "node {}", body.ids[i]);
+    }
+    assert!(body.waves.len() > 3);
+}
+
+#[test]
+fn a_small_chunk_cost_really_splits_the_waves() {
+    let (ir, m) = random_circuit(7, 300);
+    let (_, split) = small_cuts(&ir, m, 1);
+    assert!(split.split_waves > 0, "{split:?}");
+    assert!(split.widest > 1, "{split:?}");
+    assert!(split.chunks > split.waves, "{split:?}");
+    // A body this small fits one chunk in every wave: more than one wave proves nothing.
+    let (_, whole) = small_cuts(&ir, m, TASK_COST);
+    assert_eq!(whole.split_waves, 0, "{whole:?}");
+    assert!(whole.waves > 1);
+}
+
+#[test]
+fn the_cuts_do_not_depend_on_the_chunks_or_the_thread_count() {
+    for seed in [1, 2, 3] {
+        let (ir, m) = random_circuit(seed, 400);
+        let want = digest(&small_cuts(&ir, m, TASK_COST).0);
+        for chunk in [1, 7, 100] {
+            let got = determinism_check(|| digest(&small_cuts(&ir, m, chunk).0));
+            assert_eq!(got, want, "seed {seed}, chunk cost {chunk}");
+        }
+    }
+}
+
+#[test]
+fn the_pairs_do_not_depend_on_the_chunks_or_the_thread_count() {
+    for seed in [4, 5] {
+        let (ir, m) = random_circuit(seed, 400);
+        let cuts = small_cuts(&ir, m, TASK_COST).0;
+        let (want, want_stats) = find_in(&ir, &cuts, lib(), TASK_COST);
+        assert!(
+            want_stats.records > 0 && want_stats.groups > 0,
+            "{want_stats:?}"
+        );
+        for chunk in [1, 5, 50] {
+            let (got, stats): (Vec<Group>, _) =
+                determinism_check(|| find_in(&ir, &cuts, lib(), chunk));
+            assert_eq!(got, want, "seed {seed}, chunk cost {chunk}");
+            assert_eq!(stats, want_stats);
+        }
+    }
+}
+
+/// `z = (a & b) & (c & d)`: `x` and `y` lie in one wave; with one node to a chunk they lie in
+/// two chunks, and the best cover of `z` is one four-input cell over a cut that has a leaf pair
+/// from each.
+#[test]
+fn a_cut_whose_leaves_lie_in_two_chunks_gives_the_best_cover() {
+    let (mut ir, m, i) = module(4);
+    let x = ir.and(m, i[0], i[1], None).unwrap();
+    let y = ir.and(m, i[2], i[3], None).unwrap();
+    let z = ir.and(m, x, y, None).unwrap();
+    ir.add_output(m, "z", 0, z).unwrap();
+    // The function of the four-input AND over four leaves: only the last row is 1.
+    let optimum = lib()
+        .matches(1 << 15, 4)
+        .iter()
+        .filter(|c| c.in_neg == 0 && !c.out_neg)
+        .map(|c| c.area)
+        .fold(f64::INFINITY, f64::min);
+    let one = {
+        let (cuts, stats) = small_cuts(&ir, m, TASK_COST);
+        assert_eq!(stats.split_waves, 0);
+        cover(&ir, m, &cuts, lib()).unwrap()
+    };
+    let (cuts, stats) = small_cuts(&ir, m, 1);
+    assert!(stats.split_waves > 0 && stats.widest >= 2, "{stats:?}");
+    let split = cover(&ir, m, &cuts, lib()).unwrap();
+    assert_eq!(split.gates.len(), 1, "{:?}", split.gates);
+    assert!(
+        (split.area - one.area).abs() < 1e-9,
+        "{} {}",
+        split.area,
+        one.area
+    );
+    assert!(
+        (split.area - optimum).abs() < 1e-9,
+        "{} {optimum}",
+        split.area
+    );
+}
+
+/// Two half adders whose nodes are made one after the other (sum, sum, carry, carry), so that
+/// the sum and the carry of a pair lie in different chunks and the leaf sets interleave. The
+/// best cover takes a half adder cell for each pair.
+#[test]
+fn a_pair_whose_nodes_lie_in_two_chunks_gives_the_best_cover() {
+    let (mut ir, m, i) = module(4);
+    let s1 = ir.xor(m, i[0], i[1], None).unwrap();
+    let s2 = ir.xor(m, i[2], i[3], None).unwrap();
+    let c1 = ir.and(m, i[0], i[1], None).unwrap();
+    let c2 = ir.and(m, i[2], i[3], None).unwrap();
+    for (k, l) in [s1, s2, c1, c2].into_iter().enumerate() {
+        ir.add_output(m, "o", k as u32, l).unwrap();
+    }
+    let demands: Vec<Lit> = [s1, s2, c1, c2].to_vec();
+    let ha = lib()
+        .multi_cells()
+        .iter()
+        .filter_map(|c| lib().cell_area(c.cell))
+        .fold(f64::INFINITY, f64::min);
+    let run = |chunk: u64| {
+        let (cuts, stats) = small_cuts(&ir, m, chunk);
+        let (groups, pairs) = find_in(&ir, &cuts, lib(), chunk);
+        let cover =
+            crate::map::cover::cover_groups(&ir, m, &cuts, lib(), 2, &demands, &groups).unwrap();
+        (cover, pairs, stats)
+    };
+    let (one, one_pairs, _) = run(TASK_COST);
+    let (split, pairs, stats) = run(1);
+    assert!(stats.split_waves > 0 && stats.widest >= 2, "{stats:?}");
+    assert_eq!(pairs, one_pairs);
+    assert!(pairs.chosen2 >= 2, "both pairs are chosen: {pairs:?}");
+    assert!(
+        (split.area - one.area).abs() < 1e-9,
+        "{} {}",
+        split.area,
+        one.area
+    );
+    assert!(
+        (split.area - 2.0 * ha).abs() < 1e-9,
+        "{} against two of {ha}",
+        split.area
+    );
+}
+
+/// The depth of every node as the walk of the module computed it before the waves: the
+/// reference of the forward pass.
+fn depths_by_walk(cuts: &Cuts) -> Vec<u32> {
+    let ids = cuts.known();
+    let mut depth = vec![u32::MAX; ids.len()];
+    for root in 0..ids.len() {
+        let mut stack = vec![root];
+        while let Some(&xi) = stack.last() {
+            if depth[xi] != u32::MAX {
+                stack.pop();
+                continue;
+            }
+            let x = NodeId::new(ids[xi]);
+            let Some(cut) = cuts.mappable(x).first() else {
+                depth[xi] = 0;
+                stack.pop();
+                continue;
+            };
+            let mut ready = true;
+            let mut deepest = 0;
+            for l in cut.leaves() {
+                let Some(li) = cuts.index(*l) else { continue };
+                match depth[li] {
+                    u32::MAX if *l != x => {
+                        ready = false;
+                        stack.push(li);
+                    }
+                    u32::MAX => {}
+                    dv => deepest = deepest.max(dv),
+                }
+            }
+            if ready {
+                depth[xi] = deepest + 1;
+                stack.pop();
+            }
+        }
+    }
+    depth
+}
+
+#[test]
+fn the_unit_depth_pass_equals_the_depths_of_the_walk() {
+    for (seed, k, keep) in [(1, 6, 8), (2, 3, 2), (3, 2, 1)] {
+        let (ir, m) = random_circuit(seed, 300);
+        let nodes = ir.nodes_of(m);
+        let body = Body::new(&ir, m, &nodes, None);
+        let (cuts, _) = priced_in(&body, (k, keep, false), &MinArea::new(lib()), TASK_COST);
+        let want = depths_by_walk(&cuts);
+        assert!(want.iter().any(|&d| d > 2), "the fixture is deep enough");
+        for chunk in [1, 9, TASK_COST] {
+            let got = determinism_check(|| depths(&body, &cuts, chunk));
+            assert_eq!(got, want, "seed {seed}, chunk cost {chunk}");
+        }
+    }
+}
+
+#[test]
+fn the_depth_of_a_chain_counts_its_levels() {
+    // With cuts of two leaves only, each AND of a chain is one level deeper than the one
+    // before it.
+    let (mut ir, m, i) = module(5);
+    let mut x = ir.and(m, i[0], i[1], None).unwrap();
+    for l in &i[2..] {
+        x = ir.and(m, x, *l, None).unwrap();
+    }
+    ir.add_output(m, "x", 0, x).unwrap();
+    let nodes = ir.nodes_of(m);
+    let body = Body::new(&ir, m, &nodes, None);
+    let (cuts, _) = priced_in(&body, (2, 1, false), &MinArea::new(lib()), TASK_COST);
+    let d = depths(&body, &cuts, 1);
+    assert_eq!(d[body.index(x.node()).unwrap()], 4);
+    assert_eq!(d[body.index(i[0].node()).unwrap()], 0);
+}
+
+/// The number of LUTs of the cover that follows the best cut of each node from the outputs.
+fn luts(ir: &BitIr, m: BModuleId, cuts: &Cuts, outputs: &[Lit]) -> usize {
+    let _ = (ir, m);
+    let mut seen = std::collections::BTreeSet::new();
+    let mut todo: Vec<NodeId> = outputs.iter().map(|l| l.node()).collect();
+    while let Some(n) = todo.pop() {
+        let Some(best) = cuts.mappable(n).first() else {
+            continue;
+        };
+        if seen.insert(n.raw()) {
+            todo.extend(best.leaves().iter().copied());
+        }
+    }
+    seen.len()
+}
+
+/// A chain of 21 inputs: with a price of one per cut, the best cut of the node that has taken
+/// `5 k + 1` inputs is the node of `5 (k - 1) + 1` inputs and five more, so every LUT takes
+/// five new inputs and the chain needs four.
+#[test]
+fn a_unit_price_through_the_cut_store_gives_the_known_lut_count() {
+    let (mut ir, m, i) = module(21);
+    let mut x = ir.and(m, i[0], i[1], None).unwrap();
+    for l in &i[2..] {
+        x = ir.and(m, x, *l, None).unwrap();
+    }
+    ir.add_output(m, "o", 0, x).unwrap();
+    let cuts = enumerate(&ir, m, 6, 8);
+    assert_eq!(luts(&ir, m, &cuts, &[x]), 4);
+    // The same through the waves cut to one node a chunk: the unit ranking on the cut store.
+    let body = Body::new(&ir, m, &ir.nodes_of(m), None);
+    let lim = Limits {
+        k: 6,
+        keep: 8,
+        slot: false,
+    };
+    let (small, stats) = engine_cuts::enumerate(&body, &Unit, lim, 1);
+    assert!(
+        stats.split_waves > 0,
+        "the sources are cut into chunks: {stats:?}"
+    );
+    assert_eq!(luts(&ir, m, &small, &[x]), 4);
+    // Cuts of at most three leaves take two new inputs each.
+    let cuts3 = enumerate(&ir, m, 3, 8);
+    assert_eq!(luts(&ir, m, &cuts3, &[x]), 10);
+}
+
+#[test]
+fn context_nodes_are_leaves_and_only_active_nodes_get_cuts() {
+    let (mut ir, m, i) = module(4);
+    let x = ir.and(m, i[0], i[1], None).unwrap();
+    let y = ir.and(m, x, i[2], None).unwrap();
+    let z = ir.and(m, y, i[3], None).unwrap();
+    ir.add_output(m, "z", 0, z).unwrap();
+    let nodes = ir.nodes_of(m);
+    let cost = MinArea::new(lib());
+    let all = Body::new(&ir, m, &nodes, None);
+    let (full, _) = priced_in(&all, (6, 8, false), &cost, TASK_COST);
+    assert!(
+        full.mappable(z.node()).iter().any(|c| c.size() == 4),
+        "all active: the cut over the four inputs"
+    );
+    let only_z = |n: NodeId| n == z.node();
+    let part = Body::new(&ir, m, &nodes, Some(&only_z));
+    assert_eq!(part.kind(part.index(y.node()).unwrap()), Kind::Source);
+    let (cuts, _) = priced_in(&part, (6, 8, false), &cost, TASK_COST);
+    for c in cuts.mappable(z.node()) {
+        assert!(
+            c.leaves()
+                .iter()
+                .all(|l| [y.node(), i[3].node()].contains(l)),
+            "{c:?} reaches past the context"
+        );
+    }
+    assert!(
+        cuts.mappable(y.node()).is_empty(),
+        "context has no cuts to map"
+    );
+}
