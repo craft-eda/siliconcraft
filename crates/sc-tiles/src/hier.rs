@@ -9,8 +9,9 @@
 //! (zigzag delta), its row (zigzag), its class and its coverage 1 to 255 (varints). The payload is
 //! one zstd frame with a checksum, like the tiles of the layout.
 //!
-//! A class says how the cell is drawn: 1 to 12 the colour slot plus one, [`SELECTED`] for a cell of
-//! a selected hierarchy and [`DIMMED`] for a cell outside the selection while one exists. Bin
+//! A class says how the cell is drawn: the low four bits are the colour slot plus one (0 for none,
+//! 1 to 12), [`SELECTED`] marks a cell of a selected hierarchy and [`DIMMED`] a cell outside the
+//! selection while one exists; the hue is kept under both. Bin
 //! `(c, r)` covers `[c * bin, (c + 1) * bin)` along x and the same along y; a bin whose largest
 //! share is uncoloured is not listed.
 
@@ -27,14 +28,26 @@ use crate::encode::{put_varint, zigzag};
 
 /// The version of the hierarchy tile format.
 pub const HIER_VERSION: u8 = 1;
-/// The class of a cell of a selected hierarchy.
-pub const SELECTED: u8 = 13;
-/// The class of a cell outside the selection while a selection exists.
-pub const DIMMED: u8 = 14;
-/// The highest class.
-pub const MAX_CLASS: u8 = 14;
+/// The bits of a class that are the hue: the colour slot plus one, 0 for none.
+pub const HUE_MASK: u8 = 0x0f;
+/// The bit of a class of a cell of a selected hierarchy.
+pub const SELECTED: u8 = 0x10;
+/// The bit of a class of a cell outside the selection while a selection exists.
+pub const DIMMED: u8 = 0x20;
+/// The highest hue.
+pub const MAX_HUE: u8 = 12;
 /// The flag of a macro in the class column.
 pub const MACRO: u8 = 0x80;
+
+/// Whether `class` (the macro flag aside) is one the format knows: a hue of at most 12, not both
+/// selected and dimmed.
+#[must_use]
+pub fn valid_class(class: u8) -> bool {
+    let c = class & !MACRO;
+    c & HUE_MASK <= MAX_HUE
+        && c & !(HUE_MASK | SELECTED | DIMMED) == 0
+        && c & (SELECTED | DIMMED) != (SELECTED | DIMMED)
+}
 /// The most cells or bins of one tile that the encoder keeps.
 pub const MAX_FEATURES: usize = 1 << 17;
 
@@ -128,16 +141,14 @@ pub fn encode_raw(t: &HierTile) -> Vec<u8> {
 }
 
 /// The compressed tile.
-#[must_use]
-pub fn encode(t: &HierTile) -> Vec<u8> {
+///
+/// # Errors
+/// The error of the compressor.
+pub fn encode(t: &HierTile) -> Result<Vec<u8>, std::io::Error> {
     let raw = encode_raw(t);
-    zstd::bulk::Compressor::new(3)
-        .ok()
-        .and_then(|mut z| {
-            let _ = z.include_checksum(true);
-            z.compress(&raw).ok()
-        })
-        .unwrap_or_default()
+    let mut z = zstd::bulk::Compressor::new(3)?;
+    z.include_checksum(true)?;
+    z.compress(&raw)
 }
 
 fn small(v: u64, what: &'static str) -> Result<u32, DecodeError> {
@@ -177,7 +188,7 @@ pub fn decode_raw(raw: &[u8], limits: &Limits) -> Result<HierTile, DecodeError> 
     let mut class = Vec::with_capacity(n);
     for _ in 0..n {
         let c = byte(r.varint()?, "class")?;
-        if c & !MACRO > MAX_CLASS {
+        if !valid_class(c) {
             return Err(DecodeError::Invalid("class"));
         }
         class.push(c);
@@ -222,7 +233,7 @@ pub fn decode_raw(raw: &[u8], limits: &Limits) -> Result<HierTile, DecodeError> 
             .ok_or(DecodeError::Invalid("bin"))?;
         let at = [coord(prev)?, coord(r.signed()?)?];
         let class = byte(r.varint()?, "class")?;
-        if class == 0 || class > MAX_CLASS {
+        if class == 0 || class & MACRO != 0 || !valid_class(class) {
             return Err(DecodeError::Invalid("class"));
         }
         let cover = byte(r.varint()?, "cover")?;
@@ -263,11 +274,11 @@ mod tests {
                     rect: [100, 200, 160, 480],
                 },
                 HCell {
-                    class: SELECTED | MACRO,
+                    class: SELECTED | 3 | MACRO,
                     rect: [-50, 10, 900, 70],
                 },
                 HCell {
-                    class: 14,
+                    class: DIMMED | 5,
                     rect: [300, 0, 310, 20],
                 },
             ],
@@ -280,7 +291,7 @@ mod tests {
                 },
                 HBin {
                     at: [3, 1],
-                    class: 14,
+                    class: DIMMED | 5,
                     cover: 9,
                 },
             ],
@@ -290,7 +301,7 @@ mod tests {
     #[test]
     fn a_tile_round_trips_with_every_field() {
         let t = sample();
-        let back = decode(&encode(&t), &Limits::default()).unwrap();
+        let back = decode(&encode(&t).unwrap(), &Limits::default()).unwrap();
         assert_eq!(back, t);
         let raw = decode_raw(&encode_raw(&t), &Limits::default()).unwrap();
         assert_eq!(raw, t);
@@ -299,13 +310,21 @@ mod tests {
     #[test]
     fn a_class_above_the_last_is_refused() {
         let mut t = sample();
-        t.cells[0].class = 15;
+        t.cells[0].class = 13;
         let e = decode_raw(&encode_raw(&t), &Limits::default()).unwrap_err();
         assert_eq!(e, DecodeError::Invalid("class"));
         let mut t = sample();
         t.bins[0].class = 0;
         let e = decode_raw(&encode_raw(&t), &Limits::default()).unwrap_err();
         assert_eq!(e, DecodeError::Invalid("class"));
+        let mut t = sample();
+        t.cells[0].class = SELECTED | DIMMED | 1;
+        let e = decode_raw(&encode_raw(&t), &Limits::default()).unwrap_err();
+        assert_eq!(
+            e,
+            DecodeError::Invalid("class"),
+            "selected and dimmed are not both"
+        );
     }
 
     #[test]
