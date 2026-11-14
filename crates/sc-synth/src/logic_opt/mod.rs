@@ -55,6 +55,7 @@ pub use window::{PlanStats, WindowSettings};
 
 use crate::codes::{
     SYN0201, SYN0202, SYN0203, SYN0204, SYN0205, SYN0208, SYN0209, SYN0210, SYN0211, SYN0212,
+    SYN0213,
 };
 use crate::matchlib::MatchLib;
 
@@ -403,6 +404,17 @@ pub fn logic_opt_cached(
         total.rounds += 1;
         if gain < base.round_gain {
             break;
+        }
+        if r + 1 >= base.rounds.max(1) {
+            total.diags.push(Diagnostic::new(
+                SYN0213,
+                format!(
+                    "the logic optimisation stopped at the cap of {} rounds (`logic_opt.rounds`) and the last round still gained {:.2} % of the area (the stop is below {:.2} %)",
+                    total.rounds,
+                    gain * 100.0,
+                    base.round_gain * 100.0
+                ),
+            ));
         }
     }
     top.record("and_before", total.before.ands);

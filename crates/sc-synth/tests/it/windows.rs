@@ -381,8 +381,25 @@ fn rounds_are_counted_and_end_on_the_gain() {
     };
     // The first round removes the duplicates (a gain far above 0.5), so a high threshold
     // does not end the loop after it... unless the threshold is above the gain.
-    assert_eq!(run(0.9).rounds, 1);
-    assert_eq!(run(0.0).rounds, 2);
+    let stopped = run(0.9);
+    assert_eq!(stopped.rounds, 1);
+    // The stop rule ended the loop before the cap: no warning.
+    assert!(stopped.diags.iter().all(|d| d.code().as_str() != "SYN0213"));
+    // No threshold stops the loop, so the cap of 2 does, and it says that the last round
+    // still gained.
+    let capped = run(0.0);
+    assert_eq!(capped.rounds, 2);
+    let warn: Vec<_> = capped
+        .diags
+        .iter()
+        .filter(|d| d.code().as_str() == "SYN0213")
+        .collect();
+    assert_eq!(warn.len(), 1);
+    assert!(
+        warn[0].message.contains("cap of 2 rounds"),
+        "{}",
+        warn[0].message
+    );
 }
 
 #[test]
@@ -595,6 +612,88 @@ fn the_result_of_the_pass_does_not_depend_on_the_numbering() {
         match &first {
             None => first = Some(got),
             Some(f) => assert_eq!(f, &got),
+        }
+    }
+}
+
+/// Two instances of one module over the same inputs (so every gate of the leaf exists twice in
+/// the flat body, as equal cones in two scopes), the leaf built with the given orders and the
+/// flat body numbered by layout or by logic level.
+fn two_instances(
+    spec: &[GateSpec],
+    k: usize,
+    src_order: &[usize],
+    gate_order: &[usize],
+    level: bool,
+) -> (BitIr, BModuleId) {
+    // `numbered` makes a module called "top"; it is the leaf here, and a new top has two of it.
+    let (mut ir, leaf_m) = numbered(spec, k, src_order, gate_order);
+    let top = ir.add_module("chip");
+    let mut ins = std::collections::BTreeMap::new();
+    for &s in src_order {
+        ins.insert(s, ir.add_input(top, &format!("a{s}"), 0).unwrap());
+    }
+    let pins: Vec<Lit> = src_order.iter().map(|s| ins[s]).collect();
+    for (n, name) in ["u0", "u1"].into_iter().enumerate() {
+        let (_, outs) = ir.inst(top, leaf_m, name, &pins).unwrap();
+        for (b, l) in outs.into_iter().enumerate() {
+            ir.add_output(top, &format!("y{n}"), u32::try_from(b).unwrap(), l)
+                .unwrap();
+        }
+    }
+    let plan = sc_bit::flat::FlatPlan::new(&ir, top, &sc_synth::inline::KernelPar).unwrap();
+    let flat = plan
+        .build_numbered(&sc_synth::inline::KernelPar, None, 64, level)
+        .unwrap();
+    let m = flat.modules()[0];
+    (flat, m)
+}
+
+fn mapped_area(ir: &BitIr, m: BModuleId) -> f64 {
+    let cuts = sc_synth::enumerate_priced(ir, m, 4, 8, match_lib());
+    sc_synth::cover(ir, m, &cuts, match_lib()).unwrap().area
+}
+
+#[test]
+fn two_instances_with_equal_cones_and_two_rounds_do_not_depend_on_the_numbering() {
+    let (n, k) = (700, 30);
+    let spec = dag(n, k, 80, 21);
+    let rig = Rig::new("strash");
+    let set = settings(cost(120), 0);
+    let mut first: Option<(String, f64)> = None;
+    for (level, (src, gates_order)) in [false, true, true].into_iter().zip(orders(&spec, k)) {
+        let (mut ir, m) = two_instances(&spec, k, &src, &gates_order, level);
+        let before = gates(&ir, m);
+        let r = logic_opt_planned(
+            &mut ir,
+            &rig.env(),
+            match_lib(),
+            &opts(),
+            Some(&set),
+            &|_, _| {},
+        )
+        .unwrap();
+        // The second round ran with the seams of the first inside its windows.
+        assert_eq!(r.rounds, 2);
+        assert!(r.plan.windows > 4 && r.plan.split > 0, "{:?}", r.plan);
+        assert!(gates(&ir, m) < before);
+        let got = (
+            format!("{:?} {:?} {}", r.after, r.plan, gates(&ir, m)),
+            mapped_area(&ir, m),
+        );
+        match &first {
+            None => first = Some(got),
+            Some(f) => {
+                assert_eq!(f.0, got.0, "the result of the pass");
+                // The mapper still breaks ties by node number (a follow-up of #1331), which
+                // moves the mapped area of this circuit by 0.7 %; the bound is 1.5 %.
+                assert!(
+                    (f.1 - got.1).abs() < 0.015 * f.1,
+                    "mapped area {} against {}",
+                    f.1,
+                    got.1
+                );
+            }
         }
     }
 }

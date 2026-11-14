@@ -1,0 +1,4 @@
+subject = "feat(logic_opt): rounds of windows run until the gain falls under logic_opt.round_gain; logic_opt.rounds is a cost cap (#1331)"
+date = "2026-11-14"
+text = "With logic_opt.windows on (and so in every flat run) the logic optimisation runs up to 8 rounds instead of 2, stopping when a round gains less than 0.1 % of the area. AND nodes after the optimisation and the area at the map fall (cv32e40p.default, ibex.minimal and cvfpu.full), the CPU time of the opt step rises with the number of rounds, and the sign-off check of some designs may not decide within its budget. The flow with windows off (the default hierarchical mode) is unchanged."
+stages = ["synth", "placement", "cts", "routing"]

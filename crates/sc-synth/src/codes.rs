@@ -93,6 +93,8 @@ pub const SYN0210: Code = Code::error("SYN0210");
 pub const SYN0211: Code = Code::warning("SYN0211");
 /// The result of the current script alone was refused by the checks of its own.
 pub const SYN0212: Code = Code::warning("SYN0212");
+/// The rounds of windows ended at `logic_opt.rounds` while the last round still gained.
+pub const SYN0213: Code = Code::warning("SYN0213");
 /// A divide or remainder by the constant 0 was lowered to 0.
 pub const SYN0113: Code = Code::note("SYN0113");
 /// No usable cell implements a function the synthesis needs.
@@ -569,6 +571,11 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN0212,
         summary: "the result of the current script alone was refused",
         explanation: "With `logic_opt.recipes` 2 the result of the current script alone (`first.aig`) is checked like any answer: its shape, its price and, when it reaches the gain, the self-check. It was refused here: it does not fit the job, differs from it or was not proved within the conflict budget of the self-check (`logic_opt.conflicts`). The message names the job and the reason. The job takes the answer of the whole script when that is proved, else keeps its logic. Severity: warning.",
+    },
+    CodeInfo {
+        code: SYN0213,
+        summary: "the rounds of windows ended at the cap while still gaining",
+        explanation: "With `logic_opt.windows` the logic optimisation runs rounds of windows until a round gains less than `logic_opt.round_gain` of the area before it. `logic_opt.rounds` is only a cap on the cost, and the last round before it still gained at least that much, so more rounds would have lowered the area further. The message gives the round count and the gain of the last round. Raise `logic_opt.rounds` (at most 8) to run more rounds, at the cost of the time of one more optimisation of the whole design for each. Severity: warning.",
     },
     CodeInfo {
         code: SYN0301,
