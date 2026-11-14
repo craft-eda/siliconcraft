@@ -373,7 +373,7 @@ impl Command<Ctx> for ColourCmd {
         }
         let limit = match p.limit {
             None => MAX_ROWS,
-            Some(l) if (1..=MAX_ROWS as u32).contains(&l) => l as usize,
+            Some(l) if (1..=MAX_ROWS).contains(&(l as usize)) => l as usize,
             Some(l) => {
                 return Err(Diagnostic::new(
                     INSPECT_INVALID,

@@ -160,6 +160,10 @@ pub fn matches<'a>(
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "test names are a few thousand"
+)]
 mod tests {
     use super::*;
 
