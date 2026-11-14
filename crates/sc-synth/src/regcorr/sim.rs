@@ -2,10 +2,10 @@
 //!
 //! This is the simulation that van Eijk uses to partition the signals before the fixed point
 //! (a sequential simulation of the circuit with random input vectors; two signals that differ in
-//! one step are not related [@vaneijk00, section V]) and the first step of signal correspondence
-//! of Mishchenko et al. [@mishchenko08, Fig. 3.2, `randomSimulation`]. The signals are
+//! one step are not related \[@vaneijk00, section V\]) and the first step of signal correspondence
+//! of Mishchenko et al. \[@mishchenko08, Fig. 3.2, `randomSimulation`\]. The signals are
 //! normalised by their value at a reference point so that a signal and its complement fall into
-//! one class [@vaneijk00, section III].
+//! one class \[@vaneijk00, section III\].
 //!
 //! - A column is 64 lanes (one `u64` per node) with its own random inputs; `COLUMNS` columns run
 //!   in parallel, each with a table of one word per node, so the memory of the simulation is

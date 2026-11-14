@@ -3,30 +3,30 @@
 //! The relations are the candidates of the simulation: a register is a constant, or equal to or
 //! the complement of the representative of its class. A set of relations is proved when, in the
 //! next state, every relation holds under the assumption that all of them hold in the current
-//! state [@vaneijk00, Definition 2, second condition; @mishchenko08, Fig. 3.2, with k = 1]. Each
+//! state \[@vaneijk00, Definition 2, second condition; @mishchenko08, Fig. 3.2, with k = 1\]. Each
 //! obligation is one SAT query on the combinational cone of the next-state functions with the
 //! registers replaced by their representative or constant, the speculative reduction of
-//! [@mishchenko08, section 3.2]: the assumption is the substitution, so the clauses of the
+//! \[@mishchenko08, section 3.2\]: the assumption is the substitution, so the clauses of the
 //! assumptions are never added.
 //!
 //! This is the step. The base, that the relations hold at the reference point of the reset
 //! phase, is `base.rs`; together they give the relations in every state from there on.
 //!
 //! The fixed point drops every refuted or undecided obligation and runs again, until a round
-//! drops nothing [@vaneijk00, section IV: greatest fixed point; @mishchenko08, Fig. 3.2]. A
+//! drops nothing \[@vaneijk00, section IV: greatest fixed point; @mishchenko08, Fig. 3.2\]. A
 //! round whose obligations are all proved is proved against the very set it was run on, so the
 //! set that is applied is always one that a round proved as a whole.
 //!
 //! Partitions. The paper partitions the registers for the one-frame register correspondence by
 //! structural support: each output goes to the partition of least cost, a linear mix of attraction
 //! (common variables) and repulsion (new variables), under a size limit, and every candidate of
-//! a class stays in one partition [@mishchenko08, p. 3, Fig. 3.3.1]. Ours is simpler and not the
+//! a class stays in one partition \[@mishchenko08, p. 3, Fig. 3.3.1\]. Ours is simpler and not the
 //! paper's: the obligations are packed in register order into tasks by the number of gates their
 //! cones add to the task (shared gates counted once), so obligations with common cones fall into
 //! one task and a cone is encoded once per task. Every task assumes all relations (they are
 //! substituted in its cones) and proves its own obligations, so the tasks are independent and
 //! run in parallel, one solver and one child job each. A counterexample drops every obligation
-//! of its task that it violates [@mishchenko08, p. 2: counter-examples refine the classes].
+//! of its task that it violates \[@mishchenko08, p. 2: counter-examples refine the classes\].
 //!
 //! Our own values, not the paper's: `TASK_COST`, `TASK_OBLIGATIONS` and `MAX_ROUNDS`. They bound
 //! the memory of a task and the number of rounds; a design whose tasks are many and small, or

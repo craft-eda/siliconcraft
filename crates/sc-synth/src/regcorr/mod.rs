@@ -1,8 +1,8 @@
 //! Register correspondence: constant registers and equal or opposite registers, found by
 //! simulation and proved by induction.
 //!
-//! The method is signal correspondence restricted to registers [@vaneijk00; @mishchenko08,
-//! sections 3.2 and 3.3]: random simulation forms the candidate classes (`sim.rs`), the
+//! The method is signal correspondence restricted to registers \[@vaneijk00; @mishchenko08,
+//! sections 3.2 and 3.3\]: random simulation forms the candidate classes (`sim.rs`), the
 //! classes are proved together by induction and refined to a fixed point (`induct.rs`), and
 //! the proved relations are applied: a constant register is replaced by its constant, an equal
 //! or opposite register by the representative of its class (or its complement). The gates and

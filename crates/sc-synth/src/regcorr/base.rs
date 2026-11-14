@@ -6,8 +6,8 @@
 //! start). The step of the induction (`induct.rs`) shows that a set of relations that holds in
 //! a state also holds in the next one; this base shows that the set holds at the reference
 //! point, whatever the start was. Together they give the relations in every state from step `N`
-//! on. The papers check the first frames from a designated initial state [@mishchenko08,
-//! Figure 3.2]; our designs have none, and the reset phase plays its role. The base is one
+//! on. The papers check the first frames from a designated initial state \[@mishchenko08,
+//! Figure 3.2\]; our designs have none, and the reset phase plays its role. The base is one
 //! frame (k = 1) at the reference point, reached by `N` steps.
 //!
 //! One query per relation: the cones of the registers behind the relation are unrolled `N`
