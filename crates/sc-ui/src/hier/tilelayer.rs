@@ -41,13 +41,14 @@ fn straight(c: Color32, alpha: f32) -> [f32; 4] {
     ]
 }
 
-/// What the GPU draws the layer with this frame, if it is on: the twelve hues, the selection
+/// What the GPU draws the layer with this frame, if it is on: the colour of a selected cell
+/// without a hue (`cell`, the colour the placement draws cells in), the twelve hues, the selection
 /// colour, the dimming, and the opacity of the layer.
 #[must_use]
-pub fn draw_params(h: &Hier, style: &OverlayStyle, ppp: f32) -> Option<HierDraw> {
+pub fn draw_params(h: &Hier, style: &OverlayStyle, cell: Color32, ppp: f32) -> Option<HierDraw> {
     group_name(h)?;
     let k = f32::from(h.opacity) / 60.0;
-    let mut colors = vec![[0.0; 4]];
+    let mut colors = vec![straight(cell, 1.0)];
     colors.extend(style.series.hier.iter().map(|c| straight(*c, 1.0)));
     colors.push(straight(style.selection, 1.0));
     Some(HierDraw {
@@ -270,7 +271,7 @@ mod tests {
     fn the_layer_keeps_the_hues_under_a_selection_and_dims_by_strength() {
         let style = crate::view_style::overlay_style(&egui::Context::default());
         let mut h = Hier::new("c");
-        assert!(draw_params(&h, &style, 1.0).is_none());
+        assert!(draw_params(&h, &style, Color32::WHITE, 1.0).is_none());
         h.apply(
             0.0,
             "c",
@@ -288,9 +289,10 @@ mod tests {
             },
         );
         assert_eq!(group_name(&h).as_deref(), Some("hier-abc"));
-        let d = draw_params(&h, &style, 1.0).unwrap();
-        // Nothing, the twelve hues and the selection colour: no colour of the dimmed class.
+        let d = draw_params(&h, &style, Color32::WHITE, 1.0).unwrap();
+        // The cell colour, the twelve hues and the selection colour: no colour of the dimmed class.
         assert_eq!(d.colors.len(), 14);
+        assert_eq!(d.colors[0], [1.0; 4]);
         assert!((d.dim - SELECTION_DIM).abs() < f32::EPSILON);
         assert!(d.colors[1..13].iter().all(|c| c[3] > 0.99));
     }

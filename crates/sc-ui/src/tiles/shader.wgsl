@@ -332,13 +332,14 @@ fn fs_drc(in: DrcOut) -> @location(0) vec4<f32> {
 }
 
 // The hierarchy layer: instanced cells, macros and bins. The colour of a class is RGBA8 in `runs`,
-// four to an entry, by the hue in the low four bits of the first id word (1 to 12 the hues, 13 the
-// selection colour); bit 4 marks a cell of a selected hierarchy and bit 5 one outside the
-// selection, bit 8 a macro and bit 31 a bin, whose cover is the second word. A cell is its
-// rectangle drawn at least `ext_px` pixels across, filled at the alpha `fill.x` with an outline of
-// `outline_px`; a macro has dots over that fill; a bin is its rectangle at the alpha `fill.y` times
-// its cover. A cell outside the selection keeps its hue at the strength `fill.z`; a selected cell
-// or bin has its hue at full strength and the outline of the selection colour.
+// four to an entry, by the hue in the low four bits of the first id word (0 the cell colour of the
+// placement, for a selected cell without a hue; 1 to 12 the hues; 13 the selection colour); bit 4
+// marks a cell of a selected hierarchy and bit 5 one outside the selection, bit 8 a macro and bit
+// 31 a bin, whose cover is the second word. A cell is its rectangle drawn at least `ext_px` pixels
+// across, filled at the alpha `fill.x` with an outline of `outline_px`; a macro has dots over that
+// fill; a bin is its rectangle at the alpha `fill.y` times its cover. A cell outside the selection
+// keeps its hue at the strength `fill.z`; a selected cell or bin has its hue at full strength and
+// the outline of the selection colour.
 struct HierOut {
     @builtin(position) pos: vec4<f32>,
     @location(0) uv: vec2<f32>,
@@ -379,8 +380,8 @@ fn vs_hier(
     o.kind = kind;
     o.selected = select(0u, 1u, sel);
     o.strength = select(1.0, u.fill.z, dim);
-    // A selected cell of no colour takes the selection colour.
-    var col = rule_color(select(hue, 13u, sel && hue == 0u));
+    // A selected cell of no colour keeps the cell colour of the placement (entry 0).
+    var col = rule_color(hue);
     if (bin) {
         col = vec4<f32>(col.rgb, u.fill.y * f32(ids.y) / 255.0 * o.strength);
     }
@@ -393,11 +394,12 @@ fn fs_hier(in: HierOut) -> @location(0) vec4<f32> {
     let p = in.uv * in.size_px;
     let d = min(min(p.x, in.size_px.x - p.x), min(p.y, in.size_px.y - p.y));
     // A selected cell, macro or bin (a bin that holds a selected cell): its hue at full strength
-    // with an outline of the selection colour one line wide; one smaller than four lines across is
-    // all outline, so a selection of tiny cells stands out at every zoom.
+    // with an outline of the selection colour one line wide, at most a sixth of its smaller side,
+    // so the hue always fills the cell and a cell a few pixels across is its hue alone. The full
+    // strength against the dimmed rest marks it at every zoom.
     if (in.selected == 1u) {
-        let small = min(in.size_px.x, in.size_px.y) < u.outline_px * 4.0;
-        if (small || d < u.outline_px) {
+        let ring = min(u.outline_px, min(in.size_px.x, in.size_px.y) / 6.0);
+        if (d < ring) {
             return vec4<f32>(rule_color(13u).rgb, 1.0);
         }
         var sel = vec4<f32>(in.color.rgb, 1.0);

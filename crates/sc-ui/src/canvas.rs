@@ -730,7 +730,12 @@ pub fn show(
         crate::tiles::HIER_GROUP,
         crate::hier::tilelayer::group_name(&c.hier).as_deref(),
     );
-    let hier = crate::hier::tilelayer::draw_params(&c.hier, &overlay_style, ppp as f32);
+    let hier = crate::hier::tilelayer::draw_params(
+        &c.hier,
+        &overlay_style,
+        style_for(&ctx).object(ObjectRole::Cell).stroke.color,
+        ppp as f32,
+    );
     if hier.is_some() {
         shown.push(crate::tiles::HIER_GROUP);
     }

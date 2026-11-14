@@ -409,7 +409,7 @@ impl Connected {
     }
 
     /// The time of the frame in seconds.
-    fn now(&self) -> f64 {
+    pub(crate) fn now(&self) -> f64 {
         self.clock
     }
 

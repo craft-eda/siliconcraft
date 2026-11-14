@@ -517,8 +517,8 @@ pub fn hier_instances(
 /// What the hierarchy layer is drawn with in a frame.
 #[derive(Clone, Debug, PartialEq)]
 pub struct HierDraw {
-    /// The colour of each hue (index 0 unused, 1 to 12 the hues, 13 the selection colour),
-    /// straight RGBA.
+    /// The colour of each hue (index 0 the colour of a selected cell without a hue, the colour
+    /// the placement draws cells in; 1 to 12 the hues; 13 the selection colour), straight RGBA.
     pub colors: Vec<[f32; 4]>,
     /// The strength of a cell outside the selection, 0 to 1.
     pub dim: f32,

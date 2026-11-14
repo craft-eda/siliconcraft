@@ -1413,9 +1413,16 @@ fn set_path_shown(c: &mut Connected, on: bool) {
 }
 
 pub(crate) fn connected() -> (Connected, tempfile::TempDir, sc_server::testing::Running) {
-    use sc_server::testing::{options, run_dir, start, write_checkpoint};
+    connected_with(sc_server::testing::write_checkpoint)
+}
+
+/// [`connected`] to a server of the checkpoint that `write` puts in a fresh directory.
+pub(crate) fn connected_with(
+    write: fn(&std::path::Path) -> std::path::PathBuf,
+) -> (Connected, tempfile::TempDir, sc_server::testing::Running) {
+    use sc_server::testing::{options, run_dir, start};
     let dir = tempfile::tempdir().unwrap();
-    let ck = write_checkpoint(dir.path());
+    let ck = write(dir.path());
     let run = run_dir(dir.path(), "run");
     let running = start(&options(&ck, &run));
     let repaint: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
