@@ -28,13 +28,15 @@ sc_api::knobs! {
         /// `synth.remove_unread` nor `synth.check` runs the hold step. `synth.check` proves the
         /// registers the pass replaced.
         hold_constants: bool = true, any, proposed, experimental, semantic;
-        /// Off by default: `synth.check` finds the relations again by itself and may choose other
-        /// relations than the pass did, which a flow that is checked combinationally cannot accept
-        /// (design page `register-correspondence`). Find the flops that stay at one constant and the flops that stay equal to or the
+        /// Find the flops that stay at one constant and the flops that stay equal to or the
         /// complement of another flop, by simulation and induction, and replace them
-        /// (`synth.remove_unread`, after the hold step). A flop without a reset is a candidate
-        /// too. Off: neither `synth.remove_unread` nor `synth.check` runs the step.
-        /// `synth.check` proves the flops the pass removed.
+        /// (`synth.remove_unread`, after the hold step). Each relation is proved by induction
+        /// and must also hold at the end of the reset phase (`equiv.reset_steps` steps from any
+        /// start, resets active) on the circuit as the lowering made it, so a flop that only
+        /// holds a free start is no constant. The pass records every relation it applies;
+        /// `synth.check` proves that record, with no search of its own (design page
+        /// `register-correspondence`). Off: neither `synth.remove_unread` nor `synth.check`
+        /// runs the step.
         seq_sweep: bool = false, any, proposed, experimental, semantic;
     }
 }

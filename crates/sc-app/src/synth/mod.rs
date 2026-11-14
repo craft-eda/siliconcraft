@@ -4,6 +4,7 @@ use crate::registry::Registry;
 
 mod check;
 pub(crate) mod elaborate;
+mod golden_side;
 mod inline;
 mod keep_boundary;
 mod logic_opt;

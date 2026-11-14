@@ -14,8 +14,8 @@ use sc_kernel::Env;
 use sc_sat::Budget;
 use sc_synth::inline::inline_flat;
 use sc_synth::{
-    BitRefinement, BitSubject, HoldInputs, RegisterCorrespondence, RemoveUnread, SynthKnobs,
-    run_pass,
+    BitRefinement, BitSubject, GoldBase, HoldInputs, RegisterCorrespondence, RemoveUnread,
+    SynthKnobs, run_pass,
 };
 
 use super::flat_sweep::{design, flat_top, names, same_behaviour_from};
@@ -112,6 +112,14 @@ fn run(ir: BitIr, top: BModuleId) -> Run {
 
 /// [`run`] with `equiv.reset_steps` of `steps`.
 fn run_steps(ir: BitIr, top: BModuleId, steps: u32) -> Run {
+    run_on(ir.clone(), ir, top, steps, false)
+}
+
+/// The pass on `ir` with the base asked on `gold`: the circuit before the substitutions that
+/// `ir` has (the hold step, runs before). `flat` says that both are the flat body.
+fn run_on(gold: BitIr, ir: BitIr, top: BModuleId, steps: u32, flat: bool) -> Run {
+    let occ = flat.then(sc_synth::Occurrences::new);
+    let gold = std::sync::Arc::new(GoldBase::new(gold, &inputs(steps), &[], occ).unwrap());
     let mut s = BitSubject {
         ir,
         regions: DpRegionTable::default(),
@@ -119,7 +127,7 @@ fn run_steps(ir: BitIr, top: BModuleId, steps: u32) -> Run {
         tops: vec![top],
         kept: vec![],
     };
-    let (mut pass, refinement) = RegisterCorrespondence::new(opts(), inputs(steps));
+    let (mut pass, refinement) = RegisterCorrespondence::new(opts(), gold, flat);
     run_pass(&mut env(), &mut pass, &mut s, &refinement).unwrap();
     let mut rm = RemoveUnread::default();
     run_pass(&mut env(), &mut rm, &mut s, &BitRefinement).unwrap();
@@ -323,7 +331,7 @@ fn the_flat_body_behaves_as_the_hierarchy() {
     let (flat, _) = inline_flat(&ir, top, &[]).unwrap();
     let t = flat_top(&flat);
     assert!(names(&flat, t).contains(&"u1/q".to_owned()));
-    let r = run(flat, t);
+    let r = run_on(flat.clone(), flat, t, 1, true);
     // The chain `u1/q`, `u1/p` goes (and the constants of the other registers with it); the
     // instance `u2` keeps `q` and `p`.
     let left = names(&r.s.ir, t);
@@ -370,4 +378,26 @@ fn a_class_whose_first_register_differs_still_merges_the_others() {
     let r = run(ir, m);
     assert_eq!((r.pass.merged(), r.removed), (1, 1));
     assert_eq!(names(&r.s.ir, top_of(&r.s.ir)), ["a", "c"]);
+}
+
+#[test]
+fn a_relation_that_holds_only_after_a_hold_constant_was_put_in_is_refused() {
+    // Gold: `h` resets to 0 and never loads, `x <= h`. The hold step replaces `h` by 0, so the
+    // pass sees `x <= 0` and finds `x == 0`. In gold `x` after one step is `h` of the start,
+    // which is free, so with one step of the reset phase the relation does not hold from step
+    // 1 on whatever the start was; with two steps `h` is 0 after the first.
+    let (gold, m) = module(|ir, m, [clk, rst, en, x]| {
+        let n = never(ir, m, en, x);
+        let h = dff(ir, m, "h", reset(clk, rst, x, Some(n), SetReset::Reset));
+        let q = dff(ir, m, "xr", plain(clk, h, None));
+        vec![q]
+    });
+    let (reduced, _) = module(|ir, m, [clk, _rst, _en, _x]| {
+        let q = dff(ir, m, "xr", plain(clk, Lit::FALSE, None));
+        vec![q]
+    });
+    let one = run_on(gold.clone(), reduced.clone(), m, 1, false);
+    assert_eq!((one.pass.constants(), one.removed), (0, 0));
+    let two = run_on(gold, reduced, m, 2, false);
+    assert_eq!((two.pass.constants(), two.removed), (1, 1));
 }

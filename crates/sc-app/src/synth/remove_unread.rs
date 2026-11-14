@@ -124,7 +124,8 @@ fn seq_sweep(
         local: check.local_match,
         seed: ctx.env.rng(TaskKey(3)).next_u64(),
     };
-    let (mut pass, refinement) = RegisterCorrespondence::new(opts, inputs);
+    let gold = super::golden_side::golden_side(ctx, &inputs)?;
+    let (mut pass, refinement) = RegisterCorrespondence::new(opts, gold, flat);
     run_pass(&mut ctx.env, &mut pass, subject, &refinement)?;
     let sum = |f: fn(&sc_synth::ModuleSweep) -> u32| -> u32 { pass.modules.iter().map(f).sum() };
     let out = SeqSweep {
@@ -285,7 +286,7 @@ impl Command<Ctx> for RemoveUnreadCmd {
             "Remove the registers that nothing reads from the Bit IR",
             CommandKind::Mutation,
             Stability::Experimental,
-            &["synth", "hier", "equiv.resets", "equiv.clock", "equiv.reset_steps", "check", "sat"],
+            &["synth", "hier", "equiv.resets", "equiv.clock", "equiv.reset_steps", "check", "sat", "datapath"],
             &[],
         )
         .with_description(

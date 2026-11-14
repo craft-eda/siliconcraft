@@ -780,11 +780,13 @@ mod tests {
             golden_users(&root(), &["WORD_GOLDEN"]),
             [
                 "crates/sc-app/src/equiv/frontend.rs",
-                "crates/sc-app/src/synth/check.rs"
+                "crates/sc-app/src/synth/check.rs",
+                "crates/sc-app/src/synth/golden_side.rs"
             ]
         );
         for file in [
             "crates/sc-app/src/synth/check.rs",
+            "crates/sc-app/src/synth/golden_side.rs",
             "crates/sc-app/src/equiv/frontend.rs",
         ] {
             let text = std::fs::read_to_string(root().join(file)).unwrap();

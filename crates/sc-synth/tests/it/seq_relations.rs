@@ -10,7 +10,7 @@ use sc_api::fact::FactSet;
 use sc_db::checkpoint::{CheckpointHash, read_owned, write};
 use sc_db::{Db, SectionRegistry};
 use sc_synth::inline::{build_flat, plan_flat};
-use sc_synth::{RelationKind, RelationRow, SEQ_RELATIONS, SeqRelations};
+use sc_synth::{GoldBase, RelationKind, RelationRow, SEQ_RELATIONS, SeqRelations, occurrences_of};
 
 use super::flat_sweep::{design, flat_top, names};
 
@@ -106,24 +106,27 @@ fn a_damaged_record_is_refused_and_never_panics() {
 
 #[test]
 fn the_names_of_the_flat_body_are_the_path_of_the_occurrence_and_the_name_in_its_module() {
-    // The check expands a row of a module over the occurrences of the module with the paths of
-    // the plan that built the flat body, so the names must be the ones the body has.
+    // The check expands a row of a module over the occurrences of the module with its own
+    // `occurrences_of` and `GoldBase::targets`; what it finds must be the names the flat body
+    // has, and one for each occurrence.
     let (ir, top) = design();
     let plan = plan_flat(&ir, top, &[]).unwrap();
     let flat = build_flat(&plan, None).unwrap();
+    let occ = occurrences_of(&plan, &ir);
     let flat_names = names(&flat, flat_top(&flat));
+    let inputs = sc_synth::HoldInputs::default();
+    let base = GoldBase::new(flat, &inputs, &[], Some(occ.clone())).unwrap();
     let mut seen = 0;
-    for o in 0..u32::try_from(plan.occurrences()).unwrap() {
-        let module = plan.module(o);
-        let path = plan.path(o);
-        for n in names(&ir, module) {
-            let want = if path.is_empty() {
-                n.clone()
-            } else {
-                format!("{path}/{n}")
-            };
-            assert!(flat_names.contains(&want), "{want} not in {flat_names:?}");
-            seen += 1;
+    for m in ir.modules() {
+        let module = ir.module_name(m);
+        for n in names(&ir, m) {
+            let got = base.flat_names(module, &n);
+            assert_eq!(got.len(), occ[module].len(), "{module}.{n}: {got:?}");
+            for g in got {
+                assert!(flat_names.contains(&g), "{g} not in {flat_names:?}");
+                assert!(g == n || g.ends_with(&format!("/{n}")), "{g}");
+                seen += 1;
+            }
         }
     }
     assert!(seen >= 4, "{seen}");

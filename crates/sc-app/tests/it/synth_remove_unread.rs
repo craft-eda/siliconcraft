@@ -101,7 +101,8 @@ fn contract_and_knobs() {
             "equiv.clock",
             "equiv.reset_steps",
             "check",
-            "sat"
+            "sat",
+            "datapath"
         ]
     );
     assert_eq!(m.kind, CommandKind::Mutation);

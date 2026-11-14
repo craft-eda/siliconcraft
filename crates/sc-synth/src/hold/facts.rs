@@ -30,8 +30,8 @@ pub struct HoldInputs {
     /// The steps of the reset phase (`equiv.reset_steps`): the relations of the register
     /// correspondence hold from step `reset_steps` on, the resets active in those steps.
     pub reset_steps: u32,
-    /// Set when the hold step did not run in `synth.remove_unread` (`synth.hold_constants`
-    /// off), so `synth.check` leaves it out too.
+    /// Set when `synth.hold_constants` is off in the step that reads the knobs: the pass then
+    /// did not run the hold step, and `synth.check` leaves it out too.
     pub skip_hold: bool,
     /// Test hook: `synth.check` takes the hold step as not complete, so a failing recorded
     /// relation is a dependent and not the hard error.

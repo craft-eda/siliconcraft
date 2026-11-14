@@ -1,0 +1,52 @@
+//! The golden side as `synth.check` will have it, for the pass that must ask the base of its
+//! relations there (`synth.remove_unread` with `synth.seq_sweep`). It only reads the frozen Word
+//! IR.
+
+use std::sync::Arc;
+
+use sc_api::diag::Diagnostic;
+use sc_api::knob::Knobs as _;
+use sc_kernel::Ctx;
+use sc_synth::codes::{SYN0110, SYN0532};
+use sc_synth::{DatapathKnobs, DontUse, GoldBase, HierKnobs, HoldInputs, MatchLib, golden_bit};
+use sc_word::{WORD_GOLDEN, WordIr};
+
+/// The frozen Word IR lowered with the constants of the instances propagated and, under
+/// `hier.mode = flat`, every instance copied into one module, with the models of its flops for
+/// the base of the register correspondence (`GoldBase`).
+///
+/// # Errors
+/// `SYN0532` without a frozen Word IR, `SYN0110` without a library set, the first error of the
+/// lowering, the propagation and the inline.
+pub(super) fn golden_side(ctx: &mut Ctx, inputs: &HoldInputs) -> Result<Arc<GoldBase>, Diagnostic> {
+    let snap = ctx.db.snapshot();
+    let design = &snap.design;
+    let Some(golden) = design.ext::<WordIr>(&WORD_GOLDEN) else {
+        return Err(Diagnostic::new(
+            SYN0532,
+            "the design holds no frozen Word IR: run `synth.elaborate` first",
+        ));
+    };
+    let Some(libs) = design.libs.as_deref() else {
+        return Err(Diagnostic::new(
+            SYN0110,
+            "the design holds no library set: run `lib.load` first",
+        ));
+    };
+    let first = |mut d: Vec<Diagnostic>| {
+        d.drain(..)
+            .next()
+            .unwrap_or_else(|| Diagnostic::new(SYN0110, "the golden side cannot be made"))
+    };
+    let dont_use = DontUse::from_knobs(&ctx.env.knobs).map_err(first)?;
+    let lib = MatchLib::new(libs, &dont_use).map_err(first)?;
+    let datapath = DatapathKnobs::from_values(&ctx.env.knobs)?;
+    let flat = HierKnobs::from_values(&ctx.env.knobs)?.mode == "flat";
+    let g = golden_bit(golden, design, (libs, &lib), datapath, flat, None).map_err(first)?;
+    Ok(Arc::new(GoldBase::new(
+        g.bit,
+        inputs,
+        &g.kept,
+        g.occurrences,
+    )?))
+}

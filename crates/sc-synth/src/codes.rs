@@ -350,7 +350,7 @@ pub const SYN1102: Code = Code::note("SYN1102");
 pub const SYN1103: Code = Code::error("SYN1103");
 /// Registers that the netlist lacks, proved constant or merged by `synth.check`.
 pub const SYN1104: Code = Code::note("SYN1104");
-/// A recorded relation of the register correspondence names no live flop.
+/// A recorded name of the register correspondence is no live flop.
 pub const SYN1106: Code = Code::error("SYN1106");
 /// A recorded relation joins flops of another clock or asynchronous control.
 pub const SYN1107: Code = Code::error("SYN1107");
@@ -364,6 +364,12 @@ pub const SYN1110: Code = Code::error("SYN1110");
 pub const SYN1111: Code = Code::error("SYN1111");
 /// Recorded relations not decided on the conflict budget by `synth.check`.
 pub const SYN1112: Code = Code::warning("SYN1112");
+/// A recorded relation names a module that the golden side does not sweep.
+pub const SYN1113: Code = Code::error("SYN1113");
+/// A module with recorded relations has no model of its flops.
+pub const SYN1114: Code = Code::error("SYN1114");
+/// The golden side under `hier.mode = flat` is not one module.
+pub const SYN1115: Code = Code::error("SYN1115");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -1222,8 +1228,8 @@ pub const CODES: &[CodeInfo] = &[
     },
     CodeInfo {
         code: SYN1106,
-        summary: "a recorded relation names no live flop",
-        explanation: "A relation that `synth.seq_sweep` recorded names a module, a register or a representative that the golden side does not have as a live flop: a latch, a clock gate, a missing name, a module that is a keep boundary (the pass never sweeps one) or a module with no occurrence in the flat body. The record does not belong to this design, or a step after the pass changed names. The message names the row. Severity: error.",
+        summary: "a recorded name is no live flop",
+        explanation: "A relation that `synth.seq_sweep` recorded names a register, or a representative, that the golden side does not have as a live flop: a latch, a clock gate, a missing name. The record does not belong to this design, or a step after the pass changed names. The message names the row and the name. Severity: error.",
     },
     CodeInfo {
         code: SYN1107,
@@ -1243,7 +1249,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: SYN1110,
         summary: "a recorded relation does not hold at the end of the reset phase",
-        explanation: "`synth.check` unrolled the golden side for `equiv.reset_steps` steps from a free state with the listed resets active and found a run in which the recorded relation does not hold at the end of the reset phase, while every row resolved and every claim of the hold step was proved. The relations hold from that point on or not at all, so the relation is wrong. The message names the register and the steps. Severity: error.",
+        explanation: "`synth.check` unrolled the golden side, as the lowering made it and before any substitution of the hold step or of a recorded relation, for `equiv.reset_steps` steps from a free state with the listed resets active, with nothing assumed, and found a run in which the recorded relation does not hold after those steps. The relations hold from that point on or not at all, so the relation is wrong. The message names the register and the steps. Severity: error.",
     },
     CodeInfo {
         code: SYN1111,
@@ -1254,5 +1260,20 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN1112,
         summary: "recorded relations not decided on the budget",
         explanation: "`synth.check` could not decide a recorded relation within `sat.inproc_conflicts` conflicts, or the rounds of the induction reached their cap. The relation is dropped and its register stays on the golden side, so the check ends with `SYN0530` for it: it is unproved for lack of budget, not shown wrong. Raise `sat.inproc_conflicts`. The message names the module and the count. Severity: warning.",
+    },
+    CodeInfo {
+        code: SYN1113,
+        summary: "a recorded relation names a module the golden side does not sweep",
+        explanation: "A relation that `synth.seq_sweep` recorded names a module that is not in the golden side, that is a keep boundary (the pass never sweeps one), or that has no occurrence in the flat body. The record does not belong to this design. The message names the row and the module. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN1114,
+        summary: "a module with recorded relations has no model of its flops",
+        explanation: "`synth.check` cannot build the model of the flops of a module that has recorded relations (a flop without a clock literal, or a loop through logic), so its relations can be neither unrolled nor proved. The message names the module. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN1115,
+        summary: "the golden side under flat synthesis is not one module",
+        explanation: "With `hier.mode = flat` the golden side is copied into one module and the recorded relations are resolved there. The copy has another number of modules, so no name can be resolved. The message names the row. Severity: error.",
     },
 ];

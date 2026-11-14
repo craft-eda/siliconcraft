@@ -284,21 +284,35 @@ pub fn check_golden_inlined(
     )
 }
 
-#[allow(
-    clippy::too_many_arguments,
-    reason = "check_golden_held plus the inline switch"
-)]
-#[allow(clippy::too_many_lines, reason = "the steps of one check in order")]
-fn check_golden_mode(
+/// The golden side as `synth.check` compares it before the hold step: the frozen Word IR
+/// lowered, the constants of the instances propagated (checked as in `synth.lower` when `check`
+/// is given), and under `hier.mode = flat` every instance copied into one module, with the
+/// instance paths of the occurrences of each module.
+#[derive(Debug)]
+pub struct GoldenBit {
+    /// The Bit IR.
+    pub bit: BitIr,
+    /// The modules that the lowering takes as tops.
+    pub tops: Vec<BModuleId>,
+    /// The keep boundaries that stay (none after the inline).
+    pub kept: Vec<BModuleId>,
+    /// The paths of the occurrences of each module in the flat body.
+    pub occurrences: Option<crate::regcorr::check::Occurrences>,
+}
+
+/// The body of `check_golden_mode` that makes the golden side. The register correspondence
+/// asks the base of its relations on exactly this circuit, in the pass and in the check.
+///
+/// # Errors
+/// The errors of [`lower`], of the propagation and its check, and of the inline.
+pub fn golden_bit(
     golden: &WordIr,
     design: &Design,
     (libs, lib): (&LibSet, &MatchLib),
     datapath: DatapathKnobs,
-    subject: Option<(&BitIr, &LitNets)>,
-    ((opts, unit_cost, hold, extra), flat): (HoldArgs<'_>, bool),
-    job: &Job,
-    progress: &(dyn Fn(u64, u64) + Sync),
-) -> Result<Checked, Vec<Diagnostic>> {
+    flat: bool,
+    check: Option<(&CheckOpts, &Job)>,
+) -> Result<GoldenBit, Vec<Diagnostic>> {
     // Spans named `phase` are read by the phase recorder (`phases.json`), so the cost of each
     // part of the check is measured; they cost nothing without a subscriber.
     let lower_span = tracing::info_span!("phase", name = "golden_lower").entered();
@@ -328,18 +342,20 @@ fn check_golden_mode(
         golden,
         design.ext::<crate::tops::Tops>(&crate::tops::TOPS),
     );
-    let before = lowered.bit.clone();
+    let before = check.map(|_| lowered.bit.clone());
     let tied = crate::specialise::propagate_port_constants(&mut lowered.bit, &tops, &kept)
         .map_err(|d| vec![d])?;
-    tied.verify_premises(&lowered.bit, &tops, &kept)
-        .map_err(|d| vec![d])?;
-    crate::specialise::check_propagation(
-        &tied.reference(&before).map_err(|d| vec![d])?,
-        &lowered.bit,
-        &tied,
-        opts,
-        job,
-    )?;
+    if let (Some((opts, job)), Some(before)) = (check, before) {
+        tied.verify_premises(&lowered.bit, &tops, &kept)
+            .map_err(|d| vec![d])?;
+        crate::specialise::check_propagation(
+            &tied.reference(&before).map_err(|d| vec![d])?,
+            &lowered.bit,
+            &tied,
+            opts,
+            job,
+        )?;
+    }
     drop(propagate_span);
     let inline_span = tracing::info_span!("phase", name = "golden_inline").entered();
     let mut occurrences: Option<crate::regcorr::check::Occurrences> = None;
@@ -347,28 +363,8 @@ fn check_golden_mode(
         let top = crate::inline::single_top(&tops).map_err(|d| vec![d])?;
         let plan = crate::inline::plan_flat(&lowered.bit, top, &kept).map_err(|d| vec![d])?;
         let one = crate::inline::build_flat(&plan, None).map_err(|d| vec![d])?;
-        // The paths of the occurrences of the modules that the record names, by the rule that
-        // built the flat names (`plan.path`).
-        let wanted: std::collections::BTreeSet<String> = design
-            .ext::<crate::stored::SeqRelations>(&crate::stored::SEQ_RELATIONS)
-            .map(|r| {
-                r.rows()
-                    .into_iter()
-                    .filter(|x| !x.flat)
-                    .map(|x| x.module)
-                    .collect()
-            })
-            .unwrap_or_default();
-        let mut occ = crate::regcorr::check::Occurrences::new();
-        if !wanted.is_empty() {
-            for o in 0..u32::try_from(plan.occurrences()).unwrap_or(u32::MAX) {
-                let name = lowered.bit.module_name(plan.module(o));
-                if wanted.contains(name) {
-                    occ.entry(name.to_owned()).or_default().push(plan.path(o));
-                }
-            }
-        }
-        occurrences = Some(occ);
+        // The paths of the occurrences, by the rule that built the flat names (`plan.path`).
+        occurrences = Some(crate::regcorr::check::occurrences_of(&plan, &lowered.bit));
         drop(plan);
         lowered.bit = one;
         let tops = crate::specialise::tops_in(
@@ -381,6 +377,48 @@ fn check_golden_mode(
         (tops, kept)
     };
     drop(inline_span);
+    Ok(GoldenBit {
+        bit: lowered.bit,
+        tops,
+        kept,
+        occurrences,
+    })
+}
+
+/// The lowered Bit IR of the check, named for the code below.
+struct LoweredBit {
+    bit: BitIr,
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "check_golden_held plus the inline switch"
+)]
+#[allow(clippy::too_many_lines, reason = "the steps of one check in order")]
+fn check_golden_mode(
+    golden: &WordIr,
+    design: &Design,
+    (libs, lib): (&LibSet, &MatchLib),
+    datapath: DatapathKnobs,
+    subject: Option<(&BitIr, &LitNets)>,
+    ((opts, unit_cost, hold, extra), flat): (HoldArgs<'_>, bool),
+    job: &Job,
+    progress: &(dyn Fn(u64, u64) + Sync),
+) -> Result<Checked, Vec<Diagnostic>> {
+    let GoldenBit {
+        bit,
+        tops,
+        kept,
+        occurrences,
+    } = golden_bit(
+        golden,
+        design,
+        (libs, lib),
+        datapath,
+        flat,
+        Some((opts, job)),
+    )?;
+    let lowered = LoweredBit { bit };
     let hints_span = tracing::info_span!("phase", name = "golden_hints").entered();
     let hints = subject.map(|(s, t)| golden_hints(&lowered.bit, s, t));
     drop(hints_span);

@@ -60,11 +60,10 @@ use sc_bit::{BModuleId, BitIr, Lit, NodeId};
 use sc_check::CheckOpts;
 use sc_kernel::{Env, Job, try_map, try_map_costed};
 
-use self::base::BaseCtx;
+use self::base::{GoldBase, Status, Want};
 use self::induct::Rel;
 use self::model::Model;
 use crate::codes::{SYN1101, SYN1102, SYN1103};
-use crate::hold::{Facts, HoldInputs};
 use crate::runner::{Mismatch, Pass, Refinement};
 use crate::stored::{RelationKind, RelationRow};
 use crate::sweep::BitSubject;
@@ -146,6 +145,70 @@ pub(crate) struct Scope {
 /// (our own value; a retry proves only the new relations, see `induct::fixed_point`).
 const RETRIES: u32 = 64;
 
+/// The candidates of `rel` (not frozen) that do not hold at the reference point on the golden
+/// side before any substitution, and those that are not decided (`base.rs`): the registers are
+/// found there by name, in every occurrence of the module under `hier.mode = flat`. A name the
+/// golden side does not have counts as failing.
+fn gold_base(
+    (gold, flat): (&GoldBase, bool),
+    (ir, m, model): (&BitIr, BModuleId, &Model),
+    rel: &[Rel],
+    frozen: &[bool],
+    budget: sc_sat::Budget,
+    job: &Job,
+) -> Result<(Vec<u32>, Vec<u32>), Diagnostic> {
+    let module = ir.module_name(m);
+    let name = |r: u32| ir.leaf_label(model.regs[r as usize].id).map(|l| l.0);
+    let mut rows: Vec<(BModuleId, NodeId, Want)> = Vec::new();
+    let mut of_row: Vec<u32> = Vec::new();
+    let mut failed: Vec<u32> = Vec::new();
+    for (r, x) in rel.iter().enumerate() {
+        if *x == Rel::Keep || frozen[r] {
+            continue;
+        }
+        let r = u32::try_from(r).unwrap_or(u32::MAX);
+        let rep = match *x {
+            Rel::Eq { rep, .. } => name(rep),
+            _ => Some(""),
+        };
+        let (Some(reg), Some(rep)) = (name(r), rep) else {
+            failed.push(r);
+            continue;
+        };
+        match gold.targets(module, flat, reg, rep) {
+            Err(_) => failed.push(r),
+            Ok(ts) => {
+                for (gm, node, repn) in ts {
+                    let want = match (*x, repn) {
+                        (Rel::Const(v), _) => Want::Const(v),
+                        (Rel::Eq { inv, .. }, Some(q)) => Want::Eq { rep: q, inv },
+                        _ => {
+                            failed.push(r);
+                            continue;
+                        }
+                    };
+                    rows.push((gm, node, want));
+                    of_row.push(r);
+                }
+            }
+        }
+    }
+    let mut undecided: Vec<u32> = Vec::new();
+    for (r, st) in of_row.iter().zip(gold.failing(&rows, budget, job)?) {
+        match st {
+            Status::Holds => {}
+            Status::Fails | Status::NoModel => failed.push(*r),
+            Status::Undecided => undecided.push(*r),
+        }
+    }
+    failed.sort_unstable();
+    failed.dedup();
+    undecided.sort_unstable();
+    undecided.dedup();
+    undecided.retain(|r| failed.binary_search(r).is_err());
+    Ok((failed, undecided))
+}
+
 /// Finds and proves the relations of module `m`.
 ///
 /// # Errors
@@ -159,7 +222,7 @@ pub(crate) fn analyse(
     m: BModuleId,
     opts: &CheckOpts,
     scope: &Scope,
-    (facts, inputs): (&Facts, &HoldInputs),
+    (gold, flat): (&GoldBase, bool),
     job: &Job,
 ) -> Result<Option<Analysis>, Diagnostic> {
     let Some(model) = Model::new(ir, m) else {
@@ -169,7 +232,6 @@ pub(crate) fn analyse(
     if nr == 0 {
         return Ok(None);
     }
-    let base = BaseCtx::new(inputs, facts, ir, m, &model);
     let live = |r: usize| !scope.unread.contains(&model.regs[r].id);
     let seed = mix(opts.seed ^ mix(u64::from(m.raw()) + 1));
     let cand = sim::candidates(&model, seed);
@@ -232,7 +294,14 @@ pub(crate) fn analyse(
     for attempt in 0..RETRIES {
         // The relations that are not proved yet must first hold at the reference point.
         let before = rel.clone();
-        let (failed, undecided) = base::failing(&model, &rel, &frozen, &base, opts.budget, job)?;
+        let (failed, undecided) = gold_base(
+            (gold, flat),
+            (ir, m, &model),
+            &rel,
+            &frozen,
+            opts.budget,
+            job,
+        )?;
         total.refuted += u32::try_from(failed.len()).unwrap_or(u32::MAX);
         total.undecided += u32::try_from(undecided.len()).unwrap_or(u32::MAX);
         for r in failed.iter().chain(&undecided) {
@@ -361,7 +430,8 @@ fn reg_name(ir: &BitIr, id: NodeId) -> Result<String, Diagnostic> {
 #[derive(Debug)]
 pub struct RegisterCorrespondence {
     opts: CheckOpts,
-    inputs: HoldInputs,
+    gold: Arc<GoldBase>,
+    flat: bool,
     record: Record,
     /// The relations of the last run by name, sorted by module and register.
     rows: Vec<Row>,
@@ -371,15 +441,20 @@ pub struct RegisterCorrespondence {
 
 impl RegisterCorrespondence {
     /// The pass and its refinement. `opts.budget` is the conflict budget of one solver call;
-    /// `inputs` carry the reset ports and `reset_steps`, the reference point of the proof
-    /// (`base.rs`).
+    /// `gold` is the golden side before any substitution, on which the base of every relation
+    /// is asked (`base.rs`); `flat` says that the module of the run is the flat body.
     #[must_use]
-    pub fn new(opts: CheckOpts, inputs: HoldInputs) -> (RegisterCorrespondence, SeqRefinement) {
+    pub fn new(
+        opts: CheckOpts,
+        gold: Arc<GoldBase>,
+        flat: bool,
+    ) -> (RegisterCorrespondence, SeqRefinement) {
         let record: Record = Arc::new(Mutex::new(Vec::new()));
         (
             RegisterCorrespondence {
                 opts,
-                inputs: inputs.clone(),
+                gold: gold.clone(),
+                flat,
                 record: record.clone(),
                 rows: Vec::new(),
                 modules: Vec::new(),
@@ -387,7 +462,8 @@ impl RegisterCorrespondence {
             SeqRefinement {
                 record,
                 opts,
-                inputs,
+                gold,
+                flat,
             },
         )
     }
@@ -505,7 +581,6 @@ impl Pass<BitSubject> for RegisterCorrespondence {
         let scope = Scope {
             unread: unread_regs(ir, &mods),
         };
-        let facts = Facts::compute(ir, &self.inputs, &subject.kept);
         let cost: Vec<u64> = mods.iter().map(|&m| ir.nodes_of(m).len() as u64).collect();
         let items: Vec<(BModuleId, u64)> = mods.iter().copied().zip(cost).collect();
         let job = &env.job;
@@ -514,7 +589,7 @@ impl Pass<BitSubject> for RegisterCorrespondence {
             |x| x.1,
             |_, &(m, _)| {
                 let child = job.child(None);
-                analyse(ir, m, &self.opts, &scope, (&facts, &self.inputs), &child)
+                analyse(ir, m, &self.opts, &scope, (&self.gold, self.flat), &child)
             },
         )?;
         let mut sets: Vec<(BModuleId, ModuleSet)> = Vec::new();
@@ -567,7 +642,8 @@ impl Pass<BitSubject> for RegisterCorrespondence {
 pub struct SeqRefinement {
     record: Record,
     opts: CheckOpts,
-    inputs: HoldInputs,
+    gold: Arc<GoldBase>,
+    flat: bool,
 }
 
 /// The relations of `set` as a table over the registers of `model`, or the first ID that is
@@ -607,7 +683,6 @@ impl Refinement<BitSubject> for SeqRefinement {
             };
         }
         let job = &env.job;
-        let facts = Facts::compute(&before.ir, &self.inputs, &before.kept);
         let verdicts = try_map(&sets, |_, (m, set)| {
             let Some(model) = Model::new(&before.ir, *m) else {
                 return Ok(Err("the module has no model".to_owned()));
@@ -617,10 +692,15 @@ impl Refinement<BitSubject> for SeqRefinement {
                 Err(id) => return Ok(Err(format!("{id} is not a flop of the module"))),
             };
             let child = job.child(None);
-            let ctx = BaseCtx::new(&self.inputs, &facts, &before.ir, *m, &model);
             let none = vec![false; rel.len()];
-            let (failed, undecided) =
-                base::failing(&model, &rel, &none, &ctx, self.opts.budget, &child)?;
+            let (failed, undecided) = gold_base(
+                (&self.gold, self.flat),
+                (&before.ir, *m, &model),
+                &rel,
+                &none,
+                self.opts.budget,
+                &child,
+            )?;
             if let Some(&r) = failed.first().or(undecided.first()) {
                 return Ok(Err(format!(
                     "module {}: register {} does not hold at the reference point",

@@ -37,8 +37,8 @@ pub mod tops;
 pub mod word;
 
 pub use check::{
-    Checked, check_golden, check_golden_held, check_golden_hooked, check_golden_inlined,
-    check_golden_units, check_golden_with,
+    Checked, GoldenBit, check_golden, check_golden_held, check_golden_hooked, check_golden_inlined,
+    check_golden_units, check_golden_with, golden_bit,
 };
 pub use codes::CODES;
 pub use controls::{
@@ -77,6 +77,8 @@ pub use matchlib::{
     tie_cell, tie_output, usable,
 };
 pub use narrow::{NarrowCounts, NarrowDivisions, narrow_divisions};
+pub use regcorr::base::GoldBase;
+pub use regcorr::check::{Occurrences, occurrences_of};
 pub use regcorr::{ModuleSweep, RegisterCorrespondence, SeqRefinement};
 pub use runner::{Mismatch, Pass, PassReport, Refinement, Subject, run_pass};
 pub use specialise::{

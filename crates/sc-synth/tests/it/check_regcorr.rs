@@ -15,7 +15,7 @@ use sc_synth::map::units::UNIT_COST;
 use std::sync::Arc;
 
 use sc_synth::{
-    BitRefinement, BitSubject, Checked, DatapathKnobs, HoldInputs, LowerOpts, MapOpts,
+    BitRefinement, BitSubject, Checked, DatapathKnobs, GoldBase, HoldInputs, LowerOpts, MapOpts,
     RegisterCorrespondence, RelationKind, RelationRow, RemoveUnread, SeqRelations, SynthKnobs,
     check_golden_hooked, lower, map_design, propagate_port_constants, run_pass,
 };
@@ -115,6 +115,8 @@ fn mapped(ir: &WordIr, stages: usize, steps: u32) -> (Db, u32, SeqRelations) {
 fn mapped_with(ir: &WordIr, stages: usize, inputs: &HoldInputs) -> (Db, u32, SeqRelations) {
     let mut l = lower(ir, libs(), match_lib(), &LowerOpts::default()).unwrap();
     propagate_port_constants(&mut l.bit, &[], &[]).unwrap();
+    // The golden side as lowered, before any run of the pass.
+    let gold = Arc::new(GoldBase::new(l.bit.clone(), inputs, &[], None).unwrap());
     let mut s = BitSubject {
         ir: l.bit,
         regions: DpRegionTable::default(),
@@ -130,7 +132,8 @@ fn mapped_with(ir: &WordIr, stages: usize, inputs: &HoldInputs) -> (Db, u32, Seq
     let mut proved = 0;
     let mut record = SeqRelations::default();
     for _ in 0..stages {
-        let (mut pass, refinement) = RegisterCorrespondence::new(opts(200_000), inputs.clone());
+        let (mut pass, refinement) =
+            RegisterCorrespondence::new(opts(200_000), gold.clone(), false);
         run_pass(&mut env, &mut pass, &mut s, &refinement).unwrap_or_else(|d| panic!("{d:#?}"));
         proved += pass.constants() + pass.merged();
         record = record.appended(&pass.rows(record.next_run(), false));
@@ -416,7 +419,7 @@ fn a_row_that_names_no_live_flop_is_unresolved() {
     let mut r = row(0, "b", RelationKind::Equal, "a");
     r.module = "elsewhere".to_owned();
     let errs = check(&ir, recorded(&mut db, record_of(&[r])), 1).unwrap_err();
-    assert!(codes(&errs).contains(&"SYN1106".to_owned()), "{errs:?}");
+    assert!(codes(&errs).contains(&"SYN1113".to_owned()), "{errs:?}");
 }
 
 /// `top(clk, en, x)`: a latch `l` and a register `a` that load `x`.
@@ -592,4 +595,153 @@ fn a_dependent_is_dropped_and_the_relation_that_needed_it_is_proved_again() {
     // With every claim of the hold step proved the same relation is the hard error.
     let errs = check_with(&golden, &db, &dependent_inputs()).unwrap_err();
     assert!(codes(&errs).contains(&"SYN1111".to_owned()), "{errs:?}");
+}
+
+#[test]
+fn a_later_run_does_not_apply_what_only_the_reduced_circuit_has() {
+    // Two runs at one step of the reset phase. Run 0 merges `b` into `!a`; run 1 sees
+    // `r <= a ^ !a`, which is 1 in every step of the reduced circuit. In gold `r` at step 1 is
+    // `a0 ^ b0`, which is free, so the relation does not hold from step 1 on whatever the start
+    // was and the pass must not apply it.
+    let ir = two_stage_ir();
+    let (_, proved, record) = mapped(&ir, 2, 1);
+    assert_eq!(proved, 1, "{:?}", record.rows());
+    assert!(record.rows().iter().all(|r| r.register != "r"));
+}
+
+/// `top(clk, x)`: `a <= x`, `b <= !x`, `c <= x`; outputs `oa`, `ob`, `oc`.
+fn mixed_chain_ir() -> WordIr {
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top").unwrap();
+    let input = |ir: &mut WordIr, name: &str| {
+        let op = ir
+            .add_op(m, OpSpec::Input { name, width: 1 }, None, None)
+            .unwrap();
+        value(ir, op)
+    };
+    let (clk, x) = (input(&mut ir, "clk"), input(&mut ir, "x"));
+    let one = {
+        let bits = Bits::from_u64(1, 1).unwrap();
+        let op = ir.add_op(m, OpSpec::Const(&bits), None, None).unwrap();
+        value(&ir, op)
+    };
+    let nx = {
+        let op = ir
+            .add_op(
+                m,
+                OpSpec::Nary {
+                    kind: OpKind::Xor,
+                    args: &[x, one],
+                },
+                None,
+                None,
+            )
+            .unwrap();
+        value(&ir, op)
+    };
+    let mut outs = Vec::new();
+    for (name, d) in [("a", x), ("b", nx), ("c", x)] {
+        let op = ir
+            .add_op(
+                m,
+                OpSpec::Reg {
+                    name,
+                    clk,
+                    d,
+                    en: None,
+                    reset: None,
+                },
+                None,
+                None,
+            )
+            .unwrap();
+        outs.push((format!("o{name}"), value(&ir, op)));
+    }
+    for (name, v) in &outs {
+        ir.add_op(m, OpSpec::Output { name, value: *v }, None, None)
+            .unwrap();
+    }
+    ir
+}
+
+#[test]
+fn a_chain_of_complements_across_two_runs_keeps_its_parity() {
+    // `c` is `!b` in the first run and `b` is `!a` in the second: `c` is `a`, not `!a`. The
+    // netlist keeps `a` only (the pass applied `b = !a` and `c = a`).
+    let ir = mixed_chain_ir();
+    let (db, proved, _) = mapped(&ir, 1, 1);
+    assert_eq!(proved, 2);
+    let rows = [
+        row(0, "c", RelationKind::Complement, "b"),
+        row(1, "b", RelationKind::Complement, "a"),
+    ];
+    let mut db = db;
+    let c = check(&ir, recorded(&mut db, record_of(&rows)), 1).unwrap_or_else(|d| panic!("{d:#?}"));
+    assert_eq!(c.held, 2);
+}
+
+/// `top(clk, x)`: `p <= x`, `q <= p`, `r <= 0`; outputs `oq`, `or`.
+fn undecided_row_ir() -> WordIr {
+    let mut ir = WordIr::new();
+    let m = ir.add_module("top").unwrap();
+    let input = |ir: &mut WordIr, name: &str| {
+        let op = ir
+            .add_op(m, OpSpec::Input { name, width: 1 }, None, None)
+            .unwrap();
+        value(ir, op)
+    };
+    let (clk, x) = (input(&mut ir, "clk"), input(&mut ir, "x"));
+    let zero = {
+        let bits = Bits::from_u64(1, 0).unwrap();
+        let op = ir.add_op(m, OpSpec::Const(&bits), None, None).unwrap();
+        value(&ir, op)
+    };
+    let reg = |ir: &mut WordIr, name: &str, d| {
+        let op = ir
+            .add_op(
+                m,
+                OpSpec::Reg {
+                    name,
+                    clk,
+                    d,
+                    en: None,
+                    reset: None,
+                },
+                None,
+                None,
+            )
+            .unwrap();
+        value(ir, op)
+    };
+    let p = reg(&mut ir, "p", x);
+    let q = reg(&mut ir, "q", p);
+    let r = reg(&mut ir, "r", zero);
+    for (name, v) in [("oq", q), ("or", r)] {
+        ir.add_op(m, OpSpec::Output { name, value: v }, None, None)
+            .unwrap();
+    }
+    ir
+}
+
+#[test]
+fn a_row_that_is_not_proved_is_never_assumed_for_another() {
+    // `p` is not 0 (it loads `x`), and `q == r` holds in gold only if `p` is 0 at the step
+    // before. A set that put `p := 0` in before it asked the base of `q == r` would accept it.
+    // Neither row holds on the golden side as it is, so both are refused.
+    let ir = undecided_row_ir();
+    let (db, _, _) = mapped(&ir, 0, 1);
+    let rows = [
+        row(0, "p", RelationKind::Zero, ""),
+        row(1, "q", RelationKind::Equal, "r"),
+    ];
+    let mut db = db;
+    let errs = check(&ir, recorded(&mut db, record_of(&rows)), 1).unwrap_err();
+    let bad: Vec<&str> = errs
+        .iter()
+        .filter(|d| d.code().as_str() == "SYN1110")
+        .map(|d| d.message.as_str())
+        .collect();
+    assert_eq!(bad.len(), 2, "{errs:?}");
+    assert!(bad.iter().any(|m| m.contains("top.p")), "{bad:?}");
+    assert!(bad.iter().any(|m| m.contains("top.q")), "{bad:?}");
 }

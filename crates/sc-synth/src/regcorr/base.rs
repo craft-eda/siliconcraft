@@ -11,21 +11,31 @@
 //! frame (k = 1) at the reference point, reached by `N` steps.
 //!
 //! One query per relation: the cones of the registers behind the relation are unrolled `N`
-//! steps from free register variables (a register of the first step that nothing in the cone
-//! reads is not made), the listed resets are constants in every step, other inputs are fresh
-//! in every step, and the relation is violated at step `N`. A relation that is not violated in
-//! any run is proved. With `N = 0` the state is the free start itself, so every relation fails.
+//! steps from free register variables, the listed resets are constants in every step, other
+//! inputs are fresh in every step, and the relation is violated at step `N`. A relation that is
+//! not violated in any run is proved. With `N = 0` the state is the free start itself, so every
+//! relation fails.
+//!
+//! Nothing is assumed and nothing is substituted: the base is asked on the golden side as the
+//! lowering made it (`GoldBase`), before the hold step, before any relation of any run and
+//! before any inline of the pass. A relation that holds only in a circuit where an earlier
+//! relation or hold constant has been put in from the first step (`r <= a ^ ~a` after `b` was
+//! merged into `~a`, `x <= 0` after `h` was replaced by its reset value) does not hold from
+//! step `N` on in gold and is refused. The pass and the check ask the same question.
 //!
 //! Parallel: the relations are cut into tasks by the cost of their cones as in `induct.rs`
-//! (`induct::tasks`), one solver and one child job each. Memory: threads times one task, whose
-//! size is `N` times the cones of its relations.
+//! (`induct::tasks`), one solver and one child job each; the models of the modules are made in
+//! parallel by `GoldBase::new`. Memory: threads times one task, whose size is `N` times the
+//! cones of its relations, plus the models of all modules of the golden side.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use sc_api::diag::Diagnostic;
-use sc_kernel::{Job, try_map_costed};
+use sc_bit::{BModuleId, BitIr, NodeId};
+use sc_kernel::{Job, try_map, try_map_costed};
 use sc_sat::{BatSolver, Budget, Lit as SLit, SatResult, SatSolver};
 
+use super::check::Occurrences;
 use super::induct::{Rel, roots_of, tasks};
 use super::model::{Kind, Ll, Model};
 
@@ -37,11 +47,6 @@ pub(super) struct BaseCtx {
     pub steps: u32,
     /// The local input nodes with the value they have while their reset is active.
     pub forced: Vec<(u32, bool)>,
-    /// Relations of earlier runs of the pass, taken as true in every step of the unrolling: a
-    /// run proves its relations on the circuit that the runs before it left, so the check
-    /// asks the base of a run the same way. Indexed by register, `Keep` for none; empty for
-    /// none at all. A relation here names a root that has no relation of its own.
-    pub sub: Vec<Rel>,
 }
 
 impl BaseCtx {
@@ -69,25 +74,12 @@ impl BaseCtx {
         BaseCtx {
             steps: spec.reset_steps,
             forced,
-            sub: Vec::new(),
         }
     }
 }
 
 /// The registers (indices) of the relations whose base fails, and those that were not decided.
 pub(super) type Verdicts = (Vec<u32>, Vec<u32>);
-
-impl BaseCtx {
-    /// The register whose value stands for register `r` (with the complement), or the
-    /// constant: `r` itself without a relation of an earlier run.
-    fn canon(&self, r: u32) -> (Option<u32>, bool, bool) {
-        match self.sub.get(r as usize).copied().unwrap_or(Rel::Keep) {
-            Rel::Keep => (Some(r), false, false),
-            Rel::Const(v) => (None, v, false),
-            Rel::Eq { rep, inv } => (Some(rep), false, inv),
-        }
-    }
-}
 
 /// The registers that a step of the next-state function of `r` reads, `r` included (the hold of
 /// the enable reads the register itself).
@@ -120,7 +112,6 @@ struct Unroll<'a> {
     s: BatSolver,
     tru: SLit,
     forced: HashMap<u32, bool>,
-    ctx: &'a BaseCtx,
     /// The literal of every gate and free source of each frame, made on demand.
     vals: Vec<HashMap<u32, SLit>>,
     /// The literal of each needed register at each step.
@@ -128,7 +119,7 @@ struct Unroll<'a> {
 }
 
 impl<'a> Unroll<'a> {
-    fn new(m: &'a Model, ctx: &'a BaseCtx) -> Unroll<'a> {
+    fn new(m: &'a Model, ctx: &BaseCtx) -> Unroll<'a> {
         let mut s = BatSolver::new();
         let v = s.new_var();
         let tru = SLit::pos(v);
@@ -139,7 +130,6 @@ impl<'a> Unroll<'a> {
             s,
             tru,
             forced: ctx.forced.iter().copied().collect(),
-            ctx,
             vals: vec![HashMap::new(); frames],
             regs: vec![HashMap::new(); frames],
         }
@@ -193,25 +183,12 @@ impl<'a> Unroll<'a> {
         l
     }
 
-    /// The literal of register `r` at step `t`, through the relations of earlier runs.
+    /// The literal of register `r` at step `t`.
     fn reg_lit(&mut self, t: usize, r: u32) -> SLit {
-        let (root, v, inv) = self.ctx.canon(r);
-        match root {
-            None => {
-                if v {
-                    self.tru
-                } else {
-                    !self.tru
-                }
-            }
-            Some(q) => {
-                let l = match self.regs[t].get(&q) {
-                    Some(&l) => l,
-                    // Not needed by construction; a free value is the safe side.
-                    None => self.fresh(),
-                };
-                if inv { !l } else { l }
-            }
+        match self.regs[t].get(&r) {
+            Some(&l) => l,
+            // Not needed by construction; a free value is the safe side.
+            None => self.fresh(),
         }
     }
 
@@ -297,9 +274,9 @@ fn run_task(
     // The registers needed at each step, from the last back.
     let mut need: Vec<Vec<u32>> = vec![Vec::new(); n + 1];
     for &r in obligations {
-        need[n].extend(ctx.canon(r).0);
+        need[n].push(r);
         if let Rel::Eq { rep, .. } = rel[r as usize] {
-            need[n].extend(ctx.canon(rep).0);
+            need[n].push(rep);
         }
     }
     need[n].sort_unstable();
@@ -312,7 +289,7 @@ fn run_task(
                 .entry(r)
                 .or_insert_with(|| cone_regs(m, r as usize))
                 .clone();
-            prev.extend(c.into_iter().filter_map(|q| ctx.canon(q).0));
+            prev.extend(c);
         }
         prev.sort_unstable();
         prev.dedup();
@@ -409,4 +386,329 @@ pub(super) fn failing(
     failed.sort_unstable();
     undecided.sort_unstable();
     Ok((failed, undecided))
+}
+
+/// What a recorded relation says about a golden register.
+#[derive(Clone, Debug)]
+pub(crate) enum Want {
+    /// The register is this constant.
+    Const(bool),
+    /// The register equals `rep`, complemented when `inv`.
+    Eq {
+        /// The representative.
+        rep: NodeId,
+        /// Whether the register is the complement.
+        inv: bool,
+    },
+}
+
+/// The verdict of the base for one relation.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Status {
+    /// Holds at the reference point whatever the start.
+    Holds,
+    /// Does not hold in some run.
+    Fails,
+    /// Not decided within the conflict budget.
+    Undecided,
+    /// The module has no model of its flops, or the register is no flop of it.
+    NoModel,
+}
+
+/// One module of the golden side: its model and the base context.
+struct ModBase {
+    model: Option<Model>,
+    ctx: BaseCtx,
+}
+
+/// The golden side as the lowering made it: the Bit IR before the hold step, before any relation
+/// and before any removal, on which the base of every relation is asked (module doc). The
+/// names of its flops are the keys of the record.
+pub struct GoldBase {
+    ir: BitIr,
+    modules: BTreeMap<String, BModuleId>,
+    names: HashMap<u32, BTreeMap<String, NodeId>>,
+    per: HashMap<u32, ModBase>,
+    occ: Option<Occurrences>,
+    flat_module: Option<BModuleId>,
+    kept: Vec<BModuleId>,
+}
+
+impl std::fmt::Debug for GoldBase {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GoldBase")
+            .field("modules", &self.modules.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl GoldBase {
+    /// The base of `ir`. `occ` are the occurrences of the modules in the flat body when `ir` is
+    /// one (`hier.mode = flat`), `kept` the keep boundaries (never swept).
+    ///
+    /// # Errors
+    /// The errors of the job.
+    pub fn new(
+        ir: BitIr,
+        inputs: &crate::hold::HoldInputs,
+        kept: &[BModuleId],
+        occ: Option<Occurrences>,
+    ) -> Result<GoldBase, Diagnostic> {
+        let facts = crate::hold::facts::Facts::compute(&ir, inputs, kept);
+        let mods = ir.modules();
+        let flat_module = (occ.is_some() && mods.len() == 1).then(|| mods[0]);
+        let built = try_map(&mods, |_, &m| {
+            let mut names = BTreeMap::new();
+            for n in ir.nodes_of(m) {
+                if ir.is_alive(n)
+                    && ir.node_kind(n) == sc_bit::NodeKind::Dff
+                    && let Some((name, _)) = ir.leaf_label(n)
+                {
+                    names.insert(name.to_owned(), n);
+                }
+            }
+            let model = Model::new(&ir, m);
+            let ctx = model.as_ref().map_or_else(BaseCtx::default, |x| {
+                BaseCtx::new(inputs, &facts, &ir, m, x)
+            });
+            Ok((names, ModBase { model, ctx }))
+        })?;
+        let mut names = HashMap::new();
+        let mut per = HashMap::new();
+        for (&m, (n, b)) in mods.iter().zip(built) {
+            names.insert(m.raw(), n);
+            per.insert(m.raw(), b);
+        }
+        let modules = mods
+            .iter()
+            .map(|&m| (ir.module_name(m).to_owned(), m))
+            .collect();
+        Ok(GoldBase {
+            ir,
+            modules,
+            names,
+            per,
+            occ,
+            flat_module,
+            kept: kept.to_vec(),
+        })
+    }
+
+    /// The golden Bit IR before any substitution.
+    pub(crate) fn ir(&self) -> &BitIr {
+        &self.ir
+    }
+
+    /// The flop `name` of module `m`.
+    pub(crate) fn flop(&self, m: BModuleId, name: &str) -> Option<NodeId> {
+        self.names.get(&m.raw())?.get(name).copied()
+    }
+
+    /// The flat names that the register `reg` of module `module` has on the golden side, one
+    /// for each occurrence (a test hook for the expansion of the check).
+    #[must_use]
+    pub fn flat_names(&self, module: &str, reg: &str) -> Vec<String> {
+        self.targets(module, false, reg, "")
+            .map(|ts| {
+                ts.into_iter()
+                    .filter_map(|(m, n, _)| {
+                        let _ = m;
+                        self.ir.leaf_label(n).map(|l| l.0.to_owned())
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// The golden modules and registers that a recorded name stands for: one for a module of a
+    /// design kept as it is, one for each occurrence in the flat body. A row of the flat body
+    /// (`flat`) holds flat names. Each target is (module, register, representative) with the
+    /// names resolved to flops; the text names what fails.
+    ///
+    /// # Errors
+    /// What `synth.check` reports, as `(kind, text)`: `Place` for a module the golden side does
+    /// not sweep or does not have, `Flat` when the flat body is not one module, `Name` for a
+    /// name that is no live flop.
+    #[allow(clippy::type_complexity, reason = "one tuple of the three names")]
+    pub(crate) fn targets(
+        &self,
+        module: &str,
+        flat_row: bool,
+        reg: &str,
+        rep: &str,
+    ) -> Result<Vec<(BModuleId, NodeId, Option<NodeId>)>, (Miss, String)> {
+        let mut spots: Vec<(BModuleId, String, String)> = Vec::new();
+        let join = |p: &str, n: &str| {
+            if p.is_empty() || n.is_empty() {
+                n.to_owned()
+            } else {
+                format!("{p}/{n}")
+            }
+        };
+        match &self.occ {
+            Some(occ) => {
+                let Some(m) = self.flat_module else {
+                    return Err((
+                        Miss::Flat,
+                        "the golden side is not one flat module".to_owned(),
+                    ));
+                };
+                if flat_row {
+                    spots.push((m, reg.to_owned(), rep.to_owned()));
+                } else {
+                    match occ.get(module) {
+                        Some(paths) if !paths.is_empty() => {
+                            for p in paths {
+                                spots.push((m, join(p, reg), join(p, rep)));
+                            }
+                        }
+                        _ => {
+                            return Err((
+                                Miss::Place,
+                                format!("module {module} has no occurrence in the flat body"),
+                            ));
+                        }
+                    }
+                }
+            }
+            None => match self.modules.get(module) {
+                Some(&m) if !self.kept.contains(&m) => {
+                    spots.push((m, reg.to_owned(), rep.to_owned()));
+                }
+                Some(_) => {
+                    return Err((
+                        Miss::Place,
+                        format!("module {module} is a keep boundary, which the pass never sweeps"),
+                    ));
+                }
+                None => {
+                    return Err((
+                        Miss::Place,
+                        format!("module {module} is not in the golden side"),
+                    ));
+                }
+            },
+        }
+        let mut out = Vec::with_capacity(spots.len());
+        for (m, r, q) in spots {
+            let Some(node) = self.flop(m, &r) else {
+                return Err((Miss::Name, format!("{r} is no live flop")));
+            };
+            let rep = if q.is_empty() {
+                None
+            } else {
+                match self.flop(m, &q) {
+                    Some(n) => Some(n),
+                    None => {
+                        return Err((
+                            Miss::Name,
+                            format!("the representative {q} is no live flop"),
+                        ));
+                    }
+                }
+            };
+            out.push((m, node, rep));
+        }
+        Ok(out)
+    }
+
+    /// The base of each relation `(module, register, relation)` on the golden side: one status
+    /// each, in the order given. Modules are proved in parallel.
+    ///
+    /// # Errors
+    /// The errors of the job.
+    pub(crate) fn failing(
+        &self,
+        rows: &[(BModuleId, NodeId, Want)],
+        budget: Budget,
+        job: &Job,
+    ) -> Result<Vec<Status>, Diagnostic> {
+        let mut out = vec![Status::NoModel; rows.len()];
+        let mut by_mod: BTreeMap<u32, Vec<usize>> = BTreeMap::new();
+        for (i, r) in rows.iter().enumerate() {
+            by_mod.entry(r.0.raw()).or_default().push(i);
+        }
+        let items: Vec<(u32, u64)> = by_mod
+            .keys()
+            .map(|&m| {
+                let n = self
+                    .per
+                    .get(&m)
+                    .and_then(|b| b.model.as_ref())
+                    .map_or(0, |x| x.ids.len() as u64);
+                (m, n)
+            })
+            .collect();
+        let done = try_map_costed(
+            &items,
+            |x| x.1,
+            |_, &(m, _)| {
+                let Some(mb) = self.per.get(&m) else {
+                    return Ok(Vec::new());
+                };
+                let Some(model) = mb.model.as_ref() else {
+                    return Ok(Vec::new());
+                };
+                let idx = |n: NodeId| -> Option<u32> {
+                    model
+                        .ids
+                        .binary_search(&n)
+                        .ok()
+                        .map(|k| model.reg_of[k])
+                        .filter(|&r| r != u32::MAX)
+                };
+                let mut rel = vec![Rel::Keep; model.regs.len()];
+                let mut at: HashMap<u32, usize> = HashMap::new();
+                for &i in &by_mod[&m] {
+                    let (_, n, w) = &rows[i];
+                    let Some(r) = idx(*n) else { continue };
+                    let x = match w {
+                        Want::Const(v) => Rel::Const(*v),
+                        Want::Eq { rep, inv } => match idx(*rep) {
+                            Some(q) if q != r => Rel::Eq { rep: q, inv: *inv },
+                            _ => continue,
+                        },
+                    };
+                    rel[r as usize] = x;
+                    at.insert(r, i);
+                }
+                let frozen = vec![false; rel.len()];
+                let child = job.child(None);
+                let (failed, undecided) = failing(model, &rel, &frozen, &mb.ctx, budget, &child)?;
+                let mut res: Vec<(usize, Status)> =
+                    at.values().map(|&i| (i, Status::Holds)).collect();
+                for r in failed {
+                    if let Some(&i) = at.get(&r) {
+                        res.push((i, Status::Fails));
+                    }
+                }
+                for r in undecided {
+                    if let Some(&i) = at.get(&r) {
+                        res.push((i, Status::Undecided));
+                    }
+                }
+                Ok(res)
+            },
+        )?;
+        // A later verdict of a row replaces the first (`Holds` is pushed before a failure).
+        for res in done {
+            for (i, st) in res {
+                if out[i] == Status::NoModel || st != Status::Holds {
+                    out[i] = st;
+                }
+            }
+        }
+        Ok(out)
+    }
+}
+
+/// Why a recorded name has no place on the golden side.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Miss {
+    /// The module is a keep boundary, is missing, or has no occurrence.
+    Place,
+    /// The flat body is not one module.
+    Flat,
+    /// A register or representative that is no live flop.
+    Name,
 }
