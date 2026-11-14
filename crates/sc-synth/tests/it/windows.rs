@@ -383,22 +383,22 @@ fn rounds_are_counted_and_end_on_the_gain() {
     // does not end the loop after it... unless the threshold is above the gain.
     let stopped = run(0.9);
     assert_eq!(stopped.rounds, 1);
-    // The stop rule ended the loop before the cap: no warning.
+    // The stop rule ended the loop before the cap: no note.
     assert!(stopped.diags.iter().all(|d| d.code().as_str() != "SYN0214"));
-    // No threshold stops the loop, so the cap of 2 does, and it says that the last round
+    // No threshold stops the loop, so the cap of 2 does, and it says (a note) that the last round
     // still gained.
     let capped = run(0.0);
     assert_eq!(capped.rounds, 2);
-    let warn: Vec<_> = capped
+    let notes: Vec<_> = capped
         .diags
         .iter()
         .filter(|d| d.code().as_str() == "SYN0214")
         .collect();
-    assert_eq!(warn.len(), 1);
+    assert_eq!(notes.len(), 1);
     assert!(
-        warn[0].message.contains("cap of 2 rounds"),
+        notes[0].message.contains("cap of 2 rounds"),
         "{}",
-        warn[0].message
+        notes[0].message
     );
 }
 
@@ -543,7 +543,11 @@ fn plan_of(ir: &BitIr, m: BModuleId, set: &WindowSettings) -> (Plan, PlanStats) 
         .map(NodeId::raw)
         .collect();
     sorted.sort_unstable();
-    let st = structure(ir, &sorted);
+    let st = structure(
+        ir,
+        &sorted,
+        &sc_synth::logic_opt::window::scope_ordinals(ir, m),
+    );
     let hash_of = |n: NodeId| st.hash[sorted.binary_search(&n.raw()).unwrap()];
     let plan = p
         .iter()
@@ -594,7 +598,7 @@ fn the_result_of_the_pass_does_not_depend_on_the_numbering() {
     let spec = dag(n, k, 100, 5);
     let rig = Rig::new("strash");
     let set = settings(cost(200), 0);
-    let mut first: Option<String> = None;
+    let mut first: Option<(String, Form)> = None;
     for (src, gates_order) in orders(&spec, k) {
         let (mut ir, m) = numbered(&spec, k, &src, &gates_order);
         let before = gates(&ir, m);
@@ -608,12 +612,27 @@ fn the_result_of_the_pass_does_not_depend_on_the_numbering() {
         )
         .unwrap();
         assert!(gates(&ir, m) < before);
-        let got = format!("{:?} {:?} {}", r.after, r.plan, gates(&ir, m));
+        let got = (
+            format!("{:?} {:?} {}", r.after, r.plan, gates(&ir, m)),
+            result_form(&ir, m),
+        );
         match &first {
             None => first = Some(got),
-            Some(f) => assert_eq!(f, &got),
+            Some(f) => {
+                assert_eq!(f.0, got.0, "the counts of the pass");
+                assert!(f.1 == got.1, "the result module under another numbering");
+            }
         }
     }
+}
+
+/// The result module in a form that does not depend on the numbering: the canonical form of the
+/// export of the whole module (every source an input, every sink an output). Two netlists with
+/// equal counts and another structure have other forms.
+fn result_form(ir: &BitIr, m: BModuleId) -> Form {
+    let job = sc_bit::aiger::module_job(ir, m).unwrap();
+    let (aig, _) = export_job(ir, &job).unwrap();
+    canonical(&aig).form
 }
 
 /// Two instances of one module over the same inputs (so every gate of the leaf exists twice in
@@ -660,7 +679,7 @@ fn two_instances_with_equal_cones_and_two_rounds_do_not_depend_on_the_numbering(
     let spec = dag(n, k, 80, 21);
     let rig = Rig::new("strash");
     let set = settings(cost(120), 0);
-    let mut first: Option<(String, f64)> = None;
+    let mut first: Option<(String, f64, Form)> = None;
     for (level, (src, gates_order)) in [false, true, true].into_iter().zip(orders(&spec, k)) {
         let (mut ir, m) = two_instances(&spec, k, &src, &gates_order, level);
         let before = gates(&ir, m);
@@ -680,11 +699,13 @@ fn two_instances_with_equal_cones_and_two_rounds_do_not_depend_on_the_numbering(
         let got = (
             format!("{:?} {:?} {}", r.after, r.plan, gates(&ir, m)),
             mapped_area(&ir, m),
+            result_form(&ir, m),
         );
         match &first {
             None => first = Some(got),
             Some(f) => {
                 assert_eq!(f.0, got.0, "the result of the pass");
+                assert!(f.2 == got.2, "the result module under another numbering");
                 // The mapper still breaks ties by node number (a follow-up of #1331), which
                 // moves the mapped area of this circuit by 0.7 %; the bound is 1.5 %.
                 assert!(

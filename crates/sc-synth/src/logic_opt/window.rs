@@ -146,6 +146,8 @@ pub struct Piece {
 pub struct Body {
     gates: Vec<NodeId>,
     label: Vec<u32>,
+    /// The position of each scope of the module among its scopes by instance path.
+    scope: Vec<u32>,
 }
 
 fn find(parent: &mut [u32], mut i: u32) -> u32 {
@@ -198,7 +200,15 @@ impl Body {
             }
         }
         let label = (0..to32(n)).map(|i| find(&mut parent, i)).collect();
-        Ok(Body { gates, label })
+        let scope = gates
+            .first()
+            .and_then(|&g| ir.node_module(g))
+            .map_or_else(Vec::new, |m| scope_ordinals(ir, m));
+        Ok(Body {
+            gates,
+            label,
+            scope,
+        })
     }
 
     /// The region label of a gate of the body.
@@ -249,14 +259,11 @@ fn source_hash(ir: &BitIr, n: NodeId) -> u64 {
     }
 }
 
-/// The position of each scope of the module of the job among the scopes by instance path.
-fn scope_ordinals(ir: &BitIr, job_gates: &[u32]) -> Vec<u32> {
-    let Some(m) = job_gates
-        .first()
-        .and_then(|&g| ir.node_module(NodeId::new(g)))
-    else {
-        return Vec::new();
-    };
+/// The position of each scope of module `m` among its scopes by instance path (empty for a
+/// module without a scope tree). One pass over the scope rows of the design and a sort of the
+/// paths of the module: [`Body::new`] makes it once for a body and round, never for a job.
+#[must_use]
+pub fn scope_ordinals(ir: &BitIr, m: sc_bit::BModuleId) -> Vec<u32> {
     let Some((parents, names)) = ir.scope_tree(m) else {
         return Vec::new();
     };
@@ -286,9 +293,8 @@ fn scope_ordinals(ir: &BitIr, job_gates: &[u32]) -> Vec<u32> {
     clippy::many_single_char_names,
     reason = "the hash walk, the sinks and the post-order in one place; i, n, g, f, k are gates and operands"
 )]
-pub fn structure(ir: &BitIr, job_gates: &[u32]) -> Structure {
+pub fn structure(ir: &BitIr, job_gates: &[u32], scope: &[u32]) -> Structure {
     let n = job_gates.len();
-    let scope = scope_ordinals(ir, job_gates);
     let scope_of = |i: u32| -> u32 {
         if scope.is_empty() {
             return 0;
@@ -390,7 +396,8 @@ pub fn structure(ir: &BitIr, job_gates: &[u32]) -> Structure {
         frames.push((start, sorted_kids(start)));
         while let Some((v, ks)) = frames.last_mut() {
             if let Some(c) = ks.pop() {
-                // `ks` is popped from the back, so it was stored in reverse.
+                // `ks` is sorted by hash, ascending, and popped from the back: the operand with the
+                // greatest hash is visited first.
                 if !seen[c as usize] {
                     seen[c as usize] = true;
                     let kk = sorted_kids(c);
@@ -440,7 +447,7 @@ pub fn plan_job(
     let gmax = gates_within(set.cost);
     let n = job_gates.len();
     let mut windows: Vec<Vec<u32>> = Vec::new();
-    let ord = &structure(ir, job_gates);
+    let ord = &structure(ir, job_gates, &body.scope);
     if n <= gmax {
         windows.push((0..to32(n)).collect());
     } else {
@@ -1183,6 +1190,10 @@ pub fn plan_assigned(
         windows[w as usize].push(to32(i));
     }
     windows.retain(|w| !w.is_empty());
-    let st = structure(ir, job_gates);
+    let scope = job_gates
+        .first()
+        .and_then(|&g| ir.node_module(NodeId::new(g)))
+        .map_or_else(Vec::new, |m| scope_ordinals(ir, m));
+    let st = structure(ir, job_gates, &scope);
     finish(ir, job_gates, outs, &windows, gmax, stats, &st)
 }

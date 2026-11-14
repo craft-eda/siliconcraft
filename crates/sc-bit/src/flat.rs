@@ -32,7 +32,7 @@
 //! schedule, the thread count or the block size. It is not a topological order of the whole
 //! body (a gate of a parent reads the outputs of its children, which come later), and that is
 //! the choice: each module keeps the order and the locality that its own passes already
-//! see, so the window planner and the cover cut and tie-break as they do for the module. A
+//! see (the cover still breaks ties by node number). A
 //! numbering by logic level (a topological order, found by the pass below and a counting
 //! sort) spreads the gates of one cone over the whole body. The logic optimisation does not
 //! depend on the numbering (it orders by structure, see the design page); `build_numbered`
