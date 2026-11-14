@@ -1795,3 +1795,24 @@ fn the_bits_of_an_inout_bus_pin_have_one_numbering_whole_or_by_bits() {
         }
     }
 }
+
+#[test]
+fn a_constant_on_an_inout_pin_is_eqv0418() {
+    let lib = pad_lib();
+    for src in [
+        "module top (i); input i; PAD pad (.I(i), .PAD(1'b0)); endmodule",
+        "module top (p, i); inout p; input i; PAD pad (.I(i), .PAD({p, 1'b1})); endmodule",
+    ] {
+        let e = map_netlist(&parse(src), "top", &lib, &Rules::exact());
+        let d = e.expect_err("a refusal");
+        let hit = d.iter().find(|d| d.code().as_str() == "EQV0418");
+        assert!(hit.is_some(), "{d:?}\n{src}");
+        assert!(
+            hit.unwrap()
+                .message
+                .contains("instance `pad` of `PAD`, pin `PAD`"),
+            "{}",
+            hit.unwrap().message
+        );
+    }
+}

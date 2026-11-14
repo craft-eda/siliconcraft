@@ -67,7 +67,7 @@ use sc_io::verilog::model::{
 
 use crate::codes::{
     EQV0401, EQV0402, EQV0403, EQV0404, EQV0406, EQV0407, EQV0408, EQV0409, EQV0410, EQV0411,
-    EQV0412, EQV0413, EQV0414, EQV0415, EQV0416, EQV0417,
+    EQV0412, EQV0413, EQV0414, EQV0415, EQV0416, EQV0417, EQV0418,
 };
 use crate::deps::CellDeps;
 
@@ -1253,7 +1253,9 @@ impl<'a> Cx<'_, 'a, '_> {
         first: u32,
         role: Role,
     ) -> Option<(Vec<Pend>, usize)> {
-        if !self.any_wire {
+        // An `inout` pin is always read: its constant bits are an error even when no net is a
+        // wire yet.
+        if !self.any_wire && role != Role::Pin {
             return Some((Vec::new(), 0));
         }
         let mut parts = Vec::new();
@@ -1379,6 +1381,11 @@ impl<'a> Cx<'_, 'a, '_> {
                                 "{pwhat}: the port has {} bits and the connection {got}",
                                 port.width
                             ),
+                        );
+                    } else if v.len() != got {
+                        self.err(
+                            EQV0418,
+                            format!("{pwhat}: an inout port is connected to a constant"),
                         );
                     }
                     pend.append(&mut v);
@@ -1667,7 +1674,15 @@ impl<'a> Cx<'_, 'a, '_> {
                         p
                     }
                 };
-                if let Some((mut v, _)) = self.wire_bits(e, base, first, Role::Pin) {
+                if let Some((mut v, total)) = self.wire_bits(e, base, first, Role::Pin) {
+                    if v.len() != total {
+                        self.err(
+                            EQV0418,
+                            format!(
+                                "{what}, pin `{base}`: an inout pin is connected to a constant"
+                            ),
+                        );
+                    }
                     pend.append(&mut v);
                 }
                 continue;

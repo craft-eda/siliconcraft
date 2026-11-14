@@ -37,6 +37,8 @@ pub const EQV0415: Code = Code::error("EQV0415");
 pub const EQV0416: Code = Code::error("EQV0416");
 /// An input pin takes wire bits and other bits.
 pub const EQV0417: Code = Code::error("EQV0417");
+/// An `inout` pin or port is connected to a constant.
+pub const EQV0418: Code = Code::error("EQV0418");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -178,5 +180,10 @@ pub const CODES: &[CodeInfo] = &[
                       of the wire and is no observation point of the logic check, so a pin \
                       that also carries logic bits would leave them unchecked. The message \
                       names the module, the instance and the pin. Severity: error.",
+    },
+    CodeInfo {
+        code: EQV0418,
+        summary: "constant on an inout pin",
+        explanation: "An `inout` pin of a library cell, or an `inout` port of an instance of a module, is connected to a constant or to a concatenation with a constant bit. A wire joins `inout` ports and pins only: a constant has no wire, so the bit would be left out of the comparison of the wires. The message names the module, the instance and the pin. Severity: error.",
     },
 ];
