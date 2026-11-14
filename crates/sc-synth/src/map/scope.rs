@@ -407,6 +407,7 @@ pub fn cover_region(
             rank: run.rank,
         },
         false,
+        sc_kernel::TASK_COST,
     );
     let timed = Timed {
         model: run.model,

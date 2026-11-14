@@ -254,6 +254,9 @@ fn a_module_costs_the_same_next_to_a_big_module() {
     let mut beside = BitIr::new();
     add_big(&mut beside, 200_000);
     let mb = add_random(&mut beside, 1000, 7);
+    // The enumeration runs on the thread pool: its first use starts the workers, whose own
+    // tables are not the module's.
+    drop(measure(&alone, m));
     let (a, b) = (measure(&alone, m), measure(&beside, mb));
     assert_eq!(a.nodes, b.nodes);
     assert_eq!(

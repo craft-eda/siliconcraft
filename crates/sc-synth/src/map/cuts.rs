@@ -16,11 +16,15 @@
 
 use std::collections::BTreeMap;
 
-use sc_bit::{BModuleId, BitIr, BitPortDir, Lit, NodeId, NodeKind, is_cut_point};
+use sc_bit::{BModuleId, BitIr, Lit, NodeId};
 use sc_core::id::LibCellId;
 
-use super::cost::{CostModel, CutCache, MinArea};
+use sc_kernel::{TASK_COST, WaveStats};
+
+use super::cost::{CostModel, MinArea};
 use super::delay::{FS_INF, Fs, MatchDelay, ModuleTimes, add, node_load, sinks_of};
+use super::engine::body::Body;
+use super::engine::cuts::{self as engine_cuts, Limits, Ranking};
 use crate::matchlib::{Match, MatchLib};
 use crate::timing::WireModel;
 
@@ -38,13 +42,13 @@ pub const MULTI_K: u8 = 3;
 /// `2^len` bits of `tt` are set.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct Cut {
-    leaves: [NodeId; MAX_LEAVES],
-    len: u8,
-    tt: u64,
-    flow: f64,
+    pub(in crate::map) leaves: [NodeId; MAX_LEAVES],
+    pub(in crate::map) len: u8,
+    pub(in crate::map) tt: u64,
+    pub(in crate::map) flow: f64,
     /// The arrival of the cut in fs, saturating at the `i32` bounds; 0 when not ranked by
     /// arrival.
-    arr: i32,
+    pub(in crate::map) arr: i32,
 }
 
 // The arrival sits in the padding: a cut stays 48 bytes.
@@ -149,7 +153,7 @@ fn stored(a: Fs) -> i32 {
 }
 
 /// The mask of the `2^k` rows of a truth table of `k` leaves.
-fn row_mask(k: usize) -> u64 {
+pub(in crate::map) fn row_mask(k: usize) -> u64 {
     if k >= 6 {
         u64::MAX
     } else {
@@ -168,23 +172,49 @@ fn row_mask(k: usize) -> u64 {
 pub struct Cuts {
     /// The IDs of the known nodes, ascending: the nodes of the module, the constant and every
     /// node that a consumer or a cut reads.
-    ids: Vec<u32>,
+    pub(in crate::map) ids: Vec<u32>,
     /// Slot of a node (by local index), or `NO_SLOT`.
-    slot: Vec<u32>,
+    pub(in crate::map) slot: Vec<u32>,
     /// The cut sets of the slots, one after the other: the set of slot `s` is
     /// `all[start[s]..start[s + 1]]`.
-    all: Vec<Cut>,
+    pub(in crate::map) all: Vec<Cut>,
     /// Where the set of each slot starts in `all`, and the end of the last one.
-    start: Vec<usize>,
+    pub(in crate::map) start: Vec<usize>,
     /// The area flow of the best cut of a node; zero for a cut point.
-    flow: Vec<f64>,
+    pub(in crate::map) flow: Vec<f64>,
     /// The uses of each node that divide its area flow, at least 1.
-    fanout: Vec<u32>,
+    pub(in crate::map) fanout: Vec<u32>,
 }
 
-const NO_SLOT: u32 = u32::MAX;
+pub(in crate::map) const NO_SLOT: u32 = u32::MAX;
 
 impl Cuts {
+    /// An empty store for the known nodes `ids` with the uses `fanout` of each.
+    pub(in crate::map) fn new(ids: Vec<u32>, fanout: Vec<u32>) -> Cuts {
+        let n = ids.len();
+        Cuts {
+            ids,
+            slot: vec![NO_SLOT; n],
+            all: Vec::new(),
+            start: vec![0],
+            flow: vec![0.0; n],
+            fanout,
+        }
+    }
+
+    /// The cut set of the node at local index `i`; empty when it has none.
+    pub(in crate::map) fn set(&self, i: usize) -> &[Cut] {
+        match self.slot[i] {
+            NO_SLOT => &[],
+            s => &self.all[self.start[s as usize]..self.start[s as usize + 1]],
+        }
+    }
+
+    /// The size of the cut set of the node at local index `i`.
+    pub(in crate::map) fn set_len(&self, i: usize) -> usize {
+        self.set(i).len()
+    }
+
     /// The local index of `n`, or `None` when the cuts do not know it.
     #[must_use]
     pub fn index(&self, n: NodeId) -> Option<usize> {
@@ -271,41 +301,88 @@ impl Cuts {
 
     /// Adds the set of the next slot to the end of the list and gives the local node `i` that
     /// slot.
-    fn push_set(&mut self, i: usize, set: &[Cut]) {
+    pub(in crate::map) fn push_set(&mut self, i: usize, set: &[Cut]) {
         self.slot[i] = (self.start.len() - 1) as u32;
         self.all.extend_from_slice(set);
         self.start.push(self.all.len());
     }
 }
 
-/// How a cut is priced: the cost of the cell that implements its function, and the share of a
-/// leaf's flow that a cut takes.
-trait Price {
-    fn area(&mut self, tt: u64, k: usize) -> f64;
-    fn share(&self, flow: f64, uses: f64) -> f64;
-}
-
 /// Every cut costs one unit, as for a LUT mapper.
-struct Unit;
+pub(in crate::map) struct Unit;
 
-impl Price for Unit {
-    fn area(&mut self, _tt: u64, _k: usize) -> f64 {
+impl Ranking for Unit {
+    type Scratch = ();
+    type Aux = ();
+    const BY_ARRIVAL: bool = false;
+
+    fn scratch(&self) {}
+    fn source(&self, _: usize, _: u32) {}
+    fn area(&self, (): &mut (), _tt: u64, _k: usize) -> f64 {
         1.0
     }
-
     fn share(&self, flow: f64, uses: f64) -> f64 {
         flow / uses
     }
+    fn arrival<A: Fn(NodeId) -> usize>(
+        &self,
+        (): &mut (),
+        _: usize,
+        _: &Cut,
+        _: &[()],
+        _: &A,
+    ) -> i32 {
+        0
+    }
+    fn settle(&self, (): &mut (), _: usize, _: Option<&Cut>) {}
 }
 
-impl Price for CutCache<'_> {
-    fn area(&mut self, tt: u64, k: usize) -> f64 {
-        self.cut(tt, k as u8)
-    }
+/// The answers of a cost model to [`CostModel::cut`], cached by `(k, tt)` for one chunk.
+type PriceMemo = BTreeMap<(u8, u64), f64>;
 
+/// Cuts priced by a cost model: the area flow.
+struct Priced<'a, C: CostModel + ?Sized> {
+    cost: &'a C,
+}
+
+impl<C: CostModel + ?Sized> Priced<'_, C> {
+    fn price(&self, memo: &mut PriceMemo, tt: u64, k: usize) -> f64 {
+        let k = k as u8;
+        *memo.entry((k, tt)).or_insert_with(|| self.cost.cut(tt, k))
+    }
+}
+
+impl<C: CostModel + ?Sized> Ranking for Priced<'_, C> {
+    type Scratch = PriceMemo;
+    type Aux = ();
+    const BY_ARRIVAL: bool = false;
+
+    fn scratch(&self) -> PriceMemo {
+        PriceMemo::new()
+    }
+    fn source(&self, _: usize, _: u32) {}
+    fn area(&self, memo: &mut PriceMemo, tt: u64, k: usize) -> f64 {
+        self.price(memo, tt, k)
+    }
     fn share(&self, flow: f64, uses: f64) -> f64 {
         self.cost.share(flow, uses)
     }
+    fn arrival<A: Fn(NodeId) -> usize>(
+        &self,
+        _: &mut PriceMemo,
+        _: usize,
+        _: &Cut,
+        _: &[()],
+        _: &A,
+    ) -> i32 {
+        0
+    }
+    fn settle(&self, _: &mut PriceMemo, _: usize, _: Option<&Cut>) {}
+}
+
+/// The limits of the public functions: `(k, keep, slot)`.
+fn limits((k, keep, slot): (u8, u16, bool)) -> Limits {
+    Limits { k, keep, slot }
 }
 
 /// The priority cuts of the logic of module `m`, each cut priced at one unit.
@@ -314,7 +391,8 @@ impl Price for CutCache<'_> {
 /// clamped to 2 to 6 and `keep` to at least 1.
 #[must_use]
 pub fn enumerate(ir: &BitIr, m: BModuleId, k: u8, keep: u16) -> Cuts {
-    run(ir, m, &ir.nodes_of(m), (k, keep, false), &mut Unit, None)
+    let body = Body::new(ir, m, &ir.nodes_of(m), None);
+    engine_cuts::enumerate(&body, &Unit, limits((k, keep, false)), TASK_COST).0
 }
 
 /// As [`enumerate`], with each cut priced at the smallest cell that implements its function
@@ -326,14 +404,14 @@ pub fn enumerate_priced(ir: &BitIr, m: BModuleId, k: u8, keep: u16, lib: &MatchL
 
 /// As [`enumerate_priced`], with the cuts priced by `cost` ([`CostModel::cut`]).
 #[must_use]
-pub(crate) fn enumerate_priced_with(
+pub(crate) fn enumerate_priced_with<C: CostModel + ?Sized>(
     ir: &BitIr,
     m: BModuleId,
     k: u8,
     keep: u16,
-    cost: &dyn CostModel,
+    cost: &C,
 ) -> Cuts {
-    priced(ir, m, &ir.nodes_of(m), (k, keep, false), cost)
+    priced(ir, m, &ir.nodes_of(m), (k, keep, false), cost, TASK_COST).0
 }
 
 /// As [`enumerate_priced`], with the nodes of `m` given (`ir.nodes_of(m)`, ascending).
@@ -346,20 +424,15 @@ pub fn enumerate_priced_nodes(
     keep: u16,
     lib: &MatchLib,
 ) -> Cuts {
-    priced(ir, m, nodes, (k, keep, false), &MinArea::new(lib))
-}
-
-/// As [`enumerate_priced_nodes`], with the cuts priced by `cost`.
-#[must_use]
-pub(crate) fn enumerate_priced_nodes_with(
-    ir: &BitIr,
-    m: BModuleId,
-    nodes: &[NodeId],
-    k: u8,
-    keep: u16,
-    cost: &dyn CostModel,
-) -> Cuts {
-    priced(ir, m, nodes, (k, keep, false), cost)
+    priced(
+        ir,
+        m,
+        nodes,
+        (k, keep, false),
+        &MinArea::new(lib),
+        TASK_COST,
+    )
+    .0
 }
 
 /// As [`enumerate_priced_nodes`] with the small-cut slot of multi-output matching: every cut
@@ -378,30 +451,31 @@ pub fn enumerate_slot_nodes(
     keep: u16,
     lib: &MatchLib,
 ) -> Cuts {
-    priced(ir, m, nodes, (k, keep, true), &MinArea::new(lib))
+    priced(ir, m, nodes, (k, keep, true), &MinArea::new(lib), TASK_COST).0
 }
 
-/// As [`enumerate_slot_nodes`], with the cuts priced by `cost`.
-#[must_use]
-pub(crate) fn enumerate_slot_nodes_with(
+/// The cuts priced by `cost` over the waves of the body, with chunks of about `chunk_cost`
+/// merges, and what the wave runner did. A test sets `chunk_cost` small to split a small body.
+pub(in crate::map) fn priced<C: CostModel + ?Sized>(
     ir: &BitIr,
     m: BModuleId,
     nodes: &[NodeId],
-    k: u8,
-    keep: u16,
-    cost: &dyn CostModel,
-) -> Cuts {
-    priced(ir, m, nodes, (k, keep, true), cost)
+    lim: (u8, u16, bool),
+    cost: &C,
+    chunk_cost: u64,
+) -> (Cuts, WaveStats) {
+    let body = Body::new(ir, m, nodes, None);
+    priced_in(&body, lim, cost, chunk_cost)
 }
 
-fn priced(
-    ir: &BitIr,
-    m: BModuleId,
-    nodes: &[NodeId],
-    limits: (u8, u16, bool),
-    cost: &dyn CostModel,
-) -> Cuts {
-    run(ir, m, nodes, limits, &mut CutCache::new(cost), None)
+/// As [`priced`] over a body made by the caller, who also reads its waves.
+pub(in crate::map) fn priced_in<C: CostModel + ?Sized>(
+    body: &Body<'_>,
+    lim: (u8, u16, bool),
+    cost: &C,
+    chunk_cost: u64,
+) -> (Cuts, WaveStats) {
+    engine_cuts::enumerate(body, &Priced { cost }, limits(lim), chunk_cost)
 }
 
 /// As [`enumerate_priced_nodes`], with the cuts of each node ranked as `t.rank` says.
@@ -453,7 +527,18 @@ pub fn enumerate_timed_slots(
     t: &CutTimes<'_>,
     slot: bool,
 ) -> Cuts {
-    enumerate_timed_slots_with(ir, m, nodes, k, keep, lib, &MinArea::new(lib), t, slot)
+    enumerate_timed_slots_with(
+        ir,
+        m,
+        nodes,
+        k,
+        keep,
+        lib,
+        &MinArea::new(lib),
+        t,
+        slot,
+        TASK_COST,
+    )
 }
 
 /// As [`enumerate_timed_slots`], with the area part of the ranking priced by `cost`.
@@ -462,23 +547,28 @@ pub fn enumerate_timed_slots(
     clippy::too_many_arguments,
     reason = "the arguments of enumerate_timed_slots and the cost model"
 )]
-pub(crate) fn enumerate_timed_slots_with(
+pub(crate) fn enumerate_timed_slots_with<C: CostModel + ?Sized>(
     ir: &BitIr,
     m: BModuleId,
     nodes: &[NodeId],
     k: u8,
     keep: u16,
     lib: &MatchLib,
-    cost: &dyn CostModel,
+    cost: &C,
     t: &CutTimes<'_>,
     slot: bool,
+    chunk_cost: u64,
 ) -> Cuts {
-    let mut price = CutCache::new(cost);
+    let body = Body::new(ir, m, nodes, None);
+    let lim = limits((k, keep, slot));
     match t.rank {
-        CutRank::Area => run(ir, m, nodes, (k, keep, slot), &mut price, None),
+        CutRank::Area => engine_cuts::enumerate(&body, &Priced { cost }, lim, TASK_COST).0,
         CutRank::Arrival { area_slot } => {
-            let mut clock = Arrivals::new(lib, t, area_slot);
-            run(ir, m, nodes, (k, keep, slot), &mut price, Some(&mut clock))
+            let rank = Timed {
+                price: Priced { cost },
+                clock: Arrivals::new(lib, t, area_slot, &body),
+            };
+            engine_cuts::enumerate(&body, &rank, lim, chunk_cost).0
         }
     }
 }
@@ -487,57 +577,47 @@ pub(crate) fn enumerate_timed_slots_with(
 /// whether an inverter is needed.
 type CellPick = (LibCellId, u16, bool);
 
-/// The state of the arrival ranking during one enumeration.
+/// Per truth table: the cell, its slowest pin and whether an inverter is needed; `None` for a
+/// function without a cell that has a delay. Memo of one chunk.
+type CellMemo = BTreeMap<(u8, u64), Option<CellPick>>;
+
+/// The tables of the arrival ranking, read-only during one enumeration.
 struct Arrivals<'a> {
     lib: &'a MatchLib,
     t: CutTimes<'a>,
     area_slot: bool,
     /// The inverter and its pin.
     inv: (LibCellId, u16),
-    /// Per truth table: the cell, its slowest pin and whether an inverter is needed; `None`
-    /// for a function without a cell that has a delay.
-    cells: BTreeMap<(u8, u64), Option<CellPick>>,
-    /// By local index: the arrival of the node, its load in fF and the delay of its wire.
-    arr: Vec<Fs>,
+    /// By local index: the load of the node in fF and the delay of its wire.
     load: Vec<f64>,
     wire_d: Vec<Fs>,
+    /// By local index: the arrival of a source.
+    source: Vec<Fs>,
 }
 
 impl<'a> Arrivals<'a> {
-    fn new(lib: &'a MatchLib, t: &CutTimes<'a>, area_slot: bool) -> Arrivals<'a> {
+    /// The tables for the nodes of `body`: the loads from the logic fanins and the demands, and
+    /// the source arrival of every node.
+    fn new(lib: &'a MatchLib, t: &CutTimes<'a>, area_slot: bool, body: &Body<'_>) -> Arrivals<'a> {
         let (inv, _) = lib.inverter();
         let pin = lib
             .var_pins(inv)
             .and_then(|p| p.iter().copied().min())
             .unwrap_or(0);
-        Arrivals {
-            lib,
-            t: *t,
-            area_slot,
-            inv: (inv, pin),
-            cells: BTreeMap::new(),
-            arr: Vec::new(),
-            load: Vec::new(),
-            wire_d: Vec::new(),
-        }
-    }
-
-    /// Sizes the tables for the known nodes `ids` with the logic fanins `logic` of each and
-    /// the demands, and gives every node its source arrival.
-    fn start(&mut self, ids: &[u32], logic: &[u32]) {
-        let c_ref = self.t.model.c_ref_ff();
-        self.load.clear();
-        self.wire_d.clear();
-        let sinks = sinks_of(logic, self.t.demands, self.t.sink_caps, c_ref, |raw| {
+        let ids = &body.ids;
+        let logic: Vec<u32> = sc_kernel::map_range(ids.len(), |i| body.logic_uses(i));
+        let c_ref = t.model.c_ref_ff();
+        let sinks = sinks_of(&logic, t.demands, t.sink_caps, c_ref, |raw| {
             ids.binary_search(&raw).ok()
         });
+        let (mut load, mut wire_d) = (Vec::new(), Vec::new());
         for s in sinks {
-            let (l, d) = node_load(s, c_ref, self.t.wire);
-            self.load.push(l);
-            self.wire_d.push(d);
+            let (l, d) = node_load(s, c_ref, t.wire);
+            load.push(l);
+            wire_d.push(d);
         }
-        let times = self.t.times;
-        self.arr = ids
+        let times = t.times;
+        let source = ids
             .iter()
             .map(|&raw| {
                 if raw == 0 {
@@ -551,13 +631,22 @@ impl<'a> Arrivals<'a> {
                     .unwrap_or(0)
             })
             .collect();
+        Arrivals {
+            lib,
+            t: *t,
+            area_slot,
+            inv: (inv, pin),
+            load,
+            wire_d,
+            source,
+        }
     }
 
     /// The cell of the function `tt` of `k` leaves, its slowest pin and whether an inverter
     /// is needed.
-    fn cell(&mut self, tt: u64, k: u8) -> Option<CellPick> {
+    fn cell(&self, memo: &mut CellMemo, tt: u64, k: u8) -> Option<CellPick> {
         let (lib, model) = (self.lib, self.t.model);
-        *self.cells.entry((k, tt)).or_insert_with(|| {
+        *memo.entry((k, tt)).or_insert_with(|| {
             let ms = lib.matches(tt, k);
             let cell = ms.first()?.cell;
             let plain = ms
@@ -575,9 +664,16 @@ impl<'a> Arrivals<'a> {
     }
 
     /// The arrival of cut `c` of the node at local index `ni`; `at` gives the local index of a
-    /// leaf.
-    fn of_cut(&mut self, c: &Cut, ni: usize, at: &dyn Fn(NodeId) -> usize) -> Fs {
-        let Some((cell, pin, inv)) = self.cell(c.tt, c.len) else {
+    /// leaf and `arr` the arrivals made so far.
+    fn of_cut<A: Fn(NodeId) -> usize>(
+        &self,
+        memo: &mut CellMemo,
+        c: &Cut,
+        ni: usize,
+        arr: &[Fs],
+        at: &A,
+    ) -> Fs {
+        let Some((cell, pin, inv)) = self.cell(memo, c.tt, c.len) else {
             return FS_INF;
         };
         let load = self.load[ni];
@@ -590,26 +686,62 @@ impl<'a> Arrivals<'a> {
                 None => return FS_INF,
             }
         }
-        let leaves = c
-            .leaves()
-            .iter()
-            .map(|l| self.arr[at(*l)])
-            .max()
-            .unwrap_or(0);
+        let leaves = c.leaves().iter().map(|l| arr[at(*l)]).max().unwrap_or(0);
         add(leaves, d)
     }
 
-    /// Sets the arrival of the node at local index `ni` from its best cut.
-    fn settle(&mut self, ni: usize, best: Option<&Cut>) {
-        self.arr[ni] = match best {
+    /// The arrival of the node at local index `ni` from its best cut.
+    fn settle(&self, memo: &mut CellMemo, ni: usize, best: Option<&Cut>) -> Fs {
+        match best {
             Some(c) if c.arr != i32::MAX => {
-                let fo = self.cell(c.tt, c.len).map_or(0, |(cell, _, _)| {
+                let fo = self.cell(memo, c.tt, c.len).map_or(0, |(cell, _, _)| {
                     self.t.model.fanout_delay(self.load[ni], cell)
                 });
                 add(add(Fs::from(c.arr), fo), self.wire_d[ni])
             }
             _ => FS_INF,
-        };
+        }
+    }
+}
+
+/// Cuts ranked by arrival first, then by the area flow of a cost model.
+struct Timed<'a, C: CostModel + ?Sized> {
+    price: Priced<'a, C>,
+    clock: Arrivals<'a>,
+}
+
+impl<C: CostModel + ?Sized> Ranking for Timed<'_, C> {
+    type Scratch = (PriceMemo, CellMemo);
+    type Aux = Fs;
+    const BY_ARRIVAL: bool = true;
+
+    fn scratch(&self) -> Self::Scratch {
+        (PriceMemo::new(), CellMemo::new())
+    }
+    fn source(&self, local: usize, _: u32) -> Fs {
+        self.clock.source[local]
+    }
+    fn area(&self, s: &mut Self::Scratch, tt: u64, k: usize) -> f64 {
+        self.price.price(&mut s.0, tt, k)
+    }
+    fn share(&self, flow: f64, uses: f64) -> f64 {
+        self.price.cost.share(flow, uses)
+    }
+    fn arrival<A: Fn(NodeId) -> usize>(
+        &self,
+        s: &mut Self::Scratch,
+        ni: usize,
+        c: &Cut,
+        aux: &[Fs],
+        at: &A,
+    ) -> i32 {
+        stored(self.clock.of_cut(&mut s.1, c, ni, aux, at))
+    }
+    fn settle(&self, s: &mut Self::Scratch, ni: usize, best: Option<&Cut>) -> Fs {
+        self.clock.settle(&mut s.1, ni, best)
+    }
+    fn area_slot(&self) -> bool {
+        self.clock.area_slot
     }
 }
 
@@ -653,403 +785,4 @@ impl CutMatcher {
     pub fn is_empty(&self) -> bool {
         self.cache.is_empty()
     }
-}
-
-fn run(
-    ir: &BitIr,
-    m: BModuleId,
-    nodes: &[NodeId],
-    (k, keep, slot): (u8, u16, bool),
-    price: &mut dyn Price,
-    mut clock: Option<&mut Arrivals<'_>>,
-) -> Cuts {
-    let k = usize::from(k.clamp(2, MAX_LEAVES as u8));
-    let keep = usize::from(keep.max(1));
-    let (ids, fanout) = fanouts(ir, m, nodes);
-    let n_ids = ids.len();
-    let at = |n: NodeId| ids.binary_search(&n.raw()).expect("a known node");
-    if let Some(c) = clock.as_deref_mut() {
-        let logic = logic_fanins(ir, m, nodes, &ids);
-        c.start(&ids, &logic);
-    }
-    let mut cuts = Cuts {
-        ids: ids.clone(),
-        slot: vec![NO_SLOT; n_ids],
-        all: Vec::new(),
-        start: vec![0],
-        flow: vec![0.0; n_ids],
-        fanout,
-    };
-    // 0 = new, 1 = on the stack, 2 = done; by local index.
-    let mut state = vec![0u8; n_ids];
-    // The candidates of one node, reused from node to node.
-    let mut cand: Vec<Cut> = Vec::new();
-    for &root in nodes {
-        if is_cut_point(ir, root) {
-            give_trivial(&mut cuts, at(root), root);
-            state[at(root)] = 2;
-        }
-    }
-    for &root in nodes {
-        if state[at(root)] != 0 {
-            continue;
-        }
-        let mut stack = vec![root];
-        state[at(root)] = 1;
-        while let Some(&n) = stack.last() {
-            let mut pending = false;
-            for f in ir.fanins(n) {
-                let c = f.node();
-                let ci = at(c);
-                if state[ci] != 0 {
-                    continue;
-                }
-                if c.raw() == 0 || ir.node_module(c) != Some(m) || is_cut_point(ir, c) {
-                    // A constant or a node outside the module is a leaf.
-                    give_trivial(&mut cuts, ci, c);
-                    state[ci] = 2;
-                    continue;
-                }
-                state[ci] = 1;
-                stack.push(c);
-                pending = true;
-            }
-            if pending {
-                continue;
-            }
-            stack.pop();
-            node_cuts(
-                ir,
-                n,
-                (at(n), &at),
-                (k, keep, slot),
-                price,
-                clock.as_deref_mut(),
-                &mut cuts,
-                &mut cand,
-            );
-            state[at(n)] = 2;
-        }
-    }
-    // The list grew by doubling; give back what it does not use.
-    cuts.all.shrink_to_fit();
-    cuts
-}
-
-fn give_trivial(cuts: &mut Cuts, i: usize, n: NodeId) {
-    if cuts.slot[i] != NO_SLOT {
-        return;
-    }
-    // Node 0 is the constant 0: its only cut has no leaf.
-    let trivial = if n.raw() == 0 {
-        Cut::new(&[], 0)
-    } else {
-        Cut::new(&[n], 0b10)
-    };
-    cuts.push_set(i, &[trivial]);
-}
-
-/// The known nodes of a module, ascending (its own nodes, the constant and every node that a
-/// consumer reads), and the number of uses of each: fanins of logic nodes and every other
-/// consumer of a literal in the module. At least one, for the area-flow division.
-fn fanouts(ir: &BitIr, m: BModuleId, nodes: &[NodeId]) -> (Vec<u32>, Vec<u32>) {
-    let mut used: Vec<u32> = Vec::new();
-    let mut use_lit = |l: Lit| used.push(l.node().raw());
-    for &x in nodes {
-        if matches!(ir.node_kind(x), NodeKind::And | NodeKind::Xor) {
-            ir.fanins(x).into_iter().for_each(&mut use_lit);
-        }
-        if let Some(s) = ir.seq_of(x) {
-            let i = ir.seq_info(s);
-            for l in i.clk.into_iter().chain(i.en).chain([i.data]) {
-                use_lit(l);
-            }
-            for (l, _) in i.async_ctrl.into_iter().chain(i.sync_ctrl) {
-                use_lit(l);
-            }
-        }
-    }
-    for p in ir.ports_of(m) {
-        let info = ir.port_info(p);
-        if info.dir == BitPortDir::Out {
-            use_lit(Lit::from_raw(info.driver));
-        }
-    }
-    for c in ir.cells_of(m) {
-        ir.cell_inputs(c).into_iter().for_each(&mut use_lit);
-    }
-    for i in ir.insts_of(m) {
-        ir.inst_inputs(i).into_iter().for_each(&mut use_lit);
-    }
-    for t in ir.tris_of(m) {
-        use_lit(ir.tri_en(t));
-        use_lit(ir.tri_data(t));
-    }
-    let mut ids: Vec<u32> = nodes.iter().map(|n| n.raw()).collect();
-    ids.push(0);
-    ids.extend_from_slice(&used);
-    ids.sort_unstable();
-    ids.dedup();
-    let mut fo = vec![0u32; ids.len()];
-    for u in used {
-        if let Ok(i) = ids.binary_search(&u) {
-            fo[i] += 1;
-        }
-    }
-    for c in &mut fo {
-        *c = (*c).max(1);
-    }
-    (ids, fo)
-}
-
-/// The number of fanins of the logic nodes of `m` that read each known node of `ids`, as the
-/// cover counts them.
-fn logic_fanins(ir: &BitIr, m: BModuleId, nodes: &[NodeId], ids: &[u32]) -> Vec<u32> {
-    let mut uses = vec![0u32; ids.len()];
-    let mut add_use = |l: Lit| {
-        if let Ok(i) = ids.binary_search(&l.node().raw()) {
-            uses[i] += 1;
-        }
-    };
-    for &x in nodes {
-        if x.raw() != 0
-            && ir.node_module(x) == Some(m)
-            && matches!(ir.node_kind(x), NodeKind::And | NodeKind::Xor)
-            && !is_cut_point(ir, x)
-        {
-            ir.fanins(x).into_iter().for_each(&mut add_use);
-        }
-    }
-    uses
-}
-
-/// The arrival ranking: arrival, then the area ranking.
-fn rank_arrival(a: &Cut, b: &Cut) -> std::cmp::Ordering {
-    a.arr.cmp(&b.arr).then_with(|| rank(a, b))
-}
-
-/// The ranking: area flow, then leaf count, then leaf IDs.
-fn rank(a: &Cut, b: &Cut) -> std::cmp::Ordering {
-    a.flow
-        .total_cmp(&b.flow)
-        .then(a.len.cmp(&b.len))
-        .then_with(|| {
-            a.leaves()
-                .iter()
-                .map(|l| l.raw())
-                .cmp(b.leaves().iter().map(|l| l.raw()))
-        })
-}
-
-#[allow(
-    clippy::too_many_arguments,
-    reason = "the node with its index, the limits, the price, the arrivals, the cuts and the scratch list"
-)]
-fn node_cuts(
-    ir: &BitIr,
-    n: NodeId,
-    (ni, at): (usize, &dyn Fn(NodeId) -> usize),
-    (k, keep, slot): (usize, usize, bool),
-    price: &mut dyn Price,
-    mut clock: Option<&mut Arrivals<'_>>,
-    cuts: &mut Cuts,
-    cand: &mut Vec<Cut>,
-) {
-    let [fa, fb] = ir.fanins(n);
-    let is_and = ir.node_kind(n) == NodeKind::And;
-    // The cuts of a fanin, or its trivial cut when it has none.
-    let (ta, tb) = (
-        [Cut::new(&[fa.node()], 0b10)],
-        [Cut::new(&[fb.node()], 0b10)],
-    );
-    let sa = match cuts.of(fa.node()) {
-        [] => &ta[..],
-        s => s,
-    };
-    let sb = match cuts.of(fb.node()) {
-        [] => &tb[..],
-        s => s,
-    };
-    cand.clear();
-    for ca in sa {
-        for cb in sb {
-            if let Some(c) = merge(ca, fa, cb, fb, is_and, k) {
-                cand.push(c);
-            }
-        }
-    }
-    // One cut per leaf set: the function over a leaf set is fixed.
-    cand.sort_by(|a, b| {
-        a.leaves()
-            .iter()
-            .map(|l| l.raw())
-            .cmp(b.leaves().iter().map(|l| l.raw()))
-    });
-    cand.dedup_by(|a, b| a.leaves() == b.leaves());
-    // Drop a cut whose leaves contain the leaves of another cut.
-    let alive: Vec<bool> = (0..cand.len())
-        .map(|i| {
-            !(0..cand.len()).any(|j| {
-                cand[j].len < cand[i].len
-                    && cand[j]
-                        .leaves()
-                        .iter()
-                        .all(|l| cand[i].leaves().contains(l))
-            })
-        })
-        .collect();
-    let mut i = 0;
-    cand.retain(|_| {
-        i += 1;
-        alive[i - 1]
-    });
-    for c in cand.iter_mut() {
-        let spread: f64 = c
-            .leaves()
-            .iter()
-            .map(|l| price.share(cuts.flow(*l), f64::from(cuts.fanout(*l))))
-            .sum();
-        c.flow = price.area(c.tt, usize::from(c.len)) + spread;
-        if let Some(t) = clock.as_deref_mut() {
-            c.arr = stored(t.of_cut(c, ni, at));
-        }
-    }
-    if clock.is_some() {
-        cand.sort_by(rank_arrival);
-    } else {
-        cand.sort_by(rank);
-    }
-    if cand.len() > keep {
-        // The cut of the fanins (or a cut inside it) is always kept, so that every node can be
-        // covered from its fanins whatever the ranking says; with the area slot, the cut of
-        // the least area flow too. They take the places of the worst kept cuts; the kept cuts
-        // stay in ranked order.
-        let inside = |c: &Cut| {
-            c.leaves()
-                .iter()
-                .all(|l| *l == fa.node() || *l == fb.node())
-        };
-        let fanin = cand.iter().position(inside);
-        let area = if clock.as_deref().is_some_and(|t| t.area_slot) {
-            (0..cand.len()).min_by(|&i, &j| rank(&cand[i], &cand[j]))
-        } else {
-            None
-        };
-        // The small cuts the ranking drops, in ranked order, for the multi-output slot.
-        let small: Vec<Cut> = if slot {
-            cand.iter().filter(|c| c.len <= MULTI_K).copied().collect()
-        } else {
-            Vec::new()
-        };
-        keep_with(cand, keep, [fanin, area]);
-        // At most `keep` of them, best ranked first, so a node has at most `2 * keep + 1`
-        // cuts and a merge at most `(2 * keep + 1)^2` candidates.
-        let mut extra = 0;
-        for c in small {
-            if extra < keep && !cand.contains(&c) {
-                cand.push(c);
-                extra += 1;
-            }
-        }
-    }
-    cuts.flow[ni] = cand
-        .iter()
-        .map(|c| c.flow)
-        .min_by(f64::total_cmp)
-        .unwrap_or(0.0);
-    if let Some(t) = clock {
-        t.settle(ni, cand.first());
-    }
-    cand.push(Cut::new(&[n], 0b10));
-    cuts.push_set(ni, cand);
-}
-
-/// Keeps `keep` of the ranked cuts `cand`: the cuts of `must` (in that order, as many as fit)
-/// and the best-ranked others, in ranked order.
-fn keep_with(cand: &mut Vec<Cut>, keep: usize, must: [Option<usize>; 2]) {
-    let mut kept_must = [usize::MAX; 2];
-    let mut n_must = 0;
-    for x in must.into_iter().flatten() {
-        if n_must < keep && !kept_must[..n_must].contains(&x) {
-            kept_must[n_must] = x;
-            n_must += 1;
-        }
-    }
-    let mut room = keep - n_must;
-    let mut out = 0;
-    for i in 0..cand.len() {
-        let kept = kept_must[..n_must].contains(&i);
-        if kept || room > 0 {
-            if !kept {
-                room -= 1;
-            }
-            cand.swap(out, i);
-            out += 1;
-        }
-    }
-    cand.truncate(out);
-}
-
-/// The cut of `AND` or `XOR` of two fanin edges from a cut of each, or `None` when the union
-/// of the leaves is above `k`.
-fn merge(a: &Cut, fa: Lit, b: &Cut, fb: Lit, is_and: bool, k: usize) -> Option<Cut> {
-    let mut leaves = [NodeId::new(0); MAX_LEAVES];
-    let mut len = 0usize;
-    let (mut i, mut j) = (0, 0);
-    let (la, lb) = (a.leaves(), b.leaves());
-    while i < la.len() || j < lb.len() {
-        let next = match (la.get(i), lb.get(j)) {
-            (Some(x), Some(y)) if x.raw() == y.raw() => {
-                i += 1;
-                j += 1;
-                *x
-            }
-            (Some(x), Some(y)) if x.raw() < y.raw() => {
-                i += 1;
-                *x
-            }
-            (Some(_) | None, Some(y)) => {
-                j += 1;
-                *y
-            }
-            (Some(x), None) => {
-                i += 1;
-                *x
-            }
-            (None, None) => break,
-        };
-        if len == k {
-            return None;
-        }
-        leaves[len] = next;
-        len += 1;
-    }
-    let ta = stretch(a, &leaves[..len]) ^ if fa.is_compl() { u64::MAX } else { 0 };
-    let tb = stretch(b, &leaves[..len]) ^ if fb.is_compl() { u64::MAX } else { 0 };
-    let t = if is_and { ta & tb } else { ta ^ tb };
-    Some(Cut {
-        leaves,
-        len: len as u8,
-        tt: t & row_mask(len),
-        flow: 0.0,
-        arr: 0,
-    })
-}
-
-/// The truth table of `c` as a function of the larger leaf set `all`, which contains the
-/// leaves of `c`.
-fn stretch(c: &Cut, all: &[NodeId]) -> u64 {
-    let mut pos = [0usize; MAX_LEAVES];
-    for (i, l) in c.leaves().iter().enumerate() {
-        pos[i] = all.iter().position(|x| x == l).unwrap_or(0);
-    }
-    let mut t = 0u64;
-    for r in 0..(1usize << all.len()) {
-        let mut row = 0usize;
-        for (i, p) in pos.iter().enumerate().take(c.leaves().len()) {
-            row |= ((r >> p) & 1) << i;
-        }
-        t |= ((c.tt >> row) & 1) << r;
-    }
-    t
 }

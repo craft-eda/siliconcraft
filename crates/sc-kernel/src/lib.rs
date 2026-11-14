@@ -61,8 +61,8 @@ pub use pool::{determinism_check, pool, run_at, serial, threads};
 pub use reduce::{GRAIN, tree_reduce};
 pub use rng::{Rng, philox4x32_10};
 pub use rows::{
-    TASK_COST, compact, cost_ranges, cost_ranges_by, csr_by_rows, fill_rows, for_ranges_mut, map_range, min_into,
-    row_offsets, scatter,
+    TASK_COST, compact, cost_ranges, cost_ranges_by, csr_by_rows, fill_rows, for_ranges_mut,
+    map_range, min_into, row_offsets, scatter,
 };
 pub use sc_api::event::TaskKey;
 pub use sc_db::Csr;

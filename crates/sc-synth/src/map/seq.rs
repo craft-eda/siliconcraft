@@ -42,9 +42,12 @@ use sc_bit::{
 use sc_check::comb_cut;
 use sc_core::id::{DpRegionId, LibCellId};
 use sc_db::library::{ClockGate, FnVar, Function, GateEdge, GateTest};
+use sc_kernel::TASK_COST;
 
 use super::cost::{CostModel, MinArea};
-use super::cuts::{CutMatcher, Cuts, enumerate_priced_nodes_with, enumerate_priced_with};
+use super::cuts::{CutMatcher, Cuts, enumerate_priced_with, priced_in};
+use super::engine::body::Body;
+use super::engine::pass::forward;
 use crate::codes::{SYN0402, SYN0403, SYN0404, SYN0406, SYN0409};
 use crate::matchlib::{FlopTwin, MatchLib, SeqCell};
 
@@ -942,43 +945,30 @@ fn bind_gate(
 
 /// The depth of every node the cuts know on the best cuts: 0 for a cut point, else one more
 /// than its deepest leaf. Indexed by the local index of the cuts (`Cuts::index`), so it costs
-/// memory in proportion to the module.
-fn depths(cuts: &Cuts) -> Vec<u32> {
-    let ids = cuts.known();
-    let mut depth = vec![u32::MAX; ids.len()];
-    for root in 0..ids.len() {
-        let mut stack = vec![root];
-        while let Some(&xi) = stack.last() {
-            if depth[xi] != u32::MAX {
-                stack.pop();
-                continue;
+/// memory in proportion to the module. A forward pass of the engine over the waves of the body
+/// with a unit value per level: the leaves of a cut lie in the fanin cone of the node, so they
+/// are in earlier waves, whichever chunk made them.
+pub(in crate::map) fn depths(body: &Body<'_>, cuts: &Cuts, chunk_cost: u64) -> Vec<u32> {
+    forward(
+        body,
+        chunk_cost,
+        0_u32,
+        |i| u32::try_from(cuts.set_len(i)).unwrap_or(u32::MAX),
+        |seen, i| match cuts.set(i) {
+            [first, _, ..] => {
+                let deepest = first
+                    .leaves()
+                    .iter()
+                    .filter_map(|l| body.index(*l))
+                    .map(|li| seen[li])
+                    .max()
+                    .unwrap_or(0);
+                deepest + 1
             }
-            let x = NodeId::new(ids[xi]);
-            let Some(cut) = cuts.mappable(x).first() else {
-                depth[xi] = 0;
-                stack.pop();
-                continue;
-            };
-            let mut ready = true;
-            let mut deepest = 0;
-            for l in cut.leaves() {
-                let Some(li) = cuts.index(*l) else { continue };
-                match depth[li] {
-                    u32::MAX if *l != x => {
-                        ready = false;
-                        stack.push(li);
-                    }
-                    u32::MAX => {}
-                    dv => deepest = deepest.max(dv),
-                }
-            }
-            if ready {
-                depth[xi] = deepest + 1;
-                stack.pop();
-            }
-        }
-    }
-    depth
+            _ => 0,
+        },
+    )
+    .0
 }
 
 /// The area and the delay of the builds of the registers of one module.
@@ -1214,11 +1204,34 @@ impl SeqPending {
         keep: u16,
         cost: &dyn CostModel,
     ) -> Priced {
+        self.price_in(ir, m, lib, nodes, (cut_size, keep), cost, TASK_COST)
+    }
+
+    /// As [`SeqPending::price`], with the cost model given as a type (static calls in the loop
+    /// over cuts) and the cost of a chunk of the waves that enumerate the cuts and take their
+    /// depths (`sc_kernel::TASK_COST` for a module that runs alone; `u64::MAX` for one that runs
+    /// as one task among others, so that its waves run on its thread).
+    #[must_use]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the module, the library, its nodes, the cut limits, the cost model and the chunk"
+    )]
+    pub(crate) fn price_in<C: CostModel + ?Sized>(
+        &self,
+        ir: &BitIr,
+        m: BModuleId,
+        lib: &MatchLib,
+        nodes: &[NodeId],
+        (cut_size, keep): (u8, u16),
+        cost: &C,
+        chunk_cost: u64,
+    ) -> Priced {
         let mut out = Priced::default();
         if self.regs.is_empty() {
             return out;
         }
-        let cuts = enumerate_priced_nodes_with(ir, m, nodes, cut_size, keep, cost);
+        let body = Body::new(ir, m, nodes, None);
+        let (cuts, _) = priced_in(&body, (cut_size, keep, false), cost, chunk_cost);
         let mut uses: BTreeMap<NodeId, u32> = BTreeMap::new();
         for (_, builds) in &self.regs {
             let nodes: BTreeSet<NodeId> = builds
@@ -1233,7 +1246,7 @@ impl SeqPending {
             lib,
             cuts: &cuts,
             matcher: CutMatcher::new(),
-            depth: depths(&cuts),
+            depth: depths(&body, &cuts, chunk_cost),
             level_ps: self.level_ps,
             uses,
         };
@@ -1667,7 +1680,7 @@ mod tests {
             lib: &ml,
             cuts: &cuts,
             matcher: CutMatcher::new(),
-            depth: depths(&cuts),
+            depth: depths(&Body::new(&ir, m, &ir.nodes_of(m), None), &cuts, TASK_COST),
             level_ps: 1.0,
             uses: BTreeMap::new(),
         };

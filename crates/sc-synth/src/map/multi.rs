@@ -10,13 +10,25 @@
 //!
 //! Memory: one record of 20 bytes per kept cut of at most [`MULTI_K`] leaves of the module, and
 //! a group of about 110 bytes per candidate pair (with its key); both are sized by the module's own cuts, and
-//! the module's task drops them after counting. Finding the groups costs the square of the nodes over one leaf set, per leaf set. Nothing here is serial work beyond the module:
-//! the mapper runs one task per module.
+//! the module's task drops them after counting. Finding the groups costs the square of the nodes over one leaf set, per leaf set.
+//!
+//! Parallel: the records are made per chunk of nodes (cut by the number of cuts) and sorted by
+//! `sc_kernel::sort_by_key` into one vector, so a pair may join nodes of different chunks and
+//! the leaf sets are global; the groups are made per run of one leaf set, in chunks cut by the
+//! square of the run, and sorted by their key; the filter of inner pairs and the count of
+//! negated sources run per chunk of groups. The result is the one of a serial walk at any chunk
+//! size and thread count. Serial on purpose: [`select`], one greedy pass over the groups in a
+//! fixed order (each choice reads what the choices before it took), linear in the groups; the
+//! concatenation of the chunks and the removal of the filtered groups, linear and cheap.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 
 use sc_bit::{BitIr, NodeId, NodeKind};
 use sc_core::id::LibCellId;
+use sc_kernel::{
+    TASK_COST, compact, cost_ranges_by, for_ranges_mut, map_range, row_offsets, sort_by_key,
+};
 
 use super::cuts::{Cuts, MULTI_K};
 use crate::matchlib::MatchLib;
@@ -46,34 +58,52 @@ pub struct PairRecords {
 impl PairRecords {
     /// The records of the kept cuts of the logic nodes of `ir` known to `cuts`.
     #[must_use]
+    pub fn build(ir: &BitIr, cuts: &Cuts) -> PairRecords {
+        PairRecords::build_in(ir, cuts, TASK_COST)
+    }
+
+    /// As [`PairRecords::build`], with the nodes cut into chunks of about `chunk_cost` cuts.
+    #[must_use]
     #[allow(
         clippy::cast_possible_truncation,
         reason = "a cut of at most three leaves has a table of at most eight bits"
     )]
-    pub fn build(ir: &BitIr, cuts: &Cuts) -> PairRecords {
-        let mut recs = Vec::new();
-        for n in cuts.nodes() {
-            if !matches!(ir.node_kind(n), NodeKind::And | NodeKind::Xor) {
-                continue;
-            }
-            for c in cuts.mappable(n) {
-                if !(2..=MULTI_K).contains(&c.size()) {
+    pub(crate) fn build_in(ir: &BitIr, cuts: &Cuts, chunk_cost: u64) -> PairRecords {
+        let known = cuts.known();
+        let prefix = row_offsets(known.len(), |i| {
+            u32::try_from(cuts.set_len(i)).unwrap_or(u32::MAX)
+        })
+        .unwrap_or_else(|| vec![0; known.len() + 1]);
+        let ranges = cost_ranges_by(&prefix, chunk_cost);
+        let parts: Vec<Vec<PairRecord>> = map_range(ranges.len(), |k| {
+            let mut recs = Vec::new();
+            for i in ranges[k].clone() {
+                let n = NodeId::new(known[i]);
+                let set = cuts.set(i);
+                if set.len() < 2 || !matches!(ir.node_kind(n), NodeKind::And | NodeKind::Xor) {
                     continue;
                 }
-                let mut leaves = [0u32; 3];
-                let pad = 3 - usize::from(c.size());
-                for (i, l) in c.leaves().iter().enumerate() {
-                    leaves[pad + i] = l.raw();
+                for c in &set[..set.len() - 1] {
+                    if !(2..=MULTI_K).contains(&c.size()) {
+                        continue;
+                    }
+                    let mut leaves = [0u32; 3];
+                    let pad = 3 - usize::from(c.size());
+                    for (i, l) in c.leaves().iter().enumerate() {
+                        leaves[pad + i] = l.raw();
+                    }
+                    recs.push(PairRecord {
+                        leaves,
+                        node: n.raw(),
+                        tt: c.tt() as u8,
+                        size: c.size(),
+                    });
                 }
-                recs.push(PairRecord {
-                    leaves,
-                    node: n.raw(),
-                    tt: c.tt() as u8,
-                    size: c.size(),
-                });
             }
-        }
-        recs.sort_unstable();
+            recs
+        });
+        let mut recs: Vec<PairRecord> = parts.into_iter().flatten().collect();
+        sort_by_key(&mut recs, |r| *r);
         PairRecords { recs }
     }
 
@@ -146,55 +176,88 @@ pub struct Group {
 /// other's leaves.
 #[must_use]
 pub fn groups(recs: &PairRecords, lib: &MatchLib) -> Vec<Group> {
-    let mut cache: BTreeMap<(u8, u8), Vec<crate::matchlib::MultiMatch>> = BTreeMap::new();
-    let mut out: BTreeMap<([Root; 2], [u32; 3], LibCellId), Group> = BTreeMap::new();
+    groups_in(recs, lib, TASK_COST)
+}
+
+/// As [`groups`], with the runs of leaf sets cut into chunks of about `chunk_cost` pairs.
+pub(crate) fn groups_in(recs: &PairRecords, lib: &MatchLib, chunk_cost: u64) -> Vec<Group> {
     let all = recs.all();
-    let mut i = 0;
-    while i < all.len() {
-        let run = recs.over(all[i].leaves);
-        i += run.len();
-        if run.len() < 2 {
-            continue;
+    // A run is the records over one leaf set.
+    let starts: Vec<u32> = compact(all.len(), |i| i == 0 || all[i].leaves != all[i - 1].leaves);
+    let run = |r: usize| {
+        let end = starts.get(r + 1).map_or(all.len(), |&e| e as usize);
+        &all[starts[r] as usize..end]
+    };
+    // A run costs the square of its records: every record pairs with every other.
+    let prefix = row_offsets(starts.len(), |r| {
+        let n = run(r).len() as u64;
+        u32::try_from(n * n).unwrap_or(u32::MAX)
+    })
+    .unwrap_or_else(|| vec![0; starts.len() + 1]);
+    let ranges = cost_ranges_by(&prefix, chunk_cost);
+    let parts: Vec<Vec<Group>> = map_range(ranges.len(), |k| {
+        let mut cache: BTreeMap<(u8, u8), Vec<crate::matchlib::MultiMatch>> = BTreeMap::new();
+        let mut made = Vec::new();
+        for r in ranges[k].clone() {
+            let run = run(r);
+            if run.len() < 2 {
+                continue;
+            }
+            made.extend(run_groups(run, lib, &mut cache));
         }
-        let size = run[0].size;
-        for a in run {
-            let ms = cache
-                .entry((size, a.tt))
-                .or_insert_with(|| lib.multi_matches(u64::from(a.tt), size));
-            for mm in ms.iter() {
-                for b in run.iter().filter(|b| b.node != a.node) {
-                    for j in 0..mm.outputs.len() {
-                        if j == mm.queried {
-                            continue;
-                        }
-                        let Some(compl) = mm.phase(j, u64::from(b.tt)) else {
-                            continue;
-                        };
-                        let mut roots = [
-                            Root {
-                                node: a.node,
-                                pin: mm.outputs[mm.queried].pin,
-                                compl: mm.out_neg,
-                            },
-                            Root {
-                                node: b.node,
-                                pin: mm.outputs[j].pin,
-                                compl,
-                            },
-                        ];
-                        roots.sort_unstable();
-                        out.entry((roots, a.leaves, mm.cell))
-                            .or_insert_with(|| Group {
-                                cell: mm.cell,
-                                area: mm.area,
-                                leaves: a.leaves,
-                                size,
-                                roots,
-                                perm: mm.perm,
-                                in_neg: mm.in_neg,
-                                negated_sources: 0,
-                            });
+        made
+    });
+    let mut out: Vec<Group> = parts.into_iter().flatten().collect();
+    // The key is unique over the whole list: its leaf set names its run.
+    sort_by_key(&mut out, |g| (g.roots, g.leaves, g.cell));
+    out
+}
+
+/// The groups of the records `run` over one leaf set, one per (roots with phases, cell).
+fn run_groups(
+    run: &[PairRecord],
+    lib: &MatchLib,
+    cache: &mut BTreeMap<(u8, u8), Vec<crate::matchlib::MultiMatch>>,
+) -> Vec<Group> {
+    let mut out: BTreeMap<([Root; 2], [u32; 3], LibCellId), Group> = BTreeMap::new();
+    let size = run[0].size;
+    for a in run {
+        let ms = cache
+            .entry((size, a.tt))
+            .or_insert_with(|| lib.multi_matches(u64::from(a.tt), size));
+        for mm in ms.iter() {
+            for b in run.iter().filter(|b| b.node != a.node) {
+                for j in 0..mm.outputs.len() {
+                    if j == mm.queried {
+                        continue;
                     }
+                    let Some(compl) = mm.phase(j, u64::from(b.tt)) else {
+                        continue;
+                    };
+                    let mut roots = [
+                        Root {
+                            node: a.node,
+                            pin: mm.outputs[mm.queried].pin,
+                            compl: mm.out_neg,
+                        },
+                        Root {
+                            node: b.node,
+                            pin: mm.outputs[j].pin,
+                            compl,
+                        },
+                    ];
+                    roots.sort_unstable();
+                    out.entry((roots, a.leaves, mm.cell))
+                        .or_insert_with(|| Group {
+                            cell: mm.cell,
+                            area: mm.area,
+                            leaves: a.leaves,
+                            size,
+                            roots,
+                            perm: mm.perm,
+                            in_neg: mm.in_neg,
+                            negated_sources: 0,
+                        });
                 }
             }
         }
@@ -322,48 +385,86 @@ fn edges_into(ir: &BitIr, root: u32, other: u32, leaves: &[u32]) -> u32 {
 /// the maximum fanout-free cone of the other roots (a partially dangling cut): this compares the
 /// fanout of the node with the edges that read it from the cone, so no cone of fanout-free nodes
 /// is built.
-fn without_inner_pairs(ir: &BitIr, cuts: &Cuts, all: Vec<Group>) -> Vec<Group> {
+fn without_inner_pairs(
+    ir: &BitIr,
+    cuts: &Cuts,
+    mut all: Vec<Group>,
+    chunk_cost: u64,
+) -> Vec<Group> {
     let inner = |g: &Group, root: u32, other: u32| {
         let leaves = &g.leaves[3 - usize::from(g.size)..];
         let edges = edges_into(ir, root, other, leaves);
         edges > 0 && cuts.uses(NodeId::new(other)) <= edges
     };
-    // A pair has a wiring for each cell, so the cone search runs once for each pair.
-    let mut memo: BTreeMap<([u32; 2], [u32; 3]), bool> = BTreeMap::new();
-    all.into_iter()
-        .filter(|g| {
-            let [a, b] = [g.roots[0].node, g.roots[1].node];
-            let dangling = *memo
-                .entry(([a, b], g.leaves))
-                .or_insert_with(|| inner(g, a, b) || inner(g, b, a));
-            !dangling
-        })
+    let ranges = chunks(all.len(), chunk_cost);
+    let kept: Vec<Vec<bool>> = map_range(ranges.len(), |k| {
+        // A pair has a wiring for each cell, so the cone search runs once for each pair in the
+        // chunk.
+        let mut memo: BTreeMap<([u32; 2], [u32; 3]), bool> = BTreeMap::new();
+        all[ranges[k].clone()]
+            .iter()
+            .map(|g| {
+                let [a, b] = [g.roots[0].node, g.roots[1].node];
+                !*memo
+                    .entry(([a, b], g.leaves))
+                    .or_insert_with(|| inner(g, a, b) || inner(g, b, a))
+            })
+            .collect()
+    });
+    let mut keep = kept.into_iter().flatten();
+    all.retain(|_| keep.next().unwrap_or(true));
+    all
+}
+
+/// The ranges of `n` items in chunks of `chunk_cost` items.
+fn chunks(n: usize, chunk_cost: u64) -> Vec<Range<usize>> {
+    let step = usize::try_from(chunk_cost.max(1)).unwrap_or(usize::MAX);
+    (0..n.div_ceil(step))
+        .map(|k| k * step..((k + 1).saturating_mul(step)).min(n))
         .collect()
 }
 
 /// Sets [`Group::negated_sources`] of every group.
-fn mark_negated_sources(ir: &BitIr, all: &mut [Group]) {
-    for g in all {
-        let pad = 3 - usize::from(g.size);
-        let mut n = 0u8;
-        for i in 0..usize::from(g.size) {
-            let leaf = g.leaves[pad + usize::from(g.perm[i])];
-            let gate = matches!(
-                ir.node_kind(NodeId::new(leaf)),
-                NodeKind::And | NodeKind::Xor
-            );
-            n += u8::from(g.in_neg >> i & 1 == 1 && !gate);
+fn mark_negated_sources(ir: &BitIr, all: &mut [Group], chunk_cost: u64) {
+    let mut bounds: Vec<usize> = chunks(all.len(), chunk_cost)
+        .into_iter()
+        .map(|r| r.start)
+        .collect();
+    bounds.push(all.len());
+    for_ranges_mut(all, &bounds, |_, slice| {
+        for g in slice {
+            let pad = 3 - usize::from(g.size);
+            let mut n = 0u8;
+            for i in 0..usize::from(g.size) {
+                let leaf = g.leaves[pad + usize::from(g.perm[i])];
+                let gate = matches!(
+                    ir.node_kind(NodeId::new(leaf)),
+                    NodeKind::And | NodeKind::Xor
+                );
+                n += u8::from(g.in_neg >> i & 1 == 1 && !gate);
+            }
+            g.negated_sources = n;
         }
-        g.negated_sources = n;
-    }
+    });
 }
 
 /// The records, groups and chosen groups of the cuts of one module, and their counts.
 #[must_use]
 pub fn find(ir: &BitIr, cuts: &Cuts, lib: &MatchLib) -> (Vec<Group>, PairStats) {
-    let recs = PairRecords::build(ir, cuts);
-    let mut all = without_inner_pairs(ir, cuts, groups(&recs, lib));
-    mark_negated_sources(ir, &mut all);
+    find_in(ir, cuts, lib, TASK_COST)
+}
+
+/// As [`find`], with every parallel step cut into chunks of about `chunk_cost`; a test sets it
+/// small so that the nodes of a pair lie in different chunks.
+pub(crate) fn find_in(
+    ir: &BitIr,
+    cuts: &Cuts,
+    lib: &MatchLib,
+    chunk_cost: u64,
+) -> (Vec<Group>, PairStats) {
+    let recs = PairRecords::build_in(ir, cuts, chunk_cost);
+    let mut all = without_inner_pairs(ir, cuts, groups_in(&recs, lib, chunk_cost), chunk_cost);
+    mark_negated_sources(ir, &mut all, chunk_cost);
     let chosen = select(&all);
     let stats = PairStats {
         records: recs.len() as u64,

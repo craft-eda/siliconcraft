@@ -8,7 +8,7 @@ use sc_api::diag::Diagnostic;
 use sc_api::live::Live;
 use sc_bit::{BModuleId, BitIr, MAX_NODES, NodeId};
 use sc_db::{LibSet, Txn};
-use sc_kernel::try_map;
+use sc_kernel::{TASK_COST, map_range, threads, try_map_costed};
 
 pub mod budget;
 pub mod copies;
@@ -34,11 +34,11 @@ pub use cover::{
     Cover, CoverTiming, FlopComplement, Gate, Relax, Timed, cover, cover_demands, cover_groups,
     cover_groups_counted, cover_passes, cover_timed, cover_timed_groups,
 };
+use cuts::enumerate_timed_slots_with;
 pub use cuts::{
     Cut, CutMatcher, CutRank, CutTimes, Cuts, cut_matches, enumerate, enumerate_priced,
     enumerate_priced_nodes, enumerate_slot_nodes, enumerate_timed, enumerate_timed_slots,
 };
-use cuts::{enumerate_priced_with, enumerate_slot_nodes_with, enumerate_timed_slots_with};
 pub use delay::{CellLine, FS_INF, Fs, Loads, MatchDelay, ModuleTimes, fs_of_ps};
 pub use dump::{CutDump, cut_aig, cut_dump, distinct};
 pub use engine::{AreaFlowEngine, CoverEngine, CoverInput, CoverResult, EngineStats, Mapper};
@@ -273,7 +273,8 @@ pub fn map_design_live(
     // run on pool threads at the same time, and their time is one phase.
     let single = items.len() == 1;
     let cover_live = single.then_some(live);
-    let task = |_: usize, &(m, map): &(BModuleId, &SeqMap)| {
+    let task = |k: usize, chunk_cost: u64| {
+        let (m, map) = items[k];
         let demands = {
             let _p = cover_live.map(|l| l.phase("demands"));
             netlist::demands(work_ref, m, map, libs)?
@@ -286,23 +287,28 @@ pub fn map_design_live(
                 lib,
                 &demands,
                 &seq::flop_twins(work_ref, m, map, lib),
+                chunk_cost,
                 cover_live,
             )?,
-            Some(run) => delay_cover(work_ref, m, map, libs, *opts, lib, run, &demands)?,
+            Some(run) => delay_cover(
+                work_ref, m, map, libs, *opts, lib, run, &demands, chunk_cost,
+            )?,
         };
         if let Ok(mut d) = done.lock() {
             *d += 1;
             progress(*d, steps);
         }
-        Ok((m, cover, stats))
+        Ok::<_, Diagnostic>((m, cover, stats))
     };
-    let found: Vec<(BModuleId, Cover, multi::PairStats)> = if single {
-        items.iter().enumerate().map(|(i, x)| task(i, x)).collect()
+    let costs: Vec<u64> = if single {
+        vec![0]
     } else {
-        let _p = live.phase("modules");
-        try_map(&items, task)
-    }
-    .map_err(|d| vec![d])?;
+        map_range(items.len(), |k| work_ref.nodes_of(items[k].0).len() as u64)
+    };
+    let found: Vec<(BModuleId, Cover, multi::PairStats)> = by_share(&costs, Some(live), task)
+        .into_iter()
+        .collect::<Result<_, _>>()
+        .map_err(|d| vec![d])?;
     if let Some(e) = early {
         return Err(e);
     }
@@ -361,6 +367,7 @@ fn delay_cover(
     lib: &MatchLib,
     run: &DelayRun<'_>,
     demands: &[sc_bit::Lit],
+    chunk_cost: u64,
 ) -> Result<(Cover, multi::PairStats), Diagnostic> {
     let none = ModuleTimes::default();
     let bounds = run.of(m).unwrap_or(&none);
@@ -383,9 +390,10 @@ fn delay_cover(
             rank: run.rank,
         },
         opts.multi_output,
+        chunk_cost,
     );
     let (groups, mut stats) = if opts.multi_output {
-        multi::find(ir, &cuts, lib)
+        multi::find_in(ir, &cuts, lib, chunk_cost)
     } else {
         (Vec::new(), multi::PairStats::default())
     };
@@ -432,7 +440,12 @@ fn delay_cover(
 }
 
 /// The area cover of module `m` for `demands`, and with `opts.multi_output` the pairs found, the
-/// groups the cover took and the ties it kept.
+/// groups the cover took and the ties it kept. `chunk_cost` is the cost of a chunk of the waves
+/// of the cuts and the pair search (see [`by_share`]).
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the module with its demands and twins, the options, the library, the chunk and the live handle"
+)]
 fn area_cover(
     ir: &BitIr,
     m: BModuleId,
@@ -440,10 +453,14 @@ fn area_cover(
     lib: &MatchLib,
     demands: &[sc_bit::Lit],
     flop_qn: &[(u32, FlopTwin)],
+    chunk_cost: u64,
     live: Option<&Live>,
 ) -> Result<(Cover, multi::PairStats), Diagnostic> {
     let mapper = opts.cost_model.mapper(lib);
-    let (cuts, mut stats, groups) = area_cuts(ir, m, opts, lib, mapper.cost(), live);
+    // The kind is matched once per module, so the loops over cuts are monomorphised.
+    let (cuts, mut stats, groups) = match opts.cost_model {
+        CostKind::Area => area_cuts(ir, m, opts, lib, &MinArea::new(lib), chunk_cost, live),
+    };
     let input = CoverInput {
         ir,
         module: m,
@@ -476,30 +493,24 @@ fn count_taken(stats: &mut multi::PairStats, cover: &Cover, lib: &MatchLib) {
 
 /// The cuts of the area cover of module `m`, and with `opts.multi_output` the pairs found on
 /// them (the small-cut slot of [`enumerate_slot_nodes`] and [`multi::find`]).
-fn area_cuts(
+fn area_cuts<C: CostModel>(
     ir: &BitIr,
     m: BModuleId,
     opts: MapOpts,
     lib: &MatchLib,
-    cost: &dyn CostModel,
+    cost: &C,
+    chunk_cost: u64,
     live: Option<&Live>,
 ) -> (Cuts, multi::PairStats, Vec<multi::Group>) {
     let cuts_phase = cover::phase(live, "cuts");
+    let lim = (opts.cut_size, opts.priority_cuts, opts.multi_output);
+    let (cuts, _) = cuts::priced(ir, m, &ir.nodes_of(m), lim, cost, chunk_cost);
+    drop(cuts_phase);
     if opts.multi_output {
-        let cuts = enumerate_slot_nodes_with(
-            ir,
-            m,
-            &ir.nodes_of(m),
-            opts.cut_size,
-            opts.priority_cuts,
-            cost,
-        );
-        drop(cuts_phase);
         let _pairs_phase = cover::phase(live, "pairs");
-        let (groups, stats) = multi::find(ir, &cuts, lib);
+        let (groups, stats) = multi::find_in(ir, &cuts, lib, chunk_cost);
         (cuts, stats, groups)
     } else {
-        let cuts = enumerate_priced_with(ir, m, opts.cut_size, opts.priority_cuts, cost);
         (cuts, multi::PairStats::default(), Vec::new())
     }
 }
@@ -545,7 +556,7 @@ pub(crate) fn seq_stage(
     let mut work = ir.clone();
     let notes = take_clock_gates(&mut work, lib).map_err(|d| vec![d])?;
     progress(0, steps);
-    let (maps, early) = map_seq_windows(&mut work, modules, lib, opts, progress, steps, live)?;
+    let (maps, early) = map_seq_windows(&mut work, modules, lib, opts, progress, steps, live);
     Ok(SeqStage {
         work,
         notes,
@@ -574,6 +585,50 @@ pub(crate) fn relax_note(ir: &BitIr, m: BModuleId, t: &CoverTiming) -> Option<Di
     )
 }
 
+/// Runs `f(index, chunk_cost)` for every item and returns the results in item order.
+///
+/// `costs` is the size of each item. An item of at most the fair share (the total over the
+/// threads) runs as one task among others with `chunk_cost` `u64::MAX`: its waves run whole on
+/// its thread. The other items run one at a time on the calling thread with `TASK_COST`: their
+/// waves are cut into chunks that fill the pool. So no pool of chunks nests in a pool of
+/// modules, and a task holds at most its own module (at most the fair share) while the large
+/// one is alone. A single item is large. With `live`, the tasks of the small items are the
+/// phase `modules` and the large ones `large_modules` (a phase opens on the thread of the
+/// step); one item gets no phase here, its caller times it.
+///
+/// The items run in no order that a result may depend on: each `f` reads shared data only.
+fn by_share<R: Send>(
+    costs: &[u64],
+    live: Option<&Live>,
+    f: impl Fn(usize, u64) -> R + Sync,
+) -> Vec<R> {
+    if costs.len() == 1 {
+        return vec![f(0, TASK_COST)];
+    }
+    let total: u64 = costs.iter().sum();
+    let t = threads() as u64;
+    let (small, large): (Vec<usize>, Vec<usize>) =
+        (0..costs.len()).partition(|&k| costs[k].saturating_mul(t) <= total);
+    let mut out: Vec<Option<R>> = (0..costs.len()).map(|_| None).collect();
+    if !small.is_empty() {
+        let _p = live.map(|l| l.phase("modules"));
+        let done: Result<Vec<R>, Diagnostic> =
+            try_map_costed(&small, |&k| costs[k], |_, &k| Ok(f(k, u64::MAX)));
+        if let Ok(done) = done {
+            for (&k, r) in small.iter().zip(done) {
+                out[k] = Some(r);
+            }
+        }
+    }
+    if !large.is_empty() {
+        let _p = live.map(|l| l.phase("large_modules"));
+        for &k in &large {
+            out[k] = Some(f(k, TASK_COST));
+        }
+    }
+    out.into_iter().flatten().collect()
+}
+
 /// The sequential maps of the modules done, and the error that ended the pass, if any.
 type Windowed = (Vec<SeqMap>, Option<Vec<Diagnostic>>);
 
@@ -596,7 +651,7 @@ fn map_seq_windows(
     progress: &(dyn Fn(u64, u64) + Sync),
     steps: u64,
     live: &Live,
-) -> Result<Windowed, Vec<Diagnostic>> {
+) -> Windowed {
     let window = sc_kernel::threads();
     let mut maps: Vec<SeqMap> = Vec::with_capacity(modules.len());
     let mut early: Option<Vec<Diagnostic>> = None;
@@ -627,20 +682,22 @@ fn map_seq_windows(
                 .filter(|(_, (p, _))| p.has_registers())
                 .map(|(k, (p, n))| (modules[start + k], p, n.as_slice()))
                 .collect();
-            let mapper = CostKind::Area.mapper(lib);
             let _price = live.phase("flop_price");
-            let mut done = try_map(&items, |_, &(m, p, nodes)| {
-                Ok::<_, Diagnostic>(p.price(
-                    work_ref,
-                    m,
-                    lib,
-                    nodes,
-                    opts.cut_size,
-                    opts.priority_cuts,
-                    mapper.cost(),
-                ))
+            let costs: Vec<u64> = items.iter().map(|x| x.2.len() as u64).collect();
+            let mut done = by_share(&costs, None, |k, chunk_cost| {
+                let (m, p, nodes) = items[k];
+                match opts.cost_model {
+                    CostKind::Area => p.price_in(
+                        work_ref,
+                        m,
+                        lib,
+                        nodes,
+                        (opts.cut_size, opts.priority_cuts),
+                        &MinArea::new(lib),
+                        chunk_cost,
+                    ),
+                }
             })
-            .map_err(|d| vec![d])?
             .into_iter();
             pending
                 .iter()
@@ -664,5 +721,5 @@ fn map_seq_windows(
         }
         start = end;
     }
-    Ok((maps, early))
+    (maps, early)
 }

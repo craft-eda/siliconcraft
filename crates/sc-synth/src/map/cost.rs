@@ -6,8 +6,6 @@
 //! compares. A price is fixed for a whole pass: it is a function of the [`Site`] only and never
 //! of the reference counts, so `acquire`, `release` and `undo` of the cover stay exact inverses.
 
-use std::collections::BTreeMap;
-
 use sc_bit::Lit;
 use sc_core::id::LibCellId;
 
@@ -148,25 +146,5 @@ impl CostModel for MinArea<'_> {
 
     fn tie(&self) -> f64 {
         AREA_TIE
-    }
-}
-
-/// The answers of a cost model to [`CostModel::cut`], cached by `(k, tt)` for one enumeration.
-pub(super) struct CutCache<'a> {
-    pub(super) cost: &'a dyn CostModel,
-    cache: BTreeMap<(u8, u64), f64>,
-}
-
-impl<'a> CutCache<'a> {
-    pub(super) fn new(cost: &'a dyn CostModel) -> CutCache<'a> {
-        CutCache {
-            cost,
-            cache: BTreeMap::new(),
-        }
-    }
-
-    pub(super) fn cut(&mut self, tt: u64, k: u8) -> f64 {
-        let cost = self.cost;
-        *self.cache.entry((k, tt)).or_insert_with(|| cost.cut(tt, k))
     }
 }
