@@ -498,8 +498,10 @@ pub fn hier_instances(
     }
     let bin = i64::from(t.bin);
     for b in &t.bins {
-        let x = i64::from(b.at[0]) * bin;
-        let y = i64::from(b.at[1]) * bin;
+        // The column and the row of a bin count from the corner of its tile; the die is in the
+        // coordinates of the design.
+        let x = origin[0] + i64::from(b.at[0]) * bin;
+        let y = origin[1] + i64::from(b.at[1]) * bin;
         let Some(cell) = cut_to_die([x, y, x + bin, y + bin], die) else {
             continue;
         };
@@ -2555,5 +2557,31 @@ mod hier_instance_tests {
         assert_eq!(word(2) & 0xf, 7);
         assert_ne!(word(2) & HIER_MACRO, 0);
         assert_eq!(word(0) & HIER_MACRO, 0);
+    }
+
+    /// A bin of a tile that is not at the origin is drawn in its own tile: its place is the corner
+    /// of the tile plus its column and row times the bin edge, after the encode and decode of the
+    /// served blob.
+    #[test]
+    fn a_bin_of_a_far_tile_is_drawn_inside_its_own_tile() {
+        let t = HierTile {
+            bin: 10,
+            bins: vec![sc_tiles::hier::HBin {
+                at: [2, 3],
+                class: 4,
+                cover: 200,
+            }],
+            ..HierTile::default()
+        };
+        let blob = sc_tiles::hier::encode(&t).unwrap();
+        let t = sc_tiles::hier::decode(&blob, &sc_tiles::Limits::default()).unwrap();
+        let v = hier_instances(&t, [1000, 2000], None);
+        assert_eq!(v.len(), 1);
+        assert_eq!(v[0].rect, [20.0, 30.0, 10.0, 10.0], "relative to the tile");
+        // The die is in design coordinates: a die that holds the tile keeps the bin.
+        let v = hier_instances(&t, [1000, 2000], Some([0, 0, 5000, 5000]));
+        assert_eq!(v[0].rect, [20.0, 30.0, 10.0, 10.0]);
+        // A die that ends before the bin drops it.
+        assert!(hier_instances(&t, [1000, 2000], Some([0, 0, 1015, 5000])).is_empty());
     }
 }

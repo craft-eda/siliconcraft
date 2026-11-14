@@ -76,15 +76,49 @@ pub(crate) enum Tool {
     Pan,
     Zoom,
     Ruler,
+    SelectHierarchy,
 }
 
 impl Tool {
+    /// The tool a canvas key takes.
+    pub(super) const fn of_key(tool: sc_craft_adapter::menu::CanvasTool) -> Self {
+        use sc_craft_adapter::menu::CanvasTool;
+        match tool {
+            CanvasTool::Select => Self::Select,
+            CanvasTool::SelectHierarchy => Self::SelectHierarchy,
+            CanvasTool::Pan => Self::Pan,
+            CanvasTool::Zoom => Self::Zoom,
+            CanvasTool::Ruler => Self::Ruler,
+        }
+    }
+
+    /// The name and the key of the tool, for its tooltip: `Select (V)`.
+    pub(super) fn tooltip(self) -> String {
+        use sc_craft_adapter::menu::{Action, CanvasTool};
+        let key = |t| sc_craft_adapter::menu::keys_text(Action::Tool(t));
+        match self {
+            Self::Select => format!("Select ({})", key(CanvasTool::Select)),
+            Self::Pan => format!("Pan ({}, hold Space)", key(CanvasTool::Pan)),
+            Self::Zoom => format!("Zoom ({})", key(CanvasTool::Zoom)),
+            Self::Ruler => format!("Ruler ({})", key(CanvasTool::Ruler)),
+            Self::SelectHierarchy => {
+                format!("Select hierarchy ({})", key(CanvasTool::SelectHierarchy))
+            }
+        }
+    }
+
+    /// A click with this tool picks a hierarchy; with the others it picks a cell or an object.
+    pub(super) const fn picks_hierarchy(self) -> bool {
+        matches!(self, Self::SelectHierarchy)
+    }
+
     pub(super) const fn label(self) -> &'static str {
         match self {
             Self::Select => "Select",
             Self::Pan => "Pan",
             Self::Zoom => "Zoom",
-            Self::Ruler => "Ruler (K)",
+            Self::Ruler => "Ruler",
+            Self::SelectHierarchy => "Select hierarchy",
         }
     }
     pub(super) const fn icon(self) -> &'static str {
@@ -93,6 +127,7 @@ impl Tool {
             Self::Pan => "hand",
             Self::Zoom => "zoom-in",
             Self::Ruler => "ruler",
+            Self::SelectHierarchy => "eda-hierarchy",
         }
     }
 }
@@ -166,8 +201,9 @@ fn tool_hint(tool: Tool) -> &'static str {
         Tool::Pan => "Drag to pan the layout",
         Tool::Zoom => "Drag: zoom to box · Click: zoom in · Alt+click: zoom out · Esc: cancel",
         Tool::Ruler => {
-            "Click: start, end, chain · Shift: level · Alt: no snap · Shift+K: clear · Esc: end · Middle: pan"
+            "Click: start, end, chain · Shift: level · Alt: no snap · Shift+I: clear · Esc: end · Middle: pan"
         }
+        Tool::SelectHierarchy => crate::hier::PICK_HINT,
     }
 }
 
@@ -381,6 +417,20 @@ impl Workstation {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
             menu::Action::FitView => self.model.fit_pending = true,
+            menu::Action::Tool(tool) => self.model.tool = Tool::of_key(tool),
+            menu::Action::ClearRulers => {
+                if let Some(c) = self.model.conn.as_mut() {
+                    c.rulers.clear();
+                }
+            }
+            menu::Action::ZoomIn => self.model.zoom_step = Some(2.0),
+            menu::Action::ZoomOut => self.model.zoom_step = Some(0.5),
+            menu::Action::FlyLines => {
+                if let Some(c) = self.model.conn.as_mut() {
+                    let next = c.links.mode.next();
+                    c.set_fly(next);
+                }
+            }
             menu::Action::ShowPanel(panel) => {
                 if let Err(error) = self.workspace.set_visible(panel, true) {
                     self.diagnostics.push(error.to_string());
@@ -517,6 +567,8 @@ impl eframe::App for Workstation {
         let text_editing = ctx.text_edit_focused();
         if self.native_menu.is_some() {
             actions.extend(ctx.input_mut(|input| menu::shortcuts(input, text_editing, true)));
+        } else {
+            actions.extend(ctx.input_mut(|input| menu::canvas_shortcuts(input, text_editing)));
         }
         let tokens = theme::tokens(self.brightness);
         crate::kit::install(&ctx, tokens);
@@ -658,17 +710,7 @@ impl eframe::App for Workstation {
                 let out = crate::kit::status_bar::show(
                     ui,
                     &crate::kit::status_bar::Content {
-                        hint: if self.model.tool == Tool::Select
-                            && self
-                                .model
-                                .conn
-                                .as_ref()
-                                .is_some_and(|c| c.hier.picking(ui.ctx().input(|i| i.time)))
-                        {
-                            crate::hier::PICK_HINT
-                        } else {
-                            tool_hint(self.model.tool)
-                        },
+                        hint: tool_hint(self.model.tool),
                         zoom: &zoom,
                         tool: self.model.tool.label(),
                         mode: &mode,
@@ -820,7 +862,13 @@ impl eframe::App for Workstation {
 mod tests {
     #[test]
     fn tool_hints_are_key_action_pairs_that_fit_the_hint_slot() {
-        for tool in [Tool::Select, Tool::Pan, Tool::Zoom, Tool::Ruler] {
+        for tool in [
+            Tool::Select,
+            Tool::Pan,
+            Tool::Zoom,
+            Tool::Ruler,
+            Tool::SelectHierarchy,
+        ] {
             let hint = tool_hint(tool);
             assert!(hint.chars().count() <= 100, "{tool:?}: {hint}");
             assert!(!hint.contains('.'), "{tool:?}: a sentence, not a pair list");
@@ -832,6 +880,22 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn the_tool_decides_what_a_click_picks_and_the_hint_follows_it() {
+        for tool in [Tool::Select, Tool::Pan, Tool::Zoom, Tool::Ruler] {
+            assert!(!tool.picks_hierarchy(), "{tool:?}");
+            assert_ne!(tool_hint(tool), crate::hier::PICK_HINT, "{tool:?}");
+        }
+        assert!(Tool::SelectHierarchy.picks_hierarchy());
+        assert_eq!(tool_hint(Tool::SelectHierarchy), crate::hier::PICK_HINT);
+        assert_eq!(
+            Tool::of_key(sc_craft_adapter::menu::CanvasTool::SelectHierarchy),
+            Tool::SelectHierarchy
+        );
+        assert_eq!(Tool::SelectHierarchy.tooltip(), "Select hierarchy (A)");
+        assert_eq!(Tool::Select.tooltip(), "Select (V)");
+    }
     use egui::{Event, Key, Modifiers};
     use sc_craft_adapter::docking::Panel;
 

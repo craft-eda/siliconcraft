@@ -208,10 +208,10 @@ fn drag_action(tool: Tool, b: Buttons) -> Drag {
     if b.middle {
         return Drag::Pan;
     }
-    let pans = matches!(tool, Tool::Pan | Tool::Select);
+    let pans = matches!(tool, Tool::Pan | Tool::Select | Tool::SelectHierarchy);
     if b.primary {
         return match tool {
-            Tool::Select | Tool::Pan => Drag::Pan,
+            Tool::Select | Tool::SelectHierarchy | Tool::Pan => Drag::Pan,
             Tool::Ruler => Drag::None,
             Tool::Zoom => Drag::ZoomRect,
         };
@@ -451,33 +451,6 @@ fn live_ruler_ends(tool: Tool, esc: bool, typing: bool) -> bool {
     tool != Tool::Ruler || (esc && !typing)
 }
 
-/// What a key press asks of the rulers.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum RulerKey {
-    /// `K`: take the ruler tool.
-    Tool,
-    /// `Shift+K`: remove every ruler.
-    Clear,
-}
-
-/// The ruler key pressed in `events`, not as a key repeat and without Command, Control or Alt.
-fn ruler_key_in(events: &[egui::Event]) -> Option<RulerKey> {
-    events.iter().find_map(|e| match e {
-        egui::Event::Key {
-            key: egui::Key::K,
-            pressed: true,
-            repeat: false,
-            modifiers,
-            ..
-        } if !(modifiers.command || modifiers.ctrl || modifiers.alt) => Some(if modifiers.shift {
-            RulerKey::Clear
-        } else {
-            RulerKey::Tool
-        }),
-        _ => None,
-    })
-}
-
 /// Draws every ruler: the line, ticks at a nice step, caps at the ends and the label at the
 /// middle of the part on screen. Everything is clipped in f64 first.
 #[allow(
@@ -576,8 +549,10 @@ pub fn show(
     c: &mut Connected,
     tool: Tool,
     fit: bool,
+    zoom_step: &mut Option<f64>,
     view_rulers: &mut bool,
 ) -> Out {
+    let c_zoom_step = zoom_step;
     let ctx = ui.ctx().clone();
     let ppp = f64::from(ctx.pixels_per_point());
     if !ctx.egui_wants_keyboard_input() && ctx.input(|i| view_rulers_toggle_in(&i.events)) {
@@ -656,6 +631,10 @@ pub fn show(
             );
         }
     }
+    if let Some(factor) = c_zoom_step.take() {
+        let target = zoom_about(&c.cam, rect, factor, rect.center(), c.fit.scale);
+        c.zoom_to(&ctx, target);
+    }
     // The zoom tool: a drag shows a rectangle and fits the view to it on release; a click, or a
     // drag under four points, zooms in at the point, with Alt or Shift out. Escape cancels.
     if tool != Tool::Zoom || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
@@ -706,16 +685,9 @@ pub fn show(
         c.apply_layers();
     }
 
-    // Rulers: K takes the ruler tool, Shift+K removes every ruler, Escape drops the live one and
-    // ends the chain; clicks with the tool make them.
-    let mut set_tool = None;
-    if !ctx.egui_wants_keyboard_input() {
-        match ctx.input(|i| ruler_key_in(&i.events)) {
-            Some(RulerKey::Tool) => set_tool = Some(Tool::Ruler),
-            Some(RulerKey::Clear) => c.rulers.clear(),
-            None => {}
-        }
-    }
+    // Rulers: I takes the ruler tool and Shift+I removes every ruler (the key registry of the
+    // adapter); Escape drops the live one and ends the chain; clicks with the tool make them.
+    let set_tool: Option<Tool> = None;
     if live_ruler_ends(
         tool,
         ctx.input(|i| i.key_pressed(egui::Key::Escape)),
@@ -942,7 +914,7 @@ pub fn show(
     };
     crate::drc::tilelayer::follow_card(&mut c.drc, bin_hover);
     // The hierarchy under the pointer: its cluster is asked for once per cell and shown as a tip.
-    let hovered_cell = if tool == Tool::Select && c.hier.picking(now) {
+    let hovered_cell = if tool.picks_hierarchy() {
         resp.hover_pos()
             .and_then(|p| cell_row_at(c, rect, p, ppp, &plan))
     } else {
@@ -975,12 +947,12 @@ pub fn show(
     }
 
     // Picking.
-    if tool == Tool::Select
+    if matches!(tool, Tool::Select | Tool::SelectHierarchy)
         && resp.clicked()
         && let Some(p) = resp.interact_pointer_pos()
     {
         let mods = ctx.input(|i| i.modifiers);
-        do_pick(c, rect, p, ppp, &plan, mods, now);
+        do_pick(c, rect, p, ppp, &plan, mods, tool);
     }
 
     state_banner(&painter, rect, c, &plan);
@@ -1502,19 +1474,21 @@ fn do_pick(
     ppp: f64,
     plan: &Plan,
     mods: egui::Modifiers,
-    now: f64,
+    tool: Tool,
 ) {
     if crate::timing::view::pick(c, rect, p) {
         return;
     }
-    // With colours on the canvas a click picks the hierarchy of the cluster, Cmd-click adds it, Alt-click
-    // picks the cell. A click on no cell clears the selection of the hierarchies.
-    if c.hier.picking(now) && !mods.alt {
+    // The hierarchy tool picks the hierarchy of the cluster under the pointer (Cmd-click adds it);
+    // a click on no cell clears both the cell pick and the hierarchy selection. The other tools
+    // pick cells and objects.
+    if tool.picks_hierarchy() {
         match cell_row_at(c, rect, p, ppp, plan) {
             Some(row) => c.hier.pick_cell(row, mods.command),
             None => {
                 if !mods.command {
                     c.hier.clear_selection();
+                    clear_cell_pick(c);
                 }
             }
         }
@@ -1581,6 +1555,11 @@ fn do_pick(
             return;
         }
     }
+    clear_cell_pick(c);
+}
+
+/// Drops the pick of a cell, net or marker.
+fn clear_cell_pick(c: &mut Connected) {
     c.pick = None;
     c.canvas_at = crate::slot::next_selection();
     c.drc.unpick();
@@ -2175,29 +2154,6 @@ mod tests {
         );
         assert_eq!(digit_in(&[key(Key::F, true, false, Modifiers::NONE)]), None);
         assert_eq!(digit_in(&[]), None);
-    }
-
-    #[test]
-    fn k_takes_the_ruler_tool_and_shift_k_clears() {
-        use egui::{Key, Modifiers};
-        let key = |key, pressed, repeat, modifiers| egui::Event::Key {
-            key,
-            physical_key: None,
-            pressed,
-            repeat,
-            modifiers,
-        };
-        let k = |pressed, repeat, m| ruler_key_in(&[key(Key::K, pressed, repeat, m)]);
-        assert_eq!(k(true, false, Modifiers::NONE), Some(RulerKey::Tool));
-        assert_eq!(k(true, false, Modifiers::SHIFT), Some(RulerKey::Clear));
-        assert_eq!(k(true, true, Modifiers::NONE), None);
-        assert_eq!(k(false, false, Modifiers::NONE), None);
-        assert_eq!(k(true, false, Modifiers::COMMAND), None);
-        assert_eq!(k(true, false, Modifiers::ALT), None);
-        assert_eq!(
-            ruler_key_in(&[key(Key::J, true, false, Modifiers::NONE)]),
-            None
-        );
     }
 
     #[test]

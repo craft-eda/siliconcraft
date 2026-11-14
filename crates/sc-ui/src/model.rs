@@ -1133,6 +1133,8 @@ pub struct Model {
     pub pointer: Option<[f64; 2]>,
     /// The canvas is to be fitted on the next frame.
     pub fit_pending: bool,
+    /// A zoom step the keyboard asked for (2 in, 0.5 out), taken by the canvas.
+    pub zoom_step: Option<f64>,
     /// Stops the processes of closed designs and cancelled opens off the UI thread.
     pub reaper: Reaper,
 }

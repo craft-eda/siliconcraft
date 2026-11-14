@@ -25,10 +25,15 @@ fn shortcuts_matching(
     native_installed: bool,
     mut accept: impl FnMut(Action) -> bool,
 ) -> Vec<Action> {
-    let mut catalog = vec![
-        Bindable::new(Action::FitView.id(), "Fit", Scope::app())
-            .with_default(Binding::new(Chord::new(Mods::default(), Key::F))),
-    ];
+    let mut catalog: Vec<Bindable> = canvas_bindings()
+        .into_iter()
+        .map(|(action, label, chords)| {
+            chords.into_iter().fold(
+                Bindable::new(action.id(), label, Scope::app()),
+                |b, chord| b.with_default(Binding::new(chord)),
+            )
+        })
+        .collect();
     if !native_installed {
         for (action, key) in [
             (Action::OpenCheckpoint, Key::O),
@@ -56,6 +61,99 @@ fn shortcuts_matching(
         .collect()
 }
 
+/// Dispatch the keys of the canvas tools and view actions (`canvas_bindings`) alone. The window
+/// that has a native menu gets them from [`shortcuts`] instead.
+pub fn canvas_shortcuts(input: &mut egui::InputState, text_editing: bool) -> Vec<Action> {
+    // No key of the canvas fires while a text field has the keyboard, with or without Command.
+    if text_editing {
+        return Vec::new();
+    }
+    shortcuts_matching(input, text_editing, true, Action::is_canvas)
+}
+
+/// The tools of the canvas that a key can take.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CanvasTool {
+    Select,
+    SelectHierarchy,
+    Pan,
+    Zoom,
+    Ruler,
+}
+
+/// The one registry of the keys of the canvas: the action, its name and its chords, in the order
+/// they are shown. Adobe's defaults where there is one (V select, A direct select, H hand, Z zoom,
+/// I ruler, Cmd+0 fit on screen, Cmd+= and Cmd+- zoom), and L for the fly-lines.
+#[must_use]
+pub fn canvas_bindings() -> Vec<(Action, &'static str, Vec<Chord>)> {
+    let plain = |k| Chord::new(Mods::default(), k);
+    vec![
+        (
+            Action::Tool(CanvasTool::Select),
+            "Select",
+            vec![plain(Key::V)],
+        ),
+        (
+            Action::Tool(CanvasTool::SelectHierarchy),
+            "Select hierarchy",
+            vec![plain(Key::A)],
+        ),
+        (Action::Tool(CanvasTool::Pan), "Pan", vec![plain(Key::H)]),
+        (Action::Tool(CanvasTool::Zoom), "Zoom", vec![plain(Key::Z)]),
+        (
+            Action::Tool(CanvasTool::Ruler),
+            "Ruler",
+            vec![plain(Key::I)],
+        ),
+        (
+            Action::ClearRulers,
+            "Clear rulers",
+            vec![Chord::new(Mods::SHIFT, Key::I)],
+        ),
+        (
+            Action::FitView,
+            "Fit",
+            vec![plain(Key::F), Chord::new(Mods::CMD, Key::Num0)],
+        ),
+        (
+            Action::ZoomIn,
+            "Zoom in",
+            vec![
+                Chord::new(Mods::CMD, Key::Equals),
+                Chord::new(Mods::CMD, Key::Plus),
+            ],
+        ),
+        (
+            Action::ZoomOut,
+            "Zoom out",
+            vec![Chord::new(Mods::CMD, Key::Minus)],
+        ),
+        (Action::FlyLines, "Fly-lines", vec![plain(Key::L)]),
+    ]
+}
+
+/// The keys of `action` for a tooltip on this platform, `V` or `F, Cmd+0`; empty without one.
+#[must_use]
+pub fn keys_text(action: Action) -> String {
+    canvas_bindings()
+        .into_iter()
+        .find(|(a, ..)| *a == action)
+        .map(|(_, _, chords)| {
+            // The second chord of a zoom step (the plus key) is the same key on another layout.
+            chords
+                .iter()
+                .take(if action == Action::ZoomIn {
+                    1
+                } else {
+                    usize::MAX
+                })
+                .map(|c| c.display(Platform::current()))
+                .collect::<Vec<_>>()
+                .join(", ")
+        })
+        .unwrap_or_default()
+}
+
 /// Consume the detached window's close command before Craft forwards other keys.
 pub(crate) fn close_detached_window(ctx: &egui::Context) {
     let text_editing = ctx.text_edit_focused();
@@ -77,12 +175,23 @@ pub enum Action {
     CloseWindow,
     Quit,
     FitView,
+    Tool(CanvasTool),
+    ClearRulers,
+    ZoomIn,
+    ZoomOut,
+    FlyLines,
     ShowPanel(Panel),
     ResetLayout,
     SetBrightness(Brightness),
 }
 
 impl Action {
+    /// A key of the canvas (`canvas_bindings`).
+    #[must_use]
+    pub fn is_canvas(self) -> bool {
+        canvas_bindings().iter().any(|(a, ..)| *a == self)
+    }
+
     #[must_use]
     pub const fn id(self) -> &'static str {
         match self {
@@ -91,6 +200,15 @@ impl Action {
             Self::CloseWindow => "file.closeWindow",
             Self::Quit => "app.quit",
             Self::FitView => "view.fit",
+            Self::Tool(CanvasTool::Select) => "tool.select",
+            Self::Tool(CanvasTool::SelectHierarchy) => "tool.selectHierarchy",
+            Self::Tool(CanvasTool::Pan) => "tool.pan",
+            Self::Tool(CanvasTool::Zoom) => "tool.zoom",
+            Self::Tool(CanvasTool::Ruler) => "tool.ruler",
+            Self::ClearRulers => "view.clearRulers",
+            Self::ZoomIn => "view.zoomIn",
+            Self::ZoomOut => "view.zoomOut",
+            Self::FlyLines => "view.flyLines",
             Self::ShowPanel(Panel::Canvas) => "panel.canvas",
             Self::ShowPanel(Panel::Layers) => "panel.layers",
             Self::ShowPanel(Panel::Hierarchy) => "panel.hierarchy",
@@ -124,6 +242,15 @@ pub fn decode(command: &CommandRef) -> Option<Action> {
         "file.closeWindow" => Action::CloseWindow,
         "app.quit" => Action::Quit,
         "view.fit" => Action::FitView,
+        "tool.select" => Action::Tool(CanvasTool::Select),
+        "tool.selectHierarchy" => Action::Tool(CanvasTool::SelectHierarchy),
+        "tool.pan" => Action::Tool(CanvasTool::Pan),
+        "tool.zoom" => Action::Tool(CanvasTool::Zoom),
+        "tool.ruler" => Action::Tool(CanvasTool::Ruler),
+        "view.clearRulers" => Action::ClearRulers,
+        "view.zoomIn" => Action::ZoomIn,
+        "view.zoomOut" => Action::ZoomOut,
+        "view.flyLines" => Action::FlyLines,
         "workspace.reset" => Action::ResetLayout,
         "panel.canvas" => Action::ShowPanel(Panel::Canvas),
         "panel.layers" => Action::ShowPanel(Panel::Layers),
@@ -324,6 +451,53 @@ mod shortcut_tests {
             repeat: false,
             modifiers,
         }
+    }
+
+    fn keys(events: Vec<egui::Event>, typing: bool) -> Vec<Action> {
+        let mut input = egui::InputState::default();
+        input.events = events;
+        canvas_shortcuts(&mut input, typing)
+    }
+
+    #[test]
+    fn each_canvas_key_takes_its_tool_or_action() {
+        use egui::{Key, Modifiers};
+        let cmd = Modifiers::COMMAND;
+        let none = Modifiers::NONE;
+        let cases = [
+            (Key::V, none, Action::Tool(CanvasTool::Select)),
+            (Key::A, none, Action::Tool(CanvasTool::SelectHierarchy)),
+            (Key::H, none, Action::Tool(CanvasTool::Pan)),
+            (Key::Z, none, Action::Tool(CanvasTool::Zoom)),
+            (Key::I, none, Action::Tool(CanvasTool::Ruler)),
+            (Key::I, Modifiers::SHIFT, Action::ClearRulers),
+            (Key::F, none, Action::FitView),
+            (Key::Num0, cmd, Action::FitView),
+            (Key::Equals, cmd, Action::ZoomIn),
+            (Key::Minus, cmd, Action::ZoomOut),
+            (Key::L, none, Action::FlyLines),
+        ];
+        for (key, m, want) in cases {
+            assert_eq!(keys(vec![press(key, m)], false), vec![want], "{key:?}");
+            assert!(keys(vec![press(key, m)], true).is_empty(), "typing {key:?}");
+        }
+        // The old ruler key is free, and other modifiers do not fire a plain key.
+        assert!(keys(vec![press(Key::K, none)], false).is_empty());
+        assert!(keys(vec![press(Key::V, Modifiers::ALT)], false).is_empty());
+    }
+
+    #[test]
+    fn no_two_canvas_actions_share_a_chord_and_the_tooltips_show_the_keys() {
+        let mut seen = std::collections::BTreeSet::new();
+        for (_, _, chords) in canvas_bindings() {
+            for c in chords {
+                assert!(seen.insert(c.portable()), "{} is bound twice", c.portable());
+            }
+        }
+        assert_eq!(keys_text(Action::Tool(CanvasTool::Select)), "V");
+        assert!(keys_text(Action::FitView).starts_with('F'));
+        assert!(keys_text(Action::FitView).contains('0'));
+        assert_eq!(keys_text(Action::OpenCheckpoint), "");
     }
 
     #[test]

@@ -357,12 +357,6 @@ impl Hier {
         now - self.last_touch < SHOWN_SECS
     }
 
-    /// Whether a click on the canvas picks a hierarchy: the tab is shown (Alt-click picks the cell).
-    #[must_use]
-    pub fn picking(&self, now: f64) -> bool {
-        self.top.is_some() && self.shown(now)
-    }
-
     // ---- asking ----
 
     /// What to ask at `now`.

@@ -169,7 +169,13 @@ pub(crate) fn show(
         .on_hover_text(grip_label);
 
     let cols = state.columns();
-    let tools = [Tool::Select, Tool::Pan, Tool::Zoom, Tool::Ruler];
+    let tools = [
+        Tool::Select,
+        Tool::SelectHierarchy,
+        Tool::Pan,
+        Tool::Zoom,
+        Tool::Ruler,
+    ];
     if cols == 1 {
         for tool in tools {
             tool_button(ui, tool, active, tokens, &mut output, false);
@@ -190,11 +196,15 @@ pub(crate) fn show(
     }
     ui.add_space(4.0);
     ui.separator();
+    let fit_label = format!(
+        "Fit view ({})",
+        sc_craft_adapter::menu::keys_text(sc_craft_adapter::menu::Action::FitView)
+    );
     button(
         ui,
         Button {
             icon: "frame",
-            label: "Fit view (F)",
+            label: &fit_label,
             selected: false,
             action: Some(Action::Fit),
             tool: None,
@@ -203,7 +213,11 @@ pub(crate) fn show(
         tokens,
         &mut output,
     );
-    let fly_label = format!("Fly-lines: {} (click to change)", fly.label());
+    let fly_label = format!(
+        "Fly-lines: {} (click to change, {})",
+        fly.label(),
+        sc_craft_adapter::menu::keys_text(sc_craft_adapter::menu::Action::FlyLines)
+    );
     button(
         ui,
         Button {
@@ -217,11 +231,15 @@ pub(crate) fn show(
         tokens,
         &mut output,
     );
+    let clear_label = format!(
+        "Clear rulers ({})",
+        sc_craft_adapter::menu::keys_text(sc_craft_adapter::menu::Action::ClearRulers)
+    );
     button(
         ui,
         Button {
             icon: "x",
-            label: "Clear rulers (Shift+K)",
+            label: &clear_label,
             selected: false,
             action: Some(Action::ClearRulers),
             tool: None,
@@ -269,7 +287,7 @@ fn tool_button(
         ui,
         Button {
             icon: tool.icon(),
-            label: tool.label(),
+            label: &tool.tooltip(),
             selected: active == tool,
             action: None,
             tool: Some(tool),
@@ -596,8 +614,8 @@ mod tests {
         );
         output.textures_delta.clear();
         assert!(
-            height < 240.0,
-            "floating toolbar must fit its six controls, got {height}"
+            height < 280.0,
+            "floating toolbar must fit its seven controls, got {height}"
         );
     }
 
