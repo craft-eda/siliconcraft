@@ -350,8 +350,20 @@ pub const SYN1102: Code = Code::note("SYN1102");
 pub const SYN1103: Code = Code::error("SYN1103");
 /// Registers that the netlist lacks, proved constant or merged by `synth.check`.
 pub const SYN1104: Code = Code::note("SYN1104");
-/// Registers that the netlist lacks, left undecided by `synth.check` on the conflict budget.
-pub const SYN1105: Code = Code::warning("SYN1105");
+/// A recorded relation of the register correspondence names no live flop.
+pub const SYN1106: Code = Code::error("SYN1106");
+/// A recorded relation joins flops of another clock or asynchronous control.
+pub const SYN1107: Code = Code::error("SYN1107");
+/// The recorded relations lead back to themselves.
+pub const SYN1108: Code = Code::error("SYN1108");
+/// Two recorded relations for one register.
+pub const SYN1109: Code = Code::error("SYN1109");
+/// A recorded relation does not hold at the end of the reset phase.
+pub const SYN1110: Code = Code::error("SYN1110");
+/// A recorded relation is not closed under the step although every relation was assumed.
+pub const SYN1111: Code = Code::error("SYN1111");
+/// Recorded relations not decided on the conflict budget by `synth.check`.
+pub const SYN1112: Code = Code::warning("SYN1112");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -1204,13 +1216,43 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "The self-check of `synth.seq_sweep` proved the final set of relations again on the input and rebuilt the result from the input and the set. Either a relation is not closed under the step (or not decided again), or the result is not the input with the proved registers replaced. The pass is wrong. The Bit IR is as it was. Severity: error.",
     },
     CodeInfo {
-        code: SYN1105,
-        summary: "registers that the netlist lacks, not decided on the budget",
-        explanation: "`synth.check` looked for a proof that flops of the frozen Word IR that the netlist lacks are constants or equal to another flop, and a solver call used its `sat.inproc_conflicts` conflicts, or the rounds of the induction reached their cap, before the relation was decided. The flop is then left in the golden side, so the check ends with `SYN0530` for it: it is unproved for lack of budget, not shown wrong. Raise `sat.inproc_conflicts`. The message names the module and the count. Severity: warning.",
-    },
-    CodeInfo {
         code: SYN1104,
         summary: "registers that the netlist lacks, proved constant or merged",
-        explanation: "`synth.check` found flops of the frozen Word IR that the netlist lacks and proved by induction on the golden side that each is a constant, or equal to or the complement of a flop that the netlist has, and compared the golden side with them substituted. The message names the module and the counts. Severity: note.",
+        explanation: "`synth.check` took the relations that `synth.seq_sweep` recorded (constant, equal, complement, by register name), proved them together on the golden side (the base at the end of the reset phase, then the induction with the whole set and the hold constants substituted, dropping what fails and proving the rest again) and compared the golden side with the set of the last round substituted. The message names the module and the counts; the payload gives the rows, the proved and dropped relations, the dependents (relations that failed only because another was dropped) and the rounds. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN1106,
+        summary: "a recorded relation names no live flop",
+        explanation: "A relation that `synth.seq_sweep` recorded names a module, a register or a representative that the golden side does not have as a live flop: a latch, a clock gate, a missing name, a module that is a keep boundary (the pass never sweeps one) or a module with no occurrence in the flat body. The record does not belong to this design, or a step after the pass changed names. The message names the row. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN1107,
+        summary: "a recorded relation joins flops of another clock or control",
+        explanation: "An equal or complement relation joins two flops that do not have the same clock literal and the same asynchronous control literal. The induction models a flop correctly only inside one such key, and the pass never merges across keys, so the record is wrong. The message names the register. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN1108,
+        summary: "recorded relations lead back to themselves",
+        explanation: "Following the recorded relations from a register through representatives, later and earlier runs alike, comes back to a register of the path. A set with a cycle cannot be applied. The message names a register of the cycle. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN1109,
+        summary: "two recorded relations for one register",
+        explanation: "The record has two rows for one golden register, in one run or in two (after the expansion of a module over its occurrences in flat mode). The pass removes a register once. The message names both rows. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN1110,
+        summary: "a recorded relation does not hold at the end of the reset phase",
+        explanation: "`synth.check` unrolled the golden side for `equiv.reset_steps` steps from a free state with the listed resets active and found a run in which the recorded relation does not hold at the end of the reset phase, while every row resolved and every claim of the hold step was proved. The relations hold from that point on or not at all, so the relation is wrong. The message names the register and the steps. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN1111,
+        summary: "a recorded relation is not closed under the step",
+        explanation: "`synth.check` assumed the whole recorded set and the hold constants in a state and found a step after which a recorded relation does not hold, in the first round, while every row resolved, every claim of the hold step was proved and nothing was dropped. The relation is wrong. The message names the register. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN1112,
+        summary: "recorded relations not decided on the budget",
+        explanation: "`synth.check` could not decide a recorded relation within `sat.inproc_conflicts` conflicts, or the rounds of the induction reached their cap. The relation is dropped and its register stays on the golden side, so the check ends with `SYN0530` for it: it is unproved for lack of budget, not shown wrong. Raise `sat.inproc_conflicts`. The message names the module and the count. Severity: warning.",
     },
 ];

@@ -70,9 +70,6 @@ sc_api::knobs! {
         /// The most loop iterations one procedural block of the RTL unrolls; one more is
         /// `EQV0127`.
         unroll_cap: i64 = 65_536, range(1, 4_294_967_295), proposed, experimental, semantic;
-        /// The steps of the reset phase: the resets are held active in them and the outputs
-        /// are compared after them. 0 forces no reset and compares from the first step.
-        reset_steps: i64 = 1, range(0, 100_000), proposed, experimental, semantic;
         /// The engine of the proof: `induct` (our induction on candidate lemmas), `ric3` (the
         /// pinned rIC3 on the whole model) or `both` (our induction on the register pairs, then
         /// rIC3). Every engine is untrusted: certifaiger decides a proof, the trace check a
@@ -171,7 +168,7 @@ pub fn settings(values: &KnobValues) -> Result<Settings, Diagnostic> {
         bmc_depth: u32::try_from(k.bmc_depth).unwrap_or(u32::MAX),
         x_rate_limit: (num, X_RATE_DEN),
         unroll_cap: u32::try_from(k.unroll_cap).unwrap_or(u32::MAX),
-        reset_steps: u32::try_from(k.reset_steps).unwrap_or(u32::MAX),
+        reset_steps: u32::try_from(ports.reset_steps).unwrap_or(u32::MAX),
         // The knob accepts the three names only (`one_of`).
         engine: Engine::from_name(&k.engine).unwrap_or(Engine::Induct),
         // The knob accepts the two names only (`one_of`).

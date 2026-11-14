@@ -51,6 +51,10 @@ sc_api::knobs! {
         /// active in the steps of the reset phase (`reset_steps`) and free after it. The default is the empty table: the
         /// design has no reset port.
         resets: BTreeMap<String, String> = BTreeMap::<String, String>::new(), one_of("high", "low"), proposed, experimental, semantic;
+        /// The steps of the reset phase: the resets are held active in them and the outputs
+        /// are compared after them. 0 forces no reset and compares from the first step. The
+        /// register correspondence holds its relations from this step on (its base case).
+        reset_steps: i64 = 1, range(0, 100_000), proposed, experimental, semantic;
     }
 }
 

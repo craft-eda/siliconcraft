@@ -31,6 +31,7 @@ pub fn section_registry() -> SectionRegistry {
         &sc_word::WORD_GOLDEN,
         &sc_synth::LIT_NETS,
         &sc_synth::MAP_RECORD,
+        &sc_synth::SEQ_RELATIONS,
         &sc_synth::TOPS,
     ] {
         reg.register(def)
@@ -66,6 +67,7 @@ mod tests {
                 "pdn",
                 "pin_rules",
                 "rtl",
+                "seq_relations",
                 "slang.bundle",
                 "tops",
                 "word",

@@ -294,6 +294,8 @@ fn finish(
         drop(t);
         return Err(Diagnostic::from(e));
     }
+    // The relations of an earlier run name registers of the old design.
+    t.remove_extension(&sc_synth::SEQ_RELATIONS);
     let _ = t.commit("synth.elaborate");
     for d in diags {
         ctx.env.emit(d);

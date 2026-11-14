@@ -9,12 +9,8 @@
 //! [@mishchenko08, section 3.2]: the assumption is the substitution, so the clauses of the
 //! assumptions are never added.
 //!
-//! There is no base case. A register without a reset starts at any value and a register with
-//! a reset is compared from the end of the reset phase on, so a state in which the relations
-//! hold is a start of the design (design page "Semantics", rules "Free start" and "Paired
-//! start": the implementation is checked against every one of its starts, so removing starts of
-//! the design only removes obligations). A relation set that is closed under the step therefore
-//! describes a subset of the starts of the input, and the result refines the input.
+//! This is the step. The base, that the relations hold at the reference point of the reset
+//! phase, is `base.rs`; together they give the relations in every state from there on.
 //!
 //! The fixed point drops every refuted or undecided obligation and runs again, until a round
 //! drops nothing [@vaneijk00, section IV: greatest fixed point; @mishchenko08, Fig. 3.2]. A
@@ -90,6 +86,30 @@ pub(super) struct Outcome {
     pub conflicts: u64,
     /// Tasks of all rounds.
     pub tasks: u64,
+    /// Every relation that was dropped, in the order of the rounds and by register.
+    pub dropped: Vec<Dropped>,
+}
+
+/// Why a relation was dropped.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(super) enum Why {
+    /// A counterexample to the step.
+    Refuted,
+    /// The call used its conflict budget.
+    Undecided,
+    /// The rounds reached the cap.
+    Capped,
+}
+
+/// A relation that a round dropped.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(super) struct Dropped {
+    /// The register index.
+    pub reg: u32,
+    /// The round, from 1.
+    pub round: u32,
+    /// The reason.
+    pub why: Why,
 }
 
 /// The verdict of one task.
@@ -102,7 +122,7 @@ struct TaskOut {
 }
 
 /// The roots of the next-state function of register `r`.
-fn roots_of(m: &Model, r: usize) -> impl Iterator<Item = usize> + '_ {
+pub(super) fn roots_of(m: &Model, r: usize) -> impl Iterator<Item = usize> + '_ {
     let g = &m.regs[r];
     std::iter::once(g.d)
         .chain(g.en)
@@ -138,7 +158,7 @@ fn new_gates(m: &Model, stamp: &mut [u32], id: u32, rs: [Option<usize>; 2]) -> u
 /// (`new_gates`), in register order: obligations that share a cone fall into one task and encode
 /// it once. One pass over the gates below the obligations, serial, of the order of the encoding
 /// that the tasks then do in parallel (not of the SAT work, which is larger).
-fn tasks(m: &Model, rel: &[Rel], frozen: &[bool]) -> Vec<(Vec<u32>, u64)> {
+pub(super) fn tasks(m: &Model, rel: &[Rel], frozen: &[bool]) -> Vec<(Vec<u32>, u64)> {
     let mut stamp = vec![0u32; m.kind.len()];
     let mut id = 1u32;
     let mut out: Vec<(Vec<u32>, u64)> = Vec::new();
@@ -444,16 +464,30 @@ pub(super) fn fixed_point(
         }
         out.refuted += u32::try_from(failed.len()).unwrap_or(u32::MAX);
         out.undecided += u32::try_from(undecided.len()).unwrap_or(u32::MAX);
-        for r in failed.iter().chain(&undecided) {
+        for (r, why) in failed
+            .iter()
+            .map(|r| (r, Why::Refuted))
+            .chain(undecided.iter().map(|r| (r, Why::Undecided)))
+        {
             rel[*r as usize] = Rel::Keep;
+            out.dropped.push(Dropped {
+                reg: *r,
+                round: out.rounds,
+                why,
+            });
         }
         // A representative or a constant that was dropped leaves its members without a
         // reference; a member of a class whose obligations all fail is dropped by its own
         // verdict, so nothing else needs to be done here.
         if out.rounds >= MAX_ROUNDS {
-            for x in &mut rel {
+            for (r, x) in rel.iter_mut().enumerate() {
                 if *x != Rel::Keep {
                     out.capped += 1;
+                    out.dropped.push(Dropped {
+                        reg: u32::try_from(r).unwrap_or(u32::MAX),
+                        round: out.rounds,
+                        why: Why::Capped,
+                    });
                     *x = Rel::Keep;
                 }
             }

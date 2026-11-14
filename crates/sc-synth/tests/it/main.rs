@@ -34,6 +34,7 @@ mod reuse;
 mod runner;
 mod scope;
 mod seq;
+mod seq_relations;
 mod specialise;
 mod stored;
 mod sweep;

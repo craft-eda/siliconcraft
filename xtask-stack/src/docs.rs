@@ -1584,6 +1584,7 @@ mod tests {
             ("pdn", "The power grid: supply nets, patterns"),
             ("pin_rules", "The I/O pin geometry and the port rules"),
             ("rtl", "The RTL sources"),
+            ("seq_relations", "The relations that the register correspondence applied"),
             ("slang.bundle", "request bundle"),
             ("tops", "The top modules of the elaboration"),
             ("word", "The Word IR: word-level modules, ops and values."),
@@ -1595,7 +1596,7 @@ mod tests {
             assert!(page[i..].contains(about), "{name}: {about}");
             at = i;
         }
-        assert_eq!(page.matches("### Extension `").count(), 13);
+        assert_eq!(page.matches("### Extension `").count(), 14);
     }
 
     #[test]

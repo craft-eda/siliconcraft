@@ -57,6 +57,9 @@ pub struct HoldCheck<'a> {
     /// lacking registers. They pass the same base as the hint, and the prover decides them.
     #[doc(hidden)]
     pub extra: &'a [(String, String, bool)],
+    /// The occurrences of the modules in the flat body, with `hier.mode = flat`: the register
+    /// correspondence step expands the recorded rows of a module over them.
+    pub occurrences: Option<&'a crate::regcorr::check::Occurrences>,
 }
 
 /// What the hold step did.
@@ -68,6 +71,10 @@ pub struct Held {
     pub rounds: u32,
     /// The notes: `SYN0536` per module, and `SYN0913`.
     pub notes: Vec<Diagnostic>,
+    /// The registers substituted, by module and node, with their constant.
+    pub replaced: Vec<(BModuleId, NodeId, bool)>,
+    /// The claims that were started and not proved (dropped by the rounds).
+    pub dropped: u32,
 }
 
 /// Proves that the registers of `hint` (the golden registers that the netlist lacks and that
@@ -188,6 +195,7 @@ pub(crate) fn hold_golden(
             ..Held::default()
         });
     }
+    let start_count = start.all_claims().len();
     let proof = houdini(
         job,
         HoudiniIn {
@@ -209,14 +217,18 @@ pub(crate) fn hold_golden(
         registers: 0,
         rounds: proof.rounds,
         notes: table,
+        replaced: Vec::new(),
+        dropped: 0,
     };
     held.notes.extend(proof.notes);
     let proven = proof.set.all_claims();
+    held.dropped = u32::try_from(start_count.saturating_sub(proven.len())).unwrap_or(u32::MAX);
     if proven.is_empty() {
         return Ok(held);
     }
     substitute_checked(gold, &proven, (hc.tops, kept), opts, job)?;
     held.registers = proven.len() as u64;
+    held.replaced.clone_from(&proven);
     for m in gold.modules() {
         let n = proven.iter().filter(|c| c.0 == m).count();
         if n == 0 {

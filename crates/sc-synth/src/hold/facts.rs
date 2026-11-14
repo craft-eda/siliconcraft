@@ -27,6 +27,16 @@ pub struct HoldInputs {
     /// Whether `synth.seq_sweep` is on: `synth.check` then also proves the registers that the
     /// register correspondence removed.
     pub seq_sweep: bool,
+    /// The steps of the reset phase (`equiv.reset_steps`): the relations of the register
+    /// correspondence hold from step `reset_steps` on, the resets active in those steps.
+    pub reset_steps: u32,
+    /// Set when the hold step did not run in `synth.remove_unread` (`synth.hold_constants`
+    /// off), so `synth.check` leaves it out too.
+    pub skip_hold: bool,
+    /// Test hook: `synth.check` takes the hold step as not complete, so a failing recorded
+    /// relation is a dependent and not the hard error.
+    #[doc(hidden)]
+    pub incomplete_hold: bool,
 }
 
 /// A reset fact: the node is 1 exactly when the port bit `reset` of the list is at its active

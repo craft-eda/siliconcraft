@@ -83,7 +83,10 @@ pub use specialise::{
     EqPremise, Equated, Forced, ModuleConstants, Premise, Propagated, check_propagation,
     propagate_port_constants, propagate_port_constants_in, tops_in,
 };
-pub use stored::{LIT_NETS, MAP_RECORD, MapRecord, StoredLitNets};
+pub use stored::{
+    LIT_NETS, MAP_RECORD, MapRecord, RelationKind, RelationRow, SEQ_RELATIONS, SeqRelations,
+    StoredLitNets,
+};
 pub use sweep::{BitRefinement, BitSubject, ModuleRemoval, RemoveUnread};
 pub use timing::{
     Bounds, DelayMode, LitNets, ModuleNets, NetShape, NetWire, NoWire, PlacedWire, RegionBounds,

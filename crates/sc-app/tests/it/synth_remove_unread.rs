@@ -99,6 +99,7 @@ fn contract_and_knobs() {
             "hier",
             "equiv.resets",
             "equiv.clock",
+            "equiv.reset_steps",
             "check",
             "sat"
         ]

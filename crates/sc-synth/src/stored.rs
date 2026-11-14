@@ -393,3 +393,257 @@ impl Extension for MapRecord {
         0
     }
 }
+
+/// The extension definition of the relations of the register correspondence.
+pub static SEQ_RELATIONS: ExtensionDef = ExtensionDef {
+    name: "seq_relations",
+    about: "The relations that the register correspondence applied, one row each, by module and \
+            register name, in the order of the runs of the pass.",
+    sections: &[
+        sd(
+            "seq_relations.kind",
+            ElemKind::U8,
+            "The relation of each row: 0 constant 0, 1 constant 1, 2 equal to the representative, 3 the complement of it.",
+        ),
+        sd(
+            "seq_relations.run",
+            ElemKind::U32,
+            "The run of the pass that wrote each row, 0 first; never decreasing, and within one run the rows ascend strictly by module and register.",
+        ),
+        sd(
+            "seq_relations.scope",
+            ElemKind::U8,
+            "Where the names of a row live: 0 a module of the design, 1 the flat body; one value for all rows of a run.",
+        ),
+        sd(
+            "seq_relations.strings.bytes",
+            ElemKind::U8,
+            "The text of the names: three entries for each row, the module, the register and the representative (empty for a constant).",
+        ),
+        sd(
+            "seq_relations.strings.offsets",
+            ElemKind::U64,
+            "The offsets of the entries of the string pool.",
+        ),
+    ],
+    load: load_relations,
+};
+
+/// What a relation says about a register.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum RelationKind {
+    /// The register is the constant 0.
+    Zero,
+    /// The register is the constant 1.
+    One,
+    /// The register equals the representative.
+    Equal,
+    /// The register is the complement of the representative.
+    Complement,
+}
+
+impl RelationKind {
+    fn code(self) -> u8 {
+        match self {
+            RelationKind::Zero => 0,
+            RelationKind::One => 1,
+            RelationKind::Equal => 2,
+            RelationKind::Complement => 3,
+        }
+    }
+
+    fn from_code(c: u8) -> Option<RelationKind> {
+        match c {
+            0 => Some(RelationKind::Zero),
+            1 => Some(RelationKind::One),
+            2 => Some(RelationKind::Equal),
+            3 => Some(RelationKind::Complement),
+            _ => None,
+        }
+    }
+}
+
+/// One applied relation, by name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RelationRow {
+    /// The run of the pass, 0 first.
+    pub run: u32,
+    /// Whether the names are the flat body's (`true`) or a module's (`false`).
+    pub flat: bool,
+    /// The module name (the flat body's name when `flat`).
+    pub module: String,
+    /// The register that the pass removed.
+    pub register: String,
+    /// What it is.
+    pub kind: RelationKind,
+    /// The representative for an equal or complement row, else empty.
+    pub rep: String,
+}
+
+/// The relations that every run of the register correspondence applied, in run order.
+///
+/// Rows are appended per run and never replaced, so a chain over several runs (`c` to `b` in
+/// one run, `b` to `a` in the next) is kept. The check resolves the names; the loader checks
+/// the shape only.
+#[derive(Clone, Debug, Default)]
+pub struct SeqRelations {
+    run: Column<u32>,
+    scope: Column<u8>,
+    kind: Column<u8>,
+    text: Column<Arc<str>>,
+}
+
+impl SeqRelations {
+    /// The number of rows.
+    #[must_use]
+    pub fn len(&self) -> u32 {
+        self.run.len()
+    }
+
+    /// Whether there is no row.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.run.len() == 0
+    }
+
+    /// The number of the next run: one more than the last, 0 for none.
+    #[must_use]
+    pub fn next_run(&self) -> u32 {
+        if self.run.is_empty() {
+            0
+        } else {
+            self.run.get(self.run.len() - 1) + 1
+        }
+    }
+
+    /// This value with the rows of one more run. `rows` are sorted here by module and register;
+    /// they must all carry the run `next_run()` and one scope.
+    #[must_use]
+    pub fn appended(&self, rows: &[RelationRow]) -> SeqRelations {
+        let mut sorted: Vec<&RelationRow> = rows.iter().collect();
+        sorted.sort_by(|a, b| (&a.module, &a.register).cmp(&(&b.module, &b.register)));
+        let mut out = self.clone();
+        for r in sorted {
+            out.run.push(r.run);
+            out.scope.push(u8::from(r.flat));
+            out.kind.push(r.kind.code());
+            out.text.push(Arc::from(r.module.as_str()));
+            out.text.push(Arc::from(r.register.as_str()));
+            out.text.push(Arc::from(r.rep.as_str()));
+        }
+        out
+    }
+
+    /// The rows, in order.
+    #[must_use]
+    pub fn rows(&self) -> Vec<RelationRow> {
+        (0..self.run.len())
+            .map(|i| {
+                let t = 3 * i;
+                RelationRow {
+                    run: *self.run.get(i),
+                    flat: *self.scope.get(i) == 1,
+                    module: self.text.get(t).to_string(),
+                    register: self.text.get(t + 1).to_string(),
+                    kind: RelationKind::from_code(*self.kind.get(i)).unwrap_or(RelationKind::Zero),
+                    rep: self.text.get(t + 2).to_string(),
+                }
+            })
+            .collect()
+    }
+}
+
+fn load_relations(r: &ExtReader<'_>) -> Result<Arc<dyn Extension>, CheckpointError> {
+    let s = SeqRelations {
+        run: r.column("seq_relations.run", Some::<u32>)?,
+        scope: r.column("seq_relations.scope", |v: u8| (v <= 1).then_some(v))?,
+        kind: r.column("seq_relations.kind", |v: u8| (v <= 3).then_some(v))?,
+        text: r.strings(
+            "seq_relations.strings.offsets",
+            "seq_relations.strings.bytes",
+        )?,
+    };
+    r.same_len(&[
+        ("seq_relations.run", s.run.len()),
+        ("seq_relations.scope", s.scope.len()),
+        ("seq_relations.kind", s.kind.len()),
+    ])?;
+    if u64::from(s.text.len()) != 3 * u64::from(s.run.len()) {
+        return Err(r.malformed(
+            "seq_relations.strings.offsets",
+            "the text does not have three entries for each row",
+        ));
+    }
+    for i in 0..s.run.len() {
+        let rep_empty = s.text.get(3 * i + 2).is_empty();
+        let eq = *s.kind.get(i) >= 2;
+        if rep_empty == eq {
+            return Err(r.malformed(
+                "seq_relations.kind",
+                "a representative is present exactly for an equal or complement row",
+            ));
+        }
+        if i == 0 {
+            continue;
+        }
+        let same_run = s.run.get(i - 1) == s.run.get(i);
+        if s.run.get(i - 1) > s.run.get(i) {
+            return Err(r.malformed("seq_relations.run", "the runs decrease"));
+        }
+        if same_run {
+            if s.scope.get(i - 1) != s.scope.get(i) {
+                return Err(r.malformed("seq_relations.scope", "one run has two scopes"));
+            }
+            let key = |j: u32| (s.text.get(3 * j).clone(), s.text.get(3 * j + 1).clone());
+            if key(i - 1) >= key(i) {
+                return Err(r.malformed(
+                    "seq_relations.strings.offsets",
+                    "the rows of a run do not ascend strictly by module and register",
+                ));
+            }
+        }
+    }
+    Ok(Arc::new(s))
+}
+
+impl Extension for SeqRelations {
+    fn def(&self) -> &'static ExtensionDef {
+        &SEQ_RELATIONS
+    }
+
+    fn sections(&self) -> Result<Vec<RawSection<'_>>, CheckpointError> {
+        let (offsets, bytes) = RawSection::strings(
+            "seq_relations.strings.offsets",
+            "seq_relations.strings.bytes",
+            &self.text,
+        )?;
+        Ok(vec![
+            RawSection::pod("seq_relations.kind", ElemKind::U8, &self.kind),
+            RawSection::pod("seq_relations.run", ElemKind::U32, &self.run),
+            RawSection::pod("seq_relations.scope", ElemKind::U8, &self.scope),
+            bytes,
+            offsets,
+        ])
+    }
+
+    fn content_eq(&self, other: &dyn Extension) -> bool {
+        other.downcast_ref::<SeqRelations>().is_some_and(|o| {
+            self.run.iter().eq(o.run.iter())
+                && self.scope.iter().eq(o.scope.iter())
+                && self.kind.iter().eq(o.kind.iter())
+                && self.text.iter().eq(o.text.iter())
+        })
+    }
+
+    fn retag(&self, _: DpRegionId, _: Option<DpRegionId>) -> Option<Arc<dyn Extension>> {
+        None
+    }
+
+    fn dp_region_modules(&self, _: DpRegionId) -> Vec<u32> {
+        Vec::new()
+    }
+
+    fn dp_region_tag_end(&self) -> u32 {
+        0
+    }
+}

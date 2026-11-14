@@ -16,7 +16,8 @@ use sc_sat::{Budget, SatKnobs};
 use sc_synth::codes::SYN0602;
 use sc_synth::{
     BitRefinement, BitSubject, EquivPortKnobs, HierKnobs, HoldConstants, HoldInputs,
-    RegisterCorrespondence, RemoveUnread, SynthKnobs, TOPS, Tops, applied_in, run_pass, tops_in,
+    RegisterCorrespondence, RelationRow, RemoveUnread, SEQ_RELATIONS, SeqRelations, SynthKnobs,
+    TOPS, Tops, applied_in, run_pass, tops_in,
 };
 use sc_word::{WORD, WordIr};
 use schemars::JsonSchema;
@@ -104,10 +105,15 @@ pub struct SeqSweep {
 }
 
 /// The register correspondence of `synth.seq_sweep`, through the runner, with its notes.
-fn seq_sweep(ctx: &mut Ctx, subject: &mut BitSubject) -> Result<SeqSweep, Diagnostic> {
+fn seq_sweep(
+    ctx: &mut Ctx,
+    subject: &mut BitSubject,
+    flat: bool,
+) -> Result<(SeqSweep, Vec<RelationRow>), Diagnostic> {
     if !SynthKnobs::from_values(&ctx.env.knobs)?.seq_sweep {
-        return Ok(SeqSweep::default());
+        return Ok((SeqSweep::default(), Vec::new()));
     }
+    let inputs = hold_inputs(&ctx.env.knobs)?;
     let check = CheckKnobs::from_values(&ctx.env.knobs)?;
     let sat = SatKnobs::from_values(&ctx.env.knobs)?;
     let opts = CheckOpts {
@@ -118,7 +124,7 @@ fn seq_sweep(ctx: &mut Ctx, subject: &mut BitSubject) -> Result<SeqSweep, Diagno
         local: check.local_match,
         seed: ctx.env.rng(TaskKey(3)).next_u64(),
     };
-    let (mut pass, refinement) = RegisterCorrespondence::new(opts);
+    let (mut pass, refinement) = RegisterCorrespondence::new(opts, inputs);
     run_pass(&mut ctx.env, &mut pass, subject, &refinement)?;
     let sum = |f: fn(&sc_synth::ModuleSweep) -> u32| -> u32 { pass.modules.iter().map(f).sum() };
     let out = SeqSweep {
@@ -136,7 +142,13 @@ fn seq_sweep(ctx: &mut Ctx, subject: &mut BitSubject) -> Result<SeqSweep, Diagno
     for d in pass.notes() {
         ctx.env.emit(d);
     }
-    Ok(out)
+    let run = ctx
+        .db
+        .snapshot()
+        .design
+        .ext::<SeqRelations>(&SEQ_RELATIONS)
+        .map_or(0, SeqRelations::next_run);
+    Ok((out, pass.rows(run, flat)))
 }
 
 /// The metrics of the register correspondence.
@@ -257,6 +269,9 @@ pub(super) fn hold_inputs(values: &sc_api::knob::KnobValues) -> Result<HoldInput
             .collect(),
         clock,
         seq_sweep: SynthKnobs::from_values(values)?.seq_sweep,
+        reset_steps: u32::try_from(k.reset_steps).unwrap_or(u32::MAX),
+        skip_hold: !SynthKnobs::from_values(values)?.hold_constants,
+        incomplete_hold: false,
     })
 }
 
@@ -270,7 +285,7 @@ impl Command<Ctx> for RemoveUnreadCmd {
             "Remove the registers that nothing reads from the Bit IR",
             CommandKind::Mutation,
             Stability::Experimental,
-            &["synth", "hier", "equiv.resets", "equiv.clock", "check", "sat"],
+            &["synth", "hier", "equiv.resets", "equiv.clock", "equiv.reset_steps", "check", "sat"],
             &[],
         )
         .with_description(
@@ -364,7 +379,8 @@ command = "synth.remove_unread"
         } else {
             HoldCounts::default()
         };
-        let seq = seq_sweep(ctx, &mut subject)?;
+        let flat = p.flat_only;
+        let (seq, rows) = seq_sweep(ctx, &mut subject, flat)?;
         let mut pass = RemoveUnread::default();
         run_pass(&mut ctx.env, &mut pass, &mut subject, &BitRefinement)?;
         let out = UnreadRemoval {
@@ -407,6 +423,18 @@ command = "synth.remove_unread"
         if let Err(e) = t.set_extension(Arc::new(subject.ir)) {
             drop(t);
             return Err(Diagnostic::from(e));
+        }
+        // The relations the pass applied, appended as one more run of the record.
+        if !rows.is_empty() {
+            let old = snap
+                .design
+                .ext::<SeqRelations>(&SEQ_RELATIONS)
+                .cloned()
+                .unwrap_or_default();
+            if let Err(e) = t.set_extension(Arc::new(old.appended(&rows))) {
+                drop(t);
+                return Err(Diagnostic::from(e));
+            }
         }
         let _ = t.commit("synth.remove_unread");
         Ok(out)

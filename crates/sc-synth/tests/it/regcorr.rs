@@ -14,7 +14,8 @@ use sc_kernel::Env;
 use sc_sat::Budget;
 use sc_synth::inline::inline_flat;
 use sc_synth::{
-    BitRefinement, BitSubject, RegisterCorrespondence, RemoveUnread, SynthKnobs, run_pass,
+    BitRefinement, BitSubject, HoldInputs, RegisterCorrespondence, RemoveUnread, SynthKnobs,
+    run_pass,
 };
 
 use super::flat_sweep::{design, flat_top, names, same_behaviour_from};
@@ -27,6 +28,15 @@ fn env() -> Env {
     env.step = "sweep".into();
     env.seed = 1;
     env
+}
+
+/// The run of the tests: `rst_n` is the reset (active low) and the reset phase is one step.
+fn inputs(steps: u32) -> HoldInputs {
+    HoldInputs {
+        resets: vec![("rst_n".to_owned(), false)],
+        reset_steps: steps,
+        ..HoldInputs::default()
+    }
 }
 
 fn opts() -> CheckOpts {
@@ -97,6 +107,11 @@ struct Run {
 /// The pass through the runner (verify, pass, verify, self-check), then the removal of what
 /// nothing reads.
 fn run(ir: BitIr, top: BModuleId) -> Run {
+    run_steps(ir, top, 1)
+}
+
+/// [`run`] with `equiv.reset_steps` of `steps`.
+fn run_steps(ir: BitIr, top: BModuleId, steps: u32) -> Run {
     let mut s = BitSubject {
         ir,
         regions: DpRegionTable::default(),
@@ -104,7 +119,7 @@ fn run(ir: BitIr, top: BModuleId) -> Run {
         tops: vec![top],
         kept: vec![],
     };
-    let (mut pass, refinement) = RegisterCorrespondence::new(opts());
+    let (mut pass, refinement) = RegisterCorrespondence::new(opts(), inputs(steps));
     run_pass(&mut env(), &mut pass, &mut s, &refinement).unwrap();
     let mut rm = RemoveUnread::default();
     run_pass(&mut env(), &mut rm, &mut s, &BitRefinement).unwrap();
@@ -221,31 +236,47 @@ fn a_candidate_that_simulation_suggests_and_induction_refutes_is_dropped() {
 }
 
 #[test]
-fn a_register_without_a_reset_that_never_changes_is_a_constant_of_our_choice() {
-    // Rule "free start": the implementation is checked for every one of its starts, and the
-    // design is free to take one. `q` holds whatever it started at.
+fn a_register_without_a_reset_that_never_changes_is_no_constant_because_its_start_is_free() {
+    // `q` holds whatever it started at. The relations are claimed from the end of the reset
+    // phase on, and a free start has no value there that a constant could be, so the base fails.
     let (ir, m) = module(|ir, m, [clk, _rst, en, x]| {
         let n = never(ir, m, en, x);
         let q = dff(ir, m, "q", plain(clk, x, Some(n)));
         let y = ir.xor(m, q, x, None).unwrap();
         vec![y]
     });
-    let r = run(ir.clone(), m);
-    assert_eq!((r.pass.constants(), r.removed), (1, 1));
-    assert!(same_behaviour_from(0, (&ir, m), (&r.s.ir, top_of(&r.s.ir))));
+    let r = run(ir, m);
+    assert_eq!((r.pass.constants(), r.removed), (0, 0));
+    assert_eq!(r.pass.modules[0].refuted, 1, "{:?}", r.pass.modules[0]);
 }
 
 #[test]
-fn two_registers_without_a_reset_that_stay_equal_once_equal_are_merged() {
-    // Both load `x` while `en`: equal after the first load, whatever they started at.
+fn two_registers_without_a_reset_that_load_every_cycle_are_merged() {
+    // Both load `x` in every cycle: equal after the first step, whatever they started at.
+    let (ir, m) = module(|ir, m, [clk, _rst, _en, x]| {
+        let a = dff(ir, m, "a", plain(clk, x, None));
+        let b = dff(ir, m, "b", plain(clk, x, None));
+        let y = ir.xor(m, a, b, None).unwrap();
+        vec![y]
+    });
+    let r = run(ir.clone(), m);
+    assert_eq!((r.pass.merged(), r.removed), (1, 1));
+    // With no step of the reset phase the state is the free start: nothing holds there.
+    let r0 = run_steps(ir, m, 0);
+    assert_eq!((r0.pass.merged(), r0.removed), (0, 0));
+}
+
+#[test]
+fn two_registers_without_a_reset_that_load_on_an_enable_are_not_merged() {
+    // With `en` low in the first step they keep their different starts.
     let (ir, m) = module(|ir, m, [clk, _rst, en, x]| {
         let a = dff(ir, m, "a", plain(clk, x, Some(en)));
         let b = dff(ir, m, "b", plain(clk, x, Some(en)));
         let y = ir.xor(m, a, b, None).unwrap();
         vec![y]
     });
-    let r = run(ir.clone(), m);
-    assert_eq!((r.pass.merged(), r.removed), (1, 1));
+    let r = run(ir, m);
+    assert_eq!((r.pass.merged(), r.removed), (0, 0));
 }
 
 #[test]

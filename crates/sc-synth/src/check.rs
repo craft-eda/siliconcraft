@@ -288,6 +288,7 @@ pub fn check_golden_inlined(
     clippy::too_many_arguments,
     reason = "check_golden_held plus the inline switch"
 )]
+#[allow(clippy::too_many_lines, reason = "the steps of one check in order")]
 fn check_golden_mode(
     golden: &WordIr,
     design: &Design,
@@ -341,9 +342,34 @@ fn check_golden_mode(
     )?;
     drop(propagate_span);
     let inline_span = tracing::info_span!("phase", name = "golden_inline").entered();
+    let mut occurrences: Option<crate::regcorr::check::Occurrences> = None;
     let (tops, kept) = if flat {
         let top = crate::inline::single_top(&tops).map_err(|d| vec![d])?;
-        let (one, _) = crate::inline::inline_flat(&lowered.bit, top, &kept).map_err(|d| vec![d])?;
+        let plan = crate::inline::plan_flat(&lowered.bit, top, &kept).map_err(|d| vec![d])?;
+        let one = crate::inline::build_flat(&plan, None).map_err(|d| vec![d])?;
+        // The paths of the occurrences of the modules that the record names, by the rule that
+        // built the flat names (`plan.path`).
+        let wanted: std::collections::BTreeSet<String> = design
+            .ext::<crate::stored::SeqRelations>(&crate::stored::SEQ_RELATIONS)
+            .map(|r| {
+                r.rows()
+                    .into_iter()
+                    .filter(|x| !x.flat)
+                    .map(|x| x.module)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut occ = crate::regcorr::check::Occurrences::new();
+        if !wanted.is_empty() {
+            for o in 0..u32::try_from(plan.occurrences()).unwrap_or(u32::MAX) {
+                let name = lowered.bit.module_name(plan.module(o));
+                if wanted.contains(name) {
+                    occ.entry(name.to_owned()).or_default().push(plan.path(o));
+                }
+            }
+        }
+        occurrences = Some(occ);
+        drop(plan);
         lowered.bit = one;
         let tops = crate::specialise::tops_in(
             &lowered.bit,
@@ -363,6 +389,7 @@ fn check_golden_mode(
         inputs,
         tops: &tops,
         extra,
+        occurrences: occurrences.as_ref(),
     });
     let c = compare_netlist(
         &lowered.bit,

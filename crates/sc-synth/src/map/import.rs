@@ -2876,24 +2876,41 @@ pub(crate) fn compare_netlist(
     if pass == Pass::Check
         && let Some(hc) = hold
     {
-        let hint = lacking(&gold, &imp, &by_name);
-        let _hold_span = tracing::info_span!("phase", name = "hold_golden").entered();
-        let held = crate::hold::check::hold_golden(
-            &mut gold,
-            &hint,
-            (hc, applied),
-            (&design.dp_regions, design.libs.as_deref()),
-            opts,
-            job,
-        )?;
+        let hold_span = tracing::info_span!("phase", name = "hold_golden").entered();
+        let held = if hc.inputs.skip_hold {
+            crate::hold::Held::default()
+        } else {
+            let hint = lacking(&gold, &imp, &by_name);
+            crate::hold::check::hold_golden(
+                &mut gold,
+                &hint,
+                (hc, applied),
+                (&design.dp_regions, design.libs.as_deref()),
+                opts,
+                job,
+            )?
+        };
+        drop(hold_span);
         done.held = held.registers;
         done.hold_rounds = held.rounds;
         done.notes = held.notes;
-        // The registers that the netlist lacks and the hold step did not explain: constants
-        // and registers merged into another (`regcorr::check`).
+        // The registers that the netlist lacks and the hold step did not explain: the
+        // relations that the register correspondence recorded (`regcorr::check`), proved here
+        // and not searched for.
         if hc.inputs.seq_sweep {
-            let hint = lacking(&gold, &imp, &by_name);
-            let merged = crate::regcorr::check::seq_golden(&mut gold, &hint, applied, opts, job)?;
+            let rows = design
+                .ext::<crate::stored::SeqRelations>(&crate::stored::SEQ_RELATIONS)
+                .map(crate::stored::SeqRelations::rows)
+                .unwrap_or_default();
+            let given = crate::regcorr::check::Given {
+                rows: &rows,
+                flat: hc.occurrences,
+                held: &held.replaced,
+                hold_complete: held.dropped == 0 && !hc.inputs.incomplete_hold,
+                inputs: hc.inputs,
+                kept: applied,
+            };
+            let merged = crate::regcorr::check::seq_golden(&mut gold, &given, opts, job)?;
             done.held += merged.registers;
             done.notes.extend(merged.notes);
         }

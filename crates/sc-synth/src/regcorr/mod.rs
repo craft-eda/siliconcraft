@@ -8,17 +8,14 @@
 //! or opposite register by the representative of its class (or its complement). The gates and
 //! registers that nothing reads then go with `RemoveUnread`.
 //!
-//! The reading of x and of the start of a register (design page "Semantics", rules "Free
-//! start" and "Paired start" of the equivalence check): a register without an initial value
-//! starts at any 0 or 1 on both sides, the claim is that for every start of the implementation
-//! some start of gold has equal outputs, and the implementation may take either value where
-//! gold has an x. So a register that provably never changes after its start may be replaced by
-//! a constant that the tool chooses, and two registers that provably stay equal once equal may
-//! be merged: both remove starts of the implementation, and each start that remains behaves as
-//! a start of the input. The base case of the papers is then not needed: the relations only have
-//! to hold in some start state, and a closed set of relations has one (a class has one value,
-//! a constant class one constant). A register is a candidate only when it is a flop; latches,
-//! clock gates, cell and instance outputs and module inputs are free in every step.
+//! The reference point (design page "Register correspondence", rules "Free start", "Reset
+//! phase" and "Paired start" of the equivalence check): the relations are claimed from step
+//! `N = equiv.reset_steps` on, with the listed resets active in the first `N` steps. The proof
+//! is the induction of `induct.rs` plus a base at that point (`base.rs`): every relation holds
+//! in the state after `N` steps from any start. A register without a reset that only holds its
+//! start is therefore no constant, and with `N = 0` nothing is kept. A register is a candidate
+//! only when it is a flop; latches, clock gates, cell and instance outputs and module inputs
+//! are free in every step.
 //!
 //! Relation to `HoldConstants`: this pass finds in one module what the hold pass finds there
 //! (a register that holds its reset value is a constant that is closed under the step) and
@@ -28,8 +25,8 @@
 //! After `synth.inline` the body is one module, so this pass sees every instance in its own
 //! context.
 //!
-//! Soundness: nothing is applied without a round of the induction that proved the whole set
-//! (`induct::fixed_point` ends with such a round). A candidate that is refuted or not decided
+//! Soundness: nothing is applied without the base and a round of the induction that proved the
+//! whole set (`induct::fixed_point` ends with such a round). A candidate that is refuted or not decided
 //! within the conflict budget is dropped. `SeqRefinement`, the self-check of the runner, proves
 //! the final set again on the input with no search and rebuilds the result as the input with
 //! the proved registers replaced; `synth.check` proves the set again on the golden side
@@ -49,6 +46,7 @@
     reason = "short names for the nodes of the formulas; the node count of a design is below 2^32 (`MAX_NODES`), so a local number fits a `u32`"
 )]
 
+pub(crate) mod base;
 pub(crate) mod check;
 mod induct;
 mod model;
@@ -62,10 +60,13 @@ use sc_bit::{BModuleId, BitIr, Lit, NodeId};
 use sc_check::CheckOpts;
 use sc_kernel::{Env, Job, try_map, try_map_costed};
 
+use self::base::BaseCtx;
 use self::induct::Rel;
 use self::model::Model;
 use crate::codes::{SYN1101, SYN1102, SYN1103};
+use crate::hold::{Facts, HoldInputs};
 use crate::runner::{Mismatch, Pass, Refinement};
+use crate::stored::{RelationKind, RelationRow};
 use crate::sweep::BitSubject;
 
 /// A proved relation of one register, by node ID.
@@ -139,9 +140,6 @@ fn mix(mut z: u64) -> u64 {
 pub(crate) struct Scope {
     /// The registers that are not candidates at all: nothing reads them.
     pub unread: BTreeSet<NodeId>,
-    /// When set, only these registers are removed (the registers that the netlist lacks); a
-    /// representative is a register that is not in it, when the class has one.
-    pub removable: Option<BTreeSet<NodeId>>,
 }
 
 /// The most times the refuted registers of a class are tried against another representative
@@ -161,6 +159,7 @@ pub(crate) fn analyse(
     m: BModuleId,
     opts: &CheckOpts,
     scope: &Scope,
+    (facts, inputs): (&Facts, &HoldInputs),
     job: &Job,
 ) -> Result<Option<Analysis>, Diagnostic> {
     let Some(model) = Model::new(ir, m) else {
@@ -170,13 +169,8 @@ pub(crate) fn analyse(
     if nr == 0 {
         return Ok(None);
     }
+    let base = BaseCtx::new(inputs, facts, ir, m, &model);
     let live = |r: usize| !scope.unread.contains(&model.regs[r].id);
-    let may_remove = |r: usize| {
-        scope
-            .removable
-            .as_ref()
-            .is_none_or(|s| s.contains(&model.regs[r].id))
-    };
     let seed = mix(opts.seed ^ mix(u64::from(m.raw()) + 1));
     let cand = sim::candidates(&model, seed);
     let mut rel = vec![Rel::Keep; nr];
@@ -201,16 +195,11 @@ pub(crate) fn analyse(
         }
         if j - i >= 2 {
             let class = &by_key[i..j];
-            // The representative: a register that stays (not removable) when there is one,
-            // else the first.
-            let rep = class
-                .iter()
-                .map(|c| c.1 as usize)
-                .find(|&r| !may_remove(r))
-                .unwrap_or(class[0].1 as usize);
+            // The representative is the first register of the class.
+            let rep = class[0].1 as usize;
             for &(_, r) in class {
                 let r = r as usize;
-                if r != rep && may_remove(r) {
+                if r != rep {
                     rel[r] = Rel::Eq {
                         rep: u32::try_from(rep).unwrap_or(u32::MAX),
                         inv: cand.reference[r] ^ cand.reference[rep],
@@ -222,7 +211,7 @@ pub(crate) fn analyse(
         i = j;
     }
     for (r, slot) in rel.iter_mut().enumerate() {
-        if live(r) && cand.constant[r] && may_remove(r) {
+        if live(r) && cand.constant[r] {
             *slot = Rel::Const(cand.reference[r]);
             sweep.candidate_const += 1;
         }
@@ -241,6 +230,14 @@ pub(crate) fn analyse(
     let mut total = induct::Outcome::default();
     let mut frozen = vec![false; nr];
     for attempt in 0..RETRIES {
+        // The relations that are not proved yet must first hold at the reference point.
+        let before = rel.clone();
+        let (failed, undecided) = base::failing(&model, &rel, &frozen, &base, opts.budget, job)?;
+        total.refuted += u32::try_from(failed.len()).unwrap_or(u32::MAX);
+        total.undecided += u32::try_from(undecided.len()).unwrap_or(u32::MAX);
+        for r in failed.iter().chain(&undecided) {
+            rel[*r as usize] = Rel::Keep;
+        }
         let (next, out) = induct::fixed_point(&model, rel.clone(), &frozen, opts.budget, job)?;
         total.rounds += out.rounds;
         total.refuted += out.refuted;
@@ -250,7 +247,7 @@ pub(crate) fn analyse(
         total.conflicts += out.conflicts;
         total.tasks += out.tasks;
         let refuted: Vec<usize> = (0..nr)
-            .filter(|&r| matches!(rel[r], Rel::Eq { .. }) && next[r] == Rel::Keep)
+            .filter(|&r| matches!(before[r], Rel::Eq { .. }) && next[r] == Rel::Keep)
             .collect();
         rel = next;
         for (f, x) in frozen.iter_mut().zip(&rel) {
@@ -267,7 +264,7 @@ pub(crate) fn analyse(
                 m != r
                     && rel[m] == Rel::Keep
                     && !tried[r].contains(&(m as u32))
-                    && (!may_remove(m) || !refuted.contains(&m) || m < r)
+                    && (!refuted.contains(&m) || m < r)
             });
             if let Some(m) = rep {
                 rel[r] = Rel::Eq {
@@ -341,28 +338,75 @@ fn pairs_of(sets: &[(BModuleId, ModuleSet)]) -> Vec<(Lit, Lit)> {
 /// The proved sets that the pass hands to its refinement.
 pub type Record = Arc<Mutex<Vec<(BModuleId, ModuleSet)>>>;
 
+/// A relation of the last run, by name.
+#[derive(Clone, Debug)]
+struct Row {
+    module: String,
+    register: String,
+    kind: RelationKind,
+    rep: String,
+}
+
+/// The name of register `id` of the module that holds it, or an error naming the node.
+fn reg_name(ir: &BitIr, id: NodeId) -> Result<String, Diagnostic> {
+    ir.leaf_label(id).map(|l| l.0.to_owned()).ok_or_else(|| {
+        Diagnostic::new(
+            SYN1103,
+            format!("the register {id} has no name, so its relation cannot be recorded"),
+        )
+    })
+}
+
 /// The pass: finds the relations of every module that is not a keep boundary and applies them.
 #[derive(Debug)]
 pub struct RegisterCorrespondence {
     opts: CheckOpts,
+    inputs: HoldInputs,
     record: Record,
+    /// The relations of the last run by name, sorted by module and register.
+    rows: Vec<Row>,
     /// What the last run did, by module in ID order, modules with a flop only.
     pub modules: Vec<ModuleSweep>,
 }
 
 impl RegisterCorrespondence {
-    /// The pass and its refinement. `opts.budget` is the conflict budget of one solver call.
+    /// The pass and its refinement. `opts.budget` is the conflict budget of one solver call;
+    /// `inputs` carry the reset ports and `reset_steps`, the reference point of the proof
+    /// (`base.rs`).
     #[must_use]
-    pub fn new(opts: CheckOpts) -> (RegisterCorrespondence, SeqRefinement) {
+    pub fn new(opts: CheckOpts, inputs: HoldInputs) -> (RegisterCorrespondence, SeqRefinement) {
         let record: Record = Arc::new(Mutex::new(Vec::new()));
         (
             RegisterCorrespondence {
                 opts,
+                inputs: inputs.clone(),
                 record: record.clone(),
+                rows: Vec::new(),
                 modules: Vec::new(),
             },
-            SeqRefinement { record, opts },
+            SeqRefinement {
+                record,
+                opts,
+                inputs,
+            },
         )
+    }
+
+    /// The relations of the last run as rows of the record: `run` is the number of this run
+    /// (`SeqRelations::next_run`) and `flat` says whether the module is the flat body.
+    #[must_use]
+    pub fn rows(&self, run: u32, flat: bool) -> Vec<RelationRow> {
+        self.rows
+            .iter()
+            .map(|r| RelationRow {
+                run,
+                flat,
+                module: r.module.clone(),
+                register: r.register.clone(),
+                kind: r.kind,
+                rep: r.rep.clone(),
+            })
+            .collect()
     }
 
     /// The register bits replaced by a constant by the last run.
@@ -447,6 +491,7 @@ impl Pass<BitSubject> for RegisterCorrespondence {
 
     fn run(&mut self, subject: &mut BitSubject, env: &mut Env) -> Result<(), Diagnostic> {
         self.modules.clear();
+        self.rows.clear();
         if let Ok(mut r) = self.record.lock() {
             r.clear();
         }
@@ -459,8 +504,8 @@ impl Pass<BitSubject> for RegisterCorrespondence {
             .collect();
         let scope = Scope {
             unread: unread_regs(ir, &mods),
-            removable: None,
         };
+        let facts = Facts::compute(ir, &self.inputs, &subject.kept);
         let cost: Vec<u64> = mods.iter().map(|&m| ir.nodes_of(m).len() as u64).collect();
         let items: Vec<(BModuleId, u64)> = mods.iter().copied().zip(cost).collect();
         let job = &env.job;
@@ -469,7 +514,7 @@ impl Pass<BitSubject> for RegisterCorrespondence {
             |x| x.1,
             |_, &(m, _)| {
                 let child = job.child(None);
-                analyse(ir, m, &self.opts, &scope, &child)
+                analyse(ir, m, &self.opts, &scope, (&facts, &self.inputs), &child)
             },
         )?;
         let mut sets: Vec<(BModuleId, ModuleSet)> = Vec::new();
@@ -478,9 +523,33 @@ impl Pass<BitSubject> for RegisterCorrespondence {
             job.charge(a.work)?;
             self.modules.push(a.sweep);
             if !a.set.is_empty() {
+                let module = ir.module_name(m).to_owned();
+                for &(id, p) in &a.set {
+                    let register = reg_name(ir, id)?;
+                    let (kind, rep) = match p {
+                        Proved::Const(false) => (RelationKind::Zero, String::new()),
+                        Proved::Const(true) => (RelationKind::One, String::new()),
+                        Proved::Eq { rep, inv } => (
+                            if inv {
+                                RelationKind::Complement
+                            } else {
+                                RelationKind::Equal
+                            },
+                            reg_name(ir, rep)?,
+                        ),
+                    };
+                    self.rows.push(Row {
+                        module: module.clone(),
+                        register,
+                        kind,
+                        rep,
+                    });
+                }
                 sets.push((m, a.set));
             }
         }
+        self.rows
+            .sort_by(|a, b| (&a.module, &a.register).cmp(&(&b.module, &b.register)));
         let pairs = pairs_of(&sets);
         if !pairs.is_empty() {
             subject.ir.replace_uses_many(&pairs)?;
@@ -498,6 +567,7 @@ impl Pass<BitSubject> for RegisterCorrespondence {
 pub struct SeqRefinement {
     record: Record,
     opts: CheckOpts,
+    inputs: HoldInputs,
 }
 
 /// The relations of `set` as a table over the registers of `model`, or the first ID that is
@@ -537,6 +607,7 @@ impl Refinement<BitSubject> for SeqRefinement {
             };
         }
         let job = &env.job;
+        let facts = Facts::compute(&before.ir, &self.inputs, &before.kept);
         let verdicts = try_map(&sets, |_, (m, set)| {
             let Some(model) = Model::new(&before.ir, *m) else {
                 return Ok(Err("the module has no model".to_owned()));
@@ -546,6 +617,17 @@ impl Refinement<BitSubject> for SeqRefinement {
                 Err(id) => return Ok(Err(format!("{id} is not a flop of the module"))),
             };
             let child = job.child(None);
+            let ctx = BaseCtx::new(&self.inputs, &facts, &before.ir, *m, &model);
+            let none = vec![false; rel.len()];
+            let (failed, undecided) =
+                base::failing(&model, &rel, &none, &ctx, self.opts.budget, &child)?;
+            if let Some(&r) = failed.first().or(undecided.first()) {
+                return Ok(Err(format!(
+                    "module {}: register {} does not hold at the reference point",
+                    before.ir.module_name(*m),
+                    model.ids[model.regs[r as usize].node]
+                )));
+            }
             let v = induct::verify(&model, &rel, self.opts.budget, &child)?;
             Ok(v.map_err(|e| format!("module {}: {e}", before.ir.module_name(*m))))
         })?;

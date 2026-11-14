@@ -258,6 +258,7 @@ fn contract_and_knobs() {
             "sat",
             "equiv.resets",
             "equiv.clock",
+            "equiv.reset_steps",
             "hier"
         ]
     );

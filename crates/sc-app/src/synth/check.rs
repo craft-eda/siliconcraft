@@ -66,7 +66,7 @@ impl Command<Ctx> for CheckCmd {
             "Check the netlist against the frozen Word IR",
             CommandKind::Query,
             Stability::Experimental,
-            &["synth", "datapath", "check", "sat", "equiv.resets", "equiv.clock", "hier"],
+            &["synth", "datapath", "check", "sat", "equiv.resets", "equiv.clock", "equiv.reset_steps", "hier"],
             &[],
         )
         .with_description(

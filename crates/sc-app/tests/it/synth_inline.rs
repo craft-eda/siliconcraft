@@ -273,6 +273,20 @@ fn a_flat_flow_with_registers_pairs_them_by_flat_name() {
     assert_eq!(flat["registers"], keep["registers"]);
 }
 
+#[test]
+fn a_flat_flow_with_the_register_correspondence_on_passes_the_check() {
+    // The two instances of the leaf specialise differently: in one, `c_q` is merged into `b_q`
+    // where the reset value of `b_q` is 0. The check proves the relations that the pass applied
+    // (and does not search for its own), so the representatives are the pass's.
+    let mut set = reset_knobs().to_vec();
+    set.extend(flat_knobs());
+    set.push(("synth.seq_sweep", KnobValue::Bool(true)));
+    let (flat_modules, flat, _) = flow_check("ff_reset_if_param", &set);
+    assert_eq!(flat_modules, 1);
+    let flat = flat.unwrap_or_else(|e| panic!("{}: {}", e.code().as_str(), e.message));
+    assert_eq!(flat["modules"], 1);
+}
+
 /// `two_level` with the data gate of the leaf (`a & !clk`) in the region 0.
 fn tagged_two_level() -> BitIr {
     let mut ir = BitIr::new();

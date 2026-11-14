@@ -174,6 +174,8 @@ fn commit(ctx: &mut Ctx, bit: BitIr, tops: Tops) -> Result<(), Diagnostic> {
         drop(t);
         return Err(Diagnostic::from(e));
     }
+    // The relations of an earlier lowering name registers of the old Bit IR.
+    t.remove_extension(&sc_synth::SEQ_RELATIONS);
     let _ = t.commit("synth.lower");
     Ok(())
 }
