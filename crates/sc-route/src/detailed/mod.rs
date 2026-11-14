@@ -12,7 +12,7 @@
 //! - `window`: the routing of one window.
 //!
 //! **Parallel.** Per net the guide and the pieces; per window the routing, in a dependency order (`sc_kernel::try_map_deps`: no barrier between
-//! colours, the costliest ready window first); per net the connectivity check. The serial parts are the split and the colours of
+//! colours, the costliest released window first on the releasing thread); per net the connectivity check. The serial parts are the split and the colours of
 //! the windows and the sort of pieces into windows, small beside the routing. The result does not
 //! depend on the thread count: every unit reads the input and the results of its lower-coloured neighbours, and the
 //! outputs land in slots by index. Peak memory beyond the input is the guides and the pieces,

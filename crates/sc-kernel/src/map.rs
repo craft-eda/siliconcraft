@@ -102,53 +102,50 @@ where
     C: Fn(usize) -> u64 + Sync,
     F: Fn(usize, &[&R]) -> Result<R, Diagnostic> + Sync,
 {
-    /// Runs item `first` and what it releases. The item that is released alone runs next on this
-    /// thread, in a loop; a set of items released together runs in parallel, the costliest
-    /// first. No task ever waits for another, so a task that helps with the work of a nested
-    /// parallel step cannot block behind one.
-    fn run_from(&self, first: usize) {
-        let mut i = first;
-        loop {
-            let mut got: Vec<&R> = Vec::with_capacity(self.preds[i].len());
-            let mut skip = false;
-            for &p in &self.preds[i] {
-                match self.slots[p as usize].get() {
-                    Some(Slot::Done(r)) => got.push(r),
-                    _ => skip = true,
-                }
+    /// Runs item `i` and returns the items it releases, the cheapest first (so a stack or the
+    /// local end of a work-stealing queue takes the costliest next).
+    fn exec(&self, i: usize) -> Vec<usize> {
+        let mut got: Vec<&R> = Vec::with_capacity(self.preds[i].len());
+        let mut skip = false;
+        for &p in &self.preds[i] {
+            match self.slots[p as usize].get() {
+                Some(Slot::Done(r)) => got.push(r),
+                _ => skip = true,
             }
-            let slot = if skip {
-                Slot::Skipped
-            } else {
-                match (self.f)(i, &got) {
-                    Ok(r) => Slot::Done(r),
-                    Err(e) => Slot::Failed(Box::new(e)),
-                }
-            };
-            let _ = self.slots[i].set(slot);
-            let mut ready: Vec<usize> = self.succ[i]
-                .iter()
-                .map(|&s| s as usize)
-                .filter(|&s| self.waiting[s].fetch_sub(1, Ordering::AcqRel) == 1)
-                .collect();
-            match ready.len() {
-                0 => return,
-                1 => i = ready[0],
-                _ => {
-                    ready.sort_unstable_by_key(|&s| (std::cmp::Reverse((self.cost)(s)), s));
-                    if crate::pool::is_serial() || crate::pool::threads() == 1 {
-                        for s in ready {
-                            self.run_from(s);
-                        }
-                    } else {
-                        ready
-                            .par_iter()
-                            .with_max_len(1)
-                            .for_each(|&s| self.run_from(s));
-                    }
-                    return;
-                }
+        }
+        let slot = if skip {
+            Slot::Skipped
+        } else {
+            match (self.f)(i, &got) {
+                Ok(r) => Slot::Done(r),
+                Err(e) => Slot::Failed(Box::new(e)),
             }
+        };
+        let _ = self.slots[i].set(slot);
+        let mut ready: Vec<usize> = self.succ[i]
+            .iter()
+            .map(|&s| s as usize)
+            .filter(|&s| self.waiting[s].fetch_sub(1, Ordering::AcqRel) == 1)
+            .collect();
+        ready.sort_unstable_by_key(|&s| ((self.cost)(s), std::cmp::Reverse(s)));
+        ready
+    }
+
+    /// The parallel task of item `i`: runs it and spawns what it releases. Spawned jobs run from
+    /// the worker loop, not on the stack of the releaser, so the depth of the stack does not
+    /// grow with the length of a dependency path.
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "results land by item and are read only through the dependencies, so the schedule does not reach them"
+    )]
+    fn task<'s>(&'s self, scope: &rayon::Scope<'s>, i: usize)
+    where
+        R: 's,
+        C: 's,
+        F: 's,
+    {
+        for s in self.exec(i) {
+            scope.spawn(move |scope| self.task(scope, s));
         }
     }
 }
@@ -160,10 +157,16 @@ where
 /// successors.
 ///
 /// The result does not depend on the schedule or the thread count when `f` reads nothing but
-/// its item and the results it is given. The items without predecessors start costliest first;
-/// the items one finished item releases together start costliest first (`cost` is only a sort
-/// key). When an item fails, its successors do not run; the error is that of the lowest index
-/// that failed. Memory: the results of all items, kept until the end, and `O(items + edges)`.
+/// its item and the results it is given. `cost` is only a sort key for the order of release:
+/// the roots and the items one finished item releases are queued cheapest first, so the thread
+/// that queued them takes the costliest next (on the serial path the whole order is costliest
+/// first, ties by index); another thread that steals takes the oldest, the cheapest. There is no
+/// global costliest-first order. The stack does not grow with the length of a dependency path.
+///
+/// When an item fails, its successors do not run, and the error is that of the lowest index
+/// among the items that failed (not the lowest index of the lowest group, so it can differ from
+/// a run group by group). Memory: the results of all items, kept until the end, and
+/// `O(items + edges)`.
 ///
 /// # Errors
 ///
@@ -171,7 +174,8 @@ where
 /// an item outside the range.
 #[allow(
     clippy::cast_possible_truncation,
-    reason = "item counts are below 2^32 (indices are u32)"
+    clippy::disallowed_methods,
+    reason = "item counts are below 2^32 (indices are u32); the scope only starts the tasks, results land by item"
 )]
 pub fn try_map_deps<R: Send + Sync>(
     preds: &[Vec<u32>],
@@ -203,16 +207,20 @@ pub fn try_map_deps<R: Send + Sync>(
         f,
     };
     let mut roots: Vec<usize> = (0..n).filter(|&i| preds[i].is_empty()).collect();
-    roots.sort_unstable_by_key(|&i| (std::cmp::Reverse((deps.cost)(i)), i));
+    roots.sort_unstable_by_key(|&i| ((deps.cost)(i), std::cmp::Reverse(i)));
     if crate::pool::is_serial() || crate::pool::threads() == 1 {
-        for &i in &roots {
-            deps.run_from(i);
+        // An explicit worklist: the last item is the costliest.
+        let mut work = roots;
+        while let Some(i) = work.pop() {
+            work.extend(deps.exec(i));
         }
     } else {
-        roots
-            .par_iter()
-            .with_max_len(1)
-            .for_each(|&i| deps.run_from(i));
+        let deps = &deps;
+        rayon::scope(|scope| {
+            for &i in &roots {
+                scope.spawn(move |scope| deps.task(scope, i));
+            }
+        });
     }
     let mut out: Vec<R> = Vec::with_capacity(n);
     let mut first_err: Option<Diagnostic> = None;
@@ -499,5 +507,30 @@ mod tests {
             .unwrap()
         });
         assert_eq!(out[5], (0..300).map(|x| x + 5).sum::<usize>());
+    }
+
+    #[test]
+    #[allow(clippy::cast_possible_truncation, reason = "test sizes")]
+    fn deps_a_long_dependency_path_does_not_overflow_the_stack() {
+        // A ladder: spine 2k depends on 2k - 2, leaf 2k + 1 on 2k. Every spine item releases
+        // two items, so a recursive release grows the stack with the length of the spine.
+        let n = 400_000u32;
+        let preds: Vec<Vec<u32>> = (0..n)
+            .map(|i| match i {
+                0 => vec![],
+                i if i % 2 == 0 => vec![i - 2],
+                i => vec![i - 1],
+            })
+            .collect();
+        let out = determinism_check(|| {
+            try_map_deps(
+                &preds,
+                |_| 1,
+                |i, got: &[&u64]| Ok(got.first().map_or(0, |&&g| g) + i as u64 % 3),
+            )
+            .unwrap()
+            .len()
+        });
+        assert_eq!(out, n as usize);
     }
 }
