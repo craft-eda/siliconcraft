@@ -431,10 +431,15 @@ fn the_flat_copy_refuses_a_module_with_an_inout_port_or_a_wire() {
 /// A module with `n` pad cells, each on its own wire with its own inout port, and `n` fixed
 /// cells that no wire has.
 fn many_pad_wires(n: u32, free: u32) -> (BitIr, BModuleId, Vec<CellId>) {
+    many_pads(n, free, true)
+}
+
+/// [`many_pad_wires`], with the wires and the inout ports left out when `wired` is false.
+fn many_pads(n: u32, free: u32, wired: bool) -> (BitIr, BModuleId, Vec<CellId>) {
     let mut ir = BitIr::new();
     let m = ir.add_module("m");
     for k in 0..n {
-        let p = ir.add_inout(m, "io", k).unwrap();
+        let p = wired.then(|| ir.add_inout(m, "io", k).unwrap());
         let (c, _) = ir
             .fixed_cell(
                 m,
@@ -445,12 +450,14 @@ fn many_pad_wires(n: u32, free: u32) -> (BitIr, BModuleId, Vec<CellId>) {
                 None,
             )
             .unwrap();
-        ir.add_wire(
-            m,
-            &format!("io[{k}]"),
-            &[WireMember::Port(p), WireMember::CellPin { cell: c, pin: 1 }],
-        )
-        .unwrap();
+        if let Some(p) = p {
+            ir.add_wire(
+                m,
+                &format!("io[{k}]"),
+                &[WireMember::Port(p), WireMember::CellPin { cell: c, pin: 1 }],
+            )
+            .unwrap();
+        }
     }
     let free: Vec<CellId> = (0..free)
         .map(|k| {
@@ -469,18 +476,10 @@ fn many_pad_wires(n: u32, free: u32) -> (BitIr, BModuleId, Vec<CellId>) {
     (ir, m, free)
 }
 
-fn within(what: &str, secs: u64, start: std::time::Instant) {
-    let took = start.elapsed();
-    assert!(
-        took < std::time::Duration::from_secs(secs),
-        "{what}: {took:?}"
-    );
-}
-
-#[test]
-fn killing_cells_that_are_on_no_wire_does_not_look_at_every_wire() {
-    // Many wires in one module, and cells of another module that are killed.
-    let (mut ir, _, _) = many_pad_wires(150_000, 0);
+/// The time to kill 3000 cells of a module that has no wire, next to a module of 40000 cells
+/// that are on wires or, when `wired` is false, on none.
+fn kill_time(wired: bool) -> std::time::Duration {
+    let (mut ir, _, _) = many_pads(40_000, 0, wired);
     let f = ir.add_module("f");
     let free: Vec<CellId> = (0..3000)
         .map(|k| {
@@ -500,7 +499,21 @@ fn killing_cells_that_are_on_no_wire_does_not_look_at_every_wire() {
     for c in free {
         ir.kill_cell(c).unwrap();
     }
-    within("kill", 8, start);
+    start.elapsed()
+}
+
+#[test]
+fn killing_cells_that_are_on_no_wire_does_not_look_at_every_wire() {
+    // A kill costs a pass over the rows of the design for its users, wires or not. Next to
+    // 40000 wires it must cost no more than next to none: a pass over the wires for each kill
+    // took several times as long. A ratio holds on a loaded host, where a bound in seconds
+    // would not.
+    let plain = kill_time(false);
+    let wired = kill_time(true);
+    assert!(
+        wired < plain * 2 + std::time::Duration::from_millis(500),
+        "{plain:?} {wired:?}"
+    );
 }
 
 #[test]
