@@ -88,6 +88,25 @@ flowchart TD
   comb --> est["Area of AND2 and XOR2"]
 ```
 
+## Phases of the map step
+
+The time of `synth.map` is recorded per pass, as phases of the step opened with `Live::phase` (the run's `phases.json` has wall time, CPU time and the time with one thread busy for each). Inside `map`:
+
+| Phase | What it times |
+| --- | --- |
+| `flops` | the clock gates and the flop stage; `flop_price` inside it is the pricing of the flop builds on priority cuts |
+| `demands` | the literals the cover of a module must implement |
+| `cuts` | the priority cuts of a module |
+| `pairs` | the multi-output pair search and the choice of groups |
+| `candidates` | the cell candidates of every node |
+| `flow` | the area-flow pass |
+| `references` | the reference counts taken from the demands |
+| `exact_1`, `exact_2`, `exact_more` | each exact pass (passes after the second share `exact_more`) |
+| `emit` | the gates of the cover |
+| `write` | the netlist written into the transaction |
+
+A phase opens and closes on the thread of the step. With one module the cover runs on that thread and the passes of the cover are phases. With several modules the covers run on pool threads at the same time, and `Live::phase` cannot sum a phase over concurrent tasks (the open phases are one stack, a worker span has no parent, and the wall time of a key runs from its first enter to its last exit). Their time is then one phase, `modules`; `flops`, `flop_price` and `write` are reported as with one module. Only the area cover is split; a delay cover reports `demands` and, with several modules, `modules`.
+
 ## Cover
 
 The cover of the flow is the area-flow cover. It prices one cell per function and picks no drive strength. A gain-based cover [@hu03] is not used: its published baseline is a delay mapper (section 4.2), and measured against the area cover it gave 2.1 to 3.1 times the area (c880: 983 um2 at 2,548 ps for the area cover against 2,105 to 2,450 um2 at 1,621 to 1,740 ps; c1355: 1,205 against 3,023 to 3,716 um2; `ibex.minimal`: 225,640 against 122,843 um2, and 202,497 um2 at a 1000 ns period). Sizing belongs to a step after the map that times the netlist with the real timer.

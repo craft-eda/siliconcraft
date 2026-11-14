@@ -153,6 +153,33 @@ pub struct ScopeOut {
 
 struct MapCmd;
 
+/// The phases only some runs open: the delay and scope paths, the trial placement, and the
+/// passes inside `map` (see `sc_synth::map_design_live`).
+const OPTIONAL_PHASES: &[&str] = &[
+    "bounds",
+    "calibrate",
+    "flops",
+    "flop_price",
+    "demands",
+    "cuts",
+    "pairs",
+    "candidates",
+    "flow",
+    "references",
+    "exact_1",
+    "exact_2",
+    "exact_more",
+    "emit",
+    "write",
+    "modules",
+    "trial",
+    "density",
+    "global",
+    "mlg",
+    "filler",
+    "cgp",
+];
+
 /// What a delay map reads: the model, the wire model, the times of each module and the notes
 /// of the provider.
 struct DelayInputs {
@@ -766,30 +793,7 @@ command = "synth.map"
         .with_undoable(true)
         .with_cancellable(true)
         .with_phases(&["map", "check", "commit"])
-        .with_optional_phases(&[
-            "bounds",
-            "calibrate",
-            "flops",
-            "flop_price",
-            "demands",
-            "cuts",
-            "pairs",
-            "candidates",
-            "flow",
-            "references",
-            "exact_1",
-            "exact_2",
-            "exact_more",
-            "emit",
-            "write",
-            "modules",
-            "trial",
-            "density",
-            "global",
-            "mlg",
-            "filler",
-            "cgp",
-        ])
+        .with_optional_phases(OPTIONAL_PHASES)
         .with_progress(&[
             ("map", "modules"),
             ("flops", "modules"),
