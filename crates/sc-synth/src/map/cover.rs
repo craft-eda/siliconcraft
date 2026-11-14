@@ -53,7 +53,7 @@ use super::delay::{
 use super::engine::{CoverInput, CoverResult, EngineStats};
 use super::multi::Group;
 use crate::codes::{SYN0401, SYN0405, SYN0407, SYN0408, SYN0411, SYN0413};
-use crate::matchlib::{Excluded, Match, MatchLib, Reason};
+use crate::matchlib::{Excluded, FlopTwin, Match, MatchLib, Reason};
 use crate::timing::WireModel;
 
 /// One cell of the cover.
@@ -150,6 +150,18 @@ impl Gate {
     }
 }
 
+/// The complement of a flop that the second output of its twin cell drives, in place of an
+/// inverter on the flop output.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FlopComplement {
+    /// The literal of the complement: the node of the flop, negated.
+    pub lit: Lit,
+    /// The twin cell, which replaces the cell of the flop.
+    pub twin: LibCellId,
+    /// The output of the twin that carries the complement, an index in its `Master::pins`.
+    pub qn_pin: u16,
+}
+
 /// The cover of one module.
 ///
 /// A constant is no cell: a consumer that reads `Lit::FALSE` or `Lit::TRUE`, directly or
@@ -165,6 +177,10 @@ pub struct Cover {
     /// literal of the signal it is connected to. Ascending by the first literal. See
     /// [`Cover::driver`].
     pub wires: Vec<(Lit, Lit)>,
+    /// The complements of flop sources that the second output of the flop's twin cell
+    /// carries (`CoverInput::flop_qn`): no gate drives them, the writer puts the twin cell in
+    /// place of the flop. Ascending by literal.
+    pub flop_qn: Vec<FlopComplement>,
     /// The total cell area in square microns: the cells of `gates`, from the Liberty areas
     /// whatever cost model chose them.
     pub area: f64,
@@ -333,6 +349,7 @@ pub fn cover_groups_counted(
         demands,
         groups,
         exact,
+        flop_qn: &[],
         timed: None,
     };
     let r = CostKind::Area.mapper(lib).cover(&input)?;
@@ -352,9 +369,10 @@ pub(super) fn area_cover(
         demands,
         groups,
         exact,
+        flop_qn,
         ..
     } = *input;
-    let mut st = State::new(ir, cuts, lib, demands, groups, cost);
+    let mut st = State::new(ir, cuts, lib, demands, groups, flop_qn, cost);
     st.flow();
     if let Some(d) = demands
         .iter()
@@ -368,12 +386,13 @@ pub(super) fn area_cover(
         st.exact();
         passes.push(st.objective());
     }
-    let (gates, wires) = st.emit();
+    let (gates, wires, flop_qn) = st.emit();
     let cell_area = st.cell_area(lib);
     let objective = st.objective();
     let cover = Cover {
         gates,
         wires,
+        flop_qn,
         area: cell_area,
         objective_passes: passes,
         timing: None,
@@ -459,6 +478,7 @@ pub fn cover_timed_groups(
         demands,
         groups,
         exact,
+        flop_qn: &[],
         timed: Some(timed),
     };
     Ok(CostKind::Area.mapper(lib).cover(&input)?.cover)
@@ -478,9 +498,10 @@ pub(super) fn timed_cover(
         demands,
         groups,
         exact,
+        flop_qn,
         ..
     } = *input;
-    let mut st = State::new(ir, cuts, lib, demands, groups, cost);
+    let mut st = State::new(ir, cuts, lib, demands, groups, flop_qn, cost);
     let mut t = Clock::new(&st, ir, lib, demands, timed);
     st.flow_timed(&mut t, true);
     if let Some(d) = demands
@@ -533,7 +554,7 @@ pub(super) fn timed_cover(
         st.check(ir, m, &t, &required, &format!("exact pass {}", i + 1))?;
         worst.push(st.worst(&t, demands));
     }
-    let (gates, wires) = st.emit();
+    let (gates, wires, flop_qn) = st.emit();
     let arrival = demands
         .iter()
         .map(|d| (*d, t.arr[st.loc(d.node().raw())][usize::from(d.is_compl())]))
@@ -543,6 +564,7 @@ pub(super) fn timed_cover(
     let cover = Cover {
         gates,
         wires,
+        flop_qn,
         area: cell_area,
         objective_passes: passes,
         timing: Some(CoverTiming {
@@ -692,6 +714,9 @@ struct State<'a> {
     group_at: Vec<u32>,
     /// The groups of the last exact pass that cost as much as their alternative.
     ties: u64,
+    /// Per node: the area the twin cell of a flop source costs more than the flop, when the
+    /// complement of the source can be the twin's second output.
+    qn: Vec<Option<FlopTwin>>,
 }
 
 /// No group.
@@ -729,6 +754,7 @@ impl<'a> State<'a> {
         lib: &MatchLib,
         demands: &[Lit],
         groups: &[Group],
+        flop_qn: &[(u32, FlopTwin)],
         cost: &'a dyn CostModel,
     ) -> State<'a> {
         let mut ids: Vec<u32> = cuts.known().to_vec();
@@ -757,7 +783,13 @@ impl<'a> State<'a> {
             grefs: Vec::new(),
             group_at: vec![NO_GROUP; n_nodes],
             ties: 0,
+            qn: vec![None; n_nodes],
         };
+        for &(node, twin) in flop_qn {
+            if let Ok(i) = st.ids.binary_search(&node) {
+                st.qn[i] = Some(twin);
+            }
+        }
         st.order = topological(ir, cuts)
             .into_iter()
             .map(|n| st.loc(n) as u32)
@@ -949,7 +981,12 @@ impl<'a> State<'a> {
     /// The own price of the inverter of phase `p` of node `n`, which reads the other phase.
     fn inv_price(&self, n: usize, p: usize) -> f64 {
         let leaf = [Lit::new(self.node(n), p == 0)];
-        self.cost.inverter(self.site(n, p as u8, &leaf))
+        let at = self.site(n, p as u8, &leaf);
+        match self.qn[n] {
+            // The complement of a source with a twin cell: its second output.
+            Some(t) if p == 1 => self.cost.flop_complement(t.extra_um2, at),
+            _ => self.cost.inverter(at),
+        }
     }
 
     /// The own price of the cell of group `g`, asked at its deciding root.
@@ -1194,7 +1231,10 @@ impl<'a> State<'a> {
             for p in 0..2 {
                 if self.refs[n][p] > 0 {
                     a += match self.imp[n][p] {
-                        Imp::Inv => lib.inverter().1,
+                        Imp::Inv => match self.qn[n] {
+                            Some(t) if p == 1 => t.extra_um2,
+                            _ => lib.inverter().1,
+                        },
                         Imp::Cand(i) => {
                             let c = self.cands[self.cand_at[n] + i as usize];
                             if c.flags & Packed::WIRE == 0 {
@@ -1744,8 +1784,9 @@ impl<'a> State<'a> {
         Lit::new(self.node(n), p == 1)
     }
 
-    fn emit(&self) -> (Vec<Gate>, Vec<(Lit, Lit)>) {
+    fn emit(&self) -> (Vec<Gate>, Vec<(Lit, Lit)>, Vec<FlopComplement>) {
         let mut gates = Vec::new();
+        let mut flop_qn = Vec::new();
         let mut wires = Vec::new();
         // The used outputs of each group: position and literal.
         let mut outs: Vec<Vec<(u8, Lit)>> = vec![Vec::new(); self.groups.len()];
@@ -1761,6 +1802,15 @@ impl<'a> State<'a> {
                         let info = &self.groups[g as usize];
                         if let Some(r) = info.roots.iter().find(|r| r.node as usize == n) {
                             outs[g as usize].push((r.pos, root));
+                        }
+                    }
+                    Imp::Inv if p == 1 && self.qn[n].is_some() => {
+                        if let Some(t) = self.qn[n] {
+                            flop_qn.push(FlopComplement {
+                                lit: root,
+                                twin: t.cell,
+                                qn_pin: t.qn_pin,
+                            });
                         }
                     }
                     Imp::Inv => gates.push(Gate::single(
@@ -1809,7 +1859,8 @@ impl<'a> State<'a> {
             });
         }
         gates.sort_by_key(|g| g.root.raw());
-        (gates, wires)
+        flop_qn.sort_by_key(|c| c.lit.raw());
+        (gates, wires, flop_qn)
     }
 
     // ---- failure ----

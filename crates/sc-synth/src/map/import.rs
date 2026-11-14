@@ -57,7 +57,9 @@ use crate::codes::{
     SYN0523, SYN0524, SYN0525, SYN0526, SYN0527, SYN0528, SYN0529, SYN0530, SYN0531, SYN0533,
     SYN0535,
 };
-use crate::matchlib::{CombOut, SeqCell, comb_function, comb_outputs, comb_pins, q_pin_of};
+use crate::matchlib::{
+    CombOut, SeqCell, comb_function, comb_outputs, comb_pins, q_pin_of, qn_pin_of,
+};
 use crate::timing::LitNets;
 
 type Res<T> = Result<T, Diagnostic>;
@@ -184,6 +186,7 @@ fn seq_shape(cell: LibCellId, m: &Master) -> Result<SeqShape, String> {
         area: 0.0,
         seq: seq.clone(),
         q_pin: q_pin_of(m, seq),
+        qn_pin: qn_pin_of(m),
         setup_ps: Vec::new(),
     };
     match seq.kind {
@@ -295,6 +298,8 @@ struct SeqWork {
     shape: Arc<SeqShape>,
     nets: Vec<Option<NetId>>,
     q: Option<NodeId>,
+    /// The placeholder of the complement output of a flop that has one and uses it.
+    qn: Option<NodeId>,
 }
 
 struct FixedWork {
@@ -949,7 +954,24 @@ impl Imp<'_> {
                             SeqShape::Latch(s) => s.q,
                             SeqShape::Clock(s) => s.cg.out,
                         };
-                        check_pins(&sc, &iname, master, &nets, &[q])?;
+                        let qn_pin = match &*shape {
+                            SeqShape::Flop(s) => s.qn,
+                            _ => None,
+                        };
+                        let outs: Vec<u16> = std::iter::once(q).chain(qn_pin).collect();
+                        check_pins(&sc, &iname, master, &nets, &outs)?;
+                        let qnph = match qn_pin.and_then(|p| nets[usize::from(p)]) {
+                            Some(net) => {
+                                let ph = self.placeholder(bm)?;
+                                let what = format!(
+                                    "instance {iname} pin {}",
+                                    master.pins[usize::from(qn_pin.unwrap_or(q))].name
+                                );
+                                self.set_driver(&mut sc, net, Some(Lit::new(ph, false)), what)?;
+                                Some(ph)
+                            }
+                            None => None,
+                        };
                         let qph = match nets[usize::from(q)] {
                             Some(net) => {
                                 let ph = self.placeholder(bm)?;
@@ -969,6 +991,7 @@ impl Imp<'_> {
                             shape,
                             nets,
                             q: qph,
+                            qn: qnph,
                         });
                     } else if !rtl && let Some(outs) = tie_outputs(master) {
                         // A tie cell of `synth.insert_ties` is a constant: its nets are the
@@ -1239,6 +1262,10 @@ impl Imp<'_> {
         };
         if let Some(ph) = w.q {
             self.holders.push((ph, q));
+        }
+        // The complement output of a flop is the stored value negated.
+        if let Some(ph) = w.qn {
+            self.holders.push((ph, q.not()));
         }
         Ok(())
     }

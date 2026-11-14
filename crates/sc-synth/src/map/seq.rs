@@ -46,7 +46,7 @@ use sc_db::library::{ClockGate, FnVar, Function, GateEdge, GateTest};
 use super::cost::{CostModel, MinArea};
 use super::cuts::{CutMatcher, Cuts, enumerate_priced_nodes_with, enumerate_priced_with};
 use crate::codes::{SYN0402, SYN0403, SYN0404, SYN0406, SYN0409};
-use crate::matchlib::{MatchLib, SeqCell};
+use crate::matchlib::{FlopTwin, MatchLib, SeqCell};
 
 /// The literal that drives one input pin of a cell.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -55,6 +55,27 @@ pub struct PinBind {
     pub pin: u16,
     /// The literal that drives it. A constant is a constant literal; the tie cell comes later.
     pub lit: Lit,
+}
+
+/// The flops of module `m` that have a twin cell with an output for the complement of the stored
+/// value, as (node, area the twin costs more than the flop), ascending by node.
+pub(crate) fn flop_twins(
+    ir: &BitIr,
+    m: BModuleId,
+    map: &SeqMap,
+    lib: &MatchLib,
+) -> Vec<(u32, FlopTwin)> {
+    let mut v: Vec<(u32, FlopTwin)> = ir
+        .nodes_of(m)
+        .into_iter()
+        .filter(|&n| ir.node_kind(n) == NodeKind::Dff)
+        .filter_map(|n| {
+            let b = map.binding(ir.seq_of(n)?)?;
+            Some((n.raw(), lib.flop_twin(b.cell)?))
+        })
+        .collect();
+    v.sort_by_key(|x| x.0);
+    v
 }
 
 /// The cell of one element and what drives its pins.
@@ -378,6 +399,8 @@ pub(crate) struct FlopShape {
     pub(crate) cell: LibCellId,
     pub(crate) area: f64,
     pub(crate) q: u16,
+    /// The output of the complement of the stored value, if the cell has one.
+    pub(crate) qn: Option<u16>,
     pub(crate) clk: Level,
     pub(crate) sync: SyncFn,
     pub(crate) clear: Option<Level>,
@@ -411,6 +434,7 @@ pub(crate) fn flop_shape(c: &SeqCell) -> Option<FlopShape> {
         cell: c.cell,
         area: c.area,
         q: c.q_pin?,
+        qn: c.qn_pin,
         clk: level_of(s.clocked_on.as_ref()?)?,
         sync: sync_fn_of(s.next_state.as_ref()?)?,
         clear: opt(&s.clear)?,

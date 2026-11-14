@@ -2511,10 +2511,10 @@ area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"
 name = "Functional-equivalence net rewiring and inverter pushing"
 need = "Rewire nets to functionally equivalent signals and push inverters."
 reference = "none"
-status = "planned"
-issues = [312]
+status = "in-progress"
+issues = [312, 1310]
 own = true
-note = "Expected impact: low. Own design."
+note = "The area cover reads the complement of a flop from the second output of the library's twin flop where that costs at most an inverter, so no inverter is placed for it (`synth.map`, area cover). The phases of every node and the inverters on module ports, on nodes used in both phases and on cells with several outputs are as before; no net rewiring and no push through a cell beyond the NPN matches."
 
 [[capability]]
 area = "Word-level and bit-level synthesis, datapath, mapping, equivalence"

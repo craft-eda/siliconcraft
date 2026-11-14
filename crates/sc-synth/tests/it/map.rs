@@ -1916,6 +1916,7 @@ fn adder_cover(ad: &Adder, sum_open: bool) -> Cover {
         gates,
         wires: Vec::new(),
         area: 0.0,
+        flop_qn: Vec::new(),
         objective_passes: Vec::new(),
         timing: None,
     }
@@ -2034,6 +2035,7 @@ fn the_region_tag_of_a_group_is_the_tag_of_the_root_that_comes_last() {
         gates: vec![group(ha, &[("COUT", and), ("SUM", xor)], vec![a, b])],
         wires: Vec::new(),
         area: 0.0,
+        flop_qn: Vec::new(),
         objective_passes: Vec::new(),
         timing: None,
     };
@@ -2099,6 +2101,7 @@ fn half_adder() -> (BitIr, BModuleId, Cover, [Lit; 4]) {
         gates: vec![group(cell("ha_1"), &[("COUT", c), ("SUM", s)], vec![a, b])],
         wires: Vec::new(),
         area: 0.0,
+        flop_qn: Vec::new(),
         objective_passes: Vec::new(),
         timing: None,
     };
@@ -2163,6 +2166,7 @@ fn a_splice_can_place_a_cell_with_two_outputs() {
         ],
         wires: Vec::new(),
         area: 0.0,
+        flop_qn: Vec::new(),
         objective_passes: Vec::new(),
         timing: None,
     };
@@ -2339,6 +2343,7 @@ fn a_cover_with_a_copy_is_refused_by_a_splice() {
         ],
         wires: Vec::new(),
         area: 0.0,
+        flop_qn: Vec::new(),
         objective_passes: Vec::new(),
         timing: None,
     };
@@ -2449,6 +2454,7 @@ fn a_gate_at_copy_0_of_a_source_is_refused_by_the_writer_with_its_message() {
         gates: vec![sc_synth::Gate::single(a, inv, vec![b])],
         wires: Vec::new(),
         area: 0.0,
+        flop_qn: Vec::new(),
         objective_passes: Vec::new(),
         timing: None,
     };
@@ -2470,4 +2476,95 @@ fn a_gate_at_copy_0_of_a_source_is_refused_by_the_writer_with_its_message() {
             a.raw()
         )
     );
+}
+
+// ---- the complement output of a flop -----------------------------------------------------------
+
+/// A flop `q` of `d`, read by the port `p` as `!q`, and by `o` as `q` when `both`.
+fn flop_complement_design(both: bool) -> BitIr {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let clk = input(&mut ir, m, "clk", 0);
+    let d = input(&mut ir, m, "d", 0);
+    let q = dff(&mut ir, m, clk, d, "q");
+    ir.add_output(m, "p", 0, q.not()).unwrap();
+    if both {
+        ir.add_output(m, "o", 0, q).unwrap();
+    }
+    ir
+}
+
+#[test]
+fn a_flop_read_in_the_other_phase_takes_its_complement_output() {
+    for both in [true, false] {
+        let ir = flop_complement_design(both);
+        let (inst, stats, _) = gated_map(&ir, match_lib());
+        // One cell with two outputs: no inverter, and the same area as the flop and the
+        // inverter it replaces (dfxbp_1 is dfxtp_1 plus the inverter).
+        assert_eq!(masters(&inst), ["dfxbp_1"], "both = {both}: {inst:#?}");
+        assert_eq!((stats.flops, stats.gates), (1, 0));
+    }
+}
+
+#[test]
+fn the_complement_output_drives_the_net_that_reads_the_complement() {
+    let ir = flop_complement_design(true);
+    let mut db = new_db();
+    let mut t = db.begin();
+    map_design(&ir, match_lib(), libs(), &MapOpts::default(), &mut t).unwrap();
+    let _ = t.commit("map");
+    let snap = db.snapshot();
+    let conn = connections(&snap.design);
+    assert_eq!(conn[&("top/q_reg".to_owned(), "Q".to_owned())], "o");
+    assert_eq!(conn[&("top/q_reg".to_owned(), "Q_N".to_owned())], "p");
+}
+
+#[test]
+fn a_flop_read_in_one_phase_keeps_its_plain_cell() {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let clk = input(&mut ir, m, "clk", 0);
+    let d = input(&mut ir, m, "d", 0);
+    let q = dff(&mut ir, m, clk, d, "q");
+    ir.add_output(m, "o", 0, q).unwrap();
+    let (inst, _, _) = gated_map(&ir, match_lib());
+    assert_eq!(masters(&inst), ["dfxtp_1"], "{inst:#?}");
+}
+
+#[test]
+fn the_complement_output_is_priced_against_the_cells_that_absorb_the_inversion() {
+    // Four readers of `a_i & b_i & !q`. With the complement output (the area of an inverter
+    // more than the flop) shared, four AND cells are the smaller cover (4 x and3 + 3.75 against
+    // 4 x and3b); at a higher price the cells with an inverted input win.
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let clk = input(&mut ir, m, "clk", 0);
+    let d = input(&mut ir, m, "d", 0);
+    let q = dff(&mut ir, m, clk, d, "q");
+    let a: Vec<Lit> = (0..4).map(|i| input(&mut ir, m, "a", i)).collect();
+    let b: Vec<Lit> = (0..4).map(|i| input(&mut ir, m, "b", i)).collect();
+    for i in 0..4 {
+        let ab = ir.and(m, a[i], b[i], None).unwrap();
+        let g = ir.and(m, ab, q.not(), None).unwrap();
+        ir.add_output(m, "o", u32::try_from(i).unwrap(), g).unwrap();
+    }
+    let (inst, _, _) = gated_map(&ir, match_lib());
+    let ms = masters(&inst);
+    assert!(ms.contains(&"dfxbp_1"), "{ms:?}");
+    assert!(
+        !ms.iter().any(|m| m.contains("b_") || m.starts_with("inv")),
+        "{ms:?}"
+    );
+}
+
+#[test]
+fn a_flop_without_a_usable_twin_gets_an_inverter() {
+    let ir = flop_complement_design(true);
+    let lib = MatchLib::new(
+        libs(),
+        &DontUse::new(&["sky130_fd_sc_hd__dfxbp_1".to_owned()]).unwrap(),
+    )
+    .unwrap();
+    let (inst, _, _) = gated_map(&ir, &lib);
+    assert_eq!(masters(&inst), ["clkinv_1", "dfxtp_1"], "{inst:#?}");
 }

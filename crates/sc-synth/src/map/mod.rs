@@ -30,7 +30,7 @@ pub use copies::{
 };
 pub use cost::{CostKind, CostModel, MinArea, Site};
 pub use cover::{
-    Cover, CoverTiming, Gate, Relax, Timed, cover, cover_demands, cover_groups,
+    Cover, CoverTiming, FlopComplement, Gate, Relax, Timed, cover, cover_demands, cover_groups,
     cover_groups_counted, cover_passes, cover_timed, cover_timed_groups,
 };
 pub use cuts::{
@@ -57,7 +57,7 @@ pub use seq::{
 };
 
 use crate::codes::SYN0410;
-use crate::matchlib::MatchLib;
+use crate::matchlib::{FlopTwin, MatchLib};
 use crate::timing::WireModel;
 
 /// What a delay map reads besides the library: the delay model, the wire model and the times
@@ -235,7 +235,14 @@ pub fn map_design_timed(
     let found: Vec<(BModuleId, Cover, multi::PairStats)> = try_map(&items, |_, &(m, map)| {
         let demands = netlist::demands(work_ref, m, map, libs)?;
         let (cover, stats) = match delay {
-            None => area_cover(work_ref, m, *opts, lib, &demands)?,
+            None => area_cover(
+                work_ref,
+                m,
+                *opts,
+                lib,
+                &demands,
+                &seq::flop_twins(work_ref, m, map, lib),
+            )?,
             Some(run) => delay_cover(work_ref, m, map, libs, *opts, lib, run, &demands)?,
         };
         if let Ok(mut d) = done.lock() {
@@ -344,6 +351,7 @@ fn delay_cover(
         demands,
         groups: &groups,
         exact: 2,
+        flop_qn: &[],
         timed: Some(&timed),
     };
     let mut cover = mapper.cover(&input)?.cover;
@@ -376,6 +384,7 @@ fn area_cover(
     opts: MapOpts,
     lib: &MatchLib,
     demands: &[sc_bit::Lit],
+    flop_qn: &[(u32, FlopTwin)],
 ) -> Result<(Cover, multi::PairStats), Diagnostic> {
     let mapper = opts.cost_model.mapper(lib);
     let (cuts, mut stats, groups) = area_cuts(ir, m, opts, lib, mapper.cost());
@@ -387,6 +396,7 @@ fn area_cover(
         demands,
         groups: &groups,
         exact: 2,
+        flop_qn,
         timed: None,
     };
     let result = mapper.cover(&input)?;

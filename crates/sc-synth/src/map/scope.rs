@@ -424,6 +424,7 @@ pub fn cover_region(
         demands: &demands,
         groups: &[],
         exact: 2,
+        flop_qn: &[],
         timed: Some(&timed),
     };
     let cover = mapper.cover(&input).map(|r| r.cover).map_err(|mut d| {

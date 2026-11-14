@@ -36,6 +36,10 @@ pub trait CostModel: Send + Sync {
     fn cell(&self, cell: LibCellId, at: Site<'_>) -> f64;
     /// The own cost of the inverter of a phase (the area of the smallest inverter).
     fn inverter(&self, at: Site<'_>) -> f64;
+    /// The own cost of the complement of a flop's stored value from the second output of the
+    /// flop's twin cell (`extra_um2` more area than the flop). It takes the place of the
+    /// inverter of the phase.
+    fn flop_complement(&self, extra_um2: f64, at: Site<'_>) -> f64;
     /// The own cost of a cell with several outputs (its area).
     fn group(&self, cell: LibCellId, at: Site<'_>) -> f64;
     /// The flow of a group divided among its roots: `total` is the group's cost and flow of its
@@ -113,6 +117,10 @@ impl CostModel for MinArea<'_> {
 
     fn inverter(&self, _at: Site<'_>) -> f64 {
         self.lib.inverter().1
+    }
+
+    fn flop_complement(&self, extra_um2: f64, _at: Site<'_>) -> f64 {
+        extra_um2
     }
 
     fn group(&self, cell: LibCellId, _at: Site<'_>) -> f64 {

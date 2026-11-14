@@ -12,7 +12,7 @@ use super::cost::{CostKind, CostModel, MinArea};
 use super::cover::{Cover, Timed, area_cover, timed_cover};
 use super::cuts::Cuts;
 use super::multi::Group;
-use crate::matchlib::MatchLib;
+use crate::matchlib::{FlopTwin, MatchLib};
 
 /// What every engine reads, made once per module.
 #[derive(Clone, Copy)]
@@ -31,6 +31,11 @@ pub struct CoverInput<'a> {
     pub groups: &'a [Group],
     /// The exact passes after the area-flow pass.
     pub exact: u8,
+    /// The sources that are flops with a twin cell: the node (raw ID) and the twin, ascending
+    /// by node. The complement of such a source is the
+    /// second output of the twin and costs that area in place of an inverter. Empty: every
+    /// complement of a source is an inverter.
+    pub flop_qn: &'a [(u32, FlopTwin)],
     /// The timed inputs of a delay cover; `None` for an area cover.
     pub timed: Option<&'a Timed<'a>>,
 }

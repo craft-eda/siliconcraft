@@ -1325,34 +1325,70 @@ fn the_outputs_of_a_gate_with_two_outputs_are_not_exchangeable() {
     }
 }
 
-#[test]
-fn a_second_output_of_a_register_is_syn0514() {
-    // `Q` and `Q_N` on one net: the second output is not read, and a short is not skipped.
-    let h = Hand::new(|t| {
+/// A register cell `cell` with `Q` and `Q_N` on the nets `q` and `qn` (the same net when `short`).
+fn two_outputs(cell_name: &str, pin_a: &str, short: bool) -> Hand {
+    Hand::new(|t| {
         let m = t.add_module("top");
         t.set_top(Some(m)).unwrap();
         let clk = net(t, m, "clk");
         let d = net(t, m, "d");
         let q = net(t, m, "q");
+        let qn = if short { q } else { net(t, m, "qn") };
         port(t, m, "clk", PortDir::Input, Some(clk));
         port(t, m, "d", PortDir::Input, Some(d));
         port(t, m, "q", PortDir::Output, Some(q));
+        if !short {
+            port(t, m, "qn", PortDir::Output, Some(qn));
+        }
         inst(
             t,
             m,
             "q_reg",
-            "dfxbp_1",
+            cell_name,
             &[
-                ("CLK", Some(clk)),
+                (pin_a, Some(clk)),
                 ("D", Some(d)),
                 ("Q", Some(q)),
-                ("Q_N", Some(q)),
+                ("Q_N", Some(qn)),
             ],
         );
-    });
+    })
+}
+
+#[test]
+fn a_short_between_the_two_outputs_of_a_flop_is_syn0516() {
+    // `Q` and `Q_N` on one net: the import reads both outputs and a short is not skipped.
+    let h = two_outputs("dfxbp_1", "CLK", true);
+    assert_eq!(
+        expect(h.import(false), &SYN0516),
+        "module top: net q is driven by instance q_reg pin Q_N and by instance q_reg pin Q"
+    );
+}
+
+#[test]
+fn the_complement_output_of_a_flop_is_the_negated_stored_value() {
+    // `qn` is the stored value negated: a netlist that reads both outputs imports, and the
+    // complement is not the stored value itself.
+    let h = two_outputs("dfxbp_1", "CLK", false);
+    let (ir, m) = h.import(false).unwrap();
+    let outs: Vec<(String, Lit)> = ir
+        .ports_of(m)
+        .into_iter()
+        .map(|p| ir.port_info(p))
+        .filter(|i| i.dir == sc_bit::BitPortDir::Out)
+        .map(|i| (ir.str(i.name).to_owned(), Lit::from_raw(i.driver)))
+        .collect();
+    let find = |name: &str| outs.iter().find(|(n, _)| n == name).unwrap().1;
+    assert_eq!(find("qn"), find("q").not(), "{outs:?}");
+}
+
+#[test]
+fn a_second_output_of_a_latch_is_syn0514() {
+    // The import reads only the stored value of a latch.
+    let h = two_outputs("dlxbp_1", "GATE", false);
     assert_eq!(
         expect(h.import(false), &SYN0514),
-        "module top: the import cannot read instance q_reg of cell sky130_fd_sc_hd__dfxbp_1: its output pin Q_N is connected, and the import reads only pin Q"
+        "module top: the import cannot read instance q_reg of cell sky130_fd_sc_hd__dlxbp_1: its output pin Q_N is connected, and the import reads only pin Q"
     );
 }
 

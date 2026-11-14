@@ -70,9 +70,9 @@ pub use map::{
     same_structure, scalar_ports, seq_work, splice, take_clock_gates, uninstantiated, write,
 };
 pub use matchlib::{
-    ArcDelay, AreaEstimate, DelayEstimate, DontUse, Excluded, Match, MatchLib, MatchedOutput,
-    MultiCell, MultiLeftOut, MultiMatch, MultiOutput, MultiReason, Reason, best_tie, tie_cell,
-    tie_output, usable,
+    ArcDelay, AreaEstimate, DelayEstimate, DontUse, Excluded, FlopTwin, Match, MatchLib,
+    MatchedOutput, MultiCell, MultiLeftOut, MultiMatch, MultiOutput, MultiReason, Reason, best_tie,
+    tie_cell, tie_output, usable,
 };
 pub use narrow::{NarrowCounts, NarrowDivisions, narrow_divisions};
 pub use runner::{Mismatch, Pass, PassReport, Refinement, Subject, run_pass};

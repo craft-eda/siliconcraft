@@ -94,6 +94,9 @@ pub struct SeqCell {
     /// gate, the gated clock). `None` when the cell has no such output, for example a latch
     /// with only an inverted output.
     pub q_pin: Option<u16>,
+    /// The index in `Master::pins` of the output that carries the complement of the stored
+    /// value (the second state variable of the `ff` group, `IQ_N`), if the cell has one.
+    pub qn_pin: Option<u16>,
     /// The setup time of each input pin with a setup arc, in ps, ascending by pin
     /// ([`delay::setup_ps`]).
     pub setup_ps: Vec<(u16, f64)>,
@@ -108,6 +111,19 @@ impl SeqCell {
             .find(|(p, _)| *p == pin)
             .map_or(0.0, |(_, s)| *s)
     }
+}
+
+/// The cell with a complement output that replaces a flop whose stored value is read in both
+/// phases: the same flop and one more output, the complement of the stored value.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FlopTwin {
+    /// The twin cell.
+    pub cell: LibCellId,
+    /// The output of the twin that carries the complement, an index in its `Master::pins`.
+    pub qn_pin: u16,
+    /// The area of the twin less the area of the flop, in square microns: at most the area of
+    /// the inverter that the complement would need otherwise.
+    pub extra_um2: f64,
 }
 
 /// A usable cell with a three-state output.
@@ -141,6 +157,8 @@ pub struct MatchLib {
     clock_gates: Vec<SeqCell>,
     tristates: Vec<TriStateCell>,
     ties: Vec<TieCell>,
+    /// The twin with a complement output of each usable flop that has one, by `LibCellId`.
+    twins: BTreeMap<LibCellId, FlopTwin>,
     estimate: AreaEstimate,
     delays: DelayEstimate,
     /// The pin of `Master::pins` that feeds each variable of the function of a usable cell.
@@ -221,6 +239,127 @@ pub(crate) fn q_pin_of(m: &Master, seq: &Sequential) -> Option<u16> {
                 )
         })
         .and_then(|i| u16::try_from(i).ok())
+}
+
+/// The output pin that carries the complement of the stored value: the pin whose function is
+/// the second state variable.
+pub(crate) fn qn_pin_of(m: &Master) -> Option<u16> {
+    m.pins
+        .iter()
+        .position(|p| {
+            p.direction == PinDirection::Output
+                && matches!(
+                    &p.function,
+                    Some(Function::TruthTable { vars, bits })
+                        if vars.as_slice() == [FnVar::State(1)] && bits & 3 == 2
+                )
+        })
+        .and_then(|i| u16::try_from(i).ok())
+}
+
+/// A function with its pin variables named, so two cells whose pins sit at other positions
+/// compare. `None` for a function that is not a truth table.
+/// A truth table over variables named by pin name or state number.
+type Named = (Vec<(Option<String>, u8)>, u64);
+
+/// An absent function is the empty table with all bits set, which no function has.
+fn named(m: &Master, f: Option<&Function>) -> Option<Named> {
+    let Some(f) = f else {
+        return Some((Vec::new(), u64::MAX));
+    };
+    let Function::TruthTable { vars, bits } = f else {
+        return None;
+    };
+    let vars = vars
+        .iter()
+        .map(|v| match v {
+            FnVar::Pin(p) => m
+                .pins
+                .get(usize::from(*p))
+                .map(|q| (Some(q.name.clone()), 0)),
+            FnVar::State(s) => Some((None, *s)),
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Some((vars, *bits))
+}
+
+/// The twin of flop `a` among the usable flops: a flop of the same behaviour (the same clock,
+/// next state and asynchronous controls, the same pins and outputs by name) with one more
+/// output that is the complement of the stored value. The smallest such cell, when it costs
+/// no more than `inverter_um2` more than `a`; the stored value of a cell with both an
+/// asynchronous clear and a preset is left alone (its complement output is not the complement
+/// while both act).
+fn twin_of(libs: &LibSet, a: &SeqCell, flops: &[SeqCell], inverter_um2: f64) -> Option<FlopTwin> {
+    let ma = libs.master(a.cell);
+    let sa = &a.seq;
+    if a.qn_pin.is_some() || a.q_pin.is_none() || (sa.clear.is_some() && sa.preset.is_some()) {
+        return None;
+    }
+    let key = |m: &Master, s: &Sequential| {
+        Some((
+            named(m, s.clocked_on.as_ref())?,
+            named(m, s.next_state.as_ref())?,
+            named(m, s.clear.as_ref())?,
+            named(m, s.preset.as_ref())?,
+            s.clocked_on_also.is_none(),
+        ))
+    };
+    let ka = key(ma, sa)?;
+    let others = |m: &Master| {
+        m.pins
+            .iter()
+            .filter(|p| p.direction != PinDirection::Output)
+            .map(|p| (p.name.clone(), p.direction as u8, p.use_ as u8))
+            .collect::<BTreeSet<_>>()
+    };
+    let in_a = others(ma);
+    let mut best: Option<FlopTwin> = None;
+    for b in flops {
+        let (Some(qn), Some(_)) = (b.qn_pin, b.q_pin) else {
+            continue;
+        };
+        let mb = libs.master(b.cell);
+        let extra = b.area - a.area;
+        if b.seq.kind != sa.kind
+            || extra > inverter_um2 + 1e-9
+            || key(mb, &b.seq).as_ref() != Some(&ka)
+            || others(mb) != in_a
+        {
+            continue;
+        }
+        // Every output of `a` is an output of `b` with the same function, and `b` has the
+        // complement output besides.
+        let same_outputs = ma
+            .pins
+            .iter()
+            .filter(|p| p.direction == PinDirection::Output)
+            .all(|p| {
+                mb.pins.iter().any(|q| {
+                    q.name == p.name
+                        && q.direction == PinDirection::Output
+                        && named(mb, q.function.as_ref()).is_some()
+                        && named(mb, q.function.as_ref()) == named(ma, p.function.as_ref())
+                })
+            });
+        let n_out = |m: &Master| {
+            m.pins
+                .iter()
+                .filter(|p| p.direction == PinDirection::Output)
+                .count()
+        };
+        if !same_outputs || n_out(mb) != n_out(ma) + 1 {
+            continue;
+        }
+        let t = FlopTwin {
+            cell: b.cell,
+            qn_pin: qn,
+            extra_um2: extra,
+        };
+        if best.is_none_or(|x| extra < x.extra_um2) {
+            best = Some(t);
+        }
+    }
+    best
 }
 
 fn has_tri_state_output(m: &Master) -> bool {
@@ -394,6 +533,7 @@ impl Found {
                     area,
                     seq: seq.clone(),
                     q_pin: q_pin_of(m, seq),
+                    qn_pin: qn_pin_of(m),
                     setup_ps,
                 };
                 match seq.kind {
@@ -507,6 +647,11 @@ impl MatchLib {
                 "the libraries have no usable inverter: no cell with one input whose output is the negated input",
             )]);
         };
+        let twins: BTreeMap<LibCellId, FlopTwin> = f
+            .flops
+            .iter()
+            .filter_map(|a| Some((a.cell, twin_of(libs, a, &f.flops, inverter.1)?)))
+            .collect();
         let signatures = f
             .classes
             .keys()
@@ -523,6 +668,7 @@ impl MatchLib {
             clock_gates: f.clock_gates,
             tristates: f.tristates,
             ties: f.ties,
+            twins,
             estimate: AreaEstimate {
                 and2_um2: and2,
                 xor2_um2: xor2,
@@ -718,6 +864,13 @@ impl MatchLib {
     #[must_use]
     pub fn inverter(&self) -> (LibCellId, f64) {
         self.inverter
+    }
+
+    /// The twin of usable flop `cell` with an output for the complement of the stored value,
+    /// when there is one that costs at most an inverter more.
+    #[must_use]
+    pub fn flop_twin(&self, cell: LibCellId) -> Option<FlopTwin> {
+        self.twins.get(&cell).copied()
     }
 
     /// The usable flops, smallest first.

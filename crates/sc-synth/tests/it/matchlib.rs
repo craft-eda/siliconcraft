@@ -1110,3 +1110,52 @@ fn sky130_index_sizes() {
         (437, 294, vec![1, 2, 5, 4, 5, 2], 45, 17, 6, 13, 2)
     );
 }
+
+// ---- flops with a complement output --------------------------------------------------------
+
+#[test]
+fn a_flop_has_a_twin_with_a_complement_output_when_it_costs_at_most_an_inverter() {
+    let libs = sky130();
+    let ml = lib(libs, &DontUse::none());
+    let id = |n: &str| libs.cell(&format!("sky130_fd_sc_hd__{n}")).unwrap();
+    let inv = ml.inverter().1;
+    for (a, b) in [
+        ("dfxtp_1", "dfxbp_1"),
+        ("dfrtp_1", "dfrbp_1"),
+        ("dfstp_1", "dfsbp_1"),
+        ("edfxtp_1", "edfxbp_1"),
+    ] {
+        let t = ml
+            .flop_twin(id(a))
+            .unwrap_or_else(|| panic!("no twin of {a}"));
+        assert_eq!(t.cell, id(b), "{a}");
+        let m = libs.master(t.cell);
+        assert_eq!(m.pins[usize::from(t.qn_pin)].name, "Q_N", "{a}");
+        assert!(
+            (t.extra_um2 - (ml.cell_area(id(b)).unwrap() - ml.cell_area(id(a)).unwrap())).abs()
+                < 1e-9,
+            "{a}"
+        );
+        assert!(
+            t.extra_um2 <= inv + 1e-9,
+            "{a}: {} against {inv}",
+            t.extra_um2
+        );
+    }
+    // The enable flop's twin costs less than an inverter.
+    assert!(ml.flop_twin(id("edfxtp_1")).unwrap().extra_um2 < inv - 1.0);
+    // A flop that has the complement output itself, a larger drive whose twin costs more than
+    // an inverter, and a flop with both a clear and a preset have none.
+    for none in ["dfxbp_1", "dfbbp_1"] {
+        assert!(ml.flop_twin(id(none)).is_none(), "{none}");
+    }
+}
+
+#[test]
+fn a_flop_twin_must_be_usable() {
+    let libs = sky130();
+    let d = DontUse::new(&["sky130_fd_sc_hd__dfxbp_1".to_owned()]).unwrap();
+    let ml = lib(libs, &d);
+    let a = libs.cell("sky130_fd_sc_hd__dfxtp_1").unwrap();
+    assert!(ml.flop_twin(a).is_none());
+}

@@ -405,6 +405,7 @@ pub fn write(
                 .gates
                 .iter()
                 .flat_map(|g| g.roots().map(Lit::raw))
+                .chain(cover.flop_qn.iter().map(|c| c.lit.raw()))
                 .collect(),
             nodes: ir.nodes_of(m),
             outs: output_nodes(ir, m),
@@ -544,7 +545,8 @@ struct Mw<'a> {
     tri_nets: BTreeMap<u32, NetId>,
     /// The ports of each module that is instantiated here: inputs, then outputs.
     callees: BTreeMap<u32, Callee>,
-    /// The raw literals that are roots of gates.
+    /// The raw literals that are roots of gates, and the complements of flops that the second
+    /// output of a twin cell drives.
     roots: BTreeSet<u32>,
     /// The live nodes of the module.
     nodes: Vec<sc_bit::NodeId>,
@@ -893,6 +895,13 @@ impl Mw<'_> {
 
     fn gate_nets(&mut self, txn: &mut Txn<'_>) -> Result<(), Diagnostic> {
         let cover = self.cover;
+        // The complement of a flop that its twin cell drives: a net with no gate.
+        for (k, c) in cover.flop_qn.iter().enumerate() {
+            if !self.nets.contains_key(&c.lit.raw()) {
+                let net = self.make_net(txn, &format!("qn{k}"))?;
+                self.nets.insert(c.lit.raw(), net);
+            }
+        }
         for (k, g) in cover.gates.iter().enumerate() {
             let master = self.libs.master(g.cell);
             let outs = gate_pins(master).map(|p| p.1).unwrap_or_default();
@@ -1092,6 +1101,7 @@ impl Mw<'_> {
 
     fn seq_cells(&mut self, txn: &mut Txn<'_>, stats: &mut NetlistStats) -> Result<(), Diagnostic> {
         let ir = self.ir;
+        let cover = self.cover;
         for n in self.nodes.clone() {
             let Some(seq) = ir.seq_of(n) else { continue };
             let name = ir.str(ir.seq_name(seq)).to_owned();
@@ -1099,8 +1109,34 @@ impl Mw<'_> {
                 return Err(self.err(SYN0508, &format!("element {name} has no binding")));
             };
             let region = ir.node_dp_region(n);
-            let inst = self.add_cell(txn, &reg_name(&name), false, b.cell, region, stats)?;
-            let master = self.libs.master(b.cell);
+            // A flop whose complement the cover reads from the second output of its twin cell
+            // is placed as the twin; its pins are found by name.
+            let comp = Lit::new(n, true);
+            let twin = cover
+                .flop_qn
+                .binary_search_by_key(&comp.raw(), |c| c.lit.raw())
+                .ok()
+                .map(|i| cover.flop_qn[i]);
+            let cell = twin.map_or(b.cell, |t| t.twin);
+            let inst = self.add_cell(txn, &reg_name(&name), false, cell, region, stats)?;
+            let master = self.libs.master(cell);
+            let bound = self.libs.master(b.cell);
+            let by_name = |idx: u16| -> Result<u16, Diagnostic> {
+                let pin = bound.pins.get(usize::from(idx)).ok_or_else(|| {
+                    self.err(SYN0511, &format!("cell {} has no pin {idx}", bound.name))
+                })?;
+                master
+                    .pins
+                    .iter()
+                    .position(|q| q.name == pin.name)
+                    .and_then(|i| u16::try_from(i).ok())
+                    .ok_or_else(|| {
+                        self.err(
+                            SYN0511,
+                            &format!("cell {} has no pin {}", master.name, pin.name),
+                        )
+                    })
+            };
             stats.seq_area_um2 += master.area_um2.unwrap_or(0.0);
             match ir.node_kind(n) {
                 NodeKind::Dff => stats.flops += 1,
@@ -1110,10 +1146,14 @@ impl Mw<'_> {
             for p in &b.pins {
                 let what = format!("element {name} pin {}", p.pin);
                 let net = self.net(txn, self.cover.driver(p.lit), &what)?;
-                self.pin(txn, inst, master, p.pin, net)?;
+                self.pin(txn, inst, master, by_name(p.pin)?, net)?;
             }
             let q = self.net(txn, Lit::new(n, false), &format!("element {name}"))?;
-            self.pin(txn, inst, master, b.q, q)?;
+            self.pin(txn, inst, master, by_name(b.q)?, q)?;
+            if let Some(t) = twin {
+                let qn = self.net(txn, comp, &format!("element {name}"))?;
+                self.pin(txn, inst, master, t.qn_pin, qn)?;
+            }
         }
         Ok(())
     }
