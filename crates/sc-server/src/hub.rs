@@ -249,9 +249,51 @@ impl Hub {
         old.touch();
         // The content id switched: a build for the old one is not wanted any more.
         old.jobs.retire();
+        old.hier.retire();
         views.previous = Some(old);
         drop(views);
         self.epoch.send_replace(epoch);
         Some(epoch)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The snapshot of `db` and its pyramid, built in `dir`.
+    fn pyramid(db: &sc_db::Db, dir: &std::path::Path) -> (Arc<Snapshot>, Arc<Archive>) {
+        let snap = Arc::new(db.snapshot());
+        let p = crate::pyramid::build_by_content(dir, &snap.design, 1).unwrap();
+        (snap, Arc::new(p.archive))
+    }
+
+    /// I4: a view that stops being the current one stops the background build of its hierarchy
+    /// pyramid, as it cancels its jobs.
+    #[test]
+    fn a_view_that_stops_being_current_stops_its_hierarchy_build() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = crate::testing::wired_db(dir.path());
+        let config = Config::default();
+        let (snap, archive) = pyramid(&db, dir.path());
+        let hub = Hub::new(
+            View::new(snap, archive, 0, None, None, &config.knobs),
+            config,
+        );
+        let old = hub.current();
+        assert!(!old.hier.retired());
+        let mut t = db.begin();
+        t.place(
+            sc_core::id::InstId::new(0),
+            sc_core::geom::Point { x: 3000, y: 200 },
+            sc_core::geom::Orient::N,
+            sc_db::PlaceStatus::Placed,
+        )
+        .unwrap();
+        let _ = t.commit("move");
+        let (snap, archive) = pyramid(&db, dir.path());
+        assert_eq!(hub.publish(snap, archive, None), Some(1));
+        assert!(old.hier.retired(), "the old view stops its build");
+        assert!(!hub.current().hier.retired(), "the new one builds");
     }
 }
