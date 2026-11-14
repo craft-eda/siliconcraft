@@ -60,16 +60,16 @@ The papers give no pattern count. A simulation round is 8 steps of 8 x 64 lanes;
 
 ## Evidence
 
-`cargo xtask bench corpus synth --variant <v> --threads 8 --set synth.seq_sweep=true`, sky130, one run each, no record; flat adds `--set hier.mode=flat --set logic_opt.windows=true`. The host load at the start of a run was 15 to 21, so times are noisy and counts are exact. Flops are those of the final netlist (with the knob off: 2133, 2133, 6554 and 6071 on the same base), the map cells and area are `map.netlist` (every instance counted), the relations are the rows of the record and what `synth.check` proved of them (the notes `SYN1104`, summed over the modules).
+`cargo xtask bench corpus synth --variant <v> --threads 8 --set synth.seq_sweep=true`, sky130, one run each, no record; flat adds `--set hier.mode=flat --set logic_opt.windows=true`. The host load at the start of a run was 8 to 15, so times are noisy and counts are exact. Flops are those of the final netlist, the map cells and area are `map.netlist` (every instance counted), the relations are the rows of the record and what `synth.check` proved of them (the notes `SYN1104`, summed over the modules).
 
 | Variant, mode | Flops | Map cells | Map area um2 | Relations recorded / proved / dropped | `synth.check` |
 |---|---|---|---|---|---|
 | cv32e40p, per module | 2130 | 21793 | 171043 | 6 / 6 / 0 | ok |
-| cv32e40p, flat | 2129 | 21601 | 168619 | 7 / 7 / 0 | ok |
+| cv32e40p, flat | 2129 | 19996 | 159691 | 7 / 7 / 0 | ok |
 | cvfpu.full, per module | 6243 | 198564 | 1301118 | 249 / 249 / 0 | ok |
-| cvfpu.full, flat | 5259 | 183371 | 1150699 | 991 / 991 / 0 | ok |
+| cvfpu.full, flat | 5259 | 154257 | 1035013 | 991 / 991 / 0 | ok |
 
-The check uses the pass's representatives, so the flat runs of cvfpu.full and the flat `ff_reset_if_param` pass where the search of the old check ended in `SYN0530` and `CHK0001`. No relation was dropped as a dependent or for lack of budget.  cvfpu.full flat, `synth.check`: 181 s wall and 657 s CPU at 8 threads.
+The check uses the pass's representatives, so a flat design in which a register is merged into another in one instance and into a third in another passes the comparison. The base is asked on the golden side before any substitution, in the pass and in the check, so the figures above are the relations that hold from step `N` on in gold itself. cvfpu.full flat, `synth.check`: 404 s wall and 1376 s CPU at 8 threads, on a host whose load rose to 116 during the step.
 
 ## What would change this
 
