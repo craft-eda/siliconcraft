@@ -6,6 +6,7 @@
 //! carries [`Timed`]. The public `cover*` functions of `cover.rs` are thin wrappers over it.
 
 use sc_api::diag::Diagnostic;
+use sc_api::live::Live;
 use sc_bit::{BModuleId, BitIr, Lit};
 
 use super::cost::{CostKind, CostModel, MinArea};
@@ -38,6 +39,10 @@ pub struct CoverInput<'a> {
     pub flop_qn: &'a [(u32, FlopTwin)],
     /// The timed inputs of a delay cover; `None` for an area cover.
     pub timed: Option<&'a Timed<'a>>,
+    /// The step's live handle, when the passes of the cover are timed as phases (see
+    /// [`super::map_design_live`]); the caller gives it only when no other cover runs at the
+    /// same time, because phases open and close on the thread of the step.
+    pub live: Option<&'a Live>,
 }
 
 /// An algorithm that covers a module.

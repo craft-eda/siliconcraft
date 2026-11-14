@@ -22,7 +22,8 @@ use sc_synth::timing::{BufferedWire, wire_model};
 use sc_synth::{
     CellLine, CostKind, CutRank, DelayMode, DelayRun, DontUse, HierKnobs, LIT_NETS, LoadRounds,
     MAP_RECORD, MapKnobs, MapOpts, MapRecord, MatchLib, ModuleTimes, ProviderKnobs, Relax,
-    StoredLitNets, SynthKnobs, TimingProvider, WireModel, check_netlist_with, map_design_timed,
+    StoredLitNets, SynthKnobs, TimingProvider, WireModel, check_netlist_with, map_design_live,
+    map_design_timed,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -768,6 +769,20 @@ command = "synth.map"
         .with_optional_phases(&[
             "bounds",
             "calibrate",
+            "flops",
+            "flop_price",
+            "demands",
+            "cuts",
+            "pairs",
+            "candidates",
+            "flow",
+            "references",
+            "exact_1",
+            "exact_2",
+            "exact_more",
+            "emit",
+            "write",
+            "modules",
             "trial",
             "density",
             "global",
@@ -777,6 +792,8 @@ command = "synth.map"
         ])
         .with_progress(&[
             ("map", "modules"),
+            ("flops", "modules"),
+            ("modules", "modules"),
             ("check", "modules"),
             ("global", "iterations"),
             ("filler", "iterations"),
@@ -892,7 +909,16 @@ command = "synth.map"
         }
         let mapping = ctx.env.live.phase("map");
         let progress = |d, n| ctx.env.live.progress(d, n);
-        let result = map_design_timed(bit, &lib, libs, &opts, &mut t, run.as_ref(), &progress);
+        let result = map_design_live(
+            bit,
+            &lib,
+            libs,
+            &opts,
+            &mut t,
+            run.as_ref(),
+            &progress,
+            &ctx.env.live,
+        );
         let mapped = match result {
             Ok(m) => m,
             Err(diags) => {

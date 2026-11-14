@@ -19,6 +19,7 @@
 use std::collections::BTreeMap;
 
 use sc_api::diag::Diagnostic;
+use sc_api::live::Live;
 use sc_bit::aiger::{Aig, JobSpec, export_job};
 use sc_bit::{BModuleId, BitIr, Lit, NodeKind};
 use sc_db::LibSet;
@@ -58,7 +59,7 @@ pub fn cut_dump(
     let modules = ir.modules();
     let SeqStage {
         work, maps, early, ..
-    } = seq_stage(ir, &modules, lib, *opts, &|_, _| {}, 1)?;
+    } = seq_stage(ir, &modules, lib, *opts, &|_, _| {}, 1, &Live::none())?;
     if let Some(e) = early {
         return Err(e);
     }

@@ -1532,3 +1532,75 @@ fn a_region_with_a_node_below_its_fanin_in_id_order_is_covered_and_spliced() {
     let out = scoped(&mut c, &reg, "critical", "percent_cells:100").unwrap();
     assert!(out["scope"]["replaced"].as_u64().unwrap() >= 2, "{out}");
 }
+
+/// Runs `synth.map` as step `map` under the phase layer and returns the `(path, calls)` of the
+/// phases it recorded, in first-open order.
+fn map_phases(reg: &Registry, c: &mut Ctx) -> Vec<(String, u64)> {
+    use sc_app::phases::{PhaseLayer, Recorder};
+    use tracing_subscriber::layer::SubscriberExt as _;
+    let meta = reg.command("synth.map").unwrap().meta();
+    c.env.step = "map".into();
+    c.env.live = sc_api::live::Live::unlistened("map".into(), meta.phases)
+        .with_optional(meta.optional_phases)
+        .with_units(meta.progress);
+    let rec = Recorder::new(None);
+    rec.start();
+    let sub = tracing_subscriber::registry().with(PhaseLayer::new(Arc::clone(&rec)));
+    tracing::subscriber::with_default(sub, || {
+        let _s = tracing::info_span!("step", path = "map").entered();
+        call(reg, c).unwrap();
+    });
+    rec.finish()
+        .phases
+        .into_iter()
+        .map(|p| (p.path, p.calls))
+        .collect()
+}
+
+#[test]
+fn the_map_step_splits_its_time_into_sub_phases() {
+    let reg = registry();
+    let mut c = ctx(&reg, true, Some(design()));
+    let rows = map_phases(&reg, &mut c);
+    for name in [
+        "flops",
+        "flops/flop_price",
+        "demands",
+        "cuts",
+        "pairs",
+        "candidates",
+        "flow",
+        "references",
+        "exact_1",
+        "exact_2",
+        "emit",
+        "write",
+    ] {
+        let path = format!("map/{name}");
+        let found = rows.iter().find(|(p, _)| *p == path);
+        assert_eq!(found.map(|r| r.1), Some(1), "{path}: {rows:?}");
+    }
+    // One module: its covers are not merged under one phase of the step.
+    assert!(rows.iter().all(|(p, _)| p != "map/modules"), "{rows:?}");
+}
+
+#[test]
+fn several_modules_report_the_stages_and_not_the_phases_inside_their_tasks() {
+    let reg = registry();
+    let mut c = ctx(&reg, true, Some(two_roots()));
+    knob(&mut c, "synth.self_check", KnobValue::Bool(false));
+    let rows = map_phases(&reg, &mut c);
+    let paths: Vec<&str> = rows.iter().map(|(p, _)| p.as_str()).collect();
+    // Module tasks run on pool threads at the same time. A phase opened inside one would be
+    // keyed under the step and its wall time would span the gaps between the tasks, so the
+    // covers of all modules are one phase, `modules`.
+    for stage in ["map/flops", "map/modules", "map/write"] {
+        assert!(paths.contains(&stage), "{stage}: {paths:?}");
+    }
+    for inside in ["cuts", "pairs", "candidates", "flow", "emit", "exact_1"] {
+        assert!(
+            !paths.iter().any(|p| p.ends_with(inside)),
+            "{inside}: {paths:?}"
+        );
+    }
+}

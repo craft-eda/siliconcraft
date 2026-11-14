@@ -65,9 +65,10 @@ pub use map::{
     copy_origins, cover, cover_copy_loads, cover_demands, cover_groups, cover_loads, cover_passes,
     cover_region, cover_timed, cover_timed_groups, cut_aig, cut_dump, cut_matches, distinct,
     enumerate, enumerate_priced, enumerate_slot_nodes, enumerate_timed, enumerate_timed_slots,
-    fs_of_ps, import, is_buffer, map_design, map_design_timed, map_design_with, map_seq,
-    map_seq_build, map_seq_cuts, map_seq_priced, map_seq_within, next_names, reg_name, region,
-    same_structure, scalar_ports, seq_work, splice, take_clock_gates, uninstantiated, write,
+    fs_of_ps, import, is_buffer, map_design, map_design_live, map_design_timed, map_design_with,
+    map_seq, map_seq_build, map_seq_cuts, map_seq_priced, map_seq_within, next_names, reg_name,
+    region, same_structure, scalar_ports, seq_work, splice, take_clock_gates, uninstantiated,
+    write,
 };
 pub use matchlib::{
     ArcDelay, AreaEstimate, DelayEstimate, DontUse, Excluded, FlopTwin, Match, MatchLib,

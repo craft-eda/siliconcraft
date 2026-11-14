@@ -426,6 +426,7 @@ pub fn cover_region(
         exact: 2,
         flop_qn: &[],
         timed: Some(&timed),
+        live: None,
     };
     let cover = mapper.cover(&input).map(|r| r.cover).map_err(|mut d| {
         d.message = format!("region of module `{}`: {}", ir.module_name(m), d.message);

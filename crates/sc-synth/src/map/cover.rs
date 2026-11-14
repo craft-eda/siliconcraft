@@ -41,6 +41,7 @@
 use std::collections::BTreeMap;
 
 use sc_api::diag::Diagnostic;
+use sc_api::live::{Live, PhaseGuard};
 use sc_bit::{BModuleId, BitIr, Lit, NodeId};
 use sc_check::comb_cut;
 use sc_core::id::LibCellId;
@@ -351,10 +352,19 @@ pub fn cover_groups_counted(
         exact,
         flop_qn: &[],
         timed: None,
+        live: None,
     };
     let r = CostKind::Area.mapper(lib).cover(&input)?;
     Ok((r.cover, r.stats.ties))
 }
+
+/// The phase `name` of the step when the cover is timed (`CoverInput::live`).
+pub(super) fn phase(live: Option<&Live>, name: &'static str) -> Option<PhaseGuard> {
+    live.map(|l| l.phase(name))
+}
+
+/// The phase of each exact pass; the passes after the last name share it.
+pub(super) const EXACT_PHASES: [&str; 3] = ["exact_1", "exact_2", "exact_more"];
 
 /// The area cover of the engine (`AreaFlowEngine`) with the prices of `cost`.
 pub(super) fn area_cover(
@@ -370,23 +380,40 @@ pub(super) fn area_cover(
         groups,
         exact,
         flop_qn,
+        live,
         ..
     } = *input;
-    let mut st = State::new(ir, cuts, lib, demands, groups, flop_qn, cost);
-    st.flow();
+    let mut st = {
+        let _p = phase(live, "candidates");
+        State::new(ir, cuts, lib, demands, groups, flop_qn, cost)
+    };
+    {
+        let _p = phase(live, "flow");
+        st.flow();
+    }
     if let Some(d) = demands
         .iter()
         .find(|d| !st.ok[st.loc(d.node().raw())][usize::from(d.is_compl())])
     {
         return Err(st.explain(ir, m, cuts, lib, *d));
     }
-    st.select(demands);
+    {
+        let _p = phase(live, "references");
+        st.select(demands);
+    }
     let mut passes = vec![st.objective()];
-    for _ in 0..exact {
+    for i in 0..exact {
+        let _p = phase(
+            live,
+            EXACT_PHASES[usize::from(i).min(EXACT_PHASES.len() - 1)],
+        );
         st.exact();
         passes.push(st.objective());
     }
-    let (gates, wires, flop_qn) = st.emit();
+    let (gates, wires, flop_qn) = {
+        let _p = phase(live, "emit");
+        st.emit()
+    };
     let cell_area = st.cell_area(lib);
     let objective = st.objective();
     let cover = Cover {
@@ -480,6 +507,7 @@ pub fn cover_timed_groups(
         exact,
         flop_qn: &[],
         timed: Some(timed),
+        live: None,
     };
     Ok(CostKind::Area.mapper(lib).cover(&input)?.cover)
 }

@@ -5,6 +5,7 @@
 use std::sync::Mutex;
 
 use sc_api::diag::Diagnostic;
+use sc_api::live::Live;
 use sc_bit::{BModuleId, BitIr, MAX_NODES, NodeId};
 use sc_db::{LibSet, Txn};
 use sc_kernel::try_map;
@@ -214,6 +215,50 @@ pub fn map_design_timed(
     delay: Option<&DelayRun<'_>>,
     progress: &(dyn Fn(u64, u64) + Sync),
 ) -> Result<Mapped, Vec<Diagnostic>> {
+    map_design_live(ir, lib, libs, opts, txn, delay, progress, &Live::none())
+}
+
+/// [`map_design_timed`] that times its passes as phases of `live` (the handle of the step,
+/// called on the thread that runs the step). The phases are nested in the open phase and cost
+/// nothing without a listener or a phase recorder:
+///
+/// | Phase | What it times |
+/// | --- | --- |
+/// | `flops` | the clock gates and the flop stage, with `flop_price` inside it (the priority cuts that price the flop builds, summed over the windows) |
+/// | `demands` | the literals each module's cover must implement |
+/// | `cuts` | the priority cuts of a module |
+/// | `pairs` | the multi-output pair search and the choice of groups (`map.multi_output`) |
+/// | `candidates` | the cell candidates of every node (`State::new`) |
+/// | `flow` | the area-flow pass |
+/// | `references` | the reference counts that the cover takes from the demands |
+/// | `exact_1`, `exact_2`, `exact_more` | each exact pass (the passes after the second share `exact_more`) |
+/// | `emit` | the gates of the cover |
+/// | `write` | the netlist written into the transaction |
+///
+/// A phase opens and closes on the step's thread, so the passes of a cover are phases only when
+/// one module is mapped (the cover then runs on the calling thread). With several modules the
+/// covers run on pool threads at the same time, and `live.phase` has no way to sum a phase over
+/// concurrent tasks (the open phases are one stack, a worker has no parent span, and the
+/// wall time of a key runs from its first enter to its last exit); their time is the one phase
+/// `modules`, and `flops` and `write` are reported as with one module. Only the area cover is
+/// timed; a delay cover is one `modules` phase.
+///
+/// # Errors
+/// The errors of [`map_design_timed`].
+#[allow(
+    clippy::too_many_arguments,
+    reason = "map_design_timed and the live handle"
+)]
+pub fn map_design_live(
+    ir: &BitIr,
+    lib: &MatchLib,
+    libs: &LibSet,
+    opts: &MapOpts,
+    txn: &mut Txn<'_>,
+    delay: Option<&DelayRun<'_>>,
+    progress: &(dyn Fn(u64, u64) + Sync),
+    live: &Live,
+) -> Result<Mapped, Vec<Diagnostic>> {
     let modules = ir.modules();
     let steps = 2 * u64::try_from(modules.len()).unwrap_or(u64::MAX / 2);
     let SeqStage {
@@ -221,7 +266,10 @@ pub fn map_design_timed(
         notes,
         maps,
         early,
-    } = seq_stage(ir, &modules, lib, *opts, progress, steps)?;
+    } = {
+        let _p = live.phase("flops");
+        seq_stage(ir, &modules, lib, *opts, progress, steps, live)?
+    };
     let mut merged = SeqMap {
         notes,
         ..SeqMap::default()
@@ -232,8 +280,15 @@ pub fn map_design_timed(
     let done = Mutex::new(modules.len() as u64);
     let work_ref = &work;
     let items: Vec<(BModuleId, &SeqMap)> = modules.iter().copied().zip(&maps).collect();
-    let found: Vec<(BModuleId, Cover, multi::PairStats)> = try_map(&items, |_, &(m, map)| {
-        let demands = netlist::demands(work_ref, m, map, libs)?;
+    // One module runs on this thread, where the phases of its cover belong to the step; several
+    // run on pool threads at the same time, and their time is one phase.
+    let single = items.len() == 1;
+    let cover_live = single.then_some(live);
+    let task = |_: usize, &(m, map): &(BModuleId, &SeqMap)| {
+        let demands = {
+            let _p = cover_live.map(|l| l.phase("demands"));
+            netlist::demands(work_ref, m, map, libs)?
+        };
         let (cover, stats) = match delay {
             None => area_cover(
                 work_ref,
@@ -242,6 +297,7 @@ pub fn map_design_timed(
                 lib,
                 &demands,
                 &seq::flop_twins(work_ref, m, map, lib),
+                cover_live,
             )?,
             Some(run) => delay_cover(work_ref, m, map, libs, *opts, lib, run, &demands)?,
         };
@@ -250,7 +306,13 @@ pub fn map_design_timed(
             progress(*d, steps);
         }
         Ok((m, cover, stats))
-    })
+    };
+    let found: Vec<(BModuleId, Cover, multi::PairStats)> = if single {
+        items.iter().enumerate().map(|(i, x)| task(i, x)).collect()
+    } else {
+        let _p = live.phase("modules");
+        try_map(&items, task)
+    }
     .map_err(|d| vec![d])?;
     if let Some(e) = early {
         return Err(e);
@@ -280,7 +342,10 @@ pub fn map_design_timed(
             }
         }
     }
-    let mut stats = write(&work, &covers, &merged, libs, txn).map_err(|d| vec![d])?;
+    let mut stats = {
+        let _p = live.phase("write");
+        write(&work, &covers, &merged, libs, txn).map_err(|d| vec![d])?
+    };
     let mut notes = merged.notes;
     notes.append(&mut stats.notes);
     Ok(Mapped {
@@ -353,6 +418,7 @@ fn delay_cover(
         exact: 2,
         flop_qn: &[],
         timed: Some(&timed),
+        live: None,
     };
     let mut cover = mapper.cover(&input)?.cover;
     if let Some(l) = run.load {
@@ -385,9 +451,10 @@ fn area_cover(
     lib: &MatchLib,
     demands: &[sc_bit::Lit],
     flop_qn: &[(u32, FlopTwin)],
+    live: Option<&Live>,
 ) -> Result<(Cover, multi::PairStats), Diagnostic> {
     let mapper = opts.cost_model.mapper(lib);
-    let (cuts, mut stats, groups) = area_cuts(ir, m, opts, lib, mapper.cost());
+    let (cuts, mut stats, groups) = area_cuts(ir, m, opts, lib, mapper.cost(), live);
     let input = CoverInput {
         ir,
         module: m,
@@ -398,6 +465,7 @@ fn area_cover(
         exact: 2,
         flop_qn,
         timed: None,
+        live,
     };
     let result = mapper.cover(&input)?;
     let cover = result.cover;
@@ -425,7 +493,9 @@ fn area_cuts(
     opts: MapOpts,
     lib: &MatchLib,
     cost: &dyn CostModel,
+    live: Option<&Live>,
 ) -> (Cuts, multi::PairStats, Vec<multi::Group>) {
+    let cuts_phase = cover::phase(live, "cuts");
     if opts.multi_output {
         let cuts = enumerate_slot_nodes_with(
             ir,
@@ -435,6 +505,8 @@ fn area_cuts(
             opts.priority_cuts,
             cost,
         );
+        drop(cuts_phase);
+        let _pairs_phase = cover::phase(live, "pairs");
         let (groups, stats) = multi::find(ir, &cuts, lib);
         (cuts, stats, groups)
     } else {
@@ -452,7 +524,7 @@ fn area_cuts(
 /// # Errors
 /// The errors of the sequential mapping.
 pub fn seq_work(ir: &BitIr, lib: &MatchLib, opts: &MapOpts) -> Result<BitIr, Vec<Diagnostic>> {
-    let stage = seq_stage(ir, &ir.modules(), lib, *opts, &|_, _| {}, 1)?;
+    let stage = seq_stage(ir, &ir.modules(), lib, *opts, &|_, _| {}, 1, &Live::none())?;
     match stage.early {
         Some(e) => Err(e),
         None => Ok(stage.work),
@@ -479,11 +551,12 @@ pub(crate) fn seq_stage(
     opts: MapOpts,
     progress: &(dyn Fn(u64, u64) + Sync),
     steps: u64,
+    live: &Live,
 ) -> Result<SeqStage, Vec<Diagnostic>> {
     let mut work = ir.clone();
     let notes = take_clock_gates(&mut work, lib).map_err(|d| vec![d])?;
     progress(0, steps);
-    let (maps, early) = map_seq_windows(&mut work, modules, lib, opts, progress, steps)?;
+    let (maps, early) = map_seq_windows(&mut work, modules, lib, opts, progress, steps, live)?;
     Ok(SeqStage {
         work,
         notes,
@@ -533,6 +606,7 @@ fn map_seq_windows(
     opts: MapOpts,
     progress: &(dyn Fn(u64, u64) + Sync),
     steps: u64,
+    live: &Live,
 ) -> Result<Windowed, Vec<Diagnostic>> {
     let window = sc_kernel::threads();
     let mut maps: Vec<SeqMap> = Vec::with_capacity(modules.len());
@@ -565,6 +639,7 @@ fn map_seq_windows(
                 .map(|(k, (p, n))| (modules[start + k], p, n.as_slice()))
                 .collect();
             let mapper = CostKind::Area.mapper(lib);
+            let _price = live.phase("flop_price");
             let mut done = try_map(&items, |_, &(m, p, nodes)| {
                 Ok::<_, Diagnostic>(p.price(
                     work_ref,

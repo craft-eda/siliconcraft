@@ -569,5 +569,25 @@ fn synth_steps_send_their_summaries_and_phases() {
             .collect()
     };
     assert_eq!(phases("synth.logic_opt"), ["optimise", "verify"]);
-    assert_eq!(phases("synth.map"), ["map", "check", "commit"]);
+    // The sub-phases of one module's map are nested in `map`; the order is the order of the passes.
+    assert_eq!(
+        phases("synth.map"),
+        [
+            "map",
+            "map/flops",
+            "map/flops/flop_price",
+            "map/demands",
+            "map/cuts",
+            "map/pairs",
+            "map/candidates",
+            "map/flow",
+            "map/references",
+            "map/exact_1",
+            "map/exact_2",
+            "map/emit",
+            "map/write",
+            "check",
+            "commit"
+        ]
+    );
 }
