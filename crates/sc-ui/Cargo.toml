@@ -23,6 +23,7 @@ egui-wgpu = { version = "0.37", default-features = false }
 sc-core = { path = "../sc-core", features = ["fuzzy"] }
 sc-render = { path = "../sc-render" }
 sc-tiles = { path = "../sc-tiles", default-features = false, features = ["client"] }
+sysinfo = { version = "0.40.1", default-features = false, features = ["system"] }
 tempfile = "3.27.0"
 
 [dev-dependencies]

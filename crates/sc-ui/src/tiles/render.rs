@@ -1200,7 +1200,7 @@ fn measure_the_whole_die_with_every_group() {
         source,
         meta.clone(),
         sc_tiles::http::CLIENT_CONNECTIONS,
-        super::CACHE_BYTES,
+        super::cache_budget(super::installed_memory()),
         Arc::new(|| {}),
     );
     let mut groups = vec![sc_tiles::PLACEMENT];
@@ -1348,6 +1348,7 @@ fn measure_the_whole_die_with_every_group() {
             "reduced": plan.reduced,
             "reduced_note": super::reduced_note(&plan),
             "draws": plan.draws.len(),
+            "installed_memory": super::installed_memory(),
             "cache_cap": mem.cap,
             "cache_bytes": mem.cache_bytes,
             "cache_entries": mem.entries,

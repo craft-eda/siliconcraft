@@ -13,7 +13,7 @@
     reason = "tile bounds in DBU are far below 2^52"
 )]
 
-use sc_tiles::{Kind, Tile, TileId};
+use sc_tiles::{Kind, Layer, Tile, TileId};
 
 use crate::ruler::constrain;
 use crate::tiles::Visibility;
@@ -92,12 +92,18 @@ pub fn near_blobs(
     out
 }
 
-/// The best target near `p` among the features of `tiles` (each with its group) that `vis` shows:
-/// the nearest corner or centre within `radius` DBU, else the nearest point on an edge within
-/// it. Corners and centres win over edges. A tile with a raster has none: at a raster level
-/// there is no snap. The result does not depend on the order of the input.
+/// The best target near `p` among the features of `tiles` (each with its group and the layers
+/// that are a raster in it) that `vis` shows: the nearest corner or centre within `radius` DBU,
+/// else the nearest point on an edge within it. Corners and centres win over edges. A layer that
+/// is a raster in its tile has none: at a raster level there is no snap. The result does not
+/// depend on the order of the input.
 #[must_use]
-pub fn snap(p: [f64; 2], radius: f64, tiles: &[(u16, &Tile)], vis: &Visibility) -> Option<Snap> {
+pub fn snap(
+    p: [f64; 2],
+    radius: f64,
+    tiles: &[(u16, &Tile, &[Layer])],
+    vis: &Visibility,
+) -> Option<Snap> {
     let r2 = radius * radius;
     let mut point: Option<(f64, Snap)> = None;
     let mut edge: Option<(f64, Snap)> = None;
@@ -115,14 +121,14 @@ pub fn snap(p: [f64; 2], radius: f64, tiles: &[(u16, &Tile)], vis: &Visibility) 
             *slot = Some((d2, s));
         }
     };
-    for (group, tile) in tiles {
+    for (group, tile, raster_layers) in tiles {
         for (layer, feats) in &tile.vectors {
             if !snaps(layer.kind) || !vis.pickable(*group, layer.kind) {
                 continue;
             }
             // A layer that is a raster here has only part of its rectangles as vectors, except
             // the kinds that are kept whole over a raster (blockages and macros): no snap there.
-            if tile.rasters.iter().any(|r| r.0 == *layer)
+            if raster_layers.contains(layer)
                 && !matches!(layer.kind, Kind::Blockages | Kind::Macros)
             {
                 continue;
@@ -216,6 +222,20 @@ pub fn end_point(
 )]
 mod tests {
     use super::*;
+
+    /// [`super::snap`] over test tiles, each with the layers its rasters are on.
+    fn snap(p: [f64; 2], radius: f64, tiles: &[(u16, &Tile)], vis: &Visibility) -> Option<Snap> {
+        let layers: Vec<Vec<Layer>> = tiles
+            .iter()
+            .map(|t| t.1.rasters.iter().map(|r| r.0).collect())
+            .collect();
+        let with: Vec<(u16, &Tile, &[Layer])> = tiles
+            .iter()
+            .zip(&layers)
+            .map(|(t, l)| (t.0, t.1, l.as_slice()))
+            .collect();
+        super::snap(p, radius, &with, vis)
+    }
     use sc_tiles::{Feature, Layer, TileId};
     use std::collections::BTreeSet;
 

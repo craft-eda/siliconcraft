@@ -135,6 +135,21 @@ impl<K: Hash + Eq + Copy, V> ByteLru<K, V> {
         self.map.get(key).map(|e| &e.0)
     }
 
+    /// Changes the value of `key` in place with `f`, which returns its new size in bytes, without
+    /// touching the order and without evicting (the next `insert` or `trim` does). False when the
+    /// key is not held.
+    pub fn update(&mut self, key: &K, f: impl FnOnce(&mut V) -> usize) -> bool {
+        let Some(e) = self.map.get_mut(key) else {
+            return false;
+        };
+        let old = e.1;
+        let new = f(&mut e.0);
+        e.1 = new;
+        self.used = self.used - old + new;
+        self.account(key, new, old);
+        true
+    }
+
     /// The bytes of an entry.
     #[must_use]
     pub fn bytes_of(&self, key: &K) -> Option<usize> {

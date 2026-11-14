@@ -862,7 +862,7 @@ fn snapping_ignores_a_layer_that_is_not_selectable() {
     let mut s = st();
     s.click("t.met1", Col::Visible, M);
     let t = wire_tile(&[2]);
-    let tiles = [(2u16, &t)];
+    let tiles = [(2u16, &t, &[][..])];
     let near = [101.0, 101.0];
     assert!(crate::snap::snap(near, 5.0, &tiles, &state_vis(&s)).is_some());
     s.click("t.met1", Col::Selectable, M);

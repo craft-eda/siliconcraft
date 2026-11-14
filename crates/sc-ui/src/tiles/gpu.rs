@@ -16,9 +16,9 @@ use bytemuck::{Pod, Zeroable};
 use egui_wgpu::wgpu;
 use egui_wgpu::wgpu::util::DeviceExt;
 use egui_wgpu::{CallbackResources, CallbackTrait, ScreenDescriptor};
-use sc_tiles::{Feature, Kind, RASTER, Raster, Tile, TileId, World};
+use sc_tiles::{Feature, Kind, Layer, RASTER, Raster, Tile, TileId, World};
 
-use super::{Draw, GpuWork, Loaded, Residency, instance_rect};
+use super::{Draw, GpuWork, Residency, Upload, instance_rect};
 
 /// The drawable kinds in paint order. Every technology layer of a kind is drawn as one.
 pub const ORDER: [Kind; SLOTS] = [
@@ -51,7 +51,7 @@ pub const SLOTS: usize = 15;
 pub const PAINT: [usize; SLOTS] = [0, 1, 2, 3, 6, 4, 5, 7, 8, 11, 12, 13, 14, 9, 10];
 
 /// The vectors and the raster of one kind in a tile, the technology layers of the kind merged.
-fn of_kind(tile: &Tile, kind: Kind) -> (Vec<Feature>, Option<Raster>) {
+fn of_kind(tile: &Tile, rasters: &[(Layer, Raster)], kind: Kind) -> (Vec<Feature>, Option<Raster>) {
     let mut feats = Vec::new();
     for (l, f) in &tile.vectors {
         if l.kind == kind {
@@ -59,7 +59,7 @@ fn of_kind(tile: &Tile, kind: Kind) -> (Vec<Feature>, Option<Raster>) {
         }
     }
     let mut raster: Option<Raster> = None;
-    for (l, r) in &tile.rasters {
+    for (l, r) in rasters {
         if l.kind != kind {
             continue;
         }
@@ -984,8 +984,9 @@ impl GpuState {
         tex_layout: &wgpu::BindGroupLayout,
         world: &World,
         die: Option<[i64; 4]>,
-        l: &Loaded,
+        up: &Upload,
     ) -> GpuTile {
+        let l = &*up.loaded;
         let b = l.id.bounds(world);
         let origin = [b[0], b[1]];
         if let Some(ct) = &l.ctree {
@@ -1049,7 +1050,7 @@ impl GpuState {
         let mut bytes = 0u64;
         for slot in PAINT {
             let kind = &ORDER[slot];
-            let (feats, raster) = of_kind(&l.tile, *kind);
+            let (feats, raster) = of_kind(&l.tile, &up.rasters, *kind);
             let feats = Some(&feats);
             let raster = raster.as_ref();
             if feats.is_none_or(Vec::is_empty) && raster.is_none() {

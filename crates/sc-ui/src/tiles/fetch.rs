@@ -1,27 +1,33 @@
 //! Tile fetching: a priority queue and a pool of workers over a [`TileSource`]. Workers also
-//! decode, so the UI thread only uploads. A request is for one blob: a group of a tile.
+//! decode, so the UI thread only uploads. A request is for one blob: a group of a tile. A blob
+//! whose compressed bytes the cache holds is asked for with its bytes ([`Fetcher::request_decode`])
+//! and is decoded without a request to the source.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 
-use sc_tiles::{Limits, Tile, TileId, decode};
+use sc_tiles::{Layer, Limits, Raster, Tile, TileId, decode};
 
 use super::source::TileSource;
 
 /// A blob of a tile: its group (`sc_tiles::PLACEMENT` or a technology layer) and its tile.
 pub type Key = (u16, TileId);
 
-/// A decoded blob.
+/// What the window reads of a decoded blob besides the GPU (labels, picking, snapping, the
+/// legends): everything but the samples of its rasters, which go to the GPU only.
 #[derive(Debug)]
 pub struct Loaded {
     /// The group.
     pub group: u16,
     /// Where it is.
     pub id: TileId,
-    /// The content of a layout group; empty for a group built on request.
+    /// The content of a layout group without its rasters (`rasters` is empty); empty for a group
+    /// built on request.
     pub tile: Tile,
+    /// The layers that are a raster in this blob.
+    pub raster_layers: Vec<Layer>,
     /// The content of the clock tree group ([`super::CTREE_GROUP`]).
     pub ctree: Option<sc_tiles::ctree::CtreeTile>,
     /// The content of a rule check group ([`super::DRC_GROUP`], [`super::DRC_BIN_GROUP`]).
@@ -30,12 +36,23 @@ pub struct Loaded {
     pub hier: Option<sc_tiles::hier::HierTile>,
 }
 
+/// A blob that arrived: its compressed bytes as received and what one decode of them gave.
+#[derive(Debug)]
+pub struct Fetched {
+    /// The compressed bytes.
+    pub bytes: Arc<[u8]>,
+    /// What the window reads.
+    pub loaded: Loaded,
+    /// The rasters, for the upload only.
+    pub rasters: Vec<(Layer, Raster)>,
+}
+
 /// A finished request.
 pub struct Done {
     /// The blob.
     pub key: Key,
     /// `Ok(None)` for an empty tile.
-    pub result: Result<Option<Loaded>, String>,
+    pub result: Result<Option<Fetched>, String>,
     /// The name a group built on request was asked for under (none for a layout blob): a result
     /// of another name than the core's now is dropped, not cached.
     pub name: Option<String>,
@@ -116,7 +133,13 @@ impl FetchQueue {
     /// True when `id` is queued or in flight.
     #[must_use]
     pub fn pending(&self, id: Key) -> bool {
-        self.inflight.contains(&id) || self.items.iter().any(|i| i.1 == id)
+        self.inflight.contains(&id) || self.queued_key(id)
+    }
+
+    /// True when `id` is queued and not yet sent.
+    #[must_use]
+    pub fn queued_key(&self, id: Key) -> bool {
+        self.items.iter().any(|i| i.1 == id)
     }
 }
 
@@ -128,6 +151,8 @@ struct Shared {
     /// The groups built on request and the name each is asked for now (`ctree-<build>`,
     /// `drc-<scope>-<build>`); a group that is not here is not asked for.
     lazy: Mutex<BTreeMap<u16, String>>,
+    /// The compressed bytes of the queued requests that are decoded without the source.
+    local: Mutex<HashMap<Key, Arc<[u8]>>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -157,6 +182,7 @@ impl Fetcher {
             stop: AtomicBool::new(false),
             wire: AtomicU64::new(0),
             lazy: Mutex::new(BTreeMap::new()),
+            local: Mutex::new(HashMap::new()),
         });
         let (tx, rx) = channel();
         for n in 0..workers {
@@ -210,9 +236,31 @@ impl Fetcher {
         added
     }
 
+    /// Queues the decode of a blob from its compressed bytes `bytes`, with priority `prio`; no
+    /// request goes to the source. Returns whether it was new.
+    pub fn request_decode(&self, prio: u64, key: Key, bytes: &Arc<[u8]>) -> bool {
+        let added = {
+            let mut q = lock(&self.shared.queue);
+            let added = q.push(prio, key);
+            if added {
+                lock(&self.shared.local).insert(key, Arc::clone(bytes));
+            }
+            added
+        };
+        if added {
+            self.shared.cv.notify_all();
+        }
+        added
+    }
+
     /// Drops queued requests that left the view.
     pub fn retain_visible(&self, visible: &HashSet<TileId>) -> usize {
-        lock(&self.shared.queue).retain_visible(visible)
+        let mut q = lock(&self.shared.queue);
+        let n = q.retain_visible(visible);
+        if n > 0 {
+            lock(&self.shared.local).retain(|k, _| q.queued_key(*k));
+        }
+        n
     }
 
     /// True when `id` is queued or in flight.
@@ -247,35 +295,71 @@ impl Drop for Fetcher {
     }
 }
 
-/// Decodes one blob; one that does not decode is forgotten and asked for again, once.
+/// Decodes the compressed bytes of a blob of `group` by the format of the group: the one decode
+/// of every blob, from the source or from the cache. The rasters are taken out of the tile for
+/// the upload.
+pub fn decode_blob(group: u16, id: TileId, bytes: Arc<[u8]>) -> Result<Fetched, String> {
+    let limits = Limits::default();
+    let empty = || Tile {
+        id,
+        vectors: Vec::new(),
+        rasters: Vec::new(),
+        labels: Vec::new(),
+    };
+    let loaded = |tile, raster_layers, ctree, drc, hier| Loaded {
+        group,
+        id,
+        tile,
+        raster_layers,
+        ctree,
+        drc,
+        hier,
+    };
+    let (loaded, rasters) = if group == super::CTREE_GROUP {
+        let t = sc_tiles::ctree::decode(&bytes, &limits).map_err(|e| e.to_string())?;
+        (loaded(empty(), Vec::new(), Some(t), None, None), Vec::new())
+    } else if group == super::HIER_GROUP {
+        let t = sc_tiles::hier::decode(&bytes, &limits).map_err(|e| e.to_string())?;
+        (loaded(empty(), Vec::new(), None, None, Some(t)), Vec::new())
+    } else if group == super::DRC_GROUP || group == super::DRC_BIN_GROUP {
+        let t = sc_tiles::drc::decode(&bytes, &limits).map_err(|e| e.to_string())?;
+        (loaded(empty(), Vec::new(), None, Some(t), None), Vec::new())
+    } else {
+        let mut tile = decode(&bytes, &limits).map_err(|e| e.to_string())?;
+        let rasters = std::mem::take(&mut tile.rasters);
+        let layers = rasters.iter().map(|r| r.0).collect();
+        (loaded(tile, layers, None, None, None), rasters)
+    };
+    Ok(Fetched {
+        bytes,
+        loaded,
+        rasters,
+    })
+}
+
+/// Decodes one blob of the source; one that does not decode is forgotten and asked for again,
+/// once.
 fn load(
     shared: &Shared,
     source: &dyn TileSource,
     cid: &str,
     (group, id): Key,
     first: Option<Vec<u8>>,
-) -> Result<Option<Loaded>, String> {
+) -> Result<Option<Fetched>, String> {
     let mut last = String::new();
     let mut body = first;
     for attempt in 0..2 {
         if attempt > 0 {
             body = source.get(cid, group, id)?;
         }
-        let Some(bytes) = &body else { return Ok(None) };
+        let Some(bytes) = body.take() else {
+            return Ok(None);
+        };
         shared.wire.fetch_add(bytes.len() as u64, Ordering::Relaxed);
-        match decode(bytes, &Limits::default()) {
-            Ok(tile) => {
-                return Ok(Some(Loaded {
-                    group,
-                    id,
-                    tile,
-                    ctree: None,
-                    drc: None,
-                    hier: None,
-                }));
-            }
+        match decode_blob(group, id, bytes.into()) {
+            Ok(f) => return Ok(Some(f)),
             Err(e) => {
-                last = e.to_string();
+                last = e;
                 source.forget(cid, group, id);
             }
         }
@@ -292,7 +376,7 @@ fn load_lazy(
     cid: &str,
     group: u16,
     id: TileId,
-) -> Result<Option<Loaded>, String> {
+) -> Result<Option<Fetched>, String> {
     let Some(name) = lock(&shared.lazy).get(&group).cloned() else {
         return Err("the group is not asked for".to_owned());
     };
@@ -302,30 +386,7 @@ fn load_lazy(
     }
     let Some(bytes) = body else { return Ok(None) };
     shared.wire.fetch_add(bytes.len() as u64, Ordering::Relaxed);
-    let empty = Tile {
-        id,
-        vectors: Vec::new(),
-        rasters: Vec::new(),
-        labels: Vec::new(),
-    };
-    let (ctree, drc, hier) = if group == super::CTREE_GROUP {
-        let t = sc_tiles::ctree::decode(&bytes, &Limits::default()).map_err(|e| e.to_string())?;
-        (Some(t), None, None)
-    } else if group == super::HIER_GROUP {
-        let t = sc_tiles::hier::decode(&bytes, &Limits::default()).map_err(|e| e.to_string())?;
-        (None, None, Some(t))
-    } else {
-        let t = sc_tiles::drc::decode(&bytes, &Limits::default()).map_err(|e| e.to_string())?;
-        (None, Some(t), None)
-    };
-    Ok(Some(Loaded {
-        group,
-        id,
-        tile: empty,
-        ctree,
-        drc,
-        hier,
-    }))
+    decode_blob(group, id, bytes.into()).map(Some)
 }
 
 /// The blobs of `groups` of a tile, asked for in one message; a group built on request by its own
@@ -336,13 +397,20 @@ fn fetch_batch(
     cid: &str,
     id: TileId,
     groups: &[u16],
-) -> Vec<(Key, Result<Option<Loaded>, String>)> {
-    let (lazy, plain): (Vec<u16>, Vec<u16>) = groups.iter().partition(|g| super::is_lazy(**g));
-    let mut out = if plain.is_empty() {
-        Vec::new()
-    } else {
-        fetch_plain(shared, source, cid, id, &plain)
-    };
+) -> Vec<(Key, Result<Option<Fetched>, String>)> {
+    // The blobs whose bytes the cache holds are decoded here, without the source.
+    let mut out = Vec::new();
+    let mut fetch = Vec::new();
+    for g in groups {
+        match lock(&shared.local).remove(&(*g, id)) {
+            Some(bytes) => out.push(((*g, id), decode_blob(*g, id, bytes).map(Some))),
+            None => fetch.push(*g),
+        }
+    }
+    let (lazy, plain): (Vec<u16>, Vec<u16>) = fetch.iter().partition(|g| super::is_lazy(**g));
+    if !plain.is_empty() {
+        out.extend(fetch_plain(shared, source, cid, id, &plain));
+    }
     for g in lazy {
         out.push(((g, id), load_lazy(shared, source, cid, g, id)));
     }
@@ -356,7 +424,7 @@ fn fetch_plain(
     cid: &str,
     id: TileId,
     groups: &[u16],
-) -> Vec<(Key, Result<Option<Loaded>, String>)> {
+) -> Vec<(Key, Result<Option<Fetched>, String>)> {
     match source.get_many(cid, id, groups) {
         Ok(blobs) if blobs.len() == groups.len() => groups
             .iter()

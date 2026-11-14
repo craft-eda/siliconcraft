@@ -20,7 +20,8 @@ use crate::client::Props;
 use crate::highlight::{self, Highlight};
 use crate::session::{LocalSpec, RemoteSpec, RemoteStart, Req, Resp, Session};
 use crate::tiles::{
-    CACHE_BYTES, CachedSource, Camera, Core, DiskCache, HttpSource, TileSource, describe,
+    CachedSource, Camera, Core, DiskCache, HttpSource, TileSource, cache_budget, describe,
+    installed_memory,
 };
 
 /// The disk cache of tiles: bounded, one folder per content id.
@@ -217,7 +218,8 @@ impl Connected {
             HttpSource::new(session.api().target().clone()),
             disk,
         ));
-        let core = Core::new(source, meta.clone(), FETCH_WORKERS, CACHE_BYTES, repaint);
+        let cap = cache_budget(installed_memory());
+        let core = Core::new(source, meta.clone(), FETCH_WORKERS, cap, repaint);
         let w = meta.world;
         let side = w.side() as f64;
         let die = meta.die.unwrap_or([

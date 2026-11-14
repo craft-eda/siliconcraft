@@ -179,7 +179,7 @@ fn uploaded(w: &GpuWork) -> Vec<TileId> {
     w.ops
         .iter()
         .filter_map(|o| match o {
-            GpuOp::Upload(l) => Some(l.id),
+            GpuOp::Upload(l) => Some(l.loaded.id),
             _ => None,
         })
         .collect()
@@ -843,15 +843,15 @@ fn work_the_gpu_did_not_acknowledge_is_sent_again() {
     // The next frame carries the lost upload again, with the new one, in order.
     let work = c.take_gpu_work();
     assert_eq!(uploaded(&work), vec![id(1, 0, 0), id(1, 1, 0)]);
-    gpu.apply(&work, |l| l.id);
+    gpu.apply(&work, |l| l.loaded.id);
     assert_eq!(gpu.tiles.len(), 2);
     // Once acknowledged the work is gone.
     one_tile(&mut c, id(1, 0, 1), "c");
     let work = c.take_gpu_work();
     assert_eq!(uploaded(&work), vec![id(1, 0, 1)]);
     // Applying the same list twice changes nothing.
-    gpu.apply(&work, |l| l.id);
-    gpu.apply(&work, |l| l.id);
+    gpu.apply(&work, |l| l.loaded.id);
+    gpu.apply(&work, |l| l.loaded.id);
     assert_eq!(gpu.tiles.len(), 3);
 }
 
@@ -869,7 +869,7 @@ fn a_lost_clear_cannot_leave_tiles_of_the_old_pyramid_on_the_gpu() {
     let _ = c.plan(&cam, view, 1.0, 0.0);
     let mut gpu: Residency<(String, TileId)> = Residency::default();
     let work = c.take_gpu_work();
-    gpu.apply(&work, |l| (label_of(l), l.id));
+    gpu.apply(&work, |l| (label_of(&l.loaded), l.loaded.id));
     assert!(gpu.tiles.values().all(|(text, _)| text.starts_with("old")));
     c.begin_switch(meta(NEW), None);
     assert!(wait_until(&mut c, |c| c.switches == 1));
@@ -882,7 +882,7 @@ fn a_lost_clear_cannot_leave_tiles_of_the_old_pyramid_on_the_gpu() {
         has_clear(&next),
         "the clear is sent until it is acknowledged"
     );
-    gpu.apply(&next, |l| (label_of(l), l.id));
+    gpu.apply(&next, |l| (label_of(&l.loaded), l.loaded.id));
     assert!(!gpu.tiles.is_empty());
     assert!(
         gpu.tiles.values().all(|(text, _)| text.starts_with("new")),
@@ -890,10 +890,10 @@ fn a_lost_clear_cannot_leave_tiles_of_the_old_pyramid_on_the_gpu() {
     );
     // Even a list without the clear moves a GPU that holds another content id.
     let mut stale: Residency<(String, TileId)> = Residency::default();
-    stale.apply(&work, |l| (label_of(l), l.id));
+    stale.apply(&work, |l| (label_of(&l.loaded), l.loaded.id));
     let mut later = next.clone();
     later.ops.retain(|o| !matches!(o, GpuOp::Clear));
-    stale.apply(&later, |l| (label_of(l), l.id));
+    stale.apply(&later, |l| (label_of(&l.loaded), l.loaded.id));
     assert!(
         stale
             .tiles
@@ -1336,8 +1336,17 @@ fn blob(t: TileId) -> Tile {
     labelled(t, &"x".repeat(2000))
 }
 
+/// What the cache counts for the decoded [`blob`] of tile (3, 0, 0): its compressed bytes and
+/// its pick data (the compressed size can differ by a byte between tiles).
 fn blob_bytes() -> usize {
-    loaded_bytes(&blob(id(0, 0, 0)))
+    let mut c = core(1 << 30);
+    c.insert(id(3, 0, 0), Some(blob(id(3, 0, 0))));
+    c.cache_bytes()
+}
+
+/// A tile as it arrives from the source: its encoded bytes and their decode.
+fn fetched(t: TileId, tile: &Tile) -> super::Fetched {
+    super::fetch::decode_blob(P, t, sc_tiles::encode(tile).into()).expect("it decodes")
 }
 
 /// A camera that shows the die at level `z`: the scale of the level, `px` canvas pixels.
@@ -1486,27 +1495,11 @@ fn a_pyramid_that_is_being_fetched_pins_its_own_blobs() {
     assert_eq!(staging.keep, want);
     // Its blobs arrive and then others in great number: the kept ones stay in the staging cache.
     for t in &want {
-        let l = Arc::new(Loaded {
-            group: P,
-            id: t.1,
-            tile: blob(t.1),
-            ctree: None,
-            drc: None,
-            hier: None,
-        });
-        staging.put(*t, Entry::Loaded(l), false);
+        staging.arrive(*t, Some(fetched(t.1, &blob(t.1))));
     }
     for n in 0..40 {
         let t = id(3, n % 8, n / 8);
-        let l = Arc::new(Loaded {
-            group: P,
-            id: t,
-            tile: blob(t),
-            ctree: None,
-            drc: None,
-            hier: None,
-        });
-        staging.put((P, t), Entry::Loaded(l), false);
+        staging.take((P, t), Some(fetched(t, &blob(t))), true);
     }
     assert!(staging.cache.used() <= cap);
     for t in &want {
@@ -1641,7 +1634,7 @@ fn the_clock_tree_group_goes_through_the_core_like_a_layout_group() {
     assert!(
         work.ops
             .iter()
-            .any(|o| matches!(o, GpuOp::Upload(l) if l.group == CTREE_GROUP))
+            .any(|o| matches!(o, GpuOp::Upload(l) if l.loaded.group == CTREE_GROUP))
     );
     // Another build drops the blob and the GPU's copy; the same build again changes nothing.
     c.set_ctree_build(Some(5));
@@ -1718,7 +1711,7 @@ fn a_blob_of_an_old_build_is_not_cached_after_the_build_changed() {
         !c.take_gpu_work()
             .ops
             .iter()
-            .any(|o| matches!(o, GpuOp::Upload(l) if l.group == CTREE_GROUP)),
+            .any(|o| matches!(o, GpuOp::Upload(l) if l.loaded.group == CTREE_GROUP)),
         "and not uploaded"
     );
 }
@@ -1806,4 +1799,177 @@ fn the_rule_check_groups_go_through_the_core_under_their_names() {
             .iter()
             .any(|o| matches!(o, GpuOp::Evict((g, _)) if *g == DRC_GROUP))
     );
+}
+
+/// A tile with one instance raster of every level in stripes: a few kB compressed, a sixteenth
+/// of a megabyte decoded at 4 bits.
+fn raster_tile(t: TileId) -> Tile {
+    let mut c = vec![0u8; sc_tiles::RASTER_LEN];
+    for (i, v) in c.iter_mut().enumerate() {
+        *v = ((i / sc_tiles::RASTER + i % sc_tiles::RASTER) % 16) as u8 * 17;
+    }
+    let c: Box<[u8; sc_tiles::RASTER_LEN]> = c.into_boxed_slice().try_into().unwrap();
+    Tile {
+        id: t,
+        vectors: vec![],
+        rasters: vec![(
+            Layer::placement(Kind::Instances),
+            sc_tiles::Raster::from_coverage(&c),
+        )],
+        labels: vec![],
+    }
+}
+
+#[test]
+fn the_cache_counts_compressed_bytes_so_rasters_that_did_not_fit_now_fit() {
+    // 64 raster tiles of level 3 in a cache of 2 MiB: decoded, each would take more than its
+    // 128 kB of samples (8 MiB in all); compressed they take a few kB each.
+    let cap = 2 << 20;
+    let mut c = core(cap);
+    let ids: Vec<TileId> = (0..64).map(|n| id(3, n % 8, n / 8)).collect();
+    for t in &ids {
+        c.insert(*t, Some(raster_tile(*t)));
+    }
+    // A plan of the root alone: the 64 tiles leave the kept set and keep their bytes only.
+    c.insert(id(0, 0, 0), Some(raster_tile(id(0, 0, 0))));
+    let (cam, view) = at_level(0, 256.0, 0.0);
+    let _ = c.plan(&cam, view, 1.0, 0.0);
+    let held = ids
+        .iter()
+        .filter(|t| c.pyramid().cache.peek(&(P, **t)).is_some())
+        .count();
+    assert_eq!(held, 64, "every tile is cached");
+    assert!(
+        c.cache_len() == 65 && c.cache_bytes() <= cap / 8,
+        "{} bytes",
+        c.cache_bytes()
+    );
+}
+
+#[test]
+fn no_raster_sample_stays_on_the_cpu_after_the_upload() {
+    let mut c = core(16 << 20);
+    let t = id(0, 0, 0);
+    c.insert(t, Some(raster_tile(t)));
+    let (cam, view) = at_level(0, 256.0, 0.0);
+    let plan = c.plan(&cam, view, 1.0, 0.0);
+    assert!(plan.sharp);
+    // Before the GPU took it, the upload holds the raster.
+    let work = c.take_gpu_work();
+    assert_eq!(uploaded(&work), vec![t]);
+    assert!(c.memory().decoded_cpu_bytes >= sc_tiles::RASTER_LEN / 2);
+    work.ack.fetch_max(work.seq, Ordering::SeqCst);
+    drop(work);
+    let _ = c.take_gpu_work();
+    // Acknowledged: what stays is the pick data, without the samples.
+    let m = c.memory();
+    assert!(
+        m.decoded_cpu_bytes < 1024,
+        "{} bytes decoded",
+        m.decoded_cpu_bytes
+    );
+    assert!(
+        c.loaded(P, t).is_some(),
+        "the blob is still drawn and picked"
+    );
+}
+
+#[test]
+fn a_blob_that_comes_back_into_the_view_is_decoded_from_the_cache_without_a_request() {
+    let script = Arc::new(Script::default());
+    for z in 0..=2u8 {
+        for y in 0..(1u32 << z) {
+            for x in 0..(1u32 << z) {
+                script.put(OLD, &labelled(id(z, x, y), &format!("{z}{x}{y}")));
+            }
+        }
+    }
+    let source: Arc<dyn TileSource> = script.clone();
+    let mut c = Core::new(source, meta(OLD), 2, 16 << 20, Arc::new(|| {}));
+    let side = world().side() as f64;
+    let mut step = 0.0;
+    let mut settle = |c: &mut Core, shift: f64| -> Plan {
+        let (cam, view) = at_level(2, 512.0, shift);
+        for _ in 0..1500 {
+            step += 1.0;
+            c.poll(step);
+            let p = c.plan(&cam, view, 1.0, step);
+            let _ = acked(c);
+            if p.sharp && c.pyramid().fetcher.counts() == (0, 0) {
+                return p;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        panic!("the view at {shift} never settled");
+    };
+    let left = settle(&mut c, -side / 4.0);
+    let right = settle(&mut c, side / 4.0);
+    assert!(left.needed.iter().all(|t| !right.needed.contains(t)));
+    let asked = script.asked().len();
+    // The tiles of the left view left the kept set: their decode and their GPU copy are gone.
+    for t in &left.needed {
+        assert!(c.loaded(P, *t).is_none(), "{t:?} is still decoded");
+    }
+    // Back: drawn again, decoded from the cached bytes and uploaded, with no request.
+    let (cam, view) = at_level(2, 512.0, -side / 4.0);
+    let mut uploads = Vec::new();
+    for _ in 0..1500 {
+        step += 1.0;
+        c.poll(step);
+        let p = c.plan(&cam, view, 1.0, step);
+        uploads.extend(uploaded(&acked(&mut c)));
+        if p.sharp {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    for t in &left.needed {
+        assert!(uploads.contains(t), "{t:?} was not uploaded again");
+        assert_eq!(label(&mut c, *t), format!("2{}{}", t.x, t.y));
+    }
+    assert_eq!(script.asked().len(), asked, "no request reached the source");
+}
+
+#[test]
+fn the_upload_is_the_only_holder_of_the_rasters_and_goes_with_the_acknowledgement() {
+    let mut c = core(16 << 20);
+    let t = id(0, 0, 0);
+    c.insert(t, Some(raster_tile(t)));
+    let work = c.take_gpu_work();
+    let up = match &work.ops[..] {
+        [GpuOp::Upload(u)] => Arc::downgrade(u),
+        other => panic!("{} operations", other.len()),
+    };
+    // The pick data has no samples, only the layers that are rasters.
+    let pick = c.loaded(P, t).expect("decoded");
+    assert_eq!(pick.tile.rasters.len(), 0);
+    assert_eq!(pick.raster_layers, vec![Layer::placement(Kind::Instances)]);
+    // Sent again until acknowledged, then dropped with its rasters.
+    drop(work);
+    let again = c.take_gpu_work();
+    assert!(up.upgrade().is_some());
+    again.ack.fetch_max(again.seq, Ordering::SeqCst);
+    drop(again);
+    let _ = c.take_gpu_work();
+    assert!(
+        up.upgrade().is_none(),
+        "a decoded copy of the rasters is left"
+    );
+}
+
+#[test]
+fn the_cache_takes_a_sixteenth_of_the_memory_between_its_floor_and_its_ceiling() {
+    let gib: u64 = 1 << 30;
+    assert_eq!(cache_budget(Some(16 * gib)), 1 << 30);
+    assert_eq!(cache_budget(Some(36 * gib)), (36 << 30) / 16);
+    // 2 GiB of memory would give 128 MiB: the floor.
+    assert_eq!(cache_budget(Some(2 * gib)), CACHE_FLOOR);
+    assert_eq!(CACHE_FLOOR, 256 << 20);
+    // 1 TiB would give 64 GiB: the ceiling.
+    assert_eq!(cache_budget(Some(1024 * gib)), CACHE_CEILING);
+    assert_eq!(CACHE_CEILING, 4 << 30);
+    // Memory that cannot be read: the floor.
+    assert_eq!(cache_budget(None), CACHE_FLOOR);
+    // This machine says how much it has.
+    assert!(installed_memory().is_some_and(|b| b > 0));
 }

@@ -778,8 +778,10 @@ pub fn show(
                 .iter()
                 .filter_map(|(g, id)| core.loaded(*g, *id).map(|l| (*g, l)))
                 .collect();
-            let tiles: Vec<(u16, &sc_tiles::Tile)> =
-                held.iter().map(|(g, l)| (*g, &l.tile)).collect();
+            let tiles: Vec<(u16, &sc_tiles::Tile, &[sc_tiles::Layer])> = held
+                .iter()
+                .map(|(g, l)| (*g, &l.tile, l.raster_layers.as_slice()))
+                .collect();
             crate::snap::snap(q, radius, &tiles, &vis)
         };
         let pointer = ctx
