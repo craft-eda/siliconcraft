@@ -28,19 +28,33 @@ pub const RECIPE_A: &str = "strash; balance; rewrite; refactor; balance; rewrite
 
 /// The SAT sweeping script, run on the result of the current script in the same worker run: the network
 /// goes into the gia package of ABC (`&get -n`), SAT sweeping merges the nodes that compute the
-/// same function (`&fraig -x`), heavy rewriting of the AIG follows (`&dc2`), and the result goes
-/// back to the classic network (`&put`) for the write. The script sets no conflict limit, so
-/// `budgets` does not reach the worker.
-pub const SAT_SWEEP: &str = "&get -n; &fraig -x; &dc2; &put";
+/// same function (`&fraig -x -C conflicts`), heavy rewriting of the AIG follows (`&dc2`), and the
+/// result goes back to the classic network (`&put`) for the write.
+///
+/// `conflicts` is `logic_opt.conflicts`, the conflicts that our own check spends on one call.
+/// `&fraig -C` bounds the conflicts that ABC spends on one node (its default is 1,000,000 and
+/// the command has no bound on the total). An equivalence that ABC needs more conflicts to find
+/// than the check is given to prove is of no use to us: the answer that rests on it is refused
+/// and the job keeps the result of the current script. So the sweep is not given more than the
+/// check has. Without a bound the sweep of a 356,000-AND job did not finish in 1,473 s, with
+/// `-C 3000` it takes 83 s (design page, "What the worker does on one large job").
+#[must_use]
+pub fn sat_sweep(conflicts: u64) -> String {
+    format!("&get -n; &fraig -x -C {}; &dc2; &put", conflicts.max(1))
+}
 
 /// The script of `recipes` recipes: the current script ([`RECIPE_A`]) for 1, then also
-/// [`SAT_SWEEP`] for 2, with the network after the current script written to [`FIRST_FILE`]
-/// between them. `None` for 0 (nothing runs) and for a count above 2 (no such recipe).
+/// [`sat_sweep`] with `conflicts` for 2, with the network after the current script written to
+/// [`FIRST_FILE`] between them. `None` for 0 (nothing runs) and for a count above 2 (no such
+/// recipe).
 #[must_use]
-pub fn script_of(recipes: u32) -> Option<String> {
+pub fn script_of(recipes: u32, conflicts: u64) -> Option<String> {
     match recipes {
         1 => Some(RECIPE_A.to_owned()),
-        2 => Some(format!("{RECIPE_A}; write_aiger {FIRST_FILE}; {SAT_SWEEP}")),
+        2 => Some(format!(
+            "{RECIPE_A}; write_aiger {FIRST_FILE}; {}",
+            sat_sweep(conflicts)
+        )),
         _ => None,
     }
 }
@@ -107,10 +121,11 @@ impl AbcExchange {
         }
     }
 
-    /// An exchange that runs the script of `recipes` recipes ([`script_of`]).
+    /// An exchange that runs the script of `recipes` recipes ([`script_of`]) with the sweep
+    /// bounded by `conflicts`.
     #[must_use]
-    pub fn of_recipes(recipes: u32) -> Option<AbcExchange> {
-        script_of(recipes).map(|script| AbcExchange {
+    pub fn of_recipes(recipes: u32, conflicts: u64) -> Option<AbcExchange> {
+        script_of(recipes, conflicts).map(|script| AbcExchange {
             script,
             writes_first: recipes >= 2,
         })

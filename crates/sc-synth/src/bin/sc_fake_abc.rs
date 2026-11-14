@@ -8,8 +8,8 @@
 //! - `copy`: the input, unchanged.
 //! - `strash`: the same function with equal ANDs merged and constants folded.
 //! - `sweep`: as `strash`, but only when the script ends its commands with `resub -K 6 -N 2;
-//!   write_aiger first.aig; &get -n; &fraig -x; &dc2; &put` (the current script and then the SAT
-//!   sweeping script); any other script gets the answer of `fail`.
+//!   write_aiger first.aig; &get -n; &fraig -x -C <n>; &dc2; &put` (the current script and then
+//!   the SAT sweeping script with a conflict bound); any other script gets the answer of `fail`.
 //! - `late_zero` and `late_hard`: the current script alone gives `strash`. A script that goes on
 //!   with the SAT sweeping script writes `strash` to `first.aig` (`late_hard`: the input with 70
 //!   redundant ANDs on each output, larger than the hard answer) and the answer of `zero` or of
@@ -260,16 +260,17 @@ fn main() -> ExitCode {
         }
         "no_output" => return ExitCode::SUCCESS,
         "sweep"
-            if !script.contains(
-                "resub -K 6 -N 2; write_aiger first.aig; &get -n; &fraig -x; &dc2; &put; write_aiger",
-            ) =>
+            if !script
+                .contains("resub -K 6 -N 2; write_aiger first.aig; &get -n; &fraig -x -C ")
+                || !script.contains("; &dc2; &put; write_aiger") =>
         {
             let _ = std::fs::write("out.aig", "");
             let _ = std::fs::write("first.aig", "");
             println!("Error: the script lacks the SAT sweeping commands after the current script");
             return ExitCode::from(3);
         }
-        "strash" | "sweep" | "swap" | "extra_input" | "hard" | "zero" | "late_zero" | "late_hard" | "late_copy" | "first_missing" | "first_garbage" | "first_huge" => {
+        "strash" | "sweep" | "swap" | "extra_input" | "hard" | "zero" | "late_zero"
+        | "late_hard" | "late_copy" | "first_missing" | "first_garbage" | "first_huge" => {
             let Ok(aig) = read(&bytes, "in.aig") else {
                 eprintln!("sc-fake-abc: in.aig is not AIGER");
                 return ExitCode::from(2);
@@ -298,7 +299,8 @@ fn main() -> ExitCode {
                 "late_zero" if whole => "zero",
                 "late_copy" if whole => "copy",
                 "late_hard" if whole => "hard",
-                "late_zero" | "late_hard" | "late_copy" | "first_missing" | "first_garbage" | "first_huge" => "strash",
+                "late_zero" | "late_hard" | "late_copy" | "first_missing" | "first_garbage"
+                | "first_huge" => "strash",
                 m => m,
             };
             let changed = match mode {

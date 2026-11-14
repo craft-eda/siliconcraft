@@ -21,7 +21,7 @@ use sc_db::{LibSet, LoadedLib};
 use sc_kernel::{Job, determinism_check, run_at};
 use sc_libbuild::{LibInputs, SourceFile, build};
 use sc_sat::{BatSolver, Budget};
-use sc_synth::logic_opt::abc::{AbcExchange, AbcInput, RECIPE_A, SAT_SWEEP, script_of};
+use sc_synth::logic_opt::abc::{AbcExchange, AbcInput, RECIPE_A, sat_sweep, script_of};
 use sc_synth::logic_opt::{
     JobStatus, LogicOptOpts, OptReport, census, job_name, job_parts, jobs, logic_opt, part_name,
 };
@@ -615,15 +615,21 @@ fn request_has_the_command_line_of_the_pinned_package() {
 
 #[test]
 fn recipe_two_runs_the_sweeping_script_after_the_current_script_in_one_script() {
-    assert_eq!(SAT_SWEEP, "&get -n; &fraig -x; &dc2; &put");
-    assert_eq!(script_of(0), None);
-    assert_eq!(script_of(1).as_deref(), Some(RECIPE_A));
+    // The sweep is bounded by the conflicts of our own check (`logic_opt.conflicts`).
+    assert_eq!(sat_sweep(3000), "&get -n; &fraig -x -C 3000; &dc2; &put");
+    assert_eq!(sat_sweep(0), "&get -n; &fraig -x -C 1; &dc2; &put");
+    assert_eq!(script_of(0, 3000), None);
+    assert_eq!(script_of(1, 3000).as_deref(), Some(RECIPE_A));
     assert_eq!(
-        script_of(2).unwrap(),
-        format!("{RECIPE_A}; write_aiger first.aig; &get -n; &fraig -x; &dc2; &put")
+        script_of(2, 3000).unwrap(),
+        format!("{RECIPE_A}; write_aiger first.aig; &get -n; &fraig -x -C 3000; &dc2; &put")
     );
-    assert_eq!(script_of(3), None);
-    let ex = AbcExchange::of_recipes(2).unwrap();
+    assert_eq!(
+        script_of(2, 77).unwrap(),
+        format!("{RECIPE_A}; write_aiger first.aig; &get -n; &fraig -x -C 77; &dc2; &put")
+    );
+    assert_eq!(script_of(3, 3000), None);
+    let ex = AbcExchange::of_recipes(2, 3000).unwrap();
     let r = ex
         .request(&AbcInput { aig: vec![1] }, Budgets { conflicts: 0 })
         .unwrap();
@@ -631,7 +637,8 @@ fn recipe_two_runs_the_sweeping_script_after_the_current_script_in_one_script() 
     assert_eq!(
         r.args[1],
         format!(
-            "read_aiger in.aig; {RECIPE_A}; write_aiger first.aig; {SAT_SWEEP}; write_aiger out.aig"
+            "read_aiger in.aig; {RECIPE_A}; write_aiger first.aig; {}; write_aiger out.aig",
+            sat_sweep(3000)
         )
     );
     // The result of the current script alone is a second output, read only for recipe 2.
@@ -2012,8 +2019,8 @@ fn real_abc_ands(aig: &sc_bit::aiger::Aig, script: &str) -> usize {
 #[ignore = "runs the real yosys-abc: needs SC_YOSYS (`nix develop .#ref`)"]
 fn recipe_two_is_smaller_than_recipe_one_with_the_real_abc() {
     let aig = two_multipliers(5);
-    let one = real_abc_ands(&aig, &script_of(1).unwrap());
-    let two = real_abc_ands(&aig, &script_of(2).unwrap());
+    let one = real_abc_ands(&aig, &script_of(1, 3000).unwrap());
+    let two = real_abc_ands(&aig, &script_of(2, 3000).unwrap());
     assert!(
         two < one,
         "recipe 1 leaves {one} ANDs, recipe 2 leaves {two}"

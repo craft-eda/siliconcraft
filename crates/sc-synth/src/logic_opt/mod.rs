@@ -3,7 +3,7 @@
 //!
 //! - [`jobs()`]: the jobs of a module, cut at cut points and at region borders.
 //! - [`AbcExchange`]: the worker exchange, with the current script and the SAT sweeping script
-//!   ([`RECIPE_A`], [`SAT_SWEEP`]).
+//!   ([`RECIPE_A`], [`sat_sweep`]).
 //! - [`estimate`]: the area estimate that accepts or rejects an answer.
 //! - [`logic_opt`]: runs the jobs in parallel, checks each answer against its job and splices
 //!   the accepted ones in job order.
@@ -44,7 +44,7 @@ use sc_kernel::{Job, Rng, TaskKey, threads, try_map};
 use sc_sat::{BatSolver, Budget};
 use sc_worker::{Budgets, Outcome, WorkerEnv, run};
 
-pub use abc::{AbcExchange, AbcInput, Answers, FIRST_FILE, First, RECIPE_A, SAT_SWEEP, script_of};
+pub use abc::{AbcExchange, AbcInput, Answers, FIRST_FILE, First, RECIPE_A, sat_sweep, script_of};
 pub use cache::{
     Claim, Context, Done, FirstNote, Key, Refusal, RefusedAnswer, ResultCache, Verdict,
 };
@@ -1043,7 +1043,7 @@ fn run_job(
 
 /// The exchange of `opts.recipes`: `SYN0210` for a count that names no recipe.
 fn recipe_exchange(opts: &LogicOptOpts) -> Result<AbcExchange, Diagnostic> {
-    AbcExchange::of_recipes(opts.recipes).ok_or_else(|| {
+    AbcExchange::of_recipes(opts.recipes, opts.conflicts).ok_or_else(|| {
         Diagnostic::new(
             SYN0210,
             format!("logic_opt.recipes {} names no recipe", opts.recipes),
