@@ -223,7 +223,7 @@ fn dynamic_read(four: bool, bounds: (i32, i32), idx: (u32, bool)) -> Exchange {
 }
 
 #[test]
-fn array_read_dynamic_is_mux_tree() {
+fn array_read_dynamic_is_decoded() {
     // (bounds, index width, signed): an index that always hits, one that sticks out above, one
     // that sticks out on both sides, and an offset dimension.
     let cases = [
@@ -239,7 +239,9 @@ fn array_read_dynamic_is_mux_tree() {
             let ex = dynamic_read(four, bounds, (iw, signed));
             let l = lowered(&ex);
             let b = built(&l);
-            assert!(b.count(OpKind::Mux) >= 3, "a mux tree over 4 elements");
+            // Eight bits over four elements: 8 * 2 = 16 ANDs saved against 4 * 1 of decode.
+            assert_eq!(b.count(OpKind::Or), 1, "the decoded form of 4 elements");
+            assert!(b.count(OpKind::Mux) <= 1, "no select tree");
             assert_eq!(
                 b.count(OpKind::ShrU) + b.count(OpKind::Shl) + b.count(OpKind::ShrS),
                 0,
@@ -2647,4 +2649,38 @@ fn a_member_initial_value_with_z_bits_is_rtl0201() {
     let d = errors(&b.finish(&[0]));
     assert_eq!(d.len(), 1, "{d:#?}");
     assert_eq!(d[0].code().as_str(), "RTL0201");
+}
+
+#[test]
+fn the_decoded_read_is_taken_where_it_has_fewer_ands() {
+    // Tree 3 (n - 1) per bit, decoded 2 n - 1 per bit, decode n (l - 1) once: smaller when
+    // w (n - 2) > n (l - 1). Four elements: w > 2. Eight: 6 w > 16, so w >= 3. 32: 30 w > 128.
+    use super::decoded_is_smaller as d;
+    assert!(!d(4, 2) && d(4, 3));
+    assert!(!d(8, 2) && d(8, 3));
+    assert!(!d(32, 4) && d(32, 5));
+    // Two elements: a mux is cheaper at any width.
+    assert!(!d(2, 1000));
+}
+
+#[test]
+fn a_narrow_element_keeps_the_mux_tree() {
+    // One-bit elements over four: 1 * 2 > 4 is false, so the tree stays.
+    let mut b = ExBuilder::new();
+    let te = b.bits(1, false, false);
+    let at = b.array(te, 0, 3);
+    let ti = b.bits(2, false, false);
+    let mut m = b.module("t");
+    let a = m.input("a", at);
+    let i = m.input("i", ti);
+    let y = m.output("y", te);
+    let ri = m.refv(i);
+    let e = elem(&mut m, a, ri, (0, 3), 1, te);
+    let l = m.refv(y);
+    m.assign(l, e);
+    m.done();
+    let l = lowered(&b.finish(&[0]));
+    let bl = built(&l);
+    assert!(bl.count(OpKind::Mux) >= 3);
+    assert_eq!(bl.count(OpKind::Or), 0);
 }

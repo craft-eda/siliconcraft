@@ -132,11 +132,23 @@ module "selects" {
   %129 = slice %126, 8 : i8 loc "selects.sv" 1159..1170
   %130 = slice %126, 16 : i8 loc "selects.sv" 1159..1170
   %131 = slice %126, 24 : i8 loc "selects.sv" 1159..1170
-  %132 = slice %127, 0 : i1 loc "selects.sv" 1159..1170
-  %133 = mux %132, %129, %128 : i8 loc "selects.sv" 1159..1170
-  %134 = mux %132, %131, %130 : i8 loc "selects.sv" 1159..1170
-  %135 = slice %127, 1 : i1 loc "selects.sv" 1159..1170
-  %136 = mux %135, %134, %133 : i8 loc "selects.sv" 1159..1170
+  %132 = const 0x0 : i2 loc "selects.sv" 1159..1170
+  %133 = icmp eq %127, %132 : i1 loc "selects.sv" 1159..1170
+  %134 = sext %133 : i8 loc "selects.sv" 1159..1170
+  %135 = and %134, %128 : i8 loc "selects.sv" 1159..1170
+  %136 = const 0x1 : i2 loc "selects.sv" 1159..1170
+  %137 = icmp eq %127, %136 : i1 loc "selects.sv" 1159..1170
+  %138 = sext %137 : i8 loc "selects.sv" 1159..1170
+  %139 = and %138, %129 : i8 loc "selects.sv" 1159..1170
+  %140 = const 0x2 : i2 loc "selects.sv" 1159..1170
+  %141 = icmp eq %127, %140 : i1 loc "selects.sv" 1159..1170
+  %142 = sext %141 : i8 loc "selects.sv" 1159..1170
+  %143 = and %142, %130 : i8 loc "selects.sv" 1159..1170
+  %144 = const 0x3 : i2 loc "selects.sv" 1159..1170
+  %145 = icmp eq %127, %144 : i1 loc "selects.sv" 1159..1170
+  %146 = sext %145 : i8 loc "selects.sv" 1159..1170
+  %147 = and %146, %131 : i8 loc "selects.sv" 1159..1170
+  %148 = or %135, %139, %143, %147 : i8 loc "selects.sv" 1159..1170
   output "bit_c" %10 loc "selects.sv" 253..258
   output "bit_v" %45 loc "selects.sv" 289..294
   output "part_c" %46 loc "selects.sv" 325..331
@@ -145,5 +157,5 @@ module "selects" {
   output "byte_sel" %123 loc "selects.sv" 434..442
   output "field_lo" %124 loc "selects.sv" 473..481
   output "field_hi" %125 loc "selects.sv" 512..520
-  output "elem" %136 loc "selects.sv" 551..555
+  output "elem" %148 loc "selects.sv" 551..555
 }

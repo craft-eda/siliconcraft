@@ -111,35 +111,59 @@ module "rom_param_shapes" {
   %108 = slice %4, 0 : i2 loc "rom_param_shapes.sv" 1293..1298
   %109 = const 0x3 : i2 loc "rom_param_shapes.sv" 1293..1298
   %110 = sub %109, %108 : i2 loc "rom_param_shapes.sv" 1293..1298
-  %111 = slice %110, 0 : i1 loc "rom_param_shapes.sv" 1293..1298
-  %112 = mux %111, %105, %104 : i8 loc "rom_param_shapes.sv" 1293..1298
-  %113 = mux %111, %107, %106 : i8 loc "rom_param_shapes.sv" 1293..1298
-  %114 = slice %110, 1 : i1 loc "rom_param_shapes.sv" 1293..1298
-  %115 = mux %114, %113, %112 : i8 loc "rom_param_shapes.sv" 1293..1298
-  %116 = zext %4 : i34 loc "rom_param_shapes.sv" 1293..1298
-  %117 = const 0x3 : i34 loc "rom_param_shapes.sv" 1293..1298
-  %118 = icmp sle %116, %117 : i1 loc "rom_param_shapes.sv" 1293..1298
-  %119 = dontcare : i8 loc "rom_param_shapes.sv" 1293..1298
-  %120 = mux %118, %115, %119 : i8 loc "rom_param_shapes.sv" 1293..1298
-  %121 = const 0xff : i8 loc "rom_param_shapes.sv" 1314..1316
-  %122 = const 0x2 : i8 loc "rom_param_shapes.sv" 1314..1316
-  %123 = const 0xfd : i8 loc "rom_param_shapes.sv" 1314..1316
-  %124 = const 0x4 : i8 loc "rom_param_shapes.sv" 1314..1316
-  %125 = concat %124, %123, %122, %121 : i32 loc "rom_param_shapes.sv" 1314..1316
-  %126 = slice %125, 0 : i8 loc "rom_param_shapes.sv" 1314..1320
-  %127 = slice %125, 8 : i8 loc "rom_param_shapes.sv" 1314..1320
-  %128 = slice %125, 16 : i8 loc "rom_param_shapes.sv" 1314..1320
-  %129 = slice %125, 24 : i8 loc "rom_param_shapes.sv" 1314..1320
-  %130 = slice %5, 0 : i1 loc "rom_param_shapes.sv" 1314..1320
-  %131 = mux %130, %127, %126 : i8 loc "rom_param_shapes.sv" 1314..1320
-  %132 = mux %130, %129, %128 : i8 loc "rom_param_shapes.sv" 1314..1320
-  %133 = slice %5, 1 : i1 loc "rom_param_shapes.sv" 1314..1320
-  %134 = mux %133, %132, %131 : i8 loc "rom_param_shapes.sv" 1314..1320
-  %135 = sext %134 : i12 loc "rom_param_shapes.sv" 1314..1320
+  %111 = const 0x0 : i2 loc "rom_param_shapes.sv" 1293..1298
+  %112 = icmp eq %110, %111 : i1 loc "rom_param_shapes.sv" 1293..1298
+  %113 = sext %112 : i8 loc "rom_param_shapes.sv" 1293..1298
+  %114 = and %113, %104 : i8 loc "rom_param_shapes.sv" 1293..1298
+  %115 = const 0x1 : i2 loc "rom_param_shapes.sv" 1293..1298
+  %116 = icmp eq %110, %115 : i1 loc "rom_param_shapes.sv" 1293..1298
+  %117 = sext %116 : i8 loc "rom_param_shapes.sv" 1293..1298
+  %118 = and %117, %105 : i8 loc "rom_param_shapes.sv" 1293..1298
+  %119 = const 0x2 : i2 loc "rom_param_shapes.sv" 1293..1298
+  %120 = icmp eq %110, %119 : i1 loc "rom_param_shapes.sv" 1293..1298
+  %121 = sext %120 : i8 loc "rom_param_shapes.sv" 1293..1298
+  %122 = and %121, %106 : i8 loc "rom_param_shapes.sv" 1293..1298
+  %123 = const 0x3 : i2 loc "rom_param_shapes.sv" 1293..1298
+  %124 = icmp eq %110, %123 : i1 loc "rom_param_shapes.sv" 1293..1298
+  %125 = sext %124 : i8 loc "rom_param_shapes.sv" 1293..1298
+  %126 = and %125, %107 : i8 loc "rom_param_shapes.sv" 1293..1298
+  %127 = or %114, %118, %122, %126 : i8 loc "rom_param_shapes.sv" 1293..1298
+  %128 = zext %4 : i34 loc "rom_param_shapes.sv" 1293..1298
+  %129 = const 0x3 : i34 loc "rom_param_shapes.sv" 1293..1298
+  %130 = icmp sle %128, %129 : i1 loc "rom_param_shapes.sv" 1293..1298
+  %131 = dontcare : i8 loc "rom_param_shapes.sv" 1293..1298
+  %132 = mux %130, %127, %131 : i8 loc "rom_param_shapes.sv" 1293..1298
+  %133 = const 0xff : i8 loc "rom_param_shapes.sv" 1314..1316
+  %134 = const 0x2 : i8 loc "rom_param_shapes.sv" 1314..1316
+  %135 = const 0xfd : i8 loc "rom_param_shapes.sv" 1314..1316
+  %136 = const 0x4 : i8 loc "rom_param_shapes.sv" 1314..1316
+  %137 = concat %136, %135, %134, %133 : i32 loc "rom_param_shapes.sv" 1314..1316
+  %138 = slice %137, 0 : i8 loc "rom_param_shapes.sv" 1314..1320
+  %139 = slice %137, 8 : i8 loc "rom_param_shapes.sv" 1314..1320
+  %140 = slice %137, 16 : i8 loc "rom_param_shapes.sv" 1314..1320
+  %141 = slice %137, 24 : i8 loc "rom_param_shapes.sv" 1314..1320
+  %142 = const 0x0 : i2 loc "rom_param_shapes.sv" 1314..1320
+  %143 = icmp eq %5, %142 : i1 loc "rom_param_shapes.sv" 1314..1320
+  %144 = sext %143 : i8 loc "rom_param_shapes.sv" 1314..1320
+  %145 = and %144, %138 : i8 loc "rom_param_shapes.sv" 1314..1320
+  %146 = const 0x1 : i2 loc "rom_param_shapes.sv" 1314..1320
+  %147 = icmp eq %5, %146 : i1 loc "rom_param_shapes.sv" 1314..1320
+  %148 = sext %147 : i8 loc "rom_param_shapes.sv" 1314..1320
+  %149 = and %148, %139 : i8 loc "rom_param_shapes.sv" 1314..1320
+  %150 = const 0x2 : i2 loc "rom_param_shapes.sv" 1314..1320
+  %151 = icmp eq %5, %150 : i1 loc "rom_param_shapes.sv" 1314..1320
+  %152 = sext %151 : i8 loc "rom_param_shapes.sv" 1314..1320
+  %153 = and %152, %140 : i8 loc "rom_param_shapes.sv" 1314..1320
+  %154 = const 0x3 : i2 loc "rom_param_shapes.sv" 1314..1320
+  %155 = icmp eq %5, %154 : i1 loc "rom_param_shapes.sv" 1314..1320
+  %156 = sext %155 : i8 loc "rom_param_shapes.sv" 1314..1320
+  %157 = and %156, %141 : i8 loc "rom_param_shapes.sv" 1314..1320
+  %158 = or %145, %149, %153, %157 : i8 loc "rom_param_shapes.sv" 1314..1320
+  %159 = sext %158 : i12 loc "rom_param_shapes.sv" 1314..1320
   output "sa" %29 loc "rom_param_shapes.sv" 558..560
   output "sb" %53 loc "rom_param_shapes.sv" 592..594
   output "t2" %78 loc "rom_param_shapes.sv" 626..628
   output "xv" %98 loc "rom_param_shapes.sv" 660..662
-  output "dv" %120 loc "rom_param_shapes.sv" 694..696
-  output "gv" %135 loc "rom_param_shapes.sv" 729..731
+  output "dv" %132 loc "rom_param_shapes.sv" 694..696
+  output "gv" %159 loc "rom_param_shapes.sv" 729..731
 }

@@ -1149,6 +1149,64 @@ fn mux4() {
     };
     case(&mux4_circuit(), &today, &best, None);
     assert!(3 * area_of("mux2_1") > best.area);
+    // Three and-or-invert cells of two terms tie with the mux4 cell on area (3 x 7.5072 =
+    // 22.5216 um2) and need the inverted selects and three cells, so the mux4 cell is the best.
+    assert_eq!(3 * area_of("a22oi_1"), best.area);
+}
+
+/// The decoded form of a four-way multiplexer: inputs `[k0, k1, k2, k3, x0, x1, x2, x3]`, output
+/// `k0 x0 | k1 x1 | k2 x2 | k3 x3`. Eight inputs, so no table is simulated here. With `pairs` the
+/// OR is a balanced tree of the pairs `(t0 | t1) | (t2 | t3)`, else a chain `((t0 | t1) | t2) | t3`.
+fn decoded_mux4_ir(pairs: bool) -> (BitIr, BModuleId) {
+    let mut ir = BitIr::new();
+    let m = ir.add_module("top");
+    let i: Vec<Lit> = (0..8).map(|k| ir.add_input(m, "i", k).unwrap()).collect();
+    let t: Vec<Lit> = (0..4).map(|k| and(&mut ir, m, i[k], i[4 + k])).collect();
+    let out = if pairs {
+        let lo = or(&mut ir, m, t[0], t[1]);
+        let hi = or(&mut ir, m, t[2], t[3]);
+        or(&mut ir, m, lo, hi)
+    } else {
+        let a = or(&mut ir, m, t[0], t[1]);
+        let b = or(&mut ir, m, a, t[2]);
+        or(&mut ir, m, b, t[3])
+    };
+    ir.add_output(m, "o", 0, out).unwrap();
+    (ir, m)
+}
+
+fn cells_of_decoded(pairs: bool) -> (Vec<String>, u64) {
+    let (ir, m) = decoded_mux4_ir(pairs);
+    let libs = libs();
+    let c = cover_of(&ir, m, match_lib());
+    let mut cells: Vec<String> = c.gates.iter().map(|g| short(libs, g.cell)).collect();
+    cells.sort();
+    (cells, e4(c.area))
+}
+
+#[test]
+fn a_decoded_mux4_costs_less_than_a_mux4() {
+    // With the four decoded selects as nodes there is no mux4 cell to match: the cover takes
+    // and-or-invert cells. The best known cover is one a222oi_1 for three terms, one nand2_1
+    // for the fourth and one nand2_1 to join them: 17.52 um2 against the 22.52 um2 of mux4_2,
+    // with the decode of the two select bits (four AND gates) shared by every multiplexer of a
+    // memory. Three a22oi_1 trees of mux2 only tie with mux4_2 (3 x 7.5072 = 22.5216), which is
+    // why the cover keeps the mux4 cell on a binary select tree and only a decode in the AIG
+    // lets it go below.
+    let best = area_of("a222oi_1") + 2 * area_of("nand2_1");
+    assert!(best < area_of("mux4_2"));
+    assert_eq!(3 * area_of("a22oi_1"), area_of("mux4_2"));
+    // The chain of ORs has the three-term group in it: the cover finds the best known cover.
+    let (cells, area) = cells_of_decoded(false);
+    assert_eq!(cells, ["a222oi_1", "nand2_1", "nand2_1"]);
+    assert_eq!(area, best);
+    // The balanced tree of pairs has no node that holds three terms, and the cover has no
+    // choice of another association (the AIG is the one it gets): a221o_1 over an a22o_1,
+    // 18.77 um2, 1.25 um2 above the best known. Still far below the mux4 cell.
+    let (cells, area) = cells_of_decoded(true);
+    assert_eq!(cells, ["a221o_1", "a22o_1"]);
+    assert_eq!(area, area_of("a221o_1") + area_of("a22o_1"));
+    assert!(area > best && area < area_of("mux4_2"));
 }
 
 #[test]
