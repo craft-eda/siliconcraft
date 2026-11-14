@@ -229,10 +229,20 @@ impl Workspace {
         serde_json::to_string(&self.0).map_err(|error| format!("workspace JSON encode: {error}"))
     }
 
-    /// A bad file stays with its caller. The caller can display this error and offer Reset.
+    /// A bad file stays with its caller. The caller can display this error and offer Reset. A left
+    /// dock with the Hierarchy tab at the old default width takes the new one.
     /// # Errors
     /// Returns a descriptive error for malformed, oversized, or invalid workspace data.
     pub fn from_json(source: &str) -> Result<Self, String> {
+        Self::from_json_with(source, true)
+    }
+
+    /// [`Workspace::from_json`]; the old default width of the left dock is widened only with
+    /// `widen_old` (a workspace saved before the default changed), so a width the user set to that
+    /// value later is kept.
+    /// # Errors
+    /// Returns a descriptive error for malformed, oversized, or invalid workspace data.
+    pub fn from_json_with(source: &str, widen_old: bool) -> Result<Self, String> {
         if source.len() > 1_048_576 {
             return Err("workspace JSON exceeds 1 MiB".into());
         }
@@ -250,7 +260,7 @@ impl Workspace {
             .map_err(|error| format!("workspace JSON encode: {error}"))?;
         check_roundtrip_fields(&value, &encoded, "workspace")?;
         let mut workspace = Self(raw);
-        workspace.migrate_hierarchy();
+        workspace.migrate_hierarchy(widen_old);
         workspace.join_new_panels();
         workspace.validate()?;
         Ok(workspace)
@@ -262,11 +272,13 @@ impl Workspace {
     /// group, column and dock are removed. It joins the left dock in front of its first column
     /// when the workspace has one, else a new left dock is made. A tab the user put anywhere else
     /// (a tab group, a stack, a floating window, a non-iconic column) stays where it is.
-    fn migrate_hierarchy(&mut self) {
+    fn migrate_hierarchy(&mut self, widen_old: bool) {
         let Some(mut root) = self.0.layout.root.take() else {
             return;
         };
-        widen_old_default(&mut root);
+        if widen_old {
+            widen_old_default(&mut root);
+        }
         if take_from_rail(&mut root) {
             root = drop_empty_docks(root);
             if !join_start_dock(&mut root) {
