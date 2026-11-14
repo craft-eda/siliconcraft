@@ -23,6 +23,14 @@ pub(crate) enum Kit {
 }
 
 impl Kit {
+    /// The name of the kit in the manifests and the overlay.
+    pub(crate) fn id(self) -> &'static str {
+        match self {
+            Kit::Sky130 => "sky130",
+            Kit::Asap7 => "asap7",
+        }
+    }
+
     /// The target of a synthesis sweep.
     pub(crate) fn target(self) -> &'static str {
         match self {

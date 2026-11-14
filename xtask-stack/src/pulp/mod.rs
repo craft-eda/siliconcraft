@@ -104,8 +104,10 @@ pub enum Action {
     /// write a result file (tracking only). Needs `nix develop .#synth`.
     Synth {
         /// The corpus. With `rtl-bench` the libraries and macro views come from its manifest as
-        /// for `elaborate`, a variant without a clock period reads an empty constraint file (the
-        /// row says so), and the timing steps and `--equiv` do not apply.
+        /// for `elaborate`, a variant reads the constraint files the package lists for it, the
+        /// Tcl scripts first, with the Tcl variables of its kit (the row names the files), and
+        /// one without files reads an empty constraint file (the row says so). The timing steps
+        /// and `--equiv` do not apply.
         #[arg(long, value_enum, default_value_t = Corpus::Pulp)]
         corpus: Corpus,
         /// A variant (`design.variant`); repeatable. All of the manifest when none is given.

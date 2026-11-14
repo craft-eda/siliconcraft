@@ -1143,6 +1143,8 @@ mod tests {
             sky130_period_ps: None,
             asap7_period_ps: None,
             period_source: None,
+            sdc: Vec::new(),
+            sdc_variables: Vec::new(),
         }
     }
 

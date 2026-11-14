@@ -32,7 +32,39 @@ pub(crate) struct Overlay {
     pub define: Vec<OverlayDefine>,
     #[serde(default, rename = "macro")]
     pub macros: Vec<OverlayMacro>,
+    #[serde(default)]
+    pub tcl: Vec<OverlayTcl>,
 }
+
+/// A Tcl variable that the constraint files of one variant read and do not set.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct OverlayTcl {
+    pub variant: String,
+    pub name: String,
+    /// The value, as text. Empty: the empty string.
+    #[serde(default)]
+    pub value: String,
+    /// The kit the value is for (`sky130` or `asap7`); absent: every kit.
+    pub kit: Option<String>,
+    pub reason: String,
+    /// The release of the package that makes the row redundant, when one will.
+    pub redundant_in: Option<String>,
+}
+
+/// A Tcl variable the flow sets before it reads the constraint files of a variant.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SdcVariable {
+    pub name: String,
+    pub value: String,
+    /// The kit the value is for; absent: every kit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kit: Option<String>,
+}
+
+/// The kits a Tcl variable of the overlay can be for.
+const OVERLAY_KITS: [&str; 2] = ["sky130", "asap7"];
 
 /// A define of the analysis of one variant.
 #[derive(Debug, Deserialize)]
@@ -124,6 +156,32 @@ impl Overlay {
                 );
             }
         }
+        let mut seen = BTreeSet::new();
+        for t in &o.tcl {
+            let what = format!("Tcl variable {} of {}", t.name, t.variant);
+            if t.reason.trim().is_empty() {
+                bail!("rtl-bench-overlay.toml: {what} has no reason");
+            }
+            if t.redundant_in
+                .as_deref()
+                .is_some_and(|r| r.trim().is_empty())
+            {
+                bail!("rtl-bench-overlay.toml: {what} has an empty redundant_in");
+            }
+            if let Some(k) = t.kit.as_deref()
+                && !OVERLAY_KITS.contains(&k)
+            {
+                bail!("rtl-bench-overlay.toml: {what} is for the kit `{k}`, not sky130 or asap7");
+            }
+            if !seen.insert((t.variant.as_str(), t.name.as_str(), t.kit.as_deref())) {
+                bail!("rtl-bench-overlay.toml: {what} is listed twice");
+            }
+            if o.tcl.iter().any(|u| {
+                u.variant == t.variant && u.name == t.name && u.kit.is_some() != t.kit.is_some()
+            }) {
+                bail!("rtl-bench-overlay.toml: {what} is given for every kit and for one kit");
+            }
+        }
         Ok(o)
     }
 
@@ -164,6 +222,21 @@ impl Overlay {
                 module: m.module.clone(),
                 model: None,
                 reason: Some(m.reason.clone()),
+            });
+        }
+        for t in &self.tcl {
+            let i = find(variants, &t.variant)?;
+            if variants[i].sdc.is_empty() {
+                bail!(
+                    "rtl-bench-overlay.toml: {} has no constraint files, so it reads no Tcl variable {}",
+                    t.variant,
+                    t.name
+                );
+            }
+            variants[i].sdc_variables.push(SdcVariable {
+                name: t.name.clone(),
+                value: t.value.clone(),
+                kit: t.kit.clone(),
             });
         }
         Ok(())
@@ -290,9 +363,42 @@ pub(crate) struct Variant {
     /// Where the periods come from; present exactly when one is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub period_source: Option<String>,
+    /// The constraint files of the package, relative to its root, in the order it lists them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sdc: Vec<String>,
+    /// The Tcl variables the constraint files read and do not set
+    /// (`bench/corpus/rtl-bench-overlay.toml`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sdc_variables: Vec<SdcVariable>,
 }
 
 impl Variant {
+    /// The constraint files of the flow in the order they are read: the Tcl scripts first, in the
+    /// order of the package, then the SDC files in the order of the package. A Tcl script of the
+    /// package sets the variables its SDC files use.
+    pub(crate) fn sdc_files(&self, pkg: &Path) -> Vec<PathBuf> {
+        let tcl = |f: &&String| {
+            Path::new(f.as_str())
+                .extension()
+                .is_some_and(|e| e == "tcl")
+        };
+        self.sdc
+            .iter()
+            .filter(tcl)
+            .chain(self.sdc.iter().filter(|f| !tcl(f)))
+            .map(|f| filelist::join_clean(pkg, f))
+            .collect()
+    }
+
+    /// The Tcl variables of the flow for `kit` (`sky130` or `asap7`), in the order of the file.
+    pub(crate) fn sdc_variables_for(&self, kit: &str) -> Vec<(String, String)> {
+        self.sdc_variables
+            .iter()
+            .filter(|v| v.kit.as_deref().is_none_or(|k| k == kit))
+            .map(|v| (v.name.clone(), v.value.clone()))
+            .collect()
+    }
+
     /// The directory of the design in the package `pkg`.
     pub(crate) fn design_dir(&self, pkg: &Path) -> PathBuf {
         pkg.join("designs").join(&self.design)
@@ -350,6 +456,9 @@ impl Manifest {
             if v.sky130_period_ps == Some(0) || v.asap7_period_ps == Some(0) {
                 bail!("variant {}: a period is 0", v.id);
             }
+            if !v.sdc_variables.is_empty() && v.sdc.is_empty() {
+                bail!("variant {}: Tcl variables without constraint files", v.id);
+            }
         }
         Ok(m)
     }
@@ -362,8 +471,11 @@ impl Manifest {
              # Generated by `cargo xtask bench corpus manifest --corpus rtl-bench` from the package;\n\
              # do not edit. Paths are relative to the package root; the lines of the file list are\n\
              # relative to `designs/<design>/`. `single_unit`, `slang_flags` and `parameters` come\n\
-             # from `designs/<design>/design.toml`, the rest from `MANIFEST.toml`. The periods and\n\
-             # their source come from bench/corpus/rtl-bench-periods.toml, and the rows of\n             # bench/corpus/rtl-bench-overlay.toml (defines, macros without a `model`) are added; none\n             # of them is in the package.\n\n{body}"
+             # from `designs/<design>/design.toml`, the rest from `MANIFEST.toml` (`sdc` is its\n\
+             # `constraints`, in its order). The periods and their source come from\n\
+             # bench/corpus/rtl-bench-periods.toml, and the rows of bench/corpus/rtl-bench-overlay.toml\n\
+             # (defines, macros without a `model`, `sdc_variables`) are added; none of them is in the\n\
+             # package.\n\n{body}"
         ))
     }
 }
@@ -395,6 +507,8 @@ struct PackageVariant {
     clocks: Vec<Clock>,
     #[serde(default)]
     resets: Vec<String>,
+    #[serde(default)]
+    constraints: Vec<String>,
 }
 
 /// `designs/<design>/design.toml`, the fields that `MANIFEST.toml` lacks.
@@ -425,6 +539,19 @@ fn parameter_text(design: &str, key: &str, v: &toml::Value) -> Result<String> {
         toml::Value::Integer(i) => Ok(i.to_string()),
         other => bail!("{design}: parameter {key} is {other}, not a string or an integer"),
     }
+}
+
+/// The variant `id` of the checked-in manifest under `root`.
+///
+/// # Errors
+/// The manifest cannot be read or has no such variant.
+pub(crate) fn variant_of(root: &Path, id: &str) -> Result<Variant> {
+    let manifest = super::set::Corpus::RtlBench.manifest();
+    let m = Manifest::parse(&super::elaborate::read(&root.join(&manifest))?)?;
+    m.variant
+        .into_iter()
+        .find(|v| v.id == id)
+        .with_context(|| format!("{id} is not in {manifest}"))
 }
 
 /// The manifest of the package at `pkg`.
@@ -478,6 +605,8 @@ pub(crate) fn generate(pkg: &Path) -> Result<Manifest> {
             sky130_period_ps: p.and_then(|e| e.sky130_period_ps),
             asap7_period_ps: p.and_then(|e| e.asap7_period_ps),
             period_source: p.map(|e| e.source.clone()),
+            sdc: v.constraints,
+            sdc_variables: Vec::new(),
         });
     }
     overlay.apply(&mut variants)?;
@@ -557,6 +686,8 @@ mod tests {
             sky130_period_ps: None,
             asap7_period_ps: None,
             period_source: None,
+            sdc: Vec::new(),
+            sdc_variables: Vec::new(),
         }
     }
 
@@ -727,5 +858,172 @@ mod tests {
         assert!(ot.single_unit);
         let boom = m.variant.iter().find(|v| v.id == "boom.smallv3").unwrap();
         assert_eq!(boom.slang_flags, ["--timescale=1ns/1ps"]);
+    }
+
+    #[test]
+    fn the_overlay_adds_tcl_variables_and_checks_its_rows() {
+        let t = "[[tcl]]\nvariant = \"a.v\"\nname = \"X\"\nvalue = \"1\"\nreason = \"r\"\n\
+                 [[tcl]]\nvariant = \"a.v\"\nname = \"Y\"\nkit = \"sky130\"\nreason = \"r\"\n";
+        let o = Overlay::parse(t).unwrap();
+        let mut with = variant("a.v");
+        with.sdc = vec!["designs/a/c.sdc".into()];
+        let mut vs = vec![with];
+        o.apply(&mut vs).unwrap();
+        assert_eq!(
+            vs[0].sdc_variables,
+            [
+                SdcVariable {
+                    name: "X".into(),
+                    value: "1".into(),
+                    kit: None
+                },
+                SdcVariable {
+                    name: "Y".into(),
+                    value: String::new(),
+                    kit: Some("sky130".into())
+                }
+            ]
+        );
+        // A variant with no constraint file reads no variable.
+        let e = o.apply(&mut [variant("a.v")]).unwrap_err().to_string();
+        assert_eq!(
+            e,
+            "rtl-bench-overlay.toml: a.v has no constraint files, so it reads no Tcl variable X"
+        );
+        let msg = |t: &str| Overlay::parse(t).unwrap_err().to_string();
+        assert_eq!(
+            msg(&t.replace("reason = \"r\"", "reason = \" \"")),
+            "rtl-bench-overlay.toml: Tcl variable X of a.v has no reason"
+        );
+        assert_eq!(
+            msg(&t.replace("sky130", "gf180")),
+            "rtl-bench-overlay.toml: Tcl variable Y of a.v is for the kit `gf180`, not sky130 or asap7"
+        );
+        assert_eq!(
+            msg(&format!("{t}{t}")),
+            "rtl-bench-overlay.toml: Tcl variable X of a.v is listed twice"
+        );
+        let both = format!("{t}[[tcl]]\nvariant = \"a.v\"\nname = \"Y\"\nreason = \"r\"\n");
+        assert_eq!(
+            msg(&both),
+            "rtl-bench-overlay.toml: Tcl variable Y of a.v is given for every kit and for one kit"
+        );
+        let e = Manifest::parse(
+            &Manifest {
+                variant: vec![{
+                    let mut v = variant("a.v");
+                    v.sdc_variables = vec![SdcVariable {
+                        name: "X".into(),
+                        value: "1".into(),
+                        kit: None,
+                    }];
+                    v
+                }],
+            }
+            .text()
+            .unwrap(),
+        )
+        .unwrap_err();
+        assert_eq!(
+            e.to_string(),
+            "variant a.v: Tcl variables without constraint files"
+        );
+    }
+
+    #[test]
+    fn the_flow_reads_the_tcl_scripts_before_the_sdc_files_and_the_variables_of_its_kit() {
+        let mut v = variant("a.v");
+        v.sdc = vec![
+            "designs/a/x.sdc".into(),
+            "designs/a/setup.tcl".into(),
+            "designs/a/y.sdc".into(),
+            "designs/a/more.tcl".into(),
+        ];
+        let pkg = Path::new("/pkg");
+        assert_eq!(
+            v.sdc_files(pkg),
+            [
+                "/pkg/designs/a/setup.tcl",
+                "/pkg/designs/a/more.tcl",
+                "/pkg/designs/a/x.sdc",
+                "/pkg/designs/a/y.sdc"
+            ]
+            .map(PathBuf::from)
+        );
+        let var = |n: &str, val: &str, kit: Option<&str>| SdcVariable {
+            name: n.into(),
+            value: val.into(),
+            kit: kit.map(str::to_owned),
+        };
+        v.sdc_variables = vec![
+            var("A", "1", None),
+            var("B", "sky", Some("sky130")),
+            var("B", "asap", Some("asap7")),
+        ];
+        let pair = |a: &str, b: &str| (a.to_owned(), b.to_owned());
+        assert_eq!(
+            v.sdc_variables_for("sky130"),
+            [pair("A", "1"), pair("B", "sky")]
+        );
+        assert_eq!(
+            v.sdc_variables_for("asap7"),
+            [pair("A", "1"), pair("B", "asap")]
+        );
+    }
+
+    #[test]
+    fn earl_grey_reads_its_setup_script_and_sdc_with_the_variables_of_its_kit() {
+        let path = crate::xtask_dir()
+            .join("..")
+            .join("bench/corpus/rtl-bench.toml");
+        let m = Manifest::parse(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let ot = m
+            .variant
+            .iter()
+            .find(|v| v.id == "opentitan.earlgrey")
+            .unwrap();
+        assert_eq!(
+            ot.sdc,
+            [
+                "designs/opentitan/constraints/chip_earlgrey_asic.sdc",
+                "designs/opentitan/constraints/ot.sdc_setup.tcl"
+            ]
+        );
+        assert_eq!(
+            (ot.sky130_period_ps, ot.asap7_period_ps),
+            (Some(10000), Some(10000))
+        );
+        let names = |kit| -> Vec<String> {
+            ot.sdc_variables_for(kit)
+                .into_iter()
+                .map(|(n, _)| n)
+                .collect()
+        };
+        let common = [
+            "synopsys_program_name",
+            "IS_CDC_RUN",
+            "FOUNDRY_ROOT",
+            "spec_constr",
+        ];
+        let pads = [
+            "DRIVING_PAD",
+            "DRIVING_PAD_PIN",
+            "LOAD_PAD_LIB",
+            "LOAD_PAD",
+            "LOAD_PAD_PIN",
+        ];
+        assert_eq!(
+            names("sky130"),
+            [common.as_slice(), pads.as_slice()].concat()
+        );
+        // ASAP7 has no stand-in pad cells yet: the reader reports them as undefined.
+        assert_eq!(names("asap7"), common);
+        // The other variants read no constraint file.
+        assert!(
+            m.variant
+                .iter()
+                .filter(|v| v.id != "opentitan.earlgrey")
+                .all(|v| v.sdc.is_empty() && v.sdc_variables.is_empty())
+        );
     }
 }

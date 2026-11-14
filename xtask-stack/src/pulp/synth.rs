@@ -523,6 +523,10 @@ pub(crate) struct Row {
     pub clock_period_ps: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub period_source: Option<String>,
+    /// The constraint files of the package that the flow read, in the order it read them,
+    /// relative to the package root (rtl-bench only; empty: the flow read one empty file).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub constraint_files: Vec<String>,
 }
 
 impl Row {
@@ -769,11 +773,59 @@ struct EquivStep<'a> {
     black_boxes: Option<&'a serde_json::Value>,
 }
 
-/// The `[[step]]` texts after the front steps; `sdc` is the constraint file of the variant
-/// (`synth.map` requires the fact `constraints`). With `signoff`, `opt.buffer` writes its trial
-/// placement to `SIGNOFF_DIR/design.def`.
+/// What the step `constraints` (`io.read_sdc`) reads.
+struct Constraints {
+    /// The files, in the order they are read.
+    files: Vec<PathBuf>,
+    /// The Tcl variables set before the first file, in order.
+    variables: Vec<(String, String)>,
+}
+
+impl Constraints {
+    /// One file and no variable.
+    fn one(file: &Path) -> Constraints {
+        Constraints {
+            files: vec![file.to_path_buf()],
+            variables: Vec::new(),
+        }
+    }
+
+    /// The parameters of `io.read_sdc`.
+    fn params(&self) -> serde_json::Value {
+        let files: Vec<String> = self
+            .files
+            .iter()
+            .map(|f| f.to_string_lossy().into_owned())
+            .collect();
+        let mut params = serde_json::json!({ "files": files });
+        if !self.variables.is_empty() {
+            params["variables"] = self
+                .variables
+                .iter()
+                .map(|(name, value)| serde_json::json!({"name": name, "value": value}))
+                .collect();
+        }
+        params
+    }
+}
+
+/// [`back_steps_with`] for one constraint file.
+#[cfg(test)]
 fn back_steps(
     sdc: &Path,
+    equiv: Option<EquivStep<'_>>,
+    mode: Buffering,
+    signoff: bool,
+    delay_map: bool,
+) -> Result<String> {
+    back_steps_with(&Constraints::one(sdc), equiv, mode, signoff, delay_map)
+}
+
+/// The `[[step]]` texts after the front steps; `cons` are the constraint files of the variant
+/// (`synth.map` requires the fact `constraints`). With `signoff`, `opt.buffer` writes its trial
+/// placement to `SIGNOFF_DIR/design.def`.
+fn back_steps_with(
+    cons: &Constraints,
     equiv: Option<EquivStep<'_>>,
     mode: Buffering,
     signoff: bool,
@@ -791,7 +843,7 @@ fn back_steps(
         } else if command == "opt.buffer" && signoff {
             serde_json::json!({"def_out": format!("{SIGNOFF_DIR}/design.def")})
         } else if command == "io.read_sdc" {
-            serde_json::json!({"files": [sdc.to_string_lossy()]})
+            cons.params()
         } else {
             serde_json::json!({})
         };
@@ -1724,18 +1776,47 @@ fn pulp_job_and_sdc(
     Ok((job, sdc))
 }
 
+/// The constraint files of a variant of the rtl-bench package and the Tcl variables its files
+/// read, for the kit of the run. None when the package lists no file for the variant.
+fn rtl_bench_constraints(env: &Env, id: &str) -> Result<Option<(Constraints, Vec<String>)>> {
+    let mv = rtl_bench::variant_of(env.root, id)?;
+    if mv.sdc.is_empty() {
+        return Ok(None);
+    }
+    let pkg = Corpus::RtlBench.package()?;
+    let files = mv.sdc_files(&pkg);
+    let names = files
+        .iter()
+        .map(|f| {
+            f.strip_prefix(&pkg)
+                .unwrap_or(f)
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    let cons = Constraints {
+        files,
+        variables: mv.sdc_variables_for(env.o.kit.id()),
+    };
+    Ok(Some((cons, names)))
+}
+
 /// The inputs of a variant of the rtl-bench corpus, the way `elaborate` reads them: the job from
-/// the manifest, one library and one black box for each macro view, and an empty constraint
-/// file, because the corpus has no clock period yet.
+/// the manifest, one library and one black box for each macro view, and the constraint files of
+/// the package when it lists some for the variant (an empty one when it lists none).
 fn rtl_bench_inputs(
     env: &Env,
     v: &Variant,
     work: &Path,
-) -> Result<(crate::corpus::Job, PathBuf, FlowLibs)> {
+) -> Result<(crate::corpus::Job, Constraints, FlowLibs)> {
     let runner = crate::corpus::Runner::new()?;
     let (job, macros) = super::elaborate::rtl_bench_job(env.root, &v.id, true, &runner)?;
     let sdc = work.join("buffering.sdc");
     std::fs::write(&sdc, EMPTY_SDC)?;
+    let cons = match rtl_bench_constraints(env, &v.id)? {
+        Some((cons, _)) => cons,
+        None => Constraints::one(&sdc),
+    };
     let mut libs = FlowLibs {
         sclibs: env.sclibs.to_vec(),
         libertys: env.libertys.to_vec(),
@@ -1748,10 +1829,10 @@ fn rtl_bench_inputs(
     if !macros.black_boxes.is_empty() {
         libs.black_boxes = Some(serde_json::Value::Array(macros.black_boxes));
     }
-    Ok((job, sdc, libs))
+    Ok((job, cons, libs))
 }
 
-/// The constraint file of a variant that has no clock period.
+/// The constraint file of a variant that the package lists no constraint file for.
 const EMPTY_SDC: &str = "# no constraints: the corpus has no clock period for this variant yet\n";
 
 /// The variant of the rtl-bench manifest in the shape the sweep reads. The fields that only the
@@ -1802,10 +1883,10 @@ fn prepare(
     let sets = last_wins(sets);
     let work = env.logs.join(&v.id);
     std::fs::create_dir_all(work.join("out"))?;
-    let (job, sdc, libs) = match env.o.corpus {
+    let (job, cons, libs) = match env.o.corpus {
         Corpus::Pulp => {
             let (job, sdc) = pulp_job_and_sdc(env, v, sdc_period_ps, &work)?;
-            (job, sdc, flow_libs(env, &v.id, &work)?)
+            (job, Constraints::one(&sdc), flow_libs(env, &v.id, &work)?)
         }
         Corpus::RtlBench => rtl_bench_inputs(env, v, &work)?,
     };
@@ -1820,8 +1901,8 @@ fn prepare(
     let flow = flow_text_with(
         &job,
         &libs.sclibs,
-        &back_steps(
-            &sdc,
+        &back_steps_with(
+            &cons,
             equiv,
             env.o.buffering,
             env.o.signoff,
@@ -2064,6 +2145,14 @@ fn run_variant(env: &Env, v: &Variant) -> Row {
             }
         }
     };
+    let constraint_files = match env.o.corpus {
+        Corpus::Pulp => Vec::new(),
+        Corpus::RtlBench => rtl_bench_constraints(env, &v.id)
+            .ok()
+            .flatten()
+            .map(|c| c.1)
+            .unwrap_or_default(),
+    };
     let mut outputs = outputs;
     if let Some(o) = timing.as_ref().and_then(TimingRow::correlate_output) {
         outputs.insert("timing_correlate".to_owned(), o);
@@ -2112,11 +2201,15 @@ fn run_variant(env: &Env, v: &Variant) -> Row {
         clock_period_ps: period.as_ref().map(|p| p.ps),
         period_source: match (period, env.o.corpus) {
             (Some(p), _) => Some(p.source),
+            (None, Corpus::RtlBench) if !constraint_files.is_empty() => {
+                Some("the clocks of the constraint files of the package".to_owned())
+            }
             (None, Corpus::RtlBench) => {
                 Some("none: the flow read an empty constraint file".to_owned())
             }
             (None, Corpus::Pulp) => None,
         },
+        constraint_files,
     }
 }
 
@@ -2425,6 +2518,7 @@ mod tests {
             buffering: None,
             clock_period_ps: None,
             period_source: None,
+            constraint_files: Vec::new(),
         }
     }
 
@@ -3243,6 +3337,34 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             EMPTY_SDC.starts_with('#'),
             "an empty constraint file has only a comment"
         );
+    }
+
+    #[test]
+    fn the_constraints_step_reads_the_files_in_order_with_the_variables() {
+        let cons = Constraints {
+            files: vec![PathBuf::from("/s.tcl"), PathBuf::from("/c.sdc")],
+            variables: vec![
+                ("A".to_owned(), "1".to_owned()),
+                ("B".to_owned(), String::new()),
+            ],
+        };
+        assert_eq!(
+            cons.params(),
+            serde_json::json!({
+                "files": ["/s.tcl", "/c.sdc"],
+                "variables": [{"name": "A", "value": "1"}, {"name": "B", "value": ""}],
+            })
+        );
+        let text = back_steps_with(&cons, None, Buffering::Off, false, true).unwrap();
+        assert!(text.contains("files = [\"/s.tcl\", \"/c.sdc\"]"), "{text}");
+        assert!(text.contains("name = \"A\""), "{text}");
+        // One file and no variable is what the other flows write.
+        assert_eq!(
+            Constraints::one(Path::new("/c.sdc")).params(),
+            serde_json::json!({"files": ["/c.sdc"]})
+        );
+        let plain = back_steps(Path::new("/c.sdc"), None, Buffering::Off, false, true).unwrap();
+        assert!(!plain.contains("variables"), "{plain}");
     }
 
     #[test]

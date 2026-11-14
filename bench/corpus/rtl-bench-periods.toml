@@ -10,3 +10,9 @@
 # v0.1.0 sets no `period_ps` in any variant, so there are no rows; a variant without a row has no
 # period and the flows that need one stop with that reason. A published frequency of
 # `[[variant.clock.reference]]` (wally.rv64gc) is for another process and is not a period here.
+
+[[period]]
+variant = "opentitan.earlgrey"
+sky130_period_ps = 10000
+asap7_period_ps = 10000
+source = "upstream MAIN_TCK_TARGET_PERIOD (chip_earlgrey_asic.sdc:40), 100 MHz chosen for these PDKs; other clocks keep the upstream ratios"

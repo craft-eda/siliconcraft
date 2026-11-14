@@ -5,7 +5,9 @@
 #
 # `[[define]]`: a macro defined at analysis for one variant (a `rtl.read` define and a `-D` of the
 # reference run). `[[macro]]`: a module that the variant keeps as a macro and the package does not
-# list.
+# list. `[[tcl]]`: a Tcl variable that the constraint files of the variant read and do not set; the
+# flow sets it before it reads the files (`kit`: only for that kit, `sky130` or `asap7`). A kit
+# without a row for a variable the files read gets the diagnostic `SDC0007`.
 
 [[define]]
 variant = "blackparrot.unicore"
@@ -51,3 +53,66 @@ variant = "boom.smallv3"
 module = "GenericDigitalOutIOCell"
 reason = "IO pad cell model of the chipyard generated files; the package lists the memories only"
 redundant_in = "rtl-bench v0.1.1"
+
+[[tcl]]
+variant = "opentitan.earlgrey"
+name = "synopsys_program_name"
+value = "dc_shell"
+reason = """chip_earlgrey_asic.sdc:8, :326, :1385 and :1681 test it against one tool name alone; :238, :457 and :569 test it against three names, which select the stop-propagation senses. The value is one of the three, so the file reads the branches for a synthesis run and not the branch of the tool that is tested alone. The value is the file's own text."""
+redundant_in = "rtl-bench v0.1.1 (the Tcl variables of the variant)"
+
+[[tcl]]
+variant = "opentitan.earlgrey"
+name = "IS_CDC_RUN"
+value = "0"
+reason = "chip_earlgrey_asic.sdc:25, :283, :1638, :1649: 1 selects the constraints of a clock-domain-crossing run; this is a synthesis run, so the constraints for synthesis are read (the ideal networks, the driving cell and load, the size-only and dont-touch settings)"
+redundant_in = "rtl-bench v0.1.1 (the Tcl variables of the variant)"
+
+[[tcl]]
+variant = "opentitan.earlgrey"
+name = "FOUNDRY_ROOT"
+value = ""
+reason = "chip_earlgrey_asic.sdc:64 and :810: a non-empty value reads the constraints that name the pad cells of a foundry kit; with the empty value the file takes its generic branch, which names no pad cell"
+redundant_in = "rtl-bench v0.1.1 (the Tcl variables of the variant)"
+
+[[tcl]]
+variant = "opentitan.earlgrey"
+name = "spec_constr"
+value = "0"
+reason = "chip_earlgrey_asic.sdc:415 and the tests of 19 further places: 1 reads the I/O constraints that use variables of the interface specifications, 0 the branches that set their values in the file; the package sets none of those variables, so the second kind is read"
+redundant_in = "rtl-bench v0.1.1 (the Tcl variables of the variant)"
+
+[[tcl]]
+variant = "opentitan.earlgrey"
+name = "DRIVING_PAD"
+value = "sky130_fd_sc_hd__inv_1"
+kit = "sky130"
+reason = "chip_earlgrey_asic.sdc:1640 (set_driving_cell of all inputs): the library cell of the input pad. The package has no pad library for sky130, so the reference cell of the kit stands in, as in the other corpus flows (bench/reference/synth.toml, [library.sky130_hd.reference], cell)"
+
+[[tcl]]
+variant = "opentitan.earlgrey"
+name = "DRIVING_PAD_PIN"
+value = "Y"
+kit = "sky130"
+reason = "chip_earlgrey_asic.sdc:1640: the output pin of the stand-in cell (bench/reference/synth.toml, [library.sky130_hd.reference], output_pin)"
+
+[[tcl]]
+variant = "opentitan.earlgrey"
+name = "LOAD_PAD_LIB"
+value = "sky130_fd_sc_hd__tt_025C_1v80"
+kit = "sky130"
+reason = "chip_earlgrey_asic.sdc:1641 (set_load of all outputs): the library of the output pad cell; the library name of the sky130 kit (liberty of bench/reference/synth.toml, [library.sky130_hd])"
+
+[[tcl]]
+variant = "opentitan.earlgrey"
+name = "LOAD_PAD"
+value = "sky130_fd_sc_hd__inv_1"
+kit = "sky130"
+reason = "chip_earlgrey_asic.sdc:1641: the cell whose input capacitance is the output load; the stand-in cell of DRIVING_PAD"
+
+[[tcl]]
+variant = "opentitan.earlgrey"
+name = "LOAD_PAD_PIN"
+value = "A"
+kit = "sky130"
+reason = "chip_earlgrey_asic.sdc:1641: the input pin of the stand-in cell (bench/reference/synth.toml, [library.sky130_hd.reference], input_pin)"

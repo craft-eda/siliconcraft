@@ -1115,6 +1115,7 @@ fn empty_row(id: &str) -> OursRow {
         buffering: None,
         clock_period_ps: None,
         period_source: None,
+        constraint_files: Vec::new(),
     }
 }
 

@@ -720,6 +720,14 @@ digits = 0
 better = "none"
 
 [[metric]]
+key = "constraints.by_command.*"
+stage = "synth"
+label = "constraints: commands of the kind"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
 key = "constraints.ignored"
 stage = "synth"
 label = "constraints: ignored"
