@@ -44,7 +44,8 @@ pub(super) fn parse(name: &str) -> Result<u32, Diagnostic> {
 /// The node `name` of the hierarchy `h`.
 ///
 /// # Errors
-/// `APP1415` for a bad reference, `APP1416` for a node that is not there.
+/// `APP1415` for a bad reference, `APP1416` for a node that is not there, `APP1423` for no recorded
+/// hierarchy and `APP1424` for a record that is not a tree.
 pub(crate) fn check(h: &HierIndex, name: &str) -> Result<u32, Diagnostic> {
     let n = parse(name)?;
     if n >= h.len() {
@@ -136,8 +137,8 @@ fn entry(h: &HierIndex, state: &ColourState, n: u32, matched: Option<bool>) -> E
 /// `path` the nodes from the top to it.
 ///
 /// # Errors
-/// `APP1415` for a part that does not apply, a bad page or cursor; `APP1416` for no hierarchy or no
-/// such node.
+/// `APP1415` for a part that does not apply, a bad page or cursor; `APP1416` for no such node, `APP1423` for
+/// no recorded hierarchy and `APP1424` for a record that is not a tree.
 pub(super) fn object(
     ctx: &Ctx,
     snap: &sc_db::Snapshot,

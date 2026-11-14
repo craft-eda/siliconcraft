@@ -10,8 +10,9 @@
 //! base bin it touches, at most one per cell and bin of the cell, and half or less for each level above.
 //!
 //! Built in parallel by chunks of cells; the chunks are sorted and merged by (bin, node), so the
-//! pyramid is the same at any thread count. The serial part is the join of the sorted chunks by one
-//! stable sort and the merge of equal keys, a pass over the entries.
+//! pyramid is the same at any thread count. The sort and the merge of equal keys run in parallel (the merge on ranges cut where the key
+//! changes); the serial parts are the concatenation of the sorted parts and the pass that lays a
+//! level out as arrays, copies of the entries.
 
 #![allow(
     clippy::many_single_char_names,
@@ -53,14 +54,44 @@ pub struct Cover {
 
 type Raw = (u32, u32, u64);
 
-fn merge(mut raw: Vec<Raw>) -> Vec<Raw> {
-    sc_kernel::sort_by_key(&mut raw, |e| (e.0, e.1));
+/// Entries per task of the merge of equal keys.
+const MERGE_RANGE: usize = 64 * 1024;
+
+fn merge_sorted(raw: &[Raw]) -> Vec<Raw> {
     let mut out: Vec<Raw> = Vec::with_capacity(raw.len());
-    for e in raw {
+    for &e in raw {
         match out.last_mut() {
             Some(l) if l.0 == e.0 && l.1 == e.1 => l.2 += e.2,
             _ => out.push(e),
         }
+    }
+    out
+}
+
+/// Sorts by (bin, node) and adds the areas of equal keys. The sort is parallel; the merge runs
+/// on ranges of the sorted entries that are cut where the key changes, so no key is in two ranges
+/// and the ranges join in order: the result is the same at any thread count.
+fn merge(mut raw: Vec<Raw>) -> Vec<Raw> {
+    sc_kernel::sort_by_key(&mut raw, |e| (e.0, e.1));
+    let mut cuts: Vec<usize> = vec![0];
+    let mut at = MERGE_RANGE;
+    while at < raw.len() {
+        while at < raw.len() && raw[at - 1].0 == raw[at].0 && raw[at - 1].1 == raw[at].1 {
+            at += 1;
+        }
+        if at < raw.len() {
+            cuts.push(at);
+        }
+        at += MERGE_RANGE;
+    }
+    cuts.push(raw.len());
+    let ranges: Vec<(usize, usize)> = cuts.windows(2).map(|w| (w[0], w[1])).collect();
+    let parts = sc_kernel::map_range(ranges.len(), |i| {
+        merge_sorted(&raw[ranges[i].0..ranges[i].1])
+    });
+    let mut out: Vec<Raw> = Vec::with_capacity(parts.iter().map(Vec::len).sum());
+    for p in parts {
+        out.extend(p);
     }
     out
 }
@@ -137,13 +168,11 @@ impl Cover {
         levels.push(level_of(&merged));
         let mut w = BASE_BINS;
         for _ in 0..BASE_Z {
-            let up: Vec<Raw> = merged
-                .iter()
-                .map(|&(id, node, area)| {
-                    let (x, y) = (id % w, id / w);
-                    ((y / 2) * (w / 2) + x / 2, node, area)
-                })
-                .collect();
+            let up: Vec<Raw> = sc_kernel::map_range(merged.len(), |i| {
+                let (id, node, area) = merged[i];
+                let (x, y) = (id % w, id / w);
+                ((y / 2) * (w / 2) + x / 2, node, area)
+            });
             merged = merge(up);
             w /= 2;
             levels.push(level_of(&merged));
@@ -177,5 +206,41 @@ impl Cover {
     #[must_use]
     pub fn entries(&self) -> usize {
         self.levels.iter().map(|l| l.entries.len()).sum()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A list with many equal keys that straddle the cuts of the ranges (`MERGE_RANGE` entries
+    /// each) merges to what one serial pass gives, at one and at many threads.
+    #[test]
+    fn the_merge_of_equal_keys_is_the_serial_one_at_any_thread_count() {
+        let mut x: u64 = 0x9e37_79b9_7f4a_7c15;
+        let mut next = || {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x
+        };
+        let raw: Vec<Raw> = (0..3 * MERGE_RANGE + 12_345)
+            .map(|_| {
+                let r = next();
+                (
+                    (r % 60) as u32,
+                    ((r >> 20) % 50) as u32,
+                    (r >> 40) % 1000 + 1,
+                )
+            })
+            .collect();
+        let mut sorted = raw.clone();
+        sorted.sort_by_key(|e| (e.0, e.1));
+        let want = merge_sorted(&sorted);
+        assert!(want.len() <= 3000, "the fixture has many equal keys");
+        for threads in [1, 2, 8] {
+            let got = sc_kernel::pool::run_at(threads, || merge(raw.clone())).unwrap();
+            assert_eq!(got, want, "{threads} threads");
+        }
     }
 }
