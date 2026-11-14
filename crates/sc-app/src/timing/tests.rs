@@ -2409,7 +2409,7 @@ fn timing_slack_of_a_scope_is_the_endpoints_of_its_subtree() {
             &reg,
             "design.find",
             ctx,
-            json!({"kind": "hier_node", "name": "*", "fields": ["path"], "limit": 100}),
+            json!({"kind": "hier_node", "name": "*", "fields": ["path"], "limit": 50}),
         )
         .unwrap();
         o["items"]

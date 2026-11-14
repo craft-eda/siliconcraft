@@ -691,7 +691,7 @@ impl Command<Ctx> for FindCmd {
             ctree_example!("Page the nodes of a clock tree with their columns", "design.find", "{ kind = \"ctree_node\", under = \"ctree:0\", limit = 4, fields = [\"role\", \"pin\", \"level\"] }"),
         ] })
         .with_see_also(&["design.object"])
-        .with_diagnostics(&["APP1415", "APP1416", "APP1417", "APP1418", "APP1419", "APP1422"])
+        .with_diagnostics(&["APP1415", "APP1416", "APP1417", "APP1418", "APP1419", "APP1422", "APP1423", "APP1424"])
         .with_plain_strings(&["name", "after", "under", "fields", "rule", "layer", "owner"])
     }
 
@@ -1222,7 +1222,7 @@ impl Command<Ctx> for ObjectCmd {
             ctree_example!("Describe a clock tree node with its children and its path to the root", "design.object", "{ ref = \"ctree:0/1\", include = [\"children\", \"path\"] }"),
         ] })
         .with_see_also(&["design.find"])
-        .with_diagnostics(&["APP1415", "APP1416", "APP1418", "APP1419", "APP1422"])
+        .with_diagnostics(&["APP1415", "APP1416", "APP1418", "APP1419", "APP1422", "APP1423", "APP1424"])
         .with_plain_strings(&["ref"])
     }
 

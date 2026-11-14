@@ -487,7 +487,7 @@ params = { pin = "f0/D" }
             ),
         ]})
         .with_see_also(&["timing.paths", "timing.report"])
-        .with_diagnostics(&["TIM0702", "TIM0404"])
+        .with_diagnostics(&["TIM0702", "TIM0404", "APP1415", "APP1416", "APP1423", "APP1424"])
         .with_plain_strings(&["pin", "scope"])
         .with_phases(&["build", "update"])
         .with_serving(sc_api::command::Serving::WithTimer)

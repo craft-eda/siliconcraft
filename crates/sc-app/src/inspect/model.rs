@@ -435,6 +435,18 @@ pub const FIELDS: &[FieldDef] = &[
     ),
     f(
         Kind::HierNode,
+        "centre",
+        FieldType::Text,
+        "The area-weighted centre `x y` in DBU of the placed cells of the subtree; absent when none is placed.",
+    ),
+    f(
+        Kind::HierNode,
+        "more",
+        FieldType::Int,
+        "In a page of `design.find` with a name pattern: on the last match shown of a parent, how many more matches that parent has (ask for them with `under`).",
+    ),
+    f(
+        Kind::HierNode,
         "matched",
         FieldType::Bool,
         "In a page of `design.find` with a name pattern: `true` for a node that matches, `false` for an ancestor listed to keep the path to a match.",

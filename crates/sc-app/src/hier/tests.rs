@@ -26,7 +26,7 @@ use super::colour::{ColourState, Op};
 use super::index::{HierIndex, Sort};
 use crate::BuildId;
 use crate::Registry;
-use crate::codes::{INSPECT_INVALID, INSPECT_NOT_FOUND};
+use crate::codes::{HIER_NONE, INSPECT_INVALID, INSPECT_NOT_FOUND};
 
 fn master(name: &str, class: MasterClass, size: Point, area: Option<f64>, fp: u32) -> Master {
     Master {
@@ -293,6 +293,26 @@ fn a_page_is_bounded_and_a_bad_cursor_or_node_is_refused() {
         )
         .unwrap_err();
     assert_eq!(e.code(), &INSPECT_INVALID);
+    // A page of nodes is 50 rows at most, whatever the server allows elsewhere.
+    let e = f
+        .run(
+            "design.object",
+            json!({"ref": "hier:0", "include": "children", "limit": 51}),
+        )
+        .unwrap_err();
+    assert_eq!(e.code(), &INSPECT_INVALID);
+    assert!(e.message.contains("at most 50"), "{}", e.message);
+    let e = f
+        .run("design.find", json!({"kind": "hier_node", "limit": 51}))
+        .unwrap_err();
+    assert_eq!(e.code(), &INSPECT_INVALID);
+    assert!(
+        f.run(
+            "design.object",
+            json!({"ref": "hier:0", "include": "children", "limit": 50})
+        )
+        .is_ok()
+    );
     let e = f
         .run(
             "design.object",
@@ -383,23 +403,6 @@ fn the_filter_keeps_the_ancestors_flagged_and_pages_by_matches() {
         json!({"kind": "hier_node", "name": "*", "count": true}),
     );
     assert_eq!(r["count"], 6);
-    let p1 = find(
-        &mut f,
-        json!({"kind": "hier_node", "name": "G*", "limit": 1, "fields": ["matched"]}),
-    );
-    assert_eq!(
-        p1["items"].as_array().unwrap().len(),
-        2,
-        "top flagged, then the first match"
-    );
-    let next = p1["next"].as_str().unwrap().to_owned();
-    let p2 = find(
-        &mut f,
-        json!({"kind": "hier_node", "name": "G*", "limit": 1, "after": next, "fields": ["matched"]}),
-    );
-    let last = p2["items"].as_array().unwrap().last().unwrap();
-    assert_eq!(last["name"], "g[2]");
-    assert!(p2["next"].is_null());
     let r = find(
         &mut f,
         json!({"kind": "hier_node", "name": "*", "limit": 3}),
@@ -417,6 +420,84 @@ fn the_filter_keeps_the_ancestors_flagged_and_pages_by_matches() {
         .run(
             "design.find",
             json!({"kind": "hier_node", "name": "x", "match": "fuzzy"}),
+        )
+        .unwrap_err();
+    assert_eq!(e.code(), &INSPECT_INVALID);
+}
+
+#[test]
+fn matches_are_shown_a_few_per_parent_and_the_rest_by_parent_with_the_real_number() {
+    let mut f = fixture(12);
+    // Fifteen children of the top have the module C; the top itself and nobody else matches.
+    let all = f
+        .run(
+            "design.find",
+            json!({"kind": "hier_node", "name": "c", "fields": ["matched", "more"], "limit": 50}),
+        )
+        .unwrap();
+    let items = all["items"].as_array().unwrap();
+    let shown: Vec<&Value> = items
+        .iter()
+        .filter(|i| field(i, "matched") == Some("true"))
+        .collect();
+    assert_eq!(
+        shown.len(),
+        super::index::GROUP_FIRST,
+        "the first of the parent"
+    );
+    assert_eq!(
+        items.len(),
+        shown.len() + 1,
+        "and the top as the ancestor, flagged"
+    );
+    assert_eq!(
+        field(shown.last().unwrap(), "more"),
+        Some("5"),
+        "the real number of the rest"
+    );
+    assert!(
+        shown[..shown.len() - 1]
+            .iter()
+            .all(|i| field(i, "more").is_none())
+    );
+    let count = f
+        .run(
+            "design.find",
+            json!({"kind": "hier_node", "name": "c", "count": true}),
+        )
+        .unwrap();
+    assert_eq!(count["count"], 15);
+    // The rest of that parent, a page at a time (here one), after the last shown, with no ancestors.
+    let last_ref = shown.last().unwrap()["ref"].as_str().unwrap().to_owned();
+    let rest = f
+        .run(
+            "design.find",
+            json!({"kind": "hier_node", "name": "c", "under": "hier:0", "after": last_ref, "fields": ["more", "matched"]}),
+        )
+        .unwrap();
+    let r = rest["items"].as_array().unwrap();
+    assert_eq!(r.len(), 5);
+    assert!(
+        r.iter()
+            .all(|i| field(i, "matched") == Some("true") && field(i, "more").is_none())
+    );
+    // Pages of 2 under the parent say how many are left.
+    let two = f
+        .run(
+            "design.find",
+            json!({"kind": "hier_node", "name": "c", "under": "hier:0", "after": last_ref, "limit": 2, "fields": ["more"]}),
+        )
+        .unwrap();
+    assert_eq!(
+        field(two["items"].as_array().unwrap().last().unwrap(), "more"),
+        Some("3")
+    );
+    assert!(two["next"].is_string());
+    // `under` goes with a pattern.
+    let e = f
+        .run(
+            "design.find",
+            json!({"kind": "hier_node", "under": "hier:0"}),
         )
         .unwrap_err();
     assert_eq!(e.code(), &INSPECT_INVALID);
@@ -451,7 +532,7 @@ fn a_design_without_a_recorded_hierarchy_says_so() {
     let e = f
         .run("design.object", json!({"ref": "hier:0"}))
         .unwrap_err();
-    assert_eq!(e.code(), &INSPECT_NOT_FOUND);
+    assert_eq!(e.code(), &HIER_NONE);
     assert!(e.message.contains("design.flatten"), "{}", e.message);
     // The state of such a design is empty; a change of it is refused the same way.
     let v = f.run("view.colour", json!({})).unwrap();
@@ -464,7 +545,28 @@ fn a_design_without_a_recorded_hierarchy_says_so() {
     let e = f
         .run("view.colour", json!({"op": "clear_all"}))
         .unwrap_err();
-    assert_eq!(e.code(), &INSPECT_NOT_FOUND);
+    assert_eq!(e.code(), &HIER_NONE);
+    let e = f
+        .run("design.find", json!({"kind": "hier_node"}))
+        .unwrap_err();
+    assert_eq!(e.code(), &HIER_NONE);
+    let e = f
+        .run("view.select", json!({"op": "set", "nodes": [0]}))
+        .unwrap_err();
+    assert_eq!(e.code(), &HIER_NONE);
+    for cmd in [
+        "design.object",
+        "design.find",
+        "view.colour",
+        "view.select",
+        "timing.slack",
+    ] {
+        let m = f.reg.command(cmd).unwrap().meta();
+        assert!(
+            m.diagnostics.contains(&"APP1423") && m.diagnostics.contains(&"APP1424"),
+            "{cmd} lists the codes it raises"
+        );
+    }
 }
 
 fn slots(v: &Value) -> Vec<(u64, u64)> {
@@ -691,6 +793,16 @@ fn world() -> World {
     }
 }
 
+/// A world whose tile of level 0 is not a far one (it is two levels above the finest at most), so
+/// the tile is made from the cells.
+fn near_world() -> World {
+    World { zmax: 1, ..world() }
+}
+
+fn limits() -> sc_tiles::Limits {
+    sc_tiles::Limits::default()
+}
+
 #[test]
 fn a_tile_has_the_classes_of_the_cells_and_always_the_macros() {
     let f = fixture(0);
@@ -699,12 +811,12 @@ fn a_tile_has_the_classes_of_the_cells_and_always_the_macros() {
     let s = ColourState::default().apply(&h, Op::Set(alpha, 2)).unwrap();
     let classes = s.classes(&h);
     let id = TileId { z: 0, x: 0, y: 0 };
-    let blob = super::tile::tile(&h, &classes, &world(), id)
+    let blob = super::tile::tile(&h, &classes, &near_world(), id)
         .unwrap()
         .unwrap();
-    let t = sc_tiles::hier::decode(&blob, &sc_tiles::Limits::default()).unwrap();
+    let t = sc_tiles::hier::decode(&blob, &limits()).unwrap();
     assert!(t.bins.is_empty());
-    // alpha has 5 cells (4 cells and the macro), all of class 3.
+    // alpha has 5 cells (4 cells and the macro), all of hue 3.
     assert_eq!(t.cells.len(), 5);
     assert_eq!(
         t.cells
@@ -721,16 +833,56 @@ fn a_tile_has_the_classes_of_the_cells_and_always_the_macros() {
     // A tile away from every cell is empty.
     let far = TileId { z: 4, x: 15, y: 15 };
     assert!(
-        super::tile::tile(&h, &classes, &world(), far)
+        super::tile::tile(&h, &classes, &near_world(), far)
             .unwrap()
             .is_none()
     );
     // No colour and no selection: nothing at all.
     let none = ColourState::default().classes(&h);
     assert!(
-        super::tile::tile(&h, &none, &world(), id)
+        super::tile::tile(&h, &none, &near_world(), id)
             .unwrap()
             .is_none()
+    );
+}
+
+#[test]
+fn a_selection_keeps_the_hue_of_every_cell_and_marks_the_selected_ones() {
+    let f = fixture(0);
+    let h = f.index();
+    let (alpha, inner, beta) = (f.node("alpha"), f.node("alpha/inner"), f.node("beta"));
+    let mut s = ColourState::default().apply(&h, Op::Set(alpha, 2)).unwrap();
+    s = s.apply(&h, Op::Set(beta, 6)).unwrap();
+    s = s.select(&h, Some(&[inner]), false).unwrap();
+    let c = s.classes(&h);
+    let hue = |n: u32| c[n as usize] & sc_tiles::hier::HUE_MASK;
+    assert_eq!(hue(alpha), 3, "the hue stays under the selection");
+    assert_eq!(hue(inner), 3);
+    assert_eq!(hue(beta), 7);
+    assert_ne!(c[inner as usize] & sc_tiles::hier::SELECTED, 0);
+    assert_eq!(
+        c[alpha as usize] & sc_tiles::hier::SELECTED,
+        0,
+        "alpha is outside it"
+    );
+    assert_ne!(c[alpha as usize] & sc_tiles::hier::DIMMED, 0);
+    assert_ne!(c[beta as usize] & sc_tiles::hier::DIMMED, 0);
+    let id = TileId { z: 0, x: 0, y: 0 };
+    let blob = super::tile::tile(&h, &c, &near_world(), id)
+        .unwrap()
+        .unwrap();
+    let t = sc_tiles::hier::decode(&blob, &limits()).unwrap();
+    let sel: Vec<_> = t
+        .cells
+        .iter()
+        .filter(|x| x.class & sc_tiles::hier::SELECTED != 0)
+        .collect();
+    assert_eq!(sel.len(), 3, "the three cells of inner, with their hue");
+    assert!(sel.iter().all(|x| x.class & sc_tiles::hier::HUE_MASK == 3));
+    assert!(
+        t.cells
+            .iter()
+            .any(|x| x.class & sc_tiles::hier::DIMMED != 0 && x.class & 15 == 7)
     );
 }
 
@@ -743,10 +895,10 @@ fn a_dense_tile_gives_bins_owned_by_the_class_that_covers_most() {
     s = s.apply(&h, Op::Set(beta, 6)).unwrap();
     let classes = s.classes(&h);
     let id = TileId { z: 0, x: 0, y: 0 };
-    let blob = super::tile::tile_with(&h, &classes, &world(), id, 0)
+    let blob = super::tile::tile_with(&h, &classes, &near_world(), id, 0)
         .unwrap()
         .unwrap();
-    let t = sc_tiles::hier::decode(&blob, &sc_tiles::Limits::default()).unwrap();
+    let t = sc_tiles::hier::decode(&blob, &limits()).unwrap();
     assert!(!t.bins.is_empty());
     assert_eq!(t.bin, (1u32 << 20) / 256);
     let mut seen: Vec<u8> = t.bins.iter().map(|b| b.class).collect();
@@ -760,7 +912,6 @@ fn a_dense_tile_gives_bins_owned_by_the_class_that_covers_most() {
     // The macro stays a rectangle.
     assert_eq!(t.cells.len(), 1);
     assert!(t.cells[0].class & sc_tiles::hier::MACRO != 0);
-    // Every bin lies on the grid.
     assert!(
         t.bins
             .iter()
@@ -769,19 +920,113 @@ fn a_dense_tile_gives_bins_owned_by_the_class_that_covers_most() {
 }
 
 #[test]
-fn the_tile_bytes_do_not_depend_on_the_thread_count() {
+fn a_far_tile_from_the_coverage_pyramid_has_the_bins_of_the_cells_and_reads_no_cell() {
     let f = fixture(12);
     let h = f.index();
-    let s = ColourState::default().apply(&h, Op::Children(0)).unwrap();
+    let mut s = ColourState::default().apply(&h, Op::Children(0)).unwrap();
+    s = s.select(&h, Some(&[f.node("beta")]), false).unwrap();
     let classes = s.classes(&h);
     let id = TileId { z: 0, x: 0, y: 0 };
-    let one = sc_kernel::run_at(1, || super::tile::tile_with(&h, &classes, &world(), id, 0))
+    assert!(super::tile::is_far(&world(), 0) && !super::tile::is_far(&near_world(), 0));
+    let far = super::tile::tile(&h, &classes, &world(), id)
         .unwrap()
         .unwrap();
-    let many = sc_kernel::run_at(4, || super::tile::tile_with(&h, &classes, &world(), id, 0))
+    let near = super::tile::tile_with(&h, &classes, &near_world(), id, 0)
         .unwrap()
         .unwrap();
-    assert_eq!(one, many);
+    let (far, near) = (
+        sc_tiles::hier::decode(&far, &limits()).unwrap(),
+        sc_tiles::hier::decode(&near, &limits()).unwrap(),
+    );
+    let key = |t: &sc_tiles::hier::HierTile| -> Vec<([i32; 2], u8)> {
+        let mut v: Vec<_> = t.bins.iter().map(|b| (b.at, b.class)).collect();
+        v.sort_unstable();
+        v
+    };
+    assert!(!far.bins.is_empty());
+    assert_eq!(key(&far), key(&near), "the same owner in every bin");
+    for (a, b) in far.bins.iter().zip(&near.bins) {
+        assert!(a.cover.abs_diff(b.cover) <= 1, "{a:?} {b:?}");
+    }
+    // The pyramid holds whole bins of every level and the tile asked it, not the cells.
+    let cover = h.cover(&world()).unwrap().unwrap();
+    assert!(cover.entries() > 0);
+    let mut visited = 0usize;
+    cover.tile_bins(id, |_, _, e| visited += e.len());
+    assert!(visited <= cover.entries());
+    // The levels above the base give the same coverage in coarser bins: the areas add up.
+    let mut area = [0u64; 4];
+    for (z, a) in area.iter_mut().enumerate() {
+        let id = TileId {
+            z: z as u8,
+            x: 0,
+            y: 0,
+        };
+        let mut sum = 0u64;
+        for x in 0..(1u32 << z) {
+            for y in 0..(1u32 << z) {
+                cover.tile_bins(TileId { z: z as u8, x, y }, |_, _, e| {
+                    sum += e.iter().map(|e| e.1).sum::<u64>();
+                });
+            }
+        }
+        let _ = id;
+        *a = sum;
+    }
+    assert!(area.iter().all(|a| *a == area[0] && *a > 0), "{area:?}");
+}
+
+/// What the index and its tiles are, as text.
+fn fingerprint(h: &HierIndex) -> String {
+    use std::fmt::Write as _;
+    let mut s = String::new();
+    for n in 0..h.len() {
+        let _ = write!(
+            s,
+            "{n} {:?} {:?} {:?} {:?} {:?};",
+            h.own(n),
+            h.sub(n),
+            h.children(n, Sort::Name),
+            h.children(n, Sort::Area),
+            h.sub(n).centre()
+        );
+    }
+    let _ = write!(s, "{:?}", h.cells());
+    for row in 0..64 {
+        let _ = write!(s, "{:?}", h.node_of_row(row));
+    }
+    let classes = ColourState::default()
+        .apply(h, Op::Children(0))
+        .unwrap()
+        .classes(h);
+    for z in 0..=3u8 {
+        let t = super::tile::tile(h, &classes, &world(), TileId { z, x: 0, y: 0 });
+        let _ = write!(s, "{z}:{:?}", t.unwrap());
+    }
+    s
+}
+
+#[test]
+fn the_index_and_its_tiles_do_not_depend_on_the_thread_count_or_the_chunks() {
+    let f = fixture(12);
+    let snap = f.ctx.db.snapshot();
+    let d = &snap.design;
+    // Chunks of two instance rows: the join of the chunks is exercised, not one chunk.
+    let one = sc_kernel::run_at(1, || HierIndex::build_with(d, 2))
+        .unwrap()
+        .unwrap();
+    let many = sc_kernel::run_at(4, || HierIndex::build_with(d, 2))
+        .unwrap()
+        .unwrap();
+    let whole = HierIndex::build(d).unwrap();
+    let (a, b, c) = (
+        sc_kernel::run_at(1, || fingerprint(&one)).unwrap(),
+        sc_kernel::run_at(4, || fingerprint(&many)).unwrap(),
+        fingerprint(&whole),
+    );
+    assert!(a.len() > 500);
+    assert_eq!(a, b, "one thread and four");
+    assert_eq!(a, c, "chunks of two rows and one chunk");
 }
 
 #[test]
@@ -892,4 +1137,159 @@ fn colour_by_depth_below_a_node_keeps_the_rest_and_uses_the_least_used_hues() {
         .unwrap_err();
     assert_eq!(e.code(), &INSPECT_INVALID);
     assert!(e.message.contains("1 to 1"), "{}", e.message);
+}
+
+#[test]
+fn a_poll_with_the_version_it_has_gets_the_version_and_the_digest_only() {
+    let mut f = fixture(0);
+    let v = f
+        .run("view.colour", json!({"op": "children", "node": 0}))
+        .unwrap();
+    let version = v["version"].as_u64().unwrap();
+    assert_eq!(v["unchanged"], false);
+    let same = f.run("view.colour", json!({"since": version})).unwrap();
+    assert_eq!(same["unchanged"], true);
+    assert_eq!(same["colours"], json!([]), "no rows");
+    assert_eq!(same["digest"], v["digest"]);
+    // Another version gets the whole state again.
+    let beta = f.node("beta");
+    let v2 = f
+        .run("view.colour", json!({"op": "clear", "node": beta}))
+        .unwrap();
+    assert_ne!(v2["version"], v["version"]);
+    let old = f.run("view.colour", json!({"since": version})).unwrap();
+    assert_eq!(old["unchanged"], false);
+    assert_eq!(old["colours"].as_array().unwrap().len(), 3);
+}
+
+#[test]
+fn one_command_selects_every_match_and_one_shows_or_hides_every_colour() {
+    let mut f = fixture(12);
+    let v = f
+        .run("view.select", json!({"op": "set", "pattern": "*C*"}))
+        .unwrap();
+    assert_eq!(
+        v["selection"].as_array().unwrap().len(),
+        15,
+        "every match, ancestors not"
+    );
+    assert_eq!(v["version"], 1, "one change");
+    let v = f
+        .run(
+            "view.select",
+            json!({"op": "add", "pattern": "alpha", "nodes": [0]}),
+        )
+        .unwrap();
+    assert_eq!(v["selection"].as_array().unwrap().len(), 17);
+    let e = f
+        .run("view.select", json!({"op": "set", "pattern": ""}))
+        .unwrap_err();
+    assert_eq!(e.code(), &INSPECT_INVALID);
+    f.run("view.colour", json!({"op": "children", "node": 0}))
+        .unwrap();
+    let version = f.run("view.colour", json!({})).unwrap()["version"]
+        .as_u64()
+        .unwrap();
+    let hidden = f
+        .run("view.colour", json!({"op": "visible", "on": false}))
+        .unwrap();
+    assert_eq!(
+        hidden["version"].as_u64().unwrap(),
+        version + 1,
+        "one change for all"
+    );
+    assert!(
+        hidden["colours"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|c| c["hidden"] == true)
+    );
+    let shown = f
+        .run("view.colour", json!({"op": "visible", "on": true}))
+        .unwrap();
+    assert!(
+        shown["colours"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|c| c["hidden"] == false)
+    );
+}
+
+#[test]
+fn the_numbers_the_panel_shows_are_in_the_answer() {
+    let mut f = fixture(0);
+    let (alpha, inner) = (f.node("alpha"), f.node("alpha/inner"));
+    // Nine cells: u0 in the top, five in alpha (three of them in inner), one in each of beta, g[10], g[2].
+    let v = f
+        .run(
+            "view.colour",
+            json!({"op": "set", "node": alpha, "slot": 1}),
+        )
+        .unwrap();
+    assert_eq!(v["uncoloured_cells"], 4, "u0, beta, g[10] and g[2]");
+    assert!((v["own_share"].as_f64().unwrap() - 100.0 * 2.0 / 316.0).abs() < 1e-9);
+    assert_eq!(v["colours_total"], 1);
+    let v = f
+        .run(
+            "view.colour",
+            json!({"op": "visible", "node": alpha, "on": false}),
+        )
+        .unwrap();
+    assert_eq!(v["uncoloured_cells"], 9, "a hidden colour reaches no cell");
+    // alpha and inner selected together are five cells, not eight.
+    let v = f
+        .run("view.select", json!({"op": "set", "nodes": [inner, alpha]}))
+        .unwrap();
+    assert_eq!(v["selected_cells"], 5);
+    let v = f
+        .run("view.select", json!({"op": "set", "nodes": [inner]}))
+        .unwrap();
+    assert_eq!(v["selected_cells"], 3);
+    // The rows say where the cluster is: its centre is inside its box.
+    let o = f
+        .run("design.object", json!({"ref": format!("hier:{alpha}")}))
+        .unwrap();
+    let centre: Vec<i32> = field(&o, "centre")
+        .unwrap()
+        .split(' ')
+        .map(|x| x.parse().unwrap())
+        .collect();
+    let b = o["rect"].as_array().unwrap();
+    assert!(
+        centre[0] >= b[0].as_i64().unwrap() as i32 && centre[0] <= b[2].as_i64().unwrap() as i32
+    );
+}
+
+#[test]
+fn the_owner_of_a_cell_can_be_asked_by_its_row() {
+    let mut f = fixture(0);
+    let snap = f.ctx.db.snapshot();
+    let d = &snap.design;
+    let row = (0..d.insts.len())
+        .find(|&i| {
+            *d.insts.alive.get(i) && &**d.names.get(d.insts.name.get(i).raw()) == "alpha/inner/b1"
+        })
+        .unwrap();
+    let o = f
+        .run(
+            "design.find",
+            json!({"kind": "hier_node", "owner": format!("row:{row}"), "fields": ["path"]}),
+        )
+        .unwrap();
+    let paths: Vec<&str> = o["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| field(i, "path").unwrap())
+        .collect();
+    assert_eq!(paths, ["", "alpha", "alpha/inner"]);
+    let e = f
+        .run(
+            "design.find",
+            json!({"kind": "hier_node", "owner": "row:99999"}),
+        )
+        .unwrap_err();
+    assert_eq!(e.code(), &INSPECT_NOT_FOUND);
 }

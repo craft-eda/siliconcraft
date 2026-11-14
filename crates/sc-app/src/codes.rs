@@ -258,6 +258,10 @@ pub const SERVE_KNOB_UNREAD: Code = Code::note("APP1420");
 pub const SERVED_NO_FILE: Code = Code::error("APP1421");
 /// A query asks for the markers of a rule check that the served view has not run.
 pub const SERVED_DRC_NOT_RUN: Code = Code::error("APP1422");
+/// A query about the hierarchy of a design that has no recorded hierarchy.
+pub const HIER_NONE: Code = Code::error("APP1423");
+/// The recorded hierarchy of a design is not a tree.
+pub const HIER_MALFORMED: Code = Code::error("APP1424");
 
 /// The run directory is in use.
 pub(crate) const RUN_DIR_IN_USE: Code = Code::error("APP0501");
@@ -947,6 +951,16 @@ pub const CODES: &[CodeInfo] = &[
         code: INSPECT_NOT_FOUND,
         summary: "a design query is asked for an object that does not exist",
         explanation: "The row of a module, instance, net, pin or port that a design query was asked for is not live: it is past the last row, deleted, or in a module that is deleted. Search for the object again. Severity: error.",
+    },
+    CodeInfo {
+        code: HIER_NONE,
+        summary: "the design has no recorded hierarchy",
+        explanation: "A query about the hierarchy (`design.object` or `design.find` on `hier_node`, `view.colour` or `view.select` with a change, `timing.slack` with `scope`) was made on a design that `design.flatten` has not flattened, so there is no instance tree to read. The call had no effect. Run `design.flatten` first. Severity: error.",
+    },
+    CodeInfo {
+        code: HIER_MALFORMED,
+        summary: "the recorded hierarchy is not a tree",
+        explanation: "The instance tree that `design.flatten` recorded has a node whose parent is not above it or a top that has a parent, so the hierarchy index cannot be built. The design is damaged, not the request. Report it with the design. Severity: error.",
     },
     CodeInfo {
         code: SERVED_NO_FILE,

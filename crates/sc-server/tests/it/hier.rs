@@ -189,7 +189,7 @@ fn the_colours_are_one_state_of_the_view_and_name_the_tile_group() {
     assert!(
         t.cells
             .iter()
-            .all(|c| (1..=12).contains(&(c.class & !sc_tiles::hier::MACRO)))
+            .all(|c| (1..=12).contains(&(c.class & sc_tiles::hier::HUE_MASK)))
     );
     // A selection is a new state and a new group; the one before is still served.
     let (_, v) = post(&server, "view.select", &json!({"op": "set", "nodes": [1]}));
@@ -199,8 +199,22 @@ fn the_colours_are_one_state_of_the_view_and_name_the_tile_group() {
     let (status, body) = tile(&server, &format!("hier-{d2}"));
     assert_eq!(status, 200);
     let t = sc_tiles::hier::decode(&body, &sc_tiles::Limits::default()).unwrap();
-    assert!(t.cells.iter().any(|c| c.class == sc_tiles::hier::SELECTED));
-    assert!(t.cells.iter().any(|c| c.class == sc_tiles::hier::DIMMED));
+    assert!(
+        t.cells
+            .iter()
+            .any(|c| c.class & sc_tiles::hier::SELECTED != 0)
+    );
+    assert!(
+        t.cells
+            .iter()
+            .any(|c| c.class & sc_tiles::hier::DIMMED != 0)
+    );
+    assert!(
+        t.cells
+            .iter()
+            .all(|c| c.class & sc_tiles::hier::HUE_MASK != 0),
+        "the hue stays under the selection"
+    );
     assert_eq!(tile(&server, &format!("hier-{d1}")).0, 200);
     // A digest that is not a state of the view is not a group.
     assert_eq!(tile(&server, "hier-0123456789abcdef").0, 404);

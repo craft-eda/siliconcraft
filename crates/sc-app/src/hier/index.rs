@@ -20,13 +20,18 @@
 )]
 
 use std::cmp::Ordering;
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use sc_api::diag::Diagnostic;
 use sc_db::hierarchy::NONE;
 use sc_db::library::MasterClass;
 use sc_db::{Design, HIER, HierRecord, MasterRef, PlaceStatus};
 
-use crate::codes::{INSPECT_INVALID, INSPECT_NOT_FOUND};
+use sc_core::names::glob;
+
+use super::cover::Cover;
+use crate::codes::{HIER_MALFORMED, HIER_NONE};
 use crate::grid::ItemGrid;
 
 /// Instance rows per task.
@@ -47,6 +52,12 @@ pub struct Stats {
     pub buf: f64,
     /// The box of the placed cells, `[x0, y0, x1, y1]` in DBU; empty when `x0 > x1`.
     pub bbox: [i32; 4],
+    /// The sums of the centre of each placed cell times its area, in DBU times square microns.
+    pub wx: f64,
+    /// As `wx` along y.
+    pub wy: f64,
+    /// The area of the placed cells in square microns.
+    pub placed_area: f64,
 }
 
 impl Default for Stats {
@@ -58,6 +69,9 @@ impl Default for Stats {
             seq: 0.0,
             buf: 0.0,
             bbox: [i32::MAX, i32::MAX, i32::MIN, i32::MIN],
+            wx: 0.0,
+            wy: 0.0,
+            placed_area: 0.0,
         }
     }
 }
@@ -76,12 +90,30 @@ impl Stats {
         self.area += o.area;
         self.seq += o.seq;
         self.buf += o.buf;
+        self.wx += o.wx;
+        self.wy += o.wy;
+        self.placed_area += o.placed_area;
         self.bbox = [
             self.bbox[0].min(o.bbox[0]),
             self.bbox[1].min(o.bbox[1]),
             self.bbox[2].max(o.bbox[2]),
             self.bbox[3].max(o.bbox[3]),
         ];
+    }
+
+    /// The area-weighted centre of the placed cells, in DBU.
+    #[must_use]
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "a coordinate inside the die"
+    )]
+    pub fn centre(&self) -> Option<[i32; 2]> {
+        (self.placed_area > 0.0).then(|| {
+            [
+                (self.wx / self.placed_area) as i32,
+                (self.wy / self.placed_area) as i32,
+            ]
+        })
     }
 
     /// Whether the box holds a placed cell.
@@ -111,8 +143,9 @@ pub struct HierIndex {
     name: Vec<Box<str>>,
     module: Vec<Box<str>>,
     path: Vec<Box<str>>,
-    /// Lower-case name and module of each node for the filter.
-    hay: Vec<Box<str>>,
+    /// Lower-case instance name and module of each node, for the filter.
+    name_lc: Vec<Box<str>>,
+    module_lc: Vec<Box<str>>,
     own: Vec<Stats>,
     sub: Vec<Stats>,
     kid_start: Vec<u32>,
@@ -123,9 +156,29 @@ pub struct HierIndex {
     row_node: Vec<u32>,
     cells: Vec<Cell>,
     grid: ItemGrid,
+    /// The cells that are macros, as rows of `cells`.
+    macros: Vec<u32>,
     dbu_per_um: f64,
     levels: u32,
+    cover: OnceLock<Option<Cover>>,
+    found: Mutex<Vec<(String, Arc<Matches>)>>,
 }
+
+/// The nodes whose name or module matches a pattern, in tree order, and how they group by parent.
+#[derive(Debug, Default)]
+pub struct Matches {
+    /// Every match, ascending.
+    pub list: Vec<u32>,
+    /// The matches of each parent (the top has none: it is in `list` under the key `u32::MAX`).
+    pub by_parent: BTreeMap<u32, Vec<u32>>,
+    /// The first [`GROUP_FIRST`] matches of every parent, ascending.
+    pub eligible: Vec<u32>,
+    /// For the last eligible match of a parent with more: how many more it has.
+    pub more: BTreeMap<u32, u32>,
+}
+
+/// Matches of each parent shown before the row that offers more.
+pub const GROUP_FIRST: usize = 10;
 
 /// How a page of children is ordered.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -146,19 +199,9 @@ fn natural(a: &str, b: &str) -> Ordering {
             (Some(p), Some(q)) if p.is_ascii_digit() && q.is_ascii_digit() => {
                 let run = |s: &[u8]| s.iter().take_while(|c| c.is_ascii_digit()).count();
                 let (i, j) = (run(x), run(y));
-                let (da, db) = (
-                    x[..i]
-                        .iter()
-                        .skip_while(|c| **c == b'0')
-                        .copied()
-                        .collect::<Vec<_>>(),
-                    y[..j]
-                        .iter()
-                        .skip_while(|c| **c == b'0')
-                        .copied()
-                        .collect::<Vec<_>>(),
-                );
-                let o = da.len().cmp(&db.len()).then_with(|| da.cmp(&db));
+                let da = &x[..i][x[..i].iter().take_while(|c| **c == b'0').count()..];
+                let db = &y[..j][y[..j].iter().take_while(|c| **c == b'0').count()..];
+                let o = da.len().cmp(&db.len()).then_with(|| da.cmp(db));
                 if o != Ordering::Equal {
                     return o;
                 }
@@ -174,33 +217,6 @@ fn natural(a: &str, b: &str) -> Ordering {
             }
         }
     }
-}
-
-/// Whether `text` matches the glob `pat` (`*` any run, `?` one character), both lower case.
-#[must_use]
-pub fn glob(pat: &str, text: &str) -> bool {
-    let (p, t): (Vec<char>, Vec<char>) = (pat.chars().collect(), text.chars().collect());
-    let (mut i, mut j, mut star, mut mark) = (0, 0, usize::MAX, 0);
-    while j < t.len() {
-        if i < p.len() && (p[i] == '?' || p[i] == t[j]) {
-            i += 1;
-            j += 1;
-        } else if i < p.len() && p[i] == '*' {
-            star = i;
-            mark = j;
-            i += 1;
-        } else if star != usize::MAX {
-            i = star + 1;
-            mark += 1;
-            j = mark;
-        } else {
-            return false;
-        }
-    }
-    while i < p.len() && p[i] == '*' {
-        i += 1;
-    }
-    i == p.len()
 }
 
 struct Chunk {
@@ -256,6 +272,9 @@ fn read_chunk(
             && *d.insts.status.get(row) != PlaceStatus::Unplaced
         {
             s.bbox = rect;
+            s.placed_area = area;
+            s.wx = area * (f64::from(rect[0]) + f64::from(rect[2])) / 2.0;
+            s.wy = area * (f64::from(rect[1]) + f64::from(rect[3])) / 2.0;
             out.cells.push(Cell {
                 rect,
                 node,
@@ -278,25 +297,38 @@ impl HierIndex {
     /// The index of `d`.
     ///
     /// # Errors
-    /// `APP1416` when the design has no recorded hierarchy (it was not flattened), `APP1415` when
+    /// `APP1423` when the design has no recorded hierarchy (it was not flattened), `APP1424` when
     /// the record is not a tree.
     #[allow(
         clippy::too_many_lines,
         reason = "one build: the nodes, the cells, the sums and the orders"
     )]
     pub fn build(d: &Design) -> Result<HierIndex, Diagnostic> {
+        Self::build_with(d, CHUNK)
+    }
+
+    /// [`HierIndex::build`] with `chunk` instance rows per task.
+    ///
+    /// # Errors
+    /// As [`HierIndex::build`].
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one build: the nodes, the cells, the sums and the orders"
+    )]
+    pub fn build_with(d: &Design, chunk: usize) -> Result<HierIndex, Diagnostic> {
+        let chunk = chunk.max(1);
         let rec = d
             .ext::<HierRecord>(&HIER)
             .filter(|r| r.is_flat())
             .ok_or_else(|| {
                 Diagnostic::new(
-                    INSPECT_NOT_FOUND,
+                    HIER_NONE,
                     "the design has no recorded hierarchy; run design.flatten first",
                 )
             })?;
         let insts = rec.insts();
         let n = insts.len();
-        let bad = || Diagnostic::new(INSPECT_INVALID, "the recorded hierarchy is not a tree");
+        let bad = || Diagnostic::new(HIER_MALFORMED, "the recorded hierarchy is not a tree");
         let mut parent = Vec::with_capacity(n);
         let mut depth: Vec<u16> = Vec::with_capacity(n);
         for (i, h) in insts.iter().enumerate() {
@@ -330,9 +362,8 @@ impl HierIndex {
             .collect();
         let module: Vec<Box<str>> = insts.iter().map(|h| Box::from(rec.str(h.module))).collect();
         let path: Vec<Box<str>> = insts.iter().map(|h| Box::from(rec.str(h.path))).collect();
-        let hay: Vec<Box<str>> = (0..n)
-            .map(|i| format!("{}\n{}", name[i].to_lowercase(), module[i].to_lowercase()).into())
-            .collect();
+        let name_lc: Vec<Box<str>> = name.iter().map(|x| x.to_lowercase().into()).collect();
+        let module_lc: Vec<Box<str>> = module.iter().map(|x| x.to_lowercase().into()).collect();
         // Subtree sizes: a node is after its parent, so one backward pass.
         let mut end: Vec<u32> = (1..=n as u32).collect();
         for i in (1..n).rev() {
@@ -342,9 +373,9 @@ impl HierIndex {
         // The cells.
         let path_index = rec.path_index();
         let rows = d.insts.len() as usize;
-        let starts: Vec<usize> = (0..rows).step_by(CHUNK).collect();
+        let starts: Vec<usize> = (0..rows).step_by(chunk).collect();
         let chunks = sc_kernel::try_map(&starts, |_, &lo| {
-            Ok(read_chunk(d, &path_index, lo, rows.min(lo + CHUNK)))
+            Ok(read_chunk(d, &path_index, lo, rows.min(lo + chunk)))
         })?;
         let mut own = vec![Stats::default(); n];
         let mut row_node = Vec::with_capacity(rows);
@@ -412,6 +443,10 @@ impl HierIndex {
                 ]
             },
         )?;
+        let macros: Vec<u32> = (0..cells.len())
+            .filter(|&i| cells[i].is_macro)
+            .map(|i| i as u32)
+            .collect();
         let dbu_per_um = d
             .libs
             .as_ref()
@@ -424,7 +459,8 @@ impl HierIndex {
             name,
             module,
             path,
-            hay,
+            name_lc,
+            module_lc,
             own,
             sub,
             kid_start,
@@ -434,8 +470,11 @@ impl HierIndex {
             row_node,
             cells,
             grid,
+            macros,
             dbu_per_um,
             levels,
+            cover: OnceLock::new(),
+            found: Mutex::new(Vec::new()),
         })
     }
 
@@ -544,13 +583,76 @@ impl HierIndex {
             .filter(|n| *n != NONE)
     }
 
-    /// The nodes whose instance or module name matches the glob `pat` (lower case), in tree order,
-    /// from node `from`.
-    pub fn matches<'a>(&'a self, pat: &'a str, from: u32) -> impl Iterator<Item = u32> + 'a {
-        (from..self.len()).filter(move |&i| {
-            let (a, b) = self.hay[i as usize].split_once('\n').unwrap_or_default();
-            glob(pat, a) || glob(pat, b)
-        })
+    /// The nodes whose instance or module name matches the glob `pat` (lower case), cached for the
+    /// last few patterns: a page, a count and the pages of each group are slices of one list.
+    #[must_use]
+    pub fn matched(&self, pat: &str) -> Arc<Matches> {
+        let mut cache = match self.found.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        if let Some(i) = cache.iter().position(|(p, _)| p == pat) {
+            let hit = cache.remove(i);
+            let m = Arc::clone(&hit.1);
+            cache.push(hit);
+            return m;
+        }
+        let list: Vec<u32> = (0..self.len())
+            .filter(|&i| {
+                glob(pat, &self.name_lc[i as usize]) || glob(pat, &self.module_lc[i as usize])
+            })
+            .collect();
+        let mut by_parent: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
+        for &m in &list {
+            by_parent
+                .entry(self.parent[m as usize])
+                .or_default()
+                .push(m);
+        }
+        let mut eligible = Vec::new();
+        let mut more = BTreeMap::new();
+        for g in by_parent.values() {
+            eligible.extend(g.iter().take(GROUP_FIRST).copied());
+            if g.len() > GROUP_FIRST {
+                more.insert(g[GROUP_FIRST - 1], (g.len() - GROUP_FIRST) as u32);
+            }
+        }
+        eligible.sort_unstable();
+        let m = Arc::new(Matches {
+            list,
+            by_parent,
+            eligible,
+            more,
+        });
+        if cache.len() == 4 {
+            cache.remove(0);
+        }
+        cache.push((pat.to_owned(), Arc::clone(&m)));
+        m
+    }
+
+    /// The coverage pyramid of the far levels over `world`, built by the first far tile.
+    ///
+    /// # Errors
+    /// The error of the parallel map.
+    pub fn cover(&self, world: &sc_tiles::World) -> Result<Option<&Cover>, Diagnostic> {
+        if let Some(c) = self.cover.get() {
+            return Ok(c.as_ref());
+        }
+        let built = Cover::build(&self.cells, world)?;
+        Ok(self.cover.get_or_init(|| built).as_ref())
+    }
+
+    /// The cells that are macros, as rows of [`HierIndex::cells`].
+    #[must_use]
+    pub fn macros(&self) -> &[u32] {
+        &self.macros
+    }
+
+    /// The first child of `node` in tree order that is past `n`: the end of `n`'s subtree.
+    #[must_use]
+    pub fn is_ancestor(&self, a: u32, n: u32) -> bool {
+        n > a && n < self.end[a as usize]
     }
 
     /// The area of the whole design in square microns.
@@ -613,14 +715,5 @@ mod tests {
         let mut v = vec!["gen[10]", "gen[2]", "gen[1]", "a", "gen[02]"];
         v.sort_by(|a, b| natural(a, b));
         assert_eq!(v, ["a", "gen[1]", "gen[2]", "gen[02]", "gen[10]"]);
-    }
-
-    #[test]
-    fn a_glob_reads_star_and_question_mark() {
-        assert!(glob("*cache*", "wt_cache_subsystem"));
-        assert!(glob("i_?lu", "i_alu"));
-        assert!(!glob("i_?lu", "i_aalu"));
-        assert!(glob("*", ""));
-        assert!(!glob("cache", "wt_cache"));
     }
 }

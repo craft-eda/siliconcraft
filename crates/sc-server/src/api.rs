@@ -203,7 +203,7 @@ fn command_error(d: &sc_api::diag::Diagnostic) -> ApiError {
         || *code == sc_app::codes::INSPECT_AMBIGUOUS
     {
         (StatusCode::BAD_REQUEST, "invalid_params")
-    } else if *code == sc_app::codes::INSPECT_NOT_FOUND {
+    } else if *code == sc_app::codes::INSPECT_NOT_FOUND || *code == sc_app::codes::HIER_NONE {
         (StatusCode::NOT_FOUND, "not_found")
     } else if *code == SERVED_TIMER_BUSY {
         (StatusCode::TOO_MANY_REQUESTS, "busy")

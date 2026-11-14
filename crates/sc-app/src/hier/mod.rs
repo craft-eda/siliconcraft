@@ -5,6 +5,7 @@
 
 pub mod colour;
 mod commands;
+pub mod cover;
 pub mod index;
 #[cfg(test)]
 mod tests;

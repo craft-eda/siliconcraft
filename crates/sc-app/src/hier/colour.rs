@@ -27,6 +27,8 @@ use crate::codes::INSPECT_INVALID;
 
 /// The hues of the palette.
 pub const SLOTS: u8 = 12;
+/// The bits of a class that are the hue.
+const HUE: u8 = sc_tiles::hier::HUE_MASK;
 /// The states the store keeps besides the current one.
 pub const RECENT: usize = 8;
 
@@ -68,6 +70,8 @@ pub enum Op {
     ClearAll,
     /// Show or hide the colour of `node`.
     Visible(u32, bool),
+    /// Show or hide every colour.
+    VisibleAll(bool),
 }
 
 fn invalid(m: impl Into<String>) -> Diagnostic {
@@ -207,6 +211,11 @@ impl ColourState {
                 s.colours.retain(|k, _| !(*k > n && *k < end));
             }
             Op::ClearAll => s.colours.clear(),
+            Op::VisibleAll(on) => {
+                for c in s.colours.values_mut() {
+                    c.hidden = !on;
+                }
+            }
             Op::Visible(n, on) => {
                 node(n)?;
                 match s.colours.get_mut(&n) {
@@ -243,7 +252,8 @@ impl ColourState {
         if !add {
             s.selection.clear();
         }
-        for &n in nodes {
+        let mut seen = BTreeSet::new();
+        for &n in nodes.iter().filter(|n| seen.insert(**n)) {
             // A second pick of a selected node takes it out, as a toggle of an added pick.
             if add && !s.selection.insert(n) {
                 s.selection.remove(&n);
@@ -267,27 +277,33 @@ impl ColourState {
         None
     }
 
-    /// The class of every node for the tiles: 0 uncoloured, 1 to 12 a slot plus one,
-    /// [`SELECTED`] inside the selection, [`DIMMED`] outside it while one exists. One pass over the
-    /// nodes: the cost is the hierarchy, not the cells.
+    /// The class of every node for the tiles: the hue (0 uncoloured, else the slot plus one) with
+    /// [`SELECTED`] for a node inside the selection and [`DIMMED`] for one outside it while a
+    /// selection exists. The hue is kept under the selection. One pass over the nodes: the cost is
+    /// the hierarchy, not the cells.
     #[must_use]
     pub fn classes(&self, h: &HierIndex) -> Vec<u8> {
         let n = h.len() as usize;
         let mut out = vec![0u8; n];
         let mut sel = vec![false; n];
+        let any = !self.selection.is_empty();
         for i in 0..n {
             let p = h.parent(i as u32).map(|p| p as usize);
             sel[i] = self.selection.contains(&(i as u32)) || p.is_some_and(|p| sel[p]);
-            out[i] = match self.colours.get(&(i as u32)) {
+            let inherited = p.map_or(0, |p| out[p] & HUE);
+            let hue = match self.colours.get(&(i as u32)) {
                 Some(c) if c.hidden => 0,
                 Some(c) => c.slot + 1,
-                None => p.map_or(0, |p| out[p]),
+                None => inherited,
             };
-        }
-        if !self.selection.is_empty() {
-            for i in 0..n {
-                out[i] = if sel[i] { SELECTED } else { DIMMED };
-            }
+            let state = if !any {
+                0
+            } else if sel[i] {
+                SELECTED
+            } else {
+                DIMMED
+            };
+            out[i] = hue | state;
         }
         out
     }
@@ -313,11 +329,24 @@ impl ColourState {
 }
 
 /// A state with the classes of its nodes, made once on the first tile that needs them.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Entry {
     /// The state.
     pub state: ColourState,
+    /// The digest of the state.
+    pub digest: String,
     classes: OnceLock<Arc<[u8]>>,
+}
+
+impl Default for Entry {
+    fn default() -> Self {
+        let state = ColourState::default();
+        Entry {
+            digest: state.digest(),
+            state,
+            classes: OnceLock::new(),
+        }
+    }
 }
 
 impl Entry {
@@ -358,6 +387,7 @@ impl Store {
         let digest = s.digest();
         let e = Arc::new(Entry {
             state: s,
+            digest: digest.clone(),
             classes: OnceLock::new(),
         });
         self.version += 1;
@@ -372,7 +402,7 @@ impl Store {
     /// The state of `digest`, if it is current or recent.
     #[must_use]
     pub fn by_digest(&self, digest: &str) -> Option<Arc<Entry>> {
-        if self.current.state.digest() == digest {
+        if self.current.digest == digest {
             return Some(Arc::clone(&self.current));
         }
         self.recent

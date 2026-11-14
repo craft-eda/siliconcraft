@@ -24,6 +24,10 @@ use crate::codes::{INSPECT_INVALID, INSPECT_NOT_FOUND};
 use crate::hier::colour::ColourState;
 use crate::hier::index::{HierIndex, Sort};
 
+/// The most rows of a page of `hier_node`.
+pub(super) const MAX_PAGE: usize = 50;
+const DEFAULT_ROWS: u32 = 50;
+
 fn invalid(m: impl Into<String>) -> Diagnostic {
     Diagnostic::new(INSPECT_INVALID, m.into())
 }
@@ -63,6 +67,7 @@ fn fields(
     state: &ColourState,
     n: u32,
     matched: Option<bool>,
+    more: Option<u32>,
     want: &dyn Fn(&str) -> bool,
 ) -> Vec<(&'static str, String)> {
     let mut out: Vec<(&'static str, String)> = Vec::new();
@@ -99,6 +104,10 @@ fn fields(
     });
     put("colour_from", &|| state.source(h, n).map(|a| a.to_string()));
     put("matched", &|| matched.map(|m| m.to_string()));
+    put("more", &|| more.map(|m| m.to_string()));
+    put("centre", &|| {
+        s.centre().map(|c| format!("{} {}", c[0], c[1]))
+    });
     out
 }
 
@@ -119,7 +128,7 @@ fn entry(h: &HierIndex, state: &ColourState, n: u32, matched: Option<bool>) -> E
         name: h.name(n).to_owned(),
         module: Some(h.module(n).to_owned()),
         has_children: h.child_count(n) > 0,
-        fields: field_out(fields(h, state, n, matched, &|_| true)),
+        fields: field_out(fields(h, state, n, matched, None, &|_| true)),
     }
 }
 
@@ -171,10 +180,14 @@ pub(super) fn object(
         owners: None,
     };
     if p.include.contains(&IncludeParam::Children) {
-        let size =
-            usize::try_from(p.limit.unwrap_or(super::commands::DEFAULT_PAGE)).unwrap_or(usize::MAX);
+        let size = usize::try_from(p.limit.unwrap_or(DEFAULT_ROWS)).unwrap_or(usize::MAX);
         let size = super::page_limit(size, limits)
             .map_err(|e| Diagnostic::new(INSPECT_INVALID, e.message))?;
+        if size > MAX_PAGE {
+            return Err(invalid(format!(
+                "a page of a hier_node has at most {MAX_PAGE} rows, `limit` is {size}"
+            )));
+        }
         let sort = match p.sort.unwrap_or(SortParam::Area) {
             SortParam::Area => Sort::Area,
             SortParam::Name => Sort::Name,
@@ -214,12 +227,27 @@ fn of_owner(
     owner: &str,
     wanted: &[String],
 ) -> Result<FindOutput, Diagnostic> {
-    let (kind, name) =
-        super::model::parse_ref(owner).map_err(|e| Diagnostic::new(INSPECT_INVALID, e.message))?;
-    if kind != Kind::Instance {
-        return Err(invalid("`owner` of a `hier_node` is an `inst:` reference"));
-    }
-    let chain = h.chain(h.node_of_name(name));
+    let node = if let Some(row) = owner.strip_prefix("row:") {
+        let row: u32 = row
+            .parse()
+            .map_err(|_| invalid("`row:` takes the number of an instance row"))?;
+        h.node_of_row(row).ok_or_else(|| {
+            Diagnostic::new(
+                INSPECT_NOT_FOUND,
+                format!("instance row {row} is no cell of a library master"),
+            )
+        })?
+    } else {
+        let (kind, name) = super::model::parse_ref(owner)
+            .map_err(|e| Diagnostic::new(INSPECT_INVALID, e.message))?;
+        if kind != Kind::Instance {
+            return Err(invalid(
+                "`owner` of a `hier_node` is an `inst:` reference or `row:<n>`",
+            ));
+        }
+        h.node_of_name(name)
+    };
+    let chain = h.chain(node);
     let last = chain.len() - 1;
     let items = chain
         .into_iter()
@@ -232,7 +260,7 @@ fn of_owner(
             module: Some(h.module(n).to_owned()),
             score: None,
             positions: Vec::new(),
-            fields: field_out(fields(h, state, n, Some(i == last), &|k| {
+            fields: field_out(fields(h, state, n, Some(i == last), None, &|k| {
                 wanted.iter().any(|w| w == k)
             })),
             owners: None,
@@ -253,6 +281,10 @@ fn of_owner(
 ///
 /// # Errors
 /// `APP1415` for other kinds, a mode other than `glob`, a bad cursor or page.
+#[allow(
+    clippy::too_many_lines,
+    reason = "the listing and the filter of the nodes of one query, in order"
+)]
 pub(super) fn find(
     ctx: &Ctx,
     snap: &sc_db::Snapshot,
@@ -265,9 +297,9 @@ pub(super) fn find(
             "`hier_node` cannot be asked with other kinds: it has its own order, the tree order",
         ));
     }
-    if p.under.is_some() || p.match_mode != MatchParam::Glob {
+    if p.match_mode != MatchParam::Glob {
         return Err(invalid(
-            "`hier_node` takes no `under` and only the `glob` pattern, case ignored",
+            "`hier_node` takes only the `glob` pattern, case ignored",
         ));
     }
     let view = crate::hier::of(ctx);
@@ -277,85 +309,138 @@ pub(super) fn find(
         return of_owner(h, &state, owner, &p.fields);
     }
     let size = super::page_limit(
-        usize::try_from(p.limit.unwrap_or(super::commands::DEFAULT_PAGE)).unwrap_or(usize::MAX),
+        usize::try_from(p.limit.unwrap_or(DEFAULT_ROWS)).unwrap_or(usize::MAX),
         limits,
     )
     .map_err(|e| Diagnostic::new(INSPECT_INVALID, e.message))?;
+    if size > MAX_PAGE {
+        return Err(invalid(format!(
+            "a page of hier_node has at most {MAX_PAGE} rows, `limit` is {size}"
+        )));
+    }
     let pat = p.name.as_deref().map(str::to_lowercase);
     if pat.as_deref().is_some_and(str::is_empty) {
         return Err(invalid("the name is empty"));
     }
-    let from = match p.after.as_deref() {
-        None => 0,
-        Some(a) => {
-            let (kind, name) = super::model::parse_ref(a)
-                .map_err(|e| Diagnostic::new(INSPECT_INVALID, e.message))?;
-            if kind != Kind::HierNode {
-                return Err(invalid("`after` is a `hier:` reference for `hier_node`"));
-            }
-            check(h, name)?.saturating_add(1)
+    let node_of_ref = |r: &str, what: &str| -> Result<u32, Diagnostic> {
+        let (kind, name) =
+            super::model::parse_ref(r).map_err(|e| Diagnostic::new(INSPECT_INVALID, e.message))?;
+        if kind != Kind::HierNode {
+            return Err(invalid(format!(
+                "`{what}` is a `hier:` reference for `hier_node`"
+            )));
         }
+        check(h, name)
     };
-    let matches: Box<dyn Iterator<Item = u32>> = match pat.as_deref() {
-        Some(pat) => Box::new(h.matches(pat, from)),
-        None => Box::new(from..h.len()),
+    let after = p
+        .after
+        .as_deref()
+        .map(|a| node_of_ref(a, "after"))
+        .transpose()?;
+    let under = p
+        .under
+        .as_deref()
+        .map(|u| node_of_ref(u, "under"))
+        .transpose()?;
+    if under.is_some() && pat.is_none() {
+        return Err(invalid("`under` of a `hier_node` goes with a name pattern"));
+    }
+    let wanted = &p.fields;
+    let make = |n: u32, matched: Option<bool>, more: Option<u32>| ItemOut {
+        kind: Kind::HierNode.name().to_owned(),
+        id: n,
+        name: h.name(n).to_owned(),
+        reference: ref_text(Kind::HierNode, &n.to_string()),
+        module: Some(h.module(n).to_owned()),
+        score: None,
+        positions: Vec::new(),
+        fields: field_out(fields(h, &state, n, matched, more, &|k| {
+            wanted.iter().any(|w| w == k)
+        })),
+        owners: None,
     };
-    if p.count {
-        let n = match pat.as_deref() {
-            Some(pat) => h.matches(pat, from).count(),
-            None => (h.len() - from.min(h.len())) as usize,
-        };
+    let Some(pat) = pat else {
+        // Without a pattern: the nodes in tree order.
+        let from = after.map_or(0, |a| a + 1);
+        if p.count {
+            return Ok(FindOutput {
+                items: Vec::new(),
+                next: None,
+                count: Some(u64::from(h.len().saturating_sub(from))),
+                cut: false,
+            });
+        }
+        let end = h
+            .len()
+            .min(from.saturating_add(u32::try_from(size).unwrap_or(u32::MAX)));
         return Ok(FindOutput {
-            items: Vec::new(),
-            next: None,
-            count: Some(n as u64),
+            items: (from..end).map(|n| make(n, None, None)).collect(),
+            next: (end < h.len()).then(|| ref_text(Kind::HierNode, &(end - 1).to_string())),
+            count: None,
+            cut: false,
+        });
+    };
+    let m = h.matched(&pat);
+    if let Some(parent) = under {
+        // The next matches of one parent, no ancestors.
+        let seq: &[u32] = m.by_parent.get(&parent).map_or(&[], Vec::as_slice);
+        let start = after.map_or(0, |a| seq.partition_point(|x| *x <= a));
+        if p.count {
+            return Ok(FindOutput {
+                items: Vec::new(),
+                next: None,
+                count: Some((seq.len() - start) as u64),
+                cut: false,
+            });
+        }
+        let end = seq.len().min(start + size);
+        let rest = seq.len() - end;
+        let items = seq[start..end]
+            .iter()
+            .enumerate()
+            .map(|(i, &n)| {
+                let last = start + i + 1 == end;
+                make(
+                    n,
+                    Some(true),
+                    (last && rest > 0).then(|| u32::try_from(rest).unwrap_or(u32::MAX)),
+                )
+            })
+            .collect();
+        return Ok(FindOutput {
+            items,
+            next: (rest > 0).then(|| ref_text(Kind::HierNode, &seq[end - 1].to_string())),
+            count: None,
             cut: false,
         });
     }
-    let wanted = &p.fields;
+    if p.count {
+        return Ok(FindOutput {
+            items: Vec::new(),
+            next: None,
+            count: Some(m.list.len() as u64),
+            cut: false,
+        });
+    }
+    // The first matches of every parent in tree order, each with the ancestors not yet in the page;
+    // the last of a parent that has more says how many.
+    let seq = &m.eligible;
+    let start = after.map_or(0, |a| seq.partition_point(|x| *x <= a));
+    let end = seq.len().min(start + size);
     let mut emitted: BTreeSet<u32> = BTreeSet::new();
-    let mut rows: Vec<(u32, bool)> = Vec::new();
-    let (mut taken, mut last, mut more) = (0usize, 0u32, false);
-    for m in matches {
-        if taken == size {
-            more = true;
-            break;
-        }
-        if pat.is_some() {
-            for a in h.chain(m) {
-                if a != m && emitted.insert(a) {
-                    rows.push((a, false));
-                }
+    let mut items = Vec::new();
+    for &n in &seq[start..end] {
+        for a in h.chain(n) {
+            if a != n && emitted.insert(a) {
+                items.push(make(a, Some(false), None));
             }
         }
-        emitted.insert(m);
-        rows.push((m, true));
-        taken += 1;
-        last = m;
+        emitted.insert(n);
+        items.push(make(n, Some(true), m.more.get(&n).copied()));
     }
-    let items = rows
-        .into_iter()
-        .map(|(n, matched)| ItemOut {
-            kind: Kind::HierNode.name().to_owned(),
-            id: n,
-            name: h.name(n).to_owned(),
-            reference: ref_text(Kind::HierNode, &n.to_string()),
-            module: Some(h.module(n).to_owned()),
-            score: None,
-            positions: Vec::new(),
-            fields: field_out(fields(
-                h,
-                &state,
-                n,
-                pat.is_some().then_some(matched),
-                &|k| wanted.iter().any(|w| w == k),
-            )),
-            owners: None,
-        })
-        .collect();
     Ok(FindOutput {
         items,
-        next: more.then(|| ref_text(Kind::HierNode, &last.to_string())),
+        next: (end < seq.len()).then(|| ref_text(Kind::HierNode, &seq[end - 1].to_string())),
         count: None,
         cut: false,
     })
