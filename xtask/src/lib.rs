@@ -210,6 +210,9 @@ pub enum Command {
         /// Runs, one after the other.
         #[arg(long, default_value_t = 1)]
         runs: usize,
+        /// Build the client with the release profile, as the window ships.
+        #[arg(long)]
+        release: bool,
     },
     /// Show build-cache statistics.
     Cache {
@@ -296,7 +299,8 @@ pub fn run(cli: Cli) -> Result<()> {
             url,
             frames,
             runs,
-        } => tile_memory::run(run_dir.as_deref(), url.as_deref(), frames, runs),
+            release,
+        } => tile_memory::run(run_dir.as_deref(), url.as_deref(), frames, runs, release),
         Command::Cache {
             clean_target,
             gcroots,

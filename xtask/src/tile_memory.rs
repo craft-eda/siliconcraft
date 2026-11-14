@@ -25,9 +25,11 @@ pub fn target(run_dir: Option<&Path>, url: Option<&str>) -> Result<String> {
     }
 }
 
-/// The arguments of the nextest run of the measurement.
+/// The arguments of the nextest run of the measurement; `release` builds the client with the
+/// release profile (the window ships with it).
 #[must_use]
-pub fn nextest_args() -> Vec<String> {
+pub fn nextest_args(release: bool) -> Vec<String> {
+    let profile = release.then(|| "--release".to_owned());
     [
         "nextest",
         "run",
@@ -41,11 +43,18 @@ pub fn nextest_args() -> Vec<String> {
     .into_iter()
     .map(str::to_owned)
     .chain([format!("test(={TEST})")])
+    .chain(profile)
     .collect()
 }
 
 /// Runs the measurement `runs` times with `frames` timed frames each.
-pub fn run(run_dir: Option<&Path>, url: Option<&str>, frames: usize, runs: usize) -> Result<()> {
+pub fn run(
+    run_dir: Option<&Path>,
+    url: Option<&str>,
+    frames: usize,
+    runs: usize,
+    release: bool,
+) -> Result<()> {
     let target = target(run_dir, url)?;
     let frames = frames.to_string();
     let icd = std::env::var("VK_ICD_FILENAMES")
@@ -56,7 +65,7 @@ pub fn run(run_dir: Option<&Path>, url: Option<&str>, frames: usize, runs: usize
             "tile-memory: no VK_ICD_FILENAMES or SC_LVP_ICD: the adapter of the machine is used"
         );
     }
-    let args = nextest_args();
+    let args = nextest_args(release);
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let mut env = vec![
         ("SC_TILE_BENCH_URL", target.as_str()),
@@ -99,9 +108,12 @@ mod tests {
 
     #[test]
     fn nextest_runs_only_the_ignored_measurement() {
-        let a = nextest_args();
+        let a = nextest_args(false);
         assert_eq!(a[..4], ["nextest", "run", "-p", "sc-ui"]);
         assert!(a.windows(2).any(|w| w == ["--run-ignored", "only"]));
         assert_eq!(a.last().unwrap(), &format!("test(={TEST})"));
+        let r = nextest_args(true);
+        assert_eq!(r.last().unwrap(), "--release");
+        assert_eq!(r.len(), a.len() + 1);
     }
 }
