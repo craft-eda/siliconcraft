@@ -750,8 +750,7 @@ fn a_hierarchy_selected_in_the_tree_keeps_the_hue_of_its_cells_on_the_canvas() {
             .colours
             .iter()
             .find(|r| r.path == path)
-            .map(|r| r.node)
-            .unwrap_or_else(|| panic!("{path} is coloured"))
+            .map_or_else(|| panic!("{path} is coloured"), |r| r.node)
     };
     let (blk, rest) = (node(&c, "blk"), node(&c, "rest"));
     c.hier.click(blk, false);

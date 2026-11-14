@@ -1362,7 +1362,7 @@ mod tests {
             "width {width}"
         );
         assert_eq!(size, Some(SplitSize::FixedFirst(HIERARCHY_WIDTH)));
-        assert!(HIERARCHY_WIDTH > OLD_HIERARCHY_WIDTH);
+        const { assert!(HIERARCHY_WIDTH > OLD_HIERARCHY_WIDTH) };
     }
 
     /// W2: a width the user set (narrower or wider than either default) is kept.

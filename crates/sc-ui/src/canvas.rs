@@ -2759,6 +2759,10 @@ mod tests {
     /// N6: with the Select hierarchy tool, a click on a shown, selectable rule check marker picks
     /// the marker and asks nothing of the hierarchy, though a cell of a hierarchy is under it.
     #[test]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one scene: the tiles, the layer state and the click"
+    )]
     fn a_shown_marker_wins_over_the_hierarchy_tool() {
         use sc_tiles::{Feature, Kind, Layer, Tile, TileId, World};
         let (mut c, _dir, _running) = crate::timing::tests::connected();
