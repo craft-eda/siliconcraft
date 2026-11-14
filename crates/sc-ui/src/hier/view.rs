@@ -1375,41 +1375,42 @@ mod tests {
         }
     }
 
-    /// The tree of CVA6 at depth 1 in the dock of 400 points: all six columns, no number cut by
-    /// its column, the instance name cut in its middle with its leaf kept, the module cut first.
-    #[test]
+    /// Name, module, cells, macros, area in square microns, share (CVA6, depth 1).
+    const CVA6_DEPTH1: [(&str, &str, u64, u64, f64, f64); 10] = [
+        (
+            "gen_cache_wt.i_cache_subsystem",
+            "wt_cache_subsystem",
+            32_097,
+            36,
+            12_198_734.0,
+            83.5,
+        ),
+        ("ex_stage_i", "ex_stage", 148_407, 0, 997_040.0, 6.8),
+        ("issue_stage_i", "issue_stage", 65_769, 0, 499_230.0, 3.4),
+        ("csr_regfile_i", "csr_regfile", 29_388, 0, 210_851.0, 1.4),
+        ("i_frontend", "frontend", 19_049, 0, 187_206.0, 1.3),
+        (
+            "gen_perf_counter.perf_counters_i",
+            "perf_counters",
+            3_498,
+            0,
+            28_450.0,
+            0.2,
+        ),
+        ("id_stage_i", "id_stage", 3_227, 0, 22_934.0, 0.2),
+        ("controller_i", "controller", 850, 0, 6_754.0, 0.0),
+        ("commit_stage_i", "commit_stage", 673, 0, 3_966.0, 0.0),
+        ("i_cva6_rvfi_probes", "cva6_rvfi_probes", 3, 0, 18.0, 0.0),
+    ];
+
+    /// The texts the dock paints, `width` points wide and 700 high, with the top of CVA6 and its
+    /// children of depth 1: each with the rectangle of its glyphs and its clip.
     #[allow(
         clippy::too_many_lines,
-        reason = "the rows of a real design as data, one frame loop"
+        reason = "the answers of a real design, one frame loop"
     )]
-    fn the_tree_at_400_points_shows_every_column_and_cuts_no_number() {
-        // Name, module, cells, macros, area in square microns, share (CVA6, depth 1).
-        let kids: [(&str, &str, u64, u64, f64, f64); 10] = [
-            (
-                "gen_cache_wt.i_cache_subsystem",
-                "wt_cache_subsystem",
-                32_097,
-                36,
-                12_198_734.0,
-                83.5,
-            ),
-            ("ex_stage_i", "ex_stage", 148_407, 0, 997_040.0, 6.8),
-            ("issue_stage_i", "issue_stage", 65_769, 0, 499_230.0, 3.4),
-            ("csr_regfile_i", "csr_regfile", 29_388, 0, 210_851.0, 1.4),
-            ("i_frontend", "frontend", 19_049, 0, 187_206.0, 1.3),
-            (
-                "gen_perf_counter.perf_counters_i",
-                "perf_counters",
-                3_498,
-                0,
-                28_450.0,
-                0.2,
-            ),
-            ("id_stage_i", "id_stage", 3_227, 0, 22_934.0, 0.2),
-            ("controller_i", "controller", 850, 0, 6_754.0, 0.0),
-            ("commit_stage_i", "commit_stage", 673, 0, 3_966.0, 0.0),
-            ("i_cva6_rvfi_probes", "cva6_rvfi_probes", 3, 0, 18.0, 0.0),
-        ];
+    fn cva6_depth1_painted(width: f32) -> Vec<(String, egui::Rect, egui::Rect)> {
+        let kids = CVA6_DEPTH1;
         let node = |id: u32,
                     name: &str,
                     module: &str,
@@ -1485,7 +1486,7 @@ mod tests {
                 egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(
                         Pos2::ZERO,
-                        Vec2::new(400.0, 700.0),
+                        Vec2::new(width, 700.0),
                     )),
                     ..Default::default()
                 },
@@ -1499,14 +1500,20 @@ mod tests {
             }
             out.textures_delta.clear();
         }
+        painted
+    }
+
+    /// Checks that the CVA6 tree at depth 1 painted in `painted`, `width` points wide, shows all
+    /// six columns and cuts no number by its column.
+    fn every_column_and_no_number_cut(painted: &[(String, egui::Rect, egui::Rect)], width: f32) {
         let whole = |text: &str| {
             let (_, r, clip) = painted
                 .iter()
                 .find(|(t, ..)| t == text)
-                .unwrap_or_else(|| panic!("`{text}` is not painted whole: {painted:?}"));
+                .unwrap_or_else(|| panic!("`{text}` is not painted whole at {width}: {painted:?}"));
             assert!(
-                clip.contains_rect(*r) && r.right() <= 400.5,
-                "`{text}` is cut: glyphs {r:?}, clip {clip:?}"
+                clip.contains_rect(*r) && r.right() <= width + 0.5,
+                "`{text}` is cut at {width}: glyphs {r:?}, clip {clip:?}"
             );
         };
         for title in ["Cells", "Macros", "Area µm²", "%"] {
@@ -1514,7 +1521,7 @@ mod tests {
         }
         whole(&group(559_656));
         whole(&group(14_610_612));
-        for k in &kids {
+        for k in &CVA6_DEPTH1 {
             whole(&group(k.2));
             #[allow(
                 clippy::cast_possible_truncation,
@@ -1525,15 +1532,99 @@ mod tests {
             whole(&kit::tree::share_text(k.5));
         }
         whole(&group(36));
-        // The long name keeps its start and its leaf, cut in the middle, in its column.
+    }
+
+    /// The rows of depth 1 that the mockup's tree shows besides the cache subsystem (view 7a):
+    /// their module names are whole at the default width.
+    const MOCKUP_ROWS: [&str; 7] = [
+        "ex_stage_i",
+        "issue_stage_i",
+        "csr_regfile_i",
+        "i_frontend",
+        "id_stage_i",
+        "controller_i",
+        "commit_stage_i",
+    ];
+
+    /// The rows of [`MOCKUP_ROWS`] whose `instance  module` is not painted whole.
+    fn cut_mockup_rows(painted: &[(String, egui::Rect, egui::Rect)]) -> Vec<String> {
+        MOCKUP_ROWS
+            .iter()
+            .filter_map(|name| {
+                let k = CVA6_DEPTH1.iter().find(|k| k.0 == *name)?;
+                let text = format!("{}  {}", k.0, k.1);
+                let whole = painted
+                    .iter()
+                    .any(|(t, r, c)| *t == text && c.contains_rect(*r));
+                (!whole).then_some(text)
+            })
+            .collect()
+    }
+
+    /// The painted text that holds the leaf `i_cache_subsystem`.
+    fn cache_row(painted: &[(String, egui::Rect, egui::Rect)]) -> String {
         let cut = painted
             .iter()
             .find(|(t, ..)| t.contains("i_cache_subsystem"))
             .unwrap_or_else(|| panic!("the leaf is kept: {painted:?}"));
-        let (head, leaf) = cut.0.split_once('…').expect("a cut in the middle");
-        assert_eq!(leaf, "i_cache_subsystem", "the leaf is whole");
-        assert!(kids[0].0.starts_with(head), "{:?}", cut.0);
         assert!(cut.2.contains_rect(cut.1), "{cut:?} is cut by its column");
+        cut.0.clone()
+    }
+
+    /// The start before the leaf `gen_cache_wt` is shown whole: the mockup form
+    /// `gen_cache_wt…i_cache_subsystem` or the whole name, which is as wide in the mono font (the
+    /// ellipsis takes the place of the dot).
+    fn mockup_form(text: &str) -> bool {
+        text == "gen_cache_wt…i_cache_subsystem" || text == "gen_cache_wt.i_cache_subsystem"
+    }
+
+    /// W2 (owner ruling): the dock at its default width shows the CVA6 rows of depth 1 in the form
+    /// of the mockup: `gen_cache_wt…i_cache_subsystem` (the start before the dot whole and the
+    /// leaf) and the module names of the other rows of the mockup whole, with all six columns and
+    /// no number cut.
+    #[test]
+    fn the_dock_at_its_default_width_shows_the_rows_of_depth_1_as_the_mockup() {
+        let width = sc_craft_adapter::docking::HIERARCHY_WIDTH;
+        let painted = cva6_depth1_painted(width);
+        every_column_and_no_number_cut(&painted, width);
+        let text = cache_row(&painted);
+        assert!(mockup_form(&text), "the mockup form at {width}: {text:?}");
+        let cut = cut_mockup_rows(&painted);
+        assert!(cut.is_empty(), "rows cut at {width}: {cut:?}");
+    }
+
+    /// The dock made narrower (400 points): all six columns and no number cut; the long name falls
+    /// back to the cut in its middle that keeps the leaf, with less of its start.
+    #[test]
+    fn the_tree_at_400_points_shows_every_column_and_cuts_no_number() {
+        let painted = cva6_depth1_painted(400.0);
+        every_column_and_no_number_cut(&painted, 400.0);
+        let text = cache_row(&painted);
+        let (head, leaf) = text.split_once('…').expect("a cut in the middle at 400");
+        assert_eq!(leaf, "i_cache_subsystem", "the leaf is whole");
+        assert!(CVA6_DEPTH1[0].0.starts_with(head), "{head:?}");
+        assert!(
+            head.len() < "gen_cache_wt".len(),
+            "less of the start at 400: {head:?}"
+        );
+    }
+
+    /// Prints the narrowest dock width (whole points) that shows the rows of depth 1 as the
+    /// mockup: run by hand to set `HIERARCHY_WIDTH`.
+    #[test]
+    #[ignore = "a measurement, run by hand"]
+    fn measure_the_default_width_of_the_dock() {
+        for w in 400..700 {
+            let width = f32::from(u16::try_from(w).unwrap());
+            let painted = cva6_depth1_painted(width);
+            let text = cache_row(&painted);
+            let cut = cut_mockup_rows(&painted);
+            if mockup_form(&text) && cut.is_empty() {
+                println!("narrowest width: {w}");
+                return;
+            }
+        }
+        panic!("no width up to 700");
     }
 
     #[test]

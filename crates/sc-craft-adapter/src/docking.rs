@@ -114,8 +114,16 @@ pub fn permissions(panel: &Panel) -> Permissions {
     }
 }
 
-/// The width of the left dock that holds the Hierarchy tab, in points.
-pub const HIERARCHY_WIDTH: f32 = 400.0;
+/// The width of the left dock that holds the Hierarchy tab, in points: the narrowest at which
+/// the rows of depth 1 of CVA6 show the form of the mockup (the start `gen_cache_wt` and the leaf
+/// `i_cache_subsystem` of the long name, the module names of the mockup's rows whole), 479 points
+/// as measured by the ignored test `measure_the_default_width_of_the_dock` of `sc-ui`, plus one
+/// point for the rounding of the fonts.
+pub const HIERARCHY_WIDTH: f32 = 480.0;
+
+/// The width of the left dock that earlier builds saved as the default; a saved dock of this width
+/// takes [`HIERARCHY_WIDTH`], one of any other width is the user's and stays.
+pub const OLD_HIERARCHY_WIDTH: f32 = 400.0;
 
 /// The initial arrangement: center canvas, main Layers dock, iconic detail rail, bottom tabs.
 #[must_use]
@@ -258,6 +266,7 @@ impl Workspace {
         let Some(mut root) = self.0.layout.root.take() else {
             return;
         };
+        widen_old_default(&mut root);
         if take_from_rail(&mut root) {
             root = drop_empty_docks(root);
             if !join_start_dock(&mut root) {
@@ -431,6 +440,48 @@ fn take_from_rail(node: &mut Node<Panel>) -> bool {
             found
         }
         _ => false,
+    }
+}
+
+/// The left dock that holds the Hierarchy tab and still has the old default width
+/// ([`OLD_HIERARCHY_WIDTH`], its split and its column) takes [`HIERARCHY_WIDTH`]; a width the user
+/// set is kept.
+fn widen_old_default(node: &mut Node<Panel>) {
+    let old = |w: f32| (w - OLD_HIERARCHY_WIDTH).abs() < 0.5;
+    let holds = |n: &Node<Panel>| {
+        matches!(n, Node::Dock { side: Side::Start, columns }
+            if columns.iter().any(|c| c.groups.iter().any(|g| g.panels.contains(&Panel::Hierarchy))))
+    };
+    match node {
+        Node::Split {
+            size,
+            first,
+            second,
+            ..
+        } => {
+            if holds(first)
+                && let SplitSize::FixedFirst(w) = size
+                && old(*w)
+            {
+                *w = HIERARCHY_WIDTH;
+            }
+            widen_old_default(first);
+            widen_old_default(second);
+        }
+        Node::Dock {
+            side: Side::Start,
+            columns,
+        } => {
+            for c in columns.iter_mut().filter(|c| {
+                old(c.width)
+                    && c.groups
+                        .iter()
+                        .any(|g| g.panels.contains(&Panel::Hierarchy))
+            }) {
+                c.width = HIERARCHY_WIDTH;
+            }
+        }
+        _ => {}
     }
 }
 
@@ -1173,8 +1224,9 @@ mod tests {
         }
     }
 
-    /// Loads `saved` and checks that Hierarchy is the first group of the one left dock at 400
-    /// points, in the layout once and in no iconic column. Returns the groups of that column.
+    /// Loads `saved` and checks that Hierarchy is the first group of the one left dock at the
+    /// default width, in the layout once and in no iconic column. Returns the groups of that
+    /// column.
     fn loads_into_the_left_dock(saved: &str) -> (Workspace, Vec<Vec<Panel>>) {
         let loaded = Workspace::from_json(saved).expect("load");
         let root = loaded.layout().root.as_ref().expect("a root");
@@ -1272,6 +1324,62 @@ mod tests {
             .expect("save");
         let (_, groups) = loads_into_the_left_dock(&saved);
         assert_eq!(groups, [vec![Panel::Hierarchy], vec![Panel::Console]]);
+    }
+
+    /// The default layout with the left dock and its column at `width`, saved and loaded.
+    fn saved_left_dock_at(width: f32) -> Workspace {
+        let mut layout = default_layout();
+        let Some(Node::Split { size, first, .. }) = &mut layout.root else {
+            panic!("a root split");
+        };
+        *size = SplitSize::FixedFirst(width);
+        let Node::Dock { columns, .. } = &mut **first else {
+            panic!("the left dock");
+        };
+        columns[0].width = width;
+        let saved = Workspace(CraftWorkspace::new(layout))
+            .to_json()
+            .expect("save");
+        Workspace::from_json(&saved).expect("load")
+    }
+
+    /// W2: a left dock that an earlier build saved at the old default of 400 points takes the new
+    /// default width, its split and its column.
+    #[test]
+    fn a_left_dock_saved_at_the_old_default_takes_the_new_width() {
+        let loaded = saved_left_dock_at(OLD_HIERARCHY_WIDTH);
+        let mut docks = Vec::new();
+        start_docks(
+            loaded.layout().root.as_ref().expect("root"),
+            None,
+            &mut docks,
+        );
+        assert_eq!(docks.len(), 1);
+        let (groups, width, size) = docks.remove(0);
+        assert_eq!(groups[0], [Panel::Hierarchy]);
+        assert!(
+            (width - HIERARCHY_WIDTH).abs() < f32::EPSILON,
+            "width {width}"
+        );
+        assert_eq!(size, Some(SplitSize::FixedFirst(HIERARCHY_WIDTH)));
+        assert!(HIERARCHY_WIDTH > OLD_HIERARCHY_WIDTH);
+    }
+
+    /// W2: a width the user set (narrower or wider than either default) is kept.
+    #[test]
+    fn a_left_dock_width_the_user_set_is_kept() {
+        for w in [320.0, 430.0, 520.0] {
+            let loaded = saved_left_dock_at(w);
+            let mut docks = Vec::new();
+            start_docks(
+                loaded.layout().root.as_ref().expect("root"),
+                None,
+                &mut docks,
+            );
+            let (_, width, size) = docks.remove(0);
+            assert!((width - w).abs() < f32::EPSILON, "{w}: width {width}");
+            assert_eq!(size, Some(SplitSize::FixedFirst(w)), "{w}");
+        }
     }
 
     #[test]
