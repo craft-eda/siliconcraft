@@ -14,11 +14,13 @@
 //!
 //! Cost. A raster tile is made from the coverage pyramid of the index (`super::cover`): its bins
 //! times the nodes in each, resolved through `classes`, with no cell read; the pyramid is built
-//! once per view, and a change of colour or of selection changes only `classes`, one pass over the
-//! nodes per state. A tile of a vector level holds at most [`VECTOR_MAX`] cells, which come from the
-//! item grid. Only when the world is too small for the bins of the pyramid does a raster tile add
-//! up its own cells. Memory per request: the 256 by 256 bins of the tile, and in the cell path its
-//! candidates and the planes of the classes in it.
+//! once per view off the request path (a raster tile that comes first waits for it), and a change
+//! of colour or of selection changes only `classes`, one pass over the nodes per state. A tile of a
+//! vector level holds at most [`VECTOR_MAX`] cells, which come from the item grid, and waits only
+//! for the decision of the levels, never for the pyramid. A raster level finer than the base of the
+//! pyramid, or a world too small for its bins, adds up its own cells per tile. Memory per request:
+//! the 256 by 256 bins of the tile, and in the cell path its candidates and the planes of the
+//! classes in it.
 
 #![allow(
     clippy::many_single_char_names,

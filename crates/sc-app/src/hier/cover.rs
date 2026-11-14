@@ -3,9 +3,10 @@
 //! [`Far`] says, once per content id, which levels are rasters: the levels whose densest tile
 //! holds more than [`crate::hier::tile::VECTOR_MAX`] cells, the coarse ones. Every tile of a level
 //! is drawn the same way (all bins or all rectangles), so no tile border shows in the colouring.
-//! The finest raster level is the base of the pyramid, so every raster level is served by it and
-//! no raster tile reads a cell. The cells per tile are counted at the finest level by the tiles a
-//! cell meets and added up the levels (a cell that meets two tiles of a parent counts twice, so the
+//! The base of the pyramid is the finest raster level, made coarser until a bin is as wide as a
+//! typical cell ([`Far::base`]); the raster levels up to the base are served by it and read no
+//! cell, a raster level finer than the base adds up its own cells per tile (a bounded number). The
+//! cells per tile are counted at the finest level by the tiles a cell meets and added up the levels (a cell that meets two tiles of a parent counts twice, so the
 //! count is an upper bound and a vector tile never holds more than the limit).
 //!
 //! [`Cover`] holds, for each bin of each raster level, the area of every node's cells in it, as a
@@ -16,17 +17,19 @@
 //! classes. Macros are not in it (they are rectangles in the tile).
 //!
 //! Memory: one entry (node and area, 16 bytes) per node per base bin it touches, at most one per
-//! cell and bin of the cell. A level above holds at most the entries of the level below (a merge
+//! cell and bin of the cell, so about 4 per cell at most at a base whose bin is as wide as a
+//! typical cell. A level above holds at most the entries of the level below (a merge
 //! never adds one), so the total is at most `(base + 1)` times the base entries; the bin numbers
 //! add 8 bytes per bin that has entries. The build peaks at about three times the entries of the
 //! base (the sorted chunk parts, their concatenation and the merged copy). The counts of
 //! [`Far::build`] hold one 8-byte key per cell and tile it meets at the finest level, once.
 //!
 //! Built in parallel by chunks of cells; the chunks are sorted and merged by (bin, node), so the
-//! pyramid is the same at any thread count. The sort and the merge of equal keys run in parallel
-//! (the merge on ranges cut where the key changes); the serial parts are the concatenation of the
-//! sorted parts and the pass that lays a level out as arrays, copies of the entries, and the walk
-//! of the counts up the levels (one pass over the counted tiles per level).
+//! pyramid is the same at any thread count. Every pass over sorted entries runs in parallel on
+//! ranges cut where the key changes: the merge of equal keys, the counts of [`densest`] and their
+//! walk up the levels, the concatenation of parts (each copied to its place) and the layout of a
+//! level as arrays. The serial parts are the bounds of the ranges and of the parts, one number per
+//! range or part.
 
 #![allow(
     clippy::many_single_char_names,
