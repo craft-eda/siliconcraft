@@ -59,16 +59,16 @@ The papers give no pattern count. A simulation round is 8 steps of 8 x 64 lanes;
 
 ## Evidence
 
-`cargo xtask bench corpus synth --variant <v> --threads 8`, sky130, pass off (`--set synth.seq_sweep=false`) against on (the default when these runs were made), one run each on the same base, no record; the host load at the start of a run was 9 to 17, so wall and CPU times are noisy and counts are exact. Map is the netlist of `synth.map`; pins are its instance pins. Flat is `--set hier.mode=flat --set logic_opt.windows=true`.
+`cargo xtask bench corpus synth --variant <v> --threads 8 --set synth.seq_sweep=true`, sky130, one run each, no record; flat adds `--set hier.mode=flat --set logic_opt.windows=true`. The host load at the start of a run was 15 to 21, so times are noisy and counts are exact. Flops are those of the final netlist (with the knob off: 2133, 2133, 6554 and 6071 on the same base), the map cells and area are `map.netlist` (every instance counted), the relations are the rows of the record and what `synth.check` proved of them (the notes `SYN1104`, summed over the modules).
 
-| Variant, mode | Flops off / on | Map cells | Map area um2 | Pins | Proved constants, merged (no reset), refuted | Step cost (wall s, CPU s, MiB) | `synth.check` |
-|---|---|---|---|---|---|---|---|
-| cv32e40p, per module | 2133 / 2130 | 21979 / 21793 | 171723 / 171043 (-0.4 %) | 92557 / 91976 | 2, 4 (0), 85 | sweep 0.9, 1.0, 63 | ok |
-| cv32e40p, flat | 2133 / 2129 | 22734 / 22687 | 167512 / 166914 (-0.4 %) | 86154 / 85627 | 0, 1 (0), 3038 | sweep_flat 1.5, 1.9, 56 | ok |
-| cvfpu.full, per module | 6554 / 6243 (-4.8 %) | 199969 / 198564 | 1313243 / 1301118 (-0.9 %) | 850753 / 846389 | 0, 249 (0), 192 | sweep 2.9, 3.5, 150 | ok |
-| cvfpu.full, flat | 6071 / 5259 after the sweeps | 175133 / 174233 | 1132411 / 1103872 | 653344 / 648873 | 62, 499 (0), 3073 | sweep_flat 7.5, 12.8, 483 | off: ok; on: `SYN0530` |
+| Variant, mode | Flops | Map cells | Map area um2 | Relations recorded / proved / dropped | `synth.check` |
+|---|---|---|---|---|---|
+| cv32e40p, per module | 2130 | 21793 | 171043 | 6 / 6 / 0 | ok |
+| cv32e40p, flat | 2129 | 21601 | 168619 | 7 / 7 / 0 | ok |
+| cvfpu.full, per module | 6243 | 198564 | 1301118 | 249 / 249 / 0 | ok |
+| cvfpu.full, flat | 5259 | 183371 | 1150699 | 991 / 991 / 0 | ok |
 
-The results move by a few percent from node numbering alone, so only the cvfpu rows are larger than that. Most simulation candidates are refuted (cvfpu flat: 2106 candidates, 561 proved): 8 columns of 64 random lanes from the reset state do not reach the states that load a register. No removed register on these designs lacks a reset. cvfpu flat, sweep step: 12.8 s CPU in 7.5 s wall at 8 threads (parallel efficiency 21 %). In the flat on-run of cvfpu.full the check proves 805 of the 810 relations of the two stages on the golden side and then ends with `SYN0530` on a register of the divider, and the row figures after the step are the figures of the pass alone. The relations that the golden side does not find again depend on the form the pass saw after the first stage and after the hold step; the check does not yet see them.
+The check uses the pass's representatives, so the flat runs of cvfpu.full and the flat `ff_reset_if_param` pass where the search of the old check ended in `SYN0530` and `CHK0001`. No relation was dropped as a dependent or for lack of budget. In the per-module runs the counts of removed flops are the ones of the runs before the base existed (the base at one step, the default `equiv.reset_steps`, removed none of them). cvfpu.full flat, `synth.check`: 181 s wall and 657 s CPU at 8 threads.
 
 ## What would change this
 
