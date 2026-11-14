@@ -1584,7 +1584,10 @@ mod tests {
             ("pdn", "The power grid: supply nets, patterns"),
             ("pin_rules", "The I/O pin geometry and the port rules"),
             ("rtl", "The RTL sources"),
-            ("seq_relations", "The relations that the register correspondence applied"),
+            (
+                "seq_relations",
+                "The relations that the register correspondence applied",
+            ),
             ("slang.bundle", "request bundle"),
             ("tops", "The top modules of the elaboration"),
             ("word", "The Word IR: word-level modules, ops and values."),
