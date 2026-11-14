@@ -10,6 +10,7 @@ pub mod index;
 #[cfg(test)]
 mod tests;
 pub mod tile;
+pub mod trigram;
 
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};

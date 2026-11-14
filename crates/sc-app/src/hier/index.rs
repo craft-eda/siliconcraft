@@ -28,8 +28,6 @@ use sc_db::hierarchy::NONE;
 use sc_db::library::MasterClass;
 use sc_db::{Design, HIER, HierRecord, MasterRef, PlaceStatus};
 
-use sc_core::names::glob;
-
 use super::cover::Far;
 use crate::codes::{HIER_MALFORMED, HIER_NONE};
 use crate::grid::ItemGrid;
@@ -146,6 +144,8 @@ pub struct HierIndex {
     /// Lower-case instance name and module of each node, for the filter.
     name_lc: Vec<Box<str>>,
     module_lc: Vec<Box<str>>,
+    /// The trigrams of `name_lc` and `module_lc`: the filter reads its candidates from them.
+    trigrams: super::trigram::Trigrams,
     own: Vec<Stats>,
     sub: Vec<Stats>,
     kid_start: Vec<u32>,
@@ -366,6 +366,14 @@ impl HierIndex {
         let path: Vec<Box<str>> = insts.iter().map(|h| Box::from(rec.str(h.path))).collect();
         let name_lc: Vec<Box<str>> = name.iter().map(|x| x.to_lowercase().into()).collect();
         let module_lc: Vec<Box<str>> = module.iter().map(|x| x.to_lowercase().into()).collect();
+        let trigrams = {
+            let pairs: Vec<[&str; 2]> = name_lc
+                .iter()
+                .zip(&module_lc)
+                .map(|(a, b)| [&**a, &**b])
+                .collect();
+            super::trigram::Trigrams::build(&pairs)
+        };
         // Subtree sizes: a node is after its parent, so one backward pass.
         let mut end: Vec<u32> = (1..=n as u32).collect();
         for i in (1..n).rev() {
@@ -463,6 +471,7 @@ impl HierIndex {
             path,
             name_lc,
             module_lc,
+            trigrams,
             own,
             sub,
             kid_start,
@@ -586,24 +595,29 @@ impl HierIndex {
     }
 
     /// The nodes whose instance or module name matches the glob `pat` (lower case), cached for the
-    /// last few patterns: a page, a count and the pages of each group are slices of one list.
+    /// last few patterns: a page, a count and the pages of each group are slices of one list. The
+    /// matches come from the trigram index, matched in parallel; the cache is locked only to look
+    /// up and to store, never while matching.
     #[must_use]
     pub fn matched(&self, pat: &str) -> Arc<Matches> {
-        let mut cache = match self.found.lock() {
-            Ok(g) => g,
-            Err(p) => p.into_inner(),
-        };
-        if let Some(i) = cache.iter().position(|(p, _)| p == pat) {
-            let hit = cache.remove(i);
-            let m = Arc::clone(&hit.1);
-            cache.push(hit);
-            return m;
+        {
+            let mut cache = self
+                .found
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(i) = cache.iter().position(|(p, _)| p == pat) {
+                let hit = cache.remove(i);
+                let m = Arc::clone(&hit.1);
+                cache.push(hit);
+                return m;
+            }
         }
-        let list: Vec<u32> = (0..self.len())
-            .filter(|&i| {
-                glob(pat, &self.name_lc[i as usize]) || glob(pat, &self.module_lc[i as usize])
-            })
-            .collect();
+        let list = super::trigram::matches(
+            &self.trigrams,
+            self.len(),
+            |i| [&*self.name_lc[i as usize], &*self.module_lc[i as usize]],
+            pat,
+        );
         let mut by_parent: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
         for &m in &list {
             by_parent
@@ -626,11 +640,23 @@ impl HierIndex {
             eligible,
             more,
         });
-        if cache.len() == 4 {
-            cache.remove(0);
+        let mut cache = self
+            .found
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !cache.iter().any(|(p, _)| p == pat) {
+            if cache.len() == 4 {
+                cache.remove(0);
+            }
+            cache.push((pat.to_owned(), Arc::clone(&m)));
         }
-        cache.push((pat.to_owned(), Arc::clone(&m)));
         m
+    }
+
+    /// The bytes of the trigram index of the filter.
+    #[must_use]
+    pub fn trigram_bytes(&self) -> usize {
+        self.trigrams.bytes()
     }
 
     /// The raster levels over `world` and their coverage pyramid, built once by the first tile
