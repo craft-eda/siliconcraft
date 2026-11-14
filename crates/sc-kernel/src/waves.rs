@@ -89,7 +89,7 @@ pub struct WaveStats {
 /// order, so the state grows in vertex order within a wave. The cost of a vertex is read when
 /// its wave starts, so it may depend on the output of earlier waves.
 ///
-/// What is serial: the cost prefix of a wave under [`INLINE_WAVE`] vertices, the cut of the
+/// What is serial: the cost prefix of a wave under 1024 vertices, the cut of the
 /// chunks (a binary search per chunk) and `append`. The caller names its `append` cost.
 pub fn run_waves<S: Sync, T: Send>(
     waves: &Waves,

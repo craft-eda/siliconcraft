@@ -9,6 +9,19 @@
 //! - Backends: [`Backend`] and [`select_backend`] choose the implementation per kernel.
 //! - Context: [`Ctx`] and [`Env`] hold the state a command runs with.
 //!
+//! # Which runner to use
+//!
+//! - Coarse units with explicit dependency edges (a module that waits for the modules it reads,
+//!   a net that waits for the nets before it) use [`try_map_deps`]: one task per item, no
+//!   barrier, an error of the lowest failing index.
+//! - Fine items that a graph puts in levels (millions of nodes, each a few operations, each
+//!   reading only earlier levels) use [`run_waves`] over the [`Waves`] of [`levels()`]: a wave
+//!   at a time, cut by cost into chunks ([`cost_ranges_by`]), a batch of chunks at once, one
+//!   serial append of each batch in chunk order, and a wave that fits one chunk on the calling
+//!   thread. The closures of a chunk cannot fail; a caller that needs an error returns it in
+//!   the output of the chunk and reports the lowest index in `append`. Both runners give the
+//!   same result at any thread count, and their tests use [`determinism_check`].
+//!
 //! # Determinism rules
 //!
 //! The same input, semantic knobs, seed and identity tuple must give bit-identical
