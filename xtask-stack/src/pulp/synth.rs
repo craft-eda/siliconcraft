@@ -19,14 +19,15 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
 use super::buffering::{self, BufferingRow};
-use super::elaborate::{git, load_average, machine, read, select, sha256_hex};
+use super::elaborate::{git, load_average, machine, read, select_in, sha256_hex};
 use super::endpoints;
 use super::filelist;
 use super::kit::{BufferingKit, Kit};
 use super::manifest::{MANIFEST, Manifest, Variant, generate};
 use super::phases::{self, PhaseRow};
 use super::proctree::{Killed, Measured};
-use super::results::{DIRTY_ARGS, Machine, Skipped, Status, output_dir, utc_stamp, write_new};
+use super::results::{DIRTY_ARGS, Machine, Skipped, Status, output_dir_of, utc_stamp, write_new};
+use super::rtl_bench;
 use super::set::Corpus;
 use super::slang_args;
 use super::step_output::{checkpoint_bytes, step_output};
@@ -252,6 +253,8 @@ pub(crate) fn resolve_mem_cap(total_mib: u64, jobs: usize, explicit: Option<u64>
     reason = "the switches of one command line"
 )]
 pub(crate) struct Options {
+    /// The corpus of the variants.
+    pub corpus: Corpus,
     pub variants: Vec<String>,
     pub max_cells: u64,
     pub max_size: String,
@@ -1678,6 +1681,101 @@ pub(crate) fn last_wins(sets: Vec<String>) -> Vec<String> {
     out
 }
 
+/// The job and the constraint file of a PULP variant: the file list with the replaced sources,
+/// and the SDC of the package, rewritten for the kit and the period when they need it.
+fn pulp_job_and_sdc(
+    env: &Env,
+    v: &Variant,
+    sdc_period_ps: Option<u64>,
+    work: &Path,
+) -> Result<(crate::corpus::Job, PathBuf)> {
+    let dir = v.package_dir(env.pkg)?;
+    let mut list = filelist::parse(&read(&dir.join("filelist.f"))?, &dir)?;
+    // A source the corpus reads from a copy (`bench/corpus/pulp-replace.toml`) is under the root
+    // `CORPUS`.
+    let corpus = env.root.join(filelist::CORPUS_DIR);
+    let replaced = filelist::replace_sources(
+        &mut list,
+        &filelist::replacements()?,
+        env.pkg,
+        &corpus,
+        &v.id,
+    )?;
+    let mut job = filelist::job(env.pkg, &list, &v.top)?;
+    if replaced {
+        job.roots.push(format!("CORPUS={}", corpus.display()));
+    }
+    let sdc = dir.join("asap7/default.sdc");
+    if !sdc.is_file() {
+        bail!("no {}", sdc.display());
+    }
+    // The design-rule steps build the timer, which refuses the driving cell of a kit that does
+    // not have it (`TIM0205`). A kit with a reference cell reads the constraint file with the
+    // driving cell and the load of that cell and the other values in the units of the kit, as
+    // the timing steps do, in every buffering mode, so the baselines read the same constraints.
+    let sdc = if env.buffering_kit.reference.is_some() || sdc_period_ps.is_some() {
+        let copy = work.join("buffering.sdc");
+        let units = env.buffering_kit.sdc_units(env.o.kit);
+        std::fs::write(&copy, timing::kit_sdc(&read(&sdc)?, &units, sdc_period_ps)?)?;
+        copy
+    } else {
+        sdc
+    };
+    Ok((job, sdc))
+}
+
+/// The inputs of a variant of the rtl-bench corpus, the way `elaborate` reads them: the job from
+/// the manifest, one library and one black box for each macro view, and an empty constraint
+/// file, because the corpus has no clock period yet.
+fn rtl_bench_inputs(
+    env: &Env,
+    v: &Variant,
+    work: &Path,
+) -> Result<(crate::corpus::Job, PathBuf, FlowLibs)> {
+    let runner = crate::corpus::Runner::new()?;
+    let (job, macros) = super::elaborate::rtl_bench_job(env.root, &v.id, true, &runner)?;
+    let sdc = work.join("buffering.sdc");
+    std::fs::write(&sdc, EMPTY_SDC)?;
+    let mut libs = FlowLibs {
+        sclibs: env.sclibs.to_vec(),
+        libertys: env.libertys.to_vec(),
+        black_boxes: None,
+    };
+    // The Liberty view of a macro sits next to its compiled library.
+    libs.libertys
+        .extend(macros.sclibs.iter().map(|p| p.with_extension("lib")));
+    libs.sclibs.extend(macros.sclibs);
+    if !macros.black_boxes.is_empty() {
+        libs.black_boxes = Some(serde_json::Value::Array(macros.black_boxes));
+    }
+    Ok((job, sdc, libs))
+}
+
+/// The constraint file of a variant that has no clock period.
+const EMPTY_SDC: &str = "# no constraints: the corpus has no clock period for this variant yet\n";
+
+/// The variant of the rtl-bench manifest in the shape the sweep reads. The fields that only the
+/// PULP package has are empty: its size is unknown (0) and it has no period.
+fn pulp_shaped(v: &rtl_bench::Variant) -> Variant {
+    Variant {
+        id: v.id.clone(),
+        base: None,
+        design: v.name.clone(),
+        description: v.description.clone(),
+        top: v.top.clone(),
+        size: "none".to_owned(),
+        cells: 0,
+        period: "TBD".to_owned(),
+        asap7_period_ps: None,
+        sky130_period_ps: None,
+        sky130_period_source: None,
+        technologies: Vec::new(),
+        slang_args: Vec::new(),
+        macros: Vec::new(),
+        targets: Vec::new(),
+    }
+}
+
 /// The folder of the variant with its flow file, and the `--set` arguments.
 ///
 /// `sdc_period_ps` is the clock period the copy of the constraint file takes, when it differs
@@ -1702,44 +1800,18 @@ fn prepare(
         sets.extend(["--set".to_owned(), x.clone()]);
     }
     let sets = last_wins(sets);
-    let dir = v.package_dir(env.pkg)?;
-    let mut list = filelist::parse(&read(&dir.join("filelist.f"))?, &dir)?;
-    // A source the corpus reads from a copy (`bench/corpus/pulp-replace.toml`) is under the root
-    // `CORPUS`.
-    let corpus = env.root.join(filelist::CORPUS_DIR);
-    let replaced = filelist::replace_sources(
-        &mut list,
-        &filelist::replacements()?,
-        env.pkg,
-        &corpus,
-        &v.id,
-    )?;
-    let mut job = filelist::job(env.pkg, &list, &v.top)?;
-    if replaced {
-        job.roots.push(format!("CORPUS={}", corpus.display()));
-    }
     let work = env.logs.join(&v.id);
     std::fs::create_dir_all(work.join("out"))?;
-    let sdc = dir.join("asap7/default.sdc");
-    if !sdc.is_file() {
-        bail!("no {}", sdc.display());
-    }
-    // The design-rule steps build the timer, which refuses the driving cell of a kit that does
-    // not have it (`TIM0205`). A kit with a reference cell reads the constraint file with the
-    // driving cell and the load of that cell and the other values in the units of the kit, as
-    // the timing steps do, in every buffering mode, so the baselines read the same constraints.
-    let sdc = if env.buffering_kit.reference.is_some() || sdc_period_ps.is_some() {
-        let copy = work.join("buffering.sdc");
-        let units = env.buffering_kit.sdc_units(env.o.kit);
-        std::fs::write(&copy, timing::kit_sdc(&read(&sdc)?, &units, sdc_period_ps)?)?;
-        copy
-    } else {
-        sdc
+    let (job, sdc, libs) = match env.o.corpus {
+        Corpus::Pulp => {
+            let (job, sdc) = pulp_job_and_sdc(env, v, sdc_period_ps, &work)?;
+            (job, sdc, flow_libs(env, &v.id, &work)?)
+        }
+        Corpus::RtlBench => rtl_bench_inputs(env, v, &work)?,
     };
     if env.o.signoff {
         std::fs::create_dir_all(work.join(SIGNOFF_DIR))?;
     }
-    let libs = flow_libs(env, &v.id, &work)?;
     let equiv = env.o.equiv.as_ref().map(|_| EquivStep {
         top: v.top.as_str(),
         libertys: libs.libertys.clone(),
@@ -1916,7 +1988,11 @@ fn run_variant(env: &Env, v: &Variant) -> Row {
     println!("{}: run ({} cells)", v.id, v.size);
     let load_start = load_average();
     let work = env.logs.join(&v.id);
-    let period = v.period_ps(env.o.kit, env.o.period_ps);
+    // The rtl-bench corpus has no clock period yet: its flow reads an empty constraint file.
+    let period = match env.o.corpus {
+        Corpus::Pulp => v.period_ps(env.o.kit, env.o.period_ps),
+        Corpus::RtlBench => Ok(None),
+    };
     let prepared = match &period {
         Ok(p) => prepare(env, v, p.as_ref().filter(|p| p.in_sdc).map(|p| p.ps)),
         Err(e) => Err(anyhow::anyhow!("{e:#}")),
@@ -1964,7 +2040,7 @@ fn run_variant(env: &Env, v: &Variant) -> Row {
                 let mut timing = None;
                 // Timed only when the flow itself ended well. A timing failure is recorded in
                 // `timing.steps` and does not change the status of the row.
-                if totals.is_some() && failed.is_none() {
+                if totals.is_some() && failed.is_none() && env.o.corpus == Corpus::Pulp {
                     let sdc = variant_sdc(env, v);
                     let spent = (
                         steps.iter().map(|s| s.cpu_s).sum(),
@@ -2006,7 +2082,7 @@ fn run_variant(env: &Env, v: &Variant) -> Row {
         None => (Status::Ok, None, None, None),
     };
     Row {
-        design_id: format!("pulp/{}", v.id),
+        design_id: env.o.corpus.design_id(&v.id),
         cells_estimate: v.cells,
         status,
         failed_step,
@@ -2034,7 +2110,13 @@ fn run_variant(env: &Env, v: &Variant) -> Row {
         timing,
         buffering: stage,
         clock_period_ps: period.as_ref().map(|p| p.ps),
-        period_source: period.map(|p| p.source),
+        period_source: match (period, env.o.corpus) {
+            (Some(p), _) => Some(p.source),
+            (None, Corpus::RtlBench) => {
+                Some("none: the flow read an empty constraint file".to_owned())
+            }
+            (None, Corpus::Pulp) => None,
+        },
     }
 }
 
@@ -2114,13 +2196,48 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
             "--record needs --buffering full: the other modes are measurements of the cost of buffering"
         );
     }
-    let pkg = super::package()?;
-    let m = Manifest::parse(&read(&root.join(MANIFEST))?)?;
-    if generate(&pkg)? != m {
-        bail!("{MANIFEST} differs from the package; run `cargo xtask bench corpus manifest`");
+    if o.corpus == Corpus::RtlBench && (o.equiv.is_some() || o.signoff) {
+        bail!("--equiv and --signoff need the clock and the constraints of the PULP corpus");
     }
-    let out_dir = output_dir(root, o.dry, o.record)?;
-    let (variants, skipped) = select(&m, &o.variants, o.max_cells, &o.max_size)?;
+    let pkg = o.corpus.package()?;
+    let manifest = o.corpus.manifest();
+    let text = read(&root.join(&manifest))?;
+    let (pulp, rtl);
+    let (variants, skipped): (Vec<Variant>, Vec<Skipped>) = match o.corpus {
+        Corpus::Pulp => {
+            pulp = Manifest::parse(&text)?;
+            if generate(&pkg)? != pulp {
+                bail!(
+                    "{MANIFEST} differs from the package; run `cargo xtask bench corpus manifest`"
+                );
+            }
+            let (run, skipped) = select_in(
+                &pulp.variant,
+                o.corpus,
+                &o.variants,
+                o.max_cells,
+                &o.max_size,
+            )?;
+            (run.into_iter().cloned().collect(), skipped)
+        }
+        Corpus::RtlBench => {
+            rtl = rtl_bench::Manifest::parse(&text)?;
+            if rtl_bench::generate(&pkg)? != rtl {
+                bail!(
+                    "{manifest} differs from the package; run `cargo xtask bench corpus manifest --corpus rtl-bench`"
+                );
+            }
+            let (run, skipped) = select_in(
+                &rtl.variant,
+                o.corpus,
+                &o.variants,
+                o.max_cells,
+                &o.max_size,
+            )?;
+            (run.into_iter().map(pulp_shaped).collect(), skipped)
+        }
+    };
+    let out_dir = output_dir_of(root, o.corpus, o.dry, o.record)?;
     for s in &skipped {
         println!("skip {}: {}", s.design_id, s.reason);
     }
@@ -2138,7 +2255,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
     let sweep_id = format!("{}-{}", utc_stamp(secs), o.target());
-    let logs = root.join("out/corpus/pulp").join(&sweep_id);
+    let logs = root.join(o.corpus.logs_dir()).join(&sweep_id);
     std::fs::create_dir_all(&logs)?;
     let opensta = opensta_binary()?;
     let exe = std::env::current_exe().context("the xtask binary")?;
@@ -2164,7 +2281,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
     let rows = run_parallel(
         variants.len(),
         o.jobs,
-        |i| run_variant(&env, variants[i]),
+        |i| run_variant(&env, &variants[i]),
         |row| {
             use std::io::Write as _;
             if let (Ok(line), Ok(mut f)) = (
@@ -2212,7 +2329,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
             summary::write(
                 root,
                 out,
-                Corpus::Pulp,
+                o.corpus,
                 &sweep.target_id,
                 &path,
                 &sweep
@@ -2716,6 +2833,7 @@ mod tests {
         }
         let logs = tmp.path().join("logs");
         let o = Options {
+            corpus: Corpus::Pulp,
             variants: vec![],
             max_cells: 0,
             max_size: String::new(),
@@ -2818,6 +2936,7 @@ mod tests {
         std::fs::write(dir.join("filelist.f"), "a.sv\n").unwrap();
         std::fs::write(dir.join("asap7/default.sdc"), "set clk_period 1000\n").unwrap();
         let mk = |period_ps| Options {
+            corpus: Corpus::Pulp,
             variants: vec![],
             max_cells: 0,
             max_size: String::new(),
@@ -2913,6 +3032,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
         std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
         let logs = tmp.path().join("logs");
         let o = Options {
+            corpus: Corpus::Pulp,
             variants: vec![],
             max_cells: 0,
             max_size: String::new(),
@@ -3038,6 +3158,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
     fn a_recorded_run_takes_no_extra_knobs() {
         let tmp = tempfile::tempdir().unwrap();
         let o = Options {
+            corpus: Corpus::Pulp,
             variants: vec![],
             max_cells: 0,
             max_size: String::new(),
@@ -3064,9 +3185,71 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
     }
 
     #[test]
+    fn the_rtl_bench_corpus_refuses_the_pulp_only_options() {
+        let tmp = tempfile::tempdir().unwrap();
+        let o = Options {
+            corpus: Corpus::RtlBench,
+            variants: vec![],
+            max_cells: 0,
+            max_size: String::new(),
+            cpu_limit_s: 1,
+            mem_cap_mib: None,
+            jobs: 1,
+            dry: true,
+            record: false,
+            summary: None,
+            to: None,
+            profile: None,
+            equiv: None,
+            kit: Kit::Sky130,
+            buffering: Buffering::Full,
+            threads: 1,
+            extra_sets: Vec::new(),
+            period_ps: None,
+            signoff: true,
+            delay_map: false,
+        };
+        let text = format!("{:#}", run(tmp.path(), &o).unwrap_err());
+        assert!(
+            text.contains(
+                "--equiv and --signoff need the clock and the constraints of the PULP corpus"
+            ),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn an_rtl_bench_variant_is_a_variant_without_size_or_period() {
+        let m = rtl_bench::Manifest::parse(
+            &std::fs::read_to_string(crate::xtask_dir().join("../bench/corpus/rtl-bench.toml"))
+                .unwrap(),
+        )
+        .unwrap();
+        let v = m
+            .variant
+            .iter()
+            .find(|v| v.id == "opentitan.earlgrey")
+            .unwrap();
+        let p = pulp_shaped(v);
+        assert_eq!(
+            (p.id.as_str(), p.top.as_str()),
+            ("opentitan.earlgrey", "chip_earlgrey_asic")
+        );
+        assert_eq!(
+            (p.cells, p.sky130_period_ps, p.slang_args.len()),
+            (0, None, 0)
+        );
+        assert!(
+            EMPTY_SDC.starts_with('#'),
+            "an empty constraint file has only a comment"
+        );
+    }
+
+    #[test]
     fn record_with_a_period_override_is_refused() {
         let tmp = tempfile::tempdir().unwrap();
         let o = Options {
+            corpus: Corpus::Pulp,
             variants: vec![],
             max_cells: 0,
             max_size: String::new(),
@@ -3098,6 +3281,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
     fn a_thread_knob_in_set_is_refused() {
         let tmp = tempfile::tempdir().unwrap();
         let o = Options {
+            corpus: Corpus::Pulp,
             variants: vec![],
             max_cells: 0,
             max_size: String::new(),
@@ -3203,6 +3387,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
     #[test]
     fn the_default_flow_has_one_map_and_the_delay_map_is_an_option() {
         let mut o = Options {
+            corpus: Corpus::Pulp,
             variants: vec![],
             max_cells: 0,
             max_size: String::new(),
@@ -3773,6 +3958,7 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
         )
         .unwrap();
         let o = Options {
+            corpus: Corpus::Pulp,
             variants: vec![],
             max_cells: 0,
             max_size: String::new(),

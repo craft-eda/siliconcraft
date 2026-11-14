@@ -545,24 +545,6 @@ impl Runner {
         if !macros.read_only {
             text += &step_text("elaborate", "synth.elaborate", &elaborate)?;
         }
-        for command in &macros.through {
-            if *command == "synth.map"
-                && let Some(sdc) = &macros.sdc
-            {
-                let files = serde_json::json!({"files": [sdc.to_string_lossy()]});
-                text += &step_text("constraints", "io.read_sdc", &files)?;
-            }
-            let path = command
-                .trim_start_matches("synth.")
-                .trim_start_matches("io.");
-            let params = match (&macros.verilog, *command) {
-                (Some(out), "io.write_verilog") => {
-                    serde_json::json!({"out": out.to_string_lossy(), "hierarchy": "stored"})
-                }
-                _ => serde_json::json!({}),
-            };
-            text += &step_text(path, command, &params)?;
-        }
         let flow = Flow::parse(&text, "corpus.toml", &self.reg)
             .map_err(|d| anyhow!("flow: {}", d.message))?;
         let build = BuildId::from_parts(env!("CARGO_PKG_VERSION"), None, false);
@@ -584,11 +566,6 @@ impl Runner {
         let report = session
             .run_prepared(&flow, &prepared, &opts, None, &mut sinks)
             .map_err(|d| anyhow!("run: {}", d.message))?;
-        if !macros.through.is_empty() {
-            for (step, status) in &report.steps {
-                eprintln!("step {step}: {status:?}");
-            }
-        }
         let diags = seen.lock().map_err(|_| anyhow!("poisoned"))?.clone();
         let snap = session.db().snapshot();
         let word = snap
@@ -631,14 +608,6 @@ pub(crate) struct Macros {
     pub black_boxes: Vec<serde_json::Value>,
     /// Stop after `rtl.read`.
     pub read_only: bool,
-    /// The synthesis steps that follow `synth.elaborate`, by command (`synth.lower`, ...),
-    /// each with its own defaults. Only `elaborate-one --through` sets it.
-    pub through: Vec<&'static str>,
-    /// The file that `io.read_sdc` reads before `synth.map` (which requires the fact
-    /// `constraints`).
-    pub sdc: Option<PathBuf>,
-    /// The file that `io.write_verilog` writes, when the steps go that far.
-    pub verilog: Option<PathBuf>,
 }
 
 impl Macros {

@@ -103,6 +103,11 @@ pub enum Action {
     /// `synth.insert_ties`, `synth.check`, `io.write_verilog`), one `sc run` per step, and
     /// write a result file (tracking only). Needs `nix develop .#synth`.
     Synth {
+        /// The corpus. With `rtl-bench` the libraries and macro views come from its manifest as
+        /// for `elaborate`, a variant without a clock period reads an empty constraint file (the
+        /// row says so), and the timing steps and `--equiv` do not apply.
+        #[arg(long, value_enum, default_value_t = Corpus::Pulp)]
+        corpus: Corpus,
         /// A variant (`design.variant`); repeatable. All of the manifest when none is given.
         #[arg(long = "variant", value_name = "ID")]
         variants: Vec<String>,
@@ -374,10 +379,6 @@ pub enum Action {
         /// Read the variant without the Slang options.
         #[arg(long)]
         no_slang_options: bool,
-        /// Run the synthesis steps after the elaboration, up to this one, with the sky130
-        /// library loaded besides the macro views (a measurement, not part of a sweep).
-        #[arg(long, value_enum)]
-        through: Option<elaborate::Through>,
     },
 }
 
@@ -471,6 +472,7 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
             },
         ),
         Action::Synth {
+            corpus,
             variants,
             max_size,
             cpu_limit,
@@ -491,6 +493,7 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
         } => synth::run(
             root,
             &synth::Options {
+                corpus: *corpus,
                 variants: variants.clone(),
                 max_cells: manifest::parse_cells(max_size)?,
                 max_size: max_size.clone(),
@@ -617,8 +620,7 @@ pub fn run(root: &Path, action: &Action) -> Result<()> {
             variant,
             out,
             no_slang_options,
-            through,
-        } => elaborate::one(root, *corpus, variant, out, !*no_slang_options, *through),
+        } => elaborate::one(root, *corpus, variant, out, !*no_slang_options),
         Action::Measure {
             timeout,
             cap_kib,

@@ -35,46 +35,6 @@ use super::slang_args;
 use super::summary;
 use crate::corpus::{Job, Macros, Runner, unsupported_constructs};
 
-/// The last synthesis step that `elaborate-one --through` runs after the elaboration, with the
-/// steps before it. The library of the kit is loaded with the macro views.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
-pub enum Through {
-    /// `synth.lower`.
-    Lower,
-    /// `synth.lower` and `synth.remove_unread`.
-    RemoveUnread,
-    /// ... and `synth.inline`.
-    Inline,
-    /// ... and `synth.logic_opt`.
-    LogicOpt,
-    /// ... and `synth.map`.
-    Map,
-    /// ... and `io.write_verilog` of the mapped netlist, next to `--out` as `.v`.
-    Verilog,
-}
-
-impl Through {
-    fn steps(self) -> Vec<&'static str> {
-        let all = [
-            "synth.lower",
-            "synth.remove_unread",
-            "synth.inline",
-            "synth.logic_opt",
-            "synth.map",
-            "io.write_verilog",
-        ];
-        let n = match self {
-            Through::Lower => 1,
-            Through::RemoveUnread => 2,
-            Through::Inline => 3,
-            Through::LogicOpt => 4,
-            Through::Map => 5,
-            Through::Verilog => 6,
-        };
-        all[..n].to_vec()
-    }
-}
-
 /// The tool of an elaboration target.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 pub enum Tool {
@@ -249,7 +209,7 @@ fn pulp_job(root: &Path, id: &str, with_slang_args: bool) -> Result<Job> {
 /// The job of an rtl-bench variant: the file list as the package gives it, one compilation
 /// unit when `single_unit` is set (else one per file, as slang reads files by default), and the
 /// `slang_flags` of the design as knobs.
-fn rtl_bench_job(
+pub(crate) fn rtl_bench_job(
     root: &Path,
     id: &str,
     with_slang_args: bool,
@@ -297,9 +257,6 @@ fn rtl_bench_job(
         sclibs: views.sclibs,
         black_boxes: views.black_boxes,
         read_only: false,
-        through: Vec::new(),
-        sdc: None,
-        verilog: None,
     };
     Ok((job, macros))
 }
@@ -322,25 +279,12 @@ pub(crate) fn one(
     id: &str,
     out: &Path,
     with_slang_args: bool,
-    through: Option<Through>,
 ) -> Result<()> {
     let runner = Runner::new()?;
-    let (mut job, mut macros) = match corpus {
+    let (job, macros) = match corpus {
         Corpus::Pulp => (pulp_job(root, id, with_slang_args)?, Macros::default()),
         Corpus::RtlBench => rtl_bench_job(root, id, with_slang_args, &runner)?,
     };
-    if let Some(t) = through {
-        job.library = Some("sky130_hd".to_owned());
-        macros.through = t.steps();
-        // A measurement: no clock, so the map has no timing to meet.
-        let sdc = out.with_extension("sdc");
-        std::fs::write(&sdc, "# no constraints\n")
-            .with_context(|| format!("cannot write {}", sdc.display()))?;
-        macros.sdc = Some(sdc);
-        if t == Through::Verilog {
-            macros.verilog = Some(out.with_extension("v"));
-        }
-    }
     let run = runner.run_with_macros(&job, &macros)?;
     for d in &run.diags {
         if d.severity() != Severity::Note {

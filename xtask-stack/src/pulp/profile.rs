@@ -188,6 +188,7 @@ pub(crate) fn run(root: &Path, variant: &str, to: &str, cpu_limit: u64, alloc: b
     let logs = synth::run(
         root,
         &Options {
+            corpus: super::set::Corpus::Pulp,
             variants: vec![variant.to_owned()],
             max_cells: parse_cells("5M")?,
             max_size: "5M".to_owned(),

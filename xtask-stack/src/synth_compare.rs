@@ -277,6 +277,7 @@ fn ours_options(
     equiv: Option<synth::EquivRun>,
 ) -> Result<synth::Options> {
     Ok(synth::Options {
+        corpus: crate::pulp::set::Corpus::Pulp,
         variants: vec![id.to_owned()],
         max_cells: crate::pulp::manifest::parse_cells("5M")?,
         max_size: "5M".to_owned(),

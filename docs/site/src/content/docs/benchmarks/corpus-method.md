@@ -30,7 +30,7 @@ The second corpus is the rtl-bench suite (`silicon-org/rtl-bench`), release pack
 
 ### Synthesis
 
-`cargo xtask bench corpus synth [--kit sky130|asap7] [--variant ID] [--max-size 5M] [--cpu-limit 2200] [--mem-cap GIB] [--threads N] [--jobs N]` takes each variant through our flow with the library of the kit and the Slang options as knobs. The kits:
+`cargo xtask bench corpus synth [--kit sky130|asap7] [--variant ID] [--max-size 5M] [--cpu-limit 2200] [--mem-cap GIB] [--threads N] [--jobs N]` takes each variant through our flow with the library of the kit and the Slang options as knobs. With `--corpus rtl-bench` the variants and the macro views come from the manifest of that corpus as for `elaborate`; a variant has no clock period there, so the flow reads an empty constraint file, the row says so in `period_source`, and the timing steps, `--equiv` and `--signoff` do not apply. The kits:
 
 | Kit | Target | Library | `dont_use` | Time unit |
 | --- | --- | --- | --- | --- |
