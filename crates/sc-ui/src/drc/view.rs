@@ -745,7 +745,7 @@ mod tests {
 
     #[test]
     fn a_length_is_um_with_three_decimals_and_grouped_thousands() {
-        assert_eq!(um(1_284_215, 1000.0), "1 284.215");
+        assert_eq!(um(1_284_215, 1000.0), "1\u{202F}284.215");
         assert_eq!(um(118, 1000.0), "0.118");
         assert_eq!(um(-2500, 1000.0), "-2.500");
     }
@@ -791,8 +791,8 @@ mod tests {
         let rows = props_rows(&d, 1000.0, &style);
         let keys: Vec<&str> = rows.iter().map(|r| r.0).collect();
         assert_eq!(keys, ["Rule", "Layer", "Rectangle", "", "Size", "Spacing"]);
-        assert_eq!(rows[2].1.text(), "1 284.215, 902.180");
-        assert_eq!(rows[3].1.text(), "1 284.355, 902.910");
+        assert_eq!(rows[2].1.text(), "1\u{202F}284.215, 902.180");
+        assert_eq!(rows[3].1.text(), "1\u{202F}284.355, 902.910");
         assert_eq!(rows[4].1.text(), "0.140 × 0.730 µm");
         assert_eq!(
             rows[5].1,

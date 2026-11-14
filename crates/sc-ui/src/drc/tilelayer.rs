@@ -455,7 +455,7 @@ mod tests {
             counts: vec![(0, 3), (3, 22), (4, 6)],
         };
         let (place, counts) = bin_text(&d, [1_240_000, 880_000, 1_280_000, 920_000], &b, 1000.0);
-        assert_eq!(place, "x 1 240–1 280, y 880–920 µm");
+        assert_eq!(place, "x 1\u{202F}240–1\u{202F}280, y 880–920 µm");
         assert_eq!(counts, "31 markers, 22 MetalSpacing, 6 EolSpacing, 3 Short");
     }
 

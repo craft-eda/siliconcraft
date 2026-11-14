@@ -1289,3 +1289,123 @@ fn the_timing_of_the_card_is_asked_only_of_a_ready_timer() {
     assert_eq!(h.slack, None);
     assert!(!slack_asked(&h.tick(40.0)));
 }
+
+/// The answer to a page of coloured rows after `after`.
+fn colour_page(h: &mut Hier, after: u32, page: ColourWire) {
+    h.apply(
+        0.5,
+        CID,
+        Answer {
+            ask: Ask::ColourPage {
+                cid: CID.into(),
+                after,
+            },
+            reply: Reply::Colour(page),
+        },
+    );
+}
+
+/// The colours of shown nodes of older versions are dropped when a new version comes: the map
+/// keeps the version on screen and the new one, never every node ever shown.
+#[test]
+fn the_colours_of_old_versions_are_dropped() {
+    let mut h = model();
+    tree3(&mut h);
+    set_state(&mut h, state(1, &[(1, 2, false)], &[]));
+    shown(&mut h, &[(1, Some((2, 1))), (4, Some((2, 1)))]);
+    set_state(&mut h, state(2, &[(2, 3, false)], &[]));
+    shown(&mut h, &[(2, Some((3, 2)))]);
+    assert_eq!(
+        h.shown.len(),
+        3,
+        "version 1 stays on screen until 2 is known"
+    );
+    set_state(&mut h, state(3, &[], &[]));
+    assert!(
+        h.shown.values().all(|e| e.0 >= 2),
+        "version 1 is gone: {:?}",
+        h.shown
+    );
+}
+
+/// A page of coloured rows of a newer version than the window has asks for the state at once and
+/// no page until it comes, instead of asking the page again every frame.
+#[test]
+fn a_page_of_a_newer_version_polls_and_waits() {
+    let mut h = model();
+    tree3(&mut h);
+    let mut s = state(1, &[(1, 2, false)], &[]);
+    s.next = Some(1);
+    s.colours_total = 600;
+    set_state(&mut h, s);
+    h.layer_rows = 100;
+    // No poll is due.
+    h.last_poll = 5.0;
+    let asks = h.tick(5.0);
+    assert!(
+        asks.iter().any(|a| matches!(a, Ask::ColourPage { .. })),
+        "{asks:?}"
+    );
+    colour_page(&mut h, 1, state(2, &[(3, 4, false)], &[]));
+    let asks = h.tick(5.1);
+    assert!(
+        asks.iter().any(|a| matches!(a, Ask::Colour { .. })),
+        "the state is polled at once: {asks:?}"
+    );
+    assert!(
+        !asks.iter().any(|a| matches!(a, Ask::ColourPage { .. })),
+        "and no page while it is on its way: {asks:?}"
+    );
+}
+
+/// N4: the legend and the labels of the clusters read every coloured row the window has, the
+/// pages after the first included.
+#[test]
+fn the_legend_reads_the_pages_after_the_first() {
+    let mut h = model();
+    tree3(&mut h);
+    let mut s = state(1, &[(1, 2, false)], &[]);
+    s.next = Some(1);
+    set_state(&mut h, s);
+    colour_page(&mut h, 1, state(1, &[(600, 4, false)], &[]));
+    let legend = h.legend(None, false).expect("a legend");
+    assert!(
+        legend.rows.iter().any(|r| r.1 == "p600"),
+        "a row of the second page: {:?}",
+        legend.rows
+    );
+    assert_eq!(h.loaded_colour_rows().count(), 2);
+}
+
+/// H6 through the window's own tick (`Connected::pump`): the card follows the timer only once
+/// the timing state says `ready`; a build of a timer that has not run is not taken.
+#[test]
+fn the_window_gives_the_card_the_build_of_a_ready_timer_only() {
+    let (mut c, _dir, _running) =
+        crate::timing::tests::connected_with(sc_server::testing::write_hier_checkpoint);
+    for _ in 0..4000 {
+        c.pump();
+        if c.timing.state.is_some() && c.hier.top.is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(c.timing.state.is_some(), "the timing state came");
+    c.timing.state = Some(crate::timing::wire::StateWire {
+        state: "not_run".into(),
+        build: Some(3),
+        ..crate::timing::wire::StateWire::default()
+    });
+    c.pump();
+    assert_eq!(
+        c.hier.timer, None,
+        "a timer that has not run gives no build"
+    );
+    c.timing.state = Some(crate::timing::wire::StateWire {
+        state: "ready".into(),
+        build: Some(3),
+        ..crate::timing::wire::StateWire::default()
+    });
+    c.pump();
+    assert_eq!(c.hier.timer, Some(3), "a ready timer gives its build");
+}

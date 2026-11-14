@@ -212,6 +212,8 @@ pub struct Hier {
     /// The coloured rows of the pages after the first answer, and the cursor of the next page.
     more_rows: Vec<ColourRow>,
     more_next: Option<u32>,
+    /// A page came of a newer version than the state: no page is asked until the state comes.
+    page_behind: bool,
     /// How many coloured rows the Layers group shows.
     pub layer_rows: usize,
     /// A click on a cell waits for the colours of its nodes: the row, why and the nodes. Kept apart
@@ -298,6 +300,7 @@ impl Hier {
             colours: ColourWire::default(),
             shown: BTreeMap::new(),
             more_rows: Vec::new(),
+            page_behind: false,
             more_next: None,
             layer_rows: wire::PAGE as usize,
             pending_pick: None,
@@ -452,6 +455,7 @@ impl Hier {
         // The next page of coloured rows when the Layers group shows more than there are.
         if self.layer_rows > self.colours.colours.len() + self.more_rows.len()
             && self.s_page.ready(now)
+            && !self.page_behind
         {
             let next = if self.more_rows.is_empty() {
                 self.colours.next
@@ -745,6 +749,9 @@ impl Hier {
                 if own {
                     self.own_selects = self.own_selects.saturating_sub(1);
                 }
+                if !c.unchanged {
+                    self.page_behind = false;
+                }
                 if c.unchanged {
                     return;
                 }
@@ -761,6 +768,10 @@ impl Hier {
                 if c.version != self.colours.version {
                     self.more_rows.clear();
                     self.more_next = None;
+                    // The colours shown stay until the new ones come; older ones go, so the map
+                    // holds the nodes shown in two versions at most.
+                    let old = self.colours.version;
+                    self.shown.retain(|_, e| e.0 >= old);
                 }
                 self.colours = c;
                 self.zoom_when_known();
@@ -789,6 +800,10 @@ impl Hier {
                 if c.version == self.colours.version {
                     self.more_rows.extend(c.colours);
                     self.more_next = c.next;
+                } else if c.version > self.colours.version {
+                    // The server moved on: poll now; no page is asked until the state comes.
+                    self.last_poll = f64::NEG_INFINITY;
+                    self.page_behind = true;
                 }
             }
             (Ask::ColourPage { .. }, Reply::Down(e) | Reply::Failed(e)) => {
@@ -901,6 +916,12 @@ impl Hier {
         let mut seen = BTreeSet::new();
         out.retain(|id| seen.insert(*id));
         out
+    }
+
+    /// Every coloured row the window has: the first page of the state and the pages after it that
+    /// came (the Layers group asks them). The legend and the labels of the clusters read these.
+    pub fn loaded_colour_rows(&self) -> impl Iterator<Item = &ColourRow> {
+        self.colours.colours.iter().chain(&self.more_rows)
     }
 
     /// The coloured rows the Layers group shows, in tree order: the first [`Hier::layer_rows`] of
@@ -1430,8 +1451,7 @@ impl Hier {
     /// cells.
     #[must_use]
     pub fn legend(&self, view: Option<[i32; 4]>, fit: bool) -> Option<Legend> {
-        let rows: Vec<&wire::ColourRow> =
-            self.colours.colours.iter().filter(|c| !c.hidden).collect();
+        let rows: Vec<&wire::ColourRow> = self.loaded_colour_rows().filter(|c| !c.hidden).collect();
         if rows.is_empty() {
             return None;
         }

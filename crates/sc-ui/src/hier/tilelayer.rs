@@ -107,9 +107,7 @@ fn cluster_labels(painter: &egui::Painter, rect: Rect, c: &Connected, style: Ove
     let h = &c.hier;
     let ov = Overlay::new(painter, style);
     let mut rows: Vec<&super::wire::ColourRow> = h
-        .colours
-        .colours
-        .iter()
+        .loaded_colour_rows()
         .filter(|r| !r.hidden && !h.colours.selection.contains(&r.node))
         .collect();
     rows.sort_by(|a, b| b.cells.cmp(&a.cells).then(a.node.cmp(&b.node)));

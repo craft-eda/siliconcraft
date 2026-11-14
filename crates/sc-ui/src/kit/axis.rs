@@ -63,14 +63,18 @@ pub fn axis_x(t: f64, tmax: f64, left: f32, right: f32) -> f32 {
     left + f * (right - left)
 }
 
-/// A count with a space between the thousands: `1 207`.
+/// The separator of the thousands: a narrow no-break space.
+pub const THIN: char = '\u{202F}';
+
+/// A count with a narrow no-break space (U+202F) between the thousands, as the mock-up groups
+/// numbers: `1\u{202F}207`. A value never wraps inside a number.
 #[must_use]
 pub fn group(n: u64) -> String {
     let digits = n.to_string();
     let mut out = String::new();
     for (i, ch) in digits.chars().enumerate() {
         if i > 0 && (digits.len() - i).is_multiple_of(3) {
-            out.push(' ');
+            out.push(THIN);
         }
         out.push(ch);
     }

@@ -1020,10 +1020,13 @@ fn an_old_server_without_timing_is_shown_as_not_served() {
 #[test]
 fn the_table_note_says_what_a_search_walked() {
     assert_eq!(list_note(1, false, None, false), "1 path");
-    assert_eq!(list_note(1207, true, None, false), "1 207 paths so far");
+    assert_eq!(
+        list_note(1207, true, None, false),
+        "1\u{202F}207 paths so far"
+    );
     assert_eq!(
         list_note(3, false, Some(2000), true),
-        "3 paths, scanned 2 000 paths (limit reached, a match may be missing)"
+        "3 paths, scanned 2\u{202F}000 paths (limit reached, a match may be missing)"
     );
     assert_eq!(
         list_note(3, false, Some(40), false),
@@ -1036,10 +1039,10 @@ fn numbers_are_written_like_the_mock_up() {
     assert_eq!(path::ns(-1284.0), "-1.284");
     assert_eq!(path::ns(-0.2), "0.000");
     assert_eq!(path::ns(25_000.0), "25.000");
-    assert_eq!(path::group(1207), "1 207");
-    assert_eq!(path::group(18_412), "18 412");
+    assert_eq!(path::group(1207), "1\u{202F}207");
+    assert_eq!(path::group(18_412), "18\u{202F}412");
     assert_eq!(path::group(7), "7");
-    assert_eq!(path::group(1_000_000), "1 000 000");
+    assert_eq!(path::group(1_000_000), "1\u{202F}000\u{202F}000");
 }
 
 #[test]
@@ -1521,10 +1524,10 @@ fn the_totals_of_the_summary_are_the_counts_of_the_views() {
     // whatever has been loaded.
     assert_eq!(t.totals(), Some((342, 1000)));
     assert_eq!(t.path_total(), Some((1000, false)));
-    assert_eq!(t.note(), "342 failing of 1 000 endpoints");
+    assert_eq!(t.note(), "342 failing of 1\u{202F}000 endpoints");
     let (ask, _) = paths_ask(&mut t, 10.0);
     t.apply(10.0, CID, paths_reply(&ask, 100, -50.0));
-    assert_eq!(t.note(), "342 failing of 1 000 endpoints");
+    assert_eq!(t.note(), "342 failing of 1\u{202F}000 endpoints");
     assert_eq!(t.path_total(), Some((1000, false)));
     // Names narrow the list: the rows that match, and the design's failing count beside.
     t.edit.to = "b3/D".into();
@@ -1542,7 +1545,7 @@ fn the_totals_of_the_summary_are_the_counts_of_the_views() {
     assert_eq!(t.totals(), Some((342, 1000)));
     t.summary.as_mut().unwrap().checks[1].total.failing = 0;
     t.summary.as_mut().unwrap().checks[1].timed = 64_117;
-    assert_eq!(t.note(), "0 failing of 64 117 endpoints");
+    assert_eq!(t.note(), "0 failing of 64\u{202F}117 endpoints");
 }
 
 #[test]

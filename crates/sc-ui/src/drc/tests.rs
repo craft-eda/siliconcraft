@@ -168,7 +168,7 @@ fn the_header_says_the_scope_the_markers_and_the_time_from_the_data() {
     let d = loaded();
     assert_eq!(
         d.info().as_deref(),
-        Some("scope all · 1 284 markers · 41.8 s")
+        Some("scope all · 1\u{202F}284 markers · 41.8 s")
     );
     assert_eq!(Drc::new("c").info(), None);
 }
@@ -709,7 +709,7 @@ fn the_panel_lays_out_every_part_at_the_sizes_of_the_owners_panel() {
             "Previous",
             "Next 50",
             "layer met2",
-            "scope all · 338 425 markers · 41.8 s",
+            "scope all · 338\u{202F}425 markers · 41.8 s",
         ]
         .iter()
         .map(|s| (*s).to_owned())

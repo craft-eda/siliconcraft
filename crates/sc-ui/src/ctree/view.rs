@@ -738,9 +738,9 @@ mod tests {
         let rows = card_rows(&tree(&[true], true), Edge::Rise);
         let get = |k: &str| rows.iter().find(|r| r.0 == k).unwrap().1.clone();
         assert_eq!(get("Root pin"), "clk_i");
-        assert_eq!(get("Sinks"), "31 822");
+        assert_eq!(get("Sinks"), "31\u{202F}822");
         assert_eq!(get("Levels"), "5");
-        assert_eq!(get("Buffers · inverters"), "1 176 · 38");
+        assert_eq!(get("Buffers · inverters"), "1\u{202F}176 · 38");
         assert_eq!(get("Clock gates"), "38");
         assert_eq!(get("Target skew"), "0.150");
         assert_eq!(get("Skew early"), "0.118");

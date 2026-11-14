@@ -642,11 +642,11 @@ pub fn fit_instance(
         return (name.to_owned(), Some(module.to_owned()));
     }
     let chars: Vec<(usize, char)> = module.char_indices().collect();
-    for k in (1..chars.len()).rev() {
-        let cut = format!("{}…", &module[..chars[k].0]);
-        if name_w + gap + measure_module(&cut) <= width {
-            return (name.to_owned(), Some(cut));
-        }
+    let cut = |k: usize| format!("{}…", &module[..chars[k].0]);
+    if let Some(k) = last_fit(1, chars.len(), |k| {
+        name_w + gap + measure_module(&cut(k)) <= width
+    }) {
+        return (name.to_owned(), Some(cut(k)));
     }
     if name_w <= width {
         return (name.to_owned(), None);
@@ -665,27 +665,35 @@ pub fn middle_cut(name: &str, width: f32, measure: &dyn Fn(&str) -> f32) -> Stri
     let leaf = &name[leaf_at..];
     let tail = format!("…{leaf}");
     if measure(&tail) > width {
-        // Not even the leaf: its end.
-        for (i, _) in leaf.char_indices() {
-            let t = format!("…{}", &leaf[i..]);
-            if measure(&t) <= width {
-                return t;
-            }
-        }
-        return "…".to_owned();
+        // Not even the leaf: as much of its end as fits.
+        let at: Vec<usize> = leaf.char_indices().map(|c| c.0).collect();
+        let end = |k: usize| format!("…{}", &leaf[at[at.len() - k]..]);
+        return last_fit(1, at.len() + 1, |k| measure(&end(k)) <= width)
+            .map_or_else(|| "…".to_owned(), end);
     }
-    let mut best = tail;
-    for &(i, _) in chars.iter().skip(1) {
-        if i >= leaf_at {
-            break;
-        }
-        let t = format!("{}…{leaf}", &name[..i]);
-        if measure(&t) > width {
-            break;
-        }
-        best = t;
+    // As many characters of the start before the leaf as fit.
+    let before = chars.iter().take_while(|c| c.0 < leaf_at).count();
+    let head = |k: usize| format!("{}…{leaf}", &name[..chars[k].0]);
+    last_fit(1, before, |k| measure(&head(k)) <= width).map_or(tail, head)
+}
+
+/// The largest `k` in `lo..hi` with `fits(k)`, for a `fits` that holds up to some `k` and not
+/// after it (a longer text is never narrower): a binary search, so a row measures a few texts in
+/// a frame, not one per character. None when `fits(lo)` does not hold.
+fn last_fit(lo: usize, hi: usize, fits: impl Fn(usize) -> bool) -> Option<usize> {
+    if lo >= hi || !fits(lo) {
+        return None;
     }
-    best
+    let (mut good, mut bad) = (lo, hi);
+    while bad - good > 1 {
+        let mid = good + (bad - good) / 2;
+        if fits(mid) {
+            good = mid;
+        } else {
+            bad = mid;
+        }
+    }
+    Some(good)
 }
 
 /// The head line of Properties for one selected hierarchy in `width`: `Hierarchy · <name> ·
@@ -1205,6 +1213,38 @@ mod tests {
         assert_eq!(none.sections.len(), 1);
     }
 
+    /// A row cuts its name with a few measurements (a binary search), not one per character, and
+    /// gives the cut a search of every length gives.
+    #[test]
+    fn a_cut_name_takes_a_few_measurements() {
+        let name = format!("gen_{}.leaf_i", "x".repeat(200));
+        let calls = std::cell::Cell::new(0usize);
+        let measure = |s: &str| {
+            calls.set(calls.get() + 1);
+            s.chars().count() as f32
+        };
+        let cut = middle_cut(&name, 40.0, &measure);
+        assert_eq!(cut.chars().count(), 40, "{cut}");
+        assert!(
+            cut.ends_with("…leaf_i") && cut.starts_with("gen_x"),
+            "{cut}"
+        );
+        assert!(calls.get() <= 12, "{} measurements", calls.get());
+        calls.set(0);
+        let (n, m) = fit_instance(
+            "ex_stage_i",
+            &"m".repeat(300),
+            100.0,
+            &measure,
+            2.0,
+            &measure,
+        );
+        assert_eq!(n, "ex_stage_i");
+        assert_eq!(m.map(|m| m.chars().count()), Some(88));
+        assert!(calls.get() <= 14, "{} measurements", calls.get());
+        assert_eq!(middle_cut("abcdef.ghijkl", 4.0, &measure), "…jkl");
+    }
+
     /// F1: the positions of the server are marked where the characters are on the row, also in a
     /// name cut in its middle or at its end; a cut-out character is not marked.
     #[test]
@@ -1722,15 +1762,18 @@ mod tests {
     #[test]
     fn the_head_of_properties_keeps_the_leaf_and_the_count() {
         let m = |s: &str| s.chars().count() as f32;
-        let full = "Hierarchy · ex_stage_i · 148 407 cells";
+        let full = "Hierarchy · ex_stage_i · 148\u{202F}407 cells";
         assert_eq!(head_text("ex_stage_i", 148_407, 60.0, &m), full);
         assert_eq!(
             head_text("ex_stage_i", 148_407, 30.0, &m),
-            "ex_stage_i · 148 407 cells"
+            "ex_stage_i · 148\u{202F}407 cells"
         );
         let long = "gen_cache_wt.i_cache_subsystem";
         let cut = head_text(long, 32_097, 40.0, &m);
-        assert!(cut.ends_with("…i_cache_subsystem · 32 097 cells"), "{cut}");
+        assert!(
+            cut.ends_with("…i_cache_subsystem · 32\u{202F}097 cells"),
+            "{cut}"
+        );
         assert!(m(&cut) <= 40.0, "{cut}");
     }
 
