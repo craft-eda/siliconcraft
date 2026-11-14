@@ -406,9 +406,7 @@ pub fn structure(ir: &BitIr, job_gates: &[u32]) -> Structure {
     for &s in &sinks {
         visit(s, &mut seen, &mut rank, &mut next);
     }
-    for i in 0..to32(n) {
-        visit(i, &mut seen, &mut rank, &mut next);
-    }
+    // Every gate is in the cone of a gate that nothing reads, since the job has no loop.
     Structure { rank, hash }
 }
 
@@ -963,8 +961,8 @@ fn scc(n: usize, edges: &[(u32, u32)]) -> Vec<u32> {
     comp
 }
 
-/// Cuts the gates `gates` (job-local indices, ascending) into `ceil(n / gmax)` consecutive
-/// chunks of a topological order (producers first; of the ready gates the smallest index first).
+/// Cuts the gates `gates` (job-local indices) into `ceil(n / gmax)` consecutive chunks of a
+/// topological order (producers first; of the ready gates the one of least structural rank first).
 fn topo_chunks(
     ir: &BitIr,
     job_gates: &[u32],
@@ -1043,7 +1041,7 @@ fn finish(
     for (w, &c) in comp.iter().enumerate() {
         groups[c as usize].push(w);
     }
-    // Merge each component; the windows are numbered by their first gate.
+    // Merge each component; the windows are numbered by their least structural rank.
     let two = gates_within(cost(gmax) * 2.0);
     let mut merged_windows: Vec<Vec<u32>> = Vec::new();
     for g in groups {
@@ -1085,7 +1083,7 @@ fn finish(
 }
 
 /// The windows in an order where a window comes before every window it reads from. Of the
-/// windows that are ready the one with the smallest first gate goes first.
+/// windows that are ready the one with the least structural rank goes first.
 fn consumers_first(windows: &[Vec<u32>], edges: &[(u32, u32)], ord: &Structure) -> Vec<u32> {
     let n = windows.len();
     let mut left = vec![0u32; n];
