@@ -1,6 +1,7 @@
 //! Tests of the wires: the builder, the text form, the checkpoint, the verifier rules and the
 //! flattening of a pass-through.
 
+use std::fmt::Write as _;
 use std::sync::Arc;
 
 use sc_db::checkpoint::read_owned;
@@ -949,9 +950,11 @@ fn a_deep_hierarchy_is_flattened_to_the_bottom() {
     text.push_str("module \"m100\" {\n  %0 = input \"oe\" : i1\n  %1 = inst \"PAD\" \"u\" (%0) : i1\n  output \"q\" %0\n  inout \"p\" : i1\n  attach \"p\" port \"p\" 0..1, pin \"u\" \"pad\" 0..1\n}\n");
     for k in (0..100).rev() {
         let next = k + 1;
-        text.push_str(&format!(
+        write!(
+            text,
             "module \"m{k}\" {{\n  %0 = input \"oe\" : i1\n  %1 = inst \"m{next}\" \"x\" (%0) : i1\n  output \"q\" %0\n  inout \"p\" : i1\n  attach \"p\" port \"p\" 0..1, pin \"x\" \"p\" 0..1\n}}\n"
-        ));
+        )
+        .unwrap();
     }
     let (ir, _) = parse_with(&text, "t", &mut Detached::default()).unwrap();
     let top = ir
