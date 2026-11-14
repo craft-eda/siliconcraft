@@ -31,7 +31,7 @@ use super::lvalue::{Written, written};
 use super::name::Layouts;
 use super::proc::ProcUnit;
 use super::tristate;
-use super::{Cx, Reads, file_path, location, needed_error};
+use super::{Cx, Reads, file_path, location};
 use crate::codes::{
     RTL0202, RTL0203, RTL0217, RTL0230, RTL0245, RTL0246, RTL0247, RTL0248, RTL0249, RTL0252,
     RTL0261, RTL0265, WIDTH_RULE,
@@ -382,8 +382,8 @@ impl<'a> Drivers<'a> {
     /// write, so two assignments of one procedure to the same bits are no conflict.
     ///
     /// Returns the drivers and the errors of the plan: `RTL0202` for each pair of writers of
-    /// the same bits, `RTL0222` for a variable with too much storage, `RTL0302` for an `inout`
-    /// port, and the errors of the left sides. The drivers are usable when there are errors,
+    /// the same bits, `RTL0222` for a variable with too much storage, and the errors of the
+    /// left sides. The drivers are usable when there are errors,
     /// so that the second pass reports its own. `exports` says that instances of the module
     /// need what its outputs read (`data_inputs`, `can_be_z`).
     #[allow(clippy::too_many_lines, reason = "one sequence over the kinds of unit")]
@@ -452,10 +452,8 @@ impl<'a> Drivers<'a> {
                         Err(e) => errors.push(e),
                     }
                 }
-                PortDir::Out => {}
-                PortDir::InOut => {
-                    errors.push(needed_error("hierarchy", "inout", location(cx.ex, &v.span)));
-                }
+                // An `inout` is a wire of the attach list, not a net of the graph (`wires`).
+                PortDir::Out | PortDir::InOut => {}
             }
         }
         for (var, init) in declaration_assigns(md) {

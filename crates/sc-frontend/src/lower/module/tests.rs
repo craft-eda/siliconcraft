@@ -912,6 +912,10 @@ fn icg_set() -> LibSet {
     use PinUse::{Clock, Ground, Power, Signal};
     let cells = [
         (
+            "DRVC",
+            vec![pin("A", Input, Signal), pin("Y", Output, Signal)],
+        ),
+        (
             "ICG",
             vec![
                 pin("CLK", Input, Clock),
@@ -967,6 +971,23 @@ fn icg_set() -> LibSet {
                 pin("CLK", Input, Clock),
                 pin("EN", Input, Signal),
                 pin("GCLK", Output, Signal),
+            ],
+        ),
+        // A pad cell: a signal input and a bidirectional pad pin, and a driver cell.
+        (
+            "PADC",
+            vec![pin("I", Input, Signal), pin("PAD", Inout, Signal)],
+        ),
+        (
+            "PADI",
+            vec![pin("I", Input, Signal), pin("PAD", Input, Signal)],
+        ),
+        (
+            "PADV",
+            vec![
+                pin("I", Input, Signal),
+                pin("PAD[0]", Inout, Signal),
+                pin("PAD[1]", Inout, Signal),
             ],
         ),
         (
@@ -1314,19 +1335,6 @@ fn instance_array_expanded_per_element() {
 }
 
 // ----- errors of the lowering -----
-
-#[test]
-fn inout_port_is_the_construct_error() {
-    let mut ex = simple(&[("a", 4)], &[], &[], |_, _| {});
-    ex.modules[0].ports[0].dir = crate::exchange::model::PortDir::InOut;
-    let d = errors(&ex);
-    assert_eq!(d.len(), 1, "{d:#?}");
-    assert_eq!(d[0].code(), crate::codes::RTL0302);
-    assert_eq!(
-        d[0].message,
-        "`inout` in `hierarchy` is not supported (1 time): The Word IR has no bidirectional port."
-    );
-}
 
 #[test]
 fn storage_above_the_word_width_is_rtl0222() {
@@ -2602,6 +2610,7 @@ fn a_path_through_one_instance_several_times_settles_in_the_harness() {
 }
 
 mod konst;
+mod wires;
 
 // ---- black boxes ------------------------------------------------------------------------------
 
@@ -2696,7 +2705,7 @@ fn a_black_box_is_an_instance_of_its_cell() {
     assert!(text(&plain).contains("module \"mem\""), "{}", text(&plain));
 }
 
-/// `mem_top` with a construct that no Word IR holds (`inout` of a port, a record of the table
+/// `mem_top` with a construct that no Word IR holds (`ref port`, a record of the table
 /// that is an error) inside the definition of every `mem`.
 fn mem_top_with_construct(ns: &[&str]) -> Exchange {
     use crate::exchange::model::{ConstructUse, Span};
@@ -2710,7 +2719,7 @@ fn mem_top_with_construct(ns: &[&str]) -> Exchange {
     }
     ex.constructs.push(ConstructUse {
         context: "hierarchy".to_owned(),
-        name: "inout".to_owned(),
+        name: "ref port".to_owned(),
         span: Span {
             file: 0,
             start: 120,
@@ -2727,7 +2736,7 @@ fn a_construct_in_the_body_of_a_black_box_is_no_error_and_stays_one_without() {
     let e = lower_bb(&ex, &[]).unwrap_err();
     assert!(e.iter().all(|d| d.code().as_str() == "RTL0302"), "{e:?}");
     assert!(
-        e[0].message.contains("`inout` in `hierarchy`"),
+        e[0].message.contains("`ref port` in `hierarchy`"),
         "{}",
         e[0].message
     );
@@ -3036,7 +3045,7 @@ fn a_construct_in_a_module_that_only_a_black_box_instantiates_is_no_error() {
     };
     ex.constructs.push(ConstructUse {
         context: "hierarchy".to_owned(),
-        name: "inout".to_owned(),
+        name: "ref port".to_owned(),
         span: Span {
             file: 0,
             start: 310,

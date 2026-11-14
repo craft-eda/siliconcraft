@@ -1,0 +1,38 @@
+sc.word 1
+module "pad_cell" {
+  %0 = input "oe_i" : i1 loc "inout_padring.sv" 394..398
+  %1 = input "out_i" : i1 loc "inout_padring.sv" 415..420
+  %2 = and %1, %0 : i1 loc "inout_padring.sv" 484..496
+  output "in_o" %2 loc "inout_padring.sv" 437..441
+  inout "pad_io" : i1
+  attach "pad_io" port "pad_io" 0..1
+}
+module "padring" {
+  %0 = input "oe_i" : i2 loc "inout_padring.sv" 547..551
+  %1 = input "out_i" : i2 loc "inout_padring.sv" 574..579
+  %2 = slice %0, 0 : i1 loc "inout_padring.sv" 752..759
+  %3 = slice %1, 0 : i1 loc "inout_padring.sv" 776..784
+  %4 = inst "pad_cell" "g_pad[0].u_pad" (%2, %3) : i1 loc "inout_padring.sv" 730..841
+  %5 = slice %0, 1 : i1 loc "inout_padring.sv" 752..759
+  %6 = slice %1, 1 : i1 loc "inout_padring.sv" 776..784
+  %7 = inst "pad_cell" "g_pad[1].u_pad" (%5, %6) : i1 loc "inout_padring.sv" 730..841
+  %8 = concat %7, %4 : i2 loc "inout_padring.sv" 602..606
+  output "in_o" %8 loc "inout_padring.sv" 602..606
+  inout "pad_io" : i2
+  inout "spare_io" : i1
+  attach "pad_io[0]" port "pad_io" 0..1, pin "g_pad[0].u_pad" "pad_io" 0..1
+  attach "pad_io[1]" port "pad_io" 1..2, pin "g_pad[1].u_pad" "pad_io" 0..1
+  attach "spare_io" port "spare_io" 0..1
+}
+module "inout_padring" {
+  %0 = input "oe_i" : i2 loc "inout_padring.sv" 904..908
+  %1 = input "out_i" : i2 loc "inout_padring.sv" 931..936
+  %2 = inst "padring" "u_ring" (%0, %1) : i2 loc "inout_padring.sv" 1067..1190
+  output "in_o" %2 loc "inout_padring.sv" 959..963
+  inout "mio_io" : i2
+  inout "spare_io" : i1
+  inout "lone_io" : i1
+  attach "mio_io" port "mio_io" 0..2, pin "u_ring" "pad_io" 0..2
+  attach "spare_io" port "spare_io" 0..1, pin "u_ring" "spare_io" 0..1
+  attach "lone_io" port "lone_io" 0..1
+}

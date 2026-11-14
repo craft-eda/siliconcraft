@@ -26,17 +26,31 @@ use super::{BlackBox, Cx, LowerOptions, file_path, location};
 use super::{array, tristate};
 use crate::codes::{
     INDEX_FORWARD, RTL0216, RTL0226, RTL0227, RTL0229, RTL0231, RTL0232, RTL0253, RTL0254, RTL0259,
-    RTL0266, RTL0267, RTL0268, RTL0269, RTL0270, RTL0271, WIDTH_RULE,
+    RTL0266, RTL0267, RTL0268, RTL0269, RTL0270, RTL0271, RTL0274, WIDTH_RULE,
 };
 use crate::exchange::model::{Exchange, Inst, Module, PortDir, Span};
 use crate::fold::Fold;
 
+/// The direction of a port of a black box.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Dir {
+    In,
+    Out,
+    InOut,
+}
+
 /// One port of a callee, as an instance sees it.
 #[derive(Clone, Debug)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "the direction, the tri-state facts and the z fact of one port"
+)]
 struct CPort {
     /// The name of the port in the exchange or in the library.
     name: String,
     input: bool,
+    /// Whether the port is an `inout`: no op and no value, only the attach list uses it.
+    inout: bool,
     /// The width of each Word port that the port makes, in order.
     widths: Vec<u32>,
     /// Whether an output of the module is driven by a tri-state driver, so that a net which
@@ -411,9 +425,23 @@ impl Run<'_> {
                     Vec::new()
                 }
             };
+            if p.dir == PortDir::InOut && l.len() != 1 {
+                errs.push(
+                    Diagnostic::new(
+                        RTL0274,
+                        format!(
+                            "the inout port `{}` has {} leaves; an inout port is one packed vector",
+                            p.name,
+                            l.len()
+                        ),
+                    )
+                    .at(location(ex, &v.span)),
+                );
+            }
             callee_ports.push(CPort {
                 name: p.name.clone(),
                 input: p.dir == PortDir::In,
+                inout: p.dir == PortDir::InOut,
                 widths: l.iter().map(|x| x.width).collect(),
                 tri: false,
                 en: None,
@@ -436,10 +464,15 @@ impl Run<'_> {
         // The Word module follows the library modules that its instances call, so that the
         // modules of the IR are callee first.
         let m = self.ir.add_module(name).map_err(one)?;
+        for (p, l) in md.ports.iter().zip(&leaves) {
+            if let (PortDir::InOut, [leaf]) = (p.dir, l.as_slice()) {
+                self.ir.add_inout(m, &p.name, leaf.width).map_err(one)?;
+            }
+        }
         let mut outs = Vec::new();
         for (inst, call) in md.insts.iter().zip(&calls) {
             for (port, conn) in call.callee.ports.iter().zip(&call.conns) {
-                if let (false, Some(lhs)) = (port.input, conn) {
+                if let (false, false, Some(lhs)) = (port.input, port.inout, conn) {
                     outs.push(OutConn {
                         tri: port.tri,
                         en: port.en,
@@ -472,6 +505,10 @@ impl Run<'_> {
             known: std::collections::BTreeMap::new(),
             known_expr: std::collections::BTreeMap::new(),
         };
+        let (plan, wire_errs) = wires::scan(&cx, &calls, &leaves);
+        if !wire_errs.is_empty() {
+            return Err(wire_errs);
+        }
         let folded_before = cx.fold.folded();
         let mut units: Vec<ProcUnit> = md.procs.iter().map(|p| proc_unit(&cx, p)).collect();
         super::temp::share(&mut cx, &md.procs, &mut units);
@@ -526,10 +563,15 @@ impl Run<'_> {
         }
         register_inits(&mut cx, &regs);
         let mut out_k = 0;
+        let mut inst_ops: Vec<Option<sc_word::OpId>> = Vec::with_capacity(calls.len());
         for (inst, call) in md.insts.iter().zip(&calls) {
             (self.check)().map_err(|d| vec![d])?;
-            if let Err(e) = instance(&mut cx, &mut drivers, self.layouts, (inst, call), out_k) {
-                errs.push(e);
+            match instance(&mut cx, &mut drivers, self.layouts, (inst, call), out_k) {
+                Ok(op) => inst_ops.push(Some(op)),
+                Err(e) => {
+                    errs.push(e);
+                    inst_ops.push(None);
+                }
             }
             // The connected outputs of an instance count whether or not it lowered.
             out_k += call
@@ -537,7 +579,7 @@ impl Run<'_> {
                 .ports
                 .iter()
                 .zip(&call.conns)
-                .filter(|(p, c)| !p.input && c.is_some())
+                .filter(|(p, c)| !p.input && !p.inout && c.is_some())
                 .count();
         }
         output_ports(&mut cx, &mut drivers, &leaves, &mut errs);
@@ -565,6 +607,7 @@ impl Run<'_> {
         if !errs.is_empty() {
             return Err(errs);
         }
+        wires::build(&mut cx, &inst_ops, &plan).map_err(one)?;
         // An output port that a tri-state driver drives is a tri-state source of the instances.
         let outs_tri = tri_outputs(self.ir, m, self.tri_below);
         let tri: BTreeSet<String> = outs_tri
@@ -709,6 +752,10 @@ impl Run<'_> {
     }
 
     /// The library module of a cell of the library set; made when it is first used.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "the pins, the arcs and the module of one cell"
+    )]
     fn library_module(&mut self, cell: &str, span: &Span) -> Result<Callee, Diagnostic> {
         if let Some(c) = self.cells.get(cell) {
             return Ok(c.clone());
@@ -798,6 +845,7 @@ impl Run<'_> {
             ports.push(CPort {
                 name: pin.name.clone(),
                 input: pin.direction == PinDirection::Input,
+                inout: false,
                 widths: vec![1],
                 tri: false,
                 en: None,
@@ -838,14 +886,14 @@ impl Run<'_> {
             .at(at.clone())
         };
         // The ports with their width, from the declared type.
-        let mut ports: Vec<(String, bool, u32)> = Vec::with_capacity(md.ports.len());
+        let mut ports: Vec<(String, Dir, u32)> = Vec::with_capacity(md.ports.len());
         for p in &md.ports {
             let v = &md.vars[p.var as usize];
             let leaves = self.layouts.leaves(self.ex, v.ty, &p.name, &v.span)?;
             let input = match p.dir {
-                PortDir::In => true,
-                PortDir::Out => false,
-                PortDir::InOut => return Err(bad(format!("port `{}` is inout", p.name))),
+                PortDir::In => Dir::In,
+                PortDir::Out => Dir::Out,
+                PortDir::InOut => Dir::InOut,
             };
             // Bit k of the port binds to pin `p[k]`, which is the declared bit `k` only for a
             // packed vector whose every packed range runs down to 0 (`[n:0]`) and whose ranges
@@ -898,10 +946,12 @@ impl Run<'_> {
         }
         if let Some(c) = self.cells.get(cell) {
             let same = c.ports.len() == ports.len()
-                && c.ports
-                    .iter()
-                    .zip(&ports)
-                    .all(|(a, (n, i, w))| a.name == *n && a.input == *i && a.widths == [*w]);
+                && c.ports.iter().zip(&ports).all(|(a, (n, d, w))| {
+                    a.name == *n
+                        && a.input == (*d == Dir::In)
+                        && a.inout == (*d == Dir::InOut)
+                        && a.widths == [*w]
+                });
             if !same {
                 return Err(bad(
                     "another black box or an instance names this cell with other ports".to_owned(),
@@ -921,7 +971,7 @@ impl Run<'_> {
         let pin_of = |name: &str| master.pins.iter().position(|p| p.name == name);
         // The pins of each port, bit 0 first.
         let mut pins: Vec<Vec<usize>> = Vec::with_capacity(ports.len());
-        for (name, input, width) in &ports {
+        for (name, dir, width) in &ports {
             let names: Vec<String> = if *width == 1 && pin_of(name).is_some() {
                 vec![name.clone()]
             } else {
@@ -935,15 +985,19 @@ impl Run<'_> {
                     )));
                 };
                 let pin = &master.pins[k];
-                let dir = if *input {
-                    PinDirection::Input
-                } else {
-                    PinDirection::Output
+                let (want, what, fits) = match dir {
+                    Dir::In => (PinDirection::Input, "input", signal(pin)),
+                    Dir::Out => (PinDirection::Output, "output", signal(pin)),
+                    // A pad pin is a signal or an analog pin; the supply pins are no ports.
+                    Dir::InOut => (
+                        PinDirection::Inout,
+                        "inout",
+                        signal(pin) || pin.use_ == PinUse::Analog,
+                    ),
                 };
-                if !signal(pin) || pin.direction != dir {
+                if !fits || pin.direction != want {
                     return Err(bad(format!(
-                        "the pin `{n}` of port `{name}` is not a signal {} of the cell",
-                        if *input { "input" } else { "output" }
+                        "the pin `{n}` of port `{name}` is not a signal {what} of the cell"
                     )));
                 }
                 list.push(k);
@@ -963,8 +1017,8 @@ impl Run<'_> {
         }
         let word = self.ir.add_library_module(cell)?;
         let mut input_of_pin: BTreeMap<usize, ValueId> = BTreeMap::new();
-        for ((name, input, width), list) in ports.iter().zip(&pins) {
-            if !*input {
+        for ((name, dir, width), list) in ports.iter().zip(&pins) {
+            if *dir != Dir::In {
                 continue;
             }
             let op = self.ir.add_op(
@@ -989,8 +1043,12 @@ impl Run<'_> {
             .filter_map(|q| q.next_state.as_ref())
             .flat_map(function_pins)
             .collect();
-        for ((name, input, width), list) in ports.iter().zip(&pins) {
-            if *input {
+        for ((name, dir, width), list) in ports.iter().zip(&pins) {
+            if *dir == Dir::In {
+                continue;
+            }
+            if *dir == Dir::InOut {
+                self.ir.add_inout(word, name, *width)?;
                 continue;
             }
             let mut deps: Vec<ValueId> = master
@@ -1021,9 +1079,10 @@ impl Run<'_> {
             name: cell.to_owned(),
             ports: ports
                 .into_iter()
-                .map(|(name, input, width)| CPort {
+                .map(|(name, dir, width)| CPort {
                     name,
-                    input,
+                    input: dir == Dir::In,
+                    inout: dir == Dir::InOut,
                     widths: vec![width],
                     tri: false,
                     en: None,
@@ -1383,7 +1442,7 @@ fn instance(
     layouts: &Layouts,
     (inst, call): (&Inst, &Call),
     out_k: usize,
-) -> Result<(), Diagnostic> {
+) -> Result<sc_word::OpId, Diagnostic> {
     let mut done = 0;
     let span = &inst.span;
     let mut args: Vec<ValueId> = Vec::new();
@@ -1460,7 +1519,7 @@ fn instance(
     )?;
     let mut results = cx.ir.op_results(op);
     for (port, conn) in call.callee.ports.iter().zip(&call.conns) {
-        if port.input {
+        if port.input || port.inout {
             continue;
         }
         // The results of the leaves of the port, the first leaf in the lowest bits.
@@ -1493,8 +1552,10 @@ fn instance(
         );
         drive_parts(cx, d, &parts, value, span, &what)?;
     }
-    Ok(())
+    Ok(op)
 }
+
+mod wires;
 
 #[cfg(test)]
 mod tests;

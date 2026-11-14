@@ -269,7 +269,7 @@ pub const CONSTRUCTS: &[Construct] = sc_api::construct_table! {
     Supported("hierarchy", "ANSI port list."; "ANSI port list");
     Supported("hierarchy", "Input port."; "input");
     Supported("hierarchy", "Output port."; "output");
-    Error("hierarchy", "The Word IR has no bidirectional port."; "inout");
+    Supported("hierarchy", "An `inout` port is a pad wire: an `inout` port of the Word module, and a range of an entry of the attach list with the `inout` pins of the instances that the net is connected to. An `inout` pin of a black box is an `inout` pin of its library module. The wire is read and driven by no logic of the design; logic that does is an error (`RTL0272`, `RTL0273`)."; "inout");
     Error("hierarchy", "Reference ports pass a variable by reference."; "ref port");
     Supported("hierarchy", "Default value of an input port."; "default port value");
     Supported("hierarchy", "Parameter port list."; "parameter port list");
@@ -313,6 +313,7 @@ pub const CONSTRUCTS: &[Construct] = sc_api::construct_table! {
     Supported("interface", "An interface instantiated with unpacked dimensions (`ch[2] ()`, IEEE 1800-2023 25.3, page 782) is one interface instance for each element, named `ch[0]`, `ch[1]`, and its signals are variables named `ch[0].<signal>`."; "interface array");
     Supported("interface", "A modport lists the signals of an interface that a port reaches and gives each its direction (IEEE 1800-2023 25.5, page 786); the direction decides whether the flattened port is an input or an output. A `ref` or `inout` direction is an error as for a module port."; "modport");
     Supported("interface", "A modport named in the connection (`.p(i.m)`, IEEE 1800-2023 25.5.2, page 789) gives the signals and directions of a port that names no modport in its declaration. A port with neither is the error `RTL0417`."; "modport selection in a connection");
+    Error("interface", "A signal of an interface that is `inout` (a modport port or a port of the interface itself) has no variable to flatten into the ports of the module."; "interface inout");
     Error("interface", "A modport expression names a port that is an expression of the interface (IEEE 1800-2023 25.5.4, page 790), not a signal, so it has no variable to flatten."; "modport expression");
     Error("interface", "A generic interface port (`interface p`, IEEE 1800-2023 25.3.3, page 784) takes any interface, so the signals of the port are not known from the declaration. The worker reports it as the error `RTL0418`, not as a construct record."; "generic interface port");
     Error("interface", "A call of a task or function of an interface (IEEE 1800-2023 25.7, page 793), also one that a modport imports or exports, is not lowered; a declaration that nothing calls is not an error."; "interface task or function");

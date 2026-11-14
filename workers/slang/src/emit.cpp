@@ -3323,7 +3323,7 @@ Emitter::ifacePorts(const InstanceBodySymbol& body, const InstanceSymbol* inst, 
                         continue;
                     }
                     if (mp.direction == ArgumentDirection::InOut) {
-                        if (record) addConstruct("hierarchy", "inout", ms);
+                        if (record) addConstruct("interface", "interface inout", ms);
                         continue;
                     }
                     if (mp.direction == ArgumentDirection::Ref) {
@@ -3578,7 +3578,7 @@ void Emitter::emitInterfaceInstance(const InstanceSymbol& inst) {
             continue;
         }
         if (q.direction == ArgumentDirection::InOut) {
-            addConstruct("hierarchy", "inout", spanOfSym(q));
+            addConstruct("interface", "interface inout", spanOfSym(q));
             continue;
         }
         const PortConnection* pc = inst.getPortConnection(q);
@@ -3856,7 +3856,6 @@ std::string Emitter::emitModule(uint32_t index) {
                 auto* p = e.port;
                 Sp ps = spanOfSym(*p);
                 if (p->direction == ArgumentDirection::Ref) addConstruct("hierarchy", "ref port", ps);
-                if (p->direction == ArgumentDirection::InOut) addConstruct("hierarchy", "inout", ps);
                 varFor(*p->internalSymbol);
                 // Escaped like the names of the flattened ports, so the port named `\p.v ` and the signal `v` of
                 // the interface port `p` are two names.

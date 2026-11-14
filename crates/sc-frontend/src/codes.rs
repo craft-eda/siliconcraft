@@ -234,6 +234,12 @@ pub const RTL0269: Code = Code::error("RTL0269");
 pub const RTL0270: Code = Code::error("RTL0270");
 /// A black-box port has a type whose bits do not bind to the pins by their index.
 pub const RTL0271: Code = Code::error("RTL0271");
+/// Logic reads an `inout`.
+pub const RTL0272: Code = Code::error("RTL0272");
+/// Logic drives an `inout`.
+pub const RTL0273: Code = Code::error("RTL0273");
+/// An `inout` pin is connected to something that is not one select of a net.
+pub const RTL0274: Code = Code::error("RTL0274");
 /// A construct is ignored, folded per construct.
 pub const RTL0301: Code = Code::note("RTL0301");
 /// A construct is not supported, folded per construct.
@@ -922,7 +928,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo {
         code: RTL0267,
         summary: "black-box port does not fit the cell",
-        explanation: "A module that a `black_boxes` entry of `synth.elaborate` makes an instance of a library cell has a port that does not fit the pins of the cell. A port `p` of one bit is the pin `p`, or `p[0]` when the cell has no pin `p`; a port of `w` bits is the pins `p[0]` to `p[w-1]`, bit `k` on `p[k]` (the type of the port is `RTL0271`). Each pin must exist, be a signal or clock pin and have the direction of the port; every signal input of the cell must be reached by a port; an inout port has no pin; and two modules that name the same cell must have the same ports. The message names the module, the port or pin and the cell. Severity: error.",
+        explanation: "A module that a `black_boxes` entry of `synth.elaborate` makes an instance of a library cell has a port that does not fit the pins of the cell. A port `p` of one bit is the pin `p`, or `p[0]` when the cell has no pin `p`; a port of `w` bits is the pins `p[0]` to `p[w-1]`, bit `k` on `p[k]` (the type of the port is `RTL0271`). Each pin must exist, be a signal or clock pin and have the direction of the port (an inout port needs signal or analog pins that are inout); every signal input of the cell must be reached by a port; and two modules that name the same cell must have the same ports. The message names the module, the port or pin and the cell. Severity: error.",
     },
     CodeInfo {
         code: RTL0268,
@@ -943,6 +949,21 @@ pub const CODES: &[CodeInfo] = &[
         code: RTL0271,
         summary: "black-box port type does not bind bit by bit",
         explanation: "A module that a `black_boxes` entry of `synth.elaborate` makes an instance of a library cell has a port whose type does not bind its bits to the pins by their index. Bit `k` of a port goes to pin `p[k]`, so a port must be a packed vector whose packed ranges all run down to 0 (`[n:0]`, `[m:0][n:0]`) and make up its width: a range such as `[0:3]` or `[8:1]` would put a bit on another pin, and an unpacked array or struct, even of one element, has no packed bit order of its own. The message names the module, the port, its declared range or kind of type, and the cell. Severity: error.",
+    },
+    CodeInfo {
+        code: RTL0272,
+        summary: "logic reads an inout",
+        explanation: "An expression of the module reads a net that is an `inout` port of the module, or a net that is connected to an `inout` pin of an instance. An `inout` is a pad wire: it passes through the hierarchy to the pins that use it and is read by no logic of the design. Reading it is tri-state logic, which is not supported. The message names the net. Remove the read, or connect the net to an input pin of a black box that stands for the pad cell. Severity: error.",
+    },
+    CodeInfo {
+        code: RTL0273,
+        summary: "logic drives an inout",
+        explanation: "An assignment of the module drives a net that is an `inout` port of the module, or a net that is connected to an `inout` pin of an instance, including a drive of `'z` or an enable (`en ? d : 'z`). A pad wire is driven by an output pin of an instance only (the pad cell), not by logic of the design, so a driver on an `inout` is tri-state logic, which is not supported. The message names the net. Drive the net from an output pin of a black box that stands for the pad cell. Severity: error.",
+    },
+    CodeInfo {
+        code: RTL0274,
+        summary: "inout pin connection is not one select of a net",
+        explanation: "An `inout` pin of an instance is connected to something other than a net or a constant select of a net, such as a concatenation, an expression, or a select whose index is computed, or an `inout` port of a module is an unpacked array or struct that has several leaves, or the connection has another width than the pin. A pad wire is a range of one net, and the bits of a pin and of its wire are the same. The message names the instance, the pin and what is wrong. Connect the pin to a net or a constant select of a net. Severity: error.",
     },
     CodeInfo {
         code: RTL0301,
@@ -1250,6 +1271,9 @@ mod tests {
             (RTL0269, "error"),
             (RTL0270, "error"),
             (RTL0271, "error"),
+            (RTL0272, "error"),
+            (RTL0273, "error"),
+            (RTL0274, "error"),
             (SLANG_ERROR, "error"),
             (SLANG_WARNING, "warning"),
             (SLANG_NOTE, "note"),

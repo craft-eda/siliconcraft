@@ -576,6 +576,7 @@ port of an interface	interface	1800-2023	1800-2023 25.4
 modport	interface	1800-2023	1800-2023 25.5	
 modport selection in a connection	interface	1800-2023	1800-2023 25.5.2	
 modport expression	interface	1800-2023	1800-2023 25.5.4	
+interface inout	interface	1800-2023	1800-2023 25.5	
 generic interface port	interface	1800-2023	1800-2023 25.3.3	
 interface task or function	interface	1800-2023	1800-2023 25.7	
 parameterized interface	interface	1800-2023	1800-2023 25.8	

@@ -298,6 +298,11 @@ pub mod build {
             self.port(name, PortDir::Out, ty)
         }
 
+        /// Adds an inout port and its wire; returns the variable.
+        pub fn inout(&mut self, name: &str, ty: u32) -> u32 {
+            self.port(name, PortDir::InOut, ty)
+        }
+
         fn port(&mut self, name: &str, dir: PortDir, ty: u32) -> u32 {
             let var = self.var(name, VarKind::Wire, ty);
             self.m.ports.push(Port {

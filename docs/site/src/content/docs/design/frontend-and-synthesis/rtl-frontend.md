@@ -104,6 +104,6 @@ A loop of more than 65536 iterations in one procedure is `RTL0209`, and more tha
 - A command reads a directory (for example `rtl.read` collecting headers from `include_dirs`): it then needs a directory input kind in the step hash, with a bounded walk, a canonical order and root-relative names.
 - The slang pin moves: the recorded exchanges and their goldens are written again, and the flags of compat mode are read again (`compat_note_lists_the_flags` fails when a flag is added).
 - A design needs a slang option that the knobs do not offer (`--compat=all`).
-- A design needs an `inout` port, a generic interface port, or an interface port with no modport (its direction would then come from how the module uses the signal).
+- A design needs an `inout` signal in an interface, a generic interface port, or an interface port with no modport (its direction would then come from how the module uses the signal).
 - A design instantiates a library cell whose ports differ from the names in the connections.
 - A corpus with more loop-heavy designs than Ibex, EPFL and sv-tests exists: `unroll_limit` is then set by its rule over the peaks. The same holds for a design that makes `MAX_SPLIT_BITS` or `MAX_EXCHANGE_BYTES` matter, or an array above 4096 bits that should not warn.

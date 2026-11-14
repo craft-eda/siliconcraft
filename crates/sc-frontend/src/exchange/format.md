@@ -82,7 +82,7 @@ a table.
   that is connected, with its parameter values and its modport, is part of the shape of a
   module, so two instances with interfaces of different parameters are two modules. A signal
   that a modport lists but a variable cannot hold is a record of its own (`modport expression`,
-  `inout`, `ref port`, `interface task or function`, the last for a call that reaches a function of an interface) and is left out of the ports on both sides.
+  `interface inout`, `ref port`, `interface task or function`, the last for a call that reaches a function of an interface) and is left out of the ports on both sides.
 
 # Rules checked after parsing
 

@@ -15,6 +15,13 @@
 
 # Standards and format references
 
+[firrtl-spec]
+authors = ["The FIRRTL Specification Contributors"]
+title = "Specification for the FIRRTL Language"
+edition = "v6.0.0"
+url = "https://github.com/chipsalliance/firrtl-spec"
+note = "Sections Analog Type and Attaches."
+
 [dm-sans-font]
 title = "DM Sans"
 url = "https://github.com/google/fonts/tree/main/ofl/dmsans"
