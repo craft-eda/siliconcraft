@@ -28,6 +28,7 @@ mod frontend;
 mod fuzz;
 mod fuzz_synth;
 mod help_examples;
+mod hier_bench;
 mod ispd08;
 mod mdtext;
 mod oracle;
@@ -140,6 +141,10 @@ enum Command {
         #[command(subcommand)]
         suite: bench::Suite,
     },
+    /// Measure the hierarchy browser on a checkpoint: the index, its trigram index and a filter in
+    /// process, and over the route the requests of the base and the head builds back to back, at
+    /// each thread count, once the load average is low enough.
+    HierBench(hier_bench::Options),
     /// Measure the in-process SAT conflict budget on the generated query set.
     SatBudget {
         /// The folder for the raw results. Default: `.scratch/experiments/sat-budget` in the
@@ -187,6 +192,7 @@ fn main() -> Result<()> {
         Command::Oracle { format } => oracle::run(&workspace_root(), &format),
         Command::Ispd2005Stats => stats::run(),
         Command::Bench { suite } => bench::run(&workspace_root(), &suite),
+        Command::HierBench(options) => hier_bench::run(&options),
         Command::SatBudget { out } => sat_budget::run(
             &out.unwrap_or_else(|| workspace_root().join(".scratch/experiments/sat-budget")),
         ),

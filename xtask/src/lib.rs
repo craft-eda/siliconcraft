@@ -172,6 +172,11 @@ pub enum Command {
     /// Run a benchmark suite: check the inputs and the pinned reference table, optionally load them.
     #[command(disable_help_flag = true)]
     Bench(Forward),
+    /// Measure the hierarchy browser on a checkpoint: the index, its trigram index and a filter in
+    /// process, and over the route the requests of the base and the head builds back to back, at
+    /// each thread count, once the load average is low enough.
+    #[command(disable_help_flag = true)]
+    HierBench(Forward),
     /// Measure the in-process SAT conflict budget on the generated query set.
     #[command(disable_help_flag = true)]
     SatBudget(Forward),
@@ -294,6 +299,7 @@ pub fn run(cli: Cli) -> Result<()> {
         Command::SatBudget(f) => stack::forward("sat-budget", &f.args),
         Command::Sram(f) => stack::forward("sram", &f.args),
         Command::ViewBench(f) => stack::forward("view-bench", &f.args),
+        Command::HierBench(f) => stack::forward("hier-bench", &f.args),
         Command::Cloud(f) => stack::forward_to(stack::CLOUD, "cloud", &f.args),
     }
 }
