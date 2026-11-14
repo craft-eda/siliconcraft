@@ -326,6 +326,66 @@ pub fn write_wired_checkpoint(dir: &Path) -> PathBuf {
     path
 }
 
+/// A flattened design with a recorded hierarchy, written to `dir/hier.sckpt`: `top` holds `u0`
+/// and the hierarchies `blk` (module `B`: `b0` to `b3`) and `rest` (module `R`: `r0` to `r3`).
+/// Every cell is BUF (100 x 200), placed in instance order at x = 300 i, y = 1000. Die 10000 x
+/// 10000.
+pub fn write_hier_checkpoint(dir: &Path) -> PathBuf {
+    let mut db = Db::new();
+    let mut t = db.begin();
+    t.set_libs(libset(dir)).unwrap();
+    let cell = MasterRef::LibCell(LibCellId::new(0));
+    let (top, b, r) = (t.add_module("top"), t.add_module("B"), t.add_module("R"));
+    t.set_top(Some(top)).unwrap();
+    t.add_inst("u0", top, cell).unwrap();
+    t.add_inst("blk", top, MasterRef::Module(b)).unwrap();
+    t.add_inst("rest", top, MasterRef::Module(r)).unwrap();
+    for i in 0..4 {
+        t.add_inst(&format!("b{i}"), b, cell).unwrap();
+        t.add_inst(&format!("r{i}"), r, cell).unwrap();
+    }
+    t.set_die(Some(Rect::new(
+        Point { x: 0, y: 0 },
+        Point {
+            x: 10_000,
+            y: 10_000,
+        },
+    )))
+    .unwrap();
+    let _ = t.commit("hier");
+    let mut t = db.begin();
+    sc_db::flatten(&mut t).unwrap();
+    let _ = t.commit("flat");
+    let rows: Vec<u32> = {
+        let snap = db.snapshot();
+        let d = &snap.design;
+        (0..d.insts.len())
+            .filter(|&i| {
+                *d.insts.alive.get(i) && matches!(*d.insts.master.get(i), MasterRef::LibCell(_))
+            })
+            .collect()
+    };
+    let mut t = db.begin();
+    for (k, row) in rows.into_iter().enumerate() {
+        t.place(
+            sc_core::id::InstId::new(row),
+            Point {
+                x: 300 * i32::try_from(k).unwrap(),
+                y: 1000,
+            },
+            Orient::N,
+            PlaceStatus::Placed,
+        )
+        .unwrap();
+    }
+    let _ = t.commit("placed");
+    let facts = sc_api::fact::FactSet::default();
+    let hash = sc_db::checkpoint::state_seed(&db, facts).unwrap();
+    let path = dir.join("hier.sckpt");
+    sc_db::checkpoint::write(&db, hash, "test", facts, &path).unwrap();
+    path
+}
+
 /// A 0700 run directory under `base`.
 pub fn run_dir(base: &Path, name: &str) -> PathBuf {
     use std::os::unix::fs::PermissionsExt;
