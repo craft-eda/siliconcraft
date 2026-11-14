@@ -97,6 +97,9 @@ pub struct ModuleSweep {
     pub proved_const: u32,
     /// Registers merged into another (equal or opposite) and applied.
     pub proved_merge: u32,
+    /// Of the proved registers (constants and merged), those without any reset control: their
+    /// start is free, which the sign-off pairing by name does not express (design page).
+    pub proved_no_reset: u32,
     /// Obligations refuted by a counterexample.
     pub refuted: u32,
     /// Obligations dropped on the conflict budget or the round cap.
@@ -141,8 +144,9 @@ pub(crate) struct Scope {
     pub removable: Option<BTreeSet<NodeId>>,
 }
 
-/// The most times the refuted registers of a class are tried against another representative.
-const RETRIES: u32 = 4;
+/// The most times the refuted registers of a class are tried against another representative
+/// (our own value; a retry proves only the new relations, see `induct::fixed_point`).
+const RETRIES: u32 = 64;
 
 /// Finds and proves the relations of module `m`.
 ///
@@ -235,8 +239,9 @@ pub(crate) fn analyse(
         }
     }
     let mut total = induct::Outcome::default();
+    let mut frozen = vec![false; nr];
     for attempt in 0..RETRIES {
-        let (next, out) = induct::fixed_point(&model, rel.clone(), opts.budget, job)?;
+        let (next, out) = induct::fixed_point(&model, rel.clone(), &frozen, opts.budget, job)?;
         total.rounds += out.rounds;
         total.refuted += out.refuted;
         total.undecided += out.undecided;
@@ -248,6 +253,9 @@ pub(crate) fn analyse(
             .filter(|&r| matches!(rel[r], Rel::Eq { .. }) && next[r] == Rel::Keep)
             .collect();
         rel = next;
+        for (f, x) in frozen.iter_mut().zip(&rel) {
+            *f = *x != Rel::Keep;
+        }
         if refuted.is_empty() || attempt + 1 == RETRIES {
             break;
         }
@@ -284,6 +292,9 @@ pub(crate) fn analyse(
     let mut set: ModuleSet = Vec::new();
     for (r, x) in rel.iter().enumerate() {
         let id = model.regs[r].id;
+        if *x != Rel::Keep && model.regs[r].asynch.is_none() && model.regs[r].sync.is_none() {
+            sweep.proved_no_reset += 1;
+        }
         match *x {
             Rel::Keep => {}
             Rel::Const(v) => {

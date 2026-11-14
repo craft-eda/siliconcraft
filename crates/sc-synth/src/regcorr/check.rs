@@ -21,7 +21,7 @@ use sc_check::CheckOpts;
 use sc_kernel::{Job, try_map_costed};
 
 use super::{ModuleSet, Scope, analyse, pairs_of, unread_regs};
-use crate::codes::SYN1104;
+use crate::codes::{SYN1104, SYN1105};
 
 /// What the step did.
 #[derive(Clone, Debug, Default)]
@@ -83,6 +83,15 @@ pub(crate) fn seq_golden(
     for (&(m, _), a) in items.iter().zip(done) {
         let Some(a) = a else { continue };
         job.charge(a.work).map_err(one)?;
+        if a.sweep.undecided > 0 {
+            merged.notes.push(Diagnostic::new(
+                SYN1105,
+                format!(
+                    "module {}: {} relations of registers that the netlist lacks were not decided within the conflict budget or the round cap",
+                    a.sweep.module, a.sweep.undecided
+                ),
+            ));
+        }
         if a.set.is_empty() {
             continue;
         }

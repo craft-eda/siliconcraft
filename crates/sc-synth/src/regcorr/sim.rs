@@ -17,8 +17,13 @@
 //!   `MAX_ROUNDS * BLOCK * COLUMNS * nodes` word operations, and a candidate that survives is
 //!   proved by the induction, never taken from the simulation.
 //! - The start state of a flop is its set or reset value, else 0 (a register without a reset
-//!   has a free start, so any start is a start of the design). One step is run before the
-//!   reference point, so the start state itself is not sampled.
+//!   has a free start, so any start is a start of the design). `WARMUP` steps are run before the
+//!   reference point, so neither the start state nor the transient is sampled: a register that
+//!   depends on registers that first settle at step k (two registers that start equal and are
+//!   opposite from step 1 on, and a register that reads both) settles by step k + 1, and a
+//!   relation is a candidate only if it holds from the reference point on. `WARMUP` is ours, not
+//!   the papers'; a dependency chain longer than it is not found (the induction is the only
+//!   judge, so this costs candidates, never correctness).
 //! - Serial parts: the combination of the column hashes is a parallel map over registers; the
 //!   sort that counts the classes of a round is one sort of `registers` keys (small against a
 //!   round of simulation, which is `nodes * BLOCK * COLUMNS`).
@@ -27,6 +32,8 @@ use sc_kernel::map_range;
 
 use super::model::{Ctrl, Kind, Ll, Model};
 
+/// Steps before the reference point. Our own value (see the module documentation).
+pub(super) const WARMUP: u32 = 32;
 /// Columns of 64 lanes simulated in parallel.
 pub(super) const COLUMNS: usize = 8;
 /// Steps of one round.
@@ -131,9 +138,13 @@ pub(super) fn candidates(m: &Model, seed: u64) -> Candidates {
             step: 0,
         })
         .collect();
-    // One step before the reference point.
+    // The steps before the reference point.
     let cols_ref = &mut cols;
-    run_columns(cols_ref, |c, col| advance(m, col, seed, c));
+    run_columns(cols_ref, |c, col| {
+        for _ in 0..WARMUP {
+            advance(m, col, seed, c);
+        }
+    });
     let reference: Vec<bool> = (0..nr).map(|r| cols[0].state[r] & 1 == 1).collect();
     let mut changed_any = vec![false; nr];
     let mut key: Vec<(u64, u64)> = (0..nr)
@@ -183,7 +194,7 @@ pub(super) fn candidates(m: &Model, seed: u64) -> Candidates {
         constant: changed_any.iter().map(|&c| !c).collect(),
         key,
         rounds,
-        steps: 1 + u64::from(rounds) * u64::from(BLOCK),
+        steps: u64::from(WARMUP) + u64::from(rounds) * u64::from(BLOCK),
     }
 }
 

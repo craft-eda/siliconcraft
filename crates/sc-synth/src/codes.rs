@@ -350,6 +350,8 @@ pub const SYN1102: Code = Code::note("SYN1102");
 pub const SYN1103: Code = Code::error("SYN1103");
 /// Registers that the netlist lacks, proved constant or merged by `synth.check`.
 pub const SYN1104: Code = Code::note("SYN1104");
+/// Registers that the netlist lacks, left undecided by `synth.check` on the conflict budget.
+pub const SYN1105: Code = Code::warning("SYN1105");
 
 /// The codes of this crate.
 pub const CODES: &[CodeInfo] = &[
@@ -1200,6 +1202,11 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN1103,
         summary: "the register correspondence result does not refine its input",
         explanation: "The self-check of `synth.seq_sweep` proved the final set of relations again on the input and rebuilt the result from the input and the set. Either a relation is not closed under the step (or not decided again), or the result is not the input with the proved registers replaced. The pass is wrong. The Bit IR is as it was. Severity: error.",
+    },
+    CodeInfo {
+        code: SYN1105,
+        summary: "registers that the netlist lacks, not decided on the budget",
+        explanation: "`synth.check` looked for a proof that flops of the frozen Word IR that the netlist lacks are constants or equal to another flop, and a solver call used its `sat.inproc_conflicts` conflicts, or the rounds of the induction reached their cap, before the relation was decided. The flop is then left in the golden side, so the check ends with `SYN0530` for it: it is unproved for lack of budget, not shown wrong. Raise `sat.inproc_conflicts`. The message names the module and the count. Severity: warning.",
     },
     CodeInfo {
         code: SYN1104,

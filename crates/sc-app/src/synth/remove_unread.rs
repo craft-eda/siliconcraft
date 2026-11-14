@@ -89,6 +89,8 @@ pub struct SeqSweep {
     pub proved_const: u32,
     /// The register bits merged into another register (equal or opposite, proved).
     pub merged: u32,
+    /// Of the replaced and merged register bits, those with no reset control at all.
+    pub no_reset: u32,
     /// The candidates refuted by a counterexample.
     pub refuted: u32,
     /// The candidates dropped on the conflict budget or the round cap.
@@ -124,6 +126,7 @@ fn seq_sweep(ctx: &mut Ctx, subject: &mut BitSubject) -> Result<SeqSweep, Diagno
         candidate_merge: sum(|m| m.candidate_merge),
         proved_const: pass.constants(),
         merged: pass.merged(),
+        no_reset: sum(|m| m.proved_no_reset),
         refuted: sum(|m| m.refuted),
         undecided: sum(|m| m.undecided),
         rounds: sum(|m| m.rounds),
@@ -144,6 +147,7 @@ fn seq_metrics(ctx: &mut Ctx, seq: &SeqSweep) {
         ("seq_candidate_merge", f64::from(seq.candidate_merge)),
         ("seq_proved_const", f64::from(seq.proved_const)),
         ("seq_merged", f64::from(seq.merged)),
+        ("seq_no_reset", f64::from(seq.no_reset)),
         ("seq_refuted", f64::from(seq.refuted)),
         ("seq_undecided", f64::from(seq.undecided)),
         ("seq_rounds", f64::from(seq.rounds)),

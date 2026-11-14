@@ -10179,3 +10179,19 @@ label = "sweep_flat: induction solver conflicts"
 unit = ""
 digits = 0
 better = "none"
+
+[[metric]]
+key = "sweep.seq.no_reset"
+stage = "synth"
+label = "sweep: replaced or merged registers without a reset"
+unit = ""
+digits = 0
+better = "none"
+
+[[metric]]
+key = "sweep_flat.seq.no_reset"
+stage = "synth"
+label = "sweep_flat: replaced or merged registers without a reset"
+unit = ""
+digits = 0
+better = "none"

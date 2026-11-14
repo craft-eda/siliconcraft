@@ -21,18 +21,30 @@
 //! round whose obligations are all proved is proved against the very set it was run on, so the
 //! set that is applied is always one that a round proved as a whole.
 //!
-//! Partitions [@mishchenko08, section 3.3]: the obligations are cut into tasks by the cost of
-//! their cones (the cone size, a count that a table gives without a walk per obligation) and
-//! every task assumes all relations (they are substituted in its cones) and proves its own
-//! obligations, so the tasks are independent and run in parallel, one solver and one child job
-//! each. A counterexample drops every obligation of its task that it violates [@mishchenko08,
-//! section 3.2: counter-examples refine the classes].
+//! Partitions. The paper partitions the registers for the one-frame register correspondence by
+//! structural support: each output goes to the partition of least cost, a linear mix of attraction
+//! (common variables) and repulsion (new variables), under a size limit, and every candidate of
+//! a class stays in one partition [@mishchenko08, p. 3, Fig. 3.3.1]. Ours is simpler and not the
+//! paper's: the obligations are packed in register order into tasks by the number of gates their
+//! cones add to the task (shared gates counted once), so obligations with common cones fall into
+//! one task and a cone is encoded once per task. Every task assumes all relations (they are
+//! substituted in its cones) and proves its own obligations, so the tasks are independent and
+//! run in parallel, one solver and one child job each. A counterexample drops every obligation
+//! of its task that it violates [@mishchenko08, p. 2: counter-examples refine the classes].
 //!
-//! Bounds: a task holds one solver over the cones of at most `TASK_COST` gates (a cone is
-//! counted without sharing, so this over-counts) plus the cone of one obligation, and at most
-//! `threads` tasks run at once, so peak memory is `threads * (TASK_COST + largest cone)`. The
-//! serial parts are the cost table (one pass over the gates), the cutting into tasks (one pass
-//! over the obligations) and the merge of the verdicts (one pass over the obligations).
+//! Our own values, not the paper's: `TASK_COST`, `TASK_OBLIGATIONS` and `MAX_ROUNDS`. They bound
+//! the memory of a task and the number of rounds; a design whose tasks are many and small, or
+//! whose solver time is dominated by a few huge cones, would change them (measure first).
+//!
+//! Bounds: a task holds one solver over the cones of at most `TASK_COST` gates (shared gates
+//! counted once; one obligation can exceed it and is then a task of its own), and at most
+//! `threads` tasks run at once, so peak memory is `threads * (TASK_COST + largest cone)`.
+//! Known cost: every round encodes the cones of every open obligation again (the substitution
+//! changes with the relations), so a design with a long chain of dependent drops pays up to
+//! `MAX_ROUNDS` rounds of the whole encoding; the retries of the caller multiply it by their
+//! number. Serial parts: the cutting into tasks (one walk of the new gates of each obligation per
+//! round, of the order of the encoding that the tasks then do in parallel) and the merge of the
+//! verdicts (one pass over the obligations).
 
 use std::collections::HashMap;
 
@@ -42,13 +54,11 @@ use sc_sat::{BatSolver, Budget, Lit as SLit, SatResult, SatSolver};
 
 use super::model::{Kind, Ll, Model};
 
-/// The cost of the cones in one task, in gates counted without sharing.
+/// The cost of the cones in one task, in gates counted once per task. Our own value.
 pub(super) const TASK_COST: u64 = 40_000;
-/// The most obligations of one task.
+/// The most obligations of one task. Our own value.
 pub(super) const TASK_OBLIGATIONS: usize = 4_096;
-/// The cap of the cone size of one node in the cost table.
-const CAP: u64 = 1 << 20;
-/// The most rounds of the fixed point. A round that reaches the cap with drops left drops
+/// The most rounds of the fixed point (our own value). A round that reaches the cap with drops left drops
 /// everything that is still open, which is sound and loses what the next rounds would keep.
 pub(super) const MAX_ROUNDS: u32 = 64;
 
@@ -91,45 +101,61 @@ struct TaskOut {
     work: u64,
 }
 
-/// The cone size of every node, capped, over the gates in order.
-pub(super) fn sizes(m: &Model) -> Vec<u32> {
-    let mut s = vec![0u32; m.kind.len()];
-    for &g in &m.order {
-        let g = g as usize;
-        let [a, b] = m.fan[g];
-        let t = 1 + u64::from(s[a.node()]) + u64::from(s[b.node()]);
-        s[g] = u32::try_from(t.min(CAP)).unwrap_or(u32::MAX);
-    }
-    s
-}
-
-fn cost_of(m: &Model, size: &[u32], r: usize) -> u64 {
+/// The roots of the next-state function of register `r`.
+fn roots_of(m: &Model, r: usize) -> impl Iterator<Item = usize> + '_ {
     let g = &m.regs[r];
-    let mut c = 1 + u64::from(size[g.d.node()]);
-    for l in
-        g.en.into_iter()
-            .chain(g.sync.map(|x| x.0))
-            .chain(g.asynch.map(|x| x.0))
-    {
-        c += u64::from(size[l.node()]);
-    }
-    c
+    std::iter::once(g.d)
+        .chain(g.en)
+        .chain(g.sync.map(|x| x.0))
+        .chain(g.asynch.map(|x| x.0))
+        .map(super::model::Ll::node)
 }
 
-/// The obligations cut into tasks by cost, in register order.
-fn tasks(m: &Model, size: &[u32], rel: &[Rel]) -> Vec<(Vec<u32>, u64)> {
+/// The gates below the roots of `r` (and of `rep`) that the task stamped `id` has not seen yet,
+/// counted once and stamped, plus one for the obligation. A register leaf ends a cone, since the
+/// encoder substitutes it. This is the cost with sharing inside a task.
+fn new_gates(m: &Model, stamp: &mut [u32], id: u32, rs: [Option<usize>; 2]) -> u64 {
+    let mut cost = 1u64;
+    let mut stack: Vec<usize> = rs
+        .into_iter()
+        .flatten()
+        .flat_map(|r| roots_of(m, r))
+        .collect();
+    while let Some(k) = stack.pop() {
+        if stamp[k] == id || !matches!(m.kind[k], Kind::And | Kind::Xor) {
+            continue;
+        }
+        stamp[k] = id;
+        cost += 1;
+        let [a, b] = m.fan[k];
+        stack.push(a.node());
+        stack.push(b.node());
+    }
+    cost
+}
+
+/// The obligations cut into tasks by the cost of their cones counted with sharing inside a task
+/// (`new_gates`), in register order: obligations that share a cone fall into one task and encode
+/// it once. One pass over the gates below the obligations, serial, of the order of the encoding
+/// that the tasks then do in parallel (not of the SAT work, which is larger).
+fn tasks(m: &Model, rel: &[Rel], frozen: &[bool]) -> Vec<(Vec<u32>, u64)> {
+    let mut stamp = vec![0u32; m.kind.len()];
+    let mut id = 1u32;
     let mut out: Vec<(Vec<u32>, u64)> = Vec::new();
     let mut cur: (Vec<u32>, u64) = (Vec::new(), 0);
     for (r, x) in rel.iter().enumerate() {
-        if *x == Rel::Keep {
+        if *x == Rel::Keep || frozen[r] {
             continue;
         }
-        let mut c = cost_of(m, size, r);
-        if let Rel::Eq { rep, .. } = *x {
-            c += cost_of(m, size, rep as usize);
-        }
+        let rep = match *x {
+            Rel::Eq { rep, .. } => Some(rep as usize),
+            _ => None,
+        };
+        let mut c = new_gates(m, &mut stamp, id, [Some(r), rep]);
         if !cur.0.is_empty() && (cur.1 + c > TASK_COST || cur.0.len() >= TASK_OBLIGATIONS) {
             out.push(std::mem::take(&mut cur));
+            id += 1;
+            c = new_gates(m, &mut stamp, id, [Some(r), rep]);
         }
         cur.0.push(u32::try_from(r).unwrap_or(u32::MAX));
         cur.1 += c;
@@ -368,13 +394,13 @@ fn run_task(
 /// those that were not decided. A round that returns none of either has proved the whole set.
 fn round(
     m: &Model,
-    size: &[u32],
     rel: &[Rel],
+    frozen: &[bool],
     budget: Budget,
     job: &Job,
     out: &mut Outcome,
 ) -> Result<(Vec<u32>, Vec<u32>), Diagnostic> {
-    let ts = tasks(m, size, rel);
+    let ts = tasks(m, rel, frozen);
     out.tasks += ts.len() as u64;
     let results = try_map_costed(
         &ts,
@@ -397,19 +423,22 @@ fn round(
     Ok((failed, undecided))
 }
 
-/// The greatest subset of `rel` that is closed under the step, by dropping.
+/// The greatest subset of `rel` that is closed under the step, by dropping. The relations marked
+/// in `frozen` were proved by an earlier call under a subset of `rel`: they are assumed and not
+/// asked again (assuming more only weakens their obligations, so they stay proved), and the
+/// relations that are not frozen are proved under all of them.
 pub(super) fn fixed_point(
     m: &Model,
     mut rel: Vec<Rel>,
+    frozen: &[bool],
     budget: Budget,
     job: &Job,
 ) -> Result<(Vec<Rel>, Outcome), Diagnostic> {
-    let size = sizes(m);
     let mut out = Outcome::default();
     loop {
         job.check()?;
         out.rounds += 1;
-        let (failed, undecided) = round(m, &size, &rel, budget, job, &mut out)?;
+        let (failed, undecided) = round(m, &rel, frozen, budget, job, &mut out)?;
         if failed.is_empty() && undecided.is_empty() {
             return Ok((rel, out));
         }
@@ -444,9 +473,8 @@ pub(super) fn verify(
     budget: Budget,
     job: &Job,
 ) -> Result<Result<(), String>, Diagnostic> {
-    let size = sizes(m);
     let mut out = Outcome::default();
-    let (failed, undecided) = round(m, &size, rel, budget, job, &mut out)?;
+    let (failed, undecided) = round(m, rel, &vec![false; rel.len()], budget, job, &mut out)?;
     if let Some(&r) = failed.first() {
         return Ok(Err(format!(
             "register {} is not {} in the next state",

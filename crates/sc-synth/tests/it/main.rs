@@ -3,6 +3,7 @@
 mod budget;
 mod check;
 mod check_hold;
+mod check_regcorr;
 mod check_units;
 mod common;
 mod controls;
