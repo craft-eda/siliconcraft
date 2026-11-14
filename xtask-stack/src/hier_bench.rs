@@ -1,9 +1,12 @@
 //! `cargo xtask hier-bench`: the measurements of the hierarchy browser on a checkpoint.
 //!
-//! In process (the code of this workspace): the build of the hierarchy index, of its trigram index
-//! and one new filter pattern, at each thread count, with their wall time, CPU time and the bytes
-//! of the trigram index. Over the route: for each thread count, `sc serve` of the base build (the
-//! `--base` program, main) and of the head build (`--sc`) back to back, each answering the
+//! In process (the code of this workspace), on the checkpoint and on a generated hierarchy of 111 111
+//! nodes: the build of the hierarchy index (with its trigram index) and new filter patterns (a glob
+//! and fuzzy ones), at each thread count, with their wall time, CPU time, efficiency, the share of
+//! time with one thread busy, and the bytes of the strings and the trigram index. Over the route:
+//! for each thread count, `sc serve` of the base build (the `--base` program, main) and of the head
+//! build (`--sc`) in alternating order (base first in even runs, head first in odd ones, at least
+//! five runs; the median, the least and the most are printed), each answering the
 //! requests both serve (the top object and the placement tiles of levels 0 to 2); the head also
 //! the hierarchy requests (the index and a colouring by depth, the hierarchy tiles of levels 0 to
 //! 3, a recolouring with a tile of level 0). Each step reports its wall time, the CPU time of the
@@ -45,8 +48,9 @@ pub struct Options {
     /// The thread counts, comma separated.
     #[arg(long, value_delimiter = ',', default_value = "1,8")]
     threads: Vec<usize>,
-    /// Runs of each program at each thread count; the median is reported.
-    #[arg(long, default_value_t = 3)]
+    /// Runs of each program at each thread count, in alternating order; the median, the least and
+    /// the most are reported. At least 5.
+    #[arg(long, default_value_t = 5)]
     runs: usize,
     /// A run starts only while the load average of one minute is below this.
     #[arg(long, default_value_t = 20.0)]
@@ -306,6 +310,14 @@ fn run_server(sc: &Path, o: &Options, threads: usize, head: bool) -> Result<RunO
             )
         })?;
         steps.insert("filter, new pattern", st);
+        let (st, _) = timed(pid, fast, || {
+            post(
+                &mut c,
+                &format!("/v1/{cid}/cmd/design.find"),
+                &json!({"kind": "hier_node", "name": "exst", "match": "fuzzy", "limit": 50}),
+            )
+        })?;
+        steps.insert("filter, fuzzy new pattern", st);
         for z in 0..4u32 {
             let name: &'static str = [
                 "hier tiles z0",
@@ -379,15 +391,33 @@ fn median_runs(runs: &[RunOut]) -> RunOut {
     (steps, mem)
 }
 
-fn print_run(label: &str, threads: usize, r: &RunOut) {
-    println!("\n{label}, {threads} thread(s):");
-    println!("| step | wall ms | CPU ms | efficiency | one thread busy |");
+/// The least and the most of `f` of step `k` over `runs`.
+fn spread(runs: &[RunOut], k: &str, f: fn(&Step) -> f64) -> (f64, f64) {
+    runs.iter()
+        .filter_map(|r| r.0.get(k).map(f))
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), v| {
+            (a.min(v), b.max(v))
+        })
+}
+
+fn print_run(label: &str, threads: usize, runs: &[RunOut]) {
+    let r = median_runs(runs);
+    println!("\n{label}, {threads} thread(s), {} runs:", runs.len());
+    println!(
+        "| step | wall ms, median (least to most) | CPU ms, median (least to most) | efficiency | one thread busy |"
+    );
     println!("|---|---|---|---|---|");
     for (k, s) in &r.0 {
+        let (w0, w1) = spread(runs, k, |s| s.wall);
+        let (c0, c1) = spread(runs, k, |s| s.cpu);
         println!(
-            "| {k} | {:.1} | {:.1} | {:.2} | {:.0}% |",
+            "| {k} | {:.1} ({:.1} to {:.1}) | {:.1} ({:.1} to {:.1}) | {:.2} | {:.0}% |",
             s.wall * 1e3,
+            w0 * 1e3,
+            w1 * 1e3,
             s.cpu * 1e3,
+            c0 * 1e3,
+            c1 * 1e3,
             s.eff(threads),
             s.one * 100.0
         );
@@ -397,57 +427,81 @@ fn print_run(label: &str, threads: usize, r: &RunOut) {
     }
 }
 
-/// The in-process measurements at `threads`: index, trigram index and one new pattern.
-fn in_process(design: &sc_db::Design, threads: usize) -> Result<()> {
-    let cpu = || -> f64 {
-        let u = nix::sys::resource::getrusage(nix::sys::resource::UsageWho::RUSAGE_SELF);
-        u.map_or(0.0, |u| {
-            let t = |v: nix::sys::time::TimeVal| v.tv_sec() as f64 + v.tv_usec() as f64 / 1e6;
-            t(u.user_time()) + t(u.system_time())
-        })
-    };
-    let step = |f: &mut dyn FnMut()| -> Step {
-        let c0 = cpu();
-        #[allow(clippy::disallowed_methods, reason = "a measured wall time")]
-        let t0 = Instant::now();
-        f();
-        Step {
-            wall: t0.elapsed().as_secs_f64(),
-            cpu: cpu() - c0,
-            one: f64::NAN,
+/// A flattened design whose hierarchy has `fanout` children per node over `levels` levels below
+/// the top (`fanout = 10`, `levels = 5`: 111 111 nodes), with names in the style of a processor
+/// (`gen_lane[3].stage_i`); the modules hold no cells.
+fn generated(levels: usize, fanout: usize) -> Result<sc_db::Db> {
+    let words = ["core", "lane", "stage", "unit", "reg"];
+    let mut db = sc_db::Db::new();
+    let mut t = db.begin();
+    let mods: Vec<_> = (0..=levels)
+        .map(|l| t.add_module(&format!("{}_{l}", words[l % words.len()])))
+        .collect();
+    t.set_top(Some(mods[0]))
+        .map_err(|e| anyhow::anyhow!("{e:?}"))?;
+    for l in 0..levels {
+        for i in 0..fanout {
+            let name = format!(
+                "gen_{}[{i}].{}_i",
+                words[l % words.len()],
+                words[(l + 1) % words.len()]
+            );
+            t.add_inst(&name, mods[l], sc_db::MasterRef::Module(mods[l + 1]))
+                .map_err(|e| anyhow::anyhow!("{e:?}"))?;
         }
-    };
+    }
+    let _ = t.commit("generated");
+    let mut t = db.begin();
+    sc_db::flatten(&mut t).map_err(|e| anyhow::anyhow!("{e:?}"))?;
+    let _ = t.commit("flat");
+    Ok(db)
+}
+
+/// The in-process measurements of `design` (named `what`) at `threads`: the index, its trigram
+/// index and string table, a glob and fuzzy patterns of the filter. Each step gives its wall time, CPU time,
+/// efficiency and the share of time with at most one thread busy.
+fn in_process(what: &str, design: &sc_db::Design, threads: usize) -> Result<()> {
+    let pid = std::process::id();
+    let every = Duration::from_millis(2);
     sc_kernel::run_at(threads, || -> Result<()> {
-        let mut index = None;
-        let s_index = step(&mut || index = Some(sc_app::hier::HierIndex::build(design)));
-        let h = index
-            .context("the index")?
-            .map_err(|d| anyhow::anyhow!(d.message))?;
-        let lc: Vec<[String; 2]> = (0..h.len())
-            .map(|n| [h.name(n).to_lowercase(), h.module(n).to_lowercase()])
-            .collect();
-        let pairs: Vec<[&str; 2]> = lc.iter().map(|p| [p[0].as_str(), p[1].as_str()]).collect();
-        let mut tri = None;
-        let s_tri = step(&mut || tri = Some(sc_app::hier::trigram::Trigrams::build(&pairs)));
-        let mut found = 0usize;
-        let s_find = step(&mut || found = h.matched("*stage*").list.len());
-        println!("\nin process, {threads} thread(s), {} nodes:", h.len());
-        println!("| step | wall ms | CPU ms | efficiency |");
-        println!("|---|---|---|---|");
-        for (k, s) in [
-            ("hierarchy index (with its trigrams)", s_index),
-            ("trigram index alone", s_tri),
-            ("filter `*stage*`, new pattern", s_find),
-        ] {
+        let rss0 = status_kib(pid, "VmRSS:");
+        let (s_index, h) = timed(pid, every, || {
+            sc_app::hier::HierIndex::build(design).map_err(|d| anyhow::anyhow!(d.message))
+        })?;
+        let rss_index = status_kib(pid, "VmRSS:");
+        let mut rows: Vec<(String, Step)> =
+            vec![("hierarchy index (with its trigrams)".into(), s_index)];
+        let (s_glob, n_glob) = timed(pid, every, || {
+            Ok(h.matched(sc_app::inspect::Mode::Glob, "*stage*").list.len())
+        })?;
+        rows.push((format!("filter glob `*stage*` ({n_glob} matches)"), s_glob));
+        for pat in ["exst", "stg3", "lane", "gen_unit"] {
+            let (s, n) = timed(pid, every, || {
+                Ok(h.matched(sc_app::inspect::Mode::Fuzzy, pat).list.len())
+            })?;
+            rows.push((format!("filter fuzzy `{pat}` ({n} matches)"), s));
+        }
+        println!(
+            "\nin process, {what}, {threads} thread(s), {} nodes:",
+            h.len()
+        );
+        println!("| step | wall ms | CPU ms | efficiency | one thread busy |");
+        println!("|---|---|---|---|---|");
+        for (k, s) in &rows {
             println!(
-                "| {k} | {:.1} | {:.1} | {:.2} |",
+                "| {k} | {:.1} | {:.1} | {:.2} | {:.0}% |",
                 s.wall * 1e3,
                 s.cpu * 1e3,
-                s.eff(threads)
+                s.eff(threads),
+                s.one * 100.0
             );
         }
-        let bytes = tri.map_or(0, |t| t.bytes());
-        println!("trigram index: {bytes} bytes; `*stage*` matches {found} nodes");
+        println!(
+            "index: {:.0} MB of RSS; strings {} bytes; trigram index {} bytes",
+            rss_index.saturating_sub(rss0) as f64 / 1024.0,
+            h.string_bytes(),
+            h.trigram_bytes()
+        );
         Ok(())
     })
     .map_err(|d| anyhow::anyhow!(d.message))?
@@ -462,8 +516,8 @@ pub fn run(o: &Options) -> Result<()> {
     if !Path::new("/proc/loadavg").exists() {
         bail!("hier-bench reads /proc: run it on Linux");
     }
-    if o.threads.is_empty() || o.runs == 0 {
-        bail!("give at least one thread count and one run");
+    if o.threads.is_empty() || o.runs < 5 {
+        bail!("give at least one thread count and 5 runs");
     }
     println!(
         "checkpoint {}, load average {:.1}",
@@ -481,7 +535,14 @@ pub fn run(o: &Options) -> Result<()> {
         let snap = db.snapshot();
         for &t in &o.threads {
             wait_for_quiet(o.max_load);
-            in_process(&snap.design, t)?;
+            in_process("checkpoint", &snap.design, t)?;
+        }
+        // A hierarchy large enough to matter for the filter: 111 111 nodes.
+        let db = generated(5, 10)?;
+        let snap = db.snapshot();
+        for &t in &o.threads {
+            wait_for_quiet(o.max_load);
+            in_process("generated hierarchy", &snap.design, t)?;
         }
     }
     if o.in_process_only {
@@ -490,17 +551,23 @@ pub fn run(o: &Options) -> Result<()> {
     for &t in &o.threads {
         let mut head_runs = Vec::new();
         let mut base_runs = Vec::new();
-        for _ in 0..o.runs {
-            if let Some(b) = &o.base {
+        // The order alternates (base, head, head, base, ...), so caches, the clock and the trend
+        // of the load favour neither.
+        for i in 0..o.runs {
+            let base_first = i % 2 == 0;
+            if base_first && let Some(b) = &o.base {
                 base_runs.push(run_server(b, o, t, false)?);
             }
             head_runs.push(run_server(&o.sc, o, t, true)?);
+            if !base_first && let Some(b) = &o.base {
+                base_runs.push(run_server(b, o, t, false)?);
+            }
         }
         println!("\nload average after the runs: {:.1}", load1());
         if !base_runs.is_empty() {
-            print_run("base", t, &median_runs(&base_runs));
+            print_run("base", t, &base_runs);
         }
-        print_run("head", t, &median_runs(&head_runs));
+        print_run("head", t, &head_runs);
     }
     Ok(())
 }
