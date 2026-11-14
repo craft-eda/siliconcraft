@@ -587,14 +587,58 @@ pub(crate) fn prepare_script<'a>(
     })
 }
 
-/// The ABC script that `abc -D <ps> -liberty` (with or without `-constr`) runs up to the mapping,
-/// as `help abc` of Yosys 0.70 prints it. `-constr` appends `buffer; upsize; dnsize; stime -p`.
-const ABC_MAP_SCRIPT: &str =
-    "strash;&get,-n;&fraig,-x;&put;scorr;dc2;dretime;strash;&get,-n;&dch,-f;&nf,{D};&put";
+/// The commands of the ABC script that Yosys 0.70 writes to `abc.script` for
+/// `abc -D <ps> -constr <file> -liberty <lib>` (read with `abc -nocleanup -showtmp` on the smoke
+/// design; `{D}` is `-D <ps>`). The lines before `strash` read the netlist, the library
+/// and the constraint file.
+const ABC_FULL: [&str; 17] = [
+    "strash",
+    "&get -n",
+    "&fraig -x",
+    "&put",
+    "scorr",
+    "dc2",
+    "dretime",
+    "retime -o {D}",
+    "strash",
+    "&get -n",
+    "&dch -f",
+    "&nf {D}",
+    "&put",
+    "buffer",
+    "upsize {D}",
+    "dnsize {D}",
+    "stime -p",
+];
+
+/// The commands of [`ABC_FULL`] up to and including the `&put` that follows `&nf`: the mapping,
+/// before buffering and sizing.
+fn abc_cut_len() -> usize {
+    let nf = ABC_FULL
+        .iter()
+        .position(|c| c.starts_with("&nf"))
+        .unwrap_or(0);
+    nf + 1
+        + ABC_FULL[nf..]
+            .iter()
+            .position(|c| *c == "&put")
+            .unwrap_or(0)
+}
+
+/// The text of the ABC commands for `-script +`: commas for blanks, `;` between commands, the
+/// first `n` of [`ABC_FULL`] with `{D}` as `-D <ps>`.
+fn abc_script_text(n: usize, ps: &str) -> String {
+    ABC_FULL[..n]
+        .iter()
+        .map(|c| c.replace("{D}", &format!("-D {ps}")).replace(' ', ","))
+        .collect::<Vec<_>>()
+        .join(";")
+}
 
 /// The script `script` (the filled reference script) with its `abc` call cut after the mapping:
 /// the same `-D`, `-constr` and `-liberty`, and the script of ABC that Yosys runs for them
-/// without the `buffer`, `upsize` and `dnsize` that `-constr` adds. The rest of the script
+/// ([`ABC_FULL`]) cut after the `&put` of the mapping, so without `buffer`, `upsize` and
+/// `dnsize`. The rest of the script
 /// stays, so the netlist is the mapped netlist before buffering and sizing.
 ///
 /// # Errors
@@ -617,7 +661,7 @@ pub(crate) fn before_buffering(script: &str) -> Result<String> {
                 .with_context(|| format!("the abc call has no -D: `{line}`"))?;
             text.push_str(line.trim_end());
             text.push_str(" -script +");
-            text.push_str(&ABC_MAP_SCRIPT.replace("{D}", d));
+            text.push_str(&abc_script_text(abc_cut_len(), d));
         } else {
             text.push_str(line);
         }
@@ -905,7 +949,22 @@ mod tests {
         let abc = cut.lines().find(|l| l.starts_with("abc ")).unwrap();
         assert!(abc.contains("-constr /c.txt"), "{abc}");
         let d = config().design[SMOKE].target_ps;
-        assert!(abc.ends_with(&format!("&dch,-f;&nf,{d};&put")), "{abc}");
+        // What is kept is a prefix of the script that Yosys runs, with the delay target in the
+        // form of Yosys (`-D <ps>`), the `retime` it adds and the mapping.
+        let yosys_abc = abc_script_text(ABC_FULL.len(), &d.to_string());
+        let kept = abc.split_once(" -script +").unwrap().1;
+        assert!(
+            yosys_abc.starts_with(kept),
+            "{kept} is not a prefix of {yosys_abc}"
+        );
+        assert!(
+            kept.contains(&format!("dretime;retime,-o,-D,{d};strash")),
+            "{kept}"
+        );
+        assert!(
+            kept.ends_with(&format!("&dch,-f;&nf,-D,{d};&put")),
+            "{kept}"
+        );
         for word in ["buffer", "upsize", "dnsize"] {
             assert!(!cut.contains(word), "{word} in\n{cut}");
         }

@@ -645,14 +645,6 @@ fn record_map_netlist(side: &mut Side, pre: &Path, areas: &LibCells) {
     }
 }
 
-impl Judge<'_> {
-    /// The area, cells and flops of the mapped netlist before buffering and sizing, by the same
-    /// reader and library cells as the final netlist.
-    fn measure_map_netlist(&self, side: &mut Side, netlist: &Path) {
-        record_map_netlist(side, netlist, &self.areas);
-    }
-}
-
 fn measure_netlist(j: &Judge, side: &mut Side, netlist: &Path, dir: &Path) {
     let (env, top, libertys, areas, sdc) = (j.env, j.top, &j.libertys, &j.areas, &j.sdc);
     let totals = read(netlist).and_then(|t| design_totals(&t, areas));
@@ -759,7 +751,12 @@ fn cached_reference(
     let run = || -> Result<(Side, String)> {
         let (mut side, netlist, pre) = reference_side(env, v, dir, view, target_ps)?;
         judge.measure(&mut side, &netlist, dir);
-        judge.measure_map_netlist(&mut side, &pre);
+        match pre {
+            Ok(pre) => record_map_netlist(&mut side, &pre, &judge.areas),
+            Err(e) => side
+                .failed
+                .push(format!("mapped netlist before buffering: {e:#}")),
+        }
         Ok((side, read(&netlist)?))
     };
     let cache_dir = env.root.join(cache::DIR);
@@ -822,7 +819,19 @@ fn reference_key(
         design: v.id.clone(),
         target_ps,
         yosys: format!("{} {}", cache::pin(&env.yosys), cache::pin(&abc)),
-        script: cache::script_hash(&p.script, &p.constr, &read_files(&p), env.root, dir)?,
+        // The script cut after the mapping is part of the key: it is a function of the script and
+        // of the code that cuts it.
+        script: cache::script_hash(
+            &format!(
+                "{}\n{}",
+                p.script,
+                crate::ref_synth::before_buffering(&p.script)?
+            ),
+            &p.constr,
+            &read_files(&p),
+            env.root,
+            dir,
+        )?,
         liberty: cache::files_hash(&libs)?,
         judge: crate::place_eval::sha256_hex(judged.as_bytes()),
     })
@@ -835,7 +844,7 @@ fn reference_side(
     dir: &Path,
     view: Option<&str>,
     target_ps: u64,
-) -> Result<(Side, PathBuf, PathBuf)> {
+) -> Result<(Side, PathBuf, Result<PathBuf>)> {
     std::fs::create_dir_all(dir)?;
     let raw = dir.join("netlist-yosys.v");
     #[allow(
@@ -851,11 +860,7 @@ fn reference_side(
     // The same script with the `abc` call cut after the mapping, in its own folder; the wall time
     // above is the full script only.
     let pre_dir = dir.join("before-buffering");
-    std::fs::create_dir_all(&pre_dir)?;
     let pre_raw = pre_dir.join("netlist-yosys.v");
-    crate::ref_synth::run_before_buffering(
-        env.root, &env.yosys, &cfg, &v.id, &env.hd, &pre_dir, &pre_raw,
-    )?;
     let design = &cfg.design[&v.id];
     let renamed = |raw: &Path, to: PathBuf| -> Result<PathBuf> {
         let mut text = read(raw)?;
@@ -867,7 +872,15 @@ fn reference_side(
         Ok(to)
     };
     let netlist = renamed(&raw, dir.join("netlist.v"))?;
-    let pre = renamed(&pre_raw, pre_dir.join("netlist.v"))?;
+    // A failure of the second run leaves the final figures; the caller reports the missing one.
+    let pre = (|| -> Result<PathBuf> {
+        std::fs::create_dir_all(&pre_dir)?;
+        crate::ref_synth::run_before_buffering(
+            env.root, &env.yosys, &cfg, &v.id, &env.hd, &pre_dir, &pre_raw,
+        )?;
+        renamed(&pre_raw, pre_dir.join("netlist.v"))
+    })()
+    .context("the run of the script cut after the mapping, before buffering");
     Ok((
         Side {
             wall_s: Some(wall),
