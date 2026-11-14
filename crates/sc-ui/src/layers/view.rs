@@ -1282,33 +1282,50 @@ pub fn panel(ui: &mut Ui, c: &mut Connected, presets: &mut SavedPresets) {
     let foot = if wide { 0.0 } else { 46.0 };
     let terms = filter::terms(&c.layers.q);
     let list_h = (ui.available_height() - foot).max(40.0);
-    {
-        let st = &c.layers;
-        let acts_ref = &mut acts;
-        egui::ScrollArea::vertical()
-            .id_salt("layers-list")
-            .max_height(list_h)
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                ui.spacing_mut().item_spacing = Vec2::ZERO;
-                let mut f = Frame {
-                    st,
-                    hier: &c.hier,
-                    hues: crate::hier::view::hues(ui.ctx()),
-                    look: &look,
-                    terms: &terms,
-                    wide,
-                    acts: acts_ref,
-                    idx: 0,
-                };
-                list(ui, &mut f);
-            });
-    }
+    list_area(
+        ui, &c.layers, &c.hier, &look, &terms, wide, &mut acts, list_h,
+    );
     if !wide {
         footer(ui, &c.layers);
     }
     apply(c, presets, acts);
     c.apply_layers();
+}
+
+/// The list of the panel, `height` high: a scroll area with no space between the rows, every
+/// group and its rows.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "what a frame of the list draws from"
+)]
+fn list_area(
+    ui: &mut Ui,
+    st: &LayerState,
+    hier: &crate::hier::Hier,
+    look: &Look,
+    terms: &[String],
+    wide: bool,
+    acts: &mut Vec<Act>,
+    height: f32,
+) {
+    egui::ScrollArea::vertical()
+        .id_salt("layers-list")
+        .max_height(height)
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing = Vec2::ZERO;
+            let mut f = Frame {
+                st,
+                hier,
+                hues: crate::hier::view::hues(ui.ctx()),
+                look,
+                terms,
+                wide,
+                acts,
+                idx: 0,
+            };
+            list(ui, &mut f);
+        });
 }
 
 fn list(ui: &mut Ui, f: &mut Frame<'_>) {
@@ -1664,28 +1681,11 @@ mod hier_rows {
                         style: sc_render::style_for(ui.ctx()),
                         overlay: crate::view_style::overlay_style(ui.ctx()),
                     };
-                    let mut f = Frame {
-                        st: &st,
-                        hier: h,
-                        hues: crate::hier::view::hues(ui.ctx()),
-                        look: &look,
-                        terms: &[],
-                        wide: false,
-                        acts: &mut acts,
-                        idx: 0,
-                    };
-                    // As in the panel: a head above the list, then the list in a scroll area
-                    // with no space between the rows.
+                    // The list of the panel itself (its scroll area, its spacing and every group
+                    // above the hierarchy colours), under a head of an uneven height.
                     ui.allocate_exact_size(Vec2::new(10.0, 37.3), egui::Sense::hover());
-                    egui::ScrollArea::vertical()
-                        .id_salt("layers-list")
-                        .max_height(400.0)
-                        .auto_shrink([false, false])
-                        .show(ui, |ui| {
-                            ui.spacing_mut().item_spacing = Vec2::ZERO;
-                            pitch = kl::ROW;
-                            f.hierarchy(ui);
-                        });
+                    pitch = kl::ROW;
+                    list_area(ui, &st, h, &look, &[], false, &mut acts, 560.0);
                 },
             );
             shapes.clear();
