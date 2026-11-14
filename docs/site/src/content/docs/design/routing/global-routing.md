@@ -310,26 +310,9 @@ The threshold and the guard have no published source and are measured. Revisit w
 
 `io.write_guides` writes the stored route in the ISPD 2018 guide format [@ispd18dr], which detailed routers read: per routed net with two or more pins its name as the DEF writer writes it, `(`, one line `x1 y1 x2 y2 layer` per rectangle in DBU, and `)`. A net's guides are the GCells each of its wires runs through on the wire's layer, the GCell of each via on both of its layers and the GCell of each pin on the lowest routing layer, sorted by layer and corner without repeats. The writer does not read its output back; a hand test fixes the text. `io.read_guides` reads the same format and stores it as the global route, on the grid of its required `tile_um`, because the format does not state a grid; a rectangle that does not cover whole `GCell`s is `RTE0032`, rectangles below `min_layer` (the stack to a pin, which pin access makes itself) are the note `RTE0031`. The [route guides coverage](/coverage/guides/) page lists its constructs. Not built: CUGR's guide patching (pin regions, long single-layer runs, overflowed GCells get neighbours) [@cugr20] and the `GuideSource` with a stored override.
 
-## Clock-first routing
+## Clock nets
 
-`route.global` and `route.detailed` accept a net subset, `nets`. With `nets=clock` they route only the clock nets that the `ctree` extension lists, with their routing rules, before any data net. The flow runs this between CTS refinement and data optimisation:
-
-```mermaid
-flowchart TD
-  cts["cts.build or cts.adopt, then cts.refine"] --> cg["route.global nets=clock"]
-  cg --> cd["route.detailed nets=clock"]
-  cd --> opt["opt.*: useful skew moves, hold repair"]
-  opt --> rg["route.global: the remaining nets"]
-  rg --> rd["route.detailed: the remaining nets"]
-```
-
-- **Guides.** A clock net follows the planned topology of its tree: the `ctree` embedding is its stored guide override, so the router follows the tree that CTS timed.
-- **Rules.** A clock net uses the routing rule that `ctree` stores per node or level (wider wires, more spacing, shielding when the rule asks for it). A rule the router does not honour is a warning that names the rule and the net, as for every rule.
-- **Fixed after routing.** Routed clock wires stay in the database. A later call without `nets` routes the remaining nets around them as obstacles and does not rip them up. A step that edits a clock net invalidates its wiring through the usual facts, and `route.eco` reroutes it.
-- **Timing.** Once clock nets are routed, `timing.wire = groute` or extraction replaces the planned topology for those nets.
-- **Facts.** A call with a subset does not provide `global_routed` or `routed`; those facts mean every net is routed. The subset call records which nets it routed, and the later full call completes the facts.
-
-**Decision: clock nets route first, by subset.** Evidence: clock skew depends on the wires the clock nets get; routing them first with their rules, before data nets compete for tracks, keeps the routed tree close to the planned one. A subset on the existing commands needs no new command. Revisit when: the post-route skew experiment with and without clock-first routing shows no gain.
+Clock nets route in the same call as all other nets, with no priority and no routing rules of their own.
 
 ## GPU
 

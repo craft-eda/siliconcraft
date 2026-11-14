@@ -20,7 +20,6 @@ flowchart TD
   sched["E8 Schedules"] --> dr
   q["E7 Rule queries"] --> dr
   pdn["E10 PDN split"]
-  sub["E11 Net subset"] --> gr
   ce["E12 CongestionEstimator"] --> gr
   ts["E13 TopologySource"] --> gr
   pv["E15 PlacedView"] --> gr
@@ -44,7 +43,6 @@ flowchart TD
 | E8 | Track assignment iterated with negotiation; rule weights and history decay as schedules | Fixed against ramped penalties [@ta02; @pathfinder95] | Schedules compared on violations | A ramped schedule that reaches zero violations in fewer iterations |
 | E9 | Global routing scheduler behind a trait, with the determinism contract on the trait (disjoint squares and bulk batches today [@spro22]) | Overlapping-partition parallelism | Batches against partitions on ISPD 2024 scale designs [@ispd24gr] | A partition scheme with the same bit-identical result and a faster runtime |
 | E10 | PDN patterns, strategies and execution kept apart | Rings, macro connections, IR-driven grids | Strap pitch against routability and IR drop | A pitch that lowers IR drop with no routability loss |
-| E11 | Net subset (`nets`) on `route.global` and `route.detailed`; clock nets read their guides and routing rules from `ctree` | Clock-first routing; other staged orders (critical nets first, buses) | Post-route clock skew with and without clock-first routing, on the sky130 designs | Clock-first routing gives no skew gain, or costs data-net routability |
 | E12 | `CongestionEstimator` trait: `pattern` and `rudy` [@rudy07] | Probabilistic pattern estimates, learned congestion maps, a full router's map as one more implementation | RUDY, L only and L with Z rip-up: utilisation and overflow correlation and hotspot precision and recall against the global router | A cheaper estimator that predicts the router's overflow as well on every pinned design |
 | E13 | `TopologySource` trait: FLUTE [@flute08], Prim-Dijkstra [@pd18], `given`; trees on DBU pin points | Timing-driven and delay-oriented trees, clock trees from `ctree`, imported topologies, trees on snapped points | DBU against snapped tree points; Prim-Dijkstra threshold against slack correlation; `given` against FLUTE for clock nets | Snapped trees correlate better for congestion; another tree kind wins slack correlation |
 | E14 | `RcModel` trait: LEF unit RC and a per-technology table with provenance | C from extraction rules with neighbour density; per-layer, per-length-bin calibration; learned RC | LEF against the reference table per technology; per-net RC against calibrated tables, against extraction | Another source correlates better with extraction at equal cost |

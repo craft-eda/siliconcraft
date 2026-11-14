@@ -30,9 +30,8 @@ flowchart TD
   ext["Tree built elsewhere"] --> adp["cts.adopt"]
   bld -->|"ctree extension"| ref["cts.refine against the timer"]
   adp -->|"ctree extension"| ref
-  ref --> crt["Clock-first routing: nets=clock"]
-  crt --> opt["opt.*: useful skew moves, hold repair"]
-  opt --> rest["Routing of the remaining nets"]
+  ref --> rt["route.global, route.detailed"]
+  rt --> opt["opt.*: useful skew moves, hold repair"]
 ```
 
 ## Crates
@@ -78,10 +77,8 @@ cts.schedule        optional: useful-skew targets on ideal clocks
 cts.check
 cts.build           or cts.adopt for a tree built elsewhere
 cts.refine          target: zero skew, or the schedule
-route.global nets=clock
-route.detailed nets=clock
+route.global, route.detailed
 opt.*               useful-skew moves, hold repair
-route.global, route.detailed   the remaining nets
 ```
 
 ## Pages, in reading order
