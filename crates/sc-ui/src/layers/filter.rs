@@ -1,7 +1,7 @@
 //! The filter of the Layers tab: it matches layer, kind and rule names with the one fuzzy matcher
 //! of names (`sc_core::fuzzy`, as `design.find` and the hierarchy filter: the characters of a term
 //! in order, so `mt1` finds `metal1`). A group whose title matches in one run shows all its rows (see
-//! [`title_hit`]); a row shown because only a kind matches is open with the matching kinds only.
+//! [`Terms::title_hit`]); a row shown because only a kind matches is open with the matching kinds only.
 
 use std::sync::{Arc, Mutex};
 
