@@ -31,6 +31,7 @@ use crate::exchange::model::{
 };
 
 mod case_merge;
+mod loop_writes;
 mod reset;
 mod shared;
 
@@ -5764,7 +5765,7 @@ fn pin_entry(out: &mut String, name: &str, ex: &Exchange) {
 /// `scaling`. A change of the state that does not change the IR leaves this digest as it is.
 /// When the lowering changes on purpose, write the text with `SC_DUMP=<file>`, review the diff
 /// and put the new digest here.
-const DIGEST: &str = "57721b346d4b591e0fa1d39218f04ab25bd134af8610d46e8a0d97939c2aeb1c";
+const DIGEST: &str = "12bd65619f09325df48c0f7c467f35b50739b5d64b61e0822bb7509ebb224ffc";
 
 #[test]
 fn state_propagation_keeps_the_ir() {

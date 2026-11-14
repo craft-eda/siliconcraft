@@ -521,7 +521,10 @@ impl Run<'_> {
             return Err(wire_errs);
         }
         let folded_before = cx.fold.folded();
-        let mut units: Vec<ProcUnit> = md.procs.iter().map(|p| proc_unit(&cx, p)).collect();
+        let mut units: Vec<ProcUnit> = Vec::with_capacity(md.procs.len());
+        for p in &md.procs {
+            units.push(proc_unit(&mut cx, p));
+        }
         super::temp::share(&mut cx, &md.procs, &mut units);
         // The instances of a module need what its outputs read, also when it is a top.
         let read = self.instantiated;

@@ -30,7 +30,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use sc_api::diag::Diagnostic;
 use sc_word::{Bits, OpKind, OpSpec, Reset, ResetKind, ValueId, ValueRank, WordIr};
 
-use super::Cx;
 use super::driver::{DriverKind, Drivers};
 use super::expr::expr;
 use super::expr::support::{expr_kids, expr_node, kval, static_hit, static_range_hit, value_width};
@@ -39,6 +38,7 @@ use super::lvalue::{Written, written};
 use super::name::Layouts;
 use super::state::{Cond, Seg, VarMap};
 use super::stmt::{Exec, Undef};
+use super::{Cx, KnownVal};
 use crate::codes::{
     RTL0204, RTL0205, RTL0206, RTL0207, RTL0208, RTL0215, RTL0218, RTL0219, RTL0220, RTL0235,
     RTL0240, RTL0241, RTL0242, RTL0243, RTL0244, RTL0252, RTL0258, RTL0260, RTL0262, WIDTH_RULE,
@@ -141,7 +141,13 @@ fn kind_word(k: ProcKind) -> &'static str {
 
 /// The bits that the statements under `body` write, with the subroutines that they call.
 fn collect_writes(cx: &Cx<'_>, body: u32) -> R<Vec<Written>> {
-    let mut out: Vec<Written> = Vec::new();
+    let mut out = Vec::new();
+    collect_in(cx, body, &mut out, &mut BTreeSet::new())?;
+    Ok(out)
+}
+
+/// [`collect_writes`] into `out`; `locals` gets the local variables that the statements write.
+fn collect_in(cx: &Cx<'_>, body: u32, out: &mut Vec<Written>, locals: &mut BTreeSet<u32>) -> R<()> {
     let mut stmts = vec![body];
     let mut seen: BTreeSet<u32> = BTreeSet::new();
     while let Some(s) = stmts.pop() {
@@ -218,10 +224,10 @@ fn collect_writes(cx: &Cx<'_>, body: u32) -> R<Vec<Written>> {
             Stmt::Return { e, .. } => roots.extend(e),
         }
         for r in roots {
-            scan_expr(cx, r, &mut out, &mut stmts, &mut seen)?;
+            scan_expr(cx, r, out, &mut stmts, &mut seen, locals)?;
         }
     }
-    Ok(out)
+    Ok(())
 }
 
 /// The truth of `if` condition `e` when it is a constant, by the rule of the executor
@@ -331,13 +337,19 @@ fn scan_expr(
     out: &mut Vec<Written>,
     stmts: &mut Vec<u32>,
     seen: &mut BTreeSet<u32>,
+    locals: &mut BTreeSet<u32>,
 ) -> R<()> {
     let mut stack = vec![root];
-    let keep = |cx: &Cx<'_>, w: Written| {
-        cx.md
+    let mut keep = |cx: &Cx<'_>, w: Written| {
+        let kept = cx
+            .md
             .vars
             .get(w.var as usize)
-            .is_some_and(|v| v.kind != VarKind::Local)
+            .is_some_and(|v| v.kind != VarKind::Local);
+        if !kept {
+            locals.insert(w.var);
+        }
+        kept
     };
     while let Some(i) = stack.pop() {
         let e = expr_node(cx, i)?;
@@ -394,8 +406,8 @@ pub(crate) fn has_side_effects(cx: &Cx<'_>, sub: u32) -> R<bool> {
 
 /// How a procedure drives, for the plan of the drivers. A procedure that cannot be classified
 /// is planned as combinational; the lowering reports its error.
-pub(crate) fn unit(cx: &Cx<'_>, p: &Proc) -> ProcUnit {
-    let mode = classify(cx, p);
+pub(crate) fn unit(cx: &mut Cx<'_>, p: &Proc) -> ProcUnit {
+    let mode = classify(&*cx, p);
     let plain = p.kind == ProcKind::Always && mode.is_ok();
     let kind = match mode {
         Ok(Mode::Ff { .. }) => DriverKind::Ff,
@@ -412,9 +424,242 @@ pub(crate) fn unit(cx: &Cx<'_>, p: &Proc) -> ProcUnit {
         kind,
         span: p.span,
         what: format!("the `{}` procedure", kind_word(p.kind)),
-        written: collect_writes(cx, p.body),
+        written: planned_writes(cx, p.body),
         plain,
     }
+}
+
+/// The bits that the procedure body `body` writes, for the plan of the drivers: as
+/// [`collect_writes`], except that a `for` loop whose bounds are constants (the loop variable
+/// starts at a constant, the condition is a constant for each value and the step changes only
+/// the loop variable) gives the bits that each iteration writes, with the loop variable known,
+/// so `a[i].f` is the field of each element and not the whole array. The iterations are those
+/// that the lowering unrolls (at most `unroll_limit`); a loop that does not fit keeps the
+/// longest static prefix of its writes.
+fn planned_writes(cx: &mut Cx<'_>, body: u32) -> R<Vec<Written>> {
+    let mut out = Vec::new();
+    planned_in(cx, body, &mut out, &mut BTreeSet::new())?;
+    Ok(out)
+}
+
+fn planned_in(
+    cx: &mut Cx<'_>,
+    body: u32,
+    out: &mut Vec<Written>,
+    locals: &mut BTreeSet<u32>,
+) -> R<()> {
+    let mut stmts = vec![body];
+    let mut seen = BTreeSet::new();
+    // The constant that a local was declared with: `for (int i = 0; ...)` is the declaration
+    // of `i` before the loop, and the loop has no initial statement.
+    let mut inits: BTreeMap<u32, KnownVal> = BTreeMap::new();
+    while let Some(s) = stmts.pop() {
+        match stmt_at(cx, s)? {
+            Stmt::Block { items, .. } => stmts.extend(items.iter().rev()),
+            Stmt::Local {
+                var, init: Some(e), ..
+            } => {
+                let (var, e) = (*var, *e);
+                collect_in(cx, s, out, locals)?;
+                locals.remove(&var);
+                match kval(cx, e)? {
+                    Some(k) => {
+                        inits.insert(
+                            var,
+                            KnownVal {
+                                width: k.width,
+                                bits: k.bits,
+                            },
+                        );
+                    }
+                    None => {
+                        inits.remove(&var);
+                    }
+                }
+            }
+            Stmt::If {
+                then_, else_, cond, ..
+            } => {
+                // The condition and the branches that can run.
+                scan_expr(cx, *cond, out, &mut stmts, &mut seen, locals)?;
+                match static_cond(cx, *cond)? {
+                    Some(true) => stmts.push(*then_),
+                    Some(false) => stmts.extend(else_),
+                    None => {
+                        stmts.extend(else_);
+                        stmts.push(*then_);
+                    }
+                }
+            }
+            Stmt::For {
+                init,
+                cond,
+                step,
+                body,
+                ..
+            } => {
+                let (init, cond, step, body) = (init.clone(), *cond, step.clone(), *body);
+                let declared = (|| {
+                    let Some(Expr::Assign { lhs, .. }) =
+                        step.first().and_then(|e| expr_node(cx, *e).ok())
+                    else {
+                        return None;
+                    };
+                    match expr_node(cx, *lhs).ok()? {
+                        Expr::Ref { var, .. } if !locals.contains(var) => inits.get(var).copied(),
+                        _ => None,
+                    }
+                })();
+                let before = out.len();
+                // The condition and the step, then the iterations, then the initial
+                // statements, as `collect_in` visits them.
+                for r in cond.iter().chain(&step) {
+                    scan_expr(cx, *r, out, &mut stmts, &mut seen, locals)?;
+                }
+
+                if for_writes(cx, &init, cond, &step, body, declared, out, locals)? {
+                    // A variable that the body writes and no iteration wrote (a loop that
+                    // runs no iteration, or a write that no iteration reaches) is still
+                    // driven by the procedure: it keeps its static prefix.
+                    let mut stat = Vec::new();
+                    collect_in(cx, body, &mut stat, &mut BTreeSet::new())?;
+                    let seen_vars: BTreeSet<u32> = out[before..].iter().map(|w| w.var).collect();
+                    out.extend(stat.into_iter().filter(|w| !seen_vars.contains(&w.var)));
+                    for i in init.iter().rev() {
+                        collect_in(cx, *i, out, locals)?;
+                    }
+                } else {
+                    out.truncate(before);
+                    collect_in(cx, s, out, locals)?;
+                }
+            }
+            _ => collect_in(cx, s, out, locals)?,
+        }
+    }
+    Ok(())
+}
+
+/// The writes of the iterations of a `for` loop with constant bounds, into `out`; `false`
+/// when the loop is not of that form (the caller then plans it by the static prefix).
+/// `declared` is the constant that the loop variable was declared with before the loop, for a
+/// loop that has no initial statement.
+#[allow(
+    clippy::too_many_arguments,
+    clippy::too_many_lines,
+    reason = "the parts of the loop, the declared value and the two outputs; one walk of the iterations"
+)]
+fn for_writes(
+    cx: &mut Cx<'_>,
+    init: &[u32],
+    cond: Option<u32>,
+    step: &[u32],
+    body: u32,
+    declared: Option<KnownVal>,
+    out: &mut Vec<Written>,
+    locals: &mut BTreeSet<u32>,
+) -> R<bool> {
+    let (Some(cond), [step]) = (cond, step) else {
+        return Ok(false);
+    };
+    let Expr::Assign {
+        lhs: step_lhs,
+        rhs: step_rhs,
+        op: step_op,
+        ..
+    } = expr_node(cx, *step)?
+    else {
+        return Ok(false);
+    };
+    let (step_lhs, step_rhs, step_op) = (*step_lhs, *step_rhs, *step_op);
+    let Expr::Ref { var, .. } = expr_node(cx, step_lhs)? else {
+        return Ok(false);
+    };
+    let var = *var;
+    let first = match init {
+        [] => declared,
+        [i] => {
+            let (v, e) = match stmt_at(cx, *i)? {
+                Stmt::Local {
+                    var: v,
+                    init: Some(e),
+                    ..
+                } => (*v, *e),
+                Stmt::Expr { e, .. } => match expr_node(cx, *e)? {
+                    Expr::Assign {
+                        lhs, rhs, op: None, ..
+                    } => match expr_node(cx, *lhs)? {
+                        Expr::Ref { var: v, .. } => (*v, *rhs),
+                        _ => return Ok(false),
+                    },
+                    _ => return Ok(false),
+                },
+                _ => return Ok(false),
+            };
+            if v != var {
+                return Ok(false);
+            }
+            kval(cx, e)?.map(|k| KnownVal {
+                width: k.width,
+                bits: k.bits,
+            })
+        }
+        _ => return Ok(false),
+    };
+    let Some(mut cur) = first else {
+        return Ok(false);
+    };
+    let saved = cx.known.get(&var).copied();
+    let limit = cx.opts.unroll_limit;
+    let mut count = 0u64;
+    let result = loop {
+        cx.known.insert(var, cur);
+        let Some(go) = kval(cx, cond)? else {
+            break false;
+        };
+        if go.bits == 0 {
+            break true;
+        }
+        count += 1;
+        if count > limit {
+            break false;
+        }
+        let mut inner = BTreeSet::new();
+        let at = out.len();
+        planned_in(cx, body, out, &mut inner)?;
+        // A body that changes the loop variable has no constant per iteration.
+        if inner.contains(&var) || out[at..].iter().any(|w| w.var == var) {
+            break false;
+        }
+        locals.extend(inner);
+        let Some(by) = kval(cx, step_rhs)? else {
+            break false;
+        };
+        let next = match step_op {
+            None => Some(by.bits),
+            Some(BinOp::Add) => Some(cur.bits.wrapping_add(by.bits)),
+            Some(BinOp::Sub) => Some(cur.bits.wrapping_sub(by.bits)),
+            Some(BinOp::Mul) => Some(cur.bits.wrapping_mul(by.bits)),
+            Some(_) => None,
+        };
+        let Some(next) = next else {
+            break false;
+        };
+        let mask = if cur.width >= 128 {
+            u128::MAX
+        } else {
+            (1u128 << cur.width) - 1
+        };
+        cur.bits = next & mask;
+    };
+    match saved {
+        Some(k) => {
+            cx.known.insert(var, k);
+        }
+        None => {
+            cx.known.remove(&var);
+        }
+    }
+    Ok(result)
 }
 
 // ----- classification -----
