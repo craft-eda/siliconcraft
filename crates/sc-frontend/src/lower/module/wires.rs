@@ -24,7 +24,7 @@ use super::super::lvalue::written;
 use super::super::name::Leaf;
 use super::super::{Cx, location};
 use super::Call;
-use crate::codes::{RTL0272, RTL0273, RTL0274};
+use crate::codes::{RTL0272, RTL0273, RTL0274, RTL0275};
 use crate::exchange::model::{Expr, PortDir, Span};
 
 /// One range of a net that a port or pin covers.
@@ -82,6 +82,48 @@ pub(super) struct Plan {
     loads: BTreeSet<(usize, usize)>,
     /// The ports, then the pins, then the drivers, in the order of the module.
     pieces: Vec<Piece>,
+    /// The bits of each net that a port or a pin covers, as sorted disjoint ranges: the bits
+    /// that are on a wire. Built once the ports and pins are known.
+    wire: BTreeMap<u32, Vec<(u32, u32)>>,
+}
+
+impl Plan {
+    /// Builds the ranges of `wire` from the ports and pins.
+    fn index_wire(&mut self) {
+        let mut by: BTreeMap<u32, Vec<(u32, u32)>> = BTreeMap::new();
+        for p in self.pieces.iter().filter(|p| p.of.rank() < 2) {
+            by.entry(p.var).or_default().push((p.lo, p.hi));
+        }
+        for v in by.values_mut() {
+            v.sort_unstable();
+            let mut merged: Vec<(u32, u32)> = Vec::with_capacity(v.len());
+            for &(lo, hi) in v.iter() {
+                match merged.last_mut() {
+                    Some(last) if lo <= last.1 => last.1 = last.1.max(hi),
+                    _ => merged.push((lo, hi)),
+                }
+            }
+            *v = merged;
+        }
+        self.wire = by;
+    }
+
+    /// Whether any of the bits `range` of net `var` is on a wire; without a range, whether any
+    /// bit of the net is.
+    fn overlaps(&self, var: u32, range: Option<(u32, u32)>) -> bool {
+        match (range, self.wire.get(&var)) {
+            (_, None) => false,
+            (None, Some(_)) => true,
+            (Some((lo, hi)), Some(v)) => v.iter().any(|&(a, b)| a < hi && lo < b),
+        }
+    }
+
+    /// Whether all the bits `lo..hi` of net `var` are on a wire.
+    fn covers(&self, var: u32, lo: u32, hi: u32) -> bool {
+        self.wire
+            .get(&var)
+            .is_some_and(|v| v.iter().any(|&(a, b)| a <= lo && hi <= b))
+    }
 }
 
 fn error(code: sc_api::diag::Code, message: String, cx: &Cx<'_>, span: &Span) -> Diagnostic {
@@ -97,6 +139,25 @@ fn subtree(cx: &Cx<'_>, root: u32, into: &mut BTreeSet<u32>) {
         };
         if into.insert(i) {
             stack.extend(expr_kids(cx, e));
+        }
+    }
+}
+
+/// The references that `root` writes, added to `into`: the variable of a select and of a
+/// concatenation, not the expressions of the indices, which are reads.
+fn lvalue_refs(cx: &Cx<'_>, root: u32, into: &mut BTreeSet<u32>) {
+    let mut stack = vec![root];
+    while let Some(i) = stack.pop() {
+        let Some(e) = usize::try_from(i).ok().and_then(|i| cx.md.exprs.get(i)) else {
+            continue;
+        };
+        match e {
+            Expr::Ref { .. } => {
+                into.insert(i);
+            }
+            Expr::Index { base, .. } | Expr::Range { base, .. } => stack.push(*base),
+            Expr::Concat { items, .. } => stack.extend(items.iter().copied()),
+            _ => {}
         }
     }
 }
@@ -157,6 +218,25 @@ pub(super) fn scan(cx: &Cx<'_>, calls: &[Call], leaves: &[Vec<Leaf>]) -> (Plan, 
     }
     // The pins; the connections of the output pins wait until the nets are known.
     let mut legit: BTreeSet<u32> = BTreeSet::new();
+    // The nets of the input and output ports: no pin may be connected to one.
+    let port_nets: BTreeMap<u32, (&str, &str)> = md
+        .ports
+        .iter()
+        .filter(|p| p.dir != PortDir::InOut)
+        .map(|p| {
+            (
+                p.var,
+                (
+                    if p.dir == PortDir::In {
+                        "input"
+                    } else {
+                        "output"
+                    },
+                    p.name.as_str(),
+                ),
+            )
+        })
+        .collect();
     let mut outs: Vec<(usize, usize, u32)> = Vec::new();
     let mut ins: Vec<(usize, usize, u32)> = Vec::new();
     for (i, (inst, call)) in md.insts.iter().zip(calls).enumerate() {
@@ -171,7 +251,21 @@ pub(super) fn scan(cx: &Cx<'_>, calls: &[Call], leaves: &[Vec<Leaf>]) -> (Plan, 
                 let width: u32 = p.widths.iter().sum();
                 let total: u32 =
                     selects(cx, e).map_or(0, |l| l.iter().map(|(_, lo, hi)| hi - lo).sum());
+                let on_port = selects(cx, e)
+                    .and_then(|l| l.iter().find_map(|(v, _, _)| port_nets.get(v).copied()));
                 match selects(cx, e) {
+                    Some(_) if on_port.is_some() => {
+                        let (kind, name) = on_port.unwrap_or(("", ""));
+                        errs.push(error(
+                            RTL0275,
+                            format!(
+                                "inout pin `{}` of instance `{}` is connected to the {kind} port `{name}`",
+                                p.name, inst.name
+                            ),
+                            cx,
+                            &inst.span,
+                        ));
+                    }
                     Some(list) if total == width => {
                         // The first item is the most significant: the pin is cut from the top.
                         let mut top = width;
@@ -223,13 +317,14 @@ pub(super) fn scan(cx: &Cx<'_>, calls: &[Call], leaves: &[Vec<Leaf>]) -> (Plan, 
     if plan.vars.is_empty() {
         return (plan, errs);
     }
+    plan.index_wire();
     let name_of = |var: u32| md.vars.get(var as usize).map_or("", |v| v.name.as_str());
     // An output pin on a net is the driver of the wire.
     let mut consumed: BTreeSet<u32> = BTreeSet::new();
     for (i, k, e) in outs {
-        subtree(cx, e, &mut consumed);
+        lvalue_refs(cx, e, &mut consumed);
         let Ok(list) = written(cx, e) else { continue };
-        let Some(hit) = list.iter().find(|w| plan.vars.contains(&w.var)) else {
+        let Some(hit) = list.iter().find(|w| plan.overlaps(w.var, w.range)) else {
             continue;
         };
         let (inst, call) = (&md.insts[i], &calls[i]);
@@ -270,13 +365,27 @@ pub(super) fn scan(cx: &Cx<'_>, calls: &[Call], leaves: &[Vec<Leaf>]) -> (Plan, 
         };
         let Some(list) = selects(cx, e) else { continue };
         let total: u32 = list.iter().map(|(_, lo, hi)| hi - lo).sum();
-        if !cx.ir.is_library(call.callee.word)
-            || total != *width
-            || !list.iter().all(|(v, _, _)| plan.vars.contains(v))
-        {
+        if !cx.ir.is_library(call.callee.word) || total != *width {
             continue;
         }
-        let _ = inst;
+        // A load is on bits that are all on a wire; bits on no wire make it a plain input.
+        if !list.iter().all(|&(v, lo, hi)| plan.covers(v, lo, hi)) {
+            if list
+                .iter()
+                .any(|&(v, lo, hi)| plan.overlaps(v, Some((lo, hi))))
+            {
+                errs.push(error(
+                    RTL0274,
+                    format!(
+                        "input pin `{}` of instance `{}` is connected to bits of a pad wire and to bits that are on no wire",
+                        p.name, inst.name
+                    ),
+                    cx,
+                    &inst.span,
+                ));
+            }
+            continue;
+        }
         subtree(cx, e, &mut legit);
         plan.loads.insert((i, k));
         let before: usize = call
@@ -322,10 +431,10 @@ pub(super) fn scan(cx: &Cx<'_>, calls: &[Call], leaves: &[Vec<Leaf>]) -> (Plan, 
         }
     }
     for r in roots {
-        subtree(cx, r, &mut consumed);
+        lvalue_refs(cx, r, &mut consumed);
         let Ok(list) = written(cx, r) else { continue };
         if let (Some(w), Some(e)) = (
-            list.iter().find(|w| plan.vars.contains(&w.var)),
+            list.iter().find(|w| plan.overlaps(w.var, w.range)),
             usize::try_from(r).ok().and_then(|r| md.exprs.get(r)),
         ) {
             errs.push(error(
@@ -353,13 +462,39 @@ pub(super) fn scan(cx: &Cx<'_>, calls: &[Call], leaves: &[Vec<Leaf>]) -> (Plan, 
             ));
         }
     }
+    // A constant select of bits that are on no wire reads no wire: its net is only a name.
+    let mut benign: BTreeSet<u32> = BTreeSet::new();
+    for (i, e) in md.exprs.iter().enumerate() {
+        let (Expr::Index { base, .. } | Expr::Range { base, .. }) = e else {
+            continue;
+        };
+        let Some(Expr::Ref { var, .. }) = md.exprs.get(*base as usize) else {
+            continue;
+        };
+        if !plan.vars.contains(var) {
+            continue;
+        }
+        let Some(list) = u32::try_from(i).ok().and_then(|i| selects(cx, i)) else {
+            continue;
+        };
+        if list
+            .iter()
+            .all(|&(v, lo, hi)| !plan.overlaps(v, Some((lo, hi))))
+        {
+            benign.insert(*base);
+        }
+    }
     // Reads: any other use of the net.
     for (i, e) in md.exprs.iter().enumerate() {
         let Expr::Ref { var, span, .. } = e else {
             continue;
         };
         let i = u32::try_from(i).unwrap_or(u32::MAX);
-        if plan.vars.contains(var) && !legit.contains(&i) && !consumed.contains(&i) {
+        if plan.vars.contains(var)
+            && !legit.contains(&i)
+            && !consumed.contains(&i)
+            && !benign.contains(&i)
+        {
             errs.push(error(
                 RTL0272,
                 format!(
@@ -404,6 +539,19 @@ pub(super) fn build(
                 pieces.iter().filter(|p| p.lo <= *s && *e <= p.hi).collect();
             // An entry that only output pins and loads are on is no wire: nothing connects.
             if covering.iter().all(|p| p.of.rank() >= 2) {
+                // A load on no wire would lose its connection: the scan decides a load by the
+                // bits that are on a wire, so this is a defect.
+                if let Some(p) = covering.iter().find(|p| p.of.rank() == 3) {
+                    let Cover::Load { inst, .. } = &p.of else {
+                        continue;
+                    };
+                    return Err(Diagnostic::new(
+                        RTL0274,
+                        format!(
+                            "input pin of instance {inst} is a load of bits that are on no wire"
+                        ),
+                    ));
+                }
                 continue;
             }
             let mut members = Vec::with_capacity(covering.len());

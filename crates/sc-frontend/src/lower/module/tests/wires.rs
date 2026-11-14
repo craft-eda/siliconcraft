@@ -494,3 +494,147 @@ fn a_module_reached_directly_and_behind_a_black_box_is_lowered() {
     assert!(t.contains("module \"shared\""), "{t}");
     assert!(!t.contains("module \"helper\""), "{t}");
 }
+
+// ----- review fixes -----
+
+/// A port of the module that an inout pin is connected to is an error: the pad wire would reach
+/// the logic through the port.
+#[test]
+fn an_input_port_net_on_an_inout_pin_is_an_error() {
+    let mut b = ExBuilder::new();
+    let pc = padc(&mut b);
+    let t1 = b.bits(1, false, false);
+    let mut m = b.module("top");
+    let a = m.input("a", t1);
+    let i = m.input("i", t1);
+    let (ri, ra) = (m.refv(i), m.refv(a));
+    m.inst("u", pc, &[Some(ri), Some(ra)]);
+    let top = m.done();
+    let d = only(&b.finish(&[top]));
+    assert_eq!(d.code().as_str(), "RTL0275", "{d:#?}");
+    assert_eq!(
+        d.message,
+        "inout pin `PAD` of instance `u` is connected to the input port `a`"
+    );
+}
+
+#[test]
+fn an_output_port_net_on_an_inout_pin_is_an_error() {
+    let mut b = ExBuilder::new();
+    let pc = padc(&mut b);
+    let t1 = b.bits(1, false, false);
+    let mut m = b.module("top");
+    let i = m.input("i", t1);
+    let y = m.output("y", t1);
+    let (ri, ry) = (m.refv(i), m.refv(y));
+    m.inst("v", pc, &[Some(ri), Some(ry)]);
+    let top = m.done();
+    let d = only(&b.finish(&[top]));
+    assert_eq!(d.code().as_str(), "RTL0275", "{d:#?}");
+    assert_eq!(
+        d.message,
+        "inout pin `PAD` of instance `v` is connected to the output port `y`"
+    );
+}
+
+/// `n[0]` is on a pad wire, `n[1]` is not: the input pin that reads `n[1]` is a normal
+/// connection to the output that drives it, not a load.
+#[test]
+fn an_input_pin_on_bits_that_are_on_no_wire_is_not_a_load() {
+    let mut b = ExBuilder::new();
+    let (pc, dc, ac) = (padc(&mut b), drvc(&mut b), adcc(&mut b));
+    let (t1, t2) = (b.bits(1, false, false), b.bits(2, false, false));
+    let mut m = b.module("top");
+    let i = m.input("i", t1);
+    let x = m.input("x", t1);
+    let q = m.output("q", t1);
+    let n = m.var("n", VarKind::Wire, t2);
+    let (ri, n0) = (m.refv(i), bit(&mut m, n, 2, 0, false));
+    m.inst("p", pc, &[Some(ri), Some(n0)]);
+    let (rx, n1) = (m.refv(x), bit(&mut m, n, 2, 1, false));
+    m.inst("d", dc, &[Some(rx), Some(n1)]);
+    let (n1, rq) = (bit(&mut m, n, 2, 1, false), m.refv(q));
+    m.inst("c", ac, &[Some(n1), Some(rq)]);
+    let top = m.done();
+    let l = ok(&b.finish(&[top]));
+    let t = text(&l);
+    assert!(!t.contains("load "), "{t}");
+    // The input of `c` is the result of `d`.
+    let d_line = t
+        .lines()
+        .find(|l| l.contains("\"DRVC\" \"d\""))
+        .unwrap_or_else(|| panic!("{t}"));
+    let id = d_line.trim().split_once(" =").unwrap().0;
+    let c_line = t
+        .lines()
+        .find(|l| l.contains("\"ADCC\" \"c\""))
+        .unwrap_or_else(|| panic!("{t}"));
+    assert!(c_line.contains(&format!("({id})")), "{c_line}\n{t}");
+}
+
+/// The black box `adc2`: input `A` of 2 bits, output `Q`.
+fn adc2(b: &mut ExBuilder) -> u32 {
+    let (t1, t2) = (b.bits(1, false, false), b.bits(2, false, false));
+    let mut m = b.module("adc2");
+    m.input("A", t2);
+    m.output("Q", t1);
+    m.done()
+}
+
+/// An input pin on bits of which only some are on a wire has no one meaning: an error.
+#[test]
+fn an_input_pin_on_bits_that_are_partly_on_a_wire_is_an_error() {
+    let mut b = ExBuilder::new();
+    let (pc, a2) = (padc(&mut b), adc2(&mut b));
+    let (t1, t2) = (b.bits(1, false, false), b.bits(2, false, false));
+    let mut m = b.module("top");
+    let i = m.input("i", t1);
+    let q = m.output("q", t1);
+    let n = m.var("n", VarKind::Wire, t2);
+    let (ri, n0) = (m.refv(i), bit(&mut m, n, 2, 0, false));
+    m.inst("p", pc, &[Some(ri), Some(n0)]);
+    let (rn, rq) = (m.refv(n), m.refv(q));
+    m.inst("c", a2, &[Some(rn), Some(rq)]);
+    let top = m.done();
+    let ex = b.finish(&[top]);
+    let have: Vec<BlackBox> = vec![bbox("padc", "PADC"), bbox("adc2", "ADC2")];
+    let e = lower_bb(&ex, &have).unwrap_err();
+    let d = e
+        .iter()
+        .find(|d| d.code().as_str() == "RTL0274")
+        .unwrap_or_else(|| panic!("{e:#?}"));
+    assert_eq!(
+        d.message,
+        "input pin `A` of instance `c` is connected to bits of a pad wire and to bits that are on no wire"
+    );
+}
+
+/// A pad wire that is the index of a write is read by the index.
+#[test]
+fn a_pad_wire_in_the_index_of_a_write_is_a_read() {
+    let mut b = ExBuilder::new();
+    let (t1, t2) = (b.bits(1, false, false), b.bits(2, false, false));
+    let mut m = b.module("t");
+    let y = m.output("y", t2);
+    let pad = m.inout("pad", t1);
+    let base = m.refv(y);
+    let index = m.refv(pad);
+    let target = m.expr(Expr::Index {
+        base,
+        index,
+        left: 1,
+        right: 0,
+        elem: 1,
+        ty: t1,
+        span: span(),
+    });
+    let one = m.konst(t1, "1");
+    m.assign(target, one);
+    m.done();
+    let d = only(&b.finish(&[0]));
+    assert_eq!(d.code().as_str(), "RTL0272", "{d:#?}");
+    assert_eq!(
+        d.message,
+        "logic reads the inout `pad`; tri-state logic on an inout is not supported"
+    );
+}
