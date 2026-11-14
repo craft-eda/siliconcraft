@@ -45,6 +45,7 @@ pub mod sort;
 #[cfg(test)]
 mod testing;
 pub mod view;
+pub mod waves;
 
 pub use backend::{Backend, backend_knob, opt_out_knob, select_backend};
 pub use chunks::for_chunks_mut;
@@ -60,7 +61,7 @@ pub use pool::{determinism_check, pool, run_at, serial, threads};
 pub use reduce::{GRAIN, tree_reduce};
 pub use rng::{Rng, philox4x32_10};
 pub use rows::{
-    TASK_COST, compact, cost_ranges, csr_by_rows, fill_rows, for_ranges_mut, map_range, min_into,
+    TASK_COST, compact, cost_ranges, cost_ranges_by, csr_by_rows, fill_rows, for_ranges_mut, map_range, min_into,
     row_offsets, scatter,
 };
 pub use sc_api::event::TaskKey;
@@ -68,3 +69,4 @@ pub use sc_db::Csr;
 pub use scan::exclusive_scan;
 pub use sort::{sort_by, sort_by_key};
 pub use view::{Chunked, View};
+pub use waves::{WaveStats, Waves, run_waves};

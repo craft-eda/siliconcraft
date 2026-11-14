@@ -33,6 +33,18 @@ pub const TASK_COST: u64 = 1 << 14;
 /// When `prefix` is empty.
 #[must_use]
 pub fn cost_ranges(prefix: &[u32]) -> Vec<Range<usize>> {
+    cost_ranges_by(prefix, TASK_COST)
+}
+
+/// [`cost_ranges`] with the cost of a task given: a caller that works on a body of any size
+/// sets it, a test sets it small to force a split of a small input. A task cost of 0 is 1.
+///
+/// # Panics
+///
+/// When `prefix` is empty.
+#[must_use]
+pub fn cost_ranges_by(prefix: &[u32], task_cost: u64) -> Vec<Range<usize>> {
+    let task_cost = task_cost.max(1);
     let n = prefix.len() - 1;
     if n == 0 {
         return Vec::new();
@@ -40,10 +52,10 @@ pub fn cost_ranges(prefix: &[u32]) -> Vec<Range<usize>> {
     // The cost of items `0..i` is `prefix[i] + i`, ascending in `i`.
     let at = |i: usize| u64::from(prefix[i]) + i as u64;
     let total = at(n);
-    let tasks = total.div_ceil(TASK_COST).max(1);
+    let tasks = total.div_ceil(task_cost).max(1);
     let mut cuts: Vec<usize> = Vec::with_capacity(usize::try_from(tasks).unwrap_or(0));
     for k in 1..tasks {
-        let goal = k * TASK_COST;
+        let goal = k * task_cost;
         // The first item whose start is at or past the goal.
         let (mut lo, mut hi) = (0_usize, n);
         while lo < hi {
@@ -55,7 +67,7 @@ pub fn cost_ranges(prefix: &[u32]) -> Vec<Range<usize>> {
             }
         }
         // An item that costs a task or more alone is a task of its own.
-        if lo > 0 && at(lo) - at(lo - 1) >= TASK_COST {
+        if lo > 0 && at(lo) - at(lo - 1) >= task_cost {
             cuts.push(lo - 1);
         }
         cuts.push(lo);

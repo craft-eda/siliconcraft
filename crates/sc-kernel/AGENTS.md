@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Layer 2, see `xtask/layers.toml`. Owns the compute kernels and their runtime: `Job` (work budget, progress, cancellation), thread pools, the deterministic building blocks (`try_map`, `for_chunks_mut`, `tree_reduce`, `exclusive_scan`, `sort_by`, `csr_from_pairs` (the table type is `sc_db::Csr`, re-exported), in `rows.rs` the split by cost (`cost_ranges`, `TASK_COST`, `for_ranges_mut`) and the tables made a row at a time (`row_offsets`, `fill_rows`, `csr_by_rows`, `compact`, `map_range`, `scatter`, `min_into`), in `levels.rs` the wave passes (`levels`, `reach`), fixed-point sums, `commit_round`, the counter-based `Rng`), `View`, `Backend` selection and `Ctx` and `Env`.
+Layer 2, see `xtask/layers.toml`. Owns the compute kernels and their runtime: `Job` (work budget, progress, cancellation), thread pools, the deterministic building blocks (`try_map`, `for_chunks_mut`, `tree_reduce`, `exclusive_scan`, `sort_by`, `csr_from_pairs` (the table type is `sc_db::Csr`, re-exported), in `rows.rs` the split by cost (`cost_ranges`, `TASK_COST`, `for_ranges_mut`) and the tables made a row at a time (`row_offsets`, `fill_rows`, `csr_by_rows`, `compact`, `map_range`, `scatter`, `min_into`), in `levels.rs` the wave passes (`levels`, `reach`), in `waves.rs` the waves of a levelled graph run in batches of chunks split by cost (`Waves`, `run_waves`), fixed-point sums, `commit_round`, the counter-based `Rng`), `View`, `Backend` selection and `Ctx` and `Env`.
 
 - Codes use the prefix `KRN`, in `CODES` (`src/codes.rs`).
 
