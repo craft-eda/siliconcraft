@@ -730,12 +730,7 @@ pub fn show(
         crate::tiles::HIER_GROUP,
         crate::hier::tilelayer::group_name(&c.hier).as_deref(),
     );
-    let hier = crate::hier::tilelayer::draw_params(
-        &c.hier,
-        &overlay_style,
-        style_for(&ctx).object(ObjectRole::Cell).stroke.color,
-        ppp as f32,
-    );
+    let hier = hier_draw(c, &ctx, ppp);
     if hier.is_some() {
         shown.push(crate::tiles::HIER_GROUP);
     }
@@ -818,40 +813,19 @@ pub fn show(
             c.rulers.click(end);
         }
     }
-    let work = c.core.take_gpu_work();
     let st = style_for(&ctx);
     let role = |r: ObjectRole| st.object(r).stroke.color;
     ui.painter().rect_filled(rect, 0.0, st.background);
+    let cb = tile_callback(
+        c,
+        &ctx,
+        &plan,
+        (origin_px, size_px),
+        ppp,
+        (ctree, drc, hier),
+    );
     ui.painter().add(egui::Shape::Callback(
-        egui_wgpu::Callback::new_paint_callback(
-            rect,
-            TileCallback {
-                world,
-                die: Some(c.die().map(|v| v.round() as i64)),
-                work,
-                draws: plan.draws.clone(),
-                scale: (c.cam.scale * ppp) as f32,
-                view: size_px,
-                center: c.cam.center,
-                origin_px,
-                vis: c.visibility(),
-                placement: placement_styles(&st),
-                tech: {
-                    let mut tech = st.technologies.clone();
-                    crate::view_style::with_dense_dots(&mut tech, &c.proj.dense_dots);
-                    crate::view_style::with_opacity(&mut tech, &c.proj.opacity);
-                    tech
-                },
-                unknown: st.unknown,
-                routing: c.core.meta().tech_routing.clone(),
-                sizes: c.core.meta().sizes.clone(),
-                ppp: ppp as f32,
-                hatch: st.obstruction_alpha,
-                ctree,
-                drc,
-                hier,
-            },
-        ),
+        egui_wgpu::Callback::new_paint_callback(rect, cb),
     ));
 
     let painter = ui.painter_at(rect);
@@ -1003,6 +977,66 @@ const LABEL_LINE: f32 = 1.1;
 )]
 /// The HUD of the canvas: the legend of the clock tree, then the scale bar, the legend and the
 /// cards of the rule check, laid out by one [`crate::kit::hud::Flow`]. The places it gave.
+/// What the canvas draws the hierarchy layer with this frame: the theme of `ctx`, the cell colour
+/// of the placement and `ppp` physical pixels a point; none while the layer is off.
+pub(crate) fn hier_draw(
+    c: &Connected,
+    ctx: &egui::Context,
+    ppp: f64,
+) -> Option<crate::tiles::gpu::HierDraw> {
+    crate::hier::tilelayer::draw_params(
+        &c.hier,
+        &crate::view_style::overlay_style(ctx),
+        style_for(ctx).object(ObjectRole::Cell).stroke.color,
+        ppp as f32,
+    )
+}
+
+/// The paint callback of the tiles of a frame: the plan of `c` with the viewport `(origin_px,
+/// size_px)` in physical pixels, the styles of `ctx`, the layers of `c` and the clock tree, rule
+/// check and hierarchy layers `extra`. It takes the GPU work of the core. The canvas paints with
+/// it and so do the render tests.
+pub(crate) fn tile_callback(
+    c: &mut Connected,
+    ctx: &egui::Context,
+    plan: &Plan,
+    (origin_px, size_px): ([f32; 2], [f32; 2]),
+    ppp: f64,
+    (ctree, drc, hier): (
+        Option<crate::tiles::gpu::CtreeDraw>,
+        Option<crate::tiles::gpu::DrcDraw>,
+        Option<crate::tiles::gpu::HierDraw>,
+    ),
+) -> TileCallback {
+    let st = style_for(ctx);
+    TileCallback {
+        world: c.core.world(),
+        die: Some(c.die().map(|v| v.round() as i64)),
+        work: c.core.take_gpu_work(),
+        draws: plan.draws.clone(),
+        scale: (c.cam.scale * ppp) as f32,
+        view: size_px,
+        center: c.cam.center,
+        origin_px,
+        vis: c.visibility(),
+        placement: placement_styles(&st),
+        tech: {
+            let mut tech = st.technologies.clone();
+            crate::view_style::with_dense_dots(&mut tech, &c.proj.dense_dots);
+            crate::view_style::with_opacity(&mut tech, &c.proj.opacity);
+            tech
+        },
+        unknown: st.unknown,
+        routing: c.core.meta().tech_routing.clone(),
+        sizes: c.core.meta().sizes.clone(),
+        ppp: ppp as f32,
+        hatch: st.obstruction_alpha,
+        ctree,
+        drc,
+        hier,
+    }
+}
+
 pub fn hud(
     ui: &mut egui::Ui,
     rect: Rect,

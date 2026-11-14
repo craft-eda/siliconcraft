@@ -535,8 +535,9 @@ fn a_tiny_marker_is_drawn_at_the_least_size_in_the_hue_of_its_rule() {
 }
 
 /// The hierarchy layer of a raster level, from the encoded tile through the fetch, the decode and
-/// the draw: a bin that holds a selected cell has its hue at full strength inside an outline of
-/// the selection colour, a bin outside the selection keeps its hue at the dim strength, and a bin
+/// the draw: a bin that holds a selected cell has its hue at full strength with no outline (W1:
+/// a cluster of outlined bins reads as a grid of the selection colour), a selected cell 8 pixels
+/// across has an outline one pixel wide at half the selection colour, a bin outside the selection keeps its hue at the dim strength, and a bin
 /// of a state without a selection is at the raster strength.
 #[test]
 fn a_selected_bin_of_a_raster_tile_is_drawn_as_selected_and_the_rest_dimmed_in_its_hue() {
@@ -583,8 +584,8 @@ fn a_selected_bin_of_a_raster_tile_is_drawn_as_selected_and_the_rest_dimmed_in_i
     );
     let edge = pixel(&px, 124, 128);
     assert!(
-        edge[0] > 240 && edge[1] > 240 && edge[2] < 20,
-        "and the outline of the selection colour: {edge:?}"
+        edge[1] > 250 && edge[0] < 10 && edge[2] < 10,
+        "and no outline: {edge:?}"
     );
     // The selected cell keeps its hue at full strength inside the outline (H2: not a cell filled
     // with the selection colour).
@@ -593,10 +594,17 @@ fn a_selected_bin_of_a_raster_tile_is_drawn_as_selected_and_the_rest_dimmed_in_i
         cell[1] > 250 && cell[0] < 10 && cell[2] < 10,
         "the selected cell keeps its hue: {cell:?}"
     );
+    // Its outline is one pixel wide and, at 8 pixels across, half the selection colour (faded in
+    // from 4 to 12 pixels).
     let ring = pixel(&px, 58, 128);
     assert!(
-        ring[0] > 240 && ring[1] > 240 && ring[2] < 20,
-        "inside the outline of the selection colour: {ring:?}"
+        (100..160).contains(&ring[0]) && ring[1] > 250 && ring[2] < 20,
+        "inside an outline of half the selection colour: {ring:?}"
+    );
+    let inner = pixel(&px, 59, 128);
+    assert!(
+        inner[1] > 250 && inner[0] < 10,
+        "the outline is one pixel wide: {inner:?}"
     );
     // Bin (27, 30): pixel 99.2 to 107.4; bin (25, 30): pixel 82.8 to 91.
     let dimmed = pixel(&px, 103, 128);
@@ -630,13 +638,22 @@ fn settle(
     panic!("the served view never gave {what}");
 }
 
-/// Plans the view of `c` at `cam` with the placement and the hierarchy group of the state of the
-/// server and fetches its tiles from the served view; returns the plan once every tile of the
-/// hierarchy group in it is loaded.
-fn served_hier_plan(c: &mut crate::model::Connected, cam: &super::Camera, ppp: f64) -> super::Plan {
+/// Plans the view of `c` at `cam` with the hierarchy group of the state of the server (and the
+/// placement when `placement`) and fetches its tiles from the served view; returns the plan once
+/// every tile of the hierarchy group in it is loaded.
+fn served_hier_plan(
+    c: &mut crate::model::Connected,
+    cam: &super::Camera,
+    ppp: f64,
+    placement: bool,
+) -> super::Plan {
     let name = crate::hier::tilelayer::group_name(&c.hier).expect("a coloured or selected state");
     c.core.set_lazy(HIER_GROUP, Some(&name));
-    c.core.set_groups(&[sc_tiles::PLACEMENT, HIER_GROUP]);
+    if placement {
+        c.core.set_groups(&[sc_tiles::PLACEMENT, HIER_GROUP]);
+    } else {
+        c.core.set_groups(&[HIER_GROUP]);
+    }
     let view = [f64::from(SIZE); 2];
     for t in 1..6000 {
         let now = f64::from(t) * 0.005;
@@ -659,48 +676,29 @@ fn served_hier_plan(c: &mut crate::model::Connected, cam: &super::Camera, ppp: f
     panic!("the tiles of {name} were never loaded");
 }
 
-/// Draws the plan of `c` (placement off, so the pixels are the hierarchy layer over the grey of
-/// the target) at `ppp` physical pixels per point, with what the canvas draws the layer with.
+/// Draws the plan of `c` at `cam` and `ppp` physical pixels a point with the canvas's own paint
+/// callback (`canvas::tile_callback`, with the hierarchy layer of `canvas::hier_draw`) in the
+/// theme of `ctx`, over the grey of the target.
 fn draw_served(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     c: &mut crate::model::Connected,
+    ctx: &egui::Context,
     cam: &super::Camera,
     plan: &super::Plan,
-    hier: HierDraw,
     ppp: f32,
 ) -> Vec<u8> {
-    let cb = TileCallback {
-        world: c.core.world(),
-        die: None,
-        work: c.core.take_gpu_work(),
-        draws: plan.draws.clone(),
-        scale: (cam.scale * f64::from(ppp)) as f32,
-        ppp,
-        hatch: 0.3,
-        view: [SIZE as f32; 2],
-        vis: Visibility {
-            mask: [true; SLOTS],
-            tech_on: std::collections::BTreeSet::default(),
-            tech_off: std::collections::BTreeSet::default(),
-            signal: true,
-            power: true,
-            obstructions: false,
-            pick_mask: [true; SLOTS],
-            unpick: std::collections::BTreeSet::default(),
-            unpick_kinds: std::collections::BTreeSet::default(),
-        },
-        placement: [style([0.0; 4], [0.0; 4]); SLOTS],
-        tech: Vec::new(),
-        unknown: sc_render::GeometryStyle::outline(egui::Color32::WHITE),
-        routing: Vec::new(),
-        sizes: Vec::new(),
-        ctree: None,
-        drc: None,
-        hier: Some(hier),
-        center: cam.center,
-        origin_px: [0.0, 0.0],
-    };
+    c.cam = *cam;
+    let hier = crate::canvas::hier_draw(c, ctx, f64::from(ppp));
+    assert!(hier.is_some(), "the canvas draws the hierarchy layer");
+    let cb = crate::canvas::tile_callback(
+        c,
+        ctx,
+        plan,
+        ([0.0; 2], [SIZE as f32; 2]),
+        f64::from(ppp),
+        (None, None, hier),
+    );
     paint(device, queue, &cb, ppp)
 }
 
@@ -777,7 +775,7 @@ fn a_hierarchy_selected_in_the_tree_keeps_the_hue_of_its_cells_on_the_canvas() {
         center: [1350.0, 1100.0],
         scale: 0.03,
     };
-    let plan = served_hier_plan(&mut c, &cam, ppp);
+    let plan = served_hier_plan(&mut c, &cam, ppp, true);
     let cells: Vec<sc_tiles::hier::HCell> = plan
         .draws
         .iter()
@@ -793,9 +791,7 @@ fn a_hierarchy_selected_in_the_tree_keeps_the_hue_of_its_cells_on_the_canvas() {
         .iter()
         .find(|x| x.class & DIMMED != 0 && x.class & 15 != 0)
         .expect("a coloured cell outside the selection in the served tile");
-    let draw = crate::hier::tilelayer::draw_params(&c.hier, &style, cell_colour, ppp as f32)
-        .expect("the layer is on");
-    let px = draw_served(&device, &queue, &mut c, &cam, &plan, draw, ppp as f32);
+    let px = draw_served(&device, &queue, &mut c, &ctx, &cam, &plan, ppp as f32);
     // The hue of a coloured node: the slot of its row in the state of the server.
     let hue = |n: u32| {
         let slot = c
@@ -828,10 +824,8 @@ fn a_hierarchy_selected_in_the_tree_keeps_the_hue_of_its_cells_on_the_canvas() {
     c.hier.clear_all();
     settle(&mut c, "no colours", |c| c.hier.colours.colours.is_empty());
     assert_eq!(c.hier.colours.selection, vec![blk], "the selection stays");
-    let plan = served_hier_plan(&mut c, &cam, ppp);
-    let draw = crate::hier::tilelayer::draw_params(&c.hier, &style, cell_colour, ppp as f32)
-        .expect("the layer is on under a selection");
-    let px = draw_served(&device, &queue, &mut c, &cam, &plan, draw, ppp as f32);
+    let plan = served_hier_plan(&mut c, &cam, ppp, true);
+    let px = draw_served(&device, &queue, &mut c, &ctx, &cam, &plan, ppp as f32);
     let (x, y) = centre_px(selected.rect, &cam, ppp);
     let at = pixel(&px, x, y);
     assert!(
@@ -877,17 +871,13 @@ fn a_served_raster_tile_draws_the_selected_bins_in_their_hue_and_dims_the_rest()
     ctx.set_theme(egui::Theme::Dark);
     crate::view_style::install(&ctx, &[]);
     let style = crate::view_style::overlay_style(&ctx);
-    let cell_colour = sc_render::style_for(&ctx)
-        .object(sc_render::ObjectRole::Cell)
-        .stroke
-        .color;
     // The whole design (30 000 by 102 000 DBU) in the view at one pixel a point.
     let ppp = 1.0;
     let cam = super::Camera {
         center: [15_000.0, 51_000.0],
         scale: 0.002,
     };
-    let plan = served_hier_plan(&mut c, &cam, ppp);
+    let plan = served_hier_plan(&mut c, &cam, ppp, true);
     let bins: usize = plan
         .draws
         .iter()
@@ -896,9 +886,7 @@ fn a_served_raster_tile_draws_the_selected_bins_in_their_hue_and_dims_the_rest()
         .map(|l| l.hier.as_ref().map_or(0, |h| h.bins.len()))
         .sum();
     assert!(bins > 0, "the served tile of this level is a raster");
-    let draw = crate::hier::tilelayer::draw_params(&c.hier, &style, cell_colour, ppp as f32)
-        .expect("the layer is on");
-    let px = draw_served(&device, &queue, &mut c, &cam, &plan, draw, ppp as f32);
+    let px = draw_served(&device, &queue, &mut c, &ctx, &cam, &plan, ppp as f32);
     // The hue of a coloured node: the slot of its row in the state of the server.
     let hue = |n: u32| {
         let slot = c
@@ -925,5 +913,248 @@ fn a_served_raster_tile_draws_the_selected_bins_in_their_hue_and_dims_the_rest()
     assert!(
         !near(at, h) && !near(at, egui::Color32::WHITE) && at != bare,
         "a bin of rest keeps its hue, dimmed: {at:?} (hue {h:?}, no cell {bare:?})"
+    );
+}
+
+/// The mean colour of the pixels of `px` at least `margin` pixels inside the target.
+fn mean_rgb(px: &[u8], margin: u32) -> [f64; 3] {
+    let mut sum = [0.0; 3];
+    let mut n = 0.0;
+    for y in margin..SIZE - margin {
+        for x in margin..SIZE - margin {
+            let p = pixel(px, x, y);
+            for k in 0..3 {
+                sum[k] += f64::from(p[k]);
+            }
+            n += 1.0;
+        }
+    }
+    sum.map(|s| s / n)
+}
+
+fn dist(a: [f64; 3], c: egui::Color32) -> f64 {
+    let b = [c.r(), c.g(), c.b()].map(f64::from);
+    (0..3).map(|k| (a[k] - b[k]).powi(2)).sum::<f64>().sqrt()
+}
+
+/// A served view of 25 201 cells side by side (level 0 of the hierarchy layer is a raster, level
+/// 1 a vector level), coloured by depth 1 with `blk` selected in the tree. Returns the view, the
+/// rows of `blk` and `rest`, and the context of the dark theme.
+fn packed_selected() -> (
+    crate::model::Connected,
+    tempfile::TempDir,
+    sc_server::testing::Running,
+    crate::hier::wire::ColourRow,
+    crate::hier::wire::ColourRow,
+    egui::Context,
+) {
+    let (mut c, dir, running) = crate::timing::tests::connected_with(|d: &std::path::Path| {
+        sc_server::testing::write_hier_checkpoint_packed(d, 12_600)
+    });
+    settle(&mut c, "the top", |c| c.hier.top.is_some());
+    assert!(c.hier.colour_depth_from("1"));
+    settle(&mut c, "the colours of depth 1", |c| {
+        c.hier.colours.colours.len() == 2
+    });
+    let row = |c: &crate::model::Connected, path: &str| {
+        c.hier
+            .colours
+            .colours
+            .iter()
+            .find(|r| r.path == path)
+            .cloned()
+            .unwrap_or_else(|| panic!("{path} is coloured"))
+    };
+    let (blk, rest) = (row(&c, "blk"), row(&c, "rest"));
+    c.hier.click(blk.node, false);
+    settle(&mut c, "the selection", |c| {
+        c.hier.colours.selection == vec![blk.node]
+    });
+    let ctx = egui::Context::default();
+    ctx.set_theme(egui::Theme::Dark);
+    crate::view_style::install(&ctx, &[]);
+    (c, dir, running, blk, rest, ctx)
+}
+
+/// The plan at `near` while only the raster tiles of the plan at `far` are loaded: the raster is
+/// drawn under the finer level that is still on its way, as on the screen while zooming in or
+/// while the plan is cut to a coarser level. Returns the camera at `centre` with bins of `bin_px`
+/// pixels, and its plan.
+fn raster_under(
+    c: &mut crate::model::Connected,
+    far: &super::Camera,
+    centre: [f64; 2],
+    bin_px: f64,
+    ppp: f64,
+    placement: bool,
+) -> (super::Camera, super::Plan) {
+    let plan = served_hier_plan(c, far, ppp, placement);
+    let bin = plan
+        .draws
+        .iter()
+        .filter(|d| d.group == HIER_GROUP)
+        .filter_map(|d| c.core.loaded(HIER_GROUP, d.source))
+        .find_map(|l| {
+            l.hier
+                .as_ref()
+                .filter(|h| !h.bins.is_empty())
+                .map(|h| h.bin)
+        })
+        .expect("the far level is a raster");
+    let near = super::Camera {
+        center: centre,
+        scale: bin_px / f64::from(bin) / ppp,
+    };
+    // One plan, no poll: the finer tiles are asked for and the loaded raster is drawn for them.
+    let plan = c.core.plan(&near, [f64::from(SIZE); 2], ppp, 100.0);
+    let hier: Vec<_> = plan
+        .draws
+        .iter()
+        .filter(|d| d.group == HIER_GROUP)
+        .collect();
+    assert!(
+        !hier.is_empty(),
+        "the raster is drawn under the finer level"
+    );
+    for d in hier {
+        let l = c
+            .core
+            .loaded(HIER_GROUP, d.source)
+            .expect("a loaded raster");
+        assert!(
+            l.hier.as_ref().is_some_and(|h| !h.bins.is_empty()),
+            "the tile drawn is a raster: {:?}",
+            d.source
+        );
+    }
+    (near, plan)
+}
+
+/// W1 on the screen colour: with `blk` selected in the tree, the mean drawn colour over its cluster
+/// is close to its hue at full strength, not the selection colour (white in the dark theme), at a
+/// raster level with bins of 12 pixels (CVA6 at 283% on a screen of 2 pixels a point) and at a
+/// vector level with cells of 6 by 12 pixels. Drawn with the canvas's own paint callback; the tree
+/// selection leaves no cell pick and no net highlight for the canvas to draw over it.
+#[test]
+fn the_cluster_of_a_selected_hierarchy_reads_in_its_hue_at_a_raster_and_at_a_vector_level() {
+    let Some((device, queue)) = device_or_skip() else {
+        return;
+    };
+    let (mut c, _dir, _running, blk, _rest, ctx) = packed_selected();
+    assert!(
+        c.pick.is_none() && c.highlight.is_none(),
+        "a hierarchy selected in the tree leaves no other highlight on the canvas"
+    );
+    let style = crate::view_style::overlay_style(&ctx);
+    let slot = c
+        .hier
+        .colours
+        .colours
+        .iter()
+        .find(|r| r.node == blk.node)
+        .expect("blk is coloured")
+        .slot;
+    let hue = style.series.hier[usize::from(slot)];
+    let white = style.selection;
+    let ppp = 2.0;
+    // The middle of blk (cells 0 to 12 600: x 0 to 10 000, y 1 000 to 26 200).
+    let centre = [5_000.0, 13_600.0];
+    let far = super::Camera {
+        center: [5_000.0, 26_000.0],
+        scale: 0.002,
+    };
+    let (near, plan) = raster_under(&mut c, &far, centre, 12.0, ppp, true);
+    let half = f64::from(SIZE) / 2.0 / (near.scale * ppp);
+    assert!(
+        half < 4_000.0,
+        "the view of the raster ({half} DBU from the centre) is inside blk"
+    );
+    let px = draw_served(&device, &queue, &mut c, &ctx, &near, &plan, ppp as f32);
+    let m = mean_rgb(&px, 8);
+    assert!(
+        dist(m, hue) <= 0.25 * dist([hue.r(), hue.g(), hue.b()].map(f64::from), white),
+        "raster, bins of 12 pixels: the mean {m:?} over blk is its hue {hue:?}, not white"
+    );
+
+    // 0.03 points a DBU at 2 pixels a point: a cell of 100 by 200 DBU is 6 by 12 pixels.
+    let cam = super::Camera {
+        center: centre,
+        scale: 0.03,
+    };
+    let plan = served_hier_plan(&mut c, &cam, ppp, true);
+    let vector = plan
+        .draws
+        .iter()
+        .filter(|d| d.group == HIER_GROUP)
+        .filter_map(|d| c.core.loaded(HIER_GROUP, d.source))
+        .all(|l| {
+            l.hier
+                .as_ref()
+                .is_some_and(|h| h.bins.is_empty() && !h.cells.is_empty())
+        });
+    assert!(
+        vector,
+        "the level at 6 by 12 pixels a cell is a vector level"
+    );
+    let px = draw_served(&device, &queue, &mut c, &ctx, &cam, &plan, ppp as f32);
+    let m = mean_rgb(&px, 8);
+    assert!(
+        dist(m, hue) <= 0.25 * dist([hue.r(), hue.g(), hue.b()].map(f64::from), white),
+        "vector, cells of 6 by 12 pixels: the mean {m:?} over blk is its hue {hue:?}, not white"
+    );
+}
+
+/// W3: under a selection, the cells of another coloured hierarchy are dimmed the same at every
+/// level. The mean drawn colour over `rest` (cells side by side, so a bin of it is covered whole)
+/// is the same at a raster level and at a vector level, and it is dimmed: neither its hue at full
+/// strength nor the bare canvas. Drawn with the canvas's own paint callback, the placement off.
+#[test]
+fn a_hierarchy_outside_the_selection_is_dimmed_the_same_at_a_raster_and_at_a_vector_level() {
+    let Some((device, queue)) = device_or_skip() else {
+        return;
+    };
+    let (mut c, _dir, _running, _blk, rest, ctx) = packed_selected();
+    let style = crate::view_style::overlay_style(&ctx);
+    let slot = c
+        .hier
+        .colours
+        .colours
+        .iter()
+        .find(|r| r.node == rest.node)
+        .expect("rest is coloured")
+        .slot;
+    let hue = style.series.hier[usize::from(slot)];
+    let ppp = 2.0;
+    // The middle of rest (cells 12 601 to 25 200: y 26 200 to 51 400).
+    let centre = [5_000.0, 38_800.0];
+    let far = super::Camera {
+        center: [5_000.0, 26_000.0],
+        scale: 0.002,
+    };
+    let (near, plan) = raster_under(&mut c, &far, centre, 12.0, ppp, false);
+    let px = draw_served(&device, &queue, &mut c, &ctx, &near, &plan, ppp as f32);
+    let raster = mean_rgb(&px, 8);
+    let cam = super::Camera {
+        center: centre,
+        scale: 0.03,
+    };
+    let plan = served_hier_plan(&mut c, &cam, ppp, false);
+    let px = draw_served(&device, &queue, &mut c, &ctx, &cam, &plan, ppp as f32);
+    let vector = mean_rgb(&px, 8);
+    let gap = (0..3)
+        .map(|k| (raster[k] - vector[k]).abs())
+        .fold(0.0, f64::max);
+    assert!(
+        gap <= 3.0,
+        "rest is dimmed the same at both levels: raster {raster:?}, vector {vector:?}"
+    );
+    assert!(
+        dist(vector, hue) > 20.0,
+        "rest is dimmed, not its hue {hue:?} at full strength: {vector:?}"
+    );
+    let grey = egui::Color32::from_gray(128);
+    assert!(
+        dist(raster, grey) > 10.0,
+        "rest is drawn, not the bare canvas: {raster:?}"
     );
 }

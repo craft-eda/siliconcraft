@@ -338,8 +338,10 @@ fn fs_drc(in: DrcOut) -> @location(0) vec4<f32> {
 // 31 a bin, whose cover is the second word. A cell is its rectangle drawn at least `ext_px` pixels
 // across, filled at the alpha `fill.x` with an outline of `outline_px`; a macro has dots over that
 // fill; a bin is its rectangle at the alpha `fill.y` times its cover. A cell outside the selection
-// keeps its hue at the strength `fill.z`; a selected cell or bin has its hue at full strength and
-// the outline of the selection colour.
+// is its hue at the alpha `fill.y` times `fill.z` with no outline, the alpha of a covered bin
+// outside the selection, so the dimming is the same at every level. A selected cell or bin has its
+// hue at full strength; a selected cell or macro (never a bin) has an outline of the selection
+// colour one device pixel wide, none under 4 pixels across and faded in up to 12.
 struct HierOut {
     @builtin(position) pos: vec4<f32>,
     @location(0) uv: vec2<f32>,
@@ -393,15 +395,12 @@ fn vs_hier(
 fn fs_hier(in: HierOut) -> @location(0) vec4<f32> {
     let p = in.uv * in.size_px;
     let d = min(min(p.x, in.size_px.x - p.x), min(p.y, in.size_px.y - p.y));
-    // A selected cell, macro or bin (a bin that holds a selected cell): its hue at full strength
-    // with an outline of the selection colour one line wide, at most a sixth of its smaller side,
-    // so the hue always fills the cell and a cell a few pixels across is its hue alone. The full
-    // strength against the dimmed rest marks it at every zoom.
+    // A selected cell, macro or bin (a bin that holds a selected cell): its hue at full strength,
+    // which marks it against the dimmed rest at every zoom. A cell or macro has an outline of the
+    // selection colour one device pixel wide, none under 4 pixels across and faded in up to 12
+    // pixels, so a small cell is its hue alone; a bin has none (a cluster of bins would read as a
+    // grid of outlines).
     if (in.selected == 1u) {
-        let ring = min(u.outline_px, min(in.size_px.x, in.size_px.y) / 6.0);
-        if (d < ring) {
-            return vec4<f32>(rule_color(13u).rgb, 1.0);
-        }
         var sel = vec4<f32>(in.color.rgb, 1.0);
         if (in.kind == 1u) {
             let g = fract(in.pos.xy / 4.0) - vec2<f32>(0.5, 0.5);
@@ -409,10 +408,27 @@ fn fs_hier(in: HierOut) -> @location(0) vec4<f32> {
                 sel = vec4<f32>(in.color.rgb * 0.7, 1.0);
             }
         }
+        if (in.kind != 2u) {
+            let fade = clamp((min(in.size_px.x, in.size_px.y) - 4.0) / 8.0, 0.0, 1.0);
+            if (d < 1.0 && fade > 0.0) {
+                sel = vec4<f32>(mix(sel.rgb, rule_color(13u).rgb, fade), 1.0);
+            }
+        }
         return sel;
     }
     if (in.kind >= 2u) {
         return vec4<f32>(in.color.rgb * in.color.a, in.color.a);
+    }
+    // A cell outside the selection: one flat alpha, that of a covered bin outside it.
+    if (in.strength < 1.0) {
+        var dimmed = over(vec4<f32>(0.0), in.color.rgb, u.fill.y * in.strength);
+        if (in.kind == 1u) {
+            let g = fract(in.pos.xy / 4.0) - vec2<f32>(0.5, 0.5);
+            if (length(g) < 0.3) {
+                dimmed = over(dimmed, in.color.rgb, 0.9 * in.strength);
+            }
+        }
+        return dimmed;
     }
     var col = over(vec4<f32>(0.0), in.color.rgb, u.fill.x * in.strength);
     if (in.kind == 1u) {
