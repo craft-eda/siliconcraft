@@ -1057,37 +1057,20 @@ impl Tech {
     }
 
     /// True when two cuts of one owner in one metal shape, apart on cut layer `l`, break a
-    /// classic cut spacing or a spacing table, as the checker asks of them.
+    /// spacing table of cut classes, as the checker asks of them. The classic cut spacing
+    /// is not asked here.
     #[must_use]
     pub fn cut_pair_violates(&self, l: usize, a: Rect, b: Rect) -> bool {
-        let (dx, _) = axis(a.lo.x, a.hi.x, b.lo.x, b.hi.x);
-        let (dy, _) = axis(a.lo.y, a.hi.y, b.lo.y, b.hi.y);
-        if dx == 0 && dy == 0 {
-            return false;
-        }
-        let classic = self.cut_spacing(l, true).any(|r| {
-            let s = i64::from(r.min);
-            if r.center_to_center {
-                let cx =
-                    i64::from(a.lo.x) + i64::from(a.hi.x) - i64::from(b.lo.x) - i64::from(b.hi.x);
-                let cy =
-                    i64::from(a.lo.y) + i64::from(a.hi.y) - i64::from(b.lo.y) - i64::from(b.hi.y);
-                cx * cx + cy * cy < 4 * s * s
-            } else {
-                dx * dx + dy * dy < s * s
-            }
-        });
-        classic || self.cut_tables_hit(l, a, b, true, || true)
+        self.cut_tables_hit(l, a, b, true, || true)
     }
 
-    /// The largest distance at which a rule of cut layer `l` relates two cuts of one owner
-    /// (`same`) or of two: the classic spacings that apply and the entries of the tables.
+    /// The largest spacing in the cut spacing tables of cut layer `l`: 0 without a table.
     #[must_use]
-    pub fn cut_reach(&self, l: usize, same: bool) -> Dbu {
+    pub fn cut_table_reach(&self, l: usize) -> Dbu {
         let Some(t) = self.layers.get(l) else {
             return 0;
         };
-        let mut r = self.cut_spacing(l, same).map(|c| c.min).max().unwrap_or(0);
+        let mut r = 0;
         for c in &t.cut_tables {
             r = r.max(c.default.unwrap_or(0));
             for e in &c.entries {
@@ -1095,6 +1078,14 @@ impl Tech {
             }
         }
         r
+    }
+
+    /// The largest distance at which a rule of cut layer `l` relates two cuts of two owners:
+    /// the classic spacings and the entries of the tables.
+    #[must_use]
+    pub fn cut_reach(&self, l: usize) -> Dbu {
+        let classic = self.cut_spacing(l, false).map(|c| c.min).max().unwrap_or(0);
+        classic.max(self.cut_table_reach(l))
     }
 
     /// The cut class of a cut: the class with its width and length.

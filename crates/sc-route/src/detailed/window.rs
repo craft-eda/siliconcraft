@@ -718,7 +718,10 @@ impl NetView<'_> {
     /// jog, a jog and the last pad all fall under it. When both vias come from one layer their
     /// pads on it are priced the same way. The marks see the shapes of earlier paths only; this
     /// is the same rule on the path itself. `hop` per layer in violation.
-    #[allow(clippy::too_many_lines, reason = "the shapes of one run and their pairs")]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "the shapes of one run and their pairs"
+    )]
     fn hop(&self, l: usize, run: &Run, to: Option<Second>) -> u64 {
         let g = &self.g.grids[l];
         // A run of one node has no gap: the vias are one stack.

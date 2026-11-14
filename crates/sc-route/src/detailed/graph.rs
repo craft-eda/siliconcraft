@@ -560,19 +560,17 @@ impl WindowGraph {
                 .max()
                 .unwrap_or(0);
             // Two cuts of one run on a cut layer with a table: the cut size and the largest
-            // spacing of the layer's rules, so the search reads far enough to price the pair.
+            // spacing of its tables, so the search reads far enough to price the pair.
             let mut cut_reach = 0i32;
             for p in [l.checked_sub(1), Some(l)]
                 .into_iter()
                 .flatten()
                 .filter_map(|q| kit.pairs.get(q))
             {
-                let lib = usize::from(p.cut_lib);
-                let r = kit
-                    .tech
-                    .cut_reach(lib, true)
-                    .max(kit.tech.cut_reach(lib, false));
-                cut_reach = cut_reach.max(ext(p.cut) + r);
+                let r = kit.tech.cut_table_reach(usize::from(p.cut_lib));
+                if r > 0 {
+                    cut_reach = cut_reach.max(ext(p.cut) + r);
+                }
             }
             if kit.hops && ((spacing > 0 && reach > 0) || cut_reach > 0) {
                 g.reach = (reach + spacing).max(cut_reach);
@@ -1289,7 +1287,7 @@ impl WindowGraph {
         let lib = usize::from(p.cut_lib);
         // The largest spacing between two cuts of different owners: the classic rules and the
         // entries of the tables.
-        let s = kit.tech.cut_reach(lib, false);
+        let s = kit.tech.cut_reach(lib);
         let info = &kit.layers[l];
         let g = &self.grids[l];
         let (x0, x1) = (rect.lo.x - s - p.cut.hi.x, rect.hi.x + s - p.cut.lo.x);

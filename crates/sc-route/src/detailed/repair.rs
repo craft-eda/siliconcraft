@@ -500,7 +500,13 @@ fn wire_shape(kit: &Kit<'_>, w: &RoutedWire, id: u32) -> Shape {
 /// grid, and the plain spacing holds instead of the corner rule. `shapes` is the metal of the
 /// net; a patch is a wire of the layer width on the centre line of the shape. A marker with no
 /// shape of the net on one side along the layer, or with a zero extent, gets none.
-fn corner_patches(kit: &Kit<'_>, now: &[Violation], me: u32, shapes: &[Shape]) -> Vec<RoutedWire> {
+fn corner_patches(
+    kit: &Kit<'_>,
+    now: &[Violation],
+    me: u32,
+    shapes: &[Shape],
+    have: &[RoutedWire],
+) -> Vec<RoutedWire> {
     let grid = kit.tech.grid.max(1);
     let mut out: Vec<RoutedWire> = Vec::new();
     for v in now {
@@ -570,7 +576,7 @@ fn corner_patches(kit: &Kit<'_>, now: &[Violation], me: u32, shapes: &[Shape]) -
                 a: pt(from),
                 b: pt(target),
             };
-            if !out.contains(&w) {
+            if !out.contains(&w) && !have.contains(&w) {
                 out.push(w);
             }
             done = true;
@@ -2819,8 +2825,19 @@ pub(super) fn run_queue(
             (wires, vias)
         };
         vias.sort_unstable();
+        let mut wires = wires;
+        // A route that did not change keeps its metal, but its corner spacing violations still
+        // get a patch (the reference patches after every routed net, changed or not); the
+        // patch is kept only when the parts around it hold no more violations.
+        let mut patch_only = false;
         if present[i] && wires == current[i].0 && vias == current[i].1 {
-            continue;
+            let now = shapes_of(kit, input, me, &wires, &vias);
+            let patches = corner_patches(kit, &viol, me, &now, &wires);
+            if patches.is_empty() {
+                continue;
+            }
+            wires.extend(patches);
+            patch_only = true;
         }
         let news = shapes_of(kit, input, me, &wires, &vias);
         let old = shapes_of(kit, input, me, &current[i].0, &current[i].1);
@@ -2837,7 +2854,7 @@ pub(super) fn run_queue(
             &mut viol,
             floor,
             area,
-            keep,
+            keep && !patch_only,
             &compact,
         ) else {
             // The engine is in an unknown state: the window gives no result.
@@ -2852,9 +2869,8 @@ pub(super) fn run_queue(
         };
         // The corner spacing violations of the new metal get a patch (a wire past the other
         // shape), which stays when the parts around it hold no more violations.
-        let mut wires = wires;
-        if out.kept {
-            let patches = corner_patches(kit, &out.now, me, &news);
+        if out.kept && !patch_only {
+            let patches = corner_patches(kit, &out.now, me, &news, &wires);
             if !patches.is_empty() {
                 let mut more = wires.clone();
                 more.extend(patches);
@@ -6489,10 +6505,10 @@ mod queue_tests {
         let other = shape(2, 700, 600, 950, 700);
         let m = marker(rect(950, 600, 1000, 600), 1, 2);
         // A marker with no extent across gets none.
-        assert_eq!(super::corner_patches(&kit, &[m], 1, &[own, other]), []);
+        assert_eq!(super::corner_patches(&kit, &[m], 1, &[own, other], &[]), []);
         let m = marker(rect(950, 550, 1000, 600), 1, 2);
         let own = shape(1, 1000, 500, 1400, 550);
-        let w = super::corner_patches(&kit, &[m], 1, &[own, other]);
+        let w = super::corner_patches(&kit, &[m], 1, &[own, other], &[]);
         assert_eq!(
             w,
             [RoutedWire {
@@ -6505,9 +6521,9 @@ mod queue_tests {
         let a = shape(1, 0, 500, 950, 550);
         let m = marker(rect(950, 550, 1000, 600), 1, 1);
         let b = shape(1, 1000, 600, 1400, 650);
-        assert_eq!(super::corner_patches(&kit, &[m], 1, &[a, b]).len(), 1);
+        assert_eq!(super::corner_patches(&kit, &[m], 1, &[a, b], &[]).len(), 1);
         // A marker of two other nets gets none.
-        assert_eq!(super::corner_patches(&kit, &[m], 3, &[a, b]), []);
+        assert_eq!(super::corner_patches(&kit, &[m], 3, &[a, b], &[]), []);
     }
 
     #[test]

@@ -836,6 +836,6 @@ fn the_tech_tests_two_cuts_of_one_owner_with_the_checkers_table() {
         of(&t, &shapes, Rule::CutClassSpacing),
         [rect(100, 0, 220, 100)]
     );
-    assert_eq!(t.cut_reach(1, true), 150);
-    assert_eq!(t.cut_reach(1, false), 150);
+    assert_eq!(t.cut_table_reach(1), 150);
+    assert_eq!(t.cut_reach(1), 150);
 }
