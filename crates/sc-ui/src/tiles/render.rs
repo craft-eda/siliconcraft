@@ -530,25 +530,29 @@ fn a_tiny_marker_is_drawn_at_the_least_size_in_the_hue_of_its_rule() {
 }
 
 /// The hierarchy layer of a raster level, from the encoded tile through the fetch, the decode and
-/// the draw: a bin that holds a selected cell is drawn in the selection colour (its outline fills
-/// a bin of four pixels), a bin outside the selection keeps its hue at the dim strength, and a bin
-/// of a state without a selection at full strength.
+/// the draw: a bin that holds a selected cell has its hue at full strength inside an outline of
+/// the selection colour, a bin outside the selection keeps its hue at the dim strength, and a bin
+/// of a state without a selection is at the raster strength.
 #[test]
 fn a_selected_bin_of_a_raster_tile_is_drawn_as_selected_and_the_rest_dimmed_in_its_hue() {
-    use sc_tiles::hier::{DIMMED, HBin, HierTile, SELECTED};
-    // Bins of 4096 DBU (4 pixels), in the tile of the view's level that holds the centre (its
-    // origin is the world origin, so the columns count from 0): bin (61, 61) at the centre, (55,
-    // 61) and (50, 61) left of it.
+    use sc_tiles::hier::{DIMMED, HBin, HCell, HierTile, SELECTED};
+    // Bins of 8192 DBU (8 pixels), in the tile of the view's level that holds the centre (its
+    // origin is the world origin, so the columns count from 0): bin (30, 30) at the centre, (27,
+    // 30) and (25, 30) left of it.
     let bin = |col: i32, class: u8| HBin {
-        at: [col, 61],
+        at: [col, 30],
         class,
         cover: 255,
     };
     let tile = sc_tiles::hier::encode(&HierTile {
         id: Some(TileId { z: 0, x: 0, y: 0 }),
-        cells: vec![],
-        bin: 4096,
-        bins: vec![bin(50, 1), bin(55, 1 | DIMMED), bin(61, 1 | SELECTED)],
+        // A selected cell of the vector path at close zoom, 8 pixels across: pixel 58 to 66.
+        cells: vec![HCell {
+            class: 1 | SELECTED,
+            rect: [180_000, 245_760, 188_192, 253_952],
+        }],
+        bin: 8192,
+        bins: vec![bin(25, 1), bin(27, 1 | DIMMED), bin(30, 1 | SELECTED)],
     })
     .expect("encode");
     let mut colors = vec![[0.0, 1.0, 0.0, 1.0]; 14];
@@ -566,15 +570,32 @@ fn a_selected_bin_of_a_raster_tile_is_drawn_as_selected_and_the_rest_dimmed_in_i
     let Some(px) = render_with(false, &[], None, None, Some((tile, draw))) else {
         return;
     };
-    // Bin (61, 61): x 249 856 to 253 952 is pixel 127.9 to 132, y 124 to 128.1 from the top.
-    let sel = pixel(&px, 130, 126);
+    // Bin (30, 30): x 245 760 to 253 952 is pixel 123.8 to 132, y 124 to 132.2 from the top.
+    let inside = pixel(&px, 128, 128);
     assert!(
-        sel[0] > 240 && sel[1] > 240 && sel[2] < 20,
-        "the selected bin is the selection colour: {sel:?}"
+        inside[1] > 250 && inside[0] < 10 && inside[2] < 10,
+        "the selected bin has its hue at full strength: {inside:?}"
     );
-    // Bin (55, 61): pixel 103.3 to 107.4; bin (50, 61): pixel 82.8 to 86.9.
-    let dimmed = pixel(&px, 105, 126);
-    let full = pixel(&px, 85, 126);
+    let edge = pixel(&px, 124, 128);
+    assert!(
+        edge[0] > 240 && edge[1] > 240 && edge[2] < 20,
+        "and the outline of the selection colour: {edge:?}"
+    );
+    // The selected cell keeps its hue at full strength inside the outline (H2: not a cell filled
+    // with the selection colour).
+    let cell = pixel(&px, 62, 128);
+    assert!(
+        cell[1] > 250 && cell[0] < 10 && cell[2] < 10,
+        "the selected cell keeps its hue: {cell:?}"
+    );
+    let ring = pixel(&px, 58, 128);
+    assert!(
+        ring[0] > 240 && ring[1] > 240 && ring[2] < 20,
+        "inside the outline of the selection colour: {ring:?}"
+    );
+    // Bin (27, 30): pixel 99.2 to 107.4; bin (25, 30): pixel 82.8 to 91.
+    let dimmed = pixel(&px, 103, 128);
+    let full = pixel(&px, 87, 128);
     assert!(
         dimmed[1] > dimmed[0] + 40,
         "the dimmed bin keeps its hue: {dimmed:?}"

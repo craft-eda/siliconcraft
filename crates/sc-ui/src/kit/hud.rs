@@ -34,19 +34,48 @@ impl Flow {
         }
     }
 
-    /// The place of the next item of `size`.
+    /// The place of the next item of `size`. It moves past the items already placed that it would
+    /// cover (a legend at the right edge placed before it): to their right, or to a new row above.
     pub fn place(&mut self, size: Vec2) -> Rect {
-        let first = self.x <= self.area.left() + MARGIN;
-        if !first && self.x + size.x > self.area.right() - MARGIN {
-            self.bottom -= self.row + GAP;
-            self.x = self.area.left() + MARGIN;
-            self.row = 0.0;
+        loop {
+            let first = self.x <= self.area.left() + MARGIN;
+            if !first && self.x + size.x > self.area.right() - MARGIN {
+                self.new_row(None);
+            }
+            let r = Rect::from_min_size(Pos2::new(self.x, self.bottom - size.y), size);
+            let hit = self
+                .placed
+                .iter()
+                .find(|p| p.intersects(r.expand(GAP / 2.0)))
+                .copied();
+            match hit {
+                Some(hit) if r.top() > self.area.top() => {
+                    self.x = hit.right() + GAP;
+                    if self.x + size.x > self.area.right() - MARGIN {
+                        self.new_row(Some(hit));
+                    }
+                }
+                _ => {
+                    // Free, or no room left above: it goes here.
+                    self.x += size.x + GAP;
+                    self.row = self.row.max(size.y);
+                    self.placed.push(r);
+                    return r;
+                }
+            }
         }
-        let r = Rect::from_min_size(Pos2::new(self.x, self.bottom - size.y), size);
-        self.x += size.x + GAP;
-        self.row = self.row.max(size.y);
-        self.placed.push(r);
-        r
+    }
+
+    /// Starts a row above the current one (and above `past`, the item that left no room).
+    fn new_row(&mut self, past: Option<Rect>) {
+        let mut bottom = self.bottom - self.row - GAP;
+        if let Some(p) = past {
+            bottom = bottom.min(p.top() - GAP);
+        }
+        // A row always moves up, so the search ends.
+        self.bottom = bottom.min(self.bottom - 1.0);
+        self.x = self.area.left() + MARGIN;
+        self.row = 0.0;
     }
 
     /// The place of the next item of `size` at the right edge: at the bottom, or at the top when
@@ -247,6 +276,34 @@ pub fn scale_bar(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// All parts of the HUD on a narrow canvas: the hierarchy legend at the right edge first, then
+    /// the clock tree legend, the scale bar and the rule check legend from the left. None covers
+    /// another and all are inside the canvas.
+    #[test]
+    fn no_item_of_the_flow_covers_the_legend_at_the_right_edge() {
+        for (w, h) in [(700.0_f32, 450.0_f32), (560.0, 400.0), (1100.0, 450.0)] {
+            let area = Rect::from_min_size(Pos2::ZERO, Vec2::new(w, h));
+            let mut flow = Flow::new(area);
+            let _ = flow.place_right(Vec2::new(210.0, 150.0), false);
+            for size in [
+                Vec2::new(330.0, 22.0),
+                Vec2::new(160.0, 26.0),
+                Vec2::new(280.0, 40.0),
+                Vec2::new(200.0, 22.0),
+            ] {
+                let _ = flow.place(size);
+            }
+            let placed = flow.placed();
+            assert_eq!(placed.len(), 5);
+            for (i, a) in placed.iter().enumerate() {
+                assert!(area.contains_rect(*a), "{a:?} is outside {area:?}");
+                for b in &placed[i + 1..] {
+                    assert!(!a.intersects(*b), "{a:?} and {b:?} overlap at {w} x {h}");
+                }
+            }
+        }
+    }
 
     #[test]
     fn a_right_item_sits_at_the_edge_and_never_covers_an_item_of_the_flow() {

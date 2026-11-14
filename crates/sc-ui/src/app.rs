@@ -107,6 +107,12 @@ impl Tool {
         }
     }
 
+    /// The tool a frame uses: Pan while Space is held and no text field takes the keys, else the
+    /// stored tool. The stored tool is never changed by Space, so it is back on release.
+    pub(crate) const fn effective(self, space_held: bool, typing: bool) -> Self {
+        if space_held && !typing { Self::Pan } else { self }
+    }
+
     /// A click with this tool picks a hierarchy; with the others it picks a cell or an object.
     pub(super) const fn picks_hierarchy(self) -> bool {
         matches!(self, Self::SelectHierarchy)
@@ -860,6 +866,21 @@ impl eframe::App for Workstation {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn space_held_pans_with_any_tool_and_the_tool_comes_back_on_release() {
+        for stored in [
+            Tool::Select,
+            Tool::Pan,
+            Tool::Zoom,
+            Tool::Ruler,
+            Tool::SelectHierarchy,
+        ] {
+            assert_eq!(stored.effective(true, false), Tool::Pan, "{stored:?} held");
+            assert_eq!(stored.effective(false, false), stored, "{stored:?} released");
+            assert_eq!(stored.effective(true, true), stored, "{stored:?} typing a space");
+        }
+    }
+
     #[test]
     fn tool_hints_are_key_action_pairs_that_fit_the_hint_slot() {
         for tool in [

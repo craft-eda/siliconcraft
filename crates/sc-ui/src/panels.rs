@@ -69,13 +69,10 @@ impl PanelContent<Panel> for Panels<'_> {
             Panel::Canvas => {
                 let fit = std::mem::take(&mut self.model.fit_pending);
                 // Space held is a pan with any tool, until it is released.
-                let tool = if !ui.ctx().egui_wants_keyboard_input()
-                    && ui.input(|i| i.key_down(egui::Key::Space))
-                {
-                    crate::app::Tool::Pan
-                } else {
-                    self.model.tool
-                };
+                let tool = self.model.tool.effective(
+                    ui.input(|i| i.key_down(egui::Key::Space)),
+                    ui.ctx().egui_wants_keyboard_input(),
+                );
                 let out = canvas::show(
                     ui,
                     c,

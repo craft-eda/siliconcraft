@@ -1479,22 +1479,8 @@ fn do_pick(
     if crate::timing::view::pick(c, rect, p) {
         return;
     }
-    // The hierarchy tool picks the hierarchy of the cluster under the pointer (Cmd-click adds it);
-    // a click on no cell clears both the cell pick and the hierarchy selection. The other tools
-    // pick cells and objects.
-    if active.picks_hierarchy() {
-        match cell_row_at(c, rect, p, ppp, plan) {
-            Some(row) => c.hier.pick_cell(row, mods.command),
-            None => {
-                if !mods.command {
-                    c.hier.clear_selection();
-                    clear_cell_pick(c);
-                }
-            }
-        }
-        return;
-    }
-    // The rule check layer is on top: a bin filters the list to its markers, a marker is picked.
+    // A shown overlay that can be picked wins over the tool: the rule check layer is on top, a bin
+    // filters the list to its markers, a marker is picked.
     if crate::drc::tilelayer::layer_on(&c.drc) {
         let w = to_world(rect, &c.cam, p);
         if crate::drc::tilelayer::bins_shown(c.cam.scale, crate::drc::view::dbu_of(c)) {
@@ -1533,6 +1519,21 @@ fn do_pick(
             return;
         }
     }
+    // The hierarchy tool picks the hierarchy of the cluster under the pointer (Cmd-click adds it);
+    // a click on no cell clears both the cell pick and the hierarchy selection. The other tools
+    // pick cells and objects.
+    if active.picks_hierarchy() {
+        match cell_row_at(c, rect, p, ppp, plan) {
+            Some(row) => c.hier.pick_cell(row, mods.command),
+            None => {
+                if !mods.command {
+                    c.hier.clear_selection();
+                    clear_cell_pick(c);
+                }
+            }
+        }
+        return;
+    }
     // One selection model: a cell pick clears the hierarchy selection unless Cmd adds.
     if !mods.command {
         c.hier.clear_selection();
@@ -1555,7 +1556,10 @@ fn do_pick(
             return;
         }
     }
-    clear_cell_pick(c);
+    // A click on nothing clears the pick; Cmd held keeps it, as it keeps the hierarchies.
+    if !mods.command {
+        clear_cell_pick(c);
+    }
 }
 
 /// Drops the pick of a cell, net or marker.
@@ -2671,6 +2675,45 @@ mod tests {
                 for b in &placed[i + 1..] {
                     assert!(!a.intersects(*b), "{a:?} and {b:?} overlap at {w} x {h}");
                 }
+            }
+        }
+    }
+
+    /// One selection: a click on nothing clears the picked cell and the selected hierarchies, with
+    /// the Select tool and with the Select hierarchy tool; Cmd held keeps both.
+    #[test]
+    fn a_click_on_nothing_clears_the_cell_pick_and_the_hierarchy_selection() {
+        let (mut c, _dir, _running) = crate::timing::tests::connected();
+        // Far from the design: nothing is under the pointer.
+        c.cam.center = [1.0e9, 1.0e9];
+        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0));
+        let plan = c.core.plan(&c.cam, [800.0, 600.0], 1.0, 0.0);
+        let clears = |asks: &[crate::hier::Ask]| {
+            asks.iter().any(|a| {
+                matches!(a, crate::hier::Ask::Select { params, .. } if params["op"] == "clear")
+            })
+        };
+        for tool in [Tool::Select, Tool::SelectHierarchy] {
+            for (mods, kept) in [(egui::Modifiers::NONE, false), (egui::Modifiers::COMMAND, true)] {
+                c.pick = Some(crate::model::Pick {
+                    kind: "instance".into(),
+                    id: 7,
+                    rect: None,
+                });
+                c.hier.colours.selection = vec![3];
+                let _ = c.hier.tick(0.0);
+                do_pick(&mut c, rect, Pos2::new(400.0, 300.0), 1.0, &plan, mods, tool);
+                let asks = c.hier.tick(0.0);
+                assert_eq!(
+                    c.pick.is_some(),
+                    kept,
+                    "{tool:?} {mods:?}: the cell pick is kept only with Cmd"
+                );
+                assert_eq!(
+                    clears(&asks),
+                    !kept,
+                    "{tool:?} {mods:?}: the hierarchy selection is cleared unless Cmd"
+                );
             }
         }
     }
