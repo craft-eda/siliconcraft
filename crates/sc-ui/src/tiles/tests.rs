@@ -381,9 +381,17 @@ fn plan_draws_the_ancestor_clipped_and_queues_the_missing_tiles() {
             assert!(!overlap, "{a:?} overlaps {b:?}");
         }
     }
+    // The needed tiles and their ancestors but the root, which is known.
+    let ancestors = super::ancestors_of(&plan.needed)
+        .into_iter()
+        .filter(|a| a.z > 0)
+        .count();
     let (queued, _) = c.pyramid().fetcher.counts();
-    assert_eq!(queued, plan.needed.len());
-    assert_eq!(c.pyramid().requested as usize, plan.needed.len());
+    assert_eq!(queued, plan.needed.len() + ancestors);
+    assert_eq!(
+        c.pyramid().requested as usize,
+        plan.needed.len() + ancestors
+    );
     // a finer tile that arrives replaces the ancestor in its own area
     let t = plan.needed[0];
     c.insert(t, Some(empty_tile(t)));
@@ -1406,8 +1414,8 @@ fn the_blobs_of_the_last_plan_survive_the_arrival_of_others() {
 fn the_cut_tightens_relaxes_and_does_not_flap_while_standing_or_panning() {
     let b = blob_bytes();
     let mut c = core(200 * b);
-    // One blob seen: every blob is estimated at its size. Whole die at level 4 needs 256 tiles
-    // (256 b), over half of the cap (100 b); level 3 needs 64 b.
+    // One blob seen: every blob is estimated at its size. Whole die at level 4 keeps 256 tiles
+    // and 85 ancestors (341 b), over half of the cap (100 b); level 3 keeps 85 b.
     c.insert(id(3, 0, 0), Some(blob(id(3, 0, 0))));
     let mut step = 0.0;
     let mut level = |c: &mut Core, z: u8, px: f64, shift: f64| {
@@ -1428,14 +1436,17 @@ fn the_cut_tightens_relaxes_and_does_not_flap_while_standing_or_panning() {
     assert_eq!(level(&mut c, 3, 4096.0, 0.0), (3, 0));
     // In again: tightened again.
     assert_eq!(level(&mut c, 4, 8192.0, 0.0), (3, 1));
-    // A view of 100 tiles (100 b) is between 3/8 and 1/2 of the cap: the level it came from stays.
-    assert_eq!(level(&mut c, 4, 4096.0, 0.0), (3, 1));
-    // A view of 36 tiles (36 b) is under 3/8: relaxed to the natural level.
+    // A plan keeps its tiles and their ancestors. A view of 2560 px at level 4 keeps at most
+    // 49 + 16 + 9 + 4 + 1 = 79 blobs (79 b), between 3/8 and 1/2 of the cap: the level it came
+    // from stays.
+    assert_eq!(level(&mut c, 4, 2560.0, 0.0), (3, 1));
+    // A view of 2048 px keeps at most 36 + 16 + 9 + 4 + 1 = 66 b, under 3/8: relaxed to the
+    // natural level.
     assert_eq!(level(&mut c, 4, 2048.0, 0.0), (4, 0));
-    assert_eq!(level(&mut c, 4, 4096.0, 0.0), (4, 0), "held in the band");
+    assert_eq!(level(&mut c, 4, 2560.0, 0.0), (4, 0), "held in the band");
     for n in 0..20 {
         let shift = f64::from(n) * 20_000.0;
-        assert_eq!(level(&mut c, 4, 4096.0, shift), (4, 0), "frame {n}");
+        assert_eq!(level(&mut c, 4, 2560.0, shift), (4, 0), "frame {n}");
     }
     // The whole die again: tightened.
     assert_eq!(level(&mut c, 4, 8192.0, 0.0), (3, 1));
@@ -2157,8 +2168,12 @@ fn no_frame_between_two_plans_draws_coarser_than_the_plan_before() {
     let p = c.plan(&far, far_view, 1.0, 9001.0);
     assert_eq!(p.z, 2);
     assert!(p.no_hole && !p.draws.is_empty());
+    // Each area is drawn from itself (a decoded ancestor of the plan before) or from finer
+    // tiles, never from coarser ones.
     assert!(
-        p.draws.iter().all(|d| d.source.z >= 3),
+        p.draws
+            .iter()
+            .all(|d| d.source == d.area || d.source.z >= 3),
         "{:?}",
         p.draws.iter().map(|d| d.source).collect::<Vec<_>>()
     );
@@ -2169,14 +2184,15 @@ fn no_frame_between_two_plans_draws_coarser_than_the_plan_before() {
 
 #[test]
 fn the_cut_keeps_the_gpu_bytes_of_the_plan_under_half_of_the_cap() {
-    // Rasters compress to a few kB but take 128 kB each on the GPU: 64 of them are 8 MiB, over
-    // half of a cap of 4 MiB, while their compressed bytes are far under it.
-    let mut c = core(4 << 20);
+    // Rasters compress to a few kB but take 128 kB each on the GPU: 64 of them and their 21
+    // ancestors are 10.6 MiB, over half of a cap of 8 MiB, while their compressed bytes are far
+    // under it.
+    let mut c = core(8 << 20);
     c.insert(id(3, 0, 0), Some(raster_tile(id(3, 0, 0))));
     let (cam, view) = at_level(3, 4096.0, 0.0);
     let p = c.plan(&cam, view, 1.0, 0.0);
     assert!(p.reduced > 0, "level {} for 64 raster tiles", p.z);
-    // A view of nine of them fits.
+    // A view of nine of them and their nine ancestors fits (2.25 MiB, under 3/8 of the cap).
     let (cam, view) = at_level(3, 512.0, 0.0);
     assert_eq!(c.plan(&cam, view, 1.0, 1.0).reduced, 0);
 }
@@ -2226,6 +2242,138 @@ fn a_gpu_that_does_not_answer_is_cleared_and_the_kept_blobs_keep_their_pick_data
 }
 
 #[test]
+fn after_a_clear_the_gpu_gets_the_kept_blobs_again_also_when_their_decode_was_dropped() {
+    let script = Arc::new(Script::default());
+    for z in 0..=2u8 {
+        for y in 0..(1u32 << z) {
+            for x in 0..(1u32 << z) {
+                script.put(OLD, &labelled(id(z, x, y), &format!("{z}{x}{y}")));
+            }
+        }
+    }
+    let source: Arc<dyn TileSource> = script.clone();
+    // One fetch thread, so a request that waits holds the decodes behind it.
+    let mut c = Core::new(source, meta(OLD), 1, 16 << 20, Arc::new(|| {}));
+    let side = world().side() as f64;
+    let a = at_level(2, 512.0, -side / 4.0);
+    let b = at_level(2, 512.0, side / 4.0);
+    let mut step = 0.0;
+    let mut frame = |c: &mut Core, (cam, view): (Camera, [f64; 2])| -> (Plan, GpuWork) {
+        step += 1.0;
+        c.poll(step);
+        let p = c.plan(&cam, view, 1.0, step);
+        (p, acked(c))
+    };
+    let mut left = None;
+    for _ in 0..1500 {
+        let (p, _) = frame(&mut c, a);
+        if p.sharp && c.pyramid().fetcher.counts() == (0, 0) {
+            left = Some(p);
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let left = left.expect("view A settles");
+    // To view B, whose tiles wait at the source: A stays kept, B is not sharp.
+    for t in [id(2, 2, 1), id(2, 3, 1), id(2, 2, 2), id(2, 3, 2)] {
+        script.hold(OLD, t);
+    }
+    let (p, _) = frame(&mut c, b);
+    assert!(!p.sharp);
+    // The GPU does not answer: it is cleared, and every decoded blob is decoded again.
+    for n in 0..=OUTBOX_MAX as u32 {
+        c.active.pending.push(GpuOp::Evict((P, id(12, n, 0))));
+    }
+    assert!(has_clear(&c.take_gpu_work()));
+    // A plan of B drops the queued decodes of A's tiles (they are not in B's view).
+    let _ = frame(&mut c, b);
+    for t in [id(2, 2, 1), id(2, 3, 1), id(2, 2, 2), id(2, 3, 2)] {
+        script.release(OLD, t);
+    }
+    // Back to A: its tiles are uploaded again.
+    let mut uploads: Vec<TileId> = Vec::new();
+    for _ in 0..1500 {
+        let (_, w) = frame(&mut c, a);
+        uploads.extend(uploaded(&w));
+        if left.needed.iter().all(|t| uploads.contains(t)) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    for t in &left.needed {
+        assert!(uploads.contains(t), "{t:?} has no GPU copy");
+    }
+}
+
+#[test]
+fn a_view_left_and_returned_to_before_the_new_one_is_sharp_is_drawn_from_itself() {
+    let script = Arc::new(Script::default());
+    for z in 0..=2u8 {
+        for y in 0..(1u32 << z) {
+            for x in 0..(1u32 << z) {
+                script.put(OLD, &labelled(id(z, x, y), &format!("{z}{x}{y}")));
+            }
+        }
+    }
+    let source: Arc<dyn TileSource> = script.clone();
+    let mut c = Core::new(source, meta(OLD), 2, 16 << 20, Arc::new(|| {}));
+    let side = world().side() as f64;
+    let (a, a_view) = at_level(2, 512.0, -side / 4.0);
+    let (b, b_view) = at_level(2, 512.0, side / 4.0);
+    let mut left = None;
+    for step in 0..1500 {
+        c.poll(f64::from(step));
+        let p = c.plan(&a, a_view, 1.0, f64::from(step));
+        if p.sharp && c.pyramid().fetcher.counts() == (0, 0) {
+            left = Some(p);
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let left = left.expect("view A settles");
+    // To B, whose tiles have not come yet (no poll), and back.
+    let to_b = c.plan(&b, b_view, 1.0, 5000.0);
+    assert!(!to_b.sharp);
+    assert!(left.needed.iter().all(|t| !to_b.needed.contains(t)));
+    let back = c.plan(&a, a_view, 1.0, 5001.0);
+    assert!(back.sharp, "A is still decoded");
+    assert!(back.draws.iter().all(|d| d.source == d.area));
+    for t in &left.needed {
+        assert!(
+            !c.pyramid().fetcher.pending((P, *t)),
+            "{t:?} is asked for again"
+        );
+    }
+}
+
+#[test]
+fn the_real_gpu_bytes_of_the_kept_blobs_cut_one_more_level() {
+    let cap = 4 << 20;
+    let mut c = core(cap);
+    // One small vector blob seen: the estimate of level 3 is far under the cap.
+    c.insert(id(3, 0, 0), Some(labelled(id(3, 0, 0), "x")));
+    let (cam, view) = at_level(3, 4096.0, 0.0);
+    assert_eq!(c.plan(&cam, view, 1.0, 0.0).z, 3);
+    // Seventeen blobs of the plan turn out to hold a raster each: 2.1 MiB on the GPU, over half
+    // of the cap, though their bytes in the cache are small and the estimate did not see them.
+    let keep = c.active.keep.clone();
+    let mut kept: Vec<Key> = keep.iter().copied().filter(|k| k.1.z == 3).collect();
+    kept.sort_by_key(|k| k.1);
+    for k in &kept[..17] {
+        let f = fetched(k.1, &raster_tile(k.1));
+        let e = Entry::Blob {
+            bytes: f.bytes,
+            pick: Some(Arc::new(f.loaded)),
+        };
+        let size = e.size();
+        c.active.cache.insert(*k, e, size, &keep);
+    }
+    assert!(c.active.kept_bytes() < cap / 2);
+    assert!(c.active.kept_gpu_bytes() > cap / 2);
+    assert_eq!(c.plan(&cam, view, 1.0, 1.0).z, 2);
+}
+
+#[test]
 fn the_residency_keeps_the_bytes_of_its_tiles() {
     let mut c = core(16 << 20);
     let mut gpu: Residency<u64> = Residency::default();
@@ -2241,4 +2389,102 @@ fn the_residency_keeps_the_bytes_of_its_tiles() {
     let w = acked(&mut c);
     gpu.apply_sized(&w, |_| 99, size);
     assert_eq!((gpu.tiles.len(), gpu.bytes), (0, 0));
+}
+
+#[test]
+fn a_pan_back_and_a_zoom_out_draw_from_a_close_ancestor_never_from_the_root() {
+    let script = Arc::new(Script::default());
+    for z in 0..=4u8 {
+        for y in 0..(1u32 << z) {
+            for x in 0..(1u32 << z) {
+                script.put(OLD, &labelled(id(z, x, y), &format!("{z}{x}{y}")));
+            }
+        }
+    }
+    let source: Arc<dyn TileSource> = script.clone();
+    let mut c = Core::new(source, meta(OLD), 2, 64 << 20, Arc::new(|| {}));
+    let side = world().side() as f64;
+    let mut step = 0.0;
+    let mut settle = |c: &mut Core, (cam, view): (Camera, [f64; 2])| -> Plan {
+        for _ in 0..1500 {
+            step += 1.0;
+            c.poll(step);
+            let p = c.plan(&cam, view, 1.0, step);
+            if p.sharp && c.pyramid().fetcher.counts() == (0, 0) {
+                return p;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        panic!("not sharp");
+    };
+    // The first frame after a move, before any decode came back: no root, at most two levels
+    // coarser than the plan before.
+    let first = |c: &mut Core, (cam, view): (Camera, [f64; 2]), old: u8, what: &str| {
+        let p = c.plan(&cam, view, 1.0, 1e6);
+        let sources: Vec<TileId> = p.draws.iter().map(|d| d.source).collect();
+        assert!(p.no_hole && !sources.is_empty(), "{what}");
+        assert!(
+            sources.iter().all(|s| s.z > 0 && s.z + 2 >= old),
+            "{what}: {sources:?}"
+        );
+    };
+    // Views four tiles of level 4 wide: columns 8 to 11, then a pan by half the view to 10 to
+    // 13, and back.
+    let a = at_level(4, 2048.0, side / 8.0);
+    let b = at_level(4, 2048.0, side / 4.0);
+    assert_eq!(settle(&mut c, a).z, 4);
+    assert_eq!(settle(&mut c, b).z, 4);
+    first(&mut c, a, 4, "pan back");
+    // Four tiles of level 3 wide (columns 4 to 7), a zoom in by two (level 4, columns 10 to
+    // 13) and out again.
+    let far = at_level(3, 2048.0, side / 4.0);
+    let near = at_level(4, 2048.0, side / 4.0);
+    assert_eq!(settle(&mut c, far).z, 3);
+    assert_eq!(settle(&mut c, near).z, 4);
+    first(&mut c, far, 4, "zoom out");
+}
+
+#[test]
+fn a_view_whose_other_tiles_only_wait_after_failures_releases_the_view_before() {
+    let script = Arc::new(Script::default());
+    for z in 0..=2u8 {
+        for y in 0..(1u32 << z) {
+            for x in 0..(1u32 << z) {
+                script.put(OLD, &labelled(id(z, x, y), &format!("{z}{x}{y}")));
+            }
+        }
+    }
+    let source: Arc<dyn TileSource> = script.clone();
+    let mut c = Core::new(source, meta(OLD), 2, 16 << 20, Arc::new(|| {}));
+    let side = world().side() as f64;
+    let (a, a_view) = at_level(2, 512.0, -side / 4.0);
+    let (b, b_view) = at_level(2, 512.0, side / 4.0);
+    let mut left = None;
+    for step in 0..1500 {
+        c.poll(f64::from(step) * 0.001);
+        let p = c.plan(&a, a_view, 1.0, f64::from(step) * 0.001);
+        if p.sharp && c.pyramid().fetcher.counts() == (0, 0) {
+            left = Some(p);
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let left = left.expect("view A settles");
+    // The server goes away: every tile of B fails and waits before it is asked again.
+    script.down.store(true, Ordering::SeqCst);
+    let now = 10.0;
+    for _ in 0..1500 {
+        c.poll(now);
+        let _ = c.plan(&b, b_view, 1.0, now);
+        if c.pyramid().fetcher.counts() == (0, 0) && c.pyramid().errors >= 4 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let p = c.plan(&b, b_view, 1.0, now + 0.5);
+    assert!(p.no_hole && !p.sharp);
+    // B cannot get sharper for now: A is released, not held for good.
+    for t in &left.needed {
+        assert!(c.loaded(P, *t).is_none(), "{t:?} is still held");
+    }
 }

@@ -182,21 +182,16 @@ fn raster_pick(c: i32, base: i32, t0: u32, t1: u32, t2: u32) -> i32 {
     return i32(select(b & 15u, b >> 4u, (c & 1) == 0) * 17u);
 }
 
-// The samples of row `y` at the columns x - 1 to x + 2, clamped to the edge, from the two or
-// three texels that hold them.
+// The samples of row `y` at the columns x - 1 to x + 2, clamped to the edge, from the three
+// texels from the one that holds column x - 1 (the last may be one the row does not need). The
+// loads do not depend on the position, so the fragments of a quad run the same code.
 fn raster_row4(x: i32, y: i32) -> vec4<i32> {
     let last = i32(RASTER_PX) - 1;
     let c = clamp(vec4<i32>(x - 1, x, x + 1, x + 2), vec4<i32>(0), vec4<i32>(last));
     let base = c.x >> 1u;
     let t0 = raster_texel(base, y);
-    var t1 = t0;
-    var t2 = t0;
-    if ((c.w >> 1u) > base) {
-        t1 = raster_texel(base + 1, y);
-    }
-    if ((c.w >> 1u) > base + 1) {
-        t2 = raster_texel(base + 2, y);
-    }
+    let t1 = raster_texel(base + 1, y);
+    let t2 = raster_texel(base + 2, y);
     return vec4<i32>(
         raster_pick(c.x, base, t0, t1, t2),
         raster_pick(c.y, base, t0, t1, t2),
@@ -204,17 +199,14 @@ fn raster_row4(x: i32, y: i32) -> vec4<i32> {
         raster_pick(c.w, base, t0, t1, t2));
 }
 
-// The samples of row `y` at the columns x and x + 1, clamped to the edge, from the one or two
-// texels that hold them.
+// The samples of row `y` at the columns x and x + 1, clamped to the edge, from the two texels
+// from the one that holds column x.
 fn raster_row2(x: i32, y: i32) -> vec2<i32> {
     let last = i32(RASTER_PX) - 1;
     let c = clamp(vec2<i32>(x, x + 1), vec2<i32>(0), vec2<i32>(last));
     let base = c.x >> 1u;
     let t0 = raster_texel(base, y);
-    var t1 = t0;
-    if ((c.y >> 1u) > base) {
-        t1 = raster_texel(base + 1, y);
-    }
+    let t1 = raster_texel(base + 1, y);
     return vec2<i32>(raster_pick(c.x, base, t0, t1, t1), raster_pick(c.y, base, t0, t1, t1));
 }
 
@@ -226,13 +218,13 @@ fn fs_raster(in: VOut) -> @location(0) vec4<f32> {
     var cov: f32;
     var edge = 0.0;
     if ((u.flags & 2u) == 0u) {
-        // No edges: the four samples of the cell, two to four loads.
+        // No edges: the four samples of the cell, four loads.
         let lo = raster_row2(i.x, i.y);
         let hi = raster_row2(i.x, i.y + 1);
         cov = bilerp8(lo.x, lo.y, hi.x, hi.y, w);
     } else {
         // The cell and its four neighbours one sample away share the weights and a block of
-        // four by four samples without its corners: eight loads.
+        // four by four samples without its corners: ten loads.
         let r0 = raster_row4(i.x, i.y);
         let r1 = raster_row4(i.x, i.y + 1);
         let rd = raster_row2(i.x, i.y - 1);

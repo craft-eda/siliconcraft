@@ -40,28 +40,32 @@ pub const CACHE_CEILING: usize = 4 << 30;
 /// a sixteenth of it, at least [`CACHE_FLOOR`] and at most [`CACHE_CEILING`]. A machine whose
 /// memory cannot be read (`None`) gets the floor.
 ///
-/// Memory bound of one pyramid. The cache holds the compressed bytes of each blob as it arrived,
-/// and the blobs of the last plan (its tiles in every shown group, the stand-ins drawn for them
-/// and the root of every group: the kept set) also hold what the window reads of them, the
-/// vectors and labels of one decode (the pick data, never a raster sample); the cache counts
-/// both. A kept blob is never evicted; every other blob is, least recently used first, so the
-/// cache holds `max(cap, kept bytes)`. A plan is cut to a coarser level until its estimate is
-/// at most `cap / 2` (per group and level: the mean of the blobs seen, compressed bytes and pick
-/// data, else the mean of the same kind of blob, raster or vector, else a prior), and every plan
-/// checks the real bytes of the previous plan's kept blobs and cuts one more level when they
-/// exceed `cap / 2`. So, once a plan has been checked, the kept bytes are at most `cap / 2`, and
-/// the cache is at most `cap`. Between two plans only the blobs that arrived since the last one
-/// are added, and each blob of a plan is asked for once, so the transient excess is the blobs
-/// of one plan. The one exception is level 0, the floor of the cut: a tile and its root are the
-/// same blob, so the kept set there is one blob per shown group, whatever its size.
+/// Memory bound of one pyramid. The cache holds the compressed bytes of each blob as it arrived.
+/// The blobs of the last plan (its tiles in every shown group, the stand-ins drawn for them, the
+/// ancestors of its tiles up to the root of every group) are kept: they also hold what the window
+/// reads of them, the vectors and labels of one decode (the pick data, never a raster sample),
+/// and their GPU copy; the cache counts the bytes and the pick data. A kept blob is never
+/// evicted; every other blob is, least recently used first, so the cache holds
+/// `max(cap, kept bytes)`. A plan is cut to a coarser level until its estimate (its tiles and
+/// their ancestors, per group and level: the mean of the blobs seen, else the mean of the same
+/// kind of blob, raster or vector, else a prior) is at most `cap / 2` in the cache and at most
+/// `cap / 2` on the GPU, and every plan after a settled one checks the real bytes of that plan's
+/// kept blobs, in the cache and on the GPU, and cuts one more level when either exceeds
+/// `cap / 2`. So, once a plan has been checked, its kept blobs take at most `cap / 2` in the
+/// cache and `cap / 2` on the GPU. While a plan is not settled the blobs of the last settled plan
+/// stay kept too: two kept sets, at most `cap` in the cache and `cap` on the GPU. The children
+/// drawn for a tile on a zoom out are kept by the plan that draws them and counted with it, so a
+/// plan's set is not bounded by a count of tiles but by these bytes. Between two plans only the
+/// blobs that arrived since the last one are added, and each blob of a plan is asked for once,
+/// so the transient excess is the blobs of one plan. The one exception is level 0, the floor of
+/// the cut: a tile and its root are the same blob, so the kept set there is one blob per shown
+/// group, whatever its size.
 ///
 /// A decoded blob goes to the GPU with its rasters in one upload, which the core drops once the
 /// GPU has acknowledged it: the rasters are on the CPU only between the decode and that
-/// acknowledgement. The GPU holds the decoded blobs of the kept set and nothing else (a blob
-/// that leaves the kept set is freed in the same list of work), so its bytes are bounded by the
-/// kept set: at most the shown groups times twice the most tiles a view of the canvas needs at
-/// the level plus one root each, each with its instances (16 bytes a rectangle, less than its
-/// pick data) and one texture of [`sc_tiles::RASTER_BYTES`] per kind that is a raster.
+/// acknowledgement. The GPU holds the decoded blobs of the kept sets and nothing else (a blob
+/// that leaves them is freed in the same list of work); each is its instances (16 bytes a
+/// rectangle) and one texture of [`sc_tiles::RASTER_BYTES`] per kind that is a raster.
 #[must_use]
 pub fn cache_budget(installed: Option<u64>) -> usize {
     installed.map_or(CACHE_FLOOR, |b| {
@@ -193,6 +197,28 @@ pub enum Fallback {
     Nothing,
     /// No tile at any level: a hole.
     Hole,
+}
+
+/// The ancestors of `tiles` up to the root, each once, in the order of the tiles and finer first
+/// within the chain of a tile.
+fn ancestors_of(tiles: &[TileId]) -> Vec<TileId> {
+    let mut seen: HashSet<TileId> = HashSet::new();
+    let mut out = Vec::new();
+    for t in tiles {
+        let mut c = *t;
+        while c.z > 0 {
+            c = TileId {
+                z: c.z - 1,
+                x: c.x / 2,
+                y: c.y / 2,
+            };
+            if !seen.insert(c) {
+                break;
+            }
+            out.push(c);
+        }
+    }
+    out
 }
 
 /// The four children of `t`.
@@ -472,10 +498,14 @@ pub struct Pyramid {
     /// The blobs the cache never evicts and keeps decoded: those of the last plan and, while it
     /// is not sharp, those of the last sharp plan (see [`Pyramid::plan`]).
     keep: HashSet<Key>,
-    /// The blobs of the last plan alone.
-    plan_keep: HashSet<Key>,
-    /// The blobs of the last sharp plan.
+    /// The blobs of the last settled plan (sharp, or with no hole and only tiles that wait
+    /// after a failure).
     sharp_keep: HashSet<Key>,
+    /// The last plan was settled.
+    settled: bool,
+    /// The blobs of the last plan's own view: its tiles, their ancestors and the roots, without
+    /// the children it drew for a zoom out. The cut checks their real bytes.
+    view_keep: HashSet<Key>,
     /// The blobs that are decoded: they hold pick data and are on the GPU (or on their way to
     /// it). Always part of `keep`, as of the last plan.
     decoded: HashSet<Key>,
@@ -514,8 +544,9 @@ impl Pyramid {
             meta,
             cache: ByteLru::with_class(cap, |k: &Key| u64::from(k.0)),
             keep: HashSet::new(),
-            plan_keep: HashSet::new(),
             sharp_keep: HashSet::new(),
+            settled: false,
+            view_keep: HashSet::new(),
             decoded: HashSet::new(),
             reupload: HashSet::new(),
             bin_max: HashMap::new(),
@@ -788,7 +819,11 @@ impl Pyramid {
             natural - z
         };
         let root = TileId { z: 0, x: 0, y: 0 };
+        // Every ancestor of the needed tiles up to the root, finest first: they are kept and
+        // decoded too, so a pan back or a zoom out draws from a close ancestor, not the root.
+        let ancestors = ancestors_of(&tiles);
         let mut visible: HashSet<TileId> = tiles.iter().copied().collect();
+        visible.extend(ancestors.iter().copied());
         visible.insert(root);
         self.fetcher.retain_visible(&visible);
 
@@ -799,6 +834,8 @@ impl Pyramid {
         // The decodes of blobs whose bytes are cached: no request to the source.
         let mut decodes: Vec<(u64, Key, Arc<[u8]>)> = Vec::new();
         let (mut no_hole, mut sharp) = (true, true);
+        // Every tile that is not drawn from itself waits after a failure.
+        let mut waits_only_on_failures = true;
         for (group, (rank, t)) in groups
             .iter()
             .flat_map(|g| tiles.iter().enumerate().map(move |x| (*g, x)))
@@ -838,27 +875,16 @@ impl Pyramid {
             };
             if fb != Fallback::Own && fb != Fallback::Nothing {
                 sharp = false;
+                if !self.backing_off((group, *t), now) {
+                    waits_only_on_failures = false;
+                }
             }
-            let mut ask = |prio: u64, key: Key, this: &Self| {
-                if this.fetcher.pending(key) || this.backing_off(key, now) {
-                    return;
-                }
-                match this.slot(key) {
-                    Slot::Missing => asks.push((prio, key)),
-                    Slot::Cached => {
-                        if let Some(b) = this.cached_bytes(key) {
-                            decodes.push((prio, key, b));
-                        }
-                    }
-                    Slot::Empty | Slot::Loaded => {}
-                }
-            };
             if fb == Fallback::Hole && kids.is_none() {
                 no_hole = false;
-                ask(0, (group, root), self);
+                self.ask(0, (group, root), now, &mut asks, &mut decodes);
             }
             if fb != Fallback::Own && fb != Fallback::Nothing {
-                ask(1 + rank as u64, (group, *t), self);
+                self.ask(1 + rank as u64, (group, *t), now, &mut asks, &mut decodes);
             }
             // (source, area): the tile or its ancestor over the tile, or each child over itself.
             let parts: Vec<(TileId, TileId)> = match (&kids, source) {
@@ -890,21 +916,50 @@ impl Pyramid {
         // under a coarser one.
         draws.sort_by_key(|d| (group_rank(d.group), d.source.z));
         // What this frame uses stays in the cache until a later plan says otherwise.
-        let mut keep: HashSet<Key> = draws.iter().map(|d| (d.group, d.source)).collect();
+        let mut view_keep: HashSet<Key> = HashSet::new();
         for g in groups {
-            keep.insert((*g, root));
-            keep.extend(tiles.iter().map(|t| (*g, *t)));
+            view_keep.insert((*g, root));
+            view_keep.extend(tiles.iter().map(|t| (*g, *t)));
+            // The ancestors come after the needed tiles, the finer first.
+            for a in &ancestors {
+                view_keep.insert((*g, *a));
+                let prio = 1 + tiles.len() as u64 + u64::from(z - a.z);
+                self.ask(prio, (*g, *a), now, &mut asks, &mut decodes);
+            }
         }
-        // Until the view is sharp the blobs of the last sharp plan stay kept and decoded, so a
-        // zoom or a pan draws them (as ancestors or children) instead of falling back to the
-        // root while the new tiles are decoded: at most the kept sets of two plans at once.
-        self.plan_keep.clone_from(&keep);
-        if sharp {
+        let mut keep = view_keep.clone();
+        keep.extend(draws.iter().map(|d| (d.group, d.source)));
+        self.view_keep = view_keep;
+        // A plan keeps what it draws (the stand-ins of a zoom: ancestors, or children by the
+        // rule above) and the ancestors of its tiles. Until the view is settled the blobs of the
+        // last settled plan stay kept and decoded too, so a return to that view before the new
+        // one is sharp draws it from itself: at most the kept sets of two plans at once. A view
+        // that cannot get sharper (its other tiles wait after a failure) settles too, so an old
+        // set is not held for good.
+        self.settled = sharp || (no_hole && waits_only_on_failures);
+        if self.settled {
             self.sharp_keep.clone_from(&keep);
         } else {
             keep.extend(self.sharp_keep.iter().copied());
         }
         self.keep = keep;
+        // A kept blob whose GPU copy went with a clear is decoded again until its upload is in;
+        // its decode may have been dropped from the queue since.
+        let mut again: Vec<Key> = self
+            .reupload
+            .iter()
+            .filter(|k| self.keep.contains(k))
+            .copied()
+            .collect();
+        again.sort_unstable_by_key(|k| (k.1.z, k.1.x, k.1.y, k.0));
+        for k in again {
+            if self.fetcher.pending(k) || self.backing_off(k, now) {
+                continue;
+            }
+            if let Some(Entry::Blob { bytes, .. }) = self.cache.peek(&k) {
+                decodes.push((u64::from(k.1.z), k, Arc::clone(bytes)));
+            }
+        }
         self.last_needed.clone_from(&tiles);
         // A decoded blob that left the kept set gives up its pick data and its GPU copy; this
         // walks the decoded set, which is at most the last kept set.
@@ -933,6 +988,31 @@ impl Pyramid {
             sharp,
             reduced,
             px_per_dbu: pxd,
+        }
+    }
+
+    /// Queues what `key` needs to be decoded: a request to the source when it is missing, a
+    /// decode of its cached bytes when it is not decoded; nothing while it is asked for or
+    /// waits after a failure.
+    fn ask(
+        &self,
+        prio: u64,
+        key: Key,
+        now: f64,
+        asks: &mut Vec<(u64, Key)>,
+        decodes: &mut Vec<(u64, Key, Arc<[u8]>)>,
+    ) {
+        if self.fetcher.pending(key) || self.backing_off(key, now) {
+            return;
+        }
+        match self.slot(key) {
+            Slot::Missing => asks.push((prio, key)),
+            Slot::Cached => {
+                if let Some(b) = self.cached_bytes(key) {
+                    decodes.push((prio, key, b));
+                }
+            }
+            Slot::Empty | Slot::Loaded => {}
         }
     }
 
@@ -969,18 +1049,19 @@ impl Pyramid {
         }
     }
 
-    /// Bytes of the blobs of the last plan (without the blobs it keeps from the last sharp one)
-    /// that are in the cache.
+    /// Bytes of the blobs of the last plan's own view (without the children it drew for a zoom
+    /// out and the blobs it keeps from the last settled plan) that are in the cache.
     fn kept_bytes(&self) -> usize {
-        self.plan_keep
+        self.view_keep
             .iter()
             .filter_map(|k| self.cache.bytes_of(k))
             .sum()
     }
 
-    /// The GPU bytes of the decoded blobs of the last plan (the others have no GPU copy).
+    /// The GPU bytes of the decoded blobs of the last plan's own view (the others have no GPU
+    /// copy).
     fn kept_gpu_bytes(&self) -> usize {
-        self.plan_keep
+        self.view_keep
             .iter()
             .filter_map(|k| match self.cache.peek(k) {
                 Some(Entry::Blob { pick: Some(l), .. }) => Some(gpu_bytes(l)),
@@ -1011,14 +1092,22 @@ impl Pyramid {
         };
         // The larger of the bytes in the cache and the bytes on the GPU of a plan at a level: the
         // cut keeps both under half of the cap.
+        // A plan at `z` keeps the tiles of the view at `z` and their ancestors: at each level
+        // above at most the tiles a view covers there.
         let cost = |z: u8| -> usize {
-            let per_tile = groups
-                .iter()
-                .map(|g| self.blob_estimate(world, *g, z))
-                .fold((0usize, 0usize), |a, s| {
-                    (a.0.saturating_add(s.bytes), a.1.saturating_add(s.gpu))
-                });
-            tiles_at(z).saturating_mul(per_tile.0.max(per_tile.1))
+            let mut sum = (0usize, 0usize);
+            for a in 0..=z {
+                let per_tile = groups
+                    .iter()
+                    .map(|g| self.blob_estimate(world, *g, a))
+                    .fold((0usize, 0usize), |a, s| {
+                        (a.0.saturating_add(s.bytes), a.1.saturating_add(s.gpu))
+                    });
+                let n = tiles_at(a);
+                sum.0 = sum.0.saturating_add(n.saturating_mul(per_tile.0));
+                sum.1 = sum.1.saturating_add(n.saturating_mul(per_tile.1));
+            }
+            sum.0.max(sum.1)
         };
         let prev = self.cut.filter(|c| c.natural == natural);
         let mut max = prev.map_or(natural, |c| c.max);
