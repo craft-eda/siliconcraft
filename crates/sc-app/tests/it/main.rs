@@ -16,6 +16,7 @@ mod live;
 mod macro_place;
 mod nested_params;
 mod opt_buffer;
+mod opt_buffer_trees;
 mod opt_edit;
 mod opt_place_changed;
 mod opt_repair;

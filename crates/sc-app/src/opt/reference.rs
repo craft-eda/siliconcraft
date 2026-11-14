@@ -426,6 +426,7 @@ fn real_side(
             overlay_out: Some(&mut end),
             overlay_in: overlay,
             legalize_changed: false,
+            trees_only: false,
         },
     )?;
     let secs = now() - started;

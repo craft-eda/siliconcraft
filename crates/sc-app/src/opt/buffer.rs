@@ -52,6 +52,7 @@ use sc_timing::stage::StageWire;
 pub(super) fn add(reg: &mut Registry) {
     reg.add(Box::new(BufferCmd));
     reg.add(Box::new(RepairDesignCmd));
+    reg.add(Box::new(BufferTreesCmd));
 }
 
 /// The parameters of `opt.buffer`. The knobs `opt`, `opt.buffer`, `synth.wire` and
@@ -348,8 +349,136 @@ params = {}
                 overlay_out: None,
                 overlay_in: None,
                 legalize_changed: p.legalize_changed,
+                trees_only: false,
             },
         )
+    }
+}
+
+/// The parameters of `opt.buffer_trees`. None: the knobs `opt`, `opt.buffer`, `timing` and
+/// `timing.hfn` steer it.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BufferTreesParams {}
+
+struct BufferTreesCmd;
+
+impl Command<Ctx> for BufferTreesCmd {
+    type Params = BufferTreesParams;
+    type Output = BufferOut;
+
+    fn meta(&self) -> CommandMeta {
+        CommandMeta::new(
+            "opt.buffer_trees",
+            "Buffer trees for high-fanout nets on the committed placement, and nothing else",
+            CommandKind::Mutation,
+            Stability::Experimental,
+            &[
+                "opt",
+                "opt.buffer",
+                "synth",
+                "map",
+                "timing",
+                "wire",
+                "kernel.backend.sta",
+            ],
+            &[],
+        )
+        .with_description(
+            "The tree step of `opt.buffer` on the committed placement. It needs a placed, uniquified design and constraints (`OPT0071` for a cell with no place). It runs no trial placement, no repair round, no recovery and resizes no cell: it builds a tree for each net at `timing.hfn.threshold` terminals, as `opt.buffer` does, from the positions of the committed placement, commits all trees in one transaction in net ID order after the independent check of the edit (`OPT0004`), and places each new buffer at the place its tree gave it, inside the box of the pins of its net. The new cells are not on sites; a later `place.legalize` makes them legal. The timer uses the Steiner wire model of `timing.wire = steiner` with the wire RC of the knobs, and reads the delays and slews from the Liberty tables, as `opt.buffer` does.\n\n\
+            Trees of buffers that a design-rule step inserted before (marked `Repair` in the database) are taken out first where a net they drive violates a design rule (`OPT0039`, `OPT0040`), so a second run builds instead of stacking. The output lists the nets selected, the nets that got a tree, the buffers by cell and their area, and the design-rule counts before the trees (`drc_before`); `repair`, `recovery`, `drc_trees` and `drc_after` are empty. `opt.buffer.topology` is not read (`OPT0042` when it is set). `opt.buffer.mode = drc` builds no tree (`OPT0014`), so the command then changes nothing. The result is the same at any thread count. A failed run leaves the design as it was.",
+        )
+        .with_examples(const { &[Example::flow(
+            "Build the buffer trees of a small placed design",
+            r#"[knobs]
+"timing.hfn.threshold" = 2
+
+[[step]]
+path = "load"
+command = "lib.load"
+params = { corner = "tt", sclib = ["out/help/hd.sclib"] }
+
+[[step]]
+path = "netlist"
+command = "io.read_verilog"
+params = { files = ["crates/sc-io/testdata/verilog/sky130_flat.v"] }
+
+[[step]]
+path = "constraints"
+command = "io.read_sdc"
+params = { files = ["crates/sc-app/help/data/flat.sdc"] }
+
+[[step]]
+path = "floorplan"
+command = "floorplan.init"
+params = { utilisation = 0.5, aspect_ratio = 1.0, core_margin_um = 2.0, site = "unithd", io_layers_horizontal = ["met3"], io_layers_vertical = ["met2"] }
+
+[[step]]
+path = "global"
+command = "place.global"
+params = { init = "center" }
+
+[[step]]
+path = "trees"
+command = "opt.buffer_trees"
+params = {}
+"#,
+        )] })
+        .with_see_also(&["opt.buffer", "opt.repair_design", "opt.remove_buffers", "place.legalize"])
+        .with_diagnostics(&[
+            "OPT0001", "OPT0002", "OPT0003", "OPT0004", "OPT0005", "OPT0010", "OPT0011", "OPT0012",
+            "OPT0013", "OPT0014", "OPT0016", "OPT0017", "OPT0018", "OPT0021", "OPT0022", "OPT0023",
+            "OPT0024", "OPT0028", "OPT0031", "OPT0032", "OPT0039", "OPT0040", "OPT0042", "OPT0071",
+            "TIM0419", "KRN0002", "KRN0003",
+        ])
+        .with_phases(&["build", "verify", "commit"])
+        .with_optional_phases(&["timing", "classify", "trees"])
+        .with_progress(&[("trees", "nets")])
+        .with_cancellable(true)
+        .with_undoable(true)
+        .with_facts(
+            &[Fact::Library, Fact::Netlist, Fact::Constraints, Fact::Placed],
+            &[],
+            &[Fact::Legal, Fact::Parasitics, Fact::GlobalRouted],
+        )
+    }
+
+    fn run(&self, ctx: &mut Ctx, _p: BufferTreesParams) -> Result<BufferOut, Diagnostic> {
+        require_committed(&ctx.db.snapshot().design)?;
+        run_inner(
+            ctx,
+            false,
+            true,
+            None,
+            &mut Extra {
+                repair: false,
+                overlay_out: None,
+                overlay_in: None,
+                legalize_changed: false,
+                trees_only: true,
+            },
+        )
+    }
+}
+
+/// `OPT0071` unless every cell of the design has a place. Serial, one pass over the instance
+/// table.
+fn require_committed(d: &sc_db::Design) -> Result<(), Diagnostic> {
+    use sc_core::names::NameLookup as _;
+    let bad = (0..d.insts.len()).find(|&i| {
+        *d.insts.alive.get(i)
+            && matches!(d.insts.master.get(i), sc_db::MasterRef::LibCell(_))
+            && *d.insts.status.get(i) == sc_db::PlaceStatus::Unplaced
+    });
+    match bad {
+        None => Ok(()),
+        Some(i) => Err(Diagnostic::new(
+            sc_opt::codes::NO_COMMITTED_PLACEMENT,
+            format!(
+                "`opt.buffer_trees` builds trees on the committed placement, but the cell `{}` has no place",
+                d.name(*d.insts.name.get(i))
+            ),
+        )),
     }
 }
 
@@ -421,6 +550,8 @@ pub(super) struct Extra<'a> {
     pub overlay_in: Option<sc_db::PlacementOverlay>,
     /// `legalize_changed` of `opt.repair_design`: the changed cells go on free sites at the end.
     pub legalize_changed: bool,
+    /// The entry is `opt.buffer_trees`: only the name in the notes of the command changes.
+    pub trees_only: bool,
 }
 
 /// The command with the options of [`Extra`].
@@ -477,6 +608,7 @@ fn run(
             overlay_out: None,
             overlay_in: None,
             legalize_changed: false,
+            trees_only: false,
         },
     )
 }
@@ -528,8 +660,13 @@ fn run_inner(
         ctx.env.emit(Diagnostic::new(
             sc_opt::codes::TOPOLOGY_UNUSED,
             format!(
-                "`opt.repair_design` works on the committed placement and does not read \
+                "`{}` works on the committed placement and does not read \
                  `opt.buffer.topology = {}`",
+                if ex.trees_only {
+                    "opt.buffer_trees"
+                } else {
+                    "opt.repair_design"
+                },
                 bk.topology
             ),
         ));
@@ -815,6 +952,17 @@ impl TreeIn<'_> {
     }
 }
 
+/// The flat nets that get a tree, in net order: those with at least `timing.hfn.threshold` load
+/// terminals. The one place that decides which nets are asked for a tree; the classification
+/// that follows (`Source::classify`) only leaves out nets that cannot take one. Serial and linear
+/// in the nets of the design, a scan of one count per net.
+fn select_nets(tm: Ready<'_>, hk: &HfnKnobs) -> Vec<u32> {
+    let threshold = usize::try_from(hk.threshold).unwrap_or(usize::MAX);
+    (0..tm.net_count())
+        .filter(|&n| tm.net_sinks(n) >= threshold)
+        .collect()
+}
+
 /// The trees of the nets at the threshold, committed in one transaction. Returns whether
 /// anything was committed.
 #[allow(clippy::too_many_lines, reason = "the steps of the command in order")]
@@ -879,12 +1027,8 @@ fn trees(
     };
     let ix = tm.drc_index();
     let classify = ctx.env.live.phase("classify");
-    let threshold = usize::try_from(hk.threshold).unwrap_or(usize::MAX);
     let mut jobs: Vec<NetJob> = Vec::new();
-    for n in 0..tm.net_count() {
-        if tm.net_sinks(n) < threshold {
-            continue;
-        }
+    for n in select_nets(tm, hk) {
         out.nets_selected += 1;
         match source.classify(&ix, n) {
             Ok(j) => jobs.push(j),

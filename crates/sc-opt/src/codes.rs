@@ -76,6 +76,8 @@ pub const TRIAL_DEF_LOGICAL: Code = Code::error("OPT0036");
 pub const TRIAL_DEF_PLACED: Code = Code::error("OPT0037");
 /// A cell of the trial placement file has no trial place.
 pub const TRIAL_DEF_UNPLACED: Code = Code::error("OPT0038");
+/// `opt.buffer_trees` on a design with a cell that has no place.
+pub const NO_COMMITTED_PLACEMENT: Code = Code::error("OPT0071");
 /// Trees of inserted buffers that the removal keeps, by reason.
 pub const KEPT_TREES: Code = Code::note("OPT0039");
 /// The independent check of a removal failed.
@@ -354,6 +356,11 @@ pub const CODES: &[CodeInfo] = &[
         explanation: "A cell of the flat design that the trial placement file of `opt.buffer` (`def_out`) writes has no place in the trial placement. The message names the cell. The command takes its changes back. Severity: error.",
     },
     CodeInfo {
+        code: NO_COMMITTED_PLACEMENT,
+        summary: "buffer trees on a design without a committed placement",
+        explanation: "`opt.buffer_trees` builds trees from the positions of the committed placement and the design has a cell with no place (status unplaced). The message names the first one. The command does nothing; run a global placement first. Severity: error.",
+    },
+    CodeInfo {
         code: KEPT_TREES,
         summary: "inserted buffer trees kept",
         explanation: "A removal of inserted buffers (`opt.remove_buffers`, and `opt.buffer` and `opt.repair_design` before they build trees again) keeps a tree of them as it is: a buffer of the tree is no buffer by function or has a connected pin besides its input and output, a net it drives carries a port, routing or a constant, or has a pin that drives or is bidirectional, a buffer of the tree is fixed, or the buffers drive each other in a loop. One note per reason gives the count of trees and names the first. Severity: note.",
@@ -540,6 +547,6 @@ mod tests {
             assert!(c.explanation.ends_with(&want), "{name}");
             assert_eq!(c.explanation.matches("Severity:").count(), 1, "{name}");
         }
-        assert_eq!(CODES.len(), 68);
+        assert_eq!(CODES.len(), 69);
     }
 }
