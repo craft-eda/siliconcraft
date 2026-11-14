@@ -24,14 +24,9 @@
 //! `cone.rs`). All of it is built for one module and dropped with it, so a thread holds the
 //! module it works on. Modules run in parallel (`sc_kernel::try_map`) and the results come in
 //! module order. The part that is serial is one module's own fixpoint. Under `hier.mode = flat`
-//! the body is one module, so this serial part is the whole design and grows with it: measured
-//! on `snitch_cluster.minimal` (220,669 register bits, 2.98 M nodes) the step `sweep_flat` takes
-//! 38.6 s CPU on one thread (40.7 s wall, 2,695 MiB), with the proofs already parallel. It is
-//! kept serial for now because the event order is simple and the result is the same at any
-//! thread count. Splitting it would take independent register groups: the connected components
-//! of the register dependency graph (a register depends on the registers and inputs in the
-//! cone of its next state); each component runs its own fixpoint as one task, and the
-//! components share nothing but constants at their inputs. Not built.
+//! the body is one module, so this part is as large as the design; it is a small share of the
+//! step (the phase split is on the page `unread-registers`). Independent register groups, the
+//! connected components of the register dependency graph, could each run it as one task.
 
 use std::collections::VecDeque;
 

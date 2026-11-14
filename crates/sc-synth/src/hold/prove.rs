@@ -442,7 +442,7 @@ impl<'a> Prover<'a> {
                 items: &results,
                 deps: &deps,
             });
-            for r in self.round(&set, &mods, job, reuse)? {
+            for r in self.round(&set, &mods, job, reuse.as_ref())? {
                 proof.queries = proof.queries.saturating_add(r.queries);
                 results[r.module.raw() as usize] = r.items;
                 deps[r.module.raw() as usize] = r.deps;
@@ -566,13 +566,13 @@ impl<'a> Prover<'a> {
         set: &ProofSet,
         mods: &[BModuleId],
         job: &Job,
-        reuse: Option<Reuse<'_>>,
+        reuse: Option<&Reuse<'_>>,
     ) -> Result<Vec<ModuleVerdicts>, Diagnostic> {
         let view = View::new(set, self.slots());
-        let old_view = reuse.as_ref().map(|r| View::new(r.old, self.slots()));
+        let old_view = reuse.map(|r| View::new(r.old, self.slots()));
         let out = try_map(mods, |_, &m| {
             let child = job.child(None);
-            let again = reuse.as_ref().zip(old_view.as_ref());
+            let again = reuse.zip(old_view.as_ref());
             let mut r = self.check_module(&view, m, &child, again)?;
             r.work = child.progress().done;
             Ok(r)
@@ -745,7 +745,13 @@ impl<'a> Prover<'a> {
         // The queries are independent (a fresh scratch circuit and solver each), so they run in
         // parallel even when the module is the whole flat design; each has a child job and the
         // work is charged to `job` in query order afterwards, so the verdicts and the work do
-        // not depend on the thread count. Memory: threads times one cone plus a solver.
+        // not depend on the thread count. Memory: a query holds one cone and one solver, and a
+        // query task never waits, so at most one of each per thread. A module task holds its
+        // substitution, its asks and its verdicts with their dependencies, which are sized by
+        // the claims of that module; a thread that waits for its queries may take another
+        // module task, so the module tasks in flight are not bounded by the thread count: in
+        // the worst case every module holds its tables at once, and the sum is bounded by the
+        // claims of the design (a node and a few dependency nodes a claim).
         let mut deps: BTreeMap<Key, Vec<NodeId>> = BTreeMap::new();
         let mut todo: Vec<&(Key, Goal)> = Vec::new();
         for a in &asks {

@@ -62,16 +62,21 @@ pub fn substitute(
         .iter()
         .map(|&(_, n, v)| (Lit::new(n, false), if v { Lit::TRUE } else { Lit::FALSE }))
         .collect();
+    let span = tracing::info_span!("phase", name = "replace_uses").entered();
     if !pairs.is_empty() {
         ir.replace_uses_many(&pairs)?;
     }
+    drop(span);
+    let span = tracing::info_span!("phase", name = "copy").entered();
     let before = ir.clone();
+    drop(span);
     let modules: Vec<BModuleId> = claims
         .iter()
         .map(|c| c.0)
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect();
+    let _span = tracing::info_span!("phase", name = "propagate").entered();
     let tied = propagate_port_constants_in(ir, tops, kept, &modules)?;
     Ok((before, tied))
 }
@@ -178,8 +183,13 @@ pub(crate) fn substitute_checked(
     job: &Job,
 ) -> Result<Propagated, Vec<Diagnostic>> {
     let (subst, tied) = substitute(ir, claims, tops, kept).map_err(|d| vec![d])?;
+    let span = tracing::info_span!("phase", name = "premises").entered();
     tied.verify_premises(ir, tops, kept).map_err(|d| vec![d])?;
+    drop(span);
+    let span = tracing::info_span!("phase", name = "reference").entered();
     let reference = tied.reference_from(subst).map_err(|d| vec![d])?;
+    drop(span);
+    let _span = tracing::info_span!("phase", name = "check_propagation").entered();
     check_propagation(&reference, ir, &tied, opts, job)?;
     Ok(tied)
 }
@@ -326,8 +336,13 @@ impl Refinement<BitSubject> for HoldRefinement {
         let mut expect = before.ir.clone();
         if !claims.is_empty() {
             let (subst, tied) = substitute(&mut expect, &claims, tops, kept)?;
+            let span = tracing::info_span!("phase", name = "premises").entered();
             tied.verify_premises(&expect, tops, kept)?;
+            drop(span);
+            let span = tracing::info_span!("phase", name = "reference").entered();
             let reference = tied.reference_from(subst)?;
+            drop(span);
+            let _span = tracing::info_span!("phase", name = "check_propagation").entered();
             if let Err(diags) = check_propagation(&reference, &expect, &tied, &self.opts, &env.job)
             {
                 return Err(diags.into_iter().next().unwrap_or_else(|| {
@@ -335,6 +350,7 @@ impl Refinement<BitSubject> for HoldRefinement {
                 }));
             }
         }
+        let _compare = tracing::info_span!("phase", name = "content_eq").entered();
         if !expect.content_eq(&after.ir) {
             return fail(
                 "the result is not the input with the proven registers replaced by their constants followed by the constant propagation"
