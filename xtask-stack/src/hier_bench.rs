@@ -22,7 +22,6 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -131,14 +130,13 @@ fn status_kib(pid: u32, key: &str) -> u64 {
 /// Runs `f` while a thread samples the threads of `pid` every `every`: the wall time, the CPU
 /// time of `pid` and the share of samples with at most one thread busy.
 fn timed<R>(pid: u32, every: Duration, f: impl FnOnce() -> Result<R>) -> Result<(Step, R)> {
-    let done = Arc::new(AtomicBool::new(false));
-    let d2 = Arc::clone(&done);
-    let sampler = std::thread::spawn(move || {
+    let done = AtomicBool::new(false);
+    let sample = || {
         let (mut one, mut n) = (0u32, 0u32);
         let mut prev = task_cpu(pid);
         #[allow(clippy::disallowed_methods, reason = "a measured wall time")]
         let mut last = Instant::now();
-        while !d2.load(Ordering::SeqCst) {
+        while !done.load(Ordering::SeqCst) {
             std::thread::sleep(every);
             let cur = task_cpu(pid);
             #[allow(clippy::disallowed_methods, reason = "a measured wall time")]
@@ -160,23 +158,30 @@ fn timed<R>(pid: u32, every: Duration, f: impl FnOnce() -> Result<R>) -> Result<
         } else {
             f64::from(one) / f64::from(n)
         }
-    });
-    let c0: u64 = task_cpu(pid).values().sum();
-    #[allow(clippy::disallowed_methods, reason = "a measured wall time")]
-    let t0 = Instant::now();
-    let r = f();
-    let wall = t0.elapsed().as_secs_f64();
-    done.store(true, Ordering::SeqCst);
-    let one = sampler.join().unwrap_or(1.0);
-    let c1: u64 = task_cpu(pid).values().sum();
-    Ok((
-        Step {
-            wall,
-            cpu: c1.saturating_sub(c0) as f64 / 1e9,
-            one,
-        },
-        r?,
-    ))
+    };
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "one sampler thread of a measurement, joined before its number is read"
+    )]
+    std::thread::scope(|s| {
+        let sampler = s.spawn(sample);
+        let c0: u64 = task_cpu(pid).values().sum();
+        #[allow(clippy::disallowed_methods, reason = "a measured wall time")]
+        let t0 = Instant::now();
+        let r = f();
+        let wall = t0.elapsed().as_secs_f64();
+        done.store(true, Ordering::SeqCst);
+        let one = sampler.join().unwrap_or(1.0);
+        let c1: u64 = task_cpu(pid).values().sum();
+        Ok((
+            Step {
+                wall,
+                cpu: c1.saturating_sub(c0) as f64 / 1e9,
+                one,
+            },
+            r?,
+        ))
+    })
 }
 
 /// A running `sc serve`.
