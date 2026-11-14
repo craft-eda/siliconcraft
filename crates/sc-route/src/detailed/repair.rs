@@ -2322,7 +2322,7 @@ pub(super) fn run_queue(
     else {
         return (none, 0, false, 0, 0, ClipStat::default());
     };
-    let before = local.check_region(area);
+    let before = local.check_local(area);
     let equal_ok = phase.ties;
     // Edits add index items that every query reads one by one: the index is built again once
     // they are a fraction of the built ones.
@@ -2410,7 +2410,7 @@ pub(super) fn run_queue(
         if !compact(&mut local) {
             return (none, 0, false, 0, 0, ClipStat::default());
         }
-        viol = local.check_region(area);
+        viol = local.check_local(area);
     }
     let mut queued = vec![false; members.len()];
     for &i in &order {
@@ -2442,7 +2442,7 @@ pub(super) fn run_queue(
     let mut sweep_left = queue.len();
     while let Some(i) = queue.pop_front() {
         if sweep_left == 0 && first.is_none() {
-            first = Some(local.check_region(area).len());
+            first = Some(local.check_local(area).len());
         }
         sweep_left = sweep_left.saturating_sub(1);
         queued[i] = false;
@@ -2546,7 +2546,7 @@ pub(super) fn run_queue(
                             ClipStat::default(),
                         );
                     }
-                    viol = local.check_region(area);
+                    viol = local.check_local(area);
                     if keep && present.iter().all(|&b| b) {
                         best.offer(viol.len(), || {
                             (current.clone(), access.clone(), changed.clone())
@@ -2713,7 +2713,7 @@ pub(super) fn run_queue(
                 phase,
                 members,
                 &tries,
-                first.unwrap_or_else(|| local.check_region(area).len()),
+                first.unwrap_or_else(|| local.check_local(area).len()),
             );
             return (none, searches, true, failed, most(&tries), stat);
         };
@@ -2743,9 +2743,9 @@ pub(super) fn run_queue(
         phase,
         members,
         &tries,
-        first.unwrap_or_else(|| local.check_region(area).len()),
+        first.unwrap_or_else(|| local.check_local(area).len()),
     );
-    if !written_back(local.check_region(area).len(), before.len(), equal_ok) {
+    if !written_back(local.check_local(area).len(), before.len(), equal_ok) {
         return (none, searches, true, failed, most(&tries), stat);
     }
     let out: Vec<Routed> = current
@@ -5714,7 +5714,14 @@ mod queue_tests {
             l("v1", LayerKind::Cut, None),
             l("m2", LayerKind::Routing, Some(Direction::Vertical)),
         ];
-        Tech::new(&layers, &vec![LayerRules::default(); 3], 1000, 1).0
+        let mut rules = vec![LayerRules::default(); 3];
+        rules[0]
+            .min_enclosed_area
+            .push(sc_db::library::MinEnclosedArea {
+                area_um2: 0.04,
+                width: None,
+            });
+        Tech::new(&layers, &rules, 1000, 1).0
     }
 
     fn input(nets: Vec<DetailedNet>) -> DetailedInput {
@@ -6211,6 +6218,34 @@ mod queue_tests {
         assert_eq!(c.after[2], (specs[2].wires.clone(), specs[2].vias.clone()));
         let s = c.out.5;
         assert_eq!((s.empty, s.searched, s.named), (1, 2, 1), "{s:?}");
+    }
+
+    #[test]
+    fn a_net_with_a_hole_whose_polygon_is_anchored_outside_the_clip_is_counted_and_rerouted() {
+        // A loop of the net's own wire encloses a hole of 100 by 100 (under the minimum enclosed
+        // area); the polygon is anchored at its lower left corner, outside the counted area.
+        let spec = Spec {
+            net: 1,
+            terms: vec![t(900, 500, 0), t(1100, 700, 0)],
+            wires: vec![
+                h(0, 900, 1100, 500),
+                h(0, 900, 1100, 700),
+                v(0, 900, 500, 700),
+                v(0, 1100, 500, 700),
+            ],
+            vias: Vec::new(),
+            blind: false,
+        };
+        let o = options();
+        let phase = Phase {
+            ties: false,
+            ..Phase::clash(&o)
+        };
+        let area = rect(900, 500, 4000, 1200);
+        let c = clip_empty(&[spec], &[], &phase, area, &[true]);
+        assert_eq!(c.before, 1, "the hole is counted where it lies");
+        assert_eq!(c.now, 0, "the reroute clears it");
+        assert!(c.out.0[0].is_some(), "the net was routed again");
     }
 
     /// Whether any wire of net `n` of `c` after the clip meets `r`.

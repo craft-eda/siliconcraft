@@ -124,6 +124,25 @@ impl Engine {
     /// shapes on a few layers changes the violations on those layers only.
     #[must_use]
     pub fn check_layers(&self, region: Rect, keep: impl Fn(u16) -> bool) -> Vec<Violation> {
+        self.check_layers_as(region, false, keep)
+    }
+
+    /// [`Engine::check_region`] for a local engine, which holds whole polygons: the shape rules
+    /// (width, area, enclosed area, step, grid) of every polygon that meets the region count
+    /// where the violation lies, not where the anchor of the polygon does. A polygon that
+    /// reaches far beyond the region (a net with many pins) has its anchor outside it, and a
+    /// hole or a narrow part inside would not be counted at all.
+    #[must_use]
+    pub fn check_local(&self, region: Rect) -> Vec<Violation> {
+        self.check_layers_as(region, true, |_| true)
+    }
+
+    fn check_layers_as(
+        &self,
+        region: Rect,
+        local: bool,
+        keep: impl Fn(u16) -> bool,
+    ) -> Vec<Violation> {
         let mut out = Vec::new();
         for (l, t) in self.tech.layers.iter().enumerate() {
             let Ok(layer) = u16::try_from(l) else { break };
@@ -131,7 +150,7 @@ impl Engine {
                 continue;
             }
             match t.kind {
-                LayerKind::Routing => self.check_metal(layer, region, &mut out),
+                LayerKind::Routing => self.check_metal(layer, region, local, &mut out),
                 LayerKind::Cut => self.check_cut(layer, region, &mut out),
                 _ => {}
             }
@@ -179,7 +198,7 @@ impl Engine {
         }
     }
 
-    fn check_metal(&self, layer: u16, region: Rect, out: &mut Vec<Violation>) {
+    fn check_metal(&self, layer: u16, region: Rect, local: bool, out: &mut Vec<Violation>) {
         let l = layer as usize;
         let halo = i64::from(self.tech.halo(l));
         let q = grow(region, halo + 1);
@@ -200,7 +219,18 @@ impl Engine {
         polys.dedup();
         for p in polys {
             let poly = &self.polys[p as usize];
-            if owns(region, poly.anchor) {
+            if local {
+                let from = out.len();
+                self.shape_rules(poly, out);
+                let mut i = from;
+                while i < out.len() {
+                    if owns(region, out[i].rect.lo) {
+                        i += 1;
+                    } else {
+                        out.swap_remove(i);
+                    }
+                }
+            } else if owns(region, poly.anchor) {
                 self.shape_rules(poly, out);
             }
         }

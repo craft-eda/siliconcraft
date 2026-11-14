@@ -7,7 +7,7 @@ use sc_db::library::{
     RangeThen, RectOnly, Spacing, SpacingRule, SpacingTable,
 };
 use sc_drc::shape::rect;
-use sc_drc::{Class, Owner, Rule, Scope, Shape};
+use sc_drc::{Class, Engine, Owner, Rule, Scope, Shape};
 
 use crate::common::{check, check_in, tech, wire};
 
@@ -425,6 +425,35 @@ fn a_small_hole_breaks_the_minimum_enclosed_area() {
     // Exactly the area is enough.
     assert_eq!(check(&t, &ring(200)), []);
     assert_eq!(check(&t, &ring(300)), []);
+}
+
+#[test]
+fn a_local_check_counts_a_hole_where_it_lies_and_not_where_the_polygon_is_anchored() {
+    let t = tech(0, |r| {
+        r[0].min_enclosed_area.push(MinEnclosedArea {
+            area_um2: 0.04,
+            width: None,
+        });
+    });
+    // A ring whose anchor is its lower left corner, and a window over the hole only.
+    let ring = [
+        wire(M1, 1, 0, 0, 300, 100),
+        wire(M1, 1, 0, 200, 300, 300),
+        wire(M1, 1, 0, 0, 100, 300),
+        wire(M1, 1, 200, 0, 300, 300),
+    ];
+    let (e, _) = Engine::build(t, ring.to_vec(), Scope::Routed).unwrap();
+    let window = rect(50, 50, 250, 250);
+    // The region check owns the hole at the anchor of the polygon, outside the window.
+    assert_eq!(e.check_region(window), []);
+    let got: Vec<_> = e
+        .check_local(window)
+        .into_iter()
+        .map(|v| (v.rule, v.rect))
+        .collect();
+    assert_eq!(got, [(Rule::MinEnclosedArea, rect(100, 100, 200, 200))]);
+    // A window that does not hold the hole does not count it.
+    assert_eq!(e.check_local(rect(250, 250, 400, 400)), []);
 }
 
 #[test]
