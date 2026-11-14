@@ -829,3 +829,80 @@ fn a_hierarchy_selected_in_the_tree_keeps_the_hue_of_its_cells_on_the_canvas() {
         "an uncoloured selected cell keeps the cell colour {cell_colour:?}: {at:?}"
     );
 }
+
+/// The end-to-end test of a raster level: a design of 25 201 cells (so level 0 of the hierarchy
+/// layer is a raster) is coloured by depth and `blk` selected through `Hier`; the tile of
+/// `sc_app::hier::tile` comes from the served view as bytes, goes through the fetch and the decode
+/// of the core and is drawn. The tile holds bins, the bins over `blk` are drawn in its hue at full
+/// strength (not the selection colour) and those over `rest` in its hue, dimmed.
+#[test]
+fn a_served_raster_tile_draws_the_selected_bins_in_their_hue_and_dims_the_rest() {
+    let Some((device, queue)) = device_or_skip() else {
+        return;
+    };
+    let (mut c, _dir, _running) = crate::timing::tests::connected_with(|d: &std::path::Path| {
+        sc_server::testing::write_hier_checkpoint_with(d, 12_600)
+    });
+    settle(&mut c, "the top", |c| c.hier.top.is_some());
+    assert!(c.hier.colour_depth_from("1"));
+    settle(&mut c, "the colours of depth 1", |c| {
+        c.hier.colours.colours.len() == 2
+    });
+    let row = |c: &crate::model::Connected, path: &str| {
+        c.hier
+            .colours
+            .colours
+            .iter()
+            .find(|r| r.path == path)
+            .cloned()
+            .unwrap_or_else(|| panic!("{path} is coloured"))
+    };
+    let (blk, rest) = (row(&c, "blk"), row(&c, "rest"));
+    c.hier.click(blk.node, false);
+    settle(&mut c, "the selection", |c| {
+        c.hier.colours.selection == vec![blk.node]
+    });
+
+    let ctx = egui::Context::default();
+    ctx.set_theme(egui::Theme::Dark);
+    crate::view_style::install(&ctx, &[]);
+    let style = crate::view_style::overlay_style(&ctx);
+    let cell_colour = sc_render::style_for(&ctx)
+        .object(sc_render::ObjectRole::Cell)
+        .stroke
+        .color;
+    // The whole design (30 000 by 102 000 DBU) in the view at one pixel a point.
+    let ppp = 1.0;
+    let cam = super::Camera {
+        center: [15_000.0, 51_000.0],
+        scale: 0.002,
+    };
+    let plan = served_hier_plan(&mut c, &cam, ppp);
+    let bins: usize = plan
+        .draws
+        .iter()
+        .filter(|d| d.group == HIER_GROUP)
+        .filter_map(|d| c.core.loaded(HIER_GROUP, d.source))
+        .map(|l| l.hier.as_ref().map_or(0, |h| h.bins.len()))
+        .sum();
+    assert!(bins > 0, "the served tile of this level is a raster");
+    let draw = crate::hier::tilelayer::draw_params(&c.hier, &style, cell_colour, ppp as f32)
+        .expect("the layer is on");
+    let px = draw_served(&device, &queue, &mut c, &cam, &plan, draw, ppp as f32);
+    let hue = |n: u32| style.series.hier[usize::from(c.hier.colour_of(n).expect("a colour").slot)];
+    let (x, y) = centre_px(blk.bbox.expect("a box"), &cam, ppp);
+    let at = pixel(&px, x, y);
+    assert!(
+        near(at, hue(blk.node)),
+        "a selected bin at ({x}, {y}) has the hue {:?} of blk at full strength: {at:?}",
+        hue(blk.node)
+    );
+    let (x, y) = centre_px(rest.bbox.expect("a box"), &cam, ppp);
+    let at = pixel(&px, x, y);
+    let h = hue(rest.node);
+    let bare = pixel(&px, 2, 2);
+    assert!(
+        !near(at, h) && !near(at, egui::Color32::WHITE) && at != bare,
+        "a bin of rest keeps its hue, dimmed: {at:?} (hue {h:?}, no cell {bare:?})"
+    );
+}
