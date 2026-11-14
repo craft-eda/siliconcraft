@@ -108,6 +108,8 @@ pub struct Opts<'a> {
     /// The space between two columns (a tree whose columns carry their own padding); `None`: the
     /// item spacing. The cells keep the item spacing for what they hold.
     pub column_gap: Option<f32>,
+    /// The height of each row (rows whose text wraps); `None`: every row is `row_height`.
+    pub heights: Option<&'a dyn Fn(usize) -> f32>,
 }
 
 /// The fill of the selected row of every table: a tint of the text colour, no accent.
@@ -226,7 +228,7 @@ pub fn table_with(
             },
         )
         .body(|body| {
-            body.rows(row_height, rows, |mut row| {
+            let each_row = |mut row: egui_extras::TableRow<'_, '_>| {
                 let i = row.index();
                 // The selected row is shaded below, in the one subtle style of every table.
                 let is_selected = selected == Some(i) || opts.multi.is_some_and(|m| m(i));
@@ -286,7 +288,11 @@ pub fn table_with(
                 if !opts.passive && (r.clicked() || r.double_clicked()) {
                     out.mods = r.ctx.input(|inp| inp.modifiers);
                 }
-            });
+            };
+            match opts.heights {
+                Some(h) => body.heterogeneous_rows((0..rows).map(h), each_row),
+                None => body.rows(row_height, rows, each_row),
+            }
         });
     out
 }
@@ -353,6 +359,28 @@ pub fn key_values_rich(
         Col::new("", Width::Fixed(KEY_WIDTH)),
         Col::new("", Width::Rest).right(),
     ];
+    // A value wider than its column wraps onto more lines (as the `kv` list of the mockup), so no
+    // number is cut: the row is as high as its lines.
+    let gap = ui.spacing().item_spacing.x;
+    let value_w = (ui.available_width() - KEY_WIDTH - 2.0 * gap - RIGHT_PAD).max(MIN_COLUMN);
+    let lines: Vec<usize> = rows
+        .iter()
+        .map(|(_, v)| {
+            let (text, room) = match v {
+                KvValue::Text(x) => (x.clone(), value_w),
+                KvValue::Swatch(_, x) => (x.clone(), value_w - SWATCH_ROOM),
+                KvValue::Bad(a, b) => (format!("{a} {b}"), value_w),
+            };
+            ui.painter()
+                .layout(text, mono(11.0), t.text, room.max(MIN_COLUMN))
+                .rows
+                .len()
+                .max(1)
+        })
+        .collect();
+    let heights = |i: usize| {
+        DENSE_ROW_HEIGHT + KV_LINE * (lines.get(i).copied().unwrap_or(1).saturating_sub(1)) as f32
+    };
     table_with(
         ui,
         id,
@@ -366,6 +394,7 @@ pub fn key_values_rich(
             natural: true,
             headerless: true,
             passive: true,
+            heights: Some(&heights),
             ..Opts::default()
         },
         |i, c, ui| {
@@ -378,24 +407,19 @@ pub fn key_values_rich(
             match v {
                 KvValue::Text(x) => {
                     ui.add(
-                        egui::Label::new(RichText::new(x).font(mono(11.0)).color(t.text))
-                            .truncate(),
-                    )
-                    .on_hover_text(x);
+                        egui::Label::new(RichText::new(x).font(mono(11.0)).color(t.text)).wrap(),
+                    );
                 }
                 KvValue::Swatch(sw, x) => {
                     ui.add(
-                        egui::Label::new(RichText::new(x).font(mono(11.0)).color(t.text))
-                            .truncate(),
-                    )
-                    .on_hover_text(x);
+                        egui::Label::new(RichText::new(x).font(mono(11.0)).color(t.text)).wrap(),
+                    );
                     let _ = super::controls::swatch(ui, sw);
                 }
                 KvValue::Bad(bad, rest) => {
                     ui.spacing_mut().item_spacing.x = 4.0;
                     ui.add(
-                        egui::Label::new(RichText::new(rest).font(mono(11.0)).color(t.text))
-                            .truncate(),
+                        egui::Label::new(RichText::new(rest).font(mono(11.0)).color(t.text)).wrap(),
                     );
                     ui.label(RichText::new(bad).font(mono(11.0)).color(alert));
                 }
@@ -406,6 +430,10 @@ pub fn key_values_rich(
 
 /// The width of the key column of a key and value table, in points.
 pub const KEY_WIDTH: f32 = 104.0;
+/// The height of each more line of a value that wraps, in points.
+pub const KV_LINE: f32 = 14.0;
+/// The room a swatch and its gap take before the text of a value.
+const SWATCH_ROOM: f32 = 18.0;
 
 /// A number cell: right aligned data font.
 pub fn num_cell(ui: &mut Ui, text: &str) {
@@ -941,5 +969,87 @@ mod tests {
             "{used}: not the whole panel"
         );
         assert!(after < used + 40.0, "{after}");
+    }
+
+    /// H7: the values of the hierarchy card at the default width of the right dock (300 points)
+    /// are shown whole: a value wider than its column wraps onto more lines, no value ends in an
+    /// ellipsis, every glyph is inside its clip, and a row that wraps pushes the next one down.
+    #[test]
+    fn a_long_value_wraps_whole_and_the_next_row_moves_down() {
+        fn texts(s: &egui::Shape, clip: Rect, out: &mut Vec<(String, Rect, Rect)>) {
+            match s {
+                egui::Shape::Text(t) => {
+                    let shown: String = t.galley.rows.iter().map(|r| r.text()).collect();
+                    out.push((shown, t.galley.mesh_bounds.translate(t.pos.to_vec2()), clip));
+                }
+                egui::Shape::Vec(v) => v.iter().for_each(|x| texts(x, clip, out)),
+                _ => {}
+            }
+        }
+        let rows = [
+            ("Path", "/ex_stage_i"),
+            ("Area", "997 040 µm² · 6.8% of the design"),
+            ("Bounding box", "1 012.4 × 986.2 µm"),
+            ("Origin · µm", "1 042.6, 1 188.4"),
+            ("Utilisation", "87.3% of the bounding box"),
+            ("Cells", "148 407"),
+        ];
+        for ppp in [1.0, 2.0] {
+            let ctx = egui::Context::default();
+            sc_craft_adapter::theme::install_fonts(&ctx);
+            let mut painted = Vec::new();
+            for _ in 0..2 {
+                let mut out = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(300.0, 400.0))),
+                        viewports: std::iter::once((
+                            egui::ViewportId::ROOT,
+                            egui::ViewportInfo {
+                                native_pixels_per_point: Some(ppp),
+                                ..Default::default()
+                            },
+                        ))
+                        .collect(),
+                        ..egui::RawInput::default()
+                    },
+                    |ui| {
+                        let _ = key_values(ui, "kv-wrap", &rows, None);
+                    },
+                );
+                painted.clear();
+                for c in &out.shapes {
+                    texts(&c.shape, c.clip_rect, &mut painted);
+                }
+                out.textures_delta.clear();
+            }
+            let at = |text: &str| {
+                painted
+                    .iter()
+                    .find(|(t, ..)| t == text)
+                    .unwrap_or_else(|| panic!("`{text}` is painted whole at {ppp}: {painted:?}"))
+                    .clone()
+            };
+            for (_, v) in &rows {
+                let (_, r, clip) = at(v);
+                assert!(
+                    clip.expand(0.5).contains_rect(r),
+                    "`{v}` is cut at {ppp}: glyphs {r:?}, clip {clip:?}"
+                );
+            }
+            assert!(
+                painted.iter().all(|(t, ..)| !t.contains('…')),
+                "no ellipsis: {painted:?}"
+            );
+            let (_, area, _) = at(rows[1].1);
+            let (_, bbox_key, _) = at("Bounding box");
+            assert!(
+                area.height() > 20.0,
+                "the area wraps onto two lines at {ppp}: {area:?}"
+            );
+            assert!(
+                bbox_key.top() >= area.bottom() - 1.0,
+                "the next row is below the wrapped value at {ppp}: {bbox_key:?} {area:?}"
+            );
+        }
     }
 }

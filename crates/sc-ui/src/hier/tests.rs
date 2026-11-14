@@ -777,6 +777,7 @@ fn a_failed_request_waits_before_the_next() {
 #[test]
 fn the_node_in_properties_is_asked_for_with_its_timing_once() {
     let mut h = model();
+    h.sync_timer(Some(1));
     tree3(&mut h);
     set_state(&mut h, state(1, &[], &[1]));
     let asks = h.tick(2.0);
@@ -1094,4 +1095,57 @@ fn the_text_of_the_tree_and_the_more_menu_actions() {
     h.collapse_all();
     assert_eq!(ids(&h.rows()), [0, 1, 2, 3]);
     assert!(h.open.iter().all(|n| *n == 0));
+}
+
+/// H6: the timing of the node in Properties is asked only of a ready timer, so reading the card
+/// never starts timing; a new build of the timer asks it again.
+#[test]
+fn the_timing_of_the_card_is_asked_only_of_a_ready_timer() {
+    let mut h = model();
+    tree3(&mut h);
+    set_state(&mut h, state(1, &[], &[1]));
+    h.tick(2.0);
+    let n = node(1, "a", Some(0), 1, 2, 600);
+    h.apply(
+        2.1,
+        CID,
+        Answer {
+            ask: Ask::Object {
+                cid: CID.into(),
+                node: 1,
+            },
+            reply: Reply::Object(Box::new(n.clone()), vec![n]),
+        },
+    );
+    let slack_asked = |asks: &[Ask]| asks.iter().any(|a| matches!(a, Ask::Slack { .. }));
+    for t in 0..20 {
+        let asks = h.tick(2.2 + f64::from(t));
+        assert!(!slack_asked(&asks), "no timer, no ask: {asks:?}");
+    }
+    assert_eq!(h.slack, None);
+    h.sync_timer(Some(4));
+    assert!(slack_asked(&h.tick(30.0)), "a ready timer is asked");
+    let s = Slack {
+        node: 1,
+        setup: Check::default(),
+        hold: Check::default(),
+    };
+    h.apply(
+        30.1,
+        CID,
+        Answer {
+            ask: Ask::Slack {
+                cid: CID.into(),
+                node: 1,
+            },
+            reply: Reply::Slack(s),
+        },
+    );
+    assert!(!slack_asked(&h.tick(31.0)));
+    h.sync_timer(Some(5));
+    assert_eq!(h.slack, None, "the answer of another build is dropped");
+    assert!(slack_asked(&h.tick(32.0)), "another build is asked again");
+    h.sync_timer(None);
+    assert_eq!(h.slack, None);
+    assert!(!slack_asked(&h.tick(40.0)));
 }

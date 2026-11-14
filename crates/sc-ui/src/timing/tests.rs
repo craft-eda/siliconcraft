@@ -257,6 +257,32 @@ fn a_ready_timer_is_not_polled() {
     assert!(!t.needs_wake(300.0));
 }
 
+/// H6: a timer that has not run is polled every few seconds, so the chip follows a build another
+/// client started; a ready timer is not polled.
+#[test]
+fn a_timer_that_has_not_run_is_polled_slowly_and_the_chip_follows_a_build_started_elsewhere() {
+    let mut t = Timing::new(CID);
+    let ask = t.tick(0.0).remove(0);
+    t.apply(0.0, CID, answer(ask, Reply::State(state("not_run"))));
+    let mut polls = Vec::new();
+    let mut now = 0.0;
+    while now < 21.0 {
+        now += 0.25;
+        for a in t.tick(now) {
+            assert_eq!(a, Ask::State { cid: CID.into() });
+            polls.push(now);
+            t.apply(now, CID, answer(a, Reply::State(state("not_run"))));
+        }
+    }
+    assert_eq!(polls, vec![5.0, 10.0, 15.0, 20.0]);
+    // Another client started the build: the next poll sees it.
+    now = 25.0;
+    let a = t.tick(now).remove(0);
+    t.apply(now, CID, answer(a, Reply::State(ready())));
+    assert_eq!(t.state.as_ref().map(|s| s.state.as_str()), Some("ready"));
+    assert!((26..60).all(|f| t.tick(f64::from(f)).is_empty()));
+}
+
 #[test]
 fn the_build_starts_when_a_panel_is_shown_and_not_after_a_cancel() {
     let mut t = Timing::new(CID);

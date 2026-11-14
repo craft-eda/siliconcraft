@@ -757,6 +757,13 @@ impl Connected {
         for ask in self.drc.tick(now) {
             self.send_drc(ask);
         }
+        self.hier.sync_timer(
+            self.timing
+                .state
+                .as_ref()
+                .and_then(|s| s.build)
+                .filter(|_| ready),
+        );
         for ask in self.hier.tick(now) {
             self.send_hier(ask);
         }

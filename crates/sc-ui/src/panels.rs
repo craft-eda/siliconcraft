@@ -197,7 +197,31 @@ pub(crate) fn properties_info(c: &Connected) -> String {
 }
 
 fn properties(ui: &mut egui::Ui, c: &mut Connected) {
-    let info = properties_info(c);
+    let mut info = properties_info(c);
+    // One hierarchy: the line keeps its leaf and its count in the room after the title.
+    if c.props_owner() == crate::model::PropsOwner::Hierarchy
+        && let Some(n) = c.hier.selected_one().and_then(|id| c.hier.node(id))
+    {
+        let font = egui::FontId::proportional(12.0);
+        let ink = ui.visuals().text_color();
+        let title = ui
+            .painter()
+            .layout_no_wrap(
+                "Properties".to_owned(),
+                egui::FontId::proportional(12.5),
+                ink,
+            )
+            .size()
+            .x;
+        let room = ui.available_width() - 2.0 * 10.0 - title - 10.0;
+        let measure = |s: &str| {
+            ui.painter()
+                .layout_no_wrap(s.to_owned(), font.clone(), ink)
+                .size()
+                .x
+        };
+        info = crate::hier::view::head_text(&n.name, n.cells, room, &measure);
+    }
     header(ui, "Properties", None, &[info]);
     // The last thing selected owns the dock: a clock tree node, a marker, or an object of the
     // canvas.

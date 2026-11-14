@@ -35,6 +35,9 @@ use crate::kit::analysis::AnalysisState;
 pub const PAGE: usize = 100;
 /// The shortest time between two polls of a running timer.
 pub const POLL_SECS: f64 = 1.0;
+/// The time between two polls of a timer that has not run: another client (the command line, an
+/// agent) may start it, and the chip follows.
+pub const NOT_RUN_POLL_SECS: f64 = 5.0;
 /// The longest time between two polls after failures.
 pub const POLL_MAX_SECS: f64 = 5.0;
 /// The first wait after a `429`; it doubles to four times this.
@@ -327,7 +330,10 @@ impl Timing {
     pub fn tick(&mut self, now: f64) -> Vec<Ask> {
         let mut asks = Vec::new();
         let cid = self.cid.clone();
-        let polling = self.state.as_ref().is_none_or(StateWire::is_running);
+        let polling = self
+            .state
+            .as_ref()
+            .is_none_or(|s| s.is_running() || s.state == "not_run");
         if polling && self.s_state.ready(now) {
             self.s_state.sent();
             asks.push(Ask::State { cid: cid.clone() });
@@ -417,6 +423,10 @@ impl Timing {
     }
 
     fn set_state(&mut self, now: f64, s: StateWire) {
+        // A timer that runs is polled at the running rate, whatever wait a `not_run` set.
+        if s.is_running() {
+            self.s_state.not_before = self.s_state.not_before.min(now + POLL_SECS);
+        }
         self.state = Some(s);
         self.state_at = now;
     }
@@ -459,7 +469,12 @@ impl Timing {
         match self.common(now, 0, reply) {
             Some(Reply::State(s)) => {
                 self.error = None;
-                self.s_state.ok(now, POLL_SECS);
+                let wait = if s.state == "not_run" {
+                    NOT_RUN_POLL_SECS
+                } else {
+                    POLL_SECS
+                };
+                self.s_state.ok(now, wait);
                 self.set_state(now, s);
             }
             Some(Reply::Failed(m)) => {

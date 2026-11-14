@@ -666,6 +666,24 @@ pub fn middle_cut(name: &str, width: f32, measure: &dyn Fn(&str) -> f32) -> Stri
     best
 }
 
+/// The head line of Properties for one selected hierarchy in `width`: `Hierarchy · <name> ·
+/// <cells> cells` when it fits; else without `Hierarchy · ` (the card has the title); else the
+/// name cut in its middle, keeping its leaf, and the count whole.
+#[must_use]
+pub fn head_text(name: &str, cells: u64, width: f32, measure: &dyn Fn(&str) -> f32) -> String {
+    let count = format!(" · {} cells", group(cells));
+    let full = format!("Hierarchy · {name}{count}");
+    if measure(&full) <= width {
+        return full;
+    }
+    let short = format!("{name}{count}");
+    if measure(&short) <= width {
+        return short;
+    }
+    let room = (width - measure(&count)).max(0.0);
+    format!("{}{count}", middle_cut(name, room, measure))
+}
+
 fn ui_num(ui: &mut Ui, text: &str, color: Color32) {
     ui.add(egui::Label::new(RichText::new(text).font(mono(11.0)).color(color)).selectable(false));
 }
@@ -1009,7 +1027,23 @@ pub fn properties(ui: &mut Ui, c: &mut Connected) -> bool {
         .filter(|s| s.state == "ready")
         .and_then(|s| s.version)
         .map_or_else(String::new, |v| format!(" · v{v}"));
+    // The timing of the subtree is read only from a ready timer: while timing has not run (or
+    // runs, or failed) the section says so, as the status bar chip does, and nothing is asked.
+    let timer_word = match c.timing.state.as_ref().map(|s| s.state.as_str()) {
+        Some("running") => "running",
+        Some("failed" | "unavailable") => "failed",
+        _ => "not run",
+    };
     match c.hier.slack {
+        _ if c.hier.timer.is_none() => {
+            section(ui, "Timing in this hierarchy", timer_word);
+            let _ = kit::table::key_values(
+                ui,
+                "hier-timing",
+                &[("Worst slack", timer_word), ("Failing", timer_word)],
+                None,
+            );
+        }
         Some((id, Some(s))) if id == n.id => {
             section(ui, "Timing in this hierarchy", &format!("setup{version}"));
             let alert = crate::view_style::overlay_style(ui.ctx()).alert;
@@ -1625,6 +1659,23 @@ mod tests {
             }
         }
         panic!("no width up to 700");
+    }
+
+    /// H7: the head line of Properties keeps the leaf and the count: whole when it fits, then
+    /// without `Hierarchy · `, then the name cut in its middle with the count whole.
+    #[test]
+    fn the_head_of_properties_keeps_the_leaf_and_the_count() {
+        let m = |s: &str| s.chars().count() as f32;
+        let full = "Hierarchy · ex_stage_i · 148 407 cells";
+        assert_eq!(head_text("ex_stage_i", 148_407, 60.0, &m), full);
+        assert_eq!(
+            head_text("ex_stage_i", 148_407, 30.0, &m),
+            "ex_stage_i · 148 407 cells"
+        );
+        let long = "gen_cache_wt.i_cache_subsystem";
+        let cut = head_text(long, 32_097, 40.0, &m);
+        assert!(cut.ends_with("…i_cache_subsystem · 32 097 cells"), "{cut}");
+        assert!(m(&cut) <= 40.0, "{cut}");
     }
 
     #[test]

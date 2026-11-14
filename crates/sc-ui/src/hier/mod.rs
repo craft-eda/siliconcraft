@@ -217,6 +217,10 @@ pub struct Hier {
     pub details: Option<Details>,
     /// The timing of its subtree: the node and the answer (none: not run).
     pub slack: Option<(u32, Option<Slack>)>,
+    /// The build of the served timer once it is ready (`timing` state `ready`); none while timing
+    /// has not run, runs or failed. The timing of a subtree is asked only of a ready timer, so
+    /// reading the card never starts timing.
+    pub timer: Option<u64>,
     /// The opacity of the fill of the coloured cells, percent.
     pub opacity: u8,
     /// What happens to the cells without a colour.
@@ -282,6 +286,7 @@ impl Hier {
             expand_depth: None,
             details: None,
             slack: None,
+            timer: None,
             opacity: 60,
             uncoloured: Uncoloured::Dimmed,
             selected_at: 0,
@@ -327,6 +332,15 @@ impl Hier {
         fresh.uncoloured = self.uncoloured;
         fresh.last_touch = self.last_touch;
         *self = fresh;
+    }
+
+    /// Follows the served timer: `build` is its build once it is ready, none otherwise. Another
+    /// build asks the timing of the node in Properties again.
+    pub fn sync_timer(&mut self, build: Option<u64>) {
+        if self.timer != build {
+            self.timer = build;
+            self.slack = None;
+        }
     }
 
     /// A node the model knows.
@@ -504,6 +518,7 @@ impl Hier {
                     node: id,
                 });
             } else if self.details.as_ref().map(|d| d.node.id) == Some(id)
+                && self.timer.is_some()
                 && self.slack.as_ref().map(|s| s.0) != Some(id)
                 && self.s_slack.ready(now)
             {
