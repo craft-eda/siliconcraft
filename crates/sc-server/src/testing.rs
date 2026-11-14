@@ -339,6 +339,16 @@ pub fn write_hier_checkpoint(dir: &Path) -> PathBuf {
 /// 100). The die holds them (at least 10000 x 10000). With more than 24 000 cells in all, the
 /// coarse levels of the hierarchy layer are rasters.
 pub fn write_hier_checkpoint_with(dir: &Path, per: usize) -> PathBuf {
+    hier_checkpoint(dir, per, [300, 400])
+}
+
+/// [`write_hier_checkpoint_with`] with the cells side by side (a pitch of 100 x 200, the size of a
+/// cell), so a bin inside a hierarchy is covered whole.
+pub fn write_hier_checkpoint_packed(dir: &Path, per: usize) -> PathBuf {
+    hier_checkpoint(dir, per, [100, 200])
+}
+
+fn hier_checkpoint(dir: &Path, per: usize, [px, py]: [i32; 2]) -> PathBuf {
     let mut db = Db::new();
     let mut t = db.begin();
     t.set_libs(libset(dir)).unwrap();
@@ -356,8 +366,8 @@ pub fn write_hier_checkpoint_with(dir: &Path, per: usize) -> PathBuf {
     t.set_die(Some(Rect::new(
         Point { x: 0, y: 0 },
         Point {
-            x: 10_000.max(300 * cells.min(100)),
-            y: 10_000.max(1000 + 400 * (cells / 100 + 1)),
+            x: 10_000.max(px * cells.min(100)),
+            y: 10_000.max(1000 + py * (cells / 100 + 1)),
         },
     )))
     .unwrap();
@@ -380,8 +390,8 @@ pub fn write_hier_checkpoint_with(dir: &Path, per: usize) -> PathBuf {
         t.place(
             sc_core::id::InstId::new(row),
             Point {
-                x: 300 * (k % 100),
-                y: 1000 + 400 * (k / 100),
+                x: px * (k % 100),
+                y: 1000 + py * (k / 100),
             },
             Orient::N,
             PlaceStatus::Placed,
