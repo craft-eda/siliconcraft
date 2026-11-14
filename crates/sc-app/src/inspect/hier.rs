@@ -351,15 +351,18 @@ pub(super) fn find(
         .flatten();
     let hits = |n: u32, matched: Option<bool>| -> (Option<u32>, Vec<u32>, Vec<u32>) {
         match (&fuzzy, matched) {
-            (Some(f), Some(true)) => {
-                let mut f = f.clone();
-                let a = f.positions(h.name(n));
-                let b = f.positions(h.module(n));
-                let score = a.as_ref().map(|x| x.0).max(b.as_ref().map(|x| x.0));
+            (Some(matcher), Some(true)) => {
+                let mut matcher = matcher.clone();
+                let in_name = matcher.positions(h.name(n));
+                let in_module = matcher.positions(h.module(n));
+                let score = in_name
+                    .as_ref()
+                    .map(|x| x.0)
+                    .max(in_module.as_ref().map(|x| x.0));
                 (
                     score,
-                    a.map(|x| x.1).unwrap_or_default(),
-                    b.map(|x| x.1).unwrap_or_default(),
+                    in_name.map(|x| x.1).unwrap_or_default(),
+                    in_module.map(|x| x.1).unwrap_or_default(),
                 )
             }
             _ => (None, Vec::new(), Vec::new()),

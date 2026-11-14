@@ -168,8 +168,11 @@ pub struct HierIndex {
     far: Mutex<Option<(sc_tiles::World, Arc<FarSlot>)>>,
     /// The most cells of a tile of a vector level: [`super::tile::VECTOR_MAX`], less in tests.
     vector_max: std::sync::atomic::AtomicUsize,
-    found: Mutex<Vec<((Mode, String), Arc<Matches>)>>,
+    found: Mutex<Vec<FoundEntry>>,
 }
+
+/// A cached answer of the filter: the mode and the pattern, and the matches.
+type FoundEntry = ((Mode, String), Arc<Matches>);
 
 /// The raster levels of one world and their pyramid, each made once: the levels first (the counts
 /// of [`super::cover::densest`]), the pyramid after them. A tile of a vector level waits only for
@@ -735,43 +738,7 @@ impl HierIndex {
         // Best first: the score, then the node (tree order); a total order, so the same at any
         // thread count. Outside `fuzzy` every score is 0 and this is tree order.
         sc_kernel::sort_by_key(&mut ranked, |&(node, s)| (u32::MAX - s, node));
-        let list: Vec<u32> = ranked.iter().map(|r| r.0).collect();
-        let mut by_parent: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
-        for &m in &list {
-            by_parent
-                .entry(self.parent[m as usize])
-                .or_default()
-                .push(m);
-        }
-        let rank: BTreeMap<u32, usize> = list.iter().enumerate().map(|(i, &m)| (m, i)).collect();
-        let mut eligible = Vec::new();
-        let mut more = BTreeMap::new();
-        for g in by_parent.values() {
-            eligible.extend(g.iter().take(GROUP_FIRST).copied());
-            if g.len() > GROUP_FIRST {
-                more.insert(g[GROUP_FIRST - 1], (g.len() - GROUP_FIRST) as u32);
-            }
-        }
-        eligible.sort_unstable_by_key(|m| rank[m]);
-        let eligible_at = eligible.iter().enumerate().map(|(i, &m)| (m, i)).collect();
-        let group_at = by_parent
-            .values()
-            .flat_map(|g| g.iter().enumerate().map(|(i, &m)| (m, i)))
-            .collect();
-        let scores = if mode == Mode::Fuzzy {
-            ranked.iter().map(|&(m, s)| (m, s)).collect()
-        } else {
-            BTreeMap::new()
-        };
-        let m = Arc::new(Matches {
-            list,
-            by_parent,
-            eligible,
-            more,
-            eligible_at,
-            group_at,
-            scores,
-        });
+        let m = Arc::new(self.group(&ranked, mode == Mode::Fuzzy));
         let mut cache = self
             .found
             .lock()
@@ -783,6 +750,49 @@ impl HierIndex {
             cache.push((key, Arc::clone(&m)));
         }
         m
+    }
+
+    /// The matches `ranked` (node and score, best first) laid out for the pages: by parent, the first
+    /// [`GROUP_FIRST`] of each in rank order with the count of the rest, and where each is; the
+    /// scores with `fuzzy`. Serial: it costs the matches, not the hierarchy.
+    fn group(&self, ranked: &[(u32, u32)], fuzzy: bool) -> Matches {
+        let list: Vec<u32> = ranked.iter().map(|r| r.0).collect();
+        let mut by_parent: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
+        for &m in &list {
+            by_parent
+                .entry(self.parent[m as usize])
+                .or_default()
+                .push(m);
+        }
+        let rank: BTreeMap<u32, usize> = list.iter().enumerate().map(|(i, &m)| (m, i)).collect();
+        let mut eligible = Vec::new();
+        let mut rest = BTreeMap::new();
+        for g in by_parent.values() {
+            eligible.extend(g.iter().take(GROUP_FIRST).copied());
+            if g.len() > GROUP_FIRST {
+                rest.insert(g[GROUP_FIRST - 1], (g.len() - GROUP_FIRST) as u32);
+            }
+        }
+        eligible.sort_unstable_by_key(|m| rank[m]);
+        let eligible_at = eligible.iter().enumerate().map(|(i, &m)| (m, i)).collect();
+        let group_at = by_parent
+            .values()
+            .flat_map(|g| g.iter().enumerate().map(|(i, &m)| (m, i)))
+            .collect();
+        let scores = if fuzzy {
+            ranked.iter().copied().collect()
+        } else {
+            BTreeMap::new()
+        };
+        Matches {
+            list,
+            by_parent,
+            eligible,
+            more: rest,
+            eligible_at,
+            group_at,
+            scores,
+        }
     }
 
     /// The bytes of the strings of the nodes (names, modules, paths and their lower-case forms)
