@@ -586,6 +586,9 @@ impl Hier {
                 self.s_slack.ok();
                 self.slack = Some((node, Some(s)));
             }
+            (Ask::Slack { .. }, Reply::Pending) => {
+                self.s_slack.later(now, 1.0);
+            }
             (Ask::Slack { node, .. }, Reply::NoTiming) => {
                 self.s_slack.ok();
                 self.slack = Some((node, None));

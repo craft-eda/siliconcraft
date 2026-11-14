@@ -757,6 +757,36 @@ fn the_node_in_properties_is_asked_for_with_its_timing_once() {
             .iter()
             .all(|a| !matches!(a, Ask::Slack { .. } | Ask::Object { .. }))
     );
+    // A timer that is still being built is asked again a second later, not taken for `not run`.
+    h.slack = None;
+    h.apply(
+        2.35,
+        CID,
+        Answer {
+            ask: Ask::Slack {
+                cid: CID.into(),
+                node: 1,
+            },
+            reply: Reply::Pending,
+        },
+    );
+    assert_eq!(h.slack, None);
+    assert!(h.tick(2.6).iter().all(|a| !matches!(a, Ask::Slack { .. })));
+    assert!(h.tick(3.4).contains(&Ask::Slack {
+        cid: CID.into(),
+        node: 1
+    }));
+    h.apply(
+        3.45,
+        CID,
+        Answer {
+            ask: Ask::Slack {
+                cid: CID.into(),
+                node: 1,
+            },
+            reply: Reply::Slack(s),
+        },
+    );
     // Timing that has not run is a state of its own.
     set_state(&mut h, state(2, &[], &[2]));
     h.tick(3.0);

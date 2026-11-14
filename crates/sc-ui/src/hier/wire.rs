@@ -253,6 +253,8 @@ pub enum Reply {
     Slack(Slack),
     /// The timer is not ready (`not run` when it never ran).
     NoTiming,
+    /// The job behind the request is still being built: ask again.
+    Pending,
     /// The nodes from the top to a scope.
     Chain(Vec<Node>),
     /// The server cannot be reached.
@@ -277,7 +279,8 @@ fn cmd(api: &Api, cid: &str, name: &str, params: &Value, f: impl FnOnce(&Value) 
             Ok(v) => f(&v),
             Err(e) => Reply::Failed(format!("{path}: {e}")),
         },
-        Ok((202 | 409, _)) => Reply::NoTiming,
+        Ok((202, _)) => Reply::Pending,
+        Ok((409, _)) => Reply::NoTiming,
         Ok((status, body)) => match crate::client::http_fail(status, &body) {
             Fail::Disconnected(m) => Reply::Down(m),
             other => Reply::Failed(other.to_string()),
