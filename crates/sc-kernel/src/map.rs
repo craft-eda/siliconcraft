@@ -159,8 +159,8 @@ where
 /// The result does not depend on the schedule or the thread count when `f` reads nothing but
 /// its item and the results it is given. `cost` is only a sort key for the order of release:
 /// the roots and the items one finished item releases are queued cheapest first, so the thread
-/// that queued them takes the costliest next (on the serial path the whole order is costliest
-/// first, ties by index); another thread that steals takes the oldest, the cheapest. There is no
+/// that queued them takes the costliest next (on the serial path the costliest of the latest
+/// released items first, ties by index); another thread that steals takes the oldest, the cheapest. There is no
 /// global costliest-first order. The stack does not grow with the length of a dependency path.
 ///
 /// When an item fails, its successors do not run, and the error is that of the lowest index
