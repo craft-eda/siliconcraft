@@ -152,8 +152,124 @@ pub(super) struct Pick {
     pub at: Terminal,
 }
 
-/// The box of an aim in cost positions, and its layer: x, x, y, y, layer.
-type AimBox = (i64, i64, i64, i64, i64);
+/// What a search aims at: the terminal it must end at, in cost positions, with the three prices
+/// the heuristic knows beyond the distance.
+///
+/// **The bound.** For a state `s`, `h(s)` is the sum of
+///
+/// 1. the distance to the box of the aim along both axes (on an axis with a `wish`: the distance
+///    to the wish line), at least the length of every path;
+/// 2. `via` per layer between the layer of `s` and the layers of the aim;
+/// 3. the track change: on the aim layer, when `s` is on a line that no node of the aim is on,
+///    `min(2 * via, (across - 1) * d)` with `d` the distance to the nearest line of the aim
+///    (`2 * via` on a layer without wrong-way steps, 0 when the factor is below 2);
+/// 4. the least price of stopping at a node of the aim (`min_price`), unless a wish line prices
+///    the stop already.
+///
+/// **Admissible.** The path ends at a node of the aim, on the aim layer, on one of its lines. The
+/// line of a path changes by wrong-way steps only (cost `across` per unit, one unit of it is in
+/// the distance) or by a via away and a via back (cost at least `2 * via`, the run between them is
+/// in the distance). Stopping costs at least the price of the node it stops at. A wish line `w`
+/// with the price of a node `|p - w|`: `|line - p| + |p - w| >= |line - w|`.
+///
+/// **Consistent**, `h(u) <= c(u, v) + h(v)` for every edge `u -> v` (the cost `c` is the length
+/// or more, with every price added):
+///
+/// - a step along the line changes only the distance along it, by at most its length; the track
+///   change, the layer term and the stop price do not depend on the position along the line;
+/// - a wrong-way step of length `j` changes the distance across by at most `j`, and the track
+///   change by at most `(across - 1) * j` (a minimum of two terms that change by at most that;
+///   the distance to the nearest line is 1-Lipschitz): in all `across * j`, the length times the
+///   factor, which is the cost of the step; a private step is the same edge on fewer nodes;
+/// - a via changes the layer term by `via` towards or away from the aim, and the track change
+///   (at most `2 * via`) is 0 off the aim layer: leaving the aim layer drops `h` by at most
+///   `2 * via - via = via`, entering it by at most `via - 0`; a via costs at least `via`;
+/// - the area and arrival classes of a state, the marks and markers only add to the cost of an
+///   edge and do not enter `h`; a state of the same node has the same `h`;
+/// - a stop costs at least `min_price`, and `h` is at most `min_price` at a node of the aim.
+#[derive(Clone, Debug, Default)]
+struct Aim {
+    /// The box in cost positions: `x` low and high, `y` low and high.
+    x: (i64, i64),
+    y: (i64, i64),
+    /// The wish line of a free crossing on the across axis of the aim layer, when its stops are
+    /// priced by the distance from it and the nodes are all on one side or at it.
+    wish_x: Option<i64>,
+    wish_y: Option<i64>,
+    /// The lowest and the highest layer of the nodes of the aim.
+    layers: (i64, i64),
+    /// The least price of stopping at a candidate node.
+    min_price: u64,
+    /// The aim layer when the aim is one terminal on one layer, and the sorted line positions of
+    /// its nodes: the track change is counted then.
+    line_layer: Option<usize>,
+    lines: Vec<i64>,
+    /// The wish line while the aim is built.
+    wish: Option<i64>,
+}
+
+/// The wish line `w` of a free crossing whose candidates are (line position, price) with the
+/// price `|p - w|` for every one of them, when `w` is the only such line.
+fn wish_of(cands: &[(i64, u64)]) -> Option<i64> {
+    let &(p, c) = cands.iter().min_by_key(|x| x.1)?;
+    let fits = |w: i64| {
+        cands
+            .iter()
+            .all(|&(q, price)| (q - w).unsigned_abs() == price)
+    };
+    let (lo, hi) = (p - c as i64, p + c as i64);
+    match (fits(lo), fits(hi)) {
+        (true, false) => Some(lo),
+        (false, true) => Some(hi),
+        (true, true) if lo == hi => Some(lo),
+        _ => None,
+    }
+}
+
+impl Aim {
+    /// A single node at (`x`, `y`) on layer `l`.
+    #[cfg(test)]
+    fn point(x: i64, y: i64, l: usize) -> Aim {
+        Aim {
+            x: (x, x),
+            y: (y, y),
+            layers: (l as i64, l as i64),
+            ..Aim::default()
+        }
+    }
+
+    #[inline]
+    fn axis(v: i64, (lo, hi): (i64, i64), wish: Option<i64>) -> u64 {
+        match wish {
+            Some(w) => (v - w).unsigned_abs(),
+            None => (lo - v).max(v - hi).max(0).unsigned_abs(),
+        }
+    }
+
+    #[inline]
+    fn dx(&self, v: i64) -> u64 {
+        Aim::axis(v, self.x, self.wish_x)
+    }
+
+    #[inline]
+    fn dy(&self, v: i64) -> u64 {
+        Aim::axis(v, self.y, self.wish_y)
+    }
+
+    /// The distance of the line position `line` to the nearest line of the aim.
+    fn line_gap(&self, line: i64) -> u64 {
+        let k = self.lines.partition_point(|&a| a < line);
+        let lo = k
+            .checked_sub(1)
+            .map(|j| (line - self.lines[j]).unsigned_abs());
+        let hi = self.lines.get(k).map(|&a| (a - line).unsigned_abs());
+        match (lo, hi) {
+            (Some(a), Some(b)) => a.min(b),
+            (Some(a), None) | (None, Some(a)) => a,
+            (None, None) => 0,
+        }
+    }
+}
 
 /// How a path leaves a node, for the price of the metal end it makes there.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -252,8 +368,8 @@ struct NetView<'a> {
     g: &'a WindowGraph,
     me: u32,
     prices: Prices,
-    /// The box of the aim in cost positions, and its layer: x, x, y, y, layer.
-    aim: AimBox,
+    /// What the search aims at.
+    aim: Aim,
     /// Per layer: lines and coordinates allowed, half open.
     region: &'a [(u32, u32, u32, u32)],
     /// One flag per layer, column and row of the window: inside the guide of the piece.
@@ -399,19 +515,59 @@ impl NetView<'_> {
         g.base + g.div_k.quot(v - g.base_state)
     }
 
-    /// The heuristic of a grid state on layer `l` at the cost positions `line` and `coord`: the
-    /// same value as [`SearchGraph::heuristic`], without decoding the state.
+    /// The distance part of the heuristic of a grid state on layer `l` at the cost positions
+    /// `line` and `coord`: the distance to the aim and the vias to its layers. It is the whole
+    /// heuristic of the start nodes' choice.
     #[inline]
-    fn h_at(&self, l: usize, line: i64, coord: i64) -> u64 {
+    fn dist_at(&self, l: usize, line: i64, coord: i64) -> u64 {
         let (x, y) = if self.kit.layers[l].horizontal {
             (coord, line)
         } else {
             (line, coord)
         };
-        let d = |v: i64, lo: i64, hi: i64| (lo - v).max(v - hi).max(0).unsigned_abs();
-        d(x, self.aim.0, self.aim.1)
-            + d(y, self.aim.2, self.aim.3)
-            + (l as i64 - self.aim.4).unsigned_abs() * self.prices.via
+        self.aim.dx(x) + self.aim.dy(y) + self.layer_h(l)
+    }
+
+    /// The vias between layer `l` and the layers of the aim.
+    #[inline]
+    fn layer_h(&self, l: usize) -> u64 {
+        let l = l as i64;
+        let (lo, hi) = self.aim.layers;
+        (lo - l).max(l - hi).max(0).unsigned_abs() * self.prices.via
+    }
+
+    /// The part of the heuristic that depends on the line only (not on the position along it):
+    /// the track change and the stop price. See [`Aim`].
+    #[inline]
+    fn line_h(&self, l: usize, line: i64) -> u64 {
+        let mut h = self.aim.min_price;
+        if self.aim.line_layer == Some(l) {
+            let d = self.aim.line_gap(line);
+            if d > 0 {
+                let via2 = 2 * self.prices.via;
+                h += if self.kit.layers[l].wrong_way {
+                    via2.min(self.prices.across.saturating_sub(1) * d)
+                } else {
+                    via2
+                };
+            }
+        }
+        h
+    }
+
+    /// The heuristic of a grid state on layer `l` at the cost positions `line` and `coord`: the
+    /// same value as [`SearchGraph::heuristic`], without decoding the state.
+    #[inline]
+    fn h_at(&self, l: usize, line: i64, coord: i64) -> u64 {
+        self.dist_at(l, line, coord) + self.line_h(l, line)
+    }
+
+    /// The distance part of the heuristic of state `v`.
+    #[inline]
+    fn plain(&self, v: u32) -> u64 {
+        let (l, i, c, _) = self.decode(v);
+        let g = &self.g.grids[l];
+        self.dist_at(l, g.pos_line[i as usize], g.pos_coord[c as usize])
     }
 
     #[inline]
@@ -761,16 +917,7 @@ impl SearchGraph for NetView<'_> {
     fn heuristic(&self, v: u32) -> u64 {
         let (l, i, c, _) = self.decode(v);
         let g = &self.g.grids[l];
-        let (a, b) = (g.pos_line[i as usize], g.pos_coord[c as usize]);
-        let (x, y, l) = if self.kit.layers[l].horizontal {
-            (b, a, l as i64)
-        } else {
-            (a, b, l as i64)
-        };
-        let d = |v: i64, lo: i64, hi: i64| (lo - v).max(v - hi).max(0).unsigned_abs();
-        d(x, self.aim.0, self.aim.1)
-            + d(y, self.aim.2, self.aim.3)
-            + (l - self.aim.4).unsigned_abs() * self.prices.via
+        self.h_at(l, g.pos_line[i as usize], g.pos_coord[c as usize])
     }
 
     #[inline]
@@ -859,14 +1006,14 @@ impl SearchGraph for NetView<'_> {
         };
         // The heuristic of a step along the line: the part of the line and of the layer is the
         // same for every step, so it is computed once.
-        let (clo, chi, llo, lhi) = if self.kit.layers[l].horizontal {
-            (self.aim.0, self.aim.1, self.aim.2, self.aim.3)
-        } else {
-            (self.aim.2, self.aim.3, self.aim.0, self.aim.1)
-        };
-        let dist = |v: i64, lo: i64, hi: i64| (lo - v).max(v - hi).max(0).unsigned_abs();
-        let h_line = dist(g.pos_line[i as usize], llo, lhi)
-            + (l as i64 - self.aim.4).unsigned_abs() * self.prices.via;
+        let horizontal = self.kit.layers[l].horizontal;
+        let h_line = self.line_h(l, g.pos_line[i as usize])
+            + self.layer_h(l)
+            + if horizontal {
+                self.aim.dy(g.pos_line[i as usize])
+            } else {
+                self.aim.dx(g.pos_line[i as usize])
+            };
         // The states of the line: `row + coordinate * k + k'`.
         let row = g.base_state + i * g.coords.len() as u32 * g.k;
         let last_area = g.k_area as i32 - 1;
@@ -904,7 +1051,12 @@ impl SearchGraph for NetView<'_> {
                     f(
                         row + to_c * g.k + at + tk,
                         cost,
-                        h_line + dist(pc, clo, chi),
+                        h_line
+                            + if horizontal {
+                                self.aim.dx(pc)
+                            } else {
+                                self.aim.dy(pc)
+                            },
                     );
                 }
             }};
@@ -2014,12 +2166,23 @@ pub(super) fn grow_tree(
             }
             let (lx, ly, _) = point_pos(router, last);
             // The aim: the unconnected terminal nearest to the last connected.
-            let mut aim: Option<(u64, AimBox)> = None;
+            let mut aim: Option<(u64, Aim)> = None;
+            // The track change and the wish line are lower bounds of the stop at the aim only
+            // when it is the one terminal left: with several, the search may stop at any of them.
+            let single = done.iter().filter(|&&d| !d).count() == 1;
+            let mut min_price = u64::MAX;
             for (k, x) in t.iter().enumerate() {
                 if done[k] {
                     continue;
                 }
-                let mut b = (i64::MAX, i64::MIN, i64::MAX, i64::MIN, 0);
+                let mut b = Aim {
+                    x: (i64::MAX, i64::MIN),
+                    y: (i64::MAX, i64::MIN),
+                    layers: (i64::MAX, i64::MIN),
+                    ..Aim::default()
+                };
+                // The nodes of the terminal as (line position, price), on the layer of the first.
+                let mut cands: Vec<(i64, u64)> = Vec::new();
                 for (q, (&n, &c)) in x.nodes.iter().zip(&x.price).enumerate() {
                     if banned.contains(&(k, q)) {
                         continue;
@@ -2038,6 +2201,7 @@ pub(super) fn grow_tree(
                         c
                     };
                     s.price[n as usize] = c;
+                    min_price = min_price.min(u64::from(c));
                     if kit.hops {
                         s.pad_at[n as usize] = 0;
                         if let Some(r) = target_pad(router.input, kit, x, q) {
@@ -2046,17 +2210,44 @@ pub(super) fn grow_tree(
                         }
                     }
                     let (ax, ay, al) = point_pos(router, n);
-                    b = (b.0.min(ax), b.1.max(ax), b.2.min(ay), b.3.max(ay), al);
+                    b.x = (b.x.0.min(ax), b.x.1.max(ax));
+                    b.y = (b.y.0.min(ay), b.y.1.max(ay));
+                    b.layers = (b.layers.0.min(al), b.layers.1.max(al));
+                    let horizontal = kit.layers[al as usize].horizontal;
+                    cands.push((if horizontal { ay } else { ax }, u64::from(c)));
+                }
+                if single && b.layers.0 == b.layers.1 && !cands.is_empty() {
+                    let l = b.layers.0 as usize;
+                    b.line_layer = Some(l);
+                    b.lines = cands.iter().map(|x| x.0).collect();
+                    b.lines.sort_unstable();
+                    b.lines.dedup();
+                    if x.free.is_some() {
+                        b.wish = wish_of(&cands);
+                    }
                 }
                 let d = |v: i64, lo: i64, hi: i64| (lo - v).max(v - hi).max(0).unsigned_abs();
-                let dist = d(lx, b.0, b.1) + d(ly, b.2, b.3);
-                if aim.is_none_or(|(best, _)| dist < best) {
+                let dist = d(lx, b.x.0, b.x.1) + d(ly, b.y.0, b.y.1);
+                if aim.as_ref().is_none_or(|(best, _)| dist < *best) {
                     aim = Some((dist, b));
                 }
             }
-            let Some((_, aim_box)) = aim else {
+            let Some((_, mut aim_box)) = aim else {
                 break;
             };
+            // A wish line prices the stop already: the distance to it is the least price.
+            aim_box.min_price = if single && aim_box.wish.is_some() {
+                0
+            } else {
+                min_price
+            };
+            if let (Some(w), Some(l)) = (aim_box.wish.take(), aim_box.line_layer) {
+                if kit.layers[l].horizontal {
+                    aim_box.wish_y = Some(w);
+                } else {
+                    aim_box.wish_x = Some(w);
+                }
+            }
             // The pads the first search starts from: the area counts from them, and the access
             // via of a point that is not in the shapes is the first via of the path.
             for &n in &s.root_nodes {
@@ -2097,7 +2288,8 @@ pub(super) fn grow_tree(
             };
             // Start states: the tree near the aim, at no cost. The first search starts at the
             // pad state of the root terminal, or at any track of a free root.
-            let h_of = |n: u32| view.heuristic(view.state_of_node(n, 0));
+            // The choice of the start nodes is on the plain distance.
+            let h_of = |n: u32| view.plain(view.state_of_node(n, 0));
             let free_root = s.tree.is_empty();
             let starts: &[u32] = if free_root { &t[root].nodes } else { &s.tree };
             // A banned point of the root is no start, and does not set the least heuristic.
@@ -3334,7 +3526,25 @@ mod tests {
         roots: &[(u32, [Option<Rect>; 2])],
         f: impl FnOnce(&NetView<'_>) -> T,
     ) -> T {
+        with_view_full(kit, g, target, extra, pads, roots, (0, None), f)
+    }
+
+    /// [`with_view_pads`] with the stop price `price` at the target and, with `tracks`, the
+    /// track change and the stop price in the heuristic.
+    #[allow(clippy::too_many_arguments, reason = "a test helper")]
+    fn with_view_full<T>(
+        kit: &Kit<'_>,
+        g: &WindowGraph,
+        target: u32,
+        extra: &Extra,
+        pads: &[[Option<Rect>; 2]],
+        roots: &[(u32, [Option<Rect>; 2])],
+        (stop, tracks): (u32, Option<u64>),
+        f: impl FnOnce(&NetView<'_>) -> T,
+    ) -> T {
         let nodes = g.n_nodes as usize;
+        let mut price = vec![0u32; nodes];
+        price[target as usize] = stop;
         let mut targets = vec![0u32; nodes];
         targets[target as usize] = 1;
         let mut root_at = vec![0u32; nodes];
@@ -3362,7 +3572,7 @@ mod tests {
             g,
             me: ME,
             prices: Prices {
-                via: 16,
+                via: tracks.unwrap_or(16),
                 short: 64,
                 fixed: 1,
                 space: SPACE,
@@ -3373,7 +3583,16 @@ mod tests {
                 across: 3,
                 access: 0,
             },
-            aim: (x, x, y, y, l as i64),
+            aim: {
+                let mut a = super::Aim::point(x, y, l);
+                if tracks.is_some() {
+                    let horizontal = kit.layers[l].horizontal;
+                    a.line_layer = Some(l);
+                    a.lines = vec![if horizontal { y } else { x }];
+                    a.min_price = u64::from(stop);
+                }
+                a
+            },
             region: &region,
             guide: &[true; 2],
             target: &targets,
@@ -3383,7 +3602,7 @@ mod tests {
             pad_rects: pads,
             roots: &root_rects,
             root_at: &root_at,
-            price: &vec![0; nodes],
+            price: &price,
             extra,
             states: g.n_states as usize,
             ring: 64,
@@ -4271,6 +4490,139 @@ mod tests {
             });
         }
         assert!(across_paths > 0, "no optimal path used a wrong-way step");
+    }
+
+    /// The edges of every state of `view`, as `(from, to, cost)`.
+    fn all_edges(view: &NetView<'_>) -> Vec<Vec<(u32, u64)>> {
+        let n = view.states;
+        let mut adj: Vec<Vec<(u32, u64)>> = vec![Vec::new(); n];
+        for v in 0..n as u32 {
+            view.edges(v, &[], |u, cost, h| {
+                // The heuristic is consistent on this edge, and the edge hands the same value as
+                // the function.
+                assert_eq!(h, view.heuristic(u));
+                assert!(
+                    view.heuristic(v) <= cost + h,
+                    "inconsistent edge {v} -> {u}: {} > {cost} + {h}",
+                    view.heuristic(v)
+                );
+                adj[v as usize].push((u, cost));
+            });
+        }
+        adj
+    }
+
+    #[test]
+    fn the_heuristic_with_the_track_change_and_the_stop_price_is_consistent_and_least_cost() {
+        // Random marks of every kind on a graph with wrong-way steps; random source, target on
+        // either layer and stop price. On every edge `h(v) <= c + h(u)`, at every state of the
+        // target `h <= stop price`, and the search with the heuristic costs what a search with
+        // no heuristic (Dijkstra, by the same edges) costs.
+        let fix = wrong_way_fix();
+        let kit = wrong_way_kit(&fix);
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = |m: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % m
+        };
+        let mut tight = 0;
+        for case in 0..60 {
+            let mut g = wrong_way_graph(&kit);
+            let owner = |r: u64| match r {
+                0 => OTHER,
+                1 => ME,
+                _ => EMPTY,
+            };
+            for m in &mut g.marks.ww[0].short {
+                *m = owner(next(6));
+            }
+            for m in &mut g.marks.ww[0].space {
+                *m = owner(next(5));
+            }
+            for m in &mut g.marks.wire_space {
+                *m = owner(next(4));
+            }
+            for m in &mut g.marks.via_space {
+                *m = owner(next(4));
+            }
+            let nodes = g.n_nodes as usize;
+            let (src, dst) = (next(nodes as u64) as u32, next(nodes as u64) as u32);
+            let stop = [0, 5, 40][next(3) as usize];
+            with_view_full(
+                &kit,
+                &g,
+                dst,
+                &Extra::default(),
+                &[],
+                &[],
+                (stop, Some([16, 40, 70][next(3) as usize])),
+                |view| {
+                    let adj = all_edges(view);
+                    let t = view.state_of_node(dst, 0);
+                    assert!(view.heuristic(t) <= u64::from(stop), "case {case}");
+                    let s = view.state_of_node(src, 0);
+                    let mut dist = vec![u64::MAX; adj.len()];
+                    dist[s as usize] = 0;
+                    loop {
+                        let mut changed = false;
+                        for v in 0..adj.len() {
+                            if dist[v] == u64::MAX {
+                                continue;
+                            }
+                            for &(u, c) in &adj[v] {
+                                if dist[v] + c < dist[u as usize] {
+                                    dist[u as usize] = dist[v] + c;
+                                    changed = true;
+                                }
+                            }
+                        }
+                        if !changed {
+                            break;
+                        }
+                    }
+                    let mut w = SearchWork::default();
+                    let found = w.run(view, [(s, 0)]).unwrap();
+                    assert_eq!(
+                        found.cost,
+                        dist[t as usize] + u64::from(stop),
+                        "case {case}"
+                    );
+                    tight += u64::from(view.heuristic(s) > view.plain(s));
+                },
+            );
+        }
+        assert!(tight > 10, "the new terms were rarely in play: {tight}");
+    }
+
+    #[test]
+    fn a_pair_on_one_layer_and_two_tracks_pops_far_fewer_states_with_the_track_change() {
+        // met2 is vertical with no wrong-way steps: two nodes on different columns of it need two
+        // vias, which the distance alone does not know.
+        let fix = Fix::new(0);
+        let kit = fix.kit();
+        let g = graph(&kit);
+        let (a, b) = (node(&g, &kit, 1, 300, 1100), node(&g, &kit, 1, 1500, 1100));
+        let pops = |tracks: bool| {
+            with_view_full(
+                &kit,
+                &g,
+                b,
+                &Extra::default(),
+                &[],
+                &[],
+                (0, tracks.then_some(16)),
+                |view| {
+                    let mut w = SearchWork::default();
+                    let found = w.run(view, [(view.state_of_node(a, 0), 0)]).unwrap();
+                    (found.cost, w.pops)
+                },
+            )
+        };
+        let ((c0, old), (c1, new)) = (pops(false), pops(true));
+        assert_eq!(c0, c1, "the least cost is the same");
+        assert!(new * 2 <= old, "pops {old} -> {new}");
     }
 
     /// A met1 access pad, a wrong-way step to the neighbouring track and a via up, on a layer
