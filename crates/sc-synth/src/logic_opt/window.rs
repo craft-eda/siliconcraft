@@ -359,16 +359,23 @@ pub fn structure(ir: &BitIr, job_gates: &[u32]) -> Structure {
         }
     }
     // The gates no gate of the job reads, by hash.
+    // `up` is the hash of the readers of a gate (the sum over its readers of their cone hash
+    // and the phase it is read in), so that two gates with one cone hash are told apart by what
+    // reads them before the node number is asked.
     let mut read = vec![false; n];
+    let mut up = vec![0u64; n];
     for i in 0..n {
-        for k in kids(i) {
+        let f = ir.fanins(NodeId::new(job_gates[i]));
+        for (slot, k) in kids(i).into_iter().enumerate() {
             if k != NONE {
                 read[k as usize] = true;
+                up[k as usize] = up[k as usize]
+                    .wrapping_add(mix(hash[i] ^ (u64::from(f[slot].is_compl()) << 1)));
             }
         }
     }
     let mut sinks: Vec<u32> = (0..to32(n)).filter(|&i| !read[i as usize]).collect();
-    sinks.sort_unstable_by_key(|&i| (scope_of(i), hash[i as usize], i));
+    sinks.sort_unstable_by_key(|&i| (scope_of(i), hash[i as usize], up[i as usize], i));
     let mut rank = vec![NONE; n];
     let mut next = 0u32;
     let mut seen = vec![false; n];
@@ -377,7 +384,7 @@ pub fn structure(ir: &BitIr, job_gates: &[u32]) -> Structure {
             .into_iter()
             .filter(|&k| k != NONE)
             .collect();
-        k.sort_unstable_by_key(|&j| (hash[j as usize], j));
+        k.sort_unstable_by_key(|&j| (hash[j as usize], up[j as usize], j));
         k.dedup();
         k
     };
