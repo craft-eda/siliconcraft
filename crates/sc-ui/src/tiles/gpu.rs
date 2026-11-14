@@ -631,6 +631,13 @@ struct GpuTile {
     drc: Option<(wgpu::Buffer, u32)>,
     /// The instances of the hierarchy layer and their number.
     hier: Option<(wgpu::Buffer, u32)>,
+    /// The bytes of its buffers and textures.
+    bytes: u64,
+}
+
+/// The bytes of the instance buffer `b`, if any.
+fn buf_bytes(b: Option<&(wgpu::Buffer, u32)>) -> u64 {
+    b.map_or(0, |(b, _)| b.size())
 }
 
 #[derive(Clone, Copy)]
@@ -675,6 +682,8 @@ pub struct GpuState {
     frame: Vec<Prepared>,
     /// Tiles resident on the GPU.
     pub resident: usize,
+    /// The bytes of the buffers and textures of the resident tiles.
+    pub gpu_bytes: u64,
 }
 
 /// The texture of the trees that are off: a byte for each tree, `HIDDEN_ROW` to a row, and the
@@ -985,6 +994,7 @@ impl GpuState {
             res: Residency::default(),
             frame: Vec::new(),
             resident: 0,
+            gpu_bytes: 0,
         }
     }
 
@@ -1009,11 +1019,13 @@ impl GpuState {
                 });
                 (buf, data.len() as u32)
             });
+            let bytes = buf_bytes(buf.as_ref());
             return GpuTile {
                 layers: Vec::new(),
                 ct: buf,
                 drc: None,
                 hier: None,
+                bytes,
             };
         }
         if let Some(t) = &l.drc {
@@ -1026,11 +1038,13 @@ impl GpuState {
                 });
                 (buf, data.len() as u32)
             });
+            let bytes = buf_bytes(buf.as_ref());
             return GpuTile {
                 layers: Vec::new(),
                 ct: None,
                 drc: buf,
                 hier: None,
+                bytes,
             };
         }
         if let Some(t) = &l.hier {
@@ -1043,14 +1057,17 @@ impl GpuState {
                 });
                 (buf, data.len() as u32)
             });
+            let bytes = buf_bytes(buf.as_ref());
             return GpuTile {
                 layers: Vec::new(),
                 ct: None,
                 drc: None,
                 hier: buf,
+                bytes,
             };
         }
         let mut layers = Vec::new();
+        let mut bytes = 0u64;
         for slot in PAINT {
             let kind = &ORDER[slot];
             let (feats, raster) = of_kind(&l.tile, *kind);
@@ -1068,6 +1085,7 @@ impl GpuState {
                 });
                 (buf, data.len() as u32)
             });
+            bytes += buf_bytes(instances.as_ref());
             let raster = raster.map(|r| {
                 let size = wgpu::Extent3d {
                     width: RASTER as u32,
@@ -1099,6 +1117,7 @@ impl GpuState {
                     },
                     size,
                 );
+                bytes += texture_bytes(&tex);
                 let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
                 device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("tile raster bind"),
@@ -1126,8 +1145,15 @@ impl GpuState {
             ct: None,
             drc: None,
             hier: None,
+            bytes,
         }
     }
+}
+
+/// The bytes of the one level of `tex`.
+fn texture_bytes(tex: &wgpu::Texture) -> u64 {
+    let block = u64::from(tex.format().block_copy_size(None).unwrap_or(0));
+    u64::from(tex.width()) * u64::from(tex.height()) * block
 }
 
 /// One frame of drawing for one canvas.
@@ -1276,6 +1302,7 @@ impl CallbackTrait for TileCallback {
             GpuState::build(device, queue, tex_layout, sampler, &self.world, self.die, l)
         });
         state.resident = state.res.tiles.len();
+        state.gpu_bytes = state.res.tiles.values().map(|t| t.bytes).sum();
         state.frame.clear();
         let mut bytes: Vec<u8> = Vec::new();
         let align = state.align as usize;

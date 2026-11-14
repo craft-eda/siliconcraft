@@ -1157,3 +1157,199 @@ fn a_hierarchy_outside_the_selection_is_dimmed_the_same_at_a_raster_and_at_a_vec
         "rest is drawn, not the bare canvas: {raster:?}"
     );
 }
+
+/// The whole die of a served design with every group on, through the real core and pipeline on
+/// the adapter of the machine: the memory the tiles take once the view is sharp and the time of
+/// a cached frame. A measurement, not a check: it runs only when asked for by name, against the
+/// server named in `SC_TILE_BENCH_URL` (`http://host:port` of `sc serve`), and prints one JSON
+/// line. `SC_TILE_BENCH_FRAMES` frames are timed (60 when not set).
+#[test]
+#[ignore = "a measurement against a running server"]
+#[allow(
+    clippy::too_many_lines,
+    clippy::disallowed_methods,
+    reason = "one measurement, set up in order; its result is the wall time of a frame"
+)]
+fn measure_the_whole_die_with_every_group() {
+    let url = std::env::var("SC_TILE_BENCH_URL").expect("SC_TILE_BENCH_URL");
+    let frames: usize = std::env::var("SC_TILE_BENCH_FRAMES")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(60);
+    let Some((device, queue)) = device() else {
+        panic!("no wgpu adapter");
+    };
+    let target = sc_tiles::http::Target::parse(&url).expect("an http:// or unix: URL");
+    let meta = crate::client::Api::new(target.clone())
+        .meta()
+        .expect("the metadata of the server");
+    let source: Arc<dyn TileSource> = Arc::new(super::HttpSource::new(target));
+    let mut core = Core::new(
+        source,
+        meta.clone(),
+        sc_tiles::http::CLIENT_CONNECTIONS,
+        super::CACHE_BYTES,
+        Arc::new(|| {}),
+    );
+    let mut groups = vec![sc_tiles::PLACEMENT];
+    groups.extend(meta.groups.iter().copied());
+    core.set_groups(&groups);
+    // A window of 1280 by 800 points at two pixels a point, the die fitted with a margin.
+    let (w, h, ppp) = (2560u32, 1600u32, 2.0f64);
+    let world = meta.world;
+    let side = world.side() as f64;
+    let die = meta.die.unwrap_or([
+        f64::from(world.origin[0]),
+        f64::from(world.origin[1]),
+        f64::from(world.origin[0]) + side,
+        f64::from(world.origin[1]) + side,
+    ]);
+    let cam = super::Camera {
+        center: [f64::midpoint(die[0], die[2]), f64::midpoint(die[1], die[3])],
+        scale: 0.95 * (f64::from(w) / (die[2] - die[0])).min(f64::from(h) / (die[3] - die[1]))
+            / ppp,
+    };
+    let view = [f64::from(w), f64::from(h)];
+    let start = std::time::Instant::now();
+    let mut plan;
+    loop {
+        let now = start.elapsed().as_secs_f64();
+        core.poll(now);
+        plan = core.plan(&cam, view, ppp, now);
+        let (queued, flying) = core.pyramid().fetcher.counts();
+        if plan.sharp && queued == 0 && flying == 0 {
+            break;
+        }
+        assert!(now < 600.0, "the view was not sharp after ten minutes");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let settle_ms = start.elapsed().as_secs_f64() * 1000.0;
+    let format = wgpu::TextureFormat::Rgba8Unorm;
+    let mut resources = CallbackResources::default();
+    resources.insert(GpuState::new(&device, &queue, format));
+    let tex = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("target"),
+        size: wgpu::Extent3d {
+            width: w,
+            height: h,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        view_formats: &[],
+    });
+    let view_t = tex.create_view(&wgpu::TextureViewDescriptor::default());
+    let screen = ScreenDescriptor {
+        size_in_pixels: [w, h],
+        pixels_per_point: ppp as f32,
+    };
+    let rect = egui::Rect::from_min_size(
+        egui::Pos2::ZERO,
+        egui::vec2(w as f32 / ppp as f32, h as f32 / ppp as f32),
+    );
+    let mut times = Vec::with_capacity(frames + 1);
+    for f in 0..=frames {
+        let t = std::time::Instant::now();
+        let now = start.elapsed().as_secs_f64();
+        core.poll(now);
+        plan = core.plan(&cam, view, ppp, now);
+        let cb = TileCallback {
+            world,
+            die: meta.die.map(|d| d.map(|v| v as i64)),
+            work: core.take_gpu_work(),
+            draws: plan.draws.clone(),
+            scale: (cam.scale * ppp) as f32,
+            ppp: ppp as f32,
+            hatch: 0.3,
+            view: [w as f32, h as f32],
+            vis: Visibility {
+                mask: [true; SLOTS],
+                tech_on: meta.groups.iter().copied().collect(),
+                tech_off: std::collections::BTreeSet::default(),
+                signal: true,
+                power: true,
+                obstructions: true,
+                pick_mask: [true; SLOTS],
+                unpick: std::collections::BTreeSet::default(),
+                unpick_kinds: std::collections::BTreeSet::default(),
+            },
+            placement: [style([0.2, 0.3, 0.4, 0.3], [0.9, 0.6, 0.1, 1.0]); SLOTS],
+            tech: Vec::new(),
+            unknown: sc_render::GeometryStyle::outline(egui::Color32::WHITE),
+            routing: meta.tech_routing.clone(),
+            sizes: meta.sizes.clone(),
+            ctree: None,
+            drc: None,
+            hier: None,
+            center: cam.center,
+            origin_px: [0.0, 0.0],
+        };
+        let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        let _ = cb.prepare(&device, &queue, &screen, &mut enc, &mut resources);
+        {
+            let mut pass = enc
+                .begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("frame"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &view_t,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                })
+                .forget_lifetime();
+            let info = egui::PaintCallbackInfo {
+                viewport: rect,
+                clip_rect: rect,
+                pixels_per_point: ppp as f32,
+                screen_size_px: [w, h],
+            };
+            cb.paint(info, &mut pass, &resources);
+        }
+        queue.submit([enc.finish()]);
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        if f > 0 {
+            times.push(t.elapsed().as_secs_f64() * 1000.0);
+        }
+    }
+    times.sort_by(f64::total_cmp);
+    let q = |p: f64| times[((times.len() - 1) as f64 * p).round() as usize];
+    let gpu = resources.get::<GpuState>().expect("the state");
+    let mem = core.memory();
+    println!(
+        "{}",
+        serde_json::json!({
+            "cid": meta.cid,
+            "groups": groups.len(),
+            "view_px": [w, h],
+            "level": plan.z,
+            "reduced": plan.reduced,
+            "reduced_note": super::reduced_note(&plan),
+            "draws": plan.draws.len(),
+            "cache_cap": mem.cap,
+            "cache_bytes": mem.cache_bytes,
+            "cache_entries": mem.entries,
+            "decoded_cpu_bytes": mem.decoded_cpu_bytes,
+            "compressed_bytes": mem.compressed_bytes,
+            "wire_bytes": core.pyramid().fetcher.wire_bytes(),
+            "requests": core.pyramid().requested,
+            "gpu_resident": gpu.resident,
+            "gpu_bytes": gpu.gpu_bytes,
+            "settle_ms": settle_ms,
+            "frame_ms_median": q(0.5),
+            "frame_ms_p95": q(0.95),
+            "frames": times.len(),
+            "adapter_note": "the adapter of the machine: lavapipe on a machine without a GPU",
+        })
+    );
+}

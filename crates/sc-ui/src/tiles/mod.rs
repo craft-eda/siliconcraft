@@ -688,6 +688,25 @@ impl Pyramid {
     }
 }
 
+/// What the memory of a pyramid holds, for the measurement.
+#[cfg_attr(
+    not(test),
+    allow(dead_code, reason = "read by the measurement of the render tests")
+)]
+#[derive(Clone, Copy, Debug)]
+pub struct MemoryStats {
+    /// The cap of the cache in bytes.
+    pub cap: usize,
+    /// The bytes the cache counts.
+    pub cache_bytes: usize,
+    /// The blobs in the cache (decoded, compressed or known empty).
+    pub entries: usize,
+    /// The bytes of decoded tile data held on the CPU.
+    pub decoded_cpu_bytes: usize,
+    /// The compressed bytes held.
+    pub compressed_bytes: usize,
+}
+
 /// The viewer core: the pyramid on screen, the one that is being fetched to replace it, and
 /// the source of both. No GPU.
 ///
@@ -866,6 +885,30 @@ impl Core {
     #[must_use]
     pub fn cache_len(&self) -> usize {
         self.active.cache.len()
+    }
+
+    /// What the memory of the pyramid on screen holds.
+    #[must_use]
+    #[cfg_attr(
+        not(test),
+        allow(dead_code, reason = "read by the measurement of the render tests")
+    )]
+    pub fn memory(&self) -> MemoryStats {
+        let c = &self.active.cache;
+        let decoded_cpu_bytes = c
+            .keys()
+            .filter_map(|k| match c.peek(k) {
+                Some(Entry::Loaded(l)) => Some(loaded_size(l) / 2),
+                _ => None,
+            })
+            .sum();
+        MemoryStats {
+            cap: c.cap(),
+            cache_bytes: c.used(),
+            entries: c.len(),
+            decoded_cpu_bytes,
+            compressed_bytes: 0,
+        }
     }
 
     /// Starts to fetch the pyramid `meta` in the background. `changed` lists the tiles whose
