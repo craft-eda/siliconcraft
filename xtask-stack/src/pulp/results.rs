@@ -6,7 +6,7 @@
 //! output is deterministic for equal rows: maps are sorted and floats are written by
 //! `serde_json`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
@@ -348,9 +348,148 @@ pub(crate) fn utc_stamp(secs: u64) -> String {
     )
 }
 
+/// Reads the `issues` map of a result file.
+pub(crate) type IssueReader = fn(&str) -> Result<BTreeMap<String, u64>>;
+
+/// The `issues` of the newest stamped file of `<dir>/<target>` (the greatest file name other than
+/// `except`) that parses, cut to the keys in `classes`. A file that does not parse is skipped
+/// with a note. No such file: an empty map.
+pub(crate) fn carried_issues(
+    dir: &Path,
+    target: &str,
+    except: &str,
+    classes: &BTreeSet<String>,
+    read: IssueReader,
+) -> BTreeMap<String, u64> {
+    let dir = dir.join(target);
+    let mut names: Vec<String> = std::fs::read_dir(&dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| super::stale::is_stamped(n) && n != except)
+        .collect();
+    names.sort_unstable_by(|a, b| b.cmp(a));
+    for name in names {
+        let path = dir.join(&name);
+        let prev = std::fs::read_to_string(&path)
+            .map_err(anyhow::Error::from)
+            .and_then(|t| read(&t));
+        match prev {
+            Ok(issues) => {
+                return issues
+                    .into_iter()
+                    .filter(|(k, _)| classes.contains(k))
+                    .collect();
+            }
+            Err(e) => println!("note: {} is skipped for the issues: {e:#}", path.display()),
+        }
+    }
+    BTreeMap::new()
+}
+
+/// Prints the carried keys and the classes that still have no issue, one line each.
+pub(crate) fn print_issues(classes: &BTreeSet<String>, issues: &BTreeMap<String, u64>) {
+    let carried: Vec<String> = issues.iter().map(|(k, n)| format!("{k} #{n}")).collect();
+    let open: Vec<&str> = classes
+        .iter()
+        .filter(|c| !issues.contains_key(*c))
+        .map(String::as_str)
+        .collect();
+    let list = |v: &[String]| {
+        if v.is_empty() {
+            "-".to_owned()
+        } else {
+            v.join(", ")
+        }
+    };
+    println!(
+        "issues carried from the last recorded file: {}",
+        list(&carried)
+    );
+    println!(
+        "failure classes without an issue: {}",
+        list(&open.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>())
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn set(v: &[&str]) -> BTreeSet<String> {
+        v.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    fn map(v: &[(&str, u64)]) -> BTreeMap<String, u64> {
+        v.iter().map(|(k, n)| ((*k).to_owned(), *n)).collect()
+    }
+
+    fn reader(t: &str) -> Result<BTreeMap<String, u64>> {
+        Ok(serde_json::from_str(t)?)
+    }
+
+    fn put(dir: &Path, name: &str, text: &str) {
+        let d = dir.join("t");
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join(name), text).unwrap();
+    }
+
+    #[test]
+    fn only_the_issues_of_classes_that_occur_are_carried() {
+        let tmp = tempfile::tempdir().unwrap();
+        put(
+            tmp.path(),
+            "20261101T000000Z-t.json",
+            r#"{"a/timeout": 1, "b/error": 2}"#,
+        );
+        let got = carried_issues(
+            tmp.path(),
+            "t",
+            "20261102T000000Z-t.json",
+            &set(&["a/timeout", "c/new"]),
+            reader,
+        );
+        assert_eq!(got, map(&[("a/timeout", 1)]));
+    }
+
+    #[test]
+    fn the_newest_earlier_file_is_used_and_the_file_itself_is_not() {
+        let tmp = tempfile::tempdir().unwrap();
+        put(tmp.path(), "20261101T000000Z-t.json", r#"{"a/timeout": 1}"#);
+        put(tmp.path(), "20261102T000000Z-t.json", r#"{"a/timeout": 2}"#);
+        put(tmp.path(), "20261103T000000Z-t.json", r#"{"a/timeout": 3}"#);
+        let got = carried_issues(
+            tmp.path(),
+            "t",
+            "20261103T000000Z-t.json",
+            &set(&["a/timeout"]),
+            reader,
+        );
+        assert_eq!(got, map(&[("a/timeout", 2)]));
+    }
+
+    #[test]
+    fn a_file_that_does_not_parse_is_skipped() {
+        let tmp = tempfile::tempdir().unwrap();
+        put(tmp.path(), "20261101T000000Z-t.json", r#"{"a/timeout": 1}"#);
+        put(tmp.path(), "20261102T000000Z-t.json", "not json");
+        let got = carried_issues(
+            tmp.path(),
+            "t",
+            "20261103T000000Z-t.json",
+            &set(&["a/timeout"]),
+            reader,
+        );
+        assert_eq!(got, map(&[("a/timeout", 1)]));
+    }
+
+    #[test]
+    fn no_earlier_file_carries_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let got = carried_issues(tmp.path(), "t", "x.json", &set(&["a/timeout"]), reader);
+        assert_eq!(got, BTreeMap::new());
+    }
 
     fn machine() -> Machine {
         Machine {

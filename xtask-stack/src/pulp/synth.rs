@@ -561,13 +561,42 @@ pub(crate) struct Sweep {
     pub machine: Machine,
     pub rows: Vec<Row>,
     pub skipped: Vec<Skipped>,
-    /// The issue of each failure class, `<step>/<code or status>`; written by hand after the
-    /// sweep, empty when the harness writes the file.
+    /// The issue of each failure class (`failure_classes`). The harness fills it from the newest
+    /// earlier file of the target for the classes that file names (`carry_issues`); a new class
+    /// is written by hand after the sweep.
     #[serde(default)]
     pub issues: BTreeMap<String, u64>,
 }
 
 impl Sweep {
+    /// The failure classes of the rows: `<step>/<code or status>` of the failed step, and the
+    /// timing failure class ([`Row::timing_failure_class`]).
+    pub(crate) fn failure_classes(&self) -> std::collections::BTreeSet<String> {
+        let mut classes = std::collections::BTreeSet::new();
+        for r in &self.rows {
+            if let Some(step) = &r.failed_step {
+                let code = r.error_code.as_deref().unwrap_or(r.status.as_str());
+                classes.insert(format!("{step}/{code}"));
+            }
+            classes.extend(r.timing_failure_class());
+        }
+        classes
+    }
+
+    /// Sets `issues` from the newest earlier file in `dir` (see `results::carried_issues`) and
+    /// prints what was carried and what is open.
+    pub(crate) fn carry_issues(&mut self, dir: &Path) {
+        let classes = self.failure_classes();
+        self.issues = super::results::carried_issues(
+            dir,
+            &self.target_id,
+            &format!("{}.json", self.id),
+            &classes,
+            |t| Ok(Sweep::parse(t)?.issues),
+        );
+        super::results::print_issues(&classes, &self.issues);
+    }
+
     /// The JSON text, with a final newline.
     pub(crate) fn text(&self) -> Result<String> {
         if self.schema_version != SCHEMA_VERSION {
@@ -2144,7 +2173,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
             }
         },
     );
-    let sweep = Sweep {
+    let mut sweep = Sweep {
         schema_version: SCHEMA_VERSION,
         id: sweep_id,
         target_id: o.target().to_owned(),
@@ -2168,6 +2197,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
     };
     print!("\n{}", sweep.summary());
     if let Some(dir) = out_dir {
+        sweep.carry_issues(&dir);
         let path = sweep.write(&dir)?;
         println!(
             "wrote {}",
@@ -2341,6 +2371,50 @@ mod tests {
     }
 
     #[test]
+    fn a_recorded_sweep_carries_the_issues_of_its_flow_and_timing_classes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut old = sweep();
+        old.id = "20261101T000000Z-t".into();
+        old.target_id = "t".into();
+        old.issues = BTreeMap::from([
+            ("map/MAP0001".to_owned(), 7),
+            ("timing/estimate/TIM0001".to_owned(), 5),
+            ("opt/timeout".to_owned(), 9),
+        ]);
+        write_new(tmp.path(), "t", &old.id, &old.text().unwrap()).unwrap();
+        let mut new = sweep();
+        new.id = "20261102T000000Z-t".into();
+        new.target_id = "t".into();
+        new.rows[0].timing = Some(TimingRow {
+            steps: BTreeMap::from([(
+                "timing_estimate".to_owned(),
+                timing::TimingOutcome {
+                    status: Status::Error,
+                    first_error: None,
+                    error_code: Some("TIM0001".into()),
+                },
+            )]),
+            ..TimingRow::default()
+        });
+        new.issues = BTreeMap::new();
+        assert_eq!(
+            new.failure_classes(),
+            std::collections::BTreeSet::from([
+                "map/MAP0001".to_owned(),
+                "timing/estimate/TIM0001".to_owned()
+            ])
+        );
+        new.carry_issues(tmp.path());
+        assert_eq!(
+            new.issues,
+            BTreeMap::from([
+                ("map/MAP0001".to_owned(), 7),
+                ("timing/estimate/TIM0001".to_owned(), 5)
+            ])
+        );
+    }
+
+    #[test]
     fn the_thread_count_reaches_the_runs_and_the_host_default_is_physical() {
         assert_eq!(thread_set(6), ["--set", "run.threads=6"]);
         let physical = super::super::elaborate::physical_cores();
@@ -2482,19 +2556,16 @@ mod tests {
                 let old = text.replace("\"stage_c\":", "\"buffering\":");
                 assert_eq!(s.text().unwrap(), old, "{}", e.path().display());
             }
-            let mut used = std::collections::BTreeSet::new();
+            let used = s.failure_classes();
+            for class in &used {
+                assert!(
+                    s.issues.contains_key(class),
+                    "{} has no issue for {class}",
+                    e.path().display()
+                );
+            }
             for r in &s.rows {
                 if let Some(step) = &r.failed_step {
-                    let class = format!(
-                        "{step}/{}",
-                        r.error_code.as_deref().unwrap_or(r.status.as_str())
-                    );
-                    assert!(
-                        s.issues.contains_key(&class),
-                        "{} has no issue for {class}",
-                        r.design_id
-                    );
-                    used.insert(class);
                     if step.starts_with("timing_") {
                         // A file from before the timing steps had their own outcome: the
                         // timing steps run after the flow, so a failed one need not be the
@@ -2504,15 +2575,6 @@ mod tests {
                         assert_eq!(r.steps.last().map(|x| x.step.as_str()), Some(step.as_str()));
                     }
                 } else {
-                    // A timing failure has its class too.
-                    if let Some(class) = r.timing_failure_class() {
-                        assert!(
-                            s.issues.contains_key(&class),
-                            "{} has no issue for {class}",
-                            r.design_id
-                        );
-                        used.insert(class);
-                    }
                     let steps: Vec<&str> = r.steps.iter().map(|x| x.step.as_str()).collect();
                     // A file from before the buffering steps has the steps without it, and a file from before
                     // `synth.remove_unread` joined the flow has no `sweep`.
@@ -3809,19 +3871,11 @@ echo "{\"killed\":$killed,\"exit_code\":$code,\"signal\":null,\"wall_s\":1.0,\"c
             for e in dir.flatten() {
                 let s = crate::pulp::pnr::Sweep::parse(&std::fs::read_to_string(e.path()).unwrap())
                     .unwrap();
-                for r in &s.rows {
-                    let Some(step) = &r.failed_step else {
-                        continue;
-                    };
-                    let class = format!(
-                        "{step}/{}",
-                        r.error_code.as_deref().unwrap_or(r.status.as_str())
-                    );
+                for class in s.failure_classes() {
                     assert!(
                         s.issues.contains_key(&class),
-                        "{}: {} has no issue for {class}",
-                        e.path().display(),
-                        r.design_id
+                        "{} has no issue for {class}",
+                        e.path().display()
                     );
                     n += 1;
                 }

@@ -88,7 +88,7 @@ fn read_pnr(text: &str) -> Result<Recorded> {
 }
 
 /// Whether a file name is a stamped result: `YYYYMMDDTHHMMSSZ-<target>.json`.
-fn is_stamped(name: &str) -> bool {
+pub(crate) fn is_stamped(name: &str) -> bool {
     let Some(stem) = name.strip_suffix(".json") else {
         return false;
     };

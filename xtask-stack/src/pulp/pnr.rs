@@ -52,7 +52,7 @@
 //! `logic_opt.windows`) inlines in either flow and `synth.check` reads a flat golden of a flat
 //! netlist.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -1054,8 +1054,9 @@ pub(crate) struct Sweep {
     pub machine: Machine,
     pub rows: Vec<Row>,
     pub skipped: Vec<Skipped>,
-    /// The issue of each failure class, `<step>/<code or status>`; written by hand after the
-    /// sweep, empty when the harness writes the file.
+    /// The issue of each failure class (`failure_classes`). The harness fills it from the newest
+    /// earlier file of the target for the classes that file names (`carry_issues`); a new class
+    /// is written by hand after the sweep.
     #[serde(default)]
     pub issues: BTreeMap<String, u64>,
 }
@@ -1089,6 +1090,32 @@ impl Sweep {
     /// Writes `<dir>/<target>/<sweep id>.json`; an existing file is an error.
     pub(crate) fn write(&self, dir: &Path) -> Result<PathBuf> {
         write_new(dir, &self.target_id, &self.id, &self.text()?)
+    }
+
+    /// The failure classes of the rows: `<step>/<code or status>` of the failed step.
+    pub(crate) fn failure_classes(&self) -> BTreeSet<String> {
+        self.rows
+            .iter()
+            .filter_map(|r| {
+                let step = r.failed_step.as_ref()?;
+                let code = r.error_code.as_deref().unwrap_or(r.status.as_str());
+                Some(format!("{step}/{code}"))
+            })
+            .collect()
+    }
+
+    /// Sets `issues` from the newest earlier file in `dir` (see `results::carried_issues`) and
+    /// prints what was carried and what is open.
+    pub(crate) fn carry_issues(&mut self, dir: &Path) {
+        let classes = self.failure_classes();
+        self.issues = super::results::carried_issues(
+            dir,
+            &self.target_id,
+            &format!("{}.json", self.id),
+            &classes,
+            |t| Ok(Sweep::parse(t)?.issues),
+        );
+        super::results::print_issues(&classes, &self.issues);
     }
 
     /// One line per stage of each row with stages: its steps, CPU time, budget, share of the
@@ -2645,7 +2672,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
             }
         },
     );
-    let sweep = Sweep {
+    let mut sweep = Sweep {
         schema_version: SCHEMA_VERSION,
         id: sweep_id,
         target_id: target_id.to_owned(),
@@ -2669,6 +2696,7 @@ pub(crate) fn run(root: &Path, o: &Options) -> Result<PathBuf> {
     };
     print!("\n{}", sweep.summary());
     if let Some(dir) = out_dir {
+        sweep.carry_issues(&dir);
         let path = sweep.write(&dir)?;
         println!(
             "wrote {}",
@@ -4744,6 +4772,32 @@ mod tests {
             }],
             issues: BTreeMap::new(),
         }
+    }
+
+    #[test]
+    fn a_recorded_sweep_carries_the_issues_of_its_classes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut old = sweep();
+        old.id = "20261101T000000Z-t".into();
+        old.target_id = "t".into();
+        old.issues = BTreeMap::from([("place/timeout".to_owned(), 5), ("cts/error".to_owned(), 6)]);
+        write_new(tmp.path(), "t", &old.id, &old.text().unwrap()).unwrap();
+        let mut new = sweep();
+        new.id = "20261102T000000Z-t".into();
+        new.target_id = "t".into();
+        new.rows[0].failed_step = Some("place".into());
+        new.rows[0].status = Status::Timeout;
+        new.rows[0].error_code = None;
+        new.issues = BTreeMap::new();
+        assert_eq!(
+            new.failure_classes(),
+            BTreeSet::from(["place/timeout".to_owned()])
+        );
+        new.carry_issues(tmp.path());
+        assert_eq!(
+            new.issues,
+            BTreeMap::from([("place/timeout".to_owned(), 5)])
+        );
     }
 
     #[test]
