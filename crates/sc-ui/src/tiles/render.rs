@@ -14,9 +14,9 @@ use egui_wgpu::{CallbackResources, CallbackTrait, ScreenDescriptor};
 use sc_tiles::ctree::{CtreeTile, Point, Segment};
 use sc_tiles::{Feature, Kind, Layer, Tile, TileId, World};
 
-use super::gpu::{CtreeDraw, DrcDraw, GpuState, LayerStyle, SLOTS, TileCallback};
+use super::gpu::{CtreeDraw, DrcDraw, GpuState, HierDraw, LayerStyle, SLOTS, TileCallback};
 use super::source::TileSource;
-use super::{CTREE_GROUP, ClientMeta, Core, DRC_GROUP, Visibility};
+use super::{CTREE_GROUP, ClientMeta, Core, DRC_GROUP, HIER_GROUP, Visibility};
 
 const SIZE: u32 = 256;
 const CID: &str = "cc";
@@ -61,6 +61,7 @@ struct Src {
     layout: Vec<u8>,
     ct: Vec<u8>,
     drc: Vec<u8>,
+    hier: Vec<u8>,
 }
 
 impl TileSource for Src {
@@ -71,6 +72,7 @@ impl TileSource for Src {
         match group {
             "ctree-1" => Ok(Some(self.ct.clone())),
             "drc-all-1" => Ok(Some(self.drc.clone())),
+            "hier-1" => Ok(Some(self.hier.clone())),
             other => panic!("no group {other}"),
         }
     }
@@ -100,7 +102,7 @@ fn render(
     hidden: &[u32],
     selection: Option<(u32, Vec<[u32; 2]>)>,
 ) -> Option<Vec<u8>> {
-    render_with(with_layer, hidden, selection, None)
+    render_with(with_layer, hidden, selection, None, None)
 }
 
 /// [`render`] with the rule check layer: the bytes of its marker tile and its draw.
@@ -110,6 +112,7 @@ fn render_with(
     hidden: &[u32],
     selection: Option<(u32, Vec<[u32; 2]>)>,
     drc: Option<(Vec<u8>, DrcDraw)>,
+    hier: Option<(Vec<u8>, HierDraw)>,
 ) -> Option<Vec<u8>> {
     let (device, queue) = device_or_skip()?;
     let world = World {
@@ -187,23 +190,29 @@ fn render_with(
         group_bytes: Vec::new(),
     };
     let (drc_bytes, drc_draw) = drc.unzip();
+    let (hier_bytes, hier_draw) = hier.unzip();
     let mut core = Core::new(
         Arc::new(Src {
             layout,
             ct,
             drc: drc_bytes.unwrap_or_default(),
+            hier: hier_bytes.unwrap_or_default(),
         }),
         meta,
         2,
         1 << 26,
         Arc::new(|| {}),
     );
+    let mut groups = vec![sc_tiles::PLACEMENT, CTREE_GROUP];
     if drc_draw.is_some() {
-        core.set_groups(&[sc_tiles::PLACEMENT, CTREE_GROUP, DRC_GROUP]);
+        groups.push(DRC_GROUP);
         core.set_lazy(DRC_GROUP, Some("drc-all-1"));
-    } else {
-        core.set_groups(&[sc_tiles::PLACEMENT, CTREE_GROUP]);
     }
+    if hier_draw.is_some() {
+        groups.push(HIER_GROUP);
+        core.set_lazy(HIER_GROUP, Some("hier-1"));
+    }
+    core.set_groups(&groups);
     core.set_ctree_build(Some(1));
     // 1 px = 1000 DBU: the view is 256 000 DBU across, centred on the elbow.
     let cam = super::Camera {
@@ -220,7 +229,11 @@ fn render_with(
                 .iter()
                 .any(|d| d.group == g && core.loaded(g, d.source).is_some())
         };
-        if has(sc_tiles::PLACEMENT) && has(CTREE_GROUP) && (drc_draw.is_none() || has(DRC_GROUP)) {
+        if has(sc_tiles::PLACEMENT)
+            && has(CTREE_GROUP)
+            && (drc_draw.is_none() || has(DRC_GROUP))
+            && (hier_draw.is_none() || has(HIER_GROUP))
+        {
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(2));
@@ -279,7 +292,7 @@ fn render_with(
             layout_dim: [0.5, 0.5, 0.5, 0.5],
         }),
         drc: drc_draw,
-        hier: None,
+        hier: hier_draw,
         center: cam.center,
         origin_px: [0.0, 0.0],
     };
@@ -476,7 +489,7 @@ fn a_tiny_marker_is_drawn_at_the_least_size_in_the_hue_of_its_rule() {
         min_px: 12.0,
         line_px: 2.0,
     };
-    let Some(px) = render_with(true, &[], None, Some((tile.clone(), draw(0)))) else {
+    let Some(px) = render_with(true, &[], None, Some((tile.clone(), draw(0))), None) else {
         return;
     };
     // The view is centred on (250 000, 250 000) at 1 px per 1000 DBU: the marker is 50 px left
@@ -506,12 +519,68 @@ fn a_tiny_marker_is_drawn_at_the_least_size_in_the_hue_of_its_rule() {
         pixel(&px, cx + 9, cy)
     );
     // The rule kind off: nothing.
-    let Some(off) = render_with(true, &[], None, Some((tile, draw(1 << 3)))) else {
+    let Some(off) = render_with(true, &[], None, Some((tile, draw(1 << 3))), None) else {
         return;
     };
     assert!(
         !yellow(pixel(&off, cx - 5, cy)),
         "{:?}",
         pixel(&off, cx - 5, cy)
+    );
+}
+
+/// The hierarchy layer of a raster level, from the encoded tile through the fetch, the decode and
+/// the draw: a bin that holds a selected cell is drawn in the selection colour (its outline fills
+/// a bin of four pixels), a bin outside the selection keeps its hue at the dim strength, and a bin
+/// of a state without a selection at full strength.
+#[test]
+fn a_selected_bin_of_a_raster_tile_is_drawn_as_selected_and_the_rest_dimmed_in_its_hue() {
+    use sc_tiles::hier::{DIMMED, HBin, HierTile, SELECTED};
+    // Bins of 4096 DBU (4 pixels), in the tile of the view's level that holds the centre (its
+    // origin is the world origin, so the columns count from 0): bin (61, 61) at the centre, (55,
+    // 61) and (50, 61) left of it.
+    let bin = |col: i32, class: u8| HBin {
+        at: [col, 61],
+        class,
+        cover: 255,
+    };
+    let tile = sc_tiles::hier::encode(&HierTile {
+        id: Some(TileId { z: 0, x: 0, y: 0 }),
+        cells: vec![],
+        bin: 4096,
+        bins: vec![bin(50, 1), bin(55, 1 | DIMMED), bin(61, 1 | SELECTED)],
+    })
+    .expect("encode");
+    let mut colors = vec![[0.0, 1.0, 0.0, 1.0]; 14];
+    colors[0] = [0.0; 4];
+    colors[13] = [1.0, 1.0, 0.0, 1.0];
+    let draw = HierDraw {
+        colors,
+        dim: 0.6,
+        fill_alpha: 0.42,
+        raster_alpha: 0.72,
+        min_px: 1.5,
+        line_px: 1.0,
+        layout_dim: [0.0; 4],
+    };
+    let Some(px) = render_with(false, &[], None, None, Some((tile, draw))) else {
+        return;
+    };
+    // Bin (61, 61): x 249 856 to 253 952 is pixel 127.9 to 132, y 124 to 128.1 from the top.
+    let sel = pixel(&px, 130, 126);
+    assert!(
+        sel[0] > 240 && sel[1] > 240 && sel[2] < 20,
+        "the selected bin is the selection colour: {sel:?}"
+    );
+    // Bin (55, 61): pixel 103.3 to 107.4; bin (50, 61): pixel 82.8 to 86.9.
+    let dimmed = pixel(&px, 105, 126);
+    let full = pixel(&px, 85, 126);
+    assert!(
+        dimmed[1] > dimmed[0] + 40,
+        "the dimmed bin keeps its hue: {dimmed:?}"
+    );
+    assert!(
+        full[1] > dimmed[1] + 20 && full[0] < dimmed[0],
+        "the dimmed bin is weaker than one at full strength: {dimmed:?} {full:?}"
     );
 }

@@ -390,11 +390,19 @@ fn vs_hier(
 
 @fragment
 fn fs_hier(in: HierOut) -> @location(0) vec4<f32> {
-    if (in.kind >= 2u) {
-        return vec4<f32>(in.color.rgb * in.color.a, in.color.a);
-    }
     let p = in.uv * in.size_px;
     let d = min(min(p.x, in.size_px.x - p.x), min(p.y, in.size_px.y - p.y));
+    if (in.kind >= 2u) {
+        // A bin that holds a selected cell is drawn as a selected cell: its hue at full strength
+        // inside the outline of the selection colour, which fills a bin of a few pixels.
+        if (in.selected == 1u) {
+            if (d < u.outline_px * 2.0) {
+                return vec4<f32>(rule_color(13u).rgb, 1.0);
+            }
+            return vec4<f32>(in.color.rgb, 1.0);
+        }
+        return vec4<f32>(in.color.rgb * in.color.a, in.color.a);
+    }
     var col = over(vec4<f32>(0.0), in.color.rgb, u.fill.x * in.strength);
     if (in.kind == 1u) {
         let g = fract(in.pos.xy / 4.0) - vec2<f32>(0.5, 0.5);
