@@ -21,8 +21,8 @@ struct U {
 };
 
 @group(0) @binding(0) var<uniform> u: U;
-@group(1) @binding(0) var tex: texture_2d<f32>;
-@group(1) @binding(1) var samp: sampler;
+// A raster: 4-bit levels, two samples a texel, the even sample of a row in the high nibble.
+@group(1) @binding(0) var tex: texture_2d<u32>;
 
 struct VOut {
     @builtin(position) pos: vec4<f32>,
@@ -147,14 +147,44 @@ fn vs_tile(@builtin(vertex_index) vi: u32) -> VOut {
     return o;
 }
 
+// The level of sample (x, y), clamped to the edge, as the byte q * 17.
+fn raster_level(x: i32, y: i32) -> i32 {
+    let last = i32(RASTER_PX) - 1;
+    let cx = clamp(x, 0, last);
+    let b = textureLoad(tex, vec2<i32>(cx >> 1u, clamp(y, 0, last)), 0).r;
+    let q = select(b & 15u, b >> 4u, (cx & 1) == 0);
+    return i32(q * 17u);
+}
+
+// a + (b - a) w / 256 for a weight w of 0 to 255, the step rounded to the nearest byte, ties to
+// even.
+fn lerp8(a: i32, b: i32, w: i32) -> i32 {
+    let d = (b - a) * w;
+    let q = d >> 8u;
+    let r = d & 255;
+    return a + q + select(0, 1, r > 128 || (r == 128 && (q & 1) == 1));
+}
+
+// The coverage at `uv`, filtered between the four nearest samples as the linear sampler of
+// the software adapter filters a one-byte texture clamped to its edge: the position in 1/256 of
+// a sample, the rows first, a byte after each step.
+fn raster_cov(uv: vec2<f32>) -> f32 {
+    let s = vec2<i32>(round(uv * (RASTER_PX * 256.0))) - vec2<i32>(128, 128);
+    let i = s >> vec2<u32>(8u, 8u);
+    let w = s & vec2<i32>(255, 255);
+    let lo = lerp8(raster_level(i.x, i.y), raster_level(i.x + 1, i.y), w.x);
+    let hi = lerp8(raster_level(i.x, i.y + 1), raster_level(i.x + 1, i.y + 1), w.x);
+    return f32(lerp8(lo, hi, w.y)) * (1.0 / 255.0);
+}
+
 @fragment
 fn fs_raster(in: VOut) -> @location(0) vec4<f32> {
-    let cov = textureSample(tex, samp, in.uv).r;
+    let cov = raster_cov(in.uv);
     let t = 1.0 / RASTER_PX;
-    let up = textureSample(tex, samp, in.uv + vec2<f32>(0.0, t)).r;
-    let down = textureSample(tex, samp, in.uv - vec2<f32>(0.0, t)).r;
-    let right = textureSample(tex, samp, in.uv + vec2<f32>(t, 0.0)).r;
-    let left = textureSample(tex, samp, in.uv - vec2<f32>(t, 0.0)).r;
+    let up = raster_cov(in.uv + vec2<f32>(0.0, t));
+    let down = raster_cov(in.uv - vec2<f32>(0.0, t));
+    let right = raster_cov(in.uv + vec2<f32>(t, 0.0));
+    let left = raster_cov(in.uv - vec2<f32>(t, 0.0));
     // The border of a cluster: coverage that drops towards a neighbour is drawn in the outline
     // colour, as the outline of the vectors is.
     let drop = max(max(cov - up, cov - down), max(cov - right, cov - left));

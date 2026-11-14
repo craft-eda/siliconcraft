@@ -1,7 +1,8 @@
 //! wgpu drawing through egui-wgpu paint callbacks.
 //!
-//! One instance buffer per vector tile layer and one R8 texture per raster tile layer, uploaded
-//! once. The camera is a uniform per draw: the tile origin minus the camera centre is computed
+//! One instance buffer per vector tile layer and one texture per raster tile layer, uploaded
+//! once. A raster texture keeps the 4-bit levels of the tile, two samples a byte (`R8Uint`), and
+//! the shader unpacks and filters them. The camera is a uniform per draw: the tile origin minus the camera centre is computed
 //! in f64 on the CPU, the rectangles are f32 relative to their tile origin.
 #![allow(
     clippy::cast_possible_truncation,
@@ -15,7 +16,7 @@ use bytemuck::{Pod, Zeroable};
 use egui_wgpu::wgpu;
 use egui_wgpu::wgpu::util::DeviceExt;
 use egui_wgpu::{CallbackResources, CallbackTrait, ScreenDescriptor};
-use sc_tiles::{Feature, Kind, RASTER, RASTER_LEN, Tile, TileId, World};
+use sc_tiles::{Feature, Kind, RASTER, Raster, Tile, TileId, World};
 
 use super::{Draw, GpuWork, Loaded, Residency, instance_rect};
 
@@ -50,25 +51,21 @@ pub const SLOTS: usize = 15;
 pub const PAINT: [usize; SLOTS] = [0, 1, 2, 3, 6, 4, 5, 7, 8, 11, 12, 13, 14, 9, 10];
 
 /// The vectors and the raster of one kind in a tile, the technology layers of the kind merged.
-fn of_kind(tile: &Tile, kind: Kind) -> (Vec<Feature>, Option<Box<[u8; RASTER_LEN]>>) {
+fn of_kind(tile: &Tile, kind: Kind) -> (Vec<Feature>, Option<Raster>) {
     let mut feats = Vec::new();
     for (l, f) in &tile.vectors {
         if l.kind == kind {
             feats.extend_from_slice(f);
         }
     }
-    let mut raster: Option<Box<[u8; RASTER_LEN]>> = None;
+    let mut raster: Option<Raster> = None;
     for (l, r) in &tile.rasters {
         if l.kind != kind {
             continue;
         }
-        let r = r.to_coverage();
         match &mut raster {
-            None => raster = Some(r),
-            Some(m) => m
-                .iter_mut()
-                .zip(r.iter())
-                .for_each(|(a, b)| *a = (*a).max(*b)),
+            None => raster = Some(r.clone()),
+            Some(m) => m.max_assign(r),
         }
     }
     (feats, raster)
@@ -677,7 +674,6 @@ pub struct GpuState {
     ubind: wgpu::BindGroup,
     ulayout: wgpu::BindGroupLayout,
     tex_layout: wgpu::BindGroupLayout,
-    sampler: wgpu::Sampler,
     align: u64,
     res: Residency<GpuTile>,
     frame: Vec<Prepared>,
@@ -823,24 +819,16 @@ impl GpuState {
         });
         let tex_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("tile raster layout"),
-            entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        multisampled: false,
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                    },
-                    count: None,
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    multisampled: false,
+                    sample_type: wgpu::TextureSampleType::Uint,
+                    view_dimension: wgpu::TextureViewDimension::D2,
                 },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                    count: None,
-                },
-            ],
+                count: None,
+            }],
         });
         let vector_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("tile vector layout"),
@@ -958,14 +946,6 @@ impl GpuState {
             })],
         );
         let raster = pipeline("tile rasters", &raster_layout, "vs_tile", "fs_raster", &[]);
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("tile sampler"),
-            address_mode_u: wgpu::AddressMode::ClampToEdge,
-            address_mode_v: wgpu::AddressMode::ClampToEdge,
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            ..Default::default()
-        });
         let align = uniform_stride(
             UNIFORM,
             u64::from(device.limits().min_uniform_buffer_offset_alignment),
@@ -990,7 +970,6 @@ impl GpuState {
             ubind,
             ulayout,
             tex_layout,
-            sampler,
             align,
             res: Residency::default(),
             frame: Vec::new(),
@@ -1003,7 +982,6 @@ impl GpuState {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         tex_layout: &wgpu::BindGroupLayout,
-        sampler: &wgpu::Sampler,
         world: &World,
         die: Option<[i64; 4]>,
         l: &Loaded,
@@ -1088,8 +1066,9 @@ impl GpuState {
             });
             bytes += buf_bytes(instances.as_ref());
             let raster = raster.map(|r| {
+                // Two samples a texel: the high nibble is the even sample of the row.
                 let size = wgpu::Extent3d {
-                    width: RASTER as u32,
+                    width: (RASTER / 2) as u32,
                     height: RASTER as u32,
                     depth_or_array_layers: 1,
                 };
@@ -1099,7 +1078,7 @@ impl GpuState {
                     mip_level_count: 1,
                     sample_count: 1,
                     dimension: wgpu::TextureDimension::D2,
-                    format: wgpu::TextureFormat::R8Unorm,
+                    format: wgpu::TextureFormat::R8Uint,
                     usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
                     view_formats: &[],
                 });
@@ -1110,10 +1089,10 @@ impl GpuState {
                         origin: wgpu::Origin3d::ZERO,
                         aspect: wgpu::TextureAspect::All,
                     },
-                    &r[..],
+                    r.packed(),
                     wgpu::TexelCopyBufferLayout {
                         offset: 0,
-                        bytes_per_row: Some(RASTER as u32),
+                        bytes_per_row: Some((RASTER / 2) as u32),
                         rows_per_image: Some(RASTER as u32),
                     },
                     size,
@@ -1123,16 +1102,10 @@ impl GpuState {
                 device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("tile raster bind"),
                     layout: tex_layout,
-                    entries: &[
-                        wgpu::BindGroupEntry {
-                            binding: 0,
-                            resource: wgpu::BindingResource::TextureView(&view),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 1,
-                            resource: wgpu::BindingResource::Sampler(sampler),
-                        },
-                    ],
+                    entries: &[wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(&view),
+                    }],
                 })
             });
             layers.push(GpuLayer {
@@ -1298,9 +1271,9 @@ impl CallbackTrait for TileCallback {
         {
             state.hidden = hidden_trees(device, queue, &state.hidden_layout, &cd.hidden);
         }
-        let (tex_layout, sampler) = (&state.tex_layout, &state.sampler);
+        let tex_layout = &state.tex_layout;
         state.res.apply(&self.work, |l| {
-            GpuState::build(device, queue, tex_layout, sampler, &self.world, self.die, l)
+            GpuState::build(device, queue, tex_layout, &self.world, self.die, l)
         });
         state.resident = state.res.tiles.len();
         state.gpu_bytes = state.res.tiles.values().map(|t| t.bytes).sum();

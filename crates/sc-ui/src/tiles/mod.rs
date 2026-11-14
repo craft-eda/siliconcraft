@@ -48,7 +48,7 @@ pub use source::{CachedSource, DiskCache, HttpSource, TileSource, valid_cid};
 pub const CACHE_BYTES: usize = 512 << 20;
 
 /// The size of a blob that has a raster, before one of its group has been seen: two rasters.
-const RASTER_PRIOR_BYTES: usize = 2 * 2 * sc_tiles::RASTER_LEN;
+const RASTER_PRIOR_BYTES: usize = 2 * 2 * sc_tiles::RASTER_BYTES;
 
 /// The size of a blob without a raster, before one of its group has been seen.
 const VECTOR_PRIOR_BYTES: usize = 32 << 10;
@@ -278,7 +278,7 @@ pub fn loaded_bytes(t: &Tile) -> usize {
         .iter()
         .map(|v| v.1.len() * std::mem::size_of::<Feature>())
         .sum();
-    let rasters = t.rasters.len() * sc_tiles::RASTER_LEN;
+    let rasters = t.rasters.len() * sc_tiles::RASTER_BYTES;
     let labels: usize = t.labels.iter().map(|l| l.1.len() + 32).sum();
     2 * (vectors + rasters + labels) + 256
 }

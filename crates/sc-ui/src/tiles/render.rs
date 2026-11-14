@@ -1557,3 +1557,19 @@ fn a_raster_tile_draws_the_pixels_of_its_stored_images() {
     }
     assert!(bad.is_empty(), "{}", bad.join("; "));
 }
+
+/// A raster tile takes half a byte a sample on the GPU: a texel of `R8Uint` holds two levels.
+#[test]
+fn a_raster_texture_holds_half_a_byte_a_sample() {
+    let cam = super::Camera {
+        center: [300_001.3, 410_007.7],
+        scale: 0.001_31,
+    };
+    let Some((_, resident, bytes)) = render_raster(&cam) else {
+        eprintln!("no adapter: skipped");
+        return;
+    };
+    assert!(resident > 0);
+    // One raster and no vectors in every tile.
+    assert_eq!(bytes, (resident * sc_tiles::RASTER_LEN / 2) as u64);
+}
