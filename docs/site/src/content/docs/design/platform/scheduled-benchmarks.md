@@ -25,7 +25,8 @@ flowchart TD
   jit --> create["cloud vm create"]
   create --> wait["bot wait-runner"]
   wait --> bench["bench on the VM: elaborate, synth and pnr with --record"]
-  bench --> pr["bot results-pr opens the pull request"]
+  bench --> up["bench upload: run folders to S3 on the NAS over Tailscale"]
+  up --> pr["bot results-pr opens the pull request"]
   pr --> ci["ci on the pull request"]
   ci -->|"success"| check["bench-merge: bot merge-check"]
   check -->|"all rules hold"| merge["Squash merge"]
@@ -83,6 +84,14 @@ The nix profile of `runner` lives on the cache disk, at `/nix/var/nix/profiles/p
 
 `bench` starts with `cargo xtask cache --gcroots --synth` and ends, whatever happened, with `nix-collect-garbage --max-freed 50G`. The gcroots keep the live closure, so the collection removes only store paths that no run needs. `CARGO_HOME`, `CARGO_TARGET_DIR` and `SCCACHE_DIR` are on the cache disk; the dev shell sets `RUSTC_WRAPPER=sccache`.
 
+### Run folders
+
+The VM is deleted after the run, so the step logs, `*.output.json`, `phases.json`, netlists, DEFs and the last checkpoint of each variant (`out/corpus/<corpus>/<sweep>/<variant>/`) would be lost. The step `Upload the run folders` of `bench` runs after the sweeps, also when one failed, and never fails the job (`continue-on-error`). It does nothing but print a notice when one of the secrets `TS_BENCH_OAUTH_SECRET`, `NAS_S3_ACCESS_KEY_ID` and `NAS_S3_SECRET_ACCESS_KEY` is empty.
+
+The VM joins the tailnet as an ephemeral node `bench-vm-<run id>` with the tag `tag:bench-vm` (the secret `TS_BENCH_OAUTH_SECRET` is an OAuth client secret, `tskey-client-`, to which the step appends `?ephemeral=true&preauthorized=true`, or a reusable, ephemeral, pre-approved auth key, `tskey-auth-`, passed unchanged; its value is never printed), whose policy allows only `tag:nas:3900`. The node is `tailscaled` in userspace networking mode, started by the job's user (no root, no TUN device), and the upload goes through its HTTP proxy (`localhost:1055`). The endpoint is the tailnet address of `nas` when `tailscale ip -4 nas` answers, else `http://nas:3900`. The step ends with `tailscale logout`.
+
+`cargo xtask bench upload [--sweep ID]... [--stamp STAMP] [--endpoint URL] [--dry-run]` copies every regular file below the selected sweep folders to `s3://siliconcraft/ci/nightly/<stamp>/<corpus>/<sweep>/...` in the Garage bucket (region `garage`, path-style addressing, plain HTTP). With no `--sweep` it takes every sweep folder `out/corpus/*/<UTC stamp>-<target>`: the VM is fresh, so these are the sweeps of the run, and a sweep that failed before it wrote its result file is included. The stamp is the oldest stamp of the sweeps unless `--stamp` is given. After the folders it writes `index.tsv` (path, bytes and SHA-256 per file, tab separated, paths relative to the prefix); a prefix with an `index.tsv` was copied completely. It prints the prefix, the file count and the total bytes; `--dry-run` prints the keys and sizes and needs no credentials. The prefix is also a line of the body of the results pull request (`bot results-pr --artifacts`). The `ci/` prefix of the bucket expires after 30 days, which is the retention. The key `siliconcraft-ci` may use only this bucket.
+
 ### Merge rule
 
 The workflow `bench-merge` runs after a successful `ci` on a branch `bench/nightly-*`. `bot merge-check` passes only when all of these hold:
@@ -102,6 +111,8 @@ The sweeps run without `--equiv`. This deviates from the rule that a benchmark n
 
 The `cloud` commands are the package `xtask-cloud`, forwarded by the driver like `xtask-stack`. They use `google-cloud-compute-v1` 4.1.0 (features `instances`, `disks` and `zone-operations`) and `google-cloud-auth` 1.18.0, both from googleapis/google-cloud-rust (Apache-2.0, maintained by Google, GA since 2025-12, released 2026-10) and `tokio` (current-thread runtime, `rt` and `time` only). They fit because they give typed requests for exactly the calls they make and read the credentials file of the WIF login. `gcloud` at run time is rejected: it is a large install on every runner, its output is text to parse and the error of a stockout would be a string. The package is separate because the crates bring an async runtime and an HTTP and TLS stack that the driver and `xtask-stack` do not build, so the driver keeps starting in seconds.
 
+The upload uses `rclone` (MIT, release 1.75, maintained, in nixpkgs; the dev shell `nix develop .#nightly` adds it and `tailscale`). It takes a custom endpoint, path-style addressing and plain HTTP, honours `HTTP_PROXY`, and uploads large files as multipart streams: with 4 files at a time, 4 parts in flight and 16 MiB parts, its memory is at most about 256 MiB however large a checkpoint is. The remote is a connection string and the key comes in the environment, so there is no config file and no secret in the command line. The Rust crates for S3 (`aws-sdk-s3`, `rust-s3`) would add an async runtime, a TLS stack and our own multipart and proxy code to `xtask-stack` for the same result.
+
 A stockout shows on the finished insert operation, not on the call. `create` then writes `created=false` and `cause=stockout` to `GITHUB_OUTPUT` and exits 0.
 
 ## Evidence
@@ -115,7 +126,8 @@ A stockout shows on the finished insert operation, not on the call. `create` the
 - Machine choice, measured on 2026-11-10. That sweep used 1.57 threads per design on average (5642 s CPU over 3603 s wall) and peaked at 11.5 GB (redmule). The run therefore uses `--jobs 4` on 16 vCPU and 64 GB, which keeps the per-step memory cap at 16 GB, above the peak.
 - `n4d-standard-16` (AMD Turin, 4.1 GHz maximum boost) had the lowest spot price among the types with the fastest threads: about 0.18 USD per hour in us-east1. The source is the price list at gcloud-compute.com, read on 2026-11-08. For comparison, `c3d-standard-16` costs 0.17 USD per hour in us-central1 and 0.46 USD per hour in europe-west4, and `c4d-standard-16` 0.32 USD per hour in us-central1.
 - N4D supports only Hyperdisk, so the boot and cache disks are Hyperdisk Balanced. The cache disk (100 GB, zone us-east1-b) holds the `.#synth` closure (4.1 GB), `target/` (13 GB) and the cargo registry (1.1 GB). The cache is kept between runs; a weekly snapshot protects it.
-- Tests are pure and written to fail first: the stale decision on temporary git repositories, the merge rule, the retry ladder, the summary text, the commit subject, the instance request for spot and standard, and the stockout classifier.
+- Size of a run folder, measured on 2026-11-14 with `bench corpus pnr --variant spi_host.default --kit sky130` and `bench upload --dry-run`: 127 files and 92.4 MB, 126 of them (92.3 MB) in the variant folder. Five files hold 90 % of it: `routed.def` 32.6 MB, the checkpoint `timing_route.sckpt` 30.1 MB, `placed.def` 10.5 MB, `design.guide` 7.5 MB and `drc_before.log` 5.8 MB.
+- Tests are pure and written to fail first: the stale decision on temporary git repositories, the merge rule, the retry ladder, the summary text, the commit subject, the instance request for spot and standard, and the stockout classifier, and the key layout, index lines, sweep selection and dry-run text of `bench upload`.
 
 ## What would change it
 

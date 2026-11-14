@@ -147,6 +147,49 @@ jobs:
         run: >
           nix develop .#synth -c cargo xtask bench corpus pnr --kit sky130 --nightly --record
           --summary "$RUNNER_TEMP/pnr.md"
+      # The run folders (logs, outputs, netlists, DEFs, checkpoints) die with the VM: copy them
+      # to S3 on the NAS over Tailscale. This runs after a failed sweep too, which is when the logs
+      # matter most, and never fails the job. Without the three secrets it prints a notice and skips.
+      - name: Upload the run folders
+        id: upload
+        if: always()
+        continue-on-error: true
+        shell: nix develop .#nightly -c bash -eo pipefail {0}
+        env:
+          TS_BENCH_OAUTH_SECRET: ${{ secrets.TS_BENCH_OAUTH_SECRET }}
+          NAS_S3_ACCESS_KEY_ID: ${{ secrets.NAS_S3_ACCESS_KEY_ID }}
+          NAS_S3_SECRET_ACCESS_KEY: ${{ secrets.NAS_S3_SECRET_ACCESS_KEY }}
+        run: |
+          if [ -z "$TS_BENCH_OAUTH_SECRET" ] || [ -z "$NAS_S3_ACCESS_KEY_ID" ] || [ -z "$NAS_S3_SECRET_ACCESS_KEY" ]; then
+            echo "::notice::The run folders are not uploaded: TS_BENCH_OAUTH_SECRET, NAS_S3_ACCESS_KEY_ID or NAS_S3_SECRET_ACCESS_KEY is not set."
+            exit 0
+          fi
+          # Userspace networking: no root and no TUN device. The upload goes through the HTTP proxy.
+          sock="$RUNNER_TEMP/tailscaled.sock"
+          tailscaled --tun=userspace-networking --state=mem: --socket="$sock" \
+            --outbound-http-proxy-listen=localhost:1055 > "$RUNNER_TEMP/tailscaled.log" 2>&1 &
+          ts_pid=$!
+          leave() {
+            tailscale --socket="$sock" logout || true
+            kill "$ts_pid" 2>/dev/null || true
+          }
+          trap leave EXIT
+          # An OAuth client secret needs the node flags in the key; an auth key carries them itself.
+          authkey="$TS_BENCH_OAUTH_SECRET"
+          case "$authkey" in
+            tskey-client-*) authkey="${authkey}?ephemeral=true&preauthorized=true" ;;
+          esac
+          tailscale --socket="$sock" up \
+            --authkey="$authkey" \
+            --advertise-tags=tag:bench-vm --hostname="bench-vm-${GITHUB_RUN_ID}" --timeout=120s
+          export HTTP_PROXY=http://localhost:1055 HTTPS_PROXY=http://localhost:1055
+          export NO_PROXY=localhost,127.0.0.1
+          # The tailnet address does not depend on how the proxy resolves MagicDNS names.
+          ip=$(tailscale --socket="$sock" ip -4 nas || true)
+          endpoint=http://nas:3900
+          if [ -n "$ip" ]; then endpoint="http://$ip:3900"; fi
+          cargo xtask bench upload --endpoint "$endpoint" | tee "$RUNNER_TEMP/upload.txt"
+          sed -n 's/^prefix: //p' "$RUNNER_TEMP/upload.txt" | sed 's/^/prefix=/' >> "$GITHUB_OUTPUT"
       # The sweeps can run for hours and an App token lives one hour: mint it only now.
       - id: app
         uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
@@ -161,6 +204,7 @@ jobs:
           ELABORATE: ${{ needs.plan.outputs.elaborate }}
           SYNTH: ${{ needs.plan.outputs.synth }}
           PNR: ${{ needs.plan.outputs.pnr }}
+          ARTIFACTS: ${{ steps.upload.outputs.prefix }}
         run: |
           git config http.https://github.com/.extraheader \
             "AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
@@ -171,6 +215,7 @@ jobs:
           fi
           if [ "$SYNTH" = true ]; then summaries+=(--summary "$RUNNER_TEMP/synth.md"); fi
           if [ "$PNR" = true ]; then summaries+=(--summary "$RUNNER_TEMP/pnr.md"); fi
+          if [ -n "$ARTIFACTS" ]; then summaries+=(--artifacts "$ARTIFACTS"); fi
           nix develop -c cargo xtask bot results-pr --sha "$SHA" "${summaries[@]}" \
             --author-name 'siliconcraft-bot[bot]' \
             --author-email "${BOT_USER_ID}+siliconcraft-bot[bot]@users.noreply.github.com"

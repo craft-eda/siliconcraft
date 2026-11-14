@@ -147,7 +147,12 @@ The provider name for the variable below is `projects/<NUM>/locations/global/wor
 | `GCP_ZONE` | `us-east1-b` |
 | `GCP_WIF_PROVIDER` | the provider name above |
 
-The only secret is `BOT_APP_KEY`.
+The secret `BOT_APP_KEY` is required. Three more secrets enable the upload of the run folders (`bench upload`); while any is empty the step prints a notice and skips:
+
+- `TS_BENCH_OAUTH_SECRET`: a Tailscale OAuth client secret (`tskey-client-`) that may create auth keys with the tag `tag:bench-vm`, or a reusable, ephemeral, pre-approved auth key (`tskey-auth-`) for that tag.
+- `NAS_S3_ACCESS_KEY_ID` and `NAS_S3_SECRET_ACCESS_KEY`: the Garage key `siliconcraft-ci`, which may use only the bucket `siliconcraft`.
+
+The tag and its policy (it may reach only `tag:nas:3900`) are set in the tailnet policy, not in this repository.
 
 ### Running it by hand
 
