@@ -273,8 +273,11 @@ fn run_server(sc: &Path, o: &Options, threads: usize, head: bool) -> Result<RunO
     let mut mem = BTreeMap::new();
     mem.insert("rss idle", status_kib(pid, "VmRSS:"));
     let fast = Duration::from_millis(2);
-    let (st, ()) = timed(pid, Duration::from_millis(20), || {
-        post(&mut c, &format!("/v1/{cid}/cmd/design.object"), &json!({}))?;
+    // The requests both builds serve: the top object, then the placement tiles of levels 0 to 2.
+    let (top, _) = timed(pid, fast, || {
+        post(&mut c, &format!("/v1/{cid}/cmd/design.object"), &json!({}))
+    })?;
+    let (tiles, ()) = timed(pid, Duration::from_millis(20), || {
         for z in 0..3u32 {
             for x in 0..(1u32 << z) {
                 for y in 0..(1u32 << z) {
@@ -284,7 +287,8 @@ fn run_server(sc: &Path, o: &Options, threads: usize, head: bool) -> Result<RunO
         }
         Ok(())
     })?;
-    steps.insert("shared requests", st);
+    steps.insert("shared: top object", top);
+    steps.insert("shared: placement tiles z0 to z2", tiles);
     mem.insert("rss after shared", status_kib(pid, "VmRSS:"));
     if head {
         let colour = format!("/v1/{cid}/cmd/view.colour");
@@ -443,10 +447,7 @@ fn in_process(design: &sc_db::Design, threads: usize) -> Result<()> {
             );
         }
         let bytes = tri.map_or(0, |t| t.bytes());
-        println!(
-            "trigram index: {:.1} MB; `*stage*` matches {found} nodes",
-            bytes as f64 / (1024.0 * 1024.0)
-        );
+        println!("trigram index: {bytes} bytes; `*stage*` matches {found} nodes");
         Ok(())
     })
     .map_err(|d| anyhow::anyhow!(d.message))?
