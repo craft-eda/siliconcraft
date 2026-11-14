@@ -191,7 +191,9 @@ pub fn tile_in(
             .into_iter()
             .filter(|&c| meets(cells[c as usize].rect, b))
             .collect();
-        if !raster {
+        // A vector level: every cell is a rectangle (the level holds at most `VECTOR_MAX` a tile).
+        let vector = !raster;
+        if vector {
             for &c in &inside {
                 let cell = &cells[c as usize];
                 let class = classes[cell.node as usize];

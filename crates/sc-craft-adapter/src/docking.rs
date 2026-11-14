@@ -1131,13 +1131,12 @@ mod tests {
         Workspace(CraftWorkspace::new(layout))
     }
 
+    /// A left dock: the groups of its first column, its width and the size of its split.
+    type StartDock = (Vec<Vec<Panel>>, f32, Option<SplitSize>);
+
     /// The left docks of `node`: the first column's groups and its width, and the size of the
     /// split that holds each.
-    fn start_docks(
-        node: &Node<Panel>,
-        size: Option<SplitSize>,
-        out: &mut Vec<(Vec<Vec<Panel>>, f32, Option<SplitSize>)>,
-    ) {
+    fn start_docks(node: &Node<Panel>, size: Option<SplitSize>, out: &mut Vec<StartDock>) {
         match node {
             Node::Split {
                 size: s,
@@ -1156,6 +1155,20 @@ mod tests {
                 columns[0].width,
                 size,
             )),
+            _ => {}
+        }
+    }
+
+    /// The groups of every iconic column in `v`, as text.
+    fn iconic_panels(v: &serde_json::Value, out: &mut Vec<String>) {
+        match v {
+            serde_json::Value::Object(m) => {
+                if m.get("iconic") == Some(&serde_json::Value::Bool(true)) {
+                    out.push(m["groups"].to_string());
+                }
+                m.values().for_each(|v| iconic_panels(v, out));
+            }
+            serde_json::Value::Array(a) => a.iter().for_each(|v| iconic_panels(v, out)),
             _ => {}
         }
     }
@@ -1179,18 +1192,6 @@ mod tests {
         let text = value.to_string();
         assert_eq!(text.matches("\"Hierarchy\"").count(), 1);
         let mut iconic = Vec::new();
-        fn iconic_panels(v: &serde_json::Value, out: &mut Vec<String>) {
-            match v {
-                serde_json::Value::Object(m) => {
-                    if m.get("iconic") == Some(&serde_json::Value::Bool(true)) {
-                        out.push(m["groups"].to_string());
-                    }
-                    m.values().for_each(|v| iconic_panels(v, out));
-                }
-                serde_json::Value::Array(a) => a.iter().for_each(|v| iconic_panels(v, out)),
-                _ => {}
-            }
-        }
         iconic_panels(&value, &mut iconic);
         assert!(
             iconic.iter().all(|g| !g.contains("Hierarchy")),
@@ -1232,24 +1233,26 @@ mod tests {
         assert_eq!(columns[1].groups[0].panels, [Panel::PathInspector]);
     }
 
+    /// Takes the Console out of every tab group of `node`.
+    fn drop_console(node: &mut Node<Panel>) {
+        match node {
+            Node::Split { first, second, .. } => {
+                drop_console(first);
+                drop_console(second);
+            }
+            Node::Tabs { panels, active } => {
+                panels.retain(|p| *p != Panel::Console);
+                *active = (*active).min(panels.len().saturating_sub(1));
+            }
+            _ => {}
+        }
+    }
+
     #[test]
     fn a_left_dock_that_is_already_there_takes_the_hierarchy() {
         // A saved left dock (here 250 points wide, holding the Console) and Hierarchy in the rail.
         let old = old_default();
         let mut layout = old.layout().clone();
-        fn drop_console(node: &mut Node<Panel>) {
-            match node {
-                Node::Split { first, second, .. } => {
-                    drop_console(first);
-                    drop_console(second);
-                }
-                Node::Tabs { panels, active } => {
-                    panels.retain(|p| *p != Panel::Console);
-                    *active = (*active).min(panels.len().saturating_sub(1));
-                }
-                _ => {}
-            }
-        }
         let mut root = layout.root.take().expect("root");
         drop_console(&mut root);
         layout.root = Some(Node::Split {
