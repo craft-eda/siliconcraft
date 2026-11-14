@@ -867,8 +867,9 @@ fn bbox(cells: &[(usize, usize)], list: &[u32]) -> (usize, usize, usize, usize) 
 
 /// The clips of the end game over the violations `viols`: violations in one `GCell` or in
 /// neighbouring ones that share a net owner form a cluster; a cluster wider than `phase.side` is
-/// cut at the median of its longer side until the parts fit, and the clip of a part is a square
-/// of `phase.side` `GCell`s round the centre of its box. Sorted by `GCell` row and column.
+/// cut at the median of its longer side until the parts fit in `phase.side - 2` `GCell`s, and the
+/// clip of a part is a square of `phase.side` `GCell`s round the centre of its box, so every part
+/// has a `GCell` of clip on each side (unless the clip meets the die edge). Sorted by `GCell` row and column.
 /// Serial in the violations, which are the work of the iteration.
 fn clash_windows(kit: &Kit<'_>, phase: &Phase, viols: &[Violation]) -> Vec<RWin> {
     let (nx, ny) = (kit.xs.len() - 1, kit.ys.len() - 1);
@@ -923,6 +924,11 @@ fn clash_windows(kit: &Kit<'_>, phase: &Phase, viols: &[Violation]) -> Vec<RWin>
         clusters.entry(r).or_default().push(i);
     }
     let side = phase.side.max(1) as usize;
+    // A part spans at most `join` GCells, so a clip of `side` keeps a GCell free on every side of
+    // it (a single violation keeps more): the via sites, pins and rows a violation needs lie in
+    // the clip. The reference merges markers up to 5 GCells and grows the box to 7; here the clip
+    // size stays and the merge is smaller by the same two GCells.
+    let join = side.saturating_sub(2).max(1);
     // A cluster wider than a clip is cut at the median of its longer side until every part fits,
     // so a clip has a bounded size and every violation lies in one.
     let mut parts: Vec<Vec<u32>> = Vec::with_capacity(clusters.len());
@@ -931,7 +937,7 @@ fn clash_windows(kit: &Kit<'_>, phase: &Phase, viols: &[Violation]) -> Vec<RWin>
     while let Some(mut list) = todo.pop() {
         let (x0, x1, y0, y1) = bbox(&cells, &list);
         let (wx, wy) = (x1 - x0 + 1, y1 - y0 + 1);
-        if wx <= side && wy <= side {
+        if wx <= join && wy <= join {
             parts.push(list);
             continue;
         }
@@ -992,7 +998,7 @@ fn clash_windows(kit: &Kit<'_>, phase: &Phase, viols: &[Violation]) -> Vec<RWin>
                     bb.2.min(ob.2),
                     bb.3.max(ob.3),
                 );
-                if joined.1 - joined.0 + 1 > side || joined.3 - joined.2 + 1 > side {
+                if joined.1 - joined.0 + 1 > join || joined.3 - joined.2 + 1 > join {
                     continue;
                 }
                 let (other, _) = std::mem::take(&mut groups[g]);
@@ -5306,12 +5312,42 @@ mod endgame_tests {
     }
 
     #[test]
+    fn a_joined_part_keeps_a_gcell_of_clip_on_every_side() {
+        let mut o = options(true);
+        o.endgame_window = 5;
+        let ph = Phase::clash(&o);
+        with_kit(|kit| {
+            // Different nets so the clusters do not join. Cells 5 and 9 (five wide) fit a clip of
+            // five, which would leave the violation in cell 9 on the clip edge; they stay apart.
+            // Cells 5 and 7 join, and every violation has a GCell of clip on each side.
+            let at = |x: i32, a: u32, b: u32| {
+                let mut v = short(x, 10_100);
+                v.owners = [Some(Owner::Net(a)), Some(Owner::Net(b))];
+                v
+            };
+            let w = clash_windows(kit, &ph, &[at(10_100, 1, 2), at(18_100, 8, 9)]);
+            assert_eq!(w.len(), 2, "{w:?}");
+            let v = [at(10_100, 1, 2), at(14_100, 8, 9)];
+            let w = clash_windows(kit, &ph, &v);
+            assert_eq!(w.len(), 1, "{w:?}");
+            let cx = |x: i32| usize::from(cell_of(kit.xs, x));
+            for x in [10_100, 14_100] {
+                assert!(
+                    usize::from(w[0].lo.0) < cx(x) && cx(x) < usize::from(w[0].hi.0),
+                    "{w:?}"
+                );
+            }
+        });
+    }
+
+    #[test]
     fn clips_that_overlap_but_do_not_fit_one_clip_stay_two() {
-        let o = options(true);
+        let mut o = options(true);
+        o.endgame_window = 5;
         let ph = Phase::clash(&o);
         with_kit(|kit| {
             // Net pairs (1, 2) in cells 5 and 6 form one cluster, (8, 9) in cells 7 and 8
-            // another; their clips (three wide) overlap in cell 6, but the four cells of both
+            // another; their clips (five wide) overlap in cell 6, but the four cells of both
             // do not fit one clip, so they stay two and every violation is in one of them.
             let at = |x: i32, a: u32, b: u32| {
                 let mut v = short(x, 10_100);
@@ -5383,11 +5419,13 @@ mod endgame_tests {
 
     #[test]
     fn clips_of_overlapping_areas_join_when_they_fit_one_clip() {
-        let o = options(true);
+        let mut o = options(true);
+        o.endgame_window = 5;
         let ph = Phase::clash(&o);
         with_kit(|kit| {
-            // Different nets so the clusters do not join; their 3 wide clips overlap and the two
-            // violations fit one clip (cells 5 and 6): one clip. Cells 5 and 8 do not fit: two.
+            // Different nets so the clusters do not join; their 5 wide clips overlap and the two
+            // violations fit one part (cells 5 and 6, at most three wide): one clip. Cells 5 and 8
+            // do not fit: two.
             let mut a = short(10_100, 10_100);
             a.owners = [Some(Owner::Net(1)), Some(Owner::Net(2))];
             let mut b = short(12_100, 10_100);
@@ -5404,7 +5442,8 @@ mod endgame_tests {
 
     #[test]
     fn clusters_join_violations_of_one_net_in_neighbouring_gcells_only() {
-        let o = options(true);
+        let mut o = options(true);
+        o.endgame_window = 5;
         let ph = Phase::clash(&o);
         with_kit(|kit| {
             // GCells are 2000 wide. Two violations of nets 1 and 2 in neighbouring cells join; a
@@ -5429,7 +5468,7 @@ mod endgame_tests {
             assert_eq!(w.len(), 2);
             // The clip is centred and the side wide.
             let w = clash_windows(kit, &ph, &[short(10_100, 10_100)]);
-            assert_eq!((w[0].lo, w[0].hi), ((4, 4), (6, 6)));
+            assert_eq!((w[0].lo, w[0].hi), ((3, 3), (7, 7)));
             let wide = [
                 short(2_100, 10_100),
                 short(4_100, 10_100),
@@ -5440,11 +5479,11 @@ mod endgame_tests {
                 short(14_100, 10_100),
                 short(16_100, 10_100),
             ];
-            // Eight violations in a row, a clip is three wide: the cluster is cut, every
-            // violation is in one clip and no clip is wider than three.
+            // Eight violations in a row, a clip is five wide and a part three: the cluster is
+            // cut, every violation is in one clip and no clip is wider than five.
             let w = clash_windows(kit, &ph, &wide);
             assert!(w.len() >= 3, "{w:?}");
-            assert!(w.iter().all(|x| x.hi.0 - x.lo.0 + 1 == 3), "{w:?}");
+            assert!(w.iter().all(|x| x.hi.0 - x.lo.0 + 1 == 5), "{w:?}");
             let mut all: Vec<u32> = w.iter().flat_map(|x| x.viols.iter().copied()).collect();
             all.sort_unstable();
             assert_eq!(all, (0..8).collect::<Vec<u32>>());
