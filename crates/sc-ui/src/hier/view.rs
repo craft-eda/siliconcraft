@@ -161,8 +161,8 @@ fn colour_bar(ui: &mut Ui, h: &mut Hier) {
         .inner_margin(egui::Margin::symmetric(10, 4))
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
                 ui.label(RichText::new("Colour by depth").color(t.text).size(12.0));
                 number_field(ui, "hier-depth", &mut h.depth_text);
                 let valid = h
@@ -189,13 +189,16 @@ fn colour_bar(ui: &mut Ui, h: &mut Hier) {
                 {
                     h.clear_all();
                 }
-                let icon = if h.legend_on { "eye" } else { "eye-off" };
-                if kit::controls::ghost_button(ui, icon, "Legend", true)
-                    .on_hover_text("Show or hide the legend on the canvas")
-                    .clicked()
-                {
-                    h.legend_on = !h.legend_on;
-                }
+                // Legend at the right edge of the line.
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let icon = if h.legend_on { "eye" } else { "eye-off" };
+                    if kit::controls::ghost_button(ui, icon, "Legend", true)
+                        .on_hover_text("Show or hide the legend on the canvas")
+                        .clicked()
+                    {
+                        h.legend_on = !h.legend_on;
+                    }
+                });
             });
         });
 }
@@ -266,7 +269,7 @@ fn tree(ui: &mut Ui, h: &mut Hier, height: f32) {
     // column too. The name column keeps the rest.
     let avail = ui.available_width();
     let kinds: Vec<usize> = (0..6)
-        .filter(|k| !(*k == 3 && avail < 340.0 || *k == 4 && avail < 300.0))
+        .filter(|k| !(*k == 3 && avail < 420.0 || *k == 4 && avail < 300.0))
         .collect();
     let all_cols = [
         Col::new("", Width::Fixed(22.0)),
@@ -274,13 +277,13 @@ fn tree(ui: &mut Ui, h: &mut Hier, height: f32) {
             let c = Col::new("Instance · module", Width::Rest);
             if sort_area { c } else { c.sorted() }
         },
-        Col::new("Cells", Width::Fixed(56.0)).right(),
-        Col::new("Macros", Width::Fixed(50.0)).right(),
+        Col::new("Cells", Width::Fixed(46.0)).right(),
+        Col::new("Macros", Width::Fixed(46.0)).right(),
         {
-            let c = Col::new("Area µm²", Width::Fixed(68.0)).right();
+            let c = Col::new("Area µm²", Width::Fixed(60.0)).right();
             if sort_area { c.sorted() } else { c }
         },
-        Col::new("%", Width::Fixed(46.0)).right(),
+        Col::new("%", Width::Fixed(40.0)).right(),
     ];
     let cols: Vec<Col> = kinds.iter().map(|k| all_cols[*k].clone()).collect();
     let mut acts = Acts::default();
@@ -305,6 +308,7 @@ fn tree(ui: &mut Ui, h: &mut Hier, height: f32) {
                     Opts {
                         multi: Some(&is_sel),
                         hover_tint: true,
+                        fixed_columns: true,
                         ..Opts::default()
                     },
                     |i, col, ui| {
@@ -383,15 +387,8 @@ fn tree(ui: &mut Ui, h: &mut Hier, height: f32) {
                                             t.text_strong,
                                             t.accent,
                                         );
-                                        ui.add(egui::Label::new(job).truncate()).on_hover_text(
-                                            if n.path.is_empty() {
-                                                n.name.clone()
-                                            } else {
-                                                n.path.clone()
-                                            },
-                                        );
-                                        ui.add_space(7.0);
-                                        let job = marked(
+                                        let mut job = job;
+                                        let tail = marked(
                                             &n.module,
                                             needle.as_deref(),
                                             &egui::FontId::proportional(11.5),
@@ -399,7 +396,28 @@ fn tree(ui: &mut Ui, h: &mut Hier, height: f32) {
                                             t.text,
                                             t.accent,
                                         );
-                                        ui.add(egui::Label::new(job).truncate());
+                                        // One line, "instance  module": the name takes what it
+                                        // needs and the module the rest, cut at the end.
+                                        job.append(
+                                            "  ",
+                                            0.0,
+                                            TextFormat::simple(mono(11.0), t.text_dim),
+                                        );
+                                        for sec in &tail.sections {
+                                            job.append(
+                                                &tail.text
+                                                    [sec.byte_range.start.0..sec.byte_range.end.0],
+                                                0.0,
+                                                sec.format.clone(),
+                                            );
+                                        }
+                                        ui.add(egui::Label::new(job).truncate()).on_hover_text(
+                                            if n.path.is_empty() {
+                                                n.name.clone()
+                                            } else {
+                                                n.path.clone()
+                                            },
+                                        );
                                     }
                                     2 => ui_num(ui, &group(n.cells), dim_of(*matched, &t)),
                                     3 => {
@@ -1003,6 +1021,17 @@ mod tests {
         assert_eq!(none.sections.len(), 1);
     }
 
+    fn painted_texts(shape: &egui::Shape, out: &mut Vec<(String, f32)>) {
+        match shape {
+            egui::Shape::Text(t) => {
+                let shown: String = t.galley.rows.iter().map(|r| r.text()).collect();
+                out.push((shown, t.pos.y));
+            }
+            egui::Shape::Vec(v) => v.iter().for_each(|s| painted_texts(s, out)),
+            _ => {}
+        }
+    }
+
     use super::super::wire::{ColourRow, ColourWire, Node};
     use super::super::{Answer, Ask, Reply};
 
@@ -1143,6 +1172,7 @@ mod tests {
             );
             let mut width: f32 = 0.0;
             let mut height: f32 = 0.0;
+            let mut painted: Vec<(String, f32)> = Vec::new();
             for frame in 0..3 {
                 let mut out = ctx.run_ui(
                     egui::RawInput {
@@ -1158,8 +1188,36 @@ mod tests {
                         height = ui.min_rect().height();
                     },
                 );
+                painted.clear();
+                for clipped in &out.shapes {
+                    painted_texts(&clipped.shape, &mut painted);
+                }
                 out.textures_delta.clear();
             }
+            // The colour bar is one line with Legend at the right edge.
+            let y_of = |text: &str| {
+                painted
+                    .iter()
+                    .find_map(|(t, y)| t.contains(text).then_some(*y))
+                    .unwrap_or_else(|| panic!("{top}: no `{text}` in {painted:?}"))
+            };
+            let bar = y_of("Colour by depth");
+            for other in ["Apply", "Clear colours", "Legend"] {
+                assert!(
+                    (y_of(other) - bar).abs() < 4.0,
+                    "{top}: `{other}` is on another line than the colour bar"
+                );
+            }
+            // The first child shows its module next to its name.
+            let (name, module) = kids
+                .iter()
+                .find(|k| k.0.len() < 14)
+                .map_or(("", ""), |k| (k.0, k.1));
+            let line = format!("{name}  {module}");
+            assert!(
+                painted.iter().any(|(t, _)| *t == line),
+                "{top}: `{line}` is cut or missing: {painted:?}"
+            );
             assert!(width <= 400.5, "{top}: the dock is {width} wide");
             assert!(height <= 700.5, "{top}: the dock is {height} high");
             assert!(

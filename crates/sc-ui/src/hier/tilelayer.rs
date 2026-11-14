@@ -57,7 +57,11 @@ pub fn draw_params(h: &Hier, style: &OverlayStyle, ppp: f32) -> Option<HierDraw>
         raster_alpha: (HIER_RASTER * k).clamp(0.0, 1.0),
         min_px: 1.5 * ppp,
         line_px: ppp.max(1.0),
-        layout_dim: if h.uncoloured == Uncoloured::Dimmed && !h.colours.colours.is_empty() {
+        // The layout is dimmed while its cells are uncoloured and dimmed, and under any selection
+        // (the rest is dimmed whatever is coloured).
+        layout_dim: if (h.uncoloured == Uncoloured::Dimmed && !h.colours.colours.is_empty())
+            || !h.colours.selection.is_empty()
+        {
             straight(style.back, LAYOUT_DIM)
         } else {
             [0.0; 4]

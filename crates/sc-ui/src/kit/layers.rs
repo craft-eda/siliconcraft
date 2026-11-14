@@ -13,8 +13,7 @@
 )]
 
 use egui::{
-    Color32, CornerRadius, FontId, Pos2, Rect, Response, RichText, Sense, Stroke, StrokeKind, Ui,
-    Vec2,
+    Color32, CornerRadius, FontId, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2,
 };
 
 use super::pattern::{self, Pattern};
@@ -533,6 +532,11 @@ pub fn filter_had_focus(ctx: &egui::Context) -> bool {
         .is_some_and(|p| now.saturating_sub(p) <= 1)
 }
 
+/// How far the text of a field is raised on a high-density screen, in points: the line box is
+/// placed on whole physical pixels there and the ink of the mono font ends up half a point below the
+/// field's centre line (at density 1 it is centred).
+const TEXT_RAISE_HIDPI: f32 = 1.0;
+
 /// The filter field: a funnel, the text in the data font and a clear button when it is not
 /// empty. Escape in the field clears it. Returns true when the text changed.
 pub fn filter_field(ui: &mut Ui, text: &mut String, hint: &str, width: f32) -> bool {
@@ -556,10 +560,15 @@ pub fn filter_field(ui: &mut Ui, text: &mut String, hint: &str, width: f32) -> b
         ),
         t.text_dim,
     );
+    let raise = if ui.ctx().pixels_per_point() >= 2.0 {
+        TEXT_RAISE_HIDPI
+    } else {
+        0.0
+    };
     let clear_w = if text.is_empty() { 0.0 } else { 19.0 };
     let edit_rect = Rect::from_min_max(
-        Pos2::new(rect.left() + 7.0 + 12.0 + 6.0, rect.top() + 1.0),
-        Pos2::new(rect.right() - 3.0 - clear_w, rect.bottom() - 1.0),
+        Pos2::new(rect.left() + 7.0 + 12.0 + 6.0, rect.top() + 1.0 - raise),
+        Pos2::new(rect.right() - 3.0 - clear_w, rect.bottom() - 1.0 - raise),
     );
     let mut changed = false;
     // The text is laid out in a box of exactly the size of the field and clipped to it, so a
@@ -575,10 +584,23 @@ pub fn filter_field(ui: &mut Ui, text: &mut String, hint: &str, width: f32) -> b
             .id(id)
             .frame(egui::Frame::NONE)
             .font(mono(12.0))
-            .hint_text(RichText::new(hint).size(12.0).color(t.text_disabled))
             .clip_text(true)
             .align(egui::Align2::LEFT_CENTER),
     );
+    // The placeholder is painted here, on the centre line of the field, not by the text edit, whose
+    // own placement of it differs from that of the typed text by a rounding step.
+    if text.is_empty() {
+        ui.painter().text(
+            Pos2::new(
+                edit_rect.left() + 4.0,
+                rect.center().y + if raise > 0.0 { 0.25 } else { 1.0 },
+            ),
+            egui::Align2::LEFT_CENTER,
+            hint,
+            mono(12.0),
+            t.text_disabled,
+        );
+    }
     changed |= resp.changed();
     // Escape takes the focus from the field at the start of the pass, so the field has lost it
     // in the frame of the key: that frame still clears the text.
@@ -940,6 +962,72 @@ mod tests {
             typed_after.min.x, empty_after.min.x,
             "what follows does not move"
         );
+    }
+
+    /// The vertical centre of every text of the field (the placeholder, the typed text, the icon)
+    /// is the centre of the field, within half a point.
+    #[test]
+    fn the_text_and_the_placeholder_sit_on_the_centre_line_of_the_field() {
+        fn centres(shape: &egui::Shape, out: &mut Vec<(String, f32)>) {
+            match shape {
+                egui::Shape::Text(t) => {
+                    // The ink of the glyphs: the box of their bitmaps, not of the line.
+                    let (mut top, mut bottom) = (f32::MAX, f32::MIN);
+                    for row in &t.galley.rows {
+                        for g in &row.glyphs {
+                            if g.uv_rect.is_nothing() {
+                                continue;
+                            }
+                            let y = t.pos.y + row.pos.y + g.pos.y + g.uv_rect.offset.y;
+                            top = top.min(y);
+                            bottom = bottom.max(y + g.uv_rect.size.y);
+                        }
+                    }
+                    out.push((t.galley.job.text.clone(), f32::midpoint(top, bottom)));
+                }
+                egui::Shape::Vec(v) => v.iter().for_each(|s| centres(s, out)),
+                _ => {}
+            }
+        }
+        for (typed, ppp) in [("", 1.0), ("xoxo", 1.0), ("", 2.0), ("xoxo", 2.0)] {
+            let ctx = egui::Context::default();
+            sc_craft_adapter::theme::install_fonts(&ctx);
+            ctx.set_pixels_per_point(ppp);
+            let mut text = typed.to_owned();
+            let mut found = Vec::new();
+            let mut field_y = 0.0;
+            for _ in 0..2 {
+                found.clear();
+                let mut out = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 200.0))),
+                        ..egui::RawInput::default()
+                    },
+                    |ui| {
+                        ui.add_space(30.0);
+                        field_y = ui.cursor().min.y + 11.0;
+                        filter_field(ui, &mut text, "Filter: xoxo", 200.0);
+                    },
+                );
+                for c in &out.shapes {
+                    centres(&c.shape, &mut found);
+                }
+                out.textures_delta.clear();
+            }
+            let want = if typed.is_empty() {
+                "Filter: xoxo"
+            } else {
+                typed
+            };
+            let (_, y) = found
+                .iter()
+                .find(|(t, _)| t == want)
+                .unwrap_or_else(|| panic!("no `{want}` in {found:?}"));
+            assert!(
+                (y - field_y).abs() <= 0.5 + 1e-3,
+                "`{want}` at density {ppp} is centred at {y}, the field at {field_y}"
+            );
+        }
     }
 
     #[test]

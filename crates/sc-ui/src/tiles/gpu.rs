@@ -2582,6 +2582,9 @@ mod hier_instance_tests {
         let v = hier_instances(&t, [1000, 2000], Some([0, 0, 5000, 5000]));
         assert_eq!(v[0].rect, [20.0, 30.0, 10.0, 10.0]);
         // A die that ends before the bin drops it.
-        assert!(hier_instances(&t, [1000, 2000], Some([0, 0, 1015, 5000])).is_empty());
+        assert_eq!(
+            hier_instances(&t, [1000, 2000], Some([0, 0, 1015, 5000])).len(),
+            0
+        );
     }
 }

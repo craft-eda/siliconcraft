@@ -1200,7 +1200,14 @@ impl Hier {
             Some(d) if !self.colours.colours.is_empty() => {
                 format!("{} at depth {d}", self.colours.colours_total)
             }
-            _ => String::new(),
+            // Colours at several levels: no single level to count.
+            None if !self.colours.colours.is_empty() => String::new(),
+            // Nothing coloured: the count of the level shown, the children of the top.
+            _ => self
+                .top
+                .as_ref()
+                .filter(|t| t.children > 0)
+                .map_or_else(String::new, |t| format!("{} at depth 1", t.children)),
         }
     }
 
@@ -1244,13 +1251,8 @@ impl Hier {
         let top = self.top.as_ref().map_or("top", |t| t.name.as_str());
         let leaf = |p: &str| p.rsplit('/').next().unwrap_or(p).to_owned();
         if let (true, Some(d)) = (fit, self.colour_depth()) {
-            let shares = |s: f64| {
-                if s >= 10.0 {
-                    format!("{s:.0}%")
-                } else {
-                    format!("{s:.1}%")
-                }
-            };
+            // The legend gives the shares with one decimal at every size, as the mock-up does.
+            let shares = |s: f64| format!("{s:.1}%");
             return Some(Legend {
                 subtitle: format!("depth {d}"),
                 rows: rows

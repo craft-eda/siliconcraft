@@ -100,6 +100,8 @@ pub struct Opts<'a> {
     pub multi: Option<&'a dyn Fn(usize) -> bool>,
     /// The row under the pointer is tinted (a tree).
     pub hover_tint: bool,
+    /// The columns have fixed widths: no resize handles, so no vertical rules.
+    pub fixed_columns: bool,
 }
 
 /// The fill of the selected row of every table: a tint of the text colour, no accent.
@@ -161,7 +163,7 @@ pub fn table_with(
     let mut builder = TableBuilder::new(ui)
         .id_salt(id)
         .striped(false)
-        .resizable(true)
+        .resizable(!opts.fixed_columns)
         .sense(Sense::click())
         .auto_shrink([false, opts.fit_rows.is_some() || opts.natural])
         .cell_layout(Layout::left_to_right(Align::Center));

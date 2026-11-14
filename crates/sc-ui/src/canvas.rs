@@ -1474,7 +1474,7 @@ fn do_pick(
     ppp: f64,
     plan: &Plan,
     mods: egui::Modifiers,
-    tool: Tool,
+    active: Tool,
 ) {
     if crate::timing::view::pick(c, rect, p) {
         return;
@@ -1482,7 +1482,7 @@ fn do_pick(
     // The hierarchy tool picks the hierarchy of the cluster under the pointer (Cmd-click adds it);
     // a click on no cell clears both the cell pick and the hierarchy selection. The other tools
     // pick cells and objects.
-    if tool.picks_hierarchy() {
+    if active.picks_hierarchy() {
         match cell_row_at(c, rect, p, ppp, plan) {
             Some(row) => c.hier.pick_cell(row, mods.command),
             None => {

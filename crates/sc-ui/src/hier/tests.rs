@@ -485,7 +485,11 @@ fn the_filter_is_sent_when_the_text_has_been_still_and_keeps_the_ancestors() {
     h.filter_changed(12.0);
     h.tick(12.5);
     assert!(!h.filtering());
-    assert_eq!(h.count_text(), "");
+    assert_eq!(
+        h.count_text(),
+        "3 at depth 1",
+        "nothing coloured: the count of the level shown"
+    );
 }
 
 #[test]
@@ -1054,14 +1058,14 @@ fn the_legend_at_fit_gives_shares_and_in_view_the_cells_of_the_hierarchies_in_it
     assert_eq!(
         l.rows,
         [
-            (0, "alpha".to_owned(), "60%".to_owned()),
-            (5, "beta".to_owned(), "30%".to_owned())
+            (0, "alpha".to_owned(), "60.0%".to_owned()),
+            (5, "beta".to_owned(), "30.0%".to_owned())
         ],
         "a hidden colour is not listed"
     );
     assert_eq!(
         l.own,
-        Some(("top (own cells)".to_owned(), "10%".to_owned()))
+        Some(("top (own cells)".to_owned(), "10.0%".to_owned()))
     );
     // Zoomed in: only what meets the view, with cells.
     let l: Legend = h.legend(Some([0, 0, 200, 200]), false).unwrap();

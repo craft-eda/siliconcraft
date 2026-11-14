@@ -479,11 +479,11 @@ mod shortcut_tests {
         ];
         for (key, m, want) in cases {
             assert_eq!(keys(vec![press(key, m)], false), vec![want], "{key:?}");
-            assert!(keys(vec![press(key, m)], true).is_empty(), "typing {key:?}");
+            assert_eq!(keys(vec![press(key, m)], true), vec![], "typing {key:?}");
         }
         // The old ruler key is free, and other modifiers do not fire a plain key.
-        assert!(keys(vec![press(Key::K, none)], false).is_empty());
-        assert!(keys(vec![press(Key::V, Modifiers::ALT)], false).is_empty());
+        assert_eq!(keys(vec![press(Key::K, none)], false), vec![]);
+        assert_eq!(keys(vec![press(Key::V, Modifiers::ALT)], false), vec![]);
     }
 
     #[test]
