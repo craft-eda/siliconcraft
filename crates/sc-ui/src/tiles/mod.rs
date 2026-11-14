@@ -1380,7 +1380,7 @@ impl Core {
 
     /// What the GPU has to do now: every operation it has not acknowledged, in order. Call it
     /// once per frame that paints; the callback built from it must store `seq` in `ack` when it
-    /// has applied the list (see [`Residency::apply`]).
+    /// has applied the list (see [`Residency::apply_sized`]).
     pub fn take_gpu_work(&mut self) -> GpuWork {
         let acked = self.gpu_ack.load(Ordering::SeqCst);
         self.outbox

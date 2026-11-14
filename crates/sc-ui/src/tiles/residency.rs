@@ -86,8 +86,8 @@ impl<T> Residency<T> {
         self.apply_sized(work, make, |_| 0);
     }
 
-    /// [`Residency::apply`], keeping the running total of the `size` of the resident tiles in
-    /// `bytes` (constant work per operation).
+    /// Applies a list (again, if it was sent before) and acknowledges it, keeping the running
+    /// total of the `size` of the resident tiles in `bytes` (constant work per operation).
     pub fn apply_sized(
         &mut self,
         work: &GpuWork,
