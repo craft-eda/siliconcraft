@@ -113,7 +113,19 @@ Recipe A on the lowered EPFL circuits (`synth.lower` of the pinned benchmarks, l
   - complete sweep: `local_matching_closes_an_answer_that_is_the_job` (a chain of wide ANDs, answer equal to the job, at one conflict) and `equal_nodes_of_the_job_are_merged_before_the_answer_is_asked` (a job with two equal multipliers, an answer with one). The member search is tested in `sc-check` (`a_node_refuted_against_the_representative_is_asked_against_the_next_members`).
 - `crates/sc-app/tests/it/synth_logic_opt.rs` runs the command: the contract row, the registered knobs, the Bit IR it commits and its counts, and the errors that leave the epoch as it was.
 
+## Whole jobs first
+
+**Decision.** With `logic_opt.windows` on, the first pass of `synth.logic_opt` runs each job whole. The jobs are those of the packed cut (`job_parts`: connected components packed to `JOB_TARGET` gates; a component above the target is a job of its own), so a flat body is one job. A job is one run of the worker with both scripts and one check of its answer, no window and no seam. The sweeping command of the second script is bounded: `&fraig -x -C n` with `n` = `logic_opt.conflicts`, the conflicts that our own check spends on one call. An equivalence that ABC needs more conflicts to find than the check is given to prove is of no use to us, since the answer that rests on it is refused; the bound is not a pick but the budget of the check. The knob is read for every run of the second script, windows or not.
+
+**The order of the fall-backs.** (1) The answer of the whole script (both scripts) is checked and accepted. (2) It is refused: the answer of the current script alone (`first.aig`) is checked and taken (counted in `fell_back`, as before). (3) That is refused as well: the job keeps its logic, and after the first pass the windows below run over the design for as many rounds as `logic_opt.rounds` and `logic_opt.round_gain` allow, with the note `SYN0215` (the number of jobs refused whole). The windows exist for that fall-back only. Without `logic_opt.windows` (the default per-module flow) the jobs are the same, the sweep is bounded the same way and there is one round.
+
+**What is serial.** Per module the jobs run in parallel, one worker and one check each. A flat body is one job, so it is one run of ABC (one thread) and one check (one thread): the time of the step is the time of those two and grows with the design until the check of an answer is split into units, which is planned separately and not done here. The worker is linear in the size of the job on the designs below; the check is what grows faster.
+
+**Evidence.** `cv32e40p.default` as one job (flat, sweep bounded at 3000): the answer is accepted whole, 34,445 AND nodes and 156,032 um2 at the map, 8.4 s for the step. `cvfpu.full` as one job (424,087 AND nodes in, 8 threads, load average 20 to 38 so the times are upper bounds): ABC takes 79 s and returns 248,273 AND nodes; the check of that answer ran 504 s on one thread and did not accept it within `logic_opt.conflicts`; the answer of the current script alone (268,360 AND nodes) is accepted after 346 s and is kept. That is 27 % fewer AND nodes than the 365,885 of the windows at their default size. What the check says about the refused answer (which outputs and the budget figures) is in the diagnostic at the end of the step.
+
 ## Window partitioner
+
+The windows run only for the jobs that the first pass does not accept whole (`SYN0215`); the rest of this section describes them.
 
 With `logic_opt.windows` on (off by default), `synth.logic_opt` cuts each job into windows of a fixed estimated cost instead of packing its connected components, runs the windows as small tasks (largest estimated cost first) and splices them in a fixed order. The planner is `crates/sc-synth/src/logic_opt/window.rs`. The partitioner is the crate `metis` 0.2.2 (METIS 5.1, vendored through `metis-sys` 0.3.2), called as a graph bisection on the clique expansion of the nets. The tool owns the recursion above it (each half is a call of its own, and the sets of one level are bisected in parallel) and the expansion.
 
@@ -199,6 +211,77 @@ The worker, its recipe or the self-check changes, or a window of the planner's s
 ### Revisit the partitioner when
 
 A corpus design larger than `ibex.minimal` shows METIS cutting clearly more nets than the deterministic preset of `mt-kahypar` on the same windows, or the high-fanout nets it leaves out of the graph decide the cuts: then a hypergraph partitioner (the deterministic preset, with its build and thread-pool constraints) or our own multilevel FM on hypergraphs. `metis-sys` fails to build on a target of `deny.toml` (only the host was built). The METIS lock takes more than 5 % of the step at the default cost, or the thread count grows to where 1 % of the CPU time is a limit (above about 100 threads): then the biggest regions are split by connected component first, or by our own bisection with its own random state.
+
+### Measurements: window size, rounds and the worker
+
+**Windows against the whole body** (the windows with the unbounded sweep). The same scripts on the whole body as one window (`logic_opt.window_cost` at its upper limit), flat, 8 threads, `--buffering off`. AND nodes / area um2 / cells; the CPU, wall time and peak memory are those of the `opt` step (load average at the start of each run 6 to 16 except where marked):
+
+| Design | Window limit | AND nodes / area / cells | opt CPU s / wall s / peak MB | Refused answers |
+|---|---|---|---|---|
+| `cv32e40p.default` | 20,000 (default, about 10,000 gates) | 38,648 / 163,197 / 21,533 | 5.2 / 2.0 / 237 | 0 |
+| | 80,000 (about 28,000 gates) | 34,854 / 157,401 / 20,483 | 8.0 / 7.9 / 135 | 0 |
+| | 320,000 and 1,000,000,000 (one window) | 34,445 / 156,032 / 20,035 | 8.3 / 8.3 / 133 | 0 |
+| `ibex.minimal` | default | 23,548 / 120,081 / 15,080 | 2.8 / 1.1 / 171 | 0 |
+| | 80,000 | 22,829 / 116,836 / 13,931 | 8.6 / 8.7 / 113 | 0 |
+| | 320,000 and 1,000,000,000 (one window) | 22,926 / 116,938 / 13,905 | 6.9 / 6.9 / 113 | 0 |
+| `cvfpu.full` | default | 365,885 / 1,300,740 / 209,194 | 63.5 / 13.1 / 714 | 0 |
+| | 80,000 | 347,036 / 1,248,729 / 199,358 | 472 / 396 / 801 | 1 (23,159 AND nodes kept, 8,883 lost) |
+| | 1,000,000,000 (one window) | no result: the step reached its CPU limit of 600 s | 591 / 602 / 571 | not reached |
+
+The default of 20,000 is a pick (two values on two designs, see the cost function above), not a bound that the worker or the check imposes at that size. On the control designs the whole body is affordable (47,000 gates in 8 s on one thread), and it is the lower bound of what windows reach: 12.2 % more AND nodes and 4.6 % more area on `cv32e40p.default`, 2.7 % and 2.7 % on `ibex.minimal` (at 80,000 `ibex.minimal` is below the whole body, by 0.4 % in AND nodes: the script is slightly order sensitive). On the datapath design the size binds: one window of about 28,000 gates costs 7.5 times the CPU and 30 times the wall time of the default and has one answer that the self-check does not decide within `logic_opt.conflicts` (3000); the whole body does not finish. The check is the part that grows faster than the size (design page, cost function). The size at which it binds depends on the function (multiplier and floating-point cones against control logic) and not on the gate count alone: between 10,000 and 28,000 gates on `cvfpu.full`, above 47,000 on the other two. A window limit therefore cannot be derived from a gate count; the limit stays the cost function and the conflict budget.
+
+**Where the time goes.** Time of the worker (the `abc` process, from the start of its run to its answer) and of the check of its answer (`logic_opt.conflicts`), summed over the windows of the run, two rounds, load average 9 to 19 at the start:
+
+| Design | Window | Worker s | Check s |
+|---|---|---|---|
+| `cv32e40p.default` | default (12 windows) | 2.7 | 1.5 |
+| `cv32e40p.default` | whole body (2 windows) | 3.1 | 5.0 |
+| `ibex.minimal` | default (9 windows) | 1.8 | 0.9 |
+| `ibex.minimal` | whole body (2 windows) | 1.9 | 6.2 |
+| `cvfpu.full` | whole body, first window of 487,759 AND nodes | no answer in 593 CPU s | not started |
+
+The worker costs about the same for the whole body as for the windows (it is linear here), the check of the answer costs 3 to 7 times more: the check is what grows with the size on the control designs. On `cvfpu.full` the whole body is stopped by the worker: its first run had not returned an answer when the step reached its CPU limit, and the check had not started.
+
+**What the worker does on one large job** (the unbounded sweep). The script of the worker (`strash; balance; rewrite; refactor; balance; rewrite; rewrite -z; balance; refactor -z; rewrite -z; balance; resub -K 6 -N 2`, then `&get -n; &fraig -x; &dc2; &put`) on three exported jobs, outside the flow, in one `yosys-abc` process each (Yosys 0.70, the worker of the flow) with the `time` of ABC after each command. Seconds of ABC's own timer, load average 21.6 at the start of these three runs (above 16: read the times as upper bounds), AND nodes as ABC counts them (an XOR is three ANDs):
+
+| Command | cv32e40p whole body (51,447 ANDs) | cvfpu window of 28,000 gates (28,008 ANDs) | cvfpu whole body (536,391 ANDs) |
+|---|---|---|---|
+| `strash` | 0.02 | 0.02 | 0.25 |
+| `balance` | 0.03 | 0.01 | 0.26 |
+| `rewrite` | 0.79 | 0.17 | 4.78 |
+| `refactor` | 0.43 | 0.08 | 2.38 |
+| `balance` | 0.04 | 0.01 | 0.15 |
+| `rewrite` | 0.42 | 0.03 | 2.97 |
+| `rewrite -z` | 0.43 | 0.09 | 4.12 |
+| `balance` | 0.01 | 0.01 | 0.22 |
+| `refactor -z` | 0.32 | 0.17 | 4.22 |
+| `rewrite -z` | 0.38 | 0.06 | 4.92 |
+| `balance` | 0.02 | 0.02 | 0.22 |
+| `resub -K 6 -N 2` | 0.15 | 0.06 | 1.52 |
+| AND nodes after these | 40,659 | 18,119 | 356,286 |
+| `&get -n` | 0.01 | 0.01 | 0.18 |
+| `&fraig -x` | 0.18 | 0.03 | not finished after 1,473 s |
+| AND nodes after it | 36,822 | 18,119 | |
+| `&dc2` | 1.02 | 0.41 | |
+| AND nodes after it | 35,210 | 17,149 | |
+
+The commands of the first script grow about linearly (10 times the size, 6 to 12 times the time, 27 s for the whole of the 536,000 ANDs). `&fraig -x` is the command that does not finish: from 40,659 ANDs (0.18 s) to 356,286 ANDs (more than 1,473 s) the time grows at least with the 4th power of the size, a bound, since the run was stopped; and it depends on the function (the 28,000-gate cvfpu window needs 0.03 s). The verbose log of `&fraig -x` on the 356,286 ANDs shows, after 300 s, 13 rounds (8 of simulation, then SAT rounds of up to 3 s) and still 11,075 `cst` and 10,690 `cls` entries; the usage text lists no limit on the total time. The usage text of the pinned ABC (`&fraig -h`) has the bounds that the script does not set: `-C num : the max number of conflicts at a node [default = 1000000]`, `-I num : the number of sweeping iterations [default = 2000]`, `-L num : the max number of levels of nodes to consider [default = 0]`, `-D num : the max number of steps of speculative reduction [default = 0]`, `-P num : the number of pattern generation iterations [default = 100]`. `&dc2 -h` has only `-l` and `-v`; `resub -h` has `-K` (set to 6), `-N` (set to 2), `-M` (default 1) and `-F` (default 0). With `-C 100` the same `&fraig -x` finishes the 356,286 ANDs in 9.3 s (333,113 ANDs after it, 318,394 after `&dc2` in 10.5 s), and on the other two jobs `-C 1000`, `-C 100` and `-C 10` give the same AND counts (36,822 and 35,210; 18,119 and 17,149; `-C 10` gives 36,826 and 35,282 on the control job). The flow sets `-C` to `logic_opt.conflicts` (above).
+
+**Rounds close the gap.** Round r plans again with the seams of round r - 1 contracted into one vertex, so what was cut shows up inside a window. The rounds end when a round gains less than `logic_opt.round_gain` (0.001) or at the cap `logic_opt.rounds` (default 2). Same windows (default limit); the columns are the rounds that are run; AND nodes / area um2 at the map / cells, the load average 11 to 40 (no times given):
+
+| Design | 2 rounds (default) | 4 rounds, no stop | stop rule, cap 8 | Whole body |
+|---|---|---|---|---|
+| `cv32e40p.default` | 38,648 / 163,197 / 21,533 | 35,270 / 159,704 / 21,228 | 34,925 / 159,060 / 21,044 (the sign-off check of `synth.check` does not decide 37 outputs, `SYN0531`) | 34,445 / 156,032 / 20,035 |
+| `ibex.minimal` | 23,548 / 120,081 / 15,080 | | 23,143 / 118,680 / 14,841 | 22,926 / 116,938 / 13,905 |
+| `cvfpu.full` | 365,885 / 1,300,740 / 209,194 | | 333,549 / 1,219,859 / 193,277 | no result |
+
+On `cvfpu.full` eight rounds beat the 28,000-gate windows (347,036 AND nodes, 1,248,729 um2) with less CPU (312 s against 472 s). Rounds cost CPU in proportion to their number: 13 s against 5 s on `cv32e40p.default` at four rounds, 312 s against 63 s on `cvfpu.full`.
+
+**Cut by cones.** Chunk boundaries at the position of the post-order with the fewest nets open, within the room that keeps every chunk under the window limit, give 38,826 AND nodes and 168,650 um2 on `cv32e40p.default` (against 38,648 and 163,197) and 23,587 and 119,786 on `ibex.minimal`: the boundary is not where the loss is. In every plan 80 % to 99 % of the outputs of a job read logic of more than one window, whatever the order; the loss is at the shared logic, which the rounds recover.
+
+**The sign-off check at eight rounds.** On `cv32e40p.default` the netlist after eight rounds is not decided by `synth.check` within its budget: 37 outputs are `CHK0002` (undecided), which makes `SYN0531` an error of the step. They are register data inputs of the core: bit 31 of the three ALU operand registers and of the three multiplier operand registers (`id_stage_i/alu_operand_*_ex_o`, `id_stage_i/mult_operand_*_ex_o`) and 31 further `#D` outputs of the module. The check proves each output with the budget `check.escalation_conflicts` (4,194,304 conflicts for a module, shared between its units by the size of their cones), so the result is undecided on budget and not different; no output was found different. With four rounds the same design is decided. More rounds restructure the multiplier and the ALU operand logic further from the golden structure, and the proof of the equality of two different multiplier structures is what the conflict budget does not cover. The conflicts used per output are not reported by the check. With 16 times the budget (67,108,864 conflicts, a measurement only; the default is not changed) the same 37 outputs stay undecided and the step takes 398 s of wall time instead of 52 s, so a larger budget does not decide them; what would is not known. A reason that fits the facts and is not tested: the check merges equal internal points of the two circuits before it asks the solver about an output, and eight rounds of restructuring leave fewer such points in the multiplier and ALU operand logic. A verdict `different` would stop the flow; an undecided one is recorded on the issue.
+
+**The result cache across instances.** In flat mode two instances of one module can share a window result only when their windows have equal content. On `cvfpu.full` (four lanes) with the default rounds, 5 of 328 windows hit the cache (1.5 %); with the planner that took ties and order from node numbers, 15 of 335 (4.5 %). The structural order uses flat names and instance paths, which differ between copies, so the windows of two copies fall differently. The 10 windows are 3 % of the worker runs; leaves are not hashed by their module-local name.
 
 ## Four-way multiplexers kept out of the jobs
 

@@ -16,7 +16,7 @@ use sc_kernel::determinism_check;
 use sc_synth::logic_opt::cache::{Form, canonical};
 use sc_synth::logic_opt::window::{PlanStats, cost, gates_within, plan_assigned, structure};
 use sc_synth::logic_opt::{Cutter, Part, job_parts_with};
-use sc_synth::{WindowSettings, logic_opt_planned};
+use sc_synth::{LogicOptOpts, OptReport, WindowSettings, logic_opt_planned};
 
 use super::logic_opt::{Rig, equal, gates, match_lib, opts};
 
@@ -27,6 +27,7 @@ fn settings(window_cost: f64, round: u32) -> WindowSettings {
         round_gain: 0.001,
         round,
         seed: 7,
+        whole_first: false,
     }
 }
 
@@ -717,4 +718,105 @@ fn two_instances_with_equal_cones_and_two_rounds_do_not_depend_on_the_numbering(
             }
         }
     }
+}
+
+// The first pass runs each job whole; the windows are the fall-back.
+
+fn whole_first(window_cost: f64) -> WindowSettings {
+    WindowSettings {
+        whole_first: true,
+        ..settings(window_cost, 0)
+    }
+}
+
+fn run_whole(
+    mode: &str,
+    recipes: u32,
+    set: &WindowSettings,
+) -> (BitIr, BModuleId, BitIr, OptReport) {
+    let (ir0, m) = local(600);
+    let rig = Rig::new(mode);
+    let mut ir = ir0.clone();
+    let o = LogicOptOpts { recipes, ..opts() };
+    let r = logic_opt_planned(&mut ir, &rig.env(), match_lib(), &o, Some(set), &|_, _| {}).unwrap();
+    (ir0, m, ir, r)
+}
+
+#[test]
+fn a_job_above_the_window_size_gets_one_run_of_the_worker() {
+    // Windows of cost 200 would cut the circuit into more than three windows (see
+    // `windows_run_splice_and_give_the_same_module_at_any_thread_count`); the first pass runs
+    // it whole: one job, one round, no window planned.
+    let (ir0, m, ir, r) = run_whole("strash", 1, &whole_first(cost(200)));
+    assert_eq!(
+        r.jobs.len(),
+        1,
+        "{:?}",
+        r.jobs.iter().map(|j| &j.name).collect::<Vec<_>>()
+    );
+    assert_eq!(r.rounds, 1);
+    assert_eq!(r.plan.windows, 0);
+    assert!(r.diags.iter().all(|d| d.code().as_str() != "SYN0215"));
+    assert!(equal(&ir0, &ir, m));
+    assert!(gates(&ir, m) < gates(&ir0, m));
+}
+
+#[test]
+fn a_whole_answer_that_is_refused_falls_back_to_the_current_script() {
+    // The whole script's answer is wrong, the current script's is right: the job keeps the
+    // result of the current script, and the windows are not used.
+    let (ir0, m, ir, r) = run_whole("late_zero", 2, &whole_first(cost(200)));
+    assert_eq!(r.jobs.len(), 1);
+    assert_eq!(r.rounds, 1);
+    assert_eq!(r.plan.windows, 0);
+    assert_eq!(r.refusals().fell_back, 1, "{:?}", r.refusals());
+    assert!(r.diags.iter().all(|d| d.code().as_str() != "SYN0215"));
+    assert!(equal(&ir0, &ir, m));
+    assert!(gates(&ir, m) < gates(&ir0, m));
+}
+
+#[test]
+fn a_job_that_neither_script_gets_accepted_falls_back_to_windows_with_a_note() {
+    // Both answers are wrong (`zero`), so the whole job keeps its logic and the windows take
+    // the design over; their answers are wrong as well, so nothing changes, but the windows ran.
+    let (ir0, m, ir, r) = run_whole("zero", 2, &whole_first(cost(200)));
+    let notes: Vec<_> = r
+        .diags
+        .iter()
+        .filter(|d| d.code().as_str() == "SYN0215")
+        .collect();
+    assert_eq!(notes.len(), 1, "{:?}", r.diags);
+    assert!(r.plan.windows > 3, "{:?}", r.plan);
+    assert!(r.rounds > 1);
+    assert!(equal(&ir0, &ir, m));
+    assert_eq!(gates(&ir, m), gates(&ir0, m));
+}
+
+#[test]
+fn the_whole_first_pass_gives_the_same_module_at_any_thread_count() {
+    #[derive(Debug)]
+    struct Snap(BitIr, u32);
+    impl PartialEq for Snap {
+        fn eq(&self, o: &Snap) -> bool {
+            self.0.content_eq(&o.0) && self.1 == o.1
+        }
+    }
+    let (ir0, m) = local(400);
+    let rig = Rig::new("strash");
+    let set = whole_first(cost(150));
+    let got = determinism_check(|| {
+        let mut ir = ir0.clone();
+        let r = logic_opt_planned(
+            &mut ir,
+            &rig.env(),
+            match_lib(),
+            &opts(),
+            Some(&set),
+            &|_, _| {},
+        )
+        .unwrap();
+        Snap(ir, r.rounds)
+    });
+    assert!(equal(&ir0, &got.0, m));
+    assert_eq!(got.1, 1);
 }

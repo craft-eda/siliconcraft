@@ -95,6 +95,8 @@ pub const SYN0211: Code = Code::warning("SYN0211");
 pub const SYN0212: Code = Code::warning("SYN0212");
 /// The rounds of windows ended at `logic_opt.rounds` while the last round still gained.
 pub const SYN0214: Code = Code::note("SYN0214");
+/// A job was not accepted whole, so the windows took the design over.
+pub const SYN0215: Code = Code::note("SYN0215");
 /// A divide or remainder by the constant 0 was lowered to 0.
 pub const SYN0113: Code = Code::note("SYN0113");
 /// No usable cell implements a function the synthesis needs.
@@ -576,6 +578,11 @@ pub const CODES: &[CodeInfo] = &[
         code: SYN0214,
         summary: "the rounds of windows ended at the cap while still gaining",
         explanation: "With `logic_opt.windows` the logic optimisation runs rounds of windows until a round gains less than `logic_opt.round_gain` of the area before it. `logic_opt.rounds` is only a cap on the cost, and the last round before it still gained at least that much, so more rounds would have lowered the area further. The message gives the round count and the gain of the last round. Raise `logic_opt.rounds` (at most 8) to run more rounds, at the cost of the time of one more optimisation of the whole design for each. Reaching the cap is information, not a fault: the default is a cost cap. Severity: note.",
+    },
+    CodeInfo {
+        code: SYN0215,
+        summary: "a job was not accepted whole and the windows took over",
+        explanation: "With `logic_opt.windows` the first pass runs each job whole: one run of the worker and one check of its answer. The answer of the whole script was refused for a job, and so was the answer of the current script alone (the fall-back of `logic_opt.recipes` 2), so the job kept its logic. The windows then run over the design, as many rounds as `logic_opt.rounds` and `logic_opt.round_gain` allow, and cut that job into pieces that the check can decide. The message gives the number of jobs that were not accepted whole. Severity: note.",
     },
     CodeInfo {
         code: SYN0301,

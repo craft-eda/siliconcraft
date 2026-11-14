@@ -55,7 +55,7 @@ pub use window::{PlanStats, WindowSettings};
 
 use crate::codes::{
     SYN0201, SYN0202, SYN0203, SYN0204, SYN0205, SYN0208, SYN0209, SYN0210, SYN0211, SYN0212,
-    SYN0214,
+    SYN0214, SYN0215,
 };
 use crate::matchlib::MatchLib;
 
@@ -365,6 +365,16 @@ pub fn logic_opt_cached(
     };
     let mut total = OptReport::default();
     let mut seams: Vec<u32> = Vec::new();
+    if base.whole_first {
+        let (rep, refused) =
+            whole_pass(ir, env, prices, opts, &exchange, progress, &top, cache, lib)?;
+        if refused == 0 {
+            top.record("and_before", rep.before.ands);
+            top.record("and_after", rep.after.ands);
+            return Ok(rep);
+        }
+        total = rep;
+    }
     for r in 0..base.rounds.max(1) {
         let set = WindowSettings { round: r, ..*base };
         let _round = tracing::info_span!("round", index = r).entered();
@@ -420,6 +430,47 @@ pub fn logic_opt_cached(
     top.record("and_before", total.before.ands);
     top.record("and_after", total.after.ands);
     Ok(total)
+}
+
+/// The first pass of the windows: every job whole, one run of the worker and one check of its
+/// answer (serial for a flat body, which is one job; the jobs of a hierarchy run in parallel).
+/// Returns the report (with the note `SYN0215` when a job was refused whole, neither the answer of
+/// the whole script nor that of the current script) and the number of jobs refused.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the state of one run, as for `run_round`"
+)]
+fn whole_pass(
+    ir: &mut BitIr,
+    env: &WorkerEnv<'_>,
+    prices: Prices,
+    opts: &LogicOptOpts,
+    exchange: &AbcExchange,
+    progress: &dyn Fn(u64, u64),
+    top: &tracing::Span,
+    cache: &ResultCache,
+    lib: &MatchLib,
+) -> Result<(OptReport, usize), Vec<Diagnostic>> {
+    let round = run_round(
+        ir, env, prices, opts, exchange, None, progress, top, cache, lib,
+    )?;
+    let mut rep = round.report;
+    rep.rounds = 1;
+    let refused = rep
+        .jobs
+        .iter()
+        .filter(|j| j.status == JobStatus::Refused)
+        .count();
+    if refused > 0 {
+        rep.diags.push(Diagnostic::new(
+            SYN0215,
+            format!(
+                "{refused} of {} jobs were not accepted whole (neither the answer of the whole script nor that of the current script); the windows take the design over",
+                rep.jobs.len()
+            ),
+        ));
+    }
+    Ok((rep, refused))
 }
 
 /// What one round gave: its report and the seams (node IDs, ascending) that the next round

@@ -92,6 +92,9 @@ pub struct WindowSettings {
     pub round: u32,
     /// The run seed.
     pub seed: u64,
+    /// Run each job whole first (one run of the worker, one check of its answer); the windows
+    /// plan only when a job is refused whole. Off in the tests of the planner.
+    pub whole_first: bool,
 }
 
 /// What a plan did, added up over jobs and rounds.
