@@ -312,6 +312,10 @@ pub(super) struct Marks {
     /// Sites whose pad would sit closer than the same-net spacing, without touching it, to metal
     /// of the owner. Priced to that owner only (and to several, which cannot be told apart).
     pub via_gap: Vec<u32>,
+    /// Sites whose cut would break a cut spacing table (`LEF58_SPACINGTABLE`) with a cut of the
+    /// owner, apart from it: two cuts of one net, from different runs or pieces.
+    /// Priced to that owner only; empty when no cut layer has a table.
+    pub via_cut: Vec<u32>,
     /// Per node, with line ends on, six marks (`node * 6 + kind * 2 + side`, see [`Marks::end_at`]):
     /// another owner's metal lies in an end region of a pad or a wire end at the node, on its
     /// low or high coordinate side along the wires. Priced when the metal ends on that side
@@ -347,6 +351,7 @@ impl Marks {
             &self.via_short,
             &self.via_space,
             &self.via_gap,
+            &self.via_cut,
             &self.end,
         ]
         .iter()
@@ -358,6 +363,12 @@ impl Marks {
             .map(|m| (m.short.capacity() + m.space.capacity() + m.gap.capacity()) * 4)
             .sum::<usize>();
         (v + w) as u64
+    }
+
+    /// The cut table mark at `node`: empty without a table.
+    #[inline]
+    pub fn cut_at(&self, node: usize) -> u32 {
+        self.via_cut.get(node).copied().unwrap_or(EMPTY)
     }
 
     /// The mark of `kind` (`END_*`) at `node` on the high (`hi`) or the low side along the wires.
@@ -640,6 +651,15 @@ impl WindowGraph {
                 via_short: vec![EMPTY; nodes],
                 via_space: vec![EMPTY; nodes],
                 via_gap: vec![EMPTY; nodes],
+                via_cut: if kit
+                    .pairs
+                    .iter()
+                    .any(|p| kit.tech.cut_table_reach(usize::from(p.cut_lib)) > 0)
+                {
+                    vec![EMPTY; nodes]
+                } else {
+                    Vec::new()
+                },
                 end: if kit.ends {
                     vec![EMPTY; nodes * 6]
                 } else {
@@ -1320,6 +1340,7 @@ impl WindowGraph {
         let i1 = g.lines.partition_point(|&t| t < a1);
         let c0 = g.coords.partition_point(|&v| v <= b0);
         let c1 = g.coords.partition_point(|&v| v < b1);
+        let table = kit.tech.cut_table_reach(lib) > 0;
         for i in i0..i1 {
             let row = g.base as usize + i * nc;
             for c in c0..c1 {
@@ -1327,6 +1348,27 @@ impl WindowGraph {
                 let (t, v) = (g.lines[i], g.coords[c]);
                 if t >= sa0 && t <= sa1 && v >= sb0 && v <= sb1 {
                     add(&mut self.marks.via_short[row + c], owner);
+                }
+                if table {
+                    // Two cuts of one net apart that break the table: the price of a forbidden
+                    // via to via length, whichever runs or pieces the cuts belong to.
+                    let at = Point {
+                        x: if info.horizontal { v } else { t },
+                        y: if info.horizontal { t } else { v },
+                    };
+                    let cut = Rect {
+                        lo: Point {
+                            x: p.cut.lo.x + at.x,
+                            y: p.cut.lo.y + at.y,
+                        },
+                        hi: Point {
+                            x: p.cut.hi.x + at.x,
+                            y: p.cut.hi.y + at.y,
+                        },
+                    };
+                    if kit.tech.cut_pair_violates(lib, cut, rect) {
+                        add(&mut self.marks.via_cut[row + c], owner);
+                    }
                 }
             }
         }
