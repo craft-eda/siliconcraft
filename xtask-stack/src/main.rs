@@ -54,6 +54,7 @@ mod synth_area;
 mod synth_compare;
 mod timing;
 mod view_bench;
+mod view_client;
 
 pub use xtask::{cmd, examples, labels, workspace_root};
 

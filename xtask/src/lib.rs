@@ -20,7 +20,6 @@ mod merge;
 mod runner;
 mod stack;
 mod testcache;
-mod tile_memory;
 mod trailers;
 mod worktree;
 
@@ -193,27 +192,6 @@ pub enum Command {
     /// Runs in `xtask-cloud`; needs Google application default credentials.
     #[command(disable_help_flag = true)]
     Cloud(Forward),
-    /// Measure the tile viewer of `sc-ui` on the whole die of a running `sc serve` with every
-    /// group on: the bytes of the tile cache (compressed and decoded), of the GPU, whether the
-    /// view is cut to a coarser level ("Reduced detail") and the frame time on the adapter of the
-    /// machine (lavapipe in the dev shell). Prints one JSON line per run.
-    TileMemory {
-        /// The run directory of `sc serve --run`: its session socket is measured.
-        #[arg(long = "run", value_name = "DIR", required_unless_present = "url")]
-        run_dir: Option<PathBuf>,
-        /// The address of the server instead (`http://host:port` or `unix:/path`).
-        #[arg(long)]
-        url: Option<String>,
-        /// Frames timed in each run.
-        #[arg(long, default_value_t = 60)]
-        frames: usize,
-        /// Runs, one after the other.
-        #[arg(long, default_value_t = 1)]
-        runs: usize,
-        /// Build the client with the release profile, as the window ships.
-        #[arg(long)]
-        release: bool,
-    },
     /// Show build-cache statistics.
     Cache {
         /// Delete the cargo target directory. sccache refills it quickly.
@@ -294,13 +272,6 @@ pub fn run(cli: Cli) -> Result<()> {
         Command::Examples { bless, only } => {
             examples::run(&workspace_root(), bless, only.as_deref())
         }
-        Command::TileMemory {
-            run_dir,
-            url,
-            frames,
-            runs,
-            release,
-        } => tile_memory::run(run_dir.as_deref(), url.as_deref(), frames, runs, release),
         Command::Cache {
             clean_target,
             gcroots,

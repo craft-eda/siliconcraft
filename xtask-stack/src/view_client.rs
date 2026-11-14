@@ -1,5 +1,6 @@
-//! `cargo xtask tile-memory`: the memory and the frame time of the tile viewer on the whole die
-//! of a served design with every group on. It runs the ignored measurement of `sc-ui`
+//! `cargo xtask view-bench --client`: the tile viewer of the workstation on the whole die of a
+//! served design with every group on (memory, frame time, the way back to a sharp view after a
+//! pan and a zoom, the adapter). It runs the ignored measurement of `sc-ui`
 //! (`tiles::render::measure_the_whole_die_with_every_group`) against a running `sc serve` and
 //! prints the JSON line of each run, with the load average before it. The test needs a wgpu
 //! adapter: lavapipe (`SC_LVP_ICD` of the dev shell) when `VK_ICD_FILENAMES` is not set.
@@ -62,7 +63,7 @@ pub fn run(
         .unwrap_or_default();
     if icd.is_empty() {
         eprintln!(
-            "tile-memory: no VK_ICD_FILENAMES or SC_LVP_ICD: the adapter of the machine is used"
+            "view-bench: no VK_ICD_FILENAMES or SC_LVP_ICD: the adapter of the machine is used"
         );
     }
     let args = nextest_args(release);
@@ -77,7 +78,7 @@ pub fn run(
     for n in 1..=runs {
         let load = std::fs::read_to_string("/proc/loadavg").unwrap_or_default();
         eprintln!(
-            "tile-memory: run {n} of {runs} against {target}, load average {}",
+            "view-bench: client run {n} of {runs} against {target}, load average {}",
             load.split_whitespace()
                 .take(3)
                 .collect::<Vec<_>>()

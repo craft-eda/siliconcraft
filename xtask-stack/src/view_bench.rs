@@ -53,6 +53,35 @@ pub struct Options {
     /// limits are the limits times the `[ci]` factor and the best of the `[ci]` runs counts.
     #[arg(long)]
     strict: bool,
+    /// The measurement of the client of the workstation (`--client`).
+    #[command(flatten)]
+    client: ClientMode,
+}
+
+/// `view-bench --client`: the tile viewer of the workstation against a running server.
+#[derive(Args, Debug)]
+pub struct ClientMode {
+    /// Measure the tile viewer of the workstation instead of the gates: run the ignored
+    /// measurement of `sc-ui` against a running `sc serve` (`--run` or `--url`) and print its
+    /// JSON line per run (memory, frame time, the way back to a sharp view, the adapter). No
+    /// design is built and no gate is checked.
+    #[arg(long, conflicts_with_all = ["designs", "sc", "route_bin", "out", "all_groups", "strict"])]
+    client: bool,
+    /// With `--client`: the run directory of `sc serve --run`, whose session socket is measured.
+    #[arg(long = "run", value_name = "DIR", requires = "client")]
+    run_dir: Option<PathBuf>,
+    /// With `--client`: the address of the server instead (`http://host:port` or `unix:/path`).
+    #[arg(long, requires = "client")]
+    url: Option<String>,
+    /// With `--client`: frames timed in each run.
+    #[arg(long, default_value_t = 60)]
+    frames: usize,
+    /// With `--client`: runs, one after the other.
+    #[arg(long, default_value_t = 1)]
+    runs: usize,
+    /// With `--client`: build the client with the release profile, as the window ships.
+    #[arg(long, requires = "client")]
+    release: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -767,6 +796,21 @@ fn print_table(id: &str, verdicts: &[Verdict]) {
 /// A design that cannot be built, served or replayed, or a gate that is missed (all designs run
 /// first; the message lists every miss).
 pub fn run(root: &Path, o: &Options) -> Result<()> {
+    let c = &o.client;
+    if c.client {
+        return crate::view_client::run(
+            c.run_dir.as_deref(),
+            c.url.as_deref(),
+            c.frames,
+            c.runs,
+            c.release,
+        );
+    }
+    gates(root, o)
+}
+
+/// The gates of the designs of `bench/view.toml` (see [`run`]).
+fn gates(root: &Path, o: &Options) -> Result<()> {
     let cfg = parse(&std::fs::read_to_string(root.join(CONFIG))?)?;
     let chosen: Vec<&Design> = if o.designs.is_empty() {
         cfg.designs.iter().filter(|d| d.ci).collect()
